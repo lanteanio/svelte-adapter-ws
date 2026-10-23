@@ -2,7 +2,7 @@
 // with node's parser, including chunked bodies and WebSocket upgrade tails.
 import { Server as HttpServer } from 'node:http';
 import { clearTimer, setTimer } from '../runtime.js';
-import { createRequestHeadExecutor } from './request-head.js';
+import { createRequestHeadExecutor, plainHeadCount } from './request-head.js';
 import { HEADER_TOO_LARGE } from './http-helpers.js';
 import { beginHttpRead, endHttpRead, endParserRefusal, clearHttpRead, holdNativeReads } from './read-turn.js';
 
@@ -75,16 +75,21 @@ export function installProxyProtocolSocket(socket) {
 	};
 	parser.execute = function (data) {
 		heads.beginRead();
-		const firstHead = data.indexOf(PREFIX);
-		const held = !heads.boundary || firstHead >= 0 && firstHead + 4 < data.length;
+		const atBoundary = pending === null && boundary && refusedBytes === 0;
+		const plain = atBoundary && heads.boundary ? plainHeadCount(data) : 0;
+		let held = plain > 1;
+		if (plain === 0) {
+			const firstHead = data.indexOf(PREFIX);
+			held = !heads.boundary || firstHead >= 0 && firstHead + 4 < data.length;
+		}
 		if (held) beginHttpRead(socket);
 		let parserFailed = false;
 		try {
 			// A complete bodyless ASCII batch cannot carry connection metadata.
 			// Let the head reader consume it together instead of splitting every
 			// HTTP terminator while searching for a PROXY prefix.
-			if (pending === null && boundary && refusedBytes === 0) {
-				const fast = heads.tryFast(data);
+			if (atBoundary) {
+				const fast = heads.tryFast(data, plain);
 				if (fast !== null) {
 					parserFailed = typeof fast !== 'number' && fast?.code !== 'HPE_CLOSED_CONNECTION';
 					boundary = heads.boundary;

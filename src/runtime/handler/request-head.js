@@ -11,10 +11,96 @@ import { setTimer, clearTimer } from '../runtime.js';
 const METHODS_SET = new Set(METHODS.filter(method => method !== 'CONNECT'));
 const VERSION = Buffer.from(' HTTP/1.1\r\n');
 const LIMIT = 4096;
-const FAST_HEADS = /^(?:(?:GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS|TRACE) \/[!-~]* HTTP\/1\.1\r\n(?:[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t -~]*\r\n)*\r\n)+$/;
-const FRAMED = /\r\n(?:content-length|transfer-encoding|upgrade):/i;
-const CONNECTION_CLOSE = /\r\nconnection:[\t ]*(?:[^\r\n]*close|[^\r\n]{5}[\t ]*\r\n)/i;
 const WAIT = 0;
+const TOKEN = new Uint8Array(128);
+for (const byte of Buffer.from("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", 'latin1')) TOKEN[byte] = 1;
+const PLAIN_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS', 'TRACE'].map(name => Buffer.from(name + ' /'));
+const PLAIN_VERSION = Buffer.from('HTTP/1.1\r\n');
+const KEEP_ALIVE = Buffer.from('keep-alive');
+const CONTENT_LENGTH = Buffer.from('content-length');
+const TRANSFER_ENCODING = Buffer.from('transfer-encoding');
+const UPGRADE = Buffer.from('upgrade');
+const CONNECTION = Buffer.from('connection');
+
+/**
+ * @param {Buffer} data
+ * @param {number} at
+ * @param {Buffer} expected
+ */
+function startsWith(data, at, expected) {
+	if (at + expected.length > data.length) return false;
+	for (let i = 0; i < expected.length; i++) if (data[at + i] !== expected[i]) return false;
+	return true;
+}
+
+/**
+ * Field names and the keep-alive token compare without case. A token byte
+ * that folds onto a lower-case letter is a letter, and `-` folds onto itself.
+ * @param {Buffer} data
+ * @param {number} at
+ * @param {number} end
+ * @param {Buffer} lower
+ */
+function namedAs(data, at, end, lower) {
+	if (end - at !== lower.length) return false;
+	for (let i = 0; i < lower.length; i++) if ((data[at + i] | 32) !== lower[i]) return false;
+	return true;
+}
+
+/**
+ * Count the request heads in a read that node may parse exactly as received:
+ * nothing but complete bodyless heads with a common method, a visible-ASCII
+ * target, HTTP/1.1, token field names and visible-ASCII values, no framing or
+ * upgrade field, and no Connection value other than keep-alive. Anything else
+ * answers 0 and goes through the head reader.
+ * @param {Buffer} data
+ * @returns {number}
+ */
+export function plainHeadCount(data) {
+	const length = data.length;
+	if (length === 0 || length > LIMIT) return 0;
+	let at = 0;
+	let count = 0;
+	while (at < length) {
+		let method = null;
+		for (const candidate of PLAIN_METHODS) {
+			if (data[at] === candidate[0] && startsWith(data, at, candidate)) { method = candidate; break; }
+		}
+		if (method === null) return 0;
+		at += method.length;
+		while (at < length && data[at] > 32 && data[at] < 127) at++;
+		if (at === length || data[at] !== 32 || !startsWith(data, at + 1, PLAIN_VERSION)) return 0;
+		at += 1 + PLAIN_VERSION.length;
+		for (;;) {
+			if (at >= length) return 0;
+			if (data[at] === 13) {
+				if (data[at + 1] !== 10) return 0;
+				at += 2;
+				break;
+			}
+			const name = at;
+			while (at < length && data[at] < 128 && TOKEN[data[at]] === 1) at++;
+			if (at === name || at === length || data[at] !== 58) return 0;
+			const nameEnd = at++;
+			const value = at;
+			while (at < length && (data[at] === 9 || data[at] >= 32 && data[at] < 127)) at++;
+			if (at + 1 >= length || data[at] !== 13 || data[at + 1] !== 10) return 0;
+			const nameLength = nameEnd - name;
+			if (nameLength === 14 && namedAs(data, name, nameEnd, CONTENT_LENGTH)) return 0;
+			if (nameLength === 17 && namedAs(data, name, nameEnd, TRANSFER_ENCODING)) return 0;
+			if (nameLength === 7 && namedAs(data, name, nameEnd, UPGRADE)) return 0;
+			if (nameLength === 10 && namedAs(data, name, nameEnd, CONNECTION)) {
+				let left = value, right = at;
+				while (left < right && (data[left] === 32 || data[left] === 9)) left++;
+				while (right > left && (data[right - 1] === 32 || data[right - 1] === 9)) right--;
+				if (!namedAs(data, left, right, KEEP_ALIVE)) return 0;
+			}
+			at += 2;
+		}
+		count++;
+	}
+	return count;
+}
 const REFUSE = 1;
 
 // Inspect bytes before node normalizes separators or rejects an unknown method.
@@ -137,13 +223,16 @@ export function createRequestHeadExecutor(parser, socket) {
 		if (status === 431) { endParserRefusal(socket, HEADER_TOO_LARGE); return; }
 		endParserRefusal(socket, status === 505 ? VERSION_505_RAW : PARSER_400_RAW);
 	};
-	const tryFast = (data) => {
+	/**
+	 * @param {Buffer} data
+	 * @param {number} [plain] - plainHeadCount(data), when the caller has it.
+	 */
+	const tryFast = (data, plain) => {
 		if (closes.pending) httpCallbackCheckpoint();
 		if (closes.closed) stopped = true;
 		if (stopped) return data.length;
-		if (mode !== 'head' || pending !== null || data.length > LIMIT) return null;
-		const text = data.toString('latin1');
-		if (FRAMED.test(text) || CONNECTION_CLOSE.test(text) || !FAST_HEADS.test(text)) return null;
+		if (mode !== 'head' || pending !== null) return null;
+		if ((plain ?? plainHeadCount(data)) === 0) return null;
 		current = null;
 		closes.clear();
 		parser.onIncoming = originalIncoming;
