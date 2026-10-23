@@ -174,10 +174,69 @@ export function installProxyProtocolSocket(socket) {
 			heads.endRead(parserFailed);
 		}
 	};
-	// Adding a reader switches node from its native consumed path to the
-	// JS execute path, so no read can bypass the preamble filter.
+	readThroughExecute(socket);
+	socket.once('close', restore);
+}
+
+// Every connection reads into this one buffer. The native reader fills it and
+// calls back synchronously, and each read is copied out before the callback
+// does anything else, so no later read can overwrite bytes still in use.
+const READ_BUFFER = Buffer.allocUnsafeSlow(64 * 1024);
+const DATA_HANDLER = Symbol('svelte-adapter-ws.dataHandler');
+/** @type {[symbol, symbol] | undefined} */
+let readSlots;
+
+/**
+ * @this {any}
+ * @param {number} length
+ * @param {Buffer} buffer
+ */
+function readIntoHandler(length, buffer) {
+	const chunk = Buffer.allocUnsafe(length);
+	buffer.copy(chunk, 0, 0, length);
+	const onData = this[DATA_HANDLER];
+	if (this._events.data === onData && this.readableFlowing === true && this.readableLength === 0) {
+		onData(chunk);
+		return true;
+	}
+	return this.push(chunk);
+}
+
+/**
+ * Adding a reader switches node from its native consumed path to the JS
+ * execute path, so no read can bypass the preamble filter. That path would
+ * allocate a fresh 64 KiB buffer and run the readable-stream machinery for
+ * every read. Where the socket supports node's user-buffer reads, a read goes
+ * straight to node's own data handler instead, for as long as that handler is
+ * the only reader and nothing is queued ahead of it. Any other state - a
+ * paused or upgraded socket, unshifted bytes, another listener - takes the
+ * ordinary readable path with the same bytes. When node attaches a new
+ * handler to the same socket, installing again points reads at that one.
+ * @param {any} socket
+ */
+function readThroughExecute(socket) {
 	const noop = () => {};
 	socket.on('data', noop);
 	socket.removeListener('data', noop);
-	socket.once('close', restore);
+	const onData = socket._events?.data;
+	if (typeof onData !== 'function') return;
+	if (readSlots === undefined) {
+		const own = Object.getOwnPropertySymbols(socket);
+		const buffer = own.filter(symbol => symbol.description === 'kBuffer');
+		const callback = own.filter(symbol => symbol.description === 'kBufferCb');
+		// A node without exactly these slots keeps the ordinary readable path.
+		if (buffer.length !== 1 || callback.length !== 1) return;
+		readSlots = [buffer[0], callback[0]];
+	}
+	const [bufferSlot, callbackSlot] = readSlots;
+	if (socket[bufferSlot] === READ_BUFFER && socket[callbackSlot] === readIntoHandler) {
+		socket[DATA_HANDLER] = onData;
+		return;
+	}
+	const handle = socket._handle;
+	if (socket[bufferSlot] !== null || socket[callbackSlot] !== null || typeof handle?.useUserBuffer !== 'function') return;
+	socket[DATA_HANDLER] = onData;
+	socket[bufferSlot] = READ_BUFFER;
+	socket[callbackSlot] = readIntoHandler;
+	handle.useUserBuffer(READ_BUFFER);
 }
