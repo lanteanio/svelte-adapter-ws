@@ -666,8 +666,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Invalid-target refusals preserve GET bodies and bodyless HEAD framing when the HTTP connection is reused.
 
-- Completed static, realtime and probe responses pipelined ahead of a refused
-  request reach the client in full, even past 16 KiB in one read.
+- When buffered static, realtime or probe responses exceed 16 KiB in one
+  socket read, the client receives them before a later parser refusal. If the
+  responses still fit in the buffer, the client can receive only the refusal.
 
 - WebSocket upgrades are admitted while the server drains. Pending upgrade hooks can complete, and refused handshakes retain their HTTP connection after the listener closes.
 
