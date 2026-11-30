@@ -372,6 +372,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A cursor hidden by `maxAge` reappears when the connected user moves again,
+  in both the plain store and the canvas worker.
+
 - Vite uses the adapter's WebSocket and authentication paths and rejects
   conflicting or unreadable configuration at startup.
 

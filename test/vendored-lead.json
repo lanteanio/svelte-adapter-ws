@@ -61,7 +61,7 @@
 		"src/plugins/crdt/channel.js": "eea6936",
 		"src/plugins/crdt/channel.d.ts": "eea6936",
 		"test/crdt-channel.test.js": "eea6936",
-		"src/plugins/cursor/client.js": "34d06e7",
+		"src/plugins/cursor/client.js": "3a43ba3",
 		"test/cursor-handle.test.js": "7106fe8",
 		"src/plugins/presence/client.js": "34d06e7",
 		"test/client-module-stores-real.test.js": "b5c336f",
@@ -177,6 +177,12 @@
 		"test/admin-prefix-entry-real.test.js": "2694deb",
 		"test/static-path-index-real.test.js": "7c48234",
 		"test/static-preconditions.test.js": "3aee879",
-		"test/static-weak-etag-real.test.js": "6015741"
+		"test/static-weak-etag-real.test.js": "6015741",
+		"src/plugins/cursor/client.d.ts": "3a43ba3",
+		"src/plugins/cursor/decode.d.ts": "3a43ba3",
+		"src/plugins/cursor/decode.js": "3a43ba3",
+		"test/client.test.js": "3a43ba3",
+		"test/cursor-decode.test.js": "3a43ba3",
+		"test/cursor-max-age-real.test.js": "3a43ba3"
 	}
 }

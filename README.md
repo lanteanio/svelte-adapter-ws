@@ -235,6 +235,20 @@ the `upgrade()` hook and stashed on the socket via `ws.getUserData()`. Your
 `message()` handler reads that identity, decides whether the action is allowed,
 and only then invokes the plugin.
 
+### Cursor expiry
+
+The `cursor()` function accepts an optional second argument with a `maxAge`
+option (in milliseconds). When set, cursor entries that haven't received a
+position update within that window are automatically removed. This makes clients
+self-healing when the server fails to broadcast `remove` events under load. An
+expired cursor reappears with its user's next position: the sweep removes stale
+positions only, and keeps the user metadata each cursor is shown with until the
+server reports that user gone or the next snapshot replaces it:
+
+```js
+const positions = cursor("canvas", { maxAge: 30_000 });
+```
+
 ### Smooth command pacing
 
 `createSmoothAuthority` from `svelte-adapter-ws/plugins/smooth` accepts an

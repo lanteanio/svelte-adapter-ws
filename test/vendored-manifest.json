@@ -1902,6 +1902,9 @@
 		"file": "test/cursor-handle.test.js"
 	},
 	{
+		"file": "test/cursor-max-age-real.test.js"
+	},
+	{
 		"file": "test/cursor-presence-tap-wire.test.js",
 		"adaptations": [
 			{
