@@ -337,12 +337,15 @@ describe('connection lifecycle', () => {
 		client.close();
 	});
 
-	it('answers the whole-session resume with replay then resumed', async () => {
+	it('replays a held topic before acknowledging the whole-session resume', async () => {
 		const client = connect();
 		await client.open();
 		const welcome = await client.next((f) => f.type === 'welcome');
+		client.send({ type: 'subscribe', topic: 'hist2', ref: 1 });
+		await client.next((f) => f.type === 'subscribed' && f.topic === 'hist2' && f.ref === 1);
 		client.send({ type: 'resume', sessionId: welcome.sessionId, lastSeenSeqs: { hist2: 10 } });
 		const replay = await client.next((f) => f.topic === '__replay:hist2');
+		expect(replay.data).toEqual({ from: 10 });
 		const resumed = await client.next((f) => f.type === 'resumed');
 		expect(client.frames.indexOf(replay)).toBeLessThan(client.frames.indexOf(resumed));
 		client.close();
