@@ -981,7 +981,12 @@ export default function (opts = {}) {
 			// so the primitives ride the server bundle like the app itself does.
 			writeFileSync(
 				`${tmp}/kit-node.js`,
-				"export { getRequest, setResponse, createReadableStream } from '@sveltejs/kit/node';\n"
+				// SvelteKit 2.0 has no createReadableStream export. Use the same
+				// Node primitives for asset reads across the supported Kit versions.
+				"export { getRequest, setResponse } from '@sveltejs/kit/node';\n" +
+				"import { createReadStream } from 'node:fs';\n" +
+				"import { Readable } from 'node:stream';\n" +
+				"export const createReadableStream = file => Readable.toWeb(createReadStream(file));\n"
 			);
 
 			const pkg = JSON.parse(readFileSync('package.json', 'utf8'));

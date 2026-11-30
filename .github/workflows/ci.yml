@@ -8,7 +8,11 @@ on:
 
 jobs:
   test:
-    name: Test suite and golden gate
+    name: Test suite and golden gate (Node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.23.4', '22.x', '24.x', '26.x']
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,7 +26,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: ${{ matrix.node }}
       - name: Install npm
         run: npm install --global npm@11.8.0 --no-audit --no-fund
       - name: Install project dependencies
@@ -37,10 +41,31 @@ jobs:
         run: npm run check:source-reachability
       - name: Check published declarations
         run: npm run check:declarations
+      - name: Install the real-runtime fixture
+        working-directory: test/fixture
+        run: npm install --no-audit --no-fund
       - name: Run the suite
         run: npm test
         env:
           UWS_SRC: ${{ github.workspace }}/uws-oracle
+
+  peers:
+    name: Consumer app (${{ matrix.profile }}, Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.x', '24.x', '26.x']
+        profile: [kit2-floor, svelte4, svelte5-floor, vite6, vite7-floor, vite7, vite8-floor, kit3-floor, kit3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install npm
+        run: npm install --global npm@11.8.0 --no-audit --no-fund
+      - name: Build and boot the consumer
+        run: npm run test:peers -- "${{ matrix.profile }}"
 
   probe:
     name: API probe (Node)

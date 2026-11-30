@@ -114,6 +114,35 @@ For a repository checkout on Node 22, use npm 11.8.0 before running `npm install
 repository's local self-dependency. Published-package installs use the normal
 `npm install svelte-adapter-ws` command above.
 
+### Tested versions
+
+Linux CI runs the full runtime suite and the pinned lead parity oracle on Node
+22.23.4 and the latest patches of Node 22, 24 and 26. The locked SvelteKit 3
+application also runs on Windows and Linux with Node 22.
+
+On each rolling Node line, CI installs the adapter in clean applications,
+builds them, and checks server-rendered HTML and a WebSocket round trip.
+Kit 3 also exercises development mode. An `x` selects the latest release in
+the indicated major.
+
+| Profile | SvelteKit | Svelte | Vite | Vite plugin for Svelte | ws |
+|---|---|---|---|---|---|
+| kit2-floor | 2.0.0 | 4.0.0 | 5.0.3 | 3.0.0 | 8.18.0 |
+| svelte4 | 2.x | 4.x | 5.x | 3.x | 8.x |
+| svelte5-floor | 2.x | 5.0.0 | 6.0.0 | 5.x | 8.x |
+| vite6 | 2.x | 5.x | 6.x | 5.x | 8.x |
+| vite7-floor | 2.x | 5.x | 7.0.0 | 6.0.0 | 8.x |
+| vite7 | 2.x | 5.x | 7.x | 6.x | 8.x |
+| vite8-floor | 2.x | 5.x | 8.0.0 | 7.x | 8.x |
+| kit3-floor | 3.0.0 | 5.57.1 | 8.0.12 | 7.0.0 | 8.18.0 |
+| kit3 | 3.x | 5.x | 8.x | 7.x | 8.x |
+
+Run one profile locally with `npm run test:peers -- kit2-floor`. The table
+includes historical Vite releases needed by the declared framework floors.
+Vite publishes a rolling support window. Svelte, SvelteKit and ws have no
+fixed calendar EOL dates in this table. Node EOL dates and the next support
+review are recorded in [the CI support table](.github/ci-support.json).
+
 ## Usage
 
 SvelteKit 2 and 3 are supported. On SvelteKit 3, pass the adapter to

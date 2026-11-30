@@ -186,6 +186,7 @@
 		"check:source-reachability": "node scripts/check-source-reachability.js",
 		"check:publish": "publint && attw --pack . --profile esm-only",
 		"test": "vitest run",
+		"test:peers": "node scripts/test-peer-profile.js",
 		"test:watch": "vitest",
 		"bench:slow-consumer": "node bench/slow-consumer.mjs",
 		"bench:cluster-relay": "node bench/cluster-relay-fanout.mjs",
