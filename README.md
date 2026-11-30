@@ -264,6 +264,15 @@ the `upgrade()` hook and stashed on the socket via `ws.getUserData()`. Your
 `message()` handler reads that identity, decides whether the action is allowed,
 and only then invokes the plugin.
 
+### Resume authorization
+
+The standalone `resume` frame installs no subscriptions. When your handler
+exports `subscribe` or `subscribeBatch`, or calls `authorizeWireSubscribe()`,
+the resume hook receives only topics the connection already holds. Other
+valid offsets wait for the next subscribe on that connection. A subscribe
+with a `ref` and no `recover` field uses the offset after authorization,
+before live delivery. See [the resume protocol](./PROTOCOL.md#35-resume).
+
 ### Cursor expiry
 
 The `cursor()` function accepts an optional second argument with a `maxAge`

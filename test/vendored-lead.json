@@ -91,7 +91,7 @@
 		"test/dropped-send-stats-real.test.js": "cb3e451",
 		"test/fixture/src/hooks.ws.topic-stats.js": "ae6a8cd",
 		"test/topic-broadcast-stats-real.test.js": "45ba6f1",
-		"src/runtime/utils/ws-symbols.js": "9efd11a",
+		"src/runtime/utils/ws-symbols.js": "99632ae",
 		"test/subscription-accounting.test.js": "9efd11a",
 		"test/fixture/src/hooks.ws.auth-abort.js": "4a70bca",
 		"test/fixture/src/body-cancel-probe.js": "bd56f8d",
@@ -120,7 +120,7 @@
 		"test/vite.test.js": "45ba6f1",
 		"src/plugins/_shared/sensitive.js": "5a14b77",
 		"src/runtime/utils/location-target.js": "5a14b77",
-		"src/runtime/utils/subscribe-policy.js": "5a14b77",
+		"src/runtime/utils/subscribe-policy.js": "99632ae",
 		"test/projection-denylist-corpus.test.js": "5a14b77",
 		"test/request-body-delayed-real.test.js": "5a14b77",
 		"test/fixture/src/routes/delayed-body-read/+server.js": "5a14b77",
@@ -183,6 +183,12 @@
 		"src/plugins/cursor/decode.js": "3a43ba3",
 		"test/client.test.js": "3a43ba3",
 		"test/cursor-decode.test.js": "3a43ba3",
-		"test/cursor-max-age-real.test.js": "3a43ba3"
+		"test/cursor-max-age-real.test.js": "3a43ba3",
+		"src/runtime/utils/resume-authorization.js": "99632ae",
+		"test/fixture/src/hooks.ws.resume-authz.js": "99632ae",
+		"test/fixture/src/hooks.ws.resume-open.js": "99632ae",
+		"test/resume-authorization-open-real.test.js": "99632ae",
+		"test/resume-authorization-real.test.js": "99632ae",
+		"test/resume-authorization.test.js": "99632ae"
 	}
 }

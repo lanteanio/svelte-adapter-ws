@@ -75,6 +75,19 @@ export const WS_PENDING_SUBSCRIBES = Symbol.for('adapter-uws.ws.pending-subscrib
 export const WS_PENDING_SUBSCRIBES_TOTAL = Symbol.for('adapter-uws.ws.pending-subscribes-total');
 
 /**
+ * Per-connection recoveries a whole-session `resume` frame named for topics the
+ * connection did not hold yet, while an authorization was in force: topic ->
+ * `{ offset, epoch }`. The next subscribe frame naming the topic takes its entry,
+ * and uses it as the `recover` it did not carry only when it has a ref and no
+ * `recover` field, so the history is served by the lane that authorizes and
+ * installs the membership. A refusal asking for a retry (RATE_LIMITED,
+ * BATCH_OVERFLOW) hands the entry back. Replaced by each resume frame, whose
+ * 8 KiB ceiling bounds it; absent until a resume keeps something, and left in
+ * place, possibly empty, until the next one.
+ */
+export const WS_RESUME_OFFSETS = Symbol.for('adapter-uws.ws.resume-offsets');
+
+/**
  * The connection's current in-flight subscribe attempt count.
  *
  * @param {any} ud - the connection's userData
@@ -1180,6 +1193,7 @@ export const CONNECTION_SLOTS = Object.freeze([
 	WS_SUBSCRIPTIONS,
 	WS_PENDING_SUBSCRIBES,
 	WS_PENDING_SUBSCRIBES_TOTAL,
+	WS_RESUME_OFFSETS,
 	WS_PUBLISH_GRANT,
 	WS_ATTRIBUTION,
 	WS_COALESCED,

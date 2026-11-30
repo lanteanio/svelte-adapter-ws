@@ -25,7 +25,7 @@ import {
 	carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook,
 	deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked,
 	deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame,
-	exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve
+	exceedsSubscriptionCap, exceedsPendingSubscribeCap
 } from '../utils/subscribe-policy.js';
 import { isValidWireTopic } from '../utils/topic.js';
 import { assert, fatal, wireAssertionMetrics } from '../utils/assertions.js';
@@ -98,7 +98,8 @@ import { wrapWebSocket } from './ws-facade.js';
 import { platform, flushCoalescedFor, hasUserSubscribeHook, runUserSubscribeGate, ALLOW_NON_ASCII_TOPICS } from './platform.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './resume-buffer.js';
 import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
-import { sendControl } from './control-egress.js';
+import { sendControl, CONTROL_GONE } from './control-egress.js';
+import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from '../utils/resume-authorization.js';
 import { wsDebug, origin as pinnedOrigin, get_origin, host_header, protocol_header, port_header, address_header, is_tls, resolveClientIp, resolveTransportAddress, armCloseHookAccounting } from './config.js';
 import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, stageHeaders, assertResponseStatus, takesWebSocketRoute } from './http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
@@ -2077,6 +2078,8 @@ function hasRefValue(ref) {
  */
 async function handleSubscribe(rawWs, facade, userData, msg) {
 	const ref = hasRefValue(msg.ref) ? msg.ref : null;
+	const kept = takeDeferredRecover(userData, msg.topic);
+	const recover = msg.recover !== undefined ? msg.recover : (ref !== null ? kept : undefined);
 	// A ref-less frame gets deliberate silence from every refusal below - the
 	// client said it would not listen. The recover lane is the exception: a
 	// caller replaying an offset and hearing nothing cannot tell "it took" from
@@ -2101,6 +2104,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	fatal(subs instanceof Set, 'subs.shape', null);
 	const isNew = !subs.has(msg.topic);
 	if (exceedsSubscriptionCap({ held: !isNew, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+		returnDeferredRecover(msg.topic, kept, 'RATE_LIMITED');
 		sendDenied(facade, msg.topic, ref, 'RATE_LIMITED');
 		return;
 	}
@@ -2109,6 +2113,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 		return;
 	}
 	if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(userData), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {
+		returnDeferredRecover(msg.topic, kept, 'RATE_LIMITED');
 		sendDenied(facade, msg.topic, ref, 'RATE_LIMITED');
 		return;
 	}
@@ -2121,12 +2126,13 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 			unwindRevokedMembership(facade, msg.topic);
 			runUnsubscribeHook(wsModule.unsubscribe, facade, msg.topic, { platform: userData[WS_PLATFORM] });
 		}
+		returnDeferredRecover(msg.topic, kept, denial);
 		sendDenied(facade, msg.topic, ref, denial);
 		return;
 	}
 	// Post-await held re-check - except when a gap-fill was requested: live
 	// membership arriving during the await carries no history.
-	const _wantsRecover = wantsRecover({ hasResumeHook: wsModule.resume, recover: msg.recover });
+	const _wantsRecover = wantsRecover({ hasResumeHook: wsModule.resume, recover });
 	if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(userData, msg.topic, pendingToken), topic: msg.topic })) {
 		if (settleDeniedSubscribe(userData, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 			unwindRevokedMembership(facade, msg.topic);
@@ -2157,6 +2163,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	// lands before it caps, on both adapters.
 	if (exceedsSubscriptionCap({ held: subs.has(msg.topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
 		settlePendingSubscribe(userData, msg.topic, pendingToken);
+		returnDeferredRecover(msg.topic, kept, 'RATE_LIMITED');
 		sendDenied(facade, msg.topic, ref, 'RATE_LIMITED');
 		return;
 	}
@@ -2179,12 +2186,12 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 		return;
 	}
 	if (!_recoverRevoked && _wantsRecover) {
-		const epochs = Number.isInteger(msg.recover.epoch) ? { [msg.topic]: msg.recover.epoch } : undefined;
+		const epochs = Number.isInteger(recover.epoch) ? { [msg.topic]: recover.epoch } : undefined;
 		capture = beginResumeCapture([msg.topic], facade);
 		try {
 			covered = await wsModule.resume(facade, {
 				sessionId: userData[WS_SESSION_ID],
-				lastSeenSeqs: { [msg.topic]: msg.recover.offset },
+				lastSeenSeqs: { [msg.topic]: recover.offset },
 				lastSeenEpochs: epochs,
 				platform: userData[WS_PLATFORM]
 			});
@@ -2272,6 +2279,9 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
  */
 async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	const ref = hasRefValue(msg.ref) ? msg.ref : null;
+	const kept = takeDeferredRecovers(userData, msg.topics);
+	/** @type {Array<[string, string]>} */
+	const handBack = [];
 	// One ref covers the whole batch, so a missing one orphans every history
 	// request the frame's recover map names - refused whole, before any entry
 	// is inspected, like the batch's other contract refusals.
@@ -2283,7 +2293,12 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	// Topics past the 256 cap are denied loudly, never silently dropped.
 	for (let i = 256; i < msg.topics.length; i++) {
 		if (typeof msg.topics[i] === 'string') {
-			sendDenied(facade, msg.topics[i], ref, 'BATCH_OVERFLOW');
+			const topic = msg.topics[i];
+			if (kept !== null) {
+				if (msg.topics.indexOf(topic) < 256) handBack.push([topic, 'BATCH_OVERFLOW']);
+				else returnDeferredRecover(topic, kept.get(topic), 'BATCH_OVERFLOW');
+			}
+			sendDenied(facade, topic, ref, 'BATCH_OVERFLOW');
 		}
 	}
 	const valid = [];
@@ -2311,7 +2326,13 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	const headroom = MAX_PENDING_SUBSCRIBES_PER_CONNECTION - pendingSubscribeTotal(userData);
 	if (headroom < valid.length) {
 		for (let i = Math.max(headroom, 0); i < valid.length; i++) {
-			sendDenied(facade, valid[i], ref, authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED');
+			const topic = valid[i];
+			const reason = authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED';
+			if (kept !== null) {
+				if (valid.indexOf(topic) < Math.max(headroom, 0)) handBack.push([topic, reason]);
+				else returnDeferredRecover(topic, kept.get(topic), reason);
+			}
+			sendDenied(facade, topic, ref, reason);
 		}
 		valid.length = Math.max(headroom, 0);
 	}
@@ -2383,7 +2404,9 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	// path). Empty behind a synchronous resume.
 	let batchCapture = null;
 	let batchCovered;
-	if (msg.recover && typeof msg.recover === 'object') {
+	const explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;
+	const deferred = msg.recover === undefined && ref !== null ? kept : null;
+	if (explicitRecover !== null || deferred !== null) {
 		for (let i = 0; i < valid.length; i++) {
 			const t = valid[i];
 			const held = udSubs instanceof Set && udSubs.has(t);
@@ -2402,7 +2425,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 				?? (recoverIsRevoked({ held: held && heldLandingWouldAck(userData, t, batchTokens[i]) && (!subscribeAuth.enabled || (_hasUserHook && !subscribeAuth.strict) || heldSubscribeIsAuthorized(userData, t, batchTokens[i])), wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !_hasUserHook), cancelled: isPendingSubscribeCancelled(userData, t, batchTokens[i]), topic: t }) ? 'FORBIDDEN' : null)
 				?? (batchDenials !== null ? (batchDenials[t] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 			if (denial !== null) continue;
-			const rec = msg.recover[t];
+			const rec = explicitRecover !== null ? explicitRecover[t] : deferred.get(t);
 			if (wantsRecover({ hasResumeHook: wsModule.resume, recover: rec })) {
 				if (recoverSeqs === null) recoverSeqs = {};
 				recoverSeqs[t] = rec.offset;
@@ -2441,6 +2464,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 				unwindRevokedMembership(facade, topic);
 				runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: userData[WS_PLATFORM] });
 			}
+			if (kept !== null) handBack.push([topic, denial]);
 			sendDenied(facade, topic, ref, denial);
 			continue;
 		}
@@ -2459,6 +2483,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 		}
 		if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
 			settlePendingSubscribe(userData, topic, batchTokens[i]);
+			if (kept !== null) handBack.push([topic, 'RATE_LIMITED']);
 			sendDenied(facade, topic, ref, 'RATE_LIMITED');
 			continue;
 		}
@@ -2488,6 +2513,12 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 		sendSubscribed(facade, topic, ref);
 	}
 	if (batchCapture) discardResumeCapture(batchCapture);
+	// An earlier entry may have recovered and joined a topic that a later entry
+	// was asked to retry. Its next subscribe must not replay that offset again.
+	for (const [topic, reason] of handBack) {
+		if (recoverSeqs !== null && Object.hasOwn(recoverSeqs, topic) && udSubs.has(topic)) continue;
+		returnDeferredRecover(topic, kept.get(topic), reason);
+	}
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] subscribe-batch count=%d', subscribed);
 }
 
@@ -2503,43 +2534,25 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 	const lastSeenEpochs = (msg.lastSeenEpochs && typeof msg.lastSeenEpochs === 'object')
 		? msg.lastSeenEpochs
 		: undefined;
-	// Grant filter: under the pure-grant model, ungranted topics are dropped
-	// before the hook sees them.
-	let resumeSeqs = msg.lastSeenSeqs;
-	let resumeEpochs = lastSeenEpochs;
-	if (subscribeAuth.enabled && (subscribeAuth.strict || !hasUserSubscribeHook()) && resumeSeqs && typeof resumeSeqs === 'object') {
-		const grants = userData[WS_SUBSCRIPTIONS];
-		/**
-		 * Both client-named maps on this frame take the same filter.
-		 * They arrive keyed the same way, by the same client, in the
-		 * same frame, and the hook reads them together - an app
-		 * checking for an epoch mismatch iterates the epoch map, so a
-		 * topic dropped from the seqs and left in the epochs is a
-		 * topic the gate refused arriving by the other hand.
-		 * @param {Record<string, unknown>} map
-		 * @returns {Record<string, unknown>}
-		 */
-		const filterGranted = (map) => {
-			/** @type {Record<string, unknown>} */
-			const allowed = Object.create(null);
-			let droppedCount = 0;
-			for (const t of Object.keys(map)) {
-				if (deniesUngrantedObserve(true, false, membershipUnconfirmed(userData, t) ? null : grants, t)) { droppedCount++; continue; }
-				allowed[t] = map[t];
-			}
-			return droppedCount > 0 ? allowed : map;
-		};
-		resumeSeqs = filterGranted(resumeSeqs);
-		if (resumeEpochs) resumeEpochs = filterGranted(resumeEpochs);
-	}
 	if (wsModule.resume) {
+		const authorized = authorizeResumeTopics({
+			ud: userData,
+			seqs: msg.lastSeenSeqs,
+			epochs: lastSeenEpochs,
+			allowNonAscii: ALLOW_NON_ASCII_TOPICS,
+			allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE,
+			authorizationInForce: subscribeAuth.enabled || typeof wsModule.subscribe === 'function' || typeof wsModule.subscribeBatch === 'function'
+		});
+		for (const [topic, reason] of authorized.refused) {
+			if (sendControl(facade, replayDeniedFrame(topic, reason)) === CONTROL_GONE) return;
+		}
 		try {
 			// Awaited so per-topic replay completes before the `resumed` ack
 			// tells the client to switch to live mode.
 			await wsModule.resume(facade, {
 				sessionId: msg.sessionId,
-				lastSeenSeqs: resumeSeqs,
-				lastSeenEpochs: resumeEpochs,
+				lastSeenSeqs: authorized.seqs,
+				lastSeenEpochs: authorized.epochs,
 				platform: userData[WS_PLATFORM]
 			});
 		} catch (err) {

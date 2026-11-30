@@ -288,13 +288,16 @@ advertising a token the server does not know is harmless.
   ceiling. For each recover-tagged topic the server gap-fills the missed tail
   ahead of the first live frame, exactly as the `resume` frame does, and omits
   it for a topic the auth gate denied. A client that omits `recover` (or a
-  server that does not implement it) is byte-identical to a plain subscribe. A
+  server that does not implement it) is byte-identical to a plain subscribe,
+  unless an earlier `resume` frame left an offset for the topic (section 3.5). A
   `recover` outside that shape - not an object, or an `offset` that is not a
   non-negative integer - is treated as absent: the server performs the request
-  as a plain subscribe, sends no history and acks it as one, and a server MUST
-  NOT gap-fill for a `subscribe` or `subscribe-batch` that asks in any other way
-  than the shape above; a client that wants its offset honoured sends that
-  shape, with a number or string `ref`.
+  as a plain subscribe, sends no history and acks it as one, not even from an
+  offset a `resume` frame left (the field is present, so section 3.5 does not
+  apply), and a server MUST NOT gap-fill for a `subscribe` or `subscribe-batch`
+  that asks in any other way than the shape above or section 3.5's kept offset;
+  a client that wants its offset honoured sends that shape, with a number or
+  string `ref`.
 
 #### 3.2.1 Topic names (normative)
 
@@ -381,6 +384,26 @@ the frame under section 3.7, it MUST answer every recognized `resume` with
 `resumed`, even without a resume hook.
 The schema describes the canonical topic map clients send; array recognition
 is permissive input handling only.
+
+Each `lastSeenSeqs` key names a topic the client asks to recover. The frame
+subscribes nothing, so a server that authorizes subscribes serves history at once
+only for topics the connection already holds. It may keep the offset and epoch
+of any other key. The next `subscribe` or `subscribe-batch` frame naming that
+topic on the connection takes them; one that carries a `ref` and no `recover`
+field at all (a `subscribe-batch` whose `recover` map leaves the topic out
+carries one) recovers the topic as if it carried `recover` (section 3.2),
+authorized and ordered by that subscribe. Whatever that frame does with the
+topic uses them up, unless it refuses the topic with a reason that asks the
+client to send the subscribe again: after `RATE_LIMITED` or `BATCH_OVERFLOW`
+they stay kept for the retry, unless the same frame recovered the topic through
+another entry and the connection holds it; for a topic one frame names twice
+the offset comes back once that frame has answered every entry. A later
+`resume` frame replaces what was kept.
+For each key it refuses outright the server sends the
+`__replay:{topic}` `denied` event (section 8.1) with the refusal reason as
+`code`, ahead of `resumed`, so the client drops that topic's offset instead of
+reading the ack as covering it. `lastSeenEpochs` entries are read only for
+topics that are also `lastSeenSeqs` keys.
 
 ### 3.6 Flow control (optional)
 
@@ -1008,7 +1031,7 @@ described below.
 | `msg` | `{reqId?, seq, event, data}` | One recovered message. |
 | `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete. `truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15's stream a message was too large to carry. |
 | `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15's stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |
-| `denied` | `{code, reqId?}` | Terminal: the resume-time subscribe was denied; `code` is the denial reason (section 3.2.2). |
+| `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |
 | `rehydrate` | `{epoch}` | Terminal: the reported epoch did not match the topic's current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |
 | `gap` | `{lost}` | Unsolicited, and only on a connection that advertised `relay.resync:1` (section 5.1): the server proved it lost at least `lost` relayed frames for this topic, so the connection's view of it is short and its resume offset can no longer be trusted. `lost` is a lower bound. |
 
@@ -1022,8 +1045,9 @@ only by that later event. That holds for a `replay` request's own `end` too: the
 offset is the cheap thing to drop, and a client cannot always tell a resume's
 gap-fill from a replay. Not every backend emits every event: the in-memory
 backend signals truncation inline on `end` and never emits `denied` or
-`rehydrate`; clustered backends emit the standalone `truncated`, `denied`, and
-`rehydrate` forms. A standalone `truncated` can also arrive with no `end` after
+`rehydrate` itself; clustered backends emit the standalone `truncated`, `denied`,
+and `rehydrate` forms, and the server sends `denied` for a `resume` key it
+refuses (section 3.5) whatever the backend. A standalone `truncated` can also arrive with no `end` after
 it, ahead of the frame that answers a topic's resume - its `subscribed`,
 `subscribe-denied` or `resumed` - when the server could not deliver everything
 the topic was owed while its recovery was open (section 15.1 is one such case);

@@ -8,6 +8,7 @@ import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-pat
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
+import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
@@ -3754,6 +3755,13 @@ export async function createTestServer(options = {}) {
 						if (!carriesPreParsedEnvelope(msg)) throw 0;
 						if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
 							const ref = hasRefT(msg.ref) ? msg.ref : null;
+							// A recovery a whole-session resume frame deferred to this topic is taken
+							// by this frame, so a refused subscribe leaves nothing behind, except that a
+							// refusal asking for a retry hands it back below (returnDeferredRecover). It
+							// rides as the `recover` the frame did not carry only when the frame has a
+							// ref to hear the answer and no `recover` field.
+							const _kept = takeDeferredRecover(ws.getUserData(), msg.topic);
+							const _recover = msg.recover !== undefined ? msg.recover : (ref !== null ? _kept : undefined);
 							// A recover subscribe without a ref is refused loudly and
 							// FIRST, as production refuses it: every denial on this
 							// path, the topic checks included, is silent without a
@@ -3778,6 +3786,7 @@ export async function createTestServer(options = {}) {
 							assert(subs instanceof Set, 'subs.shape', null);
 							const isNew = !subs.has(msg.topic);
 							if (exceedsSubscriptionCap({ held: !isNew, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+								returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
 								sendDeniedT(ws, msg.topic, ref, 'RATE_LIMITED');
 								return;
 							}
@@ -3809,6 +3818,7 @@ export async function createTestServer(options = {}) {
 							// same bound production's wire lane applies: pending attempts
 							// are live hook work the landed cap cannot see.
 							if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(pendingUd), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {
+								returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
 								sendDeniedT(ws, msg.topic, ref, 'RATE_LIMITED');
 								return;
 							}
@@ -3825,6 +3835,7 @@ export async function createTestServer(options = {}) {
 									unwindRevokedMembership(ws, msg.topic);
 									runUnsubscribeHook(handler.unsubscribe, ws, msg.topic, { platform: pendingUd[WS_PLATFORM] });
 								}
+								returnDeferredRecover(msg.topic, _kept, denial);
 								sendDeniedT(ws, msg.topic, ref, denial);
 								return;
 							}
@@ -3833,7 +3844,7 @@ export async function createTestServer(options = {}) {
 							// installed live membership during the await, since a
 							// re-grant carries no HISTORY. Fall through to the recover
 							// lane, which acks through its own already-subscribed branch.
-							const _wantsRecoverT = wantsRecover({ hasResumeHook: handler.resume, recover: msg.recover });
+							const _wantsRecoverT = wantsRecover({ hasResumeHook: handler.resume, recover: _recover });
 							if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 								if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 									unwindRevokedMembership(ws, msg.topic);
@@ -3863,6 +3874,7 @@ export async function createTestServer(options = {}) {
 							}
 							if (exceedsSubscriptionCap({ held: subs.has(msg.topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
 								settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
+								returnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');
 								sendDeniedT(ws, msg.topic, ref, 'RATE_LIMITED');
 								return;
 							}
@@ -3892,10 +3904,10 @@ export async function createTestServer(options = {}) {
 								return;
 							}
 							if (!_recoverRevokedT && _wantsRecoverT) {
-								const _rEpochs = Number.isInteger(msg.recover.epoch) ? { [msg.topic]: msg.recover.epoch } : undefined;
+								const _rEpochs = Number.isInteger(_recover.epoch) ? { [msg.topic]: _recover.epoch } : undefined;
 								_cap = beginResumeCaptureT([msg.topic], ws);
 								try {
-									_covered = await handler.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: msg.recover.offset }, lastSeenEpochs: _rEpochs, platform: ws.getUserData()[WS_PLATFORM] });
+									_covered = await handler.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: ws.getUserData()[WS_PLATFORM] });
 								} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }
 								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 									if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
@@ -4006,6 +4018,12 @@ export async function createTestServer(options = {}) {
 						}
 						if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {
 							const ref = hasRefT(msg.ref) ? msg.ref : null;
+							// Every topic this frame names takes what a resume frame deferred to it,
+							// handed back only by a refusal asking for a retry; see the single lane.
+							const _keptAll = takeDeferredRecovers(ws.getUserData(), msg.topics);
+							// Refusals whose hand-back waits for the end of the frame.
+							/** @type {Array<[string, unknown]>} */
+							const _handBack = [];
 							if (deniesRefLessRecoverBatch({ hasResumeHook: handler.resume, recover: msg.recover, ref })) {
 								sendControlT(ws, recoverRequiresRefFrame(null));
 								return;
@@ -4014,6 +4032,7 @@ export async function createTestServer(options = {}) {
 							// dropped (same rule as the production runtime).
 							for (let i = 256; i < msg.topics.length; i++) {
 								if (typeof msg.topics[i] === 'string') {
+									if (_keptAll !== null) { if (msg.topics.indexOf(msg.topics[i]) < 256) _handBack.push([msg.topics[i], 'BATCH_OVERFLOW']); else returnDeferredRecover(msg.topics[i], _keptAll.get(msg.topics[i]), 'BATCH_OVERFLOW'); }
 									sendDeniedT(ws, msg.topics[i], ref, 'BATCH_OVERFLOW');
 								}
 							}
@@ -4064,6 +4083,7 @@ export async function createTestServer(options = {}) {
 								const _headroom = MAX_PENDING_SUBSCRIBES_PER_CONNECTION - pendingSubscribeTotal(batchUd);
 								if (_headroom < valid.length) {
 									for (let i = Math.max(_headroom, 0); i < valid.length; i++) {
+										if (_keptAll !== null) { if (valid.indexOf(valid[i]) < Math.max(_headroom, 0)) _handBack.push([valid[i], authzDeniedT?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED']); else returnDeferredRecover(valid[i], _keptAll.get(valid[i]), authzDeniedT?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED'); }
 										sendDeniedT(ws, valid[i], ref, authzDeniedT?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED');
 									}
 									valid.length = Math.max(_headroom, 0);
@@ -4095,7 +4115,9 @@ export async function createTestServer(options = {}) {
 							let _recoverEpochs = null;
 							let _batchCap = null;
 							let _batchCovered;
-							if (msg.recover && typeof msg.recover === 'object') {
+							const _explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;
+							const _kept = _explicitRecover === null && msg.recover === undefined && ref !== null ? _keptAll : null;
+							if (_explicitRecover !== null || _kept !== null) {
 								for (let i = 0; i < valid.length; i++) {
 									const _t = valid[i];
 									// Between the hook awaits and the landing, so neither the
@@ -4118,7 +4140,7 @@ export async function createTestServer(options = {}) {
 										?? (recoverIsRevoked({ held: _heldT && (!SUBSCRIBE_AUTHZ_T || (_hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T) || heldSubscribeIsAuthorized(batchUd, _t, batchTokens[i])) && heldLandingWouldAck(batchUd, _t, batchTokens[i]), wireAuthz: SUBSCRIBE_AUTHZ_T && (SUBSCRIBE_AUTHZ_STRICT_T || !_hasUserHookT), cancelled: isPendingSubscribeCancelled(batchUd, _t, batchTokens[i]), topic: _t }) ? 'FORBIDDEN' : null)
 										?? (batchDenials !== null ? (batchDenials[_t] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 									if (_denial !== null) continue;
-									const _rec = msg.recover[_t];
+									const _rec = _explicitRecover !== null ? _explicitRecover[_t] : _kept.get(_t);
 									if (wantsRecover({ hasResumeHook: handler.resume, recover: _rec })) {
 										if (_recoverSeqs === null) _recoverSeqs = {};
 										_recoverSeqs[_t] = _rec.offset;
@@ -4159,6 +4181,7 @@ export async function createTestServer(options = {}) {
 										unwindRevokedMembership(ws, topic);
 										runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: batchUd[WS_PLATFORM] });
 									}
+									if (_keptAll !== null) _handBack.push([topic, denial]);
 									sendDeniedT(ws, topic, ref, denial);
 									continue;
 								}
@@ -4180,6 +4203,7 @@ export async function createTestServer(options = {}) {
 								}
 								if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
 									settlePendingSubscribe(batchUd, topic, batchTokens[i]);
+									if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
 									sendDeniedT(ws, topic, ref, 'RATE_LIMITED');
 									continue;
 								}
@@ -4204,6 +4228,14 @@ export async function createTestServer(options = {}) {
 								sendSubscribedT(ws, topic, ref);
 							}
 							if (_batchCap) discardResumeCaptureT(_batchCap);
+							// The refusals collected above hand their offsets back now that the frame
+							// is done, except for a topic this frame recovered through another entry
+							// and now holds: its history went out, and the retry would replay it again.
+							for (let h = 0; h < _handBack.length; h++) {
+								const _hb = _handBack[h][0];
+								if (_recoverSeqs !== null && Object.hasOwn(_recoverSeqs, _hb) && ws.getUserData()[WS_SUBSCRIPTIONS]?.has(_hb)) continue;
+								returnDeferredRecover(_hb, _keptAll.get(_hb), _handBack[h][1]);
+							}
 							return;
 						}
 						if (msg.type === 'reply' && hasRefT(msg.ref)) {
@@ -4220,39 +4252,36 @@ export async function createTestServer(options = {}) {
 						if (msg.type === 'resume' && typeof msg.sessionId === 'string' &&
 							msg.lastSeenSeqs && typeof msg.lastSeenSeqs === 'object') {
 							// Mirror production: forward the per-topic epochs the
-							// client presented (raw, parallel to lastSeenSeqs) so
+							// client presented (parallel to lastSeenSeqs) so
 							// the hook can compare each to platform.topicEpoch and
 							// choose gap-fill or cold-rehydrate. Absent for an old
 							// client; the hook then treats every topic as a match.
 							const lastSeenEpochs = (msg.lastSeenEpochs && typeof msg.lastSeenEpochs === 'object')
 								? msg.lastSeenEpochs
 								: undefined;
-							// Mirror production's grant filter. `resume` is
-							// client-named and yields a topic's replay history -
-							// the largest thing any client-named lane serves - so
-							// under the pure-grant model topics the connection was
-							// never granted are dropped before the hook sees them.
-							// This is a published test double, and a double that
-							// hands the app's replay backend topics production
-							// refuses passes exactly the case it exists to catch.
-							let resumeSeqsT = msg.lastSeenSeqs;
-							let resumeEpochsT = lastSeenEpochs;
-							if (SUBSCRIBE_AUTHZ_T && (SUBSCRIBE_AUTHZ_STRICT_T || !hasUserSubscribeHookT())) {
-								const ud = ws.getUserData();
-								const grants = ud[WS_SUBSCRIPTIONS];
-								const filterGranted = (map) => {
-									const allowed = Object.create(null);
-									let dropped = false;
-									for (const t of Object.keys(map)) {
-										if (deniesUngrantedObserve(true, false, membershipUnconfirmed(ud, t) ? null : grants, t)) { dropped = true; continue; }
-										allowed[t] = map[t];
-									}
-									return dropped ? allowed : map;
-								};
-								resumeSeqsT = filterGranted(resumeSeqsT);
-								if (resumeEpochsT) resumeEpochsT = filterGranted(resumeEpochsT);
-							}
+							// Mirror production: the keys are authorized synchronously
+							// before the hook sees them, and each refused key is told.
+							// This is a published test double, and a double that hands
+							// the app's replay backend topics production refuses passes
+							// exactly the case it exists to catch.
 							if (handler.resume) {
+								const resumeUdT = ws.getUserData();
+								const resumePlatformT = resumeUdT[WS_PLATFORM];
+								const authorizedT = authorizeResumeTopics({
+									ud: resumeUdT,
+									seqs: msg.lastSeenSeqs,
+									epochs: lastSeenEpochs,
+									allowNonAscii: ALLOW_NON_ASCII_TOPICS_T,
+									allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE_T,
+									authorizationInForce: SUBSCRIBE_AUTHZ_T || typeof handler.subscribe === 'function' || typeof handler.subscribeBatch === 'function'
+								});
+								for (let i = 0; i < authorizedT.refused.length; i++) {
+									const abortsBefore = closedWsAbortsT;
+									// Cut for blowing its control budget, or already closed: as in
+									// production, nobody is left to answer.
+									if (sendControlT(ws, replayDeniedFrame(authorizedT.refused[i][0], authorizedT.refused[i][1])) === 2 &&
+										(resumeUdT[WS_CONTROL_BUDGET] === null || closedWsAbortsT !== abortsBefore)) return;
+								}
 								try {
 									// Mirror production: await the user hook so
 									// per-topic replay completes before the
@@ -4260,9 +4289,9 @@ export async function createTestServer(options = {}) {
 									// to live mode.
 									await handler.resume(ws, {
 										sessionId: msg.sessionId,
-										lastSeenSeqs: resumeSeqsT,
-										lastSeenEpochs: resumeEpochsT,
-										platform: ws.getUserData()[WS_PLATFORM]
+										lastSeenSeqs: authorizedT.seqs,
+										lastSeenEpochs: authorizedT.epochs,
+										platform: resumePlatformT
 									});
 								} catch (err) {
 									console.error('[svelte-adapter-ws/runtime.testing] resume hook threw:', err);

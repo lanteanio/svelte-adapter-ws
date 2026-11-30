@@ -120,6 +120,22 @@
 			{
 				"lead": "A client or server claiming the reliable-stream binding MUST implement Core\nconformance from section 13 over this carriage, the framing/topology/lifecycle\nrules of section 15, and every optional inner capability it advertises or emits.\nBinary conformance continues to require JSON fallback. A client that recovers\ntopics (section 7) over this carriage MUST also act on the truncation 15.1\nanswers such a recovery with - a `truncated` event on `__replay:{topic}`, or an\n`end` there that carries `truncated:true`, with or without a `reqId` - even if\nit implements no section 8 plugin: it drops the topic's resume offset and\nsurfaces the truncation to the application, which re-snapshots the topic as\n",
 				"ours": "A client or server claiming the reliable-stream binding MUST implement Core\nconformance from section 13 over this carriage, the framing/topology/lifecycle\nrules of section 15, and every optional inner capability it advertises or emits.\nBinary conformance continues to require JSON fallback. The unanswered-recovery\noffset rule in section 7 applies to every lane ending, including network loss\nand slow-consumer resets. A client that recovers topics over this carriage MUST\nalso act on the truncation that section 15.1 answers such a recovery with - a `truncated` event on `__replay:{topic}`, or an\n`end` there that carries `truncated:true`, with or without a `reqId` - even if\nit implements no section 8 plugin: it drops the topic's resume offset and\nsurfaces the truncation to the application, which re-snapshots the topic as\n"
+			},
+			{
+				"lead": "  it for a topic the auth gate denied. A client that omits `recover` (or a\n  server that does not implement it) is byte-identical to a plain subscribe. A\n  `recover` outside that shape - not an object, or an `offset` that is not a\n  non-negative integer - is treated as absent: the server performs the request\n  as a plain subscribe, sends no history and acks it as one, and a server MUST\n  NOT gap-fill for a `subscribe` or `subscribe-batch` that asks in any other way\n  than the shape above; a client that wants its offset honoured sends that\n  shape, with a number or string `ref`.\n\n",
+				"ours": "  it for a topic the auth gate denied. A client that omits `recover` (or a\n  server that does not implement it) is byte-identical to a plain subscribe,\n  unless an earlier `resume` frame left an offset for the topic (section 3.5). A\n  `recover` outside that shape - not an object, or an `offset` that is not a\n  non-negative integer - is treated as absent: the server performs the request\n  as a plain subscribe, sends no history and acks it as one, not even from an\n  offset a `resume` frame left (the field is present, so section 3.5 does not\n  apply), and a server MUST NOT gap-fill for a `subscribe` or `subscribe-batch`\n  that asks in any other way than the shape above or section 3.5's kept offset;\n  a client that wants its offset honoured sends that shape, with a number or\n  string `ref`.\n\n"
+			},
+			{
+				"lead": "is permissive input handling only.\n\n",
+				"ours": "is permissive input handling only.\n\nEach `lastSeenSeqs` key names a topic the client asks to recover. The frame\nsubscribes nothing, so a server that authorizes subscribes serves history at once\nonly for topics the connection already holds. It may keep the offset and epoch\nof any other key. The next `subscribe` or `subscribe-batch` frame naming that\ntopic on the connection takes them; one that carries a `ref` and no `recover`\nfield at all (a `subscribe-batch` whose `recover` map leaves the topic out\ncarries one) recovers the topic as if it carried `recover` (section 3.2),\nauthorized and ordered by that subscribe. Whatever that frame does with the\ntopic uses them up, unless it refuses the topic with a reason that asks the\nclient to send the subscribe again: after `RATE_LIMITED` or `BATCH_OVERFLOW`\nthey stay kept for the retry, unless the same frame recovered the topic through\nanother entry and the connection holds it; for a topic one frame names twice\nthe offset comes back once that frame has answered every entry. A later\n`resume` frame replaces what was kept.\nFor each key it refuses outright the server sends the\n`__replay:{topic}` `denied` event (section 8.1) with the refusal reason as\n`code`, ahead of `resumed`, so the client drops that topic's offset instead of\nreading the ack as covering it. `lastSeenEpochs` entries are read only for\ntopics that are also `lastSeenSeqs` keys.\n\n"
+			},
+			{
+				"lead": "| `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15's stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |\n| `denied` | `{code, reqId?}` | Terminal: the resume-time subscribe was denied; `code` is the denial reason (section 3.2.2). |\n| `rehydrate` | `{epoch}` | Terminal: the reported epoch did not match the topic's current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |\n",
+				"ours": "| `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15's stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |\n| `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |\n| `rehydrate` | `{epoch}` | Terminal: the reported epoch did not match the topic's current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |\n"
+			},
+			{
+				"lead": "backend signals truncation inline on `end` and never emits `denied` or\n`rehydrate`; clustered backends emit the standalone `truncated`, `denied`, and\n`rehydrate` forms. A standalone `truncated` can also arrive with no `end` after\nit, ahead of the frame that answers a topic's resume - its `subscribed`,\n",
+				"ours": "backend signals truncation inline on `end` and never emits `denied` or\n`rehydrate` itself; clustered backends emit the standalone `truncated`, `denied`,\nand `rehydrate` forms, and the server sends `denied` for a `resume` key it\nrefuses (section 3.5) whatever the backend. A standalone `truncated` can also arrive with no `end` after\nit, ahead of the frame that answers a topic's resume - its `subscribed`,\n"
 			}
 		]
 	},
@@ -1058,6 +1074,9 @@
 		]
 	},
 	{
+		"file": "src/runtime/utils/resume-authorization.js"
+	},
+	{
 		"file": "src/runtime/utils/revalidation-headers.js"
 	},
 	{
@@ -1604,6 +1623,82 @@
 			{
 				"lead": "\t\t\t// authorization hooks and ship another. A misconfiguration throws here\n\t\t\t// and aborts dev startup, which is the point: it is the same error the\n\t\t\t// build raises, surfaced at the earliest moment an app can see it.\n\t\t\tconst adapterOption = await adapterHandlerOption(root, server.config);\n\t\t\tPINNED_ORIGIN_V = parse_origin(process.env[adapterOption.envPrefix + 'ORIGIN'] || undefined);\n\t\t\tconst resolvedHandler = await discoverHandler(root, server.config, adapterOption);\n\n",
 				"ours": "\t\t\t// authorization hooks and ship another. A misconfiguration throws here\n\t\t\t// and aborts dev startup, which is the point: it is the same error the\n\t\t\t// build raises, surfaced at the earliest moment an app can see it.\n\t\t\tPINNED_ORIGIN_V = parse_origin(process.env[adapterOption.envPrefix + 'ORIGIN'] || undefined);\n\t\t\tconst resolvedHandler = await discoverHandler(root, server.config, adapterOption);\n\n"
+			},
+			{
+				"lead": "import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';\nimport { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';\n",
+				"ours": "import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';\nimport { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';\nimport { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\tconst ref = hasRefValue(msg.ref) ? msg.ref : null;\n\t\t\t\t\t\t\t\t// A recover subscribe without a ref is refused loudly and\n",
+				"ours": "\t\t\t\t\t\t\t\tconst ref = hasRefValue(msg.ref) ? msg.ref : null;\n\t\t\t\t\t\t\t\t// A recovery a whole-session resume frame deferred to this topic is taken\n\t\t\t\t\t\t\t\t// by this frame, so a refused subscribe leaves nothing behind, except that a\n\t\t\t\t\t\t\t\t// refusal asking for a retry hands it back below (returnDeferredRecover). It\n\t\t\t\t\t\t\t\t// rides as the `recover` the frame did not carry only when the frame has a\n\t\t\t\t\t\t\t\t// ref to hear the answer and no `recover` field.\n\t\t\t\t\t\t\t\tconst _kept = takeDeferredRecover(wrapped.getUserData(), msg.topic);\n\t\t\t\t\t\t\t\tconst _recover = msg.recover !== undefined ? msg.recover : (ref !== null ? _kept : undefined);\n\t\t\t\t\t\t\t\t// A recover subscribe without a ref is refused loudly and\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\tif (exceedsSubscriptionCap({ held: !isNew, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {\n\t\t\t\t\t\t\t\t\tsendDenied(ws, msg.topic, ref, 'RATE_LIMITED');\n",
+				"ours": "\t\t\t\t\t\t\t\tif (exceedsSubscriptionCap({ held: !isNew, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {\n\t\t\t\t\t\t\t\t\treturnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');\n\t\t\t\t\t\t\t\t\tsendDenied(ws, msg.topic, ref, 'RATE_LIMITED');\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\tif (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(pendingUdV), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {\n\t\t\t\t\t\t\t\t\tsendDenied(ws, msg.topic, ref, 'RATE_LIMITED');\n",
+				"ours": "\t\t\t\t\t\t\t\tif (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(pendingUdV), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {\n\t\t\t\t\t\t\t\t\treturnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');\n\t\t\t\t\t\t\t\t\tsendDenied(ws, msg.topic, ref, 'RATE_LIMITED');\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\tsendDenied(ws, msg.topic, ref, denial);\n",
+				"ours": "\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\treturnDeferredRecover(msg.topic, _kept, denial);\n\t\t\t\t\t\t\t\t\tsendDenied(ws, msg.topic, ref, denial);\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t// itself caught up. Mirrors production.\n\t\t\t\t\t\t\t\tconst _wantsRecoverV = wantsRecover({ hasResumeHook: userHandlers.resume, recover: msg.recover });\n\t\t\t\t\t\t\t\tif (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV() && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {\n",
+				"ours": "\t\t\t\t\t\t\t\t// itself caught up. Mirrors production.\n\t\t\t\t\t\t\t\tconst _wantsRecoverV = wantsRecover({ hasResumeHook: userHandlers.resume, recover: _recover });\n\t\t\t\t\t\t\t\tif (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV() && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\tsettlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);\n\t\t\t\t\t\t\t\t\tsendDenied(ws, msg.topic, ref, 'RATE_LIMITED');\n",
+				"ours": "\t\t\t\t\t\t\t\t\tsettlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);\n\t\t\t\t\t\t\t\t\treturnDeferredRecover(msg.topic, _kept, 'RATE_LIMITED');\n\t\t\t\t\t\t\t\t\tsendDenied(ws, msg.topic, ref, 'RATE_LIMITED');\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\tif (!_recoverRevokedV && _wantsRecoverV) {\n\t\t\t\t\t\t\t\t\tconst _rEpochs = Number.isInteger(msg.recover.epoch) ? { [msg.topic]: msg.recover.epoch } : undefined;\n\t\t\t\t\t\t\t\t\t_cap = beginResumeCaptureV([msg.topic], ws);\n\t\t\t\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\t\t\t\tawait userHandlers.resume(wrapped, { sessionId: wrapped.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: msg.recover.offset }, lastSeenEpochs: _rEpochs, platform: wrapped.getUserData()[WS_PLATFORM] });\n\t\t\t\t\t\t\t\t\t} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }\n",
+				"ours": "\t\t\t\t\t\t\t\tif (!_recoverRevokedV && _wantsRecoverV) {\n\t\t\t\t\t\t\t\t\tconst _rEpochs = Number.isInteger(_recover.epoch) ? { [msg.topic]: _recover.epoch } : undefined;\n\t\t\t\t\t\t\t\t\t_cap = beginResumeCaptureV([msg.topic], ws);\n\t\t\t\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\t\t\t\tawait userHandlers.resume(wrapped, { sessionId: wrapped.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: wrapped.getUserData()[WS_PLATFORM] });\n\t\t\t\t\t\t\t\t\t} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\tconst ref = hasRefValue(msg.ref) ? msg.ref : null;\n\t\t\t\t\t\t\t\tif (deniesRefLessRecoverBatch({ hasResumeHook: userHandlers.resume, recover: msg.recover, ref })) {\n",
+				"ours": "\t\t\t\t\t\t\t\tconst ref = hasRefValue(msg.ref) ? msg.ref : null;\n\t\t\t\t\t\t\t\t// Every topic this frame names takes what a resume frame deferred to it,\n\t\t\t\t\t\t\t\t// handed back only by a refusal asking for a retry; see the single lane.\n\t\t\t\t\t\t\t\tconst _keptAll = takeDeferredRecovers(wrapped.getUserData(), msg.topics);\n\t\t\t\t\t\t\t\t// Refusals whose hand-back waits for the end of the frame.\n\t\t\t\t\t\t\t\t/** @type {Array<[string, unknown]>} */\n\t\t\t\t\t\t\t\tconst _handBack = [];\n\t\t\t\t\t\t\t\tif (deniesRefLessRecoverBatch({ hasResumeHook: userHandlers.resume, recover: msg.recover, ref })) {\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\tif (typeof msg.topics[i] === 'string') {\n\t\t\t\t\t\t\t\t\t\tsendDenied(ws, msg.topics[i], ref, 'BATCH_OVERFLOW');\n",
+				"ours": "\t\t\t\t\t\t\t\t\tif (typeof msg.topics[i] === 'string') {\n\t\t\t\t\t\t\t\t\t\tif (_keptAll !== null) { if (msg.topics.indexOf(msg.topics[i]) < 256) _handBack.push([msg.topics[i], 'BATCH_OVERFLOW']); else returnDeferredRecover(msg.topics[i], _keptAll.get(msg.topics[i]), 'BATCH_OVERFLOW'); }\n\t\t\t\t\t\t\t\t\t\tsendDenied(ws, msg.topics[i], ref, 'BATCH_OVERFLOW');\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\t\tfor (let i = Math.max(_headroomV, 0); i < valid.length; i++) {\n\t\t\t\t\t\t\t\t\t\t\tsendDenied(ws, valid[i], ref, authzDeniedV?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED');\n",
+				"ours": "\t\t\t\t\t\t\t\t\t\tfor (let i = Math.max(_headroomV, 0); i < valid.length; i++) {\n\t\t\t\t\t\t\t\t\t\t\tif (_keptAll !== null) { if (valid.indexOf(valid[i]) < Math.max(_headroomV, 0)) _handBack.push([valid[i], authzDeniedV?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED']); else returnDeferredRecover(valid[i], _keptAll.get(valid[i]), authzDeniedV?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED'); }\n\t\t\t\t\t\t\t\t\t\t\tsendDenied(ws, valid[i], ref, authzDeniedV?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED');\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\tlet _batchCap = null;\n\t\t\t\t\t\t\t\tif (msg.recover && typeof msg.recover === 'object') {\n\t\t\t\t\t\t\t\t\tfor (let i = 0; i < valid.length; i++) {\n",
+				"ours": "\t\t\t\t\t\t\t\tlet _batchCap = null;\n\t\t\t\t\t\t\t\tconst _explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;\n\t\t\t\t\t\t\t\tconst _kept = _explicitRecover === null && msg.recover === undefined && ref !== null ? _keptAll : null;\n\t\t\t\t\t\t\t\tif (_explicitRecover !== null || _kept !== null) {\n\t\t\t\t\t\t\t\t\tfor (let i = 0; i < valid.length; i++) {\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\t\tif (_denial !== null) continue;\n\t\t\t\t\t\t\t\t\t\tconst _rec = msg.recover[_t];\n\t\t\t\t\t\t\t\t\t\tif (wantsRecover({ hasResumeHook: userHandlers.resume, recover: _rec })) {\n",
+				"ours": "\t\t\t\t\t\t\t\t\t\tif (_denial !== null) continue;\n\t\t\t\t\t\t\t\t\t\tconst _rec = _explicitRecover !== null ? _explicitRecover[_t] : _kept.get(_t);\n\t\t\t\t\t\t\t\t\t\tif (wantsRecover({ hasResumeHook: userHandlers.resume, recover: _rec })) {\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t\tsendDenied(ws, topic, ref, denial);\n",
+				"ours": "\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t\tif (_keptAll !== null) _handBack.push([topic, denial]);\n\t\t\t\t\t\t\t\t\t\tsendDenied(ws, topic, ref, denial);\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\t\tsettleV();\n\t\t\t\t\t\t\t\t\t\tsendDenied(ws, topic, ref, 'RATE_LIMITED');\n",
+				"ours": "\t\t\t\t\t\t\t\t\t\tsettleV();\n\t\t\t\t\t\t\t\t\t\tif (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);\n\t\t\t\t\t\t\t\t\t\tsendDenied(ws, topic, ref, 'RATE_LIMITED');\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\tif (_batchCap) discardResumeCaptureV(_batchCap);\n\t\t\t\t\t\t\t\treturn;\n",
+				"ours": "\t\t\t\t\t\t\t\tif (_batchCap) discardResumeCaptureV(_batchCap);\n\t\t\t\t\t\t\t\t// The refusals collected above hand their offsets back now that the frame\n\t\t\t\t\t\t\t\t// is done, except for a topic this frame recovered through another entry\n\t\t\t\t\t\t\t\t// and now holds: its history went out, and the retry would replay it again.\n\t\t\t\t\t\t\t\tfor (let h = 0; h < _handBack.length; h++) {\n\t\t\t\t\t\t\t\t\tconst _hb = _handBack[h][0];\n\t\t\t\t\t\t\t\t\tif (_recoverSeqs !== null && Object.hasOwn(_recoverSeqs, _hb) && wrapped.getUserData()[WS_SUBSCRIPTIONS]?.has(_hb)) continue;\n\t\t\t\t\t\t\t\t\treturnDeferredRecover(_hb, _keptAll.get(_hb), _handBack[h][1]);\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\treturn;\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t// Mirror production: forward the per-topic epochs the\n\t\t\t\t\t\t\t\t// client presented (raw, parallel to lastSeenSeqs) so\n\t\t\t\t\t\t\t\t// the hook can compare each to platform.topicEpoch and\n",
+				"ours": "\t\t\t\t\t\t\t\t// Mirror production: forward the per-topic epochs the\n\t\t\t\t\t\t\t\t// client presented (parallel to lastSeenSeqs) so\n\t\t\t\t\t\t\t\t// the hook can compare each to platform.topicEpoch and\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\t: undefined;\n\t\t\t\t\t\t\t\t// Mirror production's grant filter: `resume` is\n\t\t\t\t\t\t\t\t// client-named and yields a topic's replay history,\n\t\t\t\t\t\t\t\t// so under the pure-grant model ungranted topics are\n\t\t\t\t\t\t\t\t// dropped before the hook sees them. Dev running a\n\t\t\t\t\t\t\t\t// looser rule than production is how an app ends up\n\t\t\t\t\t\t\t\t// developing against a gate that is not there.\n\t\t\t\t\t\t\t\tlet resumeSeqsV = msg.lastSeenSeqs;\n\t\t\t\t\t\t\t\tlet resumeEpochsV = lastSeenEpochs;\n\t\t\t\t\t\t\t\tif (SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !hasUserSubscribeHookV())) {\n\t\t\t\t\t\t\t\t\tconst ud = wrapped.getUserData();\n\t\t\t\t\t\t\t\t\tconst grants = ud[WS_SUBSCRIPTIONS];\n\t\t\t\t\t\t\t\t\tconst filterGranted = (map) => {\n\t\t\t\t\t\t\t\t\t\tconst allowed = Object.create(null);\n\t\t\t\t\t\t\t\t\t\tlet dropped = false;\n\t\t\t\t\t\t\t\t\t\tfor (const t of Object.keys(map)) {\n\t\t\t\t\t\t\t\t\t\t\tif (deniesUngrantedObserve(true, false, membershipUnconfirmed(ud, t) ? null : grants, t)) { dropped = true; continue; }\n\t\t\t\t\t\t\t\t\t\t\tallowed[t] = map[t];\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t\treturn dropped ? allowed : map;\n\t\t\t\t\t\t\t\t\t};\n\t\t\t\t\t\t\t\t\tresumeSeqsV = filterGranted(resumeSeqsV);\n\t\t\t\t\t\t\t\t\tif (resumeEpochsV) resumeEpochsV = filterGranted(resumeEpochsV);\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tif (userHandlers.resume) {\n\t\t\t\t\t\t\t\t\ttry {\n",
+				"ours": "\t\t\t\t\t\t\t\t\t: undefined;\n\t\t\t\t\t\t\t\t// Mirror production: the keys are authorized synchronously\n\t\t\t\t\t\t\t\t// before the hook sees them, and each refused key is told.\n\t\t\t\t\t\t\t\t// Dev running a looser rule than production is how an app\n\t\t\t\t\t\t\t\t// ends up developing against a gate that is not there.\n\t\t\t\t\t\t\t\tif (userHandlers.resume) {\n\t\t\t\t\t\t\t\t\tconst resumeUdV = wrapped.getUserData();\n\t\t\t\t\t\t\t\t\tconst resumePlatformV = resumeUdV[WS_PLATFORM];\n\t\t\t\t\t\t\t\t\tconst authorizedV = authorizeResumeTopics({\n\t\t\t\t\t\t\t\t\t\tud: resumeUdV,\n\t\t\t\t\t\t\t\t\t\tseqs: msg.lastSeenSeqs,\n\t\t\t\t\t\t\t\t\t\tepochs: lastSeenEpochs,\n\t\t\t\t\t\t\t\t\t\tallowNonAscii: ALLOW_NON_ASCII_TOPICS_V,\n\t\t\t\t\t\t\t\t\t\tallowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE_V,\n\t\t\t\t\t\t\t\t\t\tauthorizationInForce: SUBSCRIBE_AUTHZ_V || typeof userHandlers.subscribe === 'function' || typeof userHandlers.subscribeBatch === 'function'\n\t\t\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\t\t\tfor (let i = 0; i < authorizedV.refused.length; i++) {\n\t\t\t\t\t\t\t\t\t\tsendControlV(ws, replayDeniedFrame(authorizedV.refused[i][0], authorizedV.refused[i][1]));\n\t\t\t\t\t\t\t\t\t\t// Cut for blowing its control budget: nobody is left to answer.\n\t\t\t\t\t\t\t\t\t\tif (ws.readyState !== 1) return;\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\ttry {\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\t\t\tsessionId: msg.sessionId,\n\t\t\t\t\t\t\t\t\t\t\tlastSeenSeqs: resumeSeqsV,\n\t\t\t\t\t\t\t\t\t\t\tlastSeenEpochs: resumeEpochsV,\n\t\t\t\t\t\t\t\t\t\t\tplatform: wrapped.getUserData()[WS_PLATFORM]\n\t\t\t\t\t\t\t\t\t\t});\n",
+				"ours": "\t\t\t\t\t\t\t\t\t\t\tsessionId: msg.sessionId,\n\t\t\t\t\t\t\t\t\t\t\tlastSeenSeqs: authorizedV.seqs,\n\t\t\t\t\t\t\t\t\t\t\tlastSeenEpochs: authorizedV.epochs,\n\t\t\t\t\t\t\t\t\t\t\tplatform: resumePlatformV\n\t\t\t\t\t\t\t\t\t\t});\n"
 			}
 		]
 	},
@@ -2112,6 +2207,12 @@
 		"file": "test/fixture/src/hooks.ws.respawner.js"
 	},
 	{
+		"file": "test/fixture/src/hooks.ws.resume-authz.js"
+	},
+	{
+		"file": "test/fixture/src/hooks.ws.resume-open.js"
+	},
+	{
 		"file": "test/fixture/src/hooks.ws.resumespill.js"
 	},
 	{
@@ -2239,6 +2340,10 @@
 			{
 				"lead": "\t\t\t}\n\t\t}\n\t},\n\t// Probes spelled with an escape and with router syntax inside a segment,\n\t// for the catch-all's guard against other spellings of a mounted path.\n\tmountspelling: {\n",
 				"ours": "\t\t\t}\n\t\t}\n\t},\n\t// WebSocket and auth endpoints moved off their defaults on the adapter.\n\trouteconfig: {\n\t\tout: 'build-route-config',\n\t\thandler: './src/hooks.ws.route-config.js',\n\t\twebsocket: { path: '/socket', authPath: '/api/ws-auth', allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n\t// Probes spelled with an escape and with router syntax inside a segment,\n\t// for the catch-all's guard against other spellings of a mounted path.\n\tmountspelling: {\n"
+			},
+			{
+				"lead": "\t},\n\t// WebSocket and auth endpoints moved off their defaults on the adapter.\n",
+				"ours": "\t},\n\t// An app-owned `subscribe` hook plus an echoing `resume` hook, with the\n\t// wire-subscribe gate at its default, so the standalone resume frame's\n\t// topic decision is observable in the posture most apps run.\n\tresumeauthz: {\n\t\tout: 'build-resume-authz',\n\t\thandler: './src/hooks.ws.resume-authz.js',\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeRateLimit: 100\n\t\t}\n\t},\n\n\t// No subscribe hook and the gate off: the open posture, where any valid topic\n\t// may be resumed, with the groups plugin's namespace registered.\n\tresumeopen: {\n\t\tout: 'build-resume-open',\n\t\thandler: './src/hooks.ws.resume-open.js',\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeRateLimit: 100\n\t\t}\n\t},\n\n\t// WebSocket and auth endpoints moved off their defaults on the adapter.\n"
 			}
 		]
 	},
@@ -2627,6 +2732,26 @@
 			{
 				"lead": "\t\t\t'Binary conformance continues to require JSON fallback.',",
 				"ours": "\t\t\t'Binary conformance continues to require JSON fallback.',\n\t\t\t'The unanswered-recovery offset rule in section 7 applies to every lane ending, including network loss and slow-consumer resets.',"
+			},
+			{
+				"lead": "\t\texpect(bulletAt('- `subscribe-batch` caps')).toBe('- `subscribe-batch` caps at **256 topics per frame** and emits one `subscribed` / `subscribe-denied` ack per entry of `topics`, all sharing the one `ref`; a topic named twice is acked twice. The second entry is a duplicate if the first installed the subscription, and is judged on its own otherwise. Topics past the cap are NOT subscribed and are each answered `subscribe-denied` with reason `BATCH_OVERFLOW` (under the silent-mode rule above: a ref-less batch stays silent) - never dropped without a signal. A client MUST NOT exceed the cap; it SHOULD chunk instead. (The reference client chunks well below this, at 8000 bytes and 200 topics, to respect the control-frame ceiling of section 1.2.)');\n\t\texpect(bulletAt('- `recover` is resume-on-subscribe')).toBe('- `recover` is resume-on-subscribe (section 7). On `subscribe` it is a single `{offset, epoch?}`; on `subscribe-batch` it is a map keyed by topic, so recovery for many topics rides the same already-chunked batch instead of a separate whole-session `resume` frame that would overflow the control-frame ceiling. For each recover-tagged topic the server gap-fills the missed tail ahead of the first live frame, exactly as the `resume` frame does, and omits it for a topic the auth gate denied. A client that omits `recover` (or a server that does not implement it) is byte-identical to a plain subscribe. A `recover` outside that shape - not an object, or an `offset` that is not a non-negative integer - is treated as absent: the server performs the request as a plain subscribe, sends no history and acks it as one, and a server MUST NOT gap-fill for a `subscribe` or `subscribe-batch` that asks in any other way than the shape above; a client that wants its offset honoured sends that shape, with a number or string `ref`.');\n\t\texpect(bulletAt('- On resume, a topic\\'s gap-fill')).toBe('- On resume, a topic\\'s gap-fill frames precede its `subscribed` ack (or the whole-session `resumed`); on section 15\\'s carriage a gap-fill\\'s `__replay:` `end` may follow that ack (15.1).');\n",
+				"ours": "\t\texpect(bulletAt('- `subscribe-batch` caps')).toBe('- `subscribe-batch` caps at **256 topics per frame** and emits one `subscribed` / `subscribe-denied` ack per entry of `topics`, all sharing the one `ref`; a topic named twice is acked twice. The second entry is a duplicate if the first installed the subscription, and is judged on its own otherwise. Topics past the cap are NOT subscribed and are each answered `subscribe-denied` with reason `BATCH_OVERFLOW` (under the silent-mode rule above: a ref-less batch stays silent) - never dropped without a signal. A client MUST NOT exceed the cap; it SHOULD chunk instead. (The reference client chunks well below this, at 8000 bytes and 200 topics, to respect the control-frame ceiling of section 1.2.)');\n\t\texpect(bulletAt('- `recover` is resume-on-subscribe')).toBe('- `recover` is resume-on-subscribe (section 7). On `subscribe` it is a single `{offset, epoch?}`; on `subscribe-batch` it is a map keyed by topic, so recovery for many topics rides the same already-chunked batch instead of a separate whole-session `resume` frame that would overflow the control-frame ceiling. For each recover-tagged topic the server gap-fills the missed tail ahead of the first live frame, exactly as the `resume` frame does, and omits it for a topic the auth gate denied. A client that omits `recover` (or a server that does not implement it) is byte-identical to a plain subscribe, unless an earlier `resume` frame left an offset for the topic (section 3.5). A `recover` outside that shape - not an object, or an `offset` that is not a non-negative integer - is treated as absent: the server performs the request as a plain subscribe, sends no history and acks it as one, not even from an offset a `resume` frame left (the field is present, so section 3.5 does not apply), and a server MUST NOT gap-fill for a `subscribe` or `subscribe-batch` that asks in any other way than the shape above or section 3.5\\'s kept offset; a client that wants its offset honoured sends that shape, with a number or string `ref`.');\n\t\texpect(bulletAt('- On resume, a topic\\'s gap-fill')).toBe('- On resume, a topic\\'s gap-fill frames precede its `subscribed` ack (or the whole-session `resumed`); on section 15\\'s carriage a gap-fill\\'s `__replay:` `end` may follow that ack (15.1).');\n"
+			},
+			{
+				"lead": "\t\texpect(protocol.split('\\n').find((line) => line.startsWith('| `truncated` |'))).toBe('| `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15\\'s stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |');\n\t\texpect(protocol.split('\\n').find((line) => line.startsWith('| `denied` |'))).toBe('| `denied` | `{code, reqId?}` | Terminal: the resume-time subscribe was denied; `code` is the denial reason (section 3.2.2). |');\n\t\texpect(protocol.split('\\n').find((line) => line.startsWith('| `rehydrate` |'))).toBe('| `rehydrate` | `{epoch}` | Terminal: the reported epoch did not match the topic\\'s current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |');\n",
+				"ours": "\t\texpect(protocol.split('\\n').find((line) => line.startsWith('| `truncated` |'))).toBe('| `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15\\'s stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |');\n\t\texpect(protocol.split('\\n').find((line) => line.startsWith('| `denied` |'))).toBe('| `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |');\n\t\texpect(protocol.split('\\n').find((line) => line.startsWith('| `rehydrate` |'))).toBe('| `rehydrate` | `{epoch}` | Terminal: the reported epoch did not match the topic\\'s current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |');\n"
+			},
+			{
+				"lead": "\t\t// batch per entry, which the 15.7 count relies on.\n\t\texpect(flatProtocol).toContain('A `recover` outside that shape - not an object, or an `offset` that is not a non-negative integer - is treated as absent: the server performs the request as a plain subscribe, sends no history and acks it as one, and a server MUST NOT gap-fill for a `subscribe` or `subscribe-batch` that asks in any other way than the shape above; a client that wants its offset honoured sends that shape, with a number or string `ref`.');\n\t\texpect(flatProtocol).toContain('emits one `subscribed` / `subscribe-denied` ack per entry of `topics`, all sharing the one `ref`; a topic named twice is acked twice. The second entry is a duplicate if the first installed the subscription, and is judged on its own otherwise.');\n",
+				"ours": "\t\t// batch per entry, which the 15.7 count relies on.\n\t\texpect(flatProtocol).toContain('A `recover` outside that shape - not an object, or an `offset` that is not a non-negative integer - is treated as absent: the server performs the request as a plain subscribe, sends no history and acks it as one, not even from an offset a `resume` frame left (the field is present, so section 3.5 does not apply), and a server MUST NOT gap-fill for a `subscribe` or `subscribe-batch` that asks in any other way than the shape above or section 3.5\\'s kept offset; a client that wants its offset honoured sends that shape, with a number or string `ref`.');\n\t\texpect(flatProtocol).toContain('emits one `subscribed` / `subscribe-denied` ack per entry of `topics`, all sharing the one `ref`; a topic named twice is acked twice. The second entry is a duplicate if the first installed the subscription, and is judged on its own otherwise.');\n"
+			},
+			{
+				"lead": "\t\texpect(paragraphAt('For recognition as a `resume` frame, `sessionId` is a string and `lastSeenSeqs` is a non-null object (arrays also satisfy this recognition rule)')).toBe('For recognition as a `resume` frame, `sessionId` is a string and `lastSeenSeqs` is a non-null object (arrays also satisfy this recognition rule). A frame outside that shape is not acted on as a resume, follows section 1.4, and names no topic for sections 15.1 and 15.7. Unless the lane ends or the server refuses the frame under section 3.7, it MUST answer every recognized `resume` with `resumed`, even without a resume hook. The schema describes the canonical topic map clients send; array recognition is permissive input handling only.');\n\t\texpect(paragraphAt('A terminal event below ends only that recovery\\'s `msg` stream')).toBe('A terminal event below ends only that recovery\\'s `msg` stream. While the topic\\'s resume is unanswered, a standalone `truncated` can still follow `end` (with or without `truncated:true`), `denied` or `rehydrate`. A client MUST process that truncation even after a terminal event, until it has read the request\\'s `subscribed`, `subscribe-denied` or `resumed`; it acts on each truncation as described below.');\n",
+				"ours": "\t\texpect(paragraphAt('For recognition as a `resume` frame, `sessionId` is a string and `lastSeenSeqs` is a non-null object (arrays also satisfy this recognition rule)')).toBe('For recognition as a `resume` frame, `sessionId` is a string and `lastSeenSeqs` is a non-null object (arrays also satisfy this recognition rule). A frame outside that shape is not acted on as a resume, follows section 1.4, and names no topic for sections 15.1 and 15.7. Unless the lane ends or the server refuses the frame under section 3.7, it MUST answer every recognized `resume` with `resumed`, even without a resume hook. The schema describes the canonical topic map clients send; array recognition is permissive input handling only.');\n\t\t// The whole-session resume's keys are client-named; which ones a server\n\t\t// serves, which it keeps for the topic's next subscribe, and its answer to\n\t\t// each refusal before `resumed` are pinned whole.\n\t\texpect(paragraphAt('Each `lastSeenSeqs` key names a topic the client asks to recover')).toBe('Each `lastSeenSeqs` key names a topic the client asks to recover. The frame subscribes nothing, so a server that authorizes subscribes serves history at once only for topics the connection already holds. It may keep the offset and epoch of any other key. The next `subscribe` or `subscribe-batch` frame naming that topic on the connection takes them; one that carries a `ref` and no `recover` field at all (a `subscribe-batch` whose `recover` map leaves the topic out carries one) recovers the topic as if it carried `recover` (section 3.2), authorized and ordered by that subscribe. Whatever that frame does with the topic uses them up, unless it refuses the topic with a reason that asks the client to send the subscribe again: after `RATE_LIMITED` or `BATCH_OVERFLOW` they stay kept for the retry, unless the same frame recovered the topic through another entry and the connection holds it; for a topic one frame names twice the offset comes back once that frame has answered every entry. A later `resume` frame replaces what was kept. For each key it refuses outright the server sends the `__replay:{topic}` `denied` event (section 8.1) with the refusal reason as `code`, ahead of `resumed`, so the client drops that topic\\'s offset instead of reading the ack as covering it. `lastSeenEpochs` entries are read only for topics that are also `lastSeenSeqs` keys.');\n\t\texpect(paragraphAt('A terminal event below ends only that recovery\\'s `msg` stream')).toBe('A terminal event below ends only that recovery\\'s `msg` stream. While the topic\\'s resume is unanswered, a standalone `truncated` can still follow `end` (with or without `truncated:true`), `denied` or `rehydrate`. A client MUST process that truncation even after a terminal event, until it has read the request\\'s `subscribed`, `subscribe-denied` or `resumed`; it acts on each truncation as described below.');\n"
+			},
+			{
+				"lead": "\t\t\t'That holds for a `replay` request\\'s own `end` too: the offset is the cheap thing to drop, and a client cannot always tell a resume\\'s gap-fill from a replay.',\n\t\t\t'Not every backend emits every event: the in-memory backend signals truncation inline on `end` and never emits `denied` or `rehydrate`; clustered backends emit the standalone `truncated`, `denied`, and `rehydrate` forms.',\n\t\t\t'A standalone `truncated` can also arrive with no `end` after it, ahead of the frame that answers a topic\\'s resume - its `subscribed`, `subscribe-denied` or `resumed` - when the server could not deliver everything the topic was owed while its recovery was open (section 15.1 is one such case); a client acts on it the same way.'\n",
+				"ours": "\t\t\t'That holds for a `replay` request\\'s own `end` too: the offset is the cheap thing to drop, and a client cannot always tell a resume\\'s gap-fill from a replay.',\n\t\t\t'Not every backend emits every event: the in-memory backend signals truncation inline on `end` and never emits `denied` or `rehydrate` itself; clustered backends emit the standalone `truncated`, `denied`, and `rehydrate` forms, and the server sends `denied` for a `resume` key it refuses (section 3.5) whatever the backend.',\n\t\t\t'A standalone `truncated` can also arrive with no `end` after it, ahead of the frame that answers a topic\\'s resume - its `subscribed`, `subscribe-denied` or `resumed` - when the server could not deliver everything the topic was owed while its recovery was open (section 15.1 is one such case); a client acts on it the same way.'\n"
 			}
 		]
 	},
@@ -2746,6 +2871,35 @@
 	},
 	{
 		"file": "test/restart-supervisor.test.js"
+	},
+	{
+		"file": "test/resume-authorization-open-real.test.js",
+		"adaptations": [
+			{
+				"lead": "helpers/resume-authz-suite.js",
+				"ours": "helpers/resume-authorization-surfaces.js",
+				"all": true
+			}
+		]
+	},
+	{
+		"file": "test/resume-authorization-real.test.js",
+		"adaptations": [
+			{
+				"lead": "helpers/resume-authz-suite.js",
+				"ours": "helpers/resume-authorization-surfaces.js",
+				"all": true
+			}
+		]
+	},
+	{
+		"file": "test/resume-authorization.test.js",
+		"adaptations": [
+			{
+				"lead": "let uWS = null;\ntry { uWS = (await import('uWebSockets.js')).default; } catch { uWS = null; }\nif (!uWS && (process.env.REQUIRE_UWS === '1' || process.env.CI === 'true')) {\n\tthrow new Error('uWebSockets.js is not installed; these suites would skip and report PASSED.');\n}\nconst describeUWS = uWS ? describe : describe.skip;\n\n",
+				"ours": "const describeUWS = describe;\n\n"
+			}
+		]
 	},
 	{
 		"file": "test/resume-flush-caller-guard.test.js",

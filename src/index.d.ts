@@ -1664,17 +1664,38 @@ export interface GameDeniedFrame {
  * `replay.replay(ws, topic, sinceSeq, platform)` per entry.
  */
 export interface ResumeContext {
-	/** Session id the client received in the welcome envelope of its previous connection. */
+	/**
+	 * On the whole-session `resume` frame, the session id the client presents
+	 * from the welcome envelope of its previous connection; on a resubscribe
+	 * carrying `recover`, this connection's own session id. A presented id is
+	 * not verified: use it to correlate sessions, never as an identity or an
+	 * authorization.
+	 */
 	sessionId: string;
 	/**
 	 * Highest seq the client saw per topic before disconnecting. Topics
 	 * the client never received a message for are absent. Pass each
 	 * `(topic, sinceSeq)` to your replay buffer.
+	 *
+	 * The topics are named by the client. On a resubscribe carrying
+	 * `recover`, each has passed that subscribe's authorization; that includes
+	 * a subscribe recovering a topic a whole-session frame deferred to it. On
+	 * the whole-session `resume` frame, which subscribes nothing, each is a
+	 * topic the connection already holds or, with no authorization in force
+	 * (no `subscribe` / `subscribeBatch` export and `authorizeWireSubscribe`
+	 * off), any well-formed topic other than a plugin channel such as
+	 * `__group:*` it does not hold. Under an authorization the other topics
+	 * are kept: the next subscribe frame naming one takes it, and recovers it
+	 * only when that frame carries a `ref` and no `recover` field and is
+	 * allowed (a `RATE_LIMITED` or `BATCH_OVERFLOW` refusal leaves it kept for
+	 * the retry); your subscribe hook is not run for the frame. A refused topic is absent here and the client was told
+	 * (`__replay:{topic}` `denied` on the whole-session frame,
+	 * `subscribe-denied` on a resubscribe).
 	 */
 	lastSeenSeqs: Record<string, number>;
 	/**
-	 * Generation the client last saw per topic, keyed the same as
-	 * `lastSeenSeqs`. Compare each to `platform.topicEpoch(topic)`: on a
+	 * Generation the client last saw per topic, for topics that are also
+	 * in `lastSeenSeqs`. Compare each to `platform.topicEpoch(topic)`: on a
 	 * match the client's offset is valid and you gap-fill as usual; on a
 	 * mismatch the topic's seq space reset since the client last saw it
 	 * (a restart, or a per-topic authority bump), so re-read it from the
@@ -2079,11 +2100,16 @@ export interface WebSocketHandler<UserData = unknown> {
 	 *
 	 * The `lastSeenSeqs` object keys are topic names, values are the
 	 * highest `seq` the client received before disconnect. Topics the
-	 * client never received a message for are absent.
+	 * client never received a message for are absent. The client names
+	 * these topics, and the server has already decided which of them this
+	 * connection may read before calling this hook (see
+	 * `ResumeContext.lastSeenSeqs`).
 	 *
-	 * The hook may be async. While it runs, the server buffers any live frame
-	 * published to a recovering topic and flushes it once the connection goes
-	 * live, so a message that lands mid-resume is never lost. Return the highest
+	 * The hook may be async. On a resubscribe carrying `recover`, while it runs
+	 * the server buffers any live frame published to a recovering topic and
+	 * flushes it once the connection goes live, so a message that lands
+	 * mid-resume is never lost. On the whole-session frame a topic may already
+	 * be live and nothing is held back, so the client orders by `seq`. Return the highest
 	 * `seq` you delivered per topic - a `{ [topic]: seq }` map, or a bare number
 	 * for a single-topic resume - and the server de-duplicates those buffered
 	 * frames against it exactly. Return nothing and they are still delivered, but
