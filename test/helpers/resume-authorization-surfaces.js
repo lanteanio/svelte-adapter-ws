@@ -421,6 +421,19 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					expect(lastDenied).toBeLessThan(order.findIndex((f) => f?.type === 'resumed'));
 				});
 
+				it('stops before the resume hook when a refusal closes the connection', async () => {
+					const c = await client();
+					const sessionId = 'closing-' + surface + '-' + ++nonce;
+					c.send({ type: 'exhaust-control' });
+					expect(await c.waitFor((f) => f?.event === 'control-exhausted', 2000)).not.toBeNull();
+					const closed = new Promise((resolve) => c.ws.once('close', resolve));
+					c.send({ type: 'resume', sessionId, lastSeenSeqs: { '__reserved': 0 } });
+					expect(await closed).toBe(4429);
+					const probe = await client();
+					probe.send({ type: 'resume-count', prefix: sessionId });
+					const counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === sessionId, 2000);
+					expect(counted?.parsed.data.count).toBe(0);
+				});
 			} else {
 				it('serves any valid topic, held or not, when no authorization is in force', async () => {
 					const c = await client();

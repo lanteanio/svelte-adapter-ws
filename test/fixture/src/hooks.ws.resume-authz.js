@@ -80,6 +80,12 @@ export async function message(ws, { data, platform }) {
 		platform.send(ws, 'probe', 'count', { nonce: msg.nonce, count: platform.subscribers(msg.topic) });
 	}
 
+	// Give this connection an exhausted window before its next control reply.
+	if (msg.type === 'exhaust-control') {
+		ud[Symbol.for('adapter-uws.ws.control-budget')] = () => false;
+		platform.send(ws, 'probe', 'control-exhausted', null);
+	}
+
 	// How many times the resume hook ran for session ids with this prefix.
 	if (msg.type === 'resume-count') {
 		let count = 0;
