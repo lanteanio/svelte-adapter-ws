@@ -137,11 +137,16 @@ the indicated major.
 | kit3-floor | 3.0.0 | 5.57.1 | 8.0.12 | 7.0.0 | 8.18.0 |
 | kit3 | 3.x | 5.x | 8.x | 7.x | 8.x |
 
-Run one profile locally with `npm run test:peers -- kit2-floor`. The table
-includes historical Vite releases needed by the declared framework floors.
-Vite publishes a rolling support window. Svelte, SvelteKit and ws have no
-fixed calendar EOL dates in this table. Node EOL dates and the next support
-review are recorded in [the CI support table](.github/ci-support.json).
+Run one profile locally with `npm run test:peers -- kit2-floor`. The two
+Vite 5 profiles cover older applications. Vite 5 left the upstream support
+window when Vite 8 shipped on March 12, 2026. The rolling Vite 6, 7 and 8
+profiles follow the security, important-fix and current release lines. Exact
+floors exercise compatibility with the earliest declared versions.
+[Vite release policy](https://vite.dev/releases) and [Vite 8 release](https://vite.dev/blog/announcing-vite8).
+
+The CI support table records Node's published EOL dates and the next review.
+For SvelteKit, Svelte and ws, `unscheduled` means the cited upstream policies
+give no calendar EOL for that major. [CI support table](.github/ci-support.json).
 
 ## Usage
 

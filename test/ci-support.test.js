@@ -60,10 +60,40 @@ describe('supported runtime and application CI', () => {
 			expect(part).toMatch(/^\^\d+\.\d+\.\d+$/);
 			return part.slice(1);
 		})]));
-		floors.vite = support.viteFloors;
+		// Kit declares Vite compatibility. Its prerelease floors are exercised at
+		// the first stable release of that major.
+		const kit = JSON.parse(read('node_modules/@sveltejs/kit/package.json'));
+		floors.vite = kit.peerDependencies.vite.split(' || ').map(part => {
+			const floor = /^\^(\d+\.\d+\.\d+)(?:-[\w.-]+)?$/.exec(part);
+			expect(floor, part).toBeTruthy();
+			return floor[1];
+		});
 		for (const [field, versions] of Object.entries(floors)) {
-			const tested = Object.values(support.profiles).map(profile => profile[field]);
-			expect(new Set(tested.map(version => version.split('.')[0]))).toEqual(new Set(versions.map(version => version.split('.')[0])));
+			const profiles = Object.entries(support.profiles);
+			const tested = profiles.map(([, profile]) => profile[field]);
+			const majors = new Set(versions.map(version => version.split('.')[0]));
+			const lifecycle = support.lifecycle[field];
+			expect(lifecycle.source).toMatch(/^https:\/\//);
+			expect(new Set(Object.keys(lifecycle.lines))).toEqual(majors);
+			expect(new Set(tested.map(version => version.split('.')[0]))).toEqual(majors);
+			for (const major of majors) {
+				const line = lifecycle.lines[major];
+				if (line.eol !== null) expect(line.eol).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+				if (field === 'vite') {
+					const age = Math.max(...majors) - Number(major);
+					const tiers = ['current', 'important-fix-backports', 'security-backports'];
+					expect(line.status).toBe(tiers[age] ?? 'compatibility-only');
+				} else {
+					expect(line.status).toBe(line.eol === null ? 'unscheduled' : 'scheduled');
+				}
+				if (line.status === 'compatibility-only') {
+					expect(line.eol !== null && line.eol <= today).toBe(true);
+					const using = profiles.filter(([, profile]) => profile[field].split('.')[0] === major);
+					expect(using.map(([name]) => name).sort()).toEqual([...line.profiles].sort());
+				} else {
+					expect(line.eol === null || line.eol > today, field + ' ' + major + ' EOL').toBe(true);
+				}
+			}
 			for (const floor of versions) {
 				expect(tested, field + ' floor').toContain(floor);
 				expect(tested, field + ' rolling').toContain(floor.split('.')[0] + '.x');
