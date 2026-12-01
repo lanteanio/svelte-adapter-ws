@@ -243,6 +243,10 @@ export function createRequestHeadExecutor(parser, socket) {
 		beginRead: closes.beginRead,
 		endRead: closes.endRead,
 		get boundary() { return mode === 'head' && pending === null; },
+		/** @param {number} length */
+		ownsBodyBytes(length) {
+			return (mode === 'body' || mode === 'chunk-data') && remaining >= length;
+		},
 		restore() { clearPending(); closes.clear(); if (parser.socket === socket) parser.onIncoming = originalIncoming; },
 		execute(data, trailingBytes = 0) {
 			if (stopped) return data.length;

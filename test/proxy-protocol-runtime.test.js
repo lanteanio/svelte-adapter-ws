@@ -31,13 +31,17 @@ function frame(source = '203.0.113.99', { version = 0x21, family = 0x11, length 
 	return data;
 }
 const get = (extra = '', close = true) => Buffer.from(`GET /address HTTP/1.1\r\nHost: example.test\r\n${extra}${close ? 'Connection: close\r\n' : ''}\r\n`);
-async function exchange(rt, chunks, secure = false) {
+async function exchange(rt, chunks, secure = false, afterWrite) {
 	return new Promise((resolve, reject) => {
 		const received = [];
 		const socket = secure ? tls.connect({ host: '127.0.0.1', port: rt.port, rejectUnauthorized: false }) : net.connect(rt.port, '127.0.0.1');
 		const timer = setTimeout(() => { socket.destroy(); reject(new Error('socket timeout')); }, 4000);
 		socket.on(secure ? 'secureConnect' : 'connect', async () => {
-			for (const chunk of chunks) { socket.write(chunk); if (chunks.length > 1) await new Promise((r) => setTimeout(r, 3)); }
+			for (const chunk of chunks) {
+				socket.write(chunk);
+				if (afterWrite) await afterWrite(chunk, socket);
+				else if (chunks.length > 1) await new Promise((r) => setTimeout(r, 3));
+			}
 		});
 		socket.on('data', (chunk) => { received.push(chunk); const raw = Buffer.concat(received).toString(); if (raw.startsWith('HTTP/1.1 101 ') && raw.includes('\r\n\r\n')) socket.destroy(); });
 		socket.on('error', (error) => { if (error.code !== 'ECONNRESET') reject(error); });
@@ -86,6 +90,50 @@ describe('PROXY protocol on the production transport', () => {
 		const bytes = frame();
 		const raw = await exchange(rt, [Buffer.concat([get('', false), bytes.subarray(0, 3)]), Buffer.concat([bytes.subarray(3), get()])]);
 		expect(bodies(raw).map((b) => b.ip)).toEqual(['127.0.0.1', '203.0.113.99']);
+	});
+	it.each(['fixed-length', 'chunked'])('skips preamble searches in reads owned by a %s body', async (framing) => {
+		const rt = await boot({ PROXY_PROTOCOL: '1' });
+		const prefix = Buffer.from('\r\n\r\n');
+		const payloads = [Buffer.alloc(64 * 1024, 97), Buffer.from('b\r\n\r\nc\r\n\r')];
+		const searches = new Map(payloads.map((bytes) => [bytes, 0]));
+		const content = Buffer.concat(payloads);
+		const chunked = framing === 'chunked';
+		const framingHeader = chunked ? 'Transfer-Encoding: chunked' : 'Content-Length: ' + content.length;
+		const chunks = [Buffer.from('POST /address HTTP/1.1\r\nHost: example.test\r\n' + framingHeader + '\r\n\r\n')];
+		if (chunked) chunks.push(Buffer.from(content.length.toString(16) + '\r\n'));
+		chunks.push(...payloads);
+		if (chunked) chunks.push(Buffer.from('\r'), Buffer.from('\n0\r\n\r\n'));
+		const next = frame('198.51.100.8');
+		chunks.push(next.subarray(0, 3), Buffer.concat([next.subarray(3), get()]));
+
+		// Wait for each write to reach the real HTTP parser before sending the
+		// next one. TCP may fragment a body write; every fragment is counted.
+		let pending;
+		rt.handler.server.on('connection', (socket) => {
+			const parser = socket.parser;
+			const execute = parser.execute;
+			parser.execute = function (data) {
+				if (socket.remotePort !== pending?.port) return execute.call(this, data);
+				const chunk = pending.chunk;
+				if (searches.has(chunk)) {
+					data.indexOf = function (needle, ...args) {
+						if (Buffer.isBuffer(needle) && needle.equals(prefix)) searches.set(chunk, searches.get(chunk) + 1);
+						return Buffer.prototype.indexOf.call(this, needle, ...args);
+					};
+				}
+				const result = execute.call(this, data);
+				pending.remaining -= data.length;
+				if (pending.remaining === 0) pending.resolve();
+				return result;
+			};
+		});
+		const raw = await exchange(rt, chunks, false, (chunk, client) => new Promise((resolve) => {
+			pending = { chunk, port: client.localPort, remaining: chunk.length, resolve };
+		}));
+		const replies = bodies(raw);
+		expect(replies.map((reply) => reply.ip)).toEqual(['127.0.0.1', '198.51.100.8']);
+		expect(Buffer.from(replies[0].body).equals(content)).toBe(true);
+		expect([...searches.values()]).toEqual([0, 0]);
 	});
 	it('keeps preamble bytes in fixed-length and chunked request bodies', async () => {
 		const rt = await boot({ PROXY_PROTOCOL: '1' });

@@ -76,11 +76,12 @@ export function installProxyProtocolSocket(socket) {
 	parser.execute = function (data) {
 		heads.beginRead();
 		const atBoundary = pending === null && boundary && refusedBytes === 0;
-		const plain = atBoundary && heads.boundary ? plainHeadCount(data) : 0;
-		let held = plain > 1;
-		if (plain === 0) {
+		const headBoundary = heads.boundary;
+		const plain = atBoundary && headBoundary ? plainHeadCount(data) : 0;
+		let held = !headBoundary || plain > 1;
+		if (!held && plain === 0) {
 			const firstHead = data.indexOf(PREFIX);
-			held = !heads.boundary || firstHead >= 0 && firstHead + 4 < data.length;
+			held = firstHead >= 0 && firstHead + 4 < data.length;
 		}
 		if (held) beginHttpRead(socket);
 		let parserFailed = false;
@@ -133,7 +134,9 @@ export function installProxyProtocolSocket(socket) {
 					continue;
 				}
 
-				let next = data.indexOf(PREFIX, offset);
+				// The head reader owns this entire suffix until the fixed body or
+				// chunk ends. Only a read crossing that boundary needs a search.
+				let next = heads.ownsBodyBytes(data.length - offset) ? data.length : data.indexOf(PREFIX, offset);
 				if (next < 0) {
 					// A signature may straddle reads. Split off a matching tail,
 					// then ask the HTTP parser whether it starts a new request.
