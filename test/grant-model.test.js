@@ -298,13 +298,18 @@ describe('grant-model wiring - source guards', () => {
 		// or `const allowed = true;` with the guard voided, leaves it byte-identical.
 		// The block pins the line that owns the call and the line that consumes
 		// the verdict together with it.
-		const strictTap = [
-			'const allowed = await authorizeDerivedSubscribe(ws, topic, () =>',
-			'platform.checkSubscribe(ws, topic, { requireGrant: true })',
+		// Both plugins hand the check's reason back to their subscribe hooks,
+		// which answer a wire subscribe to the tap channel with it.
+		const presenceTap = [
+			'const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>',
+			'(reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }))',
 			');',
-			'if (!allowed) return;'
+			"if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';"
 		];
-		expectStatementBlock(presenceSrc, strictTap, 'presence asks for the stricter gate and acts on its answer');
+		expectStatementBlock(presenceSrc, presenceTap, 'presence asks for the stricter gate and acts on its answer');
+		// Cursor shares one admission between the observer lane and the trusted
+		// attach, so the grant requirement is the argument: only the observer
+		// passes it.
 		const cursorTap = [
 			'const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {',
 			'const authorized = await authorizeDerivedSubscribe(ws, topic, async () =>',

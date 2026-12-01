@@ -376,6 +376,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In-memory presence passes `relay: false` alongside `seq: false` on both
+  `platform.publishWire` and `platform.publish` so diffs and heartbeats stay
+  local to the worker that owns those connections. In multi-worker clusters,
+  one worker's anonymous `__conn:N` heartbeats or departures and keyed
+  multi-connection leaves no longer overwrite or delete members on another
+  worker.
+
+- Presence `maxTopics` eviction removes every evicted participant's `wsTopics`
+  entry (deleting empty per-connection maps and freeing `maxConnections` and
+  `maxTopicsPerConnection` capacity), cancels held grace timers, folds any
+  buffered leaves for the evicted topic into one immediate leave diff covering
+  every visible live and held member (discarding superseded buffered joins and
+  updates), runs eviction reentrancy-safely before committing new topic
+  membership, and unsubscribes non-observer participants from
+  `__presence:<topic>` while keeping `sync` observers subscribed.
+
 - Plugin option and rate-limit key errors describe the kind of value supplied
   and omit the supplied contents.
 

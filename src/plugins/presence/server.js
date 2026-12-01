@@ -42,6 +42,15 @@ import { encodePresence, PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION } from './
 import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../../runtime/runtime.js';
 import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe } from '../../runtime/utils.js';
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
+import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
+import { mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
+
+/** The keys createPresence reads; anything else draws one unknown-key warning. */
+const PRESENCE_OPTION_KEYS = new Set([
+	'key', 'select', 'heartbeat', 'maxConnections', 'maxTopics', 'binary', 'transient',
+	'topicThrottle', 'maxFieldsBytes', 'maxTotalFieldsBytes', 'maxTopicsPerConnection', 'clientUpdateFields',
+	'grace'
+]);
 
 /**
  * @typedef {Object} PresenceOptions
@@ -98,6 +107,16 @@ import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEP
  *   stuck indicator. Typical: `['typing', 'selection']`. Identity fields (from
  *   `select`) and durable `update()` fields not listed here ride the snapshot
  *   normally. Default: none (every `update()` field is durable).
+ * @property {number} [grace=0] - Milliseconds a member whose last connection
+ *   dropped stays in the roster before its `leave` goes out. A connection that
+ *   joins the topic under the same presence key inside that window takes the
+ *   entry back with no leave or join diff, so a network blip does not flap the
+ *   roster. Applies only through `hooks.close`, and only for a close code a
+ *   drop, a navigation, a server fault, a server restart or native recovery produces
+ *   (`mayHoldAfterClose` from `svelte-adapter-ws/connection` decides); the
+ *   client's 4410 leave, a refusal or revocation code, an explicit `leave()`,
+ *   an unsubscribe and a connection without its own key field leave at once.
+ *   Held members count against `maxConnections`. 0 (default) leaves at once.
  * @property {number} [topicThrottle=16] - Minimum gap in milliseconds between
  *   two diff publishes for a topic. The byte caps bound how much state one user
  *   can retain; this bounds how often it is re-broadcast, which is the other
@@ -134,6 +153,8 @@ import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEP
  *   Automatically ignores `__`-prefixed internal topics. Idempotent.
  * @property {(ws: any, platform: import('../../index.js').Platform) => void} leave -
  *   Remove a connection from all topics. Call this from your `close` hook.
+ * @property {(topic: string, key: string) => boolean} releaseHeld -
+ *   Release one grace-held roster key and attempt to publish its leave at once.
  * @property {(ws: any, topic: string, platform: import('../../index.js').Platform) => void} sync -
  *   Send the current presence list to a single connection without joining.
  *   Use this for admin dashboards or observers who want to see presence
@@ -163,55 +184,6 @@ import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEP
  * @property {{ subscribe: Function, unsubscribe: Function, close: Function }} hooks -
  *   Ready-made WebSocket hooks. subscribe handles join, unsubscribe removes
  *   from a single topic, close removes from all topics.
- */
-
-/**
- * Create a presence tracker.
- *
- * @param {PresenceOptions} [options]
- * @returns {PresenceTracker}
- *
- * @example
- * ```js
- * // src/lib/server/presence.js
- * import { createPresence } from 'svelte-adapter-ws/plugins/presence';
- *
- * export const presence = createPresence({
- *   key: 'id',
- *   select: (userData) => ({ id: userData.id, name: userData.name })
- * });
- * ```
- *
- * @example
- * ```js
- * // src/hooks.ws.js - zero-config (just spread hooks)
- * import { presence } from '$lib/server/presence';
- *
- * export const { subscribe, unsubscribe, close } = presence.hooks;
- * ```
- *
- * @example
- * ```js
- * // src/hooks.ws.js - with custom logic
- * import { presence } from '$lib/server/presence';
- *
- * export function subscribe(ws, topic, ctx) {
- *   if (topic === 'vip' && !ws.getUserData().isVip) return false;
- *   presence.hooks.subscribe(ws, topic, ctx);
- * }
- *
- * export const { unsubscribe, close } = presence.hooks;
- * ```
- *
- * @example
- * ```js
- * // +page.server.js - server-side presence for SSR
- * import { presence } from '$lib/server/presence';
- *
- * export async function load() {
- *   return { users: presence.list('room'), online: presence.count('room') };
- * }
- * ```
  */
 
 /**
@@ -363,7 +335,67 @@ function makeDefaultPresenceSelect(keyField) {
 	};
 }
 
+/**
+ * Create a presence tracker.
+ *
+ * @param {PresenceOptions} [options]
+ * @returns {PresenceTracker}
+ *
+ * @example
+ * ```js
+ * // src/lib/server/presence.js
+ * import { createPresence } from 'svelte-adapter-ws/plugins/presence';
+ *
+ * export const presence = createPresence({
+ *   key: 'id',
+ *   select: (userData) => ({ id: userData.id, name: userData.name })
+ * });
+ * ```
+ *
+ * @example
+ * ```js
+ * // src/hooks.ws.js - zero-config (just spread hooks)
+ * import { presence } from '$lib/server/presence';
+ *
+ * export const { subscribe, unsubscribe, close } = presence.hooks;
+ * ```
+ *
+ * @example
+ * ```js
+ * // src/hooks.ws.js - with custom logic
+ * import { presence } from '$lib/server/presence';
+ *
+ * export function subscribe(ws, topic, ctx) {
+ *   if (topic === 'vip' && !ws.getUserData().isVip) return false;
+ *   return presence.hooks.subscribe(ws, topic, ctx);
+ * }
+ *
+ * export const { unsubscribe, close } = presence.hooks;
+ * ```
+ *
+ * @example
+ * ```js
+ * // +page.server.js - server-side presence for SSR
+ * import { presence } from '$lib/server/presence';
+ *
+ * export async function load() {
+ *   return { users: presence.list('room'), online: presence.count('room') };
+ * }
+ * ```
+ */
 export function createPresence(options = {}) {
+	// null means "not set" for every option, as in the adapter's own config.
+	options = readPluginOptions(options, {
+		factory: 'createPresence',
+		types: 'PresenceOptions in svelte-adapter-ws/plugins/presence',
+		known: PRESENCE_OPTION_KEYS
+	});
+	// Checked here rather than at the first join, where a non-function select
+	// would only fail once a user is already connecting.
+	if (options.select !== undefined && typeof options.select !== 'function') {
+		throw new Error('presence: select must be a function');
+	}
+	assertStringArrayOption('presence: transient', options.transient);
 	const keyField = options.key || 'id';
 	const select = options.select || makeDefaultPresenceSelect(keyField);
 
@@ -390,6 +422,7 @@ export function createPresence(options = {}) {
 	if (typeof heartbeatMs !== 'number' || !Number.isFinite(heartbeatMs) || heartbeatMs < 0) {
 		throw new Error('presence: heartbeat must be a non-negative number');
 	}
+	assertTimerCeiling('presence: heartbeat', heartbeatMs);
 	// `heartbeat: 0` is only half a decision, and the other half lives on the
 	// client where this constructor cannot see it. Diffs carry no sequence, so
 	// the heartbeat is both the refresh that holds an entry inside the client's
@@ -413,6 +446,11 @@ export function createPresence(options = {}) {
 	const maxConnections = options.maxConnections ?? 1_000_000;
 	const maxTopics = options.maxTopics ?? 1_000_000;
 	const maxTopicsPerConnection = options.maxTopicsPerConnection ?? 100;
+	const graceMs = options.grace ?? 0;
+	if (typeof graceMs !== 'number' || !Number.isFinite(graceMs) || graceMs < 0) {
+		throw new Error('presence: grace must be a non-negative number');
+	}
+	assertTimerCeiling('presence: grace', graceMs);
 
 	if (!Number.isInteger(maxConnections) || maxConnections < 1) {
 		throw new Error('presence: maxConnections must be a positive integer');
@@ -456,20 +494,19 @@ export function createPresence(options = {}) {
 	if (typeof topicThrottle !== 'number' || !Number.isFinite(topicThrottle) || topicThrottle < 0) {
 		throw new Error('presence: topicThrottle must be a non-negative number');
 	}
+	assertTimerCeiling('presence: topicThrottle', topicThrottle);
 
 	// Wire presence-update frames are fail closed: without an explicit
 	// allowlist they cannot add durable or transient fields. Direct server calls
 	// retain the reserved-name guard for compatibility. When configured, the
 	// allowlist applies to both paths and is the deliberate escape hatch for an
 	// app that accepts a client-owned display field such as `role`.
-	if (options.clientUpdateFields !== undefined && !Array.isArray(options.clientUpdateFields)) {
-		// A bare string is the obvious typo. Silently treating it as the omitted
-		// fail-closed default would make the requested client update disappear,
-		// so this stays loud like every other malformed option here.
-		throw new Error('presence: clientUpdateFields must be an array of field names');
-	}
+	// A bare string is the obvious typo. Silently treating it as the omitted
+	// fail-closed default would make the requested client update disappear, so
+	// it is refused, and so is a non-string entry, which could never match.
+	assertStringArrayOption('presence: clientUpdateFields', options.clientUpdateFields);
 	const clientUpdateFields = Array.isArray(options.clientUpdateFields)
-		? new Set(options.clientUpdateFields.filter((f) => typeof f === 'string'))
+		? new Set(options.clientUpdateFields)
 		: null;
 	// The allowlist is an escape hatch for identity-ish names an app really
 	// does let clients write (a display `role`). It is NOT a way to opt into
@@ -568,10 +605,8 @@ export function createPresence(options = {}) {
 
 	// The platform reaches this plugin only per call (emit/emitTo receive it), never
 	// at construction, so the codec is registered with the platform's wire-codec
-	// registry lazily on first wire use. That lets the cross-worker relay re-derive
-	// the codec and re-encode presence binary for subscribers on other workers,
-	// instead of degrading them to JSON. One registration per platform; a no-op on a
-	// platform without the registry (the unit-test mock) or when binary is off.
+	// registry lazily on first wire use. One registration per platform; a no-op on
+	// a platform without the registry (the unit-test mock) or when binary is off.
 	let wireCodecRegistered = false;
 	function registerWireCodecOnce(platform) {
 		if (wireCodecRegistered || !wireCodec) return;
@@ -588,11 +623,7 @@ export function createPresence(options = {}) {
 	// a disconnected typer leaves no stuck indicator. Identity fields (from
 	// `select`) are unaffected. Dynamic fields set via `update()` that are NOT
 	// tagged transient are durable and ride the snapshot like identity fields.
-	const transientFields = new Set(
-		Array.isArray(options.transient)
-			? options.transient.filter((f) => typeof f === 'string')
-			: []
-	);
+	const transientFields = new Set(Array.isArray(options.transient) ? options.transient : []);
 
 	/**
 	 * The public presence value for a user: the identity `data` (from `select`)
@@ -641,15 +672,22 @@ export function createPresence(options = {}) {
 		// whose consistency is re-established by the state snapshot on join,
 		// so they make no monotonic promise and must not consume per-worker
 		// topic counters that would fork across a multi-worker relay.
+		//
+		// `relay: false` keeps in-memory presence strictly local to the worker
+		// that owns those connections: each worker maintains its own roster
+		// map and per-connection `__conn:N` counter, so relaying diffs or
+		// heartbeats across workers would overwrite or remove another worker's
+		// anonymous or multi-tab members. Cluster-wide presence uses the
+		// Redis-backed variant in `svelte-adapter-uws-extensions`.
 		if (wireCodec && typeof platform.publishWire === 'function') {
 			registerWireCodecOnce(platform);
 			// Presence frames are low-frequency (a diff on join/leave; one heartbeat
 			// per interval), so opting into permessage-deflate is a cheap bandwidth
 			// win - the opposite of the 60 Hz cursor hot path, which stays
 			// uncompressed. No-op unless a compressor is configured.
-			platform.publishWire(fullTopic, event, data, wireCodec, { compress: true, seq: false });
+			platform.publishWire(fullTopic, event, data, wireCodec, { compress: true, seq: false, relay: false });
 		} else {
-			platform.publish(fullTopic, event, data, { seq: false });
+			platform.publish(fullTopic, event, data, { seq: false, relay: false });
 		}
 	}
 
@@ -673,6 +711,19 @@ export function createPresence(options = {}) {
 	// Auto-generated ID counter for connections without a key field
 	let connCounter = 0;
 
+	// Monotonic generation bumped by clear() so an in-flight join() whose
+	// maxTopics eviction reentrantly called clear() aborts cleanly instead of
+	// writing an orphaned entry into the cleared tracker.
+	let clearEpoch = 0;
+
+	/**
+	 * Active join() calls currently inside the maxTopics eviction loop. Checked
+	 * by leaveAll() so a reentrant close/leave of the joining socket during
+	 * eviction's synchronous emit() aborts the outer join cleanly.
+	 * @type {Array<{ ws: any, left: boolean }>}
+	 */
+	const evictingJoins = [];
+
 	/**
 	 * Platform reference, captured on first use of join/leave/sync.
 	 * Needed by the heartbeat timer to publish without a hook context.
@@ -685,7 +736,10 @@ export function createPresence(options = {}) {
 
 	/**
 	 * Per-connection state: which topics they've joined and their key on each.
-	 * @type {Map<any, Map<string, { key: string, data: Record<string, any> }>>}
+	 * `matchable` is true when the key came from the selected key field, so a
+	 * later connection can be recognised as the same member; a per-connection
+	 * fallback key never can.
+	 * @type {Map<any, Map<string, { key: string, data: Record<string, any>, matchable: boolean }>>}
 	 */
 	const wsTopics = new Map();
 
@@ -698,9 +752,29 @@ export function createPresence(options = {}) {
 	 * `fieldsBytes` is the running serialized size of `fields`, enforced against
 	 * the `maxTotalFieldsBytes` budget by `update()` (meaningful only once
 	 * `fields` is allocated).
-	 * @type {Map<string, Map<string, { data: Record<string, any>, fields: Record<string, any> | null, fieldsBytes: number, count: number }>>}
+	 * `held` is the grace timer while a member with no connection left waits for
+	 * a reconnect (count 0), otherwise null.
+	 * @type {Map<string, Map<string, { data: Record<string, any>, fields: Record<string, any> | null, fieldsBytes: number, count: number, held?: any }>>}
 	 */
 	const topicPresence = new Map();
+
+	/**
+	 * Reverse index from topic to the live connections that currently hold a
+	 * participant entry for it in `wsTopics`. Kept in lockstep with `wsTopics`
+	 * so `maxTopics` eviction cleans up only the evicted topic's connections
+	 * without scanning every connection on the server.
+	 * @type {Map<string, Set<any>>}
+	 */
+	const topicSockets = new Map();
+
+	/**
+	 * Members held by the grace window, oldest hold first. A held member has no
+	 * connection left, so the per-connection cap cannot see it through
+	 * `wsTopics`; it counts here instead, and connections plus held members
+	 * together stay within `maxConnections`.
+	 * @type {Map<object, { topic: string, key: string, platform: any }>}
+	 */
+	const heldMembers = new Map();
 
 	/**
 	 * Sync-observer interest: Map<ws, Set<topic>>. A socket becomes an observer
@@ -860,9 +934,9 @@ export function createPresence(options = {}) {
 
 	/**
 	 * Resolve the dedup key from selected data.
-	 * Falls back to a unique connection ID if the key field is missing.
+	 * Return null when the membership needs a generated key.
 	 * @param {Record<string, any>} data
-	 * @returns {string}
+	 * @returns {string | null}
 	 */
 	function resolveKey(data) {
 		if (data && Object.prototype.hasOwnProperty.call(data, keyField) && data[keyField] != null) {
@@ -878,11 +952,13 @@ export function createPresence(options = {}) {
 			// roster, just not deduped with its other tabs (same as a missing
 			// key field).
 			if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
-				return '__conn:' + (++connCounter);
+				return null;
 			}
-			return key;
+			// Generated keys use __conn:<number>. Escape this prefix on all
+			// selected keys, including ones already starting with __conn:user:.
+			return key.startsWith('__conn:') ? '__conn:user:' + key : key;
 		}
-		return '__conn:' + (++connCounter);
+		return null;
 	}
 
 	/**
@@ -922,12 +998,19 @@ export function createPresence(options = {}) {
 	 * @param {string} topic
 	 * @param {Map<string, { key: string, data: Record<string, any> }>} connTopics
 	 * @param {import('../../index.js').Platform} platform
+	 * @param {boolean} [graceful] - the connection dropped without saying it
+	 *   left; hold a matchable member for `grace` ms instead of removing it
 	 */
-	function leaveTopic(ws, topic, connTopics, platform) {
+	function leaveTopic(ws, topic, connTopics, platform, graceful = false) {
 		const entry = connTopics.get(topic);
 		if (!entry) return;
 		connTopics.delete(topic);
 		if (connTopics.size === 0) wsTopics.delete(ws);
+		const sockets = topicSockets.get(topic);
+		if (sockets) {
+			sockets.delete(ws);
+			if (sockets.size === 0) topicSockets.delete(topic);
+		}
 
 		const users = topicPresence.get(topic);
 		if (!users) return;
@@ -937,12 +1020,19 @@ export function createPresence(options = {}) {
 
 		existing.count--;
 		if (existing.count <= 0) {
-			const data = publicData(existing);
-			users.delete(entry.key);
-			if (users.size === 0) {
-				topicPresence.delete(topic);
+			if (graceful && graceMs > 0 && entry.matchable) {
+				makeRoomToHold();
+				// Keep the member in the roster - snapshots, heartbeats, list()
+				// and count() still show it - and send its leave only if no
+				// connection with the same key joins before the timer.
+				existing.count = 0;
+				const key = entry.key;
+				existing.held = setTimer(() => expireHeld(topic, key, existing, platform), graceMs);
+				if (existing.held && existing.held.unref) existing.held.unref();
+				heldMembers.set(existing, { topic, key, platform });
+			} else {
+				removeMember(topic, users, entry.key, existing, platform);
 			}
-			bufferDiff(topic, 'leave', entry.key, data, platform);
 		}
 		// Release the wire subscription only if this socket is not ALSO a
 		// sync-observer of the topic: a participant leaving must not evict a
@@ -951,6 +1041,261 @@ export function createPresence(options = {}) {
 		if (!syncObservers.get(ws)?.has(topic)) {
 			trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
 		}
+	}
+
+	/**
+	 * Drop a member from a topic's roster and publish or queue its leave diff.
+	 * @param {string} topic
+	 * @param {Map<string, any>} users
+	 * @param {string} key
+	 * @param {{ data: Record<string, any>, fields: Record<string, any> | null }} existing
+	 * @param {import('../../index.js').Platform} platform
+	 * @param {boolean} [immediate] - publish this key before returning
+	 */
+	function removeMember(topic, users, key, existing, platform, immediate = false) {
+		const data = publicData(existing);
+		users.delete(key);
+		if (users.size === 0) topicPresence.delete(topic);
+		if (!immediate) {
+			bufferDiff(topic, 'leave', key, data, platform);
+			return;
+		}
+		// The immediate leave supersedes any buffered join/update for this
+		// member. Other people's changes keep their normal batching window.
+		const pending = pendingDiffs.get(topic);
+		if (pending?.delete(key) && pending.size === 0) pendingDiffs.delete(topic);
+		if (pendingDiffs.size === 0 && diffFlushTimer !== null) {
+			clearTimer(diffFlushTimer);
+			diffFlushTimer = null;
+		}
+		const leaves = Object.create(null);
+		leaves[key] = data;
+		try {
+			emit(TOPIC_PREFIX + topic, 'diff', { joins: Object.create(null), leaves }, platform);
+		} catch { /* A later heartbeat repairs a missed diff, as for batched leaves. */ }
+	}
+
+	/**
+	 * Stop holding a member: cancel its timer and drop it from the held set.
+	 * @param {{ held?: any }} existing
+	 */
+	function cancelHold(existing) {
+		if (!heldMembers.delete(existing)) return;
+		clearTimer(existing.held);
+		existing.held = null;
+	}
+
+	/**
+	 * Send the leave of the member held longest, now.
+	 */
+	function evictOldestHeld() {
+		const first = heldMembers.entries().next().value;
+		if (!first) return;
+		const [existing, { topic, key, platform }] = first;
+		cancelHold(existing);
+		const users = topicPresence.get(topic);
+		if (users && users.get(key) === existing && existing.count <= 0) {
+			removeMember(topic, users, key, existing, platform);
+		}
+	}
+
+	/**
+	 * Free a slot for one more held member under `maxConnections`, by sending
+	 * the oldest holds' leaves early. While a closing connection leaves its
+	 * topics it still counts as live, so its own holds can pass the cap for
+	 * that moment; its last topic removes it, and the bound holds again once
+	 * the close has finished.
+	 */
+	function makeRoomToHold() {
+		while (heldMembers.size > 0 && wsTopics.size + heldMembers.size >= maxConnections) evictOldestHeld();
+	}
+
+	/**
+	 * The grace window of a held member ran out with no reconnect.
+	 * @param {string} topic
+	 * @param {string} key
+	 * @param {{ count: number, held?: any, data: Record<string, any>, fields: Record<string, any> | null }} existing
+	 * @param {import('../../index.js').Platform} platform
+	 */
+	function expireHeld(topic, key, existing, platform) {
+		existing.held = null;
+		heldMembers.delete(existing);
+		const users = topicPresence.get(topic);
+		// Gone already (topic evicted, clear(), or replaced): nothing to send.
+		if (!users || users.get(key) !== existing || existing.count > 0) return;
+		removeMember(topic, users, key, existing, platform);
+	}
+
+	/**
+	 * True when `ws` still answers as a live socket. uWS throws from
+	 * `getUserData()` once closed; Vite and `createTestServer` throw from
+	 * `getBufferedAmount()` while `getUserData()` keeps returning cached data.
+	 * @param {any} ws
+	 * @returns {boolean}
+	 */
+	function isSocketOpen(ws) {
+		try {
+			ws.getUserData();
+			if (typeof ws.getBufferedAmount === 'function') ws.getBufferedAmount();
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * Evict one topic when `maxTopics` is reached. Removes every participant's
+	 * `wsTopics` entry for the topic, cancels held grace timers, folds any
+	 * buffered leaves for the topic into one immediate leave diff covering
+	 * every visible member (live or held) while discarding superseded buffered
+	 * joins and updates, and releases non-observer wire subscriptions.
+	 * @param {string} topic
+	 * @param {import('../../index.js').Platform} platform
+	 */
+	function evictTopic(topic, platform) {
+		const evictedUsers = topicPresence.get(topic);
+		const sockets = topicSockets.get(topic);
+		const pending = pendingDiffs.get(topic);
+		topicPresence.delete(topic);
+		topicSockets.delete(topic);
+
+		if (sockets) {
+			for (const ws of sockets) {
+				const connTopics = wsTopics.get(ws);
+				if (!connTopics) continue;
+				connTopics.delete(topic);
+				if (connTopics.size === 0) wsTopics.delete(ws);
+			}
+		}
+
+		// Discard buffered diffs for the evicted topic: buffered `leave` entries
+		// are folded into the immediate leave diff below, while buffered `join`
+		// and `update` entries are superseded by `evictedUsers` and must not
+		// flush on the next tick to race a later join on the same topic name.
+		if (pendingDiffs.delete(topic) && pendingDiffs.size === 0 && diffFlushTimer !== null) {
+			clearTimer(diffFlushTimer);
+			diffFlushTimer = null;
+		}
+
+		// Cancel held timers and publish one coalesced leave diff for every
+		// member still visible in the roster (live or grace-held) plus any
+		// already-departed member whose leave was still buffered, BEFORE
+		// releasing participant subscriptions so observers and evicted
+		// participants alike see the departures immediately.
+		/** @type {Record<string, Record<string, any>>} */
+		const leaves = Object.create(null);
+		let hasLeaves = false;
+		if (pending) {
+			for (const [key, e] of pending) {
+				if (e.op === 'leave') {
+					leaves[key] = /** @type {Record<string, any>} */ (e.data);
+					hasLeaves = true;
+				}
+			}
+		}
+		if (evictedUsers) {
+			for (const [key, member] of evictedUsers) {
+				cancelHold(member);
+				leaves[key] = publicData(member);
+				hasLeaves = true;
+			}
+		}
+		if (hasLeaves) {
+			try {
+				emit(TOPIC_PREFIX + topic, 'diff', { joins: Object.create(null), leaves }, platform);
+			} catch { /* A later heartbeat or snapshot repairs a missed diff. */ }
+		}
+
+		if (sockets) {
+			for (const ws of sockets) {
+				if (!wsTopics.get(ws)?.has(topic) && !syncObservers.get(ws)?.has(topic)) {
+					trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
+				}
+			}
+		}
+	}
+
+	/**
+	 * Leave every topic a connection joined, and release its observer taps.
+	 * @param {any} ws
+	 * @param {import('../../index.js').Platform} platform
+	 * @param {boolean} graceful
+	 */
+	function leaveAll(ws, platform, graceful) {
+		capturePlatform(platform);
+		if (evictingJoins.length > 0) {
+			for (let i = 0; i < evictingJoins.length; i++) {
+				if (evictingJoins[i].ws === ws) evictingJoins[i].left = true;
+			}
+		}
+		const connTopics = wsTopics.get(ws);
+		if (connTopics) {
+			for (const [topic] of connTopics) {
+				leaveTopic(ws, topic, connTopics, platform, graceful);
+			}
+			wsTopics.delete(ws);
+		}
+
+		// Release any sync-observer subscriptions held by this socket. leave()
+		// runs on socket close, so the unsubscribe is belt-and-suspenders (uWS
+		// drops a closing socket from every topic); the map entry must be
+		// cleared to avoid a leak. An observer-only socket (no participant
+		// topics) is handled here too.
+		const observed = syncObservers.get(ws);
+		if (observed) {
+			for (const topic of observed) {
+				trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
+			}
+			syncObservers.delete(ws);
+		}
+	}
+
+	/**
+	 * Install the observer tap for `topic` and send its snapshot. Resolves to
+	 * null once the socket holds `__presence:{topic}`, or to the reason it was
+	 * refused, so the wire subscribe hook can deny the tap with it.
+	 * @returns {Promise<string | null>}
+	 */
+	async function observe(ws, topic, platform) {
+		// Client snapshot topics are application topics. Never let an
+		// internal tap minted by this plugin self-authorize a second,
+		// doubly-prefixed tap.
+		if (typeof topic !== 'string' || topic.length === 0 || topic.startsWith('__')) return 'INVALID_TOPIC';
+		try { assertSafeTopic(topic); } catch { return 'INVALID_TOPIC'; }
+		capturePlatform(platform);
+		// Authorize against the REAL topic before granting tap-channel
+		// membership: the presence-snapshot message is otherwise an
+		// un-authorized path to subscribe to __presence:{topic} and read its
+		// roster, around the wire-level `__`-subscribe block. Gate it on the
+		// same check a wire-subscribe to `topic` would run. A Platform without
+		// that method cannot prove access, so fail closed; the snapshot is
+		// low-frequency (once per (re)connect) so the await is off the hot path.
+		// Run under the revocation guard: a `platform.unsubscribe` landing
+		// while this await is parked must cancel the tap, not be undone by it.
+		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
+		let reason = null;
+		const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>
+			(reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }))
+		);
+		// A refusal without a reason of its own (pending-attempt budget, a
+		// revocation while the check was parked, a closed socket) is FORBIDDEN.
+		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
+		const users = topicPresence.get(topic);
+		const presenceTopic = TOPIC_PREFIX + topic;
+		// Record the observer interest BEFORE subscribing so leaveTopic knows
+		// the socket still wants the channel even after its participant role
+		// (if any) leaves.
+		let observed = syncObservers.get(ws);
+		if (!observed) { observed = new Set(); syncObservers.set(ws, observed); }
+		observed.add(topic);
+		if (!trackedSubscribe(ws, presenceTopic)) {
+			observed.delete(topic);
+			if (observed.size === 0) syncObservers.delete(ws);
+			// Closed, or at the per-connection subscription cap.
+			return 'RATE_LIMITED';
+		}
+		emitTo(ws, presenceTopic, 'state', snapshotState(users), platform);
+		return null;
 	}
 
 	/** @type {PresenceTracker} */
@@ -979,17 +1324,52 @@ export function createPresence(options = {}) {
 			// closed mid-await `getUserData()` throws; presence is a
 			// best-effort layer, so silently no-op rather than crash.
 			let userData;
-			try { userData = ws.getUserData(); } catch { return; }
+			try {
+				userData = ws.getUserData();
+				if (typeof ws.getBufferedAmount === 'function') ws.getBufferedAmount();
+			} catch { return; }
 			const data = select(userData);
 			if (!data || typeof data !== 'object') {
 				throw new TypeError(
 					`presence select() must return a plain object, got ${data === null ? 'null' : typeof data}`
 				);
 			}
-			const key = resolveKey(data);
+			const selectedKey = resolveKey(data);
+			const matchable = selectedKey !== null;
+
+			// Run maxTopics eviction BEFORE mutating wsTopics, topicSockets,
+			// topicPresence, or maxConnections. Eviction emits synchronously and
+			// can trigger reentrant hooks (authorizeDelivery closing this socket,
+			// joining this or another topic, or calling clear()), so loop until
+			// capacity holds and re-verify socket and membership state before
+			// committing the new membership atomically.
+			if (!topicPresence.has(topic) && topicPresence.size >= maxTopics) {
+				const epoch = clearEpoch;
+				const joinFrame = { ws, left: false };
+				evictingJoins.push(joinFrame);
+				try {
+					while (!topicPresence.has(topic) && topicPresence.size >= maxTopics) {
+						const oldest = topicPresence.keys().next().value;
+						if (oldest === undefined || oldest === topic) break;
+						evictTopic(oldest, platform);
+					}
+				} finally {
+					const idx = evictingJoins.lastIndexOf(joinFrame);
+					if (idx !== -1) evictingJoins.splice(idx, 1);
+				}
+				if (clearEpoch !== epoch || joinFrame.left || !isSocketOpen(ws)) return;
+				connTopics = wsTopics.get(ws);
+				if (connTopics && connTopics.has(topic)) return;
+				if (connTopics && connTopics.size >= maxTopicsPerConnection) return;
+			}
+
+			const key = selectedKey ?? '__conn:' + (++connCounter);
 
 			// Track per-connection
 			if (!connTopics) {
+				// Held members count against the cap too, and go first: they
+				// have no connection to lose.
+				while (heldMembers.size > 0 && wsTopics.size + heldMembers.size >= maxConnections) evictOldestHeld();
 				if (wsTopics.size >= maxConnections) {
 					const oldest = wsTopics.keys().next().value;
 					if (oldest !== undefined) {
@@ -1009,15 +1389,17 @@ export function createPresence(options = {}) {
 				connTopics = new Map();
 				wsTopics.set(ws, connTopics);
 			}
-			connTopics.set(topic, { key, data });
+			connTopics.set(topic, { key, data, matchable });
+			let sockets = topicSockets.get(topic);
+			if (!sockets) {
+				sockets = new Set();
+				topicSockets.set(topic, sockets);
+			}
+			sockets.add(ws);
 
-			// Track per-topic
+			// Track per-topic (re-read in case a reentrant join created it)
 			let users = topicPresence.get(topic);
 			if (!users) {
-				if (topicPresence.size >= maxTopics) {
-					const oldest = topicPresence.keys().next().value;
-					if (oldest !== undefined) topicPresence.delete(oldest);
-				}
 				users = new Map();
 				topicPresence.set(topic, users);
 			}
@@ -1029,6 +1411,9 @@ export function createPresence(options = {}) {
 				// A data change (e.g. avatar updated in another session) becomes
 				// a `join` entry in the next diff: client overwrites
 				// the existing key with the new data.
+				// A member held after a dropped connection is taken back here,
+				// silently: peers never saw it leave.
+				cancelHold(existing);
 				existing.count++;
 				if (!deepEqual(existing.data, data)) {
 					existing.data = data;
@@ -1066,64 +1451,21 @@ export function createPresence(options = {}) {
 		},
 
 		leave(ws, platform) {
-			capturePlatform(platform);
-			const connTopics = wsTopics.get(ws);
-			if (connTopics) {
-				for (const [topic] of connTopics) {
-					leaveTopic(ws, topic, connTopics, platform);
-				}
-				wsTopics.delete(ws);
-			}
+			leaveAll(ws, platform, false);
+		},
 
-			// Release any sync-observer subscriptions held by this socket. leave()
-			// runs on socket close, so the unsubscribe is belt-and-suspenders (uWS
-			// drops a closing socket from every topic); the map entry must be
-			// cleared to avoid a leak. An observer-only socket (no participant
-			// topics) is handled here too.
-			const observed = syncObservers.get(ws);
-			if (observed) {
-				for (const topic of observed) {
-					trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
-				}
-				syncObservers.delete(ws);
-			}
+		releaseHeld(topic, key) {
+			const users = topicPresence.get(topic);
+			const existing = users?.get(key);
+			const hold = heldMembers.get(existing);
+			if (!hold) return false;
+			cancelHold(existing);
+			removeMember(topic, users, key, existing, hold.platform, true);
+			return true;
 		},
 
 		async sync(ws, topic, platform) {
-			// Client snapshot topics are application topics. Never let an
-			// internal tap minted by this plugin self-authorize a second,
-			// doubly-prefixed tap.
-			if (typeof topic !== 'string' || topic.startsWith('__')) return;
-			try { assertSafeTopic(topic); } catch { return; }
-			capturePlatform(platform);
-			// Authorize against the REAL topic before granting tap-channel
-			// membership: the presence-snapshot message is otherwise an
-			// un-authorized path to subscribe to __presence:{topic} and read its
-			// roster, around the wire-level `__`-subscribe block. Gate it on the
-			// same check a wire-subscribe to `topic` would run. A Platform without
-			// that method cannot prove access, so fail closed; the snapshot is
-			// low-frequency (once per (re)connect) so the await is off the hot path.
-			// Run under the revocation guard: a `platform.unsubscribe` landing
-			// while this await is parked must cancel the tap, not be undone by it.
-			if (!platform || typeof platform.checkSubscribe !== 'function') return;
-			const allowed = await authorizeDerivedSubscribe(ws, topic, () =>
-				platform.checkSubscribe(ws, topic, { requireGrant: true })
-			);
-			if (!allowed) return;
-			const users = topicPresence.get(topic);
-			const presenceTopic = TOPIC_PREFIX + topic;
-			// Record the observer interest BEFORE subscribing so leaveTopic knows
-			// the socket still wants the channel even after its participant role
-			// (if any) leaves.
-			let observed = syncObservers.get(ws);
-			if (!observed) { observed = new Set(); syncObservers.set(ws, observed); }
-			observed.add(topic);
-			if (!trackedSubscribe(ws, presenceTopic)) {
-				observed.delete(topic);
-				if (observed.size === 0) syncObservers.delete(ws);
-				return;
-			}
-			emitTo(ws, presenceTopic, 'state', snapshotState(users), platform);
+			await observe(ws, topic, platform);
 		},
 
 		update(ws, topic, fields, platform, fromClient = false) {
@@ -1263,19 +1605,21 @@ export function createPresence(options = {}) {
 		},
 
 		clear() {
+			clearEpoch++;
 			if (heartbeatTimer) {
 				clearIntervalTimer(heartbeatTimer);
 				heartbeatTimer = null;
 			}
 			_platform = null;
+			for (const existing of [...heldMembers.keys()]) cancelHold(existing);
 			wsTopics.clear();
+			topicSockets.clear();
 			topicPresence.clear();
 			pendingDiffs.clear();
 			if (diffFlushTimer !== null) {
 				clearTimer(diffFlushTimer);
 				diffFlushTimer = null;
 			}
-			connCounter = 0;
 		},
 
 		/**
@@ -1283,7 +1627,7 @@ export function createPresence(options = {}) {
 		 * to assert on the wire output without awaiting the next-tick
 		 * setTimeout flush. Production code generally does not need to call
 		 * it - the tick flush happens automatically. Useful when a caller
-		 * needs presence state visible to other workers before its own
+		 * needs presence state visible to subscribers before its own
 		 * synchronous block returns (e.g. before responding to an HTTP
 		 * request that just triggered a leave).
 		 */
@@ -1292,8 +1636,9 @@ export function createPresence(options = {}) {
 			flushDiffs(_platform);
 		},
 
-		// This subscribe hook is a SIDE EFFECT, never a decision: it joins the
-		// roster and returns undefined on every path. Marked as such (see
+		// This subscribe hook is a SIDE EFFECT for the grant gate: it joins the
+		// roster, and for a `__presence:` tap it answers only for the tap it
+		// installs (see below). Marked as such (see
 		// markSideEffectHooks) because the server-grant gate steps aside whenever
 		// the app exports a subscribe hook, and the documented wiring re-exports
 		// this one - so arming `authorizeWireSubscribe` and following this
@@ -1304,10 +1649,11 @@ export function createPresence(options = {}) {
 		// that wrapper is app code which may decide.
 		hooks: markSideEffectHooks({
 			subscribe(ws, topic, { platform }) {
-				if (topic.startsWith(TOPIC_PREFIX)) {
-					tracker.sync(ws, topic.slice(TOPIC_PREFIX.length), platform);
-					return;
-				}
+				// A wire subscribe to the tap channel itself is reachable when
+				// system topics are wire-subscribable. Deny it with the observer
+				// decision, so a refused check cannot leave the native
+				// subscription to `__presence:{topic}` standing after this hook.
+				if (topic.startsWith(TOPIC_PREFIX)) return observe(ws, topic.slice(TOPIC_PREFIX.length), platform);
 				tracker.join(ws, topic, platform);
 			},
 			unsubscribe(ws, topic, { platform }) {
@@ -1355,8 +1701,15 @@ export function createPresence(options = {}) {
 					return true;
 				}
 			},
-			close(ws, { platform }) {
-				tracker.leave(ws, platform);
+			close(ws, ctx) {
+				// Only a close that can be an unplanned or navigational drop gets
+				// the grace window. A client that said it left (4410), and every
+				// close the server chose for a reason - a policy or auth refusal,
+				// a revocation, an app-range code - leaves at once. Of the closes
+				// a server sends, only a refusal or revocation also keeps the
+				// client away. The rule is the exported one, so a backend that
+				// imports it holds and ends alike.
+				leaveAll(ws, ctx.platform, mayHoldAfterClose(ctx));
 			}
 		}, ['subscribe'])
 	};
@@ -1373,6 +1726,9 @@ export function createPresence(options = {}) {
  * @param {{ binary?: boolean }} [options]
  */
 export function createPresenceWireCodec(options = {}) {
+	// null means "not set", as for every plugin option.
+	if (options == null) options = {};
+	assertBooleanOption('presence: binary', options.binary);
 	return options.binary === false
 		? null
 		: { capability: PRESENCE_CAPABILITY, schemaVersion: PRESENCE_SCHEMA_VERSION, encode: encodePresence };

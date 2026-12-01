@@ -447,6 +447,10 @@
 		"file": "src/plugins/presence/server.js",
 		"adaptations": [
 			{
+				"lead": "Redis-backed variant in `svelte-adapter-ws-extensions`.",
+				"ours": "Redis-backed variant in `svelte-adapter-uws-extensions`."
+			},
+			{
 				"lead": "variant in svelte-adapter-ws-extensions.",
 				"ours": "variant in svelte-adapter-uws-extensions."
 			},
@@ -926,6 +930,9 @@
 	},
 	{
 		"file": "src/runtime/utils/chaos.js"
+	},
+	{
+		"file": "src/runtime/utils/close-contract.js"
 	},
 	{
 		"file": "src/runtime/utils/close-frame.js"
@@ -2212,6 +2219,9 @@
 		"file": "test/fixture/src/hooks.ws.presence.js"
 	},
 	{
+		"file": "test/fixture/src/hooks.ws.presence-cluster.js"
+	},
+	{
 		"file": "test/fixture/src/hooks.ws.recover.js"
 	},
 	{
@@ -2342,7 +2352,7 @@
 		"adaptations": [
 			{
 				"lead": "export const FIXTURE_VARIANTS = {\n\t// The long-standing default.",
-				"ours": "export const FIXTURE_VARIANTS = {\n\tenvprefix: {\n\t\tout: 'build-env-prefix',\n\t\tconfigStyle: 'consolidated',\n\t\tenvPrefix: 'TEST_APP_',\n\t\thandler: null,\n\t\twebsocket: { allowedOrigins: 'same-origin', upgradeRateLimit: 100 }\n\t},\n\tplatformcontract: {\n\t\tout: 'build-platform-contract',\n\t\thandler: './src/hooks.ws.platform-contract.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\ttopicstats: {\n\t\tout: 'build-topic-stats',\n\t\thandler: './src/hooks.ws.topic-stats.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tdroppedstats: {\n\t\tout: 'build-dropped-stats',\n\t\thandler: './src/hooks.ws.dropped-stats.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100, maxBackpressure: 65536, closeOnBackpressureLimit: false }\n\t},\n\twirestats: {\n\t\tout: 'build-wire-stats',\n\t\thandler: './src/hooks.ws.wire-stats.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tsetupfailure: {\n\t\tout: 'build-setup-failure',\n\t\thandler: './src/hooks.ws.setup-failure.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeAdmission: { maxConnections: 1 } }\n\t},\n\trecoverref: {\n\t\tout: 'build-recover-ref',\n\t\thandler: './src/hooks.ws.recover-ref.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tsubscriptionstate: {\n\t\tout: 'build-subscription-state',\n\t\thandler: './src/hooks.ws.subscription-state.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\treusedata: {\n\t\tout: 'build-reuse-data',\n\t\thandler: './src/hooks.ws.reuse-data.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tclosesubscriptions: {\n\t\tout: 'build-close-subscriptions',\n\t\thandler: './src/hooks.ws.close-subscriptions.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tcookiesafety: {\n\t\tout: 'build-cookie-safety',\n\t\thandler: './src/hooks.ws.cookie-safety.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n\tbodysafety: {\n\t\tout: 'build-body-safety',\n\t\thandler: './src/hooks.ws.body-safety.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n\tauthAbort: {\n\t\tout: 'build-auth-abort',\n\t\thandler: './src/hooks.ws.auth-abort.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n\tresponseframing: {\n\t\tout: 'build-response-framing',\n\t\thandler: './src/hooks.ws.response-framing.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n\tssrbody: { out: 'build-ssr-body', handler: null, websocket: false },\n\tssrstream: { out: 'build-ssr-stream', handler: null, websocket: false },\n\tsubscriptionrelease: {\n\t\tout: 'build-subscription-release',\n\t\thandler: './src/hooks.ws.subscription-release.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\t// The long-standing default."
+				"ours": "export const FIXTURE_VARIANTS = {\n\tpresencecluster: {\n\t\tout: 'build-presence-cluster',\n\t\thandler: './src/hooks.ws.presence-cluster.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }\n\t},\n\tenvprefix: {\n\t\tout: 'build-env-prefix',\n\t\tconfigStyle: 'consolidated',\n\t\tenvPrefix: 'TEST_APP_',\n\t\thandler: null,\n\t\twebsocket: { allowedOrigins: 'same-origin', upgradeRateLimit: 100 }\n\t},\n\tplatformcontract: {\n\t\tout: 'build-platform-contract',\n\t\thandler: './src/hooks.ws.platform-contract.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\ttopicstats: {\n\t\tout: 'build-topic-stats',\n\t\thandler: './src/hooks.ws.topic-stats.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tdroppedstats: {\n\t\tout: 'build-dropped-stats',\n\t\thandler: './src/hooks.ws.dropped-stats.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100, maxBackpressure: 65536, closeOnBackpressureLimit: false }\n\t},\n\twirestats: {\n\t\tout: 'build-wire-stats',\n\t\thandler: './src/hooks.ws.wire-stats.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tsetupfailure: {\n\t\tout: 'build-setup-failure',\n\t\thandler: './src/hooks.ws.setup-failure.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeAdmission: { maxConnections: 1 } }\n\t},\n\trecoverref: {\n\t\tout: 'build-recover-ref',\n\t\thandler: './src/hooks.ws.recover-ref.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tsubscriptionstate: {\n\t\tout: 'build-subscription-state',\n\t\thandler: './src/hooks.ws.subscription-state.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\treusedata: {\n\t\tout: 'build-reuse-data',\n\t\thandler: './src/hooks.ws.reuse-data.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tclosesubscriptions: {\n\t\tout: 'build-close-subscriptions',\n\t\thandler: './src/hooks.ws.close-subscriptions.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tcookiesafety: {\n\t\tout: 'build-cookie-safety',\n\t\thandler: './src/hooks.ws.cookie-safety.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n\tbodysafety: {\n\t\tout: 'build-body-safety',\n\t\thandler: './src/hooks.ws.body-safety.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n\tauthAbort: {\n\t\tout: 'build-auth-abort',\n\t\thandler: './src/hooks.ws.auth-abort.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n\tresponseframing: {\n\t\tout: 'build-response-framing',\n\t\thandler: './src/hooks.ws.response-framing.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n\tssrbody: { out: 'build-ssr-body', handler: null, websocket: false },\n\tssrstream: { out: 'build-ssr-stream', handler: null, websocket: false },\n\tsubscriptionrelease: {\n\t\tout: 'build-subscription-release',\n\t\thandler: './src/hooks.ws.subscription-release.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\t// The long-standing default."
 			},
 			{
 				"lead": "\t\t\t\twaitingRoom: { renderer: './src/waiting-room.renderer.js' }\n\t\t\t}\n\t\t}\n\t}\n};\n\n",
@@ -2389,10 +2399,6 @@
 				"lead": "pendingUd",
 				"ours": "userData",
 				"all": true
-			},
-			{
-				"lead": "\t\texpectStatementBlock(cursorSrc, strictTap, 'cursor asks for the stricter gate and acts on its answer');",
-				"ours": "\t\tconst cursorTap = [\n\t\t\t'const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {',\n\t\t\t'const authorized = await authorizeDerivedSubscribe(ws, topic, async () =>',\n\t\t\t'(reason = await platform.checkSubscribe(ws, topic, check))',\n\t\t\t');',\n\t\t\t'if (!authorized || cancelled()) return false;',\n\t\t\t'if (install()) return true;'\n\t\t];\n\t\texpectStatementBlock(cursorSrc, cursorTap, 'cursor installs only after authorization while the pending tap is live');\n\t\texpectStatement(cursorSrc, 'if (allowed && live) return null;', 'only a live allowed enrollment succeeds');\n\t\texpectStatement(cursorSrc, \"if (!allowed && typeof reason === 'string') return reason;\", 'cursor preserves the refusal');\n\t\texpectStatement(cursorSrc, \"return closed() ? 'WS_CLOSED' : 'FORBIDDEN';\", 'cancelled enrollment refuses the tap');\n\t\texpectStatement(cursorSrc, 'const OBSERVER_CHECK = Object.freeze({ requireGrant: true });', 'the observer check asks for the stricter gate');\n\t\texpectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK);', 'the observer lane passes it');\n\t\texpectStatement(cursorSrc, 'const refused = await admitTap(ws, topic, platform, undefined);', 'attach runs the ordinary server check');"
 			}
 		]
 	},
@@ -2689,6 +2695,33 @@
 	},
 	{
 		"file": "test/presence-heartbeat-recovery.test.js"
+	},
+	{
+		"file": "test/plugin-options.test.js"
+	},
+	{
+		"file": "test/presence-cluster-real.test.js",
+		"adaptations": [
+			{
+				"lead": "(hasUWS ? describe : describe.skip)('in-memory presence across native cluster workers', () => {",
+				"ours": "(hasUWS && process.platform === 'linux' ? describe : describe.skip)('in-memory presence across native cluster workers', () => {"
+			},
+			{
+				"lead": "\t\tObject.assign(env, {\n\t\t\tHOST: '127.0.0.1',\n\t\t\tPORT: String(port),\n\t\t\tCLUSTER_MODE: 'acceptor',\n\t\t\tCLUSTER_WORKERS: '2',\n\t\t\t...extraEnv\n\t\t});",
+				"ours": "\t\tObject.assign(env, {\n\t\t\tHOST: '127.0.0.1',\n\t\t\tPORT: String(port),\n\t\t\tCLUSTER_WORKERS: '2',\n\t\t\t...extraEnv\n\t\t});"
+			},
+			{
+				"lead": "\t\t\texpect(output).toContain('Acceptor listening');\n\t\t\texpect(new Set([...output.matchAll(/Worker thread (\\d+) registered/g)].map((match) => match[1])).size).toBe(2);",
+				"ours": "\t\t\texpect(output).toContain('Primary thread starting 2 workers (2 io, reuseport mode)');\n\t\t\texpect(new Set([...output.matchAll(/Worker thread (\\d+) listening on :/g)].map((match) => match[1])).size).toBe(2);"
+			},
+			{
+				"lead": "\t\t\tfor (let attempt = 0; attempt < 24; attempt++) {",
+				"ours": "\t\t\tfor (let attempt = 0; attempt < 64; attempt++) {"
+			}
+		]
+	},
+	{
+		"file": "test/presence-eviction-real.test.js"
 	},
 	{
 		"file": "test/presence.test.js"

@@ -8,6 +8,9 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	 * instead of adding a duplicate.
 	 *
 	 * If the field is missing from the data, each connection is tracked separately.
+	 * Generated roster keys use `__conn:<number>`. A selected id beginning with
+	 * `__conn:` is prefixed with `__conn:user:` in roster keys. The selected data
+	 * keeps the original id.
 	 *
 	 * The default update guard reserves aliases after lowercasing and removing
 	 * everything except ASCII letters and digits. If that leaves an empty name
@@ -163,6 +166,37 @@ export interface PresenceOptions<UserData = unknown, Selected extends Record<str
 	topicThrottle?: number;
 
 	/**
+	 * Milliseconds a member whose last connection dropped stays in the roster
+	 * before its `leave` goes out. A connection that joins the topic under the
+	 * same presence key (the `key` field of `select`'s result, so the identity
+	 * the server authenticated) inside the window takes the entry back with no
+	 * leave and no join diff, so a network blip or a reload does not flap the
+	 * roster. While held, the member still appears in snapshots, heartbeats,
+	 * `list()` and `count()`; its transient fields stay as last sent until it
+	 * returns or leaves.
+	 *
+	 * Grace applies only to a close that reaches `hooks.close` and that
+	 * `mayHoldAfterClose(ctx)` from `svelte-adapter-ws/connection` accepts: a
+	 * code a reload, a navigation, a network drop, a server fault or a server
+	 * restart produces: 1000, 1001, 1005 (no code), 1006 (no close frame), 1011
+	 * (a server fault such as a throwing hook), 1012 or 1014. A native recovery 1013 also qualifies. Any other code
+	 * leaves at once - the client's 4410 (`close({ leave: true })`), a policy
+	 * or auth refusal or a revocation (1008, 4401, 4403), and every other code
+	 * the server or the app chose. Of the closes a server sends, only 1008,
+	 * 4401 and 4403 keep the client away; after a deliberate 1013, 4429 or an application
+	 * code it reconnects and joins again. `ws.end(1000)` and `ws.close()`
+	 * (1006) read as a navigation and a drop and are held. An explicit
+	 * `leave()`, an unsubscribe, a context without a `code` and a connection
+	 * whose selected data has no key field also leave at once. Held members
+	 * count against `maxConnections` together with live connections; at the cap
+	 * the oldest hold sends its leave early. The window is per process: a
+	 * reconnect that lands on another worker or node is a fresh join there.
+	 *
+	 * @default 0
+	 */
+	grace?: number;
+
+	/**
 	 * Maximum serialized size (bytes) of one `update()` fields blob.
 	 *
 	 * An over-cap (or unserializable) update is silently dropped - presence is
@@ -254,7 +288,8 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * Call this from your `close` hook. Handles multi-tab correctly:
 	 * if the user has other connections still open, they stay present.
 	 * Only buffers a `leave` entry into the next diff when the
-	 * last connection closes.
+	 * last connection closes. Always immediate: the `grace` window applies
+	 * through `hooks.close`, which reads the close context.
 	 *
 	 * @example
 	 * ```js
@@ -264,6 +299,15 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * ```
 	 */
 	leave(ws: object, platform: Platform): void;
+
+	/**
+	 * Release the local grace hold for one topic and string roster key. Returns
+	 * true when it removed the hold locally. It attempts to publish the leave
+	 * diff before returning. A member
+	 * that has a live connection on this topic, or an absent key, returns false.
+	 * The freed hold no longer counts against `maxConnections`.
+	 */
+	releaseHeld(topic: string, key: string): boolean;
 
 	/**
 	 * Send the current presence snapshot (`state`) to a connection without joining.
@@ -370,7 +414,12 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * Ready-made WebSocket hooks for zero-config presence.
 	 *
 	 * `subscribe` handles both regular topics (calls `join`) and `__presence:*`
-	 * topics (calls `sync` so the client gets the current snapshot immediately).
+	 * topics (installs the same observer tap as `sync`, so the client gets the
+	 * current snapshot immediately). For a `__presence:*` topic it resolves to
+	 * `null` once the tap is installed, `'INVALID_TOPIC'` for a name that cannot
+	 * frame a snapshot topic, or the observer authorization's denial reason
+	 * (`'FORBIDDEN'` when the check gives none), so a wire subscribe to the tap
+	 * channel is refused exactly when `sync` would install nothing.
 	 * `unsubscribe` removes the user from a single topic's presence when the
 	 * client unsubscribes without disconnecting.
 	 * `message` handles the client's `{type:'presence-snapshot', topic}` reconnect
@@ -387,7 +436,9 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * fields, never credentials). If a topic must be limited to a subset of users,
 	 * wrap `message` (or `subscribe`) with your own gate, the same way the
 	 * `subscribe` example does.
-	 * `close` calls `leave` (removes from all topics).
+	 * `close` removes the connection from all topics, holding a member for
+	 * `grace` ms only after a close code a drop or a navigation produces (see
+	 * `grace`). Pass it the whole close context.
 	 *
 	 * @example
 	 * ```js
@@ -397,10 +448,10 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * ```
 	 */
 	hooks: {
-		subscribe(ws: object, topic: string, ctx: { platform: Platform }): void;
+		subscribe(ws: object, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
 		unsubscribe(ws: object, topic: string, ctx: { platform: Platform }): void;
 		message(ws: object, ctx: { data: ArrayBuffer | Uint8Array | Record<string, any>; msg?: any; platform: Platform }): true | void;
-		close(ws: object, ctx: { platform: Platform }): void;
+		close(ws: object, ctx: { platform: Platform; code?: number; leave?: boolean }): void;
 	};
 }
 
