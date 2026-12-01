@@ -127,7 +127,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the dev dashboard path and the matching `createTestServer` options) are
   refused when the config is read unless spelled the way a client sends them,
   since a mount is matched on the target as sent: the WHATWG URL spelling with
-  uppercase escapes, and no segment starting with `:` or `*`, which the router
+  uppercase escapes, by the current URL Standard on every supported Node (`^`
+  is `%5E` although the URL parser in Node 22 leaves it raw), and no segment
+  starting with `:` or `*`, which the router
   reads as a parameter or wildcard. The error names the spelling to use, such
   as `/pr%C3%BCfung` for `/prüfung`; a literal `%` is written `%25`, and a tab,
   line feed or carriage return, which the URL parser removes, is refused
