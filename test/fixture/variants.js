@@ -26,6 +26,13 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 	: join(tmpdir(), 'svelte-adapter-ws-fixture-posture.sock');
 
 export const FIXTURE_VARIANTS = {
+	envprefix: {
+		out: 'build-env-prefix',
+		configStyle: 'consolidated',
+		envPrefix: 'TEST_APP_',
+		handler: null,
+		websocket: { allowedOrigins: 'same-origin', upgradeRateLimit: 100 }
+	},
 	platformcontract: {
 		out: 'build-platform-contract',
 		handler: './src/hooks.ws.platform-contract.js',

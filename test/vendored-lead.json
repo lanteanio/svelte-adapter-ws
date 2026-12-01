@@ -203,6 +203,10 @@
 		"src/plugins/smooth/server.d.ts": "a7bd546d10df95f953c09ab19c5627f4fe026eab",
 		"test/smooth-authority.test.js": "a7bd546d10df95f953c09ab19c5627f4fe026eab",
 		"test/smooth-drain-types.test.js": "a7bd546d10df95f953c09ab19c5627f4fe026eab",
-		"docs/smooth-authority.md": "a7bd546d10df95f953c09ab19c5627f4fe026eab"
+		"docs/smooth-authority.md": "a7bd546d10df95f953c09ab19c5627f4fe026eab",
+		"test/host-header-real.test.js": "b3fcc685",
+		"test/vite-origin-parity.test.js": "b3fcc685",
+		"test/helpers/vite-env-prefix-runner.js": "b3fcc685",
+		"test/fixture/vite.config.js": "b3fcc685"
 	}
 }
