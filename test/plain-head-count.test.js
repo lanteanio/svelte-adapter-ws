@@ -45,6 +45,8 @@ describe('plainHeadCount', () => {
 		['leading empty line', '\r\n' + head()],
 		['PROXY signature', '\r\n\r\n\x00\r\nQUIT\n' + head()],
 		['incomplete head', head().slice(0, -2)],
+		['trailing bare CR at head end', head().slice(0, -1)],
+		['trailing bare CR at header end', 'GET /a HTTP/1.1\r\nHost: x\r'],
 		['trailing partial head', head() + 'GET /b HT'],
 		['body bytes after a head', head() + 'x'],
 		['empty read', '']

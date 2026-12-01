@@ -74,7 +74,7 @@ export function plainHeadCount(data) {
 		for (;;) {
 			if (at >= length) return 0;
 			if (data[at] === 13) {
-				if (data[at + 1] !== 10) return 0;
+				if (at + 1 >= length || data[at + 1] !== 10) return 0;
 				at += 2;
 				break;
 			}

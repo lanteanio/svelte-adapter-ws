@@ -1,12 +1,12 @@
-// Reads reach node's HTTP data handler without the readable-stream path while
-// node's handler is the only reader, over TCP and TLS on the production
-// runtime, and fall back to ordinary 'data' delivery as soon as another
-// reader is attached.
+// Reads reach node's HTTP data handler without the readable-stream path on
+// POSIX while node's handler is the only reader, over TCP and TLS on the
+// production runtime, and fall back cleanly for paused, readable, unshifted,
+// upgraded, declined-upgrade, and multi-reader sockets on every platform.
 import net from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 
 const certs = fileURLToPath(new URL('./fixtures/tls/', import.meta.url));
@@ -20,7 +20,7 @@ function sequential(port, secure, targets, beforeNext = () => {}) {
 		let pending = '';
 		const deadline = setTimeout(() => { socket.destroy(); reject(new Error('incomplete exchange: ' + bodies.length)); }, 5000);
 		socket.once(secure ? 'secureConnect' : 'connect', () => socket.write(request(targets[0])));
-		socket.on('error', reject);
+		socket.on('error', (error) => { clearTimeout(deadline); reject(error); });
 		socket.on('data', (chunk) => {
 			pending += chunk.toString('latin1');
 			for (;;) {
@@ -39,6 +39,36 @@ function sequential(port, secure, targets, beforeNext = () => {}) {
 	});
 }
 
+function postBodies(port, secure, payloads) {
+	return new Promise((resolve, reject) => {
+		const socket = secure ? tls.connect({ host: '127.0.0.1', port, rejectUnauthorized: false }) : net.connect(port, '127.0.0.1');
+		const echoed = [];
+		let pending = Buffer.alloc(0);
+		const send = (index) => {
+			const body = payloads[index];
+			socket.write(`POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.length}\r\n\r\n`);
+			socket.write(body);
+		};
+		const deadline = setTimeout(() => { socket.destroy(); reject(new Error('incomplete echo: ' + echoed.length)); }, 10000);
+		socket.once(secure ? 'secureConnect' : 'connect', () => send(0));
+		socket.on('error', (error) => { clearTimeout(deadline); reject(error); });
+		socket.on('data', (chunk) => {
+			pending = Buffer.concat([pending, chunk]);
+			for (;;) {
+				const end = pending.indexOf('\r\n\r\n');
+				if (end < 0) return;
+				const head = pending.subarray(0, end).toString('latin1').split('\r\n');
+				const length = Number(head.find((line) => /^content-length:/i.test(line))?.split(':')[1]);
+				if (!Number.isSafeInteger(length) || pending.length < end + 4 + length) return;
+				echoed.push(Buffer.from(pending.subarray(end + 4, end + 4 + length)));
+				pending = pending.subarray(end + 4 + length);
+				if (echoed.length === payloads.length) { clearTimeout(deadline); socket.destroy(); resolve(echoed); return; }
+				send(echoed.length);
+			}
+		});
+	});
+}
+
 describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 	const secure = transport === 'tls';
 	const prefix = `READ_PATH_${transport.toUpperCase()}_`;
@@ -52,27 +82,36 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 			[prefix + 'SSL_WATCH']: '0'
 		});
 		payload = buildRuntime({
-			replace: { ENV_PREFIX: JSON.stringify(prefix) },
-			serverSource: 'export class Server { async init() {} async respond(request) { return new Response(new URL(request.url).pathname); } }'
+			replace: {
+				ENV_PREFIX: JSON.stringify(prefix),
+				WS_ENABLED: 'true',
+				WS_OPTIONS: JSON.stringify({ allowedOrigins: '*', upgradeRateLimit: 0, authPathRateLimit: 0 })
+			},
+			serverSource: 'export class Server { async init() {} async respond(request) { if (request.method === "POST") return new Response(await request.arrayBuffer()); return new Response(new URL(request.url).pathname); } }',
+			wsHandlerSource: 'export function upgrade({ headers }) { if ((headers?.get?.("x-decline") ?? headers?.["x-decline"]) === "1") return false; return { __upgradeResponse: true, userData: {} }; }'
 		});
 		runtime = await bootRuntime(payload);
 		runtime.handler.server.on(secure ? 'secureConnection' : 'connection', (socket) => { for (const hook of onSocket.splice(0)) hook(socket); });
 	}, 60000);
+	afterEach(() => { onSocket.length = 0; });
 	afterAll(async () => {
 		await runtime?.close();
 		payload?.cleanup();
 		for (const name of ['SSL_CERT', 'SSL_KEY', 'SSL_WATCH']) delete process.env[prefix + name];
 	});
 
-	it('answers keep-alive requests without pushing reads through the readable stream', async () => {
+	it('answers keep-alive requests without pushing reads through the readable stream on POSIX', async () => {
 		let pushed = 0;
+		let server;
 		onSocket.push((socket) => {
+			server = socket;
 			const push = socket.push;
 			socket.push = function (chunk) { if (chunk !== null) pushed++; return push.call(this, chunk); };
 		});
 		const targets = Array.from({ length: 12 }, (_, i) => '/r' + i);
 		expect(await sequential(runtime.port, secure, targets)).toEqual(targets.map((target) => 'HTTP/1.1 200 OK ' + target));
-		expect(pushed).toBe(0);
+		if (process.platform !== 'win32') expect(pushed).toBe(0);
+		expect(server.readableDidRead).toBe(true);
 	});
 
 	it('delivers later reads to an added reader and still answers them', async () => {
@@ -100,6 +139,192 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		expect(Buffer.concat(seen).toString('latin1')).toBe(request('/second') + request('/third'));
 	});
 
+	it('delivers later reads to a readable consumer attached after pause', async () => {
+		const seen = [];
+		let server;
+		onSocket.push((socket) => { server = socket; });
+		const targets = ['/first', '/second', '/third'];
+		const attach = (next) => {
+			if (next === 1) {
+				server.pause();
+				server.on('readable', () => { let chunk; while ((chunk = server.read()) !== null) seen.push(chunk); });
+			}
+		};
+		expect(await sequential(runtime.port, secure, targets, attach)).toEqual(targets.map((target) => 'HTTP/1.1 200 OK ' + target));
+		expect(Buffer.concat(seen).toString('latin1')).toBe(request('/second') + request('/third'));
+	});
+
+	it('restarts readable delivery when paused while reading is active, inside pause, and after readable', async () => {
+		// 1. After a fallback push read + maybeReadMore, state.reading is true;
+		// pause() must clear it so on('readable') restarts the native handle.
+		const runFallbackPause = (attachMode) => new Promise((resolve, reject) => {
+			const seen = [];
+			let server;
+			const temp = () => {};
+			onSocket.push((socket) => { server = socket; socket.on('data', temp); });
+			const client = secure ? tls.connect({ host: '127.0.0.1', port: runtime.port, rejectUnauthorized: false }) : net.connect(runtime.port, '127.0.0.1');
+			const bodies = [];
+			let pending = '';
+			const deadline = setTimeout(() => { client.destroy(); reject(new Error(attachMode + ' timeout: ' + bodies.length)); }, 5000);
+			client.once(secure ? 'secureConnect' : 'connect', () => client.write(request('/first')));
+			client.on('error', (error) => { clearTimeout(deadline); reject(error); });
+			client.on('data', (chunk) => {
+				pending += chunk.toString('latin1');
+				for (;;) {
+					const end = pending.indexOf('\r\n\r\n');
+					if (end < 0) return;
+					const head = pending.slice(0, end).split('\r\n');
+					const length = Number(head.find((line) => /^content-length:/i.test(line))?.split(':')[1]);
+					if (!Number.isSafeInteger(length) || pending.length < end + 4 + length) return;
+					bodies.push(head[0] + ' ' + pending.slice(end + 4, end + 4 + length));
+					pending = pending.slice(end + 4 + length);
+					if (bodies.length === 1) {
+						server.removeListener('data', temp);
+						setImmediate(() => {
+							try {
+								expect(server._readableState.reading).toBe(true);
+								const drain = () => { let part; while ((part = server.read()) !== null) seen.push(part); };
+								if (attachMode === 'after-pause') {
+									server.pause();
+									server.on('readable', drain);
+								} else if (attachMode === 'inside-pause') {
+									server.once('pause', () => server.on('readable', drain));
+									server.pause();
+								} else if (attachMode === 'before-pause') {
+									server.on('readable', drain);
+									server.pause();
+								}
+								client.write(request('/second'));
+							} catch (error) {
+								clearTimeout(deadline);
+								client.destroy();
+								reject(error);
+							}
+						});
+					} else if (bodies.length === 2) {
+						if (attachMode === 'before-pause') {
+							// Also exercise pause() while flowing is already false.
+							server.pause();
+						}
+						client.write(request('/third'));
+					} else if (bodies.length === 3) {
+						clearTimeout(deadline);
+						client.destroy();
+						resolve({ bodies, seen: Buffer.concat(seen).toString('latin1') });
+						return;
+					}
+				}
+			});
+		});
+
+		for (const mode of ['after-pause', 'inside-pause', 'before-pause']) {
+			const result = await runFallbackPause(mode);
+			expect(result.bodies).toEqual(['HTTP/1.1 200 OK /first', 'HTTP/1.1 200 OK /second', 'HTTP/1.1 200 OK /third']);
+			expect(result.seen).toBe(request('/second') + request('/third'));
+		}
+	});
+
+	it('preserves unshifted bytes ahead of later reads', async () => {
+		let server;
+		onSocket.push((socket) => { server = socket; });
+		const received = await new Promise((resolve, reject) => {
+			const client = secure ? tls.connect({ host: '127.0.0.1', port: runtime.port, rejectUnauthorized: false }) : net.connect(runtime.port, '127.0.0.1');
+			const bodies = [];
+			let pending = '';
+			const deadline = setTimeout(() => { client.destroy(); reject(new Error('incomplete unshift exchange: ' + bodies.length)); }, 5000);
+			client.once(secure ? 'secureConnect' : 'connect', () => client.write(request('/first')));
+			client.on('error', (error) => { clearTimeout(deadline); reject(error); });
+			client.on('data', (chunk) => {
+				pending += chunk.toString('latin1');
+				for (;;) {
+					const end = pending.indexOf('\r\n\r\n');
+					if (end < 0) return;
+					const head = pending.slice(0, end).split('\r\n');
+					const length = Number(head.find((line) => /^content-length:/i.test(line))?.split(':')[1]);
+					if (!Number.isSafeInteger(length) || pending.length < end + 4 + length) return;
+					bodies.push(head[0] + ' ' + pending.slice(end + 4, end + 4 + length));
+					pending = pending.slice(end + 4 + length);
+					if (bodies.length === 1) {
+						server.unshift(Buffer.from(request('/injected'), 'latin1'));
+						client.write(request('/after'));
+					} else if (bodies.length === 3) {
+						clearTimeout(deadline);
+						client.destroy();
+						resolve(bodies);
+						return;
+					}
+				}
+			});
+		});
+		expect(received).toEqual(['HTTP/1.1 200 OK /first', 'HTTP/1.1 200 OK /injected', 'HTTP/1.1 200 OK /after']);
+	});
+
+	it('clears the HTTP handler on upgrade and rebinds after a declined upgrade', async () => {
+		let upgraded;
+		onSocket.push((socket) => { upgraded = socket; });
+		const upgradedStatus = await new Promise((resolve, reject) => {
+			const client = secure ? tls.connect({ host: '127.0.0.1', port: runtime.port, rejectUnauthorized: false }) : net.connect(runtime.port, '127.0.0.1');
+			let raw = '';
+			const deadline = setTimeout(() => { client.destroy(); reject(new Error('upgrade timeout')); }, 5000);
+			client.once(secure ? 'secureConnect' : 'connect', () => {
+				client.write('GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n');
+			});
+			client.on('error', (error) => { clearTimeout(deadline); reject(error); });
+			client.on('data', (chunk) => {
+				raw += chunk.toString('latin1');
+				if (raw.includes('\r\n\r\n')) { clearTimeout(deadline); client.destroy(); resolve(raw.split('\r\n')[0]); }
+			});
+		});
+		expect(upgradedStatus).toContain('101');
+		const handlerSym = Object.getOwnPropertySymbols(upgraded).find((s) => s.description === 'svelte-adapter-ws.dataHandler');
+		if (process.platform !== 'win32') {
+			expect(handlerSym).toBeDefined();
+			expect(upgraded[handlerSym]).toBeNull();
+		}
+
+		let declined;
+		let pushedAfterDecline = 0;
+		onSocket.push((socket) => {
+			declined = socket;
+			const push = socket.push;
+			socket.push = function (chunk) { if (chunk !== null) pushedAfterDecline++; return push.call(this, chunk); };
+		});
+		const afterDecline = await new Promise((resolve, reject) => {
+			const client = secure ? tls.connect({ host: '127.0.0.1', port: runtime.port, rejectUnauthorized: false }) : net.connect(runtime.port, '127.0.0.1');
+			const statuses = [];
+			let pending = '';
+			const deadline = setTimeout(() => { client.destroy(); reject(new Error('declined upgrade timeout: ' + statuses.length)); }, 5000);
+			client.once(secure ? 'secureConnect' : 'connect', () => {
+				client.write('GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nX-Decline: 1\r\n\r\n');
+			});
+			client.on('error', (error) => { clearTimeout(deadline); reject(error); });
+			client.on('data', (chunk) => {
+				pending += chunk.toString('latin1');
+				for (;;) {
+					const end = pending.indexOf('\r\n\r\n');
+					if (end < 0) return;
+					const head = pending.slice(0, end).split('\r\n');
+					const length = Number(head.find((line) => /^content-length:/i.test(line))?.split(':')[1]);
+					if (!Number.isSafeInteger(length) || pending.length < end + 4 + length) return;
+					statuses.push(head[0] + ' ' + pending.slice(end + 4, end + 4 + length));
+					pending = pending.slice(end + 4 + length);
+					if (statuses.length === 1) {
+						pushedAfterDecline = 0;
+						client.write(request('/after-decline'));
+					} else if (statuses.length === 2) {
+						clearTimeout(deadline);
+						client.destroy();
+						resolve(statuses);
+						return;
+					}
+				}
+			});
+		});
+		expect(afterDecline).toEqual(['HTTP/1.1 401 Unauthorized Unauthorized', 'HTTP/1.1 200 OK /after-decline']);
+		expect(declined).toBeDefined();
+		if (process.platform !== 'win32') expect(pushedAfterDecline).toBe(0);
+	});
+
 	it('answers nothing on a paused socket until it resumes', async () => {
 		let server;
 		let resumedAt = 0;
@@ -117,9 +342,19 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		expect(secondAt).toBeGreaterThanOrEqual(resumedAt);
 	});
 
-	it('keeps concurrent connections apart', async () => {
+	it('keeps concurrent connections and 64 KiB bodies apart', async () => {
 		const runs = Array.from({ length: 8 }, (_, c) => Array.from({ length: 10 }, (_, i) => `/c${c}-${'x'.repeat(c * 50)}-${i}`));
 		const results = await Promise.all(runs.map((targets) => sequential(runtime.port, secure, targets)));
 		results.forEach((bodies, c) => expect(bodies).toEqual(runs[c].map((target) => 'HTTP/1.1 200 OK ' + target)));
+
+		const bodies = Array.from({ length: 6 }, (_, c) => Array.from({ length: 3 }, (_, i) => {
+			const buf = Buffer.allocUnsafe(64 * 1024);
+			buf.fill((c * 31 + i * 7 + 1) & 255);
+			buf.writeUInt32BE((c << 8) | i, 0);
+			buf.writeUInt32BE((c << 8) | i, buf.length - 4);
+			return buf;
+		}));
+		const echoed = await Promise.all(bodies.map((payloads) => postBodies(runtime.port, secure, payloads)));
+		echoed.forEach((got, c) => got.forEach((buf, i) => expect(buf.equals(bodies[c][i])).toBe(true)));
 	});
 });

@@ -372,6 +372,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plain ASCII keep-alive HTTP heads are scanned directly as bytes, HTTP body
+  reads skip redundant PROXY preamble scans, and POSIX sockets hand reads
+  straight to Node's HTTP data handler while it is the sole reader, removing
+  the per-request decode and stream-dispatch overhead without affecting body
+  or upgrade semantics.
+
 - Smooth authority callback failures throw `SmoothDrainError` with the original
   `cause` and a committed `partial` drain result. Callers can deliver earlier
   updates, acknowledgements and events once before handling the failure,

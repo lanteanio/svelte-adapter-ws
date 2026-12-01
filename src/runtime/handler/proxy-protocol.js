@@ -65,6 +65,7 @@ export function installProxyProtocolSocket(socket) {
 	};
 	const restore = () => {
 		if (socket.destroyed) clearHttpRead(socket);
+		socket[DATA_HANDLER] = null;
 		heads.restore();
 		clearPending();
 		socket.removeListener('close', restore);
@@ -181,10 +182,13 @@ export function installProxyProtocolSocket(socket) {
 	socket.once('close', restore);
 }
 
-// Every connection reads into this one buffer. The native reader fills it and
-// calls back synchronously, and each read is copied out before the callback
-// does anything else, so no later read can overwrite bytes still in use.
-const READ_BUFFER = Buffer.allocUnsafeSlow(64 * 1024);
+// On POSIX, libuv calls the read allocator synchronously right before read(2)
+// and delivers the callback on the same stack turn, so one shared buffer never
+// overlaps across sockets. Each read is copied out before dispatch so no later
+// read can overwrite bytes still in use. Windows skips user-buffer mode because
+// non-IFS Winsock LSPs and emulated IOCP can queue overlapping async WSARecv
+// calls into the supplied buffer.
+const READ_BUFFER = process.platform === 'win32' ? null : Buffer.allocUnsafeSlow(64 * 1024);
 const DATA_HANDLER = Symbol('svelte-adapter-ws.dataHandler');
 /** @type {[symbol, symbol] | undefined} */
 let readSlots;
@@ -198,29 +202,75 @@ function readIntoHandler(length, buffer) {
 	const chunk = Buffer.allocUnsafe(length);
 	buffer.copy(chunk, 0, 0, length);
 	const onData = this[DATA_HANDLER];
-	if (this._events.data === onData && this.readableFlowing === true && this.readableLength === 0) {
+	const state = this._readableState;
+	if (
+		onData !== null &&
+		onData !== undefined &&
+		this._events?.data === onData &&
+		state !== undefined &&
+		state.length === 0 &&
+		state.flowing === true &&
+		state.constructed === true &&
+		!state.ended &&
+		!state.destroyed &&
+		!state.errored &&
+		!state.decoder &&
+		!state.encoding &&
+		!state.objectMode &&
+		!state.sync &&
+		!state.readableListening &&
+		state.pipes.length === 0
+	) {
+		state.reading = false;
+		state.dataEmitted = true;
 		onData(chunk);
-		return true;
+		return !state.ended && (state.length < state.highWaterMark || state.length === 0);
 	}
 	return this.push(chunk);
 }
 
 /**
+ * Node's Socket.prototype.pause stops the native handle immediately when
+ * kBuffer is set, without clearing _readableState.reading, and even when a
+ * 'readable' consumer is active. Clear reading before super.pause() so any
+ * 'pause' listener attaching 'readable' restarts reads, and kick read(0) back
+ * on when a 'readable' consumer was already listening below highWaterMark.
+ * @this {any}
+ */
+function pauseWithBuffer() {
+	const state = this._readableState;
+	if (state && !this.connecting && this._handle?.reading) state.reading = false;
+	const result = Object.getPrototypeOf(this).pause.call(this);
+	if (state && this._handle && !this._handle.reading) {
+		state.reading = false;
+		if (
+			state.readableListening &&
+			!this.destroyed &&
+			!state.ended &&
+			(state.length < state.highWaterMark || state.length === 0)
+		) {
+			this.read(0);
+		}
+	}
+	return result;
+}
+
+/**
  * Adding a reader switches node from its native consumed path to the JS
- * execute path, so no read can bypass the preamble filter. That path would
- * allocate a fresh 64 KiB buffer and run the readable-stream machinery for
- * every read. Where the socket supports node's user-buffer reads, a read goes
- * straight to node's own data handler instead, for as long as that handler is
- * the only reader and nothing is queued ahead of it. Any other state - a
- * paused or upgraded socket, unshifted bytes, another listener - takes the
- * ordinary readable path with the same bytes. When node attaches a new
- * handler to the same socket, installing again points reads at that one.
+ * execute path, so no read can bypass the preamble filter. On POSIX, where the
+ * socket supports node's user-buffer reads, each read goes straight to node's
+ * HTTP data handler while that handler is the sole reader and the readable
+ * stream is in its ordinary flowing state, updating reading and dataEmitted so
+ * a later pause() followed by on('readable') restarts reads cleanly. Any other
+ * state - paused, upgraded (restore clears DATA_HANDLER), unshifted bytes,
+ * decoder, or another listener - takes the ordinary readable path.
  * @param {any} socket
  */
 function readThroughExecute(socket) {
 	const noop = () => {};
 	socket.on('data', noop);
 	socket.removeListener('data', noop);
+	if (process.platform === 'win32') return;
 	const onData = socket._events?.data;
 	if (typeof onData !== 'function') return;
 	if (readSlots === undefined) {
@@ -237,9 +287,10 @@ function readThroughExecute(socket) {
 		return;
 	}
 	const handle = socket._handle;
-	if (socket[bufferSlot] !== null || socket[callbackSlot] !== null || typeof handle?.useUserBuffer !== 'function') return;
+	if (socket[bufferSlot] !== null || socket[callbackSlot] !== null || Object.hasOwn(socket, 'pause') || typeof handle?.useUserBuffer !== 'function') return;
 	socket[DATA_HANDLER] = onData;
 	socket[bufferSlot] = READ_BUFFER;
 	socket[callbackSlot] = readIntoHandler;
+	socket.pause = pauseWithBuffer;
 	handle.useUserBuffer(READ_BUFFER);
 }
