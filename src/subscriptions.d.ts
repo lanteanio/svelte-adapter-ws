@@ -37,6 +37,78 @@ export function trackedSubscribe(ws: SubscribableConnection, topic: string): boo
  */
 export function trackedUnsubscribe(ws: SubscribableConnection, topic: string): boolean;
 
+/** What {@link pendingSubscribe} hands `land`. */
+export interface PendingSubscribeLane {
+	/** True after revocation, socket close, or settlement of this attempt. */
+	cancelled(): boolean;
+	/**
+	 * Subscribe the socket (`trackedSubscribe`) unless the attempt is
+	 * cancelled, in one synchronous step. False when cancelled, at the
+	 * subscription cap, or on a closed socket.
+	 */
+	install(): boolean;
+}
+
+/** The answer of {@link pendingSubscribe}. */
+export interface PendingSubscribeResult {
+	/** What `land` answered; false when `land` did not run. */
+	allowed: boolean;
+	/**
+	 * Whether the subscribe stands: false when it was not allowed, when an
+	 * unsubscribe for the same topic (`trackedUnsubscribe`,
+	 * `platform.unsubscribe` or the client's own) arrived while `land` ran, or
+	 * when the socket's surface reports it closed. Membership installed through
+	 * the lane's `install()` is then not in place; undo your own state.
+	 */
+	live: boolean;
+}
+
+/**
+ * Run a subscribe that must wait before it lands - an authorization check, a
+ * shared-store install, the membership itself - so that an unsubscribe
+ * arriving during the wait cancels it instead of being overtaken by it. Do all
+ * of it inside `land`, and subscribe through the lane's `install()` as its
+ * last step: a cancelled attempt then never installs, and a cancellation after
+ * the install removes the membership itself. `land` resolves `true` when the
+ * subscribe is granted and `false` when it is refused; any other answer is
+ * refused.
+ *
+ * An allowed landing counts as authority for the topic, like a passed
+ * subscribe hook: answer `true` only for a decision your own code made about
+ * a topic it owns, never to wave through what the application's subscribe
+ * hook would deny. The landing is judged as the runtime judges its own lanes,
+ * so a refused or revoked landing never leaves unauthorized membership behind. The pending
+ * entry is opened and closed by the runtime, so it cannot leak or be closed
+ * twice. A socket whose surface already reports it closed, or a connection at
+ * its pending-subscribe cap, does not run `land` and answers
+ * `{ allowed: false, live: false }`. A throwing `land` counts as a refusal and
+ * the promise rejects with its error.
+ *
+ * @example
+ * ```js
+ * // join: authorize, record shared state and subscribe, all inside the lane
+ * let recorded = false;
+ * const { allowed, live } = await pendingSubscribe(ws, room, async ({ cancelled, install }) => {
+ *   if (!(await authorize(ws, room)) || cancelled()) return false;
+ *   await store.addMember(room, id);
+ *   recorded = true;
+ *   return install(); // false when cancelled meanwhile, or at the cap
+ * });
+ * if (recorded && !(allowed && live)) await store.removeMember(room, id);
+ *
+ * // leave: cancels a join still inside pendingSubscribe
+ * trackedUnsubscribe(ws, room);
+ * ```
+ *
+ * Rejects with a TypeError when `topic` is not a non-empty string, `land` is
+ * not a function, or `land` answers anything but a boolean.
+ */
+export function pendingSubscribe(
+	ws: SubscribableConnection & { getBufferedAmount?(): number },
+	topic: string,
+	land: (lane: PendingSubscribeLane) => boolean | Promise<boolean>
+): Promise<PendingSubscribeResult>;
+
 /**
  * Release a framework's admitted membership after its loader or setup fails.
  * Removes native and logical membership, registered derived subscriptions,
@@ -54,3 +126,38 @@ export function trackedUnsubscribe(ws: SubscribableConnection, topic: string): b
  *   already released, missing, or closed. Safe to repeat.
  */
 export function releaseSubscription(ws: SubscribableConnection, topic: string): boolean;
+
+/**
+ * Declare that wire subscribes to topics under `prefix` are decided by this
+ * plugin's own subscribe hook rather than by the server-grant gate.
+ * Process-wide and idempotent; call it once at import time with a literal.
+ *
+ * `prefix` must be 4-64 characters of the form `__<namespace>:`, where the
+ * namespace matches `[A-Za-z][A-Za-z0-9_-]*`, so a claim stays inside the
+ * reserved system-topic namespace and two distinct prefixes never overlap.
+ *
+ * The exemption only lets the plugin's hook run. That hook must subscribe the
+ * socket with {@link trackedSubscribe} for each topic it admits: when the hook
+ * lands, a topic under the prefix that the connection does not hold is refused
+ * in every posture, gate armed or not. Observer, recover and resume lanes keep
+ * their own grant checks.
+ *
+ * @throws {TypeError} when `prefix` is not a string.
+ * @throws {Error} when `prefix` does not have the required form.
+ */
+export function registerPluginOwnedPrefix(prefix: string): void;
+
+/**
+ * Mark the named hooks on `hooks` as side effects rather than authorization
+ * decisions, and return the same object. A marked `subscribe` or
+ * `subscribeBatch` still runs on every subscribe, but exporting it does not
+ * count as the application taking over authorization, so an armed
+ * `authorizeWireSubscribe` gate keeps refusing ungranted topics. Names that
+ * are missing or not functions are skipped.
+ *
+ * Mark only hooks that never admit a topic the grant gate should decide: a
+ * marked hook may deny, or answer for its own plugin channels, as the bundled
+ * presence and cursor hooks do. An application function that wraps a marked
+ * hook is its own, unmarked decision unless it is marked too.
+ */
+export function markSideEffectHooks<Hooks extends object>(hooks: Hooks, names: readonly string[]): Hooks;

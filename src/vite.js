@@ -549,7 +549,13 @@ export default function uws(options = {}) {
 				else if (reason === undefined) rawWs.close(code);
 				else rawWs.close(code, typeof reason === 'string' ? reason : Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength));
 			},
-			subscribe(topic) { topics.add(topic); return true; },
+			// As on a closed native socket, subscribing a closing or closed
+			// connection throws instead of recording a topic nothing will read.
+			subscribe(topic) {
+				if (rawWs.readyState > 1) throw new Error('Cannot subscribe a closed WebSocket');
+				topics.add(topic);
+				return true;
+			},
 			unsubscribe(topic) { topics.delete(topic); return true; },
 			publish(topic, message, isBinary = false, _compress = false) {
 				const msg = typeof message === 'string' ? message : Buffer.from(message);
@@ -563,7 +569,10 @@ export default function uws(options = {}) {
 			isSubscribed(topic) { return topics.has(topic); },
 			getTopics() { return [...topics]; },
 			getUserData() { return userData; },
-			getBufferedAmount() { return rawWs.bufferedAmount || 0; },
+			getBufferedAmount() {
+				if (rawWs.readyState > 1) throw new Error('Cannot read a closed WebSocket');
+				return rawWs.bufferedAmount || 0;
+			},
 			getRemoteAddress() {
 				// uWS returns raw binary bytes (4 for IPv4, 16 for IPv6).
 				const ip = rawWs._socket?.remoteAddress || '127.0.0.1';
@@ -1361,7 +1370,9 @@ export default function uws(options = {}) {
 			}
 			if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) { settlePendingSubscribe(ud, topic, tokenS); return 'RATE_LIMITED'; }
 			if (!settlePendingSubscribe(ud, topic, tokenS, true)) return 'FORBIDDEN';
-			ws.subscribe(topic);
+			// The socket can close during the hook await. As in production, that
+			// resolves null rather than rejecting.
+			try { ws.subscribe(topic); } catch { return null; }
 			addLogicalSubscription(subs, topic);
 			return null;
 		},

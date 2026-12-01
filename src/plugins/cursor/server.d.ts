@@ -65,11 +65,30 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	 * Hard cap on the active topic registry. When the cap is reached,
 	 * the oldest insertion-order topic is dropped on the next `update()`
 	 * for a new topic; any pending throttle and coalesce timers on the
-	 * dropped topic are cleared first.
+	 * dropped topic are cleared first. Each subscriber also keeps at most this
+	 * many viewport rectangles, replacing the oldest on a new report at capacity.
 	 *
 	 * @default 1_000_000
 	 */
 	maxTopics?: number;
+
+	/**
+	 * Most cursors one topic delivers per `topicThrottle` tick. The bound is
+	 * per tracker, so per process: each worker or node running its own tracker
+	 * bounds its own ticks. Fan-out per tick is movers times subscribers, so
+	 * this bounds a crowded or farmed room. Past the limit nothing is dropped: the extra movers stay queued
+	 * in arrival order, keep only their latest position, and go out on the
+	 * following ticks, so each still arrives, a few ticks later. Count them
+	 * with `stats().moversDeferred`. `Infinity` removes the bound. With
+	 * `topicThrottle: 0` there is no tick and the bound does not apply; an
+	 * explicit finite `maxMovers` there draws a one-time warning (`null` and
+	 * `Infinity` do not).
+	 * Backpressure and viewport culling never switch on by themselves; they
+	 * stay opt-in.
+	 *
+	 * @default 64
+	 */
+	maxMovers?: number;
 
 	/**
 	 * Reject cursor `update()` calls whose `topic` string is longer than
@@ -227,6 +246,45 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	};
 }
 
+/**
+ * Thrown by `attach()` when the websocket closed before the tap subscription
+ * landed. Nothing was subscribed or sent.
+ *
+ * Branded with `Symbol.for('lantean.error.ws-closed.v1')`: `instanceof`
+ * answers by the brand on an error (one from another realm included), so it
+ * holds across module copies and for another package's class that sets the
+ * same brand; a non-error object carrying the brand does not pass. `code` is the stable value to
+ * branch on either way.
+ */
+export class WsClosedError extends Error {
+	name: 'WsClosedError';
+	code: 'WS_CLOSED';
+	/** Dotted operation path, `'cursor.attach'`. */
+	operation: string;
+	topic: string;
+}
+
+/**
+ * Thrown by `attach()` when authorization, a `detach` while it waited, or
+ * the per-connection subscription cap refuses the topic. Nothing was
+ * subscribed or sent.
+ *
+ * Branded with `Symbol.for('lantean.error.subscribe-denied.v1')`, as
+ * {@link WsClosedError} is.
+ */
+export class SubscribeDeniedError extends Error {
+	name: 'SubscribeDeniedError';
+	code: 'SUBSCRIBE_DENIED';
+	/** Dotted operation path, `'cursor.attach'`. */
+	operation: string;
+	topic: string;
+	/**
+	 * The check's denial reason (`'FORBIDDEN'` when it gave none, and for an
+	 * attach a `detach` cancelled), or `'RATE_LIMITED'` at the cap.
+	 */
+	reason: string;
+}
+
 export interface CursorEntry<UserInfo = unknown, Data = unknown> {
 	/** Unique connection key. */
 	key: string;
@@ -296,6 +354,47 @@ export interface CursorTracker<UserInfo = unknown> {
 	snapshot(ws: object, topic: string, platform: Platform): void;
 
 	/**
+	 * Server-side join: authorize `topic`, subscribe the connection to its
+	 * `__cursor:{topic}` tap and send the same `time` + `you` + `catalog` +
+	 * `bulk` snapshot. Call it from trusted server code such as a "join room"
+	 * RPC, the way `presence.join` is called. The membership it grants is what
+	 * lets `hooks.message` accept the connection's `cursor` and
+	 * `cursor-viewport` frames for the topic.
+	 *
+	 * Authorization runs first and is the ordinary `platform.checkSubscribe`
+	 * a server-side `platform.subscribe` would run (the application hook), not
+	 * the observer lane's grant requirement. Nothing is subscribed or sent
+	 * when it refuses. A `platform.unsubscribe(ws, topic)` or a
+	 * `detach(ws, topic)` landing while the check is parked cancels the attach,
+	 * which then throws {@link SubscribeDeniedError} with `'FORBIDDEN'`.
+	 *
+	 * @throws {TypeError} before authorizing, when `topic` is not a string, is
+	 *   empty or longer than `maxTopicLength`, starts with `__`, or contains a
+	 *   double quote, a backslash or a control character.
+	 * @throws {SubscribeDeniedError} when the check refuses the topic
+	 *   (`reason` is its denial, `'FORBIDDEN'` when it gave none or the
+	 *   Platform has no `checkSubscribe`) or the connection is at its
+	 *   subscription cap (`'RATE_LIMITED'`).
+	 * @throws {WsClosedError} when the socket closed before the subscription
+	 *   landed.
+	 *
+	 * @example
+	 * ```js
+	 * await cursors.attach(ws, 'board:' + boardId, platform);
+	 * ```
+	 */
+	attach(ws: object, topic: string, platform: Platform): Promise<void>;
+
+	/**
+	 * Stop the connection receiving `__cursor:{topic}` and end its frame
+	 * membership, so its `cursor` frames for the topic are dropped. Also
+	 * cancels an `attach` or snapshot still waiting on authorization. Safe on
+	 * a closed connection; the socket's close releases taps by itself. The
+	 * connection's own cursor stays in the roster until `remove` or close.
+	 */
+	detach(ws: object, topic: string, platform?: Platform): void;
+
+	/**
 	 * Record a subscriber's viewport rect for a topic, from the inbound
 	 * `cursor-viewport` frame (handled automatically by `hooks.message`).
 	 * The rect bounds which cursors the subscriber receives once viewport
@@ -339,6 +438,9 @@ export interface CursorTracker<UserInfo = unknown> {
 	 *   divided by `perSubscriberFlushes` it approximates entries saved per flush.
 	 * - `jitterDropped`: cumulative moves the `minMove` jitter filter dropped at
 	 *   ingest. Zero unless `minMove > 0`; confirms the filter is firing.
+	 * - `moversDeferred`: cumulative mover-ticks held back because their topic
+	 *   had more than `maxMovers` pending; a mover held for three ticks counts
+	 *   three.
 	 */
 	stats(): {
 		flushes: number;
@@ -351,6 +453,7 @@ export interface CursorTracker<UserInfo = unknown> {
 		bpSkips: number;
 		culledEntriesDropped: number;
 		jitterDropped: number;
+		moversDeferred: number;
 	};
 
 	/**
@@ -358,6 +461,14 @@ export interface CursorTracker<UserInfo = unknown> {
 	 *
 	 * `message` handles `cursor`, `cursor-snapshot`, and `cursor-viewport`
 	 * messages automatically.
+	 * `subscribe` answers a client wire subscribe to `__cursor:{topic}`, which
+	 * reaches it only where the app enabled `allowSystemTopicSubscribe`. It
+	 * runs the same observer authorization as `cursor-snapshot`, installs the
+	 * tap and sends the snapshot, and resolves to `null` then; to
+	 * `'INVALID_TOPIC'` for a name `attach` would reject; or to the denial
+	 * reason. Other topics return `undefined`. It is marked as a plugin side
+	 * effect, so exporting it does not disarm an armed `authorizeWireSubscribe`
+	 * gate. An application hook that wraps it must return its result.
 	 * Returns `true` when the message was handled (use this to skip your own
 	 * message handler). `close` calls `remove()`.
 	 *
@@ -376,6 +487,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * ```
 	 */
 	hooks: {
+		subscribe(ws: object, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
 		message(ws: object, ctx: { data: ArrayBuffer; isBinary?: boolean; platform: Platform }): boolean | void;
 		close(ws: object, ctx: { platform: Platform }): void;
 	};

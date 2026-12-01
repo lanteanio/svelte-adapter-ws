@@ -437,7 +437,31 @@ export async function authorizeDerivedSubscribe(ws, topic, authorize) {
 	} catch {
 		denied = true;
 	}
-	if (denied) {
+	return closeEnrolment(ws, ud, topic, token, !denied, false);
+}
+
+/**
+ * Close a pending-subscribe enrolment once its authorization answered, with
+ * the provenance reads every lane that parks in authorization owes, and
+ * answer whether the landing may stand. Shared by the derived-topic lane and
+ * {@link pendingSubscribe}, so the two cannot drift.
+ *
+ * A denial reads {@link settleDeniedSubscribe}: when the topic is held, this
+ * is the last attempt in flight and no live authority backs the membership, a
+ * revoked attempt's hook installed it, so it is unwound.
+ *
+ * @param {any} ws
+ * @param {any} ud
+ * @param {string} topic
+ * @param {number} token
+ * @param {boolean} allowed
+ * @param {boolean} granted - what an allowed landing that holds no membership
+ *   records (see {@link settlePendingSubscribe})
+ * @returns {boolean}
+ */
+function closeEnrolment(ws, ud, topic, token, allowed, granted) {
+	const subs = ud[WS_SUBSCRIPTIONS];
+	if (!allowed) {
 		if (settleDeniedSubscribe(ud, topic, token, subs instanceof Set && subs.has(topic)) === 'deny-unwind') {
 			unwindRevokedMembership(ws, topic);
 			ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
@@ -468,7 +492,7 @@ export async function authorizeDerivedSubscribe(ws, topic, authorize) {
 	// settlePendingSubscribe closes the enrolment AND reports whether this
 	// subscribe survived: false means a revocation bumped the epoch while the
 	// authorization was parked.
-	return settlePendingSubscribe(ud, topic, token);
+	return settlePendingSubscribe(ud, topic, token, granted);
 }
 
 
@@ -625,6 +649,27 @@ function subscriptionRegistryStates() {
 	return states;
 }
 
+// The runtime and bundled plugins can load distinct copies of this module.
+// Store listeners on the shared connection registry itself.
+const REMOVAL_LISTENERS = Symbol.for('adapter-uws.subscription-removal-listeners');
+
+/**
+ * Observe actual removals from one connection. A null topic releases the whole
+ * registry on close. A tracker unregisters when it drops its last viewport.
+ * @param {Set<string> | undefined} subscriptions
+ * @param {(topic: string | null) => void} listener
+ */
+export function observeSubscriptionRemovals(subscriptions, listener) {
+	if (!(subscriptions instanceof Set)) return;
+	let listeners = subscriptions[REMOVAL_LISTENERS];
+	if (!listeners) defineSlot(subscriptions, REMOVAL_LISTENERS, listeners = new Set());
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+		if (!listeners.size) delete subscriptions[REMOVAL_LISTENERS];
+	};
+}
+
 /**
  * Add one logical topic exactly once and charge accounting only on growth.
  * A registry the close path already settled still grows, but is not charged -
@@ -652,6 +697,7 @@ export function addLogicalSubscription(subscriptions, topic) {
 export function removeLogicalSubscription(subscriptions, topic) {
 	if (!subscriptions.delete(topic)) return false;
 	if (subscriptionRegistryStates().get(subscriptions) === undefined) accountSubscriptionDelta(-1, topic);
+	subscriptions[REMOVAL_LISTENERS]?.forEach(listener => listener(topic));
 	return true;
 }
 
@@ -698,6 +744,7 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 	if (state === REGISTRY_SETTLED) return 0;
 	const count = subscriptions.size;
 	states.set(subscriptions, REGISTRY_SETTLED);
+	subscriptions[REMOVAL_LISTENERS]?.forEach(listener => listener(null));
 	// Released per topic rather than as one summed delta, so the sink's
 	// per-topic subscriber counts settle with the total. One cold call per
 	// held membership, on the close path only.
@@ -778,6 +825,80 @@ export function trackedUnsubscribe(ws, topic) {
 		ud[WS_PLATFORM]?.[WS_COHORT_LEAVE]?.(ws, ud, topic);
 	} catch { /* socket died; close cleanup owns the registry */ }
 	return ok;
+}
+
+/**
+ * Whether a socket reports itself closed. Every surface that can close throws
+ * from getBufferedAmount once it has, while getUserData keeps answering; a
+ * surface without the method never reports a close.
+ * @param {any} ws
+ * @returns {boolean}
+ */
+function reportsClosed(ws) {
+	if (typeof ws.getBufferedAmount !== 'function') return false;
+	try { ws.getBufferedAmount(); return false; } catch { return true; }
+}
+
+/**
+ * Run a subscribe that must wait before it lands - an authorization check, a
+ * shared-store install, the membership itself - inside the runtime's
+ * pending-subscribe lane, so an unsubscribe that arrives during the wait
+ * cancels it. `land` does all of it and answers whether the subscribe is
+ * granted. It receives `cancelled()`, which reports whether a
+ * {@link trackedUnsubscribe}, a `platform.unsubscribe` or a client unsubscribe
+ * for the same topic has landed since the lane opened, and `install()`, which
+ * subscribes the socket through {@link trackedSubscribe} only while the attempt
+ * is not cancelled, in one synchronous step - so a cancelled attempt never
+ * installs, and a cancellation after the install removes the membership
+ * itself. `live` comes back false for a cancelled attempt, or when the
+ * socket's surface reports it closed.
+ *
+ * The landing is judged like every other lane's: a denial, or a revoked
+ * landing, unwinds a membership no live authority backs. The pending entry is
+ * opened and closed here, so no caller can leak it or close it twice; a
+ * throwing `land` counts as a denial and the throw propagates. A socket that
+ * already reports itself closed, or a connection at its pending-subscribe
+ * cap, does not run `land` and answers `{ allowed: false, live: false }`.
+ *
+ * @param {any} ws
+ * @param {string} topic
+ * @param {(lane: { cancelled(): boolean, install(): boolean }) => boolean | Promise<boolean>} land
+ * @returns {Promise<{ allowed: boolean, live: boolean }>}
+ */
+export async function pendingSubscribe(ws, topic, land) {
+	if (typeof topic !== 'string' || topic.length === 0) throw new TypeError('pendingSubscribe: topic must be a non-empty string');
+	if (typeof land !== 'function') throw new TypeError('pendingSubscribe: land must be a function answering whether the subscribe is granted');
+	let ud;
+	try { ud = ws.getUserData(); } catch { return { allowed: false, live: false }; }
+	if (reportsClosed(ws) || isSettledSubscriptionRegistry(ud[WS_SUBSCRIPTIONS])) return { allowed: false, live: false };
+	if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return { allowed: false, live: false };
+	const subs = ud[WS_SUBSCRIPTIONS];
+	const token = beginPendingSubscribe(ud, topic, subs instanceof Set && subs.has(topic));
+	let open = true;
+	const cancelled = () => !open || isPendingSubscribeCancelled(ud, topic, token) ||
+		isSettledSubscriptionRegistry(subs) || reportsClosed(ws);
+	const lane = Object.freeze({
+		cancelled,
+		install: () => !cancelled() && trackedSubscribe(ws, topic)
+	});
+	let answer;
+	try {
+		answer = await land(lane);
+		if (typeof answer !== 'boolean') {
+			throw new TypeError(`pendingSubscribe: land must answer true or false, got ${answer === null ? 'null' : typeof answer}`);
+		}
+	} catch (err) {
+		open = false;
+		closeEnrolment(ws, ud, topic, token, false, false);
+		throw err;
+	}
+	// A new admission can already own this topic. Settle its membership using
+	// the shared provenance, but report whether this specific attempt survived.
+	const revoked = isPendingSubscribeCancelled(ud, topic, token);
+	open = false;
+	const held = closeEnrolment(ws, ud, topic, token, answer, true);
+	const live = held && !revoked && !isSettledSubscriptionRegistry(subs) && !reportsClosed(ws);
+	return { allowed: answer, live };
 }
 
 /**

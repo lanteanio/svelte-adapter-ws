@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createCursor } from '../src/plugins/cursor/server.js';
+import { cellSpan } from '../src/plugins/cursor/viewport-grid.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { mockWs, mockPlatform, mockWalkPlatform, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
-import { WS_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../src/runtime/utils.js';
+import { WS_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_CONNECTION, createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from '../src/runtime/utils.js';
 
 // Helpers to filter the new split-wire-format publish stream. The plugin
 // emits `join` (with user metadata) then `update` / `bulk` (positions
@@ -525,7 +526,8 @@ describe('cursor plugin - server', () => {
 				perSubscriberFlushes: 0,
 				bpSkips: 0,
 				culledEntriesDropped: 0,
-				jitterDropped: 0
+				jitterDropped: 0,
+				moversDeferred: 0
 			});
 		});
 
@@ -1421,6 +1423,36 @@ describe('cursor plugin - viewport ingress', () => {
 		expect(typeof cursors.viewportFor).toBe('function');
 	});
 
+	it('withdraws a base-only report and refuses a late report after registry close', () => {
+		const subscriptions = createUnaccountedSubscriptionRegistry();
+		const ws = mockWs({ [WS_SUBSCRIPTIONS]: subscriptions });
+		const rect = { x: 2, y: 3, w: 50, h: 40 };
+		addLogicalSubscription(subscriptions, 'base');
+		cursors.viewport(ws, 'base', rect);
+		removeLogicalSubscription(subscriptions, 'base');
+		expect(cursors.viewportFor(ws, 'base')).toBeNull();
+		cursors.viewport(ws, 'open', rect);
+		accountClosedLogicalSubscriptions(subscriptions);
+		expect(cursors.stats().viewportsReported).toBe(0);
+		cursors.viewport(ws, 'late', rect);
+		expect(cursors.viewportFor(ws, 'late')).toBeNull();
+	});
+
+	it('bounds direct reports and keeps other trackers independent across withdrawals', () => {
+		const limited = createCursor({ maxTopics: 1 });
+		const data = { [WS_SUBSCRIPTIONS]: new Set() };
+		const ws = mockWs(data);
+		const rect = { x: 2, y: 3, w: 50, h: 40 };
+		limited.viewport(ws, 'a', rect);
+		limited.viewport(ws, 'b', rect);
+		expect(limited.viewportFor(ws, 'a')).toBeNull();
+		cursors.viewport(ws, 'c', rect);
+		limited.clear();
+		expect(cursors.viewportFor(ws, 'c')).toMatchObject(rect);
+		cursors.detach(ws, 'c');
+		expect(cursors.stats().viewportsReported).toBe(0);
+	});
+
 	it('records a reported viewport rect and reads it back via viewportFor', () => {
 		const ws = mockWs({ id: 'A' });
 		cursors.viewport(ws, 'board', { x: 100, y: 200, w: 1920, h: 1080, zoom: 1 });
@@ -1909,9 +1941,22 @@ describe('cursor plugin - viewport culling', () => {
 		vi.useRealTimers();
 	});
 
+	it('bounds an index axis before walking any cells', () => {
+		const edge = Number.MAX_SAFE_INTEGER;
+		expect(cellSpan(edge - 1, edge)).toBe(2);
+		expect(cellSpan(-edge, -edge + 1)).toBe(2);
+		expect(cellSpan(-32768, 32767)).toBe(65536);
+		for (const [first, last] of [
+			[-32768, 32768], [edge + 1, edge + 1], [-Infinity, 0],
+			[0, Infinity], [NaN, NaN], [1, 0]
+		]) {
+			expect(cellSpan(first, last)).toBe(0);
+		}
+	});
+
 	it('indexed path (above crossover) matches the same brute-force bounds test', () => {
 		vi.useFakeTimers();
-		const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, select: (ud) => ({ id: ud.id }) });
+		const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, maxMovers: Infinity, select: (ud) => ({ id: ud.id }) });
 		const p = mockWalkPlatform();
 		const { viewer, expected } = gridScenario(c, p, 600); // > 512 -> indexed
 		vi.advanceTimersByTime(16);
@@ -1919,9 +1964,83 @@ describe('cursor plugin - viewport culling', () => {
 		vi.useRealTimers();
 	});
 
+	it('bounds a tick at 64 movers by default', () => {
+		vi.useFakeTimers();
+		const c = createCursor({ throttle: 0, select: (ud) => ({ id: ud.id }) });
+		const p = mockPlatform();
+		for (let i = 0; i < 65; i++) c.update(mockWs({ id: 'm' + i }), 'board', { x: i, y: i }, p);
+		vi.advanceTimersByTime(0);
+		const first = p.published.filter((e) => e.event === 'bulk' || e.event === 'update');
+		expect(first.map((e) => (e.event === 'bulk' ? e.data.length : 1))).toEqual([64]);
+		expect(c.stats().moversDeferred).toBe(1);
+		vi.advanceTimersByTime(16);
+		const all = p.published.filter((e) => e.event === 'bulk' || e.event === 'update');
+		expect(all.map((e) => (e.event === 'bulk' ? e.data.length : 1))).toEqual([64, 1]);
+		vi.useRealTimers();
+	});
+
+	it('never delivers a waiting mover after its remove', () => {
+		vi.useFakeTimers();
+		const c = createCursor({ throttle: 0, maxMovers: 2, select: (ud) => ({ id: ud.id }) });
+		const p = mockPlatform();
+		const sockets = [];
+		for (let i = 0; i < 10; i++) {
+			const ws = mockWs({ id: 'm' + i });
+			sockets.push(ws);
+			c.update(ws, 'board', { x: i, y: i }, p);
+		}
+		vi.advanceTimersByTime(0); // m0, m1 out; m2..m9 wait
+		const gone = sockets[6];
+		const goneKey = p.published.find((e) => e.event === 'join' && e.data.user.id === 'm6').data.key;
+		c.remove(gone, p);
+		const removedAt = p.published.length;
+		vi.advanceTimersByTime(16 * 10);
+		const after = p.published.slice(removedAt).filter((e) => e.event === 'bulk' || e.event === 'update')
+			.flatMap((e) => (e.event === 'bulk' ? e.data : [e.data]));
+		expect(after.map((entry) => entry.key)).not.toContain(goneKey);
+		expect(after).toHaveLength(7);
+		vi.useRealTimers();
+	});
+
+	it('warns once that maxMovers is inert with topicThrottle: 0', async () => {
+		vi.resetModules();
+		const { createCursor: fresh } = await import('../src/plugins/cursor/server.js');
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const inert = () => warn.mock.calls.map((call) => String(call[0])).filter((l) => l.includes('maxMovers has no effect')).length;
+		fresh({ topicThrottle: 0 });
+		fresh({ maxMovers: 8 });
+		fresh({ topicThrottle: 0, maxMovers: null });
+		fresh({ topicThrottle: 0, maxMovers: Infinity });
+		expect(inert(), 'no finite maxMovers, or a tick to bound').toBe(0);
+		fresh({ topicThrottle: 0, maxMovers: 8 });
+		fresh({ topicThrottle: 0, maxMovers: 8 });
+		expect(inert()).toBe(1);
+		warn.mockRestore();
+	});
+
+	it('splits an over-limit tick across later ticks on the per-subscriber walk too', () => {
+		vi.useFakeTimers();
+		const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, maxMovers: 4, select: (ud) => ({ id: ud.id }) });
+		const p = mockWalkPlatform();
+		const viewer = mockWs({ id: 'V' });
+		p.addSubscriber(viewer, CURSOR);
+		c.viewport(viewer, 'board', { x: 0, y: 0, w: 1000, h: 1000, zoom: 1 });
+		for (let i = 0; i < 10; i++) c.update(mockWs({ id: 'm' + i }), 'board', { x: i, y: i }, p);
+		const sizes = () => p.sentTo(viewer).filter((e) => e.event === 'bulk' || e.event === 'update')
+			.map((e) => (e.event === 'bulk' ? e.data.length : 1));
+		vi.advanceTimersByTime(0);
+		expect(sizes()).toEqual([4]);
+		vi.advanceTimersByTime(16);
+		expect(sizes()).toEqual([4, 4]);
+		vi.advanceTimersByTime(16);
+		expect(sizes()).toEqual([4, 4, 2]);
+		expect(c.stats().moversDeferred).toBe(6 + 2);
+		vi.useRealTimers();
+	});
+
 	it('delivers everything (no blank board) for a degenerate wide viewport (deliver-all clamp)', () => {
 		vi.useFakeTimers();
-		const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, select: (ud) => ({ id: ud.id }) });
+		const c = createCursor({ throttle: 0, topicThrottle: 16, viewport: { enabled: true }, maxMovers: Infinity, select: (ud) => ({ id: ud.id }) });
 		const p = mockWalkPlatform();
 		const viewer = mockWs({ id: 'V' });
 		p.addSubscriber(viewer, CURSOR);

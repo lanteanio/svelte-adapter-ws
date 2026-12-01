@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `releaseSubscription` in the subscriptions subpath removes failed framework admissions, including derived and publish access, while independently pending authorizations can still complete. Explicit unsubscribe continues to cancel pending attempts.
 
+- `pendingSubscribe`, `registerPluginOwnedPrefix`, and `markSideEffectHooks` in the subscriptions subpath let plugins coordinate cancellable asynchronous subscription setup and plugin-owned topic namespaces.
+
 - The runtime environment reference documents `WS_DEBUG`.
 
 - Client connections expose `simulateOffline()` and `resumeOnline()` to pause and
@@ -392,7 +394,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The in-memory cursor tracker removes evicted cursors from live subscribers and
   confirms membership every 30 seconds. A dropped `join` recovers while the
   socket stays open, and clients release stale metadata after a missed removal.
-  Position updates and their expiry keep their own cadence.
+  Position updates and their expiry keep their own cadence. Withdrawing a cursor
+  subscription releases its viewport immediately, and each subscriber retains at
+  most `maxTopics` rectangles.
+
+- Bound cursor viewport index walks by the number of movers. Viewports outside
+  the safe grid range receive the whole flush.
+
+- TypeScript callers can call `cursors.detach(ws, topic)` without passing a
+  platform; passing a platform as a third argument still compiles.
 
 - Cursor roster keys use 96 random bits encoded as 16 base64url characters per
   tracking residency. An observer can follow movers tracked on separate workers

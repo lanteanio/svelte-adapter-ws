@@ -349,64 +349,11 @@
 			{
 				"lead": " * dictionary). Exported so the cluster-backed variant (svelte-adapter-ws-",
 				"ours": " * dictionary). Exported so the cluster-backed variant (svelte-adapter-uws-"
-			},
-			{
-				"lead": " *                                      `topicThrottle` is enabled and >1\n *                                      mover is pending in the window.\n *   - `remove`   {key}               - user is gone from the topic.\n *\n * User metadata (the `select()`ed userData) lives on the catalog channel\n * (catalog + join), not on every position frame. This matches the\n",
-				"ours": " *                                      `topicThrottle` is enabled and >1\n *                                      mover is pending in the window.\n *   - `remove`   {key}               - user is gone from the topic.\n *   - `roster`   [{key, user}, ...]  - periodic membership renewals for\n *                                      this tracker's live cursors.\n *\n * User metadata (the `select()`ed userData) lives on the catalog channel\n * (catalog + join), not on every position frame. This matches the\n"
-			},
-			{
-				"lead": " * @module svelte-adapter-ws/plugins/cursor\n */\n\nimport { assertSafeTopic } from '../_shared/topic.js';\nimport { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';\nimport { WS_CAPS, trackedSubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe } from '../../runtime/utils.js';\nimport { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';\nimport { monotonicNow, wallEpoch, setTimer, clearTimer } from '../../runtime/runtime.js';\n\nconst TOPIC_PREFIX = '__cursor:';\n// One decoder for the process, like every other decode site in the runtime\n",
-				"ours": " * @module svelte-adapter-ws/plugins/cursor\n */\n\nimport { ROSTER_INTERVAL } from './roster.js';\nimport { assertSafeTopic } from '../_shared/topic.js';\nimport { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';\nimport { WS_CAPS, trackedSubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe } from '../../runtime/utils.js';\nimport { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';\nimport { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';\n\nconst TOPIC_PREFIX = '__cursor:';\n// One decoder for the process, like every other decode site in the runtime\n"
-			},
-			{
-				"lead": "\t\tthrow new Error('cursor: viewport.cell must be a positive number');\n\t}\n\n\t/** Auto-incrementing connection key. */\n\tlet connCounter = 0;\n\n\t/**\n\t * Per-ws state: connection key, selected user data, and which topics\n",
-				"ours": "\t\tthrow new Error('cursor: viewport.cell must be a positive number');\n\t}\n\n\t// Keep the publishing platform with its room. clear() and viewport-induced\n\t// connection eviction have no caller platform to publish removals through.\n\tconst roomPlatforms = new Map();\n\tlet rosterTimer = null;\n\n\t/**\n\t * Per-ws state: connection key, selected user data, and which topics\n"
-			},
-			{
-				"lead": "\t * and the post-disconnect cleanup. Capped at `maxTopics` - oldest\n\t * insertion-order topic evicted on new insert at cap. Each evicted\n\t * topic's pending throttle and coalesce timers are cleared first.\n\t * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, lastSentPos?: { x: number, y: number }, settleTimer?: any }>>}\n\t */\n\tconst topics = new Map();\n\n",
-				"ours": "\t * and the post-disconnect cleanup. Capped at `maxTopics` - oldest\n\t * insertion-order topic evicted on new insert at cap. Each evicted\n\t * topic's pending throttle and coalesce timers are cleared first.\n\t * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, settleTimer?: any }>>}\n\t */\n\tconst topics = new Map();\n\n"
-			},
-			{
-				"lead": "\t\tif (!state) {\n\t\t\tif (wsState.size >= maxConnections) {\n\t\t\t\tconst oldest = wsState.keys().next().value;\n\t\t\t\tif (oldest !== undefined) {\n\t\t\t\t\t// Tear down the evicted connection's viewport too, keyed by\n\t\t\t\t\t// its state key, so subViewport can never outgrow wsState.\n\t\t\t\t\tconst evicted = wsState.get(oldest);\n\t\t\t\t\tif (evicted) {\n\t\t\t\t\t\tconst byTopic = subViewport.get(evicted.key);\n\t\t\t\t\t\tif (byTopic) for (const t of byTopic.keys()) dropReporter(t);\n\t\t\t\t\t\tsubViewport.delete(evicted.key);\n\t\t\t\t\t}\n\t\t\t\t\twsState.delete(oldest);\n\t\t\t\t}\n\t\t\t}\n\t\t\tlet userData = {};\n\t\t\tif (typeof ws.getUserData === 'function') {\n",
-				"ours": "\t\tif (!state) {\n\t\t\tif (wsState.size >= maxConnections) {\n\t\t\t\tconst oldest = wsState.keys().next().value;\n\t\t\t\tif (oldest !== undefined) removeConnection(oldest);\n\t\t\t}\n\t\t\tlet userData = {};\n\t\t\tif (typeof ws.getUserData === 'function') {\n"
-			},
-			{
-				"lead": "\t\t\t\ttry { userData = ws.getUserData(); } catch { userData = {}; }\n\t\t\t}\n\t\t\tstate = {\n\t\t\t\tkey: String(++connCounter),\n\t\t\t\tuser: select(userData),\n\t\t\t\ttopics: new Set()\n\t\t\t};\n",
-				"ours": "\t\t\t\ttry { userData = ws.getUserData(); } catch { userData = {}; }\n\t\t\t}\n\t\t\tstate = {\n\t\t\t\t// Draw once when tracking starts or restarts after eviction. Moves and\n\t\t\t\t// the negotiated cursor dictionary reuse this opaque 96-bit key.\n\t\t\t\tkey: Buffer.from(runtimeRandomBytes(12)).toString('base64url'),\n\t\t\t\tuser: select(userData),\n\t\t\t\ttopics: new Set()\n\t\t\t};\n"
-			},
-			{
-				"lead": "\t * pick up the new user before any position frames arrive.\n\t */\n\tfunction emitJoin(topic, key, user, platform) {\n\t\temit(TOPIC_PREFIX + topic, EVENTS.JOIN, { key, user }, platform);\n\t}\n\n\t/**\n",
-				"ours": "\t * pick up the new user before any position frames arrive.\n\t */\n\tfunction emitJoin(topic, key, user, platform) {\n\t\temit(TOPIC_PREFIX + topic, EVENTS.JOIN, { key, user, renew: true }, platform);\n\t}\n\n\t/**\n"
-			},
-			{
-				"lead": "\t\tarmTick(delay);\n\t}\n\n\t/** @type {CursorTracker} */\n\tconst tracker = {\n\t\tupdate(ws, topic, data, platform) {\n",
-				"ours": "\t\tarmTick(delay);\n\t}\n\n\tfunction forgetRoom(topic) {\n\t\ttopics.delete(topic);\n\t\troomPlatforms.delete(topic);\n\t\tclearTopicFlush(topic);\n\t\tif (!topics.size && rosterTimer !== null) {\n\t\t\tclearTimer(rosterTimer);\n\t\t\trosterTimer = null;\n\t\t}\n\t}\n\n\t// Removals are best effort. A closing or wrapped transport can throw;\n\t// every local timer, membership and registry entry must still be freed.\n\tfunction publishRemoval(topic, key, platform) {\n\t\ttry { emit(TOPIC_PREFIX + topic, EVENTS.REMOVE, { key }, platform); }\n\t\tcatch { /* Observers reclaim this key when its confirmations expire. */ }\n\t}\n\n\tfunction removeRoom(topic) {\n\t\tconst entries = topics.get(topic);\n\t\tconst platform = roomPlatforms.get(topic);\n\t\tforgetRoom(topic);\n\t\tfor (const [key, entry] of entries) {\n\t\t\tif (entry.timer) clearTimer(entry.timer);\n\t\t\tif (entry.settleTimer) clearTimer(entry.settleTimer);\n\t\t\tentry.memberships.delete(topic);\n\t\t\tpublishRemoval(topic, key, platform);\n\t\t}\n\t}\n\n\tfunction scheduleRoster() {\n\t\tif (rosterTimer !== null) return;\n\t\trosterTimer = setTimer(renewRoster, ROSTER_INTERVAL);\n\t\trosterTimer?.unref?.();\n\t}\n\n\tfunction renewRoster() {\n\t\trosterTimer = null;\n\t\tfor (const [topic, entries] of topics) {\n\t\t\ttry {\n\t\t\t\tconst platform = roomPlatforms.get(topic);\n\t\t\t\tlet users = [];\n\t\t\t\tlet bytes = 0;\n\t\t\t\tfor (const [key, entry] of entries) {\n\t\t\t\t\tconst member = { key, user: entry.user };\n\t\t\t\t\tlet size;\n\t\t\t\t\ttry { size = Buffer.byteLength(JSON.stringify(member)) + 1; }\n\t\t\t\t\tcatch { continue; }\n\t\t\t\t\tif (users.length && (users.length === 64 || bytes + size > 16_384)) {\n\t\t\t\t\t\temit(TOPIC_PREFIX + topic, 'roster', users, platform);\n\t\t\t\t\t\tusers = [];\n\t\t\t\t\t\tbytes = 0;\n\t\t\t\t\t}\n\t\t\t\t\tusers.push(member);\n\t\t\t\t\tbytes += size;\n\t\t\t\t}\n\t\t\t\tif (users.length) emit(TOPIC_PREFIX + topic, 'roster', users, platform);\n\t\t\t} catch { /* Retry this room on the next renewal. */ }\n\t\t}\n\t\tif (topics.size) scheduleRoster();\n\t}\n\n\tfunction removeConnection(ws, platform = undefined) {\n\t\tconst state = wsState.get(ws);\n\t\tif (!state) return;\n\n\t\tfor (const topic of state.topics) {\n\t\t\tconst topicMap = topics.get(topic);\n\t\t\tif (!topicMap) continue;\n\t\t\tconst publisher = platform ?? roomPlatforms.get(topic);\n\n\t\t\tconst entry = topicMap.get(state.key);\n\t\t\tif (entry) {\n\t\t\t\tif (entry.timer) clearTimer(entry.timer);\n\t\t\t\tif (entry.settleTimer) clearTimer(entry.settleTimer);\n\t\t\t\ttopicMap.delete(state.key);\n\t\t\t\tif (topicMap.size === 0) {\n\t\t\t\t\tforgetRoom(topic);\n\t\t\t\t} else {\n\t\t\t\t\tconst flushState = topicFlush.get(topic);\n\t\t\t\t\tif (flushState) flushState.dirty.delete(state.key);\n\t\t\t\t}\n\t\t\t\tpublishRemoval(topic, state.key, publisher);\n\t\t\t}\n\t\t}\n\n\t\tconst byTopic = subViewport.get(state.key);\n\t\tif (byTopic) for (const t of byTopic.keys()) dropReporter(t);\n\t\tsubViewport.delete(state.key);\n\t\twsState.delete(ws);\n\t}\n\n\t/** @type {CursorTracker} */\n\tconst tracker = {\n\t\tupdate(ws, topic, data, platform) {\n"
-			},
-			{
-				"lead": "\t\t\t\tif (exceedsDepth(data, MAX_PROJECTION_DEPTH)) return;\n\t\t\t}\n\t\t\t// Existing topic state proves the name was checked on its first update.\n\t\t\tlet topicMap = topics.get(topic);\n\t\t\tif (!topicMap) assertSafeTopic(topic);\n\t\t\tconst state = getWsState(ws);\n\t\t\tconst isFirstOnTopic = !state.topics.has(topic);\n\t\t\tstate.topics.add(topic);\n\n\t\t\tif (!topicMap) {\n\t\t\t\tif (topics.size >= maxTopics) {\n\t\t\t\t\tconst oldest = topics.keys().next().value;\n\t\t\t\t\tif (oldest !== undefined) {\n\t\t\t\t\t\tconst oldMap = topics.get(oldest);\n\t\t\t\t\t\tif (oldMap) {\n\t\t\t\t\t\t\tfor (const e of oldMap.values()) {\n\t\t\t\t\t\t\t\tif (e.timer) clearTimer(e.timer);\n\t\t\t\t\t\t\t\tif (e.settleTimer) clearTimer(e.settleTimer);\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}\n\t\t\t\t\t\ttopics.delete(oldest);\n\t\t\t\t\t\tclearTopicFlush(oldest);\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\ttopicMap = new Map();\n\t\t\t\ttopics.set(topic, topicMap);\n\t\t\t}\n\n\t\t\tif (isFirstOnTopic) {\n\t\t\t\t// Tell the mover which roster key is its own BEFORE the join\n\t\t\t\t// broadcast announces that key to everyone (the mover included),\n\t\t\t\t// so the client can attribute the join - and every later frame -\n",
-				"ours": "\t\t\t\tif (exceedsDepth(data, MAX_PROJECTION_DEPTH)) return;\n\t\t\t}\n\t\t\t// Existing topic state proves the name was checked on its first update.\n\t\t\tlet state = wsState.get(ws);\n\t\t\tif (!state) {\n\t\t\t\tassertSafeTopic(topic);\n\t\t\t\tstate = getWsState(ws);\n\t\t\t}\n\t\t\tlet topicMap = topics.get(topic);\n\t\t\tif (!topicMap) assertSafeTopic(topic);\n\n\t\t\tif (!topicMap) {\n\t\t\t\tif (topics.size >= maxTopics) {\n\t\t\t\t\tconst oldest = topics.keys().next().value;\n\t\t\t\t\tif (oldest !== undefined) removeRoom(oldest);\n\t\t\t\t}\n\t\t\t\ttopicMap = new Map();\n\t\t\t\ttopics.set(topic, topicMap);\n\t\t\t\troomPlatforms.set(topic, platform);\n\t\t\t\tscheduleRoster();\n\t\t\t}\n\n\t\t\tlet entry = topicMap.get(state.key);\n\t\t\tif (!entry) {\n\t\t\t\tstate.topics.add(topic);\n\t\t\t\t// Tell the mover which roster key is its own BEFORE the join\n\t\t\t\t// broadcast announces that key to everyone (the mover included),\n\t\t\t\t// so the client can attribute the join - and every later frame -\n"
-			},
-			{
-				"lead": "\t\t\t\t// topic) gate, the same one that gates the join itself.\n\t\t\t\temitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: state.key }, platform);\n\t\t\t\temitJoin(topic, state.key, state.user, platform);\n\t\t\t}\n\n\t\t\tlet entry = topicMap.get(state.key);\n\t\t\tconst now = monotonicNow();\n\n\t\t\tif (!entry) {\n\t\t\t\tentry = { user: state.user, data, lastBroadcast: 0, timer: null };\n\t\t\t\ttopicMap.set(state.key, entry);\n\t\t\t}\n\n\t\t\t// Jitter filter: drop a sub-threshold wobble before it reaches the\n\t\t\t// flush. Measured against the last BROADCAST position (`lastSentPos`,\n",
-				"ours": "\t\t\t\t// topic) gate, the same one that gates the join itself.\n\t\t\t\temitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: state.key }, platform);\n\t\t\t\temitJoin(topic, state.key, state.user, platform);\n\n\t\t\t\tentry = { user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics };\n\t\t\t\ttopicMap.set(state.key, entry);\n\t\t\t}\n\t\t\tconst now = monotonicNow();\n\n\t\t\t// Jitter filter: drop a sub-threshold wobble before it reaches the\n\t\t\t// flush. Measured against the last BROADCAST position (`lastSentPos`,\n"
-			},
-			{
-				"lead": "\t\t\t}\n\t\t},\n\n\t\tremove(ws, platform) {\n\t\t\tconst state = wsState.get(ws);\n\t\t\tif (!state) return;\n\n\t\t\tfor (const topic of state.topics) {\n\t\t\t\tconst topicMap = topics.get(topic);\n\t\t\t\tif (!topicMap) continue;\n\n\t\t\t\tconst entry = topicMap.get(state.key);\n\t\t\t\tif (entry) {\n\t\t\t\t\tif (entry.timer) clearTimer(entry.timer);\n\t\t\t\t\tif (entry.settleTimer) clearTimer(entry.settleTimer);\n\t\t\t\t\ttopicMap.delete(state.key);\n\t\t\t\t\tif (topicMap.size === 0) {\n\t\t\t\t\t\ttopics.delete(topic);\n\t\t\t\t\t\tclearTopicFlush(topic);\n\t\t\t\t\t} else {\n\t\t\t\t\t\tconst flushState = topicFlush.get(topic);\n\t\t\t\t\t\tif (flushState) flushState.dirty.delete(state.key);\n\t\t\t\t\t}\n\t\t\t\t\temit(TOPIC_PREFIX + topic, EVENTS.REMOVE, { key: state.key }, platform);\n\t\t\t\t}\n\t\t\t}\n\n\t\t\tconst byTopic = subViewport.get(state.key);\n\t\t\tif (byTopic) for (const t of byTopic.keys()) dropReporter(t);\n\t\t\tsubViewport.delete(state.key);\n\t\t\twsState.delete(ws);\n\t\t},\n\n\t\tlist(topic) {\n\t\t\tconst topicMap = topics.get(topic);\n",
-				"ours": "\t\t\t}\n\t\t},\n\n\t\tremove: removeConnection,\n\n\t\tlist(topic) {\n\t\t\tconst topicMap = topics.get(topic);\n"
-			},
-			{
-				"lead": "\t\t\tconst positions = [];\n\t\t\tif (topicMap) {\n\t\t\t\tfor (const [key, entry] of topicMap) {\n\t\t\t\t\tcatalog.push({ key, user: entry.user });\n\t\t\t\t\tpositions.push({ key, data: entry.data });\n\t\t\t\t}\n\t\t\t}\n",
-				"ours": "\t\t\tconst positions = [];\n\t\t\tif (topicMap) {\n\t\t\t\tfor (const [key, entry] of topicMap) {\n\t\t\t\t\tcatalog.push({ key, user: entry.user, renew: true });\n\t\t\t\t\tpositions.push({ key, data: entry.data });\n\t\t\t\t}\n\t\t\t}\n"
-			},
-			{
-				"lead": "\t\t},\n\n\t\tclear() {\n\t\t\tfor (const [, topicMap] of topics) {\n\t\t\t\tfor (const [, entry] of topicMap) {\n\t\t\t\t\tif (entry.timer) clearTimer(entry.timer);\n\t\t\t\t\tif (entry.settleTimer) clearTimer(entry.settleTimer);\n\t\t\t\t}\n\t\t\t}\n\t\t\tif (tickTimer !== null) { clearTimer(tickTimer); tickTimer = null; }\n\t\t\tdirtyTopics.clear();\n\t\t\ttopics.clear();\n",
-				"ours": "\t\t},\n\n\t\tclear() {\n\t\t\tfor (const topic of topics.keys()) removeRoom(topic);\n\t\t\tif (tickTimer !== null) { clearTimer(tickTimer); tickTimer = null; }\n\t\t\tdirtyTopics.clear();\n\t\t\ttopics.clear();\n"
-			},
-			{
-				"lead": "\t\t\tsubViewport.clear();\n\t\t\ttopicReporters.clear();\n\t\t\twsState.clear();\n\t\t\tconnCounter = 0;\n\t\t\t// Release per-flush scratch so a reset reclaims the last flush's\n\t\t\t// references (the lifetime stats counters are intentionally left\n\t\t\t// alone, matching `flushCount`).\n",
-				"ours": "\t\t\tsubViewport.clear();\n\t\t\ttopicReporters.clear();\n\t\t\twsState.clear();\n\t\t\t// Release per-flush scratch so a reset reclaims the last flush's\n\t\t\t// references (the lifetime stats counters are intentionally left\n\t\t\t// alone, matching `flushCount`).\n"
 			}
 		]
+	},
+	{
+		"file": "src/plugins/cursor/viewport-grid.js"
 	},
 	{
 		"file": "src/plugins/dedup/server.d.ts"
@@ -1575,8 +1522,16 @@
 				"ours": "import { isSet } from 'node:util/types';\nimport { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';\nimport path from 'node:path';\n"
 			},
 			{
+				"lead": "\t\t\tsubscribe(topic) { topics.add(topic); return true; },",
+				"ours": "\t\t\t// As on a closed native socket, subscribing a closing or closed\n\t\t\t// connection throws instead of recording a topic nothing will read.\n\t\t\tsubscribe(topic) {\n\t\t\t\tif (rawWs.readyState > 1) throw new Error('Cannot subscribe a closed WebSocket');\n\t\t\t\ttopics.add(topic);\n\t\t\t\treturn true;\n\t\t\t},"
+			},
+			{
+				"lead": "\t\t\tgetBufferedAmount() { return rawWs.bufferedAmount || 0; },",
+				"ours": "\t\t\tgetBufferedAmount() {\n\t\t\t\tif (rawWs.readyState > 1) throw new Error('Cannot read a closed WebSocket');\n\t\t\t\treturn rawWs.bufferedAmount || 0;\n\t\t\t},"
+			},
+			{
 				"lead": "\t\t\tws.subscribe(topic);\n\t\t\tsubs.add(topic);\n\t\t\treturn null;\n",
-				"ours": "\t\t\tws.subscribe(topic);\n\t\t\taddLogicalSubscription(subs, topic);\n\t\t\treturn null;\n"
+				"ours": "\t\t\t// The socket can close during the hook await. As in production, that\n\t\t\t// resolves null rather than rejecting.\n\t\t\ttry { ws.subscribe(topic); } catch { return null; }\n\t\t\taddLogicalSubscription(subs, topic);\n\t\t\treturn null;\n"
 			},
 			{
 				"lead": "\t\t\tws.unsubscribe(topic);\n\t\t\tsubs.delete(topic);\n\t\t\trunUnsubscribeHook(",
@@ -2080,33 +2035,29 @@
 		"file": "test/cursor-you.test.js"
 	},
 	{
-		"file": "test/cursor.test.js",
+		"file": "test/cursor-attach-real.test.js"
+	},
+	{
+		"file": "test/cursor-detach-types.test.js"
+	},
+	{
+		"file": "test/fixtures/types/cursor-detach.mts",
 		"adaptations": [
 			{
-				"lead": "\t\t\texpect(platform.published[0].event).toBe('join');\n\t\t\texpect(platform.published[0].topic).toBe('__cursor:canvas');\n\t\t\texpect(platform.published[0].data).toEqual({\n\t\t\t\tkey: expect.any(String),\n\t\t\t\tuser: { id: '1', name: 'Alice' }\n\t\t\t});\n\t\t\texpect(platform.published[1].event).toBe('update');\n",
-				"ours": "\t\t\texpect(platform.published[0].event).toBe('join');\n\t\t\texpect(platform.published[0].topic).toBe('__cursor:canvas');\n\t\t\texpect(platform.published[0].data).toEqual({\n\t\t\t\tkey: expect.any(String), renew: true,\n\t\t\t\tuser: { id: '1', name: 'Alice' }\n\t\t\t});\n\t\t\texpect(platform.published[1].event).toBe('update');\n"
+				"lead": "import type { WebSocket } from 'uWebSockets.js';\n",
+				"ours": ""
 			},
 			{
-				"lead": "\t\t\tawait c.snapshot(reader, 'room', platform);\n\n\t\t\tconst catalog = platform.sent.find((s) => s.event === 'catalog');\n\t\t\texpect(catalog.data).toEqual([{ key: expect.any(String), user: { id: '1' } }]);\n\t\t});\n\n\t\tit('does not retain flat contact identifiers in joins, list(), or the snapshot catalog', async () => {\n",
-				"ours": "\t\t\tawait c.snapshot(reader, 'room', platform);\n\n\t\t\tconst catalog = platform.sent.find((s) => s.event === 'catalog');\n\t\t\texpect(catalog.data).toEqual([{ key: expect.any(String), user: { id: '1' }, renew: true }]);\n\t\t});\n\n\t\tit('does not retain flat contact identifiers in joins, list(), or the snapshot catalog', async () => {\n"
-			},
-			{
-				"lead": "\n\t\t\tawait c.snapshot(mockWs({ id: '2' }), 'room', platform);\n\t\t\tconst catalog = platform.sent.find((s) => s.event === 'catalog');\n\t\t\texpect(catalog.data).toEqual([{ key: expect.any(String), user: { id: '1' } }]);\n\t\t});\n\n\t\tit('default select does not inspect nested or __-prefixed profile data', () => {\n",
-				"ours": "\n\t\t\tawait c.snapshot(mockWs({ id: '2' }), 'room', platform);\n\t\t\tconst catalog = platform.sent.find((s) => s.event === 'catalog');\n\t\t\texpect(catalog.data).toEqual([{ key: expect.any(String), user: { id: '1' }, renew: true }]);\n\t\t});\n\n\t\tit('default select does not inspect nested or __-prefixed profile data', () => {\n"
-			},
-			{
-				"lead": "\t\t\texpect(Array.isArray(p.sent[2].data)).toBe(true);\n\t\t\texpect(p.sent[2].data).toHaveLength(2);\n\t\t\tfor (const entry of p.sent[2].data) {\n\t\t\t\texpect(entry).toEqual({ key: expect.any(String), user: expect.any(Object) });\n\t\t\t\texpect(entry).not.toHaveProperty('data');\n\t\t\t}\n\n",
-				"ours": "\t\t\texpect(Array.isArray(p.sent[2].data)).toBe(true);\n\t\t\texpect(p.sent[2].data).toHaveLength(2);\n\t\t\tfor (const entry of p.sent[2].data) {\n\t\t\t\texpect(entry).toEqual({ key: expect.any(String), user: expect.any(Object), renew: true });\n\t\t\t\texpect(entry).not.toHaveProperty('data');\n\t\t\t}\n\n"
-			},
-			{
-				"lead": "\t\t\tconst wsC = mockWs({ id: 'C' });\n\t\t\tc.update(wsA, 'topic', { x: 1 }, p);\n\t\t\tc.update(wsB, 'topic', { x: 2 }, p);\n\t\t\t// Adding wsC at cap evicts wsA's state. wsA's data on 'topic'\n\t\t\t// remains in the topic map (eviction is connection-scoped, not\n\t\t\t// topic-scoped), but its wsState entry is gone so a new\n\t\t\t// `update(wsA, ...)` will get a fresh connection key.\n\t\t\tc.update(wsC, 'topic', { x: 3 }, p);\n\t\t\texpect(c.list('topic').length).toBe(3);\n\t\t});\n\n\t\tit('evicts oldest topic when at maxTopics', () => {\n",
-				"ours": "\t\t\tconst wsC = mockWs({ id: 'C' });\n\t\t\tc.update(wsA, 'topic', { x: 1 }, p);\n\t\t\tc.update(wsB, 'topic', { x: 2 }, p);\n\t\t\tc.update(wsC, 'topic', { x: 3 }, p);\n\t\t\texpect(c.list('topic').map(entry => entry.user.id)).toEqual(['B', 'C']);\n\t\t});\n\n\t\tit('evicts oldest topic when at maxTopics', () => {\n"
-			},
-			{
-				"lead": "\t\t\texpect(c.list('c').length).toBe(1);\n\t\t});\n\n\t\tit('rejects invalid maxTopicLength / maxDataBytes at construction', () => {\n\t\t\texpect(() => createCursor({ maxTopicLength: 0 })).toThrow('maxTopicLength must be a positive integer');\n\t\t\texpect(() => createCursor({ maxTopicLength: -1 })).toThrow('maxTopicLength must be a positive integer');\n",
-				"ours": "\t\t\texpect(c.list('c').length).toBe(1);\n\t\t});\n\n\t\tit.each(['remove', 'clear'])('finishes %s across rooms when the first removal publication throws', (action) => {\n\t\t\tvi.useFakeTimers();\n\t\t\ttry {\n\t\t\t\tconst c = createCursor({ throttle: 100, topicThrottle: 0, select: ud => ({ id: ud.id }) });\n\t\t\t\tconst p = mockPlatform();\n\t\t\t\tconst a = mockWs({ id: 'a' }), b = mockWs({ id: 'b' });\n\t\t\t\tfor (const topic of ['one', 'two']) {\n\t\t\t\t\tfor (const mover of [a, b]) {\n\t\t\t\t\t\tc.update(mover, topic, { x: 1 }, p);\n\t\t\t\t\t\tc.update(mover, topic, { x: 2 }, p);\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tconst oldKey = c.list('one').find(entry => entry.user.id === 'a').key;\n\t\t\t\tconst publish = p.publish.bind(p);\n\t\t\t\tlet removals = 0;\n\t\t\t\tp.publish = (topic, event, ...args) => {\n\t\t\t\t\tif (event === 'remove' && ++removals === 1) throw new Error('transport closed');\n\t\t\t\t\treturn publish(topic, event, ...args);\n\t\t\t\t};\n\t\t\t\tif (action === 'clear') c.clear();\n\t\t\t\telse c.remove(a, p);\n\t\t\t\tconst expected = action === 'clear' ? [] : ['b'];\n\t\t\t\tfor (const topic of ['one', 'two']) expect(c.list(topic).map(entry => entry.user.id)).toEqual(expected);\n\t\t\t\texpect(removals).toBe(action === 'clear' ? 4 : 2);\n\t\t\t\tconst before = positionEvents(p).length;\n\t\t\t\tvi.advanceTimersByTime(200);\n\t\t\t\texpect(positionEvents(p)).toHaveLength(before + expected.length * 2);\n\t\t\t\tc.update(a, 'one', { x: 3 }, p);\n\t\t\t\texpect(c.list('one').find(entry => entry.user.id === 'a').key).not.toBe(oldKey);\n\t\t\t\tc.clear();\n\t\t\t\texpect(vi.getTimerCount()).toBe(0);\n\t\t\t} finally { vi.useRealTimers(); }\n\t\t});\n\n\t\tit('rejects invalid maxTopicLength / maxDataBytes at construction', () => {\n\t\t\texpect(() => createCursor({ maxTopicLength: 0 })).toThrow('maxTopicLength must be a positive integer');\n\t\t\texpect(() => createCursor({ maxTopicLength: -1 })).toThrow('maxTopicLength must be a positive integer');\n"
+				"lead": "declare const socket: WebSocket<unknown>;",
+				"ours": "declare const socket: object;"
 			}
 		]
+	},
+	{
+		"file": "test/pending-subscribe.test.js"
+	},
+	{
+		"file": "test/cursor.test.js"
 	},
 	{
 		"file": "test/dedup.test.js"
@@ -2438,6 +2389,10 @@
 				"lead": "pendingUd",
 				"ours": "userData",
 				"all": true
+			},
+			{
+				"lead": "\t\texpectStatementBlock(cursorSrc, strictTap, 'cursor asks for the stricter gate and acts on its answer');",
+				"ours": "\t\tconst cursorTap = [\n\t\t\t'const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {',\n\t\t\t'const authorized = await authorizeDerivedSubscribe(ws, topic, async () =>',\n\t\t\t'(reason = await platform.checkSubscribe(ws, topic, check))',\n\t\t\t');',\n\t\t\t'if (!authorized || cancelled()) return false;',\n\t\t\t'if (install()) return true;'\n\t\t];\n\t\texpectStatementBlock(cursorSrc, cursorTap, 'cursor installs only after authorization while the pending tap is live');\n\t\texpectStatement(cursorSrc, 'if (allowed && live) return null;', 'only a live allowed enrollment succeeds');\n\t\texpectStatement(cursorSrc, \"if (!allowed && typeof reason === 'string') return reason;\", 'cursor preserves the refusal');\n\t\texpectStatement(cursorSrc, \"return closed() ? 'WS_CLOSED' : 'FORBIDDEN';\", 'cancelled enrollment refuses the tap');\n\t\texpectStatement(cursorSrc, 'const OBSERVER_CHECK = Object.freeze({ requireGrant: true });', 'the observer check asks for the stricter gate');\n\t\texpectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK);', 'the observer lane passes it');\n\t\texpectStatement(cursorSrc, 'const refused = await admitTap(ws, topic, platform, undefined);', 'attach runs the ordinary server check');"
 			}
 		]
 	},

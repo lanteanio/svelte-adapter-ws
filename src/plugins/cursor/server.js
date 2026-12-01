@@ -51,11 +51,35 @@
  */
 
 import { ROSTER_INTERVAL } from './roster.js';
+import { types as utilTypes } from 'node:util';
 import { assertSafeTopic } from '../_shared/topic.js';
+import { cellSpan, packCell } from './viewport-grid.js';
 import { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
-import { WS_CAPS, trackedSubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe } from '../../runtime/utils.js';
+import { WS_CAPS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
+import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
+
+/** The keys createCursor reads; anything else draws one unknown-key warning. */
+const CURSOR_OPTION_KEYS = new Set([
+	'throttle', 'topicThrottle', 'select', 'maxConnections', 'maxTopics', 'maxTopicLength',
+	'maxDataBytes', 'binary', 'dictionary', 'backpressure', 'position', 'minMove', 'viewport',
+	'maxMovers'
+]);
+
+/**
+ * Default cap on cursors one topic delivers per tick. Fan-out per tick is
+ * movers x subscribers, so this is the factor that keeps a crowded or farmed
+ * room from multiplying without bound; 64 positions is still one compact frame.
+ */
+const DEFAULT_MAX_MOVERS = 64;
+
+/** Warn once per process about a maxMovers that topicThrottle: 0 makes inert. */
+let maxMoversInertWarned = false;
+const CURSOR_NESTED_OPTION_KEYS = {
+	viewport: new Set(['enabled', 'padding', 'cell']),
+	backpressure: new Set(['enabled', 'maxBufferedBytes'])
+};
 
 const TOPIC_PREFIX = '__cursor:';
 // One decoder for the process, like every other decode site in the runtime
@@ -71,6 +95,76 @@ const FALLBACK_DECODER = new TextDecoder();
 // the socket still holds the tap - so leaving it in place let a revoked client
 // keep broadcasting as well as keep receiving.
 registerDerivedTopicPrefix(TOPIC_PREFIX);
+
+// Registered brands, so `instanceof` holds across module copies and across
+// another package's classes that carry the same brand. `code` stays the
+// stable string to branch on either way.
+const WS_CLOSED_BRAND = Symbol.for('lantean.error.ws-closed.v1');
+const SUBSCRIBE_DENIED_BRAND = Symbol.for('lantean.error.subscribe-denied.v1');
+
+/**
+ * Brand check for a class's own `instanceof`; a subclass keeps the ordinary
+ * prototype check.
+ * @param {Function} self
+ * @param {Function} base
+ * @param {symbol} brand
+ * @param {unknown} value
+ */
+function brandedInstance(self, base, brand, value) {
+	if (self !== base) return Function.prototype[Symbol.hasInstance].call(self, value);
+	if (value === null || typeof value !== 'object' || /** @type {any} */ (value)[brand] !== true) return false;
+	// Only an actual error carries the brand meaningfully. Both checks read
+	// the engine's own error marker: they hold across realms and cannot be
+	// spoofed through Symbol.toStringTag or a prototype.
+	return typeof Error.isError === 'function' ? Error.isError(value) : utilTypes.isNativeError(value);
+}
+
+/**
+ * Thrown by `attach()` when the websocket closed before the tap subscription
+ * landed. Nothing was subscribed or sent.
+ */
+export class WsClosedError extends Error {
+	/** @param {string} operation @param {string} topic */
+	constructor(operation, topic) {
+		super(operation + ': websocket closed before the subscription landed (topic="' + topic + '")');
+		this.name = 'WsClosedError';
+		this.code = 'WS_CLOSED';
+		this.operation = operation;
+		this.topic = topic;
+		Object.defineProperty(this, WS_CLOSED_BRAND, { value: true });
+	}
+
+	/** @param {unknown} value */
+	static [Symbol.hasInstance](value) {
+		return brandedInstance(this, WsClosedError, WS_CLOSED_BRAND, value);
+	}
+}
+
+/**
+ * Thrown by `attach()` when authorization, a detach while it waited, or the
+ * subscription cap refuses the topic. Nothing was subscribed or sent;
+ * `reason` carries the denial.
+ */
+export class SubscribeDeniedError extends Error {
+	/** @param {string} operation @param {string} topic @param {string} reason */
+	constructor(operation, topic, reason) {
+		super(operation + ': subscribe denied for topic="' + topic + '" (' + reason + ')');
+		this.name = 'SubscribeDeniedError';
+		this.code = 'SUBSCRIBE_DENIED';
+		this.operation = operation;
+		this.topic = topic;
+		this.reason = reason;
+		Object.defineProperty(this, SUBSCRIBE_DENIED_BRAND, { value: true });
+	}
+
+	/** @param {unknown} value */
+	static [Symbol.hasInstance](value) {
+		return brandedInstance(this, SubscribeDeniedError, SUBSCRIBE_DENIED_BRAND, value);
+	}
+}
+
+/** Observer-lane authorization: the connection must already hold the topic when the gate is armed. */
+const OBSERVER_CHECK = Object.freeze({ requireGrant: true });
 
 /** Wire-protocol event names. */
 const EVENTS = Object.freeze({
@@ -91,21 +185,10 @@ const EVENTS = Object.freeze({
  * index only repays its per-cell probes once the per-subscriber mover scan it
  * replaces is large. The bench/30 sweep puts the crossover near here for the
  * default cell/padding; the index then earns a multiple-x CPU win at the
- * thousands-of-simultaneous-movers tail.
+ * thousands-of-simultaneous-movers tail. A tick carries at most `maxMovers`
+ * cursors, so the index only engages where an app raised that bound past this.
  */
 const INDEX_CROSSOVER = 512;
-
-/**
- * Pack a grid cell coordinate pair into one numeric key. Covers +-32k cells per
- * axis (at the default 256-unit cell, +-8.3M board units); a board beyond that
- * range sets a larger `cell`. A key collision can only over-deliver - every
- * pulled entry is re-tested against the exact bounds - never blank a region.
- * @param {number} cx
- * @param {number} cy
- */
-function packCell(cx, cy) {
-	return ((cx & 0xffff) << 16) | (cy & 0xffff);
-}
 
 /**
  * @typedef {Object} CursorOptions
@@ -133,6 +216,10 @@ function packCell(cx, cy) {
  *   Should return JSON-serializable data (plain objects, arrays, strings,
  *   numbers, booleans, null). The same applies to the `data` argument
  *   passed to `update()`.
+ * @property {number} [maxMovers=64] - Most cursors one topic delivers per
+ *   `topicThrottle` tick, per tracker (so per process). Extra movers stay queued in arrival order with
+ *   their latest position and go out on later ticks. `Infinity` removes the
+ *   bound; with `topicThrottle: 0` there is no tick to bound.
  */
 
 /**
@@ -163,15 +250,25 @@ function packCell(cx, cy) {
  *   'cursor-snapshot', topic}`. The `cursor()` client store sends this
  *   automatically on subscribe so late joiners see existing cursors
  *   immediately.
+ * @property {(ws: any, topic: string, platform: import('../../index.js').Platform) => Promise<void>} attach -
+ *   Server-side join: authorize the topic, subscribe the connection to its
+ *   tap and send the snapshot. Throws TypeError for an invalid name,
+ *   SubscribeDeniedError on refusal, WsClosedError on a closed socket.
+ * @property {(ws: any, topic: string, platform?: import('../../index.js').Platform) => void} detach -
+ *   Stop receiving the topic's tap and end the connection's frame membership.
  * @property {() => void} clear -
  *   Clear all cursor tracking state and pending timers.
- * @property {() => { flushes: number, driftMeanMs: number, driftMaxMs: number, dirtyTopicsCurrent: number, activeTopicsTotal: number }} stats -
+ * @property {() => { flushes: number, driftMeanMs: number, driftMaxMs: number, dirtyTopicsCurrent: number, activeTopicsTotal: number, viewportsReported: number, perSubscriberFlushes: number, bpSkips: number, culledEntriesDropped: number, jitterDropped: number, moversDeferred: number }} stats -
  *   Snapshot of scheduler health. `flushes` is the total tick-driven
  *   flushes; `driftMeanMs` / `driftMaxMs` measure the gap between the
  *   target deadline and the actual fire time (`> topicThrottle` indicates
  *   sustained event-loop saturation); `dirtyTopicsCurrent` is topics with
  *   pending coalesced entries (should hover near zero); `activeTopicsTotal`
- *   is topics with at least one local cursor.
+ *   is topics with at least one local cursor. `viewportsReported`,
+ *   `perSubscriberFlushes`, `bpSkips` and `culledEntriesDropped` describe the
+ *   per-subscriber reducers, `jitterDropped` the `minMove` filter, and
+ *   `moversDeferred` counts mover-ticks held back by `maxMovers` (a mover
+ *   held for three ticks counts three).
  */
 
 /**
@@ -236,6 +333,13 @@ function defaultCursorSelect(obj) {
  * ```
  */
 export function createCursor(options = {}) {
+	// null means "not set" for every option, as in the adapter's own config.
+	options = readPluginOptions(options, {
+		factory: 'createCursor',
+		types: 'CursorOptions in svelte-adapter-ws/plugins/cursor',
+		known: CURSOR_OPTION_KEYS,
+		nested: CURSOR_NESTED_OPTION_KEYS
+	});
 	const throttleMs = options.throttle ?? 16;
 	const topicThrottleMs = options.topicThrottle ?? 16;
 	const select = options.select || defaultCursorSelect;
@@ -243,6 +347,11 @@ export function createCursor(options = {}) {
 	const maxTopics = options.maxTopics ?? 1_000_000;
 	const maxTopicLength = options.maxTopicLength ?? 256;
 	const maxDataBytes = options.maxDataBytes ?? 8192;
+	// Per-topic, per-tick mover bound. A tick delivers at most this many
+	// cursors; the rest stay queued in arrival order with their latest
+	// position and go out on the following ticks, so every mover is still
+	// delivered, just later, and per-tick fan-out stays maxMovers x subscribers.
+	const maxMovers = options.maxMovers ?? DEFAULT_MAX_MOVERS;
 
 	// Backpressure-aware per-subscriber drop (opt-in). When enabled, a topic's
 	// flush switches from the shared-frame fan-out to a per-subscriber walk that
@@ -353,9 +462,11 @@ export function createCursor(options = {}) {
 	if (typeof throttleMs !== 'number' || !Number.isFinite(throttleMs) || throttleMs < 0) {
 		throw new Error('cursor: throttle must be a non-negative number');
 	}
+	assertTimerCeiling('cursor: throttle', throttleMs);
 	if (typeof topicThrottleMs !== 'number' || !Number.isFinite(topicThrottleMs) || topicThrottleMs < 0) {
 		throw new Error('cursor: topicThrottle must be a non-negative number');
 	}
+	assertTimerCeiling('cursor: topicThrottle', topicThrottleMs);
 	if (typeof select !== 'function') {
 		throw new Error('cursor: select must be a function');
 	}
@@ -371,17 +482,34 @@ export function createCursor(options = {}) {
 	if (!Number.isInteger(maxDataBytes) || maxDataBytes < 1) {
 		throw new Error('cursor: maxDataBytes must be a positive integer');
 	}
+	if (maxMovers !== Infinity && (!Number.isInteger(maxMovers) || maxMovers < 1)) {
+		throw new Error('cursor: maxMovers must be a positive integer or Infinity');
+	}
+	// null was read as not set above, and Infinity asks for no bound, which is
+	// what topicThrottle: 0 already gives; only a finite bound is inert here.
+	if (options.maxMovers !== undefined && maxMovers !== Infinity && topicThrottleMs === 0 && !maxMoversInertWarned) {
+		maxMoversInertWarned = true;
+		console.warn(
+			'[svelte-adapter-ws] cursor: maxMovers has no effect with topicThrottle: 0, because the bound ' +
+			'counts movers per tick and topicThrottle: 0 sends every move at once with no tick. ' +
+			'Set a topicThrottle above 0 to bound fan-out per topic.'
+		);
+	}
 	for (const name of ['viewport', 'backpressure']) {
 		const val = options[name];
 		if (val !== undefined && val !== null && typeof val !== 'boolean' && typeof val !== 'object') {
 			throw new Error(`cursor: ${name} must be true or an options object`);
 		}
 	}
-	if (bp.maxBufferedBytes !== undefined && bp.enabled === undefined) {
+	// Read with `=== true`, so `enabled: 'true'` would silently leave the
+	// section off.
+	assertBooleanOption('cursor: backpressure.enabled', bp.enabled);
+	assertBooleanOption('cursor: viewport.enabled', vp.enabled);
+	if (bp.maxBufferedBytes != null && bp.enabled == null) {
 		throw new Error('cursor: backpressure.maxBufferedBytes is set but backpressure.enabled is not - did you mean { enabled: true }?');
 	}
 	if (
-		bp.maxBufferedBytes !== undefined &&
+		bp.maxBufferedBytes != null &&
 		(!Number.isInteger(bpMaxBufferedBytes) || bpMaxBufferedBytes < 1)
 	) {
 		throw new Error('cursor: backpressure.maxBufferedBytes must be a positive integer');
@@ -392,17 +520,17 @@ export function createCursor(options = {}) {
 	if (typeof minMove !== 'number' || !Number.isFinite(minMove) || minMove < 0) {
 		throw new Error('cursor: minMove must be a non-negative number');
 	}
-	if ((vp.padding !== undefined || vp.cell !== undefined) && vp.enabled === undefined) {
+	if ((vp.padding != null || vp.cell != null) && vp.enabled == null) {
 		throw new Error('cursor: viewport.padding/cell is set but viewport.enabled is not - did you mean { enabled: true }?');
 	}
 	if (
-		vp.padding !== undefined &&
+		vp.padding != null &&
 		(typeof viewportPadding !== 'number' || !Number.isFinite(viewportPadding) || viewportPadding < 0)
 	) {
 		throw new Error('cursor: viewport.padding must be a non-negative number');
 	}
 	if (
-		vp.cell !== undefined &&
+		vp.cell != null &&
 		(typeof viewportCell !== 'number' || !Number.isFinite(viewportCell) || viewportCell <= 0)
 	) {
 		throw new Error('cursor: viewport.cell must be a positive number');
@@ -489,6 +617,23 @@ export function createCursor(options = {}) {
 		if (n <= 1) topicReporters.delete(topic);
 		else topicReporters.set(topic, n - 1);
 	}
+	// Registry removal also runs when a base-topic withdrawal removes only its
+	// derived tap, before the application unsubscribe hook would run.
+	function releaseViewport(state, topic) {
+		const byTopic = subViewport.get(state?.key);
+		if (!byTopic) return;
+		if (topic === null) {
+			for (const held of byTopic.keys()) dropReporter(held);
+		} else {
+			if (!byTopic.delete(topic)) return;
+			dropReporter(topic);
+			if (byTopic.size) return;
+		}
+		subViewport.delete(state.key);
+		state.stopViewportWatch?.();
+		state.stopViewportWatch = undefined;
+	}
+
 	/**
 	 * Whether a flush for `topic` must take the per-subscriber walk: always when
 	 * backpressure is on (it needs per-socket queue checks), and when culling is
@@ -533,6 +678,15 @@ export function createCursor(options = {}) {
 	// an operator confirm the filter is firing, the way bpSkips/culledEntriesDropped
 	// do for the fan-out reducers. Count only - no keys or coordinates.
 	let jitterDropped = 0;
+	// Lifetime count of cursor positions a tick held back for a later tick
+	// because the topic had more than maxMovers pending.
+	let moversDeferred = 0;
+	/**
+	 * Scratch view of the movers one over-limit tick delivers, reused across
+	 * ticks; only the over-limit path fills it.
+	 * @type {Map<string, { data: any, platform: any }>}
+	 */
+	const moverBatch = new Map();
 
 	/**
 	 * Per-flush scratch, reused every flush so the per-subscriber walk allocates
@@ -887,12 +1041,14 @@ export function createCursor(options = {}) {
 		const cy0 = Math.floor(b.minY / viewportCell);
 		const cx1 = Math.floor(b.maxX / viewportCell);
 		const cy1 = Math.floor(b.maxY / viewportCell);
-		if ((cx1 - cx0 + 1) * (cy1 - cy0 + 1) > flushItems.length) return flushItems;
+		const columns = cellSpan(cx0, cx1);
+		const rows = cellSpan(cy0, cy1);
+		if (!columns || !rows || columns * rows > flushItems.length) return flushItems;
 		cullOut.length = 0;
 		for (let a = 0; a < alwaysVisible.length; a++) cullOut.push(flushItems[alwaysVisible[a]]);
-		for (let cy = cy0; cy <= cy1; cy++) {
-			for (let cx = cx0; cx <= cx1; cx++) {
-				const bucket = flushCells.get(packCell(cx, cy));
+		for (let row = 0; row < rows; row++) {
+			for (let column = 0; column < columns; column++) {
+				const bucket = flushCells.get(packCell(cx0 + column, cy0 + row));
 				if (!bucket) continue;
 				for (let bi = 0; bi < bucket.length; bi++) {
 					const i = bucket[bi];
@@ -957,12 +1113,28 @@ export function createCursor(options = {}) {
 				driftCount++;
 				if (drift > driftMax) driftMax = drift;
 
-				try { flushDirty(topic, state.dirty); }
-				catch { /* A failed ephemeral frame must not stop other topics or the timer. */ }
-				state.dirty.clear();
-				dirtyTopics.delete(topic);
-
 				state.lastFlush = drift < topicThrottleMs ? deadline : now;
+				if (state.dirty.size <= maxMovers) {
+					try { flushDirty(topic, state.dirty); }
+					catch { /* A failed ephemeral frame must not stop other topics or the timer. */ }
+					state.dirty.clear();
+					dirtyTopics.delete(topic);
+				} else {
+					// Deliver the movers that have waited longest. A pending
+					// mover keeps its place when it moves again (Map set on an
+					// existing key), so every mover reaches the front.
+					for (const [k, v] of state.dirty) {
+						moverBatch.set(k, v);
+						if (moverBatch.size === maxMovers) break;
+					}
+					for (const k of moverBatch.keys()) state.dirty.delete(k);
+					moversDeferred += state.dirty.size;
+					try { flushDirty(topic, moverBatch); }
+					catch { /* A failed ephemeral frame must not stop other topics or the timer. */ }
+					moverBatch.clear();
+					const next = state.lastFlush + topicThrottleMs;
+					if (next < nextDeadline) nextDeadline = next;
+				}
 			} else if (deadline < nextDeadline) {
 				nextDeadline = deadline;
 			}
@@ -1037,6 +1209,131 @@ export function createCursor(options = {}) {
 		const elapsed = monotonicNow() - state.lastFlush;
 		const delay = elapsed >= topicThrottleMs ? 0 : topicThrottleMs - elapsed;
 		armTick(delay);
+	}
+
+	/**
+	 * Why `topic` cannot name a cursor room, or null: the bounds `update`
+	 * applies, the tap-recursion guard and the frame-safety check.
+	 * @param {unknown} topic
+	 * @returns {string | null}
+	 */
+	function invalidTopicReason(topic) {
+		if (typeof topic !== 'string') return 'topic must be a string';
+		if (topic.length === 0 || topic.length > maxTopicLength) return 'topic must be 1-' + maxTopicLength + ' characters';
+		// A tap this plugin minted must never satisfy authorization for a
+		// client-supplied internal name and create `__cursor:__cursor:...`.
+		if (topic.startsWith('__')) return 'topic must not start with "__"';
+		try { assertSafeTopic(topic); } catch { return 'topic must not contain quotes, backslashes, or control characters'; }
+		return null;
+	}
+
+	/**
+	 * Authorize `topic` and subscribe the socket to its tap channel. Resolves
+	 * to null once the socket holds `__cursor:{topic}`, otherwise to the
+	 * refusal: the check's denial reason (FORBIDDEN when it gives none or the
+	 * Platform cannot check), RATE_LIMITED at the subscription cap, or
+	 * WS_CLOSED when the socket is gone. Authorization runs first, so a
+	 * refused socket is never subscribed.
+	 *
+	 * Two revocations cancel it while the check is parked: a
+	 * `platform.unsubscribe` of the base topic (the derived-subscribe guard) and
+	 * a `detach` or `platform.unsubscribe` of the tap itself (the tap's own
+	 * in-flight record, tombstoned by the unsubscribe). A cancelled attempt
+	 * subscribes nothing and answers FORBIDDEN, as a revoked
+	 * `platform.subscribe` does.
+	 * @param {any} ws
+	 * @param {string} topic
+	 * @param {any} platform
+	 * @param {{ requireGrant: true } | undefined} check
+	 * @returns {Promise<string | null>}
+	 */
+	async function admitTap(ws, topic, platform, check) {
+		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
+		const tap = TOPIC_PREFIX + topic;
+		try { ws.getUserData(); } catch { return 'WS_CLOSED'; }
+		let reason = null;
+		let refusedInstall = false;
+		// The tap's own pending lane, with the install inside it: a detach
+		// (trackedUnsubscribe of the tap) or a revocation of the base topic at
+		// any point before the lane closes cancels the attach, and the lane
+		// releases a tap it already installed.
+		const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {
+			const authorized = await authorizeDerivedSubscribe(ws, topic, async () =>
+				(reason = await platform.checkSubscribe(ws, topic, check))
+			);
+			// A detach, or a revocation of the base topic, since the lane
+			// opened: nothing is installed.
+			if (!authorized || cancelled()) return false;
+			// Tracked: the native subscribe alone would deliver JSON publishes
+			// (uWS fans those out itself) but silently miss every binary
+			// publishWire frame, whose per-subscriber walk reads the
+			// connection's subscription registry rather than asking uWS.
+			if (install()) return true;
+			refusedInstall = true;
+			return false;
+		});
+		if (allowed && live) return null;
+		const closed = () => {
+			if (typeof ws.getBufferedAmount !== 'function') return false;
+			try { ws.getBufferedAmount(); return false; } catch { return true; }
+		};
+		// A refused tracked subscribe is a closed socket or the cap.
+		if (refusedInstall) return closed() ? 'WS_CLOSED' : 'RATE_LIMITED';
+		if (!allowed && typeof reason === 'string') return reason;
+		return closed() ? 'WS_CLOSED' : 'FORBIDDEN';
+	}
+
+	/**
+	 * Send the `time` + `you` + `catalog` + `bulk` snapshot to one socket
+	 * that holds the tap.
+	 * @param {any} ws
+	 * @param {string} topic
+	 * @param {any} platform
+	 */
+	function sendSnapshot(ws, topic, platform) {
+		// Server time first, so the requester's clock estimator is seeded
+		// before the first stamped position frame and the request/reply
+		// round trip is measurable. Rides the codec's JSON fallback (the
+		// codec declines the event), so it is an additive envelope an
+		// older client's merge ignores as an unknown event.
+		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.TIME, { t: wallEpoch() }, platform);
+		// The requester's own roster key, ahead of the roster it appears in
+		// (or will appear in on its first move). getWsState only allocates
+		// the connection key - the join broadcast still keys off
+		// `state.topics` on the first move - so a pure viewer is never
+		// announced to others by snapshotting. Snapshot-then-move keeps one
+		// identity: the key handed out here is the key the later join
+		// broadcasts.
+		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: getWsState(ws).key }, platform);
+		const topicMap = topics.get(topic);
+		const catalog = [];
+		const positions = [];
+		if (topicMap) {
+			for (const [key, entry] of topicMap) {
+				catalog.push({ key, user: entry.user, renew: true });
+				positions.push({ key, data: entry.data });
+			}
+		}
+		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.CATALOG, catalog, platform);
+		emitTo(ws, TOPIC_PREFIX + topic, EVENTS.BULK, positions, platform);
+	}
+
+	/**
+	 * The observer lane shared by the `cursor-snapshot` frame and a wire
+	 * subscribe to `__cursor:{topic}`: resolves to null after the tap is
+	 * installed and the snapshot sent, or to the refusal reason.
+	 * @param {any} ws
+	 * @param {unknown} topic
+	 * @param {any} platform
+	 * @returns {Promise<string | null>}
+	 */
+	async function observe(ws, topic, platform) {
+		if (invalidTopicReason(topic) !== null) return 'INVALID_TOPIC';
+		const room = /** @type {string} */ (topic);
+		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK);
+		if (refused !== null) return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
+		sendSnapshot(ws, room, platform);
+		return null;
 	}
 
 	function forgetRoom(topic) {
@@ -1124,9 +1421,7 @@ export function createCursor(options = {}) {
 			}
 		}
 
-		const byTopic = subViewport.get(state.key);
-		if (byTopic) for (const t of byTopic.keys()) dropReporter(t);
-		subViewport.delete(state.key);
+		releaseViewport(state, null);
 		wsState.delete(ws);
 	}
 
@@ -1194,6 +1489,7 @@ export function createCursor(options = {}) {
 				// topic) gate, the same one that gates the join itself.
 				emitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: state.key }, platform);
 				emitJoin(topic, state.key, state.user, platform);
+
 
 				entry = { user: state.user, data, lastBroadcast: 0, timer: null, memberships: state.topics };
 				topicMap.set(state.key, entry);
@@ -1294,61 +1590,38 @@ export function createCursor(options = {}) {
 		},
 
 		async snapshot(ws, topic, platform) {
-			// Client snapshot topics are application topics. A tap this plugin
-			// minted must never satisfy authorization for a client-supplied
-			// internal name and create `__cursor:__cursor:...` recursively.
-			if (typeof topic !== 'string' || topic.startsWith('__')) return;
-			try { assertSafeTopic(topic); } catch { return; }
 			// The snapshot handshake is the membership-establishing path for this
-			// tap channel: the client never wire-subscribes a `__`-prefixed topic
-			// (the wire gate blocks that), so the plugin subscribes the socket
-			// server-side here. Gate that on the REAL topic's authorization first -
-			// the same check a wire-subscribe to `topic` would run - so a client
-			// cannot join `__cursor:{topic}` for a topic it is not allowed to
-			// subscribe to (closing the message-triggered path around the wire-level
-			// `__`-subscribe block). checkSubscribe is async and was added to the
-			// platform. If the method is missing access cannot be established, so
-			// fail closed; the handshake is low-frequency (once per (re)connect) so
-			// the await is off the hot path.
-			// Subsequent `cursor` / `cursor-viewport` frames require this established
-			// membership via the isSubscribed gate in hooks.message.
-			// Run under the revocation guard: a `platform.unsubscribe` landing
-			// while this await is parked must cancel the tap, not be undone by it.
-			if (!platform || typeof platform.checkSubscribe !== 'function') return;
-			const allowed = await authorizeDerivedSubscribe(ws, topic, () =>
-				platform.checkSubscribe(ws, topic, { requireGrant: true })
-			);
-			if (!allowed) return;
-			// Tracked: the native subscribe alone would deliver JSON publishes
-			// (uWS fans those out itself) but silently miss every binary
-			// publishWire frame, whose per-subscriber walk reads the
-			// connection's subscription registry rather than asking uWS.
-			if (!trackedSubscribe(ws, TOPIC_PREFIX + topic)) return;
-			// Server time first, so the requester's clock estimator is seeded
-			// before the first stamped position frame and the request/reply
-			// round trip is measurable. Rides the codec's JSON fallback (the
-			// codec declines the event), so it is an additive envelope an
-			// older client's merge ignores as an unknown event.
-			emitTo(ws, TOPIC_PREFIX + topic, EVENTS.TIME, { t: wallEpoch() }, platform);
-			// The requester's own roster key, ahead of the roster it appears in
-			// (or will appear in on its first move). getWsState only allocates
-			// the connection key - the join broadcast still keys off
-			// `state.topics` on the first move - so a pure viewer is never
-			// announced to others by snapshotting. Snapshot-then-move keeps one
-			// identity: the key handed out here is the key the later join
-			// broadcasts.
-			emitTo(ws, TOPIC_PREFIX + topic, EVENTS.YOU, { key: getWsState(ws).key }, platform);
-			const topicMap = topics.get(topic);
-			const catalog = [];
-			const positions = [];
-			if (topicMap) {
-				for (const [key, entry] of topicMap) {
-					catalog.push({ key, user: entry.user, renew: true });
-					positions.push({ key, data: entry.data });
-				}
-			}
-			emitTo(ws, TOPIC_PREFIX + topic, EVENTS.CATALOG, catalog, platform);
-			emitTo(ws, TOPIC_PREFIX + topic, EVENTS.BULK, positions, platform);
+			// tap channel: a client wire-subscribes a `__`-prefixed topic only
+			// where the app opted into system-topic subscribes, so the plugin
+			// subscribes the socket server-side here. It is gated on the REAL
+			// topic's observer authorization first - the same check a
+			// wire-subscribe to `topic` would run - so a client cannot join
+			// `__cursor:{topic}` for a topic it is not allowed to subscribe to.
+			// Subsequent `cursor` / `cursor-viewport` frames require this
+			// membership via the isSubscribed gate in hooks.message. A refusal
+			// sends nothing; the handshake is low-frequency (once per
+			// (re)connect) so the await is off the hot path.
+			await observe(ws, topic, platform);
+		},
+
+		async attach(ws, topic, platform) {
+			const invalid = invalidTopicReason(topic);
+			if (invalid !== null) throw new TypeError('cursor.attach: ' + invalid);
+			// Trusted server path: the ordinary check, as platform.subscribe runs
+			// it, rather than the observer lane's grant requirement.
+			const refused = await admitTap(ws, topic, platform, undefined);
+			if (refused === 'WS_CLOSED') throw new WsClosedError('cursor.attach', topic);
+			if (refused !== null) throw new SubscribeDeniedError('cursor.attach', topic, refused);
+			sendSnapshot(ws, topic, platform);
+		},
+
+		detach(ws, topic) {
+			if (typeof topic !== 'string' || topic.length === 0) return;
+			// Tombstones the tap's in-flight record too, so an attach or snapshot
+			// still parked in authorization lands refused (see admitTap). Ends
+			// the frame gate's membership.
+			trackedUnsubscribe(ws, TOPIC_PREFIX + topic);
+			releaseViewport(wsState.get(ws), topic);
 		},
 
 		/**
@@ -1374,12 +1647,29 @@ export function createCursor(options = {}) {
 			// a rect culling would later resolve to an empty slice. x/y may be
 			// negative (board coordinates).
 			if (w <= 0 || h <= 0 || zoom <= 0) return;
+			let subscriptions;
+			try { subscriptions = ws.getUserData?.()?.[WS_SUBSCRIPTIONS]; } catch { return; }
+			if (isSettledSubscriptionRegistry(subscriptions)) return;
 			const state = getWsState(ws);
 			let byTopic = subViewport.get(state.key);
-			if (!byTopic) { byTopic = new Map(); subViewport.set(state.key, byTopic); }
-			// First rect this subscriber reports for the topic flips it onto the
-			// per-subscriber walk; a re-report of an existing topic does not.
-			if (!byTopic.has(topic)) addReporter(topic);
+			if (!byTopic) {
+				byTopic = new Map();
+				subViewport.set(state.key, byTopic);
+				state.stopViewportWatch = observeSubscriptionRemovals(subscriptions, removed => {
+					if (removed === null) releaseViewport(state, null);
+					else releaseViewport(state, removed.startsWith(TOPIC_PREFIX) ? removed.slice(TOPIC_PREFIX.length) : removed);
+				});
+			}
+			if (!byTopic.has(topic)) {
+				// Direct server-side reports can precede a subscription. Bound
+				// these rectangles even when the caller never withdraws the topic.
+				if (byTopic.size >= maxTopics) {
+					const oldest = byTopic.keys().next().value;
+					byTopic.delete(oldest);
+					dropReporter(oldest);
+				}
+				addReporter(topic);
+			}
 			byTopic.set(topic, { x, y, w, h, zoom });
 		},
 
@@ -1402,6 +1692,7 @@ export function createCursor(options = {}) {
 			dirtyTopics.clear();
 			topics.clear();
 			topicFlush.clear();
+			for (const state of wsState.values()) state.stopViewportWatch?.();
 			subViewport.clear();
 			topicReporters.clear();
 			wsState.clear();
@@ -1447,11 +1738,22 @@ export function createCursor(options = {}) {
 				perSubscriberFlushes,
 				bpSkips,
 				culledEntriesDropped,
-				jitterDropped
+				jitterDropped,
+				moversDeferred
 			};
 		},
 
-		hooks: {
+		// The subscribe hook answers only for its own `__cursor:` channel and
+		// never decides an application topic. Marked as a side effect so that
+		// exporting it does not disarm the server-grant gate for other topics.
+		hooks: markSideEffectHooks({
+			subscribe(ws, topic, { platform }) {
+				// Reached for a client wire subscribe to the tap channel itself,
+				// where the app opted into system-topic subscribes. The observer
+				// decision is the answer, so a refused check cannot leave the
+				// native subscription standing after this hook returns.
+				if (typeof topic === 'string' && topic.startsWith(TOPIC_PREFIX)) return observe(ws, topic.slice(TOPIC_PREFIX.length), platform);
+			},
 			message(ws, { data, msg, platform }) {
 				// The runtime decoded and parsed this frame already and handed the
 				// object over as `msg`, so take it: decoding and parsing it a second
@@ -1494,7 +1796,7 @@ export function createCursor(options = {}) {
 			close(ws, { platform }) {
 				tracker.remove(ws, platform);
 			}
-		}
+		}, ['subscribe'])
 	};
 
 	return tracker;
@@ -1519,6 +1821,10 @@ export function createCursor(options = {}) {
  * @param {{ binary?: boolean, dictionary?: boolean }} [options]
  */
 export function createCursorWireCodec(options = {}) {
+	// null means "not set", as for every plugin option.
+	if (options == null) options = {};
+	assertBooleanOption('cursor: binary', options.binary);
+	assertBooleanOption('cursor: dictionary', options.dictionary);
 	// Every cursor codec - stateless full-string or stateful short-id dictionary -
 	// shares CURSOR_CAPABILITY: the capability identifies ONE wire contract that any
 	// `cursor.protocol:2` client decodes (a v1 full-string frame is decodable by a
