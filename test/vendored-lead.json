@@ -61,7 +61,7 @@
 		"src/plugins/crdt/channel.js": "eea6936",
 		"src/plugins/crdt/channel.d.ts": "eea6936",
 		"test/crdt-channel.test.js": "eea6936",
-		"src/plugins/cursor/client.js": "3a43ba3",
+		"src/plugins/cursor/client.js": "b4f6d176",
 		"test/cursor-handle.test.js": "7106fe8",
 		"src/plugins/presence/client.js": "34d06e7",
 		"test/client-module-stores-real.test.js": "b5c336f",
@@ -207,6 +207,16 @@
 		"test/host-header-real.test.js": "b3fcc685",
 		"test/vite-origin-parity.test.js": "b3fcc685",
 		"test/helpers/vite-env-prefix-runner.js": "b3fcc685",
-		"test/fixture/vite.config.js": "b3fcc685"
+		"test/fixture/vite.config.js": "b3fcc685",
+		"src/plugins/_shared/value-kind.js": "7d77f790",
+		"src/plugins/_shared/options.js": "7d77f790",
+		"src/plugins/cursor/render/index.js": "7d77f790",
+		"src/plugins/groups/server.js": "7d77f790",
+		"src/plugins/ratelimit/server.js": "7d77f790",
+		"src/plugins/ratelimit/server.d.ts": "7d77f790",
+		"test/ratelimit.test.js": "7d77f790",
+		"src/plugins/replay/server.js": "7d77f790",
+		"src/plugins/replay/server.d.ts": "7d77f790",
+		"test/replay.test.js": "7d77f790"
 	}
 }

@@ -215,7 +215,13 @@
 		"file": "src/observability.js"
 	},
 	{
+		"file": "src/plugins/_shared/options.js"
+	},
+	{
 		"file": "src/plugins/_shared/sensitive.js"
+	},
+	{
+		"file": "src/plugins/_shared/value-kind.js"
 	},
 	{
 		"file": "src/plugins/channels/client.d.ts"
@@ -289,29 +295,7 @@
 		"file": "src/plugins/cursor/client.d.ts"
 	},
 	{
-		"file": "src/plugins/cursor/client.js",
-		"adaptations": [
-			{
-				"lead": " * clients self-healing when the server fails to broadcast a `remove`\n * event (e.g. mass disconnects overwhelming Redis cleanup). An expired\n * cursor reappears with its user's next position: the sweep removes stale\n * positions only, never the user metadata they are shown with.\n *\n * @module svelte-adapter-ws/plugins/cursor/client\n */\n",
-				"ours": " * clients self-healing when the server fails to broadcast a `remove`\n * event (e.g. mass disconnects overwhelming Redis cleanup). An expired\n * cursor reappears with its user's next position: the sweep removes stale\n * positions independently of the server's membership confirmations.\n *\n * @module svelte-adapter-ws/plugins/cursor/client\n */\n"
-			},
-			{
-				"lead": "import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';\nimport { writable } from 'svelte/store';\nimport { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';\nimport { applyEvent, mergeOutput, sweepExpired } from './decode.js';\nimport { createSmoother, SAMPLE_EMPTY } from '../smooth/interpolate.js';\nimport { selectRenderer, hashColor } from './render/index.js';\n\n",
-				"ours": "import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';\nimport { writable } from 'svelte/store';\nimport { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';\nimport { ROSTER_INTERVAL } from './roster.js';\nimport { applyEvent, mergeOutput, sweepExpired, sweepRoster } from './decode.js';\nimport { createSmoother, SAMPLE_EMPTY } from '../smooth/interpolate.js';\nimport { selectRenderer, hashColor } from './render/index.js';\n\n"
-			},
-			{
-				"lead": "\t// `state` object across a (re)subscribe cycle (clearing in place rather than\n\t// reassigning) keeps every closure below pointing at the live Maps.\n\t/** @type {import('./decode.js').CursorState} */\n\tconst state = { positionMap: new Map(), userMap: new Map(), timestamps: new Map() };\n\tconst output = writable(/** @type {Map<string, any>} */ (new Map()));\n\n\tlet sourceUnsub = /** @type {(() => void) | null} */ (null);\n\tlet statusUnsub = /** @type {(() => void) | null} */ (null);\n\t/** @type {ReturnType<typeof setIntervalTimer> | null} */\n\tlet sweepTimer = null;\n\tlet refCount = 0;\n\tlet cancelled = false;\n\n",
-				"ours": "\t// `state` object across a (re)subscribe cycle (clearing in place rather than\n\t// reassigning) keeps every closure below pointing at the live Maps.\n\t/** @type {import('./decode.js').CursorState} */\n\tconst state = { positionMap: new Map(), userMap: new Map(), timestamps: new Map(), rosterSeen: new Map() };\n\tconst output = writable(/** @type {Map<string, any>} */ (new Map()));\n\n\tlet sourceUnsub = /** @type {(() => void) | null} */ (null);\n\tlet statusUnsub = /** @type {(() => void) | null} */ (null);\n\t/** @type {ReturnType<typeof setIntervalTimer> | null} */\n\tlet sweepTimer = null;\n\tlet rosterTimer = null;\n\tlet refCount = 0;\n\tlet cancelled = false;\n\n"
-			},
-			{
-				"lead": "\t\t\tif (applyEvent(state, event)) emitOutput();\n\t\t});\n\n\t\tif (maxAge > 0) {\n\t\t\tsweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));\n\t\t}\n",
-				"ours": "\t\t\tif (applyEvent(state, event)) emitOutput();\n\t\t});\n\n\t\trosterTimer = setIntervalTimer(() => {\n\t\t\tif (sweepRoster(state)) emitOutput();\n\t\t}, ROSTER_INTERVAL);\n\t\tif (maxAge > 0) {\n\t\t\tsweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));\n\t\t}\n"
-			},
-			{
-				"lead": "\t\t\tclearIntervalTimer(sweepTimer);\n\t\t\tsweepTimer = null;\n\t\t}\n\t\tstopViewportPoll();\n\t\tstate.positionMap.clear();\n\t\tstate.userMap.clear();\n\t\tstate.timestamps.clear();\n",
-				"ours": "\t\t\tclearIntervalTimer(sweepTimer);\n\t\t\tsweepTimer = null;\n\t\t}\n\t\tclearIntervalTimer(rosterTimer);\n\t\trosterTimer = null;\n\t\tstopViewportPoll();\n\t\tstate.rosterSeen.clear();\n\t\tstate.positionMap.clear();\n\t\tstate.userMap.clear();\n\t\tstate.timestamps.clear();\n"
-			}
-		]
+		"file": "src/plugins/cursor/client.js"
 	},
 	{
 		"file": "src/plugins/cursor/codec.js"
@@ -535,8 +519,8 @@
 		"file": "src/plugins/ratelimit/server.d.ts",
 		"adaptations": [
 			{
-				"lead": "\tkeyBy?: 'ip' | 'connection' | ((ws: import('uWebSockets.js').WebSocket<UserData>) => string);",
-				"ours": "\tkeyBy?: 'ip' | 'connection' | ((ws: object) => string);"
+				"lead": "\tkeyBy?: 'ip' | 'connection' | ((ws: import('uWebSockets.js').WebSocket<UserData>) => RateLimitKey);",
+				"ours": "\tkeyBy?: 'ip' | 'connection' | ((ws: object) => RateLimitKey);"
 			},
 			{
 				"lead": "\ttenant?: (ws: import('uWebSockets.js').WebSocket<UserData>) => string | null | undefined;",

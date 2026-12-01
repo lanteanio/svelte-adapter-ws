@@ -374,6 +374,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plugin option and rate-limit key errors describe the kind of value supplied
+  and omit the supplied contents.
+
 - Plain ASCII keep-alive HTTP heads are scanned directly as bytes, HTTP body
   reads skip redundant PROXY preamble scans, and POSIX sockets hand reads
   straight to Node's HTTP data handler while it is the sole reader, removing

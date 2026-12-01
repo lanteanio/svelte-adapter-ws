@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRateLimit } from '../src/plugins/ratelimit/server.js';
 import { installAttribution } from '../src/runtime/utils/attribution.js';
 import { mockWs, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
+import { setRuntimeEnv } from '../src/runtime/runtime.js';
 
 /**
  * A mock connection whose userData carries the attribution slot exactly as the
@@ -413,6 +414,110 @@ describe('ratelimit plugin', () => {
 			const result = rl.consume(ws);
 			expect(result.allowed).toBe(false);
 			expect(result.resetMs).toBe(2000);
+		});
+	});
+
+	describe('ban timing on the exact clock', () => {
+		// The production cached clock steps about once a second. Model it as
+		// the exact time floored to the second, so a ban placed or checked
+		// between steps shows whether it is timed on the step or on the
+		// exact time.
+		let exact = 0;
+		let exactReads = 0;
+		beforeEach(() => {
+			exactReads = 0;
+			setRuntimeEnv({
+				clock: {
+					now: () => Math.floor(exact / 1000) * 1000,
+					monotonic: () => exact,
+					wallEpoch: () => { exactReads++; return exact; }
+				}
+			});
+		});
+
+		it('refuses a call far from the end of a ban without reading the exact clock', () => {
+			const rl = createRateLimit({ points: 1, interval: 100_000, blockDuration: 10_000 });
+			const ws = mockWs({ ip: '1.2.3.4' });
+			exact = 10_900;
+			rl.consume(ws);
+			rl.consume(ws); // banned until 20_900
+			exactReads = 0;
+			exact = 12_900; // cached 12_000
+			const far = rl.consume(ws);
+			expect(far).toEqual({ allowed: false, remaining: 0, resetMs: 8_900 });
+			expect(exactReads, 'far from the end the cached clock decides').toBe(0);
+			exact = 19_300; // cached 19_000: inside the last two seconds
+			expect(rl.consume(ws).resetMs, 'exact near the end').toBe(1_600);
+			expect(exactReads).toBe(1);
+		});
+
+		it('the cleanup sweep frees a bucket whose ban ended by the exact clock', () => {
+			const evicted = [];
+			const rl = createRateLimit({ points: 5, interval: 1000, maxBuckets: 1001, onEvict: (e) => evicted.push(e) });
+			exact = 10_900;
+			for (let i = 0; i < 1000; i++) rl.ban('long' + i, 1e9);
+			rl.ban('short', 500); // ends at 11_400 exact
+			exact = 11_500; // cached 11_000 still sees it in force
+			rl.consume(mockWs({ ip: 'newcomer' }));
+			expect(evicted, 'the sweep made room, so nothing was evicted').toEqual([]);
+		});
+
+		it('eviction treats a ban that ended by the exact clock as unbanned', () => {
+			const evicted = [];
+			const rl = createRateLimit({ points: 5, interval: 1000, maxBuckets: 2, onEvict: (e) => evicted.push(e) });
+			exact = 10_900;
+			rl.ban('ended', 500); // ends at 11_400 exact
+			const busy = mockWs({ ip: 'busy' });
+			for (let i = 0; i < 5; i++) rl.consume(busy);
+			exact = 11_500; // cached 11_000 still sees the ban in force
+			rl.consume(mockWs({ ip: 'newcomer' }));
+			expect(evicted).toEqual([{ key: 'ended', banned: false }]);
+		});
+
+		it('a ban placed late in a cached second runs its full blockDuration', () => {
+			const rl = createRateLimit({ points: 1, interval: 100_000, blockDuration: 1500 });
+			const ws = mockWs({ ip: '1.2.3.4' });
+			exact = 10_900;
+			expect(rl.consume(ws).allowed).toBe(true);
+			const banned = rl.consume(ws);
+			expect(banned.allowed).toBe(false);
+			expect(banned.resetMs).toBe(1500);
+
+			// 1200 ms in: the cached clock reads 12_000, already past a ban
+			// stamped from the step (10_000 + 1500), but the ban owes 300 ms more.
+			exact = 12_100;
+			const mid = rl.consume(ws);
+			expect(mid.allowed).toBe(false);
+			expect(mid.resetMs).toBe(300);
+
+			exact = 12_399;
+			expect(rl.consume(ws).allowed).toBe(false);
+		});
+
+		it('a ban ends at exactly blockDuration even while the cached clock lags', () => {
+			const rl = createRateLimit({ points: 1, interval: 100, blockDuration: 1500 });
+			const ws = mockWs({ ip: '1.2.3.4' });
+			exact = 10_000;
+			rl.consume(ws);
+			expect(rl.consume(ws).allowed).toBe(false);
+
+			// 1500 ms on, the cached clock still reads 11_000.
+			exact = 11_500;
+			const after = rl.consume(ws);
+			expect(after.allowed).toBe(true);
+		});
+
+		it('a manual ban is timed on the exact clock too', () => {
+			const rl = createRateLimit({ points: 5, interval: 100 });
+			const ws = mockWs({ ip: '9.9.9.9' });
+			exact = 20_700;
+			rl.ban('9.9.9.9', 800);
+			exact = 21_400;
+			const mid = rl.consume(ws);
+			expect(mid.allowed).toBe(false);
+			expect(mid.resetMs).toBe(100);
+			exact = 21_500;
+			expect(rl.consume(ws).allowed).toBe(true);
 		});
 	});
 
@@ -1111,6 +1216,288 @@ describe('ratelimit plugin', () => {
 
 			// The map is whole: exactly one entry went, and 'b' kept its state.
 			expect(rl.consume(mockWs({ ip: 'b' })).remaining).toBe(3);
+		});
+	});
+
+	describe('bucket names keep every kind of key apart', () => {
+		const NUL = '\u0000';
+
+		it('keeps a string key that spells a minted name out of the keyless bucket', () => {
+			let next;
+			const rl = createRateLimit({ points: 1, interval: 60_000, keyBy: () => next });
+			next = undefined;
+			expect(rl.consume(mockWs()).allowed).toBe(true);
+			for (const spelled of [NUL, NUL + 'no-key', NUL + NUL, NUL + 'conn:1', NUL + NUL + 'conn:1', NUL + NUL + NUL]) {
+				next = spelled;
+				expect(rl.consume(mockWs()).allowed, JSON.stringify(spelled)).toBe(true);
+			}
+			next = null;
+			expect(rl.consume(mockWs()).allowed, 'null is still the keyless bucket').toBe(false);
+		});
+
+		it('keeps an unscoped key with a NUL out of a tenant-scoped bucket', () => {
+			const rl = createRateLimit({
+				points: 1,
+				interval: 60_000,
+				keyBy: (ws) => ws.getUserData().key,
+				tenant: (ws) => ws.getUserData().tenant
+			});
+			expect(rl.consume(mockWs({ tenant: 'acme', key: 'victim' })).allowed).toBe(true);
+			// An unattributed caller whose key reads like acme's 'victim' gets its own bucket.
+			expect(rl.consume(mockWs({ tenant: null, key: 'acme' + NUL + 'victim' })).allowed).toBe(true);
+			expect(rl.consume(mockWs({ tenant: null, key: 'acme' + NUL + 'victim' })).allowed).toBe(false);
+			// So does one spelling the scoped name itself.
+			expect(rl.consume(mockWs({ tenant: null, key: NUL + 'acme' + NUL + 'victim' })).allowed).toBe(true);
+			// acme's victim still has its own bucket: reset it and it serves again.
+			rl.reset('victim', 'acme');
+			expect(rl.consume(mockWs({ tenant: 'acme', key: 'victim' })).allowed).toBe(true);
+			expect(rl.consume(mockWs({ tenant: 'acme', key: 'victim' })).allowed).toBe(false);
+		});
+
+		it('keeps an ip-keyed address with a NUL out of a tenant-scoped bucket', () => {
+			const rl = createRateLimit({ points: 1, interval: 60_000, tenant: (ws) => ws.getUserData().tenant });
+			expect(rl.consume(mockWs({ tenant: 'acme', remoteAddress: '10.0.0.1' })).allowed).toBe(true);
+			expect(rl.consume(mockWs({ tenant: null, remoteAddress: 'acme' + NUL + '10.0.0.1' })).allowed).toBe(true);
+		});
+
+		it('keeps an ip-keyed address with a NUL out of an attributed tenant bucket', () => {
+			const rl = createRateLimit({ points: 1, interval: 60_000 });
+			expect(rl.consume(attributedWs({ remoteAddress: '10.0.0.1' }, { tenantId: 'acme' })).allowed).toBe(true);
+			// An upgrade hook may set remoteAddress itself; an unattributed one spelling acme's name stays apart.
+			expect(rl.consume(attributedWs({ remoteAddress: 'acme' + NUL + '10.0.0.1' }, null)).allowed).toBe(true);
+			expect(rl.consume(attributedWs({ remoteAddress: '10.0.0.1' }, { tenantId: 'acme' })).allowed).toBe(false);
+		});
+
+		it('still gives each connection its own bucket', () => {
+			const rl = createRateLimit({ points: 1, interval: 60_000, keyBy: 'connection' });
+			const a = mockWs({});
+			const b = mockWs({});
+			expect(rl.consume(a).allowed).toBe(true);
+			expect(rl.consume(a).allowed).toBe(false);
+			expect(rl.consume(b).allowed).toBe(true);
+		});
+
+		it('reports bucket names to onEvict as stored', () => {
+			const evicted = [];
+			let next;
+			let tenant = null;
+			const rl = createRateLimit({ points: 5, interval: 60_000, keyBy: () => next, tenant: () => tenant, maxBuckets: 1, onEvict: (e) => evicted.push(e.key) });
+			for (const [t, k] of [[null, undefined], [null, 'a' + NUL + 'b'], [null, NUL + 'x'], ['acme', 'u1'], ['acme', null], [null, 'last']]) {
+				tenant = t;
+				next = k;
+				rl.consume(mockWs());
+			}
+			expect(evicted).toEqual([NUL, 'a' + NUL + 'b', NUL + NUL + NUL + 'x', NUL + 'acme' + NUL + 'u1', NUL + 'acme' + NUL + NUL]);
+		});
+	});
+
+	describe('admin calls name a bucket the way consume does', () => {
+		it('addresses the keyless bucket with null, and refuses undefined as a likely missing field', () => {
+			let next;
+			const rl = createRateLimit({ points: 3, interval: 60_000, keyBy: () => next });
+			const keyless = () => rl.consume(mockWs()).allowed;
+			expect(keyless()).toBe(true);
+			expect(keyless()).toBe(true);
+			rl.reset(null); // back to three
+			expect(keyless()).toBe(true);
+			rl.ban(null, 60_000); // two points left, refused by the ban alone
+			expect(keyless()).toBe(false);
+			rl.unban(null);
+			expect(keyless()).toBe(true);
+			for (const call of [() => rl.reset(undefined), () => rl.ban(undefined, 60_000), () => rl.unban(undefined)]) {
+				expect(call).toThrow(/got no key \(undefined\), which is usually a missing field\. Pass null .*keyBy\(ws\) \?\? null/);
+			}
+			// The strings are ordinary keys, as in consume.
+			rl.ban('null', 60_000);
+			rl.ban('undefined', 60_000);
+			expect(keyless()).toBe(true);
+		});
+
+		it('round-trips any keyBy result through ban, so a connection can be banned by its own key', () => {
+			const NUL = String.fromCharCode(0);
+			const keys = [undefined, 42, 7n, true, 'x', 'a' + NUL + 'b', NUL, NUL + 'x', NUL + NUL + 'conn:1'];
+			for (const key of keys) {
+				let next = key;
+				const rl = createRateLimit({ points: 5, interval: 60_000, keyBy: () => next });
+				expect(rl.consume(mockWs()).allowed).toBe(true);
+				rl.ban(key ?? null, 60_000);
+				expect(rl.consume(mockWs()).allowed, JSON.stringify(String(key))).toBe(false);
+				// No other key reaches that bucket (null is undefined's bucket by design).
+				for (const other of keys) {
+					if (other === key) continue;
+					next = other;
+					expect(rl.consume(mockWs()).allowed, JSON.stringify(String(key)) + ' vs ' + JSON.stringify(String(other))).toBe(true);
+				}
+				next = key;
+				rl.unban(key ?? null);
+				expect(rl.consume(mockWs()).allowed, JSON.stringify(String(key))).toBe(true);
+			}
+		});
+
+		it('keeps an admin key that spells a minted connection name away from that connection', () => {
+			const NUL = String.fromCharCode(0);
+			const evicted = [];
+			const rl = createRateLimit({ points: 2, interval: 60_000, keyBy: 'connection', maxBuckets: 1, onEvict: (e) => evicted.push(e.key) });
+			rl.ban(NUL + NUL + 'conn:1', 60_000);
+			// Connection 1 is not banned: its first consume makes room by evicting the
+			// only bucket, which the ban created under an escaped name.
+			expect(rl.consume(mockWs({})).allowed).toBe(true);
+			expect(evicted).toEqual([NUL + NUL + NUL + NUL + 'conn:1']);
+		});
+
+		it('round-trips a tenant-scoped connection through ban with its tenant id', () => {
+			const NUL = String.fromCharCode(0);
+			for (const key of [null, NUL + 'x', 'u1']) {
+				const rl = createRateLimit({ points: 5, interval: 60_000, keyBy: () => key, tenant: (ws) => ws.getUserData().tenant });
+				const acme = () => mockWs({ tenant: 'acme' });
+				const unscoped = () => mockWs({ tenant: null });
+				expect(rl.consume(acme()).allowed).toBe(true);
+				rl.ban(key, 60_000, 'acme');
+				expect(rl.consume(acme()).allowed, String(key)).toBe(false);
+				expect(rl.consume(unscoped()).allowed, 'the unscoped bucket is apart').toBe(true);
+				rl.unban(key, 'acme');
+				expect(rl.consume(acme()).allowed, String(key)).toBe(true);
+			}
+		});
+
+		it('keeps a NUL-leading address apart from a tenant-scoped one, on both scoping paths', () => {
+			const NUL = String.fromCharCode(0);
+			const spelled = NUL + 'acme' + NUL + '10.0.0.1';
+			const attributed = createRateLimit({ points: 1, interval: 60_000 });
+			expect(attributed.consume(attributedWs({ remoteAddress: '10.0.0.1' }, { tenantId: 'acme' })).allowed).toBe(true);
+			expect(attributed.consume(attributedWs({ remoteAddress: spelled }, null)).allowed).toBe(true);
+			const resolved = createRateLimit({ points: 1, interval: 60_000, tenant: (ws) => ws.getUserData().tenant });
+			expect(resolved.consume(mockWs({ tenant: 'acme', remoteAddress: '10.0.0.1' })).allowed).toBe(true);
+			expect(resolved.consume(mockWs({ tenant: null, remoteAddress: spelled })).allowed).toBe(true);
+		});
+
+		it('names connection and tenant-budget buckets as documented in onEvict', () => {
+			const NUL = String.fromCharCode(0);
+			const evicted = [];
+			const byConn = createRateLimit({ points: 5, interval: 60_000, keyBy: 'connection', maxBuckets: 1, onEvict: (e) => evicted.push(e.key) });
+			byConn.consume(mockWs({}));
+			byConn.consume(mockWs({}));
+			const byTenant = createRateLimit({ points: 5, interval: 60_000, budget: 'tenant', tenant: (ws) => ws.getUserData().tenant, maxBuckets: 1, onEvict: (e) => evicted.push(e.key) });
+			byTenant.consume(mockWs({ tenant: 'acme' }));
+			byTenant.consume(mockWs({ tenant: 'globex' }));
+			expect(evicted).toEqual([NUL + NUL + 'conn:1', 'acme']);
+		});
+
+		it('clears one tenant without touching an unscoped key that spells its name, or a tenant whose id it prefixes', () => {
+			const NUL = String.fromCharCode(0);
+			const rl = createRateLimit({ points: 1, interval: 60_000, keyBy: (ws) => ws.getUserData().key, tenant: (ws) => ws.getUserData().tenant });
+			const ws = (tenant, key) => mockWs({ tenant, key });
+			for (const [t, k] of [['acme', 'u1'], [null, 'acme' + NUL + 'u1'], ['acmeco', 'u1']]) {
+				expect(rl.consume(ws(t, k)).allowed).toBe(true);
+				expect(rl.consume(ws(t, k)).allowed).toBe(false);
+			}
+			rl.clear('acme');
+			expect(rl.consume(ws('acme', 'u1')).allowed, 'cleared').toBe(true);
+			expect(rl.consume(ws(null, 'acme' + NUL + 'u1')).allowed, 'the unscoped key stays charged').toBe(false);
+			expect(rl.consume(ws('acmeco', 'u1')).allowed, 'the longer id stays charged').toBe(false);
+		});
+
+		it('keeps every open connection on its own bucket across clear()', () => {
+			const rl = createRateLimit({ points: 1, interval: 60_000, keyBy: 'connection' });
+			const a = mockWs({});
+			expect(rl.consume(a).allowed).toBe(true);
+			rl.clear();
+			const b = mockWs({});
+			expect(rl.consume(b).allowed).toBe(true);
+			// a was cleared, and b was not handed a's name.
+			expect(rl.consume(a).allowed).toBe(true);
+			expect(rl.consume(a).allowed).toBe(false);
+			expect(rl.consume(b).allowed).toBe(false);
+		});
+
+		it('keys a number the way consume does', () => {
+			const rl = createRateLimit({ points: 1, interval: 60_000, keyBy: () => '42' });
+			expect(rl.consume(mockWs()).allowed).toBe(true);
+			expect(rl.consume(mockWs()).allowed).toBe(false);
+			rl.reset(42);
+			expect(rl.consume(mockWs()).allowed).toBe(true);
+		});
+
+		it('refuses an admin call that names no key', () => {
+			const rl = createRateLimit({ points: 1, interval: 60_000 });
+			expect(() => rl.reset()).toThrow(/ratelimit: reset got no key \(undefined\)/);
+			expect(() => rl.ban()).toThrow(/ratelimit: ban got no key/);
+			expect(() => rl.unban()).toThrow(/ratelimit: unban got no key/);
+			expect(() => rl.reset()).toThrow(TypeError);
+		});
+
+		it('refuses a falsy or numeric tenant answer on consume, and keeps every value out of the message', () => {
+			for (const answer of [false, 0, 5, { email: 'secret@example.com' }]) {
+				const rl = createRateLimit({ points: 1, interval: 60_000, tenant: () => /** @type {any} */ (answer) });
+				let message = '';
+				try { rl.consume(mockWs({ ip: '1.2.3.4' })); } catch (err) { message = err.message; }
+				expect(message, String(answer)).toMatch(/the tenant id from the `tenant` option or the attribution must be a string without NUL, or none - got a value of type (boolean|number|object)$/);
+				expect(message).not.toContain('secret');
+			}
+			const keyed = createRateLimit({ points: 1, interval: 60_000, keyBy: () => /** @type {any} */ ({ email: 'secret@example.com' }) });
+			let message = '';
+			try { keyed.consume(mockWs()); } catch (err) { message = err.message; }
+			expect(message).toMatch(/got an object/);
+			expect(message).not.toContain('secret');
+		});
+
+		it("keeps budget:'tenant' admin calls on the tenant id, with or without a key", () => {
+			const rl = createRateLimit({ points: 1, interval: 60_000, budget: 'tenant', tenant: () => 't1' });
+			expect(rl.consume(mockWs()).allowed).toBe(true);
+			expect(rl.consume(mockWs()).allowed).toBe(false);
+			rl.reset(undefined, 't1');
+			expect(rl.consume(mockWs()).allowed).toBe(true);
+			expect(() => rl.reset()).toThrow(/budget 'tenant' keeps one bucket per tenant/);
+		});
+
+		it('refuses an object key', () => {
+			const rl = createRateLimit({ points: 1, interval: 60_000 });
+			expect(() => rl.reset({ user: 'u1' })).toThrow(/ratelimit: reset takes a key that is a string \(or a number\)/);
+			expect(() => rl.ban(Symbol('k'), 1000)).toThrow(/ratelimit: ban takes a key that is a string/);
+		});
+
+		it('refuses a set tenant id that is not a string without NUL', () => {
+			const rl = createRateLimit({ points: 1, interval: 60_000, tenant: (ws) => ws.getUserData().tenant });
+			for (const bad of [5, 0, false, NaN, {}, ['acme']]) {
+				expect(() => rl.reset('k', /** @type {any} */ (bad)), String(bad)).toThrow(/ratelimit: the tenant id passed to reset must be a string without NUL, or none - got a value of type /);
+				expect(() => rl.ban('k', 1000, /** @type {any} */ (bad))).toThrow(/the tenant id passed to ban must be a string/);
+				expect(() => rl.unban('k', /** @type {any} */ (bad))).toThrow(/the tenant id passed to unban must be a string/);
+				expect(() => rl.clear(/** @type {any} */ (bad))).toThrow(/ratelimit: the tenant id passed to clear must be a string/);
+			}
+			const NUL = String.fromCharCode(0);
+			for (const call of [() => rl.reset('k', 'a' + NUL + 'b'), () => rl.ban('k', 1000, 'a' + NUL + 'b'), () => rl.unban('k', 'a' + NUL + 'b'), () => rl.clear('a' + NUL + 'b')]) {
+				expect(call).toThrow('NUL byte');
+			}
+			// A resolver answering an array is refused, not read through its indexOf.
+			const arrayed = createRateLimit({ points: 1, interval: 60_000, tenant: () => /** @type {any} */ (['a' + NUL + 'b']) });
+			expect(() => arrayed.consume(mockWs({ ip: '1.2.3.4' }))).toThrow(TypeError);
+		});
+
+		it('keys an admin call with an empty tenant id as consume keyed an unscoped connection', () => {
+			const rl = createRateLimit({ points: 2, interval: 60_000, tenant: (ws) => ws.getUserData().tenant });
+			const ws = () => mockWs({ tenant: '', remoteAddress: '7.7.7.7' });
+			expect(rl.consume(ws()).allowed).toBe(true);
+			rl.ban('7.7.7.7', 60_000, '');
+			expect(rl.consume(ws()).allowed).toBe(false);
+			rl.unban('7.7.7.7', '');
+			expect(rl.consume(ws()).allowed).toBe(true);
+		});
+
+		it('refuses clear with an empty or other falsy tenant id', () => {
+			const rl = createRateLimit({ points: 1, interval: 60_000 });
+			expect(() => rl.clear('')).toThrow(/ratelimit: clear needs a non-empty tenant id, or none to clear everything/);
+			for (const bad of [0, false]) {
+				expect(() => rl.clear(/** @type {any} */ (bad)), String(bad)).toThrow(TypeError);
+			}
+		});
+
+		it("does not let clear('') lift every tenant's bans", () => {
+			const rl = createRateLimit({ points: 5, interval: 60_000, tenant: (ws) => ws.getUserData().tenant });
+			rl.ban('1.1.1.1', 60_000, 'acme');
+			expect(() => rl.clear('')).toThrow(TypeError);
+			expect(rl.consume(mockWs({ tenant: 'acme', remoteAddress: '1.1.1.1' })).allowed).toBe(false);
+			rl.clear(null);
+			expect(rl.consume(mockWs({ tenant: 'acme', remoteAddress: '1.1.1.1' })).allowed).toBe(true);
 		});
 	});
 });
