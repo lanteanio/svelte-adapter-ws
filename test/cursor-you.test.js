@@ -11,6 +11,7 @@ import { encodeCursor, CursorEncodeDict, CursorTimeEncodeDict } from '../src/plu
 import { applyEvent, mergeOutput } from '../src/plugins/cursor/decode.js';
 import { attachCursorWorker } from '../src/plugins/cursor/cursor-worker.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/client-runtime.js';
+import { getRuntimeEnv, setRuntimeEnv as setServerRuntimeEnv } from '../src/runtime/runtime.js';
 import { mockWs, mockPlatform, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 
 describe('cursor plugin - self identity (server)', () => {
@@ -120,6 +121,23 @@ describe('cursor plugin - self identity (server)', () => {
 		expect(p.sent.find((e) => e.event === 'you').data.key).not.toBe(
 			p.sent.find((e) => e.event === 'catalog').data[0].key
 		);
+	});
+
+	it('draws one 96-bit key at first use and reuses it across moves and topics', async () => {
+		const bytes = vi.fn(size => new Uint8Array(size).fill(255));
+		setServerRuntimeEnv({ ...getRuntimeEnv(), rng: { bytes } });
+		const c = tracker();
+		const ws = mockWs({ id: 'opaque-key' });
+		const p = mockPlatform();
+		try {
+			await c.snapshot(ws, 'board', p);
+			c.update(ws, 'board', { x: 1, y: 1 }, p);
+			c.update(ws, 'other', { x: 2, y: 2 }, p);
+			expect(bytes.mock.calls).toEqual([[12]]);
+			for (const { key } of [c.list('board')[0], c.list('other')[0]]) {
+				expect(key).toBe('________________');
+			}
+		} finally { c.clear(); }
 	});
 
 	it('distinct connections receive distinct keys', async () => {

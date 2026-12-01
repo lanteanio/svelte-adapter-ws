@@ -73,7 +73,7 @@ describe('cursor plugin - server', () => {
 			expect(platform.published[0].event).toBe('join');
 			expect(platform.published[0].topic).toBe('__cursor:canvas');
 			expect(platform.published[0].data).toEqual({
-				key: expect.any(String),
+				key: expect.any(String), renew: true,
 				user: { id: '1', name: 'Alice' }
 			});
 			expect(platform.published[1].event).toBe('update');
@@ -210,7 +210,7 @@ describe('cursor plugin - server', () => {
 			await c.snapshot(reader, 'room', platform);
 
 			const catalog = platform.sent.find((s) => s.event === 'catalog');
-			expect(catalog.data).toEqual([{ key: expect.any(String), user: { id: '1' } }]);
+			expect(catalog.data).toEqual([{ key: expect.any(String), user: { id: '1' }, renew: true }]);
 		});
 
 		it('does not retain flat contact identifiers in joins, list(), or the snapshot catalog', async () => {
@@ -232,7 +232,7 @@ describe('cursor plugin - server', () => {
 
 			await c.snapshot(mockWs({ id: '2' }), 'room', platform);
 			const catalog = platform.sent.find((s) => s.event === 'catalog');
-			expect(catalog.data).toEqual([{ key: expect.any(String), user: { id: '1' } }]);
+			expect(catalog.data).toEqual([{ key: expect.any(String), user: { id: '1' }, renew: true }]);
 		});
 
 		it('default select does not inspect nested or __-prefixed profile data', () => {
@@ -845,7 +845,7 @@ describe('cursor plugin - server', () => {
 			expect(Array.isArray(p.sent[2].data)).toBe(true);
 			expect(p.sent[2].data).toHaveLength(2);
 			for (const entry of p.sent[2].data) {
-				expect(entry).toEqual({ key: expect.any(String), user: expect.any(Object) });
+				expect(entry).toEqual({ key: expect.any(String), user: expect.any(Object), renew: true });
 				expect(entry).not.toHaveProperty('data');
 			}
 
@@ -1267,12 +1267,8 @@ describe('cursor plugin - server', () => {
 			const wsC = mockWs({ id: 'C' });
 			c.update(wsA, 'topic', { x: 1 }, p);
 			c.update(wsB, 'topic', { x: 2 }, p);
-			// Adding wsC at cap evicts wsA's state. wsA's data on 'topic'
-			// remains in the topic map (eviction is connection-scoped, not
-			// topic-scoped), but its wsState entry is gone so a new
-			// `update(wsA, ...)` will get a fresh connection key.
 			c.update(wsC, 'topic', { x: 3 }, p);
-			expect(c.list('topic').length).toBe(3);
+			expect(c.list('topic').map(entry => entry.user.id)).toEqual(['B', 'C']);
 		});
 
 		it('evicts oldest topic when at maxTopics', () => {
@@ -1286,6 +1282,40 @@ describe('cursor plugin - server', () => {
 			expect(c.list('a')).toEqual([]);
 			expect(c.list('b').length).toBe(1);
 			expect(c.list('c').length).toBe(1);
+		});
+
+		it.each(['remove', 'clear'])('finishes %s across rooms when the first removal publication throws', (action) => {
+			vi.useFakeTimers();
+			try {
+				const c = createCursor({ throttle: 100, topicThrottle: 0, select: ud => ({ id: ud.id }) });
+				const p = mockPlatform();
+				const a = mockWs({ id: 'a' }), b = mockWs({ id: 'b' });
+				for (const topic of ['one', 'two']) {
+					for (const mover of [a, b]) {
+						c.update(mover, topic, { x: 1 }, p);
+						c.update(mover, topic, { x: 2 }, p);
+					}
+				}
+				const oldKey = c.list('one').find(entry => entry.user.id === 'a').key;
+				const publish = p.publish.bind(p);
+				let removals = 0;
+				p.publish = (topic, event, ...args) => {
+					if (event === 'remove' && ++removals === 1) throw new Error('transport closed');
+					return publish(topic, event, ...args);
+				};
+				if (action === 'clear') c.clear();
+				else c.remove(a, p);
+				const expected = action === 'clear' ? [] : ['b'];
+				for (const topic of ['one', 'two']) expect(c.list(topic).map(entry => entry.user.id)).toEqual(expected);
+				expect(removals).toBe(action === 'clear' ? 4 : 2);
+				const before = positionEvents(p).length;
+				vi.advanceTimersByTime(200);
+				expect(positionEvents(p)).toHaveLength(before + expected.length * 2);
+				c.update(a, 'one', { x: 3 }, p);
+				expect(c.list('one').find(entry => entry.user.id === 'a').key).not.toBe(oldKey);
+				c.clear();
+				expect(vi.getTimerCount()).toBe(0);
+			} finally { vi.useRealTimers(); }
 		});
 
 		it('rejects invalid maxTopicLength / maxDataBytes at construction', () => {

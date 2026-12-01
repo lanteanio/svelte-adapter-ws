@@ -372,6 +372,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The in-memory cursor tracker removes evicted cursors from live subscribers and
+  confirms membership every 30 seconds. A dropped `join` recovers while the
+  socket stays open, and clients release stale metadata after a missed removal.
+  Position updates and their expiry keep their own cadence.
+
+- Cursor roster keys use 96 random bits encoded as 16 base64url characters per
+  tracking residency. An observer can follow movers tracked on separate workers
+  and remove either one independently, and `maxConnections` eviction, removal
+  or `clear()` ends the residency so readmission draws a fresh key.
+
 - On reconnect, a standalone `resume` serves held topics immediately and saves
   other offsets for the next authorized subscription when subscribe hooks or
   the server grant gate are active. With any exported `subscribe` or

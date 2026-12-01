@@ -278,19 +278,32 @@ valid offsets wait for the next subscribe on that connection. A subscribe
 with a `ref` and no `recover` field uses the offset after authorization,
 before live delivery. See [the resume protocol](./PROTOCOL.md#35-resume).
 
-### Cursor expiry
+### Cursor expiry and roster renewal
 
 The `cursor()` function accepts an optional second argument with a `maxAge`
 option (in milliseconds). When set, cursor entries that haven't received a
 position update within that window are automatically removed. This makes clients
 self-healing when the server fails to broadcast `remove` events under load. An
 expired cursor reappears with its user's next position: the sweep removes stale
-positions only, and keeps the user metadata each cursor is shown with until the
-server reports that user gone or the next snapshot replaces it:
+positions only, and keeps the user metadata each cursor is shown with until
+removal, a new snapshot or expiry of the server's membership confirmation:
 
 ```js
 const positions = cursor("canvas", { maxAge: 30_000 });
 ```
+
+The in-memory cursor tracker confirms its live members every 30 seconds with a
+`roster` event, marks its `join` and `catalog` entries with `renew: true`, and
+emits `remove` on close, explicit removal, `maxConnections` / `maxTopics`
+eviction or `clear()`. A confirmation repairs a missed `join` while the socket
+stays open; if confirmations stop for 90 seconds, the client discards the
+unconfirmed key and its position on the next 30-second sweep while leaving
+backends that do not send `renew` alone. Each tracked connection receives a
+fresh 16-character base64url roster key drawn from 96 random bits for its
+tracking residency; `maxConnections` eviction, removal or `clear()` ends that
+residency so readmission draws a new key and sends a new `you` and `join`
+(`maxTopics` room eviction removes the room entry while keeping the connection's
+key until its residency ends).
 
 ### Smooth command pacing
 
