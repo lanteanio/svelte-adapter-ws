@@ -372,6 +372,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Smooth authority callback failures throw `SmoothDrainError` with the original
+  `cause` and a committed `partial` drain result. Callers can deliver earlier
+  updates, acknowledgements and events once before handling the failure,
+  including owner commands committed before an injected command throws; failed
+  batch events are discarded.
+
 - The in-memory cursor tracker removes evicted cursors from live subscribers and
   confirms membership every 30 seconds. A dropped `join` recovers while the
   socket stays open, and clients release stale metadata after a missed removal.

@@ -27,7 +27,7 @@
 		"test/static-last-modified.test.js": "7106fe8",
 		"test/subscription-release-real.test.js": "45ba6f1",
 		"test/vite-subscriber-walk-real.test.js": "da9d3e2",
-		"test/smooth-drain-budget-real.test.js": "7106fe8",
+		"test/smooth-drain-budget-real.test.js": "a7bd546d10df95f953c09ab19c5627f4fe026eab",
 		"src/subscriptions.js": "015052a",
 		"src/subscriptions.d.ts": "f1e2abe",
 		"test/connection-setup-real.test.js": "4aca50aab470f8a6718863da2339bb19992a4d90",
@@ -198,6 +198,11 @@
 		"test/helpers/resume-authz-suite.js": "99632ae",
 		"test/resume-authorization-open-real.test.js": "99632ae",
 		"test/resume-authorization-real.test.js": "99632ae",
-		"test/resume-authorization.test.js": "99632ae"
+		"test/resume-authorization.test.js": "99632ae",
+		"src/plugins/smooth/server.js": "a7bd546d10df95f953c09ab19c5627f4fe026eab",
+		"src/plugins/smooth/server.d.ts": "a7bd546d10df95f953c09ab19c5627f4fe026eab",
+		"test/smooth-authority.test.js": "a7bd546d10df95f953c09ab19c5627f4fe026eab",
+		"test/smooth-drain-types.test.js": "a7bd546d10df95f953c09ab19c5627f4fe026eab",
+		"docs/smooth-authority.md": "a7bd546d10df95f953c09ab19c5627f4fe026eab"
 	}
 }

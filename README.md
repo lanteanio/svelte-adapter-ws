@@ -335,6 +335,16 @@ remain the caller's responsibility. Higher-level consumers must forward the
 same setting to each authoritative owner, including cluster relay owners. The
 option requires no wire-format or dependency change.
 
+### Smooth drain failures
+
+Callback failures throw `SmoothDrainError` with code `SMOOTH_DRAIN_FAILED`,
+the exact original `cause`, and a non-enumerable `partial` drain result. Deliver
+that committed output exactly once before handling its cause. A later drain
+does not replay it; failed batches retain their commands subject to `queueCap`.
+The [authority delivery and callback failure guide](docs/smooth-authority.md)
+shows how to route updates, owner acknowledgements and events through
+`publishWire` and `sendWire`.
+
 ### Smooth local placements
 
 `createSmoothChannel` from `svelte-adapter-ws/plugins/smooth/client` applies
