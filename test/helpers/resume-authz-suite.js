@@ -421,19 +421,35 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					expect(lastDenied).toBeLessThan(order.findIndex((f) => f?.type === 'resumed'));
 				});
 
-				it('stops before the resume hook when a refusal closes the connection', async () => {
+				it('stops answering a frame whose refusals cut the connection, without calling the hook for it', async () => {
 					const c = await client();
-					const sessionId = 'closing-' + surface + '-' + ++nonce;
-					c.send({ type: 'exhaust-control' });
-					expect(await c.waitFor((f) => f?.event === 'control-exhausted', 2000)).not.toBeNull();
-					const closed = new Promise((resolve) => c.ws.once('close', resolve));
-					c.send({ type: 'resume', sessionId, lastSeenSeqs: { '__reserved': 0 } });
-					expect(await closed).toBe(4429);
+					// The in-process surfaces share one fixture module, so the prefix names the surface.
+					const prefix = 'cut-' + surface + '-' + String(++nonce).padStart(4, '0') + '-';
+					const seqs = {};
+					// System-topic keys only: every key refused, in a frame under the 8 KiB
+					// control ceiling. Fixed-width session ids keep every frame the same size.
+					for (let i = 0; i < 600; i++) seqs['__c' + i] = 0;
+					let sent = 0;
+					let closedCode = null;
+					let ackCount = 0;
+					c.ws.on('close', (code) => { closedCode = code; });
+					c.ws.on('message', (raw) => { if (raw.toString() === '{"type":"resumed"}') ackCount++; });
+					const acks = () => ackCount;
+					while (closedCode === null && sent < 200) {
+						c.send({ type: 'resume', sessionId: prefix + String(sent).padStart(3, '0'), lastSeenSeqs: seqs });
+						sent++;
+						const deadline = Date.now() + 3000;
+						while (acks() < sent && closedCode === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
+					}
+					expect(closedCode, 'the control budget must cut the connection').not.toBeNull();
 					const probe = await client();
-					probe.send({ type: 'resume-count', prefix: sessionId });
-					const counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === sessionId, 2000);
-					expect(counted?.parsed.data.count).toBe(0);
-				});
+					probe.send({ type: 'resume-count', prefix });
+					const counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === prefix, 3000);
+					// Every frame the client saw answered ran the hook once; the frame
+					// that tripped the cut did not run it.
+					expect(counted?.parsed.data.count).toBe(acks());
+					expect(acks()).toBeLessThan(sent);
+				}, 60000);
 			} else {
 				it('serves any valid topic, held or not, when no authorization is in force', async () => {
 					const c = await client();

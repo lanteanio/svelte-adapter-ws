@@ -374,7 +374,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - On reconnect, a standalone `resume` serves held topics immediately and saves
   other offsets for the next authorized subscription when subscribe hooks or
-  the server grant gate are active. A retryable refusal preserves the offset.
+  the server grant gate are active. With any exported `subscribe` or
+  `subscribeBatch` hook, the `resume` hook receives only topics the connection
+  already holds. Malformed keys and unheld `__`-prefixed keys (outside
+  registered plugin channels without `allowSystemTopicSubscribe`) are refused
+  with a `__replay:{topic}` `denied` (`INVALID_TOPIC`) event ahead of
+  `resumed`. A retryable refusal preserves the offset.
 
 - A cursor hidden by `maxAge` reappears when the connected user moves again,
   in both the plain store and the canvas worker.

@@ -2207,13 +2207,7 @@
 		"file": "test/fixture/src/hooks.ws.respawner.js"
 	},
 	{
-		"file": "test/fixture/src/hooks.ws.resume-authz.js",
-		"adaptations": [
-			{
-				"lead": "\t// How many times the resume hook ran for session ids with this prefix.\n",
-				"ours": "\t// Give this connection an exhausted window before its next control reply.\n\tif (msg.type === 'exhaust-control') {\n\t\tud[Symbol.for('adapter-uws.ws.control-budget')] = () => false;\n\t\tplatform.send(ws, 'probe', 'control-exhausted', null);\n\t}\n\n\t// How many times the resume hook ran for session ids with this prefix.\n"
-			}
-		]
+		"file": "test/fixture/src/hooks.ws.resume-authz.js"
 	},
 	{
 		"file": "test/fixture/src/hooks.ws.resume-open.js"
@@ -2879,24 +2873,13 @@
 		"file": "test/restart-supervisor.test.js"
 	},
 	{
-		"file": "test/resume-authorization-open-real.test.js",
-		"adaptations": [
-			{
-				"lead": "helpers/resume-authz-suite.js",
-				"ours": "helpers/resume-authorization-surfaces.js",
-				"all": true
-			}
-		]
+		"file": "test/helpers/resume-authz-suite.js"
 	},
 	{
-		"file": "test/resume-authorization-real.test.js",
-		"adaptations": [
-			{
-				"lead": "helpers/resume-authz-suite.js",
-				"ours": "helpers/resume-authorization-surfaces.js",
-				"all": true
-			}
-		]
+		"file": "test/resume-authorization-open-real.test.js"
+	},
+	{
+		"file": "test/resume-authorization-real.test.js"
 	},
 	{
 		"file": "test/resume-authorization.test.js",

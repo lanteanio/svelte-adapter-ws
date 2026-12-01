@@ -187,6 +187,7 @@
 		"src/runtime/utils/resume-authorization.js": "99632ae",
 		"test/fixture/src/hooks.ws.resume-authz.js": "99632ae",
 		"test/fixture/src/hooks.ws.resume-open.js": "99632ae",
+		"test/helpers/resume-authz-suite.js": "99632ae",
 		"test/resume-authorization-open-real.test.js": "99632ae",
 		"test/resume-authorization-real.test.js": "99632ae",
 		"test/resume-authorization.test.js": "99632ae"
