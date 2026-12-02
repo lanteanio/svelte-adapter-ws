@@ -412,6 +412,11 @@ function cut(res) {
 		return;
 	}
 	if (!inOwnTurn(res) && !httpReadHeld(socket)) {
+		// Node 24+ auto-corks chunked writes into OutgoingMessage's internal
+		// chunked buffer and discards them inside destroy() once `destroyed` is
+		// set, before the socket sees them. Uncork the response before the
+		// socket so every byte written before the failure leaves the wire.
+		while (res.writableCorked > 0) res.uncork();
 		while (socket.writableCorked > 0) socket.uncork();
 	}
 	res.destroy();

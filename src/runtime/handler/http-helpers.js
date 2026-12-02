@@ -446,7 +446,8 @@ function endTurn(res) {
 	if (open === undefined) return;
 	if (open.timer !== null) clearTimer(open.timer);
 	const socket = open.socket;
-	if (socket != null && !socket.destroyed && !httpReadHeld(socket)) {
+	if (socket != null && !socket.destroyed && !res.destroyed && !httpReadHeld(socket)) {
+		while (res.writableCorked > 0) res.uncork();
 		while (socket.writableCorked > 0) socket.uncork();
 	}
 }
@@ -474,7 +475,7 @@ export function releaseTurnIfFull(res) {
 	releaseHttpReadIfFull(res);
 	if (/** @type {any} */ (res)[TURN] !== true) return;
 	const socket = openTurns.get(res)?.socket;
-	if (socket != null && socket.writableLength >= TURN_CORK_BYTES) endTurn(res);
+	if (socket != null && (socket.writableLength >= TURN_CORK_BYTES || res.writableLength >= TURN_CORK_BYTES)) endTurn(res);
 }
 
 /** @this {any} */

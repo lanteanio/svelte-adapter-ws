@@ -127,7 +127,7 @@ export function releaseHttpReadIfFull(res) {
 		state.queuedBytes += bytes - previous;
 		state.queued.set(res, bytes);
 	}
-	let bytes = socket.writableLength + state.queuedBytes;
+	let bytes = (res.socket === socket ? Math.max(socket.writableLength, res.writableLength) : socket.writableLength) + state.queuedBytes;
 	// Header differences can add at most the automatic date and server
 	// fields. Most reads never approach the limit, so inspect serialized
 	// headers only when their exact spelling can change the decision.
