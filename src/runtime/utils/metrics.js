@@ -42,6 +42,7 @@
 
 import { SIGNALS_BY_NAME } from '../observability-manifest.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
+import { diagnosticError } from '../diagnostic.js';
 
 // One bounded metadata record rides each worker report. It is never rendered
 // as a metric: the merge consumes it before looking at samples. A value alone
@@ -51,6 +52,8 @@ import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
 export const METRIC_REGISTRATIONS_SAMPLE = '__adapter_metrics_registrations__';
 
 let registryWrapped = false;
+/** @type {WeakMap<object, any>} */
+let mirroredRegistries = new WeakMap();
 
 /**
  * name -> labelKey -> counter/gauge value or cumulative histogram state
@@ -186,6 +189,18 @@ export function readMetricMirror() {
 export function resetMetricMirror() {
 	mirror.clear();
 	registryWrapped = false;
+	mirroredRegistries = new WeakMap();
+}
+
+/**
+ * Return the mirrored wrapper for an operator registry previously wrapped by
+ * `mirrorRegistry`, or `undefined` when that registry is standalone.
+ * @param {any} registry
+ * @returns {any}
+ */
+export function resolveMirroredRegistry(registry) {
+	if (registry === null || (typeof registry !== 'object' && typeof registry !== 'function')) return undefined;
+	return mirroredRegistries.get(registry);
 }
 
 /**
@@ -287,6 +302,7 @@ export function mirrorRegistry(registry) {
 			};
 		});
 	}
+	mirroredRegistries.set(registry, wrapped);
 	return wrapped;
 }
 
@@ -304,7 +320,7 @@ export function containMetricInstrument(instrument) {
 		} catch (err) {
 			if (!warned) {
 				warned = true;
-				console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.METRICS_INSTRUMENT), err);
+				console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.METRICS_INSTRUMENT), diagnosticError(err));
 			}
 		}
 	};

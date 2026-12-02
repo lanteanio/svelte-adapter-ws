@@ -27,64 +27,88 @@ const codec = createSmoothWireCodec();
 // Per tick (the caller owns the cadence). The wire topic is the room name
 // behind the reserved smooth prefix - the same topic the client's tap binds.
 const wireTopic = SMOOTH_TOPIC_PREFIX + room;
-let result;
-let failure;
-try {
-  result = authority.drain();
-} catch (error) {
-  if (!(error instanceof SmoothDrainError)) throw error;
-  result = error.partial;
-  failure = error;
+function runTick() {
+  let result;
+  let failure;
+  try {
+    result = authority.drain();
+  } catch (error) {
+    if (!(error instanceof SmoothDrainError)) {
+      console.error("Smooth tick failed", error);
+      return;
+    }
+    result = error.partial;
+    failure = error;
+  }
+  const { updates, acks, events, idle } = result;
+  for (const u of updates)
+    platform.publishWire(
+      wireTopic,
+      "update",
+      { key: u.key, data: u.state },
+      codec,
+      u.commanded ? { excludeWs: u.ws } : undefined,
+    );
+  for (const a of acks)
+    platform.sendWire(
+      a.ws,
+      wireTopic,
+      "ack",
+      { id: a.id, state: a.state, t: Date.now() },
+      codec,
+    );
+  // Discrete one-shot events (ctx.emitEvent): author-excluded by default - the
+  // owner drew its own copy optimistically - unless the event opted into toAuthor.
+  // The codec declines 'event', so this rides the JSON fallback, which honors excludeWs.
+  for (const e of events)
+    platform.publishWire(
+      wireTopic,
+      "event",
+      { type: e.type, key: e.key, data: e.data, id: e.id },
+      codec,
+      !e.commanded || e.opts?.toAuthor ? undefined : { excludeWs: e.ws },
+    );
+  // Evict each failed entity and its queued work after delivering this tick.
+  if (failure) {
+    for (const { key } of failure.failures) authority.remove(key);
+  }
 }
-const { updates, acks, events, idle } = result;
-for (const u of updates)
-  platform.publishWire(
-    wireTopic,
-    "update",
-    { key: u.key, data: u.state },
-    codec,
-    u.commanded ? { excludeWs: u.ws } : undefined,
-  );
-for (const a of acks)
-  platform.sendWire(
-    a.ws,
-    wireTopic,
-    "ack",
-    { id: a.id, state: a.state, t: Date.now() },
-    codec,
-  );
-// Discrete one-shot events (ctx.emitEvent): author-excluded by default - the
-// owner drew its own copy optimistically - unless the event opted into toAuthor.
-// The codec declines 'event', so this rides the JSON fallback, which honors excludeWs.
-for (const e of events)
-  platform.publishWire(
-    wireTopic,
-    "event",
-    { type: e.type, key: e.key, data: e.data, id: e.id },
-    codec,
-    !e.commanded || e.opts?.toAuthor ? undefined : { excludeWs: e.ws },
-  );
-// Publish the committed prefix before applying the application's failure policy.
-if (failure) throw failure.cause;
+runTick();
 ```
 
 ## Handle callback failures
 
-**Mechanics:** `drain()` wraps a thrown `apply` or `onMissing` value in
-`SmoothDrainError` (`code: 'SMOOTH_DRAIN_FAILED'`). Its `cause` is the exact
-original value, even `undefined`. Its non-enumerable `partial` contains only
-committed updates, acknowledgements and events, with `idle: false`.
+**Mechanics:** After an `apply` or `onMissing` failure, `drain()` finishes the other
+entities, then throws `SmoothDrainError` (`SMOOTH_DRAIN_FAILED`). Its `failures`
+list records each entity's first failure in processing order, with its `key`,
+`commandId` and original `cause`. Client command IDs are nonnegative, injected
+IDs are negative, and `onMissing` uses null. The error also exposes the first
+failure's fields. Those fields, `failures` and `partial` are non-enumerable.
 
-**Required action:** Publish that partial result through the ordinary delivery
-path exactly once. It includes earlier entities and a committed owner or
-`onMissing` phase before a failed injection. Calling `drain()` again does not
-recover the committed output.
+**Required action:** Deliver `partial` exactly once through the ordinary update, acknowledgement and
+event paths. It includes successful entities on either side of a failure and
+any owner or `onMissing` state committed before a failed injection. Its `idle`
+is false. The failed batch's state and events are discarded. Its commands remain
+queued in order, subject to `queueCap`. Keep `apply` pure and return immutable state.
 
-**Limits:** The failed batch's state and events are discarded. Its queued
-commands remain subject to `queueCap`. Keep `apply` pure and return immutable
-state; callback side effects are not rolled back.
+**Example:** The example calls `authority.remove(key)` after delivery. This drops the failed
+entity's state and queued commands, including the retained command that would
+fail again. Publish a departure or rejoin the entity with `ensure` and trusted
+state if your application needs either. To retry a transient failure, retain
+that entity and call `drain()` on a later tick.
 
-**Required action:** Own failure handling and tick scheduling, including whether
-retained work should be retried after an error. A repeated failure needs an
-application policy; it does not replay output already committed by an earlier
-drain.
+**Limits:** An optional synchronous `validateCommand(command)` runs during `enqueue` before
+a client command can evict queued work. Return `true` to accept the payload.
+Other results and thrown validation errors skip that command. The newest
+`queueCap` entries of a batch are considered, and trusted `inject` commands
+continue to go directly to the authority.
+
+**Eviction accounting:** Every command dropped at `queueCap` (oversized client
+batches, client queue overflow, drain rollback overflow, and server-injected
+overflow) is counted per entity separately for `'client'` and `'server'` queues.
+Read counts with `authority.stats(key)` or `authority.stats()` (and `get(key)`'s
+`clientEvicted` / `serverEvicted` fields), subscribe to drops with the optional
+contained `onEvict(key, count, reason)` callback, or pass `metrics` to emit the
+bounded-label `smooth_commands_evicted_total{queue}` counter (`queue` is
+`'client'` or `'server'`). Per-entity counts are dropped when an entity is
+removed via `remove` or `removeWs`.

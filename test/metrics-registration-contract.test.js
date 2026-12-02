@@ -37,7 +37,8 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const FILES = [
 	'src/runtime/handler/realtime.js',
 	'src/testing.js',
-	'src/runtime/utils/assertions.js'
+	'src/runtime/utils/assertions.js',
+	'src/plugins/smooth/server.js'
 ];
 
 const FACTORY_METHODS = new Set(['counter', 'gauge', 'histogram']);

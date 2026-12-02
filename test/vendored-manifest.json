@@ -621,10 +621,26 @@
 		"file": "src/plugins/smooth/random.js"
 	},
 	{
-		"file": "src/plugins/smooth/server.d.ts"
+		"file": "src/plugins/smooth/server.d.ts",
+		"adaptations": [
+			{
+				"lead": "/** Detect bind-time ingress policy and eviction-stats support through a namespace import. */\nexport const features: Readonly<{ ingressBind: true; evictionStats: true }>;",
+				"ours": "/** Detect eviction-stats support through a namespace import. */\nexport const features: Readonly<{ evictionStats: true }>;"
+			},
+			{
+				"lead": "\thandler: {\n\t\t/** Accept the bounded destination synchronously before storing it. */\n\t\tbind?: (ws: unknown, target: unknown, platform: unknown) => boolean;\n\t\tdecode:",
+				"ours": "\thandler: {\n\t\tdecode:"
+			}
+		]
 	},
 	{
-		"file": "src/plugins/smooth/server.js"
+		"file": "src/plugins/smooth/server.js",
+		"adaptations": [
+			{
+				"lead": "export const features = /* @__PURE__ */ Object.freeze({ ingressBind: true, evictionStats: true });",
+				"ours": "export const features = /* @__PURE__ */ Object.freeze({ evictionStats: true });"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/throttle/server.d.ts"
@@ -857,6 +873,14 @@
 			{
 				"lead": "\t// The heap arm is per-isolate, so each worker thread has its own reading;\n\t// the rss arm is process-wide, so workers converge whenever the container\n\t// wall dominates. The worst worker is the one nearest a wall.\n\t{ name: 'heap_used_ratio', type: 'gauge', labels: [], unit: 'ratio', scope: 'worker', aggregate: 'max', help: 'Used fraction of the nearest memory wall (heap vs the V8 limit, resident set vs the cgroup memory limit, worst-of)' },\n\t{ name: 'psi_cpu_some_avg10', type: 'gauge', labels: [], unit: 'percent', scope: 'process', aggregate: 'max', optional: true, help: 'Kernel pressure-stall CPU some avg10' },\n\t{ name: 'psi_memory_full_avg10', type: 'gauge', labels: [], unit: 'percent', scope: 'process', aggregate: 'max', optional: true, help: 'Kernel pressure-stall memory full avg10' },\n\t{ name: 'psi_io_full_avg10', type: 'gauge', labels: [], unit: 'percent', scope: 'process', aggregate: 'max', optional: true, help: 'Kernel pressure-stall IO full avg10' },\n",
 				"ours": "\t// The heap arm is per-isolate, so each worker thread has its own reading;\n\t// the rss arm is process-wide, so workers converge whenever the container\n\t// wall dominates. The worst worker is the one nearest a wall.\n\t{ name: 'heap_used_ratio', optional: true, type: 'gauge', labels: [], unit: 'ratio', scope: 'worker', aggregate: 'max', help: 'Used fraction of the nearest memory wall (heap vs the V8 limit, resident set vs the cgroup memory limit, worst-of)' },\n\t{ name: 'psi_cpu_some_avg10', type: 'gauge', labels: [], unit: 'percent', scope: 'process', aggregate: 'max', optional: true, help: 'Kernel pressure-stall CPU some avg10' },\n\t{ name: 'psi_memory_full_avg10', type: 'gauge', labels: [], unit: 'percent', scope: 'process', aggregate: 'max', optional: true, help: 'Kernel pressure-stall memory full avg10' },\n\t{ name: 'psi_io_full_avg10', type: 'gauge', labels: [], unit: 'percent', scope: 'process', aggregate: 'max', optional: true, help: 'Kernel pressure-stall IO full avg10' },\n"
+			},
+			{
+				"lead": "\t// - Framework invariants ----------------------------------------------\n\t{ name: 'framework_assertion_violations_total', type: 'counter', labels: ['category', 'severity'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Framework production-assertion violations by category and severity' },\n\t{ name: 'framework_resource_growth_suspected_total', type: 'counter', labels: ['resource'], unit: null, scope: 'worker', aggregate: 'sum', optional: true, help: 'Sustained resource-growth suspicions raised by the optional auditor' },\n\n\t// - The snapshot's own completeness -----------------------------------",
+				"ours": "\t// - Framework invariants ----------------------------------------------\n\t{ name: 'framework_assertion_violations_total', type: 'counter', labels: ['category', 'severity'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Framework production-assertion violations by category and severity' },\n\t{ name: 'framework_resource_growth_suspected_total', type: 'counter', labels: ['resource'], unit: null, scope: 'worker', aggregate: 'sum', optional: true, help: 'Sustained resource-growth suspicions raised by the optional auditor' },\n\n\t// - Smooth authority --------------------------------------------------\n\t{ name: 'smooth_commands_evicted_total', type: 'counter', labels: ['queue'], unit: null, scope: 'worker', aggregate: 'sum', optional: true, help: 'Smooth authority queued commands evicted at queueCap by queue' },\n\n\t// - The snapshot's own completeness -----------------------------------"
+			},
+			{
+				"lead": "\tframework_resource_growth_suspected_total: Object.freeze({\n\t\tresource: Object.freeze({\n\t\t\tkind: 'enum',\n\t\t\tdataClass: 'operational',\n\t\t\tvalues: Object.freeze([\n\t\t\t\t'wsConnections', 'topicPublishStats', 'lastPublishWarnAt',\n\t\t\t\t'decodeCache', 'envelopePrefixCache', 'staticCache'\n\t\t\t])\n\t\t})\n\t})\n});",
+				"ours": "\tframework_resource_growth_suspected_total: Object.freeze({\n\t\tresource: Object.freeze({\n\t\t\tkind: 'enum',\n\t\t\tdataClass: 'operational',\n\t\t\tvalues: Object.freeze([\n\t\t\t\t'wsConnections', 'topicPublishStats', 'lastPublishWarnAt',\n\t\t\t\t'decodeCache', 'envelopePrefixCache', 'staticCache'\n\t\t\t])\n\t\t})\n\t}),\n\tsmooth_commands_evicted_total: Object.freeze({\n\t\tqueue: Object.freeze({ kind: 'enum', dataClass: 'operational', values: Object.freeze(['client', 'server']) })\n\t})\n});"
 			}
 		]
 	},
@@ -1020,17 +1044,7 @@
 		"file": "src/runtime/utils/metrics-merge.js"
 	},
 	{
-		"file": "src/runtime/utils/metrics.js",
-		"adaptations": [
-			{
-				"lead": "\t\tset(/** @type {any} */ value) {\n\t\t\tif (typeof value === 'number') record(name, undefined, value, true);\n\t\t\tinstrument?.set(value);\n\t\t}\n\t}));\n\tif (typeof registry.histogram === 'function') {\n",
-				"ours": "\t\tset(/** @type {any} */ value) {\n\t\t\tif (typeof value === 'number') record(name, undefined, value, true);\n\t\t\tinstrument?.set(value);\n\t\t},\n\t\tremove() {\n\t\t\tmirror.get(name)?.clear();\n\t\t\tinstrument?.remove?.();\n\t\t},\n\t\t// Optional sources must be able to retract a previous sample. A legacy\n\t\t// registry can expose only readings whose availability is permanent;\n\t\t// the worker mirror supports removal independently of that registry.\n\t\tsetOptional(/** @type {number | null} */ value, /** @type {boolean} */ permanent) {\n\t\t\tif (value === null) {\n\t\t\t\tmirror.get(name)?.clear();\n\t\t\t\tinstrument?.remove?.();\n\t\t\t\treturn;\n\t\t\t}\n\t\t\trecord(name, undefined, value, true);\n\t\t\tif (permanent || typeof instrument?.remove === 'function') instrument?.set(value);\n\t\t}\n\t}));\n\tif (typeof registry.histogram === 'function') {\n"
-			},
-			{
-				"lead": "\t};\n\t/** @type {any} */\n\tconst wrapped = {};\n\tfor (const method of ['inc', 'dec', 'set', 'observe']) {\n\t\tif (typeof instrument[method] === 'function') wrapped[method] = contain(instrument[method]);\n\t}\n\treturn wrapped;\n",
-				"ours": "\t};\n\t/** @type {any} */\n\tconst wrapped = {};\n\tfor (const method of ['inc', 'dec', 'set', 'observe', 'remove', 'setOptional']) {\n\t\tif (typeof instrument[method] === 'function') wrapped[method] = contain(instrument[method]);\n\t}\n\treturn wrapped;\n"
-			}
-		]
+		"file": "src/runtime/utils/metrics.js"
 	},
 	{
 		"file": "src/runtime/utils/mime.js"
@@ -2764,8 +2778,8 @@
 		"file": "test/metrics-label-contract.test.js",
 		"adaptations": [
 			{
-				"lead": "\t'src/runtime/handler.js',",
-				"ours": "\t'src/runtime/handler/realtime.js',"
+				"lead": "\t'src/runtime/handler.js',\n\t'src/testing.js',\n\t'src/runtime/utils/assertions.js'\n];",
+				"ours": "\t'src/runtime/handler/realtime.js',\n\t'src/testing.js',\n\t'src/runtime/utils/assertions.js',\n\t'src/plugins/smooth/server.js'\n];"
 			}
 		]
 	},
