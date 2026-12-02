@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, realpathSync } from 'node:fs';
+import { availableParallelism, tmpdir } from 'node:os';
 import { defineConfig } from 'vitest/config';
 
 // `**/node_modules/**`, not `node_modules/**`. And `test/fixture/**`
@@ -16,17 +16,38 @@ const VITE_DEV_SUITES = ['test/dev-dashboard.test.js', 'test/vite-dev-request-sh
 
 // buildRuntime() copies src/runtime into a unique saw-rt-* temp directory per
 // call (~250 across a full run) and deletes it on cleanup; adapter build tests
-// create test/.tmp-adapt-* directories and fixture suites load ~25 distinct
-// test/fixture/build* variants. Without eviction, Vite's module graph retains
-// every dead file's transformed code and inline source map in the vitest main
-// process (~15 MB per runtime copy, >4 GB over the full suite). Drop deleted
-// ephemeral directories and LRU-cap live ephemeral and fixture build roots
-// across every Vitest project's Vite server.
-const TMP_PREFIX = tmpdir().replace(/\\/g, '/').replace(/\/+$/, '') + '/';
+// create and delete test/.tmp-adapt-* directories. Without eviction, Vite's
+// module graph retains every dead temp file's transformed code and inline
+// source map in the vitest main process (~15 MB per runtime copy, >4 GB over
+// the full suite). Drop ephemeral directory nodes across every Vitest
+// project's Vite server once their directory has been removed from disk. Never
+// evict live directories during normal runs (evicting a live module causes
+// Vite's ModuleRunner to re-evaluate it on subsequent imports); only enforce a
+// leak cap far above active worker concurrency.
+const CASE_INSENSITIVE_FS = process.platform === 'win32';
 const EPHEMERAL_DIR = /^(.*\/(?:saw-rt-[^/]+|\.tmp-adapt-[^/]+))/;
-const FIXTURE_BUILD_DIR = /^(.*\/test\/fixture\/build[^/]*)(?:\/|$)/;
-const MAX_RETAINED_TEMP_DIRS = 8;
-const MAX_RETAINED_FIXTURE_BUILDS = 4;
+const MAX_LEAKED_TEMP_DIRS = Math.max(64, (typeof availableParallelism === 'function' ? availableParallelism() : 4) * 4);
+
+/** @param {string} p */
+function canonicalKey(p) {
+	return CASE_INSENSITIVE_FS ? p.toLowerCase() : p;
+}
+
+/** @param {string} p */
+function toPrefix(p) {
+	return p.replace(/\\/g, '/').replace(/\/+$/, '') + '/';
+}
+
+const TMP_PREFIXES = (() => {
+	const raw = tmpdir();
+	/** @type {Set<string>} */
+	const set = new Set([canonicalKey(toPrefix(raw))]);
+	try {
+		const real = (realpathSync.native ?? realpathSync)(raw);
+		set.add(canonicalKey(toPrefix(real)));
+	} catch { /* tmpdir always exists, fallback to raw */ }
+	return [...set];
+})();
 
 /** @param {string | null | undefined} value */
 function normalizeFsPath(value) {
@@ -46,36 +67,29 @@ function ephemeralRoot(value) {
 	if (!s) return null;
 	const m = EPHEMERAL_DIR.exec(s);
 	if (m) return m[1];
-	if (s.startsWith(TMP_PREFIX)) {
-		const rest = s.slice(TMP_PREFIX.length);
-		const slash = rest.indexOf('/');
-		return slash === -1 ? null : TMP_PREFIX + rest.slice(0, slash);
+	const key = canonicalKey(s);
+	for (const prefix of TMP_PREFIXES) {
+		if (key.startsWith(prefix)) {
+			const rest = s.slice(prefix.length);
+			const slash = rest.indexOf('/');
+			return slash === -1 ? null : s.slice(0, prefix.length + slash);
+		}
 	}
 	return null;
-}
-
-/** @param {string | null | undefined} value */
-function fixtureBuildRoot(value) {
-	const s = normalizeFsPath(value);
-	if (!s) return null;
-	const m = FIXTURE_BUILD_DIR.exec(s);
-	return m ? m[1] : null;
 }
 
 /** @returns {import('vite').Plugin} */
 function evictTempRuntimes() {
 	/** @type {Set<import('vite').ViteDevServer>} */
 	const servers = new Set();
-	/** @type {Set<string>} */
-	const seenTemp = new Set();
-	/** @type {Set<string>} */
-	const seenBuilds = new Set();
+	/** @type {Map<string, string>} canonicalKey -> original filesystem path */
+	const seenTemp = new Map();
 	/** @type {ReturnType<typeof setInterval> | null} */
 	let timer = null;
 
-	/** @param {Set<string>} targets */
-	function evictRoots(targets) {
-		if (servers.size === 0 || targets.size === 0) return;
+	/** @param {Set<string>} targetKeys */
+	function evictRoots(targetKeys) {
+		if (servers.size === 0 || targetKeys.size === 0) return;
 		for (const server of servers) {
 			const envs = Object.values(server.environments ?? {});
 			for (const env of envs) {
@@ -84,9 +98,8 @@ function evictTempRuntimes() {
 				/** @type {Set<any>} */
 				const mods = new Set();
 				for (const [id, mod] of mg.idToModuleMap) {
-					const path = mod?.file ?? id;
-					const root = ephemeralRoot(path) ?? fixtureBuildRoot(path);
-					if (root !== null && targets.has(root)) mods.add(mod);
+					const root = ephemeralRoot(mod?.file ?? id);
+					if (root !== null && targetKeys.has(canonicalKey(root))) mods.add(mod);
 				}
 				for (const mod of mods) {
 					if (mod.id != null) mg.idToModuleMap.delete(mod.id);
@@ -112,43 +125,32 @@ function evictTempRuntimes() {
 				}
 				if (mg._unresolvedUrlToModuleMap) {
 					for (const [url, mod] of mg._unresolvedUrlToModuleMap) {
-						const root = ephemeralRoot(url) ?? fixtureBuildRoot(url);
-						if (mods.has(mod) || (root !== null && targets.has(root))) {
+						const root = ephemeralRoot(url);
+						if (mods.has(mod) || (root !== null && targetKeys.has(canonicalKey(root)))) {
 							mg._unresolvedUrlToModuleMap.delete(url);
 						}
 					}
 				}
 			}
 		}
-		for (const dir of targets) {
-			seenTemp.delete(dir);
-			seenBuilds.delete(dir);
-		}
+		for (const key of targetKeys) seenTemp.delete(key);
 	}
 
 	function sweep() {
-		if (servers.size === 0) return;
+		if (servers.size === 0 || seenTemp.size === 0) return;
 		/** @type {Set<string>} */
 		const toEvict = new Set();
-		for (const dir of seenTemp) {
-			if (!existsSync(dir)) toEvict.add(dir);
+		for (const [key, dir] of seenTemp) {
+			if (!existsSync(dir)) toEvict.add(key);
 		}
-		if (seenTemp.size - toEvict.size > MAX_RETAINED_TEMP_DIRS) {
-			let excess = seenTemp.size - toEvict.size - MAX_RETAINED_TEMP_DIRS;
-			for (const dir of seenTemp) {
+		if (seenTemp.size - toEvict.size > MAX_LEAKED_TEMP_DIRS) {
+			let excess = seenTemp.size - toEvict.size - MAX_LEAKED_TEMP_DIRS;
+			for (const key of seenTemp.keys()) {
 				if (excess <= 0) break;
-				if (!toEvict.has(dir)) {
-					toEvict.add(dir);
+				if (!toEvict.has(key)) {
+					toEvict.add(key);
 					excess--;
 				}
-			}
-		}
-		if (seenBuilds.size > MAX_RETAINED_FIXTURE_BUILDS) {
-			let excess = seenBuilds.size - MAX_RETAINED_FIXTURE_BUILDS;
-			for (const dir of seenBuilds) {
-				if (excess <= 0) break;
-				toEvict.add(dir);
-				excess--;
 			}
 		}
 		evictRoots(toEvict);
@@ -175,17 +177,10 @@ function evictTempRuntimes() {
 		load(id) {
 			const temp = ephemeralRoot(id);
 			if (temp !== null) {
-				const isNew = !seenTemp.has(temp);
-				seenTemp.delete(temp);
-				seenTemp.add(temp);
-				if (isNew) sweep();
-				return null;
-			}
-			const build = fixtureBuildRoot(id);
-			if (build !== null) {
-				const isNew = !seenBuilds.has(build);
-				seenBuilds.delete(build);
-				seenBuilds.add(build);
+				const key = canonicalKey(temp);
+				const isNew = !seenTemp.has(key);
+				seenTemp.delete(key);
+				seenTemp.set(key, temp);
 				if (isNew) sweep();
 			}
 			return null;
