@@ -34,35 +34,35 @@ describe.each([false, true])('HTTP read response ordering with TLS=%s', secure =
   for (const key of ['SSL_CERT', 'SSL_KEY', 'SSL_WATCH']) delete process.env[prefix + key];
  });
  it.each(['/healthz', '/sync'])('drops the buffered %s answer before a version refusal', async first => {
-  const { raw, closed } = await rawConversation(runtime.port, [[0, request(first) + request('/bad', '1.0')]], { secure });
+  const { raw, closed } = await rawConversation(runtime.port, [[0, request(first) + request('/bad', '1.0')]], { secure, wait: 1000 });
   expect(raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 505']);
   expect(closed).toBe(true);
  });
  it.each(['/healthz', '/sync'])('drops the buffered %s answer before a header refusal', async first => {
   const bad = 'GET /bad HTTP/1.1\r\nHost: x\r\nBad Header: x\r\n\r\n';
-  const { raw, closed } = await rawConversation(runtime.port, [[0, request(first) + bad]], { secure });
+  const { raw, closed } = await rawConversation(runtime.port, [[0, request(first) + bad]], { secure, wait: 1000 });
   expect(raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 400']);
   expect(closed).toBe(true);
  });
  it('drops earlier small answers when a later callback cannot finish', async () => {
-  const { raw, closed } = await rawConversation(runtime.port, [[0, request('/sync') + request('/slow') + request('/sync')]], { secure });
+  const { raw, closed } = await rawConversation(runtime.port, [[0, request('/sync') + request('/slow') + request('/sync')]], { secure, wait: 1000 });
   expect(raw).toBe('');
   expect(closed).toBe(true);
  });
  it('flushes a large answer before a later version refusal', async () => {
-  const { raw, closed } = await rawConversation(runtime.port, [[0, request('/wide') + request('/bad', '1.0')]], { secure });
+  const { raw, closed } = await rawConversation(runtime.port, [[0, request('/wide') + request('/bad', '1.0')]], { secure, wait: 1000 });
   expect(raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 200', 'HTTP/1.1 505']);
   expect(raw).toContain('w'.repeat(20 * 1024));
   expect(closed).toBe(true);
  });
  it('holds the read that completes a body before another callback waits', async () => {
   const first = 'POST /post HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\n';
-  const { raw, closed } = await rawConversation(runtime.port, [[0, first], [25, 'x' + request('/sync') + request('/slow') + request('/sync')]], { secure });
+  const { raw, closed } = await rawConversation(runtime.port, [[0, first], [25, 'x' + request('/sync') + request('/slow') + request('/sync')]], { secure, wait: 1000 });
   expect(raw).toBe('');
   expect(closed).toBe(true);
  });
  it('flushes a fully answered read before a later read is refused', async () => {
-  const { raw, closed } = await rawConversation(runtime.port, [[0, request('/sync') + request('/sync')], [40, request('/bad', '1.0')]], { secure });
+  const { raw, closed } = await rawConversation(runtime.port, [[0, request('/sync') + request('/sync')], [40, request('/bad', '1.0')]], { secure, wait: 1000 });
   expect(raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 200', 'HTTP/1.1 200', 'HTTP/1.1 505']);
   expect(closed).toBe(true);
  });

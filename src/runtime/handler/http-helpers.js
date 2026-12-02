@@ -446,8 +446,7 @@ function endTurn(res) {
 	if (open === undefined) return;
 	if (open.timer !== null) clearTimer(open.timer);
 	const socket = open.socket;
-	if (socket != null && !socket.destroyed && !res.destroyed && !httpReadHeld(socket)) {
-		while (res.writableCorked > 0) res.uncork();
+	if (socket != null && !socket.destroyed && !httpReadHeld(socket)) {
 		while (socket.writableCorked > 0) socket.uncork();
 	}
 }
