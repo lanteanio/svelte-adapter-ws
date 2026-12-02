@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, copyFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync, copyFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseSniHosts, readCertIdentity, applyServerNames, createTlsDegradedLedger, createCertWatcher, reloadClusterTls } from '../src/runtime/utils/tls-reload.js';
@@ -656,14 +656,16 @@ describe('createCertWatcher against a real directory', () => {
 		});
 		w.start();
 		try {
-			// Removed and rebuilt in one synchronous stretch, so the platform's
-			// events for the removal are delivered against the replacement -
-			// the shape a restore or a volume remount lands in. (Moving the
-			// directory aside instead is silent on Windows: no event, no
-			// storm, and nothing for any watcher to decide on.)
+			// Stage the replacement directory before removing the watched one so
+			// it holds a distinct inode even on filesystems (overlayfs/ext4) that
+			// immediately recycle a freed directory inode, then swap it into place
+			// in one synchronous stretch so removal events land against the
+			// replacement.
+			const replacement = join(root, 'certs-next');
+			mkdirSync(replacement);
+			writeFileSync(join(replacement, 'live.crt'), 'renewed');
 			rmSync(dir, { recursive: true, force: true });
-			mkdirSync(dir);
-			writeFileSync(join(dir, 'live.crt'), 'renewed');
+			renameSync(replacement, dir);
 			await until(() => seen.length > 0);
 			expect(seen.length).toBe(1);
 			await until(() => reloads > 0);

@@ -28,7 +28,7 @@ describe('request lines across socket reads', () => {
 		[[0, '\n' + healthy]],
 		[[0, healthy], [30, 'GET / HTTP/1.0\r\nBad Header: x\r\n\r\n']]
 	])('refuses a non-native request line %j', async (...args) => {
-		const result = await exchange(args);
+		const result = await exchange(args, 1000);
 		expect(result.raw).toContain('505 HTTP Version Not Supported');
 		expect(result.closed).toBe(true);
 	});

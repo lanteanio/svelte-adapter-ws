@@ -233,6 +233,8 @@ function createNodeApp() {
 	const wildcards = [];
 	/** @type {Set<any>} live server-side wrappers */
 	const wrappers = new Set();
+	/** @type {Set<import('ws').WebSocket>} sockets finishing their TCP close handshake after ws.end() */
+	const closingSockets = new Set();
 	/** @type {Map<string, Set<any>>} topic -> subscribed wrappers */
 	const topicSockets = new Map();
 	/** @type {WeakMap<import('node:http').IncomingMessage, Array<[string, string]>>} */
@@ -240,7 +242,7 @@ function createNodeApp() {
 
 	// - Server-side socket wrapper -------------------------------------------
 
-	function wrapServerSocket(rawWs, userData) {
+	function wrapServerSocket(rawWs, userData, onEnded) {
 		/** Valid through the close dispatch; flipped when it returns. */
 		let invalid = false;
 		/** The close this server started, reported as production does. */
@@ -330,7 +332,8 @@ function createNodeApp() {
 			// The same close rule as production, before anything is sent.
 			end(code, reason) {
 				const sent = closeFrameReason(code, reason);
-				if (serverEnd === null && rawWs.readyState === 1) {
+				const wasOpen = rawWs.readyState === NODE_WS_OPEN;
+				if (serverEnd === null && wasOpen) {
 					serverEnd = { code: code ?? 0, reason: sent === undefined ? Buffer.alloc(0) : Buffer.from(typeof sent === 'string' ? Buffer.from(sent) : sent) };
 				}
 				try {
@@ -338,6 +341,7 @@ function createNodeApp() {
 					else if (sent === undefined) rawWs.close(code);
 					else rawWs.close(code, typeof sent === 'string' ? sent : Buffer.from(sent.buffer, sent.byteOffset, sent.byteLength));
 				} catch { /* already gone */ }
+				if (wasOpen) onEnded?.();
 			},
 			close() {
 				try { rawWs.terminate(); } catch { /* already gone */ }
@@ -617,7 +621,33 @@ function createNodeApp() {
 				console.error('[svelte-adapter-ws/runtime.testing] connection error:', err);
 			}
 		});
-		const wrapper = wrapServerSocket(rawWs, userData);
+		let closed = false;
+		let idleTimer = null;
+		function finishClose(peerCode, peerReason) {
+			if (closed) return;
+			closed = true;
+			const ended = wrapper._serverEnd();
+			const code = ended !== null ? ended.code : peerCode;
+			const reason = ended !== null ? ended.reason : peerReason;
+			if (idleTimer !== null) { clearTimer(idleTimer); idleTimer = null; }
+			const reasonBuf = reason || Buffer.alloc(0);
+			const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
+			try {
+				behavior.close?.(wrapper, code, reasonAB);
+			} finally {
+				// The handle outlives the socket only through its close
+				// dispatch; from here every accessor throws the facade's
+				// closed-socket message.
+				wrapper._invalidate();
+			}
+		}
+
+		const wrapper = wrapServerSocket(rawWs, userData, () => {
+			if (!closed) {
+				closingSockets.add(rawWs);
+				finishClose(0, Buffer.alloc(0));
+			}
+		});
 		wrappers.add(wrapper);
 
 		// Idle reaping: the `ws` transport has no built-in idle timeout, so a
@@ -627,8 +657,7 @@ function createNodeApp() {
 		const idleTimeoutS = typeof behavior.idleTimeout === 'number' ? behavior.idleTimeout : 120;
 		const sendPings = behavior.sendPingsAutomatically !== false;
 		let lastActivity = monotonicNow();
-		let idleTimer = null;
-		if (idleTimeoutS > 0) {
+		if (idleTimeoutS > 0 && !closed) {
 			const halfMs = (idleTimeoutS * 1000) / 2;
 			const idleTick = () => {
 				idleTimer = null;
@@ -650,6 +679,7 @@ function createNodeApp() {
 		rawWs.on('pong', () => { lastActivity = monotonicNow(); });
 
 		rawWs.on('message', (raw, isBinary) => {
+			if (closed) return;
 			endOpenTurns();
 			lastActivity = monotonicNow();
 			const buf = Buffer.isBuffer(raw)
@@ -662,20 +692,8 @@ function createNodeApp() {
 		});
 
 		rawWs.on('close', (peerCode, peerReason) => {
-			const ended = wrapper._serverEnd();
-			const code = ended !== null ? ended.code : peerCode;
-			const reason = ended !== null ? ended.reason : peerReason;
-			if (idleTimer !== null) { clearTimer(idleTimer); idleTimer = null; }
-			const reasonBuf = reason || Buffer.alloc(0);
-			const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
-			try {
-				behavior.close?.(wrapper, code, reasonAB);
-			} finally {
-				// The handle outlives the socket only through its close
-				// dispatch; from here every accessor throws the facade's
-				// closed-socket message.
-				wrapper._invalidate();
-			}
+			closingSockets.delete(rawWs);
+			finishClose(peerCode, peerReason);
 		});
 
 		behavior.open?.(wrapper);
@@ -791,9 +809,12 @@ function createNodeApp() {
 				const boundPort = address && typeof address === 'object' ? address.port : port;
 				cb({
 					port: boundPort,
+					closingCount() { return closingSockets.size; },
 					close() {
 						httpServer.closeIdleConnections?.();
 						for (const w of [...wrappers]) { try { w.close(); } catch { /* already gone */ } }
+						for (const raw of [...closingSockets]) { try { raw.terminate(); } catch { /* already gone */ } }
+						closingSockets.clear();
 						httpServer.close();
 						httpServer.closeAllConnections?.();
 					}
@@ -4881,7 +4902,7 @@ export async function createTestServer(options = {}) {
 					// Bounded: injected fake sockets without a close handler
 					// never empty the set and must not hang teardown.
 					const kickDeadline = monotonicNow() + 1000;
-					while (wsConnections.size > 0 && monotonicNow() < kickDeadline) {
+					while ((wsConnections.size > 0 || (listenSocket.closingCount?.() ?? 0) > 0) && monotonicNow() < kickDeadline) {
 						await new Promise((r) => setTimer(r, 5));
 					}
 					wsConnections.clear();
