@@ -225,7 +225,7 @@ describe('cluster sequence authority policy', () => {
 		const publish = carve(source, 'function publish(', '\nfunction send(');
 		const wire = carve(source, '\tpublishWire(', '\n\t/**');
 		const wireBatch = carve(source, '\tpublishWireBatch(', '\n\t/**');
-		const loopBatch = carve(source, '\tbatch(messages)', '\n\t/**');
+		const loopBatch = carve(source, '\tbatch(messages, options)', '\n\t/**');
 		const batch = carve(source, '\tpublishBatched(', '\n\t/**');
 		// The single lanes follow the one-read rule the batch pioneered: every
 		// option field is read into a local BEFORE the authority check, and the
@@ -336,11 +336,11 @@ describe('cluster sequence authority policy', () => {
 			'datas[i] = entry.data;'
 		], 2, 'each branch walks every entry in its pre-pass');
 		// One per BRANCH rather than two in the same loop. The stateless branch
-		// publishes at `this.publishWire(`, so a pre-pass before that line is
-		// that branch's and one after it is the stateful snapshot pass. Both
-		// sides are read as line indexes of the qualifying blocks, so a
+		// publishes at `builtinPublishWire.call(platform,`, so a pre-pass before
+		// that line is that branch's and one after it is the stateful snapshot
+		// pass. Both sides are read as line indexes of the qualifying blocks, so a
 		// duplicate of the live branch cannot stand in for the dead one.
-		const publishAt = codeLineIndex(wireBatch, 'this.publishWire(');
+		const publishAt = codeLineIndex(wireBatch, 'builtinPublishWire.call(platform,');
 		const stampAt = codeLineIndex(wireBatch, 'stampSeqValue(opts');
 		expect(publishAt, 'the stateless reroute must still publish through publishWire').toBeGreaterThan(-1);
 		expect(stampAt, 'the stateful branch must still stamp through stampSeqValue').toBeGreaterThan(-1);
@@ -383,7 +383,7 @@ describe('cluster sequence authority policy', () => {
 		const relayClose = source.indexOf('\n}\n', relayStart);
 		expect(relayClose, 'relayPublishWire has no closing brace').toBeGreaterThan(relayStart);
 		const relaySet = source.slice(relayStart + 'export '.length, relayClose + 2);
-		expectStatement(relaySet, 'platform.publishWire(topic, event, data, codec, { compress }, RELAY_RECEIVE, seq);', 'the relay set site hands the marker and the seq as arguments');
+		expectStatement(relaySet, 'builtinPublishWire.call(platform, topic, event, data, codec, { compress }, RELAY_RECEIVE, seq);', 'the relay set site hands the marker and the seq as arguments');
 		// The coercion is on the READ side now, and it is the whole of what
 		// keeps a non-number off the wire: a relayed frame legitimately
 		// arrives with no seq, and the envelope must carry null rather than
@@ -402,18 +402,19 @@ describe('cluster sequence authority policy', () => {
 		// batch() snapshots each message's option fields once and judges the
 		// snapshot, then hands publish() the SAME snapshot - so the atomic
 		// pre-pass and the per-message stamp cannot disagree.
-		expect(loopBatch).toContain(': { seq: o.seq, relay: o.relay, compress: o.compress, jitterMs: o.jitterMs };');
+		expect(loopBatch).toContain(': { seq: o.seq, relay: o.relay, compress: o.compress, jitterMs: o.jitterMs, onCommit: readCommitHook(o, \'batch\') };');
 		expectStatement(loopBatch, 'assertClusterSequenceAuthority(snap);', 'batch vets every snapshot');
 		expect(loopBatch.indexOf('assertClusterSequenceAuthority(snap);'),
 			'batch must vet every snapshot before the first publish')
-			.toBeLessThan(loopBatch.indexOf('results.push(publish('));
+			.toBeLessThan(loopBatch.indexOf('builtinPublish.call(platform,'));
 		// The topology check above short-circuits on a single worker without
 		// reading the value, so the pre-pass has to ask the value question
 		// itself or the all-or-nothing promise holds only in a cluster.
 		expectStatement(loopBatch, 'assertStampableSeq(snap?.seq);', 'batch asks the value question itself');
 		expect(loopBatch.indexOf('assertStampableSeq('), 'batch must vet every value before the first publish')
-			.toBeLessThan(loopBatch.indexOf('results.push(publish('));
-		expectStatement(loopBatch, 'results.push(publish(topic, event, data, snapshots[i]));', 'batch hands publish the snapshot it judged');
+			.toBeLessThan(loopBatch.indexOf('builtinPublish.call(platform,'));
+		expect(loopBatch).toContain('let snap = snapshots[i];');
+		expect(loopBatch).toContain('builtinPublish.call(platform, topic, event, data, snap)');
 		// publishBatched captures per-message seq/relay/jitter into arrays in
 		// its atomic pre-pass; the stamp and the relay filter both consume the
 		// captured values.

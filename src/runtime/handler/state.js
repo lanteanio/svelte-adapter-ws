@@ -605,32 +605,42 @@ function aboveRangesContain(ranges, ord) {
  * `recordSeen`), and `nowFn` is called ONLY when a hole opens - never on the
  * contiguous path - so a healthy relay pays no clock read per frame.
  *
- * @param {Map<string, Map<number, { w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>} streams
+ * @param {Map<string, Map<number, { generation: number | undefined, birth: number, w: number, hi: number, above: Set<number> | null, aboveMax: number, aboveRanges: Array<[number, number]>, saturated: boolean, forgottenFloor: number, holeSince: number }>>} streams
  * @param {string} topic
  * @param {number} origin - the publishing worker's thread id
  * @param {number} ord - the origin's per-topic relay ordinal for this frame
  * @param {number} birth - origin's process-monotonic instant of this stream's ordinal 1
  * @param {number} attachedAt - our process-monotonic relay-attach instant
  * @param {() => number} nowFn - process-monotonic clock, read lazily
+ * @param {number} [generation] - sender stream generation, separate from physical birth
  * @returns {void}
  */
-export function recordOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn) {
-	if (typeof ord !== 'number' || typeof origin !== 'number' || typeof birth !== 'number') return;
+export function recordOriginStream(streams, topic, origin, ord, birth, attachedAt, nowFn, generation) {
+	if (typeof ord !== 'number' || typeof origin !== 'number' || typeof birth !== 'number' || !Number.isFinite(birth)) return;
+	if (generation !== undefined && (!Number.isSafeInteger(generation) || generation < 1)) return;
 	let byOrigin = streams.get(topic);
 	if (byOrigin === undefined) {
 		byOrigin = new Map();
 		streams.set(topic, byOrigin);
 	}
 	const st = byOrigin.get(origin);
-	if (st === undefined) {
+	if (st === undefined || generation !== st.generation || (generation === undefined && birth !== st.birth)) {
+		if (st !== undefined) {
+			// Ignore stale arrivals from an older generation (or older unversioned birth)
+			// once a newer stream generation has already opened for this (topic, origin).
+			if ((st.generation !== undefined && generation !== undefined && generation < st.generation) ||
+				(st.generation === undefined && generation === undefined && birth < st.birth)) {
+				return;
+			}
+		}
 		if (ord > 1 && birth > attachedAt) {
 			// We were already attached when this stream started, so ordinal 1 was
 			// owed to us and never came: the prefix below `ord` is missing.
-			byOrigin.set(origin, { w: 0, hi: ord, above: new Set([ord]), aboveMax: ord, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: nowFn() });
+			byOrigin.set(origin, { generation, birth, w: 0, hi: ord, above: new Set([ord]), aboveMax: ord, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: nowFn() });
 		} else {
 			// The stream predates our attach (or this IS its head): whatever came
 			// before was never ours to receive. Baseline here and track from now on.
-			byOrigin.set(origin, { w: ord, hi: ord, above: null, aboveMax: -Infinity, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: 0 });
+			byOrigin.set(origin, { generation, birth, w: ord, hi: ord, above: null, aboveMax: -Infinity, aboveRanges: [], saturated: false, forgottenFloor: Infinity, holeSince: 0 });
 		}
 		return;
 	}

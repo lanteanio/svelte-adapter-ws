@@ -31,6 +31,10 @@
 			"types": "./src/subscriptions.d.ts",
 			"default": "./src/subscriptions.js"
 		},
+		"./egress": {
+			"types": "./src/egress.d.ts",
+			"default": "./src/egress.js"
+		},
 		"./platform-contract": {
 			"types": "./src/platform-contract.d.ts",
 			"default": "./src/platform-contract.js"

@@ -23,8 +23,10 @@ export interface SubscribableConnection {
  * server grant must survive that denial, `await platform.subscribe(ws, topic)`:
  * once the application hook allows it, the grant it records survives.
  *
- * @returns false when the socket is already closed, or when the connection is
- *   at the per-connection subscription cap for a new topic; true otherwise.
+ * @returns false when the socket is already closed or settled, when the
+ *   connection is at the per-connection subscription cap for a new topic, or
+ *   when the topic name is refused by the server topic validator; true
+ *   otherwise.
  */
 export function trackedSubscribe(ws: SubscribableConnection, topic: string): boolean;
 
@@ -43,8 +45,9 @@ export interface PendingSubscribeLane {
 	cancelled(): boolean;
 	/**
 	 * Subscribe the socket (`trackedSubscribe`) unless the attempt is
-	 * cancelled, in one synchronous step. False when cancelled, at the
-	 * subscription cap, or on a closed socket.
+	 * cancelled, in one synchronous step. False when cancelled, on a closed or
+	 * settled socket, at the subscription cap, or when the topic name is
+	 * refused by the server topic validator.
 	 */
 	install(): boolean;
 }
@@ -128,6 +131,41 @@ export function pendingSubscribe(
 export function releaseSubscription(ws: SubscribableConnection, topic: string): boolean;
 
 /**
+ * Observe actual subscription removals for one connection.
+ *
+ * `listener` runs synchronously after logical membership and worker accounting
+ * have been updated:
+ * - with the removed `topic` string when a topic is removed via
+ *   `platform.unsubscribe`, {@link trackedUnsubscribe},
+ *   {@link releaseSubscription}, a wire `unsubscribe` frame, or a revoked
+ *   subscribe unwind;
+ * - once with `null` when the socket closes, after close accounting has settled
+ *   the connection's subscription registry.
+ *
+ * Call the returned idempotent stop function to stop observing (safe to call
+ * repeatedly and after socket close). A throwing listener is contained and
+ * cannot disrupt accounting, close teardown, or sibling listeners.
+ *
+ * @returns An idempotent stop function, or `null` when the socket is closed,
+ *   its subscription registry has settled, or it has no subscription registry.
+ * @throws {TypeError} when `listener` is not a function.
+ */
+export function observeSubscriptionRemovals(
+	ws: SubscribableConnection & { getBufferedAmount?(): number },
+	listener: (topic: string | null) => void
+): (() => void) | null;
+
+/**
+ * Whether `ws` is closed or its subscription registry has already settled on
+ * close. Returns `true` when `ws` is nullish, lacks `getUserData`,
+ * `getUserData()` throws, the socket reports itself closed, or its subscription
+ * registry has settled; `false` otherwise.
+ */
+export function isSubscriptionSettled(
+	ws: SubscribableConnection & { getBufferedAmount?(): number }
+): boolean;
+
+/**
  * Declare that wire subscribes to topics under `prefix` are decided by this
  * plugin's own subscribe hook rather than by the server-grant gate.
  * Process-wide and idempotent; call it once at import time with a literal.
@@ -146,6 +184,90 @@ export function releaseSubscription(ws: SubscribableConnection, topic: string): 
  * @throws {Error} when `prefix` does not have the required form.
  */
 export function registerPluginOwnedPrefix(prefix: string): void;
+
+/** The subscribe lane that invoked a registered prefix subscribe gate. */
+export type PrefixSubscribeGateLane = 'wire' | 'wire-batch' | 'platform' | 'check' | 'observer';
+
+/** Context passed to a prefix subscribe gate alongside `(ws, topic)`. */
+export interface PrefixSubscribeGateContext {
+	/** The per-connection Platform instance, when attached to the socket. */
+	readonly platform: unknown;
+	/** The original wire topic being subscribed to (always equals the `topic` argument). */
+	readonly wireTopic: string;
+	/** The registered prefix that matched `wireTopic` (e.g. `'@t/'`). */
+	readonly prefix: string;
+	/** Which subscribe entry point invoked this guard. */
+	readonly lane: PrefixSubscribeGateLane;
+}
+
+/**
+ * Verdict returned (synchronously or via Promise) by a prefix subscribe gate.
+ *
+ * Fail-closed: `false`, `null`, `undefined`, empty/invalid strings, thrown
+ * errors, rejected promises, and any unrecognized object deny the subscribe
+ * BEFORE the application's `subscribe` / `subscribeBatch` hook runs.
+ *
+ * - `true` or `{ allow: true }`: allow the wire topic unchanged to proceed to
+ *   the application hook.
+ * - non-empty valid `string` or `{ allow: true, topic: string }`: allow and
+ *   pass that rewritten logical topic to the application's `subscribe` /
+ *   `subscribeBatch` hook while keeping the wire subscription, membership set,
+ *   ack/denial, and recover/resume bound to the original `wireTopic`.
+ * - `false` or `{ allow: false, reason?: string }`: deny with `reason`
+ *   (default `'FORBIDDEN'`).
+ */
+export type PrefixSubscribeGateVerdict =
+	| boolean
+	| string
+	| { allow: true; topic?: string }
+	| { allow: false; reason?: string };
+
+/** Guard callback registered with {@link registerPrefixSubscribeGate}. */
+export type PrefixSubscribeGate = (
+	ws: SubscribableConnection,
+	topic: string,
+	ctx: PrefixSubscribeGateContext
+) => PrefixSubscribeGateVerdict | Promise<PrefixSubscribeGateVerdict>;
+
+/**
+ * Register a process-wide subscribe guard for a library-owned topic prefix so
+ * the guard runs BEFORE the application's `subscribe` / `subscribeBatch` hook
+ * on every subscribe path (wire `subscribe`, wire `subscribe-batch`,
+ * `platform.subscribe`, and `platform.checkSubscribe`) across production,
+ * `createTestServer`, and Vite dev - without requiring the application to
+ * export wrapper hooks.
+ *
+ * `prefix` must be a reserved, non-overlapping library namespace:
+ * - `@<namespace>/` (3-64 characters, namespace matching `[A-Za-z][A-Za-z0-9_-]*`, e.g. `'@t/'`)
+ * - `__<namespace>:` (4-64 characters, namespace matching `[A-Za-z][A-Za-z0-9_-]*`)
+ *
+ * Does not bypass `authorizeWireSubscribe`, does not widen unclaimed `@`-prefixed
+ * topics, and does not bypass the `__` system-topic guard (compose with
+ * {@link registerPluginOwnedPrefix} when a `__name:` library also wants
+ * system-topic exemption). Matching unheld topics are also gated on observer
+ * (`checkSubscribe(..., { requireGrant: true })`) and standalone `resume` lanes.
+ *
+ * Idempotent for the identical `(prefix, guard)` pair; throws on a conflicting
+ * guard for an already-claimed or overlapping prefix. Stored on `globalThis`
+ * under a `Symbol.for` key so bundler-duplicated module copies share one registry.
+ *
+ * @throws {TypeError} when `prefix` is not a string or `guard` is not a function.
+ * @throws {Error} when `prefix` does not have the required form or conflicts with an existing registration.
+ */
+export function registerPrefixSubscribeGate(prefix: string, guard: PrefixSubscribeGate): void;
+
+/**
+ * Whether `prefix` has a registered subscribe gate in this process (and, when
+ * `guard` is supplied, whether that exact function is installed). Use at
+ * startup to verify that a library's prefix guard is active.
+ */
+export function hasPrefixSubscribeGate(prefix: string, guard?: PrefixSubscribeGate): boolean;
+
+/**
+ * Frozen, sorted list of every topic prefix currently claimed via
+ * {@link registerPrefixSubscribeGate}. Does not expose guard callbacks.
+ */
+export function getPrefixSubscribeGates(): readonly string[];
 
 /**
  * Mark the named hooks on `hooks` as side effects rather than authorization

@@ -825,8 +825,10 @@ if (is_primary) {
 				// in their relayPublish handler. The stamped seq and the
 				// sender's origin/ordinal/birth ride along as frame metadata
 				// for the receive side.
-				for (const { topic, envelope, compress, seq, capability, event, data, origin, ord, birth } of msg.messages) {
-					const relay = { type: 'publish', topic, envelope, compress, seq, capability, event, data, origin, ord, birth };
+				for (const { topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, coalesced, key, json } of msg.messages) {
+					const relay = coalesced === true
+						? { type: 'publish-coalesced', topic, event, key, json }
+						: { type: 'publish', topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation };
 					for (const [w, m] of workers) {
 						if (w !== worker && relayEligible(m)) w.postMessage(relay);
 					}
@@ -1712,9 +1714,11 @@ if (is_primary) {
 			if (msg.type === 'shutdown') {
 				dispatchShutdown('shutdown', handler);
 			} else if (msg.type === 'publish') {
-				handler.relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth);
+				handler.relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth, msg.generation);
 			} else if (msg.type === 'publish-batched') {
 				handler.relayPublishBatched(msg.events, msg.compress);
+			} else if (msg.type === 'publish-coalesced') {
+				handler.relayPublishCoalesced(msg.topic, msg.event, msg.key, msg.json);
 			} else if (msg.type === 'tls-reload') {
 				// Primary detected a renewed cert on disk and broadcast a
 				// reload. Swap this worker's secure context in place
@@ -1860,9 +1864,11 @@ if (is_primary) {
 				const msg = decodeRelayFrame(frame);
 				if (msg === null) return;
 				if (msg.type === 'publish') {
-					handler.relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth);
+					handler.relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth, msg.generation);
 				} else if (msg.type === 'publish-batched') {
 					handler.relayPublishBatched(msg.events, msg.compress);
+				} else if (msg.type === 'publish-coalesced') {
+					handler.relayPublishCoalesced(msg.topic, msg.event, msg.key, msg.json);
 				}
 			});
 			relayReader.start();

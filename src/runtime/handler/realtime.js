@@ -18,7 +18,8 @@ import {
 	beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe,
 	settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, isPendingSubscribeCancelled,
-	releaseDerivedSubscriptions, declareConnectionSlots, copyUpgradeUserData
+	releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, isSubscriptionSettled,
+	declareConnectionSlots, copyUpgradeUserData
 } from '../utils/ws-symbols.js';
 import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../utils/caps.js';
 import { LEAVE_CLOSE_CODE } from '../utils/close-contract.js';
@@ -97,7 +98,7 @@ import { registerGameIngress, gameLaneClusterSafe } from './game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './cursor-ingress.js';
 import { registerSocket, unregisterSocket } from './topic-registry.js';
 import { wrapWebSocket } from './ws-facade.js';
-import { platform, flushCoalescedFor, hasUserSubscribeHook, runUserSubscribeGate, ALLOW_NON_ASCII_TOPICS } from './platform.js';
+import { platform, flushCoalescedFor, hasUserSubscribeHook, runSubscribeHook, runUserSubscribeGate, reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS } from './platform.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './resume-buffer.js';
 import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
 import { sendControl, CONTROL_GONE } from './control-egress.js';
@@ -2146,7 +2147,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	// Enrol before the await so a revocation landing while the hook is parked
 	// can see this subscribe and cancel it.
 	const pendingToken = beginPendingSubscribe(userData, msg.topic, subs.has(msg.topic));
-	const denial = await runUserSubscribeGate(facade, msg.topic);
+	const denial = await runUserSubscribeGate(facade, msg.topic, 'wire');
 	if (denial !== null) {
 		if (settleDeniedSubscribe(userData, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 			unwindRevokedMembership(facade, msg.topic);
@@ -2362,12 +2363,29 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 		}
 		valid.length = Math.max(headroom, 0);
 	}
-	// A topic the grant gate already denied must not reach the hook.
-	const hookTopics = authzDenied === null
-		? valid.slice()
-		: valid.filter((_t, i) => !authzDenied[i]);
-	// Enrol every topic in the batch before the hook awaits.
+	// Enrol every topic in the batch before any prefix gate or hook awaits.
 	const batchTokens = valid.map((t) => beginPendingSubscribe(userData, t, _authzSubs instanceof Set && _authzSubs.has(t)));
+	// A topic the grant gate already denied must not reach the prefix gate or hook.
+	const prefixGateResults = hasAnyPrefixSubscribeGate()
+		? await Promise.all(valid.map((t, i) =>
+			(authzDenied !== null && authzDenied[i])
+				? { denial: null, topic: t }
+				: runPrefixSubscribeGate(facade, t, 'wire-batch', reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS)))
+		: null;
+	if (prefixGateResults !== null && isSubscriptionSettled(facade)) {
+		for (let i = 0; i < valid.length; i++) settlePendingSubscribe(userData, valid[i], batchTokens[i], false);
+		return;
+	}
+	const hookTopics = [];
+	for (let i = 0; i < valid.length; i++) {
+		if (authzDenied !== null && authzDenied[i]) continue;
+		if (prefixGateResults !== null) {
+			if (prefixGateResults[i].denial !== null) continue;
+			hookTopics.push(prefixGateResults[i].topic);
+		} else {
+			hookTopics.push(valid[i]);
+		}
+	}
 
 	/** @type {Record<string, string> | null} */
 	let batchDenials = null;
@@ -2412,7 +2430,9 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 		}
 	} else if (wsModule.subscribe) {
 		perTopicDenials = await Promise.all(valid.map((t, i) =>
-			(authzDenied !== null && authzDenied[i]) ? Promise.resolve(null) : runUserSubscribeGate(facade, t)));
+			(authzDenied !== null && authzDenied[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
+				? Promise.resolve(null)
+				: runSubscribeHook(facade, prefixGateResults !== null ? prefixGateResults[i].topic : t)));
 	}
 
 	const udSubs = userData[WS_SUBSCRIPTIONS];
@@ -2436,6 +2456,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 		for (let i = 0; i < valid.length; i++) {
 			const t = valid[i];
 			const held = udSubs instanceof Set && udSubs.has(t);
+			const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : t;
 			// The revocation check reads the gate FRESH, not from the pre-await
 			// `_wireAuthz` snapshot. `subscribeAuth.enabled` is runtime-mutable
 			// via platform.authorizeWireSubscribe() and latches false->true, so
@@ -2448,8 +2469,9 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 			// hook appearing or vanishing mid-await must not split one batch
 			// across two authorization models.
 			const denial = (authzDenied !== null && authzDenied[i] ? 'FORBIDDEN' : null)
+				?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
 				?? (recoverIsRevoked({ held: held && heldLandingWouldAck(userData, t, batchTokens[i]) && (!subscribeAuth.enabled || (_hasUserHook && !subscribeAuth.strict) || heldSubscribeIsAuthorized(userData, t, batchTokens[i])), wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !_hasUserHook), cancelled: isPendingSubscribeCancelled(userData, t, batchTokens[i]), topic: t }) ? 'FORBIDDEN' : null)
-				?? (batchDenials !== null ? (batchDenials[t] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
+				?? (batchDenials !== null ? (batchDenials[hookTopic] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 			if (denial !== null) continue;
 			const rec = explicitRecover !== null ? explicitRecover[t] : deferred.get(t);
 			if (wantsRecover({ hasResumeHook: wsModule.resume, recover: rec })) {
@@ -2480,10 +2502,12 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	for (let i = 0; i < valid.length; i++) {
 		const topic = valid[i];
 		const held = udSubs.has(topic);
+		const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
 		const denial = (authzDenied?.[i] ? 'FORBIDDEN' : null)
+			?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
 			?? (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(userData, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 			?? (batchDenials !== null
-				? (batchDenials[topic] ?? null)
+				? (batchDenials[hookTopic] ?? null)
 				: (perTopicDenials !== null ? perTopicDenials[i] : null));
 		if (denial !== null) {
 			if (settleDeniedSubscribe(userData, topic, batchTokens[i], held) === 'deny-unwind') {

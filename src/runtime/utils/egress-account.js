@@ -80,6 +80,21 @@ const EGRESS_ADMITTED = Symbol('adapter-uws.egress-admitted');
  */
 const ADMIT_TOKEN = Symbol('adapter-uws.egress-admit-token');
 
+// A caller-supplied options object cannot supply or impersonate a prepared
+// envelope. Its lifetime follows the internal options for this batch entry.
+const preparedBatchBodies = new WeakMap();
+
+// Preparing a body preserves its bytes across a delivery decision. Only
+// markAdmitted can also grant the already-admitted batch capability.
+export function rememberPreparedBody(options, body) {
+	preparedBatchBodies.set(options, body);
+	return options;
+}
+
+export function preparedBatchBody(options) {
+	return preparedBatchBodies.get(options);
+}
+
 /**
  * Mark an options object this runtime built as already admitted.
  *
@@ -108,9 +123,11 @@ const ADMIT_TOKEN = Symbol('adapter-uws.egress-admit-token');
  *
  * @template {object} T
  * @param {T} options
+ * @param {string} [body] the serialized envelope body for this entry
  * @returns {T}
  */
-export function markAdmitted(options) {
+export function markAdmitted(options, body = undefined) {
+	if (body !== undefined) preparedBatchBodies.set(options, body);
 	Object.defineProperty(options, EGRESS_ADMITTED, {
 		value: ADMIT_TOKEN,
 		writable: true,
@@ -255,6 +272,24 @@ const EGRESS_SWEEP_STEPS = 32;
  * alternative was built, measured at +213% per publish, and rejected.
  */
 const EGRESS_SLACK_SHIFT = 4;
+
+/**
+ * Tracks config objects actually produced by {@link normalizeEgressOptions} so
+ * external callers (e.g. `svelte-adapter-ws/egress`) cannot bypass raw option
+ * validation by forging a duck-typed object carrying boolean/object fields.
+ */
+const NORMALIZED_EGRESS_OPTIONS = new WeakSet();
+
+/**
+ * Whether `value` is a genuine config object returned by {@link normalizeEgressOptions}.
+ * Internal helper; not re-exported on the public `svelte-adapter-ws/egress` surface.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+export function isNormalizedEgressOptions(value) {
+	return value !== null && typeof value === 'object' && NORMALIZED_EGRESS_OPTIONS.has(value);
+}
 
 
 /**
@@ -652,7 +687,7 @@ export function normalizeEgressOptions(input) {
 	};
 	const topic = scope(src ? src.topic : null);
 	const tenant = scope(src ? src.tenant : null);
-	return Object.freeze({
+	const normalized = Object.freeze({
 		windowMs,
 		maxKeys,
 		evictionSample,
@@ -666,6 +701,8 @@ export function normalizeEgressOptions(input) {
 		// per publish for a number nothing reads.
 		bytesEnabled: topic.bytes > 0 || tenant.bytes > 0
 	});
+	NORMALIZED_EGRESS_OPTIONS.add(normalized);
+	return normalized;
 }
 
 /**

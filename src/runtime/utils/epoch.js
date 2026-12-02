@@ -54,15 +54,63 @@ export function resetProcessEpoch() { _processEpoch = undefined; }
  * is the only one a pre-loss offset could still match, and the repudiation
  * lasts as long as the override below does.
  *
- * The map is bounded: relay losses are rare, but nothing should grow without a
- * ceiling. At the cap the oldest override is dropped - reads then fall back to
- * the process generation, which for a long-dead loss window is the honest
- * degradation (an offset old enough to outlive the cap has usually cycled
- * through a resume, and the cap is far above any plausible concurrent count).
+ * The map is bounded: nothing should grow without a ceiling, and an app or a
+ * replay buffer that restarts many topics mints many overrides. At the cap the
+ * oldest override is dropped, and a dropped override must never let the topic
+ * answer the process generation again: that is the value subscribe acks
+ * carried before the mint, so a pre-mint offset would match and gap-fill. The
+ * drop therefore advances a counter in a fixed table of buckets the topic
+ * hashes into, and a topic whose bucket has advanced answers a value derived
+ * from the process generation, the bucket and its counter. Counters only
+ * grow, so the derived value never returns to anything the topic answered
+ * before (up to a 2^-32 collision). The cost is a false mismatch, once per
+ * drop, for the other topics in that bucket: a cold rehydrate where a gap-fill
+ * would have done, never the reverse. With N buckets, k drops send about
+ * 1 - e^(-k/N) of all other topics' next resume to a cold rehydrate, so the
+ * table is wide (N = 65536) and costs nothing until the first drop.
  */
 const TOPIC_EPOCH_OVERRIDE_MAX = 4096;
 /** @type {Map<string, number>} */
 const _topicEpochs = new Map();
+// 65536 counters, 256 KB, allocated on the first dropped override only.
+const EVICTED_BUCKETS = 65536;
+/** @type {Uint32Array | null} allocated on the first dropped override */
+let _evicted = null;
+
+/**
+ * Bucket of a topic in the dropped-override table (FNV-1a over UTF-16 units).
+ * @param {string} topic
+ * @returns {number}
+ */
+function evictedBucket(topic) {
+	let h = 0x811c9dc5;
+	for (let i = 0; i < topic.length; i++) h = Math.imul(h ^ topic.charCodeAt(i), 0x01000193);
+	return (h >>> 0) & (EVICTED_BUCKETS - 1);
+}
+
+/**
+ * The generation a topic answers once its bucket has advanced: a 32-bit mix of
+ * the process generation, the bucket and its counter, never equal to the
+ * process generation itself.
+ * @param {number} bucket @param {number} count
+ * @returns {number}
+ */
+function evictedEpoch(bucket, count) {
+	const base = processEpoch();
+	let h = Math.imul(base ^ Math.imul(bucket + 1, 0x9e3779b1) ^ Math.imul(count, 0x85ebca6b), 0xc2b2ae35);
+	h ^= h >>> 16;
+	h = Math.imul(h, 0x27d4eb2f);
+	h = (h ^ (h >>> 15)) >>> 0;
+	return h === base ? (h ^ 1) >>> 0 : h;
+}
+
+/** @param {string} topic */
+function fallbackEpoch(topic) {
+	if (_evicted === null) return processEpoch();
+	const bucket = evictedBucket(topic);
+	const count = _evicted[bucket];
+	return count === 0 ? processEpoch() : evictedEpoch(bucket, count);
+}
 
 /**
  * The epoch for one topic: its override when a loss minted one, else the
@@ -74,7 +122,7 @@ const _topicEpochs = new Map();
  */
 export function topicEpochValue(topic) {
 	const override = _topicEpochs.get(topic);
-	return override !== undefined ? override : processEpoch();
+	return override !== undefined ? override : fallbackEpoch(topic);
 }
 
 /**
@@ -87,13 +135,20 @@ export function topicEpochValue(topic) {
 export function overrideTopicEpoch(topic, epoch) {
 	if (_topicEpochs.delete(topic) === false && _topicEpochs.size >= TOPIC_EPOCH_OVERRIDE_MAX) {
 		const oldest = _topicEpochs.keys().next().value;
-		if (oldest !== undefined) _topicEpochs.delete(oldest);
+		if (oldest !== undefined) {
+			_topicEpochs.delete(oldest);
+			if (_evicted === null) _evicted = new Uint32Array(EVICTED_BUCKETS);
+			const bucket = evictedBucket(oldest);
+			// Skip 0 on wrap: 0 means "never dropped" and would answer the
+			// process generation.
+			_evicted[bucket] = (_evicted[bucket] + 1) >>> 0 || 1;
+		}
 	}
 	_topicEpochs.set(topic, epoch);
 }
 
-/** Clear every topic override. Simulation and harness use only. */
-export function resetTopicEpochs() { _topicEpochs.clear(); }
+/** Clear every topic override and dropped-override counter. Simulation and harness use only. */
+export function resetTopicEpochs() { _topicEpochs.clear(); _evicted = null; }
 
 /**
  * Mint and install a fresh generation for ONE topic, returning it. The same
@@ -283,6 +338,114 @@ export function resolveEntrySeq(value, index) {
 	}
 }
 
+/**
+ * Read an `onCommit` option once, before a publish or relay call does anything.
+ * Absent is undefined; anything else that is not a function is refused here,
+ * so a typo cannot silently drop a relay or echo-suppression gate.
+ * @param {any} options
+ * @param {string} [method]
+ * @returns {Function | undefined}
+ */
+export function readCommitHook(options, method = 'publish') {
+	const hook = options == null ? undefined : options.onCommit;
+	if (hook === undefined || typeof hook === 'function') return hook;
+	throw new TypeError(`${method} options.onCommit must be a function`);
+}
+
+/**
+ * Read a wire batch's `onCommit` option once, before the batch does anything.
+ * Absent is undefined; anything else that is not a function is refused here,
+ * so a typo cannot silently drop a relay.
+ * @param {any} options
+ * @returns {((entry: { index: number, data: unknown, seq: number | boolean | undefined, relayed: boolean }) => void) | undefined}
+ */
+export function readBatchCommitHook(options) {
+	return /** @type {((entry: { index: number, data: unknown, seq: number | boolean | undefined, relayed: boolean }) => void) | undefined} */ (
+		readCommitHook(options, 'publishWireBatch')
+	);
+}
+
+/**
+ * Invoke a per-entry `onCommit` and/or call-level `onCommit` for one committed
+ * batch entry, collecting any thrown error into `errors` so a throwing
+ * per-entry callback never suppresses the call-level callback or aborts
+ * remaining entries in the batch.
+ *
+ * @param {Function | undefined} perCommit
+ * @param {Function | undefined} callCommit
+ * @param {{ relayed: boolean, seq: number | null }} perArg
+ * @param {{ index: number, topic: string, event: string, data: unknown, relayed: boolean, seq: number | null }} callArg
+ * @param {unknown[]} errors
+ */
+export function runBatchEntryCommits(perCommit, callCommit, perArg, callArg, errors) {
+	if (perCommit !== undefined) {
+		try { perCommit(perArg); } catch (err) { errors.push(err); }
+	}
+	if (callCommit !== undefined) {
+		try { callCommit(callArg); } catch (err) { errors.push(err); }
+	}
+}
+
+/**
+ * Propagate errors collected from batch `onCommit` callbacks after every
+ * committed entry has finished reporting. Rethrows a single error unchanged
+ * and combines multiple errors into an `AggregateError`.
+ *
+ * @param {unknown[] | null} errors
+ */
+export function throwCommitErrors(errors) {
+	if (errors === null || errors.length === 0) return;
+	if (errors.length === 1) throw errors[0];
+	throw new AggregateError(errors, 'batch onCommit callbacks failed');
+}
+
+/**
+ * Report the first `count` entries of a wire batch as committed, in entry
+ * order, from the batch's own snapshot: the payload reference it delivered,
+ * the entry's own seq as resolved (undefined when it inherits the options),
+ * and whether the native worker relay admitted that entry.
+ * @param {(entry: { index: number, data: unknown, seq: number | boolean | undefined, relayed: boolean }) => void} hook
+ * @param {number} count
+ * @param {unknown[]} datas
+ * @param {Array<number | boolean | undefined> | null} seqs
+ * @param {boolean | boolean[]} [relayed]
+ */
+export function reportBatchCommits(hook, count, datas, seqs, relayed = false) {
+	const perEntry = Array.isArray(relayed);
+	for (let i = 0; i < count; i++) {
+		hook({
+			index: i,
+			data: datas[i],
+			seq: seqs === null ? undefined : seqs[i],
+			relayed: perEntry ? Boolean(relayed[i]) : Boolean(relayed)
+		});
+	}
+}
+
+/**
+ * End a wire batch's delivery loop: report the `count` entries it delivered
+ * and rethrow what stopped it. A delivery failure is never masked by the
+ * report: when `onCommit` throws too, both propagate as one AggregateError,
+ * the delivery failure first.
+ * @param {((entry: { index: number, data: unknown, seq: number | boolean | undefined, relayed: boolean }) => void) | undefined} hook
+ * @param {number} count
+ * @param {unknown[]} datas
+ * @param {Array<number | boolean | undefined> | null} seqs
+ * @param {boolean} failed - the loop threw
+ * @param {unknown} [failure] - what it threw
+ * @param {boolean | boolean[]} [relayed]
+ */
+export function settleBatchCommits(hook, count, datas, seqs, failed, failure, relayed = false) {
+	if (hook !== undefined) {
+		if (!failed) reportBatchCommits(hook, count, datas, seqs, relayed);
+		else {
+			try { reportBatchCommits(hook, count, datas, seqs, relayed); }
+			catch (hookError) { throw new AggregateError([failure, hookError], 'publishWireBatch delivery failed and its onCommit threw'); }
+		}
+	}
+	if (failed) throw failure;
+}
+
 /** @param {unknown} value @returns {number | boolean | undefined} */
 function resolveEntrySeqValue(value) {
 	if (value === undefined) return undefined;
@@ -314,6 +477,24 @@ export function resolveSendSeq(opt) {
 	throw new TypeError(
 		'send seq must be an explicit positive integer number or bigint (a replay authority\'s value), ' +
 		'or false/null/absent for no seq; the send lanes never draw the in-memory counter'
+	);
+}
+
+/**
+ * Resolve `deliverReceived`'s `seq` option: explicit external authority value
+ * only (positive safe integer number or bigint), or `false`/`null`/absent for
+ * an unsequenced received delivery. `true` throws because a received external
+ * bus frame must never draw this worker's in-memory counter.
+ *
+ * @param {unknown} opt
+ * @returns {number | null}
+ */
+export function resolveReceivedSeq(opt) {
+	if (opt === undefined || opt === false || opt === null) return null;
+	if (typeof opt === 'number' || typeof opt === 'bigint') return explicitSeqValue(opt);
+	throw new TypeError(
+		'deliverReceived seq must be an explicit positive integer number or bigint (an external authority\'s value), ' +
+		'or false/null/absent for no seq; deliverReceived never draws the in-memory counter'
 	);
 }
 
@@ -542,7 +723,11 @@ export function completeEnvelope(prefix, data, seq, jitterMs) {
  * @returns {string}
  */
 export function completeSerializedEnvelope(body, seq, jitterMs) {
-	const tail = jitterMs == null ? '}' : ',"j":' + jitterMs + '}';
+	// The wire window is bounded in milliseconds. Non-positive and nonnumeric
+	// inputs keep the immediate default. Positive infinity saturates at the ceiling.
+	const tail = typeof jitterMs === 'number' && jitterMs > 0
+		? ',"j":' + Math.min(jitterMs, 60000) + '}'
+		: '}';
 	return seq == null ? body + tail : body + ',"seq":' + seq + tail;
 }
 
@@ -562,6 +747,27 @@ export function envelopeData(data) {
 	return json;
 }
 
+// Only arrays created inside a deferred publish carry serialized bytes.
+// Keep caller data separately so wire codecs still receive the original type.
+const deferredPublicationBodies = new WeakMap();
+
+export function captureDeferredBodies(entries, serialize) {
+	deferredPublicationBodies.set(entries, entries.map(serialize));
+}
+
+export function deferredBodies(entries) {
+	return deferredPublicationBodies.get(entries);
+}
+
+/**
+ * Capture every event and its complete envelope body before a per-event
+ * fallback can publish the first one. A serializer runs once per entry.
+ */
+export function prepareBatchPublications(messages, serializeBody) {
+	const bodies = deferredBodies(messages);
+	return messages.map(({ topic, event, data }, i) => ({ topic, event, data, body: bodies ? bodies[i] : serializeBody(topic, event, data) }));
+}
+
 /**
  * Complete a client-relay (`game` lane) envelope: the standard
  * `{topic, event, data, seq}` shape with the sender's client `id` echoed to the
@@ -577,9 +783,25 @@ export function envelopeData(data) {
  * @returns {string}
  */
 export function completeGameEnvelope(prefix, data, seq, id) {
-	const body = prefix + envelopeData(data);
+	return completeSerializedGameEnvelope(prefix + envelopeData(data), seq, id);
+}
+
+/**
+ * Finish a game-lane envelope whose prefix and data are already serialized, so
+ * the lane can serialize before it stamps a seq.
+ *
+ * @param {string} body  envelope through the data value, without the closing brace
+ * @param {number | null | undefined} seq
+ * @param {number | string | null | undefined} id
+ * @returns {string}
+ */
+export function completeSerializedGameEnvelope(body, seq, id) {
+	return finishGameEnvelope(body, seq, id == null ? '' : ',"id":' + JSON.stringify(id));
+}
+
+/** Append the stamped seq and an id tail serialized before the stamp. */
+export function finishGameEnvelope(body, seq, idTail) {
 	const seqTail = seq == null ? '' : ',"seq":' + seq;
-	const idTail = id == null ? '' : ',"id":' + JSON.stringify(id);
 	return body + seqTail + idTail + '}';
 }
 

@@ -133,7 +133,7 @@ describe('the relay receive lanes record what a sibling worker sent', () => {
 		const body = block(platform, 'export function relayPublish(', '\n/**');
 		expect(body).toContain('recordSeen(maxSeenSeq, topic, seq, seqBound);');
 		expect(body).toContain('if (streamTracking.enabled) {');
-		expect(body).toContain('recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow);');
+		expect(body).toContain('recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow, generation);');
 		// Recording a topic off a frame the fatal tier has already condemned
 		// would put a number from a structurally broken relay into the
 		// comparison every other worker is judged against.

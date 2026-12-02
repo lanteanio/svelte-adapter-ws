@@ -26,7 +26,7 @@
  * defect this module exists to make impossible.
  */
 
-import { isPluginOwnedTopic } from './ws-symbols.js';
+import { isPluginOwnedTopic, hasMatchingPrefixSubscribeGate } from './ws-symbols.js';
 
 /**
  * Whether a parsed control-prefixed frame is the envelope `MessageContext.msg`
@@ -293,7 +293,7 @@ export function exceedsPendingSubscribeCap({ pending, max }) {
  * @returns {boolean} true when the gate must deny
  */
 export function deniesUngrantedObserve(armed, hasUserHook, grants, topic) {
-	if (!armed || hasUserHook) return false;
+	if (!hasMatchingPrefixSubscribeGate(topic) && (!armed || hasUserHook)) return false;
 	// NO plugin-owned exemption here, deliberately. This predicate answers for
 	// the observer gate, a lane with no second line of defence: exempting a
 	// plugin-owned prefix here would hand `__group:private-lobby`'s roster to any

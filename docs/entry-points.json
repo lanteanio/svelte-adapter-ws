@@ -23,6 +23,12 @@
 		"stability": "supported",
 		"deprecation": "none"
 	},
+	"./egress": {
+		"role": "Publish-egress ledger and option validation for external buses",
+		"environment": "Node runtime",
+		"stability": "supported",
+		"deprecation": "none"
+	},
 	"./platform-contract": {
 		"role": "Authoritative public platform member inventory",
 		"environment": "Universal",

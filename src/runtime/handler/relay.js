@@ -1,16 +1,19 @@
 import { parentPort, threadId } from 'node:worker_threads';
-import { processMonotonicNow, setTimer } from '../runtime.js';
+import { setTimer } from '../runtime.js';
+import { createRelayOrdinalStreams } from '../utils/relay-streams.js';
 import { counters, streamTracking } from './state.js';
-import { encodePublishFrame, encodePublishBatchedFrame } from '../relay-ring.js';
+import { encodePublishFrame, encodePublishBatchedFrame, encodePublishCoalescedFrame } from '../relay-ring.js';
 
 /**
  * Per-topic outbound relay streams: what this worker has handed to the relay.
  *
  * `ord` counts the frames sent for a topic and `birth` is when the first one was
- * sent. Together with this worker's thread id they ride each relayed frame so a
- * RECEIVER can check the stream for holes - the frames it should have received
- * from us, numbered densely, plus the instant the stream began so it can tell
- * "I lost the prefix" from "this was already running before I attached".
+ * sent. A separate generation identifies reopenings even at the same physical
+ * instant. Together with this worker's thread id they let a RECEIVER check the
+ * stream for holes (see handler/state.js `recordOriginStream`) - the frames it
+ * should have received from us, numbered densely, plus the instant the stream
+ * began so it can tell "I lost the prefix" from "this was already running before
+ * I attached".
  *
  * Why a separate counter rather than reusing the publish seq: the seq is not
  * dense over THIS path. A topic also published locally-only (`{ relay: false }`,
@@ -21,11 +24,10 @@ import { encodePublishFrame, encodePublishBatchedFrame } from '../relay-ring.js'
  * meaning - frames we relayed for this topic - so a hole in it is a lost frame
  * and never anything else.
  *
- * One entry per relayed topic, and `birth` is read once when the entry is
- * created, so the steady-state cost is a single map lookup per relayed publish.
- * @type {Map<string, { ord: number, birth: number }>}
+ * At most 4096 topics. Returning after eviction opens a new generation, which
+ * invalidates the receiver's previous continuity instead of reusing ordinals.
  */
-const relayStreams = new Map();
+const relayStreams = createRelayOrdinalStreams();
 
 /**
  * Allocate this worker's next relay ordinal for `topic`, opening the stream (and
@@ -33,30 +35,31 @@ const relayStreams = new Map();
  *
  * MUST be called at the moment the frame is handed to the wire, never when it is
  * queued. The two senders here reach the wire on different schedules - batchRelay
- * defers a tick, relayBatched goes out synchronously - so allocating at queue
- * time would let a batch published AFTER a single publish carry LOWER ordinals
- * and arrive first, which reads to the receiver as a hole that never fills.
+ * defers a tick, relayBatched goes out synchronously. With queue-time numbers
+ * a later batch could deliver higher ordinals before the queued single arrives,
+ * temporarily leaving a hole in the receiver's view.
  * Allocating at the wire makes ordinal order and arrival order the same order by
  * construction, for every sender and every schedule.
  *
  * Returns null when nothing will read the numbering (every worker in a cluster
  * runs one config, so a receiver would discard it), which keeps both the map and
- * the 20 bytes per frame out of the default deployment entirely.
+ * the 28 bytes per frame out of the default deployment entirely.
  * @param {string} topic
- * @returns {{ ord: number, birth: number } | null}
+ * @returns {{ ord: number, birth: number, generation: number } | null}
  */
 function nextRelayOrdinal(topic) {
 	if (!streamTracking.enabled) return null;
-	let st = relayStreams.get(topic);
-	if (st === undefined) {
-		st = { ord: 0, birth: processMonotonicNow() };
-		relayStreams.set(topic, st);
-	}
-	st.ord++;
-	return st;
+	return relayStreams.next(topic);
 }
 
-/** @type {Array<{topic: string, envelope: string, compress?: boolean, seq?: number | null, capability?: string, event?: string, data?: any, origin?: number, ord?: number, birth?: number}> | null} */
+/**
+ * One queued relay message. A coalesced entry (`coalesced: true`) carries the
+ * caller's key and the value's JSON instead of an envelope; the primary
+ * forwards it as `publish-coalesced` and it takes no stream ordinal.
+ * @typedef {{topic: string, envelope?: string, compress?: boolean, seq?: number | null, capability?: string, event?: string, data?: any, origin?: number, ord?: number, birth?: number, generation?: number, coalesced?: true, key?: string, json?: string}} RelayQueued
+ */
+
+/** @type {Array<RelayQueued> | null} */
 let relayBatch = null;
 
 /** @type {ReturnType<typeof setTimeout> | null} */
@@ -95,13 +98,7 @@ export function setRelayRingWriter(writer) {
  * never above three (an astral pair is four bytes for two units), so an
  * envelope whose code units times three fit under the ceiling is admitted
  * without a walk, and only the band above that measures with
- * `Buffer.byteLength`. Bytes are the unit every neighboring ceiling uses -
- * the per-peer spill ceilings and the reader's reassembly cap - and a
- * code-unit admission was breachable: a ceiling-sized multibyte envelope
- * passed the sender, fit the reader's headroom, and landed over every peer's
- * byte-measured backlog ceiling at once when the ring was behind - the
- * mass quarantine this ceiling exists to prevent, reopened through the unit
- * mismatch.
+ * `Buffer.byteLength`.
  * @type {number}
  */
 let maxRelayEnvelopeBytes = Infinity;
@@ -119,7 +116,7 @@ function envelopeBytesOverCeiling(envelope) {
 	return bytes > maxRelayEnvelopeBytes ? bytes : 0;
 }
 
-/** @type {((lane: 'publish' | 'batched', topic: string, bytes: number, limit: number) => void) | null} */
+/** @type {((lane: 'publish' | 'batched' | 'coalesced', topic: string, bytes: number, limit: number) => void) | null} */
 let onRelayFrameRefused = null;
 
 /**
@@ -127,129 +124,213 @@ let onRelayFrameRefused = null;
  * The refusal sink is injected rather than imported because this module has no
  * access to the metrics registry the handler builds.
  * @param {number} bytes
- * @param {((lane: 'publish' | 'batched', topic: string, bytes: number, limit: number) => void) | null} [onRefused]
+ * @param {((lane: 'publish' | 'batched' | 'coalesced', topic: string, bytes: number, limit: number) => void) | null} [onRefused]
  */
 export function setRelayFrameCeiling(bytes, onRefused) {
 	maxRelayEnvelopeBytes = Number.isFinite(bytes) && bytes > 0 ? bytes : Infinity;
 	onRelayFrameRefused = onRefused ?? null;
 }
 
-/** A refusal is never silent: the publish reached local subscribers, the cluster did not. */
-function refuseRelayFrame(lane, topic, bytes) {
+/**
+ * A refusal is never silent: the publish reached local subscribers, the cluster did not.
+ * @param {'publish' | 'batched' | 'coalesced'} lane
+ * @param {string} topic
+ * @param {number} bytes
+ * @param {number} [limit]
+ */
+function refuseRelayFrame(lane, topic, bytes, limit = maxRelayEnvelopeBytes) {
 	// The lane is decided on THIS worker, so the cumulative count lands on this
 	// worker's registry directly; the injected sink carries the log line.
 	try { counters.relayFrameRefusedHook?.(lane); } catch { /* never break a publish */ }
-	try { onRelayFrameRefused?.(lane, topic, bytes, maxRelayEnvelopeBytes); } catch { /* never break a publish */ }
+	try { onRelayFrameRefused?.(lane, topic, bytes, limit); } catch { /* never break a publish */ }
+}
+
+/**
+ * Largest UTF-8 length of a topic, event or capability name: a relay-ring frame
+ * carries each behind a u16 length. A longer one cannot be framed; it is
+ * refused at the sender on both lanes, so every sibling gets the same answer
+ * instead of the ring lane alone failing to decode it.
+ */
+export const MAX_RELAY_NAME_BYTES = 0xffff;
+
+/** @param {string | undefined} name @returns {number} its byte size when too long to frame, else 0 */
+function nameBytesOver(name) {
+	if (typeof name !== 'string' || name.length * 3 <= MAX_RELAY_NAME_BYTES) return 0;
+	const bytes = Buffer.byteLength(name);
+	return bytes > MAX_RELAY_NAME_BYTES ? bytes : 0;
+}
+
+/** @param {RelayQueued} m @returns {number} the first oversized name's byte size, else 0 */
+function relayedNameBytesOver(m) {
+	return nameBytesOver(m.topic) || nameBytesOver(m.event) || nameBytesOver(m.capability);
+}
+
+/**
+ * Whether a single publish / wire publish queued for `batchRelay` will pass
+ * sender-side frame admission on flush (worker relay active, names within
+ * `MAX_RELAY_NAME_BYTES`, envelope within `CLUSTER_RELAY_MAX_FRAME_KB`).
+ * Read-only: never invokes `onRelayFrameRefused`. Called only when a caller
+ * passes `onCommit`, so the common publish hot path pays nothing.
+ *
+ * @param {string} topic
+ * @param {string} envelope
+ * @param {string | undefined} [capability]
+ * @param {string | undefined} [event]
+ * @returns {boolean}
+ */
+export function willRelayPublish(topic, envelope, capability, event) {
+	if (!parentPort) return false;
+	if (ringWriter !== null && typeof ringWriter.canWrite === 'function' && !ringWriter.canWrite()) return false;
+	if (nameBytesOver(topic) > 0 || nameBytesOver(event) > 0 || nameBytesOver(capability) > 0) return false;
+	if (maxRelayEnvelopeBytes !== Infinity && envelopeBytesOverCeiling(envelope) > 0) return false;
+	return true;
+}
+
+/**
+ * Whether a coalesced relay queued for `batchRelayCoalesced` will pass
+ * sender-side frame admission on flush. Read-only, matching `flushRelayBatch`.
+ *
+ * @param {string} topic
+ * @param {string} event
+ * @param {string} key
+ * @param {string} json
+ * @returns {boolean}
+ */
+export function willRelayCoalesced(topic, event, key, json) {
+	if (!parentPort) return false;
+	if (ringWriter !== null && typeof ringWriter.canWrite === 'function' && !ringWriter.canWrite()) return false;
+	if (nameBytesOver(topic) > 0 || nameBytesOver(event) > 0) return false;
+	if (maxRelayEnvelopeBytes !== Infinity) {
+		if ((topic.length + event.length + key.length + json.length) * 3 > maxRelayEnvelopeBytes) {
+			const bytes = Buffer.byteLength(topic) + Buffer.byteLength(event) + Buffer.byteLength(key) + Buffer.byteLength(json);
+			if (bytes > maxRelayEnvelopeBytes) return false;
+		}
+	}
+	return true;
 }
 
 /**
  * @param {string} topic
  * @param {string} envelope
- * @param {boolean} [compress] - Per-frame compress intent carried across the
- *   worker boundary so a relayed frame compresses on the receiving worker the
- *   same way it did locally. Absent (e.g. publishWire callers) -> uncompressed.
- * @param {number | null} [seq] - The stamped per-topic seq, carried as explicit
- *   frame metadata so a receiver can consume it without re-parsing the
- *   envelope string. Null/absent for a {seq:false} publish.
- * @param {string} [capability] - A wire codec's capability token, carried so a
- *   receiving worker with binary subscribers can re-derive the codec from its
- *   registry and re-encode binary locally instead of delivering the JSON envelope.
- *   Absent for a plain publish(), an unregistered codec, or a declined wire frame -
- *   the receiver then uses the envelope.
- * @param {string} [event] - The publish event name, for the receiver's re-encode.
- * @param {any} [data] - The raw publish payload (JSON-serializable by construction),
- *   for the receiver's re-encode. Absent -> the receiver uses the JSON envelope.
- *
- * The frame additionally carries this worker's identity and its per-topic relay
- * ordinal + stream birth, stamped at the flush below rather than by any caller:
- * every publish entry point funnels through this one function, and only the
- * sending worker can supply them (the primary forwards ring frames verbatim,
- * without ever parsing them, so it cannot stamp an origin on the way through).
+ * @param {boolean} [compress]
+ * @param {number | null} [seq]
+ * @param {string} [capability]
+ * @param {string} [event]
+ * @param {any} [data]
  */
 export function batchRelay(topic, envelope, compress, seq, capability, event, data) {
-	if (!relayBatch) {
-		relayBatch = [];
-		relayTimer = setTimer(() => {
-			relayTimer = null;
-			const batch = relayBatch;
-			relayBatch = null;
-			if (!batch) return;
-			// Number the frames at the wire, in the order they go out. Done for the
-			// whole batch up front so both send paths below number identically.
-			for (const m of batch) {
-				const stream = nextRelayOrdinal(m.topic);
-				if (stream !== null) {
-					m.origin = threadId;
-					m.ord = stream.ord;
-					m.birth = stream.birth;
-				}
-			}
-			// Frame admission, decided once for the whole relay and ABOVE the lane
-			// split so both lanes inherit it. A refused message still reached this
-			// worker's own subscribers; only the cross-worker copy is dropped, and
-			// the ordinal it already took leaves a hole its receivers can see. One
-			// comparison per message, allocating nothing; a message inside the
-			// fast path's undecidable band additionally pays one string walk.
-			let admitted = batch;
-			if (maxRelayEnvelopeBytes !== Infinity) {
-				let anyOver = false;
-				for (const m of batch) {
-					if (envelopeBytesOverCeiling(m.envelope) > 0) { anyOver = true; break; }
-				}
-				if (anyOver) {
-					admitted = [];
-					for (const m of batch) {
-						const over = envelopeBytesOverCeiling(m.envelope);
-						if (over > 0) {
-							refuseRelayFrame('publish', m.topic, over);
-							continue;
-						}
-						admitted.push(m);
-					}
-					if (admitted.length === 0) return;
-				}
-			}
-			if (ringWriter !== null) {
-				// Ring path: each message is encoded to bytes ONCE here; the
-				// primary forwards the framed bytes verbatim (no clone, no
-				// parse) and only receiving workers decode. One notify wakes
-				// the primary for the whole batch.
-				let wroteAny = false;
-				for (const m of admitted) {
-					let frame;
-					try {
-						frame = encodePublishFrame(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth);
-					} catch {
-						// Unreachable by construction (`data` produced the JSON
-						// envelope, so it stringifies) - but a defensive fallback
-						// must not silently drop a publish: ship this one via the
-						// structured-clone path.
-						parentPort.postMessage({ type: 'publish-batch', messages: [m] });
-						continue;
-					}
-					ringWriter.write(frame);
-					wroteAny = true;
-				}
-				if (wroteAny) ringWriter.notify();
-			} else {
-				parentPort.postMessage({ type: 'publish-batch', messages: admitted });
-			}
-		}, 0);
-		if (relayTimer.unref) relayTimer.unref();
+	if (!relayBatch) armRelayBatch();
+	/** @type {Array<RelayQueued>} */ (relayBatch).push({ topic, envelope, compress, seq, capability, event, data });
+}
+
+/** Open the per-tick relay batch: the first queued message of a tick arms its flush. */
+function armRelayBatch() {
+	relayBatch = [];
+	relayTimer = setTimer(flushRelayBatch, 0);
+	if (relayTimer.unref) relayTimer.unref();
+}
+
+/** Hand one tick's queued relay messages to the wire. */
+function flushRelayBatch() {
+	relayTimer = null;
+	const batch = relayBatch;
+	relayBatch = null;
+	if (!batch) return;
+	// Frame admission, decided once for the whole relay and ABOVE the lane
+	// split so both lanes inherit it. A refused message still reached this
+	// worker's own subscribers. Only admitted frames enter an outbound
+	// ordinal stream. The fast path checks lengths without allocating. Only
+	// a message in the undecidable band needs a byte count.
+	let admitted = batch;
+	const ceiling = maxRelayEnvelopeBytes !== Infinity;
+	let anyRefused = false;
+	for (const m of batch) {
+		if (relayedNameBytesOver(m) > 0 || (ceiling && relayedBytesOverCeiling(m) > 0)) { anyRefused = true; break; }
 	}
-	relayBatch.push({ topic, envelope, compress, seq, capability, event, data });
+	if (anyRefused) {
+		admitted = [];
+		for (const m of batch) {
+			const lane = m.coalesced === true ? 'coalesced' : 'publish';
+			const nameOver = relayedNameBytesOver(m);
+			if (nameOver > 0) {
+				refuseRelayFrame(lane, m.topic, nameOver, MAX_RELAY_NAME_BYTES);
+				continue;
+			}
+			const over = ceiling ? relayedBytesOverCeiling(m) : 0;
+			if (over > 0) {
+				refuseRelayFrame(lane, m.topic, over);
+				continue;
+			}
+			admitted.push(m);
+		}
+		if (admitted.length === 0) return;
+	}
+	// Number admitted entries in wire order, after every refusal callback
+	// has returned and before the ring/postMessage split.
+	for (const m of admitted) {
+		if (m.coalesced === true) continue;
+		const stream = nextRelayOrdinal(m.topic);
+		if (stream !== null) {
+			m.origin = threadId;
+			m.ord = stream.ord;
+			m.birth = stream.birth;
+			m.generation = stream.generation;
+		}
+	}
+	if (ringWriter !== null) {
+		let wroteAny = false;
+		for (const m of admitted) {
+			let frame;
+			try {
+				frame = m.coalesced === true
+					? encodePublishCoalescedFrame(m.topic, /** @type {string} */ (m.event), /** @type {string} */ (m.key), /** @type {string} */ (m.json))
+					: encodePublishFrame(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation);
+			} catch {
+				parentPort.postMessage({ type: 'publish-batch', messages: [m] });
+				continue;
+			}
+			if (ringWriter.write(frame) !== false) wroteAny = true;
+		}
+		if (wroteAny) ringWriter.notify();
+	} else {
+		parentPort.postMessage({ type: 'publish-batch', messages: admitted });
+	}
+}
+
+/**
+ * Frame-size admission for one queued message: its byte size when over the
+ * ceiling, 0 when admitted.
+ * @param {RelayQueued} m
+ * @returns {number}
+ */
+function relayedBytesOverCeiling(m) {
+	if (m.coalesced !== true) return envelopeBytesOverCeiling(/** @type {string} */ (m.envelope));
+	const event = /** @type {string} */ (m.event);
+	const key = /** @type {string} */ (m.key);
+	const json = /** @type {string} */ (m.json);
+	if ((m.topic.length + event.length + key.length + json.length) * 3 <= maxRelayEnvelopeBytes) return 0;
+	const bytes = Buffer.byteLength(m.topic) + Buffer.byteLength(event) + Buffer.byteLength(key) + Buffer.byteLength(json);
+	return bytes > maxRelayEnvelopeBytes ? bytes : 0;
+}
+
+/**
+ * Queue one relay-only coalesced value (`platform.relayCoalesced`) on the same
+ * per-tick batch as `batchRelay`, so it reaches every sibling in the order the
+ * origin issued it relative to this worker's other single-publish relays.
+ * @param {string} topic
+ * @param {string} event
+ * @param {string} key  the caller's coalesce key, '' when none
+ * @param {string} json  the value, already serialized by the caller
+ */
+export function batchRelayCoalesced(topic, event, key, json) {
+	if (!relayBatch) armRelayBatch();
+	/** @type {Array<RelayQueued>} */ (relayBatch).push({ topic, coalesced: true, event, key, json });
 }
 
 /**
  * One entry of a wire-level batched relay, exactly as platform.publishBatched
- * builds it. The envelope travels under `env` - NOT `envelope`, which is the
- * single-publish lane's field name on `batchRelay`'s entries. The two lanes
- * carry different shapes and nothing mechanical checks JS shapes here, so this
- * typedef is the one place the contract is written down; the receiver
- * (handler/platform.js `relayPublishBatched`) vets `env` on entry, and the
- * ceiling below reading the wrong lane's field once broke every clustered
- * publishBatched.
- * @typedef {{ topic: string, env: string, seq: number | null, origin?: number, ord?: number, birth?: number }} RelayBatchedEntry
+ * builds it.
+ * @typedef {{ topic: string, env: string, seq: number | null, origin?: number, ord?: number, birth?: number, generation?: number }} RelayBatchedEntry
  */
 
 /**
@@ -257,34 +338,11 @@ export function batchRelay(topic, envelope, compress, seq, capability, event, da
  * cluster: over the ring when enabled, else as the `publish-batched`
  * postMessage - the receiving worker dispatches it as one batch envelope
  * either way.
- *
- * The batch travels as ONE frame but carries N logical publishes, so each event
- * takes its own ordinal in ITS topic's stream: losing the frame is losing one
- * frame per topic represented in it, and each of those streams must show the
- * hole. Stamped in place - the array is built fresh per call by the caller and
- * is never read again after this returns.
- *
- * This path writes SYNCHRONOUSLY while batchRelay defers a tick, which is exactly
- * why both number their frames as they reach the wire: a batch published after a
- * single publish on the same topic overtakes it, and must carry the higher
- * ordinal to match.
  * @param {Array<RelayBatchedEntry>} events
  * @param {boolean} compress
+ * @returns {boolean}
  */
 export function relayBatched(events, compress) {
-	for (let i = 0; i < events.length; i++) {
-		const stream = nextRelayOrdinal(events[i].topic);
-		if (stream === null) break;
-		events[i].origin = threadId;
-		events[i].ord = stream.ord;
-		events[i].birth = stream.birth;
-	}
-	// The whole array travels as ONE frame, so the ceiling is measured over the
-	// whole array and the refusal is wholesale - a batch cannot be half-relayed
-	// without changing what a receiver dispatches. Above the lane split, for the
-	// same reason as the single-publish path. Same byte-accurate admission as
-	// there: the summed code units decide the certain-under case for free, and
-	// only a batch inside the band walks its strings once.
 	if (maxRelayEnvelopeBytes !== Infinity) {
 		let units = 0;
 		for (let i = 0; i < events.length; i++) units += events[i].env.length;
@@ -293,8 +351,21 @@ export function relayBatched(events, compress) {
 			for (let i = 0; i < events.length; i++) bytes += Buffer.byteLength(events[i].env);
 			if (bytes > maxRelayEnvelopeBytes) {
 				refuseRelayFrame('batched', events.length > 0 ? events[0].topic : '', bytes);
-				return;
+				return false;
 			}
+		}
+	}
+	if (ringWriter !== null && ringWriter.closed) return false;
+	const streamBatch = streamTracking.enabled && events.length > 0
+		? relayStreams.beginBatch(events.map((e) => e.topic))
+		: null;
+	if (streamBatch !== null) {
+		for (let i = 0; i < events.length; i++) {
+			const stream = streamBatch.entries[i];
+			events[i].origin = threadId;
+			events[i].ord = stream.ord;
+			events[i].birth = stream.birth;
+			events[i].generation = stream.generation;
 		}
 	}
 	if (ringWriter !== null) {
@@ -302,12 +373,38 @@ export function relayBatched(events, compress) {
 		try {
 			frame = encodePublishBatchedFrame(events, compress);
 		} catch {
-			parentPort.postMessage({ type: 'publish-batched', events, compress });
-			return;
+			if (!parentPort) {
+				parentPort.postMessage({ type: 'publish-batched', events, compress });
+				streamBatch?.commit();
+				return true;
+			}
+			try {
+				parentPort.postMessage({ type: 'publish-batched', events, compress });
+				streamBatch?.commit();
+				return true;
+			} catch {
+				return false;
+			}
 		}
-		ringWriter.write(frame);
+		if (maxRelayEnvelopeBytes !== Infinity && frame.byteLength - 4 > maxRelayEnvelopeBytes * 4) {
+			refuseRelayFrame('batched', events.length > 0 ? events[0].topic : '', frame.byteLength - 4, maxRelayEnvelopeBytes * 4);
+			return false;
+		}
+		if (ringWriter.write(frame) === false) return false;
+		streamBatch?.commit();
 		ringWriter.notify();
-		return;
+		return true;
 	}
-	parentPort.postMessage({ type: 'publish-batched', events, compress });
+	if (!parentPort) {
+		parentPort.postMessage({ type: 'publish-batched', events, compress });
+		streamBatch?.commit();
+		return true;
+	}
+	try {
+		parentPort.postMessage({ type: 'publish-batched', events, compress });
+		streamBatch?.commit();
+		return true;
+	} catch {
+		return false;
+	}
 }

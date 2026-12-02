@@ -13,7 +13,7 @@ import {
 	beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe,
 	settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, releaseDerivedSubscriptions,
-	addLogicalSubscription, removeLogicalSubscription, isAuthorizationHook
+	addLogicalSubscription, removeLogicalSubscription, isAuthorizationHook, isSubscriptionSettled, runPrefixSubscribeGate
 } from '../utils/ws-symbols.js';
 import {
 	MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION,
@@ -25,7 +25,9 @@ import {
 import { isValidWireTopic, createTopicHelperCache } from '../utils/topic.js';
 import {
 	completeEnvelope, completeSerializedEnvelope, completeGameEnvelope, envelopeData, createHlc, stampSeqValue,
-	resolveEntrySeq, resolveSendSeq, assertStampableSeq, topicEpochValue, mintTopicEpoch, overrideTopicEpoch, wrapBatchEnvelope
+	resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits,
+	resolveSendSeq, resolveReceivedSeq, assertStampableSeq, prepareBatchPublications,
+	topicEpochValue, mintTopicEpoch, overrideTopicEpoch, wrapBatchEnvelope
 } from '../utils/epoch.js';
 import { parentPort } from 'node:worker_threads';
 import { isUint8Array, isNativeError } from 'node:util/types';
@@ -46,11 +48,11 @@ import { envelopePrefix } from './envelope-cache.js';
 import { cohortTopics, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
 import { seqBound } from './seq-bound.js';
-import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, admittedByBatch } from './egress-budget.js';
+import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState } from './wire-state.js';
 import { deliverStatelessWireFanout, deliverStatefulWireBatch, encodeStatelessWirePayload } from './wire-fanout.js';
 import { registerWireCodec, getWireCodec } from './codec-registry.js';
-import { batchRelay, relayBatched } from './relay.js';
+import { batchRelay, batchRelayCoalesced, relayBatched, willRelayPublish, willRelayCoalesced } from './relay.js';
 import {
 	assertClusterSequenceAuthority, assertClusterSequenceAuthorityValues,
 	assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority
@@ -92,18 +94,62 @@ function hasUserSubscribeHook() {
 	return isAuthorizationHook(wsModule.subscribe) || isAuthorizationHook(wsModule.subscribeBatch);
 }
 
+/** @param {unknown} err */
+function reportSubscribeHookError(err) {
+	emitOperationalEvent({
+		source: 'svelte-adapter-ws',
+		component: 'runtime.subscribe',
+		event: 'subscribe.hook-failed',
+		severity: 'error',
+		dataClass: 'pseudonymous',
+		message: 'The subscribe hook threw; the subscribe was denied INTERNAL_ERROR.',
+		attributes: { error: diagnosticError(err) }
+	});
+}
+
 /**
- * Run the user's subscribe-hook chain for one topic: subscribeBatch wins when
- * exported, else subscribe.
+ * Run the user's single-topic `subscribe` hook without consulting prefix gates
+ * or `subscribeBatch` (used by both `runUserSubscribeGate` and batch fallback).
  * @param {object} facade
  * @param {string} topic
  * @returns {Promise<string | null>}
  */
-async function runUserSubscribeGate(facade, topic) {
+async function runSubscribeHook(facade, topic) {
+	if (!wsModule.subscribe) return null;
+	try {
+		const result = await wsModule.subscribe(facade, topic, { platform: facade.getUserData()[WS_PLATFORM] });
+		if (result === false) return 'FORBIDDEN';
+		if (typeof result === 'string') return result;
+		return null;
+	} catch (err) {
+		// Fail closed: a hook that throws (or rejects) denies access rather
+		// than falling through to allow. Surfaces as a canonical
+		// 'INTERNAL_ERROR' reason on the wire so the client can distinguish it
+		// from 'FORBIDDEN' / 'UNAUTHENTICATED' / etc.
+		reportSubscribeHookError(err);
+		return 'INTERNAL_ERROR';
+	}
+}
+
+/**
+ * Run any registered prefix subscribe gate first, then the user's
+ * subscribe-hook chain for one topic: subscribeBatch wins when exported, else
+ * subscribe.
+ * @param {object} facade
+ * @param {string} topic
+ * @param {'wire' | 'wire-batch' | 'platform' | 'check' | 'observer'} [lane]
+ * @returns {Promise<string | null>}
+ */
+async function runUserSubscribeGate(facade, topic, lane = 'wire') {
+	const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS;
+	const prefixResult = await runPrefixSubscribeGate(facade, topic, lane, reportSubscribeHookError, allowNonAscii);
+	if (prefixResult.denial !== null) return prefixResult.denial;
+	if (isSubscriptionSettled(facade)) return 'FORBIDDEN';
+	const hookTopic = prefixResult.topic;
 	if (wsModule.subscribeBatch) {
 		let result;
 		try {
-			result = await wsModule.subscribeBatch(facade, [topic], { platform: facade.getUserData()[WS_PLATFORM] });
+			result = await wsModule.subscribeBatch(facade, [hookTopic], { platform: facade.getUserData()[WS_PLATFORM] });
 		} catch (err) {
 			emitOperationalEvent({
 				source: 'svelte-adapter-ws',
@@ -118,7 +164,7 @@ async function runUserSubscribeGate(facade, topic) {
 		}
 		try {
 			if (result && typeof result === 'object') {
-				const val = /** @type {Record<string, unknown>} */ (result)[topic];
+				const val = /** @type {Record<string, unknown>} */ (result)[hookTopic];
 				if (val === false) return 'FORBIDDEN';
 				if (typeof val === 'string') return val;
 			}
@@ -136,28 +182,7 @@ async function runUserSubscribeGate(facade, topic) {
 			return 'INTERNAL_ERROR';
 		}
 	}
-	if (!wsModule.subscribe) return null;
-	try {
-		const result = await wsModule.subscribe(facade, topic, { platform: facade.getUserData()[WS_PLATFORM] });
-		if (result === false) return 'FORBIDDEN';
-		if (typeof result === 'string') return result;
-		return null;
-	} catch (err) {
-		// Fail closed: a hook that throws (or rejects) denies access rather
-		// than falling through to allow. Surfaces as a canonical
-		// 'INTERNAL_ERROR' reason on the wire so the client can distinguish it
-		// from 'FORBIDDEN' / 'UNAUTHENTICATED' / etc.
-		emitOperationalEvent({
-			source: 'svelte-adapter-ws',
-			component: 'runtime.subscribe',
-			event: 'subscribe.hook-failed',
-			severity: 'error',
-			dataClass: 'pseudonymous',
-			message: 'The subscribe hook threw; the subscribe was denied INTERNAL_ERROR.',
-			attributes: { error: diagnosticError(err) }
-		});
-		return 'INTERNAL_ERROR';
-	}
+	return await runSubscribeHook(facade, hookTopic);
 }
 
 /**
@@ -350,6 +375,7 @@ function publish(topic, event, data, options) {
 	const relayOption = options != null ? options.relay : undefined;
 	const compressOption = options != null ? options.compress : undefined;
 	const jitterOption = options != null ? options.jitterMs : undefined;
+	const onCommit = readCommitHook(options, 'publish');
 	assertClusterSequenceAuthorityValues(seqOption, relayOption);
 	// The VALUE, ahead of the ceiling below. Stamping is the last step on this
 	// lane, so a seq the wire cannot carry used to be answered with a plain
@@ -377,7 +403,7 @@ function publish(topic, event, data, options) {
 
 	// Serialize before stamping: a refused value must not consume a sequence
 	// number or raise the recovery watermark for a frame that never existed.
-	const body = envelopePrefix(topic, event) + envelopeData(data);
+	const body = preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data));
 	const seq = stampSeqValue(seqOption, topicSeqs, topic, seqBound);
 	// Track the highest observed seq for this topic. An explicit numeric
 	// authority takes the monotone-max guard, because several workers can
@@ -419,11 +445,14 @@ function publish(topic, event, data, options) {
 	// through an external pub/sub source (Redis, Postgres) that already fans
 	// out to every process - relaying it again would deliver duplicates.
 	const relayed = !!(parentPort && relayOption !== false);
+	let relayAdmitted = false;
 	if (relayed) {
+		if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope);
 		// The stamped seq rides as explicit relay-frame metadata so the
 		// receiving worker never re-parses the envelope string.
 		batchRelay(topic, envelope, compress, seq);
 	}
+	if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
 	if (wsDebug) {
 		console.log('[svelte-adapter-ws/runtime.websocket] publish topicRef=%s eventRef=%s bytes=%d delivered=%s',
 			privateValueMetadata(topic, 'topic').ref,
@@ -635,10 +664,61 @@ export const platform = {
 	publish,
 
 	/**
+	 * Deliver a message received from an external cross-instance bus (Redis,
+	 * Postgres, NATS, etc.) to local subscribers on this worker only.
+	 *
+	 * Exempt from local egress admission and egress charge, never re-relays to
+	 * sibling workers, never bumps the worker publish-rate counter, and never
+	 * draws the local in-memory seq counter. Preserves explicit external `seq`,
+	 * `jitterMs`, optional binary `wire` codec delivery, and resume-buffer
+	 * capture.
+	 *
+	 * @param {string} topic
+	 * @param {string} event
+	 * @param {unknown} [data]
+	 * @param {{ seq?: number | bigint | false | null, compress?: boolean, jitterMs?: number, wire?: any } | undefined} [options]
+	 * @returns {boolean}
+	 */
+	deliverReceived(topic, event, data, options) {
+		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
+		const seqOption = options != null ? options.seq : undefined;
+		const compressOption = options != null ? options.compress : undefined;
+		const jitterOption = options != null ? options.jitterMs : undefined;
+		const wireOption = options != null ? options.wire : undefined;
+		if (wireOption !== undefined && wireOption !== null && (typeof wireOption !== 'object' || typeof wireOption.encode !== 'function' || typeof wireOption.capability !== 'string')) {
+			throw new TypeError('deliverReceived options.wire must be a wire codec object with capability and encode');
+		}
+		const seq = resolveReceivedSeq(seqOption);
+		const body = preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data));
+		if (wireOption != null) {
+			if (seq !== null) recordSeen(maxSeenSeq, topic, seq, seqBound);
+			const wireOpts = { compress: compressOption === true };
+			rememberPreparedBody(wireOpts, body);
+			return builtinPublishWire.call(platform, topic, event, data, wireOption, wireOpts, RELAY_RECEIVE, seq);
+		}
+		if (seq !== null) recordSeen(maxSeenSeq, topic, seq, seqBound);
+		const envelope = completeSerializedEnvelope(body, seq, jitterOption);
+		fatal(envelope.length > 0, 'envelope.empty', null);
+		const compress = WS_COMPRESSION_ON && compressOption !== false;
+		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress);
+		const walked = fanOut(topic, envelope, null, compress);
+		counters.publishOutcomeHook?.((walked & FANOUT_REACHED) !== 0);
+		const sent = (walked & FANOUT_SENT) !== 0;
+		if (wsDebug) {
+			console.log('[svelte-adapter-ws/runtime.websocket] deliverReceived topicRef=%s eventRef=%s bytes=%d delivered=%s',
+				privateValueMetadata(topic, 'topic').ref,
+				privateValueMetadata(event, 'event').ref,
+				envelope.length, sent);
+		}
+		return sent;
+	},
+
+	/**
 	 * @param {Array<{ topic: string, event: string, data?: unknown, options?: object }>} messages
-	 * @param {{ compress?: boolean } | undefined} [options]
+	 * @param {{ compress?: boolean, onCommit?: Function } | undefined} [options]
 	 */
 	publishBatched(messages, options) {
+		const onCommit = readCommitHook(options, 'publishBatched');
 		// One compression decision for the whole batch, applied identically on
 		// the shared-frame and per-event paths - the delivered shape must not
 		// decide whether a frame deflates. Opt-in, like every wire lane.
@@ -655,10 +735,12 @@ export const platform = {
 		const msgSeqs = new Array(messages.length);
 		const msgRelays = new Array(messages.length);
 		const msgJitters = new Array(messages.length);
+		let msgOnCommits = null;
 		for (let i = 0; i < messages.length; i++) {
 			const o = /** @type {any} */ (messages[i].options);
 			const seqOption = o != null ? o.seq : undefined;
 			const relayOption = o != null ? o.relay : undefined;
+			const perCommit = readCommitHook(o, 'publishBatched');
 			msgJitters[i] = o != null ? o.jitterMs : undefined;
 			assertClusterSequenceAuthorityValues(seqOption, relayOption);
 			// And the VALUE, here rather than in the stamping loop below. This
@@ -672,6 +754,10 @@ export const platform = {
 			assertStampableSeq(seqOption);
 			msgSeqs[i] = seqOption;
 			msgRelays[i] = relayOption;
+			if (perCommit !== undefined) {
+				if (msgOnCommits === null) msgOnCommits = new Array(messages.length);
+				msgOnCommits[i] = perCommit;
+			}
 		}
 		const firstTopic = messages[0].topic;
 		let allSameTopic = true;
@@ -691,18 +777,38 @@ export const platform = {
 			// recipient count here (the paths differ only in dispatch), and a
 			// tenant decides once on everything it owns in the batch.
 			if (egressGate.armed && !admitBatchEgress(messages, null)) return;
+			const prepared = prepareBatchPublications(messages, (topic, event, data) => envelopePrefix(topic, event) + envelopeData(data));
+			/** @type {unknown[] | null} */
+			let commitErrors = null;
 			// Slow-path fallback: per-event publish() so small / disjoint batch
 			// shapes pay no shared-frame machinery, and the safe degradation
 			// when an interested subscriber cannot decode the shared frame.
 			// The snapshot, not a spread of the live options object: publish()
 			// consumes exactly the fields the atomic pre-pass above judged.
-			for (let i = 0; i < messages.length; i++) {
-				const m = messages[i];
-				publish(m.topic, m.event, m.data, /** @type {any} */ (markAdmitted({
+			for (let i = 0; i < prepared.length; i++) {
+				const m = prepared[i];
+				const perCommit = msgOnCommits !== null ? msgOnCommits[i] : undefined;
+				let entryCommit;
+				if (onCommit !== undefined || perCommit !== undefined) {
+					if (commitErrors === null) commitErrors = [];
+					const errs = commitErrors;
+					entryCommit = (commit) => {
+						runBatchEntryCommits(
+							perCommit,
+							onCommit,
+							commit,
+							onCommit !== undefined ? { index: i, topic: m.topic, event: m.event, data: m.data, relayed: commit.relayed, seq: commit.seq } : undefined,
+							errs
+						);
+					};
+				}
+				builtinPublish.call(platform, m.topic, m.event, m.data, /** @type {any} */ (markAdmitted({
 					seq: msgSeqs[i], relay: msgRelays[i], jitterMs: msgJitters[i],
-					compress: compressOptIn
-				})));
+					compress: compressOptIn,
+					onCommit: entryCommit
+				}, m.body)));
 			}
+			throwCommitErrors(commitErrors);
 			return;
 		}
 		// Egress admission for the whole fast-path batch, before anything is
@@ -741,7 +847,7 @@ export const platform = {
 				if (typeof msgSeqs[i] === 'number' || typeof msgSeqs[i] === 'bigint') recordSeen(maxSeenSeq, entry.topic, seq, seqBound);
 				else recordStampedSeen(maxSeenSeq, entry.topic, seq, seqBound);
 			}
-			const env = completeSerializedEnvelope(entry.env, seq);
+			const env = completeSerializedEnvelope(entry.env, seq, msgJitters[i]);
 			entry.env = env;
 			entry.seq = seq;
 			// One egress charge per logical publish: each batched event is one,
@@ -758,6 +864,7 @@ export const platform = {
 		// against ITS OWN subscriber set and dispatches accordingly, so the
 		// wire-batching win survives worker boundaries instead of degrading
 		// to per-event relays. Each event's stamped seq rides along.
+		let relayedBatch = false;
 		if (parentPort) {
 			/** @type {Array<import('./relay.js').RelayBatchedEntry>} */
 			const relayed = [];
@@ -766,7 +873,7 @@ export const platform = {
 					relayed.push({ topic: events[i].topic, env: events[i].env, seq: events[i].seq });
 				}
 			}
-			if (relayed.length > 0) relayBatched(relayed, compressOptIn);
+			if (relayed.length > 0) relayedBatch = relayBatched(relayed, compressOptIn);
 		}
 		if (resumeBuffers.size > 0) {
 			for (let i = 0; i < events.length; i++) captureResumeFrame(events[i].topic, events[i].seq, events[i].env, compressOptIn);
@@ -779,19 +886,40 @@ export const platform = {
 		// answer it gives: what the one frame reached, not what the registry
 		// held for the first topic when the batch was admitted.
 		counters.publishOutcomeHook?.(reached);
+		/** @type {unknown[] | null} */
+		let commitErrors = null;
+		if (onCommit !== undefined || msgOnCommits !== null) {
+			commitErrors = [];
+			for (let i = 0; i < events.length; i++) {
+				const perCommit = msgOnCommits !== null ? msgOnCommits[i] : undefined;
+				if (onCommit === undefined && perCommit === undefined) continue;
+				const entryRelayed = relayedBatch && msgRelays[i] !== false;
+				const seq = events[i].seq;
+				runBatchEntryCommits(
+					perCommit,
+					onCommit,
+					perCommit !== undefined ? { relayed: entryRelayed, seq } : undefined,
+					onCommit !== undefined ? { index: i, topic: events[i].topic, event: messages[i].event, data: messages[i].data, relayed: entryRelayed, seq } : undefined,
+					commitErrors
+				);
+			}
+		}
 		if (wsDebug) {
 			const fanoutTopic = allSameTopic ? firstTopic : messages[0].topic;
 			console.log('[svelte-adapter-ws/runtime.websocket] publishBatched events=%d single-topic=%s fanoutTopicRef=%s delivered=%s',
 				events.length, allSameTopic,
 				fanoutTopic === null ? 'mixed' : privateValueMetadata(fanoutTopic, 'topic').ref, reached);
 		}
+		throwCommitErrors(commitErrors);
 	},
 
 	/**
 	 * @param {Array<{ topic: string, event: string, data?: unknown, options?: object }>} messages
+	 * @param {{ onCommit?: Function } | undefined} [options]
 	 * @returns {boolean[]}
 	 */
-	batch(messages) {
+	batch(messages, options) {
+		const onCommit = readCommitHook(options, 'batch');
 		// Snapshot every message's option fields once and vet each snapshot
 		// BEFORE the first publish: a mixed safe/unsafe batch fails atomically
 		// instead of delivering a prefix, and the snapshot handed to publish()
@@ -802,7 +930,7 @@ export const platform = {
 			const o = /** @type {any} */ (messages[i].options);
 			const snap = o == null
 				? o
-				: { seq: o.seq, relay: o.relay, compress: o.compress, jitterMs: o.jitterMs };
+				: { seq: o.seq, relay: o.relay, compress: o.compress, jitterMs: o.jitterMs, onCommit: readCommitHook(o, 'batch') };
 			assertClusterSequenceAuthority(snap);
 			// And the VALUE, on the same snapshot the authority check just
 			// read. The authority question is answered for the whole batch up
@@ -817,10 +945,30 @@ export const platform = {
 			snapshots[i] = snap;
 		}
 		const results = [];
+		/** @type {unknown[] | null} */
+		let commitErrors = null;
 		for (let i = 0; i < messages.length; i++) {
 			const { topic, event, data } = messages[i];
-			results.push(publish(topic, event, data, snapshots[i]));
+			let snap = snapshots[i];
+			const perCommit = snap?.onCommit;
+			if (onCommit !== undefined || perCommit !== undefined) {
+				if (commitErrors === null) commitErrors = [];
+				const errs = commitErrors;
+				const combined = (commit) => {
+					runBatchEntryCommits(
+						perCommit,
+						onCommit,
+						commit,
+						onCommit !== undefined ? { index: i, topic, event, data, relayed: commit.relayed, seq: commit.seq } : undefined,
+						errs
+					);
+				};
+				if (snap == null) snap = { onCommit: combined };
+				else snap.onCommit = combined;
+			}
+			results.push(builtinPublish.call(platform, topic, event, data, snap));
 		}
+		throwCommitErrors(commitErrors);
 		return results;
 	},
 
@@ -862,6 +1010,7 @@ export const platform = {
 		// counter. There is no property lookup here for such an object to
 		// answer, and the origin path pays one comparison rather than a read.
 		const isRelay = relayToken === RELAY_RECEIVE;
+		const onCommit = isRelay ? undefined : readCommitHook(options, 'publishWire');
 		if (!isRelay) assertClusterSequenceAuthorityValues(seqOption, relayOption);
 		// And the value, before the admission below (see publish()). A relayed
 		// frame carries its origin's seq, not this option, and that origin
@@ -883,6 +1032,8 @@ export const platform = {
 					!admitPublishEgress(topic, egressTenant, 1, recipients)) return false;
 			}
 		}
+		// Serialize before stamping so a non-JSON payload throws without consuming a seq.
+		const body = preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data));
 		// A relayed frame carries the origin worker's stamp verbatim: the
 		// origin already stamped and counted this publish once, and stamping
 		// again here would fork the topic's sequence per worker.
@@ -905,7 +1056,7 @@ export const platform = {
 			if (typeof seqOption === 'number' || typeof seqOption === 'bigint') recordSeen(maxSeenSeq, topic, seq, seqBound);
 			else recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
 		}
-		const envelope = completeEnvelope(envelopePrefix(topic, event), data, seq, null);
+		const envelope = completeSerializedEnvelope(body, seq, null);
 		if (!isRelay) counters.publishCountWindow++;
 		const compressIntent = compressOption === true;
 		const compress = WS_COMPRESSION_ON && compressIntent;
@@ -945,7 +1096,12 @@ export const platform = {
 			// hands to one publish call; an excluding publish is a per-socket
 			// walk there that the family never sees, so it reports none here.
 			if (excludeWs === null) counters.publishOutcomeHook?.((walked & FANOUT_REACHED) !== 0);
-			if (relayed) batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
+			let relayAdmitted = false;
+			if (relayed) {
+				if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope, relayCap, relayEvent);
+				batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
+			}
+			if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
 			return (walked & FANOUT_SENT) !== 0 || relayed;
 		}
 
@@ -1010,18 +1166,26 @@ export const platform = {
 				// did find no subscribers, which is what `no_subscribers` says.
 				// Reporting one merged outcome here would make this lane the only
 				// one that answers a different question from the rest.
+				let binSent = false;
 				if (id !== undefined) {
 					const walkedBin = fanOutCohort(bin, buildBinaryFrame(wire.schemaVersion, id, seq ?? 0, payload), true, compress);
+					binSent = (walkedBin & FANOUT_SENT) !== 0;
 					counters.publishOutcomeHook?.((walkedBin & FANOUT_REACHED) !== 0);
 				}
 				const walkedJson = fanOutCohort(json, envelope, false, compress);
+				const jsonSent = (walkedJson & FANOUT_SENT) !== 0;
 				counters.publishOutcomeHook?.((walkedJson & FANOUT_REACHED) !== 0);
 				// Cross-worker subscribers: each receiving worker re-derives the
 				// shared codec from its registry (relayPublishWire) and runs ITS
 				// OWN cohort split with its own server-wide id, so the
 				// single-instance path needs no cross-worker id sharing.
-				if (relayed) batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
-				return true;
+				let relayAdmitted = false;
+				if (relayed) {
+					if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope, relayCap, relayEvent);
+					batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
+				}
+				if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
+				return isRelay ? (binSent || jsonSent) : true;
 			}
 			// The one egress charge for this logical publish. With a capable
 			// connection live and a payload the codec accepted, the walk's
@@ -1043,39 +1207,50 @@ export const platform = {
 			if (payload == null && excludeWs === null) {
 				const walked = fanOut(topic, envelope, null, compress);
 				counters.publishOutcomeHook?.((walked & FANOUT_REACHED) !== 0);
-				if (relayed) batchRelay(topic, envelope, compressIntent, seq);
+				let relayAdmitted = false;
+				if (relayed) {
+					if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope);
+					batchRelay(topic, envelope, compressIntent, seq);
+				}
+				if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
 				return (walked & FANOUT_SENT) !== 0 || relayed;
 			}
+			const subscribers = subscribersOf(topic);
+			let delivered = false;
+			if (subscribers) {
+				const targets = [];
+				for (const rawWs of subscribers) {
+					if (rawWs.readyState !== 1) continue;
+					const facade = wsWrappers.get(rawWs);
+					if (facade && facade !== excludeWs && rawWs !== excludeWs) targets.push(facade);
+				}
+				delivered = deliverStatelessWireFanout(wire, payload, {
+					topic,
+					envelope,
+					seq: seq ?? 0,
+					excludeWs: undefined,
+					connections: targets,
+					ensureId: ensureWireId,
+					isPoisoned: wireStatePoisoned,
+					poison: poisonWireState,
+					compress,
+					counters
+				});
+			}
+			let relayAdmitted = false;
 			if (relayed) {
 				// A declined frame (null payload) declines identically on every
 				// worker, so the codec carry would be dead IPC weight: relay the
 				// envelope alone and let the receivers take their JSON path.
-				if (payload == null) batchRelay(topic, envelope, compressIntent, seq);
-				else batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
+				if (payload == null) {
+					if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope);
+					batchRelay(topic, envelope, compressIntent, seq);
+				} else {
+					if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope, relayCap, relayEvent);
+					batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
+				}
 			}
-			const subscribers = subscribersOf(topic);
-			if (!subscribers) {
-				if (wsDebug && payload != null) logWirePublish(topic, event, payload.length);
-				return relayed;
-			}
-			const targets = [];
-			for (const rawWs of subscribers) {
-				if (rawWs.readyState !== 1) continue;
-				const facade = wsWrappers.get(rawWs);
-				if (facade && facade !== excludeWs && rawWs !== excludeWs) targets.push(facade);
-			}
-			const delivered = deliverStatelessWireFanout(wire, payload, {
-				topic,
-				envelope,
-				seq: seq ?? 0,
-				excludeWs: undefined,
-				connections: targets,
-				ensureId: ensureWireId,
-				isPoisoned: wireStatePoisoned,
-				poison: poisonWireState,
-				compress,
-				counters
-			});
+			if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
 			if (wsDebug && payload != null) logWirePublish(topic, event, payload.length);
 			return delivered || relayed;
 		}
@@ -1085,97 +1260,103 @@ export const platform = {
 		// sizes vary with codec state, and the envelope is both the JSON
 		// degrade form and the stable upper-bound approximation.
 		if (!isRelay) chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
-		if (relayed) batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
 		const subscribers = subscribersOf(topic);
-		if (!subscribers) return relayed;
 		const seqOnWire = seq ?? 0;
 		let delivered = false;
-		// Connections whose onAttach returned null (an older client that
-		// negotiated the stateless schema) share one encode at
-		// `wire.schemaVersion`, memoized by topic-id, so a mixed room keeps
-		// the single-encode fan-out for those clients.
-		let sharedPayload;
-		let sharedEncoded = false;
-		/** @type {Map<number, Uint8Array> | null} */
-		let sharedFrameById = null;
-		for (const rawWs of subscribers) {
-			if (rawWs.readyState !== 1) continue;
-			const facade = wsWrappers.get(rawWs);
-			if (!facade || facade === excludeWs || rawWs === excludeWs) continue;
-			let ud;
-			try { ud = /** @type {any} */ (facade).getUserData(); } catch { counters.closedWsAborts++; continue; }
-			const caps = ud[WS_CAPS];
-			if (!caps || !caps.has(wire.capability)) {
-				if (walkSend(facade, envelope, false, compress)) delivered = true;
-				continue;
-			}
-			const state = ensureWireState(facade, ud, wire);
-			if (state == null) {
-				// A poisoned capability is served exactly like a caps-less
-				// connection: the shared JSON envelope, never binary (see
-				// poisonWireState). Checked only on this null-state branch so
-				// the per-connection hot path pays nothing for it.
-				if (wireStatePoisoned(ud, wire.capability)) {
+		if (subscribers) {
+			// Connections whose onAttach returned null (an older client that
+			// negotiated the stateless schema) share one encode at
+			// `wire.schemaVersion`, memoized by topic-id, so a mixed room keeps
+			// the single-encode fan-out for those clients.
+			let sharedPayload;
+			let sharedEncoded = false;
+			/** @type {Map<number, Uint8Array> | null} */
+			let sharedFrameById = null;
+			for (const rawWs of subscribers) {
+				if (rawWs.readyState !== 1) continue;
+				const facade = wsWrappers.get(rawWs);
+				if (!facade || facade === excludeWs || rawWs === excludeWs) continue;
+				let ud;
+				try { ud = /** @type {any} */ (facade).getUserData(); } catch { counters.closedWsAborts++; continue; }
+				const caps = ud[WS_CAPS];
+				if (!caps || !caps.has(wire.capability)) {
 					if (walkSend(facade, envelope, false, compress)) delivered = true;
 					continue;
 				}
-				// Shared encode-once at the codec's baseline schema version.
-				if (!sharedEncoded) { sharedPayload = wire.encode(event, data, null); sharedEncoded = true; }
-				if (sharedPayload == null) {
+				const state = ensureWireState(facade, ud, wire);
+				if (state == null) {
+					// A poisoned capability is served exactly like a caps-less
+					// connection: the shared JSON envelope, never binary (see
+					// poisonWireState). Checked only on this null-state branch so
+					// the per-connection hot path pays nothing for it.
+					if (wireStatePoisoned(ud, wire.capability)) {
+						if (walkSend(facade, envelope, false, compress)) delivered = true;
+						continue;
+					}
+					// Shared encode-once at the codec's baseline schema version.
+					if (!sharedEncoded) { sharedPayload = wire.encode(event, data, null); sharedEncoded = true; }
+					if (sharedPayload == null) {
+						if (walkSend(facade, envelope, false, compress)) delivered = true;
+						continue;
+					}
+					if (!isUint8Array(sharedPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
+					const id = ensureWireId(facade, ud, topic);
+					if (id === -1) {
+						// Dropped wire-id announce: the client can never resolve
+						// this topic's numeric id, so binary for this capability is
+						// permanently undecodable here. JSON for this frame + poison.
+						poisonWireState(facade, ud, wire.capability);
+						if (walkSend(facade, envelope, false, compress)) delivered = true;
+						continue;
+					}
+					if (sharedFrameById === null) sharedFrameById = new Map();
+					let frame = sharedFrameById.get(id);
+					if (!frame) { frame = buildBinaryFrame(wire.schemaVersion, id, seqOnWire, sharedPayload); sharedFrameById.set(id, frame); }
+					// A dropped shared frame needs no poisoning: the payload was
+					// encoded against no per-connection state, so the client's
+					// decoder stays in sync and the next frame is independent.
+					if (walkSend(facade, frame, true, compress)) delivered = true;
+					continue;
+				}
+				// Per-connection encode against this connection's state, stamped
+				// with the schema version that state negotiated.
+				const payload = wire.encode(event, data, state);
+				if (payload == null) {
 					if (walkSend(facade, envelope, false, compress)) delivered = true;
 					continue;
 				}
-				if (!isUint8Array(sharedPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
+				if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
+				const sv = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
 				const id = ensureWireId(facade, ud, topic);
 				if (id === -1) {
-					// Dropped wire-id announce: the client can never resolve
-					// this topic's numeric id, so binary for this capability is
-					// permanently undecodable here. JSON for this frame + poison.
+					// Dropped wire-id announce (see the shared branch above). The
+					// encode already advanced this connection's codec state for a
+					// frame that will never be sent, which is exactly the desync
+					// poisoning exists for.
 					poisonWireState(facade, ud, wire.capability);
 					if (walkSend(facade, envelope, false, compress)) delivered = true;
 					continue;
 				}
-				if (sharedFrameById === null) sharedFrameById = new Map();
-				let frame = sharedFrameById.get(id);
-				if (!frame) { frame = buildBinaryFrame(wire.schemaVersion, id, seqOnWire, sharedPayload); sharedFrameById.set(id, frame); }
-				// A dropped shared frame needs no poisoning: the payload was
-				// encoded against no per-connection state, so the client's
-				// decoder stays in sync and the next frame is independent.
-				if (walkSend(facade, frame, true, compress)) delivered = true;
-				continue;
+				let result;
+				try {
+					result = /** @type {any} */ (facade).send(buildBinaryFrame(sv, id, seqOnWire, payload), true, compress);
+				} catch {
+					counters.closedWsAborts++;
+					continue;
+				}
+				delivered = true;
+				// A dropped stateful frame desyncs the decoder forever (the encode
+				// above already mutated this connection's dictionary); degrade the
+				// capability to JSON until reconnect.
+				if (result === 2) poisonWireState(facade, ud, wire.capability);
 			}
-			// Per-connection encode against this connection's state, stamped
-			// with the schema version that state negotiated.
-			const payload = wire.encode(event, data, state);
-			if (payload == null) {
-				if (walkSend(facade, envelope, false, compress)) delivered = true;
-				continue;
-			}
-			if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
-			const sv = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
-			const id = ensureWireId(facade, ud, topic);
-			if (id === -1) {
-				// Dropped wire-id announce (see the shared branch above). The
-				// encode already advanced this connection's codec state for a
-				// frame that will never be sent, which is exactly the desync
-				// poisoning exists for.
-				poisonWireState(facade, ud, wire.capability);
-				if (walkSend(facade, envelope, false, compress)) delivered = true;
-				continue;
-			}
-			let result;
-			try {
-				result = /** @type {any} */ (facade).send(buildBinaryFrame(sv, id, seqOnWire, payload), true, compress);
-			} catch {
-				counters.closedWsAborts++;
-				continue;
-			}
-			delivered = true;
-			// A dropped stateful frame desyncs the decoder forever (the encode
-			// above already mutated this connection's dictionary); degrade the
-			// capability to JSON until reconnect.
-			if (result === 2) poisonWireState(facade, ud, wire.capability);
 		}
+		let relayAdmitted = false;
+		if (relayed) {
+			if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope, relayCap, relayEvent);
+			batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
+		}
+		if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
 		return delivered || relayed;
 	},
 
@@ -1262,6 +1443,7 @@ export const platform = {
 		const opts = options == null
 			? options
 			: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };
+		const onCommit = readBatchCommitHook(options);
 		assertBatchSequenceAuthority(opts);
 		if (!Array.isArray(entries) || entries.length === 0) return false;
 		const count = entries.length;
@@ -1335,20 +1517,32 @@ export const platform = {
 				// The entries inherit the decision rather than re-taking it.
 				admitOpts = markAdmitted({ ...(opts || {}) });
 			}
+			const entryRelayed = onCommit !== undefined ? new Array(count) : null;
 			let ok = false;
-			for (let i = 0; i < count; i++) {
-				const entrySeq = entrySeqs === null ? undefined : entrySeqs[i];
-				let per = admitOpts;
-				// An entry's own exclusion overrides the call-level one the
-				// delegated options already carry; a null entry exclusion is
-				// ABSENT (it inherits), matching the stateful lane.
-				if (excludes[i] != null || entrySeq !== undefined) {
-					per = { ...(admitOpts || {}) };
-					if (excludes[i] != null) per.excludeWs = excludes[i];
-					if (entrySeq !== undefined) per.seq = entrySeq;
+			let committed = 0;
+			let failed = false;
+			let failure;
+			try {
+				for (let i = 0; i < count; i++) {
+					const entrySeq = entrySeqs === null ? undefined : entrySeqs[i];
+					let per = admitOpts;
+					// An entry's own exclusion overrides the call-level one the
+					// delegated options already carry; a null entry exclusion is
+					// ABSENT (it inherits), matching the stateful lane.
+					if (excludes[i] != null || entrySeq !== undefined || entryRelayed !== null) {
+						per = { ...(admitOpts || {}) };
+						if (excludes[i] != null) per.excludeWs = excludes[i];
+						if (entrySeq !== undefined) per.seq = entrySeq;
+						if (entryRelayed !== null) per.onCommit = (c) => { entryRelayed[i] = c.relayed; };
+					}
+					ok = builtinPublishWire.call(platform, topic, event, datas[i], wire, per) || ok;
+					committed = i + 1;
 				}
-				ok = this.publishWire(topic, event, datas[i], wire, per) || ok;
+			} catch (error) {
+				failed = true;
+				failure = error;
 			}
+			settleBatchCommits(onCommit, committed, datas, entrySeqs, failed, failure, entryRelayed ?? false);
 			return ok;
 		}
 		const compressIntent = Boolean(opts && opts.compress === true);
@@ -1483,22 +1677,27 @@ export const platform = {
 		// serialised, so an aborted batch never creates the topic's stats.
 		chargePublishEgress(topic, egressTenant, count, deliveries, batchBytes, batchWireBytes);
 		counters.publishCountWindow += count;
-		// Cross-worker relay: one relay envelope per entry, exactly as N
-		// publishWire calls would send - the receive path re-encodes each
-		// entry through publishWire on its own worker, so batching stays a
-		// local egress optimization. The codec carry follows publishWire's
-		// registry gate.
+		// Cross-worker relay and commit report run AFTER the fan-out walk so a
+		// codec exception inside the walk propagates with neither.
 		const relayed = !!(parentPort && !(opts && opts.relay === false));
-		if (relayed) {
-			const relayCap = wire && typeof wire.capability === 'string' && getWireCodec(wire.capability)
-				? wire.capability
-				: undefined;
-			for (let i = 0; i < count; i++) {
-				batchRelay(topic, envelopes[i], compressIntent, seqs[i] === 0 ? null : seqs[i], relayCap,
-					relayCap !== undefined ? event : undefined,
-					relayCap !== undefined ? datas[i] : undefined);
+		const finishStatefulBatch = () => {
+			/** @type {boolean | boolean[]} */
+			let entryRelayed = false;
+			if (relayed) {
+				if (onCommit !== undefined) entryRelayed = new Array(count);
+				const relayCap = wire && typeof wire.capability === 'string' && getWireCodec(wire.capability)
+					? wire.capability
+					: undefined;
+				const ev = relayCap !== undefined ? event : undefined;
+				for (let i = 0; i < count; i++) {
+					if (onCommit !== undefined) /** @type {boolean[]} */ (entryRelayed)[i] = willRelayPublish(topic, envelopes[i], relayCap, ev);
+					batchRelay(topic, envelopes[i], compressIntent, seqs[i] === 0 ? null : seqs[i], relayCap,
+						ev,
+						relayCap !== undefined ? datas[i] : undefined);
+				}
 			}
-		}
+			if (onCommit !== undefined) reportBatchCommits(onCommit, count, datas, entrySeqs, entryRelayed);
+		};
 		// Resume cutover in flight: hold the per-entry JSON envelopes a caps-less
 		// resuming subscriber would receive from this stateful batch.
 		if (resumeBuffers.size > 0) {
@@ -1517,10 +1716,14 @@ export const platform = {
 				counters.publishOutcomeHook?.((walked & FANOUT_REACHED) !== 0);
 				if ((walked & FANOUT_SENT) !== 0) sent = true;
 			}
+			finishStatefulBatch();
 			return sent || relayed;
 		}
 		const subscribers = subscribersOf(topic);
-		if (!subscribers) return relayed;
+		if (!subscribers) {
+			finishStatefulBatch();
+			return relayed;
+		}
 		const capable = capCounts.has(wire?.capability);
 		let delivered = false;
 		for (const rawWs of subscribers) {
@@ -1580,6 +1783,7 @@ export const platform = {
 			});
 			if (result !== 3) delivered = true;
 		}
+		finishStatefulBatch();
 		return delivered || relayed;
 	},
 
@@ -1794,6 +1998,31 @@ export const platform = {
 	},
 
 	/**
+	 * Relay a latest-wins coalesced value across sibling workers without
+	 * delivering to local connections on this worker.
+	 * @param {string} topic
+	 * @param {string} event
+	 * @param {unknown} [data]
+	 * @param {string | null} [coalesceKey]
+	 * @param {{ onCommit?: Function } | undefined} [options]
+	 * @returns {boolean}
+	 */
+	relayCoalesced(topic, event, data, coalesceKey, options) {
+		const onCommit = readCommitHook(options, 'relayCoalesced');
+		envelopePrefix(topic, event);
+		const key = coalesceKey == null ? '' : '' + coalesceKey;
+		if (!parentPort) {
+			if (onCommit !== undefined) onCommit({ relayed: false });
+			return false;
+		}
+		const json = envelopeData(data);
+		const admitted = onCommit !== undefined ? willRelayCoalesced(topic, event, key, json) : true;
+		batchRelayCoalesced(topic, event, key, json);
+		if (onCommit !== undefined) onCommit({ relayed: admitted });
+		return true;
+	},
+
+	/**
 	 * @param {{ windowMs?: number, afterMs?: number, close?: boolean, filter?: (userData: any) => boolean } | undefined} [options]
 	 * @returns {number}
 	 */
@@ -1986,7 +2215,7 @@ export const platform = {
 		// in the pending set and the landing below discards the grant instead
 		// of subscribing.
 		const pendingToken = beginPendingSubscribe(ud, topic, held);
-		const denial = await runUserSubscribeGate(facade, topic);
+		const denial = await runUserSubscribeGate(facade, topic, 'platform');
 		if (denial !== null) {
 			if (settleDeniedSubscribe(ud, topic, pendingToken, subs.has(topic)) === 'deny-unwind') {
 				unwindRevokedMembership(facade, topic);
@@ -2046,7 +2275,7 @@ export const platform = {
 				return 'FORBIDDEN';
 			}
 		}
-		const denial = await runUserSubscribeGate(facade, topic);
+		const denial = await runUserSubscribeGate(facade, topic, requireGrant ? 'observer' : 'check');
 		if (denial !== null) return denial;
 		if (requireGrant) {
 			// Re-read after the async hook: a grant revoked inside that await
@@ -2343,6 +2572,19 @@ export const platform = {
 	hlc: createHlc()
 };
 
+// Captured at platform construction so internal delegation, relay, and
+// deliverReceived invoke the built-in methods directly, never a
+// caller-installed external-bus wrapper on `platform` (which would otherwise
+// double-intercept batch/slow-path calls, loop back onto the bus, or receive
+// private RELAY_RECEIVE symbols).
+const builtinPublish = platform.publish;
+const builtinPublishWire = platform.publishWire;
+const builtinPublishWireBatch = platform.publishWireBatch;
+const builtinBatch = platform.batch;
+const builtinPublishBatched = platform.publishBatched;
+const builtinDeliverReceived = platform.deliverReceived;
+const builtinSendCoalesced = platform.sendCoalesced;
+
 /** @type {((name: string) => object) | null} */
 let _topicHelperCache = null;
 
@@ -2602,7 +2844,7 @@ export function relayPublishWire(topic, event, data, capability, seq, compress) 
 	// decision off on its own: two settings that must agree are one that can
 	// be forgotten, and forgetting this one sends the frame back around the
 	// workers.
-	platform.publishWire(topic, event, data, codec, { compress }, RELAY_RECEIVE, seq);
+	builtinPublishWire.call(platform, topic, event, data, codec, { compress }, RELAY_RECEIVE, seq);
 	return true;
 }
 
@@ -2708,11 +2950,12 @@ export function signalRelayGaps(gaps) {
  * @param {number} [origin] - The sending worker's thread id.
  * @param {number} [ord] - That worker's per-topic relay ordinal for this frame.
  * @param {number} [birth] - When that worker opened this topic's relay stream.
- *   origin/ord/birth are the frame's stream identity: they travel on the wire
- *   for the receiver-side contiguity check the relay format reserves them for,
+ * @param {number} [generation] - Monotonic stream generation for eviction-safe
+ *   reopen tracking. origin/ord/birth/generation are the frame's stream
+ *   identity: they travel on the wire for receiver-side contiguity tracking,
  *   and delivery never depends on them.
  */
-export function relayPublish(topic, envelope, compress, seq, capability, event, data, origin, ord, birth) {
+export function relayPublish(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation) {
 	// Hard tier: a non-string topic or an empty/non-string envelope arriving
 	// from a sibling worker (trusted, same codebase) means the cross-worker
 	// relay serialization is structurally broken - publishing it would
@@ -2737,7 +2980,7 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 	// is dense by construction, so a hole in it is a dropped frame and this
 	// worker can decide that alone.
 	if (streamTracking.enabled) {
-		recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow);
+		recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow, generation);
 	}
 	// Codec-aware relay: a set `capability` always travels with its payload
 	// and only for a codec the origin found in its registry; the gate keys on
@@ -2808,7 +3051,7 @@ export function relayPublishBatched(events, compress) {
 		recordSeen(maxSeenSeq, events[i].topic, events[i].seq, seqBound);
 		if (streamTracking.enabled) {
 			recordOriginStream(originStreams, events[i].topic, events[i].origin, events[i].ord, events[i].birth,
-				relayAttach.at, processMonotonicNow);
+				relayAttach.at, processMonotonicNow, events[i].generation);
 		}
 	}
 
@@ -2847,4 +3090,30 @@ export function relayPublishBatched(events, compress) {
 	counters.publishOutcomeHook?.(reached);
 }
 
-export { hasUserSubscribeHook, runUserSubscribeGate, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS };
+/**
+ * Deliver a relayed latest-wins coalesced value from a sibling worker to each
+ * local subscriber of `topic` via `sendCoalesced`.
+ *
+ * @param {string} topic
+ * @param {string} event
+ * @param {string} key
+ * @param {string} json
+ */
+export function relayPublishCoalesced(topic, event, key, json) {
+	fatal(typeof topic === 'string', 'relay.topic-type', { topic: typeof topic });
+	fatal(typeof event === 'string' && typeof key === 'string' && typeof json === 'string', 'relay.coalesced-frame-type', {
+		event: typeof event, key: typeof key, json: typeof json
+	});
+	if (typeof topic !== 'string' || typeof event !== 'string' || typeof key !== 'string' || typeof json !== 'string') return;
+	const subscribers = subscribersOf(topic);
+	if (!subscribers || subscribers.size === 0) return;
+	const data = JSON.parse(json);
+	for (const rawWs of subscribers) {
+		if (rawWs.readyState !== OPEN) continue;
+		const facade = wsWrappers.get(rawWs);
+		if (!facade) continue;
+		builtinSendCoalesced.call(platform, facade, { key, topic, event, data });
+	}
+}
+
+export { hasUserSubscribeHook, runSubscribeHook, runUserSubscribeGate, reportSubscribeHookError, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS };

@@ -163,6 +163,20 @@ export class RingWriter {
 		return true;
 	}
 
+	/**
+	 * Whether `write()` would admit a frame without overflowing/closing the ring.
+	 * Read-only: never mutates backlog state or invokes `onOverflow`.
+	 * @returns {boolean}
+	 */
+	canWrite() {
+		if (this.closed) return false;
+		if (this.pendingBytes > 0) {
+			if (this._pendingAge() >= this.maxPendingAgeMs) return false;
+			if (this.pendingBytes > this.maxPendingBytes) return false;
+		}
+		return true;
+	}
+
 	/** Wake the reader. One notify covers every write since the last one. */
 	notify() {
 		Atomics.notify(this.i32, WRITE_IDX);
@@ -457,9 +471,15 @@ export class RingReader {
 //   past 2^32 frames, and birth is a fractional-ms clock reading.
 // kind 2 (publish-batched): [u8 flags(bit0 compress)][u32le len][eventsJson]
 //   (its per-event origin/ord/birth ride inside the JSON)
+// kind 3 (publish-coalesced): [u8 flags(0)][u16le topicLen][topic]
+//                          [u16le eventLen][event][u32le keyLen][key]
+//                          [u32le dataLen][dataJson]
+//   No seq and no stream stamps: a coalesced value is latest-wins and
+//   unsequenced, so it takes no place in the topic's relay stream.
 
 const KIND_PUBLISH = 1;
 const KIND_PUBLISH_BATCHED = 2;
+const KIND_PUBLISH_COALESCED = 3;
 
 /**
  * Encode one relayed publish. Field semantics identical to the postMessage
@@ -468,7 +488,7 @@ const KIND_PUBLISH_BATCHED = 2;
  * string); a value that cannot stringify makes this THROW, and the caller
  * falls back to the structured-clone path for that message.
  */
-export function encodePublishFrame(topic, envelope, compress, seq, capability, event, data, origin, ord, birth) {
+export function encodePublishFrame(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation) {
 	const topicB = textEncoder.encode(topic);
 	const envB = textEncoder.encode(envelope);
 	const hasSeq = typeof seq === 'number';
@@ -476,12 +496,15 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 	const eventB = event !== undefined ? textEncoder.encode(event) : null;
 	const dataB = data !== undefined ? textEncoder.encode(JSON.stringify(data)) : null;
 	const hasOrigin = typeof origin === 'number' && typeof ord === 'number' && typeof birth === 'number';
+	const hasGeneration = hasOrigin && Number.isSafeInteger(generation) && generation > 0;
+	if (generation !== undefined && !hasGeneration) throw new RangeError('Relay stream generation must be a positive safe integer with origin metadata');
 	let len = 1 + 1 + 2 + topicB.length + 4 + envB.length;
 	if (hasSeq) len += 8;
 	if (capB !== null) len += 2 + capB.length;
 	if (eventB !== null) len += 2 + eventB.length;
 	if (dataB !== null) len += 4 + dataB.length;
 	if (hasOrigin) len += 4 + 8 + 8;
+	if (hasGeneration) len += 8;
 	const out = new Uint8Array(4 + len);
 	const dv = new DataView(out.buffer);
 	dv.setUint32(0, len, true);
@@ -492,7 +515,8 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 		(capB !== null ? 4 : 0) |
 		(eventB !== null ? 8 : 0) |
 		(dataB !== null ? 16 : 0) |
-		(hasOrigin ? 32 : 0);
+		(hasOrigin ? 32 : 0) |
+		(hasGeneration ? 64 : 0);
 	let o = 6;
 	dv.setUint16(o, topicB.length, true); o += 2;
 	out.set(topicB, o); o += topicB.length;
@@ -507,6 +531,7 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 		dv.setFloat64(o, /** @type {number} */ (ord), true); o += 8;
 		dv.setFloat64(o, /** @type {number} */ (birth), true); o += 8;
 	}
+	if (hasGeneration) { dv.setFloat64(o, generation, true); o += 8; }
 	return out;
 }
 
@@ -524,6 +549,37 @@ export function encodePublishBatchedFrame(events, compress) {
 	out[5] = compress ? 1 : 0;
 	dv.setUint32(6, eventsB.length, true);
 	out.set(eventsB, 10);
+	return out;
+}
+
+/**
+ * Encode one relay-only coalesced value (`platform.relayCoalesced`). `json` is
+ * the value already serialized by the sender, so this never throws on data.
+ * @param {string} topic
+ * @param {string} event
+ * @param {string} key  the caller's coalesce key, '' when none
+ * @param {string} json
+ */
+export function encodePublishCoalescedFrame(topic, event, key, json) {
+	const topicB = textEncoder.encode(topic);
+	const eventB = textEncoder.encode(event);
+	const keyB = textEncoder.encode(key);
+	const dataB = textEncoder.encode(json);
+	const len = 1 + 1 + 2 + topicB.length + 2 + eventB.length + 4 + keyB.length + 4 + dataB.length;
+	const out = new Uint8Array(4 + len);
+	const dv = new DataView(out.buffer);
+	dv.setUint32(0, len, true);
+	out[4] = KIND_PUBLISH_COALESCED;
+	out[5] = 0;
+	let o = 6;
+	dv.setUint16(o, topicB.length, true); o += 2;
+	out.set(topicB, o); o += topicB.length;
+	dv.setUint16(o, eventB.length, true); o += 2;
+	out.set(eventB, o); o += eventB.length;
+	dv.setUint32(o, keyB.length, true); o += 4;
+	out.set(keyB, o); o += keyB.length;
+	dv.setUint32(o, dataB.length, true); o += 4;
+	out.set(dataB, o);
 	return out;
 }
 
@@ -567,6 +623,8 @@ export function decodeRelayFrame(frame) {
 			ord = dv.getFloat64(o, true); o += 8;
 			birth = dv.getFloat64(o, true); o += 8;
 		}
+		let generation;
+		if (flags & 64) { generation = dv.getFloat64(o, true); o += 8; }
 		return {
 			type: 'publish',
 			topic,
@@ -578,13 +636,26 @@ export function decodeRelayFrame(frame) {
 			data,
 			origin,
 			ord,
-			birth
+			birth,
+			generation
 		};
 	}
 	if (kind === KIND_PUBLISH_BATCHED) {
 		const n = dv.getUint32(6, true);
 		const events = JSON.parse(textDecoder.decode(frame.subarray(10, 10 + n)));
 		return { type: 'publish-batched', events, compress: (frame[5] & 1) !== 0 };
+	}
+	if (kind === KIND_PUBLISH_COALESCED) {
+		let o = 6;
+		const topicLen = dv.getUint16(o, true); o += 2;
+		const topic = textDecoder.decode(frame.subarray(o, o + topicLen)); o += topicLen;
+		const eventLen = dv.getUint16(o, true); o += 2;
+		const event = textDecoder.decode(frame.subarray(o, o + eventLen)); o += eventLen;
+		const keyLen = dv.getUint32(o, true); o += 4;
+		const key = textDecoder.decode(frame.subarray(o, o + keyLen)); o += keyLen;
+		const jsonLen = dv.getUint32(o, true); o += 4;
+		const json = textDecoder.decode(frame.subarray(o, o + jsonLen));
+		return { type: 'publish-coalesced', topic, event, key, json };
 	}
 	return null;
 }
