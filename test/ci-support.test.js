@@ -23,7 +23,9 @@ describe('supported runtime and application CI', () => {
 		for (const date of Object.values(support.nodeEol)) expect(date > today, 'Node EOL ' + date).toBe(true);
 		expect(jobs.test.strategy.matrix).toEqual({ node: [support.baseline, ...linux] });
 		expect(jobs.test['runs-on']).toBe('ubuntu-latest');
-		expect(jobs.test.steps.find(s => s.uses?.startsWith('actions/setup-node@')).with['node-version']).toBe('${{ matrix.node }}');
+		const testSetup = jobs.test.steps.find(s => s.uses?.startsWith('actions/setup-node@'));
+		expect(testSetup.with['node-version']).toBe('${{ matrix.node }}');
+		expect(testSetup.with['check-latest']).toBe(true);
 		expect(jobs.test.steps).toContainEqual(expect.objectContaining({ 'working-directory': 'test/fixture', run: 'npm install --no-audit --no-fund' }));
 		expect(jobs.test.steps).toContainEqual(expect.objectContaining({ run: 'npm test', env: { UWS_SRC: '${{ github.workspace }}/uws-oracle' } }));
 		expect(jobs.test.steps).toContainEqual(expect.objectContaining({ with: expect.objectContaining({ repository: 'lanteanio/svelte-adapter-uws', path: 'uws-oracle', 'fetch-depth': 0 }) }));
@@ -50,7 +52,9 @@ describe('supported runtime and application CI', () => {
 	it('executes each consumer profile on each rolling Node line', () => {
 		expect(jobs.peers.strategy.matrix).toEqual({ node: linux, profile: Object.keys(support.profiles) });
 		expect(jobs.peers['runs-on']).toBe('ubuntu-latest');
-		expect(jobs.peers.steps.find(s => s.uses?.startsWith('actions/setup-node@')).with['node-version']).toBe('${{ matrix.node }}');
+		const peersSetup = jobs.peers.steps.find(s => s.uses?.startsWith('actions/setup-node@'));
+		expect(peersSetup.with['node-version']).toBe('${{ matrix.node }}');
+		expect(peersSetup.with['check-latest']).toBe(true);
 		expect(jobs.peers.steps).toContainEqual(expect.objectContaining({ run: 'npm run test:peers -- "${{ matrix.profile }}"' }));
 	});
 

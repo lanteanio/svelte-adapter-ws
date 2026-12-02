@@ -31,6 +31,11 @@ export class Server {
 	async init({ env, read }) { this.read = read; }
 	async respond(request, { platform, getClientAddress }) {
 		const p = new URL(request.url).pathname;
+		if (p === '/api/read') {
+			return new Response(this.read('app.css'), {
+				headers: { 'content-type': 'text/css' }
+			});
+		}
 		return new Response('SSR:' + p, {
 			status: p === '/missing' ? 404 : 200,
 			headers: { 'content-type': 'text/html' }
@@ -295,6 +300,10 @@ describe('adapter build output', () => {
 		const asset = await get('/app.css');
 		expect(asset.status).toBe(200);
 		expect(await asset.text()).toBe('body { margin: 0 }');
+
+		const readAsset = await get('/api/read');
+		expect(readAsset.status).toBe(200);
+		expect(await readAsset.text()).toBe('body { margin: 0 }');
 
 		const welcome = await new Promise((resolve, reject) => {
 			// The same-origin policy compares against the pinned ORIGIN; a

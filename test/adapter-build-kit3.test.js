@@ -28,12 +28,19 @@ const originalCwd = process.cwd();
 const SERVER_SRC = `
 class Server {
 	constructor(manifest) { this.manifest = manifest; }
-	async init({ env }) {
+	async init({ env, read }) {
+		this.read = read;
 		await new Promise((resolve) => setTimeout(resolve, 30));
 		globalThis.__kit3InitEnv = env.KIT3_MODULE_TOKEN;
 	}
 	async respond(request) {
-		return new Response('SSR:' + new URL(request.url).pathname + ':' + this.manifest.appPath, {
+		const pathname = new URL(request.url).pathname;
+		if (pathname === '/api/read') {
+			return new Response(this.read('app.css'), {
+				headers: { 'content-type': 'text/css' }
+			});
+		}
+		return new Response('SSR:' + pathname + ':' + this.manifest.appPath, {
 			headers: { 'content-type': 'text/html' }
 		});
 	}
@@ -80,6 +87,7 @@ function makeKit3Builder() {
 		},
 		writeClient(/** @type {string} */ dest) {
 			mkdirSync(path.join(dest, '_app', 'immutable'), { recursive: true });
+			writeFileSync(path.join(dest, 'app.css'), 'body { margin: 0 }');
 			writeFileSync(path.join(dest, '_app', 'immutable', 'entry.js'), 'export const v = 1;');
 			return [];
 		},
@@ -162,11 +170,12 @@ beforeAll(async () => {
 		`const handler = await import(${JSON.stringify(handlerUrl)});`,
 		"await handler.start('127.0.0.1', 0);",
 		'const port = handler.server.address().port;',
-		"const res = await fetch('http://127.0.0.1:' + port + '/page');",
+		"const res = await fetch('http://127.0.0.1:' + port + '/page', { headers: { connection: 'close' } });",
 		'const body = await res.text();',
+		"const readRes = await fetch('http://127.0.0.1:' + port + '/api/read', { headers: { connection: 'close' } });",
+		'const readBody = await readRes.text();',
 		'await handler.shutdown({ timeoutMs: 2000 });',
-		"console.log('REPORT ' + JSON.stringify({ status: res.status, body, handlerSaw: globalThis.__kit3HandlerSaw, metricsSaw: globalThis.__kit3MetricsSaw, rendererSaw: globalThis.__kit3RendererSaw }));",
-		'process.exit(0);'
+		"console.log('REPORT ' + JSON.stringify({ status: res.status, body, readStatus: readRes.status, readBody, handlerSaw: globalThis.__kit3HandlerSaw, metricsSaw: globalThis.__kit3MetricsSaw, rendererSaw: globalThis.__kit3RendererSaw }));"
 	].join('\n');
 	const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
 		cwd: appDir,
@@ -207,6 +216,8 @@ describe('adapter build against a SvelteKit 3 builder', () => {
 	it('serves SSR through the generated server instance', () => {
 		expect(report.status, JSON.stringify(report)).toBe(200);
 		expect(report.body).toBe('SSR:/page:_app');
+		expect(report.readStatus, JSON.stringify(report)).toBe(200);
+		expect(report.readBody).toBe('body { margin: 0 }');
 	});
 
 	it('evaluates the WebSocket handler module after SvelteKit initialization', () => {

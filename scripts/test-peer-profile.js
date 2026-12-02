@@ -4,7 +4,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import support from '../.github/ci-support.json' with { type: 'json' };
 
 const profile = support.profiles[process.argv[2]];
@@ -39,12 +39,24 @@ try {
 		assert.ok(selector.endsWith('.x') ? version.split('.')[0] === selector.split('.')[0] : version === selector, name + '@' + version + ' did not match ' + selector);
 		console.log(name + '@' + version);
 	}
+	// `$app/server` read() was added in SvelteKit 2.4.0; older Kit 2 floors
+	// still exercise the generated createReadableStream directly in smoke.mjs.
+	const [kitMajor, kitMinor] = lock.packages['node_modules/@sveltejs/kit'].version.split('.').map(Number);
+	if (!kit3 && kitMajor === 2 && kitMinor < 4) {
+		rmSync(join(app, 'src/routes/read-asset'), { recursive: true, force: true });
+	}
 	// The adapter must use the selected transport as well as the fixture's client.
 	const require = createRequire(join(app, 'package.json'));
 	assert.equal(createRequire(require.resolve('svelte-adapter-ws')).resolve('ws'), require.resolve('ws'));
 	npm('exec', '--', 'vite', 'build');
+	if (kit3) {
+		const { createReadableStream } = await import(pathToFileURL(join(app, 'build/server/kit-node.js')).href);
+		const expected = readFileSync(join(app, 'src/app.html'), 'utf8');
+		const actual = await new Response(createReadableStream(join(app, 'src/app.html'))).text();
+		assert.equal(actual, expected, 'generated createReadableStream did not return expected bytes');
+	}
 	execFileSync(process.execPath, ['smoke.mjs'], { cwd: app, stdio: 'inherit' });
-	if (kit3) execFileSync(process.execPath, ['smoke.mjs', '--dev'], { cwd: app, stdio: 'inherit' });
+	execFileSync(process.execPath, ['smoke.mjs', '--dev'], { cwd: app, stdio: 'inherit' });
 } finally {
 	rmSync(app, { recursive: true, force: true, maxRetries: 5 });
 }

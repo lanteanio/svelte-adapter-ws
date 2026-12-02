@@ -121,9 +121,9 @@ Linux CI runs the full runtime suite and the pinned lead parity oracle on Node
 application also runs on Windows and Linux with Node 22.
 
 On each rolling Node line, CI installs the adapter in clean applications,
-builds them, and checks server-rendered HTML and a WebSocket round trip.
-Kit 3 also exercises development mode. An `x` selects the latest release in
-the indicated major.
+builds them, and checks server-rendered HTML, built asset reads, and a
+WebSocket round trip in both production and development mode. An `x` selects
+the latest release in the indicated major.
 
 | Profile | SvelteKit | Svelte | Vite | Vite plugin for Svelte | ws |
 |---|---|---|---|---|---|

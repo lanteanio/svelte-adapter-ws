@@ -1,10 +1,14 @@
+import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { createServer } from 'node:net';
+import { existsSync } from 'node:fs';
+import { createServer as createNetServer } from 'node:net';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 
 async function freePort() {
-	const server = createServer();
+	const server = createNetServer();
 	server.listen(0, '127.0.0.1');
 	await once(server, 'listening');
 	const address = server.address();
@@ -19,7 +23,7 @@ function waitForFrame(ws, predicate, label) {
 		const timer = setTimeout(() => {
 			cleanup();
 			rejectFrame(new Error('timed out waiting for ' + label));
-		}, 5000);
+		}, 10000);
 		function cleanup() {
 			clearTimeout(timer);
 			ws.off('message', onMessage);
@@ -51,14 +55,18 @@ function waitForFrame(ws, predicate, label) {
 	});
 }
 
+// Keep the caller's fetch; Kit's dev runtime instruments global fetch for SSR.
+const fetchHTTP = globalThis.fetch;
+const dev = process.argv.includes('--dev');
+
 async function waitForHttp(url, child, diagnostics) {
-	const deadline = Date.now() + 10000;
+	const deadline = Date.now() + 20000;
 	while (Date.now() < deadline) {
-		if (child.exitCode !== null) {
+		if (child && child.exitCode !== null) {
 			throw new Error('fixture server exited before HTTP was ready\n' + diagnostics());
 		}
 		try {
-			const response = await fetch(url, { signal: AbortSignal.timeout(1000) });
+			const response = await fetchHTTP(url, { signal: AbortSignal.timeout(1000) });
 			if (response.ok) return response;
 		} catch {
 			// Startup is expected to refuse connections briefly.
@@ -69,30 +77,51 @@ async function waitForHttp(url, child, diagnostics) {
 }
 
 const port = await freePort();
+const origin = 'http://127.0.0.1:' + port;
 let output = '';
-const child = spawn(process.execPath, ['build/index.js'], {
-	env: {
-		...process.env,
-		HOST: '127.0.0.1',
-		PORT: String(port),
-		ORIGIN: 'http://127.0.0.1:' + port
-	},
-	stdio: ['ignore', 'pipe', 'pipe'],
-	windowsHide: true
-});
-child.stdout.on('data', (chunk) => { output += chunk; });
-child.stderr.on('data', (chunk) => { output += chunk; });
-
+let server;
+let child;
 let socket;
+
 try {
-	const response = await waitForHttp('http://127.0.0.1:' + port + '/', child, () => output);
+	if (dev) {
+		const { createServer } = await import('vite');
+		server = await createServer({ server: { host: '127.0.0.1', port, strictPort: true } });
+		await server.listen();
+	} else {
+		const { createReadableStream } = await import(pathToFileURL(resolve('build/server/kit-node.js')).href);
+		const streamed = (await new Response(createReadableStream(resolve('src/read-probe.txt'))).text()).replace(/\r\n/g, '\n');
+		assert.equal(streamed, 'kit2-read-probe-ok\n', 'generated createReadableStream did not return expected bytes');
+
+		child = spawn(process.execPath, ['build/index.js'], {
+			env: {
+				...process.env,
+				HOST: '127.0.0.1',
+				PORT: String(port),
+				ORIGIN: origin
+			},
+			stdio: ['ignore', 'pipe', 'pipe'],
+			windowsHide: true
+		});
+		child.stdout.on('data', (chunk) => { output += chunk; });
+		child.stderr.on('data', (chunk) => { output += chunk; });
+	}
+
+	const response = await waitForHttp(origin + '/', child, () => output);
 	const html = await response.text();
 	if (!html.includes('Svelte 4 fixture') || !html.includes('id="store">none')) {
 		throw new Error('SSR did not render the Svelte 4 data/store contract');
 	}
 
+	if (existsSync(resolve('src/routes/read-asset/+server.js'))) {
+		const assetRes = await fetchHTTP(origin + '/read-asset', { signal: AbortSignal.timeout(5000) });
+		assert.equal(assetRes.status, 200, 'read(asset) route status: ' + assetRes.status);
+		const assetText = (await assetRes.text()).replace(/\r\n/g, '\n');
+		assert.equal(assetText, 'kit2-read-probe-ok\n', 'read(asset) route did not return expected asset bytes');
+	}
+
 	socket = new WebSocket('ws://127.0.0.1:' + port + '/ws', {
-		headers: { Origin: 'http://127.0.0.1:' + port }
+		headers: { Origin: origin }
 	});
 	await once(socket, 'open', { signal: AbortSignal.timeout(10000) });
 	const subscribed = waitForFrame(
@@ -112,15 +141,15 @@ try {
 	);
 	socket.send(JSON.stringify({ type: 'fixture-publish', payload: { profile: 'svelte4' } }));
 	await delivered;
-	console.log('svelte4 smoke OK: SSR/store + WebSocket roundtrip');
+	console.log('kit2 ' + (dev ? 'dev' : 'production') + ' smoke OK: SSR/store + asset read + WebSocket roundtrip');
 } finally {
-	socket?.close();
-	child.kill('SIGTERM');
-	if (child.exitCode === null) {
-		await Promise.race([
-			once(child, 'exit'),
-			new Promise((resolveWait) => setTimeout(resolveWait, 5000).unref())
-		]);
+	socket?.terminate();
+	await server?.close();
+	if (child && child.exitCode === null) {
+		const exited = once(child, 'exit');
+		child.kill('SIGTERM');
+		const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
+		timer.unref();
+		try { await exited; } finally { clearTimeout(timer); }
 	}
-	if (child.exitCode === null) child.kill('SIGKILL');
 }

@@ -27,6 +27,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+          check-latest: true
       - name: Install npm
         run: npm install --global npm@11.8.0 --no-audit --no-fund
       - name: Install project dependencies
@@ -62,6 +63,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
+          check-latest: true
       - name: Install npm
         run: npm install --global npm@11.8.0 --no-audit --no-fund
       - name: Build and boot the consumer
