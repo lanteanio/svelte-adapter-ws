@@ -49,7 +49,7 @@
 		"src/client-connection.js": "34d06e7",
 		"test/client-managed-authority.test.js": "b5c336f",
 		"test/client-throttle-budget.test.js": "9681fd4",
-		"test/surface-policy-parity.test.js": "6360dac",
+		"test/surface-policy-parity.test.js": "e3235c94",
 		"src/plugins/presence/server.js": "3c059676",
 		"src/plugins/presence/server.d.ts": "3c059676",
 		"test/presence-unicode-key.test.js": "aec3b9e",

@@ -1,42 +1,28 @@
-// The oracle that stops the socket surfaces diverging again.
+// The production, testing and dev socket surfaces share policy decisions.
 //
-// WHY A SOURCE SCAN. `src/runtime/handler.js` (production), `src/testing.js`
-// (the published `svelte-adapter-ws/testing` server) and `src/vite.js` (the
-// dev server) each own their own plumbing, so no behavioural test can cheaply
-// prove they make the SAME decision in every configuration - and behavioural
-// tests are exactly what missed this class repeatedly. Every divergence found
-// in this area was found by reading the files side by side:
+// Each surface owns its transport plumbing. This scan verifies that every
+// subscription lane delegates its decisions to the shared policy, including
+// plugin-owned joins, revoked-topic recovery, gap fill and subscription caps.
+// Behavioural cases exercise the outcomes; the scan checks delegation across
+// configurations and equivalent spellings of the same decision.
 //
-//   - the plugin-owned carve-out reached the batch path on all three surfaces
-//     and the single path on one, so a documented group join worked or failed
-//     depending on microtask coalescing;
-//   - the recover guard reached two surfaces of three, so the test server
-//     served a revoked topic's replay history and denied the subscribe after;
-//   - the gap-fill fall-through reached one surface, so a regression test
-//     written against the documented harness passed against the old behaviour;
-//   - the same decision was spelled `isNew` in one file and `!subs.has(topic)`
-//     in another, which is how it drifted unnoticed in the first place.
+// WHY EVERYTHING HERE RESOLVES THROUGH THE AST AND THE IMPORT BINDING. Each
+// weaker form of this check has a cheap way to pass while a surface computes
+// its own answer:
 //
-// WHY EVERYTHING HERE RESOLVES THROUGH THE AST AND THE IMPORT BINDING. This
-// file has been defeated twice by adversarial review, and the second time was
-// worse than the first:
+//   - Asserting that a surface merely CONTAINS a call to each predicate passes
+//     when one lane calls it and three other lanes do not.
 //
-//   v1 asserted a surface merely CONTAINED a call to each predicate. One call
-//   in the single lane satisfied it while three other lanes had none.
+//   - Scanning lines for known inline spellings misses any expression wrapped
+//     across two lines - and these call sites sit at eight tabs of
+//     indentation, so wrapping is the NATURAL formatting, not a contrivance.
 //
-//   v2 scanned lines for a list of known inline spellings. Wrapping any
-//   expression across two lines evaded every pattern at once - and these call
-//   sites sit at eight tabs of indentation, so wrapping is the NATURAL
-//   formatting, not a contrivance. One pattern could never fire at any of the
-//   three sites it was written for.
-//
-//   v3 (AST rules, but text everywhere else) was defeated in minutes: the
-//   import check was `src.includes('subscribe-policy.js')`, which a COMMENT
-//   satisfies, and the call counts were `src.split(fn).length - 1`, which
-//   comments and dead code satisfy. A reviewer deleted the import from
-//   `src/vite.js`, gave the dev surface its own local copies of all five
-//   predicates, left one comment mentioning the path, and every oracle in the
-//   project stayed green. That is the pre-extraction state exactly.
+//   - Text checks next to AST rules pass on comments and dead code: an import
+//     check of `src.includes('subscribe-policy.js')` is satisfied by a
+//     COMMENT, and a call count of `src.split(fn).length - 1` by comments and
+//     dead code. Deleting the import from `src/vite.js`, giving the dev
+//     surface local copies of all five predicates and leaving one comment
+//     that mentions the path would keep every such oracle green.
 //
 // So: a call counts only when the callee RESOLVES TO THE IMPORT. A surface must
 // import the policy through a real ImportDeclaration, unaliased, and may not
@@ -49,10 +35,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'acorn';
 
-// ONE list. `SURFACES` and a separate file list used to sit side by side here,
-// and they drifted: production's `platform.js` was counted but never scanned,
-// so its `platform.subscribe` lane sat with two raw cap comparisons while the
-// same lane on the other two surfaces asked the policy.
+// Use one file list for both call counts and source scans so every surface's
+// subscription lanes receive the same checks, including platform helpers.
 const SURFACES = [
 	{
 		label: 'production',
@@ -63,12 +47,11 @@ const SURFACES = [
 	{ label: 'the dev plugin', files: ['src/vite.js'] }
 ];
 
-// Files that decide subscribes without being a surface. `ws-symbols.js` holds
-// the plugin lane (`trackedSubscribe`) and carried its own copy of the cap;
-// `state.js` and `subscribe-hooks.js` hold the two AXES every gate reads
-// (`subscribeAuth` and `hasUserSubscribeHook`), so a re-derivation hidden there
-// would be invisible while looking exactly like the shared decision; `caps.js`
-// is where the cap value itself lives.
+// Shared subscription helpers also delegate cap decisions to the policy.
+// ws-symbols.js owns trackedSubscribe; state.js and subscribe-hooks.js supply
+// subscribeAuth and hasUserSubscribeHook; caps.js defines the cap value.
+// Scanning these helpers prevents a surface from hiding a private decision
+// behind a shared import.
 const SHARED = [
 	'src/runtime/utils/ws-symbols.js',
 	'src/runtime/handler/state.js',
@@ -78,10 +61,8 @@ const SHARED = [
 const POLICY = 'src/runtime/utils/subscribe-policy.js';
 const SUBSCRIPTION_CAP = 65_536;
 const POLICY_NAMES = [
-	// Not a subscribe decision: the shape of the pre-parsed envelope the app
-	// hook is handed. Listed because it is the same class of defect - three
-	// surfaces answering one question, and production answered it differently
-	// for an array, so an app saw one shape in dev and another in production.
+	// The pre-parsed envelope shape handed to the app hook must also agree
+	// across all three surfaces, including whether arrays carry an envelope.
 	'carriesPreParsedEnvelope',
 	'deniesWireSystemTopicSubscribe',
 	'deniesWireSubscribePreHook',
@@ -117,8 +98,8 @@ function jsFiles(dir, prefix = dir) {
  * Every node paired with its ancestor chain, nearest first.
  *
  * Hand-rolled because acorn-walk is not a dependency. Note the thing that must
- * NOT be hand-rolled: a JS SCANNER. One previously read `/['"]/` as a string
- * opening and ate 42,000 characters of a source file. Parsing is acorn's job.
+ * NOT be hand-rolled: a JS SCANNER. A regular expression such as `/['"]/`
+ * contains quotes without opening a string. Parsing is acorn's job.
  * @param {string} src
  */
 function nodesWithAncestors(src) {
@@ -422,22 +403,37 @@ function objectField(node, name) {
 	return fields.length === 1 ? fields[0].value : null;
 }
 
-/** Nearest same-function initializer visible before one identifier use. */
-function bindingInitializer(nodes, name, owner, before) {
-	let found = null;
-	for (const entry of nodes) {
-		const { node, ancestors } = entry;
-		if (node.end > before || nearestFunction(ancestors) !== owner) continue;
-		let value = null;
-		if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.id.name === name) {
-			value = node.init;
-		} else if (node.type === 'AssignmentExpression' && node.left?.type === 'Identifier' && node.left.name === name) {
-			value = node.right;
+/**
+ * Every initializer and assignment of each name, in source order, with the
+ * function that owns it. Compound assignments such as `r += 3` are included,
+ * and the resolvers follow their right-hand side whatever the operator. Built
+ * once per parsed file, because the alias resolvers ask for one name per
+ * identifier they follow, and a scan of every node per question makes the
+ * whole-file oracles quadratic in module size.
+ */
+const bindingInitializerCache = new WeakMap();
+function bindingInitializers(nodes) {
+	let byName = bindingInitializerCache.get(nodes);
+	if (byName !== undefined) return byName;
+	byName = new Map();
+	const add = (name, node, ancestors, value) => {
+		if (!byName.has(name)) byName.set(name, []);
+		byName.get(name).push({ node, value, owner: nearestFunction(ancestors) });
+	};
+	for (const { node, ancestors } of nodes) {
+		if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier') {
+			if (node.init !== null) add(node.id.name, node, ancestors, node.init);
+		} else if (node.type === 'AssignmentExpression' && node.left?.type === 'Identifier') {
+			add(node.left.name, node, ancestors, node.right);
 		} else if (node.type === 'VariableDeclarator' && node.id?.type === 'ObjectPattern' && node.init !== null) {
-			const property = node.id.properties.find((candidate) =>
-				candidate.type === 'Property' && candidate.value?.type === 'Identifier' && candidate.value.name === name);
-			if (property !== undefined) {
-				value = {
+			// Only the first property that binds a name is indexed, so a repeated
+			// name resolves to its first match. JavaScript itself lets the last
+			// one win (`var { z, w: z } = o` leaves z as o.w).
+			const bound = new Set();
+			for (const property of node.id.properties) {
+				if (property.type !== 'Property' || property.value?.type !== 'Identifier' || bound.has(property.value.name)) continue;
+				bound.add(property.value.name);
+				add(property.value.name, node, ancestors, {
 					type: 'MemberExpression',
 					object: node.init,
 					property: property.key,
@@ -446,10 +442,20 @@ function bindingInitializer(nodes, name, owner, before) {
 					start: node.init.start,
 					end: node.end,
 					loc: node.loc
-				};
+				});
 			}
 		}
-		if (value !== null && (found === null || node.start > found.node.start)) found = { node, value };
+	}
+	bindingInitializerCache.set(nodes, byName);
+	return byName;
+}
+
+/** Nearest same-function initializer visible before one identifier use. */
+function bindingInitializer(nodes, name, owner, before) {
+	let found = null;
+	for (const entry of bindingInitializers(nodes).get(name) ?? []) {
+		if (entry.node.end > before || entry.owner !== owner) continue;
+		if (found === null || entry.node.start > found.node.start) found = entry;
 	}
 	return found?.value ?? null;
 }
@@ -950,7 +956,7 @@ function ast(f) {
 	return parsed.get(f);
 }
 
-describe('the oracle itself rejects the padding classes found by review', () => {
+describe('the oracle itself rejects padded call sites', () => {
 	it('finds policy-name shadows in parameters and destructuring patterns', () => {
 		const nodes = nodesWithAncestors(`
 			function shadow({ deniesWireSubscribePreHook }, [recoverIsRevoked], exceedsSubscriptionCap) {
@@ -989,7 +995,7 @@ describe('the oracle itself rejects the padding classes found by review', () => 
 		expect(realCallCount(nodes, imports, 'deniesWireSubscribePreHook', reachableFunctions(nodes))).toBe(1);
 	});
 
-	it('rejects the reviewed inert cap call plus constant-expression private decision', () => {
+	it('rejects an inert cap call beside a constant-expression private decision', () => {
 		const nodes = nodesWithAncestors(`
 			export function subscribe(ud, topic) {
 				const subs = ud[WS_SUBSCRIPTIONS];
@@ -1131,7 +1137,7 @@ describe('every socket surface routes its subscribe decisions through the shared
 			expect(
 				importing.length,
 				`${label} must have an ImportDeclaration from subscribe-policy.js in one of ${files.join(', ')} - ` +
-				'a mention in a comment is not an import, and that is exactly how this check was defeated before'
+				'a mention in a comment is not an import'
 			).toBeGreaterThan(0);
 
 			// Aliasing would put every name-keyed rule below out of reach.
@@ -1143,8 +1149,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 
 		it(`${label} does not redeclare a policy name in any binding position`, () => {
 			// A local `function exceedsSubscriptionCap(...)` would satisfy every
-			// call count while the real decision never runs. This is the shape a
-			// reviewer used to give the dev surface private copies of all five.
+			// call count while the real decision never runs, which is what a
+			// surface with private copies of all five would look like.
 			for (const f of files) {
 				const { locals } = ast(f);
 				const shadowed = POLICY_NAMES.filter((n) => locals.has(n));
@@ -1166,9 +1172,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 		});
 	}
 
-	// COUNTS, not presence - and REAL calls, not text. v1 asserted only that a
-	// surface contained a call to each predicate, and one call in the single
-	// lane satisfied it while three other lanes had none.
+	// Count real calls per lane: one call to each predicate in a single lane
+	// does not prove that the other lanes consult it.
 	//
 	// The numbers are the counts the lanes actually have. Raise them when a
 	// surface gains a lane; NEVER lower one to clear a red - a red here means a
@@ -1238,12 +1243,10 @@ describe('every socket surface routes its subscribe decisions through the shared
 
 	// The enrolment machinery is the revocation guard rather than a policy
 	// decision, so it is counted by name across the surface's files. These are
-	// the REAL counts, asserted as EQUALITY: the previous global minimum of 11
-	// carried two of slack on production and testing, and a reviewer deleted the
-	// batch lane's revocation guard outright while this file stayed green; a
-	// floor also stays green when a NEW enroller appears without its own
-	// settle discipline, which is precisely how the observer lane in
-	// ws-symbols.js shipped without the held seed or a denial-exit reading. An
+	// the REAL counts, asserted as EQUALITY: a global minimum leaves slack, so
+	// a lane's revocation guard can be deleted outright while this file stays
+	// green, and a floor also stays green when a NEW enroller appears without
+	// its own settle discipline (the held seed and the denial-exit reading). An
 	// exact count forces every added or removed call site through this table.
 	// The held-at-landing branches settle through settleHeldSubscribe - the
 	// plain settle cannot read the membership's provenance there - and the
@@ -1254,8 +1257,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// and stays green otherwise.
 	//
 	// The shared row is the enrolment that lives OUTSIDE the surfaces: the
-	// observer lane (authorizeDerivedSubscribe) begins, settles and reads its
-	// denial provenance in ws-symbols.js itself, and trackedUnsubscribe
+	// observer authorization and pending tap installation each begin a token.
+	// Both use closeEnrolment to settle and read denial provenance. trackedUnsubscribe
 	// tombstones there. The per-surface rows cannot see it, so it is counted
 	// where it lives.
 	// Each single wire lane also settles three held/recover refusals: the
@@ -1263,7 +1266,7 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// The test server final gate now settles without granting, as production
 	// does; the dev lane keeps that refusal in its shared landing branch.
 	const ENROLMENT = [
-		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 1 },
+		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 2 },
 		// Each surface also settles a denial when strict policy arms during awaited resume.
 		{ fn: 'settlePendingSubscribe', production: 7, testing: 7, dev: 7, shared: 1 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
@@ -1429,13 +1432,11 @@ describe('no surface re-derives a decision the policy owns', () => {
 	});
 
 	it.each(CAP_DECISION_FILES)('%s has no private ordered decision on subscription membership size', (file) => {
-		// The surface-scoped rule above cannot see a helper the surface hands
-		// its userData to: `const ud = ws.getUserData()` then
-		// `ud[WS_SUBSCRIPTIONS].size >= 500` in any src file was invisible to
-		// every rule (the repo-wide rule is value-specific to the cap constant,
-		// and the escape tracker has no CallExpression branch). This rule is
-		// threshold-agnostic and repo-wide, so a private cap of ANY value in
-		// ANY shipped module is an offense, wherever the Set came from.
+		// A surface can pass userData to a helper that compares subscription
+		// membership against a private threshold. Scan every shipped module
+		// regardless of the threshold value or where the Set comes from;
+		// surface-local tracking and comparisons to the cap constant alone
+		// cannot cover that helper.
 		const offenders = privateSubscriptionOrderOffenders(ast(file).nodes, file);
 		expect(
 			offenders,
@@ -1476,9 +1477,9 @@ describe('no surface re-derives a decision the policy owns', () => {
 	// computing the answer itself, whatever the spelling - `>=`, `> max - 1`,
 	// operands swapped, a hoisted local, or wrapped across lines.
 	//
-	// Note `max:` specifically, not "anywhere inside the call": the previous
-	// version exempted any node nested in an argument, which let a reviewer
-	// smuggle the whole comparison in as a different property -
+	// Note `max:` specifically, not "anywhere inside the call": exempting any
+	// node nested in an argument would admit the whole comparison as a
+	// different property -
 	// `exceedsSubscriptionCap({ held: subs.size >= MAX_..., size: 0, max: 1 })`.
 	for (const file of CAP_DECISION_FILES) {
 		it(`${file} reads the subscription cap only as exceedsSubscriptionCap's max`, () => {
@@ -1520,7 +1521,7 @@ describe('no surface re-derives a decision the policy owns', () => {
 				.map(({ node }) => `${file}:${node.loc.start.line}`);
 			expect(
 				offenders,
-				`the reviewed cap value must enter through MAX_SUBSCRIPTIONS_PER_CONNECTION, not a local copy: ${offenders.join(', ')}`
+				`the cap value must enter through MAX_SUBSCRIPTIONS_PER_CONNECTION, not a local copy: ${offenders.join(', ')}`
 			).toEqual([]);
 		});
 	}
@@ -1531,7 +1532,7 @@ describe('no surface re-derives a decision the policy owns', () => {
 	// itself as the way to disable it: raising caps.js to a number no connection
 	// can ever hit removes the limit while every other rule in this file stays
 	// green. Moving the cap is a deliberate act and must move this line with it.
-	it('the cap constant is one numeric literal, pinned at its reviewed value', async () => {
+	it('the cap constant is one numeric literal, pinned at its documented value', async () => {
 		const src = read('src/runtime/utils/caps.js');
 		const declared = [...src.matchAll(/export const MAX_SUBSCRIPTIONS_PER_CONNECTION\s*=\s*([^;]+);/g)];
 		expect(
@@ -1559,16 +1560,15 @@ describe('no surface re-derives a decision the policy owns', () => {
 	// THE PLUGIN CARVE-OUT. It stands the wire gate aside, and is safe only
 	// because deniesWireSubscribeLanding re-tests real membership behind it. A
 	// surface applying it builds its own exemption with nothing guaranteed to
-	// re-check - which, on the observer gate and the client-named resume filter,
-	// served a private group's buffered history to any client that named it.
+	// re-check. An observer gate or client-named resume filter with that
+	// exemption could expose a private group's history to a client naming it.
 	for (const file of SCANNED) {
 		it(`${file} does not apply the plugin-owned carve-out itself`, () => {
 			const { nodes } = ast(file);
 			const offenders = [];
 			for (const { node, ancestors } of nodes) {
-				// Same aliased-import ban the cap rule has: `import
-				// { isPluginOwnedTopic as _owned }` reintroduced the historical
-				// hole at the batch landing while every rule stayed green.
+				// An aliased import can bypass identifier-name checks, so the
+				// plugin predicate has the same alias ban as the cap predicate.
 				if (node.type === 'ImportSpecifier' && node.imported?.name === 'isPluginOwnedTopic') {
 					if (node.local?.name !== 'isPluginOwnedTopic') offenders.push(`${file}:${node.loc.start.line} (aliased import)`);
 					continue;
