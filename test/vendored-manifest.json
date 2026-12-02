@@ -1324,6 +1324,22 @@
 			{
 				"lead": "// that runs over real uWS, but over an in-memory app under a virtual clock and a\n",
 				"ours": "// that runs over the real node:http + ws transport, but over an in-memory app\n// under a virtual clock and a\n"
+			},
+			{
+				"lead": "\t\t\tprotection: config.protection,\n\t\t\t__processId: simProcessId(seed),\n\t\t\t__app: app,\n",
+				"ours": "\t\t\tprotection: config.protection,\n\t\t\t__app: app,\n"
+			},
+			{
+				"lead": "\tawait api.advance();\n}\n\n/**\n * The simulated process's platform.processId: drawn from its own stream derived\n * from the seed, so it reproduces for a seed and reading it never shifts the\n * seam's uuid stream that framework code draws from.\n * @param {string} seed\n * @returns {string}\n */\nfunction simProcessId(seed) {\n\treturn createSeededRng(seed + ':process-id').uuid();\n}\n\n/**",
+				"ours": "\tawait api.advance();\n}\n\n/**"
+			},
+			{
+				"lead": "\tconst relayRng = createSeededRng(seed + ':relay');\n\tconst processId = simProcessId(seed);\n\tconst busMetrics = { forwarded: 0, delivered: 0, dropped: 0 };\n",
+				"ours": "\tconst relayRng = createSeededRng(seed + ':relay');\n\tconst busMetrics = { forwarded: 0, delivered: 0, dropped: 0 };\n"
+			},
+			{
+				"lead": "\t\t\t\tprotection: config.protection,\n\t\t\t\t// Every worker of the simulated process, and every respawn,\n\t\t\t\t// reports one platform.processId, as the production primary\n\t\t\t\t// hands one to all of its workers.\n\t\t\t\t__processId: processId,\n\t\t\t\t__app: app,\n",
+				"ours": "\t\t\t\tprotection: config.protection,\n\t\t\t\t__app: app,\n"
 			}
 		]
 	},
@@ -1824,6 +1840,10 @@
 			{
 				"lead": "  depends on it with\n  `dependsOnReceiverLimit`: a receiver configured higher accepts a length the\n  file refuses, one at the 125-byte floor refuses a long close reason for its\n  length first, and every such behaviour is conformant.\n\nA third-party implementer can validate captured frames against the\n[protocol schema](../protocol.schema.json) with any JSON Schema validator, and replay these\n",
 				"ours": "  depends on it with\n  `dependsOnReceiverLimit`: a receiver configured higher accepts a length the\n  file refuses, one at the 125-byte floor refuses a long close reason for its\n  length first, and every such behaviour is conformant. `recoveryTruncation`\n  describes messages rather than bytes: each case is a transcript of the\n  client's requests, each with the topics it opens a recovery window for, and\n  the messages the server would write if none were too large to send, followed\n  by the messages it does write (section 15.1). Each answer names the request\n  it answers, since a `resumed` carries no correlation of its own, and in a\n  transcript a `__replay:{topic}` event of a resume's own gap-fill names that\n  request (`fills`), with or without a `reqId`; the standalone `truncated`\n  events the rule adds name none. `relayedGame` marks a live relayed `game`\n  event, `holdExpires` marks a point by which, if a hold for that topic is on,\n  an open window for it has outlasted the server's bound, and a `0x03` record\n  of a stateful or `game.fanout:1` capability carries, unless over-bound, the\n  data-event it stands for, which the server writes in its place once that\n  capability or room falls back to JSON. A recovery on `__replay:{topic}`\n  stops at the over-bound message and ends with `end` carrying\n  `truncated:true`, unless it is a resume's own gap-fill that has written no\n  `end` by its request's answer, which gets the standalone `truncated` just\n  before that answer and no `end` after it. While a recovery window for a\n  topic is open, the server withholds every sequenced frame for it from the\n  first over-bound one until no window for the topic remains open, live frames\n  included and never a `wire-id`, and writes the standalone\n  `truncated` immediately before every answer that closes one of those windows\n  meanwhile. Events for several topics before one answer may come in any\n  order; `written` lists them by topic. The cases cover `subscribe`,\n  `subscribe-batch` and `resume` windows, an epoch that does not match,\n  overlapping and successive windows, one answer closing windows for two\n  topics, a refused request, `batch` and `0x03` records, stateful and per-room\n  `game.fanout:1` degradation, unsequenced frames, concurrent replays, cut\n  gap-fills with and without an `end` and with and without a `reqId`, relayed\n  `game` events inside and outside a window, a hold that outlasts its bound, a\n  message exactly at the bound, and the lane resets for over-bound frames that\n  neither of 15.1's exceptions covers.\n\nA third-party implementer can validate captured frames against the\n[protocol schema](../protocol.schema.json) with any JSON Schema validator, and replay these\n"
+			},
+			{
+				"lead": "  6.2) to catch a decoder that uses 32-bit varint shifts.\n- **`webtransport-stream.json`**",
+				"ours": "  6.2) to catch a decoder that uses 32-bit varint shifts.\n- **`delivery-authorization-traces.json`** - schema-versioned (`schemaVersion: 1`)\n  portable synthetic traces for one recipient delivery-authorization queue\n  (async close + late allow/drain, blocked transport FIFO + control frame,\n  policy change + delayed approval re-decision, pending-byte limit boundary\n  cleanup, reject/throw/exact-deadline timeout, reentrant enqueue/close, and\n  recipient replacement + old callback). Replayed against both the independent\n  bounded reference model (`createDeliveryQueueModel`) and the real\n  implementation via `runDeliveryConformanceTrace` in `svelte-adapter-ws/sim`,\n  and reusable across `ws`, `bunserve`, and `svelte-adapter-uws-cpp` followers.\n- **`webtransport-stream.json`**"
 			}
 		]
 	},
@@ -4004,5 +4024,17 @@
 				"ours": "[command pacing](../README.md#smooth-command-pacing) describes the per-entity\ncommand budget."
 			}
 		]
+	},
+	{
+		"file": "src/runtime/utils/delivery-authorization.js"
+	},
+	{
+		"file": "src/runtime/leak-lane-rules.js"
+	},
+	{
+		"file": "test-vectors/delivery-authorization-traces.json"
+	},
+	{
+		"file": "test/delivery-authorization-conformance.test.js"
 	}
 ]

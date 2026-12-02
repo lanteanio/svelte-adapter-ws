@@ -52,7 +52,7 @@
 	{
 		"file": "src/runtime/error-registry.js",
 		"reason": "the lead's registry with the ids this runtime raises",
-		"lead": "9c20b93cc4a40e167e74ae23de87b6c1f86a591d"
+		"lead": "28dd8af3ab8b697ff5d9e40fcb2f1a8fabb628ed"
 	},
 	{
 		"file": "src/runtime/handler.js",
