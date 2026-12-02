@@ -50,7 +50,7 @@
 		"test/client-managed-authority.test.js": "b5c336f",
 		"test/client-throttle-budget.test.js": "9681fd4",
 		"test/surface-policy-parity.test.js": "e3235c94",
-		"src/plugins/presence/server.js": "3c059676",
+		"src/plugins/presence/server.js": "09120585",
 		"src/plugins/presence/server.d.ts": "3c059676",
 		"test/presence-unicode-key.test.js": "aec3b9e",
 		"test/presence-key.test.js": "5638d38",
@@ -61,7 +61,7 @@
 		"src/plugins/crdt/channel.js": "eea6936",
 		"src/plugins/crdt/channel.d.ts": "eea6936",
 		"test/crdt-channel.test.js": "eea6936",
-		"src/plugins/cursor/client.js": "08361404",
+		"src/plugins/cursor/client.js": "09120585",
 		"test/cursor-handle.test.js": "7106fe8",
 		"src/plugins/presence/client.js": "34d06e7",
 		"test/client-module-stores-real.test.js": "b5c336f",
@@ -179,7 +179,7 @@
 		"test/static-preconditions.test.js": "3aee879",
 		"test/static-weak-etag-real.test.js": "6015741",
 		"src/plugins/cursor/client.d.ts": "3a43ba3",
-		"src/plugins/cursor/codec.js": "fd5dd29f",
+		"src/plugins/cursor/codec.js": "09120585",
 		"src/plugins/cursor/cursor-worker.js": "08361404",
 		"src/plugins/cursor/decode.d.ts": "b4f6d17",
 		"src/plugins/cursor/decode.js": "b4f6d17",
@@ -215,7 +215,7 @@
 		"src/plugins/ratelimit/server.js": "7d77f790",
 		"src/plugins/ratelimit/server.d.ts": "7d77f790",
 		"test/ratelimit.test.js": "7d77f790",
-		"src/plugins/replay/server.js": "fd65dd42",
+		"src/plugins/replay/server.js": "09120585",
 		"src/plugins/replay/server.d.ts": "fd65dd42",
 		"test/replay.test.js": "fd65dd42",
 		"src/plugins/cursor/viewport-grid.js": "b4f6d176",
@@ -255,6 +255,9 @@
 		"test/client-resolve-url-real.test.js": "c88f04b8",
 		"test/client-features.test.js": "c88f04b8",
 		"src/plugins/smooth/random.js": "8370047e",
-		"test/smooth-random.test.js": "8370047e"
+		"test/smooth-random.test.js": "8370047e",
+		"src/runtime/handler/ingress.js": "09120585",
+		"src/runtime/handler/cursor-ingress.js": "09120585",
+		"test/cursor-move-ingress.test.js": "09120585"
 	}
 }

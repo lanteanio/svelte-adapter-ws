@@ -140,6 +140,10 @@
 			{
 				"lead": "gap-fill from a replay. Not every backend emits every event: the in-memory\nbackend signals truncation inline on `end` and never emits `denied` or\n`rehydrate`; clustered backends emit the standalone `truncated`, `denied`, and\n`rehydrate` forms. A standalone `truncated` can also arrive with no `end` after\nit, ahead of the frame that answers a topic's resume - its `subscribed`,\n",
 				"ours": "gap-fill from a replay. On `denied` for an in-flight `replay` request, a client\nMUST NOT switch to live mode as if replay completed; if a `subscribed`\nacknowledgement for that topic arrives later on the same connection (for example\nafter a `RATE_LIMITED` subscribe retry or delayed subscribe), the client MAY\nreissue the `replay` request once with a fresh `reqId`. Not every backend emits every event: the in-memory\nbackend signals truncation inline on `end`, its authorized replay handler emits\n`denied` on refusal, and it never emits `rehydrate` itself; clustered backends emit the standalone `truncated`, `denied`,\nand `rehydrate` forms, and the server sends `denied` for a `resume` key it\nrefuses (section 3.5) whatever the backend. A standalone `truncated` can also arrive with no `end` after\nit, ahead of the frame that answers a topic's resume - its `subscribed`,\n"
+			},
+			{
+				"lead": "combination.\n\n---\n\n## 7. Resume",
+				"ours": "combination.\n\n### 6.8 Cursor move binary twin (`cursor.move:1`)\n\nThe `cursor` plugin ingress frame (section 8) has a compact binary twin on the\nshared `0x03` ingress transport (section 6.5), registered as ingress kind\n**`cursor.move:1`**:\n\n```\n[0x03][schemaVersion:u8][ingressId:varint][seq:varint][x:f64][y:f64]\n```\n\n- The client `ingress-bind`s a per-connection id to kind `cursor.move:1` with\n  target `{\"topic\":\"<string>\"}` where `topic` is a non-empty, safe,\n  non-`__`-prefixed wire topic of at most 256 UTF-16 code units. Any other\n  target shape is refused with `ingress-refused` (section 3.8).\n- `schemaVersion` is `1`. `payload` is exactly 16 bytes: two big-endian\n  IEEE-754 `f64` values (`x` then `y`, section 6.3), preserving finite JS\n  numbers bit-for-bit without float32 narrowing (20 bytes total on the wire\n  when `ingressId` and `seq` fit in one varint byte each).\n- A frame with an unknown `schemaVersion`, byte length other than 16, or a\n  non-finite decoded float (`NaN` or `Infinity`) is dropped.\n- A valid frame decodes to the logical message\n  `{\"type\":\"cursor\",\"topic\":target.topic,\"data\":{\"x\":x,\"y\":y}}` and enters the\n  application's `message` hook under the same established-message admission,\n  authorization, confirmed tap membership, and exception containment as the\n  JSON `cursor` frame.\n- Clients MUST use the binary form only for plain `{ x, y }` objects (two own\n  enumerable finite numeric keys `x` and `y`, plain prototype, no `toJSON`)\n  while the binding is live, and MUST fall back to the JSON `cursor` frame for\n  richer payloads, non-finite numbers, unnegotiated or refused bindings,\n  per-connection binding-cap overflow, and reconnect windows before the fresh\n  `ingress-bound` ack arrives.\n\n---\n\n## 7. Resume"
 			}
 		]
 	},
@@ -299,13 +303,7 @@
 		"file": "src/plugins/cursor/client.d.ts"
 	},
 	{
-		"file": "src/plugins/cursor/client.js",
-		"adaptations": [
-			{
-				"lead": "import { clientWritable as writable } from '../../client-store.js';",
-				"ours": "import { writable } from 'svelte/store';"
-			}
-		]
+		"file": "src/plugins/cursor/client.js"
 	},
 	{
 		"file": "src/plugins/cursor/codec.js"
@@ -359,6 +357,10 @@
 			{
 				"lead": " * dictionary). Exported so the cluster-backed variant (svelte-adapter-ws-",
 				"ours": " * dictionary). Exported so the cluster-backed variant (svelte-adapter-uws-"
+			},
+			{
+				"lead": "\t\t\tmessage(ws, { data, msg, platform }) {\n\t\t\t\t// The runtime decoded and parsed this frame already and handed the\n\t\t\t\t// object over as `msg`, so take it: decoding and parsing it a second\n\t\t\t\t// time repeats work on every frame the hook sees, cursor or not.\n\t\t\t\t// `msg` is absent exactly where it cannot help - a binary frame, one\n\t\t\t\t// over 8 KiB, one not starting `{\"ty`, a parse failure, or a value\n\t\t\t\t// that is not a plain object - so the fallback still handles those.\n\t\t\t\tlet parsed = (msg && typeof msg === 'object' && !Array.isArray(msg)) ? msg : null;\n\t\t\t\tif (parsed === null) {\n\t\t\t\t\ttry { parsed = JSON.parse(FALLBACK_DECODER.decode(data)); } catch { return; }",
+				"ours": "\t\t\tmessage(ws, ctx) {\n\t\t\t\t// The runtime decoded and parsed this frame already and handed the\n\t\t\t\t// object over as `msg`, so take it without touching `ctx.data`:\n\t\t\t\t// decoding and parsing it a second time repeats work on every frame,\n\t\t\t\t// and the binary `cursor.move:1` ingress bridge keeps `ctx.data`\n\t\t\t\t// lazy so this hot path performs zero JSON serialization or parse.\n\t\t\t\t// `msg` is absent exactly where it cannot help - a binary frame, one\n\t\t\t\t// over 8 KiB, one not starting `{\"ty`, a parse failure, or a value\n\t\t\t\t// that is not a plain object - so the fallback still handles those.\n\t\t\t\tconst { msg, platform } = ctx;\n\t\t\t\tlet parsed = (msg && typeof msg === 'object' && !Array.isArray(msg)) ? msg : null;\n\t\t\t\tif (parsed === null) {\n\t\t\t\t\ttry { parsed = JSON.parse(FALLBACK_DECODER.decode(ctx.data)); } catch { return; }"
 			}
 		]
 	},
@@ -1805,6 +1807,22 @@
 			{
 				"lead": "\t\t\t\t\tconst stats = ud[WS_STATS];\n\t\t\t\t\tconst closePlatform = ud[WS_PLATFORM];\n\t\t\t\t\tconst ctx = stats\n\t\t\t\t\t\t? {\n\t\t\t\t\t\t\tcode,\n\t\t\t\t\t\t\tmessage: reasonAB,\n\t\t\t\t\t\t\tplatform: closePlatform,\n\t\t\t\t\t\t\tsubscriptions: subs,\n\t\t\t\t\t\t\tid: ud[WS_SESSION_ID],\n\t\t\t\t\t\t\tduration: Date.now() - stats.openedAt,\n\t\t\t\t\t\t\tmessagesIn: stats.messagesIn,\n\t\t\t\t\t\t\tmessagesOut: stats.messagesOut,\n\t\t\t\t\t\t\tbytesIn: stats.bytesIn,\n\t\t\t\t\t\t\tbytesOut: stats.bytesOut\n\t\t\t\t\t\t}\n\t\t\t\t\t\t: { code, message: reasonAB, platform: closePlatform, subscriptions: subs };\n",
 				"ours": "\t\t\t\t\tconst stats = ud[WS_STATS];\n\t\t\t\t\tconst closePlatform = ud[WS_PLATFORM];\n\t\t\t\t\tconst leave = code === LEAVE_CLOSE_CODE;\n\t\t\t\t\tconst ctx = stats\n\t\t\t\t\t\t? {\n\t\t\t\t\t\t\tcode,\n\t\t\t\t\t\t\tmessage: reasonAB,\n\t\t\t\t\t\t\tleave,\n\t\t\t\t\t\t\tplatform: closePlatform,\n\t\t\t\t\t\t\tsubscriptions: subs,\n\t\t\t\t\t\t\tid: ud[WS_SESSION_ID],\n\t\t\t\t\t\t\tduration: Date.now() - stats.openedAt,\n\t\t\t\t\t\t\tmessagesIn: stats.messagesIn,\n\t\t\t\t\t\t\tmessagesOut: stats.messagesOut,\n\t\t\t\t\t\t\tbytesIn: stats.bytesIn,\n\t\t\t\t\t\t\tbytesOut: stats.bytesOut\n\t\t\t\t\t\t}\n\t\t\t\t\t\t: { code, message: reasonAB, leave, platform: closePlatform, subscriptions: subs };\n"
+			},
+			{
+				"lead": "import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';\nimport { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from './dev-dashboard.js';\nimport { registerGameIngress } from './runtime/handler/game-ingress.js';\n",
+				"ours": "import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';\nimport { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from './dev-dashboard.js';\nimport { registerGameIngress } from './runtime/handler/game-ingress.js';\nimport { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';\n"
+			},
+			{
+				"lead": "\t\t\tregisterGameIngress();\n",
+				"ours": "\t\t\tregisterGameIngress();\n\t\t\tregisterCursorMoveIngress();\n"
+			},
+			{
+				"lead": "\t\t\t\twsPlatform[WS_RELEASE_MEMBERSHIP] = (_wrapped, ud, topic) => {\n\t\t\t\t\tif (ws.readyState !== 1) return null;\n\t\t\t\t\tsubscriptions.get(ws)?.delete(topic);\n\t\t\t\t\treturn removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);\n\t\t\t\t};\n",
+				"ours": "\t\t\t\twsPlatform[WS_RELEASE_MEMBERSHIP] = (_wrapped, ud, topic) => {\n\t\t\t\t\tif (ws.readyState !== 1) return null;\n\t\t\t\t\tsubscriptions.get(ws)?.delete(topic);\n\t\t\t\t\treturn removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);\n\t\t\t\t};\n\t\t\t\twsPlatform[WS_CURSOR_MOVE_DISPATCH] = (wrappedWs, msg, connPlatform) =>\n\t\t\t\t\tdispatchCursorMoveToMessageHook(userHandlers.message, wrappedWs, msg, connPlatform);\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\tconst bindUd = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\tif (bindUd && bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target)) {\n\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressBoundFrame(msg.id));\n\t\t\t\t\t\t\t\t}\n",
+				"ours": "\t\t\t\t\t\t\t\tconst bindUd = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\tconst bound = bindUd ? bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target) : false;\n\t\t\t\t\t\t\t\tif (bound === true) {\n\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressBoundFrame(msg.id));\n\t\t\t\t\t\t\t\t} else if (bound === null) {\n\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressRefusedFrame(msg.id));\n\t\t\t\t\t\t\t\t}\n"
 			}
 		]
 	},
@@ -4053,5 +4071,11 @@
 	},
 	{
 		"file": "test/client-features.test.js"
+	},
+	{
+		"file": "src/runtime/handler/cursor-ingress.js"
+	},
+	{
+		"file": "test/cursor-move-ingress.test.js"
 	}
 ]

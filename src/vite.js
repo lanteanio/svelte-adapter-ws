@@ -161,9 +161,10 @@ function targetPath(target) {
 	const queryAt = target.indexOf('?');
 	return queryAt === -1 ? target : target.slice(0, queryAt);
 }
-import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
+import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from './dev-dashboard.js';
 import { registerGameIngress } from './runtime/handler/game-ingress.js';
+import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
 import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
 
 /**
@@ -2334,6 +2335,7 @@ export default function uws(options = {}) {
 			// `game:1`), matching production - so a dev client can run its input
 			// path over `0x03` exactly as it will in prod.
 			registerGameIngress();
+			registerCursorMoveIngress();
 
 			wss = new WebSocketServer({
 				noServer: true,
@@ -3043,6 +3045,8 @@ export default function uws(options = {}) {
 					subscriptions.get(ws)?.delete(topic);
 					return removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
 				};
+				wsPlatform[WS_CURSOR_MOVE_DISPATCH] = (wrappedWs, msg, connPlatform) =>
+					dispatchCursorMoveToMessageHook(userHandlers.message, wrappedWs, msg, connPlatform);
 				const carriedRequestId = userData[CARRY_REQUEST_ID];
 				assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
 				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
@@ -3723,8 +3727,11 @@ export default function uws(options = {}) {
 								// decode+route destination (mirror of the production
 								// handler). Unknown kind -> no bind, no ack, JSON fallback.
 								const bindUd = /** @type {any} */ (ws).__userData;
-								if (bindUd && bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target)) {
+								const bound = bindUd ? bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target) : false;
+								if (bound === true) {
 									sendControlV(ws, ingressBoundFrame(msg.id));
+								} else if (bound === null) {
+									sendControlV(ws, ingressRefusedFrame(msg.id));
 								}
 								return;
 							}

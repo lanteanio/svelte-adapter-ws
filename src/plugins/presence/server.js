@@ -913,7 +913,7 @@ export function createPresence(options = {}) {
 				const diff = updates ? { joins, leaves, updates } : { joins, leaves };
 				emit(TOPIC_PREFIX + topic, 'diff', diff, platform);
 			} catch {
-				// A later heartbeat repairs this topic; other topics must still flush.
+				// A later heartbeat repairs missed joins and durable updates; missed leaves end with the client maxAge sweep. Other topics must still flush.
 			}
 		}
 		pendingDiffs.clear();
@@ -1072,7 +1072,7 @@ export function createPresence(options = {}) {
 		leaves[key] = data;
 		try {
 			emit(TOPIC_PREFIX + topic, 'diff', { joins: Object.create(null), leaves }, platform);
-		} catch { /* A later heartbeat repairs a missed diff, as for batched leaves. */ }
+		} catch { /* A missed leave ends with the client maxAge sweep, as for batched leaves. */ }
 	}
 
 	/**
@@ -1203,7 +1203,7 @@ export function createPresence(options = {}) {
 		if (hasLeaves) {
 			try {
 				emit(TOPIC_PREFIX + topic, 'diff', { joins: Object.create(null), leaves }, platform);
-			} catch { /* A later heartbeat or snapshot repairs a missed diff. */ }
+			} catch { /* Missed leaves clear on the client maxAge sweep or a later state snapshot. */ }
 		}
 
 		if (sockets) {
@@ -1661,7 +1661,7 @@ export function createPresence(options = {}) {
 				const connTopics = wsTopics.get(ws);
 				if (connTopics) leaveTopic(ws, topic, connTopics, platform);
 			},
-			message(ws, { data, msg, platform }) {
+			message(ws, ctx) {
 				// Client-initiated reconnect snapshot. The presence client sends
 				// `{type:'presence-snapshot', topic}` on every status==='open'
 				// (initial connect + reconnect); re-emit the current `state` to the
@@ -1680,12 +1680,15 @@ export function createPresence(options = {}) {
 				// handler. (The Redis-backed presence variant does the same
 				// `sync`-on-snapshot but reads only a pre-parsed object; this hook is
 				// the superset and is not drop-in identical to it.)
+				const { msg, platform } = ctx;
 				let env = (msg && typeof msg === 'object') ? msg : null;
-				if (!env && data && typeof data === 'object' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
-					env = data;
-				}
 				if (!env) {
-					try { env = JSON.parse(new TextDecoder().decode(data)); } catch { return; }
+					const data = ctx.data;
+					if (data && typeof data === 'object' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
+						env = data;
+					} else {
+						try { env = JSON.parse(new TextDecoder().decode(data)); } catch { return; }
+					}
 				}
 				if (env && env.type === 'presence-snapshot' && typeof env.topic === 'string') {
 					tracker.sync(ws, env.topic, platform);

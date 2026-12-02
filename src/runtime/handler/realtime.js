@@ -92,8 +92,9 @@ import { configureEgress } from './egress-budget.js';
 import { leaseGrantSize } from '../wire.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
 import { accountClosedLogicalSubscriptions, addLogicalSubscription, isSettledSubscriptionRegistry, removeLogicalSubscription, setSubscriptionAccountingHook } from '../utils/ws-symbols.js';
-import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, WIRE_INGRESS_CAP } from './ingress.js';
+import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './ingress.js';
 import { registerGameIngress, gameLaneClusterSafe } from './game-ingress.js';
+import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './cursor-ingress.js';
 import { registerSocket, unregisterSocket } from './topic-registry.js';
 import { wrapWebSocket } from './ws-facade.js';
 import { platform, flushCoalescedFor, hasUserSubscribeHook, runUserSubscribeGate, ALLOW_NON_ASCII_TOPICS } from './platform.js';
@@ -176,6 +177,12 @@ setStatsEnabled(!!wsModule.close);
 // The client-relay binary twin: a `wire.ingress:1` connection can bind an id
 // to kind `game:1` and publish game frames as `0x03`.
 registerGameIngress();
+// The cursor-move binary twin: a `wire.ingress:1` connection can bind an id
+// to kind `cursor.move:1` and send plain `{ x, y }` moves as `0x03`, routed
+// back through the application's `message` hook.
+platform[WS_CURSOR_MOVE_DISPATCH] = (ws, msg, connPlatform) =>
+	dispatchCursorMoveToMessageHook(wsModule.message, ws, msg, connPlatform);
+registerCursorMoveIngress();
 
 // The 1 Hz pressure sampler and the live logical-subscription counter it
 // reads. The hook fires from the shared add/remove primitives, so every
@@ -2013,8 +2020,11 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 			if (msg.type === 'ingress-bind' && typeof msg.id === 'number' && typeof msg.kind === 'string') {
 				// Client binds a client-allocated ingress id to a decode+route
 				// destination. Unknown kind: no bind, no ack, JSON fallback.
-				if (bindIngress(userData, facade, msg.id, msg.kind, msg.target)) {
+				const bound = bindIngress(userData, facade, msg.id, msg.kind, msg.target);
+				if (bound === true) {
 					sendControl(facade, ingressBoundFrame(msg.id));
+				} else if (bound === null) {
+					sendControl(facade, ingressRefusedFrame(msg.id));
 				} else if (wsDebug) {
 					console.log('[svelte-adapter-ws/runtime.websocket] ingress-bind for unregistered kind=%s (kept on JSON fallback)', msg.kind);
 				}

@@ -25,8 +25,9 @@ import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWi
 import { snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, isAuthorizationHook, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
-import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
+import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { registerGameIngress, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameFanoutPayload } from './runtime/handler/game-ingress.js';
+import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
 import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
 import { installAttribution } from './runtime/utils/attribution.js';
@@ -1361,6 +1362,7 @@ export async function createTestServer(options = {}) {
 	// matching production. Idempotent + per-server so it survives a test that
 	// clears the global ingress registry (_resetIngressRegistry).
 	registerGameIngress();
+	registerCursorMoveIngress();
 
 	// Sim-only relay observer. The multi-worker simulator injects this to capture
 	// each originating publish (its already-built envelope + stamped seq) for the
@@ -1889,6 +1891,9 @@ export async function createTestServer(options = {}) {
 		},
 		[WS_COHORT_LEAVE](ws, ud, topic) {
 			if (sharedTopicsT.has(topic)) leaveCohortT(ws, ud, topic);
+		},
+		[WS_CURSOR_MOVE_DISPATCH](ws, msg, connPlatform) {
+			return dispatchCursorMoveToMessageHook(handler.message, ws, msg, connPlatform);
 		},
 		publish(topic, event, data, options) {
 			// The seq VALUE first, so a refusal does not depend on whether a
@@ -4340,8 +4345,11 @@ export async function createTestServer(options = {}) {
 							// decode+route destination (mirror of the production
 							// handler). Unknown kind -> no bind, no ack, JSON fallback.
 							const bindUd = ws.getUserData();
-							if (bindIngress(bindUd, ws, msg.id, msg.kind, msg.target)) {
+							const bound = bindIngress(bindUd, ws, msg.id, msg.kind, msg.target);
+							if (bound === true) {
 								sendControlT(ws, ingressBoundFrame(msg.id));
+							} else if (bound === null) {
+								sendControlT(ws, ingressRefusedFrame(msg.id));
 							}
 							return;
 						}
