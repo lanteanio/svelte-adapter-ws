@@ -1745,7 +1745,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		},
 		onEnded: () => {
 			if (!closed) {
-				closingSockets.add(rawWs);
+				if (rawWs.readyState === 2) closingSockets.add(rawWs);
 				finishClose(serverEnd ? serverEnd.code : 0, serverEnd ? serverEnd.reason : Buffer.alloc(0));
 			}
 		},
@@ -3126,6 +3126,7 @@ const closingSockets = new Set();
 /** Re-arm socket admission when a closed handler starts a new lifecycle. */
 export function resetSocketDrain() {
 	socketsDraining = false;
+	closingSockets.clear();
 }
 
 /**
@@ -3166,4 +3167,5 @@ export async function drainSockets({ dispersalMs, deadlineMs, pollMs = 50, signa
 	for (const rawWs of [...closingSockets]) {
 		try { rawWs.terminate(); } catch { /* already gone */ }
 	}
+	closingSockets.clear();
 }

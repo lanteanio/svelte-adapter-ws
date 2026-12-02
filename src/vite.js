@@ -550,9 +550,11 @@ export default function uws(options = {}) {
 				const reasonBuf = reason === undefined
 					? Buffer.alloc(0)
 					: Buffer.from(typeof reason === 'string' ? Buffer.from(reason) : reason);
-				if (code === undefined) rawWs.close();
-				else if (reason === undefined) rawWs.close(code);
-				else rawWs.close(code, typeof reason === 'string' ? reason : Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength));
+				try {
+					if (code === undefined) rawWs.close();
+					else if (reason === undefined) rawWs.close(code);
+					else rawWs.close(code, typeof reason === 'string' ? reason : Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength));
+				} catch { /* already gone */ }
 				if (wasOpen) onEnded?.(code ?? 0, reasonBuf);
 			},
 			// As on a closed native socket, subscribing a closing or closed
@@ -1832,7 +1834,11 @@ export default function uws(options = {}) {
 	 */
 	function sendControlV(ws, payload) {
 		const ud = /** @type {any} */ (ws).__userData;
-		if (!chargeControlV(ud, payload, () => ws.close(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;
+		if (!chargeControlV(ud, payload, () => {
+			const wrapped = wsWrappers.get(ws);
+			if (wrapped) wrapped.end(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted');
+			else ws.close(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted');
+		})) return;
 		ws.send(payload);
 		bumpOutV(ud, payload);
 	}

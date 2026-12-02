@@ -644,7 +644,7 @@ function createNodeApp() {
 
 		const wrapper = wrapServerSocket(rawWs, userData, () => {
 			if (!closed) {
-				closingSockets.add(rawWs);
+				if (rawWs.readyState === 2) closingSockets.add(rawWs);
 				finishClose(0, Buffer.alloc(0));
 			}
 		});
@@ -3721,10 +3721,10 @@ export async function createTestServer(options = {}) {
 					bytesOut: 0
 				};
 			}
+			wsConnections.add(ws);
 			const welcome = '{"type":"welcome","sessionId":"' + sessionId + '"}';
 			sendControlT(ws, welcome);
-			wsConnections.add(ws);
-			if (handler.open) runOpenHook(handler, ws, { platform: userData[WS_PLATFORM] });
+			if (wsConnections.has(ws) && handler.open) runOpenHook(handler, ws, { platform: userData[WS_PLATFORM] });
 			for (const resolve of connectionWaiters) resolve(undefined);
 			connectionWaiters = [];
 		},
