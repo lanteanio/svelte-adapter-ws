@@ -67,12 +67,29 @@ it.each([
 	const line = stdout.split(/\r?\n/).find(value => value.startsWith('REFUSAL_RESULT '));
 	expect(line, stdout + stderr).toBeDefined();
 	const { raw, reset, healthy } = JSON.parse(line.slice('REFUSAL_RESULT '.length));
-	// A reset can discard refusal bytes when the peer still has unread input.
+	// A reset can discard refusal bytes when the peer still has unread input,
+	// or arrive after the already-committed first response and refusal bytes.
 	// The child must survive and serve a separate connection in either case.
 	if (reset) {
 		expect([transport, shape, size]).toEqual(['tls', 'extension', 200000]);
-		const status = 'HTTP/1.1 413';
-		expect(raw === '' || status.startsWith(raw) || raw.startsWith(status)).toBe(true);
+		const refusal = 'HTTP/1.1 413';
+		const first = 'HTTP/1.1 200 OK\r\n';
+		const body = 'SSR:/healthz';
+		const validRefusal = value => value === '' || refusal.startsWith(value) || value.startsWith(refusal);
+		let tail = raw;
+		if (raw.startsWith(first)) {
+			const headerEnd = raw.indexOf('\r\n\r\n');
+			if (headerEnd === -1) {
+				tail = '';
+			} else {
+				const rest = raw.slice(headerEnd + 4);
+				if (body.startsWith(rest)) tail = '';
+				else if (rest.startsWith(body)) tail = rest.slice(body.length);
+			}
+		} else if (first.startsWith(raw)) {
+			tail = '';
+		}
+		expect(validRefusal(tail), JSON.stringify({ raw, tail })).toBe(true);
 	} else {
 		expect(raw).toMatch(shape === 'extension' ? /HTTP\/1\.1 413/ : /HTTP\/1\.1 400/);
 	}
