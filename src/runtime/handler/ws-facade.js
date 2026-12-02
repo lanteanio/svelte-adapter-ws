@@ -29,7 +29,8 @@ function throwClosed() {
  *   compressionEnabled: boolean,
  *   onDrop?: (byteLength: number) => void,
  *   onDrain?: (facade: object) => void,
- *   onEnd?: (code: number | undefined, reason: string | Uint8Array | undefined) => void
+ *   onEnd?: (code: number | undefined, reason: string | Uint8Array | undefined) => void,
+ *   onEnded?: () => void
  * }} FacadeOptions
  */
 
@@ -109,12 +110,14 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		 */
 		end(code, reason) {
 			const sent = closeFrameReason(code, reason);
-			if (rawWs.readyState === OPEN) opts.onEnd?.(code, sent);
+			const wasOpen = rawWs.readyState === OPEN;
+			if (wasOpen) opts.onEnd?.(code, sent);
 			try {
 				if (code === undefined) rawWs.close();
 				else if (sent === undefined) rawWs.close(code);
 				else rawWs.close(code, typeof sent === 'string' ? sent : Buffer.from(sent.buffer, sent.byteOffset, sent.byteLength));
 			} catch { /* already gone */ }
+			if (wasOpen) opts.onEnded?.();
 		},
 
 		/** @param {string} topic */

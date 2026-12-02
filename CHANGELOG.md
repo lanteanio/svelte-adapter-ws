@@ -376,6 +376,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Server-initiated WebSocket closes (`ws.end()`) run close teardown and the
+  application `close` hook synchronously while still allowing queued outbound
+  bytes and the close frame to flush on the underlying socket, matching native
+  WebSocket teardown timing and preventing unresponsive peers from holding
+  connection permits or delaying close hooks until the transport close timeout.
+
 - A lone empty `Transfer-Encoding` request header is preserved across Node's
   HTTP parser on patched Node 22, 24 and 26 releases so every lane answers it
   consistently across supported Node versions (400 with `Connection: close` on

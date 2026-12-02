@@ -13,6 +13,7 @@ import https from 'node:https';
 import { createRequire } from 'node:module';
 import net from 'node:net';
 import path from 'node:path';
+import { getDefaultHighWaterMark } from 'node:stream';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -593,7 +594,10 @@ for (const { name, build } of UPGRADE_OPTION_MODES) describe(`resumeAfterDecline
 		});
 		try {
 			const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
-			const body = 'b'.repeat(20000);
+			// Past IncomingMessage's default highWaterMark (16 KiB on Windows,
+			// 64 KiB on Linux) so the unread body pauses the connection's reads
+			// before hand-back on every OS.
+			const body = 'b'.repeat(getDefaultHighWaterMark(false) + 4096);
 			const answers = await exchangeTimed(
 				() => tls.connect({ host: '127.0.0.1', port, rejectUnauthorized: false }),
 				[

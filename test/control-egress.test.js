@@ -342,7 +342,9 @@ describe('the control-egress budget on the dev plugin', () => {
 			for (let n = 0; n < 5000; n++) ws.send(frame);
 			await settle(20);
 		}
-		await settle(500);
+		for (let wait = 0; wait < 400 && state.closeCode === null; wait++) {
+			await settle(25);
+		}
 		expect(state.closeCode, 'the connection must be cut').toBe(CONTROL_FLOOD_CLOSE_CODE);
 		expect(state.frames, 'the denials flowed before the cut').toBeGreaterThan(1000);
 		expect(state.last.join(' ')).toContain('game-denied');

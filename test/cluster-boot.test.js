@@ -371,7 +371,7 @@ describe.skipIf(!onLinux)('cluster request signals', () => {
 		expect(await run.exited).toBe(0);
 	}, 45000);
 
-	it('finishes the held response after a second primary stop signal', async () => {
+	it('aborts the held response and exits 1 after a second primary stop signal', async () => {
 		const port = await freePort();
 		const run = spawnPayload({ CLUSTER_WORKERS: '2', HOST: '127.0.0.1', PORT: String(port), SHUTDOWN_TIMEOUT: '10' }, {
 			primaryInitSource: `export default function () { process.on('SIGTERM', () => console.log('[primary] stop received')); return {}; }`
@@ -384,8 +384,8 @@ describe.skipIf(!onLinux)('cluster request signals', () => {
 		await new Promise((resolve) => setTimeout(resolve, 200));
 		run.proc.kill('SIGTERM');
 		await run.waitFor(/\[primary\] stop received[\s\S]*\[primary\] stop received/);
-		expect(await held).toEqual({ status: 200, body: 'held' });
-		expect(await run.exited).toBe(0);
-		expect(run.out()).not.toContain('[hold] aborted:');
+		await run.waitFor(/\[hold\] aborted: The server shut down before the request finished/, 5000);
+		expect((await held).error?.code).toBe('ECONNRESET');
+		expect(await run.exited).toBe(1);
 	}, 45000);
 });

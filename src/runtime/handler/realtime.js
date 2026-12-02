@@ -1710,9 +1710,31 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 
 	// The close this server started, if it did. uWS hands the close handler
 	// the code and reason the server itself sent - 0 when it sent no code -
-	// where the `ws` library reports whatever the peer answered with.
+	// and runs close teardown synchronously on ws.end() without waiting for a
+	// peer close echo. Track sockets still finishing their TCP close handshake
+	// separately so drainSockets() still waits for queued close frames to flush.
 	/** @type {{ code: number, reason: Buffer } | null} */
 	let serverEnd = null;
+	/** @type {any} */
+	let idleTimer = null;
+	let closed = false;
+	/** @param {number} peerCode @param {Buffer} peerReason */
+	function finishClose(peerCode, peerReason) {
+		if (closed) return;
+		closed = true;
+		const code = serverEnd !== null ? serverEnd.code : peerCode;
+		const reason = serverEnd !== null ? serverEnd.reason : peerReason;
+		if (idleTimer !== null) { clearIntervalTimer(idleTimer); idleTimer = null; }
+		if (failedOpenConnections.delete(rawWs)) return;
+		// 1000 (normal) and 1001 (going away) are the two codes a peer sends
+		// deliberately; everything else - including the 1006 a dropped TCP
+		// connection synthesizes - is an abnormal end.
+		hWsConnectionDuration?.observe(
+			OUTCOME_ONLY_LABELS[code === 1000 || code === 1001 ? 'clean' : 'abnormal'],
+			Math.max(0, monotonicNow() - userData[WS_STATS].openedAt) / 1000
+		);
+		closeConnection(rawWs, facade, userData, code, reason);
+	}
 	const facade = wrapWebSocket(rawWs, userData, {
 		maxBackpressure: MAX_BACKPRESSURE,
 		closeOnBackpressureLimit: CLOSE_ON_BACKPRESSURE_LIMIT,
@@ -1720,6 +1742,12 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		onEnd: (code, sent) => {
 			if (serverEnd !== null) return;
 			serverEnd = { code: code ?? 0, reason: sent === undefined ? Buffer.alloc(0) : Buffer.from(typeof sent === 'string' ? Buffer.from(sent) : sent) };
+		},
+		onEnded: () => {
+			if (!closed) {
+				closingSockets.add(rawWs);
+				finishClose(serverEnd ? serverEnd.code : 0, serverEnd ? serverEnd.reason : Buffer.alloc(0));
+			}
 		},
 		onDrop: (byteLength) => {
 			counters.droppedFrames++;
@@ -1765,14 +1793,17 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	// Activity is tracked from here; the timer itself is armed only once the
 	// close listener that clears it is registered.
 	let lastActivity = monotonicNow();
-	/** @type {any} */
-	let idleTimer = null;
 	rawWs.on('pong', () => { lastActivity = monotonicNow(); });
+	rawWs.on('close', (peerCode, peerReason) => {
+		closingSockets.delete(rawWs);
+		finishClose(peerCode, peerReason);
+	});
 
 	sendControl(facade, '{"type":"welcome","sessionId":"' + sessionId + '"}');
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d session=%s', wsConnections.size, sessionId);
 
 	rawWs.on('message', (raw, isBinary) => {
+		if (closed) return;
 		// The message handler's own turn, on the native tier: every open HTTP
 		// turn is over.
 		endOpenTurns();
@@ -1790,24 +1821,9 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		);
 	});
 
-	rawWs.on('close', (peerCode, peerReason) => {
-		const code = serverEnd !== null ? serverEnd.code : peerCode;
-		const reason = serverEnd !== null ? serverEnd.reason : peerReason;
-		if (idleTimer !== null) clearIntervalTimer(idleTimer);
-		if (failedOpenConnections.delete(rawWs)) return;
-		// 1000 (normal) and 1001 (going away) are the two codes a peer sends
-		// deliberately; everything else - including the 1006 a dropped TCP
-		// connection synthesizes - is an abnormal end.
-		hWsConnectionDuration?.observe(
-			OUTCOME_ONLY_LABELS[code === 1000 || code === 1001 ? 'clean' : 'abnormal'],
-			Math.max(0, monotonicNow() - userData[WS_STATS].openedAt) / 1000
-		);
-		closeConnection(rawWs, facade, userData, code, reason);
-	});
-
 	// Armed after the close listener: a setup throw before this point leaves
 	// no timer behind, and any later end reaches close, which clears it.
-	if (IDLE_TIMEOUT_S > 0) {
+	if (IDLE_TIMEOUT_S > 0 && !closed) {
 		const halfMs = (IDLE_TIMEOUT_S * 1000) / 2;
 		idleTimer = setIntervalTimer(() => {
 			const idleFor = monotonicNow() - lastActivity;
@@ -1826,10 +1842,10 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 
 	// The app open hook runs LAST, with every listener armed: a throw or a
 	// rejection closes the connection with 1011, and its close path runs.
-	if (wsModule.open) runOpenHook(wsModule, facade, { platform: userData[WS_PLATFORM] });
+	if (!closed && wsModule.open) runOpenHook(wsModule, facade, { platform: userData[WS_PLATFORM] });
 	// An admission hook can finish after the drain's connection sweep. Its
 	// accepted socket still receives the same closing handshake.
-	if (socketsDraining) {
+	if (socketsDraining && !closed) {
 		try { facade.end(1001, 'Server shutting down'); } catch { rawWs.terminate(); }
 	}
 }
@@ -3104,6 +3120,8 @@ export function tryWaitingRoomRoute(req, res, pathname, search) {
 }
 
 let socketsDraining = false;
+/** @type {Set<import('ws').WebSocket>} */
+const closingSockets = new Set();
 
 /** Re-arm socket admission when a closed handler starts a new lifecycle. */
 export function resetSocketDrain() {
@@ -3126,8 +3144,8 @@ export function resetSocketDrain() {
  */
 export async function drainSockets({ dispersalMs, deadlineMs, pollMs = 50, signal = null }) {
 	socketsDraining = true;
-	if (wsConnections.size === 0) return;
-	if (dispersalMs > 0) {
+	if (wsConnections.size === 0 && closingSockets.size === 0) return;
+	if (dispersalMs > 0 && wsConnections.size > 0) {
 		platform.adviseReconnect({ windowMs: dispersalMs, close: false });
 	}
 	for (const facade of [...wsConnections]) {
@@ -3139,10 +3157,13 @@ export async function drainSockets({ dispersalMs, deadlineMs, pollMs = 50, signa
 	// and an unreferenced one would let the process exit with the shutdown
 	// still pending.
 	const start = monotonicNow();
-	while (wsConnections.size > 0 && !(signal && signal.aborted) && monotonicNow() - start < deadlineMs) {
+	while ((wsConnections.size > 0 || closingSockets.size > 0) && !(signal && signal.aborted) && monotonicNow() - start < deadlineMs) {
 		await new Promise((resolve) => { setTimer(resolve, pollMs); });
 	}
 	for (const facade of [...wsConnections]) {
 		try { /** @type {any} */ (facade).close(); } catch { /* already gone */ }
+	}
+	for (const rawWs of [...closingSockets]) {
+		try { rawWs.terminate(); } catch { /* already gone */ }
 	}
 }

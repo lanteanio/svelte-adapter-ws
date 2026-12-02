@@ -13,11 +13,16 @@ let server;
 
 // Open a single upgrade. `subprotocol` sets Sec-WebSocket-Protocol so a test
 // can route the upgrade through the cursor lane; omit it for an ordinary
-// main-lane upgrade.
-async function attemptUpgrade(url, subprotocol, headers) {
+// main-lane upgrade. When `socket` is provided, reuse an already-accepted TCP
+// socket so a burst lands in one event-loop turn on Linux (where libuv accepts
+// at most one new connection per epoll turn).
+async function attemptUpgrade(url, subprotocol, headers, socket) {
 	const { WebSocket } = await import('ws');
 	return await new Promise((resolve) => {
-		const ws = new WebSocket(url, subprotocol || undefined, headers ? { headers } : undefined);
+		const opts = {};
+		if (headers) opts.headers = headers;
+		if (socket) opts.createConnection = () => socket;
+		const ws = new WebSocket(url, subprotocol || undefined, Object.keys(opts).length ? opts : undefined);
 		const result = { opened: false, status: null, body: '', headers: null, ws: null };
 		ws.on('open', () => { result.opened = true; result.ws = ws; resolve(result); });
 		ws.on('unexpected-response', (_req, res) => {
@@ -32,6 +37,35 @@ async function attemptUpgrade(url, subprotocol, headers) {
 			if (result.status === null && !result.opened) resolve(result);
 		});
 	});
+}
+
+// Pre-connect `count` sockets and complete one keep-alive /healthz round-trip
+// on each so every socket is already accepted by the server before the upgrade
+// burst writes simultaneously.
+async function burstUpgrades(srv, count) {
+	const { default: net } = await import('node:net');
+	const sockets = [];
+	for (let i = 0; i < count; i++) {
+		sockets.push(await new Promise((resolve, reject) => {
+			const sock = net.connect(srv.port, '127.0.0.1');
+			sock.once('error', reject);
+			sock.once('connect', () => {
+				sock.write(`GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:${srv.port}\r\n\r\n`);
+				let buf = '';
+				const onData = (chunk) => {
+					buf += chunk.toString('latin1');
+					const end = buf.indexOf('\r\n\r\n');
+					if (end >= 0 && buf.length >= end + 6) {
+						sock.off('data', onData);
+						sock.off('error', reject);
+						resolve(sock);
+					}
+				};
+				sock.on('data', onData);
+			});
+		}));
+	}
+	return Promise.all(sockets.map((sock) => attemptUpgrade(srv.wsUrl, undefined, undefined, sock)));
 }
 
 const CURSOR_SUBPROTOCOL = 'svelte-realtime-cursor';
@@ -68,9 +102,7 @@ describe('upgrade-admission wiring on createTestServer', () => {
 		// admit() defers via setImmediate, holding the in-flight slot long
 		// enough for follow-on upgrades in the same tick to see capacity
 		// pressure and shed via tryAcquire's 503 path.
-		const results = await Promise.all(
-			Array.from({ length: 30 }, () => attemptUpgrade(server.wsUrl))
-		);
+		const results = await burstUpgrades(server, 30);
 
 		const opened = results.filter(r => r.opened);
 		const shed = results.filter(r => r.status === 503);
@@ -91,9 +123,7 @@ describe('upgrade-admission wiring on createTestServer', () => {
 			upgradeAdmission: { perTickBudget: 1, maxDeferred: 0 }
 		});
 
-		const results = await Promise.all(
-			Array.from({ length: 30 }, () => attemptUpgrade(server.wsUrl))
-		);
+		const results = await burstUpgrades(server, 30);
 		const opened = results.filter((r) => r.opened);
 		const shed = results.filter((r) => r.status === 503);
 
@@ -409,9 +439,7 @@ describe('a refused upgrade returns its harness slot', () => {
 			upgradeAdmission: { maxConcurrent: 1, perTickBudget: 1, maxDeferred: 0 }
 		});
 
-		const results = await Promise.all(
-			Array.from({ length: 30 }, () => attemptUpgrade(server.wsUrl))
-		);
+		const results = await burstUpgrades(server, 30);
 		const shed = results.filter((r) => r.status === 503);
 		expect(shed.length).toBeGreaterThan(0);
 		for (const r of results) r.ws?.close();
