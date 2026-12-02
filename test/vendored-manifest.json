@@ -1210,6 +1210,10 @@
 			{
 				"lead": " * Both pairs are pinned in test/pressure-sampler-isolation.test.js, which drives\n * the SHIPPED sizer against the SHIPPED threshold rather than restating either,\n * and which also fails when a reading joins the object below without a\n * calibration of its own. The subscriber pair's shared basis - one counter,\n * one LIVE connection-count denominator, for this gate and the sampler both -\n * is pinned on a real worker in test/pressure-calibration-real.test.js.\n * A change to a producer's basis or to a threshold below must move with them.\n",
 				"ours": " * Both pairs are pinned in test/lease-grant.test.js, which drives the SHIPPED\n * sizer against these thresholds rather than restating either. A change to a\n * producer's basis or to a threshold below must move with them.\n"
+			},
+			{
+				"lead": "\t\tthis.pos = 0;\n\t}\n\n\tget done() {\n",
+				"ours": "\t\tthis.pos = 0;\n\t}\n\n\tget remaining() {\n\t\treturn this._buf.byteLength - this.pos;\n\t}\n\n\tget done() {\n"
 			}
 		]
 	},

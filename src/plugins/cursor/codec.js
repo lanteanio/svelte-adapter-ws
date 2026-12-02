@@ -68,11 +68,11 @@
  * are legible):
  *
  *   - The key is a UTF-8 string (full at v1 / on first use at v2), NOT 16 raw
- *     UUID bytes. Cursor keys are server-assigned connection ids - `"42"`
- *     in-process, `"<instanceId>:42"` in the Redis-backed variant - never
- *     UUIDs, and the same client decoder serves both backends. A string is
- *     correct for any key shape; the short id then collapses it to 1-2 bytes
- *     for every frame after the first.
+ *     UUID bytes. Cursor keys are server-assigned connection ids - 16-character
+ *     base64url strings (96 random bits) in-memory, `"<instanceId>:<id>"` in
+ *     the Redis-backed variant - never UUIDs, and the same client decoder
+ *     serves both backends. A string is correct for any key shape; the short id
+ *     then collapses it to 1-2 bytes for every frame after the first.
  *   - Positions are big-endian float32, NOT i16. Real cursor positions are
  *     fractional doubles (e.g. `clientX - getBoundingClientRect().left`), so an
  *     integer-only schema would fall back to JSON for essentially every frame.
@@ -400,6 +400,19 @@ export function encodeCursor(event, data, state) {
 }
 
 /**
+ * Read an entry count and verify enough bytes remain for that many minimum-
+ * sized entries before allocating the output array.
+ * @param {ByteReader} r
+ * @param {number} minEntryBytes
+ * @returns {number | null}
+ */
+function readBoundedCount(r, minEntryBytes) {
+	const count = r.varint();
+	if (!Number.isSafeInteger(count) || count < 0 || count > r.remaining / minEntryBytes) return null;
+	return count;
+}
+
+/**
  * Decode a cursor codec payload back into the `{ event, data }` shape the JSON
  * path would have dispatched. Returns null on an unknown opcode, an unknown
  * schema version, a dictionary desync, or a truncated / malformed frame (the
@@ -456,7 +469,11 @@ export function decodeCursor(payload, state, schemaVersion = CURSOR_SCHEMA_VERSI
 			}
 			case OP_BULK: {
 				const t = stamped ? readStamp(r, dict) : undefined;
-				const count = r.varint();
+				// Minimum per-entry bytes: 1-byte keyref + 8 bytes (two f32s) on
+				// raw frames, or 1-byte keyref + 4 bits (two minimal stream codes)
+				// on streamed frames (1.5 bytes per entry across the trailing bits).
+				const count = readBoundedCount(r, streamed ? 1.5 : 9);
+				if (count === null) return null;
 				const arr = new Array(count);
 				if (streamed) {
 					for (let i = 0; i < count; i++) {
@@ -499,7 +516,10 @@ export function decodeCursor(payload, state, schemaVersion = CURSOR_SCHEMA_VERSI
 				return { event: 'join', data: { key, user } };
 			}
 			case OP_CATALOG: {
-				const count = r.varint();
+				// Minimum per-entry bytes: 1-byte keyref + 1-byte string length
+				// varint + at least 1 byte of valid JSON text.
+				const count = readBoundedCount(r, 3);
+				if (count === null) return null;
 				const arr = new Array(count);
 				for (let i = 0; i < count; i++) {
 					const key = readKeyRef(r, dict);

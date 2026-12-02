@@ -152,6 +152,10 @@ export class ByteReader {
 		this.pos = 0;
 	}
 
+	get remaining() {
+		return this._buf.byteLength - this.pos;
+	}
+
 	get done() {
 		return this.pos >= this._buf.length;
 	}
