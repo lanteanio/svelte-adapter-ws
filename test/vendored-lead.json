@@ -233,6 +233,8 @@
 		"test/presence-cluster-real.test.js": "3c059676",
 		"test/cursor-viewport-client.test.js": "08361404",
 		"test/cursor-viewport-real.test.js": "08361404",
-		"test/cursor-worker.test.js": "08361404"
+		"test/cursor-worker.test.js": "08361404",
+		"src/plugins/crdt/replica.js": "fd65dd42",
+		"test/crdt-replica.test.js": "fd65dd42"
 	}
 }
