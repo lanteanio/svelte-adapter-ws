@@ -26,7 +26,10 @@ import {
 } from './handler/config.js';
 import { declareSingleValuedProxyHeaders } from './utils/request-headers.js';
 import { cacheDir, clientDir, prerenderedDir, paceStaticTlsWrites, _t_static } from './handler/static-assets.js';
-import { staticCache } from './handler/state.js';
+import { staticCache, counters } from './handler/state.js';
+import { beginMetricRegistration, containMetricInstrument, mirrorRegistry } from './utils/metrics.js';
+import { wireAssertionMetrics } from './utils/assertions.js';
+import { HTTP_DURATION_BUCKETS } from './transport-metrics.js';
 import { handleRequest, installRealtimeRoutes } from './handler/request.js';
 import { start as lifecycleStart, shutdown as lifecycleShutdown, drain as drainRequests, closeConnections, whenAborted, beginDrain, lifecycleState, isDraining, abortInFlightRequests } from './handler/lifecycle.js';
 import { platform } from './handler/platform.js';
@@ -240,6 +243,63 @@ export function reloadTls() {
 export { tlsReloadState } from './handler/tls-state.js';
 
 // - Realtime lane ------------------------------------------------------------
+
+const HTTP_ONLY_METHODS = ['get', 'post', 'put', 'patch', 'delete', 'options', 'head', 'other'];
+const HTTP_ONLY_LABELS = Object.freeze(Object.fromEntries(
+	HTTP_ONLY_METHODS.map((method) => [method, Object.freeze(Object.fromEntries(
+		['ok', 'client_error', 'server_error', 'aborted'].map((outcome) => [outcome, Object.freeze({ method, outcome })])
+	))])
+));
+
+/** @param {string} method @param {number} status @param {boolean} aborted */
+function httpOnlyLabels(method, status, aborted) {
+	const key = String(method || '').toLowerCase();
+	const outcome = aborted ? 'aborted' : status >= 500 ? 'server_error' : status >= 400 ? 'client_error' : 'ok';
+	return HTTP_ONLY_LABELS[HTTP_ONLY_METHODS.includes(key) ? key : 'other'][outcome];
+}
+
+// Default runtime metrics binder for HTTP-only deployments (`WS_ENABLED === false`).
+// Overridden inside `if (WS_ENABLED)` when realtime.js installs the full WebSocket + HTTP binder.
+counters.activeMetricsRegistry = null;
+counters.metricsSampleHook = null;
+counters.publishOutcomeHook = null;
+counters.httpRequestHook = null;
+counters.relayFrameRefusedHook = null;
+counters.egressRefusedHook = null;
+counters.egressEvictedHook = null;
+counters.setMetricsHandler = (registry) => {
+	const mirrorTx = beginMetricRegistration(registry);
+	let mHttpRequests;
+	let hHttpDuration;
+	try {
+		const METRICS = mirrorRegistry(registry);
+		if (METRICS == null) {
+			mirrorTx.rollback();
+			return;
+		}
+		mHttpRequests = containMetricInstrument(METRICS?.counter(
+			'http_requests_total', 'Completed HTTP requests by bounded method and outcome', ['method', 'outcome']
+		));
+		hHttpDuration = containMetricInstrument(METRICS?.histogram?.(
+			'http_request_duration_seconds', 'HTTP request completion duration in seconds', {
+				labelNames: ['method', 'outcome'],
+				buckets: [...HTTP_DURATION_BUCKETS]
+			}
+		));
+		wireAssertionMetrics(METRICS);
+	} catch (err) {
+		mirrorTx.rollback();
+		throw err;
+	}
+	counters.httpRequestHook = mHttpRequests === undefined && hHttpDuration === undefined
+		? null
+		: (method, status, aborted, seconds) => {
+			const labels = httpOnlyLabels(method, status, aborted);
+			mHttpRequests?.inc(labels);
+			hHttpDuration?.observe(labels, seconds);
+		};
+	counters.activeMetricsRegistry = registry;
+};
 
 /** @type {typeof import('./handler/realtime.js') | null} */
 let realtime = null;

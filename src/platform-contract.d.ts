@@ -46,6 +46,7 @@ export declare const PLATFORM_MEMBERS: readonly [
 	"sendTo",
 	"sendWire",
 	"sendWireBatch",
+	"setMetrics",
 	"subscribe",
 	"subscribers",
 	"topic",

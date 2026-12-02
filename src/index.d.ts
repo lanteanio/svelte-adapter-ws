@@ -474,8 +474,8 @@ export interface WebSocketOptions {
 	 * the registry; the adapter populates it and exposes it on
 	 * `platform.metrics`.
 	 *
-	 * **One instance, with the Vite plugin.** With the adapter's Vite plugin in
-	 * `vite.config.js` (`import ws from 'svelte-adapter-ws/vite'` - the
+	 * **One instance, with the Vite plugin - or attach at runtime.** With the
+	 * adapter's Vite plugin in `vite.config.js` (`import ws from 'svelte-adapter-ws/vite'` - the
 	 * standard setup, it also provides dev WebSockets), the registry is bundled
 	 * into the app's own server graph and deduplicated with every route that
 	 * imports it, so `platform.metrics` and a direct
@@ -485,7 +485,11 @@ export interface WebSocketOptions {
 	 * second time: adapter counters then land on a copy that only
 	 * `platform.metrics` can reach, a direct app-graph import reads the other,
 	 * empty copy, and any module-level side effect runs twice per process. The
-	 * build warns when it takes that fallback.
+	 * build warns when it takes that fallback. To avoid bundling a separate
+	 * metrics entry altogether (for example when the metrics module carries
+	 * boot-time side effects or must stay strictly inside the app's server
+	 * graph), leave `metrics` unset here and call `platform.setMetrics(registry)`
+	 * inside your `init({ platform })` hook instead.
 	 *
 	 * @example
 	 * ```js
@@ -1374,6 +1378,27 @@ export interface Platform {
 	readonly pressure: PressureSnapshot;
 	readonly protection: 'normal' | 'elevated' | 'siege';
 	readonly metrics: MetricsRegistry | null;
+	/**
+	 * Attach a live `MetricsRegistry` to this worker at runtime, typically inside
+	 * your `hooks.ws` `init({ platform })` hook.
+	 *
+	 * Use this instead of `WebSocketOptions.metrics` when your application owns
+	 * a single shared metrics registry in its server module graph and does not
+	 * want the build to bundle a second entry point for the metrics module. Every
+	 * adapter counter, gauge, and optional histogram - including pre-hook upgrade
+	 * refusals (`403` `bad_origin`, `429` `ip_rate_limit`, `503`
+	 * `connection_capacity` / `deferred_overflow` / `over_capacity` / `siege`),
+	 * transport RED metrics, and `platform.metricsSnapshot()` - binds to this
+	 * registry immediately, and any pre-attach upgrade counts recorded during the
+	 * boot window are replayed onto it.
+	 *
+	 * Idempotent when called again with the exact same registry reference; throws
+	 * `TypeError` if `registry` does not implement `counter` and `gauge`, and
+	 * throws `Error` if a different registry is already configured (either via
+	 * `WebSocketOptions.metrics` or an earlier `platform.setMetrics()` call).
+	 * Worker-local: call it from each worker's `init` hook in clustered mode.
+	 */
+	setMetrics(registry: MetricsRegistry): void;
 	metricsSnapshot(options?: { timeoutMs?: number }): Promise<string | null>;
 	onPressure(cb: (snapshot: PressureSnapshot) => void): () => void;
 	onPublishRate(cb: (events: TopicPublishRate[]) => void): () => void;

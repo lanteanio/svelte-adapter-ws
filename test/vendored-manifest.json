@@ -840,7 +840,17 @@
 		"file": "src/runtime/leak-detect.js"
 	},
 	{
-		"file": "src/runtime/leak-probes.js"
+		"file": "src/runtime/leak-probes.js",
+		"adaptations": [
+			{
+				"lead": "\tconst metrics = config.metrics && typeof config.metrics.inc === 'function' ? config.metrics : null;\n",
+				"ours": "\tlet metrics = config.metrics && typeof config.metrics.inc === 'function' ? config.metrics : null;\n"
+			},
+			{
+				"lead": "\treturn {\n\t\tstart,\n\t\tstop,\n\t\trunOnce,\n\t\tget stats() { return stats; }\n\t};\n",
+				"ours": "\treturn {\n\t\tstart,\n\t\tstop,\n\t\trunOnce,\n\t\tsetMetrics(next) {\n\t\t\tmetrics = next && typeof next.inc === 'function' ? next : null;\n\t\t},\n\t\tget stats() { return stats; }\n\t};\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/manifest-bridge.js"
@@ -1366,6 +1376,10 @@
 			{
 				"lead": " * `res.upgrade()` on. Nothing is stamped on it any more: uWS copies upgrade\n * userData with plain assignments, which an accessor on `Object.prototype`\n * for a nameable key can intercept, so the id now crosses on a key private\n * to the runtime. Read `userData[WS_PLATFORM].requestId` instead.\n",
 				"ours": " * `res.upgrade()` on. Nothing is stamped on it any more: a carrier that\n * copies upgrade userData with plain assignments, as the family's native\n * tier does, hands a nameable key to an accessor on `Object.prototype`, so\n * the id now crosses on a key private to the runtime. Read\n * `userData[WS_PLATFORM].requestId` instead.\n"
+			},
+			{
+				"lead": "\t * Prometheus-style registry, mirroring the production handler's\n\t * `metrics` option at the upgrade branches this harness mirrors:\n",
+				"ours": "\t * Prometheus-style registry, mirroring the production handler's\n\t * `metrics` option (and also attachable at runtime via\n\t * `platform.setMetrics(registry)`) at the upgrade branches this harness mirrors:\n"
 			}
 		]
 	},
@@ -1823,6 +1837,14 @@
 			{
 				"lead": "\t\t\t\t\t\t\t\tconst bindUd = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\tif (bindUd && bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target)) {\n\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressBoundFrame(msg.id));\n\t\t\t\t\t\t\t\t}\n",
 				"ours": "\t\t\t\t\t\t\t\tconst bindUd = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\tconst bound = bindUd ? bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target) : false;\n\t\t\t\t\t\t\t\tif (bound === true) {\n\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressBoundFrame(msg.id));\n\t\t\t\t\t\t\t\t} else if (bound === null) {\n\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressRefusedFrame(msg.id));\n\t\t\t\t\t\t\t\t}\n"
+			},
+			{
+				"lead": "import { readMetricMirror } from './runtime/utils/metrics.js';\n",
+				"ours": "import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metrics.js';\n"
+			},
+			{
+				"lead": "\t\t\treturn devMetricsRegistry;\n\t\t},\n",
+				"ours": "\t\t\treturn devMetricsRegistry;\n\t\t},\n\t\tsetMetrics(registry) {\n\t\t\tvalidateMetricsRegistry(registry);\n\t\t\tif (devMetricsRegistry === registry) return;\n\t\t\tif (devMetricsRegistry != null) throw new Error('Metrics registry is already configured');\n\t\t\tdevMetricsRegistry = registry;\n\t\t},\n"
 			}
 		]
 	},
@@ -2516,6 +2538,10 @@
 			{
 				"lead": "\t},\n\t// WebSocket and auth endpoints moved off their defaults on the adapter.\n",
 				"ours": "\t},\n\t// An app-owned `subscribe` hook plus an echoing `resume` hook, with the\n\t// wire-subscribe gate at its default, so the standalone resume frame's\n\t// topic decision is observable in the posture most apps run.\n\tresumeauthz: {\n\t\tout: 'build-resume-authz',\n\t\thandler: './src/hooks.ws.resume-authz.js',\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeRateLimit: 100\n\t\t}\n\t},\n\n\t// No subscribe hook and the gate off: the open posture, where any valid topic\n\t// may be resumed, with the groups plugin's namespace registered.\n\tresumeopen: {\n\t\tout: 'build-resume-open',\n\t\thandler: './src/hooks.ws.resume-open.js',\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeRateLimit: 100\n\t\t}\n\t},\n\n\t// WebSocket and auth endpoints moved off their defaults on the adapter.\n"
+			},
+			{
+				"lead": "\t\treadinessCheckPath: '/status:ready',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t}\n};\n",
+				"ours": "\t\treadinessCheckPath: '/status:ready',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\n\t// Deliberately omits `websocket.metrics`: the app registers its single\n\t// shared metrics registry at runtime inside `init({ platform })` via\n\t// `platform.setMetrics(registry)`, avoiding any standalone metrics chunk\n\t// while still counting 403 bad_origin, 429 ip_rate_limit, and 503 capacity\n\t// pre-hook upgrade refusals on the shared registry.\n\truntimemetrics: {\n\t\tout: 'build-runtime-metrics',\n\t\thandler: './src/hooks.ws.runtime-metrics.js',\n\t\twebsocket: {\n\t\t\tallowedOrigins: ['http://allowed.test'],\n\t\t\tupgradeRateLimit: 2,\n\t\t\tupgradeRateLimitWindow: 60,\n\t\t\tupgradeAdmission: {\n\t\t\t\tmaxConcurrent: 1,\n\t\t\t\tmaxConnections: 1,\n\t\t\t\tperTickBudget: 1,\n\t\t\t\tmaxDeferred: 0\n\t\t\t}\n\t\t}\n\t}\n};\n"
 			}
 		]
 	},
@@ -3910,10 +3936,22 @@
 		"file": "test/sim-framework-assertions.test.js"
 	},
 	{
-		"file": "src/platform-contract.js"
+		"file": "src/platform-contract.js",
+		"adaptations": [
+			{
+				"lead": "\t\"sendWireBatch\",\n\t\"subscribe\",\n",
+				"ours": "\t\"sendWireBatch\",\n\t\"setMetrics\",\n\t\"subscribe\",\n"
+			}
+		]
 	},
 	{
-		"file": "src/platform-contract.d.ts"
+		"file": "src/platform-contract.d.ts",
+		"adaptations": [
+			{
+				"lead": "\t\"sendWireBatch\",\n\t\"subscribe\",\n",
+				"ours": "\t\"sendWireBatch\",\n\t\"setMetrics\",\n\t\"subscribe\",\n"
+			}
+		]
 	},
 	{
 		"file": "scripts/generate-platform-contract.js"
@@ -4077,5 +4115,17 @@
 	},
 	{
 		"file": "test/cursor-move-ingress.test.js"
+	},
+	{
+		"file": "test/fixture/src/runtime-metrics-store.js"
+	},
+	{
+		"file": "test/fixture/src/hooks.ws.runtime-metrics.js"
+	},
+	{
+		"file": "test/fixture/src/routes/runtime-metrics/+server.js"
+	},
+	{
+		"file": "test/runtime-metrics-real.test.js"
 	}
 ]

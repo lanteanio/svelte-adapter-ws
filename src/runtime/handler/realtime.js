@@ -30,7 +30,7 @@ import {
 } from '../utils/subscribe-policy.js';
 import { isValidWireTopic } from '../utils/topic.js';
 import { assert, fatal, wireAssertionMetrics } from '../utils/assertions.js';
-import { containMetricInstrument, mirrorRegistry } from '../utils/metrics.js';
+import { beginMetricRegistration, containMetricInstrument, createPreAttachCounter, mirrorRegistry } from '../utils/metrics.js';
 import { metricsRegistry } from '../metrics-bridge.js';
 import {
 	createTransportMetricHooks, HTTP_DURATION_BUCKETS, UPGRADE_DURATION_BUCKETS,
@@ -87,7 +87,7 @@ import { seqBound } from './seq-bound.js';
 import { computeStateHash, partitionActiveTopics } from '../invariants.js';
 import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from '../divergence-diagnostics.js';
 import { detachWireStates } from './wire-state.js';
-import { normalizePressureThresholds, startPressureSampler } from './pressure.js';
+import { normalizePressureThresholds, setOsPressureSources, startPressureSampler } from './pressure.js';
 import { configureEgress } from './egress-budget.js';
 import { leaseGrantSize } from '../wire.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
@@ -184,10 +184,9 @@ platform[WS_CURSOR_MOVE_DISPATCH] = (ws, msg, connPlatform) =>
 	dispatchCursorMoveToMessageHook(wsModule.message, ws, msg, connPlatform);
 registerCursorMoveIngress();
 
-// The 1 Hz pressure sampler and the live logical-subscription counter it
-// reads. The hook fires from the shared add/remove primitives, so every
-// lane - platform, wire, plugin trackedSubscribe - lands on one counter.
-startPressureSampler(wsOptions.pressure);
+// The live logical-subscription counter the 1 Hz pressure sampler reads.
+// The hook fires from the shared add/remove primitives, so every lane -
+// platform, wire, plugin trackedSubscribe - lands on one counter.
 // A second handler copy in one worker takes the shared sink from the first.
 // Both keep their own counter and their own auditor, so the displaced one stops
 // receiving deltas while the new one receives releases for memberships it never
@@ -463,277 +462,376 @@ function httpOutcome(status) {
 }
 
 // - Registry observability ---------------------------------------------------
-// Opt-in via the `metrics` option - a module path (`websocket.metrics`) whose
-// default export is a registry shaped like the extensions `createMetrics()`
-// (positional counter/gauge factories). The build bundles it; the runtime
-// imports it here through the bridge and also exposes it on `platform.metrics`
-// for a scrape route. Instruments resolve once; every emit is optional-chained,
-// so the disabled path (registry null) costs one undefined check per site and
-// the accept path allocates nothing.
+// Opt-in via either the static `websocket.metrics` module path OR runtime
+// registration via `platform.setMetrics(registry)` (typically called inside
+// `init({ platform })` so the application's single shared registry receives
+// adapter counters without bundling a second copy).
 //
 // Registrations go through a MIRRORING wrapper: every value the runtime writes
 // is recorded under the adapter's own declared name, which is what
-// `platform.metricsSnapshot()` merges across worker threads. Merging the
-// registry's RENDERED text instead is wrong - a registry that namespaces its
-// output (the documented way to use one) renders names the manifest cannot
-// match, and the cluster merge would silently degrade to per-worker
-// passthrough. `platform.metrics` still exposes the real registry, so an app's
-// own scrape route is unaffected.
-const METRICS = mirrorRegistry(metricsRegistry);
-const mUpgradeAdmitted = containMetricInstrument(METRICS?.counter(
-	'upgrade_admitted_total', 'WebSocket upgrades accepted'
-));
-const mUpgradeRejected = containMetricInstrument(METRICS?.counter(
-	'upgrade_rejected_total', 'WebSocket upgrades rejected before open', ['reason']
-));
-const mUpgradeDeferredRejected = containMetricInstrument(METRICS?.counter(
-	'upgrade_deferred_rejected_total',
-	'Upgrade callbacks shed because the bounded deferral queue was full'
-));
-const mUpgradeRateEvicted = containMetricInstrument(METRICS?.counter(
-	'upgrade_rate_map_evicted_total', 'Rate-limit entries evicted at the map cap', ['door']
-));
-const mPostureTransitions = containMetricInstrument(METRICS?.counter(
-	'protection_posture_transitions_total', 'Protection posture level changes', ['from', 'to']
-));
-const gPostureState = containMetricInstrument(METRICS?.gauge(
-	'protection_posture_state', 'Current protection posture (0 normal, 1 elevated, 2 siege)'
-));
-const gUpgradeInflight = containMetricInstrument(METRICS?.gauge(
-	'upgrade_inflight', 'Upgrades currently between admission and open'
-));
-const gUpgradeDeferredDepth = containMetricInstrument(METRICS?.gauge(
-	'upgrade_deferred_depth', 'Upgrade callbacks waiting in the bounded pacing queue'
-));
-const gUpgradeDeferredOldestAge = containMetricInstrument(METRICS?.gauge(
-	'upgrade_deferred_oldest_age_seconds',
-	'Age of the oldest callback in the bounded upgrade pacing queue'
-));
-if (gUpgradeDeferredDepth !== undefined || gUpgradeDeferredOldestAge !== undefined) {
-	admission.setDeferredObserver((depth, oldestAgeMs) => {
-		gUpgradeDeferredDepth?.set(depth);
-		gUpgradeDeferredOldestAge?.set(oldestAgeMs / 1000);
-	});
-}
-const gConnectionHeadroom = admission.maxConnections > 0
-	? containMetricInstrument(METRICS?.gauge(
-		'ws_connection_headroom',
-		'Remaining reserved-or-live WebSocket connection permits'
-	))
-	: undefined;
-gConnectionHeadroom?.set(admission.connectionHeadroom);
-const gQueueDepth = containMetricInstrument(METRICS?.gauge(
-	'waiting_room_queue_depth', 'Clients currently polling the waiting room'
-));
-// Outbound-backpressure telemetry, sampled from the 1 Hz pressure snapshot.
-// Worst per-connection buffered bytes seen over the sampled connection set,
-// and the count of sampled connections holding a notable outbound queue.
-const gBackpressureMaxBytes = containMetricInstrument(METRICS?.gauge(
-	'ws_backpressure_max_bytes', 'Worst per-connection outbound buffered bytes over the sampled set'
-));
-const gBackpressureConnections = containMetricInstrument(METRICS?.gauge(
-	'ws_backpressure_connections', 'Sampled connections holding a backpressured outbound queue'
-));
-const mDroppedFrames = containMetricInstrument(METRICS?.counter(
-	'ws_dropped_frames_total', 'Outbound WebSocket frames dropped under backpressure', []
-));
-const mDroppedBytes = containMetricInstrument(METRICS?.counter(
-	'ws_dropped_bytes_total', 'Outbound WebSocket payload bytes dropped under backpressure', []
-));
-// The rest of what the 1 Hz sampler already computes. These are scalars the
-// fold produces and then discards - exporting them adds gauge writes to a
-// callback that already runs, and no new work to any per-request or
-// per-message path.
-const gConnections = containMetricInstrument(METRICS?.gauge(
-	'ws_connections', 'Live WebSocket connections'
-));
-const gSubscriptions = containMetricInstrument(METRICS?.gauge(
-	'ws_subscriptions', 'Live topic subscriptions; divide by ws_connections for the subscriber ratio'
-));
-// A counter, not the sampler's precomputed rate: a rate baked at our cadence
-// cannot be re-windowed by the query, and reads wrong whenever the scrape
-// interval differs from the sample interval.
-const mPublishes = containMetricInstrument(METRICS?.counter(
-	'ws_publishes_total', 'Publish calls made, never per-recipient deliveries', []
-));
-const mHttpRequests = containMetricInstrument(METRICS?.counter(
-	'http_requests_total', 'Completed HTTP requests by bounded method and outcome', ['method', 'outcome']
-));
-const hHttpDuration = containMetricInstrument(METRICS?.histogram?.(
-	'http_request_duration_seconds', 'HTTP request completion duration in seconds', {
-		labelNames: ['method', 'outcome'],
-		buckets: [...HTTP_DURATION_BUCKETS]
-	}
-));
-const hUpgradeDuration = containMetricInstrument(METRICS?.histogram?.(
-	'upgrade_duration_seconds', 'WebSocket upgrade decision duration in seconds', {
-		labelNames: ['outcome'],
-		buckets: [...UPGRADE_DURATION_BUCKETS]
-	}
-));
-const mWsMessages = containMetricInstrument(METRICS?.counter(
-	'ws_messages_total', 'Completed inbound WebSocket messages by kind and outcome', ['kind', 'outcome']
-));
-const mMessageAdmissionRejected = containMetricInstrument(METRICS?.counter(
-	'ws_message_admission_rejected_total', 'Application WebSocket messages shed by established-message admission', ['reason', 'scope']
-));
-const hWsMessageDuration = containMetricInstrument(METRICS?.histogram?.(
-	'ws_message_duration_seconds', 'Inbound WebSocket message handling duration in seconds', {
-		labelNames: ['kind', 'outcome'],
-		buckets: [...WS_MESSAGE_DURATION_BUCKETS]
-	}
-));
-const hWsConnectionDuration = containMetricInstrument(METRICS?.histogram?.(
-	'ws_connection_duration_seconds', 'WebSocket connection lifetime in seconds', {
-		labelNames: ['outcome'],
-		buckets: [...WS_CONNECTION_DURATION_BUCKETS]
-	}
-));
-// Scope, shared with the family's native tier: the counter covers the
-// fan-outs one publish call hands to the transport there - the single-publish
-// lane, the JSON fast paths of the wire lanes, the shared-cohort publish (one
-// per cohort), the batched fast path (one per batch) and each relay
-// receiver's own fan-out - and a per-connection walk (an excluding publish, a
-// stateful or capable wire delivery, the game lane) reports none. Every
-// publish here is a JS walk, so the hook fires at the sites where that tier's
-// native publish fires and nowhere else, and an alert tuned on one adapter
-// reads the same on the other. The help string is the manifest's, and the
-// manifest is vendored.
-const mPublishOutcomes = containMetricInstrument(METRICS?.counter(
-	'ws_publish_outcomes_total', 'Publish calls by aggregate delivery outcome', ['outcome']
-));
-// Only the publish-outcome hook is taken from the shared transport helper. Its
-// HTTP and WebSocket wrappers patch a uWS response object and wrap ONE
-// behavior object - neither shape exists on this transport, and both would
-// apply silently and measure nothing - so those emit sites are wired directly
-// against the node request and per-socket listeners instead.
-const transportMetricHooks = createTransportMetricHooks({ publishOutcomes: mPublishOutcomes }, monotonicNow);
-counters.publishOutcomeHook = transportMetricHooks?.publishOutcome ?? null;
-const gPressureSaturation = containMetricInstrument(METRICS?.gauge(
-	'pressure_saturation', 'Worker saturation, 0 healthy to 1 at the configured thresholds'
-));
-const gPressureReason = containMetricInstrument(METRICS?.gauge(
-	'pressure_reason', 'Pressure reason as a severity-ordered code (0 none to 6 memory)'
-));
-const mPressureReasonTransitions = containMetricInstrument(METRICS?.counter(
-	'pressure_reason_transitions_total', 'Pressure reason changes, including incidents and recoveries', ['from', 'to']
-));
-const gResidentBytes = containMetricInstrument(METRICS?.gauge(
-	'resident_memory_bytes', 'Resident set size of the process'
-));
-const gHeapUsedRatio = containMetricInstrument(METRICS?.gauge(
-	'heap_used_ratio', 'Used fraction of the nearest memory wall (heap vs the V8 limit, resident set vs the cgroup memory limit, worst-of)'
-));
-// Freshness of the sample the gauges above were written from. The pressure
-// timer is unref'd and driven from one interval; if it ever stops, every gauge
-// here keeps serving its last value against a target that still reads up.
-// Alerting on the age of this timestamp is what separates "healthy and steady"
-// from "frozen".
-const gSampleTimestamp = containMetricInstrument(METRICS?.gauge(
-	'pressure_sample_timestamp_seconds', 'Unix time of the most recent pressure sample; alert on its age'
-));
-// Kernel pressure readings. Availability is probed ONCE here rather than
-// discovered on the first sample, so these register at startup like every other
-// instrument: creating an instrument inside the 1 Hz tick would put a
-// configuration fault (a registry that throws on registration, which is meant
-// to fail loudly at boot) into a timer callback that repeats forever. A host
-// without the source registers nothing, so the gauges are absent rather than
-// serving a zero that reads as "no pressure".
-const OS_PRESSURE_SOURCES = METRICS == null ? null : probeOsPressureSources();
-const gPsiCpuSome = OS_PRESSURE_SOURCES?.psi !== false
-	? containMetricInstrument(METRICS?.gauge(
-		'psi_cpu_some_avg10', 'Kernel pressure-stall CPU some avg10'
-	))
-	: undefined;
-const gPsiMemoryFull = OS_PRESSURE_SOURCES?.psi !== false
-	? containMetricInstrument(METRICS?.gauge(
-		'psi_memory_full_avg10', 'Kernel pressure-stall memory full avg10'
-	))
-	: undefined;
-const gPsiIoFull = OS_PRESSURE_SOURCES?.psi !== false
-	? containMetricInstrument(METRICS?.gauge(
-		'psi_io_full_avg10', 'Kernel pressure-stall IO full avg10'
-	))
-	: undefined;
-const gCpuThrottled = OS_PRESSURE_SOURCES?.cpuThrottle !== false
-	? containMetricInstrument(METRICS?.gauge(
-		'cpu_throttled_ratio', 'Fraction of the window the cgroup CPU quota held the process suspended'
-	))
-	: undefined;
-// Descriptor observability. Worker threads share one process-wide fd table, so
-// any worker's registry reports the whole-process truth. Each gauge registers
-// only where its source exists (Linux/macOS; null on Windows). The soft limit
-// is captured once - an external prlimit change mid-flight is rare enough to
-// ignore.
-const FD_SOFT_LIMIT = METRICS == null ? null : (readFdLimits()?.soft ?? null);
-const gOpenFds = METRICS != null && countOpenFds() !== null
-	? containMetricInstrument(METRICS?.gauge(
-		'open_fds', 'File descriptors currently open by the process'
-	))
-	: undefined;
-const gFdSoftLimit = FD_SOFT_LIMIT !== null && Number.isFinite(FD_SOFT_LIMIT)
-	? containMetricInstrument(METRICS?.gauge(
-		'fd_soft_limit', 'Soft file-descriptor limit; new sockets fail with EMFILE at this count'
-	))
-	: undefined;
-gFdSoftLimit?.set(FD_SOFT_LIMIT);
-// Cross-worker state-hash divergence detections. The primary owns no registry
-// across the thread boundary, so it posts a notice back and the worker raises
-// its own counter - once per divergent epoch per role, since the primary
-// judges each bucket once.
-const mStateDivergence = containMetricInstrument(METRICS?.counter(
-	'state_divergence_total', 'Cross-worker state hash divergence detections', ['role']
-));
-// Relayed frames this worker was sent and never received. The contiguity
-// check that finds a gap reads the per-topic stream stamps, which the
-// state-hash reporter arms - so a deployment without that reporter never
-// tracks, never drains, and this family stays at its honest zero.
-const mRelayGap = containMetricInstrument(METRICS?.counter(
-	'relay_gap_frames_total', 'Relayed frames proven lost to this worker', []
-));
-// Primary-owned spill incidents, attributed exactly once to a healthy worker
-// registry. Counts stay cluster-summable without pretending the primary has a
-// metrics registry of its own.
-const mRelaySpillQuarantines = containMetricInstrument(METRICS?.counter(
-	'relay_spill_quarantines_total', 'Workers quarantined after a relay spill ceiling', ['reason']
-));
-const mRelaySpillDroppedBytes = containMetricInstrument(METRICS?.counter(
-	'relay_spill_dropped_bytes_total', 'Pending relay bytes discarded when a lagging worker was quarantined', []
-));
-const gRelaySpillPendingAge = containMetricInstrument(METRICS?.gauge(
-	'relay_spill_pending_age_seconds', 'Worst oldest-pending age observed at relay spill quarantine', []
-));
-// A refusal is decided on THIS worker (the sender), so the count lands here
-// directly; handler/relay.js reaches it through the hook below.
-const mRelayFrameRefused = containMetricInstrument(METRICS?.counter(
-	'relay_frame_refused_total', 'Publishes refused by the sender-side relay frame ceiling; local subscribers still received them', ['lane']
-));
-counters.relayFrameRefusedHook = mRelayFrameRefused === undefined
-	? null
-	: (lane) => mRelayFrameRefused?.inc({ lane: lane === 'batched' ? 'batched' : 'publish' });
-// A publish refused by an egress ceiling is decided on THIS worker, so the
-// cumulative count lands here directly; the per-window figures ride the
-// pressure snapshot. Always assigned (hook or null) so a module re-run replaces
-// any previous hook.
-const mEgressRefused = containMetricInstrument(METRICS?.counter(
-	'egress_refused_total', 'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them', ['scope']
-));
-counters.egressRefusedHook = mEgressRefused === undefined
-	? null
-	: (scope) => mEgressRefused?.inc({ scope: scope === 'tenant' ? 'tenant' : 'topic' });
-const mEgressEvicted = containMetricInstrument(METRICS?.counter(
-	'egress_window_evicted_total', 'Live usage windows evicted at the ledger cap; each one stops enforcing its ceiling for the rest of its window', ['scope']
-));
-counters.egressEvictedHook = mEgressEvicted === undefined
-	? null
-	: (scope) => mEgressEvicted?.inc({ scope: scope === 'tenant' ? 'tenant' : 'topic' });
-// An oversized-frame stop is a primary-side incident with no registry of its
-// own; like the spill quarantines it is attributed exactly once to a surviving
-// worker registry via a posted notice.
-const mRelayFrameOversized = containMetricInstrument(METRICS?.counter(
-	'relay_frame_oversized_total', 'Relay frames refused at the reassembly ceiling; the sending worker relay stream was stopped', []
-));
+// `platform.metricsSnapshot()` merges across worker threads. `platform.metrics`
+// still exposes the real registry, so an app's own scrape route is unaffected.
+const RESOURCE_GROWTH_AUDIT_INTERVAL_MS = wsOptions.resourceGrowthAuditIntervalMs ?? 0;
+// The waiting room's live depth, read by the sampling hook below. Null when no
+// room is configured, which is also when the estimate has no meaning.
+const queueDepthProbe = pollCounter === null ? null : () => pollCounter.depth(now());
 let relaySpillPendingAgePeak = 0;
+let fdSampleTick = 4;
+let osPressureSources = null;
+
+// Pre-attach buffers capture any boot-window upgrade decisions that land
+// before `init({ platform })` calls `platform.setMetrics(registry)`, and
+// replay them verbatim onto the real counters the moment it attaches.
+const preAttachUpgradeAdmitted = createPreAttachCounter();
+const preAttachUpgradeRejected = createPreAttachCounter();
+const preAttachUpgradeDeferredRejected = createPreAttachCounter();
+const preAttachUpgradeRateEvicted = createPreAttachCounter();
+
+const initialMirroredMetrics = metricsRegistry != null ? mirrorRegistry(metricsRegistry) : null;
+let mUpgradeAdmitted = initialMirroredMetrics == null ? preAttachUpgradeAdmitted : undefined;
+let mUpgradeRejected = initialMirroredMetrics == null ? preAttachUpgradeRejected : undefined;
+let mUpgradeDeferredRejected = initialMirroredMetrics == null ? preAttachUpgradeDeferredRejected : undefined;
+let mUpgradeRateEvicted = initialMirroredMetrics == null ? preAttachUpgradeRateEvicted : undefined;
+let mPostureTransitions;
+let gConnectionHeadroom;
+let hUpgradeDuration;
+let mWsMessages;
+let mMessageAdmissionRejected;
+let hWsMessageDuration;
+let hWsConnectionDuration;
+let mStateDivergence;
+let mRelayGap;
+let mRelaySpillQuarantines;
+let mRelaySpillDroppedBytes;
+let gRelaySpillPendingAge;
+let mRelayFrameOversized;
+let mResourceGrowth;
+
+/**
+ * Atomically bind every adapter metric instrument onto `registry`. Every
+ * factory call runs first; if any throws, all closure bindings and mirror
+ * registrations roll back so pre-attach counts and runtime state remain
+ * intact and retryable.
+ * @param {any} registry
+ * @param {any} [preMirrored]
+ */
+function bindMetricsRegistry(registry, preMirrored) {
+	const prev = {
+		mUpgradeAdmitted,
+		mUpgradeRejected,
+		mUpgradeDeferredRejected,
+		mUpgradeRateEvicted,
+		mPostureTransitions,
+		gConnectionHeadroom,
+		hUpgradeDuration,
+		mWsMessages,
+		mMessageAdmissionRejected,
+		hWsMessageDuration,
+		hWsConnectionDuration,
+		mStateDivergence,
+		mRelayGap,
+		mRelaySpillQuarantines,
+		mRelaySpillDroppedBytes,
+		gRelaySpillPendingAge,
+		mRelayFrameOversized,
+		mResourceGrowth
+	};
+	const mirrorTx = preMirrored === undefined ? beginMetricRegistration(registry) : null;
+	try {
+		const METRICS = preMirrored !== undefined ? preMirrored : mirrorRegistry(registry);
+		if (METRICS == null) {
+			mirrorTx?.rollback();
+			return;
+		}
+		mUpgradeAdmitted = containMetricInstrument(METRICS?.counter(
+			'upgrade_admitted_total', 'WebSocket upgrades accepted'
+		));
+		mUpgradeRejected = containMetricInstrument(METRICS?.counter(
+			'upgrade_rejected_total', 'WebSocket upgrades rejected before open', ['reason']
+		));
+		mUpgradeDeferredRejected = containMetricInstrument(METRICS?.counter(
+			'upgrade_deferred_rejected_total',
+			'Upgrade callbacks shed because the bounded deferral queue was full'
+		));
+		mUpgradeRateEvicted = containMetricInstrument(METRICS?.counter(
+			'upgrade_rate_map_evicted_total', 'Rate-limit entries evicted at the map cap', ['door']
+		));
+		mPostureTransitions = containMetricInstrument(METRICS?.counter(
+			'protection_posture_transitions_total', 'Protection posture level changes', ['from', 'to']
+		));
+		const gPostureState = containMetricInstrument(METRICS?.gauge(
+			'protection_posture_state', 'Current protection posture (0 normal, 1 elevated, 2 siege)'
+		));
+		const gUpgradeInflight = containMetricInstrument(METRICS?.gauge(
+			'upgrade_inflight', 'Upgrades currently between admission and open'
+		));
+		const gUpgradeDeferredDepth = containMetricInstrument(METRICS?.gauge(
+			'upgrade_deferred_depth', 'Upgrade callbacks waiting in the bounded pacing queue'
+		));
+		const gUpgradeDeferredOldestAge = containMetricInstrument(METRICS?.gauge(
+			'upgrade_deferred_oldest_age_seconds',
+			'Age of the oldest callback in the bounded upgrade pacing queue'
+		));
+		gConnectionHeadroom = admission.maxConnections > 0
+			? containMetricInstrument(METRICS?.gauge(
+				'ws_connection_headroom',
+				'Remaining reserved-or-live WebSocket connection permits'
+			))
+			: undefined;
+		const gQueueDepth = containMetricInstrument(METRICS?.gauge(
+			'waiting_room_queue_depth', 'Clients currently polling the waiting room'
+		));
+		// Outbound-backpressure telemetry, sampled from the 1 Hz pressure snapshot.
+		const gBackpressureMaxBytes = containMetricInstrument(METRICS?.gauge(
+			'ws_backpressure_max_bytes', 'Worst per-connection outbound buffered bytes over the sampled set'
+		));
+		const gBackpressureConnections = containMetricInstrument(METRICS?.gauge(
+			'ws_backpressure_connections', 'Sampled connections holding a backpressured outbound queue'
+		));
+		const mDroppedFrames = containMetricInstrument(METRICS?.counter(
+			'ws_dropped_frames_total', 'Outbound WebSocket frames dropped under backpressure', []
+		));
+		const mDroppedBytes = containMetricInstrument(METRICS?.counter(
+			'ws_dropped_bytes_total', 'Outbound WebSocket payload bytes dropped under backpressure', []
+		));
+		const gConnections = containMetricInstrument(METRICS?.gauge(
+			'ws_connections', 'Live WebSocket connections'
+		));
+		const gSubscriptions = containMetricInstrument(METRICS?.gauge(
+			'ws_subscriptions', 'Live topic subscriptions; divide by ws_connections for the subscriber ratio'
+		));
+		const mPublishes = containMetricInstrument(METRICS?.counter(
+			'ws_publishes_total', 'Publish calls made, never per-recipient deliveries', []
+		));
+		const mHttpRequests = containMetricInstrument(METRICS?.counter(
+			'http_requests_total', 'Completed HTTP requests by bounded method and outcome', ['method', 'outcome']
+		));
+		const hHttpDuration = containMetricInstrument(METRICS?.histogram?.(
+			'http_request_duration_seconds', 'HTTP request completion duration in seconds', {
+				labelNames: ['method', 'outcome'],
+				buckets: [...HTTP_DURATION_BUCKETS]
+			}
+		));
+		hUpgradeDuration = containMetricInstrument(METRICS?.histogram?.(
+			'upgrade_duration_seconds', 'WebSocket upgrade decision duration in seconds', {
+				labelNames: ['outcome'],
+				buckets: [...UPGRADE_DURATION_BUCKETS]
+			}
+		));
+		mWsMessages = containMetricInstrument(METRICS?.counter(
+			'ws_messages_total', 'Completed inbound WebSocket messages by kind and outcome', ['kind', 'outcome']
+		));
+		mMessageAdmissionRejected = containMetricInstrument(METRICS?.counter(
+			'ws_message_admission_rejected_total', 'Application WebSocket messages shed by established-message admission', ['reason', 'scope']
+		));
+		hWsMessageDuration = containMetricInstrument(METRICS?.histogram?.(
+			'ws_message_duration_seconds', 'Inbound WebSocket message handling duration in seconds', {
+				labelNames: ['kind', 'outcome'],
+				buckets: [...WS_MESSAGE_DURATION_BUCKETS]
+			}
+		));
+		hWsConnectionDuration = containMetricInstrument(METRICS?.histogram?.(
+			'ws_connection_duration_seconds', 'WebSocket connection lifetime in seconds', {
+				labelNames: ['outcome'],
+				buckets: [...WS_CONNECTION_DURATION_BUCKETS]
+			}
+		));
+		const mPublishOutcomes = containMetricInstrument(METRICS?.counter(
+			'ws_publish_outcomes_total', 'Publish calls by aggregate delivery outcome', ['outcome']
+		));
+		const gPressureSaturation = containMetricInstrument(METRICS?.gauge(
+			'pressure_saturation', 'Worker saturation, 0 healthy to 1 at the configured thresholds'
+		));
+		const gPressureReason = containMetricInstrument(METRICS?.gauge(
+			'pressure_reason', 'Pressure reason as a severity-ordered code (0 none to 6 memory)'
+		));
+		const mPressureReasonTransitions = containMetricInstrument(METRICS?.counter(
+			'pressure_reason_transitions_total', 'Pressure reason changes, including incidents and recoveries', ['from', 'to']
+		));
+		const gResidentBytes = containMetricInstrument(METRICS?.gauge(
+			'resident_memory_bytes', 'Resident set size of the process'
+		));
+		const gHeapUsedRatio = containMetricInstrument(METRICS?.gauge(
+			'heap_used_ratio', 'Used fraction of the nearest memory wall (heap vs the V8 limit, resident set vs the cgroup memory limit, worst-of)'
+		));
+		const gSampleTimestamp = containMetricInstrument(METRICS?.gauge(
+			'pressure_sample_timestamp_seconds', 'Unix time of the most recent pressure sample; alert on its age'
+		));
+		// Kernel pressure readings: probed once at registration time so absent
+		// sources stay absent while transient probe errors keep the gauge armed.
+		const nextOsPressureSources = probeOsPressureSources();
+		const gPsiCpuSome = nextOsPressureSources?.psi !== false
+			? containMetricInstrument(METRICS?.gauge(
+				'psi_cpu_some_avg10', 'Kernel pressure-stall CPU some avg10'
+			))
+			: undefined;
+		const gPsiMemoryFull = nextOsPressureSources?.psi !== false
+			? containMetricInstrument(METRICS?.gauge(
+				'psi_memory_full_avg10', 'Kernel pressure-stall memory full avg10'
+			))
+			: undefined;
+		const gPsiIoFull = nextOsPressureSources?.psi !== false
+			? containMetricInstrument(METRICS?.gauge(
+				'psi_io_full_avg10', 'Kernel pressure-stall IO full avg10'
+			))
+			: undefined;
+		const gCpuThrottled = nextOsPressureSources?.cpuThrottle !== false
+			? containMetricInstrument(METRICS?.gauge(
+				'cpu_throttled_ratio', 'Fraction of the window the cgroup CPU quota held the process suspended'
+			))
+			: undefined;
+		const FD_SOFT_LIMIT = readFdLimits()?.soft ?? null;
+		const gOpenFds = countOpenFds() !== null
+			? containMetricInstrument(METRICS?.gauge(
+				'open_fds', 'File descriptors currently open by the process'
+			))
+			: undefined;
+		const gFdSoftLimit = FD_SOFT_LIMIT !== null && Number.isFinite(FD_SOFT_LIMIT)
+			? containMetricInstrument(METRICS?.gauge(
+				'fd_soft_limit', 'Soft file-descriptor limit; new sockets fail with EMFILE at this count'
+			))
+			: undefined;
+		mStateDivergence = containMetricInstrument(METRICS?.counter(
+			'state_divergence_total', 'Cross-worker state hash divergence detections', ['role']
+		));
+		mRelayGap = containMetricInstrument(METRICS?.counter(
+			'relay_gap_frames_total', 'Relayed frames proven lost to this worker', []
+		));
+		mRelaySpillQuarantines = containMetricInstrument(METRICS?.counter(
+			'relay_spill_quarantines_total', 'Workers quarantined after a relay spill ceiling', ['reason']
+		));
+		mRelaySpillDroppedBytes = containMetricInstrument(METRICS?.counter(
+			'relay_spill_dropped_bytes_total', 'Pending relay bytes discarded when a lagging worker was quarantined', []
+		));
+		gRelaySpillPendingAge = containMetricInstrument(METRICS?.gauge(
+			'relay_spill_pending_age_seconds', 'Worst oldest-pending age observed at relay spill quarantine', []
+		));
+		const mRelayFrameRefused = containMetricInstrument(METRICS?.counter(
+			'relay_frame_refused_total', 'Publishes refused by the sender-side relay frame ceiling; local subscribers still received them', ['lane']
+		));
+		const mEgressRefused = containMetricInstrument(METRICS?.counter(
+			'egress_refused_total', 'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them', ['scope']
+		));
+		const mEgressEvicted = containMetricInstrument(METRICS?.counter(
+			'egress_window_evicted_total', 'Live usage windows evicted at the ledger cap; each one stops enforcing its ceiling for the rest of its window', ['scope']
+		));
+		mRelayFrameOversized = containMetricInstrument(METRICS?.counter(
+			'relay_frame_oversized_total', 'Relay frames refused at the reassembly ceiling; the sending worker relay stream was stopped', []
+		));
+		if (RESOURCE_GROWTH_AUDIT_INTERVAL_MS > 0 && mResourceGrowth === undefined) {
+			mResourceGrowth = containMetricInstrument(METRICS?.counter(
+				'framework_resource_growth_suspected_total',
+				'Sustained resource-growth suspicions raised by the optional auditor',
+				['resource']
+			));
+		}
+		// Route the framework's own invariant violations (assert/fatal) into the
+		// same registry, labelled by category and severity. Executed last so a
+		// throwing registration leaves `boundCounter` untouched and rolls back.
+		wireAssertionMetrics(METRICS);
+
+		// Commit phase: every instrument registered cleanly. Replay pre-attach
+		// boot-window counts, wire live hooks, sync OS pressure probes, and bind
+		// HTTP/publish/sampler hooks.
+		preAttachUpgradeAdmitted.flush(mUpgradeAdmitted);
+		preAttachUpgradeRejected.flush(mUpgradeRejected);
+		preAttachUpgradeDeferredRejected.flush(mUpgradeDeferredRejected);
+		preAttachUpgradeRateEvicted.flush(mUpgradeRateEvicted);
+		if (gUpgradeDeferredDepth !== undefined || gUpgradeDeferredOldestAge !== undefined) {
+			admission.setDeferredObserver((depth, oldestAgeMs) => {
+				gUpgradeDeferredDepth?.set(depth);
+				gUpgradeDeferredOldestAge?.set(oldestAgeMs / 1000);
+			});
+		}
+		gConnectionHeadroom?.set(admission.connectionHeadroom);
+		const transportMetricHooks = createTransportMetricHooks({ publishOutcomes: mPublishOutcomes }, monotonicNow);
+		counters.publishOutcomeHook = transportMetricHooks?.publishOutcome ?? null;
+		osPressureSources = nextOsPressureSources;
+		setOsPressureSources(nextOsPressureSources);
+		gFdSoftLimit?.set(FD_SOFT_LIMIT);
+		counters.relayFrameRefusedHook = mRelayFrameRefused === undefined
+			? null
+			: (lane) => mRelayFrameRefused?.inc({ lane: lane === 'batched' ? 'batched' : 'publish' });
+		counters.egressRefusedHook = mEgressRefused === undefined
+			? null
+			: (scope) => mEgressRefused?.inc({ scope: scope === 'tenant' ? 'tenant' : 'topic' });
+		counters.egressEvictedHook = mEgressEvicted === undefined
+			? null
+			: (scope) => mEgressEvicted?.inc({ scope: scope === 'tenant' ? 'tenant' : 'topic' });
+		counters.httpRequestHook = mHttpRequests === undefined && hHttpDuration === undefined
+			? null
+			: (method, status, aborted, seconds) => {
+				const labels = httpLabels(method, aborted ? 'aborted' : httpOutcome(status));
+				mHttpRequests?.inc(labels);
+				hHttpDuration?.observe(labels, seconds);
+			};
+		if (mResourceGrowth !== prev.mResourceGrowth) {
+			counters.resourceGrowthAuditor?.setMetrics(mResourceGrowth);
+		}
+		// Gauge sampling rides the existing 1 Hz pressure timer - no new timer.
+		counters.metricsSampleHook = (telemetry) => {
+			const lvl = postureLevel();
+			gPostureState?.set(lvl === 'siege' ? 2 : lvl === 'elevated' ? 1 : 0);
+			gUpgradeInflight?.set(admission.inFlight);
+			gUpgradeDeferredDepth?.set(admission.deferredDepth);
+			gUpgradeDeferredOldestAge?.set(admission.deferredOldestAgeMs / 1000);
+			gQueueDepth?.set(queueDepthProbe !== null ? queueDepthProbe() : 0);
+			gBackpressureMaxBytes?.set(pressureSnapshot.maxBufferedBytes);
+			gBackpressureConnections?.set(pressureSnapshot.backpressuredConnections);
+			gRelaySpillPendingAge?.set(relaySpillPendingAgePeak);
+			if (counters.lastDroppedFrames > 0) mDroppedFrames?.inc({}, counters.lastDroppedFrames);
+			if (counters.lastDroppedBytes > 0) mDroppedBytes?.inc({}, counters.lastDroppedBytes);
+			gConnections?.set(counters.lastConnections);
+			gSubscriptions?.set(counters.totalSubscriptions);
+			gPressureSaturation?.set(pressureSnapshot.value);
+			gPressureReason?.set(PRESSURE_REASON_CODES[pressureSnapshot.reason] ?? 0);
+			gResidentBytes?.set(counters.lastResidentBytes);
+			gHeapUsedRatio?.setOptional(counters.lastMeasuredHeapUsedRatio, counters.memoryWallPermanent);
+			if (counters.lastSampleWallMs > 0) gSampleTimestamp?.set(counters.lastSampleWallMs / 1000);
+			if (counters.lastPublishCount > 0) mPublishes?.inc({}, counters.lastPublishCount);
+			emitPressureMetricTelemetry(telemetry, {
+				reasonTransitions: mPressureReasonTransitions,
+				psiCpuSome: gPsiCpuSome,
+				psiMemoryFull: gPsiMemoryFull,
+				psiIoFull: gPsiIoFull,
+				cpuThrottled: gCpuThrottled
+			});
+			if (gOpenFds !== undefined && ++fdSampleTick >= 5) {
+				fdSampleTick = 0;
+				const openFds = countOpenFds();
+				if (openFds !== null) gOpenFds.set(openFds);
+			}
+		};
+		counters.activeMetricsRegistry = registry;
+	} catch (err) {
+		mUpgradeAdmitted = prev.mUpgradeAdmitted;
+		mUpgradeRejected = prev.mUpgradeRejected;
+		mUpgradeDeferredRejected = prev.mUpgradeDeferredRejected;
+		mUpgradeRateEvicted = prev.mUpgradeRateEvicted;
+		mPostureTransitions = prev.mPostureTransitions;
+		gConnectionHeadroom = prev.gConnectionHeadroom;
+		hUpgradeDuration = prev.hUpgradeDuration;
+		mWsMessages = prev.mWsMessages;
+		mMessageAdmissionRejected = prev.mMessageAdmissionRejected;
+		hWsMessageDuration = prev.hWsMessageDuration;
+		hWsConnectionDuration = prev.hWsConnectionDuration;
+		mStateDivergence = prev.mStateDivergence;
+		mRelayGap = prev.mRelayGap;
+		mRelaySpillQuarantines = prev.mRelaySpillQuarantines;
+		mRelaySpillDroppedBytes = prev.mRelaySpillDroppedBytes;
+		gRelaySpillPendingAge = prev.gRelaySpillPendingAge;
+		mRelayFrameOversized = prev.mRelayFrameOversized;
+		mResourceGrowth = prev.mResourceGrowth;
+		mirrorTx?.rollback();
+		throw err;
+	}
+}
+
+if (initialMirroredMetrics != null) {
+	bindMetricsRegistry(metricsRegistry, initialMirroredMetrics);
+}
+counters.setMetricsHandler = (registry) => bindMetricsRegistry(registry);
+
 if (parentPort) {
 	parentPort.on('message', (msg) => {
 		if (!msg) return;
@@ -751,47 +849,11 @@ if (parentPort) {
 		gRelaySpillPendingAge?.set(relaySpillPendingAgePeak);
 	});
 }
-// Route the framework's own invariant violations (assert/fatal) into the same
-// registry, labelled by category and severity, so the `metrics` option lights
-// up `framework_assertion_violations_total` without the app touching the
-// internal assert seam. The emit itself is best-effort inside the assert path,
-// so a throwing registry can never turn an invariant check into a crash.
-if (METRICS) wireAssertionMetrics(METRICS);
-
-// The waiting room's live depth, read by the sampling hook below. Null when no
-// room is configured, which is also when the estimate has no meaning.
-const queueDepthProbe = pollCounter === null ? null : () => pollCounter.depth(now());
 
 // - Optional resource-growth trend auditor -----------------------------------
-// Distinct from the consistency auditor above (which checks point-in-time
-// invariants): this one trends the SIZE of the live bookkeeping collections
-// across samples and flags a series that grows monotonically - the signature
-// of a close / unsubscribe / eviction path that stopped shedding. It reads
-// ONLY Map/Set `.size` (never a monotonic-by-design counter), rides its own
-// slow, seam-jittered, unref'd timer, and is OBSERVE-ONLY: a suspected trend
-// increments a metric and logs at most one throttled warning, and NEVER asserts
-// or terminates. Off by default (interval 0), because a trend signal is
-// inherently probabilistic and the always-on structural guard is the
-// deterministic simulator, not production.
-const RESOURCE_GROWTH_AUDIT_INTERVAL_MS = wsOptions.resourceGrowthAuditIntervalMs ?? 0;
 if (RESOURCE_GROWTH_AUDIT_INTERVAL_MS > 0) {
-	const mResourceGrowth = containMetricInstrument(METRICS?.counter(
-		'framework_resource_growth_suspected_total',
-		'Sustained resource-growth suspicions raised by the optional auditor',
-		['resource']
-	));
 	let growthWarned = false;
 	const growthAuditor = createResourceGrowthAuditor({
-		// Self-healing / bounded collections only, so a rising trend really is a
-		// leak: wsConnections shrinks as clients disconnect, topicPublishStats is
-		// cleared every pressure tick, and lastPublishWarnAt / decodeCache /
-		// envelopePrefixCache evict their oldest insertion when full (FIFO: a hit
-		// does not refresh an entry) while staticCache plateaus at the
-		// finite asset set. The per-topic registries topicSeqs and sharedTopics
-		// grow with topic cardinality BY DESIGN, so probing them here would
-		// self-fire a false leak: topicSeqs is held to its configured ceiling by
-		// the seq bound (handler/seq-bound.js), which can only evict a topic no
-		// client is on, and sharedTopics has no such bound at all.
 		probes: structuralResourceProbes({
 			wsConnections,
 			topicPublishStats,
@@ -803,9 +865,6 @@ if (RESOURCE_GROWTH_AUDIT_INTERVAL_MS > 0) {
 		intervalMs: RESOURCE_GROWTH_AUDIT_INTERVAL_MS,
 		metrics: mResourceGrowth,
 		onGrowth(report) {
-			// One throttled warning for the whole worker lifetime; the auditor
-			// observes a direction, and repeating the same line every tick would
-			// bury the rest of the log without adding a fact.
 			if (growthWarned) return;
 			growthWarned = true;
 			console.warn(adapterConsoleLine(ADAPTER_ERROR_IDS.RESOURCE_GROWTH,
@@ -816,67 +875,7 @@ if (RESOURCE_GROWTH_AUDIT_INTERVAL_MS > 0) {
 	growthAuditor.start();
 }
 
-// Gauge sampling rides the existing 1 Hz pressure timer - no new timer. Always
-// assigned (hook or null) so a module re-run replaces any previous hook and a
-// stale closure can never outlive its server. Counting open fds is a directory
-// read whose cost scales with the count itself, so it rides every 5th sample
-// (~5s) instead of every tick; seeded one below the modulus so the very first
-// sample publishes a value.
-let fdSampleTick = 4;
-counters.metricsSampleHook = METRICS == null ? null : (telemetry) => {
-	const lvl = postureLevel();
-	gPostureState?.set(lvl === 'siege' ? 2 : lvl === 'elevated' ? 1 : 0);
-	gUpgradeInflight?.set(admission.inFlight);
-	gUpgradeDeferredDepth?.set(admission.deferredDepth);
-	gUpgradeDeferredOldestAge?.set(admission.deferredOldestAgeMs / 1000);
-	gQueueDepth?.set(queueDepthProbe !== null ? queueDepthProbe() : 0);
-	// Read the snapshot the sampler just folded (this hook runs later in the
-	// same tick), so these track the current window's backpressure figures.
-	gBackpressureMaxBytes?.set(pressureSnapshot.maxBufferedBytes);
-	gBackpressureConnections?.set(pressureSnapshot.backpressuredConnections);
-	// Healthy workers publish an explicit zero, so absent-vs-zero stays
-	// queryable and the completeness gate can be satisfied by a worker that has
-	// never seen a quarantine. The IPC handler raises the peak the moment a
-	// spill happens; this rewrite never lowers it.
-	gRelaySpillPendingAge?.set(relaySpillPendingAgePeak);
-	if (counters.lastDroppedFrames > 0) mDroppedFrames?.inc({}, counters.lastDroppedFrames);
-	if (counters.lastDroppedBytes > 0) mDroppedBytes?.inc({}, counters.lastDroppedBytes);
-	gConnections?.set(counters.lastConnections);
-	gSubscriptions?.set(counters.totalSubscriptions);
-	gPressureSaturation?.set(pressureSnapshot.value);
-	// Unknown reasons floor to 0 rather than throwing: the vocabulary is
-	// source-declared, so an unmapped value means the two lists drifted, and
-	// silently reading "no pressure" is the safer of two wrong answers here only
-	// because the reason string also reaches the log and the export.
-	gPressureReason?.set(PRESSURE_REASON_CODES[pressureSnapshot.reason] ?? 0);
-	gResidentBytes?.set(counters.lastResidentBytes);
-	gHeapUsedRatio?.setOptional(counters.lastMeasuredHeapUsedRatio, counters.memoryWallPermanent);
-	if (counters.lastSampleWallMs > 0) gSampleTimestamp?.set(counters.lastSampleWallMs / 1000);
-	if (counters.lastPublishCount > 0) mPublishes?.inc({}, counters.lastPublishCount);
-	emitPressureMetricTelemetry(telemetry, {
-		reasonTransitions: mPressureReasonTransitions,
-		psiCpuSome: gPsiCpuSome,
-		psiMemoryFull: gPsiMemoryFull,
-		psiIoFull: gPsiIoFull,
-		cpuThrottled: gCpuThrottled
-	});
-	if (gOpenFds !== undefined && ++fdSampleTick >= 5) {
-		fdSampleTick = 0;
-		const openFds = countOpenFds();
-		if (openFds !== null) gOpenFds.set(openFds);
-	}
-};
-
-// One RED observation per completed HTTP exchange, emitted from the single
-// terminal hook handler/request.js already runs. Null when no registry is
-// configured, so the request path reads one property and allocates nothing.
-counters.httpRequestHook = mHttpRequests === undefined && hHttpDuration === undefined
-	? null
-	: (method, status, aborted, seconds) => {
-		const labels = httpLabels(method, aborted ? 'aborted' : httpOutcome(status));
-		mHttpRequests?.inc(labels);
-		hHttpDuration?.observe(labels, seconds);
-	};
+startPressureSampler(wsOptions.pressure, osPressureSources ?? undefined);
 
 // Graduated protection posture over the 1 Hz pressure signal. Opt-in via the
 // `protection` option; absent or `'normal'` leaves `counters.activePosture`
@@ -996,7 +995,7 @@ const upgradeRateLimiter = createSlidingWindowLimiter({
 	maxKeyLen: MAX_RATE_KEY_LEN,
 	// An eviction at the map cap stops rate-limiting whatever identity it
 	// dropped, so it is reported per door rather than folded into one number.
-	onEvict: mUpgradeRateEvicted === undefined ? undefined : () => mUpgradeRateEvicted.inc({ door: 'upgrade' })
+	onEvict: () => mUpgradeRateEvicted?.inc({ door: 'upgrade' })
 });
 let warnedRateLimitProxyCollapse = false;
 const authPathRateLimiter = createSlidingWindowLimiter({
@@ -1005,7 +1004,7 @@ const authPathRateLimiter = createSlidingWindowLimiter({
 	maxEntries: MAX_RATE_ENTRIES,
 	evictionSample: RATE_MAP_EVICTION_SAMPLE,
 	maxKeyLen: MAX_RATE_KEY_LEN,
-	onEvict: mUpgradeRateEvicted === undefined ? undefined : () => mUpgradeRateEvicted.inc({ door: 'auth' })
+	onEvict: () => mUpgradeRateEvicted?.inc({ door: 'auth' })
 });
 // The periodic sweep keeps stale identities from pinning the maps.
 const _rateSweepTimer = setIntervalTimer(() => {

@@ -719,6 +719,27 @@ export const FIXTURE_VARIANTS = {
 		healthCheckPath: '/gesundheit-pr%C3%BCfung',
 		readinessCheckPath: '/status:ready',
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
+	// Deliberately omits `websocket.metrics`: the app registers its single
+	// shared metrics registry at runtime inside `init({ platform })` via
+	// `platform.setMetrics(registry)`, avoiding any standalone metrics chunk
+	// while still counting 403 bad_origin, 429 ip_rate_limit, and 503 capacity
+	// pre-hook upgrade refusals on the shared registry.
+	runtimemetrics: {
+		out: 'build-runtime-metrics',
+		handler: './src/hooks.ws.runtime-metrics.js',
+		websocket: {
+			allowedOrigins: ['http://allowed.test'],
+			upgradeRateLimit: 2,
+			upgradeRateLimitWindow: 60,
+			upgradeAdmission: {
+				maxConcurrent: 1,
+				maxConnections: 1,
+				perTickBudget: 1,
+				maxDeferred: 0
+			}
+		}
 	}
 };
 

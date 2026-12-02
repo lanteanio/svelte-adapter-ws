@@ -39,6 +39,7 @@ import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { metricsRegistry } from '../metrics-bridge.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
+import { validateMetricsRegistry } from '../utils/metrics.js';
 import { buildBinaryFrame } from '../wire.js';
 import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, maxSeenSeq, originStreams, pressureListeners, pressureSnapshot, publishRateListeners, recordOriginStream, recordSeen, recordStampedSeen, relayAttach, resumeBuffers, sharedTopics, streamTracking, subscribeAuth, topicSeqs, wsConnections, wsWrappers } from './state.js';
 import { envelopePrefix } from './envelope-cache.js';
@@ -1898,7 +1899,30 @@ export const platform = {
 	 * wrapper the runtime registers through, so an app's scrape route reads
 	 * exactly what it configured.
 	 */
-	get metrics() { return metricsRegistry; },
+	get metrics() { return counters.activeMetricsRegistry ?? metricsRegistry; },
+
+	/**
+	 * Attach a live metrics registry at runtime (typically inside `init({ platform })`)
+	 * so the adapter registers its own instruments - including pre-hook upgrade
+	 * refusal counters (`upgrade_rejected_total{reason}`) - directly onto the
+	 * application's single shared registry without setting `websocket.metrics` or
+	 * bundling a duplicate copy of the metrics module.
+	 *
+	 * Idempotent when called again with the same registry reference; throws if a
+	 * different registry is already configured (statically or via an earlier call).
+	 *
+	 * @param {any} registry
+	 */
+	setMetrics(registry) {
+		validateMetricsRegistry(registry);
+		const current = counters.activeMetricsRegistry ?? metricsRegistry;
+		if (current === registry) return;
+		if (current != null) throw new Error('Metrics registry is already configured');
+		if (counters.setMetricsHandler !== null) {
+			counters.setMetricsHandler(registry);
+		}
+		counters.activeMetricsRegistry = registry;
+	},
 
 	/**
 	 * The merged cluster metrics document as Prometheus text, or null when no

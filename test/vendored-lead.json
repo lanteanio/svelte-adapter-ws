@@ -237,7 +237,7 @@
 		"src/plugins/crdt/replica.js": "d9357cf9",
 		"src/plugins/crdt/replica.d.ts": "d9357cf9",
 		"test/crdt-replica.test.js": "d9357cf9",
-		"src/runtime/utils/metrics.js": "d9357cf9",
+		"src/runtime/utils/metrics.js": "4a04b442",
 		"src/observability.generated.d.ts": "d9357cf9",
 		"test/replay-subscribe-race-real.test.js": "fd65dd42",
 		"src/runtime/utils/delivery-authorization.js": "e3326f58",
@@ -258,6 +258,11 @@
 		"test/smooth-random.test.js": "8370047e",
 		"src/runtime/handler/ingress.js": "09120585",
 		"src/runtime/handler/cursor-ingress.js": "09120585",
-		"test/cursor-move-ingress.test.js": "09120585"
+		"test/cursor-move-ingress.test.js": "09120585",
+		"src/runtime/handler/metrics-snapshot.js": "4a04b442",
+		"test/fixture/src/runtime-metrics-store.js": "4a04b442",
+		"test/fixture/src/hooks.ws.runtime-metrics.js": "4a04b442",
+		"test/fixture/src/routes/runtime-metrics/+server.js": "4a04b442",
+		"test/runtime-metrics-real.test.js": "4a04b442"
 	}
 }

@@ -28,7 +28,7 @@ import { assertStampableSeq, envelopeData } from './runtime/utils/epoch.js';
 import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, admittedByBatch } from './runtime/utils/egress-account.js';
-import { readMetricMirror } from './runtime/utils/metrics.js';
+import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { installAttribution } from './runtime/utils/attribution.js';
@@ -1294,6 +1294,12 @@ export default function uws(options = {}) {
 			// handler the same way, and an app that cannot reach its registry
 			// under `vite dev` cannot develop the scrape route that reads it.
 			return devMetricsRegistry;
+		},
+		setMetrics(registry) {
+			validateMetricsRegistry(registry);
+			if (devMetricsRegistry === registry) return;
+			if (devMetricsRegistry != null) throw new Error('Metrics registry is already configured');
+			devMetricsRegistry = registry;
 		},
 		/**
 		 * Mirrors the production `metricsSnapshot()`, including its shape when

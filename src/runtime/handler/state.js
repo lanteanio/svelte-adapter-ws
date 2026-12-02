@@ -117,6 +117,17 @@ export const counters = {
 	 */
 	httpRequestHook: null,
 	/**
+	 * Active metrics registry (from static `websocket.metrics` or runtime `platform.setMetrics`).
+	 * @type {any}
+	 */
+	activeMetricsRegistry: null,
+	/**
+	 * Late-binding callback wired by handler.js / realtime.js so `platform.setMetrics(registry)`
+	 * can attach all adapter instruments onto an app-owned registry at runtime.
+	 * @type {((registry: any) => void) | null}
+	 */
+	setMetricsHandler: null,
+	/**
 	 * Gauge-sampling hook, called once per pressure fold with the reason
 	 * transition (or null) and the kernel readings that fold already paid for.
 	 * Null when no metrics registry is configured, so the zero-config sampler

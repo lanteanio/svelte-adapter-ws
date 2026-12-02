@@ -54,7 +54,19 @@ export function normalizePressureThresholds(opts) {
 }
 
 const memoryWall = createMemoryWallReader();
-const osPressure = createOsPressureSampler();
+let osPressure = createOsPressureSampler();
+
+/**
+ * Update the OS pressure sampler's probed sources when a metrics registry is
+ * attached at runtime after `startPressureSampler` has already begun.
+ *
+ * @param {{ psi: boolean | null, cpuThrottle: boolean | null, readFile?: (path: string) => string } | null | undefined} sources
+ */
+export function setOsPressureSources(sources) {
+	if (sources !== undefined && sources !== null) {
+		osPressure = createOsPressureSampler({ sources, readFile: sources.readFile });
+	}
+}
 
 
 /**
@@ -253,10 +265,14 @@ let samplerTimer = null;
 /**
  * Start the sampler. Idempotent; the timer never holds the loop open.
  * @param {Record<string, unknown> | undefined} pressureOptions
+ * @param {{ psi: boolean | null, cpuThrottle: boolean | null, readFile?: (path: string) => string } | undefined} [sources]
  */
-export function startPressureSampler(pressureOptions) {
+export function startPressureSampler(pressureOptions, sources) {
 	if (samplerTimer !== null) return;
 	const thresholds = normalizePressureThresholds(pressureOptions);
+	if (sources !== undefined && sources !== null) {
+		osPressure = createOsPressureSampler({ sources, readFile: sources.readFile });
+	}
 	samplerTimer = setIntervalTimer(() => samplePressureOnce(thresholds), thresholds.sampleIntervalMs);
 	if (typeof samplerTimer?.unref === 'function') samplerTimer.unref();
 }
