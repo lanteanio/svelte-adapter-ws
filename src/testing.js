@@ -11,6 +11,7 @@ import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
+import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { ALLOW_HEADER, FORBIDDEN_METHODS, upgradeTurn, endOpenTurns, applyShouldUpgradeCallback, missesHost, sendHost400, answerExpectations, refuseUnparsedForbiddenMethods, bodylessLength, resumeAfterDeclinedUpgrade, send400, send505, servePipelined, acceptsRequestLine, stageHeaders, assertWritableStatus, assertResponseStatus, takesWebSocketRoute } from './runtime/handler/http-helpers.js';
@@ -4405,10 +4406,12 @@ export async function createTestServer(options = {}) {
 			}
 			const stats = ud[WS_STATS];
 			const closePlatform = ud[WS_PLATFORM];
+			const leave = code === LEAVE_CLOSE_CODE;
 			const ctx = stats
 				? {
 					code,
 					message,
+					leave,
 					platform: closePlatform,
 					subscriptions: subs,
 					id: ud[WS_SESSION_ID],
@@ -4418,7 +4421,7 @@ export async function createTestServer(options = {}) {
 					bytesIn: stats.bytesIn,
 					bytesOut: stats.bytesOut
 				}
-				: { code, message, platform: closePlatform, subscriptions: subs };
+				: { code, message, leave, platform: closePlatform, subscriptions: subs };
 			// Mirror production handler.js: the per-connection cleanup (cap
 			// counts, wire-codec state, the connection set) sits in a finally,
 			// so it runs whatever happens above it - otherwise a leaked cap count

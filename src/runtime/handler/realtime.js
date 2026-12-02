@@ -21,6 +21,7 @@ import {
 	releaseDerivedSubscriptions, declareConnectionSlots, copyUpgradeUserData
 } from '../utils/ws-symbols.js';
 import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../utils/caps.js';
+import { LEAVE_CLOSE_CODE } from '../utils/close-contract.js';
 import {
 	carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook,
 	deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked,
@@ -2622,10 +2623,12 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 	// The app close hook fires only for a connection whose open completed
 	// (an attribution refusal never opened).
 	if (userData[WS_SESSION_ID] !== undefined && wsModule.close != null) {
+		const leave = code === LEAVE_CLOSE_CODE;
 		const ctx = stats
 			? {
 				code,
 				message: reasonAB,
+				leave,
 				platform: closePlatform,
 				subscriptions: subs,
 				id: userData[WS_SESSION_ID],
@@ -2635,7 +2638,7 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 				bytesIn: stats.bytesIn,
 				bytesOut: stats.bytesOut
 			}
-			: { code, message: reasonAB, platform: closePlatform, subscriptions: subs };
+			: { code, message: reasonAB, leave, platform: closePlatform, subscriptions: subs };
 		runCloseHook(wsModule, facade, ctx);
 	}
 	// Leave the live set FIRST, before any other release. Everything below is

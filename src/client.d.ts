@@ -1,13 +1,103 @@
 import type { Readable } from 'svelte/store';
+import type { REVOCATION_CLOSE_CODE, RevocationReason } from './connection.js';
+
+/**
+ * Context passed to {@link ConnectOptions.resolveUrl} on each connection attempt.
+ */
+export interface ResolveUrlContext {
+	/**
+	 * Zero-based attempt counter for the current connection sequence (`0` on the
+	 * initial connect and after a successful open or wake/online reset, then `1`,
+	 * `2`, ... on subsequent retries).
+	 */
+	readonly attempt: number;
+	/**
+	 * Aborted whenever this attempt is canceled (`close()`, `simulateOffline()`,
+	 * `pagehide`, browser `offline`, or the 15-second per-attempt timeout).
+	 * Forward this signal to `fetch()` so canceled mint requests abort promptly.
+	 */
+	readonly signal: AbortSignal;
+	/** Most recent WebSocket close code, or `0` before any close since open. */
+	readonly lastCloseCode: number;
+	/** Most recent WebSocket close reason, or `''` before any close since open. */
+	readonly lastCloseReason: string;
+}
+
+/**
+ * Outcome returned by {@link ConnectOptions.resolveUrl}.
+ *
+ * Returning a bare string is shorthand for `{ status: 'ok', url }`.
+ */
+export type ResolveUrlResult =
+	| {
+		/** Mint succeeded; open the socket to `url` (must be a `ws:` or `wss:` URL without a fragment). */
+		status: 'ok';
+		url: string;
+	}
+	| {
+		/** Credential expired or must be re-minted; schedule a bounded retry. */
+		status: 'refetch';
+		/** Optional bounded retry delay in ms (clamped to `[0, 300000]`). */
+		delayMs?: number;
+	}
+	| {
+		/** Credential issuer or upstream temporarily unavailable; apply bounded backoff. */
+		status: 'unavailable';
+		/** Optional minimum retry delay in ms (clamped to `[0, 300000]`). */
+		retryAfterMs?: number;
+	}
+	| {
+		/** Unrecoverable auth/session rejection; stop automatic retries immediately. */
+		status: 'terminal';
+		/** Optional diagnostic reason reported on the `failure` store. */
+		reason?: string;
+	};
+
+/**
+ * Per-attempt connection URL provider for deployments that admit sockets with
+ * single-use or short-lived URL credentials.
+ */
+export type ResolveUrlProvider = (
+	ctx: ResolveUrlContext
+) => string | ResolveUrlResult | Promise<string | ResolveUrlResult>;
 
 export interface ConnectOptions {
 	/**
 	 * Full WebSocket URL to connect to.
 	 * When set, `path` is ignored and the client connects to this URL directly.
 	 * Enables cross-origin usage (e.g. svelte-native, React Native, standalone clients).
+	 * Mutually exclusive with `resolveUrl`; passing both throws a `TypeError`.
 	 * @example 'wss://my-app.com/ws'
 	 */
 	url?: string;
+
+	/**
+	 * Optional per-attempt asynchronous connection URL provider for deployments
+	 * that admit WebSocket upgrades with single-use URL credentials (signed tickets,
+	 * short-lived grants). Called fresh before every connect and reconnect attempt
+	 * with `{ attempt, signal, lastCloseCode, lastCloseReason }`.
+	 *
+	 * Return a `ws:`/`wss:` URL string (shorthand for `{ status: 'ok', url }`) or
+	 * a typed {@link ResolveUrlResult} (`ok`, `refetch`, `unavailable`, `terminal`).
+	 * Throws, rejections, timeouts (15s) and invalid URLs degrade cleanly to
+	 * `unavailable` with bounded backoff and never log the URL or query credentials.
+	 *
+	 * Mutually exclusive with `url`; passing both throws a `TypeError`.
+	 */
+	resolveUrl?: ResolveUrlProvider;
+
+	/**
+	 * When `true` alongside `resolveUrl`, a server close with code `4401`
+	 * (unauthorized / expired grant) schedules a bounded reconnect and re-invokes
+	 * `resolveUrl` so the credential issuer can either mint a fresh URL or return
+	 * `{ status: 'terminal' }`. Close codes `4403` (revocation / forbidden) and
+	 * `1008` (policy violation) always remain strictly terminal and never re-invoke
+	 * `resolveUrl`.
+	 *
+	 * Requires `resolveUrl`; setting `true` without `resolveUrl` throws a `TypeError`.
+	 * @default false
+	 */
+	refreshOnUnauthorized?: boolean;
 
 	/**
 	 * WebSocket endpoint path. Must match the adapter config.
@@ -37,7 +127,7 @@ export interface ConnectOptions {
 	/**
 	 * Maximum number of reconnection attempts before giving up.
 	 * Throttling increases the delay without spending extra attempts.
-	 * Auth preflights and socket opening each have a 15-second timeout.
+	 * Auth preflights, `resolveUrl` calls, and socket opening each have a 15-second timeout.
 	 * @default Infinity
 	 */
 	maxReconnectAttempts?: number;
@@ -123,7 +213,39 @@ export interface WSEvent<T = unknown> {
 	 * local random delay in `[0, j)`; absent on normal publishes.
 	 */
 	j?: number;
+	/**
+	 * `true` only on a complete external-source gap notice (PROTOCOL.md
+	 * section 4.1): a JSON frame named `__realtime.gap` that carried no `type`,
+	 * `seq` or `id`, on an application topic, with a non-blank string
+	 * `data.source`, a string `data.reason` when present and a `j` in
+	 * `[0, 60000]` when present. The client checks the frame as it arrives and
+	 * never copies this field from the wire. Absent on every other event,
+	 * including `game` fan-out and application events that reuse the name.
+	 */
+	sourceGap?: true;
 }
+
+/**
+ * Capabilities a consumer may need to detect in this client, one `true` flag
+ * each, frozen. A flag is added with the behaviour it names and is never
+ * removed or set false within a major version. Read it through a namespace
+ * import, so an older client without the export reads as undefined instead of
+ * failing to link.
+ *
+ * @example
+ * ```js
+ * import * as adapterClient from 'svelte-adapter-ws/client';
+ * if (adapterClient.features?.sourceGap === true) {
+ *   // events carry `sourceGap: true` on a complete external-source gap notice
+ * }
+ * ```
+ */
+export const features: Readonly<{
+	/** Events carry `sourceGap: true` on a complete external-source gap notice. */
+	sourceGap: true;
+	/** `connect()` accepts `resolveUrl` and `refreshOnUnauthorized` for single-use URL credentials. */
+	resolveUrl: true;
+}>;
 
 // - Scannable store ----------------------------------------------------------
 
@@ -205,7 +327,7 @@ export interface TopicStore<T> extends Readable<T | null> {
  * ```
  */
 export function on<T = unknown>(topic: string): TopicStore<WSEvent<T>>;
-export function on<T = unknown>(topic: string, event: string): TopicStore<{ data: T }>;
+export function on<T = unknown>(topic: string, event: string): TopicStore<{ data: T; sourceGap?: true }>;
 
 /**
  * Readable store - connection status. Auto-connects on first access and follows
@@ -287,16 +409,47 @@ export interface MessageOverload {
 export const overloads: Readable<MessageOverload | null>;
 
 /**
+ * Registered reasons a server gives when it revokes a connection: the same
+ * union as `RevocationReason` from `svelte-adapter-ws/connection`. The
+ * registry is additive (PROTOCOL.md section 3.7), so a client may also see a
+ * token it does not know; it arrives as the plain string.
+ */
+export type ConnectionRevocationReason = RevocationReason;
+
+/**
+ * A server-initiated revocation: the server closed the connection with 4403
+ * and one reason token. No free text travels with it; fetch any detail for
+ * the user over HTTP after the close.
+ */
+export interface ConnectionRevocation {
+	code: typeof REVOCATION_CLOSE_CODE;
+	reason: ConnectionRevocationReason | (string & {});
+}
+
+/**
+ * The latest revocation of the connection, or `null`. Set when the server
+ * closes with 4403 and a reason token (`ws.end(4403, 'session_revoked')`);
+ * the client does not reconnect, and `failure` reports the close as
+ * `TERMINAL` as for any 4403. With `debug`, the client also logs a
+ * `client.connection.revoked` diagnostic.
+ */
+export const revoked: Readable<ConnectionRevocation | null>;
+
+/**
  * Coarse classification of the cause behind a non-open status transition.
  *
- * - `'TERMINAL'` - server permanently rejected the client (1008, 4401, 4403).
+ * - `'TERMINAL'` - server permanently rejected the client (1008, 4401, 4403),
+ *   or a `resolveUrl` provider returned `{ status: 'terminal' }`.
  *   The retry loop is stopped; the user must re-authenticate or refresh.
- * - `'EXHAUSTED'` - reconnect attempts exceeded `maxReconnectAttempts`. The
- *   network never came back; the user typically needs a manual retry.
+ * - `'EXHAUSTED'` - consecutive retries reached `maxReconnectAttempts`;
+ *   throttling raises the delay without spending attempts. The user
+ *   typically needs a manual retry.
  * - `'THROTTLE'` - server signalled rate-limiting (4429). Reconnect is still
  *   scheduled, but jumped ahead in the backoff curve.
  * - `'RETRY'` - normal transient drop (1006 abnormal closure, network blip,
- *   server restart, etc). Reconnect is in progress.
+ *   server restart, etc), a `4401` close with `refreshOnUnauthorized: true`,
+ *   or a retryable `resolveUrl` outcome (`'refetch'` / `'unavailable'`).
+ *   Reconnect is in progress.
  * - `'AUTH'` - auth preflight (`{ auth: true }`) failed before the WebSocket
  *   was opened. 4xx is terminal; 5xx and network errors retry.
  * - `'DRAIN'` - the server sent a reconnect advisory before closing (it is
@@ -321,21 +474,24 @@ type FailureDiagnosticText = {
 /**
  * Latest failure cause behind a non-open status transition. The `kind`
  * discriminator tells you whether the failure came from a WebSocket close
- * frame (`'ws-close'`, with a `code` field) or from the HTTP auth
- * preflight (`'auth-preflight'`, with a `status` field).
+ * frame (`'ws-close'`, with a `code` field), from the HTTP auth preflight
+ * (`'auth-preflight'`, with an HTTP `status` code), or from a `resolveUrl`
+ * provider (`'url-provider'`, with `status` naming the provider outcome).
  */
 export type Failure =
 	| ({ kind: 'ws-close'; class: 'TERMINAL' | 'EXHAUSTED' | 'THROTTLE' | 'RETRY' | 'DRAIN'; code: number } & FailureDiagnosticText)
-	| ({ kind: 'auth-preflight'; class: 'AUTH' | 'THROTTLE'; status: number } & FailureDiagnosticText);
+	| ({ kind: 'auth-preflight'; class: 'AUTH' | 'THROTTLE'; status: number } & FailureDiagnosticText)
+	| ({ kind: 'url-provider'; class: 'TERMINAL' | 'RETRY'; status: 'refetch' | 'unavailable' | 'terminal' } & FailureDiagnosticText);
 
 /**
  * Cause of the most recent non-open status transition. `null` while
  * connected (or before any failure has occurred). Set on TERMINAL /
  * THROTTLE / RETRY close codes, on the reconnect cap being exhausted
- * (`'EXHAUSTED'`), and on auth-preflight failures (`'AUTH'`). Cleared
- * on the next successful `'open'`. Not set on an intentional `close()`
- * call - `status === 'failed'` plus `failure === null` is the
- * deliberately-ended state.
+ * (`'EXHAUSTED'`), on auth-preflight failures (`'AUTH'`), and on
+ * `resolveUrl` outcomes (`'url-provider'`). Cleared on the next
+ * successful `'open'`. Not set on an intentional `close()` call -
+ * `status === 'failed'` plus `failure === null` is the deliberately-ended
+ * state.
  *
  * @example
  * ```svelte
@@ -396,7 +552,10 @@ export function onRequest(
  *
  * @param topic - Topic to subscribe to
  * @param initial - Starting data (e.g. from a load function)
- * @param options - Options (default key: `'id'`)
+ * @param options - Options (default key: `'id'`). When `maxAge` is set, items
+ *   whose `key` field is missing or not a string or number (including `initial`
+ *   items) are skipped and emit a one-time `client.store.key.invalid` debug
+ *   diagnostic.
  *
  * @example
  * ```svelte
@@ -421,7 +580,12 @@ export function onRequest(
 export function crud<T extends Record<string, any>>(
 	topic: string,
 	initial?: T[],
-	options?: { key?: keyof T & string; prepend?: boolean; maxAge?: number }
+	options?: {
+		/** Property to match items by (default: `'id'`). When `maxAge` is set, values must be strings or numbers; other items (including `initial` items) are skipped. */
+		key?: keyof T & string;
+		prepend?: boolean;
+		maxAge?: number;
+	}
 ): Readable<T[]>;
 
 /**
@@ -430,7 +594,9 @@ export function crud<T extends Record<string, any>>(
  *
  * @param topic - Topic to subscribe to
  * @param initial - Starting data (e.g. from a load function)
- * @param options - Options (default key: `'id'`)
+ * @param options - Options (default key: `'id'`). Items whose `key` field is
+ *   missing or not a string or number (including `initial` items) are skipped
+ *   and emit a one-time `client.store.key.invalid` debug diagnostic.
  *
  * @example
  * ```svelte
@@ -449,7 +615,11 @@ export function crud<T extends Record<string, any>>(
 export function lookup<T extends Record<string, any>>(
 	topic: string,
 	initial?: T[],
-	options?: { key?: keyof T & string; maxAge?: number }
+	options?: {
+		/** Property to match items by (default: `'id'`). Values must be strings or numbers; items with missing or non-string/non-number keys (including `initial` items) are skipped. */
+		key?: keyof T & string;
+		maxAge?: number;
+	}
 ): Readable<Record<string, T>>;
 
 /**
@@ -522,7 +692,7 @@ export function count(topic: string, initial?: number): Readable<number>;
  * ```
  */
 export function once<T = unknown>(topic: string, options?: { timeout?: number }): Promise<WSEvent<T>>;
-export function once<T = unknown>(topic: string, event: string, options?: { timeout?: number }): Promise<{ data: T }>;
+export function once<T = unknown>(topic: string, event: string, options?: { timeout?: number }): Promise<{ data: T; sourceGap?: true }>;
 
 /**
  * Create a store that subscribes to a topic derived from a reactive value.
@@ -590,6 +760,9 @@ export interface WSConnection {
 
 	/** Latest established-message overload response. */
 	overloads: Readable<MessageOverload | null>;
+
+	/** The latest revocation of this connection, or `null`. See the top-level `revoked`. */
+	revoked: Readable<ConnectionRevocation | null>;
 
 	/**
 	 * Readable store - cause of the most recent non-open status
@@ -704,8 +877,14 @@ export interface WSConnection {
 	 * inert until a later explicit connect() creates a replacement, which global
 	 * topic/diagnostic stores and ingress handles follow. Connection-bound stores
 	 * remain attached to this closed connection.
+	 *
+	 * Pass `{ leave: true }` when the user is leaving on purpose (signing out,
+	 * leaving a room view): the socket closes with code 4410 and the server's
+	 * close hook sees `ctx.leave === true`, so a presence `grace` window is
+	 * skipped and peers see the user go at once. Without it the close carries no
+	 * code, which the server treats like a dropped connection.
 	 */
-	close(): void;
+	close(options?: { leave?: boolean }): void;
 }
 
 /**

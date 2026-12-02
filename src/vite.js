@@ -14,6 +14,7 @@ import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
+import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import {
 	assertWireSubscribeAuthorization,
@@ -3781,10 +3782,12 @@ export default function uws(options = {}) {
 					}
 					const stats = ud[WS_STATS];
 					const closePlatform = ud[WS_PLATFORM];
+					const leave = code === LEAVE_CLOSE_CODE;
 					const ctx = stats
 						? {
 							code,
 							message: reasonAB,
+							leave,
 							platform: closePlatform,
 							subscriptions: subs,
 							id: ud[WS_SESSION_ID],
@@ -3794,7 +3797,7 @@ export default function uws(options = {}) {
 							bytesIn: stats.bytesIn,
 							bytesOut: stats.bytesOut
 						}
-						: { code, message: reasonAB, platform: closePlatform, subscriptions: subs };
+						: { code, message: reasonAB, leave, platform: closePlatform, subscriptions: subs };
 					runCloseHook(userHandlers, wrapped, ctx);
 					accountClosedLogicalSubscriptions(subs);
 					if (ud[WS_LEASE]) ud[WS_LEASE] = undefined;

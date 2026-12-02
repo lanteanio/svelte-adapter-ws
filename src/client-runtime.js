@@ -1,67 +1,56 @@
 // Injectable runtime environment for the BROWSER client bundle: the clock, RNG
 // and timers that the client reads through named helpers instead of touching the
-// native primitives directly. Same helper API and env shape as the server-side
-// runtime module so call sites are identical, but backed by browser globals (no
-// node: imports) so the client bundles can import it. A simulator running the
-// client code under node still drives it via setRuntimeEnv.
+// native primitives directly. The same helper names and env shape as the
+// server-side runtime module so call sites are identical, but backed by browser
+// globals (no node: imports) so the client bundles can import it, and limited
+// to what the browser modules use: no UUID or random-bytes helpers, which only
+// the server needs. A simulator running the client code under node still drives
+// it via setRuntimeEnv.
 //
 // The browser clock is a DIRECT wall read (the clients never had a 1Hz cache,
 // so a direct read preserves their existing behavior). `performance` is used for
 // monotonic duration math when present; a fake-timer Date mock therefore
 // propagates straight into now() with no extra bridge.
 
-const _hasPerf = typeof globalThis.performance !== 'undefined' && typeof globalThis.performance.now === 'function';
-// Snapshot at load: the wall time at performance.now() === 0. Adding
-// performance.now() yields a monotonic ms-since-epoch value immune to clock steps.
-const _processStartEpoch = _hasPerf ? Date.now() - globalThis.performance.now() : 0;
-const _webcrypto = (typeof globalThis.crypto !== 'undefined') ? globalThis.crypto : undefined;
-
-// v4-shaped fallback when Web Crypto randomUUID is unavailable (non-secure
-// context / old browser). Uses the env RNG so a seeded run still reproduces it.
-function _uuidFallback(rngFloat) {
-	let out = '';
-	for (let i = 0; i < 36; i++) {
-		if (i === 8 || i === 13 || i === 18 || i === 23) { out += '-'; continue; }
-		if (i === 14) { out += '4'; continue; }
-		const r = (rngFloat() * 16) | 0;
-		out += (i === 19 ? ((r & 0x3) | 0x8) : r).toString(16);
-	}
-	return out;
+// Probing the globals happens inside this function, called once at load, so a
+// bundler can drop the whole environment from a bundle that never reads a
+// clock, a random source or a timer. A top-level probe would be kept as a
+// possible side effect.
+function createDefaultEnv() {
+	const hasPerf = typeof globalThis.performance !== 'undefined' && typeof globalThis.performance.now === 'function';
+	// Snapshot at load: the wall time at performance.now() === 0. Adding
+	// performance.now() yields a monotonic ms-since-epoch value immune to clock steps.
+	const processStartEpoch = hasPerf ? Date.now() - globalThis.performance.now() : 0;
+	return Object.freeze({
+		clock: Object.freeze({
+			now: () => Date.now(),                                          // exact wall clock; direct read
+			monotonic: hasPerf ? () => processStartEpoch + globalThis.performance.now() : () => Date.now(), // duration math
+			wallEpoch: () => Date.now()                                     // exact wall clock; process-identity baseline
+		}),
+		rng: Object.freeze({
+			float: () => Math.random(),
+			u32: () => (Math.random() * 0x100000000) >>> 0
+		}),
+		timers: Object.freeze({
+			set: (cb, ms, ...a) => setTimeout(cb, ms, ...a),
+			setInterval: (cb, ms, ...a) => setInterval(cb, ms, ...a),
+			// No setImmediate in the browser: a zero-delay macrotask is the closest.
+			setImmediate: (cb, ...a) => setTimeout(cb, 0, ...a),
+			clear: (h) => clearTimeout(h),
+			clearInterval: (h) => clearInterval(h),
+			queueMicrotask: (typeof globalThis.queueMicrotask === 'function')
+				? (cb) => globalThis.queueMicrotask(cb)
+				: (cb) => Promise.resolve().then(cb)
+		}),
+		tz: undefined // effective timezone for cron evaluation; undefined = real local TZ
+	});
 }
 
 // One frozen environment object, one stable hidden class. In a real browser
 // `current === defaultEnv` for the whole page lifetime (no override ever
 // installs), so V8 sees a monomorphic shape and inlines the helpers to the
 // native primitives - zero measurable overhead on the hot path.
-const defaultEnv = Object.freeze({
-	clock: Object.freeze({
-		now: () => Date.now(),                                          // exact wall clock; direct read
-		monotonic: _hasPerf ? () => _processStartEpoch + globalThis.performance.now() : () => Date.now(), // duration math
-		wallEpoch: () => Date.now()                                     // exact wall clock; process-identity baseline
-	}),
-	rng: Object.freeze({
-		float: () => Math.random(),
-		u32: () => (Math.random() * 0x100000000) >>> 0,
-		uuid: (_webcrypto && typeof _webcrypto.randomUUID === 'function')
-			? () => _webcrypto.randomUUID()
-			: () => _uuidFallback(() => Math.random()),
-		bytes: (_webcrypto && typeof _webcrypto.getRandomValues === 'function')
-			? (n) => _webcrypto.getRandomValues(new Uint8Array(n))
-			: (n) => { const a = new Uint8Array(n); for (let i = 0; i < n; i++) a[i] = (Math.random() * 256) | 0; return a; }
-	}),
-	timers: Object.freeze({
-		set: (cb, ms, ...a) => setTimeout(cb, ms, ...a),
-		setInterval: (cb, ms, ...a) => setInterval(cb, ms, ...a),
-		// No setImmediate in the browser: a zero-delay macrotask is the closest.
-		setImmediate: (cb, ...a) => setTimeout(cb, 0, ...a),
-		clear: (h) => clearTimeout(h),
-		clearInterval: (h) => clearInterval(h),
-		queueMicrotask: (typeof globalThis.queueMicrotask === 'function')
-			? (cb) => globalThis.queueMicrotask(cb)
-			: (cb) => Promise.resolve().then(cb)
-	}),
-	tz: undefined // effective timezone for cron evaluation; undefined = real local TZ
-});
+const defaultEnv = /* @__PURE__ */ createDefaultEnv();
 
 let current = defaultEnv;
 
@@ -72,8 +61,6 @@ export const monotonicNow = () => current.clock.monotonic();
 export const wallEpoch = () => current.clock.wallEpoch();
 export const randomFloat = () => current.rng.float();
 export const randomU32 = () => current.rng.u32();
-export const randomUuid = () => current.rng.uuid();
-export const randomBytes = (n) => current.rng.bytes(n);
 export const setTimer = (cb, ms, ...a) => current.timers.set(cb, ms, ...a);
 export const setIntervalTimer = (cb, ms, ...a) => current.timers.setInterval(cb, ms, ...a);
 export const setImmediateTimer = (cb, ...a) => current.timers.setImmediate(cb, ...a);

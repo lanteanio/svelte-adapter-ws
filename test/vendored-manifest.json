@@ -189,25 +189,7 @@
 		"file": "src/client-connection.js"
 	},
 	{
-		"file": "src/client.js",
-		"adaptations": [
-			{
-				"lead": "\tlet nextSubscribeRef = 1;\n\t/** @type {import('svelte/store').Writable<{ topic: string, reason: string, ref: number | string } | null>} */\n",
-				"ours": "\tlet nextSubscribeRef = 1;\n\t/** @type {Set<(ack: { type: 'subscribed' | 'subscribe-denied', topic: string, reason?: string }) => void>} */\n\tconst subscribeAckListeners = new Set();\n\n\t/** @param {{ type: 'subscribed' | 'subscribe-denied', topic: string, reason?: string }} ack */\n\tfunction notifySubscribeAck(ack) {\n\t\tif (subscribeAckListeners.size === 0) return;\n\t\tfor (const listener of [...subscribeAckListeners]) {\n\t\t\tif (!subscribeAckListeners.has(listener)) continue;\n\t\t\ttry { listener(ack); } catch { /* listener failure must not disrupt control dispatch */ }\n\t\t}\n\t}\n\t/** @type {import('svelte/store').Writable<{ topic: string, reason: string, ref: number | string } | null>} */\n"
-			},
-			{
-				"lead": "\t\t\t\t\tif (debug) console.log(formatDiagnostic({\n\t\t\t\t\t\tsource: 'svelte-adapter-ws',\n\t\t\t\t\t\tcomponent: 'client.subscription',\n\t\t\t\t\t\tevent: 'client.subscription.accepted',\n\t\t\t\t\t\tseverity: 'debug',\n\t\t\t\t\t\tmessage: 'The server accepted a topic subscription.',\n\t\t\t\t\t\tattributes: { topic: msg.topic, ref: msg.ref, epoch: msg.epoch }\n\t\t\t\t\t}));\n\t\t\t\t\treturn;\n",
-				"ours": "\t\t\t\t\tif (debug) console.log(formatDiagnostic({\n\t\t\t\t\t\tsource: 'svelte-adapter-ws',\n\t\t\t\t\t\tcomponent: 'client.subscription',\n\t\t\t\t\t\tevent: 'client.subscription.accepted',\n\t\t\t\t\t\tseverity: 'debug',\n\t\t\t\t\t\tmessage: 'The server accepted a topic subscription.',\n\t\t\t\t\t\tattributes: { topic: msg.topic, ref: msg.ref, epoch: msg.epoch }\n\t\t\t\t\t}));\n\t\t\t\t\tnotifySubscribeAck({ type: 'subscribed', topic: msg.topic });\n\t\t\t\t\treturn;\n"
-			},
-			{
-				"lead": "\t\t\t\t\tdenialsStore.set({ topic: msg.topic, reason: msg.reason, ref: msg.ref });\n\t\t\t\t\t// RATE_LIMITED is a momentarily-full server bound, not a\n",
-				"ours": "\t\t\t\t\tdenialsStore.set({ topic: msg.topic, reason: msg.reason, ref: msg.ref });\n\t\t\t\t\tnotifySubscribeAck({ type: 'subscribe-denied', topic: msg.topic, reason: msg.reason });\n\t\t\t\t\t// RATE_LIMITED is a momentarily-full server bound, not a\n"
-			},
-			{
-				"lead": "\t\t_onLeaseDegraded(cb) {\n\t\t\t_onFlowDegraded = typeof cb === 'function' ? cb : null;\n\t\t\tif (_onFlowDegraded) _onFlowDegraded(_flowDegraded);\n\t\t\treturn () => { _onFlowDegraded = null; };\n\t\t},\n",
-				"ours": "\t\t_onLeaseDegraded(cb) {\n\t\t\t_onFlowDegraded = typeof cb === 'function' ? cb : null;\n\t\t\tif (_onFlowDegraded) _onFlowDegraded(_flowDegraded);\n\t\t\treturn () => { _onFlowDegraded = null; };\n\t\t},\n\t\t// Internal-only subscription to per-topic subscribe acks (`subscribed`\n\t\t// and `subscribe-denied`) so plugins such as replay can react when a\n\t\t// delayed or retried subscribe lands on the active connection.\n\t\t_onSubscribeAck(cb) {\n\t\t\tif (typeof cb !== 'function') return () => {};\n\t\t\tsubscribeAckListeners.add(cb);\n\t\t\treturn () => { subscribeAckListeners.delete(cb); };\n\t\t},\n"
-			}
-		]
+		"file": "src/client.js"
 	},
 	{
 		"file": "src/config-guards.js"
@@ -1815,6 +1797,14 @@
 			{
 				"lead": "\t\t\t\t\tconnections.delete(ws);\n\t\t\t\t\tsubscriptions.delete(ws);\n\t\t\t\t\twsWrappers.delete(ws);\n\t\t\t\t});",
 				"ours": "\t\t\t\t\tconnections.delete(ws);\n\t\t\t\t\tsubscriptions.delete(ws);\n\t\t\t\t\twsWrappers.delete(ws);\n\t\t\t\t}\n\n\t\t\t\tws.on('close', finishClose);"
+			},
+			{
+				"lead": "import { closeFrameReason } from './runtime/utils/close-frame.js';\n",
+				"ours": "import { closeFrameReason } from './runtime/utils/close-frame.js';\nimport { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';\n"
+			},
+			{
+				"lead": "\t\t\t\t\tconst stats = ud[WS_STATS];\n\t\t\t\t\tconst closePlatform = ud[WS_PLATFORM];\n\t\t\t\t\tconst ctx = stats\n\t\t\t\t\t\t? {\n\t\t\t\t\t\t\tcode,\n\t\t\t\t\t\t\tmessage: reasonAB,\n\t\t\t\t\t\t\tplatform: closePlatform,\n\t\t\t\t\t\t\tsubscriptions: subs,\n\t\t\t\t\t\t\tid: ud[WS_SESSION_ID],\n\t\t\t\t\t\t\tduration: Date.now() - stats.openedAt,\n\t\t\t\t\t\t\tmessagesIn: stats.messagesIn,\n\t\t\t\t\t\t\tmessagesOut: stats.messagesOut,\n\t\t\t\t\t\t\tbytesIn: stats.bytesIn,\n\t\t\t\t\t\t\tbytesOut: stats.bytesOut\n\t\t\t\t\t\t}\n\t\t\t\t\t\t: { code, message: reasonAB, platform: closePlatform, subscriptions: subs };\n",
+				"ours": "\t\t\t\t\tconst stats = ud[WS_STATS];\n\t\t\t\t\tconst closePlatform = ud[WS_PLATFORM];\n\t\t\t\t\tconst leave = code === LEAVE_CLOSE_CODE;\n\t\t\t\t\tconst ctx = stats\n\t\t\t\t\t\t? {\n\t\t\t\t\t\t\tcode,\n\t\t\t\t\t\t\tmessage: reasonAB,\n\t\t\t\t\t\t\tleave,\n\t\t\t\t\t\t\tplatform: closePlatform,\n\t\t\t\t\t\t\tsubscriptions: subs,\n\t\t\t\t\t\t\tid: ud[WS_SESSION_ID],\n\t\t\t\t\t\t\tduration: Date.now() - stats.openedAt,\n\t\t\t\t\t\t\tmessagesIn: stats.messagesIn,\n\t\t\t\t\t\t\tmessagesOut: stats.messagesOut,\n\t\t\t\t\t\t\tbytesIn: stats.bytesIn,\n\t\t\t\t\t\t\tbytesOut: stats.bytesOut\n\t\t\t\t\t\t}\n\t\t\t\t\t\t: { code, message: reasonAB, leave, platform: closePlatform, subscriptions: subs };\n"
 			}
 		]
 	},
@@ -4036,5 +4026,32 @@
 	},
 	{
 		"file": "test/delivery-authorization-conformance.test.js"
+	},
+	{
+		"file": "src/client-topics.js"
+	},
+	{
+		"file": "src/client-store.js"
+	},
+	{
+		"file": "src/client-diagnostic.js"
+	},
+	{
+		"file": "docs/connection-url-provider.md"
+	},
+	{
+		"file": "test/client-resolve-url.test.js"
+	},
+	{
+		"file": "test/client-resolve-url-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\texpect(rejectedUpgrades).toEqual([spentCopy]);\n",
+				"ours": "\t\texpect(rejectedUpgrades.length).toBeGreaterThanOrEqual(1);\n\t\texpect([...new Set(rejectedUpgrades)]).toEqual([spentCopy]);\n\t\texpect(attempts).toHaveLength(3);\n"
+			}
+		]
+	},
+	{
+		"file": "test/client-features.test.js"
 	}
 ]

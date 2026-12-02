@@ -44,9 +44,9 @@
 		"test/response-framing-real.test.js": "9a6a5d3",
 		"test/fixture/src/hooks.ws.response-framing.js": "9a6a5d3",
 		"test/fixture/src/routes/response-framing/+server.js": "9a6a5d3",
-		"src/client.js": "b5c336f",
-		"src/client.d.ts": "b5c336f",
-		"src/client-connection.js": "34d06e7",
+		"src/client.js": "c88f04b8",
+		"src/client.d.ts": "c88f04b8",
+		"src/client-connection.js": "c88f04b8",
 		"test/client-managed-authority.test.js": "b5c336f",
 		"test/client-throttle-budget.test.js": "9681fd4",
 		"test/surface-policy-parity.test.js": "e3235c94",
@@ -243,6 +243,16 @@
 		"src/runtime/utils/delivery-authorization.js": "e3326f58",
 		"src/runtime/leak-lane-rules.js": "e3326f58",
 		"test-vectors/delivery-authorization-traces.json": "e3326f58",
-		"test/delivery-authorization-conformance.test.js": "e3326f58"
+		"test/delivery-authorization-conformance.test.js": "e3326f58",
+		"src/client-topics.js": "c88f04b8",
+		"src/client-store.js": "c88f04b8",
+		"src/client-runtime.js": "c88f04b8",
+		"src/client-diagnostic.js": "c88f04b8",
+		"src/connection.js": "c88f04b8",
+		"src/connection.d.ts": "c88f04b8",
+		"docs/connection-url-provider.md": "c88f04b8",
+		"test/client-resolve-url.test.js": "c88f04b8",
+		"test/client-resolve-url-real.test.js": "c88f04b8",
+		"test/client-features.test.js": "c88f04b8"
 	}
 }

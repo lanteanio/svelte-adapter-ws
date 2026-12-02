@@ -24,9 +24,17 @@ function sources(dir) {
 
 describe('server log prefixes', () => {
 	it('print no string that opens with a bare prefix another package owns', () => {
-		// The browser client is excluded: its console is the browser's, which no
-		// server log parser reads.
-		const files = sources(srcRoot).filter((file) => path.relative(srcRoot, file).replace(/\\/g, '/') !== 'client.js');
+		// The browser client modules are excluded: their console is the browser's,
+		// which no server log parser reads.
+		const browserClientFiles = new Set([
+			'client.js',
+			'client-connection.js',
+			'client-topics.js',
+			'client-store.js',
+			'client-runtime.js',
+			'client-diagnostic.js'
+		]);
+		const files = sources(srcRoot).filter((file) => !browserClientFiles.has(path.relative(srcRoot, file).replace(/\\/g, '/')));
 		expect(files.length).toBeGreaterThan(50);
 		const offenders = [];
 		for (const file of files) {
