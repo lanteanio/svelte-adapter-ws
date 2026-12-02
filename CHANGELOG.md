@@ -376,6 +376,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A lone empty `Transfer-Encoding` request header is preserved across Node's
+  HTTP parser on patched Node 22, 24 and 26 releases so every lane answers it
+  consistently across supported Node versions (400 with `Connection: close` on
+  header-collecting lanes, JSON refusal on the admin lane, `ambiguous_framing`
+  accounting on WebSocket upgrades, and static fast-path parity), while
+  compound or folded framing shapes keep the parser's refusal.
+
 - Chunked SSR responses that fail mid-stream in a later turn uncork the
   `ServerResponse` before destroying it so bytes buffered in Node 24+ and
   Node 26's auto-corked chunk buffer flush before the connection closes, and

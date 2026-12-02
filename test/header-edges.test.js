@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeHeaderEdges } from '../src/runtime/handler/header-edges.js';
+import { normalizeEmptyTransferEncoding, normalizeHeaderEdges } from '../src/runtime/handler/header-edges.js';
 
 const head = headers => Buffer.from(`GET / HTTP/1.1\r\n${headers}\r\n\r\n`, 'latin1');
 
@@ -32,5 +32,34 @@ describe('native header edge normalization', () => {
 	});
 	it('normalizes an entirely high-byte value to an empty field', () => {
 		expect(normalizeHeaderEdges(head('X-Probe: '+ '\xe9'.repeat(24)))).toEqual(head('X-Probe: '+ ' '.repeat(24)));
+	});
+});
+
+describe('empty Transfer-Encoding normalization', () => {
+	it.each([
+		['bare empty field', 'Host: localhost\r\nTransfer-Encoding:', 'Transfer-Encoding', 2],
+		['whitespace-only value', 'Host: localhost\r\nTransfer-Encoding: \t  ', 'Transfer-Encoding', 2],
+		['mixed-case name', 'X-A: 1\r\ntRaNsFeR-eNcOdInG:\r\nHost: localhost', 'tRaNsFeR-eNcOdInG', 2]
+	])('masks a lone empty Transfer-Encoding (%s) with a same-width stand-in', (_, headers, name, index) => {
+		const bytes = head(headers);
+		const original = Buffer.from(bytes);
+		const out = normalizeEmptyTransferEncoding(bytes);
+		expect(out).not.toBeNull();
+		expect(out.head.length).toBe(bytes.length);
+		expect(out.head.toString('latin1')).toContain(`~${name.slice(1)}:`);
+		expect(out.names).toEqual([[index, name]]);
+		expect(bytes).toEqual(original);
+	});
+
+	it.each([
+		['no Transfer-Encoding', 'Host: localhost'],
+		['chunked value', 'Host: localhost\r\nTransfer-Encoding: chunked'],
+		['two empty lines', 'Host: localhost\r\nTransfer-Encoding:\r\nTransfer-Encoding:'],
+		['empty beside chunked', 'Host: localhost\r\nTransfer-Encoding:\r\nTransfer-Encoding: chunked'],
+		['empty beside Content-Length', 'Host: localhost\r\nTransfer-Encoding:\r\nContent-Length: 0'],
+		['folded continuation', 'Host: localhost\r\nTransfer-Encoding:\r\n chunked'],
+		['folded other header', 'Host: localhost\r\nX-Fold: a\r\n b\r\nTransfer-Encoding:']
+	])('returns null for %s so the parser keeps ownership', (_, headers) => {
+		expect(normalizeEmptyTransferEncoding(head(headers))).toBeNull();
 	});
 });

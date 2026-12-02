@@ -86,6 +86,7 @@ export function normalizeHeaderDel(head) {
 }
 
 const CONTENT_LENGTH_LINE = /\r\ncontent-length:/gi;
+const TRANSFER_ENCODING_LINE = /\r\ntransfer-encoding:/gi;
 
 /**
  * The native parser frames a body by a request's Content-Length when every
@@ -129,6 +130,52 @@ export function normalizeRepeatedContentLength(head, text = head.toString('latin
 		start = end + 2;
 	}
 	return result === null ? null : { head: result, names };
+}
+
+/**
+ * The native parser delivers a lone empty Transfer-Encoding line as a bodyless
+ * request, so lanes that collect headers refuse it with their own 400 (and
+ * count handshake framing rejections) while the static fast path serves it.
+ * Patched Node parsers refuse an empty Transfer-Encoding before any listener
+ * runs. Give a lone empty line a same-width stand-in name so Node parses the
+ * head as bodyless, and report the stand-in so the request carries its
+ * original name again. Any second Transfer-Encoding line, a Content-Length
+ * beside it, or a folded line keeps the parser's refusal.
+ * @param {Buffer} head
+ * @param {string} [text] - The same head decoded as latin1.
+ * @returns {{ head: Buffer, names: Array<[number, string]> } | null}
+ */
+export function normalizeEmptyTransferEncoding(head, text = head.toString('latin1')) {
+	TRANSFER_ENCODING_LINE.lastIndex = 0;
+	if (TRANSFER_ENCODING_LINE.exec(text) === null || TRANSFER_ENCODING_LINE.exec(text) !== null) return null;
+	CONTENT_LENGTH_LINE.lastIndex = 0;
+	if (CONTENT_LENGTH_LINE.exec(text) !== null) return null;
+	let start = text.indexOf('\r\n') + 2;
+	if (start < 2) return null;
+	let index = 0;
+	/** @type {{ start: number, index: number, name: string } | null} */
+	let target = null;
+	while (start < text.length) {
+		const end = text.indexOf('\r\n', start);
+		if (end <= start) break;
+		// Folded header lines remain a parser refusal.
+		if (text.charCodeAt(start) === 32 || text.charCodeAt(start) === 9) return null;
+		const colon = text.indexOf(':', start);
+		if (colon > start && colon < end) {
+			if (colon - start === 17 && text.slice(start, colon).toLowerCase() === 'transfer-encoding') {
+				let left = colon + 1;
+				while (left < end && (text.charCodeAt(left) === 32 || text.charCodeAt(left) === 9)) left++;
+				if (left !== end) return null;
+				target = { start, index, name: text.slice(start, colon) };
+			}
+			index += 2;
+		}
+		start = end + 2;
+	}
+	if (target === null) return null;
+	const result = Buffer.from(head);
+	result[target.start] = 126;
+	return { head: result, names: [[target.index, target.name]] };
 }
 
 /** Keep llhttp's close flag from ending a read before its later requests. */

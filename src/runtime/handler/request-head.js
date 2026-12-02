@@ -1,7 +1,7 @@
 import { METHODS } from 'node:http';
 import { isAscii } from 'node:buffer';
 import { endParserRefusal, httpCallbackCheckpoint } from './read-turn.js';
-import { normalizeHeaderEdges, normalizeHeaderDel, normalizeConnectionClose, normalizeRepeatedContentLength, restoreConnectionClose } from './header-edges.js';
+import { normalizeHeaderEdges, normalizeHeaderDel, normalizeConnectionClose, normalizeRepeatedContentLength, normalizeEmptyTransferEncoding, restoreConnectionClose } from './header-edges.js';
 import { decodeRequestHeaders } from './header-values.js';
 import { createRequestCloseController } from './request-close.js';
 import { firstHeaderValue } from '../utils/request-headers.js';
@@ -319,7 +319,7 @@ export function createRequestHeadExecutor(parser, socket) {
 						const connection = normalizeConnectionClose(part, text);
 						currentConnectionValues = connection?.values || null;
 						if (connection !== null) part = connection.head;
-						const lengths = normalizeRepeatedContentLength(part, text);
+						const lengths = normalizeRepeatedContentLength(part, text) ?? normalizeEmptyTransferEncoding(part, text);
 						currentLengthNames = lengths?.names || null;
 						if (lengths) part = lengths.head;
 						const del = normalizeHeaderDel(part);
