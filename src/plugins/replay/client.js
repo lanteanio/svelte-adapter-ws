@@ -12,7 +12,9 @@
  * 4. During replay, live messages on the real topic are dropped (the replay
  *    covers them - the replay function on the server is synchronous, so no
  *    messages can be published between the last replayed message and the end
- *    marker)
+ *    marker). An external-source gap notice is the exception: no replay
+ *    buffer holds one, so the latest is held and delivered right after the
+ *    replayed messages.
  * 5. After the end marker, the store switches to live mode
  *
  * @module svelte-adapter-ws/plugins/replay/client
@@ -32,18 +34,32 @@ let _reqIdCounter = 0;
  */
 
 /**
+ * @typedef {{ topic: string, event: 'denied', data: { code: string } }} DeniedEvent
+ */
+
+/**
  * Subscribe to a topic with replay support.
  * Unanswered replays resume after reconnection from the last delivered replay
  * sequence. After close(), only an explicit connect() starts a new connection.
  *
  * Works exactly like `on(topic)` but also requests a replay of messages
- * the client missed between SSR and WebSocket connect. During the replay
- * window, live messages are held back. Once the server signals replay is
- * done, the store switches to live mode with no gaps.
+ * the client missed between SSR and WebSocket connect. Until the server
+ * signals the replay is done, live messages are dropped, since the replay
+ * carries them; an external-source gap notice (`sourceGap: true`) is held
+ * instead, the latest one, and delivered right after the replayed messages.
+ * Then the store switches to live mode with no gaps.
+ *
+ * If the server refuses the replay with `__replay:{topic}` `denied`, the store
+ * emits a `DeniedEvent` (`{ topic, event: 'denied', data: { code } }`) and
+ * stays fail-closed (does not switch to live mode). If a `subscribed`
+ * acknowledgement for `topic` arrives later on the same connection (for
+ * example after a rate-limited subscribe retry or flow-controlled delay), the
+ * replay request is reissued once with a fresh `reqId`.
  *
  * @param {string} topic - Topic to subscribe to
- * @param {{ since: number }} options - `since` is the sequence number from your load() function
- * @returns {import('../../client.js').TopicStore<import('../../client.js').WSEvent | TruncatedEvent>}
+ * @param {{ since: number, epoch?: number }} options - `since` is the sequence number from your
+ *   load() function; `epoch` is the generation it was read in (`replay.currentEpoch(topic)`)
+ * @returns {import('../../client.js').TopicStore<import('../../client.js').WSEvent | TruncatedEvent | DeniedEvent>}
  *
  * @example
  * ```svelte
@@ -81,8 +97,15 @@ export function onReplay(topic, options) {
 	if (!options || typeof options.since !== 'number') {
 		throw new Error('onReplay: options.since must be a number (the sequence from your load function)');
 	}
+	if (options.epoch !== undefined && typeof options.epoch !== 'number') {
+		throw new Error('onReplay: options.epoch must be a number (the generation from your load function)');
+	}
 
 	const since = options.since;
+	// The generation `since` was read in. Sent with every request, including
+	// the ones a reconnect reissues, so a server whose sequence restarted in
+	// between answers with a truncated end instead of a foreign history.
+	const epoch = options.epoch;
 
 	// Unique ID for this request, used to correlate responses on the shared
 	// __replay:{topic} channel when multiple onReplay() instances exist for the
@@ -97,6 +120,8 @@ export function onReplay(topic, options) {
 	let replayDone = false;
 	let storeUnsub = /** @type {(() => void) | null} */ (null);
 	let replayUnsub = /** @type {(() => void) | null} */ (null);
+	let ackUnsub = /** @type {(() => void) | null} */ (null);
+	let ackConnection = /** @type {any} */ (null);
 	let refCount = 0;
 	let statusUnsub = /** @type {(() => void) | null} */ (null);
 	let generation = 0;
@@ -108,12 +133,51 @@ export function onReplay(topic, options) {
 		let requestGeneration = 0;
 		let replaySince = since;
 		let truncated = false;
+		let topicSubscribed = false;
+		let subscribeDenied = false;
+		let awaitingSubscribeRetry = false;
+		let retriedAfterSubscribe = false;
+		let initialReplayScheduled = false;
+		let subscribedWhilePending = false;
 		const liveStore = on(topic);
 		const replayStore = on(TOPIC_PREFIX + topic);
 
-		// Subscribe to the live topic - messages are dropped until replay ends
+		/** @param {any} connection */
+		function scheduleReplay(connection) {
+			if (replayDone || replayPending || replayScheduled) return;
+			const request = ++requestGeneration;
+			replayScheduled = true;
+			subscribedWhilePending = false;
+			// Let hello and the topic subscription reach the wire first.
+			microtask(() => {
+				if (generation !== ownGeneration || requestGeneration !== request) return;
+				replayScheduled = false;
+				reqId = ++_reqIdCounter;
+				truncated = false;
+				replayPending = true;
+				const frame = epoch === undefined
+					? { type: 'replay', topic, since: replaySince, reqId }
+					: { type: 'replay', topic, since: replaySince, reqId, epoch };
+				if (!connection.send(frame)) replayPending = false;
+			});
+		}
+
+		// Subscribe to the live topic. Messages are dropped until replay ends,
+		// because the replay carries them. An external-source gap notice is in
+		// no replay buffer, so the latest one is held and delivered right after
+		// the replayed messages: the reload it asks for then supersedes them,
+		// instead of replayed history landing on top of the fresh state. That
+		// includes a notice that is the store's value when this subscribes:
+		// whether it came before or after this view's snapshot cannot be told,
+		// and an extra reload is the safe side of that.
+		/** @type {import('../../client.js').WSEvent | null} */
+		let heldNotice = null;
 		storeUnsub = liveStore.subscribe((event) => {
-			if (event === null || !replayDone) return;
+			if (event === null) return;
+			if (!replayDone) {
+				if (event.sourceGap === true) heldNotice = event;
+				return;
+			}
 			output.set(event);
 		});
 
@@ -126,6 +190,26 @@ export function onReplay(topic, options) {
 			// pass through unfiltered, preserving backwards compatibility.
 			const d = /** @type {any} */ (event.data);
 			if (d != null && 'reqId' in d && d.reqId !== reqId) return;
+
+			if (event.event === 'denied') {
+				replayPending = false;
+				let retryNow = false;
+				if (!subscribeDenied && !retriedAfterSubscribe) {
+					if (subscribedWhilePending) {
+						subscribedWhilePending = false;
+						retriedAfterSubscribe = true;
+						retryNow = true;
+					} else if (!topicSubscribed) {
+						awaitingSubscribeRetry = true;
+					}
+				}
+				const code = typeof d?.code === 'string' ? d.code : 'FORBIDDEN';
+				output.set({ topic, event: 'denied', data: { code } });
+				if (retryNow && generation === ownGeneration && !replayDone && ackConnection) {
+					scheduleReplay(ackConnection);
+				}
+				return;
+			}
 
 			if (event.event === 'truncated') {
 				if (!truncated) {
@@ -144,12 +228,28 @@ export function onReplay(topic, options) {
 				}
 				if (generation !== ownGeneration) return;
 				replayDone = true;
+				awaitingSubscribeRetry = false;
+				subscribedWhilePending = false;
 				// Clean up the replay subscription - no longer needed
+				// Only while it is still the live subscription: a stop in between
+				// (a consumer unsubscribing from inside the delivery below) already
+				// ended it.
 				const cleanup = replayUnsub;
 				if (cleanup) microtask(() => {
+					if (replayUnsub !== cleanup) return;
 					cleanup();
-					if (replayUnsub === cleanup) replayUnsub = null;
+					replayUnsub = null;
 				});
+				if (ackUnsub) {
+					ackUnsub();
+					ackUnsub = null;
+					ackConnection = null;
+				}
+				if (heldNotice !== null) {
+					const notice = heldNotice;
+					heldNotice = null;
+					output.set(notice);
+				}
 				return;
 			}
 
@@ -170,27 +270,57 @@ export function onReplay(topic, options) {
 			if (value !== 'open' && value !== 'suspended') {
 				requestGeneration++;
 				replayPending = replayScheduled = false;
+				topicSubscribed = subscribeDenied = awaitingSubscribeRetry = retriedAfterSubscribe = false;
+				initialReplayScheduled = subscribedWhilePending = false;
+				if (ackUnsub) {
+					ackUnsub();
+					ackUnsub = null;
+					ackConnection = null;
+				}
 				return;
 			}
-			if (replayDone || replayPending || replayScheduled) return;
+			if (replayDone) return;
 			const connection = clientConnection.get();
-			const request = ++requestGeneration;
-			replayScheduled = true;
-			// Let hello and the topic subscription reach the wire first.
-			microtask(() => {
-				if (generation !== ownGeneration || requestGeneration !== request) return;
-				replayScheduled = false;
-				reqId = ++_reqIdCounter;
-				truncated = false;
-				replayPending = true;
-				if (!connection.send({ type: 'replay', topic, since: replaySince, reqId })) replayPending = false;
-			});
+			if (connection !== ackConnection) {
+				if (ackUnsub) ackUnsub();
+				requestGeneration++;
+				replayPending = replayScheduled = false;
+				topicSubscribed = subscribeDenied = awaitingSubscribeRetry = retriedAfterSubscribe = false;
+				initialReplayScheduled = subscribedWhilePending = false;
+				ackConnection = connection;
+				ackUnsub = typeof connection._onSubscribeAck === 'function'
+					? connection._onSubscribeAck((ack) => {
+						if (generation !== ownGeneration || ack.topic !== topic) return;
+						if (ack.type === 'subscribed') {
+							topicSubscribed = true;
+							subscribeDenied = false;
+							if (replayPending || replayScheduled) {
+								subscribedWhilePending = true;
+							} else if (awaitingSubscribeRetry && !replayDone && !retriedAfterSubscribe) {
+								awaitingSubscribeRetry = false;
+								retriedAfterSubscribe = true;
+								scheduleReplay(connection);
+							}
+						} else if (ack.type === 'subscribe-denied' && ack.reason !== 'RATE_LIMITED') {
+							subscribeDenied = true;
+							awaitingSubscribeRetry = false;
+							subscribedWhilePending = false;
+						}
+					})
+					: null;
+			}
+			if (!initialReplayScheduled) {
+				initialReplayScheduled = true;
+				scheduleReplay(connection);
+			}
 		});
 	}
 
 	function stopListening() {
 		generation++;
 		if (statusUnsub) { statusUnsub(); statusUnsub = null; }
+		if (ackUnsub) { ackUnsub(); ackUnsub = null; }
+		ackConnection = null;
 		if (storeUnsub) { storeUnsub(); storeUnsub = null; }
 		if (replayUnsub) { replayUnsub(); replayUnsub = null; }
 		replayDone = false;

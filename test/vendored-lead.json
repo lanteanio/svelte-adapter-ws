@@ -65,10 +65,10 @@
 		"test/cursor-handle.test.js": "7106fe8",
 		"src/plugins/presence/client.js": "34d06e7",
 		"test/client-module-stores-real.test.js": "b5c336f",
-		"src/plugins/replay/client.js": "ee186d3",
-		"src/plugins/replay/client.d.ts": "ee186d3",
+		"src/plugins/replay/client.js": "fd65dd42",
+		"src/plugins/replay/client.d.ts": "fd65dd42",
 		"test/client-recovery-window-real.test.js": "ee186d3",
-		"test/client-replay-real.test.js": "ee186d3",
+		"test/client-replay-real.test.js": "fd65dd42",
 		"src/runtime/manifest-bridge.js": "1925f07",
 		"src/runtime/metrics-bridge.js": "1925f07",
 		"src/runtime/waiting-room-renderer-bridge.js": "1925f07",
@@ -215,9 +215,9 @@
 		"src/plugins/ratelimit/server.js": "7d77f790",
 		"src/plugins/ratelimit/server.d.ts": "7d77f790",
 		"test/ratelimit.test.js": "7d77f790",
-		"src/plugins/replay/server.js": "7d77f790",
-		"src/plugins/replay/server.d.ts": "7d77f790",
-		"test/replay.test.js": "7d77f790",
+		"src/plugins/replay/server.js": "fd65dd42",
+		"src/plugins/replay/server.d.ts": "fd65dd42",
+		"test/replay.test.js": "fd65dd42",
 		"src/plugins/cursor/viewport-grid.js": "b4f6d176",
 		"test/cursor.test.js": "b4f6d176",
 		"test/cursor-attach-real.test.js": "b4f6d176",
@@ -235,6 +235,7 @@
 		"test/cursor-viewport-real.test.js": "08361404",
 		"test/cursor-worker.test.js": "08361404",
 		"src/plugins/crdt/replica.js": "fd65dd42",
-		"test/crdt-replica.test.js": "fd65dd42"
+		"test/crdt-replica.test.js": "fd65dd42",
+		"test/replay-subscribe-race-real.test.js": "fd65dd42"
 	}
 }

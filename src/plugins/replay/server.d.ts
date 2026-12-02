@@ -40,17 +40,87 @@ export interface ReplayRead {
 	complete: boolean;
 }
 
+/**
+ * Capabilities a consumer may need to detect in the buffers `createReplay`
+ * returns, one `true` flag each, frozen. A flag is added with the behaviour it
+ * names and is never removed or set false within a major version. Read it
+ * through a namespace import, so an older adapter without the export reads as
+ * undefined instead of failing to link. A replay buffer from another package
+ * declares its own capabilities.
+ *
+ * @example
+ * ```js
+ * import * as replayModule from 'svelte-adapter-ws/plugins/replay';
+ * if (replayModule.features?.callerSeq !== true) {
+ *   // publish(..., { seq }) would be ignored: number the topic another way
+ * }
+ * ```
+ */
+export const features: Readonly<{
+	/**
+	 * `publish(..., { seq })` stores and stamps the caller's seq. A buffer
+	 * without the flag ignores the fifth argument and numbers the topic from
+	 * its own counter.
+	 */
+	callerSeq: true;
+}>;
+
+/**
+ * Options for `ReplayBuffer.publish()`: a plain object whose only own key, if
+ * any, is `seq`. Omitted options, `null`, `{}` and `{ seq: undefined }` number
+ * the topic from the buffer's counter.
+ */
+export interface ReplayPublishOptions {
+	/**
+	 * The application's own sequence number for this message, stored and
+	 * stamped instead of the buffer's counter, so the buffer and the
+	 * application's source share one sequence space. A positive safe integer
+	 * (a bigint in that range is accepted), strictly above the topic's current
+	 * seq; holes are allowed. Omit it to number the topic from the buffer's
+	 * counter. The first publish of a buffer generation decides how a topic is
+	 * numbered.
+	 *
+	 * The numbering is the application's persistent order for the topic NAME:
+	 * every seq is above every seq already issued for that name, across
+	 * `clearTopic()`, `clear()`, eviction and process restarts, because the
+	 * buffer cannot tell a restarted numbering from a continued one. To start
+	 * a numbering over, publish under a new topic name, and keep each name on
+	 * one numbering for good: the buffer forgets which one a topic used when
+	 * its generation ends.
+	 */
+	seq?: number | bigint;
+}
+
 export interface ReplayBuffer {
 	/**
 	 * Publish a message through the buffer. Stores it with a sequence number,
-	 * then calls `platform.publish()` as normal.
+	 * then calls `platform.publish()` as normal, stamped with that seq.
 	 *
 	 * Use this instead of `platform.publish()` for any topic you want
 	 * replay support on.
 	 *
+	 * With `{ seq }` the topic is numbered by the caller: the buffer stores and
+	 * stamps that seq. The first publish after the topic's generation starts
+	 * (first use, `clear()`, `clearTopic()`, eviction) decides the numbering,
+	 * and a publish in the other numbering throws an `Error` with
+	 * `code: 'REPLAY_SEQ_MODE'`. A caller seq at or below the topic's current
+	 * seq throws a `RangeError` with `code: 'REPLAY_SEQ_NOT_INCREASING'`;
+	 * options that are not a plain object with no own key but `seq`, and a
+	 * `seq` that is not a positive safe integer, throw a `TypeError`. A
+	 * `TypeError` comes first, then the mode, then the increase check, so a
+	 * counter-numbered topic given any seq throws `REPLAY_SEQ_MODE`. When this
+	 * method throws, for these refusals, for `data` that cannot be copied, or
+	 * because `platform.publish()` threw, no seq is used up, nothing is stored
+	 * or sent, and no other topic is evicted. The one exception: when code the
+	 * platform ran while serializing `data` (a `toJSON`) published to the same
+	 * topic before the throw, this message is not removed, though unsent, and
+	 * the topic is kept as after a successful publish. The
+	 * error classes and codes are the contract; messages name seqs, never the
+	 * topic or a refused string.
+	 *
 	 * @returns The result of `platform.publish()`.
 	 */
-	publish(platform: Platform, topic: string, event: string, data?: unknown): boolean;
+	publish(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions): boolean;
 
 	/**
 	 * Get the current sequence number for a topic.
@@ -118,7 +188,9 @@ export interface ReplayBuffer {
 	 * current generation the sequence restarted since the cursor was read,
 	 * and `since` returns `null` (a gap; reload from the source of truth)
 	 * instead of a run from a different history that happens to share the
-	 * sequence numbers.
+	 * sequence numbers. A topic numbered by the caller honours the epoch here
+	 * too, although `read()` ignores it there: a stale epoch costs a reload,
+	 * never a wrong run.
 	 */
 	since(topic: string, since: number): BufferedMessage[];
 	since(topic: string, since: number, epoch: number | undefined): BufferedMessage[] | null;
@@ -143,6 +215,15 @@ export interface ReplayBuffer {
 	 * no events. Backends that read a remote store answer asynchronously
 	 * with the same shape, read atomically.
 	 *
+	 * On a topic numbered by the caller (`publish(..., { seq })`) the numbering
+	 * is the application's, so `epoch` is ignored and the answer rests on what
+	 * the buffer has lost: `complete` is true for a well-formed cursor at or
+	 * above the floor and not past `seq`. The floor is one below the seq of
+	 * the current generation's first message, raised to each seq the ring
+	 * overwrites after that. Holes in the numbering do not make a cursor
+	 * incomplete. A topic with no messages has no numbering yet and answers as
+	 * above: incomplete for a cursor without an epoch.
+	 *
 	 * @example
 	 * ```js
 	 * const { events, seq, epoch, complete } = replay.read(topic, cursor.seq, cursor.epoch);
@@ -155,9 +236,13 @@ export interface ReplayBuffer {
 	/**
 	 * Send buffered messages to a single connection to fill the SSR gap.
 	 *
-	 * Call this in your WebSocket `message` handler when the client sends
-	 * a replay request. Messages are sent on `__replay:{topic}` with an
-	 * end marker so the client knows when to switch to live mode.
+	 * Call this from trusted server code (such as a `resume` hook) once access
+	 * to `topic` has already been established. For client-initiated `{ type:
+	 * 'replay' }` frames in `hooks.ws`, use `hooks.message` or `handleReplay()`
+	 * so authorization waits for any in-flight subscribe and fails closed.
+	 *
+	 * Messages are sent on `__replay:{topic}` with an end marker so the client
+	 * knows when to switch to live mode.
 	 *
 	 * Pass `msg.reqId` as the fifth argument so that multiple concurrent
 	 * `onReplay()` instances on the same page for the same topic each
@@ -167,24 +252,65 @@ export interface ReplayBuffer {
 	 * generation that is no longer current, nothing is replayed and the end
 	 * marker carries `truncated: true`, which `onReplay()` surfaces as a
 	 * `truncated` event. A request without an epoch is replayed as before.
+	 * On a topic numbered by the caller a stale epoch is answered the same
+	 * way. Otherwise, while the topic holds messages, the end marker is
+	 * truncated when the cursor is below the floor `read()` uses or past
+	 * `seq`, with or without a matching epoch, so holes in the numbering are
+	 * never reported as lost messages. A malformed cursor, and a topic that
+	 * holds none (unless the epoch is stale), get a plain end marker.
+	 */
+	replay(ws: object, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): void;
+
+	/**
+	 * Authorize a client-initiated replay request fail-closed and serve buffered
+	 * messages to a single connection.
+	 *
+	 * Waits for any in-flight subscribe for `(ws, topic)` to settle, requires
+	 * confirmed membership on `(ws, topic)` before and after authorization, and
+	 * verifies access through `platform.checkSubscribe(ws, topic, { requireGrant: true })`.
+	 * On refusal, sends a terminal
+	 * `__replay:{topic}` `denied` event (`{ code, reqId? }`) with zero history
+	 * frames and resolves to the denial reason string; on allow, serves the
+	 * replay and resolves to `null`.
 	 *
 	 * @example
 	 * ```js
-	 * export function message(ws, { data, platform }) {
-	 *   const msg = JSON.parse(Buffer.from(data).toString());
-	 *   if (msg.type === 'replay') {
-	 *     replay.replay(ws, msg.topic, msg.since, platform, msg.reqId, msg.epoch);
+	 * export async function message(ws, { data, msg, platform }) {
+	 *   const frame = msg ?? JSON.parse(Buffer.from(data).toString());
+	 *   if (frame.type === 'replay') {
+	 *     await replay.handleReplay(ws, frame.topic, frame.since, platform, frame.reqId, frame.epoch);
 	 *     return;
 	 *   }
 	 * }
 	 * ```
 	 */
-	replay(ws: object, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): void;
+	handleReplay(ws: object, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): Promise<string | null>;
 
-	/** Clear all buffers and reset all sequence numbers. Every cleared topic gets a new generation. */
+	/**
+	 * Ready-made WebSocket hooks for `src/hooks.ws.js`.
+	 *
+	 * `message` intercepts `{ type: 'replay' }` frames, authorizes them through
+	 * `handleReplay()`, and returns `true` when it owns the frame so it can be
+	 * chained alongside other plugin message hooks.
+	 */
+	hooks: {
+		message(ws: object, ctx: { data?: unknown; msg?: unknown; platform: Platform }): true | undefined;
+	};
+
+	/**
+	 * Clear all buffers and reset all sequence numbers. Every cleared topic
+	 * gets a new generation. A topic numbered by the caller does not restart
+	 * its numbering: the next `{ seq }` for it must still be above every seq
+	 * already issued for that topic name.
+	 */
 	clear(): void;
 
-	/** Clear the buffer and reset the sequence number for a single topic. The topic gets a new generation. */
+	/**
+	 * Clear the buffer and reset the sequence number for a single topic. The
+	 * topic gets a new generation. A topic numbered by the caller does not
+	 * restart its numbering: the next `{ seq }` for it must still be above
+	 * every seq already issued for that topic name.
+	 */
 	clearTopic(topic: string): void;
 }
 

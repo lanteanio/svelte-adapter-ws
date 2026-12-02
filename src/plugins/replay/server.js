@@ -27,6 +27,15 @@
 
 import { workerData } from 'node:worker_threads';
 import { randomU32 } from '../../runtime/runtime.js';
+import { explicitSeqValue } from '../../runtime/utils/epoch.js';
+import {
+	WS_SUBSCRIPTIONS,
+	authorizeDerivedSubscribe,
+	isPluginOwnedTopic,
+	isSubscriptionSettled,
+	membershipUnconfirmed,
+	waitForPendingSubscribe
+} from '../../runtime/utils/ws-symbols.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { readPluginOptions } from '../_shared/options.js';
 
@@ -34,6 +43,77 @@ import { readPluginOptions } from '../_shared/options.js';
 const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
 
 const TOPIC_PREFIX = '__replay:';
+
+/** Bounded concurrent in-flight replay requests per connection to prevent waiter exhaustion. */
+const MAX_INFLIGHT_REPLAYS_PER_CONNECTION = 64;
+
+/** Maximum length in UTF-16 code units for a wire-echoed replay reqId string. */
+const MAX_REQ_ID_LENGTH = 256;
+
+/**
+ * Per-connection count of currently suspended/in-flight handleReplay calls.
+ * @type {WeakMap<object, number>}
+ */
+const inflightReplays = new WeakMap();
+
+/** Shared decoder for raw ArrayBuffer fallback in hooks.message. */
+const FALLBACK_DECODER = new TextDecoder();
+
+/**
+ * Whether `ws` holds confirmed logical membership in `topic` (not an
+ * unconfirmed mid-await install and not a closed or settled socket).
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {boolean}
+ */
+function hasConfirmedMembership(ws, topic) {
+	if (isSubscriptionSettled(ws)) return false;
+	let ud;
+	try { ud = ws?.getUserData?.(); } catch { return false; }
+	if (!ud) return false;
+	const subs = ud[WS_SUBSCRIPTIONS];
+	return subs instanceof Set && subs.has(topic) && !membershipUnconfirmed(ud, topic);
+}
+
+/**
+ * Keep only bounded wire-valid request correlation ids (short string or finite number).
+ * @param {unknown} reqId
+ * @returns {number | string | undefined}
+ */
+function sanitizeReqId(reqId) {
+	if (typeof reqId === 'string') return reqId.length <= MAX_REQ_ID_LENGTH ? reqId : undefined;
+	return (typeof reqId === 'number' && Number.isFinite(reqId)) ? reqId : undefined;
+}
+
+/**
+ * Send the terminal `__replay:{topic}` `denied` event, echoing `reqId` only
+ * when the request supplied one.
+ * @param {any} ws
+ * @param {string} topic
+ * @param {import('../../index.js').Platform} platform
+ * @param {string} code
+ * @param {number | string | undefined} reqId
+ */
+function sendReplayDenied(ws, topic, platform, code, reqId) {
+	const payload = reqId !== undefined ? { code, reqId } : { code };
+	try { platform.send(ws, TOPIC_PREFIX + topic, 'denied', payload); } catch { /* closed socket */ }
+}
+
+/** platform.publish options a replay publish refuses by name; any other unknown key stays unnamed. */
+const PLATFORM_PUBLISH_KEYS = new Set(['relay', 'compress', 'jitterMs']);
+
+/**
+ * Capabilities a consumer may need to detect in the buffers createReplay
+ * returns, one `true` flag each. A flag is added with the behaviour it names and is never
+ * removed or set false within a major version. Read it through a namespace
+ * import, so an older adapter without the export reads as undefined instead
+ * of failing to link: `replayModule.features?.callerSeq === true`.
+ *
+ * - `callerSeq`: `publish(..., { seq })` stores and stamps the caller's seq.
+ *   A buffer without the flag ignores the fifth argument and numbers the
+ *   topic from its own counter.
+ */
+export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 
 /**
  * @typedef {Object} ReplayOptions
@@ -50,6 +130,20 @@ const TOPIC_PREFIX = '__replay:';
  */
 
 /**
+ * @typedef {Object} ReplayRing
+ * @property {number} seq - The topic's current sequence number
+ * @property {number} epoch - The generation of that sequence
+ * @property {BufferedMessage[]} buf - Ring buffer storage
+ * @property {number} start - Index of the oldest message
+ * @property {number} len - Messages held
+ */
+
+// Counter topics retain the original ring layout. Only a caller-numbered
+// generation owns this floor, including when its value is zero.
+const CALLER_FLOOR = Symbol('replay.caller-floor');
+/** @typedef {ReplayRing & { [CALLER_FLOOR]?: number }} TopicState */
+
+/**
  * @typedef {Object} ReplayRead
  * @property {BufferedMessage[]} events - Buffered messages after the cursor, oldest first
  * @property {number} seq - The topic's current sequence number
@@ -58,10 +152,24 @@ const TOPIC_PREFIX = '__replay:';
  */
 
 /**
+ * @typedef {Object} ReplayPublishOptions
+ * @property {number | bigint} [seq] - The application's own sequence number,
+ *   stored and stamped instead of the buffer's counter. Strictly increasing per
+ *   topic name, above every seq already issued for it; holes allowed. The
+ *   first publish of a buffer generation decides whether a topic is numbered
+ *   by the caller or by the buffer.
+ */
+
+/**
  * @typedef {Object} ReplayBuffer
- * @property {(platform: import('../../index.js').Platform, topic: string, event: string, data?: unknown) => boolean} publish -
+ * @property {(platform: import('../../index.js').Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions) => boolean} publish -
  *   Publish a message through the buffer. Stores it with a sequence number, then
  *   calls platform.publish() as normal. Returns the result of platform.publish().
+ *   With `{ seq }` the caller's seq is stored and stamped; mixing numberings on
+ *   a topic throws `REPLAY_SEQ_MODE`, a seq that does not increase throws
+ *   `REPLAY_SEQ_NOT_INCREASING`, and malformed options or a seq that is not a
+ *   positive safe integer throw a TypeError. When it throws, no seq is used up,
+ *   nothing is stored or sent, and no other topic is evicted.
  * @property {(topic: string) => number} seq -
  *   Get the current sequence number for a topic. Returns 0 if no messages have
  *   been published to this topic. Use this in your load() function to pass the
@@ -77,21 +185,37 @@ const TOPIC_PREFIX = '__replay:';
  * @property {(topic: string, since: number, epoch?: number) => BufferedMessage[] | null} since -
  *   Get all buffered messages for a topic after a given sequence number.
  *   Returns an empty array if the sequence is current or the topic has no buffer.
- *   With `epoch`, returns null when it is not the topic's current generation.
+ *   With `epoch`, returns null when it is not the topic's current generation,
+ *   on a caller-numbered topic too (where read() ignores the epoch).
  * @property {(topic: string, sinceSeq: number, epoch?: number) => ReplayRead} read -
  *   Read the run after a cursor together with the topic's current seq and
  *   generation, and whether that run is the complete recovery of the cursor.
  * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number) => void} replay -
- *   Send buffered messages to a single connection. Call this when a client
- *   subscribes with a sequence number to fill the gap. Sends each missed
- *   message to `__replay:{topic}` with the sequence number embedded, then
- *   an end marker. The client uses these to reconstruct missed state. An
- *   `epoch` that is not the topic's current generation sends no messages
- *   and a truncated end marker.
+ *   Send buffered messages to a single connection. Call this from trusted
+ *   server code (such as a `resume` hook) once access has already been
+ *   established. Sends each missed message to `__replay:{topic}` with the
+ *   sequence number embedded, then an end marker. An `epoch` that is not the
+ *   topic's current generation sends no messages and a truncated end marker.
+ * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number) => Promise<string | null>} handleReplay -
+ *   Authorize a client-initiated replay request fail-closed and serve the
+ *   buffered history. Waits for any in-flight subscribe on `(ws, topic)` to
+ *   settle, requires confirmed membership on `(ws, topic)` before and after
+ *   authorization, and verifies access through `platform.checkSubscribe(ws, topic,
+ *   { requireGrant: true })`. On refusal, sends a terminal
+ *   `__replay:{topic}` `denied` event carrying `{ code, reqId? }` and returns
+ *   the denial code string; on allow, serves the replay and returns `null`.
+ * @property {{ message: (ws: any, ctx: { data?: any, msg?: any, platform: import('../../index.js').Platform }) => true | undefined }} hooks -
+ *   Ready-made WebSocket message hook that intercepts `{ type: 'replay' }`
+ *   frames and dispatches them through `handleReplay`. Returns `true` when it
+ *   owns the frame so it can be chained in a shared `message` handler.
  * @property {() => void} clear -
- *   Clear all buffers and reset all sequence numbers.
+ *   Clear all buffers and reset all sequence numbers. A caller-numbered
+ *   topic does not restart its numbering: its next seq must still be above
+ *   every seq already issued for that topic name.
  * @property {(topic: string) => void} clearTopic -
- *   Clear the buffer and reset the sequence number for a single topic.
+ *   Clear the buffer and reset the sequence number for a single topic. A
+ *   caller-numbered topic does not restart its numbering: its next seq must
+ *   still be above every seq already issued for that topic name.
  */
 
 /**
@@ -112,20 +236,9 @@ const TOPIC_PREFIX = '__replay:';
  * // src/hooks.ws.js
  * import { replay } from '$lib/server/replay';
  *
- * export function message(ws, { data, platform }) {
- *   const msg = JSON.parse(Buffer.from(data).toString());
- *
- *   // Client requests replay after SSR
- *   if (msg.type === 'replay') {
- *     // Authorize before replaying: the buffer is identity-blind and
- *     // hands any topic's history to whoever names it. Only replay
- *     // topics this connection passed the subscribe gate for - without
- *     // the check, a client can read every topic's buffered history.
- *     if (!ws.isSubscribed(msg.topic)) return;
- *     replay.replay(ws, msg.topic, msg.since, platform);
- *     return;
- *   }
- * }
+ * // Authorizes each replay request (waiting for any in-flight subscribe on the
+ * // same topic to settle) and replies with `__replay:{topic}` `denied` on refusal.
+ * export const { message } = replay.hooks;
  * ```
  *
  * @example
@@ -189,8 +302,12 @@ export function createReplay(options = {}) {
 
 	/**
 	 * Per-topic state: sequence counter + ring buffer + the generation of
-	 * that sequence.
-	 * @type {Map<string, { seq: number, epoch: number, buf: BufferedMessage[], start: number, len: number }>}
+	 * that sequence. A caller-numbered generation keeps a private floor.
+	 * That floor is the highest seq the buffer cannot vouch for: on a
+	 * caller-numbered topic, the seq before the generation's first message,
+	 * raised to every seq the ring overwrites. Counter-numbered topics keep
+	 * only the ring itself.
+	 * @type {Map<string, TopicState>}
 	 */
 	const topics = new Map();
 
@@ -248,13 +365,13 @@ export function createReplay(options = {}) {
 	function restarted(topic, platform) {
 		restarts = (restarts + 1) >>> 0;
 		vacantEpoch = token(restarts);
-		if (platform !== null && typeof platform.bumpTopicEpoch === 'function') {
+		if (platform != null && typeof platform.bumpTopicEpoch === 'function') {
 			try { platform.bumpTopicEpoch(topic); } catch { /* best effort: the replay epoch still moved */ }
 		}
 	}
 
-	/** @type {Map<string, null>} - LRU order (first key = least recently used, last = most recently used) */
-	const topicOrder = new Map();
+	/** @type {Set<string>} - LRU order (first key = least recently used, last = most recently used) */
+	const topicOrder = new Set();
 
 	/**
 	 * Touch a topic in the LRU order without creating it. Call this from read
@@ -265,62 +382,139 @@ export function createReplay(options = {}) {
 	function touchTopic(topic) {
 		if (!topics.has(topic)) return;
 		topicOrder.delete(topic);
-		topicOrder.set(topic, null);
+		topicOrder.add(topic);
 	}
 
 	/**
-	 * Get or create topic state. Touches the LRU order so recently accessed topics
-	 * are not evicted before cold ones.
+	 * Create the state of a topic that has none, at the most-recently-used end
+	 * of the LRU order. It inherits the vacant generation, so a cursor read
+	 * while the topic was empty still matches once this first message lands;
+	 * the eviction that makes room runs afterwards (evictOverflow), so it does
+	 * not invalidate the new topic's own cursors either.
 	 * @param {string} topic
-	 * @param {import('../../index.js').Platform | null} platform
+	 * @returns {TopicState}
 	 */
-	function getTopic(topic, platform) {
-		let state = topics.get(topic);
-		if (!state) {
-			// The generation a cursor read while this topic was empty carries.
-			// Captured before the eviction below advances the vacant token, so
-			// making room for this topic does not invalidate its own cursors.
-			const inherited = vacantEpoch;
-			// Evict least-recently-used topic if at capacity
-			if (topics.size >= maxTopics) {
-				const lru = topicOrder.keys().next().value;
-				if (lru !== undefined) {
-					const evicted = topics.get(lru);
-					topics.delete(lru);
-					topicOrder.delete(lru);
-					if (evicted) restarted(lru, platform);
-				}
-			}
-			state = { seq: 0, epoch: inherited, buf: new Array(maxSize), start: 0, len: 0 };
-			topics.set(topic, state);
-			topicOrder.set(topic, null);
-		} else {
-			// Move to most-recently-used end so this topic is evicted last
-			topicOrder.delete(topic);
-			topicOrder.set(topic, null);
-		}
+	function createTopic(topic) {
+		/** @type {TopicState} */
+		const state = { seq: 0, epoch: vacantEpoch, buf: new Array(maxSize), start: 0, len: 0 };
+		topics.set(topic, state);
+		topicOrder.add(topic);
 		return state;
 	}
 
+	// Topics whose first publish is still inside platform.publish. They do not
+	// count against maxTopics and are never picked for eviction until that
+	// call ends, so a publish nested inside one that is about to fail neither
+	// evicts a topic for it nor evicts it.
+	/** @type {Set<string>} */
+	const pending = new Set();
+
 	/**
-	 * Push a message into the ring buffer.
-	 * @param {{ seq: number, buf: BufferedMessage[], start: number, len: number }} state
-	 * @param {BufferedMessage} msg
+	 * Evict least-recently-used topics until at most maxTopics remain, not
+	 * counting topics whose first publish is still in flight, and never the
+	 * topic the room is being made for (maxTopics is at least 1).
+	 * @param {import('../../index.js').Platform | null} platform
+	 * @param {string} self
 	 */
-	function pushMessage(state, msg) {
-		const idx = (state.start + state.len) % maxSize;
-		state.buf[idx] = msg;
-		if (state.len < maxSize) {
-			state.len++;
-		} else {
-			// Buffer full - overwrite oldest, advance start
-			state.start = (state.start + 1) % maxSize;
+	function evictOverflow(platform, self) {
+		let excess = topics.size - maxTopics;
+		if (pending.size > 0) for (const name of pending) if (topics.has(name)) excess--;
+		if (excess <= 0) return;
+		for (const lru of topicOrder) {
+			if (excess <= 0) return;
+			if (lru === self || pending.has(lru)) continue;
+			topicOrder.delete(lru);
+			if (topics.delete(lru)) restarted(lru, platform);
+			excess--;
 		}
+	}
+
+	/**
+	 * Read the caller seq from publish options: a plain object whose only own key
+	 * is `seq`, holding a positive safe integer, number or bigint, with the
+	 * platform's explicit-seq refusal for a magnitude the wire cannot carry.
+	 * An absent or undefined `seq` numbers the topic from the counter; an
+	 * inherited one is never read, so a polluted prototype cannot switch a
+	 * plain `{}` to caller numbering.
+	 * @param {unknown} options
+	 * @returns {number | undefined}
+	 */
+	function publishSeq(options) {
+		// A plain object only: a Map, an array or a class whose seq is a
+		// prototype accessor would hide its seq from the own-key read below and
+		// number the topic from the counter without a word.
+		const proto = typeof options === 'object' && options !== null ? Object.getPrototypeOf(options) : undefined;
+		if (proto !== Object.prototype && proto !== null) {
+			throw new TypeError('replay: publish options must be a plain object such as { seq }, or omitted; received ' + describeKind(options));
+		}
+		const bag = /** @type {Record<PropertyKey, unknown>} */ (options);
+		const keys = Reflect.ownKeys(bag);
+		for (let i = 0; i < keys.length; i++) {
+			const key = keys[i];
+			if (key === 'seq') continue;
+			// Options spread from request data would carry request-chosen key
+			// names, so only the platform's own publish options, the likely
+			// mix-up, are named.
+			const shown = typeof key === 'string' && PLATFORM_PUBLISH_KEYS.has(key) ? ' "' + key + '" (a platform.publish option)' : '';
+			throw new TypeError('replay: publish options accept only seq; received an unknown option' + shown);
+		}
+		const value = Object.hasOwn(bag, 'seq') ? bag.seq : undefined;
+		if (value === undefined) return undefined;
+		if ((typeof value === 'number' && Number.isInteger(value) && value >= 1) ||
+			(typeof value === 'bigint' && value >= 1n)) {
+			return explicitSeqValue(value);
+		}
+		throw new TypeError(
+			'replay: publish seq must be a positive integer number or bigint (the caller\'s own sequence), ' +
+			'or omitted to number the topic from the buffer\'s counter; received ' + describeKind(value)
+		);
+	}
+
+	/**
+	 * The refusal for a publish in the other numbering than the topic's. The
+	 * message names seqs only, never the topic or the payload.
+	 * @param {TopicState} state
+	 * @param {number | undefined} given
+	 */
+	function modeRefusal(state, given) {
+		const err = new Error(state[CALLER_FLOOR] !== undefined
+			? `replay: this topic is numbered by the caller (current seq ${state.seq}), so a publish without a seq is refused; ` +
+				`pass a { seq } above ${state.seq}, or publish counter-numbered events under another topic name`
+			: `replay: this topic is numbered by the buffer's counter (current seq ${state.seq}), so caller seq ${given} is refused; ` +
+				'publish without { seq }, or publish your own numbering under another topic name');
+		/** @type {any} */ (err).code = 'REPLAY_SEQ_MODE';
+		return err;
+	}
+
+	/**
+	 * The refusal for a caller seq at or below the topic's current seq.
+	 * @param {TopicState} state
+	 * @param {number} given
+	 */
+	function notIncreasing(state, given) {
+		const err = new RangeError(
+			`replay: seq ${given} is not above this topic's current seq ${state.seq}; ` +
+			'a caller seq must increase strictly, so nothing was stored or sent'
+		);
+		/** @type {any} */ (err).code = 'REPLAY_SEQ_NOT_INCREASING';
+		return err;
+	}
+
+	/** Check a publish against the current generation before touching the ring.
+	 * @param {TopicState | undefined} state
+	 * @param {number | undefined} seq
+	 */
+	function floorForPublish(state, seq) {
+		if (state === undefined) return undefined;
+		const floor = state[CALLER_FLOOR];
+		if ((floor !== undefined) !== (seq !== undefined)) throw modeRefusal(state, seq);
+		if (seq !== undefined && seq <= state.seq) throw notIncreasing(state, seq);
+		return floor;
 	}
 
 	/**
 	 * Read messages from the buffer after a given sequence number.
-	 * @param {{ seq: number, buf: BufferedMessage[], start: number, len: number }} state
+	 * @param {TopicState} state
 	 * @param {number} since
 	 * @returns {BufferedMessage[]}
 	 */
@@ -337,23 +531,153 @@ export function createReplay(options = {}) {
 		return result;
 	}
 
-	return {
-		publish(platform, topic, event, data) {
-			lastPlatform = platform;
-			const state = getTopic(topic, platform);
-			state.seq++;
+	/**
+	 * The platform call for a topic the publish just created: the topic is
+	 * marked in flight, removed again when the platform throws and nothing
+	 * else published to it meanwhile, and room is made for it once the call
+	 * has ended (also when a publish nested in a failed call kept it).
+	 * @param {import('../../index.js').Platform} platform
+	 * @param {string} topic
+	 * @param {string} event
+	 * @param {unknown} data
+	 * @param {TopicState} state
+	 * @param {BufferedMessage} msg
+	 * @returns {boolean}
+	 */
+	function publishNew(platform, topic, event, data, state, msg) {
+		const marked = !pending.has(topic);
+		if (marked) pending.add(topic);
+		try {
+			return platform.publish(topic, event, data, { seq: msg.seq });
+		} catch (err) {
+			if (topics.get(topic) === state && state.seq === msg.seq) {
+				topics.delete(topic);
+				topicOrder.delete(topic);
+			}
+			throw err;
+		} finally {
+			if (marked) pending.delete(topic);
+			evictOverflow(platform, topic);
+		}
+	}
+
+	/**
+	 * Authorize a client-initiated replay request for `topic`, fail-closed.
+	 * Waits for any in-flight subscribe on `(ws, topic)` to settle so a replay
+	 * sent immediately behind a subscribe observes the landed grant without
+	 * granting anything on its own.
+	 * @param {any} ws
+	 * @param {string} topic
+	 * @param {import('../../index.js').Platform} platform
+	 * @returns {Promise<string | null>}
+	 */
+	async function authorizeReplay(ws, topic, platform) {
+		if (typeof topic !== 'string' || topic.length === 0 || topic.startsWith(TOPIC_PREFIX)) {
+			return 'INVALID_TOPIC';
+		}
+		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
+		await waitForPendingSubscribe(ws, topic);
+		const isDoubleUnderscore = topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95;
+		const isPluginTopic = isPluginOwnedTopic(topic);
+		const unheldReason = (!isPluginTopic && isDoubleUnderscore) ? 'INVALID_TOPIC' : 'FORBIDDEN';
+		if (!hasConfirmedMembership(ws, topic)) return unheldReason;
+
+		let reason = null;
+		const allowed = await authorizeDerivedSubscribe(ws, topic, async () =>
+			(reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }))
+		);
+		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
+		if (!hasConfirmedMembership(ws, topic)) return unheldReason;
+		return null;
+	}
+
+	/** @type {ReplayBuffer} */
+	const buffer = {
+		publish(platform, topic, event, data, options) {
+			// The buffer's own refusals and the copy of the data come first and
+			// change nothing. The copy runs before the topic is read, because it
+			// can run application code (a getter, a toJSON) that publishes to
+			// this buffer itself.
+			const seq = options == null ? undefined : publishSeq(options);
 			let snapshot = data;
 			if (data != null && typeof data === 'object') {
 				try { snapshot = structuredClone(data); } catch { snapshot = JSON.parse(JSON.stringify(data)); }
 			}
-			pushMessage(state, { seq: state.seq, topic, event, data: snapshot });
-			// Stamp the buffer's own authoritative seq onto the broadcast frame
-			// instead of letting platform.publish allocate an independent in-memory
-			// counter. Without this the wire seq and the replay seq are two spaces
-			// that diverge across a restart (or across cluster instances once a
-			// shared backend is the authority), so a resuming client gap-fills its
-			// live _lastSeq against the wrong offsets and duplicates or drops events.
-			return platform.publish(topic, event, data, { seq: state.seq });
+			let state = topics.get(topic);
+			let prevFloor = floorForPublish(state, seq);
+			if (platform !== lastPlatform && platform != null) {
+				// Reading a new platform's publish accessor can itself publish or
+				// replace the generation. Refusals precede the accessor, then the
+				// ring and its rollback snapshot must reflect anything it changed.
+				const publish = platform.publish;
+				state = topics.get(topic);
+				prevFloor = floorForPublish(state, seq);
+				if (typeof publish === 'function') lastPlatform = platform;
+			}
+			// Commit before calling the platform: a delivery policy can publish to
+			// this buffer again from inside platform.publish, and that publish
+			// must see this one's seq. The platform refuses (a name that is not a
+			// string, data the envelope cannot carry) before it delivers anything,
+			// so when it throws, only code it ran while serializing the data (a
+			// toJSON or a getter) could have published in between; the undo below
+			// runs only when nothing published to this topic meanwhile, and then
+			// restores exactly what this call changed. The eviction that makes
+			// room for a new topic waits until the platform call has ended, and
+			// does not happen when the undo removed the topic again.
+			const created = state === undefined;
+			if (created) {
+				state = createTopic(topic);
+				if (seq !== undefined) {
+					// The generation's first publish decides the numbering; nothing
+					// before it is in this buffer.
+					state[CALLER_FLOOR] = seq - 1;
+				}
+			} else if (topicOrder.size > 1) {
+				// A lone topic is already last. Reorder only when another topic can precede it.
+				topicOrder.delete(topic);
+				topicOrder.add(topic);
+			}
+			// Push into the ring. start + len stays below twice the size, so one
+			// subtraction replaces the division a modulo would cost on every
+			// publish. On a caller-numbered topic, overwriting the oldest message
+			// raises the floor to its seq: seqs only grow within a generation,
+			// and a cursor below it can no longer be continued from this buffer.
+			// A counter-numbered topic keeps no floor, and does not read the
+			// overwritten message, whose memory is usually cold by then.
+			const prevSeq = state.seq, prevStart = state.start, prevLen = state.len;
+			let slot = prevStart + prevLen;
+			if (slot >= maxSize) slot -= maxSize;
+			const overwritten = state.buf[slot];
+			/** @type {BufferedMessage} */
+			const msg = { seq: seq !== undefined ? seq : prevSeq + 1, topic, event, data: snapshot };
+			state.seq = msg.seq;
+			if (prevLen < maxSize) {
+				state.len = prevLen + 1;
+			} else {
+				if (seq !== undefined) state[CALLER_FLOOR] = overwritten.seq;
+				state.start = prevStart + 1 === maxSize ? 0 : prevStart + 1;
+			}
+			state.buf[slot] = msg;
+			if (created) return publishNew(platform, topic, event, data, state, msg);
+			try {
+				// Stamp the buffer's own authoritative seq onto the broadcast frame
+				// instead of letting platform.publish allocate an independent
+				// in-memory counter. Without this the wire seq and the replay seq
+				// are two spaces that diverge across a restart (or across cluster
+				// instances once a shared backend is the authority), so a resuming
+				// client gap-fills its live _lastSeq against the wrong offsets and
+				// duplicates or drops events.
+				return platform.publish(topic, event, data, { seq: msg.seq });
+			} catch (err) {
+				if (topics.get(topic) === state && state.seq === msg.seq) {
+					state.buf[slot] = overwritten;
+					state.seq = prevSeq;
+					if (prevFloor !== undefined) state[CALLER_FLOOR] = prevFloor;
+					state.start = prevStart;
+					state.len = prevLen;
+				}
+				throw err;
+			}
 		},
 
 		seq(topic) {
@@ -387,7 +711,10 @@ export function createReplay(options = {}) {
 			const state = topics.get(topic);
 			// A cursor from another generation points into a sequence that no
 			// longer exists; any run returned against it would be a different
-			// history with matching numbers. null is the gap answer.
+			// history with matching numbers. null is the gap answer. A caller-
+			// numbered topic honours a given epoch too, unlike read(): the caller
+			// asked for that generation, and a stale one costs a reload, never a
+			// wrong run.
 			if (epoch !== undefined && epoch !== null && epoch !== (state ? state.epoch : vacantEpoch)) return null;
 			if (!state) return [];
 			return readSince(state, since);
@@ -402,6 +729,13 @@ export function createReplay(options = {}) {
 			// another generation, or one past the counter cannot be continued,
 			// and the caller recovers from the source of truth instead.
 			if (!Number.isInteger(sinceSeq) || sinceSeq < 0 || sinceSeq > seq) return { events: [], seq, epoch: current, complete: false };
+			// A caller-numbered topic's numbers are the application's, so a cursor
+			// stays meaningful across buffer generations and the epoch is not
+			// consulted: the run is complete when the buffer has lost nothing
+			// above the cursor. Holes in the numbering are not losses.
+			if (state !== undefined && state[CALLER_FLOOR] !== undefined) {
+				return { events: readSince(state, sinceSeq), seq, epoch: current, complete: sinceSeq >= state[CALLER_FLOOR] };
+			}
 			if (epoch !== undefined && epoch !== null && epoch !== current) return { events: [], seq, epoch: current, complete: false };
 			const events = state ? readSince(state, sinceSeq) : [];
 			// A cursor without a generation cannot prove which sequence it was
@@ -448,12 +782,68 @@ export function createReplay(options = {}) {
 			// was overwritten before the client connected and some messages are lost.
 			// Signal this via the end payload so callers can show a "missed events"
 			// warning or trigger a full data reload instead of silently continuing.
+			// On a caller-numbered topic seqs may skip, so the test is the floor
+			// rather than the oldest seq being the next one, and a cursor past
+			// the topic's seq is one this buffer cannot continue, as read() says.
 			const oldestSeq = state.len > 0 ? state.buf[state.start].seq : null;
-			const truncated = oldestSeq !== null && oldestSeq > sinceSeq + 1;
+			const truncated = state[CALLER_FLOOR] !== undefined
+				? sinceSeq < state[CALLER_FLOOR] || sinceSeq > state.seq
+				: oldestSeq !== null && oldestSeq > sinceSeq + 1;
 			if (reqId != null) {
 				platform.send(ws, replayTopic, 'end', truncated ? { reqId, truncated: true } : { reqId });
 			} else {
 				platform.send(ws, replayTopic, 'end', truncated ? { truncated: true } : null);
+			}
+		},
+
+		async handleReplay(ws, topic, sinceSeq, platform, reqId, epoch) {
+			if (typeof topic !== 'string' || topic.length === 0) return 'INVALID_TOPIC';
+			if (!platform || typeof platform.send !== 'function') return 'FORBIDDEN';
+			const safeReqId = sanitizeReqId(reqId);
+			if (!ws || (typeof ws !== 'object' && typeof ws !== 'function')) {
+				sendReplayDenied(ws, topic, platform, 'FORBIDDEN', safeReqId);
+				return 'FORBIDDEN';
+			}
+			const active = inflightReplays.get(ws) ?? 0;
+			if (active >= MAX_INFLIGHT_REPLAYS_PER_CONNECTION) {
+				sendReplayDenied(ws, topic, platform, 'RATE_LIMITED', safeReqId);
+				return 'RATE_LIMITED';
+			}
+			inflightReplays.set(ws, active + 1);
+			try {
+				let denial;
+				try {
+					denial = await authorizeReplay(ws, topic, platform);
+				} catch {
+					denial = 'FORBIDDEN';
+				}
+				if (denial !== null) {
+					sendReplayDenied(ws, topic, platform, denial, safeReqId);
+					return denial;
+				}
+				buffer.replay(ws, topic, sinceSeq, platform, safeReqId, epoch);
+				return null;
+			} finally {
+				const next = (inflightReplays.get(ws) ?? 1) - 1;
+				if (next <= 0) inflightReplays.delete(ws);
+				else inflightReplays.set(ws, next);
+			}
+		},
+
+		hooks: {
+			message(ws, { data, msg, platform }) {
+				let env = (msg && typeof msg === 'object' && !Array.isArray(msg)) ? msg : null;
+				if (!env && data && typeof data === 'object' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
+					env = data;
+				}
+				if (!env) {
+					try { env = JSON.parse(FALLBACK_DECODER.decode(data)); } catch { return; }
+					if (!env || typeof env !== 'object' || Array.isArray(env)) return;
+				}
+				if (env.type === 'replay' && typeof env.topic === 'string') {
+					void buffer.handleReplay(ws, env.topic, env.since, platform, env.reqId, env.epoch).catch(() => {});
+					return true;
+				}
 			}
 		},
 
@@ -471,4 +861,6 @@ export function createReplay(options = {}) {
 			if (state) restarted(topic, lastPlatform);
 		}
 	};
+
+	return buffer;
 }

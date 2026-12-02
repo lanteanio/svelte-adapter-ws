@@ -229,7 +229,9 @@ rule. While an automatic recovery is unanswered, live delivery continues but
 its sequence progress is held until the matching acknowledgement, so a dropped
 socket retries from the last safe offset. Applications need no source change.
 The `onReplay` store reports standalone or inline truncation once per outstanding
-request and keeps separate replay requests correlated.
+request, keeps separate replay requests correlated, stays fail-closed on a server
+`denied` reply without entering live mode, and retries once with a fresh request ID
+if a delayed `subscribed` acknowledgement for the topic lands on the same connection.
 
 Module-level topic and diagnostic stores follow an explicit `connect()` after
 `close()`, including accumulated helpers and binary ingress handles. Store
@@ -259,9 +261,13 @@ roles or ownership, and execute whatever trusted server code passes. Calling
 `withLock(key, fn)`, `replay.replay(ws, topic, since)`, or
 `idempotency.handle(key, fn)` is no more an authorization check than calling
 `Map.set(key, value)` is one. The narrow exception is a client-facing observer
-handshake: `presence.sync()` and `cursor.snapshot()` consult
-`platform.checkSubscribe` before installing their private tap, because the
-built-in `message` hooks feed them a client-named topic. That transport check
+or replay handshake: `presence.sync()`, `cursor.snapshot()`, and
+`replay.handleReplay()` (wired by `replay.hooks.message`) consult
+`platform.checkSubscribe` before serving or installing their private tap, because
+the built-in `message` hooks feed them a client-named topic (`replay.handleReplay()`
+also waits for any in-flight subscribe on the same topic, requires confirmed
+membership before and after authorization, and replies with `__replay:{topic}`
+`denied` on refusal). That transport check
 does not replace your application authorization for mutations or other plugin
 calls.
 

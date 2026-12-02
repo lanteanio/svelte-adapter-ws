@@ -169,6 +169,65 @@ export function beginPendingSubscribe(ud, topic, held = false) {
 }
 
 /**
+ * Notify and detach any waiter parked on a pending-subscribe entry once its
+ * current outcome is established (a grant landed, or all in-flight attempts
+ * finished). Because Promise continuations always run in a following microtask,
+ * callers waking from {@link waitForPendingSubscribe} observe the synchronous
+ * subscribe / unwind steps that immediately follow settlement.
+ *
+ * @param {{ settled?: { promise: Promise<void>, resolve: () => void, stop: (() => void) | null } }} entry
+ */
+function flushPendingSubscribeWaiters(entry) {
+	const settled = entry.settled;
+	if (!settled) return;
+	entry.settled = undefined;
+	if (settled.stop) {
+		const stop = settled.stop;
+		settled.stop = null;
+		stop();
+	}
+	settled.resolve();
+}
+
+/**
+ * Wait until any currently in-flight subscribe attempt for `(ws, topic)` has
+ * settled (either granted or finished unwinding), or until the socket closes.
+ * Resolves immediately when no subscribe is in flight for `topic`, when the
+ * entry already carries confirmed authority, or when the socket is closed.
+ *
+ * Uses a single shared Promise per pending entry so repeated callers waiting on
+ * the same in-flight subscribe stay O(1) in memory. Does NOT enrol a pending
+ * attempt, grant membership, or authorize access: callers must still verify
+ * authorization after awaiting.
+ *
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {Promise<void>}
+ */
+export function waitForPendingSubscribe(ws, topic) {
+	if (typeof topic !== 'string' || topic.length === 0) return Promise.resolve();
+	let ud;
+	try { ud = ws?.getUserData?.(); } catch { return Promise.resolve(); }
+	if (!ud || reportsClosed(ws)) return Promise.resolve();
+	const entry = ud[WS_PENDING_SUBSCRIBES]?.get(topic);
+	if (!entry || entry.inflight <= 0 || entry.granted === true) return Promise.resolve();
+	if (entry.settled) return entry.settled.promise;
+	if (isSubscriptionSettled(ws)) return Promise.resolve();
+	/** @type {() => void} */
+	let resolve;
+	const promise = new Promise((r) => { resolve = r; });
+	const settled = { promise, resolve: /** @type {() => void} */ (resolve), stop: /** @type {(() => void) | null} */ (null) };
+	entry.settled = settled;
+	const subs = ud[WS_SUBSCRIPTIONS];
+	if (subs instanceof Set) {
+		settled.stop = attachSubscriptionRemovalListener(subs, (removed) => {
+			if (removed === null && entry.settled === settled) flushPendingSubscribeWaiters(entry);
+		});
+	}
+	return promise;
+}
+
+/**
  * Close the in-flight subscribe opened with `token`. Returns `true` when the
  * grant may be installed, `false` when a revocation landed mid-await and the
  * grant must be discarded.
@@ -190,6 +249,7 @@ export function settlePendingSubscribe(ud, topic, token, granted = false) {
 	if (granted && entry.epoch === token) entry.granted = true;
 	if (--entry.inflight <= 0) pending.delete(topic);
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;
+	if (entry.inflight <= 0 || entry.granted === true) flushPendingSubscribeWaiters(entry);
 	return entry.epoch === token;
 }
 
@@ -240,12 +300,14 @@ export function settleHeldSubscribe(ud, topic, token) {
 		entry.granted = true;
 		if (--entry.inflight <= 0) pending.delete(topic);
 		ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;
+		flushPendingSubscribeWaiters(entry);
 		return 'ack';
 	}
 	const granted = entry.granted === true;
 	const last = entry.inflight <= 1;
 	if (--entry.inflight <= 0) pending.delete(topic);
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;
+	if (entry.inflight <= 0 || granted) flushPendingSubscribeWaiters(entry);
 	if (granted) return 'ack';
 	return last ? 'deny-unwind' : 'deny';
 }
@@ -296,6 +358,7 @@ export function settleDeniedSubscribe(ud, topic, token, held) {
 	const last = entry.inflight <= 1;
 	if (--entry.inflight <= 0) pending.delete(topic);
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;
+	if (entry.inflight <= 0) flushPendingSubscribeWaiters(entry);
 	if (!held || granted || !last) return 'deny';
 	return 'deny-unwind';
 }
@@ -654,6 +717,49 @@ function subscriptionRegistryStates() {
 const REMOVAL_LISTENERS = Symbol.for('adapter-uws.subscription-removal-listeners');
 
 /**
+ * Attach a removal listener to `subscriptions` and return an idempotent stop
+ * function. Kept separate so callers holding a socket never let the
+ * subscription Set escape to an opaque helper.
+ * @param {Set<string>} subscriptions
+ * @param {(topic: string | null) => void} listener
+ * @returns {() => void}
+ */
+function attachSubscriptionRemovalListener(subscriptions, listener) {
+	let listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
+	if (!(listeners instanceof Set)) defineSlot(subscriptions, REMOVAL_LISTENERS, listeners = new Set());
+	const entry = (topic) => listener(topic);
+	listeners.add(entry);
+	let stopped = false;
+	return () => {
+		if (stopped) return;
+		stopped = true;
+		listeners.delete(entry);
+		if (!listeners.size && Object.hasOwn(subscriptions, REMOVAL_LISTENERS) && subscriptions[REMOVAL_LISTENERS] === listeners) {
+			delete subscriptions[REMOVAL_LISTENERS];
+		}
+	};
+}
+
+/**
+ * Whether `ws` has closed or its subscription registry has already settled on
+ * close. Returns `true` when `ws` is nullish, lacks `getUserData`, reading
+ * `getUserData()` or the subscription slot throws, the socket reports itself
+ * closed, or its subscription registry has settled; otherwise `false`.
+ * @param {any} ws
+ * @returns {boolean}
+ */
+export function isSubscriptionSettled(ws) {
+	let subs;
+	try {
+		if (!ws || typeof ws.getUserData !== 'function') return true;
+		subs = ws.getUserData()?.[WS_SUBSCRIPTIONS];
+	} catch {
+		return true;
+	}
+	return reportsClosed(ws) || isSettledSubscriptionRegistry(subs);
+}
+
+/**
  * Observe actual removals from one connection. A null topic releases the whole
  * registry on close. A tracker unregisters when it drops its last viewport.
  * @param {Set<string> | undefined} subscriptions
@@ -661,13 +767,7 @@ const REMOVAL_LISTENERS = Symbol.for('adapter-uws.subscription-removal-listeners
  */
 export function observeSubscriptionRemovals(subscriptions, listener) {
 	if (!(subscriptions instanceof Set)) return;
-	let listeners = subscriptions[REMOVAL_LISTENERS];
-	if (!listeners) defineSlot(subscriptions, REMOVAL_LISTENERS, listeners = new Set());
-	listeners.add(listener);
-	return () => {
-		listeners.delete(listener);
-		if (!listeners.size) delete subscriptions[REMOVAL_LISTENERS];
-	};
+	return attachSubscriptionRemovalListener(subscriptions, listener);
 }
 
 /**
@@ -697,7 +797,13 @@ export function addLogicalSubscription(subscriptions, topic) {
 export function removeLogicalSubscription(subscriptions, topic) {
 	if (!subscriptions.delete(topic)) return false;
 	if (subscriptionRegistryStates().get(subscriptions) === undefined) accountSubscriptionDelta(-1, topic);
-	subscriptions[REMOVAL_LISTENERS]?.forEach(listener => listener(topic));
+	const listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
+	if (listeners instanceof Set && listeners.size) {
+		for (const listener of [...listeners]) {
+			if (!listeners.has(listener)) continue;
+			try { listener(topic); } catch { /* listener failure must not abort unsubscribe cleanup or siblings */ }
+		}
+	}
 	return true;
 }
 
@@ -744,12 +850,20 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 	if (state === REGISTRY_SETTLED) return 0;
 	const count = subscriptions.size;
 	states.set(subscriptions, REGISTRY_SETTLED);
-	subscriptions[REMOVAL_LISTENERS]?.forEach(listener => listener(null));
 	// Released per topic rather than as one summed delta, so the sink's
 	// per-topic subscriber counts settle with the total. One cold call per
-	// held membership, on the close path only.
+	// held membership, on the close path only. Run before removal listeners so
+	// listeners observe settled accounting and cannot abort the release loop.
 	if (state !== REGISTRY_UNACCOUNTED) {
 		for (const topic of subscriptions) accountSubscriptionDelta(-1, topic);
+	}
+	const listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
+	if (listeners instanceof Set) {
+		delete subscriptions[REMOVAL_LISTENERS];
+		for (const listener of [...listeners]) {
+			if (!listeners.has(listener)) continue;
+			try { listener(null); } catch { /* listener failure must not abort close teardown or siblings */ }
+		}
 	}
 	return count;
 }
@@ -835,8 +949,14 @@ export function trackedUnsubscribe(ws, topic) {
  * @returns {boolean}
  */
 function reportsClosed(ws) {
-	if (typeof ws.getBufferedAmount !== 'function') return false;
-	try { ws.getBufferedAmount(); return false; } catch { return true; }
+	if (!ws) return false;
+	try {
+		if (typeof ws.getBufferedAmount !== 'function') return false;
+		ws.getBufferedAmount();
+		return false;
+	} catch {
+		return true;
+	}
 }
 
 /**

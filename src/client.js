@@ -1288,6 +1288,17 @@ function createConnection(options) {
 	// exposed via the `denials` Readable for consumers that want to show
 	// a banner ("Access denied") or reason-coded retry.
 	let nextSubscribeRef = 1;
+	/** @type {Set<(ack: { type: 'subscribed' | 'subscribe-denied', topic: string, reason?: string }) => void>} */
+	const subscribeAckListeners = new Set();
+
+	/** @param {{ type: 'subscribed' | 'subscribe-denied', topic: string, reason?: string }} ack */
+	function notifySubscribeAck(ack) {
+		if (subscribeAckListeners.size === 0) return;
+		for (const listener of [...subscribeAckListeners]) {
+			if (!subscribeAckListeners.has(listener)) continue;
+			try { listener(ack); } catch { /* listener failure must not disrupt control dispatch */ }
+		}
+	}
 	/** @type {import('svelte/store').Writable<{ topic: string, reason: string, ref: number | string } | null>} */
 	const denialsStore = writable(null);
 	/** @type {import('svelte/store').Writable<import('./client.js').MessageOverload | null>} */
@@ -2184,6 +2195,7 @@ function createConnection(options) {
 						message: 'The server accepted a topic subscription.',
 						attributes: { topic: msg.topic, ref: msg.ref, epoch: msg.epoch }
 					}));
+					notifySubscribeAck({ type: 'subscribed', topic: msg.topic });
 					return;
 				}
 				if (msg.type === 'wire-id' && typeof msg.topic === 'string' && typeof msg.id === 'number') {
@@ -2247,6 +2259,7 @@ function createConnection(options) {
 						}
 					}));
 					denialsStore.set({ topic: msg.topic, reason: msg.reason, ref: msg.ref });
+					notifySubscribeAck({ type: 'subscribe-denied', topic: msg.topic, reason: msg.reason });
 					// RATE_LIMITED is a momentarily-full server bound, not a
 					// verdict on the topic: ask again shortly rather than
 					// leaving the application believing it is subscribed.
@@ -2991,6 +3004,14 @@ function createConnection(options) {
 			_onFlowDegraded = typeof cb === 'function' ? cb : null;
 			if (_onFlowDegraded) _onFlowDegraded(_flowDegraded);
 			return () => { _onFlowDegraded = null; };
+		},
+		// Internal-only subscription to per-topic subscribe acks (`subscribed`
+		// and `subscribe-denied`) so plugins such as replay can react when a
+		// delayed or retried subscribe lands on the active connection.
+		_onSubscribeAck(cb) {
+			if (typeof cb !== 'function') return () => {};
+			subscribeAckListeners.add(cb);
+			return () => { subscribeAckListeners.delete(cb); };
 		},
 		simulateOffline,
 		resumeOnline,

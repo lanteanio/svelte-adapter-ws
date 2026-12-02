@@ -8,6 +8,14 @@ export interface OnReplayOptions {
 	 * Get this value from `replay.seq('topic')` on the server side.
 	 */
 	since: number;
+
+	/**
+	 * The generation `since` was read in, from `replay.currentEpoch('topic')`
+	 * in the same `load()`. Sent with the replay request; when the server's
+	 * sequence for the topic restarted in between, nothing is replayed and
+	 * the store emits a `TruncatedEvent`. Omit it to replay without the check.
+	 */
+	epoch?: number;
 }
 
 /**
@@ -25,18 +33,38 @@ export interface TruncatedEvent {
 }
 
 /**
+ * Emitted by `onReplay()` when the server refuses the replay request with a
+ * terminal `__replay:{topic}` `denied` event. The store stays fail-closed and
+ * does not enter live mode unless a later `subscribed` ack on the same
+ * connection succeeds in retrying the replay.
+ */
+export interface DeniedEvent {
+	/** The topic this store is subscribed to. */
+	topic: string;
+	/** Always `'denied'`. */
+	event: 'denied';
+	/** Denial reason reported by the server (for example `'FORBIDDEN'`). */
+	data: { code: string };
+}
+
+/**
  * Subscribe to a topic with replay support.
  * Unanswered replays resume after reconnection from the last delivered replay
  * sequence. After close(), only an explicit connect() starts a new connection.
  *
  * Works exactly like `on(topic)` from `svelte-adapter-ws/client` but also
  * requests a replay of messages the client missed between SSR and WebSocket
- * connect. During the replay window, live messages are held back. Once the
- * server signals replay is done, the store switches to live mode with no gaps.
+ * connect. Until the server signals the replay is done, live messages are
+ * dropped, since the replay carries them; an external-source gap notice
+ * (`sourceGap: true`) is held instead, the latest one, and delivered right
+ * after the replayed messages. Then the store switches to live mode with no
+ * gaps.
  *
  * **Buffer overflow:** If the ring buffer was overwritten before the client
- * connected, the store emits a `TruncatedEvent` (`{ event: 'truncated', data: null }`)
- * so your app can react (e.g. reload all data from the server).
+ * connected, or the topic's sequence restarted since `since` was read (with
+ * `epoch` passed), the store emits a `TruncatedEvent`
+ * (`{ event: 'truncated', data: null }`) so your app can react (e.g. reload
+ * all data from the server).
  *
  * @param topic - Topic to subscribe to
  * @param options - Must include `since` (the sequence number from your load function)
@@ -75,4 +103,4 @@ export interface TruncatedEvent {
 export function onReplay<T = unknown>(
 	topic: string,
 	options: OnReplayOptions
-): TopicStore<WSEvent<T> | TruncatedEvent>;
+): TopicStore<WSEvent<T> | TruncatedEvent | DeniedEvent>;
