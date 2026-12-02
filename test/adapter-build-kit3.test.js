@@ -36,7 +36,11 @@ class Server {
 	async respond(request) {
 		const pathname = new URL(request.url).pathname;
 		if (pathname === '/api/read') {
-			return new Response(this.read('app.css'), {
+			const stream = this.read('app.css');
+			if (!(stream instanceof ReadableStream)) {
+				return new Response('not a ReadableStream', { status: 500 });
+			}
+			return new Response(stream, {
 				headers: { 'content-type': 'text/css' }
 			});
 		}

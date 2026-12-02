@@ -52,7 +52,7 @@ for (const secure of [false, true]) describe(`HTTP read byte limit over ${secure
  });
  it.each(cases)('%s body %i released=%s after earlier response=%s', async (mode, size, released, queued) => {
   const bytes = (queued ? request('/fixed/1') : '') + request(`/${mode}/${size}`) + request('/bad', '1.0');
-  const { raw, closed } = await rawConversation(runtime.port, [[0, bytes]], { secure });
+  const { raw, closed } = await rawConversation(runtime.port, [[0, bytes]], { secure, wait: 1000 });
   expect(raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(released
    ? [...(queued ? ['HTTP/1.1 200'] : []), 'HTTP/1.1 200', 'HTTP/1.1 505']
    : ['HTTP/1.1 505']);

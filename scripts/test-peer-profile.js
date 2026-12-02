@@ -52,7 +52,9 @@ try {
 	if (kit3) {
 		const { createReadableStream } = await import(pathToFileURL(join(app, 'build/server/kit-node.js')).href);
 		const expected = readFileSync(join(app, 'src/app.html'), 'utf8');
-		const actual = await new Response(createReadableStream(join(app, 'src/app.html'))).text();
+		const stream = createReadableStream(join(app, 'src/app.html'));
+		assert.ok(stream instanceof ReadableStream, 'generated createReadableStream did not return a Web ReadableStream');
+		const actual = await new Response(stream).text();
 		assert.equal(actual, expected, 'generated createReadableStream did not return expected bytes');
 	}
 	execFileSync(process.execPath, ['smoke.mjs'], { cwd: app, stdio: 'inherit' });

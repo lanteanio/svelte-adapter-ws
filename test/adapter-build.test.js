@@ -32,7 +32,11 @@ export class Server {
 	async respond(request, { platform, getClientAddress }) {
 		const p = new URL(request.url).pathname;
 		if (p === '/api/read') {
-			return new Response(this.read('app.css'), {
+			const stream = this.read('app.css');
+			if (!(stream instanceof ReadableStream)) {
+				return new Response('not a ReadableStream', { status: 500 });
+			}
+			return new Response(stream, {
 				headers: { 'content-type': 'text/css' }
 			});
 		}

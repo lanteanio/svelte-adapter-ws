@@ -59,10 +59,14 @@ function waitForFrame(ws, predicate, label) {
 const fetchHTTP = globalThis.fetch;
 const dev = process.argv.includes('--dev');
 
+function childExited(child) {
+	return child != null && (child.exitCode !== null || child.signalCode !== null);
+}
+
 async function waitForHttp(url, child, diagnostics) {
 	const deadline = Date.now() + 20000;
 	while (Date.now() < deadline) {
-		if (child && child.exitCode !== null) {
+		if (childExited(child)) {
 			throw new Error('fixture server exited before HTTP was ready\n' + diagnostics());
 		}
 		try {
@@ -82,6 +86,7 @@ let output = '';
 let server;
 let child;
 let socket;
+let checkedAssetRead = false;
 
 try {
 	if (dev) {
@@ -90,8 +95,11 @@ try {
 		await server.listen();
 	} else {
 		const { createReadableStream } = await import(pathToFileURL(resolve('build/server/kit-node.js')).href);
-		const streamed = (await new Response(createReadableStream(resolve('src/read-probe.txt'))).text()).replace(/\r\n/g, '\n');
+		const stream = createReadableStream(resolve('src/read-probe.txt'));
+		assert.ok(stream instanceof ReadableStream, 'generated createReadableStream did not return a Web ReadableStream');
+		const streamed = (await new Response(stream).text()).replace(/\r\n/g, '\n');
 		assert.equal(streamed, 'kit2-read-probe-ok\n', 'generated createReadableStream did not return expected bytes');
+		checkedAssetRead = true;
 
 		child = spawn(process.execPath, ['build/index.js'], {
 			env: {
@@ -118,6 +126,7 @@ try {
 		assert.equal(assetRes.status, 200, 'read(asset) route status: ' + assetRes.status);
 		const assetText = (await assetRes.text()).replace(/\r\n/g, '\n');
 		assert.equal(assetText, 'kit2-read-probe-ok\n', 'read(asset) route did not return expected asset bytes');
+		checkedAssetRead = true;
 	}
 
 	socket = new WebSocket('ws://127.0.0.1:' + port + '/ws', {
@@ -141,11 +150,15 @@ try {
 	);
 	socket.send(JSON.stringify({ type: 'fixture-publish', payload: { profile: 'svelte4' } }));
 	await delivered;
-	console.log('kit2 ' + (dev ? 'dev' : 'production') + ' smoke OK: SSR/store + asset read + WebSocket roundtrip');
+	const checks = checkedAssetRead ? 'SSR/store + asset read + WebSocket roundtrip' : 'SSR/store + WebSocket roundtrip';
+	console.log('kit2 ' + (dev ? 'dev' : 'production') + ' smoke OK: ' + checks);
 } finally {
-	socket?.terminate();
+	if (socket) {
+		socket.on('error', () => {});
+		socket.terminate();
+	}
 	await server?.close();
-	if (child && child.exitCode === null) {
+	if (child && !childExited(child)) {
 		const exited = once(child, 'exit');
 		child.kill('SIGTERM');
 		const timer = setTimeout(() => child.kill('SIGKILL'), 5000);
