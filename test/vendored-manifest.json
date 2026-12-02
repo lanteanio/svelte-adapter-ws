@@ -295,7 +295,13 @@
 		"file": "src/plugins/cursor/client.d.ts"
 	},
 	{
-		"file": "src/plugins/cursor/client.js"
+		"file": "src/plugins/cursor/client.js",
+		"adaptations": [
+			{
+				"lead": "import { clientWritable as writable } from '../../client-store.js';",
+				"ours": "import { writable } from 'svelte/store';"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/cursor/codec.js"
@@ -2057,6 +2063,9 @@
 	},
 	{
 		"file": "test/cursor-viewport-client.test.js"
+	},
+	{
+		"file": "test/cursor-viewport-real.test.js"
 	},
 	{
 		"file": "test/cursor-worker-wire.test.js",

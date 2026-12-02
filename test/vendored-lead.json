@@ -61,7 +61,7 @@
 		"src/plugins/crdt/channel.js": "eea6936",
 		"src/plugins/crdt/channel.d.ts": "eea6936",
 		"test/crdt-channel.test.js": "eea6936",
-		"src/plugins/cursor/client.js": "b4f6d176",
+		"src/plugins/cursor/client.js": "08361404",
 		"test/cursor-handle.test.js": "7106fe8",
 		"src/plugins/presence/client.js": "34d06e7",
 		"test/client-module-stores-real.test.js": "b5c336f",
@@ -180,7 +180,7 @@
 		"test/static-weak-etag-real.test.js": "6015741",
 		"src/plugins/cursor/client.d.ts": "3a43ba3",
 		"src/plugins/cursor/codec.js": "fd5dd29f",
-		"src/plugins/cursor/cursor-worker.js": "b4f6d17",
+		"src/plugins/cursor/cursor-worker.js": "08361404",
 		"src/plugins/cursor/decode.d.ts": "b4f6d17",
 		"src/plugins/cursor/decode.js": "b4f6d17",
 		"src/plugins/cursor/roster.d.ts": "b4f6d17",
@@ -230,6 +230,9 @@
 		"test/plugin-options.test.js": "7d77f790",
 		"test/presence-eviction-real.test.js": "3c059676",
 		"test/fixture/src/hooks.ws.presence-cluster.js": "3c059676",
-		"test/presence-cluster-real.test.js": "3c059676"
+		"test/presence-cluster-real.test.js": "3c059676",
+		"test/cursor-viewport-client.test.js": "08361404",
+		"test/cursor-viewport-real.test.js": "08361404",
+		"test/cursor-worker.test.js": "08361404"
 	}
 }
