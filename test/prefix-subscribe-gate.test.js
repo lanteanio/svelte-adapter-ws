@@ -362,14 +362,15 @@ describe('prefix subscribe gate verdict normalization, fail-closed safety, and p
 		expect(await built.runUserSubscribeGate(ws, '@t/wire-ok', 'wire')).toBeNull();
 		expect(await built.runUserSubscribeGate(ws, '@t/deny', 'wire')).toBe('UNAUTHENTICATED');
 
-		// The fixture skips subscription side effects for authorization-only checks.
-		expect(hookSeenTopics).toEqual(['orders:1', 'wire-ok']);
+		// The fixture keeps its read-only probe during observer checks.
+		expect(hookSeenTopics).toEqual(['orders:1', 'orders:1', 'wire-ok']);
 		expect(order).toEqual([
 			'gate:platform:@t/orders:1',
 			'app:orders:1',
 			'gate:platform:@t/deny',
 			'gate:check:@t/deny',
 			'gate:observer:@t/orders:1',
+			'app:orders:1',
 			'gate:wire:@t/wire-ok',
 			'app:wire-ok',
 			'gate:wire:@t/deny'
