@@ -7,25 +7,25 @@ const support = JSON.parse(read('.github/ci-support.json'));
 const pkg = JSON.parse(read('package.json'));
 const { jobs } = parse(read('.github/workflows/ci.yml'));
 const today = new Date().toISOString().slice(0, 10);
-const majors = Object.keys(support.nodeEol).map(Number);
+const floor = /^>=(\d+)\.\d+\.\d+$/.exec(pkg.engines.node);
+const majors = Array.from({ length: (support.newestLts - Number(floor?.[1])) / 2 + 1 },
+	(_, index) => Number(floor[1]) + 2 * index);
 const linux = majors.map((major) => major + '.x');
 
 describe('supported runtime and application CI', () => {
 	it('tests the pinned baseline and every maintained major starting at the engine floor', () => {
-		const floor = /^>=(\d+)\.\d+\.\d+$/.exec(pkg.engines.node);
 		expect(floor).toBeTruthy();
-		for (let major = +floor[1]; major <= Math.max(...majors); major += 2) {
-			expect(majors).toContain(major);
-		}
+		expect(support.newestLts).toBe(majors.at(-1));
+		expect(Object.keys(support.nodeEol).map(Number)).toEqual(majors);
 		expect(majors).toContain(+support.baseline.split('.')[0]);
 		expect(support.baseline).toMatch(/^\d+\.\d+\.\d+$/);
 		expect(today <= support.reviewBy, 'refresh .github/ci-support.json').toBe(true);
 		for (const date of Object.values(support.nodeEol)) expect(date > today, 'Node EOL ' + date).toBe(true);
 		expect(jobs.test.strategy.matrix).toEqual({ node: [support.baseline, ...linux] });
 		expect(jobs.test['runs-on']).toBe('ubuntu-latest');
-		const testSetup = jobs.test.steps.find(s => s.uses?.startsWith('actions/setup-node@'));
-		expect(testSetup.with['node-version']).toBe('${{ matrix.node }}');
-		expect(testSetup.with['check-latest']).toBe(true);
+		const nodeSteps = jobs.test.steps.filter(s => s.uses?.startsWith('actions/setup-node@'));
+		expect(nodeSteps).toHaveLength(1);
+		expect(nodeSteps[0].with['node-version']).toBe('${{ matrix.node }}');
 		expect(jobs.test.steps).toContainEqual(expect.objectContaining({ 'working-directory': 'test/fixture', run: 'npm install --no-audit --no-fund' }));
 		expect(jobs.test.steps).toContainEqual(expect.objectContaining({ run: 'npm test', env: { UWS_SRC: '${{ github.workspace }}/uws-oracle' } }));
 		expect(jobs.test.steps).toContainEqual(expect.objectContaining({ with: expect.objectContaining({ repository: 'lanteanio/svelte-adapter-uws', path: 'uws-oracle', 'fetch-depth': 0 }) }));
@@ -35,6 +35,7 @@ describe('supported runtime and application CI', () => {
 		for (const job of Object.values(jobs)) {
 			for (const step of job.steps.filter(s => s.uses?.startsWith('actions/setup-node@'))) {
 				const node = step.with['node-version'];
+				expect(step.with['check-latest']).toBe(true);
 				const versions = node === '${{ matrix.node }}' ? job.strategy.matrix.node : [node];
 				for (const version of versions) expect(majors).toContain(+version.split('.')[0]);
 			}
@@ -52,9 +53,9 @@ describe('supported runtime and application CI', () => {
 	it('executes each consumer profile on each rolling Node line', () => {
 		expect(jobs.peers.strategy.matrix).toEqual({ node: linux, profile: Object.keys(support.profiles) });
 		expect(jobs.peers['runs-on']).toBe('ubuntu-latest');
-		const peersSetup = jobs.peers.steps.find(s => s.uses?.startsWith('actions/setup-node@'));
-		expect(peersSetup.with['node-version']).toBe('${{ matrix.node }}');
-		expect(peersSetup.with['check-latest']).toBe(true);
+		const nodeSteps = jobs.peers.steps.filter(s => s.uses?.startsWith('actions/setup-node@'));
+		expect(nodeSteps).toHaveLength(1);
+		expect(nodeSteps[0].with['node-version']).toBe('${{ matrix.node }}');
 		expect(jobs.peers.steps).toContainEqual(expect.objectContaining({ run: 'npm run test:peers -- "${{ matrix.profile }}"' }));
 	});
 

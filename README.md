@@ -125,7 +125,7 @@ repository's local self-dependency. Published-package installs use the normal
 
 Linux CI runs the full runtime suite and the pinned lead parity oracle on Node
 22.23.4 and the latest patches of Node 22, 24 and 26. The locked SvelteKit 3
-application also runs on Windows and Linux with Node 22.
+application also runs on Windows and Linux with the latest Node 22 patch.
 
 On each rolling Node line, CI installs the adapter in clean applications,
 builds them, and checks server-rendered HTML and a WebSocket round trip in
