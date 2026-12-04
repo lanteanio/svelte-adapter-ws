@@ -5,7 +5,7 @@
 import WebSocket from 'ws';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
-import { encodeValue } from '../src/runtime/wire-value.js';
+import { decodeValue, encodeValue } from '../src/runtime/wire-value.js';
 import { buildBinaryFrame, parseBinaryFrame } from '../src/runtime/wire.js';
 
 const WS_OPTS = {
@@ -214,6 +214,35 @@ describe('binary egress', () => {
 });
 
 describe('binary ingress (game twin)', () => {
+	it('falls back to JSON for one over-budget game event on the built runtime', async () => {
+		const sender = connect();
+		const receiver = connect();
+		try {
+			await Promise.all([sender.open(), receiver.open()]);
+			receiver.send({ type: 'hello', caps: ['game.fanout:1'] });
+			await receiver.next((f) => f.json?.type === 'welcome');
+			receiver.send({ type: 'subscribe', topic: 'depth-room', ref: 1 });
+			await receiver.next((f) => f.json?.type === 'subscribed' && f.json?.ref === 1);
+			sender.send(JSON.stringify({ cmd: 'grant', topic: 'depth-room' }));
+
+			let data = 'leaf';
+			for (let depth = 0; depth < 64; depth++) data = [data];
+			sender.send({ type: 'game', event: 'large', data });
+			const large = await receiver.next((f) => f.json?.event === 'large');
+			expect(large.json.data).toEqual(data);
+			expect(receiver.frames.some((f) => f.binary !== undefined)).toBe(false);
+
+			sender.send({ type: 'game', event: 'small', data: null });
+			const compact = await receiver.next((f) => f.binary !== undefined);
+			const parsed = parseBinaryFrame(compact.binary);
+			expect(decodeValue(parsed?.payload)).toEqual(['small', null]);
+			expect(parsed?.seq).toBe(large.json.seq + 1);
+		} finally {
+			sender.close();
+			receiver.close();
+		}
+	});
+
 	it('binds an ingress id and relays a 0x03 game frame to the room', async () => {
 		const sender = connect();
 		const receiver = connect();

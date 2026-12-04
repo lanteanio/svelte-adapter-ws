@@ -2429,6 +2429,7 @@ export const platform = {
 		// built lazily so a JSON-only room pays nothing for it.
 		/** @type {Uint8Array | null} */
 		let fanoutPayload = null;
+		let fanoutEncoded = false;
 		const anyCapable = capCounts.has(GAME_FANOUT_CAP);
 		if (subscribers) {
 			for (const rawWs of subscribers) {
@@ -2438,8 +2439,12 @@ export const platform = {
 				try {
 					const ud = /** @type {any} */ (facade).getUserData();
 					const caps = ud[WS_CAPS];
-					if (anyCapable && caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP)) {
-						if (fanoutPayload === null) fanoutPayload = encodeGameFanoutPayload(event, data, id);
+					const compact = anyCapable && caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP);
+					if (compact && !fanoutEncoded) {
+						fanoutPayload = encodeGameFanoutPayload(event, data, id);
+						fanoutEncoded = true;
+					}
+					if (compact && fanoutPayload !== null) {
 						const wid = ensureWireId(facade, ud, topic);
 						if (wid !== -1) {
 							const frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seq ?? 0, fanoutPayload);

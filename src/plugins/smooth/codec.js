@@ -78,7 +78,7 @@
  */
 
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
-import { writeValue, readValue } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, writeValue, readValue } from '../../runtime/wire-value.js';
 import { BitWriter, BitReader } from '../../runtime/wire-bits.js';
 import { createStreamSlot, writeStreamValue, readStreamValue } from '../../runtime/wire-stream.js';
 import {
@@ -154,10 +154,11 @@ export function encodeSmoothCommandBatch(batch) {
 	let last = -1;
 	for (let i = 0; i < batch.length; i++) {
 		const c = batch[i];
-		if (!c || typeof c.id !== 'number' || !Number.isInteger(c.id) || c.id <= last) continue;
+		if (!c || typeof c.id !== 'number' || !Number.isSafeInteger(c.id) || c.id <= last) continue;
 		kept.push(c);
 		last = c.id;
 	}
+	if (kept.length > SMOOTH_COMMAND_MAX) throw new CompactValueLimitError('smooth: command count exceeded');
 	const w = new ByteWriter(16 + kept.length * 8);
 	w.varint(kept.length);
 	let prev = 0;
@@ -185,20 +186,20 @@ export function decodeSmoothCommandBatch(payload, schemaVersion = SMOOTH_COMMAND
 	try {
 		const r = new ByteReader(payload);
 		const count = r.varint();
-		if (count > SMOOTH_COMMAND_MAX) return null;
+		if (!Number.isSafeInteger(count) || count > SMOOTH_COMMAND_MAX || count > r.remaining / 2) return null;
 		const out = new Array(count);
 		let n = 0;
 		let prev = 0;
 		for (let i = 0; i < count; i++) {
 			const delta = r.varint();
+			if (!Number.isSafeInteger(delta)) return null;
 			const id = prev + delta;
+			if (!Number.isSafeInteger(id)) return null;
 			const cmd = readValue(r);
-			// The encoder never emits an id that fails to increase, so one
-			// here is a crafted or corrupt frame: a zero delta, or a delta so
-			// large that float addition collapses back onto the previous id
-			// past 2^53. Comparing the ids catches both spellings. The entry
-			// is dropped and the rest of the batch kept - the decode mirror of
-			// the encode filter; the value was already consumed, so the read
+			// The encoder never emits an id that fails to increase, so a zero
+			// delta past the first entry is a crafted or corrupt duplicate. The
+			// entry is dropped and the remaining entries kept - the decode mirror
+			// of the encode filter; the value was already consumed, so the read
 			// stays aligned for the entries that follow.
 			if (i > 0 && id <= prev) continue;
 			prev = id;
@@ -340,8 +341,9 @@ function sameFieldList(a, b) {
  * @param {SmoothEncodeDict} dict
  * @param {string} key
  * @param {Record<string, any>} s
+ * @param {number} [valueNodes] compact values planned for earlier entries in this frame
  */
-function planDelta(dict, key, s) {
+function planDelta(dict, key, s, valueNodes = 0) {
 	const prev = dict.baseline.get(key);
 	const keys = Object.keys(s);
 	const numChanged = [];
@@ -371,6 +373,7 @@ function planDelta(dict, key, s) {
 	let litOffsets = null;
 	if (litChanged.length > 0) {
 		const lw = new ByteWriter(16);
+		lw.valueNodes = valueNodes;
 		litOffsets = new Array(litChanged.length + 1);
 		litOffsets[0] = 0;
 		for (let i = 0; i < litChanged.length; i++) {
@@ -378,10 +381,11 @@ function planDelta(dict, key, s) {
 			litOffsets[i + 1] = lw.len;
 		}
 		litBytes = lw.take();
+		valueNodes = lw.valueNodes;
 	}
 	const same = prev !== undefined && litChanged.length === 0 && removed.length === 0 &&
 		numChanged.length > 0 && sameFieldList(numChanged, dict.lastNum.get(key));
-	return { numChanged, litChanged, removed, litBytes, litOffsets, same };
+	return { numChanged, litChanged, removed, litBytes, litOffsets, same, valueNodes };
 }
 
 /**
@@ -526,6 +530,7 @@ export function encodeSmooth(event, data, state) {
 				const u = data && Array.isArray(data.updates) ? data.updates : null;
 				if (u === null || u.length === 0 || u.length > UPDATE_BATCH_MAX) return null;
 				const plans = new Array(u.length);
+				let valueNodes = 0;
 				const seen = new Set();
 				for (let i = 0; i < u.length; i++) {
 					const e = u[i];
@@ -539,7 +544,8 @@ export function encodeSmooth(event, data, state) {
 					}
 					if (s === undefined) return null;
 					if (s !== null && typeof s === 'object' && !Array.isArray(s)) {
-						const plan = planDelta(dict, e.key, s);
+						const plan = planDelta(dict, e.key, s, valueNodes);
+						valueNodes = plan.valueNodes;
 						plans[i] = { sub: plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA, plan };
 						continue;
 					}
@@ -579,13 +585,14 @@ export function encodeSmooth(event, data, state) {
 				return w.take();
 			}
 			case 'ack': {
-				if (!data || typeof data.id !== 'number' || !Number.isInteger(data.id) || data.id < 0) return null;
+				if (!data || typeof data.id !== 'number' || !Number.isSafeInteger(data.id) || data.id < 0) return null;
 				// A missing or invalid stamp declines to JSON (where the field
 				// is simply absent and the client skips the clock sample) -
 				// coercing it would seed binary clients' clock estimators with
 				// a bogus epoch the JSON form never carries.
 				if (typeof data.t !== 'number' || !Number.isFinite(data.t) || data.t < 0) return null;
 				const t = Math.floor(data.t);
+				if (!Number.isSafeInteger(t)) return null;
 				const s = data.state;
 				if (isXY(s)) {
 					const w = new ByteWriter(24);
@@ -639,6 +646,7 @@ export function encodeSmooth(event, data, state) {
  */
 function readDeltaHead(r, dict) {
 	const nNum = r.varint();
+	if (!Number.isSafeInteger(nNum) || nNum > r.remaining) return null;
 	const numFields = [];
 	for (let i = 0; i < nNum; i++) {
 		const fname = dict.fields.readKey(r);
@@ -646,6 +654,7 @@ function readDeltaHead(r, dict) {
 		numFields.push(fname);
 	}
 	const nLit = r.varint();
+	if (!Number.isSafeInteger(nLit) || nLit > r.remaining / 2) return null;
 	const litPairs = [];
 	for (let i = 0; i < nLit; i++) {
 		const fname = dict.fields.readKey(r);
@@ -653,6 +662,7 @@ function readDeltaHead(r, dict) {
 		litPairs.push([fname, readValue(r)]);
 	}
 	const nRem = r.varint();
+	if (!Number.isSafeInteger(nRem) || nRem > r.remaining) return null;
 	const remFields = [];
 	for (let i = 0; i < nRem; i++) {
 		const fname = dict.fields.readKey(r);
@@ -801,7 +811,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 			case OP_UPDATE_BATCH: {
 				const t = readDeltaStamp(r, dict);
 				const count = r.varint();
-				if (count === 0 || count > UPDATE_BATCH_MAX) return null;
+				if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX) return null;
 				// Byte-aligned pass: every entry's sub-op, keyref, and head. The
 				// repeat-set entries resolve their field list from the mirror map;
 				// an unknown list is a desync and drops the whole frame.
@@ -861,6 +871,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 			case OP_ACK: {
 				const id = r.varint();
 				const t = r.varint();
+				if (!Number.isSafeInteger(id) || !Number.isSafeInteger(t)) return null;
 				const sub = r.u8();
 				if (sub === ACK_SUB_XY) {
 					const x = r.f32();

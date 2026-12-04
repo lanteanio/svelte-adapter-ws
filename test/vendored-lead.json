@@ -157,7 +157,7 @@
 		"test/helpers/wire-codec-payload-runner.js": "1eeadb5",
 		"src/runtime/utils/epoch.js": "9d8bf780",
 		"test/publish-serialization-real.test.js": "cf2347e",
-		"src/runtime/wire.js": "0fa9803",
+		"src/runtime/wire.js": "08361404",
 		"src/runtime/handler/wire-state.js": "0fa9803",
 		"test/wire-id-retirement-real.test.js": "0fa9803",
 		"src/runtime/utils/backpressure.js": "24e92e6",
@@ -276,6 +276,12 @@
 		"src/runtime/handler/egress-budget.js": "9d8bf780",
 		"src/runtime/sim-cluster.js": "9d8bf780",
 		"src/runtime/handler/liveness.js": "71f8c462",
-		"test/client-bundles.test.js": "9d8bf780"
+		"test/client-bundles.test.js": "9d8bf780",
+		"src/runtime/wire-value.js": "08361404",
+		"src/runtime/keydict.js": "08361404",
+		"src/plugins/smooth/codec.js": "08361404",
+		"test/smooth-codec.test.js": "08361404",
+		"test/wire-value.test.js": "08361404",
+		"test/game-fanout.test.js": "e21d049c"
 	}
 }

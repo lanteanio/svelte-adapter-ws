@@ -19,7 +19,7 @@
  *   0 NULL     -                          null / undefined / non-finite number
  *   1 FALSE    -                          false
  *   2 TRUE     -                          true
- *   3 INT      [zigzag varint]            integer in +/- 2^52
+ *   3 INT      [zigzag varint]            integer in [-2^52, 2^52 - 1]
  *   4 FLOAT    [f64 big-endian]           any other finite number
  *   5 STRING   [varint len][utf8]         string
  *   6 ARRAY    [varint count][value...]   array (element gaps -> null)
@@ -32,7 +32,7 @@
  *   - non-finite numbers (NaN, +/-Infinity): encoded as null, as JSON does.
  *   - a `__proto__` object key decodes to an own data property (never a
  *     prototype swap), exactly as `JSON.parse` defines it.
- *   - integers within +/- 2^52 use the zigzag varint (compact, exact); every
+ *   - integers within [-2^52, 2^52 - 1] use the zigzag varint (compact, exact); every
  *     other finite number uses f64 (full double precision - command payloads
  *     are arbitrary app data, not screen coordinates, so f32 would lose bits).
  *
@@ -54,10 +54,34 @@ const TAG_STRING = 5;
 const TAG_ARRAY = 6;
 const TAG_OBJECT = 7;
 
-// Integers within this magnitude survive the zigzag varint exactly: zigzag
-// doubles the magnitude and the varint carries values below 2^53, so the input
-// must stay within +/- 2^52. Larger integers ride the f64 path (still exact for
-// safe integers up to 2^53, and precision-preserving beyond).
+const MAX_VALUE_DEPTH = 64;
+const MAX_VALUE_NODES = 65536;
+
+// Callers can decline compact encoding while letting unrelated application errors propagate.
+export class CompactValueLimitError extends RangeError {}
+
+/**
+ * Reserve every direct child before allocating a container. Nested
+ * containers then share the remaining node budget with all of their siblings.
+ * @param {ByteReader} r
+ * @param {number} depth
+ * @param {number} minimumBytes - one tag per value, plus a key length for objects
+ */
+function readCount(r, depth, minimumBytes) {
+	if (depth >= MAX_VALUE_DEPTH) throw new RangeError('wire-value: nesting limit exceeded');
+	const count = r.varint();
+	if (!Number.isSafeInteger(count) || count > r.remaining / minimumBytes) {
+		throw new RangeError('wire-value: container count exceeds remaining input');
+	}
+	if (count > MAX_VALUE_NODES - r.valueNodes) throw new RangeError('wire-value: node limit exceeded');
+	r.valueNodes += count;
+	return count;
+}
+
+// Integers in [-2^52, 2^52 - 1] survive the zigzag varint inside the safe
+// integer range (< 2^53): -2^52 maps to 2^53 - 1 and 2^52 - 1 maps to 2^53 - 2.
+// Larger integers ride the f64 path (still exact for safe integers up to 2^53,
+// and precision-preserving beyond).
 const INT_LIMIT = 0x10000000000000; // 2^52
 
 /**
@@ -66,13 +90,20 @@ const INT_LIMIT = 0x10000000000000; // 2^52
  * @param {any} v
  */
 export function writeValue(w, v) {
+	if (w.valueNodes >= MAX_VALUE_NODES) throw new CompactValueLimitError('wire-value: node limit exceeded');
+	w.valueNodes++;
+	writeNode(w, v, 0);
+}
+
+/** @param {ByteWriter} w @param {any} v @param {number} depth */
+function writeNode(w, v, depth) {
 	// null / undefined and anything JSON drops-to-null at a value position.
 	if (v === null || v === undefined) { w.u8(TAG_NULL); return; }
 	const t = typeof v;
 	if (t === 'boolean') { w.u8(v ? TAG_TRUE : TAG_FALSE); return; }
 	if (t === 'number') {
 		if (!Number.isFinite(v)) { w.u8(TAG_NULL); return; }
-		if (Number.isInteger(v) && v >= -INT_LIMIT && v <= INT_LIMIT) {
+		if (Number.isInteger(v) && v >= -INT_LIMIT && v < INT_LIMIT) {
 			w.u8(TAG_INT);
 			// zigzag: map signed -> unsigned so small-magnitude negatives stay short.
 			w.varint(v >= 0 ? v * 2 : v * -2 - 1);
@@ -84,9 +115,10 @@ export function writeValue(w, v) {
 	}
 	if (t === 'string') { w.u8(TAG_STRING); w.str(v); return; }
 	if (Array.isArray(v)) {
+		reserveChildren(w, v.length, depth);
 		w.u8(TAG_ARRAY);
 		w.varint(v.length);
-		for (let i = 0; i < v.length; i++) writeValue(w, v[i]);
+		for (let i = 0; i < v.length; i++) writeNode(w, v[i], depth + 1);
 		return;
 	}
 	if (t === 'object') {
@@ -101,6 +133,7 @@ export function writeValue(w, v) {
 			const vt = typeof val;
 			if (val !== undefined && vt !== 'function' && vt !== 'symbol') kept++;
 		}
+		reserveChildren(w, kept, depth);
 		w.u8(TAG_OBJECT);
 		w.varint(kept);
 		for (let i = 0; i < keys.length; i++) {
@@ -109,7 +142,7 @@ export function writeValue(w, v) {
 			const vt = typeof val;
 			if (val === undefined || vt === 'function' || vt === 'symbol') continue;
 			w.str(key);
-			writeValue(w, val);
+			writeNode(w, val, depth + 1);
 		}
 		return;
 	}
@@ -119,12 +152,30 @@ export function writeValue(w, v) {
 	w.u8(TAG_NULL);
 }
 
+function reserveChildren(w, count, depth) {
+	if (depth >= MAX_VALUE_DEPTH) throw new CompactValueLimitError('wire-value: nesting limit exceeded');
+	if (count > MAX_VALUE_NODES - w.valueNodes) throw new CompactValueLimitError('wire-value: node limit exceeded');
+	w.valueNodes += count;
+}
+
 /**
  * Read one JSON value written by {@link writeValue}.
  * @param {import('./wire.js').ByteReader} r
  * @returns {any}
  */
 export function readValue(r) {
+	if (r.valueNodes >= MAX_VALUE_NODES) throw new RangeError('wire-value: node limit exceeded');
+	r.valueNodes++;
+	return readNode(r, 0);
+}
+
+/**
+ * Read a value for which the parent or top-level caller reserved one slot.
+ * @param {ByteReader} r
+ * @param {number} depth
+ * @returns {any}
+ */
+function readNode(r, depth) {
 	const tag = r.u8();
 	switch (tag) {
 		case TAG_NULL: return null;
@@ -132,24 +183,25 @@ export function readValue(r) {
 		case TAG_TRUE: return true;
 		case TAG_INT: {
 			const u = r.varint();
+			if (!Number.isSafeInteger(u)) throw new RangeError('wire-value: integer varint overflow');
 			// un-zigzag: even -> +u/2, odd -> -(u+1)/2. Integer math throughout.
 			return (u % 2 === 0) ? u / 2 : -(u + 1) / 2;
 		}
 		case TAG_FLOAT: return r.f64();
 		case TAG_STRING: return r.str();
 		case TAG_ARRAY: {
-			const n = r.varint();
+			const n = readCount(r, depth, 1);
 			const out = new Array(n);
-			for (let i = 0; i < n; i++) out[i] = readValue(r);
+			for (let i = 0; i < n; i++) out[i] = readNode(r, depth + 1);
 			return out;
 		}
 		case TAG_OBJECT: {
-			const n = r.varint();
+			const n = readCount(r, depth, 2);
 			/** @type {Record<string, any>} */
 			const out = {};
 			for (let i = 0; i < n; i++) {
 				const key = r.str();
-				const val = readValue(r);
+				const val = readNode(r, depth + 1);
 				// '__proto__' is defined as an OWN DATA property, exactly as
 				// JSON.parse defines it: plain assignment would invoke the
 				// inherited setter and replace the object's prototype with

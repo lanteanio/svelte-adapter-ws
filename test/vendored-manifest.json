@@ -156,6 +156,10 @@
 			{
 				"lead": "| `0x03` | `PROTOCOL_ERROR` | Record framing or body was malformed: a bad prefix (including one over 5 bytes), an unknown `kind` byte, an invalid-UTF-8 text record, a malformed close record or bytes after one, or FIN inside a record (15.1, 15.4, 15.6). A malformed inner message is handled as on WebSocket instead. |\n| `0x04` | `SLOW_CONSUMER` | Pending unsent message bytes would exceed this endpoint's own per-session bound (15.6; at least 1 MiB, and at least the largest record this endpoint may itself emit), or pending records would exceed its optional record bound (at least 65,536); also the combined bound of an endpoint whose stack reports only acknowledgement (at least 2 MiB), and a peer withholding acknowledgement until the pending bounds fill (15.6). |\n\n---\n\n## Appendix D. Design rationale (why the wire is shaped this way)\n",
 				"ours": "| `0x03` | `PROTOCOL_ERROR` | Record framing or body was malformed: a bad prefix (including one over 5 bytes), an unknown `kind` byte, an invalid-UTF-8 text record, a malformed close record or bytes after one, or FIN inside a record (15.1, 15.4, 15.6). A malformed inner message is handled as on WebSocket instead. |\n| `0x04` | `SLOW_CONSUMER` | Pending unsent message bytes would exceed this endpoint's own per-session bound (15.6; at least 1 MiB, and at least the largest record this endpoint may itself emit), or pending records would exceed its optional record bound (at least 65,536); also the combined bound of an endpoint whose stack reports only acknowledgement (at least 2 MiB), and a peer withholding acknowledgement until the pending bounds fill (15.6). |\n\n### C.7 Application close code registry\n\nClose codes in the 3000-4999 range that this protocol gives a meaning. A peer\nthat does not know one treats it as any other close of that code.\n\n| Code | Sent by | Meaning |\n|---|---|---|\n| `4401` | server | Unauthorized; terminal (3.7). |\n| `4403` | server | Forbidden; terminal (3.7). A revocation carries one reason token: `session_revoked`, `user_banned`, `tenant_suspended`, `replaced`, `policy` (3.7; tokens added in 0.6.0-next.97). |\n| `4410` | client | Leave: the user ended the session on purpose (3.7; added in 0.6.0-next.97). |\n| `4429` | server | Throttled; reconnect on a slower schedule (3.7). |\n\n---\n\n## Appendix D. Design rationale (why the wire is shaped this way)\n"
+			},
+			{
+				"lead": "to what the JSON path delivers.\n\n### 6.6 Client-driven relay binary twin (the `game` lane)",
+				"ours": "to what the JSON path delivers. The adapter accepts up to 64 nested containers\nand 65,536 compact values per frame, counting roots, containers and their\nvalues. Object keys are length-prefixed strings outside the node count.\nDeclared child counts must fit the remaining bytes before a container is\nallocated. These limits also apply to game payloads and to compact literals\nin smooth-state deltas. Senders fall back to JSON when a compact value would\nexceed them. Smooth full-state and JSON acknowledgment payloads carry JSON text.\n\n### 6.6 Client-driven relay binary twin (the `game` lane)"
 			}
 		]
 	},
@@ -573,6 +577,14 @@
 			{
 				"lead": "export const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-ws.smooth.freshness');",
 				"ours": "export const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-uws.smooth.freshness');"
+			},
+			{
+				"lead": "import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';\nimport { SMOOTH_CAPABILITY",
+				"ours": "import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';\nimport { CompactValueLimitError } from '../../runtime/wire-value.js';\nimport { SMOOTH_CAPABILITY"
+			},
+			{
+				"lead": "\t\t\tconst payload = encodeSmoothCommandBatch(batch);\n\t\t\tif (ingressHandle.send(SMOOTH_COMMAND_SCHEMA_VERSION, payload)) return;",
+				"ours": "\t\t\tlet payload;\n\t\t\ttry { payload = encodeSmoothCommandBatch(batch); }\n\t\t\tcatch (error) {\n\t\t\t\tif (!(error instanceof CompactValueLimitError)) throw error;\n\t\t\t}\n\t\t\tif (payload && ingressHandle.send(SMOOTH_COMMAND_SCHEMA_VERSION, payload)) return;"
 			}
 		]
 	},
@@ -723,7 +735,17 @@
 		"file": "src/runtime/handler/envelope-cache.js"
 	},
 	{
-		"file": "src/runtime/handler/game-ingress.js"
+		"file": "src/runtime/handler/game-ingress.js",
+		"adaptations": [
+			{
+				"lead": "import { decodeValue, encodeValue } from '../wire-value.js';",
+				"ours": "import { CompactValueLimitError, decodeValue, encodeValue } from '../wire-value.js';"
+			},
+			{
+				"lead": " * @returns {Uint8Array}\n */\nexport function encodeGameFanoutPayload(event, data, id) {\n\treturn encodeValue(id === undefined ? [event, data] : [event, data, id]);\n}",
+				"ours": " * @returns {Uint8Array | null} null selects the existing JSON envelope\n */\nexport function encodeGameFanoutPayload(event, data, id) {\n\ttry { return encodeValue(id === undefined ? [event, data] : [event, data, id]); }\n\tcatch (error) {\n\t\tif (error instanceof CompactValueLimitError) return null;\n\t\tthrow error;\n\t}\n}"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/handler/ingress.js",
@@ -1328,10 +1350,6 @@
 			{
 				"lead": " * Both pairs are pinned in test/pressure-sampler-isolation.test.js, which drives\n * the SHIPPED sizer against the SHIPPED threshold rather than restating either,\n * and which also fails when a reading joins the object below without a\n * calibration of its own. The subscriber pair's shared basis - one counter,\n * one LIVE connection-count denominator, for this gate and the sampler both -\n * is pinned on a real worker in test/pressure-calibration-real.test.js.\n * A change to a producer's basis or to a threshold below must move with them.\n",
 				"ours": " * Both pairs are pinned in test/lease-grant.test.js, which drives the SHIPPED\n * sizer against these thresholds rather than restating either. A change to a\n * producer's basis or to a threshold below must move with them.\n"
-			},
-			{
-				"lead": "\t\tthis.pos = 0;\n\t}\n\n\tget done() {\n",
-				"ours": "\t\tthis.pos = 0;\n\t}\n\n\tget remaining() {\n\t\treturn this._buf.byteLength - this.pos;\n\t}\n\n\tget done() {\n"
 			}
 		]
 	},
@@ -4334,5 +4352,12 @@
 				"ours": "\t'namespace connect + status': 11158,\n\tfull: 12788"
 			}
 		]
+	},
+	{
+		"file": "test/compact-wire-value.test.js",
+		"leadFile": "test/wire-value.test.js"
+	},
+	{
+		"file": "test/game-fanout.test.js"
 	}
 ]

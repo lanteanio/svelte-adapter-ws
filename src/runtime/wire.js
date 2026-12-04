@@ -28,9 +28,9 @@
 /** Leading byte of a binary topic-PAYLOAD frame. */
 export const WIRE_BINARY_TAG = 0x03;
 
-const ENC = new TextEncoder();
-const DEC = new TextDecoder();
-const FRAME_IO = Object.freeze({
+const ENC = /* @__PURE__ */ new TextEncoder();
+const DEC = /* @__PURE__ */ new TextDecoder();
+const FRAME_IO = /* @__PURE__ */ Object.freeze({
 	allocate: (length) => new Uint8Array(length),
 	copy: (target, source, offset) => target.set(source, offset)
 });
@@ -70,6 +70,7 @@ export class ByteWriter {
 		this._buf = new Uint8Array(this._ab);
 		this._view = new DataView(this._ab);
 		this.len = 0;
+		this.valueNodes = 0;
 	}
 
 	/** @param {number} need - additional bytes required */
@@ -150,6 +151,8 @@ export class ByteReader {
 		this._buf = buf;
 		this._view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
 		this.pos = 0;
+		// Slots reserved by the compact JSON-value decoder across this frame.
+		this.valueNodes = 0;
 	}
 
 	get remaining() {
@@ -203,7 +206,7 @@ export class ByteReader {
 	/** @returns {string} length-prefixed UTF-8 string */
 	str() {
 		const len = this.varint();
-		if (this.pos + len > this._buf.length) throw new RangeError('wire: read past end');
+		if (!Number.isSafeInteger(len) || len > this.remaining) throw new RangeError('wire: read past end');
 		const s = DEC.decode(this._buf.subarray(this.pos, this.pos + len));
 		this.pos += len;
 		return s;
@@ -299,9 +302,13 @@ export function allocWireId(ud, slotKey, topic) {
 		ud[slotKey] = slot;
 	}
 	const existing = slot.byName.get(topic);
-	if (existing !== undefined) return { id: existing, isNew: false };
+	// A room that lost a compact game frame keeps its JSON fallback on the
+	// same topic entry. Its numeric binding is still available to other codecs.
+	if (typeof existing === 'number') return { id: existing, isNew: false };
+	if (existing?.id != null) return { id: existing.id, isNew: false };
 	const id = slot.next++;
-	slot.byName.set(topic, id);
+	if (existing) existing.id = id;
+	else slot.byName.set(topic, id);
 	return { id, isNew: true };
 }
 
@@ -313,8 +320,13 @@ export function allocWireId(ud, slotKey, topic) {
  * @param {symbol} slotKey
  * @param {string} topic
  */
-export function retireWireId(ud, slotKey, topic) {
-	ud[slotKey]?.byName.delete(topic);
+export function retireWireId(ud, slotKey, topic, expectedId = undefined) {
+	const topics = ud[slotKey]?.byName;
+	const entry = topics?.get(topic);
+	// A refused older announcement cannot retire a replacement binding.
+	if (expectedId !== undefined && (entry?.id ?? entry) !== expectedId) return;
+	if (entry?.gameJson) entry.id = null;
+	else topics?.delete(topic);
 }
 
 /**

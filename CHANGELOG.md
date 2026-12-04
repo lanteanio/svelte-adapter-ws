@@ -1155,6 +1155,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   named `a.pem,b.pem` and fails at boot unless that file exists. Configure one
   certificate/key pair before upgrading from 0.0.1.
 
+### Security
+
+- Compact binary decoders validate declared lengths and counts before
+  allocating containers and reject overflowing integers. Game and smooth
+  messages that exceed the compact encoding budget keep their JSON fallback.
+
 ## [0.0.1] - 2026-09-22
 
 ### Added

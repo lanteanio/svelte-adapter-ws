@@ -207,7 +207,7 @@
 	{
 		"file": "test/wire-value.test.js",
 		"reason": "this runtime's own test of the module it implements",
-		"lead": "243b0df52b4150280097da9059b9436c9476903f"
+		"lead": "177c3e48d95923c4b0a513535045f1da5798c3dd"
 	},
 	{
 		"file": "vitest.config.js",
