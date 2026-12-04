@@ -511,6 +511,16 @@ close frame, reads as a navigation or a drop and is held. A revoked user's
 entry ends with the `4403` that revokes it, since the client does not
 reconnect to reclaim it.
 
+Production, `createTestServer`, and Vite dev report peer-initiated closes
+with service restart, try again later, bad gateway, or a library- or
+framework-registered code as abnormal closure. For these peer codes in
+`1012`–`3999`, the close hook receives `1006` and the diagnostic reason
+`Received invalid close payload`. Presence holds the member for its configured
+grace window. Reserved or out-of-range peer codes also reach the hook as
+abnormal closure. An adapter-initiated close retains its explicit code and
+reason. Peer-sent `1008` and `4410` reach the close hook unchanged on each
+surface.
+
 These close codes are registered in appendix C.7, which section 10 makes
 additive.
 

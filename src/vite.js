@@ -16,7 +16,7 @@ import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
-import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS } from './runtime/handler/ws-close.js';
+import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose } from './runtime/handler/ws-close.js';
 import { observeWsDrain } from './runtime/handler/ws-drain-observer.js';
 import { createResumeEgress } from './runtime/handler/resume-egress.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -526,6 +526,8 @@ export default function uws(options = {}) {
 
 	/** @type {Map<import('ws').WebSocket, object>} */
 	const wsWrappers = new Map();
+	/** @type {WeakSet<import('ws').WebSocket>} */
+	const locallyClosing = new WeakSet();
 
 	/** @type {{ upgrade?: Function, open?: Function, message?: Function, close?: Function, drain?: Function, subscribe?: Function, subscribeBatch?: Function, unsubscribe?: Function, resume?: Function, authenticate?: Function, attribution?: Function, egressTenantOf?: Function }} */
 	let userHandlers = {};
@@ -609,6 +611,18 @@ export default function uws(options = {}) {
 	const gameTopicSeqs = new Map();
 
 	/**
+	 * Record a close the adapter starts while the socket is still open. The
+	 * ws transport can also call its own close method to acknowledge a peer.
+	 * @param {import('ws').WebSocket} ws
+	 * @param {number | undefined} code
+	 * @param {string | Buffer | undefined} [reason]
+	 */
+	function endDevSocket(ws, code, reason) {
+		if (ws.readyState === 1) locallyClosing.add(ws);
+		ws.close(code, reason);
+	}
+
+	/**
 	 * Wrap a ws WebSocket to mimic the uWS WebSocket API.
 	 * @param {import('ws').WebSocket} rawWs
 	 * @param {unknown} userData
@@ -636,9 +650,10 @@ export default function uws(options = {}) {
 				if (rawWs.readyState === 1 && deliveryAuthorization.isRecoveryClose(this)) recoveryCloseV.add(this);
 				deliveryAuthorization.closed(this);
 				messageAdmission.close(this);
-				if (code === undefined) rawWs.close();
-				else if (reason === undefined) rawWs.close(code);
-				else rawWs.close(code, typeof reason === 'string' ? reason : Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength));
+				const wireReason = typeof reason === 'string' || reason === undefined
+					? reason
+					: Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength);
+				endDevSocket(rawWs, code, wireReason);
 			},
 			// As on a closed native socket, subscribing a closing or closed
 			// connection throws instead of recording a topic nothing will read.
@@ -2168,7 +2183,7 @@ export default function uws(options = {}) {
 	 */
 	function sendControlV(ws, payload) {
 		const ud = /** @type {any} */ (ws).__userData;
-		if (!chargeControlV(ud, payload, () => ws.close(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;
+		if (!chargeControlV(ud, payload, () => endDevSocket(ws, CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;
 		if (deliverControlV(wsWrappers.get(ws), payload) !== 2) bumpOutV(ud, payload);
 	}
 
@@ -3407,7 +3422,7 @@ export default function uws(options = {}) {
 					// close hook stays silent, matching an open hook that never ran.
 					connections.delete(ws);
 					subscriptions.delete(ws);
-					try { ws.close(1008, 'Attribution failed'); } catch { /* socket already gone */ }
+					try { endDevSocket(ws, 1008, 'Attribution failed'); } catch { /* socket already gone */ }
 					return;
 				}
 				const sessionId = randomUUID();
@@ -4111,6 +4126,7 @@ export default function uws(options = {}) {
 
 				const connectionHandlers = userHandlers;
 				ws.on('close', (code, reason) => {
+					if (!locallyClosing.has(ws)) ({ code, reason } = normalizePeerClose(code, reason));
 					deliveryAuthorization.closed(wrapped);
 					coalescedV.delete(wrapped);
 					const reasonBuf = reason || Buffer.alloc(0);
@@ -4203,7 +4219,7 @@ export default function uws(options = {}) {
 					for (const ws of connections) {
 						const wrapped = wsWrappers.get(ws);
 						if (wrapped) wrapped.end(1012, 'Handler reloaded');
-						else ws.close(1012, 'Handler reloaded');
+						else endDevSocket(ws, 1012, 'Handler reloaded');
 					}
 					await fireShutdownOnceV();
 					deliveryAuthorization.reset();

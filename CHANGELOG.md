@@ -456,6 +456,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WebSocket teardown timing and preventing unresponsive peers from holding
   connection permits or delaying close hooks until the transport close timeout.
 
+- Production, `createTestServer`, and Vite dev now agree when reporting
+  peer-initiated closes with codes `1012`–`1014` and `3000`–`3999` to the
+  application. The close hook receives `1006` and the reason
+  `Received invalid close payload`, so presence applies its configured
+  reconnect grace on each surface. Adapter-initiated closes retain their
+  explicit code and reason.
+
 - A lone empty `Transfer-Encoding` request header is preserved across Node's
   HTTP parser on patched Node 22, 24 and 26 releases so every lane answers it
   consistently across supported Node versions (400 with `Connection: close` on

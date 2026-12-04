@@ -10,7 +10,7 @@ import { isSet } from 'node:util/types';
 /* global WS_AUTH_PATH */
 /* global ENV_PREFIX */
 import { WebSocket, WebSocketServer } from 'ws';
-import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS } from './ws-close.js';
+import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose } from './ws-close.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
 import {
@@ -1737,8 +1737,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	function finishClose(peerCode, peerReason) {
 		if (closed) return;
 		closed = true;
-		const code = serverEnd !== null ? serverEnd.code : peerCode;
-		const reason = serverEnd !== null ? serverEnd.reason : peerReason;
+		const { code, reason } = serverEnd ?? normalizePeerClose(peerCode, peerReason);
 		if (idleTimer !== null) { clearIntervalTimer(idleTimer); idleTimer = null; }
 		if (failedOpenConnections.delete(rawWs)) return;
 		// 1000 (normal) and 1001 (going away) are the two codes a peer sends

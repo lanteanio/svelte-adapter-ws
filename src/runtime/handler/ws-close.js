@@ -3,6 +3,17 @@ import { clearTimeout, setTimeout } from 'node:timers';
 export const DEFAULT_CLOSE_DRAIN_TIMEOUT_MS = 5000;
 
 /**
+ * Match the lead parser's close-hook metadata for peer codes it rejects.
+ * The transport has already handled the wire handshake.
+ * @param {number} code
+ * @param {Buffer} reason
+ */
+export function normalizePeerClose(code, reason) {
+	if (code >= 1012 && code <= 3999) return { code: 1006, reason: Buffer.from('Received invalid close payload') };
+	return { code, reason };
+}
+
+/**
  * Allow queued writes and the close handshake to finish within one deadline.
  * The ws versions that support closeTimeout already own the timer. On the
  * supported older versions, replace the legacy 30 s timer in the same slot

@@ -51,7 +51,7 @@ import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assert
 const RELAY_RECEIVE_T = Symbol('adapter-ws.relay-receive');
 import { createServer as createHttpServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
-import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS } from './runtime/handler/ws-close.js';
+import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose } from './runtime/handler/ws-close.js';
 import { CLOSED_MESSAGE } from './runtime/handler/ws-facade.js';
 import { runtimeVersionInfo } from './runtime/version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from './runtime/error-registry.js';
@@ -635,9 +635,7 @@ function createNodeApp() {
 		function finishClose(peerCode, peerReason) {
 			if (closed) return;
 			closed = true;
-			const ended = wrapper._serverEnd();
-			const code = ended !== null ? ended.code : peerCode;
-			const reason = ended !== null ? ended.reason : peerReason;
+			const { code, reason } = wrapper._serverEnd() ?? normalizePeerClose(peerCode, peerReason);
 			if (idleTimer !== null) { clearTimer(idleTimer); idleTimer = null; }
 			const reasonBuf = reason || Buffer.alloc(0);
 			const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
