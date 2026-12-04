@@ -5108,6 +5108,9 @@
 		"leadFile": "test/wire-value.test.js"
 	},
 	{
+		"file": "test/wire-codec.test.js"
+	},
+	{
 		"file": "test/game-fanout.test.js"
 	},
 	{

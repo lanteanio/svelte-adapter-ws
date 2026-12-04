@@ -432,6 +432,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Compact binary decoders reject non-finite floating values and retain the
+  existing nesting and value budgets.
+
 - Delivery authorization conformance reports use the installed package
   version unless the caller supplies a revision. Portable traces can run
   against any package version.
