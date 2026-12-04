@@ -549,6 +549,13 @@ export interface WebSocketOptions {
 	maxBackpressure?: number;
 	/** Terminate a consumer pinned over the ceiling instead of shedding (default false). */
 	closeOnBackpressureLimit?: boolean;
+	/**
+	 * Maximum milliseconds allowed to flush queued writes and complete a
+	 * WebSocket close handshake before the transport is terminated.
+	 * A positive integer no greater than 2,147,483,647.
+	 * @default 5000
+	 */
+	closeDrainTimeoutMs?: number;
 	/** Keep idle peers alive with pings (default true). */
 	sendPingsAutomatically?: boolean;
 	/**

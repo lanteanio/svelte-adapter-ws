@@ -152,6 +152,7 @@ describe.each(SURFACES)('the close hook on $label', ({ url, handler }) => {
 				const closed = once(replacement, 'close');
 				replacement.close();
 				await closed;
+				await expect.poll(() => g.__closeCodes).toHaveLength(2);
 			} else {
 				replacement?.terminate();
 			}

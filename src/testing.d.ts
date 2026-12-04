@@ -161,6 +161,22 @@ export interface TestServerOptions {
 	 */
 	maxPayloadLength?: number;
 	/**
+	 * Outbound backpressure ceiling in bytes.
+	 * @default 1048576
+	 */
+	maxBackpressure?: number;
+	/**
+	 * Terminate a slow peer when a frame is shed past `maxBackpressure`.
+	 * @default false
+	 */
+	closeOnBackpressureLimit?: boolean;
+	/**
+	 * Maximum milliseconds to flush queued writes and complete a close
+	 * handshake, as with `websocket.closeDrainTimeoutMs`.
+	 * @default 5000
+	 */
+	closeDrainTimeoutMs?: number;
+	/**
 	 * Idle timeout in seconds applied by the harness's ping/pong idle reaper,
 	 * mirroring the production runtime's own: a live peer answers the
 	 * half-interval ping and the deadline never fires; a vanished peer is

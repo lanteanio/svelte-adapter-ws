@@ -14,6 +14,7 @@ import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
+import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS } from './runtime/handler/ws-close.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
@@ -62,6 +63,7 @@ const KNOWN_PLUGIN_OPTION_KEYS = new Set([
 	'authPathRequireOrigin',
 	'authorizeWireSubscribe',
 	'maxPayloadLength',
+	'closeDrainTimeoutMs',
 	'messageAdmission',
 	'egress',
 	'devSkipOriginCheck',
@@ -2386,8 +2388,10 @@ export default function uws(options = {}) {
 
 			/** @type {typeof import('ws').WebSocketServer} */
 			let WebSocketServer;
+			/** @type {typeof import('ws').WebSocket} */
+			let WebSocket;
 			try {
-				({ WebSocketServer } = await import('ws'));
+				({ WebSocket, WebSocketServer } = await import('ws'));
 			} catch {
 				server.config.logger.warn(
 					'[svelte-adapter-ws] The "ws" package is not installed. ' +
@@ -2435,6 +2439,7 @@ export default function uws(options = {}) {
 			wss = new WebSocketServer({
 				noServer: true,
 				maxPayload: MAX_PAYLOAD_LENGTH_V,
+				...closeDrainOptions(WebSocket, options.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS),
 				// Echo the client's offered subprotocol. The production upgrade
 				// passes Sec-WebSocket-Protocol straight through, and a client
 				// that offered one (the cursor render worker dials with the

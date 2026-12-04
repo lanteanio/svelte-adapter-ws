@@ -22,6 +22,7 @@ import {
 import { normalizeMessageAdmission } from './runtime/utils/message-admission.js';
 import { compileAccessibleWaitingRoomTemplate } from './runtime/utils/waiting-room-template.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
+import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS } from './runtime/handler/ws-close.js';
 
 const runtimeDir = fileURLToPath(new URL('./runtime', import.meta.url).href);
 
@@ -56,7 +57,7 @@ const DEFAULT_WS_HANDLER = '// Built-in: subscribe/unsubscribe handled by the ru
  */
 export const KNOWN_WEBSOCKET_OPTION_KEYS = new Set([
 	'handler', 'path', 'authPath', 'adminPath', 'adminAuthAcknowledged', 'metrics', 'primaryInit', 'workers',
-	'maxPayloadLength', 'idleTimeout', 'maxBackpressure', 'closeOnBackpressureLimit', 'maxTopicSeqEntries',
+	'maxPayloadLength', 'idleTimeout', 'maxBackpressure', 'closeOnBackpressureLimit', 'closeDrainTimeoutMs', 'maxTopicSeqEntries',
 	'sendPingsAutomatically', 'compression', 'allowedOrigins',
 	'upgradeTimeout', 'upgradeRateLimit', 'upgradeRateLimitWindow', 'upgradeAdmission',
 	'messageAdmission', 'egress',
@@ -199,6 +200,7 @@ export function serializeWsOptions(websocket, adminPath) {
 		idleTimeout: websocket?.idleTimeout ?? 120,
 		maxBackpressure: websocket?.maxBackpressure ?? 1024 * 1024,
 		closeOnBackpressureLimit: websocket?.closeOnBackpressureLimit ?? false,
+		closeDrainTimeoutMs: websocket?.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS,
 		sendPingsAutomatically: websocket?.sendPingsAutomatically ?? true,
 		compression: websocket?.compression ?? false,
 		allowedOrigins: websocket?.allowedOrigins ?? 'same-origin',

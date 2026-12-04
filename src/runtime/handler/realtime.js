@@ -9,7 +9,8 @@ import { isSet } from 'node:util/types';
 /* global WS_PATH */
 /* global WS_AUTH_PATH */
 /* global ENV_PREFIX */
-import { WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
+import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS } from './ws-close.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
 import {
@@ -125,6 +126,7 @@ const wsOptions = WS_OPTIONS;
 const MAX_PAYLOAD_LENGTH = wsOptions.maxPayloadLength ?? 1024 * 1024;
 const MAX_BACKPRESSURE = wsOptions.maxBackpressure ?? 1024 * 1024;
 const CLOSE_ON_BACKPRESSURE_LIMIT = wsOptions.closeOnBackpressureLimit === true;
+const CLOSE_DRAIN_TIMEOUT_MS = wsOptions.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS;
 const IDLE_TIMEOUT_S = wsOptions.idleTimeout ?? 120;
 const SEND_PINGS = wsOptions.sendPingsAutomatically !== false;
 const COMPRESSION = wsOptions.compression ?? false;
@@ -1037,6 +1039,7 @@ if (typeof _rateSweepTimer?.unref === 'function') _rateSweepTimer.unref();
 export const wss = new WebSocketServer({
 	noServer: true,
 	maxPayload: MAX_PAYLOAD_LENGTH,
+	...closeDrainOptions(WebSocket, CLOSE_DRAIN_TIMEOUT_MS),
 	perMessageDeflate: COMPRESSION ? true : false,
 	// Echo the client's offered subprotocol: the native tier passes
 	// Sec-WebSocket-Protocol through, and a client that offered one

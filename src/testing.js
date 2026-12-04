@@ -47,7 +47,8 @@ import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assert
 // module-private, never exported, never a property key, compared by identity.
 const RELAY_RECEIVE_T = Symbol('adapter-ws.relay-receive');
 import { createServer as createHttpServer } from 'node:http';
-import { WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from 'ws';
+import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS } from './runtime/handler/ws-close.js';
 import { CLOSED_MESSAGE } from './runtime/handler/ws-facade.js';
 import { runtimeVersionInfo } from './runtime/version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from './runtime/error-registry.js';
@@ -203,7 +204,7 @@ function whenAbortedT(signal) {
 // client closes) throw here exactly as they do on the live facade.
 
 const NODE_WS_OPEN = 1;
-const NODE_WS_MAX_BACKPRESSURE = 1024 * 1024;
+const DEFAULT_MAX_BACKPRESSURE = 1024 * 1024;
 
 /** @param {string | undefined} ip */
 function stripMappedV4(ip) {
@@ -286,9 +287,10 @@ function createNodeApp() {
 			},
 			send(message, isBinary = false, _compress = false) {
 				if (invalid || rawWs.readyState !== NODE_WS_OPEN) throw new Error(CLOSED_MESSAGE);
-				if (rawWs.bufferedAmount >= NODE_WS_MAX_BACKPRESSURE) {
+				if (rawWs.bufferedAmount >= behavior.maxBackpressure) {
 					// Past the ceiling the frame is shed, exactly as the facade
 					// sheds it.
+					if (behavior.closeOnBackpressureLimit) rawWs.terminate();
 					return 2;
 				}
 				const payload = typeof message === 'string' || message instanceof Uint8Array
@@ -766,6 +768,7 @@ function createNodeApp() {
 			wss = new WebSocketServer({
 				noServer: true,
 				maxPayload: typeof behavior.maxPayloadLength === 'number' ? behavior.maxPayloadLength : 1024 * 1024,
+				...closeDrainOptions(WebSocket, behavior.closeDrainTimeoutMs),
 				perMessageDeflate: false,
 				// Echo the client's offered subprotocol, as the production
 				// runtime does: a client that offered one hard-fails its
@@ -919,6 +922,10 @@ export async function createTestServer(options = {}) {
 	// on an option this harness does not honor must still refuse here, so a
 	// test suite can never certify a config the production build rejects.
 	assertSharedOptionValues(options, (key) => `the createTestServer option ${key}`);
+	assertProtectiveNumber(options, 'maxBackpressure', 'the createTestServer option maxBackpressure', {
+		allowZero: false,
+		zeroMeans: 'Raise the backpressure ceiling to allow frames to queue.'
+	});
 	const { port = 0, wsPath = '/ws', handler = {}, upgradeAdmission, messageAdmission: messageAdmissionOptions, protection, metrics, adminPath = '/__realtime', readinessCheckPath = '/readyz', healthCheckPath = '/healthz', primaryInit } = options;
 	assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission);
 	// Read with `??`, not as a destructuring default. Every other surface folds
@@ -3634,6 +3641,9 @@ export async function createTestServer(options = {}) {
 
 	app.ws(wsPath, {
 		maxPayloadLength,
+		maxBackpressure: options.maxBackpressure ?? DEFAULT_MAX_BACKPRESSURE,
+		closeOnBackpressureLimit: options.closeOnBackpressureLimit === true,
+		closeDrainTimeoutMs: options.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS,
 		idleTimeout,
 		sendPingsAutomatically: true,
 

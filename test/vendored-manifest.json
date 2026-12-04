@@ -212,7 +212,13 @@
 		"file": "src/client.js"
 	},
 	{
-		"file": "src/config-guards.js"
+		"file": "src/config-guards.js",
+		"adaptations": [
+			{
+				"lead": "\tassertCompression(bag, 'compression', surfaceFor('compression'));\n",
+				"ours": "\tassertCompression(bag, 'compression', surfaceFor('compression'));\n\tassertProtectiveNumber(bag, 'closeDrainTimeoutMs', surfaceFor('closeDrainTimeoutMs'), {\n\t\tallowZero: false,\n\t\tceiling: MAX_TIMER_INTERVAL_MS,\n\t\tzeroMeans:\n\t\t\t'A zero close-drain timeout leaves no window for a backpressured socket to flush its ' +\n\t\t\t'close frame. Raise the timeout (default 5000 ms) instead.'\n\t});\n"
+			}
+		]
 	},
 	{
 		"file": "src/connection.d.ts"
@@ -1424,6 +1430,10 @@
 			{
 				"lead": "\t * Prometheus-style registry, mirroring the production handler's\n\t * `metrics` option at the upgrade branches this harness mirrors:\n",
 				"ours": "\t * Prometheus-style registry, mirroring the production handler's\n\t * `metrics` option (and also attachable at runtime via\n\t * `platform.setMetrics(registry)`) at the upgrade branches this harness mirrors:\n"
+			},
+			{
+				"lead": "\tmaxPayloadLength?: number;\n",
+				"ours": "\tmaxPayloadLength?: number;\n\t/**\n\t * Outbound backpressure ceiling in bytes.\n\t * @default 1048576\n\t */\n\tmaxBackpressure?: number;\n\t/**\n\t * Terminate a slow peer when a frame is shed past `maxBackpressure`.\n\t * @default false\n\t */\n\tcloseOnBackpressureLimit?: boolean;\n\t/**\n\t * Maximum milliseconds to flush queued writes and complete a close\n\t * handshake, as with `websocket.closeDrainTimeoutMs`.\n\t * @default 5000\n\t */\n\tcloseDrainTimeoutMs?: number;\n"
 			}
 		]
 	},
@@ -1443,7 +1453,13 @@
 		"file": "src/upgrade-response.js"
 	},
 	{
-		"file": "src/vite.d.ts"
+		"file": "src/vite.d.ts",
+		"adaptations": [
+			{
+				"lead": "\t| 'maxPayloadLength'\n\t| 'messageAdmission'\n",
+				"ours": "\t| 'maxPayloadLength'\n\t| 'closeDrainTimeoutMs'\n\t| 'messageAdmission'\n"
+			}
+		]
 	},
 	{
 		"file": "src/vite.js",
@@ -1977,6 +1993,22 @@
 			{
 				"lead": "\t\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressOkFrame());\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {\n",
 				"ours": "\t\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressOkFrame());\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif (msg.type === 'liveness' && isLivenessProbe(buf, userData[WS_CAPS])) {\n\t\t\t\t\t\t\t\tsendControlV(ws, LIVENESS_FRAME);\n\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {\n"
+			},
+			{
+				"lead": "import { closeFrameReason } from './runtime/utils/close-frame.js';\n",
+				"ours": "import { closeFrameReason } from './runtime/utils/close-frame.js';\nimport { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS } from './runtime/handler/ws-close.js';\n"
+			},
+			{
+				"lead": "\t'maxPayloadLength',\n\t'messageAdmission',\n",
+				"ours": "\t'maxPayloadLength',\n\t'closeDrainTimeoutMs',\n\t'messageAdmission',\n"
+			},
+			{
+				"lead": "\t\t\t/** @type {typeof import('ws').WebSocketServer} */\n\t\t\tlet WebSocketServer;\n\t\t\ttry {\n\t\t\t\t({ WebSocketServer } = await import('ws'));\n",
+				"ours": "\t\t\t/** @type {typeof import('ws').WebSocketServer} */\n\t\t\tlet WebSocketServer;\n\t\t\t/** @type {typeof import('ws').WebSocket} */\n\t\t\tlet WebSocket;\n\t\t\ttry {\n\t\t\t\t({ WebSocket, WebSocketServer } = await import('ws'));\n"
+			},
+			{
+				"lead": "\t\t\t\tmaxPayload: MAX_PAYLOAD_LENGTH_V,\n",
+				"ours": "\t\t\t\tmaxPayload: MAX_PAYLOAD_LENGTH_V,\n\t\t\t\t...closeDrainOptions(WebSocket, options.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS),\n"
 			}
 		]
 	},

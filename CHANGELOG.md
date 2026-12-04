@@ -68,6 +68,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `pendingSubscribe`, `registerPluginOwnedPrefix`, and `markSideEffectHooks` in the subscriptions subpath let plugins coordinate cancellable asynchronous subscription setup and plugin-owned topic namespaces.
 
+- `websocket.closeDrainTimeoutMs` bounds WebSocket close handling to five
+  seconds by default. The dev plugin and `createTestServer` accept the same
+  setting, and `createTestServer` accepts the production backpressure settings.
+
 - The runtime environment reference documents `WS_DEBUG`.
 
 - Client connections expose `simulateOffline()` and `resumeOnline()` to pause and

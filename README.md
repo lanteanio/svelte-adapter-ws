@@ -392,12 +392,17 @@ Adapter options (`adapter({ ... })`): `out`, `precompress`, `envPrefix`,
 `staticCacheControl`, `staticDotfiles`, `warmup`, `tracing`, and the
 `websocket` block (`handler`, `path`, `authPath`, `adminPath`,
 `adminAuthAcknowledged`, `maxPayloadLength`,
-`idleTimeout`, `maxBackpressure`, `closeOnBackpressureLimit`, `compression`,
+`idleTimeout`, `maxBackpressure`, `closeOnBackpressureLimit`, `closeDrainTimeoutMs`, `compression`,
 `allowedOrigins`, `upgradeTimeout`, `upgradeRateLimit`, `upgradeAdmission`,
 `messageAdmission`, `maxTopicSeqEntries`, `pressure`, `egress`, `protection`,
 `postureExport`, `consistencyAuditIntervalMs`,
 `resourceGrowthAuditIntervalMs`, `metrics`, `primaryInit`, `workers`, and the
 shared policy flags). The typed surface in `src/index.d.ts` is the reference.
+
+`websocket.closeDrainTimeoutMs` gives a closing socket up to 5000 milliseconds
+by default to flush queued writes and complete the close handshake. The adapter
+terminates the transport if the deadline expires. Pass the same option to the
+Vite plugin or to `createTestServer` to change those surfaces' deadlines.
 
 The two probes, like every path the adapter answers ahead of your routes -
 the auth path, the waiting-room pages, the WebSocket path while an admission

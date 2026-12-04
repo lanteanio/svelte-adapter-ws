@@ -575,6 +575,13 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 	assertProtectionPosture(bag, 'protection', surfaceFor('protection'));
 	assertAllowedOrigins(bag, 'allowedOrigins', surfaceFor('allowedOrigins'));
 	assertCompression(bag, 'compression', surfaceFor('compression'));
+	assertProtectiveNumber(bag, 'closeDrainTimeoutMs', surfaceFor('closeDrainTimeoutMs'), {
+		allowZero: false,
+		ceiling: MAX_TIMER_INTERVAL_MS,
+		zeroMeans:
+			'A zero close-drain timeout leaves no window for a backpressured socket to flush its ' +
+			'close frame. Raise the timeout (default 5000 ms) instead.'
+	});
 	// The observability timers are read as `value > 0` at runtime, and every
 	// comparison against a non-number is false - so a misshaped interval does
 	// not fall back to its default, it silently disables the auditor or
