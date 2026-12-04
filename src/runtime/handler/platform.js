@@ -1819,10 +1819,13 @@ export const platform = {
 				const encoded = typeof capability === 'string' && capCounts.has(capability);
 				const prepared = new Array(count);
 				for (let i = 0; i < count; i++) {
+					const body = bodies ? bodies[i] : prefix + envelopeData(datas[i]);
+					const payload = encoded ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
 					prepared[i] = {
-						body: bodies ? bodies[i] : prefix + envelopeData(datas[i]),
+						body,
 						encoded,
-						payload: encoded ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined
+						// A codec can reuse its output buffer on the very next encode.
+						payload: payload == null ? payload : new Uint8Array(payload)
 					};
 				}
 				const entryRelayed = onCommit !== undefined ? new Array(count) : null;

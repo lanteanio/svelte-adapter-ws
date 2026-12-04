@@ -14,6 +14,7 @@ import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runt
 import { bootViteDev } from './helpers/vite-dev.js';
 import { publishWireBatchCommitHooks } from './fixture/src/publish-wire-batch-commit-hooks.js';
 import { settleBatchCommits } from '../src/runtime/utils/epoch.js';
+import { parseBinaryFrame } from '../src/runtime/wire.js';
 
 const CAPS = ['fixture.commit:1', 'fixture.commitstate:1'];
 // Matches the batchcommit variant: a fresh topic admits three messages per window.
@@ -43,6 +44,10 @@ for (const surface of ['built', 'testing', 'vite']) {
 
 		async function run(type, items, extra = {}, reportEvent = 'commit-report') {
 			const client = await connectRealClient(server.wsUrl, { headers: server.headers });
+			const binary = [];
+			if (extra.reuseBuffer) client.ws.on('message', (payload, isBinary) => {
+				if (isBinary) binary.push(parseBinaryFrame(payload)?.payload[0]);
+			});
 			try {
 				client.send({ type: 'hello', caps: CAPS });
 				const ref = surface + ':' + ++nextRef;
@@ -54,7 +59,7 @@ for (const surface of ['built', 'testing', 'vite']) {
 				// batch delivered to it has arrived.
 				const delivered = client.frames.map(raw => { try { return JSON.parse(raw); } catch { return null; } })
 					.filter(frame => frame?.topic === topic && frame.event === 'item').map(frame => frame.data.n);
-				return { ...report.parsed.data, delivered };
+				return { ...report.parsed.data, delivered, binary };
 			} finally {
 				client.close();
 			}
@@ -68,6 +73,13 @@ for (const surface of ['built', 'testing', 'vite']) {
 			expect(out.result).toBe(true);
 			expect(out.delivered).toEqual([1, 2, 3]);
 			expect(out.committed).toEqual([{ index: 0, n: 1, seq: null }, { index: 1, n: 2, seq: 7 }, { index: 2, n: 3, seq: false }]);
+		});
+
+		(codecRuns ? it : it.skip)('keeps each encoded entry when a codec reuses its output buffer', async () => {
+			const out = await batch([{ n: 1 }, { n: 2 }, { n: 3 }], { reuseBuffer: true });
+			expect(out.error).toBeNull();
+			expect(out.binary).toEqual([1, 2, 3]);
+			expect(reportedNs(out)).toEqual([1, 2, 3]);
 		});
 
 		it('reports nothing when a codec refuses the batch, which delivers nothing', async () => {

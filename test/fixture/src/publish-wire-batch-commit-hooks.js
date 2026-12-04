@@ -22,6 +22,17 @@ const trappedCommitCodec = (trap) => ({
 		return undefined;
 	}
 });
+function reusedBufferCodec() {
+	const bytes = Buffer.alloc(1);
+	return {
+		capability: COMMIT_STATELESS.capability,
+		schemaVersion: 1,
+		encode(_event, data) {
+			bytes[0] = data.n;
+			return bytes.subarray(0);
+		}
+	};
+}
 const COMMIT_STATEFUL = {
 	capability: 'fixture.commitstate:1',
 	schemaVersion: 1,
@@ -88,7 +99,7 @@ export function publishWireBatchCommitHooks() {
 			if (request.orderProbe) orderProbe = ws;
 			const wire = request.trapState
 				? trappedCommitCodec(stateTrap = { sprung: false })
-				: request.stateful ? COMMIT_STATEFUL : COMMIT_STATELESS;
+				: request.reuseBuffer ? reusedBufferCodec() : request.stateful ? COMMIT_STATEFUL : COMMIT_STATELESS;
 			try {
 				result = platform.publishWireBatch(request.topic, 'item', batchEntries(request.items), wire, { onCommit });
 			} catch (cause) {
