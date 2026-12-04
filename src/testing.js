@@ -1984,17 +1984,19 @@ export async function createTestServer(options = {}) {
 
 	/** @type {string | null} */
 	let processIdT = typeof options.__processId === 'string' ? options.__processId : null;
-	function captureGamePublish(senderWs, topic, event, data, id) {
+	function isGameSubscriber(ws, topic) {
+		return ws._raw.readyState === NODE_WS_OPEN && ws.isSubscribed(topic);
+	}
+
+	function captureGamePublish(senderWs, topic, event, data, id, reuseRecipients = true) {
 		const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
 		const prepared = prepareGamePublish(prefix, event, data, id, false);
 		const sparse = gameFanoutSockets.size <= (wsConnections.size >> 1);
-		let recipients = null;
-		if (!sparse) recipients = [];
+		let recipients = !sparse && reuseRecipients ? [] : null;
 		for (const ws of sparse ? gameFanoutSockets : wsConnections) {
 			if (ws === senderWs) continue;
 			const ud = ws.getUserData();
-			const subs = ud[WS_SUBSCRIPTIONS];
-			if (!subs?.has(topic)) continue;
+			if (!isGameSubscriber(ws, topic)) continue;
 			if (ud[WS_CAPS]?.has(GAME_FANOUT_CAP) && !wireStatePoisonedT(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
 				prepared.payload = encodeGameCompact(event, data, id);
 				recipients = null;
@@ -2045,18 +2047,16 @@ export async function createTestServer(options = {}) {
 			let delivered = 0;
 			if (captured.recipients !== null) {
 				for (const ws of captured.recipients) {
-					if (!wsConnections.has(ws) || !ws.isSubscribed(topic)) continue;
+					if (!wsConnections.has(ws) || !isGameSubscriber(ws, topic)) continue;
 					sendOutboundT(ws, env);
 					delivered++;
 				}
 				return { seq, delivered };
 			}
 			for (const ws of wsConnections) {
-				if (ws === senderWs) continue;
+				if (ws === senderWs || !isGameSubscriber(ws, topic)) continue;
 				let ud;
 				try { ud = ws.getUserData(); } catch { continue; }
-				const subs = ud[WS_SUBSCRIPTIONS];
-				if (!subs || !subs.has(topic)) continue;
 				const caps = wantBinary ? ud[WS_CAPS] : null;
 				const compact = caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisonedT(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic);
 				if (compact && sharedPayload !== null) {
@@ -3288,7 +3288,8 @@ export async function createTestServer(options = {}) {
 		},
 		publishGame(senderWs, topic, event, data, id) {
 			if (deliveryAuthorization.deciding) {
-				const captured = captureGamePublish(senderWs, topic, event, data, id);
+				// Membership can change before the enclosing decision finishes.
+				const captured = captureGamePublish(senderWs, topic, event, data, id, false);
 				deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));
 				return { seq: null, delivered: 0 };
 			}
