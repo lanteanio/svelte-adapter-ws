@@ -43,21 +43,20 @@
  * @module svelte-adapter-ws/plugins/smooth/client
  */
 
-import { on, status, registerWireCodec, bindIngress } from '../../client.js';
 import { containSubscriber } from '../../client-store.js';
 import { reportStoreFailure } from '../../client-diagnostic.js';
+import { on, status, registerWireCodec, bindIngress } from '../../client.js';
 import { monotonicNow, now, setTimer, clearTimer } from '../../client-runtime.js';
 import { createPredictor } from './predict.js';
 import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';
 import { CompactValueLimitError } from '../../runtime/wire-value.js';
 import { SMOOTH_CAPABILITY, SMOOTH_TOPIC_PREFIX, SmoothDecodeDict, decodeSmooth, SMOOTH_COMMAND_CAPABILITY, SMOOTH_COMMAND_SCHEMA_VERSION, encodeSmoothCommandBatch } from './codec.js';
 import { CELL_CAPABILITY, CELL_TOPIC_PREFIX, decodeCell } from './cell-codec.js';
+
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
 
 const OPTION_KEYS = new Set([
-	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs',
-	'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs',
-	'snapSpeedPerSec', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire'
+	'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs', 'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs', 'snapSpeedPerSec', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire'
 ]);
 const NULL_STATE_KEYS = new Set(['initial']);
 const WIRE_OPTION_KEYS = new Set(['state', 'command']);
@@ -142,7 +141,7 @@ function checkKnob(v, label, min) {
 }
 
 /**
- * Validate one wire codec pair: null or undefined means "off", anything else
+ * Validate one wire codec pair: null or undefined means "off" (null), anything else
  * must carry pack and unpack functions.
  * @param {any} pair @param {string} label
  */
@@ -202,12 +201,9 @@ export function createSmoothChannel(options) {
 	if (options === null || typeof options !== 'object') {
 		throw new Error('smooth: an options object with apply and initial is required');
 	}
-	options = readPluginOptions(options, {
-		factory: 'createSmoothChannel',
-		types: 'SmoothChannelOptions in svelte-adapter-ws/plugins/smooth/client',
-		known: OPTION_KEYS,
-		nested: { wire: WIRE_OPTION_KEYS },
-		preserveNull: NULL_STATE_KEYS
+
+	options = readPluginOptions(options ?? {}, {
+		factory: 'createSmoothChannel', types: 'SmoothChannelOptions in svelte-adapter-ws/plugins/smooth/client', known: OPTION_KEYS, nested: { wire: WIRE_OPTION_KEYS }, preserveNull: NULL_STATE_KEYS
 	});
 	if (typeof options.apply !== 'function') {
 		throw new Error('smooth: apply must be the shared (state, command, ctx) => state function');
@@ -237,6 +233,9 @@ export function createSmoothChannel(options) {
 	checkKnob(options.stallMs, 'stallMs', 1);
 	checkKnob(options.resumeEaseMs, 'resumeEaseMs', 0);
 	checkKnob(options.cmdRate, 'cmdRate', 0);
+	const cmdRate = options.cmdRate === undefined ? 60 : options.cmdRate;
+	const minFlushMs = cmdRate > 0 ? 1000 / cmdRate : 0;
+	assertTimerCeiling('smooth: command flush interval (1000 / cmdRate)', minFlushMs);
 	let wireState = null;
 	let wireCommand = null;
 	if (options.wire !== undefined) {
@@ -256,10 +255,6 @@ export function createSmoothChannel(options) {
 	// so commands are always delivered and never silently lost.
 	const ingressTarget = transport.ingress && typeof transport.ingress === 'object' ? transport.ingress : null;
 	const ingressHandle = ingressTarget !== null ? bindIngress(SMOOTH_COMMAND_CAPABILITY, ingressTarget) : null;
-
-	const cmdRate = options.cmdRate === undefined ? 60 : options.cmdRate;
-	const minFlushMs = cmdRate > 0 ? 1000 / cmdRate : 0;
-	assertTimerCeiling('smooth: command flush interval (1000 / cmdRate)', minFlushMs);
 
 	// Frame-arrival stall: a remote blackout (frames stopped while the socket
 	// stayed up) is invisible today until the entities silently coast to rest.

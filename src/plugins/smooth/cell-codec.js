@@ -35,6 +35,7 @@
  */
 
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
+
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
 
 const WIRE_OPTION_KEYS = new Set(['binary']);
