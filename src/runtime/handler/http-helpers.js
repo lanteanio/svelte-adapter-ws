@@ -474,7 +474,7 @@ export function releaseTurnIfFull(res) {
 	releaseHttpReadIfFull(res);
 	if (/** @type {any} */ (res)[TURN] !== true) return;
 	const socket = openTurns.get(res)?.socket;
-	if (socket != null && (socket.writableLength >= TURN_CORK_BYTES || res.writableLength >= TURN_CORK_BYTES)) endTurn(res);
+	if (socket != null && socket.writableLength >= TURN_CORK_BYTES) endTurn(res);
 }
 
 /** @this {any} */

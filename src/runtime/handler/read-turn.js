@@ -121,15 +121,13 @@ export function releaseHttpReadIfFull(res) {
 	const socket = res.socket || res.req?.socket;
 	const state = reads.get(socket);
 	if (!state?.holding) { commitClosingResponse(res); return false; }
-	const resBuffered = Number.isFinite(res.writableLength) ? res.writableLength : 0;
 	if (res.socket === null) {
 		const previous = state.queued.get(res) || 0;
-		const outputBytes = res.outputData.reduce((sum, entry) => sum + (typeof entry.data === 'string' ? Buffer.byteLength(entry.data, entry.encoding) : entry.data.length), 0);
-		const bytes = Math.max(resBuffered, outputBytes);
+		const bytes = res.outputData.reduce((sum, entry) => sum + (typeof entry.data === 'string' ? Buffer.byteLength(entry.data, entry.encoding) : entry.data.length), 0);
 		state.queuedBytes += bytes - previous;
 		state.queued.set(res, bytes);
 	}
-	let bytes = (res.socket === socket ? Math.max(socket.writableLength, resBuffered) : socket.writableLength) + state.queuedBytes;
+	let bytes = socket.writableLength + state.queuedBytes;
 	// Header differences can add at most the automatic date and server
 	// fields. Most reads never approach the limit, so inspect serialized
 	// headers only when their exact spelling can change the decision.

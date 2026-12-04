@@ -392,11 +392,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accounting on WebSocket upgrades, and static fast-path parity), while
   compound or folded framing shapes keep the parser's refusal.
 
-- Chunked SSR responses that fail mid-stream in a later turn uncork the
-  `ServerResponse` before destroying it so bytes buffered in Node 24+ and
-  Node 26's auto-corked chunk buffer flush before the connection closes, and
-  turn-buffer release checks account for `res.writableLength` alongside
-  `socket.writableLength`.
+- If a chunked SSR response fails after writing part of the page, clients
+  can receive the partial page before the connection closes. This corrects
+  an empty reply seen on Node 24.22 and later releases that coalesce
+  automatic chunked writes.
 
 - In-memory presence passes `relay: false` alongside `seq: false` on both
   `platform.publishWire` and `platform.publish` so diffs and heartbeats stay
