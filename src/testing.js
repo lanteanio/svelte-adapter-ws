@@ -1984,7 +1984,7 @@ export async function createTestServer(options = {}) {
 	}
 
 	/** @type {string | null} */
-	let processIdT = options.__processId ?? null;
+	let processIdT = typeof options.__processId === 'string' ? options.__processId : null;
 	function captureGamePublish(senderWs, topic, event, data, id) {
 		const body = envelopeBody(topic, event, data);
 		const idTail = id == null ? '' : ',"id":' + envelopeData(id);

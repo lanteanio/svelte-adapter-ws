@@ -60,6 +60,17 @@ it('gives each test server a distinct stable process identity', async () => {
 	}
 });
 
+it('uses an injected process identity only when it is a string', async () => {
+	const injected = await createTestServer({ __processId: 'proc-origin' });
+	const invalid = await createTestServer({ __processId: 42 });
+	try {
+		expect(injected.platform.processId).toBe('proc-origin');
+		expect(invalid.platform.processId).toMatch(uuid);
+	} finally {
+		await Promise.all([injected.close(), invalid.close()]);
+	}
+});
+
 it('gives the dev handler a stable process identity', async () => {
 	const httpServer = createServer();
 	httpServer.listen(0, '127.0.0.1');

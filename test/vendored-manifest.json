@@ -2977,6 +2977,10 @@
 		"file": "test/fixture/src/hooks.ws.js",
 		"adaptations": [
 			{
+				"lead": "coalescedBadValue, coalescedNameProbe, coalescedOverwriteProbe, coalescedReentrantCalls, coalescedReentrantProbe",
+				"ours": "coalescedBadValue, coalescedNameProbe, coalescedReentrantProbe"
+			},
+			{
 				"lead": "import { trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-ws/subscriptions';\nimport { coalescedBadValue, coalescedNameProbe, coalescedReentrantProbe } from './coalesced-probe.js';\n\nconst cursors = createCursor({\n",
 				"ours": "import { trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-ws/subscriptions';\nimport { coalescedBadValue, coalescedNameProbe, coalescedReentrantProbe } from './coalesced-probe.js';\nimport { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-fallback-probe.js';\n\nconst cursors = createCursor({\n"
 			},
@@ -2985,8 +2989,16 @@
 				"ours": "// worker runs its init BEFORE the primary starts serving (a no-op otherwise).\nexport async function init({ platform }) {\n\tif (process.env.GAME_ROOM_FALLBACK_PROBE === '1') installGameFallbackPolicy(platform);\n\t// Test-only: hold the boot window open. `start()` binds the listen socket and\n\t// logs \"Listening on\" BEFORE it awaits this hook, so a held init is the one\n"
 			},
 			{
-				"lead": "\tconst { data, platform } = ctx;\n\tconst msg = JSON.parse(Buffer.from(data).toString());\n\tif (Array.isArray(msg) || msg.type === 'envelope-shape-probe') {\n\t\t// What the runtime put in `ctx.msg`, reported back so a case can assert\n",
+				"lead": "\tconst { data, platform } = ctx;\n\tconst msg = JSON.parse(Buffer.from(data).toString());\n\tif (msg?.type === 'liveness') {\n\t\t// A liveness-typed frame the framework did not answer as a probe: report\n\t\t// its size, so a suite can tell which frames reached the application.\n\t\tplatform.send(ws, 'probe', 'liveness-hook', { bytes: data.byteLength });\n\t\treturn;\n\t}\n\tif (Array.isArray(msg) || msg.type === 'envelope-shape-probe') {\n\t\t// What the runtime put in `ctx.msg`, reported back so a case can assert\n",
 				"ours": "\tconst { data, platform } = ctx;\n\tconst msg = JSON.parse(Buffer.from(data).toString());\n\tif (msg?.type === 'game-fallback-probe') return gameFallbackProbe(ws, platform, msg);\n\tif (Array.isArray(msg) || msg.type === 'envelope-shape-probe') {\n\t\t// What the runtime put in `ctx.msg`, reported back so a case can assert\n"
+			},
+			{
+				"lead": "\tif (msg.type === 'coalesce-reentrant-calls') { coalescedReentrantCalls(ws, platform); return; }\n\tif (msg.type === 'coalesce-overwrite-probe') { coalescedOverwriteProbe(ws, platform, msg); return; }\n\tif (msg.type === 'fill-buffer') {\n\t\t// Push the outbound buffer past maxBackpressure (1 MB here) so the next\n\t\t// frame this connection is sent is refused.\n\t\tconst chunk = new Uint8Array(1024 * 1024);\n\t\tfor (let i = 0; i < 64 && ws.getBufferedAmount() <= 1024 * 1024; i++) ws.send(chunk, true);\n\t\treturn;\n\t}\n",
+				"ours": ""
+			},
+			{
+				"lead": "\tif (msg.type === 'coalesced-broadcast') {\n\t\t// The coalesced-topic shape an RPC layer uses: sendCoalesced to this\n\t\t// worker's subscribers, then relayCoalesced for every other worker. The\n\t\t// ack reports what relayCoalesced returned, or what it threw.\n\t\tconst topic = msg.topic || 'coalesced:room';\n\t\tconst key = topic + '\\0' + (msg.key == null ? '' : msg.key);\n\t\tconst data = msg.bigint === true ? { n: 1n } : msg.payload;\n\t\ttry {\n\t\t\tif (msg.bigint !== true) {\n\t\t\t\tplatform.forEachSubscriber(topic, (peer) => {\n\t\t\t\t\tplatform.sendCoalesced(peer, { key, topic, event: 'coalesced', data });\n\t\t\t\t});\n\t\t\t}\n\t\t\tconst relayed = platform.relayCoalesced(topic, 'coalesced', data, msg.key);\n\t\t\tplatform.send(ws, 'probe', 'coalesced-ack', { nonce: msg.nonce, ok: true, relayed });\n\t\t} catch (error) {\n\t\t\tplatform.send(ws, 'probe', 'coalesced-ack', { nonce: msg.nonce, ok: false, name: error?.name });\n\t\t}\n\t}\n",
+				"ours": ""
 			}
 		]
 	},
@@ -5298,6 +5310,43 @@
 		"file": "test/fixture/src/lib/server/policy-publication-check.js"
 	},
 	{
+		"file": "test/process-id-real.test.js",
+		"adaptations": [
+			{
+				"lead": "freePort, hasUWS, startRealRuntime",
+				"ours": "freePort, startRealRuntime"
+			},
+			{
+				"lead": "const describeUWS = hasUWS ? describe : describe.skip;",
+				"ours": "const describeCluster = process.platform === 'linux' ? describe : describe.skip;"
+			},
+			{
+				"lead": "CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor'",
+				"ours": "CLUSTER_WORKERS: '2'"
+			},
+			{
+				"lead": "output.includes('Acceptor listening')",
+				"ours": "output.includes('Primary thread starting 2 workers (2 io, reuseport mode)')"
+			},
+			{
+				"lead": "Worker thread (\\d+) registered",
+				"ours": "Worker thread (\\d+) listening on :"
+			},
+			{
+				"lead": "describeUWS('platform.processId on a real clustered runtime'",
+				"ours": "describeCluster('platform.processId on a real clustered runtime'"
+			},
+			{
+				"lead": "describeUWS('platform.processId without worker threads'",
+				"ours": "describe('platform.processId without worker threads'"
+			},
+			{
+				"lead": "\t\tconst before = await whoami(url);\n\t\tconst known = new Set([before.threadId]);\n\t\tconst victim = await whoami(url);\n\t\tknown.add(victim.threadId);",
+				"ours": "\t\tconst [before, victim] = await distinctWorkers(url);\n\t\tconst known = new Set([before.threadId, victim.threadId]);"
+			}
+		]
+	},
+	{
 		"file": "test/publish-commit-admission.test.js",
 		"adaptations": [
 			{
@@ -5351,10 +5400,6 @@
 			{
 				"lead": "\t\t\t});\n\n\t\t\tplatform.send(ws, 'trigger', 'go', {});\n\t\t\tstate.wsConnections.delete(ws);\n\t\t\tawait flushTick();\n\t\t\treturn events;\n\t\t`);\n",
 				"ours": "\t\t\t});\n\n\t\t\tplatform.send(ws, 'trigger', 'go', {});\n\t\t\tdetachSocket(ws);\n\t\t\tawait flushTick();\n\t\t\treturn events;\n\t\t`);\n"
-			},
-			{
-				"lead": "\t\t`);\n\n\t\texpect(result.busEnvelopes).toHaveLength(2);\n\t\texpect(result.busEnvelopes[0]).toMatchObject({ data: { n: 1 }, originProcessId: result.localProcessId });\n\t\texpect(result.busEnvelopes[1]).toMatchObject({ data: { n: 2 }, originProcessId: null });\n\t\texpect(result.siblingReceived.map((e) => e.data.n)).toEqual([2]);\n",
-				"ours": "\t\t`);\n\n\t\texpect(result.busEnvelopes).toHaveLength(2);\n\t\texpect(result.localProcessId).toBe('proc-origin');\n\t\texpect(result.busEnvelopes[0]).toMatchObject({ data: { n: 1 }, originProcessId: result.localProcessId });\n\t\texpect(result.busEnvelopes[1]).toMatchObject({ data: { n: 2 }, originProcessId: null });\n\t\texpect(result.siblingReceived.map((e) => e.data.n)).toEqual([2]);\n"
 			},
 			{
 				"lead": "\n\t\t\t// 3. publishBatched() slow path (forced by caps-less partial subscriber):\n\t\t\tconst wsPartial = makeSocket(['err-pb-s1'], []);\n\t\t\tstate.wsConnections.add(wsPartial);\n\t\t\ttry {\n\t\t\t\tplatform.publishBatched([\n\t\t\t\t\t{ topic: 'err-pb-s1', event: 'e', data: 1, options: { seq: false, onCommit: () => { throw new Error('pb-slow-per-0'); } } },\n",

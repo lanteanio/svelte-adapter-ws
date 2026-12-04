@@ -164,7 +164,7 @@
 		"test/wire-id-retirement-real.test.js": "0fa9803",
 		"src/runtime/utils/backpressure.js": "24e92e6",
 		"test/coalesced-drain-real.test.js": "6c8290a",
-		"test/fixture/src/hooks.ws.js": "9c74b98",
+		"test/fixture/src/hooks.ws.js": "9188d4e7",
 		"test/fixture/src/coalesced-probe.js": "24e92e6",
 		"test/coalesced-reentrant-child.test.js": "24e92e6",
 		"test/helpers/coalesced-reentrant-child.mjs": "24e92e6",
@@ -321,6 +321,7 @@
 		"test/publish-commit-admission.test.js": "ca49db2bbef7369e6b0e60b6bb269521ce5e6f25",
 		"test/fixture/src/hooks.ws.resume-bad-subscribe.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
 		"test/resume-authorization-bad-subscribe-real.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
-		"test/subscribe-policy.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164"
+		"test/subscribe-policy.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
+		"test/process-id-real.test.js": "549d17d8"
 	}
 }

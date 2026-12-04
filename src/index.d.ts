@@ -1434,22 +1434,34 @@ export interface Platform {
 	adviseReconnect(options?: { windowMs?: number; afterMs?: number; close?: boolean; filter?: (userData: any) => boolean; compress?: boolean }): number;
 	readonly connections: number;
 	/**
-	 * UUID shared by every worker of this process, including respawns.
-	 * Each process restart, test server and dev server gets its own id.
-	 * External fan-out can stamp this public value on messages already sent
-	 * through the built-in cluster relay, allowing sibling workers to drop
-	 * the bus echo.
+	 * A random id (a UUID string) shared by every worker of this process,
+	 * worker respawns included, and different in every other process and after
+	 * the process restarts. Single-process it is still present and stable for
+	 * the process lifetime; `createTestServer` gives each server its own id, the
+	 * cluster simulator (`svelte-adapter-ws/sim`) gives every worker of its
+	 * simulated process one id derived from the seed, respawns included, and the
+	 * dev server has one.
+	 *
+	 * It is not a secret and is safe to put on the wire. The intended use is an
+	 * external fan-out (a Redis or Postgres bus) that lets the built-in cluster
+	 * relay reach this process's workers: stamp outgoing messages with it and
+	 * drop incoming ones that carry this process's id, which the relay already
+	 * delivered.
+	 *
+	 * In a multi-worker runtime, only `{ seq: false }` (or `null`) publishes can
+	 * use the built-in cluster relay with `platform.processId` filtering, so pass
+	 * `{ seq: false, relay: false }` when delivering remote bus messages locally.
+	 * Ordered streams with an externally allocated numeric `seq` must instead fan
+	 * out through the external source and publish with `{ seq, relay: false }` on
+	 * every worker, without the built-in relay.
 	 *
 	 * @example
 	 * ```js
-	 * platform.publish(topic, event, data, {
-	 *   onCommit: ({ relayed }) => bus.publish({
-	 *     topic, event, data, origin: relayed ? platform.processId : null
-	 *   })
-	 * });
-	 * bus.on('message', ({ topic, event, data, origin }) => {
-	 *   if (origin === platform.processId) return;
-	 *   platform.publish(topic, event, data, { relay: false });
+	 * bus.publish(channel, JSON.stringify({ origin: platform.processId, topic, event, data }));
+	 * bus.on('message', (raw) => {
+	 *   const msg = JSON.parse(raw);
+	 *   if (msg.origin === platform.processId) return; // already relayed here
+	 *   platform.publish(msg.topic, msg.event, msg.data, { seq: false, relay: false });
 	 * });
 	 * ```
 	 */

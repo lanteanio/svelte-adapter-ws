@@ -1,4 +1,4 @@
-import { threadId, workerData as threadWorkerData } from 'node:worker_threads';
+import { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';
 import { createCursor } from 'svelte-adapter-ws/plugins/cursor';
 import { trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-ws/subscriptions';
 import { coalescedBadValue, coalescedNameProbe, coalescedReentrantProbe } from './coalesced-probe.js';
@@ -435,11 +435,17 @@ export function message(ws, ctx) {
 			});
 		}
 	}
+	if (msg.type === 'exit-worker' && !isMainThread && parentPort) {
+		// End this worker thread the way the primary's terminate request does
+		// (its clean-close path), so the primary respawns the slot.
+		parentPort.emit('message', { type: 'terminate', code: 1 });
+		return;
+	}
 	if (msg.type === 'whoami') {
 		// Which worker thread owns this connection. A clustered test needs it to
 		// place two clients on DIFFERENT workers before asserting anything about
 		// cross-worker relay - the topology cannot be observed from outside.
-		platform.send(ws, 'probe', 'whoami', { nonce: msg.nonce, threadId });
+		platform.send(ws, 'probe', 'whoami', { nonce: msg.nonce, threadId, processId: platform.processId });
 	}
 	if (msg.type === 'sendto') {
 		platform.sendTo(

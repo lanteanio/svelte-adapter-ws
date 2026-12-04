@@ -887,7 +887,6 @@ describe('commit hook helpers', () => {
 		`);
 
 		expect(result.busEnvelopes).toHaveLength(2);
-		expect(result.localProcessId).toBe('proc-origin');
 		expect(result.busEnvelopes[0]).toMatchObject({ data: { n: 1 }, originProcessId: result.localProcessId });
 		expect(result.busEnvelopes[1]).toMatchObject({ data: { n: 2 }, originProcessId: null });
 		expect(result.siblingReceived.map((e) => e.data.n)).toEqual([2]);
