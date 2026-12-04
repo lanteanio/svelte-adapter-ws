@@ -1380,22 +1380,6 @@
 			{
 				"lead": "// that runs over real uWS, but over an in-memory app under a virtual clock and a\n",
 				"ours": "// that runs over the real node:http + ws transport, but over an in-memory app\n// under a virtual clock and a\n"
-			},
-			{
-				"lead": "\t\t\tprotection: config.protection,\n\t\t\t__processId: simProcessId(seed),\n\t\t\t__app: app,\n",
-				"ours": "\t\t\tprotection: config.protection,\n\t\t\t__app: app,\n"
-			},
-			{
-				"lead": "\tawait api.advance();\n}\n\n/**\n * The simulated process's platform.processId: drawn from its own stream derived\n * from the seed, so it reproduces for a seed and reading it never shifts the\n * seam's uuid stream that framework code draws from.\n * @param {string} seed\n * @returns {string}\n */\nfunction simProcessId(seed) {\n\treturn createSeededRng(seed + ':process-id').uuid();\n}\n\n/**",
-				"ours": "\tawait api.advance();\n}\n\n/**"
-			},
-			{
-				"lead": "\tconst relayRng = createSeededRng(seed + ':relay');\n\tconst processId = simProcessId(seed);\n\tconst busMetrics = { forwarded: 0, delivered: 0, dropped: 0 };\n",
-				"ours": "\tconst relayRng = createSeededRng(seed + ':relay');\n\tconst busMetrics = { forwarded: 0, delivered: 0, dropped: 0 };\n"
-			},
-			{
-				"lead": "\t\t\t\tprotection: config.protection,\n\t\t\t\t// Every worker of the simulated process, and every respawn,\n\t\t\t\t// reports one platform.processId, as the production primary\n\t\t\t\t// hands one to all of its workers.\n\t\t\t\t__processId: processId,\n\t\t\t\t__app: app,\n",
-				"ours": "\t\t\t\tprotection: config.protection,\n\t\t\t\t__app: app,\n"
 			}
 		]
 	},
@@ -1734,7 +1718,11 @@
 			},
 			{
 				"lead": "\t\tget connections() { return connections.size; },\n\t\t/**\n\t\t * Dev mirror of the production tracing context. The dev server wires\n\t\t * no tracing provider and keeps no per-connection context, so this is\n\t\t * the same `null` production answers when tracing is not configured -\n\t\t * present so `platform.traceContext` reads identically in both modes\n\t\t * instead of being `undefined` under `vite dev`.\n\t\t */\n\t\tget traceContext() { return null; },\n\t\t// The frozen vendor-neutral tracing surface. Without a provider its\n\t\t// run() path is a direct callback and current() stays null - the\n\t\t// exact production behavior when `tracing` is unset.\n\t\ttrace,\n",
-				"ours": "\t\tget connections() { return connections.size; },\n\t\t// Explicit contexts remain available even without a tracing provider.\n\t\tget traceContext() { return trace.current(); },\n\t\ttrace,\n"
+				"ours": "\t\tget connections() { return connections.size; },\n\t\tget processId() {\n\t\t\tif (processIdV === null) processIdV = randomUuid();\n\t\t\treturn processIdV;\n\t\t},\n\t\t// Explicit contexts remain available even without a tracing provider.\n\t\tget traceContext() { return trace.current(); },\n\t\ttrace,\n"
+			},
+			{
+				"lead": "\tconst platform = {\n",
+				"ours": "\t/** @type {string | null} */\n\tlet processIdV = null;\n\tconst platform = {\n"
 			},
 			{
 				"lead": "import { existsSync } from 'node:fs';\nimport { randomUUID } from 'node:crypto';\nimport { validateHeaderValue } from 'node:http';\nimport { parseCookies, createCookies } from './runtime/cookies.js';\nimport { parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, completeGameEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';\nimport { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';\n",
@@ -4119,6 +4107,10 @@
 			{
 				"lead": "\t\"sendWireBatch\",\n\t\"subscribe\",\n",
 				"ours": "\t\"sendWireBatch\",\n\t\"setMetrics\",\n\t\"subscribe\",\n"
+			},
+			{
+				"lead": "\t\"pressure\",\n\t\"protection\",\n",
+				"ours": "\t\"pressure\",\n\t\"processId\",\n\t\"protection\",\n"
 			}
 		]
 	},
@@ -4136,6 +4128,10 @@
 			{
 				"lead": "\t\"sendWireBatch\",\n\t\"subscribe\",\n",
 				"ours": "\t\"sendWireBatch\",\n\t\"setMetrics\",\n\t\"subscribe\",\n"
+			},
+			{
+				"lead": "\t\"pressure\",\n\t\"protection\",\n",
+				"ours": "\t\"pressure\",\n\t\"processId\",\n\t\"protection\",\n"
 			}
 		]
 	},

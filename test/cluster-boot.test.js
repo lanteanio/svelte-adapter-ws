@@ -248,6 +248,9 @@ export function init({ platform, workerData }) {
 			{
 				replace: { WS_ENABLED: JSON.stringify(true), WS_OPTIONS: JSON.stringify(FLEET_WS_OPTS) },
 				wsHandlerSource: `
+export function init({ platform }) {
+	console.log('worker-process-id=' + platform.processId);
+}
 export async function message(ws, { data }) {
 	let cmd;
 	try { cmd = JSON.parse(new TextDecoder().decode(data)); } catch { return; }
@@ -262,6 +265,10 @@ export async function message(ws, { data }) {
 		await run.waitFor(/exited with code 3, restarting in \d+ms/, 15000);
 		// The replacement comes up listening again.
 		await run.waitFor(/listening on :\d+[\s\S]*listening on :\d+[\s\S]*listening on :\d+/, 30000);
+		const ids = [...run.out().matchAll(/worker-process-id=([^\r\n]+)/g)].map((match) => match[1]);
+		expect(ids).toHaveLength(3);
+		expect(ids[0]).toMatch(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
+		expect(new Set(ids).size).toBe(1);
 		client.ws.close();
 		run.proc.kill('SIGTERM');
 		expect(await run.exited).toBe(0);

@@ -4,7 +4,7 @@
 point for wrappers and mocks that must keep the complete public `Platform`
 surface. It exports the frozen `PLATFORM_MEMBERS` array and the TypeScript
 `PlatformMember` name union. The inventory includes inherited methods, readable
-properties such as `metrics` and `traceContext`, and contextual fields such as
+properties such as `metrics`, `processId` and `traceContext`, and contextual fields such as
 `requestId`. Symbol-keyed runtime internals and plugin-added members are outside
 this public inventory.
 

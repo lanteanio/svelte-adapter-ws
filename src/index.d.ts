@@ -1387,6 +1387,27 @@ export interface Platform {
 	sendTo(filter: (userData: any) => boolean, topic: string, event: string, data?: unknown, options?: { compress?: boolean }): number;
 	adviseReconnect(options?: { windowMs?: number; afterMs?: number; close?: boolean; filter?: (userData: any) => boolean; compress?: boolean }): number;
 	readonly connections: number;
+	/**
+	 * UUID shared by every worker of this process, including respawns.
+	 * Each process restart, test server and dev server gets its own id.
+	 * External fan-out can stamp this public value on messages already sent
+	 * through the built-in cluster relay, allowing sibling workers to drop
+	 * the bus echo.
+	 *
+	 * @example
+	 * ```js
+	 * platform.publish(topic, event, data, {
+	 *   onCommit: ({ relayed }) => bus.publish({
+	 *     topic, event, data, origin: relayed ? platform.processId : null
+	 *   })
+	 * });
+	 * bus.on('message', ({ topic, event, data, origin }) => {
+	 *   if (origin === platform.processId) return;
+	 *   platform.publish(topic, event, data, { relay: false });
+	 * });
+	 * ```
+	 */
+	readonly processId: string;
 	readonly closedWsAborts: number;
 	/**
 	 * Per-category count of framework invariant violations on this worker,

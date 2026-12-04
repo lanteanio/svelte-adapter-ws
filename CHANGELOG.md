@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `examples/deployment` carries a systemd unit and a container compose file
   with readiness, restart policy and termination grace.
 
+- `platform.processId` identifies the process across worker threads and
+  respawns so external fan-out can suppress echoes of messages already
+  delivered through the built-in relay.
+
 - A WebSocket upgrade rejected with 429 while keyed on a loopback or private
   client address and `ADDRESS_HEADER` is unset prints a one-time warning that an
   address-rewriting proxy may be collapsing every client onto one rate-limit

@@ -1934,6 +1934,8 @@ export async function createTestServer(options = {}) {
 		return undefined;
 	}
 
+	/** @type {string | null} */
+	let processIdT = options.__processId ?? null;
 	const platform = {
 		get traceContext() { return activeTraceContext(); },
 		trace,
@@ -2780,6 +2782,10 @@ export async function createTestServer(options = {}) {
 			return count;
 		},
 		get connections() { return wsConnections.size; },
+		get processId() {
+			if (processIdT === null) processIdT = randomUuid();
+			return processIdT;
+		},
 		get assertions() { return readAssertionCounts(); },
 		get closedWsAborts() { return closedWsAbortsT; },
 		// PII-free transport-layer snapshot, mirroring the production platform.

@@ -29,7 +29,7 @@ import {
 	resolveSendSeq, resolveReceivedSeq, assertStampableSeq, prepareBatchPublications,
 	topicEpochValue, mintTopicEpoch, overrideTopicEpoch, wrapBatchEnvelope
 } from '../utils/epoch.js';
-import { parentPort } from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array, isNativeError } from 'node:util/types';
 import { collapseByCoalesceKey, drainCoalesced } from '../utils/backpressure.js';
 import { readAssertionCounts, assert, fatal } from '../utils/assertions.js';
@@ -639,6 +639,9 @@ function deliverBatchedEnvelopes(events, firstTopic, batchTopics, compress) {
 	}
 	return reached;
 }
+
+/** @type {string | null} */
+let processIdValue = null;
 
 export const platform = {
 	// The observer lane's deny-unwind (authorizeDerivedSubscribe) runs the
@@ -2090,6 +2093,12 @@ export const platform = {
 	},
 
 	get connections() { return wsConnections.size; },
+	get processId() {
+		if (processIdValue === null) {
+			processIdValue = typeof workerData?.processId === 'string' ? workerData.processId : randomUuid();
+		}
+		return processIdValue;
+	},
 
 	get traceContext() {
 		return resolveTraceContext(/** @type {any} */ (this));
