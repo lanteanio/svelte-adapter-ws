@@ -445,6 +445,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bound cursor viewport index walks by the number of movers. Viewports outside
   the safe grid range receive the whole flush.
 
+- Cursor clients re-send the current rectangle when the snapshot catalog
+  arrives after asynchronous subscription admission and after reconnecting.
+  The cursor store, standalone `reportViewport()` and canvas worker remember a
+  rectangle only once an open socket accepts it.
+
 - TypeScript callers can call `cursors.detach(ws, topic)` without passing a
   platform; passing a platform as a third argument still compiles.
 
