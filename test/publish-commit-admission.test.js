@@ -12,6 +12,7 @@
 //    - Distinguishes committed (0 subscribers, local-only, worker-relayed)
 //      from egress-refused and from CLUSTER_RELAY_MAX_FRAME_KB relay refusal
 //      (relayed: false even when local commit succeeded).
+//    - Deferred policy-issued callbacks across all six lanes, with refusal and wrapper-once coverage.
 //    - External bus echo-suppression end-to-end simulation: relays ONLY from
 //      onCommit, stamps processId echo-suppression ONLY when relayed === true,
 //      NEVER relays egress-refused publishes to remote processes.
@@ -29,8 +30,6 @@ import { streamTracking, recordOriginStream, takeConfirmedGaps, GAP_CONFIRM_MS }
 import {
 	setRelayRingWriter,
 	setRelayFrameCeiling,
-	willRelayPublish,
-	willRelayCoalesced,
 	relayBatched,
 	batchRelay
 } from '../src/runtime/handler/relay.js';
@@ -110,7 +109,7 @@ describe('commit hook helpers', () => {
 		clockMs += 51;
 		expect(ageWriter.canWrite()).toBe(false);
 
-		// Closed writer reports canWrite() === false and rejects relayBatched / willRelay*.
+		// A closed writer reports canWrite() === false and rejects relayBatched.
 		const sabClosed = createRelayRingBuffer(1024);
 		const closedWriter = new RingWriter(sabClosed);
 		expect(closedWriter.canWrite()).toBe(true);
@@ -120,16 +119,13 @@ describe('commit hook helpers', () => {
 		const refusals = [];
 		setRelayFrameCeiling(Infinity, (...args) => refusals.push(args));
 		try {
-			// When ringWriter cannot write, willRelayPublish / willRelayCoalesced / relayBatched all report false.
+			// A closed writer refuses a wire-level batch.
 			setRelayRingWriter(closedWriter);
-			expect(willRelayPublish('room', '{"topic":"room","event":"e","data":1}')).toBe(false);
-			expect(willRelayCoalesced('room', 'e', 'k', '1')).toBe(false);
 			expect(relayBatched([{ topic: 'room', env: '{"topic":"room","event":"e","data":1}', seq: null }], false)).toBe(false);
 
 			// Stub ring writer whose write() rejects must not trigger notify() on flushRelayBatch.
 			let notifyCount = 0;
 			setRelayRingWriter({
-				canWrite: () => false,
 				write: () => false,
 				notify: () => { notifyCount++; }
 			});
@@ -142,7 +138,6 @@ describe('commit hook helpers', () => {
 			// sum of env bytes fits maxRelayEnvelopeBytes (128), yet 20 tiny events expand into > 512 JSON frame bytes!
 			let writtenFrames = 0;
 			setRelayRingWriter({
-				canWrite: () => true,
 				write: () => { writtenFrames++; return true; },
 				notify: () => { notifyCount++; }
 			});
@@ -156,6 +151,33 @@ describe('commit hook helpers', () => {
 		} finally {
 			setRelayRingWriter(null);
 			setRelayFrameCeiling(Infinity, null);
+		}
+	});
+
+	it('projects FIFO evictions after exhausting the live key iterator', () => {
+		const committed = createRelayOrdinalStreams(2, () => 1);
+		const sequential = createRelayOrdinalStreams(2, () => 1);
+		for (const topic of ['a', 'b']) {
+			committed.next(topic);
+			sequential.next(topic);
+		}
+		const topics = ['a', 'c', 'd', 'a', 'e', 'b', 'e'];
+		const batch = committed.beginBatch(topics);
+		expect(batch.entries).toEqual(topics.map((topic) => ({ ...sequential.next(topic) })));
+		batch.commit();
+		for (const topic of ['e', 'b', 'c', 'e']) expect(committed.next(topic)).toEqual(sequential.next(topic));
+	});
+
+	it('reports a batched relay refusal when the worker port is absent', () => {
+		const entry = { topic: 'room', env: '{"topic":"room","event":"e","data":1}', seq: null };
+		expect(relayBatched([entry], false)).toBe(false);
+		try {
+			const invalid = { ...entry, circular: null };
+			invalid.circular = invalid;
+			setRelayRingWriter({ write() { throw new Error('an unencoded frame must not be written'); }, notify() {} });
+			expect(relayBatched([invalid], false)).toBe(false);
+		} finally {
+			setRelayRingWriter(null);
 		}
 	});
 
@@ -181,7 +203,7 @@ describe('commit hook helpers', () => {
 		const capturedFrames = [];
 		const refusals = [];
 		try {
-			// Stub writer without canWrite() also exercises defensive typeof canWrite guard!
+			// Toggle writer admission independently of the already encoded frame.
 			let allowWrite = true;
 			let isClosed = false;
 			const stubWriter = {
@@ -314,13 +336,15 @@ describe('commit hook helpers', () => {
 		const relayUrl = pathToFileURL(path.join(builtDir, 'handler/relay.js')).href;
 		const topicRegistryUrl = pathToFileURL(path.join(builtDir, 'handler/topic-registry.js')).href;
 		const symbolsUrl = pathToFileURL(path.join(builtDir, 'utils/ws-symbols.js')).href;
+		const ringUrl = pathToFileURL(path.join(builtDir, 'relay-ring.js')).href;
 
 		const workerCode = `
 			import { parentPort, workerData } from 'node:worker_threads';
 			import { platform } from ${JSON.stringify(platformUrl)};
 			import * as state from ${JSON.stringify(stateUrl)};
 			import { configureEgress } from ${JSON.stringify(egressUrl)};
-			import { setRelayFrameCeiling } from ${JSON.stringify(relayUrl)};
+			import { setRelayFrameCeiling, setRelayRingWriter } from ${JSON.stringify(relayUrl)};
+			import { RingWriter, RingReader, decodeRelayFrame } from ${JSON.stringify(ringUrl)};
 			import { registerSocket, unregisterSocket, subscribeSocket, unsubscribeSocket } from ${JSON.stringify(topicRegistryUrl)};
 			import { WS_SUBSCRIPTIONS, WS_CAPS, WS_TOPIC_IDS, WS_PLATFORM } from ${JSON.stringify(symbolsUrl)};
 
@@ -403,6 +427,112 @@ describe('commit hook helpers', () => {
 			worker.on('exit', finish);
 		});
 	}
+
+	async function readSiblingRing(sab) {
+		const { result: received } = await runInProductionWorker(`
+			const messages = [];
+			const reader = new RingReader(workerData.sab, (frame) => messages.push(decodeRelayFrame(frame)));
+			reader.start();
+			reader.close();
+			return messages;
+		`, { sab });
+		return received;
+	}
+
+	it('reports the ring write and lets a separate worker receive the committed frames in order', async () => {
+		const sab = createRelayRingBuffer(4096);
+		const { result, relayMessages } = await runInProductionWorker(`
+			const writer = new RingWriter(workerData.sab);
+			setRelayRingWriter(writer);
+			const commits = [];
+			platform.publish('ring:plain', 'ev', 1, { seq: false });
+			platform.relayCoalesced('ring:coalesced', 'ev', 2, '', { onCommit: (outcome) => commits.push(outcome.relayed) });
+			const wire = { capability: 'ring-test:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };
+			platform.publishWire('ring:wire', 'ev', 3, wire, { seq: false, onCommit: (outcome) => commits.push(outcome.relayed) });
+			platform.publishWireBatch('ring:wire-batch', 'ev', [{ data: 4 }, { data: 5 }], wire, { seq: false, onCommit: (outcome) => commits.push(outcome.relayed) });
+			platform.publishBatched([{ topic: 'ring:batch', event: 'ev', data: 6, options: { seq: false } }], { onCommit: (outcome) => commits.push(outcome.relayed) });
+			return commits;
+		`, { sab });
+		const received = await readSiblingRing(sab);
+		expect(result).toEqual([true, true, true, true, true]);
+		expect(relayMessages).toEqual([]);
+		expect(received.map((frame) => frame.topic ?? frame.events[0].topic)).toEqual([
+			'ring:plain', 'ring:coalesced', 'ring:wire', 'ring:wire-batch', 'ring:wire-batch', 'ring:batch'
+		]);
+	});
+
+	it.each(['closed', 'bytes', 'age'])('reports ring refusal (%s) with no frame received on a sibling worker', async (mode) => {
+		const sab = createRelayRingBuffer(1024);
+		const { result, relayMessages } = await runInProductionWorker(`
+			let time = 0;
+			const writer = new RingWriter(workerData.sab, {
+				maxPendingBytes: workerData.mode === 'bytes' ? 100 : 4096,
+				maxPendingAgeMs: 50,
+				now: () => time,
+				setTimer: () => null,
+				clearTimer: () => {}
+			});
+			setRelayRingWriter(writer);
+			const commits = [];
+			if (workerData.mode === 'closed') writer.close();
+			else {
+				platform.publish('ring:spill', 'ev', 'x'.repeat(1500), { seq: false, onCommit: (outcome) => commits.push(outcome.relayed) });
+				if (workerData.mode === 'age') time = 50;
+			}
+			platform.relayCoalesced('ring:must-fallback', 'ev', 1, '', { onCommit: (outcome) => commits.push(outcome.relayed) });
+			return commits;
+		`, { sab, mode });
+		const received = await readSiblingRing(sab);
+		expect(result).toEqual(mode === 'closed' ? [false] : [true, false]);
+		expect(relayMessages).toEqual([]);
+		expect(received).toEqual([]);
+	});
+
+	it('reports structured clone refusal and preserves the next committed publish', async () => {
+		const { result, relayMessages } = await runInProductionWorker(`
+			const commits = [];
+			const wire = { capability: 'clone-test:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };
+			platform.registerWireCodec(wire);
+			platform.publishWire('clone:refused', 'ev', { local: 1, fn() {} }, wire, {
+				seq: false,
+				onCommit: ({ relayed }) => commits.push(relayed)
+			});
+			platform.publish('clone:accepted', 'ev', 2, {
+				seq: false,
+				onCommit: ({ relayed }) => commits.push(relayed)
+			});
+			return commits;
+		`);
+		expect(result).toEqual([false, true]);
+		expect(relayMessages.flatMap((message) => message.messages).map((frame) => frame.topic)).toEqual(['clone:accepted']);
+	});
+
+	it('commits deferred worker relay operations in issue order after the outer publish', async () => {
+		const sab = createRelayRingBuffer(4096);
+		const { result, relayMessages } = await runInProductionWorker(`
+			setRelayRingWriter(new RingWriter(workerData.sab));
+			const order = [];
+			const commit = (name) => ({ relayed }) => order.push([name, relayed]);
+			const recipient = makeSocket(['trigger']);
+			attachSocket(recipient);
+			platform.authorizeDelivery((_ws, frame) => {
+				if (frame.event === 'outer') {
+					platform.publish('first', 'ev', 1, { seq: false, onCommit: commit('first') });
+					platform.relayCoalesced('second', 'ev', 2, '', { onCommit: commit('second') });
+					platform.publishBatched([{ topic: 'third', event: 'ev', data: 3, options: { seq: false } }], { onCommit: commit('third') });
+					order.push(['decided']);
+				}
+				return true;
+			});
+			platform.publish('trigger', 'outer', null, { relay: false, seq: false, onCommit: commit('outer') });
+			detachSocket(recipient);
+			return order;
+		`, { sab });
+		expect(result).toEqual([['decided'], ['outer', false], ['first', true], ['second', true], ['third', true]]);
+		expect(relayMessages).toEqual([]);
+		const received = await readSiblingRing(sab);
+		expect(received.map((frame) => frame.topic ?? frame.events[0].topic)).toEqual(['first', 'second', 'third']);
+	});
 
 	it('distinguishes committed worker-relayed, local-only (0 subs), egress-refused, and relay-ceiling-refused publish', async () => {
 		const { result, relayMessages } = await runInProductionWorker(`
@@ -652,6 +782,56 @@ describe('commit hook helpers', () => {
 		expect(allTopics).toContain('rc-topic');
 	});
 
+	it('defers all 6 lanes in exact issue order under deliveryAuthorization.deciding and skips refused ops', async () => {
+		const { result } = await runInProductionWorker(`
+			configureEgress({ windowMs: 60000, topic: { messages: 1 } }, null);
+			const events = [];
+			const codec = { capability: 'test.defer:1', schemaVersion: 1, encode() { return null; } };
+			const ws = makeSocket(['trigger'], []);
+			attachSocket(ws);
+
+			// Exhaust d-refused up front so the deferred publish on it is refused at drain time.
+			platform.publish('d-refused', 'seed', 0, { seq: false });
+
+			let ranNested = false;
+			platform.authorizeDelivery(() => {
+				if (!ranNested) {
+					ranNested = true;
+					events.push('policy:enter');
+					platform.publish('d-pub', 'e', 1, { seq: false, onCommit: (c) => events.push('commit:pub:' + c.relayed) });
+					platform.publish('d-refused', 'e', 2, { seq: false, onCommit: () => events.push('commit:refused:BUG') });
+					platform.batch([
+						{ topic: 'd-batch', event: 'e', data: 3, options: { seq: false } }
+					], { onCommit: (c) => events.push('commit:batch:' + c.index + ':' + c.relayed) });
+					platform.publishBatched([
+						{ topic: 'd-pb', event: 'e', data: 4, options: { seq: false } }
+					], { onCommit: (c) => events.push('commit:pb:' + c.index + ':' + c.relayed) });
+					platform.publishWire('d-wire', 'e', 5, codec, { seq: false, onCommit: (c) => events.push('commit:wire:' + c.relayed) });
+					platform.publishWireBatch('d-wb', 'e', [{ data: 6 }], codec, { seq: false, onCommit: (c) => events.push('commit:wb:' + c.index + ':' + c.relayed) });
+					platform.relayCoalesced('d-rc', 'e', 7, 'k', { onCommit: (c) => events.push('commit:rc:' + c.relayed) });
+					events.push('policy:exit');
+				}
+				return true;
+			});
+
+			platform.send(ws, 'trigger', 'go', {});
+			detachSocket(ws);
+			await flushTick();
+			return events;
+		`);
+
+		expect(result).toEqual([
+			'policy:enter',
+			'policy:exit',
+			'commit:pub:true',
+			'commit:batch:0:true',
+			'commit:pb:0:true',
+			'commit:wire:true',
+			'commit:wb:0:true',
+			'commit:rc:true'
+		]);
+	});
+
 	it('lets an external bus stamp processId echo suppression iff native relay committed, and never leaks refused publishes', async () => {
 		const { result } = await runInProductionWorker(`
 			configureEgress({ windowMs: 60000, topic: { messages: 2 } }, null);
@@ -847,7 +1027,7 @@ describe('commit hook helpers', () => {
 		]);
 	});
 
-	it('never re-intercepts external-bus wrappers installed on publish, batch, publishBatched, and publishWireBatch across internal delegation', async () => {
+	it('never re-intercepts external-bus wrappers installed on publish, batch, publishBatched, and publishWireBatch across internal delegation and deferred replay', async () => {
 		const { result } = await runInProductionWorker(`
 			const busLog = [];
 			const wrapperCalls = { publish: 0, batch: 0, publishBatched: 0, publishWireBatch: 0 };
@@ -899,10 +1079,20 @@ describe('commit hook helpers', () => {
 				{ topic: 'w-slow-1', event: 'e', data: 's1', options: { seq: false } },
 				{ topic: 'w-slow-2', event: 'e', data: 's2', options: { seq: false } }
 			]);
-			// 3. Direct publishWireBatch() -> must NOT re-enter wrappedPublish!
-			platform.publishWireBatch('w-dwb', 'e', [{ data: 'dwb' }], codec, { seq: false });
-			// 4. Direct publish() -> hits wrappedPublish once.
-			platform.publish('w-dp', 'e', 'dp', { seq: false });
+			// 3. Deferred replay under authorizeDelivery across publish, batch, publishBatched, publishWireBatch ->
+			//    each wrapper must run ONCE on outer entry, NEVER again on deferred replay!
+			let ran = false;
+			platform.authorizeDelivery(() => {
+				if (!ran) {
+					ran = true;
+					platform.publish('w-dp', 'e', 'dp', { seq: false });
+					platform.batch([{ topic: 'w-db', event: 'e', data: 'db', options: { seq: false } }]);
+					platform.publishBatched([{ topic: 'w-dpb', event: 'e', data: 'dpb', options: { seq: false } }]);
+					platform.publishWireBatch('w-dwb', 'e', [{ data: 'dwb' }], codec, { seq: false });
+				}
+				return true;
+			});
+			platform.send(wsPartial, 'w-trig', 'go', {});
 
 			platform.publish = origPublish;
 			platform.batch = origBatch;
@@ -915,8 +1105,8 @@ describe('commit hook helpers', () => {
 
 		expect(result.wrapperCalls).toEqual({
 			publish: 1,
-			batch: 1,
-			publishBatched: 1,
+			batch: 2,
+			publishBatched: 2,
 			publishWireBatch: 1
 		});
 		expect(result.busLog).toEqual([
@@ -924,8 +1114,10 @@ describe('commit hook helpers', () => {
 			{ lane: 'batch', topic: 'w-b2', data: 'b2', relayed: true },
 			{ lane: 'publishBatched', topic: 'w-slow-1', data: 's1', relayed: true },
 			{ lane: 'publishBatched', topic: 'w-slow-2', data: 's2', relayed: true },
-			{ lane: 'publishWireBatch', topic: 'w-dwb', data: 'dwb', relayed: true },
-			{ lane: 'publish', topic: 'w-dp', data: 'dp', relayed: true }
+			{ lane: 'publish', topic: 'w-dp', data: 'dp', relayed: true },
+			{ lane: 'batch', topic: 'w-db', data: 'db', relayed: true },
+			{ lane: 'publishBatched', topic: 'w-dpb', data: 'dpb', relayed: true },
+			{ lane: 'publishWireBatch', topic: 'w-dwb', data: 'dwb', relayed: true }
 		]);
 	});
 });
@@ -979,7 +1171,7 @@ describe('commit hook helpers', () => {
 		expect(() => p.relayCoalesced('t7', 'e', 1, 'k', { onCommit: /** @type {any} */ (123) })).toThrow(TypeError);
 	});
 
-	it('isolates throwing per-entry onCommit and skips onPublish when stateful wire.encode throws', async () => {
+	it('isolates throwing per-entry onCommit, snapshots deferred publishBatched options, and skips onPublish when stateful wire.encode throws', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const relayedFrames = [];
 		const scheduler = createScheduler();
@@ -1010,7 +1202,31 @@ describe('commit hook helpers', () => {
 			expect(pbCall).toEqual([0, 1]);
 			expect(pbPer2).toBe(1);
 
-			// 2. Throwing stateful wire.encode skips onPublish AND onCommit on publishWire and publishWireBatch!
+			// 2. Mutating options object after deferred publishBatched does not alter snapshotted onCommit.
+			const deferredCommits = [];
+			const mutableOpts = { compress: true, onCommit: (c) => deferredCommits.push(c.index) };
+			const client = app.connect();
+			try {
+				client.subscribe('defer-trigger', 1);
+				await scheduler.run();
+				await new Promise((r) => setTimeout(r, 10));
+				let ran = false;
+				p.authorizeDelivery(() => {
+					if (!ran) {
+						ran = true;
+						p.publishBatched([{ topic: 'defer-pb', event: 'e', data: 1 }], mutableOpts);
+						mutableOpts.compress = false;
+						mutableOpts.onCommit = () => { throw new Error('mutated callback must not run'); };
+					}
+					return true;
+				});
+				p.publish('defer-trigger', 'go', {});
+				expect(deferredCommits).toEqual([0]);
+			} finally {
+				client.close();
+			}
+
+			// 3. Throwing stateful wire.encode skips onPublish AND onCommit on publishWire and publishWireBatch!
 			const throwingCodec = {
 				capability: 't.throw.stateful:1',
 				schemaVersion: 1,
@@ -1037,7 +1253,7 @@ describe('commit hook helpers', () => {
 		}
 	});
 
-	it('never re-intercepts external-bus wrappers on createTestServer across batch, slow publishBatched, and publishWireBatch', async () => {
+	it('never re-intercepts external-bus wrappers on createTestServer across batch, slow publishBatched, and deferred replay', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const scheduler = createScheduler();
 		const app = createInMemoryApp({ scheduler, faultEngine: { plan: (payload) => [{ delayMs: 0, payload }] } });
@@ -1074,18 +1290,29 @@ describe('commit hook helpers', () => {
 			client.subscribe('ts-slow-1', 1);
 			await scheduler.run();
 
-			const codec = { capability: 't.wrap:1', schemaVersion: 1, encode() { return null; } };
 			p.batch([{ topic: 'ts-b', event: 'e', data: 'b1' }]);
 			p.publishBatched([
 				{ topic: 'ts-slow-1', event: 'e', data: 's1' },
 				{ topic: 'ts-slow-2', event: 'e', data: 's2' }
 			]);
-			p.publishWireBatch('ts-dwb', 'e', [{ data: 'dwb' }], codec);
-			p.publish('ts-dp', 'e', 'dp');
+
+			const codec = { capability: 't.wrap:1', schemaVersion: 1, encode() { return null; } };
+			let ran = false;
+			p.authorizeDelivery(() => {
+				if (!ran) {
+					ran = true;
+					p.publish('ts-dp', 'e', 'dp');
+					p.batch([{ topic: 'ts-db', event: 'e', data: 'db' }]);
+					p.publishBatched([{ topic: 'ts-dpb', event: 'e', data: 'dpb' }]);
+					p.publishWireBatch('ts-dwb', 'e', [{ data: 'dwb' }], codec);
+				}
+				return true;
+			});
+			origPublish.call(p, 'ts-slow-1', 'go', {});
 			client.close();
 
-			expect(wrapperCalls).toEqual({ publish: 1, batch: 1, publishBatched: 1, publishWireBatch: 1 });
-			expect(busLog).toEqual(['batch:b1', 'pb:s1', 'pb:s2', 'pwb:dwb', 'pub:dp']);
+			expect(wrapperCalls).toEqual({ publish: 1, batch: 2, publishBatched: 2, publishWireBatch: 1 });
+			expect(busLog).toEqual(['batch:b1', 'pb:s1', 'pb:s2', 'pub:dp', 'batch:db', 'pb:dpb', 'pwb:dwb']);
 		} finally {
 			await s.close();
 		}
@@ -1153,7 +1380,7 @@ describe('surface parity on Vite dev (in-memory Duplex WebSocket)', () => {
 		}
 	});
 
-	it('isolates throwing per-entry onCommit in batch and publishBatched (fast + slow) on Vite dev', async () => {
+	it('isolates throwing per-entry onCommit in batch and publishBatched (fast + slow) and snapshots deferred options on Vite dev', async () => {
 		const client = await connectInMemoryViteClient(dev);
 		try {
 			client.send({ type: 'subscribe', topic: 'v-err-s1', ref: 1 });
@@ -1186,12 +1413,28 @@ describe('surface parity on Vite dev (in-memory Duplex WebSocket)', () => {
 			], { onCommit: (c) => pbSlowCall.push(c.index) })).toThrow('v-pbs-0');
 			expect(pbSlowCall).toEqual([0, 1]);
 			expect(pbSlowPer2).toBe(1);
+			// Deferred publishBatched option snapshot under authorizeDelivery.
+			const deferredCommits = [];
+			const mutableOpts = { compress: true, onCommit: (c) => deferredCommits.push(c.index) };
+			let ran = false;
+			capturedPlatform.authorizeDelivery(() => {
+				if (!ran) {
+					ran = true;
+					capturedPlatform.publishBatched([{ topic: 'v-defer-pb', event: 'e', data: 1 }], mutableOpts);
+					mutableOpts.compress = false;
+					mutableOpts.onCommit = () => { throw new Error('mutated callback must not run'); };
+				}
+				return true;
+			});
+			capturedPlatform.publish('v-err-s1', 'go', {});
+			expect(await client.waitFor((f) => f?.topic === 'v-err-s1' && f.event === 'go')).not.toBeNull();
+			expect(deferredCommits).toEqual([0]);
 		} finally {
 			client.close();
 		}
 	});
 
-	it('never re-intercepts external-bus wrappers on Vite dev across batch, slow publishBatched, and publishWireBatch', async () => {
+	it('never re-intercepts external-bus wrappers on Vite dev across batch, slow publishBatched, and deferred replay', async () => {
 		let wrapPlatform = null;
 		const wrapDev = await bootViteDev({
 			handler: {
@@ -1230,18 +1473,30 @@ describe('surface parity on Vite dev (in-memory Duplex WebSocket)', () => {
 					return origPublishWireBatch.call(wrapPlatform, t, e, entries, w, { ...(o || {}), onCommit: compose(o?.onCommit, (c) => busLog.push('pwb:' + c.data)) });
 				};
 
-				const codec = { capability: 'v.wrap:1', schemaVersion: 1, encode() { return null; } };
 				wrapPlatform.batch([{ topic: 'vw-b', event: 'e', data: 'b1' }]);
 				wrapPlatform.publishBatched([
 					{ topic: 'vw-s1', event: 'e', data: 's1' },
 					{ topic: 'vw-s2', event: 'e', data: 's2' }
 				]);
 				expect(await client.waitFor((f) => f?.topic === 'vw-s1' && f.data === 's1')).not.toBeNull();
-				wrapPlatform.publishWireBatch('vw-dwb', 'e', [{ data: 'dwb' }], codec);
-				wrapPlatform.publish('vw-dp', 'e', 'dp');
 
-				expect(wrapperCalls).toEqual({ publish: 1, batch: 1, publishBatched: 1, publishWireBatch: 1 });
-				expect(busLog).toEqual(['batch:b1', 'pb:s1', 'pb:s2', 'pwb:dwb', 'pub:dp']);
+				const codec = { capability: 'v.wrap:1', schemaVersion: 1, encode() { return null; } };
+				let ran = false;
+				wrapPlatform.authorizeDelivery(() => {
+					if (!ran) {
+						ran = true;
+						wrapPlatform.publish('vw-dp', 'e', 'dp');
+						wrapPlatform.batch([{ topic: 'vw-db', event: 'e', data: 'db' }]);
+						wrapPlatform.publishBatched([{ topic: 'vw-dpb', event: 'e', data: 'dpb' }]);
+						wrapPlatform.publishWireBatch('vw-dwb', 'e', [{ data: 'dwb' }], codec);
+					}
+					return true;
+				});
+				origPublish.call(wrapPlatform, 'vw-s1', 'go', {});
+				expect(await client.waitFor((f) => f?.topic === 'vw-s1' && f.event === 'go')).not.toBeNull();
+
+				expect(wrapperCalls).toEqual({ publish: 1, batch: 2, publishBatched: 2, publishWireBatch: 1 });
+				expect(busLog).toEqual(['batch:b1', 'pb:s1', 'pb:s2', 'pub:dp', 'batch:db', 'pb:dpb', 'pwb:dwb']);
 			} finally {
 				client.close();
 			}

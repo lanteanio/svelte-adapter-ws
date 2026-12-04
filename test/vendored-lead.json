@@ -270,7 +270,7 @@
 		"src/egress.d.ts": "9d8bf780",
 		"src/runtime/utils/egress-account.js": "9d8bf780",
 		"src/runtime/utils/publish-options.js": "9d8bf780",
-		"src/runtime/utils/relay-streams.js": "9d8bf780",
+		"src/runtime/utils/relay-streams.js": "ca49db2bbef7369e6b0e60b6bb269521ce5e6f25",
 		"test/helpers/in-memory-vite-client.js": "9d8bf780",
 		"test/egress-ceilings.test.js": "9d8bf780",
 		"test/fixture/src/hooks.ws.egress.js": "9d8bf780",
@@ -316,6 +316,7 @@
 		"test/fixture/src/hooks.ws.delivery-auth.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
 		"test/fixture/src/hooks.ws.delivery-reentrant.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
 		"test/fixture/src/lib/server/game-fallback-probe.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
-		"test/fixture/src/lib/server/policy-publication-check.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924"
+		"test/fixture/src/lib/server/policy-publication-check.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
+		"test/publish-commit-admission.test.js": "ca49db2bbef7369e6b0e60b6bb269521ce5e6f25"
 	}
 }

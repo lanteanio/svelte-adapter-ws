@@ -271,7 +271,9 @@ continue to enforce server grants for ordinary application topics.
 External bus wrappers can relay a committed publish from its `onCommit`
 callback, and deliver an incoming bus message locally with
 `platform.deliverReceived(topic, event, data)`. The receiving worker does
-not re-relay that message. Use `platform.processId` to recognize echoes.
+not re-relay that message. Use `platform.processId` to suppress same-process
+echoes when the commit reports `relayed: true`. If the worker relay refuses
+the write, the external broker copy can still reach local siblings.
 `registerPrefixSubscribeGate(prefix, guard)` validates a namespace on the
 subscription path and can pass its logical topic to the application hook.
 

@@ -54,7 +54,7 @@ import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress,
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState } from './wire-state.js';
 import { deliverStatelessWireFanout, deliverStatefulWireBatch, encodeStatelessWirePayload } from './wire-fanout.js';
 import { registerWireCodec, getWireCodec } from './codec-registry.js';
-import { batchRelay, batchRelayCoalesced, relayBatched, willRelayPublish, willRelayCoalesced } from './relay.js';
+import { batchRelay, batchRelayCoalesced, relayBatched } from './relay.js';
 import {
 	assertClusterSequenceAuthority, assertClusterSequenceAuthorityValues,
 	assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority
@@ -461,10 +461,9 @@ function publish(topic, event, data, options) {
 		const relayed = !!(parentPort && relayOption !== false);
 		let relayAdmitted = false;
 		if (relayed) {
-			if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope);
 			// The stamped seq rides as explicit relay-frame metadata so the
 			// receiving worker never re-parses the envelope string.
-			batchRelay(topic, envelope, compress, seq);
+			relayAdmitted = batchRelay(topic, envelope, compress, seq, undefined, undefined, undefined, onCommit !== undefined);
 		}
 		if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
 		if (wsDebug) {
@@ -1269,8 +1268,7 @@ export const platform = {
 				if (excludeWs === null) counters.publishOutcomeHook?.((walked & FANOUT_REACHED) !== 0);
 				let relayAdmitted = false;
 				if (relayed) {
-					if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope, relayCap, relayEvent);
-					batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
+					relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData, onCommit !== undefined);
 				}
 				if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
 				return (walked & FANOUT_SENT) !== 0 || relayed;
@@ -1352,8 +1350,7 @@ export const platform = {
 					// single-instance path needs no cross-worker id sharing.
 					let relayAdmitted = false;
 					if (relayed) {
-						if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope, relayCap, relayEvent);
-						batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
+						relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData, onCommit !== undefined);
 					}
 					if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
 					return isRelay ? (binSent || jsonSent) : true;
@@ -1380,8 +1377,7 @@ export const platform = {
 					counters.publishOutcomeHook?.((walked & FANOUT_REACHED) !== 0);
 					let relayAdmitted = false;
 					if (relayed) {
-						if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope);
-						batchRelay(topic, envelope, compressIntent, seq);
+						relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, undefined, undefined, undefined, onCommit !== undefined);
 					}
 					if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
 					return (walked & FANOUT_SENT) !== 0 || relayed;
@@ -1414,11 +1410,9 @@ export const platform = {
 					// worker, so the codec carry would be dead IPC weight: relay the
 					// envelope alone and let the receivers take their JSON path.
 					if (payload == null) {
-						if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope);
-						batchRelay(topic, envelope, compressIntent, seq);
+						relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, undefined, undefined, undefined, onCommit !== undefined);
 					} else {
-						if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope, relayCap, relayEvent);
-						batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
+						relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData, onCommit !== undefined);
 					}
 				}
 				if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
@@ -1524,8 +1518,7 @@ export const platform = {
 			}
 			let relayAdmitted = false;
 			if (relayed) {
-				if (onCommit !== undefined) relayAdmitted = willRelayPublish(topic, envelope, relayCap, relayEvent);
-				batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData);
+				relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, relayCap, relayEvent, relayData, onCommit !== undefined);
 			}
 			if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
 			return delivered || relayed;
@@ -1905,10 +1898,9 @@ export const platform = {
 						: undefined;
 					const ev = relayCap !== undefined ? event : undefined;
 					for (let i = 0; i < count; i++) {
-						if (onCommit !== undefined) /** @type {boolean[]} */ (entryRelayed)[i] = willRelayPublish(topic, envelopes[i], relayCap, ev);
-						batchRelay(topic, envelopes[i], compressIntent, seqs[i] === 0 ? null : seqs[i], relayCap,
-							ev,
-							relayCap !== undefined ? datas[i] : undefined);
+						const committed = batchRelay(topic, envelopes[i], compressIntent, seqs[i] === 0 ? null : seqs[i], relayCap,
+							ev, relayCap !== undefined ? datas[i] : undefined, onCommit !== undefined);
+						if (onCommit !== undefined) /** @type {boolean[]} */ (entryRelayed)[i] = committed;
 					}
 				}
 				if (onCommit !== undefined) reportBatchCommits(onCommit, count, datas, entrySeqs, entryRelayed);
@@ -2268,14 +2260,12 @@ export const platform = {
 		const json = envelopeData(data);
 		if (deliveryAuthorization.deciding) {
 			deliveryAuthorization.deferOperation(() => {
-				const admitted = onCommit !== undefined ? willRelayCoalesced(topic, event, key, json) : true;
-				batchRelayCoalesced(topic, event, key, json);
+				const admitted = batchRelayCoalesced(topic, event, key, json, onCommit !== undefined);
 				if (onCommit !== undefined) onCommit({ relayed: admitted });
 			});
 			return true;
 		}
-		const admitted = onCommit !== undefined ? willRelayCoalesced(topic, event, key, json) : true;
-		batchRelayCoalesced(topic, event, key, json);
+		const admitted = batchRelayCoalesced(topic, event, key, json, onCommit !== undefined);
 		if (onCommit !== undefined) onCommit({ relayed: admitted });
 		return true;
 	},

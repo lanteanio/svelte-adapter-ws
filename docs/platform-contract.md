@@ -46,3 +46,16 @@ real-connection test compares the exported names against the running handler
 platform. After changing `Platform`, run the generator and keep the runtime
 and declaration in agreement. Consumers import this export or generate from
 it instead of maintaining another list.
+
+## Worker relay commit reports
+
+Publish commit hooks run after local admission and preserve issue order for
+work deferred by a delivery policy. Each committed entry reports `relayed`
+from the actual worker relay write. A closed ring or rejected spill backlog,
+an exceeded sender frame or name limit, and a failed structured clone report
+`false`. Single-process calls and `relay: false` also report `false`.
+
+External bus wrappers can suppress same-process echoes using
+`platform.processId` when `relayed` is true. When the worker relay refuses
+the write, the external broker copy remains eligible for local siblings.
+Native recovery handles peer loss after relay admission.

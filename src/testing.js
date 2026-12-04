@@ -2490,6 +2490,21 @@ export async function createTestServer(options = {}) {
 				// envelopes for everyone else, per-entry sender exclusion, per-entry
 				// seq/relay, poison-on-drop. A stateless codec routes per entry.
 				if (!Array.isArray(entries) || entries.length === 0) return false;
+				if (deliveryAuthorization.deciding) {
+					const captured = entries.map((entry, i) => {
+						const data = entry.data;
+						const excludeWs = entry.excludeWs;
+						const seq = resolveEntrySeq(entry.seq, i);
+						if (typeof seq === 'number') assertBatchEntrySequenceAuthority(opts);
+						else if (seq === true) assertClusterSequenceAuthorityValues(true, opts?.relay);
+						return { data, excludeWs, seq };
+					});
+					captureDeferredBodies(captured, ({ data }) => envelopeBody(topic, event, data));
+					const deferredOpts = onCommit === undefined ? opts : { ...opts, onCommit };
+					deliveryAuthorization.deferOperation(() => builtinPublishWireBatch.call(platform, topic, event, captured, wire, deferredOpts));
+					return app.numSubscribers(topic) > 0;
+				}
+				const bodies = deliveryAuthorization.armed ? deferredBodies(entries) : null;
 				// Same one-read rule as production (see platform.js publishWireBatch):
 				// a payload's toJSON runs during envelope building, so anything read
 				// out of the caller's entries afterwards could differ from what the
@@ -2560,11 +2575,12 @@ export async function createTestServer(options = {}) {
 							let per = statelessOpts;
 							// An entry's own exclusion overrides the call-level one the
 							// delegated options already carry; null is absent, as production.
-							if (statelessExcludes[i] != null || entrySeq !== undefined || entryRelayed !== null) {
+							if (statelessExcludes[i] != null || entrySeq !== undefined || entryRelayed !== null || bodies) {
 								per = { ...(statelessOpts || {}) };
 								if (statelessExcludes[i] != null) per.excludeWs = statelessExcludes[i];
 								if (entrySeq !== undefined) per.seq = entrySeq;
 								if (entryRelayed !== null) per.onCommit = (c) => { entryRelayed[i] = c.relayed; };
+								if (bodies) rememberPreparedBody(per, bodies[i]);
 							}
 							ok = builtinPublishWire.call(platform, topic, event, statelessDatas[i], wire, per) || ok;
 							committed = i + 1;
@@ -2663,7 +2679,7 @@ export async function createTestServer(options = {}) {
 								? stampSeq({ seq: true }, topicSeqs, topic)
 								: resolvedEntry;
 					seqs[i] = seq == null ? 0 : seq;
-					envs[i] = envelope(topic, event, data, seq);
+					envs[i] = bodies ? completeSerializedEnvelope(bodies[i], seq, null) : envelope(topic, event, data, seq);
 					batchWireBytes += chargeableBytes(envs[i], recipients - (exDeduct === null ? 0 : exDeduct[i]));
 				}
 				// One charge for the whole admitted batch: N logical publishes under
