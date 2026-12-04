@@ -272,7 +272,7 @@ counters.setMetricsHandler = (registry) => {
 	let mHttpRequests;
 	let hHttpDuration;
 	try {
-		const METRICS = mirrorRegistry(registry);
+		const METRICS = mirrorRegistry(registry, false);
 		if (METRICS == null) {
 			mirrorTx.rollback();
 			return;
@@ -291,6 +291,7 @@ counters.setMetricsHandler = (registry) => {
 		mirrorTx.rollback();
 		throw err;
 	}
+	mirrorTx.commit();
 	counters.httpRequestHook = mHttpRequests === undefined && hHttpDuration === undefined
 		? null
 		: (method, status, aborted, seconds) => {

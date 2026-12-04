@@ -52,8 +52,47 @@ import { diagnosticError } from '../diagnostic.js';
 export const METRIC_REGISTRATIONS_SAMPLE = '__adapter_metrics_registrations__';
 
 let registryWrapped = false;
-/** @type {WeakMap<object, any>} */
-let mirroredRegistries = new WeakMap();
+/** @typedef {(name: string, labels?: Record<string, string>, value?: number) => boolean} PluginMetricWriter */
+/** @type {PluginMetricWriter | undefined} */
+let writePluginMetric;
+
+function pluginMetricsFor(registry) {
+	const key = Symbol.for('svelte-adapter-ws.plugin-metrics');
+	/** @type {WeakMap<object, { registry?: any, counters: Map<string, any>, writers: Set<PluginMetricWriter> }>} */
+	const pluginMetrics = (/** @type {any} */ (globalThis)[key] ??= new WeakMap());
+	let state = pluginMetrics.get(registry);
+	if (state === undefined) {
+		state = { counters: new Map(), writers: new Set() };
+		pluginMetrics.set(registry, state);
+	}
+	return state;
+}
+
+function createPluginMetricWriter() {
+	/** @type {PluginMetricWriter} */
+	const write = (name, labels, value) => {
+		if (write !== writePluginMetric) return false;
+		if (SIGNALS_BY_NAME.has(name)) {
+			if (!mirror.has(name)) mirror.set(name, new Map());
+			if (value !== undefined) record(name, labels, value, false);
+		}
+		return true;
+	};
+	return write;
+}
+
+function bindPluginMetrics(registry) {
+	const state = pluginMetricsFor(registry);
+	const write = writePluginMetric ??= createPluginMetricWriter();
+	state.writers.add(write);
+	for (const name of state.counters.keys()) write(name);
+}
+
+function emitPluginMetric(state, name, labels, value) {
+	for (const write of state.writers) {
+		if (!write(name, labels, value)) state.writers.delete(write);
+	}
+}
 
 /**
  * name -> labelKey -> counter/gauge value or cumulative histogram state
@@ -189,42 +228,54 @@ export function readMetricMirror() {
 export function resetMetricMirror() {
 	mirror.clear();
 	registryWrapped = false;
-	mirroredRegistries = new WeakMap();
+	writePluginMetric = undefined;
 }
 
 /**
- * Return the mirrored wrapper for an operator registry previously wrapped by
- * `mirrorRegistry`, or `undefined` when that registry is standalone.
+ * Register plugin counters once per operator registry, even when the app
+ * and the adapter load separate copies of this module. The adapter can
+ * attach its mirror after the app has constructed a plugin.
  * @param {any} registry
  * @returns {any}
  */
-export function resolveMirroredRegistry(registry) {
-	if (registry === null || (typeof registry !== 'object' && typeof registry !== 'function')) return undefined;
-	return mirroredRegistries.get(registry);
+export function pluginMetricRegistry(registry) {
+	const state = pluginMetricsFor(registry);
+	return state.registry ??= {
+		counter(name, help, labelNames) {
+			if (state.counters.has(name)) return state.counters.get(name);
+			const instrument = containMetricInstrument(registry.counter(name, help, labelNames));
+			const counter = {
+				inc(labels, value) {
+					emitPluginMetric(state, name, labels, typeof value === 'number' ? value : 1);
+					instrument?.inc?.(labels, value);
+				}
+			};
+			state.counters.set(name, counter);
+			emitPluginMetric(state, name);
+			return counter;
+		}
+	};
 }
 
 /**
  * Snapshot mirror registration state before binding a registry so a throwing
  * `counter()` / `gauge()` / `histogram()` call during `setMetrics()` rolls back
- * any partially registered families, `mirroredRegistries`, and `registryWrapped`.
+ * any partially registered families and enable plugin mirroring only on commit.
  *
  * @param {any} [registry]
- * @returns {{ rollback(): void }}
+ * @returns {{ commit(): void, rollback(): void }}
  */
 export function beginMetricRegistration(registry) {
 	const prevWrapped = registryWrapped;
 	const existingKeys = new Set(mirror.keys());
-	const trackRegistry = registry !== null && (typeof registry === 'object' || typeof registry === 'function');
-	const prevMirrored = trackRegistry ? mirroredRegistries.get(registry) : undefined;
 	return {
+		commit() {
+			bindPluginMetrics(registry);
+		},
 		rollback() {
 			registryWrapped = prevWrapped;
 			for (const key of mirror.keys()) {
 				if (!existingKeys.has(key)) mirror.delete(key);
-			}
-			if (trackRegistry) {
-				if (prevMirrored === undefined) mirroredRegistries.delete(registry);
-				else mirroredRegistries.set(registry, prevMirrored);
 			}
 		}
 	};
@@ -243,9 +294,10 @@ export function beginMetricRegistration(registry) {
  * exposes the real one, so an app's own scrape route is untouched.
  *
  * @param {any} registry
+ * @param {boolean} [attachPlugins] False during a binding transaction.
  * @returns {any}
  */
-export function mirrorRegistry(registry) {
+export function mirrorRegistry(registry, attachPlugins = true) {
 	if (registry == null) return registry;
 	// A non-object cannot carry factories. Return null rather than the value:
 	// optional chaining short-circuits only on nullish, so handing back a string
@@ -329,7 +381,7 @@ export function mirrorRegistry(registry) {
 			};
 		});
 	}
-	mirroredRegistries.set(registry, wrapped);
+	if (attachPlugins) bindPluginMetrics(registry);
 	return wrapped;
 }
 

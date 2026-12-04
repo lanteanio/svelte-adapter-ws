@@ -426,6 +426,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Runtime metrics snapshots include attached registry instruments, including
+  smooth command evictions, after registration succeeds.
+
 - A rejected WebSocket upgrade retries with a fresh connection attempt on
   Node 22 even when the transport emits only an error event.
 

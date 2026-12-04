@@ -543,7 +543,7 @@ function bindMetricsRegistry(registry, preMirrored) {
 	};
 	const mirrorTx = preMirrored === undefined ? beginMetricRegistration(registry) : null;
 	try {
-		const METRICS = preMirrored !== undefined ? preMirrored : mirrorRegistry(registry);
+		const METRICS = preMirrored !== undefined ? preMirrored : mirrorRegistry(registry, false);
 		if (METRICS == null) {
 			mirrorTx?.rollback();
 			return;
@@ -830,6 +830,7 @@ function bindMetricsRegistry(registry, preMirrored) {
 		mirrorTx?.rollback();
 		throw err;
 	}
+	mirrorTx?.commit();
 }
 
 if (initialMirroredMetrics != null) {
