@@ -59,3 +59,12 @@ External bus wrappers can suppress same-process echoes using
 `platform.processId` when `relayed` is true. When the worker relay refuses
 the write, the external broker copy remains eligible for local siblings.
 Native recovery handles peer loss after relay admission.
+
+Call `platform.deliverReceived()` to deliver an event received through the
+external bus. It delivers to local subscribers without charging the local
+publisher or relaying the event again. Recipient delivery policy still applies.
+
+Use `platform.relayCoalesced()` for updates whose most recent value is enough.
+Sibling workers keep the latest pending value for each topic and coalescing
+key. The commit reports admission to the worker relay, and the sender worker
+can deliver its own value using `platform.sendCoalesced()`.

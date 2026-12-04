@@ -70,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Use `platform.deliverReceived()` for a message received
   from an external bus so it fans out locally without being checked against
   the publisher's egress budget or relayed again.
+- `platform.relayCoalesced()` sends a latest-value update to sibling workers.
+  Its commit hook reports whether that update entered the worker relay.
 - The `svelte-adapter-ws/egress` entry exports the egress account constructor
   and option validators. `registerPrefixSubscribeGate()` lets a namespace
   validate wire subscriptions before they reach the application hook.
@@ -466,6 +468,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page.
 
 ### Fixed
+
+- Clustered relay tracking gives streams with recent ordinal progress a
+  second chance at capacity. An evicted or ambiguous stream can still cause
+  a topic epoch reset and an explicit rehydrate signal.
 
 - Game relay frames require a string or finite number when an ID is supplied.
   A serialization failure leaves the room sequence available for the next
