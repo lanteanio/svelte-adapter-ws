@@ -1,0 +1,362 @@
+// The browser client ships inside every application bundle that imports it,
+// so what a bundler keeps from it is part of its contract. These tests bundle
+// the package the way an application's production build does - minified ESM
+// for the browser, tree-shaken, `svelte` left to the application - and pin
+// three things:
+//
+//   1. the brotli size of each entry an application typically writes, against
+//      a recorded budget;
+//   2. that an entry which never opens a connection carries none of it, one
+//      which never touches a topic carries none of the topic plane, and no
+//      bundle carries the server's observability manifest;
+//   3. that every trimmed bundle still works: run as a program, each one
+//      opens its connection, speaks the same hello, and delivers what its
+//      imports promise - including a sink codec that is the only thing an
+//      application imports besides `status`.
+//
+// The `sideEffects` declaration in package.json is checked here too: every
+// module it leaves out must have no top-level code a bundler would keep.
+
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { brotliCompressSync } from 'node:zlib';
+import { build } from 'esbuild';
+import { afterAll, describe, expect, it } from 'vitest';
+import { buildBinaryFrame } from '../src/runtime/wire.js';
+import { encodeValue } from '../src/runtime/wire-value.js';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+
+/**
+ * Bundle one application entry the way the size figures are quoted: minified
+ * ESM for the browser, `svelte` external, brotli at Node's default quality.
+ * @param {string} contents
+ */
+async function bundleForBrowser(contents) {
+	const result = await build({
+		stdin: { contents, resolveDir: root, loader: 'js' },
+		bundle: true,
+		minify: true,
+		format: 'esm',
+		platform: 'browser',
+		conditions: ['browser'],
+		external: ['svelte', 'svelte/*'],
+		write: false,
+		metafile: true,
+		outfile: 'entry.js',
+		absWorkingDir: root,
+		logLevel: 'silent'
+	});
+	const bytes = result.outputFiles[0].contents;
+	const output = Object.values(result.metafile.outputs)[0];
+	/** @type {Record<string, number>} */
+	const modules = {};
+	for (const [file, { bytesInOutput }] of Object.entries(output.inputs)) {
+		if (bytesInOutput > 0) modules[file.replaceAll('\\', '/')] = bytesInOutput;
+	}
+	return {
+		text: result.outputFiles[0].text,
+		raw: bytes.length,
+		brotli: brotliCompressSync(bytes).length,
+		modules
+	};
+}
+
+const ENTRIES = {
+	status: "import { status } from 'svelte-adapter-ws/client'; globalThis.keep = [status];",
+	connect: "import { connect } from 'svelte-adapter-ws/client'; globalThis.keep = [connect];",
+	on: "import { on } from 'svelte-adapter-ws/client'; globalThis.keep = [on];",
+	crud: "import { crud } from 'svelte-adapter-ws/client'; globalThis.keep = [crud];",
+	// svelte-realtime's shape: a namespace import whose members are read statically.
+	'namespace connect + status': "import * as client from 'svelte-adapter-ws/client'; globalThis.keep = [client.connect, client.status];",
+	full: "export * from 'svelte-adapter-ws/client';"
+};
+
+// Brotli bytes recorded for each entry (esbuild 0.28.1, pinned by the
+// lockfile, so the figures are deterministic). A bundle must stay within
+// HEADROOM_BYTES of its record in either direction: growing past it is a
+// decision to take on purpose, and shrinking past it means the record is
+// stale - lower it in the same change so the saving cannot quietly erode later.
+const HEADROOM_BYTES = 100;
+// Includes callback containment, negotiated ingress refusal, compact wire bounds,
+// subscribe-ack hooks for ordered replay recovery, and the per-attempt resolveUrl provider.
+const RECORDED = {
+	status: 6530,
+	connect: 11009,
+	on: 10353,
+	crud: 11074,
+	'namespace connect + status': 11158,
+	full: 12788
+};
+
+describe('browser client bundle size', () => {
+	for (const [name, contents] of Object.entries(ENTRIES)) {
+		it(`keeps "${name}" within ${HEADROOM_BYTES} brotli bytes of ${RECORDED[name]}`, async () => {
+			const bundle = await bundleForBrowser(contents);
+			const measured = `${name}: ${bundle.raw} raw / ${bundle.brotli} brotli, recorded ${RECORDED[name]}`;
+			expect(bundle.brotli, `${measured}; over budget`).toBeLessThanOrEqual(RECORDED[name] + HEADROOM_BYTES);
+			expect(bundle.brotli, `${measured}; smaller than recorded, update the record`).toBeGreaterThanOrEqual(RECORDED[name] - HEADROOM_BYTES);
+		});
+	}
+
+	it('leaves the server observability manifest and formatter out of every entry', async () => {
+		for (const [name, contents] of Object.entries(ENTRIES)) {
+			const { modules } = await bundleForBrowser(contents);
+			for (const file of Object.keys(modules)) {
+				expect(file, name).not.toMatch(/runtime\/(observability-manifest|diagnostic-format|transport-metrics)\.js$/);
+			}
+		}
+	});
+
+	it('keeps the connection out of an entry that never opens one', async () => {
+		const bundle = await bundleForBrowser("import { classifyCloseCode, nextReconnectDelay, setTopicManaged } from 'svelte-adapter-ws/client'; globalThis.keep = [classifyCloseCode, nextReconnectDelay, setTopicManaged];");
+		expect(bundle.text).not.toContain('WebSocket');
+		expect(bundle.text).not.toContain('hello');
+		expect(bundle.brotli).toBeLessThan(1024);
+	});
+
+	it('carries no topic plane in an entry that never touches a topic', async () => {
+		for (const contents of [
+			ENTRIES.status,
+			"import { ready, failure, denials, overloads, revoked, onRequest, bindIngress } from 'svelte-adapter-ws/client'; globalThis.keep = [ready, failure, denials, overloads, revoked, onRequest, bindIngress];"
+		]) {
+			const bundle = await bundleForBrowser(contents);
+			expect(Object.keys(bundle.modules)).toContain('src/client-connection.js');
+			expect(Object.keys(bundle.modules)).not.toContain('src/client-topics.js');
+			expect(bundle.text).not.toContain('subscribe-batch');
+			// Nor the frame state a plane would start from, nor the source-gap
+			// notice check only a receiver runs.
+			expect(bundle.text).not.toContain('wire-id');
+			expect(bundle.text).not.toContain('__realtime.gap');
+			// Nor the `features` record, which only an entry that reads it keeps.
+			expect(bundle.text).not.toContain('sourceGap');
+			// Nor the `resolveUrl` provider machinery, which only `connect()` wires.
+			expect(bundle.text).not.toContain('url-provider');
+			expect(bundle.text).not.toContain('resolveUrl');
+		}
+	});
+
+	it('leaves resolveUrl out of entries that never import connect', async () => {
+		for (const name of ['status', 'on', 'crud']) {
+			const bundle = await bundleForBrowser(ENTRIES[name]);
+			expect(bundle.text, name).not.toContain('url-provider');
+			expect(bundle.text, name).not.toContain('resolveUrl');
+		}
+	});
+
+	it('links the topic plane through every export that needs it', async () => {
+		for (const name of ['connect', 'on', 'crud', 'lookup', 'latest', 'count', 'once', 'onDerived', 'registerWireCodec']) {
+			const bundle = await bundleForBrowser(`import { ${name} } from 'svelte-adapter-ws/client'; globalThis.keep = [${name}];`);
+			// Only the plane itself sends a subscribe-batch; client-topics.js can
+			// be present for makeScan or managedTopics without the plane.
+			expect(bundle.text, name).toContain('subscribe-batch');
+		}
+	});
+
+	it('adds nothing to a bundle that imports the client only for its side effects', async () => {
+		const bundle = await bundleForBrowser("import 'svelte-adapter-ws/client';");
+		expect(bundle.text.trim()).toBe('');
+	});
+});
+
+describe('the sideEffects declaration', () => {
+	/** @param {string} dir @returns {string[]} */
+	function modules(dir) {
+		return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+			const file = path.join(dir, entry.name);
+			return entry.isDirectory() ? modules(file) : file.endsWith('.js') ? [file] : [];
+		});
+	}
+
+	/** @param {string} pattern */
+	function matcher(pattern) {
+		const body = pattern.replace(/^\.\//, '').split('**').map((part) => part.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')).join('.*');
+		return new RegExp('^' + body + '$');
+	}
+
+	const declared = pkg.sideEffects.map(matcher);
+	const undeclared = modules(path.join(root, 'src'))
+		.map((file) => path.relative(root, file).replaceAll('\\', '/'))
+		.filter((file) => !declared.some((re) => re.test(file)));
+
+	it('declares side effects for everything but the browser client modules', () => {
+		expect(undeclared.sort()).toEqual([
+			'src/client-connection.js',
+			'src/client-diagnostic.js',
+			'src/client-runtime.js',
+			'src/client-store.js',
+			'src/client-topics.js',
+			'src/client.js'
+		]);
+	});
+
+	it('leaves out only modules with no top-level code a bundler keeps', async () => {
+		for (const file of undeclared) {
+			const absolute = path.join(root, file);
+			// Bundle a bare import of the module alone, every import of its own
+			// external, and resolve it through a plugin so the package.json
+			// declaration under test does not decide the answer.
+			const result = await build({
+				stdin: { contents: `import ${JSON.stringify(absolute.replaceAll('\\', '/'))};`, resolveDir: root, loader: 'js' },
+				bundle: true,
+				format: 'esm',
+				platform: 'neutral',
+				minifySyntax: true,
+				write: false,
+				logLevel: 'silent',
+				plugins: [{
+					name: 'isolate',
+					setup(b) {
+						b.onResolve({ filter: /.*/ }, (args) => args.importer === '<stdin>'
+							? { path: absolute, sideEffects: true }
+							: { path: args.path, external: true });
+					}
+				}]
+			});
+			const kept = result.outputFiles[0].text
+				.split('\n')
+				.filter((line) => line.trim() !== '' && !/^\s*(import|export)\b/.test(line) && !/^\s*\/\//.test(line));
+			expect(kept, file).toEqual([]);
+		}
+	});
+
+	it('keeps a plugin client that registers its codec on import', async () => {
+		const bundle = await bundleForBrowser("import 'svelte-adapter-ws/plugins/cursor/client';");
+		expect(bundle.text).toContain('__cursor:');
+	});
+});
+
+describe('trimmed bundles run', () => {
+	const dir = mkdtempSync(path.join(tmpdir(), 'client-bundles-'));
+	afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+	// A fake socket and a page: every scenario drives the client exactly as a
+	// browser would, through the WebSocket events, and prints what it saw.
+	const PRELUDE = `
+		const sockets = [];
+		globalThis.WebSocket = class FakeSocket {
+			static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3;
+			constructor(url) { this.url = url; this.readyState = 0; this.sent = []; sockets.push(this); }
+			send(data) { this.sent.push(typeof data === 'string' ? data : Array.from(data)); }
+			close() { this.readyState = 3; }
+		};
+		const listeners = { addEventListener() {}, removeEventListener() {} };
+		globalThis.window = { ...listeners, location: { protocol: 'http:', host: 'app.test', origin: 'http://app.test' } };
+		globalThis.document = { ...listeners, hidden: false };
+		const open = (sock) => { sock.readyState = 1; sock.onopen(); };
+		const frame = (sock, value) => sock.onmessage({ data: JSON.stringify(value) });
+		const binary = (sock, bytes) => sock.onmessage({ data: new Uint8Array(bytes).buffer });
+		const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+		const hello = (sock) => JSON.parse(sock.sent.find((m) => typeof m === 'string' && m.includes('"hello"'))).caps;
+		const report = (value) => { console.log(JSON.stringify(value)); process.exit(0); };
+	`;
+
+	/** @param {string} name @param {string} contents */
+	async function run(name, contents) {
+		const result = await build({
+			stdin: { contents: PRELUDE + contents, resolveDir: root, loader: 'js' },
+			bundle: true,
+			minify: true,
+			format: 'esm',
+			platform: 'node',
+			write: false,
+			logLevel: 'silent'
+		});
+		const file = path.join(dir, name + '.mjs');
+		writeFileSync(file, result.outputFiles[0].text);
+		const out = execFileSync(process.execPath, [file], { encoding: 'utf8', timeout: 20000 });
+		return { report: JSON.parse(out.trim().split('\n').pop()), text: result.outputFiles[0].text };
+	}
+
+	const CAPS = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1'];
+
+	it('reports status from a bundle that imports only status, with the full hello', async () => {
+		const { report, text } = await run('status', `
+			import { status } from 'svelte-adapter-ws/client';
+			const seen = [];
+			status.subscribe((value) => seen.push(value));
+			const sock = sockets[0];
+			open(sock);
+			// Frames for the topic plane arrive and are dropped without error.
+			frame(sock, { topic: 'room', event: 'message', data: 1, seq: 1 });
+			frame(sock, { type: 'batch', events: [{ topic: 'room', event: 'message', data: 2 }] });
+			frame(sock, { type: 'lease-ok' });
+			frame(sock, { type: 'lease', count: 8, ttlMs: 1000 });
+			frame(sock, { type: 'wire-id', topic: 'room', id: 1 });
+			binary(sock, [3, 1, 1, 0, 9]);
+			sock.readyState = 3;
+			sock.onclose({ code: 4401, reason: 'denied' });
+			report({ seen, caps: hello(sock), url: sock.url });
+		`);
+		expect(text).not.toContain('subscribe-batch');
+		expect(report.caps).toEqual(CAPS);
+		expect(report.url).toBe('ws://app.test/ws');
+		expect(report.seen).toEqual(['connecting', 'open', 'failed']);
+	});
+
+	it('decodes frames for a sink codec registered next to status, with nothing else imported', async () => {
+		const { report } = await run('sink', `
+			import { registerWireCodec, status } from 'svelte-adapter-ws/client';
+			const applied = [];
+			registerWireCodec('__sink:', {
+				capability: 'sink.test:1',
+				sink: true,
+				decode(payload, state, schemaVersion, seq, topic) { applied.push({ topic, seq, schemaVersion, payload: Array.from(payload) }); }
+			});
+			status.subscribe(() => {});
+			const sock = sockets[0];
+			open(sock);
+			frame(sock, { type: 'wire-id', topic: '__sink:doc', id: 7 });
+			binary(sock, [3, 2, 7, 5, 1, 2, 3]);
+			report({ applied, caps: hello(sock) });
+		`);
+		expect(report.caps).toEqual([...CAPS, 'sink.test:1']);
+		expect(report.applied).toEqual([{ topic: '__sink:doc', seq: 5, schemaVersion: 2, payload: [1, 2, 3] }]);
+	});
+
+	it('subscribes and delivers from a bundle that imports only on', async () => {
+		const { report } = await run('on', `
+			import { on } from 'svelte-adapter-ws/client';
+			const events = [];
+			const room = on('room');
+			const sock = sockets[0];
+			open(sock);
+			room.subscribe((value) => { if (value) events.push([value.event, value.data, value.seq ?? null]); });
+			await tick();
+			frame(sock, { topic: 'room', event: 'message', data: 'a', seq: 1 });
+			frame(sock, { type: 'batch', events: [{ topic: 'room', event: 'message', data: 'b', seq: 2 }] });
+			// The binary game lane: a value-codec [event, data] payload on an announced id.
+			frame(sock, { type: 'wire-id', topic: 'room', id: 4 });
+			binary(sock, ${JSON.stringify(Array.from(buildBinaryFrame(0, 4, 3, encodeValue(['message', 'c']))))});
+			report({ events, subscribe: sock.sent.filter((m) => typeof m === 'string' && m.includes('"subscribe"')).map((m) => JSON.parse(m)) });
+		`);
+		expect(report.subscribe).toEqual([{ type: 'subscribe', topic: 'room', ref: 1 }]);
+		expect(report.events).toEqual([['message', 'a', 1], ['message', 'b', 2], ['message', 'c', 3]]);
+	});
+
+	it('gives connect() the whole connection surface through a namespace import', async () => {
+		const { report } = await run('namespace', `
+			import * as client from 'svelte-adapter-ws/client';
+			const connection = client.connect({ url: 'ws://app.test/live' });
+			const surface = ['on', 'subscribe', 'unsubscribe', 'events', 'send', 'sendQueued', 'sendSerialized', 'onRequest', 'close', '_onLeaseDegraded', '_onEvent', '_release']
+				.filter((key) => connection[key] === undefined);
+			const statuses = [];
+			client.status.subscribe((value) => statuses.push(value));
+			const sock = sockets[0];
+			open(sock);
+			const seen = [];
+			connection.on('feed').subscribe((value) => { if (value) seen.push(value.data); });
+			await tick();
+			frame(sock, { topic: 'feed', event: 'item', data: 42 });
+			report({ missing: surface, statuses, seen, caps: hello(sock) });
+		`);
+		expect(report.missing).toEqual([]);
+		expect(report.statuses).toEqual(['connecting', 'open']);
+		expect(report.seen).toEqual([42]);
+		expect(report.caps).toEqual(CAPS);
+	});
+});

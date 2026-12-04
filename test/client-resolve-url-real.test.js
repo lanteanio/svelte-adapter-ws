@@ -54,7 +54,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 			const parsed = new URL(req.url, 'http://127.0.0.1');
 			const ticket = parsed.searchParams.get('ticket');
 			if (!ticket || !validTickets.has(ticket)) {
-				rejectedUpgrades.push(ticket);
+				rejectedUpgrades.push({ ticket, key: req.headers['sec-websocket-key'] });
 				socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
 				socket.destroy();
 				return;
@@ -128,8 +128,12 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 		// Drop socket #1 -> attempt 2 presents spent ticket -> real 401 -> generic 1006 -> attempt 3 mints fresh ticket!
 		connectedSockets[0].close(1012, 'restart');
 		await waitFor(() => connectedSockets.length === 2);
-		expect(rejectedUpgrades.length).toBeGreaterThanOrEqual(1);
-		expect([...new Set(rejectedUpgrades)]).toEqual([spentCopy]);
+		expect(rejectedUpgrades.length).toBeGreaterThan(0);
+		const rejectedKey = rejectedUpgrades[0].key;
+		expect(rejectedKey).toMatch(/^[A-Za-z0-9+/]{22}==$/);
+		// A transport retry can repeat an upgrade with the same handshake key.
+		// A second WebSocket connection generates a new key and must fail this check.
+		for (const rejected of rejectedUpgrades) expect(rejected).toEqual({ ticket: spentCopy, key: rejectedKey });
 		expect(attempts).toHaveLength(3);
 		expect(attempts[1].lastCloseCode).toBe(1012);
 		expect(attempts[2].lastCloseCode).toBe(1006);

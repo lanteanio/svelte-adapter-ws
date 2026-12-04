@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `platform.setMetrics(registry)` attaches adapter instruments to an
   application-owned registry and replays buffered upgrade refusal counts.
 
+- The browser client accepts an async `resolveUrl` provider for per-attempt
+  WebSocket credentials. Opt in to `refreshOnUnauthorized` to refresh on a
+  `4401` close. The client also reports revocations and source gaps through
+  its connection and topic stores.
+- Clients that negotiate `liveness:1` can detect a quiet connection whose
+  network path has failed and reconnect with resume.
+
 - SvelteKit 3 build and development support. The peer range accepts
   `@sveltejs/kit` 3, the adapter can be passed to `sveltekit()` in the Vite
   configuration, and SvelteKit 3 builds use the builder-generated server
@@ -1151,6 +1158,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.0.1] - 2026-09-22
 
 ### Added
+
+- `platform.setMetrics(registry)` attaches adapter instruments to an
+  application-owned registry and replays buffered upgrade refusal counts.
 
 - `docs/errors.md` opens with the two indexes an operator reads it for: a
   row per stable id carrying the code or event and the start of the printed

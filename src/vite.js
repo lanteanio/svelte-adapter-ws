@@ -15,6 +15,7 @@ import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDefe
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
+import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import {
 	assertWireSubscribeAuthorization,
@@ -3486,6 +3487,7 @@ export default function uws(options = {}) {
 										if (typeof msg.caps[i] === 'string') caps.add(msg.caps[i]);
 									}
 									ud[WS_CAPS] = caps;
+									if (caps.has(LIVENESS_CAP)) sendControlV(ws, LIVENESS_FRAME);
 									// Opt-in arm for internal flow control, mirroring
 									// the production handler. Only the first hello
 									// allocates the slot and emits the first window;
@@ -3503,6 +3505,10 @@ export default function uws(options = {}) {
 										sendControlV(ws, ingressOkFrame());
 									}
 								}
+								return;
+							}
+							if (msg.type === 'liveness' && isLivenessProbe(buf, userData[WS_CAPS])) {
+								sendControlV(ws, LIVENESS_FRAME);
 								return;
 							}
 							if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {

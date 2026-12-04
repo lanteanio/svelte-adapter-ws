@@ -23,6 +23,7 @@ import {
 } from '../utils/ws-symbols.js';
 import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../utils/caps.js';
 import { LEAVE_CLOSE_CODE } from '../utils/close-contract.js';
+import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './liveness.js';
 import {
 	carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook,
 	deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked,
@@ -1985,6 +1986,7 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				// counts follow the diff.
 				capCounts.adjust(userData[WS_CAPS], caps);
 				userData[WS_CAPS] = caps;
+				if (caps.has(LIVENESS_CAP)) sendControl(facade, LIVENESS_FRAME);
 				// Opt-in confirm for binary ingress (mirror of lease-ok).
 				if (caps.has(WIRE_INGRESS_CAP)) {
 					sendControl(facade, ingressOkFrame());
@@ -2003,6 +2005,10 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 					sendControl(facade, leaseGrantFrame(grantCount, DEFAULT_GRANT.ttlMs));
 				}
 				if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] hello caps=%o', [...caps]);
+				return;
+			}
+			if (msg.type === 'liveness' && isLivenessProbe(buf, userData[WS_CAPS])) {
+				sendControl(facade, LIVENESS_FRAME);
 				return;
 			}
 			if (msg.type === 'reply' && (typeof msg.ref === 'number' || typeof msg.ref === 'string')) {

@@ -605,6 +605,53 @@ perform recovery. A concurrency-limited frame may wait only in the configured
 bounded queue; once that queue is full, later frames receive `queue_full`
 immediately.
 
+### 3.12 Liveness (optional)
+
+| Frame | Dir | Shape |
+|---|---|---|
+| `liveness` | both | `{"type":"liveness"}` |
+
+**Wire status:** provisional (see Meta). The token, the frame and the rules
+below can still change before they freeze; an implementer that ships them
+tracks this line.
+
+A client that advertises `liveness:1` in `hello.caps` receives one `liveness`
+frame right after that `hello`: the server's confirmation that it answers
+probes. From then on the client MAY send `liveness` at any time, and the server
+answers each one with a `liveness` frame of its own. A re-sent `hello` that
+still carries the token is confirmed again; a client treats a confirmation it
+already holds as a no-op. A re-sent `hello` without the token replaces the set
+(3.1), so the server stops answering; a client MUST NOT drop the token from a
+re-sent `hello` while it still probes.
+
+The probe is the exact 19-byte text frame `{"type":"liveness"}`: no other
+field, no whitespace, no escape. A client MUST send it in exactly that form. Any
+other frame whose `type` is `liveness` - one with further fields, or spelled
+differently - is not a probe: the server forwards it to the application message
+handler unchanged (section 1.4) and does not answer it. The same holds for every
+frame from a connection that did not negotiate the token, and the server never
+sends a `liveness` frame to one. A client MUST NOT probe before it holds the
+confirmation for the current connection; like every capability the token is
+connection-scoped (section 2), so a reconnect learns it again.
+
+The answer is a core control frame, outside established-message admission
+(3.11) and flow control (3.6), and the server keeps no state for it: a probe
+costs one small frame in each direction.
+
+The reference client probes a socket that has received nothing for an idle
+window it draws once per connection between 30 and 35 seconds, and drops it
+without waiting for a closing handshake when no inbound frame of any kind
+arrives within 15 seconds of the probe; any frame counts as the answer. It does
+not condemn a socket on a budget its own timers did not keep (a throttled
+background page asks again instead). It gives a probe queued behind outbound
+data more time while that data visibly drains, and at most three further
+budgets while it does not (the application keeps writing to a path that may be
+dead). Those numbers are the reference client's, not a requirement. A client
+chooses its own cadence and SHOULD probe only a socket that has been quiet for
+several seconds, with a per-connection spread so the quiet subscribers of one
+broadcast do not probe in the same instant; the probes then stay a negligible
+share of a server's traffic.
+
 ---
 
 ## 4. The data-event envelope
@@ -648,7 +695,7 @@ handshake - capability is connection-level and one-directional (the client
 declares what it can decode; the server honours it or falls back to JSON).
 
 The reference client assembles `caps` as `["batch", "lease", "wire.ingress:1",
-"game.fanout:1", "relay.resync:1"]` plus every token each registered wire codec
+"game.fanout:1", "relay.resync:1", "liveness:1"]` plus every token each registered wire codec
 can decode.
 
 ### 5.1 Capability registry
@@ -2219,6 +2266,18 @@ the transport itself also closes.
 | `0x02` | `RECORD_TOO_LARGE` | A decoded inner message length exceeded the receiver's own limit (15.1; deployment-configurable, 1 MiB absent configuration, never below 125 bytes - a sender within the unnegotiated 1 MiB bound may still exceed a lowered limit, and refusing it is conforming), or a sender held a message larger than it may emit (15.1), or a server's recovery hold outlasted its bound (15.1). |
 | `0x03` | `PROTOCOL_ERROR` | Record framing or body was malformed: a bad prefix (including one over 5 bytes), an unknown `kind` byte, an invalid-UTF-8 text record, a malformed close record or bytes after one, or FIN inside a record (15.1, 15.4, 15.6). A malformed inner message is handled as on WebSocket instead. |
 | `0x04` | `SLOW_CONSUMER` | Pending unsent message bytes would exceed this endpoint's own per-session bound (15.6; at least 1 MiB, and at least the largest record this endpoint may itself emit), or pending records would exceed its optional record bound (at least 65,536); also the combined bound of an endpoint whose stack reports only acknowledgement (at least 2 MiB), and a peer withholding acknowledgement until the pending bounds fill (15.6). |
+
+### C.7 Application close code registry
+
+Close codes in the 3000-4999 range that this protocol gives a meaning. A peer
+that does not know one treats it as any other close of that code.
+
+| Code | Sent by | Meaning |
+|---|---|---|
+| `4401` | server | Unauthorized; terminal (3.7). |
+| `4403` | server | Forbidden; terminal (3.7). A revocation carries one reason token: `session_revoked`, `user_banned`, `tenant_suspended`, `replaced`, `policy` (3.7; tokens added in 0.6.0-next.97). |
+| `4410` | client | Leave: the user ended the session on purpose (3.7; added in 0.6.0-next.97). |
+| `4429` | server | Throttled; reconnect on a slower schedule (3.7). |
 
 ---
 

@@ -45,7 +45,7 @@ does not resolve, or if this package declares a subpath the lead does not.
 |---|---|---|---|---|
 | `svelte-adapter-ws` | SvelteKit adapter and build output | Node build | supported | none |
 | `svelte-adapter-ws/upgrade-response` | WebSocket 101 response headers | Node runtime | supported | none |
-| `svelte-adapter-ws/connection` | Stable connection identity | Node runtime | supported | none |
+| `svelte-adapter-ws/connection` | Connection identity and close contract | Node runtime | supported | none |
 | `svelte-adapter-ws/subscriptions` | Accounted topic membership for plugins | Node runtime | supported | none |
 | `svelte-adapter-ws/egress` | Publish-egress ledger and option validation for external buses | Node runtime | supported | none |
 | `svelte-adapter-ws/platform-contract` | Authoritative public platform member inventory | Universal | supported | none |
@@ -81,6 +81,12 @@ does not resolve, or if this package declares a subpath the lead does not.
 | `svelte-adapter-ws/plugins/smooth/random` | Shared deterministic random stream | Browser/Node | supported | none |
 | `svelte-adapter-ws/plugins/webhooks` | SSRF-gated webhook delivery | Node runtime | supported | none |
 <!-- public-entry-points:end -->
+
+For short-lived upgrade credentials, pass `resolveUrl` to `connect()` to get a
+fresh WebSocket URL on each attempt. Set `refreshOnUnauthorized` to retry a
+`4401` close with fresh credentials. A `4403` revocation stays terminal. See
+[Connection URL providers](docs/connection-url-provider.md) for the provider
+contract and single-use ticket examples.
 
 `parseDiagnostic` from `svelte-adapter-ws/observability` recognizes the shared
 legacy prefix inventory in [docs/legacy-diagnostic-prefixes.v1.json](docs/legacy-diagnostic-prefixes.v1.json).

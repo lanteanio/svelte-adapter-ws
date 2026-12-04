@@ -175,6 +175,27 @@
 		"docs",
 		"examples"
 	],
+	"sideEffects": [
+		"./src/runtime/**",
+		"./src/plugins/**",
+		"./src/build-config.js",
+		"./src/build-rollup-lifecycle.js",
+		"./src/config-guards.js",
+		"./src/connection.js",
+		"./src/dev-dashboard.js",
+		"./src/egress.js",
+		"./src/index.js",
+		"./src/observability.js",
+		"./src/platform-contract.js",
+		"./src/safe-url.js",
+		"./src/sim.js",
+		"./src/static-scan.js",
+		"./src/subscriptions.js",
+		"./src/testing.js",
+		"./src/trace-context.js",
+		"./src/upgrade-response.js",
+		"./src/vite.js"
+	],
 	"scripts": {
 		"probe": "node probe/ws-api-facts.mjs",
 		"drill:respawner": "node scripts/drill-respawner.js",

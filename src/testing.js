@@ -13,6 +13,7 @@ import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDefe
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
+import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { ALLOW_HEADER, FORBIDDEN_METHODS, upgradeTurn, endOpenTurns, applyShouldUpgradeCallback, missesHost, sendHost400, answerExpectations, refuseUnparsedForbiddenMethods, bodylessLength, resumeAfterDeclinedUpgrade, send400, send505, servePipelined, acceptsRequestLine, stageHeaders, assertWritableStatus, assertResponseStatus, takesWebSocketRoute } from './runtime/handler/http-helpers.js';
@@ -4279,6 +4280,7 @@ export async function createTestServer(options = {}) {
 							const helloUd = ws.getUserData();
 							capCountsT.adjust(helloUd[WS_CAPS], caps);
 							helloUd[WS_CAPS] = caps;
+							if (caps.has(LIVENESS_CAP)) sendControlT(ws, LIVENESS_FRAME);
 							// Opt-in arm for internal flow control, mirroring the
 							// production handler. Only the first hello allocates
 							// the slot and emits the first window; absence of the
@@ -4300,6 +4302,10 @@ export async function createTestServer(options = {}) {
 							if (caps.has(WIRE_INGRESS_CAP)) {
 								sendControlT(ws, ingressOkFrame());
 							}
+							return;
+						}
+						if (msg.type === 'liveness' && isLivenessProbe(message, ws.getUserData()[WS_CAPS])) {
+							sendControlT(ws, LIVENESS_FRAME);
 							return;
 						}
 						if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {
