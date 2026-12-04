@@ -189,7 +189,6 @@
 		"./src/platform-contract.js",
 		"./src/safe-url.js",
 		"./src/sim.js",
-		"./src/sim-delivery-conformance.js",
 		"./src/static-scan.js",
 		"./src/subscriptions.js",
 		"./src/testing.js",
