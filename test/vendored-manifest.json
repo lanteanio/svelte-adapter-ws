@@ -596,10 +596,30 @@
 		"file": "src/plugins/session/server.js"
 	},
 	{
-		"file": "src/plugins/smooth/cell-codec.js"
+		"file": "src/plugins/smooth/cell-codec.js",
+		"adaptations": [
+			{
+				"lead": "\nimport { ByteWriter, ByteReader } from '../../runtime/wire.js';\n\n/**\n",
+				"ours": "\nimport { ByteWriter, ByteReader } from '../../runtime/wire.js';\nimport { readPluginOptions, assertBooleanOption } from '../_shared/options.js';\n\nconst WIRE_OPTION_KEYS = new Set(['binary']);\n\n/**\n"
+			},
+			{
+				"lead": " */\nexport function createCellWireCodec(options = {}) {\n\tif (options.binary === false) return null;\n\treturn {\n",
+				"ours": " */\nexport function createCellWireCodec(options = {}) {\n\toptions = readPluginOptions(options ?? {}, {\n\t\tfactory: 'createCellWireCodec', types: 'createCellWireCodec options', known: WIRE_OPTION_KEYS\n\t});\n\tassertBooleanOption('smooth cells: binary', options.binary);\n\tif (options.binary === false) return null;\n\treturn {\n"
+			}
+		]
 	},
 	{
-		"file": "src/plugins/smooth/client.d.ts"
+		"file": "src/plugins/smooth/client.d.ts",
+		"adaptations": [
+			{
+				"lead": "\t/** The shared simulation step (the same module the server applies). */\n\tapply: SmoothApply<State, Command>;\n\t/** The local entity's starting state. */\n\tinitial: State;\n\t/** The injected transport (generated send paths, or a harness script). */\n",
+				"ours": "\t/** The shared simulation step (the same module the server applies). */\n\tapply: SmoothApply<State, Command>;\n\t/** The local entity's starting state. Null is preserved as application state. */\n\tinitial: State;\n\t/** The injected transport (generated send paths, or a harness script). */\n"
+			},
+			{
+				"lead": "\t */\n\tresumeEaseMs?: number;\n\t/** Maximum command flushes per second (default 60 - one per frame). */\n\tcmdRate?: number;\n\t/**\n",
+				"ours": "\t */\n\tresumeEaseMs?: number;\n\t/**\n\t * Maximum command flushes per second (default 60). Zero disables pacing.\n\t * A positive rate must give an interval (1000 / cmdRate) of at most 2147483647 ms.\n\t */\n\tcmdRate?: number;\n\t/**\n"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/smooth/client.js",
@@ -631,6 +651,22 @@
 			{
 				"lead": "\t\t */\n\t\tonEvent(cb) {\n\t\t\teventCb = cb;\n\t\t},\n\n",
 				"ours": "\t\t */\n\t\tonEvent(cb) {\n\t\t\teventCb = cb ? containSubscriber(cb) : null;\n\t\t},\n\n"
+			},
+			{
+				"lead": "import { SMOOTH_CAPABILITY, SMOOTH_TOPIC_PREFIX, SmoothDecodeDict, decodeSmooth, SMOOTH_COMMAND_CAPABILITY, SMOOTH_COMMAND_SCHEMA_VERSION, encodeSmoothCommandBatch } from './codec.js';\nimport { CELL_CAPABILITY, CELL_TOPIC_PREFIX, decodeCell } from './cell-codec.js';\n\n// The deterministic generator the predictor seeds per command, re-exported so\n",
+				"ours": "import { SMOOTH_CAPABILITY, SMOOTH_TOPIC_PREFIX, SmoothDecodeDict, decodeSmooth, SMOOTH_COMMAND_CAPABILITY, SMOOTH_COMMAND_SCHEMA_VERSION, encodeSmoothCommandBatch } from './codec.js';\nimport { CELL_CAPABILITY, CELL_TOPIC_PREFIX, decodeCell } from './cell-codec.js';\nimport { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';\n\nconst OPTION_KEYS = new Set([\n\t'apply', 'initial', 'transport', 'computeError', 'errorThreshold', 'smoothTimeMs',\n\t'windowCap', 'windowMaxAgeMs', 'interpolationMs', 'extrapolateMs', 'snapGapMs',\n\t'snapSpeedPerSec', 'stallMs', 'resumeEaseMs', 'cmdRate', 'wire'\n]);\nconst NULL_STATE_KEYS = new Set(['initial']);\nconst WIRE_OPTION_KEYS = new Set(['state', 'command']);\n\n// The deterministic generator the predictor seeds per command, re-exported so\n"
+			},
+			{
+				"lead": "\n/**\n * Validate one wire codec pair: undefined means \"off\" (null), anything else\n * must carry pack and unpack functions.\n * @param {any} pair @param {string} label\n */\nfunction checkWirePair(pair, label) {\n\tif (pair === undefined) return null;\n\tif (pair === null || typeof pair !== 'object' || typeof pair.pack !== 'function' || typeof pair.unpack !== 'function') {\n\t\tthrow new Error('smooth: ' + label + ' must be { pack(value), unpack(packed) }');\n\t}\n",
+				"ours": "\n/**\n * Validate one wire codec pair: null or undefined means \"off\", anything else\n * must carry pack and unpack functions.\n * @param {any} pair @param {string} label\n */\nfunction checkWirePair(pair, label) {\n\tif (pair == null) return null;\n\tif (typeof pair !== 'object' || typeof pair.pack !== 'function' || typeof pair.unpack !== 'function') {\n\t\tthrow new Error('smooth: ' + label + ' must be { pack(value), unpack(packed) }');\n\t}\n"
+			},
+			{
+				"lead": "\t\tthrow new Error('smooth: an options object with apply and initial is required');\n\t}\n\tif (typeof options.apply !== 'function') {\n\t\tthrow new Error('smooth: apply must be the shared (state, command, ctx) => state function');\n",
+				"ours": "\t\tthrow new Error('smooth: an options object with apply and initial is required');\n\t}\n\toptions = readPluginOptions(options, {\n\t\tfactory: 'createSmoothChannel',\n\t\ttypes: 'SmoothChannelOptions in svelte-adapter-ws/plugins/smooth/client',\n\t\tknown: OPTION_KEYS,\n\t\tnested: { wire: WIRE_OPTION_KEYS },\n\t\tpreserveNull: NULL_STATE_KEYS\n\t});\n\tif (typeof options.apply !== 'function') {\n\t\tthrow new Error('smooth: apply must be the shared (state, command, ctx) => state function');\n"
+			},
+			{
+				"lead": "\tconst cmdRate = options.cmdRate === undefined ? 60 : options.cmdRate;\n\tconst minFlushMs = cmdRate > 0 ? 1000 / cmdRate : 0;\n\n\t// Frame-arrival stall: a remote blackout (frames stopped while the socket\n",
+				"ours": "\tconst cmdRate = options.cmdRate === undefined ? 60 : options.cmdRate;\n\tconst minFlushMs = cmdRate > 0 ? 1000 / cmdRate : 0;\n\tassertTimerCeiling('smooth: command flush interval (1000 / cmdRate)', minFlushMs);\n\n\t// Frame-arrival stall: a remote blackout (frames stopped while the socket\n"
 			}
 		]
 	},

@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the configured grace period.
 - Smooth authorities expose per-queue eviction statistics, callbacks and
   metrics. `queueCap` now rejects non-positive and non-integer values.
+- Smooth channels report unknown wire options, preserve null initial state,
+  and reject command rates that would overflow the scheduling interval.
 - CRDT replicas enforce per-update and retained document byte budgets for
   client updates, cluster updates, and persistence loads. The default document
   cap is 1 MiB and the default client update cap is 256 KiB.
