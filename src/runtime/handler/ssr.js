@@ -29,6 +29,7 @@ const MAX_SSR_DEDUP_BODY = 512 * 1024;
 // receive throughput of 16 KiB/s.
 const RECEIVE_DEADLINE_MS = 10_000;
 const RECEIVE_REFRESH_BYTES = 160 * 1024;
+const RESPONSE_DRAIN_TIMEOUT_MS = 30_000;
 
 /**
  * @typedef {{ status: number, statusText: string, headers: [string, string][], body: Uint8Array }} SharedResponse
@@ -369,8 +370,15 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 			const accepted = res.write(value);
 			releaseTurnIfFull(res);
 			if (!accepted) {
-				const drained = await waitForDrain(res, 30000);
-				if (!drained) break;
+				const drained = await waitForDrain(res, RESPONSE_DRAIN_TIMEOUT_MS);
+				if (!drained) {
+					if (!state.aborted) {
+						state.closedByServer = true;
+						res.destroy();
+						streaming = false;
+					}
+					break;
+				}
 				if (state.aborted) break;
 			}
 		}
@@ -417,6 +425,14 @@ function cut(res) {
 		// response normally would write a terminating chunk for a truncated body.
 		if (!res.destroyed) while (res.writableCorked > 0) res.uncork();
 		if (!socket.destroyed) while (socket.writableCorked > 0) socket.uncork();
+		if (!socket.destroyed && socket.writableLength > 0) {
+			// Close after pending transport writes without ending the HTTP body.
+			const timer = setTimer(() => socket.destroy(), RESPONSE_DRAIN_TIMEOUT_MS);
+			timer.unref?.();
+			socket.once('close', () => clearTimer(timer));
+			socket.destroySoon();
+			return;
+		}
 	}
 	res.destroy();
 }
