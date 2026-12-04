@@ -1510,6 +1510,16 @@ export interface Platform {
 	 * throws `Error` if a different registry is already configured (either via
 	 * `WebSocketOptions.metrics` or an earlier `platform.setMetrics()` call).
 	 * Worker-local: call it from each worker's `init` hook in clustered mode.
+	 *
+	 * @example
+	 * ```js
+	 * // src/hooks.ws.js
+	 * import { metrics } from '$lib/server/metrics.js';
+	 *
+	 * export function init({ platform }) {
+	 *   platform.setMetrics(metrics);
+	 * }
+	 * ```
 	 */
 	setMetrics(registry: MetricsRegistry): void;
 	metricsSnapshot(options?: { timeoutMs?: number }): Promise<string | null>;

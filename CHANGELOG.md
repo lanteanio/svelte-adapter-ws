@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `platform.setMetrics(registry)` attaches adapter instruments to an
+  application-owned registry and replays buffered upgrade refusal counts.
+
 - SvelteKit 3 build and development support. The peer range accepts
   `@sveltejs/kit` 3, the adapter can be passed to `sveltekit()` in the Vite
   configuration, and SvelteKit 3 builds use the builder-generated server

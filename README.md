@@ -543,6 +543,24 @@ export const metrics = createMetrics();
 adapter({ websocket: { metrics: './src/lib/server/metrics.js' } })
 ```
 
+If your application already owns a shared registry, leave `websocket.metrics`
+unset and attach the live object in your WebSocket handler's `init` hook:
+
+```js
+// src/hooks.ws.js
+import { metrics } from '$lib/server/metrics.js';
+
+export function init({ platform }) {
+	platform.setMetrics(metrics);
+}
+```
+
+The adapter registers its instruments on that object and replays bounded
+pre-attachment upgrade refusal counts. Reattaching the same registry is
+idempotent. Attaching a different registry to the same worker throws. Call
+`setMetrics` in each worker's `init` when running in a cluster. Applications
+with WebSockets disabled can call it from their server code.
+
 The adapter serves no scrape route of its own - write an ordinary one:
 
 ```js

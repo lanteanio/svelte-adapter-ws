@@ -1819,11 +1819,13 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		// One RED observation per inbound message. `ws` dispatches per socket, so
 		// the timing wraps this dispatch rather than a shared behavior object.
 		const kind = isBinary ? 'binary' : 'text';
-		const startedAt = hWsMessageDuration === undefined ? 0 : monotonicNow();
+		const messages = mWsMessages;
+		const duration = hWsMessageDuration;
+		const startedAt = duration === undefined ? 0 : monotonicNow();
 		void handleMessage(rawWs, facade, userData, /** @type {Buffer} */ (raw), !!isBinary).then(
-			() => observeWsMessage(kind, 'ok', startedAt),
+			() => observeWsMessage(kind, 'ok', messages, duration, startedAt),
 			(err) => {
-				observeWsMessage(kind, 'error', startedAt);
+				observeWsMessage(kind, 'error', messages, duration, startedAt);
 				console.error('[svelte-adapter-ws] message handling failed:', err);
 			}
 		);
@@ -1862,13 +1864,15 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
  * One completed inbound message, by kind and outcome.
  * @param {'text' | 'binary'} kind
  * @param {'ok' | 'error'} outcome
+ * @param {typeof mWsMessages} messages
+ * @param {typeof hWsMessageDuration} duration
  * @param {number} startedAt
  */
-function observeWsMessage(kind, outcome, startedAt) {
-	if (mWsMessages === undefined && hWsMessageDuration === undefined) return;
+function observeWsMessage(kind, outcome, messages, duration, startedAt) {
+	if (messages === undefined && duration === undefined) return;
 	const labels = WS_MESSAGE_METRIC_LABELS[kind][outcome];
-	mWsMessages?.inc(labels);
-	hWsMessageDuration?.observe(labels, Math.max(0, monotonicNow() - startedAt) / 1000);
+	messages?.inc(labels);
+	duration?.observe(labels, Math.max(0, monotonicNow() - startedAt) / 1000);
 }
 
 /** @param {object} facade @param {any} rejection */
