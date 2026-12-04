@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
 import { expect, it } from 'vitest';
 import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
+import { WS_CAPS } from '../src/runtime/utils/ws-symbols.js';
 
 async function exerciseProduction(run) {
 	const payload = buildRuntime({
@@ -84,6 +85,34 @@ it.each(['an option getter', 'JSON serialization'])('checks a policy installed d
 		platform.publish('room', 'checked', data, options);
 		expect((await closed)[0]).toBe(1013);
 		expect(decisions).toEqual(['checked']);
+	});
+});
+
+it.each(['an option getter', 'codec encoding'])('checks a binary publish when a policy is installed during %s', async (when) => {
+	await exerciseProduction(async ({ platform, socket, client }) => {
+		const capability = 'test.policy-install:1';
+		const closed = once(client, 'close');
+		const checked = [];
+		const configure = () => platform.authorizeDelivery((_recipient, delivery) => {
+			checked.push([delivery.topic, delivery.binary]);
+			return false;
+		});
+		let optionReads = 0;
+		const options = { get seq() { optionReads++; if (when === 'an option getter') configure(); return false; } };
+		const codec = {
+			capability, schemaVersion: 1,
+			encode() {
+				if (when === 'codec encoding') configure();
+				return Uint8Array.of(1);
+			}
+		};
+		client.send(JSON.stringify({ type: 'hello', caps: [capability] }));
+		await expect.poll(() => socket.getUserData()[WS_CAPS]?.has(capability)).toBe(true);
+		expect(await platform.subscribe(socket, 'room')).toBeNull();
+		platform.publishWire('room', 'checked', 1, codec, options);
+		expect((await closed)[0]).toBe(1013);
+		expect(optionReads).toBe(1);
+		expect(checked).toEqual([['room', true]]);
 	});
 });
 

@@ -54,6 +54,24 @@ function makeConn() {
 	return { ws, ud, rawSent };
 }
 
+it('reuses one stateless frame for each distinct wire topic ID', () => {
+	const ids = [1, 7, 1, 3, 7, 3];
+	const connections = ids.map(() => makeConn().ws);
+	const idsBySocket = new Map(connections.map((ws, index) => [ws, ids[index]]));
+	const built = [];
+	const delivered = [];
+	deliverStatelessWireFanout({ capability: CAP, schemaVersion: 1 }, Uint8Array.of(42), {
+		topic: 'room', envelope: '{}', seq: 1, connections,
+		ensureId: (ws) => idsBySocket.get(ws),
+		isPoisoned: () => false,
+		poison() {},
+		buildFrame(_schemaVersion, id) { built.push(id); return Uint8Array.of(id); },
+		send(_ws, frame) { delivered.push(frame); return SENT; }
+	});
+	expect(built).toEqual([1, 7, 3]);
+	for (let i = 0; i < ids.length; i++) expect(delivered[i]).toBe(delivered[ids.indexOf(ids[i])]);
+});
+
 const statefulWire = {
 	capability: CAP,
 	schemaVersion: 1,

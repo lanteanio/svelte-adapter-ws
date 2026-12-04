@@ -222,8 +222,8 @@ describe('cluster sequence authority policy', () => {
 		// The primary threads the resolved worker count into workerData, which
 		// is what arms the multi-worker policy in every worker.
 		expect(indexSource).toContain('totalWorkers: num');
-		const publish = carve(source, 'function publish(', '\nfunction send(');
-		const wire = carve(source, '\tpublishWire(', '\n\t/**');
+		const publish = carve(source, 'function publish(', '\n/**\n * Publish one event');
+		const wire = carve(source, 'function publishWire(', '\nfunction send(');
 		const wireBatch = carve(source, '\tpublishWireBatch(', '\n\t/**');
 		const loopBatch = carve(source, '\tbatch(messages, options)', '\n\t/**');
 		const batch = carve(source, '\tpublishBatched(', '\n\t/**');
@@ -262,6 +262,8 @@ describe('cluster sequence authority policy', () => {
 		expectStatement(wire, 'if (!isRelay) assertStampableSeq(seqOption);', 'publishWire vets the seq value origin-side');
 		expect(wire.indexOf('assertStampableSeq('), 'publishWire must refuse the value before it admits')
 			.toBeLessThan(wire.indexOf('admitPublishEgress('));
+		expect(wire.indexOf('assertStampableSeq('), 'publishWire must validate before choosing either execution path')
+			.toBeLessThan(wire.indexOf('if (!deliveryAuthorizationArmed)'));
 		// The marker forces the relay decision off by itself. Without the
 		// `!isRelay` term a received frame is relayed onward whenever the
 		// options do not say otherwise, and the set site no longer says so.

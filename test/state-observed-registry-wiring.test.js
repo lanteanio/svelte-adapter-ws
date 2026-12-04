@@ -83,7 +83,7 @@ describe('one observed registry, declared in one place', () => {
 
 describe('every stamping lane records what it stamped', () => {
 	it('publish() records, choosing the guard by where the number came from', () => {
-		const body = block(platform, 'function publish(', '\nfunction send(');
+		const body = block(platform, 'function publish(', '\n/**\n * Publish one event');
 		expect(body).toContain('const seq = stampSeqValue(seqOption, topicSeqs, topic, seqBound);');
 		expect(body).toContain("if (typeof seqOption === 'number' || typeof seqOption === 'bigint') recordSeen(maxSeenSeq, topic, seq, seqBound);");
 		expect(body).toContain('else recordStampedSeen(maxSeenSeq, topic, seq, seqBound);');
@@ -96,7 +96,11 @@ describe('every stamping lane records what it stamped', () => {
 		// The relay arm already recorded through the monotone-max guard in
 		// relayPublish. Recording again here is harmless for the maximum but
 		// would latch the foreign-seq flag on a lane that never saw one.
-		const body = block(platform, '\tpublishWire(', '\n\t/**');
+		const entry = block(platform, 'function publishWire(', '\nfunction publishWireNow(');
+		expect(platform).toContain('\n\tpublishWire,');
+		expect(entry).toContain('return publishWireAuthorized(');
+		expect(entry.match(/return publishWireNow\(/g)).toHaveLength(2);
+		const body = block(platform, 'function publishWireNow(', '\n/**\n * Send one envelope');
 		expect(body).toContain('if (!isRelay && seq !== null) {');
 		expect(body).toContain('recordStampedSeen(maxSeenSeq, topic, seq, seqBound);');
 		const recordAt = body.indexOf('recordStampedSeen(');

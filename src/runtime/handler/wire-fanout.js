@@ -5,11 +5,11 @@ import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils.js';
 
 const SEND_THROWN = 3;
 
-function send(io, ws, value, binary, cache = io.cache) {
-	if (io.send) return io.send(ws, value, binary, io.topic, cache);
+function send(io, ws, value, binary, cache) {
+	if (io.send) return io.send(ws, value, binary, io.topic, cache === undefined ? io.cache : cache);
 	try {
 		return deliveryAuthorizationArmed
-			? deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache)
+			? deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache === undefined ? io.cache : cache)
 			: ws.send(value, binary, io.compress);
 	}
 	catch {
@@ -49,8 +49,11 @@ export function encodeStatelessWirePayload(wire, event, data) {
  * }} io
  */
 export function deliverStatelessWireFanout(wire, payload, io) {
-	/** @type {Map<number, Uint8Array>} */
-	const frames = new Map();
+	let firstId;
+	/** @type {Uint8Array | undefined} */
+	let firstFrame;
+	/** @type {Map<number, Uint8Array> | undefined} */
+	let otherFrames;
 	const buildFrame = io.buildFrame || buildBinaryFrame;
 	let delivered = false;
 	for (const ws of io.connections) {
@@ -73,10 +76,19 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 			continue;
 		}
 
-		let frame = frames.get(id);
-		if (!frame) {
-			frame = buildFrame(wire.schemaVersion, id, io.seq, payload);
-			frames.set(id, frame);
+		let frame;
+		if (firstFrame === undefined) {
+			firstId = id;
+			firstFrame = frame = buildFrame(wire.schemaVersion, id, io.seq, payload);
+		} else if (id === firstId) {
+			frame = firstFrame;
+		} else {
+			otherFrames ??= new Map();
+			frame = otherFrames.get(id);
+			if (frame === undefined) {
+				frame = buildFrame(wire.schemaVersion, id, io.seq, payload);
+				otherFrames.set(id, frame);
+			}
 		}
 		if (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;
 	}
