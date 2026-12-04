@@ -724,6 +724,16 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// A truthy non-function subscribe export still requires authorization for resume.
+	resumebadsub: {
+		out: 'build-resume-bad-sub',
+		handler: './src/hooks.ws.resume-bad-subscribe.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100
+		}
+	},
+
 	// No subscribe hook and the gate off: the open posture, where any valid topic
 	// may be resumed, with the groups plugin's namespace registered.
 	resumeopen: {

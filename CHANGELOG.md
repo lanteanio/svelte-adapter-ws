@@ -436,6 +436,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version unless the caller supplies a revision. Portable traces can run
   against any package version.
 
+- Whole-session WebSocket resume honors subscription authorization when a
+  subscription hook export is truthy. It filters invalid offsets and epochs,
+  acknowledges empty resumes, and retains offsets for subscribe retries when
+  the subscription cap prevents replay.
+
 - Runtime metrics snapshots include attached registry instruments, including
   smooth command evictions, after registration succeeds.
 

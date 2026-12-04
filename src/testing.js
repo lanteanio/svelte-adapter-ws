@@ -4628,11 +4628,14 @@ export async function createTestServer(options = {}) {
 							// that passed the auth gate in one resume-hook call, before the subscribe loop.
 							let _recoverSeqs = null;
 							let _recoverEpochs = null;
+							let _capDenied = null;
 							let _batchCap = null;
 							let _batchCovered;
 							const _explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;
 							const _kept = _explicitRecover === null && msg.recover === undefined && ref !== null ? _keptAll : null;
 							if (_explicitRecover !== null || _kept !== null) {
+								/** @type {Set<string> | null} */
+								let _plannedNew = null;
 								for (let i = 0; i < valid.length; i++) {
 									const _t = valid[i];
 									const _batchSubsT = ws.getUserData()[WS_SUBSCRIPTIONS];
@@ -4646,6 +4649,18 @@ export async function createTestServer(options = {}) {
 										?? (recoverIsRevoked({ held: _heldT && (!SUBSCRIBE_AUTHZ_T || (_hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T) || heldSubscribeIsAuthorized(batchUd, _t, batchTokens[i])) && heldLandingWouldAck(batchUd, _t, batchTokens[i]), wireAuthz: SUBSCRIBE_AUTHZ_T && (SUBSCRIBE_AUTHZ_STRICT_T || !_hasUserHookT), cancelled: isPendingSubscribeCancelled(batchUd, _t, batchTokens[i]), topic: _t }) ? 'FORBIDDEN' : null)
 										?? (batchDenials !== null ? (batchDenials[_hookTopic] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 									if (_denial !== null) continue;
+									const _alreadyPlanned = !_heldT && _plannedNew !== null && _plannedNew.has(_t);
+									if (!_alreadyPlanned) {
+										if (exceedsSubscriptionCap({ held: _heldT, size: _batchSubsT.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION, adding: _plannedNew !== null ? _plannedNew.size : 0 })) {
+											if (_capDenied === null) _capDenied = Object.create(null);
+											_capDenied[_t] = 'RATE_LIMITED';
+											continue;
+										}
+										if (!_heldT) {
+											if (_plannedNew === null) _plannedNew = new Set();
+											_plannedNew.add(_t);
+										}
+									}
 									const _rec = _explicitRecover !== null ? _explicitRecover[_t] : _kept.get(_t);
 									if (wantsRecover({ hasResumeHook: handler.resume, recover: _rec })) {
 										if (_recoverSeqs === null) _recoverSeqs = {};
@@ -4671,7 +4686,8 @@ export async function createTestServer(options = {}) {
 										?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: _hasUserHookT && !SUBSCRIBE_AUTHZ_STRICT_T, held: held && heldSubscribeIsAuthorized(batchUd, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 										?? (batchDenials !== null
 											? (batchDenials[hookTopic] ?? null)
-											: (perTopicDenials !== null ? perTopicDenials[i] : null));
+											: (perTopicDenials !== null ? perTopicDenials[i] : null))
+										?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);
 									if (denial !== null) {
 										// The hook denied, but it may have installed tracked membership
 										// (a plugin join) before deciding, and a revocation may have tombstoned
@@ -4778,7 +4794,7 @@ export async function createTestServer(options = {}) {
 									epochs: lastSeenEpochs,
 									allowNonAscii: ALLOW_NON_ASCII_TOPICS_T,
 									allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE_T,
-									authorizationInForce: SUBSCRIBE_AUTHZ_T || typeof handler.subscribe === 'function' || typeof handler.subscribeBatch === 'function'
+									authorizationInForce: SUBSCRIBE_AUTHZ_T || Boolean(handler.subscribe) || Boolean(handler.subscribeBatch)
 								});
 								for (let i = 0; i < authorizedT.refused.length; i++) {
 									const abortsBefore = closedWsAbortsT;

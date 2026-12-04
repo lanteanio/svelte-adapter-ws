@@ -12,15 +12,20 @@
 // - a malformed name, or a `__` one under the system-topic guard (which
 //   leaves registered plugin channels to the rule below), is refused;
 // - while any authorization is in force - wire-subscribe authorization armed,
-//   or any exported `subscribe` / `subscribeBatch` hook, a plugin's own
-//   included because such a hook may still refuse - and always for a
-//   plugin-owned namespace, the key is KEPT: the next subscribe frame naming
-//   the topic takes it, and recovers it through the lane that authorizes the
-//   topic, holds live frames back and installs the membership when that frame
-//   has a ref and no `recover` field. A refusal that asks for the subscribe
-//   again (RATE_LIMITED, BATCH_OVERFLOW) hands it back for the retry; any other
-//   outcome uses it up;
+//   or any truthy `subscribe` / `subscribeBatch` export, a plugin's own or a
+//   non-function export included because subscribe lanes fail closed on it -
+//   and always for a plugin-owned namespace, the key is KEPT: the next
+//   subscribe frame naming the topic takes it, and recovers it through the lane
+//   that authorizes the topic, holds live frames back and installs the
+//   membership when that frame has a ref and no `recover` field. A refusal that
+//   asks for the subscribe again (RATE_LIMITED, BATCH_OVERFLOW) hands it back
+//   for the retry; any other outcome uses it up;
 // - otherwise (open access) the key is served.
+//
+// Both served and kept keys must carry a valid non-negative safe integer
+// offset; any other value is filtered out so the `resume` hook only sees
+// valid numeric offsets, and surfaces skip invoking the hook when no keys
+// survive (while still sending `resumed`).
 //
 // Deferring rather than asking the app's subscribe hook here: nothing is
 // subscribed on this path, so a hook run here would leave whatever it does
@@ -56,17 +61,30 @@ const KEPT_IN = new WeakMap();
  * @property {boolean} allowNonAscii - the surface's `allowNonAsciiTopics`
  * @property {boolean} allowSystem - the surface's `allowSystemTopicSubscribe`
  * @property {boolean} authorizationInForce - wire-subscribe authorization is
- *   armed, or the app exports any `subscribe` / `subscribeBatch` hook
+ *   armed, or the app exports any truthy `subscribe` / `subscribeBatch`
  */
 
 /**
  * @typedef {object} ResumeAuthorization
- * @property {Record<string, unknown>} seqs - the served subset of `lastSeenSeqs`, a fresh plain object
- * @property {Record<string, unknown> | undefined} epochs - the served subset of
- *   `lastSeenEpochs`, keyed only by served topics
+ * @property {Record<string, number>} seqs - the served subset of `lastSeenSeqs`,
+ *   a fresh plain object containing only non-negative safe integers
+ * @property {Record<string, number> | undefined} epochs - integer
+ *   `lastSeenEpochs` values for served topics
  * @property {Array<[string, string]>} refused - `[topic, reason]` for each
  *   refused key, in frame order, so the surface can tell the client
  */
+
+/**
+ * Whether a client-supplied `lastSeenSeqs` value is a valid resume offset: a
+ * non-negative safe integer. Applied identically to keys served immediately to
+ * the `resume` hook and keys kept on the connection for a later subscribe.
+ *
+ * @param {unknown} value
+ * @returns {value is number}
+ */
+function isValidResumeOffset(value) {
+	return Number.isSafeInteger(value) && /** @type {number} */ (value) >= 0;
+}
 
 /**
  * Decide the keys of a standalone `resume` frame. Served keys are returned;
@@ -80,16 +98,23 @@ export function authorizeResumeTopics({ ud, seqs, epochs, allowNonAscii, allowSy
 	const keys = Object.keys(seqs);
 	/** @type {string[]} */
 	const served = [];
+	/** @type {Record<string, number>} */
+	const servedSeqs = {};
 	/** @type {Array<[string, string]>} */
 	const refused = [];
-	/** @type {Map<string, { offset: unknown, epoch: unknown }> | undefined} */
+	/** @type {Map<string, { offset: number, epoch: number | undefined }> | undefined} */
 	let deferred;
 	for (let i = 0; i < keys.length; i++) {
 		const topic = keys[i];
+		const offset = seqs[topic];
 		// Membership an in-flight hook installed is not authority until that
 		// attempt completes.
 		if (subs instanceof Set && subs.has(topic) && !membershipUnconfirmed(ud, topic)) {
-			served.push(topic);
+			if (isValidResumeOffset(offset)) {
+				const normalized = offset === 0 ? 0 : offset;
+				served.push(topic);
+				Object.defineProperty(servedSeqs, topic, { value: normalized, enumerable: true, writable: true, configurable: true });
+			}
 			continue;
 		}
 		if (!isValidWireTopic(topic, allowNonAscii) || deniesWireSystemTopicSubscribe({ allowSystem, topic })) {
@@ -97,27 +122,31 @@ export function authorizeResumeTopics({ ud, seqs, epochs, allowNonAscii, allowSy
 			continue;
 		}
 		if (authorizationInForce || isPluginOwnedTopic(topic) || hasMatchingPrefixSubscribeGate(topic)) {
-			// Only an offset the recover lane can use is kept, as numbers: nothing
-			// else the client sent stays on the connection.
-			const offset = seqs[topic];
-			if (Number.isInteger(offset) && offset >= 0) {
-				const epoch = epochs !== undefined && Object.hasOwn(epochs, topic) && Number.isInteger(epochs[topic]) ? epochs[topic] : undefined;
+			// Only a valid non-negative safe integer offset is kept, as numbers:
+			// nothing else the client sent stays on the connection.
+			if (isValidResumeOffset(offset)) {
+				const normalized = offset === 0 ? 0 : offset;
+				const epoch = readResumeEpoch(epochs, topic);
 				if (deferred === undefined) deferred = new Map();
-				const entry = { offset, epoch };
+				const entry = { offset: normalized, epoch };
 				KEPT_IN.set(entry, deferred);
 				deferred.set(topic, entry);
 			}
 			continue;
 		}
-		served.push(topic);
+		if (isValidResumeOffset(offset)) {
+			const normalized = offset === 0 ? 0 : offset;
+			served.push(topic);
+			Object.defineProperty(servedSeqs, topic, { value: normalized, enumerable: true, writable: true, configurable: true });
+		}
 	}
 	// Each frame replaces what the previous one deferred: it is the client's
 	// current statement of what it last saw. The 8 KiB control-frame ceiling
 	// bounds how many keys one frame can name, and so the size of this map.
 	ud[WS_RESUME_OFFSETS] = deferred;
 	return {
-		seqs: pick(seqs, served),
-		epochs: epochs === undefined ? undefined : pick(epochs, served.filter((topic) => Object.hasOwn(epochs, topic))),
+		seqs: servedSeqs,
+		epochs: epochs === undefined ? undefined : pickResumeEpochs(epochs, served),
 		refused
 	};
 }
@@ -186,20 +215,32 @@ export function returnDeferredRecover(topic, recover, reason) {
 }
 
 /**
- * A fresh plain object holding `keys` of `map`, in that order. Fresh, so the hook
- * always gets the same shape whatever was refused; plain, so `hasOwnProperty`
- * works on it; written with defineProperty, so a client-supplied `__proto__`
- * stays an ordinary key.
- *
- * @param {Record<string, unknown>} map
- * @param {string[]} keys
- * @returns {Record<string, unknown>}
+ * Read an own integer epoch under the same rule for served and kept topics.
+ * @param {Record<string, unknown> | undefined} epochs
+ * @param {string} topic
+ * @returns {number | undefined}
  */
-function pick(map, keys) {
-	/** @type {Record<string, unknown>} */
+function readResumeEpoch(epochs, topic) {
+	if (epochs === undefined || !Object.hasOwn(epochs, topic)) return undefined;
+	const epoch = epochs[topic];
+	return Number.isInteger(epoch) ? /** @type {number} */ (epoch) : undefined;
+}
+
+/**
+ * Copy the integer epochs for served topics into a plain object. Define each
+ * property so an existing subscription named `__proto__` stays an ordinary key.
+ * @param {Record<string, unknown>} epochs
+ * @param {string[]} topics
+ * @returns {Record<string, number>}
+ */
+function pickResumeEpochs(epochs, topics) {
+	/** @type {Record<string, number>} */
 	const out = {};
-	for (let i = 0; i < keys.length; i++) {
-		Object.defineProperty(out, keys[i], { value: map[keys[i]], enumerable: true, writable: true, configurable: true });
+	for (let i = 0; i < topics.length; i++) {
+		const topic = topics[i];
+		const epoch = readResumeEpoch(epochs, topic);
+		if (epoch === undefined) continue;
+		Object.defineProperty(out, topic, { value: epoch, enumerable: true, writable: true, configurable: true });
 	}
 	return out;
 }

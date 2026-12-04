@@ -1911,9 +1911,10 @@ export interface ResumeContext {
 	 * The topics are named by the client. On a resubscribe carrying
 	 * `recover`, each has passed that subscribe's authorization; that includes
 	 * a subscribe recovering a topic a whole-session frame deferred to it. On
-	 * the whole-session `resume` frame, which subscribes nothing, each is a
-	 * topic the connection already holds or, with no authorization in force
-	 * (no `subscribe` / `subscribeBatch` export and `authorizeWireSubscribe`
+	 * the whole-session `resume` frame, which subscribes nothing, offsets are
+	 * non-negative safe integers. Each topic is held by the connection or,
+	 * with no authorization in force (both `subscribe` and `subscribeBatch`
+	 * exports are falsy and `authorizeWireSubscribe`
 	 * off), any well-formed topic other than a plugin channel such as
 	 * `__group:*` it does not hold. Under an authorization the other topics
 	 * are kept: the next subscribe frame naming one takes it, and recovers it
@@ -1925,8 +1926,9 @@ export interface ResumeContext {
 	 */
 	lastSeenSeqs: Record<string, number>;
 	/**
-	 * Generation the client last saw per topic, for topics that are also
-	 * in `lastSeenSeqs`. Compare each to `platform.topicEpoch(topic)`: on a
+	 * Integer generation the client last saw per topic, for topics also in
+	 * `lastSeenSeqs`. An unusable generation is omitted while its valid offset
+	 * remains in `lastSeenSeqs`. Compare each to `platform.topicEpoch(topic)`: on a
 	 * match the client's offset is valid and you gap-fill as usual; on a
 	 * mismatch the topic's seq space reset since the client last saw it
 	 * (a restart, or a per-topic authority bump), so re-read it from the
@@ -2334,7 +2336,8 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * client never received a message for are absent. The client names
 	 * these topics, and the server has already decided which of them this
 	 * connection may read before calling this hook (see
-	 * `ResumeContext.lastSeenSeqs`).
+	 * `ResumeContext.lastSeenSeqs`). A whole-session `resume` with no eligible
+	 * offsets receives a `resumed` acknowledgment without calling the hook.
 	 *
 	 * The hook may be async. On a resubscribe carrying `recover`, while it runs
 	 * the server buffers any live frame published to a recovering topic and

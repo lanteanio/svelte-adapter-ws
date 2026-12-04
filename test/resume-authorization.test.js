@@ -6,7 +6,8 @@
 // resume-authorization-real.test.js and resume-authorization-open-real.test.js.
 
 import { describe, it, expect, afterEach } from 'vitest';
-import { WS_HOOK_SIDE_EFFECT_ONLY, trackedSubscribe } from '../src/runtime/utils/ws-symbols.js';
+import { WS_HOOK_SIDE_EFFECT_ONLY, WS_RESUME_OFFSETS, WS_SUBSCRIPTIONS, trackedSubscribe } from '../src/runtime/utils/ws-symbols.js';
+import { authorizeResumeTopics, takeDeferredRecover } from '../src/runtime/utils/resume-authorization.js';
 
 const describeUWS = describe;
 
@@ -56,6 +57,132 @@ async function boot(handler, options = {}) {
 	};
 }
 
+describe('authorizeResumeTopics value validation', () => {
+	it('accepts only non-negative safe integers for both served and kept keys, normalizing -0 to 0', () => {
+		const heldSeqs = Object.assign(Object.create(null), {
+			'held:ok': 42,
+			'held:zero': 0,
+			'held:negzero': -0,
+			'held:max': Number.MAX_SAFE_INTEGER,
+			constructor: 5,
+			toString: 6,
+			'held:str': '1',
+			'held:obj': {},
+			'held:float': 1.5,
+			'held:neg': -1,
+			'held:null': null,
+			'held:undef': undefined,
+			'held:nan': NaN,
+			'held:inf': Infinity,
+			'held:ninf': -Infinity,
+			'held:unsafe': Number.MAX_SAFE_INTEGER + 1,
+			'held:true': true,
+			'held:false': false,
+			'held:bigint': 1n
+		});
+		const ud = { [WS_SUBSCRIPTIONS]: new Set(Object.keys(heldSeqs)) };
+		const res = authorizeResumeTopics({
+			ud,
+			seqs: heldSeqs,
+			epochs: { 'held:ok': 3, 'held:nan': 3, 'held:unsafe': 3, 'held:true': 3 },
+			allowNonAscii: false,
+			allowSystem: false,
+			authorizationInForce: true
+		});
+		expect(res.seqs).toEqual({
+			'held:ok': 42,
+			'held:zero': 0,
+			'held:negzero': 0,
+			'held:max': Number.MAX_SAFE_INTEGER,
+			constructor: 5,
+			toString: 6
+		});
+		expect(Object.is(res.seqs['held:negzero'], 0)).toBe(true);
+		expect(res.epochs).toEqual({ 'held:ok': 3 });
+		expect(res.refused).toEqual([]);
+
+		// Deferred/kept branch under authorizationInForce: true with unheld topics.
+		const keptSeqs = Object.assign(Object.create(null), {
+			'kept:ok': 11,
+			'kept:negzero': -0,
+			'kept:max': Number.MAX_SAFE_INTEGER,
+			constructor: 8,
+			toString: 9,
+			['__proto__']: 1,
+			'kept:str': '1',
+			'kept:obj': {},
+			'kept:float': 1.5,
+			'kept:neg': -1,
+			'kept:null': null,
+			'kept:undef': undefined,
+			'kept:nan': NaN,
+			'kept:inf': Infinity,
+			'kept:ninf': -Infinity,
+			'kept:unsafe': Number.MAX_SAFE_INTEGER + 1,
+			'kept:true': true,
+			'kept:false': false,
+			'kept:bigint': 1n
+		});
+		const keptUd = { [WS_SUBSCRIPTIONS]: new Set() };
+		const keptRes = authorizeResumeTopics({
+			ud: keptUd,
+			seqs: keptSeqs,
+			epochs: { 'kept:ok': 4, 'kept:negzero': 2, 'kept:max': '8', constructor: 9.5, 'kept:unsafe': 7 },
+			allowNonAscii: false,
+			allowSystem: false,
+			authorizationInForce: true
+		});
+		expect(keptRes.seqs).toEqual({});
+		expect(keptRes.epochs).toEqual({});
+		expect(keptRes.refused).toEqual([['__proto__', 'INVALID_TOPIC']]);
+		expect([...keptUd[WS_RESUME_OFFSETS].keys()]).toEqual(['kept:ok', 'kept:negzero', 'kept:max', 'constructor', 'toString']);
+		expect(takeDeferredRecover(keptUd, 'kept:ok')).toEqual({ offset: 11, epoch: 4 });
+		const negZeroEntry = takeDeferredRecover(keptUd, 'kept:negzero');
+		expect(negZeroEntry).toEqual({ offset: 0, epoch: 2 });
+		expect(Object.is(negZeroEntry?.offset, 0)).toBe(true);
+		expect(takeDeferredRecover(keptUd, 'kept:max')).toEqual({ offset: Number.MAX_SAFE_INTEGER, epoch: undefined });
+		expect(takeDeferredRecover(keptUd, 'constructor')).toEqual({ offset: 8, epoch: undefined });
+		expect(takeDeferredRecover(keptUd, 'toString')).toEqual({ offset: 9, epoch: undefined });
+		for (const badKey of ['__proto__', 'kept:str', 'kept:obj', 'kept:float', 'kept:neg', 'kept:null', 'kept:undef', 'kept:nan', 'kept:inf', 'kept:ninf', 'kept:unsafe', 'kept:true', 'kept:false', 'kept:bigint']) {
+			expect(takeDeferredRecover(keptUd, badKey), badKey).toBeUndefined();
+		}
+
+		// Open posture applies the exact same predicate and prototype-key safety.
+		const openSeqs = Object.assign(Object.create(null), {
+			ok: 7,
+			negzero: -0,
+			constructor: 1,
+			toString: 2,
+			['__proto__']: 3,
+			str: '7',
+			obj: {},
+			flt: 1.5,
+			neg: -1,
+			nil: null,
+			nan: NaN,
+			inf: Infinity,
+			unsafe: Number.MAX_SAFE_INTEGER + 1,
+			boolTrue: true,
+			boolFalse: false,
+			big: 1n
+		});
+		const openUd = { [WS_SUBSCRIPTIONS]: new Set() };
+		const openRes = authorizeResumeTopics({
+			ud: openUd,
+			seqs: openSeqs,
+			epochs: { ok: 2, nan: 2, unsafe: 2, boolTrue: 2 },
+			allowNonAscii: false,
+			allowSystem: false,
+			authorizationInForce: false
+		});
+		expect(openRes.seqs).toEqual({ ok: 7, negzero: 0, constructor: 1, toString: 2 });
+		expect(Object.is(openRes.seqs.negzero, 0)).toBe(true);
+		expect(Object.getPrototypeOf(openRes.seqs)).toBe(Object.prototype);
+		expect(openRes.epochs).toEqual({ ok: 2 });
+		expect(openRes.refused).toEqual([['__proto__', 'INVALID_TOPIC']]);
+	});
+});
+
 describeUWS('standalone resume authorization (createTestServer)', () => {
 	it('defers a key when a plugin side-effect hook is exported, and runs that hook only for the subscribe', async () => {
 		// A plugin's own subscribe hook may still refuse a topic, so exporting one
@@ -75,6 +202,26 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
 		expect(joined).toEqual(['room']);
 		expect(seen).toEqual([{ room: 1 }]);
+	});
+
+	it.each([
+		['subscribe: true', { subscribe: true }],
+		['subscribe: {}', { subscribe: {} }],
+		['subscribe: "yes"', { subscribe: 'yes' }],
+		['subscribeBatch: true', { subscribeBatch: true }],
+		['subscribeBatch: {}', { subscribeBatch: {} }]
+	])('fails closed when %s is exported as a truthy non-function', async (_label, brokenHook) => {
+		const seen = [];
+		const c = await boot({ ...brokenHook, resume(_ws, ctx) { seen.push({ ...ctx.lastSeenSeqs }); } });
+		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { 'secret:room': 3 } });
+		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
+		expect(seen).toEqual([]);
+		expect(c.denied()).toEqual({});
+		c.send({ type: 'subscribe', topic: 'secret:room', ref: 1 });
+		c.send({ type: 'subscribe-batch', topics: ['secret:room'], ref: 2 });
+		expect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1 && f.reason === 'INTERNAL_ERROR'))).toBe(true);
+		expect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 2 && f.reason === 'INTERNAL_ERROR'))).toBe(true);
+		expect(seen).toEqual([]);
 	});
 
 	it('hands the hook a fresh plain object, with refused keys left out', async () => {

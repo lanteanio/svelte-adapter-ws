@@ -122,7 +122,7 @@
 		"test/vite.test.js": "45ba6f1",
 		"src/plugins/_shared/sensitive.js": "5a14b77",
 		"src/runtime/utils/location-target.js": "5a14b77",
-		"src/runtime/utils/subscribe-policy.js": "99632ae",
+		"src/runtime/utils/subscribe-policy.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
 		"test/projection-denylist-corpus.test.js": "5a14b77",
 		"test/request-body-delayed-real.test.js": "5a14b77",
 		"test/fixture/src/routes/delayed-body-read/+server.js": "5a14b77",
@@ -194,13 +194,13 @@
 		"test/cursor-roster-real.test.js": "b4f6d17",
 		"test/cursor-you.test.js": "b4f6d17",
 		"bench/micro-cursor-roster.mjs": "b4f6d17",
-		"src/runtime/utils/resume-authorization.js": "99632ae",
-		"test/fixture/src/hooks.ws.resume-authz.js": "99632ae",
+		"src/runtime/utils/resume-authorization.js": "d0c7716e21660e180993e5dc3361c2b103bdcd44",
+		"test/fixture/src/hooks.ws.resume-authz.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
 		"test/fixture/src/hooks.ws.resume-open.js": "99632ae",
-		"test/helpers/resume-authz-suite.js": "99632ae",
+		"test/helpers/resume-authz-suite.js": "d0c7716e21660e180993e5dc3361c2b103bdcd44",
 		"test/resume-authorization-open-real.test.js": "99632ae",
 		"test/resume-authorization-real.test.js": "99632ae",
-		"test/resume-authorization.test.js": "99632ae",
+		"test/resume-authorization.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
 		"src/plugins/smooth/server.js": "59f69aea",
 		"src/plugins/smooth/server.d.ts": "59f69aea",
 		"test/smooth-authority.test.js": "59f69aea",
@@ -317,6 +317,9 @@
 		"test/fixture/src/hooks.ws.delivery-reentrant.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
 		"test/fixture/src/lib/server/game-fallback-probe.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
 		"test/fixture/src/lib/server/policy-publication-check.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
-		"test/publish-commit-admission.test.js": "ca49db2bbef7369e6b0e60b6bb269521ce5e6f25"
+		"test/publish-commit-admission.test.js": "ca49db2bbef7369e6b0e60b6bb269521ce5e6f25",
+		"test/fixture/src/hooks.ws.resume-bad-subscribe.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
+		"test/resume-authorization-bad-subscribe-real.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
+		"test/subscribe-policy.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164"
 	}
 }

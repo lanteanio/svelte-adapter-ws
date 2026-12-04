@@ -2462,6 +2462,8 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	let recoverSeqs = null;
 	/** @type {Record<string, number> | null} */
 	let recoverEpochs = null;
+	/** @type {Record<string, string> | null} */
+	let capDenied = null;
 	// Recovery barrier for the batch cutover: one live-frame buffer per
 	// recovered topic, opened before the shared resume await and flushed
 	// per topic after that topic subscribes (see the single-subscribe
@@ -2471,6 +2473,8 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	const explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;
 	const deferred = msg.recover === undefined && ref !== null ? kept : null;
 	if (explicitRecover !== null || deferred !== null) {
+		/** @type {Set<string> | null} */
+		let plannedNew = null;
 		for (let i = 0; i < valid.length; i++) {
 			const t = valid[i];
 			const held = udSubs instanceof Set && udSubs.has(t);
@@ -2491,6 +2495,18 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 				?? (recoverIsRevoked({ held: held && heldLandingWouldAck(userData, t, batchTokens[i]) && (!subscribeAuth.enabled || (_hasUserHook && !subscribeAuth.strict) || heldSubscribeIsAuthorized(userData, t, batchTokens[i])), wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !_hasUserHook), cancelled: isPendingSubscribeCancelled(userData, t, batchTokens[i]), topic: t }) ? 'FORBIDDEN' : null)
 				?? (batchDenials !== null ? (batchDenials[hookTopic] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 			if (denial !== null) continue;
+		const alreadyPlanned = !held && plannedNew !== null && plannedNew.has(t);
+		if (!alreadyPlanned) {
+			if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION, adding: plannedNew !== null ? plannedNew.size : 0 })) {
+				if (capDenied === null) capDenied = Object.create(null);
+				capDenied[t] = 'RATE_LIMITED';
+				continue;
+			}
+			if (!held) {
+				if (plannedNew === null) plannedNew = new Set();
+				plannedNew.add(t);
+			}
+		}
 			const rec = explicitRecover !== null ? explicitRecover[t] : deferred.get(t);
 			if (wantsRecover({ hasResumeHook: wsModule.resume, recover: rec })) {
 				if (recoverSeqs === null) recoverSeqs = {};
@@ -2528,7 +2544,8 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 				?? (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(userData, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 				?? (batchDenials !== null
 					? (batchDenials[hookTopic] ?? null)
-					: (perTopicDenials !== null ? perTopicDenials[i] : null));
+					: (perTopicDenials !== null ? perTopicDenials[i] : null))
+				?? (recoverSeqs !== null && capDenied !== null ? (capDenied[topic] ?? null) : null);
 			if (denial !== null) {
 				if (settleDeniedSubscribe(userData, topic, batchTokens[i], held) === 'deny-unwind') {
 					unwindRevokedMembership(facade, topic);
@@ -2614,7 +2631,7 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 			epochs: lastSeenEpochs,
 			allowNonAscii: ALLOW_NON_ASCII_TOPICS,
 			allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE,
-			authorizationInForce: subscribeAuth.enabled || typeof wsModule.subscribe === 'function' || typeof wsModule.subscribeBatch === 'function'
+			authorizationInForce: subscribeAuth.enabled || Boolean(wsModule.subscribe) || Boolean(wsModule.subscribeBatch)
 		});
 		for (const [topic, reason] of authorized.refused) {
 			if (sendControl(facade, replayDeniedFrame(topic, reason)) === CONTROL_GONE) return;

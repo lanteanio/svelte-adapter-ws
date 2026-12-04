@@ -352,12 +352,15 @@ decision time.
 
 ### Resume authorization
 
-The standalone `resume` frame installs no subscriptions. When your handler
-exports `subscribe` or `subscribeBatch`, or calls `authorizeWireSubscribe()`,
-the resume hook receives only topics the connection already holds. Other
-valid offsets wait for the next subscribe on that connection. A subscribe
-with a `ref` and no `recover` field uses the offset after authorization,
-before live delivery. See [the resume protocol](./PROTOCOL.md#35-resume).
+The standalone `resume` frame installs no subscriptions. A truthy `subscribe`
+or `subscribeBatch` export, or a call to `authorizeWireSubscribe()`, limits the
+resume hook to topics the connection already holds. The adapter accepts
+non-negative safe integer offsets and ignores unusable epochs while keeping
+valid offsets. When there are no topics to replay, the adapter acknowledges
+the frame with `resumed` and skips the hook. Other valid offsets wait for a
+subscribe with a `ref` and no `recover` field. That subscribe uses the offset
+after authorization, before live delivery. A subscription cap refusal keeps
+the offset for the retry. See [the resume protocol](./PROTOCOL.md#35-resume).
 
 ### Cursor moves
 

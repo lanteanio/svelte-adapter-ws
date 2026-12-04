@@ -1336,17 +1336,7 @@
 		]
 	},
 	{
-		"file": "src/runtime/utils/resume-authorization.js",
-		"adaptations": [
-			{
-				"lead": "import { WS_SUBSCRIPTIONS, WS_RESUME_OFFSETS, isPluginOwnedTopic, membershipUnconfirmed } from './ws-symbols.js';\n",
-				"ours": "import { WS_SUBSCRIPTIONS, WS_RESUME_OFFSETS, isPluginOwnedTopic, hasMatchingPrefixSubscribeGate, membershipUnconfirmed } from './ws-symbols.js';\n"
-			},
-			{
-				"lead": "\t\tif (authorizationInForce || isPluginOwnedTopic(topic)) {\n",
-				"ours": "\t\tif (authorizationInForce || isPluginOwnedTopic(topic) || hasMatchingPrefixSubscribeGate(topic)) {\n"
-			}
-		]
+		"file": "src/runtime/utils/resume-authorization.js"
 	},
 	{
 		"file": "src/runtime/utils/revalidation-headers.js"
@@ -1364,12 +1354,12 @@
 		"file": "src/runtime/utils/subscribe-policy.js",
 		"adaptations": [
 			{
-				"lead": "import { isPluginOwnedTopic } from './ws-symbols.js';\n",
-				"ours": "import { isPluginOwnedTopic, hasMatchingPrefixSubscribeGate } from './ws-symbols.js';\n"
+				"lead": " * defect this module exists to make impossible.\n */\n\nimport { isPluginOwnedTopic } from './ws-symbols.js';\n\n/**\n * Whether a parsed control-prefixed frame is the envelope `MessageContext.msg`\n",
+				"ours": " * defect this module exists to make impossible.\n */\n\nimport { isPluginOwnedTopic, hasMatchingPrefixSubscribeGate } from './ws-symbols.js';\n\n/**\n * Whether a parsed control-prefixed frame is the envelope `MessageContext.msg`\n"
 			},
 			{
-				"lead": "export function deniesUngrantedObserve(armed, hasUserHook, grants, topic) {\n\tif (!armed || hasUserHook) return false;\n",
-				"ours": "export function deniesUngrantedObserve(armed, hasUserHook, grants, topic) {\n\tif (!hasMatchingPrefixSubscribeGate(topic) && (!armed || hasUserHook)) return false;\n"
+				"lead": " * @returns {boolean} true when the gate must deny\n */\nexport function deniesUngrantedObserve(armed, hasUserHook, grants, topic) {\n\tif (!armed || hasUserHook) return false;\n\t// NO plugin-owned exemption here, deliberately. This predicate answers for\n\t// the observer gate, a lane with no second line of defence: exempting a\n\t// plugin-owned prefix here would hand `__group:private-lobby`'s roster to any\n",
+				"ours": " * @returns {boolean} true when the gate must deny\n */\nexport function deniesUngrantedObserve(armed, hasUserHook, grants, topic) {\n\tif (!hasMatchingPrefixSubscribeGate(topic) && (!armed || hasUserHook)) return false;\n\t// NO plugin-owned exemption here, deliberately. This predicate answers for\n\t// the observer gate, a lane with no second line of defence: exempting a\n\t// plugin-owned prefix here would hand `__group:private-lobby`'s roster to any\n"
 			}
 		]
 	},
@@ -2399,6 +2389,22 @@
 			{
 				"lead": "\t\t\t\tif (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');\n\t\t\t\tif (rawWs.bufferedAmount >= DEFAULT_DELIVERY_PENDING_BYTES) return 2;\n\t\t\t\trawWs.send(typeof message === 'string' ? message : Buffer.from(message), { binary: !!isBinary }, drain.check);\n\t\t\t\treturn drain.sent();\n\t\t\t},\n\t\t\t// As on uWS: close() drops the connection with no close frame, so the\n\t\t\t// peer reads 1006, and end() sends one under the shared close rule.\n",
 				"ours": "\t\t\t\tif (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');\n\t\t\t\tif (rawWs.bufferedAmount >= DEFAULT_DELIVERY_PENDING_BYTES) return 2;\n\t\t\t\trawWs.send(typeof message === 'string' ? message : Buffer.from(message), { binary: !!isBinary }, drain.check);\n\t\t\t\tif (rawWs.bufferedAmount > 0) {\n\t\t\t\t\tdrain.noteWritePressure();\n\t\t\t\t\treturn 0;\n\t\t\t\t}\n\t\t\t\treturn 1;\n\t\t\t},\n\t\t\t// As on uWS: close() drops the connection with no close frame, so the\n\t\t\t// peer reads 1006, and end() sends one under the shared close rule.\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t// that passed the auth gate in one resume-hook call, before the subscribe loop.\n\t\t\t\t\t\t\t\tlet _recoverSeqs = null;\n\t\t\t\t\t\t\t\tlet _recoverEpochs = null;\n\t\t\t\t\t\t\t\tlet _batchCap = null;\n\t\t\t\t\t\t\t\tconst _explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;\n\t\t\t\t\t\t\t\tconst _kept = _explicitRecover === null && msg.recover === undefined && ref !== null ? _keptAll : null;\n\t\t\t\t\t\t\t\tif (_explicitRecover !== null || _kept !== null) {\n\t\t\t\t\t\t\t\t\tfor (let i = 0; i < valid.length; i++) {\n\t\t\t\t\t\t\t\t\t\tconst _t = valid[i];\n\t\t\t\t\t\t\t\t\t\tconst _heldV = udSubs instanceof Set && udSubs.has(_t);\n",
+				"ours": "\t\t\t\t\t\t\t\t// that passed the auth gate in one resume-hook call, before the subscribe loop.\n\t\t\t\t\t\t\t\tlet _recoverSeqs = null;\n\t\t\t\t\t\t\t\tlet _recoverEpochs = null;\n\t\t\t\t\t\t\t\tlet _capDenied = null;\n\t\t\t\t\t\t\t\tlet _batchCap = null;\n\t\t\t\t\t\t\t\tconst _explicitRecover = msg.recover && typeof msg.recover === 'object' ? msg.recover : null;\n\t\t\t\t\t\t\t\tconst _kept = _explicitRecover === null && msg.recover === undefined && ref !== null ? _keptAll : null;\n\t\t\t\t\t\t\t\tif (_explicitRecover !== null || _kept !== null) {\n\t\t\t\t\t\t\t\t\t/** @type {Set<string> | null} */\n\t\t\t\t\t\t\t\t\tlet _plannedNew = null;\n\t\t\t\t\t\t\t\t\tfor (let i = 0; i < valid.length; i++) {\n\t\t\t\t\t\t\t\t\t\tconst _t = valid[i];\n\t\t\t\t\t\t\t\t\t\tconst _heldV = udSubs instanceof Set && udSubs.has(_t);\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\t\t\t?? (recoverIsRevoked({ held: _heldV && (!SUBSCRIBE_AUTHZ_V || (_hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V) || heldSubscribeIsAuthorized(batchUdV, _t, batchTokensV?.[i])) && (batchTokensV === null || heldLandingWouldAck(batchUdV, _t, batchTokensV[i])), wireAuthz: SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !_hasUserHookV), cancelled: batchTokensV === null || isPendingSubscribeCancelled(batchUdV, _t, batchTokensV[i]), topic: _t }) ? 'FORBIDDEN' : null)\n\t\t\t\t\t\t\t\t\t\t\t?? (batchDenials !== null ? (batchDenials[_hookTopic] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));\n\t\t\t\t\t\t\t\t\t\tif (_denial !== null) continue;\n\t\t\t\t\t\t\t\t\t\tconst _rec = _explicitRecover !== null ? _explicitRecover[_t] : _kept.get(_t);\n\t\t\t\t\t\t\t\t\t\tif (wantsRecover({ hasResumeHook: userHandlers.resume, recover: _rec })) {\n\t\t\t\t\t\t\t\t\t\t\tif (_recoverSeqs === null) _recoverSeqs = {};\n",
+				"ours": "\t\t\t\t\t\t\t\t\t\t\t?? (recoverIsRevoked({ held: _heldV && (!SUBSCRIBE_AUTHZ_V || (_hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V) || heldSubscribeIsAuthorized(batchUdV, _t, batchTokensV?.[i])) && (batchTokensV === null || heldLandingWouldAck(batchUdV, _t, batchTokensV[i])), wireAuthz: SUBSCRIBE_AUTHZ_V && (SUBSCRIBE_AUTHZ_STRICT_V || !_hasUserHookV), cancelled: batchTokensV === null || isPendingSubscribeCancelled(batchUdV, _t, batchTokensV[i]), topic: _t }) ? 'FORBIDDEN' : null)\n\t\t\t\t\t\t\t\t\t\t\t?? (batchDenials !== null ? (batchDenials[_hookTopic] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));\n\t\t\t\t\t\t\t\t\t\tif (_denial !== null) continue;\n\t\t\t\t\t\t\t\t\t\tconst _alreadyPlanned = !_heldV && _plannedNew !== null && _plannedNew.has(_t);\n\t\t\t\t\t\t\t\t\t\tif (!_alreadyPlanned) {\n\t\t\t\t\t\t\t\t\t\t\tif (exceedsSubscriptionCap({ held: _heldV, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION, adding: _plannedNew !== null ? _plannedNew.size : 0 })) {\n\t\t\t\t\t\t\t\t\t\t\t\tif (_capDenied === null) _capDenied = Object.create(null);\n\t\t\t\t\t\t\t\t\t\t\t\t_capDenied[_t] = 'RATE_LIMITED';\n\t\t\t\t\t\t\t\t\t\t\t\tcontinue;\n\t\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t\t\tif (!_heldV) {\n\t\t\t\t\t\t\t\t\t\t\t\tif (_plannedNew === null) _plannedNew = new Set();\n\t\t\t\t\t\t\t\t\t\t\t\t_plannedNew.add(_t);\n\t\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t\tconst _rec = _explicitRecover !== null ? _explicitRecover[_t] : _kept.get(_t);\n\t\t\t\t\t\t\t\t\t\tif (wantsRecover({ hasResumeHook: userHandlers.resume, recover: _rec })) {\n\t\t\t\t\t\t\t\t\t\t\tif (_recoverSeqs === null) _recoverSeqs = {};\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\t\t\t?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)\n\t\t\t\t\t\t\t\t\t\t\t?? (batchDenials !== null\n\t\t\t\t\t\t\t\t\t\t\t\t? (batchDenials[hookTopic] ?? null)\n\t\t\t\t\t\t\t\t\t\t\t\t: (perTopicDenials !== null ? perTopicDenials[i] : null));\n\t\t\t\t\t\t\t\t\t\tif (denial !== null) {\n\t\t\t\t\t\t\t\t\t\t\t// The hook denied, but it may have installed tracked membership\n\t\t\t\t\t\t\t\t\t\t\t// (a plugin join) before deciding, and a revocation may have tombstoned\n",
+				"ours": "\t\t\t\t\t\t\t\t\t\t\t?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)\n\t\t\t\t\t\t\t\t\t\t\t?? (batchDenials !== null\n\t\t\t\t\t\t\t\t\t\t\t\t? (batchDenials[hookTopic] ?? null)\n\t\t\t\t\t\t\t\t\t\t\t\t: (perTopicDenials !== null ? perTopicDenials[i] : null))\n\t\t\t\t\t\t\t\t\t\t\t?? (_recoverSeqs !== null && _capDenied !== null ? (_capDenied[topic] ?? null) : null);\n\t\t\t\t\t\t\t\t\t\tif (denial !== null) {\n\t\t\t\t\t\t\t\t\t\t\t// The hook denied, but it may have installed tracked membership\n\t\t\t\t\t\t\t\t\t\t\t// (a plugin join) before deciding, and a revocation may have tombstoned\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\t\tepochs: lastSeenEpochs,\n\t\t\t\t\t\t\t\t\t\tallowNonAscii: ALLOW_NON_ASCII_TOPICS_V,\n\t\t\t\t\t\t\t\t\t\tallowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE_V,\n\t\t\t\t\t\t\t\t\t\tauthorizationInForce: SUBSCRIBE_AUTHZ_V || typeof userHandlers.subscribe === 'function' || typeof userHandlers.subscribeBatch === 'function'\n\t\t\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\t\t\tfor (let i = 0; i < authorizedV.refused.length; i++) {\n\t\t\t\t\t\t\t\t\t\tsendControlV(ws, replayDeniedFrame(authorizedV.refused[i][0], authorizedV.refused[i][1]));\n",
+				"ours": "\t\t\t\t\t\t\t\t\t\tepochs: lastSeenEpochs,\n\t\t\t\t\t\t\t\t\t\tallowNonAscii: ALLOW_NON_ASCII_TOPICS_V,\n\t\t\t\t\t\t\t\t\t\tallowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE_V,\n\t\t\t\t\t\t\t\t\t\tauthorizationInForce: SUBSCRIBE_AUTHZ_V || Boolean(userHandlers.subscribe) || Boolean(userHandlers.subscribeBatch)\n\t\t\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\t\t\tfor (let i = 0; i < authorizedV.refused.length; i++) {\n\t\t\t\t\t\t\t\t\t\tsendControlV(ws, replayDeniedFrame(authorizedV.refused[i][0], authorizedV.refused[i][1]));\n"
 			}
 		]
 	},
@@ -2977,6 +2983,9 @@
 		"file": "test/fixture/src/hooks.ws.resume-authz.js"
 	},
 	{
+		"file": "test/fixture/src/hooks.ws.resume-bad-subscribe.js"
+	},
+	{
 		"file": "test/fixture/src/hooks.ws.resume-open.js"
 	},
 	{
@@ -3123,6 +3132,10 @@
 			{
 				"lead": "\nexport const FIXTURE_VARIANTS = {\n\tplugintaps: {\n\t\tout: 'build-plugin-taps',\n",
 				"ours": "\nexport const FIXTURE_VARIANTS = {\n\tdeliveryauth: {\n\t\tout: 'build-delivery-auth',\n\t\thandler: './src/hooks.ws.delivery-auth.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 1000 }\n\t},\n\tdeliveryclose: {\n\t\tout: 'build-delivery-close',\n\t\thandler: './src/hooks.ws.delivery-auth.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100, maxBackpressure: 500000, closeOnBackpressureLimit: true }\n\t},\n\tdeliveryreentrant: {\n\t\tout: 'build-delivery-reentrant',\n\t\thandler: './src/hooks.ws.delivery-reentrant.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 1000 }\n\t},\n\tplugintaps: {\n\t\tout: 'build-plugin-taps',\n"
+			},
+			{
+				"lead": "\t\t}\n\t},\n\n\t// No subscribe hook and the gate off: the open posture, where any valid topic\n\t// may be resumed, with the groups plugin's namespace registered.\n\tresumeopen: {\n",
+				"ours": "\t\t}\n\t},\n\n\t// A truthy non-function subscribe export still requires authorization for resume.\n\tresumebadsub: {\n\t\tout: 'build-resume-bad-sub',\n\t\thandler: './src/hooks.ws.resume-bad-subscribe.js',\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeRateLimit: 100\n\t\t}\n\t},\n\n\t// No subscribe hook and the gate off: the open posture, where any valid topic\n\t// may be resumed, with the groups plugin's namespace registered.\n\tresumeopen: {\n"
 			}
 		]
 	},
@@ -3768,10 +3781,6 @@
 		"file": "test/helpers/resume-authz-suite.js",
 		"adaptations": [
 			{
-				"lead": "\t\t\t\tc.send(lastSeenEpochs === undefined\n\t\t\t\t\t? { type: 'resume', sessionId, lastSeenSeqs }\n\t\t\t\t\t: { type: 'resume', sessionId, lastSeenSeqs, lastSeenEpochs });\n\t\t\t\tconst echo = await c.waitFor((f) => f?.event === 'resume-topics' && f.data?.sessionId === sessionId, 3000);\n\t\t\t\texpect(echo, 'the resume hook must run').not.toBeNull();\n\t\t\t\tconst acks = () => c.frames.filter((raw) => { try { return JSON.parse(raw)?.type === 'resumed'; } catch { return false; } }).length;\n\t\t\t\tconst deadline = Date.now() + 3000;\n\t\t\t\twhile (acks() < sent && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));\n\t\t\t\texpect(acks(), 'every recognized resume is answered').toBe(sent);\n\t\t\t\treturn echo.parsed.data;\n\t\t\t}\n\n\t\t\tfunction deniedMarkers(c) {\n",
-				"ours": "\t\t\t\tc.send(lastSeenEpochs === undefined\n\t\t\t\t\t? { type: 'resume', sessionId, lastSeenSeqs }\n\t\t\t\t\t: { type: 'resume', sessionId, lastSeenSeqs, lastSeenEpochs });\n\t\t\t\tconst acks = () => c.frames.filter((raw) => { try { return JSON.parse(raw)?.type === 'resumed'; } catch { return false; } }).length;\n\t\t\t\tconst deadline = Date.now() + 3000;\n\t\t\t\twhile (acks() < sent && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));\n\t\t\t\texpect(acks(), 'every recognized resume is answered').toBe(sent);\n\t\t\t\t// A served topic is echoed by the hook before its resumed ack.\n\t\t\t\tfor (const raw of c.frames) {\n\t\t\t\t\tconst frame = JSON.parse(raw);\n\t\t\t\t\tif (frame?.event === 'resume-topics' && frame.data?.sessionId === sessionId) return frame.data;\n\t\t\t\t}\n\t\t\t\treturn null;\n\t\t\t}\n\n\t\t\tfunction deniedMarkers(c) {\n"
-			},
-			{
 				"lead": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'gate:single-' + (++nonce);\n\t\t\t\t\tconst batch = 'gate:batch-' + nonce;\n\t\t\t\t\tawait resume(c, { [single]: 4, [batch]: 5 });\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1 });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 2 });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });\n",
 				"ours": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'gate:single-' + (++nonce);\n\t\t\t\t\tconst batch = 'gate:batch-' + nonce;\n\t\t\t\t\texpect(await resume(c, { [single]: 4, [batch]: 5 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1 });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 2 });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });\n"
 			},
@@ -3812,18 +3821,17 @@
 				"ours": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'open:refless-single-' + (++nonce);\n\t\t\t\t\tconst batch = 'open:refless-batch-' + nonce;\n\t\t\t\t\texpect(await resume(c, { [single]: 3, [batch]: 3 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch] });\n\t\t\t\t\tawait landed(c, single);\n"
 			},
 			{
-				"lead": "\t\t\t\t\t\t{ 'private:room-42': 1, 'open:lobby': 2 });\n\t\t\t\t\t// Nothing is served or refused yet, and the app hook is not asked:\n\t\t\t\t\t// nothing is subscribed on this path.\n\t\t\t\t\texpect(echo.seqs).toEqual({});\n\t\t\t\t\texpect(echo.epochs).toEqual({});\n\t\t\t\t\texpect(deniedMarkers(c)).toEqual({});\n\t\t\t\t\texpect(await calls(c), 'a resume frame must not run the app subscribe hook').toEqual([]);\n\t\t\t\t\t// The older bundled client's order: the resubscribe follows, with no\n",
-				"ours": "\t\t\t\t\t\t{ 'private:room-42': 1, 'open:lobby': 2 });\n\t\t\t\t\t// Nothing is served or refused yet, and the app hook is not asked:\n\t\t\t\t\t// nothing is subscribed on this path.\n\t\t\t\t\texpect(echo).toBeNull();\n\t\t\t\t\texpect(deniedMarkers(c)).toEqual({});\n\t\t\t\t\texpect(await calls(c), 'a resume frame must not run the app subscribe hook').toEqual([]);\n\t\t\t\t\t// The older bundled client's order: the resubscribe follows, with no\n"
+				"lead": "\n\t\t\t\tit('stops answering a frame whose refusals cut the connection, without calling the hook for it', async () => {\n\t\t\t\t\tconst c = await client();\n\t\t\t\t\tawait join(c, 'open:cut-anchor');\n\t\t\t\t\t// The in-process surfaces share one fixture module, so the prefix names the surface.\n\t\t\t\t\tconst prefix = 'cut-' + surface + '-' + String(++nonce).padStart(4, '0') + '-';\n\t\t\t\t\t// One held topic so every acked frame runs the hook, plus 600 refused\n\t\t\t\t\t// system-topic keys under the 8 KiB control ceiling to trip the budget.\n\t\t\t\t\tconst seqs = { 'open:cut-anchor': 0 };\n\t\t\t\t\tfor (let i = 0; i < 600; i++) seqs['__c' + i] = 0;\n\t\t\t\t\tlet sent = 0;\n\t\t\t\t\tlet closedCode = null;\n",
+				"ours": "\n\t\t\t\tit('stops answering a frame whose refusals cut the connection, without calling the hook for it', async () => {\n\t\t\t\t\tconst c = await client();\n\t\t\t\t\t// The in-process surfaces share one fixture module, so the prefix names the surface.\n\t\t\t\t\tconst prefix = 'cut-' + surface + '-' + String(++nonce).padStart(4, '0') + '-';\n\t\t\t\t\tconst seqs = {};\n\t\t\t\t\t// System-topic keys only: every key refused, in a frame under the 8 KiB\n\t\t\t\t\t// control ceiling. Fixed-width session ids keep every frame the same size.\n\t\t\t\t\tfor (let i = 0; i < 600; i++) seqs['__c' + i] = 0;\n\t\t\t\t\tlet sent = 0;\n\t\t\t\t\tlet closedCode = null;\n"
 			},
 			{
-				"lead": "\t\t\t\t\tconst probe = await client();\n\t\t\t\t\tprobe.send({ type: 'resume-count', prefix });\n\t\t\t\t\tconst counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === prefix, 3000);\n\t\t\t\t\t// Every frame the client saw answered ran the hook once; the frame\n\t\t\t\t\t// that tripped the cut did not run it.\n\t\t\t\t\texpect(counted?.parsed.data.count).toBe(acks());\n\t\t\t\t\texpect(acks()).toBeLessThan(sent);\n\t\t\t\t}, 60000);\n\t\t\t} else {\n",
-				"ours": "\t\t\t\t\tconst probe = await client();\n\t\t\t\t\tprobe.send({ type: 'resume-count', prefix });\n\t\t\t\t\tconst counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === prefix, 3000);\n\t\t\t\t\t// Every topic was refused, including frames that got a resumed ack.\n\t\t\t\t\texpect(counted?.parsed.data.count).toBe(0);\n\t\t\t\t\texpect(acks()).toBeLessThan(sent);\n\t\t\t\t}, 60000);\n\t\t\t} else {\n"
-			},
-			{
-				"lead": "\t\t\t\tit('serves a plugin channel only to a connection in it, deferring it otherwise', async () => {\n\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst before = await resume(c, { '__group:lobby': 4 });\n\t\t\t\t\texpect(before.seqs).toEqual({});\n\t\t\t\t\t// Kept for its subscribe, whose landing requires the membership: a\n\t\t\t\t\t// subscribe without it is refused and recovers nothing.\n\t\t\t\t\texpect(deniedMarkers(c)).toEqual({});\n",
-				"ours": "\t\t\t\tit('serves a plugin channel only to a connection in it, deferring it otherwise', async () => {\n\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst before = await resume(c, { '__group:lobby': 4 });\n\t\t\t\t\texpect(before).toBeNull();\n\t\t\t\t\t// Kept for its subscribe, whose landing requires the membership: a\n\t\t\t\t\t// subscribe without it is refused and recovers nothing.\n\t\t\t\t\texpect(deniedMarkers(c)).toEqual({});\n"
+				"lead": "\t\t\t\t\tconst probe = await client();\n\t\t\t\t\tprobe.send({ type: 'resume-count', prefix });\n\t\t\t\t\tconst counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === prefix, 3000);\n\t\t\t\t\t// Every frame the client saw answered ran the hook once; the frame\n\t\t\t\t\t// that tripped the cut did not run it.\n\t\t\t\t\texpect(acks(), 'at least one frame must complete before the cut').toBeGreaterThan(0);\n\t\t\t\t\texpect(counted?.parsed.data.count).toBe(acks());\n\t\t\t\t\texpect(acks()).toBeLessThan(sent);\n\t\t\t\t}, 60000);\n\t\t\t} else if (posture === 'open') {\n",
+				"ours": "\t\t\t\t\tconst probe = await client();\n\t\t\t\t\tprobe.send({ type: 'resume-count', prefix });\n\t\t\t\t\tconst counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === prefix, 3000);\n\t\t\t\t\t// Every topic was refused, including frames that got a resumed ack.\n\t\t\t\t\texpect(counted?.parsed.data.count).toBe(0);\n\t\t\t\t\texpect(acks()).toBeLessThan(sent);\n\t\t\t\t}, 60000);\n\t\t\t} else if (posture === 'open') {\n"
 			}
 		]
+	},
+	{
+		"file": "test/resume-authorization-bad-subscribe-real.test.js"
 	},
 	{
 		"file": "test/resume-authorization-open-real.test.js"
@@ -3835,56 +3843,12 @@
 		"file": "test/resume-authorization.test.js",
 		"adaptations": [
 			{
-				"lead": "let uWS = null;\ntry { uWS = (await import('uWebSockets.js')).default; } catch { uWS = null; }\nif (!uWS && (process.env.REQUIRE_UWS === '1' || process.env.CI === 'true')) {\n\tthrow new Error('uWebSockets.js is not installed; these suites would skip and report PASSED.');\n}\nconst describeUWS = uWS ? describe : describe.skip;\n\n",
-				"ours": "const describeUWS = describe;\n\n"
+				"lead": "import { WS_HOOK_SIDE_EFFECT_ONLY, WS_RESUME_OFFSETS, WS_SUBSCRIPTIONS, trackedSubscribe } from '../src/runtime/utils/ws-symbols.js';\nimport { authorizeResumeTopics, takeDeferredRecover } from '../src/runtime/utils/resume-authorization.js';\n\nlet uWS = null;\ntry { uWS = (await import('uWebSockets.js')).default; } catch { uWS = null; }\nif (!uWS && (process.env.REQUIRE_UWS === '1' || process.env.CI === 'true')) {\n\tthrow new Error('uWebSockets.js is not installed; these suites would skip and report PASSED.');\n}\nconst describeUWS = uWS ? describe : describe.skip;\n\n/** @type {any} */\nlet server = null;\n",
+				"ours": "import { WS_HOOK_SIDE_EFFECT_ONLY, WS_RESUME_OFFSETS, WS_SUBSCRIPTIONS, trackedSubscribe } from '../src/runtime/utils/ws-symbols.js';\nimport { authorizeResumeTopics, takeDeferredRecover } from '../src/runtime/utils/resume-authorization.js';\n\nconst describeUWS = describe;\n\n/** @type {any} */\nlet server = null;\n"
 			},
 			{
-				"lead": "\t\tconst c = await boot({ subscribe, resume(_ws, ctx) { seen.push(ctx.lastSeenSeqs); } });\n\t\tc.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 1 } });\n\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\texpect(seen[0]).toEqual({});\n\t\texpect(joined).toEqual([]);\n\t\texpect(c.denied()).toEqual({});\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(joined).toEqual(['room']);\n\t\texpect(seen[1]).toEqual({ room: 1 });\n\t});\n\n\tit('hands the hook a fresh plain object, with refused keys left out', async () => {\n",
-				"ours": "\t\tconst c = await boot({ subscribe, resume(_ws, ctx) { seen.push(ctx.lastSeenSeqs); } });\n\t\tc.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 1 } });\n\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([]);\n\t\texpect(joined).toEqual([]);\n\t\texpect(c.denied()).toEqual({});\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(joined).toEqual(['room']);\n\t\texpect(seen).toEqual([{ room: 1 }]);\n\t});\n\n\tit('hands the hook a fresh plain object, with refused keys left out', async () => {\n"
-			},
-			{
-				"lead": "\t\texpect(server.platform.subscribers('slow'), 'the hook installed the membership').toBe(1);\n\t\tc.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { slow: 3 } });\n\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\texpect(seen[0]).toEqual({});\n\t\trelease(undefined);\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\t// Once the subscribe completed, the same topic is served.\n",
-				"ours": "\t\texpect(server.platform.subscribers('slow'), 'the hook installed the membership').toBe(1);\n\t\tc.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { slow: 3 } });\n\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([]);\n\t\trelease(undefined);\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\t// Once the subscribe completed, the same topic is served.\n"
-			},
-			{
-				"lead": "\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(seen[1]).toEqual({ seqs: { room: 4 }, epochs: { room: 9 } });\n\t\tc.send({ type: 'unsubscribe', topic: 'room' });\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 2 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\texpect(seen).toHaveLength(2);\n\t});\n\n\tit('lets each resume frame replace what the previous one deferred', async () => {\n",
-				"ours": "\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([{ seqs: { room: 4 }, epochs: { room: 9 } }]);\n\t\tc.send({ type: 'unsubscribe', topic: 'room' });\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 2 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\texpect(seen).toHaveLength(1);\n\t});\n\n\tit('lets each resume frame replace what the previous one deferred', async () => {\n"
-			},
-			{
-				"lead": "\t\texpect(await c.waitFor(() => c.resumed() === 2)).toBe(true);\n\t\tc.send({ type: 'subscribe-batch', topics: ['a', 'b'], ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\texpect(seen.slice(2)).toEqual([{ b: 2 }]);\n\t});\n\n\tit('defers the index keys of an array-shaped map without running any hook', async () => {\n",
-				"ours": "\t\texpect(await c.waitFor(() => c.resumed() === 2)).toBe(true);\n\t\tc.send({ type: 'subscribe-batch', topics: ['a', 'b'], ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\texpect(seen).toEqual([{ b: 2 }]);\n\t});\n\n\tit('defers the index keys of an array-shaped map without running any hook', async () => {\n"
-			},
-			{
-				"lead": "\t\t});\n\t\tc.send({ type: 'resume', sessionId: 's', lastSeenSeqs: [5, 7] });\n\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\texpect(seen).toEqual({});\n\t\texpect(c.denied()).toEqual({});\n\t\texpect(asked).toEqual([]);\n\t\tc.send({ type: 'subscribe', topic: '0', ref: 1 });\n",
-				"ours": "\t\t});\n\t\tc.send({ type: 'resume', sessionId: 's', lastSeenSeqs: [5, 7] });\n\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\texpect(seen).toBeNull();\n\t\texpect(c.denied()).toEqual({});\n\t\texpect(asked).toEqual([]);\n\t\tc.send({ type: 'subscribe', topic: '0', ref: 1 });\n"
-			},
-			{
-				"lead": "\t\tallow = true;\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 2 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([{}]);\n\t});\n\n\tit('keeps an offset handed back after a newer resume frame out of that frame\\'s set', async () => {\n",
-				"ours": "\t\tallow = true;\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 2 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([]);\n\t});\n\n\tit('keeps an offset handed back after a newer resume frame out of that frame\\'s set', async () => {\n"
-			},
-			{
-				"lead": "\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\t// The newer frame named only `other`: `room` is not recovered from the\n\t\t// offset its throttled subscribe handed back.\n\t\texpect(seen).toEqual([{}, {}, { other: 1 }]);\n\t});\n\n\tit('hands the offset back for a topic that went live without its history while its throttled subscribe waited', async () => {\n",
-				"ours": "\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\t// The newer frame named only `other`: `room` is not recovered from the\n\t\t// offset its throttled subscribe handed back.\n\t\texpect(seen).toEqual([{ other: 1 }]);\n\t});\n\n\tit('hands the offset back for a topic that went live without its history while its throttled subscribe waited', async () => {\n"
-			},
-			{
-				"lead": "\t\t// The second subscribe took nothing and landed plain, so the topic is live\n\t\t// without the history the throttled one took: its offset came back, and\n\t\t// the next subscribe fills the gap.\n\t\texpect(seen).toEqual([{}, { room: 5 }]);\n\t});\n\n\tit('lets a subscribe with its own recover take the kept key without using it', async () => {\n",
-				"ours": "\t\t// The second subscribe took nothing and landed plain, so the topic is live\n\t\t// without the history the throttled one took: its offset came back, and\n\t\t// the next subscribe fills the gap.\n\t\texpect(seen).toEqual([{ room: 5 }]);\n\t});\n\n\tit('lets a subscribe with its own recover take the kept key without using it', async () => {\n"
-			},
-			{
-				"lead": "\t\tc.send({ type: 'unsubscribe', topic: 'room' });\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 2 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\texpect(seen).toEqual([{}, { room: 7 }]);\n\t});\n\n\tit('lets a ref-less subscribe take the kept key without recovering it', async () => {\n",
-				"ours": "\t\tc.send({ type: 'unsubscribe', topic: 'room' });\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 2 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\texpect(seen).toEqual([{ room: 7 }]);\n\t});\n\n\tit('lets a ref-less subscribe take the kept key without recovering it', async () => {\n"
-			},
-			{
-				"lead": "\t\tc.send({ type: 'unsubscribe', topic: 'room' });\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([{}]);\n\t});\n\n\tit('recovers nothing for a kept key whose subscribe the strict gate refuses', async () => {\n",
-				"ours": "\t\tc.send({ type: 'unsubscribe', topic: 'room' });\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([]);\n\t});\n\n\tit('recovers nothing for a kept key whose subscribe the strict gate refuses', async () => {\n"
-			},
-			{
-				"lead": "\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);\n\t\texpect(seen).toEqual([{}]);\n\t});\n\n\tit('serves nothing for a kept key whose subscribe is withdrawn while its hook is parked', async () => {\n",
-				"ours": "\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);\n\t\texpect(seen).toEqual([]);\n\t});\n\n\tit('serves nothing for a kept key whose subscribe is withdrawn while its hook is parked', async () => {\n"
-			},
-			{
-				"lead": "\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\trelease(undefined);\n\t\texpect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);\n\t\texpect(seen).toEqual([{}]);\n\t});\n});\n",
-				"ours": "\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\trelease(undefined);\n\t\texpect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);\n\t\texpect(seen).toEqual([]);\n\t});\n});\n"
+				"lead": "\t\tconst keptRes = authorizeResumeTopics({\n\t\t\tud: keptUd,\n\t\t\tseqs: keptSeqs,\n\t\t\tepochs: { 'kept:ok': 4, 'kept:negzero': 2, 'kept:unsafe': 7 },\n\t\t\tallowNonAscii: false,\n\t\t\tallowSystem: false,\n\t\t\tauthorizationInForce: true\n",
+				"ours": "\t\tconst keptRes = authorizeResumeTopics({\n\t\t\tud: keptUd,\n\t\t\tseqs: keptSeqs,\n\t\t\tepochs: { 'kept:ok': 4, 'kept:negzero': 2, 'kept:max': '8', constructor: 9.5, 'kept:unsafe': 7 },\n\t\t\tallowNonAscii: false,\n\t\t\tallowSystem: false,\n\t\t\tauthorizationInForce: true\n"
 			}
 		]
 	},
