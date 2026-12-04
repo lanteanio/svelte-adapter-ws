@@ -814,6 +814,8 @@ export interface AdapterOptions {
 	/**
 	 * Environment variable prefix (default ''). The Vite plugin also uses this
 	 * prefix for its ORIGIN pin; with a prefix set, bare ORIGIN is ignored.
+	 * The runtime's prefixed SSL_CIPHER_POLICY defaults to aead for TLS 1.2.
+	 * Compatibility mode restores Node's default cipher selection.
 	 */
 	envPrefix?: string;
 	/** Liveness probe path or false (default '/healthz'). Answers GET and HEAD. */

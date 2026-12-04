@@ -525,6 +525,18 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	tlspolicy: {
+		out: 'build-tls-policy',
+		handler: null,
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+	// SSL_CIPHER_POLICY is read at module eval, so the compatibility policy
+	// needs a module instance of its own.
+	tlscompat: {
+		out: 'build-tls-compat',
+		handler: null,
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
 	// Byte-identical to `default`, for the same reason as `tls`: its own
 	// OUTPUT DIRECTORY, so its own module. The suite using this one boots
 	// with the TLS environment pointing at a directory it deletes between

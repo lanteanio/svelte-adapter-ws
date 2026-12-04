@@ -4,6 +4,9 @@
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev.",
 	"fileRevisions": {
 		"protocol.schema.json": "4e0f3556",
+		"src/runtime/utils/tls-policy.js": "6463e803",
+		"test/tls-policy.test.js": "6463e803",
+		"test/tls-policy-compat.test.js": "6463e803",
 		"src/runtime/utils/memory-wall.js": "3ce7ff0",
 		"test/memory-wall.test.js": "3ce7ff0",
 		"test/helpers/reset-modules.js": "9d8bf780",

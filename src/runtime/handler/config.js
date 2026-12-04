@@ -9,6 +9,7 @@
 
 import { proxiedAddress } from './proxy-protocol.js';
 import { env } from '../env.js';
+import { parseTlsCipherPolicy } from '../utils/tls-policy.js';
 import { parseCanonicalHostAliases } from '../utils/canonical-host.js';
 import { parse_as_bytes, parse_origin } from '../utils/parse.js';
 import { originFromHeaders, OriginHeaderError, refusedHeaderSetting } from '../utils/origin.js';
@@ -28,6 +29,8 @@ export function armCloseHookAccounting(registered) {
 export const ssl_cert = env('SSL_CERT', '');
 
 export const ssl_key = env('SSL_KEY', '');
+
+export const ssl_cipher_policy = parseTlsCipherPolicy(env('SSL_CIPHER_POLICY', 'aead'), ENV_PREFIX + 'SSL_CIPHER_POLICY');
 
 export const is_tls = !!(ssl_cert && ssl_key);
 

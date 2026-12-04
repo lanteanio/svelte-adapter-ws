@@ -8,12 +8,14 @@
 import { spawn } from 'node:child_process';
 import net from 'node:net';
 import http from 'node:http';
+import https from 'node:https';
 import { symlinkSync, rmdirSync, unlinkSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import WebSocket from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildRuntime } from './helpers/build-runtime.js';
+import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../src/runtime/error-registry.js';
 
 const onLinux = process.platform === 'linux';
 
@@ -142,6 +144,100 @@ describe('cluster configuration refusals', () => {
 	});
 });
 
+function cipherPolicyRefusal(policy, prefix = '') {
+	return adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY,
+		`${prefix}SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`);
+}
+
+describe('TLS cipher policy at process startup', () => {
+	it.each(['bogus', ''])('refuses %j in single-process mode before listening without TLS configured', async (policy) => {
+		const run = spawnPayload({ CLUSTER_WORKERS: '', SSL_CERT: '', SSL_KEY: '', SSL_CIPHER_POLICY: policy });
+		expect(await run.exited).toBe(1);
+		expect(run.err()).toContain(cipherPolicyRefusal(policy));
+		expect(run.out()).not.toContain('Listening on');
+	});
+
+	it('names the prefixed operator variable in the indexed refusal', async () => {
+		const run = spawnPayload({ TLS_POLICY_TEST_SSL_CIPHER_POLICY: '' }, {
+			replace: { ENV_PREFIX: JSON.stringify('TLS_POLICY_TEST_') }
+		});
+		expect(await run.exited).toBe(1);
+		expect(run.err()).toContain(cipherPolicyRefusal('', 'TLS_POLICY_TEST_'));
+	});
+
+	it.each(['bogus', ''])('refuses %j before the cluster primary hook runs', async (policy) => {
+		const run = spawnPayload({ CLUSTER_WORKERS: '1', SSL_CERT: '', SSL_KEY: '', SSL_CIPHER_POLICY: policy }, {
+			primaryInitSource: 'export default function primaryInit() { console.log("__PRIMARY_INIT_HOLDING__"); }'
+		});
+		expect(await run.exited).toBe(1);
+		expect(run.err()).toContain(cipherPolicyRefusal(policy));
+		expect(run.out()).not.toContain('__PRIMARY_INIT_HOLDING__');
+		expect(run.out()).not.toContain('Primary thread starting');
+	});
+
+	it.skipIf(!onLinux).each(['bogus', ''])('refuses %j written by the primary hook before workers spawn', async (policy) => {
+		const run = spawnPayload({ CLUSTER_WORKERS: '1', CLUSTER_MODE: 'reuseport', PORT: String(await freePort()), SSL_CERT: '', SSL_KEY: '', SSL_CIPHER_POLICY: 'aead' }, {
+			primaryInitSource: `export default function primaryInit({ env }) { env.SSL_CIPHER_POLICY = ${JSON.stringify(policy)}; console.log('__PRIMARY_INIT_POLICY_SET__'); }`
+		});
+		expect(await run.exited).toBe(1);
+		expect(run.out()).toContain('__PRIMARY_INIT_POLICY_SET__');
+		expect(run.err()).toContain(cipherPolicyRefusal(policy));
+		expect(run.out()).not.toContain('Primary thread starting');
+	});
+});
+
+function requestTls12(port, cipher) {
+	return new Promise((resolve, reject) => {
+		const req = https.get({
+			host: '127.0.0.1', port, agent: false, rejectUnauthorized: false,
+			minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2', ciphers: `${cipher}:@SECLEVEL=0`
+		}, (res) => {
+			const negotiated = res.socket.getCipher().name;
+			const protocol = res.socket.getProtocol();
+			let body = '';
+			res.setEncoding('utf8');
+			res.on('data', (chunk) => { body += chunk; });
+			res.once('end', () => resolve({ protocol, negotiated, threadId: Number(body) }));
+			res.once('error', reject);
+		});
+		req.setTimeout(3000, () => req.destroy(new Error('TLS 1.2 probe timed out')));
+		req.once('error', reject);
+	});
+}
+
+it.skipIf(!onLinux).each([
+	['aead', 'ECDHE-RSA-AES128-GCM-SHA256'],
+	['compatibility', 'ECDHE-RSA-AES128-SHA']
+])('negotiates the %s policy on both reuseport TLS listeners', async (policy, cipher) => {
+	const port = await freePort();
+	const run = spawnPayload({
+		CLUSTER_WORKERS: '2', CLUSTER_MODE: 'reuseport', HOST: '127.0.0.1', PORT: String(port), SHUTDOWN_TIMEOUT: '10',
+		SSL_CERT: fileURLToPath(new URL('./fixtures/tls/localhost.crt', import.meta.url)),
+		SSL_KEY: fileURLToPath(new URL('./fixtures/tls/localhost.key', import.meta.url)),
+		SSL_WATCH: '0', SSL_CIPHER_POLICY: undefined
+	}, {
+		primaryInitSource: policy === 'compatibility'
+			? "export default function primaryInit({ env }) { env.SSL_CIPHER_POLICY = 'compatibility'; }"
+			: undefined,
+		serverSource: `import { threadId } from 'node:worker_threads';
+export class Server { async init() {} async respond() { return new Response(String(threadId)); } }`
+	});
+	await run.waitFor(/listening on :\d+[\s\S]*listening on :\d+/, 30000);
+	const workers = new Set();
+	for (let i = 0; i < 64 && workers.size < 2; i++) {
+		const handshake = await requestTls12(port, cipher);
+		expect(handshake).toMatchObject({ protocol: 'TLSv1.2', negotiated: cipher });
+		expect(handshake.threadId).toBeGreaterThan(0);
+		workers.add(handshake.threadId);
+	}
+	expect(workers.size).toBe(2);
+	if (policy === 'aead') {
+		await expect(requestTls12(port, 'ECDHE-RSA-AES128-SHA')).rejects.toThrow(/alert handshake failure/i);
+	}
+	run.proc.kill('SIGTERM');
+	expect(await run.exited).toBe(0);
+}, 60000);
+
 // The WS handler every fleet test ships: publishes on command and answers
 // which worker thread a socket landed on, so a test can prove cross-worker
 // delivery instead of hoping the kernel spread its connections.
@@ -231,6 +327,7 @@ export function init({ platform, workerData }) {
 		await run.waitFor(/Primary thread starting 2 workers \(1 io, 1 compute, reuseport mode\)/);
 		await run.waitFor(/Compute worker \d+ ready/, 30000);
 		await run.waitFor(/listening on :\d+/, 30000);
+		await run.waitFor(/worker-init shared=true[\s\S]*worker-init shared=true/, 30000);
 		// primaryInit ran exactly once, on the primary; each worker's init saw
 		// the identical SharedArrayBuffer it returned.
 		const out = run.out();

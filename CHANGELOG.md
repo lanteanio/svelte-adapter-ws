@@ -187,6 +187,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `SSL_CIPHER_POLICY` defaults to `aead` on native HTTPS and WSS listeners,
+  including cluster workers and renewed SNI contexts. TLS 1.2 requires ECDHE
+  with AES-GCM or ChaCha20-Poly1305. `compatibility` restores Node's default
+  cipher selection. An empty or unknown value stops startup with
+  `ADAPTER-ERR-TLS-CIPHER-POLICY`, including when TLS is disabled or the
+  cluster primary's initialization hook sets the value.
+
 - Mounted paths (`healthCheckPath`, `readinessCheckPath`, `websocket.path`,
   `authPath`, `adminPath`, `waitingRoom.path`, `waitingRoom.admitCheckPath`,
   the dev dashboard path and the matching `createTestServer` options) are

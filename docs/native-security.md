@@ -1,0 +1,19 @@
+# Native TLS cipher policy
+
+`SSL_CIPHER_POLICY=aead` is the default for in-process HTTPS and WSS. TLS
+1.2 accepts ECDHE suites with AES-GCM or ChaCha20-Poly1305 for RSA and ECDSA
+certificates. TLS 1.3 keeps Node's cipher selection. The same policy applies
+at boot and after SNI certificate renewal, including all reuseport workers.
+A client without an SNI match keeps the boot certificate until restart.
+
+Clients that only offer CBC or static-RSA TLS 1.2 suites need an updated
+cipher configuration or `SSL_CIPHER_POLICY=compatibility`. Compatibility
+uses Node's default cipher selection and may negotiate those legacy suites.
+A terminating proxy chooses its own external TLS policy.
+
+Unset the variable for `aead`. An empty or unknown value stops startup with
+[`ADAPTER-ERR-TLS-CIPHER-POLICY`](errors.md#adapter-err-tls-cipher-policy),
+including when TLS is disabled. A cluster primary validates before running
+its initialization hook and again after the hook updates the environment
+that the workers inherit. A configured `envPrefix` also applies to this
+variable.

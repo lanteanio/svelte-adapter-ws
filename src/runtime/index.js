@@ -8,11 +8,13 @@
 
 // Substituted by the adapter's build step; a free identifier until then.
 /* global WORKERS_CONFIG */
+/* global ENV_PREFIX */
 import process from 'node:process';
 import { isMainThread, parentPort, threadId, Worker, workerData } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { env } from './env.js';
+import { parseTlsCipherPolicy } from './utils/tls-policy.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from './error-registry.js';
 import { monotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, randomUuid, randomBytes as runtimeRandomBytes } from './runtime.js';
 import { createStateHashDetector } from './state-hash-detector.js';
@@ -155,6 +157,20 @@ if (isMainThread) {
 	// interpolated value gives an operator nothing to search for.
 	if (fdWarning !== null) console.warn('[svelte-adapter-ws] file-descriptor preflight: ' + fdWarning);
 }
+
+/** Validate before a single-process app loads or a primary runs its init hook. */
+function validateTlsCipherPolicy() {
+	const raw = env('SSL_CIPHER_POLICY', 'aead');
+	try {
+		parseTlsCipherPolicy(raw);
+	} catch {
+		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY,
+			`${ENV_PREFIX}SSL_CIPHER_POLICY='${raw}'. Use 'aead' or 'compatibility'.`));
+		process.exit(1);
+	}
+}
+
+if (isMainThread) validateTlsCipherPolicy();
 
 if (is_primary) {
 	// ── Primary thread: spawn workers, coordinate shutdown ──
@@ -316,6 +332,8 @@ if (is_primary) {
 	let app_worker_data = null;
 	if (typeof primaryInit === 'function') {
 		app_worker_data = (await primaryInit({ env: process.env })) ?? null;
+		// The workers inherit this environment after the primary hook runs.
+		validateTlsCipherPolicy();
 	}
 
 	// TLS cert hot-reload knobs, mirrored from the worker config

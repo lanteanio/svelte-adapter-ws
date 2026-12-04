@@ -13,10 +13,11 @@ import tls from 'node:tls';
 import { isMainThread } from 'node:worker_threads';
 import { X509Certificate } from 'node:crypto';
 import {
-	ssl_cert, ssl_key, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts
+	ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts
 } from './config.js';
 import { setTimer, clearTimer } from '../runtime.js';
 import { applyServerNames, createCertWatcher } from '../utils/tls-reload.js';
+import { tlsOptions } from '../utils/tls-policy.js';
 import {
 	markTlsFailed, markTlsSwapped, markTlsWatchStopped, markTlsWatching,
 	recordBootCertExpiry, stopTlsReload, tlsReloadState, tlsWatchDegraded
@@ -29,6 +30,17 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 // replacement reads the new directory once and then stays stopped.
 const TLS_WATCH_DEAD = 'the certificate directory watch failed to start, so no renewal will be seen';
 const TLS_WATCH_LOST = 'the certificate directory watch stopped, so no further renewal will be seen';
+
+/**
+ * Read the certificates for Node's HTTPS default and renewed SNI contexts.
+ * Leaving ciphers unset preserves Node's defaults in compatibility mode.
+ * @param {ReturnType<typeof tlsOptions>} options
+ * @returns {import('node:tls').SecureContextOptions}
+ */
+function readTlsContextOptions(options) {
+	const context = { cert: fs.readFileSync(options.cert_file_name), key: fs.readFileSync(options.key_file_name) };
+	return options.ssl_ciphers === undefined ? context : { ...context, ciphers: options.ssl_ciphers };
+}
 
 /**
  * Build the https server and arm the hot-reload watch.
@@ -46,8 +58,7 @@ export function createTlsServer(handleRequest, shouldUpgradeCallback) {
 	/** @type {Map<string, import('node:tls').SecureContext>} */
 	const sniContexts = new Map();
 
-	/** @type {import('node:tls').TlsOptions} */
-	const baseOptions = { cert: fs.readFileSync(ssl_cert), key: fs.readFileSync(ssl_key) };
+	const baseOptions = readTlsContextOptions(tlsOptions(ssl_cert, ssl_key, ssl_cipher_policy));
 
 	const server = https.createServer({
 		...baseOptions,
@@ -188,17 +199,14 @@ function buildReloader(sniContexts) {
 				addServerName(_host, options) {
 					// Each host of the renewal uses the same certificate bytes.
 					if (context === null) {
-						context = tls.createSecureContext({
-							cert: fs.readFileSync(options.cert_file_name),
-							key: fs.readFileSync(options.key_file_name)
-						});
+						context = tls.createSecureContext(readTlsContextOptions(options));
 					}
 				},
 				removeServerName() {}
 			};
 			const applied = applyServerNames(
 				registry,
-				{ certPath: ssl_cert, keyPath: ssl_key, hosts: ssl_sni_hosts },
+				{ certPath: ssl_cert, keyPath: ssl_key, hosts: ssl_sni_hosts, cipherPolicy: ssl_cipher_policy },
 				defaultState
 			);
 			if (!applied.changed) return;

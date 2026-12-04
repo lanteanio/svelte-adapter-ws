@@ -4,7 +4,7 @@ Search this page with the exact stable ID, code, event, or beginning of the
 message you saw. Every operator-facing failure the runtime can emit is indexed
 here with its cause, what it means for traffic, whether anything recovers on its
 own, and what to do next: 47 entries carrying a stable ID and operator
-guidance, plus 38 indexing consequential plain console lines that never enter
+guidance, plus 39 indexing consequential plain console lines that never enter
 the diagnostic pipeline - each of those is printed through the registry and
 carries its stable ID tag, so the emitted text cannot drift from the prefix
 indexed here.
@@ -70,6 +70,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode) | `cluster.config.invalid-mode` | `[svelte-adapter-ws] Invalid CLUSTER_MODE: '` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-PORT](#adapter-err-cluster-config-port) | `cluster.config.ephemeral-port` | `[svelte-adapter-ws] PORT=0 cannot be combined with CLUSTER_WORKERS (each worker would bind its own kernel-assigned port, so the workers do not share one: ` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport) | `cluster.config.reuseport-unsupported` | `[svelte-adapter-ws] CLUSTER_WORKERS requires Linux (SO_REUSEPORT accept distribution is not available on ` |
+| [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy) | `tls.config.invalid-cipher-policy` | `[svelte-adapter-ws] Invalid TLS cipher policy: ` |
 | [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read) | `tls.primary.boot-read-failed` | `[svelte-adapter-ws/runtime.tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` |
 | [ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ](#adapter-err-tls-primary-reload-read) | `tls.primary.reload-read-failed` | `[svelte-adapter-ws/runtime.tls] renewed certificate unreadable on the primary (workers gate on their own reads)` |
 | [ADAPTER-ERR-TLS-PRIMARY-WATCH](#adapter-err-tls-primary-watch) | `tls.primary.watch-failed` | `[svelte-adapter-ws/runtime.tls] primary cert watch failed to start, cluster hot-reload disabled (server keeps running)` |
@@ -173,6 +174,7 @@ the stable ID tag on the line):
 - `[svelte-adapter-ws] Invalid CLUSTER_MODE: '` - [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode)
 - `[svelte-adapter-ws] PORT=0 cannot be combined with CLUSTER_WORKERS (each worker would bind its own kernel-assigned port, so the workers do not share one: ` - [ADAPTER-ERR-CLUSTER-CONFIG-PORT](#adapter-err-cluster-config-port)
 - `[svelte-adapter-ws] CLUSTER_WORKERS requires Linux (SO_REUSEPORT accept distribution is not available on ` - [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport)
+- `[svelte-adapter-ws] Invalid TLS cipher policy: ` - [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy)
 - `[svelte-adapter-ws/runtime.tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` - [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read)
 - `[svelte-adapter-ws/runtime.tls] renewed certificate unreadable on the primary (workers gate on their own reads)` - [ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ](#adapter-err-tls-primary-reload-read)
 - `[svelte-adapter-ws/runtime.tls] primary cert watch failed to start, cluster hot-reload disabled (server keeps running)` - [ADAPTER-ERR-TLS-PRIMARY-WATCH](#adapter-err-tls-primary-watch)
@@ -827,6 +829,18 @@ searchable log prefix is:
 - **Next action:** Deploy on Linux to keep the in-process cluster, or unset CLUSTER_WORKERS and run one process per core under your process manager behind a load balancer.
 - **Operator shortlink:** `https://svti.me/cluster-mode`
 - **Runtime help:** `docs/errors.md#adapter-err-cluster-config-reuseport`
+- **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
+
+<a id="adapter-err-tls-cipher-policy"></a>
+## `ADAPTER-ERR-TLS-CIPHER-POLICY`
+
+- **Code/event:** `tls.config.invalid-cipher-policy`
+- **Message prefix:** `[svelte-adapter-ws] Invalid TLS cipher policy: `
+- **Cause:** SSL_CIPHER_POLICY is set to a value other than aead or compatibility, including an empty value, at boot or by the primary init hook. It is read whether or not TLS is configured.
+- **Consequence:** The process exits with status 1 and the service never comes up: a cluster primary before any worker spawns (a value set at boot before the primary init hook runs), a single-process server before it loads the application.
+- **Automatic recovery:** None. Startup configuration is validated once, at boot.
+- **Next action:** Unset SSL_CIPHER_POLICY for the default aead policy, or set it to compatibility to keep the native cipher defaults for older TLS 1.2 clients; a primary init hook that writes it must write one of the two.
+- **Runtime help:** `docs/errors.md#adapter-err-tls-cipher-policy`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
 
 <a id="adapter-err-tls-primary-boot-read"></a>

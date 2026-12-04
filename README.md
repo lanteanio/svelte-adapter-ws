@@ -986,6 +986,7 @@ keeps using `ORIGIN`.
 | `RECONNECT_DISPERSAL_MS` | `5000` | Reconnect-advisory window at drain; `0` disables the advisory. |
 | `PROXY_PROTOCOL` | off | `1` uses the PROXY v2 source address, gated by `TRUSTED_PROXIES` when set. |
 | `SSL_CERT` / `SSL_KEY` | - | Paths to one PEM certificate and private key. |
+| `SSL_CIPHER_POLICY` | `aead` | TLS 1.2 requires ECDHE and AEAD. `compatibility` restores Node's default cipher selection. Empty or unknown values stop startup. See [native TLS cipher policy](docs/native-security.md). |
 | `SSL_SNI_HOSTS` | - | Flat comma-separated SNI host override for the certificate's hot-reload; defaults to SAN DNS names, then subject CN. |
 | `SSL_WATCH` / `SSL_RELOAD_DEBOUNCE_MS` | `1` / `500` | Certificate hot-reload watch. |
 | `CLUSTER_WORKERS` | - | In-process cluster: worker-thread count or `auto` (Linux; see Deployment). |
