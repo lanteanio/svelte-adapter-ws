@@ -321,7 +321,7 @@ function createNodeApp() {
 			isSubscribed(topic) { return topics.has(topic); },
 			getTopics() { return [...topics]; },
 			getBufferedAmount() {
-				if (invalid) throw new Error(CLOSED_MESSAGE);
+				if (invalid || rawWs.readyState !== NODE_WS_OPEN) throw new Error(CLOSED_MESSAGE);
 				return rawWs.bufferedAmount || 0;
 			},
 			getRemoteAddress() {

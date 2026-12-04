@@ -44,6 +44,7 @@ import { metricsSnapshot } from './metrics-snapshot.js';
 import { validateMetricsRegistry } from '../utils/metrics.js';
 import { buildBinaryFrame } from '../wire.js';
 import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, maxSeenSeq, originStreams, pressureListeners, pressureSnapshot, publishRateListeners, recordOriginStream, recordSeen, recordStampedSeen, relayAttach, resumeBuffers, sharedTopics, streamTracking, subscribeAuth, topicSeqs, wsConnections, wsWrappers } from './state.js';
+import { deliveryAuthorization } from './delivery-authorization.js';
 import { envelopePrefix } from './envelope-cache.js';
 import { cohortTopics, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
@@ -2930,7 +2931,7 @@ export function signalRelayGaps(gaps) {
 			if (result === 2) {
 				// The socket cannot even take the marker, so it cannot be told.
 				// Closing it is what forces the reconnect that repairs it.
-				try { /** @type {any} */ (facade).end(1013, 'Resync required'); entry.closed++; }
+				try { deliveryAuthorization.endForRecovery(facade, 'Resync required'); entry.closed++; }
 				catch { counters.closedWsAborts++; }
 				gone = true;
 				continue;

@@ -261,6 +261,13 @@ it, the grant it records survives that denial. For rollback
 after an admitted loader or setup fails, see
 [subscription rollback](./docs/subscription-lifecycle.md).
 
+Use `pendingSubscribe(ws, topic, land)` when a plugin authorizes and installs
+its own membership. The adapter tracks the attempt while `land` runs and can
+cancel it if the socket closes or the topic is withdrawn. Use
+`registerPluginOwnedPrefix()` for a plugin namespace and `markSideEffectHooks()`
+for hooks that observe or install plugin membership. This lets the adapter
+continue to enforce server grants for ordinary application topics.
+
 #### Authorization model
 
 Plugin action APIs are **authorization-free primitives**: they do not know
@@ -307,6 +314,12 @@ with a `ref` and no `recover` field uses the offset after authorization,
 before live delivery. See [the resume protocol](./PROTOCOL.md#35-resume).
 
 ### Cursor expiry and roster renewal
+
+`await cursors.attach(ws, topic, platform)` waits for topic authorization and
+throws `SubscribeDeniedError` on denial or `WsClosedError` when the socket
+closes. `cursors.detach(ws, topic)` cancels a pending attach. The `maxMovers`
+option defaults to 64 per topic per tick. Excess movers retain their latest
+position for a later tick and are counted in `stats().moversDeferred`.
 
 The `cursor()` function accepts an optional second argument with a `maxAge`
 option (in milliseconds). When set, cursor entries that haven't received a

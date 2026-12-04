@@ -25,6 +25,7 @@ import {
 import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../utils/caps.js';
 import { LEAVE_CLOSE_CODE } from '../utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './liveness.js';
+import { deliveryAuthorization } from './delivery-authorization.js';
 import {
 	carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook,
 	deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked,
@@ -2670,11 +2671,13 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 	// (an attribution refusal never opened).
 	if (userData[WS_SESSION_ID] !== undefined && wsModule.close != null) {
 		const leave = code === LEAVE_CLOSE_CODE;
+		const recovery = deliveryAuthorization.isRecoveryClose(facade) ? { recovery: true } : undefined;
 		const ctx = stats
 			? {
 				code,
 				message: reasonAB,
 				leave,
+				...recovery,
 				platform: closePlatform,
 				subscriptions: subs,
 				id: userData[WS_SESSION_ID],
@@ -2684,7 +2687,7 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 				bytesIn: stats.bytesIn,
 				bytesOut: stats.bytesOut
 			}
-			: { code, message: reasonAB, leave, platform: closePlatform, subscriptions: subs };
+			: { code, message: reasonAB, leave, ...recovery, platform: closePlatform, subscriptions: subs };
 		runCloseHook(wsModule, facade, ctx);
 	}
 	// Leave the live set FIRST, before any other release. Everything below is

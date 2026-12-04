@@ -21,6 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replay buffers can use caller-supplied sequence numbers through
   `replay.publish(..., { seq })`. The first publish selects the numbering mode
   for the topic generation. Other keys in the options argument now throw.
+- Cursor `attach()` observes subscription authorization and reports denial or
+  a closed socket with typed errors. `detach()` cancels an outstanding attach.
+  Cursor ticks deliver at most `maxMovers` per topic (64 by default) and carry
+  deferred movers' latest positions into later ticks.
+- Presence `grace` preserves a member during an eligible reconnect window.
+  `releaseHeld()` ends the window for one member. Intentional departures leave
+  immediately, while an adapter-issued recovery close keeps the member eligible
+  for the configured grace period.
 
 - SvelteKit 3 build and development support. The peer range accepts
   `@sveltejs/kit` 3, the adapter can be passed to `sveltekit()` in the Vite

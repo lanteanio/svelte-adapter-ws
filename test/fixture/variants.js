@@ -26,6 +26,21 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 	: join(tmpdir(), 'svelte-adapter-ws-fixture-posture.sock');
 
 export const FIXTURE_VARIANTS = {
+	plugintaps: {
+		out: 'build-plugin-taps',
+		handler: './src/hooks.ws.plugin-taps.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, allowSystemTopicSubscribe: true }
+	},
+	cursormovers: {
+		out: 'build-cursormovers',
+		handler: './src/hooks.ws.cursor-movers.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
+	},
+	presencegrace: {
+		out: 'build-presencegrace',
+		handler: './src/hooks.ws.presence-grace.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
+	},
 	presencecluster: {
 		out: 'build-presence-cluster',
 		handler: './src/hooks.ws.presence-cluster.js',

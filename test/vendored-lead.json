@@ -286,6 +286,16 @@
 		"test/wire-value.test.js": "08361404",
 		"test/game-fanout.test.js": "e21d049c",
 		"src/plugins/groups/client.js": "7a46e32d",
-		"test/replay-caller-seq.test.js": "fd65dd42"
+		"test/replay-caller-seq.test.js": "fd65dd42",
+		"test/plugin-taps-built-real.test.js": "b4f6d176",
+		"test/fixture/src/hooks.ws.plugin-taps.js": "b4f6d176",
+		"test/cursor-movers-real.test.js": "9d8bf780",
+		"test/fixture/src/hooks.ws.cursor-movers.js": "9d8bf780",
+		"test/presence-grace-real.test.js": "9050f59f",
+		"test/fixture/src/hooks.ws.presence-grace.js": "9050f59f",
+		"test/presence-grace.test.js": "9d8bf780",
+		"test/presence-tap-subscribe-real.test.js": "9d8bf780",
+		"test/presence-delivery-real.test.js": "9d8bf780",
+		"src/runtime/handler/delivery-authorization.js": "9d8bf780"
 	}
 }

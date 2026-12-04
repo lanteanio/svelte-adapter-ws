@@ -1,0 +1,47 @@
+// Presence with a reconnect grace window, plus a close audit lane.
+//
+// Every close publishes { token, code, leave, recovery } on the `audit` topic before the
+// presence hook runs, so a suite can read the close context the runtime built
+// from a client that subscribed to `audit`. Identity is the `token` query
+// parameter, so each real client picks its own presence key. The heartbeat is
+// off so every roster change reaches a peer as exactly one diff.
+import { createPresence } from 'svelte-adapter-ws/plugins/presence';
+
+export const GRACE_MS = 1500;
+
+const presence = createPresence({
+	heartbeat: 0,
+	grace: GRACE_MS,
+	select: (userData) => ({ id: userData.token || 'anon' })
+});
+
+export function upgrade({ url }) {
+	let token = null;
+	try { token = new URL(String(url), 'http://fixture.invalid').searchParams.get('token'); } catch { /* none */ }
+	return token ? { token } : {};
+}
+
+export const subscribe = presence.hooks.subscribe;
+export const unsubscribe = presence.hooks.unsubscribe;
+// A client may ask to be closed with a code, standing in for a server-side
+// kick or revocation the app would decide on.
+export function message(ws, ctx) {
+	if (presence.hooks.message(ws, ctx)) return;
+	let env = ctx.msg;
+	if (!env) { try { env = JSON.parse(Buffer.from(ctx.data).toString()); } catch { return; } }
+	if (env?.type === 'release-fixture-hold' && ws.getUserData().token === 'release-observer') {
+		const released = presence.releaseHeld('release-room', 'release-target');
+		ctx.platform.send(ws, 'audit', 'released', {
+			released, members: presence.list('release-room'), count: presence.count('release-room')
+		});
+		return;
+	}
+	if (env && env.type === 'kick' && Number.isInteger(env.code)) ws.end(env.code, env.reason || 'kicked');
+}
+
+export function close(ws, ctx) {
+	let token = null;
+	try { token = ws.getUserData().token ?? null; } catch { /* closed */ }
+	ctx.platform.publish('audit', 'closed', { token, code: ctx.code, leave: ctx.leave, recovery: ctx.recovery === true }, { seq: false });
+	presence.hooks.close(ws, ctx);
+}

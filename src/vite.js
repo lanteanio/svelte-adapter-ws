@@ -524,6 +524,7 @@ export default function uws(options = {}) {
 	/** @type {{ upgrade?: Function, open?: Function, message?: Function, close?: Function, drain?: Function, subscribe?: Function, subscribeBatch?: Function, unsubscribe?: Function, resume?: Function, authenticate?: Function, attribution?: Function, egressTenantOf?: Function }} */
 	let userHandlers = {};
 	let sendToAsyncWarnedV = false;
+	let closedWsAbortsV = 0;
 
 	// Per-topic seq counter for the client-publish (`game`) lane. Dev skips
 	// per-topic seq on the regular publish/cursor lanes (see publishBatched),
@@ -1473,7 +1474,7 @@ export default function uws(options = {}) {
 			if (!settlePendingSubscribe(ud, topic, tokenS, true)) return 'FORBIDDEN';
 			// The socket can close during the hook await. As in production, that
 			// resolves null rather than rejecting.
-			try { ws.subscribe(topic); } catch { return null; }
+			try { ws.subscribe(topic); } catch { closedWsAbortsV++; return null; }
 			addLogicalSubscription(subs, topic);
 			return null;
 		},
@@ -1635,10 +1636,7 @@ export default function uws(options = {}) {
 			return new Map();
 		},
 		get closedWsAborts() {
-			// Dev writes on bare `ws` sockets, which do not throw when
-			// written to after close, so the closed-WS abort path doesn't
-			// exist here. Mirror the prod surface as a constant zero.
-			return 0;
+			return closedWsAbortsV;
 		},
 		introspect() {
 			// PII-free transport snapshot, mirroring the production platform over

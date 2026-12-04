@@ -3,6 +3,7 @@ import { WS_COMPRESSION_ON } from './config.js';
 import { bumpOut } from './conn-stats.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
+import { deliveryAuthorization } from './delivery-authorization.js';
 
 // Live-frame buffering for the replay-to-live cutover. When a connection
 // gap-fills a topic on subscribe (a recover offset), the server reads the
@@ -146,7 +147,7 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 			// resume starts from the last seq the client actually received - so
 			// the missed tail is re-delivered rather than lost. 1013 is a RETRY
 			// class code for the client, not a terminal one.
-			try { ws.end(1013, 'Resume incomplete'); closed = true; }
+			try { deliveryAuthorization.endForRecovery(ws, 'Resume incomplete'); closed = true; }
 			catch { counters.closedWsAborts++; gone = true; }
 		}
 	}
