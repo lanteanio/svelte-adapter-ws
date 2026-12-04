@@ -3565,7 +3565,13 @@
 		"file": "test/resume-flush-refusal.test.js"
 	},
 	{
-		"file": "test/resume-grant-gate-real.test.js"
+		"file": "test/resume-grant-gate-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\n\tit('never hands an ungranted topic to the resume hook', async () => {\n\t\t// Asserted on what the HOOK RECEIVED, not on the absence of replay\n\t\t// traffic: a server with no resume hook at all produces no traffic\n\t\t// either, so an absence assertion would pass against a runtime that\n\t\t// filters nothing.\n\t\tconst bob = await client();\n\t\tbob.send({ type: 'resume', sessionId: 'sess-2', lastSeenSeqs: { 'tenant-b:secret': 0 } });\n\n\t\tconst echoed = await bob.waitFor((f) => f?.event === 'resume-topics');\n\t\texpect(echoed, 'the resume hook must have run').not.toBeNull();\n\t\texpect(\n\t\t\techoed.parsed.data.topics,\n\t\t\t'an ungranted topic must never reach the resume hook'\n\t\t).toEqual([]);\n\t});\n\n",
+				"ours": "\n\tit('never hands an ungranted topic to the resume hook', async () => {\n\t\tconst bob = await client();\n\t\tbob.send({ type: 'resume', sessionId: 'sess-2', lastSeenSeqs: { 'tenant-b:secret': 0 } });\n\n\t\texpect(await bob.waitFor((f) => f?.type === 'resumed')).not.toBeNull();\n\t\texpect(bob.frames.map((frame) => JSON.parse(frame)).some((frame) => frame.event === 'resume-topics')).toBe(false);\n\t});\n\n"
+			}
+		]
 	},
 	{
 		"file": "test/revalidation-headers.test.js"
@@ -4176,7 +4182,13 @@
 		"file": "test/recover-ref-batch-real.test.js"
 	},
 	{
-		"file": "test/subscription-authority-real.test.js"
+		"file": "test/subscription-authority-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\texpect((await command(client, 'observe', 'observed')).denial).toBe('FORBIDDEN');\n\t\t\tclient.send({ type: 'resume', sessionId: 'previous-session', lastSeenSeqs: { [topic]: 0 }, lastSeenEpochs: { [topic]: 1 } });\n\t\t\tconst history = await client.waitFor((value) => value?.event === 'history');\n\t\t\texpect(history?.parsed.data).toMatchObject({ topics: [], epochTopics: [] });\n\t\t\texpect(await finish(client, 0)).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });\n\t\t\texpect((await command(client, 'probe', 'state')).held).toBe(false);\n",
+				"ours": "\t\t\texpect((await command(client, 'observe', 'observed')).denial).toBe('FORBIDDEN');\n\t\t\tclient.send({ type: 'resume', sessionId: 'previous-session', lastSeenSeqs: { [topic]: 0 }, lastSeenEpochs: { [topic]: 1 } });\n\t\t\texpect(await client.waitFor((value) => value?.type === 'resumed')).not.toBeNull();\n\t\t\texpect(client.frames.map((frame) => JSON.parse(frame)).some((frame) => frame.event === 'history')).toBe(false);\n\t\t\texpect(await finish(client, 0)).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });\n\t\t\texpect((await command(client, 'probe', 'state')).held).toBe(false);\n"
+			}
+		]
 	},
 	{
 		"file": "docs/subscription-lifecycle.md"

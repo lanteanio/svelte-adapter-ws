@@ -51,7 +51,7 @@ for (const enabled of [false, true]) it(`carries all lifecycle and publish debug
   const receive = frames(ws);
   await once(ws, 'open');
   const welcome = await receive(frame => frame.type === 'welcome');
-  ws.send(JSON.stringify({ type: 'hello', caps: ['debug:wire', 'batch'] }));
+  ws.send(JSON.stringify({ type: 'hello', caps: ['debug:wire', 'batch', 'wire.ingress:1'] }));
   ws.send(JSON.stringify({ type: 'subscribe', topic: 'debug-topic', ref: 1 }));
   await receive(frame => frame.type === 'subscribed');
   ws.send(JSON.stringify({ type: 'resume', sessionId: welcome.sessionId, lastSeenSeqs: {} }));
@@ -66,7 +66,7 @@ for (const enabled of [false, true]) it(`carries all lifecycle and publish debug
   expect(calls).toHaveLength(8);
   const named = prefix => calls.find(call => call[0].startsWith(prefix));
   expect(named('[svelte-adapter-ws/runtime.websocket] open')).toEqual(['[svelte-adapter-ws/runtime.websocket] open connections=%d session=%s', 1, welcome.sessionId]);
-  expect(named('[svelte-adapter-ws/runtime.websocket] hello')).toEqual(['[svelte-adapter-ws/runtime.websocket] hello caps=%o', ['debug:wire', 'batch']]);
+  expect(named('[svelte-adapter-ws/runtime.websocket] hello')).toEqual(['[svelte-adapter-ws/runtime.websocket] hello caps=%o', ['debug:wire', 'batch', 'wire.ingress:1']]);
   expect(named('[svelte-adapter-ws/runtime.websocket] resume')).toEqual(['[svelte-adapter-ws/runtime.websocket] resume sessionId=%s', welcome.sessionId]);
   expect(named('[svelte-adapter-ws/runtime.websocket] ingress-bind')).toEqual(['[svelte-adapter-ws/runtime.websocket] ingress-bind for unregistered kind=%s (kept on JSON fallback)', 'unknown-debug']);
   expect(named('[svelte-adapter-ws/runtime.websocket] close')).toEqual(['[svelte-adapter-ws/runtime.websocket] close code=%d connections=%d', 1000, 0]);
