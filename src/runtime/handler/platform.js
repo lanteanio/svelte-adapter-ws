@@ -13,7 +13,7 @@ import {
 	beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe,
 	settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, releaseDerivedSubscriptions,
-	addLogicalSubscription, removeLogicalSubscription, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, runPrefixSubscribeGate
+	addLogicalSubscription, removeLogicalSubscription, isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate
 } from '../utils/ws-symbols.js';
 import {
 	MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION,
@@ -114,13 +114,14 @@ function reportSubscribeHookError(err) {
  * or `subscribeBatch` (used by both `runUserSubscribeGate` and batch fallback).
  * @param {object} facade
  * @param {string} topic
+ * @param {string} [wireTopic]
  * @param {true} [authorizationOnly]
  * @returns {Promise<string | null>}
  */
-async function runSubscribeHook(facade, topic, authorizationOnly) {
+async function runSubscribeHook(facade, topic, wireTopic = topic, authorizationOnly) {
 	if (!wsModule.subscribe) return null;
 	try {
-		const result = await wsModule.subscribe(facade, topic, { platform: facade.getUserData()[WS_PLATFORM], authorizationOnly });
+		const result = await wsModule.subscribe(facade, topic, { platform: facade.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
 		if (result === false) return 'FORBIDDEN';
 		if (typeof result === 'string') return result;
 		return null;
@@ -144,16 +145,19 @@ async function runSubscribeHook(facade, topic, authorizationOnly) {
  * @returns {Promise<string | null>}
  */
 async function runUserSubscribeGate(facade, topic, lane = 'wire') {
-	const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS;
-	const prefixResult = await runPrefixSubscribeGate(facade, topic, lane, reportSubscribeHookError, allowNonAscii);
-	if (prefixResult.denial !== null) return prefixResult.denial;
-	if (isSubscriptionSettled(facade)) return 'FORBIDDEN';
-	const hookTopic = prefixResult.topic;
+	let hookTopic = topic;
+	if (hasMatchingPrefixSubscribeGate(topic)) {
+		const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS;
+		const prefixResult = await runPrefixSubscribeGate(facade, topic, lane, reportSubscribeHookError, allowNonAscii);
+		if (prefixResult.denial !== null) return prefixResult.denial;
+		if (isSubscriptionSettled(facade)) return 'FORBIDDEN';
+		hookTopic = prefixResult.topic;
+	}
 	const authorizationOnly = lane === 'observer' ? true : undefined;
 	if (wsModule.subscribeBatch) {
 		let result;
 		try {
-			result = await wsModule.subscribeBatch(facade, [hookTopic], { platform: facade.getUserData()[WS_PLATFORM], authorizationOnly });
+			result = await wsModule.subscribeBatch(facade, [hookTopic], { platform: facade.getUserData()[WS_PLATFORM], wireTopics: hookTopic === topic ? undefined : [topic], authorizationOnly });
 		} catch (err) {
 			emitOperationalEvent({
 				source: 'svelte-adapter-ws',
@@ -186,7 +190,7 @@ async function runUserSubscribeGate(facade, topic, lane = 'wire') {
 			return 'INTERNAL_ERROR';
 		}
 	}
-	return await runSubscribeHook(facade, hookTopic, authorizationOnly);
+	return await runSubscribeHook(facade, hookTopic, topic, authorizationOnly);
 }
 
 /**
@@ -2543,6 +2547,10 @@ export const platform = {
 		// guard, identical in cost to the assert it replaces. A freed handle is
 		// caught above and returns early, so this only runs on a live connection.
 		fatal(subs instanceof Set, 'subs.shape', null);
+		if (isSettledSubscriptionRegistry(subs)) {
+			counters.closedWsAborts++;
+			return null;
+		}
 		const held = subs.has(topic);
 		if (held && !membershipUnconfirmed(ud, topic)) return null;
 		if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return 'RATE_LIMITED';
@@ -2553,6 +2561,12 @@ export const platform = {
 		// of subscribing.
 		const pendingToken = beginPendingSubscribe(ud, topic, held);
 		const denial = await runUserSubscribeGate(facade, topic, 'platform');
+		// A closed socket is a counted abort on the programmatic path.
+		if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(facade))) {
+			settlePendingSubscribe(ud, topic, pendingToken);
+			counters.closedWsAborts++;
+			return null;
+		}
 		if (denial !== null) {
 			if (settleDeniedSubscribe(ud, topic, pendingToken, subs.has(topic)) === 'deny-unwind') {
 				unwindRevokedMembership(facade, topic);

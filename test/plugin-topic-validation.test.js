@@ -1,4 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { isValidSubscriptionTopic } from '../src/runtime/utils/subscription-topics.js';
+import {
+	accountClosedLogicalSubscriptions,
+	registerDerivedTopicPrefix,
+	registerPluginOwnedPrefix,
+	trackedSubscribe,
+	WS_COHORT_JOIN,
+	WS_PLATFORM,
+	WS_SUBSCRIPTIONS
+} from '../src/runtime/utils/ws-symbols.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { mockWs, mockPlatform, installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
@@ -99,5 +109,112 @@ describe('plugin periodic publication isolation', () => {
 		c.update(healthy, 'healthy', { x: 2, y: 3 }, platform);
 		expect(() => vi.advanceTimersByTime(10)).not.toThrow();
 		expect(platform.published.filter((e) => e.event === 'update' && e.topic === '__cursor:healthy').map((e) => e.data.data)).toEqual([{ x: 1, y: 2 }, { x: 2, y: 3 }]);
+	});
+});
+
+describe('server-named subscription topics', () => {
+	it('refuses invalid names before tracked membership changes', () => {
+		const memberships = new Set();
+		const socket = {
+			getUserData: () => ({ [WS_SUBSCRIPTIONS]: memberships }),
+			subscribe: vi.fn(() => true)
+		};
+		for (const name of ['', ...unsafeTopics, 'x'.repeat(257), 'invalid\ud800']) {
+			expect(trackedSubscribe(socket, name)).toBe(false);
+		}
+		expect(socket.subscribe).not.toHaveBeenCalled();
+		expect(memberships.size).toBe(0);
+		expect(trackedSubscribe(socket, 'r\u00f8om')).toBe(true);
+		expect(socket.subscribe).toHaveBeenCalledExactlyOnceWith('r\u00f8om');
+		expect([...memberships]).toEqual(['r\u00f8om']);
+	});
+
+	it('applies the 256-unit cap to the base topic after registered plugin prefixes', async () => {
+		const maxBase = 'r'.repeat(256);
+		const overBase = 'r'.repeat(257);
+		const customPrefix = '__custom_long_test:';
+		const badPrefix = '__bad\u0000prefix:';
+		const ownedSet = globalThis[Symbol.for('adapter-uws.plugin-owned-topic-prefixes')];
+		const derivedSet = globalThis[Symbol.for('adapter-uws.derived-topic-prefixes')];
+		registerPluginOwnedPrefix(customPrefix);
+		registerDerivedTopicPrefix(badPrefix);
+		try {
+			const p = presence();
+			const c = cursor();
+			const platform = mockPlatform();
+			const memberships = new Set();
+			const ws = mockWs({ id: 'max', [WS_SUBSCRIPTIONS]: memberships });
+
+			// Presence join and sync accept a full 256-unit base topic.
+			p.join(ws, maxBase, platform);
+			expect(p.count(maxBase)).toBe(1);
+			expect(ws._topics.has('__presence:' + maxBase)).toBe(true);
+			expect(memberships.has('__presence:' + maxBase)).toBe(true);
+			const observerMemberships = new Set();
+			const observerWs = mockWs({ id: 'observer', [WS_SUBSCRIPTIONS]: observerMemberships });
+			await expect(p.sync(observerWs, maxBase, platform)).resolves.toBeUndefined();
+			expect(observerWs._topics.has('__presence:' + maxBase)).toBe(true);
+			expect(observerMemberships.has('__presence:' + maxBase)).toBe(true);
+
+			// Cursor attach accepts a full 256-unit base topic rather than answering RATE_LIMITED.
+			await expect(c.attach(ws, maxBase, platform)).resolves.toBeUndefined();
+			expect(ws._topics.has('__cursor:' + maxBase)).toBe(true);
+			expect(memberships.has('__cursor:' + maxBase)).toBe(true);
+			expect(platform.sent.some((m) => m.topic === '__cursor:' + maxBase)).toBe(true);
+
+			// Tracked subscriptions use the same validated base-topic rule.
+			const customTopic = customPrefix + maxBase;
+			expect(trackedSubscribe(ws, customTopic)).toBe(true);
+			expect(ws._topics.has(customTopic)).toBe(true);
+			expect(memberships.has(customTopic)).toBe(true);
+
+			// Refuses 257-unit base topics, unregistered long prefixes, nested prefixes,
+			// invalid characters inside derived topics, and malformed registered prefixes.
+			const refused = [
+				'__presence:' + overBase,
+				'__cursor:' + overBase,
+				customPrefix + overBase,
+				'__unregistered:' + maxBase,
+				'__presence:__presence:' + maxBase,
+				'__presence:__presence:' + 'r'.repeat(245),
+				'__presence:__cursor:' + 'r'.repeat(247),
+				'__presence:' + customPrefix + 'r'.repeat(237),
+				customPrefix + '__presence:' + 'r'.repeat(245),
+				'__presence:' + 'r'.repeat(250) + '\u0000',
+				'__cursor:' + 'r'.repeat(250) + '"',
+				customPrefix + 'r'.repeat(250) + '\\',
+				'__presence:' + 'r'.repeat(250) + '\ud800',
+				'__presence:room\u0000json',
+				badPrefix + maxBase
+			];
+			for (const bad of refused) {
+				expect(isValidSubscriptionTopic(bad)).toBe(false);
+				expect(trackedSubscribe(ws, bad)).toBe(false);
+			}
+			// Honors allowNonAscii=false on derived base topics as well.
+			expect(isValidSubscriptionTopic('__presence:' + 'caf\u00e9' + 'r'.repeat(252), false)).toBe(false);
+			expect(isValidSubscriptionTopic('__presence:' + 'caf\u00e9' + 'r'.repeat(252), true)).toBe(true);
+		} finally {
+			ownedSet?.delete(customPrefix);
+			derivedSet?.delete(badPrefix);
+		}
+	});
+
+	it('returns false from trackedSubscribe on a settled subscription registry without side effects', () => {
+		const subs = new Set(['existing']);
+		accountClosedLogicalSubscriptions(subs);
+		const rawSubscribe = vi.fn(() => true);
+		const cohortJoin = vi.fn();
+		const ws = {
+			getUserData: () => ({
+				[WS_SUBSCRIPTIONS]: subs,
+				[WS_PLATFORM]: { [WS_COHORT_JOIN]: cohortJoin }
+			}),
+			subscribe: rawSubscribe
+		};
+		expect(trackedSubscribe(ws, 'later')).toBe(false);
+		expect(rawSubscribe).not.toHaveBeenCalled();
+		expect(cohortJoin).not.toHaveBeenCalled();
+		expect([...subs]).toEqual(['existing']);
 	});
 });

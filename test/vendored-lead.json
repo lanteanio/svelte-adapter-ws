@@ -66,7 +66,7 @@
 		"src/plugins/_shared/topic.js": "f86401c",
 		"src/plugins/cursor/server.js": "4d5e67c4e566810efa4935f3fd9099a30fa9a2df",
 		"src/plugins/cursor/server.d.ts": "b4f6d176",
-		"test/plugin-topic-validation.test.js": "f86401c",
+		"test/plugin-topic-validation.test.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
 		"src/plugins/crdt/channel.js": "2fbfc56a",
 		"src/plugins/crdt/channel.d.ts": "2fbfc56a",
 		"test/crdt-channel.test.js": "2fbfc56a",
@@ -212,7 +212,7 @@
 		"test/cursor-you.test.js": "b4f6d17",
 		"bench/micro-cursor-roster.mjs": "b4f6d17",
 		"src/runtime/utils/resume-authorization.js": "d0c7716e21660e180993e5dc3361c2b103bdcd44",
-		"test/fixture/src/hooks.ws.resume-authz.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
+		"test/fixture/src/hooks.ws.resume-authz.js": "587167ddc2dde68e82feae5cb3829cf45e7fefa3",
 		"test/fixture/src/hooks.ws.resume-open.js": "99632ae",
 		"test/helpers/resume-authz-suite.js": "d0c7716e21660e180993e5dc3361c2b103bdcd44",
 		"test/resume-authorization-open-real.test.js": "99632ae",
@@ -324,7 +324,7 @@
 		"src/runtime/handler/delivery-authorization.js": "9d8bf780",
 		"src/runtime/utils/seq-bound.js": "5529dfb3",
 		"test/relay-generation-receive-real.test.js": "9d8bf780",
-		"test/subscription-removal-observer-real.test.js": "9d8bf780",
+		"test/subscription-removal-observer-real.test.js": "587167ddc2dde68e82feae5cb3829cf45e7fefa3",
 		"test/relay-stream-retention.test.js": "63717261",
 		"test/leak-lane-rules.test.js": "e3326f58b0b5111a07beb5e6be05ee4f0f5fd01f",
 		"test/ingress.test.js": "09120585",
@@ -358,6 +358,8 @@
 		"test/replay-epoch-real.test.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
 		"test/close-contract.test.js": "dc500440",
 		"test/close-backpressure-real.test.js": "549d17d8b3b63580baa9bf802911fc0a714e0c7d",
-		"test/fixture/src/hooks.ws.close-backpressure.js": "549d17d8b3b63580baa9bf802911fc0a714e0c7d"
+		"test/fixture/src/hooks.ws.close-backpressure.js": "549d17d8b3b63580baa9bf802911fc0a714e0c7d",
+		"src/runtime/utils/subscription-topics.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
+		"test/prefix-subscribe-gate.test.js": "587167ddc2dde68e82feae5cb3829cf45e7fefa3"
 	}
 }

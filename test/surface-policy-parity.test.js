@@ -1271,7 +1271,8 @@ describe('every socket surface routes its subscribe decisions through the shared
 		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 2 },
 		// Each surface also settles a denial when strict policy arms during awaited resume,
 		// and settles batch pending tokens early when a socket closes mid-await in a prefix gate.
-		{ fn: 'settlePendingSubscribe', production: 8, testing: 8, dev: 8, shared: 1 },
+		// Each programmatic lane also settles its token when authorization loses the socket.
+		{ fn: 'settlePendingSubscribe', production: 9, testing: 9, dev: 9, shared: 1 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
 		{ fn: 'settleDeniedSubscribe', production: 6, testing: 6, dev: 6, shared: 1 },
 		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 1 }

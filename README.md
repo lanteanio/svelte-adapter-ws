@@ -295,6 +295,9 @@ echoes when the commit reports `relayed: true`. If the worker relay refuses
 the write, the external broker copy can still reach local siblings.
 `registerPrefixSubscribeGate(prefix, guard)` validates a namespace on the
 subscription path and can pass its logical topic to the application hook.
+Use `ctx.wireTopic` in `subscribe`, or the matching entry in `ctx.wireTopics`
+when supplied to `subscribeBatch`, to retain the original topic name.
+`unsubscribe` receives that original name.
 
 #### Authorization model
 

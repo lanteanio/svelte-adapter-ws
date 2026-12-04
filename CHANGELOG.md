@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Subscribe hooks expose the original wire topic through `ctx.wireTopic`
+  or aligned `ctx.wireTopics` when prefix authorization rewrites topics.
+  Unsubscribe hooks receive the wire topic. Programmatic subscriptions
+  that lose their socket during authorization resolve to `null` and
+  increment `platform.closedWsAborts`.
+
 - Cursor `move()` sends compact binary frames for finite `{ x, y }` positions
   after ingress negotiation. Other payloads and older servers keep the JSON
   path. Both paths deliver the logical cursor message to the application hook

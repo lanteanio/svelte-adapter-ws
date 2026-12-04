@@ -28,7 +28,7 @@ import { createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
 import { snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
-import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
 import { registerGameIngress, relayClientGame, prepareGamePublish, encodeGameCompact, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt } from './runtime/handler/game-ingress.js';
 import { createResumeEgress } from './runtime/handler/resume-egress.js';
@@ -1316,11 +1316,11 @@ export async function createTestServer(options = {}) {
 
 	/** @param {unknown} ref @returns {ref is number | string} */
 	function hasRefT(ref) { return typeof ref === 'number' || typeof ref === 'string'; }
-	/** @param {any} ws @param {string} topic @param {true} [authorizationOnly] @returns {Promise<string | null>} */
-	async function runSubscribeHookT(ws, topic, authorizationOnly) {
+	/** @param {any} ws @param {string} topic @param {string} [wireTopic] @param {true} [authorizationOnly] @returns {Promise<string | null>} */
+	async function runSubscribeHookT(ws, topic, wireTopic = topic, authorizationOnly) {
 		if (!handler.subscribe) return null;
 		try {
-			const result = await handler.subscribe(ws, topic, { platform: ws.getUserData()[WS_PLATFORM], authorizationOnly });
+			const result = await handler.subscribe(ws, topic, { platform: ws.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
 			if (result === false) return 'FORBIDDEN';
 			if (typeof result === 'string') return result;
 			return null;
@@ -1329,12 +1329,12 @@ export async function createTestServer(options = {}) {
 			return 'INTERNAL_ERROR';
 		}
 	}
-	/** @param {any} ws @param {string[]} topics @param {true} [authorizationOnly] @returns {Promise<Record<string, string> | null>} */
-	async function runSubscribeBatchHookT(ws, topics, authorizationOnly) {
+	/** @param {any} ws @param {string[]} topics @param {string[]} [wireTopics] @param {true} [authorizationOnly] @returns {Promise<Record<string, string> | null>} */
+	async function runSubscribeBatchHookT(ws, topics, wireTopics, authorizationOnly) {
 		if (!handler.subscribeBatch) return null;
 		let result;
 		try {
-			result = await handler.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM], authorizationOnly });
+			result = await handler.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
 		} catch (err) {
 			console.error('[svelte-adapter-ws/runtime.websocket] subscribeBatch hook threw:', err);
 			/** @type {Record<string, string>} */
@@ -1374,17 +1374,20 @@ export async function createTestServer(options = {}) {
 	}
 	/** @param {any} ws @param {string} topic @param {'wire' | 'wire-batch' | 'platform' | 'check' | 'observer'} [lane] @returns {Promise<string | null>} */
 	async function runUserSubscribeGateT(ws, topic, lane = 'wire') {
-		const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS_T;
-		const prefixResult = await runPrefixSubscribeGate(ws, topic, lane, reportSubscribeHookErrorT, allowNonAscii);
-		if (prefixResult.denial !== null) return prefixResult.denial;
-		if (isSubscriptionSettled(ws)) return 'FORBIDDEN';
-		const hookTopic = prefixResult.topic;
+		let hookTopic = topic;
+		if (hasMatchingPrefixSubscribeGate(topic)) {
+			const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS_T;
+			const prefixResult = await runPrefixSubscribeGate(ws, topic, lane, reportSubscribeHookErrorT, allowNonAscii);
+			if (prefixResult.denial !== null) return prefixResult.denial;
+			if (isSubscriptionSettled(ws)) return 'FORBIDDEN';
+			hookTopic = prefixResult.topic;
+		}
 		const authorizationOnly = lane === 'observer' ? true : undefined;
-		const batchDenials = await runSubscribeBatchHookT(ws, [hookTopic], authorizationOnly);
+		const batchDenials = await runSubscribeBatchHookT(ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);
 		if (batchDenials !== null) {
 			return batchDenials[hookTopic] ?? null;
 		}
-		return await runSubscribeHookT(ws, hookTopic, authorizationOnly);
+		return await runSubscribeHookT(ws, hookTopic, topic, authorizationOnly);
 	}
 	/** @param {any} ws @param {string} topic @param {number | string | null} ref */
 	function sendSubscribedT(ws, topic, ref) {
@@ -3102,6 +3105,10 @@ export async function createTestServer(options = {}) {
 			catch { closedWsAbortsT++; return null; }
 			const subs = ud[WS_SUBSCRIPTIONS];
 			if (!(subs instanceof Set)) return 'INVALID_TOPIC';
+			if (isSettledSubscriptionRegistry(subs)) {
+				closedWsAbortsT++;
+				return null;
+			}
 			if (subs.has(topic) && !membershipUnconfirmed(ud, topic)) return null;
 			if (exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return 'RATE_LIMITED';
 			// Track this subscribe across its authorization await. A revocation
@@ -3117,6 +3124,12 @@ export async function createTestServer(options = {}) {
 			if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
 			const token = beginPendingSubscribe(ud, topic, subs.has(topic));
 			const denial = await runUserSubscribeGateT(ws, topic, 'platform');
+			// A closed socket is a counted abort on the programmatic path.
+			if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
+				settlePendingSubscribe(ud, topic, token);
+				closedWsAbortsT++;
+				return null;
+			}
 			if (denial !== null) {
 				// The hook denied, but it may have installed tracked membership
 				// (a plugin join) before deciding, and a revocation may have tombstoned
@@ -4625,23 +4638,25 @@ export async function createTestServer(options = {}) {
 							// Keep the hook's mutable input separate from the landing
 							// queue whose topics/tokens still have to settle.
 							const hookTopics = [];
+							const hookWireTopics = prefixGateResults === null ? undefined : [];
 							for (let i = 0; i < valid.length; i++) {
 								if (authzDeniedT !== null && authzDeniedT[i]) continue;
 								if (prefixGateResults !== null) {
 									if (prefixGateResults[i].denial !== null) continue;
 									hookTopics.push(prefixGateResults[i].topic);
+									hookWireTopics?.push(valid[i]);
 								} else {
 									hookTopics.push(valid[i]);
 								}
 							}
 							const batchDenials = hookTopics.length > 0
-								? await runSubscribeBatchHookT(ws, hookTopics)
+								? await runSubscribeBatchHookT(ws, hookTopics, hookWireTopics)
 								: null;
 							const perTopicDenials = batchDenials === null && handler.subscribe
 								? await Promise.all(valid.map((t, i) =>
 									(authzDeniedT !== null && authzDeniedT[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 										? null
-										: runSubscribeHookT(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t)))
+										: runSubscribeHookT(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)))
 								: null;
 							const udSubs = ws.getUserData()[WS_SUBSCRIPTIONS];
 							assert(udSubs instanceof Set, 'subs.shape-batch', null);

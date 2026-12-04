@@ -36,6 +36,7 @@ import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION
 // time either can run. The alternative is the plugin subscribe lane keeping its
 // own copy of the cap decision, which is the divergence this seam exists to end.
 import { isValidWireTopic } from './topic.js';
+import { isValidSubscriptionTopic } from './subscription-topics.js';
 import { exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './subscribe-policy.js';
 
 export const WS_SUBSCRIPTIONS = Symbol.for('adapter-uws.ws.subscriptions');
@@ -901,7 +902,7 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
  * @returns {boolean}
  */
 export function trackedSubscribe(ws, topic) {
-	if (!isValidTrackedTopic(topic)) return false;
+	if (!isValidSubscriptionTopic(topic)) return false;
 	let ud;
 	try { ud = ws.getUserData(); } catch { return false; }
 	const subs = ud[WS_SUBSCRIPTIONS];
@@ -914,25 +915,6 @@ export function trackedSubscribe(ws, topic) {
 		ud[WS_PLATFORM]?.[WS_COHORT_JOIN]?.(ws, ud, topic);
 	} catch { /* socket died between the calls; close cleanup owns the registry */ }
 	return true;
-}
-
-/** Use the wire limit on the base of registered plugin topics. */
-function isValidTrackedTopic(topic) {
-	if (isValidWireTopic(topic, true)) return true;
-	if (typeof topic !== 'string') return false;
-	for (const prefixes of [_derivedTopicPrefixes, _pluginOwnedPrefixes]) {
-		for (const prefix of prefixes) {
-			if (!topic.startsWith(prefix) || !isValidWireTopic(prefix, true)) continue;
-			const base = topic.slice(prefix.length);
-			if (!isValidWireTopic(base, true)) continue;
-			if ([_derivedTopicPrefixes, _pluginOwnedPrefixes].some((set) => {
-				for (const registered of set) if (base.startsWith(registered)) return true;
-				return false;
-			})) continue;
-			return true;
-		}
-	}
-	return false;
 }
 
 /**

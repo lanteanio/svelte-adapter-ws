@@ -10,8 +10,8 @@ it('gates and rewrites subscribe-batch topics on the built wire path', async () 
 	const payload = buildRuntime({
 		replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ allowedOrigins: '*' }) },
 		wsHandlerSource: `
-			export function subscribeBatch(ws, topics, { platform }) {
-				platform.send(ws, 'gate-probe', 'asked', topics);
+			export function subscribeBatch(ws, topics, { platform, wireTopics }) {
+				platform.send(ws, 'gate-probe', 'asked', { topics, wireTopics });
 				return { 'app-denied': 'FORBIDDEN' };
 			}
 		`
@@ -38,7 +38,7 @@ it('gates and rewrites subscribe-batch topics on the built wire path', async () 
 
 		expect(calls).toEqual(topics.slice(0, 3).map(topic => [topic, 'wire-batch']));
 		expect(frames.filter(frame => frame.event === 'asked').map(frame => frame.data)).toEqual([
-			['room', 'app-denied', 'plain']
+			{ topics: ['room', 'app-denied', 'plain'], wireTopics: [topics[0], topics[2], topics[3]] }
 		]);
 		expect(replies().map(({ type, topic, reason }) => [type, topic, reason])).toEqual([
 			['subscribed', topics[0], undefined],

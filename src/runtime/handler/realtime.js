@@ -2380,11 +2380,13 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 		return;
 	}
 	const hookTopics = [];
+	const hookWireTopics = prefixGateResults === null ? undefined : [];
 	for (let i = 0; i < valid.length; i++) {
 		if (authzDenied !== null && authzDenied[i]) continue;
 		if (prefixGateResults !== null) {
 			if (prefixGateResults[i].denial !== null) continue;
 			hookTopics.push(prefixGateResults[i].topic);
+			hookWireTopics?.push(valid[i]);
 		} else {
 			hookTopics.push(valid[i]);
 		}
@@ -2396,7 +2398,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	let perTopicDenials = null;
 	if (wsModule.subscribeBatch && hookTopics.length > 0) {
 		try {
-			const result = await wsModule.subscribeBatch(facade, hookTopics, { platform: userData[WS_PLATFORM] });
+			const result = await wsModule.subscribeBatch(facade, hookTopics, { platform: userData[WS_PLATFORM], wireTopics: hookWireTopics });
 			batchDenials = Object.create(null);
 			if (result && typeof result === 'object') {
 				try {
@@ -2435,7 +2437,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 		perTopicDenials = await Promise.all(valid.map((t, i) =>
 			(authzDenied !== null && authzDenied[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 				? Promise.resolve(null)
-				: runSubscribeHook(facade, prefixGateResults !== null ? prefixGateResults[i].topic : t)));
+				: runSubscribeHook(facade, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)));
 	}
 
 	const udSubs = userData[WS_SUBSCRIPTIONS];
