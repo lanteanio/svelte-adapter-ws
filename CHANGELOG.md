@@ -34,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CRDT replicas enforce per-update and retained document byte budgets for
   client updates, cluster updates, and persistence loads. The default document
   cap is 1 MiB and the default client update cap is 256 KiB.
+- Successful publish and relay operations can report committed entries to an
+  `onCommit` callback. Use `platform.deliverReceived()` for a message received
+  from an external bus so it fans out locally without being checked against
+  the publisher's egress budget or relayed again.
+- The `svelte-adapter-ws/egress` entry exports the egress account constructor
+  and option validators. `registerPrefixSubscribeGate()` lets a namespace
+  validate wire subscriptions before they reach the application hook.
 
 - SvelteKit 3 build and development support. The peer range accepts
   `@sveltejs/kit` 3, the adapter can be passed to `sveltekit()` in the Vite

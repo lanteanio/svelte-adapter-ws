@@ -3775,19 +3775,21 @@ export default function uws(options = {}) {
 										// Cut for blowing its control budget: nobody is left to answer.
 										if (ws.readyState !== 1) return;
 									}
-									try {
-										// Mirror production: await the user hook so
-										// per-topic replay completes before the
-										// `resumed` ack tells the client to switch
-										// to live mode.
-										await userHandlers.resume(wrapped, {
-											sessionId: msg.sessionId,
-											lastSeenSeqs: authorizedV.seqs,
-											lastSeenEpochs: authorizedV.epochs,
-											platform: resumePlatformV
-										});
-									} catch (err) {
-										console.error('[adapter-ws] resume hook threw:', err);
+									if (Object.keys(authorizedV.seqs).length > 0) {
+										try {
+											// Mirror production: await the user hook so
+											// per-topic replay completes before the
+											// `resumed` ack tells the client to switch
+											// to live mode.
+											await userHandlers.resume(wrapped, {
+												sessionId: msg.sessionId,
+												lastSeenSeqs: authorizedV.seqs,
+												lastSeenEpochs: authorizedV.epochs,
+												platform: resumePlatformV
+											});
+										} catch (err) {
+											console.error('[adapter-ws] resume hook threw:', err);
+										}
 									}
 								}
 								sendControlV(ws, '{"type":"resumed"}');

@@ -68,13 +68,13 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		const c = await boot({ subscribe, resume(_ws, ctx) { seen.push(ctx.lastSeenSeqs); } });
 		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 1 } });
 		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
-		expect(seen[0]).toEqual({});
+		expect(seen).toEqual([]);
 		expect(joined).toEqual([]);
 		expect(c.denied()).toEqual({});
 		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
 		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
 		expect(joined).toEqual(['room']);
-		expect(seen[1]).toEqual({ room: 1 });
+		expect(seen).toEqual([{ room: 1 }]);
 	});
 
 	it('hands the hook a fresh plain object, with refused keys left out', async () => {
@@ -131,7 +131,7 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		expect(server.platform.subscribers('slow'), 'the hook installed the membership').toBe(1);
 		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { slow: 3 } });
 		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
-		expect(seen[0]).toEqual({});
+		expect(seen).toEqual([]);
 		release(undefined);
 		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
 		// Once the subscribe completed, the same topic is served.
@@ -150,11 +150,11 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
 		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
 		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
-		expect(seen[1]).toEqual({ seqs: { room: 4 }, epochs: { room: 9 } });
+		expect(seen).toEqual([{ seqs: { room: 4 }, epochs: { room: 9 } }]);
 		c.send({ type: 'unsubscribe', topic: 'room' });
 		c.send({ type: 'subscribe', topic: 'room', ref: 2 });
 		expect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);
-		expect(seen).toHaveLength(2);
+		expect(seen).toHaveLength(1);
 	});
 
 	it('lets each resume frame replace what the previous one deferred', async () => {
@@ -168,7 +168,7 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		expect(await c.waitFor(() => c.resumed() === 2)).toBe(true);
 		c.send({ type: 'subscribe-batch', topics: ['a', 'b'], ref: 1 });
 		expect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);
-		expect(seen.slice(2)).toEqual([{ b: 2 }]);
+		expect(seen).toEqual([{ b: 2 }]);
 	});
 
 	it('defers the index keys of an array-shaped map without running any hook', async () => {
@@ -180,7 +180,7 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		});
 		c.send({ type: 'resume', sessionId: 's', lastSeenSeqs: [5, 7] });
 		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
-		expect(seen).toEqual({});
+		expect(seen).toBeNull();
 		expect(c.denied()).toEqual({});
 		expect(asked).toEqual([]);
 		c.send({ type: 'subscribe', topic: '0', ref: 1 });
@@ -202,7 +202,7 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		allow = true;
 		c.send({ type: 'subscribe', topic: 'room', ref: 2 });
 		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
-		expect(seen).toEqual([{}]);
+		expect(seen).toEqual([]);
 	});
 
 	it('keeps an offset handed back after a newer resume frame out of that frame\'s set', async () => {
@@ -232,7 +232,7 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		expect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);
 		// The newer frame named only `other`: `room` is not recovered from the
 		// offset its throttled subscribe handed back.
-		expect(seen).toEqual([{}, {}, { other: 1 }]);
+		expect(seen).toEqual([{ other: 1 }]);
 	});
 
 	it('hands the offset back for a topic that went live without its history while its throttled subscribe waited', async () => {
@@ -261,7 +261,7 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		// The second subscribe took nothing and landed plain, so the topic is live
 		// without the history the throttled one took: its offset came back, and
 		// the next subscribe fills the gap.
-		expect(seen).toEqual([{}, { room: 5 }]);
+		expect(seen).toEqual([{ room: 5 }]);
 	});
 
 	it('lets a subscribe with its own recover take the kept key without using it', async () => {
@@ -277,7 +277,7 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		c.send({ type: 'unsubscribe', topic: 'room' });
 		c.send({ type: 'subscribe', topic: 'room', ref: 2 });
 		expect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);
-		expect(seen).toEqual([{}, { room: 7 }]);
+		expect(seen).toEqual([{ room: 7 }]);
 	});
 
 	it('lets a ref-less subscribe take the kept key without recovering it', async () => {
@@ -293,7 +293,7 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		c.send({ type: 'unsubscribe', topic: 'room' });
 		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
 		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
-		expect(seen).toEqual([{}]);
+		expect(seen).toEqual([]);
 	});
 
 	it('recovers nothing for a kept key whose subscribe the strict gate refuses', async () => {
@@ -306,7 +306,7 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		expect(await c.waitFor(() => c.resumed() === 1)).toBe(true);
 		c.send({ type: 'subscribe', topic: 'room', ref: 1 });
 		expect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);
-		expect(seen).toEqual([{}]);
+		expect(seen).toEqual([]);
 	});
 
 	it('serves nothing for a kept key whose subscribe is withdrawn while its hook is parked', async () => {
@@ -330,6 +330,6 @@ describeUWS('standalone resume authorization (createTestServer)', () => {
 		expect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);
 		release(undefined);
 		expect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);
-		expect(seen).toEqual([{}]);
+		expect(seen).toEqual([]);
 	});
 });

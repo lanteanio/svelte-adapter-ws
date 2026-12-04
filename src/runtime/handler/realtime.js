@@ -2611,25 +2611,27 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 		for (const [topic, reason] of authorized.refused) {
 			if (sendControl(facade, replayDeniedFrame(topic, reason)) === CONTROL_GONE) return;
 		}
-		try {
-			// Awaited so per-topic replay completes before the `resumed` ack
-			// tells the client to switch to live mode.
-			await wsModule.resume(facade, {
-				sessionId: msg.sessionId,
-				lastSeenSeqs: authorized.seqs,
-				lastSeenEpochs: authorized.epochs,
-				platform: userData[WS_PLATFORM]
-			});
-		} catch (err) {
-			emitOperationalEvent({
-				source: 'svelte-adapter-ws',
-				component: 'runtime.resume',
-				event: 'resume.hook-failed',
-				severity: 'error',
-				dataClass: 'pseudonymous',
-				message: 'The resume hook threw; the client falls back to a fresh subscribe.',
-				attributes: { error: diagnosticError(err) }
-			});
+		if (Object.keys(authorized.seqs).length > 0) {
+			try {
+				// Awaited so per-topic replay completes before the `resumed` ack
+				// tells the client to switch to live mode.
+				await wsModule.resume(facade, {
+					sessionId: msg.sessionId,
+					lastSeenSeqs: authorized.seqs,
+					lastSeenEpochs: authorized.epochs,
+					platform: userData[WS_PLATFORM]
+				});
+			} catch (err) {
+				emitOperationalEvent({
+					source: 'svelte-adapter-ws',
+					component: 'runtime.resume',
+					event: 'resume.hook-failed',
+					severity: 'error',
+					dataClass: 'pseudonymous',
+					message: 'The resume hook threw; the client falls back to a fresh subscribe.',
+					attributes: { error: diagnosticError(err) }
+				});
+			}
 		}
 	}
 	sendControl(facade, '{"type":"resumed"}');

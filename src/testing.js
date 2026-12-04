@@ -4592,19 +4592,21 @@ export async function createTestServer(options = {}) {
 									if (sendControlT(ws, replayDeniedFrame(authorizedT.refused[i][0], authorizedT.refused[i][1])) === 2 &&
 										(resumeUdT[WS_CONTROL_BUDGET] === null || closedWsAbortsT !== abortsBefore)) return;
 								}
-								try {
-									// Mirror production: await the user hook so
-									// per-topic replay completes before the
-									// `resumed` ack tells the client to switch
-									// to live mode.
-									await handler.resume(ws, {
-										sessionId: msg.sessionId,
-										lastSeenSeqs: authorizedT.seqs,
-										lastSeenEpochs: authorizedT.epochs,
-										platform: resumePlatformT
-									});
-								} catch (err) {
-									console.error('[svelte-adapter-ws/runtime.testing] resume hook threw:', err);
+								if (Object.keys(authorizedT.seqs).length > 0) {
+									try {
+										// Mirror production: await the user hook so
+										// per-topic replay completes before the
+										// `resumed` ack tells the client to switch
+										// to live mode.
+										await handler.resume(ws, {
+											sessionId: msg.sessionId,
+											lastSeenSeqs: authorizedT.seqs,
+											lastSeenEpochs: authorizedT.epochs,
+											platform: resumePlatformT
+										});
+									} catch (err) {
+										console.error('[svelte-adapter-ws/runtime.testing] resume hook threw:', err);
+									}
 								}
 							}
 							sendControlT(ws, '{"type":"resumed"}');

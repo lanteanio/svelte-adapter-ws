@@ -79,13 +79,16 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 				c.send(lastSeenEpochs === undefined
 					? { type: 'resume', sessionId, lastSeenSeqs }
 					: { type: 'resume', sessionId, lastSeenSeqs, lastSeenEpochs });
-				const echo = await c.waitFor((f) => f?.event === 'resume-topics' && f.data?.sessionId === sessionId, 3000);
-				expect(echo, 'the resume hook must run').not.toBeNull();
 				const acks = () => c.frames.filter((raw) => { try { return JSON.parse(raw)?.type === 'resumed'; } catch { return false; } }).length;
 				const deadline = Date.now() + 3000;
 				while (acks() < sent && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
 				expect(acks(), 'every recognized resume is answered').toBe(sent);
-				return echo.parsed.data;
+				// A served topic is echoed by the hook before its resumed ack.
+				for (const raw of c.frames) {
+					const frame = JSON.parse(raw);
+					if (frame?.event === 'resume-topics' && frame.data?.sessionId === sessionId) return frame.data;
+				}
+				return null;
 			}
 
 			function deniedMarkers(c) {
@@ -166,7 +169,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const c = await client();
 					const single = 'gate:single-' + (++nonce);
 					const batch = 'gate:batch-' + nonce;
-					await resume(c, { [single]: 4, [batch]: 5 });
+					expect(await resume(c, { [single]: 4, [batch]: 5 })).toBeNull();
 					c.send({ type: 'subscribe', topic: single, ref: 1 });
 					c.send({ type: 'subscribe-batch', topics: [batch], ref: 2 });
 					expect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
@@ -185,7 +188,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const c = await client();
 					const single = 'open:own-single-' + (++nonce);
 					const batch = 'open:own-batch-' + nonce;
-					await resume(c, { [single]: 0, [batch]: 0 });
+					expect(await resume(c, { [single]: 0, [batch]: 0 })).toBeNull();
 					c.send({ type: 'subscribe', topic: single, ref: 1, recover: { offset: 7 } });
 					c.send({ type: 'subscribe-batch', topics: [batch], ref: 2, recover: { [batch]: { offset: 8 } } });
 					expect((await acked(c, 1))?.parsed.type).toBe('subscribed');
@@ -209,7 +212,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					// One kept key per resume frame, so each take empties the kept set:
 					// the offset must come back to it all the same.
 					const single = 'slow:single-' + n;
-					await resume(c, { [single]: 4 });
+					expect(await resume(c, { [single]: 4 })).toBeNull();
 					c.send({ type: 'subscribe', topic: single, ref: 1 });
 					expect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });
 					await allow(c, single);
@@ -218,7 +221,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					expect(recoveredFor(c, single), 'the single retry recovers from the kept offset').toEqual([4]);
 
 					const batch = 'slow:batch-' + n;
-					await resume(c, { [batch]: 5 });
+					expect(await resume(c, { [batch]: 5 })).toBeNull();
 					c.send({ type: 'subscribe-batch', topics: [batch], ref: 3 });
 					expect((await acked(c, 3))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });
 					await allow(c, batch);
@@ -227,7 +230,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					expect(recoveredFor(c, batch), 'the subscribe-batch retry recovers from the kept offset').toEqual([5]);
 
 					const over = 'open:over-' + n;
-					await resume(c, { [over]: 6 });
+					expect(await resume(c, { [over]: 6 })).toBeNull();
 					const filler = [];
 					for (let i = 0; i < 256; i++) filler.push('open:fill-' + n + '-' + i);
 					c.send({ type: 'subscribe-batch', topics: [...filler, over], ref: 5 });
@@ -243,7 +246,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const n = ++nonce;
 					const single = 'open:budget-single-' + n;
 					const batch = 'open:budget-batch-' + n;
-					await resume(c, { [single]: 2, [batch]: 3 });
+					expect(await resume(c, { [single]: 2, [batch]: 3 })).toBeNull();
 					// Subscribes parked in the hook fill the connection's in-flight budget.
 					for (let b = 0; b < 16; b++) {
 						const topics = [];
@@ -280,7 +283,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const c = await client();
 					const n = ++nonce;
 					const late = 'open:late-' + n;
-					await resume(c, { [late]: 8 });
+					expect(await resume(c, { [late]: 8 })).toBeNull();
 					// Entry 0 waits in the hook, so the frame is still open when the
 					// client retries the topic it was told to send again.
 					const topics = ['park:late-' + n];
@@ -302,7 +305,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const c = await client();
 					const n = ++nonce;
 					const dup = 'open:dup-' + n;
-					await resume(c, { [dup]: 7 });
+					expect(await resume(c, { [dup]: 7 })).toBeNull();
 					const filler = [];
 					for (let i = 0; i < 255; i++) filler.push('open:dup-fill-' + n + '-' + i);
 					// Entry 0 recovers and lands; the copy past the 256-topic cap is
@@ -324,7 +327,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const malformed = 'open:malformed-' + n;
 					const nulled = 'open:nulled-' + n;
 					const elsewhere = 'open:elsewhere-' + n;
-					await resume(c, { [malformed]: 2, [nulled]: 3, [elsewhere]: 4 });
+					expect(await resume(c, { [malformed]: 2, [nulled]: 3, [elsewhere]: 4 })).toBeNull();
 					c.send({ type: 'subscribe', topic: malformed, ref: 1, recover: 5 });
 					c.send({ type: 'subscribe-batch', topics: [nulled], ref: 2, recover: null });
 					// The map carries a recover field, but none for this topic.
@@ -344,7 +347,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const c = await client();
 					const single = 'open:refless-single-' + (++nonce);
 					const batch = 'open:refless-batch-' + nonce;
-					await resume(c, { [single]: 3, [batch]: 3 });
+					expect(await resume(c, { [single]: 3, [batch]: 3 })).toBeNull();
 					c.send({ type: 'subscribe', topic: single });
 					c.send({ type: 'subscribe-batch', topics: [batch] });
 					await landed(c, single);
@@ -368,8 +371,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 						{ 'private:room-42': 1, 'open:lobby': 2 });
 					// Nothing is served or refused yet, and the app hook is not asked:
 					// nothing is subscribed on this path.
-					expect(echo.seqs).toEqual({});
-					expect(echo.epochs).toEqual({});
+					expect(echo).toBeNull();
 					expect(deniedMarkers(c)).toEqual({});
 					expect(await calls(c), 'a resume frame must not run the app subscribe hook').toEqual([]);
 					// The older bundled client's order: the resubscribe follows, with no
@@ -445,9 +447,8 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const probe = await client();
 					probe.send({ type: 'resume-count', prefix });
 					const counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === prefix, 3000);
-					// Every frame the client saw answered ran the hook once; the frame
-					// that tripped the cut did not run it.
-					expect(counted?.parsed.data.count).toBe(acks());
+					// Every topic was refused, including frames that got a resumed ack.
+					expect(counted?.parsed.data.count).toBe(0);
 					expect(acks()).toBeLessThan(sent);
 				}, 60000);
 			} else {
@@ -462,7 +463,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 				it('serves a plugin channel only to a connection in it, deferring it otherwise', async () => {
 					const c = await client();
 					const before = await resume(c, { '__group:lobby': 4 });
-					expect(before.seqs).toEqual({});
+					expect(before).toBeNull();
 					// Kept for its subscribe, whose landing requires the membership: a
 					// subscribe without it is refused and recovers nothing.
 					expect(deniedMarkers(c)).toEqual({});

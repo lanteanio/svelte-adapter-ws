@@ -2071,6 +2071,10 @@
 			{
 				"lead": "\t\t},\n\t\tget closedWsAborts() {\n\t\t\t// Dev writes on bare `ws` sockets, which do not throw when\n\t\t\t// written to after close, so the closed-WS abort path doesn't\n\t\t\t// exist here. Mirror the prod surface as a constant zero.\n\t\t\treturn 0;\n\t\t},\n\t\tintrospect() {\n",
 				"ours": "\t\t},\n\t\tget closedWsAborts() {\n\t\t\treturn closedWsAbortsV;\n\t\t},\n\t\tintrospect() {\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\t\t// Cut for blowing its control budget: nobody is left to answer.\n\t\t\t\t\t\t\t\t\t\tif (ws.readyState !== 1) return;\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\t\t\t\t// Mirror production: await the user hook so\n\t\t\t\t\t\t\t\t\t\t// per-topic replay completes before the\n\t\t\t\t\t\t\t\t\t\t// `resumed` ack tells the client to switch\n\t\t\t\t\t\t\t\t\t\t// to live mode.\n\t\t\t\t\t\t\t\t\t\tawait userHandlers.resume(wrapped, {\n\t\t\t\t\t\t\t\t\t\t\tsessionId: msg.sessionId,\n\t\t\t\t\t\t\t\t\t\t\tlastSeenSeqs: authorizedV.seqs,\n\t\t\t\t\t\t\t\t\t\t\tlastSeenEpochs: authorizedV.epochs,\n\t\t\t\t\t\t\t\t\t\t\tplatform: resumePlatformV\n\t\t\t\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\t\t\t} catch (err) {\n\t\t\t\t\t\t\t\t\t\tconsole.error('[adapter-ws] resume hook threw:', err);\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tsendControlV(ws, '{\"type\":\"resumed\"}');\n",
+				"ours": "\t\t\t\t\t\t\t\t\t\t// Cut for blowing its control budget: nobody is left to answer.\n\t\t\t\t\t\t\t\t\t\tif (ws.readyState !== 1) return;\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\tif (Object.keys(authorizedV.seqs).length > 0) {\n\t\t\t\t\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\t\t\t\t\t// Mirror production: await the user hook so\n\t\t\t\t\t\t\t\t\t\t\t// per-topic replay completes before the\n\t\t\t\t\t\t\t\t\t\t\t// `resumed` ack tells the client to switch\n\t\t\t\t\t\t\t\t\t\t\t// to live mode.\n\t\t\t\t\t\t\t\t\t\t\tawait userHandlers.resume(wrapped, {\n\t\t\t\t\t\t\t\t\t\t\t\tsessionId: msg.sessionId,\n\t\t\t\t\t\t\t\t\t\t\t\tlastSeenSeqs: authorizedV.seqs,\n\t\t\t\t\t\t\t\t\t\t\t\tlastSeenEpochs: authorizedV.epochs,\n\t\t\t\t\t\t\t\t\t\t\t\tplatform: resumePlatformV\n\t\t\t\t\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\t\t\t\t} catch (err) {\n\t\t\t\t\t\t\t\t\t\t\tconsole.error('[adapter-ws] resume hook threw:', err);\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tsendControlV(ws, '{\"type\":\"resumed\"}');\n"
 			}
 		]
 	},
@@ -3365,7 +3369,65 @@
 		"file": "test/restart-supervisor.test.js"
 	},
 	{
-		"file": "test/helpers/resume-authz-suite.js"
+		"file": "test/helpers/resume-authz-suite.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\t\tc.send(lastSeenEpochs === undefined\n\t\t\t\t\t? { type: 'resume', sessionId, lastSeenSeqs }\n\t\t\t\t\t: { type: 'resume', sessionId, lastSeenSeqs, lastSeenEpochs });\n\t\t\t\tconst echo = await c.waitFor((f) => f?.event === 'resume-topics' && f.data?.sessionId === sessionId, 3000);\n\t\t\t\texpect(echo, 'the resume hook must run').not.toBeNull();\n\t\t\t\tconst acks = () => c.frames.filter((raw) => { try { return JSON.parse(raw)?.type === 'resumed'; } catch { return false; } }).length;\n\t\t\t\tconst deadline = Date.now() + 3000;\n\t\t\t\twhile (acks() < sent && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));\n\t\t\t\texpect(acks(), 'every recognized resume is answered').toBe(sent);\n\t\t\t\treturn echo.parsed.data;\n\t\t\t}\n\n\t\t\tfunction deniedMarkers(c) {\n",
+				"ours": "\t\t\t\tc.send(lastSeenEpochs === undefined\n\t\t\t\t\t? { type: 'resume', sessionId, lastSeenSeqs }\n\t\t\t\t\t: { type: 'resume', sessionId, lastSeenSeqs, lastSeenEpochs });\n\t\t\t\tconst acks = () => c.frames.filter((raw) => { try { return JSON.parse(raw)?.type === 'resumed'; } catch { return false; } }).length;\n\t\t\t\tconst deadline = Date.now() + 3000;\n\t\t\t\twhile (acks() < sent && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));\n\t\t\t\texpect(acks(), 'every recognized resume is answered').toBe(sent);\n\t\t\t\t// A served topic is echoed by the hook before its resumed ack.\n\t\t\t\tfor (const raw of c.frames) {\n\t\t\t\t\tconst frame = JSON.parse(raw);\n\t\t\t\t\tif (frame?.event === 'resume-topics' && frame.data?.sessionId === sessionId) return frame.data;\n\t\t\t\t}\n\t\t\t\treturn null;\n\t\t\t}\n\n\t\t\tfunction deniedMarkers(c) {\n"
+			},
+			{
+				"lead": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'gate:single-' + (++nonce);\n\t\t\t\t\tconst batch = 'gate:batch-' + nonce;\n\t\t\t\t\tawait resume(c, { [single]: 4, [batch]: 5 });\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1 });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 2 });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });\n",
+				"ours": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'gate:single-' + (++nonce);\n\t\t\t\t\tconst batch = 'gate:batch-' + nonce;\n\t\t\t\t\texpect(await resume(c, { [single]: 4, [batch]: 5 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1 });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 2 });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });\n"
+			},
+			{
+				"lead": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'open:own-single-' + (++nonce);\n\t\t\t\t\tconst batch = 'open:own-batch-' + nonce;\n\t\t\t\t\tawait resume(c, { [single]: 0, [batch]: 0 });\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1, recover: { offset: 7 } });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 2, recover: { [batch]: { offset: 8 } } });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed.type).toBe('subscribed');\n",
+				"ours": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'open:own-single-' + (++nonce);\n\t\t\t\t\tconst batch = 'open:own-batch-' + nonce;\n\t\t\t\t\texpect(await resume(c, { [single]: 0, [batch]: 0 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1, recover: { offset: 7 } });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 2, recover: { [batch]: { offset: 8 } } });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed.type).toBe('subscribed');\n"
+			},
+			{
+				"lead": "\t\t\t\t\t// One kept key per resume frame, so each take empties the kept set:\n\t\t\t\t\t// the offset must come back to it all the same.\n\t\t\t\t\tconst single = 'slow:single-' + n;\n\t\t\t\t\tawait resume(c, { [single]: 4 });\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1 });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });\n\t\t\t\t\tawait allow(c, single);\n",
+				"ours": "\t\t\t\t\t// One kept key per resume frame, so each take empties the kept set:\n\t\t\t\t\t// the offset must come back to it all the same.\n\t\t\t\t\tconst single = 'slow:single-' + n;\n\t\t\t\t\texpect(await resume(c, { [single]: 4 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1 });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });\n\t\t\t\t\tawait allow(c, single);\n"
+			},
+			{
+				"lead": "\t\t\t\t\texpect(recoveredFor(c, single), 'the single retry recovers from the kept offset').toEqual([4]);\n\n\t\t\t\t\tconst batch = 'slow:batch-' + n;\n\t\t\t\t\tawait resume(c, { [batch]: 5 });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 3 });\n\t\t\t\t\texpect((await acked(c, 3))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });\n\t\t\t\t\tawait allow(c, batch);\n",
+				"ours": "\t\t\t\t\texpect(recoveredFor(c, single), 'the single retry recovers from the kept offset').toEqual([4]);\n\n\t\t\t\t\tconst batch = 'slow:batch-' + n;\n\t\t\t\t\texpect(await resume(c, { [batch]: 5 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 3 });\n\t\t\t\t\texpect((await acked(c, 3))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });\n\t\t\t\t\tawait allow(c, batch);\n"
+			},
+			{
+				"lead": "\t\t\t\t\texpect(recoveredFor(c, batch), 'the subscribe-batch retry recovers from the kept offset').toEqual([5]);\n\n\t\t\t\t\tconst over = 'open:over-' + n;\n\t\t\t\t\tawait resume(c, { [over]: 6 });\n\t\t\t\t\tconst filler = [];\n\t\t\t\t\tfor (let i = 0; i < 256; i++) filler.push('open:fill-' + n + '-' + i);\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [...filler, over], ref: 5 });\n",
+				"ours": "\t\t\t\t\texpect(recoveredFor(c, batch), 'the subscribe-batch retry recovers from the kept offset').toEqual([5]);\n\n\t\t\t\t\tconst over = 'open:over-' + n;\n\t\t\t\t\texpect(await resume(c, { [over]: 6 })).toBeNull();\n\t\t\t\t\tconst filler = [];\n\t\t\t\t\tfor (let i = 0; i < 256; i++) filler.push('open:fill-' + n + '-' + i);\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [...filler, over], ref: 5 });\n"
+			},
+			{
+				"lead": "\t\t\t\t\tconst n = ++nonce;\n\t\t\t\t\tconst single = 'open:budget-single-' + n;\n\t\t\t\t\tconst batch = 'open:budget-batch-' + n;\n\t\t\t\t\tawait resume(c, { [single]: 2, [batch]: 3 });\n\t\t\t\t\t// Subscribes parked in the hook fill the connection's in-flight budget.\n\t\t\t\t\tfor (let b = 0; b < 16; b++) {\n\t\t\t\t\t\tconst topics = [];\n",
+				"ours": "\t\t\t\t\tconst n = ++nonce;\n\t\t\t\t\tconst single = 'open:budget-single-' + n;\n\t\t\t\t\tconst batch = 'open:budget-batch-' + n;\n\t\t\t\t\texpect(await resume(c, { [single]: 2, [batch]: 3 })).toBeNull();\n\t\t\t\t\t// Subscribes parked in the hook fill the connection's in-flight budget.\n\t\t\t\t\tfor (let b = 0; b < 16; b++) {\n\t\t\t\t\t\tconst topics = [];\n"
+			},
+			{
+				"lead": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst n = ++nonce;\n\t\t\t\t\tconst late = 'open:late-' + n;\n\t\t\t\t\tawait resume(c, { [late]: 8 });\n\t\t\t\t\t// Entry 0 waits in the hook, so the frame is still open when the\n\t\t\t\t\t// client retries the topic it was told to send again.\n\t\t\t\t\tconst topics = ['park:late-' + n];\n",
+				"ours": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst n = ++nonce;\n\t\t\t\t\tconst late = 'open:late-' + n;\n\t\t\t\t\texpect(await resume(c, { [late]: 8 })).toBeNull();\n\t\t\t\t\t// Entry 0 waits in the hook, so the frame is still open when the\n\t\t\t\t\t// client retries the topic it was told to send again.\n\t\t\t\t\tconst topics = ['park:late-' + n];\n"
+			},
+			{
+				"lead": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst n = ++nonce;\n\t\t\t\t\tconst dup = 'open:dup-' + n;\n\t\t\t\t\tawait resume(c, { [dup]: 7 });\n\t\t\t\t\tconst filler = [];\n\t\t\t\t\tfor (let i = 0; i < 255; i++) filler.push('open:dup-fill-' + n + '-' + i);\n\t\t\t\t\t// Entry 0 recovers and lands; the copy past the 256-topic cap is\n",
+				"ours": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst n = ++nonce;\n\t\t\t\t\tconst dup = 'open:dup-' + n;\n\t\t\t\t\texpect(await resume(c, { [dup]: 7 })).toBeNull();\n\t\t\t\t\tconst filler = [];\n\t\t\t\t\tfor (let i = 0; i < 255; i++) filler.push('open:dup-fill-' + n + '-' + i);\n\t\t\t\t\t// Entry 0 recovers and lands; the copy past the 256-topic cap is\n"
+			},
+			{
+				"lead": "\t\t\t\t\tconst malformed = 'open:malformed-' + n;\n\t\t\t\t\tconst nulled = 'open:nulled-' + n;\n\t\t\t\t\tconst elsewhere = 'open:elsewhere-' + n;\n\t\t\t\t\tawait resume(c, { [malformed]: 2, [nulled]: 3, [elsewhere]: 4 });\n\t\t\t\t\tc.send({ type: 'subscribe', topic: malformed, ref: 1, recover: 5 });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [nulled], ref: 2, recover: null });\n\t\t\t\t\t// The map carries a recover field, but none for this topic.\n",
+				"ours": "\t\t\t\t\tconst malformed = 'open:malformed-' + n;\n\t\t\t\t\tconst nulled = 'open:nulled-' + n;\n\t\t\t\t\tconst elsewhere = 'open:elsewhere-' + n;\n\t\t\t\t\texpect(await resume(c, { [malformed]: 2, [nulled]: 3, [elsewhere]: 4 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe', topic: malformed, ref: 1, recover: 5 });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [nulled], ref: 2, recover: null });\n\t\t\t\t\t// The map carries a recover field, but none for this topic.\n"
+			},
+			{
+				"lead": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'open:refless-single-' + (++nonce);\n\t\t\t\t\tconst batch = 'open:refless-batch-' + nonce;\n\t\t\t\t\tawait resume(c, { [single]: 3, [batch]: 3 });\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch] });\n\t\t\t\t\tawait landed(c, single);\n",
+				"ours": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'open:refless-single-' + (++nonce);\n\t\t\t\t\tconst batch = 'open:refless-batch-' + nonce;\n\t\t\t\t\texpect(await resume(c, { [single]: 3, [batch]: 3 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch] });\n\t\t\t\t\tawait landed(c, single);\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t{ 'private:room-42': 1, 'open:lobby': 2 });\n\t\t\t\t\t// Nothing is served or refused yet, and the app hook is not asked:\n\t\t\t\t\t// nothing is subscribed on this path.\n\t\t\t\t\texpect(echo.seqs).toEqual({});\n\t\t\t\t\texpect(echo.epochs).toEqual({});\n\t\t\t\t\texpect(deniedMarkers(c)).toEqual({});\n\t\t\t\t\texpect(await calls(c), 'a resume frame must not run the app subscribe hook').toEqual([]);\n\t\t\t\t\t// The older bundled client's order: the resubscribe follows, with no\n",
+				"ours": "\t\t\t\t\t\t{ 'private:room-42': 1, 'open:lobby': 2 });\n\t\t\t\t\t// Nothing is served or refused yet, and the app hook is not asked:\n\t\t\t\t\t// nothing is subscribed on this path.\n\t\t\t\t\texpect(echo).toBeNull();\n\t\t\t\t\texpect(deniedMarkers(c)).toEqual({});\n\t\t\t\t\texpect(await calls(c), 'a resume frame must not run the app subscribe hook').toEqual([]);\n\t\t\t\t\t// The older bundled client's order: the resubscribe follows, with no\n"
+			},
+			{
+				"lead": "\t\t\t\t\tconst probe = await client();\n\t\t\t\t\tprobe.send({ type: 'resume-count', prefix });\n\t\t\t\t\tconst counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === prefix, 3000);\n\t\t\t\t\t// Every frame the client saw answered ran the hook once; the frame\n\t\t\t\t\t// that tripped the cut did not run it.\n\t\t\t\t\texpect(counted?.parsed.data.count).toBe(acks());\n\t\t\t\t\texpect(acks()).toBeLessThan(sent);\n\t\t\t\t}, 60000);\n\t\t\t} else {\n",
+				"ours": "\t\t\t\t\tconst probe = await client();\n\t\t\t\t\tprobe.send({ type: 'resume-count', prefix });\n\t\t\t\t\tconst counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === prefix, 3000);\n\t\t\t\t\t// Every topic was refused, including frames that got a resumed ack.\n\t\t\t\t\texpect(counted?.parsed.data.count).toBe(0);\n\t\t\t\t\texpect(acks()).toBeLessThan(sent);\n\t\t\t\t}, 60000);\n\t\t\t} else {\n"
+			},
+			{
+				"lead": "\t\t\t\tit('serves a plugin channel only to a connection in it, deferring it otherwise', async () => {\n\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst before = await resume(c, { '__group:lobby': 4 });\n\t\t\t\t\texpect(before.seqs).toEqual({});\n\t\t\t\t\t// Kept for its subscribe, whose landing requires the membership: a\n\t\t\t\t\t// subscribe without it is refused and recovers nothing.\n\t\t\t\t\texpect(deniedMarkers(c)).toEqual({});\n",
+				"ours": "\t\t\t\tit('serves a plugin channel only to a connection in it, deferring it otherwise', async () => {\n\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst before = await resume(c, { '__group:lobby': 4 });\n\t\t\t\t\texpect(before).toBeNull();\n\t\t\t\t\t// Kept for its subscribe, whose landing requires the membership: a\n\t\t\t\t\t// subscribe without it is refused and recovers nothing.\n\t\t\t\t\texpect(deniedMarkers(c)).toEqual({});\n"
+			}
+		]
 	},
 	{
 		"file": "test/resume-authorization-open-real.test.js"
@@ -3379,6 +3441,54 @@
 			{
 				"lead": "let uWS = null;\ntry { uWS = (await import('uWebSockets.js')).default; } catch { uWS = null; }\nif (!uWS && (process.env.REQUIRE_UWS === '1' || process.env.CI === 'true')) {\n\tthrow new Error('uWebSockets.js is not installed; these suites would skip and report PASSED.');\n}\nconst describeUWS = uWS ? describe : describe.skip;\n\n",
 				"ours": "const describeUWS = describe;\n\n"
+			},
+			{
+				"lead": "\t\tconst c = await boot({ subscribe, resume(_ws, ctx) { seen.push(ctx.lastSeenSeqs); } });\n\t\tc.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 1 } });\n\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\texpect(seen[0]).toEqual({});\n\t\texpect(joined).toEqual([]);\n\t\texpect(c.denied()).toEqual({});\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(joined).toEqual(['room']);\n\t\texpect(seen[1]).toEqual({ room: 1 });\n\t});\n\n\tit('hands the hook a fresh plain object, with refused keys left out', async () => {\n",
+				"ours": "\t\tconst c = await boot({ subscribe, resume(_ws, ctx) { seen.push(ctx.lastSeenSeqs); } });\n\t\tc.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { room: 1 } });\n\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([]);\n\t\texpect(joined).toEqual([]);\n\t\texpect(c.denied()).toEqual({});\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(joined).toEqual(['room']);\n\t\texpect(seen).toEqual([{ room: 1 }]);\n\t});\n\n\tit('hands the hook a fresh plain object, with refused keys left out', async () => {\n"
+			},
+			{
+				"lead": "\t\texpect(server.platform.subscribers('slow'), 'the hook installed the membership').toBe(1);\n\t\tc.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { slow: 3 } });\n\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\texpect(seen[0]).toEqual({});\n\t\trelease(undefined);\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\t// Once the subscribe completed, the same topic is served.\n",
+				"ours": "\t\texpect(server.platform.subscribers('slow'), 'the hook installed the membership').toBe(1);\n\t\tc.send({ type: 'resume', sessionId: 's', lastSeenSeqs: { slow: 3 } });\n\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([]);\n\t\trelease(undefined);\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\t// Once the subscribe completed, the same topic is served.\n"
+			},
+			{
+				"lead": "\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(seen[1]).toEqual({ seqs: { room: 4 }, epochs: { room: 9 } });\n\t\tc.send({ type: 'unsubscribe', topic: 'room' });\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 2 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\texpect(seen).toHaveLength(2);\n\t});\n\n\tit('lets each resume frame replace what the previous one deferred', async () => {\n",
+				"ours": "\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([{ seqs: { room: 4 }, epochs: { room: 9 } }]);\n\t\tc.send({ type: 'unsubscribe', topic: 'room' });\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 2 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\texpect(seen).toHaveLength(1);\n\t});\n\n\tit('lets each resume frame replace what the previous one deferred', async () => {\n"
+			},
+			{
+				"lead": "\t\texpect(await c.waitFor(() => c.resumed() === 2)).toBe(true);\n\t\tc.send({ type: 'subscribe-batch', topics: ['a', 'b'], ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\texpect(seen.slice(2)).toEqual([{ b: 2 }]);\n\t});\n\n\tit('defers the index keys of an array-shaped map without running any hook', async () => {\n",
+				"ours": "\t\texpect(await c.waitFor(() => c.resumed() === 2)).toBe(true);\n\t\tc.send({ type: 'subscribe-batch', topics: ['a', 'b'], ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\texpect(seen).toEqual([{ b: 2 }]);\n\t});\n\n\tit('defers the index keys of an array-shaped map without running any hook', async () => {\n"
+			},
+			{
+				"lead": "\t\t});\n\t\tc.send({ type: 'resume', sessionId: 's', lastSeenSeqs: [5, 7] });\n\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\texpect(seen).toEqual({});\n\t\texpect(c.denied()).toEqual({});\n\t\texpect(asked).toEqual([]);\n\t\tc.send({ type: 'subscribe', topic: '0', ref: 1 });\n",
+				"ours": "\t\t});\n\t\tc.send({ type: 'resume', sessionId: 's', lastSeenSeqs: [5, 7] });\n\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\texpect(seen).toBeNull();\n\t\texpect(c.denied()).toEqual({});\n\t\texpect(asked).toEqual([]);\n\t\tc.send({ type: 'subscribe', topic: '0', ref: 1 });\n"
+			},
+			{
+				"lead": "\t\tallow = true;\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 2 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([{}]);\n\t});\n\n\tit('keeps an offset handed back after a newer resume frame out of that frame\\'s set', async () => {\n",
+				"ours": "\t\tallow = true;\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 2 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([]);\n\t});\n\n\tit('keeps an offset handed back after a newer resume frame out of that frame\\'s set', async () => {\n"
+			},
+			{
+				"lead": "\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\t// The newer frame named only `other`: `room` is not recovered from the\n\t\t// offset its throttled subscribe handed back.\n\t\texpect(seen).toEqual([{}, {}, { other: 1 }]);\n\t});\n\n\tit('hands the offset back for a topic that went live without its history while its throttled subscribe waited', async () => {\n",
+				"ours": "\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\t// The newer frame named only `other`: `room` is not recovered from the\n\t\t// offset its throttled subscribe handed back.\n\t\texpect(seen).toEqual([{ other: 1 }]);\n\t});\n\n\tit('hands the offset back for a topic that went live without its history while its throttled subscribe waited', async () => {\n"
+			},
+			{
+				"lead": "\t\t// The second subscribe took nothing and landed plain, so the topic is live\n\t\t// without the history the throttled one took: its offset came back, and\n\t\t// the next subscribe fills the gap.\n\t\texpect(seen).toEqual([{}, { room: 5 }]);\n\t});\n\n\tit('lets a subscribe with its own recover take the kept key without using it', async () => {\n",
+				"ours": "\t\t// The second subscribe took nothing and landed plain, so the topic is live\n\t\t// without the history the throttled one took: its offset came back, and\n\t\t// the next subscribe fills the gap.\n\t\texpect(seen).toEqual([{ room: 5 }]);\n\t});\n\n\tit('lets a subscribe with its own recover take the kept key without using it', async () => {\n"
+			},
+			{
+				"lead": "\t\tc.send({ type: 'unsubscribe', topic: 'room' });\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 2 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\texpect(seen).toEqual([{}, { room: 7 }]);\n\t});\n\n\tit('lets a ref-less subscribe take the kept key without recovering it', async () => {\n",
+				"ours": "\t\tc.send({ type: 'unsubscribe', topic: 'room' });\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 2 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 2)).toBe(true);\n\t\texpect(seen).toEqual([{ room: 7 }]);\n\t});\n\n\tit('lets a ref-less subscribe take the kept key without recovering it', async () => {\n"
+			},
+			{
+				"lead": "\t\tc.send({ type: 'unsubscribe', topic: 'room' });\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([{}]);\n\t});\n\n\tit('recovers nothing for a kept key whose subscribe the strict gate refuses', async () => {\n",
+				"ours": "\t\tc.send({ type: 'unsubscribe', topic: 'room' });\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\texpect(seen).toEqual([]);\n\t});\n\n\tit('recovers nothing for a kept key whose subscribe the strict gate refuses', async () => {\n"
+			},
+			{
+				"lead": "\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);\n\t\texpect(seen).toEqual([{}]);\n\t});\n\n\tit('serves nothing for a kept key whose subscribe is withdrawn while its hook is parked', async () => {\n",
+				"ours": "\t\texpect(await c.waitFor(() => c.resumed() === 1)).toBe(true);\n\t\tc.send({ type: 'subscribe', topic: 'room', ref: 1 });\n\t\texpect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);\n\t\texpect(seen).toEqual([]);\n\t});\n\n\tit('serves nothing for a kept key whose subscribe is withdrawn while its hook is parked', async () => {\n"
+			},
+			{
+				"lead": "\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\trelease(undefined);\n\t\texpect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);\n\t\texpect(seen).toEqual([{}]);\n\t});\n});\n",
+				"ours": "\t\texpect(await c.waitFor(() => c.subscribed() === 1)).toBe(true);\n\t\trelease(undefined);\n\t\texpect(await c.waitFor(() => c.frames.some((f) => f?.type === 'subscribe-denied' && f.ref === 1))).toBe(true);\n\t\texpect(seen).toEqual([]);\n\t});\n});\n"
 			}
 		]
 	},

@@ -678,8 +678,7 @@ describe('prefix subscribe gate parity on Vite dev (in-memory Duplex WebSocket w
 			client.send({ type: 'subscribe', topic: '@t/denied', ref: 5 });
 			const deniedResumeSub = await client.waitFor((f) => f?.type === 'subscribe-denied' && f.topic === '@t/denied' && f.ref === 5);
 			expect(deniedResumeSub?.parsed.reason).toBe('UNAUTHENTICATED');
-			const servedBeforeAllow = resumeCalls.slice(beforeResumeCount).flatMap((r) => Object.keys(r));
-			expect(servedBeforeAllow).toEqual([]);
+			expect(resumeCalls).toHaveLength(beforeResumeCount);
 			expect(client.parsedFrames.some((e) => e.parsed?.topic === '@t/denied' && e.parsed.event === 'replayed')).toBe(false);
 
 			client.send({ type: 'subscribe', topic: '@t/res2', ref: 6 });

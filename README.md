@@ -268,6 +268,13 @@ cancel it if the socket closes or the topic is withdrawn. Use
 for hooks that observe or install plugin membership. This lets the adapter
 continue to enforce server grants for ordinary application topics.
 
+External bus wrappers can relay a committed publish from its `onCommit`
+callback, and deliver an incoming bus message locally with
+`platform.deliverReceived(topic, event, data)`. The receiving worker does
+not re-relay that message. Use `platform.processId` to recognize echoes.
+`registerPrefixSubscribeGate(prefix, guard)` validates a namespace on the
+subscription path and can pass its logical topic to the application hook.
+
 #### Authorization model
 
 Plugin action APIs are **authorization-free primitives**: they do not know
