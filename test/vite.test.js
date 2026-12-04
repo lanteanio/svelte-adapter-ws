@@ -215,9 +215,9 @@ describe('vite plugin', () => {
 		});
 	});
 
-	describe('applyHandlers coverage', () => {
+	describe('handler export coverage', () => {
 		it('includes unsubscribe in handler extraction', async () => {
-			// The applyHandlers function is internal, but we can verify
+			// The handler extraction is internal, but we can verify
 			// the plugin passes through all hooks by checking the module shape
 			const mod = await import('../src/vite.js');
 			const plugin = mod.default({ handler: './test/vite.test.js' });
@@ -231,8 +231,8 @@ describe('vite plugin', () => {
 			plugin.handleHotUpdate({ server: { ssrLoadModule: vi.fn() } });
 		});
 
-		it('compares every per-connection export it installs', async () => {
-			// An export applyHandlers installs but handleHotUpdate never
+		it('compares every installed handler export', async () => {
+			// An export readHandlers installs but handleHotUpdate never
 			// compares keeps serving its stale version after an edit that
 			// touches only that export - the reload is skipped entirely,
 			// because every other reference still matches. The behavioural
@@ -252,7 +252,7 @@ describe('vite plugin', () => {
 				expect(end, `${label}: closing anchor ${JSON.stringify(to)} not found after it`).toBeGreaterThan(begin);
 				return source.slice(begin, end);
 			};
-			const body = carve('applyHandlers', 'function applyHandlers(mod)', '\n\t}');
+			const body = carve('readHandlers', 'function readHandlers(mod)', '\n\t}');
 			// The backreference matters: `egressTenantOf: mod.egressTenant`
 			// would otherwise extract a name that the comparison list appears
 			// to cover while the installed value came from somewhere else.
@@ -269,11 +269,7 @@ describe('vite plugin', () => {
 				[...hotBody.matchAll(/mod\.(\w+) !== userHandlers\.\1/g)].map((m) => m[1])
 			);
 			expect(compared.size, 'the comparison-list extraction must not read empty').toBeGreaterThan(5);
-			// init and shutdown are deliberately outside the comparison: they
-			// fire once per process, so reinstalling them mid-session would
-			// not re-run them.
-			const lifecycleOnly = new Set(['init', 'shutdown']);
-			const uncompared = installed.filter((key) => !compared.has(key) && !lifecycleOnly.has(key));
+			const uncompared = installed.filter((key) => !compared.has(key));
 			expect(uncompared).toEqual([]);
 		});
 	});
