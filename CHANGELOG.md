@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Cursor `move()` sends compact binary frames for finite `{ x, y }` positions
+  after ingress negotiation. Other payloads and older servers keep the JSON
+  path. Both paths deliver the logical cursor message to the application hook
+  and preserve the sender echo.
+
 - `platform.setMetrics(registry)` attaches adapter instruments to an
   application-owned registry and replays buffered upgrade refusal counts.
 

@@ -637,7 +637,7 @@ function createConnection(options, urlResolver = null) {
 	// connection), mirroring the egress `wireIdMap` reset.
 	let ingressSupported = false;
 	let ingressNextId = 1;
-	/** @type {Map<number, { kind: string, target: any, bound: boolean, seq: number }>} */
+	/** @type {Map<number, { kind: string, target: any, bound: boolean, seq: number, reusable: boolean, pending: boolean }> } */
 	const ingressBindings = new Map();
 	// Volatile drop threshold for ingress sends: above it a frame is dropped
 	// (recovered by the consumer's own reconciliation) rather than growing the
@@ -645,15 +645,22 @@ function createConnection(options, urlResolver = null) {
 	const INGRESS_BACKPRESSURE_BYTES = 4 * 1024 * 1024;
 
 	function sendIngressAnnounce(id, binding) {
-		if (ws?.readyState !== WebSocket.OPEN) return;
-		ws.send(JSON.stringify({ type: 'ingress-bind', id, kind: binding.kind, target: binding.target }));
+		if (ws?.readyState !== WebSocket.OPEN || (binding.reusable && (binding.pending || binding.bound))) return;
+		const announce = JSON.stringify({ type: 'ingress-bind', id, kind: binding.kind, target: binding.target });
+		if (binding.reusable) binding.pending = true;
+		try {
+			ws.send(announce);
+		} catch (error) {
+			binding.pending = false;
+			throw error;
+		}
 	}
 
 	// Reset ingress negotiation for a fresh socket. Re-announcing happens once
 	// the server's `ingress-ok` confirms support on the new connection.
 	function resetIngress() {
 		ingressSupported = false;
-		for (const b of ingressBindings.values()) { b.bound = false; b.seq = 0; }
+		for (const b of ingressBindings.values()) { b.bound = false; b.pending = false; b.seq = 0; }
 	}
 
 	// Server confirmed it speaks ingress on this connection: announce every
@@ -666,7 +673,10 @@ function createConnection(options, urlResolver = null) {
 	// Server acked one binding: the consumer may now send 0x03 frames on it.
 	function onIngressBound(id) {
 		const b = ingressBindings.get(id);
-		if (b) b.bound = true;
+		if (b && (!b.reusable || b.pending)) {
+			b.pending = false;
+			b.bound = true;
+		}
 	}
 
 	/**
@@ -677,11 +687,11 @@ function createConnection(options, urlResolver = null) {
 	 * fallback. `live()` reports the current state; `dispose()` drops it.
 	 * @param {string} kind
 	 * @param {any} target
+	 * @param {boolean} [reusable] allow serial destination replacement on this id
 	 */
-	function bindIngressDest(kind, target) {
+	function bindIngressDest(kind, target, reusable = false) {
 		const id = ingressNextId++;
-		/** @type {{ kind: string, target: any, bound: boolean, seq: number }} */
-		const binding = { kind, target, bound: false, seq: 0 };
+		const binding = { kind, target, bound: false, seq: 0, reusable, pending: false };
 		ingressBindings.set(id, binding);
 		if (ingressSupported) sendIngressAnnounce(id, binding);
 		return {
@@ -703,6 +713,16 @@ function createConnection(options, urlResolver = null) {
 				if ((ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
 				binding.seq++;
 				ws.send(buildBinaryFrame(schemaVersion, id, binding.seq, payload));
+				return true;
+			},
+			// The server acknowledges only the id. Wait for the earlier response
+			// before replacing the target so it cannot acknowledge this one.
+			/** @param {any} nextTarget */
+			replace(nextTarget) {
+				if (!reusable || binding.pending || !ingressBindings.has(id)) return false;
+				binding.target = nextTarget;
+				binding.bound = false;
+				if (ingressSupported) sendIngressAnnounce(id, binding);
 				return true;
 			},
 			dispose() {
@@ -1256,7 +1276,10 @@ function createConnection(options, urlResolver = null) {
 				}
 				if (msg.type === 'ingress-refused' && typeof msg.id === 'number') {
 					const binding = ingressBindings.get(msg.id);
-					if (binding) binding.bound = false;
+					if (binding && (!binding.reusable || binding.pending)) {
+						binding.pending = false;
+						binding.bound = false;
+					}
 					return;
 				}
 				if (msg.type === 'ingress-bound' && typeof msg.id === 'number') {

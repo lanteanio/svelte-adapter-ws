@@ -375,8 +375,10 @@ a `cursor.move:1` binding for the topic. A move with two finite own enumerable
 coordinates and no additional properties uses a 16-byte float64 payload,
 preserving JavaScript numeric precision. The application message hook sees
 the same cursor message as it does on the JSON path, with the same membership
-checks and sender echo. Rich payloads and moves without a live binding use
-JSON. See [Cursor move binary twin](./PROTOCOL.md#68-cursor-move-binary-twin-cursormove1).
+checks and sender echo. The client keeps up to 16 cursor bindings per
+connection. When moving in more rooms, the client can reuse a settled binding
+for a new room and sends JSON until the server confirms the replacement.
+Rich payloads also use JSON. See [Cursor move binary twin](./PROTOCOL.md#68-cursor-move-binary-twin-cursormove1).
 
 ### Cursor expiry and roster renewal
 

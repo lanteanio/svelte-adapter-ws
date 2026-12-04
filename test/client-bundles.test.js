@@ -82,15 +82,15 @@ const ENTRIES = {
 // decision to take on purpose, and shrinking past it means the record is
 // stale - lower it in the same change so the saving cannot quietly erode later.
 const HEADROOM_BYTES = 100;
-// Includes callback containment, negotiated ingress refusal, compact wire bounds,
-// subscribe-ack hooks for ordered replay recovery, and the per-attempt resolveUrl provider.
+// Includes callback containment, negotiated ingress refusal, cursor binding reuse,
+// compact wire bounds, subscribe-ack hooks, and the per-attempt resolveUrl provider.
 const RECORDED = {
-	status: 6530,
-	connect: 11137,
-	on: 10483,
-	crud: 11074,
-	'namespace connect + status': 11313,
-	full: 12924
+	status: 6629,
+	connect: 11306,
+	on: 10650,
+	crud: 11272,
+	'namespace connect + status': 11448,
+	full: 13081
 };
 
 describe('browser client bundle size', () => {

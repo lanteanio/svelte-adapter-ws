@@ -23,7 +23,7 @@
 		"test/fixture/src/hooks.ws.recover-ref.js": "5c06511",
 		"test/fixture/src/hooks.ws.subscription-state.js": "5c06511",
 		"test/recover-ref-batch-real.test.js": "45ba6f1",
-		"test/subscription-authority-real.test.js": "45ba6f1",
+		"test/subscription-authority-real.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
 		"docs/subscription-lifecycle.md": "6eedf42",
 		"test/static-date-header-real.test.js": "7106fe8",
 		"test/static-future-mtime-real.test.js": "7106fe8",
@@ -144,7 +144,7 @@
 		"src/runtime/utils/hook-boundary.js": "36e71f9",
 		"test/control-egress.test.js": "bab67725",
 		"test/error-registry-hook-crash.test.js": "36e71f9",
-		"test/fixture/src/hooks.ws.hookcrash.js": "36e71f9",
+		"test/fixture/src/hooks.ws.hookcrash.js": "3c568fb7b501c4100b024639fef77ba962ea7744",
 		"test/lifecycle-hook-boundary.test.js": "36e71f9",
 		"test/message-hook-containment.test.js": "36e71f9",
 		"src/build-rollup-lifecycle.js": "1925f07",
@@ -274,8 +274,8 @@
 		"src/plugins/smooth/random.js": "8370047e",
 		"test/smooth-random.test.js": "8370047e",
 		"src/runtime/handler/ingress.js": "09120585",
-		"src/runtime/handler/cursor-ingress.js": "09120585",
-		"test/cursor-move-ingress.test.js": "09120585",
+		"src/runtime/handler/cursor-ingress.js": "3326ac05400ea4b0dffab3293551a166b2878f1e",
+		"test/cursor-move-ingress.test.js": "3c568fb7b501c4100b024639fef77ba962ea7744",
 		"src/runtime/handler/metrics-snapshot.js": "4a04b442",
 		"test/fixture/src/runtime-metrics-store.js": "4a04b442",
 		"test/fixture/src/hooks.ws.runtime-metrics.js": "59f69aea",
@@ -343,6 +343,7 @@
 		"src/runtime/handler/game-ingress.js": "fd5dd29f",
 		"src/runtime/utils/assertions.js": "4e0f3556",
 		"src/runtime/utils/message-admission.js": "4e0f3556",
-		"test/message-work-boundary.test.js": "4e0f3556"
+		"test/message-work-boundary.test.js": "4e0f3556",
+		"test/resume-grant-gate-real.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164"
 	}
 }

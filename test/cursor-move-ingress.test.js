@@ -4,7 +4,8 @@
 // authorization / routing, confirmed tap membership, multi-tracker isolation,
 // bounded per-connection bindings, reconnect re-binding, and JSON fallback.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, beforeAll, afterAll } from 'vitest';
+import { once } from 'node:events';
 import { Duplex } from 'node:stream';
 import {
 	CURSOR_MOVE_INGRESS_KIND,
@@ -30,6 +31,7 @@ import { buildBinaryFrame, parseBinaryFrame } from '../src/runtime/wire.js';
 import { createTestServer } from '../src/testing.js';
 import { createInMemoryApp, createInMemoryUwsHelpers } from '../src/sim.js';
 import { bootViteDev } from './helpers/vite-dev.js';
+import { connectRealClient, hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { mockWs } from './_helpers.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -309,10 +311,12 @@ describe('cursor.move:1 float64 codec & wire byte budget', () => {
 	it('drops malformed, wrong-version, wrong-length, or non-finite decoded payloads', () => {
 		const valid = encodeCursorMove({ x: 10, y: 20 });
 		expect(decodeCursorMove(valid, 0)).toBeNull();
-		expect(decodeCursorMove(valid, 2)).toBeNull();
-		expect(decodeCursorMove(valid.subarray(0, 15), 1)).toBeNull();
-		expect(decodeCursorMove(new Uint8Array(17), 1)).toBeNull();
-		expect(decodeCursorMove(new Uint8Array(0), 1)).toBeNull();
+		for (const decode of [decodeCursorMove, decodeCursorMovePayload]) {
+			expect(decode(valid, 2)).toBeNull();
+			expect(decode(valid.subarray(0, 15), 1)).toBeNull();
+			expect(decode(new Uint8Array(17), 1)).toBeNull();
+			expect(decode(new Uint8Array(0), 1)).toBeNull();
+		}
 
 		for (const bad of [[NaN, 1], [1, Infinity], [-Infinity, 0]]) {
 			const buf = new Uint8Array(16);
@@ -320,6 +324,7 @@ describe('cursor.move:1 float64 codec & wire byte budget', () => {
 			view.setFloat64(0, bad[0], false);
 			view.setFloat64(8, bad[1], false);
 			expect(decodeCursorMove(buf, 1)).toBeNull();
+			expect(decodeCursorMovePayload(buf, 1)).toBeNull();
 		}
 	});
 });
@@ -1102,7 +1107,7 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		expect(JSON.parse(after[0])).toEqual({ type: 'cursor', topic: 'old-room', data: { x: 56.5, y: 78.5 } });
 	});
 
-	it('caps per-connection bindings at 16 topics, falls back to JSON for overflow, and starts fresh on a new connection', async () => {
+	it('recycles settled cursor bindings after 16 rooms and starts fresh on a new connection', async () => {
 		const { flushRaf } = setupMockEnv();
 		const { connect } = await import('../src/client.js');
 		const { move } = await import('../src/plugins/cursor/client.js');
@@ -1137,6 +1142,27 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 
 		expect(binCount).toBe(16);
 		expect(jsonTopics).toEqual(['cap-room-16', 'cap-room-17', 'cap-room-18', 'cap-room-19']);
+		expect(flushed).toHaveLength(20);
+
+		const beforeReplace = sock1.sent.length;
+		move('cap-room-19', { x: 99, y: 100 });
+		sock1.receive({ type: 'ingress-ok' });
+		flushRaf();
+		const replacement = sock1.sent.slice(beforeReplace).map((frame) => JSON.parse(frame));
+		expect(replacement.filter((msg) => msg.type === 'ingress-bind')).toEqual([
+			{ ...binds[0], target: { topic: 'cap-room-19' } }
+		]);
+		expect(replacement.filter((msg) => msg.type === 'cursor')).toEqual([
+			{ type: 'cursor', topic: 'cap-room-19', data: { x: 99, y: 100 } }
+		]);
+
+		sock1.receive({ type: 'ingress-bound', id: binds[0].id });
+		const afterReplace = sock1.sent.length;
+		move('cap-room-19', { x: 55, y: 66 });
+		flushRaf();
+		const recycledMove = sock1.sent.slice(afterReplace);
+		expect(recycledMove).toHaveLength(1);
+		expect(parseBinaryFrame(recycledMove[0])).toMatchObject({ topicId: binds[0].id, seq: 2 });
 
 		// Closing and opening a brand-new connection gets a fresh bounded table (no leaked bindings).
 		activeConn.close();
@@ -1202,3 +1228,78 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		expect(resumed[0].byteLength).toBe(20);
 	});
 });
+
+(hasUWS ? describe : describe.skip)('cursor.move:1 through the built native handler', () => {
+	let runtime;
+	beforeAll(async () => {
+		runtime = await startRealRuntime({ variant: 'default' });
+	}, 60000);
+	afterAll(async () => {
+		await runtime?.stop();
+	});
+
+	it('preserves exact coordinates and sender echo after replacing a negotiated cursor move binding', async () => {
+		const peer = await connectRealClient(runtime.wsUrl);
+		try {
+			const topic = 'native-move';
+			const tap = '__cursor:' + topic;
+			const id = 1;
+			peer.send({ type: 'hello', caps: ['wire.ingress:1'] });
+			expect(await peer.waitFor((frame) => frame?.type === 'ingress-ok', 4000)).not.toBeNull();
+			peer.send({ type: 'subscribe', topic, ref: 1 });
+			expect(await peer.waitFor((frame) => frame?.type === 'subscribed' && frame.topic === topic && frame.ref === 1, 4000)).not.toBeNull();
+			peer.send({ type: 'cursor-snapshot', topic });
+			const own = await peer.waitFor((frame) => frame?.topic === tap && frame.event === 'you', 4000);
+			expect(own).not.toBeNull();
+
+			peer.send({ type: 'ingress-bind', id, kind: CURSOR_MOVE_INGRESS_KIND, target: { topic } });
+			expect(await peer.waitFor((frame) => frame?.type === 'ingress-bound' && frame.id === id, 4000)).not.toBeNull();
+			const position = { x: 0.1 + 0.2, y: Math.PI };
+			peer.ws.send(buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, id, 1, encodeCursorMove(position)));
+			const echo = await peer.waitFor((frame) => frame?.topic === tap && frame.event === 'update', 4000);
+			expect(echo?.parsed.data).toEqual({ key: own.parsed.data.key, data: position });
+
+			const secondTopic = 'native-move-second-room';
+			const secondTap = '__cursor:' + secondTopic;
+			peer.send({ type: 'subscribe', topic: secondTopic, ref: 2 });
+			expect(await peer.waitFor((frame) => frame?.type === 'subscribed' && frame.topic === secondTopic && frame.ref === 2, 4000)).not.toBeNull();
+			peer.send({ type: 'cursor-snapshot', topic: secondTopic });
+			const secondOwn = await peer.waitFor((frame) => frame?.topic === secondTap && frame.event === 'you', 4000);
+			expect(secondOwn).not.toBeNull();
+			const beforeRebind = peer.frames.length;
+			peer.send({ type: 'ingress-bind', id, kind: CURSOR_MOVE_INGRESS_KIND, target: { topic: secondTopic } });
+			await waitUntil(() => peer.frames.slice(beforeRebind).includes(JSON.stringify({ type: 'ingress-bound', id })), 4000);
+
+			const secondPosition = { x: 0.3 + 0.4, y: Math.E };
+			peer.ws.send(buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, id, 2, encodeCursorMove(secondPosition)));
+			const secondEcho = await peer.waitFor((frame) => frame?.topic === secondTap && frame.event === 'update', 4000);
+			expect(secondEcho?.parsed.data).toEqual({ key: secondOwn.parsed.data.key, data: secondPosition });
+
+			peer.send({ type: 'ingress-bind', id: 2, kind: CURSOR_MOVE_INGRESS_KIND, target: { topic: '' } });
+			const refused = await peer.waitFor((frame) => frame?.type === 'ingress-refused' && frame.id === 2, 4000);
+			expect(refused?.parsed).toEqual({ type: 'ingress-refused', id: 2 });
+		} finally {
+			peer.close();
+		}
+	}, 15000);
+});
+
+(hasUWS ? it : it.skip)('contains a throwing cursor message hook in the built native handler', async () => {
+	const topic = 'native-cursor-hook-failure';
+	const runtime = await startRealRuntime({ variant: 'hookcrash', env: { CURSOR_MOVE_HOOK_CRASH_TOPIC: topic } });
+	let peer;
+	try {
+		peer = await connectRealClient(runtime.wsUrl);
+		peer.send({ type: 'hello', caps: ['wire.ingress:1'] });
+		expect(await peer.waitFor((frame) => frame?.type === 'ingress-ok', 4000)).not.toBeNull();
+		peer.send({ type: 'ingress-bind', id: 1, kind: CURSOR_MOVE_INGRESS_KIND, target: { topic } });
+		expect(await peer.waitFor((frame) => frame?.type === 'ingress-bound' && frame.id === 1, 4000)).not.toBeNull();
+		const closed = once(peer.ws, 'close');
+		peer.ws.send(buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 1, encodeCursorMove({ x: 1, y: 2 })));
+		const [code] = await closed;
+		expect(code).toBe(1011);
+	} finally {
+		peer?.close();
+		await runtime.stop();
+	}
+}, 60000);
