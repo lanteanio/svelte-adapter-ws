@@ -2690,6 +2690,10 @@
 			{
 				"lead": "\t\texpectStatementBlock(read('../src/runtime/handler.js'), [\n\t\t\t'const runIngressApplicationWork = (ws, context) =>',\n\t\t\t'dispatchIngressFrame(ws, ws.getUserData(), context.data, context.platform, sendControl);'\n\t\t], 'handler.js');\n",
 				"ours": "\t\texpectStatementBlock(read('../src/runtime/handler/realtime.js'), [\n\t\t\t'const runIngressApplicationWork = (facade, context) =>',\n\t\t\t'dispatchIngressFrame(facade, facade.getUserData(), context.data, context.platform, sendControl);'\n\t\t], 'handler/realtime.js');\n"
+			},
+			{
+				"lead": "\t\t// The harness mirrors the production announces in its own two sites;\n\t\t// an announce sent through the plain outbound helper there is the\n\t\t// ~1.8x under-charge the production sites no longer have.\n\t\tconst testing = read('../src/testing.js');\n\t\texpectStatement(testing, 'const result = sendControlT(ws, wireIdAnnounce(topic, id));', 'testing.js ensureWireIdT');\n\t\texpectStatement(testing, 'if (sendControlT(ws, wireIdAnnounce(topic, id)) === 2) {', 'testing.js joinCohortT');\n\t\texpect(testing).not.toMatch(/sendOutboundT\\(ws, wireIdAnnounce/);\n\t});\n\n",
+				"ours": "\t\t// The harness mirrors the production announces in its own two sites;\n\t\t// an announce sent through the plain outbound helper there is the\n\t\t// ~1.8x under-charge the production sites no longer have.\n\t\tconst testing = read('../src/testing.js');\n\t\texpectStatement(testing, 'const result = sendControlT(ws, wireIdAnnounce(topic, id), game ? gameAnnouncementReceipt(ud, topic, id) : null);', 'testing.js ensureWireIdT');\n\t\texpectStatement(testing, 'if (sendControlT(ws, wireIdAnnounce(topic, id)) === 2) {', 'testing.js joinCohortT');\n\t\texpect(testing).not.toMatch(/sendOutboundT\\(ws, wireIdAnnounce/);\n\t});\n\n"
 			}
 		]
 	},
@@ -4297,6 +4301,22 @@
 				"lead": "'adapter-uws'",
 				"ours": "'adapter-ws'",
 				"all": true
+			},
+			{
+				"lead": "\t\t\texpect(middlewarePaths).toContain('/api/ws-auth');\n\t\t});\n\t});\n\n\tdescribe('applyHandlers coverage', () => {\n\t\tit('includes unsubscribe in handler extraction', async () => {\n\t\t\t// The applyHandlers function is internal, but we can verify\n\t\t\t// the plugin passes through all hooks by checking the module shape\n\t\t\tconst mod = await import('../src/vite.js');\n\t\t\tconst plugin = mod.default({ handler: './test/vite.test.js' });\n\n",
+				"ours": "\t\t\texpect(middlewarePaths).toContain('/api/ws-auth');\n\t\t});\n\t});\n\n\tdescribe('handler export coverage', () => {\n\t\tit('includes unsubscribe in handler extraction', async () => {\n\t\t\t// The handler extraction is internal, but we can verify\n\t\t\t// the plugin passes through all hooks by checking the module shape\n\t\t\tconst mod = await import('../src/vite.js');\n\t\t\tconst plugin = mod.default({ handler: './test/vite.test.js' });\n\n"
+			},
+			{
+				"lead": "\t\t\t// handleHotUpdate should not throw when called without a resolved handler\n\t\t\tplugin.handleHotUpdate({ server: { ssrLoadModule: vi.fn() } });\n\t\t});\n\n\t\tit('compares every per-connection export it installs', async () => {\n\t\t\t// An export applyHandlers installs but handleHotUpdate never\n\t\t\t// compares keeps serving its stale version after an edit that\n\t\t\t// touches only that export - the reload is skipped entirely,\n\t\t\t// because every other reference still matches. The behavioural\n\t\t\t// half of this rule lives in test/egress-dev.test.js; this case\n",
+				"ours": "\t\t\t// handleHotUpdate should not throw when called without a resolved handler\n\t\t\tplugin.handleHotUpdate({ server: { ssrLoadModule: vi.fn() } });\n\t\t});\n\n\t\tit('compares every installed handler export', async () => {\n\t\t\t// An export readHandlers installs but handleHotUpdate never\n\t\t\t// compares keeps serving its stale version after an edit that\n\t\t\t// touches only that export - the reload is skipped entirely,\n\t\t\t// because every other reference still matches. The behavioural\n\t\t\t// half of this rule lives in test/egress-dev.test.js; this case\n"
+			},
+			{
+				"lead": "\t\t\t\tconst end = source.indexOf(to, begin);\n\t\t\t\texpect(end, `${label}: closing anchor ${JSON.stringify(to)} not found after it`).toBeGreaterThan(begin);\n\t\t\t\treturn source.slice(begin, end);\n\t\t\t};\n\t\t\tconst body = carve('applyHandlers', 'function applyHandlers(mod)', '\\n\\t}');\n\t\t\t// The backreference matters: `egressTenantOf: mod.egressTenant`\n\t\t\t// would otherwise extract a name that the comparison list appears\n\t\t\t// to cover while the installed value came from somewhere else.\n\t\t\tconst installed = [...body.matchAll(/(\\w+): mod\\.(\\w+)/g)]\n",
+				"ours": "\t\t\t\tconst end = source.indexOf(to, begin);\n\t\t\t\texpect(end, `${label}: closing anchor ${JSON.stringify(to)} not found after it`).toBeGreaterThan(begin);\n\t\t\t\treturn source.slice(begin, end);\n\t\t\t};\n\t\t\tconst body = carve('readHandlers', 'function readHandlers(mod)', '\\n\\t}');\n\t\t\t// The backreference matters: `egressTenantOf: mod.egressTenant`\n\t\t\t// would otherwise extract a name that the comparison list appears\n\t\t\t// to cover while the installed value came from somewhere else.\n\t\t\tconst installed = [...body.matchAll(/(\\w+): mod\\.(\\w+)/g)]\n"
+			},
+			{
+				"lead": "\t\t\tconst compared = new Set(\n\t\t\t\t[...hotBody.matchAll(/mod\\.(\\w+) !== userHandlers\\.\\1/g)].map((m) => m[1])\n\t\t\t);\n\t\t\texpect(compared.size, 'the comparison-list extraction must not read empty').toBeGreaterThan(5);\n\t\t\t// init and shutdown are deliberately outside the comparison: they\n\t\t\t// fire once per process, so reinstalling them mid-session would\n\t\t\t// not re-run them.\n\t\t\tconst lifecycleOnly = new Set(['init', 'shutdown']);\n\t\t\tconst uncompared = installed.filter((key) => !compared.has(key) && !lifecycleOnly.has(key));\n\t\t\texpect(uncompared).toEqual([]);\n\t\t});\n\t});\n\n",
+				"ours": "\t\t\tconst compared = new Set(\n\t\t\t\t[...hotBody.matchAll(/mod\\.(\\w+) !== userHandlers\\.\\1/g)].map((m) => m[1])\n\t\t\t);\n\t\t\texpect(compared.size, 'the comparison-list extraction must not read empty').toBeGreaterThan(5);\n\t\t\tconst uncompared = installed.filter((key) => !compared.has(key));\n\t\t\texpect(uncompared).toEqual([]);\n\t\t});\n\t});\n\n"
 			}
 		]
 	},
