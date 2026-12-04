@@ -666,13 +666,13 @@ itUWS('gives a publish made from inside platform.publish the next seq, on either
 	const { createTestServer } = await import('../src/testing.js');
 	const server = await createTestServer();
 	const replay = createReplay({ size: 10 });
-	const publish = server.platform.publish.bind(server.platform);
-	server.platform.publish = (topic, event, data, options) => {
-		const delivered = publish(topic, event, data, options);
-		if (event === 'outer' && topic === 'chat') replay.publish(server.platform, 'chat', 'inner', 2);
-		if (event === 'outer' && topic === 'feed') replay.publish(server.platform, 'feed', 'inner', 2, { seq: 11 });
-		return delivered;
-	};
+	// A delivery policy runs while the outer frame is delivered, inside
+	// platform.publish, and publishes again through the same buffer.
+	server.platform.authorizeDelivery((_ws, delivery) => {
+		if (delivery.event === 'outer' && delivery.topic === 'chat') replay.publish(server.platform, 'chat', 'inner', 2);
+		if (delivery.event === 'outer' && delivery.topic === 'feed') replay.publish(server.platform, 'feed', 'inner', 2, { seq: 11 });
+		return true;
+	});
 	const ws = new WebSocket(server.wsUrl);
 	/** @type {any[]} */
 	const frames = [];
