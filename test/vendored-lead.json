@@ -301,6 +301,7 @@
 		"test/relay-generation-receive-real.test.js": "9d8bf780",
 		"test/subscription-removal-observer-real.test.js": "9d8bf780",
 		"test/relay-stream-retention.test.js": "9d8bf780",
-		"test/leak-lane-rules.test.js": "e3326f58b0b5111a07beb5e6be05ee4f0f5fd01f"
+		"test/leak-lane-rules.test.js": "e3326f58b0b5111a07beb5e6be05ee4f0f5fd01f",
+		"test/ingress.test.js": "09120585"
 	}
 }

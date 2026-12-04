@@ -749,8 +749,10 @@ describe('cursor.move:1 parity on Vite dev server (in-memory RFC6455 transport)'
 
 		try {
 			await new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); });
+			ws.send(JSON.stringify({ type: 'ingress-bind', id: 2, kind: CURSOR_MOVE_INGRESS_KIND, target: { topic: 'dev-room' } }));
 			ws.send(JSON.stringify({ type: 'hello', caps: ['wire.ingress:1'] }));
 			await waitFor((f) => f.parsed?.type === 'ingress-ok');
+			expect(frames.some((f) => f.parsed?.id === 2)).toBe(false);
 
 			ws.send(JSON.stringify({ type: 'cursor-snapshot', topic: 'dev-room' }));
 			await waitFor((f) => f.parsed?.topic === '__cursor:dev-room' && f.parsed.event === 'catalog');

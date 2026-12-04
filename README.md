@@ -313,6 +313,16 @@ valid offsets wait for the next subscribe on that connection. A subscribe
 with a `ref` and no `recover` field uses the offset after authorization,
 before live delivery. See [the resume protocol](./PROTOCOL.md#35-resume).
 
+### Cursor moves
+
+`move(topic, { x, y })` uses compact binary ingress when the server accepts
+a `cursor.move:1` binding for the topic. A move with two finite own enumerable
+coordinates and no additional properties uses a 16-byte float64 payload,
+preserving JavaScript numeric precision. The application message hook sees
+the same cursor message as it does on the JSON path, with the same membership
+checks and sender echo. Rich payloads and moves without a live binding use
+JSON. See [Cursor move binary twin](./PROTOCOL.md#68-cursor-move-binary-twin-cursormove1).
+
 ### Cursor expiry and roster renewal
 
 `await cursors.attach(ws, topic, platform)` waits for topic authorization and

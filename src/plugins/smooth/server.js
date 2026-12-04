@@ -85,7 +85,7 @@ export { decodeSmoothCommandBatch, SMOOTH_COMMAND_CAPABILITY, SMOOTH_COMMAND_SCH
 export { registerIngress } from '../../runtime/handler/ingress.js';
 
 /** Feature flags exposed through a namespace import. */
-export const features = /* @__PURE__ */ Object.freeze({ evictionStats: true });
+export const features = /* @__PURE__ */ Object.freeze({ ingressBind: true, evictionStats: true });
 // Stateless cell-snapshot wire (spatial cell-topic interest). The stateless twin
 // of the smooth codec: `shared: true`, so a cell topic fans out natively to its
 // subscribers. Consumed by the realtime smooth server (per-cell publish) and the

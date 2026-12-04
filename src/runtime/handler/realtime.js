@@ -2034,6 +2034,7 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 			if (msg.type === 'ingress-bind' && typeof msg.id === 'number' && typeof msg.kind === 'string') {
 				// Client binds a client-allocated ingress id to a decode+route
 				// destination. Unknown kind: no bind, no ack, JSON fallback.
+				if (!userData?.[WS_CAPS]?.has(WIRE_INGRESS_CAP)) return;
 				const bound = bindIngress(userData, facade, msg.id, msg.kind, msg.target);
 				if (bound === true) {
 					sendControl(facade, ingressBoundFrame(msg.id));

@@ -160,6 +160,18 @@
 			{
 				"lead": "to what the JSON path delivers.\n\n### 6.6 Client-driven relay binary twin (the `game` lane)",
 				"ours": "to what the JSON path delivers. The adapter accepts up to 64 nested containers\nand 65,536 compact values per frame, counting roots, containers and their\nvalues. Object keys are length-prefixed strings outside the node count.\nDeclared child counts must fit the remaining bytes before a container is\nallocated. These limits also apply to game payloads and to compact literals\nin smooth-state deltas. Senders fall back to JSON when a compact value would\nexceed them. Smooth full-state and JSON acknowledgment payloads carry JSON text.\n\n### 6.6 Client-driven relay binary twin (the `game` lane)"
+			},
+			{
+				"lead": "### 3.8 Binary ingress (optional)\n\n| Frame | Dir | Shape |\n|---|---|---|\n| `ingress-ok` | s->c | `{\"type\":\"ingress-ok\"}` |\n| `ingress-bind` | c->s | `{\"type\":\"ingress-bind\",\"id\":<int>,\"kind\":\"<string>\",\"target\":<any>}` |\n| `ingress-bound` | s->c | `{\"type\":\"ingress-bound\",\"id\":<int>}` |\n\nNegotiation for client-to-server binary payload frames (section 6.5), active only\nwhen the client advertised the `wire.ingress:1` capability. `ingress-ok` confirms\nthe server understands ingress (mirror of `lease-ok`). The client then binds a\nclient-allocated numeric `id` to a decode-and-route destination: `kind` selects a\nserver-registered ingress handler, `target` is opaque data that handler\ninterprets. The server acks a successful bind with `ingress-bound`; the client\nMUST NOT send `0x03` ingress frames for an `id` before its `ingress-bound` ack.\n\nA server that does not know the `kind` sends no ack (and no rejection), and the\nclient keeps that destination on its JSON path - a message is never silently\nlost. The silence is deliberate, not an oversight: ingress handlers register\nlazily on the server (a destination's handler may not exist yet when the bind\narrives), so \"unknown kind\" is routinely a TRANSIENT state, and a rejection\nframe would force clients to distinguish transient from permanent. Instead the\nclient MAY re-send the same `ingress-bind` when it has reason to believe the\nserver is ready (the reference client re-announces after an application-level\nround-trip on the same destination); a bind that arrives after the handler\nregistered acks normally. An unanswered bind therefore costs nothing but the\nJSON fallback it would have used anyway. Ingress ids are connection-scoped and\nre-announced on reconnect (like `wire-id`, reversed).\n\n",
+				"ours": "### 3.8 Binary ingress (optional)\n\n| Frame | Dir | Shape |\n|---|---|---|\n| `ingress-ok` | s->c | `{\"type\":\"ingress-ok\"}` |\n| `ingress-bind` | c->s | `{\"type\":\"ingress-bind\",\"id\":<int>,\"kind\":\"<string>\",\"target\":<any>}` |\n| `ingress-bound` | s->c | `{\"type\":\"ingress-bound\",\"id\":<int>}` |\n| `ingress-refused` | s->c | `{\"type\":\"ingress-refused\",\"id\":<int>}` |\n\nNegotiation for client-to-server binary payload frames (section 6.5), active only\nwhen the client advertised the `wire.ingress:1` capability. `ingress-ok` confirms\nthe server understands ingress (mirror of `lease-ok`). The client then binds a\nclient-allocated numeric `id` to a decode-and-route destination: `kind` selects a\nserver-registered ingress handler, `target` is opaque data that handler\ninterprets. The server acks a successful bind with `ingress-bound`; the client\nMUST NOT send `0x03` ingress frames for an `id` before its `ingress-bound` ack.\n\nA registered owner can supply a synchronous `bind(ws, target, platform)`\npolicy. A strict `true` admits the destination. A refusal, exception or\nasynchronous verdict clears that ID and answers `ingress-refused`; the\nclient continues over JSON. A later successful bind may use the ID again.\nDetect this hook via `features?.ingressBind` on the smooth server module.\nA connection may retain 32 bindings and 1,024 UTF-8 bytes of serialized\ntarget per binding. The game kind derives its room from its grant and\nretains no target.\n\nA server that does not know the `kind` sends no ack (and no rejection), and the\nclient keeps that destination on its JSON path - a message is never silently\nlost. The silence is deliberate, not an oversight: ingress handlers register\nlazily on the server (a destination's handler may not exist yet when the bind\narrives), so \"unknown kind\" is routinely a TRANSIENT state, and a rejection\nframe would force clients to distinguish transient from permanent. Instead the\nclient MAY re-send the same `ingress-bind` when it has reason to believe the\nserver is ready (the reference client re-announces after an application-level\nround-trip on the same destination); a bind that arrives after the handler\nregistered acks normally. An unanswered bind therefore costs nothing but the\nJSON fallback it would have used anyway. Ingress ids are connection-scoped and\nre-announced on reconnect (like `wire-id`, reversed).\n\n"
+			},
+			{
+				"lead": "`ingress-bind`, `ingress-bound`, `reconnect`, `game`, `game-denied`,",
+				"ours": "`ingress-bind`, `ingress-bound`, `ingress-refused`, `reconnect`, `game`, `game-denied`,"
+			},
+			{
+				"lead": "| `ingress-bound` | s->c | 3.8 |\n| `reconnect` | s->c | 3.9 |",
+				"ours": "| `ingress-bound` | s->c | 3.8 |\n| `ingress-refused` | s->c | 3.8 |\n| `reconnect` | s->c | 3.9 |"
 			}
 		]
 	},
@@ -661,26 +673,10 @@
 		"file": "src/plugins/smooth/random.js"
 	},
 	{
-		"file": "src/plugins/smooth/server.d.ts",
-		"adaptations": [
-			{
-				"lead": "/** Detect bind-time ingress policy and eviction-stats support through a namespace import. */\nexport const features: Readonly<{ ingressBind: true; evictionStats: true }>;",
-				"ours": "/** Detect eviction-stats support through a namespace import. */\nexport const features: Readonly<{ evictionStats: true }>;"
-			},
-			{
-				"lead": "\thandler: {\n\t\t/** Accept the bounded destination synchronously before storing it. */\n\t\tbind?: (ws: unknown, target: unknown, platform: unknown) => boolean;\n\t\tdecode:",
-				"ours": "\thandler: {\n\t\tdecode:"
-			}
-		]
+		"file": "src/plugins/smooth/server.d.ts"
 	},
 	{
-		"file": "src/plugins/smooth/server.js",
-		"adaptations": [
-			{
-				"lead": "export const features = /* @__PURE__ */ Object.freeze({ ingressBind: true, evictionStats: true });",
-				"ours": "export const features = /* @__PURE__ */ Object.freeze({ evictionStats: true });"
-			}
-		]
+		"file": "src/plugins/smooth/server.js"
 	},
 	{
 		"file": "src/plugins/throttle/server.d.ts"
@@ -1920,7 +1916,7 @@
 			},
 			{
 				"lead": "\t\t\t\t\t\t\t\tconst bindUd = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\tif (bindUd && bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target)) {\n\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressBoundFrame(msg.id));\n\t\t\t\t\t\t\t\t}\n",
-				"ours": "\t\t\t\t\t\t\t\tconst bindUd = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\tconst bound = bindUd ? bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target) : false;\n\t\t\t\t\t\t\t\tif (bound === true) {\n\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressBoundFrame(msg.id));\n\t\t\t\t\t\t\t\t} else if (bound === null) {\n\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressRefusedFrame(msg.id));\n\t\t\t\t\t\t\t\t}\n"
+				"ours": "\t\t\t\t\t\t\t\tconst bindUd = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\tif (!bindUd?.[WS_CAPS]?.has(WIRE_INGRESS_CAP)) return;\n\t\t\t\t\t\t\t\tconst bound = bindIngress(bindUd, wrapped, msg.id, msg.kind, msg.target);\n\t\t\t\t\t\t\t\tif (bound === true) {\n\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressBoundFrame(msg.id));\n\t\t\t\t\t\t\t\t} else if (bound === null) {\n\t\t\t\t\t\t\t\t\tsendControlV(ws, ingressRefusedFrame(msg.id));\n\t\t\t\t\t\t\t\t}\n"
 			},
 			{
 				"lead": "import { readMetricMirror } from './runtime/utils/metrics.js';\n",
@@ -2434,6 +2430,19 @@
 			{
 				"lead": "declare const socket: WebSocket<unknown>;",
 				"ours": "declare const socket: object;"
+			}
+		]
+	},
+	{
+		"file": "test/ingress.test.js",
+		"adaptations": [
+			{
+				"lead": "let uWS;\ntry {\n\tuWS = (await import('uWebSockets.js')).default;\n} catch {\n\tuWS = null;\n}\nconst describeUWS = uWS ? describe : describe.skip;\nconst { createTestServer } = uWS ? await import('../src/testing.js') : {};",
+				"ours": "import { createTestServer } from '../src/testing.js';"
+			},
+			{
+				"lead": "describeUWS('binary ingress over the wire',",
+				"ours": "describe('binary ingress over the wire',"
 			}
 		]
 	},
@@ -4350,6 +4359,15 @@
 		"file": "src/runtime/leak-lane-rules.js"
 	},
 	{
+		"file": "test/leak-lane-rules.test.js",
+		"adaptations": [
+			{
+				"lead": "'../scripts/leak-lane.js'",
+				"ours": "'../src/runtime/leak-lane-rules.js'"
+			}
+		]
+	},
+	{
 		"file": "test-vectors/delivery-authorization-traces.json"
 	},
 	{
@@ -4394,7 +4412,13 @@
 		"file": "src/runtime/handler/cursor-ingress.js"
 	},
 	{
-		"file": "test/cursor-move-ingress.test.js"
+		"file": "test/cursor-move-ingress.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\tws.send(JSON.stringify({ type: 'hello', caps: ['wire.ingress:1'] }));\n\t\t\tawait waitFor((f) => f.parsed?.type === 'ingress-ok');\n\n\t\t\tws.send(JSON.stringify({ type: 'cursor-snapshot', topic: 'dev-room' }));",
+				"ours": "\t\t\tws.send(JSON.stringify({ type: 'ingress-bind', id: 2, kind: CURSOR_MOVE_INGRESS_KIND, target: { topic: 'dev-room' } }));\n\t\t\tws.send(JSON.stringify({ type: 'hello', caps: ['wire.ingress:1'] }));\n\t\t\tawait waitFor((f) => f.parsed?.type === 'ingress-ok');\n\t\t\texpect(frames.some((f) => f.parsed?.id === 2)).toBe(false);\n\n\t\t\tws.send(JSON.stringify({ type: 'cursor-snapshot', topic: 'dev-room' }));"
+			}
+		]
 	},
 	{
 		"file": "test/fixture/src/runtime-metrics-store.js"
@@ -4489,14 +4513,5 @@
 	},
 	{
 		"file": "test/subscription-removal-observer-real.test.js"
-	},
-	{
-		"file": "test/leak-lane-rules.test.js",
-		"adaptations": [
-			{
-				"lead": "'../scripts/leak-lane.js'",
-				"ours": "'../src/runtime/leak-lane-rules.js'"
-			}
-		]
 	}
 ]

@@ -288,8 +288,8 @@ export function decodeSmoothCommandBatch(
 	schemaVersion?: number
 ): Array<{ id: number; cmd: unknown }> | null;
 
-/** Detect eviction-stats support through a namespace import. */
-export const features: Readonly<{ evictionStats: true }>;
+/** Detect bind-time ingress policy and eviction-stats support through a namespace import. */
+export const features: Readonly<{ ingressBind: true; evictionStats: true }>;
 
 /**
  * Register the server-side handler for a binary ingress `kind` (the core
@@ -307,6 +307,8 @@ export const features: Readonly<{ evictionStats: true }>;
 export function registerIngress(
 	kind: string,
 	handler: {
+		/** Accept the bounded destination synchronously before storing it. */
+		bind?: (ws: unknown, target: unknown, platform: unknown) => boolean;
 		decode: (payload: Uint8Array, schemaVersion: number, seq: number, state: unknown) => unknown;
 		route: (
 			ws: unknown,
