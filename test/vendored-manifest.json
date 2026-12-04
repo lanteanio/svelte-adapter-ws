@@ -593,6 +593,22 @@
 			{
 				"lead": "\t\t\tconst payload = encodeSmoothCommandBatch(batch);\n\t\t\tif (ingressHandle.send(SMOOTH_COMMAND_SCHEMA_VERSION, payload)) return;",
 				"ours": "\t\t\tlet payload;\n\t\t\ttry { payload = encodeSmoothCommandBatch(batch); }\n\t\t\tcatch (error) {\n\t\t\t\tif (!(error instanceof CompactValueLimitError)) throw error;\n\t\t\t}\n\t\t\tif (payload && ingressHandle.send(SMOOTH_COMMAND_SCHEMA_VERSION, payload)) return;"
+			},
+			{
+				"lead": "\nimport { on, status, registerWireCodec, bindIngress } from '../../client.js';\nimport { monotonicNow, now, setTimer, clearTimer } from '../../client-runtime.js';\nimport { createPredictor } from './predict.js';\n",
+				"ours": "\nimport { on, status, registerWireCodec, bindIngress } from '../../client.js';\nimport { containSubscriber } from '../../client-store.js';\nimport { reportStoreFailure } from '../../client-diagnostic.js';\nimport { monotonicNow, now, setTimer, clearTimer } from '../../client-runtime.js';\nimport { createPredictor } from './predict.js';\n"
+			},
+			{
+				"lead": "\t\t\t\t}\n\t\t\t}\n\t\t\tconst res = predictor.ack(d.id, ackState, recvMono);\n\t\t\tif (res !== null) {\n\t\t\t\tif (typeof d.t === 'number' && Number.isFinite(d.t)) {\n",
+				"ours": "\t\t\t\t}\n\t\t\t}\n\t\t\tlet res;\n\t\t\ttry { res = predictor.ack(d.id, ackState, recvMono); }\n\t\t\tcatch {\n\t\t\t\treportStoreFailure();\n\t\t\t\tpredictor.sync(ackState, d.id);\n\t\t\t\tdirty = true;\n\t\t\t\tresync();\n\t\t\t\treturn;\n\t\t\t}\n\t\t\tif (res !== null) {\n\t\t\t\tif (typeof d.t === 'number' && Number.isFinite(d.t)) {\n"
+			},
+			{
+				"lead": "\t\t */\n\t\tonOverflow(cb) {\n\t\t\toverflowCb = cb;\n\t\t},\n\n",
+				"ours": "\t\t */\n\t\tonOverflow(cb) {\n\t\t\toverflowCb = cb ? containSubscriber(cb) : null;\n\t\t},\n\n"
+			},
+			{
+				"lead": "\t\t */\n\t\tonEvent(cb) {\n\t\t\teventCb = cb;\n\t\t},\n\n",
+				"ours": "\t\t */\n\t\tonEvent(cb) {\n\t\t\teventCb = cb ? containSubscriber(cb) : null;\n\t\t},\n\n"
 			}
 		]
 	},
@@ -627,6 +643,14 @@
 			{
 				"lead": "\t\t\tlastApplyMono = -1;\n\t\t\tgapEma = -1;\n\t\t\tspeedCount = speedCursor = 0;\n\t\t\tlastDivergence = 0;\n\t\t\toverflowed = false;\n\t\t\t// Same rationale as sync(): a post-reset ack must not read the span\n",
 				"ours": "\t\t\tlastApplyMono = -1;\n\t\t\tgapEma = -1;\n\t\t\tspeedCount = speedCursor = 0;\n\t\t\tpeakSpeed = 0;\n\t\t\tpeakDirty = false;\n\t\t\tlastDivergence = 0;\n\t\t\toverflowed = false;\n\t\t\t// Same rationale as sync(): a post-reset ack must not read the span\n"
+			},
+			{
+				"lead": "\nimport { createSharedRandom } from './random.js';\n\n/**\n",
+				"ours": "\nimport { createSharedRandom } from './random.js';\nimport { reportStoreFailure } from '../../client-diagnostic.js';\n\n/**\n"
+			},
+			{
+				"lead": "\t\t\t}\n\t\t\tconst entry = { id, cmd, sentMono: monoNow };\n\t\t\tpending.push(entry);\n\t\t\tpredicted = runApply(predicted, entry, true);\n\t\t\tconst next = predicted;\n\t\t\tconst gap = lastApplyMono >= 0 ? monoNow - lastApplyMono : -1;\n",
+				"ours": "\t\t\t}\n\t\t\tconst entry = { id, cmd, sentMono: monoNow };\n\t\t\tconst emittedBefore = eventSink.length;\n\t\t\ttry { predicted = runApply(predicted, entry, true); }\n\t\t\tcatch {\n\t\t\t\teventSink.length = emittedBefore;\n\t\t\t\tkillPrediction();\n\t\t\t\treportStoreFailure();\n\t\t\t\treturn id;\n\t\t\t}\n\t\t\tpending.push(entry);\n\t\t\tconst next = predicted;\n\t\t\tconst gap = lastApplyMono >= 0 ? monoNow - lastApplyMono : -1;\n"
 			}
 		]
 	},

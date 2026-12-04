@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `releaseHeld()` ends the window for one member. Intentional departures leave
   immediately, while an adapter-issued recovery close keeps the member eligible
   for the configured grace period.
+- Smooth authorities expose per-queue eviction statistics, callbacks and
+  metrics. `queueCap` now rejects non-positive and non-integer values.
+- CRDT replicas enforce per-update and retained document byte budgets for
+  client updates, cluster updates, and persistence loads. The default document
+  cap is 1 MiB and the default client update cap is 256 KiB.
 
 - SvelteKit 3 build and development support. The peer range accepts
   `@sveltejs/kit` 3, the adapter can be passed to `sveltekit()` in the Vite

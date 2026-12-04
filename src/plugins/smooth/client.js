@@ -44,6 +44,8 @@
  */
 
 import { on, status, registerWireCodec, bindIngress } from '../../client.js';
+import { containSubscriber } from '../../client-store.js';
+import { reportStoreFailure } from '../../client-diagnostic.js';
 import { monotonicNow, now, setTimer, clearTimer } from '../../client-runtime.js';
 import { createPredictor } from './predict.js';
 import { createSmoother, SAMPLE_EMPTY } from './interpolate.js';
@@ -386,7 +388,15 @@ export function createSmoothChannel(options) {
 					return; // malformed packed state: drop the frame
 				}
 			}
-			const res = predictor.ack(d.id, ackState, recvMono);
+			let res;
+			try { res = predictor.ack(d.id, ackState, recvMono); }
+			catch {
+				reportStoreFailure();
+				predictor.sync(ackState, d.id);
+				dirty = true;
+				resync();
+				return;
+			}
 			if (res !== null) {
 				if (typeof d.t === 'number' && Number.isFinite(d.t)) {
 					if (typeof res.sentMono === 'number') smoother.clock.seed(d.t, res.sentMono, recvMono);
@@ -847,7 +857,7 @@ export function createSmoothChannel(options) {
 		 * @param {(overflowed: boolean) => void} cb
 		 */
 		onOverflow(cb) {
-			overflowCb = cb;
+			overflowCb = cb ? containSubscriber(cb) : null;
 		},
 
 		/**
@@ -878,7 +888,7 @@ export function createSmoothChannel(options) {
 		 * @param {(event: { type: string, key: string, data: any, id: number, origin: 'local' | 'server' }) => void} cb
 		 */
 		onEvent(cb) {
-			eventCb = cb;
+			eventCb = cb ? containSubscriber(cb) : null;
 		},
 
 		/** Re-request the authoritative catalog and rebuild on it (also runs on

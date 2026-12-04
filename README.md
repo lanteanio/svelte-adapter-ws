@@ -379,12 +379,28 @@ option requires no wire-format or dependency change.
 ### Smooth drain failures
 
 Callback failures throw `SmoothDrainError` with code `SMOOTH_DRAIN_FAILED`,
-the exact original `cause`, and a non-enumerable `partial` drain result. Deliver
+the exact original `cause`, and a non-enumerable `partial` drain result.
+Other entities still commit. `failures` lists each failure, and `key` and
+`commandId` identify the first. Deliver
 that committed output exactly once before handling its cause. A later drain
 does not replay it; failed batches retain their commands subject to `queueCap`.
 The [authority delivery and callback failure guide](docs/smooth-authority.md)
 shows how to route updates, owner acknowledgements and events through
 `publishWire` and `sendWire`.
+
+`queueCap` must be a positive integer. `stats()` reports client and injected
+command evictions. `onEvict(key, count, reason)` observes each overrun, and an
+optional metrics registry counts evictions by queue.
+
+### CRDT byte budgets
+
+`createCrdtAuthority()` bounds each topic's retained and pending state with
+`maxDocumentBytes` (1 MiB by default). Client updates are bounded by
+`maxUpdateBytes` (the smaller of 256 KiB and the document limit). Cluster
+updates default to the document limit and can set `maxClusterUpdateBytes`.
+`admitUpdate()` reports refusals without changing the document. Loading a
+persisted document over the limit rejects with `CrdtAuthorityError`. Set the
+limits for your largest persisted documents before upgrading.
 
 ### Smooth local placements
 
