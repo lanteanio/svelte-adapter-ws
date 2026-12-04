@@ -294,7 +294,7 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 		});
 	}
 
-	it('is exempt from local egress charge/refusal, never re-relays, preserves seq/jitter/wire/resume, and validates inputs strictly', async () => {
+	it('bypasses local egress, preserves received frames, and enforces delivery authorization', async () => {
 		const { result, relayMessages } = await runInProductionWorker(`
 			configureEgress(
 				{ windowMs: 60_000, topic: { messages: 1 }, tenant: { messages: 1 } },
@@ -330,16 +330,35 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 				schemaVersion: 2,
 				encode(ev, data) { return Uint8Array.of(ev.length, data.v); }
 			};
-			const wsBin = makeSocket(['t1:fresh'], [codec.capability]);
-			const wsJson = makeSocket(['t1:fresh'], []);
+			const wsBin = makeSocket(['t1:fresh'], [codec.capability], { role: 'allowed' });
+			const wsJson = makeSocket(['t1:fresh'], [], { role: 'allowed' });
+			const wsDenied = makeSocket(['t1:fresh'], [codec.capability], { role: 'denied' });
+			const wsGate = makeSocket(['gate'], [], { role: 'allowed' });
 			attachSocket(wsBin);
 			attachSocket(wsJson);
+			attachSocket(wsDenied);
+			attachSocket(wsGate);
 
+			const deferOrder = [];
+			const deniedChecks = [];
+			let deliveredSecond;
+			platform.authorizeDelivery((ws, frame) => {
+				if (ws === wsGate && frame.event === 'go') {
+					deferOrder.push('policy:start');
+					deliveredSecond = platform.deliverReceived('t1:fresh', 'after', { v: 88 }, { seq: 201, wire: codec });
+					deferOrder.push('policy:end');
+				}
+				if (ws === wsJson && frame.event === 'after') deferOrder.push('delivered:after');
+				if (ws === wsDenied) deniedChecks.push([frame.topic, frame.binary]);
+				return ws.getUserData().role === 'allowed';
+			});
 			const deliveredWire = platform.deliverReceived('t1:fresh', 'tick', { v: 77 }, { seq: 200n, wire: codec });
-			const deliveredSecond = platform.deliverReceived('t1:fresh', 'after', { v: 88 }, { seq: 201, wire: codec });
+			platform.send(wsGate, 'gate', 'go', {});
 
 			detachSocket(wsBin);
 			detachSocket(wsJson);
+			detachSocket(wsDenied);
+			detachSocket(wsGate);
 
 			// 3. Strict validation refusals.
 			const badCalls = [
@@ -372,6 +391,9 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 				deliveredSecond,
 				binSent: wsBin.sent,
 				jsonSent: wsJson.sent,
+				deniedSent: wsDenied.sent,
+				deniedChecks,
+				deferOrder,
 				rejected
 			};
 		`);
@@ -397,6 +419,9 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 		// Even after ceiling exhaustion, deliverReceived delivered binary to wsBin and JSON to wsJson!
 		expect(result.deliveredWire).toBe(true);
 		expect(result.deliveredSecond).toBe(true);
+		expect(result.deniedChecks).toEqual([['t1:fresh', true]]);
+		expect(result.deniedSent).toEqual([]);
+		expect(result.deferOrder).toEqual(['policy:start', 'policy:end', 'delivered:after']);
 		expect(result.binSent).toHaveLength(2);
 		const firstBin = parseBinaryFrame(Uint8Array.from(result.binSent[0].payload));
 		expect(firstBin).not.toBeNull();
@@ -453,14 +478,34 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 			const zeroShared = origDeliverReceived.call(platform, 'empty-room', 'ev', { v: 4 }, { seq: 4, wire: sharedCodec });
 
 			// 2. Direct deliverReceived({ seq: 5, wire }) with live subscriber -> bypasses wrapped publishWire!
-			const liveDirect = origDeliverReceived.call(platform, 'live-room', 'tick', { v: 5 }, { seq: 5, wire: statelessCodec });
-			const liveDirect2 = origDeliverReceived.call(platform, 'live-room', 'tick', { v: 6 }, { seq: 6, wire: statelessCodec });
+			let immediateSerializations = 0;
+			const immediateValue = { v: 5, toJSON() { immediateSerializations++; return { v: this.v }; } };
+			const liveDirect = origDeliverReceived.call(platform, 'live-room', 'tick', immediateValue, { seq: 5, wire: statelessCodec });
+
+			// 3. Defer the second delivery from inside a policy and keep the original method.
+			const wsGate = makeSocket(['gate-wrap'], []);
+			attachSocket(wsGate);
+			let liveDirect2;
+			let deferredSerializations = 0;
+			let serializationsAtReturn;
+			let targetWritesAtReturn;
+			const deferredValue = { v: 6, toJSON() { deferredSerializations++; return { v: this.v }; } };
+			platform.authorizeDelivery((ws, frame) => {
+				if (ws === wsGate && frame.event === 'go') {
+					liveDirect2 = origDeliverReceived.call(platform, 'live-room', 'tick', deferredValue, { seq: 6, wire: statelessCodec });
+					serializationsAtReturn = deferredSerializations;
+					targetWritesAtReturn = wsTarget.sent.length;
+				}
+				return true;
+			});
+			platform.send(wsGate, 'gate-wrap', 'go', {});
 
 			// Restore platform methods and clean up sockets.
 			platform.publishWire = origPublishWire;
 			platform.deliverReceived = origDeliverReceived;
 			detachSocket(wsOther);
 			detachSocket(wsTarget);
+			detachSocket(wsGate);
 
 			await flushTick();
 			return {
@@ -472,6 +517,10 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 				zeroShared,
 				liveDirect,
 				liveDirect2,
+				immediateSerializations,
+				deferredSerializations,
+				serializationsAtReturn,
+				targetWritesAtReturn,
 				targetSent: wsTarget.sent
 			};
 		`);
@@ -485,6 +534,10 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 		expect(result.zeroShared).toBe(false);
 		expect(result.liveDirect).toBe(true);
 		expect(result.liveDirect2).toBe(true);
+		expect(result.immediateSerializations).toBe(1);
+		expect(result.deferredSerializations).toBe(1);
+		expect(result.serializationsAtReturn).toBe(1);
+		expect(result.targetWritesAtReturn).toBe(1);
 		expect(result.targetSent).toHaveLength(2);
 		const bin1 = parseBinaryFrame(Uint8Array.from(result.targetSent[0].payload));
 		const bin2 = parseBinaryFrame(Uint8Array.from(result.targetSent[1].payload));
@@ -551,27 +604,36 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 describe('platform.deliverReceived parity on Vite dev (in-memory Duplex WebSocket)', () => {
 	let dev;
 	let capturedPlatform = null;
+	const sockets = [];
 	beforeAll(async () => {
 		dev = await bootViteDev({
 			pluginOptions: { egress: { windowMs: 60_000, topic: { messages: 1 } } },
 			handler: {
-				open(_ws, { platform }) { capturedPlatform = platform; }
+				open(ws, { platform }) { capturedPlatform = platform; sockets.push(ws); }
 			}
 		});
 	}, 60_000);
 	afterAll(async () => { await dev?.close(); });
 
-	it('delivers received frames exempt from exhausted local ceilings while preserving seq and jitterMs', async () => {
+	it('authorizes received frames after local exhaustion and preserves seq and jitterMs', async () => {
 		const client = await connectInMemoryViteClient(dev);
+		const denied = await connectInMemoryViteClient(dev);
 		try {
-			client.send({ type: 'subscribe', topic: 'v-ext', ref: 1 });
-			expect(await client.waitFor((f) => f?.type === 'subscribed' && f.topic === 'v-ext')).not.toBeNull();
+			for (const peer of [client, denied]) {
+				peer.send({ type: 'subscribe', topic: 'v-ext', ref: 1 });
+				expect(await peer.waitFor((f) => f?.type === 'subscribed' && f.topic === 'v-ext')).not.toBeNull();
+			}
 
 			// Exhaust the 1-message local egress ceiling on v-ext.
 			expect(capturedPlatform.publish('v-ext', 'local', { n: 1 })).toBe(true);
 			expect(capturedPlatform.publish('v-ext', 'local', { n: 2 })).toBe(false);
 
-			// deliverReceived bypasses local egress exhaustion and preserves seq + jitterMs!
+			const decisions = [];
+			capturedPlatform.authorizeDelivery((ws, delivery) => {
+				decisions.push([sockets.indexOf(ws), delivery.event]);
+				return ws === sockets[0];
+			});
+			// Received frames bypass the local ledger and still pass recipient policy.
 			expect(capturedPlatform.deliverReceived('v-ext', 'remote', { from: 'bus' }, { seq: 55, jitterMs: 120 })).toBe(true);
 
 			const got = await client.waitFor((f) => f?.topic === 'v-ext' && f.event === 'remote');
@@ -586,9 +648,13 @@ describe('platform.deliverReceived parity on Vite dev (in-memory Duplex WebSocke
 
 			// Refused local n:2 never reached the client.
 			expect(client.parsedFrames.some((e) => e.parsed?.event === 'local' && e.parsed.data?.n === 2)).toBe(false);
+			expect(decisions).toEqual([[0, 'remote'], [1, 'remote']]);
+			await expect.poll(() => denied.closed).toBe(true);
+			expect(denied.parsedFrames.some((e) => e.parsed?.event === 'remote')).toBe(false);
 			expect(() => capturedPlatform.deliverReceived('v-ext', 'remote', 1, { seq: true })).toThrow(TypeError);
 		} finally {
 			client.close();
+			denied.close();
 		}
 	});
 });
