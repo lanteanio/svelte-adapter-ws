@@ -1996,7 +1996,7 @@ export async function createTestServer(options = {}) {
 				recipients = null;
 				break;
 			}
-			recipients?.push({ ws, subs });
+			recipients?.push(ws);
 		}
 		return { ...prepared, recipients };
 	}
@@ -2040,8 +2040,8 @@ export async function createTestServer(options = {}) {
 			const sharedFrameById = sharedPayload === null ? null : new Map();
 			let delivered = 0;
 			if (captured.recipients !== null) {
-				for (const { ws, subs } of captured.recipients) {
-					if (!wsConnections.has(ws) || !subs.has(topic)) continue;
+				for (const ws of captured.recipients) {
+					if (!wsConnections.has(ws) || !ws.isSubscribed(topic)) continue;
 					sendOutboundT(ws, env);
 					delivered++;
 				}
