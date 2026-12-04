@@ -952,7 +952,9 @@ HTTP/2 and the entire observability ecosystem
    registers a renewed certificate under its SAN DNS names (or the flat
    `SSL_SNI_HOSTS` override) in place, so a certbot
    renewal is served on new SNI-matched handshakes without re-binding the
-   listen socket or dropping a live connection. A non-SNI / unmatched-SNI
+   listen socket or dropping a live connection. Both the certificate directory
+   and its parent must permit filesystem watching. If a watch fails, fix the
+   path or permissions and restart to resume hot reload. A non-SNI / unmatched-SNI
    client keeps the boot-time certificate until a restart: the default
    context is static. The probe TLS section runs unattended against committed
    fixtures. HTTP serving goes through the public

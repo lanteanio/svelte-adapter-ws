@@ -9,7 +9,6 @@
 
 import https from 'node:https';
 import fs from 'node:fs';
-import path from 'node:path';
 import tls from 'node:tls';
 import { isMainThread } from 'node:worker_threads';
 import { X509Certificate } from 'node:crypto';
@@ -17,7 +16,7 @@ import {
 	ssl_cert, ssl_key, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts
 } from './config.js';
 import { setTimer, clearTimer } from '../runtime.js';
-import { applyServerNames } from '../utils/tls-reload.js';
+import { applyServerNames, createCertWatcher } from '../utils/tls-reload.js';
 import {
 	markTlsFailed, markTlsSwapped, markTlsWatchStopped, markTlsWatching,
 	recordBootCertExpiry, stopTlsReload, tlsReloadState, tlsWatchDegraded
@@ -26,8 +25,8 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 
 // Why the reload path is degraded once a directory watch is gone. Two reasons,
 // because the two deaths differ in what the operator can still expect: a watch
-// that never armed gets one arm-time catch-up read, a watch that died after
-// arming gets nothing further at all.
+// that never armed gets one arm-time catch-up read. A watch that detects
+// replacement reads the new directory once and then stays stopped.
 const TLS_WATCH_DEAD = 'the certificate directory watch failed to start, so no renewal will be seen';
 const TLS_WATCH_LOST = 'the certificate directory watch stopped, so no further renewal will be seen';
 
@@ -277,73 +276,46 @@ function buildReloader(sniContexts) {
  * @param {() => void} reload
  */
 function armHotReload(server, reload) {
-	// Watch the certificate's directory: certbot and cert-manager renew by
-	// replacing directory entries or symlinks rather than the watched inode.
-	// The key may live elsewhere; its directory does not trigger reloads.
-	const watchedDirs = [path.dirname(ssl_cert)];
-
-	/** @type {any} */
-	let debounce = null;
-	const fire = () => {
-		debounce = null;
-		reload();
-	};
-
-	/** @type {import('node:fs').FSWatcher[]} */
-	const watchers = [];
-	// A failed watch stays degraded: no later successful reload can
-	// resurrect it, so future certificate renewals would still be missed.
-	let watchFailed = false;
-	for (const dir of watchedDirs) {
-		try {
-			const watcher = fs.watch(dir, { persistent: false }, () => {
-				if (debounce !== null) clearTimer(debounce);
-				debounce = setTimer(fire, ssl_reload_debounce_ms);
-				if (typeof debounce?.unref === 'function') debounce.unref();
-			});
-			// A watch that dies AFTER starting arrives as an event, not a throw,
-			// so the catch below never sees it - and an `error` event with no
-			// listener is rethrown, which would take the process down over a
-			// lost WATCH, not a lost cert. Its own id, because no catch-up read
-			// follows this one and the operator's next move differs.
-			watcher.on('error', (err) => {
-				try { watcher.close(); } catch { /* already closed */ }
-				// A pending debounce would fire a reload into a directory the
-				// watch just lost; it is dropped rather than fired into that.
-				if (debounce !== null) { clearTimer(debounce); debounce = null; }
-				markTlsWatchStopped();
-				emitOperationalEvent({
-					source: 'svelte-adapter-ws',
-					component: 'runtime.tls',
-					event: 'tls.watch-lost',
-					severity: 'error',
-					dataClass: 'pseudonymous',
-					message: 'The certificate directory watch stopped after running; hot reload is disabled and no further renewal will be seen.',
-					attributes: { error: diagnosticError(err) }
-				});
-				tlsWatchDegraded(TLS_WATCH_LOST);
-			});
-			watchers.push(watcher);
-		} catch (err) {
-			watchFailed = true;
+	const watcher = createCertWatcher({
+		certPath: ssl_cert,
+		debounceMs: ssl_reload_debounce_ms,
+		onChange: reload,
+		setTimer(callback, delay) {
+			const timer = setTimer(callback, delay);
+			timer?.unref?.();
+			return timer;
+		},
+		onError(err) {
+			markTlsWatchStopped();
 			emitOperationalEvent({
 				source: 'svelte-adapter-ws',
 				component: 'runtime.tls',
-				event: 'tls.watch-failed',
+				event: 'tls.watch-lost',
 				severity: 'error',
 				dataClass: 'pseudonymous',
-				message: 'The certificate directory watch failed to start; hot reload is disabled and no renewal will be seen.',
+				message: 'The certificate directory watch stopped after running; hot reload is disabled and no further renewal will be seen.',
 				attributes: { error: diagnosticError(err) }
 			});
+			tlsWatchDegraded(TLS_WATCH_LOST);
 		}
+	});
+	try {
+		watcher.start();
+		markTlsWatching();
+	} catch (err) {
+		emitOperationalEvent({
+			source: 'svelte-adapter-ws',
+			component: 'runtime.tls',
+			event: 'tls.watch-failed',
+			severity: 'error',
+			dataClass: 'pseudonymous',
+			message: 'The certificate directory watch failed to start; hot reload is disabled and no renewal will be seen.',
+			attributes: { error: diagnosticError(err) }
+		});
+		tlsWatchDegraded(TLS_WATCH_DEAD);
 	}
-	if (watchFailed) tlsWatchDegraded(TLS_WATCH_DEAD);
-	else if (watchers.length > 0) markTlsWatching();
 	server.once('close', () => {
-		if (debounce !== null) clearTimer(debounce);
-		for (const watcher of watchers) {
-			try { watcher.close(); } catch { /* already closed */ }
-		}
+		watcher.stop();
 		// The watchers are gone with the server; a restart arms a fresh set.
 		// The expiry sentinel goes with them: it has nobody left to warn.
 		watchArmed = false;

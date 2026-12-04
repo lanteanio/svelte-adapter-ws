@@ -146,8 +146,8 @@
 	},
 	{
 		"file": "src/runtime/utils/tls-reload.js",
-		"reason": "the lead's module plus a guard around the caller's onError",
-		"lead": "8e36be9c58081c334d2d6a5bfb7b80ddfa061bf1"
+		"reason": "stages certificate contexts atomically for node:https",
+		"lead": "13673ed6121d0800afe88d139bae029d2e4d0179"
 	},
 	{
 		"file": "src/testing.js",
@@ -182,7 +182,7 @@
 	{
 		"file": "test/tls-reload.test.js",
 		"reason": "this runtime's own test of the module it implements",
-		"lead": "dd0b428e3c2bd0b3ef49112b797ebf2d35f3daec"
+		"lead": "ee7f31c5a259fdef1c28f02aeeca4018cd73fc97"
 	},
 	{
 		"file": "test/trusted-proxies.test.js",

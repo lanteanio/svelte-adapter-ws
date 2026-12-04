@@ -8,6 +8,8 @@
 // run on `ws`, with a client that answers every close.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { WebSocket } from 'ws';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 
@@ -29,7 +31,8 @@ const WS_OPTS = {
 	allowNonAsciiTopics: false,
 	authPathRequireOrigin: true,
 	compressCredentialedResponses: false,
-	unsafeSameOriginWithoutHostPin: false
+	unsafeSameOriginWithoutHostPin: false,
+	upgradeAdmission: { maxConnections: 1 }
 };
 
 // The payload runs in this process, so the close hook reports through a
@@ -92,6 +95,7 @@ describe.each(SURFACES)('the close hook on $label', ({ url, handler }) => {
 		if (handler) {
 			const { createTestServer } = await import('../src/testing.js');
 			server = await createTestServer({
+				upgradeAdmission: { maxConnections: 1 },
 				handler: {
 					message(ws, { data }) {
 						const cmd = JSON.parse(Buffer.from(data).toString());
@@ -123,9 +127,79 @@ describe.each(SURFACES)('the close hook on $label', ({ url, handler }) => {
 		expect(seen).toEqual({ code: 4401, reason: 'Unauthorized' });
 	});
 
+	it('runs the hook and releases a permit before the peer answers the close', async () => {
+		const g = /** @type {any} */ (globalThis);
+		g.__closeCodes = [];
+		const client = new WebSocket(wsUrl());
+		let replacement;
+		try {
+			await once(client, 'open');
+			client.pause();
+			client.send(JSON.stringify({ op: 'end', code: 4401, reason: 'Unauthorized' }));
+			await expect.poll(() => g.__closeCodes, { timeout: 2000 })
+				.toEqual([{ code: 4401, reason: 'Unauthorized' }]);
+			expect(client.readyState).toBe(WebSocket.OPEN);
+
+			replacement = new WebSocket(wsUrl());
+			await once(replacement, 'open');
+			const closed = once(client, 'close');
+			client.resume();
+			const [code] = await closed;
+			expect(code).toBe(4401);
+		} finally {
+			client.terminate();
+			if (replacement?.readyState === WebSocket.OPEN) {
+				const closed = once(replacement, 'close');
+				replacement.close();
+				await closed;
+			} else {
+				replacement?.terminate();
+			}
+		}
+	});
+
 	it('reads 1006 for a close() that sends no frame', async () => {
 		const { peer, server: seen } = await closeWith(wsUrl(), { op: 'drop' });
 		expect(peer.code).toBe(1006);
 		expect(seen.code).toBe(1006);
 	});
+});
+
+it('runs the Vite close hook when ws emits close after the peer replies', async () => {
+	const { default: createPlugin } = await import('../src/vite.js');
+	const httpServer = createServer();
+	const report = [];
+	let requested = false;
+	let client;
+	try {
+		await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+		await createPlugin({ allowedOrigins: '*', handler: '/close-timing' }).configureServer({
+			httpServer,
+			middlewares: { stack: [], use() {} },
+			config: { root: process.cwd(), logger: { warn() {}, info() {}, error() {} }, server: {} },
+			async ssrLoadModule() {
+				return {
+					message(ws) {
+						ws.end(4401, 'Unauthorized');
+						requested = true;
+					},
+					close(_ws, ctx) { report.push(ctx.code); }
+				};
+			}
+		});
+		client = new WebSocket('ws://127.0.0.1:' + httpServer.address().port + '/ws');
+		await once(client, 'open');
+		client.pause();
+		client.send(JSON.stringify({ op: 'end' }));
+		await expect.poll(() => requested, { timeout: 2000 }).toBe(true);
+		expect(report).toEqual([]);
+		const closed = once(client, 'close');
+		client.resume();
+		const [code] = await closed;
+		expect(code).toBe(4401);
+		await expect.poll(() => report, { timeout: 2000 }).toEqual([4401]);
+	} finally {
+		client?.terminate();
+		await new Promise((resolve) => httpServer.close(resolve));
+	}
 });

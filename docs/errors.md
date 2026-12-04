@@ -746,7 +746,7 @@ searchable log prefix is:
 
 - **Code/event:** `tls.watch-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.tls event=tls.watch-failed severity=error] The certificate directory watch failed to start; hot reload is disabled and no renewal will be seen.`
-- **Cause:** The filesystem watch on the certificate directory could not be established.
+- **Cause:** The filesystem watch on the certificate directory or its parent could not be established. Both directories must permit watching.
 - **Consequence:** Certificate hot reload is off for the process lifetime and the TLS degraded state is set - and stays set, because no later reload can resurrect the watcher. One arm-time catch-up read runs right after this failure, so a renewal already on disk at that moment is still served; nothing that lands afterwards is ever picked up, and the failure surfaces much later as an expired certificate.
 - **Automatic recovery:** None for the watch itself: it is not retried, so this does not resolve without a restart. The arm-time catch-up may still swap in a renewal that was already on disk when the watch failed; the degraded state and its expiry sentinel survive even that success.
 - **Next action:** Fix the path or permissions and restart the process. Until then, treat certificate renewal as requiring a restart, and alert on certificate expiry independently. In a clustered deployment the primary reports its own watch failure separately as ADAPTER-ERR-TLS-PRIMARY-WATCH.
@@ -758,8 +758,8 @@ searchable log prefix is:
 
 - **Code/event:** `tls.watch-lost`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.tls event=tls.watch-lost severity=error] The certificate directory watch stopped after running; hot reload is disabled and no further renewal will be seen.`
-- **Cause:** A watch that started successfully reported a failure later - the certificate directory was removed or replaced, its permissions changed, or the platform's watch resources ran out. This arrives as an event rather than a throw, so it happens while the process is serving rather than at boot.
-- **Consequence:** Certificate hot reload is off from that moment for the process lifetime, and the TLS degraded state is set and stays set. Unlike a watch that never started, no catch-up read follows this one: whatever was on disk at the moment the watch died is what this instance keeps serving, and the failure surfaces much later as an expired certificate.
+- **Cause:** A watch that started successfully died later. The platform reported an error on the certificate or parent watch, or a native directory notification showed that the certificate directory was removed, replaced or moved. A retained directory descriptor prevents inode reuse from hiding replacement where the platform supports it; the parent watch also detects removal while that descriptor remains open. This happens while the process is serving rather than at boot.
+- **Consequence:** Certificate hot reload is off from that moment for the process lifetime, and the TLS degraded state is set and stays set. A directory replaced by a new one at the same path is read once more, so a certificate that arrived with the replacement is served; after that, and in every other case, whatever this instance serves is what it keeps serving, and the failure surfaces much later as an expired certificate.
 - **Automatic recovery:** None. The watch is not re-armed, so this does not resolve without a restart.
 - **Next action:** Find what happened to the certificate directory - a redeployed secret volume that replaced the directory rather than the files in it is the usual cause - and restart the process. Until then, treat certificate renewal as requiring a restart and alert on certificate expiry independently.
 - **Runtime help:** `docs/errors.md#adapter-err-tls-watch-lost`
@@ -856,7 +856,7 @@ searchable log prefix is:
 
 - **Code/event:** `tls.primary.watch-failed`
 - **Message prefix:** `[svelte-adapter-ws/runtime.tls] primary cert watch failed to start, cluster hot-reload disabled (server keeps running)`
-- **Cause:** The filesystem watch on the certificate directory could not start on the cluster primary, commonly a not-yet-mounted secret volume or a mistyped path.
+- **Cause:** The filesystem watch on the certificate directory or its parent could not start on the cluster primary, commonly a not-yet-mounted secret volume, a mistyped path or permissions that deny watching either directory.
 - **Consequence:** Cluster-wide certificate hot reload is off for the process lifetime: with no watcher on the primary, no worker is ever told to reload, so the whole fleet serves its current certificate until it expires. The primary enters the degraded TLS state; readiness probes stay green throughout.
 - **Automatic recovery:** None. The watch is not retried, so this does not resolve without a restart.
 - **Next action:** Fix the path or permissions and restart the primary. Until then, treat certificate renewal as requiring a restart and alert on certificate expiry independently.
@@ -868,8 +868,8 @@ searchable log prefix is:
 
 - **Code/event:** `tls.primary.watch-lost`
 - **Message prefix:** `[svelte-adapter-ws/runtime.tls] primary cert watch stopped after running, cluster hot-reload disabled (server keeps running)`
-- **Cause:** A watch that started successfully on the cluster primary reported a failure later - the certificate directory was removed or replaced, its permissions changed, or the platform's watch resources ran out. A redeployed secret volume that replaces the directory rather than the files in it is the usual cause.
-- **Consequence:** Cluster-wide certificate hot reload is off from that moment: with no watcher on the primary, no worker is ever told to reload, so the whole fleet serves its current certificate until it expires. The primary enters the degraded TLS state and stays there; readiness probes stay green throughout.
+- **Cause:** A certificate or parent directory watch on the cluster primary reported an error, or a native notification showed that the certificate directory was removed, replaced or moved. The primary retains a directory descriptor where supported to prevent inode reuse from hiding replacement, and watches the parent to detect removal while that descriptor remains open. A redeployed secret volume that replaces the directory rather than the files in it lands as the replaced case.
+- **Consequence:** Cluster-wide certificate hot reload is off from that moment: with no watcher on the primary, no worker is ever told to reload, so the whole fleet serves its current certificate until it expires. A directory replaced by a new one at the same path is read once more and that reload is broadcast, so a certificate that arrived with the replacement is served. The primary enters the degraded TLS state and stays there; readiness probes stay green throughout.
 - **Automatic recovery:** None. The watch is not re-armed, so this does not resolve without a restart.
 - **Next action:** Find what happened to the certificate directory and restart the primary. Until then, treat certificate renewal as requiring a restart and alert on certificate expiry independently. A watch that never started at all is reported separately as ADAPTER-ERR-TLS-PRIMARY-WATCH.
 - **Runtime help:** `docs/errors.md#adapter-err-tls-primary-watch-lost`

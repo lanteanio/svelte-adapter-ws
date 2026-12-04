@@ -26,7 +26,7 @@ function certificateFiles() {
 	return { dir, certDir, keyDir, cert, key };
 }
 
-it('the primary reads literal comma-containing certificate paths and watches only its directory', async () => {
+it('the primary reads literal comma-containing certificate paths and watches its directory and parent', async () => {
 	const files = certificateFiles();
 	const payload = buildRuntime();
 	cleanup.push(() => payload.cleanup());
@@ -76,7 +76,7 @@ it('the primary reads literal comma-containing certificate paths and watches onl
 	expect(line, stdout + stderr).toBeDefined();
 	const observed = JSON.parse(line.slice('TLS_PRIMARY_PROBE '.length));
 	expect(observed.reads).toEqual([files.cert, files.cert]);
-	expect(observed.watches).toEqual([files.certDir]);
+	expect(observed.watches).toEqual([files.dir, files.certDir]);
 	expect(observed.messages.filter(type => type === 'tls-reload')).toHaveLength(1);
 	expect(stdout.match(/\[svelte-adapter-ws\/runtime\.tls\] primary watching /g)).toHaveLength(1);
 	expect(stderr).not.toMatch(/ADAPTER-ERR-TLS-PRIMARY-(?:BOOT|RELOAD)-READ/);
@@ -84,9 +84,13 @@ it('the primary reads literal comma-containing certificate paths and watches onl
 
 it('single-process TLS watches the certificate directory when its key is elsewhere', async () => {
 	const files = certificateFiles();
-	const watched = [];
-	const watcher = new EventEmitter(); watcher.close = vi.fn();
-	const watch = vi.spyOn(fs, 'watch').mockImplementation(dir => { watched.push(String(dir)); return watcher; });
+	const watched = new Map();
+	const watch = vi.spyOn(fs, 'watch').mockImplementation(dir => {
+		const watcher = new EventEmitter();
+		watcher.close = vi.fn();
+		watched.set(String(dir), watcher);
+		return watcher;
+	});
 	cleanup.push(() => watch.mockRestore());
 	const prefix = 'TLS_DIRECTORY_SCOPE_';
 	for (const [name, value] of Object.entries({ SSL_CERT: files.cert, SSL_KEY: files.key, SSL_WATCH: '1' })) process.env[prefix + name] = value;
@@ -95,8 +99,31 @@ it('single-process TLS watches the certificate directory when its key is elsewhe
 	cleanup.push(() => payload.cleanup());
 	const runtime = await bootRuntime(payload);
 	cleanup.push(() => runtime.close());
-	expect(watched).toEqual([files.certDir]);
+	expect([...watched.keys()]).toEqual([files.dir, files.certDir]);
 	expect(runtime.handler.tlsReloadState().watching).toBe(true);
 	await runtime.close();
-	expect(watcher.close).toHaveBeenCalledTimes(1);
+	for (const watcher of watched.values()) expect(watcher.close).toHaveBeenCalledTimes(1);
+});
+it('single-process TLS reads a replacement certificate once and reports the lost watch', async () => {
+	const files = certificateFiles();
+	const prefix = 'TLS_DIRECTORY_REPLACEMENT_';
+	const env = { SSL_CERT: files.cert, SSL_KEY: files.key, SSL_WATCH: '1', SSL_RELOAD_DEBOUNCE_MS: '20' };
+	for (const [name, value] of Object.entries(env)) process.env[prefix + name] = value;
+	cleanup.push(() => { for (const name of Object.keys(env)) delete process.env[prefix + name]; });
+	const payload = buildRuntime({ replace: { ENV_PREFIX: JSON.stringify(prefix) } });
+	cleanup.push(() => payload.cleanup());
+	const runtime = await bootRuntime(payload);
+	cleanup.push(() => runtime.close());
+	expect(runtime.handler.tlsReloadState().watching).toBe(true);
+
+	rmSync(files.certDir, { recursive: true, force: true });
+	mkdirSync(files.certDir);
+	copyFileSync(path.join(fixtures, 'sni.key'), files.key);
+	copyFileSync(path.join(fixtures, 'sni.crt'), files.cert);
+
+	await expect.poll(() => runtime.handler.tlsReloadState(), { timeout: 5000 }).toMatchObject({
+		watching: false,
+		degraded: 'the certificate directory watch stopped, so no further renewal will be seen',
+		generation: 1
+	});
 });

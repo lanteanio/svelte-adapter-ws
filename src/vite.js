@@ -535,9 +535,8 @@ export default function uws(options = {}) {
 	 * Wrap a ws WebSocket to mimic the uWS WebSocket API.
 	 * @param {import('ws').WebSocket} rawWs
 	 * @param {unknown} userData
-	 * @param {(code: number, reason: Buffer) => void} [onEnded]
 	 */
-	function wrapWebSocket(rawWs, userData, onEnded) {
+	function wrapWebSocket(rawWs, userData) {
 		const topics = subscriptions.get(rawWs) || new Set();
 		return {
 			send(message, isBinary = false, _compress = false) {
@@ -550,16 +549,9 @@ export default function uws(options = {}) {
 			close() { rawWs.terminate(); },
 			end(code, message) {
 				const reason = closeFrameReason(code, message);
-				const wasOpen = rawWs.readyState === 1;
-				const reasonBuf = reason === undefined
-					? Buffer.alloc(0)
-					: Buffer.from(typeof reason === 'string' ? Buffer.from(reason) : reason);
-				try {
-					if (code === undefined) rawWs.close();
-					else if (reason === undefined) rawWs.close(code);
-					else rawWs.close(code, typeof reason === 'string' ? reason : Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength));
-				} catch { /* already gone */ }
-				if (wasOpen) onEnded?.(code ?? 0, reasonBuf);
+				if (code === undefined) rawWs.close();
+				else if (reason === undefined) rawWs.close(code);
+				else rawWs.close(code, typeof reason === 'string' ? reason : Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength));
 			},
 			// As on a closed native socket, subscribing a closing or closed
 			// connection throws instead of recording a topic nothing will read.
@@ -1943,11 +1935,7 @@ export default function uws(options = {}) {
 	 */
 	function sendControlV(ws, payload) {
 		const ud = /** @type {any} */ (ws).__userData;
-		if (!chargeControlV(ud, payload, () => {
-			const wrapped = wsWrappers.get(ws);
-			if (wrapped) wrapped.end(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted');
-			else ws.close(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted');
-		})) return;
+		if (!chargeControlV(ud, payload, () => ws.close(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;
 		ws.send(payload);
 		bumpOutV(ud, payload);
 	}
@@ -3191,18 +3179,16 @@ export default function uws(options = {}) {
 					bytesIn: 0,
 					bytesOut: 0
 				};
-				let closed = false;
-				const wrapped = wrapWebSocket(ws, userData, (code, reason) => finishClose(code, reason));
+				const wrapped = wrapWebSocket(ws, userData);
 				wsWrappers.set(ws, wrapped);
 
 				const welcome = '{"type":"welcome","sessionId":"' + sessionId + '"}';
 				sendControlV(ws, welcome);
 
 				// Call user open handler
-				if (!closed && userHandlers.open) runOpenHook(userHandlers, wrapped, { platform: userData[WS_PLATFORM] });
+				if (userHandlers.open) runOpenHook(userHandlers, wrapped, { platform: userData[WS_PLATFORM] });
 
 				ws.on('message', async (raw, isBinary) => {
-					if (closed) return;
 					// Convert to ArrayBuffer (matching uWS interface)
 					const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(/** @type {any} */ (raw));
 					const arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
@@ -3859,9 +3845,7 @@ export default function uws(options = {}) {
 					await runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
 				});
 
-				function finishClose(code, reason) {
-					if (closed) return;
-					closed = true;
+				ws.on('close', (code, reason) => {
 					const reasonBuf = reason || Buffer.alloc(0);
 					const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
 					const ud = /** @type {any} */ (ws).__userData || {};
@@ -3907,9 +3891,7 @@ export default function uws(options = {}) {
 					connections.delete(ws);
 					subscriptions.delete(ws);
 					wsWrappers.delete(ws);
-				}
-
-				ws.on('close', finishClose);
+				});
 			});
 
 			console.log(`[adapter-ws] Dev WebSocket endpoint at ${wsPath}`);

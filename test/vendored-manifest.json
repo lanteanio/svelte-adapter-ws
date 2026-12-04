@@ -1843,26 +1843,6 @@
 				"ours": "\t\t\t\t\t\t\t\t\t\t\tsessionId: msg.sessionId,\n\t\t\t\t\t\t\t\t\t\t\tlastSeenSeqs: authorizedV.seqs,\n\t\t\t\t\t\t\t\t\t\t\tlastSeenEpochs: authorizedV.epochs,\n\t\t\t\t\t\t\t\t\t\t\tplatform: resumePlatformV\n\t\t\t\t\t\t\t\t\t\t});\n"
 			},
 			{
-				"lead": "\t/**\n\t * Wrap a ws WebSocket to mimic the uWS WebSocket API.\n\t * @param {import('ws').WebSocket} rawWs\n\t * @param {unknown} userData\n\t */\n\tfunction wrapWebSocket(rawWs, userData) {\n\t\tconst topics = subscriptions.get(rawWs) || new Set();\n\t\treturn {\n\t\t\tsend(message, isBinary = false, _compress = false) {\n\t\t\t\tif (rawWs.readyState !== 1) return 0;\n\t\t\t\trawWs.send(typeof message === 'string' ? message : Buffer.from(message));\n\t\t\t\treturn 1;\n\t\t\t},\n\t\t\t// As on uWS: close() drops the connection with no close frame, so the\n\t\t\t// peer reads 1006, and end() sends one under the shared close rule.\n\t\t\tclose() { rawWs.terminate(); },\n\t\t\tend(code, message) {\n\t\t\t\tconst reason = closeFrameReason(code, message);\n\t\t\t\tif (code === undefined) rawWs.close();\n\t\t\t\telse if (reason === undefined) rawWs.close(code);\n\t\t\t\telse rawWs.close(code, typeof reason === 'string' ? reason : Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength));\n\t\t\t},",
-				"ours": "\t/**\n\t * Wrap a ws WebSocket to mimic the uWS WebSocket API.\n\t * @param {import('ws').WebSocket} rawWs\n\t * @param {unknown} userData\n\t * @param {(code: number, reason: Buffer) => void} [onEnded]\n\t */\n\tfunction wrapWebSocket(rawWs, userData, onEnded) {\n\t\tconst topics = subscriptions.get(rawWs) || new Set();\n\t\treturn {\n\t\t\tsend(message, isBinary = false, _compress = false) {\n\t\t\t\tif (rawWs.readyState !== 1) return 0;\n\t\t\t\trawWs.send(typeof message === 'string' ? message : Buffer.from(message));\n\t\t\t\treturn 1;\n\t\t\t},\n\t\t\t// As on uWS: close() drops the connection with no close frame, so the\n\t\t\t// peer reads 1006, and end() sends one under the shared close rule.\n\t\t\tclose() { rawWs.terminate(); },\n\t\t\tend(code, message) {\n\t\t\t\tconst reason = closeFrameReason(code, message);\n\t\t\t\tconst wasOpen = rawWs.readyState === 1;\n\t\t\t\tconst reasonBuf = reason === undefined\n\t\t\t\t\t? Buffer.alloc(0)\n\t\t\t\t\t: Buffer.from(typeof reason === 'string' ? Buffer.from(reason) : reason);\n\t\t\t\ttry {\n\t\t\t\t\tif (code === undefined) rawWs.close();\n\t\t\t\t\telse if (reason === undefined) rawWs.close(code);\n\t\t\t\t\telse rawWs.close(code, typeof reason === 'string' ? reason : Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength));\n\t\t\t\t} catch { /* already gone */ }\n\t\t\t\tif (wasOpen) onEnded?.(code ?? 0, reasonBuf);\n\t\t\t},"
-			},
-			{
-				"lead": "\tfunction sendControlV(ws, payload) {\n\t\tconst ud = /** @type {any} */ (ws).__userData;\n\t\tif (!chargeControlV(ud, payload, () => ws.close(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;\n\t\tws.send(payload);\n\t\tbumpOutV(ud, payload);\n\t}",
-				"ours": "\tfunction sendControlV(ws, payload) {\n\t\tconst ud = /** @type {any} */ (ws).__userData;\n\t\tif (!chargeControlV(ud, payload, () => {\n\t\t\tconst wrapped = wsWrappers.get(ws);\n\t\t\tif (wrapped) wrapped.end(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted');\n\t\t\telse ws.close(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted');\n\t\t})) return;\n\t\tws.send(payload);\n\t\tbumpOutV(ud, payload);\n\t}"
-			},
-			{
-				"lead": "\t\t\t\tconst wrapped = wrapWebSocket(ws, userData);\n\t\t\t\twsWrappers.set(ws, wrapped);\n\n\t\t\t\tconst welcome = '{\"type\":\"welcome\",\"sessionId\":\"' + sessionId + '\"}';\n\t\t\t\tsendControlV(ws, welcome);\n\n\t\t\t\t// Call user open handler\n\t\t\t\tif (userHandlers.open) runOpenHook(userHandlers, wrapped, { platform: userData[WS_PLATFORM] });\n\n\t\t\t\tws.on('message', async (raw, isBinary) => {",
-				"ours": "\t\t\t\tlet closed = false;\n\t\t\t\tconst wrapped = wrapWebSocket(ws, userData, (code, reason) => finishClose(code, reason));\n\t\t\t\twsWrappers.set(ws, wrapped);\n\n\t\t\t\tconst welcome = '{\"type\":\"welcome\",\"sessionId\":\"' + sessionId + '\"}';\n\t\t\t\tsendControlV(ws, welcome);\n\n\t\t\t\t// Call user open handler\n\t\t\t\tif (!closed && userHandlers.open) runOpenHook(userHandlers, wrapped, { platform: userData[WS_PLATFORM] });\n\n\t\t\t\tws.on('message', async (raw, isBinary) => {\n\t\t\t\t\tif (closed) return;"
-			},
-			{
-				"lead": "\t\t\t\tws.on('close', (code, reason) => {\n\t\t\t\t\tconst reasonBuf = reason || Buffer.alloc(0);",
-				"ours": "\t\t\t\tfunction finishClose(code, reason) {\n\t\t\t\t\tif (closed) return;\n\t\t\t\t\tclosed = true;\n\t\t\t\t\tconst reasonBuf = reason || Buffer.alloc(0);"
-			},
-			{
-				"lead": "\t\t\t\t\tconnections.delete(ws);\n\t\t\t\t\tsubscriptions.delete(ws);\n\t\t\t\t\twsWrappers.delete(ws);\n\t\t\t\t});",
-				"ours": "\t\t\t\t\tconnections.delete(ws);\n\t\t\t\t\tsubscriptions.delete(ws);\n\t\t\t\t\twsWrappers.delete(ws);\n\t\t\t\t}\n\n\t\t\t\tws.on('close', finishClose);"
-			},
-			{
 				"lead": "import { closeFrameReason } from './runtime/utils/close-frame.js';\n",
 				"ours": "import { closeFrameReason } from './runtime/utils/close-frame.js';\nimport { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';\n"
 			},
@@ -2284,18 +2264,6 @@
 			{
 				"lead": "\t\texpectStatementBlock(read('../src/runtime/handler.js'), [\n\t\t\t'const runIngressApplicationWork = (ws, context) =>',\n\t\t\t'dispatchIngressFrame(ws, ws.getUserData(), context.data, context.platform, sendControl);'\n\t\t], 'handler.js');\n",
 				"ours": "\t\texpectStatementBlock(read('../src/runtime/handler/realtime.js'), [\n\t\t\t'const runIngressApplicationWork = (facade, context) =>',\n\t\t\t'dispatchIngressFrame(facade, facade.getUserData(), context.data, context.platform, sendControl);'\n\t\t], 'handler/realtime.js');\n"
-			},
-			{
-				"lead": "//\n// A client names a topic in a few bytes and is answered with a whole frame.\n// Measured on this runtime: one 8,121-byte `subscribe-batch` of 1,344\n// shortest-legal topics comes back as 1,344 frames and 97,484 bytes - twelve\n// times what it cost to ask. Filling the 256-topic cap and padding the rest\n",
-				"ours": "//\n// A client names a topic in a few bytes and is answered with a whole frame.\n// Measured on this runtime: one 8,121-byte `subscribe-batch` of 1,344\n// two-to-four-character topic names from the test loop comes back as 1,344\n// frames and 97,484 bytes - twelve\n// times what it cost to ask. Filling the 256-topic cap and padding the rest\n"
-			},
-			{
-				"lead": "\t\tconst plugin = uws({ allowedOrigins: '*', handler: '/virtual-egress-handler' });\n\t\tawait plugin.configureServer({\n\t\t\thttpServer,\n\t\t\tmiddlewares: { use() {} },\n\t\t\tconfig: { root: process.cwd(), server: {}, logger: { warn() {}, info() {}, error() {} } },\n\t\t\tasync ssrLoadModule() { return { default: handler, ...handler }; }\n\t\t});",
-				"ours": "\t\tconst plugin = uws({ allowedOrigins: '*', handler: '/virtual-egress-handler' });\n\t\tawait plugin.configureServer({\n\t\t\thttpServer,\n\t\t\tmiddlewares: { stack: [], use() {} },\n\t\t\tconfig: { root: process.cwd(), server: {}, logger: { warn() {}, info() {}, error() {} } },\n\t\t\tasync ssrLoadModule() { return { default: handler, ...handler }; }\n\t\t});"
-			},
-			{
-				"lead": "\t\tfor (let chunk = 0; chunk < 60 && state.closeCode === null; chunk++) {\n\t\t\tif (ws.readyState !== WebSocket.OPEN) break;\n\t\t\tfor (let n = 0; n < 5000; n++) ws.send(frame);\n\t\t\tawait settle(20);\n\t\t}\n\t\tawait settle(500);\n\t\texpect(state.closeCode, 'the connection must be cut').toBe(CONTROL_FLOOD_CLOSE_CODE);",
-				"ours": "\t\tfor (let chunk = 0; chunk < 60 && state.closeCode === null; chunk++) {\n\t\t\tif (ws.readyState !== WebSocket.OPEN) break;\n\t\t\tfor (let n = 0; n < 5000; n++) ws.send(frame);\n\t\t\tawait settle(20);\n\t\t}\n\t\tfor (let wait = 0; wait < 400 && state.closeCode === null; wait++) {\n\t\t\tawait settle(25);\n\t\t}\n\t\texpect(state.closeCode, 'the connection must be cut').toBe(CONTROL_FLOOD_CLOSE_CODE);"
 			}
 		]
 	},

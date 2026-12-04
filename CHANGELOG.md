@@ -393,6 +393,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Certificate hot reload detects when the watched directory is removed,
+  replaced or moved, even if the filesystem immediately reuses an inode.
+
 - Server-initiated WebSocket closes (`ws.end()`) run close teardown and the
   application `close` hook synchronously while still allowing queued outbound
   bytes and the close frame to flush on the underlying socket, matching native
