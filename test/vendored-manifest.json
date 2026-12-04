@@ -4341,17 +4341,7 @@
 		"file": "src/runtime/handler/liveness.js"
 	},
 	{
-		"file": "test/client-bundles.test.js",
-		"adaptations": [
-			{
-				"lead": "\tconnect: 11137,\n\ton: 10483,",
-				"ours": "\tconnect: 11009,\n\ton: 10353,"
-			},
-			{
-				"lead": "\t'namespace connect + status': 11313,\n\tfull: 12924",
-				"ours": "\t'namespace connect + status': 11158,\n\tfull: 12788"
-			}
-		]
+		"file": "test/client-bundles.test.js"
 	},
 	{
 		"file": "test/compact-wire-value.test.js",

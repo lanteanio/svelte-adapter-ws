@@ -86,11 +86,11 @@ const HEADROOM_BYTES = 100;
 // subscribe-ack hooks for ordered replay recovery, and the per-attempt resolveUrl provider.
 const RECORDED = {
 	status: 6530,
-	connect: 11009,
-	on: 10353,
+	connect: 11137,
+	on: 10483,
 	crud: 11074,
-	'namespace connect + status': 11158,
-	full: 12788
+	'namespace connect + status': 11313,
+	full: 12924
 };
 
 describe('browser client bundle size', () => {
