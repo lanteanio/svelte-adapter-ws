@@ -761,27 +761,22 @@ export function isSubscriptionSettled(ws) {
 }
 
 /**
- * Observe actual subscription removals for one connection (or a connection's
- * subscription Set for bundled internal plugins). `listener` runs after logical
+ * Observe actual subscription removals for one connection. `listener` runs after logical
  * membership and accounting are updated: with the removed `topic` string on
  * unsubscribe / release / revoked unwind, and once with `null` on socket close
  * after close accounting has settled. Returns an idempotent stop function, or
  * `null` when the socket is closed, settled, or has no subscription registry.
- * @param {any} wsOrSubs
+ * @param {any} ws
  * @param {(topic: string | null) => void} listener
  * @returns {(() => void) | null}
  */
-export function observeSubscriptionRemovals(wsOrSubs, listener) {
+export function observeSubscriptionRemovals(ws, listener) {
 	if (typeof listener !== 'function') {
 		throw new TypeError('observeSubscriptionRemovals: listener must be a function');
 	}
-	if (wsOrSubs instanceof Set) {
-		if (isSettledSubscriptionRegistry(wsOrSubs)) return null;
-		return attachSubscriptionRemovalListener(wsOrSubs, listener);
-	}
 	let subs;
-	try { subs = wsOrSubs?.getUserData?.()?.[WS_SUBSCRIPTIONS]; } catch { return null; }
-	if (!(subs instanceof Set) || isSettledSubscriptionRegistry(subs) || reportsClosed(wsOrSubs)) return null;
+	try { subs = ws?.getUserData?.()?.[WS_SUBSCRIPTIONS]; } catch { return null; }
+	if (!(subs instanceof Set) || isSettledSubscriptionRegistry(subs) || reportsClosed(ws)) return null;
 	return attachSubscriptionRemovalListener(subs, listener);
 }
 
@@ -906,9 +901,11 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
  * @returns {boolean}
  */
 export function trackedSubscribe(ws, topic) {
+	if (!isValidTrackedTopic(topic)) return false;
 	let ud;
 	try { ud = ws.getUserData(); } catch { return false; }
 	const subs = ud[WS_SUBSCRIPTIONS];
+	if (isSettledSubscriptionRegistry(subs)) return false;
 	if (subs instanceof Set && exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return false;
 	try { ws.subscribe(topic); } catch { return false; }
 	try {
@@ -917,6 +914,25 @@ export function trackedSubscribe(ws, topic) {
 		ud[WS_PLATFORM]?.[WS_COHORT_JOIN]?.(ws, ud, topic);
 	} catch { /* socket died between the calls; close cleanup owns the registry */ }
 	return true;
+}
+
+/** Use the wire limit on the base of registered plugin topics. */
+function isValidTrackedTopic(topic) {
+	if (isValidWireTopic(topic, true)) return true;
+	if (typeof topic !== 'string') return false;
+	for (const prefixes of [_derivedTopicPrefixes, _pluginOwnedPrefixes]) {
+		for (const prefix of prefixes) {
+			if (!topic.startsWith(prefix) || !isValidWireTopic(prefix, true)) continue;
+			const base = topic.slice(prefix.length);
+			if (!isValidWireTopic(base, true)) continue;
+			if ([_derivedTopicPrefixes, _pluginOwnedPrefixes].some((set) => {
+				for (const registered of set) if (base.startsWith(registered)) return true;
+				return false;
+			})) continue;
+			return true;
+		}
+	}
+	return false;
 }
 
 /**

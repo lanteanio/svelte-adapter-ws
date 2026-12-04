@@ -253,7 +253,7 @@ describe('commit hook helpers', () => {
 		const a2 = { ...sender.next('a') };
 		const a3 = { ...sender.next('a') };
 		for (const f of [a1, a2, a3]) {
-			recordOriginStream(receiver, 'a', 7, f.ord, f.birth, attachedAt, () => clockMs, f.generation);
+			recordOriginStream(receiver, 'a', 7, f.ord, f.birth, attachedAt, () => clockMs, undefined, f.generation);
 		}
 		expect(takeConfirmedGaps(receiver, clockMs + GAP_CONFIRM_MS + 1)).toEqual([]);
 
@@ -269,13 +269,13 @@ describe('commit hook helpers', () => {
 		expect(aGen2_1.ord).toBe(1);
 		expect(aGen2_2.ord).toBe(2);
 
-		recordOriginStream(receiver, 'a', 7, aGen2_1.ord, aGen2_1.birth, attachedAt, () => clockMs, aGen2_1.generation);
+		recordOriginStream(receiver, 'a', 7, aGen2_1.ord, aGen2_1.birth, attachedAt, () => clockMs, undefined, aGen2_1.generation);
 		// Late arrival from stale generation 1 MUST be ignored (never resets gen 2 watermark or opens false gap).
-		recordOriginStream(receiver, 'a', 7, 99, a1.birth, attachedAt, () => clockMs, a1.generation);
+		recordOriginStream(receiver, 'a', 7, 99, a1.birth, attachedAt, () => clockMs, undefined, a1.generation);
 		expect(takeConfirmedGaps(receiver, clockMs + GAP_CONFIRM_MS + 1)).toEqual([]);
 
 		// Missing ord = 2 in generation 2 is detected even though ord = 2 <= old generation 1 watermark (3)!
-		recordOriginStream(receiver, 'a', 7, aGen2_3.ord, aGen2_3.birth, attachedAt, () => clockMs, aGen2_3.generation);
+		recordOriginStream(receiver, 'a', 7, aGen2_3.ord, aGen2_3.birth, attachedAt, () => clockMs, undefined, aGen2_3.generation);
 		const gaps = takeConfirmedGaps(receiver, clockMs + GAP_CONFIRM_MS + 1);
 		expect(gaps).toHaveLength(1);
 		expect(gaps[0]).toMatchObject({ topic: 'a', origin: 7, from: 2, to: 2, count: 1 });
@@ -288,7 +288,7 @@ describe('commit hook helpers', () => {
 		const aGen3_2 = { ...sender.next('a') };
 		expect(aGen3_1.ord).toBe(1);
 		expect(aGen3_2.ord).toBe(2);
-		recordOriginStream(receiver, 'a', 7, aGen3_2.ord, aGen3_2.birth, attachedAt, () => clockMs, aGen3_2.generation);
+		recordOriginStream(receiver, 'a', 7, aGen3_2.ord, aGen3_2.birth, attachedAt, () => clockMs, undefined, aGen3_2.generation);
 		const headGaps = takeConfirmedGaps(receiver, clockMs + GAP_CONFIRM_MS + 1);
 		expect(headGaps).toHaveLength(1);
 		expect(headGaps[0]).toMatchObject({ topic: 'a', origin: 7, from: 1, to: 1, count: 1 });

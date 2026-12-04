@@ -1655,7 +1655,7 @@ export function createCursor(options = {}) {
 			if (!byTopic) {
 				byTopic = new Map();
 				subViewport.set(state.key, byTopic);
-				state.stopViewportWatch = observeSubscriptionRemovals(subscriptions, removed => {
+				state.stopViewportWatch = observeSubscriptionRemovals(ws, removed => {
 					if (removed === null) releaseViewport(state, null);
 					else releaseViewport(state, removed.startsWith(TOPIC_PREFIX) ? removed.slice(TOPIC_PREFIX.length) : removed);
 				});

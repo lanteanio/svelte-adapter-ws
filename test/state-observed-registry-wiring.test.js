@@ -72,7 +72,7 @@ describe('one observed registry, declared in one place', () => {
 		// scope, so a re-export pointing the other way puts topicSeqs in the
 		// temporal dead zone and the worker never boots.
 		const seqBound = readSource('../src/runtime/handler/seq-bound.js');
-		expect(seqBound).toContain("import { maxSeenSeq, resumeBuffers, topicSeqs } from './state.js';");
+		expect(seqBound).toContain("import { maxSeenSeq, originStreams, rememberEvictedRelaySequence, resumeBuffers, topicSeqs } from './state.js';");
 		expect(seqBound, 'seq-bound.js declares its own registry again').not.toMatch(/export const maxSeenSeq/);
 		expect(seqBound).toContain('seenMap: maxSeenSeq,');
 		const state = readSource('../src/runtime/handler/state.js');
@@ -133,7 +133,7 @@ describe('the relay receive lanes record what a sibling worker sent', () => {
 		const body = block(platform, 'export function relayPublish(', '\n/**');
 		expect(body).toContain('recordSeen(maxSeenSeq, topic, seq, seqBound);');
 		expect(body).toContain('if (streamTracking.enabled) {');
-		expect(body).toContain('recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow, generation);');
+		expect(body).toContain('recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow, signalRelayStreamReset, generation);');
 		// Recording a topic off a frame the fatal tier has already condemned
 		// would put a number from a structurally broken relay into the
 		// comparison every other worker is judged against.

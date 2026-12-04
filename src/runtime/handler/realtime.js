@@ -86,7 +86,7 @@ import { joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { DECODE_CACHE_MAX } from './static-assets.js';
 import { ENVELOPE_CACHE_MAX } from './envelope-cache.js';
 import { releaseSharedWireId } from './shared-wire-id.js';
-import { signalRelayGaps } from './platform.js';
+import { signalRelayGaps, signalRelayStreamReset } from './platform.js';
 import { seqBound } from './seq-bound.js';
 import { computeStateHash, partitionActiveTopics } from '../invariants.js';
 import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from '../divergence-diagnostics.js';
@@ -328,7 +328,7 @@ if (parentPort && STATE_HASH_INTERVAL_MS > 0) {
 		// The event's identity comes from the registry entry rather than inline
 		// literals, so the entry and the emission cannot drift apart.
 		const RELAY_GAP = adapterErrorDefinition(ADAPTER_ERROR_IDS.RELAY_GAP);
-		const confirmedGaps = takeConfirmedGaps(originStreams, processMonotonicNow(), GAP_CONFIRM_MS);
+		const confirmedGaps = takeConfirmedGaps(originStreams, processMonotonicNow(), GAP_CONFIRM_MS, signalRelayStreamReset);
 		// The operator hears below; this is the affected CLIENTS hearing.
 		const gapSignals = signalRelayGaps(confirmedGaps);
 		for (const gap of confirmedGaps) {

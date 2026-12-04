@@ -27,7 +27,7 @@ import {
 	completeEnvelope, completeSerializedEnvelope, completeGameEnvelope, envelopeData, createHlc, stampSeqValue,
 	resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits,
 	resolveSendSeq, resolveReceivedSeq, assertStampableSeq, prepareBatchPublications,
-	topicEpochValue, mintTopicEpoch, overrideTopicEpoch, wrapBatchEnvelope
+	topicEpochValue, mintTopicEpoch, wrapBatchEnvelope
 } from '../utils/epoch.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array, isNativeError } from 'node:util/types';
@@ -43,7 +43,7 @@ import { metricsRegistry } from '../metrics-bridge.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
 import { validateMetricsRegistry } from '../utils/metrics.js';
 import { buildBinaryFrame } from '../wire.js';
-import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, maxSeenSeq, originStreams, pressureListeners, pressureSnapshot, publishRateListeners, recordOriginStream, recordSeen, recordStampedSeen, relayAttach, resumeBuffers, sharedTopics, streamTracking, subscribeAuth, topicSeqs, wsConnections, wsWrappers } from './state.js';
+import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, hasRetiredRelaySequence, maxSeenSeq, originStreams, pressureListeners, pressureSnapshot, publishRateListeners, recordOriginStream, recordSeen, recordStampedSeen, relayAttach, resumeBuffers, sharedTopics, streamTracking, subscribeAuth, topicSeqs, wsConnections, wsWrappers } from './state.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { envelopePrefix } from './envelope-cache.js';
 import { cohortTopics, joinSharedCohort, leaveSharedCohort } from './cohort.js';
@@ -2888,12 +2888,12 @@ export const RELAY_RESYNC_CAP = 'relay.resync:1';
  * @param {Array<{ topic: string, count: number }>} gaps
  * @returns {Map<string, { signalled: number, closed: number, epoch: number }>}
  */
-export function signalRelayGaps(gaps) {
+export function signalRelayGaps(gaps, rehydrate = false) {
 	/** @type {Map<string, { lost: number, marker: string, signalled: number, closed: number, epoch: number }>} */
 	const byTopic = new Map();
 	for (const gap of gaps) {
 		if (gap.topic.charCodeAt(0) === 95 && gap.topic.charCodeAt(1) === 95) continue;
-		if (!maxSeenSeq.has(gap.topic)) continue;
+		if (!gap.previouslySequenced && !maxSeenSeq.has(gap.topic) && !hasRetiredRelaySequence(gap.topic)) continue;
 		const entry = byTopic.get(gap.topic);
 		if (entry === undefined) byTopic.set(gap.topic, { lost: gap.count, marker: '', signalled: 0, closed: 0, epoch: 0 });
 		else entry.lost += gap.count;
@@ -2905,15 +2905,15 @@ export function signalRelayGaps(gaps) {
 		// arriving together.
 		const jitterMs = Math.min(2000, numSubscribers(topic));
 		entry.marker =
-			'{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"gap","data":{"lost":' + entry.lost + '}' +
+			'{"topic":' + JSON.stringify('__replay:' + topic) +
+			(rehydrate ? ',"event":"rehydrate","data":{}' : ',"event":"gap","data":{"lost":' + entry.lost + '}') +
 			(jitterMs > 0 ? ',"j":' + jitterMs : '') + '}';
 		// The durable half: mint the topic's new generation and install it on
 		// THIS worker - the only worker whose current answer a pre-loss offset
 		// can still match. The mint precedes the walk so a subscriber
 		// signalled below and one that resumes a moment later read one
 		// consistent epoch.
-		entry.epoch = randomU32();
-		overrideTopicEpoch(topic, entry.epoch);
+		entry.epoch = mintTopicEpoch(topic);
 	}
 	for (const facade of wsConnections) {
 		let ud;
@@ -2944,6 +2944,14 @@ export function signalRelayGaps(gaps) {
 	const outcomes = new Map();
 	for (const [topic, entry] of byTopic) outcomes.set(topic, { signalled: entry.signalled, closed: entry.closed, epoch: entry.epoch });
 	return outcomes;
+}
+
+/** Invalidate a relay stream whose continuity can no longer be proved. */
+export function signalRelayStreamReset(topic, previouslySequenced = false) {
+	if (topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95) return;
+	if (!previouslySequenced && !maxSeenSeq.has(topic) && !hasRetiredRelaySequence(topic)) return;
+	if (numSubscribers(topic) === 0) { mintTopicEpoch(topic); return; }
+	signalRelayGaps([{ topic, count: 0, previouslySequenced }], true);
 }
 
 /**
@@ -2995,7 +3003,7 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 	// is dense by construction, so a hole in it is a dropped frame and this
 	// worker can decide that alone.
 	if (streamTracking.enabled) {
-		recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow, generation);
+		recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow, signalRelayStreamReset, generation);
 	}
 	// Codec-aware relay: a set `capability` always travels with its payload
 	// and only for a codec the origin found in its registry; the gate keys on
@@ -3066,7 +3074,7 @@ export function relayPublishBatched(events, compress) {
 		recordSeen(maxSeenSeq, events[i].topic, events[i].seq, seqBound);
 		if (streamTracking.enabled) {
 			recordOriginStream(originStreams, events[i].topic, events[i].origin, events[i].ord, events[i].birth,
-				relayAttach.at, processMonotonicNow, events[i].generation);
+				relayAttach.at, processMonotonicNow, signalRelayStreamReset, events[i].generation);
 		}
 	}
 

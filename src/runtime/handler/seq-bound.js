@@ -12,7 +12,7 @@
 import { createSeqBound } from '../utils/seq-bound.js';
 import { TOPIC_SEQS_WARN_THRESHOLD } from '../utils/caps.js';
 import { numSubscribers } from './topic-registry.js';
-import { maxSeenSeq, resumeBuffers, topicSeqs } from './state.js';
+import { maxSeenSeq, originStreams, rememberEvictedRelaySequence, resumeBuffers, topicSeqs } from './state.js';
 import { maybeWarnTopicRegistry } from './pressure-metrics.js';
 
 /* global WS_OPTIONS */
@@ -45,6 +45,7 @@ export const seqBound = createSeqBound({
 			return true;
 		}
 	},
+	onSeenEvict(topic) { rememberEvictedRelaySequence(originStreams, topic); },
 	onOverCap(size) {
 		maybeWarnTopicRegistry(CAPACITY, size);
 	}

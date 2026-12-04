@@ -383,6 +383,10 @@
 			{
 				"lead": "\t\t\tmessage(ws, { data, msg, platform }) {\n\t\t\t\t// The runtime decoded and parsed this frame already and handed the\n\t\t\t\t// object over as `msg`, so take it: decoding and parsing it a second\n\t\t\t\t// time repeats work on every frame the hook sees, cursor or not.\n\t\t\t\t// `msg` is absent exactly where it cannot help - a binary frame, one\n\t\t\t\t// over 8 KiB, one not starting `{\"ty`, a parse failure, or a value\n\t\t\t\t// that is not a plain object - so the fallback still handles those.\n\t\t\t\tlet parsed = (msg && typeof msg === 'object' && !Array.isArray(msg)) ? msg : null;\n\t\t\t\tif (parsed === null) {\n\t\t\t\t\ttry { parsed = JSON.parse(FALLBACK_DECODER.decode(data)); } catch { return; }",
 				"ours": "\t\t\tmessage(ws, ctx) {\n\t\t\t\t// The runtime decoded and parsed this frame already and handed the\n\t\t\t\t// object over as `msg`, so take it without touching `ctx.data`:\n\t\t\t\t// decoding and parsing it a second time repeats work on every frame,\n\t\t\t\t// and the binary `cursor.move:1` ingress bridge keeps `ctx.data`\n\t\t\t\t// lazy so this hot path performs zero JSON serialization or parse.\n\t\t\t\t// `msg` is absent exactly where it cannot help - a binary frame, one\n\t\t\t\t// over 8 KiB, one not starting `{\"ty`, a parse failure, or a value\n\t\t\t\t// that is not a plain object - so the fallback still handles those.\n\t\t\t\tconst { msg, platform } = ctx;\n\t\t\t\tlet parsed = (msg && typeof msg === 'object' && !Array.isArray(msg)) ? msg : null;\n\t\t\t\tif (parsed === null) {\n\t\t\t\t\ttry { parsed = JSON.parse(FALLBACK_DECODER.decode(ctx.data)); } catch { return; }"
+			},
+			{
+				"lead": "state.stopViewportWatch = observeSubscriptionRemovals(subscriptions, removed => {",
+				"ours": "state.stopViewportWatch = observeSubscriptionRemovals(ws, removed => {"
 			}
 		]
 	},
@@ -1323,6 +1327,18 @@
 			{
 				"lead": "function defineGlobalSet(key) {\n\tconst set = new Set();\n\tdefineSlot(globalThis, key, set);\n\treturn set;\n}\n",
 				"ours": "function defineGlobalSet(key) {\n\tconst set = new Set();\n\tdefineSlot(globalThis, key, set);\n\treturn set;\n}\n\n/**\n * Create a module-eval-time global Map registry published under a `Symbol.for`\n * key without consulting the prototype chain.\n *\n * @param {symbol} key\n * @returns {Map<string, any>}\n */\nfunction defineGlobalMap(key) {\n\tconst map = new Map();\n\tdefineSlot(globalThis, key, map);\n\treturn map;\n}\n"
+			},
+			{
+				"lead": "\n/**\n * Observe actual subscription removals for one connection (or a connection's\n * subscription Set for bundled internal plugins). `listener` runs after logical\n * membership and accounting are updated: with the removed `topic` string on\n * unsubscribe / release / revoked unwind, and once with `null` on socket close\n * after close accounting has settled. Returns an idempotent stop function, or\n * `null` when the socket is closed, settled, or has no subscription registry.\n * @param {any} wsOrSubs\n * @param {(topic: string | null) => void} listener\n * @returns {(() => void) | null}\n */\nexport function observeSubscriptionRemovals(wsOrSubs, listener) {\n\tif (typeof listener !== 'function') {\n\t\tthrow new TypeError('observeSubscriptionRemovals: listener must be a function');\n\t}\n\tif (wsOrSubs instanceof Set) {\n\t\tif (isSettledSubscriptionRegistry(wsOrSubs)) return null;\n\t\treturn attachSubscriptionRemovalListener(wsOrSubs, listener);\n\t}\n\tlet subs;\n\ttry { subs = wsOrSubs?.getUserData?.()?.[WS_SUBSCRIPTIONS]; } catch { return null; }\n\tif (!(subs instanceof Set) || isSettledSubscriptionRegistry(subs) || reportsClosed(wsOrSubs)) return null;\n\treturn attachSubscriptionRemovalListener(subs, listener);\n}\n",
+				"ours": "\n/**\n * Observe actual subscription removals for one connection. `listener` runs after logical\n * membership and accounting are updated: with the removed `topic` string on\n * unsubscribe / release / revoked unwind, and once with `null` on socket close\n * after close accounting has settled. Returns an idempotent stop function, or\n * `null` when the socket is closed, settled, or has no subscription registry.\n * @param {any} ws\n * @param {(topic: string | null) => void} listener\n * @returns {(() => void) | null}\n */\nexport function observeSubscriptionRemovals(ws, listener) {\n\tif (typeof listener !== 'function') {\n\t\tthrow new TypeError('observeSubscriptionRemovals: listener must be a function');\n\t}\n\tlet subs;\n\ttry { subs = ws?.getUserData?.()?.[WS_SUBSCRIPTIONS]; } catch { return null; }\n\tif (!(subs instanceof Set) || isSettledSubscriptionRegistry(subs) || reportsClosed(ws)) return null;\n\treturn attachSubscriptionRemovalListener(subs, listener);\n}\n"
+			},
+			{
+				"lead": " */\nexport function trackedSubscribe(ws, topic) {\n\tlet ud;\n\ttry { ud = ws.getUserData(); } catch { return false; }\n\tconst subs = ud[WS_SUBSCRIPTIONS];\n\tif (subs instanceof Set && exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return false;\n\ttry { ws.subscribe(topic); } catch { return false; }\n",
+				"ours": " */\nexport function trackedSubscribe(ws, topic) {\n\tif (!isValidTrackedTopic(topic)) return false;\n\tlet ud;\n\ttry { ud = ws.getUserData(); } catch { return false; }\n\tconst subs = ud[WS_SUBSCRIPTIONS];\n\tif (isSettledSubscriptionRegistry(subs)) return false;\n\tif (subs instanceof Set && exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return false;\n\ttry { ws.subscribe(topic); } catch { return false; }\n"
+			},
+			{
+				"lead": "\t} catch { /* socket died between the calls; close cleanup owns the registry */ }\n\treturn true;\n}\n\n",
+				"ours": "\t} catch { /* socket died between the calls; close cleanup owns the registry */ }\n\treturn true;\n}\n\n/** Use the wire limit on the base of registered plugin topics. */\nfunction isValidTrackedTopic(topic) {\n\tif (isValidWireTopic(topic, true)) return true;\n\tif (typeof topic !== 'string') return false;\n\tfor (const prefixes of [_derivedTopicPrefixes, _pluginOwnedPrefixes]) {\n\t\tfor (const prefix of prefixes) {\n\t\t\tif (!topic.startsWith(prefix) || !isValidWireTopic(prefix, true)) continue;\n\t\t\tconst base = topic.slice(prefix.length);\n\t\t\tif (!isValidWireTopic(base, true)) continue;\n\t\t\tif ([_derivedTopicPrefixes, _pluginOwnedPrefixes].some((set) => {\n\t\t\t\tfor (const registered of set) if (base.startsWith(registered)) return true;\n\t\t\t\treturn false;\n\t\t\t})) continue;\n\t\t\treturn true;\n\t\t}\n\t}\n\treturn false;\n}\n\n"
 			}
 		]
 	},
@@ -4410,5 +4426,14 @@
 	},
 	{
 		"file": "src/runtime/handler/delivery-authorization.js"
+	},
+	{
+		"file": "test/relay-stream-retention.test.js"
+	},
+	{
+		"file": "test/relay-generation-receive-real.test.js"
+	},
+	{
+		"file": "test/subscription-removal-observer-real.test.js"
 	}
 ]
