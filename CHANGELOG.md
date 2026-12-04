@@ -102,6 +102,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The simulator exports a delivery queue reference model, portable trace
   replay, and seeded history exploration through `createDeliveryQueueModel`,
   `runDeliveryConformanceTrace`, and `exploreDeliveryConformance`.
+  `DELIVERY_CONFORMANCE_SCHEMA_VERSION` identifies the portable trace format.
 - The simulator exports the leak lane thresholds, verdict rules, and
   self-check through `LEAK_LANE_THRESHOLDS`, `judgeLeakLane`, and
   `judgeLeakLaneSelfCheck`.
@@ -430,6 +431,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page.
 
 ### Fixed
+
+- Delivery authorization conformance reports use the installed package
+  version unless the caller supplies a revision. Portable traces can run
+  against any package version.
 
 - Runtime metrics snapshots include attached registry instruments, including
   smooth command evictions, after registration succeeds.

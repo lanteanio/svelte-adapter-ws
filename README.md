@@ -82,6 +82,21 @@ does not resolve, or if this package declares a subpath the lead does not.
 | `svelte-adapter-ws/plugins/webhooks` | SSRF-gated webhook delivery | Node runtime | supported | none |
 <!-- public-entry-points:end -->
 
+### Delivery queue simulation
+
+`svelte-adapter-ws/sim` exposes the deterministic delivery queue model
+through `createDeliveryQueueModel`. Use `runDeliveryConformanceTrace` to
+replay portable traces and `exploreDeliveryConformance` to check seeded
+histories against the model. A failed history can be reduced to a smaller
+reproducible trace. `DELIVERY_CONFORMANCE_SCHEMA_VERSION`
+identifies the trace format, and `sutFactory` lets a caller supply the
+delivery implementation it wants to exercise.
+
+For resource growth checks, `LEAK_LANE_THRESHOLDS` defines the measurement
+windows and limits. `judgeLeakLane` reports growth failures and measurement
+health. `judgeLeakLaneSelfCheck` verifies that the detector flags a planted
+leak.
+
 For short-lived upgrade credentials, pass `resolveUrl` to `connect()` to get a
 fresh WebSocket URL on each attempt. Set `refreshOnUnauthorized` to retry a
 `4401` close with fresh credentials. A `4403` revocation stays terminal. See
