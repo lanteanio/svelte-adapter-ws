@@ -45,7 +45,7 @@ does not resolve, or if this package declares a subpath the lead does not.
 |---|---|---|---|---|
 | `svelte-adapter-ws` | SvelteKit adapter and build output | Node build | supported | none |
 | `svelte-adapter-ws/upgrade-response` | WebSocket 101 response headers | Node runtime | supported | none |
-| `svelte-adapter-ws/connection` | Connection identity and close contract | Node runtime | supported | none |
+| `svelte-adapter-ws/connection` | Connection identity and the close contract | Node runtime | supported | none |
 | `svelte-adapter-ws/subscriptions` | Accounted topic membership for plugins | Node runtime | supported | none |
 | `svelte-adapter-ws/egress` | Publish-egress ledger and option validation for external buses | Node runtime | supported | none |
 | `svelte-adapter-ws/platform-contract` | Authoritative public platform member inventory | Universal | supported | none |

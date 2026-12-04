@@ -218,7 +218,13 @@
 		"file": "src/client.d.ts"
 	},
 	{
-		"file": "src/client-connection.js"
+		"file": "src/client-connection.js",
+		"adaptations": [
+			{
+				"lead": "\t\tws.onerror = () => {\n\t\t\t// onclose fires after this - reconnect is handled there\n\t\t};",
+				"ours": "\t\tws.onerror = () => {\n\t\t\t// Node 22 can report a rejected upgrade while leaving the socket\n\t\t\t// CONNECTING and never dispatch close. A real close still owns the\n\t\t\t// retry when the transport has already moved out of CONNECTING.\n\t\t\tif (ws === sock && sock.readyState === WebSocket.CONNECTING) {\n\t\t\t\tsock.onerror = () => {};\n\t\t\t\tabandonSocket('');\n\t\t\t}\n\t\t};"
+			}
+		]
 	},
 	{
 		"file": "src/client.js"
@@ -834,6 +840,14 @@
 			{
 				"lead": "\t\tbumpOut(ws, payload);",
 				"ours": "\t\tbumpOut(ws.getUserData(), payload);"
+			},
+			{
+				"lead": "import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';\nimport { privateValueMetadata } from '../utils/observability-privacy.js';\n\n// Live-frame buffering for the replay-to-live cutover. When a connection\n",
+				"ours": "import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';\nimport { privateValueMetadata } from '../utils/observability-privacy.js';\nimport { deliveryAuthorization } from './delivery-authorization.js';\n\n// Live-frame buffering for the replay-to-live cutover. When a connection\n"
+			},
+			{
+				"lead": "\t\t\t// the missed tail is re-delivered rather than lost. 1013 is a RETRY\n\t\t\t// class code for the client, not a terminal one.\n\t\t\ttry { ws.end(1013, 'Resume incomplete'); closed = true; }\n\t\t\tcatch { counters.closedWsAborts++; gone = true; }\n\t\t}\n",
+				"ours": "\t\t\t// the missed tail is re-delivered rather than lost. 1013 is a RETRY\n\t\t\t// class code for the client, not a terminal one.\n\t\t\ttry { deliveryAuthorization.endForRecovery(ws, 'Resume incomplete'); closed = true; }\n\t\t\tcatch { counters.closedWsAborts++; gone = true; }\n\t\t}\n"
 			}
 		]
 	},
@@ -4397,7 +4411,7 @@
 			},
 			{
 				"lead": "\t\t\tconst parsed = new URL(req.url, 'http://127.0.0.1');\n\t\t\tconst ticket = parsed.searchParams.get('ticket');\n\t\t\tif (!ticket || !validTickets.has(ticket)) {\n\t\t\t\trejectedUpgrades.push(ticket);\n\t\t\t\tsocket.write('HTTP/1.1 401 Unauthorized\\r\\nConnection: close\\r\\n\\r\\n');\n\t\t\t\tsocket.destroy();\n\t\t\t\treturn;\n",
-				"ours": "\t\t\tconst parsed = new URL(req.url, 'http://127.0.0.1');\n\t\t\tconst ticket = parsed.searchParams.get('ticket');\n\t\t\tif (!ticket || !validTickets.has(ticket)) {\n\t\t\t\trejectedUpgrades.push({ ticket, key: req.headers['sec-websocket-key'] });\n\t\t\t\tsocket.write('HTTP/1.1 401 Unauthorized\\r\\nConnection: close\\r\\n\\r\\n');\n\t\t\t\tsocket.destroy();\n\t\t\t\treturn;\n"
+				"ours": "\t\t\tconst parsed = new URL(req.url, 'http://127.0.0.1');\n\t\t\tconst ticket = parsed.searchParams.get('ticket');\n\t\t\tif (!ticket || !validTickets.has(ticket)) {\n\t\t\t\trejectedUpgrades.push({ ticket, key: req.headers['sec-websocket-key'] });\n\t\t\t\tsocket.end('HTTP/1.1 401 Unauthorized\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n');\n\t\t\t\treturn;\n"
 			},
 			{
 				"lead": "\t\t// Drop socket #1 -> attempt 2 presents spent ticket -> real 401 -> generic 1006 -> attempt 3 mints fresh ticket!\n\t\tconnectedSockets[0].close(1012, 'restart');\n\t\tawait waitFor(() => connectedSockets.length === 2);\n\t\texpect(rejectedUpgrades.length).toBeGreaterThanOrEqual(1);\n\t\texpect([...new Set(rejectedUpgrades)]).toEqual([spentCopy]);\n\t\texpect(attempts).toHaveLength(3);\n\t\texpect(attempts[1].lastCloseCode).toBe(1012);\n\t\texpect(attempts[2].lastCloseCode).toBe(1006);\n",

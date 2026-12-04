@@ -28,13 +28,10 @@ const LEAD_META = readLeadAtPin(['package.json', 'README.md']);
 const leadPkg = LEAD_META.get('package.json');
 const leadReadme = LEAD_META.get('README.md');
 
-// A subpath the lead added after the pin is carried by vendoring both of its
-// targets at the lead revision that declares it (fileRevisions in
-// test/vendored-lead.json). Its declaration is read from the lead's package.json
-// and README at that same revision, so a carried subpath is held to the lead as
-// strictly as a pinned one, while this repository's own package.json and README
-// keep their reconciliation at the pin. A subpath whose targets are not pinned
-// to one shared revision has no lead declaration to inherit and stays invented.
+// A subpath with both targets pinned at one lead revision takes its package
+// and catalog declarations from that revision as well. This covers new
+// subpaths and revisions to existing subpaths such as the connection
+// contract. Subpaths that use the general pin keep its declarations.
 
 /** @param {string} rev @param {string} file */
 function leadFileAt(rev, file) {
@@ -59,9 +56,7 @@ function carriedRevision(condition) {
 /** @type {Map<string, { rev: string, exports: Record<string, any>, readme: string | null }>} */
 const CARRIED = new Map();
 if (leadPkg !== null) {
-	const pinned = JSON.parse(/** @type {string} */ (leadPkg)).exports;
 	for (const [subpath, condition] of Object.entries(ours)) {
-		if (subpath in pinned) continue;
 		const rev = carriedRevision(condition);
 		if (rev === null) continue;
 		const pkg = leadFileAt(rev, 'package.json');

@@ -12,7 +12,7 @@
 		"deprecation": "none"
 	},
 	"./connection": {
-		"role": "Connection identity and close contract",
+		"role": "Connection identity and the close contract",
 		"environment": "Node runtime",
 		"stability": "supported",
 		"deprecation": "none"

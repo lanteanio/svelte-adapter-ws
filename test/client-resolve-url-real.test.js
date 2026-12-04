@@ -55,8 +55,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 			const ticket = parsed.searchParams.get('ticket');
 			if (!ticket || !validTickets.has(ticket)) {
 				rejectedUpgrades.push({ ticket, key: req.headers['sec-websocket-key'] });
-				socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-				socket.destroy();
+				socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
 				return;
 			}
 			// Single-use: consume the ticket immediately on admission.

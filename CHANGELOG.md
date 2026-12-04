@@ -417,6 +417,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A rejected WebSocket upgrade retries with a fresh connection attempt on
+  Node 22 even when the transport emits only an error event.
+
 - Certificate hot reload detects when the watched directory is removed,
   replaced or moved, even if the filesystem immediately reuses an inode.
 

@@ -1452,7 +1452,13 @@ function createConnection(options, urlResolver = null) {
 		};
 
 		ws.onerror = () => {
-			// onclose fires after this - reconnect is handled there
+			// Node 22 can report a rejected upgrade while leaving the socket
+			// CONNECTING and never dispatch close. A real close still owns the
+			// retry when the transport has already moved out of CONNECTING.
+			if (ws === sock && sock.readyState === WebSocket.CONNECTING) {
+				sock.onerror = () => {};
+				abandonSocket('');
+			}
 		};
 	}
 
