@@ -142,7 +142,7 @@
 		"test/request-body-delayed-real.test.js": "5a14b77",
 		"test/fixture/src/routes/delayed-body-read/+server.js": "5a14b77",
 		"src/runtime/utils/hook-boundary.js": "36e71f9",
-		"test/control-egress.test.js": "bab67725",
+		"test/control-egress.test.js": "9487cee4",
 		"test/error-registry-hook-crash.test.js": "36e71f9",
 		"test/fixture/src/hooks.ws.hookcrash.js": "3c568fb7b501c4100b024639fef77ba962ea7744",
 		"test/lifecycle-hook-boundary.test.js": "36e71f9",

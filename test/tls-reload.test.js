@@ -37,6 +37,8 @@ beforeAll(() => {
 	certs.CN = gen('cn', 'legacy.example.com', 'IP:10.0.0.1'); // no DNS SAN -> CN fallback
 	// CN-trap: an earlier RDN value literally contains "CN=", CN is last, no SAN DNS.
 	certs.CNTRAP = gen('cntrap', null, 'IP:10.0.0.2', '/O=Foo CN=Corp/CN=host.example.com');
+	// Neither a DNS SAN nor a CN: nothing to register without an override.
+	certs.NONAME = gen('noname', null, 'IP:10.0.0.3', '/O=No Name');
 });
 
 function readPem(p) { return readFileSync(p, 'utf8'); }
@@ -138,6 +140,15 @@ describeSsl()('applyServerNames', () => {
 		)).toThrow(/do not match/);
 		expect(registry.calls.add).toEqual([]);
 		expect(registry.calls.remove).toEqual([]);
+	});
+
+	it('names the host override setting as the operator spells it when the cert names no host', () => {
+		const registry = recordingRegistry();
+		const source = { certPath: certs.NONAME.crt, keyPath: certs.NONAME.key };
+		expect(() => applyServerNames(registry, source, { hosts: [], fingerprint: null })).toThrow(/and no SSL_SNI_HOSTS override$/);
+		expect(() => applyServerNames(registry, { ...source, hostsSetting: 'MY_APP_SSL_SNI_HOSTS' }, { hosts: [], fingerprint: null }))
+			.toThrow(/and no MY_APP_SSL_SNI_HOSTS override$/);
+		expect(registry.calls.add).toEqual([]);
 	});
 
 	it('marks a throw raised once the registry is being mutated', () => {

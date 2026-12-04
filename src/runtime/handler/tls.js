@@ -7,6 +7,8 @@
 // or one the renewal does not name, keeps the boot certificate until a
 // restart. The renewed certificate reaches SNI-matched handshakes only.
 
+/* global ENV_PREFIX */
+
 import https from 'node:https';
 import fs from 'node:fs';
 import tls from 'node:tls';
@@ -206,7 +208,13 @@ function buildReloader(sniContexts) {
 			};
 			const applied = applyServerNames(
 				registry,
-				{ certPath: ssl_cert, keyPath: ssl_key, hosts: ssl_sni_hosts, cipherPolicy: ssl_cipher_policy },
+				{
+					certPath: ssl_cert,
+					keyPath: ssl_key,
+					hosts: ssl_sni_hosts,
+					hostsSetting: ENV_PREFIX + 'SSL_SNI_HOSTS',
+					cipherPolicy: ssl_cipher_policy
+				},
 				defaultState
 			);
 			if (!applied.changed) return;
