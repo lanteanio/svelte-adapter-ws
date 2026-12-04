@@ -432,6 +432,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Rate limiter administration validates ban durations and rejects extra
+  arguments to `ban`, `unban`, `reset`, and `clear` before changing state.
+
 - Compact binary decoders reject non-finite floating values and retain the
   existing nesting and value budgets.
 
