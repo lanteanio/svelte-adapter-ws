@@ -129,11 +129,13 @@ export interface CursorCanvasOptions extends CursorStoreOptions {
 	canvas: HTMLCanvasElement;
 	/**
 	 * Which thread renders. `'auto'` (default) uses a worker when
-	 * `Worker` + `OffscreenCanvas` + `transferControlToOffscreen` exist and
-	 * silently renders on the main thread otherwise (same call, same visual
-	 * result, lower ceiling). `'worker'` requires the worker pipeline and
-	 * throws at `mount()` without it - for deployments that refuse to ship
-	 * an untested fallback. `'main'` forces main-thread rendering and
+	 * `Worker`, `OffscreenCanvas` and `transferControlToOffscreen` exist and
+	 * the connection has a reusable WebSocket URL and the topic is not
+	 * server-managed. It renders on the main thread otherwise, including with
+	 * `resolveUrl` or WebTransport. `'worker'` requires that browser pipeline,
+	 * URL, and an unmanaged topic at `mount()`. For a wire-tracked base
+	 * subscription, the worker obtains its own base grant.
+	 * `'main'` forces main-thread rendering and
 	 * additionally exposes `handle.store` for reactive reads.
 	 */
 	rendering?: 'auto' | 'main' | 'worker';

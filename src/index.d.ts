@@ -1549,6 +1549,12 @@ export interface Platform {
 	readonly maxPayloadLength: number;
 	bufferedAmount(ws: WebSocket<unknown>): number;
 	subscribe(ws: WebSocket<unknown>, topic: string): Promise<string | null>;
+	/**
+	 * Checks the application subscription hooks for a topic.
+	 * With `requireGrant`, confirmed membership is required when wire authorization
+	 * is armed, a prefix gate matches, or an exported hook lacks the observer opt-in.
+	 * The adapter checks membership again when the hook settles.
+	 */
 	checkSubscribe(
 		ws: WebSocket<unknown>,
 		topic: string,
@@ -1830,6 +1836,8 @@ export interface CloseContext {
 export interface SubscribeContext {
 	/** The platform API - publish, send, topic helpers, etc. */
 	platform: Platform;
+	/** Observer authorization check. Skip joins and other subscription side effects. */
+	authorizationOnly?: true;
 }
 
 /**

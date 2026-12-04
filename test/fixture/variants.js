@@ -46,6 +46,11 @@ export const FIXTURE_VARIANTS = {
 		handler: './src/hooks.ws.plugin-taps.js',
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, allowSystemTopicSubscribe: true }
 	},
+	observermembership: {
+		out: 'build-observer-membership',
+		handler: './src/hooks.ws.observer-membership.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
 	cursormovers: {
 		out: 'build-cursormovers',
 		handler: './src/hooks.ws.cursor-movers.js',

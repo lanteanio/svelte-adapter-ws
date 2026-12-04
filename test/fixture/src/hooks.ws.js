@@ -1,6 +1,6 @@
 import { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';
 import { createCursor } from 'svelte-adapter-ws/plugins/cursor';
-import { trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-ws/subscriptions';
+import { markSideEffectHooks, trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-ws/subscriptions';
 import { coalescedBadValue, coalescedNameProbe, coalescedReentrantProbe } from './coalesced-probe.js';
 import { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-fallback-probe.js';
 
@@ -127,7 +127,8 @@ export function upgrade({ headers, cookies, url }) {
 	return token ? { token } : {};
 }
 
-export function subscribe(ws, topic, { platform }) {
+export function subscribe(ws, topic, { platform, authorizationOnly }) {
+	if (authorizationOnly) return;
 	// Exercise platform.subscribers() and ws wrapper methods
 	platform.subscribers(topic);
 	ws.isSubscribed(topic);
@@ -135,6 +136,8 @@ export function subscribe(ws, topic, { platform }) {
 	ws.getBufferedAmount();
 	ws.getRemoteAddressAsText();
 }
+
+markSideEffectHooks({ subscribe }, ['subscribe'], { observerCheck: true });
 
 export function open(ws, { platform }) {
 	// The fixture is also booted with several cluster topologies. This startup

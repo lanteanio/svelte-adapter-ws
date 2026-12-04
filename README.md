@@ -307,7 +307,13 @@ also waits for any in-flight subscribe on the same topic, requires confirmed
 membership before and after authorization, and replies with `__replay:{topic}`
 `denied` on refusal). That transport check
 does not replace your application authorization for mutations or other plugin
-calls.
+calls. Presence and cursor snapshots require confirmed base membership when
+wire authorization is armed, a prefix gate matches, or an exported hook
+lacks observer-check support. The bundled stores request a fresh snapshot
+after the base subscribe is acknowledged, including after reconnect.
+Unarmed public deployments can opt in with `markSideEffectHooks(hooks,
+names, { observerCheck: true })`. Hooks receive `authorizationOnly: true`
+for observer checks and must skip joins and other subscription side effects.
 
 Your message handler is the gate. Identity is established at connect time by
 the `upgrade()` hook and stashed on the socket via `ws.getUserData()`. Your

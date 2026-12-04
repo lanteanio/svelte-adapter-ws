@@ -13,7 +13,7 @@ import {
 	beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe,
 	settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, releaseDerivedSubscriptions,
-	addLogicalSubscription, removeLogicalSubscription, isAuthorizationHook, isSubscriptionSettled, runPrefixSubscribeGate
+	addLogicalSubscription, removeLogicalSubscription, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, runPrefixSubscribeGate
 } from '../utils/ws-symbols.js';
 import {
 	MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION,
@@ -114,12 +114,13 @@ function reportSubscribeHookError(err) {
  * or `subscribeBatch` (used by both `runUserSubscribeGate` and batch fallback).
  * @param {object} facade
  * @param {string} topic
+ * @param {true} [authorizationOnly]
  * @returns {Promise<string | null>}
  */
-async function runSubscribeHook(facade, topic) {
+async function runSubscribeHook(facade, topic, authorizationOnly) {
 	if (!wsModule.subscribe) return null;
 	try {
-		const result = await wsModule.subscribe(facade, topic, { platform: facade.getUserData()[WS_PLATFORM] });
+		const result = await wsModule.subscribe(facade, topic, { platform: facade.getUserData()[WS_PLATFORM], authorizationOnly });
 		if (result === false) return 'FORBIDDEN';
 		if (typeof result === 'string') return result;
 		return null;
@@ -148,10 +149,11 @@ async function runUserSubscribeGate(facade, topic, lane = 'wire') {
 	if (prefixResult.denial !== null) return prefixResult.denial;
 	if (isSubscriptionSettled(facade)) return 'FORBIDDEN';
 	const hookTopic = prefixResult.topic;
+	const authorizationOnly = lane === 'observer' ? true : undefined;
 	if (wsModule.subscribeBatch) {
 		let result;
 		try {
-			result = await wsModule.subscribeBatch(facade, [hookTopic], { platform: facade.getUserData()[WS_PLATFORM] });
+			result = await wsModule.subscribeBatch(facade, [hookTopic], { platform: facade.getUserData()[WS_PLATFORM], authorizationOnly });
 		} catch (err) {
 			emitOperationalEvent({
 				source: 'svelte-adapter-ws',
@@ -184,7 +186,7 @@ async function runUserSubscribeGate(facade, topic, lane = 'wire') {
 			return 'INTERNAL_ERROR';
 		}
 	}
-	return await runSubscribeHook(facade, hookTopic);
+	return await runSubscribeHook(facade, hookTopic, authorizationOnly);
 }
 
 /**
@@ -2569,13 +2571,13 @@ export const platform = {
 			return 'INVALID_TOPIC';
 		}
 		const requireGrant = Boolean(options && options.requireGrant);
-		let observerHasUserHook = false;
+		let observerRequiresMembership = false;
 		if (requireGrant) {
-			observerHasUserHook = hasUserSubscribeHook();
+			observerRequiresMembership = requiresObserverMembership(wsModule.subscribe, wsModule.subscribeBatch);
 			let granted;
 			try { const ud = /** @type {any} */ (facade).getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
 			catch { counters.closedWsAborts++; return 'FORBIDDEN'; }
-			if (deniesUngrantedObserve(subscribeAuth.enabled, observerHasUserHook && !subscribeAuth.strict, granted, topic)) {
+			if (deniesUngrantedObserve(subscribeAuth.enabled, observerRequiresMembership, granted, topic)) {
 				return 'FORBIDDEN';
 			}
 		}
@@ -2587,7 +2589,7 @@ export const platform = {
 			let granted;
 			try { const ud = /** @type {any} */ (facade).getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
 			catch { counters.closedWsAborts++; return 'FORBIDDEN'; }
-			if (deniesUngrantedObserve(subscribeAuth.enabled, observerHasUserHook && !subscribeAuth.strict, granted, topic)) {
+			if (deniesUngrantedObserve(subscribeAuth.enabled, observerRequiresMembership, granted, topic)) {
 				return 'FORBIDDEN';
 			}
 		}

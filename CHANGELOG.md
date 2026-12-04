@@ -445,6 +445,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compact binary decoders reject non-finite floating values and retain the
   existing nesting and value budgets.
 
+- Presence and cursor snapshots require a confirmed base subscription when the application exports a subscription hook without observer-check support. The bundled stores retry after the base subscribe is acknowledged, including after reconnect. Unarmed public wrappers can opt in through `markSideEffectHooks(hooks, names, { observerCheck: true })` and skip side effects while `ctx.authorizationOnly` is true.
+
 - Delivery authorization conformance reports use the installed package
   version unless the caller supplies a revision. Portable traces can run
   against any package version.

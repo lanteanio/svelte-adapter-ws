@@ -44,6 +44,7 @@ const TOPIC_PREFIX = '__cursor:';
 import { on, status, registerWireCodec } from '../../client.js';
 import { clientConnection } from '../../client-connection.js';
 import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
+import { managedTopics } from '../../client-topics.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { clientWritable as writable } from '../../client-store.js';
 import {
@@ -308,6 +309,7 @@ export function cursor(topic, options) {
 
 	let sourceUnsub = /** @type {(() => void) | null} */ (null);
 	let statusUnsub = /** @type {(() => void) | null} */ (null);
+	let ackUnsub = /** @type {(() => void) | null} */ (null);
 	/** @type {ReturnType<typeof setIntervalTimer> | null} */
 	let sweepTimer = null;
 	let rosterTimer = null;
@@ -412,9 +414,24 @@ export function cursor(topic, options) {
 		// Request a snapshot of existing cursor positions every time the socket
 		// opens (initial connect and reconnects). Without this, the store would
 		// miss cursors that appeared while the client was offline.
+		let previousStatus;
 		statusUnsub = status.subscribe((s) => {
+			const freshDial = previousStatus === 'connecting';
+			previousStatus = s;
 			if (s === 'open' && !cancelled) {
-				clientConnection.get().send({ type: 'cursor-snapshot', topic });
+				const connection = clientConnection.get();
+				ackUnsub?.();
+				// A guarded observer can request its snapshot once the base subscribe lands.
+				ackUnsub = connection._onSubscribeAck?.((ack) => {
+					if (!cancelled && ack.type === 'subscribed' && ack.topic === topic) {
+						ackUnsub?.();
+						ackUnsub = null;
+						connection.send({ type: 'cursor-snapshot', topic });
+					}
+				}) ?? null;
+				if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) {
+					connection.send({ type: 'cursor-snapshot', topic });
+				}
 				// Re-establish the viewport after a (re)connect so a reconnecting
 				// tab is not culled to an empty slice before its next report.
 				viewportLastSig = '';
@@ -435,6 +452,8 @@ export function cursor(topic, options) {
 			statusUnsub();
 			statusUnsub = null;
 		}
+		ackUnsub?.();
+		ackUnsub = null;
 		if (sweepTimer) {
 			clearIntervalTimer(sweepTimer);
 			sweepTimer = null;
@@ -934,6 +953,7 @@ function cursorOnCanvas(topic, options) {
 	// Worker-mode internals.
 	let initSent = false;
 	let statusUnsub = null;
+	let workerAckUnsub = null;
 	let pumpHandle = null;
 	let pumpSig = '';
 
@@ -1083,14 +1103,20 @@ function cursorOnCanvas(topic, options) {
 		}
 	}
 
+	const workerUrlRequired = 'cursor: rendering "worker" requires a reusable WebSocket URL and a non-managed topic. Use rendering "auto" or "main".';
+
 	function sendInit() {
 		if (initSent) return;
+		const connection = clientConnection.get();
+		const url = connection._url();
+		if (url === null) throw new Error(workerUrlRequired);
 		const worker = ensureWorker();
 		host.activeSink = workerSink;
 		const init = {
 			type: 'init',
 			topic,
-			url: clientConnection.get()._url(),
+			url,
+			subscribeBase: connection._hasWireTopic?.(topic) === true && !managedTopics.has(topic),
 			gpu,
 			gpuThreshold,
 			devicePixelRatio: window.devicePixelRatio || 1,
@@ -1142,6 +1168,8 @@ function cursorOnCanvas(topic, options) {
 		unwatchMotionPreference();
 		unwatchSelf();
 		if (statusUnsub) { statusUnsub(); statusUnsub = null; }
+		workerAckUnsub?.();
+		workerAckUnsub = null;
 		if (host.worker && initSent) {
 			try { host.worker.postMessage({ type: 'pause' }); } catch { /* worker already failed */ }
 		}
@@ -1162,8 +1190,16 @@ function cursorOnCanvas(topic, options) {
 		let initialFailed = false;
 		statusUnsub = status.subscribe((s) => {
 			if (s !== 'open') return;
-			try { sendInit(); }
-			catch (error) {
+			try {
+				sendInit();
+				workerAckUnsub?.();
+				const connection = clientConnection.get();
+				workerAckUnsub = connection._onSubscribeAck?.((ack) => {
+					if (ack.type === 'subscribed' && ack.topic === topic && connection._hasWireTopic?.(topic) && !managedTopics.has(topic)) {
+						host.worker?.postMessage({ type: 'subscribe-base' });
+					}
+				}) ?? null;
+			} catch (error) {
 				if (subscribing) { initialFailed = true; initialError = error; }
 				else {
 					stopWorkerMount();
@@ -1398,7 +1434,13 @@ function cursorOnCanvas(topic, options) {
 				unwatchMotionPreference();
 				throw new Error('cursor: canvas is already rendering topic ' + JSON.stringify(host.activeTopic) + '; one canvas renders one topic at a time');
 			}
-			const useWorker = workerViable && rendering !== 'main';
+			const useWorker = workerViable && rendering !== 'main' && !managedTopics.has(topic) && clientConnection.get()._url() !== null;
+			if (!useWorker && (rendering === 'worker' || host.off !== null)) {
+				refCount--;
+				unwatchMotionPreference();
+				throw new Error(rendering === 'worker' ? workerUrlRequired
+					: 'cursor: use a fresh canvas to switch from worker to main-thread rendering');
+			}
 			if (useWorker) {
 				try { activeTeardown = mountWorker(); }
 				catch (error) {
