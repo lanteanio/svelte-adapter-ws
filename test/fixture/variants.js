@@ -548,6 +548,12 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	relaygeneration: {
+		out: 'build-relay-generation',
+		handler: './src/hooks.ws.relay-generation.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 1000, stateHashIntervalMs: 50 }
+	},
+
 	tlspolicy: {
 		out: 'build-tls-policy',
 		handler: null,

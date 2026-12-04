@@ -143,7 +143,7 @@
 		"test/request-body-delayed-real.test.js": "5a14b77",
 		"test/fixture/src/routes/delayed-body-read/+server.js": "5a14b77",
 		"src/runtime/utils/hook-boundary.js": "36e71f9",
-		"test/control-egress.test.js": "9487cee4",
+		"test/control-egress.test.js": "a5be555a",
 		"test/error-registry-hook-crash.test.js": "36e71f9",
 		"test/fixture/src/hooks.ws.hookcrash.js": "3c568fb7b501c4100b024639fef77ba962ea7744",
 		"test/lifecycle-hook-boundary.test.js": "36e71f9",
@@ -360,6 +360,12 @@
 		"test/close-backpressure-real.test.js": "549d17d8b3b63580baa9bf802911fc0a714e0c7d",
 		"test/fixture/src/hooks.ws.close-backpressure.js": "549d17d8b3b63580baa9bf802911fc0a714e0c7d",
 		"src/runtime/utils/subscription-topics.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
-		"test/prefix-subscribe-gate.test.js": "587167ddc2dde68e82feae5cb3829cf45e7fefa3"
+		"test/prefix-subscribe-gate.test.js": "587167ddc2dde68e82feae5cb3829cf45e7fefa3",
+		"test/relay-coalesced.test.js": "9a74ebcf",
+		"test/relay-coalesced-real.test.js": "96c7f557",
+		"test/fixture/src/hooks.ws.relay-generation.js": "8a7d4fa5",
+		"test/primary-relay-generation-real.test.js": "8a7d4fa5",
+		"test/message-admission-lanes.test.js": "e3235c94",
+		"src/runtime/utils/topic.js": "e1b2c191"
 	}
 }

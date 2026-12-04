@@ -2867,8 +2867,8 @@
 				"ours": "\t\texpectStatementBlock(read('../src/runtime/handler/realtime.js'), [\n\t\t\t'const runIngressApplicationWork = (facade, context) =>',\n\t\t\t'dispatchIngressFrame(facade, facade.getUserData(), context.data, context.platform, sendControl);'\n\t\t], 'handler/realtime.js');\n"
 			},
 			{
-				"lead": "\t\t// The harness mirrors the production announces in its own two sites;\n\t\t// an announce sent through the plain outbound helper there is the\n\t\t// ~1.8x under-charge the production sites no longer have.\n\t\tconst testing = read('../src/testing.js');\n\t\texpectStatement(testing, 'const result = sendControlT(ws, wireIdAnnounce(topic, id));', 'testing.js ensureWireIdT');\n\t\texpectStatement(testing, 'if (sendControlT(ws, wireIdAnnounce(topic, id)) === 2) {', 'testing.js joinCohortT');\n\t\texpect(testing).not.toMatch(/sendOutboundT\\(ws, wireIdAnnounce/);\n\t});\n\n",
-				"ours": "\t\t// The harness mirrors the production announces in its own two sites;\n\t\t// an announce sent through the plain outbound helper there is the\n\t\t// ~1.8x under-charge the production sites no longer have.\n\t\tconst testing = read('../src/testing.js');\n\t\texpectStatement(testing, 'const result = sendControlT(ws, wireIdAnnounce(topic, id), game ? gameAnnouncementReceipt(ud, topic, id) : null);', 'testing.js ensureWireIdT');\n\t\texpectStatement(testing, 'if (sendControlT(ws, wireIdAnnounce(topic, id)) === 2) {', 'testing.js joinCohortT');\n\t\texpect(testing).not.toMatch(/sendOutboundT\\(ws, wireIdAnnounce/);\n\t});\n\n"
+				"lead": "true, grantTopic, msg, sendControlWrappedV);",
+				"ours": "true, grantTopic, context.msg, sendControlWrappedV);"
 			}
 		]
 	},
@@ -3153,11 +3153,11 @@
 			},
 			{
 				"lead": "\t\treturn;\n\t}\n\tif (msg.type === 'coalesce-reentrant-probe') { coalescedReentrantProbe(ws, platform, msg); return; }\n\tif (msg.type === 'coalesce-reentrant-calls') { coalescedReentrantCalls(ws, platform); return; }\n\tif (msg.type === 'coalesce-overwrite-probe') { coalescedOverwriteProbe(ws, platform, msg); return; }\n\tif (msg.type === 'fill-buffer') {\n\t\t// Push the outbound buffer past maxBackpressure (1 MB here) so the next\n\t\t// frame this connection is sent is refused.\n\t\tconst chunk = new Uint8Array(1024 * 1024);\n\t\tfor (let i = 0; i < 64 && ws.getBufferedAmount() <= 1024 * 1024; i++) ws.send(chunk, true);\n\t\treturn;\n\t}\n\tif (msg.type === 'coalesce-name-probe') { coalescedNameProbe(ws, platform, msg); return; }\n\tif (msg.type === 'coalesce-probe') {\n\t\t// The client has stopped reading: back the socket up past the 1 MB\n",
-				"ours": "\t\treturn;\n\t}\n\tif (msg.type === 'coalesce-reentrant-probe') { coalescedReentrantProbe(ws, platform, msg); return; }\n\tif (msg.type === 'coalesce-name-probe') { coalescedNameProbe(ws, platform, msg); return; }\n\tif (msg.type === 'coalesce-probe') {\n\t\t// The client has stopped reading: back the socket up past the 1 MB\n"
+				"ours": "\t\treturn;\n\t}\n\tif (msg.type === 'coalesce-reentrant-probe') { coalescedReentrantProbe(ws, platform, msg); return; }\n\tif (msg.type === 'fill-buffer') {\n\t\t// Push the outbound buffer past maxBackpressure (1 MB here) so the next\n\t\t// frame this connection is sent is refused.\n\t\tconst chunk = new Uint8Array(1024 * 1024);\n\t\tfor (let i = 0; i < 64 && ws.getBufferedAmount() <= 1024 * 1024; i++) ws.send(chunk, true);\n\t\treturn;\n\t}\n\tif (msg.type === 'coalesce-name-probe') { coalescedNameProbe(ws, platform, msg); return; }\n\tif (msg.type === 'coalesce-probe') {\n\t\t// The client has stopped reading: back the socket up past the 1 MB\n"
 			},
 			{
 				"lead": "\t\t\t});\n\t\t}\n\t}\n\tif (msg.type === 'coalesced-broadcast') {\n\t\t// The coalesced-topic shape an RPC layer uses: sendCoalesced to this\n\t\t// worker's subscribers, then relayCoalesced for every other worker. The\n\t\t// ack reports what relayCoalesced returned, or what it threw.\n\t\tconst topic = msg.topic || 'coalesced:room';\n\t\tconst key = topic + '\\0' + (msg.key == null ? '' : msg.key);\n\t\tconst data = msg.bigint === true ? { n: 1n } : msg.payload;\n\t\ttry {\n\t\t\tif (msg.bigint !== true) {\n\t\t\t\tplatform.forEachSubscriber(topic, (peer) => {\n\t\t\t\t\tplatform.sendCoalesced(peer, { key, topic, event: 'coalesced', data });\n\t\t\t\t});\n\t\t\t}\n\t\t\tconst relayed = platform.relayCoalesced(topic, 'coalesced', data, msg.key);\n\t\t\tplatform.send(ws, 'probe', 'coalesced-ack', { nonce: msg.nonce, ok: true, relayed });\n\t\t} catch (error) {\n\t\t\tplatform.send(ws, 'probe', 'coalesced-ack', { nonce: msg.nonce, ok: false, name: error?.name });\n\t\t}\n\t}\n\tif (msg.type === 'exit-worker' && !isMainThread && parentPort) {\n\t\t// End this worker thread the way the primary's terminate request does\n\t\t// (its clean-close path), so the primary respawns the slot.\n",
-				"ours": "\t\t\t});\n\t\t}\n\t}\n\tif (msg.type === 'exit-worker' && !isMainThread && parentPort) {\n\t\t// End this worker thread the way the primary's terminate request does\n\t\t// (its clean-close path), so the primary respawns the slot.\n"
+				"ours": "\t\t\t});\n\t\t}\n\t}\n\tif (msg.type === 'coalesced-broadcast') {\n\t\t// The coalesced-topic shape an RPC layer uses: sendCoalesced to this\n\t\t// worker's subscribers, then relayCoalesced for every other worker. The\n\t\t// ack reports what relayCoalesced returned, or what it threw.\n\t\tconst topic = msg.topic || 'coalesced:room';\n\t\tconst key = topic + '\\0' + (msg.key == null ? '' : msg.key);\n\t\tconst data = msg.bigint === true ? { n: 1n } : msg.payload;\n\t\ttry {\n\t\t\tif (msg.bigint !== true) {\n\t\t\t\tplatform.forEachSubscriber(topic, (peer) => {\n\t\t\t\t\tplatform.sendCoalesced(peer, { key, topic, event: 'coalesced', data });\n\t\t\t\t});\n\t\t\t}\n\t\t\tconst relayed = platform.relayCoalesced(topic, 'coalesced', data, msg.key);\n\t\t\tplatform.send(ws, 'probe', 'coalesced-ack', { nonce: msg.nonce, ok: true, relayed });\n\t\t} catch (error) {\n\t\t\tplatform.send(ws, 'probe', 'coalesced-ack', { nonce: msg.nonce, ok: false, name: error?.name });\n\t\t}\n\t}\n\tif (msg.type === 'exit-worker' && !isMainThread && parentPort) {\n\t\t// End this worker thread the way the primary's terminate request does\n\t\t// (its clean-close path), so the primary respawns the slot.\n"
 			}
 		]
 	},
@@ -3326,6 +3326,10 @@
 			{
 				"lead": "\t\thandler: './src/hooks.ws.delivery-auth.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 1000 }\n\t},\n\tdeliveryclose: {\n\t\tout: 'build-delivery-close',\n\t\thandler: './src/hooks.ws.delivery-auth.js',\n",
 				"ours": "\t\thandler: './src/hooks.ws.delivery-auth.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 1000 }\n\t},\n\tclosebackpressure: {\n\t\tout: 'build-close-backpressure',\n\t\thandler: './src/hooks.ws.close-backpressure.js',\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tmaxBackpressure: 65_536,\n\t\t\tcloseDrainTimeoutMs: 400\n\t\t}\n\t},\n\tdeliveryclose: {\n\t\tout: 'build-delivery-close',\n\t\thandler: './src/hooks.ws.delivery-auth.js',\n"
+			},
+			{
+				"lead": "\ttlspolicy: {",
+				"ours": "\trelaygeneration: {\n\t\tout: 'build-relay-generation',\n\t\thandler: './src/hooks.ws.relay-generation.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 1000, stateHashIntervalMs: 50 }\n\t},\n\n\ttlspolicy: {"
 			}
 		]
 	},
@@ -5674,6 +5678,87 @@
 			{
 				"lead": "\t\texpect(contractImports('src/runtime/utils/revocation-reason.js')).toEqual(['REVOCATION_CLOSE_CODE', 'REVOCATION_REASONS']);\n",
 				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/relay-coalesced.test.js"
+	},
+	{
+		"file": "test/relay-coalesced-real.test.js",
+		"adaptations": [
+			{
+				"lead": "import { createRequire } from 'node:module';",
+				"ours": "import WebSocket from 'ws';"
+			},
+			{
+				"lead": "const require = createRequire(import.meta.url);\nlet WebSocket;\ntry { WebSocket = require('ws'); } catch { WebSocket = null; }\nlet hasUws = true;\ntry { require.resolve('uWebSockets.js'); } catch { hasUws = false; }\nconst describeReal = hasUws && WebSocket !== null ? describe : describe.skip;",
+				"ours": "const describeReal = process.platform === 'linux' ? describe : describe.skip;"
+			},
+			{
+				"lead": "\t\t\tCLUSTER_MODE: 'acceptor',\n",
+				"ours": ""
+			},
+			{
+				"lead": "output.includes('Acceptor listening')",
+				"ours": "output.includes('Primary thread starting 2 workers (2 io, reuseport mode)')"
+			},
+			{
+				"lead": "Worker thread (\\d+) registered",
+				"ours": "Worker thread (\\d+) listening on :"
+			},
+			{
+				"lead": "the acceptor hands out the other worker",
+				"ours": "reuseport selects the other worker"
+			},
+			{
+				"lead": "attempt < 12",
+				"ours": "attempt < 64",
+				"all": true
+			},
+			{
+				"lead": "12 connections all landed",
+				"ours": "64 connections all landed"
+			}
+		]
+	},
+	{
+		"file": "test/fixture/src/hooks.ws.relay-generation.js"
+	},
+	{
+		"file": "test/primary-relay-generation-real.test.js",
+		"adaptations": [
+			{
+				"lead": "EVAL_TIME_ENV, freePort, hasUWS",
+				"ours": "EVAL_TIME_ENV, freePort"
+			},
+			{
+				"lead": "const describeReal = hasUWS ? describe : describe.skip;",
+				"ours": "const describeReal = process.platform === 'linux' ? describe : describe.skip;"
+			},
+			{
+				"lead": "CLUSTER_MODE: 'acceptor', CLUSTER_RELAY_RING_KB:",
+				"ours": "CLUSTER_RELAY_RING_KB:"
+			},
+			{
+				"lead": "Worker thread (\\d+) registered",
+				"ours": "Worker thread (\\d+) listening on :"
+			},
+			{
+				"lead": "output.includes('Acceptor listening')",
+				"ours": "output.includes('Primary thread starting 2 workers (2 io, reuseport mode)')"
+			},
+			{
+				"lead": "Two-worker acceptor did not become ready",
+				"ours": "Two-worker reuseport cluster did not become ready"
+			},
+			{
+				"lead": "attempt < 12",
+				"ours": "attempt < 64"
+			},
+			{
+				"lead": "Twelve retained connections",
+				"ours": "Sixty-four retained connections"
 			}
 		]
 	}
