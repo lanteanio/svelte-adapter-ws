@@ -69,6 +69,7 @@ import {
 // relay decision - because a sibling worker already did all of them for this
 // frame.
 const RELAY_RECEIVE = Symbol('adapter-ws.relay-receive');
+const WIRE_BATCH_PREPARED = Symbol();
 import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameCompact, prepareGamePublish, assertGameLaneClusterSafe, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt } from './game-ingress.js';
 import { allSockets, numSubscribers, socketHolds, subscribersOf } from './topic-registry.js';
 import { WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS, wsDebug } from './config.js';
@@ -583,6 +584,7 @@ function publishWire(topic, event, data, wire, options, relayToken, relaySeq) {
 	// counter. There is no property lookup here for such an object to
 	// answer, and the origin path pays one comparison rather than a read.
 	const isRelay = relayToken === RELAY_RECEIVE;
+	const prepared = relayToken === WIRE_BATCH_PREPARED ? relaySeq : undefined;
 	const onCommit = isRelay ? undefined : readCommitHook(options, 'publishWire');
 	if (!isRelay) assertClusterSequenceAuthorityValues(seqOption, relayOption);
 	// And the value, before the admission below (see publish()). A relayed
@@ -590,7 +592,7 @@ function publishWire(topic, event, data, wire, options, relayToken, relaySeq) {
 	// already validated it.
 	if (!isRelay) assertStampableSeq(seqOption);
 	if (!deliveryAuthorizationArmed) {
-		return publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, relayOption, compressOption, excludeOption, isRelay, onCommit);
+		return publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, relayOption, compressOption, excludeOption, isRelay, onCommit, prepared);
 	}
 	if (deliveryAuthorization.deciding) {
 		deferPublishWire(topic, event, data, wire, options, {
@@ -598,19 +600,19 @@ function publishWire(topic, event, data, wire, options, relayToken, relaySeq) {
 		}, relayToken, relaySeq);
 		return numSubscribers(topic) > 0 || !!(parentPort && relayOption !== false && !isRelay);
 	}
-	return publishWireAuthorized(topic, event, data, wire, options, relaySeq, seqOption, relayOption, compressOption, excludeOption, isRelay, onCommit);
+	return publishWireAuthorized(topic, event, data, wire, options, relaySeq, seqOption, relayOption, compressOption, excludeOption, isRelay, onCommit, prepared);
 }
 
-function publishWireAuthorized(topic, event, data, wire, options, relaySeq, seqOption, relayOption, compressOption, excludeOption, isRelay, onCommit) {
+function publishWireAuthorized(topic, event, data, wire, options, relaySeq, seqOption, relayOption, compressOption, excludeOption, isRelay, onCommit, prepared) {
 	const operation = deliveryAuthorization.begin();
 	try {
-		return publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, relayOption, compressOption, excludeOption, isRelay, onCommit);
+		return publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, relayOption, compressOption, excludeOption, isRelay, onCommit, prepared);
 	} finally {
 		deliveryAuthorization.finish(operation);
 	}
 }
 
-function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, relayOption, compressOption, excludeOption, isRelay, onCommit) {
+function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, relayOption, compressOption, excludeOption, isRelay, onCommit, prepared) {
 	// Egress recipients and admission, origin-side only: a relayed frame
 	// was charged once on the worker that published it, and refusing it
 	// here would fork the cluster's delivery. The decision runs before the
@@ -628,7 +630,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 		}
 	}
 	// Serialize before stamping so a non-JSON payload throws without consuming a seq.
-	const body = (options == null ? undefined : preparedBatchBody(options)) ?? (envelopePrefix(topic, event) + envelopeData(data));
+	const body = prepared?.body ?? (options == null ? undefined : preparedBatchBody(options)) ?? (envelopePrefix(topic, event) + envelopeData(data));
 	// A relayed frame carries the origin worker's stamp verbatim: the
 	// origin already stamped and counted this publish once, and stamping
 	// again here would fork the topic's sequence per worker.
@@ -700,7 +702,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	}
 
 	if (!wire.state) {
-		const payload = encodeStatelessWirePayload(wire, event, data);
+		const payload = prepared?.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
 		// Shared binary fan-out: a stateless codec marked `shared: true` fans
 		// out by cohort - the byte-identical 0x03 frame to every member of
 		// `topic\0bin`, the JSON envelope to every member of `topic\0json`.
@@ -1811,6 +1813,18 @@ export const platform = {
 					// The entries inherit the decision rather than re-taking it.
 					admitOpts = markAdmitted({ ...(opts || {}) });
 				}
+				// Prepare every entry before the first send or sequence stamp.
+				const prefix = envelopePrefix(topic, event);
+				const capability = wire?.capability;
+				const encoded = typeof capability === 'string' && capCounts.has(capability);
+				const prepared = new Array(count);
+				for (let i = 0; i < count; i++) {
+					prepared[i] = {
+						body: bodies ? bodies[i] : prefix + envelopeData(datas[i]),
+						encoded,
+						payload: encoded ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined
+					};
+				}
 				const entryRelayed = onCommit !== undefined ? new Array(count) : null;
 				let ok = false;
 				let committed = 0;
@@ -1829,12 +1843,7 @@ export const platform = {
 							if (entrySeq !== undefined) per.seq = entrySeq;
 							if (entryRelayed !== null) per.onCommit = (c) => { entryRelayed[i] = c.relayed; };
 						}
-						if (bodies) {
-							if (per === admitOpts) per = { ...(admitOpts || {}) };
-							if (admittedByBatch(admitOpts)) markAdmitted(per);
-							rememberPreparedBody(per, bodies[i]);
-						}
-						ok = builtinPublishWire.call(platform, topic, event, datas[i], wire, per) || ok;
+						ok = builtinPublishWire.call(platform, topic, event, datas[i], wire, per, WIRE_BATCH_PREPARED, prepared[i]) || ok;
 						committed = i + 1;
 					}
 				} catch (error) {

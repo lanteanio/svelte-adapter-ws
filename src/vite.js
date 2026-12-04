@@ -706,9 +706,10 @@ export default function uws(options = {}) {
 	 * @param {unknown} [data]
 	 * @param {{ seq?: boolean | number | bigint | null, relay?: boolean, jitterMs?: number }} [options]
 	 * @param {object | null} [excludeWs] - the connection this delivery skips
+	 * @param {string} [preparedBody]
 	 * @returns {boolean}
 	 */
-	function deliver(topic, event, data, options, excludeWs = null) {
+	function deliver(topic, event, data, options, excludeWs = null, preparedBody) {
 		const operation = deliveryAuthorization.begin();
 		try {
 			if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
@@ -723,7 +724,7 @@ export default function uws(options = {}) {
 			assertStampableSeq(seq);
 			// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):
 			// carry the window so each client rolls its own dispatch delay.
-			const body = preparedBatchBody(options) ?? messageBodyV(topic, event, data);
+			const body = preparedBody ?? preparedBatchBody(options) ?? messageBodyV(topic, event, data);
 			if (deliveryAuthorization.deciding) {
 				const captured = { seq, jitterMs, onCommit };
 				if (admittedByBatch(options)) markAdmitted(captured);
@@ -929,7 +930,7 @@ export default function uws(options = {}) {
 				const m = messages[i];
 				events[i] = {
 					topic: m.topic,
-					env: (bodies ? bodies[i] : messageBodyV(m.topic, m.event, m.data)) + '}'
+					env: completeSerializedEnvelope(bodies ? bodies[i] : messageBodyV(m.topic, m.event, m.data), null, snapshots[i]?.jitterMs)
 				};
 			}
 			// Dev-live egress enforcement for the fast path (the slow path above
@@ -1330,7 +1331,7 @@ export default function uws(options = {}) {
 				// refusal here that production applies.
 				const opts = options == null
 					? options
-					: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs, jitterMs: options.jitterMs };
+					: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };
 				const onCommit = readBatchCommitHook(options);
 				assertBatchSequenceAuthority(opts);
 				// Refused before the gate, in production's order: an empty batch
@@ -1409,6 +1410,7 @@ export default function uws(options = {}) {
 					if (!egressAccountV.admit(topic, egressTenantForV(topic), count, deliveries)) return false;
 					admitOpts = markAdmitted({ ...(opts || {}) });
 				}
+				const prepared = bodies ?? datas.map((data) => messageBodyV(topic, event, data));
 				let ok = false;
 				let committed = 0;
 				let failed = false;
@@ -1424,12 +1426,7 @@ export default function uws(options = {}) {
 							if (excludes[i] != null) per.excludeWs = excludes[i];
 							if (entrySeq !== undefined) per.seq = entrySeq;
 						}
-						if (bodies) {
-							if (per === admitOpts) per = { ...(admitOpts || {}) };
-							if (admittedByBatch(admitOpts)) markAdmitted(per);
-							rememberPreparedBody(per, bodies[i]);
-						}
-						ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null) || ok;
+						ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null, prepared[i]) || ok;
 						committed = i + 1;
 					}
 				} catch (error) {

@@ -26,6 +26,12 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 	: join(tmpdir(), 'svelte-adapter-ws-fixture-posture.sock');
 
 export const FIXTURE_VARIANTS = {
+	publishjitter: { out: 'build-publish-jitter', handler: './src/hooks.ws.publish-jitter.js', websocket: { allowedOrigins: '*' } },
+	batchcommit: {
+		out: 'build-batch-commit',
+		handler: './src/hooks.ws.publish-wire-batch-commit.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, egress: { windowMs: 60000, topic: { messages: 3 } } }
+	},
 	// A replaying `resume` hook and a recorded close code, for the back/forward
 	// cache suite: what a page restored from the cache is gap-filled with, and
 	// how its pagehide close reads on the server. Its own output directory

@@ -50,6 +50,7 @@ import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assert
 // The relay receive half's token, mirroring handler/platform.js:
 // module-private, never exported, never a property key, compared by identity.
 const RELAY_RECEIVE_T = Symbol('adapter-ws.relay-receive');
+const WIRE_BATCH_PREPARED_T = Symbol();
 import { createServer as createHttpServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
 import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose } from './runtime/handler/ws-close.js';
@@ -2240,6 +2241,7 @@ export async function createTestServer(options = {}) {
 				// compared by identity, as production: a marker read off the options
 				// object would be answered by anything that answers every key.
 				const isRelay = relayToken === RELAY_RECEIVE_T;
+				const prepared = relayToken === WIRE_BATCH_PREPARED_T ? relaySeq : undefined;
 				const onCommit = isRelay ? undefined : readCommitHook(options, 'publishWire');
 				if (deliveryAuthorization.deciding) {
 					const captured = { seq: seqOption, relay: relayOption, compress: compressOption, excludeWs: excludeOption, onCommit };
@@ -2267,7 +2269,7 @@ export async function createTestServer(options = {}) {
 							!egressAccountT.admit(topic, egressTenant, 1, recipients)) return false;
 					}
 				}
-				const body = preparedBatchBody(options) ?? envelopeBody(topic, event, data);
+				const body = prepared?.body ?? preparedBatchBody(options) ?? envelopeBody(topic, event, data);
 				// The coercion stays on the READ side, as production: it decides the
 				// number that reaches the wire whatever the caller of the relay path
 				// passed.
@@ -2386,7 +2388,7 @@ export async function createTestServer(options = {}) {
 					return delivered;
 				}
 				// Stateless codec: encode once, send many.
-				const payload = encodeStatelessWirePayload(wire, event, data);
+				const payload = prepared?.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
 				if (payload == null) {
 					// Declined frame: every recipient gets the JSON envelope.
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
@@ -2576,6 +2578,17 @@ export async function createTestServer(options = {}) {
 						if (!egressAccountT.admit(topic, egressTenantForT(topic), count, deliveries)) return false;
 						statelessOpts = markAdmitted({ ...(opts || {}) });
 					}
+					// Match the worker's preflight and retain the harness's exclusion walk.
+					const capable = capCountsT.has(wire?.capability);
+					const prepared = new Array(count);
+					for (let i = 0; i < count; i++) {
+						const encoded = wire != null && (capable || statelessExcludes[i] != null || opts?.excludeWs != null);
+						prepared[i] = {
+							body: bodies ? bodies[i] : envelopeBody(topic, event, statelessDatas[i]),
+							encoded,
+							payload: encoded ? encodeStatelessWirePayload(wire, event, statelessDatas[i]) : undefined
+						};
+					}
 					const entryRelayed = onCommit !== undefined ? new Array(count) : null;
 					let ok = false;
 					let committed = 0;
@@ -2587,14 +2600,13 @@ export async function createTestServer(options = {}) {
 							let per = statelessOpts;
 							// An entry's own exclusion overrides the call-level one the
 							// delegated options already carry; null is absent, as production.
-							if (statelessExcludes[i] != null || entrySeq !== undefined || entryRelayed !== null || bodies) {
+							if (statelessExcludes[i] != null || entrySeq !== undefined || entryRelayed !== null) {
 								per = { ...(statelessOpts || {}) };
 								if (statelessExcludes[i] != null) per.excludeWs = statelessExcludes[i];
 								if (entrySeq !== undefined) per.seq = entrySeq;
 								if (entryRelayed !== null) per.onCommit = (c) => { entryRelayed[i] = c.relayed; };
-								if (bodies) rememberPreparedBody(per, bodies[i]);
 							}
-							ok = builtinPublishWire.call(platform, topic, event, statelessDatas[i], wire, per) || ok;
+							ok = builtinPublishWire.call(platform, topic, event, statelessDatas[i], wire, per, WIRE_BATCH_PREPARED_T, prepared[i]) || ok;
 							committed = i + 1;
 						}
 					} catch (error) {
