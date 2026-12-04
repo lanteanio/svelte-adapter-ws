@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { createPredictor } from '../src/plugins/smooth/predict.js';
 import { createSharedRandom } from '../src/plugins/smooth/random.js';
-import { createSeededRng } from '../src/runtime/sim-core.js';
+import { createSeededRng } from '../src/sim.js';
 
 // The predictor is pure: every time reading is a caller-supplied monotonic
 // millisecond argument, so nothing here needs fake timers.
@@ -457,6 +457,190 @@ describe('createPredictor - sync and reset', () => {
 		p.reset(replacement);
 		expect(p.predicted).toBe(replacement);
 		expect(p.command({ dx: 1, dy: 0 }, 48)).toBe(4);
+	});
+
+	for (const [name, rebase] of [
+		['sync', (p) => p.sync({ x: 0, y: 0 }, 0)],
+		['reset', (p) => p.reset()]
+	]) {
+		it(name + ' forgets the motion peak even when its ring slot was not overwritten', () => {
+			const p = createPredictor({ apply: moveApply, initial: { x: 0, y: 0 }, smoothTimeMs: 100 });
+			let mono = 1000;
+			// Two slow measured intervals, then one fast one in the third slot.
+			for (const dx of [2, 2, 2, 160]) p.command({ dx, dy: 0 }, (mono += 16));
+			expect(p.ack(4, { x: 166, y: 0 }, mono).divergence).toBe(0);
+			rebase(p);
+			// Two stationary intervals refill only the first two slots.
+			let id = 0;
+			for (let i = 0; i < 3; i++) id = p.command({ dx: 0, dy: 0 }, (mono += 16));
+			// Far beyond eight times the stationary motion, well inside the old fast peak.
+			p.ack(id, { x: 500, y: 0 }, mono);
+			expect(p.correcting).toBe(false);
+			expect(p.renderInto(out, mono)).toBe(false);
+			expect(out).toEqual({ x: 500, y: 0 });
+		});
+	}
+
+	// Issue one command per dx, 16 ms apart. With `judgeEach` every command but
+	// the last is acknowledged with a 3 px correction, so the motion peak is
+	// asked for after every interval instead of once at the end.
+	function drive(p, dxs, judgeEach, mono = 1000) {
+		let id = 0;
+		for (let i = 0; i < dxs.length; i++) {
+			id = p.command({ dx: dxs[i], dy: 0 }, (mono += 16));
+			if (judgeEach && i < dxs.length - 1) p.ack(id, { x: p.predicted.x + 3, y: 0 }, mono);
+		}
+		return { id, mono };
+	}
+	const JUDGING = [
+		['judged once', false],
+		['judged on every acknowledgement', true]
+	];
+
+	// The first command measures nothing; every later one records an interval
+	// into the 32-slot window, the first into slot 0. Each case expires a fast
+	// interval (dx 160) and acks a correction of 2000 px, which only the
+	// remaining slower motion (dx 80: 5 px/ms, so 8x across smoothTimeMs allows
+	// 4000 px) can keep easing.
+	for (const [where, dxs] of [
+		['the first slot', [0, 0, 160, ...new Array(30).fill(0), 80, 0]],
+		['the slot just written', [0, 160, ...new Array(31).fill(0), 80]],
+		['the last slot', [0, 160, ...new Array(30).fill(0), 80, 0]]
+	]) {
+		for (const [judging, judgeEach] of JUDGING) {
+			it('finds the remaining motion peak in ' + where + ' once the fastest interval expires, ' + judging, () => {
+				const p = createPredictor({ apply: moveApply, initial: { x: 0, y: 0 }, smoothTimeMs: 100 });
+				const { id, mono } = drive(p, dxs, judgeEach);
+				p.ack(id, { x: p.predicted.x + 2000, y: 0 }, mono);
+				expect(p.correcting).toBe(true);
+			});
+		}
+	}
+
+	for (const [judging, judgeEach] of JUDGING) {
+		it('stops honouring a fast interval once it left the window, ' + judging, () => {
+			const p = createPredictor({ apply: moveApply, initial: { x: 0, y: 0 }, smoothTimeMs: 100 });
+			// 32 slow intervals after the fast one push it out; 2 px per 16 ms
+			// allows 100 px, the expired fast motion would have allowed 8000.
+			const { id, mono } = drive(p, [0, 160, ...new Array(32).fill(2)], judgeEach);
+			const state = { x: p.predicted.x + 500, y: 0 };
+			p.ack(id, state, mono);
+			expect(p.correcting).toBe(false);
+			p.renderInto(out, mono);
+			expect(out).toEqual(state);
+		});
+
+		it('hands the peak to the next slower interval as each one leaves the window, ' + judging, () => {
+			// Intervals 160, 80, then stationary. 6000 px eases only while the
+			// 160 is in the window (8000 allowed), 3000 px only while the 80 is
+			// (4000 allowed), and once both left any correction is a placement.
+			const dxs = [0, 160, 80, ...new Array(32).fill(0)];
+			const correcting = (commands, offset) => {
+				const p = createPredictor({ apply: moveApply, initial: { x: 0, y: 0 }, smoothTimeMs: 100 });
+				const { id, mono } = drive(p, dxs.slice(0, commands), judgeEach);
+				p.ack(id, { x: p.predicted.x + offset, y: 0 }, mono);
+				return p.correcting;
+			};
+			expect(correcting(33, 6000)).toBe(true);
+			expect(correcting(34, 6000)).toBe(false);
+			expect(correcting(34, 3000)).toBe(true);
+			expect(correcting(35, 3000)).toBe(false);
+			expect(correcting(35, 2)).toBe(false);
+		});
+
+		it('keeps the motion peak while a slot holding an equal interval is overwritten, ' + judging, () => {
+			const p = createPredictor({ apply: moveApply, initial: { x: 0, y: 0 }, smoothTimeMs: 100 });
+			// Identical fast intervals wrap the ring and overwrite the slot of an
+			// equal peak, which must leave that peak in force.
+			const { id, mono } = drive(p, new Array(40).fill(16), judgeEach);
+			// 1 px/ms; eight times that across smoothTimeMs allows 800 px.
+			p.ack(id, { x: p.predicted.x + 700, y: 0 }, mono);
+			expect(p.correcting).toBe(true);
+		});
+	}
+
+	// A predictor whose motion window reports every element read, so a case
+	// can count the reads its decisions cost.
+	function countingPredictor() {
+		const counter = { reads: 0 };
+		const Native = globalThis.Float64Array;
+		globalThis.Float64Array = /** @type {any} */ (function (n) {
+			return new Proxy(new Native(n), {
+				get(target, key) {
+					if (typeof key === 'string' && /^\d+$/.test(key)) counter.reads++;
+					const value = Reflect.get(target, key);
+					return typeof value === 'function' ? value.bind(target) : value;
+				}
+			});
+		});
+		try {
+			return { p: createPredictor({ apply: moveApply, initial: { x: 0, y: 0 }, smoothTimeMs: 100 }), counter };
+		} finally {
+			globalThis.Float64Array = Native;
+		}
+	}
+
+	it('never reads the motion window for motion that is never corrected', () => {
+		const { p, counter } = countingPredictor();
+		let mono = 1000;
+		for (let i = 0; i < 400; i++) {
+			// Every interval slower than the one before, so the peak leaves the
+			// window on every command once the window is full.
+			const id = p.command({ dx: 100 * Math.pow(0.97, i), dy: 0 }, (mono += 16));
+			p.ack(id, p.predicted, mono);
+		}
+		expect(counter.reads).toBe(0);
+	});
+
+	it('judges corrections of steady motion without catching up on the window', () => {
+		const { p, counter } = countingPredictor();
+		let mono = 1000;
+		// A coast, then one faster interval that becomes the peak on its own.
+		// Whole-pixel steps keep every later interval exactly equal to it.
+		for (let i = 0; i < 40; i++) {
+			const id = p.command({ dx: Math.round(100 * Math.pow(0.97, i)), dy: 0 }, (mono += 16));
+			p.ack(id, { x: p.predicted.x + 3, y: 0 }, mono);
+		}
+		p.ack(p.command({ dx: 500, dy: 0 }, (mono += 16)), { x: p.predicted.x + 3, y: 0 }, mono);
+		const before = counter.reads;
+		const commands = 20;
+		for (let i = 0; i < commands; i++) {
+			const id = p.command({ dx: 500, dy: 0 }, (mono += 16));
+			// Every acknowledgement corrects, and is judged against the peak.
+			p.ack(id, { x: p.predicted.x + 3, y: 0 }, mono);
+			expect(p.correcting).toBe(true);
+		}
+		// The newest interval alone proves each correction fits the motion limit.
+		expect(counter.reads - before).toBe(commands);
+	});
+
+	it('judges every correction of decelerating motion without scanning the window', () => {
+		const { p, counter } = countingPredictor();
+		let mono = 1000;
+		const commands = 400;
+		for (let i = 0; i < commands; i++) {
+			// The peak leaves the window on every command once it is full, and
+			// every acknowledgement corrects past the threshold.
+			const id = p.command({ dx: 100 * Math.pow(0.97, i), dy: 0 }, (mono += 16));
+			expect(p.ack(id, { x: p.predicted.x + 1.5, y: 0 }, mono).divergence).toBeGreaterThan(1);
+		}
+		// A scan of the window would read 32 slots per correction.
+		expect(counter.reads).toBeLessThanOrEqual(6 * commands);
+	});
+
+	it('catches up on at most one window after a long stretch without a correction', () => {
+		const { p, counter } = countingPredictor();
+		let mono = 1000;
+		for (let i = 0; i < 400; i++) {
+			const id = p.command({ dx: 100 * Math.pow(0.97, i), dy: 0 }, (mono += 16));
+			p.ack(id, p.predicted, mono);
+		}
+		const id = p.command({ dx: 0, dy: 0 }, (mono += 16));
+		p.ack(id, { x: p.predicted.x + 50, y: 0 }, mono);
+		// The 32 intervals still in the window, each read once and compared
+		// with the one queued before it.
+		expect(counter.reads).toBeGreaterThanOrEqual(32);
+		expect(counter.reads).toBeLessThanOrEqual(3 * 32 + 2);
 	});
 });
 

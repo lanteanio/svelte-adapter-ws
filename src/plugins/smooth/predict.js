@@ -67,8 +67,8 @@
  * @module svelte-adapter-ws/plugins/smooth/predict
  */
 
-import { createSharedRandom } from './random.js';
 import { reportStoreFailure } from '../../client-diagnostic.js';
+import { createSharedRandom } from './random.js';
 
 /**
  * Positional divergence: the Euclidean distance between two states' `x`/`y`.
@@ -124,28 +124,86 @@ export function createPredictor(options) {
 	// Match the remote resume ease: a correction that would move eight times
 	// faster than recent honest motion is a placement, not latency to hide.
 	// Command motion supplies a local baseline independent of ack jitter.
+	// The window holds the last 32 measured intervals. `speedSeq` counts the
+	// intervals recorded since the window was last forgotten, and its low five
+	// bits are the ring slot the next one lands in.
 	const speeds = speedSnaps ? new Float64Array(32) : null;
-	let speedCount = 0;
-	let speedCursor = 0;
-	let peakSpeed = 0;
-	let peakDirty = false;
-	const absoluteBound = absoluteSpeed * absoluteSpeed * smoothTimeMs * smoothTimeMs;
-	const peakScale = 64 * smoothTimeMs * smoothTimeMs;
-	function isSpeedJump(dx, dy) {
-		if (!speedSnaps) return false;
-		const distanceSquared = dx * dx + dy * dy;
-		if (absoluteBound > 0 && distanceSquared > absoluteBound) return true;
-		if (speedCount < 2) return false;
-		// The peak is kept current as intervals are recorded; the ring is only
-		// rescanned after a slower interval overwrote the slot holding it.
-		if (peakDirty) {
-			peakSpeed = 0;
-			for (let i = 0; i < speedCount; i++) {
-				if (speeds[i] > peakSpeed) peakSpeed = speeds[i];
-			}
-			peakDirty = false;
+	let speedSeq = 0;
+	const durationSquared = smoothTimeMs * smoothTimeMs;
+	// A correction is a placement when its squared distance exceeds the
+	// absolute limit (Infinity when no ceiling is configured) or, once two
+	// intervals were measured, 64 times the peak speed across smoothTimeMs.
+	const absoluteLimit = speedSnaps && absoluteSpeed > 0 ? absoluteSpeed * absoluteSpeed * durationSquared : Infinity;
+	// The peak comes from a monotonic queue: the intervals that can still
+	// become the peak of the window, oldest first and each slower than the one
+	// before it, with the sequence number each was recorded under. Recording
+	// an interval only writes the ring. The queue catches up on the intervals
+	// recorded since `peakSeen` when a correction asks for the peak, so motion
+	// that is never corrected pays nothing for it, and a judged correction
+	// pays for the intervals it has not seen yet instead of a scan of the
+	// window. The queue holds at most the 32 intervals of the window it last
+	// caught up with plus the 31 recorded since, so 64 slots never overflow.
+	const peakSpeeds = speedSnaps ? new Float64Array(64) : null;
+	const peakSeqs = speedSnaps ? new Int32Array(64) : null;
+	let peakHead = 0;
+	let peakTail = 0;
+	let peakSeen = 0;
+	// Below the small-integer range so the counter never boxes, and a
+	// multiple of 32 so the wrap keeps the ring slot.
+	const SPEED_SEQ_WRAP = 0x20000000;
+	function recordSpeed(speed) {
+		speeds[speedSeq & 31] = speed;
+		// On the wrap, restart above a full window and leave `peakSeen` more
+		// than a window behind, so the next peak query rebuilds the queue.
+		if (++speedSeq === SPEED_SEQ_WRAP) {
+			speedSeq = 64;
+			peakSeen = 0;
 		}
-		return distanceSquared > peakScale * peakSpeed;
+	}
+	function catchUpPeak() {
+		let from = peakSeen;
+		if (speedSeq - from >= 32) {
+			// Every interval the queue holds has left the window.
+			peakHead = peakTail = 0;
+			from = speedSeq > 32 ? speedSeq - 32 : 0;
+		}
+		for (; from < speedSeq; from++) {
+			const speed = speeds[from & 31];
+			// A queued interval no faster than this one can never be the peak
+			// again; one at least as fast as the oldest outruns them all.
+			if (peakTail === peakHead || speed >= peakSpeeds[peakHead]) peakHead = peakTail = 0;
+			else while (peakSpeeds[(peakTail - 1) & 63] <= speed) peakTail = (peakTail - 1) & 63;
+			peakSpeeds[peakTail] = speed;
+			peakSeqs[peakTail] = from;
+			peakTail = (peakTail + 1) & 63;
+		}
+		peakSeen = speedSeq;
+		while (peakSeqs[peakHead] < speedSeq - 32) peakHead = (peakHead + 1) & 63;
+		return peakSpeeds[peakHead];
+	}
+	function isPlacement(distanceSquared) {
+		if (distanceSquared > absoluteLimit) return true;
+		if (speedSeq < 2) return false;
+		// Any measured interval is a lower bound on the window peak. Most
+		// corrections already fit under the newest interval, so they need no
+		// queue maintenance. The full peak still decides borderline cases.
+		if (distanceSquared <= 64 * speeds[(speedSeq - 1) & 31] * durationSquared) return false;
+		// Steady or accelerating motion corrected on every ack: the one new
+		// interval is the peak on its own. Kept apart from the catch-up so the
+		// common case does not carry its loops.
+		const last = speedSeq - 1;
+		let peak = speeds[last & 31];
+		if (peakSeen === last && peak >= peakSpeeds[peakHead]) {
+			peakSpeeds[0] = peak;
+			peakSeqs[0] = last;
+			peakHead = 0;
+			peakTail = 1;
+			peakSeen = speedSeq;
+		} else peak = catchUpPeak();
+		return distanceSquared > 64 * peak * durationSquared;
+	}
+	function forgetSpeeds() {
+		speedSeq = peakSeen = peakHead = peakTail = 0;
 	}
 
 	/** Last server-acknowledged authoritative state - the replay base. */
@@ -166,8 +224,7 @@ export function createPredictor(options) {
 
 	// The decaying visual error offset (positional). The rendered position is
 	// `predicted` plus this offset scaled by the remaining decay fraction.
-	let errX = 0;
-	let errY = 0;
+	const errorOffset = { x: 0, y: 0 };
 	let errAtMono = -1;
 
 	// The render sweep (positional): the motion the latest command applied,
@@ -179,8 +236,7 @@ export function createPredictor(options) {
 	// across an ack). Armed only while commands arrive at a tick-like
 	// cadence; cleared by anything that moves `predicted` outside the
 	// command stream.
-	let sweepDX = 0;
-	let sweepDY = 0;
+	const sweepDelta = { x: 0, y: 0 };
 	let sweepAtMono = -1;
 	let sweepMs = 0;
 	let lastApplyMono = -1;
@@ -199,16 +255,16 @@ export function createPredictor(options) {
 		const a = (monoNow - sweepAtMono) / sweepMs;
 		if (a >= 1) {
 			sweepAtMono = -1;
-			sweepDX = 0;
-			sweepDY = 0;
+			sweepDelta.x = 0;
+			sweepDelta.y = 0;
 			return 0;
 		}
 		return a <= 0 ? 1 : 1 - a;
 	}
 
 	function clearSweep() {
-		sweepDX = 0;
-		sweepDY = 0;
+		sweepDelta.x = 0;
+		sweepDelta.y = 0;
 		sweepAtMono = -1;
 	}
 
@@ -260,8 +316,8 @@ export function createPredictor(options) {
 		const f = 1 - (monoNow - errAtMono) / smoothTimeMs;
 		if (f <= 0) {
 			errAtMono = -1;
-			errX = 0;
-			errY = 0;
+			errorOffset.x = 0;
+			errorOffset.y = 0;
 			return 0;
 		}
 		return f;
@@ -271,13 +327,11 @@ export function createPredictor(options) {
 		pending = [];
 		head = 0;
 		predicted = base;
-		errX = 0;
-		errY = 0;
+		errorOffset.x = 0;
+		errorOffset.y = 0;
 		errAtMono = -1;
 		clearSweep();
-		speedCount = speedCursor = 0;
-		peakSpeed = 0;
-		peakDirty = false;
+		forgetSpeeds();
 		overflowed = true;
 	}
 
@@ -318,8 +372,8 @@ export function createPredictor(options) {
 			let fromY = 0;
 			if (prevPositional) {
 				const rem = sweepRemainder(monoNow);
-				fromX = prev.x - sweepDX * rem;
-				fromY = prev.y - sweepDY * rem;
+				fromX = prev.x - sweepDelta.x * rem;
+				fromY = prev.y - sweepDelta.y * rem;
 			}
 			const entry = { id, cmd, sentMono: monoNow };
 			const emittedBefore = eventSink.length;
@@ -338,30 +392,25 @@ export function createPredictor(options) {
 				prevPositional && gap >= 0 && gap <= MAX_SWEEP_GAP_MS &&
 				next !== null && typeof next === 'object' && typeof next.x === 'number'
 			) {
-				if (gap >= BURST_GAP_MS) {
+				// An unchanged cadence has the same average and sweep duration.
+				if (gap >= BURST_GAP_MS && gap !== gapEma) {
 					gapEma = gapEma < 0 ? gap : gapEma + (gap - gapEma) * 0.2;
+					sweepMs = Math.min(125, Math.max(1, gapEma * 1.25));
 				}
 				// A same-instant catch-up burst is not another measured interval;
 				// it must neither establish nor evict the motion baseline.
 				if (speeds && gap >= BURST_GAP_MS) {
-					const mx = next.x - prev.x;
-					const my = next.y - prev.y;
-					const speed = (mx * mx + my * my) / (gap * gap);
-					if (Number.isFinite(speed)) {
-						if (speed > peakSpeed) { peakSpeed = speed; peakDirty = false; }
-						else if (speed < peakSpeed && speeds[speedCursor] === peakSpeed) peakDirty = true;
-						speeds[speedCursor] = speed;
-						speedCursor = (speedCursor + 1) & 31;
-						if (speedCount < 32) speedCount++;
-					}
+					const vx = (next.x - prev.x) / gap;
+					const vy = (next.y - prev.y) / gap;
+					const speed = vx * vx + vy * vy;
+					if (Number.isFinite(speed)) recordSpeed(speed);
 				}
 				const dx = next.x - fromX;
 				const dy = next.y - fromY;
 				if (gapEma >= 0 && (dx !== 0 || dy !== 0)) {
-					sweepDX = dx;
-					sweepDY = dy;
+					sweepDelta.x = dx;
+					sweepDelta.y = dy;
 					sweepAtMono = monoNow;
-					sweepMs = Math.min(125, Math.max(1, gapEma * 1.25));
 				} else {
 					clearSweep();
 				}
@@ -450,8 +499,8 @@ export function createPredictor(options) {
 					// local mirror of the remote path's snapGapMs discontinuity
 					// snap - without it a mid-length background/blackout resume
 					// (shorter than the window-age kill) rubber-bands the avatar.
-					errX = 0;
-					errY = 0;
+					errorOffset.x = 0;
+					errorOffset.y = 0;
 					errAtMono = -1;
 					// predicted just moved discontinuously to authority, so a sweep
 					// armed for the pre-gap motion would render a phantom offset
@@ -471,10 +520,10 @@ export function createPredictor(options) {
 						before !== null && typeof before === 'object' && typeof before.x === 'number' &&
 						next !== null && typeof next === 'object' && typeof next.x === 'number'
 					) {
-						errX = before.x + errX * f - next.x;
-						errY = before.y + errY * f - next.y;
-						if (isSpeedJump(errX, errY)) {
-							errX = errY = 0;
+						errorOffset.x = before.x + errorOffset.x * f - next.x;
+						errorOffset.y = before.y + errorOffset.y * f - next.y;
+						if (speedSnaps && isPlacement(errorOffset.x * errorOffset.x + errorOffset.y * errorOffset.y)) {
+							errorOffset.x = errorOffset.y = 0;
 							errAtMono = -1;
 							clearSweep();
 						} else errAtMono = monoNow;
@@ -501,15 +550,13 @@ export function createPredictor(options) {
 			lastAckedId = Math.min(watermark, nextId - 1);
 			pending = [];
 			head = 0;
-			errX = 0;
-			errY = 0;
+			errorOffset.x = 0;
+			errorOffset.y = 0;
 			errAtMono = -1;
 			clearSweep();
 			lastApplyMono = -1;
 			gapEma = -1;
-			speedCount = speedCursor = 0;
-			peakSpeed = 0;
-			peakDirty = false;
+			forgetSpeeds();
 			lastDivergence = 0;
 			overflowed = false;
 			// A sync already snapped state to authority; the next ack must not
@@ -566,8 +613,8 @@ export function createPredictor(options) {
 			const rem = sweepRemainder(monoNow);
 			const p = predicted;
 			if (p !== null && typeof p === 'object' && typeof p.x === 'number') {
-				out.x = p.x - sweepDX * rem + errX * f;
-				out.y = p.y - sweepDY * rem + errY * f;
+				out.x = p.x - sweepDelta.x * rem + errorOffset.x * f;
+				out.y = p.y - sweepDelta.y * rem + errorOffset.y * f;
 			} else {
 				out.x = NaN;
 				out.y = NaN;
@@ -626,15 +673,13 @@ export function createPredictor(options) {
 			lastAckedId = 0;
 			pending = [];
 			head = 0;
-			errX = 0;
-			errY = 0;
+			errorOffset.x = 0;
+			errorOffset.y = 0;
 			errAtMono = -1;
 			clearSweep();
 			lastApplyMono = -1;
 			gapEma = -1;
-			speedCount = speedCursor = 0;
-			peakSpeed = 0;
-			peakDirty = false;
+			forgetSpeeds();
 			lastDivergence = 0;
 			overflowed = false;
 			// Same rationale as sync(): a post-reset ack must not read the span

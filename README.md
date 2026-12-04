@@ -450,6 +450,9 @@ shows how to route updates, owner acknowledgements and events through
 `queueCap` must be a positive integer. `stats()` reports client and injected
 command evictions. `onEvict(key, count, reason)` observes each overrun, and an
 optional metrics registry counts evictions by queue.
+Set `validateCommand(command)` to check client commands during `enqueue()`.
+Only a return value of `true` admits the command. Validation runs before a
+command can evict queued work, and trusted `inject()` commands bypass it.
 
 ### CRDT byte budgets
 
@@ -460,6 +463,9 @@ updates default to the document limit and can set `maxClusterUpdateBytes`.
 `admitUpdate()` reports refusals without changing the document. Loading a
 persisted document over the limit rejects with `CrdtAuthorityError`. Set the
 limits for your largest persisted documents before upgrading.
+Check `features.documentBudget` on the replica module when detecting support.
+`authority.documentBytes(topic)` reports retained and pending bytes for a loaded
+topic and returns `null` for an unloaded topic.
 
 ### Smooth local placements
 

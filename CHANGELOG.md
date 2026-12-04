@@ -31,11 +31,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for the configured grace period.
 - Smooth authorities expose per-queue eviction statistics, callbacks and
   metrics. `queueCap` now rejects non-positive and non-integer values.
+- `registerIngress(kind, handler)` accepts a synchronous `bind(ws, target,
+  platform)` policy. `bind()` and `route()` receive independent parsed targets.
+  Refusal removes any prior binding for that id and sends `ingress-refused` in
+  the built runtime, Vite development server and `createTestServer`. The smooth
+  plugin exposes `features.ingressBind`.
 - Smooth channels report unknown wire options, preserve null initial state,
   and reject command rates that would overflow the scheduling interval.
 - CRDT replicas enforce per-update and retained document byte budgets for
   client updates, cluster updates, and persistence loads. The default document
-  cap is 1 MiB and the default client update cap is 256 KiB.
+  cap is 1 MiB and the default client update cap is 256 KiB. Check
+  `features.documentBudget` for support and use `documentBytes(topic)` to
+  read the retained and pending state size.
 - Successful publish and relay operations can report committed entries to an
   `onCommit` callback. Its `relayed` flag reports the actual worker relay
   write so a broker copy can cover local siblings after a refusal.
@@ -499,6 +506,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Plugin option and rate-limit key errors describe the kind of value supplied
   and omit the supplied contents.
+- Throttle, debounce, dedup, lock, queue, session, smooth, CRDT and webhook
+  controls warn once per unknown option set and treat null configuration
+  values as absent. Smooth authorities and wire codecs also warn about unknown
+  keys. Invalid `maxCommandsPerTick` values throw `Error`. Scheduled delays
+  beyond 2147483647 ms throw during construction, including CRDT reconcile and
+  finite flush delays. Dedup and session expiry, webhook breaker reset, and
+  `flushTimeout: Infinity` keep their existing ranges.
 
 - Plain ASCII keep-alive HTTP heads are scanned directly as bytes, HTTP body
   reads skip redundant PROXY preamble scans, and POSIX sockets hand reads
@@ -506,11 +520,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the per-request decode and stream-dispatch overhead without affecting body
   or upgrade semantics.
 
-- Smooth authority callback failures throw `SmoothDrainError` with the original
-  `cause` and a committed `partial` drain result. Callers can deliver earlier
-  updates, acknowledgements and events once before handling the failure,
-  including owner commands committed before an injected command throws; failed
-  batch events are discarded.
+- Smooth authority drains continue past a failed entity. `SmoothDrainError`
+  reports each failed entity and command in `failures` and includes all
+  committed updates, acknowledgements and events in `partial`. Use
+  `validateCommand` to refuse malformed commands before they enter the queue.
 
 - The in-memory cursor tracker removes evicted cursors from live subscribers and
   confirms membership every 30 seconds. A dropped `join` recovers while the
