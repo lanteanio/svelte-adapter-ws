@@ -7,6 +7,20 @@ export function installGameFallbackPolicy(platform) {
 // Drive normal room events while one socket returns a scripted uWS send
 // status. The other subscriber uses the unmodified native send throughout.
 export async function gameFallbackProbe(ws, platform, { topic, mode }) {
+	if (mode === 'serialization') {
+		let errorName;
+		try {
+			platform.publishGame(null, topic, 'move', {
+				toJSON() { return { ok: true }; },
+				get unavailable() { throw new Error('Value unavailable'); }
+			});
+		} catch (error) {
+			errorName = error.name;
+		}
+		const result = platform.publishGame(null, topic, 'move', { ok: true });
+		platform.send(ws, 'control', 'probe-finished', { errorName, result });
+		return;
+	}
 	const original = ws.send;
 	let attempts = 0;
 	let held = false;

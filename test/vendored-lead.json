@@ -3,7 +3,7 @@
 	"rev": "ed86c50",
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev.",
 	"fileRevisions": {
-		"protocol.schema.json": "97704155",
+		"protocol.schema.json": "4e0f3556",
 		"src/runtime/utils/memory-wall.js": "3ce7ff0",
 		"test/memory-wall.test.js": "3ce7ff0",
 		"test/helpers/reset-modules.js": "9d8bf780",
@@ -297,7 +297,7 @@
 		"test/smooth-codec.test.js": "08361404",
 		"test/wire-value.test.js": "e5b0de55",
 		"test/wire-codec.test.js": "0fa98032",
-		"test/game-fanout.test.js": "e21d049c",
+		"test/game-fanout.test.js": "fd5dd29f",
 		"src/plugins/groups/client.js": "7a46e32d",
 		"test/replay-caller-seq.test.js": "fd65dd42",
 		"test/plugin-taps-built-real.test.js": "b4f6d176",
@@ -336,6 +336,10 @@
 		"test/subscribe-policy.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
 		"test/process-id-real.test.js": "549d17d8",
 		"test/fixture/src/hooks.ws.observer-membership.js": "4d5e67c4e566810efa4935f3fd9099a30fa9a2df",
-		"test/observer-membership-real.test.js": "4d5e67c4e566810efa4935f3fd9099a30fa9a2df"
+		"test/observer-membership-real.test.js": "4d5e67c4e566810efa4935f3fd9099a30fa9a2df",
+		"src/runtime/handler/game-ingress.js": "fd5dd29f",
+		"src/runtime/utils/assertions.js": "4e0f3556",
+		"src/runtime/utils/message-admission.js": "4e0f3556",
+		"test/message-work-boundary.test.js": "4e0f3556"
 	}
 }

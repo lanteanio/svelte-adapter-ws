@@ -439,6 +439,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Game relay frames require a string or finite number when an ID is supplied.
+  A serialization failure leaves the room sequence available for the next
+  valid publication and delivers no partial message.
+
 - Rate limiter administration validates ban durations and rejects extra
   arguments to `ban`, `unban`, `reset`, and `clear` before changing state.
 

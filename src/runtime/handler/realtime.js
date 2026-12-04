@@ -97,7 +97,7 @@ import { leaseGrantSize } from '../wire.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
 import { accountClosedLogicalSubscriptions, addLogicalSubscription, isSettledSubscriptionRegistry, removeLogicalSubscription, setSubscriptionAccountingHook } from '../utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './ingress.js';
-import { registerGameIngress, gameLaneClusterSafe } from './game-ingress.js';
+import { registerGameIngress, gameLaneClusterSafe, relayClientGame } from './game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './cursor-ingress.js';
 import { registerSocket, unregisterSocket } from './topic-registry.js';
 import { wrapWebSocket } from './ws-facade.js';
@@ -2076,23 +2076,9 @@ const runIngressApplicationWork = (facade, context) =>
 	dispatchIngressFrame(facade, facade.getUserData(), context.data, context.platform, sendControl);
 /** @param {any} facade @param {any} context */
 const runGameApplicationWork = (facade, context) => {
-	const msg = context.msg;
-	const gud = facade.getUserData();
-	const grantTopic = gud[WS_PUBLISH_GRANT];
-	// The game lane's room sequencer is worker-local, so a topology where
-	// sockets can land on more than one I/O worker denies the frame rather
-	// than forking a room's sequence across workers - the same rule
-	// grantPublish enforces at authorization time.
+	const grantTopic = facade.getUserData()[WS_PUBLISH_GRANT];
 	const clusterSafe = gameLaneClusterSafe(workerData);
-	if (!clusterSafe || !grantTopic || typeof msg.event !== 'string') {
-		const reason = clusterSafe && grantTopic ? 'INVALID' : 'FORBIDDEN';
-		const denied = msg.id === undefined
-			? JSON.stringify({ type: 'game-denied', reason })
-			: JSON.stringify({ type: 'game-denied', reason, id: msg.id });
-		sendControl(facade, denied);
-		return;
-	}
-	context.platform.publishGame(facade, grantTopic, msg.event, msg.data, msg.id);
+	return relayClientGame(facade, context.platform, clusterSafe, grantTopic, context.msg, sendControl);
 };
 
 /** @param {any} facade @param {string} topic @param {number | string | null} ref */

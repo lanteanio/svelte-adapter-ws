@@ -1872,7 +1872,7 @@ export type SubscribeDenialReason =
  * client-supplied topic - the server derives it from the connection's publish
  * grant, so a client can never publish to a room it was not granted. `event` is
  * a string; `data` is arbitrary JSON; `id` is an optional client-chosen input
- * id (number or string) echoed to the other receivers for input ordering /
+ * id (finite number or string) echoed to the other receivers for input ordering /
  * prediction-reconcile.
  *
  * Server -> the room (fan-out): the standard `{ topic, event, data, seq }`
@@ -1881,7 +1881,7 @@ export type SubscribeDenialReason =
  * per-room counter stamped by the home worker.
  *
  * Server -> the sender, on an ungranted or malformed frame:
- * `{ type: 'game-denied', reason, id? }` (`id` echoed when present).
+ * `{ type: 'game-denied', reason, id? }` (a valid `id` is echoed when present).
  */
 export interface GameFrame {
 	type: 'game';
@@ -1895,8 +1895,11 @@ export interface GameFrame {
  *
  * - `'FORBIDDEN'` - the connection holds no publish grant (never granted, or
  *   revoked). Grant one with `platform.grantPublish(ws, topic)`.
- * - `'INVALID'` - the connection is granted but the frame was malformed
- *   (a non-string `event`).
+ * - `'INVALID'` - a supplied id must be a finite number or a string. An invalid
+ *   id is omitted from the denial. A granted frame also receives this denial if
+ *   its payload cannot be serialized or its event is not a valid string name
+ *   (empty, over 256 UTF-16 code units, or containing a quote, backslash, code
+ *   unit below U+0020 or unpaired surrogate). No room seq is consumed.
  */
 export type GameDenialReason = 'FORBIDDEN' | 'INVALID';
 

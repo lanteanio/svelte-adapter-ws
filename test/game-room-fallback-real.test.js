@@ -54,6 +54,29 @@ for (const [name, boot] of surfaces) {
 		beforeAll(async () => { server = await boot(); }, 400000);
 		afterAll(async () => { await server?.stop(); });
 
+		it('preserves the next sequence when compact serialization cannot read a value', async () => {
+			const topic = 'game-room-serialization';
+			const json = await connect(server.url);
+			const compact = await connect(server.url);
+			try {
+				compact.send({ type: 'hello', caps: ['game.fanout:1'] });
+				for (const peer of [json, compact]) {
+					peer.send({ type: 'subscribe', topic, ref: 1 });
+					await until(() => peer.records.some(frame => frame.type === 'subscribed' && frame.ref === 1));
+				}
+				json.send({ type: 'game-fallback-probe', topic, mode: 'serialization' });
+				await until(() => json.records.some(frame => frame.event === 'probe-finished') && compact.events.length > 0);
+				expect(json.events).toEqual([[topic, 1, 'move', { ok: true }, 'json']]);
+				expect(compact.events).toEqual([[topic, 1, 'move', { ok: true }, 'binary']]);
+				expect(json.records.find(frame => frame.event === 'probe-finished').data).toEqual({
+					errorName: 'TypeError', result: { seq: 1, delivered: 2 }
+				});
+			} finally {
+				json.ws.terminate();
+				compact.ws.terminate();
+			}
+		});
+
 		it.each(['refused', 'announce', 'queued', 'held-refusal', 'held-success'])('%s keeps each room and subscriber independent', async mode => {
 			const topic = 'game-room-' + mode;
 			const target = await connect(server.url);

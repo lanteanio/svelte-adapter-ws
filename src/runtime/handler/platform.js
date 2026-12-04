@@ -69,7 +69,7 @@ import {
 // relay decision - because a sibling worker already did all of them for this
 // frame.
 const RELAY_RECEIVE = Symbol('adapter-ws.relay-receive');
-import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameFanoutPayload, assertGameLaneClusterSafe, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt } from './game-ingress.js';
+import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameCompact, prepareGamePublish, assertGameLaneClusterSafe, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt } from './game-ingress.js';
 import { allSockets, numSubscribers, socketHolds, subscribersOf } from './topic-registry.js';
 import { WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS, wsDebug } from './config.js';
 import { bumpOut } from './conn-stats.js';
@@ -1096,8 +1096,7 @@ function deliverBatchedEnvelopes(events, firstTopic, batchTopics, compress) {
 let processIdValue = null;
 
 function captureGamePublish(senderWs, topic, event, data, id) {
-	const body = envelopePrefix(topic, event) + envelopeData(data);
-	const idTail = id == null ? '' : ',"id":' + envelopeData(id);
+	const prepared = prepareGamePublish(envelopePrefix(topic, event), event, data, id, false);
 	if (capCounts.has(GAME_FANOUT_CAP)) {
 		const subscribers = subscribersOf(topic);
 		if (subscribers) for (const raw of subscribers) {
@@ -1105,11 +1104,12 @@ function captureGamePublish(senderWs, topic, event, data, id) {
 			if (raw === senderWs || ws === senderWs || !ws || raw.readyState !== OPEN) continue;
 			const ud = /** @type {any} */ (ws).getUserData();
 			if (ud[WS_CAPS]?.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
-				return { body, idTail, payload: encodeGameFanoutPayload(event, data, id) };
+				prepared.payload = encodeGameCompact(event, data, id);
+				break;
 			}
 		}
 	}
-	return { body, idTail, payload: null };
+	return prepared;
 }
 
 function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
@@ -1154,7 +1154,11 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 		// The compact fan-out payload is shared by every capable recipient.
 		/** @type {Uint8Array | null} */
 		const fanoutPayload = captured.payload;
-		const anyCapable = capCounts.has(GAME_FANOUT_CAP);
+		let firstFrameId = -1;
+		/** @type {Uint8Array | null} */
+		let firstFrame = null;
+		/** @type {Map<number, Uint8Array> | null} */
+		let framesById = null;
 		if (subscribers) {
 			for (const rawWs of subscribers) {
 				const facade = wsWrappers.get(rawWs);
@@ -1163,11 +1167,24 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 				try {
 					const ud = /** @type {any} */ (facade).getUserData();
 					const caps = ud[WS_CAPS];
-					const compact = anyCapable && caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic);
-					if (compact && fanoutPayload !== null) {
+					if (fanoutPayload !== null && caps?.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
 						const wid = ensureWireId(facade, ud, topic, true);
 						if (wid !== -1) {
-							const frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, fanoutPayload);
+							let frame;
+							if (firstFrame === null) {
+								firstFrameId = wid;
+								firstFrame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, fanoutPayload);
+								frame = firstFrame;
+							} else if (wid === firstFrameId) {
+								frame = firstFrame;
+							} else {
+								framesById ??= new Map();
+								frame = framesById.get(wid);
+								if (frame === undefined) {
+									frame = buildBinaryFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, fanoutPayload);
+									framesById.set(wid, frame);
+								}
+							}
 							const receipt = deliveryAuthorization.armed ? gameDeliveryReceipt(ud, topic, seqOnWire, env) : null;
 							const result = deliveryAuthorization.send(facade, frame, true, false, topic, null, receipt);
 							if (result === 2) markGameRoomJson(ud, topic, seqOnWire);

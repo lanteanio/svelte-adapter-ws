@@ -21,10 +21,12 @@
  * @module svelte-adapter-ws/src/runtime/handler/game-ingress
  */
 
-import { registerIngress } from './ingress.js';
-import { CompactValueLimitError, decodeValue, encodeValue } from '../wire-value.js';
-import { WS_PUBLISH_GRANT, WS_TOPIC_IDS } from '../utils.js';
 import { retireWireId } from '../wire.js';
+import { registerCoreGameIngress } from './ingress.js';
+import { CompactValueLimitError, decodeValue, encodeValue } from '../wire-value.js';
+import { WS_PUBLISH_GRANT, WS_SUBSCRIPTIONS, WS_CAPS, WS_TOPIC_IDS } from '../utils.js';
+import { isValidWireTopic } from '../utils/topic.js';
+import { envelopeData } from '../utils/epoch.js';
 import { workerData } from 'node:worker_threads';
 
 /** The ingress kind a client binds to publish `game` frames as `0x03`. */
@@ -118,8 +120,8 @@ export function decodeGameFrame(payload) {
 /**
  * Route a decoded `game:1` frame: gate on the connection's publish grant and
  * relay via `platform.publishGame` (byte-identical fan-out to the JSON lane), or
- * answer the sender `game-denied` (`FORBIDDEN` no grant / `INVALID` non-string
- * event). The frame's ingress `seq` is ignored - `publishGame` stamps the
+ * answer the sender `game-denied` (`FORBIDDEN` no grant / `INVALID` event that
+ * is not a valid name, see {@link gameDenial}). The frame's ingress `seq` is ignored - `publishGame` stamps the
  * authoritative room seq. `ws` is the platform's connection handle (the uWS
  * socket in production/test, the wrapper in dev).
  *
@@ -141,29 +143,7 @@ export function routeGameFrame(ws, _target, value, platform, _seq, sendControl, 
 	let ud;
 	try { ud = ws.getUserData(); } catch { return; }
 	const grantTopic = ud[WS_PUBLISH_GRANT];
-	const clusterSafe = gameLaneClusterSafe(clusterData);
-	if (!clusterSafe || !grantTopic || typeof value.event !== 'string') {
-		// Keep the frozen denial vocabulary. An unsafe clustered topology has no
-		// valid grant: treating it as FORBIDDEN is both accurate and understood by
-		// existing clients, which already stop sending until they re-join.
-		const reason = clusterSafe && grantTopic ? 'INVALID' : 'FORBIDDEN';
-		const denied = value.id === undefined
-			? JSON.stringify({ type: 'game-denied', reason })
-			: JSON.stringify({ type: 'game-denied', reason, id: value.id });
-		sendControl(ws, denied);
-		return;
-	}
-	platform.publishGame(ws, grantTopic, value.event, value.data, value.id);
-}
-
-/**
- * Register the `game:1` ingress kind. Idempotent (the registry keeps the last
- * registration per kind), so each server platform calls it at setup: a client
- * that advertised `wire.ingress:1` can then bind an id to `game:1` and publish
- * game frames as `0x03`. Cost is zero for a connection that never binds it.
- */
-export function registerGameIngress() {
-	registerIngress(GAME_INGRESS_KIND, { decode: (payload) => decodeGameFrame(payload), route: routeGameFrame });
+	return relayClientGame(ws, platform, gameLaneClusterSafe(clusterData), grantTopic, value, sendControl);
 }
 
 export function gameRoomUsesJson(ud, topic, seq = Infinity) {
@@ -201,4 +181,92 @@ export function gameDeliveryReceipt(ud, topic, seq, envelope) {
 		useGameEnvelope: () => gameRoomUsesJson(ud, topic, seq),
 		onDrop: () => markGameRoomJson(ud, topic, seq)
 	};
+}
+
+// A worker-wide capability count rejects the common case without a roster
+// walk. A compact client in a different room must not run this encoder.
+export function hasGameFanoutRecipient(sockets, sender, topic, poisoned) {
+	for (const ws of sockets) {
+		if (ws === sender) continue;
+		let ud;
+		try { ud = ws.getUserData(); } catch { continue; }
+		if (ud[WS_SUBSCRIPTIONS]?.has(topic) && ud[WS_CAPS]?.has(GAME_FANOUT_CAP) && !poisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) return true;
+	}
+	return false;
+}
+
+// A direct platform publish reports serialization errors to the application.
+// Only failures from this pre-stamp step become INVALID on the incoming lane.
+class GameSerializationError extends TypeError {}
+
+export function encodeGameCompact(event, data, id) {
+	try {
+		return encodeGameFanoutPayload(event, data, id);
+	} catch (cause) {
+		throw new GameSerializationError('game data or id has no wire representation', { cause });
+	}
+}
+
+export function prepareGamePublish(prefix, event, data, id, compact) {
+	try {
+		const body = prefix + envelopeData(data);
+		const idTail = id == null ? '' : ',"id":' + envelopeData(id);
+		const payload = compact ? encodeGameFanoutPayload(event, data, id) : null;
+		return { body, idTail, payload };
+	} catch (cause) {
+		throw new GameSerializationError('game data or id has no wire representation', { cause });
+	}
+}
+
+export function relayClientGame(ws, platform, clusterSafe, grantTopic, value, sendControl) {
+	const denied = gameDenial(clusterSafe, grantTopic, value.event, value.id);
+	if (denied !== null) return sendControl(ws, denied);
+	try {
+		return platform.publishGame(ws, grantTopic, value.event, value.data, value.id);
+	} catch (error) {
+		if (!(error instanceof GameSerializationError)) throw error;
+		return sendControl(ws, JSON.stringify({ type: 'game-denied', reason: 'INVALID', id: value.id }));
+	}
+}
+
+/**
+ * The `game-denied` frame a client game frame earns, or null when it may be
+ * relayed. Shared by both game twins (the JSON `game` frame and the binary
+ * `game:1` route) on every surface, so they answer identically.
+ *
+ * Keeps the frozen denial vocabulary. `FORBIDDEN`: no publish grant, or an
+ * unsafe clustered topology, which has no valid grant either and is understood
+ * by existing clients, which already stop sending until they re-join.
+ * `INVALID`: the event is not a string, or is not a name the envelope writer
+ * can carry - empty, longer than 256 UTF-16 code units, or holding a quote,
+ * backslash, code unit below U+0020 or unpaired surrogate. A present id must
+ * be a finite number or a string; an invalid id is omitted. The event is chosen by
+ * the client, so it is refused here rather than reaching the publish, where the
+ * envelope writer throws on it.
+ *
+ * @param {boolean} clusterSafe - the game lane is cluster-safe in this topology
+ * @param {unknown} grantTopic - the connection's publish grant
+ * @param {unknown} event - the frame's event name
+ * @param {unknown} id - the frame's id, echoed on the denial when present
+ * @returns {string | null}
+ */
+export function gameDenial(clusterSafe, grantTopic, event, id) {
+	if (id !== undefined && typeof id !== 'string' && !Number.isFinite(id)) return '{"type":"game-denied","reason":"INVALID"}';
+	let reason;
+	if (!clusterSafe || !grantTopic) reason = 'FORBIDDEN';
+	else if (typeof event !== 'string' || !isValidWireTopic(event, true)) reason = 'INVALID';
+	else return null;
+	return id === undefined
+		? JSON.stringify({ type: 'game-denied', reason })
+		: JSON.stringify({ type: 'game-denied', reason, id });
+}
+
+/**
+ * Register the `game:1` ingress kind. Idempotent (the registry keeps the last
+ * registration per kind), so each server platform calls it at setup: a client
+ * that advertised `wire.ingress:1` can then bind an id to `game:1` and publish
+ * game frames as `0x03`. Cost is zero for a connection that never binds it.
+ */
+export function registerGameIngress() {
+	registerCoreGameIngress({ decode: (payload) => decodeGameFrame(payload), route: routeGameFrame });
 }

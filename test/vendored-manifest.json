@@ -176,6 +176,10 @@
 			{
 				"lead": "The `code` set is a registry (appendix C.4):",
 				"ours": "A server that refuses a client for good closes with `4401` (unauthorized) or\n`4403` (forbidden). Both are terminal, as `1008` is: the client MUST NOT\nreconnect on its own by default and surfaces the refusal instead. A client\nthat explicitly opts into refreshing an unauthorized credential MAY obtain a\nfresh URL and reconnect after `4401`. `4403` and `1008` remain terminal.\n\nA server that revokes a connection it had admitted closes with `4403` and a\nclose reason of exactly one token: `session_revoked`, `user_banned`,\n`tenant_suspended`, `replaced` or `policy` (added in 0.6.0-next.97). The\ntoken list is a registry (appendix C.7) and is additive: a client surfaces a\ntoken it does not know as it arrived, with the code. A token is lowercase\nletters, digits and underscores, starting with a letter, at most 64\ncharacters. The reason carries\nnothing else: no free text and nothing about the user, because a close reason\nis logged and cannot be withdrawn; an application that wants to tell the user\nmore serves it over HTTP after the close. A `4403` without a token stays a\nplain refusal. Applications revoke with a registered token. A token-shaped\nreason that is not registered is still delivered and surfaced as it arrived,\nbut no other peer knows what it means; a new reason is added to the `4403`\nrow of appendix C.7 and to the schema's `x-close-reasons`.\n\nA client whose user ended the session on purpose SHOULD close with `4410`\n(leave; added in 0.6.0-next.97). Every other client close, including the\nnormal close of a page entering the back/forward cache and a close with no\ncode, says nothing about intent. A server MAY end per-user state such as a\npresence entry at once on `4410` instead of holding it for a reconnect.\n`4410` is the client's statement, not an authenticated fact, so a server MUST\nNOT grant anything on it.\n\nThe reference server's presence plugin, when given a grace window, holds a\nuser's presence entry across a reconnect only after a close that says nothing\nabout the user, the kind a reload, a navigation, a network drop, a server\nfault or a server restart produces: the WebSocket close codes named normal\nclosure, going away, no status received, abnormal closure, internal error,\nservice restart and bad gateway, and never after the client's `4410`. The native\nruntime also holds the entry when it sends try again later to recover an\nincomplete resume or an unreported relay gap. Its close hook marks that case\nwith `recovery: true`. A close reason from the peer carries no such authority. Every\nother close ends the entry at once: a leave, a refusal or a revocation\n(`1008`, `4401`, `4403`), throttling (`4429`), other try again later closes, and any other\ncode a server or an application chose. Of the closes a server sends, only a\nrefusal or a revocation is terminal for the client, so a server that removes a\nuser on purpose closes with one of them; a normal closure, or a close with no\nclose frame, reads as a navigation or a drop and is held. A revoked user's\nentry ends with the `4403` that revokes it, since the client does not\nreconnect to reclaim it.\n\nProduction, `createTestServer`, and Vite dev report peer-initiated closes\nwith service restart, try again later, bad gateway, or a library- or\nframework-registered code as abnormal closure. For these peer codes in\n`1012`–`3999`, the close hook receives `1006` and the diagnostic reason\n`Received invalid close payload`. Presence holds the member for its configured\ngrace window. Reserved or out-of-range peer codes also reach the hook as\nabnormal closure. An adapter-initiated close retains its explicit code and\nreason. Peer-sent `1008` and `4410` reach the close hook unchanged on each\nsurface.\n\nThese close codes are registered in appendix C.7, which section 10 makes\nadditive.\n\nThe `code` set is a registry (appendix C.4):"
+			},
+			{
+				"lead": "| `game` | c->s | `{\"type\":\"game\",\"event\":\"<string>\",\"data\":<any>,\"id\"?:<int\\|string>}` |\n| `game-denied` | s->c | `{\"type\":\"game-denied\",\"reason\":\"<string>\",\"id\"?:<int\\|string>}` |\n\n- The `game` frame carries **no topic**. The server derives the destination from\n  the connection's *publish grant* - a single topic bound server-side (typically\n  at join, once the connection is authorized for the room). A client therefore\n  cannot publish to a room it was not granted, and cannot spoof a topic. A\n  connection holds at most one grant (one room per socket); binding a second topic\n  replaces the first.\n- `event` is a string; `data` is any JSON value (or `null`); `id` is an OPTIONAL\n  client-chosen input id (a number or string) the client attaches to correlate\n  the server's fan-out back to its own local prediction.\n- On a valid granted frame the server stamps a monotonic per-room `seq` (the\n  session-home sequencer, section 7) and fans the frame out to the room's other\n  subscribers as an ordinary **data-event** (section 4):\n  `{\"topic\":\"<grant>\",\"event\":\"<string>\",\"data\":<any>,\"seq\":<int>,\"id\"?:<...>}`.\n  The `id` is echoed only when the sender supplied one. The **sender is excluded**\n  from the fan-out (echo suppression): it already holds its own input and predicts\n  locally, so re-delivering its own frame would be redundant. A receiver reads\n  `id` (when present) to reconcile a frame it can attribute; `seq` is the room's\n  authoritative order.\n- On a frame the server will not relay it answers the SENDER with `game-denied`\n  and relays nothing. `reason` is one of:\n\n  | Reason | When |\n  |---|---|\n  | `FORBIDDEN` | The connection holds no publish grant (never granted, or revoked). |\n  | `INVALID` | The connection is granted but the frame was malformed (a non-string `event`). |\n\n  The frame's `id` is echoed on `game-denied` when present, so a client can tie\n  the rejection to the input it sent. A well-behaved client stops sending `game`\n  frames after a `FORBIDDEN` until it re-joins.\n",
+				"ours": "| `game` | c->s | `{\"type\":\"game\",\"event\":\"<string>\",\"data\":<any>,\"id\"?:<number\\|string>}` |\n| `game-denied` | s->c | `{\"type\":\"game-denied\",\"reason\":\"<string>\",\"id\"?:<number\\|string>}` |\n\n- The `game` frame carries **no topic**. The server derives the destination from\n  the connection's *publish grant* - a single topic bound server-side (typically\n  at join, once the connection is authorized for the room). A client therefore\n  cannot publish to a room it was not granted, and cannot spoof a topic. A\n  connection holds at most one grant (one room per socket); binding a second topic\n  replaces the first.\n- `event` is a string; `data` is any JSON value (or `null`); `id` is an OPTIONAL\n  client-chosen input id (a finite number or string) the client attaches to correlate\n  the server's fan-out back to its own local prediction.\n- On a valid granted frame the server stamps a monotonic per-room `seq` (the\n  session-home sequencer, section 7) and fans the frame out to the room's other\n  subscribers as an ordinary **data-event** (section 4):\n  `{\"topic\":\"<grant>\",\"event\":\"<string>\",\"data\":<any>,\"seq\":<int>,\"id\"?:<...>}`.\n  The `id` is echoed only when the sender supplied one. The **sender is excluded**\n  from the fan-out (echo suppression): it already holds its own input and predicts\n  locally, so re-delivering its own frame would be redundant. A receiver reads\n  `id` (when present) to reconcile a frame it can attribute; `seq` is the room's\n  authoritative order.\n- On a frame the server will not relay it answers the SENDER with `game-denied`\n  and relays nothing. `reason` is one of:\n\n  | Reason | When |\n  |---|---|\n  | `FORBIDDEN` | The connection holds no publish grant (never granted, or revoked). |\n  | `INVALID` | A supplied `id` is neither a finite number nor a string, the granted event name is empty, exceeds 256 UTF-16 code units, or contains a quote, backslash, code unit below U+0020 or unpaired surrogate, or the granted payload cannot be serialized. A non-string event also receives this denial. |\n\n  A valid `id` is echoed on `game-denied`. An invalid id is omitted. A client can tie\n  the rejection to the input it sent. A well-behaved client stops sending `game`\n  frames after a `FORBIDDEN` until it re-joins.\n"
 			}
 		]
 	},
@@ -827,25 +831,7 @@
 		"file": "src/runtime/handler/envelope-cache.js"
 	},
 	{
-		"file": "src/runtime/handler/game-ingress.js",
-		"adaptations": [
-			{
-				"lead": "import { decodeValue, encodeValue } from '../wire-value.js';",
-				"ours": "import { CompactValueLimitError, decodeValue, encodeValue } from '../wire-value.js';"
-			},
-			{
-				"lead": " * @returns {Uint8Array}\n */\nexport function encodeGameFanoutPayload(event, data, id) {\n\treturn encodeValue(id === undefined ? [event, data] : [event, data, id]);\n}",
-				"ours": " * @returns {Uint8Array | null} null selects the existing JSON envelope\n */\nexport function encodeGameFanoutPayload(event, data, id) {\n\ttry { return encodeValue(id === undefined ? [event, data] : [event, data, id]); }\n\tcatch (error) {\n\t\tif (error instanceof CompactValueLimitError) return null;\n\t\tthrow error;\n\t}\n}"
-			},
-			{
-				"lead": "import { registerIngress } from './ingress.js';\nimport { CompactValueLimitError, decodeValue, encodeValue } from '../wire-value.js';\nimport { WS_PUBLISH_GRANT } from '../utils.js';\nimport { workerData } from 'node:worker_threads';\n\n",
-				"ours": "import { registerIngress } from './ingress.js';\nimport { CompactValueLimitError, decodeValue, encodeValue } from '../wire-value.js';\nimport { WS_PUBLISH_GRANT, WS_TOPIC_IDS } from '../utils.js';\nimport { retireWireId } from '../wire.js';\nimport { workerData } from 'node:worker_threads';\n\n"
-			},
-			{
-				"lead": "\tregisterIngress(GAME_INGRESS_KIND, { decode: (payload) => decodeGameFrame(payload), route: routeGameFrame });\n}\n",
-				"ours": "\tregisterIngress(GAME_INGRESS_KIND, { decode: (payload) => decodeGameFrame(payload), route: routeGameFrame });\n}\n\nexport function gameRoomUsesJson(ud, topic, seq = Infinity) {\n\tconst slot = ud[WS_TOPIC_IDS];\n\tif (!slot?.hasGameDrop) return false;\n\tconst entry = slot.byName.get(topic);\n\treturn entry?.gameJson === true && seq > entry.firstDrop;\n}\n\n// The wire-id table already lives for this connection. The failed room\n// occupies its original entry even if a failed announce retired the id.\nexport function markGameRoomJson(ud, topic, seq) {\n\tconst slot = ud[WS_TOPIC_IDS];\n\tif (!slot) return; // A delayed transport receipt can arrive after close.\n\tslot.hasGameDrop = true;\n\tconst entries = slot.byName;\n\tconst prior = entries.get(topic);\n\t// A later offer may be refused while an earlier one is still held.\n\tif (prior?.gameJson) prior.firstDrop = Math.min(prior.firstDrop, seq);\n\telse entries.set(topic, { id: prior ?? null, gameJson: true, firstDrop: seq });\n}\n\n// No compact frame may use a binding whose announcement failed, including\n// the very first room sequence already queued behind that announcement.\nexport function gameAnnouncementReceipt(ud, topic, id) {\n\treturn { onDrop() {\n\t\tretireWireId(ud, WS_TOPIC_IDS, topic, id);\n\t\tmarkGameRoomJson(ud, topic, 0);\n\t} };\n}\n\nexport function gameDeliveryReceipt(ud, topic, seq, envelope) {\n\treturn {\n\t\tgameEnvelope: envelope,\n\t\tuseGameEnvelope: () => gameRoomUsesJson(ud, topic, seq),\n\t\tonDrop: () => markGameRoomJson(ud, topic, seq)\n\t};\n}\n"
-			}
-		]
+		"file": "src/runtime/handler/game-ingress.js"
 	},
 	{
 		"file": "src/runtime/handler/ingress.js",
@@ -2439,6 +2425,18 @@
 			{
 				"lead": "\t\tif (prefixResult.denial !== null) return prefixResult.denial;\n\t\tif (isSubscriptionSettled(wrapped)) return 'FORBIDDEN';\n\t\tconst hookTopic = prefixResult.topic;\n\t\tconst batchDenials = await runSubscribeBatchHookV(wrapped, [hookTopic]);\n\t\tif (batchDenials !== null) {\n\t\t\treturn batchDenials[hookTopic] ?? null;\n\t\t}\n\t\treturn await runSubscribeHookV(wrapped, hookTopic);\n\t}\n\n\t/**\n",
 				"ours": "\t\tif (prefixResult.denial !== null) return prefixResult.denial;\n\t\tif (isSubscriptionSettled(wrapped)) return 'FORBIDDEN';\n\t\tconst hookTopic = prefixResult.topic;\n\t\tconst authorizationOnly = lane === 'observer' ? true : undefined;\n\t\tconst batchDenials = await runSubscribeBatchHookV(wrapped, [hookTopic], authorizationOnly);\n\t\tif (batchDenials !== null) {\n\t\t\treturn batchDenials[hookTopic] ?? null;\n\t\t}\n\t\treturn await runSubscribeHookV(wrapped, hookTopic, authorizationOnly);\n\t}\n\n\t/**\n"
+			},
+			{
+				"lead": "import { registerGameIngress } from './runtime/handler/game-ingress.js';",
+				"ours": "import { registerGameIngress, relayClientGame, prepareGamePublish } from './runtime/handler/game-ingress.js';"
+			},
+			{
+				"lead": "\tconst runGameApplicationWorkV = (wrapped, context) => {\n\t\tconst msg = context.msg;\n\t\tconst gud = wrapped.getUserData();\n\t\tconst grantTopic = gud?.[WS_PUBLISH_GRANT];\n\t\tif (!grantTopic || typeof msg.event !== 'string') {\n\t\t\tconst reason = grantTopic ? 'INVALID' : 'FORBIDDEN';\n\t\t\tconst denied = msg.id === undefined\n\t\t\t\t? JSON.stringify({ type: 'game-denied', reason })\n\t\t\t\t: JSON.stringify({ type: 'game-denied', reason, id: msg.id });\n\t\t\t// A denial the client's frame bought: charged to the control budget\n\t\t\t// through the wrapper-aware sender, as on the binary lane.\n\t\t\tsendControlWrappedV(wrapped, denied);\n\t\t\treturn;\n\t\t}\n\t\tcontext.platform.publishGame(wrapped, grantTopic, msg.event, msg.data, msg.id);\n\t};\n",
+				"ours": "\tconst runGameApplicationWorkV = (wrapped, context) => {\n\t\tconst grantTopic = wrapped.getUserData()?.[WS_PUBLISH_GRANT];\n\t\treturn relayClientGame(wrapped, context.platform, true, grantTopic, context.msg, sendControlWrappedV);\n\t};\n"
+			},
+			{
+				"lead": "\tfunction captureGamePublish(topic, event, data, id) {\n\t\tconst body = '{\"topic\":' + esc(topic) + ',\"event\":' + esc(event) + ',\"data\":' + envelopeData(data);\n\t\tconst idTail = id == null ? '' : ',\"id\":' + envelopeData(id);\n\t\treturn { body, idTail };\n\t}\n\n",
+				"ours": "\tfunction captureGamePublish(topic, event, data, id) {\n\t\tconst prefix = '{\"topic\":' + esc(topic) + ',\"event\":' + esc(event) + ',\"data\":';\n\t\treturn prepareGamePublish(prefix, event, data, id, false);\n\t}\n\n"
 			}
 		]
 	},
@@ -5344,7 +5342,13 @@
 		]
 	},
 	{
-		"file": "test/game-room-fallback-real.test.js"
+		"file": "test/game-room-fallback-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tit.each(['refused', 'announce', 'queued', 'held-refusal', 'held-success'])('%s keeps each room and subscriber independent', async mode => {\n",
+				"ours": "\t\tit('preserves the next sequence when compact serialization cannot read a value', async () => {\n\t\t\tconst topic = 'game-room-serialization';\n\t\t\tconst json = await connect(server.url);\n\t\t\tconst compact = await connect(server.url);\n\t\t\ttry {\n\t\t\t\tcompact.send({ type: 'hello', caps: ['game.fanout:1'] });\n\t\t\t\tfor (const peer of [json, compact]) {\n\t\t\t\t\tpeer.send({ type: 'subscribe', topic, ref: 1 });\n\t\t\t\t\tawait until(() => peer.records.some(frame => frame.type === 'subscribed' && frame.ref === 1));\n\t\t\t\t}\n\t\t\t\tjson.send({ type: 'game-fallback-probe', topic, mode: 'serialization' });\n\t\t\t\tawait until(() => json.records.some(frame => frame.event === 'probe-finished') && compact.events.length > 0);\n\t\t\t\texpect(json.events).toEqual([[topic, 1, 'move', { ok: true }, 'json']]);\n\t\t\t\texpect(compact.events).toEqual([[topic, 1, 'move', { ok: true }, 'binary']]);\n\t\t\t\texpect(json.records.find(frame => frame.event === 'probe-finished').data).toEqual({\n\t\t\t\t\terrorName: 'TypeError', result: { seq: 1, delivered: 2 }\n\t\t\t\t});\n\t\t\t} finally {\n\t\t\t\tjson.ws.terminate();\n\t\t\t\tcompact.ws.terminate();\n\t\t\t}\n\t\t});\n\n\t\tit.each(['refused', 'announce', 'queued', 'held-refusal', 'held-success'])('%s keeps each room and subscriber independent', async mode => {\n"
+			}
+		]
 	},
 	{
 		"file": "test/fixture/src/hooks.ws.delivery-auth.js"
@@ -5353,7 +5357,13 @@
 		"file": "test/fixture/src/hooks.ws.delivery-reentrant.js"
 	},
 	{
-		"file": "test/fixture/src/lib/server/game-fallback-probe.js"
+		"file": "test/fixture/src/lib/server/game-fallback-probe.js",
+		"adaptations": [
+			{
+				"lead": "\tconst original = ws.send;\n",
+				"ours": "\tif (mode === 'serialization') {\n\t\tlet errorName;\n\t\ttry {\n\t\t\tplatform.publishGame(null, topic, 'move', {\n\t\t\t\ttoJSON() { return { ok: true }; },\n\t\t\t\tget unavailable() { throw new Error('Value unavailable'); }\n\t\t\t});\n\t\t} catch (error) {\n\t\t\terrorName = error.name;\n\t\t}\n\t\tconst result = platform.publishGame(null, topic, 'move', { ok: true });\n\t\tplatform.send(ws, 'control', 'probe-finished', { errorName, result });\n\t\treturn;\n\t}\n\tconst original = ws.send;\n"
+			}
+		]
 	},
 	{
 		"file": "test/fixture/src/lib/server/policy-publication-check.js"
@@ -5473,6 +5483,15 @@
 			{
 				"lead": "\t\t\t], { onCommit: (c) => pbSlowCall.push(c.index) })).toThrow('v-pbs-0');\n\t\t\texpect(pbSlowCall).toEqual([0, 1]);\n\t\t\texpect(pbSlowPer2).toBe(1);\n\n\t\t\t// Deferred publishBatched option snapshot under authorizeDelivery.\n\t\t\tconst deferredCommits = [];\n\t\t\tconst mutableOpts = { compress: true, onCommit: (c) => deferredCommits.push(c.index) };\n",
 				"ours": "\t\t\t], { onCommit: (c) => pbSlowCall.push(c.index) })).toThrow('v-pbs-0');\n\t\t\texpect(pbSlowCall).toEqual([0, 1]);\n\t\t\texpect(pbSlowPer2).toBe(1);\n\t\t\t// Deferred publishBatched option snapshot under authorizeDelivery.\n\t\t\tconst deferredCommits = [];\n\t\t\tconst mutableOpts = { compress: true, onCommit: (c) => deferredCommits.push(c.index) };\n"
+			}
+		]
+	},
+	{
+		"file": "test/message-work-boundary.test.js",
+		"adaptations": [
+			{
+				"lead": "let uWS = null;\ntry { uWS = (await import('uWebSockets.js')).default; } catch { uWS = null; }\nif (!uWS && (process.env.REQUIRE_UWS === '1' || process.env.CI === 'true')) {\n\tthrow new Error('uWebSockets.js is not installed; this suite would skip and report PASSED.');\n}\n\ndescribe.skipIf(!uWS)(",
+				"ours": "describe("
 			}
 		]
 	}
