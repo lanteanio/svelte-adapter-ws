@@ -2921,10 +2921,20 @@ export async function createTestServer(options = {}) {
 			esc(event);
 			const key = coalesceKey == null ? '' : '' + coalesceKey;
 			if (!onPublishT) {
-				if (onCommit !== undefined) onCommit({ relayed: false });
+				if (onCommit !== undefined) {
+					if (deliveryAuthorization.deciding) deliveryAuthorization.deferOperation(() => onCommit({ relayed: false }));
+					else onCommit({ relayed: false });
+				}
 				return false;
 			}
 			const json = envelopeData(data);
+			if (deliveryAuthorization.deciding) {
+				deliveryAuthorization.deferOperation(() => {
+					onPublishT({ kind: 'coalesced', topic, event, key, json });
+					if (onCommit !== undefined) onCommit({ relayed: true });
+				});
+				return true;
+			}
 			onPublishT({ kind: 'coalesced', topic, event, key, json });
 			if (onCommit !== undefined) onCommit({ relayed: true });
 			return true;

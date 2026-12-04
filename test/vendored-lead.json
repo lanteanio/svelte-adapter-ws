@@ -173,7 +173,7 @@
 		"src/runtime/handler/wire-fanout.js": "1eeadb5",
 		"test/wire-codec-payload.test.js": "1eeadb5",
 		"test/helpers/wire-codec-payload-runner.js": "1eeadb5",
-		"src/runtime/utils/epoch.js": "9d8bf780",
+		"src/runtime/utils/epoch.js": "1721c26a",
 		"test/publish-serialization-real.test.js": "cf2347e",
 		"src/runtime/wire.js": "08361404",
 		"src/runtime/handler/wire-state.js": "0fa9803",

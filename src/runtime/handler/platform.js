@@ -431,6 +431,25 @@ function publishAuthorized(topic, event, data, options, seqOption, relayOption, 
 	}
 }
 
+function finishStatefulWireBatch(relayed, onCommit, topic, event, wire, envelopes, datas, seqs, entrySeqs, compressIntent) {
+	const count = envelopes.length;
+	/** @type {boolean | boolean[]} */
+	let entryRelayed = false;
+	if (relayed) {
+		if (onCommit !== undefined) entryRelayed = new Array(count);
+		const relayCap = wire && typeof wire.capability === 'string' && getWireCodec(wire.capability)
+			? wire.capability
+			: undefined;
+		const relayEvent = relayCap !== undefined ? event : undefined;
+		for (let i = 0; i < count; i++) {
+			const committed = batchRelay(topic, envelopes[i], compressIntent, seqs[i] === 0 ? null : seqs[i], relayCap,
+				relayEvent, relayCap !== undefined ? datas[i] : undefined, onCommit !== undefined);
+			if (onCommit !== undefined) /** @type {boolean[]} */ (entryRelayed)[i] = committed;
+		}
+	}
+	if (onCommit !== undefined) reportBatchCommits(onCommit, count, datas, entrySeqs, entryRelayed);
+}
+
 function publishNow(topic, event, data, options, seqOption, relayOption, compressOption, jitterOption, onCommit) {
 	// Egress recipients are the topic's local subscribers, read once per
 	// logical publish; the ceiling decision runs BEFORE the sequence is
@@ -451,7 +470,7 @@ function publishNow(topic, event, data, options, seqOption, relayOption, compres
 
 	// Serialize before stamping: a refused value must not consume a sequence
 	// number or raise the recovery watermark for a frame that never existed.
-	const body = preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data));
+	const body = (options == null ? undefined : preparedBatchBody(options)) ?? (envelopePrefix(topic, event) + envelopeData(data));
 	const seq = stampSeqValue(seqOption, topicSeqs, topic, seqBound);
 	// Track the highest observed seq for this topic. An explicit numeric
 	// authority takes the monotone-max guard, because several workers can
@@ -1352,7 +1371,7 @@ export const platform = {
 		const operation = deliveryAuthorization.begin();
 		try {
 			const firstTopic = messages[0].topic;
-			const bodies = deferredBodies(messages);
+			const bodies = operation ? deferredBodies(messages) : undefined;
 			let allSameTopic = true;
 			for (let i = 1; i < messages.length; i++) {
 				if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
@@ -1370,7 +1389,7 @@ export const platform = {
 				// recipient count here (the paths differ only in dispatch), and a
 				// tenant decides once on everything it owns in the batch.
 				if (egressGate.armed && !admitBatchEgress(messages, null)) return;
-				const prepared = prepareBatchPublications(messages, (topic, event, data) => envelopePrefix(topic, event) + envelopeData(data));
+				const prepared = prepareBatchPublications(messages, (topic, event, data) => envelopePrefix(topic, event) + envelopeData(data), operation);
 				/** @type {unknown[] | null} */
 				let commitErrors = null;
 				// Slow-path fallback: per-event publish() so small / disjoint batch
@@ -1549,7 +1568,7 @@ export const platform = {
 		}
 		const operation = deliveryAuthorization.begin();
 		try {
-			const bodies = deferredBodies(messages);
+			const bodies = operation ? deferredBodies(messages) : undefined;
 			if (bodies) {
 				for (let i = 0; i < messages.length; i++) rememberPreparedBody(snapshots[i] ??= {}, bodies[i]);
 			}
@@ -1637,7 +1656,7 @@ export const platform = {
 					payload = wire.encode(event, data);
 				}
 			}
-			if (payload == null) return sendDirectJson(ws, ud, topic, event, data, seq, compress, preparedBatchBody(options));
+			if (payload == null) return sendDirectJson(ws, ud, topic, event, data, seq, compress, operation ? preparedBatchBody(options) : undefined);
 			if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
 			const id = ensureWireId(ws, ud, topic);
 			if (id === -1) {
@@ -1645,7 +1664,7 @@ export const platform = {
 				// topic's numeric id, so binary for this capability is permanently
 				// undecodable here. JSON for this frame + poison.
 				poisonWireState(ws, ud, wire.capability);
-				return sendDirectJson(ws, ud, topic, event, data, seq, compress, preparedBatchBody(options));
+				return sendDirectJson(ws, ud, topic, event, data, seq, compress, operation ? preparedBatchBody(options) : undefined);
 			}
 			// The frame slot carries 0 for "no seq", which is the wire's own
 			// spelling for absent - not a stamped zero.
@@ -1705,7 +1724,7 @@ export const platform = {
 		const operation = deliveryAuthorization.begin();
 		try {
 			const count = entries.length;
-			const bodies = deferredBodies(entries);
+			const bodies = operation ? deferredBodies(entries) : undefined;
 			// A stateless codec gains nothing from a batched walk (encode-once
 			// already amortizes it) - route through the per-entry path unchanged.
 			if (!wire || !wire.state) {
@@ -1947,23 +1966,6 @@ export const platform = {
 			// Cross-worker relay and commit report run AFTER the fan-out walk so a
 			// codec exception inside the walk propagates with neither.
 			const relayed = !!(parentPort && !(opts && opts.relay === false));
-			const finishStatefulBatch = () => {
-				/** @type {boolean | boolean[]} */
-				let entryRelayed = false;
-				if (relayed) {
-					if (onCommit !== undefined) entryRelayed = new Array(count);
-					const relayCap = wire && typeof wire.capability === 'string' && getWireCodec(wire.capability)
-						? wire.capability
-						: undefined;
-					const ev = relayCap !== undefined ? event : undefined;
-					for (let i = 0; i < count; i++) {
-						const committed = batchRelay(topic, envelopes[i], compressIntent, seqs[i] === 0 ? null : seqs[i], relayCap,
-							ev, relayCap !== undefined ? datas[i] : undefined, onCommit !== undefined);
-						if (onCommit !== undefined) /** @type {boolean[]} */ (entryRelayed)[i] = committed;
-					}
-				}
-				if (onCommit !== undefined) reportBatchCommits(onCommit, count, datas, entrySeqs, entryRelayed);
-			};
 			// Resume cutover in flight: hold the per-entry JSON envelopes a caps-less
 			// resuming subscriber would receive from this stateful batch.
 			if (resumeBuffers.size > 0) {
@@ -1982,12 +1984,12 @@ export const platform = {
 					counters.publishOutcomeHook?.((walked & FANOUT_REACHED) !== 0);
 					if ((walked & FANOUT_SENT) !== 0) sent = true;
 				}
-				finishStatefulBatch();
+				finishStatefulWireBatch(relayed, onCommit, topic, event, wire, envelopes, datas, seqs, entrySeqs, compressIntent);
 				return sent || relayed;
 			}
 			const subscribers = subscribersOf(topic);
 			if (!subscribers) {
-				finishStatefulBatch();
+				finishStatefulWireBatch(relayed, onCommit, topic, event, wire, envelopes, datas, seqs, entrySeqs, compressIntent);
 				return relayed;
 			}
 			const capable = capCounts.has(wire?.capability);
@@ -2054,7 +2056,7 @@ export const platform = {
 				});
 				if (result !== 3) delivered = true;
 			}
-			finishStatefulBatch();
+			finishStatefulWireBatch(relayed, onCommit, topic, event, wire, envelopes, datas, seqs, entrySeqs, compressIntent);
 			return delivered || relayed;
 		} finally {
 			deliveryAuthorization.finish(operation);
@@ -2101,7 +2103,7 @@ export const platform = {
 		try {
 			const compress = WS_COMPRESSION_ON && Boolean(options && options.compress === true);
 			const count = entries.length;
-			const bodies = deferredBodies(entries);
+			const bodies = operation ? deferredBodies(entries) : undefined;
 			// `source` is the pinned payload array once one exists, and null while it
 			// does not - this walk then reads the caller's entry as it reaches it.
 			// Pinning protects what has already been BUILT, and a JSON-only send
