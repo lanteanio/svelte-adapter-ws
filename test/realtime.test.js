@@ -305,7 +305,7 @@ describe('connection lifecycle', () => {
 		client.close();
 	});
 
-	it('settles a request on a peer-closed socket at once, saying the frame could not be sent', async () => {
+	it('settles a request on a peer-closed socket at once, saying the frame was never sent', async () => {
 		const asker = connect();
 		await asker.open();
 		asker.send({ type: 'subscribe', topic: 'answers', ref: 1 });
@@ -320,7 +320,7 @@ describe('connection lifecycle', () => {
 		const result = await asker.next((f) => f.topic === 'answers' && f.event === 'last');
 		// Rejected at the send, not by the 5 s timer: the socket's userData
 		// survives its close, so the entry is made and the send is what refuses.
-		expect(result.data.error).toContain('connection closed; the request frame could not be sent');
+		expect(result.data.error).toContain('connection closed; the request frame was never sent');
 		expect(result.data.ms).toBeLessThan(2000);
 		asker.close();
 	});

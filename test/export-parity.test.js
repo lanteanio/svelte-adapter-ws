@@ -27,6 +27,7 @@ const ours = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'
 const LEAD_META = readLeadAtPin(['package.json', 'README.md']);
 const leadPkg = LEAD_META.get('package.json');
 const leadReadme = LEAD_META.get('README.md');
+const DELIVERY_TYPE_REVISION = 'b094e676c57326555f1ff82dcedbfc15ec3034dd';
 
 // A subpath with both targets pinned at one lead revision takes its package
 // and catalog declarations from that revision as well. This covers new
@@ -414,6 +415,17 @@ describe('every subpath exposes exactly the names the lead exposes', () => {
 					: undefined;
 				const oursNames = surfaceOf(readOursBatch, condition[kind], scan, mapFollow);
 				const leadNames = surfaceOf(readLeadAtPin, lead[subpath][kind], scan, mapFollow);
+				if (subpath === '.' && kind === 'types') {
+					// These two names arrived together with the delivery policy API.
+					// Keep the rest of the root export comparison at its existing pin.
+					const policyTypes = leadFileAt(DELIVERY_TYPE_REVISION, 'src/index.d.ts');
+					expect(policyTypes, 'cannot read the delivery policy declarations at their pin').not.toBeNull();
+					const { names } = declaredNames(/** @type {string} */ (policyTypes));
+					for (const name of ['DeliveryAuthorizationContext', 'DeliveryAuthorizationOptions']) {
+						expect(names.has(name), name + ' missing from the lead delivery API').toBe(true);
+						leadNames.add(name);
+					}
+				}
 				expect(
 					[...leadNames].filter((name) => !oursNames.has(name)).sort(),
 					`the lead exposes these on ${subpath} and this package does not; an app ` +

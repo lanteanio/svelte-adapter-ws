@@ -123,7 +123,10 @@ describe('every stamping lane records what it stamped', () => {
 	});
 
 	it('the game lane records what it stamped', () => {
-		const body = block(platform, '\tpublishGame(', '\n\t/**');
+		const entry = block(platform, '\tpublishGame(', '\n\tget assertions');
+		expect(entry).toContain('return publishGameToRoom(senderWs, topic, event, data, id, null);');
+		expect(entry).toContain('deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));');
+		const body = block(platform, 'function publishGameToRoom(', '\nexport const platform');
 		expect(body).toContain('if (seq !== null) recordStampedSeen(maxSeenSeq, topic, seq, seqBound);');
 	});
 });
