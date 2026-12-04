@@ -226,7 +226,28 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 
 	it('preserves unshifted bytes ahead of later reads', async () => {
 		let server;
-		onSocket.push((socket) => { server = socket; });
+		let queueOnNativeRead = false;
+		let queuedAtRead;
+		const injected = Buffer.from(request('/injected'), 'latin1');
+		onSocket.push((socket) => {
+			server = socket;
+			if (process.platform === 'win32') return;
+			const callback = Object.getOwnPropertySymbols(socket).find((symbol) => symbol.description === 'kBufferCb');
+			const nativeRead = socket[callback];
+			if (typeof nativeRead !== 'function') return;
+			socket[callback] = function (length, buffer) {
+				if (queueOnNativeRead) {
+					queueOnNativeRead = false;
+					// Queue the bytes after the real read arrives, before the
+					// adapter delivers it. The next tick has not drained them.
+					this.pause();
+					this.unshift(injected);
+					this.resume();
+					queuedAtRead = { bytes: this.readableLength, flowing: this.readableFlowing };
+				}
+				return nativeRead.call(this, length, buffer);
+			};
+		});
 		const received = await new Promise((resolve, reject) => {
 			const client = secure ? tls.connect({ host: '127.0.0.1', port: runtime.port, rejectUnauthorized: false }) : net.connect(runtime.port, '127.0.0.1');
 			const bodies = [];
@@ -245,7 +266,8 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 					bodies.push(head[0] + ' ' + pending.slice(end + 4, end + 4 + length));
 					pending = pending.slice(end + 4 + length);
 					if (bodies.length === 1) {
-						server.unshift(Buffer.from(request('/injected'), 'latin1'));
+						if (process.platform === 'win32') server.unshift(injected);
+						else queueOnNativeRead = true;
 						client.write(request('/after'));
 					} else if (bodies.length === 3) {
 						clearTimeout(deadline);
@@ -257,6 +279,7 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 			});
 		});
 		expect(received).toEqual(['HTTP/1.1 200 OK /first', 'HTTP/1.1 200 OK /injected', 'HTTP/1.1 200 OK /after']);
+		if (process.platform !== 'win32') expect(queuedAtRead).toEqual({ bytes: injected.length, flowing: true });
 	});
 
 	it('clears the HTTP handler on upgrade and rebinds after a declined upgrade', async () => {
