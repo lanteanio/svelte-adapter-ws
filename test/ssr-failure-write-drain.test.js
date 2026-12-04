@@ -1,37 +1,41 @@
 import { once } from 'node:events';
 import { connect } from 'node:net';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
 
-it('drains queued transport writes when a later SSR source error cuts the body', async () => {
-	const payload = buildRuntime({
-		serverSource: `
-			export class Server {
-				async init() {}
-				async respond(request) {
-					if (new URL(request.url).pathname !== '/late-failure') return new Response('ready');
-					const encoder = new TextEncoder();
-					let chunk = 0;
-					return new Response(new ReadableStream({
-						async pull(controller) {
-							await new Promise((resolve) => setImmediate(resolve));
-							if (chunk === 0) controller.enqueue(encoder.encode('first|'));
-							else if (chunk === 1) controller.enqueue(encoder.encode('second|'));
-							else controller.error(new Error('response source stopped'));
-							chunk++;
-						}
-					}));
+const serverSource = `
+	export class Server {
+		async init() {}
+		async respond(request) {
+			if (new URL(request.url).pathname !== '/late-failure') return new Response('ready');
+			const encoder = new TextEncoder();
+			let chunk = 0;
+			return new Response(new ReadableStream({
+				async pull(controller) {
+					await new Promise((resolve) => setImmediate(resolve));
+					if (chunk === 0) controller.enqueue(encoder.encode('first|'));
+					else if (chunk === 1) controller.enqueue(encoder.encode('second|'));
+					else controller.error(new Error('response source stopped'));
+					chunk++;
 				}
-			}
-		`
-	});
+			}));
+		}
+	}
+`;
+
+async function withQueuedFailure(verify, configureRuntime) {
+	const payload = buildRuntime({ serverSource });
 	const releaseWrites = Promise.withResolvers();
 	let runtime;
 	let client;
+	let cleanupRuntime;
 	let transport;
 	let heldWrites = 0;
 	try {
 		runtime = await bootRuntime(payload);
+		cleanupRuntime = await configureRuntime?.(payload.dir);
 		runtime.handler.server.prependOnceListener('connection', (socket) => {
 			transport = socket;
 			// Hold the native writer with the actual response bytes still in the
@@ -54,6 +58,18 @@ it('drains queued transport writes when a later SSR source error cuts the body',
 		expect(heldWrites).toBeGreaterThan(0);
 		expect(transport.writableLength).toBeGreaterThan(0);
 		expect(transport.destroyed).toBe(false);
+		await verify({ chunks, closed, releaseWrites, transport });
+	} finally {
+		cleanupRuntime?.();
+		releaseWrites.resolve();
+		client?.destroy();
+		try { await runtime?.close(); }
+		finally { await payload.cleanup(); }
+	}
+}
+
+it('drains queued transport writes when a later SSR source error cuts the body', async () => {
+	await withQueuedFailure(async ({ chunks, closed, releaseWrites }) => {
 		releaseWrites.resolve();
 		await closed;
 		const response = Buffer.concat(chunks).toString();
@@ -79,10 +95,36 @@ it('drains queued transport writes when a later SSR source error cuts the body',
 			offset = end + 2;
 		}
 		expect(partialBody.join('')).toBe('first|second|');
-	} finally {
-		releaseWrites.resolve();
-		client?.destroy();
-		try { await runtime?.close(); }
-		finally { await payload.cleanup(); }
-	}
+	});
+}, 15000);
+
+it('destroys the stalled transport when the post-failure drain deadline expires', async () => {
+	const deadlines = [];
+	let deadlineUnrefed = false;
+	let deadlineCleared = false;
+	const handle = { unref() { deadlineUnrefed = true; } };
+	await withQueuedFailure(async ({ closed, transport }) => {
+		expect(deadlines).toHaveLength(1);
+		expect(deadlineUnrefed).toBe(true);
+		// Keep the real write stalled when the runtime's 30-second timer fires.
+		deadlines[0]();
+		await expect.poll(() => transport.destroyed, { timeout: 1000 }).toBe(true);
+		await closed;
+		await expect.poll(() => deadlineCleared).toBe(true);
+	}, async (dir) => {
+		const { getRuntimeEnv, setRuntimeEnv, resetRuntimeEnv } = await import(pathToFileURL(join(dir, 'runtime.js')).href);
+		const nativeTimers = getRuntimeEnv().timers;
+		setRuntimeEnv({ timers: {
+			set(callback, ms, ...args) {
+				if (ms !== 30_000) return nativeTimers.set(callback, ms, ...args);
+				deadlines.push(() => callback(...args));
+				return handle;
+			},
+			clear(timer) {
+				if (timer === handle) deadlineCleared = true;
+				else nativeTimers.clear(timer);
+			}
+		} });
+		return resetRuntimeEnv;
+	});
 }, 15000);
