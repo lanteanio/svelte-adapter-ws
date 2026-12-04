@@ -282,6 +282,8 @@
 		"src/plugins/smooth/codec.js": "08361404",
 		"test/smooth-codec.test.js": "08361404",
 		"test/wire-value.test.js": "08361404",
-		"test/game-fanout.test.js": "e21d049c"
+		"test/game-fanout.test.js": "e21d049c",
+		"src/plugins/groups/client.js": "7a46e32d",
+		"test/replay-caller-seq.test.js": "fd65dd42"
 	}
 }

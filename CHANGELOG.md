@@ -18,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its connection and topic stores.
 - Clients that negotiate `liveness:1` can detect a quiet connection whose
   network path has failed and reconnect with resume.
+- Replay buffers can use caller-supplied sequence numbers through
+  `replay.publish(..., { seq })`. The first publish selects the numbering mode
+  for the topic generation. Other keys in the options argument now throw.
 
 - SvelteKit 3 build and development support. The peer range accepts
   `@sveltejs/kit` 3, the adapter can be passed to `sveltekit()` in the Vite

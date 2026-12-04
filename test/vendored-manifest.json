@@ -447,6 +447,10 @@
 			{
 				"lead": "in svelte-adapter-ws-extensions) emits",
 				"ours": "in svelte-adapter-uws-extensions) emits"
+			},
+			{
+				"lead": "import { writable } from 'svelte/store';",
+				"ours": "import { clientWritable as writable } from '../../client-store.js';"
 			}
 		]
 	},
@@ -524,13 +528,7 @@
 		"file": "src/plugins/replay/client.d.ts"
 	},
 	{
-		"file": "src/plugins/replay/client.js",
-		"adaptations": [
-			{
-				"lead": "import { clientWritable as writable } from '../../client-store.js';",
-				"ours": "import { writable } from 'svelte/store';"
-			}
-		]
+		"file": "src/plugins/replay/client.js"
 	},
 	{
 		"file": "src/plugins/replay/server.d.ts",
@@ -4351,5 +4349,14 @@
 	},
 	{
 		"file": "test/game-fanout.test.js"
+	},
+	{
+		"file": "test/replay-caller-seq.test.js",
+		"adaptations": [
+			{
+				"lead": "\tconst server = await createTestServer();\n\tconst replay = createReplay({ size: 10 });\n\t// A delivery policy runs while the outer frame is delivered, inside\n\t// platform.publish, and publishes again through the same buffer.\n\tserver.platform.authorizeDelivery((_ws, delivery) => {\n\t\tif (delivery.event === 'outer' && delivery.topic === 'chat') replay.publish(server.platform, 'chat', 'inner', 2);\n\t\tif (delivery.event === 'outer' && delivery.topic === 'feed') replay.publish(server.platform, 'feed', 'inner', 2, { seq: 11 });\n\t\treturn true;\n\t});\n\tconst ws = new WebSocket(server.wsUrl);\n\t/** @type {any[]} */\n",
+				"ours": "\tconst server = await createTestServer();\n\tconst replay = createReplay({ size: 10 });\n\tconst publish = server.platform.publish.bind(server.platform);\n\tserver.platform.publish = (topic, event, data, options) => {\n\t\tconst delivered = publish(topic, event, data, options);\n\t\tif (event === 'outer' && topic === 'chat') replay.publish(server.platform, 'chat', 'inner', 2);\n\t\tif (event === 'outer' && topic === 'feed') replay.publish(server.platform, 'feed', 'inner', 2, { seq: 11 });\n\t\treturn delivered;\n\t};\n\tconst ws = new WebSocket(server.wsUrl);\n\t/** @type {any[]} */\n"
+			}
+		]
 	}
 ]

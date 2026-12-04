@@ -283,6 +283,20 @@ the `upgrade()` hook and stashed on the socket via `ws.getUserData()`. Your
 `message()` handler reads that identity, decides whether the action is allowed,
 and only then invokes the plugin.
 
+#### Replay hooks and caller sequence numbers
+
+Export `const { message } = replay.hooks` from `src/hooks.ws.js` when replay
+owns the message hook. A shared hook can dispatch a replay frame through
+`replay.handleReplay(ws, topic, since, platform, reqId, epoch)`. Let that
+helper wait for pending subscriptions. `ws.isSubscribed()` alone cannot tell
+whether the subscription has settled. Refusals arrive on `__replay:{topic}`
+as `denied` events whose `data.code` describes the refusal.
+
+`replay.publish(platform, topic, event, data, { seq })` can use the sequence
+number assigned by your source. The first publish selects how the topic is
+numbered for the generation, and caller-supplied sequence numbers must
+increase. The fifth argument accepts `seq`. Other keys such as `relay` throw.
+
 ### Resume authorization
 
 The standalone `resume` frame installs no subscriptions. When your handler
