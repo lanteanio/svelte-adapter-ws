@@ -242,7 +242,7 @@
 		"src/runtime/utils/metrics.js": "59f69aea",
 		"src/observability.generated.d.ts": "d9357cf9",
 		"test/replay-subscribe-race-real.test.js": "fd65dd42",
-		"src/runtime/utils/delivery-authorization.js": "e3326f58",
+		"src/runtime/utils/delivery-authorization.js": "4a04b4420c47f12c52d52d16dcf3dcb86156bd36",
 		"src/runtime/leak-lane-rules.js": "e3326f58",
 		"test-vectors/delivery-authorization-traces.json": "01501f94dcfcc2b6300f8839103382559aee33e0",
 		"test/delivery-authorization-conformance.test.js": "01501f94dcfcc2b6300f8839103382559aee33e0",
