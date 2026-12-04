@@ -91,7 +91,7 @@ async function watchUnansweredClose(port) {
 			'',
 			''
 		].join('\r\n'));
-		const ended = await Promise.race([close.then(() => true), delay(3000, false, { ref: false })]);
+		const ended = await Promise.race([close.then(() => true), delay(1000, false, { ref: false })]);
 		expect(ended, 'the peer withheld the close echo').toBe(true);
 		expect(performance.now() - started).toBeGreaterThanOrEqual(closeDrainTimeoutMs - 20);
 		const response = Buffer.concat(chunks);
@@ -99,11 +99,17 @@ async function watchUnansweredClose(port) {
 		expect(response.subarray(0, headersEnd).toString()).toMatch(/^HTTP\/1\.1 101 /);
 		// 0x88: a complete close frame. The server payload is unmasked.
 		const reason = Buffer.from('session revoked');
+		const message = Buffer.from('before close');
 		const code = Buffer.alloc(2);
 		code.writeUInt16BE(4403);
-		expect(response.subarray(headersEnd + 4).subarray(-(reason.length + 4))).toEqual(
-			Buffer.concat([Buffer.from([0x88, reason.length + 2]), code, reason])
-		);
+		const frames = response.subarray(headersEnd + 4);
+		expect(frames[0]).toBe(0x81);
+		const welcomeEnd = frames[1] + 2;
+		expect(JSON.parse(frames.subarray(2, welcomeEnd).toString())).toMatchObject({ type: 'welcome' });
+		expect(frames.subarray(welcomeEnd)).toEqual(Buffer.concat([
+			Buffer.from([0x81, message.length]), message,
+			Buffer.from([0x88, reason.length + 2]), code, reason
+		]));
 	} finally {
 		socket.destroy();
 	}
