@@ -4459,5 +4459,14 @@
 	},
 	{
 		"file": "test/subscription-removal-observer-real.test.js"
+	},
+	{
+		"file": "test/leak-lane-rules.test.js",
+		"adaptations": [
+			{
+				"lead": "'../scripts/leak-lane.js'",
+				"ours": "'../src/runtime/leak-lane-rules.js'"
+			}
+		]
 	}
 ]

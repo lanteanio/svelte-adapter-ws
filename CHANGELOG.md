@@ -85,6 +85,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   seconds by default. The dev plugin and `createTestServer` accept the same
   setting, and `createTestServer` accepts the production backpressure settings.
 
+- The simulator exports a delivery queue reference model, portable trace
+  replay, and seeded history exploration through `createDeliveryQueueModel`,
+  `runDeliveryConformanceTrace`, and `exploreDeliveryConformance`.
+- The simulator exports the leak lane thresholds, verdict rules, and
+  self-check through `LEAK_LANE_THRESHOLDS`, `judgeLeakLane`, and
+  `judgeLeakLaneSelfCheck`.
+
 - The runtime environment reference documents `WS_DEBUG`.
 
 - Client connections expose `simulateOffline()` and `resumeOnline()` to pause and
