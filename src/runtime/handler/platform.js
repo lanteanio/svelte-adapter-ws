@@ -250,6 +250,16 @@ const FANOUT_SENT = 2;
 function fanOut(topic, envelope, excludeWs, compress) {
 	const subscribers = subscribersOf(topic);
 	if (!subscribers) return 0;
+	if (!deliveryAuthorizationArmed) return walkFanOut(subscribers, envelope, excludeWs, compress);
+	const operation = deliveryAuthorization.begin();
+	try {
+		return walkFanOut(subscribers, envelope, excludeWs, compress);
+	} finally {
+		deliveryAuthorization.finish(operation);
+	}
+}
+
+function walkFanOut(subscribers, envelope, excludeWs, compress) {
 	let sent = false;
 	let refused = false;
 	let cache = null;
@@ -303,9 +313,9 @@ function sendDirectJson(ws, ud, topic, event, data, seq, compress, body = undefi
  * @param {boolean} compress
  * @returns {boolean}
  */
-function walkSend(facade, value, binary, compress, topic = null) {
+function walkSend(facade, value, binary, compress, topic = null, cache = null) {
 	try {
-		deliveryAuthorization.send(facade, value, binary, compress, topic);
+		deliveryAuthorization.send(facade, value, binary, compress, topic, cache);
 		return true;
 	} catch {
 		counters.closedWsAborts++;
@@ -808,6 +818,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 				seq: seq ?? 0,
 				excludeWs: undefined,
 				connections: targets,
+				cache: deliveryAuthorizationArmed ? deliveryAuthorization.cache() : null,
 				ensureId: ensureWireId,
 				isPoisoned: wireStatePoisoned,
 				poison: poisonWireState,
@@ -846,6 +857,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 		// the single-encode fan-out for those clients.
 		let sharedPayload;
 		let sharedEncoded = false;
+		let envelopeCache = null;
 		/** @type {Map<number, Uint8Array> | null} */
 		let sharedFrameById = null;
 		for (const rawWs of subscribers) {
@@ -856,7 +868,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 			try { ud = /** @type {any} */ (facade).getUserData(); } catch { counters.closedWsAborts++; continue; }
 			const caps = ud[WS_CAPS];
 			if (!caps || !caps.has(wire.capability)) {
-				if (walkSend(facade, envelope, false, compress)) delivered = true;
+				if (walkSend(facade, envelope, false, compress, null, envelopeCache ??= deliveryAuthorization.cache())) delivered = true;
 				continue;
 			}
 			const state = ensureWireState(facade, ud, wire);
@@ -866,13 +878,13 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 				// poisonWireState). Checked only on this null-state branch so
 				// the per-connection hot path pays nothing for it.
 				if (wireStatePoisoned(ud, wire.capability)) {
-					if (walkSend(facade, envelope, false, compress)) delivered = true;
+					if (walkSend(facade, envelope, false, compress, null, envelopeCache ??= deliveryAuthorization.cache())) delivered = true;
 					continue;
 				}
 				// Shared encode-once at the codec's baseline schema version.
 				if (!sharedEncoded) { sharedPayload = wire.encode(event, data, null); sharedEncoded = true; }
 				if (sharedPayload == null) {
-					if (walkSend(facade, envelope, false, compress)) delivered = true;
+					if (walkSend(facade, envelope, false, compress, null, envelopeCache ??= deliveryAuthorization.cache())) delivered = true;
 					continue;
 				}
 				if (!isUint8Array(sharedPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
@@ -882,7 +894,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 					// this topic's numeric id, so binary for this capability is
 					// permanently undecodable here. JSON for this frame + poison.
 					poisonWireState(facade, ud, wire.capability);
-					if (walkSend(facade, envelope, false, compress)) delivered = true;
+					if (walkSend(facade, envelope, false, compress, null, envelopeCache ??= deliveryAuthorization.cache())) delivered = true;
 					continue;
 				}
 				if (sharedFrameById === null) sharedFrameById = new Map();
@@ -898,7 +910,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 			// with the schema version that state negotiated.
 			const payload = wire.encode(event, data, state);
 			if (payload == null) {
-				if (walkSend(facade, envelope, false, compress)) delivered = true;
+				if (walkSend(facade, envelope, false, compress, null, envelopeCache ??= deliveryAuthorization.cache())) delivered = true;
 				continue;
 			}
 			if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
@@ -910,7 +922,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 				// frame that will never be sent, which is exactly the desync
 				// poisoning exists for.
 				poisonWireState(facade, ud, wire.capability);
-				if (walkSend(facade, envelope, false, compress)) delivered = true;
+				if (walkSend(facade, envelope, false, compress, null, envelopeCache ??= deliveryAuthorization.cache())) delivered = true;
 				continue;
 			}
 			let result;

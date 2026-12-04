@@ -2297,6 +2297,7 @@ export async function createTestServer(options = {}) {
 				// fan-out cannot skip a socket, so an excluding publish always takes
 				// the per-subscriber walk.
 				const excludeWs = excludeOption || null;
+				let envelopeCache = null;
 				// JSON fast path: no capable client.
 				if (excludeWs === null && !capCountsT.has(wire.capability)) {
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
@@ -2306,7 +2307,7 @@ export async function createTestServer(options = {}) {
 						delivered = false;
 						for (const ws of wsConnections) {
 							if (!ws.isSubscribed(topic)) continue;
-							sendWireFanoutT(ws, env);
+							sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache());
 							delivered = true;
 						}
 					}
@@ -2333,20 +2334,20 @@ export async function createTestServer(options = {}) {
 						const subs = ud[WS_SUBSCRIPTIONS];
 						if (!subs || !subs.has(topic)) continue;
 						const caps = ud[WS_CAPS];
-						if (!caps || !caps.has(wire.capability)) { sendWireFanoutT(ws, env); delivered = true; continue; }
+						if (!caps || !caps.has(wire.capability)) { sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache()); delivered = true; continue; }
 						const state = ensureWireStateT(ws, ud, wire);
 						if (state == null) {
 							// A poisoned capability is served exactly like a caps-less
 							// connection: the shared JSON envelope, never binary.
-							if (wireStatePoisonedT(ud, wire.capability)) { sendWireFanoutT(ws, env); delivered = true; continue; }
+							if (wireStatePoisonedT(ud, wire.capability)) { sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache()); delivered = true; continue; }
 							if (!sharedEncoded) { sharedPayload = wire.encode(event, data, null); sharedEncoded = true; }
-							if (sharedPayload == null) { sendWireFanoutT(ws, env); delivered = true; continue; }
+							if (sharedPayload == null) { sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache()); delivered = true; continue; }
 							if (!isUint8Array(sharedPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
 							const id = ensureWireIdT(ws, ud, topic);
 							if (id === -1) {
 								// Dropped wire-id announce: JSON for this frame + poison.
 								poisonWireStateT(ws, ud, wire.capability);
-								sendWireFanoutT(ws, env);
+								sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache());
 								delivered = true;
 								continue;
 							}
@@ -2357,14 +2358,14 @@ export async function createTestServer(options = {}) {
 							sendWireFanoutT(ws, frame, true, topic);
 						} else {
 							const payload = wire.encode(event, data, state);
-							if (payload == null) { sendWireFanoutT(ws, env); delivered = true; continue; }
+							if (payload == null) { sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache()); delivered = true; continue; }
 							if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
 							const sv = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
 							const id = ensureWireIdT(ws, ud, topic);
 							if (id === -1) {
 								// Dropped wire-id announce: JSON for this frame + poison.
 								poisonWireStateT(ws, ud, wire.capability);
-								sendWireFanoutT(ws, env);
+								sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache());
 								delivered = true;
 								continue;
 							}
@@ -2393,7 +2394,7 @@ export async function createTestServer(options = {}) {
 							delivered = false;
 							for (const ws of wsConnections) {
 								if (!ws.isSubscribed(topic)) continue;
-								sendWireFanoutT(ws, env);
+								sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache());
 								delivered = true;
 							}
 						}
@@ -2406,7 +2407,7 @@ export async function createTestServer(options = {}) {
 					const delivered = deliverStatelessWireFanout(wire, payload, {
 						topic, envelope: env, seq: seqOnWire, excludeWs, connections: wsConnections,
 						ensureId: ensureWireIdT, isPoisoned: wireStatePoisonedT,
-						poison: poisonWireStateT, send: sendWireFanoutT
+						poison: poisonWireStateT, send: sendWireFanoutT, cache: deliveryAuthorization.cache()
 					});
 					emitRelayT();
 					if (onCommit !== undefined) onCommit({ relayed, seq });
@@ -2447,7 +2448,7 @@ export async function createTestServer(options = {}) {
 						// per-recipient walk through the chaos chokepoint, like every other path.
 						for (const ws of wsConnections) {
 							if (frame && ws.isSubscribed(bin)) { sendWireFanoutT(ws, frame, true, topic); delivered = true; }
-							else if (ws.isSubscribed(json)) { sendWireFanoutT(ws, env); delivered = true; }
+							else if (ws.isSubscribed(json)) { sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache()); delivered = true; }
 						}
 					}
 					emitRelayT();
@@ -2467,7 +2468,7 @@ export async function createTestServer(options = {}) {
 				const delivered = deliverStatelessWireFanout(wire, payload, {
 					topic, envelope: env, seq: seqOnWire, excludeWs, connections: wsConnections,
 					ensureId: ensureWireIdT, isPoisoned: wireStatePoisonedT,
-					poison: poisonWireStateT, send: sendWireFanoutT
+					poison: poisonWireStateT, send: sendWireFanoutT, cache: deliveryAuthorization.cache()
 				});
 				emitRelayT();
 				if (onCommit !== undefined) onCommit({ relayed, seq });

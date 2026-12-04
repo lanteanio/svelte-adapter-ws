@@ -621,7 +621,7 @@ export default function uws(options = {}) {
 		return {
 			send(message, isBinary = false, _compress = false) {
 				if (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');
-				if (rawWs.bufferedAmount >= DEFAULT_DELIVERY_PENDING_BYTES) return 2;
+				if (rawWs.bufferedAmount > DEFAULT_DELIVERY_PENDING_BYTES) return 2;
 				rawWs.send(typeof message === 'string' ? message : Buffer.from(message), { binary: !!isBinary }, drain.check);
 				if (rawWs.bufferedAmount > 0) {
 					drain.noteWritePressure();
@@ -756,15 +756,22 @@ export default function uws(options = {}) {
 				egressAccountV.charge(topic, egressTenant, 1, recipients, chargeableBytesV(envelope, recipients));
 			}
 			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
-			let sent = false;
-			for (const [ws, topics] of subscriptions) {
-				if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
-				if (topics.has(topic) && ws.readyState === 1) {
-					if (deliverApplicationV(ws, envelope) !== 2) sent = true;
+			// Serialization can install the policy after the outer scope started.
+			const fanout = deliveryAuthorization.begin();
+			try {
+				let sent = false;
+				const envelopeCache = deliveryAuthorization.cache();
+				for (const [ws, topics] of subscriptions) {
+					if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
+					if (topics.has(topic) && ws.readyState === 1) {
+						if (deliverApplicationV(ws, envelope, envelopeCache) !== 2) sent = true;
+					}
 				}
+				if (onCommit !== undefined) onCommit({ relayed: false, seq: null });
+				return sent;
+			} finally {
+				deliveryAuthorization.finish(fanout);
 			}
-			if (onCommit !== undefined) onCommit({ relayed: false, seq: null });
-			return sent;
 		} finally {
 			deliveryAuthorization.finish(operation);
 		}
@@ -815,9 +822,10 @@ export default function uws(options = {}) {
 			const envelope = completeSerializedEnvelope(body, seq, wireOption != null ? null : jitterOption);
 			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
 			let sent = false;
+			const envelopeCache = deliveryAuthorization.cache();
 			for (const [ws, topics] of subscriptions) {
 				if (topics.has(topic) && ws.readyState === 1) {
-					if (deliverApplicationV(ws, envelope) !== 2) sent = true;
+					if (deliverApplicationV(ws, envelope, envelopeCache) !== 2) sent = true;
 				}
 			}
 			return sent;
@@ -943,6 +951,8 @@ export default function uws(options = {}) {
 			const slice = new Array(events.length);
 			for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
 			const sharedBatchEnv = wrapBatchEnvelope(slice);
+			const batchCache = deliveryAuthorization.cache();
+			const eventCaches = batchCache === null ? null : events.map(() => deliveryAuthorization.cache());
 			for (const [ws, topics] of subscriptions) {
 				if (ws.readyState !== 1) continue;
 				let receives = false;
@@ -957,10 +967,10 @@ export default function uws(options = {}) {
 				const userData = /** @type {any} */ (ws).__userData || {};
 				const caps = userData[WS_CAPS];
 				if (caps && caps.has('batch')) {
-					deliverApplicationV(ws, sharedBatchEnv);
+					deliverApplicationV(ws, sharedBatchEnv, batchCache);
 				} else {
 					for (let i = 0; i < events.length; i++) {
-						deliverApplicationV(ws, events[i].env);
+						deliverApplicationV(ws, events[i].env, eventCaches?.[i]);
 					}
 				}
 			}

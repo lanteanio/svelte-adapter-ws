@@ -43,13 +43,13 @@ const EXEMPT = new Map([
 ]);
 
 // The scopes each surface opens, so one removed or added is a reviewed change.
-// +1 on each surface for platform.deliverReceived.
+// Production and dev open a fan-out scope if serialization installed a policy.
 const SCOPES = {
-	'src/runtime/handler/platform.js': 18,
+	'src/runtime/handler/platform.js': 19,
 	'src/runtime/handler/realtime.js': 1,
 	'src/runtime/handler/resume-buffer.js': 1,
 	'src/testing.js': 16,
-	'src/vite.js': 13
+	'src/vite.js': 14
 };
 
 const key = (site) => site.file + ':' + site.fn + ':' + site.kind;
