@@ -214,7 +214,7 @@ function stripMappedV4(ip) {
 	return String(ip || '127.0.0.1').replace(/^::ffff:/, '');
 }
 
-function createNodeApp() {
+function createNodeApp(host) {
 	// As production: only the WebSocket route's requests go to the 'upgrade'
 	// listener; every other request asking to upgrade is an ordinary one, and
 	// so is whatever the client pipelined behind it, on every node.
@@ -812,7 +812,7 @@ function createNodeApp() {
 		},
 		listen(port, cb) {
 			httpServer.once('error', () => { if (typeof cb === 'function') cb(null); });
-			httpServer.listen(port, () => {
+			httpServer.listen({ port, host }, () => {
 				const address = httpServer.address();
 				const boundPort = address && typeof address === 'object' ? address.port : port;
 				cb({
@@ -927,7 +927,7 @@ export async function createTestServer(options = {}) {
 		allowZero: false,
 		zeroMeans: 'Raise the backpressure ceiling to allow frames to queue.'
 	});
-	const { port = 0, wsPath = '/ws', handler = {}, upgradeAdmission, messageAdmission: messageAdmissionOptions, protection, metrics, adminPath = '/__realtime', readinessCheckPath = '/readyz', healthCheckPath = '/healthz', primaryInit } = options;
+	const { port = 0, host, wsPath = '/ws', handler = {}, upgradeAdmission, messageAdmission: messageAdmissionOptions, protection, metrics, adminPath = '/__realtime', readinessCheckPath = '/readyz', healthCheckPath = '/healthz', primaryInit } = options;
 	assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission);
 	// Read with `??`, not as a destructuring default. Every other surface folds
 	// `null` into the default - assertProtectiveNumber returns early for it as an
@@ -1412,7 +1412,7 @@ export async function createTestServer(options = {}) {
 	// clock. The default path constructs a real node:http + ws server shaped to
 	// the same app contract, so createTestServer serves real sockets a test can
 	// dial.
-	const app = options.__app || createNodeApp();
+	const app = options.__app || createNodeApp(host);
 
 	// Port lookup and listen-socket close ride the same seam, so an injected
 	// app answers both from its own listen token. The default reads the PASSED
@@ -5281,6 +5281,7 @@ export async function createTestServer(options = {}) {
 		app.head(readinessCheckPath, readiness);
 	}
 
+	const address = host === undefined ? 'localhost' : (host.includes(':') ? '[' + host + ']' : host);
 	return new Promise((resolve, reject) => {
 		app.listen(port, async (listenSocket) => {
 			if (!listenSocket) return reject(new Error('Failed to listen'));
@@ -5313,8 +5314,8 @@ export async function createTestServer(options = {}) {
 			lifecycleT = 'ready';
 
 			resolve({
-				url: `http://localhost:${boundPort}`,
-				wsUrl: `ws://localhost:${boundPort}${wsPath}`,
+				url: `http://${address}:${boundPort}`,
+				wsUrl: `ws://${address}:${boundPort}${wsPath}`,
 				port: boundPort,
 				platform,
 				wsConnections,

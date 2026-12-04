@@ -11,8 +11,23 @@
 
 import { describe, expect, it } from 'vitest';
 import { createTestServer } from '../src/testing.js';
+import { connectRealClient } from './helpers/real-runtime.js';
 
 describe('the harness listen seam answers from the token it is handed', () => {
+	it('binds an explicit loopback address and advertises that address', async () => {
+		const server = await createTestServer({ host: '127.0.0.1' });
+		let peer;
+		try {
+			expect(server.url).toBe(`http://127.0.0.1:${server.port}`);
+			expect(server.wsUrl).toBe(`ws://127.0.0.1:${server.port}/ws`);
+			peer = await connectRealClient(server.wsUrl);
+			expect(peer.ws.readyState).toBe(1);
+		} finally {
+			peer?.close();
+			await server.close();
+		}
+	});
+
 	it('gives two concurrent servers their own bound ports', async () => {
 		const first = await createTestServer({ handler: {} });
 		const second = await createTestServer({ handler: {} });
