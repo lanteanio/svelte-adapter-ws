@@ -4139,7 +4139,13 @@
 		"file": "scripts/generate-platform-contract.js"
 	},
 	{
-		"file": "docs/platform-contract.md"
+		"file": "docs/platform-contract.md",
+		"adaptations": [
+			{
+				"lead": "properties such as `metrics` and `traceContext`, and contextual fields such as\n`requestId`.",
+				"ours": "properties such as `metrics`, `processId` and `traceContext`, and contextual fields\nsuch as `requestId`."
+			}
+		]
 	},
 	{
 		"file": "test/platform-contract.test.js"
