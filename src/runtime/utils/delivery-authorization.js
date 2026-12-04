@@ -160,7 +160,8 @@ function describe(payload, binary, topic) {
  *   maxPendingBytes?: number,
  *   closeOnOverflow?: boolean,
  *   onIdle?: (ws: any) => void,
- *   onDrop?: (ws: any, bytes: number) => void
+ *   onDrop?: (ws: any, bytes: number) => void,
+ *   onArmedChange?: (armed: boolean) => void
  * }} [surface] the surface's transport bound (its maxBackpressure), whether
  *   that bound closes a connection, a callback for a socket whose held frames
  *   drained, and one for a frame dropped past the bound
@@ -171,6 +172,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		: DEFAULT_DELIVERY_PENDING_BYTES;
 	const closeOnOverflow = surface.closeOnOverflow === true;
 	const onDrop = typeof surface.onDrop === 'function' ? surface.onDrop : null;
+	const onArmedChange = typeof surface.onArmedChange === 'function' ? surface.onArmedChange : null;
 	let onIdle = typeof surface.onIdle === 'function' ? surface.onIdle : null;
 	let authorize = null;
 	let maxPendingBytes = defaultMaxPendingBytes;
@@ -622,6 +624,21 @@ export function createDeliveryAuthorization(surface = {}) {
 		finally { leave(); }
 	}
 
+	function sendAuthorized(ws, payload, binary, compress, topic, cache, receipt) {
+		if (released.has(ws)) throw closedSocketError();
+		if (inPolicy > 0) {
+			if (receipt !== null) receipt.held = true;
+			defer(() => {
+				if (released.has(ws)) return;
+				admit(ws, APPLICATION, payload, binary, compress, topic, cache, receipt);
+			});
+			return 0;
+		}
+		enter();
+		try { return admit(ws, APPLICATION, payload, binary, compress, topic, cache, receipt); }
+		finally { leave(); }
+	}
+
 	return Object.freeze({
 		/** Whether an application policy is currently issuing nested operations. */
 		get deciding() { return inPolicy > 0; },
@@ -671,6 +688,7 @@ export function createDeliveryAuthorization(surface = {}) {
 			maxPendingBytes = bytes;
 			timeoutMs = timeout;
 			authorize = callback;
+			onArmedChange?.(true);
 		},
 
 		/**
@@ -681,6 +699,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		reset() {
 			for (const [socket, backlog] of backlogs) fail(socket, backlog, refusal('reset'));
 			authorize = null;
+			onArmedChange?.(false);
 			maxPendingBytes = defaultMaxPendingBytes;
 			timeoutMs = DEFAULT_DELIVERY_TIMEOUT_MS;
 		},
@@ -724,18 +743,7 @@ export function createDeliveryAuthorization(surface = {}) {
 		 */
 		send(ws, payload, binary = false, compress = false, topic = null, cache = null, receipt = null) {
 			if (authorize === null) return ws.send(payload, binary, compress);
-			if (released.has(ws)) throw closedSocketError();
-			if (inPolicy > 0) {
-				if (receipt !== null) receipt.held = true;
-				defer(() => {
-					if (released.has(ws)) return;
-					admit(ws, APPLICATION, payload, binary, compress, topic, cache, receipt);
-				});
-				return 0;
-			}
-			enter();
-			try { return admit(ws, APPLICATION, payload, binary, compress, topic, cache, receipt); }
-			finally { leave(); }
+			return sendAuthorized(ws, payload, binary, compress, topic, cache, receipt);
 		},
 
 		/**

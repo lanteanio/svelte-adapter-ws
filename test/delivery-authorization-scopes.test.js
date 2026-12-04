@@ -74,6 +74,24 @@ describe('delivery authorization fan-out scopes', () => {
 			.toEqual(['src/fixture.js:nested -> deferOperation:callback']);
 	});
 
+	it('accepts a shared fan-out only behind the live unarmed check or a scope', () => {
+		const body = `
+			import { deliveryAuthorizationArmed } from './delivery-authorization.js';
+			function fanOut(sockets, frame) {
+				for (const ws of sockets) deliveryAuthorization.send(ws, frame);
+			}
+			export function publish(sockets, frame) {
+				if (!deliveryAuthorizationArmed) { return fanOut(sockets, frame); }
+				const operation = deliveryAuthorization.begin();
+				try { return fanOut(sockets, frame); }
+				finally { deliveryAuthorization.finish(operation); }
+			}`;
+		expect(one(body)).toEqual([]);
+		expect(one(body.replace('!deliveryAuthorizationArmed', 'deliveryAuthorizationArmed'))).toContain('src/fixture.js:fanOut:loop');
+		expect(one(body.replace('if (!deliveryAuthorizationArmed) { return fanOut(sockets, frame); }',
+			'if (!deliveryAuthorizationArmed) { armPolicy(); return fanOut(sockets, frame); }'))).toContain('src/fixture.js:fanOut:loop');
+	});
+
 	it('reports a loop, a callback and a sequence of deciding calls outside a scope', () => {
 		const file = 'src/fixture.js';
 		expect(one(`

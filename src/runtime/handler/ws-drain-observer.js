@@ -36,10 +36,8 @@ export function observeWsDrain(raw, onDrain) {
 		}
 		return buffered;
 	}
-	function sent() {
-		if (raw.bufferedAmount === 0) return 1;
+	function noteWritePressure() {
 		pressured = true;
-		return 0;
 	}
-	return { amount, sent, check, cancel };
+	return { amount, noteWritePressure, check, cancel };
 }

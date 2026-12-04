@@ -622,7 +622,11 @@ export default function uws(options = {}) {
 				if (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');
 				if (rawWs.bufferedAmount >= DEFAULT_DELIVERY_PENDING_BYTES) return 2;
 				rawWs.send(typeof message === 'string' ? message : Buffer.from(message), { binary: !!isBinary }, drain.check);
-				return drain.sent();
+				if (rawWs.bufferedAmount > 0) {
+					drain.noteWritePressure();
+					return 0;
+				}
+				return 1;
 			},
 			// As on uWS: close() drops the connection with no close frame, so the
 			// peer reads 1006, and end() sends one under the shared close rule.

@@ -331,7 +331,22 @@ export function auditDeliveryScopes(modules) {
 		});
 	}
 
-	// Functions every reference to which is a scoped call.
+	// Functions every reference to which is a scoped call or an immediate call
+	// through the worker's disabled-policy branch.
+	const armedFiles = new Set(files.filter(({ ast }) => ast.body.some((node) =>
+		node.type === 'ImportDeclaration' && node.source.value === './delivery-authorization.js' &&
+		node.specifiers.some((spec) => spec.imported?.name === 'deliveryAuthorizationArmed' && spec.local.name === 'deliveryAuthorizationArmed')
+	)).map(({ file }) => file));
+	function isUnarmedReturn({ file, call, ancestors }) {
+		if (call === null || !armedFiles.has(file) || !call.arguments.every((arg) => arg.type === 'Identifier')) return false;
+		const guard = ancestors.at(-5);
+		const block = ancestors.at(-4);
+		const statement = ancestors.at(-3);
+		return guard?.type === 'IfStatement' && guard.test.type === 'UnaryExpression' && guard.test.operator === '!' &&
+			guard.test.argument.type === 'Identifier' && guard.test.argument.name === 'deliveryAuthorizationArmed' &&
+			guard.consequent === block && block.type === 'BlockStatement' && block.body.length === 1 &&
+			statement.type === 'ReturnStatement' && statement.argument === call;
+	}
 	const references = new Map();
 	for (const { file, ast } of files) {
 		walk(ast, (node, ancestors) => {
@@ -350,7 +365,7 @@ export function auditDeliveryScopes(modules) {
 				grand?.type === 'CallExpression' && grand.callee === parent) call = grand;
 			for (const target of named(file, node, ancestors)) {
 				if (!references.has(target.fn)) references.set(target.fn, []);
-				references.get(target.fn).push({ call, ancestors: [...ancestors, node] });
+				references.get(target.fn).push({ file, call, ancestors: [...ancestors, node] });
 			}
 		});
 	}
@@ -363,7 +378,7 @@ export function auditDeliveryScopes(modules) {
 			if (scopedFunctions.has(fn)) continue;
 			const refs = references.get(fn);
 			if (!refs || refs.length === 0) continue;
-			if (refs.every((ref) => ref.call !== null && insideScope(ref.ancestors))) { scopedFunctions.add(fn); changed = true; }
+			if (refs.every((ref) => ref.call !== null && (insideScope(ref.ancestors) || isUnarmedReturn(ref)))) { scopedFunctions.add(fn); changed = true; }
 		}
 	}
 

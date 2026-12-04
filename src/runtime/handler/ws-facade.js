@@ -77,7 +77,11 @@ export function wrapWebSocket(rawWs, userData, opts) {
 			} else {
 				rawWs.send(payload, { binary: isBinary }, drain.check);
 			}
-			return drain.sent();
+			if (rawWs.bufferedAmount > 0) {
+				drain.noteWritePressure();
+				return 0;
+			}
+			return 1;
 		},
 
 		close() {

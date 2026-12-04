@@ -70,6 +70,49 @@ it('holds production platform delivery and keeps control frames in order', async
 	});
 });
 
+it.each(['an option getter', 'JSON serialization'])('checks a policy installed during %s', async (when) => {
+	await exerciseProduction(async ({ platform, socket, client }) => {
+		const decisions = [];
+		const closed = once(client, 'close');
+		expect(await platform.subscribe(socket, 'room')).toBeNull();
+		const configure = () => platform.authorizeDelivery((_recipient, delivery) => {
+			decisions.push(delivery.event);
+			return false;
+		});
+		const options = when === 'an option getter' ? { get seq() { configure(); return false; } } : { seq: false };
+		const data = when === 'JSON serialization' ? { toJSON() { configure(); return 1; } } : 1;
+		platform.publish('room', 'checked', data, options);
+		expect((await closed)[0]).toBe(1013);
+		expect(decisions).toEqual(['checked']);
+	});
+});
+
+it('clears the worker policy flag after init fails and arms it after retry', async () => {
+	const payload = buildRuntime({
+		replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ allowedOrigins: '*' }) },
+		wsHandlerSource: `
+			let attempt = 0;
+			export function init({ platform }) {
+				platform.authorizeDelivery(() => true);
+				if (++attempt === 1) throw new Error('init failed');
+			}
+		`
+	});
+	try {
+		const load = (file) => import(pathToFileURL(path.join(payload.dir, file)).href);
+		const { fireInitOnce } = await load('handler/realtime.js');
+		const worker = await load('handler/delivery-authorization.js');
+		await expect(fireInitOnce()).rejects.toThrow('init failed');
+		expect(worker.deliveryAuthorizationArmed).toBe(false);
+		expect(worker.deliveryAuthorization.armed).toBe(false);
+		await fireInitOnce();
+		expect(worker.deliveryAuthorizationArmed).toBe(true);
+		expect(worker.deliveryAuthorization.armed).toBe(true);
+	} finally {
+		payload.cleanup();
+	}
+});
+
 it.each([false, true])('signals a late resume drop or closes once when the marker drops (%s)', async (dropMarker) => {
 	await exerciseProduction(async ({ gate, platform, socket, client, resume }) => {
 		const frames = [];

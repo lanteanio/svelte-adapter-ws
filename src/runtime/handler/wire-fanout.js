@@ -1,4 +1,4 @@
-import { deliveryAuthorization } from './delivery-authorization.js';
+import { deliveryAuthorization, deliveryAuthorizationArmed } from './delivery-authorization.js';
 import { isUint8Array } from 'node:util/types';
 import { buildBinaryFrame } from '../wire.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils.js';
@@ -7,7 +7,11 @@ const SEND_THROWN = 3;
 
 function send(io, ws, value, binary, cache = io.cache) {
 	if (io.send) return io.send(ws, value, binary, io.topic, cache);
-	try { return deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache); }
+	try {
+		return deliveryAuthorizationArmed
+			? deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache)
+			: ws.send(value, binary, io.compress);
+	}
 	catch {
 		if (io.counters) io.counters.closedWsAborts++;
 		return SEND_THROWN;
