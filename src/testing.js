@@ -4898,6 +4898,7 @@ export async function createTestServer(options = {}) {
 		},
 
 		close(ws, code, message) {
+			const recovery = deliveryAuthorization.isRecoveryClose(ws) ? { recovery: true } : undefined;
 			deliveryAuthorization.closed(ws);
 			const ud = ws.getUserData() || {};
 			messageAdmission.close(ws);
@@ -4926,6 +4927,7 @@ export async function createTestServer(options = {}) {
 					code,
 					message,
 					leave,
+					...recovery,
 					platform: closePlatform,
 					subscriptions: subs,
 					id: ud[WS_SESSION_ID],
@@ -4935,7 +4937,7 @@ export async function createTestServer(options = {}) {
 					bytesIn: stats.bytesIn,
 					bytesOut: stats.bytesOut
 				}
-				: { code, message, leave, platform: closePlatform, subscriptions: subs };
+				: { code, message, leave, ...recovery, platform: closePlatform, subscriptions: subs };
 			// Mirror production handler.js: the per-connection cleanup (cap
 			// counts, wire-codec state, the connection set) sits in a finally,
 			// so it runs whatever happens above it - otherwise a leaked cap count

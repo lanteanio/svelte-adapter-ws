@@ -5575,5 +5575,34 @@
 				"ours": "describe("
 			}
 		]
+	},
+	{
+		"file": "test/close-contract.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\t'src/runtime/transport-metrics.js': [['code === 1000', 'code === 1001'], 'labels the connection-duration metric clean or abnormal; holds no per-user state'],\n\t\t\t'src/client-webtransport-socket.js': [['code === 1005'], 'echoes an empty peer CLOSE record without encoding a reserved close code']",
+				"ours": "\t\t\t'src/runtime/transport-metrics.js': [['code === 1000', 'code === 1001'], 'labels the connection-duration metric clean or abnormal; holds no per-user state']"
+			},
+			{
+				"lead": "['src/runtime/handler.js', 'src/testing.js', 'src/vite.js']",
+				"ours": "['src/runtime/handler/realtime.js', 'src/testing.js', 'src/vite.js']"
+			},
+			{
+				"lead": "\t\t\tconst code = rel === 'src/vite.js' ? 'code' : 'closeCode';\n\t\t\tconst leaves = [];\n\t\t\twalk(ast(rel), (node) => {\n\t\t\t\tif (node.type !== 'Property' || node.key?.name !== 'leave') return;\n\t\t\t\tconst v = node.value;\n\t\t\t\tleaves.push(v.type === 'BinaryExpression' && v.operator === '===' && v.left.name === code && v.right.name === 'LEAVE_CLOSE_CODE');\n\t\t\t});",
+				"ours": "\t\t\tconst leaves = [];\n\t\t\tlet fromSharedCode = false;\n\t\t\twalk(ast(rel), (node) => {\n\t\t\t\tif (node.type === 'VariableDeclarator' && node.id.name === 'leave') {\n\t\t\t\t\tconst value = node.init;\n\t\t\t\t\tfromSharedCode = value?.type === 'BinaryExpression' && value.operator === '===' &&\n\t\t\t\t\t\tvalue.left.name === 'code' && value.right.name === 'LEAVE_CLOSE_CODE';\n\t\t\t\t}\n\t\t\t\tif (node.type === 'Property' && node.key?.name === 'leave') leaves.push(node.shorthand);\n\t\t\t});\n\t\t\texpect(fromSharedCode, rel).toBe(true);"
+			},
+			{
+				"lead": "\t\t\t'src/runtime/transport-metrics.js': [['code === 1000', 'code === 1001'], 'labels the connection-duration metric clean or abnormal; holds no per-user state']",
+				"ours": "\t\t\t'src/runtime/transport-metrics.js': [['code === 1000', 'code === 1001'], 'labels the connection-duration metric clean or abnormal; holds no per-user state'],\n\t\t\t'src/runtime/handler/realtime.js': [['code === 1000', 'code === 1001'], 'labels connection-duration metrics before a registry is attached']"
+			},
+			{
+				"lead": "it('has the client and the warning read the codes from the definition'",
+				"ours": "it('has the client read the codes from the definition'"
+			},
+			{
+				"lead": "\t\texpect(contractImports('src/runtime/utils/revocation-reason.js')).toEqual(['REVOCATION_CLOSE_CODE', 'REVOCATION_REASONS']);\n",
+				"ours": ""
+			}
+		]
 	}
 ]
