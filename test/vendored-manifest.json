@@ -3823,6 +3823,9 @@
 		"file": "test/replay-subscribe-race-real.test.js"
 	},
 	{
+		"file": "test/replay-epoch-real.test.js"
+	},
+	{
 		"file": "test/replay.test.js"
 	},
 	{

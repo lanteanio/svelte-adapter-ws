@@ -387,6 +387,9 @@ throws `SubscribeDeniedError` on denial or `WsClosedError` when the socket
 closes. `cursors.detach(ws, topic)` cancels a pending attach. The `maxMovers`
 option defaults to 64 per topic per tick. Excess movers retain their latest
 position for a later tick and are counted in `stats().moversDeferred`.
+Set `maxMovers: Infinity` to lift the tick limit. When system-topic
+subscriptions are enabled, cursor `hooks.subscribe` checks authorization
+before it installs a `__cursor:<topic>` observer tap.
 
 The `cursor()` function accepts an optional second argument with a `maxAge`
 option (in milliseconds). When set, cursor entries that haven't received a

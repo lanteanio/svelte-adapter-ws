@@ -344,6 +344,7 @@
 		"src/runtime/utils/assertions.js": "4e0f3556",
 		"src/runtime/utils/message-admission.js": "4e0f3556",
 		"test/message-work-boundary.test.js": "4e0f3556",
-		"test/resume-grant-gate-real.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164"
+		"test/resume-grant-gate-real.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
+		"test/replay-epoch-real.test.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924"
 	}
 }

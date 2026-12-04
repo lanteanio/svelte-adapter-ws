@@ -26,10 +26,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replay buffers can use caller-supplied sequence numbers through
   `replay.publish(..., { seq })`. The first publish selects the numbering mode
   for the topic generation. Other keys in the options argument now throw.
+- `replay.read(topic, sinceSeq, epoch)` returns `{ events, seq, epoch, complete }`
+  from a single buffer read. Use `complete` to decide whether to apply the
+  returned events or reload a snapshot. `replay.currentEpoch(topic)` and
+  `replay.cachedEpoch(topic)` expose the topic sequence generation. Eviction,
+  clearing a buffer and process restarts change that generation, so a cursor
+  can detect when its history has restarted.
 - Cursor `attach()` observes subscription authorization and reports denial or
   a closed socket with typed errors. `detach()` cancels an outstanding attach.
   Cursor ticks deliver at most `maxMovers` per topic (64 by default) and carry
-  deferred movers' latest positions into later ticks.
+  deferred movers' latest positions into later ticks. Set `maxMovers: Infinity`
+  to lift that tick limit. `hooks.subscribe` authorizes `__cursor:<topic>`
+  subscriptions when system-topic subscriptions are enabled.
 - Presence `grace` preserves a member during an eligible reconnect window.
   `releaseHeld()` ends the window for one member. Intentional departures leave
   immediately, while an adapter-issued recovery close keeps the member eligible
@@ -454,6 +462,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Game relay frames require a string or finite number when an ID is supplied.
   A serialization failure leaves the room sequence available for the next
   valid publication and delivers no partial message.
+
+- Rate limiter `keyBy` functions group primitive results by their string
+  form, so `42` and `'42'` share a bucket. `null` and `undefined` share a
+  separate no-key bucket, addressed by `null` in administration calls.
+  Object, function and symbol `keyBy` results are rejected, as are
+  `undefined` or object administration keys and `clear('')`.
 
 - Rate limiter administration validates ban durations and rejects extra
   arguments to `ban`, `unban`, `reset`, and `clear` before changing state.
