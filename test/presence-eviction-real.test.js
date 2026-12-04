@@ -11,10 +11,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPresence } from '../src/plugins/presence/server.js';
 import { hasUWS, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
+import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function evictionHandler({ maxTopics = 2, grace = 0 } = {}) {
+function evictionHandler(createPresence, { maxTopics = 2, grace = 0 } = {}) {
 	const presence = createPresence({
 		key: 'id',
 		heartbeat: 0,
@@ -99,19 +100,44 @@ const leavesOf = (peer, topic, key) => diffFrames(peer, topic).filter((d) => d.l
 
 const surfaces = [
 	{
+		name: 'built runtime',
+		enabled: true,
+		async start(options) {
+			const presenceUrl = new URL('../src/plugins/presence/server.js', import.meta.url).href;
+			const payload = buildRuntime({
+				replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ allowedOrigins: '*' }) },
+				wsHandlerSource: `import { createPresence } from ${JSON.stringify(presenceUrl)};
+					export const { upgrade, subscribe, unsubscribe, message, close } = (${evictionHandler})(createPresence, ${JSON.stringify(options)});`
+			});
+			try {
+				const rt = await bootRuntime(payload);
+				return {
+					wsUrl: 'ws://127.0.0.1:' + rt.port + '/ws',
+					async stop() {
+						try { await rt.close(); }
+						finally { await payload.cleanup(); }
+					}
+				};
+			} catch (error) {
+				await payload.cleanup();
+				throw error;
+			}
+		}
+	},
+	{
 		name: 'createTestServer',
 		enabled: hasUWS,
-		async start(handler) {
+		async start(options) {
 			const { createTestServer } = await import('../src/testing.js');
-			const server = await createTestServer({ handler });
+			const server = await createTestServer({ handler: evictionHandler(createPresence, options) });
 			return { wsUrl: server.wsUrl, stop: () => server.close() };
 		}
 	},
 	{
 		name: 'vite dev',
 		enabled: true,
-		async start(handler) {
-			const dev = await bootViteDev({ handler, pluginOptions: { allowedOrigins: '*' } });
+		async start(options) {
+			const dev = await bootViteDev({ handler: evictionHandler(createPresence, options), pluginOptions: { allowedOrigins: '*' } });
 			return { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', stop: () => dev.close() };
 		}
 	}
@@ -171,7 +197,7 @@ for (const surface of surfaces) {
 		}
 
 		it('publishes leave diffs immediately for live, multi-tab, and held members and unsubscribes non-observers', async () => {
-			server = await surface.start(evictionHandler({ maxTopics: 2, grace: 60_000 }));
+			server = await surface.start({ maxTopics: 2, grace: 60_000 });
 			const watcher = await connectObserver();
 			await watchAudit(watcher);
 			expect(await observe(watcher, 't1')).toEqual({});
@@ -231,7 +257,7 @@ for (const surface of surfaces) {
 		}, 30_000);
 
 		it('allows a member of an evicted topic to rejoin it afterwards', async () => {
-			server = await surface.start(evictionHandler({ maxTopics: 2 }));
+			server = await surface.start({ maxTopics: 2 });
 			const watcher = await connectObserver();
 			expect(await observe(watcher, 't1')).toEqual({});
 
@@ -262,7 +288,7 @@ for (const surface of surfaces) {
 		}, 30_000);
 
 		it('does not let an evicted connection remove a fresh member with the same key on leave or close', async () => {
-			server = await surface.start(evictionHandler({ maxTopics: 2 }));
+			server = await surface.start({ maxTopics: 2 });
 			const watcher = await connectObserver();
 			await watchAudit(watcher);
 			expect(await observe(watcher, 't1')).toEqual({});
@@ -308,7 +334,7 @@ for (const surface of surfaces) {
 		}, 30_000);
 
 		it('keeps surviving topics intact while ignoring stale leaves for the evicted topic on a multi-topic socket', async () => {
-			server = await surface.start(evictionHandler({ maxTopics: 2 }));
+			server = await surface.start({ maxTopics: 2 });
 			const watcher1 = await connectObserver();
 			const watcher3 = await connectObserver();
 			await watchAudit(watcher1);

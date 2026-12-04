@@ -3106,7 +3106,37 @@
 		]
 	},
 	{
-		"file": "test/presence-eviction-real.test.js"
+		"file": "test/presence-eviction-real.test.js",
+		"adaptations": [
+			{
+				"lead": "import { hasUWS, connectRealClient } from './helpers/real-runtime.js';\nimport { bootViteDev } from './helpers/vite-dev.js';\n\nconst pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n\nfunction evictionHandler({ maxTopics = 2, grace = 0 } = {}) {\n\tconst presence = createPresence({\n\t\tkey: 'id',\n",
+				"ours": "import { hasUWS, connectRealClient } from './helpers/real-runtime.js';\nimport { bootViteDev } from './helpers/vite-dev.js';\nimport { bootRuntime, buildRuntime } from './helpers/build-runtime.js';\n\nconst pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));\n\nfunction evictionHandler(createPresence, { maxTopics = 2, grace = 0 } = {}) {\n\tconst presence = createPresence({\n\t\tkey: 'id',\n"
+			},
+			{
+				"lead": "const surfaces = [\n\t{\n\t\tname: 'createTestServer',\n\t\tenabled: hasUWS,\n\t\tasync start(handler) {\n\t\t\tconst { createTestServer } = await import('../src/testing.js');\n\t\t\tconst server = await createTestServer({ handler });\n\t\t\treturn { wsUrl: server.wsUrl, stop: () => server.close() };\n\t\t}\n",
+				"ours": "const surfaces = [\n\t{\n\t\tname: 'built runtime',\n\t\tenabled: true,\n\t\tasync start(options) {\n\t\t\tconst presenceUrl = new URL('../src/plugins/presence/server.js', import.meta.url).href;\n\t\t\tconst payload = buildRuntime({\n\t\t\t\treplace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ allowedOrigins: '*' }) },\n\t\t\t\twsHandlerSource: `import { createPresence } from ${JSON.stringify(presenceUrl)};\n\t\t\t\t\texport const { upgrade, subscribe, unsubscribe, message, close } = (${evictionHandler})(createPresence, ${JSON.stringify(options)});`\n\t\t\t});\n\t\t\ttry {\n\t\t\t\tconst rt = await bootRuntime(payload);\n\t\t\t\treturn {\n\t\t\t\t\twsUrl: 'ws://127.0.0.1:' + rt.port + '/ws',\n\t\t\t\t\tasync stop() {\n\t\t\t\t\t\ttry { await rt.close(); }\n\t\t\t\t\t\tfinally { await payload.cleanup(); }\n\t\t\t\t\t}\n\t\t\t\t};\n\t\t\t} catch (error) {\n\t\t\t\tawait payload.cleanup();\n\t\t\t\tthrow error;\n\t\t\t}\n\t\t}\n\t},\n\t{\n\t\tname: 'createTestServer',\n\t\tenabled: hasUWS,\n\t\tasync start(options) {\n\t\t\tconst { createTestServer } = await import('../src/testing.js');\n\t\t\tconst server = await createTestServer({ handler: evictionHandler(createPresence, options) });\n\t\t\treturn { wsUrl: server.wsUrl, stop: () => server.close() };\n\t\t}\n"
+			},
+			{
+				"lead": "\t\tname: 'vite dev',\n\t\tenabled: true,\n\t\tasync start(handler) {\n\t\t\tconst dev = await bootViteDev({ handler, pluginOptions: { allowedOrigins: '*' } });\n\t\t\treturn { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', stop: () => dev.close() };\n\t\t}\n",
+				"ours": "\t\tname: 'vite dev',\n\t\tenabled: true,\n\t\tasync start(options) {\n\t\t\tconst dev = await bootViteDev({ handler: evictionHandler(createPresence, options), pluginOptions: { allowedOrigins: '*' } });\n\t\t\treturn { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', stop: () => dev.close() };\n\t\t}\n"
+			},
+			{
+				"lead": "\n\t\tit('publishes leave diffs immediately for live, multi-tab, and held members and unsubscribes non-observers', async () => {\n\t\t\tserver = await surface.start(evictionHandler({ maxTopics: 2, grace: 60_000 }));\n\t\t\tconst watcher = await connectObserver();\n\t\t\tawait watchAudit(watcher);\n",
+				"ours": "\n\t\tit('publishes leave diffs immediately for live, multi-tab, and held members and unsubscribes non-observers', async () => {\n\t\t\tserver = await surface.start({ maxTopics: 2, grace: 60_000 });\n\t\t\tconst watcher = await connectObserver();\n\t\t\tawait watchAudit(watcher);\n"
+			},
+			{
+				"lead": "\n\t\tit('allows a member of an evicted topic to rejoin it afterwards', async () => {\n\t\t\tserver = await surface.start(evictionHandler({ maxTopics: 2 }));\n\t\t\tconst watcher = await connectObserver();\n\t\t\texpect(await observe(watcher, 't1')).toEqual({});\n",
+				"ours": "\n\t\tit('allows a member of an evicted topic to rejoin it afterwards', async () => {\n\t\t\tserver = await surface.start({ maxTopics: 2 });\n\t\t\tconst watcher = await connectObserver();\n\t\t\texpect(await observe(watcher, 't1')).toEqual({});\n"
+			},
+			{
+				"lead": "\n\t\tit('does not let an evicted connection remove a fresh member with the same key on leave or close', async () => {\n\t\t\tserver = await surface.start(evictionHandler({ maxTopics: 2 }));\n\t\t\tconst watcher = await connectObserver();\n\t\t\tawait watchAudit(watcher);\n",
+				"ours": "\n\t\tit('does not let an evicted connection remove a fresh member with the same key on leave or close', async () => {\n\t\t\tserver = await surface.start({ maxTopics: 2 });\n\t\t\tconst watcher = await connectObserver();\n\t\t\tawait watchAudit(watcher);\n"
+			},
+			{
+				"lead": "\n\t\tit('keeps surviving topics intact while ignoring stale leaves for the evicted topic on a multi-topic socket', async () => {\n\t\t\tserver = await surface.start(evictionHandler({ maxTopics: 2 }));\n\t\t\tconst watcher1 = await connectObserver();\n\t\t\tconst watcher3 = await connectObserver();\n",
+				"ours": "\n\t\tit('keeps surviving topics intact while ignoring stale leaves for the evicted topic on a multi-topic socket', async () => {\n\t\t\tserver = await surface.start({ maxTopics: 2 });\n\t\t\tconst watcher1 = await connectObserver();\n\t\t\tconst watcher3 = await connectObserver();\n"
+			}
+		]
 	},
 	{
 		"file": "test/presence.test.js"
