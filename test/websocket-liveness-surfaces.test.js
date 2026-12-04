@@ -56,7 +56,18 @@ describe.each([
 		try {
 			expect(JSON.parse((await welcome)[0].toString()).type).toBe('welcome');
 			expect(JSON.parse(await exchange(PROBE))).toEqual({ received: PROBE });
-			expect(await exchange('{"type":"hello","caps":["liveness:1"]}')).toBe(PROBE);
+			const helloReplies = [];
+			let completeHello;
+			const hello = new Promise((resolve) => { completeHello = resolve; });
+			const rememberReply = (raw) => {
+				helloReplies.push(JSON.parse(raw.toString()).type);
+				if (helloReplies.length === 4) completeHello();
+			};
+			ws.on('message', rememberReply);
+			ws.send('{"type":"hello","caps":["liveness:1","lease","wire.ingress:1"]}');
+			await hello;
+			ws.off('message', rememberReply);
+			expect(helloReplies).toEqual(['lease-ok', 'lease', 'ingress-ok', 'liveness']);
 			expect(await exchange(PROBE)).toBe(PROBE);
 			expect(JSON.parse(await exchange(APP_FRAME))).toEqual({ received: APP_FRAME });
 			ws.send('{"type":"hello","caps":[]}');

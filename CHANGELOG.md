@@ -22,7 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `4401` close. The client also reports revocations and source gaps through
   its connection and topic stores.
 - Clients that negotiate `liveness:1` can detect a quiet connection whose
-  network path has failed and reconnect with resume.
+  network path has failed and reconnect with resume. The exact
+  `{"type":"liveness"}` probe from a negotiated client receives a framework
+  reply. Other liveness-shaped messages still reach the application hook.
+  The client closes with code 1000 on `pagehide` and reconnects with resume on
+  `pageshow` or when the page first becomes visible again.
+- `svelte-adapter-ws/connection` exports `LEAVE_CLOSE_CODE`,
+  `REVOCATION_CLOSE_CODE`, `REVOCATION_REASONS` and `mayHoldAfterClose()`.
+  Use `close({ leave: true })` for an intentional departure. The close hook
+  exposes `leave` and reports `recovery: true` for adapter recovery closes.
 - Replay buffers can use caller-supplied sequence numbers through
   `replay.publish(..., { seq })`. The first publish selects the numbering mode
   for the topic generation. Other keys in the options argument now throw.
@@ -489,8 +497,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Runtime metrics snapshots include attached registry instruments, including
   smooth command evictions, after registration succeeds.
 
-- A rejected WebSocket upgrade retries with a fresh connection attempt on
-  Node 22 even when the transport emits only an error event.
+- A refused WebSocket upgrade or an unanswered handshake retries even when
+  the transport emits no close event. A retry resolves a fresh URL when
+  `resolveUrl` is configured. A late close cannot schedule a second retry.
+- `package.json` declares `sideEffects` so bundlers can omit unused browser
+  client modules and retain plugins that register codecs on import.
 
 - Certificate hot reload detects when the watched directory is removed,
   replaced or moved, even if the filesystem immediately reuses an inode.
@@ -1292,9 +1303,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.0.1] - 2026-09-22
 
 ### Added
-
-- `platform.setMetrics(registry)` attaches adapter instruments to an
-  application-owned registry and replays buffered upgrade refusal counts.
 
 - `docs/errors.md` opens with the two indexes an operator reads it for: a
   row per stable id carrying the code or event and the start of the printed

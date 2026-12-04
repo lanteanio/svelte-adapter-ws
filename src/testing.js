@@ -4494,7 +4494,6 @@ export async function createTestServer(options = {}) {
 							if (caps.has(GAME_FANOUT_CAP)) gameFanoutSockets.add(ws);
 							else gameFanoutSockets.delete(ws);
 							helloUd[WS_CAPS] = caps;
-							if (caps.has(LIVENESS_CAP)) sendControlT(ws, LIVENESS_FRAME);
 							// Opt-in arm for internal flow control, mirroring the
 							// production handler. Only the first hello allocates
 							// the slot and emits the first window; absence of the
@@ -4516,6 +4515,7 @@ export async function createTestServer(options = {}) {
 							if (caps.has(WIRE_INGRESS_CAP)) {
 								sendControlT(ws, ingressOkFrame());
 							}
+							if (caps.has(LIVENESS_CAP)) sendControlT(ws, LIVENESS_FRAME);
 							return;
 						}
 						if (msg.type === 'liveness' && isLivenessProbe(message, ws.getUserData()[WS_CAPS])) {

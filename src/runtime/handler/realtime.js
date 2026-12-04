@@ -1992,11 +1992,6 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				// counts follow the diff.
 				capCounts.adjust(userData[WS_CAPS], caps);
 				userData[WS_CAPS] = caps;
-				if (caps.has(LIVENESS_CAP)) sendControl(facade, LIVENESS_FRAME);
-				// Opt-in confirm for binary ingress (mirror of lease-ok).
-				if (caps.has(WIRE_INGRESS_CAP)) {
-					sendControl(facade, ingressOkFrame());
-				}
 				// Only the first hello allocates the lease slot and emits the
 				// first window, so a re-sent hello does not reset the gate.
 				if (caps.has('lease') && !userData[WS_LEASE]) {
@@ -2010,6 +2005,11 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 					sendControl(facade, '{"type":"lease-ok"}');
 					sendControl(facade, leaseGrantFrame(grantCount, DEFAULT_GRANT.ttlMs));
 				}
+				// Opt-in confirm for binary ingress (mirror of lease-ok).
+				if (caps.has(WIRE_INGRESS_CAP)) {
+					sendControl(facade, ingressOkFrame());
+				}
+				if (caps.has(LIVENESS_CAP)) sendControl(facade, LIVENESS_FRAME);
 				if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] hello caps=%o', [...caps]);
 				return;
 			}

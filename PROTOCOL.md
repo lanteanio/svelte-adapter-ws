@@ -57,8 +57,8 @@ speak the identical wire.
 - **Additive additions.** A new optional carriage or token that no existing peer
   can observe until it opts in lands inside this revision rather than as a new
   one, and stays provisional until it freezes. **Section 15's wire-status line
-  is the single normative status** for the surface below; this list and the
-  companion schema's description restate it and move with it. While that line
+  is the single normative status** for the section 15 surface below; this list
+  and the companion schema's description restate it and move with it. While that line
   reads anything other than frozen an implementer MUST NOT read the commitment
   above as covering any of it. Provisional today (added in 0.6.0-next.91):
   - **section 15** in whole;
@@ -76,6 +76,14 @@ speak the identical wire.
     because the section around it is. Section 14's datagram carriage, its frame
     shapes, and its posture of declaring capabilities in the CONNECT query are
     frozen; only the spelling of that carrier can still move.
+
+  Also provisional, under its own wire-status line in section 3.12 rather
+  than section 15's: the `liveness:1` capability token, its section 5.1
+  registry row and the `liveness` frame of section 3.12 (added in
+  0.6.0-next.97), with every reference to them elsewhere in this document
+  (sections 1.3, 5 and 15.4, appendices C.1 and E). While that line reads
+  anything other than frozen an implementer MUST NOT read the commitment above
+  as covering them.
 - **Errata:** corrections that document shipped behavior more accurately (never a
   wire change) land as editorial updates to this revision; report them on the
   repository issue tracker. A wire change lands as a new revision.
@@ -167,8 +175,10 @@ rejected by this ceiling; it is bounded only by the transport limit (section 1.3
 - **Liveness.** The server relies on the WebSocket transport's own keepalive: it
   sends protocol-level pings automatically (default idle timeout 120 seconds) and
   closes an idle connection. A client only needs standard WebSocket pong behavior
-  (automatic in browsers). There is no application-level JSON heartbeat frame; a
-  third-party client MUST NOT invent one.
+  (automatic in browsers). That ping/pong never reaches browser script, so a
+  client that wants its own view of the path MAY negotiate the `liveness` probe
+  of section 3.12. Beyond that frame there is no application-level JSON
+  heartbeat; a third-party client MUST NOT invent another.
 
 ### 1.4 Unknown frames
 
@@ -466,9 +476,7 @@ not in the registry below and adds nothing to any frame.
 
 A server that refuses a client for good closes with `4401` (unauthorized) or
 `4403` (forbidden). Both are terminal, as `1008` is: the client MUST NOT
-reconnect on its own by default and surfaces the refusal instead. A client
-that explicitly opts into refreshing an unauthorized credential MAY obtain a
-fresh URL and reconnect after `4401`. `4403` and `1008` remain terminal.
+reconnect on its own and surfaces the refusal instead.
 
 A server that revokes a connection it had admitted closes with `4403` and a
 close reason of exactly one token: `session_revoked`, `user_banned`,
@@ -753,6 +761,53 @@ A data-event frame is the one shape that flows in both directions: a
 client-originated frame of this shape is delivered to the server's application
 message handler.
 
+### 4.1 External-source delivery gaps
+
+An event named `__realtime.gap` without `type`, `seq` or `id` is reserved for a
+server-authored notice that an external change source may have missed events
+for the envelope's exact
+application topic. Its data is `{ "source": "<non-blank identifier>",
+"reason"?: "<string>" }`. `source` identifies the bridge or source, not a user;
+`reason` is optional diagnostic context. Additional data fields are ignored by
+a receiver that does not recognize them. The topic MUST NOT begin with `__`.
+The event carries none of `type`, `seq` or `id`. Its optional `j` is a finite number
+in `[0, 60000]` milliseconds, with the section 4 dispersal meaning.
+A receiver MUST validate this complete shape before treating the envelope as
+a notice. In particular, a frame carrying `type`, `seq` or `id` is application data,
+including a `game` fan-out with the same event name, and MUST NOT trigger this
+recovery behavior. A malformed unsequenced notice MUST be ignored.
+
+A trusted source SHOULD publish this notice after delivery is re-established
+following a reconnect or leadership change that may have lost events. It MUST
+publish separately to each affected application topic; a pattern is not a
+topic. The reference spelling is
+`platform.publish(topic, '__realtime.gap', { source, reason }, { seq: false })`,
+with an optional `jitterMs` in the options. This uses ordinary topic
+subscription and recipient authorization, fan-out and relay. It allocates no
+application sequence number and claims no replay offset. A refused publish
+does not establish that subscribers were notified: the producer SHOULD retry
+within its own bounded backoff policy while the source is available.
+
+A receiver that implements this notice MUST invalidate the affected view's
+saved resume offsets and obtain a fresh authoritative snapshot instead of
+trying to replay an unknown gap. It MAY stagger the reload using `j`. Notices
+received before that snapshot request starts MAY collapse into one request;
+a notice received after it starts requires a snapshot taken after the later
+notice. The notice is advisory, requires no capability token, and does not
+itself close the connection or modify the application state. A receiver that
+does not implement it MAY ignore the event; it gains no gap-recovery guarantee.
+
+The notice is ephemeral: it neither persists a source generation nor proves
+that a disconnected receiver's later resume is complete. An application that
+needs that guarantee MUST validate source generations or reload authoritative
+state when reconnecting.
+
+A client-originated `__realtime.gap` data-event is still an application message,
+never an instruction to publish or reload another connection's state. An
+application MUST authorize any client-triggered path that can cause the server
+to publish this notice. The notice neither authenticates its `source` string
+nor grants access to the replacement snapshot.
+
 ---
 
 ## 5. Capability negotiation
@@ -788,6 +843,7 @@ token here.
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
 | `game.fanout:1` | yes | 1 | Server-to-client compact binary fan-out of the `game` lane (section 6.7); the egress mirror of the `game:1` ingress twin. Independent of `wire.ingress:1`. |
 | `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost relayed frames for a topic the connection subscribes. |
+| `liveness:1` | no | n/a | Application-level liveness (section 3.12): the server confirms the token right after `hello` and answers each client `liveness` frame in kind. |
 
 Rules:
 
@@ -1907,7 +1963,10 @@ protocol action exists before `welcome`.
 
 Liveness uses QUIC/WebTransport idle timeout, keepalive, path validation, and
 connection health. The WebSocket ping behavior in section 1.3 does not become an
-inner record, and a peer MUST NOT invent a JSON heartbeat.
+inner record, and a peer MUST NOT invent a JSON heartbeat. The negotiated
+`liveness` frame of section 3.12 keeps its meaning on this carriage, but QUIC
+liveness already covers what it detects, so a stream client has no need to
+advertise it.
 
 A close record (`kind` `0x02`, 15.1) is the WebSocket close frame. Its
 `messageBytes` are that frame's payload: empty, or a 2-byte big-endian status
@@ -2269,7 +2328,7 @@ Framework-defined `type` values. An unrecognized `type` is passed through
 `subscribed`, `subscribe-denied`, `batch`, `request`, `reply`, `wire-id`,
 `resume`, `resumed`, `lease`, `request-n`, `error`, `ingress-ok`,
 `ingress-bind`, `ingress-bound`, `ingress-refused`, `reconnect`, `game`, `game-denied`,
-`message-overloaded`, and the
+`message-overloaded`, `liveness`, and the
 plugin frames of section 8 (`cursor`,
 `cursor-snapshot`, `cursor-viewport`, `presence-update`, `presence-snapshot`,
 `replay`).
@@ -2508,6 +2567,7 @@ These non-choices are deliberate and are recorded so they are not relitigated:
 | `game` | c->s | 3.10 |
 | `game-denied` | s->c | 3.10 |
 | `message-overloaded` | s->c | 3.11 |
+| `liveness` | both | 3.12 |
 | data-event envelope | both | 4 |
 | `0x03` binary | both | 6 |
 | plugin ingress (`cursor`, `presence-*`, `replay`, ...) | c->s | 8 |

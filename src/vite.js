@@ -3724,7 +3724,6 @@ export default function uws(options = {}) {
 										if (typeof msg.caps[i] === 'string') caps.add(msg.caps[i]);
 									}
 									ud[WS_CAPS] = caps;
-									if (caps.has(LIVENESS_CAP)) sendControlV(ws, LIVENESS_FRAME);
 									// Opt-in arm for internal flow control, mirroring
 									// the production handler. Only the first hello
 									// allocates the slot and emits the first window;
@@ -3741,6 +3740,7 @@ export default function uws(options = {}) {
 									if (caps.has(WIRE_INGRESS_CAP)) {
 										sendControlV(ws, ingressOkFrame());
 									}
+									if (caps.has(LIVENESS_CAP)) sendControlV(ws, LIVENESS_FRAME);
 								}
 								return;
 							}

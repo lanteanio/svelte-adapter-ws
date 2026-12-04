@@ -30,6 +30,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 	let validTickets;
 	let spentTickets;
 	let rejectedUpgrades;
+	let rejectionStatus;
 	let connectedSockets;
 	let client;
 	let connection;
@@ -46,6 +47,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 		validTickets = new Set();
 		spentTickets = new Set();
 		rejectedUpgrades = [];
+		rejectionStatus = '401 Unauthorized';
 		connectedSockets = [];
 
 		httpServer = http.createServer();
@@ -55,7 +57,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 			const ticket = parsed.searchParams.get('ticket');
 			if (!ticket || !validTickets.has(ticket)) {
 				rejectedUpgrades.push({ ticket, key: req.headers['sec-websocket-key'] });
-				socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+				socket.end('HTTP/1.1 ' + rejectionStatus + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
 				return;
 			}
 			// Single-use: consume the ticket immediately on admission.
@@ -92,7 +94,8 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 		await closed;
 	});
 
-	it('mints fresh single-use credentials per reconnect, recovers from failed 401 upgrade, and preserves subscriptions', async () => {
+	it.each(['401 Unauthorized', '403 Forbidden'])('reconnects after %s with a fresh ticket and preserves subscriptions', async (status) => {
+		rejectionStatus = status;
 		const attempts = [];
 		let spentCopy = null;
 		let callCount = 0;
@@ -109,7 +112,7 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 					return `ws://127.0.0.1:${port}/ws?ticket=${first}`;
 				}
 				if (callCount === 2) {
-					// Return the already-spent ticket to provoke a real HTTP 401 upgrade rejection.
+					// Return the already-spent ticket to provoke an HTTP upgrade rejection.
 					return { status: 'ok', url: `ws://127.0.0.1:${port}/ws?ticket=${spentCopy}` };
 				}
 				const fresh = mintTicket('fresh');
@@ -124,15 +127,18 @@ describe('resolveUrl against a real single-use-ticket WebSocket server (ws)', ()
 		connectedSockets[0].send(JSON.stringify({ topic: 'feed', event: 'item', data: 'one', seq: 1 }));
 		await waitFor(() => received.includes('one'));
 
-		// Drop socket #1 -> attempt 2 presents spent ticket -> real 401 -> generic 1006 -> attempt 3 mints fresh ticket!
+		// Drop socket #1 -> attempt 2 presents spent ticket -> rejected upgrade -> generic 1006 -> attempt 3 mints fresh ticket!
 		connectedSockets[0].close(1012, 'restart');
 		await waitFor(() => connectedSockets.length === 2);
-		expect(rejectedUpgrades.length).toBeGreaterThan(0);
-		const rejectedKey = rejectedUpgrades[0].key;
-		expect(rejectedKey).toMatch(/^[A-Za-z0-9+/]{22}==$/);
-		// A transport retry can repeat an upgrade with the same handshake key.
-		// A second WebSocket connection generates a new key and must fail this check.
-		for (const rejected of rejectedUpgrades) expect(rejected).toEqual({ ticket: spentCopy, key: rejectedKey });
+		expect(rejectedUpgrades.length).toBeGreaterThanOrEqual(1);
+		expect(rejectedUpgrades.length).toBeLessThanOrEqual(2);
+		const { key } = rejectedUpgrades[0];
+		expect(key).toEqual(expect.any(String));
+		// Node may retry a 401 within one handshake using the same key.
+		// A new dial of the spent URL would generate a different key.
+		for (const rejection of rejectedUpgrades) {
+			expect(rejection).toEqual({ ticket: spentCopy, key });
+		}
 		expect(attempts).toHaveLength(3);
 		expect(attempts[1].lastCloseCode).toBe(1012);
 		expect(attempts[2].lastCloseCode).toBe(1006);

@@ -433,7 +433,7 @@ function retryAfterMs(value) {
  * retry path. A network that swallows the attempt sends no event at all, so
  * without this the client would sit in 'connecting' indefinitely.
  */
-const ATTEMPT_TIMEOUT_MS = 15_000;
+export const ATTEMPT_TIMEOUT_MS = 15_000;
 
 // close({ leave: true }) sends LEAVE_CLOSE_CODE: the user left on purpose,
 // which the server's close hook reports as ctx.leave so presence can drop the
@@ -932,6 +932,11 @@ function createConnection(options, urlResolver = null) {
 		plane?.clear();
 	}
 
+	function clearSocketAttemptTimer() {
+		if (socketAttemptTimer !== null) clearTimer(socketAttemptTimer);
+		socketAttemptTimer = null;
+	}
+
 	function cancelAttempt() {
 		connectionGeneration++;
 		const abort = authAbort;
@@ -940,8 +945,7 @@ function createConnection(options, urlResolver = null) {
 		resolveInFlight = null;
 		if (authTimer !== null) clearTimer(authTimer);
 		authTimer = null;
-		if (socketAttemptTimer !== null) clearTimer(socketAttemptTimer);
-		socketAttemptTimer = null;
+		clearSocketAttemptTimer();
 		abort?.abort();
 	}
 
@@ -1027,8 +1031,7 @@ function createConnection(options, urlResolver = null) {
 		plane?.attempt();
 		if (ws) {
 			ws = null;
-			if (socketAttemptTimer !== null) clearTimer(socketAttemptTimer);
-			socketAttemptTimer = null;
+			clearSocketAttemptTimer();
 			clearSubscriptionRetries();
 			statusStore.set('disconnected');
 			if (!currentAttempt(generation)) return;
@@ -1114,15 +1117,12 @@ function createConnection(options, urlResolver = null) {
 		// no resume, sends queued forever). Each handler acts only while its
 		// socket is still the current one.
 		const sock = ws;
-		// A handshake the network never answers leaves the socket CONNECTING with
-		// no event to act on. Closing it fails the attempt, and its close event
-		// takes the ordinary reconnect path.
-		const attemptTimer = setTimer(() => {
-			if (ws === sock && sock.readyState === WebSocket.CONNECTING) {
-				try { disconnectSocket(); } catch { /* already failing */ }
-			}
-		}, ATTEMPT_TIMEOUT_MS);
-		socketAttemptTimer = attemptTimer;
+		// A silent or rejected handshake can leave the socket in CONNECTING.
+		// Settle the attempt ourselves if the transport has not done so.
+		function failHandshake() {
+			if (ws === sock && sock.readyState === WebSocket.CONNECTING) abandonSocket();
+		}
+		socketAttemptTimer = setTimer(failHandshake, ATTEMPT_TIMEOUT_MS);
 		// Read inbound binary frames as ArrayBuffer (default is Blob, which is
 		// async to read). Cannot regress the realtime upload layer: that layer
 		// only EMITS binary (0x01/0x02) and receives upload results as JSON on
@@ -1145,9 +1145,8 @@ function createConnection(options, urlResolver = null) {
 		livenessSupported = false;
 
 		ws.onopen = () => {
-			clearTimer(attemptTimer);
-			if (socketAttemptTimer === attemptTimer) socketAttemptTimer = null;
 			if (ws !== sock) return;
+			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
 			resetBackoff();
 			lastCloseCode = 0;
@@ -1393,19 +1392,18 @@ function createConnection(options, urlResolver = null) {
 		};
 
 		ws.onclose = (event) => {
-			clearTimer(attemptTimer);
-			if (socketAttemptTimer === attemptTimer) socketAttemptTimer = null;
 			// Replacing or pausing a socket already cleared its retry state. A
 			// late close must not clear retries belonging to the new socket.
 			if (ws !== sock) return;
+			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
 			clearSubscriptionRetries();
 			clearLiveness();
 			ws = null;
 			const generation = connectionGeneration;
 			if (debug) console.log('[ws] disconnected');
-			lastCloseCode = event?.code || 0;
-			lastCloseReason = event?.reason || '';
+			const code = lastCloseCode = event?.code || 0;
+			const reason = lastCloseReason = event?.reason || '';
 			if (intentionallyClosed) {
 				// User-initiated termination is not a failure cause; clear
 				// any prior failure so the (status='failed', failure=null)
@@ -1415,15 +1413,13 @@ function createConnection(options, urlResolver = null) {
 				return;
 			}
 
-			const code = lastCloseCode;
-			const reason = lastCloseReason;
-			const cls = (refreshOnUnauthorized && code === UNAUTHORIZED_CLOSE_CODE) ? 'RETRY' : classifyCloseCode(event?.code);
+			const cls = (refreshOnUnauthorized && code === UNAUTHORIZED_CLOSE_CODE) ? 'RETRY' : classifyCloseCode(code);
 			if (cls === 'TERMINAL') {
 				// Server has permanently rejected this client  - do not retry.
 				// Use ws.end(4401, reason) or ws.end(1008, reason) on the server when
 				// credentials are invalid or the connection is forbidden, to stop the
 				// retry loop; ws.close() sends no code and reads here as 1006.
-				if (debug) console.warn('[ws] connection permanently closed by server (code ' + event?.code + ')');
+				if (debug) console.warn('[ws] connection permanently closed by server (code ' + code + ')');
 				terminalClosed = true;
 				if (code === REVOCATION_CLOSE_CODE && REVOCATION_TOKEN.test(reason)) {
 					const revocation = { code, reason };
@@ -1474,15 +1470,7 @@ function createConnection(options, urlResolver = null) {
 			if (currentAttempt(generation)) scheduleReconnect();
 		};
 
-		ws.onerror = () => {
-			// Node 22 can report a rejected upgrade while leaving the socket
-			// CONNECTING and never dispatch close. A real close still owns the
-			// retry when the transport has already moved out of CONNECTING.
-			if (ws === sock && sock.readyState === WebSocket.CONNECTING) {
-				sock.onerror = () => {};
-				abandonSocket('');
-			}
-		};
+		ws.onerror = failHandshake;
 	}
 
 	/**
@@ -1683,11 +1671,12 @@ function createConnection(options, urlResolver = null) {
 	// is classified and scheduled exactly as for a real drop; the browser's
 	// own close event later finds the socket replaced and is ignored.
 	/** @param {string} reason */
-	function abandonSocket(reason) {
+	function abandonSocket(reason = '') {
 		const sock = ws;
 		if (!sock) return;
+		// Retire the socket before close(), which can synchronously re-enter onerror.
+		sock.onclose?.(/** @type {any} */ ({ code: 1006, reason }));
 		try { sock.close(); } catch { /* already closing */ }
-		if (ws === sock) sock.onclose?.(/** @type {any} */ ({ code: 1006, reason }));
 	}
 
 	function clearLiveness() {
@@ -2055,7 +2044,8 @@ function createConnection(options, urlResolver = null) {
 		// reach the same endpoint the main connection negotiated - including a
 		// custom `url` / `path` option - so the derivation is exposed here
 		// rather than re-derived from window.location in the plugin.
-		_url: getUrl,
+		// An auxiliary WebSocket can reuse only this connection's static URL.
+		_url() { return urlResolver ? null : getUrl(); },
 		simulateOffline,
 		resumeOnline,
 		close

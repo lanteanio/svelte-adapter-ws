@@ -83,7 +83,7 @@ const streamVector = JSON.parse(readFileSync(new URL('../test-vectors/webtranspo
 
 // A minimal JSON Schema validator covering exactly the subset protocol.schema.json
 // uses: $ref (local), type (string or array), const, enum, minimum, exclusiveMinimum, required, properties,
-// items, oneOf, and the empty schema {} (matches anything). Kept dependency-free
+// additionalProperties (false only), items, oneOf, and the empty schema {} (matches anything). Kept dependency-free
 // so the schema is enforced in CI without pulling a validator into the tree; a
 // third party validates the same schema with any standard tool.
 function resolveRef(ref) {
@@ -140,6 +140,11 @@ function validate(schema, value, path = '$') {
 	if (schema.properties && value && typeof value === 'object' && !Array.isArray(value)) {
 		for (const [key, sub] of Object.entries(schema.properties)) {
 			if (key in value) errors.push(...validate(sub, value[key], `${path}.${key}`));
+		}
+	}
+	if (schema.additionalProperties === false && schema.properties && value && typeof value === 'object' && !Array.isArray(value)) {
+		for (const key of Object.keys(value)) {
+			if (!(key in schema.properties)) errors.push(`${path}: unexpected property "${key}"`);
 		}
 	}
 	if (schema.items && Array.isArray(value)) {
@@ -1127,17 +1132,31 @@ describe('WebTransport reliable-stream carriage', () => {
 		);
 		expect(flatProtocol).toContain(`a ${closeRecord.codeBytes}-byte big-endian status code followed by a UTF-8 reason of at most **${closeRecord.maximumReasonBytes} bytes**`);
 
-		// Every code the frozen sections give a meaning is one the record can
-		// carry, and 15.4 names it. The whole frozen body is scanned, so a close
-		// code given a meaning anywhere before the WebTransport bindings is seen.
+		// Check close codes with a protocol meaning before the WebTransport bindings.
+		// Peer normalization describes a range and a locally reported status.
 		const frozenEnd = protocol.indexOf('\n## 14. ');
 		expect(frozenEnd).toBeGreaterThan(protocol.indexOf('\n## 13. '));
+		const frozenBody = protocol.slice(0, frozenEnd).replace(
+			/\nProduction, `createTestServer`, and Vite dev report peer-initiated closes\n[^\n]*(?:\n[^\n]+)*/, ''
+		);
 		const meaningful = new Set();
-		for (const match of protocol.slice(0, frozenEnd).matchAll(/`(\d{4})`/g)) meaningful.add(Number(match[1]));
+		for (const match of frozenBody.matchAll(/`(\d{4})`/g)) meaningful.add(Number(match[1]));
 		expect([...meaningful].sort((a, b) => a - b)).toEqual([1001, 1008, 4401, 4403, 4410, 4429]);
+		// Every application-range code given a meaning has a C.7 row, every row
+		// names such a code, and a row marked terminal is one the bundled client
+		// stops on.
+		const registry = protocol.slice(protocol.indexOf('### C.7 '), protocol.indexOf('\n---\n', protocol.indexOf('### C.7 ')));
+		const rows = [...registry.matchAll(/^\| `(\d{4})` \| (\w+) \| (.+) \|$/gm)].map((m) => ({ code: Number(m[1]), meaning: m[3] }));
+		const appRange = [...meaningful].filter((code) => code >= 3000 && code <= 4999).sort((a, b) => a - b);
+		expect(rows.map((row) => row.code).sort((a, b) => a - b)).toEqual(appRange);
+		expect(registry).toContain('treats it as any other close of that code');
+		const { classifyCloseCode } = await import('../src/client.js');
+		for (const row of rows) {
+			expect(/\bterminal\b/.test(row.meaning), String(row.code)).toBe(classifyCloseCode(row.code) === 'TERMINAL');
+		}
 		// A code written without backticks in a sentence about closing is caught
 		// too: every such number must be one of the codes found above.
-		const frozenFlat = flatProtocol.slice(0, flatProtocol.indexOf('## 14. '));
+		const frozenFlat = frozenBody.replace(/\s+/g, ' ');
 		let numbersSeen = 0;
 		for (const sentence of frozenFlat.split(/(?<=\.)\s/)) {
 			if (!/\bclos/i.test(sentence)) continue;
@@ -2102,13 +2121,14 @@ describeUWS('reference server frames conform to the schema', () => {
 		server = null;
 	});
 
-	it('welcome, subscribed, subscribe-denied, lease/lease-ok, and error all validate', async () => {
+	it('welcome, subscribed, subscribe-denied, lease/lease-ok, liveness, and error all validate', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		server = await createTestServer({});
 
 		const { ws, messages } = await connectClient(server.wsUrl);
 		await tick();
-		ws.send(JSON.stringify({ type: 'hello', caps: ['lease'] }));
+		ws.send(JSON.stringify({ type: 'hello', caps: ['lease', 'liveness:1'] }));
+		ws.send(JSON.stringify({ type: 'liveness' }));
 		ws.send(JSON.stringify({ type: 'subscribe', topic: 'chat', ref: 1 }));
 		ws.send(JSON.stringify({ type: 'subscribe', topic: '__system', ref: 2 }));
 		// Oversized control-shaped frame -> error CONTROL_FRAME_TOO_LARGE.
@@ -2125,6 +2145,8 @@ describeUWS('reference server frames conform to the schema', () => {
 		expect(seen.welcome).toBeDefined();
 		expect(seen['lease-ok']).toBeDefined();
 		expect(seen.lease).toBeDefined();
+		// One confirmation after the hello, one answer to the probe.
+		expect(messages.filter((m) => m.type === 'liveness')).toHaveLength(2);
 		expect(seen.subscribed).toBeDefined();
 		expect(seen.subscribed.epoch).toBeTypeOf('number');
 		expect(seen['subscribe-denied']).toBeDefined();

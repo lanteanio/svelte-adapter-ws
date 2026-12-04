@@ -26,6 +26,20 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 	: join(tmpdir(), 'svelte-adapter-ws-fixture-posture.sock');
 
 export const FIXTURE_VARIANTS = {
+	// A replaying `resume` hook and a recorded close code, for the back/forward
+	// cache suite: what a page restored from the cache is gap-filled with, and
+	// how its pagehide close reads on the server. Its own output directory
+	// because the resume export opens the recover lane for every suite built
+	// against it.
+	pagecache: {
+		out: 'build-page-cache',
+		handler: './src/hooks.ws.pagecache.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100
+		}
+	},
+
 	deliveryauth: {
 		out: 'build-delivery-auth',
 		handler: './src/hooks.ws.delivery-auth.js',
