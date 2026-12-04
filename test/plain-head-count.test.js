@@ -54,6 +54,39 @@ describe('plainHeadCount', () => {
 		expect(count(text)).toBe(0);
 	});
 
+
+	it('only takes the fast path for heads accepted by the previous classifier', () => {
+		const plain = /^(?:(?:GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS|TRACE) \/[!-~]* HTTP\/1\.1\r\n(?:[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t -~]*\r\n)*\r\n)+$/;
+		const framed = /\r\n(?:content-length|transfer-encoding|upgrade):/i;
+		const closes = /\r\nconnection:[\t ]*(?:[^\r\n]*close|[^\r\n]{5}[\t ]*\r\n)/i;
+		const seeds = [
+			head(['X-Bytes: visible text']),
+			head(['Connection: keep-alive']),
+			head(['Content-Length: 0']),
+			head() + head(['Connection: close'], 'HEAD /b HTTP/1.1')
+		];
+		let accepted = 0;
+		for (const seed of seeds) {
+			const data = Buffer.from(seed, 'latin1');
+			for (let at = 0; at < data.length; at++) {
+				const original = data[at];
+				for (let byte = 0; byte < 256; byte++) {
+					data[at] = byte;
+					const heads = plainHeadCount(data);
+					if (heads === 0) continue;
+					accepted++;
+					const candidate = data.toString('latin1');
+					if (!plain.test(candidate) || framed.test(candidate) || closes.test(candidate)) {
+						throw new Error('unexpected fast path at byte ' + at + ': ' + JSON.stringify(candidate));
+					}
+					expect(heads).toBe(candidate.split('\r\n\r\n').length - 1);
+				}
+				data[at] = original;
+			}
+		}
+		expect(accepted).toBeGreaterThan(1000);
+	});
+
 	it('refuses a read beyond the head limit', () => {
 		const filler = (size) => head(['X-Fill: ' + 'f'.repeat(size)]);
 		const fits = filler(4096 - filler(0).length);

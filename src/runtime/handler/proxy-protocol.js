@@ -219,7 +219,7 @@ function readIntoHandler(length, buffer) {
 		!state.objectMode &&
 		!state.sync &&
 		!state.readableListening &&
-		state.pipes.length === 0
+		state.pipes?.length === 0
 	) {
 		state.reading = false;
 		state.dataEmitted = true;
