@@ -73,7 +73,7 @@ async function openDev() {
 	}
 }
 
-async function watchUnansweredClose(port) {
+async function watchUnansweredClose(port, expectDeadline = true) {
 	const socket = connect(Number(port), '127.0.0.1');
 	const close = once(socket, 'close');
 	const chunks = [];
@@ -91,9 +91,10 @@ async function watchUnansweredClose(port) {
 			'',
 			''
 		].join('\r\n'));
-		const ended = await Promise.race([close.then(() => true), delay(1000, false, { ref: false })]);
-		expect(ended, 'the peer withheld the close echo').toBe(true);
-		expect(performance.now() - started).toBeGreaterThanOrEqual(closeDrainTimeoutMs - 20);
+		const waitMs = expectDeadline ? 1000 : 5250;
+		const ended = await Promise.race([close.then(() => true), delay(waitMs, false, { ref: false })]);
+		expect(ended, 'the peer withheld the close echo').toBe(expectDeadline);
+		if (expectDeadline) expect(performance.now() - started).toBeGreaterThanOrEqual(closeDrainTimeoutMs - 20);
 		const response = Buffer.concat(chunks);
 		const headersEnd = response.indexOf('\r\n\r\n');
 		expect(response.subarray(0, headersEnd).toString()).toMatch(/^HTTP\/1\.1 101 /);
@@ -117,8 +118,7 @@ async function watchUnansweredClose(port) {
 
 it.each([
 	['production', openProduction],
-	['harness', openHarness],
-	['dev', openDev]
+	['harness', openHarness]
 ])('delivers the close frame and bounds the close echo wait on %s', async (_name, open) => {
 	const server = await open();
 	try {
@@ -127,6 +127,15 @@ it.each([
 		await server.close();
 	}
 });
+
+it('keeps the transport timeout in dev when a peer withholds its close echo', async () => {
+	const server = await openDev();
+	try {
+		await watchUnansweredClose(server.port, false);
+	} finally {
+		await server.close();
+	}
+}, 15_000);
 
 it.each([false, true])('honors the harness backpressure policy (terminate: %s)', async (closeOnBackpressureLimit) => {
 	const report = Promise.withResolvers();

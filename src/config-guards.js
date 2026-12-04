@@ -575,13 +575,6 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 	assertProtectionPosture(bag, 'protection', surfaceFor('protection'));
 	assertAllowedOrigins(bag, 'allowedOrigins', surfaceFor('allowedOrigins'));
 	assertCompression(bag, 'compression', surfaceFor('compression'));
-	assertProtectiveNumber(bag, 'closeDrainTimeoutMs', surfaceFor('closeDrainTimeoutMs'), {
-		allowZero: false,
-		ceiling: MAX_TIMER_INTERVAL_MS,
-		zeroMeans:
-			'A zero close-drain timeout leaves no window for a backpressured socket to flush its ' +
-			'close frame. Raise the timeout (default 5000 ms) instead.'
-	});
 	// The observability timers are read as `value > 0` at runtime, and every
 	// comparison against a non-number is false - so a misshaped interval does
 	// not fall back to its default, it silently disables the auditor or
@@ -593,6 +586,21 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 	assertPressureSection(bag, 'pressure', surfaceFor('pressure'));
 	assertUpgradeAdmissionCeilings(bag, 'upgradeAdmission', surfaceFor('upgradeAdmission'));
 	assertEgressSection(bag, 'egress', surfaceFor('egress'));
+}
+
+/**
+ * Validate the close timer on production and test servers.
+ * @param {Record<string, any> | null | undefined} bag
+ * @param {string} surface
+ */
+export function assertCloseDrainTimeout(bag, surface) {
+	assertProtectiveNumber(bag, 'closeDrainTimeoutMs', surface, {
+		allowZero: false,
+		ceiling: MAX_TIMER_INTERVAL_MS,
+		zeroMeans:
+			'A zero close-drain timeout leaves no window for a backpressured socket to flush its ' +
+			'close frame. Raise the timeout (default 5000 ms) instead.'
+	});
 }
 
 /**

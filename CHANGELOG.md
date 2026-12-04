@@ -121,8 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pendingSubscribe`, `registerPluginOwnedPrefix`, and `markSideEffectHooks` in the subscriptions subpath let plugins coordinate cancellable asynchronous subscription setup and plugin-owned topic namespaces.
 
 - `websocket.closeDrainTimeoutMs` bounds WebSocket close handling to five
-  seconds by default. The dev plugin and `createTestServer` accept the same
-  setting, and `createTestServer` accepts the production backpressure settings.
+  seconds by default. `createTestServer` accepts the same setting and the
+  production backpressure settings. Vite dev uses the transport timeout.
 
 - `platform.authorizeDelivery` supports per-recipient authorization at
   delivery time, including ordered, bounded asynchronous decisions.

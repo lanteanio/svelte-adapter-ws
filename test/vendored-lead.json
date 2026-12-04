@@ -354,6 +354,8 @@
 		"test/message-work-boundary.test.js": "4e0f3556",
 		"test/resume-grant-gate-real.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
 		"test/replay-epoch-real.test.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
-		"test/close-contract.test.js": "dc500440"
+		"test/close-contract.test.js": "dc500440",
+		"test/close-backpressure-real.test.js": "549d17d8b3b63580baa9bf802911fc0a714e0c7d",
+		"test/fixture/src/hooks.ws.close-backpressure.js": "549d17d8b3b63580baa9bf802911fc0a714e0c7d"
 	}
 }

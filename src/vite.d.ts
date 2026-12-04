@@ -25,7 +25,6 @@ type SharedAdapterOptions = Pick<
 	| 'authPathRequireOrigin'
 	| 'authorizeWireSubscribe'
 	| 'maxPayloadLength'
-	| 'closeDrainTimeoutMs'
 	| 'messageAdmission'
 	| 'egress'
 >;

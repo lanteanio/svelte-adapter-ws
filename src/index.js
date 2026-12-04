@@ -11,6 +11,7 @@ import { listExcludedDotPaths } from './static-scan.js';
 import {
 	assertWireSubscribeAuthorization,
 	assertProtectiveNumber,
+	assertCloseDrainTimeout,
 	assertSharedOptionValues,
 	assertEgressSection,
 	describeUnknownOptionKeys,
@@ -194,6 +195,7 @@ export function serializeWsOptions(websocket, adminPath) {
 	assertProtectiveNumber(websocket, 'upgradeTimeout');
 	assertProtectiveNumber(websocket, 'maxTopicSeqEntries');
 	assertSharedOptionValues(websocket, (key) => `websocket.${key}`);
+	assertCloseDrainTimeout(websocket, 'websocket.closeDrainTimeoutMs');
 	normalizeMessageAdmission(websocket?.messageAdmission, 'websocket.messageAdmission');
 	return {
 		maxPayloadLength: websocket?.maxPayloadLength ?? DEFAULT_MAX_PAYLOAD_LENGTH,

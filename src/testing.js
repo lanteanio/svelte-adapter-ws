@@ -41,6 +41,7 @@ import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import {
 	assertWireSubscribeAuthorization,
 	assertProtectiveNumber,
+	assertCloseDrainTimeout,
 	assertSharedOptionValues,
 	DEFAULT_MAX_PAYLOAD_LENGTH
 } from './config-guards.js';
@@ -923,8 +924,10 @@ export async function createTestServer(options = {}) {
 	// on an option this harness does not honor must still refuse here, so a
 	// test suite can never certify a config the production build rejects.
 	assertSharedOptionValues(options, (key) => `the createTestServer option ${key}`);
+	assertCloseDrainTimeout(options, 'the createTestServer option closeDrainTimeoutMs');
 	assertProtectiveNumber(options, 'maxBackpressure', 'the createTestServer option maxBackpressure', {
 		allowZero: false,
+		ceiling: 0x7fffffff,
 		zeroMeans: 'Raise the backpressure ceiling to allow frames to queue.'
 	});
 	const { port = 0, host, wsPath = '/ws', handler = {}, upgradeAdmission, messageAdmission: messageAdmissionOptions, protection, metrics, adminPath = '/__realtime', readinessCheckPath = '/readyz', healthCheckPath = '/healthz', primaryInit } = options;

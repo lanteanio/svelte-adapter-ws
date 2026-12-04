@@ -45,6 +45,15 @@ export const FIXTURE_VARIANTS = {
 		handler: './src/hooks.ws.delivery-auth.js',
 		websocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 1000 }
 	},
+	closebackpressure: {
+		out: 'build-close-backpressure',
+		handler: './src/hooks.ws.close-backpressure.js',
+		websocket: {
+			allowedOrigins: '*',
+			maxBackpressure: 65_536,
+			closeDrainTimeoutMs: 400
+		}
+	},
 	deliveryclose: {
 		out: 'build-delivery-close',
 		handler: './src/hooks.ws.delivery-auth.js',

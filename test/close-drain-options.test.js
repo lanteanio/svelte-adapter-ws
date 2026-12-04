@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { serializeWsOptions } from '../src/index.js';
 import { createTestServer } from '../src/testing.js';
 import realtime from '../src/vite.js';
@@ -10,15 +10,24 @@ it('uses a five second close drain by default and preserves explicit values', ()
 });
 
 it.each([0, -1, 0.5, 400.5, '400', NaN, Infinity, 0x80000000])(
-	'refuses invalid close drain timeout %s on every surface',
+	'refuses invalid close drain timeout %s on the adapter and the test server',
 	async (closeDrainTimeoutMs) => {
 		const options = { closeDrainTimeoutMs };
 		expect(() => serializeWsOptions(options, false)).toThrow('websocket.closeDrainTimeoutMs');
 		await expect(createTestServer(options)).rejects.toThrow('createTestServer option closeDrainTimeoutMs');
-		expect(() => realtime(options)).toThrow('dev plugin option closeDrainTimeoutMs');
 	}
 );
 
-it('refuses a zero outbound backpressure ceiling in the harness', async () => {
-	await expect(createTestServer({ maxBackpressure: 0 })).rejects.toThrow('createTestServer option maxBackpressure');
+it.each([0, 0x80000000])('refuses the outbound backpressure ceiling %s in the harness', async (maxBackpressure) => {
+	await expect(createTestServer({ maxBackpressure })).rejects.toThrow('createTestServer option maxBackpressure');
+});
+
+it.each([0, 400])('ignores the adapter close drain option in dev (%s)', (closeDrainTimeoutMs) => {
+	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+	try {
+		expect(() => realtime({ closeDrainTimeoutMs })).not.toThrow();
+		expect(warn).toHaveBeenCalledWith(expect.stringContaining('closeDrainTimeoutMs - not recognized by the dev plugin and ignored'));
+	} finally {
+		warn.mockRestore();
+	}
 });
