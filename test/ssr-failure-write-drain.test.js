@@ -60,7 +60,25 @@ it('drains queued transport writes when a later SSR source error cuts the body',
 		const headersEnd = response.indexOf('\r\n\r\n');
 		expect(headersEnd).toBeGreaterThan(0);
 		expect(response.slice(0, headersEnd)).toMatch(/^HTTP\/1\.1 200/);
-		expect(response.slice(headersEnd + 4)).toBe('6\r\nfirst|\r\n7\r\nsecond|\r\n');
+		expect(response.slice(0, headersEnd)).toMatch(/\r\ntransfer-encoding: chunked(?:$|\r\n)/i);
+		const partialBody = [];
+		let offset = headersEnd + 4;
+		// Node can coalesce writes into a single chunk. Each chunk must be
+		// complete, and a failed stream must end without the zero chunk.
+		while (offset < response.length) {
+			const sizeEnd = response.indexOf('\r\n', offset);
+			expect(sizeEnd, 'chunk size line').toBeGreaterThan(offset);
+			const hexSize = response.slice(offset, sizeEnd);
+			expect(hexSize).toMatch(/^[0-9a-f]+$/i);
+			const size = Number.parseInt(hexSize, 16);
+			expect(size, 'only a successful response writes the zero chunk').toBeGreaterThan(0);
+			const start = sizeEnd + 2;
+			const end = start + size;
+			expect(response.slice(end, end + 2), 'complete chunk').toBe('\r\n');
+			partialBody.push(response.slice(start, end));
+			offset = end + 2;
+		}
+		expect(partialBody.join('')).toBe('first|second|');
 	} finally {
 		releaseWrites.resolve();
 		client?.destroy();
