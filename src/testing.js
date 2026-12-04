@@ -3545,7 +3545,7 @@ export async function createTestServer(options = {}) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					if (!ud?.[WS_SUBSCRIPTIONS]?.has(frame.topic)) continue;
-					builtinSendCoalesced.call(platform, ws, { key: frame.key, topic: frame.topic, event: frame.event, data });
+					builtinSendCoalesced.call(platform, ws, { key: frame.topic + '\0' + frame.key, topic: frame.topic, event: frame.event, data });
 				}
 				return;
 			}

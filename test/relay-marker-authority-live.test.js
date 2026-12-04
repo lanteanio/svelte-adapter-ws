@@ -87,9 +87,10 @@ function namedForgeries() {
  */
 function answeringForgeries() {
 	return [
-		new Proxy({}, { get: () => null }),
-		new Proxy({}, { get: () => FORGED_SEQ }),
-		Object.create(new Proxy({}, { get: () => null })),
+		// Keep the documented callback option valid so the test reaches admission.
+		new Proxy({}, { get: (_target, key) => (key === 'onCommit' ? undefined : null) }),
+		new Proxy({}, { get: (_target, key) => (key === 'onCommit' ? undefined : FORGED_SEQ) }),
+		Object.create(new Proxy({}, { get: (_target, key) => (key === 'onCommit' ? undefined : null) })),
 		// The key-echoing family, which is what separates "cannot name the key"
 		// from "cannot produce the value": a `get` trap is HANDED the key it is
 		// asked for, so echoing it satisfies any test comparing the value to

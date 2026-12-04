@@ -3112,7 +3112,7 @@ export function relayPublishCoalesced(topic, event, key, json) {
 		if (rawWs.readyState !== OPEN) continue;
 		const facade = wsWrappers.get(rawWs);
 		if (!facade) continue;
-		builtinSendCoalesced.call(platform, facade, { key, topic, event, data });
+		builtinSendCoalesced.call(platform, facade, { key: topic + '\0' + key, topic, event, data });
 	}
 }
 
