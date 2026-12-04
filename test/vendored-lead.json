@@ -342,7 +342,7 @@
 		"test/fixture/src/hooks.ws.delivery-reentrant.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
 		"test/fixture/src/lib/server/game-fallback-probe.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
 		"test/fixture/src/lib/server/policy-publication-check.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
-		"test/publish-commit-admission.test.js": "ca49db2bbef7369e6b0e60b6bb269521ce5e6f25",
+		"test/publish-commit-admission.test.js": "63717261",
 		"test/relay-frame-ceiling.test.js": "e531579d",
 		"test/fixture/src/hooks.ws.resume-bad-subscribe.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",
 		"test/resume-authorization-bad-subscribe-real.test.js": "2f6c2ca24ed9d2119e335034db1f34b40d12f164",

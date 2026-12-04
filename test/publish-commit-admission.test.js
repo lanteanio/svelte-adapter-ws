@@ -154,7 +154,7 @@ describe('commit hook helpers', () => {
 		}
 	});
 
-	it('projects FIFO evictions after exhausting the live key iterator', () => {
+	it('projects evictions after exhausting the live key iterator', () => {
 		const committed = createRelayOrdinalStreams(2, () => 1);
 		const sequential = createRelayOrdinalStreams(2, () => 1);
 		for (const topic of ['a', 'b']) {
@@ -163,7 +163,10 @@ describe('commit hook helpers', () => {
 		}
 		const topics = ['a', 'c', 'd', 'a', 'e', 'b', 'e'];
 		const batch = committed.beginBatch(topics);
-		expect(batch.entries).toEqual(topics.map((topic) => ({ ...sequential.next(topic) })));
+		expect(batch.entries).toEqual(topics.map((topic) => {
+			const { ord, birth, generation } = sequential.next(topic);
+			return { ord, birth, generation };
+		}));
 		batch.commit();
 		for (const topic of ['e', 'b', 'c', 'e']) expect(committed.next(topic)).toEqual(sequential.next(topic));
 	});
@@ -182,7 +185,7 @@ describe('commit hook helpers', () => {
 	});
 
 	it('preserves strict outbound ordinal contiguity when relayBatched refuses via maxFrameBytes, closed ring, or ring write rejection', async () => {
-		// Unit verification of createRelayOrdinalStreams.beginBatch() including repeated topics and FIFO capacity eviction.
+		// Unit verification of createRelayOrdinalStreams.beginBatch() including repeated topics and eviction at capacity.
 		let tick = 100;
 		const streams = createRelayOrdinalStreams(2, () => ++tick);
 		expect(streams.next('a')).toMatchObject({ ord: 1, generation: 1 });
@@ -279,9 +282,10 @@ describe('commit hook helpers', () => {
 		}
 		expect(takeConfirmedGaps(receiver, clockMs + GAP_CONFIRM_MS + 1)).toEqual([]);
 
-		// Evict 'a' by opening two other topics 'b' and 'c' (cap = 2).
+		// The first scan gives active 'a' one chance. The next new stream evicts it.
 		sender.next('b');
 		sender.next('c');
+		sender.next('d');
 
 		// Reopen 'a': new generation > 1 starting at ord = 1, then drop ord = 2 and deliver ord = 3.
 		const aGen2_1 = { ...sender.next('a') };
@@ -306,6 +310,7 @@ describe('commit hook helpers', () => {
 		// fresh generation opens a [1..1] hole instead of falsely matching old watermark + 1.
 		sender.next('d');
 		sender.next('e');
+		sender.next('f');
 		const aGen3_1 = { ...sender.next('a') }; // dropped
 		const aGen3_2 = { ...sender.next('a') };
 		expect(aGen3_1.ord).toBe(1);

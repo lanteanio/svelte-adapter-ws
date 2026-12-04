@@ -5578,8 +5578,8 @@
 				"ours": "import { readCommitHook, reportBatchCommits, settleBatchCommits } from '../src/runtime/utils/epoch.js';\nimport { createRelayRingBuffer, RingWriter, decodeRelayFrame } from '../src/runtime/relay-ring.js';\nimport { createRelayOrdinalStreams } from '../src/runtime/utils/relay-streams.js';\nimport { streamTracking, recordOriginStream, takeConfirmedGaps, GAP_CONFIRM_MS } from '../src/runtime/handler/state.js';\nimport {\n\tsetRelayRingWriter,\n\tsetRelayFrameCeiling,\n"
 			},
 			{
-				"lead": "\t\tfor (const topic of ['e', 'b', 'c', 'e']) expect(committed.next(topic)).toEqual(sequential.next(topic));\n\t});\n\n\tit('preserves strict outbound ordinal contiguity when relayBatched refuses via maxFrameBytes, closed ring, or ring write rejection', async () => {\n\t\t// Unit verification of createRelayOrdinalStreams.beginBatch() including repeated topics and FIFO capacity eviction.\n\t\tlet tick = 100;\n",
-				"ours": "\t\tfor (const topic of ['e', 'b', 'c', 'e']) expect(committed.next(topic)).toEqual(sequential.next(topic));\n\t});\n\n\tit('reports a batched relay refusal when the worker port is absent', () => {\n\t\tconst entry = { topic: 'room', env: '{\"topic\":\"room\",\"event\":\"e\",\"data\":1}', seq: null };\n\t\texpect(relayBatched([entry], false)).toBe(false);\n\t\ttry {\n\t\t\tconst invalid = { ...entry, circular: null };\n\t\t\tinvalid.circular = invalid;\n\t\t\tsetRelayRingWriter({ write() { throw new Error('an unencoded frame must not be written'); }, notify() {} });\n\t\t\texpect(relayBatched([invalid], false)).toBe(false);\n\t\t} finally {\n\t\t\tsetRelayRingWriter(null);\n\t\t}\n\t});\n\n\tit('preserves strict outbound ordinal contiguity when relayBatched refuses via maxFrameBytes, closed ring, or ring write rejection', async () => {\n\t\t// Unit verification of createRelayOrdinalStreams.beginBatch() including repeated topics and FIFO capacity eviction.\n\t\tlet tick = 100;\n"
+				"lead": "\t\tfor (const topic of ['e', 'b', 'c', 'e']) expect(committed.next(topic)).toEqual(sequential.next(topic));\n\t});\n\n\tit('preserves strict outbound ordinal contiguity when relayBatched refuses via maxFrameBytes, closed ring, or ring write rejection', async () => {\n\t\t// Unit verification of createRelayOrdinalStreams.beginBatch() including repeated topics and eviction at capacity.\n\t\tlet tick = 100;\n",
+				"ours": "\t\tfor (const topic of ['e', 'b', 'c', 'e']) expect(committed.next(topic)).toEqual(sequential.next(topic));\n\t});\n\n\tit('reports a batched relay refusal when the worker port is absent', () => {\n\t\tconst entry = { topic: 'room', env: '{\"topic\":\"room\",\"event\":\"e\",\"data\":1}', seq: null };\n\t\texpect(relayBatched([entry], false)).toBe(false);\n\t\ttry {\n\t\t\tconst invalid = { ...entry, circular: null };\n\t\t\tinvalid.circular = invalid;\n\t\t\tsetRelayRingWriter({ write() { throw new Error('an unencoded frame must not be written'); }, notify() {} });\n\t\t\texpect(relayBatched([invalid], false)).toBe(false);\n\t\t} finally {\n\t\t\tsetRelayRingWriter(null);\n\t\t}\n\t});\n\n\tit('preserves strict outbound ordinal contiguity when relayBatched refuses via maxFrameBytes, closed ring, or ring write rejection', async () => {\n\t\t// Unit verification of createRelayOrdinalStreams.beginBatch() including repeated topics and eviction at capacity.\n\t\tlet tick = 100;\n"
 			},
 			{
 				"lead": "\t\t\tsetRelayFrameCeiling(Infinity, null);\n\t\t}\n\t});\n});\n\n(hasUWS ? describe : describe.skip)('committed worker-relay admission on built production runtime', () => {\n",
@@ -5640,6 +5640,14 @@
 			{
 				"lead": "\t\t\t], { onCommit: (c) => pbSlowCall.push(c.index) })).toThrow('v-pbs-0');\n\t\t\texpect(pbSlowCall).toEqual([0, 1]);\n\t\t\texpect(pbSlowPer2).toBe(1);\n\n\t\t\t// Deferred publishBatched option snapshot under authorizeDelivery.\n\t\t\tconst deferredCommits = [];\n\t\t\tconst mutableOpts = { compress: true, onCommit: (c) => deferredCommits.push(c.index) };\n",
 				"ours": "\t\t\t], { onCommit: (c) => pbSlowCall.push(c.index) })).toThrow('v-pbs-0');\n\t\t\texpect(pbSlowCall).toEqual([0, 1]);\n\t\t\texpect(pbSlowPer2).toBe(1);\n\t\t\t// Deferred publishBatched option snapshot under authorizeDelivery.\n\t\t\tconst deferredCommits = [];\n\t\t\tconst mutableOpts = { compress: true, onCommit: (c) => deferredCommits.push(c.index) };\n"
+			},
+			{
+				"lead": "// Evict 'a' by opening two other topics 'b' and 'c' (cap = 2).\n\t\tsender.next('b');\n\t\tsender.next('c');",
+				"ours": "// The first scan gives active 'a' one chance. The next new stream evicts it.\n\t\tsender.next('b');\n\t\tsender.next('c');\n\t\tsender.next('d');"
+			},
+			{
+				"lead": "\t\tsender.next('e');\n\t\tconst aGen3_1",
+				"ours": "\t\tsender.next('e');\n\t\tsender.next('f');\n\t\tconst aGen3_1"
 			}
 		]
 	},
