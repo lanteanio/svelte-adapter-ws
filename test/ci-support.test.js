@@ -42,8 +42,13 @@ describe('supported runtime and application CI', () => {
 		}
 	});
 
-	it('documents the versions selected in every consumer profile', () => {
+	it('documents the Node matrix and each consumer profile', () => {
 		const readme = read('README.md');
+		const rolling = new Intl.ListFormat('en-GB').format(majors.map(String));
+		expect(readme.replace(/\s+/g, ' ')).toContain(
+			'Linux CI runs the full runtime suite and the pinned lead parity oracle on Node ' +
+			`${support.baseline} and the latest patches of Node ${rolling}.`
+		);
 		for (const [name, profile] of Object.entries(support.profiles)) {
 			const row = [name, profile.kit, profile.svelte, profile.vite, profile.plugin, profile.ws];
 			expect(readme.split(/\r?\n/)).toContain('| ' + row.join(' | ') + ' |');
