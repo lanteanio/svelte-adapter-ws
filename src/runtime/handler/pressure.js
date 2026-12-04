@@ -4,6 +4,7 @@
 // mutates the ONE stable snapshot object in place. Listeners fire only on a
 // `reason` transition, at most once per tick.
 
+import { deliveryAuthorization } from './delivery-authorization.js';
 import { createMemoryWallReader } from '../utils/memory-wall.js';
 import { createOsPressureSampler } from '../utils/os-pressure.js';
 import { applyCapacityReason, computePressureReason, computeTopPublishers } from '../utils/pressure.js';
@@ -101,7 +102,8 @@ export function samplePressureOnce(thresholds) {
 	const subscriberRatio = connections > 0 ? counters.totalSubscriptions / connections : 0;
 
 	const { maxBufferedBytes, backpressuredConnections } = foldConnectionBackpressure(
-		/** @type {any} */ (wsConnections), BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES
+		/** @type {any} */ (wsConnections), BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES,
+		deliveryAuthorization.pendingBytes
 	);
 	const { droppedFrames, droppedBytes } = takeBackpressureDropWindow(counters);
 	// The shed window is consumed by the call above, so the cumulative counters

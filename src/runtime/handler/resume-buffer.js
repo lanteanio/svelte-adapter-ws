@@ -1,9 +1,10 @@
+import { deliveryAuthorization } from './delivery-authorization.js';
+import { createResumeEgress } from './resume-egress.js';
 import { resumeBuffers, maxSeenSeq, counters } from './state.js';
 import { WS_COMPRESSION_ON } from './config.js';
 import { bumpOut } from './conn-stats.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
-import { deliveryAuthorization } from './delivery-authorization.js';
 
 // Live-frame buffering for the replay-to-live cutover. When a connection
 // gap-fills a topic on subscribe (a recover offset), the server reads the
@@ -87,8 +88,6 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 	const entry = handle.entries.find((e) => e.topic === topic);
 	if (entry === undefined) return false;
 	const ws = handle.ws;
-	const truncationMarker = () =>
-		'{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"truncated","data":null}';
 	// uWS send results, as everywhere else in this runtime: 0 = enqueued behind
 	// backpressure (delivers, in order - NOT a drop), 1 = sent, 2 = dropped past
 	// maxBackpressure. A refusal does not throw, so a flush that only caught
@@ -101,14 +100,26 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 	// only the second must stop us calling end() on a corpse.
 	let gone = false;
 	/** @param {string} payload @param {boolean} compress @returns {boolean} */
-	const deliver = (payload, compress) => {
+	// The truncation marker carries no application data: it rides the control
+	// lane, never checked, still ordered behind any held frame.
+	const deliver = (payload, compress, kind, receipt) => {
 		let result;
-		try { result = ws.send(payload, false, compress); }
+		try {
+			result = kind === 'control'
+				? deliveryAuthorization.control(ws, payload, compress, receipt)
+				: deliveryAuthorization.send(ws, payload, false, compress, null, null, receipt);
+		}
 		catch { counters.closedWsAborts++; gone = true; return false; }
 		if (result === 2) return false;
 		bumpOut(ws.getUserData(), payload);
 		return true;
 	};
+	let closed = false;
+	const egress = createResumeEgress(topic, (payload, receipt) => deliver(payload, false, 'control', receipt), () => {
+		if (gone) return;
+		try { deliveryAuthorization.endForRecovery(ws, 'Resume incomplete'); closed = true; }
+		catch { counters.closedWsAborts++; gone = true; }
+	}, deliveryAuthorization.armed);
 	// The window overflowed the frame cap: the tail past the cap was never
 	// captured, and the client has no gap detection, so trusting a partial flush
 	// would leave a silent hole. Signal a truncation on the replay channel FIRST
@@ -121,35 +132,32 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 	// instead let a dropped marker satisfy the check below, so the one case that
 	// most needs the escalation - a socket refusing from the very first byte -
 	// was the case that skipped it.
-	let needsSignal = entry.buffer.overflow;
-	let signalled = needsSignal && deliver(truncationMarker(), false);
-	const floor = typeof coveredSeq === 'number' ? coveredSeq : entry.before;
-	for (const f of entry.buffer.frames) {
-		if (gone) break;
-		if (f.seq !== null && f.seq <= floor) continue; // already covered by the resume
-		if (!deliver(f.envelope, WS_COMPRESSION_ON && f.compress)) {
-			// Same consequence as the overflow above - an uncoverable hole - so it
-			// earns the same signal. Stop here rather than keep feeding a socket
-			// that is discarding everything.
-			if (!gone) needsSignal = true;
-			break;
+	// One scope for the whole flush: what a policy issues while deciding one
+	// held frame runs after the last frame and the marker.
+	const fanout = deliveryAuthorization.begin();
+	try {
+		let needsSignal = entry.buffer.overflow;
+		if (needsSignal) egress.signal();
+		const floor = typeof coveredSeq === 'number' ? coveredSeq : entry.before;
+		for (const f of entry.buffer.frames) {
+			if (gone) break;
+			if (f.seq !== null && f.seq <= floor) continue; // already covered by the resume
+			if (!egress.frame((receipt) => deliver(f.envelope, WS_COMPRESSION_ON && f.compress, 'message', receipt))) {
+				// Same consequence as the overflow above - an uncoverable hole - so it
+				// earns the same signal. Stop here rather than keep feeding a socket
+				// that is discarding everything.
+				if (!gone) needsSignal = true;
+				break;
+			}
 		}
-	}
-	let closed = false;
-	if (needsSignal && !signalled && !gone) {
-		// Either the overflow marker above was itself dropped, or the flush was
-		// refused partway. The client drops its stale offset and cold-resyncs
-		// rather than trusting a window it only partly received.
-		if (!deliver(truncationMarker(), false) && !gone) {
-			// The socket is refusing even this: there is no way to tell the
-			// client it has a hole, and staying connected is the one outcome
-			// that leaves it silently wrong. Closing forces a reconnect, whose
-			// resume starts from the last seq the client actually received - so
-			// the missed tail is re-delivered rather than lost. 1013 is a RETRY
-			// class code for the client, not a terminal one.
-			try { deliveryAuthorization.endForRecovery(ws, 'Resume incomplete'); closed = true; }
-			catch { counters.closedWsAborts++; gone = true; }
+		if (needsSignal && !gone && !egress.signal()) {
+			// Either the overflow marker above was itself dropped, or the flush was
+			// refused partway. The client drops its stale offset and cold-resyncs
+			// rather than trusting a window it only partly received.
+			egress.recover();
 		}
+	} finally {
+		deliveryAuthorization.finish(fanout);
 	}
 	unregister(handle, entry);
 	// Drop the entry from the handle too, so a repeat flush for this topic is a

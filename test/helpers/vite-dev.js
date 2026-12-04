@@ -64,6 +64,7 @@ export async function bootViteDev({ pluginOptions = {}, handler = {}, ready, h2 
 	};
 
 	try {
+		const adapterPlugin = uws({ handler: '/virtual-dev-handler', ...pluginOptions });
 		server = await createServer({
 			configFile: false,
 			root,
@@ -75,7 +76,7 @@ export async function bootViteDev({ pluginOptions = {}, handler = {}, ready, h2 
 			plugins: [
 				handlerModule(handler, ready),
 				...(adapter === undefined ? [] : [kitConfig(adapter)]),
-				uws({ handler: '/virtual-dev-handler', ...pluginOptions }),
+				adapterPlugin,
 				appStandIn()
 			]
 		});
@@ -102,7 +103,10 @@ export async function bootViteDev({ pluginOptions = {}, handler = {}, ready, h2 
 			await new Promise((resolve) => h2Server.listen(0, '127.0.0.1', () => resolve(undefined)));
 			h2Port = /** @type {import('node:net').AddressInfo} */ (h2Server.address()).port;
 		}
-		return { port, h2Port, httpServer, close };
+		return {
+			port, h2Port, httpServer, close,
+			reloadHandler() { adapterPlugin.handleHotUpdate({ server }); }
+		};
 	} catch (err) {
 		await close();
 		throw err;

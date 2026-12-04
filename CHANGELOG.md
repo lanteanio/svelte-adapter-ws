@@ -94,6 +94,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   seconds by default. The dev plugin and `createTestServer` accept the same
   setting, and `createTestServer` accepts the production backpressure settings.
 
+- `platform.authorizeDelivery` supports per-recipient authorization at
+  delivery time, including ordered, bounded asynchronous decisions.
+
 - The simulator exports a delivery queue reference model, portable trace
   replay, and seeded history exploration through `createDeliveryQueueModel`,
   `runDeliveryConformanceTrace`, and `exploreDeliveryConformance`.

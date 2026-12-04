@@ -6,7 +6,8 @@ surface. It exports the frozen `PLATFORM_MEMBERS` array and the TypeScript
 `PlatformMember` name union. The inventory includes inherited methods, readable
 properties such as `metrics`, `processId` and `traceContext`, and contextual fields
 such as `requestId`. Symbol-keyed runtime internals and plugin-added members are outside
-this public inventory.
+this public inventory. The inventory includes `authorizeDelivery` for
+recipient policy registration.
 
 ```js
 import { PLATFORM_MEMBERS } from 'svelte-adapter-ws/platform-contract';

@@ -7,14 +7,18 @@ import { randomUUID } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, completeGameEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, isSubscriptionSettled, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
+import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
+import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS } from './runtime/handler/ws-close.js';
+import { observeWsDrain } from './runtime/handler/ws-drain-observer.js';
+import { createResumeEgress } from './runtime/handler/resume-egress.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
@@ -26,11 +30,13 @@ import {
 	DEFAULT_MAX_PAYLOAD_LENGTH
 } from './config-guards.js';
 import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';
-import { assertStampableSeq, completeSerializedEnvelope, envelopeData, prepareBatchPublications, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveReceivedSeq } from './runtime/utils/epoch.js';
+import { assertStampableSeq, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveReceivedSeq } from './runtime/utils/epoch.js';
+import { drainCoalesced } from './runtime/utils/backpressure.js';
+import { MAX_COALESCED_KEYS_PER_CONNECTION } from './runtime/utils/caps.js';
 import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
-import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
+import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
@@ -169,7 +175,7 @@ import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, i
 import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from './dev-dashboard.js';
 import { registerGameIngress } from './runtime/handler/game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
-import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes } from './runtime/runtime.js';
+import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes, setTimer } from './runtime/runtime.js';
 
 /**
  * Vite plugin that provides WebSocket support during development.
@@ -525,6 +531,74 @@ export default function uws(options = {}) {
 	let userHandlers = {};
 	let sendToAsyncWarnedV = false;
 	let closedWsAbortsV = 0;
+	const deliveryAuthorization = createDeliveryAuthorization();
+	const recoveryCloseV = new WeakSet();
+	const coalescedV = new WeakMap();
+	const coalescedContinuationsV = new WeakSet();
+	deliveryAuthorization.setIdleHandler(flushCoalescedV);
+
+	function messageBodyV(topic, event, data) {
+		return '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data);
+	}
+
+	function flushCoalescedV(recipient, caller = null) {
+		const pending = coalescedV.get(recipient);
+		if (!pending || pending.size === 0) return;
+		let callerError = null;
+		const operation = deliveryAuthorization.begin();
+		try {
+			const yielded = drainCoalesced(pending, (entry, key) => {
+				let payload;
+				try {
+					payload = messageBodyV(entry.topic, entry.event, entry.data) + '}';
+				} catch (error) {
+					if (entry === caller) callerError = error;
+					else closedWsAbortsV++;
+					return 1;
+				}
+				if (pending.get(key) !== entry) return 1;
+				try {
+					const result = deliveryAuthorization.sendReplaceable(recipient, payload);
+					if (result !== 2) bumpOutV(recipient.getUserData(), payload);
+					return result;
+				} catch {
+					closedWsAbortsV++;
+					pending.clear();
+					return 2;
+				}
+			});
+			if (yielded && !coalescedContinuationsV.has(pending)) {
+				coalescedContinuationsV.add(pending);
+				setTimer(() => {
+					coalescedContinuationsV.delete(pending);
+					flushCoalescedV(recipient);
+				}, 0);
+			}
+		} finally {
+			deliveryAuthorization.finish(operation);
+		}
+		if (callerError !== null) throw callerError;
+	}
+
+	function afterWriteV(raw) {
+		if (raw.readyState === 1 && raw.bufferedAmount === 0) {
+			const recipient = wsWrappers.get(raw);
+			if (recipient && deliveryAuthorization.drain(recipient)) flushCoalescedV(recipient);
+		}
+	}
+
+	function deliverApplicationV(raw, payload, cache = null, receipt = null) {
+		const recipient = wsWrappers.get(raw);
+		if (!recipient) return 2;
+		try { return deliveryAuthorization.send(recipient, payload, false, false, null, cache, receipt); }
+		catch { closedWsAbortsV++; return 2; }
+	}
+
+	function deliverControlV(recipient, payload, receipt = null) {
+		if (!recipient) return 2;
+		try { return deliveryAuthorization.control(recipient, payload, false, receipt); }
+		catch { closedWsAbortsV++; return 2; }
+	}
 
 	// Per-topic seq counter for the client-publish (`game`) lane. Dev skips
 	// per-topic seq on the regular publish/cursor lanes (see publishBatched),
@@ -541,17 +615,23 @@ export default function uws(options = {}) {
 	 */
 	function wrapWebSocket(rawWs, userData) {
 		const topics = subscriptions.get(rawWs) || new Set();
+		const drain = observeWsDrain(rawWs, () => afterWriteV(rawWs));
+		rawWs.once('close', drain.cancel);
 		return {
 			send(message, isBinary = false, _compress = false) {
-				if (rawWs.readyState !== 1) return 0;
-				rawWs.send(typeof message === 'string' ? message : Buffer.from(message));
-				return 1;
+				if (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');
+				if (rawWs.bufferedAmount >= DEFAULT_DELIVERY_PENDING_BYTES) return 2;
+				rawWs.send(typeof message === 'string' ? message : Buffer.from(message), { binary: !!isBinary }, drain.check);
+				return drain.sent();
 			},
 			// As on uWS: close() drops the connection with no close frame, so the
 			// peer reads 1006, and end() sends one under the shared close rule.
-			close() { rawWs.terminate(); },
+			close() { deliveryAuthorization.closed(this); messageAdmission.close(this); rawWs.terminate(); },
 			end(code, message) {
 				const reason = closeFrameReason(code, message);
+				if (rawWs.readyState === 1 && deliveryAuthorization.isRecoveryClose(this)) recoveryCloseV.add(this);
+				deliveryAuthorization.closed(this);
+				messageAdmission.close(this);
 				if (code === undefined) rawWs.close();
 				else if (reason === undefined) rawWs.close(code);
 				else rawWs.close(code, typeof reason === 'string' ? reason : Buffer.from(reason.buffer, reason.byteOffset, reason.byteLength));
@@ -568,7 +648,7 @@ export default function uws(options = {}) {
 				const msg = typeof message === 'string' ? message : Buffer.from(message);
 				for (const [ws, wsTopics] of subscriptions) {
 					if (ws !== rawWs && wsTopics.has(topic) && ws.readyState === 1) {
-						ws.send(msg);
+						ws.send(msg, { binary: !!isBinary }, () => afterWriteV(ws));
 					}
 				}
 				return true;
@@ -578,7 +658,7 @@ export default function uws(options = {}) {
 			getUserData() { return userData; },
 			getBufferedAmount() {
 				if (rawWs.readyState > 1) throw new Error('Cannot read a closed WebSocket');
-				return rawWs.bufferedAmount || 0;
+				return drain.amount();
 			},
 			getRemoteAddress() {
 				// uWS returns raw binary bytes (4 for IPv4, 16 for IPv6).
@@ -623,52 +703,65 @@ export default function uws(options = {}) {
 	 * @returns {boolean}
 	 */
 	function deliver(topic, event, data, options, excludeWs = null) {
-		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
-		const onCommit = readCommitHook(options, 'publish');
-		// The seq VALUE is refused here exactly as production refuses it,
-		// though dev stamps none: a string, a zero, a negative or a fraction
-		// throws the same TypeError under `vite dev` as under `npm start`,
-		// instead of delivering here and throwing there. The cluster-topology
-		// refusals stay out - dev is one process.
-		assertStampableSeq(options != null ? options.seq : undefined);
-		// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):
-		// carry the window so each client rolls its own dispatch delay.
-		const body = preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
-		const envelope = completeSerializedEnvelope(body, null, options != null ? options.jitterMs : undefined);
-		// Dev-live egress enforcement, one charge point (the wire and batch
-		// mirrors delegate here). Recipients are counted before the first
-		// frame so the refusal is pre-hoc; dev stamps no seq, so building the
-		// envelope ahead of the decision moves nothing authoritative.
-		if (egressAccountV.enabled) {
-			let recipients = 0;
+		const operation = deliveryAuthorization.begin();
+		try {
+			if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
+			const seq = options?.seq;
+			const jitterMs = options?.jitterMs;
+			const onCommit = readCommitHook(options, 'publish');
+			// The seq VALUE is refused here exactly as production refuses it,
+			// though dev stamps none: a string, a zero, a negative or a fraction
+			// throws the same TypeError under `vite dev` as under `npm start`,
+			// instead of delivering here and throwing there. The cluster-topology
+			// refusals stay out - dev is one process.
+			assertStampableSeq(seq);
+			// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):
+			// carry the window so each client rolls its own dispatch delay.
+			const body = preparedBatchBody(options) ?? messageBodyV(topic, event, data);
+			if (deliveryAuthorization.deciding) {
+				const captured = { seq, jitterMs, onCommit };
+				if (admittedByBatch(options)) markAdmitted(captured);
+				rememberPreparedBody(captured, body);
+				deliveryAuthorization.deferOperation(() => deliver(topic, event, data, captured, excludeWs));
+				return countEgressRecipientsV(topic, excludeWs) > 0;
+			}
+			const envelope = completeSerializedEnvelope(body, null, jitterMs);
+			// Dev-live egress enforcement, one charge point (the wire and batch
+			// mirrors delegate here). Recipients are counted before the first
+			// frame so the refusal is pre-hoc; dev stamps no seq, so building the
+			// envelope ahead of the decision moves nothing authoritative.
+			if (egressAccountV.enabled) {
+				let recipients = 0;
+				for (const [ws, topics] of subscriptions) {
+					if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
+					if (topics.has(topic) && ws.readyState === 1) recipients++;
+				}
+				const egressTenant = egressTenantForV(topic);
+				// The admitted marker names an event whose call already decided for the
+				// whole batch (publishBatched's slow path below). It still charges -
+				// every event is its own logical publish in the ledger - but
+				// re-deciding here would deliver a prefix of an atomic batch: the
+				// batch estimate bounds the per-event message and delivery sums, so
+				// those survive a re-decision, while `over()` refuses bytes at
+				// `usage.b >= ceiling`, which the batch admission passes at zero and
+				// the per-event charges then cross mid-batch.
+				if (!admittedByBatch(options) &&
+					!egressAccountV.admit(topic, egressTenant, 1, recipients)) return false;
+				egressAccountV.charge(topic, egressTenant, 1, recipients, chargeableBytesV(envelope, recipients));
+			}
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
+			let sent = false;
 			for (const [ws, topics] of subscriptions) {
 				if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
-				if (topics.has(topic) && ws.readyState === 1) recipients++;
+				if (topics.has(topic) && ws.readyState === 1) {
+					if (deliverApplicationV(ws, envelope) !== 2) sent = true;
+				}
 			}
-			const egressTenant = egressTenantForV(topic);
-			// The admitted marker names an event whose call already decided for the
-			// whole batch (publishBatched's slow path below). It still charges -
-			// every event is its own logical publish in the ledger - but
-			// re-deciding here would deliver a prefix of an atomic batch: the
-			// batch estimate bounds the per-event message and delivery sums, so
-			// those survive a re-decision, while `over()` refuses bytes at
-			// `usage.b >= ceiling`, which the batch admission passes at zero and
-			// the per-event charges then cross mid-batch.
-			if (!admittedByBatch(options) &&
-				!egressAccountV.admit(topic, egressTenant, 1, recipients)) return false;
-			egressAccountV.charge(topic, egressTenant, 1, recipients, chargeableBytesV(envelope, recipients));
+			if (onCommit !== undefined) onCommit({ relayed: false, seq: null });
+			return sent;
+		} finally {
+			deliveryAuthorization.finish(operation);
 		}
-		if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
-		let sent = false;
-		for (const [ws, topics] of subscriptions) {
-			if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
-			if (topics.has(topic) && ws.readyState === 1) {
-				ws.send(envelope);
-				sent = true;
-			}
-		}
-		if (onCommit !== undefined) onCommit({ relayed: false, seq: null });
-		return sent;
 	}
 
 	/**
@@ -696,25 +789,35 @@ export default function uws(options = {}) {
 	 * @returns {boolean}
 	 */
 	function deliverReceived(topic, event, data, options) {
-		if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
-		const seqOption = options != null ? options.seq : undefined;
-		const jitterOption = options != null ? options.jitterMs : undefined;
-		const wireOption = options != null ? options.wire : undefined;
-		if (wireOption !== undefined && wireOption !== null && (typeof wireOption !== 'object' || typeof wireOption.encode !== 'function' || typeof wireOption.capability !== 'string')) {
-			throw new TypeError('deliverReceived options.wire must be a wire codec object with capability and encode');
-		}
-		const seq = resolveReceivedSeq(seqOption);
-		const body = preparedBatchBody(options) ?? ('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
-		const envelope = completeSerializedEnvelope(body, seq, wireOption != null ? null : jitterOption);
-		if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
-		let sent = false;
-		for (const [ws, topics] of subscriptions) {
-			if (topics.has(topic) && ws.readyState === 1) {
-				ws.send(envelope);
-				sent = true;
+		const operation = deliveryAuthorization.begin();
+		try {
+			if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
+			const seqOption = options != null ? options.seq : undefined;
+			const jitterOption = options != null ? options.jitterMs : undefined;
+			const wireOption = options != null ? options.wire : undefined;
+			if (wireOption !== undefined && wireOption !== null && (typeof wireOption !== 'object' || typeof wireOption.encode !== 'function' || typeof wireOption.capability !== 'string')) {
+				throw new TypeError('deliverReceived options.wire must be a wire codec object with capability and encode');
 			}
+			const seq = resolveReceivedSeq(seqOption);
+			const body = preparedBatchBody(options) ?? messageBodyV(topic, event, data);
+			if (deliveryAuthorization.deciding) {
+				const captured = { seq: seqOption, jitterMs: jitterOption, wire: wireOption };
+				rememberPreparedBody(captured, body);
+				deliveryAuthorization.deferOperation(() => deliverReceived(topic, event, data, captured));
+				return countEgressRecipientsV(topic, null) > 0;
+			}
+			const envelope = completeSerializedEnvelope(body, seq, wireOption != null ? null : jitterOption);
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
+			let sent = false;
+			for (const [ws, topics] of subscriptions) {
+				if (topics.has(topic) && ws.readyState === 1) {
+					if (deliverApplicationV(ws, envelope) !== 2) sent = true;
+				}
+			}
+			return sent;
+		} finally {
+			deliveryAuthorization.finish(operation);
 		}
-		return sent;
 	}
 
 	/**
@@ -730,137 +833,149 @@ export default function uws(options = {}) {
 	 * @param {{ compress?: boolean, onCommit?: Function }} [options]
 	 */
 	function publishBatched(messages, options) {
-		const onCommit = readCommitHook(options, 'publishBatched');
-		if (!Array.isArray(messages) || messages.length === 0) return;
-		messages = collapseByCoalesceKey(messages);
-		if (messages.length === 0) return;
-		// Every entry's options are snapshotted and its seq value refused
-		// before EITHER path delivers, as production's batch does: a bad entry
-		// throws with nothing of the batch out. Vetting inside the per-event
-		// fall-back would deliver the entries before the bad one first.
-		const snapshots = snapshotBatchOptions(messages, 'publishBatched');
-		const firstTopic = messages[0].topic;
-		let allSameTopic = true;
-		for (let i = 1; i < messages.length; i++) {
-			if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
-		}
-		let allSeeAll = allSameTopic;
-		let batchTopics = null;
-		if (!allSameTopic) {
-			batchTopics = new Set();
-			for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
-			allSeeAll = true;
-			for (const [ws, topics] of subscriptions) {
-				if (ws.readyState !== 1 || topics.size === 0) continue;
-				let touchesAny = false;
-				let touchesAll = true;
-				for (const t of batchTopics) {
-					if (topics.has(t)) touchesAny = true;
-					else touchesAll = false;
-				}
-				if (touchesAny && !touchesAll) { allSeeAll = false; break; }
+		const operation = deliveryAuthorization.begin();
+		try {
+			const onCommit = readCommitHook(options, 'publishBatched');
+			if (!Array.isArray(messages) || messages.length === 0) return;
+			messages = collapseByCoalesceKey(messages);
+			if (messages.length === 0) return;
+			// Every entry's options are snapshotted and its seq value refused
+			// before EITHER path delivers, as production's batch does: a bad entry
+			// throws with nothing of the batch out. Vetting inside the per-event
+			// fall-back would deliver the entries before the bad one first.
+			const snapshots = snapshotBatchOptions(messages, 'publishBatched');
+			if (deliveryAuthorization.deciding) {
+				const captured = messages.map(({ topic, event, data }, i) => ({ topic, event, data, options: snapshots[i] }));
+				captureDeferredBodies(captured, ({ topic, event, data }) => messageBodyV(topic, event, data));
+				deliveryAuthorization.deferOperation(() => publishBatched(captured, { onCommit }));
+				return;
 			}
-		}
-		if (!allSameTopic && !allSeeAll) {
-			// Slow-path fallback: per-event publish() so the caller
-			// pays no penalty on small / disjoint batch shapes (parity
-			// with the production handler). The batch is still atomic:
-			// admitting per event would deliver a prefix and refuse the
-			// tail, and dev is where an operator validates the budget.
-			if (egressAccountV.enabled && !admitBatchEgressV(messages, null)) return;
-			const prepared = prepareBatchPublications(messages, (topic, event, data) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
+			const bodies = deferredBodies(messages);
+			const firstTopic = messages[0].topic;
+			let allSameTopic = true;
+			for (let i = 1; i < messages.length; i++) {
+				if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
+			}
+			let allSeeAll = allSameTopic;
+			let batchTopics = null;
+			if (!allSameTopic) {
+				batchTopics = new Set();
+				for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
+				allSeeAll = true;
+				for (const [ws, topics] of subscriptions) {
+					if (ws.readyState !== 1 || topics.size === 0) continue;
+					let touchesAny = false;
+					let touchesAll = true;
+					for (const t of batchTopics) {
+						if (topics.has(t)) touchesAny = true;
+						else touchesAll = false;
+					}
+					if (touchesAny && !touchesAll) { allSeeAll = false; break; }
+				}
+			}
+			if (!allSameTopic && !allSeeAll) {
+				// Slow-path fallback: per-event publish() so the caller
+				// pays no penalty on small / disjoint batch shapes (parity
+				// with the production handler). The batch is still atomic:
+				// admitting per event would deliver a prefix and refuse the
+				// tail, and dev is where an operator validates the budget.
+				if (egressAccountV.enabled && !admitBatchEgressV(messages, null)) return;
+				const prepared = prepareBatchPublications(messages, (topic, event, data) => '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data));
+				/** @type {unknown[] | null} */
+				let commitErrors = null;
+				for (let i = 0; i < prepared.length; i++) {
+					const m = prepared[i];
+					const snap = snapshots[i];
+					const perCommit = snap?.onCommit;
+					// The snapshot, never the caller's object: the value vetted
+					// above is the value delivered, whatever an accessor answers now.
+					const per = snap ? { ...snap } : {};
+					if (onCommit !== undefined || perCommit !== undefined) {
+						if (commitErrors === null) commitErrors = [];
+						const errs = commitErrors;
+						per.onCommit = (commit) => {
+							runBatchEntryCommits(
+								perCommit,
+								onCommit,
+								commit,
+								onCommit !== undefined ? { index: i, topic: m.topic, event: m.event, data: m.data, relayed: commit.relayed, seq: commit.seq } : undefined,
+								errs
+							);
+						};
+					}
+					markAdmitted(per, m.body);
+					publish(m.topic, m.event, m.data, per);
+				}
+				throwCommitErrors(commitErrors);
+				return;
+			}
+			// Fast path: build envelopes and a shared batch frame.
+			const events = new Array(messages.length);
+			for (let i = 0; i < messages.length; i++) {
+				const m = messages[i];
+				events[i] = {
+					topic: m.topic,
+					env: (bodies ? bodies[i] : messageBodyV(m.topic, m.event, m.data)) + '}'
+				};
+			}
+			// Dev-live egress enforcement for the fast path (the slow path above
+			// delegates to publish(), which enforces itself): admit each distinct
+			// batch topic's share against the shared recipient set, refuse the
+			// whole batch on any refusal, then charge per event - as production.
+			if (egressAccountV.enabled) {
+				const recipients = countEgressRecipientsV(messages[0].topic);
+				if (!admitBatchEgressV(messages, recipients)) return;
+				for (let i = 0; i < events.length; i++) {
+					egressAccountV.charge(events[i].topic, egressTenantForV(events[i].topic), 1, recipients,
+						chargeableBytesV(events[i].env, recipients));
+				}
+			}
+			// A caps-less resuming connection receives these as per-event JSON.
+			if (resumeBuffersV.size > 0) {
+				for (let i = 0; i < events.length; i++) captureResumeFrameV(events[i].topic, events[i].env);
+			}
+			const slice = new Array(events.length);
+			for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
+			const sharedBatchEnv = wrapBatchEnvelope(slice);
+			for (const [ws, topics] of subscriptions) {
+				if (ws.readyState !== 1) continue;
+				let receives = false;
+				if (allSameTopic) {
+					receives = topics.has(firstTopic);
+				} else {
+					for (const t of batchTopics) {
+						if (topics.has(t)) { receives = true; break; }
+					}
+				}
+				if (!receives) continue;
+				const userData = /** @type {any} */ (ws).__userData || {};
+				const caps = userData[WS_CAPS];
+				if (caps && caps.has('batch')) {
+					deliverApplicationV(ws, sharedBatchEnv);
+				} else {
+					for (let i = 0; i < events.length; i++) {
+						deliverApplicationV(ws, events[i].env);
+					}
+				}
+			}
 			/** @type {unknown[] | null} */
 			let commitErrors = null;
-			for (let i = 0; i < prepared.length; i++) {
-				const m = prepared[i];
-				const snap = snapshots[i];
-				const perCommit = snap?.onCommit;
-				// The snapshot, never the caller's object: the value vetted
-				// above is the value delivered, whatever an accessor answers now.
-				const per = snap ? { ...snap } : {};
-				if (onCommit !== undefined || perCommit !== undefined) {
-					if (commitErrors === null) commitErrors = [];
-					const errs = commitErrors;
-					per.onCommit = (commit) => {
-						runBatchEntryCommits(
-							perCommit,
-							onCommit,
-							commit,
-							onCommit !== undefined ? { index: i, topic: m.topic, event: m.event, data: m.data, relayed: commit.relayed, seq: commit.seq } : undefined,
-							errs
-						);
-					};
-				}
-				markAdmitted(per, m.body);
-				publish(m.topic, m.event, m.data, per);
+			for (let i = 0; i < events.length; i++) {
+				const perCommit = snapshots[i]?.onCommit;
+				if (onCommit === undefined && perCommit === undefined) continue;
+				if (commitErrors === null) commitErrors = [];
+				runBatchEntryCommits(
+					perCommit,
+					onCommit,
+					perCommit !== undefined ? { relayed: false, seq: null } : undefined,
+					onCommit !== undefined ? { index: i, topic: events[i].topic, event: messages[i].event, data: messages[i].data, relayed: false, seq: null } : undefined,
+					commitErrors
+				);
 			}
 			throwCommitErrors(commitErrors);
-			return;
+		} finally {
+			deliveryAuthorization.finish(operation);
 		}
-		// Fast path: build envelopes and a shared batch frame.
-		const events = new Array(messages.length);
-		for (let i = 0; i < messages.length; i++) {
-			const m = messages[i];
-			events[i] = {
-				topic: m.topic,
-				env: '{"topic":' + esc(m.topic) + ',"event":' + esc(m.event) + ',"data":' + envelopeData(m.data) + '}'
-			};
-		}
-		// Dev-live egress enforcement for the fast path (the slow path above
-		// delegates to publish(), which enforces itself): admit each distinct
-		// batch topic's share against the shared recipient set, refuse the
-		// whole batch on any refusal, then charge per event - as production.
-		if (egressAccountV.enabled) {
-			const recipients = countEgressRecipientsV(messages[0].topic);
-			if (!admitBatchEgressV(messages, recipients)) return;
-			for (let i = 0; i < events.length; i++) {
-				egressAccountV.charge(events[i].topic, egressTenantForV(events[i].topic), 1, recipients,
-					chargeableBytesV(events[i].env, recipients));
-			}
-		}
-		// A caps-less resuming connection receives these as per-event JSON.
-		if (resumeBuffersV.size > 0) {
-			for (let i = 0; i < events.length; i++) captureResumeFrameV(events[i].topic, events[i].env);
-		}
-		const slice = new Array(events.length);
-		for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
-		const sharedBatchEnv = wrapBatchEnvelope(slice);
-		for (const [ws, topics] of subscriptions) {
-			if (ws.readyState !== 1) continue;
-			let receives = false;
-			if (allSameTopic) {
-				receives = topics.has(firstTopic);
-			} else {
-				for (const t of batchTopics) {
-					if (topics.has(t)) { receives = true; break; }
-				}
-			}
-			if (!receives) continue;
-			const userData = /** @type {any} */ (ws).__userData || {};
-			const caps = userData[WS_CAPS];
-			if (caps && caps.has('batch')) {
-				ws.send(sharedBatchEnv);
-			} else {
-				for (let i = 0; i < events.length; i++) {
-					ws.send(events[i].env);
-				}
-			}
-		}
-		/** @type {unknown[] | null} */
-		let commitErrors = null;
-		for (let i = 0; i < events.length; i++) {
-			const perCommit = snapshots[i]?.onCommit;
-			if (onCommit === undefined && perCommit === undefined) continue;
-			if (commitErrors === null) commitErrors = [];
-			runBatchEntryCommits(
-				perCommit,
-				onCommit,
-				perCommit !== undefined ? { relayed: false, seq: null } : undefined,
-				onCommit !== undefined ? { index: i, topic: events[i].topic, event: messages[i].event, data: messages[i].data, relayed: false, seq: null } : undefined,
-				commitErrors
-			);
-		}
-		throwCommitErrors(commitErrors);
 	}
 
 	/**
@@ -877,10 +992,11 @@ export default function uws(options = {}) {
 		// carries it - a resume flow exercised against dev must deliver the
 		// per-frame seqs the client keys its watermark off.
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
-		const payload = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data)
-			+ (seq === null ? '' : ',"seq":' + seq) + '}';
-		const result = ws.send(payload, false, false) ?? 1;
-		bumpOutV(ws.getUserData(), payload);
+		const payload = completeSerializedEnvelope(preparedBatchBody(options) ?? messageBodyV(topic, event, data), seq, null);
+		let result;
+		try { result = deliveryAuthorization.send(ws, payload); }
+		catch { closedWsAbortsV++; return 2; }
+		if (result !== 2) bumpOutV(ws.getUserData(), payload);
 		return result;
 	}
 
@@ -893,39 +1009,44 @@ export default function uws(options = {}) {
 	 * @returns {number}
 	 */
 	function sendTo(filter, topic, event, data) {
-		const envelope = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data) + '}';
-		// Filter pass first, sends after: the dev-live egress decision is
-		// pre-hoc over the whole recipient set, as production.
-		const targets = [];
-		for (const [, wrapped] of wsWrappers) {
-			const decision = filter(wrapped.getUserData());
-			if (decision && typeof decision.then === 'function') {
-				if (!sendToAsyncWarnedV) {
-					sendToAsyncWarnedV = true;
-					console.error(
-						'[adapter-ws] platform.sendTo filter returned a Promise; treating as fail-closed.\n' +
-						'  Resolve filter inputs into userData from your `upgrade` hook so the\n' +
-						'  filter can read them synchronously.\n' +
-						'  See: https://svti.me/sendto-async'
-					);
+		const operation = deliveryAuthorization.begin();
+		try {
+			const envelope = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data) + '}';
+			// Filter pass first, sends after: the dev-live egress decision is
+			// pre-hoc over the whole recipient set, as production.
+			const targets = [];
+			for (const [, wrapped] of wsWrappers) {
+				const decision = filter(wrapped.getUserData());
+				if (decision && typeof decision.then === 'function') {
+					if (!sendToAsyncWarnedV) {
+						sendToAsyncWarnedV = true;
+						console.error(
+							'[adapter-ws] platform.sendTo filter returned a Promise; treating as fail-closed.\n' +
+							'  Resolve filter inputs into userData from your `upgrade` hook so the\n' +
+							'  filter can read them synchronously.\n' +
+							'  See: https://svti.me/sendto-async'
+						);
+					}
+					continue;
 				}
-				continue;
+				if (decision) targets.push(wrapped);
 			}
-			if (decision) targets.push(wrapped);
+			if (targets.length === 0) return 0;
+			if (egressAccountV.enabled) {
+				const egressTenant = egressTenantForV(topic);
+				if (!egressAccountV.admit(topic, egressTenant, 1, targets.length)) return 0;
+				egressAccountV.charge(topic, egressTenant, 1, targets.length, chargeableBytesV(envelope, targets.length));
+			}
+			let count = 0;
+			for (const wrapped of targets) {
+				deliveryAuthorization.send(wrapped, envelope);
+				bumpOutV(wrapped.getUserData(), envelope);
+				count++;
+			}
+			return count;
+		} finally {
+			deliveryAuthorization.finish(operation);
 		}
-		if (targets.length === 0) return 0;
-		if (egressAccountV.enabled) {
-			const egressTenant = egressTenantForV(topic);
-			if (!egressAccountV.admit(topic, egressTenant, 1, targets.length)) return 0;
-			egressAccountV.charge(topic, egressTenant, 1, targets.length, chargeableBytesV(envelope, targets.length));
-		}
-		let count = 0;
-		for (const wrapped of targets) {
-			wrapped.send(envelope);
-			bumpOutV(wrapped.getUserData(), envelope);
-			count++;
-		}
-		return count;
 	}
 
 	// Dev-mode parity for the per-connection traffic counters surfaced via
@@ -987,11 +1108,18 @@ export default function uws(options = {}) {
 			// not open, so only a 1 counts as handed to the transport - the
 			// close sweep reads this to say which side of transmission the
 			// close landed on.
-			const entry = { resolve, reject, timer, sent: false };
+			const entry = { resolve, reject, timer, status: 2, held: false };
 			pending.set(ref, entry);
 			const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
-			entry.sent = wrapped.send(payload) === 1;
-			bumpOutV(wrapped.getUserData(), payload);
+			try { entry.status = deliveryAuthorization.send(wrapped, payload, false, false, null, null, entry); }
+			catch {
+				closedWsAbortsV++;
+				clearTimeout(timer);
+				pending.delete(ref);
+				reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_CLOSED, requestSendFailureDetail(wrapped))));
+				return;
+			}
+			if (entry.status !== 2) bumpOutV(wrapped.getUserData(), payload);
 		});
 	}
 
@@ -1050,26 +1178,92 @@ export default function uws(options = {}) {
 		for (const entry of handle.entries) unregisterResumeV(entry);
 	}
 	function flushResumeTopicV(handle, topic) {
-		const entry = handle.entries.find((e) => e.topic === topic);
-		if (entry === undefined) return;
-		const ws = handle.ws;
-		if (ws.readyState !== 1) { unregisterResumeV(entry); return; }
-		if (entry.buffer.overflow) {
-			// Overflow: signal truncation FIRST so the resync marker is not lost
-			// behind the partial flush (mirror of production).
-			ws.send('{"topic":' + JSON.stringify('__replay:' + topic) + ',"event":"truncated","data":null}');
+		const operation = deliveryAuthorization.begin();
+		try {
+			const entry = handle.entries.find((e) => e.topic === topic);
+			if (entry === undefined) return;
+			const ws = handle.ws;
+			if (ws.readyState !== 1) { unregisterResumeV(entry); return; }
+			const recipient = wsWrappers.get(ws);
+			const egress = createResumeEgress(topic,
+				(payload, receipt) => deliverControlV(recipient, payload, receipt) !== 2,
+				() => { try { deliveryAuthorization.endForRecovery(recipient, 'Resume incomplete'); } catch { closedWsAbortsV++; } },
+				deliveryAuthorization.armed
+			);
+			let needsSignal = entry.buffer.overflow;
+			if (needsSignal) egress.signal();
+			for (const env of entry.buffer.frames) {
+				if (!egress.frame((receipt) => deliverApplicationV(ws, env, null, receipt) !== 2)) {
+					needsSignal = true;
+					break;
+				}
+			}
+			if (needsSignal && !egress.signal()) egress.recover();
+			unregisterResumeV(entry);
+			// Drop the entry from the handle too, so a repeat flush for this topic is a
+			// no-op and the batch final-sweep discard only touches un-flushed topics.
+			const ei = handle.entries.indexOf(entry);
+			if (ei !== -1) handle.entries.splice(ei, 1);
+		} finally {
+			deliveryAuthorization.finish(operation);
 		}
-		for (const env of entry.buffer.frames) ws.send(env);
-		unregisterResumeV(entry);
-		// Drop the entry from the handle too, so a repeat flush for this topic is a
-		// no-op and the batch final-sweep discard only touches un-flushed topics.
-		const ei = handle.entries.indexOf(entry);
-		if (ei !== -1) handle.entries.splice(ei, 1);
 	}
 
 	/** @type {string | null} */
 	let processIdV = null;
+	function captureGamePublish(topic, event, data, id) {
+		const body = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data);
+		const idTail = id == null ? '' : ',"id":' + envelopeData(id);
+		return { body, idTail };
+	}
+
+	function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
+		const operation = deliveryAuthorization.begin();
+		try {
+			// Stamp the per-room game seq and fan the game envelope out to the
+			// topic's local subscribers EXCLUDING the sender (echo suppression),
+			// echoing the sender's client id. Sender match handles both a raw
+			// socket (the wire handler passes the connection socket) and its
+			// wrapper (server-side app code), as the wire lanes' exclusion does.
+			// Dev-live egress: the sender's frozen attribution is the tenant,
+			// as production; a refusal stamps and delivers nothing.
+			let egressRecipients = 0;
+			let egressTenant = null;
+			if (egressAccountV.enabled) {
+				for (const [ws, topics] of subscriptions) {
+					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
+					if (topics.has(topic) && ws.readyState === 1) egressRecipients++;
+				}
+				if (egressAccountV.tenantEnabled) {
+					let att = null;
+					try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
+					egressTenant = att !== null && typeof att.tenantId === 'string' ? att.tenantId : null;
+				}
+				if (!egressAccountV.admit(topic, egressTenant, 1, egressRecipients)) return { seq: null, delivered: 0 };
+			}
+			const captured = prepared ?? captureGamePublish(topic, event, data, id);
+			const seq = stampSeq(undefined, gameTopicSeqs, topic);
+			const env = finishGameEnvelope(captured.body, seq, captured.idTail);
+			if (egressAccountV.enabled) {
+				egressAccountV.charge(topic, egressTenant, 1, egressRecipients, chargeableBytesV(env, egressRecipients));
+			}
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);
+			let delivered = 0;
+			for (const [ws, topics] of subscriptions) {
+				if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
+				if (!topics.has(topic) || ws.readyState !== 1) continue;
+				deliverApplicationV(ws, env);
+				bumpOutV(/** @type {any} */ (ws).__userData, env);
+				delivered++;
+			}
+			return { seq, delivered };
+		} finally {
+			deliveryAuthorization.finish(operation);
+		}
+	}
+
 	const platform = {
+		authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
 		// The observer lane's deny-unwind (authorizeDerivedSubscribe) runs the
 		// app's unsubscribe hook through this slot - the shared primitive has
 		// no reference to this server's hook container. See
@@ -1109,118 +1303,144 @@ export default function uws(options = {}) {
 		// connection, so dev observes byte-identical envelopes. Per-entry
 		// sender exclusion flows through publishWire's options.
 		publishWireBatch(topic, event, entries, _wire, options) {
-			// Same refusal as production and the harness, checked before the
-			// entries: dev routes every entry through the delivery seam with one
-			// shared options object, so a numeric seq would stamp them all
-			// identically here as well - and an empty dev batch must refuse what
-			// a full one refuses, or dev accepts a call production rejects.
-			// Field reads rather than a spread, as production reads them: an
-			// inherited or accessor-carried numeric seq must not slip a
-			// refusal here that production applies.
-			const opts = options == null
-				? options
-				: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs, jitterMs: options.jitterMs };
-			const onCommit = readBatchCommitHook(options);
-			assertBatchSequenceAuthority(opts);
-			// Refused before the gate, in production's order: an empty batch
-			// publishes nothing, so charging it a decision would let a bytes
-			// ceiling already at its limit emit a refusal production never
-			// emits, and would seat a ledger key for a topic nothing sent on.
-			if (!Array.isArray(entries) || entries.length === 0) return false;
-			// Same one-read rule as production: the first publish runs application
-			// toJSON, and every read for a later entry happens after it. Dev that
-			// re-read them would disagree with production about what was sent.
-			// Per-entry seqs are validated with production's predicate - dev must
-			// refuse the call production refuses - and then carried through to
-			// the delivery seam, which stamps no seq in dev (the documented dev
-			// posture; the seq protocol runs against createTestServer).
-			const count = Array.isArray(entries) ? entries.length : 0;
-			const datas = new Array(count);
-			const excludes = new Array(count);
-			let entrySeqs = null;
-			let sawExplicitEntrySeq = false;
-			for (let i = 0; i < count; i++) {
-				const entry = entries[i];
-				datas[i] = entry.data;
-				excludes[i] = entry.excludeWs;
-				// One table for the entry lane on every surface
-				// (resolveEntrySeq): explicit number/bigint, counter true,
-				// no-seq false/null, inherit undefined, refuse the rest. Dev
-				// stamps no seq either way; the table exists here so dev
-				// refuses exactly the call production refuses.
-				const resolved = resolveEntrySeq(entry.seq, i);
-				if (resolved !== undefined) {
-					if (typeof resolved === 'number') {
-						if (!sawExplicitEntrySeq) {
-							assertBatchEntrySequenceAuthority(opts);
-							sawExplicitEntrySeq = true;
-						}
-					} else if (resolved === true) {
-						// An entry drawing the per-worker counter takes the cluster's
-						// counter refusal up front, whole-batch-or-nothing - the same
-						// rule the shared options' counter form takes at the call gate.
-						assertClusterSequenceAuthorityValues(true, opts != null ? opts.relay : undefined);
-					}
-					if (entrySeqs === null) entrySeqs = new Array(count);
-					entrySeqs[i] = resolved;
-				}
-			}
-			// One admission for the whole batch, as production and the harness
-			// take it: delegating straight to publish() would let every entry
-			// decide for itself and deliver a prefix under a ceiling. Each
-			// delegated entry still charges - the ledger sees one logical
-			// publish per entry either way.
-			let admitOpts = opts;
-			if (egressAccountV.enabled) {
-				// Per resolved entry, as production: the call-level exclusion is
-				// each entry's default and its own overrides it, so the
-				// admission counts what delivery will actually perform - a
-				// one-shot discount would under-estimate where an entry
-				// overrides to a socket without the topic, the direction that
-				// admits past the ceiling.
-				const shared = opts != null && opts.excludeWs !== undefined && opts.excludeWs !== null
-					? opts.excludeWs : null;
-				let deliveries = 0;
-				for (let i = 0; i < count; i++) {
-					deliveries += countEgressRecipientsV(topic, excludes[i] != null ? excludes[i] : shared);
-				}
-				if (!egressAccountV.admit(topic, egressTenantForV(topic), count, deliveries)) return false;
-				admitOpts = markAdmitted({ ...(opts || {}) });
-			}
-			let ok = false;
-			let committed = 0;
-			let failed = false;
-			let failure;
+			const operation = deliveryAuthorization.begin();
 			try {
-				for (let i = 0; i < count; i++) {
-					const entrySeq = entrySeqs === null ? undefined : entrySeqs[i];
-					let per = admitOpts;
-					// An entry's own exclusion overrides the call-level one the
-					// delegated options already carry; null is absent, as production.
-					if (excludes[i] != null || entrySeq !== undefined) {
-						per = { ...(admitOpts || {}) };
-						if (excludes[i] != null) per.excludeWs = excludes[i];
-						if (entrySeq !== undefined) per.seq = entrySeq;
-					}
-					ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null) || ok;
-					committed = i + 1;
+				// Same refusal as production and the harness, checked before the
+				// entries: dev routes every entry through the delivery seam with one
+				// shared options object, so a numeric seq would stamp them all
+				// identically here as well - and an empty dev batch must refuse what
+				// a full one refuses, or dev accepts a call production rejects.
+				// Field reads rather than a spread, as production reads them: an
+				// inherited or accessor-carried numeric seq must not slip a
+				// refusal here that production applies.
+				const opts = options == null
+					? options
+					: { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs, jitterMs: options.jitterMs };
+				const onCommit = readBatchCommitHook(options);
+				assertBatchSequenceAuthority(opts);
+				// Refused before the gate, in production's order: an empty batch
+				// publishes nothing, so charging it a decision would let a bytes
+				// ceiling already at its limit emit a refusal production never
+				// emits, and would seat a ledger key for a topic nothing sent on.
+				if (!Array.isArray(entries) || entries.length === 0) return false;
+				if (deliveryAuthorization.deciding) {
+					const captured = entries.map(({ data, excludeWs, seq }, i) => ({
+						data, excludeWs, seq: resolveEntrySeq(seq, i)
+					}));
+					captureDeferredBodies(captured, ({ data }) => messageBodyV(topic, event, data));
+					const capturedOptions = onCommit === undefined ? opts : { ...opts, onCommit };
+					deliveryAuthorization.deferOperation(() =>
+						builtinPublishWireBatchV.call(platform, topic, event, captured, _wire, capturedOptions));
+					return countEgressRecipientsV(topic, opts?.excludeWs ?? null) > 0;
 				}
-			} catch (error) {
-				failed = true;
-				failure = error;
+				const bodies = deferredBodies(entries);
+				// Same one-read rule as production: the first publish runs application
+				// toJSON, and every read for a later entry happens after it. Dev that
+				// re-read them would disagree with production about what was sent.
+				// Per-entry seqs are validated with production's predicate - dev must
+				// refuse the call production refuses - and then carried through to
+				// the delivery seam, which stamps no seq in dev (the documented dev
+				// posture; the seq protocol runs against createTestServer).
+				const count = Array.isArray(entries) ? entries.length : 0;
+				const datas = new Array(count);
+				const excludes = new Array(count);
+				let entrySeqs = null;
+				let sawExplicitEntrySeq = false;
+				for (let i = 0; i < count; i++) {
+					const entry = entries[i];
+					datas[i] = entry.data;
+					excludes[i] = entry.excludeWs;
+					// One table for the entry lane on every surface
+					// (resolveEntrySeq): explicit number/bigint, counter true,
+					// no-seq false/null, inherit undefined, refuse the rest. Dev
+					// stamps no seq either way; the table exists here so dev
+					// refuses exactly the call production refuses.
+					const resolved = resolveEntrySeq(entry.seq, i);
+					if (resolved !== undefined) {
+						if (typeof resolved === 'number') {
+							if (!sawExplicitEntrySeq) {
+								assertBatchEntrySequenceAuthority(opts);
+								sawExplicitEntrySeq = true;
+							}
+						} else if (resolved === true) {
+							// An entry drawing the per-worker counter takes the cluster's
+							// counter refusal up front, whole-batch-or-nothing - the same
+							// rule the shared options' counter form takes at the call gate.
+							assertClusterSequenceAuthorityValues(true, opts != null ? opts.relay : undefined);
+						}
+						if (entrySeqs === null) entrySeqs = new Array(count);
+						entrySeqs[i] = resolved;
+					}
+				}
+				// One admission for the whole batch, as production and the harness
+				// take it: delegating straight to publish() would let every entry
+				// decide for itself and deliver a prefix under a ceiling. Each
+				// delegated entry still charges - the ledger sees one logical
+				// publish per entry either way.
+				let admitOpts = opts;
+				if (egressAccountV.enabled) {
+					// Per resolved entry, as production: the call-level exclusion is
+					// each entry's default and its own overrides it, so the
+					// admission counts what delivery will actually perform - a
+					// one-shot discount would under-estimate where an entry
+					// overrides to a socket without the topic, the direction that
+					// admits past the ceiling.
+					const shared = opts != null && opts.excludeWs !== undefined && opts.excludeWs !== null
+						? opts.excludeWs : null;
+					let deliveries = 0;
+					for (let i = 0; i < count; i++) {
+						deliveries += countEgressRecipientsV(topic, excludes[i] != null ? excludes[i] : shared);
+					}
+					if (!egressAccountV.admit(topic, egressTenantForV(topic), count, deliveries)) return false;
+					admitOpts = markAdmitted({ ...(opts || {}) });
+				}
+				let ok = false;
+				let committed = 0;
+				let failed = false;
+				let failure;
+				try {
+					for (let i = 0; i < count; i++) {
+						const entrySeq = entrySeqs === null ? undefined : entrySeqs[i];
+						let per = admitOpts;
+						// An entry's own exclusion overrides the call-level one the
+						// delegated options already carry; null is absent, as production.
+						if (excludes[i] != null || entrySeq !== undefined) {
+							per = { ...(admitOpts || {}) };
+							if (excludes[i] != null) per.excludeWs = excludes[i];
+							if (entrySeq !== undefined) per.seq = entrySeq;
+						}
+						if (bodies) {
+							if (per === admitOpts) per = { ...(admitOpts || {}) };
+							if (admittedByBatch(admitOpts)) markAdmitted(per);
+							rememberPreparedBody(per, bodies[i]);
+						}
+						ok = deliver(topic, event, datas[i], per, (per && per.excludeWs) || null) || ok;
+						committed = i + 1;
+					}
+				} catch (error) {
+					failed = true;
+					failure = error;
+				}
+				settleBatchCommits(onCommit, committed, datas, entrySeqs, failed, failure, false);
+				return ok;
+			} finally {
+				deliveryAuthorization.finish(operation);
 			}
-			settleBatchCommits(onCommit, committed, datas, entrySeqs, failed, failure, false);
-			return ok;
 		},
 		sendWireBatch(ws, topic, event, entries, _wire) {
-			const count = entries.length;
-			const datas = new Array(count);
-			for (let i = 0; i < count; i++) datas[i] = entries[i].data;
-			let result = 1;
-			for (let i = 0; i < count; i++) {
-				result = send(ws, topic, event, datas[i]);
+			const operation = deliveryAuthorization.begin();
+			try {
+				const count = entries.length;
+				const datas = new Array(count);
+				for (let i = 0; i < count; i++) datas[i] = entries[i].data;
+				let result = 1;
+				for (let i = 0; i < count; i++) {
+					result = send(ws, topic, event, datas[i]);
+				}
+				return result;
+			} finally {
+				deliveryAuthorization.finish(operation);
 			}
-			return result;
 		},
 		// The wire-codec registry feeds the production cross-worker relay's binary
 		// re-encode. Dev is single-process with no relay and delegates publishWire to
@@ -1228,56 +1448,79 @@ export default function uws(options = {}) {
 		// surface in parity (see the contract above) without dead machinery.
 		registerWireCodec(_wire) {},
 		batch(messages, options) {
-			const onCommit = readCommitHook(options, 'batch');
-			// Every message's options are snapshotted and its value vetted
-			// before the first publish, as production's batch does: a bad value
-			// on message k would otherwise throw from inside publish() with
-			// 0..k-1 already delivered, and an accessor answering the check
-			// with one value and the delivery with another would do the same.
-			const snapshots = snapshotBatchOptions(messages, 'batch');
-			const results = [];
-			/** @type {unknown[] | null} */
-			let commitErrors = null;
-			for (let i = 0; i < messages.length; i++) {
-				const { topic, event, data } = messages[i];
-				let snap = snapshots[i];
-				const perCommit = snap?.onCommit;
-				if (onCommit !== undefined || perCommit !== undefined) {
-					if (commitErrors === null) commitErrors = [];
-					const errs = commitErrors;
-					const combined = (commit) => {
-						runBatchEntryCommits(
-							perCommit,
-							onCommit,
-							commit,
-							onCommit !== undefined ? { index: i, topic, event, data, relayed: commit.relayed, seq: commit.seq } : undefined,
-							errs
-						);
-					};
-					if (snap == null) snap = { onCommit: combined };
-					else snap.onCommit = combined;
+			const operation = deliveryAuthorization.begin();
+			try {
+				const onCommit = readCommitHook(options, 'batch');
+				// Every message's options are snapshotted and its value vetted
+				// before the first publish, as production's batch does: a bad value
+				// on message k would otherwise throw from inside publish() with
+				// 0..k-1 already delivered, and an accessor answering the check
+				// with one value and the delivery with another would do the same.
+				const snapshots = snapshotBatchOptions(messages, 'batch');
+				if (deliveryAuthorization.deciding) {
+					const captured = messages.map(({ topic, event, data }, i) => ({ topic, event, data, options: snapshots[i] }));
+					captureDeferredBodies(captured, ({ topic, event, data }) => messageBodyV(topic, event, data));
+					deliveryAuthorization.deferOperation(() => builtinBatchV.call(platform, captured, { onCommit }));
+					return captured.map(({ topic }) => countEgressRecipientsV(topic, null) > 0);
 				}
-				// Each entry carries its own options, exactly as it does through
-				// production's batch and the harness's: this method is a loop over
-				// independent publishes, so an entry's `jitterMs` is as
-				// load-bearing here as it is when the caller publishes directly.
-				// Dropping it made a dev batch quietly deliver a different frame
-				// than the same call under `npm start`. Exclusion is not among
-				// them: production's batch snapshots seq, relay, compress and
-				// jitterMs, and no exclusion, so neither does this.
-				results.push(publish(topic, event, data, snap));
+				const bodies = deferredBodies(messages);
+				const results = [];
+				/** @type {unknown[] | null} */
+				let commitErrors = null;
+				for (let i = 0; i < messages.length; i++) {
+					const { topic, event, data } = messages[i];
+					let snap = snapshots[i];
+					if (bodies) rememberPreparedBody(snap ??= {}, bodies[i]);
+					const perCommit = snap?.onCommit;
+					if (onCommit !== undefined || perCommit !== undefined) {
+						if (commitErrors === null) commitErrors = [];
+						const errs = commitErrors;
+						const combined = (commit) => {
+							runBatchEntryCommits(
+								perCommit,
+								onCommit,
+								commit,
+								onCommit !== undefined ? { index: i, topic, event, data, relayed: commit.relayed, seq: commit.seq } : undefined,
+								errs
+							);
+						};
+						if (snap == null) snap = { onCommit: combined };
+						else snap.onCommit = combined;
+					}
+					// Each entry carries its own options, exactly as it does through
+					// production's batch and the harness's: this method is a loop over
+					// independent publishes, so an entry's `jitterMs` is as
+					// load-bearing here as it is when the caller publishes directly.
+					// Dropping it made a dev batch quietly deliver a different frame
+					// than the same call under `npm start`. Exclusion is not among
+					// them: production's batch snapshots seq, relay, compress and
+					// jitterMs, and no exclusion, so neither does this.
+					results.push(publish(topic, event, data, snap));
+				}
+				throwCommitErrors(commitErrors);
+				return results;
+			} finally {
+				deliveryAuthorization.finish(operation);
 			}
-			throwCommitErrors(commitErrors);
-			return results;
 		},
 		send,
 		sendTo,
-		sendCoalesced(ws, { topic, event, data }) {
-			// dev runs over the `ws` library; there is no real outbound
-			// queue, so no backpressure to coalesce against. Immediate-send
-			// matches the production happy-path observable behavior (entry
-			// flushes on the first attempt with result === 0).
-			send(ws, topic, event, data);
+		sendCoalesced(ws, { key, topic, event, data }) {
+			if (!deliveryAuthorization.armed) {
+				send(ws, topic, event, data);
+				return;
+			}
+			let pending = coalescedV.get(ws);
+			if (!pending) {
+				pending = new Map();
+				coalescedV.set(ws, pending);
+			}
+			if (!pending.has(key) && pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION) {
+				pending.delete(pending.keys().next().value);
+			}
+			const entry = { topic, event, data };
+			pending.set(key, entry);
+			flushCoalescedV(ws, entry);
 		},
 		relayCoalesced(topic, event, data, coalesceKey, options) {
 			const onCommit = readCommitHook(options, 'relayCoalesced');
@@ -1287,35 +1530,43 @@ export default function uws(options = {}) {
 			esc(topic);
 			esc(event);
 			if (coalesceKey != null) void ('' + coalesceKey);
-			if (onCommit !== undefined) onCommit({ relayed: false });
+			if (onCommit !== undefined) {
+				if (deliveryAuthorization.deciding) deliveryAuthorization.deferOperation(() => onCommit({ relayed: false }));
+				else onCommit({ relayed: false });
+			}
 			return false;
 		},
 		adviseReconnect(options) {
-			// Dev-mode parity with the production platform: advise connected dev
-			// clients to reconnect on a jittered schedule, then (default) close them.
-			const windowMs = options && typeof options.windowMs === 'number' && options.windowMs > 0
-				? Math.floor(options.windowMs) : 0;
-			if (windowMs <= 0) return 0;
-			const afterMs = options && typeof options.afterMs === 'number' && options.afterMs > 0
-				? Math.floor(options.afterMs) : 0;
-			const doClose = !options || options.close !== false;
-			const filter = options && typeof options.filter === 'function' ? options.filter : null;
-			const frame = afterMs > 0
-				? '{"type":"reconnect","afterMs":' + afterMs + ',"windowMs":' + windowMs + '}'
-				: '{"type":"reconnect","windowMs":' + windowMs + '}';
-			let count = 0;
-			for (const [, wrapped] of wsWrappers) {
-				if (filter) {
-					const decision = filter(wrapped.getUserData());
-					if (decision && typeof decision.then === 'function') continue;
-					if (!decision) continue;
+			const operation = deliveryAuthorization.begin();
+			try {
+				// Dev-mode parity with the production platform: advise connected dev
+				// clients to reconnect on a jittered schedule, then (default) close them.
+				const windowMs = options && typeof options.windowMs === 'number' && options.windowMs > 0
+					? Math.floor(options.windowMs) : 0;
+				if (windowMs <= 0) return 0;
+				const afterMs = options && typeof options.afterMs === 'number' && options.afterMs > 0
+					? Math.floor(options.afterMs) : 0;
+				const doClose = !options || options.close !== false;
+				const filter = options && typeof options.filter === 'function' ? options.filter : null;
+				const frame = afterMs > 0
+					? '{"type":"reconnect","afterMs":' + afterMs + ',"windowMs":' + windowMs + '}'
+					: '{"type":"reconnect","windowMs":' + windowMs + '}';
+				let count = 0;
+				for (const [, wrapped] of wsWrappers) {
+					if (filter) {
+						const decision = filter(wrapped.getUserData());
+						if (decision && typeof decision.then === 'function') continue;
+						if (!decision) continue;
+					}
+					deliveryAuthorization.control(wrapped, frame);
+					bumpOutV(wrapped.getUserData(), frame);
+					if (doClose && typeof wrapped.end === 'function') { try { deliveryAuthorization.end(wrapped, 1001, 'Server draining'); } catch { /* already closed */ } }
+					count++;
 				}
-				wrapped.send(frame);
-				bumpOutV(wrapped.getUserData(), frame);
-				if (doClose && typeof wrapped.end === 'function') { try { wrapped.end(1001, 'Server draining'); } catch { /* already closed */ } }
-				count++;
+				return count;
+			} finally {
+				deliveryAuthorization.finish(operation);
 			}
-			return count;
 		},
 		request,
 		get connections() { return connections.size; },
@@ -1591,42 +1842,12 @@ export default function uws(options = {}) {
 			return ud?.[WS_PUBLISH_GRANT] ?? null;
 		},
 		publishGame(senderWs, topic, event, data, id) {
-			// Stamp the per-room game seq and fan the game envelope out to the
-			// topic's local subscribers EXCLUDING the sender (echo suppression),
-			// echoing the sender's client id. Sender match handles both a raw
-			// socket (the wire handler passes the connection socket) and its
-			// wrapper (server-side app code), as the wire lanes' exclusion does.
-			// Dev-live egress: the sender's frozen attribution is the tenant,
-			// as production; a refusal stamps and delivers nothing.
-			let egressRecipients = 0;
-			let egressTenant = null;
-			if (egressAccountV.enabled) {
-				for (const [ws, topics] of subscriptions) {
-					if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
-					if (topics.has(topic) && ws.readyState === 1) egressRecipients++;
-				}
-				if (egressAccountV.tenantEnabled) {
-					let att = null;
-					try { att = senderWs.getUserData()[WS_ATTRIBUTION] ?? null; } catch { att = null; }
-					egressTenant = att !== null && typeof att.tenantId === 'string' ? att.tenantId : null;
-				}
-				if (!egressAccountV.admit(topic, egressTenant, 1, egressRecipients)) return { seq: null, delivered: 0 };
+			if (deliveryAuthorization.deciding) {
+				const captured = captureGamePublish(topic, event, data, id);
+				deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));
+				return { seq: null, delivered: 0 };
 			}
-			const seq = stampSeq(undefined, gameTopicSeqs, topic);
-			const env = completeGameEnvelope('{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":', data, seq, id);
-			if (egressAccountV.enabled) {
-				egressAccountV.charge(topic, egressTenant, 1, egressRecipients, chargeableBytesV(env, egressRecipients));
-			}
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);
-			let delivered = 0;
-			for (const [ws, topics] of subscriptions) {
-				if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
-				if (!topics.has(topic) || ws.readyState !== 1) continue;
-				ws.send(env);
-				bumpOutV(/** @type {any} */ (ws).__userData, env);
-				delivered++;
-			}
-			return { seq, delivered };
+			return publishGameToRoom(senderWs, topic, event, data, id, null);
 		},
 		get assertions() {
 			// Dev never tracks invariant violations; production exposes a
@@ -1699,18 +1920,23 @@ export default function uws(options = {}) {
 		// Broadcast-request to every local subscriber of `topic`, mirroring
 		// production platform.requestTopic; partial success per subscriber.
 		requestTopic(topic, event, data, options) {
-			const timeoutMs = (options && options.timeoutMs) || defaultRequestTimeoutMs;
-			const targets = [];
-			for (const [ws, topics] of subscriptions) {
-				if (!topics.has(topic) || ws.readyState !== 1) continue;
-				const wrapped = wsWrappers.get(ws);
-				if (wrapped) targets.push(wrapped);
+			const operation = deliveryAuthorization.begin();
+			try {
+				const timeoutMs = (options && options.timeoutMs) || defaultRequestTimeoutMs;
+				const targets = [];
+				for (const [ws, topics] of subscriptions) {
+					if (!topics.has(topic) || ws.readyState !== 1) continue;
+					const wrapped = wsWrappers.get(ws);
+					if (wrapped) targets.push(wrapped);
+				}
+				return Promise.all(targets.map((ws) =>
+					request(ws, event, data, { timeoutMs })
+						.then((reply) => ({ ok: true, reply }))
+						.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) }))
+				));
+			} finally {
+				deliveryAuthorization.finish(operation);
 			}
-			return Promise.all(targets.map((ws) =>
-				request(ws, event, data, { timeoutMs })
-					.then((reply) => ({ ok: true, reply }))
-					.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) }))
-			));
 		},
 		// The same value is installed as WebSocketServer.maxPayload below, so
 		// application sizing logic observes the limit the dev server enforces.
@@ -1720,8 +1946,9 @@ export default function uws(options = {}) {
 		bufferedAmount(ws) {
 			try {
 				const raw = /** @type {any} */ (ws);
-				if (typeof raw.getBufferedAmount === 'function') return raw.getBufferedAmount();
-				return typeof raw.bufferedAmount === 'number' ? raw.bufferedAmount : 0;
+				const held = deliveryAuthorization.pendingBytes(wsWrappers.get(raw) ?? raw);
+				if (typeof raw.getBufferedAmount === 'function') return raw.getBufferedAmount() + held;
+				return (typeof raw.bufferedAmount === 'number' ? raw.bufferedAmount : 0) + held;
 			} catch { return 0; }
 		},
 		topic(name) {
@@ -1759,6 +1986,8 @@ export default function uws(options = {}) {
 		// causal stamp, so the per-publish hot path is untouched in dev too.
 		hlc: devHlc
 	};
+	const builtinPublishWireBatchV = platform.publishWireBatch;
+	const builtinBatchV = platform.batch;
 
 	// Expose platform globally so hooks/load functions can access it in dev
 	globalThis.__uws_dev_platform = platform;
@@ -1936,8 +2165,7 @@ export default function uws(options = {}) {
 	function sendControlV(ws, payload) {
 		const ud = /** @type {any} */ (ws).__userData;
 		if (!chargeControlV(ud, payload, () => ws.close(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;
-		ws.send(payload);
-		bumpOutV(ud, payload);
+		if (deliverControlV(wsWrappers.get(ws), payload) !== 2) bumpOutV(ud, payload);
 	}
 
 	/**
@@ -1951,7 +2179,7 @@ export default function uws(options = {}) {
 	function sendControlWrappedV(wrapped, payload) {
 		const ud = wrapped.getUserData();
 		if (!chargeControlV(ud, payload, () => wrapped.end(CONTROL_FLOOD_CLOSE_CODE, 'control frame budget exhausted'))) return;
-		try { wrapped.send(payload, false, false); bumpOutV(ud, payload); } catch {}
+		if (deliverControlV(wrapped, payload) !== 2) bumpOutV(ud, payload);
 	}
 
 	/**
@@ -1981,7 +2209,7 @@ export default function uws(options = {}) {
 	 * Extract handler functions from a loaded module.
 	 * @param {Record<string, any>} mod
 	 */
-	function applyHandlers(mod) {
+	function readHandlers(mod) {
 		// Same refusal as the production startup: a DEFINED non-function
 		// egressTenantOf must not read as "no resolver", which would stand
 		// every tenant ceiling down in silence while dev looks healthy.
@@ -1990,7 +2218,7 @@ export default function uws(options = {}) {
 				'the egressTenantOf export must be a function (topic) => tenantId | null; got ' + typeof mod.egressTenantOf
 			);
 		}
-		userHandlers = {
+		return {
 			init: mod.init,
 			shutdown: mod.shutdown,
 			upgrade: mod.upgrade,
@@ -2009,7 +2237,7 @@ export default function uws(options = {}) {
 	}
 
 	/**
-	 * Fire the user's `init` hook once the WS server is set up. Awaited
+	 * Fire the user's `init` hook once per loaded handler. Awaited
 	 * so a slow async init does not race with incoming connections (the
 	 * dev WSS is attached to vite's HTTP server, so connections are
 	 * handled in the same process; for app-level "capture platform"
@@ -2026,7 +2254,8 @@ export default function uws(options = {}) {
 			// the once-guard when init throws, so a later recovery would
 			// report "no operator action is required" while the user's init
 			// never ran.
-			await userHandlers.init({ platform });
+			try { await userHandlers.init({ platform }); }
+			catch (error) { deliveryAuthorization.reset(); throw error; }
 		}
 		initFired = true;
 	}
@@ -2036,6 +2265,8 @@ export default function uws(options = {}) {
 	 * logged-and-ignored (we cannot refuse to shut down).
 	 */
 	async function fireShutdownOnceV() {
+		if (!initFired) return;
+		initFired = false;
 		if (typeof userHandlers.shutdown === 'function') {
 			try {
 				await userHandlers.shutdown({ platform });
@@ -2528,7 +2759,7 @@ export default function uws(options = {}) {
 				try {
 					const mod = await loadDevModule(resolvedHandler.path);
 					handlerFailed = false;
-					applyHandlers(mod);
+					userHandlers = readHandlers(mod);
 					handlerEverLoaded = true;
 				} catch (err) {
 					handlerFailed = true;
@@ -2555,7 +2786,9 @@ export default function uws(options = {}) {
 			// Fire the user's `shutdown` hook when the vite dev server closes
 			// (Ctrl-C, restart, programmatic close). Awaited inside vite's
 			// own close pipeline.
-			server.httpServer?.once('close', () => { fireShutdownOnceV(); });
+			server.httpServer?.once('close', () => {
+				void handlerReady.catch(() => {}).then(fireShutdownOnceV);
+			});
 
 			// Mirror production: an attempted upgrade that arrives as a plain
 			// request - a websocket Upgrade without `Connection: upgrade`, or a
@@ -3654,73 +3887,78 @@ export default function uws(options = {}) {
 										} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }
 									}
 								}
-								for (let i = 0; i < valid.length; i++) {
-									const topic = valid[i];
-									const settleV = (granted) => (batchTokensV === null
-										? true
-										: settlePendingSubscribe(batchUdV, topic, batchTokensV[i], granted === true));
-									const settleHeldV = () => (batchTokensV === null
-										? 'ack'
-										: settleHeldSubscribe(batchUdV, topic, batchTokensV[i]));
-									const settleDeniedV = (heldNow) => (batchTokensV === null
-										? 'deny'
-										: settleDeniedSubscribe(batchUdV, topic, batchTokensV[i], heldNow));
-									const held = udSubs.has(topic);
-									const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
-									const denial = (authzDeniedV?.[i] ? 'FORBIDDEN' : null)
-										?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-										?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)
-										?? (batchDenials !== null
-											? (batchDenials[hookTopic] ?? null)
-											: (perTopicDenials !== null ? perTopicDenials[i] : null));
-									if (denial !== null) {
-										// The hook denied, but it may have installed tracked membership
-										// (a plugin join) before deciding, and a revocation may have tombstoned
-										// this attempt mid-await. Settling blindly here left that membership
-										// standing: the held branch below defers to a sibling attempt still in
-										// flight, so when that sibling's hook denies too, every attempt leaves
-										// through this exit and nothing remains to judge the membership.
-										if (settleDeniedV(held) === 'deny-unwind') {
-											unwindRevokedMembership(wrapped, topic);
-											runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
-										}
-										if (_keptAll !== null) _handBack.push([topic, denial]);
-										sendDenied(ws, topic, ref, denial);
-										continue;
-									}
-									if (held) {
-										// Same provenance read as the single lane: a revoked
-										// attempt whose own hook installed the membership must
-										// not ack it.
-										const heldVerdictV = settleHeldV();
-										if (heldVerdictV === 'ack') {
-											sendSubscribedV(ws, topic, ref);
+								const fanout = deliveryAuthorization.begin();
+								try {
+									for (let i = 0; i < valid.length; i++) {
+										const topic = valid[i];
+										const settleV = (granted) => (batchTokensV === null
+											? true
+											: settlePendingSubscribe(batchUdV, topic, batchTokensV[i], granted === true));
+										const settleHeldV = () => (batchTokensV === null
+											? 'ack'
+											: settleHeldSubscribe(batchUdV, topic, batchTokensV[i]));
+										const settleDeniedV = (heldNow) => (batchTokensV === null
+											? 'deny'
+											: settleDeniedSubscribe(batchUdV, topic, batchTokensV[i], heldNow));
+										const held = udSubs.has(topic);
+										const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
+										const denial = (authzDeniedV?.[i] ? 'FORBIDDEN' : null)
+											?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
+											?? (deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: _hasUserHookV && !SUBSCRIBE_AUTHZ_STRICT_V, held: held && heldSubscribeIsAuthorized(batchUdV, topic, batchTokensV?.[i]), topic }) ? 'FORBIDDEN' : null)
+											?? (batchDenials !== null
+												? (batchDenials[hookTopic] ?? null)
+												: (perTopicDenials !== null ? perTopicDenials[i] : null));
+										if (denial !== null) {
+											// The hook denied, but it may have installed tracked membership
+											// (a plugin join) before deciding, and a revocation may have tombstoned
+											// this attempt mid-await. Settling blindly here left that membership
+											// standing: the held branch below defers to a sibling attempt still in
+											// flight, so when that sibling's hook denies too, every attempt leaves
+											// through this exit and nothing remains to judge the membership.
+											if (settleDeniedV(held) === 'deny-unwind') {
+												unwindRevokedMembership(wrapped, topic);
+												runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
+											}
+											if (_keptAll !== null) _handBack.push([topic, denial]);
+											sendDenied(ws, topic, ref, denial);
 											continue;
 										}
-										if (heldVerdictV === 'deny-unwind') {
-											unwindRevokedMembership(wrapped, topic);
-											runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
+										if (held) {
+											// Same provenance read as the single lane: a revoked
+											// attempt whose own hook installed the membership must
+											// not ack it.
+											const heldVerdictV = settleHeldV();
+											if (heldVerdictV === 'ack') {
+												sendSubscribedV(ws, topic, ref);
+												continue;
+											}
+											if (heldVerdictV === 'deny-unwind') {
+												unwindRevokedMembership(wrapped, topic);
+												runUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: batchUdV[WS_PLATFORM] });
+											}
+											sendDenied(ws, topic, ref, 'FORBIDDEN');
+											continue;
 										}
-										sendDenied(ws, topic, ref, 'FORBIDDEN');
-										continue;
+										if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+											settleV();
+											if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
+											sendDenied(ws, topic, ref, 'RATE_LIMITED');
+											continue;
+										}
+										// Revocation tombstone: a platform.unsubscribe that landed
+										// during the hook or resume awaits cancelled this topic -
+										// discard the grant and answer truthfully rather than acking.
+										if (!settleV(true)) {
+											sendDenied(ws, topic, ref, 'FORBIDDEN');
+											continue;
+										}
+										subs?.add(topic);
+										addLogicalSubscription(udSubs, topic);
+										if (_batchCap) flushResumeTopicV(_batchCap, topic);
+										sendSubscribedV(ws, topic, ref);
 									}
-									if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-										settleV();
-										if (_keptAll !== null) _handBack.push([topic, 'RATE_LIMITED']);
-										sendDenied(ws, topic, ref, 'RATE_LIMITED');
-										continue;
-									}
-									// Revocation tombstone: a platform.unsubscribe that landed
-									// during the hook or resume awaits cancelled this topic -
-									// discard the grant and answer truthfully rather than acking.
-									if (!settleV(true)) {
-										sendDenied(ws, topic, ref, 'FORBIDDEN');
-										continue;
-									}
-									subs?.add(topic);
-									addLogicalSubscription(udSubs, topic);
-									if (_batchCap) flushResumeTopicV(_batchCap, topic);
-									sendSubscribedV(ws, topic, ref);
+								} finally {
+									deliveryAuthorization.finish(fanout);
 								}
 								if (_batchCap) discardResumeCaptureV(_batchCap);
 								// The refusals collected above hand their offsets back now that the frame
@@ -3851,7 +4089,10 @@ export default function uws(options = {}) {
 					await runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
 				});
 
+				const connectionHandlers = userHandlers;
 				ws.on('close', (code, reason) => {
+					deliveryAuthorization.closed(wrapped);
+					coalescedV.delete(wrapped);
 					const reasonBuf = reason || Buffer.alloc(0);
 					const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
 					const ud = /** @type {any} */ (ws).__userData || {};
@@ -3865,7 +4106,7 @@ export default function uws(options = {}) {
 							try {
 								entry.reject(new Error(adapterErrorMessage(
 									ADAPTER_ERROR_IDS.REQUEST_CLOSED,
-									entry.sent
+									entry.status !== 2 && !entry.held
 										? REQUEST_CLOSED_DETAIL.UNANSWERED
 										: REQUEST_CLOSED_DETAIL.NEVER_SENT
 								)));
@@ -3876,11 +4117,13 @@ export default function uws(options = {}) {
 					const stats = ud[WS_STATS];
 					const closePlatform = ud[WS_PLATFORM];
 					const leave = code === LEAVE_CLOSE_CODE;
+					const recovery = recoveryCloseV.delete(wrapped) ? { recovery: true } : undefined;
 					const ctx = stats
 						? {
 							code,
 							message: reasonAB,
 							leave,
+							...recovery,
 							platform: closePlatform,
 							subscriptions: subs,
 							id: ud[WS_SESSION_ID],
@@ -3890,8 +4133,8 @@ export default function uws(options = {}) {
 							bytesIn: stats.bytesIn,
 							bytesOut: stats.bytesOut
 						}
-						: { code, message: reasonAB, leave, platform: closePlatform, subscriptions: subs };
-					runCloseHook(userHandlers, wrapped, ctx);
+						: { code, message: reasonAB, leave, ...recovery, platform: closePlatform, subscriptions: subs };
+					runCloseHook(connectionHandlers, wrapped, ctx);
 					accountClosedLogicalSubscriptions(subs);
 					if (ud[WS_LEASE]) ud[WS_LEASE] = undefined;
 					connections.delete(ws);
@@ -3911,11 +4154,13 @@ export default function uws(options = {}) {
 			// Re-load the handler on every HMR update - ssrLoadModule returns the
 			// cached module instantly when nothing was invalidated, so this is cheap.
 			// We compare function references to detect actual changes.
-			handlerReady = loadDevModule(resolvedHandlerPath).then(async (mod) => {
+			handlerReady = handlerReady.catch(() => { handlerFailed = true; }).then(() => loadDevModule(resolvedHandlerPath)).then(async (mod) => {
 				const recovered = handlerFailed;
 				handlerFailed = false;
 				let connectionsRestarted = false;
-				if (mod.upgrade !== userHandlers.upgrade ||
+				if (mod.init !== userHandlers.init ||
+					mod.shutdown !== userHandlers.shutdown ||
+					mod.upgrade !== userHandlers.upgrade ||
 					mod.open !== userHandlers.open ||
 					mod.message !== userHandlers.message ||
 					mod.close !== userHandlers.close ||
@@ -3924,20 +4169,27 @@ export default function uws(options = {}) {
 					mod.subscribeBatch !== userHandlers.subscribeBatch ||
 					mod.unsubscribe !== userHandlers.unsubscribe ||
 					mod.resume !== userHandlers.resume ||
-					// The exports applyHandlers copies must all be compared, or a
+					// The exports readHandlers copies must all be compared, or a
 					// module exporting ONLY one of these keeps serving the stale
 					// version after an edit: a stale attribution resolver would
 					// admit or refuse what the edited source would not.
 					mod.authenticate !== userHandlers.authenticate ||
 					mod.attribution !== userHandlers.attribution ||
 					mod.egressTenantOf !== userHandlers.egressTenantOf) {
-					applyHandlers(mod);
+					const next = readHandlers(mod);
 					connectionsRestarted = connections.size > 0;
 					// Close existing connections so they reconnect with the new handler.
 					// 1012 = "Service Restart" - clients with auto-reconnect will reconnect.
 					for (const ws of connections) {
-						ws.close(1012, 'Handler reloaded');
+						const wrapped = wsWrappers.get(ws);
+						if (wrapped) wrapped.end(1012, 'Handler reloaded');
+						else ws.close(1012, 'Handler reloaded');
 					}
+					await fireShutdownOnceV();
+					deliveryAuthorization.reset();
+					userHandlers = next;
+					handlerEverLoaded = true;
+					await fireInitOnceV();
 					console.log('[adapter-ws] WebSocket handler reloaded, existing connections closed');
 				}
 				handlerEverLoaded = true;

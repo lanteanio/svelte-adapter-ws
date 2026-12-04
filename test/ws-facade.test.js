@@ -3,9 +3,10 @@
 // the two behaviors the ws library does not provide and sibling packages
 // depend on.
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { wrapWebSocket, CLOSED_MESSAGE } from '../src/runtime/handler/ws-facade.js';
 import { registerSocket, unregisterSocket } from '../src/runtime/handler/topic-registry.js';
+import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
 
 /**
  * @param {{ readyState?: number, bufferedAmount?: number }} [init]
@@ -99,6 +100,43 @@ describe('tri-state send synthesis', () => {
 		raw._cb();
 		expect(drains).toBe(1);
 		unregisterSocket(raw);
+	});
+
+	it('wakes the held delivery queue after raw transport bytes drain', () => {
+		vi.useFakeTimers();
+		// A raw protocol write can leave bytes without calling facade.send or
+		// scheduling its write callback. Model only that transport pressure.
+		const raw = fakeRawWs({ bufferedAmount: 32 });
+		const gate = createDeliveryAuthorization();
+		const decisions = [];
+		gate.configure((_socket, delivery) => {
+			decisions.push(delivery.event);
+			return true;
+		});
+		const onDrain = vi.fn((socket) => gate.drain(socket));
+		const facade = facadeFor(raw, { onDrain });
+		const first = '{"topic":"room","event":"first"}';
+		const second = '{"topic":"room","event":"second"}';
+		try {
+			expect(gate.send(facade, first)).toBe(0);
+			expect(gate.send(facade, second)).toBe(0);
+			vi.advanceTimersByTime(75);
+			expect(decisions).toEqual([]);
+			expect(onDrain).not.toHaveBeenCalled();
+			expect(raw.sent).toEqual([]);
+
+			raw.bufferedAmount = 0;
+			vi.advanceTimersByTime(100);
+			expect(raw.sent).toEqual([first, second]);
+			expect(decisions).toEqual(['first', 'second']);
+			expect(onDrain).toHaveBeenCalledExactlyOnceWith(facade);
+			expect(gate.holding).toBe(0);
+			expect(vi.getTimerCount()).toBe(0);
+		} finally {
+			gate.closed(facade);
+			unregisterSocket(raw);
+			vi.useRealTimers();
+		}
 	});
 });
 

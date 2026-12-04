@@ -311,6 +311,28 @@ number assigned by your source. The first publish selects how the topic is
 numbered for the generation, and caller-supplied sequence numbers must
 increase. The fifth argument accepts `seq`. Other keys such as `relay` throw.
 
+### Delivery authorization
+
+Install a recipient policy in the WebSocket handler's `init` hook when
+permissions can change after a connection subscribes:
+
+```js
+export function init({ platform }) {
+	platform.authorizeDelivery((ws, delivery) => {
+		const { session } = ws.getUserData();
+		return session.canReceive(delivery.topic, delivery.event);
+	});
+}
+```
+
+The policy runs for platform messages, replay, and server-initiated requests.
+It can return a boolean or a promise. Each recipient's queued frames preserve
+their order while a decision is pending. A refusal closes that recipient with
+code 1013. A failed or timed-out decision closes it with code 1011. Direct
+application calls to `ws.send` and `ws.publish` use the transport directly.
+The optional `maxPendingBytes` and `timeoutMs` settings bound queued bytes and
+decision time.
+
 ### Resume authorization
 
 The standalone `resume` frame installs no subscriptions. When your handler

@@ -3,14 +3,17 @@ import { createDeliveryAuthorization } from '../utils/delivery-authorization.js'
 import { recordBackpressureDrop } from '../utils/backpressure.js';
 import { counters } from './state.js';
 
-// The worker's one delivery boundary. Its pending-byte bound defaults to the
-// transport's own (maxBackpressure) and, like that bound, closes the connection
-// on overflow when closeOnBackpressureLimit asks for it. A frame it drops past
-// the bound is counted in the same pressure window as a transport drop.
-const wsOptions = typeof WS_OPTIONS === 'undefined' ? null : WS_OPTIONS;
+/** Prepare one worker's outbound delivery boundary with that worker's socket limits. */
+export function createWorkerDeliveryBoundary(options) {
+	return createDeliveryAuthorization({
+		maxPendingBytes: options?.maxBackpressure,
+		closeOnOverflow: options?.closeOnBackpressureLimit === true,
+		onDrop(_ws, bytes) {
+			counters.droppedFrames++;
+			counters.droppedBytes += bytes;
+			recordBackpressureDrop(counters, { byteLength: bytes });
+		}
+	});
+}
 
-export const deliveryAuthorization = createDeliveryAuthorization({
-	maxPendingBytes: wsOptions?.maxBackpressure,
-	closeOnOverflow: wsOptions?.closeOnBackpressureLimit === true,
-	onDrop: (_ws, bytes) => recordBackpressureDrop(counters, { byteLength: bytes })
-});
+export const deliveryAuthorization = createWorkerDeliveryBoundary(typeof WS_OPTIONS === 'undefined' ? null : WS_OPTIONS);

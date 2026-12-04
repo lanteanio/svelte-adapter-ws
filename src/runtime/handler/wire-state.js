@@ -2,6 +2,7 @@ import { WS_TOPIC_IDS, WS_WIRE_STATE } from '../utils.js';
 import { allocWireId, retireWireId, wireIdAnnounce } from '../wire.js';
 import { wsDebug } from './config.js';
 import { sendControl, CONTROL_DELIVERED } from './control-egress.js';
+import { gameAnnouncementReceipt } from './game-ingress.js';
 
 /**
  * Resolve (allocating on first use) the per-connection binary topic-id for a
@@ -26,11 +27,12 @@ import { sendControl, CONTROL_DELIVERED } from './control-egress.js';
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {any} ud - ws.getUserData()
  * @param {string} topic
+ * @param {boolean} [game]
  * @returns {number} the topic id, or -1 when the announce was not delivered
  */
-export function ensureWireId(ws, ud, topic) {
+export function ensureWireId(ws, ud, topic, game = false) {
 	const { id, isNew } = allocWireId(ud, WS_TOPIC_IDS, topic);
-	if (isNew && sendControl(ws, wireIdAnnounce(topic, id)) !== CONTROL_DELIVERED) {
+	if (isNew && sendControl(ws, wireIdAnnounce(topic, id), game ? gameAnnouncementReceipt(ud, topic, id) : null) !== CONTROL_DELIVERED) {
 		retireWireId(ud, WS_TOPIC_IDS, topic);
 		return -1;
 	}

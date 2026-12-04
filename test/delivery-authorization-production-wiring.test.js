@@ -1,0 +1,158 @@
+import { once } from 'node:events';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import WebSocket from 'ws';
+import { expect, it } from 'vitest';
+import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
+
+async function exerciseProduction(run) {
+	const payload = buildRuntime({
+		replace: {
+			WS_ENABLED: 'true',
+			WS_OPTIONS: JSON.stringify({ allowedOrigins: '*', upgradeRateLimit: 0 })
+		},
+		wsHandlerSource: `
+			import { connection } from '../test-connection.js';
+			export function open(ws) { connection.socket = ws; }
+		`,
+		files: { 'test-connection.js': 'export const connection = { socket: undefined };' }
+	});
+
+	let runtime;
+	let client;
+	try {
+		runtime = await bootRuntime(payload);
+		const load = (file) => import(pathToFileURL(path.join(payload.dir, file)).href);
+		const { connection } = await load('test-connection.js');
+		const { deliveryAuthorization } = await load('handler/delivery-authorization.js');
+		const { sendControl } = await load('handler/control-egress.js');
+		const resume = await load('handler/resume-buffer.js');
+		client = new WebSocket(`ws://127.0.0.1:${runtime.port}/ws`);
+		await once(client, 'open');
+		await expect.poll(() => connection.socket).toBeDefined();
+		await run({ gate: deliveryAuthorization, platform: runtime.handler.platform, socket: connection.socket, client, sendControl, resume });
+	} finally {
+		client?.terminate();
+		try {
+			await runtime?.close();
+		} finally {
+			payload.cleanup();
+		}
+	}
+}
+
+it('holds production platform delivery and keeps control frames in order', async () => {
+	await exerciseProduction(async ({ gate, platform, socket, client, sendControl }) => {
+		const reported = [];
+		const frames = [];
+		const decision = Promise.withResolvers();
+		gate.configure((recipient, delivery) => {
+			expect(recipient).toBe(socket);
+			reported.push(delivery);
+			return decision.promise;
+		});
+		client.on('message', (frame) => frames.push(JSON.parse(frame.toString())));
+
+		expect(platform.send(socket, 'room', 'event', { visible: true })).toBe(0);
+		expect(platform.bufferedAmount(socket)).toBeGreaterThan(0);
+		sendControl(socket, '{"type":"test-control"}');
+		expect(reported).toEqual([
+			{ topic: 'room', event: 'event', data: { visible: true }, binary: false, kind: 'message' }
+		]);
+
+		decision.resolve(true);
+		await expect.poll(() => frames.at(-1)).toEqual({ type: 'test-control' });
+		expect(frames.slice(-2)).toEqual([
+			{ topic: 'room', event: 'event', data: { visible: true } },
+			{ type: 'test-control' }
+		]);
+		expect(platform.bufferedAmount(socket)).toBe(0);
+	});
+});
+
+it.each([false, true])('signals a late resume drop or closes once when the marker drops (%s)', async (dropMarker) => {
+	await exerciseProduction(async ({ gate, platform, socket, client, resume }) => {
+		const frames = [];
+		const decision = Promise.withResolvers();
+		const refused = Promise.withResolvers();
+		const closed = once(client, 'close');
+		client.on('message', (frame) => frames.push(JSON.parse(frame.toString())));
+		gate.configure((_recipient, delivery) => delivery.event === 'held' ? decision.promise : true);
+		const send = socket.send;
+		socket.send = function (payload, ...args) {
+			const event = JSON.parse(payload).event;
+			if (event === (dropMarker ? 'truncated' : 'flushed')) {
+				refused.resolve();
+				return 2;
+			}
+			return send.call(this, payload, ...args);
+		};
+		expect(platform.send(socket, 'room', 'held', null)).toBe(0);
+		const handle = resume.beginResumeCapture(['room'], socket);
+		handle.entries[0].buffer.overflow = dropMarker;
+		if (!dropMarker) handle.entries[0].buffer.frames.push({
+			seq: 2, envelope: '{"topic":"room","event":"flushed","data":null}', compress: false
+		});
+		expect(resume.flushResumeTopic(handle, 'room', 0)).toBe(false);
+		decision.resolve(true);
+		await refused.promise;
+		if (dropMarker) {
+			const [code, reason] = await closed;
+			expect([code, reason.toString()]).toEqual([1013, 'Resume incomplete']);
+			expect(frames.some((frame) => frame.event === 'truncated')).toBe(false);
+		} else {
+			gate.drain(socket);
+			await expect.poll(() => frames.at(-1)?.event).toBe('truncated');
+			expect(frames.slice(-2).map((frame) => frame.event)).toEqual(['held', 'truncated']);
+		}
+	});
+});
+
+it('drops held production writes when the recipient closes during its decision', async () => {
+	await exerciseProduction(async ({ gate, platform, socket, client }) => {
+		const frames = [];
+		const closed = once(client, 'close');
+		client.on('message', (frame) => frames.push(JSON.parse(frame.toString())));
+		gate.configure((recipient) => {
+			expect(platform.send(recipient, 'room', 'nested', 1)).toBe(0);
+			recipient.end(4401, 'closed by policy');
+			return true;
+		});
+		platform.send(socket, 'room', 'outer', 2);
+
+		const [code] = await closed;
+		expect(code).toBe(4401);
+		expect(frames).toEqual([]);
+		expect(gate.holding).toBe(0);
+	});
+});
+
+it('commits a production batch before a policy-issued publish', async () => {
+	await exerciseProduction(async ({ gate, platform, socket, client }) => {
+		const events = [];
+		const frames = [];
+		expect(await platform.subscribe(socket, 'room')).toBeNull();
+		client.on('message', (frame) => frames.push(JSON.parse(frame.toString())));
+		gate.configure((_socket, delivery) => {
+			events.push('decide ' + delivery.event);
+			if (delivery.event === 'first') {
+				const nested = { value: 1 };
+				platform.publish('room', 'nested', nested, {
+					onCommit() { events.push('commit nested'); }
+				});
+				nested.value = 2;
+			}
+			return true;
+		});
+		platform.batch([
+			{ topic: 'room', event: 'first', data: null, options: { onCommit() { events.push('commit first'); } } },
+			{ topic: 'room', event: 'second', data: null, options: { onCommit() { events.push('commit second'); } } }
+		]);
+		expect(events).toEqual([
+			'decide first', 'commit first', 'decide second', 'commit second', 'decide nested', 'commit nested'
+		]);
+		await expect.poll(() => frames.at(-1)?.event).toBe('nested');
+		expect(frames.slice(-3).map((entry) => entry.event)).toEqual(['first', 'second', 'nested']);
+		expect(frames.at(-1).data).toEqual({ value: 1 });
+	});
+});

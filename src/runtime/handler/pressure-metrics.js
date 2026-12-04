@@ -1,3 +1,4 @@
+import { deliveryAuthorization } from './delivery-authorization.js';
 import { computePressureReason, computeTopPublishers, applyCapacityReason, WS_STATS, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from '../utils.js';
 import { foldConnectionBackpressure, takeBackpressureDropWindow, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES } from '../utils/backpressure.js';
 import { DEFAULT_GRANT, leaseGrantSize, samplePressureValue } from '../wire.js';
@@ -190,7 +191,8 @@ function samplePressure(thresholds) {
 	// publish path (the fan-out is its own walk; this reads a coarse 1 Hz health
 	// gauge). The fold is zero-alloc and unit-tested in isolation.
 	const { maxBufferedBytes, backpressuredConnections } = foldConnectionBackpressure(
-		wsConnections, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES
+		wsConnections, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES,
+		deliveryAuthorization.pendingBytes
 	);
 	// The facade reports every frame it sheds through `onDrop`. Close that exact event
 	// window independently of the bounded queue-depth walk above: a queue can

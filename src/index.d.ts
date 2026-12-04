@@ -1099,12 +1099,51 @@ export interface MetricsRegistry {
 	serialize?(): string;
 }
 
+/** One logical message presented to a recipient's delivery policy. */
+export interface DeliveryAuthorizationContext {
+	/** Application topic. Replay uses its original topic, and requests have null. */
+	topic: string | null;
+	/** Event name, or null when the frame has no event name. */
+	event: string | null;
+	/** Parsed JSON payload, or undefined for a compact binary frame. */
+	data: unknown;
+	binary: boolean;
+	kind: 'message' | 'replay' | 'request';
+}
+
+/** Per-worker bounds for recipient delivery authorization. */
+export interface DeliveryAuthorizationOptions {
+	/**
+	 * Maximum queued bytes per socket, including transport backpressure.
+	 * Defaults to websocket.maxBackpressure, normally 1 MiB.
+	 */
+	maxPendingBytes?: number;
+	/**
+	 * Maximum decision and queued-close wait in milliseconds.
+	 * Must be a positive integer no greater than 2,147,483,647.
+	 * @default 5000
+	 */
+	timeoutMs?: number;
+}
+
 /**
  * The realtime platform surface exposed as `event.platform` and to every
  * WebSocket hook. The full per-method contracts follow the family
  * documentation in svelte-adapter-uws; the shapes here type the core surface.
  */
 export interface Platform {
+	/**
+	 * Install one worker-wide recipient policy during init. True allows the
+	 * logical message, and false ends its recipient with close code 1013.
+	 * A rejected promise, invalid decision or deadline expiry ends the
+	 * recipient with code 1011. Pending decisions keep that socket's frames
+	 * in order, and protocol controls wait behind held application frames.
+	 * Direct application calls to ws.send or ws.publish bypass the policy.
+	 */
+	authorizeDelivery(
+		authorize: (ws: WebSocket<unknown>, delivery: DeliveryAuthorizationContext) => boolean | PromiseLike<boolean>,
+		options?: DeliveryAuthorizationOptions
+	): void;
 	readonly requestId: string;
 	/**
 	 * Validated W3C context for the currently active HTTP, WebSocket, RPC, bus,

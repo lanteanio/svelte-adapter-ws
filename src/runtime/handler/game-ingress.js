@@ -23,7 +23,8 @@
 
 import { registerIngress } from './ingress.js';
 import { CompactValueLimitError, decodeValue, encodeValue } from '../wire-value.js';
-import { WS_PUBLISH_GRANT } from '../utils.js';
+import { WS_PUBLISH_GRANT, WS_TOPIC_IDS } from '../utils.js';
+import { retireWireId } from '../wire.js';
 import { workerData } from 'node:worker_threads';
 
 /** The ingress kind a client binds to publish `game` frames as `0x03`. */
@@ -163,4 +164,41 @@ export function routeGameFrame(ws, _target, value, platform, _seq, sendControl, 
  */
 export function registerGameIngress() {
 	registerIngress(GAME_INGRESS_KIND, { decode: (payload) => decodeGameFrame(payload), route: routeGameFrame });
+}
+
+export function gameRoomUsesJson(ud, topic, seq = Infinity) {
+	const slot = ud[WS_TOPIC_IDS];
+	if (!slot?.hasGameDrop) return false;
+	const entry = slot.byName.get(topic);
+	return entry?.gameJson === true && seq > entry.firstDrop;
+}
+
+// The wire-id table already lives for this connection. The failed room
+// occupies its original entry even if a failed announce retired the id.
+export function markGameRoomJson(ud, topic, seq) {
+	const slot = ud[WS_TOPIC_IDS];
+	if (!slot) return; // A delayed transport receipt can arrive after close.
+	slot.hasGameDrop = true;
+	const entries = slot.byName;
+	const prior = entries.get(topic);
+	// A later offer may be refused while an earlier one is still held.
+	if (prior?.gameJson) prior.firstDrop = Math.min(prior.firstDrop, seq);
+	else entries.set(topic, { id: prior ?? null, gameJson: true, firstDrop: seq });
+}
+
+// No compact frame may use a binding whose announcement failed, including
+// the very first room sequence already queued behind that announcement.
+export function gameAnnouncementReceipt(ud, topic, id) {
+	return { onDrop() {
+		retireWireId(ud, WS_TOPIC_IDS, topic, id);
+		markGameRoomJson(ud, topic, 0);
+	} };
+}
+
+export function gameDeliveryReceipt(ud, topic, seq, envelope) {
+	return {
+		gameEnvelope: envelope,
+		useGameEnvelope: () => gameRoomUsesJson(ud, topic, seq),
+		onDrop: () => markGameRoomJson(ud, topic, seq)
+	};
 }

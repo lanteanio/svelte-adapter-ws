@@ -302,6 +302,20 @@
 		"test/subscription-removal-observer-real.test.js": "9d8bf780",
 		"test/relay-stream-retention.test.js": "9d8bf780",
 		"test/leak-lane-rules.test.js": "e3326f58b0b5111a07beb5e6be05ee4f0f5fd01f",
-		"test/ingress.test.js": "09120585"
+		"test/ingress.test.js": "09120585",
+		"test/delivery-authorization.test.js": "e3326f58b0b5111a07beb5e6be05ee4f0f5fd01f",
+		"test/delivery-authorization-surfaces.test.js": "e3326f58b0b5111a07beb5e6be05ee4f0f5fd01f",
+		"test/delivery-authorization-coalesce-reentrant.test.js": "e3326f58b0b5111a07beb5e6be05ee4f0f5fd01f",
+		"test/delivery-authorization-real.test.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
+		"test/delivery-authorization-overflow-real.test.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
+		"test/delivery-authorization-reentrant-real.test.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
+		"test/delivery-authorization-values-real.test.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
+		"test/delivery-authorization-scopes.test.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
+		"test/helpers/delivery-scope-audit.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
+		"test/game-room-fallback-real.test.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
+		"test/fixture/src/hooks.ws.delivery-auth.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
+		"test/fixture/src/hooks.ws.delivery-reentrant.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
+		"test/fixture/src/lib/server/game-fallback-probe.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924",
+		"test/fixture/src/lib/server/policy-publication-check.js": "9d8bf780c8e437b05b81bd282fd3b4e124207924"
 	}
 }

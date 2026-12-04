@@ -215,16 +215,17 @@ export function takeBackpressureDropWindow(target) {
  * @param {Iterable<{ getBufferedAmount: () => number }>} connections
  * @param {number} cap  max connections to read this tick (bounds the cost)
  * @param {number} threshold  a reading strictly above this counts as backpressured
+ * @param {(socket: { getBufferedAmount: () => number }) => number} [heldBytes]
  * @returns {{ maxBufferedBytes: number, backpressuredConnections: number, sampled: number }}
  */
-export function foldConnectionBackpressure(connections, cap, threshold) {
+export function foldConnectionBackpressure(connections, cap, threshold, heldBytes) {
 	let maxBufferedBytes = 0;
 	let backpressuredConnections = 0;
 	let sampled = 0;
 	for (const ws of connections) {
 		if (sampled >= cap) break;
 		let amt;
-		try { amt = ws.getBufferedAmount(); } catch { amt = 0; }
+		try { amt = ws.getBufferedAmount() + (heldBytes?.(ws) ?? 0); } catch { amt = 0; }
 		if (amt > maxBufferedBytes) maxBufferedBytes = amt;
 		if (amt > threshold) backpressuredConnections++;
 		sampled++;

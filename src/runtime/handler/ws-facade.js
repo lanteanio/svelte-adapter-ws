@@ -12,6 +12,7 @@
 
 import { subscribeSocket, unsubscribeSocket, socketHolds, socketTopicList, subscribersOf } from './topic-registry.js';
 import { closeFrameReason } from '../utils/close-frame.js';
+import { observeWsDrain } from './ws-drain-observer.js';
 
 const OPEN = 1;
 
@@ -44,19 +45,8 @@ function throwClosed() {
  * @param {FacadeOptions} opts
  */
 export function wrapWebSocket(rawWs, userData, opts) {
-	// Drain synthesis: when a send leaves bytes buffered, the send callback
-	// (which ws fires as data flushes toward the peer) checks whether the
-	// buffer emptied and fires the drain hook once per pressure episode.
-	let pressured = false;
-	const onFlushed = () => {
-		// Never on a dead socket: node invokes pending write callbacks when a
-		// socket is destroyed, and a drain against a closed connection would
-		// run the app hook on a corpse.
-		if (pressured && rawWs.readyState === OPEN && rawWs.bufferedAmount === 0) {
-			pressured = false;
-			opts.onDrain?.(facade);
-		}
-	};
+	const drain = observeWsDrain(rawWs, () => opts.onDrain?.(facade));
+	rawWs.once?.('close', drain.cancel);
 
 	const facade = {
 		/**
@@ -83,15 +73,11 @@ export function wrapWebSocket(rawWs, userData, opts) {
 			}
 			const payload = typeof message === 'string' ? message : Buffer.from(/** @type {ArrayBuffer} */ (message));
 			if (opts.compressionEnabled) {
-				rawWs.send(payload, { binary: isBinary, compress: compress === true }, onFlushed);
+				rawWs.send(payload, { binary: isBinary, compress: compress === true }, drain.check);
 			} else {
-				rawWs.send(payload, { binary: isBinary }, onFlushed);
+				rawWs.send(payload, { binary: isBinary }, drain.check);
 			}
-			if (rawWs.bufferedAmount > 0) {
-				pressured = true;
-				return 0;
-			}
-			return 1;
+			return drain.sent();
 		},
 
 		close() {
@@ -185,7 +171,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 
 		getBufferedAmount() {
 			if (rawWs.readyState !== OPEN) throwClosed();
-			return rawWs.bufferedAmount || 0;
+			return drain.amount();
 		},
 
 		getRemoteAddress() {
@@ -220,7 +206,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		cork(fn) { fn(); },
 
 		/** Drain-edge backstop for callback-less writes (ping/pong/close). */
-		_checkDrain: onFlushed,
+		_checkDrain: drain.check,
 
 		/** The raw ws socket, for runtime-internal delivery walks. */
 		_raw: rawWs

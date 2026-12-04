@@ -115,6 +115,7 @@ import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from '../utils/hook-boundary.js';
 
 const OPEN = 1;
+deliveryAuthorization.setIdleHandler(flushCoalescedFor);
 
 // A bare alias, deliberately. This module is imported only from inside the
 // `if (WS_ENABLED)` branch, and the build sets WS_ENABLED from the same
@@ -1769,6 +1770,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 			recordBackpressureDrop(counters, { byteLength });
 		},
 		onDrain: (f) => {
+			if (!deliveryAuthorization.drain(f)) return;
 			flushCoalescedFor(f);
 			if (wsModule.drain) runDrainHook(wsModule, f, { platform: userData[WS_PLATFORM] });
 		},
@@ -1862,7 +1864,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	// An admission hook can finish after the drain's connection sweep. Its
 	// accepted socket still receives the same closing handshake.
 	if (socketsDraining && !closed) {
-		try { facade.end(1001, 'Server shutting down'); } catch { rawWs.terminate(); }
+		try { deliveryAuthorization.end(facade, 1001, 'Server shutting down'); } catch { rawWs.terminate(); }
 	}
 }
 
@@ -2515,68 +2517,73 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	}
 
 	let subscribed = 0;
-	for (let i = 0; i < valid.length; i++) {
-		const topic = valid[i];
-		const held = udSubs.has(topic);
-		const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
-		const denial = (authzDenied?.[i] ? 'FORBIDDEN' : null)
-			?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-			?? (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(userData, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
-			?? (batchDenials !== null
-				? (batchDenials[hookTopic] ?? null)
-				: (perTopicDenials !== null ? perTopicDenials[i] : null));
-		if (denial !== null) {
-			if (settleDeniedSubscribe(userData, topic, batchTokens[i], held) === 'deny-unwind') {
-				unwindRevokedMembership(facade, topic);
-				runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: userData[WS_PLATFORM] });
-			}
-			if (kept !== null) handBack.push([topic, denial]);
-			sendDenied(facade, topic, ref, denial);
-			continue;
-		}
-		if (held) {
-			const heldVerdict = settleHeldSubscribe(userData, topic, batchTokens[i]);
-			if (heldVerdict === 'ack') {
-				sendSubscribed(facade, topic, ref);
+	const fanout = deliveryAuthorization.begin();
+	try {
+		for (let i = 0; i < valid.length; i++) {
+			const topic = valid[i];
+			const held = udSubs.has(topic);
+			const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
+			const denial = (authzDenied?.[i] ? 'FORBIDDEN' : null)
+				?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
+				?? (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(userData, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
+				?? (batchDenials !== null
+					? (batchDenials[hookTopic] ?? null)
+					: (perTopicDenials !== null ? perTopicDenials[i] : null));
+			if (denial !== null) {
+				if (settleDeniedSubscribe(userData, topic, batchTokens[i], held) === 'deny-unwind') {
+					unwindRevokedMembership(facade, topic);
+					runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: userData[WS_PLATFORM] });
+				}
+				if (kept !== null) handBack.push([topic, denial]);
+				sendDenied(facade, topic, ref, denial);
 				continue;
 			}
-			if (heldVerdict === 'deny-unwind') {
-				unwindRevokedMembership(facade, topic);
-				runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: userData[WS_PLATFORM] });
+			if (held) {
+				const heldVerdict = settleHeldSubscribe(userData, topic, batchTokens[i]);
+				if (heldVerdict === 'ack') {
+					sendSubscribed(facade, topic, ref);
+					continue;
+				}
+				if (heldVerdict === 'deny-unwind') {
+					unwindRevokedMembership(facade, topic);
+					runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: userData[WS_PLATFORM] });
+				}
+				sendDenied(facade, topic, ref, 'FORBIDDEN');
+				continue;
 			}
-			sendDenied(facade, topic, ref, 'FORBIDDEN');
-			continue;
+			if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+				settlePendingSubscribe(userData, topic, batchTokens[i]);
+				if (kept !== null) handBack.push([topic, 'RATE_LIMITED']);
+				sendDenied(facade, topic, ref, 'RATE_LIMITED');
+				continue;
+			}
+			if (!settlePendingSubscribe(userData, topic, batchTokens[i], true)) {
+				sendDenied(facade, topic, ref, 'FORBIDDEN');
+				continue;
+			}
+			try {
+				facade.subscribe(topic);
+			} catch {
+				counters.closedWsAborts++;
+				continue;
+			}
+			addLogicalSubscription(udSubs, topic);
+			subscribed++;
+			// A close here ends the connection, so the topics after this one
+			// have nobody to ack and nothing to flush to. Stop the loop; the
+			// discard below still closes their buffers, and it reads no socket.
+			if (batchCapture) {
+				// Batch: honor only a per-topic map watermark; a bare number is ambiguous
+				// across topics (it would apply one floor to all and could wrongly skip a
+				// lagging topic), so ignore it here - the pre-window floor covers that topic.
+				const cov = (batchCovered !== null && typeof batchCovered === 'object') ? coveredSeqFor(batchCovered, topic) : undefined;
+				if (flushResumeTopic(batchCapture, topic, cov)) break;
+			}
+			if (sharedTopics.has(topic)) joinSharedCohort(facade, userData, topic, sharedTopics.get(topic));
+			sendSubscribed(facade, topic, ref);
 		}
-		if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-			settlePendingSubscribe(userData, topic, batchTokens[i]);
-			if (kept !== null) handBack.push([topic, 'RATE_LIMITED']);
-			sendDenied(facade, topic, ref, 'RATE_LIMITED');
-			continue;
-		}
-		if (!settlePendingSubscribe(userData, topic, batchTokens[i], true)) {
-			sendDenied(facade, topic, ref, 'FORBIDDEN');
-			continue;
-		}
-		try {
-			facade.subscribe(topic);
-		} catch {
-			counters.closedWsAborts++;
-			continue;
-		}
-		addLogicalSubscription(udSubs, topic);
-		subscribed++;
-		// A close here ends the connection, so the topics after this one
-		// have nobody to ack and nothing to flush to. Stop the loop; the
-		// discard below still closes their buffers, and it reads no socket.
-		if (batchCapture) {
-			// Batch: honor only a per-topic map watermark; a bare number is ambiguous
-			// across topics (it would apply one floor to all and could wrongly skip a
-			// lagging topic), so ignore it here - the pre-window floor covers that topic.
-			const cov = (batchCovered !== null && typeof batchCovered === 'object') ? coveredSeqFor(batchCovered, topic) : undefined;
-			if (flushResumeTopic(batchCapture, topic, cov)) break;
-		}
-		if (sharedTopics.has(topic)) joinSharedCohort(facade, userData, topic, sharedTopics.get(topic));
-		sendSubscribed(facade, topic, ref);
+	} finally {
+		deliveryAuthorization.finish(fanout);
 	}
 	if (batchCapture) discardResumeCapture(batchCapture);
 	// An earlier entry may have recovered and joined a topic that a later entry
@@ -2647,6 +2654,7 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
  * @param {Buffer} reason
  */
 function closeConnection(rawWs, facade, userData, code, reason) {
+	deliveryAuthorization.closed(facade);
 	const reasonBuf = reason || Buffer.alloc(0);
 	const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
 	messageAdmission.close(facade);
@@ -2661,7 +2669,7 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 			try {
 				entry.reject(new Error(adapterErrorMessage(
 					ADAPTER_ERROR_IDS.REQUEST_CLOSED,
-					entry.sent
+					entry.status !== 2 && !entry.held
 						? REQUEST_CLOSED_DETAIL.UNANSWERED
 						: REQUEST_CLOSED_DETAIL.NEVER_SENT
 				)));
@@ -2962,7 +2970,8 @@ let initFired = false;
 export async function fireInitOnce(workerData = null) {
 	if (initFired) return;
 	if (typeof wsModule.init === 'function') {
-		await wsModule.init({ platform, workerData });
+		try { await wsModule.init({ platform, workerData }); }
+		catch (error) { deliveryAuthorization.reset(); throw error; }
 	}
 	initFired = true;
 }
@@ -3206,7 +3215,7 @@ export async function drainSockets({ dispersalMs, deadlineMs, pollMs = 50, signa
 		platform.adviseReconnect({ windowMs: dispersalMs, close: false });
 	}
 	for (const facade of [...wsConnections]) {
-		try { /** @type {any} */ (facade).end(1001, 'Server shutting down'); } catch { /* already gone */ }
+		try { deliveryAuthorization.end(facade, 1001, 'Server shutting down'); } catch { /* already gone */ }
 	}
 	// Wait for the close handshakes to land, bounded by the deadline; then
 	// terminate whatever is still holding a socket open. The poll timer stays

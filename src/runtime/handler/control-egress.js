@@ -30,6 +30,7 @@
 // a correctness bug, so a connection over its budget is told and closed.
 
 import { counters } from './state.js';
+import { deliveryAuthorization } from './delivery-authorization.js';
 import { monotonicNow } from '../runtime.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from '../utils/byte-budget.js';
 import { WS_CONTROL_BUDGET, WS_PLATFORM } from '../utils/ws-symbols.js';
@@ -83,15 +84,16 @@ export const CONTROL_GONE = 2;
  *
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {string} payload
+ * @param {{ onDrop: () => void } | null} [receipt]
  * @returns {0 | 1 | 2} CONTROL_DELIVERED, CONTROL_REFUSED or CONTROL_GONE
  */
-export function sendControl(ws, payload) {
+export function sendControl(ws, payload, receipt = null) {
 	if (!chargeControlEgress(ws, controlFrameBytes(payload))) {
 		refuseControlFlood(ws);
 		return CONTROL_GONE;
 	}
 	let result;
-	try { result = ws.send(payload, false, false); }
+	try { result = deliveryAuthorization.control(ws, payload, false, receipt); }
 	catch {
 		counters.closedWsAborts++;
 		return CONTROL_GONE;
