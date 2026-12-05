@@ -14,6 +14,7 @@ import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
+import { assertPublishTopic } from './runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { normalizePeerClose } from './runtime/handler/ws-close.js';
@@ -651,6 +652,7 @@ export default function uws(options = {}) {
 			},
 			unsubscribe(topic) { topics.delete(topic); return true; },
 			publish(topic, message, isBinary = false, _compress = false) {
+				assertPublishTopic(topic);
 				const msg = typeof message === 'string' ? message : Buffer.from(message);
 				for (const [ws, wsTopics] of subscriptions) {
 					if (ws !== rawWs && wsTopics.has(topic) && ws.readyState === 1) {
@@ -1054,9 +1056,10 @@ export default function uws(options = {}) {
 				if (!egressAccountV.admit(topic, egressTenant, 1, targets.length)) return 0;
 				egressAccountV.charge(topic, egressTenant, 1, targets.length, chargeableBytesV(envelope, targets.length));
 			}
+			const cache = deliveryAuthorization.cache();
 			let count = 0;
 			for (const wrapped of targets) {
-				deliveryAuthorization.send(wrapped, envelope);
+				deliveryAuthorization.send(wrapped, envelope, false, false, null, cache);
 				bumpOutV(wrapped.getUserData(), envelope);
 				count++;
 			}
@@ -1094,15 +1097,15 @@ export default function uws(options = {}) {
 		typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? options.timeoutMs : 5000;
 
 	/**
-	 * Dev-mode equivalent of `platform.request`. Same wire contract as
-	 * production so apps that work in dev work in prod.
+	 * Send a server request with its delivery-policy address.
 	 * @param {object} wrapped
 	 * @param {string} event
-	 * @param {unknown} [data]
-	 * @param {{ timeoutMs?: number }} [options]
+	 * @param {unknown} data
+	 * @param {{ timeoutMs?: number } | undefined} options
+	 * @param {string | null} topic
 	 * @returns {Promise<unknown>}
 	 */
-	function request(wrapped, event, data, options) {
+	function requestSocketV(wrapped, event, data, options, topic) {
 		const userData = wrapped.getUserData();
 		let pending = userData[WS_PENDING_REQUESTS];
 		if (!pending) {
@@ -1128,7 +1131,7 @@ export default function uws(options = {}) {
 			const entry = { resolve, reject, timer, status: 2, held: false };
 			pending.set(ref, entry);
 			const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
-			try { entry.status = deliveryAuthorization.send(wrapped, payload, false, false, null, null, entry); }
+			try { entry.status = deliveryAuthorization.send(wrapped, payload, false, false, topic, null, entry); }
 			catch {
 				closedWsAbortsV++;
 				clearTimeout(timer);
@@ -1264,11 +1267,12 @@ export default function uws(options = {}) {
 				egressAccountV.charge(topic, egressTenant, 1, egressRecipients, chargeableBytesV(env, egressRecipients));
 			}
 			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);
+			const cache = deliveryAuthorization.cache();
 			let delivered = 0;
 			for (const [ws, topics] of subscriptions) {
 				if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
 				if (!topics.has(topic) || ws.readyState !== 1) continue;
-				deliverApplicationV(ws, env);
+				deliverApplicationV(ws, env, cache);
 				bumpOutV(/** @type {any} */ (ws).__userData, env);
 				delivered++;
 			}
@@ -1580,7 +1584,9 @@ export default function uws(options = {}) {
 				deliveryAuthorization.finish(operation);
 			}
 		},
-		request,
+		request(ws, event, data, options) {
+			return requestSocketV(ws, event, data, options, null);
+		},
 		get connections() { return connections.size; },
 		get processId() {
 			if (processIdV === null) processIdV = randomUuid();
@@ -1952,7 +1958,7 @@ export default function uws(options = {}) {
 					if (wrapped) targets.push(wrapped);
 				}
 				return Promise.all(targets.map((ws) =>
-					request(ws, event, data, { timeoutMs })
+					requestSocketV(ws, event, data, { timeoutMs }, topic)
 						.then((reply) => ({ ok: true, reply }))
 						.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) }))
 				));

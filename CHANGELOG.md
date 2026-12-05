@@ -481,6 +481,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Delivery policies receive the addressed topic for `platform.requestTopic`
+  with `kind: 'request'` on production, `createTestServer`, and Vite dev,
+  including while the request waits. Direct `platform.request` deliveries
+  retain a null topic.
+
+- Multi-recipient Vite and `createTestServer` deliveries share one parsed
+  delivery descriptor across recipients, including game, chaos, and fast-batch
+  fan-out. Each recipient is still authorized independently.
+
 - Clustered relay tracking gives streams with recent ordinal progress a
   second chance at capacity. An evicted or ambiguous stream can still cause
   a topic epoch reset and an explicit rehydrate signal.
@@ -1313,6 +1322,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   certificate/key pair before upgrading from 0.0.1.
 
 ### Security
+
+- Raw WebSocket `publish()` validates the topic before sending on production,
+  Vite development, and `createTestServer`.
 
 - Compact binary decoders validate declared lengths and counts before
   allocating containers and reject overflowing integers. Game and smooth

@@ -101,6 +101,7 @@ import { registerGameIngress, gameLaneClusterSafe, relayClientGame } from './gam
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './cursor-ingress.js';
 import { registerSocket, unregisterSocket } from './topic-registry.js';
 import { wrapWebSocket } from './ws-facade.js';
+import { guardSocketTopics } from '../utils/subscription-topics.js';
 import { platform, flushCoalescedFor, hasUserSubscribeHook, runSubscribeHook, runUserSubscribeGate, reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS } from './platform.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './resume-buffer.js';
 import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
@@ -1775,6 +1776,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		},
 		peerFacadeOf: (peer) => wsWrappers.get(peer)
 	});
+	guardSocketTopics(facade);
 
 	// Attribution: resolved once, before the app open hook, fail-closed.
 	try {

@@ -124,6 +124,10 @@
 			{
 				"lead": "  record-limit, topology, and stream-error constants for runtimes whose schema\n  tooling ignores prose.\n\nA [minimal dependency-free Core client](./examples/minimal-client.mjs) (~40\nlines) implements connect, subscribe, data-event dispatch, and\nresume-on-subscribe - the complete Core class (section 13) by construction. It\nis exercised by the repository's\n[minimal-client conformance test](https://github.com/lanteanio/svelte-adapter-ws/blob/dev/test/minimal-client.test.js)\nagainst the reference server.\n",
 				"ours": "  record-limit, topology, and stream-error constants for runtimes whose schema\n  tooling ignores prose.\n\nA [minimal dependency-free Core client](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/examples/minimal-client.mjs) (~40\nlines) implements connect, subscribe, data-event dispatch, and\nresume-on-subscribe - the complete Core class (section 13) by construction. It\nis exercised by the repository's\n[minimal-client conformance test](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/test/minimal-client.test.js)\nagainst the reference server.\n"
+			},
+			{
+				"lead": "SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.\n\n#### 3.2.2 Denial reasons",
+				"ours": "SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.\n\nA server hook's raw `ws.publish(topic, message)` follows the topic character\nand length rules. An invalid name throws before publication.\n\n#### 3.2.2 Denial reasons"
 			}
 		]
 	},
@@ -874,12 +878,28 @@
 		"file": "src/runtime/utils/subscription-topics.js",
 		"adaptations": [
 			{
-				"lead": "import { isValidWireTopic } from './topic.js';\nimport { isClosePending } from './close-frame.js';\n\nconst DERIVED_PREFIXES_KEY = Symbol.for('adapter-uws.derived-topic-prefixes');\nconst OWNED_PREFIXES_KEY = Symbol.for('adapter-uws.plugin-owned-topic-prefixes');\n",
-				"ours": "import { isValidWireTopic } from './topic.js';\n\nconst DERIVED_PREFIXES_KEY = Symbol.for('adapter-uws.derived-topic-prefixes');\nconst OWNED_PREFIXES_KEY = Symbol.for('adapter-uws.plugin-owned-topic-prefixes');\n"
+				"lead": "import { isValidWireTopic } from './topic.js';\nimport { isClosePending } from './close-frame.js';\n",
+				"ours": "import { isValidWireTopic } from './topic.js';\n"
 			},
 			{
-				"lead": "\treturn hasValidRegisteredPrefix(topic, derivedPrefixes, derivedPrefixes, ownedPrefixes, allowNonAscii) ||\n\t\thasValidRegisteredPrefix(topic, ownedPrefixes, derivedPrefixes, ownedPrefixes, allowNonAscii);\n}\n\n/** Trusted server code may use well-formed Unicode topic names. @param {unknown} topic */\nexport function assertSubscriptionTopic(topic) {\n\tif (!isValidSubscriptionTopic(topic, true)) throw new TypeError('Invalid WebSocket subscription topic');\n}\n\n/** Logical memberships exposed to hooks and plugins retain ordinary Set behavior. */\nexport class LogicalSubscriptionSet extends Set {\n\tadd(topic) {\n\t\tassertSubscriptionTopic(topic);\n\t\treturn super.add(topic);\n\t}\n}\n\n// Capture each transport's raw subscribe method once (on the native prototype\n// or on an own-method socket such as the in-memory simulator). Application\n// instrumentation may replace the socket's public method without changing\n// transport enrollment.\nconst transportSubscribe = new WeakMap();\nconst guardedSockets = new WeakSet();\n\n/** @param {any} ws */\nfunction rawSubscribeFor(ws) {\n\tconst own = transportSubscribe.get(ws);\n\tif (own !== undefined) return own;\n\tconst proto = Object.getPrototypeOf(ws);\n\treturn proto !== null ? transportSubscribe.get(proto) : undefined;\n}\n\nfunction guardedSubscribe(topic) {\n\tif (isClosePending(this)) return false;\n\tassertSubscriptionTopic(topic);\n\treturn rawSubscribeFor(this).call(this, topic);\n}\n\nconst SUBSCRIBE = Object.freeze({ value: guardedSubscribe, writable: true, configurable: true, enumerable: false });\n\n/** Install the logical topic rule on a socket exposed to hooks. @param {any} ws */\nexport function guardSocketSubscribe(ws) {\n\tif (!ws || (typeof ws !== 'object' && typeof ws !== 'function')) return;\n\tif (guardedSockets.has(ws)) return;\n\tif (Object.hasOwn(ws, 'subscribe')) {\n\t\tconst own = ws.subscribe;\n\t\tif (own === guardedSubscribe || typeof own !== 'function') return;\n\t\tif (!transportSubscribe.has(ws)) transportSubscribe.set(ws, own);\n\t\tObject.defineProperty(ws, 'subscribe', SUBSCRIBE);\n\t\tguardedSockets.add(ws);\n\t\treturn;\n\t}\n\tconst proto = Object.getPrototypeOf(ws);\n\tif (typeof proto?.subscribe !== 'function') return;\n\tif (!transportSubscribe.has(proto)) transportSubscribe.set(proto, proto.subscribe);\n\tObject.defineProperty(ws, 'subscribe', SUBSCRIBE);\n\tguardedSockets.add(ws);\n}\n\n/** The transport alone subscribes to private cohort names. @param {any} ws @param {string} topic */\nexport function subscribeToCohort(ws, topic) {\n\tif (isClosePending(ws)) return false;\n\tconst subscribe = rawSubscribeFor(ws) ?? ws.subscribe;\n\treturn subscribe.call(ws, topic);\n}\n",
-				"ours": "\treturn hasValidRegisteredPrefix(topic, derivedPrefixes, derivedPrefixes, ownedPrefixes, allowNonAscii) ||\n\t\thasValidRegisteredPrefix(topic, ownedPrefixes, derivedPrefixes, ownedPrefixes, allowNonAscii);\n}\n"
+				"lead": "/** Trusted server code may use well-formed Unicode topic names. @param {unknown} topic */\nexport function assertSubscriptionTopic(topic) {\n\tif (!isValidSubscriptionTopic(topic, true)) throw new TypeError('Invalid WebSocket subscription topic');\n}\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "/** Logical memberships exposed to hooks and plugins retain ordinary Set behavior. */\nexport class LogicalSubscriptionSet extends Set {\n\tadd(topic) {\n\t\tassertSubscriptionTopic(topic);\n\t\treturn super.add(topic);\n\t}\n}\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "// Capture each transport's raw subscribe method once (on the native prototype\n// or on an own-method socket such as the in-memory simulator). Application\n// instrumentation may replace the socket's public method without changing\n// transport enrollment.\nconst transportSubscribe = new WeakMap();\nconst guardedSockets = new WeakSet();\n\n/** @param {any} ws */\nfunction rawSubscribeFor(ws) {\n\tconst own = transportSubscribe.get(ws);\n\tif (own !== undefined) return own;\n\tconst proto = Object.getPrototypeOf(ws);\n\treturn proto !== null ? transportSubscribe.get(proto) : undefined;\n}\n\nfunction guardedSubscribe(topic) {\n\tif (isClosePending(this)) return false;\n\tassertSubscriptionTopic(topic);\n\treturn rawSubscribeFor(this).call(this, topic);\n}\n\nconst SUBSCRIBE = Object.freeze({ value: guardedSubscribe, writable: true, configurable: true, enumerable: false });\n\n/** Install the logical topic rule on a socket exposed to hooks. @param {any} ws */\nexport function guardSocketSubscribe(ws) {\n\tif (!ws || (typeof ws !== 'object' && typeof ws !== 'function')) return;\n\tif (guardedSockets.has(ws)) return;\n\tif (Object.hasOwn(ws, 'subscribe')) {\n\t\tconst own = ws.subscribe;\n\t\tif (own === guardedSubscribe || typeof own !== 'function') return;\n\t\tif (!transportSubscribe.has(ws)) transportSubscribe.set(ws, own);\n\t\tObject.defineProperty(ws, 'subscribe', SUBSCRIBE);\n\t\tguardedSockets.add(ws);\n\t\treturn;\n\t}\n\tconst proto = Object.getPrototypeOf(ws);\n\tif (typeof proto?.subscribe !== 'function') return;\n\tif (!transportSubscribe.has(proto)) transportSubscribe.set(proto, proto.subscribe);\n\tObject.defineProperty(ws, 'subscribe', SUBSCRIBE);\n\tguardedSockets.add(ws);\n}\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "export function guardSocketTopics(ws) {\n\tguardSocketSubscribe(ws);\n",
+				"ours": "export function guardSocketTopics(ws) {\n"
+			},
+			{
+				"lead": "\n/** The transport alone subscribes to private cohort names. @param {any} ws @param {string} topic */\nexport function subscribeToCohort(ws, topic) {\n\tif (isClosePending(ws)) return false;\n\tconst subscribe = rawSubscribeFor(ws) ?? ws.subscribe;\n\treturn subscribe.call(ws, topic);\n}\n",
+				"ours": ""
 			}
 		]
 	},
@@ -2621,6 +2641,38 @@
 			{
 				"lead": "\t * @param {object | null} [excludeWs] - the connection this delivery skips\n",
 				"ours": "\t * @param {object | null} [excludeWs] - the connection this delivery skips\n\t * @param {string} [preparedBody]\n"
+			},
+			{
+				"lead": "import { closeFrameReason } from './runtime/utils/close-frame.js';\n",
+				"ours": "import { closeFrameReason } from './runtime/utils/close-frame.js';\nimport { assertPublishTopic } from './runtime/utils/subscription-topics.js';\n"
+			},
+			{
+				"lead": "\t\t\tpublish(topic, message, isBinary = false, _compress = false) {\n\t\t\t\tconst msg = typeof message === 'string' ? message : Buffer.from(message);",
+				"ours": "\t\t\tpublish(topic, message, isBinary = false, _compress = false) {\n\t\t\t\tassertPublishTopic(topic);\n\t\t\t\tconst msg = typeof message === 'string' ? message : Buffer.from(message);"
+			},
+			{
+				"lead": "\t\t\tlet count = 0;\n\t\t\tfor (const wrapped of targets) {\n\t\t\t\tdeliveryAuthorization.send(wrapped, envelope);",
+				"ours": "\t\t\tconst cache = deliveryAuthorization.cache();\n\t\t\tlet count = 0;\n\t\t\tfor (const wrapped of targets) {\n\t\t\t\tdeliveryAuthorization.send(wrapped, envelope, false, false, null, cache);"
+			},
+			{
+				"lead": "\t * Dev-mode equivalent of `platform.request`. Same wire contract as\n\t * production so apps that work in dev work in prod.\n\t * @param {object} wrapped\n\t * @param {string} event\n\t * @param {unknown} [data]\n\t * @param {{ timeoutMs?: number }} [options]\n\t * @returns {Promise<unknown>}\n\t */\n\tfunction request(wrapped, event, data, options) {",
+				"ours": "\t * Send a server request with its delivery-policy address.\n\t * @param {object} wrapped\n\t * @param {string} event\n\t * @param {unknown} data\n\t * @param {{ timeoutMs?: number } | undefined} options\n\t * @param {string | null} topic\n\t * @returns {Promise<unknown>}\n\t */\n\tfunction requestSocketV(wrapped, event, data, options, topic) {"
+			},
+			{
+				"lead": "deliveryAuthorization.send(wrapped, payload, false, false, null, null, entry)",
+				"ours": "deliveryAuthorization.send(wrapped, payload, false, false, topic, null, entry)"
+			},
+			{
+				"lead": "\t\trequest,\n\t\tget connections() { return connections.size; },",
+				"ours": "\t\trequest(ws, event, data, options) {\n\t\t\treturn requestSocketV(ws, event, data, options, null);\n\t\t},\n\t\tget connections() { return connections.size; },"
+			},
+			{
+				"lead": "\t\t\t\treturn Promise.all(targets.map((ws) =>\n\t\t\t\t\trequest(ws, event, data, { timeoutMs })",
+				"ours": "\t\t\t\treturn Promise.all(targets.map((ws) =>\n\t\t\t\t\trequestSocketV(ws, event, data, { timeoutMs }, topic)"
+			},
+			{
+				"lead": "\t\t\tif (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);\n\t\t\tlet delivered = 0;\n\t\t\tfor (const [ws, topics] of subscriptions) {\n\t\t\t\tif (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;\n\t\t\t\tif (!topics.has(topic) || ws.readyState !== 1) continue;\n\t\t\t\tdeliverApplicationV(ws, env);",
+				"ours": "\t\t\tif (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);\n\t\t\tconst cache = deliveryAuthorization.cache();\n\t\t\tlet delivered = 0;\n\t\t\tfor (const [ws, topics] of subscriptions) {\n\t\t\t\tif (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;\n\t\t\t\tif (!topics.has(topic) || ws.readyState !== 1) continue;\n\t\t\t\tdeliverApplicationV(ws, env, cache);"
 			}
 		]
 	},
@@ -4827,12 +4879,12 @@
 		"file": "test/plugin-topic-validation.test.js",
 		"adaptations": [
 			{
-				"lead": "import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';\nimport { guardSocketSubscribe, isValidSubscriptionTopic, LogicalSubscriptionSet, subscribeToCohort } from '../src/runtime/utils/subscription-topics.js';\nimport {\n\taccountClosedLogicalSubscriptions,\n\tregisterDerivedTopicPrefix,\n",
-				"ours": "import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';\nimport { isValidSubscriptionTopic } from '../src/runtime/utils/subscription-topics.js';\nimport {\n\taccountClosedLogicalSubscriptions,\n\tregisterDerivedTopicPrefix,\n"
+				"lead": "import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';\nimport { guardSocketSubscribe, guardSocketTopics, isValidSubscriptionTopic, LogicalSubscriptionSet, subscribeToCohort } from '../src/runtime/utils/subscription-topics.js';\nimport {\n\taccountClosedLogicalSubscriptions,\n\tregisterDerivedTopicPrefix,\n",
+				"ours": "import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';\nimport { guardSocketTopics, isValidSubscriptionTopic } from '../src/runtime/utils/subscription-topics.js';\nimport {\n\taccountClosedLogicalSubscriptions,\n\tregisterDerivedTopicPrefix,\n"
 			},
 			{
-				"lead": "});\n\ndescribe('server-named subscription topics', () => {\n\tit('refuses invalid names before native or logical membership changes', () => {\n\t\tconst transport = { subscribe: vi.fn(() => true) };\n\t\tconst socket = Object.create(transport);\n\t\tguardSocketSubscribe(socket);\n\t\tconst memberships = new LogicalSubscriptionSet();\n\t\tfor (const name of ['', ...unsafeTopics, 'x'.repeat(257), 'invalid\\ud800']) {\n\t\t\texpect(() => socket.subscribe(name)).toThrow(TypeError);\n\t\t\texpect(() => memberships.add(name)).toThrow(TypeError);\n\t\t\texpect(trackedSubscribe(socket, name)).toBe(false);\n\t\t}\n\t\texpect(transport.subscribe).not.toHaveBeenCalled();\n\t\texpect(memberships.size).toBe(0);\n\t\texpect(socket.subscribe('r\\u00f8om')).toBe(true);\n\t\texpect(transport.subscribe).toHaveBeenCalledExactlyOnceWith('r\\u00f8om');\n\t\texpect(memberships.add('r\\u00f8om').add('r\\u00f8om')).toBe(memberships);\n\t\texpect([...memberships]).toEqual(['r\\u00f8om']);\n\t});\n\n",
-				"ours": "});\n\ndescribe('server-named subscription topics', () => {\n\tit('refuses invalid names before tracked membership changes', () => {\n\t\tconst memberships = new Set();\n\t\tconst socket = {\n\t\t\tgetUserData: () => ({ [WS_SUBSCRIPTIONS]: memberships }),\n\t\t\tsubscribe: vi.fn(() => true)\n\t\t};\n\t\tfor (const name of ['', ...unsafeTopics, 'x'.repeat(257), 'invalid\\ud800']) {\n\t\t\texpect(trackedSubscribe(socket, name)).toBe(false);\n\t\t}\n\t\texpect(socket.subscribe).not.toHaveBeenCalled();\n\t\texpect(memberships.size).toBe(0);\n\t\texpect(trackedSubscribe(socket, 'r\\u00f8om')).toBe(true);\n\t\texpect(socket.subscribe).toHaveBeenCalledExactlyOnceWith('r\\u00f8om');\n\t\texpect([...memberships]).toEqual(['r\\u00f8om']);\n\t});\n\n"
+				"lead": "});\n\ndescribe('server-named subscription topics', () => {\n\tit.each(['prototype', 'own'])('validates %s raw publishing before calling the transport', (kind) => {\n\t\tconst transport = { subscribe: vi.fn(), publish: vi.fn(() => true) };\n\t\tconst socket = kind === 'prototype' ? Object.create(transport) : { ...transport };\n\t\tguardSocketTopics(socket);\n\t\tconst publish = socket.publish;\n\t\tguardSocketTopics(socket);\n\t\texpect(socket.publish).toBe(publish);\n\t\tfor (const topic of ['', 'bad\\nname', 'bad\\u0000name', 'x'.repeat(257)]) {\n\t\t\texpect(() => socket.publish(topic, 'message')).toThrow('Invalid WebSocket publish topic');\n\t\t}\n\t\texpect(transport.publish).not.toHaveBeenCalled();\n\t\tconst bytes = new Uint8Array([1, 2, 3]);\n\t\texpect(socket.publish('caf\\u00e9', bytes, true, false)).toBe(true);\n\t\texpect(transport.publish).toHaveBeenCalledExactlyOnceWith('caf\\u00e9', bytes, true, false);\n\t\texpect(transport.publish.mock.contexts[0]).toBe(socket);\n\t});\n\n\tit('refuses invalid names before native or logical membership changes', () => {\n\t\tconst transport = { subscribe: vi.fn(() => true) };\n\t\tconst socket = Object.create(transport);\n\t\tguardSocketSubscribe(socket);\n\t\tconst memberships = new LogicalSubscriptionSet();\n\t\tfor (const name of ['', ...unsafeTopics, 'x'.repeat(257), 'invalid\\ud800']) {\n\t\t\texpect(() => socket.subscribe(name)).toThrow(TypeError);\n\t\t\texpect(() => memberships.add(name)).toThrow(TypeError);\n\t\t\texpect(trackedSubscribe(socket, name)).toBe(false);\n\t\t}\n\t\texpect(transport.subscribe).not.toHaveBeenCalled();\n\t\texpect(memberships.size).toBe(0);\n\t\texpect(socket.subscribe('r\\u00f8om')).toBe(true);\n\t\texpect(transport.subscribe).toHaveBeenCalledExactlyOnceWith('r\\u00f8om');\n\t\texpect(memberships.add('r\\u00f8om').add('r\\u00f8om')).toBe(memberships);\n\t\texpect([...memberships]).toEqual(['r\\u00f8om']);\n\t});\n\n",
+				"ours": "});\n\ndescribe('server-named subscription topics', () => {\n\tit.each(['prototype', 'own'])('validates %s raw publishing before calling the transport', (kind) => {\n\t\tconst transport = { subscribe: vi.fn(), publish: vi.fn(() => true) };\n\t\tconst socket = kind === 'prototype' ? Object.create(transport) : { ...transport };\n\t\tguardSocketTopics(socket);\n\t\tconst publish = socket.publish;\n\t\tguardSocketTopics(socket);\n\t\texpect(socket.publish).toBe(publish);\n\t\tfor (const topic of ['', 'bad\\nname', 'bad\\u0000name', 'x'.repeat(257)]) {\n\t\t\texpect(() => socket.publish(topic, 'message')).toThrow('Invalid WebSocket publish topic');\n\t\t}\n\t\texpect(transport.publish).not.toHaveBeenCalled();\n\t\tconst bytes = new Uint8Array([1, 2, 3]);\n\t\texpect(socket.publish('caf\\u00e9', bytes, true, false)).toBe(true);\n\t\texpect(transport.publish).toHaveBeenCalledExactlyOnceWith('caf\\u00e9', bytes, true, false);\n\t\texpect(transport.publish.mock.contexts[0]).toBe(socket);\n\t});\n\n\tit('refuses invalid names before tracked membership changes', () => {\n\t\tconst memberships = new Set();\n\t\tconst socket = {\n\t\t\tgetUserData: () => ({ [WS_SUBSCRIPTIONS]: memberships }),\n\t\t\tsubscribe: vi.fn(() => true)\n\t\t};\n\t\tfor (const name of ['', ...unsafeTopics, 'x'.repeat(257), 'invalid\\ud800']) {\n\t\t\texpect(trackedSubscribe(socket, name)).toBe(false);\n\t\t}\n\t\texpect(socket.subscribe).not.toHaveBeenCalled();\n\t\texpect(memberships.size).toBe(0);\n\t\texpect(trackedSubscribe(socket, 'r\\u00f8om')).toBe(true);\n\t\texpect(socket.subscribe).toHaveBeenCalledExactlyOnceWith('r\\u00f8om');\n\t\texpect([...memberships]).toEqual(['r\\u00f8om']);\n\t});\n\n"
 			},
 			{
 				"lead": "\t\t\tconst p = presence();\n\t\t\tconst c = cursor();\n\t\t\tconst platform = mockPlatform();\n\t\t\tconst memberships = new LogicalSubscriptionSet();\n\t\t\tconst ws = mockWs({ id: 'max', [WS_SUBSCRIPTIONS]: memberships });\n\t\t\tguardSocketSubscribe(ws);\n\n\t\t\t// Presence join and sync accept a full 256-unit base topic.\n\t\t\tp.join(ws, maxBase, platform);\n\t\t\texpect(p.count(maxBase)).toBe(1);\n\t\t\texpect(ws._topics.has('__presence:' + maxBase)).toBe(true);\n\t\t\texpect(memberships.has('__presence:' + maxBase)).toBe(true);\n\t\t\tconst observerMemberships = new LogicalSubscriptionSet();\n\t\t\tconst observerWs = mockWs({ id: 'observer', [WS_SUBSCRIPTIONS]: observerMemberships });\n\t\t\tguardSocketSubscribe(observerWs);\n\t\t\tawait expect(p.sync(observerWs, maxBase, platform)).resolves.toBeUndefined();\n\t\t\texpect(observerWs._topics.has('__presence:' + maxBase)).toBe(true);\n\t\t\texpect(observerMemberships.has('__presence:' + maxBase)).toBe(true);\n",
@@ -5811,6 +5863,15 @@
 			{
 				"lead": "Twelve retained connections",
 				"ours": "Sixty-four retained connections"
+			}
+		]
+	},
+	{
+		"file": "test/request-topic.test.js",
+		"adaptations": [
+			{
+				"lead": "subscriber times out into an error entry). Exercised over a real uWS server.",
+				"ours": "subscriber times out into an error entry). Exercised over a real WebSocket server."
 			}
 		]
 	}

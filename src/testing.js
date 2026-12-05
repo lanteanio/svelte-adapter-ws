@@ -12,6 +12,7 @@ import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { closeFrameReason } from './runtime/utils/close-frame.js';
+import { guardSocketTopics } from './runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization } from './runtime/utils/delivery-authorization.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -322,6 +323,19 @@ function createNodeApp(host) {
 				const set = topicSockets.get(topic);
 				if (set) { set.delete(wrapper); if (set.size === 0) topicSockets.delete(topic); }
 				return true;
+			},
+			publish(topic, message, isBinary = false, compress = false) {
+				if (invalid || rawWs.readyState !== NODE_WS_OPEN) throw new Error(CLOSED_MESSAGE);
+				const set = topicSockets.get(topic);
+				if (!set) return false;
+				let delivered = false;
+				for (const peer of [...set]) {
+					if (peer === wrapper || peer._raw.readyState !== NODE_WS_OPEN) continue;
+					try {
+						if (peer.send(message, isBinary, compress) !== 2) delivered = true;
+					} catch {}
+				}
+				return delivered;
 			},
 			isSubscribed(topic) { return topics.has(topic); },
 			getTopics() { return [...topics]; },
@@ -2044,11 +2058,12 @@ export async function createTestServer(options = {}) {
 			const sharedPayload = captured.payload;
 			/** @type {Map<number, Uint8Array> | null} */
 			const sharedFrameById = sharedPayload === null ? null : new Map();
+			const cache = deliveryAuthorization.cache();
 			let delivered = 0;
 			if (captured.recipients !== null) {
 				for (const ws of captured.recipients) {
 					if (!wsConnections.has(ws) || !isGameSubscriber(ws, topic)) continue;
-					sendOutboundT(ws, env);
+					sendOutboundT(ws, env, true, 'message', cache);
 					delivered++;
 				}
 				return { seq, delivered };
@@ -2063,7 +2078,7 @@ export async function createTestServer(options = {}) {
 					const wid = ensureWireIdT(ws, ud, topic, true);
 					if (wid === -1) {
 						markGameRoomJson(ud, topic, seqOnWire);
-						sendOutboundT(ws, env);
+						sendOutboundT(ws, env, true, 'message', cache);
 						delivered++;
 						continue;
 					}
@@ -2076,13 +2091,61 @@ export async function createTestServer(options = {}) {
 					delivered++;
 					continue;
 				}
-				sendOutboundT(ws, env);
+				sendOutboundT(ws, env, true, 'message', cache);
 				delivered++;
 			}
 			return { seq, delivered };
 		} finally {
 			deliveryAuthorization.finish(operation);
 		}
+	}
+
+	function requestSocketT(ws, event, data, options, topic) {
+		let userData;
+		try { userData = ws.getUserData(); }
+		catch {
+			closedWsAbortsT++;
+			return Promise.reject(new Error(adapterErrorMessage(
+				ADAPTER_ERROR_IDS.REQUEST_CLOSED,
+				REQUEST_CLOSED_DETAIL.NEVER_SENT
+			)));
+		}
+		let pending = userData[WS_PENDING_REQUESTS];
+		if (!pending) {
+			pending = new Map();
+			userData[WS_PENDING_REQUESTS] = pending;
+		}
+		if (pending.size >= MAX_PENDING_REQUESTS_PER_CONNECTION) {
+			return Promise.reject(new Error(
+				'pending requests exceeded ' + MAX_PENDING_REQUESTS_PER_CONNECTION +
+				' on this connection'
+			));
+		}
+		const ref = nextRequestRefT++;
+		const timeoutMs = (options && options.timeoutMs) || 5000;
+		return new Promise((resolve, reject) => {
+			const timer = setTimer(() => {
+				if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
+			}, timeoutMs);
+			const entry = { resolve, reject, timer, status: 2, held: false };
+			pending.set(ref, entry);
+			const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
+			// A thrown send rejects immediately. A dropped request waits for its
+			// timeout. The delivery boundary updates the entry when a held request
+			// reaches the transport so close can report the correct outcome.
+			try { entry.status = deliveryAuthorization.send(ws, payload, false, false, topic, null, entry); }
+			catch {
+				closedWsAbortsT++;
+				clearTimer(timer);
+				pending.delete(ref);
+				reject(new Error(adapterErrorMessage(
+					ADAPTER_ERROR_IDS.REQUEST_CLOSED,
+					requestSendFailureDetail(ws)
+				)));
+				return;
+			}
+			if (entry.status !== 2) bumpOutT(ws, payload);
+		});
 	}
 
 	const platform = {
@@ -2165,9 +2228,10 @@ export async function createTestServer(options = {}) {
 					delivered = deliveryAuthorization.publish(app, wsConnections, topic, msg, false, false);
 				} else {
 					delivered = false;
+					const cache = deliveryAuthorization.cache();
 					for (const ws of wsConnections) {
 						if (!ws.isSubscribed(topic)) continue;
-						sendOutboundT(ws, msg, false);
+						sendOutboundT(ws, msg, false, 'message', cache);
 						delivered = true;
 					}
 				}
@@ -2207,9 +2271,10 @@ export async function createTestServer(options = {}) {
 					return deliveryAuthorization.publish(app, wsConnections, topic, msg, false, false);
 				}
 				let delivered = false;
+				const cache = deliveryAuthorization.cache();
 				for (const ws of wsConnections) {
 					if (!ws.isSubscribed(topic)) continue;
-					sendOutboundT(ws, msg, false);
+					sendOutboundT(ws, msg, false, 'message', cache);
 					delivered = true;
 				}
 				return delivered;
@@ -3471,6 +3536,7 @@ export async function createTestServer(options = {}) {
 				// fanout shortcut. Walk subs in JS and route through the
 				// chaos chokepoint.
 				if (chaos.scenario !== null) {
+					const cache = deliveryAuthorization.cache();
 					for (const ws of wsConnections) {
 						const subs = ws.getUserData()[WS_SUBSCRIPTIONS];
 						if (!subs || subs.size === 0) continue;
@@ -3482,7 +3548,7 @@ export async function createTestServer(options = {}) {
 								if (subs.has(t)) { receives = true; break; }
 							}
 						}
-						if (receives) sendOutboundT(ws, sharedBatchEnv, false);
+						if (receives) sendOutboundT(ws, sharedBatchEnv, false, 'message', cache);
 					}
 				} else {
 					const fanoutTopic = allSameTopic ? firstTopic : messages[0].topic;
@@ -3511,56 +3577,7 @@ export async function createTestServer(options = {}) {
 			}
 		},
 		request(ws, event, data, options) {
-			let userData;
-			try { userData = ws.getUserData(); }
-			catch {
-				closedWsAbortsT++;
-				return Promise.reject(new Error(adapterErrorMessage(
-					ADAPTER_ERROR_IDS.REQUEST_CLOSED,
-					REQUEST_CLOSED_DETAIL.NEVER_SENT
-				)));
-			}
-			let pending = userData[WS_PENDING_REQUESTS];
-			if (!pending) {
-				pending = new Map();
-				userData[WS_PENDING_REQUESTS] = pending;
-			}
-			if (pending.size >= MAX_PENDING_REQUESTS_PER_CONNECTION) {
-				return Promise.reject(new Error(
-					'pending requests exceeded ' + MAX_PENDING_REQUESTS_PER_CONNECTION +
-					' on this connection'
-				));
-			}
-			const ref = nextRequestRefT++;
-			const timeoutMs = (options && options.timeoutMs) || 5000;
-			return new Promise((resolve, reject) => {
-				const timer = setTimer(() => {
-					if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
-				}, timeoutMs);
-				const entry = { resolve, reject, timer, status: 2, held: false };
-				pending.set(ref, entry);
-				const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
-				// Direct ws.send so we can distinguish "closed WS"
-				// (throws -> reject now) from "backpressure DROPPED"
-				// (returns 2 -> let it time out, matches production
-				// semantics where the transport will not retry on its own).
-				// sendOutboundT exists for chaos-injection; the request
-				// flow takes the bare path and re-uses bumpOutT. The
-				// outcome is recorded so the close sweep can say which
-				// side of transmission the close landed on.
-				try { entry.status = deliveryAuthorization.send(ws, payload, false, false, null, null, entry); }
-				catch {
-					closedWsAbortsT++;
-					clearTimer(timer);
-					pending.delete(ref);
-					reject(new Error(adapterErrorMessage(
-						ADAPTER_ERROR_IDS.REQUEST_CLOSED,
-						requestSendFailureDetail(ws)
-					)));
-					return;
-				}
-				if (entry.status !== 2) bumpOutT(ws, payload);
-			});
+			return requestSocketT(ws, event, data, options, null);
 		},
 		// Broadcast-request to every local subscriber of `topic`; partial success
 		// (a timed-out / errored / closed socket -> { ok:false, error }). Mirrors
@@ -3577,7 +3594,7 @@ export async function createTestServer(options = {}) {
 					if (subs && subs.has(topic)) targets.push(ws);
 				}
 				return Promise.all(targets.map((ws) =>
-					platform.request(ws, event, data, { timeoutMs })
+					requestSocketT(ws, event, data, { timeoutMs }, topic)
 						.then((reply) => ({ ok: true, reply }))
 						.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) }))
 				));
@@ -4194,6 +4211,7 @@ export async function createTestServer(options = {}) {
 		},
 
 		open(ws) {
+			guardSocketTopics(ws);
 			const userData = ws.getUserData();
 			// Same reason as the production handler: claim the slots as own
 			// properties before anything writes one, so an accessor on the

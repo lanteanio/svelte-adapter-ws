@@ -356,12 +356,14 @@ export function init({ platform }) {
 ```
 
 The policy runs for platform messages, replay, and server-initiated requests.
-It can return a boolean or a promise. Each recipient's queued frames preserve
-their order while a decision is pending. A refusal closes that recipient with
-code 1013. A failed or timed-out decision closes it with code 1011. Direct
+A `platform.requestTopic` delivery carries the addressed topic, including while
+it waits. A direct `platform.request` delivery has a null topic. The policy can
+return a boolean or a promise. Each recipient's queued frames preserve their
+order while a decision is pending. A refusal closes that recipient with code
+1013. A failed or timed-out decision closes it with code 1011. Direct
 application calls to `ws.send` and `ws.publish` use the transport directly.
-The optional `maxPendingBytes` and `timeoutMs` settings bound queued bytes and
-decision time.
+Raw `ws.publish` validates its topic before sending. The optional
+`maxPendingBytes` and `timeoutMs` settings bound queued bytes and decision time.
 
 ### Resume authorization
 

@@ -47,6 +47,16 @@ async function vite(hooks) {
 	return { url: `ws://127.0.0.1:${server.port}/ws`, close: server.close };
 }
 
+async function countEnvelopeParses(fn) {
+	const parse = JSON.parse;
+	let count = 0;
+	JSON.parse = function (payload, ...args) {
+		if (typeof payload === 'string' && payload.includes('"event":"shared-cache')) count++;
+		return parse.call(this, payload, ...args);
+	};
+	try { await fn(); return count; } finally { JSON.parse = parse; }
+}
+
 async function exercise(boot, run) {
 	let platform;
 	const sockets = [];
@@ -129,6 +139,58 @@ it.each(['publishWire', 'deliverReceived', 'publishBatched'])('shares each Vite 
 });
 
 it.each([
+	['Vite sendTo', vite, 'sendTo'],
+	['Vite game', vite, 'game'],
+	['test harness game', harness, 'game'],
+	['test harness chaos publish', harness, 'publish'],
+	['test harness chaos deliverReceived', harness, 'deliverReceived'],
+	['test harness chaos fast batch', harness, 'batch']
+])('shares one delivery object and one parse on %s', async (_label, boot, lane) => {
+	await exercise(boot, async ({ platform, connect, sockets }) => {
+		const caps = lane === 'batch' ? ['batch'] : [];
+		await connect(caps);
+		await connect(caps);
+		if (['publish', 'deliverReceived', 'batch'].includes(lane)) {
+			platform.__chaos({ scenario: 'drop-outbound', dropRate: 0 });
+		}
+		const calls = new Map();
+		platform.authorizeDelivery((socket, delivery) => {
+			let deliveries = calls.get(socket);
+			if (!deliveries) calls.set(socket, deliveries = []);
+			deliveries.push(delivery);
+			return true;
+		});
+		const parses = await countEnvelopeParses(async () => {
+			if (lane === 'sendTo') {
+				expect(platform.sendTo(() => true, topic, 'shared-cache-send', 1)).toBe(2);
+			} else if (lane === 'game') {
+				expect(platform.publishGame(null, topic, 'shared-cache-game', 1).delivered).toBe(2);
+			} else if (lane === 'publish') {
+				expect(platform.publish(topic, 'shared-cache-publish', 1, { seq: false, relay: false })).toBe(true);
+			} else if (lane === 'deliverReceived') {
+				expect(platform.deliverReceived(topic, 'shared-cache-received', 1, { seq: false })).toBe(true);
+			} else {
+				platform.publishBatched([
+					{ topic, event: 'shared-cache-first', data: 1, options: { seq: false, relay: false } },
+					{ topic, event: 'shared-cache-second', data: 2, options: { seq: false, relay: false } }
+				]);
+			}
+		});
+		expect(parses).toBe(1);
+		expect(calls.size).toBe(2);
+		const expected = lane === 'batch' ? ['shared-cache-first', 'shared-cache-second'] : null;
+		for (const socket of sockets) {
+			if (expected !== null) expect(calls.get(socket).map(({ event }) => event)).toEqual(expected);
+			else expect(calls.get(socket)).toHaveLength(1);
+		}
+		const eventCount = expected?.length ?? 1;
+		for (let i = 0; i < eventCount; i++) {
+			expect(calls.get(sockets[0])[i]).toBe(calls.get(sockets[1])[i]);
+		}
+	});
+});
+
+it.each([
 	['production', built],
 	['test harness', harness],
 	['Vite', vite]
@@ -153,6 +215,19 @@ it.each([
 		expect(calls).toEqual([[0, 'outer'], [1, 'outer'], [0, 'nested'], [1, 'nested']]);
 		for (const peer of [a, b]) {
 			await expect.poll(() => peer.frames.filter((frame) => frame.topic === topic).map(({ event }) => event)).toEqual(['outer', 'nested']);
+		}
+	});
+});
+
+it.each([
+	['production', built],
+	['test harness', harness],
+	['Vite', vite]
+])('validates raw publish topics on %s', async (_label, boot) => {
+	await exercise(boot, async ({ connect }) => {
+		const { socket } = await connect();
+		for (const name of ['', 'bad\nname', 'bad\u0000name', 'x'.repeat(257)]) {
+			expect(() => socket.publish(name, 'not-sent')).toThrow('Invalid WebSocket publish topic');
 		}
 	});
 });

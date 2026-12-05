@@ -56,3 +56,28 @@ export function isValidSubscriptionTopic(topic, allowNonAscii = true) {
 	return hasValidRegisteredPrefix(topic, derivedPrefixes, derivedPrefixes, ownedPrefixes, allowNonAscii) ||
 		hasValidRegisteredPrefix(topic, ownedPrefixes, derivedPrefixes, ownedPrefixes, allowNonAscii);
 }
+
+/** @param {unknown} topic */
+export function assertPublishTopic(topic) {
+	if (!isValidSubscriptionTopic(topic, true)) throw new TypeError('Invalid WebSocket publish topic');
+}
+
+const transportPublish = new WeakMap();
+const guardedPublishSockets = new WeakSet();
+
+function guardedPublish(topic, message, isBinary, compress) {
+	assertPublishTopic(topic);
+	const publish = transportPublish.get(this) ?? transportPublish.get(Object.getPrototypeOf(this));
+	return publish.call(this, topic, message, isBinary, compress);
+}
+
+const PUBLISH = Object.freeze({ value: guardedPublish, writable: true, configurable: true, enumerable: false });
+
+/** Install the topic rules on raw APIs exposed to hooks. @param {any} ws */
+export function guardSocketTopics(ws) {
+	if (guardedPublishSockets.has(ws) || typeof ws?.publish !== 'function') return;
+	const owner = Object.hasOwn(ws, 'publish') ? ws : Object.getPrototypeOf(ws);
+	if (!transportPublish.has(owner)) transportPublish.set(owner, owner.publish);
+	Object.defineProperty(ws, 'publish', PUBLISH);
+	guardedPublishSockets.add(ws);
+}

@@ -329,6 +329,9 @@ that MUST NOT be client-subscribable by default. Both options are
 deployment-dependent: a third-party client MUST NOT assume either is enabled and
 SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.
 
+A server hook's raw `ws.publish(topic, message)` follows the topic character
+and length rules. An invalid name throws before publication.
+
 #### 3.2.2 Denial reasons
 
 `reason` on `subscribe-denied` is an open-ended string, but the FRAMEWORK itself

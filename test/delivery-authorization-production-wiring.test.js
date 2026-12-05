@@ -106,6 +106,7 @@ it.each([
 			expect(gate.pendingBytes(socket)).toBe(0);
 			expect(gate.holding).toBe(0);
 			expect(gate.drain(socket)).toBe(false);
+			socket._checkDrain();
 			expect(connection.drains).toBe(0);
 
 			buffered = 0;

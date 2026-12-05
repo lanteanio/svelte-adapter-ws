@@ -1000,9 +1000,10 @@ function send(facade, topic, event, data, options) {
  * @param {string} event
  * @param {unknown} [data]
  * @param {{ timeoutMs?: number } | undefined} [options]
+ * @param {string | null} topic
  * @returns {Promise<unknown>}
  */
-function request(facade, event, data, options) {
+function requestSocket(facade, event, data, options, topic) {
 	let userData;
 	try {
 		userData = /** @type {any} */ (facade).getUserData();
@@ -1035,7 +1036,7 @@ function request(facade, event, data, options) {
 		// is a closed socket: the request is settled here, at once, with the
 		// detail that says nothing was sent, rather than left to its timer.
 		try {
-			entry.status = deliveryAuthorization.send(facade, payload, false, false, null, null, entry);
+			entry.status = deliveryAuthorization.send(facade, payload, false, false, topic, null, entry);
 		} catch {
 			counters.closedWsAborts++;
 			clearTimer(timer);
@@ -2406,7 +2407,9 @@ export const platform = {
 		}
 	},
 
-	request,
+	request(ws, event, data, options) {
+		return requestSocket(ws, event, data, options, null);
+	},
 
 	/**
 	 * @param {string} topic
@@ -2427,7 +2430,7 @@ export const platform = {
 				}
 			}
 			return Promise.all(targets.map((facade) =>
-				request(facade, event, data, { timeoutMs })
+				requestSocket(facade, event, data, { timeoutMs }, topic)
 					.then((reply) => ({ ok: true, reply }))
 					.catch((err) => ({ ok: false, error: (err && err.message) ? err.message : String(err) }))
 			));

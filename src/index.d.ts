@@ -1105,7 +1105,12 @@ export interface MetricsRegistry {
 
 /** One logical message presented to a recipient's delivery policy. */
 export interface DeliveryAuthorizationContext {
-	/** Application topic. Replay uses its original topic, and requests have null. */
+	/**
+	 * Application topic. A replay-channel frame uses the topic it replays. A
+	 * server request has kind `request`. A `platform.requestTopic` delivery
+	 * carries the addressed topic. Direct `platform.request` deliveries have
+	 * a null topic.
+	 */
 	topic: string | null;
 	/** Event name, or null when the frame has no event name. */
 	event: string | null;
