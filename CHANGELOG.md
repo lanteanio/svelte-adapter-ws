@@ -79,8 +79,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `platform.relayCoalesced()` sends a latest-value update to sibling workers.
   Its commit hook reports whether that update entered the worker relay.
 - The `svelte-adapter-ws/egress` entry exports the egress account constructor
-  and option validators. `registerPrefixSubscribeGate()` lets a namespace
-  validate wire subscriptions before they reach the application hook.
+  and option validators.
+- The `svelte-adapter-ws/subscriptions` entry exports
+  `registerPrefixSubscribeGate()` to validate wire subscriptions before
+  they reach the application hook. Use `hasPrefixSubscribeGate()` and
+  `getPrefixSubscribeGates()` to inspect installed gates.
+  `observeSubscriptionRemovals()` lets plugins release state after a topic
+  is removed or a socket closes. `isSubscriptionSettled()` detects a closed
+  socket or a settled subscription registry.
 
 - SvelteKit 3 build and development support. The peer range accepts
   `@sveltejs/kit` 3, the adapter can be passed to `sveltekit()` in the Vite
