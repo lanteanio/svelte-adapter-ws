@@ -15,8 +15,9 @@ async function exerciseProduction(run) {
 		wsHandlerSource: `
 			import { connection } from '../test-connection.js';
 			export function open(ws) { connection.socket = ws; }
+			export function drain() { connection.drains++; }
 		`,
-		files: { 'test-connection.js': 'export const connection = { socket: undefined };' }
+		files: { 'test-connection.js': 'export const connection = { socket: undefined, drains: 0 };' }
 	});
 
 	let runtime;
@@ -27,11 +28,15 @@ async function exerciseProduction(run) {
 		const { connection } = await load('test-connection.js');
 		const { deliveryAuthorization } = await load('handler/delivery-authorization.js');
 		const { sendControl } = await load('handler/control-egress.js');
+		const { wss } = await load('handler/realtime.js');
 		const resume = await load('handler/resume-buffer.js');
 		client = new WebSocket(`ws://127.0.0.1:${runtime.port}/ws`);
 		await once(client, 'open');
 		await expect.poll(() => connection.socket).toBeDefined();
-		await run({ gate: deliveryAuthorization, platform: runtime.handler.platform, socket: connection.socket, client, sendControl, resume });
+		await run({
+			gate: deliveryAuthorization, platform: runtime.handler.platform, socket: connection.socket,
+			client, raw: wss.clients.values().next().value, connection, sendControl, resume
+		});
 	} finally {
 		client?.terminate();
 		try {
@@ -68,6 +73,49 @@ it('holds production platform delivery and keeps control frames in order', async
 			{ type: 'test-control' }
 		]);
 		expect(platform.bufferedAmount(socket)).toBe(0);
+	});
+});
+
+it.each([
+	{ outcome: 'denial', code: 1013, decide: () => false },
+	{ outcome: 'failure', code: 1011, decide: () => { throw new Error('policy unavailable'); } }
+])('skips application drain while a policy $outcome closes the connection', async ({ code, decide }) => {
+	await exerciseProduction(async ({ gate, platform, socket, client, raw, connection, sendControl }) => {
+		const peerClose = once(client, 'close');
+		const closeRequests = [];
+		const writes = [];
+		const rawClose = raw.close;
+		let buffered = 1;
+		client.on('message', (frame) => writes.push(JSON.parse(frame.toString())));
+		Object.defineProperty(raw, 'bufferedAmount', { configurable: true, get: () => buffered });
+		raw.close = (...args) => closeRequests.push(args);
+		try {
+			platform.authorizeDelivery(() => {
+				buffered = 64;
+				return decide();
+			});
+			expect(platform.send(socket, 'room', 'held', null)).toBe(0);
+			expect(sendControl(socket, '{"type":"test-control"}')).toBe(0);
+			expect(gate.pendingBytes(socket)).toBeGreaterThan(0);
+
+			buffered = 0;
+			await expect.poll(() => closeRequests.length).toBe(1);
+			const [actualCode, reason] = closeRequests[0];
+			expect(actualCode).toBe(code);
+			expect(raw.readyState).toBe(WebSocket.OPEN);
+			expect(gate.pendingBytes(socket)).toBe(0);
+			expect(gate.holding).toBe(0);
+			expect(gate.drain(socket)).toBe(false);
+			expect(connection.drains).toBe(0);
+
+			buffered = 0;
+			rawClose.call(raw, actualCode, reason);
+			expect((await peerClose)[0]).toBe(code);
+			expect(writes.filter(frame => frame.event === 'held' || frame.type === 'test-control')).toEqual([]);
+		} finally {
+			raw.close = rawClose;
+			delete raw.bufferedAmount;
+		}
 	});
 });
 
