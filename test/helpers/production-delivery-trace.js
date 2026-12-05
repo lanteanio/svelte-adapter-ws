@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getRuntimeEnv } from '../../src/runtime/runtime.js';
@@ -44,9 +44,10 @@ class TraceTransport extends EventEmitter {
 	bufferedAmount = 0;
 	writeCallback = null;
 
-	constructor(onWrite) {
+	constructor(onWrite, onCloseRequest) {
 		super();
 		this.onWrite = onWrite;
+		this.onCloseRequest = onCloseRequest;
 	}
 
 	send(payload, { binary }, callback) {
@@ -55,6 +56,11 @@ class TraceTransport extends EventEmitter {
 	}
 
 	close(code = 1000, reason = '') {
+		this.onCloseRequest();
+		this.peerClose(code, reason);
+	}
+
+	peerClose(code = 1000, reason = '') {
 		if (this.readyState === 3) return;
 		this.readyState = 3;
 		this.bufferedAmount = 0;
@@ -98,15 +104,24 @@ export async function buildProductionDeliveryTraceFactory(configs) {
 			// test payload. The worker's setup, facade, handlers and callbacks are
 			// the emitted runtime code.
 			appendFileSync(path.join(payload.dir, 'handler/realtime.js'), '\nexport { openConnection };\n');
+			const gatePath = path.join(payload.dir, 'utils/delivery-authorization.js');
+			const gateSource = readFileSync(gatePath, 'utf8');
+			const backlogRegistration = 'backlogs.set(ws, backlog);';
+			assert.equal(gateSource.split(backlogRegistration).length, 2, 'locate the worker backlog registration');
+			// Retain the queue containers for inspection after removal from the
+			// gate's lookup too. A removed queue still has to release its entries.
+			writeFileSync(gatePath, gateSource.replace(backlogRegistration,
+				backlogRegistration + '\n\t\ttraceBacklogs.add(backlog);') +
+				'\nexport const traceBacklogs = new Set();\n');
 			const load = (file) => import(pathToFileURL(path.join(payload.dir, file)).href);
-			const [realtime, platformModule, { deliveryAuthorization }, { sendControl }, wireModule, state, symbols, runtime, diagnostic] =
+			const [realtime, platformModule, { deliveryAuthorization }, { sendControl }, wireModule, state, symbols, runtime, diagnostic, { traceBacklogs }] =
 				await Promise.all([
 					load('handler/realtime.js'), load('handler/platform.js'), load('handler/delivery-authorization.js'),
 					load('handler/control-egress.js'), load('handler/wire-fanout.js'), load('handler/state.js'),
-					load('utils/ws-symbols.js'), load('runtime.js'), load('diagnostic.js')
+					load('utils/ws-symbols.js'), load('runtime.js'), load('diagnostic.js'), load('utils/delivery-authorization.js')
 				]);
 			runtimes.set(key(cfg), {
-				realtime, platformModule, gate: deliveryAuthorization, sendControl, wireModule, state, symbols, runtime, diagnostic
+				realtime, platformModule, gate: deliveryAuthorization, sendControl, wireModule, state, symbols, runtime, diagnostic, traceBacklogs
 			});
 		}
 	} catch (error) {
@@ -125,16 +140,18 @@ export async function buildProductionDeliveryTraceFactory(configs) {
 
 function createProductionTrace(cfg, scheduler, built) {
 	const { gate, realtime, platformModule: { platform, relayPublish }, sendControl, wireModule, state,
-		symbols: { trackedSubscribe, WS_SUBSCRIPTIONS }, runtime, diagnostic } = built;
+		symbols: { trackedSubscribe, WS_SUBSCRIPTIONS }, runtime, diagnostic, traceBacklogs } = built;
 	runtime.setRuntimeEnv(getRuntimeEnv(), { force: true });
 	assert.equal(gate.armed, false);
 	assert.equal(gate.holding, 0);
 	assert.equal(state.wsConnections.size, 0);
+	assert.equal(traceBacklogs.size, 0);
 
 	const connections = new Map();
 	const sockets = new Map();
 	const pending = new Map();
-	const refs = new Map();
+	const refs = new Set();
+	const queueEntries = new WeakMap();
 	const sent = [];
 	const diagnostics = [];
 	const rawDiagnostics = [];
@@ -148,10 +165,26 @@ function createProductionTrace(cfg, scheduler, built) {
 	let deniedTopics = [];
 	let reentrant = null;
 
-	function release(offer) {
-		if (offer.ref === null) return;
-		offer.ref.releases++;
-		offer.ref.live = false;
+	function payloadRefs() {
+		const held = new Set();
+		for (const { queue } of traceBacklogs) {
+			for (const entry of queue) {
+				if (entry === undefined) continue;
+				let ref = queueEntries.get(entry);
+				if (ref === undefined) {
+					ref = { payloadId: 'queue-entry-' + refs.size, acquires: 1, releases: 0, live: true };
+					queueEntries.set(entry, ref);
+					refs.add(ref);
+				}
+				held.add(ref);
+			}
+		}
+		for (const ref of refs) {
+			const live = held.has(ref);
+			if (ref.live && !live) ref.releases++;
+			ref.live = live;
+		}
+		return [...refs].map(ref => ({ ...ref }));
 	}
 
 	function open(id) {
@@ -161,8 +194,10 @@ function createProductionTrace(cfg, scheduler, built) {
 			// The runtime sends the welcome frame before it calls the app open hook.
 			if (conn.socket === null) return;
 			const offer = conn.offered.get(frameKey(payload, binary))?.shift();
-			if (offer) { offer.sent = true; release(offer); }
+			if (offer) offer.sent = true;
 			sent.push({ connectionId: id, payloadId: offer?.frame.id ?? 'unknown', frameClass: offer?.frame.control ? 'control' : 'application' });
+		}, () => {
+			if (raw.readyState === 3) doubleSettlements++;
 		});
 		conn.raw = raw;
 		connections.set(id, conn);
@@ -173,7 +208,6 @@ function createProductionTrace(cfg, scheduler, built) {
 				conn.closed = true;
 				conn.closing = false;
 				conn.code = code;
-				for (const queue of conn.offered.values()) for (const offer of queue) release(offer);
 				conn.offered.clear();
 			}
 		}, id);
@@ -220,7 +254,7 @@ function createProductionTrace(cfg, scheduler, built) {
 		const wasClosing = conn.closing;
 		const beforeDirectCloses = conn.directPolicyCloses;
 		const beforeDrops = state.counters.droppedFrames;
-		const offer = { frame, ref: null, sent: false };
+		const offer = { frame, sent: false };
 		const key = frameKey(frame.payload, frame.binary);
 		let queue = conn.offered.get(key);
 		if (!queue) conn.offered.set(key, queue = []);
@@ -250,14 +284,7 @@ function createProductionTrace(cfg, scheduler, built) {
 		if (offer.sent) return 1;
 		let status = 2;
 		if (wasClosed || conn.directPolicyCloses !== beforeDirectCloses) status = 'closed-error';
-		else if (accepted && !conn.closed && !wasClosing && state.counters.droppedFrames === beforeDrops) {
-			const ref = refs.get(frame.id) ?? { payloadId: frame.id, acquires: 0, releases: 0, live: false };
-			ref.acquires++;
-			ref.live = true;
-			refs.set(frame.id, ref);
-			offer.ref = ref;
-			return 0;
-		}
+		else if (accepted && !conn.closed && !wasClosing && state.counters.droppedFrames === beforeDrops) return 0;
 		const index = queue.indexOf(offer);
 		if (index !== -1) queue.splice(index, 1);
 		return status;
@@ -297,11 +324,11 @@ function createProductionTrace(cfg, scheduler, built) {
 				if (action.mode === 'graceful') {
 					if (gate.holding > 0) active.closing = true;
 					gate.end(active.socket, action.code ?? 4001, action.reason ?? 'closing');
-				} else if (action.mode === 'abrupt') active.raw.terminate();
-				else active.raw.close(action.code ?? 1000, action.reason ?? 'peer-close');
+				} else if (action.mode === 'abrupt') active.raw.peerClose(1006);
+				else active.raw.peerClose(action.code ?? 1000, action.reason ?? 'peer-close');
 				break;
 			case 'replace':
-				active.raw.close(1000, 'replaced');
+				active.raw.peerClose(1000, 'replaced');
 				previous = active;
 				generation++;
 				active = open(action.connectionId ?? ('conn-' + generation));
@@ -325,14 +352,15 @@ function createProductionTrace(cfg, scheduler, built) {
 			closeCodes: Object.fromEntries([...connections].map(([id, conn]) => [id, conn.code])),
 			lifecycles: Object.fromEntries([...connections].map(([id, conn]) => [id, lifecycle(conn)])),
 			pendingPayloadBytes: gate.pendingBytes(active.socket), holdingCount: gate.holding,
-			sent: sent.slice(), diagnostics: diagnostics.slice(), payloadRefs: [...refs.values()],
+			sent: sent.slice(), diagnostics: diagnostics.slice(), payloadRefs: payloadRefs(),
 			forbiddenSendAttempts, controlPolicyCalls, doubleSettlements, rawDiagnostics
 		};
 	}
 
 	function cleanup() {
-		for (const conn of connections.values()) conn.raw.close();
+		for (const conn of connections.values()) conn.raw.peerClose();
 		gate.reset();
+		traceBacklogs.clear();
 		dispose();
 		runtime.resetRuntimeEnv();
 	}
