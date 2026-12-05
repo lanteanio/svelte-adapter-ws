@@ -99,7 +99,7 @@ export const FIXTURE_VARIANTS = {
 		out: 'build-env-prefix',
 		configStyle: 'consolidated',
 		envPrefix: 'TEST_APP_',
-		handler: null,
+		handler: './src/hooks.ws.env-prefix.js',
 		websocket: { allowedOrigins: 'same-origin', upgradeRateLimit: 100 }
 	},
 	platformcontract: {
