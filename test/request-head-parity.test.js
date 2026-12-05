@@ -4,18 +4,40 @@ import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 let payload, runtime;
 beforeAll(async () => { payload = buildRuntime(); runtime = await bootRuntime(payload); });
 afterAll(async () => { await runtime?.close(); payload?.cleanup(); });
-function exchange(writes, wait = 180) {
-	return new Promise(resolve => {
-		let raw = '', closed = false;
+function exchange(writes, wait = 180, waitForEnd = false) {
+	return new Promise((resolve, reject) => {
+		let raw = '';
 		const socket = net.connect(runtime.port, '127.0.0.1');
 		const timers = [];
-		const finish = () => { for (const timer of timers) clearTimeout(timer); socket.destroy(); resolve({ raw, closed }); };
-		timers.push(setTimeout(finish, wait));
+		const finish = (closed, error) => {
+			for (const timer of timers) clearTimeout(timer);
+			socket.destroy();
+			if (error) reject(error);
+			else resolve({ raw, closed });
+		};
+		const initialDeadline = setTimeout(() => {
+			finish(false, waitForEnd ? new Error('Socket did not connect') : undefined);
+		}, wait);
+		timers.push(initialDeadline);
 		socket.on('data', chunk => raw += chunk.toString('latin1'));
-		socket.on('error', () => {});
-		socket.on('end', () => { closed = true; finish(); });
-		socket.on('connect', () => { for (const [delay, text] of writes) timers.push(setTimeout(() => socket.write(text, 'latin1'), delay)); });
+		socket.on('error', error => { if (waitForEnd) finish(false, error); });
+		socket.on('end', () => finish(true));
+		socket.on('connect', () => {
+			if (waitForEnd) clearTimeout(initialDeadline);
+			for (const [index, [delay, text]] of writes.entries()) {
+				timers.push(setTimeout(() => {
+					socket.write(text, 'latin1');
+					if (waitForEnd && index === writes.length - 1) {
+						timers.push(setTimeout(() => finish(false, new Error('Response did not end after writing the request')), wait));
+					}
+				}, delay));
+			}
+		});
 	});
+}
+
+function exchangeUntilEnd(writes) {
+	return exchange(writes, 1000, true);
 }
 const healthy = 'GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n';
 describe('request lines across socket reads', () => {
@@ -56,7 +78,7 @@ describe('request framing bounds', () => {
 		expect(result.raw).toContain('"body":"hello"');
 	});
 	it('lets node reject an unterminated chunk extension without accumulating it', async () => {
-		const result = await exchange([[0, 'POST /api/echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5;'], [20, 'x'.repeat(20000)]]);
+		const result = await exchangeUntilEnd([[0, 'POST /api/echo HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n5;'], [20, 'x'.repeat(20000)]]);
 		expect(result.closed).toBe(true);
 		expect(result.raw).toContain('413 Content Too Large');
 	});
