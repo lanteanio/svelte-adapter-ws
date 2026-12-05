@@ -211,7 +211,7 @@ function fanOutCohort(cohort, frame, binary, compress, logicalTopic = null) {
 	let refused = false;
 	let cache = null;
 	for (const rawWs of subscribers) {
-		if (rawWs.readyState !== 1) continue;
+		if (rawWs.readyState !== OPEN) continue;
 		const facade = wsWrappers.get(rawWs);
 		if (!facade) continue;
 		try {
@@ -394,10 +394,10 @@ function admitBatchEgress(messages, sharedRecipients) {
 	return true;
 }
 
-function deferPublish(topic, event, data, options, captured) {
+function deferPublish(topic, event, data, options, captured, preparedBody) {
 	if (admittedByBatch(options)) markAdmitted(captured);
-	rememberPreparedBody(captured, preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data)));
-	deliveryAuthorization.deferOperation(() => builtinPublish.call(platform, topic, event, data, captured));
+	const body = preparedBody ?? (envelopePrefix(topic, event) + envelopeData(data));
+	deliveryAuthorization.deferOperation(() => publishWithBody(topic, event, data, captured, body));
 }
 
 function deferPublishWire(topic, event, data, wire, options, captured, relayToken, relaySeq) {
@@ -408,6 +408,11 @@ function deferPublishWire(topic, event, data, wire, options, captured, relayToke
 }
 
 function publish(topic, event, data, options) {
+	return publishWithBody(topic, event, data, options, undefined);
+}
+
+// Batch and deferred callers can supply a body only through this private entry.
+function publishWithBody(topic, event, data, options, preparedBody) {
 	// Read each option exactly once into a local before any validation - a
 	// stateful accessor must not answer validation with one value and the
 	// stamp with another.
@@ -425,22 +430,22 @@ function publish(topic, event, data, options) {
 	assertStampableSeq(seqOption);
 
 	if (!deliveryAuthorizationArmed) {
-		return publishNow(topic, event, data, options, seqOption, relayOption, compressOption, jitterOption, onCommit);
+		return publishNow(topic, event, data, options, seqOption, relayOption, compressOption, jitterOption, onCommit, preparedBody);
 	}
 	if (deliveryAuthorization.deciding) {
 		deferPublish(topic, event, data, options, {
 			seq: seqOption, relay: relayOption, compress: compressOption, jitterMs: jitterOption, onCommit
-		});
+		}, preparedBody);
 		return numSubscribers(topic) > 0 || !!(parentPort && relayOption !== false);
 	}
 
-	return publishAuthorized(topic, event, data, options, seqOption, relayOption, compressOption, jitterOption, onCommit);
+	return publishAuthorized(topic, event, data, options, seqOption, relayOption, compressOption, jitterOption, onCommit, preparedBody);
 }
 
-function publishAuthorized(topic, event, data, options, seqOption, relayOption, compressOption, jitterOption, onCommit) {
+function publishAuthorized(topic, event, data, options, seqOption, relayOption, compressOption, jitterOption, onCommit, preparedBody) {
 	const operation = deliveryAuthorization.begin();
 	try {
-		return publishNow(topic, event, data, options, seqOption, relayOption, compressOption, jitterOption, onCommit);
+		return publishNow(topic, event, data, options, seqOption, relayOption, compressOption, jitterOption, onCommit, preparedBody);
 	} finally {
 		deliveryAuthorization.finish(operation);
 	}
@@ -465,7 +470,7 @@ function finishStatefulWireBatch(relayed, onCommit, topic, event, wire, envelope
 	if (onCommit !== undefined) reportBatchCommits(onCommit, count, datas, entrySeqs, entryRelayed);
 }
 
-function publishNow(topic, event, data, options, seqOption, relayOption, compressOption, jitterOption, onCommit) {
+function publishNow(topic, event, data, options, seqOption, relayOption, compressOption, jitterOption, onCommit, preparedBody) {
 	// Egress recipients are the topic's local subscribers, read once per
 	// logical publish; the ceiling decision runs BEFORE the sequence is
 	// stamped, so a refused publish leaves no client-visible seq gap and
@@ -485,7 +490,7 @@ function publishNow(topic, event, data, options, seqOption, relayOption, compres
 
 	// Serialize before stamping: a refused value must not consume a sequence
 	// number or raise the recovery watermark for a frame that never existed.
-	const body = (options == null ? undefined : preparedBatchBody(options)) ?? (envelopePrefix(topic, event) + envelopeData(data));
+	const body = preparedBody ?? (envelopePrefix(topic, event) + envelopeData(data));
 	const seq = stampSeqValue(seqOption, topicSeqs, topic, seqBound);
 	// Track the highest observed seq for this topic. An explicit numeric
 	// authority takes the monotone-max guard, because several workers can
@@ -1433,11 +1438,11 @@ export const platform = {
 							);
 						};
 					}
-					builtinPublish.call(platform, m.topic, m.event, m.data, /** @type {any} */ (markAdmitted({
+					publishWithBody(m.topic, m.event, m.data, markAdmitted({
 						seq: msgSeqs[i], relay: msgRelays[i], jitterMs: msgJitters[i],
 						compress: compressOptIn,
 						onCommit: entryCommit
-					}, m.body)));
+					}), m.body);
 				}
 				throwCommitErrors(commitErrors);
 				return;
@@ -1588,15 +1593,13 @@ export const platform = {
 		const operation = deliveryAuthorization.begin();
 		try {
 			const bodies = operation ? deferredBodies(messages) : undefined;
-			if (bodies) {
-				for (let i = 0; i < messages.length; i++) rememberPreparedBody(snapshots[i] ??= {}, bodies[i]);
-			}
 			const results = [];
 			/** @type {unknown[] | null} */
 			let commitErrors = null;
 			for (let i = 0; i < messages.length; i++) {
 				const { topic, event, data } = messages[i];
 				let snap = snapshots[i];
+				if (bodies && snap == null) snap = {};
 				const perCommit = snap?.onCommit;
 				if (onCommit !== undefined || perCommit !== undefined) {
 					if (commitErrors === null) commitErrors = [];
@@ -1613,7 +1616,7 @@ export const platform = {
 					if (snap == null) snap = { onCommit: combined };
 					else snap.onCommit = combined;
 				}
-				results.push(builtinPublish.call(platform, topic, event, data, snap));
+				results.push(publishWithBody(topic, event, data, snap, bodies?.[i]));
 			}
 			throwCommitErrors(commitErrors);
 			return results;
@@ -2879,7 +2882,6 @@ export const platform = {
 // caller-installed external-bus wrapper on `platform` (which would otherwise
 // double-intercept batch/slow-path calls, loop back onto the bus, or receive
 // private RELAY_RECEIVE symbols).
-const builtinPublish = platform.publish;
 const builtinPublishWire = platform.publishWire;
 const builtinPublishWireBatch = platform.publishWireBatch;
 const builtinSendWire = platform.sendWire;

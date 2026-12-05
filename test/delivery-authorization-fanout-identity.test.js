@@ -220,6 +220,38 @@ it.each([
 });
 
 it.each([
+	['JSON', null],
+	['shared-cohort', { ...codec, shared: true }]
+])('checks a policy installed by the first %s recipient before sending to the second', async (lane, wire) => {
+	await exercise(built, async ({ platform, connect, sockets }) => {
+		const a = await connect(wire ? [capability] : []);
+		const b = await connect(wire ? [capability] : []);
+		const decisions = [];
+		const deliveries = [];
+		for (const [index, peer] of [a, b].entries()) {
+			peer.client.on('message', (_frame, binary) => { if (!wire || binary) deliveries.push(index); });
+		}
+		if (wire) {
+			platform.publishWire(topic, 'warmup', 0, wire, { seq: false, relay: false });
+			await expect.poll(() => deliveries).toEqual([0, 1]);
+			deliveries.length = 0;
+		}
+		const send = a.socket.send;
+		a.socket.send = function (...args) {
+			platform.authorizeDelivery((socket, delivery) => {
+				if (!wire || delivery.binary) decisions.push([sockets.indexOf(socket), delivery.event]);
+				return false;
+			});
+			return send.apply(this, args);
+		};
+		if (wire) platform.publishWire(topic, 'outer', 1, wire, { seq: false, relay: false });
+		else platform.publish(topic, 'outer', 1, { seq: false, relay: false });
+		expect(decisions).toEqual([[1, wire ? null : 'outer']]);
+		await expect.poll(() => deliveries).toEqual([0]);
+	});
+});
+
+it.each([
 	['production', built],
 	['test harness', harness],
 	['Vite', vite]
@@ -228,6 +260,35 @@ it.each([
 		const { socket } = await connect();
 		for (const name of ['', 'bad\nname', 'bad\u0000name', 'x'.repeat(257)]) {
 			expect(() => socket.publish(name, 'not-sent')).toThrow('Invalid WebSocket publish topic');
+		}
+	});
+});
+
+it('keeps a serialization-armed production fan-out atomic and shares its parsed delivery', async () => {
+	await exercise(built, async ({ platform, connect, sockets }) => {
+		const a = await connect();
+		const b = await connect();
+		const calls = [];
+		const data = {
+			toJSON() {
+				platform.authorizeDelivery((socket, delivery) => {
+					calls.push([sockets.indexOf(socket), delivery]);
+					if (socket === a.socket && delivery.event === 'outer') {
+						platform.publish(topic, 'nested', 2, { seq: false, relay: false });
+					}
+					return true;
+				});
+				return 1;
+			}
+		};
+		platform.publish(topic, 'outer', data, { seq: false, relay: false });
+		expect(calls.map(([socket, delivery]) => [socket, delivery.event])).toEqual([
+			[0, 'outer'], [1, 'outer'], [0, 'nested'], [1, 'nested']
+		]);
+		expect(calls[1][1]).toBe(calls[0][1]);
+		expect(calls[3][1]).toBe(calls[2][1]);
+		for (const peer of [a, b]) {
+			await expect.poll(() => peer.frames.filter((frame) => frame.topic === topic).map(({ event }) => event)).toEqual(['outer', 'nested']);
 		}
 	});
 });

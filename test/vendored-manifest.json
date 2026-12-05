@@ -127,7 +127,7 @@
 			},
 			{
 				"lead": "SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.\n\n#### 3.2.2 Denial reasons",
-				"ours": "SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.\n\nA server hook's raw `ws.publish(topic, message)` follows the topic character\nand length rules. An invalid name throws before publication.\n\n#### 3.2.2 Denial reasons"
+				"ours": "SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.\n\nA server hook's raw `ws.publish(topic, message)` follows the topic length,\ncontrol-character, quote and backslash rules, and always permits well-formed\nUnicode. `allowNonAsciiTopics` governs client wire subscriptions only. An\ninvalid name throws before publication.\n\n#### 3.2.2 Denial reasons"
 			}
 		]
 	},
@@ -1069,7 +1069,13 @@
 		]
 	},
 	{
-		"file": "src/runtime/handler/egress-budget.js"
+		"file": "src/runtime/handler/egress-budget.js",
+		"adaptations": [
+			{
+				"lead": "\t} else {\n\t\tassert(typeof s.m === 'number' && typeof s.b === 'number' && typeof s.d === 'number', 'topic.stats-shape', {\n\t\t\tmessagesType: typeof s.m,\n\t\t\tbytesType: typeof s.b,\n\t\t\tdeliveriesType: typeof s.d\n\t\t});\n\t}\n",
+				"ours": "\t} else if (typeof s.m !== 'number' || typeof s.b !== 'number' || typeof s.d !== 'number') {\n\t\tassert(false, 'topic.stats-shape', {\n\t\t\tmessagesType: typeof s.m,\n\t\t\tbytesType: typeof s.b,\n\t\t\tdeliveriesType: typeof s.d\n\t\t});\n\t}\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/handler/envelope-cache.js"

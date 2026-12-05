@@ -405,18 +405,20 @@ describe('cluster sequence authority policy', () => {
 		// snapshot, then hands publish() the SAME snapshot - so the atomic
 		// pre-pass and the per-message stamp cannot disagree.
 		expect(loopBatch).toContain(': { seq: o.seq, relay: o.relay, compress: o.compress, jitterMs: o.jitterMs, onCommit: readCommitHook(o, \'batch\') };');
+		const publishEntryAt = codeLineIndex(loopBatch, 'results.push(publishWithBody(');
+		expect(publishEntryAt, 'batch dispatches via the private publish entry').toBeGreaterThan(-1);
 		expectStatement(loopBatch, 'assertClusterSequenceAuthority(snap);', 'batch vets every snapshot');
-		expect(loopBatch.indexOf('assertClusterSequenceAuthority(snap);'),
+		expect(codeLineIndex(loopBatch, 'assertClusterSequenceAuthority(snap);'),
 			'batch must vet every snapshot before the first publish')
-			.toBeLessThan(loopBatch.indexOf('builtinPublish.call(platform,'));
+			.toBeLessThan(publishEntryAt);
 		// The topology check above short-circuits on a single worker without
 		// reading the value, so the pre-pass has to ask the value question
 		// itself or the all-or-nothing promise holds only in a cluster.
 		expectStatement(loopBatch, 'assertStampableSeq(snap?.seq);', 'batch asks the value question itself');
-		expect(loopBatch.indexOf('assertStampableSeq('), 'batch must vet every value before the first publish')
-			.toBeLessThan(loopBatch.indexOf('builtinPublish.call(platform,'));
+		expect(codeLineIndex(loopBatch, 'assertStampableSeq(snap?.seq);'), 'batch must vet every value before the first publish')
+			.toBeLessThan(publishEntryAt);
 		expect(loopBatch).toContain('let snap = snapshots[i];');
-		expect(loopBatch).toContain('builtinPublish.call(platform, topic, event, data, snap)');
+		expectStatement(loopBatch, 'results.push(publishWithBody(topic, event, data, snap, bodies?.[i]));', 'batch hands publish the vetted snapshot and prepared body');
 		// publishBatched captures per-message seq/relay/jitter into arrays in
 		// its atomic pre-pass; the stamp and the relay filter both consume the
 		// captured values.
