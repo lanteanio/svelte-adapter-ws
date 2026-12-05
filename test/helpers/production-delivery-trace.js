@@ -111,8 +111,8 @@ export async function buildProductionDeliveryTraceFactory(configs) {
 			// Retain the queue containers for inspection after removal from the
 			// gate's lookup too. A removed queue still has to release its entries.
 			writeFileSync(gatePath, gateSource.replace(backlogRegistration,
-				backlogRegistration + '\n\t\ttraceBacklogs.add(backlog);') +
-				'\nexport const traceBacklogs = new Set();\n');
+				backlogRegistration + '\n\t\ttraceBacklogs.set(backlog, ws);') +
+				'\nexport const traceBacklogs = new Map();\n');
 			const load = (file) => import(pathToFileURL(path.join(payload.dir, file)).href);
 			const [realtime, platformModule, { deliveryAuthorization }, { sendControl }, wireModule, state, symbols, runtime, diagnostic, { traceBacklogs }] =
 				await Promise.all([
@@ -167,9 +167,12 @@ function createProductionTrace(cfg, scheduler, built) {
 
 	function payloadRefs() {
 		const held = new Set();
-		for (const { queue } of traceBacklogs) {
+		for (const [{ queue }, socket] of traceBacklogs) {
+			const conn = sockets.get(socket);
 			for (const entry of queue) {
 				if (entry === undefined) continue;
+				assert.ok(conn && !conn.closed,
+					`payload-ref-once: a queue retained an entry after ${conn?.id ?? 'an unknown socket'} closed`);
 				let ref = queueEntries.get(entry);
 				if (ref === undefined) {
 					ref = { payloadId: 'queue-entry-' + refs.size, acquires: 1, releases: 0, live: true };
