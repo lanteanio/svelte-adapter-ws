@@ -33,5 +33,20 @@ const directConfig = variant.configStyle === 'consolidated'
 // plugin reads it from SvelteKit's resolved config. Handler-bearing variants
 // keep that older path live while `consolidated` proves the current path.
 export default defineConfig({
-	plugins: [sveltekit(directConfig), uws()]
+	plugins: [
+		sveltekit(directConfig),
+		uws(),
+		name === 'envprefix' && {
+			name: 'fixture-origin-dependencies',
+			enforce: 'post',
+			configEnvironment(_name, config, { command }) {
+				if (command !== 'serve') return;
+				// Kit adds explicit optimizer entries even with discovery disabled.
+				// This fixture only exercises HTTP auth and WebSocket upgrades.
+				const optimizeDeps = config.optimizeDeps ??= {};
+				optimizeDeps.noDiscovery = true;
+				optimizeDeps.include = [];
+			}
+		}
+	]
 });
