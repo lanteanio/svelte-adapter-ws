@@ -3379,7 +3379,13 @@
 		]
 	},
 	{
-		"file": "test/fixture/vite.config.js"
+		"file": "test/fixture/vite.config.js",
+		"adaptations": [
+			{
+				"lead": "\tplugins: [sveltekit(directConfig), uws()]",
+				"ours": "\tplugins: [\n\t\tsveltekit(directConfig),\n\t\tuws(),\n\t\tname === 'envprefix' && {\n\t\t\tname: 'fixture-origin-dependencies',\n\t\t\tenforce: 'post',\n\t\t\tconfigEnvironment(_name, config, { command }) {\n\t\t\t\tif (command !== 'serve') return;\n\t\t\t\t// Kit adds explicit optimizer entries even with discovery disabled.\n\t\t\t\t// This fixture only exercises HTTP auth and WebSocket upgrades.\n\t\t\t\tconst optimizeDeps = config.optimizeDeps ??= {};\n\t\t\t\toptimizeDeps.noDiscovery = true;\n\t\t\t\toptimizeDeps.include = [];\n\t\t\t}\n\t\t}\n\t]"
+			}
+		]
 	},
 	{
 		"file": "test/game-cluster-policy.test.js",
