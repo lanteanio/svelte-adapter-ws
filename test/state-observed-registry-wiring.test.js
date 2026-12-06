@@ -109,6 +109,11 @@ describe('every stamping lane records what it stamped', () => {
 		expect(recordAt, 'publishWire records before it has a seq to record').toBeGreaterThan(stampAt);
 	});
 
+	it('publishWire() reads an options-body only for authorization or relay delivery', () => {
+		const body = block(platform, 'function publishWireNow(', '\n/**\n * Send one envelope');
+		expect(body).toContain('const body = prepared?.body ?? (deliveryAuthorizationArmed || isRelay ? preparedBatchBody(options) : undefined) ?? (envelopePrefix(topic, event) + envelopeData(data));');
+	});
+
 	it('the wire batch records one watermark, or every entry when authorities mix', () => {
 		const body = block(platform, '\tpublishWireBatch(', '\n\t/**');
 		expect(body).toContain('if (sawExplicitEntrySeq) {');

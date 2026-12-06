@@ -630,7 +630,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 		}
 	}
 	// Serialize before stamping so a non-JSON payload throws without consuming a seq.
-	const body = prepared?.body ?? (options == null ? undefined : preparedBatchBody(options)) ?? (envelopePrefix(topic, event) + envelopeData(data));
+	const body = prepared?.body ?? (deliveryAuthorizationArmed || isRelay ? preparedBatchBody(options) : undefined) ?? (envelopePrefix(topic, event) + envelopeData(data));
 	// A relayed frame carries the origin worker's stamp verbatim: the
 	// origin already stamped and counted this publish once, and stamping
 	// again here would fork the topic's sequence per worker.

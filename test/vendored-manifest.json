@@ -5874,5 +5874,8 @@
 				"ours": "subscriber times out into an error entry). Exercised over a real WebSocket server."
 			}
 		]
+	},
+	{
+		"file": "docs/coalesced-delivery.md"
 	}
 ]

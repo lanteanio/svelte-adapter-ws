@@ -77,7 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from an external bus so it fans out locally without being checked against
   the publisher's egress budget or relayed again.
 - `platform.relayCoalesced()` sends a latest-value update to sibling workers.
-  Its commit hook reports whether that update entered the worker relay.
+  Its commit hook reports whether that update entered the worker relay. Relay
+  refusals use lane `coalesced`; see [Coalesced delivery](docs/coalesced-delivery.md).
 - The `svelte-adapter-ws/egress` entry exports the egress account constructor
   and option validators.
 - The `svelte-adapter-ws/subscriptions` entry exports
@@ -480,6 +481,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page.
 
 ### Fixed
+
+- Relayed publishes whose topic, event or codec capability is longer than 65535
+  UTF-8 bytes are refused at the sending worker on both relay transports and
+  reported as `cluster-relay.frame-refused`. The refusal covers the coalesced
+  lane too, including its frame ceiling and topic and event name limits.
 
 - Delivery policies receive the addressed topic for `platform.requestTopic`
   with `kind: 'request'` on production, `createTestServer`, and Vite dev,

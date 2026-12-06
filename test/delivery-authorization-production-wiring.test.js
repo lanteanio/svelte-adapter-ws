@@ -137,6 +137,31 @@ it.each(['an option getter', 'JSON serialization'])('checks a policy installed d
 	});
 });
 
+it('skips the options-body lookup for an unarmed direct wire publish', async () => {
+	await exerciseProduction(async ({ platform, socket, client }) => {
+		expect(await platform.subscribe(socket, 'room')).toBeNull();
+		const received = once(client, 'message');
+		const options = { seq: false };
+		const codec = { capability: 'test.unarmed-direct:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };
+		const get = WeakMap.prototype.get;
+		let lookups = 0;
+		WeakMap.prototype.get = function (key) {
+			if (key === options) lookups++;
+			return get.call(this, key);
+		};
+		let published;
+		try {
+			published = platform.publishWire('room', 'direct', { visible: true }, codec, options);
+		} finally {
+			WeakMap.prototype.get = get;
+		}
+		expect(published).toBe(true);
+		expect(lookups).toBe(0);
+		const [frame] = await received;
+		expect(JSON.parse(frame.toString())).toEqual({ topic: 'room', event: 'direct', data: { visible: true } });
+	});
+});
+
 it.each(['an option getter', 'codec encoding'])('checks a binary publish when a policy is installed during %s', async (when) => {
 	await exerciseProduction(async ({ platform, socket, client }) => {
 		const capability = 'test.policy-install:1';
