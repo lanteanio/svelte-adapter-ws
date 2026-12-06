@@ -466,6 +466,18 @@ describe('commit hook helpers', () => {
 		]);
 	});
 
+	it('returns relay intent without a commit hook and the local result with relay disabled', async () => {
+		const { result, relayMessages } = await runInProductionWorker(`
+			const relayed = platform.publish('return:relay', 'ev', 1, { seq: false });
+			const local = platform.publish('return:local', 'ev', 2, { seq: false, relay: false });
+			return { relayed, local };
+		`);
+		expect(result).toEqual({ relayed: true, local: false });
+		expect(relayMessages.flatMap((message) => message.type === 'publish-batch'
+			? message.messages.map((frame) => frame.topic)
+			: message.type === 'publish' ? [message.topic] : [])).toEqual(['return:relay']);
+	});
+
 	it.each(['closed', 'bytes', 'age'])('reports ring refusal (%s) with no frame received on a sibling worker', async (mode) => {
 		const sab = createRelayRingBuffer(1024);
 		const { result, relayMessages } = await runInProductionWorker(`

@@ -90,6 +90,16 @@ describe('delivery authorization fan-out scopes', () => {
 		expect(one(body.replace('!deliveryAuthorizationArmed', 'deliveryAuthorizationArmed'))).toContain('src/fixture.js:fanOut:loop');
 		expect(one(body.replace('if (!deliveryAuthorizationArmed) { return fanOut(sockets, frame); }',
 			'if (!deliveryAuthorizationArmed) { armPolicy(); return fanOut(sockets, frame); }'))).toContain('src/fixture.js:fanOut:loop');
+		const direct = `
+			import { deliveryAuthorizationArmed } from './delivery-authorization.js';
+			export function fanOut(sockets, frame) {
+				if (!deliveryAuthorizationArmed) {
+					for (const ws of sockets) deliveryAuthorization.send(ws, frame);
+				}
+			}`;
+		expect(one(direct)).toEqual([]);
+		expect(one(direct.replace('!deliveryAuthorizationArmed', 'deliveryAuthorizationArmed')))
+			.toEqual(['src/fixture.js:fanOut:loop']);
 	});
 
 	it('reports a loop, a callback and a sequence of deciding calls outside a scope', () => {
@@ -276,6 +286,12 @@ describe('delivery authorization fan-out scopes', () => {
 			}
 		`;
 		expect(one(scoped('const fanout = deliveryAuthorization.begin();'))).toEqual([]);
+		const conditional = scoped('const fanout = deliveryAuthorizationArmed ? deliveryAuthorization.begin() : false;')
+			.replace('deliveryAuthorization.finish(fanout);', 'if (fanout) { deliveryAuthorization.finish(fanout); }');
+		expect(one(conditional)).toEqual([]);
+		expect(one(conditional.replace('if (fanout)', 'if (other)'))).toEqual([file + ':walk:loop']);
+		expect(one(conditional.replace('if (fanout) { deliveryAuthorization.finish(fanout); }', 'deliveryAuthorization.finish(fanout);')))
+			.toEqual([file + ':walk:loop']);
 		expect(one(scoped('const fanout = false;'))).toEqual([file + ':walk:loop']);
 		expect(one(scoped('const fanout = deliveryAuthorization.begin();', ' let other;'))).toEqual([file + ':walk:loop']);
 		expect(one(scoped('const fanout = deliveryAuthorization.begin(); const other = fanout;').replace('finish(fanout)', 'finish(other)')))
@@ -310,7 +326,7 @@ describe('delivery authorization fan-out scopes', () => {
 	it('reports a production fan-out whose scope is removed', () => {
 		const platform = 'src/runtime/handler/platform.js';
 		const source = read(platform);
-		const batch = source.indexOf('\tbatch(messages, options) {');
+		const batch = source.indexOf('\tbatch(messages, options, deferredToken = null) {');
 		const scope = 'const operation = deliveryAuthorization.begin();';
 		const open = source.indexOf(scope, batch);
 		expect(batch).toBeGreaterThan(0);

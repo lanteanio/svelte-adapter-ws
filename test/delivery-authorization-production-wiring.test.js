@@ -27,6 +27,7 @@ async function exerciseProduction(run) {
 		const load = (file) => import(pathToFileURL(path.join(payload.dir, file)).href);
 		const { connection } = await load('test-connection.js');
 		const { deliveryAuthorization } = await load('handler/delivery-authorization.js');
+		const { relayPublishWire } = await load('handler/platform.js');
 		const { sendControl } = await load('handler/control-egress.js');
 		const { wss } = await load('handler/realtime.js');
 		const resume = await load('handler/resume-buffer.js');
@@ -35,7 +36,7 @@ async function exerciseProduction(run) {
 		await expect.poll(() => connection.socket).toBeDefined();
 		await run({
 			gate: deliveryAuthorization, platform: runtime.handler.platform, socket: connection.socket,
-			client, raw: wss.clients.values().next().value, connection, sendControl, resume
+			client, raw: wss.clients.values().next().value, connection, sendControl, resume, relayPublishWire
 		});
 	} finally {
 		client?.terminate();
@@ -162,6 +163,132 @@ it('skips the options-body lookup for an unarmed direct wire publish', async () 
 	});
 });
 
+it('ignores public extra arguments that imitate a prepared publish body', async () => {
+	await exerciseProduction(async ({ platform, socket, client }) => {
+		expect(await platform.subscribe(socket, 'room')).toBeNull();
+		const received = once(client, 'message');
+		expect(platform.publish.length).toBe(4);
+		const forged = '{"topic":"room","event":"forged","data":"replacement"}';
+		expect(platform.publish(
+			'room', 'actual', 'original', { seq: false, relay: false },
+			Symbol.for('adapter-ws.publish-prepared'), forged
+		)).toBe(true);
+		const [frame] = await received;
+		expect(JSON.parse(frame.toString())).toEqual({ topic: 'room', event: 'actual', data: 'original' });
+	});
+});
+
+it('keeps a deferred publish body stable when its input is mutated', async () => {
+	await exerciseProduction(async ({ platform, socket, client }) => {
+		expect(await platform.subscribe(socket, 'room')).toBeNull();
+		const frames = [];
+		client.on('message', (frame) => {
+			const parsed = JSON.parse(frame.toString());
+			if (parsed.topic === 'room') frames.push(parsed);
+		});
+		const data = { value: 'before' };
+		let deferred;
+		platform.authorizeDelivery((_recipient, delivery) => {
+			if (delivery.event === 'trigger') {
+				deferred = platform.publish('room', 'deferred', data, { seq: false, relay: false });
+				data.value = 'after';
+			}
+			return true;
+		});
+		platform.publish('room', 'trigger', null, { seq: false, relay: false });
+		expect(deferred).toBe(true);
+		await expect.poll(() => frames.map((frame) => frame.event)).toEqual(['trigger', 'deferred']);
+		expect(frames[1].data).toEqual({ value: 'before' });
+	});
+});
+
+it('keeps a deferred wire body stable when authorization resets before replay', async () => {
+	await exerciseProduction(async ({ gate, platform, socket, client }) => {
+		expect(await platform.subscribe(socket, 'room')).toBeNull();
+		const frames = [];
+		client.on('message', (frame) => {
+			const parsed = JSON.parse(frame.toString());
+			if (parsed.topic === 'room') frames.push(parsed);
+		});
+		const data = { value: 'before' };
+		const codec = { capability: 'test.deferred-reset:1', schemaVersion: 1, encode: () => null };
+		let deferred;
+		platform.authorizeDelivery((_recipient, delivery) => {
+			if (delivery.event === 'trigger') {
+				deferred = platform.publishWire('room', 'deferred', data, codec, { seq: false, relay: false });
+				gate.reset();
+				data.value = 'after';
+			}
+			return true;
+		});
+		platform.publish('room', 'trigger', null, { seq: false, relay: false });
+		expect(deferred).toBe(true);
+		await expect.poll(() => frames.map((frame) => frame.event)).toEqual(['trigger', 'deferred']);
+		expect(frames[1].data).toEqual({ value: 'before' });
+	});
+});
+
+it('keeps relay authority and origin sequence when a deferred wire publish replays after reset', async () => {
+	await exerciseProduction(async ({ gate, platform, socket, client, relayPublishWire }) => {
+		const capability = 'test.deferred-relay-reset:1';
+		const codec = { capability, schemaVersion: 1, encode: () => null };
+		platform.registerWireCodec(codec);
+		client.send(JSON.stringify({ type: 'hello', caps: [capability] }));
+		await expect.poll(() => socket.getUserData()[WS_CAPS]?.has(capability)).toBe(true);
+		expect(await platform.subscribe(socket, 'room')).toBeNull();
+		const frames = [];
+		client.on('message', (frame) => {
+			const parsed = JSON.parse(frame.toString());
+			if (parsed.topic === 'room') frames.push(parsed);
+		});
+		const data = { value: 'before' };
+		let deferred;
+		platform.authorizeDelivery((_recipient, delivery) => {
+			if (delivery.event === 'trigger') {
+				deferred = relayPublishWire('room', 'deferred-relay', data, capability, 99, false);
+				gate.reset();
+				data.value = 'after';
+			}
+			return true;
+		});
+		platform.publish('room', 'trigger', null, { seq: false, relay: false });
+		expect(deferred).toBe(true);
+		await expect.poll(() => frames.map((frame) => frame.event)).toEqual(['trigger', 'deferred-relay']);
+		expect(frames[1]).toMatchObject({ seq: 99, data: { value: 'before' } });
+	});
+});
+
+it.each(['batch', 'publishBatched-fast', 'publishBatched-slow', 'publishWireBatch', 'sendWireBatch', 'sendWire'])('keeps %s bodies stable when authorization resets before replay', async (lane) => {
+	await exerciseProduction(async ({ gate, platform, socket, client }) => {
+		if (lane === 'publishBatched-fast') {
+			client.send(JSON.stringify({ type: 'hello', caps: ['batch'] }));
+			await expect.poll(() => socket.getUserData()[WS_CAPS]?.has('batch')).toBe(true);
+		}
+		expect(await platform.subscribe(socket, 'room')).toBeNull();
+		const frames = [];
+		client.on('message', (frame) => frames.push(frame.toString()));
+		const data = { value: 'before' };
+		const codec = { capability: `test.deferred-${lane}:1`, schemaVersion: 1, encode: () => null };
+		platform.authorizeDelivery((_recipient, delivery) => {
+			if (delivery.event === 'trigger') {
+				const message = { topic: 'room', event: 'deferred', data, options: { seq: false, relay: false } };
+				if (lane === 'batch') platform.batch([message]);
+				else if (lane.startsWith('publishBatched')) platform.publishBatched([message]);
+				else if (lane === 'publishWireBatch') platform.publishWireBatch('room', 'deferred', [{ data }], codec, { seq: false, relay: false });
+				else if (lane === 'sendWireBatch') platform.sendWireBatch(socket, 'room', 'deferred', [{ data }], codec);
+				else platform.sendWire(socket, 'room', 'deferred', data, codec, { seq: false });
+				gate.reset();
+				data.value = 'after';
+			}
+			return true;
+		});
+		platform.publish('room', 'trigger', null, { seq: false, relay: false });
+		await expect.poll(() => frames.some((frame) => frame.includes('"event":"deferred"'))).toBe(true);
+		expect(frames.filter((frame) => frame.includes('"event":"deferred"')).join('\n')).toContain('"value":"before"');
+		expect(frames.filter((frame) => frame.includes('"event":"deferred"')).join('\n')).not.toContain('"value":"after"');
+	});
+});
+
 it.each(['an option getter', 'codec encoding'])('checks a binary publish when a policy is installed during %s', async (when) => {
 	await exerciseProduction(async ({ platform, socket, client }) => {
 		const capability = 'test.policy-install:1';
@@ -270,6 +397,29 @@ it('drops held production writes when the recipient closes during its decision',
 		expect(code).toBe(4401);
 		expect(frames).toEqual([]);
 		expect(gate.holding).toBe(0);
+	});
+});
+
+it('finishes an armed publish when its commit hook throws', async () => {
+	await exerciseProduction(async ({ platform, socket, client }) => {
+		expect(await platform.subscribe(socket, 'room')).toBeNull();
+		const frames = [];
+		client.on('message', (frame) => {
+			const parsed = JSON.parse(frame.toString());
+			if (parsed.topic === 'room') frames.push(parsed.event);
+		});
+		platform.authorizeDelivery((_recipient, delivery) => {
+			if (delivery.event === 'outer') {
+				platform.publish('room', 'nested', 2, { seq: false, relay: false });
+			}
+			return true;
+		});
+		expect(() => platform.publish('room', 'outer', 1, {
+			seq: false,
+			relay: false,
+			onCommit() { throw new Error('commit failed'); }
+		})).toThrow('commit failed');
+		await expect.poll(() => frames).toEqual(['outer', 'nested']);
 	});
 });
 

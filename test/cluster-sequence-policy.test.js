@@ -225,7 +225,7 @@ describe('cluster sequence authority policy', () => {
 		const publish = carve(source, 'function publish(', '\n/**\n * Publish one event');
 		const wire = carve(source, 'function publishWire(', '\nfunction send(');
 		const wireBatch = carve(source, '\tpublishWireBatch(', '\n\t/**');
-		const loopBatch = carve(source, '\tbatch(messages, options)', '\n\t/**');
+		const loopBatch = carve(source, '\tbatch(messages, options, deferredToken = null)', '\n\t/**');
 		const batch = carve(source, '\tpublishBatched(', '\n\t/**');
 		// The single lanes follow the one-read rule the batch pioneered: every
 		// option field is read into a local BEFORE the authority check, and the
@@ -405,8 +405,8 @@ describe('cluster sequence authority policy', () => {
 		// snapshot, then hands publish() the SAME snapshot - so the atomic
 		// pre-pass and the per-message stamp cannot disagree.
 		expect(loopBatch).toContain(': { seq: o.seq, relay: o.relay, compress: o.compress, jitterMs: o.jitterMs, onCommit: readCommitHook(o, \'batch\') };');
-		const publishEntryAt = codeLineIndex(loopBatch, 'results.push(publishWithBody(');
-		expect(publishEntryAt, 'batch dispatches via the private publish entry').toBeGreaterThan(-1);
+		const publishEntryAt = codeLineIndex(loopBatch, 'results.push(builtinPublish.call(');
+		expect(publishEntryAt, 'batch dispatches through the built-in publish function').toBeGreaterThan(-1);
 		expectStatement(loopBatch, 'assertClusterSequenceAuthority(snap);', 'batch vets every snapshot');
 		expect(codeLineIndex(loopBatch, 'assertClusterSequenceAuthority(snap);'),
 			'batch must vet every snapshot before the first publish')
@@ -418,7 +418,7 @@ describe('cluster sequence authority policy', () => {
 		expect(codeLineIndex(loopBatch, 'assertStampableSeq(snap?.seq);'), 'batch must vet every value before the first publish')
 			.toBeLessThan(publishEntryAt);
 		expect(loopBatch).toContain('let snap = snapshots[i];');
-		expectStatement(loopBatch, 'results.push(publishWithBody(topic, event, data, snap, bodies?.[i]));', 'batch hands publish the vetted snapshot and prepared body');
+		expectStatement(loopBatch, 'results.push(builtinPublish.call(platform, topic, event, data, snap, PUBLISH_PREPARED, bodies?.[i]));', 'batch hands publish the vetted snapshot and prepared body');
 		// publishBatched captures per-message seq/relay/jitter into arrays in
 		// its atomic pre-pass; the stamp and the relay filter both consume the
 		// captured values.

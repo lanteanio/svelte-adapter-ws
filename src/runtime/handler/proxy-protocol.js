@@ -185,22 +185,27 @@ export function installProxyProtocolSocket(socket) {
 // On POSIX, libuv calls the read allocator synchronously right before read(2)
 // and delivers the callback on the same stack turn, so one shared buffer never
 // overlaps across sockets. Each read is copied out before dispatch so no later
-// read can overwrite bytes still in use. Windows skips user-buffer mode because
-// non-IFS Winsock LSPs and emulated IOCP can queue overlapping async WSARecv
-// calls into the supplied buffer.
-const READ_BUFFER = process.platform === 'win32' ? null : Buffer.allocUnsafeSlow(64 * 1024);
+// read can overwrite bytes still in use. Windows reuses one buffer per socket.
+// The next native read starts only after the current callback returns its next
+// buffer, and the callback copies the bytes before dispatch. Later reads cannot
+// mutate retained chunks, and separate sockets never share native storage.
+const WINDOWS = process.platform === 'win32';
+const READ_BUFFER = WINDOWS ? null : allocateReadBuffer();
 const DATA_HANDLER = Symbol('svelte-adapter-ws.dataHandler');
-/** @type {[symbol, symbol] | undefined} */
+/** @type {WeakMap<import('node:net').Socket, () => Buffer>} */
+const readGenerators = new WeakMap();
+/** @type {[symbol, symbol, symbol | undefined] | undefined} */
 let readSlots;
+
+function allocateReadBuffer() {
+	return Buffer.allocUnsafeSlow(64 * 1024);
+}
 
 /**
  * @this {any}
- * @param {number} length
- * @param {Buffer} buffer
+ * @param {Buffer} chunk
  */
-function readIntoHandler(length, buffer) {
-	const chunk = Buffer.allocUnsafe(length);
-	buffer.copy(chunk, 0, 0, length);
+function dispatchRead(chunk) {
 	const onData = this[DATA_HANDLER];
 	const state = this._readableState;
 	if (
@@ -227,6 +232,17 @@ function readIntoHandler(length, buffer) {
 		return !state.ended && (state.length < state.highWaterMark || state.length === 0);
 	}
 	return this.push(chunk);
+}
+
+/**
+ * @this {any}
+ * @param {number} length
+ * @param {Buffer} buffer
+ */
+function readIntoHandler(length, buffer) {
+	const chunk = Buffer.allocUnsafe(length);
+	buffer.copy(chunk, 0, 0, length);
+	return dispatchRead.call(this, chunk);
 }
 
 /**
@@ -257,9 +273,9 @@ function pauseWithBuffer() {
 
 /**
  * Adding a reader switches node from its native consumed path to the JS
- * execute path, so no read can bypass the preamble filter. On POSIX, where the
- * socket supports node's user-buffer reads, each read goes straight to node's
- * HTTP data handler while that handler is the sole reader and the readable
+ * execute path, so no read can bypass the preamble filter. Where the socket
+ * supports node's user-buffer reads, each read goes straight to node's HTTP
+ * data handler while that handler is the sole reader and the readable
  * stream is in its ordinary flowing state, updating reading and dataEmitted so
  * a later pause() followed by on('readable') restarts reads cleanly. Any other
  * state - paused, upgraded (restore clears DATA_HANDLER), unshifted bytes,
@@ -270,27 +286,54 @@ function readThroughExecute(socket) {
 	const noop = () => {};
 	socket.on('data', noop);
 	socket.removeListener('data', noop);
-	if (process.platform === 'win32') return;
 	const onData = socket._events?.data;
 	if (typeof onData !== 'function') return;
 	if (readSlots === undefined) {
 		const own = Object.getOwnPropertySymbols(socket);
 		const buffer = own.filter(symbol => symbol.description === 'kBuffer');
 		const callback = own.filter(symbol => symbol.description === 'kBufferCb');
+		const generator = own.filter(symbol => symbol.description === 'kBufferGen');
 		// A node without exactly these slots keeps the ordinary readable path.
-		if (buffer.length !== 1 || callback.length !== 1) return;
-		readSlots = [buffer[0], callback[0]];
+		if (buffer.length !== 1 || callback.length !== 1 || (WINDOWS && generator.length !== 1)) return;
+		readSlots = [buffer[0], callback[0], generator[0]];
 	}
-	const [bufferSlot, callbackSlot] = readSlots;
-	if (socket[bufferSlot] === READ_BUFFER && socket[callbackSlot] === readIntoHandler) {
+	const [bufferSlot, callbackSlot, generatorSlot] = readSlots;
+	const installed = socket[callbackSlot] === readIntoHandler && (WINDOWS
+		? socket[generatorSlot] === readGenerators.get(socket)
+		: socket[bufferSlot] === READ_BUFFER);
+	if (installed) {
 		socket[DATA_HANDLER] = onData;
 		return;
 	}
 	const handle = socket._handle;
-	if (socket[bufferSlot] !== null || socket[callbackSlot] !== null || Object.hasOwn(socket, 'pause') || typeof handle?.useUserBuffer !== 'function') return;
+	if (
+		socket[bufferSlot] !== null ||
+		socket[callbackSlot] !== null ||
+		(WINDOWS && socket[generatorSlot] !== null) ||
+		Object.hasOwn(socket, 'pause') ||
+		typeof handle?.useUserBuffer !== 'function'
+	) return;
+	const initial = WINDOWS ? allocateReadBuffer() : READ_BUFFER;
+	const generator = WINDOWS ? () => initial : null;
+	const previousHandler = socket[DATA_HANDLER];
 	socket[DATA_HANDLER] = onData;
-	socket[bufferSlot] = READ_BUFFER;
+	socket[bufferSlot] = initial;
 	socket[callbackSlot] = readIntoHandler;
+	if (WINDOWS) {
+		socket[generatorSlot] = generator;
+		readGenerators.set(socket, generator);
+	}
 	socket.pause = pauseWithBuffer;
-	handle.useUserBuffer(READ_BUFFER);
+	try {
+		handle.useUserBuffer(initial);
+	} catch {
+		socket[DATA_HANDLER] = previousHandler;
+		socket[bufferSlot] = null;
+		socket[callbackSlot] = null;
+		if (WINDOWS) {
+			socket[generatorSlot] = null;
+			readGenerators.delete(socket);
+		}
+		delete socket.pause;
+	}
 }

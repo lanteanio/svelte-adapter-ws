@@ -82,6 +82,36 @@ for (const enabled of [false, true]) it(`carries all lifecycle and publish debug
  }
 }, 60000);
 
+it('reports a throwing commit hook before any publish debug line', async () => {
+ const previous = process.env.WS_DEBUG;
+ process.env.WS_DEBUG = '1';
+ const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+ const payload = buildRuntime({
+  replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ allowedOrigins: '*' }) },
+  files: { 'debug-state.js': 'export const state = { threw: false };' },
+  wsHandlerSource: `
+   import { state } from '../debug-state.js';
+   export function init({ platform }) {
+    try {
+     platform.publish('debug-topic', 'commit-throw', null, { onCommit() { throw new Error('commit failed'); } });
+    } catch {
+     state.threw = true;
+    }
+   }
+  `
+ });
+ let runtime;
+ try {
+  runtime = await bootRuntime(payload);
+  const { state } = await import(pathToFileURL(path.join(payload.dir, 'debug-state.js')).href);
+  expect(state.threw).toBe(true);
+  expect(log.mock.calls.filter(call => typeof call[0] === 'string' && call[0].startsWith('[svelte-adapter-ws/runtime.websocket] publish topicRef='))).toEqual([]);
+ } finally {
+  await runtime?.close(); payload.cleanup(); log.mockRestore();
+  if (previous === undefined) delete process.env.WS_DEBUG; else process.env.WS_DEBUG = previous;
+ }
+}, 60000);
+
 it('disables the debug gate when the build has no WebSocket runtime', async () => {
  const previous = process.env.WS_DEBUG; process.env.WS_DEBUG = '1';
  const payload = buildRuntime({ replace: { WS_ENABLED: 'false' } });

@@ -46,6 +46,7 @@ function throwClosed() {
  */
 export function wrapWebSocket(rawWs, userData, opts) {
 	const drain = observeWsDrain(rawWs, () => opts.onDrain?.(facade));
+	const onFlushed = drain.check;
 	rawWs.once?.('close', drain.cancel);
 
 	const facade = {
@@ -73,9 +74,9 @@ export function wrapWebSocket(rawWs, userData, opts) {
 			}
 			const payload = typeof message === 'string' ? message : Buffer.from(/** @type {ArrayBuffer} */ (message));
 			if (opts.compressionEnabled) {
-				rawWs.send(payload, { binary: isBinary, compress: compress === true }, drain.check);
+				rawWs.send(payload, { binary: isBinary, compress: compress === true }, onFlushed);
 			} else {
-				rawWs.send(payload, { binary: isBinary }, drain.check);
+				rawWs.send(payload, { binary: isBinary }, onFlushed);
 			}
 			if (rawWs.bufferedAmount > 0) {
 				drain.noteWritePressure();
@@ -210,7 +211,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		cork(fn) { fn(); },
 
 		/** Drain-edge backstop for callback-less writes (ping/pong/close). */
-		_checkDrain: drain.check,
+		_checkDrain: onFlushed,
 
 		/** The raw ws socket, for runtime-internal delivery walks. */
 		_raw: rawWs

@@ -1,7 +1,7 @@
-// Reads reach node's HTTP data handler without the readable-stream path on
-// POSIX while node's handler is the only reader, over TCP and TLS on the
-// production runtime, and fall back cleanly for paused, readable, unshifted,
-// upgraded, declined-upgrade, and multi-reader sockets on every platform.
+// Reads reach node's HTTP data handler without the readable-stream path while
+// node's handler is the only reader, over TCP and TLS on the production runtime,
+// and fall back cleanly for paused, readable, unshifted, upgraded,
+// declined-upgrade, and multi-reader sockets on every platform.
 import net from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
@@ -100,18 +100,161 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		for (const name of ['SSL_CERT', 'SSL_KEY', 'SSL_WATCH']) delete process.env[prefix + name];
 	});
 
-	it('answers keep-alive requests without pushing reads through the readable stream on POSIX', async () => {
+	it('answers keep-alive requests without pushing reads through the readable stream', async () => {
 		let pushed = 0;
 		let server;
+		let bufferGenerator;
+		const nativeBuffers = [];
+		const directReads = [];
 		onSocket.push((socket) => {
 			server = socket;
 			const push = socket.push;
 			socket.push = function (chunk) { if (chunk !== null) pushed++; return push.call(this, chunk); };
+			if (process.platform !== 'win32') return;
+			const symbols = Object.getOwnPropertySymbols(socket);
+			const callbackSlot = symbols.find((symbol) => symbol.description === 'kBufferCb');
+			const generatorSlot = symbols.find((symbol) => symbol.description === 'kBufferGen');
+			const handlerSlot = symbols.find((symbol) => symbol.description === 'svelte-adapter-ws.dataHandler');
+			bufferGenerator = socket[generatorSlot];
+			const nativeRead = socket[callbackSlot];
+			const onData = socket[handlerSlot];
+			let currentRead;
+			if (typeof onData === 'function' && socket._events.data === onData) {
+				const direct = function (chunk) {
+					if (currentRead) directReads.push({ chunk, snapshot: Buffer.from(chunk), ...currentRead });
+					return onData.call(this, chunk);
+				};
+				socket[handlerSlot] = direct;
+				socket._events.data = direct;
+			}
+			if (typeof nativeRead !== 'function') return;
+			socket[callbackSlot] = function (length, buffer) {
+				nativeBuffers.push(buffer);
+				currentRead = { buffer, length };
+				try {
+					return nativeRead.call(this, length, buffer);
+				} finally {
+					currentRead = undefined;
+				}
+			};
 		});
 		const targets = Array.from({ length: 12 }, (_, i) => '/r' + i);
 		expect(await sequential(runtime.port, secure, targets)).toEqual(targets.map((target) => 'HTTP/1.1 200 OK ' + target));
-		if (process.platform !== 'win32') expect(pushed).toBe(0);
+		expect(pushed).toBe(0);
 		expect(server.readableDidRead).toBe(true);
+		if (process.platform === 'win32') {
+			expect(bufferGenerator).toBeTypeOf('function');
+			expect(nativeBuffers.length).toBeGreaterThanOrEqual(targets.length);
+			expect(new Set(nativeBuffers).size).toBe(1);
+			expect(directReads).toHaveLength(nativeBuffers.length);
+			for (const { chunk, snapshot, buffer, length } of directReads) {
+				expect(chunk.buffer).not.toBe(buffer.buffer);
+				expect(chunk.byteLength).toBe(length);
+				expect(chunk.equals(snapshot)).toBe(true);
+			}
+		}
+	});
+
+	it.runIf(process.platform === 'win32')('reuses native buffers within a socket without sharing across connections', async () => {
+		const event = secure ? 'secureConnection' : 'connection';
+		const connections = [];
+		const observe = (socket) => {
+			const symbols = Object.getOwnPropertySymbols(socket);
+			const bufferSlot = symbols.find((symbol) => symbol.description === 'kBuffer');
+			const callbackSlot = symbols.find((symbol) => symbol.description === 'kBufferCb');
+			const generatorSlot = symbols.find((symbol) => symbol.description === 'kBufferGen');
+			const initial = socket[bufferSlot];
+			const generator = socket[generatorSlot];
+			const nativeRead = socket[callbackSlot];
+			const buffers = [];
+			if (typeof nativeRead === 'function') {
+				socket[callbackSlot] = function (length, buffer) {
+					buffers.push(buffer);
+					return nativeRead.call(this, length, buffer);
+				};
+			}
+			connections.push({ initial, generator, buffers });
+		};
+		runtime.handler.server.on(event, observe);
+		try {
+			const first = ['/socket-a0', '/socket-a1', '/socket-a2'];
+			const second = ['/socket-b0', '/socket-b1', '/socket-b2'];
+			expect(await sequential(runtime.port, secure, first)).toEqual(first.map((target) => 'HTTP/1.1 200 OK ' + target));
+			expect(await sequential(runtime.port, secure, second)).toEqual(second.map((target) => 'HTTP/1.1 200 OK ' + target));
+			expect(connections).toHaveLength(2);
+			for (const { initial, generator, buffers } of connections) {
+				expect(Buffer.isBuffer(initial)).toBe(true);
+				expect(generator).toBeTypeOf('function');
+				expect(generator()).toBe(initial);
+				expect(buffers.length).toBeGreaterThanOrEqual(first.length);
+				for (const buffer of buffers) expect(buffer).toBe(initial);
+			}
+			expect(connections[0].initial).not.toBe(connections[1].initial);
+			expect(connections[0].initial.buffer).not.toBe(connections[1].initial.buffer);
+		} finally {
+			runtime.handler.server.removeListener(event, observe);
+		}
+	});
+
+	it('falls back to readable delivery when a native buffer slot is absent', async () => {
+		const event = secure ? 'secureConnection' : 'connection';
+		const description = process.platform === 'win32' ? 'kBufferGen' : 'kBufferCb';
+		let pushed = 0;
+		const removeSlot = (socket) => {
+			const slot = Object.getOwnPropertySymbols(socket).find((symbol) => symbol.description === description);
+			delete socket[slot];
+		};
+		runtime.handler.server.prependListener(event, removeSlot);
+		onSocket.push((socket) => {
+			const push = socket.push;
+			socket.push = function (chunk) { if (chunk !== null) pushed++; return push.call(this, chunk); };
+		});
+		try {
+			const targets = ['/missing-slot', '/missing-slot-again'];
+			expect(await sequential(runtime.port, secure, targets)).toEqual(targets.map((target) => 'HTTP/1.1 200 OK ' + target));
+			expect(pushed).toBeGreaterThan(0);
+		} finally {
+			runtime.handler.server.removeListener(event, removeSlot);
+		}
+	});
+
+	it('falls back to readable delivery when native buffer installation fails', async () => {
+		const event = secure ? 'secureConnection' : 'connection';
+		let handle;
+		let useUserBuffer;
+		let pushed = 0;
+		let server;
+		const failInstallation = (socket) => {
+			handle = socket._handle;
+			useUserBuffer = handle?.useUserBuffer;
+			if (typeof useUserBuffer === 'function') {
+				handle.useUserBuffer = () => { throw new Error('native buffer unavailable'); };
+			}
+		};
+		runtime.handler.server.prependListener(event, failInstallation);
+		onSocket.push((socket) => {
+			server = socket;
+			if (typeof useUserBuffer === 'function') handle.useUserBuffer = useUserBuffer;
+			const push = socket.push;
+			socket.push = function (chunk) { if (chunk !== null) pushed++; return push.call(this, chunk); };
+		});
+		try {
+			const targets = ['/failed-install', '/failed-install-again'];
+			expect(await sequential(runtime.port, secure, targets)).toEqual(targets.map((target) => 'HTTP/1.1 200 OK ' + target));
+			expect(useUserBuffer).toBeTypeOf('function');
+			expect(pushed).toBeGreaterThan(0);
+			const symbols = Object.getOwnPropertySymbols(server);
+			const bufferSlot = symbols.find((symbol) => symbol.description === 'kBuffer');
+			const callbackSlot = symbols.find((symbol) => symbol.description === 'kBufferCb');
+			const generatorSlot = symbols.find((symbol) => symbol.description === 'kBufferGen');
+			expect(server[bufferSlot]).toBeNull();
+			expect(server[callbackSlot]).toBeNull();
+			if (process.platform === 'win32') expect(server[generatorSlot]).toBeNull();
+			expect(Object.hasOwn(server, 'pause')).toBe(false);
+		} finally {
+			if (typeof useUserBuffer === 'function') handle.useUserBuffer = useUserBuffer;
+			runtime.handler.server.removeListener(event, failInstallation);
+		}
 	});
 
 	it('delivers later reads to an added reader and still answers them', async () => {
@@ -300,10 +443,8 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		});
 		expect(upgradedStatus).toContain('101');
 		const handlerSym = Object.getOwnPropertySymbols(upgraded).find((s) => s.description === 'svelte-adapter-ws.dataHandler');
-		if (process.platform !== 'win32') {
-			expect(handlerSym).toBeDefined();
-			expect(upgraded[handlerSym]).toBeNull();
-		}
+		expect(handlerSym).toBeDefined();
+		expect(upgraded[handlerSym]).toBeNull();
 
 		let declined;
 		let pushedAfterDecline = 0;
@@ -345,7 +486,7 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		});
 		expect(afterDecline).toEqual(['HTTP/1.1 401 Unauthorized Unauthorized', 'HTTP/1.1 200 OK /after-decline']);
 		expect(declined).toBeDefined();
-		if (process.platform !== 'win32') expect(pushedAfterDecline).toBe(0);
+		expect(pushedAfterDecline).toBe(0);
 	});
 
 	it('answers nothing on a paused socket until it resumes', async () => {

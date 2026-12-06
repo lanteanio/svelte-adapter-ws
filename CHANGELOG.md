@@ -223,6 +223,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Ordinary JSON publishes make one authorization check before selecting the
+  inline unarmed path or armed helpers with scoped cleanup. Per-recipient
+  checks remain live if a policy arrives during a walk, and socket writes reuse
+  the drain callback. Relay intent and commit outcomes keep their existing
+  return and callback semantics.
+
 - `SSL_CIPHER_POLICY` defaults to `aead` on native HTTPS and WSS listeners,
   including cluster workers and renewed SNI contexts. TLS 1.2 requires ECDHE
   with AES-GCM or ChaCha20-Poly1305. `compatibility` restores Node's default
@@ -592,10 +598,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `flushTimeout: Infinity` keep their existing ranges.
 
 - Plain ASCII keep-alive HTTP heads are scanned directly as bytes, HTTP body
-  reads skip redundant PROXY preamble scans, and POSIX sockets hand reads
-  straight to Node's HTTP data handler while it is the sole reader, removing
-  the per-request decode and stream-dispatch overhead without affecting body
-  or upgrade semantics.
+  reads skip redundant PROXY preamble scans, and sockets hand reads straight
+  to Node's HTTP data handler while it is the sole reader, removing the
+  per-request decode and stream-dispatch overhead without affecting body or
+  upgrade semantics. Windows reuses a native buffer per socket and copies each
+  read before dispatch so retained bytes stay stable; paused, upgraded,
+  customized, and otherwise incompatible streams retain ordinary readable
+  delivery.
 
 - Smooth authority drains continue past a failed entity. `SmoothDrainError`
   reports each failed entity and command in `failures` and includes all

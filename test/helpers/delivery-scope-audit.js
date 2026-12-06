@@ -306,7 +306,8 @@ export function auditDeliveryScopes(modules) {
 			(callsOnce(node) && node.arguments.some((arg) => handedOver(file, arg, []).length > 0)));
 
 	// Scopes: `const x = deliveryAuthorization.begin();` directly followed by a
-	// try whose finally calls deliveryAuthorization.finish(x).
+	// try whose finally calls deliveryAuthorization.finish(x). A live armed check
+	// may instead select begin() or false, with a matching guard around finish().
 	const scopeBlocks = new Set();
 	for (const { ast } of files) {
 		walk(ast, (node) => {
@@ -318,14 +319,27 @@ export function auditDeliveryScopes(modules) {
 				const attempt = list[i + 1];
 				if (declaration.type !== 'VariableDeclaration' || declaration.kind !== 'const' || declaration.declarations.length !== 1) continue;
 				const declarator = declaration.declarations[0];
-				if (declarator.id.type !== 'Identifier' || !isGateCall(declarator.init, new Set(['begin'])) ||
-					declarator.init.arguments.length !== 0) continue;
+				if (declarator.id.type !== 'Identifier') continue;
+				const direct = isGateCall(declarator.init, new Set(['begin']));
+				const conditional = declarator.init?.type === 'ConditionalExpression' &&
+					isGateCall(declarator.init.consequent, new Set(['begin'])) &&
+					declarator.init.alternate.type === 'Literal' && declarator.init.alternate.value === false;
+				if (!direct && !conditional) continue;
+				const begin = direct ? declarator.init : declarator.init.consequent;
+				if (begin.arguments.length !== 0) continue;
 				if (attempt.type !== 'TryStatement' || !attempt.finalizer) continue;
-				const closes = attempt.finalizer.body.some((statement) => statement.type === 'ExpressionStatement' &&
+				const finishes = (statement) => statement.type === 'ExpressionStatement' &&
 					isGateCall(statement.expression, new Set(['finish'])) &&
 					statement.expression.arguments.length === 1 &&
 					statement.expression.arguments[0].type === 'Identifier' &&
-					statement.expression.arguments[0].name === declarator.id.name);
+					statement.expression.arguments[0].name === declarator.id.name;
+				const closes = attempt.finalizer.body.some((statement) => {
+					if (!conditional) return finishes(statement);
+					return statement.type === 'IfStatement' && statement.alternate === null &&
+						statement.test.type === 'Identifier' && statement.test.name === declarator.id.name &&
+						statement.consequent.type === 'BlockStatement' && statement.consequent.body.length === 1 &&
+						finishes(statement.consequent.body[0]);
+				});
 				if (closes) scopeBlocks.add(attempt.block);
 			}
 		});
@@ -346,6 +360,14 @@ export function auditDeliveryScopes(modules) {
 			guard.test.argument.type === 'Identifier' && guard.test.argument.name === 'deliveryAuthorizationArmed' &&
 			guard.consequent === block && block.type === 'BlockStatement' && block.body.length === 1 &&
 			statement.type === 'ReturnStatement' && statement.argument === call;
+	}
+	function isUnarmedLoop(file, ancestors) {
+		if (!armedFiles.has(file)) return false;
+		const block = ancestors.at(-1);
+		const guard = ancestors.at(-2);
+		return guard?.type === 'IfStatement' && guard.test.type === 'UnaryExpression' && guard.test.operator === '!' &&
+			guard.test.argument.type === 'Identifier' && guard.test.argument.name === 'deliveryAuthorizationArmed' &&
+			guard.consequent === block && block.type === 'BlockStatement';
 	}
 	const references = new Map();
 	for (const { file, ast } of files) {
@@ -508,7 +530,7 @@ export function auditDeliveryScopes(modules) {
 				const called = member && grand?.type === 'CallExpression' && grand.callee === parent;
 				if (!declared && !(member && (called || !GATE_METHODS.has(parent.property.name)))) report('alias');
 			}
-			if (isLoop(node) && !insideScope(here)) {
+			if (isLoop(node) && !insideScope(here) && !isUnarmedLoop(file, ancestors)) {
 				let reaches = false;
 				walk(node.body, (inner, innerAncestors) => {
 					if (reaches) return;
