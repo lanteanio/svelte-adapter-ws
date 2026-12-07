@@ -18,6 +18,13 @@ const OPEN = 1;
 
 const CLOSED_MESSAGE = 'Invalid access of closed WebSocket';
 
+const SEND_TEXT = Object.freeze({ binary: false });
+const SEND_BINARY = Object.freeze({ binary: true });
+const SEND_TEXT_COMPRESS = Object.freeze({ binary: false, compress: true });
+const SEND_TEXT_NO_COMPRESS = Object.freeze({ binary: false, compress: false });
+const SEND_BINARY_COMPRESS = Object.freeze({ binary: true, compress: true });
+const SEND_BINARY_NO_COMPRESS = Object.freeze({ binary: true, compress: false });
+
 /** @returns {never} */
 function throwClosed() {
 	throw new Error(CLOSED_MESSAGE);
@@ -74,9 +81,11 @@ export function wrapWebSocket(rawWs, userData, opts) {
 			}
 			const payload = typeof message === 'string' ? message : Buffer.from(/** @type {ArrayBuffer} */ (message));
 			if (opts.compressionEnabled) {
-				rawWs.send(payload, { binary: isBinary, compress: compress === true }, onFlushed);
+				rawWs.send(payload, isBinary
+					? (compress === true ? SEND_BINARY_COMPRESS : SEND_BINARY_NO_COMPRESS)
+					: (compress === true ? SEND_TEXT_COMPRESS : SEND_TEXT_NO_COMPRESS), onFlushed);
 			} else {
-				rawWs.send(payload, { binary: isBinary }, onFlushed);
+				rawWs.send(payload, isBinary ? SEND_BINARY : SEND_TEXT, onFlushed);
 			}
 			if (rawWs.bufferedAmount > 0) {
 				drain.noteWritePressure();
@@ -149,7 +158,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 						if (peerFacade.send(message, isBinary, compress) !== 2) sent = true;
 					} else {
 						const payload = typeof message === 'string' ? message : Buffer.from(/** @type {ArrayBuffer} */ (message));
-						peer.send(payload, { binary: isBinary });
+						peer.send(payload, isBinary ? SEND_BINARY : SEND_TEXT);
 						sent = true;
 					}
 				} catch { /* peer closed mid-walk */ }

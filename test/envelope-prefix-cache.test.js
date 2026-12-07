@@ -228,4 +228,40 @@ describe('every envelope build goes through the prefix cache', () => {
 		expect(state.envelopePrefixCache.size).toBe(cache.ENVELOPE_CACHE_MAX);
 		expect(state.envelopePrefixCache.has(keyOf('room', 'ev' + (cache.ENVELOPE_CACHE_MAX + 9)))).toBe(true);
 	});
+
+	it('publish re-populates the prefix cache after delete or clear', () => {
+		const plain = connections.find((c) => c.name === 'plain');
+		const key = keyOf('room', 'mru-reset');
+		platform.publish('room', 'mru-reset', { n: 1 });
+		expect(state.envelopePrefixCache.has(key)).toBe(true);
+		state.envelopePrefixCache.delete(key);
+		expect(state.envelopePrefixCache.has(key)).toBe(false);
+		platform.publish('room', 'mru-reset', { n: 2 });
+		expect(state.envelopePrefixCache.has(key)).toBe(true);
+		state.envelopePrefixCache.clear();
+		expect(state.envelopePrefixCache.size).toBe(0);
+		plain.frames.length = 0;
+		platform.publish('room', 'mru-reset', { n: 3 });
+		expect(state.envelopePrefixCache.has(key)).toBe(true);
+		expect(JSON.parse(plain.frames[0])).toMatchObject({ topic: 'room', event: 'mru-reset', data: { n: 3 } });
+	});
+
+	it('publish observes topic subscriptions added during data serialization', () => {
+		const plain = connections.find((c) => c.name === 'plain');
+		const topic = 'late-sub-room';
+		plain.frames.length = 0;
+		expect(registry.subscribersOf(topic)).toBeNull();
+		const payloadWithSideEffect = {
+			toJSON() {
+				plain.facade.subscribe(topic);
+				plain.userData[symbols.WS_SUBSCRIPTIONS].add(topic);
+				return { joined: true };
+			}
+		};
+		expect(platform.publish(topic, 'joined', payloadWithSideEffect)).toBe(true);
+		expect(plain.frames).toHaveLength(1);
+		expect(JSON.parse(plain.frames[0])).toMatchObject({ topic, event: 'joined', data: { joined: true } });
+		plain.facade.unsubscribe(topic);
+		plain.userData[symbols.WS_SUBSCRIPTIONS].delete(topic);
+	});
 });

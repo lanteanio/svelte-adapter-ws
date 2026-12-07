@@ -10,6 +10,9 @@ const socketTopics = new Map();
 /** @type {Map<string, Set<import('ws').WebSocket>>} */
 const topicSockets = new Map();
 
+/** Monotone counter bumped whenever topic membership changes. */
+export let topicRegistryVersion = 0;
+
 const OPEN = 1;
 
 /** @param {import('ws').WebSocket} rawWs */
@@ -27,8 +30,8 @@ export function unregisterSocket(rawWs) {
 	const topics = socketTopics.get(rawWs) ?? new Set();
 	for (const topic of topics) {
 		const set = topicSockets.get(topic);
-		if (set) {
-			set.delete(rawWs);
+		if (set && set.delete(rawWs)) {
+			topicRegistryVersion++;
 			if (set.size === 0) topicSockets.delete(topic);
 		}
 	}
@@ -50,7 +53,9 @@ export function subscribeSocket(rawWs, topic) {
 		set = new Set();
 		topicSockets.set(topic, set);
 	}
+	const before = set.size;
 	set.add(rawWs);
+	if (set.size !== before) topicRegistryVersion++;
 	return true;
 }
 
@@ -63,8 +68,8 @@ export function unsubscribeSocket(rawWs, topic) {
 	const topics = socketTopics.get(rawWs);
 	if (!topics || !topics.delete(topic)) return false;
 	const set = topicSockets.get(topic);
-	if (set) {
-		set.delete(rawWs);
+	if (set && set.delete(rawWs)) {
+		topicRegistryVersion++;
 		if (set.size === 0) topicSockets.delete(topic);
 	}
 	return true;

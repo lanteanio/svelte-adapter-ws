@@ -45,7 +45,7 @@ import { requestSendFailureDetail } from '../utils/request-outcome.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
 import { validateMetricsRegistry } from '../utils/metrics.js';
 import { buildBinaryFrame } from '../wire.js';
-import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, hasRetiredRelaySequence, maxSeenSeq, originStreams, pressureListeners, pressureSnapshot, publishRateListeners, recordOriginStream, recordSeen, recordStampedSeen, relayAttach, resumeBuffers, sharedTopics, streamTracking, subscribeAuth, topicSeqs, wsConnections, wsWrappers } from './state.js';
+import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, envelopePrefixCacheVersion, hasRetiredRelaySequence, maxSeenSeq, originStreams, pressureListeners, pressureSnapshot, publishRateListeners, recordOriginStream, recordSeen, recordStampedSeen, relayAttach, resumeBuffers, sharedTopics, streamTracking, subscribeAuth, topicSeqs, wsConnections, wsWrappers } from './state.js';
 import { envelopePrefix } from './envelope-cache.js';
 import { cohortTopics, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
@@ -74,7 +74,7 @@ const WIRE_BATCH_PREPARED = Symbol();
 const WIRE_DEFERRED = Symbol();
 const BATCH_DEFERRED = Symbol();
 import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameCompact, prepareGamePublish, assertGameLaneClusterSafe, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt } from './game-ingress.js';
-import { allSockets, numSubscribers, socketHolds, subscribersOf } from './topic-registry.js';
+import { allSockets, numSubscribers, socketHolds, subscribersOf, topicRegistryVersion } from './topic-registry.js';
 import { WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS, wsDebug } from './config.js';
 import { bumpOut } from './conn-stats.js';
 import { isWarmupRequest } from './warmup-registry.js';
@@ -87,6 +87,37 @@ function logWirePublish(topic, event, payloadBytes) {
 }
 
 const OPEN = 1;
+
+let lastPrefixTopic = '';
+let lastPrefixEvent = '';
+let lastPrefixValue = '';
+let lastPrefixVersion = -1;
+
+/**
+ * Single-entry MRU front for `envelopePrefix` invalidated on any mutation to
+ * `envelopePrefixCache`, avoiding key concatenation and Map hashing on repeated
+ * publishes to the same topic and event.
+ * @param {string} topic
+ * @param {string} event
+ * @returns {string}
+ */
+function cachedEnvelopePrefix(topic, event) {
+	if (
+		lastPrefixVersion === envelopePrefixCacheVersion &&
+		topic === lastPrefixTopic &&
+		event === lastPrefixEvent
+	) {
+		return lastPrefixValue;
+	}
+	const prefix = envelopePrefix(topic, event);
+	if (typeof topic === 'string' && typeof event === 'string') {
+		lastPrefixTopic = topic;
+		lastPrefixEvent = event;
+		lastPrefixValue = prefix;
+		lastPrefixVersion = envelopePrefixCacheVersion;
+	}
+	return prefix;
+}
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
 
@@ -280,6 +311,30 @@ function fanOut(topic, envelope, excludeWs, compress) {
 		return sent ? FANOUT_REACHED | FANOUT_SENT : refused ? FANOUT_REACHED : 0;
 	}
 	return fanOutAuthorized(subscribers, envelope, excludeWs, compress);
+}
+
+function fanOutTopic(subscribers, envelope, compress) {
+	if (!deliveryAuthorizationArmed) {
+		let sent = false;
+		let refused = false;
+		let cache = null;
+		for (const rawWs of subscribers) {
+			if (rawWs.readyState !== OPEN) continue;
+			const facade = wsWrappers.get(rawWs);
+			if (!facade) continue;
+			try {
+				const status = deliveryAuthorizationArmed
+					? deliveryAuthorization.send(facade, envelope, false, compress, null, cache ??= deliveryAuthorization.cache())
+					: facade.send(envelope, false, compress);
+				if (status !== 2) sent = true;
+				else refused = true;
+			} catch {
+				counters.closedWsAborts++;
+			}
+		}
+		return sent ? FANOUT_REACHED | FANOUT_SENT : refused ? FANOUT_REACHED : 0;
+	}
+	return fanOutAuthorized(subscribers, envelope, null, compress);
 }
 
 function fanOutAuthorized(subscribers, envelope, excludeWs, compress) {
@@ -485,7 +540,12 @@ function publish(topic, event, data, options, preparedToken = null, preparedBody
 		}
 		return publishAuthorized(topic, event, data, options, seqOption, relayOption, compressOption, jitterOption, onCommit, preparedToken, preparedBody);
 	}
-	const recipients = numSubscribers(topic);
+	const subVersion = topicRegistryVersion;
+	let subscribers = subscribersOf(topic);
+	let recipients = 0;
+	if (subscribers !== null) {
+		for (const rawWs of subscribers) if (rawWs.readyState === OPEN) recipients++;
+	}
 	let egressTenant = null;
 	if (egressGate.armed) {
 		egressTenant = resolvePublishTenant(topic);
@@ -493,21 +553,27 @@ function publish(topic, event, data, options, preparedToken = null, preparedBody
 			!admitPublishEgress(topic, egressTenant, 1, recipients)) return false;
 	}
 	const body = (preparedToken === PUBLISH_PREPARED ? preparedBody : undefined) ??
-		(envelopePrefix(topic, event) + envelopeData(data));
-	const seq = stampSeqValue(seqOption, topicSeqs, topic, seqBound);
+		(cachedEnvelopePrefix(topic, event) + envelopeData(data));
+	const seq = seqOption === false || seqOption === null
+		? null
+		: stampSeqValue(seqOption, topicSeqs, topic, seqBound);
 	if (seq !== null) {
 		if (typeof seqOption === 'number' || typeof seqOption === 'bigint') recordSeen(maxSeenSeq, topic, seq, seqBound);
 		else recordStampedSeen(maxSeenSeq, topic, seq, seqBound);
 	}
-	const envelope = completeSerializedEnvelope(body, seq, jitterOption);
+	const envelope = jitterOption == null
+		? (seq === null ? body + '}' : body + ',"seq":' + seq + '}')
+		: completeSerializedEnvelope(body, seq, jitterOption);
 	fatal(envelope.length > 0, 'envelope.empty', null);
 	counters.publishCountWindow++;
-	chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
+	chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, egressGate.bytesArmed ? chargeableBytes(envelope, recipients) : envelope.length * recipients);
 	const compress = WS_COMPRESSION_ON && compressOption !== false;
 	if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress);
-	const walked = fanOut(topic, envelope, null, compress);
+	if (topicRegistryVersion !== subVersion) subscribers = subscribersOf(topic);
+	const walked = subscribers === null ? 0 : fanOutTopic(subscribers, envelope, compress);
 	counters.publishOutcomeHook?.((walked & FANOUT_REACHED) !== 0);
 	const sent = (walked & FANOUT_SENT) !== 0;
+	if (onCommit === undefined && !parentPort && !wsDebug) return sent;
 	const relayed = !!(parentPort && relayOption !== false);
 	let result = sent;
 	if (onCommit === undefined) {
