@@ -559,12 +559,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reconnect grace on each surface. Adapter-initiated closes retain their
   explicit code and reason.
 
-- A lone empty `Transfer-Encoding` request header is preserved across Node's
-  HTTP parser on patched Node 22, 24 and 26 releases so every lane answers it
-  consistently across supported Node versions (400 with `Connection: close` on
-  header-collecting lanes, JSON refusal on the admin lane, `ambiguous_framing`
-  accounting on WebSocket upgrades, and static fast-path parity), while
-  compound or folded framing shapes keep the parser's refusal.
+- A lone empty `Transfer-Encoding` request header, alone or alongside a
+  `Content-Length`, is preserved across Node's HTTP parser on patched Node 22,
+  24 and 26 releases so every lane matches across supported Node versions and
+  the native adapter: header-collecting lanes answer `400` with
+  `Connection: close`, the admin lane returns its JSON `{"error":"bad request"}`
+  refusal and closes, WebSocket handshakes and pre-admission upgrade refusals
+  return `400` with `Connection: close` and increment
+  `upgrade_rejected_total{reason="ambiguous_framing"}`, and a built asset
+  requested on the static fast path is served `200` with the connection kept.
+  Multiple `Transfer-Encoding` headers, mismatched `Content-Length` headers,
+  and folded header lines keep the parser's refusal.
 
 - If a chunked SSR response fails after writing part of the page, clients
   can receive the partial page before the connection closes. This corrects

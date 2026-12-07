@@ -108,7 +108,7 @@ import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
 import { sendControl, CONTROL_GONE } from './control-egress.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from '../utils/resume-authorization.js';
 import { wsDebug, origin as pinnedOrigin, get_origin, host_header, protocol_header, port_header, address_header, is_tls, resolveClientIp, resolveTransportAddress, armCloseHookAccounting } from './config.js';
-import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, stageHeaders, assertResponseStatus, takesWebSocketRoute } from './http-helpers.js';
+import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, stageHeaders, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
 import { invalidRequestTarget } from '../utils/request-target.js';
 import { discardRefusedBody, readBody } from './ssr.js';
@@ -1297,6 +1297,13 @@ export async function handleUpgrade(req, socket, head) {
 		return;
 	}
 
+	const refusedForFraming = () => {
+		if (scanRawFraming(req.rawHeaders) === null) return false;
+		noteUpgradeRejection(undefined, 'ambiguous_framing', req);
+		refuseUpgrade(socket, 400, 'Bad Request', undefined, true);
+		return true;
+	};
+
 	// The handshake itself, also ahead of every capacity answer: one no one
 	// could complete is refused as what it is rather than answered, or counted,
 	// as load. Read off the raw header lines, where a repeated one shows. The
@@ -1308,6 +1315,7 @@ export async function handleUpgrade(req, socket, head) {
 		? 400
 		: webSocketHandshakeRefusal(readRawHandshake(req.rawHeaders));
 	if (handshakeRefusal !== null) {
+		if (refusedForFraming()) return;
 		noteUpgradeRejection(undefined, 'malformed_handshake', req);
 		if (handshakeRefusal === 426) refuseUpgrade(socket, 426, 'Upgrade Required', [['Upgrade', 'websocket'], ['Connection', 'Upgrade'], ['Sec-WebSocket-Version', WEBSOCKET_VERSION]]);
 		else refuseUpgrade(socket, 400, 'Bad Request');
@@ -1335,6 +1343,7 @@ export async function handleUpgrade(req, socket, head) {
 	// touched. Counted as an over-capacity reject so an auto posture stays
 	// escalated.
 	if (postureLevel() === 'siege') {
+		if (refusedForFraming()) return;
 		if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
 		noteUpgradeRejection(undefined, 'siege', req);
 		serveUpgradeRefusal();
@@ -1350,6 +1359,7 @@ export async function handleUpgrade(req, socket, head) {
 	// too.
 	const handshakeAcquired = isCursor ? admission.tryAcquireCursor() : admission.tryAcquire();
 	if (!handshakeAcquired) {
+		if (refusedForFraming()) return;
 		// Count the over-capacity reject (and only this one) so the posture's
 		// rolling reject rate reflects true gate pressure.
 		if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
@@ -1390,6 +1400,10 @@ export async function handleUpgrade(req, socket, head) {
 	// The whole-lifetime connection permit is reserved across the handshake
 	// too, so concurrent upgrades cannot overshoot the live-connection ceiling.
 	if (!admission.tryAcquireConnection()) {
+		if (refusedForFraming()) {
+			releaseInFlight();
+			return;
+		}
 		if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
 		noteUpgradeRejection(undefined, 'connection_capacity', req);
 		releaseInFlight();
@@ -3100,6 +3114,12 @@ export function serveWsPathGet(req, res, pathname, search) {
 		if (onWebSocketRoute) {
 			if (hUpgradeDuration !== undefined) upgradeTimings.set(req.socket, { started: monotonicNow() });
 		}
+		if (scanRawFraming(req.rawHeaders) !== null) {
+			noteUpgradeRejection(undefined, 'ambiguous_framing', req);
+			if (onWebSocketRoute) observeUpgradeOutcome(req.socket, 'rejected');
+			send400(res, true);
+			return true;
+		}
 		noteUpgradeRejection(undefined, 'malformed_handshake', req);
 		if (onWebSocketRoute) observeUpgradeOutcome(req.socket, 'rejected');
 		send400(res);
@@ -3111,6 +3131,10 @@ export function serveWsPathGet(req, res, pathname, search) {
 	// a browser 'upgrade required' and then refuse the upgrade it just asked
 	// for. At normal and elevated the live gate stays the source of truth.
 	if (postureLevel() !== 'siege' && admission.hasCapacity()) {
+		if (scanRawFraming(req.rawHeaders) !== null) {
+			send400(res, true);
+			return true;
+		}
 		endText(res, 426, { upgrade: 'websocket', connection: 'Upgrade', 'content-type': 'text/plain' }, 'WebSocket upgrade required');
 		return true;
 	}
@@ -3131,6 +3155,10 @@ export function serveWsPathGet(req, res, pathname, search) {
 			headers: [['retry-after', String(refusalRetryAfter())]],
 			varyAcceptLanguage: false
 		}, '503 Service Unavailable');
+		return true;
+	}
+	if (scanRawFraming(req.rawHeaders) !== null) {
+		send400(res, true);
 		return true;
 	}
 	endText(res, 503, { 'content-type': 'text/plain', 'retry-after': String(refusalRetryAfter()) }, 'Server is at upgrade capacity, please retry');

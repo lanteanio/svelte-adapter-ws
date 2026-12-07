@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeEmptyTransferEncoding, normalizeHeaderEdges } from '../src/runtime/handler/header-edges.js';
+import { normalizeEmptyTransferEncoding, normalizeHeaderEdges, normalizeRepeatedContentLength } from '../src/runtime/handler/header-edges.js';
 
 const head = headers => Buffer.from(`GET / HTTP/1.1\r\n${headers}\r\n\r\n`, 'latin1');
 
@@ -39,7 +39,9 @@ describe('empty Transfer-Encoding normalization', () => {
 	it.each([
 		['bare empty field', 'Host: localhost\r\nTransfer-Encoding:', 'Transfer-Encoding', 2],
 		['whitespace-only value', 'Host: localhost\r\nTransfer-Encoding: \t  ', 'Transfer-Encoding', 2],
-		['mixed-case name', 'X-A: 1\r\ntRaNsFeR-eNcOdInG:\r\nHost: localhost', 'tRaNsFeR-eNcOdInG', 2]
+		['mixed-case name', 'X-A: 1\r\ntRaNsFeR-eNcOdInG:\r\nHost: localhost', 'tRaNsFeR-eNcOdInG', 2],
+		['empty beside Content-Length', 'Host: localhost\r\nTransfer-Encoding:\r\nContent-Length: 5', 'Transfer-Encoding', 2],
+		['Content-Length before empty Transfer-Encoding', 'Host: localhost\r\nContent-Length: 0\r\nTransfer-Encoding:', 'Transfer-Encoding', 4]
 	])('masks a lone empty Transfer-Encoding (%s) with a same-width stand-in', (_, headers, name, index) => {
 		const bytes = head(headers);
 		const original = Buffer.from(bytes);
@@ -51,12 +53,23 @@ describe('empty Transfer-Encoding normalization', () => {
 		expect(bytes).toEqual(original);
 	});
 
+	it('composes with repeated identical Content-Length normalization', () => {
+		const bytes = head('Host: localhost\r\nTransfer-Encoding:\r\nContent-Length: 5\r\nContent-Length: 5');
+		const text = bytes.toString('latin1');
+		const repeated = normalizeRepeatedContentLength(bytes, text);
+		expect(repeated).not.toBeNull();
+		const emptyTe = normalizeEmptyTransferEncoding(repeated.head, text);
+		expect(emptyTe).not.toBeNull();
+		expect(emptyTe.head.toString('latin1')).toContain('~ransfer-Encoding:\r\nContent-Length: 5\r\n~ontent-Length: 5');
+		expect([...repeated.names, ...emptyTe.names]).toEqual([[6, 'Content-Length'], [2, 'Transfer-Encoding']]);
+	});
+
 	it.each([
 		['no Transfer-Encoding', 'Host: localhost'],
 		['chunked value', 'Host: localhost\r\nTransfer-Encoding: chunked'],
 		['two empty lines', 'Host: localhost\r\nTransfer-Encoding:\r\nTransfer-Encoding:'],
 		['empty beside chunked', 'Host: localhost\r\nTransfer-Encoding:\r\nTransfer-Encoding: chunked'],
-		['empty beside Content-Length', 'Host: localhost\r\nTransfer-Encoding:\r\nContent-Length: 0'],
+		['chunked beside empty', 'Host: localhost\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding:'],
 		['folded continuation', 'Host: localhost\r\nTransfer-Encoding:\r\n chunked'],
 		['folded other header', 'Host: localhost\r\nX-Fold: a\r\n b\r\nTransfer-Encoding:']
 	])('returns null for %s so the parser keeps ownership', (_, headers) => {

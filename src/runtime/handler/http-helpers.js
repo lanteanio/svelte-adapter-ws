@@ -9,6 +9,7 @@ import { webSocketKeyByteLength } from './header-values.js';
 import { registerClosingResponse } from './request-close.js';
 import { clearTimer, setImmediateTimer, setTimer } from '../runtime.js';
 import { httpReadHeld, releaseHttpReadIfFull, endParserRefusal, httpCallbackCheckpoint } from './read-turn.js';
+import { framingRefusal } from '../utils/request-headers.js';
 
 // The methods this adapter can deliver to a route. Node's parser only accepts
 // registered methods, so the gate here is about the three the fetch spec
@@ -244,6 +245,35 @@ export function send400(res, closeConnection = false) {
 	endText(res, 400, closeConnection
 		? { 'content-type': 'text/plain', connection: 'close' }
 		: { 'content-type': 'text/plain' }, 'Bad Request');
+}
+
+/**
+ * Walk raw header lines for a framing ambiguity that a single header lookup
+ * cannot see: an empty Transfer-Encoding, a repeated framing header, or
+ * Transfer-Encoding beside Content-Length. Only refusals pay the walk.
+ *
+ * @param {string[]} rawHeaders
+ * @returns {'transfer-encoding' | 'content-length' | null}
+ */
+export function scanRawFraming(rawHeaders) {
+	/** @type {string | undefined} */
+	let transferEncoding;
+	/** @type {string | undefined} */
+	let contentLength;
+	/** @type {'transfer-encoding' | 'content-length' | null} */
+	let repeated = null;
+	for (let i = 0; i < rawHeaders.length; i += 2) {
+		const name = rawHeaders[i];
+		const len = name.length;
+		if (len === 17 && name.toLowerCase() === 'transfer-encoding') {
+			if (transferEncoding === undefined) transferEncoding = rawHeaders[i + 1];
+			else if (repeated === null) repeated = 'transfer-encoding';
+		} else if (len === 14 && name.toLowerCase() === 'content-length') {
+			if (contentLength === undefined) contentLength = rawHeaders[i + 1];
+			else if (repeated === null) repeated = 'content-length';
+		}
+	}
+	return framingRefusal(transferEncoding, contentLength) ?? repeated;
 }
 
 /**

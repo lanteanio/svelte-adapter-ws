@@ -352,9 +352,13 @@ export function createRequestHeadExecutor(parser, socket) {
 						const connection = normalizeConnectionClose(part, text);
 						currentConnectionValues = connection?.values || null;
 						if (connection !== null) part = connection.head;
-						const lengths = normalizeRepeatedContentLength(part, text) ?? normalizeEmptyTransferEncoding(part, text);
-						currentLengthNames = lengths?.names || null;
-						if (lengths) part = lengths.head;
+						const repeated = normalizeRepeatedContentLength(part, text);
+						if (repeated) part = repeated.head;
+						const emptyTe = normalizeEmptyTransferEncoding(part, text);
+						if (emptyTe) part = emptyTe.head;
+						currentLengthNames = repeated && emptyTe
+							? [...repeated.names, ...emptyTe.names]
+							: (repeated?.names || emptyTe?.names || null);
 						const del = normalizeHeaderDel(part);
 						currentDelValues = del?.values || null;
 						if (del) part = del.head;

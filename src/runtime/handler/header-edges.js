@@ -95,8 +95,8 @@ const TRANSFER_ENCODING_LINE = /\r\ntransfer-encoding:/gi;
  * refuses any second line. Give each later line a same-width name node does
  * not read, so the body is framed by the one value all of them agree on, and
  * report the stand-ins so the request carries its original names again.
- * Lines that differ keep the parser's refusal, as does a Transfer-Encoding
- * beside them or a folded line, which node's parser refuses in any head.
+ * Lines that differ keep the parser's refusal, as does a non-empty
+ * Transfer-Encoding beside them or a folded line, which node's parser refuses in any head.
  * @param {Buffer} head
  * @param {string} [text] - The same head decoded as latin1.
  * @returns {{ head: Buffer, names: Array<[number, string]> } | null}
@@ -133,23 +133,26 @@ export function normalizeRepeatedContentLength(head, text = head.toString('latin
 }
 
 /**
- * The native parser delivers a lone empty Transfer-Encoding line as a bodyless
- * request, so lanes that collect headers refuse it with their own 400 (and
- * count handshake framing rejections) while the static fast path serves it.
- * Patched Node parsers refuse an empty Transfer-Encoding before any listener
- * runs. Give a lone empty line a same-width stand-in name so Node parses the
- * head as bodyless, and report the stand-in so the request carries its
- * original name again. Any second Transfer-Encoding line, a Content-Length
- * beside it, or a folded line keeps the parser's refusal.
+ * The native parser delivers a lone empty Transfer-Encoding line (alone or
+ * beside Content-Length) rather than refusing it in the parser, so lanes that
+ * collect headers refuse it with their own 400 (and count handshake framing
+ * rejections) while the static fast path serves it. Patched Node parsers refuse
+ * an empty Transfer-Encoding before any listener runs. Give a lone empty line a
+ * same-width stand-in name so Node frames the head by any remaining
+ * Content-Length (or as bodyless when none is present), and report the stand-in
+ * so the request carries its original name again. Any second Transfer-Encoding
+ * line or a folded line keeps the parser's refusal.
  * @param {Buffer} head
  * @param {string} [text] - The same head decoded as latin1.
  * @returns {{ head: Buffer, names: Array<[number, string]> } | null}
  */
 export function normalizeEmptyTransferEncoding(head, text = head.toString('latin1')) {
 	TRANSFER_ENCODING_LINE.lastIndex = 0;
-	if (TRANSFER_ENCODING_LINE.exec(text) === null || TRANSFER_ENCODING_LINE.exec(text) !== null) return null;
-	CONTENT_LENGTH_LINE.lastIndex = 0;
-	if (CONTENT_LENGTH_LINE.exec(text) !== null) return null;
+	if (TRANSFER_ENCODING_LINE.exec(text) === null) return null;
+	let cursor = TRANSFER_ENCODING_LINE.lastIndex;
+	while (cursor < text.length && (text.charCodeAt(cursor) === 32 || text.charCodeAt(cursor) === 9)) cursor++;
+	if (cursor + 1 >= text.length || text.charCodeAt(cursor) !== 13 || text.charCodeAt(cursor + 1) !== 10) return null;
+	if (TRANSFER_ENCODING_LINE.exec(text) !== null) return null;
 	let start = text.indexOf('\r\n') + 2;
 	if (start < 2) return null;
 	let index = 0;

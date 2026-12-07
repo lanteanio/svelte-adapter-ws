@@ -19,7 +19,7 @@ import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
-import { ALLOW_HEADER, FORBIDDEN_METHODS, upgradeTurn, endOpenTurns, applyShouldUpgradeCallback, missesHost, sendHost400, answerExpectations, refuseUnparsedForbiddenMethods, bodylessLength, resumeAfterDeclinedUpgrade, send400, send505, servePipelined, acceptsRequestLine, stageHeaders, assertWritableStatus, assertResponseStatus, takesWebSocketRoute } from './runtime/handler/http-helpers.js';
+import { ALLOW_HEADER, FORBIDDEN_METHODS, upgradeTurn, endOpenTurns, applyShouldUpgradeCallback, missesHost, sendHost400, answerExpectations, refuseUnparsedForbiddenMethods, bodylessLength, resumeAfterDeclinedUpgrade, send400, send505, servePipelined, acceptsRequestLine, stageHeaders, assertWritableStatus, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './runtime/handler/http-helpers.js';
 import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
@@ -3916,12 +3916,24 @@ export async function createTestServer(options = {}) {
 				return;
 			}
 
+			function refuseUpgradeFraming() {
+				if (scanRawFraming(req.rawHeaders) === null) return false;
+				mUpgradeRejectedT?.inc({ reason: 'ambiguous_framing' });
+				res.cork(() => {
+					res.writeStatus('400 Bad Request');
+					res.writeHeader('content-type', 'text/plain');
+					res.end('Bad Request');
+				});
+				return true;
+			}
+
 			// Mirrors production: the handshake itself, its target included, also
 			// ahead of every capacity answer, read off the raw header lines.
 			const handshakeRefusal = invalidRequestTarget(req.getUrl(), req.getQuery())
 				? 400
 				: webSocketHandshakeRefusal(readRawHandshake(req.rawHeaders));
 			if (handshakeRefusal !== null) {
+				if (refuseUpgradeFraming()) return;
 				mUpgradeRejectedT?.inc({ reason: 'malformed_handshake' });
 				res.cork(() => {
 					if (handshakeRefusal === 426) {
@@ -3971,6 +3983,7 @@ export async function createTestServer(options = {}) {
 			// is never touched. Counted as an over-capacity reject so an auto
 			// posture stays escalated.
 			if (postureLevelT() === 'siege') {
+				if (refuseUpgradeFraming()) return;
 				if (activePostureT !== null) activePostureT.recordCapacityReject();
 				mUpgradeRejectedT?.inc({ reason: 'siege' });
 				serveUpgradeRefusal();
@@ -3985,6 +3998,7 @@ export async function createTestServer(options = {}) {
 			// over-capacity reject.
 			const handshakeAcquired = isCursor ? admission.tryAcquireCursor() : admission.tryAcquire();
 			if (!handshakeAcquired) {
+				if (refuseUpgradeFraming()) return;
 				if (activePostureT !== null) activePostureT.recordCapacityReject();
 				mUpgradeRejectedT?.inc({ reason: isCursor ? 'cursor_lane' : 'over_capacity' });
 				serveUpgradeRefusal();
@@ -4016,6 +4030,10 @@ export async function createTestServer(options = {}) {
 			}
 
 			if (!admission.tryAcquireConnection()) {
+				if (refuseUpgradeFraming()) {
+					releaseInFlight();
+					return;
+				}
 				if (activePostureT !== null) activePostureT.recordCapacityReject();
 				mUpgradeRejectedT?.inc({ reason: 'connection_capacity' });
 				releaseInFlight();
@@ -5053,7 +5071,19 @@ export async function createTestServer(options = {}) {
 				: jitterRetryAfter(REFUSAL_RETRY_AFTER_SECONDS, spread);
 		};
 		app.get(wsPath, (res, req) => {
+			const refuseNavFraming = (upgradeAttempt) => {
+				if (scanRawFraming(req.rawHeaders) === null) return false;
+				if (upgradeAttempt) mUpgradeRejectedT?.inc({ reason: 'ambiguous_framing' });
+				res.cork(() => {
+					res.writeStatus('400 Bad Request');
+					res.writeHeader('content-type', 'text/plain');
+					res.writeHeader('connection', 'close');
+					res.end('Bad Request');
+				});
+				return true;
+			};
 			if (isWebSocketUpgradeAttempt(readRawHandshake(req.rawHeaders))) {
+				if (refuseNavFraming(true)) return;
 				mUpgradeRejectedT?.inc({ reason: 'malformed_handshake' });
 				res.cork(() => {
 					res.writeStatus('400 Bad Request');
@@ -5069,6 +5099,7 @@ export async function createTestServer(options = {}) {
 			res.onAborted(() => {});
 			const atCapacity = postureLevelT() === 'siege' || !admission.hasCapacity();
 			if (!atCapacity) {
+				if (refuseNavFraming(false)) return;
 				res.cork(() => {
 					res.writeStatus('426 Upgrade Required');
 					res.writeHeader('upgrade', 'websocket');
@@ -5095,6 +5126,7 @@ export async function createTestServer(options = {}) {
 				}, '503 Service Unavailable');
 				return;
 			}
+			if (refuseNavFraming(false)) return;
 			const retryAfter = navigationRetryAfter();
 			res.cork(() => {
 				res.writeStatus('503 Service Unavailable');
