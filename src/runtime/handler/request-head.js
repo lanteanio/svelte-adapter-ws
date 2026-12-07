@@ -14,8 +14,7 @@ const LIMIT = 4096;
 const WAIT = 0;
 const TOKEN = new Uint8Array(128);
 for (const byte of Buffer.from("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", 'latin1')) TOKEN[byte] = 1;
-const PLAIN_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS', 'TRACE'].map(name => Buffer.from(name + ' /'));
-const PLAIN_VERSION = Buffer.from('HTTP/1.1\r\n');
+const PLAIN_METHODS = ['HEAD', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS', 'TRACE'].map(name => Buffer.from(name + ' /'));
 const KEEP_ALIVE = Buffer.from('keep-alive');
 const CONTENT_LENGTH = Buffer.from('content-length');
 const TRANSFER_ENCODING = Buffer.from('transfer-encoding');
@@ -62,15 +61,25 @@ export function plainHeadCount(data) {
 	let at = 0;
 	let count = 0;
 	while (at < length) {
-		let method = null;
-		for (const candidate of PLAIN_METHODS) {
-			if (data[at] === candidate[0] && startsWith(data, at, candidate)) { method = candidate; break; }
+		if (at + 5 <= length && data[at] === 71 && data[at + 1] === 69 && data[at + 2] === 84 && data[at + 3] === 32 && data[at + 4] === 47) {
+			at += 5;
+		} else {
+			let method = null;
+			for (let i = 0; i < PLAIN_METHODS.length; i++) {
+				const candidate = PLAIN_METHODS[i];
+				if (data[at] === candidate[0] && startsWith(data, at, candidate)) { method = candidate; break; }
+			}
+			if (method === null) return 0;
+			at += method.length;
 		}
-		if (method === null) return 0;
-		at += method.length;
 		while (at < length && data[at] > 32 && data[at] < 127) at++;
-		if (at === length || data[at] !== 32 || !startsWith(data, at + 1, PLAIN_VERSION)) return 0;
-		at += 1 + PLAIN_VERSION.length;
+		if (
+			at + 11 > length ||
+			data[at] !== 32 || data[at + 1] !== 72 || data[at + 2] !== 84 || data[at + 3] !== 84 ||
+			data[at + 4] !== 80 || data[at + 5] !== 47 || data[at + 6] !== 49 || data[at + 7] !== 46 ||
+			data[at + 8] !== 49 || data[at + 9] !== 13 || data[at + 10] !== 10
+		) return 0;
+		at += 11;
 		for (;;) {
 			if (at >= length) return 0;
 			if (data[at] === 13) {
@@ -161,6 +170,7 @@ export function createRequestHeadExecutor(parser, socket) {
 	let chunkDigitsEnded = false;
 	let trailerBytes = 0;
 	const originalIncoming = parser.onIncoming;
+	let incomingWrapped = true;
 	const onIncoming = function(req, keepAlive) {
 		if (current) {
 			if (currentDelValues) {
@@ -234,25 +244,48 @@ export function createRequestHeadExecutor(parser, socket) {
 		if (mode !== 'head' || pending !== null) return null;
 		if ((plain ?? plainHeadCount(data)) === 0) return null;
 		current = null;
-		closes.clear();
-		parser.onIncoming = originalIncoming;
+		if (closes.pending) closes.clear();
+		if (incomingWrapped) {
+			parser.onIncoming = originalIncoming;
+			incomingWrapped = false;
+		}
+		return executePlainHttp.call(parser, data);
+	};
+	const runPlain = (data) => {
+		current = null;
+		if (incomingWrapped) {
+			parser.onIncoming = originalIncoming;
+			incomingWrapped = false;
+		}
 		return executePlainHttp.call(parser, data);
 	};
 	return {
 		tryFast,
+		runPlain,
 		beginRead: closes.beginRead,
 		endRead: closes.endRead,
 		get boundary() { return mode === 'head' && pending === null; },
+		get plainReady() { return mode === 'head' && pending === null && !closes.pending && !closes.closed && !stopped; },
 		/** @param {number} length */
 		ownsBodyBytes(length) {
 			return (mode === 'body' || mode === 'chunk-data') && remaining >= length;
 		},
-		restore() { clearPending(); closes.clear(); if (parser.socket === socket) parser.onIncoming = originalIncoming; },
+		restore() {
+			clearPending();
+			closes.clear();
+			if (incomingWrapped && parser.socket === socket) {
+				parser.onIncoming = originalIncoming;
+				incomingWrapped = false;
+			}
+		},
 		execute(data, trailingBytes = 0) {
 			if (stopped) return data.length;
 			const fast = tryFast(data);
 			if (fast !== null) return fast;
-			parser.onIncoming = onIncoming;
+			if (!incomingWrapped) {
+				parser.onIncoming = onIncoming;
+				incomingWrapped = true;
+			}
 			let at = 0;
 			while (at < data.length) {
 				let part, consumed;

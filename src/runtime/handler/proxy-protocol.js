@@ -75,10 +75,31 @@ export function installProxyProtocolSocket(socket) {
 		else delete parser.execute;
 	};
 	parser.execute = function (data) {
-		heads.beginRead();
 		const atBoundary = pending === null && boundary && refusedBytes === 0;
+		const plainReady = atBoundary && heads.plainReady;
+		if (plainReady) {
+			const plain = plainHeadCount(data);
+			if (plain === 1) {
+				const fast = heads.runPlain(data);
+				if (this.incoming?.upgrade) restore();
+				return fast;
+			}
+			if (plain > 1) {
+				beginHttpRead(socket);
+				let parserFailed = false;
+				try {
+					const fast = heads.runPlain(data);
+					parserFailed = typeof fast !== 'number' && fast?.code !== 'HPE_CLOSED_CONNECTION';
+					if (this.incoming?.upgrade) restore();
+					return fast;
+				} finally {
+					if (!parserFailed) endHttpRead(socket);
+				}
+			}
+		}
+		heads.beginRead();
 		const headBoundary = heads.boundary;
-		const plain = atBoundary && headBoundary ? plainHeadCount(data) : 0;
+		const plain = atBoundary && headBoundary && !plainReady ? plainHeadCount(data) : 0;
 		let held = !headBoundary || plain > 1;
 		if (!held && plain === 0) {
 			const firstHead = data.indexOf(PREFIX);
@@ -203,9 +224,16 @@ function allocateReadBuffer() {
 
 /**
  * @this {any}
- * @param {Buffer} chunk
+ * @param {number} length
+ * @param {Buffer} buffer
  */
-function dispatchRead(chunk) {
+function readIntoHandler(length, buffer) {
+	const chunk = Buffer.allocUnsafe(length);
+	if (length <= 128) {
+		for (let i = 0; i < length; i++) chunk[i] = buffer[i];
+	} else {
+		buffer.copy(chunk, 0, 0, length);
+	}
 	const onData = this[DATA_HANDLER];
 	const state = this._readableState;
 	if (
@@ -232,17 +260,6 @@ function dispatchRead(chunk) {
 		return !state.ended && (state.length < state.highWaterMark || state.length === 0);
 	}
 	return this.push(chunk);
-}
-
-/**
- * @this {any}
- * @param {number} length
- * @param {Buffer} buffer
- */
-function readIntoHandler(length, buffer) {
-	const chunk = Buffer.allocUnsafe(length);
-	buffer.copy(chunk, 0, 0, length);
-	return dispatchRead.call(this, chunk);
 }
 
 /**

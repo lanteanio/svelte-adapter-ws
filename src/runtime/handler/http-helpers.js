@@ -294,7 +294,14 @@ export function missesHost(req) {
 	if (raw === undefined) return req.headers.host === undefined;
 	let seen = false;
 	for (let i = 0; i < raw.length; i += 2) {
-		if (raw[i].length !== 4 || raw[i].toLowerCase() !== 'host') continue;
+		const name = raw[i];
+		if (name.length !== 4) continue;
+		if (name !== 'Host' && name !== 'host' && (
+			(name.charCodeAt(0) | 32) !== 104 ||
+			(name.charCodeAt(1) | 32) !== 111 ||
+			(name.charCodeAt(2) | 32) !== 115 ||
+			(name.charCodeAt(3) | 32) !== 116
+		)) continue;
 		if (seen) return true;
 		seen = true;
 	}

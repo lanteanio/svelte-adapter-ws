@@ -23,6 +23,13 @@ import { addExactMount, entersExactMount, entersPlainMount } from './exact-mount
 
 // Read once: the platform does not change under a running process.
 const WINDOWS = process.platform === 'win32';
+const HEALTH_PATH_PLAIN = typeof HEALTH_CHECK_PATH === 'string' && HEALTH_CHECK_PATH.length > 0 && !HEALTH_CHECK_PATH.includes('?') && !invalidRequestTarget(HEALTH_CHECK_PATH, '');
+const READINESS_PATH_PLAIN = typeof READINESS_CHECK_PATH === 'string' && READINESS_CHECK_PATH.length > 0 && !READINESS_CHECK_PATH.includes('?') && !invalidRequestTarget(READINESS_CHECK_PATH, '');
+
+function onProbeClosed() {
+	counters.inFlightCount--;
+	requestDone();
+}
 
 // What makes the URL parser drop a segment of a raw path: a dot segment, a
 // `%2e` in any case (a dot segment spelled encoded), and the backslash a
@@ -114,6 +121,32 @@ function serveRequest(req, res) {
 	}
 
 	counters.inFlightCount++;
+	let metricsHook = counters.httpRequestHook;
+	if (metricsHook === null && (req.method === 'GET' || req.method === 'HEAD')) {
+		const rawUrl = req.url;
+		if (HEALTH_PATH_PLAIN && rawUrl === HEALTH_CHECK_PATH) {
+			onExchangeClosed(req, res, onProbeClosed);
+			if (framingRefusal(firstHeaderValue(req.rawHeaders, 'transfer-encoding') || undefined, undefined) !== null) {
+				send400(res, true);
+				return;
+			}
+			if (req.method === 'HEAD') res.setHeader('content-length', '2');
+			res.end('OK');
+			return;
+		}
+		if (READINESS_PATH_PLAIN && rawUrl === READINESS_CHECK_PATH) {
+			onExchangeClosed(req, res, onProbeClosed);
+			if (framingRefusal(firstHeaderValue(req.rawHeaders, 'transfer-encoding') || undefined, undefined) !== null) {
+				send400(res, true);
+				return;
+			}
+			const lifecycle = lifecycleState();
+			res.statusCode = lifecycle === 'ready' ? 200 : 503;
+			if (req.method === 'HEAD') res.setHeader('content-length', String(lifecycle.length));
+			res.end(lifecycle);
+			return;
+		}
+	}
 	// `responseStarted` flips once any byte of the real response has reached
 	// the wire, after which no error response can be sent; `closedByServer`
 	// marks an abort this runtime caused (a source that failed mid-body), so
@@ -126,7 +159,6 @@ function serveRequest(req, res) {
 	// made. A request routed as a WebSocket upgrade records its decision instead.
 	// Null unless a metrics registry is configured, which keeps the
 	// zero-config path at one property read and no clock call.
-	let metricsHook = counters.httpRequestHook;
 	const startedAt = metricsHook === null ? 0 : monotonicNow();
 	// The exchange's end - a finished response, a torn-down one, or a
 	// connection gone under a response node never gave a socket - is the
