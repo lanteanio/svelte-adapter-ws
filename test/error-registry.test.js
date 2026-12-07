@@ -55,8 +55,10 @@ describe('error catalog', () => {
 			`the lead checkout at ${uwsRoot} has no src/runtime/error-registry.js at ${LEAD.rev}`
 		).toBeTypeOf('string');
 		const lead = await import('data:text/javascript;base64,' + Buffer.from(leadSource).toString('base64'));
-		// Entries whose emitters are specific to the native transport or have not
-		// yet been wired into this adapter's runtime.
+		// Entries whose emitters are absent from this runtime: NATIVE_LOAD is
+		// specific to the native uWebSockets.js addon loader, and the five
+		// remaining entries belong to upstream diagnostics whose runtime
+		// features are outside this adapter's current surface.
 		const omittedLeadIds = new Set([
 			lead.ADAPTER_ERROR_IDS.NATIVE_LOAD,
 			lead.ADAPTER_ERROR_IDS.RELAY_CODEC_FAILED,
