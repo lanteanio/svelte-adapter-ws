@@ -65,9 +65,9 @@ describe('unread request bodies on keep-alive connections', () => {
 		const raw = await exchange('/ignore?read', true, 1024 * 1024);
 		expect(raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 413', 'HTTP/1.1 200']);
 	});
-	it.each(['', '?read'])('drains a streamed auth body after its answer (%s)', async (query) => {
+	it.each(['', '?read'])('drains a streamed auth body after its size refusal (%s)', async (query) => {
 		const raw = await exchange('/__ws/auth' + query, true);
-		expect(raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual([query ? 'HTTP/1.1 413' : 'HTTP/1.1 204', 'HTTP/1.1 200']);
+		expect(raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 413', 'HTTP/1.1 200']);
 		expect(raw.endsWith('OK')).toBe(true);
 	});
 });
