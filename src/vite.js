@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -42,6 +42,7 @@ import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metri
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { installAttribution } from './runtime/utils/attribution.js';
+import { devHostPolicy } from './vite-dev-host.js';
 import { canonicalizeAllowedOrigins } from './runtime/utils/origin.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
@@ -2751,6 +2752,10 @@ export default function uws(options = {}) {
 			// and aborts dev startup, which is the point: it is the same error the
 			// build raises, surfaced at the earliest moment an app can see it.
 			PINNED_ORIGIN_V = parse_origin(process.env[adapterOption.envPrefix + 'ORIGIN'] || undefined);
+			const checkDevHost = !PINNED_ORIGIN_V && ALLOWED_ORIGINS_V === 'same-origin' ? devHostPolicy(server.config) : null;
+			const bodyLimitSetting = process.env[adapterOption.envPrefix + 'BODY_SIZE_LIMIT'] ?? '512K';
+			const bodyLimit = parse_as_bytes(bodyLimitSetting);
+			if (!Number.isFinite(bodyLimit)) throw new Error(`Invalid ${adapterOption.envPrefix}BODY_SIZE_LIMIT: '${bodyLimitSetting}'`);
 			const resolvedHandler = await discoverHandler(root, server.config, adapterOption);
 
 			// Kit 3 serves routes through the runnable SSR environment. Its legacy
@@ -2877,6 +2882,11 @@ export default function uws(options = {}) {
 
 				const headers = http1Headers(req);
 
+				if (checkDevHost && !checkDevHost(headers['host'])) {
+					res.statusCode = 403;
+					res.end('Host not allowed');
+					return;
+				}
 				if (AUTH_PATH_REQUIRE_ORIGIN_V && !isAuthOriginAccepted(headers, {
 					allowedOrigins: ALLOWED_ORIGINS_V,
 					// Same ORIGIN-env pin as production. Without it the `same-origin`
@@ -2911,16 +2921,20 @@ export default function uws(options = {}) {
 
 				const overHttp2 = req.httpVersionMajor >= 2;
 				// Read body (capped at 64 KB; the hook rarely needs it).
-				const AUTH_BODY_LIMIT = 64 * 1024;
+				const AUTH_BODY_LIMIT = Math.min(64 * 1024, bodyLimit);
 				/** @type {Buffer[]} */
 				const chunks = [];
 				let total = 0;
-				let oversized = false;
-				// Answered at once, and the rest of the body is still read and
-				// dropped: an HTTP/2 stream left unread never completes.
+				// A refusal finishes the HTTP/1 connection or the individual HTTP/2 stream.
 				const answerOversized = () => {
-					oversized = true;
 					chunks.length = 0;
+					req.pause();
+					if (overHttp2) {
+						const stream = req.stream;
+						res.once('finish', () => { if (stream && !stream.destroyed) stream.close(); });
+					} else {
+						res.setHeader('connection', 'close');
+					}
 					res.statusCode = 413;
 					// Production's reason phrase; HTTP/2 carries none.
 					if (!overHttp2) res.statusMessage = 'Content Too Large';
@@ -2929,26 +2943,27 @@ export default function uws(options = {}) {
 				};
 				// A declared length past the cap is answered before the body
 				// arrives, as production answers it.
-				if (parseInt(headers['content-length'], 10) > AUTH_BODY_LIMIT) answerOversized();
+				if (parseInt(headers['content-length'], 10) > AUTH_BODY_LIMIT) {
+					answerOversized();
+					return;
+				}
 				// A client that goes away mid-body ends the read with an error. It
 				// is caught here: the middleware's promise has no one to hand a
 				// rejection to, and an unhandled one ends the dev server. Nothing
 				// answers a request whose client left, so the hook does not run
 				// for it.
 				try {
-					for await (const chunk of req) {
-						if (oversized) continue;
+					for await (const chunk of req.iterator({ destroyOnReturn: false })) {
 						total += chunk.length;
 						if (total > AUTH_BODY_LIMIT) {
 							answerOversized();
-							continue;
+							return;
 						}
 						chunks.push(chunk);
 					}
 				} catch {
 					return;
 				}
-				if (oversized) return;
 				// Over HTTP/2 a stream reset before the read began ends it empty.
 				if (req.aborted) return;
 				const bodyBuf = Buffer.concat(chunks);
@@ -3241,12 +3256,20 @@ export default function uws(options = {}) {
 						} catch { /* an unparseable target receives the same 400 */ }
 						refusedTarget = true;
 					}
+					if (!refusedTarget && req.method !== 'GET') {
+						socket.end('HTTP/1.1 405 Method Not Allowed\r\nAllow: GET\r\nConnection: close\r\n\r\n');
+						return;
+					}
 					const handshakeRefusal = refusedTarget ? 400 : webSocketHandshakeRefusal(readRawHandshake(req.rawHeaders));
 					if (handshakeRefusal !== null) {
 						socket.end(handshakeRefusal === 400
 							? 'HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Request'
 							: 'HTTP/1.1 426 Upgrade Required\r\nUpgrade: websocket\r\nSec-WebSocket-Version: ' + WEBSOCKET_VERSION +
 								'\r\nContent-Type: text/plain\r\nContent-Length: 16\r\nConnection: Upgrade, close\r\n\r\nUpgrade Required');
+						return;
+					}
+					if (!options.devSkipOriginCheck && checkDevHost && !checkDevHost(req.headers.host)) {
+						socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\nHost not allowed');
 						return;
 					}
 					// The missing-Origin branch delegates trust to an app upgrade hook.
@@ -3458,7 +3481,7 @@ export default function uws(options = {}) {
 				// Call user open handler
 				if (userHandlers.open) runOpenHook(userHandlers, wrapped, { platform: userData[WS_PLATFORM] });
 
-				ws.on('message', async (raw, isBinary) => {
+				const dispatchMessage = async (raw, isBinary) => {
 					// Convert to ArrayBuffer (matching uWS interface)
 					const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(/** @type {any} */ (raw));
 					const arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
@@ -4139,6 +4162,12 @@ export default function uws(options = {}) {
 					// type matched; otherwise undefined.
 					await handlerReady;
 					await runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
+				};
+				ws.on('message', (raw, isBinary) => {
+					dispatchMessage(raw, isBinary).catch(err => {
+						try { server.config.logger.error('[adapter-ws] WebSocket message dispatch failed: ' + diagnosticError(err).message); } catch {}
+						try { ws.close(1011, 'Message handler error'); } catch {}
+					});
 				});
 
 				const connectionHandlers = userHandlers;

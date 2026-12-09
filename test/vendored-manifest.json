@@ -2720,6 +2720,66 @@
 			{
 				"lead": "\tconst ALLOWED_ORIGINS_V = /** @type {'*' | 'same-origin' | string[]} */ (options.allowedOrigins ?? 'same-origin');",
 				"ours": "\tconst ALLOWED_ORIGINS_V = /** @type {'*' | 'same-origin' | string[]} */ (canonicalizeAllowedOrigins(options.allowedOrigins ?? 'same-origin'));"
+			},
+			{
+				"lead": "import { canonicalizeAllowedOrigins }",
+				"ours": "import { devHostPolicy } from './vite-dev-host.js';\nimport { canonicalizeAllowedOrigins }"
+			},
+			{
+				"lead": "const resolvedHandler = await discoverHandler(root, server.config, adapterOption);",
+				"ours": "const checkDevHost = !PINNED_ORIGIN_V && ALLOWED_ORIGINS_V === 'same-origin' ? devHostPolicy(server.config) : null;\n\t\t\tconst bodyLimitSetting = process.env[adapterOption.envPrefix + 'BODY_SIZE_LIMIT'] ?? '512K';\n\t\t\tconst bodyLimit = parse_as_bytes(bodyLimitSetting);\n\t\t\tif (!Number.isFinite(bodyLimit)) throw new Error(`Invalid ${adapterOption.envPrefix}BODY_SIZE_LIMIT: '${bodyLimitSetting}'`);\n\t\t\tconst resolvedHandler = await discoverHandler(root, server.config, adapterOption);"
+			},
+			{
+				"lead": "if (AUTH_PATH_REQUIRE_ORIGIN_V && !isAuthOriginAccepted(headers, {",
+				"ours": "if (checkDevHost && !checkDevHost(headers['host'])) {\n\t\t\t\t\tres.statusCode = 403;\n\t\t\t\t\tres.end('Host not allowed');\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif (AUTH_PATH_REQUIRE_ORIGIN_V && !isAuthOriginAccepted(headers, {"
+			},
+			{
+				"lead": "const AUTH_BODY_LIMIT = 64 * 1024;",
+				"ours": "const AUTH_BODY_LIMIT = Math.min(64 * 1024, bodyLimit);"
+			},
+			{
+				"lead": "let oversized = false;\n\t\t\t\t// Answered at once, and the rest of the body is still read and\n\t\t\t\t// dropped: an HTTP/2 stream left unread never completes.",
+				"ours": "// A refusal finishes the HTTP/1 connection or the individual HTTP/2 stream."
+			},
+			{
+				"lead": "oversized = true;\n\t\t\t\t\tchunks.length = 0;",
+				"ours": "chunks.length = 0;\n\t\t\t\t\treq.pause();\n\t\t\t\t\tif (overHttp2) {\n\t\t\t\t\t\tconst stream = req.stream;\n\t\t\t\t\t\tres.once('finish', () => { if (stream && !stream.destroyed) stream.close(); });\n\t\t\t\t\t} else {\n\t\t\t\t\t\tres.setHeader('connection', 'close');\n\t\t\t\t\t}"
+			},
+			{
+				"lead": "if (parseInt(headers['content-length'], 10) > AUTH_BODY_LIMIT) answerOversized();",
+				"ours": "if (parseInt(headers['content-length'], 10) > AUTH_BODY_LIMIT) {\n\t\t\t\t\tanswerOversized();\n\t\t\t\t\treturn;\n\t\t\t\t}"
+			},
+			{
+				"lead": "for await (const chunk of req) {\n\t\t\t\t\t\tif (oversized) continue;",
+				"ours": "for await (const chunk of req.iterator({ destroyOnReturn: false })) {"
+			},
+			{
+				"lead": "answerOversized();\n\t\t\t\t\t\t\tcontinue;",
+				"ours": "answerOversized();\n\t\t\t\t\t\t\treturn;"
+			},
+			{
+				"lead": "\t\t\t\tif (oversized) return;\n",
+				"ours": ""
+			},
+			{
+				"lead": "const handshakeRefusal = refusedTarget ? 400 : webSocketHandshakeRefusal",
+				"ours": "if (!refusedTarget && req.method !== 'GET') {\n\t\t\t\t\t\tsocket.end('HTTP/1.1 405 Method Not Allowed\\r\\nAllow: GET\\r\\nConnection: close\\r\\n\\r\\n');\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t\tconst handshakeRefusal = refusedTarget ? 400 : webSocketHandshakeRefusal"
+			},
+			{
+				"lead": "// The missing-Origin branch delegates trust to an app upgrade hook.",
+				"ours": "if (!options.devSkipOriginCheck && checkDevHost && !checkDevHost(req.headers.host)) {\n\t\t\t\t\t\tsocket.end('HTTP/1.1 403 Forbidden\\r\\nConnection: close\\r\\n\\r\\nHost not allowed');\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t\t// The missing-Origin branch delegates trust to an app upgrade hook."
+			},
+			{
+				"lead": "ws.on('message', async (raw, isBinary) => {",
+				"ours": "const dispatchMessage = async (raw, isBinary) => {"
+			},
+			{
+				"lead": "});\n\n\t\t\t\tconst connectionHandlers = userHandlers;",
+				"ours": "};\n\t\t\t\tws.on('message', (raw, isBinary) => {\n\t\t\t\t\tdispatchMessage(raw, isBinary).catch(err => {\n\t\t\t\t\t\ttry { server.config.logger.error('[adapter-ws] WebSocket message dispatch failed: ' + diagnosticError(err).message); } catch {}\n\t\t\t\t\t\ttry { ws.close(1011, 'Message handler error'); } catch {}\n\t\t\t\t\t});\n\t\t\t\t});\n\n\t\t\t\tconst connectionHandlers = userHandlers;"
+			},
+			{
+				"lead": "import { parse_origin, esc,",
+				"ours": "import { parse_as_bytes, parse_origin, esc,"
 			}
 		]
 	},
@@ -5977,5 +6037,26 @@
 	},
 	{
 		"file": "src/runtime/handler/response-body.js"
+	},
+	{
+		"file": "src/vite-dev-host.js",
+		"adaptations": [
+			{
+				"lead": "const host = authority.split(':', 1)[0];",
+				"ours": "const host = authority.split(':', 1)[0].toLowerCase();"
+			},
+			{
+				"lead": "return names.some(name =>",
+				"ours": "return names.some(entry => {\n\t\t\tconst name = entry.toLowerCase();\n\t\t\treturn"
+			},
+			{
+				"lead": ": host === name);",
+				"ours": "\t: host === name;\n\t\t});"
+			},
+			{
+				"lead": "\n\t\t\t? host === name.slice(1)",
+				"ours": "\n\t\t\t\t? host === name.slice(1)"
+			}
+		]
 	}
 ]

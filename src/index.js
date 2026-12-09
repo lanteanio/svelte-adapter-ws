@@ -1,3 +1,4 @@
+import { randomUuid } from './runtime/runtime.js';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1252,6 +1253,39 @@ export default function (opts = {}) {
 		supports: {
 			read: () => true,
 			instrumentation: () => true
+		},
+
+		emulate() {
+			return {
+				platform() {
+					// Vite plugin sets this when installed. Wrap with a fresh
+					// requestId per call - Kit invokes platform() once per
+					// dev request, but without access to the request itself,
+					// so X-Request-ID is not honoured in dev (production
+					// reads the header).
+					if (globalThis.__uws_dev_platform) {
+						const clone = Object.create(globalThis.__uws_dev_platform);
+						clone.requestId = randomUuid();
+						return clone;
+					}
+
+					// No Vite plugin - if WebSocket isn't configured, that's fine
+					if (!websocket) return undefined;
+
+					// WebSocket IS configured but plugin is missing - return a
+					// helpful proxy that throws only when actually used
+					const msg =
+						'WebSocket platform not available in dev. Add the Vite plugin to your vite.config.js:\n\n' +
+						"  import ws from 'svelte-adapter-ws/vite';\n" +
+						'  export default { plugins: [sveltekit(), ws()] };';
+					return new Proxy(/** @type {any} */ ({}), {
+						get(_, prop) {
+							if (typeof prop === 'symbol' || prop === 'then') return undefined;
+							throw new Error(msg);
+						}
+					});
+				}
+			};
 		}
 	};
 }

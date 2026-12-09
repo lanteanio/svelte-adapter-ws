@@ -197,6 +197,23 @@ function get(reqPath) {
 	return fetch(`http://127.0.0.1:${port}${reqPath}`);
 }
 
+it('gives each emulated Kit request its own request ID and the dev platform', () => {
+	const saved = globalThis.__uws_dev_platform;
+	const shared = { workerId: 2 };
+	try {
+		globalThis.__uws_dev_platform = shared;
+		const emulated = adapter({ websocket: {} }).emulate();
+		const a = emulated.platform();
+		const b = emulated.platform();
+		expect(Object.getPrototypeOf(a)).toBe(shared);
+		expect(a.requestId).toBeTruthy();
+		expect(a.requestId).not.toBe(b.requestId);
+	} finally {
+		if (saved === undefined) delete globalThis.__uws_dev_platform;
+		else globalThis.__uws_dev_platform = saved;
+	}
+});
+
 describe('adapter build output', () => {
 	it('emits the complete server tree', () => {
 		for (const rel of [
