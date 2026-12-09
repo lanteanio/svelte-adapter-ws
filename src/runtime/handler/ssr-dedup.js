@@ -177,7 +177,8 @@ export function responseMayBeShared(response) {
 	if ((directives & (PUBLIC | S_MAXAGE)) === 0 || (directives & (PRIVATE | NO_STORE | NO_CACHE | MALFORMED)) !== 0) return false;
 	if (headers.has('set-cookie') || headers.has('content-encoding')) return false;
 	const vary = headers.get('vary');
-	return vary === null || (listFlags(vary) & ~(ACCEPT | ACCEPT_ENCODING)) === 0;
+	// Vary lists field names. An assignment cannot name a request header.
+	return vary === null || (!vary.includes('=') && (listFlags(vary) & ~(ACCEPT | ACCEPT_ENCODING)) === 0);
 }
 
 /**

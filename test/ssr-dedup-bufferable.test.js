@@ -80,6 +80,8 @@ describe('responseMayBeShared', () => {
 		expect(shared({ 'cache-control': 'public', vary: 'accept, x-tenant' })).toBe(false);
 		expect(shared({ 'cache-control': 'public', vary: '*' })).toBe(false);
 		expect(shared({ 'cache-control': 'public', vary: 'Accept-Language' })).toBe(false);
+		expect(shared({ 'cache-control': 'public', vary: 'Accept=media' })).toBe(false);
+		expect(shared({ 'cache-control': 'public', vary: 'Accept, Accept-Encoding="gzip"' })).toBe(false);
 	});
 });
 

@@ -898,6 +898,10 @@
 			{
 				"lead": "\t\ti++;\n\t}\n\treturn flags;",
 				"ours": "\t\t// Only well-formed affirmative directives can grant sharing. Negative\n\t\t// directives still count regardless of their argument.\n\t\tconst publicWithArgument = member === PUBLIC && argStart !== -1;\n\t\tconst invalidSharedAge = member === S_MAXAGE && (argStart === -1 || !isDeltaSeconds(value, argStart, i));\n\t\tif (!publicWithArgument && !invalidSharedAge) flags |= member;\n\t\ti++;\n\t}\n\treturn flags;"
+			},
+			{
+				"lead": "\treturn vary === null || (listFlags(vary) & ~(ACCEPT | ACCEPT_ENCODING)) === 0;",
+				"ours": "\t// Vary lists field names. An assignment cannot name a request header.\n\treturn vary === null || (!vary.includes('=') && (listFlags(vary) & ~(ACCEPT | ACCEPT_ENCODING)) === 0);"
 			}
 		]
 	},
@@ -1083,6 +1087,10 @@
 			{
 				"lead": "\tit('reads whole member names only', () => {",
 				"ours": "\tit('requires valid arguments for affirmative cache-control directives', () => {\n\t\tfor (const value of ['s-maxage', 's-maxage=', 's-maxage=-1', 's-maxage=2.5', 's-maxage=\"10s\"', 'public=1']) {\n\t\t\texpect(shared({ 'cache-control': value }), value).toBe(false);\n\t\t}\n\t\tfor (const value of ['s-maxage=0', 'S-Maxage=\"60\"', 's-maxage=10 , max-age=3']) {\n\t\t\texpect(shared({ 'cache-control': value }), value).toBe(true);\n\t\t}\n\t\texpect(shared({ 'cache-control': 's-maxage=\"60\", private' })).toBe(false);\n\t});\n\tit('reads whole member names only', () => {"
+			},
+			{
+				"lead": "\t\texpect(shared({ 'cache-control': 'public', vary: 'Accept-Language' })).toBe(false);",
+				"ours": "\t\texpect(shared({ 'cache-control': 'public', vary: 'Accept-Language' })).toBe(false);\n\t\texpect(shared({ 'cache-control': 'public', vary: 'Accept=media' })).toBe(false);\n\t\texpect(shared({ 'cache-control': 'public', vary: 'Accept, Accept-Encoding=\"gzip\"' })).toBe(false);"
 			}
 		]
 	},
@@ -1574,7 +1582,7 @@
 		"adaptations": [
 			{
 				"lead": "\tif (entry.includes('?') || entry.includes('#') || entry.includes('@')) return entry;",
-				"ours": "\t// URL normalizes dot segments, backslashes and some malformed schemes.\n\t// Only normalize a raw authority, with at most its optional trailing slash.\n\tif (!/^https?:\\/\\/[^/?#@\\s\\\\]+\\/?$/i.test(entry)) return entry;"
+				"ours": "\t// URL normalizes dot segments, backslashes and some malformed schemes.\n\t// Only normalize a raw authority, with at most its optional trailing slash.\n\tif (!/^https?:\\/\\/[^/?#@\\s\\\\\\x00-\\x1f\\x7f]+\\/?$/i.test(entry)) return entry;"
 			}
 		]
 	},
@@ -6193,7 +6201,7 @@
 		"adaptations": [
 			{
 				"lead": "\t\t\t'https://example.com/subpath',",
-				"ours": "\t\t\t'https://example.com/subpath',\n\t\t\t'https://example.com/section/..',\n\t\t\t'https://example.com/%2e',\n\t\t\t'https://example.com\\\\',\n\t\t\t'https:example.com',\n\t\t\t' https://example.com',"
+				"ours": "\t\t\t'https://example.com/subpath',\n\t\t\t'https://example.com/section/..',\n\t\t\t'https://example.com/%2e',\n\t\t\t'https://example.com\\\\',\n\t\t\t'https:example.com',\n\t\t\t' https://example.com',\n\t\t\t'https://example.com' + String.fromCharCode(0),\n\t\t\t'https://example.com' + String.fromCharCode(31),"
 			}
 		]
 	},

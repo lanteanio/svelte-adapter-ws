@@ -40,6 +40,8 @@ describe('canonicalizeAllowedOrigins', () => {
 			'https://example.com\\',
 			'https:example.com',
 			' https://example.com',
+			'https://example.com' + String.fromCharCode(0),
+			'https://example.com' + String.fromCharCode(31),
 			'https://user:pass@example.com',
 			'https://example.com?q=1',
 			'https://example.com?',

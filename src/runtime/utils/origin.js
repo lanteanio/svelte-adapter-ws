@@ -28,7 +28,7 @@ function canonicalizeOriginEntry(entry) {
 	if (typeof entry !== 'string') return entry;
 	// URL normalizes dot segments, backslashes and some malformed schemes.
 	// Only normalize a raw authority, with at most its optional trailing slash.
-	if (!/^https?:\/\/[^/?#@\s\\]+\/?$/i.test(entry)) return entry;
+	if (!/^https?:\/\/[^/?#@\s\\\x00-\x1f\x7f]+\/?$/i.test(entry)) return entry;
 	try {
 		const parsed = new URL(entry);
 		if (
