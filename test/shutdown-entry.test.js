@@ -264,10 +264,14 @@ describe('the entry under a stop signal', () => {
 	}, 60000);
 
 	it('leaves the rotation on a signal that lands while the server module is still evaluating', async () => {
-		// The server bundle takes 1500ms to evaluate; the signal lands at 300ms,
-		// before the handler module - and with it the lifecycle state - exists.
+		// Hold module evaluation until the stop signal. The parent waits for this
+		// phase, including on hosts where starting the child takes several seconds.
 		const SLOW_SERVER = `
-await new Promise((r) => setTimeout(r, 1500));
+await new Promise(resolve => {
+	process.stdin.ref();
+	process.once('SIGTERM', () => { process.stdin.unref(); resolve(); });
+	console.log('SERVER MODULE EVALUATING');
+});
 console.log('SERVER MODULE EVALUATED');
 export class Server {
 	constructor(manifest) {}
@@ -279,13 +283,15 @@ export class Server {
 		linkPackages(payload);
 		const entry = writeWrapper(payload.dir);
 		const port = await freePort();
-		const { proc, output } = startEntry(entry, { PORT: String(port), SHUTDOWN_TIMEOUT: '5' }, () => false);
+		const { proc, output, ready } = startEntry(entry, { PORT: String(port), SHUTDOWN_TIMEOUT: '5' },
+			text => text.includes('SERVER MODULE EVALUATING'));
 
-		await sleep(300);
+		expect(await ready, output.text).toBe(true);
 		expect(output.text, 'the signal must land before the server module evaluated').not.toContain('SERVER MODULE EVALUATED');
+		const exited = whenExited(proc, 20000);
 		requestShutdown(proc);
 
-		const code = await whenExited(proc, 20000);
+		const code = await exited;
 		expect(code, `the entry did not exit cleanly.\n--- server output ---\n${output.text}`).toBe(0);
 		expect(output.text).toContain('SERVER MODULE EVALUATED');
 		// The drain was announced once the state existed, and the boot that
