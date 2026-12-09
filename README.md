@@ -660,8 +660,8 @@ remains disabled unless explicitly enabled.
 
 Deferred response streams flush their first ready bytes without waiting for
 later producer work. Ready finite bodies retain length framing and compression.
-Streams waiting for later data use chunked framing without shared rendering
-or compression. Socket disconnects cancel and release response readers even
+Streams waiting for later data preserve a valid declared length or use
+chunked framing. They bypass shared rendering and compression. Socket disconnects cancel and release response readers even
 after a POST body has finished.
 
 ### Metrics
@@ -1119,12 +1119,12 @@ HTTP/2 and the entire observability ecosystem
    for BREACH protection. It applies a
    default `x-content-type-options: nosniff` fill, and the family
    duplicate-header policy (repeated singleton headers are refused, proxy
-   identity headers keep their last line). Answers are framed by what the
-   runtime writes, not by what the Response declares: a body that ends after
-   its first chunk carries its real length, as does one the dedup leader read
-   whole under its cap, one that keeps coming goes out chunked, a HEAD takes
-   the length the app declared, and a 204 or 304 carries only the length
-   RFC 9110 8.6 allows. Health and readiness probes
+   identity headers keep their last line). SSR preserves a valid application-declared Content-Length on an
+   uncompressed body. It verifies the final byte against the end of the stream
+   and closes the connection if the body and declared length disagree. Without
+   a declared length, a body read whole carries its measured length and a
+   deferred stream uses chunked framing. HEAD, 204 and 304 responses follow
+   the bodyless rules in RFC 9110 §8.6. Health and readiness probes
    answering GET and HEAD, readiness-gated SSR warmup, `ADDRESS_HEADER`/`TRUSTED_PROXIES` client-IP
    resolution and a managed drain of in-flight requests are in. Each SSR
    and admin request's `request.signal` aborts when its client disconnects

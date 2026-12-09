@@ -115,8 +115,10 @@ export class Server {
 		// A slow render with a refused header, which concurrent anonymous GETs share.
 		if (p === '/refused-shared') {
 			globalThis.__refusedRenders = (globalThis.__refusedRenders || 0) + 1;
+			const shared = { ...text, 'cache-control': 'public' };
+			if (globalThis.__refusedRenders === 1) return new Response('warm', { headers: shared });
 			await new Promise((r) => setTimeout(r, 150));
-			return new Response('x', { headers: { ...text, 'x-app': 'leak', 'x-bad': 'a' + String.fromCharCode(127) + 'b' } });
+			return new Response('x', { headers: { ...shared, 'x-app': 'leak', 'x-bad': 'a' + String.fromCharCode(127) + 'b' } });
 		}
 		if (p === '/refused-renders') return new Response(String(globalThis.__refusedRenders || 0), { headers: text });
 		if (p === '/locked') {
@@ -880,12 +882,18 @@ afterAll(async () => {
 	}
 });
 
-describe('the SSR writer frames what it was handed, never what the Response declared', () => {
-	it('writes a single-chunk body with its real length', async () => {
-		expectLengthFramed(await pipeline(open.rt.port, [['GET /misdeclared HTTP/1.1'], OK]), {
-			status: '200',
-			body: 'twelve bytes'
-		});
+describe('SSR response framing', () => {
+	it('closes a response whose body ends before the declared length', async () => {
+		const answer = await exchange(
+			(onConnect) => net.connect(open.rt.port, '127.0.0.1', onConnect),
+			['GET /misdeclared HTTP/1.1', 'Host: 127.0.0.1']
+		);
+		const first = splitFirst(answer.buffer);
+		expect(first.status).toBe('HTTP/1.1 200 OK');
+		expect(header(first.lines, 'content-length')).toEqual(['999']);
+		expect(header(first.lines, 'transfer-encoding')).toEqual([]);
+		expect(first.rest).toBe('twelve bytes');
+		expect(answer.how).toBe('end');
 	});
 
 	it('writes an empty stream as a zero length', async () => {
@@ -895,17 +903,11 @@ describe('the SSR writer frames what it was handed, never what the Response decl
 		});
 	});
 
-	it('streams a body that keeps coming as chunked, dropping its declared length', async () => {
-		const first = splitFirst(await pipeline(open.rt.port, [['GET /streamed HTTP/1.1'], OK]));
-		expect(first.status).toContain('200');
-		expect(header(first.lines, 'content-length')).toEqual([]);
-		expect(header(first.lines, 'transfer-encoding')).toEqual(['chunked']);
-		const end = first.rest.indexOf('0\r\n\r\n');
-		expect(end).toBeGreaterThan(0);
-		const decoded = first.rest.slice(0, end).split('\r\n').filter((_, i) => i % 2 === 1).join('');
-		expect(decoded).toBe('first|second');
-		const next = first.rest.slice(end + 5);
-		expect(next.startsWith('HTTP/1.1 200'), FOLLOWER + JSON.stringify(next.slice(0, 40))).toBe(true);
+	it('preserves a declared length across asynchronous chunks', async () => {
+		expectLengthFramed(await pipeline(open.rt.port, [['GET /streamed HTTP/1.1'], OK]), {
+			status: '200',
+			body: 'first|second'
+		});
 	});
 
 	it('names zero for a bodyless GET that declared a length, and the declared length for its HEAD', async () => {
@@ -968,6 +970,7 @@ describe('the SSR writer frames what it was handed, never what the Response decl
 
 	it('answers each request sharing one render the same way, each with its own id and event', async () => {
 		const renders = async () => Number(splitFirst(await pipeline(open.rt.port, [['GET /refused-renders HTTP/1.1']])).rest);
+		expectLengthFramed(await pipeline(open.rt.port, [['GET /refused-shared HTTP/1.1'], OK]), { status: '200', body: 'warm' });
 		const before = await renders();
 		const { result, failures } = await withSsrFailures(() => Promise.all([0, 1, 2].map(() =>
 			pipeline(open.rt.port, [['GET /refused-shared HTTP/1.1'], OK]))));
@@ -1131,11 +1134,25 @@ describe('the SSR writer frames what it was handed, never what the Response decl
 		expect(pulls, 'the writer waited on the socket').toBeLessThan(400);
 	});
 
+	it('closes an interrupted length-framed stream after its last delivered byte', async () => {
+		const { result, failures } = await withSsrFailures(() => exchange(
+			(onConnect) => net.connect(open.rt.port, '127.0.0.1', onConnect),
+			['GET /fail-mid HTTP/1.1', 'Host: 127.0.0.1', 'Cookie: s=1']
+		));
+		const first = splitFirst(result.buffer);
+		expect(first.status).toBe('HTTP/1.1 200 OK');
+		expect(header(first.lines, 'content-length')).toEqual(['18']);
+		expect(header(first.lines, 'transfer-encoding')).toEqual([]);
+		expect(first.rest).toBe('part1|part2|');
+		expect(result.how).toBe('end');
+		expect(failures).toHaveLength(1);
+	});
+
 	it('cuts a chunked body that fails in a later turn after the bytes written before it, before its terminal chunk', async () => {
 		// Written in a turn after the request's own, each chunk left when its
 		// write did, so the client keeps every byte sent before the failure;
 		// the cut leaves out the terminal chunk, and the close is a plain one.
-		for (const [target, sent] of [['/fail-mid', ['part1|']], ['/first-late-fail-third', ['part1|', 'part2|']], ['/first-late-refuse-third', ['part1|', 'part2|']]]) {
+		for (const [target, sent] of [['/first-late-fail-third', ['part1|', 'part2|']], ['/first-late-refuse-third', ['part1|', 'part2|']]]) {
 			delete /** @type {any} */ (globalThis).__fafRefuseCancelled;
 			const { result: chunked, failures } = await withSsrFailures(() => exchange(
 				(onConnect) => net.connect(open.rt.port, '127.0.0.1', onConnect),
@@ -1910,7 +1927,14 @@ describe('a body that fails mid-stream over TLS', () => {
 			(onConnect) => tls.connect({ host: '127.0.0.1', port: secure.rt.port, rejectUnauthorized: false }, onConnect),
 			[`GET ${target} HTTP/1.1`, 'Host: 127.0.0.1', 'Cookie: s=1']
 		);
-		for (const target of ['/fail-mid', '/first-late-fail-third', '/first-late-refuse-third']) {
+		const interrupted = await ask('/fail-mid');
+		const fixed = splitFirst(interrupted.buffer);
+		expect(fixed.status).toBe('HTTP/1.1 200 OK');
+		expect(header(fixed.lines, 'content-length')).toEqual(['18']);
+		expect(header(fixed.lines, 'transfer-encoding')).toEqual([]);
+		expect(fixed.rest).toBe('part1|part2|');
+		expect(interrupted.how).toBe('end');
+		for (const target of ['/first-late-fail-third', '/first-late-refuse-third']) {
 			delete /** @type {any} */ (globalThis).__fafRefuseCancelled;
 			const answer = await ask(target);
 			const first = splitFirst(answer.buffer);
@@ -1920,7 +1944,7 @@ describe('a body that fails mid-stream over TLS', () => {
 			expect(header(first.lines, 'transfer-encoding'), target).toEqual(['chunked']);
 			expect(answer.buffer.endsWith('0\r\n\r\n'), target + ': no terminal chunk').toBe(false);
 			expect(answer.how, target + ' is closed, not left open').not.toBe('timeout');
-			if (target !== '/fail-mid') expect(first.rest, target).toContain('part2|');
+			expect(first.rest, target).toContain('part2|');
 			if (target === '/first-late-refuse-third') {
 				expect(/** @type {any} */ (globalThis).__fafRefuseCancelled, target + ': the refused source was cancelled').toBe(true);
 			}
