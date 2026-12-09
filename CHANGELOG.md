@@ -498,6 +498,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicitly public responses. Requests with credentials, ranges, preconditions
   or cache bypass directives render independently.
 
+- SSR, WebSocket upgrade and auth resolve forwarded addresses through the
+  configured trusted proxy chain. Alternate IPv4-mapped IPv6 spellings and
+  ephemeral ports now count toward the same client rate limit.
+
 - Relayed publishes whose topic, event or codec capability is longer than 65535
   UTF-8 bytes are refused at the sending worker on both relay transports and
   reported as `cluster-relay.frame-refused`. The refusal covers the coalesced

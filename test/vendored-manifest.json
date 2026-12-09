@@ -937,6 +937,9 @@
 		"file": "test/fixture/src/hooks.ws.publish-jitter.js"
 	},
 	{
+		"file": "test/ip-normalization-security.test.js"
+	},
+	{
 		"file": "test/prefix-subscribe-gate.test.js",
 		"adaptations": [
 			{
@@ -1374,8 +1377,8 @@
 				"ours": " * IPv4-in-IPv6 to defeat smuggling - is\n * `svelte-adapter-ws/safe-url`, and there is intentionally one copy of that"
 			},
 			{
-				"lead": " * back (`getRemoteAddressAsText`), which is OS-produced and never",
-				"ours": " * back (`socket.remoteAddress`), which is OS-produced and never"
+				"lead": "back (`getRemoteAddressAsText`), including",
+				"ours": "back (`socket.remoteAddress`), including"
 			}
 		]
 	},
@@ -1584,10 +1587,6 @@
 		"file": "src/runtime/utils/trusted-proxies.js",
 		"adaptations": [
 			{
-				"lead": " * `ADDRESS_HEADER` (and the PROXY-protocol address) name the *claimed* client\n * address; whether that claim is believable depends on who the direct socket\n * peer is. `TRUSTED_PROXIES` is the opt-in allowlist of peers (IPs or CIDRs)\n * whose claims are honored. When it is unset, header trust is unconditional\n * (the historical behavior); when set, a claim arriving from a peer outside\n * the list is ignored and the socket address is used instead, so a client\n * that can reach the listener directly cannot spoof its rate-limit identity\n * or `getClientAddress()`.\n",
-				"ours": " * `ADDRESS_HEADER` names the *claimed* client address; whether that claim is\n * believable depends on who the direct socket peer is. `TRUSTED_PROXIES` is\n * the opt-in allowlist of peers (IPs or CIDRs) whose claims are honored. When\n * it is unset, header trust is unconditional (the historical behavior); when\n * set, a claim arriving from a peer outside the list is ignored and the\n * socket address is used instead, so a client that can reach the listener\n * directly cannot spoof its rate-limit identity or `getClientAddress()`.\n"
-			},
-			{
 				"lead": " * This module is pure (no env, no uWS import) so it is unit-testable;\n",
 				"ours": " * This module is pure (no env, no server import) so it is unit-testable;\n"
 			},
@@ -1596,16 +1595,8 @@
 				"ours": " * the entry's lifetime. Concatenating and re-slicing forces a fresh, compact\n * backing string, so what survives is the address and nothing else.\n"
 			},
 			{
-				"lead": " * The returned function keeps the historical contract: it returns a usable\n * address string on ANY input so rate limiting and userData injection never\n * receive undefined. `rawIp` is the effective transport address (the\n * PROXY-protocol address when that is configured and trusted, else the\n * socket peer); `directIp` is always the socket peer - header trust is\n * decided on who actually connected, never on a forwarded claim.\n",
-				"ours": " * The returned function keeps the family contract: it returns a usable\n * address string on ANY input so rate limiting and connection tagging never\n * receive undefined. `rawIp` is the effective transport address; `directIp`\n * is always the socket peer - header trust is decided on who actually\n * connected, never on a forwarded claim.\n"
-			},
-			{
 				"lead": "\t\t\t//\n\t\t\t// This branch used to answer `rawIp` for anything over the bound, which\n\t\t\t// is the behaviour the comment below this block argues is unacceptable\n\t\t\t// for the other headers: it merges every client behind one proxy into a\n\t\t\t// single rate-limit identity, and a client that can pad the header can\n\t\t\t// therefore force that merge on demand.\n\t\t\t//\n\t\t\t// The tail is the part to keep. Every hop APPENDS to X-Forwarded-For, so\n\t\t\t// the rightmost addresses are the ones infrastructure added and the\n\t\t\t// leftmost is the only region a client controls - which is also why\n\t\t\t// `xffDepth` counts from the right. Cutting the head keeps exactly the\n\t\t\t// addresses the depth selects while bounding the work, where cutting the\n\t\t\t// tail would throw away the only trustworthy end.\n",
 				"ours": "\t\t\t// Every hop APPENDS to X-Forwarded-For, so the rightmost addresses\n\t\t\t// are the ones infrastructure added and the leftmost is the only\n\t\t\t// region a client controls - which is also why `xffDepth` counts\n\t\t\t// from the right. Cutting the head keeps exactly the addresses the\n\t\t\t// depth selects while bounding the work; cutting the tail would\n\t\t\t// throw away the only trustworthy end. Falling back to the socket\n\t\t\t// address instead would merge every client behind one proxy into a\n\t\t\t// single rate-limit identity, on demand for any client that can\n\t\t\t// pad the header.\n"
-			},
-			{
-				"lead": "\t\t\t// A DEPTH OVERFLOW still answers the socket peer, and that is not the\n\t\t\t// merge the paragraph above removes.\n\t\t\t//\n\t\t\t// The route into this branch that ordinary infrastructure could take is\n\t\t\t// gone. A proxy emitting one X-Forwarded-For LINE per hop used to arrive\n\t\t\t// with a single address, because header collection kept the last line\n\t\t\t// and dropped the rest, so a correctly configured two-hop deployment\n\t\t\t// landed here and merged. Collection joins repeated lines now, and the\n\t\t\t// depth finds the hops it was configured for.\n\t\t\t//\n\t\t\t// What is left is a chain SHORTER than the configured hop count, which a\n\t\t\t// client cannot manufacture - every hop only appends. Either the request\n\t\t\t// did not traverse the configured chain (it reached the origin directly,\n\t\t\t// or through a hop that does not append), in which case the socket peer\n\t\t\t// IS the client and nothing is merged; or the configured depth names\n\t\t\t// more hops than exist. The only alternative for that second case is the\n\t\t\t// leftmost surviving address, and that one is client-authored by\n\t\t\t// construction - the first hop appends to whatever the client sent - so\n\t\t\t// it would let any client choose its own rate-limit identity, a victim's\n\t\t\t// included. An accidental merge under a misconfiguration is the smaller\n\t\t\t// harm than a targeted one available on demand.\n",
-				"ours": "\t\t\t// A chain SHORTER than the configured hop count answers the socket\n\t\t\t// peer: either the request did not traverse the configured chain\n\t\t\t// (the socket peer IS the client), or the depth names more hops\n\t\t\t// than exist - and the only alternative, the leftmost surviving\n\t\t\t// address, is client-authored by construction, which would let any\n\t\t\t// client choose its own rate-limit identity.\n"
 			},
 			{
 				"lead": "\t\t// THIS BRANCH REQUIRES A SINGLE HEADER LINE, and gets one. Every\n\t\t// configured address header EXCEPT the literal `x-forwarded-for` reaches\n\t\t// here - including names that chain by grammar, such as `forwarded`,\n\t\t// `via` and `x-original-forwarded-for` - and header collection puts\n\t\t// exactly those in the last-line-wins class rather than joining their\n\t\t// repeats (utils/request-headers.js keys that class off the configured\n\t\t// name, not off the grammar). Widening the comparison above therefore\n\t\t// requires widening RESOLVER_CHAIN_HEADER in the same change, or this\n\t\t// branch starts receiving joined values again. The requirement is not\n\t\t// cosmetic. A proxy that APPENDS\n\t\t// rather than overwrites arrives as two lines, and a joined\n\t\t// \"<client's 130 bytes of padding>, 203.0.113.5\" is both over the bound\n\t\t// below and leading-truncated - so the resolved address, the rate-limit\n\t\t// key and `getClientAddress()` would all be entirely client-authored,\n\t\t// which is the opposite of what naming a trusted proxy header is for.\n\t\t// A collector that ever comma-joins a configured ADDRESS_HEADER hands\n\t\t// this branch that value.\n\t\t//\n\t\t// TRUNCATE an over-long value; do NOT fall back to the socket address.\n\t\t//\n\t\t// Nothing bounded the non-XFF headers (`x-real-ip`, `cf-connecting-ip`,\n\t\t// `true-client-ip`, ...), so a client could name itself with kilobytes\n\t\t// and have that string become a rate-limit identity. But answering\n\t\t// `rawIp` for anything over the bound MERGES every client behind one\n\t\t// proxy into a single identity, and some of these headers legitimately\n\t\t// CHAIN: `x-original-forwarded-for` (ingress-nginx, the GCP external LB)\n\t\t// and RFC 7239 `Forwarded` carry every hop, so three IPv6 hops already\n\t\t// reach ~121 characters. Measured, thirty distinct clients behind such a\n\t\t// header collapsed to one bucket and two thirds of their upgrades were\n\t\t// refused. The limiter states the rule this broke: merging distinct\n\t\t// clients is a far worse error than failing to merge one client's\n\t\t// addresses.\n\t\t//\n\t\t// Truncation keeps the LEADING address, which is the client's, so\n\t\t// distinct clients stay distinct while the stored value stays bounded.\n\t\t// Only this branch detaches, and only when it slices: below the bound\n\t\t// the header value is already a standalone string from the uWS binding\n\t\t// (`request.js` builds it per key), so detaching it there would copy for\n\t\t// no reason on every single request.\n",

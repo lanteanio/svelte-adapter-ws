@@ -76,7 +76,7 @@ export const body_size_limit = parse_as_bytes(env('BODY_SIZE_LIMIT', '512K'));
  * this set; a claim from any other peer is ignored (the socket address is
  * used) with a one-shot warning. Unset keeps the trust-verbatim behavior.
  */
-export const trusted_proxies = createTrustedProxyMatcher(env('TRUSTED_PROXIES', ''));
+export const trusted_proxies = createTrustedProxyMatcher(env('TRUSTED_PROXIES', ''), ENV_PREFIX + 'TRUSTED_PROXIES');
 
 /** Opt in to the PROXY v2 source address, gated by TRUSTED_PROXIES when set. */
 export const proxy_protocol = env('PROXY_PROTOCOL', '') === '1';
@@ -89,7 +89,7 @@ export function resolveTransportAddress(socket, direct) {
 	if (!proxy_protocol) return direct;
 	const claimed = proxiedAddress(socket);
 	if (trusted_proxies && !trusted_proxies.match(direct)) {
-		if (claimed) warnUntrustedClaim(direct, 'PROXY-protocol');
+		if (claimed) warnUntrustedClaim('socket peer', 'PROXY-protocol');
 		return direct;
 	}
 	return claimed || direct;
@@ -113,18 +113,14 @@ export const reconnect_dispersal_ms = Number.isFinite(_reconnect_dispersal_raw) 
 export const wsDebug = WS_ENABLED && env('WS_DEBUG', '') === '1';
 
 let warnedUntrustedClaim = false;
-/**
- * One-shot warning for an address claim arriving from an untrusted peer.
- * @param {string} directIp
- * @param {string} kind
- */
-export function warnUntrustedClaim(directIp, kind) {
+/** @param {string} hop @param {string} kind */
+function warnUntrustedClaim(hop, kind) {
 	if (warnedUntrustedClaim) return;
 	warnedUntrustedClaim = true;
 	console.warn(
-		`[svelte-adapter-ws] Ignored a ${kind} client-address claim from untrusted peer ${directIp}: ` +
-		`the peer is not in ${ENV_PREFIX}TRUSTED_PROXIES, so the socket address was used instead. ` +
-		`If this peer is a legitimate proxy, add its address (or CIDR range) to ${ENV_PREFIX}TRUSTED_PROXIES.`
+		`[svelte-adapter-ws] Ignored the ${kind} client-address claim from an untrusted peer. ` +
+		`The ${hop} is not in ${ENV_PREFIX}TRUSTED_PROXIES. ` +
+		`If this hop is an authorized proxy, add its address or CIDR range to ${ENV_PREFIX}TRUSTED_PROXIES.`
 	);
 }
 
@@ -139,7 +135,7 @@ export const resolveClientIp = createClientIpResolver({
 	addressHeader: address_header,
 	xffDepth: xff_depth,
 	matcher: trusted_proxies,
-	onUntrusted: (directIp) => warnUntrustedClaim(directIp, `${address_header} header`)
+	onUntrusted: (_address, hop) => warnUntrustedClaim(hop, `${address_header} header`)
 });
 
 /** Where `get_origin` reads the origin from. Default scheme: 'https' with native TLS. */

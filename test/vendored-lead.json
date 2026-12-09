@@ -377,6 +377,10 @@
 		"test/ssr-dedup-bufferable.test.js": "9ca06625",
 		"src/upgrade-response.js": "5e56da6b",
 		"test/fixture/src/hooks.ws.crlf.js": "5e56da6b",
-		"src/build-config.js": "41c7f2df"
+		"src/build-config.js": "41c7f2df",
+		"src/runtime/utils/address.js": "cde1f765",
+		"src/runtime/utils/rate-limiter.js": "cde1f765",
+		"src/runtime/utils/trusted-proxies.js": "cde1f765",
+		"test/ip-normalization-security.test.js": "cde1f765"
 	}
 }

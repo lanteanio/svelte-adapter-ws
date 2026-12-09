@@ -993,7 +993,7 @@ keeps using `ORIGIN`.
 | `CANONICAL_HOST_ALIASES` | _(disabled)_ | Comma-separated host authorities redirected to `ORIGIN` with 308 before static, prerendered and SSR handling. Example: `www.example.com,preview.example.com:8443`. Matching ignores case and preserves explicit ports; no wildcards. `ORIGIN` must be an HTTP(S) origin without credentials, path, query or fragment and cannot be listed as an alias. |
 | `PROTOCOL_HEADER` / `HOST_HEADER` / `PORT_HEADER` | - | Proxy identity headers when `ORIGIN` is not pinned. Without `ORIGIN`, the URL your app, your `admin()` handler and your `authenticate` hook see is built from these or from the `Host` header, and each must be what it names: a host name, IPv4 address or bracketed IPv6 address with an optional port, a port number, and `http` or `https`. Anything else is answered `400` before your code runs, and a refused configured header prints one warning naming it. |
 | `ADDRESS_HEADER` / `XFF_DEPTH` | - / `1` | Client IP resolution behind proxies. |
-| `TRUSTED_PROXIES` | - | CIDR allowlist; identity headers from peers outside it are ignored. |
+| `TRUSTED_PROXIES` | - | CIDR allowlist for the socket peer, PROXY v2 source, and intermediate X-Forwarded-For hops. |
 | `BODY_SIZE_LIMIT` | `512K` | Request body cap (413 above it). |
 | `SHUTDOWN_TIMEOUT` | `30` | Seconds for the WHOLE teardown sequence - app shutdown hooks, the WebSocket drain, then the HTTP in-flight drain share this one budget; `0` removes it (live WebSockets still drain within 30s - a socket never ends on its own), so a hook that never settles holds the process until a second stop signal or the supervisor forces it to exit. A request still open when it runs out has its `request.signal` aborted before it is dropped. |
 | `SHUTDOWN_DELAY_MS` | `0` | Readiness-flip lead time for balancers that poll. |
@@ -1138,6 +1138,8 @@ HTTP/2 and the entire observability ecosystem
    uses the socket peer. The maximum preamble payload is 2048 bytes, including
    optional TLVs. When `TRUSTED_PROXIES` is set, the PROXY-enabled listener
    closes connections from peers outside the allowlist.
+   Forwarded addresses also require a trusted PROXY source. Resolution walks
+   X-Forwarded-For from the right and stops at the first unlisted hop.
 
 3. **JSON realtime**: the upgrade path with async admission, origin
    policy, per-IP rate limiting, upgrade timeout and validated custom 101

@@ -82,7 +82,7 @@ describe('PROXY protocol on the production transport', () => {
 		expect(await exchange(rt, [])).toBe('');
 	});
 	it('honors a trusted forwarded header after the transport substitution', async () => {
-		const rt = await boot({ PROXY_PROTOCOL: '1', TRUSTED_PROXIES: '127.0.0.1', ADDRESS_HEADER: 'x-forwarded-for', XFF_DEPTH: '2' });
+		const rt = await boot({ PROXY_PROTOCOL: '1', TRUSTED_PROXIES: '127.0.0.1, 203.0.113.99, 10.0.0.2', ADDRESS_HEADER: 'x-forwarded-for', XFF_DEPTH: '2' });
 		expect(bodies(await exchange(rt, [Buffer.concat([frame(), get('X-Forwarded-For: 198.51.100.8, 10.0.0.2\r\n')])]))[0].ip).toBe('198.51.100.8');
 	});
 	it('accepts fragmented IPv6 metadata in native address spelling', async () => {

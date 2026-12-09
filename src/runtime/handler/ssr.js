@@ -6,7 +6,8 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId } from '../utils/request-id.js';
 import { randomUuid, setTimer, clearTimer } from '../runtime.js';
 import { PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, stageHeaders, assertResponseStatus } from './http-helpers.js';
-import { origin, address_header, xff_depth, body_size_limit, get_origin, trusted_proxies, warnUntrustedClaim } from './config.js';
+import { untrustedHop } from '../utils/trusted-proxies.js';
+import { origin, address_header, body_size_limit, get_origin, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
 import { inOwnTurn, releaseTurnIfFull } from './http-helpers.js';
@@ -683,37 +684,12 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 		// the closure captures the full set of proxy variables.
 		const getClientAddress = address_header
 			? () => {
-				// Trusted-proxy gate: a header claim from a peer outside
-				// TRUSTED_PROXIES is ignored, not an error - the request is a
-				// direct client, and its socket address IS its address.
-				if (trusted_proxies && !trusted_proxies.match(directAddress)) {
-					warnUntrustedClaim(directAddress, `${address_header} header`);
-					return remoteAddress;
-				}
-				if (!(address_header in headers)) {
+				if (!(address_header in headers) && untrustedHop(trusted_proxies, remoteAddress, directAddress) === null) {
 					throw new Error(
 						`Address header was specified with ${ENV_PREFIX + 'ADDRESS_HEADER'}=${address_header} but is absent from request`
 					);
 				}
-
-				const value = headers[address_header] || '';
-
-				if (address_header === 'x-forwarded-for') {
-					// Reject absurdly long XFF headers (max ~8KB)
-					if (value.length > 8192) {
-						throw new Error('X-Forwarded-For header too large');
-					}
-					const addresses = value.split(',');
-
-					if (xff_depth > addresses.length) {
-						throw new Error(
-							`${ENV_PREFIX + 'XFF_DEPTH'} is ${xff_depth}, but only found ${addresses.length} addresses`
-						);
-					}
-					return addresses[addresses.length - xff_depth].trim();
-				}
-
-				return value;
+				return resolveClientIp(remoteAddress, headers, directAddress);
 			}
 			: () => remoteAddress;
 

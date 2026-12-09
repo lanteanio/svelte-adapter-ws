@@ -4,7 +4,7 @@ import { createTrustedProxyMatcher, createClientIpResolver } from '../src/runtim
 describe('createTrustedProxyMatcher', () => {
 	it('returns null for an empty spec', () => {
 		expect(createTrustedProxyMatcher('')).toBeNull();
-		expect(createTrustedProxyMatcher('  ,  ')).toBeNull();
+		expect(createTrustedProxyMatcher(undefined)).toBeNull();
 	});
 
 	it('matches exact IPv4 addresses and CIDR ranges', () => {
@@ -33,12 +33,14 @@ describe('createTrustedProxyMatcher', () => {
 	it('unwraps IPv4-mapped IPv6, brackets and zone ids before matching', () => {
 		const m = createTrustedProxyMatcher('127.0.0.1');
 		expect(m?.match('::ffff:127.0.0.1')).toBe(true);
-		expect(m?.match('[127.0.0.1]')).toBe(true);
+		expect(m?.match('[::ffff:127.0.0.1]')).toBe(true);
+		expect(m?.match('[127.0.0.1]')).toBe(false);
 		const v6 = createTrustedProxyMatcher('fe80::1');
 		expect(v6?.match('fe80::1%eth0')).toBe(true);
 	});
 
 	it('throws on malformed entries rather than failing open or closed', () => {
+		expect(() => createTrustedProxyMatcher('  ,  ')).toThrow(/names no address or range/);
 		expect(() => createTrustedProxyMatcher('not-an-ip')).toThrow(/not a valid IP/);
 		expect(() => createTrustedProxyMatcher('10.0.0.0/33')).toThrow(/prefix length/);
 		expect(() => createTrustedProxyMatcher('2001:db8::/129')).toThrow(/prefix length/);
@@ -80,6 +82,17 @@ describe('createClientIpResolver', () => {
 			matcher: createTrustedProxyMatcher('10.0.0.0/8')
 		});
 		expect(resolve('10.5.5.5', { 'x-forwarded-for': '1.1.1.1' })).toBe('1.1.1.1');
+	});
+
+	it('resolves through the contiguous trusted part of a proxy chain', () => {
+		const resolve = createClientIpResolver({
+			addressHeader: 'x-forwarded-for',
+			xffDepth: 3,
+			matcher: createTrustedProxyMatcher('10.0.0.0/8')
+		});
+		const headers = { 'x-forwarded-for': '192.0.2.1, 198.51.100.2, 10.0.0.3' };
+		expect(resolve('10.0.0.4', headers, '10.0.0.5')).toBe('198.51.100.2');
+		expect(resolve('192.0.2.4', headers, '10.0.0.5')).toBe('192.0.2.4');
 	});
 
 	it('truncates an over-long XFF from the head, keeping the proxy tail', () => {
