@@ -2745,10 +2745,6 @@
 				"ours": "const checkDevHost = !PINNED_ORIGIN_V && ALLOWED_ORIGINS_V === 'same-origin' ? devHostPolicy(server.config) : null;\n\t\t\tconst bodyLimitSetting = process.env[adapterOption.envPrefix + 'BODY_SIZE_LIMIT'] ?? '512K';\n\t\t\tconst bodyLimit = parse_as_bytes(bodyLimitSetting);\n\t\t\tif (!Number.isFinite(bodyLimit)) throw new Error(`Invalid ${adapterOption.envPrefix}BODY_SIZE_LIMIT: '${bodyLimitSetting}'`);\n\t\t\tconst resolvedHandler = await discoverHandler(root, server.config, adapterOption);"
 			},
 			{
-				"lead": "if (AUTH_PATH_REQUIRE_ORIGIN_V && !isAuthOriginAccepted(headers, {",
-				"ours": "if (checkDevHost && !checkDevHost(headers['host'])) {\n\t\t\t\t\tres.statusCode = 403;\n\t\t\t\t\tres.end('Host not allowed');\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif (AUTH_PATH_REQUIRE_ORIGIN_V && !isAuthOriginAccepted(headers, {"
-			},
-			{
 				"lead": "const AUTH_BODY_LIMIT = 64 * 1024;",
 				"ours": "const AUTH_BODY_LIMIT = Math.min(64 * 1024, bodyLimit);"
 			},
@@ -2758,7 +2754,7 @@
 			},
 			{
 				"lead": "oversized = true;\n\t\t\t\t\tchunks.length = 0;",
-				"ours": "chunks.length = 0;\n\t\t\t\t\treq.pause();\n\t\t\t\t\tif (overHttp2) {\n\t\t\t\t\t\tconst stream = req.stream;\n\t\t\t\t\t\tres.once('finish', () => { if (stream && !stream.destroyed) stream.close(); });\n\t\t\t\t\t} else {\n\t\t\t\t\t\tres.setHeader('connection', 'close');\n\t\t\t\t\t}"
+				"ours": "chunks.length = 0;\n\t\t\t\t\tif (overHttp2) {\n\t\t\t\t\t\tconst stream = req.stream;\n\t\t\t\t\t\tconst deadline = setTimer(() => stream?.close(), 10000);\n\t\t\t\t\t\tdeadline.unref?.();\n\t\t\t\t\t\tstream?.once('close', () => clearTimer(deadline));\n\t\t\t\t\t\treq.resume();\n\t\t\t\t\t} else {\n\t\t\t\t\t\tres.setHeader('connection', 'close');\n\t\t\t\t\t}"
 			},
 			{
 				"lead": "if (parseInt(headers['content-length'], 10) > AUTH_BODY_LIMIT) answerOversized();",
@@ -2795,6 +2791,36 @@
 			{
 				"lead": "import { parse_origin, esc,",
 				"ours": "import { parse_as_bytes, parse_origin, esc,"
+			},
+			{
+				"lead": "\t\t\t\tconst overHttp2 = req.httpVersionMajor >= 2;",
+				"ours": "\t\t\t\tif (checkDevHost && !checkDevHost(headers['host'])) {\n\t\t\t\t\tres.statusCode = 403;\n\t\t\t\t\tres.end('Host not allowed');\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tconst overHttp2 = req.httpVersionMajor >= 2;"
+			},
+			{
+				"lead": "randomBytes, setTimer } from './runtime/runtime.js';",
+				"ours": "randomBytes, setTimer, clearTimer } from './runtime/runtime.js';"
+			},
+			{
+				"lead": "import { devHostPolicy }",
+				"ours": "import { requestBodyLimit } from './runtime/utils/body-limits.js';\nimport { devHostPolicy }"
+			},
+			{
+				"lead": "envPrefix: typeof adapter.envPrefix",
+				"ours": "bodyLimits: adapter.bodyLimits ?? [],\n\t\t\t\tenvPrefix: typeof adapter.envPrefix",
+				"all": true
+			},
+			{
+				"lead": "authPath: null, envPrefix: '', from: null",
+				"ours": "authPath: null, bodyLimits: [], envPrefix: '', from: null",
+				"all": true
+			},
+			{
+				"lead": "authPath: string | null, envPrefix: string, from:",
+				"ours": "authPath: string | null, bodyLimits: Array<any>, envPrefix: string, from:"
+			},
+			{
+				"lead": "const AUTH_BODY_LIMIT = Math.min(64 * 1024, bodyLimit);",
+				"ours": "const AUTH_BODY_LIMIT = requestBodyLimit(adapterOption.bodyLimits, 'POST', wsAuthPath, Math.min(64 * 1024, bodyLimit));"
 			}
 		]
 	},

@@ -42,6 +42,7 @@ import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metri
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { installAttribution } from './runtime/utils/attribution.js';
+import { requestBodyLimit } from './runtime/utils/body-limits.js';
 import { devHostPolicy } from './vite-dev-host.js';
 import { canonicalizeAllowedOrigins } from './runtime/utils/origin.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
@@ -177,7 +178,7 @@ import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, i
 import { renderAppShell, createDashboardSnapshots, checkDashboardAccess } from './dev-dashboard.js';
 import { registerGameIngress, relayClientGame, prepareGamePublish } from './runtime/handler/game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
-import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes, setTimer } from './runtime/runtime.js';
+import { now, monotonicNow, randomFloat, randomU32, randomUuid, randomBytes, setTimer, clearTimer } from './runtime/runtime.js';
 
 /**
  * Vite plugin that provides WebSocket support during development.
@@ -2338,7 +2339,7 @@ export default function uws(options = {}) {
 	 *
 	 * @param {string} root
 	 * @param {{ plugins?: Array<any> } | null | undefined} resolved
-	 * @returns {Promise<{ handler: string | null, metrics: string | null, path: string | null, authPath: string | null, envPrefix: string, from: string | null, configName: string | null }>}
+	 * @returns {Promise<{ handler: string | null, metrics: string | null, path: string | null, authPath: string | null, bodyLimits: Array<any>, envPrefix: string, from: string | null, configName: string | null }>}
 	 */
 	async function adapterHandlerOption(root, resolved) {
 		const ownsConfiguration = adapter => adapter?.name === 'adapter-ws' ||
@@ -2354,6 +2355,7 @@ export default function uws(options = {}) {
 				metrics: typeof metrics === 'string' && metrics ? metrics : null,
 				path: adapter.websocketPath ?? null,
 				authPath: adapter.websocketAuthPath ?? null,
+				bodyLimits: adapter.bodyLimits ?? [],
 				envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
 				from: 'websocket.handler in SvelteKit config',
 				configName: 'SvelteKit config'
@@ -2370,7 +2372,7 @@ export default function uws(options = {}) {
 				// API path above to avoid evaluating app config twice.
 				const mod = await import(pathToFileURL(full).href);
 				const adapter = mod?.default?.kit?.adapter;
-				if (!ownsConfiguration(adapter)) return { handler: null, metrics: null, path: null, authPath: null, envPrefix: '', from: null, configName: null };
+				if (!ownsConfiguration(adapter)) return { handler: null, metrics: null, path: null, authPath: null, bodyLimits: [], envPrefix: '', from: null, configName: null };
 				const handler = adapter.websocketHandler;
 				const metrics = adapter.websocketMetrics;
 				return {
@@ -2378,7 +2380,8 @@ export default function uws(options = {}) {
 					metrics: typeof metrics === 'string' && metrics ? metrics : null,
 					path: adapter.websocketPath ?? null,
 					authPath: adapter.websocketAuthPath ?? null,
-					envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
+					bodyLimits: adapter.bodyLimits ?? [],
+				envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
 					from: `websocket.handler in ${name}`,
 					configName: name
 				};
@@ -2386,7 +2389,7 @@ export default function uws(options = {}) {
 				throw new Error(`[adapter-ws] Could not read ${name} to resolve adapter WebSocket configuration.`, { cause });
 			}
 		}
-		return { handler: null, metrics: null, path: null, authPath: null, envPrefix: '', from: null, configName: null };
+		return { handler: null, metrics: null, path: null, authPath: null, bodyLimits: [], envPrefix: '', from: null, configName: null };
 	}
 
 	/**
@@ -2882,11 +2885,6 @@ export default function uws(options = {}) {
 
 				const headers = http1Headers(req);
 
-				if (checkDevHost && !checkDevHost(headers['host'])) {
-					res.statusCode = 403;
-					res.end('Host not allowed');
-					return;
-				}
 				if (AUTH_PATH_REQUIRE_ORIGIN_V && !isAuthOriginAccepted(headers, {
 					allowedOrigins: ALLOWED_ORIGINS_V,
 					// Same ORIGIN-env pin as production. Without it the `same-origin`
@@ -2919,19 +2917,26 @@ export default function uws(options = {}) {
 					return;
 				}
 
+				if (checkDevHost && !checkDevHost(headers['host'])) {
+					res.statusCode = 403;
+					res.end('Host not allowed');
+					return;
+				}
 				const overHttp2 = req.httpVersionMajor >= 2;
 				// Read body (capped at 64 KB; the hook rarely needs it).
-				const AUTH_BODY_LIMIT = Math.min(64 * 1024, bodyLimit);
+				const AUTH_BODY_LIMIT = requestBodyLimit(adapterOption.bodyLimits, 'POST', wsAuthPath, Math.min(64 * 1024, bodyLimit));
 				/** @type {Buffer[]} */
 				const chunks = [];
 				let total = 0;
 				// A refusal finishes the HTTP/1 connection or the individual HTTP/2 stream.
 				const answerOversized = () => {
 					chunks.length = 0;
-					req.pause();
 					if (overHttp2) {
 						const stream = req.stream;
-						res.once('finish', () => { if (stream && !stream.destroyed) stream.close(); });
+						const deadline = setTimer(() => stream?.close(), 10000);
+						deadline.unref?.();
+						stream?.once('close', () => clearTimer(deadline));
+						req.resume();
 					} else {
 						res.setHeader('connection', 'close');
 					}
