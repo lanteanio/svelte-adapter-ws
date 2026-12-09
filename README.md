@@ -1114,8 +1114,9 @@ HTTP/2 and the entire observability ecosystem
    the insecure parser included, admits one, where the native tier hands the
    decoded characters to the lookup. Concurrent anonymous SSR GETs with matching
    URL and Accept may share a render when the page marks its response public
-   and the body fits the sharing cap. SSR uses single-chunk dynamic compression with the
-   BREACH-defense credential skip, a
+   and the body fits the sharing cap. SSR compresses eligible single-chunk bodies from 1 to 64 KiB, weakens strong
+   ETags on the coded representation, and skips credentialed responses by default
+   for BREACH protection. It applies a
    default `x-content-type-options: nosniff` fill, and the family
    duplicate-header policy (repeated singleton headers are refused, proxy
    identity headers keep their last line). Answers are framed by what the

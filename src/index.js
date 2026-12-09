@@ -1090,8 +1090,8 @@ export default function (opts = {}) {
 			if (!staticDotfiles) {
 				const outBase = kitConfig.paths.base;
 				const refused = [...new Set([
-					...listExcludedDotPaths(`${out}/client${outBase}`),
-					...listExcludedDotPaths(`${out}/prerendered${outBase}`)
+					...listExcludedDotPaths(`${out}/client${outBase}`, precompress),
+					...listExcludedDotPaths(`${out}/prerendered${outBase}`, precompress)
 				])];
 				if (refused.length) {
 					builder.log.warn(renderRefusedDotfileWarning(refused));

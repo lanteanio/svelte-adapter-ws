@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appPath, prerendered } from '../manifest-bridge.js';
+import { appPath, base, prerendered } from '../manifest-bridge.js';
 import { excludedDotPath } from '../utils/dot-path.js';
 import { mimeLookup } from '../utils/mime.js';
 import { contentDispositionValue, mergeStaticHeaders, resolveStaticCacheControl } from '../utils/static-headers.js';
@@ -42,29 +42,48 @@ const NON_ASCII = /[^\x00-\x7f]/;
 const __dirname = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
- * Recursively walk a directory and call fn for each file.
+ * Index regular files once. Companions must come from this same confined
+ * listing. A directory can have several public names, but never recur in its
+ * own descent.
  * @param {string} dir
- * @param {(relPath: string, absPath: string) => void} fn
- * @param {string} prefix
+ * @returns {Map<string, string>}
  */
-function walk(dir, fn, prefix = '') {
-	if (!fs.existsSync(dir)) return;
-	for (const entry of fs.readdirSync(dir)) {
-		const rel = prefix ? `${prefix}/${entry}` : entry;
-		// Dot-segment paths never enter the index, so the request path has
-		// nothing to bypass - the cache simply has no entry, and an encoded
-		// traversal decodes to a key that is not there. A refused directory is
-		// not descended into either, so an unpacked .git is never even read.
-		// `.well-known` stays served; excludedDotPath carries the exact rule,
-		// and the build warns about every path this skips.
-		if (!STATIC_DOTFILES && excludedDotPath(rel)) continue;
-		const abs = path.join(dir, entry);
-		if (fs.statSync(abs).isDirectory()) {
-			walk(abs, fn, rel);
-		} else {
-			fn(rel, abs);
+function staticFiles(dir) {
+	const files = new Map();
+	if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return files;
+	const root = fs.realpathSync.native(dir);
+	const ancestors = new Set([root]);
+
+	function walk(directory, prefix) {
+		for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+			const rel = prefix ? prefix + '/' + entry.name : entry.name;
+			if (!STATIC_DOTFILES && excludedDotPath(rel)) continue;
+			let target = path.join(directory, entry.name);
+			let type = entry;
+			if (entry.isSymbolicLink()) {
+				try {
+					target = fs.realpathSync.native(target);
+				} catch (error) {
+					if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'ELOOP') continue;
+					throw error;
+				}
+				const relative = path.relative(root, target);
+				if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) continue;
+				if (!STATIC_DOTFILES && excludedDotPath(relative.split(path.sep).join('/'))) continue;
+				type = fs.lstatSync(target);
+			}
+			if (type.isDirectory()) {
+				if (ancestors.has(target)) continue;
+				ancestors.add(target);
+				walk(target, rel);
+				ancestors.delete(target);
+			} else if (type.isFile()) {
+				files.set(rel, target);
+			}
 		}
 	}
+	walk(root, '');
+	return files;
 }
 
 /**
@@ -317,8 +336,10 @@ export function paceStaticTlsWrites(server) {
  *   prevalidated path-specific cache policies, resolved once per file.
  */
 export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, staticCacheControl = null) {
-	walk(dir, (relPath, absPath) => {
-		if (relPath.endsWith('.br') || relPath.endsWith('.gz')) return;
+	const files = staticFiles(dir);
+	const immutablePrefix = appPath.slice(base.length) + '/immutable/';
+	for (const [relPath, absPath] of files) {
+		if (PRECOMPRESS && (relPath.endsWith('.br') || relPath.endsWith('.gz')) && files.has(relPath.slice(0, -3))) continue;
 
 		const urlPath = `${urlPrefix}/${relPath}`;
 		const contentType = mimeLookup(relPath);
@@ -334,7 +355,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		let etag = '';
 		let lastModifiedMs;
 		let lastModified;
-		if (immutable && relPath.startsWith(`${appPath}/immutable/`)) {
+		if (immutable && relPath.startsWith(immutablePrefix)) {
 			headers.push(['cache-control', 'public, max-age=31536000, immutable']);
 		} else {
 			etag = `W/"${stat.mtimeMs.toString(36)}-${stat.size.toString(36)}"`;
@@ -363,6 +384,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		/** @type {import('./state.js').StaticEntry} */
 		const entry = {
 			buffer,
+			hasPercentInName: urlPath.includes('%'),
 			contentType,
 			etag,
 			lastModifiedMs,
@@ -373,13 +395,13 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		};
 
 		if (PRECOMPRESS) {
-			const brPath = absPath + '.br';
-			const gzPath = absPath + '.gz';
-			if (fs.existsSync(brPath)) {
+			const brPath = files.get(relPath + '.br');
+			const gzPath = files.get(relPath + '.gz');
+			if (brPath !== undefined) {
 				const brBuf = fs.readFileSync(brPath);
 				if (brBuf.byteLength < buffer.byteLength) entry.brBuffer = brBuf;
 			}
-			if (fs.existsSync(gzPath)) {
+			if (gzPath !== undefined) {
 				const gzBuf = fs.readFileSync(gzPath);
 				if (gzBuf.byteLength < buffer.byteLength) entry.gzBuffer = gzBuf;
 			}
@@ -447,7 +469,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 				cacheCleanPath(`${urlPrefix}/${relPath.slice(0, -'.html'.length)}`, entry, false);
 			}
 		}
-	});
+	}
 }
 
 export const clientDir = path.join(__dirname, 'client');
@@ -759,7 +781,7 @@ function decodePath(pathname) {
 	let result = decodeCache.get(pathname);
 	if (result !== undefined) return result;
 	try {
-		result = decodeURIComponent(pathname);
+		result = decodeURIComponent(pathname.replace(/%(2f)/gi, '%25$1'));
 	} catch {
 		result = null;
 	}
@@ -786,20 +808,17 @@ function decodePath(pathname) {
  */
 export function tryPrerendered(res, pathname, search, acceptEncoding, ifNoneMatch, headOnly = false, rangeHeader = '', ifRangeHeader = '', ifMatch = '', ifUnmodifiedSince = '', ifModifiedSince = '') {
 	const decoded = decodePath(pathname);
-	if (decoded === null) {
-		send400(res);
-		return true;
-	}
+	const target = decoded ?? pathname;
 
-	if (prerendered.has(decoded)) {
+	if (prerendered.has(target)) {
 		// Directory-style page: bare path is not canonical, redirect to trailing slash
-		if (prerenderedDirStyle.has(decoded)) {
-			res.writeHead(308, { location: locationTarget(decoded + '/', search), 'content-length': '0' });
+		if (prerenderedDirStyle.has(target)) {
+			res.writeHead(308, { location: locationTarget(target + '/', search), 'content-length': '0' });
 			res.end();
 			releaseHttpReadIfFull(res);
 			return true;
 		}
-		const entry = staticCache.get(decoded);
+		const entry = staticCache.get(target);
 		if (entry) {
 			serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly, rangeHeader, ifRangeHeader, ifMatch, ifUnmodifiedSince, ifModifiedSince);
 			return true;
@@ -807,23 +826,28 @@ export function tryPrerendered(res, pathname, search, acceptEncoding, ifNoneMatc
 	}
 
 	// Check the alternate trailing-slash form
-	const alt = decoded.endsWith('/') ? decoded.slice(0, -1) : decoded + '/';
+	const alt = target.endsWith('/') ? target.slice(0, -1) : target + '/';
 	if (prerendered.has(alt)) {
 		// Request has trailing slash, prerendered path doesn't - if the prerendered
 		// path is directory-style, the trailing-slash form is canonical: serve it
-		if (prerenderedDirStyle.has(alt) && decoded.endsWith('/')) {
-			const entry = staticCache.get(decoded);
+		if (prerenderedDirStyle.has(alt) && target.endsWith('/')) {
+			const entry = staticCache.get(target);
 			if (entry) {
 				serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly, rangeHeader, ifRangeHeader, ifMatch, ifUnmodifiedSince, ifModifiedSince);
 				return true;
 			}
 		}
 		// Otherwise redirect to the prerendered path (the canonical form),
-		// percent-encoded: the lookup matched on the decoded spelling, and node
+		// percent-encoded: the lookup matched on the target spelling, and node
 		// writes a header value as Latin-1 and refuses a character past it.
 		res.writeHead(308, { location: locationTarget(alt, search), 'content-length': '0' });
 		res.end();
 		releaseHttpReadIfFull(res);
+		return true;
+	}
+
+	if (decoded === null && !staticCache.has(pathname)) {
+		send400(res);
 		return true;
 	}
 
@@ -836,19 +860,12 @@ export function tryPrerendered(res, pathname, search, acceptEncoding, ifNoneMatc
  * target as sent against the file's own name, which the encoded spelling
  * never is, and the raw bytes of a non-ASCII name are refused as a target.
  *
- * Decoded with `decodeURI`, as SvelteKit's Node adapter decodes before its own
- * file lookup, so an encoded `/` does not reach into a directory the path did
- * not name.
+ * A quoted slash stays within its segment.
  *
  * @param {string} pathname  a target carrying a `%`
  * @returns {import('./state.js').StaticEntry | undefined}
  */
 export function encodedStaticEntry(pathname) {
-	let name;
-	try {
-		name = decodeURI(pathname);
-	} catch {
-		return undefined;
-	}
-	return name === pathname ? undefined : staticCache.get(name);
+	const name = decodePath(pathname);
+	return name === null || name === pathname ? undefined : staticCache.get(name);
 }

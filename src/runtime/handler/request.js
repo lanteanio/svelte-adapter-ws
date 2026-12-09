@@ -267,36 +267,34 @@ function serveRequest(req, res) {
 	// An encoded traversal misses by construction - the cache simply has no
 	// such key. Assets whose names require percent-encoding get their decoded
 	// second chance in tryPrerendered, below the platform hardening gate.
-	if (isGetLike) {
-		const entry = staticCache.get(pathname);
-		if (entry) {
-			const h = req.headers;
-			const serve = () => serveStatic(
-				res,
-				entry,
-				/** @type {string} */ (h['accept-encoding']) || '',
-				/** @type {string} */ (h['if-none-match']) || '',
-				method === 'HEAD',
-				/** @type {string} */ (h['range']) || '',
-				/** @type {string} */ (h['if-range']) || '',
-				/** @type {string} */ (h['if-match']) || '',
-				/** @type {string} */ (h['if-unmodified-since']) || '',
-				/** @type {string} */ (h['if-modified-since']) || ''
-			);
-			if (tracingEnabled) {
-				traceOperation('adapter.http.static', {
-					kind: 'server',
-					parent: extractTraceContext({
-						traceparent: /** @type {string} */ (h['traceparent']),
-						tracestate: /** @type {string} */ (h['tracestate'])
-					}),
-					attributes: { 'http.request.method': method, 'http.route.type': 'static' }
-				}, serve);
-			} else {
-				serve();
-			}
-			return;
+	const staticFile = isGetLike ? staticCache.get(pathname) : undefined;
+	if (staticFile && !staticFile.hasPercentInName) {
+		const h = req.headers;
+		const serve = () => serveStatic(
+			res,
+			staticFile,
+			/** @type {string} */ (h['accept-encoding']) || '',
+			/** @type {string} */ (h['if-none-match']) || '',
+			method === 'HEAD',
+			/** @type {string} */ (h['range']) || '',
+			/** @type {string} */ (h['if-range']) || '',
+			/** @type {string} */ (h['if-match']) || '',
+			/** @type {string} */ (h['if-unmodified-since']) || '',
+			/** @type {string} */ (h['if-modified-since']) || ''
+		);
+		if (tracingEnabled) {
+			traceOperation('adapter.http.static', {
+				kind: 'server',
+				parent: extractTraceContext({
+					traceparent: /** @type {string} */ (h['traceparent']),
+					tracestate: /** @type {string} */ (h['tracestate'])
+				}),
+				attributes: { 'http.request.method': method, 'http.route.type': 'static' }
+			}, serve);
+		} else {
+			serve();
 		}
+		return;
 	}
 
 	// The fetch specification forbids CONNECT/TRACE/TRACK outright, so
@@ -383,17 +381,7 @@ function serveRequest(req, res) {
 			return;
 		}
 		if (resolved.includes('%')) {
-			// Decoded the STRONGER way, `%2F` included, rather than the router's
-			// gentler decode, because the two lanes below disagree: the
-			// prerendered lookup decodes `%2F`, while SvelteKit's router leaves it
-			// encoded. Decoding the stronger way covers both - anything the router
-			// would place inside the prefix lands there under this reading too -
-			// and what it refuses beyond the router's reading is exactly a target
-			// spelling the reserved prefix with an encoded separator, which no app
-			// path needs. An escape nothing can decode stays as it is, so a
-			// target ending in one is still judged by the rest of its spelling:
-			// SvelteKit answers such a path 400 itself, but only after the app's
-			// `handle` hook has run on it.
+			// Keep reserved mount names protected under either slash spelling.
 			const decodedPath = resolved.replace(ASCII_ESCAPE, asciiFromEscape);
 			if (entersPlainMount(decodedPath, pathname, query) || (guardsPrefix && decodedPath.startsWith(ADMIN_PREFIX))) {
 				send400(res);
@@ -409,7 +397,7 @@ function serveRequest(req, res) {
 	let reservedFile;
 	if (WINDOWS && windowsReservedPath(pathname)) {
 		if (isGetLike && pathname.includes('%')) {
-			reservedFile = encodedStaticEntry(pathname);
+			reservedFile = encodedStaticEntry(pathname) ?? staticFile;
 		}
 		if (reservedFile === undefined) {
 			send400(res);
@@ -449,7 +437,7 @@ function serveRequest(req, res) {
 		// A static file whose name a browser percent-encodes, asked for that way:
 		// the fast path above matched the target as sent. Traced as the static
 		// answer it is, and only when there is a file to serve.
-		const encodedFile = reservedFile ?? (pathname.includes('%') ? encodedStaticEntry(pathname) : undefined);
+		const encodedFile = reservedFile ?? (pathname.includes('%') ? encodedStaticEntry(pathname) ?? staticFile : undefined);
 		if (encodedFile !== undefined) {
 			const serveEncoded = () => serveStatic(
 				res,

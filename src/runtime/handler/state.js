@@ -10,6 +10,7 @@ import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
  * @typedef {{
  *   buffer: Buffer,
  *   contentType: string,
+ *   hasPercentInName?: boolean,
  *   etag: string,
  *   lastModifiedMs?: number,
  *   lastModified?: string,

@@ -391,6 +391,7 @@
 		"test/shared-fanout.test.js": "e3326f58",
 		"test/shared-wire-id.test.js": "e3326f58",
 		"src/runtime/handler/response-body.js": "49311b74",
-		"src/vite-dev-host.js": "3dff09b9"
+		"src/vite-dev-host.js": "3dff09b9",
+		"src/static-scan.js": "bd93e85e"
 	}
 }

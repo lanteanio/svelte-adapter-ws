@@ -194,6 +194,8 @@ function sharingKey(base_origin, url, headers) {
 // Dynamic response compression: only compress text content types above a threshold.
 // Static files use build-time precompression and are never affected by this.
 const COMPRESS_MIN_SIZE = 1024;
+// Bound synchronous zlib work per response on the HTTP event loop.
+const COMPRESS_MAX_SIZE = 64 * 1024;
 
 // BREACH defense: dynamic compression of credentialed responses turns the
 // response length into a side channel that leaks any secret reflected
@@ -385,7 +387,8 @@ export function buildRequest(req, baseOrigin, headers, state, res) {
  * @returns {{ body: Uint8Array, encoding: string }}
  */
 function compressWhole(response, body, acceptEncoding) {
-	if (!acceptEncoding || body.byteLength < COMPRESS_MIN_SIZE || response.headers.has('content-encoding')) {
+	if (!acceptEncoding || body.byteLength < COMPRESS_MIN_SIZE || body.byteLength > COMPRESS_MAX_SIZE ||
+		response.status === 206 || response.headers.has('content-encoding')) {
 		return { body, encoding: '' };
 	}
 	const ctRaw = response.headers.get('content-type') || '';
@@ -702,7 +705,7 @@ function writeHeaders(res, response, state, length, encoding = '', chunked = fal
 		if (key === 'set-cookie' || key === 'content-length' || key === 'transfer-encoding' || key === 'date') continue;
 		if (key === 'trailer' && !chunked) continue;
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
-		staged.push([key, value]);
+		staged.push([key, encoding && key === 'etag' && value.startsWith('"') ? 'W/' + value : value]);
 	}
 	const cookies = response.headers.getSetCookie();
 	if (cookies.length > 0) staged.push(['set-cookie', cookies]);
