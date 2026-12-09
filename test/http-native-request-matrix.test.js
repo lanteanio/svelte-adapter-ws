@@ -1,5 +1,6 @@
 // Request lines, pipelines and connection closes as the family's native tier
-// answers them, measured against it and held here as one matrix: the status
+// answers them, with Node's handling of leading CRLF and Connection: close.
+// The matrix records the status
 // of every answer on the wire, in order, and whether the server ended the
 // connection. Over raw sockets on the BUILT runtime (TCP and TLS) and on
 // createTestServer, whose routes answer 404 where the built app answers.
@@ -67,8 +68,8 @@ const MATRIX = [
 	['HTTP/1.0 behind a small answer', [[0, ok + g('/p/ok', '', '1.0')]], '505 closed', '505 closed'],
 	['a request behind one still waiting', [[0, ok + g('/p/slow') + ok]], ' closed', '404,404,404 open'],
 	['HTTP/1.0 behind an answer past the cork', [[0, g('/p/big') + g('/p/ok', '', '1.0')]], '200,505 closed', '505 closed'],
-	['an empty line before the request', [[0, '\r\n' + ok]], ' open', ' open'],
-	['two empty lines before the request', [[0, '\r\n\r\n' + ok]], ' open', ' open'],
+	['an empty line before the request', [[0, '\r\n' + ok]], '200 open', '404 open'],
+	['two empty lines before the request', [[0, '\r\n\r\n' + ok]], '200 open', '404 open'],
 	['a line that stops inside its target', [[0, 'GET /']], ' open', ' open'],
 	['a line with no version', [[0, 'GET /\r\n']], '505 closed', '505 closed'],
 	['a target past the header limit', [[0, 'GET /' + 'a'.repeat(20000)]], '431 closed', '431 closed'],
@@ -92,17 +93,17 @@ const MATRIX = [
 	['a request behind TRACK', [[0, g('/p/ok', '', '1.1', 'TRACK') + ok]], '405,200 open', '404,404 open'],
 	['a request behind CONNECT', [[0, 'CONNECT /p/ok HTTP/1.1\r\n' + H + '\r\n' + ok]], '405,200 open', '404,404 open'],
 	['a request in a later read behind TRACK', [[0, g('/p/ok', '', '1.1', 'TRACK')], [150, ok]], '405,200 open', '404,404 open'],
-	['a request behind an answer marked close', [[0, g('/p/server-close') + ok]], '200,200 open', '404,404 open'],
-	['a request in a later read behind an answer marked close', [[0, g('/p/server-close')], [150, ok]], '200,200 open', '404,404 open'],
-	['a request behind a closing request answered in a microtask', [[0, g('/p/micro', close) + ok]], '200,200 open', '404,404 open'],
-	['HTTP/1.0 behind a closing request still waiting', [[0, g('/p/slow', close) + g('/p/ok', '', '1.0')]], '505 closed', '505 closed'],
-	['a request without Host behind a closing request still waiting', [[0, g('/p/slow', close) + 'GET /p/ok HTTP/1.1\r\n\r\n']], '400 closed', '400 closed'],
+	['a request behind an answer marked close', [[0, g('/p/server-close') + ok]], '200 closed', '404,404 open'],
+	['a request in a later read behind an answer marked close', [[0, g('/p/server-close')], [150, ok]], '200 closed', '404,404 open'],
+	['a request behind a closing request answered in a microtask', [[0, g('/p/micro', close) + ok]], '200 closed', '404 closed'],
+	['HTTP/1.0 behind a closing request still waiting', [[0, g('/p/slow', close) + g('/p/ok', '', '1.0')]], '200 closed', '404 closed'],
+	['a request without Host behind a closing request still waiting', [[0, g('/p/slow', close) + 'GET /p/ok HTTP/1.1\r\n\r\n']], '200 closed', '404 closed'],
 	['an answer marked close behind one still waiting', [[0, g('/p/slow') + g('/p/server-close') + ok]], ' closed', '404,404,404 open'],
-	['a request behind a closing request', [[0, g('/p/ok', close) + ok]], '200,200 open', '404,404 open'],
-	['a request behind a closing request answered marked close', [[0, g('/p/server-close', close) + ok]], '200,200 open', '404,404 open'],
+	['a request behind a closing request', [[0, g('/p/ok', close) + ok]], '200 closed', '404 closed'],
+	['a request behind a closing request answered marked close', [[0, g('/p/server-close', close) + ok]], '200 closed', '404 closed'],
 	['a request in a later read behind a closing request', [[0, g('/p/ok', close)], [150, ok]], '200 closed', '404 closed'],
-	['a request behind a closing request answered in a timer', [[0, g('/p/async', close) + ok]], ' closed', '404,404 open'],
-	['a handshake behind an answer marked close', [[0, g('/p/server-close') + handshake]], '200,101 open', '404,101 open'],
+	['a request behind a closing request answered in a timer', [[0, g('/p/async', close) + ok]], '200 closed', '404 closed'],
+	['a handshake behind an answer marked close', [[0, g('/p/server-close') + handshake]], '200 closed', '404,101 open'],
 	['an answer marked close behind one finished in a timer', [[0, g('/p/async') + g('/p/server-close') + ok]], ' closed', '404,404,404 open'],
 	['TRACK split inside its name', [[0, 'TRAC'], [100, 'K / HTTP/1.1\r\n' + H + '\r\n']], '405 open', '404 open'],
 	['a lowercase track split after its first letter', [[0, 't'], [100, 'rack / HTTP/1.1\r\n' + H + '\r\n']], '405 open', '404 open'],
