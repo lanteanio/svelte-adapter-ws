@@ -27,6 +27,7 @@ const WS_OPTS = {
 };
 
 const WS_HANDLER = `
+import { upgradeResponse } from ${JSON.stringify(new URL('../src/upgrade-response.js', import.meta.url).href)};
 export function upgrade({ headers, requestId }) {
 	if (headers['x-auth'] === 'no') return false;
 	if (headers['x-auth'] === 'boom') throw new Error('kaput');
@@ -35,7 +36,7 @@ export function upgrade({ headers, requestId }) {
 		return new Promise((resolve) => setTimeout(() => resolve({ user: 'parked' }), 300));
 	}
 	if (headers['x-auth'] === 'headers') {
-		return { __upgradeResponse: true, userData: { user: 'custom' }, headers: { 'x-custom-upgrade': 'yes' } };
+		return upgradeResponse({ user: 'custom' }, { 'x-custom-upgrade': 'yes' });
 	}
 	return { user: headers['x-user'] || 'anon', requestId };
 }
@@ -385,6 +386,27 @@ describe('upgrade admission', () => {
 		const client = connect({ 'x-auth': 'slow' });
 		await expect(client.open()).rejects.toThrow(/504/);
 	}, 10000);
+
+	it('negotiates bounded WebSocket compression with fresh message contexts', async () => {
+		const payload = buildRuntime({
+			replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ ...WS_OPTS, compression: true }) }
+		});
+		const runtime = await bootRuntime(payload);
+		try {
+			const socket = new WebSocket(`ws://127.0.0.1:${runtime.port}/ws`);
+			const extensions = await new Promise((resolve, reject) => {
+				socket.once('error', reject);
+				socket.once('upgrade', res => resolve(res.headers['sec-websocket-extensions']));
+			});
+			socket.close();
+			expect(extensions).toContain('server_no_context_takeover');
+			expect(extensions).toContain('client_no_context_takeover');
+			expect(extensions).toContain('server_max_window_bits=12');
+		} finally {
+			await runtime.close();
+			payload.cleanup();
+		}
+	});
 
 	it('writes validated custom 101 headers from upgradeResponse', async () => {
 		const client = connect({ 'x-auth': 'headers' });

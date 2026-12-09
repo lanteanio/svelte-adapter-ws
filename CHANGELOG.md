@@ -488,6 +488,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WebSocket upgrade hooks set handshake headers through `upgradeResponse()`. Compression uses bounded zlib windows and releases compressor state between messages.
+
 - Setting `upgradeTimeout` to zero lets asynchronous admission finish without a deadline. Cluster workers report ready when using the message-port relay. Generated builds preserve static header keys and CSS comments in configuration, and skip reserved static environment names.
 
 - SSR shares concurrent GET renders only for matching Accept values and

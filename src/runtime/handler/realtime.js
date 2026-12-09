@@ -46,7 +46,7 @@ import { PRESSURE_REASON_CODES } from '../observability-manifest.js';
 import { parentPort, threadId, workerData } from 'node:worker_threads';
 import { isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig } from '../utils/origin.js';
 import { installAttribution } from '../utils/attribution.js';
-import { snapshotUpgradeHeaders } from '../utils/upgrade-headers.js';
+import { isUpgradeResponse, snapshotUpgradeHeaders } from '../utils/upgrade-headers.js';
 import { collectRequestHeaders, firstHeaderValue, framingRefusal, isFramingHeader } from '../utils/request-headers.js';
 import { createSlidingWindowLimiter } from '../utils/rate-limiter.js';
 import { addressScope } from '../utils/address.js';
@@ -1044,7 +1044,13 @@ export const wss = new WebSocketServer({
 	noServer: true,
 	maxPayload: MAX_PAYLOAD_LENGTH,
 	...closeDrainOptions(WebSocket, CLOSE_DRAIN_TIMEOUT_MS),
-	perMessageDeflate: COMPRESSION ? true : false,
+	perMessageDeflate: COMPRESSION ? {
+		serverNoContextTakeover: true,
+		clientNoContextTakeover: true,
+		serverMaxWindowBits: 12,
+		threshold: 1024,
+		concurrencyLimit: 10
+	} : false,
 	// Echo the client's offered subprotocol: the native tier passes
 	// Sec-WebSocket-Protocol through, and a client that offered one
 	// hard-fails its handshake when the echo is missing.
@@ -1564,7 +1570,7 @@ export async function handleUpgrade(req, socket, head) {
 				releaseInFlight();
 				return;
 			}
-			if (result && /** @type {any} */ (result).__upgradeResponse === true) {
+			if (isUpgradeResponse(result)) {
 				userData = /** @type {any} */ (result).userData || {};
 				const responseHeaders = snapshotUpgradeHeaders(/** @type {any} */ (result).headers);
 				if (responseHeaders && Object.keys(responseHeaders).length > 0) {

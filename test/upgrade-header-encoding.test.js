@@ -10,10 +10,11 @@ beforeAll(async () => {
 		replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ allowedOrigins: '*', upgradeRateLimit: 0 }) },
 		// Return the tagged object directly to exercise the runtime's own
 		// validation even when the helper constructor has been bypassed.
-		wsHandlerSource: `export function upgrade({ url }) {
+		wsHandlerSource: `import { upgradeResponse } from ${JSON.stringify(new URL('../src/upgrade-response.js', import.meta.url).href)};
+export function upgrade({ url }) {
 			url = new URL(url, 'http://localhost');
 			const value = String.fromCharCode(...url.searchParams.get('units').split(',').map(Number));
-			return { __upgradeResponse: true, userData: {}, headers: { 'x-probe': url.searchParams.has('array') ? ['safe', value] : value } };
+			return Object.assign(upgradeResponse({}), { headers: { 'x-probe': url.searchParams.has('array') ? ['safe', value] : value } });
 		}`
 	});
 	server = await bootRuntime(payload);

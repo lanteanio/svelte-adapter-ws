@@ -13,7 +13,8 @@ async function boot(env = {}, websocket = false) {
 	const payload = buildRuntime({
 		replace: { ENV_PREFIX: JSON.stringify(prefix), WS_ENABLED: JSON.stringify(websocket), WS_OPTIONS: JSON.stringify({ allowedOrigins: '*', upgradeRateLimit: 0, authPathRateLimit: 0 }) },
 		serverSource: `export class Server { async init() {} async respond(req, opts) { return new Response(JSON.stringify({ ip: opts.getClientAddress(), body: await req.text() }), { headers: { 'content-type': 'application/json' } }); } }`,
-		wsHandlerSource: `export function upgrade({ remoteAddress }) { return { __upgradeResponse: true, userData: {}, headers: { 'x-proxy-ip': remoteAddress } }; } export function authenticate({ remoteAddress }) { return Response.json({ token: remoteAddress }); }`
+		wsHandlerSource: `import { upgradeResponse } from ${JSON.stringify(new URL('../src/upgrade-response.js', import.meta.url).href)};
+export function upgrade({ remoteAddress }) { return upgradeResponse({}, { 'x-proxy-ip': remoteAddress }); } export function authenticate({ remoteAddress }) { return Response.json({ token: remoteAddress }); }`
 	});
 	cleanups.push(() => { payload.cleanup(); for (const key of Object.keys(env)) delete process.env[prefix + key]; });
 	const rt = await bootRuntime(payload);

@@ -120,11 +120,11 @@
 		"src/runtime/cookies.js": "a3760f5",
 		"test/fixture/src/hooks.ws.cookie-safety.js": "a3760f5",
 		"test/cookie-safety-real.test.js": "a3760f5",
-		"src/runtime/utils/upgrade-headers.js": "afbd07e",
-		"src/upgrade-response.d.ts": "afbd07e",
+		"src/runtime/utils/upgrade-headers.js": "5e56da6b",
+		"src/upgrade-response.d.ts": "5e56da6b",
 		"test/fixture/src/handshake-vectors.js": "afbd07e",
-		"test/handshake-header-parity.test.js": "45ba6f1",
-		"test/upgrade-response-handshake-real.test.js": "afbd07e",
+		"test/handshake-header-parity.test.js": "5e56da6b",
+		"test/upgrade-response-handshake-real.test.js": "5e56da6b",
 		"test/upgrade-response-handshake.test.js": "afbd07e",
 		"test/upgrade-required-real.test.js": "990fabd",
 		"test/ws-handshake-real.test.js": "990fabd",
@@ -374,6 +374,9 @@
 		"test/request-topic.test.js": "69614ea8",
 		"docs/coalesced-delivery.md": "e531579d",
 		"src/runtime/handler/ssr-dedup.js": "9ca06625",
-		"test/ssr-dedup-bufferable.test.js": "9ca06625"
+		"test/ssr-dedup-bufferable.test.js": "9ca06625",
+		"src/upgrade-response.js": "5e56da6b",
+		"test/fixture/src/hooks.ws.crlf.js": "5e56da6b",
+		"src/build-config.js": "41c7f2df"
 	}
 }

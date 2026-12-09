@@ -162,7 +162,13 @@
 		"file": "scripts/sim-git-commit.js"
 	},
 	{
-		"file": "src/build-config.js"
+		"file": "src/build-config.js",
+		"adaptations": [
+			{
+				"lead": "[adapter-uws] Skipping reserved",
+				"ours": "[adapter-ws] Skipping reserved"
+			}
+		]
 	},
 	{
 		"file": "src/build-rollup-lifecycle.js"
@@ -2691,6 +2697,14 @@
 			{
 				"lead": "\t\t\tif (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);\n\t\t\tlet delivered = 0;\n\t\t\tfor (const [ws, topics] of subscriptions) {\n\t\t\t\tif (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;\n\t\t\t\tif (!topics.has(topic) || ws.readyState !== 1) continue;\n\t\t\t\tdeliverApplicationV(ws, env);",
 				"ours": "\t\t\tif (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);\n\t\t\tconst cache = deliveryAuthorization.cache();\n\t\t\tlet delivered = 0;\n\t\t\tfor (const [ws, topics] of subscriptions) {\n\t\t\t\tif (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;\n\t\t\t\tif (!topics.has(topic) || ws.readyState !== 1) continue;\n\t\t\t\tdeliverApplicationV(ws, env, cache);"
+			},
+			{
+				"lead": "import { snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce }",
+				"ours": "import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce }"
+			},
+			{
+				"lead": "if (result && result.__upgradeResponse === true)",
+				"ours": "if (isUpgradeResponse(result))"
 			}
 		]
 	},
