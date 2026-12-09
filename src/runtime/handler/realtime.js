@@ -2765,7 +2765,7 @@ export const AUTH_ENDPOINT = typeof wsModule.authenticate === 'function' ? WS_AU
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
  * @param {string} pathname
- * @param {{ aborted: boolean, signal?: AbortSignal | null, cancelResponse?: (() => void) | null }} state the request edge's own abort flag
+ * @param {{ aborted: boolean, signal?: AbortSignal | null, cancelResponse?: (() => void) | null, finishBody?: (() => Promise<boolean>) | null }} state the request edge's own abort flag
  * @returns {boolean}
  */
 export function tryAuthenticateRoute(req, res, pathname, state) {
@@ -2901,6 +2901,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 			if (state.aborted) { discardResponseBody(result); return; }
 
 			if (result === false) {
+				if (state.finishBody && !await state.finishBody()) return;
 				endText(res, 401, { 'content-type': 'text/plain' }, 'Unauthorized');
 				return;
 			}
@@ -2916,6 +2917,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 				if (!statusAllowsBody(result.status)) discardResponseBody(result);
 				else if (result.body) buf = await readResponseBytes(result.body, state);
 				if (state.aborted) return;
+				if (state.finishBody && !await state.finishBody()) return;
 				/** @type {Array<[string, string | string[]]>} */
 				const outHeaders = [];
 				const nominated = responseConnectionHeaders(result.headers);
@@ -2942,6 +2944,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 				return;
 			}
 
+			if (state.finishBody && !await state.finishBody()) return;
 			// Implicit success: 204 No Content with any Set-Cookie headers.
 			const outCookies = cookies._serialize();
 			// Staged like the relayed Response, which spells a name or value past

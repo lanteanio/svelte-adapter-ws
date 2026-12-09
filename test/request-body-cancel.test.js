@@ -245,27 +245,21 @@ describe('a body let go of after an await is drained, and the connection reaches
 		expect(escaped.splice(0), 'nothing escaped the request listener').toEqual([]);
 	});
 
-	it('on the authenticate hook', async () => {
-		// Undeclared: a declared length past the cap is refused before any read.
-		expect(await withFollower(built.rt.port, AUTH_LATE_CANCEL, big, { chunked: true, restAfterAnswer: true })).toEqual(['204', '200']);
+	it('refuses the remaining chunked auth body when it exceeds the budget', async () => {
+		expect(await withFollower(built.rt.port, AUTH_LATE_CANCEL, big, { chunked: true })).toEqual(['413', '200']);
 		expect(escaped.splice(0), 'nothing escaped the request listener').toEqual([]);
 	});
 });
 
-// The body is read as it arrives whether or not the app is reading it, so a
-// request pipelined right behind it is parsed while the answer ahead is still
-// waiting on the app, and the connection closes with neither answered, as the
-// native tier closes it.
-describe('a request pipelined behind an answer still waiting after an await closes the connection', () => {
+// A full Web stream pauses receipt. Cancelling it resumes the upload and
+// allows the parser to reach the next request on the same connection.
+describe('a follower behind a paused and subsequently cancelled body', () => {
 	const big = 'y'.repeat(200000);
 
 	it('on an SSR route', async () => {
-		expect(await withFollower(built.rt.port, 'POST /?mode=late-cancel HTTP/1.1', big)).toEqual([]);
+		expect(await withFollower(built.rt.port, 'POST /?mode=late-cancel HTTP/1.1', big)).toEqual(['200', '200']);
 		expect(escaped.splice(0), 'nothing escaped the request listener').toEqual([]);
 	});
 
-	it('on the authenticate hook', async () => {
-		expect(await withFollower(built.rt.port, AUTH_LATE_CANCEL, big, { chunked: true })).toEqual([]);
-		expect(escaped.splice(0), 'nothing escaped the request listener').toEqual([]);
-	});
+
 });

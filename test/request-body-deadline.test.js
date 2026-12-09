@@ -75,9 +75,9 @@ describe.each([false, true])('request body receive deadline with TLS=%s', secure
 			expect(result.sent).toBeGreaterThan(1);
 		}
 		expect(ignoredFast.elapsed).toBeGreaterThanOrEqual(11000);
-		expect(ignoredFast.raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 200', 'HTTP/1.1 200']);
+		expect(ignoredFast.raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 413', 'HTTP/1.1 200']);
 		expect(ignoredFast.raw.endsWith('OK')).toBe(true);
-		expect(ignoredDrip.raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 200']);
+		expect(ignoredDrip.raw).toBe('');
 		expect(readingDrip.raw).toBe('');
 		expect(declaredOversize.raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 413']);
 		expect(readingFast.elapsed).toBeGreaterThanOrEqual(11000);

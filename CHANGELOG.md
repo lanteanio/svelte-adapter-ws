@@ -490,6 +490,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SSR, admin and auth enforce route-specific request body budgets, including
+  chunked uploads the handler leaves unread. Response writers strip
+  connection-specific fields before sending the answer.
+
 - Forwarded host, scheme and port respect `TRUSTED_PROXIES` across SSR, redirects, admin and WebSocket requests. Authentication checks the browser Origin and Fetch Metadata before accepting the legacy XMLHttpRequest header.
 
 - WebSocket upgrade hooks set handshake headers through `upgradeResponse()`. Compression uses bounded zlib windows and releases compressor state between messages.

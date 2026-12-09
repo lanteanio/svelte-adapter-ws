@@ -77,7 +77,7 @@ function sendAdminError(res, status, message, closeConnection = false) {
  *
  * @param {import('node:http').ServerResponse} res
  * @param {Response} response
- * @param {{ aborted: boolean, cancelResponse?: (() => void) | null }} state
+ * @param {{ aborted: boolean, cancelResponse?: (() => void) | null, finishBody?: (() => Promise<boolean>) | null }} state
  * @param {boolean} headOnly the request was a HEAD
  */
 async function writeAdminResponse(res, response, state, headOnly) {
@@ -90,6 +90,7 @@ async function writeAdminResponse(res, response, state, headOnly) {
 		if (!state.aborted) sendAdminError(res, 500, 'internal error');
 		return;
 	}
+	if (state.finishBody && !await state.finishBody()) return;
 	if (state.aborted || res.headersSent) return;
 	/** @type {Array<[string, string | string[]]>} */
 	const headers = [];
@@ -123,7 +124,7 @@ async function writeAdminResponse(res, response, state, headOnly) {
  *
  * @param {Request} request
  * @param {import('node:http').ServerResponse} res
- * @param {{ aborted: boolean, cancelResponse?: (() => void) | null }} state
+ * @param {{ aborted: boolean, cancelResponse?: (() => void) | null, finishBody?: (() => Promise<boolean>) | null }} state
  * @param {any} span the active tracing span, or null without a provider
  */
 function runAdminHandler(request, res, state, span) {
@@ -161,7 +162,7 @@ function runAdminHandler(request, res, state, span) {
  * @param {import('node:http').ServerResponse} res
  * @param {string} baseOrigin
  * @param {Record<string, string>} headers - the collected lowercase headers
- * @param {{ aborted: boolean, cancelResponse?: (() => void) | null }} state
+ * @param {{ aborted: boolean, cancelResponse?: (() => void) | null, finishBody?: (() => Promise<boolean>) | null }} state
  * @param {any} span
  */
 async function bridgeAdminRequest(req, res, baseOrigin, headers, state, span) {
@@ -191,7 +192,7 @@ async function bridgeAdminRequest(req, res, baseOrigin, headers, state, span) {
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
  * @param {string} pathname
- * @param {{ aborted: boolean, cancelResponse?: (() => void) | null }} state the request edge's own abort flag
+ * @param {{ aborted: boolean, cancelResponse?: (() => void) | null, finishBody?: (() => Promise<boolean>) | null }} state the request edge's own abort flag
  * @returns {boolean}
  */
 export function tryAdminRoute(req, res, pathname, state) {

@@ -6,7 +6,7 @@ import { server } from '../_init.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId } from '../utils/request-id.js';
-import { randomUuid, setTimer, clearTimer } from '../runtime.js';
+import { randomUuid, setTimer, clearTimer, setImmediateTimer } from '../runtime.js';
 import { PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, assertResponseStatus } from './http-helpers.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, trusted_proxies, resolveClientIp } from './config.js';
@@ -217,115 +217,139 @@ const COMPRESSIBLE_TYPES = new Set([
 ]);
 
 /**
- * The request body as a ReadableStream over node's incoming message, read for
- * ANY method that is not GET or HEAD: a body needs no content-type to be a
- * body, and a client that omits the header still sent the bytes. The limit is
- * enforced as the chunks arrive and trips as PayloadTooLargeError inside the
- * stream, so a route that pipes the body into its response sees the failure
- * mid-stream, where the exchange is then aborted rather than ended cleanly.
- * Receipt continues after the response so a late reader retains the complete body.
- *
- * Receipt is bounded the native way: the connection closes when fewer than
- * RECEIVE_REFRESH_BYTES arrive within RECEIVE_DEADLINE_MS (16 KiB/s), counted
- * from the first pull and again from the answer, whether or not the
- * application reads. A read still pending when the deadline closes the
- * connection fails rather than waiting on a socket that is gone.
+ * Count bytes at the transport edge, including bytes the application leaves
+ * unread. Pause the incoming message when its Web stream's queue is full.
  *
  * @param {import('node:http').IncomingMessage} req
- * @param {number} limit - bytes, or Infinity
- * @param {{ aborted: boolean, bodyReceived?: boolean }} state - `bodyReceived`
- *   is set once the last chunk of the body has arrived
+ * @param {number} limit
+ * @param {{ aborted: boolean, bodyReceived?: boolean, cancelResponse?: (() => void) | null, finishBody?: (() => Promise<boolean>) | null }} state
  * @param {import('node:http').ServerResponse} [res]
- * @returns {ReadableStream<Uint8Array>}
  */
 export function readBody(req, limit, state, res) {
-	let initialized = false;
-	let done = false;
+	const highWaterMark = 64 * 1024;
+	const declared = req.headers['content-length'];
+	const contentLength = declared === undefined ? NaN : Number(declared);
+	const buf = Number.isSafeInteger(contentLength) && contentLength >= 0 &&
+		contentLength <= highWaterMark && contentLength <= limit ? Buffer.alloc(contentLength) : null;
+	// A small, known-length body can still be consumed just after a handler
+	// replies. Bound that retention even when the process body limit is unlimited.
+	const retainAfterAnswer = contentLength <= 512 * 1024;
+	let size = 0;
 	let receivedSinceDeadline = 0;
+	let discard = false;
+	let finalizing = false;
 	let timer;
-	/** @type {ReadableStreamDefaultController<Uint8Array> | undefined} */
-	let stream;
-	const expire = () => {
-		timer = null;
-		if (!done) {
-			done = true;
-			try { stream?.error(new Error('Request aborted')); } catch { /* already closed */ }
-		}
-		req.socket.destroy();
-	};
-	const stopDeadline = () => {
+	let controller;
+	/** @type {(accepted: boolean) => void} */
+	let finish;
+	/** @type {Promise<boolean>} */
+	const completed = new Promise((resolve) => { finish = resolve; });
+
+	const clearDeadline = () => {
 		if (timer) clearTimer(timer);
 		timer = null;
 	};
 	const armDeadline = () => {
-		stopDeadline();
-		if (!req.readableEnded && !req.destroyed) {
-			timer = setTimer(expire, RECEIVE_DEADLINE_MS);
-			timer?.unref?.();
+		clearDeadline();
+		if (req.readableEnded || req.destroyed) return;
+		timer = setTimer(() => req.socket.destroy(), RECEIVE_DEADLINE_MS);
+		timer?.unref?.();
+	};
+	const stopReading = (error) => {
+		if (!discard) controller.error(error);
+		discard = true;
+		req.resume();
+	};
+
+	// Let a reader whose pull was already queued consume the last chunk
+	// before deciding that the completed handler has left the queue unread.
+	let checking = false;
+	const checkReader = () => {
+		if (checking) return;
+		checking = true;
+		setImmediateTimer(() => {
+			checking = false;
+			if (!discard && !state.bodyReceived && req.isPaused() && controller.desiredSize <= 0) {
+				stopReading(new Error('Request body not read'));
+			}
+		});
+	};
+	const stream = new ReadableStream({
+		start(control) { controller = control; },
+		pull() { req.resume(); },
+		cancel() { discard = true; req.resume(); }
+	}, { highWaterMark, size: (chunk) => chunk.byteLength });
+
+	// The parser enforces a valid declared length. With chunked framing the
+	// size is only known at EOF, so a finite answer waits for the budget check.
+	if (req.headers['transfer-encoding']) {
+		state.finishBody = () => {
+			finalizing = true;
+			if (req.isPaused()) checkReader();
+			return completed;
+		};
+	}
+	const answered = () => {
+		armDeadline();
+		if (req.isPaused()) {
+			if (retainAfterAnswer) req.resume();
+			else checkReader();
 		}
 	};
-	const contentLength = Number(req.headers['content-length']);
-	const preallocated = Number.isSafeInteger(contentLength) && contentLength >= 0 &&
-		contentLength <= 65536 && contentLength <= limit ? Buffer.alloc(contentLength) : null;
-	return new ReadableStream({
-		start(controller) {
-			if (state.aborted) { done = true; controller.error(new Error('Request aborted')); }
-		},
-		pull(controller) {
-			if (done || initialized) return;
-			if (state.aborted) {
-				done = true;
-				controller.error(new Error('Request aborted'));
-				return;
-			}
-			initialized = true;
-			stream = controller;
+	armDeadline();
+	res?.once('finish', answered);
+	req.on('data', (chunk) => {
+		size += chunk.length;
+		receivedSinceDeadline += chunk.length;
+		if (receivedSinceDeadline >= RECEIVE_REFRESH_BYTES) {
+			receivedSinceDeadline = 0;
 			armDeadline();
-			res?.once('finish', armDeadline);
-			req.once('close', () => {
-				stopDeadline();
-				res?.off('finish', armDeadline);
-			});
-			let size = 0;
-			req.on('data', (/** @type {Buffer} */ chunk) => {
-				receivedSinceDeadline += chunk.byteLength;
-				if (receivedSinceDeadline >= RECEIVE_REFRESH_BYTES) {
-					receivedSinceDeadline = 0;
-					armDeadline();
-				}
-				if (done || state.aborted) return;
-				size += chunk.byteLength;
-				if (limit !== Infinity && size > limit) {
-					done = true;
-					controller.error(new PayloadTooLargeError());
-					return;
-				}
-				if (preallocated) preallocated.set(chunk, size - chunk.byteLength);
-				else controller.enqueue(new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength));
-			});
-			req.on('end', () => {
-				stopDeadline();
-				state.bodyReceived = true;
-				if (done) return;
-				done = true;
-				if (preallocated) controller.enqueue(preallocated.subarray(0, size));
-				controller.close();
-			});
-			// A client that leaves before the body ends fails the read the way
-			// an abort does on the native tier, rather than with the parser's
-			// own reset error.
-			req.on('error', () => {
-				if (done) return;
-				done = true;
-				try { controller.error(new Error('Request aborted')); } catch { /* already closed */ }
-			});
-		},
-		cancel() {
-			// Continue receiving so the parser can reach the following request.
-			done = true;
-			req.resume();
+		}
+		if (size - limit > 8 * 1024 * 1024) {
+			// Bound the discarded tail of an upload that already received its 413.
+			req.socket.destroy();
+			return;
+		}
+		if (state.aborted) return;
+		if (size > limit) {
+			state.aborted = true;
+			stopReading(new PayloadTooLargeError());
+			if (res?.headersSent) res.destroy();
+			else if (res) send413(res);
+			state.cancelResponse?.();
+			finish(false);
+			return;
+		}
+		if (discard) return;
+		if (buf) buf.set(chunk, size - chunk.length);
+		else {
+			controller.enqueue(chunk);
+			if (controller.desiredSize <= 0 && !(res?.writableFinished && retainAfterAnswer)) {
+				req.pause();
+				if (finalizing || res?.writableFinished) checkReader();
+			}
 		}
 	});
+	req.once('end', () => {
+		clearDeadline();
+		state.bodyReceived = true;
+		if (!discard) {
+			if (buf) controller.enqueue(buf.subarray(0, size));
+			controller.close();
+		}
+		state.finishBody = null;
+		finish(!state.aborted);
+	});
+	req.once('error', () => {
+		stopReading(new Error('Request aborted'));
+		finish(false);
+	});
+	req.once('close', () => {
+		clearDeadline();
+		res?.off('finish', answered);
+		if (!state.bodyReceived) finish(false);
+	});
+	return stream;
 }
 
 /**
@@ -461,6 +485,7 @@ async function writeDeclaredBody(res, response, state, reader, declared, firstBy
 			reportLengthMismatch(res.req.url, state.requestId, declared, observed, 'short');
 			return;
 		}
+		if (state.finishBody && !await state.finishBody()) return;
 		res.end(tail === undefined ? undefined : Uint8Array.of(tail));
 		releaseTurnIfFull(res);
 		complete = true;
@@ -492,7 +517,7 @@ async function writeDeclaredBody(res, response, state, reader, declared, firstBy
  *
  * @param {import('node:http').ServerResponse} res
  * @param {Response} response
- * @param {{ aborted: boolean, responseStarted?: boolean, closedByServer?: boolean, cancelResponse?: (() => void) | null }} state
+ * @param {{ aborted: boolean, responseStarted?: boolean, closedByServer?: boolean, cancelResponse?: (() => void) | null, finishBody?: (() => Promise<boolean>) | null }} state
  * @param {string} [acceptEncoding] '' suppresses compression (BREACH defense)
  * @param {boolean} [headOnly] the request was a HEAD: headers go out, the
  *   body never does
@@ -508,6 +533,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 	}
 	if (!response.body || !statusAllowsBody(response.status)) {
 		if (response.body && !response.body.locked) response.body.cancel().catch(() => {});
+		if (state.finishBody && !await state.finishBody()) return;
 		writeHeaders(res, response, state, bodylessLength(response.status, responseContentLength(response.headers), headOnly));
 		res.end();
 		releaseTurnIfFull(res);
@@ -555,6 +581,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 				await writeDeclaredBody(res, response, state, reader, declared, new Uint8Array(), first);
 				return;
 			}
+			if (state.finishBody && !await state.finishBody()) return;
 			writeHeaders(res, response, state, 0);
 			res.end();
 			releaseTurnIfFull(res);
@@ -569,6 +596,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		}
 		const secondBytes = second.done || second.pending ? null : responseChunkBytes(second.value);
 		if (second.done) {
+			if (state.finishBody && !await state.finishBody()) return;
 			const whole = compressWhole(response, firstBytes, acceptEncoding || '');
 			writeHeaders(res, response, state, whole.body.byteLength, whole.encoding);
 			res.end(whole.body);
@@ -613,10 +641,10 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 	} finally {
 		if (state.cancelResponse === cancel) state.cancelResponse = null;
 		if (streaming && !state.aborted) {
-			if (streamDone) {
+			if (streamDone && (!state.finishBody || await state.finishBody())) {
 				res.end();
 				releaseTurnIfFull(res);
-			} else {
+			} else if (!state.aborted) {
 				state.closedByServer = true;
 				cut(res);
 			}

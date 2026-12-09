@@ -135,51 +135,40 @@ describe.concurrent('request body receive throughput', () => {
 		expect(result.answers).toEqual([]);
 	}, 30000);
 
-	it('drains an answered SSR body that is never read while it arrives above the floor', async () => {
+	it('validates an ignored chunked SSR body while it arrives above the floor', async () => {
 		const result = await upload('/ignore', { size: FAST, duration: SUSTAIN });
 		expect(result.elapsed).toBeGreaterThanOrEqual(SUSTAIN);
 		expect(result.answers).toEqual([{ status: 200, body: 'ok' }, { status: 200, body: 'OK' }]);
 	}, 30000);
 
-	it('drains an answered authenticate body that is never read while it arrives above the floor', async () => {
+	it('refuses an ignored chunked authenticate body over its limit while it arrives above the floor', async () => {
 		const result = await upload('/__ws/auth', { size: FAST, duration: SUSTAIN });
 		expect(result.elapsed).toBeGreaterThanOrEqual(SUSTAIN);
-		expect(result.answers.map(answer => answer.status)).toEqual([204, 200]);
+		expect(result.answers.map(answer => answer.status)).toEqual([413, 200]);
 		expect(result.answers[1].body).toBe('OK');
 	}, 30000);
 
-	it('gives a reader that starts after the answer and past the deadline the whole body', async () => {
-		let read;
-		const result = await upload('/late?id=fast', {
-			size: FAST, duration: SUSTAIN,
-			onAnswer: () => { read = new Promise(resolve => setTimeout(resolve, DEADLINE * 1.5)).then(() => globalThis[slot].fast()); }
-		});
+	it('bounds an unread chunked stream while validating the body for the answer', async () => {
+		const result = await upload('/late?id=fast', { size: FAST, duration: SUSTAIN });
 		expect(result.answers).toEqual([{ status: 200, body: 'ok' }, { status: 200, body: 'OK' }]);
-		expect(await read).toBe(result.sent);
+		await expect(globalThis[slot].fast()).rejects.toThrow('Request body not read');
 	}, 30000);
 
-	it('fails a late read whose connection the deadline closes instead of leaving it pending', async () => {
-		let read;
-		const result = await upload('/late?id=slow', {
-			size: SLOW,
-			onAnswer: () => {
-				read = new Promise(resolve => setTimeout(resolve, DEADLINE * 0.3))
-					.then(() => globalThis[slot].slow())
-					.then(bytes => ({ bytes }), error => ({ error: error.message }));
-			}
-		});
+	it('settles a pending reader when an unfinished upload times out', async () => {
+		const pending = upload('/late?id=slow', { size: SLOW });
+		await expect.poll(() => typeof globalThis[slot]?.slow).toBe('function');
+		const read = globalThis[slot].slow().then(bytes => ({ bytes }), error => ({ error: error.message }));
+		const result = await pending;
 		cutAtDeadline(result);
-		expect(result.answers).toEqual([{ status: 200, body: 'ok' }]);
-		const outcome = await Promise.race([read, new Promise(resolve => setTimeout(() => resolve({ pending: true }), 1000))]);
-		expect(outcome).toEqual({ error: 'Request aborted' });
+		expect(result.answers).toEqual([]);
+		expect(await read).toEqual({ error: 'Request aborted' });
 	}, 30000);
 
-	it('re-arms the deadline when the answer is sent', async () => {
+	it('holds a completed handler answer until the unfinished upload meets its deadline', async () => {
 		const delay = Math.round(DEADLINE * 0.6);
 		const result = await upload('/answer-later?ms=' + delay, { size: 16 });
-		expect(result.answers).toEqual([{ status: 200, body: 'ok' }]);
-		expect(result.elapsed).toBeGreaterThanOrEqual(delay + DEADLINE * 0.8);
-		expect(result.elapsed).toBeLessThan(delay + DEADLINE * 1.7);
+		cutAtDeadline(result);
+		expect(result.answers).toEqual([]);
 	}, 30000);
 
 	it.each([

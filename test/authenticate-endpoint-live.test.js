@@ -273,13 +273,13 @@ describe('the authenticate endpoint', () => {
 		}
 	});
 
-	it('refuses an undeclared oversized body only when the hook reads past the cap', async () => {
+	it('refuses an undeclared oversized body whether or not the hook reads it', async () => {
 		const port = plain.rt.port;
 		const big = 'x'.repeat(64 * 1024 + 1);
 		const chunked = big.length.toString(16) + '\r\n' + big + '\r\n0\r\n\r\n';
 
 		const unread = await exchange(port, post(port, ['Transfer-Encoding: chunked', 'Connection: close'], { body: chunked }));
-		expect(unread.status).toContain('204');
+		expect(unread.status).toContain('413');
 
 		const read = await exchange(port, post(port, ['x-mode: read', 'Transfer-Encoding: chunked', 'Connection: close'], { body: chunked }));
 		expect(read.status).toContain('413');
