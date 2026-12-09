@@ -12,6 +12,9 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+// esbuild captures its service cwd when it loads. Load it before entering
+// the temporary app so the next suite can restart it after this app is gone.
+import { stop as stopEsbuild } from 'esbuild';
 import adapter from '../src/index.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -195,9 +198,8 @@ beforeAll(async () => {
 afterAll(async () => {
 	process.chdir(originalCwd);
 	try {
-		const esbuild = await import('esbuild');
-		await esbuild.stop?.();
-	} catch { /* esbuild not resolvable - nothing to stop */ }
+		await stopEsbuild();
+	} catch { /* continue removing the fixture if the service already stopped */ }
 	for (let attempt = 0; attempt < 3; attempt++) {
 		try {
 			rmSync(appDir, { recursive: true, force: true });

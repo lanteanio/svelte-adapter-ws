@@ -13,6 +13,9 @@ import { builtinModules } from 'node:module';
 import WebSocket from 'ws';
 import { parse } from 'acorn';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+// esbuild captures its service cwd when it loads. Load it before entering
+// the temporary app so the next suite can restart it after this app is gone.
+import { stop as stopEsbuild } from 'esbuild';
 import adapter from '../src/index.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -175,13 +178,9 @@ afterAll(async () => {
 	if (handler) await handler.shutdown({ timeoutMs: 2000 });
 	delete process.env.PORT;
 	delete process.env.ORIGIN;
-	// esbuild keeps a service child whose cwd is inside appDir (adapt() chdirs
-	// there), and Windows refuses to delete a directory that is any process's
-	// cwd - stop the service before removing the tree.
 	try {
-		const esbuild = await import('esbuild');
-		await esbuild.stop?.();
-	} catch { /* esbuild not resolvable - nothing to stop */ }
+		await stopEsbuild();
+	} catch { /* continue removing the fixture if the service already stopped */ }
 	for (let attempt = 0; attempt < 3; attempt++) {
 		try {
 			rmSync(appDir, { recursive: true, force: true });
