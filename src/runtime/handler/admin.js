@@ -11,7 +11,7 @@
 // adapter never inspects or short-circuits the auth decision. A handler that
 // throws or rejects yields a generic 500 with no detail leaked to the client.
 
-import { origin, get_origin, body_size_limit, ADMIN_PATH } from './config.js';
+import { origin, get_origin, trustsOriginHeaders, body_size_limit, ADMIN_PATH } from './config.js';
 import { FORBIDDEN_METHODS, send405, endText, bodylessLength, stageHeaders, assertResponseStatus } from './http-helpers.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { buildRequest } from './ssr.js';
@@ -225,7 +225,7 @@ export function tryAdminRoute(req, res, pathname, state) {
 	// responsibility, so this is a 400.
 	let baseOrigin;
 	try {
-		baseOrigin = origin || get_origin(headers);
+		baseOrigin = origin || get_origin(headers, trustsOriginHeaders(req.socket));
 	} catch {
 		sendAdminError(res, 400, 'bad request');
 		return true;

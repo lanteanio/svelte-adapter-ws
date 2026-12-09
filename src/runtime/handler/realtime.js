@@ -44,7 +44,7 @@ import { emitPressureMetricTelemetry, probeOsPressureSources } from '../utils/os
 import { countOpenFds, readFdLimits } from '../utils/fd-limit.js';
 import { PRESSURE_REASON_CODES } from '../observability-manifest.js';
 import { parentPort, threadId, workerData } from 'node:worker_threads';
-import { isOriginAllowed, isAuthOriginAccepted, describeUnsafeSameOriginConfig } from '../utils/origin.js';
+import { isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig } from '../utils/origin.js';
 import { installAttribution } from '../utils/attribution.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders } from '../utils/upgrade-headers.js';
 import { collectRequestHeaders, firstHeaderValue, framingRefusal, isFramingHeader } from '../utils/request-headers.js';
@@ -107,7 +107,7 @@ import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqF
 import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
 import { sendControl, CONTROL_GONE } from './control-egress.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from '../utils/resume-authorization.js';
-import { wsDebug, origin as pinnedOrigin, get_origin, host_header, protocol_header, port_header, address_header, is_tls, resolveClientIp, resolveTransportAddress, armCloseHookAccounting } from './config.js';
+import { wsDebug, origin as pinnedOrigin, get_origin, isTrustedProxyPeer, host_header, protocol_header, port_header, address_header, is_tls, resolveClientIp, resolveTransportAddress, armCloseHookAccounting } from './config.js';
 import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, stageHeaders, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
 import { invalidRequestTarget } from '../utils/request-target.js';
@@ -133,7 +133,7 @@ const CLOSE_DRAIN_TIMEOUT_MS = wsOptions.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DR
 const IDLE_TIMEOUT_S = wsOptions.idleTimeout ?? 120;
 const SEND_PINGS = wsOptions.sendPingsAutomatically !== false;
 const COMPRESSION = wsOptions.compression ?? false;
-const ALLOWED_ORIGINS = wsOptions.allowedOrigins ?? 'same-origin';
+const ALLOWED_ORIGINS = canonicalizeAllowedOrigins(wsOptions.allowedOrigins ?? 'same-origin');
 const UPGRADE_TIMEOUT_S = wsOptions.upgradeTimeout ?? 10;
 const AUTH_PATH_REQUIRE_ORIGIN = wsOptions.authPathRequireOrigin !== false;
 const ALLOW_SYSTEM_TOPIC_SUBSCRIBE = wsOptions.allowSystemTopicSubscribe === true;
@@ -1493,6 +1493,7 @@ export async function handleUpgrade(req, socket, head) {
 	}
 
 	if (!isOriginAllowed(headers['origin'], headers, {
+		directPeerTrusted: isTrustedProxyPeer(direct, effective),
 		allowedOrigins: ALLOWED_ORIGINS,
 		pinnedOrigin,
 		// The proxy headers the deployment trusts: without them the check
@@ -2800,10 +2801,14 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 		return true;
 	}
 
+	const direct = req.socket?.remoteAddress || '';
+	const effective = resolveTransportAddress(req.socket, direct);
+	const directPeerTrusted = isTrustedProxyPeer(direct, effective);
 	// CSRF defense FIRST, the limiter after: metering rejected origins would
 	// let hostile cross-site traffic behind a shared NAT consume the
 	// legitimate clients' whole authentication budget.
 	if (AUTH_PATH_REQUIRE_ORIGIN && !isAuthOriginAccepted(headers, {
+		directPeerTrusted,
 		allowedOrigins: ALLOWED_ORIGINS,
 		pinnedOrigin,
 		hostHeader: host_header,
@@ -2816,8 +2821,6 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 		return true;
 	}
 
-	const direct = req.socket?.remoteAddress || '';
-	const effective = resolveTransportAddress(req.socket, direct);
 	const clientIp = resolveClientIp(effective, headers, direct);
 	if (authPathRateLimiter.exceeded(clientIp, now())) {
 		// The preflight door has its own reason: a 429 here never reached the
@@ -2838,7 +2841,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 	// or scheme. Refused before any body is read, as the admin route refuses it.
 	let baseOrigin;
 	try {
-		baseOrigin = pinnedOrigin || get_origin(headers);
+		baseOrigin = pinnedOrigin || get_origin(headers, directPeerTrusted);
 	} catch {
 		send400(res);
 		return true;

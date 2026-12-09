@@ -381,6 +381,8 @@
 		"src/runtime/utils/address.js": "cde1f765",
 		"src/runtime/utils/rate-limiter.js": "cde1f765",
 		"src/runtime/utils/trusted-proxies.js": "cde1f765",
-		"test/ip-normalization-security.test.js": "cde1f765"
+		"test/ip-normalization-security.test.js": "cde1f765",
+		"src/runtime/utils/origin.js": "a89b233a",
+		"test/origin-hardening.test.js": "a89b233a"
 	}
 }

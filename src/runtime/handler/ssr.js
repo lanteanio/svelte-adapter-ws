@@ -7,7 +7,7 @@ import { resolveRequestId } from '../utils/request-id.js';
 import { randomUuid, setTimer, clearTimer } from '../runtime.js';
 import { PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, stageHeaders, assertResponseStatus } from './http-helpers.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
-import { origin, address_header, body_size_limit, get_origin, trusted_proxies, resolveClientIp } from './config.js';
+import { origin, address_header, body_size_limit, get_origin, isTrustedProxyPeer, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
 import { inOwnTurn, releaseTurnIfFull } from './http-helpers.js';
@@ -659,7 +659,7 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 		// the admin and auth lanes refuse it.
 		let base_origin;
 		try {
-			base_origin = origin || get_origin(headers);
+			base_origin = origin || get_origin(headers, isTrustedProxyPeer(directAddress, remoteAddress));
 		} catch {
 			send400(res);
 			return;

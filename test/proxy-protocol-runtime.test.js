@@ -203,7 +203,7 @@ describe('PROXY protocol on the production transport', () => {
 	});
 	it('hands the effective address to authentication', async () => {
 		const rt = await boot({ PROXY_PROTOCOL: '1', TRUSTED_PROXIES: '127.0.0.1' }, true);
-		const request = Buffer.from('POST /__ws/auth HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+		const request = Buffer.from('POST /__ws/auth HTTP/1.1\r\nHost: example.test\r\nOrigin: http://example.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
 		const raw = await exchange(rt, [Buffer.concat([frame(), request])]);
 		expect(raw.split('\r\n')[0]).toBe('HTTP/1.1 200 OK');
 		expect(JSON.parse(raw.split('\r\n\r\n')[1]).token).toBe('203.0.113.99');

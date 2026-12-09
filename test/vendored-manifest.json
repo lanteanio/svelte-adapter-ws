@@ -2696,6 +2696,14 @@
 			{
 				"lead": "if (result && result.__upgradeResponse === true)",
 				"ours": "if (isUpgradeResponse(result))"
+			},
+			{
+				"lead": "import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce }",
+				"ours": "import { canonicalizeAllowedOrigins } from './runtime/utils/origin.js';\nimport { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce }"
+			},
+			{
+				"lead": "\tconst ALLOWED_ORIGINS_V = /** @type {'*' | 'same-origin' | string[]} */ (options.allowedOrigins ?? 'same-origin');",
+				"ours": "\tconst ALLOWED_ORIGINS_V = /** @type {'*' | 'same-origin' | string[]} */ (canonicalizeAllowedOrigins(options.allowedOrigins ?? 'same-origin'));"
 			}
 		]
 	},
@@ -4540,6 +4548,10 @@
 			{
 				"lead": "\t\t\tif (surface.label === 'vite dev') expect(otherGet.status).toBe(APP_STATUS);\n\t\t});\n\n\t\tit('answers a declared body past 64 KiB with 413, and takes one of 64 KiB', async () => {\n\t\t\tconst over = await postBody(server.port, 64 * 1024 + 1);\n\t\t\texpect(over.status).toBe(413);",
 				"ours": "\t\t\tif (surface.label === 'vite dev') expect(otherGet.status).toBe(APP_STATUS);\n\t\t});\n\n\t\tit.each(['http://localhost:3000', 'http://127.0.0.1:3000', 'https://other.example'])('refuses auth preflight from %s', async (origin) => {\n\t\t\tfor (const [target] of ROUTED) {\n\t\t\t\tconst response = await send(server.port, target, {\n\t\t\t\t\tmethod: 'OPTIONS',\n\t\t\t\t\theaders: { origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'x-requested-with' }\n\t\t\t\t});\n\t\t\t\texpect(response.status, target).toBe(405);\n\t\t\t\texpect(response.headers.allow, target).toBe('POST');\n\t\t\t\texpect(response.headers['access-control-allow-origin'], target).toBeUndefined();\n\t\t\t\texpect(response.headers['access-control-allow-credentials'], target).toBeUndefined();\n\t\t\t\texpect(response.echoed, target).toBe(false);\n\t\t\t}\n\t\t});\n\n\t\tit('answers a declared body past 64 KiB with 413, and takes one of 64 KiB', async () => {\n\t\t\tconst over = await postBody(server.port, 64 * 1024 + 1);\n\t\t\texpect(over.status).toBe(413);"
+			},
+			{
+				"lead": "// Vite's CORS middleware admits a localhost origin before the plugin runs.\n\t\tconst res = await send(server.port, '/__ws/auth', {\n\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-broken-body': '1', origin: 'http://localhost:5173' }\n\t\t});\n\t\texpect(res.status).toBe(500);\n\t\texpect(res.headers['access-control-allow-origin']).toBe('http://localhost:5173');",
+				"ours": "// Vite's CORS middleware admits a localhost origin before the plugin runs.\n\t\tconst origin = `http://127.0.0.1:${server.port}`;\n\t\tconst res = await send(server.port, '/__ws/auth', {\n\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-broken-body': '1', origin }\n\t\t});\n\t\texpect(res.status).toBe(500);\n\t\texpect(res.headers['access-control-allow-origin']).toBe(origin);"
 			}
 		]
 	},
@@ -5924,5 +5936,8 @@
 	},
 	{
 		"file": "docs/coalesced-delivery.md"
+	},
+	{
+		"file": "test/origin-hardening.test.js"
 	}
 ]

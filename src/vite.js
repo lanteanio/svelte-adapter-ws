@@ -42,6 +42,7 @@ import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metri
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { installAttribution } from './runtime/utils/attribution.js';
+import { canonicalizeAllowedOrigins } from './runtime/utils/origin.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
@@ -482,7 +483,7 @@ export default function uws(options = {}) {
 	// (non-browser) clients without `x-requested-with` / `Sec-Fetch-Site`
 	// / matching `Origin`.
 	const AUTH_PATH_REQUIRE_ORIGIN_V = options.authPathRequireOrigin !== false;
-	const ALLOWED_ORIGINS_V = /** @type {'*' | 'same-origin' | string[]} */ (options.allowedOrigins ?? 'same-origin');
+	const ALLOWED_ORIGINS_V = /** @type {'*' | 'same-origin' | string[]} */ (canonicalizeAllowedOrigins(options.allowedOrigins ?? 'same-origin'));
 	// The ORIGIN env pin, read the same way production reads it. Under
 	// `same-origin` without a pin the check compares the request Origin against
 	// the Host header, both of which a non-browser client supplies - so the pin
