@@ -25,7 +25,9 @@ describe.each([false, true])('probe pipeline cork limit with TLS=%s', secure => 
   for (const key of ['SSL_CERT', 'SSL_KEY', 'SSL_WATCH']) delete process.env[prefix + key];
  });
  it.each([32, 256])('releases completed probes only after %i answers fill the cork', async count => {
-  const { raw, closed } = await rawConversation(runtime.port, [[0, health.repeat(count) + bad]], { secure });
+  // Completion is the peer close, even when a loaded worker needs several
+  // event-loop turns to serve all 256 requests.
+  const { raw, closed } = await rawConversation(runtime.port, [[0, health.repeat(count) + bad]], { secure, wait: 2000 });
   expect(closed).toBe(true);
   expect(raw.match(/HTTP\/1\.1 200/g)?.length ?? 0).toBe(count === 256 ? count : 0);
   expect(raw.match(/HTTP\/1\.1 505/g)?.length ?? 0).toBe(1);

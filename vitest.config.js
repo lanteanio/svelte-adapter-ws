@@ -197,7 +197,10 @@ export default defineConfig({
 		include: []
 	},
 	server: {
-		watch: { ignored: ['**/source/**', '**/bench/**'] },
+		// Generated runtime modules are immutable until the fixture removes its
+		// entire directory. Watching those unlinks queues a full invalidation
+		// for every import. The temp graph sweep above already handles disposal.
+		watch: { ignored: ['**/source/**', '**/bench/**', '**/saw-rt-*', '**/saw-rt-*/**'] },
 		fs: { deny: ['source'] }
 	},
 	test: {
