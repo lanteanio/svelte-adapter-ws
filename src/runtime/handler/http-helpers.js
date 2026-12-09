@@ -216,9 +216,10 @@ export function stageHeaders(res, entries) {
  */
 export function bodylessLength(status, declaredLength, headOnly) {
 	if (status === 204) return null;
+	if (status === 205) return 0;
 	if (status === 304 || headOnly) {
-		if (!declaredLength) return null;
-		const length = parseInt(declaredLength, 10);
+		if (!declaredLength || !/^\d+$/.test(declaredLength)) return null;
+		const length = Number(declaredLength);
 		return Number.isSafeInteger(length) && length >= 0 ? length : null;
 	}
 	return 0;
@@ -226,6 +227,11 @@ export function bodylessLength(status, declaredLength, headOnly) {
 
 // Every one of these is length-framed through endText. The bodies are fixed,
 // so the length is exact rather than an estimate.
+
+/** @param {number} status */
+export function statusAllowsBody(status) {
+	return status !== 204 && status !== 205 && status !== 304;
+}
 
 /** @param {import('node:http').ServerResponse} res */
 export function send405(res) {

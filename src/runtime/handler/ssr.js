@@ -1,3 +1,4 @@
+import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from '../utils/response-headers.js';
 import { readReady } from './response-read.js';
 import { responseChunkBytes } from './response-body.js';
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from 'node:zlib';
@@ -6,9 +7,9 @@ import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId } from '../utils/request-id.js';
 import { randomUuid, setTimer, clearTimer } from '../runtime.js';
-import { PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, stageHeaders, assertResponseStatus } from './http-helpers.js';
+import { PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, assertResponseStatus } from './http-helpers.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
-import { origin, address_header, body_size_limit, get_origin, isTrustedProxyPeer, trusted_proxies, resolveClientIp } from './config.js';
+import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
 import { inOwnTurn, releaseTurnIfFull } from './http-helpers.js';
@@ -359,12 +360,13 @@ export function buildRequest(req, baseOrigin, headers, state, res) {
 	const method = req.method ?? 'GET';
 	let body;
 	if (method !== 'GET' && method !== 'HEAD') {
+		const limit = bodyLimitFor(method, req.url || '/');
 		const cl = parseInt(headers['content-length'], 10);
-		if (!isNaN(cl) && body_size_limit !== Infinity && cl > body_size_limit) {
+		if (!isNaN(cl) && cl > limit) {
 			discardRefusedBody(req);
 			return null;
 		}
-		body = readBody(req, body_size_limit, state, res);
+		body = readBody(req, limit, state, res);
 	}
 	return new Request(baseOrigin + req.url, {
 		method,
@@ -412,10 +414,9 @@ function compressWhole(response, body, acceptEncoding) {
  * @param {Response} response
  */
 function declaredBodyLength(response) {
-	const value = response.headers.get('content-length');
+	const value = responseContentLength(response.headers);
 	if (value === null || !/^\d{1,15}$/.test(value) || response.status === 204 || response.status === 205 || response.status === 304 ||
-		response.headers.has('transfer-encoding') ||
-		response.headers.get('connection')?.split(',').some(name => name.trim().toLowerCase() === 'content-length')) return null;
+		response.headers.has('transfer-encoding')) return null;
 	return Number(value);
 }
 
@@ -505,8 +506,9 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		await response.body?.cancel().catch(() => {});
 		return;
 	}
-	if (!response.body) {
-		writeHeaders(res, response, state, bodylessLength(response.status, response.headers.get('content-length'), headOnly));
+	if (!response.body || !statusAllowsBody(response.status)) {
+		if (response.body && !response.body.locked) response.body.cancel().catch(() => {});
+		writeHeaders(res, response, state, bodylessLength(response.status, responseContentLength(response.headers), headOnly));
 		res.end();
 		releaseTurnIfFull(res);
 		return;
@@ -533,7 +535,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 	// length is one).
 	if (headOnly) {
 		response.body.cancel().catch(() => {});
-		writeHeaders(res, response, state, bodylessLength(response.status, response.headers.get('content-length'), true));
+		writeHeaders(res, response, state, bodylessLength(response.status, responseContentLength(response.headers), true));
 		res.end();
 		releaseTurnIfFull(res);
 		return;
@@ -580,7 +582,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		// either whether the socket drained. In the request's own turn the
 		// line holds every write; once they fill the native tier's cork, the
 		// hold ends and a full buffer is the socket's, which is waited on.
-		writeHeaders(res, response, state, null, '', true);
+		writeHeaders(res, response, state, null);
 		streaming = true;
 		if (firstBytes !== null) res.write(firstBytes);
 		if (secondBytes !== null) res.write(secondBytes);
@@ -689,25 +691,18 @@ function cut(res, flushPrefix = false) {
  *   headers are staged
  * @param {number | null} length the Content-Length to write, or null for none
  * @param {string} [encoding] the content coding the body was sent with
- * @param {boolean} [chunked] node will frame this answer chunked, so a
- *   Trailer the Response carries can go out with it
  */
-function writeHeaders(res, response, state, length, encoding = '', chunked = false) {
+function writeHeaders(res, response, state, length, encoding = '') {
 	/** @type {Array<[string, string | string[]]>} */
 	const staged = [];
 	let hasContentTypeOptions = false;
+	const nominated = responseConnectionHeaders(response.headers);
 	for (const [key, value] of response.headers) {
-		// The framing is this writer's to decide: a Response relayed from
-		// `fetch()` carries the upstream's Transfer-Encoding, and passing it
-		// through beside the length written for a whole body is a message no
-		// HTTP/1.1 client will read. A Trailer goes out only on a chunked
-		// answer; node refuses it on any other.
-		if (key === 'set-cookie' || key === 'content-length' || key === 'transfer-encoding' || key === 'date') continue;
-		if (key === 'trailer' && !chunked) continue;
+		if (key === 'set-cookie' || key === 'content-length' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
 		staged.push([key, encoding && key === 'etag' && value.startsWith('"') ? 'W/' + value : value]);
 	}
-	const cookies = response.headers.getSetCookie();
+	const cookies = nominated?.has('set-cookie') ? [] : response.headers.getSetCookie();
 	if (cookies.length > 0) staged.push(['set-cookie', cookies]);
 	// Checked whole before the first is set, so a refused header (a cookie
 	// value included) leaves nothing staged for the 500 that answers it.
@@ -722,6 +717,7 @@ function writeHeaders(res, response, state, length, encoding = '', chunked = fal
 	if (length !== null) res.setHeader('content-length', String(length));
 	res.writeHead(response.status);
 	markShortHttpStatus(res);
+
 }
 
 /**
@@ -980,7 +976,7 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 				// every large uncredentialed response in memory in full, per
 				// request, which is what the cap exists to prevent; a declared
 				// length past the cap streams at once.
-				if (!response.body || !isDedupBufferable(response) || declaresBodyPastCap(response, MAX_SSR_DEDUP_BODY)) {
+				if (!response.body || !statusAllowsBody(response.status) || !isDedupBufferable(response) || declaresBodyPastCap(response, MAX_SSR_DEDUP_BODY)) {
 					note(false);
 					settle(null);
 					release();

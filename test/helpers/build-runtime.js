@@ -246,6 +246,7 @@ export function buildRuntime(options = {}) {
 		HEALTH_CHECK_PATH: JSON.stringify('/healthz'),
 		READINESS_CHECK_PATH: JSON.stringify('/readyz'),
 		WARMUP_PATHS: JSON.stringify(['/']),
+		BODY_LIMIT_RULES: '[]',
 		STATIC_HEADERS: JSON.stringify(null),
 		STATIC_CACHE_CONTROL: JSON.stringify(null),
 		STATIC_DOTFILES: JSON.stringify(false),

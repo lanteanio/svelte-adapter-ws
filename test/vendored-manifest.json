@@ -884,6 +884,18 @@
 		"file": "src/runtime/handler/ssr-dedup.js"
 	},
 	{
+		"file": "src/runtime/utils/body-limits.js"
+	},
+	{
+		"file": "src/runtime/utils/response-headers.js",
+		"adaptations": [
+			{
+				"lead": "/**\n * Fetch Headers values contain one code unit per byte. uWS encodes strings\n * as UTF-8, so values outside ASCII must be passed as bytes instead.\n * Application cookie serializer output is text and does not use this path.\n *\n * @param {string} value\n * @returns {string | Buffer}\n */\nexport function responseHeaderBytes(value) {\n\treturn /[^\\x00-\\x7f]/.test(value) ? Buffer.from(value, 'latin1') : value;\n}\n",
+				"ours": ""
+			}
+		]
+	},
+	{
 		"file": "src/runtime/utils/subscription-topics.js",
 		"adaptations": [
 			{
@@ -914,6 +926,9 @@
 	},
 	{
 		"file": "src/runtime/utils/tls-policy.js"
+	},
+	{
+		"file": "test/body-limits.test.js"
 	},
 	{
 		"file": "test/client-bfcache-real.test.js",

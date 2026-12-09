@@ -1,3 +1,4 @@
+import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from '../utils/response-headers.js';
 // Reserved admin / observability route. The app's WebSocket handler may export
 // an `admin(request)` function (svelte-realtime's auth-gated introspection
 // handler is the canonical one); when present, the adapter mounts it at the
@@ -11,11 +12,11 @@
 // adapter never inspects or short-circuits the auth decision. A handler that
 // throws or rejects yields a generic 500 with no detail leaked to the client.
 
-import { origin, get_origin, trustsOriginHeaders, body_size_limit, ADMIN_PATH } from './config.js';
-import { FORBIDDEN_METHODS, send405, endText, bodylessLength, stageHeaders, assertResponseStatus } from './http-helpers.js';
+import { origin, get_origin, trustsOriginHeaders, bodyLimitFor, ADMIN_PATH } from './config.js';
+import { FORBIDDEN_METHODS, send405, endText, bodylessLength, statusAllowsBody, stageHeaders, assertResponseStatus } from './http-helpers.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { discardResponseBody, readResponseBytes } from './response-body.js';
-import { buildRequest } from './ssr.js';
+import { buildRequest, discardRefusedBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './lifecycle.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { wsModule } from '../ws-handler-bridge.js';
@@ -83,7 +84,8 @@ async function writeAdminResponse(res, response, state, headOnly) {
 	/** @type {Buffer | null} */
 	let body = null;
 	try {
-		if (response.body) body = await readResponseBytes(response.body, state);
+		if (!statusAllowsBody(response.status)) discardResponseBody(response);
+		else if (response.body) body = await readResponseBytes(response.body, state);
 	} catch {
 		if (!state.aborted) sendAdminError(res, 500, 'internal error');
 		return;
@@ -92,23 +94,19 @@ async function writeAdminResponse(res, response, state, headOnly) {
 	/** @type {Array<[string, string | string[]]>} */
 	const headers = [];
 	let hasContentTypeOptions = false;
+	const nominated = responseConnectionHeaders(response.headers);
 	for (const [key, value] of response.headers) {
-		// The framing is this writer's: content-length is implied by the body
-		// we write, a relayed Transfer-Encoding beside it is a message no
-		// HTTP/1.1 client will read, and node refuses a Trailer on an answer
-		// framed by its length. set-cookie is emitted via getSetCookie() so
-		// multiple cookies are not folded.
-		if (key === 'content-length' || key === 'transfer-encoding' || key === 'trailer' || key === 'set-cookie' || key === 'date') continue;
+		if (key === 'set-cookie' || key === 'content-length' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
 		headers.push([key, value]);
 	}
 	if (!hasContentTypeOptions) headers.push(['x-content-type-options', 'nosniff']);
-	const cookies = response.headers.getSetCookie();
+	const cookies = nominated?.has('set-cookie') ? [] : response.headers.getSetCookie();
 	if (cookies.length) headers.push(['set-cookie', cookies]);
 	// The handler's own content-length was dropped above; a body writes the
 	// length it actually has, as uWS derives it from the body it is handed.
 	const whole = body !== null && body.byteLength > 0;
-	const length = whole ? body.byteLength : bodylessLength(response.status, response.headers.get('content-length'), headOnly);
+	const length = whole ? body.byteLength : bodylessLength(response.status, responseContentLength(response.headers), headOnly);
 	if (length !== null) headers.push(['content-length', String(length)]);
 	stageHeaders(res, headers);
 	res.writeHead(response.status);
@@ -262,7 +260,8 @@ export function tryAdminRoute(req, res, pathname, state) {
 	// read, mirroring the SSR handler.
 	if (method !== 'GET' && method !== 'HEAD') {
 		const declared = parseInt(/** @type {string} */ (headers['content-length']), 10);
-		if (!isNaN(declared) && body_size_limit !== Infinity && declared > body_size_limit) {
+		if (!isNaN(declared) && declared > bodyLimitFor(method, req.url || '/')) {
+			discardRefusedBody(req);
 			sendAdminError(res, 413, 'payload too large');
 			return true;
 		}

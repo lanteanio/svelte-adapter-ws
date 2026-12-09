@@ -1042,9 +1042,9 @@ describe('the SSR writer frames what it was handed, never what the Response decl
 		expect(header(first.lines, 'content-type')).toEqual(['text/plain']);
 	});
 
-	it('keeps a Trailer on an answer it streams chunked', async () => {
+	it('drops an upstream Trailer on an answer it streams chunked', async () => {
 		const raw = await pipeline(open.rt.port, [['GET /trailer-stream HTTP/1.1', 'Cookie: s=1'], OK]);
-		expect(header(splitFirst(raw).lines, 'trailer')).toEqual(['x-foo']);
+		expect(header(splitFirst(raw).lines, 'trailer')).toEqual([]);
 		expect(readChunked(raw, '200')).toBe('one|two');
 	});
 

@@ -1,3 +1,4 @@
+import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from '../utils/response-headers.js';
 import { isSet } from 'node:util/types';
 // The realtime engine: WebSocket upgrade admission, connection lifecycle,
 // the JSON control-frame demux, and the authenticate preflight endpoint.
@@ -107,8 +108,8 @@ import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqF
 import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
 import { sendControl, CONTROL_GONE } from './control-egress.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from '../utils/resume-authorization.js';
-import { wsDebug, origin as pinnedOrigin, get_origin, isTrustedProxyPeer, host_header, protocol_header, port_header, address_header, is_tls, resolveClientIp, resolveTransportAddress, armCloseHookAccounting } from './config.js';
-import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, stageHeaders, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
+import { wsDebug, origin as pinnedOrigin, get_origin, isTrustedProxyPeer, host_header, protocol_header, port_header, address_header, bodyLimitFor, is_tls, resolveClientIp, resolveTransportAddress, armCloseHookAccounting } from './config.js';
+import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
 import { invalidRequestTarget } from '../utils/request-target.js';
 import { discardResponseBody, readResponseBytes } from './response-body.js';
@@ -2834,8 +2835,9 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 		return true;
 	}
 
+	const authBodyLimit = bodyLimitFor('POST', req.url || WS_AUTH_PATH, AUTH_BODY_LIMIT);
 	const contentLength = parseInt(headers['content-length'], 10);
-	if (!isNaN(contentLength) && contentLength > AUTH_BODY_LIMIT) {
+	if (!isNaN(contentLength) && contentLength > authBodyLimit) {
 		discardRefusedBody(req);
 		send413(res);
 		return true;
@@ -2846,7 +2848,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 	// the socket - a body within the cap usually arrives whole in that read -
 	// and the rest follows as the hook reads it. A hook that reads past the
 	// cap rejects with PayloadTooLargeError, answered 413 below.
-	const body = readBody(req, AUTH_BODY_LIMIT, state, res);
+	const body = readBody(req, authBodyLimit, state, res);
 	// The path and, when there is one, the query: a bare trailing `?` names no
 	// query, so it is not carried into the URL the hook sees.
 	const target = req.url || WS_AUTH_PATH;
@@ -2910,24 +2912,23 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 				// body it is handed; a bodyless answer follows bodylessLength's
 				// rule. Cookies set through `cookies.set()` are merged in, so
 				// both APIs work together.
-				const buf = result.body ? await readResponseBytes(result.body, state) : null;
+				let buf = null;
+				if (!statusAllowsBody(result.status)) discardResponseBody(result);
+				else if (result.body) buf = await readResponseBytes(result.body, state);
 				if (state.aborted) return;
 				/** @type {Array<[string, string | string[]]>} */
 				const outHeaders = [];
+				const nominated = responseConnectionHeaders(result.headers);
 				for (const [hk, hv] of result.headers) {
-					// The framing is written below: a Transfer-Encoding relayed
-					// from fetch() beside that length is a message no HTTP/1.1
-					// client will read, and node refuses a Trailer on an answer
-					// framed by its length.
-					if (hk === 'set-cookie' || hk === 'content-length' || hk === 'transfer-encoding' || hk === 'trailer' || hk === 'date') continue;
+					if (hk === 'set-cookie' || hk === 'content-length' || hk === 'date' || isResponseHopHeader(hk, nominated)) continue;
 					outHeaders.push([hk, hv]);
 				}
 				const outCookies = [
-					...result.headers.getSetCookie(),
+					...(nominated?.has('set-cookie') ? [] : result.headers.getSetCookie()),
 					...cookies._serialize()
 				];
 				if (outCookies.length > 0) outHeaders.push(['set-cookie', outCookies]);
-				const length = buf ? buf.byteLength : bodylessLength(result.status, result.headers.get('content-length'), false);
+				const length = buf ? buf.byteLength : bodylessLength(result.status, responseContentLength(result.headers), false);
 				if (length !== null) outHeaders.push(['content-length', String(length)]);
 				// Staged before the status, so a refused header reaches the 500
 				// below with nothing committed; a status node cannot write is

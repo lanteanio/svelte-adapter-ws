@@ -1,3 +1,5 @@
+/* global BODY_LIMIT_RULES */
+import { normalizeBodyLimits, requestBodyLimit } from '../utils/body-limits.js';
 // Environment-driven runtime configuration, read once at module load.
 // process.env access crosses the V8-to-OS boundary per read, so nothing in
 // here may be re-read inside a request handler.
@@ -69,6 +71,8 @@ export const host_header = env('HOST_HEADER', '').toLowerCase();
 export const port_header = env('PORT_HEADER', '').toLowerCase();
 
 export const body_size_limit = parse_as_bytes(env('BODY_SIZE_LIMIT', '512K'));
+const bodyLimits = normalizeBodyLimits(BODY_LIMIT_RULES);
+export const bodyLimitFor = (method, url, ceiling = body_size_limit) => requestBodyLimit(bodyLimits, method, url, Math.min(body_size_limit, ceiling));
 
 /**
  * Trusted-proxy allowlist (comma-separated IPs / CIDR ranges, IPv4 + IPv6).

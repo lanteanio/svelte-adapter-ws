@@ -808,6 +808,22 @@ export interface WebSocketOptions {
 	stateHashIntervalMs?: number;
 }
 
+export interface BodyLimitRule {
+	/** Decoded absolute pathname including SvelteKit's base. No query, fragment or dot segments. */
+	path: string;
+	/** Match this path and descendants at a segment boundary. Exact match by default. */
+	prefix?: boolean;
+	/**
+	 * Uppercase HTTP methods, compared with the request method in upper case. Omit
+	 * to match every method. A fallback handler can receive any method, so list every
+	 * method that should share the budget. GET and HEAD bodies are never read, so no
+	 * rule applies to them and neither may be listed.
+	 */
+	methods?: string[];
+	/** Maximum received bytes, including multipart framing. A nonnegative safe integer. */
+	bytes: number;
+}
+
 export interface AdapterOptions {
 	/** Output directory (default 'build'). */
 	out?: string;
@@ -826,6 +842,9 @@ export interface AdapterOptions {
 	readinessCheckPath?: string | false;
 	/** Readiness-gated SSR warmup: true (default, warms '/'), false, or { paths }. */
 	warmup?: boolean | { paths: string[] };
+
+	/** Per-route ceilings for request body bytes. Matching rules narrow BODY_SIZE_LIMIT. */
+	bodyLimits?: BodyLimitRule[];
 	/** Extra response headers for static/prerendered assets (reserved keys stripped). */
 	staticHeaders?: Record<string, string>;
 	/** Path-scoped Cache-Control rules for static assets. */

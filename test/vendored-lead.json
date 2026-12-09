@@ -392,6 +392,9 @@
 		"test/shared-wire-id.test.js": "e3326f58",
 		"src/runtime/handler/response-body.js": "49311b74",
 		"src/vite-dev-host.js": "3dff09b9",
-		"src/static-scan.js": "bd93e85e"
+		"src/static-scan.js": "bd93e85e",
+		"src/runtime/utils/body-limits.js": "ae208b3c",
+		"src/runtime/utils/response-headers.js": "961fd5eb",
+		"test/body-limits.test.js": "ae208b3c"
 	}
 }

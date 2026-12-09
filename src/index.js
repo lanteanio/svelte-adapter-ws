@@ -1,4 +1,5 @@
 import { randomUuid } from './runtime/runtime.js';
+import { normalizeBodyLimits } from './runtime/utils/body-limits.js';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -269,7 +270,7 @@ export function serializeWsOptions(websocket, adminPath) {
 export const KNOWN_ADAPTER_OPTION_KEYS = new Set([
 	'out', 'precompress', 'envPrefix', 'healthCheckPath', 'readinessCheckPath',
 	'tracing', 'staticHeaders', 'staticCacheControl', 'staticDotfiles', 'websocket',
-	'warmup'
+	'warmup', 'bodyLimits'
 ]);
 
 /**
@@ -533,6 +534,7 @@ export default function (opts = {}) {
 	// green). Default on, warming '/'; `false` disables it; `{ paths }` names
 	// the routes to warm. The value is baked to the list of paths (or an empty
 	// list when disabled).
+	const bodyLimits = normalizeBodyLimits(opts.bodyLimits);
 	const warmupOption = opts.warmup === undefined ? true : opts.warmup;
 	let warmupPaths;
 	if (warmupOption === false) {
@@ -783,6 +785,7 @@ export default function (opts = {}) {
 
 	return {
 		name: 'adapter-ws',
+		bodyLimits,
 
 		// The dev plugin reads the same environment namespace as the build.
 		envPrefix,
@@ -1145,6 +1148,7 @@ export default function (opts = {}) {
 					HEALTH_CHECK_PATH: serializeRuntimeLiteral(healthCheckPath),
 					READINESS_CHECK_PATH: serializeRuntimeLiteral(readinessCheckPath),
 					WARMUP_PATHS: serializeRuntimeLiteral(warmupPaths),
+					BODY_LIMIT_RULES: serializeRuntimeLiteral(bodyLimits),
 					STATIC_HEADERS: `JSON.parse(${serializeRuntimeLiteral(JSON.stringify(staticHeadersResult.headers))})`,
 					STATIC_CACHE_CONTROL: serializeRuntimeLiteral(staticCacheControl),
 					STATIC_DOTFILES: serializeRuntimeLiteral(staticDotfiles),
