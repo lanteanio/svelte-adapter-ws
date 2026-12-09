@@ -5,7 +5,7 @@ import { rollup } from 'rollup';
 import { nodeResolve } from '@rollup/plugin-node-resolve';
 import commonjs from '@rollup/plugin-commonjs';
 import json from '@rollup/plugin-json';
-import { normalizeStaticCacheControl, normalizeStaticHeaders } from './build-config.js';
+import { normalizeStaticCacheControl, normalizeStaticHeaders, renderStaticEnv, serializeRuntimeLiteral } from './build-config.js';
 import { writeAndCloseRollupBundle, extraEntryImports, discoverExtraEntries } from './build-rollup-lifecycle.js';
 import { listExcludedDotPaths } from './static-scan.js';
 import {
@@ -513,11 +513,7 @@ async function esbuildServerModule(builder, entry, outfile) {
 						}
 						return { contents: 'export const env = process.env;' };
 					}
-					const entries = Object.entries(allEnv).filter(([k]) =>
-						(isPublic ? k.startsWith(publicPrefix) : !k.startsWith(publicPrefix))
-						&& /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(k)
-					);
-					return { contents: entries.map(([k, v]) => `export const ${k} = ${JSON.stringify(v)};`).join('\n') || 'export {};' };
+					return { contents: renderStaticEnv(allEnv, publicPrefix, isPublic, message => builder.log.warn(message)) };
 				});
 			}
 		}]
@@ -1138,20 +1134,20 @@ export default function (opts = {}) {
 					METRICS_REGISTRY: './server/metrics-registry.js',
 					TRACING_PROVIDER: './tracing-provider.js',
 					WAITING_ROOM_RENDERER: './server/waiting-room-renderer.js',
-					ENV_PREFIX: JSON.stringify(envPrefix),
-					PRECOMPRESS: JSON.stringify(precompress),
-					WS_ENABLED: JSON.stringify(!!websocket),
-					WS_PATH: JSON.stringify(wsPath),
-					WS_AUTH_PATH: JSON.stringify(wsAuthPath),
-					WS_OPTIONS: JSON.stringify(wsOpts),
-					HEALTH_CHECK_PATH: JSON.stringify(healthCheckPath),
-					READINESS_CHECK_PATH: JSON.stringify(readinessCheckPath),
-					WARMUP_PATHS: JSON.stringify(warmupPaths),
-					STATIC_HEADERS: JSON.stringify(staticHeadersResult.headers),
-					STATIC_CACHE_CONTROL: JSON.stringify(staticCacheControl),
-					STATIC_DOTFILES: JSON.stringify(staticDotfiles),
+					ENV_PREFIX: serializeRuntimeLiteral(envPrefix),
+					PRECOMPRESS: serializeRuntimeLiteral(precompress),
+					WS_ENABLED: serializeRuntimeLiteral(!!websocket),
+					WS_PATH: serializeRuntimeLiteral(wsPath),
+					WS_AUTH_PATH: serializeRuntimeLiteral(wsAuthPath),
+					WS_OPTIONS: serializeRuntimeLiteral(wsOpts),
+					HEALTH_CHECK_PATH: serializeRuntimeLiteral(healthCheckPath),
+					READINESS_CHECK_PATH: serializeRuntimeLiteral(readinessCheckPath),
+					WARMUP_PATHS: serializeRuntimeLiteral(warmupPaths),
+					STATIC_HEADERS: `JSON.parse(${serializeRuntimeLiteral(JSON.stringify(staticHeadersResult.headers))})`,
+					STATIC_CACHE_CONTROL: serializeRuntimeLiteral(staticCacheControl),
+					STATIC_DOTFILES: serializeRuntimeLiteral(staticDotfiles),
 					PRIMARY_INIT: './server/primary-init.js',
-					WORKERS_CONFIG: JSON.stringify({ compute: computeWorkers })
+					WORKERS_CONFIG: serializeRuntimeLiteral({ compute: computeWorkers })
 				}
 			});
 

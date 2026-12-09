@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { normalizeStaticHeaders, normalizeStaticCacheControl } from '../src/build-config.js';
+import { describe, expect, it, vi } from 'vitest';
+import { normalizeStaticHeaders, normalizeStaticCacheControl, renderStaticEnv } from '../src/build-config.js';
 
 describe('normalizeStaticHeaders', () => {
 	it('returns null headers for empty input', () => {
@@ -119,4 +119,15 @@ describe('normalizeStaticCacheControl', () => {
 		const rules = normalizeStaticCacheControl([{ pattern: '/a', cacheControl: '  public ' }]);
 		expect(rules?.[0].cacheControl).toBe('public');
 	});
+});
+
+it('skips reserved static environment bindings with a warning that omits their values', () => {
+	const warn = vi.fn();
+	const env = { class: 'private-value', arguments: 'private-value', Value: 'kept', PUBLIC_value: 'public' };
+	expect(renderStaticEnv(env, 'PUBLIC_', false, warn)).toBe('export const Value = "kept";');
+	expect(warn.mock.calls.map(([message]) => message)).toEqual([
+		'[adapter-ws] Skipping reserved environment key "class" in $env/static/private.',
+		'[adapter-ws] Skipping reserved environment key "arguments" in $env/static/private.'
+	]);
+	expect(renderStaticEnv(env, 'PUBLIC_', true, warn)).toBe('export const PUBLIC_value = "public";');
 });

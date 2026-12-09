@@ -262,10 +262,10 @@ const FLEET_WS_OPTS = {
 };
 
 describe.skipIf(!onLinux)('cluster fleet (reuseport)', () => {
-	it('boots the fleet, relays a publish to a subscriber on another worker, and drains on SIGTERM', async () => {
+	it.each(['1024', '0'])('relays a publish between workers and drains on SIGTERM with CLUSTER_RELAY_RING_KB=%s', async (ringKb) => {
 		const port = await freePort();
 		const run = spawnPayload(
-			{ CLUSTER_WORKERS: '2', HOST: '127.0.0.1', PORT: String(port), SHUTDOWN_TIMEOUT: '10' },
+			{ CLUSTER_WORKERS: '2', CLUSTER_RELAY_RING_KB: ringKb, HOST: '127.0.0.1', PORT: String(port), SHUTDOWN_TIMEOUT: '10' },
 			{
 				replace: { WS_ENABLED: JSON.stringify(true), WS_OPTIONS: JSON.stringify(FLEET_WS_OPTS) },
 				wsHandlerSource: FLEET_WS_HANDLER

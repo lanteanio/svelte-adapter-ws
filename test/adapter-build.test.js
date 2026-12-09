@@ -156,7 +156,8 @@ beforeAll(async () => {
 	].join('\n'));
 	// adapt() reads package.json, the out path and hook candidates from cwd.
 	process.chdir(appDir);
-	const instance = adapter({ out, websocket: {}, tracing: './tracing-fixture.js' });
+	const instance = adapter({ out, websocket: {}, tracing: './tracing-fixture.js',
+		staticHeaders: { ['__proto__']: 'configured', 'x-template': 'text/*/plain' } });
 	await instance.adapt(makeBuilder());
 	process.chdir(originalCwd);
 
@@ -303,6 +304,8 @@ describe('adapter build output', () => {
 
 		const asset = await get('/app.css');
 		expect(asset.status).toBe(200);
+		expect(asset.headers.get('__proto__')).toBe('configured');
+		expect(asset.headers.get('x-template')).toBe('text/*/plain');
 		expect(await asset.text()).toBe('body { margin: 0 }');
 
 		const readAsset = await get('/api/read');

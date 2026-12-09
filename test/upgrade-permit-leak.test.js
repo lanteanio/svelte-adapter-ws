@@ -362,6 +362,19 @@ describe('every refusal branch returns the in-flight slot on its own', () => {
 		}
 	}, 30000);
 
+	it('waits for async admission when the upgrade deadline is disabled', async () => {
+		const rt = await bootRealtime(
+			{ upgradeTimeout: 0 },
+			'export async function upgrade() { await new Promise(resolve => setTimeout(resolve, 25)); return false; }'
+		);
+		try {
+			const refused = await drive(rt.realtime, HANDSHAKE_HEADERS);
+			expect(statusLine(refused)).toContain('401');
+		} finally {
+			await rt.cleanup();
+		}
+	});
+
 	it('returns it after the upgrade-hook 401', async () => {
 		const rt = await bootRealtime(
 			{ upgradeAdmission: { maxConcurrent: 1 } },

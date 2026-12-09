@@ -1537,14 +1537,16 @@ export async function handleUpgrade(req, socket, head) {
 				}, callUpgradeHook)
 				: callUpgradeHook());
 			const TIMEOUT = Symbol('timeout');
-			const deadline = new Promise((resolve) => {
-				timer = setTimeout(() => { timedOut = true; resolve(TIMEOUT); }, UPGRADE_TIMEOUT_S * 1000); // determinism-allow: admission deadline over a real socket, outside the replayable engine
-				if (typeof timer?.unref === 'function') timer.unref();
-			});
+			const admission = UPGRADE_TIMEOUT_S > 0
+				? Promise.race([hookRun, new Promise((resolve) => {
+					timer = setTimeout(() => { timedOut = true; resolve(TIMEOUT); }, UPGRADE_TIMEOUT_S * 1000); // determinism-allow: admission deadline over a real socket
+					timer.unref?.();
+				})])
+				: hookRun;
 			const stopWatching = watchPendingUpgrade(socket, head);
 			let result;
 			try {
-				result = await Promise.race([hookRun, deadline]);
+				result = await admission;
 			} finally {
 				head = stopWatching();
 				updateRefusalHead(head);

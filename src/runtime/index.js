@@ -1893,12 +1893,9 @@ if (is_primary) {
 				}
 			});
 			relayReader.start();
-			// Tell the primary too: until it hears this it hands this worker no
-			// relay frames, so that a boot of any length cannot fill a ring
-			// nobody is reading yet. Posted after the reader is started, so the
-			// first frame the primary sends has somewhere to be drained to.
-			try { parentPort?.postMessage({ type: 'relay-attached' }); } catch { /* primary already gone */ }
 		}
+		// Both relay transports are ready once the optional ring reader has started.
+		try { parentPort?.postMessage({ type: 'relay-attached' }); } catch { /* primary already gone */ }
 		// From here on a frame this worker never sees is a frame it LOST, and a
 		// stream whose first ordinal arrives above 1 is one this worker joined
 		// mid-flight rather than a hole. Outside the ring branch on purpose: a

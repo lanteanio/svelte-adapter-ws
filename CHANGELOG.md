@@ -488,6 +488,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Setting `upgradeTimeout` to zero lets asynchronous admission finish without a deadline. Cluster workers report ready when using the message-port relay. Generated builds preserve static header keys and CSS comments in configuration, and skip reserved static environment names.
+
 - Relayed publishes whose topic, event or codec capability is longer than 65535
   UTF-8 bytes are refused at the sending worker on both relay transports and
   reported as `cluster-relay.frame-refused`. The refusal covers the coalesced
