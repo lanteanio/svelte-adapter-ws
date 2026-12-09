@@ -36,6 +36,10 @@ const ROOT_TYPE_CARRIES = [
 	{
 		rev: '9d8bf780c8e437b05b81bd282fd3b4e124207924',
 		names: ['ExternalBusEgressOptions']
+	},
+	{
+		rev: 'ae208b3cc630aa6705fd676056b6b675c651f9fb',
+		names: ['BodyLimitRule']
 	}
 ];
 

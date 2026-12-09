@@ -194,6 +194,7 @@
 		"./src/testing.js",
 		"./src/trace-context.js",
 		"./src/upgrade-response.js",
+		"./src/vite-dev-host.js",
 		"./src/vite.js"
 	],
 	"scripts": {
