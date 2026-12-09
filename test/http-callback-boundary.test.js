@@ -87,9 +87,9 @@ for (const secure of [false, true]) describe(`HTTP callback boundaries over ${se
 	it.each(['immediate', 'delay'])('closes before an application %s callback can answer', async route => {
 		expect(await converse(server.port, secure, request(route), request('final'))).toEqual({ raw: '', closed: true });
 	});
-	it.each(['sync', 'micro', 'empty'])('keeps a pipeline after the %s application close header', async route => {
+	it.each(['sync', 'micro', 'empty'])('strips the %s application close header and serves the next request', async route => {
 		const result = await converse(server.port, secure, request(route + '?close'), request('final'));
-		expect(result.raw).toContain('connection: close\r\n');
+		expect(result.raw).not.toMatch(/\r\nconnection:\s*close\r\n/i);
 		expect(result.raw.match(/HTTP\/1\.1 (?:200|204)/g)).toHaveLength(2);
 		expect(result.closed).toBe(false);
 	});
