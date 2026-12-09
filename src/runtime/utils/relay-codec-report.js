@@ -31,43 +31,59 @@ const MAX_TRACKED_RELAY_CODEC_FAILURES = 1024;
  *   counted; dispose() cancels every pending summary for a closing server
  */
 export function createRelayCodecReporter({ monotonicNow, setTimer, clearTimer, emit }) {
-	/** @type {Map<string, { until: number, repeated: number }>} */
+	/** @type {Map<string, { capability: string, failure: string, until: number, repeated: number }>} */
 	const windows = new Map();
-	/** @type {Set<any>} */
-	const timers = new Set();
+	let timer = null;
 	let disposed = false;
+
+	// Monotonic insertion order also orders the expiry times. One wakeup serves
+	// all codecs, even when new windows displace older ones before expiry.
+	function expire(at) {
+		for (const [key, state] of windows) {
+			if (state.until > at) break;
+			windows.delete(key);
+			if (state.repeated > 0) {
+				emit({ failure: state.failure, capability: state.capability, topic: null, connections: null, repeated: state.repeated });
+			}
+		}
+	}
+	function schedule(at) {
+		if (disposed || timer !== null) return;
+		const first = windows.values().next().value;
+		if (!first) return;
+		timer = setTimer(() => {
+			timer = null;
+			if (disposed) return;
+			const now = monotonicNow();
+			expire(now);
+			schedule(now);
+		}, Math.max(0, Math.ceil(first.until - at)));
+		timer?.unref?.();
+	}
 	function reportRelayCodecFailure(capability, failure, topic, countConnections) {
 		if (disposed) return false;
 		const key = capability + '\0' + failure;
 		const at = monotonicNow();
+		expire(at);
+		if (disposed) return false;
 		const open = windows.get(key);
-		if (open !== undefined && at < open.until) {
+		if (open !== undefined) {
 			open.repeated++;
 			return false;
 		}
-		if (open === undefined && windows.size >= MAX_TRACKED_RELAY_CODEC_FAILURES) {
+		if (windows.size >= MAX_TRACKED_RELAY_CODEC_FAILURES) {
 			const oldest = windows.keys().next().value;
 			if (oldest !== undefined) windows.delete(oldest);
 		}
-		const state = { until: at + RELAY_CODEC_REPORT_INTERVAL_MS, repeated: 0 };
-		windows.delete(key);
-		windows.set(key, state);
+		windows.set(key, { capability, failure, until: at + RELAY_CODEC_REPORT_INTERVAL_MS, repeated: 0 });
 		emit({ failure, capability, topic, connections: countConnections(), repeated: 0 });
-		if (disposed) return true;
-		const timer = setTimer(() => {
-			timers.delete(timer);
-			if (disposed) return;
-			if (windows.get(key) === state) windows.delete(key);
-			if (state.repeated > 0) emit({ failure, capability, topic: null, connections: null, repeated: state.repeated });
-		}, RELAY_CODEC_REPORT_INTERVAL_MS);
-		timers.add(timer);
-		if (timer && typeof timer.unref === 'function') timer.unref();
+		schedule(at);
 		return true;
 	}
 	reportRelayCodecFailure.dispose = () => {
 		disposed = true;
-		for (const timer of timers) clearTimer?.(timer);
-		timers.clear();
+		if (timer !== null) clearTimer?.(timer);
+		timer = null;
 		windows.clear();
 	};
 	return reportRelayCodecFailure;

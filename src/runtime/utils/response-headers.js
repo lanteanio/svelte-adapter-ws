@@ -44,4 +44,3 @@ export function responseContentLength(headers) {
 	const length = headers.get('content-length');
 	return length !== null && responseConnectionHeaders(headers)?.has('content-length') ? null : length;
 }
-
