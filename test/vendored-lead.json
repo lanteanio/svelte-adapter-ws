@@ -372,6 +372,8 @@
 		"src/runtime/utils/topic.js": "e1b2c191",
 		"test/cursor-presence-tap-wire.test.js": "f4f0d817b4d5cdbf8899b553916aa9ca1669cdc2",
 		"test/request-topic.test.js": "69614ea8",
-		"docs/coalesced-delivery.md": "e531579d"
+		"docs/coalesced-delivery.md": "e531579d",
+		"src/runtime/handler/ssr-dedup.js": "9ca06625",
+		"test/ssr-dedup-bufferable.test.js": "9ca06625"
 	}
 }

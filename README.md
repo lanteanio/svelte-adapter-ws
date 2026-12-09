@@ -1112,8 +1112,9 @@ HTTP/2 and the entire observability ecosystem
    non-ASCII bytes is refused 400 by node's own parser before any lane reads
    it: a request target is ASCII (RFC 9112 3.2) and no `node:http` option,
    the insecure parser included, admits one, where the native tier hands the
-   decoded characters to the lookup. SSR gets concurrent-request dedup for anonymous GET/HEAD,
-   single-chunk dynamic compression negotiated the same way, with the
+   decoded characters to the lookup. Concurrent anonymous SSR GETs with matching
+   URL and Accept may share a render when the page marks its response public
+   and the body fits the sharing cap. SSR uses single-chunk dynamic compression with the
    BREACH-defense credential skip, a
    default `x-content-type-options: nosniff` fill, and the family
    duplicate-header policy (repeated singleton headers are refused, proxy

@@ -100,11 +100,6 @@
 		"lead": "463b6004cb937ade57f88a288ec994aab1391b78"
 	},
 	{
-		"file": "src/runtime/handler/ssr-dedup.js",
-		"reason": "implements the lead's module on node:http",
-		"lead": "beb77744049f1536eeba8a22ba3fc8090f983044"
-	},
-	{
 		"file": "src/runtime/handler/ssr.js",
 		"reason": "implements the lead's module on node:http",
 		"lead": "737eb8c74cfe98bf0fd996df4796212d081071c3"

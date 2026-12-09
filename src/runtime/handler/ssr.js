@@ -8,7 +8,7 @@ import { randomUuid, setTimer, clearTimer } from '../runtime.js';
 import { PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, stageHeaders, assertResponseStatus } from './http-helpers.js';
 import { origin, address_header, xff_depth, body_size_limit, get_origin, trusted_proxies, warnUntrustedClaim } from './config.js';
 import { platform } from './platform.js';
-import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo } from './ssr-dedup.js';
+import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
 import { inOwnTurn, releaseTurnIfFull } from './http-helpers.js';
 import { httpReadHeld, markShortHttpStatus } from './read-turn.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
@@ -17,11 +17,16 @@ import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.
 /* global ENV_PREFIX */
 /* global WS_OPTIONS */
 
-// Maximum number of in-flight dedup keys tracked simultaneously.
+// Maximum number of requests, across all keys, that render as leaders or
+// read an answer into the sharing buffer at once (ssrHeld).
 const MAX_SSR_DEDUP = 500;
 
+// Maximum number of Accept values with a render in flight for one key, and
+// with a recent public answer remembered for one key.
+const MAX_SSR_DEDUP_ACCEPTS = 4;
+
 // Maximum response body size (bytes) that may be shared across waiters.
-// Responses larger than this are not shared - each waiter makes its own call.
+// Responses larger than this are not shared  - each waiter makes its own call.
 const MAX_SSR_DEDUP_BODY = 512 * 1024;
 
 // The native request body receive bound: the connection closes when fewer
@@ -36,11 +41,100 @@ const RESPONSE_DRAIN_TIMEOUT_MS = 30_000;
  */
 
 /**
- * In-flight SSR dedup map. Key is "<METHOD>\0<ORIGIN>\0<URL>".
- * Value is a Promise that resolves to a SharedResponse (shareable) or null (not shareable).
- * @type {Map<string, Promise<SharedResponse | null>>}
+ * @typedef {{
+ *   accept: string | undefined,
+ *   departed: boolean,
+ *   settled: boolean,
+ *   result: SharedResponse | null,
+ *   waiters: Set<(shared: SharedResponse | null) => void> | null
+ * }} InflightRender
+ */
+
+/**
+ * In-flight SSR dedup map. Key is method, origin and target (see sharingKey).
+ * Value is the renders in flight for that key, one per Accept: the leader's
+ * Accept, whether it settled null because the leader's client went away,
+ * whether it has settled and its SharedResponse (or null), and a lazily
+ * allocated set of waiter callbacks so a waiter whose own client disconnects
+ * can detach and release immediately without retaining references on the leader.
+ * @type {Map<string, InflightRender[]>}
  */
 const ssrInflight = new Map();
+let ssrHeld = 0;
+
+/**
+ * The render in flight for `key` and `accept`, if there is one.
+ *
+ * @param {string} key
+ * @param {string | undefined} accept
+ * @returns {InflightRender | undefined}
+ */
+function inflightRender(key, accept) {
+	const renders = ssrInflight.get(key);
+	if (renders !== undefined) {
+		for (let i = 0; i < renders.length; i++) if (renders[i].accept === accept) return renders[i];
+	}
+	return undefined;
+}
+
+/**
+ * Wait for an in-flight render to settle, releasing immediately if this
+ * waiter's client disconnects so the waiter drops its entry from `entry.waiters`
+ * and retains no reference on the leader.
+ *
+ * @param {InflightRender} entry
+ * @param {{ aborted: boolean, cancelResponse?: (() => void) | null }} state
+ * @returns {SharedResponse | null | Promise<SharedResponse | null>}
+ */
+function waitForRender(entry, state) {
+	if (state.aborted) return null;
+	if (entry.settled) return entry.result;
+	return new Promise((resolve) => {
+		let done = false;
+		/** @param {SharedResponse | null} value */
+		const finish = (value) => {
+			if (done) return;
+			done = true;
+			if (state.cancelResponse === onAbort) state.cancelResponse = null;
+			if (entry.waiters !== null) {
+				entry.waiters.delete(finish);
+				if (entry.waiters.size === 0) entry.waiters = null;
+			}
+			resolve(value);
+		};
+		const onAbort = () => finish(null);
+		if (entry.waiters === null) entry.waiters = new Set();
+		entry.waiters.add(finish);
+		state.cancelResponse = onAbort;
+		if (state.aborted) onAbort();
+	});
+}
+
+// Keys a render answered publicly within the last 30 s, with up to four
+// Accept values each: only a request for one of them, with one of those
+// values, leads a render others may wait for (see PublicKeys). A key of up
+// to 2048 characters and an Accept of up to 512 are held.
+const ssrPublic = new PublicKeys({ keys: 1024, accepts: MAX_SSR_DEDUP_ACCEPTS, ttl: 30000, keyLength: 2048, acceptLength: 512 });
+
+/**
+ * The dedup key of an uncredentialed GET, or null when it renders on its own.
+ *
+ * base_origin is part of the key so virtual-hosting deployments (one adapter
+ * instance behind multiple `Host` aliases) keep per-tenant dedup buckets -
+ * SvelteKit consults `request.url`'s host when rendering, so the response IS
+ * host-dependent. Accept is not part of the key, which would hash the whole
+ * header on every request; a waiter instead joins only a render whose leader
+ * sent the same Accept, since SvelteKit picks a page or an endpoint, and an
+ * HTML or a JSON error body, from it.
+ *
+ * @param {string} base_origin
+ * @param {string} url
+ * @param {Record<string, string>} headers
+ * @returns {string | null}
+ */
+function sharingKey(base_origin, url, headers) {
+	return requestMayShare(headers) ? 'GET\0' + base_origin + '\0' + url : null;
+}
 
 // Dynamic response compression: only compress text content types above a threshold.
 // Static files use build-time precompression and are never affected by this.
@@ -633,46 +727,59 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 		const method = request.method;
 		const headOnly = method === 'HEAD';
 
-		// Dedup: for anonymous GET requests that arrive concurrently for the
-		// same URL, only the first (the leader) calls server.respond(). Subsequent
-		// requests (waiters) await the leader's promise and reconstruct a Response
-		// from the shared buffer. This prevents redundant SSR work during traffic
-		// spikes on public pages.
+		// Dedup: concurrent uncredentialed GETs for the same key may share one
+		// render. A request leads a render others may wait for only when a
+		// render of its key, for its Accept, answered publicly within the last
+		// 30 s (ssrPublic), and waits only for a leader that sent the same
+		// Accept; each key has at most one render in flight per Accept. The
+		// leader's answer goes to the waiters only if it, too, is public and
+		// complete within the cap, and each waiter renders for itself
+		// otherwise. When a leader's client goes away its waiters are let go at
+		// once, its render is neither shared nor noted, and one of them leads
+		// in its place. This prevents redundant SSR work during traffic spikes
+		// on public pages.
 		//
-		// Dedup is skipped for:
+		// Every uncredentialed GET is read into the sharing buffer up to the
+		// cap before it is written, whether it may share or not, so how a body
+		// is framed and compressed never depends on sharing. MAX_SSR_DEDUP
+		// bounds the requests that render as leaders or read into the buffer
+		// at once; past it a request joins a render for its key or writes as
+		// it streams.
+		//
+		// Sharing is skipped for:
 		//   - Non-GET methods (HEAD must never consume the response body)
-		//   - Authenticated requests (cookie or authorization header present)
-		//   - When the dedup map is at capacity (safety valve)
+		//   - Credentialed requests, and requests whose answer depends on
+		//     more than the key (requestMayShare)
+		//   - A new leader while MAX_SSR_DEDUP requests render or read, or
+		//     MAX_SSR_DEDUP_ACCEPTS renders of its key take waiters (safety valve)
+		//
+		// There is no opt-out header; a client that must reach the handler
+		// itself sends a Cookie or `Cache-Control: no-cache`.
 		const isCredentialedRequest = !!(headers.cookie || headers.authorization);
-		const canDedup =
-			method === 'GET' &&
-			!isCredentialedRequest &&
-			ssrInflight.size < MAX_SSR_DEDUP;
 		// BREACH defense: suppress the accept-encoding signal for credentialed
-		// requests so writeResponse() leaves the body uncompressed.
+		// requests so writeResponse() leaves the body uncompressed. Apps that
+		// have audited their reflected-input surface can opt back in via the
+		// COMPRESS_CREDENTIALED module flag.
 		const respAcceptEncoding = (isCredentialedRequest && !COMPRESS_CREDENTIALED)
 			? ''
 			: headers['accept-encoding'];
 
-		if (canDedup) {
-			// Include base_origin so virtual-hosting deployments (one instance
-			// behind multiple `Host` aliases) keep per-tenant dedup buckets -
-			// SvelteKit consults `request.url`'s host when rendering, so the
-			// response IS host-dependent.
-			const url = request.url.slice(base_origin.length);
-			const dedupKey = method + '\0' + base_origin + '\0' + url;
-			const existing = ssrInflight.get(dedupKey);
-
-			if (existing) {
-				// Waiter: await the leader's result. An aborted waiter consumes
-				// nothing - the shared buffer needs no cancel.
-				const shared = await existing;
+		if (method === 'GET' && !isCredentialedRequest) {
+			const dedupKey = sharingKey(base_origin, req.url, headers);
+			const accept = headers.accept;
+			let existing = dedupKey === null ? undefined : inflightRender(dedupKey, accept);
+			// Waiter. A render for another Accept is not this request's answer,
+			// and waiting for it would only delay its own. A waiter whose leader
+			// went away waits for the render that takes its place, and follows
+			// at most two leaders before it renders for itself.
+			for (let round = 0; existing !== undefined && round < 2; round++) {
+				const shared = await waitForRender(existing, state);
 				if (state.aborted) return;
 				if (shared) {
-					// Reconstruct a fresh Response from the shared buffer (zero-copy view)
+					// Each request gets an independent body reader over the owned bytes.
 					await writeResponse(
 						res,
-						new Response(shared.body, {
+						new Response(streamOwnedBytes(shared.body), {
 							status: shared.status,
 							statusText: shared.statusText,
 							headers: shared.headers
@@ -683,117 +790,161 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 					);
 					return;
 				}
-				// Leader marked this non-shareable - fall through to our own call
-			} else {
-				// Leader: register the promise before any await so waiters attach to it
-				let resolveShared;
-				const sharedPromise = /** @type {Promise<SharedResponse | null>} */ (
-					new Promise((r) => { resolveShared = r; })
-				);
-				ssrInflight.set(dedupKey, sharedPromise);
-				// Always remove when settled, even on throw
-				sharedPromise.finally(() => ssrInflight.delete(dedupKey));
-
-				try {
-					const response = await server.respond(request, { platform: requestPlatform, getClientAddress });
-					if (state.aborted) {
-						resolveShared(null);
-						await response.body?.cancel().catch(() => {});
-						return;
-					}
-
-					// Responses with Set-Cookie must not be shared (they're personalized).
-					// Responses that declare Vary on anything other than Accept-Encoding
-					// are personalized by some other request header (Accept-Language,
-					// geo, feature flags, tenant, etc.) - sharing would serve the
-					// leader's content to waiters that may legitimately differ.
-					if (response.headers.has('set-cookie') || !response.body) {
-						resolveShared(null);
-						await writeResponse(res, response, state, respAcceptEncoding, headOnly);
-						return;
-					}
-					const varyHeader = response.headers.get('vary');
-					if (varyHeader) {
-						const personalized = varyHeader.toLowerCase().split(',').some(
-							(p) => { const t = p.trim(); return t !== '' && t !== 'accept-encoding'; }
-						);
-						if (personalized) {
-							resolveShared(null);
-							await writeResponse(res, response, state, respAcceptEncoding, headOnly);
-							return;
+				// The leader's answer was not shareable: render our own.
+				if (!existing.departed) break;
+				existing = inflightRender(/** @type {string} */ (dedupKey), accept);
+			}
+			/** @type {InflightRender | null} */
+			let entry = null;
+			const settle = (/** @type {SharedResponse | null} */ shared) => {
+				if (entry === null || entry.settled) return;
+				entry.settled = true;
+				entry.result = shared;
+				const list = ssrInflight.get(/** @type {string} */ (dedupKey));
+				if (list !== undefined) {
+					const at = list.indexOf(entry);
+					if (at !== -1) list.splice(at, 1);
+					if (list.length === 0) ssrInflight.delete(/** @type {string} */ (dedupKey));
+				}
+				const waiters = entry.waiters;
+				if (waiters !== null) {
+					entry.waiters = null;
+					for (const finish of waiters) finish(shared);
+					waiters.clear();
+				}
+			};
+			// A place among the MAX_SSR_DEDUP requests that render as leaders or
+			// read into the sharing buffer. It is given back once the answer is
+			// read and settled, before it is written, so a slow reader holds none.
+			let holds = false;
+			const release = () => { if (holds) { holds = false; ssrHeld--; } };
+			/** @type {(() => void) | null} */
+			let depart = null;
+			if (dedupKey !== null && existing === undefined && ssrHeld < MAX_SSR_DEDUP && !state.aborted && !state.signal?.aborted) {
+				const renders = ssrInflight.get(dedupKey);
+				if ((renders === undefined || renders.length < MAX_SSR_DEDUP_ACCEPTS) && ssrPublic.has(dedupKey, accept)) {
+					// Leader: register the entry before any await so waiters attach to it
+					const leaderEntry = /** @type {InflightRender} */ ({
+						accept,
+						departed: false,
+						settled: false,
+						result: null,
+						waiters: null
+					});
+					entry = leaderEntry;
+					if (renders === undefined) ssrInflight.set(dedupKey, [leaderEntry]);
+					else renders.push(leaderEntry);
+					holds = true;
+					ssrHeld++;
+					// A render whose client went away may have seen its request
+					// signal abort, and its answer may show it, so it is not handed
+					// on: the waiters are let go when the client goes, not after
+					// the render, and its place goes back with them. The
+					// disconnect calls state.cancelResponse, which nothing else
+					// holds while the render runs.
+					depart = () => {
+						if (!leaderEntry.settled) {
+							leaderEntry.departed = true;
+							settle(null);
 						}
-					}
+						release();
+					};
+				}
+			}
+			let judged = false;
+			// What this request's answer says about its key, unless its signal
+			// aborted (its client went away, or the server is stopping): such
+			// a render says nothing reliable about the key.
+			const note = (/** @type {boolean} */ publicly) => {
+				judged = true;
+				if (dedupKey !== null && !state.signal?.aborted) ssrPublic.note(dedupKey, accept, publicly);
+			};
 
-					// A never-ending SSE stream (see isDedupBufferable) must not be
-					// buffered: arrayBuffer() on it would await forever, parking this
-					// leader and every concurrent waiter on the same promise.
-					// writeResponse chunk-streams it instead. Every other (finite)
-					// render is buffered and shared below.
-					if (!isDedupBufferable(response)) {
-						resolveShared(null);
+			try {
+				if (depart !== null) state.cancelResponse = depart;
+				const response = await server.respond(request, { platform: requestPlatform, getClientAddress });
+				if (state.cancelResponse === depart) state.cancelResponse = null;
+				if (state.aborted) {
+					if (depart !== null) depart();
+					else settle(null);
+					response.body?.cancel().catch(() => {});
+					return;
+				}
+
+				// A never-ending SSE stream (see isDedupBufferable) must not be
+				// buffered: arrayBuffer() on it would await forever. Other bodies
+				// are read only up to the cap, and only while their reads are
+				// ready within the current turn; a body that passes the cap, or
+				// whose next read waits, streams on from where the read stopped.
+				// Reading the whole body first and asking afterwards would hold
+				// every large uncredentialed response in memory in full, per
+				// request, which is what the cap exists to prevent; a declared
+				// length past the cap streams at once.
+				if (!response.body || !isDedupBufferable(response) || declaresBodyPastCap(response, MAX_SSR_DEDUP_BODY)) {
+					note(false);
+					settle(null);
+					release();
+					await writeResponse(res, response, state, respAcceptEncoding, headOnly);
+					return;
+				}
+				if (!holds) {
+					// Every place is taken: written as it streams, and saying
+					// nothing about whether the key answers publicly.
+					if (ssrHeld >= MAX_SSR_DEDUP) {
+						judged = true;
 						await writeResponse(res, response, state, respAcceptEncoding, headOnly);
 						return;
 					}
-
-					// Sharing is decided BEFORE the body is materialised. A declared
-					// length past the cap streams at once; otherwise the body is
-					// read only up to the cap, and a body that passes it is not
-					// shared and streams on from where the read stopped. Reading
-					// the whole body first and asking afterwards would hold every
-					// large uncredentialed response in memory in full, per request,
-					// which is what the cap exists to prevent.
-					if (declaresBodyPastCap(response, MAX_SSR_DEDUP_BODY)) {
-						resolveShared(null);
-						await writeResponse(res, response, state, respAcceptEncoding, headOnly);
-						return;
-					}
-					const read = await readBodyUpTo(/** @type {ReadableStream<Uint8Array>} */ (response.body), MAX_SSR_DEDUP_BODY, state);
-					if (state.aborted) {
-						resolveShared(null);
-						if (!read.complete) read.stream.cancel().catch(() => {});
-						return;
-					}
-					if (!read.complete) {
-						resolveShared(null);
-						await writeResponse(
-							res,
-							new Response(read.stream, {
-								status: response.status,
-								statusText: response.statusText,
-								headers: response.headers
-							}),
-							state,
-							respAcceptEncoding,
-							headOnly
-						);
-						return;
-					}
-
-					resolveShared(/** @type {SharedResponse} */ ({
-						status: response.status,
-						statusText: response.statusText,
-						headers: /** @type {[string, string][]} */ ([...response.headers]),
-						body: read.bytes
-					}));
-
-					// Serve the leader's own response from the same buffer
-					await writeResponse(
-						res,
-						new Response(read.bytes, {
-							status: response.status,
-							statusText: response.statusText,
-							headers: response.headers
-						}),
-						state,
-						respAcceptEncoding,
-						headOnly
-					);
+					holds = true;
+					ssrHeld++;
+				}
+				const read = await readBodyUpTo(response.body, MAX_SSR_DEDUP_BODY, state);
+				if (state.aborted) {
+					// The read's own cancel answered the disconnect; a leader's
+					// waiters are let go as departed, so one of them leads.
+					if (depart !== null) depart();
+					else settle(null);
+					if (!read.complete) read.stream.cancel().catch(() => {});
+					return;
+				}
+				const init = { status: response.status, statusText: response.statusText, headers: response.headers };
+				let own;
+				try {
+					own = new Response(read.complete ? streamOwnedBytes(read.bytes) : read.stream, init);
 				} catch (err) {
-					resolveShared(null);
+					if (!read.complete) read.stream.cancel().catch(() => {});
 					throw err;
 				}
-				return;
+				// Only a whole body whose response declares itself public is
+				// shared (responseMayBeShared): a missing Cookie says nothing
+				// about whether the answer was authorized for this caller alone.
+				// The headers are read after the body, which is when they are
+				// copied for the waiters.
+				const shareable = read.complete && responseMayBeShared(response);
+				note(shareable);
+				// A server that is stopping aborts every request signal without
+				// a disconnect: such an answer is not handed on either.
+				settle(shareable && read.complete && !state.signal?.aborted ? /** @type {SharedResponse} */ ({
+					status: response.status,
+					statusText: response.statusText,
+					headers: /** @type {[string, string][]} */ ([...response.headers]),
+					body: read.bytes
+				}) : null);
+				release();
+				await writeResponse(res, own, state, respAcceptEncoding, headOnly);
+			} catch (err) {
+				// A render that failed before its answer was judged is no public
+				// answer: waiting for its key would only cost a second render.
+				if (!judged && !state.aborted) note(false);
+				if (state.aborted && depart !== null) depart();
+				else settle(null);
+				throw err;
+			} finally {
+				if (depart !== null && state.cancelResponse === depart) state.cancelResponse = null;
+				settle(null);
+				release();
 			}
+			return;
 		}
 
 		// Normal (non-dedup) path

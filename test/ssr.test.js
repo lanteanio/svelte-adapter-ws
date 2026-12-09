@@ -159,7 +159,8 @@ describe('dynamic compression', () => {
 });
 
 describe('SSR dedup', () => {
-	it('coalesces concurrent anonymous GETs for the same URL into one render', async () => {
+	it('coalesces concurrent anonymous GETs after a public render for their Accept', async () => {
+		await (await req('/api/counted')).text();
 		const before = /** @type {any} */ (globalThis).__renders ?? 0;
 		// The fixture render takes ~100ms, so ten concurrent requests overlap.
 		const responses = await Promise.all(
@@ -172,6 +173,19 @@ describe('SSR dedup', () => {
 		}
 		const after = /** @type {any} */ (globalThis).__renders ?? 0;
 		expect(after - before).toBe(1);
+	});
+
+	it('coalesces each public representation for its own Accept', async () => {
+		const url = '/api/counted?representations';
+		const get = (accept) => req(url, { headers: { accept } });
+		for (const accept of ['application/json', 'text/html']) await (await get(accept)).text();
+		const before = /** @type {any} */ (globalThis).__renders;
+		const replies = await Promise.all(['application/json', 'text/html', 'application/json', 'text/html'].map(get));
+		const bodies = await Promise.all(replies.map((reply) => reply.text()));
+		expect(JSON.parse(bodies[0])).toEqual({ page: 'counted' });
+		expect(bodies[1]).toContain('<html>');
+		expect(bodies.slice(2)).toEqual(bodies.slice(0, 2));
+		expect(/** @type {any} */ (globalThis).__renders - before).toBe(2);
 	});
 
 	it('does not coalesce credentialed requests', async () => {

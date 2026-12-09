@@ -161,8 +161,9 @@ export class Server {
 		if (p === '/api/counted') {
 			globalThis.__renders = (globalThis.__renders || 0) + 1;
 			await new Promise((r) => setTimeout(r, 100));
-			return new Response('<html>' + 'y'.repeat(2048) + '</html>', {
-				headers: { 'content-type': 'text/html' }
+			const json = request.headers.get('accept') === 'application/json';
+			return new Response(json ? '{"page":"counted"}' : '<html>' + 'y'.repeat(2048) + '</html>', {
+				headers: { 'content-type': json ? 'application/json' : 'text/html', 'cache-control': 'public', vary: 'Accept' }
 			});
 		}
 		if (p === '/api/huge') {

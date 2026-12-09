@@ -875,6 +875,9 @@
 		]
 	},
 	{
+		"file": "src/runtime/handler/ssr-dedup.js"
+	},
+	{
 		"file": "src/runtime/utils/subscription-topics.js",
 		"adaptations": [
 			{
@@ -1031,6 +1034,9 @@
 				"ours": "\t\t\texpect(out.committed).toEqual([{ index: 0, n: 1, seq: null }, { index: 1, n: 2, seq: 7 }, { index: 2, n: 3, seq: false }]);\n\t\t});\n\n\t\t(codecRuns ? it : it.skip)('keeps each encoded entry when a codec reuses its output buffer', async () => {\n\t\t\tconst out = await batch([{ n: 1 }, { n: 2 }, { n: 3 }], { reuseBuffer: true });\n\t\t\texpect(out.error).toBeNull();\n\t\t\texpect(out.binary).toEqual([1, 2, 3]);\n\t\t\texpect(reportedNs(out)).toEqual([1, 2, 3]);\n\t\t});\n\n\t\tit('reports nothing when a codec refuses the batch, which delivers nothing', async () => {\n\t\t\tfor (const stateful of [false, true]) {\n\t\t\t\tconst out = await batch([{ n: 1 }, { n: 2 }, { n: 3, boom: true }], { stateful });\n"
 			}
 		]
+	},
+	{
+		"file": "test/ssr-dedup-bufferable.test.js"
 	},
 	{
 		"file": "test/tls-policy.test.js"
