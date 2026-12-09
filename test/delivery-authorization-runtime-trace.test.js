@@ -7,11 +7,12 @@ const bundle = JSON.parse(readFileSync(new URL('../test-vectors/delivery-authori
 
 describe('conformance through the built worker delivery paths', () => {
 	let worker;
+	// Building each distinct worker configuration loads a separate generated runtime.
 	beforeAll(async () => {
 		const generatedConfigs = [224, 384, 512].flatMap((maxPendingBytes) =>
 			[false, true].map((closeOnOverflow) => ({ maxPendingBytes, closeOnOverflow })));
 		worker = await buildProductionDeliveryTraceFactory([...bundle.traces.map((trace) => trace.config), ...generatedConfigs]);
-	}, 30_000);
+	}, 120_000);
 	afterAll(() => worker?.cleanup());
 
 	for (const trace of bundle.traces) {
