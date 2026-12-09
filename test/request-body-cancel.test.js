@@ -38,6 +38,7 @@ async function letGo(mode, body) {
 	if (mode === 'cancel') await body.cancel();
 	else if (mode === 'break') { for await (const chunk of body) break; }
 	else if (mode === 'read-cancel') { const reader = body.getReader(); await reader.read(); await reader.cancel(); }
+	else if (mode === 'cancel-on-pause') { await globalThis[Symbol.for('test.body-cancel.paused')]; await body.cancel(); }
 	else if (mode === 'late-cancel') { await new Promise((r) => setTimeout(r, 20)); await body.cancel(); }
 }
 `;
@@ -195,20 +196,17 @@ function walkResponses(raw) {
 /**
  * A request with a body and a follower on ONE keep-alive connection; resolves
  * with the status of each response, read by its framing, once the server
- * closes. With `restAfterAnswer`, the first SPLIT_AT bytes of the body go out
- * with the head, and the rest of the body and the follower only once the first
- * answer has arrived: the follower is then what shows that the rest of a
- * let-go body was drained off the socket rather than left in front of the
- * next request. Without it, everything goes out in one write.
+ * closes. When bytesBeforeAnswer is supplied, the reply releases the rest of
+ * the first body and the next request. Without it both requests are pipelined.
  *
  * @param {number} port
  * @param {string} head request line and headers, no terminator
  * @param {string} body
- * @param {{ chunked?: boolean, restAfterAnswer?: boolean }} [opts] `chunked`
+ * @param {{ chunked?: boolean, bytesBeforeAnswer?: number }} [opts] `chunked`
  *   sends the body undeclared, as one chunk
  * @returns {Promise<string[]>}
  */
-function withFollower(port, head, body, { chunked = false, restAfterAnswer = false } = {}) {
+function withFollower(port, head, body, { chunked = false, bytesBeforeAnswer } = {}) {
 	return new Promise((resolve, reject) => {
 		const socket = net.connect(port, '127.0.0.1', () => {
 			const framing = chunked
@@ -217,12 +215,12 @@ function withFollower(port, head, body, { chunked = false, restAfterAnswer = fal
 			const tail = (chunked ? '\r\n0\r\n\r\n' : '') +
 				`POST /alive HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`;
 			const start = head + `\r\nHost: 127.0.0.1:${port}\r\n` + framing;
-			if (!restAfterAnswer) {
+			if (bytesBeforeAnswer === undefined) {
 				socket.write(start + body + tail);
 				return;
 			}
-			socket.write(start + body.slice(0, SPLIT_AT));
-			socket.once('data', () => socket.write(body.slice(SPLIT_AT) + tail));
+			socket.write(start + body.slice(0, bytesBeforeAnswer));
+			socket.once('data', () => socket.write(body.slice(bytesBeforeAnswer) + tail));
 		});
 		let raw = '';
 		const timer = setTimeout(() => { socket.destroy(); reject(new Error('the server did not close within 5 s: ' + JSON.stringify(raw.slice(0, 120)))); }, 5000);
@@ -232,7 +230,6 @@ function withFollower(port, head, body, { chunked = false, restAfterAnswer = fal
 	});
 }
 
-const SPLIT_AT = 1000;
 const AUTH_LATE_CANCEL = 'POST /__ws/auth HTTP/1.1\r\nx-requested-with: XMLHttpRequest\r\nx-mode: late-cancel';
 
 // The rest of a body let go of while it is still arriving is read off the
@@ -241,7 +238,7 @@ describe('a body let go of after an await is drained, and the connection reaches
 	const big = 'y'.repeat(200000);
 
 	it('on an SSR route', async () => {
-		expect(await withFollower(built.rt.port, 'POST /?mode=late-cancel HTTP/1.1', big, { restAfterAnswer: true })).toEqual(['200', '200']);
+		expect(await withFollower(built.rt.port, 'POST /?mode=late-cancel HTTP/1.1', big, { bytesBeforeAnswer: 1000 })).toEqual(['200', '200']);
 		expect(escaped.splice(0), 'nothing escaped the request listener').toEqual([]);
 	});
 
@@ -251,15 +248,24 @@ describe('a body let go of after an await is drained, and the connection reaches
 	});
 });
 
-// A full Web stream pauses receipt. Cancelling it resumes the upload and
-// allows the parser to reach the next request on the same connection.
-describe('a follower behind a paused and subsequently cancelled body', () => {
+it('resumes a paused SSR upload on cancellation and serves another request on the connection', async () => {
 	const big = 'y'.repeat(200000);
-
-	it('on an SSR route', async () => {
-		expect(await withFollower(built.rt.port, 'POST /?mode=late-cancel HTTP/1.1', big)).toEqual(['200', '200']);
+	const slot = Symbol.for('test.body-cancel.paused');
+	const paused = Promise.withResolvers();
+	globalThis[slot] = paused.promise;
+	const observePause = req => req.once('pause', paused.resolve);
+	built.rt.handler.server.prependOnceListener('request', observePause);
+	try {
+		// Send the whole upload so the body queue fills. Issue the next request
+		// only after the first answers; an earlier pipelined request has its
+		// own connection-close policy when the handler is still running.
+		const statuses = await withFollower(built.rt.port, 'POST /?mode=cancel-on-pause HTTP/1.1', big,
+			{ bytesBeforeAnswer: big.length });
+		expect(statuses).toEqual(['200', '200']);
 		expect(escaped.splice(0), 'nothing escaped the request listener').toEqual([]);
-	});
-
-
+	} finally {
+		paused.resolve();
+		delete globalThis[slot];
+		built.rt.handler.server.off('request', observePause);
+	}
 });
