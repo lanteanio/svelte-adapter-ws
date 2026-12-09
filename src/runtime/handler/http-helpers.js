@@ -909,6 +909,7 @@ export function refuseUnparsedForbiddenMethods(server) {
 			else turn.then((ok) => { if (ok) answer(); else cleanup(); });
 		};
 		const timer = setTimer(() => { cleanup(); socket.destroy(); }, timeoutMs);
+		timer?.unref?.();
 		socket.once('close', cleanup);
 		socket[PENDING_HEAD] = (/** @type {Buffer} */ chunk) => {
 			head = Buffer.concat([head, chunk]);

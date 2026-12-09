@@ -120,14 +120,15 @@ export function requestDone() {
  *
  * @param {import('node:http').ServerResponse} res
  * @param {{ bodyReceived?: boolean, signal?: AbortSignal | null }} state
+ * @param {boolean} [abortAfterBody] whether a disconnect also aborts after the request body completed
  * @returns {AbortController}
  */
-export function openRequestSignal(res, state) {
+export function openRequestSignal(res, state, abortAfterBody = false) {
 	const controller = new AbortController();
 	requestSignals.add(controller);
 	state.signal = controller.signal;
 	onExchangeClosed(res.req, res, () => {
-		if (!res.writableFinished && !state.bodyReceived) controller.abort();
+		if (!res.writableFinished && (abortAfterBody || !state.bodyReceived)) controller.abort();
 	});
 	return controller;
 }

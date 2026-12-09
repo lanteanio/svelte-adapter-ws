@@ -111,6 +111,8 @@ import { wsDebug, origin as pinnedOrigin, get_origin, isTrustedProxyPeer, host_h
 import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, stageHeaders, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
 import { invalidRequestTarget } from '../utils/request-target.js';
+import { discardResponseBody, readResponseBytes } from './response-body.js';
+import { openRequestSignal, closeRequestSignal } from './lifecycle.js';
 import { discardRefusedBody, readBody } from './ssr.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 import { runOpenHook, runDrainHook, runCloseHook } from '../utils/hook-boundary.js';
@@ -2777,7 +2779,7 @@ export const AUTH_ENDPOINT = typeof wsModule.authenticate === 'function' ? WS_AU
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
  * @param {string} pathname
- * @param {{ aborted: boolean }} state the request edge's own abort flag
+ * @param {{ aborted: boolean, signal?: AbortSignal | null, cancelResponse?: (() => void) | null }} state the request edge's own abort flag
  * @returns {boolean}
  */
 export function tryAuthenticateRoute(req, res, pathname, state) {
@@ -2875,16 +2877,19 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 	let request;
 	/** @type {ReturnType<typeof createCookies>} */
 	let cookies;
+	const controller = openRequestSignal(res, state, true);
 	try {
 		request = new Request(baseOrigin + url, {
 			method: 'POST',
 			headers,
 			body,
+			signal: controller.signal,
 			// @ts-expect-error node accepts half-duplex request bodies
 			duplex: 'half'
 		});
 		cookies = createCookies(headers['cookie'], request.url);
 	} catch {
+		closeRequestSignal(controller);
 		send400(res);
 		return true;
 	}
@@ -2906,7 +2911,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 	const authenticate = (span = null) => Promise.resolve()
 		.then(() => wsModule.authenticate(event))
 		.then(async (result) => {
-			if (state.aborted) return;
+			if (state.aborted) { discardResponseBody(result); return; }
 
 			if (result === false) {
 				endText(res, 401, { 'content-type': 'text/plain' }, 'Unauthorized');
@@ -2914,12 +2919,13 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 			}
 
 			if (result instanceof Response) {
-				assertResponseStatus(result.status);
+				try { assertResponseStatus(result.status); }
+				catch (error) { discardResponseBody(result); throw error; }
 				// A body writes the length it has, as uWS derives it from the
 				// body it is handed; a bodyless answer follows bodylessLength's
 				// rule. Cookies set through `cookies.set()` are merged in, so
 				// both APIs work together.
-				const buf = result.body ? Buffer.from(await result.arrayBuffer()) : null;
+				const buf = result.body ? await readResponseBytes(result.body, state) : null;
 				if (state.aborted) return;
 				/** @type {Array<[string, string | string[]]>} */
 				const outHeaders = [];
@@ -2978,18 +2984,15 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 			});
 			send500(res, authRequestId);
 		});
-	if (tracingEnabled) {
-		void traceOperation('adapter.http.websocket-authenticate', {
-			kind: 'server',
-			parent: extractTraceContext(headers),
-			attributes: {
-				'http.request.method': 'POST',
-				'network.protocol.name': 'http'
-			}
-		}, authenticate);
-	} else {
-		void authenticate(null);
-	}
+	const result = tracingEnabled ? traceOperation('adapter.http.websocket-authenticate', {
+		kind: 'server',
+		parent: extractTraceContext(headers),
+		attributes: {
+			'http.request.method': 'POST',
+			'network.protocol.name': 'http'
+		}
+	}, authenticate) : authenticate(null);
+	void result.catch(() => res.destroy()).finally(() => closeRequestSignal(controller));
 	return true;
 }
 

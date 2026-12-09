@@ -389,6 +389,7 @@
 		"src/runtime/utils/relay-codec-report.js": "e3326f58",
 		"test/relay-codec-report.test.js": "e3326f58",
 		"test/shared-fanout.test.js": "e3326f58",
-		"test/shared-wire-id.test.js": "e3326f58"
+		"test/shared-wire-id.test.js": "e3326f58",
+		"src/runtime/handler/response-body.js": "49311b74"
 	}
 }

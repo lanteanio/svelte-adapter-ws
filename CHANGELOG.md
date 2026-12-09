@@ -247,7 +247,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is `%5E` although the URL parser in Node 22 leaves it raw), and no segment
   starting with `:` or `*`, which the router
   reads as a parameter or wildcard. The error names the spelling to use, such
-  as `/pr%C3%BCfung` for `/prüfung`; a literal `%` is written `%25`, and a tab,
+  as `/pr%C3%BCfung` for `/prÃ¼fung`; a literal `%` is written `%25`, and a tab,
   line feed or carriage return, which the URL parser removes, is refused
   outright. The admin prefix and the dashboard path take no escapes, and their
   error lists the plain ASCII they may use. Two exact mounts with one spelling,
@@ -500,6 +500,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicitly public responses. Requests with credentials, ranges, preconditions
   or cache bypass directives render independently.
 
+- Disconnecting from the authenticate endpoint aborts the hook's request
+  signal. The auth and admin endpoints cancel response streams when a client
+  leaves before the answer is available or while its body is being read.
+
 - SSR, WebSocket upgrade and auth resolve forwarded addresses through the
   configured trusted proxy chain. Alternate IPv4-mapped IPv6 spellings and
   ephemeral ports now count toward the same client rate limit.
@@ -569,7 +573,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connection permits or delaying close hooks until the transport close timeout.
 
 - Production, `createTestServer`, and Vite dev now agree when reporting
-  peer-initiated closes with codes `1012`–`1014` and `3000`–`3999` to the
+  peer-initiated closes with codes `1012`â€“`1014` and `3000`â€“`3999` to the
   application. The close hook receives `1006` and the reason
   `Received invalid close payload`, so presence applies its configured
   reconnect grace on each surface. Adapter-initiated closes retain their
@@ -700,7 +704,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or explicit unsubscribe clears it.
 
 - **A Unicode-only presence identity key no longer blocks unrelated fields.**
-  With a key such as `用户`, trusted server updates dropped every other name
+  With a key such as `ç”¨æˆ·`, trusted server updates dropped every other name
   without ASCII letters or digits; the identity rule now reserves only the
   configured spelling when its folded name is empty. Identity keys with a
   nonempty lowercase ASCII letter/digit fold keep their existing alias
@@ -824,7 +828,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Prerendered filenames written with decomposed Unicode now receive composed clean-path aliases and the matching trailing-slash policy, so their browser URLs serve the indexed page through either file-style or directory-style prerendered output. Raw names remain available; a real name wins over a generated alias, and normalization to plain ASCII adds no alias.
 
-- On Windows, an encoded GET or HEAD for an indexed static file whose name holds a tilde and characters browsers percent-encode, such as `Übersicht~v2.pdf`, serves that exact file from the startup cache; it was refused as a possible short name. Unindexed short names and alternate streams still receive 400, as do encoded entries into reserved adapter paths.
+- On Windows, an encoded GET or HEAD for an indexed static file whose name holds a tilde and characters browsers percent-encode, such as `Ãœbersicht~v2.pdf`, serves that exact file from the startup cache; it was refused as a possible short name. Unindexed short names and alternate streams still receive 400, as do encoded entries into reserved adapter paths.
 
 - Large static responses resume from the shared cache under socket backpressure, avoiding a full unsent-body copy for every slow reader while preserving complete ranges and encoded bytes. Under native TLS a body over 1 MiB is handed to the socket one slice at a time, so a stalled reader no longer holds an encrypted copy of the whole body.
 
@@ -1032,7 +1036,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a hook's Response as production does, and the auth and dashboard mounts
   answer only their own paths.
 - **A header value past ASCII goes out as its UTF-8 bytes.** node writes a
-  header value one byte per character, so `x-note: café` went out as the
+  header value one byte per character, so `x-note: cafÃ©` went out as the
   single byte `e9`, and a character past U+00FF was answered with a `500`.
   Every lane that writes an app or configured header - pages, the auth
   endpoint, the admin route, the waiting-room renderer, built assets and
@@ -1198,10 +1202,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A prerendered trailing-slash redirect is percent-encoded, and a route
   named past Latin-1 no longer takes the process down.** The lookup matches
   the DECODED path and wrote it verbatim into `Location`. node writes a header
-  value as Latin-1, so a route named `café` redirected with the raw byte
+  value as Latin-1, so a route named `cafÃ©` redirected with the raw byte
   `0xE9` in the header rather than a request target, and it refuses a
   character past Latin-1 outright, so a trailing-slash request to a route
-  named `łódź`, or a bare request to a directory-style route named `żółw`,
+  named `Å‚Ã³dÅº`, or a bare request to a directory-style route named `Å¼Ã³Å‚w`,
   threw `ERR_INVALID_CHAR` out of the request listener, where nothing caught
   it. The target is now spelled as a request target
   (`utils/location-target.js`, the family's own), path segments and query

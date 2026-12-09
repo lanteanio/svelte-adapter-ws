@@ -500,6 +500,7 @@ if (is_primary) {
 			if (postureAggregate.line() === null) return;
 			postureExporter.broadcast();
 		}, 1000);
+		postureCadence?.unref?.();
 	};
 	const closePostureExport = () => {
 		if (postureCadence !== null) {
