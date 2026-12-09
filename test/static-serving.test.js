@@ -36,7 +36,7 @@ beforeAll(async () => {
 			"export const server = new Server({ appPath: '_app' });",
 			"export const appPath = '_app';",
 			"export const prerendered = new Set(['/about', '/docs', '/café', '/über', '/łódź', '/żółw']);",
-			"export const base = '';"
+			"export const base = ''; export const routePatterns = [];"
 		].join('\n')
 	});
 	rt = await bootRuntime(payload);

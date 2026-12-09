@@ -841,7 +841,8 @@ export default function (opts = {}) {
 					readFileSync(`${tmp}/manifest.js`, 'utf8'),
 					`export const appPath = ${JSON.stringify(builder.getAppPath())};`,
 					`export const prerendered = new Set(${JSON.stringify(builder.prerendered.paths)});`,
-					`export const base = ${JSON.stringify(kitConfig.paths.base)};`
+					`export const base = ${JSON.stringify(kitConfig.paths.base)};`,
+					`export const routePatterns = [${(builder.routes ?? []).map(route => `[${JSON.stringify(route.id)}, ${String(route.pattern)}]`).join(', ')}];`
 				].join('\n\n')
 			);
 

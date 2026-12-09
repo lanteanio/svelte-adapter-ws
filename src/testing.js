@@ -25,7 +25,9 @@ import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { buildBinaryFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
-import { createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
+import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './runtime/handler/relay-wire-encoding.js';
+import { admitSharedTopic } from './runtime/handler/shared-topic-admission.js';
+import { createSharedTopicsFullReporter, createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
@@ -1842,6 +1844,8 @@ export async function createTestServer(options = {}) {
 	// Per-server shared-fan-out topic registry (mirror of handler/state.js
 	// sharedTopics): a topic enters on its first shared publish.
 	const sharedTopicsT = new Map();
+	const relayEncoding = createRelayWireEncoding(wsConnections, wireStatePoisonedT);
+	const reportSharedTopicsFullT = createSharedTopicsFullReporter({ monotonicNow });
 	// Per-server wire-id table (NOT the module singleton), so two test servers in one
 	// process never co-mingle shared ids or refcounts. Production uses one table per
 	// worker (one server per worker), which the module default models.
@@ -2394,6 +2398,7 @@ export async function createTestServer(options = {}) {
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
 					let sharedPayload;
 					let sharedEncoded = false;
+					const relayReport = isRelay ? { failure: null, connections: 0 } : null;
 					/** @type {Map<number, Uint8Array>} */
 					const sharedFrameById = new Map();
 					let delivered = false;
@@ -2410,8 +2415,14 @@ export async function createTestServer(options = {}) {
 							// A poisoned capability is served exactly like a caps-less
 							// connection: the shared JSON envelope, never binary.
 							if (wireStatePoisonedT(ud, wire.capability)) { sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache()); delivered = true; continue; }
-							if (!sharedEncoded) { sharedPayload = wire.encode(event, data, null); sharedEncoded = true; }
-							if (sharedPayload == null) { sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache()); delivered = true; continue; }
+							if (!sharedEncoded) {
+								sharedPayload = relayReport ? encodeRelayWirePayload(wire, event, data, null, relayReport) : wire.encode(event, data, null);
+								sharedEncoded = true;
+							}
+							if (sharedPayload === RELAY_CODEC_FAILED) {
+								relayReport.connections++;
+							}
+							if (sharedPayload == null || sharedPayload === RELAY_CODEC_FAILED) { sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache()); delivered = true; continue; }
 							if (!isUint8Array(sharedPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
 							const id = ensureWireIdT(ws, ud, topic);
 							if (id === -1) {
@@ -2427,8 +2438,12 @@ export async function createTestServer(options = {}) {
 							// carries no per-connection state.
 							sendWireFanoutT(ws, frame, true, topic);
 						} else {
-							const payload = wire.encode(event, data, state);
-							if (payload == null) { sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache()); delivered = true; continue; }
+							const payload = relayReport ? encodeRelayWirePayload(wire, event, data, state, relayReport) : wire.encode(event, data, state);
+							if (payload === RELAY_CODEC_FAILED) {
+								poisonWireStateT(ws, ud, wire.capability);
+								relayReport.connections++;
+							}
+							if (payload == null || payload === RELAY_CODEC_FAILED) { sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache()); delivered = true; continue; }
 							if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
 							const sv = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
 							const id = ensureWireIdT(ws, ud, topic);
@@ -2448,12 +2463,17 @@ export async function createTestServer(options = {}) {
 						}
 						delivered = true;
 					}
+					if (relayReport?.failure) relayEncoding.report(wire, topic, relayReport);
 					emitRelayT();
 					if (onCommit !== undefined) onCommit({ relayed, seq });
 					return delivered;
 				}
 				// Stateless codec: encode once, send many.
-				const payload = prepared?.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
+				let payload = isRelay ? relayEncoding.stateless(wire, event, data, topic)
+					: prepared?.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
+				const cohortFallback = wire.shared && excludeWs === null && payload != null &&
+					!admitSharedTopic(sharedTopicsT, topic, app, sharedWireIds.refs, reportSharedTopicsFullT);
+				if (cohortFallback) payload = null;
 				if (payload == null) {
 					// Declined frame: every recipient gets the JSON envelope.
 					if (!isRelay) chargeEgressT(topic, egressTenant, 1, recipients, chargeableBytes(env, recipients));
@@ -5415,6 +5435,7 @@ export async function createTestServer(options = {}) {
 				platform,
 				wsConnections,
 				async close() {
+					relayEncoding.dispose();
 					// Enter the draining state at the start of graceful shutdown,
 					// mirroring production's `beginDrain()` - the readiness route now
 					// reports 503 `draining` while we drain.

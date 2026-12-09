@@ -103,7 +103,12 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	POSTURE_TRANSITION: 'ADAPTER-ERR-POSTURE-TRANSITION',
 	RESOURCE_GROWTH: 'ADAPTER-ERR-RESOURCE-GROWTH',
 	UPGRADE_DEFERRED: 'ADAPTER-ERR-UPGRADE-DEFERRED',
-	WAITING_ROOM_FALLBACK: 'ADAPTER-ERR-WAITING-ROOM-FALLBACK'
+	WAITING_ROOM_FALLBACK: 'ADAPTER-ERR-WAITING-ROOM-FALLBACK',
+	RELAY_CODEC_FAILED: 'ADAPTER-ERR-RELAY-CODEC-FAILED',
+	PRESSURE_SAMPLE: 'ADAPTER-ERR-PRESSURE-SAMPLE',
+	SSR_LENGTH: 'ADAPTER-ERR-SSR-LENGTH',
+	SHARED_TOPICS_FULL: 'ADAPTER-ERR-SHARED-TOPICS-FULL',
+	GROUP_ASYNC_ON_JOIN: 'ADAPTER-ERR-GROUP-ASYNC-ON-JOIN'
 });
 
 const HEAD = '[lantean/diagnostic source=svelte-adapter-ws component=';
@@ -278,6 +283,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/index.js']),
 		anchor: 'adapter-err-relay-spill-overflow',
 		help: 'docs/errors.md#adapter-err-relay-spill-overflow'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.RELAY_CODEC_FAILED,
+		code: null,
+		event: 'relay.codec.failed',
+		component: 'runtime.relay',
+		severity: 'error',
+		emission: 'direct',
+		problemPrefix: 'A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.',
+		messagePrefix: direct('runtime.relay', 'relay.codec.failed', 'error', 'A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.'),
+		cause: 'A publishWire from another worker carried a registered codec, and re-encoding it here for this worker\'s binary-capable subscribers threw or returned something other than a Uint8Array, null or undefined. The publishing worker may never have called the codec for that value, because it had no capable subscriber of its own.',
+		consequence: 'The frame still reaches every subscriber on this worker: the connections the codec failed for receive its JSON envelope. A stateless or baseline codec keeps no per-connection state, so the next frame is encoded again; a stateful codec that failed against a connection\'s own state may have advanced it, so that connection stays on JSON for the capability until it reconnects. Nothing is thrown into the relay, so the worker and both relay transports keep running. A direct application call to the codec still throws to its caller.',
+		automaticRecovery: 'Yes for a stateless or baseline codec, from the next frame. Partial for a stateful codec: delivery continues as JSON for the affected connection, and a fresh connection negotiates binary again.',
+		nextAction: 'The event is emitted once per codec and failure kind per minute; a later event with a repeated count above zero summarizes the rest of that minute: repeated counts relayed frames whose encode failed and were not reported on their own, one per frame however many connections it degraded, and its topic and connections are null. Read the failure attribute (encode-threw or invalid-payload) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec\'s error message is not reported because it can echo the payload; reproduce with the same value in a test.',
+		sources: Object.freeze(['src/runtime/handler/relay-wire-encoding.js', 'src/runtime/handler/platform.js', 'src/testing.js']),
+		anchor: 'adapter-err-relay-codec-failed',
+		help: 'docs/errors.md#adapter-err-relay-codec-failed'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.CLUSTER_WORKER_ERROR,
@@ -501,6 +523,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		help: 'docs/errors.md#adapter-err-pressure-topic-registry'
 	}),
 	Object.freeze({
+		id: ADAPTER_ERROR_IDS.PRESSURE_SAMPLE,
+		code: null,
+		event: 'pressure.sample-failed',
+		component: 'runtime.pressure',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'The pressure sampler encountered a sampling error; the worker continues with fallback or prior readings.',
+		messagePrefix: direct('runtime.pressure', 'pressure.sample-failed', 'warn', 'The pressure sampler encountered a sampling error; the worker continues with fallback or prior readings.'),
+		cause: 'Reading process memory or folding a 1 Hz pressure sample threw. On Linux, process.memoryUsage() opens /proc/self/statm through libuv uv_resident_set_memory and throws EMFILE when the process exhausts its file-descriptor limit.',
+		consequence: 'The worker stays alive instead of exiting on the 1 Hz timer. When process.memoryUsage() fails, the sampler uses in-process V8 heap statistics for heap usage and keeps the greater of the last known resident memory and the committed V8 heap plus external memory floor so memoryMB does not drop to zero and still tracks external-memory growth. Warnings are rate-limited to once per minute per phase.',
+		automaticRecovery: 'Yes. Once file descriptors or the failing source recover, the next 1 Hz sample resumes live process.memoryUsage() readings automatically.',
+		nextAction: 'Read the attached phase and error attributes. An EMFILE code on phase memory indicates file-descriptor exhaustion: inspect open connections and raise RLIMIT_NOFILE (ulimit -n, LimitNOFILE, or container nofile limits) or bound concurrent connections.',
+		sources: Object.freeze(['src/runtime/handler/pressure-memory.js', 'src/runtime/handler/pressure-metrics.js']),
+		anchor: 'adapter-err-pressure-sample',
+		help: 'docs/errors.md#adapter-err-pressure-sample'
+	}),
+	Object.freeze({
 		id: ADAPTER_ERROR_IDS.EGRESS_REFUSED,
 		code: null,
 		event: 'egress.publish-refused',
@@ -635,6 +674,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/handler/ssr.js']),
 		anchor: 'adapter-err-ssr',
 		help: 'docs/errors.md#adapter-err-ssr'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.SSR_LENGTH,
+		code: null,
+		event: 'runtime.ssr.length-mismatch',
+		component: 'runtime.ssr',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'A response body did not match its declared Content-Length.',
+		messagePrefix: direct('runtime.ssr', 'runtime.ssr.length-mismatch', 'warn', 'A response body did not match its declared Content-Length.'),
+		cause: 'An endpoint or page returned a Response whose body was shorter or longer than the Content-Length it declares, most often a proxied fetch() body forwarded with the upstream headers after fetch decoded it.',
+		consequence: 'The declared length frames the answer on every lane, so the client receives at most the declared length less one byte and the connection closes: the answer reads as truncated. Reported once per SvelteKit route (its route id, or the request path when no route pattern matches it); after 1024 distinct routes the record of reported ones starts over, so a route can report again. The record carries the request id and the declared and observed lengths only.',
+		automaticRecovery: 'None for the answer. Other requests on other connections are unaffected.',
+		nextAction: 'Drop the content-length header from a Response whose body is not exactly that many bytes, for example after copying the headers of a decoded fetch() response, or set it to the body length.',
+		sources: Object.freeze(['src/runtime/handler/ssr.js']),
+		anchor: 'adapter-err-ssr-length',
+		help: 'docs/errors.md#adapter-err-ssr-length'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.UPGRADE_HOOK,
@@ -1591,6 +1647,40 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/index.js']),
 		anchor: 'adapter-err-worker-exit-sigkill',
 		help: 'docs/errors.md#adapter-err-worker-exit-sigkill'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.SHARED_TOPICS_FULL,
+		code: null,
+		event: 'wire.shared-topics.full',
+		component: 'runtime.wire',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.',
+		messagePrefix: direct('runtime.wire', 'wire.shared-topics.full', 'warn', 'Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.'),
+		cause: 'More than 4096 simultaneously subscribed topics on this worker used a shared stateless binary codec, so no idle slot could be reclaimed from the bounded shared-topic registry.',
+		consequence: 'Existing active shared binary cohorts keep their server-wide wire IDs and binary delivery. Additional subscribed shared topics on this worker deliver their JSON fallback envelope instead, while still carrying binary codec metadata over the cluster relay so sibling workers with free slots can still deliver binary. Emitted at most once per 60 seconds using the monotonic clock, with a suppressed counter on subsequent windows.',
+		automaticRecovery: 'When subscribers leave an active shared topic, its idle slot is reclaimed on a later shared publish to a subscribed topic, allowing that topic to upgrade to binary cohort delivery.',
+		nextAction: 'Check whether shared binary fan-out is being used on high-cardinality per-user or short-lived topics instead of shared room topics, or reduce concurrent subscribed shared topics per worker below 4096.',
+		sources: Object.freeze(['src/runtime/handler/shared-wire-id.js', 'src/runtime/handler/platform.js', 'src/testing.js']),
+		anchor: 'adapter-err-shared-topics-full',
+		help: 'docs/errors.md#adapter-err-shared-topics-full'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN,
+		code: null,
+		event: 'group.async-on-join.rejected',
+		component: 'plugins.groups',
+		severity: 'error',
+		emission: 'direct',
+		problemPrefix: 'An async group onJoin hook rejected after the join was refused.',
+		messagePrefix: direct('plugins.groups', 'group.async-on-join.rejected', 'error', 'An async group onJoin hook rejected after the join was refused.'),
+		cause: 'A group onJoin hook returned a Promise (or thenable) instead of a synchronous verdict, so group.join() threw synchronously and refused membership; the returned Promise later rejected.',
+		consequence: 'Membership was never installed and the late rejection was contained so it could not become an unhandled rejection that terminates the worker. Only a redacted group reference and bounded error projection are emitted.',
+		automaticRecovery: 'None; the join was already refused synchronously.',
+		nextAction: 'Make onJoin synchronous: complete any async authorization or database checks before calling group.join() (or inside an async subscribe hook before delegating to group.join()).',
+		sources: Object.freeze(['src/plugins/groups/server.js']),
+		anchor: 'adapter-err-group-async-on-join',
+		help: 'docs/errors.md#adapter-err-group-async-on-join'
 	})
 ]);
 

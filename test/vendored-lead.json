@@ -87,7 +87,7 @@
 		"src/plugins/replay/client.d.ts": "fd65dd42",
 		"test/client-recovery-window-real.test.js": "ee186d3",
 		"test/client-replay-real.test.js": "fd65dd42",
-		"src/runtime/manifest-bridge.js": "1925f07",
+		"src/runtime/manifest-bridge.js": "e3326f58",
 		"src/runtime/metrics-bridge.js": "1925f07",
 		"src/runtime/waiting-room-renderer-bridge.js": "1925f07",
 		"src/runtime/ws-handler-bridge.js": "1925f07",
@@ -230,7 +230,7 @@
 		"src/plugins/_shared/value-kind.js": "7d77f790",
 		"src/plugins/_shared/options.js": "7d77f790",
 		"src/plugins/cursor/render/index.js": "7d77f790",
-		"src/plugins/groups/server.js": "7d77f790",
+		"src/plugins/groups/server.js": "e3326f58",
 		"src/plugins/ratelimit/server.js": "fd5dd29f",
 		"src/plugins/ratelimit/server.d.ts": "fd5dd29f",
 		"test/ratelimit.test.js": "fd5dd29f",
@@ -383,6 +383,12 @@
 		"src/runtime/utils/trusted-proxies.js": "cde1f765",
 		"test/ip-normalization-security.test.js": "cde1f765",
 		"src/runtime/utils/origin.js": "a89b233a",
-		"test/origin-hardening.test.js": "a89b233a"
+		"test/origin-hardening.test.js": "a89b233a",
+		"test/groups.test.js": "e3326f58",
+		"src/runtime/handler/shared-wire-id.js": "e3326f58",
+		"src/runtime/utils/relay-codec-report.js": "e3326f58",
+		"test/relay-codec-report.test.js": "e3326f58",
+		"test/shared-fanout.test.js": "e3326f58",
+		"test/shared-wire-id.test.js": "e3326f58"
 	}
 }

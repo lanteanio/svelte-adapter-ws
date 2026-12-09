@@ -1152,6 +1152,22 @@
 			{
 				"lead": "\t// gauge). The fold is zero-alloc and unit-tested in isolation.\n\tconst { maxBufferedBytes, backpressuredConnections } = foldConnectionBackpressure(\n\t\twsConnections, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES\n\t);\n\t// The facade reports every frame it sheds through `onDrop`. Close that exact event\n",
 				"ours": "\t// gauge). The fold is zero-alloc and unit-tested in isolation.\n\tconst { maxBufferedBytes, backpressuredConnections } = foldConnectionBackpressure(\n\t\twsConnections, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES,\n\t\tdeliveryAuthorization.pendingBytes\n\t);\n\t// The facade reports every frame it sheds through `onDrop`. Close that exact event\n"
+			},
+			{
+				"lead": "import { createOsPressureSampler }",
+				"ours": "import { readProcessMemory, reportPressureSampleFailure, resetPressureMemory } from './pressure-memory.js';\nimport { createOsPressureSampler }"
+			},
+			{
+				"lead": "const mem = process.memoryUsage();",
+				"ours": "const mem = readProcessMemory();"
+			},
+			{
+				"lead": "pressureTimer = setIntervalTimer(() => samplePressure(thresholds), thresholds.sampleIntervalMs);",
+				"ours": "pressureTimer = setIntervalTimer(() => {\n\t\ttry {\n\t\t\tsamplePressure(thresholds);\n\t\t} catch (err) {\n\t\t\treportPressureSampleFailure('tick', err);\n\t\t}\n\t}, thresholds.sampleIntervalMs);"
+			},
+			{
+				"lead": "\t\tpressureTimer = null;\n\t}\n}",
+				"ours": "\t\tpressureTimer = null;\n\t}\n\tresetPressureMemory();\n}"
 			}
 		]
 	},
@@ -5939,5 +5955,24 @@
 	},
 	{
 		"file": "test/origin-hardening.test.js"
+	},
+	{
+		"file": "src/runtime/utils/relay-codec-report.js"
+	},
+	{
+		"file": "test/relay-codec-report.test.js",
+		"adaptations": [
+			{
+				"lead": "for (let i = 0; i < 2; i++) {",
+				"ours": "const priorTimers = new Set(held);\n\t\t\tfor (let i = 0; i < 2; i++) {"
+			},
+			{
+				"lead": "expect(held.size).toBe(1);",
+				"ours": "expect([...held].filter(timer => !priorTimers.has(timer))).toHaveLength(1);"
+			}
+		]
+	},
+	{
+		"file": "test/shared-wire-id.test.js"
 	}
 ]

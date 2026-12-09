@@ -3,7 +3,7 @@
 Search this page with the exact stable ID, code, event, or beginning of the
 message you saw. Every operator-facing failure the runtime can emit is indexed
 here with its cause, what it means for traffic, whether anything recovers on its
-own, and what to do next: 47 entries carrying a stable ID and operator
+own, and what to do next: 52 entries carrying a stable ID and operator
 guidance, plus 39 indexing consequential plain console lines that never enter
 the diagnostic pipeline - each of those is printed through the registry and
 carries its stable ID tag, so the emitted text cannot drift from the prefix
@@ -29,6 +29,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-RELAY-FRAME-OVERSIZED](#adapter-err-relay-frame-oversized) | `cluster-relay.frame-oversized` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.cluster-relay event=cluster-relay.frame-oversized severity=error] A worker sent a relay frame larger than this process will reassemble; its relay stream was stopped.` |
 | [ADAPTER-ERR-RELAY-FRAME-REFUSED](#adapter-err-relay-frame-refused) | `cluster-relay.frame-refused` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.cluster-relay event=cluster-relay.frame-refused severity=warn] A publish was too large for the cluster relay and was not sent to other workers. Local subscribers received it.` |
 | [ADAPTER-ERR-RELAY-SPILL-OVERFLOW](#adapter-err-relay-spill-overflow) | `cluster-relay.up-spill-overflow` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.cluster-relay event=cluster-relay.up-spill-overflow severity=error] This worker could not hand its relay backlog to the primary within its spill ceiling and is exiting to be replaced.` |
+| [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed) | `relay.codec.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.relay event=relay.codec.failed severity=error] A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.` |
 | [ADAPTER-ERR-CLUSTER-WORKER-ERROR](#adapter-err-cluster-worker-error) | `cluster.worker-error` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.cluster event=cluster.worker-error severity=error] A worker thread reported an error.` |
 | [ADAPTER-ERR-DIVERGENCE](#adapter-err-divergence) | `divergence.detected` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.divergence event=divergence.detected severity=error] Cross-worker state divergence was detected; evidence is retained behind the authenticated diagnostic lookup.` |
 | [ADAPTER-ERR-DIVERGENCE-QUIET](#adapter-err-divergence-quiet) | `divergence.quiet-state` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.divergence event=divergence.quiet-state severity=warn] Workers disagree about quiet-topic history; this is expected after a worker restart and never triggers a restart.` |
@@ -42,6 +43,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-PRESSURE-RATE-LISTENER](#adapter-err-pressure-rate-listener) | `pressure.publish-rate-listener-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.pressure event=pressure.publish-rate-listener-failed severity=error] A publish-rate listener failed.` |
 | [ADAPTER-ERR-PRESSURE-RUNAWAY-PUBLISHER](#adapter-err-pressure-runaway-publisher) | `pressure.runaway-publisher` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.pressure event=pressure.runaway-publisher severity=warn] A publisher crossed a configured per-topic pressure threshold.` |
 | [ADAPTER-ERR-PRESSURE-TOPIC-REGISTRY](#adapter-err-pressure-topic-registry) | `pressure.topic-registry-high` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.pressure event=pressure.topic-registry-high severity=warn] The topic registry crossed its cardinality warning threshold.` |
+| [ADAPTER-ERR-PRESSURE-SAMPLE](#adapter-err-pressure-sample) | `pressure.sample-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.pressure event=pressure.sample-failed severity=warn] The pressure sampler encountered a sampling error; the worker continues with fallback or prior readings.` |
 | [ADAPTER-ERR-EGRESS-REFUSED](#adapter-err-egress-refused) | `egress.publish-refused` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.egress event=egress.publish-refused severity=warn] A publish crossed a configured egress ceiling and was refused.` |
 | [ADAPTER-ERR-EGRESS-EVICTED](#adapter-err-egress-evicted) | `egress.window-evicted` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.egress event=egress.window-evicted severity=warn] The egress ledger dropped a usage window that was still counting, so that key is unmetered for the rest of it.` |
 | [ADAPTER-ERR-EGRESS-TENANT-RESOLVER](#adapter-err-egress-tenant-resolver) | `egress.tenant-resolver-invalid` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.egress event=egress.tenant-resolver-invalid severity=error] The egress tenant resolver returned an unusable id; publishes are charged unattributed.` |
@@ -50,6 +52,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-AUTHENTICATE](#adapter-err-authenticate) | `runtime.authenticate.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.authenticate event=runtime.authenticate.failed severity=error] The WebSocket authentication endpoint failed.` |
 | [ADAPTER-ERR-RELAY-GAP](#adapter-err-relay-gap) | `runtime.relay-gap.detected` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.relay-gap event=runtime.relay-gap.detected severity=error] This worker is missing relayed state that sibling workers received.` |
 | [ADAPTER-ERR-SSR](#adapter-err-ssr) | `runtime.ssr.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.ssr event=runtime.ssr.failed severity=error] SvelteKit request handling failed.` |
+| [ADAPTER-ERR-SSR-LENGTH](#adapter-err-ssr-length) | `runtime.ssr.length-mismatch` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.ssr event=runtime.ssr.length-mismatch severity=warn] A response body did not match its declared Content-Length.` |
 | [ADAPTER-ERR-UPGRADE-HOOK](#adapter-err-upgrade-hook) | `runtime.websocket-upgrade.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.websocket-upgrade event=runtime.websocket-upgrade.failed severity=error] The WebSocket upgrade hook failed.` |
 | [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup) | `runtime.websocket-open.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.websocket-open event=runtime.websocket-open.failed severity=error] Connection setup failed after the upgrade completed.` |
 | [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced) | `runtime.subscription-accounting.sink-displaced` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription-accounting event=runtime.subscription-accounting.sink-displaced severity=warn] A second adapter runtime in this worker took over the subscription accounting sink. One subscription total is now frozen and the other is charged releases it never matched.` |
@@ -106,12 +109,14 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-RELAY-SPILL-QUARANTINE](#adapter-err-relay-spill-quarantine) | `cluster-relay.spill-quarantine` | `[svelte-adapter-ws/runtime.primary] relay spill quarantining ` |
 | [ADAPTER-ERR-POSTURE-TRANSITION](#adapter-err-posture-transition) | `ws.protection-posture.transition` | `[svelte-adapter-ws/runtime.websocket] protection posture ` |
 | [ADAPTER-ERR-WORKER-EXIT-SIGKILL](#adapter-err-worker-exit-sigkill) | `cluster.worker-exit-sigkill` | `[svelte-adapter-ws/runtime.primary] worker ` |
+| [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full) | `wire.shared-topics.full` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.wire event=wire.shared-topics.full severity=warn] Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.` |
+| [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join) | `group.async-on-join.rejected` | `[lantean/diagnostic source=svelte-adapter-ws component=plugins.groups event=group.async-on-join.rejected severity=error] An async group onJoin hook rejected after the join was refused.` |
 
 ## Emitted diagnostic event coverage
 
 This inventory is derived at generation time by scanning `src/runtime/`,
-`src/observability.js`, `src/vite.js`, and `src/testing.js` for emitted diagnostic events; the runtime emits 50 distinct events.
-The 47 indexed above carry stable IDs and full operator guidance; the remaining 3
+`src/observability.js`, `src/vite.js`, and `src/testing.js` for emitted diagnostic events; the runtime emits 55 distinct events.
+The 52 indexed above carry stable IDs and full operator guidance; the remaining 3
 are informational. That split is enforced by severity rather than by a list: an emitted event
 is exempt from the indexed reference only while every severity it is emitted at is
 informational, so promoting one to a warning or an error fails generation until it is indexed.
@@ -127,6 +132,7 @@ Indexed events:
 - `cluster-relay.frame-oversized` - [ADAPTER-ERR-RELAY-FRAME-OVERSIZED](#adapter-err-relay-frame-oversized)
 - `cluster-relay.frame-refused` - [ADAPTER-ERR-RELAY-FRAME-REFUSED](#adapter-err-relay-frame-refused)
 - `cluster-relay.up-spill-overflow` - [ADAPTER-ERR-RELAY-SPILL-OVERFLOW](#adapter-err-relay-spill-overflow)
+- `relay.codec.failed` - [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed)
 - `cluster.worker-error` - [ADAPTER-ERR-CLUSTER-WORKER-ERROR](#adapter-err-cluster-worker-error)
 - `divergence.detected` - [ADAPTER-ERR-DIVERGENCE](#adapter-err-divergence)
 - `divergence.quiet-state` - [ADAPTER-ERR-DIVERGENCE-QUIET](#adapter-err-divergence-quiet)
@@ -140,6 +146,7 @@ Indexed events:
 - `pressure.publish-rate-listener-failed` - [ADAPTER-ERR-PRESSURE-RATE-LISTENER](#adapter-err-pressure-rate-listener)
 - `pressure.runaway-publisher` - [ADAPTER-ERR-PRESSURE-RUNAWAY-PUBLISHER](#adapter-err-pressure-runaway-publisher)
 - `pressure.topic-registry-high` - [ADAPTER-ERR-PRESSURE-TOPIC-REGISTRY](#adapter-err-pressure-topic-registry)
+- `pressure.sample-failed` - [ADAPTER-ERR-PRESSURE-SAMPLE](#adapter-err-pressure-sample)
 - `egress.publish-refused` - [ADAPTER-ERR-EGRESS-REFUSED](#adapter-err-egress-refused)
 - `egress.window-evicted` - [ADAPTER-ERR-EGRESS-EVICTED](#adapter-err-egress-evicted)
 - `egress.tenant-resolver-invalid` - [ADAPTER-ERR-EGRESS-TENANT-RESOLVER](#adapter-err-egress-tenant-resolver)
@@ -148,6 +155,7 @@ Indexed events:
 - `runtime.authenticate.failed` - [ADAPTER-ERR-AUTHENTICATE](#adapter-err-authenticate)
 - `runtime.relay-gap.detected` - [ADAPTER-ERR-RELAY-GAP](#adapter-err-relay-gap)
 - `runtime.ssr.failed` - [ADAPTER-ERR-SSR](#adapter-err-ssr)
+- `runtime.ssr.length-mismatch` - [ADAPTER-ERR-SSR-LENGTH](#adapter-err-ssr-length)
 - `runtime.websocket-upgrade.failed` - [ADAPTER-ERR-UPGRADE-HOOK](#adapter-err-upgrade-hook)
 - `runtime.websocket-open.failed` - [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup)
 - `runtime.subscription-accounting.sink-displaced` - [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced)
@@ -165,6 +173,8 @@ Indexed events:
 - `tls.watch-lost` - [ADAPTER-ERR-TLS-WATCH-LOST](#adapter-err-tls-watch-lost)
 - `ws.message-work.failed` - [ADAPTER-ERR-MESSAGE-WORK](#adapter-err-message-work)
 - `ws.send-coalesced.unserializable` - [ADAPTER-ERR-COALESCED-UNSERIALIZABLE](#adapter-err-coalesced-unserializable)
+- `wire.shared-topics.full` - [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full)
+- `group.async-on-join.rejected` - [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join)
 
 Indexed console lines (no diagnostic event; the searchable key is the printed prefix and
 the stable ID tag on the line):
@@ -337,6 +347,18 @@ searchable log prefix is:
 - **Runtime help:** `docs/errors.md#adapter-err-relay-spill-overflow`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
 
+<a id="adapter-err-relay-codec-failed"></a>
+## `ADAPTER-ERR-RELAY-CODEC-FAILED`
+
+- **Code/event:** `relay.codec.failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.relay event=relay.codec.failed severity=error] A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.`
+- **Cause:** A publishWire from another worker carried a registered codec, and re-encoding it here for this worker's binary-capable subscribers threw or returned something other than a Uint8Array, null or undefined. The publishing worker may never have called the codec for that value, because it had no capable subscriber of its own.
+- **Consequence:** The frame still reaches every subscriber on this worker: the connections the codec failed for receive its JSON envelope. A stateless or baseline codec keeps no per-connection state, so the next frame is encoded again; a stateful codec that failed against a connection's own state may have advanced it, so that connection stays on JSON for the capability until it reconnects. Nothing is thrown into the relay, so the worker and both relay transports keep running. A direct application call to the codec still throws to its caller.
+- **Automatic recovery:** Yes for a stateless or baseline codec, from the next frame. Partial for a stateful codec: delivery continues as JSON for the affected connection, and a fresh connection negotiates binary again.
+- **Next action:** The event is emitted once per codec and failure kind per minute; a later event with a repeated count above zero summarizes the rest of that minute: repeated counts relayed frames whose encode failed and were not reported on their own, one per frame however many connections it degraded, and its topic and connections are null. Read the failure attribute (encode-threw or invalid-payload) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec's error message is not reported because it can echo the payload; reproduce with the same value in a test.
+- **Runtime help:** `docs/errors.md#adapter-err-relay-codec-failed`
+- **Runtime sources:** [src/runtime/handler/relay-wire-encoding.js](../src/runtime/handler/relay-wire-encoding.js), [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/testing.js](../src/testing.js)
+
 <a id="adapter-err-cluster-worker-error"></a>
 ## `ADAPTER-ERR-CLUSTER-WORKER-ERROR`
 
@@ -493,6 +515,18 @@ searchable log prefix is:
 - **Runtime help:** `docs/errors.md#adapter-err-pressure-topic-registry`
 - **Runtime sources:** [src/runtime/handler/pressure-metrics.js](../src/runtime/handler/pressure-metrics.js)
 
+<a id="adapter-err-pressure-sample"></a>
+## `ADAPTER-ERR-PRESSURE-SAMPLE`
+
+- **Code/event:** `pressure.sample-failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.pressure event=pressure.sample-failed severity=warn] The pressure sampler encountered a sampling error; the worker continues with fallback or prior readings.`
+- **Cause:** Reading process memory or folding a 1 Hz pressure sample threw. On Linux, process.memoryUsage() opens /proc/self/statm through libuv uv_resident_set_memory and throws EMFILE when the process exhausts its file-descriptor limit.
+- **Consequence:** The worker stays alive instead of exiting on the 1 Hz timer. When process.memoryUsage() fails, the sampler uses in-process V8 heap statistics for heap usage and keeps the greater of the last known resident memory and the committed V8 heap plus external memory floor so memoryMB does not drop to zero and still tracks external-memory growth. Warnings are rate-limited to once per minute per phase.
+- **Automatic recovery:** Yes. Once file descriptors or the failing source recover, the next 1 Hz sample resumes live process.memoryUsage() readings automatically.
+- **Next action:** Read the attached phase and error attributes. An EMFILE code on phase memory indicates file-descriptor exhaustion: inspect open connections and raise RLIMIT_NOFILE (ulimit -n, LimitNOFILE, or container nofile limits) or bound concurrent connections.
+- **Runtime help:** `docs/errors.md#adapter-err-pressure-sample`
+- **Runtime sources:** [src/runtime/handler/pressure-memory.js](../src/runtime/handler/pressure-memory.js), [src/runtime/handler/pressure-metrics.js](../src/runtime/handler/pressure-metrics.js)
+
 <a id="adapter-err-egress-refused"></a>
 ## `ADAPTER-ERR-EGRESS-REFUSED`
 
@@ -587,6 +621,18 @@ searchable log prefix is:
 - **Automatic recovery:** None for the failed request.
 - **Next action:** Read the attached error. This is application rendering code rather than adapter transport, so the fault is normally in a route, hook, or load function.
 - **Runtime help:** `docs/errors.md#adapter-err-ssr`
+- **Runtime sources:** [src/runtime/handler/ssr.js](../src/runtime/handler/ssr.js)
+
+<a id="adapter-err-ssr-length"></a>
+## `ADAPTER-ERR-SSR-LENGTH`
+
+- **Code/event:** `runtime.ssr.length-mismatch`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.ssr event=runtime.ssr.length-mismatch severity=warn] A response body did not match its declared Content-Length.`
+- **Cause:** An endpoint or page returned a Response whose body was shorter or longer than the Content-Length it declares, most often a proxied fetch() body forwarded with the upstream headers after fetch decoded it.
+- **Consequence:** The declared length frames the answer on every lane, so the client receives at most the declared length less one byte and the connection closes: the answer reads as truncated. Reported once per SvelteKit route (its route id, or the request path when no route pattern matches it); after 1024 distinct routes the record of reported ones starts over, so a route can report again. The record carries the request id and the declared and observed lengths only.
+- **Automatic recovery:** None for the answer. Other requests on other connections are unaffected.
+- **Next action:** Drop the content-length header from a Response whose body is not exactly that many bytes, for example after copying the headers of a decoded fetch() response, or set it to the body length.
+- **Runtime help:** `docs/errors.md#adapter-err-ssr-length`
 - **Runtime sources:** [src/runtime/handler/ssr.js](../src/runtime/handler/ssr.js)
 
 <a id="adapter-err-upgrade-hook"></a>
@@ -1264,3 +1310,27 @@ searchable log prefix is:
 - **Next action:** Find why the worker would not exit. A blocked event loop is the usual cause - a synchronous hook, an unbounded loop, or a native call that does not return - and it will happen again at the next exit request. Most exit requests print their reason above this line; the one that does not is the shutdown budget expiring, where the request went to every worker at once and this one did not go.
 - **Runtime help:** `docs/errors.md#adapter-err-worker-exit-sigkill`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
+
+<a id="adapter-err-shared-topics-full"></a>
+## `ADAPTER-ERR-SHARED-TOPICS-FULL`
+
+- **Code/event:** `wire.shared-topics.full`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.wire event=wire.shared-topics.full severity=warn] Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.`
+- **Cause:** More than 4096 simultaneously subscribed topics on this worker used a shared stateless binary codec, so no idle slot could be reclaimed from the bounded shared-topic registry.
+- **Consequence:** Existing active shared binary cohorts keep their server-wide wire IDs and binary delivery. Additional subscribed shared topics on this worker deliver their JSON fallback envelope instead, while still carrying binary codec metadata over the cluster relay so sibling workers with free slots can still deliver binary. Emitted at most once per 60 seconds using the monotonic clock, with a suppressed counter on subsequent windows.
+- **Automatic recovery:** When subscribers leave an active shared topic, its idle slot is reclaimed on a later shared publish to a subscribed topic, allowing that topic to upgrade to binary cohort delivery.
+- **Next action:** Check whether shared binary fan-out is being used on high-cardinality per-user or short-lived topics instead of shared room topics, or reduce concurrent subscribed shared topics per worker below 4096.
+- **Runtime help:** `docs/errors.md#adapter-err-shared-topics-full`
+- **Runtime sources:** [src/runtime/handler/shared-wire-id.js](../src/runtime/handler/shared-wire-id.js), [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/testing.js](../src/testing.js)
+
+<a id="adapter-err-group-async-on-join"></a>
+## `ADAPTER-ERR-GROUP-ASYNC-ON-JOIN`
+
+- **Code/event:** `group.async-on-join.rejected`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=plugins.groups event=group.async-on-join.rejected severity=error] An async group onJoin hook rejected after the join was refused.`
+- **Cause:** A group onJoin hook returned a Promise (or thenable) instead of a synchronous verdict, so group.join() threw synchronously and refused membership; the returned Promise later rejected.
+- **Consequence:** Membership was never installed and the late rejection was contained so it could not become an unhandled rejection that terminates the worker. Only a redacted group reference and bounded error projection are emitted.
+- **Automatic recovery:** None; the join was already refused synchronously.
+- **Next action:** Make onJoin synchronous: complete any async authorization or database checks before calling group.join() (or inside an async subscribe hook before delegating to group.join()).
+- **Runtime help:** `docs/errors.md#adapter-err-group-async-on-join`
+- **Runtime sources:** [src/plugins/groups/server.js](../src/plugins/groups/server.js)

@@ -55,20 +55,9 @@ describe('error catalog', () => {
 			`the lead checkout at ${uwsRoot} has no src/runtime/error-registry.js at ${LEAD.rev}`
 		).toBeTypeOf('string');
 		const lead = await import('data:text/javascript;base64,' + Buffer.from(leadSource).toString('base64'));
-		// Entries whose emitters are absent from this runtime: NATIVE_LOAD is
-		// specific to the native uWebSockets.js addon loader, and the five
-		// remaining entries belong to upstream diagnostics whose runtime
-		// features are outside this adapter's current surface.
-		const omittedLeadIds = new Set([
-			lead.ADAPTER_ERROR_IDS.NATIVE_LOAD,
-			lead.ADAPTER_ERROR_IDS.RELAY_CODEC_FAILED,
-			lead.ADAPTER_ERROR_IDS.PRESSURE_SAMPLE,
-			lead.ADAPTER_ERROR_IDS.SSR_LENGTH,
-			lead.ADAPTER_ERROR_IDS.SHARED_TOPICS_FULL,
-			lead.ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN
-		]);
+		// NATIVE_LOAD belongs to the native addon loader.
 		const sharedOrder = lead.ADAPTER_ERROR_REGISTRY
-			.filter(entry => !omittedLeadIds.has(entry.id))
+			.filter(entry => entry.id !== lead.ADAPTER_ERROR_IDS.NATIVE_LOAD)
 			.map(entry => entry.id);
 		expect(sharedOrder.length).toBeGreaterThan(0);
 		expect(ADAPTER_ERROR_REGISTRY.map(entry => entry.id)).toEqual(sharedOrder);

@@ -295,7 +295,7 @@ export function buildRuntime(options = {}) {
 				"export const server = new Server({ appPath: '_app' });",
 				"export const appPath = '_app';",
 				"export const prerendered = new Set(['/about', '/docs']);",
-				"export const base = '';"
+				"export const base = ''; export const routePatterns = [];"
 			].join('\n')
 	);
 	// The public kit primitives resolve from this repo's own devDependency in

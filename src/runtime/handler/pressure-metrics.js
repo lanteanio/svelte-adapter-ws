@@ -3,6 +3,7 @@ import { computePressureReason, computeTopPublishers, applyCapacityReason, WS_ST
 import { foldConnectionBackpressure, takeBackpressureDropWindow, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES } from '../utils/backpressure.js';
 import { DEFAULT_GRANT, leaseGrantSize, samplePressureValue } from '../wire.js';
 import { now, setIntervalTimer, clearIntervalTimer } from '../runtime.js';
+import { readProcessMemory, reportPressureSampleFailure, resetPressureMemory } from './pressure-memory.js';
 import { createOsPressureSampler } from '../utils/os-pressure.js';
 import { createMemoryWallReader } from '../utils/memory-wall.js';
 import { counters, wsConnections, topicSeqs, topicPublishStats, pressureSnapshot, pressureListeners, publishRateListeners, lastPublishWarnAt } from './state.js';
@@ -201,7 +202,7 @@ function samplePressure(thresholds) {
 	counters.lastDroppedFrames = droppedFrames;
 	counters.lastDroppedBytes = droppedBytes;
 
-	const mem = process.memoryUsage();
+	const mem = readProcessMemory();
 	// Distance to the nearest memory WALL, not arena fullness:
 	// heapUsed/heapTotal reads 60-90% on an idle process because V8 keeps the
 	// arena small, which made the MEMORY signal and the headline value fire on
@@ -488,7 +489,13 @@ export function startPressureSampling(opts, sources) {
 	const thresholds = resolvePressureThresholds(opts);
 	if (pressureTimer) clearIntervalTimer(pressureTimer);
 	if (sources !== undefined) osPressure = createOsPressureSampler({ sources, readFile: sources.readFile });
-	pressureTimer = setIntervalTimer(() => samplePressure(thresholds), thresholds.sampleIntervalMs);
+	pressureTimer = setIntervalTimer(() => {
+		try {
+			samplePressure(thresholds);
+		} catch (err) {
+			reportPressureSampleFailure('tick', err);
+		}
+	}, thresholds.sampleIntervalMs);
 	if (typeof pressureTimer.unref === 'function') pressureTimer.unref();
 }
 
@@ -497,4 +504,5 @@ export function stopPressureSampling() {
 		clearIntervalTimer(pressureTimer);
 		pressureTimer = null;
 	}
+	resetPressureMemory();
 }

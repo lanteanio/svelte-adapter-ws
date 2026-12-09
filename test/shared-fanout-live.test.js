@@ -12,6 +12,7 @@
 // a production regression cannot hide behind a green harness.
 
 import WebSocket from 'ws';
+import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { join as joinPath } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -158,10 +159,10 @@ function connect() {
  * @param {string} topic
  * @param {boolean} capable
  */
-async function join(topic, capable) {
+async function join(topic, capable, capability = CAP) {
 	const c = connect();
 	await c.open();
-	if (capable) c.send({ type: 'hello', caps: [CAP] });
+	if (capable) c.send({ type: 'hello', caps: [capability] });
 	c.send({ type: 'subscribe', topic, ref: 1 });
 	await c.next((f) => f.json?.type === 'subscribed' && f.json?.topic === topic);
 	return c;
@@ -367,4 +368,91 @@ describe('shared binary fan-out via cohorts on the production runtime', () => {
 		bin.close();
 		json.close();
 	});
+});
+
+it.each(['stateless', 'baseline', 'stateful', 'shared'])('contains a relayed %s encode failure before delivery', async kind => {
+	const topic = 'failed.' + kind;
+	const capability = topic + ':1';
+	const { platform } = await import(pathToFileURL(joinPath(payload.dir, 'handler/platform.js')).href);
+	const client = await join(topic, true, capability);
+	const events = [];
+	const dispose = setOperationalEventSink(record => {
+		if (record.event === 'relay.codec.failed') events.push(record.attributes);
+	});
+	try {
+		const codec = {
+			capability, schemaVersion: 1, shared: kind === 'shared',
+			encode(_event, value) {
+				if (value === 1) {
+					if (kind === 'baseline' || kind === 'shared') return {};
+					throw new Error('private data');
+				}
+				return Uint8Array.of(value);
+			}
+		};
+		if (kind === 'stateful' || kind === 'baseline') codec.state = { onAttach: () => kind === 'baseline' ? null : {} };
+		platform.registerWireCodec(codec);
+		const relay = seq => rt.handler.relayPublish(topic, JSON.stringify({ topic, event: 'update', data: seq, seq }),
+			false, seq, capability, 'update', seq);
+		relay(1);
+		await client.next(f => f.json?.event === 'update' && f.json.data === 1);
+		expect(events).toHaveLength(1);
+		expect(events[0]).toMatchObject({
+			errorId: 'ADAPTER-ERR-RELAY-CODEC-FAILED', capability, connections: 1, repeated: 0,
+			failure: kind === 'baseline' || kind === 'shared' ? 'invalid-payload' : 'encode-threw'
+		});
+		expect(JSON.stringify(events[0])).not.toContain('private data');
+		relay(2);
+		if (kind === 'stateful') {
+			await client.next(f => f.json?.event === 'update' && f.json.data === 2);
+			expect(client.binaries()).toHaveLength(0);
+		} else {
+			const delivered = await client.next(f => f.binary !== undefined);
+			expect([...parseBinaryFrame(delivered.binary).payload]).toEqual([2]);
+			expect(client.envelopes(topic, 'update')).toHaveLength(1);
+		}
+	} finally {
+		dispose();
+		client.close();
+	}
+});
+
+it('delivers JSON on the receiving worker while every shared-topic slot is occupied', async () => {
+	const load = name => import(pathToFileURL(joinPath(payload.dir, 'handler', name)).href);
+	const { sharedTopics } = await load('state.js');
+	const { acquireSharedWireId, releaseSharedWireId, MAX_SHARED_TOPICS } = await load('shared-wire-id.js');
+	const initial = new Set(sharedTopics.keys());
+	const pinned = [];
+	const topic = 'saturated.new';
+	const client = await join(topic, true);
+	const events = [];
+	const dispose = setOperationalEventSink(record => {
+		if (record.event === 'wire.shared-topics.full') events.push(record.attributes);
+	});
+	try {
+		client.send({ cmd: 'registerShared' });
+		await client.next(f => f.json?.type === 'test-registered');
+		for (let i = 0; sharedTopics.size < MAX_SHARED_TOPICS; i++) sharedTopics.set('saturated.' + i, CAP);
+		for (const held of sharedTopics.keys()) {
+			acquireSharedWireId(held);
+			pinned.push(held);
+		}
+		const envelope = JSON.stringify({ topic, event: 'snapshot', data: 5, seq: 90 });
+		rt.handler.relayPublish(topic, envelope, false, 90, CAP, 'snapshot', 5);
+		const delivered = await client.next(f => f.json?.event === 'snapshot');
+		expect(delivered.json).toEqual(JSON.parse(envelope));
+		expect(client.announces()).toHaveLength(0);
+		expect(client.binaries()).toHaveLength(0);
+		expect(sharedTopics.has(topic)).toBe(false);
+		expect(sharedTopics.size).toBe(MAX_SHARED_TOPICS);
+		expect(events).toHaveLength(1);
+		expect(events[0]).toMatchObject({ errorId: 'ADAPTER-ERR-SHARED-TOPICS-FULL', limit: 4096, active: 4096 });
+	} finally {
+		for (const held of pinned) {
+			releaseSharedWireId(held);
+			if (!initial.has(held)) sharedTopics.delete(held);
+		}
+		dispose();
+		client.close();
+	}
 });

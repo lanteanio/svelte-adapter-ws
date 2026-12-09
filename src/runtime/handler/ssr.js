@@ -2,6 +2,7 @@ import { readReady } from './response-read.js';
 import { responseChunkBytes } from './response-body.js';
 import { brotliCompressSync, gzipSync, constants as zlibConstants } from 'node:zlib';
 import { server } from '../_init.js';
+import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId } from '../utils/request-id.js';
 import { randomUuid, setTimer, clearTimer } from '../runtime.js';
@@ -36,6 +37,59 @@ const MAX_SSR_DEDUP_BODY = 512 * 1024;
 const RECEIVE_DEADLINE_MS = 10_000;
 const RECEIVE_REFRESH_BYTES = 160 * 1024;
 const RESPONSE_DRAIN_TIMEOUT_MS = 30_000;
+
+// Routes whose length mismatch was reported, so each is reported once. The key
+// is the SvelteKit route id, or the request path for one no route pattern
+// matches (a rerouted request); it never reaches the report. Once the set
+// holds LENGTH_REPORTED_LIMIT keys it starts over, so a sweep of paths cannot
+// silence the report for good: past that, a route reports again.
+export const LENGTH_REPORTED_LIMIT = 1024;
+const lengthReported = new Set();
+
+/**
+ * The route a request target reached: the id of the first route whose
+ * pattern matches its path with the base removed, as SvelteKit matches it, or
+ * the path itself when none does.
+ *
+ * @param {string} target
+ * @returns {string}
+ */
+function routeKey(target) {
+	const query = target.indexOf('?');
+	const path = query === -1 ? target : target.slice(0, query);
+	let routed = basePath && path.startsWith(basePath) ? path.slice(basePath.length) || '/' : path;
+	try { routed = decodeURI(routed); } catch { /* matched as sent */ }
+	for (const [id, pattern] of routePatterns) if (pattern.test(routed)) return id;
+	return path;
+}
+
+/**
+ * Report a body that did not match its declared Content-Length, once per
+ * route (see routeKey). The record carries the request id and the two
+ * lengths, nothing of the body or of any other header.
+ *
+ * @param {string} target - the request target; its route is the dedupe key
+ * @param {string} requestId
+ * @param {number} declaredLength
+ * @param {number} observedLength - bytes the body produced; for a body that
+ *   ran past its length, the count when the overrun was seen
+ * @param {'short' | 'long'} direction
+ */
+export function reportLengthMismatch(target, requestId, declaredLength, observedLength, direction) {
+	const key = routeKey(target);
+	if (lengthReported.has(key)) return;
+	if (lengthReported.size >= LENGTH_REPORTED_LIMIT) lengthReported.clear();
+	lengthReported.add(key);
+	emitOperationalEvent({
+		source: 'svelte-adapter-ws',
+		component: 'runtime.ssr',
+		event: 'runtime.ssr.length-mismatch',
+		severity: 'warn',
+		dataClass: 'pseudonymous',
+		message: 'A response body did not match its declared Content-Length.',
+		attributes: { requestId, declaredLength, observedLength, direction }
+	});
+}
 
 /**
  * @typedef {{ status: number, statusText: string, headers: [string, string][], body: Uint8Array }} SharedResponse
@@ -350,11 +404,76 @@ function compressWhole(response, body, acceptEncoding) {
 }
 
 /**
+ * A declared response length concerns identity bytes. A hop-by-hop declaration
+ * or one accompanying Transfer-Encoding cannot frame this response.
+ * @param {Response} response
+ */
+function declaredBodyLength(response) {
+	const value = response.headers.get('content-length');
+	if (value === null || !/^\d{1,15}$/.test(value) || response.status === 204 || response.status === 205 || response.status === 304 ||
+		response.headers.has('transfer-encoding') ||
+		response.headers.get('connection')?.split(',').some(name => name.trim().toLowerCase() === 'content-length')) return null;
+	return Number(value);
+}
+
+/**
+ * Withhold the final byte until EOF confirms the length. A reader consuming a
+ * truncated response must see a failed exchange even when it received most of
+ * the declared body before the application produced the excess.
+ */
+async function writeDeclaredBody(res, response, state, reader, declared, firstBytes, second) {
+	let observed = 0;
+	let wrotePrefix = false;
+	let tail;
+	let complete = false;
+	writeHeaders(res, response, state, declared);
+	try {
+		let bytes = firstBytes;
+		for (;;) {
+			if (state.aborted) return;
+			const before = observed;
+			observed += bytes.byteLength;
+			const room = Math.max(0, declared - 1 - before);
+			const prefix = bytes.byteLength <= room ? bytes : bytes.subarray(0, room);
+			if (prefix.byteLength) {
+				const accepted = res.write(prefix);
+				wrotePrefix = true;
+				releaseTurnIfFull(res);
+				if (!accepted && !(await waitForDrain(res, RESPONSE_DRAIN_TIMEOUT_MS))) return;
+			}
+			if (state.aborted) return;
+			if (observed > declared) {
+				reportLengthMismatch(res.req.url, state.requestId, declared, observed, 'long');
+				return;
+			}
+			if (bytes.byteLength && observed === declared) tail = bytes[bytes.byteLength - 1];
+			const next = second ? (second.pending ? await second.pending : second) : await reader.read();
+			second = null;
+			if (state.aborted) return;
+			if (next.done) break;
+			bytes = responseChunkBytes(next.value);
+		}
+		if (observed !== declared) {
+			reportLengthMismatch(res.req.url, state.requestId, declared, observed, 'short');
+			return;
+		}
+		res.end(tail === undefined ? undefined : Uint8Array.of(tail));
+		releaseTurnIfFull(res);
+		complete = true;
+	} finally {
+		if (!complete && !state.aborted) {
+			state.closedByServer = true;
+			cut(res, wrotePrefix);
+		}
+	}
+}
+
+/**
  * Write a Response onto the node response, framed the way uWS frames what it
  * is handed. A ready finite body can retain length framing and compression;
  * a pending continuation flushes the prefix and hands its exact read to the
  * chunked writer. A bodyless answer follows bodylessLength. The Response's
- * own Content-Length never passes through. The whole
+ * declared length frames identity bytes and is checked through EOF. The whole
  * write is awaited, so a body that fails surfaces here as a throw.
  *
  * A source that fails mid-body (a rejecting `reader.read()`), or a chunk that
@@ -423,9 +542,14 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 	let streaming = false;
 	let streamDone = false;
 	try {
+		const declared = declaredBodyLength(response);
 		const first = await reader.read();
 		if (state.aborted) return;
 		if (first.done) {
+			if (declared !== null && declared !== 0) {
+				await writeDeclaredBody(res, response, state, reader, declared, new Uint8Array(), first);
+				return;
+			}
 			writeHeaders(res, response, state, 0);
 			res.end();
 			releaseTurnIfFull(res);
@@ -434,6 +558,10 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 		const firstBytes = responseChunkBytes(first.value);
 		const second = await readReady(reader);
 		if (state.aborted) return;
+		if (declared !== null && (!second.done || firstBytes.byteLength !== declared)) {
+			await writeDeclaredBody(res, response, state, reader, declared, firstBytes, second);
+			return;
+		}
 		const secondBytes = second.done || second.pending ? null : responseChunkBytes(second.value);
 		if (second.done) {
 			const whole = compressWhole(response, firstBytes, acceptEncoding || '');
@@ -508,13 +636,13 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
  *
  * @param {import('node:http').ServerResponse} res
  */
-function cut(res) {
+function cut(res, flushPrefix = false) {
 	const socket = res.socket;
 	if (socket === null) {
 		res.req.socket.destroy();
 		return;
 	}
-	if (!inOwnTurn(res) && !httpReadHeld(socket)) {
+	if (flushPrefix || (!inOwnTurn(res) && !httpReadHeld(socket))) {
 		// Node 24.22.0 introduced coalescing for auto-corked HTTP chunks.
 		// Flush the message buffer before destroying the socket. Ending the
 		// response normally would write a terminating chunk for a truncated body.
@@ -653,6 +781,7 @@ export function handleSSR(req, res, headers, remoteAddress, state, directAddress
 /** @param {unknown} span the active tracing span, or null without a provider */
 async function handleSSRTraced(req, res, headers, remoteAddress, state, directAddress, span) {
 	const requestId = resolveRequestId(headers['x-request-id']) || randomUuid();
+	state.requestId = requestId;
 	try {
 		// A request whose Host (or configured proxy header) cannot be part of an
 		// origin is the client's fault, and refused before any body is read, as

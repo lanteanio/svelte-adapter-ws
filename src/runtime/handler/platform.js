@@ -48,7 +48,9 @@ import { buildBinaryFrame } from '../wire.js';
 import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, envelopePrefixCacheVersion, hasRetiredRelaySequence, maxSeenSeq, originStreams, pressureListeners, pressureSnapshot, publishRateListeners, recordOriginStream, recordSeen, recordStampedSeen, relayAttach, resumeBuffers, sharedTopics, streamTracking, subscribeAuth, topicSeqs, wsConnections, wsWrappers } from './state.js';
 import { envelopePrefix } from './envelope-cache.js';
 import { cohortTopics, joinSharedCohort, leaveSharedCohort } from './cohort.js';
-import { getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
+import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './relay-wire-encoding.js';
+import { admitSharedTopic } from './shared-topic-admission.js';
+import { reportSharedTopicsFull, getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
 import { seqBound } from './seq-bound.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState } from './wire-state.js';
@@ -69,6 +71,8 @@ import {
 // relay decision - because a sibling worker already did all of them for this
 // frame.
 const RELAY_RECEIVE = Symbol('adapter-ws.relay-receive');
+const relayEncoding = createRelayWireEncoding(wsConnections, wireStatePoisoned);
+const sharedSubscribers = { numSubscribers };
 const PUBLISH_PREPARED = Symbol();
 const WIRE_BATCH_PREPARED = Symbol();
 const WIRE_DEFERRED = Symbol();
@@ -806,7 +810,11 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	}
 
 	if (!wire.state) {
-		const payload = prepared?.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
+		let payload = isRelay ? relayEncoding.stateless(wire, event, data, topic)
+			: prepared?.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
+		const cohortFallback = wire.shared && excludeWs === null && payload != null &&
+			!admitSharedTopic(sharedTopics, topic, sharedSubscribers, sharedWireIdRefs, reportSharedTopicsFull);
+		if (cohortFallback) payload = null;
 		// Shared binary fan-out: a stateless codec marked `shared: true` fans
 		// out by cohort - the byte-identical 0x03 frame to every member of
 		// `topic\0bin`, the JSON envelope to every member of `topic\0json`.
@@ -908,7 +916,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 			counters.publishOutcomeHook?.((walked & FANOUT_REACHED) !== 0);
 			let relayAdmitted = false;
 			if (relayed) {
-				relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, undefined, undefined, undefined, onCommit !== undefined);
+				relayAdmitted = batchRelay(topic, envelope, compressIntent, seq, cohortFallback ? relayCap : undefined, cohortFallback ? relayEvent : undefined, cohortFallback ? relayData : undefined, onCommit !== undefined);
 			}
 			if (onCommit !== undefined) onCommit({ relayed: relayAdmitted, seq });
 			return (walked & FANOUT_SENT) !== 0 || relayed;
@@ -967,6 +975,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 		// the single-encode fan-out for those clients.
 		let sharedPayload;
 		let sharedEncoded = false;
+		const relayReport = isRelay ? { failure: null, connections: 0 } : null;
 		let envelopeCache = null;
 		/** @type {Map<number, Uint8Array> | null} */
 		let sharedFrameById = null;
@@ -992,8 +1001,14 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 					continue;
 				}
 				// Shared encode-once at the codec's baseline schema version.
-				if (!sharedEncoded) { sharedPayload = wire.encode(event, data, null); sharedEncoded = true; }
-				if (sharedPayload == null) {
+				if (!sharedEncoded) {
+					sharedPayload = relayReport ? encodeRelayWirePayload(wire, event, data, null, relayReport) : wire.encode(event, data, null);
+					sharedEncoded = true;
+				}
+				if (sharedPayload === RELAY_CODEC_FAILED) {
+					relayReport.connections++;
+				}
+				if (sharedPayload == null || sharedPayload === RELAY_CODEC_FAILED) {
 					if (walkSend(facade, envelope, false, compress, null, envelopeCache ??= deliveryAuthorization.cache())) delivered = true;
 					continue;
 				}
@@ -1018,8 +1033,12 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 			}
 			// Per-connection encode against this connection's state, stamped
 			// with the schema version that state negotiated.
-			const payload = wire.encode(event, data, state);
-			if (payload == null) {
+			const payload = relayReport ? encodeRelayWirePayload(wire, event, data, state, relayReport) : wire.encode(event, data, state);
+			if (payload === RELAY_CODEC_FAILED) {
+				poisonWireState(facade, ud, wire.capability);
+				relayReport.connections++;
+			}
+			if (payload == null || payload === RELAY_CODEC_FAILED) {
 				if (walkSend(facade, envelope, false, compress, null, envelopeCache ??= deliveryAuthorization.cache())) delivered = true;
 				continue;
 			}
@@ -1048,6 +1067,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 			// capability to JSON until reconnect.
 			if (result === 2) poisonWireState(facade, ud, wire.capability);
 		}
+		if (relayReport?.failure) relayEncoding.report(wire, topic, relayReport);
 	}
 	let relayAdmitted = false;
 	if (relayed) {
