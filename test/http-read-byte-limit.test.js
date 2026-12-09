@@ -25,11 +25,12 @@ const serverSource = `export class Server {
 
 // The release boundary includes response headers and HTTP body framing.
 // A user-supplied uWebSockets field does not replace the automatic one, and a
-// user-supplied Date is dropped for the single automatic Date field.
+// user-supplied Date is dropped for the single automatic Date field. The
+// custom response adds only the 21-byte uwebsockets header to the fixed one.
 const cases = [
  ['fixed', 16218, false, false], ['fixed', 16219, true, false],
  ['fixed', 16055, false, true], ['fixed', 16056, true, true],
- ['custom', 16177, false, false], ['custom', 16178, true, false],
+ ['custom', 16197, false, false], ['custom', 16198, true, false],
  ['stream', 16192, false, false], ['stream', 16193, true, false]
 ];
 

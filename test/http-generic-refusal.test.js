@@ -39,8 +39,15 @@ describe.each([false, true])('generic parser refusal over TLS=%s', secure => {
 		await runtime?.close(); payload?.cleanup();
 		for (const name of ['SSL_CERT', 'SSL_KEY', 'SSL_WATCH']) delete process.env[prefix + name];
 	});
-	it.each(invalidHeads.flatMap((head, shape) => ['', request('/healthz'), request('/healthz', true)].map((before, preceding) => [shape, preceding, before + head])))('uses the exact refusal for shape %i after prefix %i', async (_, __, wire) => {
+	it.each(invalidHeads.flatMap((head, shape) => ['', request('/healthz')].map((before, preceding) => [shape, preceding, before + head])))('uses the exact refusal for shape %i after prefix %i', async (_, __, wire) => {
 		expect(await rawConversation(runtime.port, [[0, wire]], { secure, wait: 1500 })).toEqual({ raw: refusal, closed: true });
+	});
+	it.each(invalidHeads.map((head, shape) => [shape, head]))('finishes a closing health check before shape %i', async (_, head) => {
+		const { raw, closed } = await rawConversation(runtime.port, [[0, request('/healthz', true) + head]], { secure, wait: 1500 });
+		expect(closed).toBe(true);
+		expect(raw).toMatch(/^HTTP\/1\.1 200 OK\r\n/);
+		expect(raw).toMatch(/\r\nconnection: close\r\n/i);
+		expect(raw.slice(raw.indexOf('\r\n\r\n') + 4)).toBe('OK');
 	});
 	it.each([['/large', 'x'.repeat(17000)], ['/large.txt', 's'.repeat(17000)]])('appends its full refusal after completed %s output', async (target, body) => {
 		const result = await rawConversation(runtime.port, [[0, request(target) + invalidHeads[1]]], { secure, wait: 1500 });
