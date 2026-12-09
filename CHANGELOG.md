@@ -225,6 +225,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Uncompressed broadcasts frame each shared payload once and batch small
+  writes to the same subscriber until the next microtask. Direct sends keep
+  their position in the stream. Socket `cork()` batches synchronous writes.
+
 - Ordinary JSON publishes make one authorization check before selecting the
   inline unarmed path or armed helpers with scoped cleanup. Per-recipient
   checks remain live if a policy arrives during a walk, and socket writes reuse
