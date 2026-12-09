@@ -7,7 +7,7 @@ import { installHttpReads } from './runtime/handler/proxy-protocol.js';
 import { now, monotonicNow, wallEpoch, setTimer, clearTimer, randomUuid } from './runtime/runtime.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
-import { collectRequestHeaders, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';
+import { collectRequestHeaders, isFramingHeader } from './runtime/utils/request-headers.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
@@ -70,13 +70,10 @@ import { createDivergenceDiagnosticStore } from './runtime/divergence-diagnostic
  * an app that verifies its own handling against this server must not be shown
  * a request the real one would never have delivered.
  *
- * One lookup, the same one production asks; the doors here that build a whole
- * header set ask the whole rule of it, as they do there.
- *
  * @param {(res: any, req: any) => void} handler
  */
 const guardFramingMirror = (handler) => (res, req) => {
-	if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) {
+	if (scanRawFraming(req.rawHeaders) !== null) {
 		res.cork(() => {
 			res.writeStatus('400 Bad Request');
 			res.writeHeader('content-type', 'text/plain');
@@ -3926,7 +3923,7 @@ export async function createTestServer(options = {}) {
 			// Ahead of every capacity answer below, as production does it: a
 			// handshake whose Transfer-Encoding names anything but chunked is
 			// refused under its own reason before any other door is consulted.
-			if (framingRefusal(req.getHeader('transfer-encoding') || undefined, undefined) !== null) {
+			if (scanRawFraming(req.rawHeaders) !== null) {
 				mUpgradeRejectedT?.inc({ reason: 'ambiguous_framing' });
 				res.cork(() => {
 					res.writeStatus('400 Bad Request');
@@ -3936,24 +3933,12 @@ export async function createTestServer(options = {}) {
 				return;
 			}
 
-			function refuseUpgradeFraming() {
-				if (scanRawFraming(req.rawHeaders) === null) return false;
-				mUpgradeRejectedT?.inc({ reason: 'ambiguous_framing' });
-				res.cork(() => {
-					res.writeStatus('400 Bad Request');
-					res.writeHeader('content-type', 'text/plain');
-					res.end('Bad Request');
-				});
-				return true;
-			}
-
 			// Mirrors production: the handshake itself, its target included, also
 			// ahead of every capacity answer, read off the raw header lines.
 			const handshakeRefusal = invalidRequestTarget(req.getUrl(), req.getQuery())
 				? 400
 				: webSocketHandshakeRefusal(readRawHandshake(req.rawHeaders));
 			if (handshakeRefusal !== null) {
-				if (refuseUpgradeFraming()) return;
 				mUpgradeRejectedT?.inc({ reason: 'malformed_handshake' });
 				res.cork(() => {
 					if (handshakeRefusal === 426) {
@@ -4003,7 +3988,6 @@ export async function createTestServer(options = {}) {
 			// is never touched. Counted as an over-capacity reject so an auto
 			// posture stays escalated.
 			if (postureLevelT() === 'siege') {
-				if (refuseUpgradeFraming()) return;
 				if (activePostureT !== null) activePostureT.recordCapacityReject();
 				mUpgradeRejectedT?.inc({ reason: 'siege' });
 				serveUpgradeRefusal();
@@ -4018,7 +4002,6 @@ export async function createTestServer(options = {}) {
 			// over-capacity reject.
 			const handshakeAcquired = isCursor ? admission.tryAcquireCursor() : admission.tryAcquire();
 			if (!handshakeAcquired) {
-				if (refuseUpgradeFraming()) return;
 				if (activePostureT !== null) activePostureT.recordCapacityReject();
 				mUpgradeRejectedT?.inc({ reason: isCursor ? 'cursor_lane' : 'over_capacity' });
 				serveUpgradeRefusal();
@@ -4050,10 +4033,7 @@ export async function createTestServer(options = {}) {
 			}
 
 			if (!admission.tryAcquireConnection()) {
-				if (refuseUpgradeFraming()) {
-					releaseInFlight();
-					return;
-				}
+
 				if (activePostureT !== null) activePostureT.recordCapacityReject();
 				mUpgradeRejectedT?.inc({ reason: 'connection_capacity' });
 				releaseInFlight();

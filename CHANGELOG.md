@@ -579,18 +579,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reconnect grace on each surface. Adapter-initiated closes retain their
   explicit code and reason.
 
-- A lone empty `Transfer-Encoding` request header, alone or alongside a
-  `Content-Length`, is preserved across Node's HTTP parser on patched Node 22,
-  24 and 26 releases so every lane matches across supported Node versions and
-  the native adapter: header-collecting lanes answer `400` with
-  `Connection: close`, the admin lane returns its JSON `{"error":"bad request"}`
-  refusal and closes, WebSocket handshakes and pre-admission upgrade refusals
-  return `400` with `Connection: close` and increment
-  `upgrade_rejected_total{reason="ambiguous_framing"}`, and a built asset
-  requested on the static fast path is served `200` with the connection kept.
-  Multiple `Transfer-Encoding` headers, mismatched `Content-Length` headers,
-  and folded header lines keep the parser's refusal.
-
 - If a chunked SSR response fails after writing part of the page, clients
   can receive the partial page before the connection closes. This corrects
   an empty reply seen on Node 24.22 and later releases that coalesce
@@ -852,13 +840,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   application `close` hook, however late in setup the failure lands, so the
   close hook stays paired with connections whose `open` hook could run.
 
-- A request whose Content-Length lines all carry the same value reaches the
-  request edge, which answers the repeated framing header with its 400 and
-  closes the connection; a built asset is served. Differing values keep the
-  parser's 400.
-
-- Chunked request bodies skip the two bytes after each chunk's data, as the
-  native tier does, instead of refusing the request when they are not CRLF.
+- Node validates request framing on the original header and chunk bytes. Every
+  route checks framing before dispatch, including probes and static assets.
 
 - Runtime proxy warnings name the configured environment prefix in their explanations and suggested address, hop-depth, and trusted-proxy settings.
 
@@ -930,7 +913,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generic HTTP parser refusals include the native Bad Request HTML body, including when they replace earlier buffered answers.
 
 - Ready SSR bodies remain complete and retain length framing before a pipelined request closes the connection.
-- Header values retain DEL bytes at any position across HTTP and TLS, including repeated fields, without changing request-head size limits.
 - Application HTTP responses retain one native Date field. Invalid final status
   codes yield a clean server error, and bodyless responses omit unsafe declared lengths.
 - Memory pressure metrics omit unavailable readings and retract obsolete cgroup samples. Custom gauge registries can implement `remove()` to clear their samples. Cgroup measurements follow changing limits and retain the last known wall through temporary read failures.
@@ -943,11 +925,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Static date preconditions accept the three HTTP date formats and ignore invalid dates, including years before 1900. Two-digit years follow the rolling 50-year boundary.
 - Immutable assets evaluate entity preconditions: `If-None-Match: *` returns 304, `If-Match: *` succeeds, and specific or empty list entries cannot match an absent validator.
 
-- Client-requested HTTP connection closure follows the final complete request
-  in each socket read, including fixed-length and chunked bodies. A complete
-  pipelined request can replace an earlier close policy while its answer is
-  buffered; a partial head cannot. Once a completed closing answer fills the
-  response buffer, it closes before later dispatch.
+- The HTTP server closes after the request carrying a `Connection: close`
+  token, including when it appears in a list or repeated field.
   Missing and duplicate Host refusals now use the same response bytes whether
   an earlier response is buffered or already complete.
 
@@ -1011,7 +990,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Incoming header values now use the native UTF-8 string decoding before application validation; WebSocket routing retains the original key byte count.
 
-- Header values trim high bytes at their edges before framing and WebSocket routing, matching the native parser while preserving interior bytes.
 
 - Repeated Host fields now receive a closing 400 before routing, matching the native parser.
 - Requests pipelined over TLS remain readable while earlier completed responses drain.

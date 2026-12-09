@@ -1,16 +1,4 @@
-// Two framing shapes node's parser refuses and the family's native tier
-// reads, over raw sockets on the BUILT runtime (TCP and TLS) and on
-// createTestServer: Content-Length lines that all carry the same value, and
-// chunk data followed by two bytes that are not CRLF. The native tier frames
-// the body by the one value and skips the two bytes after chunk data
-// whatever they are. A repeated Content-Length then reaches the request
-// edge, which refuses the repeated framing header with its own 400 and ends
-// the connection; a built asset is served, as the static lane reads one
-// header lookup. The neighbouring shapes the native tier also reads -
-// differing values, an empty chunk size line after the skipped bytes, bytes
-// after the last chunk - keep the parser's 400, and so does DEL in a method
-// or target keep the request edge's 400 with the connection open.
-
+// Validate framing decisions on both HTTP transports and the test server.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -87,23 +75,14 @@ describe.each(['tcp', 'tls'])('native framing shapes on the built runtime over %
 	});
 	const converse = (writes, wait = 600) => rawConversation(runtime.port, writes, { secure, wait });
 
-	it.each(REPEATED)('answers a repeated Content-Length (%s) with the request edge 400 and ends the connection', async (_, headers, body) => {
+	it.each(REPEATED)('answers a repeated Content-Length (%s) with the parser 400 and ends the connection', async (_, headers, body) => {
 		const result = await converse([[0, post('/api/echo', headers, body)], [150, FOLLOW]]);
-		const [answer, ...rest] = answers(result.raw);
-		expect(answer.statusLine).toBe('HTTP/1.1 400 Bad Request');
-		expect(answer.lines).toContain('content-type: text/plain');
-		expect(answer.lines).toContain('connection: close');
-		expect(answer.body).toBe('Bad Request');
-		expect(rest).toEqual([]);
-		expect(result.closed).toBe(true);
+		expect(result).toEqual({ raw: PARSER_400, closed: true });
 	});
 
-	it('serves a built asset whose request repeats an identical Content-Length, and reads past its body', async () => {
+	it('refuses a repeated Content-Length before serving a built asset', async () => {
 		const result = await converse([[0, 'GET /test.txt HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\nAA' + FOLLOW]]);
-		const served = answers(result.raw);
-		expect(served.map(a => a.statusLine)).toEqual(['HTTP/1.1 200 OK', 'HTTP/1.1 200 OK']);
-		expect(served.map(a => a.body)).toEqual(['static control', 'OK']);
-		expect(result.closed).toBe(false);
+		expect(result).toEqual({ raw: PARSER_400, closed: true });
 	});
 
 	it.each([
@@ -111,32 +90,23 @@ describe.each(['tcp', 'tls'])('native framing shapes on the built runtime over %
 		['a byte and LF', 'X\n'],
 		['CR and a byte', '\rX'],
 		['the bytes of a request line', 'GE']
-	])('serves chunk data followed by %s and the request behind it', async (_, end) => {
+	])('rejects chunk data terminated by %s', async (_, end) => {
 		const result = await converse([[0, chunked('/api/echo', '5\r\nhello' + end + '0\r\n\r\n') + FOLLOW]]);
-		const served = answers(result.raw);
-		expect(served.map(a => a.statusLine)).toEqual(['HTTP/1.1 200 OK', 'HTTP/1.1 200 OK']);
-		expect(JSON.parse(served[0].body).body).toBe('hello');
-		expect(served[1].body).toBe('OK');
-		expect(result.closed).toBe(false);
+		expect(result).toEqual({ raw: PARSER_400, closed: true });
 	});
 
-	it('reads every chunk of a body whose chunks all end in other bytes', async () => {
+	it('rejects a body with invalid chunk terminators', async () => {
 		const result = await converse([[0, chunked('/api/echo', '3\r\nabcYY2\r\nde\nZ0\r\n\r\n') + FOLLOW]]);
-		const served = answers(result.raw);
-		expect(JSON.parse(served[0].body).body).toBe('abcde');
-		expect(served.map(a => a.statusLine)).toEqual(['HTTP/1.1 200 OK', 'HTTP/1.1 200 OK']);
+		expect(result).toEqual({ raw: PARSER_400, closed: true });
 	});
 
 	it.each([
 		['after the data', [[0, chunked('/api/echo', '5\r\nhello')], [80, 'XX'], [160, '0\r\n\r\n' + FOLLOW]]],
 		['between the two bytes', [[0, chunked('/api/echo', '5\r\nhelloX')], [80, 'X0\r\n\r\n'], [160, FOLLOW]]],
 		['inside the data', [[0, chunked('/api/echo', '5\r\nhel')], [80, 'loXX0\r\n'], [160, '\r\n' + FOLLOW]]]
-	])('skips the two bytes after chunk data with a read boundary %s', async (_, writes) => {
+	])('rejects invalid chunk termination with a read boundary %s', async (_, writes) => {
 		const result = await converse(writes);
-		const served = answers(result.raw);
-		expect(served.map(a => a.statusLine)).toEqual(['HTTP/1.1 200 OK', 'HTTP/1.1 200 OK']);
-		expect(JSON.parse(served[0].body).body).toBe('hello');
-		expect(result.closed).toBe(false);
+		expect(result).toEqual({ raw: PARSER_400, closed: true });
 	});
 
 	it.each(STILL_REFUSED)('keeps the parser 400 for %s', async (_, request) => {
@@ -163,18 +133,14 @@ describe('native framing shapes on createTestServer', () => {
 	afterAll(async () => { await server?.close(); });
 	const converse = (writes) => rawConversation(server.port, writes, { wait: 600 });
 
-	it('routes a request that repeats an identical Content-Length, and reads past its body', async () => {
+	it('rejects a repeated Content-Length', async () => {
 		const result = await converse([[0, post('/healthz', ['Content-Length: 5', 'Content-Length: 5'], 'hello') + 'GET /healthz HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n']]);
-		const served = answers(result.raw);
-		expect(served.map(a => a.statusLine)).toEqual(['HTTP/1.1 404 File Not Found', 'HTTP/1.1 200 OK']);
-		expect(served[1].body).toBe('OK');
-		expect(result.closed).toBe(false);
+		expect(result).toEqual({ raw: PARSER_400, closed: true });
 	});
 
-	it('reads chunk data followed by two other bytes', async () => {
+	it('rejects chunk data followed by invalid delimiters', async () => {
 		const result = await converse([[0, chunked('/healthz', '5\r\nhelloXX0\r\n\r\n') + FOLLOW]]);
-		expect(answers(result.raw).map(a => a.statusLine)).toEqual(['HTTP/1.1 404 File Not Found', 'HTTP/1.1 200 OK']);
-		expect(result.closed).toBe(false);
+		expect(result).toEqual({ raw: PARSER_400, closed: true });
 	});
 
 	it.each(STILL_REFUSED)('keeps the parser 400 for %s', async (_, request) => {

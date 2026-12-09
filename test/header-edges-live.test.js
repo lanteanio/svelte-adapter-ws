@@ -41,41 +41,36 @@ for (const surface of ['runtime', 'mirror']) {
 	describe(`${surface} native header edge parsing`, () => {
 		const port = () => surface === 'runtime' ? runtime.port : mirror.port;
 		const handshake = key => ['Host: localhost', 'Connection: Upgrade', 'Upgrade: websocket', 'Sec-WebSocket-Version: 13', 'Sec-WebSocket-Key: ' + key];
-		it('opens a canonical key surrounded by high bytes', async () => {
+		it('refuses a key surrounded by high bytes', async () => {
 			const answer = await probe(port(), '/ws', handshake('\xe9 dGhlIHNhbXBsZSBub25jZQ== \xc3\xa9'));
-			expect(answer.status, answer.raw).toBe(101);
-			expect(answer.raw).toMatch(/sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK\+xOo=/i);
+			expect(answer.status, answer.raw).toBe(400);
 		});
-		it('keeps a high-byte Upgrade field on the normalizing path', async () => {
+		it('refuses an upgrade token surrounded by high bytes', async () => {
 			const headers = handshake('dGhlIHNhbXBsZSBub25jZQ==').map(header =>
 				header.startsWith('Upgrade:') ? 'Upgrade: \xe9 websocket \xe9' : header
 			);
 			const answer = await probe(port(), '/ws', headers);
-			expect(answer.status, answer.raw).toBe(101);
-			expect(answer.raw).toMatch(/sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK\+xOo=/i);
+			expect(answer.status, answer.raw).toBe(400);
 		});
-		it.each(['\xe9'.repeat(24), 'a'.repeat(22) + '\xc3\xa9'])('routes trimmed non-24-byte key through kept HTTP refusal', async key => {
+		it.each(['\xe9'.repeat(24), 'a'.repeat(22) + '\xc3\xa9'])('refuses a non-ASCII key', async key => {
 			const answer = await probe(port(), '/ws', handshake(key));
 			expect(answer.status).toBe(400);
-			expect(answer.closed, answer.raw).toBe(false);
 		});
-		it('hands application headers their trimmed values, including Host', async () => {
+		it('refuses invalid application header values, including Host', async () => {
 			const answer = await probe(port(), '/__realtime/inspect', ['Host: \xe9 localhost \xe9', 'X-Probe: \xe9 alpha \xe9', 'Cookie: \xe9 token=abc \xe9', 'Accept: \xe9 application/json \xe9']);
-			expect(answer.status, answer.raw).toBe(200);
-			expect(JSON.parse(answer.body)).toMatchObject({ host: 'localhost', 'x-probe': 'alpha', cookie: 'token=abc', accept: 'application/json' });
+			expect(answer.status, answer.raw).toBe(400);
 		});
 		it.each([
 			['Content-Length: \xe9 0 \xe9', ''],
 			['Transfer-Encoding: \xe9 chunked \xe9', '0\r\n\r\n']
-		])('normalizes %s before node framing decisions', async (header, body) => {
+		])('refuses malformed %s framing', async (header, body) => {
 			const answer = await probe(port(), '/healthz', ['Host: localhost', header], body);
-			expect(answer.status, answer.raw).toBe(200);
-			expect(answer.closed).toBe(false);
+			expect(answer.status, answer.raw).toBe(400);
+			expect(answer.closed).toBe(true);
 		});
-		it('normalizes a header split inside its high-byte edge', async () => {
+		it('refuses invalid header bytes split across reads', async () => {
 			const answer = await probe(port(), '/__realtime/inspect', ['Host: localhost', 'X-Probe: \xe9 alpha \xe9'], '', true);
-			expect(answer.status, answer.raw).toBe(200);
-			expect(JSON.parse(answer.body)['x-probe']).toBe('alpha');
+			expect(answer.status, answer.raw).toBe(400);
 		});
 		it('preserves ordinary application values', async () => {
 			const answer = await probe(port(), '/__realtime/inspect', ['Host: localhost', 'X-Probe: alpha-beta']);

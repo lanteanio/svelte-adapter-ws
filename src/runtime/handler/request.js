@@ -8,8 +8,8 @@
 /* global READINESS_CHECK_PATH */
 import { staticCache, counters } from './state.js';
 import { serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets.js';
-import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, send400, send405, send500, send505, servePipelined, takesWebSocketRoute } from './http-helpers.js';
-import { collectRequestHeaders, firstHeaderValue, framingRefusal, isFramingHeader } from '../utils/request-headers.js';
+import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, send400, send405, send500, send505, servePipelined, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
+import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { handleSSR } from './ssr.js';
 import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
 import { lifecycleState, requestDone, openRequestSignal, closeRequestSignal } from './lifecycle.js';
@@ -126,7 +126,7 @@ function serveRequest(req, res) {
 		const rawUrl = req.url;
 		if (HEALTH_PATH_PLAIN && rawUrl === HEALTH_CHECK_PATH) {
 			onExchangeClosed(req, res, onProbeClosed);
-			if (framingRefusal(firstHeaderValue(req.rawHeaders, 'transfer-encoding') || undefined, undefined) !== null) {
+			if (scanRawFraming(req.rawHeaders) !== null) {
 				send400(res, true);
 				return;
 			}
@@ -136,7 +136,7 @@ function serveRequest(req, res) {
 		}
 		if (READINESS_PATH_PLAIN && rawUrl === READINESS_CHECK_PATH) {
 			onExchangeClosed(req, res, onProbeClosed);
-			if (framingRefusal(firstHeaderValue(req.rawHeaders, 'transfer-encoding') || undefined, undefined) !== null) {
+			if (scanRawFraming(req.rawHeaders) !== null) {
 				send400(res, true);
 				return;
 			}
@@ -173,24 +173,9 @@ function serveRequest(req, res) {
 		}
 	});
 
-	// A Transfer-Encoding naming anything but chunked is refused ahead of every
-	// lane, the probes and the realtime routes included. The lanes that answer
-	// before acting on a header set - a built asset, a prerendered page, the
-	// probes, the waiting room, the non-upgrade answer on the WebSocket path -
-	// would each have to remember, and the one that forgot would be the one a
-	// fronting proxy polls. What the refusal protects is the CONNECTION, so it
-	// does not matter which lane would have answered, and the connection ends
-	// with the 400. Below the accounting hook, so it is counted like any other
-	// answer.
-	//
-	// ONE lookup, the question the family's native tier can afford in front of
-	// every route: an absent header and one sent empty read the same there,
-	// and a repeat reads as its first line, so neither shape is refused here.
-	// Both are refused where the whole header set is read, which the lanes
-	// below that build one do. node's own parser already refuses a repeated
-	// Transfer-Encoding and most spellings; what reaches this line is a coding
-	// list that ends in chunked.
-	if (framingRefusal(firstHeaderValue(req.rawHeaders, 'transfer-encoding') || undefined, undefined) !== null) {
+	// Validate the full framing field list before static files, probes and
+	// application routes can answer. An invalid frame ends this connection.
+	if (scanRawFraming(req.rawHeaders) !== null) {
 		send400(res, true);
 		return;
 	}

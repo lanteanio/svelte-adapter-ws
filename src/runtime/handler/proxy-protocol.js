@@ -76,7 +76,6 @@ function installHttpSocket(socket, proxyProtocol = false) {
 	const executeHttp = (data) => {
 		const plain = heads.boundary ? plainHeadCount(data) : 0;
 		if (plain === 1 && heads.plainReady) return heads.runPlain(data);
-		heads.beginRead();
 		let held = !heads.boundary || plain > 1;
 		if (!held && plain === 0 && !heads.ownsBodyBytes(data.length)) {
 			const end = data.indexOf(HEAD_END);
@@ -91,7 +90,6 @@ function installHttpSocket(socket, proxyProtocol = false) {
 			return result;
 		} finally {
 			if (held && !parserFailed) endHttpRead(socket);
-			heads.endRead(parserFailed);
 		}
 	};
 	parser.execute = executeHttp;

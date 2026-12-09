@@ -47,7 +47,7 @@ import { parentPort, threadId, workerData } from 'node:worker_threads';
 import { isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig } from '../utils/origin.js';
 import { installAttribution } from '../utils/attribution.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders } from '../utils/upgrade-headers.js';
-import { collectRequestHeaders, firstHeaderValue, framingRefusal, isFramingHeader } from '../utils/request-headers.js';
+import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { createSlidingWindowLimiter } from '../utils/rate-limiter.js';
 import { addressScope } from '../utils/address.js';
 import { activeTraceContext, extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
@@ -1297,20 +1297,12 @@ export async function handleUpgrade(req, socket, head) {
 	// handshake whose Transfer-Encoding names anything but chunked says the
 	// sender and a server in front may disagree about where the request even
 	// ends, and it is refused under its own reason before any other door is
-	// consulted. The same one lookup the request edge asks; the whole rule is
-	// asked further down, where the header set is built.
-	if (framingRefusal(firstHeaderValue(req.rawHeaders, 'transfer-encoding') || undefined, undefined) !== null) {
+	// consulted. Check every framing field, including empty and repeated ones.
+	if (scanRawFraming(req.rawHeaders) !== null) {
 		noteUpgradeRejection(undefined, 'ambiguous_framing', req);
 		refuseUpgrade(socket, 400, 'Bad Request', undefined, true);
 		return;
 	}
-
-	const refusedForFraming = () => {
-		if (scanRawFraming(req.rawHeaders) === null) return false;
-		noteUpgradeRejection(undefined, 'ambiguous_framing', req);
-		refuseUpgrade(socket, 400, 'Bad Request', undefined, true);
-		return true;
-	};
 
 	// The handshake itself, also ahead of every capacity answer: one no one
 	// could complete is refused as what it is rather than answered, or counted,
@@ -1323,7 +1315,6 @@ export async function handleUpgrade(req, socket, head) {
 		? 400
 		: webSocketHandshakeRefusal(readRawHandshake(req.rawHeaders));
 	if (handshakeRefusal !== null) {
-		if (refusedForFraming()) return;
 		noteUpgradeRejection(undefined, 'malformed_handshake', req);
 		if (handshakeRefusal === 426) refuseUpgrade(socket, 426, 'Upgrade Required', [['Upgrade', 'websocket'], ['Connection', 'Upgrade'], ['Sec-WebSocket-Version', WEBSOCKET_VERSION]]);
 		else refuseUpgrade(socket, 400, 'Bad Request');
@@ -1351,7 +1342,6 @@ export async function handleUpgrade(req, socket, head) {
 	// touched. Counted as an over-capacity reject so an auto posture stays
 	// escalated.
 	if (postureLevel() === 'siege') {
-		if (refusedForFraming()) return;
 		if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
 		noteUpgradeRejection(undefined, 'siege', req);
 		serveUpgradeRefusal();
@@ -1367,7 +1357,6 @@ export async function handleUpgrade(req, socket, head) {
 	// too.
 	const handshakeAcquired = isCursor ? admission.tryAcquireCursor() : admission.tryAcquire();
 	if (!handshakeAcquired) {
-		if (refusedForFraming()) return;
 		// Count the over-capacity reject (and only this one) so the posture's
 		// rolling reject rate reflects true gate pressure.
 		if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
@@ -1408,10 +1397,6 @@ export async function handleUpgrade(req, socket, head) {
 	// The whole-lifetime connection permit is reserved across the handshake
 	// too, so concurrent upgrades cannot overshoot the live-connection ceiling.
 	if (!admission.tryAcquireConnection()) {
-		if (refusedForFraming()) {
-			releaseInFlight();
-			return;
-		}
 		if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
 		noteUpgradeRejection(undefined, 'connection_capacity', req);
 		releaseInFlight();

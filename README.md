@@ -1286,14 +1286,9 @@ on the connection is parsed, which the native tier does once the request
 ahead has been handed to the application and the ticks and microtasks it
 queued have run. If its answer is still waiting then - on I/O or a timer,
 as an endpoint doing I/O does - the connection closes and neither request
-gets a byte it did not already have, the native tier's rule. A client's
-`Connection: close` takes effect after the read's final complete request has
-finished its answer. A later complete request in the same read replaces that
-policy while the answer is buffered, while an incomplete following head leaves
-it in place. A completed closing answer that fills the response buffer ends
-the connection before later dispatch. This also
-applies when a fixed-length or chunked body finishes in that read. Parser
-refusals that end the connection still stop later dispatch. RFC 9112 9.3.2 has a client
+gets a byte it did not already have, the native tier's rule. A client that sends the `close` connection token receives its answer
+before the socket closes, including when a fixed-length or chunked body ends
+in a later read. Later requests on that connection are discarded. RFC 9112 9.3.2 has a client
 retry requests a closed connection left unanswered, and browsers do not
 pipeline. `vite dev` runs on Vite's own
 server, which serves HTTP/1.0 and queues pipelined requests instead.

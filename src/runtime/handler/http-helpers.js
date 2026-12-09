@@ -6,7 +6,6 @@ import { STATUS_CODES, Server as HttpServer, validateHeaderName, validateHeaderV
 import { createRequire } from 'node:module';
 import { isNativeError } from 'node:util/types';
 import { webSocketKeyByteLength } from './header-values.js';
-import { registerClosingResponse } from './request-close.js';
 import { clearTimer, setImmediateTimer, setTimer } from '../runtime.js';
 import { httpReadHeld, releaseHttpReadIfFull, endParserRefusal, httpCallbackCheckpoint } from './read-turn.js';
 import { framingRefusal } from '../utils/request-headers.js';
@@ -250,7 +249,7 @@ export function send400(res, closeConnection = false) {
 /**
  * Walk raw header lines for a framing ambiguity that a single header lookup
  * cannot see: an empty Transfer-Encoding, a repeated framing header, or
- * Transfer-Encoding beside Content-Length. Only refusals pay the walk.
+ * Transfer-Encoding beside Content-Length.
  *
  * @param {string[]} rawHeaders
  * @returns {'transfer-encoding' | 'content-length' | null}
@@ -405,7 +404,6 @@ const openTurns = new Map();
  * @param {boolean} [synchronous] a built-in answer that finishes before returning
  */
 export function servePipelined(req, res, serve, synchronous = false) {
-	registerClosingResponse(req, res);
 	const socket = /** @type {any} */ (req.socket);
 	/** @type {Line} */
 	let line = socket[LINE];

@@ -719,14 +719,6 @@ function writeHeaders(res, response, state, length, encoding = '', chunked = fal
 	if (length !== null) res.setHeader('content-length', String(length));
 	res.writeHead(response.status);
 	markShortHttpStatus(res);
-	// A user-supplied Connection field is serialized verbatim by the native
-	// writer; only its explicit close operation ends the transport. Node also
-	// interprets that field as a close instruction while writing the head.
-	// Undo that transport flag for application responses after serialization.
-	if (/(?:^|,)\s*close\s*(?:,|$)/i.test(response.headers.get('connection') || '')) {
-		/** @type {any} */ (res)._last = false;
-		res.shouldKeepAlive = true;
-	}
 }
 
 /**

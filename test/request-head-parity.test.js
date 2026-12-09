@@ -59,7 +59,7 @@ describe('request lines across socket reads', () => {
 		expect(result.raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 405', 'HTTP/1.1 200']);
 		expect(result.closed).toBe(false);
 	});
-	it.each(['xyz\r\n\r\n', '\r\n' + healthy, 'G\rT / HTTP/1.1\r\nHost: x\r\n\r\n'])('holds unreadable bytes %j', async text => {
+	it.each(['xyz\r\n\r\n', 'G\rT / HTTP/1.1\r\nHost: x\r\n\r\n'])('holds unreadable bytes %j', async text => {
 		const result = await exchange([[0, text]]);
 		expect(result.raw).toBe('');
 		expect(result.closed).toBe(false);

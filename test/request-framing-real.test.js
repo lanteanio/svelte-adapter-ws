@@ -1,16 +1,8 @@
 // Where a request says its body ends, driven over raw sockets against the real
 // built runtime, because no HTTP client can be made to send these shapes.
 //
-// node's parser refuses most of these shapes itself, with a 400 and a closed
-// connection: an unknown or doubled coding, `chunked, gzip`, an empty
-// Content-Length or one repeated with another value, and a request carrying both framing headers. It
-// decodes a coding list that ENDS in chunked (`gzip, chunked`) as chunked,
-// though, and hands a request with an EMPTY Transfer-Encoding to the listener
-// as a bodyless one. A conformant intermediary in front reads the same bytes
-// differently - an unknown coding means it cannot frame the body, so the
-// request is bodyless and what follows is the NEXT request - and the two
-// readings disagree about where the request ends. That disagreement is the
-// whole of request smuggling, so the adapter refuses the shapes that reach it.
+// Node validates framing on the original bytes. Every route also checks the
+// raw header list for ambiguous framing that its Node release accepts.
 //
 // Two oracles, and the second is the one that matters:
 //
@@ -242,21 +234,10 @@ describeUWS('ambiguous request framing at the built runtime', () => {
 			await expectRefusedAndClosed(['GET /test.txt HTTP/1.1', 'Transfer-Encoding: xchunked']);
 		}, 30000);
 
-		it('serves an asset for the two shapes only a header walk could see', async () => {
-			// The line this package draws, pinned so it cannot move unnoticed.
-			// The edge asks ONE header lookup, which cannot tell an absent
-			// Transfer-Encoding from one sent empty, and returns the first of a
-			// repeated Content-Length. Both are refused on every lane that
-			// builds a header set; on a built asset they are served.
-			//
-			// It is a price, not an oversight: against the built static lane, the
-			// walk that would close these two costs about 8% of every asset
-			// answer, where a lookup form costs at most a few percent
-			// (bench/39-request-framing-guard-ab.mjs). Moving the line means
-			// rerunning that bench, and this case going red is how you find out
-			// it moved.
+		it('rejects ambiguous framing on the static fast path', async () => {
 			const emptyTE = await probe(port, ['GET /test.txt HTTP/1.1', 'Transfer-Encoding:'], '');
-			expect(emptyTE.statuses[0], 'an empty Transfer-Encoding on the fast path').toBe('200');
+			expect(emptyTE.statuses[0]).toBe('400');
+			expect(emptyTE.closedByServer).toBe(true);
 
 			// node's own parser refuses a Content-Length repeated with another
 			// value before any lane reads the request, on every lane alike, and
@@ -271,13 +252,6 @@ describeUWS('ambiguous request framing at the built runtime', () => {
 		}, 30000);
 
 		it('refuses on the authenticate path', async () => {
-			// An EMPTY Transfer-Encoding: the one lookup in front of every route
-			// reads it as absent and sees nothing wrong, so this reaches the
-			// authenticate door, which builds the header set and refuses there.
-			// A Content-Length repeated with another value never gets that far
-			// on node, whose parser refuses it first, and a Transfer-Encoding naming a coding
-			// would be answered in front of the door; either would keep this
-			// case green with the door's own wiring deleted.
 			await expectRefusedAndClosed([
 				'POST /__ws/auth HTTP/1.1',
 				'x-requested-with: XMLHttpRequest',
@@ -367,18 +341,7 @@ describeUWS('the admin lane, on a build that mounts a handler', () => {
 
 	afterAll(async () => { await server?.stop(); });
 
-	it('refuses through its own JSON writer and hangs up', async () => {
-		// The lane has a writer of its own, and the rule has to be wired into
-		// it rather than inherited. An EMPTY Transfer-Encoding is the probe,
-		// because the one lookup in front of every route reads it as absent, so
-		// this reaches the admin handler, which builds the header set and
-		// refuses there. A Content-Length repeated with another value never gets
-		// that far on node, whose parser refuses it first, and a Transfer-Encoding naming a coding
-		// would be answered in front of this lane; either would pass without
-		// the lane being wired at all.
-		//
-		// The default build mounts no admin handler, which is why this block
-		// boots the variant that does.
+	it('refuses invalid framing before the admin handler', async () => {
 		const served = await probe(port, ['GET /__realtime/introspect HTTP/1.1'], '');
 		expect(served.statuses[0], 'the lane answers without a framing header').toBe('200');
 
@@ -388,7 +351,7 @@ describeUWS('the admin lane, on a build that mounts a handler', () => {
 			''
 		);
 		expect(statuses[0]).toBe('400');
-		expect(raw, 'the admin writer answers, not the request edge').toContain('bad request');
+		expect(raw.toLowerCase()).toContain('bad request');
 		expect(closedByServer).toBe(true);
 	}, 30000);
 });

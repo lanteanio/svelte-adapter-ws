@@ -1,10 +1,7 @@
 import { METHODS } from 'node:http';
 import { isAscii } from 'node:buffer';
-import { endParserRefusal, httpCallbackCheckpoint } from './read-turn.js';
-import { normalizeHeaderEdges, normalizeHeaderDel, normalizeConnectionClose, normalizeRepeatedContentLength, normalizeEmptyTransferEncoding, restoreConnectionClose } from './header-edges.js';
+import { endParserRefusal } from './read-turn.js';
 import { decodeRequestHeaders } from './header-values.js';
-import { createRequestCloseController } from './request-close.js';
-import { firstHeaderValue } from '../utils/request-headers.js';
 import { executeAfterDeclines, executePlainHttp, HEADER_TOO_LARGE, PARSER_400_RAW, VERSION_505_RAW } from './http-helpers.js';
 import { setTimer, clearTimer } from '../runtime.js';
 
@@ -139,21 +136,6 @@ function requestLine(data, trailingBytes) {
 	return { start, method: data.toString('latin1', start, methodEnd).toUpperCase(), target: data.toString('latin1', targetStart, at), end: at + VERSION.length };
 }
 
-/**
- * @param {Buffer} part - Chunk data and possibly the two bytes after it.
- * @param {number} at - Where those two bytes start in part, -1 when the first
- *   of them was in an earlier read.
- */
-function chunkDataEnd(part, at) {
-	const cr = at >= 0 && at < part.length && part[at] !== 13;
-	const lf = at + 1 < part.length && part[at + 1] !== 10;
-	if (!cr && !lf) return part;
-	const result = Buffer.from(part);
-	if (cr) result[at] = 13;
-	if (lf) result[at + 1] = 10;
-	return result;
-}
-
 /** Keep request heads intact across reads; node remains responsible for validation. */
 export function createRequestHeadExecutor(parser, socket) {
 	if (typeof executePlainHttp !== 'function') return null;
@@ -164,10 +146,7 @@ export function createRequestHeadExecutor(parser, socket) {
 	let answer = null;
 	let current = null;
 	let currentAscii = true;
-	let currentConnectionValues = null;
-	let currentDelValues = null;
-	let currentLengthNames = null;
-	const closes = createRequestCloseController(socket);
+	let closing = false;
 	let stopped = false;
 	let chunkSize = 0;
 	let chunkDigitsEnded = false;
@@ -176,23 +155,8 @@ export function createRequestHeadExecutor(parser, socket) {
 	let incomingWrapped = true;
 	const onIncoming = function(req, keepAlive) {
 		if (current) {
-			if (currentDelValues) {
-				for (const [index, value] of currentDelValues) {
-					if (index < req.rawHeaders.length) req.rawHeaders[index] = value;
-				}
-				req.headers = null;
-				req.headersDistinct = null;
-			}
-			if (currentLengthNames) {
-				for (const [index, name] of currentLengthNames) {
-					if (index < req.rawHeaders.length) req.rawHeaders[index] = name;
-				}
-				req.headers = null;
-				req.headersDistinct = null;
-			}
-			if (currentConnectionValues !== null) restoreConnectionClose(req, currentConnectionValues);
-			const connection = req.headers.connection;
-			closes.select(req, connection?.includes(',') ? firstHeaderValue(req.rawHeaders, 'connection').length === 5 : connection?.length === 5);
+			// llhttp has parsed Connection, including every token in repeated fields.
+			closing = !keepAlive;
 			if (!currentAscii) decodeRequestHeaders(req);
 			req.method = current.method;
 			req.url = current.target;
@@ -204,7 +168,7 @@ export function createRequestHeadExecutor(parser, socket) {
 				mode = remaining ? 'body' : 'head';
 			}
 		}
-		return originalIncoming.call(this, req, current ? true : keepAlive);
+		return originalIncoming.call(this, req, keepAlive);
 	};
 	parser.onIncoming = onIncoming;
 	const armHoldTimeout = () => {
@@ -232,27 +196,9 @@ export function createRequestHeadExecutor(parser, socket) {
 		if (timer === null && answer === null) armHoldTimeout();
 	};
 	const refuse = status => {
-		clearPending(); closes.clear(); stopped = true;
+		clearPending(); stopped = true;
 		if (status === 431) { endParserRefusal(socket, HEADER_TOO_LARGE); return; }
 		endParserRefusal(socket, status === 505 ? VERSION_505_RAW : PARSER_400_RAW);
-	};
-	/**
-	 * @param {Buffer} data
-	 * @param {number} [plain] - plainHeadCount(data), when the caller has it.
-	 */
-	const tryFast = (data, plain) => {
-		if (closes.pending) httpCallbackCheckpoint();
-		if (closes.closed) stopped = true;
-		if (stopped) return data.length;
-		if (mode !== 'head' || pending !== null) return null;
-		if ((plain ?? plainHeadCount(data)) === 0) return null;
-		current = null;
-		if (closes.pending) closes.clear();
-		if (incomingWrapped) {
-			parser.onIncoming = originalIncoming;
-			incomingWrapped = false;
-		}
-		return executePlainHttp.call(parser, data);
 	};
 	const runPlain = (data) => {
 		current = null;
@@ -263,19 +209,15 @@ export function createRequestHeadExecutor(parser, socket) {
 		return executePlainHttp.call(parser, data);
 	};
 	return {
-		tryFast,
 		runPlain,
-		beginRead: closes.beginRead,
-		endRead: closes.endRead,
 		get boundary() { return mode === 'head' && pending === null; },
-		get plainReady() { return mode === 'head' && pending === null && !closes.pending && !closes.closed && !stopped; },
+		get plainReady() { return mode === 'head' && pending === null && !closing && !stopped; },
 		/** @param {number} length */
 		ownsBodyBytes(length) {
 			return (mode === 'body' || mode === 'chunk-data') && remaining >= length;
 		},
 		restore() {
 			clearPending();
-			closes.clear();
 			if (incomingWrapped && parser.socket === socket) {
 				parser.onIncoming = originalIncoming;
 				incomingWrapped = false;
@@ -283,8 +225,6 @@ export function createRequestHeadExecutor(parser, socket) {
 		},
 		execute(data, trailingBytes = 0) {
 			if (stopped) return data.length;
-			const fast = tryFast(data);
-			if (fast !== null) return fast;
 			if (!incomingWrapped) {
 				parser.onIncoming = onIncoming;
 				incomingWrapped = true;
@@ -297,9 +237,6 @@ export function createRequestHeadExecutor(parser, socket) {
 						? Number(remaining < BigInt(data.length - at) ? remaining : BigInt(data.length - at))
 						: Math.min(remaining, data.length - at);
 					part = data.subarray(at, at + consumed);
-					// The native parser skips the two bytes after chunk data
-					// whatever they are; node's parser reads them as CRLF.
-					if (mode === 'chunk-data' && remaining <= consumed + 2) part = chunkDataEnd(part, Number(remaining) - 2);
 					remaining -= typeof remaining === 'bigint' ? BigInt(consumed) : consumed;
 					if (!remaining) mode = mode === 'body' ? 'head' : 'chunk-line';
 				} else if (mode === 'chunk-line' || mode === 'trailers') {
@@ -334,8 +271,7 @@ export function createRequestHeadExecutor(parser, socket) {
 					const prefix = pending?.length || 0;
 					const available = pending === null ? data.subarray(at) : Buffer.concat([pending, data.subarray(at)]);
 					if (mode === 'head') {
-						if (closes.pending) httpCallbackCheckpoint();
-						if (closes.closed) { stopped = true; return data.length; }
+						if (closing) return data.length;
 						const line = requestLine(available, trailingBytes);
 						if (line === REFUSE) { refuse(505); return data.length; }
 						const end = line === WAIT ? -1 : available.indexOf('\r\n\r\n', line.end - 2);
@@ -350,21 +286,6 @@ export function createRequestHeadExecutor(parser, socket) {
 						consumed = length - prefix;
 						part = available.subarray(line.start, length);
 						currentAscii = isAscii(part);
-						part = normalizeHeaderEdges(part, currentAscii);
-						const text = part.toString('latin1');
-						const connection = normalizeConnectionClose(part, text);
-						currentConnectionValues = connection?.values || null;
-						if (connection !== null) part = connection.head;
-						const repeated = normalizeRepeatedContentLength(part, text);
-						if (repeated) part = repeated.head;
-						const emptyTe = normalizeEmptyTransferEncoding(part, text);
-						if (emptyTe) part = emptyTe.head;
-						currentLengthNames = repeated && emptyTe
-							? [...repeated.names, ...emptyTe.names]
-							: (repeated?.names || emptyTe?.names || null);
-						const del = normalizeHeaderDel(part);
-						currentDelValues = del?.values || null;
-						if (del) part = del.head;
 						const safeMethod = METHODS_SET.has(line.method) ? line.method : 'GET';
 						const safeTarget = line.target.replace(/[^\x21-\x7e]/g, '_');
 						if (safeMethod !== available.toString('latin1', line.start, available.indexOf(32, line.start)) || safeTarget !== line.target) {
