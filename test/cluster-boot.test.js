@@ -393,12 +393,17 @@ export async function message(ws, { data }) {
 			}
 		);
 		await run.waitFor(/listening on :\d+[\s\S]*listening on :\d+/, 30000);
+		// Worker stdout is forwarded independently of the primary's readiness
+		// messages. Observe both initial IDs before terminating either worker.
+		const readIds = () => [...run.out().matchAll(/worker-process-id=([^\r\n]+)\r?\n/g)].map((match) => match[1]);
+		await expect.poll(readIds, { timeout: 15000 }).toHaveLength(2);
 		const client = await fleetClient(port);
 		client.send({ cmd: 'crash' });
 		await run.waitFor(/exited with code 3, restarting in \d+ms/, 15000);
 		// The replacement comes up listening again.
 		await run.waitFor(/listening on :\d+[\s\S]*listening on :\d+[\s\S]*listening on :\d+/, 30000);
-		const ids = [...run.out().matchAll(/worker-process-id=([^\r\n]+)/g)].map((match) => match[1]);
+		await expect.poll(readIds, { timeout: 15000 }).toHaveLength(3);
+		const ids = readIds();
 		expect(ids).toHaveLength(3);
 		expect(ids[0]).toMatch(/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/);
 		expect(new Set(ids).size).toBe(1);
