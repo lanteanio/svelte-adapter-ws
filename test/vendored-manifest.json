@@ -1583,6 +1583,10 @@
 			{
 				"lead": "\tif (entry.includes('?') || entry.includes('#') || entry.includes('@')) return entry;",
 				"ours": "\t// URL normalizes dot segments, backslashes and some malformed schemes.\n\t// Only normalize a raw authority, with at most its optional trailing slash.\n\tif (!/^https?:\\/\\/[^/?#@\\s\\\\\\x00-\\x1f\\x7f]+\\/?$/i.test(entry)) return entry;"
+			},
+			{
+				"lead": " *   - `Sec-Fetch-Site: same-origin` is present, OR",
+				"ours": " *   - `allowedOrigins` is the explicit wildcard `'*'`, OR\n *   - `Sec-Fetch-Site: same-origin` is present, OR"
 			}
 		]
 	},

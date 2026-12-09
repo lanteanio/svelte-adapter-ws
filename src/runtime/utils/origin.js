@@ -168,6 +168,7 @@ export function isOriginAllowed(reqOrigin, headers, ctx) {
  *
  * When `Origin` is absent and `Sec-Fetch-Site` is not `cross-site`, returns
  * `true` when:
+ *   - `allowedOrigins` is the explicit wildcard `'*'`, OR
  *   - `Sec-Fetch-Site: same-origin` is present, OR
  *   - `Sec-Fetch-Site` is absent and `x-requested-with: XMLHttpRequest` is
  *     present (fallback signal for the adapter client and legacy browsers).
