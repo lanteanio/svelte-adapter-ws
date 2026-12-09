@@ -382,7 +382,7 @@
 		"src/runtime/utils/rate-limiter.js": "cde1f765",
 		"src/runtime/utils/trusted-proxies.js": "cde1f765",
 		"test/ip-normalization-security.test.js": "cde1f765",
-		"src/runtime/utils/origin.js": "a89b233a",
+		"src/runtime/utils/origin.js": "cc7dcc55",
 		"test/origin-hardening.test.js": "a89b233a",
 		"test/groups.test.js": "e3326f58",
 		"src/runtime/handler/shared-wire-id.js": "e3326f58",

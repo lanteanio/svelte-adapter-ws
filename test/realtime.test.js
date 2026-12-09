@@ -496,9 +496,19 @@ describe('authenticate preflight', () => {
 		expect(cookie?.toLowerCase()).toContain('httponly');
 	});
 
-	it('requires an origin signal for auth even under the wildcard policy', async () => {
+	it('authenticates clients without an Origin under the wildcard policy', async () => {
 		const res = await fetch(rt.origin + '/__ws/auth', { method: 'POST' });
+		expect(res.status).toBe(204);
+		expect(res.headers.getSetCookie().some((cookie) => cookie.startsWith('sess=abc123'))).toBe(true);
+	});
+
+	it('rejects cross-site auth under the wildcard policy', async () => {
+		const res = await fetch(rt.origin + '/__ws/auth', {
+			method: 'POST',
+			headers: { 'sec-fetch-site': 'cross-site' }
+		});
 		expect(res.status).toBe(403);
+		expect(res.headers.getSetCookie()).toEqual([]);
 	});
 
 	it('refuses cross-site shaped requests under the same-origin policy', async () => {
