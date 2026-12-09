@@ -6,6 +6,7 @@
 // it runs where the runtime itself does (Linux).
 
 import { spawn } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 import net from 'node:net';
 import http from 'node:http';
 import https from 'node:https';
@@ -86,6 +87,41 @@ function freePort() {
 		});
 	});
 }
+
+it('announces ready and relay-attached in order when a compute worker uses the message port', async () => {
+	const payload = buildRuntime();
+	const dependencies = path.join(payload.dir, 'node_modules');
+	symlinkSync(fileURLToPath(new URL('../node_modules', import.meta.url)), dependencies,
+		process.platform === 'win32' ? 'junction' : 'dir');
+	const worker = new Worker(path.join(payload.dir, 'index.js'), {
+		env: { ...process.env, CLUSTER_RELAY_RING_KB: '0' },
+		workerData: { role: 'compute', relayRing: null },
+		execArgv: []
+	});
+	let deadline;
+	try {
+		const observed = [];
+		await new Promise((resolve, reject) => {
+			deadline = setTimeout(() => reject(new Error('Worker did not announce relay readiness')), 10000);
+			worker.once('error', reject);
+			worker.once('exit', code => reject(new Error('Worker exited before readiness: ' + code)));
+			worker.on('message', msg => {
+				if (msg.type === 'ready') observed.push(msg);
+				if (msg.type === 'relay-attached') {
+					observed.push(msg);
+					resolve();
+				}
+			});
+		});
+		expect(observed).toEqual([{ type: 'ready', role: 'compute' }, { type: 'relay-attached' }]);
+	} finally {
+		clearTimeout(deadline);
+		await worker.terminate();
+		if (process.platform === 'win32') rmdirSync(dependencies);
+		else unlinkSync(dependencies);
+		payload.cleanup();
+	}
+}, 15000);
 
 describe('cluster configuration refusals', () => {
 	it("refuses a CLUSTER_WORKERS token that is not a positive integer or 'auto'", async () => {

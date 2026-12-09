@@ -345,19 +345,30 @@ describe('every refusal branch returns the in-flight slot on its own', () => {
 		}
 	});
 
-	it('returns it after the upgrade-hook deadline 504', async () => {
+	it('keeps the original deadline answer when the admission hook later rejects', async () => {
+		const late = Symbol.for('test.upgrade-permit.late-rejection');
 		const rt = await bootRealtime(
 			{ upgradeTimeout: 1, upgradeAdmission: { maxConcurrent: 1 } },
-			'export function upgrade() { return new Promise(() => {}); }\n'
+			`let first = true;
+			export function upgrade() {
+				if (!first) return false;
+				first = false;
+				return new Promise((_, reject) => {
+					globalThis[Symbol.for('test.upgrade-permit.late-rejection')] = reject;
+				});
+			}`
 		);
 		try {
 			const refused = await drive(rt.realtime, HANDSHAKE_HEADERS);
 			expect(statusLine(refused)).toContain('504');
-
-			const probe = await drive(rt.realtime, DUPLICATE_HEADERS);
-			expect(statusLine(probe)).toContain('400');
-			expect(statusLine(probe)).not.toContain('503');
+			const answer = refused.written;
+			globalThis[late](new Error('admission service unavailable'));
+			await new Promise(resolve => setImmediate(resolve));
+			expect(refused.written).toBe(answer);
+			const next = await drive(rt.realtime, HANDSHAKE_HEADERS);
+			expect(statusLine(next)).toContain('401');
 		} finally {
+			delete globalThis[late];
 			await rt.cleanup();
 		}
 	}, 30000);
