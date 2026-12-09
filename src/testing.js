@@ -3,7 +3,7 @@ import { completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBa
 import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import { activeTraceContext, trace } from './runtime/tracing.js';
-import { installProxyProtocol } from './runtime/handler/proxy-protocol.js';
+import { installHttpReads } from './runtime/handler/proxy-protocol.js';
 import { now, monotonicNow, wallEpoch, setTimer, clearTimer, randomUuid } from './runtime/runtime.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
@@ -229,7 +229,7 @@ function createNodeApp(host) {
 	};
 	const httpServer = createHttpServer({ shouldUpgradeCallback, requireHostHeader: false });
 	applyShouldUpgradeCallback(httpServer, shouldUpgradeCallback);
-	installProxyProtocol(httpServer);
+	installHttpReads(httpServer);
 	// A method node's parser refuses is answered like the ones it accepts,
 	// as on the production server.
 	refuseUnparsedForbiddenMethods(httpServer);

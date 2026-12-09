@@ -2,6 +2,7 @@ import net from 'node:net';
 import tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { validProxyAddressBlock } from '../src/runtime/handler/proxy-protocol.js';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 
 const cleanups = [];
@@ -51,19 +52,34 @@ async function exchange(rt, chunks, secure = false, afterWrite) {
 }
 function bodies(raw) { return [...raw.matchAll(/\{"ip":"([^"]*)","body":"((?:\\.|[^"\\])*)"\}/g)].map((m) => JSON.parse(m[0])); }
 
+it.each([
+	[0x21, 0x11, 12, true], [0x21, 0x11, 11, false],
+	[0x21, 0x21, 36, true], [0x21, 0x21, 35, false],
+	[0x21, 0x31, 216, true], [0x21, 0x31, 215, false],
+	[0x21, 0, 0, true], [0x21, 0x41, 36, false],
+	[0x20, 0x11, 0, true], [0x22, 0, 0, false]
+])('validates command %i, family %i and length %i', (command, family, length, accepted) => {
+	const header = Buffer.alloc(16);
+	header[12] = command;
+	header[13] = family;
+	header.writeUInt16BE(length, 14);
+	expect(validProxyAddressBlock(header)).toBe(accepted);
+});
+
 describe('PROXY protocol on the production transport', () => {
 	it('uses a trusted source and accepts ordinary direct requests on the same listener', async () => {
 		const rt = await boot({ PROXY_PROTOCOL: '1', TRUSTED_PROXIES: '127.0.0.1' });
 		expect(bodies(await exchange(rt, [Buffer.concat([frame(), get()])]))[0].ip).toBe('203.0.113.99');
 		expect(bodies(await exchange(rt, [get()]))[0].ip).toBe('127.0.0.1');
 	});
-	it('consumes metadata without substituting when the flag is disabled', async () => {
+	it('accepts ordinary HTTP blank lines when the flag is disabled', async () => {
 		const rt = await boot();
-		expect(bodies(await exchange(rt, [Buffer.concat([frame(), get()])]))[0].ip).toBe('127.0.0.1');
+		const raw = await exchange(rt, [Buffer.from('\r'), Buffer.concat([Buffer.from('\n\r\n'), get()])]);
+		expect(bodies(raw)[0].ip).toBe('127.0.0.1');
 	});
-	it('ignores untrusted claims and does not let their source authorize a forwarded header', async () => {
-		const rt = await boot({ PROXY_PROTOCOL: '1', TRUSTED_PROXIES: '203.0.113.0/24', ADDRESS_HEADER: 'x-forwarded-for' });
-		expect(bodies(await exchange(rt, [Buffer.concat([frame(), get('X-Forwarded-For: 198.51.100.8\r\n')])]))[0].ip).toBe('127.0.0.1');
+	it('closes connections from peers outside the configured proxy allowlist', async () => {
+		const rt = await boot({ PROXY_PROTOCOL: '1', TRUSTED_PROXIES: '203.0.113.0/24' });
+		expect(await exchange(rt, [])).toBe('');
 	});
 	it('honors a trusted forwarded header after the transport substitution', async () => {
 		const rt = await boot({ PROXY_PROTOCOL: '1', TRUSTED_PROXIES: '127.0.0.1', ADDRESS_HEADER: 'x-forwarded-for', XFF_DEPTH: '2' });
@@ -81,16 +97,10 @@ describe('PROXY protocol on the production transport', () => {
 		const rt = await boot({ PROXY_PROTOCOL: '1' });
 		expect(bodies(await exchange(rt, [Buffer.concat([frame('', { version: 0x20, family: 0, length: 0 }), get()])]))[0].ip).toBe('127.0.0.1');
 	});
-	it('retains the first claim across pipelined repeated preambles', async () => {
+	it('keeps the proxy source for subsequent HTTP requests', async () => {
 		const rt = await boot({ PROXY_PROTOCOL: '1' });
-		const raw = await exchange(rt, [Buffer.concat([frame(), get('', false), frame('198.51.100.7'), get()])]);
+		const raw = await exchange(rt, [Buffer.concat([frame(), get('', false), get()])]);
 		expect(bodies(raw).map((b) => b.ip)).toEqual(['203.0.113.99', '203.0.113.99']);
-	});
-	it('accepts the first preamble on a later request and across packet boundaries', async () => {
-		const rt = await boot({ PROXY_PROTOCOL: '1' });
-		const bytes = frame();
-		const raw = await exchange(rt, [Buffer.concat([get('', false), bytes.subarray(0, 3)]), Buffer.concat([bytes.subarray(3), get()])]);
-		expect(bodies(raw).map((b) => b.ip)).toEqual(['127.0.0.1', '203.0.113.99']);
 	});
 	it.each(['fixed-length', 'chunked'])('skips preamble searches in reads owned by a %s body', async (framing) => {
 		const rt = await boot({ PROXY_PROTOCOL: '1' });
@@ -104,16 +114,15 @@ describe('PROXY protocol on the production transport', () => {
 		if (chunked) chunks.push(Buffer.from(content.length.toString(16) + '\r\n'));
 		chunks.push(...payloads);
 		if (chunked) chunks.push(Buffer.from('\r'), Buffer.from('\n0\r\n\r\n'));
-		const next = frame('198.51.100.8');
-		chunks.push(next.subarray(0, 3), Buffer.concat([next.subarray(3), get()]));
+		chunks.push(get());
 
 		// Wait for each write to reach the real HTTP parser before sending the
 		// next one. TCP may fragment a body write; every fragment is counted.
 		let pending;
 		rt.handler.server.on('connection', (socket) => {
 			const parser = socket.parser;
-			const execute = parser.execute;
-			parser.execute = function (data) {
+			let execute = parser.execute;
+			parser.execute = function observeRead(data) {
 				if (socket.remotePort !== pending?.port) return execute.call(this, data);
 				const chunk = pending.chunk;
 				if (searches.has(chunk)) {
@@ -123,6 +132,10 @@ describe('PROXY protocol on the production transport', () => {
 					};
 				}
 				const result = execute.call(this, data);
+				if (parser.execute !== observeRead) {
+					execute = parser.execute;
+					parser.execute = observeRead;
+				}
 				pending.remaining -= data.length;
 				if (pending.remaining === 0) pending.resolve();
 				return result;
@@ -132,7 +145,7 @@ describe('PROXY protocol on the production transport', () => {
 			pending = { chunk, port: client.localPort, remaining: chunk.length, resolve };
 		}));
 		const replies = bodies(raw);
-		expect(replies.map((reply) => reply.ip)).toEqual(['127.0.0.1', '198.51.100.8']);
+		expect(replies.map((reply) => reply.ip)).toEqual(['127.0.0.1', '127.0.0.1']);
 		expect(Buffer.from(replies[0].body).equals(content)).toBe(true);
 		expect([...searches.values()]).toEqual([0, 0]);
 	});
@@ -142,42 +155,28 @@ describe('PROXY protocol on the production transport', () => {
 		for (const chunked of [false, true]) {
 			const head = Buffer.from(`POST /address HTTP/1.1\r\nHost: example.test\r\n${chunked ? 'Transfer-Encoding: chunked' : `Content-Length: ${content.length}`}\r\n\r\n`);
 			const body = chunked ? Buffer.concat([Buffer.from(content.length.toString(16) + '\r\n'), content, Buffer.from('\r\n0\r\n\r\n')]) : content;
-			const raw = await exchange(rt, [Buffer.concat([head, body, frame('198.51.100.8'), get()])]);
+			const raw = await exchange(rt, [Buffer.concat([head, body, get()])]);
 			const replies = bodies(raw);
 			expect(replies).toHaveLength(2);
 			expect(replies[0]).toEqual({ ip: '127.0.0.1', body: content.toString() });
-			expect(replies[1].ip).toBe('198.51.100.8');
+			expect(replies[1].ip).toBe('127.0.0.1');
 		}
 	});
 	it.each([
 		['signature', () => { const b = frame(); b[5] = 0; return b; }],
 		['version', () => frame(undefined, { version: 0x11 })],
-		['payload ceiling', () => frame(undefined, { length: 37 })]
+		['payload ceiling', () => frame(undefined, { length: 2049 })]
 	])('does not dispatch a malformed %s preamble', async (_name, make) => {
 		const rt = await boot({ PROXY_PROTOCOL: '1' });
-		const socket = net.connect(rt.port, '127.0.0.1');
-		cleanups.push(() => socket.destroy());
-		let raw = '';
-		let closed = false;
-		socket.on('data', (chunk) => { raw += chunk; });
-		socket.on('close', () => { closed = true; });
-		await new Promise((resolve) => socket.once('connect', resolve));
-		const bytes = Buffer.concat([make(), get()]);
-		socket.write(bytes);
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		expect(raw).toBe('');
-		expect(closed).toBe(false);
-		const ended = new Promise((resolve) => socket.once('close', resolve));
-		socket.write(Buffer.alloc(4096 - bytes.length, 65));
-		await ended;
-		expect(raw.split('\r\n')[0]).toBe('HTTP/1.1 431 Request Header Fields Too Large');
-		expect(bodies(raw)).toEqual([]);
+		expect(await exchange(rt, [make()])).toBe('');
 	});
-	it('accepts the payload ceiling and retains an empty first claim', async () => {
+	it('ignores extension TLVs and keeps the peer address for LOCAL', async () => {
 		const rt = await boot({ PROXY_PROTOCOL: '1' });
-		expect(bodies(await exchange(rt, [Buffer.concat([frame(undefined, { length: 36 }), get()])]))[0].ip).toBe('203.0.113.99');
-		const raw = await exchange(rt, [Buffer.concat([frame('', { family: 0, length: 0 }), get('', false), frame(), get()])]);
-		expect(bodies(raw).map((b) => b.ip)).toEqual(['127.0.0.1', '127.0.0.1']);
+		const extended = frame(undefined, { length: 2048 });
+		extended[28] = 4; // NOOP TLV padding.
+		extended.writeUInt16BE(extended.length - 31, 29);
+		expect(bodies(await exchange(rt, [extended, get()]))[0].ip).toBe('203.0.113.99');
+		expect(bodies(await exchange(rt, [frame(undefined, { version: 0x20 }), get()]))[0].ip).toBe('127.0.0.1');
 	});
 	it('closes an incomplete preamble during shutdown', async () => {
 		const rt = await boot({ PROXY_PROTOCOL: '1' });
@@ -190,12 +189,12 @@ describe('PROXY protocol on the production transport', () => {
 		expect(await rt.close()).toBe(true);
 		await closed;
 	});
-	it('consumes a preamble in the test server without exposing a claimed address', async () => {
+	it('serves ordinary HTTP on the test server', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const server = await createTestServer({ handler: { message() {} } });
 		cleanups.push(() => server.close());
 		const port = Number(new URL(server.wsUrl).port);
-		const raw = await exchange({ port }, [Buffer.concat([frame(), Buffer.from('GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')])]);
+		const raw = await exchange({ port }, [Buffer.from('GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')]);
 		expect(raw.split('\r\n')[0]).toBe('HTTP/1.1 200 OK');
 	});
 	it('reads the preamble inside TLS before HTTP', async () => {

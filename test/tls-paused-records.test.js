@@ -6,7 +6,7 @@ import tls from 'node:tls';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { installProxyProtocol } from '../src/runtime/handler/proxy-protocol.js';
+import { installHttpReads } from '../src/runtime/handler/proxy-protocol.js';
 
 it('retains a TLS record behind ended responses while pipelining backpressure pauses reads', async () => {
 	const certs = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'tls');
@@ -27,7 +27,7 @@ it('retains a TLS record behind ended responses while pipelining backpressure pa
 		res.writeHead(200, { 'content-length': String(Buffer.byteLength(body)) });
 		res.end(body);
 	});
-	installProxyProtocol(server);
+	installHttpReads(server);
 	server.on('clientError', (error, socket) => { errors.push(error.code); socket.destroy(); });
 	server.on('secureConnection', (socket) => {
 		const pause = socket.pause;

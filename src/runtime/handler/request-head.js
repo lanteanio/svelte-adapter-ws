@@ -115,6 +115,9 @@ const REFUSE = 1;
 // Inspect bytes before node normalizes separators or rejects an unknown method.
 function requestLine(data, trailingBytes) {
 	let at = 0;
+	// Blank lines before the request count toward the same header size and deadline.
+	while (data[at] === 13 && data[at + 1] === 10) at += 2;
+	const start = at;
 	while (at < data.length && data[at] > 32 && data[at] < 128) at++;
 	if (at === data.length || data[at] === 13) return WAIT;
 	if (data[at] !== 32) return REFUSE;
@@ -133,7 +136,7 @@ function requestLine(data, trailingBytes) {
 		if (at + i === data.length) return WAIT;
 		if (data[at + i] !== VERSION[i]) return REFUSE;
 	}
-	return { method: data.toString('latin1', 0, methodEnd).toUpperCase(), target: data.toString('latin1', targetStart, at), end: at + VERSION.length };
+	return { start, method: data.toString('latin1', start, methodEnd).toUpperCase(), target: data.toString('latin1', targetStart, at), end: at + VERSION.length };
 }
 
 /**
@@ -345,7 +348,7 @@ export function createRequestHeadExecutor(parser, socket) {
 						if (length > LIMIT) { refuse(431); return data.length; }
 						current = line;
 						consumed = length - prefix;
-						part = available.subarray(0, length);
+						part = available.subarray(line.start, length);
 						currentAscii = isAscii(part);
 						part = normalizeHeaderEdges(part, currentAscii);
 						const text = part.toString('latin1');
@@ -364,8 +367,8 @@ export function createRequestHeadExecutor(parser, socket) {
 						if (del) part = del.head;
 						const safeMethod = METHODS_SET.has(line.method) ? line.method : 'GET';
 						const safeTarget = line.target.replace(/[^\x21-\x7e]/g, '_');
-						if (safeMethod !== available.toString('latin1', 0, available.indexOf(32)) || safeTarget !== line.target) {
-							part = Buffer.concat([Buffer.from(safeMethod + ' ' + safeTarget + ' HTTP/1.1\r\n', 'latin1'), part.subarray(line.end)]);
+						if (safeMethod !== available.toString('latin1', line.start, available.indexOf(32, line.start)) || safeTarget !== line.target) {
+							part = Buffer.concat([Buffer.from(safeMethod + ' ' + safeTarget + ' HTTP/1.1\r\n', 'latin1'), part.subarray(line.end - line.start)]);
 						}
 					}
 					clearPending();

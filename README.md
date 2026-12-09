@@ -1132,10 +1132,12 @@ HTTP/2 and the entire observability ecosystem
    naming the shutdown, when the shutdown budget runs out and the request is
    about to be dropped, so a handler that passes the signal to a `fetch` or a
    query can stop.
-   PROXY v2 metadata is consumed before HTTP on TCP and decrypted TLS streams.
-   `PROXY_PROTOCOL=1` substitutes the first claimed client address;
-   `TRUSTED_PROXIES`, when configured, checks the actual socket peer for both
-   PROXY and `ADDRESS_HEADER` claims. Repeated preambles retain the first claim.
+   With `PROXY_PROTOCOL=1`, the server accepts one optional PROXY v2 preamble
+   at the start of a TCP or decrypted TLS stream. A TCP/IPv4 or TCP/IPv6 source
+   address applies to every request on that connection. A LOCAL health check
+   uses the socket peer. The maximum preamble payload is 2048 bytes, including
+   optional TLVs. When `TRUSTED_PROXIES` is set, the PROXY-enabled listener
+   closes connections from peers outside the allowlist.
 
 3. **JSON realtime**: the upgrade path with async admission, origin
    policy, per-IP rate limiting, upgrade timeout and validated custom 101

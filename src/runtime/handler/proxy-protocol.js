@@ -1,15 +1,13 @@
-// Consume connection metadata at HTTP request boundaries. HTTP framing stays
-// with node's parser, including chunked bodies and WebSocket upgrade tails.
+// Connection metadata, when enabled, precedes the first HTTP byte on TCP
+// and on decrypted TLS streams. A resumed HTTP parser only sees HTTP.
 import { Server as HttpServer } from 'node:http';
 import { clearTimer, setTimer } from '../runtime.js';
 import { createRequestHeadExecutor, plainHeadCount } from './request-head.js';
-import { HEADER_TOO_LARGE } from './http-helpers.js';
-import { beginHttpRead, endHttpRead, endParserRefusal, clearHttpRead, holdNativeReads } from './read-turn.js';
+import { beginHttpRead, endHttpRead, clearHttpRead, holdNativeReads } from './read-turn.js';
 
 const SIGNATURE = Buffer.from([13, 10, 13, 10, 0, 13, 10, 81, 85, 73, 84, 10]);
-const PREFIX = SIGNATURE.subarray(0, 4);
-const MAX_PAYLOAD = 36;
-const MAX_HEADER_BYTES = 4096;
+const HEAD_END = Buffer.from('\r\n\r\n');
+const MAX_PAYLOAD = 2048;
 const PREAMBLE_TIMEOUT_MS = 10_000;
 /** @type {WeakMap<import('node:net').Socket, string>} */
 const addresses = new WeakMap();
@@ -19,186 +17,136 @@ export function proxiedAddress(socket) {
 	return addresses.get(socket) || '';
 }
 
-/** @param {Buffer} frame */
-function sourceAddress(frame) {
-	const family = frame[13];
-	if (family === 0) return '';
-	// The address storage is zero-filled when the declared payload is shorter.
-	const bytes = Buffer.alloc(16);
-	frame.copy(bytes, 0, 16, Math.min(frame.length, 32));
-	if ((family >> 4) === 1) return `${bytes[0]}.${bytes[1]}.${bytes[2]}.${bytes[3]}`;
-	const hex = bytes.toString('hex');
-	return hex.match(/.{4}/g).join(':');
+// Supported TCP address blocks include both endpoints and their ports.
+// For valid non-TCP transports, consume the declared block and keep the peer.
+const ADDRESS_LENGTH = new Map([[0x00, 0], [0x11, 12], [0x12, 12], [0x21, 36], [0x22, 36], [0x31, 216], [0x32, 216]]);
+
+/** @param {Buffer} header */
+export function validProxyAddressBlock(header) {
+	const length = header.readUInt16BE(14);
+	if (length > MAX_PAYLOAD) return false;
+	if (header[12] === 0x20) return true; // LOCAL ignores the family and address.
+	const min = ADDRESS_LENGTH.get(header[13]);
+	return header[12] === 0x21 && min !== undefined && length >= min;
 }
 
 /**
- * Install after the server's HTTP connection listeners. TLS metadata is read
- * from the decrypted stream, before the first HTTP byte, just like plain TCP.
  * @param {import('node:http').Server | import('node:https').Server} server
+ * @param {boolean} [proxyProtocol]
+ * @param {{ match(ip: string): boolean } | null} [trustedProxies]
  */
-export function installProxyProtocol(server) {
-	server.on(server instanceof HttpServer ? 'connection' : 'secureConnection', installProxyProtocolSocket);
-	server.on(Symbol.for('svelte-adapter-ws.httpParserReady'), installProxyProtocolSocket);
+export function installHttpReads(server, proxyProtocol = false, trustedProxies = null) {
+	const event = server instanceof HttpServer ? 'connection' : 'secureConnection';
+	if (proxyProtocol && trustedProxies) {
+		server.on('connection', (socket) => {
+			if (!trustedProxies.match(socket.remoteAddress || '')) socket.destroy();
+		});
+	}
+	server.on(event, proxyProtocol ? (socket) => {
+		if (!socket.destroyed) installHttpSocket(socket, true);
+	} : installHttpSocket);
+	server.on(Symbol.for('svelte-adapter-ws.httpParserReady'), installHttpSocket);
 }
 
-/** @param {import('node:net').Socket} socket */
-export function installProxyProtocolSocket(socket) {
+/** @param {import('node:net').Socket} socket @param {boolean} [proxyProtocol] */
+function installHttpSocket(socket, proxyProtocol = false) {
 	const parser = socket.parser;
-	if (!parser) return;
-	const heads = createRequestHeadExecutor(parser, socket);
-	if (!heads) { holdNativeReads(socket); return; }
-	let boundary = true;
-	/** @type {Buffer | null} */
-	let pending = null;
-	let filled = 0;
-	let target = 16;
-	let timer = null;
-	let refusedBytes = 0;
-
+	const heads = parser && createRequestHeadExecutor(parser, socket);
+	if (!heads) {
+		if (proxyProtocol) socket.destroy();
+		else holdNativeReads(socket);
+		return;
+	}
 	const originalExecute = Object.getOwnPropertyDescriptor(parser, 'execute');
-	const clearPending = () => {
+	let timer = null;
+	const stopTimer = () => {
 		if (timer !== null) clearTimer(timer);
 		timer = null;
-		pending = null;
-		filled = 0;
-		target = 16;
 	};
 	const restore = () => {
 		if (socket.destroyed) clearHttpRead(socket);
 		socket[DATA_HANDLER] = null;
 		heads.restore();
-		clearPending();
+		stopTimer();
 		socket.removeListener('close', restore);
 		if (parser.socket && parser.socket !== socket) return;
-
 		if (originalExecute) Object.defineProperty(parser, 'execute', originalExecute);
 		else delete parser.execute;
 	};
-	parser.execute = function (data) {
-		const atBoundary = pending === null && boundary && refusedBytes === 0;
-		const plainReady = atBoundary && heads.plainReady;
-		if (plainReady) {
-			const plain = plainHeadCount(data);
-			if (plain === 1) {
-				const fast = heads.runPlain(data);
-				if (this.incoming?.upgrade) restore();
-				return fast;
-			}
-			if (plain > 1) {
-				beginHttpRead(socket);
-				let parserFailed = false;
-				try {
-					const fast = heads.runPlain(data);
-					parserFailed = typeof fast !== 'number' && fast?.code !== 'HPE_CLOSED_CONNECTION';
-					if (this.incoming?.upgrade) restore();
-					return fast;
-				} finally {
-					if (!parserFailed) endHttpRead(socket);
-				}
-			}
-		}
+	const executeHttp = (data) => {
+		const plain = heads.boundary ? plainHeadCount(data) : 0;
+		if (plain === 1 && heads.plainReady) return heads.runPlain(data);
 		heads.beginRead();
-		const headBoundary = heads.boundary;
-		const plain = atBoundary && headBoundary && !plainReady ? plainHeadCount(data) : 0;
-		let held = !headBoundary || plain > 1;
-		if (!held && plain === 0) {
-			const firstHead = data.indexOf(PREFIX);
-			held = firstHead >= 0 && firstHead + 4 < data.length;
+		let held = !heads.boundary || plain > 1;
+		if (!held && plain === 0 && !heads.ownsBodyBytes(data.length)) {
+			const end = data.indexOf(HEAD_END);
+			held = end >= 0 && end + HEAD_END.length < data.length;
 		}
 		if (held) beginHttpRead(socket);
 		let parserFailed = false;
 		try {
-			// A complete bodyless ASCII batch cannot carry connection metadata.
-			// Let the head reader consume it together instead of splitting every
-			// HTTP terminator while searching for a PROXY prefix.
-			if (atBoundary) {
-				const fast = heads.tryFast(data, plain);
-				if (fast !== null) {
-					parserFailed = typeof fast !== 'number' && fast?.code !== 'HPE_CLOSED_CONNECTION';
-					boundary = heads.boundary;
-					if (this.incoming?.upgrade) restore();
-					return fast;
-				}
-			}
-			let offset = 0;
-			const refuse = (bytes) => {
-				refusedBytes += bytes;
-				if (refusedBytes >= MAX_HEADER_BYTES) {
-					clearPending();
-					endParserRefusal(socket, HEADER_TOO_LARGE);
-				}
-				return data.length;
-			};
-			if (refusedBytes > 0) return refuse(data.length);
-			while (offset < data.length) {
-				if (pending !== null) {
-					const take = Math.min(target - filled, data.length - offset);
-					data.copy(pending, filled, offset, offset + take);
-					filled += take;
-					offset += take;
-					if (!pending.subarray(0, Math.min(filled, 12)).equals(SIGNATURE.subarray(0, Math.min(filled, 12)))) {
-						return refuse(filled + data.length - offset);
-					}
-					if (filled < target) continue;
-					if (target === 16) {
-						const length = pending.readUInt16BE(14);
-						if ((pending[12] >> 4) !== 2 || length > MAX_PAYLOAD) {
-							return refuse(filled + data.length - offset);
-						}
-						target += length;
-						if (filled < target) continue;
-					}
-					if (!addresses.has(socket)) addresses.set(socket, sourceAddress(pending.subarray(0, target)));
-					clearPending();
-					// Only one frame may precede each request. Later requests may
-					// carry another frame, but cannot replace the first claim.
-					boundary = false;
-					continue;
-				}
-
-				// The head reader owns this entire suffix until the fixed body or
-				// chunk ends. Only a read crossing that boundary needs a search.
-				let next = heads.ownsBodyBytes(data.length - offset) ? data.length : data.indexOf(PREFIX, offset);
-				if (next < 0) {
-					// A signature may straddle reads. Split off a matching tail,
-					// then ask the HTTP parser whether it starts a new request.
-					next = data.length;
-					for (let n = Math.min(3, data.length - offset); n > 0; n--) {
-						if (data[data.length - 1] === PREFIX[n - 1] && data.subarray(data.length - n).equals(PREFIX.subarray(0, n))) {
-							next -= n;
-							break;
-						}
-					}
-				}
-				if (next === offset && boundary) {
-					pending = Buffer.alloc(16 + MAX_PAYLOAD);
-					timer = setTimer(() => { clearPending(); socket.destroy(); }, PREAMBLE_TIMEOUT_MS);
-					timer?.unref?.();
-					continue;
-				}
-				// A signature in a body belongs to HTTP, not to the connection.
-				const end = next === offset || boundary
-					? Math.min(data.length, next + PREFIX.length)
-					: next;
-				const length = end - offset;
-				boundary = false;
-				const result = heads.execute(offset === 0 && end === data.length ? data : data.subarray(offset, end), data.length - end);
-				boundary = heads.boundary;
-				if (typeof result !== 'number') {
-					parserFailed = result?.code !== 'HPE_CLOSED_CONNECTION';
-					if (typeof result?.bytesParsed === 'number') result.bytesParsed += offset;
-					return result;
-				}
-				offset += result;
-				if (this.incoming?.upgrade) { restore(); return offset; }
-				if (result < length) return offset;
-			}
-			return offset;
+			const result = plain && heads.plainReady ? heads.runPlain(data) : heads.execute(data);
+			parserFailed = typeof result !== 'number' && result?.code !== 'HPE_CLOSED_CONNECTION';
+			if (parser.incoming?.upgrade) restore();
+			return result;
 		} finally {
 			if (held && !parserFailed) endHttpRead(socket);
 			heads.endRead(parserFailed);
 		}
 	};
+	parser.execute = executeHttp;
+	if (proxyProtocol) {
+		let frame = Buffer.allocUnsafe(16);
+		let filled = 0;
+		parser.execute = (data) => {
+			let offset = 0;
+			while (filled < SIGNATURE.length && offset < data.length) {
+				if (data[offset] !== SIGNATURE[filled]) {
+					// Before the NUL these bytes can be ordinary HTTP blank lines.
+					if (filled > 4) { socket.destroy(); return data.length; }
+					parser.execute = executeHttp;
+					stopTimer();
+					const before = filled - offset;
+					const result = executeHttp(before ? Buffer.concat([SIGNATURE.subarray(0, before), data]) : data);
+					return typeof result === 'number' ? result - before : result;
+				}
+				frame[filled++] = data[offset++];
+			}
+			while (offset < data.length) {
+				const take = Math.min(frame.length - filled, data.length - offset);
+				data.copy(frame, filled, offset, offset + take);
+				filled += take;
+				offset += take;
+				if (filled < frame.length) break;
+				if (frame.length === 16) {
+					if (!validProxyAddressBlock(frame)) { socket.destroy(); return data.length; }
+					const length = frame.readUInt16BE(14);
+					if (length) {
+						const full = Buffer.allocUnsafe(16 + length);
+						frame.copy(full);
+						frame = full;
+						continue;
+					}
+				}
+				if (frame[12] === 0x21) {
+					if (frame[13] === 0x11) addresses.set(socket, frame.subarray(16, 20).join('.'));
+					else if (frame[13] === 0x21) addresses.set(socket, frame.toString('hex', 16, 32).match(/.{4}/g).join(':'));
+				}
+				parser.execute = executeHttp;
+				stopTimer();
+				if (offset === data.length) return offset;
+				const result = executeHttp(data.subarray(offset));
+				if (typeof result === 'number') return offset + result;
+				if (typeof result?.bytesParsed === 'number') result.bytesParsed += offset;
+				return result;
+			}
+			if (timer === null) {
+				timer = setTimer(() => socket.destroy(), PREAMBLE_TIMEOUT_MS);
+				timer?.unref?.();
+			}
+			return data.length;
+		};
+	}
 	readThroughExecute(socket);
 	socket.once('close', restore);
 }

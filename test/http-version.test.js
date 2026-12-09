@@ -250,14 +250,13 @@ describe('the built runtime', () => {
 		}
 	});
 
-	it('holds a request behind leading empty lines', async () => {
-		const conversation = await converse(tcp(open.rt.port), [[0, '\r\nGET / HTTP/1.1\r\nHost: x\r\nBad Header: x\r\n\r\n']], ['GET']);
-		expect(conversation.answers).toEqual([]);
-		expect(conversation.closed).toBe(false);
-		// A forbidden method behind leading empty lines stays unread too.
+	it('applies normal request validation after leading empty lines', async () => {
+		const bad = await converse(tcp(open.rt.port), [[0, '\r\nGET / HTTP/1.1\r\nHost: x\r\nBad Header: x\r\n\r\n']], ['GET']);
+		expect(bad.answers[0]?.statusLine).toBe('HTTP/1.1 400 Bad Request');
 		const track = await converse(tcp(open.rt.port), [[0, '\r\n\r\nTRACK / HTTP/1.1\r\nHost: x\r\n\r\n']], ['GET']);
-		expect(track.answers).toEqual([]);
-		expect(track.closed).toBe(false);
+		expect(track.answers[0]?.statusLine).toBe('HTTP/1.1 405 Method Not Allowed');
+		const oldVersion = await converse(tcp(open.rt.port), [[0, '\r\n\r\nGET / HTTP/1.0\r\nBad Header: x\r\n\r\n']], ['GET']);
+		expect(oldVersion.answers[0]?.statusLine).toBe('HTTP/1.1 505 HTTP Version Not Supported');
 	});
 
 	it('leaves an empty method followed by the target to the parser, which the native tier hands on', async () => {
@@ -328,7 +327,6 @@ describe('the built runtime', () => {
 			'GET /abc\r\nBad Header: x\r\n\r\n',
 			'GETXYZ\r\n\r\n',
 			' /\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n',
-			'\r\n\r\nGET / HTTP/1.0\r\nBad Header: x\r\n\r\n',
 			'G\x7fT / HTTP/1.1\r\nHost: x\r\n\r\n',
 			'GET /a\x7fb HTTP/1.1\r\nHost: x\r\n\r\n'
 		]) {

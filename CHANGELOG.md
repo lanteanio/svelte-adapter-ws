@@ -187,8 +187,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - PROXY protocol v2 works on HTTP and HTTPS, including fragmented preambles
   and persistent connections. `PROXY_PROTOCOL=1` uses the claimed source for
-  SSR, WebSocket upgrades and authentication; `TRUSTED_PROXIES` checks the
-  direct peer before accepting transport or forwarded-header claims.
+  SSR, WebSocket upgrades and authentication. The listener accepts one
+  bounded preamble at connection start, including LOCAL health checks and
+  extension TLVs. With `TRUSTED_PROXIES` set it closes connections from
+  peers outside the allowlist.
 
 - **`event.request.signal` aborts when the client disconnects and when
   shutdown stops waiting.** The Request handed to SvelteKit, and to an

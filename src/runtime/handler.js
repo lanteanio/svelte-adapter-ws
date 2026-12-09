@@ -13,7 +13,7 @@
 import './_init.js';
 import { applyShouldUpgradeCallback, answerExpectations, refuseUnparsedForbiddenMethods, resumeAfterDeclinedUpgrade, takesWebSocketRoute } from './handler/http-helpers.js';
 import http from 'node:http';
-import { installProxyProtocol } from './handler/proxy-protocol.js';
+import { installHttpReads } from './handler/proxy-protocol.js';
 import path from 'node:path';
 import { isMainThread, threadId, workerData } from 'node:worker_threads';
 import { env } from './env.js';
@@ -22,7 +22,7 @@ import { ADAPTER_ERROR_IDS, adapterConsoleLine } from './error-registry.js';
 import { base } from 'MANIFEST';
 import {
 	ssl_cert, ssl_key, is_tls, origin, xff_depth, body_size_limit,
-	protocol_header, host_header, port_header, address_header
+	protocol_header, host_header, port_header, address_header, proxy_protocol, trusted_proxies
 } from './handler/config.js';
 import { declareSingleValuedProxyHeaders } from './utils/request-headers.js';
 import { cacheDir, clientDir, prerenderedDir, paceStaticTlsWrites, _t_static } from './handler/static-assets.js';
@@ -223,7 +223,7 @@ export const server = tlsModule
 	: http.createServer({ shouldUpgradeCallback, requireHostHeader: false }, handleRequest);
 // The same routing on a node that ignores the option, before 22.21 and 24.9.
 applyShouldUpgradeCallback(server, shouldUpgradeCallback);
-installProxyProtocol(server);
+installHttpReads(server, proxy_protocol, trusted_proxies);
 // A stalled TLS reader holds no encrypted copy of a large static body.
 if (tlsModule) paceStaticTlsWrites(server);
 // A method node's parser refuses is answered like the ones it accepts.
