@@ -108,14 +108,23 @@ describe('the built runtime', () => {
 		for (const [label, writes] of /** @type {Array<[string, Array<[number, string]>]>} */ ([
 			['one write', [[0, get('/api/slow') + get('/api/tiny')]]],
 			['a later write', [[0, get('/api/slow')], [50, get('/api/tiny')]]],
-			['behind a POST with its body', [[0, 'POST /api/slow HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello' + get('/api/tiny')]]],
-			['behind a request that closes the connection', [[0, get('/api/slow', 'Connection: close\r\n') + get('/api/tiny')]]]
+			['behind a POST with its body', [[0, 'POST /api/slow HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello' + get('/api/tiny')]]]
 		])) {
 			const { raw, closed, ms } = await converse(open.rt.port, writes);
 			expect(raw, label + ': neither is answered').toBe('');
 			expect(closed, label + ': the server closed the connection').toBe(true);
 			expect(ms, label + ': before the waiting answer was due').toBeLessThan(250);
 		}
+		await expectNothingInFlight();
+	});
+
+	it('finishes a slow closing request without dispatching its follower', async () => {
+		const before = /** @type {any} */ (globalThis).__renders ?? 0;
+		const { raw, closed } = await converse(open.rt.port, [[0, get('/api/slow', 'Connection: close\r\n') + get('/api/counted')]]);
+		expect(statusLines(raw)).toEqual(['HTTP/1.1 200 OK']);
+		expect(raw.endsWith('slow-done')).toBe(true);
+		expect(closed).toBe(true);
+		expect(/** @type {any} */ (globalThis).__renders ?? 0).toBe(before);
 		await expectNothingInFlight();
 	});
 
@@ -175,8 +184,9 @@ describe('the built runtime', () => {
 		expect(timer.raw, 'behind an answer due on a timer').toBe('');
 		expect(timer.closed).toBe(true);
 		const closing = await converse(open.rt.port, [[0, get('/api/tiny', 'Connection: close\r\n') + get('/api/tiny')]]);
-		expect(statusLines(closing.raw), 'a later complete request replaces the buffered close policy').toEqual(['HTTP/1.1 200 OK', 'HTTP/1.1 200 OK']);
-		expect(closing.closed).toBe(false);
+		expect(statusLines(closing.raw), 'closing request keeps its response').toEqual(['HTTP/1.1 200 OK']);
+		expect(closing.raw.endsWith('ok')).toBe(true);
+		expect(closing.closed).toBe(true);
 		const handshake = await converse(open.rt.port, [[0, get('/api/hold?ms=0') + get('/ws', HANDSHAKE)]]);
 		expect(handshake.raw, 'a handshake behind an answer due on a timer').toBe('');
 	});
