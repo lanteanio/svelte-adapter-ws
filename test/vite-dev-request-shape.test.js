@@ -46,7 +46,7 @@ const DECLARED_LENGTHS = [
 	['declared-empty', 200, '0'],
 	['declared-204', 204, undefined],
 	['304', 304, '42'],
-	['304-loose', 304, '42']
+	['304-loose', 304, undefined]
 ];
 
 /**
@@ -482,15 +482,17 @@ describe('the dev plugin over plain HTTP/1.1', () => {
 		expect(highest.body).toBe('written');
 	});
 
-	it('closes the connection on what node refuses only as it writes, and keeps serving', async () => {
-		await expect(send(server.port, '/__ws/auth', {
+	it('strips an application Trailer before writing a bodyless reply', async () => {
+		const response = await send(server.port, '/__ws/auth', {
 			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-refused': 'trailer' }
-		})).rejects.toThrow(/socket hang up|ECONNRESET/);
+		});
+		expect(response.status).toBe(204);
+		expect(response.headers.trailer).toBeUndefined();
 		expect((await send(server.port, '/__ws/auth')).status).toBe(200);
 	});
 
 	it('writes no length for a 304 whose declared one does not read as a length', async () => {
-		for (const [declared, length] of [['0', '0'], ['0x10', '0'], ['-1', undefined], ['99999999999999999999', undefined], ['abc', undefined]]) {
+		for (const [declared, length] of [['0', '0'], ['0x10', undefined], ['-1', undefined], ['99999999999999999999', undefined], ['abc', undefined]]) {
 			const res = await send(server.port, '/__ws/auth', {
 				headers: { 'x-requested-with': 'XMLHttpRequest', 'x-304-length': declared }
 			});
@@ -514,7 +516,7 @@ describe('the dev plugin over plain HTTP/1.1', () => {
 		expect(res.headers['access-control-allow-origin']).toBe(origin);
 	});
 
-	it('keeps a hook Response\'s connection headers over HTTP/1.1', async () => {
+	it('drops a hook Response\'s connection headers over HTTP/1.1', async () => {
 		const res = await send(server.port, '/__ws/auth', {
 			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-connection-headers': '1' }
 		});
@@ -522,7 +524,7 @@ describe('the dev plugin over plain HTTP/1.1', () => {
 		expect(res.body).toBe('kept');
 		expect(res.headers['x-kept']).toBe('1');
 		for (const name of NONFRAMING_CONNECTION_HEADERS) {
-			expect(res.headers[name], name).toBe(CONNECTION_HEADERS[name]);
+			expect(res.headers[name], name).not.toBe(CONNECTION_HEADERS[name]);
 		}
 	});
 });
@@ -936,12 +938,12 @@ function sendTls(port, headers, ca) {
 		expect((await sendTls(server.port, { origin: `http://${authority}`, 'x-auth-echo': '1' }, ca)).status).toBe(403);
 	});
 
-	it('keeps a hook Response\'s connection headers over HTTP/1.1 on TLS', async () => {
+	it('drops a hook Response\'s connection headers over HTTP/1.1 on TLS', async () => {
 		const res = await sendTls(server.port, { 'x-requested-with': 'XMLHttpRequest', 'x-connection-headers': '1' }, ca);
 		expect(res.status).toBe(200);
 		expect(res.body).toBe('kept');
 		for (const name of NONFRAMING_CONNECTION_HEADERS) {
-			expect(res.headers[name], name).toBe(CONNECTION_HEADERS[name]);
+			expect(res.headers[name], name).not.toBe(CONNECTION_HEADERS[name]);
 		}
 	});
 

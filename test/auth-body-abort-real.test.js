@@ -21,7 +21,7 @@ describeUWS('authentication body reads after a client abort', () => {
 
 	async function status(id) {
 		const response = await fetch(server.httpUrl + '/__ws/auth', {
-			method: 'POST', headers: { 'x-body-probe': id, 'x-body-status': '1' }
+			method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest', 'x-body-probe': id, 'x-body-status': '1' }
 		});
 		expect(response.status).toBe(200);
 		return response.json();
@@ -40,7 +40,7 @@ describeUWS('authentication body reads after a client abort', () => {
 			try {
 				await once(socket, 'connect');
 				socket.write([
-					'POST /__ws/auth HTTP/1.1', `Host: 127.0.0.1:${server.port}`,
+					'POST /__ws/auth HTTP/1.1', 'X-Requested-With: XMLHttpRequest', `Host: 127.0.0.1:${server.port}`,
 					'x-body-probe: ' + id, 'x-body-reader: ' + reader,
 					'Content-Type: ' + contentType,
 					chunked ? 'Transfer-Encoding: chunked' : 'Content-Length: 100', '',
@@ -60,7 +60,7 @@ describeUWS('authentication body reads after a client abort', () => {
 
 	it('still reads a complete body and returns the hook response after aborted requests', async () => {
 		const response = await fetch(server.httpUrl + '/__ws/auth', {
-			method: 'POST', headers: { 'x-body-probe': 'healthy', 'x-body-reader': 'json', 'content-type': 'application/json' },
+			method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest', 'x-body-probe': 'healthy', 'x-body-reader': 'json', 'content-type': 'application/json' },
 			body: JSON.stringify({ healthy: true })
 		});
 		expect(response.status).toBe(200);

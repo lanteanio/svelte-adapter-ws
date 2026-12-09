@@ -15,16 +15,16 @@ async function until(predicate) {
 try {
 	if (kind === 'limit') {
 		const body = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(40000)); controller.enqueue(new Uint8Array(40000)); controller.close(); } });
-		const answer = await fetch(server.httpUrl + '/__ws/auth', { method: 'POST', headers: { 'x-read-body': '1' }, body, duplex: 'half' });
+		const answer = await fetch(server.httpUrl + '/__ws/auth', { method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest', 'x-read-body': '1' }, body, duplex: 'half' });
 		assert.equal(answer.status, 413);
 		await answer.text();
 	} else if (kind === 'throw') {
-		const answer = await fetch(server.httpUrl + '/__ws/auth', { method: 'POST', headers: { 'x-throw-mode': mode } });
+		const answer = await fetch(server.httpUrl + '/__ws/auth', { method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest', 'x-throw-mode': mode } });
 		assert.equal(answer.status, 500);
 		await answer.text();
 	} else {
 		const length = Number(lengthText);
-		const headers = { 'x-cancel-mode': mode, connection: 'close' };
+		const headers = { 'x-requested-with': 'XMLHttpRequest', 'x-cancel-mode': mode, connection: 'close' };
 		if (framing === 'known') headers['content-length'] = String(length);
 		else headers['transfer-encoding'] = 'chunked';
 		let request;
@@ -52,7 +52,7 @@ try {
 			assert.deepEqual(await response, { status: 200, body: 'cancelled' });
 		} finally { request?.destroy(); }
 	}
-	const healthy = await fetch(server.httpUrl + '/__ws/auth', { method: 'POST', headers: { 'x-read-body': '1' }, body: 'healthy' });
+	const healthy = await fetch(server.httpUrl + '/__ws/auth', { method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest', 'x-read-body': '1' }, body: 'healthy' });
 	assert.equal(healthy.status, 200);
 	assert.equal(await healthy.text(), 'healthy');
 	console.log('BODY_SAFETY_OK');

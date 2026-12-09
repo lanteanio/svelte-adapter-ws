@@ -520,14 +520,9 @@ describe('the collected chain is what the client-IP resolver counts hops in', ()
 		expect(resolve('10.0.0.1', headers, '10.0.0.1')).toBe('203.0.113.7');
 	});
 
-	it('still answers the socket peer when the chain is shorter than the depth', () => {
-		// Correct collection removes the infrastructure route into this branch;
-		// what remains is a request that did not traverse the configured chain
-		// (where the socket peer IS the client) or a depth naming more hops than
-		// exist. The leftmost address is client-authored by construction, so
-		// taking it would let any client name its own rate-limit identity.
+	it('uses the nearest unlisted hop in a short chain written by a trusted proxy', () => {
 		const { headers } = collect([['x-forwarded-for', '203.0.113.7']]);
 		const resolve = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 2, matcher });
-		expect(resolve('10.0.0.1', headers, '10.0.0.1')).toBe('10.0.0.1');
+		expect(resolve('10.0.0.1', headers, '10.0.0.1')).toBe('203.0.113.7');
 	});
 });

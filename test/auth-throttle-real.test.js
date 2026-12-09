@@ -20,7 +20,7 @@ describeUWS('auth preflight rate limit on the built runtime', () => {
 		// The default budget is 30 per 10 s per address.
 		let refused = null;
 		for (let i = 0; i < 40 && refused === null; i++) {
-			const res = await fetch(`${server.httpUrl}/__ws/auth`, { method: 'POST' });
+			const res = await fetch(`${server.httpUrl}/__ws/auth`, { method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' } });
 			if (res.status === 429) refused = res;
 		}
 		expect(refused, 'the budget was reached').not.toBeNull();

@@ -59,7 +59,7 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 		const bystander = await connectRealClient(server.wsUrl);
 		try {
 			const failed = await fetch(`${server.httpUrl}/__realtime/status`, {
-				headers: { 'x-hook-crash': token }
+				headers: { 'x-requested-with': 'XMLHttpRequest', 'x-hook-crash': token }
 			});
 			expect(failed.status, 'the entry promises this one request answers 500').toBe(500);
 
@@ -96,7 +96,7 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 		try {
 			const failed = await fetch(`${server.httpUrl}/__ws/auth`, {
 				method: 'POST',
-				headers: { 'x-hook-crash': token }
+				headers: { 'x-requested-with': 'XMLHttpRequest', 'x-hook-crash': token }
 			});
 			expect(failed.status).toBe(500);
 			const hit = events.find((e) => e.event === 'runtime.authenticate.failed');
@@ -106,7 +106,7 @@ describeUWS('the hook-failure entries against the built runtime', () => {
 			// The entry scopes the damage to that one POST: the endpoint keeps
 			// answering without the crash header, and the bystander still
 			// receives traffic.
-			const healthy = await fetch(`${server.httpUrl}/__ws/auth`, { method: 'POST' });
+			const healthy = await fetch(`${server.httpUrl}/__ws/auth`, { method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' } });
 			expect(healthy.status).not.toBe(500);
 			bystander.send({ type: 'subscribe', topic: 'test-topic', ref: 1 });
 			const alive = await bystander.waitFor((m) => m?.type === 'subscribed' && m?.ref === 1, 3000);

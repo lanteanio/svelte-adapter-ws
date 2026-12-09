@@ -496,11 +496,9 @@ describe('authenticate preflight', () => {
 		expect(cookie?.toLowerCase()).toContain('httponly');
 	});
 
-	it('accepts an unsigned request under the open origin policy', async () => {
-		// allowedOrigins '*' deliberately stands the CSRF gate down; the
-		// same-origin strictness is covered by its own payload below.
+	it('requires an origin signal for auth even under the wildcard policy', async () => {
 		const res = await fetch(rt.origin + '/__ws/auth', { method: 'POST' });
-		expect(res.status).toBe(204);
+		expect(res.status).toBe(403);
 	});
 
 	it('refuses cross-site shaped requests under the same-origin policy', async () => {

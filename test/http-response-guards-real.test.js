@@ -9,7 +9,7 @@ const describeUWS = hasUWS ? describe : describe.skip;
 function request(port, method, target, extra = {}) {
 	const lines = [method + ' ' + target + ' HTTP/1.1', 'Host: 127.0.0.1:' + port,
 		'Connection: close', ...Object.entries(extra).map(([k, v]) => k + ': ' + v)];
-	if (method === 'POST') lines.push('Content-Length: 0');
+	if (method === 'POST') lines.push('Content-Length: 0', 'X-Requested-With: XMLHttpRequest');
 	return new Promise((resolve, reject) => {
 		const socket = connect(port, '127.0.0.1', () => socket.write(lines.join('\r\n') + '\r\n\r\n'));
 		const chunks = [];
@@ -37,7 +37,7 @@ const lengths = [
 	{ declared: 'abc', expected: undefined },
 	{ declared: '-1', expected: undefined },
 	{ declared: '9007199254740992', expected: undefined },
-	{ declared: '42abc', expected: '42' },
+	{ declared: '42abc', expected: undefined },
 	{ declared: '0', expected: '0' },
 	{ declared: '9007199254740991', expected: '9007199254740991' }
 ];

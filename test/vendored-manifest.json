@@ -2821,6 +2821,34 @@
 			{
 				"lead": "const AUTH_BODY_LIMIT = Math.min(64 * 1024, bodyLimit);",
 				"ours": "const AUTH_BODY_LIMIT = requestBodyLimit(adapterOption.bodyLimits, 'POST', wsAuthPath, Math.min(64 * 1024, bodyLimit));"
+			},
+			{
+				"lead": "import { requestBodyLimit }",
+				"ours": "import { responseConnectionHeaders, isResponseHopHeader } from './runtime/utils/response-headers.js';\nimport { requestBodyLimit }"
+			},
+			{
+				"lead": "/**\n * Whether a response header is one HTTP/2 does not carry: a connection-specific\n * field (RFC 9113 section 8.2.2), or `http2-settings`, which belongs to the\n * HTTP/1.1 upgrade to h2c. node's http2 layer drops some values with a warning\n * and throws on the rest when the response is written. `te` belongs to\n * requests; its one value HTTP/2 admits, `trailers`, says nothing on a\n * response.\n *\n * @param {string} name lower-case, as a Headers iterator yields it\n */\nfunction connectionSpecificHeader(name) {\n\tswitch (name) {\n\t\tcase 'connection':\n\t\tcase 'keep-alive':\n\t\tcase 'proxy-connection':\n\t\tcase 'transfer-encoding':\n\t\tcase 'upgrade':\n\t\tcase 'http2-settings':\n\t\tcase 'te':\n\t\t\treturn true;\n\t\tdefault:\n\t\t\treturn false;\n\t}\n}\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "declares the way production's `endBodyless` reads it (`parseInt`), or null",
+				"ours": "declares as an unsigned decimal integer, or null"
+			},
+			{
+				"lead": "if (!declared) return null;\n\tconst length = parseInt(declared, 10);",
+				"ours": "if (!declared || !/^\\d+$/.test(declared)) return null;\n\tconst length = Number(declared);"
+			},
+			{
+				"lead": "const outHeaders = [];\n\t\t\t\t\t\tfor (const [hk, hv] of result.headers) {",
+				"ours": "const outHeaders = [];\n\t\t\t\t\t\tconst nominated = responseConnectionHeaders(result.headers);\n\t\t\t\t\t\tfor (const [hk, hv] of result.headers) {\n\t\t\t\t\t\t\tif (isResponseHopHeader(hk, nominated)) continue;"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t// Left out rather than failing the response when it is written.\n\t\t\t\t\t\t\tif (overHttp2 && connectionSpecificHeader(hk)) continue;\n",
+				"ours": ""
+			},
+			{
+				"lead": "...result.headers.getSetCookie(),",
+				"ours": "...(nominated?.has('set-cookie') ? [] : result.headers.getSetCookie()),"
 			}
 		]
 	},
@@ -2988,7 +3016,13 @@
 		"file": "test/auditor.test.js"
 	},
 	{
-		"file": "test/auth-throttle-real.test.js"
+		"file": "test/auth-throttle-real.test.js",
+		"adaptations": [
+			{
+				"lead": "{ method: 'POST' }",
+				"ours": "{ method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' } }"
+			}
+		]
 	},
 	{
 		"file": "test/batch-sequence-mirror-parity.test.js",
@@ -3284,6 +3318,15 @@
 			{
 				"lead": "\n\t\t\t\texpect(String(line[0]).startsWith('[ws] the close hook threw')).toBe(true);",
 				"ours": "\n\t\t\t\texpect(String(line[0]).startsWith('[svelte-adapter-ws/runtime.websocket] the close hook threw')).toBe(true);"
+			},
+			{
+				"lead": "{ method: 'POST' }",
+				"ours": "{ method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' } }"
+			},
+			{
+				"lead": "headers: { 'x-hook-crash': token }",
+				"ours": "headers: { 'x-requested-with': 'XMLHttpRequest', 'x-hook-crash': token }",
+				"all": true
 			}
 		]
 	},
@@ -4203,7 +4246,13 @@
 		]
 	},
 	{
-		"file": "test/request-headers.test.js"
+		"file": "test/request-headers.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('still answers the socket peer when the chain is shorter than the depth', () => {\n\t\t// Correct collection removes the infrastructure route into this branch;\n\t\t// what remains is a request that did not traverse the configured chain\n\t\t// (where the socket peer IS the client) or a depth naming more hops than\n\t\t// exist. The leftmost address is client-authored by construction, so\n\t\t// taking it would let any client name its own rate-limit identity.\n\t\tconst { headers } = collect([['x-forwarded-for', '203.0.113.7']]);\n\t\tconst resolve = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 2, matcher });\n\t\texpect(resolve('10.0.0.1', headers, '10.0.0.1')).toBe('10.0.0.1');",
+				"ours": "\tit('uses the nearest unlisted hop in a short chain written by a trusted proxy', () => {\n\t\tconst { headers } = collect([['x-forwarded-for', '203.0.113.7']]);\n\t\tconst resolve = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 2, matcher });\n\t\texpect(resolve('10.0.0.1', headers, '10.0.0.1')).toBe('203.0.113.7');"
+			}
+		]
 	},
 	{
 		"file": "test/request-signal-real.test.js"
@@ -4665,6 +4714,32 @@
 			{
 				"lead": "// Vite's CORS middleware admits a localhost origin before the plugin runs.\n\t\tconst res = await send(server.port, '/__ws/auth', {\n\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-broken-body': '1', origin: 'http://localhost:5173' }\n\t\t});\n\t\texpect(res.status).toBe(500);\n\t\texpect(res.headers['access-control-allow-origin']).toBe('http://localhost:5173');",
 				"ours": "// Vite's CORS middleware admits a localhost origin before the plugin runs.\n\t\tconst origin = `http://127.0.0.1:${server.port}`;\n\t\tconst res = await send(server.port, '/__ws/auth', {\n\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-broken-body': '1', origin }\n\t\t});\n\t\texpect(res.status).toBe(500);\n\t\texpect(res.headers['access-control-allow-origin']).toBe(origin);"
+			},
+			{
+				"lead": "['304-loose', 304, '42']",
+				"ours": "['304-loose', 304, undefined]"
+			},
+			{
+				"lead": "['0x10', '0']",
+				"ours": "['0x10', undefined]"
+			},
+			{
+				"lead": "keeps a hook Response\\'s connection headers over HTTP/1.1",
+				"ours": "drops a hook Response\\'s connection headers over HTTP/1.1",
+				"all": true
+			},
+			{
+				"lead": "expect(res.headers[name], name).toBe(CONNECTION_HEADERS[name]);",
+				"ours": "expect(res.headers[name], name).not.toBe(CONNECTION_HEADERS[name]);",
+				"all": true
+			},
+			{
+				"lead": "closes the connection on what node refuses only as it writes, and keeps serving",
+				"ours": "strips an application Trailer before writing a bodyless reply"
+			},
+			{
+				"lead": "await expect(send(server.port, '/__ws/auth', {\n\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest', 'x-refused': 'trailer' }\n\t\t})).rejects.toThrow(/socket hang up|ECONNRESET/);",
+				"ours": "const response = await send(server.port, '/__ws/auth', {\n\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest', 'x-refused': 'trailer' }\n\t\t});\n\t\texpect(response.status).toBe(204);\n\t\texpect(response.headers.trailer).toBeUndefined();"
 			}
 		]
 	},
@@ -4964,7 +5039,13 @@
 		"file": "docs/subscription-lifecycle.md"
 	},
 	{
-		"file": "test/static-date-header-real.test.js"
+		"file": "test/static-date-header-real.test.js",
+		"adaptations": [
+			{
+				"lead": "if (method === 'POST') lines.push('Content-Length: 0');",
+				"ours": "if (method === 'POST') lines.push('Content-Length: 0', 'X-Requested-With: XMLHttpRequest');"
+			}
+		]
 	},
 	{
 		"file": "test/static-future-mtime-real.test.js"
@@ -5137,7 +5218,22 @@
 		"file": "test/fixture/src/routes/cancel-body/+server.js"
 	},
 	{
-		"file": "test/helpers/body-safety-child.mjs"
+		"file": "test/helpers/body-safety-child.mjs",
+		"adaptations": [
+			{
+				"lead": "headers: { 'x-read-body'",
+				"ours": "headers: { 'x-requested-with': 'XMLHttpRequest', 'x-read-body'",
+				"all": true
+			},
+			{
+				"lead": "headers: { 'x-throw-mode'",
+				"ours": "headers: { 'x-requested-with': 'XMLHttpRequest', 'x-throw-mode'"
+			},
+			{
+				"lead": "const headers = { 'x-cancel-mode'",
+				"ours": "const headers = { 'x-requested-with': 'XMLHttpRequest', 'x-cancel-mode'"
+			}
+		]
 	},
 	{
 		"file": "test/request-body-cancel-real.test.js"

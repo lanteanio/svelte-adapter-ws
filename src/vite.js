@@ -42,6 +42,7 @@ import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metri
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { installAttribution } from './runtime/utils/attribution.js';
+import { responseConnectionHeaders, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { requestBodyLimit } from './runtime/utils/body-limits.js';
 import { devHostPolicy } from './vite-dev-host.js';
 import { canonicalizeAllowedOrigins } from './runtime/utils/origin.js';
@@ -114,33 +115,8 @@ function http1Headers(req) {
 }
 
 /**
- * Whether a response header is one HTTP/2 does not carry: a connection-specific
- * field (RFC 9113 section 8.2.2), or `http2-settings`, which belongs to the
- * HTTP/1.1 upgrade to h2c. node's http2 layer drops some values with a warning
- * and throws on the rest when the response is written. `te` belongs to
- * requests; its one value HTTP/2 admits, `trailers`, says nothing on a
- * response.
- *
- * @param {string} name lower-case, as a Headers iterator yields it
- */
-function connectionSpecificHeader(name) {
-	switch (name) {
-		case 'connection':
-		case 'keep-alive':
-		case 'proxy-connection':
-		case 'transfer-encoding':
-		case 'upgrade':
-		case 'http2-settings':
-		case 'te':
-			return true;
-		default:
-			return false;
-	}
-}
-
-/**
  * The length a bodiless 304 carries, read from the length its Response
- * declares the way production's `endBodyless` reads it (`parseInt`), or null
+ * declares as an unsigned decimal integer, or null
  * when that names no length: no number, a negative one, or one past a safe
  * integer.
  *
@@ -148,8 +124,8 @@ function connectionSpecificHeader(name) {
  * @returns {string | null}
  */
 function notModifiedLength(declared) {
-	if (!declared) return null;
-	const length = parseInt(declared, 10);
+	if (!declared || !/^\d+$/.test(declared)) return null;
+	const length = Number(declared);
 	return Number.isSafeInteger(length) && length >= 0 ? String(length) : null;
 }
 
@@ -3038,7 +3014,9 @@ export default function uws(options = {}) {
 						const buf = result.body ? Buffer.from(await result.arrayBuffer()) : null;
 						/** @type {Array<[string, string]>} */
 						const outHeaders = [];
+						const nominated = responseConnectionHeaders(result.headers);
 						for (const [hk, hv] of result.headers) {
+							if (isResponseHopHeader(hk, nominated)) continue;
 							if (hk === 'set-cookie') continue;
 							if (hk === 'content-length') {
 								// The body's own length is node's to write. A 304 has no
@@ -3048,12 +3026,10 @@ export default function uws(options = {}) {
 								if (declared !== null) outHeaders.push([hk, declared]);
 								continue;
 							}
-							// Left out rather than failing the response when it is written.
-							if (overHttp2 && connectionSpecificHeader(hk)) continue;
 							outHeaders.push([hk, wireValue(hv)]);
 						}
 						const outCookies = [
-							...result.headers.getSetCookie(),
+							...(nominated?.has('set-cookie') ? [] : result.headers.getSetCookie()),
 							...cookies._serialize()
 						].map(wireValue);
 						if (!overHttp2) {
