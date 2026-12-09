@@ -41,6 +41,9 @@ export async function GET({ url }) {
 			for (const value of values) controller.enqueue(value);
 			controller.close();
 		}
-	}), { headers: { 'content-type': shape === 'string' ? 'text/plain; charset=utf-8' : 'application/octet-stream' } });
+	}), { headers: {
+		'content-type': shape === 'string' ? 'text/plain; charset=utf-8' : 'application/octet-stream',
+		...(shape === 'views' ? { 'cache-control': 'public' } : {})
+	} });
 }
 export const POST = GET;

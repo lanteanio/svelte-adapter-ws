@@ -40,6 +40,18 @@ function memberFlag(value, start, end) {
 	return OTHER;
 }
 
+/** @param {string} value @param {number} start @param {number} end */
+function isDeltaSeconds(value, start, end) {
+	while (end > start && (value.charCodeAt(end - 1) === 32 || value.charCodeAt(end - 1) === 9)) end--;
+	if (value.charCodeAt(start) === 34 && value.charCodeAt(end - 1) === 34) { start++; end--; }
+	if (start >= end) return false;
+	for (let i = start; i < end; i++) {
+		const c = value.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+}
+
 /**
  * The flags of the members of a comma-separated header list (Cache-Control,
  * Pragma, Vary), without allocating. A member's argument is skipped, a quoted
@@ -70,10 +82,12 @@ function listFlags(value) {
 			if (t !== 32 && t !== 9) break;
 			end--;
 		}
-		if (end > start) flags |= memberFlag(value, start, end);
+		const member = end > start ? memberFlag(value, start, end) : 0;
+		let argStart = -1;
 		if (c === 61) {
 			c = value.charCodeAt(++i);
 			while (i < n && (c === 32 || c === 9)) c = value.charCodeAt(++i);
+			argStart = i;
 			if (c === 34) {
 				let closed = false;
 				for (i++; i < n; i++) {
@@ -92,6 +106,11 @@ function listFlags(value) {
 				}
 			}
 		}
+		// Only well-formed affirmative directives can grant sharing. Negative
+		// directives still count regardless of their argument.
+		const publicWithArgument = member === PUBLIC && argStart !== -1;
+		const invalidSharedAge = member === S_MAXAGE && (argStart === -1 || !isDeltaSeconds(value, argStart, i));
+		if (!publicWithArgument && !invalidSharedAge) flags |= member;
 		i++;
 	}
 	return flags;

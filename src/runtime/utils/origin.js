@@ -26,7 +26,9 @@ import { invalidHost } from './request-target.js';
  */
 function canonicalizeOriginEntry(entry) {
 	if (typeof entry !== 'string') return entry;
-	if (entry.includes('?') || entry.includes('#') || entry.includes('@')) return entry;
+	// URL normalizes dot segments, backslashes and some malformed schemes.
+	// Only normalize a raw authority, with at most its optional trailing slash.
+	if (!/^https?:\/\/[^/?#@\s\\]+\/?$/i.test(entry)) return entry;
 	try {
 		const parsed = new URL(entry);
 		if (

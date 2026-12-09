@@ -120,6 +120,19 @@ export class Server {
 			await new Promise((r) => setTimeout(r, 150));
 			return new Response('x', { headers: { ...shared, 'x-app': 'leak', 'x-bad': 'a' + String.fromCharCode(127) + 'b' } });
 		}
+		if (p === '/public-to-private') {
+			const gate = globalThis.__fafPublicToPrivate;
+			gate.count++;
+			if (gate.count === 1) return new Response('warm', { headers: { 'cache-control': 'public' } });
+			if (gate.count === 2) {
+				return new Response(new ReadableStream({
+					start(c) {
+						gate.release = () => { gate.release = undefined; c.enqueue(new TextEncoder().encode('leader')); c.close(); };
+					}
+				}), { headers: { 'cache-control': 'private' } });
+			}
+			return new Response('follower', { headers: { 'cache-control': 'private' } });
+		}
 		if (p === '/refused-renders') return new Response(String(globalThis.__refusedRenders || 0), { headers: text });
 		if (p === '/locked') {
 			const consumed = new Response('consumed');
@@ -992,6 +1005,27 @@ describe('SSR response framing', () => {
 		expect(header(first.lines, 'transfer-encoding')).toEqual([]);
 	});
 
+	it('lets followers render when a previously public response is now private and waiting for its first byte', async () => {
+		const gate = /** @type {{ count: number, release?: () => void }} */ ({ count: 0 });
+		/** @type {any} */ (globalThis).__fafPublicToPrivate = gate;
+		const ask = () => pipeline(open.rt.port, [['GET /public-to-private HTTP/1.1'], OK]);
+		try {
+			expectLengthFramed(await ask(), { status: '200', body: 'warm' });
+			const leader = ask();
+			try {
+				await expect.poll(() => typeof gate.release).toBe('function');
+				const follower = ask();
+				await expect.poll(() => gate.count, { timeout: 3000 }).toBe(3);
+				expectLengthFramed(await follower, { status: '200', body: 'follower' });
+			} finally {
+				gate.release?.();
+				expectLengthFramed(await leader, { status: '200', body: 'leader' });
+			}
+		} finally {
+			delete /** @type {any} */ (globalThis).__fafPublicToPrivate;
+		}
+	});
+
 	it('writes a body enqueued as a string or an ArrayBuffer', async () => {
 		// Credentialed, so the dedup leader leaves the stream to this writer.
 		expectLengthFramed(await pipeline(open.rt.port, [['GET /string-chunk HTTP/1.1', 'Cookie: s=1'], OK]), {
@@ -1529,13 +1563,10 @@ describe('the request-dedup leader reads a body the way the writer does', () => 
 		}
 	});
 
-	it('compresses a finite string body past the sharing cap', async () => {
-		const first = splitFirst(await pipeline(open.rt.port, [['GET /one-string-past-cap HTTP/1.1', 'Accept-Encoding: gzip'], OK]));
-		expect(first.status).toContain('200');
-		expect(header(first.lines, 'content-encoding')).toEqual(['gzip']);
-		const length = Number(header(first.lines, 'content-length')[0]);
-		expect(length).toBeGreaterThan(0);
-		expect(gunzipSync(Buffer.from(first.rest.slice(0, length), 'latin1')).toString()).toBe('<html>' + 'b'.repeat(600 * 1024) + '</html>');
+	it('serves a finite response past the synchronous compression limit with identity encoding', async () => {
+		const raw = await pipeline(open.rt.port, [['GET /one-string-past-cap HTTP/1.1', 'Accept-Encoding: gzip'], OK]);
+		const first = expectLengthFramed(raw, { status: '200', body: '<html>' + 'b'.repeat(600 * 1024) + '</html>' });
+		expect(header(first.lines, 'content-encoding')).toEqual([]);
 	});
 
 	it('answers a waiting HEAD by the HEAD rule too, not by the shared body', async () => {

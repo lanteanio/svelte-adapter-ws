@@ -881,7 +881,25 @@
 		]
 	},
 	{
-		"file": "src/runtime/handler/ssr-dedup.js"
+		"file": "src/runtime/handler/ssr-dedup.js",
+		"adaptations": [
+			{
+				"lead": "/**\n * The flags of the members",
+				"ours": "/** @param {string} value @param {number} start @param {number} end */\nfunction isDeltaSeconds(value, start, end) {\n\twhile (end > start && (value.charCodeAt(end - 1) === 32 || value.charCodeAt(end - 1) === 9)) end--;\n\tif (value.charCodeAt(start) === 34 && value.charCodeAt(end - 1) === 34) { start++; end--; }\n\tif (start >= end) return false;\n\tfor (let i = start; i < end; i++) {\n\t\tconst c = value.charCodeAt(i);\n\t\tif (c < 48 || c > 57) return false;\n\t}\n\treturn true;\n}\n\n/**\n * The flags of the members"
+			},
+			{
+				"lead": "\t\tif (end > start) flags |= memberFlag(value, start, end);",
+				"ours": "\t\tconst member = end > start ? memberFlag(value, start, end) : 0;\n\t\tlet argStart = -1;"
+			},
+			{
+				"lead": "\t\t\tif (c === 34) {\n\t\t\t\tlet closed",
+				"ours": "\t\t\targStart = i;\n\t\t\tif (c === 34) {\n\t\t\t\tlet closed"
+			},
+			{
+				"lead": "\t\ti++;\n\t}\n\treturn flags;",
+				"ours": "\t\t// Only well-formed affirmative directives can grant sharing. Negative\n\t\t// directives still count regardless of their argument.\n\t\tconst publicWithArgument = member === PUBLIC && argStart !== -1;\n\t\tconst invalidSharedAge = member === S_MAXAGE && (argStart === -1 || !isDeltaSeconds(value, argStart, i));\n\t\tif (!publicWithArgument && !invalidSharedAge) flags |= member;\n\t\ti++;\n\t}\n\treturn flags;"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/body-limits.js"
@@ -1060,7 +1078,13 @@
 		]
 	},
 	{
-		"file": "test/ssr-dedup-bufferable.test.js"
+		"file": "test/ssr-dedup-bufferable.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('reads whole member names only', () => {",
+				"ours": "\tit('requires valid arguments for affirmative cache-control directives', () => {\n\t\tfor (const value of ['s-maxage', 's-maxage=', 's-maxage=-1', 's-maxage=2.5', 's-maxage=\"10s\"', 'public=1']) {\n\t\t\texpect(shared({ 'cache-control': value }), value).toBe(false);\n\t\t}\n\t\tfor (const value of ['s-maxage=0', 'S-Maxage=\"60\"', 's-maxage=10 , max-age=3']) {\n\t\t\texpect(shared({ 'cache-control': value }), value).toBe(true);\n\t\t}\n\t\texpect(shared({ 'cache-control': 's-maxage=\"60\", private' })).toBe(false);\n\t});\n\tit('reads whole member names only', () => {"
+			}
+		]
 	},
 	{
 		"file": "test/tls-policy.test.js"
@@ -1546,7 +1570,13 @@
 		]
 	},
 	{
-		"file": "src/runtime/utils/origin.js"
+		"file": "src/runtime/utils/origin.js",
+		"adaptations": [
+			{
+				"lead": "\tif (entry.includes('?') || entry.includes('#') || entry.includes('@')) return entry;",
+				"ours": "\t// URL normalizes dot segments, backslashes and some malformed schemes.\n\t// Only normalize a raw authority, with at most its optional trailing slash.\n\tif (!/^https?:\\/\\/[^/?#@\\s\\\\]+\\/?$/i.test(entry)) return entry;"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/os-pressure.js"
@@ -4650,6 +4680,18 @@
 			{
 				"lead": "\t\t\texpect(state.counters.totalSubscriptions).toBe(baseTotal);\n\t\t} finally {\n\t\t\tclient.close();\n\t\t}",
 				"ours": "\t\t\texpect(state.counters.totalSubscriptions).toBe(baseTotal);\n\t\t} finally {\n\t\t\t// The hand-written entry was never charged, so releasing it at the close\n\t\t\t// drives the counter below zero, and that soft assertion throws in a test\n\t\t\t// run out of the transport close event. Undo it first.\n\t\t\tfor (const ws of state.wsConnections) ws.getUserData()[SUBSCRIPTIONS]?.delete('__probe:raw');\n\t\t\tclient.close();\n\t\t}"
+			},
+			{
+				"lead": "\t\ttry {\n\t\t\tconst topic = '__probe:shared-tracked';",
+				"ours": "\t\tconst existing = await connectRealClient(server.wsUrl);\n\t\ttry {\n\t\t\tconst topic = '__probe:shared-tracked';\n\t\t\tawait probe(existing, 'tracked', topic, 9);"
+			},
+			{
+				"lead": "\t\t\t// Shared before anyone holds it: this connection is capable, so the\n\t\t\t// publish takes the cohort split and registers the topic.",
+				"ours": "\t\t\t// A publish to the existing subscriber registers the topic. The\n\t\t\t// capable socket joins afterwards through the tracked helper."
+			},
+			{
+				"lead": "\t\t} finally {\n\t\t\tws.terminate();",
+				"ours": "\t\t} finally {\n\t\t\texisting.close();\n\t\t\tws.terminate();"
 			}
 		]
 	},
@@ -6147,7 +6189,13 @@
 		"file": "docs/coalesced-delivery.md"
 	},
 	{
-		"file": "test/origin-hardening.test.js"
+		"file": "test/origin-hardening.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\t'https://example.com/subpath',",
+				"ours": "\t\t\t'https://example.com/subpath',\n\t\t\t'https://example.com/section/..',\n\t\t\t'https://example.com/%2e',\n\t\t\t'https://example.com\\\\',\n\t\t\t'https:example.com',\n\t\t\t' https://example.com',"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/relay-codec-report.js"

@@ -1011,6 +1011,13 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 					await writeResponse(res, response, state, respAcceptEncoding, headOnly);
 					return;
 				}
+				// Unblock current waiters and revoke the public hint as soon as the
+				// headers rule out sharing. This response's first byte may never
+				// arrive. Its own framing still follows the regular buffering path.
+				if (!responseMayBeShared(response)) {
+					note(false);
+					settle(null);
+				}
 				if (!holds) {
 					// Every place is taken: written as it streams, and saying
 					// nothing about whether the key answers publicly.
@@ -1044,8 +1051,8 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 				// about whether the answer was authorized for this caller alone.
 				// The headers are read after the body, which is when they are
 				// copied for the waiters.
-				const shareable = read.complete && responseMayBeShared(response);
-				note(shareable);
+				const shareable = !judged && read.complete && responseMayBeShared(response);
+				if (!judged) note(shareable);
 				// A server that is stopping aborts every request signal without
 				// a disconnect: such an answer is not handed on either.
 				settle(shareable && read.complete && !state.signal?.aborted ? /** @type {SharedResponse} */ ({

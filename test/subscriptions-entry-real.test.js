@@ -80,11 +80,13 @@ describeUWS('accounted membership through svelte-adapter-ws/subscriptions', () =
 				await new Promise((r) => setTimeout(r, 20));
 			}
 		};
+		const existing = await connectRealClient(server.wsUrl);
 		try {
 			const topic = '__probe:shared-tracked';
+			await probe(existing, 'tracked', topic, 9);
 			send({ type: 'hello', caps: ['fixture.shared:1'] });
-			// Shared before anyone holds it: this connection is capable, so the
-			// publish takes the cohort split and registers the topic.
+			// A publish to the existing subscriber registers the topic. The
+			// capable socket joins afterwards through the tracked helper.
 			send({ type: 'shared-publish', topic, n: 1 });
 			send({ type: 'membership-probe', mode: 'tracked', topic, nonce: 10 });
 			await until(() => frames.probes.some((p) => p.event === 'membership-done' && p.data?.nonce === 10), 'the tracked join');
@@ -103,6 +105,7 @@ describeUWS('accounted membership through svelte-adapter-ws/subscriptions', () =
 			expect(frames.binary, 'no frame after the tracked leave').toHaveLength(1);
 			expect(frames.envelopes.filter((e) => e.topic === topic), 'and no envelope either').toHaveLength(0);
 		} finally {
+			existing.close();
 			ws.terminate();
 		}
 	});

@@ -40,8 +40,11 @@ function read(url, options = {}, onFirst) {
 		});
 	}
 	it('shares exact offset-view bytes with concurrent anonymous waiters', async () => {
+		const url = server.httpUrl + '/body-chunks?shape=views&defer=1';
+		const warm = await read(url);
+		expect(warm.headers['cache-control']).toBe('public');
 		const before = await (await fetch(server.httpUrl + '/body-chunks?shape=stats')).json();
-		const responses = await Promise.all([read(server.httpUrl + '/body-chunks?shape=views&defer=1'), read(server.httpUrl + '/body-chunks?shape=views&defer=1')]);
+		const responses = await Promise.all([read(url), read(url)]);
 		for (const response of responses) expect([...response.body]).toEqual([34, 51, 68, 85, 102, 119, 136]);
 		const after = await (await fetch(server.httpUrl + '/body-chunks?shape=stats')).json();
 		expect(after.renders).toBe(before.renders + 1);

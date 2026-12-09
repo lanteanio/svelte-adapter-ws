@@ -15,6 +15,15 @@ describe('responseMayBeShared', () => {
 		expect(shared({ 'cache-control': 'PUBLIC' })).toBe(true);
 		expect(shared({ 'cache-control': ' \tPublic\t , max-age=1' })).toBe(true);
 	});
+	it('requires valid arguments for affirmative cache-control directives', () => {
+		for (const value of ['s-maxage', 's-maxage=', 's-maxage=-1', 's-maxage=2.5', 's-maxage="10s"', 'public=1']) {
+			expect(shared({ 'cache-control': value }), value).toBe(false);
+		}
+		for (const value of ['s-maxage=0', 'S-Maxage="60"', 's-maxage=10 , max-age=3']) {
+			expect(shared({ 'cache-control': value }), value).toBe(true);
+		}
+		expect(shared({ 'cache-control': 's-maxage="60", private' })).toBe(false);
+	});
 	it('reads whole member names only', () => {
 		expect(shared({ 'cache-control': 'publicity' })).toBe(false);
 		expect(shared({ 'cache-control': 'publi' })).toBe(false);
