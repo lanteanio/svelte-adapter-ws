@@ -40,12 +40,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replay buffers can use caller-supplied sequence numbers through
   `replay.publish(..., { seq })`. The first publish selects the numbering mode
   for the topic generation. Other keys in the options argument now throw.
+- The replay plugin names the generation of each topic's sequence.
+  `replay.currentEpoch(topic)` and the synchronous `replay.cachedEpoch(topic)`
+  return an opaque integer that changes whenever the topic's sequence
+  restarts: on eviction past `maxTopics`, `clear()`, `clearTopic()` or a
+  process restart. `since(topic, seq, epoch)` returns `null` for a cursor from
+  another generation, `replay(ws, topic, since, platform, reqId, epoch)`
+  answers it with a truncated end marker and no messages, and
+  `onReplay(topic, { since, epoch })` sends the epoch with every request.
+  Callers that pass no epoch behave as before. A restart also gives the topic
+  a fresh `platform.topicEpoch(topic)`, so a resume hook that compares
+  `lastSeenEpochs` cold-rehydrates the topic instead of gap-filling from the
+  new sequence. A worker holds 4096 such epochs exactly; past that, each
+  further restart sends about 1/65536 of all other topics' next resume to a
+  cold rehydrate (about 1.5% after 1000 such restarts), never to another
+  topic's history. Size the replay buffer's `maxTopics` above the working set
+  to stay clear of it.
 - `replay.read(topic, sinceSeq, epoch)` returns `{ events, seq, epoch, complete }`
   from a single buffer read. Use `complete` to decide whether to apply the
-  returned events or reload a snapshot. `replay.currentEpoch(topic)` and
-  `replay.cachedEpoch(topic)` expose the topic sequence generation. Eviction,
-  clearing a buffer and process restarts change that generation, so a cursor
-  can detect when its history has restarted.
+  returned events or reload a snapshot.
 - Cursor `attach()` observes subscription authorization and reports denial or
   a closed socket with typed errors. `detach()` cancels an outstanding attach.
   Cursor ticks deliver at most `maxMovers` per topic (64 by default) and carry
