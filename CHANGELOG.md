@@ -433,12 +433,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   spelling only when there is one. GET and HEAD still get `400` from the
   static lookup; other methods reach the app's router, as they do on every
   other platform and on the family's native tier.
-- The SSR lane frames what it writes rather than what the Response declares,
-  as the family's native tier does. A body that ends after its first chunk -
-  a rendered page, an endpoint's string or buffer - goes out whole with its
-  real length; one that keeps streaming goes out
-  `Transfer-Encoding: chunked` even when the app declared a
-  `Content-Length`, which was written through before. A Transfer-Encoding the
+- An SSR response that declares a plain decimal `Content-Length` is framed by
+  it, so a streamed download shows its size instead of going out chunked; the
+  last declared byte is held until the body ends. A body that ends short of
+  its length or runs past it has its connection closed before the length
+  completes, so the client sees a failed exchange rather than a truncated or
+  overlong body, and a write that cannot drain within 30 seconds ends the
+  response the same way. When later pipelined requests arrived in the same
+  read, the connection closes without sending the responses still corked
+  from that read, as the family's native tier closes inside a read. The
+  mismatch is reported once per route as `runtime.ssr.length-mismatch` with
+  the stable `ADAPTER-ERR-SSR-LENGTH` id, carrying the declared and observed
+  lengths only. A response with no usable declaration (none, not plain
+  digits, a 204, 205 or 304, or one beside a Transfer-Encoding) is framed by
+  what is written: a body that ends after its first chunk goes out whole with
+  its real length, and one that keeps streaming goes out
+  `Transfer-Encoding: chunked`. A Transfer-Encoding the
   Response itself carries, as one relayed from `fetch()` does, is dropped
   rather than written beside that length, on the SSR lane, the authenticate
   endpoint, the admin lane and `createTestServer`'s admin mirror alike. A
