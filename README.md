@@ -1114,7 +1114,7 @@ HTTP/2 and the entire observability ecosystem
    the insecure parser included, admits one, where the native tier hands the
    decoded characters to the lookup. Concurrent anonymous SSR GETs with matching
    URL and Accept may share a render when the page marks its response public
-   and the body fits the sharing cap. SSR compresses eligible single-chunk bodies from 1 to 64 KiB, weakens strong
+   and the body fits the sharing cap. SSR compresses eligible single-chunk bodies from 1 KiB to 1 MiB, weakens strong
    ETags on the coded representation, and skips credentialed responses by default
    for BREACH protection. It applies a
    default `x-content-type-options: nosniff` fill, and the family

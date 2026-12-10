@@ -61,7 +61,10 @@ describe('dynamic response representations', () => {
 			respond(req) {
 				const url = new URL(req.url);
 				return new Response('z'.repeat(Number(url.searchParams.get('size'))), {
-					headers: { etag: url.searchParams.has('weak') ? 'W/"revision"' : '"revision"', 'content-type': 'text/plain' }
+					headers: {
+						etag: url.searchParams.has('weak') ? 'W/"revision"' : '"revision"',
+						'content-type': url.searchParams.has('html') ? 'text/html' : 'text/plain'
+					}
 				});
 			}
 		}` });
@@ -69,10 +72,11 @@ describe('dynamic response representations', () => {
 	});
 	afterAll(async () => { await runtime?.close(); payload?.cleanup(); });
 	it.each([
-		[65536, 'gzip', '', 'gzip', 'W/"revision"'],
-		[65536, 'br', '&weak=1', 'br', 'W/"revision"'],
-		[65537, 'gzip', '', null, '"revision"'],
-		[65536, 'identity', '', null, '"revision"']
+		[102400, 'gzip', '&html=1', 'gzip', 'W/"revision"'],
+		[1048576, 'gzip', '', 'gzip', 'W/"revision"'],
+		[1048576, 'br', '&weak=1', 'br', 'W/"revision"'],
+		[1048577, 'gzip', '', null, '"revision"'],
+		[1048576, 'identity', '', null, '"revision"']
 	])('selects content coding and validator for %s bytes with %s%s', async (size, accept, query, encoding, tag) => {
 		const res = await fetch(runtime.origin + '/text?size=' + size + query, { headers: { 'accept-encoding': accept } });
 		expect(res.headers.get('content-encoding')).toBe(encoding);

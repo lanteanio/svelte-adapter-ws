@@ -192,11 +192,13 @@ function sharingKey(base_origin, url, headers) {
 	return requestMayShare(headers) ? 'GET\0' + base_origin + '\0' + url : null;
 }
 
-// Dynamic response compression: only compress text content types above a threshold.
-// Static files use build-time precompression and are never affected by this.
+// Dynamic response compression: only compress text content types within
+// [COMPRESS_MIN_SIZE, MAX_DYNAMIC_COMPRESS_BYTES]. Static files use build-time
+// precompression and are never affected by this. The upper bound keeps
+// synchronous brotli/gzip off multi-megabyte dynamic bodies so a single large
+// response cannot stall the event loop.
 const COMPRESS_MIN_SIZE = 1024;
-// Bound synchronous zlib work per response on the HTTP event loop.
-const COMPRESS_MAX_SIZE = 64 * 1024;
+export const MAX_DYNAMIC_COMPRESS_BYTES = 1024 * 1024;
 
 // BREACH defense: dynamic compression of credentialed responses turns the
 // response length into a side channel that leaks any secret reflected
@@ -413,7 +415,7 @@ export function buildRequest(req, baseOrigin, headers, state, res) {
  * @returns {{ body: Uint8Array, encoding: string }}
  */
 function compressWhole(response, body, acceptEncoding) {
-	if (!acceptEncoding || body.byteLength < COMPRESS_MIN_SIZE || body.byteLength > COMPRESS_MAX_SIZE ||
+	if (!acceptEncoding || body.byteLength < COMPRESS_MIN_SIZE || body.byteLength > MAX_DYNAMIC_COMPRESS_BYTES ||
 		response.status === 206 || response.headers.has('content-encoding')) {
 		return { body, encoding: '' };
 	}

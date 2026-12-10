@@ -1563,10 +1563,13 @@ describe('the request-dedup leader reads a body the way the writer does', () => 
 		}
 	});
 
-	it('serves a finite response past the synchronous compression limit with identity encoding', async () => {
-		const raw = await pipeline(open.rt.port, [['GET /one-string-past-cap HTTP/1.1', 'Accept-Encoding: gzip'], OK]);
-		const first = expectLengthFramed(raw, { status: '200', body: '<html>' + 'b'.repeat(600 * 1024) + '</html>' });
-		expect(header(first.lines, 'content-encoding')).toEqual([]);
+	it('compresses a finite string body past the sharing cap', async () => {
+		const first = splitFirst(await pipeline(open.rt.port, [['GET /one-string-past-cap HTTP/1.1', 'Accept-Encoding: gzip'], OK]));
+		expect(first.status).toContain('200');
+		expect(header(first.lines, 'content-encoding')).toEqual(['gzip']);
+		const length = Number(header(first.lines, 'content-length')[0]);
+		expect(length).toBeGreaterThan(0);
+		expect(gunzipSync(Buffer.from(first.rest.slice(0, length), 'latin1')).toString()).toBe('<html>' + 'b'.repeat(600 * 1024) + '</html>');
 	});
 
 	it('answers a waiting HEAD by the HEAD rule too, not by the shared body', async () => {
