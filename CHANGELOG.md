@@ -1478,7 +1478,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   served and a broken or circular one stopped startup. Precompressed `.br`
   and `.gz` companions are taken from the same index, so a companion link
   that leaves the root is not served either. A directory reached through a
-  link inside the root is served under each of its names.
+  link inside the root is served under each of its names. The client or
+  prerendered directory may itself be a link: it is resolved first, and the
+  links inside it are confined to the directory it resolves to.
+- SSR compresses an eligible single-chunk dynamic body only up to 1 MiB, so
+  the synchronous gzip or brotli work for one response stays bounded; a
+  larger body goes out uncompressed.
 
 - Under `vite dev`, while `ORIGIN` is unset and `allowedOrigins` is
   `'same-origin'`, WebSocket upgrades on the adapter's path and POSTs to the
