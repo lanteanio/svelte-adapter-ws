@@ -667,7 +667,14 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
  * writing has no socket of its own yet, and the connection is closed under
  * that answer, cut where it stands, as the native tier's close cuts it.
  *
+ * A body cut against its declared length sends the prefix it wrote in its
+ * own turn too, as the native tier's close at the check phase does. While a
+ * pipelined read is still held, its close drops what the read corked, as the
+ * native tier's close inside a read does; the hold keeps the socket corked, so
+ * no flush could finish there.
+ *
  * @param {import('node:http').ServerResponse} res
+ * @param {boolean} [flushPrefix] the writer wrote a declared-length prefix
  */
 function cut(res, flushPrefix = false) {
 	const socket = res.socket;
@@ -675,7 +682,7 @@ function cut(res, flushPrefix = false) {
 		res.req.socket.destroy();
 		return;
 	}
-	if (flushPrefix || (!inOwnTurn(res) && !httpReadHeld(socket))) {
+	if (!httpReadHeld(socket) && (flushPrefix || !inOwnTurn(res))) {
 		// Node 24.22.0 introduced coalescing for auto-corked HTTP chunks.
 		// Flush the message buffer before destroying the socket. Ending the
 		// response normally would write a terminating chunk for a truncated body.
