@@ -10,8 +10,6 @@
 // Platform methods that must be closed-socket safe catch the throw themselves
 // and bump `closedWsAborts`.
 
-import { Sender } from 'ws';
-import { microtask } from '../runtime.js';
 import { subscribeSocket, unsubscribeSocket, socketHolds, socketTopicList, subscribersOf } from './topic-registry.js';
 import { closeFrameReason } from '../utils/close-frame.js';
 import { observeWsDrain } from './ws-drain-observer.js';
@@ -26,62 +24,6 @@ const SEND_TEXT_COMPRESS = Object.freeze({ binary: false, compress: true });
 const SEND_TEXT_NO_COMPRESS = Object.freeze({ binary: false, compress: false });
 const SEND_BINARY_COMPRESS = Object.freeze({ binary: true, compress: true });
 const SEND_BINARY_NO_COMPRESS = Object.freeze({ binary: true, compress: false });
-
-// One complete, unmasked frame for a synchronous fan-out. The bytes are owned
-// by this publication; a later publish can reuse or mutate its input buffer.
-export class SharedPublication {
-	/** @param {string | Uint8Array} message @param {boolean} binary */
-	constructor(message, binary) {
-		this.message = message;
-		this.binary = binary;
-		/** @type {Buffer | null} */
-		this.bytes = null;
-	}
-	frame() {
-		if (this.bytes === null) {
-			const message = this.message;
-			const payload = typeof message === 'string' ? message : Buffer.from(message.buffer, message.byteOffset, message.byteLength);
-			this.bytes = Buffer.concat(Sender.frame(payload, { fin: true, mask: false, opcode: this.binary ? 2 : 1 }));
-		}
-		return this.bytes;
-	}
-}
-
-// Applications can decorate facade.send. Keep its three public arguments
-// intact and route decorated sends through their usual implementation.
-const nativeFacadeSends = new WeakSet();
-export function sendPublished(facade, message, binary, compress, publication) {
-	const send = facade.send;
-	return publication && nativeFacadeSends.has(send)
-		? send.call(facade, message, binary, compress, publication)
-		: send.call(facade, message, binary, compress);
-}
-
-/** @type {Set<import('node:net').Socket>} */
-const corked = new Set();
-let flushScheduled = false;
-
-function flushSocket(socket) {
-	if (corked.delete(socket)) socket.uncork();
-}
-
-function flushPublications() {
-	flushScheduled = false;
-	for (const socket of corked) flushSocket(socket);
-}
-
-function writePublication(socket, frame, ceiling, callback) {
-	if (!corked.has(socket) && socket.writableLength === 0 && !socket.writableCorked && frame.length < Math.min(ceiling, socket.writableHighWaterMark)) {
-		socket.cork();
-		corked.add(socket);
-		if (!flushScheduled) {
-			flushScheduled = true;
-			microtask(flushPublications);
-		}
-	}
-	socket.write(frame, callback);
-	if (socket.writableLength >= Math.min(ceiling, socket.writableHighWaterMark)) flushSocket(socket);
-}
 
 /** @returns {never} */
 function throwClosed() {
@@ -119,18 +61,12 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		 * @param {string | ArrayBuffer | Uint8Array | Buffer} message
 		 * @param {boolean} [isBinary]
 		 * @param {boolean} [compress]
-		 * @param {SharedPublication | null} [publication]
 		 * @returns {number} 0 | 1 | 2
 		 */
-		send(message, isBinary = false, compress = false, publication = null) {
+		send(message, isBinary = false, compress = false) {
 			if (rawWs.readyState !== OPEN) throwClosed();
-			const rawSocket = rawWs._socket;
-			let buffered = rawWs.bufferedAmount;
-			if (buffered >= opts.maxBackpressure && corked.has(rawSocket)) {
-				flushSocket(rawSocket);
-				buffered = rawWs.bufferedAmount;
-			}
-			if (buffered >= opts.maxBackpressure) {
+			const bufferedBefore = rawWs.bufferedAmount;
+			if (bufferedBefore >= opts.maxBackpressure) {
 				// Past the ceiling: the frame is shed, exactly as the native
 				// tier sheds it. `closeOnBackpressureLimit` trades the shed for
 				// a bounded-recovery close of the chronically slow consumer.
@@ -143,24 +79,13 @@ export function wrapWebSocket(rawWs, userData, opts) {
 				}
 				return 2;
 			}
-			// A negotiated extension, fragmented message or queued sender operation
-			// must run through ws in its own order. Unknown sender shapes use ws too.
-			if (publication instanceof SharedPublication && publication.message === message && publication.binary === isBinary &&
-				!opts.compressionEnabled && rawWs._isServer && !rawWs.extensions && rawWs._sender?._firstFragment === true &&
-				rawWs._sender._state === 0 && rawSocket?.writable) {
-				writePublication(rawSocket, publication.frame(), opts.maxBackpressure, onFlushed);
+			const payload = typeof message === 'string' ? message : Buffer.from(/** @type {ArrayBuffer} */ (message));
+			if (opts.compressionEnabled) {
+				rawWs.send(payload, isBinary
+					? (compress === true ? SEND_BINARY_COMPRESS : SEND_BINARY_NO_COMPRESS)
+					: (compress === true ? SEND_TEXT_COMPRESS : SEND_TEXT_NO_COMPRESS), onFlushed);
 			} else {
-				const payload = typeof message === 'string' ? message : Buffer.from(/** @type {ArrayBuffer} */ (message));
-				if (opts.compressionEnabled) {
-					rawWs.send(payload, isBinary
-						? (compress === true ? SEND_BINARY_COMPRESS : SEND_BINARY_NO_COMPRESS)
-						: (compress === true ? SEND_TEXT_COMPRESS : SEND_TEXT_NO_COMPRESS), onFlushed);
-				} else {
-					rawWs.send(payload, isBinary ? SEND_BINARY : SEND_TEXT, onFlushed);
-				}
-				// A direct sender observes the ordinary backpressure result after
-				// its write has reached the stream with any earlier publishes.
-				if (corked.has(rawSocket)) flushSocket(rawSocket);
+				rawWs.send(payload, isBinary ? SEND_BINARY : SEND_TEXT, onFlushed);
 			}
 			if (rawWs.bufferedAmount > 0) {
 				drain.noteWritePressure();
@@ -287,13 +212,12 @@ export function wrapWebSocket(rawWs, userData, opts) {
 			return new TextEncoder().encode(/** @type {any} */ (rawWs)._socket?.remoteAddress || '127.0.0.1').buffer;
 		},
 
-		/** @param {() => void} fn */
-		cork(fn) {
-			const socket = rawWs._socket;
-			if (!socket?.writable || typeof socket.cork !== 'function') { fn(); return; }
-			socket.cork();
-			try { fn(); } finally { socket.uncork(); }
-		},
+		/**
+		 * uWS batches syscalls under cork; node's socket layer batches on its
+		 * own, so a synchronous passthrough is the conforming implementation.
+		 * @param {() => void} fn
+		 */
+		cork(fn) { fn(); },
 
 		/** Drain-edge backstop for callback-less writes (ping/pong/close). */
 		_checkDrain: onFlushed,
@@ -302,7 +226,6 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		_raw: rawWs
 	};
 
-	nativeFacadeSends.add(facade.send);
 	return facade;
 }
 

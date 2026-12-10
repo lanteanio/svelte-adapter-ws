@@ -1,0 +1,124 @@
+// A client that keeps up is never reported as backpressured. Writes made inside
+// ws.cork() and broadcasts to idle subscribers return SUCCESS, shed nothing,
+// leave getBufferedAmount() at 0 and never call the drain hook. Only bytes the
+// transport has not taken count, as with the native tier, whose cork buffer is
+// not part of the buffered amount.
+import { once } from 'node:events';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import WebSocket from 'ws';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
+
+const SUCCESS = 1;
+const DROPPED = 2;
+
+let payload, runtime, handler;
+const clients = [];
+
+beforeAll(async () => {
+	payload = buildRuntime({
+		replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ allowedOrigins: '*', upgradeRateLimit: 0 }) },
+		wsHandlerSource: `
+			export const peers = [];
+			export const drains = [];
+			export function open(ws) { peers.push(ws); }
+			export function subscribe() { return true; }
+			export function drain(ws) { drains.push(peers.indexOf(ws)); }
+		`
+	});
+	runtime = await bootRuntime(payload);
+	handler = await import(pathToFileURL(join(payload.dir, 'server/ws-handler.js')).href);
+	for (let i = 0; i < 3; i++) {
+		const client = new WebSocket(`ws://127.0.0.1:${runtime.port}/ws`);
+		clients.push(client);
+		await once(client, 'open');
+		const subscribed = new Promise((resolve) => {
+			const listen = (raw) => {
+				if (JSON.parse(raw).type !== 'subscribed') return;
+				client.off('message', listen);
+				resolve();
+			};
+			client.on('message', listen);
+		});
+		client.send(JSON.stringify({ type: 'subscribe', topic: 'board', ref: 1 }));
+		await subscribed;
+	}
+	expect(handler.peers).toHaveLength(3);
+}, 60000);
+
+afterAll(async () => {
+	for (const client of clients) client.terminate();
+	await runtime?.close();
+	payload?.cleanup();
+});
+
+/** Resolve once `client` has received `count` text frames matching `match`. */
+function receive(client, count, match) {
+	let seen = 0;
+	return new Promise((resolve) => {
+		const listen = (raw) => {
+			if (!match(String(raw))) return;
+			if (++seen < count) return;
+			client.off('message', listen);
+			resolve(seen);
+		};
+		client.on('message', listen);
+	});
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+describe('send results for clients that keep up', () => {
+	it('leaves the buffered amount at 0 and never drains after broadcasts to idle subscribers', async () => {
+		const platform = runtime.handler.platform;
+		await settle();
+		const drainsBefore = handler.drains.length;
+		const buffered = [];
+		for (let n = 0; n < 6; n++) {
+			const marker = `"n":${n}`;
+			const delivered = clients.map((client) => receive(client, 1, (text) => text.includes(marker)));
+			expect(platform.publish('board', 'update', { n })).toBe(true);
+			buffered.push(handler.peers.map((peer) => peer.getBufferedAmount()));
+			await Promise.all(delivered);
+		}
+		await settle();
+		expect({ buffered, drains: handler.drains.slice(drainsBefore) })
+			.toEqual({ buffered: Array.from({ length: 6 }, () => [0, 0, 0]), drains: [] });
+	});
+
+	it('returns SUCCESS for a send inside cork to an idle socket', async () => {
+		const peer = handler.peers[1];
+		await settle();
+		const drainsBefore = handler.drains.length;
+		const delivered = receive(clients[1], 1, (text) => text === 'corked');
+		let status = -1;
+		let bufferedInside = -1;
+		peer.cork(() => {
+			status = peer.send('corked');
+			bufferedInside = peer.getBufferedAmount();
+		});
+		expect(status).toBe(SUCCESS);
+		expect(bufferedInside).toBe(0);
+		expect(peer.getBufferedAmount()).toBe(0);
+		await delivered;
+		await settle();
+		expect(handler.drains.slice(drainsBefore)).toEqual([]);
+	});
+
+	it('sheds nothing when a fast client receives more than maxBackpressure inside one cork', async () => {
+		// 1100 frames of 1 KiB exceed the default 1 MiB maxBackpressure in total.
+		const peer = handler.peers[0];
+		const chunk = 'x'.repeat(1024);
+		const count = 1100;
+		const delivered = receive(clients[0], count, (text) => text === chunk);
+		const statuses = [];
+		peer.cork(() => {
+			for (let i = 0; i < count; i++) statuses.push(peer.send(chunk));
+		});
+		expect(statuses).toHaveLength(count);
+		expect(statuses.filter((status) => status === DROPPED)).toHaveLength(0);
+		expect(clients[0].readyState).toBe(WebSocket.OPEN);
+		expect(await delivered).toBe(count);
+	}, 30000);
+});

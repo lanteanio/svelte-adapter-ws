@@ -4,7 +4,7 @@
 // depend on.
 
 import { describe, expect, it, vi } from 'vitest';
-import { wrapWebSocket, CLOSED_MESSAGE, SharedPublication, sendPublished } from '../src/runtime/handler/ws-facade.js';
+import { wrapWebSocket, CLOSED_MESSAGE } from '../src/runtime/handler/ws-facade.js';
 import { registerSocket, unregisterSocket } from '../src/runtime/handler/topic-registry.js';
 import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
 
@@ -39,35 +39,6 @@ function facadeFor(raw, opts = {}) {
 		...opts
 	});
 }
-
-describe('shared publication delivery', () => {
-	it.each([
-		['compression enabled', { compressionEnabled: true }, {}],
-		['negotiated extension', {}, { extensions: 'permessage-deflate' }],
-		['fragmented message', {}, { _sender: { _state: 0, _firstFragment: false } }],
-		['sender operation in progress', {}, { _sender: { _state: 1, _firstFragment: true } }]
-	])('retains the ws sender for %s', (_, options, overrides) => {
-		const raw = Object.assign(fakeRawWs(), {
-			_isServer: true, _sender: { _state: 0, _firstFragment: true }, ...overrides
-		});
-		raw._socket.writable = true;
-		const facade = facadeFor(raw, options);
-		const publication = new SharedPublication('broadcast', false);
-		expect(sendPublished(facade, 'broadcast', false, false, publication)).toBe(1);
-		expect(raw.sent).toEqual(['broadcast']);
-		expect(publication.bytes).toBeNull();
-		unregisterSocket(raw);
-	});
-
-	it('honors decorated sends and their public argument list', () => {
-		const raw = fakeRawWs();
-		const facade = facadeFor(raw);
-		facade.send = vi.fn(() => 2);
-		expect(sendPublished(facade, 'broadcast', false, false, new SharedPublication('broadcast', false))).toBe(2);
-		expect(facade.send).toHaveBeenCalledExactlyOnceWith('broadcast', false, false);
-		unregisterSocket(raw);
-	});
-});
 
 describe('tri-state send synthesis', () => {
 	it('answers 1 for a clean flush', () => {

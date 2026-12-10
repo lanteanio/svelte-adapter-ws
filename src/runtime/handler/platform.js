@@ -7,7 +7,6 @@
 
 // Substituted by the adapter's build step; free identifiers until then.
 /* global WS_OPTIONS */
-import { SharedPublication, sendPublished } from './ws-facade.js';
 import {
 	WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM,
 	WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SESSION_ID, WS_SUBSCRIPTIONS,
@@ -249,7 +248,6 @@ function fanOutCohort(cohort, frame, binary, compress, logicalTopic = null) {
 	let sent = false;
 	let refused = false;
 	let cache = null;
-	const publication = !deliveryAuthorizationArmed && !compress && subscribers.size > 1 ? new SharedPublication(frame, binary) : null;
 	for (const rawWs of subscribers) {
 		if (rawWs.readyState !== OPEN) continue;
 		const facade = wsWrappers.get(rawWs);
@@ -257,7 +255,7 @@ function fanOutCohort(cohort, frame, binary, compress, logicalTopic = null) {
 		try {
 			const status = deliveryAuthorizationArmed
 				? deliveryAuthorization.send(facade, frame, binary, compress, logicalTopic, cache ??= deliveryAuthorization.cache())
-				: sendPublished(facade, frame, binary, compress, publication);
+				: facade.send(frame, binary, compress);
 			if (status !== 2) sent = true;
 			else refused = true;
 		} catch {
@@ -299,7 +297,6 @@ function fanOut(topic, envelope, excludeWs, compress) {
 		let sent = false;
 		let refused = false;
 		let cache = null;
-		const publication = !compress && subscribers.size > 1 ? new SharedPublication(envelope, false) : null;
 		for (const rawWs of subscribers) {
 			if (rawWs.readyState !== OPEN) continue;
 			const facade = wsWrappers.get(rawWs);
@@ -308,7 +305,7 @@ function fanOut(topic, envelope, excludeWs, compress) {
 			try {
 				const status = deliveryAuthorizationArmed
 					? deliveryAuthorization.send(facade, envelope, false, compress, null, cache ??= deliveryAuthorization.cache())
-					: sendPublished(facade, envelope, false, compress, publication);
+					: facade.send(envelope, false, compress);
 				if (status !== 2) sent = true;
 				else refused = true;
 			} catch {
@@ -325,7 +322,6 @@ function fanOutTopic(subscribers, envelope, compress) {
 		let sent = false;
 		let refused = false;
 		let cache = null;
-		const publication = !compress && subscribers.size > 1 ? new SharedPublication(envelope, false) : null;
 		for (const rawWs of subscribers) {
 			if (rawWs.readyState !== OPEN) continue;
 			const facade = wsWrappers.get(rawWs);
@@ -333,7 +329,7 @@ function fanOutTopic(subscribers, envelope, compress) {
 			try {
 				const status = deliveryAuthorizationArmed
 					? deliveryAuthorization.send(facade, envelope, false, compress, null, cache ??= deliveryAuthorization.cache())
-					: sendPublished(facade, envelope, false, compress, publication);
+					: facade.send(envelope, false, compress);
 				if (status !== 2) sent = true;
 				else refused = true;
 			} catch {
