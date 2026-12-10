@@ -1047,10 +1047,11 @@ export const wss = new WebSocketServer({
 	noServer: true,
 	maxPayload: MAX_PAYLOAD_LENGTH,
 	...closeDrainOptions(WebSocket, CLOSE_DRAIN_TIMEOUT_MS),
+	// No server window size: ws refuses every offer whose server_max_window_bits
+	// is below a configured one, and the native tier accepts those offers.
 	perMessageDeflate: COMPRESSION ? {
 		serverNoContextTakeover: true,
 		clientNoContextTakeover: true,
-		serverMaxWindowBits: 12,
 		threshold: 1024,
 		concurrencyLimit: 10
 	} : false,
