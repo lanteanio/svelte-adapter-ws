@@ -50,8 +50,15 @@ const __dirname = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
  */
 function staticFiles(dir) {
 	const files = new Map();
-	if (!fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return files;
-	const root = fs.realpathSync.native(dir);
+	// The root itself may be a link and is followed; links inside it are
+	// confined to the directory it resolves to.
+	let root;
+	try {
+		root = fs.realpathSync.native(dir);
+		if (!fs.statSync(root).isDirectory()) return files;
+	} catch {
+		return files;
+	}
 	const ancestors = new Set([root]);
 
 	function walk(directory, prefix) {

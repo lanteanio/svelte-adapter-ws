@@ -84,3 +84,40 @@ describe('dynamic response representations', () => {
 		expect(await res.text()).toBe('z'.repeat(size));
 	});
 });
+
+describe('static roots reached through a link', () => {
+	let payload, runtime;
+	beforeAll(async () => {
+		payload = buildRuntime({
+			serverSource: `export class Server {
+				async init() {}
+				respond(req) {
+					return new Response('SSR:' + new URL(req.url).pathname, { headers: { 'content-type': 'text/plain' } });
+				}
+			}`,
+			files: {
+				'assets/client/hello.txt': 'linked client',
+				'assets/prerendered/about.html': 'linked prerendered',
+				'outside/secret.txt': 'outside'
+			}
+		});
+		const type = process.platform === 'win32' ? 'junction' : 'dir';
+		const assets = path.join(payload.dir, 'assets');
+		symlinkSync(path.join(assets, 'client'), path.join(payload.dir, 'client'), type);
+		symlinkSync(path.join(assets, 'prerendered'), path.join(payload.dir, 'prerendered'), type);
+		symlinkSync(path.join(payload.dir, 'outside'), path.join(assets, 'client', 'out'), type);
+		runtime = await bootRuntime(payload);
+	});
+	afterAll(async () => { await runtime?.close(); payload?.cleanup(); });
+	it('serves the files of a linked client and prerendered root', async () => {
+		const file = await fetch(runtime.origin + '/hello.txt');
+		expect(file.status).toBe(200);
+		expect(await file.text()).toBe('linked client');
+		const page = await fetch(runtime.origin + '/about');
+		expect(page.status).toBe(200);
+		expect(await page.text()).toBe('linked prerendered');
+	});
+	it('keeps links inside a linked root confined to the directory it resolves to', async () => {
+		expect(await (await fetch(runtime.origin + '/out/secret.txt')).text()).toBe('SSR:/out/secret.txt');
+	});
+});
