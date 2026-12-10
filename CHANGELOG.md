@@ -379,9 +379,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   handshake. A raw non-ASCII byte, which node's parser already refused, now
   gets the same `Bad Request` body as every other refused target, and a HEAD
   its length alone. A static file whose name a browser percent-encodes is
-  served for that spelling decoded as `decodeURI` decodes it, so an encoded
-  `/` no longer reaches into a directory, and a name written decomposed is
-  found for its composed spelling too.
+  served for that spelling decoded, with an encoded `/` kept inside its
+  segment so it never reaches into a directory, and a name written
+  decomposed is found for its composed spelling too.
+- With `precompress` enabled, a `.br` or `.gz` file is held back as a
+  precompressed companion only when the file it compresses sits beside it,
+  and is then served only as that file's encoded form. Any other `.br` or
+  `.gz` file, such as `archive.tar.gz`, is served like any static file, and
+  with `precompress` disabled none is held back; every such file was held
+  back before. The build's dotfile warning follows the same rule, so it now
+  lists a dot-named archive such as `.backup.tar.gz`.
 - **The request id and the connection permit cross the upgrade on keys only
   the runtime can name.** `createTestServer` and `vite dev` carried a
   connection's request id to `open` on a string key, and every surface
@@ -528,6 +535,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SSR, WebSocket upgrade and auth resolve forwarded addresses through the
   configured trusted proxy chain. Alternate IPv4-mapped IPv6 spellings and
   ephemeral ports now count toward the same client rate limit.
+  `TRUSTED_PROXIES` entries match those spellings too: an IPv4 entry matches
+  the hexadecimal and fully expanded IPv4-mapped forms of its address, and a
+  mapped range such as `::ffff:10.0.0.0/104` is accepted and matches IPv4
+  peers. The one-time warning for an upgrade 429 keyed on a loopback or
+  private address classifies IPv4-mapped and fully expanded IPv6 spellings
+  by the address they carry.
+
+- A `TRUSTED_PROXIES` value that is set but names no address, only commas or
+  whitespace, and an entry whose CIDR prefix is empty or not plain decimal
+  digits, such as `10.0.0.0/` or `10.0.0.0/0x8`, stop startup with an error
+  that names the setting. The first was read as unset and an empty prefix as
+  `/0`, and either trusted every peer.
 
 - Relayed publishes whose topic, event or codec capability is longer than 65535
   UTF-8 bytes are refused at the sending worker on both relay transports and
@@ -565,6 +584,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Presence and cursor snapshots require a confirmed base subscription when the application exports a subscription hook without observer-check support. The bundled stores retry after the base subscribe is acknowledged, including after reconnect. Unarmed public wrappers can opt in through `markSideEffectHooks(hooks, names, { observerCheck: true })` and skip side effects while `ctx.authorizationOnly` is true.
 
+- A wire subscribe to `__presence:<topic>`, reachable when system-topic
+  subscriptions are enabled, is answered with the observer decision for
+  `<topic>`. The presence `subscribe` hook resolves to `null` once the tap is
+  installed and its snapshot sent, and otherwise to the refusal reason:
+  `INVALID_TOPIC` for a malformed or `__`-prefixed topic, the authorization's
+  own reason or `FORBIDDEN`, and `RATE_LIMITED` when the socket cannot take
+  the subscription. A refused check no longer leaves the subscription to the
+  tap channel standing.
+
 - Delivery authorization conformance reports use the installed package
   version unless the caller supplies a revision. Portable traces can run
   against any package version.
@@ -594,7 +622,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connection permits or delaying close hooks until the transport close timeout.
 
 - Production, `createTestServer`, and Vite dev now agree when reporting
-  peer-initiated closes with codes `1012`–`1014` and `3000`–`3999` to the
+  peer-initiated closes with codes `1012`-`1014` and `3000`-`3999` to the
   application. The close hook receives `1006` and the reason
   `Received invalid close payload`, so presence applies its configured
   reconnect grace on each surface. Adapter-initiated closes retain their
@@ -725,6 +753,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   selector returning an object whose prototype carries the key) no longer
   merges unrelated connections into one user.
 
+- Presence keeps the generated keys of anonymous members distinct across
+  `clear()`. A selected identity that begins with `__conn:` is keyed as
+  `__conn:user:<id>` in rosters, so it never collides with a generated
+  `__conn:<n>` key; the member's selected data keeps the original id.
+
 - `presence.join()` and `cursors.update()` throw `TypeError` for a topic
   containing quotes, backslashes or control characters before retaining any
   state, and the presence and cursor snapshot handlers ignore such a topic. A
@@ -822,6 +855,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frame to JSON, and a connection whose `onAttach` returned null receives the
   codec's baseline binary encoding instead of JSON, as under `createTestServer`.
 
+- A worker that re-encodes a relayed `publishWire` for its own binary-capable
+  subscribers contains a codec that throws or returns something other than a
+  `Uint8Array`, `null` or `undefined`. The connections the codec failed for
+  receive the frame's JSON envelope, and the failure no longer escapes into
+  the relay receive, so the worker and both relay transports keep running. A
+  stateless or baseline codec is tried again on the next frame; a connection
+  whose own stateful codec state the failed encode may have advanced stays
+  on JSON for that capability until it reconnects. The failure is reported
+  as `relay.codec.failed` with the stable `ADAPTER-ERR-RELAY-CODEC-FAILED`
+  id, naming the codec capability, the failure kind (`encode-threw` or
+  `invalid-payload`) and the number of connections affected, without the
+  codec's error text. The first failure of a codec and failure kind is
+  reported at once; later ones in the following 60 seconds are counted, and
+  if there were any, one summary event whose `repeated` attribute counts
+  those frames closes the minute. A worker tracks at most 1024 codec and
+  failure-kind pairs; past that, the oldest pair's window is dropped with
+  its pending count, and that pair is reported afresh on its next failure.
+  `createTestServer`'s relay receive behaves the same.
+
 - `platform.publish` and `platform.publishBatched` serialize the payload before
   stamping a sequence number. A value the envelope cannot carry (a `BigInt`,
   function, symbol, cycle or throwing `toJSON`) still throws `TypeError`, but no longer consumes a
@@ -838,6 +890,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Prerendered filenames written with decomposed Unicode now receive composed clean-path aliases and the matching trailing-slash policy, so their browser URLs serve the indexed page through either file-style or directory-style prerendered output. Raw names remain available; a real name wins over a generated alias, and normalization to plain ASCII adds no alias.
 
 - On Windows, an encoded GET or HEAD for an indexed static file whose name holds a tilde and characters browsers percent-encode, such as `Übersicht~v2.pdf`, serves that exact file from the startup cache; it was refused as a possible short name. Unindexed short names and alternate streams still receive 400, as do encoded entries into reserved adapter paths.
+
+- Static and prerendered lookups decode every escape in a target except
+  `%2F`, which stays inside its path segment: `/a%2Fb.txt` never serves
+  `a/b.txt`, a prerendered page is not found through a `%2F` in place of its
+  slash, and a file literally named `a%2Fb.txt` answers to that target. A
+  target's escapes are decoded first, so `label%20name.txt` serves
+  `label name.txt` when both files exist, and the file literally named
+  `label%20name.txt` answers to `label%2520name.txt`.
 
 - Large static responses resume from the shared cache under socket backpressure, avoiding a full unsent-body copy for every slow reader while preserving complete ranges and encoded bytes. Under native TLS a body over 1 MiB is handed to the socket one slice at a time, so a stalled reader no longer holds an encrypted copy of the whole body.
 
@@ -904,6 +964,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   references for key, topic and event, and bounded error details, instead of a
   plain console line. Without a custom sink the record still prints to console.
 
+- A rejection from an asynchronous group `onJoin` is reported through the
+  operational sink as `group.async-on-join.rejected` with the stable
+  `ADAPTER-ERR-GROUP-ASYNC-ON-JOIN` id instead of a plain console line. The
+  record carries the error's name, code and message, but not its stack.
+  Without a custom sink the record still prints to console. `join()` still
+  refuses such a hook at once with `group <name>: onJoin must be
+  synchronous`, and the late rejection still cannot become an unhandled
+  rejection.
+
 - Membership installed by a pending subscription hook does not grant observe or recovery access until authorization succeeds. Strict subscription policy is checked again after asynchronous hooks settle.
 
 - Reused upgrade-hook data retains application fields while each connection receives fresh adapter state.
@@ -942,9 +1011,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Response streams preserve exact buffer/view bytes and UTF-8 strings. Invalid chunks cancel their producer. Single-string bodies now qualify for dynamic compression with the existing credentialed-response protection.
 
+- When SSR compresses a response body, a strong `ETag` the app set is sent
+  with a `W/` prefix, since the compressed bytes are not the bytes it names.
+  A weak tag is sent unchanged, and an uncompressed response keeps its tag
+  as set.
+
 - Static assets omit Last-Modified for future or pre-1900 file timestamps while retaining their ETag.
 - Static date preconditions accept the three HTTP date formats and ignore invalid dates, including years before 1900. Two-digit years follow the rolling 50-year boundary.
 - Immutable assets evaluate entity preconditions: `If-None-Match: *` returns 304, `If-Match: *` succeeds, and specific or empty list entries cannot match an absent validator.
+- With a `paths.base` set, files under `_app/immutable/` are served with
+  `cache-control: public, max-age=31536000, immutable`, as they are without
+  a base path; they were served with the revalidating cache policy of other
+  static files.
 
 - The HTTP server closes after the request carrying a `Connection: close`
   token, including when it appears in a list or repeated field.
@@ -1333,6 +1411,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cohort fan-out, so a `no_subscribers` on a shared topic answers for one
   cohort and not for the publish; the README and the type documentation now
   say so.
+- The registry of topics on shared binary fan-out holds at most 4096 topics
+  per worker, and per server under `createTestServer`. A topic enters it on
+  its first shared publish with a local subscriber; a publish to a topic
+  nobody on the worker subscribes to leaves it out. When the registry is
+  full, an idle entry, one with no subscriber and no binary cohort member,
+  among the 16 oldest is reclaimed for the new topic. When none is idle,
+  topics already registered keep their binary cohort, the new topic's
+  publish goes out to its subscribers as the JSON envelope, and sibling
+  workers still receive the codec over the cluster relay. A refused
+  admission is reported as `wire.shared-topics.full` with the stable
+  `ADAPTER-ERR-SHARED-TOPICS-FULL` id at most once a minute per worker; the
+  next report carries the number of refusals suppressed in between.
 - The conformance-index links in `PROTOCOL.md` appendix F and in
   `test-vectors/README.md` open the page on svelte-adapter-uws. They pointed
   at `docs/protocol-conformance.md`, which this package does not ship. The
@@ -1368,6 +1458,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compact binary decoders validate declared lengths and counts before
   allocating containers and reject overflowing integers. Game and smooth
   messages that exceed the compact encoding budget keep their JSON fallback.
+
+- Static files are indexed from inside their asset root only. A symbolic
+  link or Windows junction in the client or prerendered output is followed
+  only when its real target lies inside the same root and is not an excluded
+  dot path. A link that leaves the root, a broken link and a link to one of
+  its own parent directories are skipped; before, a link out of the root was
+  served and a broken or circular one stopped startup. Precompressed `.br`
+  and `.gz` companions are taken from the same index, so a companion link
+  that leaves the root is not served either. A directory reached through a
+  link inside the root is served under each of its names.
+
+- Under `vite dev`, while `ORIGIN` is unset and `allowedOrigins` is
+  `'same-origin'`, WebSocket upgrades on the adapter's path and POSTs to the
+  authentication endpoint of an app that exports `authenticate` are checked
+  against Vite's host allowlist. A host passes when `server.allowedHosts` is
+  `true`, when it is an IP address, `localhost` or a `.localhost` name, or
+  when it matches an `allowedHosts` entry (one starting with `.` also admits
+  its subdomains), `server.host` or the host of `server.origin`, compared
+  without regard to case. Any other host is answered `403` with the body
+  `Host not allowed`, and a refused upgrade closes its connection.
+  `devSkipOriginCheck` skips the upgrade check but not the authentication
+  endpoint's. Add a custom development host name to `server.allowedHosts`,
+  or set `ORIGIN`.
 
 ## [0.0.1] - 2026-09-22
 

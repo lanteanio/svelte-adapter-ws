@@ -1124,7 +1124,7 @@ HTTP/2 and the entire observability ecosystem
    and closes the connection if the body and declared length disagree. Without
    a declared length, a body read whole carries its measured length and a
    deferred stream uses chunked framing. HEAD, 204 and 304 responses follow
-   the bodyless rules in RFC 9110 §8.6. Health and readiness probes
+   the bodyless rules in RFC 9110 section 8.6. Health and readiness probes
    answering GET and HEAD, readiness-gated SSR warmup, `ADDRESS_HEADER`/`TRUSTED_PROXIES` client-IP
    resolution and a managed drain of in-flight requests are in. Each SSR
    and admin request's `request.signal` aborts when its client disconnects
