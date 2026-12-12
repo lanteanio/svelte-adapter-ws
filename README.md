@@ -516,7 +516,10 @@ shared policy flags). The typed surface in `src/index.d.ts` is the reference.
 `websocket.closeDrainTimeoutMs` gives a closing socket up to 5000 milliseconds
 by default to flush queued writes and complete the close handshake. The adapter
 terminates the transport if the deadline expires. `createTestServer` accepts
-the same option. Vite dev uses the `ws` transport's 30-second close timeout.
+the same option. Vite dev validates the value but uses the `ws` transport's
+30-second close timeout. Use booleans for `sendPingsAutomatically` and
+`closeOnBackpressureLimit`. Numeric `compression` and `maxBackpressure`
+values must be integers no larger than 2147483647. Only compression accepts zero.
 
 The two probes, like every path the adapter answers ahead of your routes -
 the auth path, the waiting-room pages, the WebSocket path while an admission

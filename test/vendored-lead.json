@@ -395,6 +395,7 @@
 		"src/static-scan.js": "bd93e85e",
 		"src/runtime/utils/body-limits.js": "ae208b3c",
 		"src/runtime/utils/response-headers.js": "961fd5eb",
-		"test/body-limits.test.js": "ae208b3c"
+		"test/body-limits.test.js": "ae208b3c",
+		"src/config-guards.js": "b3987380"
 	}
 }

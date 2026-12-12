@@ -520,6 +520,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The adapter, Vite plugin and test server reject numeric compression and
+  backpressure limits above 2147483647. `sendPingsAutomatically` and
+  `closeOnBackpressureLimit` require booleans. Development also validates
+  `closeDrainTimeoutMs` before ignoring it.
+
 - CRDT admission validates a new item's parent against its anchors before
   applying the update. Pending edits and deletes count against the document
   budget without cloning the document for each small edit.

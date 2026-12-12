@@ -13,7 +13,6 @@ import { listExcludedDotPaths } from './static-scan.js';
 import {
 	assertWireSubscribeAuthorization,
 	assertProtectiveNumber,
-	assertCloseDrainTimeout,
 	assertSharedOptionValues,
 	assertEgressSection,
 	describeUnknownOptionKeys,
@@ -187,17 +186,10 @@ export function serializeWsOptions(websocket, adminPath) {
 			'ws reads maxPayload 0 as UNLIMITED, the opposite of a zero-byte ceiling. ' +
 			'Raise the limit instead.'
 	});
-	assertProtectiveNumber(websocket, 'maxBackpressure', 'websocket.maxBackpressure', {
-		allowZero: false,
-		zeroMeans:
-			'A zero backpressure ceiling reads as "drop every frame the socket cannot flush ' +
-			'synchronously". Raise the ceiling instead.'
-	});
 	assertProtectiveNumber(websocket, 'idleTimeout');
 	assertProtectiveNumber(websocket, 'upgradeTimeout');
 	assertProtectiveNumber(websocket, 'maxTopicSeqEntries');
 	assertSharedOptionValues(websocket, (key) => `websocket.${key}`);
-	assertCloseDrainTimeout(websocket, 'websocket.closeDrainTimeoutMs');
 	normalizeMessageAdmission(websocket?.messageAdmission, 'websocket.messageAdmission');
 	return {
 		maxPayloadLength: websocket?.maxPayloadLength ?? DEFAULT_MAX_PAYLOAD_LENGTH,

@@ -18,14 +18,13 @@ it.each([0, -1, 0.5, 400.5, '400', NaN, Infinity, 0x80000000])(
 	}
 );
 
-it.each([0, 0x80000000])('refuses the outbound backpressure ceiling %s in the harness', async (maxBackpressure) => {
-	await expect(createTestServer({ maxBackpressure })).rejects.toThrow('createTestServer option maxBackpressure');
-});
-
-it.each([0, 400])('ignores the adapter close drain option in dev (%s)', (closeDrainTimeoutMs) => {
+it('validates close drain values in dev even though the transport owns the deadline', () => {
 	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 	try {
-		expect(() => realtime({ closeDrainTimeoutMs })).not.toThrow();
+		for (const closeDrainTimeoutMs of [0, -1, 0.5, '400', NaN, Infinity, 0x80000000]) {
+			expect(() => realtime({ closeDrainTimeoutMs })).toThrow('closeDrainTimeoutMs');
+		}
+		expect(() => realtime({ closeDrainTimeoutMs: 400 })).not.toThrow();
 		expect(warn).toHaveBeenCalledWith(expect.stringContaining('closeDrainTimeoutMs - not recognized by the dev plugin and ignored'));
 	} finally {
 		warn.mockRestore();

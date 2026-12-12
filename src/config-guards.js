@@ -252,12 +252,12 @@ export function assertAllowedOrigins(bag, key, surface = `websocket.${key}`) {
 export function assertCompression(bag, key, surface = `websocket.${key}`) {
 	const value = bag?.[key];
 	if (value === undefined || value === null || typeof value === 'boolean') return;
-	if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return;
+	if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= 0x7fffffff) return;
 	throw new Error(
-		`${surface} must be a boolean or a uWS compression constant (a non-negative integer such as ` +
+		`${surface} must be a boolean or a uWS compression constant (a non-negative integer no greater than ${0x7fffffff}, such as ` +
 		`uWS.SHARED_COMPRESSOR or uWS.DEDICATED_COMPRESSOR_4KB) - got ${describeValue(value)} (${typeof value}). ` +
 		`Any other truthy value would silently enable SHARED_COMPRESSOR - including '0' or 'false' ` +
-		`from an environment variable, which would turn compression ON.`
+		`from an environment variable, which would turn compression ON - and values above 32 bits wrap in native uWS.`
 	);
 }
 
@@ -575,6 +575,30 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 	assertProtectionPosture(bag, 'protection', surfaceFor('protection'));
 	assertAllowedOrigins(bag, 'allowedOrigins', surfaceFor('allowedOrigins'));
 	assertCompression(bag, 'compression', surfaceFor('compression'));
+	assertRestrictiveBoolean(bag, 'closeOnBackpressureLimit', surfaceFor('closeOnBackpressureLimit'));
+	assertRestrictiveBoolean(bag, 'sendPingsAutomatically', surfaceFor('sendPingsAutomatically'));
+	// uWS stores maxBackpressure in a fixed-width 32-bit integer and reads 0 as
+	// unlimited buffering, so 2**32 would silently wrap to unlimited and 2**32 + 1
+	// to a 1-byte cap.
+	assertProtectiveNumber(bag, 'maxBackpressure', surfaceFor('maxBackpressure'), {
+		allowZero: false,
+		ceiling: 0x7fffffff,
+		zeroMeans:
+			'uWS reads 0 as UNLIMITED buffering, the opposite of what it looks like: measured ' +
+			'against the real binary, a slow client buffered 99.75 MB at 0 against 1.00 MB at ' +
+			'the default. One slow reader would grow the worker without bound.'
+	});
+	// Bounded wait before a backpressured closing socket is forcefully terminated.
+	// Stored in a Node timer (signed 32-bit ms) and must be positive so a zero
+	// setting does not silently drop backpressured close frames.
+	assertProtectiveNumber(bag, 'closeDrainTimeoutMs', surfaceFor('closeDrainTimeoutMs'), {
+		allowZero: false,
+		ceiling: MAX_TIMER_INTERVAL_MS,
+		zeroMeans:
+			'A zero close-drain timeout leaves no window for a backpressured socket to flush its ' +
+			'close frame. Raise the timeout (default 5000 ms) instead.'
+	});
+	assertIdleTimeout(bag?.idleTimeout, surfaceFor('idleTimeout'));
 	// The observability timers are read as `value > 0` at runtime, and every
 	// comparison against a non-number is false - so a misshaped interval does
 	// not fall back to its default, it silently disables the auditor or
@@ -586,21 +610,6 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 	assertPressureSection(bag, 'pressure', surfaceFor('pressure'));
 	assertUpgradeAdmissionCeilings(bag, 'upgradeAdmission', surfaceFor('upgradeAdmission'));
 	assertEgressSection(bag, 'egress', surfaceFor('egress'));
-}
-
-/**
- * Validate the close timer on production and test servers.
- * @param {Record<string, any> | null | undefined} bag
- * @param {string} surface
- */
-export function assertCloseDrainTimeout(bag, surface) {
-	assertProtectiveNumber(bag, 'closeDrainTimeoutMs', surface, {
-		allowZero: false,
-		ceiling: MAX_TIMER_INTERVAL_MS,
-		zeroMeans:
-			'A zero close-drain timeout leaves no window for a backpressured socket to flush its ' +
-			'close frame. Raise the timeout (default 5000 ms) instead.'
-	});
 }
 
 /**
@@ -712,4 +721,15 @@ export function describeUnknownOptionKeys(bag, known, fallbackSuggestion) {
 		const suggestion = suggestOptionKey(key, known) ?? fallbackSuggestion?.(key) ?? null;
 		return suggestion === null ? key : `${key} (did you mean '${suggestion}'?)`;
 	});
+}
+
+/** Validate the seconds accepted by native WebSocket route registration.
+ * @param {number | null | undefined} value
+ * @param {string} surface
+ */
+export function assertIdleTimeout(value, surface) {
+	if (value == null || value === 0) return;
+	if (!Number.isInteger(value) || value < 8 || value > 960) {
+		throw new RangeError(surface + ' must be a number: 0 to disable the idle timeout, or whole seconds from 8 through 960 inclusive.');
+	}
 }
