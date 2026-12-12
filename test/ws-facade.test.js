@@ -4,7 +4,8 @@
 // depend on.
 
 import { describe, expect, it, vi } from 'vitest';
-import { wrapWebSocket, CLOSED_MESSAGE } from '../src/runtime/handler/ws-facade.js';
+import { Sender } from 'ws';
+import { publishShared, wrapWebSocket, CLOSED_MESSAGE } from '../src/runtime/handler/ws-facade.js';
 import { registerSocket, unregisterSocket } from '../src/runtime/handler/topic-registry.js';
 import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
 
@@ -186,5 +187,91 @@ describe('address encoding', () => {
 		expect(new Uint8Array(facade.getRemoteAddress()).byteLength).toBe(16);
 		expect(new TextDecoder().decode(facade.getRemoteAddressAsText())).toBe('2001:db8::1');
 		unregisterSocket(raw);
+	});
+});
+
+describe('immediate publication writes', () => {
+	function recipient(options) {
+		const raw = fakeRawWs();
+		raw.extensions = '';
+		raw._socket.writable = true;
+		raw._sender = {
+			_state: 0,
+			_firstFragment: true,
+			sendFrame(parts, done) { raw.sent.push(parts); raw._cb = done; }
+		};
+		const facade = facadeFor(raw, options);
+		unregisterSocket(raw);
+		return { raw, facade };
+	}
+
+	it.each([0, 1, 125, 126, 65535, 65536])('writes one shared server frame for %i bytes', (size) => {
+		const message = Buffer.alloc(size, 0x7f);
+		const expected = Buffer.concat(Sender.frame(message, { fin: true, opcode: 2, mask: false }));
+		const publication = { frame: null };
+		for (let i = 0; i < 2; i++) {
+			const { raw, facade } = recipient();
+			expect(publishShared(facade, message, true, false, publication)).toBe(1);
+			expect(raw.sent).toHaveLength(1);
+			expect(raw.sent[0]).toHaveLength(1);
+			expect(raw.sent[0][0]).toBe(publication.frame);
+			expect(publication.frame.equals(expected)).toBe(true);
+		}
+	});
+
+	it('counts UTF-8 bytes at the extended-length boundary', () => {
+		const { raw, facade } = recipient();
+		const message = '\u00e9'.repeat(63);
+		expect(publishShared(facade, message, false, false, {})).toBe(1);
+		expect(raw.sent[0][0]).toEqual(Buffer.concat(Sender.frame(message, { fin: true, opcode: 1, mask: false })));
+	});
+
+	it('preserves decorated sends and leaves busy or extended senders to ws', () => {
+		const publication = { frame: null };
+		for (const change of [
+			(raw) => { raw._sender._state = 1; },
+			(raw) => { raw._sender._firstFragment = false; },
+			(raw) => { raw._sender = undefined; },
+			(raw) => { raw._sender.sendFrame = undefined; },
+			(raw) => { raw._socket.writable = false; },
+			(raw) => { raw.extensions = 'permessage-deflate'; }
+		]) {
+			const { raw, facade } = recipient();
+			change(raw);
+			expect(publishShared(facade, 'same', false, false, publication)).toBe(1);
+			expect(raw.sent).toEqual(['same']);
+		}
+		const compressed = recipient({ compressionEnabled: true });
+		expect(publishShared(compressed.facade, 'same', false, true, publication)).toBe(1);
+		expect(compressed.raw.sent).toEqual(['same']);
+		const decorated = recipient();
+		decorated.facade.send = vi.fn(() => 2);
+		expect(publishShared(decorated.facade, 'same', false, false, publication)).toBe(2);
+		expect(decorated.facade.send).toHaveBeenCalledExactlyOnceWith('same', false, false);
+		expect(publication.frame).toBeNull();
+	});
+
+	it('reports actual transport pressure and applies the ceiling per recipient', () => {
+		const onDrain = vi.fn(), onDrop = vi.fn();
+		const publication = { frame: null };
+		const { raw, facade } = recipient({ onDrain, onDrop });
+		raw._sender.sendFrame = (parts, done) => {
+			raw.bufferedAmount = 1024;
+			raw._cb = done;
+		};
+		expect(publishShared(facade, 'same', false, false, publication)).toBe(0);
+		expect(facade.getBufferedAmount()).toBe(1024);
+		expect(publishShared(facade, 'same', false, false, publication)).toBe(2);
+		expect(onDrop).toHaveBeenCalledExactlyOnceWith(4);
+		expect(onDrain).not.toHaveBeenCalled();
+		raw.bufferedAmount = 0;
+		raw._cb();
+		raw._cb();
+		expect(onDrain).toHaveBeenCalledOnce();
+		expect(publishShared(recipient().facade, 'same', false, false, publication)).toBe(1);
+		const slow = recipient({ closeOnBackpressureLimit: true });
+		slow.raw.bufferedAmount = 1024;
+		expect(publishShared(slow.facade, 'same', false, false, publication)).toBe(2);
+		expect(slow.raw.terminated).toBe(true);
 	});
 });

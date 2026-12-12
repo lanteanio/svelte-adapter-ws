@@ -327,6 +327,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Uncompressed topic broadcasts prepare one complete WebSocket frame for
+  subscribers receiving identical bytes. Each eligible socket writes it
+  immediately. A decorated send, a pending fragment or an active delivery
+  policy keeps the regular send path. Buffer limits and drain notifications
+  still follow each connection's actual write queue.
+
 - SSR `getClientAddress()`, authentication, upgrades and the default
   `userData.remoteAddress` now report the same client IP in production,
   in `vite dev` and on the test server wherever those APIs are available.

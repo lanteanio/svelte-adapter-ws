@@ -16,6 +16,48 @@ import { applicationCloseReason } from '../utils/close-frame.js';
 import { observeWsDrain } from './ws-drain-observer.js';
 
 const OPEN = 1;
+// Keep the internal write path off the public socket. If an app wrapped
+// send(), it still receives each publication with its original arguments.
+const sharedWriters = new WeakMap();
+
+/**
+ * Frame one final, unmasked server message. The header and payload go to
+ * Node in one write, with no pending flush or extra backpressure accounting.
+ * @param {string | Buffer} payload
+ * @param {boolean} binary
+ */
+function encodeFrame(payload, binary) {
+	const size = typeof payload === 'string' ? Buffer.byteLength(payload) : payload.byteLength;
+	const prefix = size < 126 ? 2 : size <= 65535 ? 4 : 10;
+	const frame = Buffer.allocUnsafe(prefix + size);
+	frame[0] = binary ? 0x82 : 0x81;
+	if (prefix === 2) frame[1] = size;
+	else if (prefix === 4) {
+		frame[1] = 126;
+		frame.writeUInt16BE(size, 2);
+	} else {
+		frame[1] = 127;
+		frame[2] = frame[3] = 0;
+		frame.writeUIntBE(size, 4, 6);
+	}
+	if (typeof payload === 'string') frame.write(payload, prefix);
+	else frame.set(payload, prefix);
+	return frame;
+}
+
+/**
+ * A publication is private to one synchronous fan-out of identical bytes.
+ * @param {any} facade
+ * @param {string | Uint8Array} message
+ * @param {boolean} binary
+ * @param {boolean} compress
+ * @param {{ frame: Buffer | null } | null} publication
+ */
+export function publishShared(facade, message, binary, compress, publication) {
+	const writer = publication && sharedWriters.get(facade);
+	if (writer && facade.send === writer.original) return writer.write(message, binary, compress, publication);
+	return facade.send(message, binary, compress);
+}
 
 const CLOSED_MESSAGE = 'Invalid access of closed WebSocket';
 
@@ -57,6 +99,45 @@ export function wrapWebSocket(rawWs, userData, opts) {
 	const onFlushed = drain.check;
 	rawWs.once?.('close', drain.cancel);
 
+	function write(message, isBinary, compress, publication) {
+		if (rawWs.readyState !== OPEN) throwClosed();
+		const bufferedBefore = rawWs.bufferedAmount;
+		if (bufferedBefore >= opts.maxBackpressure) {
+			// Past the ceiling: the frame is shed, exactly as the native
+			// tier sheds it. `closeOnBackpressureLimit` trades the shed for
+			// a bounded-recovery close of the chronically slow consumer.
+			const size = typeof message === 'string' ? Buffer.byteLength(message) : message.byteLength;
+			opts.onDrop?.(size);
+			if (opts.closeOnBackpressureLimit) {
+				// Abrupt close, matching the native tier's forcible close of
+				// a consumer pinned over the limit.
+				rawWs.terminate();
+			}
+			return 2;
+		}
+		const payload = typeof message === 'string' ? message : socketPayload(message);
+		// ws 8 sends one-element frame lists immediately. Only an idle sender
+		// can take this path. Leave fragment state, compression and queueing
+		// to ws, and fall back when its internal shape differs.
+		const sender = /** @type {any} */ (rawWs)._sender;
+		if (publication && !opts.compressionEnabled && rawWs.extensions === '' &&
+			sender?._state === 0 && sender._firstFragment && /** @type {any} */ (rawWs)._socket?.writable &&
+			typeof sender.sendFrame === 'function') {
+			sender.sendFrame([publication.frame ??= encodeFrame(payload, isBinary)], onFlushed);
+		} else if (opts.compressionEnabled) {
+			rawWs.send(payload, isBinary
+				? (compress === true ? SEND_BINARY_COMPRESS : SEND_BINARY_NO_COMPRESS)
+				: (compress === true ? SEND_TEXT_COMPRESS : SEND_TEXT_NO_COMPRESS), onFlushed);
+		} else {
+			rawWs.send(payload, isBinary ? SEND_BINARY : SEND_TEXT, onFlushed);
+		}
+		if (rawWs.bufferedAmount > 0) {
+			drain.noteWritePressure();
+			return 0;
+		}
+		return 1;
+	}
+
 	const facade = {
 		/**
 		 * @param {string | ArrayBuffer | Uint8Array | Buffer} message
@@ -65,34 +146,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		 * @returns {number} 0 | 1 | 2
 		 */
 		send(message, isBinary = false, compress = false) {
-			if (rawWs.readyState !== OPEN) throwClosed();
-			const bufferedBefore = rawWs.bufferedAmount;
-			if (bufferedBefore >= opts.maxBackpressure) {
-				// Past the ceiling: the frame is shed, exactly as the native
-				// tier sheds it. `closeOnBackpressureLimit` trades the shed for
-				// a bounded-recovery close of the chronically slow consumer.
-				const size = typeof message === 'string' ? Buffer.byteLength(message) : message.byteLength;
-				opts.onDrop?.(size);
-				if (opts.closeOnBackpressureLimit) {
-					// Abrupt close, matching the native tier's forcible close of
-					// a consumer pinned over the limit.
-					rawWs.terminate();
-				}
-				return 2;
-			}
-			const payload = typeof message === 'string' ? message : socketPayload(message);
-			if (opts.compressionEnabled) {
-				rawWs.send(payload, isBinary
-					? (compress === true ? SEND_BINARY_COMPRESS : SEND_BINARY_NO_COMPRESS)
-					: (compress === true ? SEND_TEXT_COMPRESS : SEND_TEXT_NO_COMPRESS), onFlushed);
-			} else {
-				rawWs.send(payload, isBinary ? SEND_BINARY : SEND_TEXT, onFlushed);
-			}
-			if (rawWs.bufferedAmount > 0) {
-				drain.noteWritePressure();
-				return 0;
-			}
-			return 1;
+			return write(message, isBinary, compress, null);
 		},
 
 		close() {
@@ -246,6 +300,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		_raw: rawWs
 	};
 
+	sharedWriters.set(facade, { original: facade.send, write });
 	return facade;
 }
 

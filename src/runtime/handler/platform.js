@@ -96,6 +96,7 @@ export function resolveSharedTopicOnSubscribe(topic) {
 const PUBLISH_PREPARED = Symbol();
 const WIRE_BATCH_PREPARED = Symbol();
 import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameCompact, prepareGamePublish, assertGameLaneClusterSafe, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt } from './game-ingress.js';
+import { publishShared } from './ws-facade.js';
 import { allSockets, numSubscribers, socketHolds, subscribersOf, topicRegistryVersion } from './topic-registry.js';
 import { WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS, wsDebug } from './config.js';
 import { bumpOut } from './conn-stats.js';
@@ -266,6 +267,7 @@ function fanOutCohort(cohort, frame, binary, compress, logicalTopic = null) {
 	let sent = false;
 	let refused = false;
 	let cache = null;
+	const shared = subscribers.size > 1 ? { frame: null } : null;
 	for (const rawWs of subscribers) {
 		if (rawWs.readyState !== OPEN) continue;
 		const facade = wsWrappers.get(rawWs);
@@ -273,7 +275,7 @@ function fanOutCohort(cohort, frame, binary, compress, logicalTopic = null) {
 		try {
 			const status = deliveryAuthorizationArmed
 				? deliveryAuthorization.send(facade, frame, binary, compress, logicalTopic, cache ??= deliveryAuthorization.cache())
-				: facade.send(frame, binary, compress);
+				: publishShared(facade, frame, binary, compress, shared);
 			if (status !== 2) sent = true;
 			else refused = true;
 		} catch {
@@ -315,6 +317,7 @@ function fanOut(topic, envelope, excludeWs, compress) {
 		let sent = false;
 		let refused = false;
 		let cache = null;
+		const shared = subscribers.size > 1 ? { frame: null } : null;
 		for (const rawWs of subscribers) {
 			if (rawWs.readyState !== OPEN) continue;
 			const facade = wsWrappers.get(rawWs);
@@ -323,7 +326,7 @@ function fanOut(topic, envelope, excludeWs, compress) {
 			try {
 				const status = deliveryAuthorizationArmed
 					? deliveryAuthorization.send(facade, envelope, false, compress, null, cache ??= deliveryAuthorization.cache())
-					: facade.send(envelope, false, compress);
+					: publishShared(facade, envelope, false, compress, shared);
 				if (status !== 2) sent = true;
 				else refused = true;
 			} catch {
@@ -340,6 +343,7 @@ function fanOutTopic(subscribers, envelope, compress) {
 		let sent = false;
 		let refused = false;
 		let cache = null;
+		const shared = subscribers.size > 1 ? { frame: null } : null;
 		for (const rawWs of subscribers) {
 			if (rawWs.readyState !== OPEN) continue;
 			const facade = wsWrappers.get(rawWs);
@@ -347,7 +351,7 @@ function fanOutTopic(subscribers, envelope, compress) {
 			try {
 				const status = deliveryAuthorizationArmed
 					? deliveryAuthorization.send(facade, envelope, false, compress, null, cache ??= deliveryAuthorization.cache())
-					: facade.send(envelope, false, compress);
+					: publishShared(facade, envelope, false, compress, shared);
 				if (status !== 2) sent = true;
 				else refused = true;
 			} catch {

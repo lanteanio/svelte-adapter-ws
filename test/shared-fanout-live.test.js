@@ -94,11 +94,11 @@ beforeAll(async () => {
 		wsHandlerSource: WS_HANDLER
 	});
 	rt = await bootRuntime(payload);
-});
+}, 60000);
 
 afterAll(async () => {
-	await rt.close();
-	payload.cleanup();
+	await rt?.close();
+	payload?.cleanup();
 });
 
 const dec = new TextDecoder();
@@ -459,3 +459,44 @@ it('delivers JSON on the receiving worker while every shared-topic slot is occup
 		client.close();
 	}
 });
+
+it('keeps ordinary and epoch-stamped frames separate across successive shared publications', async () => {
+	const topic = 'shared.generations';
+	const clients = [];
+	const wire = {
+		capability: CAP, schemaVersion: 1, shared: true,
+		encode(event, data) { return new TextEncoder().encode(JSON.stringify({ event, data })); }
+	};
+	try {
+		// Two peers of each spelling exercise all four shared fan-outs.
+		for (const binary of [true, false]) {
+			for (const modern of [true, false]) {
+				const caps = [...(binary ? [CAP] : []), ...(modern ? ['seq.epoch:1'] : [])];
+				for (let n = 0; n < 2; n++) {
+					const client = connect();
+					clients.push({ client, binary, modern });
+					await client.open();
+					if (caps.length) client.send({ type: 'hello', caps });
+					client.send({ type: 'subscribe', topic, ref: 1 });
+					await client.next(f => f.json?.type === 'subscribed' && f.json.topic === topic);
+				}
+			}
+		}
+		for (const seq of [1, 2]) {
+			expect(rt.handler.platform.publishWire(topic, 'update', { tick: seq }, wire, { seq, epoch: 41 + seq })).toBe(true);
+		}
+		await Promise.all(clients.map(async ({ client, binary, modern }) => {
+			await client.next(f => binary ? f.binary && parseBinaryFrame(f.binary)?.seq === 2 : f.json?.seq === 2);
+			const frames = binary ? client.binaries() : client.envelopes(topic, 'update');
+			expect(frames).toHaveLength(2);
+			for (const [i, frame] of frames.entries()) {
+				expect(frame.seq).toBe(i + 1);
+				expect(frame.epoch).toBe(modern ? 42 + i : undefined);
+				expect(binary ? decodePayload(frame.payload).data : frame.data).toEqual({ tick: i + 1 });
+			}
+			expect(binary ? client.envelopes(topic, 'update') : client.binaries()).toEqual([]);
+		}));
+	} finally {
+		for (const { client } of clients) client.close();
+	}
+}, 30000);

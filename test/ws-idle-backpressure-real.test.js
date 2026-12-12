@@ -7,7 +7,7 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 
 const SUCCESS = 1;
@@ -121,6 +121,68 @@ describe('send results for clients that keep up', () => {
 		expect(clients[0].readyState).toBe(WebSocket.OPEN);
 		expect(await delivered).toBe(count);
 	}, 30000);
+
+	it('submits one identical complete frame per idle peer before publish returns', async () => {
+		const sockets = handler.peers.map((peer) => peer._raw._socket);
+		const writes = sockets.map((socket) => vi.spyOn(socket, 'write'));
+		try {
+			const delivered = clients.map((client) => receive(client, 1, (text) => text.includes('"event":"instant"')));
+			expect(runtime.handler.platform.publish('board', 'instant', { id: 1 })).toBe(true);
+			const frame = writes[0].mock.calls[0][0];
+			expect(Buffer.isBuffer(frame)).toBe(true);
+			expect(frame[0]).toBe(0x81);
+			for (const write of writes) {
+				expect(write).toHaveBeenCalledOnce();
+				expect(write.mock.calls[0][0]).toBe(frame);
+			}
+			await Promise.all(delivered);
+		} finally {
+			for (const write of writes) write.mockRestore();
+		}
+	});
+
+	it('passes a decorated send the original three arguments while other peers share a frame', async () => {
+		const peer = handler.peers[0];
+		const original = peer.send;
+		const seen = [];
+		peer.send = function (...args) {
+			seen.push(args);
+			return original.apply(this, args);
+		};
+		try {
+			const delivered = clients.map((client) => receive(client, 1, (text) => text.includes('"event":"decorated"')));
+			expect(runtime.handler.platform.publish('board', 'decorated', { id: 2 })).toBe(true);
+			expect(seen).toEqual([[expect.stringContaining('"event":"decorated"'), false, false]]);
+			await Promise.all(delivered);
+		} finally {
+			peer.send = original;
+		}
+	});
+
+	it.each(['graceful', 'forced'])('keeps publication order through a same-turn %s close', async (mode) => {
+		const client = new WebSocket('ws://127.0.0.1:' + runtime.port + '/ws');
+		try {
+			await once(client, 'message');
+			client.send(JSON.stringify({ type: 'subscribe', topic: 'board', ref: 1 }));
+			const [confirmation] = await once(client, 'message');
+			expect(JSON.parse(String(confirmation)).type).toBe('subscribed');
+			const peer = handler.peers.at(-1);
+			const received = [];
+			const closed = once(client, 'close');
+			client.on('message', (raw) => received.push(JSON.parse(String(raw)).event));
+			const platform = runtime.handler.platform;
+			expect(platform.publish('board', 'first', {})).toBe(true);
+			expect(peer.send('{"event":"direct"}')).toBe(SUCCESS);
+			expect(platform.publish('board', 'last', {})).toBe(true);
+			if (mode === 'graceful') peer.end(1000);
+			else peer.close();
+			const [code] = await closed;
+			expect(code).toBe(mode === 'graceful' ? 1000 : 1006);
+			expect(received).toEqual(['first', 'direct', 'last']);
+		} finally {
+			client.terminate();
+		}
+	});
 
 	it('hands an authorized backlog to an idle socket in one pass without drainage', async () => {
 		const platform = runtime.handler.platform;
