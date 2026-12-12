@@ -248,7 +248,7 @@ describe('a body let go of after an await is drained, and the connection reaches
 	});
 });
 
-it('resumes a paused SSR upload on cancellation and serves another request on the connection', async () => {
+it.each(['pipelined', 'after the answer'])('resumes a paused SSR upload on cancellation and serves the next request (%s)', async (mode) => {
 	const big = 'y'.repeat(200000);
 	const slot = Symbol.for('test.body-cancel.paused');
 	const paused = Promise.withResolvers();
@@ -256,11 +256,10 @@ it('resumes a paused SSR upload on cancellation and serves another request on th
 	const observePause = req => req.once('pause', paused.resolve);
 	built.rt.handler.server.prependOnceListener('request', observePause);
 	try {
-		// Send the whole upload so the body queue fills. Issue the next request
-		// only after the first answers; an earlier pipelined request has its
-		// own connection-close policy when the handler is still running.
+		// The upload fills the body queue in both cases. Pipeline the follower
+		// in the same write or send it as soon as the first response arrives.
 		const statuses = await withFollower(built.rt.port, 'POST /?mode=cancel-on-pause HTTP/1.1', big,
-			{ bytesBeforeAnswer: big.length });
+			mode === 'pipelined' ? {} : { bytesBeforeAnswer: big.length });
 		expect(statuses).toEqual(['200', '200']);
 		expect(escaped.splice(0), 'nothing escaped the request listener').toEqual([]);
 	} finally {

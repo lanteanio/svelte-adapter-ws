@@ -159,7 +159,22 @@ beforeAll(async () => {
 	].join('\n'));
 	// adapt() reads package.json, the out path and hook candidates from cwd.
 	process.chdir(appDir);
-	const instance = adapter({ out, websocket: {}, tracing: './tracing-fixture.js',
+	// Exercise the esbuild fallback with a legal env key that cannot be
+	// exported as a JS binding, and a comment ending inside WS_OPTIONS.
+	writeFileSync('.env.production', 'class=private-fixture\nWS_BUILD_LABEL=fallback-ok\n');
+	writeFileSync('hooks.ws.js', [
+		"import { WS_BUILD_LABEL } from '$env/static/private';",
+		'export function authenticate() { return new Response(WS_BUILD_LABEL); }'
+	].join('\n'));
+	const template = '<!doctype html><html lang="en" dir="ltr"><head><meta charset="utf-8"><title>Please wait</title>' +
+		'<style>/* capacity */\u2028\u2029</style></head><body><main><h1>Please wait</h1>' +
+		'<p role="status" aria-live="polite" aria-atomic="true">Waiting</p>' +
+		'<form method="get"><button type="submit">Try again</button></form></main></body></html>';
+	const websocket = {
+		handler: './hooks.ws.js',
+		upgradeAdmission: { maxConcurrent: 4, waitingRoom: { template } }
+	};
+	const instance = adapter({ out, websocket, tracing: './tracing-fixture.js',
 		staticHeaders: { ['__proto__']: 'configured', 'x-template': 'text/*/plain' } });
 	await instance.adapt(makeBuilder());
 	process.chdir(originalCwd);
@@ -214,6 +229,17 @@ it('gives each emulated Kit request its own request ID and the dev platform', ()
 });
 
 describe('adapter build output', () => {
+	it('boots a template containing a CSS comment and serves the private static env fallback', async () => {
+		expect(warnings).toContain('[adapter-ws] Skipping reserved environment key "class" in $env/static/private.');
+		expect(warnings.join(' ')).not.toContain('private-fixture');
+		const response = await fetch(`http://127.0.0.1:${port}/__ws/auth`, {
+			method: 'POST',
+			headers: { 'x-requested-with': 'XMLHttpRequest', origin: 'http://127.0.0.1' }
+		});
+		expect(response.status).toBe(200);
+		expect(await response.text()).toBe('fallback-ok');
+	});
+
 	it('emits the complete server tree', () => {
 		for (const rel of [
 			'index.js', 'handler.js',
