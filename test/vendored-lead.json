@@ -28,7 +28,7 @@
 		"test/static-date-header-real.test.js": "7106fe8",
 		"test/static-future-mtime-real.test.js": "7106fe8",
 		"test/static-last-modified.test.js": "7106fe8",
-		"test/subscription-release-real.test.js": "45ba6f1",
+		"test/subscription-release-real.test.js": "9ffcf830",
 		"test/vite-subscriber-walk-real.test.js": "da9d3e2",
 		"test/smooth-drain-budget-real.test.js": "0de56868a1fe",
 		"src/subscriptions.js": "3df55988372c",
