@@ -283,7 +283,13 @@
 		]
 	},
 	{
-		"file": "src/plugins/presence/codec.js"
+		"file": "src/plugins/presence/codec.js",
+		"adaptations": [
+			{
+				"lead": "const fields = JSON.parse(JSON.stringify(updates));",
+				"ours": "const json = JSON.stringify(updates);\n\t\t\t\t\t// JSON preserves lone surrogates in both keys and values. UTF-8\n\t\t\t\t\t// would replace them and could merge two different keys.\n\t\t\t\t\tif (json === undefined || /(?:^|[^\\\\])(?:\\\\\\\\)*\\\\ud[89a-f][0-9a-f]{2}/.test(json)) return null;\n\t\t\t\t\tconst fields = JSON.parse(json);"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/presence/server.d.ts",

@@ -34,6 +34,18 @@ Static and prerendered files now use content-based ETags. If a client
 relies on `Last-Modified`, set [`staticLastModified: true`](./docs/configuration.md#static-file-revalidation)
 in the adapter options.
 
+### Update the browser bundle before switching servers
+
+Roll out the updated browser client first if an earlier prerelease is still in
+use. A replay cursor from a previous server generation now receives a
+`rehydrate` reply. An older client can keep waiting for `end` and miss live
+messages. Reload open tabs to pick up the new client.
+
+Binary presence now carries field changes with joins and leaves. An older
+client can advertise `presence.protocol:1` and still ignore the entire update.
+Keep `createPresence({ binary: false })` on the server until those clients have
+reloaded, then enable binary delivery again.
+
 ### Update Smooth clients and servers together
 
 The binary layouts of Smooth acknowledgements, entity updates and CellSnap
