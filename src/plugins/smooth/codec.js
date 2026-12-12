@@ -684,6 +684,9 @@ function writeDeltaBody(w, bw, dict, key, s, plan, numBuf, litBuf, remBuf) {
 	return numCount > 0;
 }
 
+/** @type {ByteWriter | undefined} */
+let sparePositionAck;
+
 /**
  * Write the `OP_ACK` header: `[OP_ACK][ackFlags][id][t]`.
  *
@@ -726,9 +729,10 @@ export function canEncodeSmooth(event, data) {
 			}
 			case 'ack': {
 				const d = /** @type {any} */ (data);
-				if (!d || typeof d.id !== 'number' || !Number.isSafeInteger(d.id) || d.id < 0) return false;
-				if (typeof d.t !== 'number' || !Number.isFinite(d.t) || d.t < 0) return false;
-				return Number.isSafeInteger(Math.floor(d.t));
+				const id = d?.id;
+				if (!Number.isSafeInteger(id) || id < 0) return false;
+				const time = d.t;
+				return Number.isFinite(time) && time >= 0 && Number.isSafeInteger(Math.floor(time));
 			}
 			case 'remove':
 				return Boolean(data) && typeof /** @type {any} */ (data).key === 'string';
@@ -999,18 +1003,20 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 				}
 			}
 			case 'ack': {
-				if (!data || typeof data.id !== 'number' || !Number.isSafeInteger(data.id) || data.id < 0) return null;
+				const id = data?.id;
+				if (!Number.isSafeInteger(id) || id < 0) return null;
 				// A missing or invalid stamp declines to JSON (where the field
 				// is simply absent and the client skips the clock sample) -
 				// coercing it would seed binary clients' clock estimators with
 				// a bogus epoch the JSON form never carries.
-				if (typeof data.t !== 'number' || !Number.isFinite(data.t) || data.t < 0) return null;
-				const t = Math.floor(data.t);
+				const time = data.t;
+				if (!Number.isFinite(time) || time < 0) return null;
+				const t = Math.floor(time);
 				if (!Number.isSafeInteger(t)) return null;
 				const s = data.state;
 				// OP_ACK: delta-coded id & t + sub-ops XY/JSON/VALUE/DELTA/BINARY.
 				// Everything that can fail or decline runs BEFORE mutating dict state.
-				const idDelta = dict.lastAckId >= 0 && data.id >= dict.lastAckId && Number.isSafeInteger(data.id - dict.lastAckId);
+				const idDelta = dict.lastAckId >= 0 && id >= dict.lastAckId && Number.isSafeInteger(id - dict.lastAckId);
 				const tDelta = dict.lastAckT !== null && Number.isSafeInteger(t - dict.lastAckT) && Math.abs(t - dict.lastAckT) <= MAX_ZIGZAG_DELTA;
 				if (typeof encodeBinary === 'function' && s !== undefined) {
 					const bin = encodeBinary(s);
@@ -1018,10 +1024,10 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						if (bin.byteLength > MAX_BINARY_STATE_BYTES) return null;
 						if (bin.byteLength > 0) {
 							const w = scratch ?? new ByteWriter(16 + bin.byteLength);
-							writeAckHeader(w, ACK_SUB_BINARY, data.id, t, idDelta, tDelta, dict);
+							writeAckHeader(w, ACK_SUB_BINARY, id, t, idDelta, tDelta, dict);
 							w.varint(bin.byteLength);
 							w.bytes(bin);
-							dict.lastAckId = data.id;
+							dict.lastAckId = id;
 							dict.lastAckT = t;
 							return w.take();
 						}
@@ -1029,13 +1035,22 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 				}
 				const xy = readXY(s);
 				if (xy) {
-					const w = scratch ?? new ByteWriter(20);
-					writeAckHeader(w, ACK_SUB_XY, data.id, t, idDelta, tDelta, dict);
+					// Take the spare out of circulation before a nested encode can
+					// borrow it. Two tags, two safe-integer varints and two floats
+					// fit in 26 bytes. A caller-owned writer stays with the caller.
+					const w = scratch ?? sparePositionAck ?? new ByteWriter(26);
+					if (!scratch) sparePositionAck = undefined;
+					writeAckHeader(w, ACK_SUB_XY, id, t, idDelta, tDelta, dict);
 					w.f32(xy.x);
 					w.f32(xy.y);
-					dict.lastAckId = data.id;
+					dict.lastAckId = id;
 					dict.lastAckT = t;
-					return w.take();
+					const frame = w.take();
+					if (!scratch) {
+						w.len = 0;
+						sparePositionAck = w;
+					}
+					return frame;
 				}
 				if (s !== null && typeof s === 'object' && !Array.isArray(s)) {
 					const reuse = !dict._planning && dict._numBuf !== undefined;
@@ -1055,7 +1070,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						if (planned) {
 							dict.fields.beginFrame();
 							const w = scratch ?? new ByteWriter(32);
-							writeAckHeader(w, ACK_SUB_DELTA, data.id, t, idDelta, tDelta, dict);
+							writeAckHeader(w, ACK_SUB_DELTA, id, t, idDelta, tDelta, dict);
 							w.u8(plan.same ? 1 : 0);
 							/** @type {string[]} */
 							let numList;
@@ -1110,7 +1125,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 								dict.ackLastNum = savedNum;
 							}
 							dict.ackBaseline = { state: s, count: plan.fieldCount };
-							dict.lastAckId = data.id;
+							dict.lastAckId = id;
 							dict.lastAckT = t;
 							return w.take();
 						}
@@ -1130,9 +1145,9 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					const start = w.len;
 					const nodes = w.valueNodes;
 					try {
-						writeAckHeader(w, ACK_SUB_VALUE, data.id, t, idDelta, tDelta, dict);
+						writeAckHeader(w, ACK_SUB_VALUE, id, t, idDelta, tDelta, dict);
 						writeValue(w, s === undefined ? null : s, true);
-						dict.lastAckId = data.id;
+						dict.lastAckId = id;
 						dict.lastAckT = t;
 						return w.take();
 					} catch {
@@ -1144,9 +1159,9 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 				const json = stringifyState('state', s === undefined ? null : s);
 				if (typeof json !== 'string') return null;
 				const w = scratch ?? new ByteWriter(24 + json.length);
-				writeAckHeader(w, ACK_SUB_JSON, data.id, t, idDelta, tDelta, dict);
+				writeAckHeader(w, ACK_SUB_JSON, id, t, idDelta, tDelta, dict);
 				w.str(json);
-				dict.lastAckId = data.id;
+				dict.lastAckId = id;
 				dict.lastAckT = t;
 				return w.take();
 			}

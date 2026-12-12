@@ -64,3 +64,42 @@ describe('Smooth row identities', () => {
 		expect(send('update', row)).toEqual(row);
 	});
 });
+
+describe('Smooth acknowledgement headers', () => {
+	it.each([{ x: 1, y: 2 }, { health: 42 }, ['ready']])('uses the original id and timestamp for state %j', (state) => {
+		const enc = new SmoothEncodeDict(() => 10);
+		const dec = new SmoothDecodeDict();
+		let ids = 0;
+		let stamps = 0;
+		const frame = encodeSmooth('ack', {
+			get id() { return ++ids; },
+			get t() { return ++stamps * 10; },
+			state
+		}, enc);
+		expect(decodeSmooth(frame, dec, 1).data).toEqual({ id: 1, t: 10, state });
+		expect([ids, stamps]).toEqual([1, 1]);
+		const next = { id: 2, t: 20, state };
+		expect(decodeSmooth(encodeSmooth('ack', next, enc), dec, 1).data).toEqual(next);
+	});
+
+	it('keeps position frames independent through nested and later writes', () => {
+		const enc = new SmoothEncodeDict(() => 10);
+		const first = { id: 1, t: 10, state: { x: 1, y: 2 } };
+		const second = { id: 2, t: 20, state: { x: -3, y: 5 } };
+		let nested;
+		let stamp = null;
+		Object.defineProperty(enc, 'lastAckT', {
+			get() { return stamp; },
+			set(value) {
+				stamp = value;
+				nested = encodeSmooth('ack', second, new SmoothEncodeDict(() => 20));
+			}
+		});
+		const frame = encodeSmooth('ack', first, enc);
+		encodeSmooth('ack', first, new SmoothEncodeDict(() => 10));
+		for (const [bytes, expected] of [[frame, first], [nested, second]]) {
+			expect(bytes.buffer.byteLength).toBe(bytes.byteLength);
+			expect(decodeSmooth(bytes, new SmoothDecodeDict(), 1).data).toEqual(expected);
+		}
+	});
+});

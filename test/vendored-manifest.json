@@ -431,6 +431,40 @@
 			{
 				"lead": "dict.baseline.delete(data.key);\n\t\t\t\tdict.slots.delete(data.key);\n\t\t\t\tdict.lastNum.delete(data.key);",
 				"ours": "dict.baseline.delete(key);\n\t\t\t\tdict.slots.delete(key);\n\t\t\t\tdict.lastNum.delete(key);"
+			},
+			{
+				"lead": "/**\n * Write the `OP_ACK` header:",
+				"ours": "/** @type {ByteWriter | undefined} */\nlet sparePositionAck;\n\n/**\n * Write the `OP_ACK` header:"
+			},
+			{
+				"lead": "if (!d || typeof d.id !== 'number' || !Number.isSafeInteger(d.id) || d.id < 0) return false;\n\t\t\t\tif (typeof d.t !== 'number' || !Number.isFinite(d.t) || d.t < 0) return false;\n\t\t\t\treturn Number.isSafeInteger(Math.floor(d.t));",
+				"ours": "const id = d?.id;\n\t\t\t\tif (!Number.isSafeInteger(id) || id < 0) return false;\n\t\t\t\tconst time = d.t;\n\t\t\t\treturn Number.isFinite(time) && time >= 0 && Number.isSafeInteger(Math.floor(time));"
+			},
+			{
+				"lead": "if (!data || typeof data.id !== 'number' || !Number.isSafeInteger(data.id) || data.id < 0) return null;",
+				"ours": "const id = data?.id;\n\t\t\t\tif (!Number.isSafeInteger(id) || id < 0) return null;"
+			},
+			{
+				"lead": "if (typeof data.t !== 'number' || !Number.isFinite(data.t) || data.t < 0) return null;\n\t\t\t\tconst t = Math.floor(data.t);",
+				"ours": "const time = data.t;\n\t\t\t\tif (!Number.isFinite(time) || time < 0) return null;\n\t\t\t\tconst t = Math.floor(time);"
+			},
+			{
+				"lead": "data.id >= dict.lastAckId && Number.isSafeInteger(data.id - dict.lastAckId)",
+				"ours": "id >= dict.lastAckId && Number.isSafeInteger(id - dict.lastAckId)"
+			},
+			{
+				"lead": ", data.id, t, idDelta,",
+				"ours": ", id, t, idDelta,",
+				"all": true
+			},
+			{
+				"lead": "dict.lastAckId = data.id;",
+				"ours": "dict.lastAckId = id;",
+				"all": true
+			},
+			{
+				"lead": "\t\t\t\t\tconst w = scratch ?? new ByteWriter(20);\n\t\t\t\t\twriteAckHeader(w, ACK_SUB_XY, id, t, idDelta, tDelta, dict);\n\t\t\t\t\tw.f32(xy.x);\n\t\t\t\t\tw.f32(xy.y);\n\t\t\t\t\tdict.lastAckId = id;\n\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\treturn w.take();",
+				"ours": "\t\t\t\t\t// Take the spare out of circulation before a nested encode can\n\t\t\t\t\t// borrow it. Two tags, two safe-integer varints and two floats\n\t\t\t\t\t// fit in 26 bytes. A caller-owned writer stays with the caller.\n\t\t\t\t\tconst w = scratch ?? sparePositionAck ?? new ByteWriter(26);\n\t\t\t\t\tif (!scratch) sparePositionAck = undefined;\n\t\t\t\t\twriteAckHeader(w, ACK_SUB_XY, id, t, idDelta, tDelta, dict);\n\t\t\t\t\tw.f32(xy.x);\n\t\t\t\t\tw.f32(xy.y);\n\t\t\t\t\tdict.lastAckId = id;\n\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\tconst frame = w.take();\n\t\t\t\t\tif (!scratch) {\n\t\t\t\t\t\tw.len = 0;\n\t\t\t\t\t\tsparePositionAck = w;\n\t\t\t\t\t}\n\t\t\t\t\treturn frame;"
 			}
 		]
 	},
