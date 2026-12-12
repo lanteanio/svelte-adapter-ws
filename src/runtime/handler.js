@@ -22,7 +22,7 @@ import { ADAPTER_ERROR_IDS, adapterConsoleLine } from './error-registry.js';
 import { base } from 'MANIFEST';
 import {
 	ssl_cert, ssl_key, is_tls, origin, xff_depth, body_size_limit,
-	protocol_header, host_header, port_header, address_header, proxy_protocol, trusted_proxies
+	protocol_header, host_header, port_header, address_header, proxy_protocol
 } from './handler/config.js';
 import { declareSingleValuedProxyHeaders } from './utils/request-headers.js';
 import { cacheDir, clientDir, prerenderedDir, paceStaticTlsWrites, _t_static } from './handler/static-assets.js';
@@ -223,7 +223,7 @@ export const server = tlsModule
 	: http.createServer({ shouldUpgradeCallback, requireHostHeader: false }, handleRequest);
 // The same routing on a node that ignores the option, before 22.21 and 24.9.
 applyShouldUpgradeCallback(server, shouldUpgradeCallback);
-installHttpReads(server, proxy_protocol, trusted_proxies);
+installHttpReads(server, proxy_protocol);
 // A stalled TLS reader holds no encrypted copy of a large static body.
 if (tlsModule) paceStaticTlsWrites(server);
 // A method node's parser refuses is answered like the ones it accepts.

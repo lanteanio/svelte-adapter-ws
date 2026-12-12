@@ -33,15 +33,9 @@ export function validProxyAddressBlock(header) {
 /**
  * @param {import('node:http').Server | import('node:https').Server} server
  * @param {boolean} [proxyProtocol]
- * @param {{ match(ip: string): boolean } | null} [trustedProxies]
  */
-export function installHttpReads(server, proxyProtocol = false, trustedProxies = null) {
+export function installHttpReads(server, proxyProtocol = false) {
 	const event = server instanceof HttpServer ? 'connection' : 'secureConnection';
-	if (proxyProtocol && trustedProxies) {
-		server.on('connection', (socket) => {
-			if (!trustedProxies.match(socket.remoteAddress || '')) socket.destroy();
-		});
-	}
 	server.on(event, proxyProtocol ? (socket) => {
 		if (!socket.destroyed) installHttpSocket(socket, true);
 	} : installHttpSocket);

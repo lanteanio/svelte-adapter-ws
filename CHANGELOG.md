@@ -276,8 +276,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and persistent connections. `PROXY_PROTOCOL=1` uses the claimed source for
   SSR, WebSocket upgrades and authentication. The listener accepts one
   bounded preamble at connection start, including LOCAL health checks and
-  extension TLVs. With `TRUSTED_PROXIES` set it closes connections from
-  peers outside the allowlist.
+  extension TLVs. Peers outside `TRUSTED_PROXIES` keep their socket address
+  and cannot select a client identity through forwarded headers.
 
 - **`event.request.signal` aborts when the client disconnects and when
   shutdown stops waiting.** The Request handed to SvelteKit, and to an

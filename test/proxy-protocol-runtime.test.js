@@ -33,11 +33,11 @@ function frame(source = '203.0.113.99', { version = 0x21, family = 0x11, length 
 	return data;
 }
 const get = (extra = '', close = true) => Buffer.from(`GET /address HTTP/1.1\r\nHost: example.test\r\n${extra}${close ? 'Connection: close\r\n' : ''}\r\n`);
-async function exchange(rt, chunks, secure = false, afterWrite) {
+async function exchange(rt, chunks, secure = false, afterWrite, timeout = 4000) {
 	return new Promise((resolve, reject) => {
 		const received = [];
 		const socket = secure ? tls.connect({ host: '127.0.0.1', port: rt.port, rejectUnauthorized: false }) : net.connect(rt.port, '127.0.0.1');
-		const timer = setTimeout(() => { socket.destroy(); reject(new Error('socket timeout')); }, 4000);
+		const timer = setTimeout(() => { socket.destroy(); reject(new Error('socket timeout')); }, timeout);
 		socket.on(secure ? 'secureConnect' : 'connect', async () => {
 			for (const chunk of chunks) {
 				socket.write(chunk);
@@ -77,10 +77,42 @@ describe('PROXY protocol on the production transport', () => {
 		const raw = await exchange(rt, [Buffer.from('\r'), Buffer.concat([Buffer.from('\n\r\n'), get()])]);
 		expect(bodies(raw)[0].ip).toBe('127.0.0.1');
 	});
-	it('closes connections from peers outside the configured proxy allowlist', async () => {
-		const rt = await boot({ PROXY_PROTOCOL: '1', TRUSTED_PROXIES: '203.0.113.0/24' });
-		expect(await exchange(rt, [])).toBe('');
+	it('uses the direct peer on unlisted connections, with or without a preamble', async () => {
+		const rt = await boot({ PROXY_PROTOCOL: '1', TRUSTED_PROXIES: '203.0.113.0/24', ADDRESS_HEADER: 'x-forwarded-for' });
+		for (const first of [frame(), Buffer.alloc(0)]) {
+			const raw = await exchange(rt, [Buffer.concat([first, get('X-Forwarded-For: 198.51.100.8\r\n')])]);
+			expect(bodies(raw).map((b) => b.ip)).toEqual(['127.0.0.1']);
+		}
 	});
+
+	it('leaves binary metadata to the HTTP parser when PROXY_PROTOCOL is off', async () => {
+		const raw = await exchange(await boot(), [Buffer.concat([frame(), get()])]);
+		expect(raw).toMatch(/^HTTP\/1\.1 (400|505) /);
+		expect(bodies(raw)).toHaveLength(0);
+	});
+
+	it.each([false, true])('does not rearm connection metadata between requests (separate reads: %s)', async (separate) => {
+		const rt = await boot({ PROXY_PROTOCOL: '1' });
+		for (const initial of [Buffer.alloc(0), frame()]) {
+			const first = Buffer.concat([initial, get('', false)]);
+			const second = Buffer.concat([frame('198.51.100.9'), get()]);
+			const raw = separate ? await exchange(rt, [first, second], false, async (chunk, socket) => {
+				if (chunk === first) await new Promise((resolve) => socket.once('data', resolve));
+			}) : await exchange(rt, [Buffer.concat([first, second])]);
+			const ips = bodies(raw).map((b) => b.ip);
+			if (separate) expect(ips).toEqual([initial.length ? '203.0.113.99' : '127.0.0.1']);
+			else expect(ips.length).toBeLessThanOrEqual(1);
+			expect(ips).not.toContain('198.51.100.9');
+			expect(raw).toMatch(/HTTP\/1\.1 (400|505) /);
+		}
+	});
+
+	it('closes a stalled preamble at its connection deadline', async () => {
+		const rt = await boot({ PROXY_PROTOCOL: '1' });
+		const start = performance.now();
+		expect(await exchange(rt, [frame().subarray(0, 5)], false, undefined, 15000)).toBe('');
+		expect(performance.now() - start).toBeGreaterThanOrEqual(9500);
+	}, 25000);
 	it('honors a trusted forwarded header after the transport substitution', async () => {
 		const rt = await boot({ PROXY_PROTOCOL: '1', TRUSTED_PROXIES: '127.0.0.1, 203.0.113.99, 10.0.0.2', ADDRESS_HEADER: 'x-forwarded-for', XFF_DEPTH: '2' });
 		expect(bodies(await exchange(rt, [Buffer.concat([frame(), get('X-Forwarded-For: 198.51.100.8, 10.0.0.2\r\n')])]))[0].ip).toBe('198.51.100.8');

@@ -314,7 +314,7 @@ keeps using `ORIGIN`.
 | `SHUTDOWN_TIMEOUT` | `30` | Seconds for the WHOLE teardown sequence - app shutdown hooks, the WebSocket drain, then the HTTP in-flight drain share this one budget; `0` removes it (live WebSockets still drain within 30s - a socket never ends on its own), so a hook that never settles holds the process until a second stop signal or the supervisor forces it to exit. A request still open when it runs out has its `request.signal` aborted before it is dropped. |
 | `SHUTDOWN_DELAY_MS` | `0` | Readiness-flip lead time for balancers that poll. |
 | `RECONNECT_DISPERSAL_MS` | `5000` | Reconnect-advisory window at drain; `0` disables the advisory. |
-| `PROXY_PROTOCOL` | off | `1` uses the PROXY v2 source address, gated by `TRUSTED_PROXIES` when set. |
+| `PROXY_PROTOCOL` | off | `1` accepts a single PROXY v2 preamble at connection start. Unlisted peers keep their socket address. When disabled, send ordinary HTTP without a preamble. |
 | `SSL_CERT` / `SSL_KEY` | - | Paths to one PEM certificate and private key. |
 | `SSL_CIPHER_POLICY` | `aead` | TLS 1.2 requires ECDHE and AEAD. `compatibility` restores Node's default cipher selection. Empty or unknown values stop startup. See [native TLS cipher policy](./native-security.md). |
 | `SSL_SNI_HOSTS` | - | Flat comma-separated SNI host override for the certificate's hot-reload; defaults to SAN DNS names, then subject CN. |
