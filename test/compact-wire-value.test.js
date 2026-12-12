@@ -93,6 +93,12 @@ describe('wire-value round trips', () => {
 		}
 	});
 
+	it('preserves a leading U+FEFF in compact strings, long strings and object keys', () => {
+		const mark = String.fromCharCode(0xfeff);
+		const value = { [mark + 'x']: mark + 'a', x: mark + 'a'.repeat(32) };
+		expect(roundTrip(value)).toEqual(value);
+	});
+
 	it('round-trips integers past 2^31 exactly (division-based varint)', () => {
 		for (const v of [2 ** 31, 2 ** 32, -(2 ** 32), 2 ** 45, -(2 ** 45), -(2 ** 52), 2 ** 52 - 1, 2 ** 52, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER]) {
 			expect(roundTrip(v)).toBe(v);
@@ -103,6 +109,11 @@ describe('wire-value round trips', () => {
 		for (const v of [0.1, 0.2, 0.3, 1 / 3, Math.PI, -Math.E, 1.0000000001, 1e-300, 1e300]) {
 			expect(roundTrip(v)).toBe(v);
 		}
+	});
+
+	it('rejects a raw non-finite f64 literal', () => {
+		expect(() => decodeValue(Uint8Array.of(TAG_FLOAT, 0x7f, 0xf8, 0, 0, 0, 0, 0, 0)))
+			.toThrow('wire-value: non-finite float');
 	});
 
 	it.each([NaN, Infinity, -Infinity])('rejects non-finite f64 values from the reader (%s)', (value) => {

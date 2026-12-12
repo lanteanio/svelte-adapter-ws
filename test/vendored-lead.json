@@ -302,7 +302,7 @@
 		"src/runtime/keydict.js": "7ceb53c7",
 		"src/plugins/smooth/codec.js": "9c4aba23",
 		"test/smooth-codec.test.js": "f919670f",
-		"test/wire-value.test.js": "7ceb53c7",
+		"test/wire-value.test.js": "86c62ec3",
 		"test/wire-codec.test.js": "7ceb53c7",
 		"test/game-fanout.test.js": "fe699125d57c",
 		"src/plugins/groups/client.js": "7a46e32d",
@@ -561,6 +561,20 @@
 				[70, 71, 114, 144],
 				[80, 85, 185, 228],
 				[651, 706, 1100, 1176]
+			]
+		},
+		"src/runtime/wire.js": {
+			"rev": "86c62ec3",
+			"ranges": [
+				[57, 58, 57, 59],
+				[92, 289, 93, 305],
+				[289, 289, 350, 369]
+			]
+		},
+		"test/wire-codec.test.js": {
+			"rev": "86c62ec3",
+			"ranges": [
+				[37, 37, 65, 89]
 			]
 		}
 	}

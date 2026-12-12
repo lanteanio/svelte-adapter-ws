@@ -34,6 +34,30 @@ describe('ByteWriter / ByteReader', () => {
 		for (const v of values) expect(r.varint()).toBe(v);
 	});
 
+	it('preserves UTF-8 at length-prefix boundaries and while growing', () => {
+		const w = new ByteWriter(0);
+		const inputs = [0, 1, 127, 128, 16383, 16384].map(n => 'a'.repeat(n));
+		inputs.push('\u20ac'.repeat(43), '\ud83d\ude80'.repeat(4096));
+		for (const value of inputs) w.str(value);
+		const reader = new ByteReader(w.take());
+		for (const value of inputs) expect(reader.str()).toBe(value);
+		expect(reader.remaining).toBe(0);
+	});
+
+	it('matches UTF-8 decoding across the short ASCII path and multibyte fallback', () => {
+		const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+		for (let n = 0; n <= 14; n++) {
+			const ascii = new Uint8Array(n).fill(0x61);
+			for (const suffix of [[], [0], [127], [0xc3, 0xa9], [0xef, 0xbb, 0xbf], [0xc2]]) {
+				const bytes = Uint8Array.of(...ascii, ...suffix);
+				const r = new ByteReader(Uint8Array.of(0xff, ...bytes, 0x42));
+				r.u8();
+				expect(r.utf8(bytes.length)).toBe(decoder.decode(bytes));
+				expect(r.u8()).toBe(0x42);
+			}
+		}
+	});
+
 	it('round-trips float32 (big-endian) and length-prefixed strings', () => {
 		const w = new ByteWriter();
 		w.f32(523.5);

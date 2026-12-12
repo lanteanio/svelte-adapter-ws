@@ -663,6 +663,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Binary state values keep a leading U+FEFF in strings and object keys.
+  This keeps two keys distinct when only one starts with that character.
+
 - A built WebSocket server resolves `ws` from the adapter even when the
   package manager keeps it private. Standalone builds can still load
   `ws` and `parse5` from their own runtime dependencies.

@@ -59,7 +59,8 @@ export function isWireVersion(value) {
 }
 
 const ENC = /* @__PURE__ */ new TextEncoder();
-const DEC = /* @__PURE__ */ new TextDecoder();
+// A leading U+FEFF is part of a length-delimited string, including a key.
+const DEC = /* @__PURE__ */ new TextDecoder('utf-8', { ignoreBOM: true });
 const FRAME_IO = /* @__PURE__ */ Object.freeze({
 	allocate: (length) => new Uint8Array(length),
 	copy: (target, source, offset) => target.set(source, offset)
@@ -107,7 +108,7 @@ export class ByteWriter {
 	_ensure(need) {
 		const want = this.len + need;
 		if (want <= this._buf.length) return;
-		let cap = this._buf.length * 2;
+		let cap = Math.max(1, this._buf.length * 2);
 		while (cap < want) cap *= 2;
 		const ab = new ArrayBuffer(cap);
 		const buf = new Uint8Array(ab);
@@ -153,11 +154,15 @@ export class ByteWriter {
 
 	/** Write a length-prefixed (varint byte length) UTF-8 string. @param {string} s */
 	str(s) {
-		const bytes = ENC.encode(s);
-		this.varint(bytes.length);
-		this._ensure(bytes.length);
-		this._buf.set(bytes, this.len);
-		this.len += bytes.length;
+		// UTF-8 needs at most three bytes per UTF-16 code unit. Short keys
+		// fit a one-byte length. Only wider lengths need to move the text.
+		const start = this.len;
+		this._ensure(5 + s.length * 3);
+		const { written } = ENC.encodeInto(s, this._buf.subarray(start + 1));
+		if (written > 127) {
+			this._buf.copyWithin(start + lengthOfVarint(written), start + 1, start + 1 + written);
+		}
+		this.len = writeVarint(this._buf, start, written) + written;
 	}
 
 	/** Append raw bytes. @param {Uint8Array} bytes */
@@ -263,6 +268,17 @@ export class ByteReader {
 	 */
 	utf8(len) {
 		const start = this._takeRange(len);
+		// Avoid a temporary byte view and a decoder call for short ASCII
+		// field names. Decode the whole slice if any byte has its high bit set.
+		if (len <= 12) {
+			let key = '';
+			for (let i = start; i < start + len; i++) {
+				const byte = this._buf[i];
+				if (byte >= 128) return DEC.decode(this._buf.subarray(start, start + len));
+				key += String.fromCharCode(byte);
+			}
+			return key;
+		}
 		return DEC.decode(this._buf.subarray(start, start + len));
 	}
 
@@ -289,6 +305,25 @@ export class ByteReader {
 	rest() {
 		return this._buf.subarray(this.pos);
 	}
+}
+
+function lengthOfVarint(value) {
+	if (!Number.isSafeInteger(value) || value < 0) throw new RangeError('wire: invalid varint value');
+	let length = 1;
+	while (value > 0x7f) {
+		value = Math.floor(value / 128);
+		length++;
+	}
+	return length;
+}
+
+function writeVarint(frame, at, value) {
+	while (value > 0x7f) {
+		frame[at++] = (value & 0x7f) | 0x80;
+		value = Math.floor(value / 128);
+	}
+	frame[at++] = value & 0x7f;
+	return at;
 }
 
 /**
