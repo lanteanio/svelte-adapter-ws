@@ -7,7 +7,8 @@
  *   preserve it), so destructuring defaults, `??` and `!== undefined`
  *   checks all treat it as omitted.
  * - A key the factory does not read WARNS, once per distinct set of unknown
- *   keys, naming the closest documented key when one is close enough. It never
+ *   keys, with the closest documented key when one is close enough (except
+ * in production browser builds). It never
  *   throws: an app carrying a stale or newer key must still start.
  * - A known key whose value cannot be honored THROWS a plain Error from the
  *   factory's own checks, because most of these values are read with `=== false`,
@@ -18,14 +19,16 @@
  */
 
 import { describeKind } from './value-kind.js';
-import { suggestOptionKey, MAX_TIMER_INTERVAL_MS } from '../../config-guards.js';
+import { suggestOptionKey } from '../../config-guards.js';
+
+const MAX_TIMER_INTERVAL_MS = 0x7fffffff;
 
 /**
  * Distinct unknown-key sets already reported. A per-room factory is built many
  * times with the same options, and one typo must not print once per room.
  * Bounded; when full it starts over, which at worst repeats a warning.
  */
-const warnedUnknownKeySets = new Set();
+const warnedUnknownKeySets = /* @__PURE__ */ new Set();
 const MAX_WARNED_UNKNOWN_KEY_SETS = 256;
 
 /**
@@ -73,6 +76,17 @@ export function readPluginOptions(bag, { factory, types, known, nested, preserve
  * @param {string} prefix
  */
 function describeUnknown(key, known, prefix) {
+	return import.meta.env?.DEV === false && import.meta.env?.SSR !== true
+		? prefix + key
+		: describeSuggestedKey(key, known, prefix);
+}
+
+/**
+ * @param {string} key
+ * @param {Set<string>} known
+ * @param {string} prefix
+ */
+function describeSuggestedKey(key, known, prefix) {
 	const suggestion = suggestOptionKey(key, known);
 	return suggestion === null ? prefix + key : `${prefix}${key} (did you mean '${prefix}${suggestion}'?)`;
 }

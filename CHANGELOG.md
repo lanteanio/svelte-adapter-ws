@@ -520,6 +520,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Production SSR builds retain spelling suggestions for unknown plugin
+  options. Production browser bundles omit the suggestion code.
+
 - The adapter, Vite plugin and test server reject numeric compression and
   backpressure limits above 2147483647. `sendPingsAutomatically` and
   `closeOnBackpressureLimit` require booleans. Development also validates

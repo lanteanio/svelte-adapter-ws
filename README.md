@@ -521,6 +521,10 @@ the same option. Vite dev validates the value but uses the `ws` transport's
 `closeOnBackpressureLimit`. Numeric `compression` and `maxBackpressure`
 values must be integers no larger than 2147483647. Only compression accepts zero.
 
+Plugin factories warn about unknown option names and suggest the closest
+recognized key in development and production SSR. Production browser
+bundles keep the warning and omit the spelling suggestions.
+
 The two probes, like every path the adapter answers ahead of your routes -
 the auth path, the waiting-room pages, the WebSocket path while an admission
 ceiling answers its GETs - are matched on the target **as sent**. A target

@@ -228,7 +228,7 @@
 		"test/helpers/vite-env-prefix-runner.js": "a880b556",
 		"test/fixture/vite.config.js": "a880b556",
 		"src/plugins/_shared/value-kind.js": "7d77f790",
-		"src/plugins/_shared/options.js": "7d77f790",
+		"src/plugins/_shared/options.js": "a2789159",
 		"src/plugins/cursor/render/index.js": "7d77f790",
 		"src/plugins/groups/server.js": "e3326f58",
 		"src/plugins/ratelimit/server.js": "fd5dd29f",
