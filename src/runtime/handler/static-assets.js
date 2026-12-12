@@ -114,7 +114,7 @@ function resolveConfinedFile(filePath, rootReal) {
  * walked before deferred symlinked directories so a symlink cannot shadow a
  * canonical directory path.
  * @param {string} rootDir
- * @param {(relPath: string, absPath: string, rootReal: string, resolvedPath: string) => void} fn
+ * @param {(relPath: string, absPath: string, rootReal: string, resolvedPath: string, stat: import('node:fs').Stats) => void} fn
  */
 function walk(rootDir, fn) {
 	let rootReal;
@@ -180,7 +180,7 @@ function walk(rootDir, fn) {
 				if (targetStat.isDirectory()) {
 					deferredSymlinkDirs.push({ targetReal, rel });
 				} else if (targetStat.isFile()) {
-					fn(rel, abs, rootReal, targetReal);
+					fn(rel, abs, rootReal, targetReal, targetStat);
 				}
 			} else if (lstat.isDirectory()) {
 				let dirReal;
@@ -195,7 +195,7 @@ function walk(rootDir, fn) {
 				visitedDirs.add(key);
 				visit(dirReal, rel);
 			} else if (lstat.isFile()) {
-				fn(rel, abs, rootReal, abs);
+				fn(rel, abs, rootReal, abs, lstat);
 			}
 		}
 	}
@@ -462,7 +462,7 @@ export function paceStaticTlsWrites(server) {
 export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, staticCacheControl = null) {
 	// The directory walker starts below base; appPath still includes it.
 	const immutablePrefix = `${appPath.slice(base.length)}/immutable/`;
-	walk(dir, (relPath, absPath, rootReal, resolvedPath) => {
+	walk(dir, (relPath, absPath, rootReal, resolvedPath, stat) => {
 		if (PRECOMPRESS && (relPath.endsWith('.br') || relPath.endsWith('.gz')) &&
 			resolveConfinedFile(absPath.slice(0, -3), rootReal) !== null) return;
 
@@ -487,7 +487,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 			etag = 'W/"' + createHash('sha256').update(buffer).digest('base64url') + '"';
 			const configuredCacheControl = resolveStaticCacheControl(relPath, staticCacheControl);
 			// Future and pre-1900 file times cannot supply an HTTP date.
-			if (STATIC_LAST_MODIFIED) lastModifiedMs = staticLastModifiedTime(fs.statSync(resolvedPath).mtimeMs, now());
+			if (STATIC_LAST_MODIFIED) lastModifiedMs = staticLastModifiedTime(stat.mtimeMs, now());
 			if (lastModifiedMs !== undefined) {
 				lastModified = new Date(lastModifiedMs).toUTCString(); // determinism-allow: formats a held file time
 			}

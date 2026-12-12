@@ -509,7 +509,8 @@
 		"test/cellsnap-state-codec.test.js": "86c62ec3",
 		"test/wire-stream.test.js": "86c62ec3",
 		"test/smooth-cell-codec.test.js": "86c62ec3",
-		"test-vectors/smooth-state.json": "86c62ec3"
+		"test-vectors/smooth-state.json": "86c62ec3",
+		"test/static-validator-reads.test.js": "37843227"
 	},
 	"fileSections": {
 		"src/plugins/smooth/codec.js": {

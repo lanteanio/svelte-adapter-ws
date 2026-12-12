@@ -4,6 +4,7 @@
 //   -> method gate -> prerendered lookup -> header policy -> SSR catch-all.
 
 // Substituted by the adapter's build step; free identifiers until then.
+/* global STATIC_LAST_MODIFIED */
 /* global HEALTH_CHECK_PATH */
 /* global READINESS_CHECK_PATH */
 import { staticCache, counters } from './state.js';
@@ -261,15 +262,19 @@ function serveRequest(req, res) {
 
 	if (canonicalRedirectEnabled && tryCanonicalHostRedirect(res, req, pathname, query, method)) return;
 
-	// Static fast path: one Map lookup on the RAW undecoded pathname, seven
-	// header reads, nothing else. Because the index holds prerendered HTML
-	// under its clean aliases too, most prerendered pages are also served here.
+	// Static fast path: one Map lookup on the raw pathname and five headers,
+	// plus two date conditions for files with a Last-Modified validator.
+	// The index includes clean aliases for prerendered HTML, so most
+	// prerendered pages are also served here.
 	// An encoded traversal misses by construction - the cache simply has no
 	// such key. Assets whose names require percent-encoding get their decoded
 	// second chance in tryPrerendered, below the platform hardening gate.
 	const staticFile = isGetLike ? staticCache.get(pathname) : undefined;
 	if (staticFile && !staticFile.hasPercentInName) {
 		const h = req.headers;
+		const checkDates = STATIC_LAST_MODIFIED && staticFile.lastModifiedMs !== undefined;
+		const ifUnmodifiedSince = checkDates ? /** @type {string} */ (h['if-unmodified-since']) || '' : '';
+		const ifModifiedSince = checkDates ? /** @type {string} */ (h['if-modified-since']) || '' : '';
 		const serve = () => serveStatic(
 			res,
 			staticFile,
@@ -279,8 +284,8 @@ function serveRequest(req, res) {
 			/** @type {string} */ (h['range']) || '',
 			/** @type {string} */ (h['if-range']) || '',
 			/** @type {string} */ (h['if-match']) || '',
-			/** @type {string} */ (h['if-unmodified-since']) || '',
-			/** @type {string} */ (h['if-modified-since']) || ''
+			ifUnmodifiedSince,
+			ifModifiedSince
 		);
 		if (tracingEnabled) {
 			traceOperation('adapter.http.static', {
@@ -409,6 +414,9 @@ function serveRequest(req, res) {
 	// and static assets reachable only under a percent-encoded spelling.
 	if (isGetLike) {
 		const h = req.headers;
+		// The encoded-file fallback shares these reads with prerendered pages.
+		const ifUnmodifiedSince = STATIC_LAST_MODIFIED ? /** @type {string} */ (h['if-unmodified-since']) || '' : '';
+		const ifModifiedSince = STATIC_LAST_MODIFIED ? /** @type {string} */ (h['if-modified-since']) || '' : '';
 		const serve = () => tryPrerendered(
 			res,
 			pathname,
@@ -419,8 +427,8 @@ function serveRequest(req, res) {
 			/** @type {string} */ (h['range']) || '',
 			/** @type {string} */ (h['if-range']) || '',
 			/** @type {string} */ (h['if-match']) || '',
-			/** @type {string} */ (h['if-unmodified-since']) || '',
-			/** @type {string} */ (h['if-modified-since']) || ''
+			ifUnmodifiedSince,
+			ifModifiedSince
 		);
 		const served = tracingEnabled
 			? traceOperation('adapter.http.prerendered', {
@@ -448,8 +456,8 @@ function serveRequest(req, res) {
 				/** @type {string} */ (h['range']) || '',
 				/** @type {string} */ (h['if-range']) || '',
 				/** @type {string} */ (h['if-match']) || '',
-				/** @type {string} */ (h['if-unmodified-since']) || '',
-				/** @type {string} */ (h['if-modified-since']) || ''
+				ifUnmodifiedSince,
+				ifModifiedSince
 			);
 			if (tracingEnabled) {
 				traceOperation('adapter.http.static', {

@@ -5814,5 +5814,30 @@
 	},
 	{
 		"file": "test-vectors/smooth-state.json"
+	},
+	{
+		"file": "test/static-validator-reads.test.js",
+		"adaptations": [
+			{
+				"lead": "staticCache: new Map(),",
+				"ours": "counters: { inFlightCount: 0, httpRequestHook: null }, staticCache: new Map(),"
+			},
+			{
+				"lead": "vi.mock('../src/runtime/handler/http-helpers.js', () => ({ METHODS: { get: 'GET', head: 'HEAD' } }));",
+				"ours": "vi.hoisted(() => {\n\tvi.stubGlobal('HEALTH_CHECK_PATH', false);\n\tvi.stubGlobal('READINESS_CHECK_PATH', false);\n});\nvi.mock('../src/runtime/handler/http-helpers.js', () => ({\n\tALLOWED_METHODS: new Set(['GET', 'HEAD']),\n\tservePipelined: (req, res, serve) => serve(req, res),\n\tacceptsRequestLine: () => true,\n\tmissesHost: () => false,\n\tonExchangeClosed: (_req, res, closed) => { res.closed = closed; },\n\tscanRawFraming: () => null,\n\twireValue: value => value\n}));"
+			},
+			{
+				"lead": "vi.mock('../src/runtime/handler/admin.js', () => ({}));\nvi.mock('../src/runtime/handler/state-pool.js', () => ({}));\nvi.mock('../src/runtime/handler/lifecycle.js', () => ({}));",
+				"ours": "vi.mock('../src/runtime/handler/admin.js', () => ({ adminMounted: false }));\nvi.mock('../src/runtime/handler/read-turn.js', () => ({ releaseHttpReadIfFull() {} }));\nvi.mock('../src/runtime/handler/lifecycle.js', () => ({ requestDone() {} }));"
+			},
+			{
+				"lead": "\t\tcork(fn) { fn(); },\n\t\twriteStatus(value) { this.status = Number(value.slice(0, 3)); },\n\t\twriteHeader(key, value) { this.headers[key] = value; },\n\t\tend(body) { this.body = body; },\n\t\tendWithoutBody() {}\n\t};\n\thandleRequest(res, {\n\t\tgetMethod: () => method,\n\t\tgetUrl: () => url,\n\t\tgetQuery: () => '',\n\t\tgetHeader(key) {\n\t\t\tif (key === 'if-modified-since' || key === 'if-unmodified-since') reads.push(key);\n\t\t\treturn headers[key] || '';\n\t\t}\n\t});\n",
+				"ours": "\t\twriteHead(status, flat) {\n\t\t\tthis.status = status;\n\t\t\tif (Array.isArray(flat)) {\n\t\t\t\tfor (let i = 0; i < flat.length; i += 2) this.headers[flat[i]] = flat[i + 1];\n\t\t\t} else Object.assign(this.headers, flat);\n\t\t},\n\t\tend(body) { this.body = body; this.writableFinished = true; this.closed(); }\n\t};\n\thandleRequest({\n\t\tmethod: method.toUpperCase(), url,\n\t\theaders: new Proxy(headers, {\n\t\t\tget(target, key) {\n\t\t\t\tif (key === 'if-modified-since' || key === 'if-unmodified-since') reads.push(key);\n\t\t\t\treturn target[key];\n\t\t\t}\n\t\t})\n\t}, res);\n"
+			},
+			{
+				"lead": "vi.stubGlobal('STATIC_LAST_MODIFIED', dates);",
+				"ours": "vi.stubGlobal('HEALTH_CHECK_PATH', false);\n\t\tvi.stubGlobal('READINESS_CHECK_PATH', false);\n\t\tvi.stubGlobal('STATIC_LAST_MODIFIED', dates);"
+			}
+		]
 	}
 ]
