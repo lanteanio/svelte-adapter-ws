@@ -1281,6 +1281,63 @@ export interface Platform {
 			};
 		};
 	}): boolean;
+	/**
+	 * Publish via a plugin-declared binary wire codec. Subscribers that
+	 * advertised `wire.capability` in their `hello` frame receive a compact
+	 * binary `0x03` frame; everyone else receives the identical JSON envelope
+	 * `publish()` would have sent. App authors never call this - it is the
+	 * plugin-author surface for a high-throughput topic family (the cursor
+	 * plugin is the first beneficiary, gated by `cursor.protocol:2`).
+	 *
+	 * Zero-cost when no connected client wants binary: this takes the same
+	 * single JSON fan-out as `publish()`. The codec's `encode` may
+	 * return `null` for a frame it cannot represent, which transparently falls
+	 * back to JSON for that one frame.
+	 * A non-nullish codec result must be a Uint8Array; otherwise TypeError is
+	 * thrown before its wire id or frame is sent. Codec exceptions propagate;
+	 * earlier deliveries and publish bookkeeping are not rolled back.
+	 *
+	 * `data` is serialized before the seq is stamped whenever this call needs
+	 * its JSON form, so a value with no JSON form (a BigInt, a cycle, a
+	 * `toJSON` that throws, a function) throws `TypeError` then, with no seq,
+	 * watermark or frame left behind. The call needs it unless every one of
+	 * these holds when it is made: the codec has no `state` and `encode`
+	 * returned bytes for this value; nothing relays the frame to other workers
+	 * or holds it for a resuming client; and the topic is a `shared` topic
+	 * already promoted with no JSON-reading subscriber, or every connection
+	 * advertises the capability and none has been degraded to JSON. A stateful
+	 * codec always needs it, because any connection's `encode` may return
+	 * `null` once the walk runs. So the same value can go out as binary while
+	 * every reader decodes it and refuse once a JSON reader is present; convert
+	 * values such as a BigInt before publishing. A connection that needs the
+	 * JSON form only after the stamp (its wire-id announcement was dropped
+	 * under backpressure, or it joined during the call) does not receive a
+	 * frame that has none, and the runtime reports it as the operational
+	 * event `wire.json-fallback.unserializable`. The vite dev server delivers
+	 * JSON to every client, so there it always needs the JSON form.
+	 *
+	 * @param topic - Topic string
+	 * @param event - Event name (the codec maps it to an opcode)
+	 * @param data - Payload (passed to `wire.encode`, or JSON-serialized on fallback)
+	 * @param wire - The plugin's wire codec: a negotiated `capability` token, a
+	 *   1-byte `schemaVersion`, an `encode(event, data, state?)` returning the
+	 *   payload bytes or `null` to fall back to JSON for this frame, and an
+	 *   optional `state` factory (`onAttach(ws)` / `onDetach(ws, state)`) for a
+	 *   stateful codec - the framework creates one state object per connection,
+	 *   passes it to `encode`, and stamps `state.schemaVersion ?? schemaVersion`
+	 *   on the frame. A stateless codec (no `state`) keeps the single
+	 *   encode-once-send-many fan-out; a stateful one is encoded per connection.
+	 * @param options - Same `relay` / `seq` semantics as `publish()`, plus
+	 *   `compress` (binary codec frames are NOT compressed by default; pass
+	 *   `{ compress: true }` to opt a low-frequency codec into permessage-deflate
+	 *   when `websocket.compression` is configured - the cursor hot path leaves
+	 *   it off, presence opts in) and `excludeWs` (sender exclusion for echo
+	 *   suppression: the frame is never delivered to that socket on any path -
+	 *   binary, JSON fallback, or JSON fast path; the cross-instance relay
+	 *   still fires, since the excluded socket only exists locally). `jitterMs`
+	 *   is not supported on wire publishes and is ignored across all surfaces;
+	 *   use `publish()`, `batch()`, or `publishBatched()` for de-herd windows.
+	 */
 	publishWire(
 		topic: string,
 		event: string,
@@ -1323,6 +1380,70 @@ export interface Platform {
 		},
 		options?: { compress?: boolean; seq?: number | bigint | false | null }
 	): number;
+	/**
+	 * Multi-entry fan-out via a STATEFUL wire codec: one tick's same-event
+	 * updates delivered as ONE binary frame per capable connection (the codec's
+	 * `<event>-batch` form, `{ updates }` data) and as the per-entry JSON
+	 * envelopes - byte-identical to N `publishWire` calls - for everyone else.
+	 * Each entry may carry its own `excludeWs` (per-entry author suppression).
+	 * Sequencing, accounting, and the cross-instance relay match N
+	 * `publishWire` calls (one seq and one relay envelope per entry).
+	 * An entry may carry its own explicit `seq` - the cluster-authoritative
+	 * number a replay backend already allocated for that frame - with exactly
+	 * `publishWire({ seq: N })`'s rules: an explicit value must be a positive
+	 * safe integer - `number` or `bigint`, one rule for both - or the whole
+	 * batch is refused, it is stamped verbatim without advancing
+	 * the counter, and on a multi-worker runtime it additionally requires
+	 * `{ seq: false, relay: false }` on the options (options renounce the
+	 * counter, entries carry the authority, and `relay: false` proves the
+	 * multi-origin built-in relay is not also fanning out). `true`, `false`
+	 * and `null` act per entry as overrides of the shared options; an entry
+	 * without a `seq` draws from those options as before. Every explicit
+	 * per-entry seq is validated before anything is stamped or delivered: an
+	 * invalid one refuses the WHOLE batch, so a mid-batch refusal cannot leave
+	 * earlier entries already fanned out. That refusal names the offending
+	 * entry's position, since one bad value takes the whole call down with it. A batch-level numeric `options.seq` stays refused outright
+	 * - on every topology, and whatever the entries array holds, including
+	 * one entry or none, so that contract never changes shape with the data:
+	 * one number cannot be the one-seq-per-entry this method publishes.
+	 * Degradation is per connection: a codec that declines the batch falls back
+	 * to per-entry encodes, a per-entry decline to that entry's JSON envelope,
+	 * and a dropped frame or announce poisons the capability to JSON until
+	 * reconnect. A stateless codec routes through the per-entry path unchanged.
+	 * Non-null batch and per-entry codec results must be Uint8Array values.
+	 * An invalid result throws TypeError before its wire id or frame is sent.
+	 * Both lanes serialize every entry that needs its JSON form before the
+	 * first is stamped or sent, and the stateless lane also encodes each
+	 * payload it will send first, so a value with no JSON form where one is
+	 * needed, or a stateless codec that throws or returns an invalid result,
+	 * refuses the whole call with nothing delivered or stamped. The stateful
+	 * lane always needs every entry's JSON form; a stateless entry needs it
+	 * exactly when `publishWire` would for the same value, decided for the
+	 * whole batch before its first entry is stamped. A stateful codec encodes
+	 * against each connection's own state during the walk, and that encode
+	 * cannot be taken back once it ran, so its exception propagates with
+	 * earlier deliveries and bookkeeping kept.
+	 *
+	 * The whole array is read before any of it is published. The length and the
+	 * options object are pinned on entry, and every entry's `data`,
+	 * `excludeWs` and `seq` are read in a pass of their own before the first
+	 * envelope is built - which is where a payload's `toJSON` first runs. So
+	 * application code running inside this call cannot change what the call
+	 * publishes: not an entry already built, and not one whose turn has yet to
+	 * come. No two subscribers are handed different bytes for the same entry,
+	 * an exclusion cannot be cleared out from under the delivery walk, an
+	 * exclusion cannot be installed on an entry that did not carry one, and a
+	 * seq cannot be rewritten after its entry was read.
+	 *
+	 * What it does NOT freeze is a payload's own fields: replacing those
+	 * reaches every subscriber, because each path holds the same object rather
+	 * than a copy of it. Do not mutate a payload from inside one that has been
+	 * handed to a publish.
+	 *
+	 * `jitterMs` is not supported on `publishWireBatch()` and is ignored across
+	 * all surfaces; use `publish()`, `batch()`, or `publishBatched()` for
+	 * de-herd windows.
+	 */
 	publishWireBatch(
 		topic: string,
 		event: string,

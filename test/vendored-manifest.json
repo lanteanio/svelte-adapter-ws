@@ -6208,5 +6208,17 @@
 	},
 	{
 		"file": "test/fixture/src/platform-contract-hooks.js"
+	},
+	{
+		"file": "test/wire-stateful-lazy-envelope.test.js"
+	},
+	{
+		"file": "test/stateless-lazy-envelope-real.test.js",
+		"adaptations": [
+			{
+				"lead": "smooth/cell-decode.js",
+				"ours": "smooth/cell-codec.js"
+			}
+		]
 	}
 ]

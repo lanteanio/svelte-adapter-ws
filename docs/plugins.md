@@ -198,6 +198,12 @@ peer negotiated `wire.noseq:1` and the frame omits its zero sequence.
 Wrap `batch` and `publishBatched` separately to intercept those calls.
 Replacing `platform.publish` alone only intercepts direct calls.
 
+Use JSON-compatible data even for binary codecs. A stateless publish can
+skip JSON when all readers accept binary, but the same value may need JSON
+when a reader joins or a relay or resume buffer is active. Stateful codecs
+always prepare JSON before the origin stamps a sequence. See the
+[wire fallback diagnostic](./errors.md#adapter-err-wire-fallback-unserializable).
+
 ## Smooth drain failures
 
 Callback failures throw `SmoothDrainError` with code `SMOOTH_DRAIN_FAILED`,

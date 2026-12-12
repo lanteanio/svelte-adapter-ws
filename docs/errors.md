@@ -3,7 +3,7 @@
 Search this page with the exact stable ID, code, event, or beginning of the
 message you saw. Every operator-facing failure the runtime can emit is indexed
 here with its cause, what it means for traffic, whether anything recovers on its
-own, and what to do next: 52 entries carrying a stable ID and operator
+own, and what to do next: 53 entries carrying a stable ID and operator
 guidance, plus 39 indexing consequential plain console lines that never enter
 the diagnostic pipeline - each of those is printed through the registry and
 carries its stable ID tag, so the emitted text cannot drift from the prefix
@@ -29,6 +29,7 @@ generate and ship their own runtime-owned references on the same release channel
 | [ADAPTER-ERR-RELAY-FRAME-OVERSIZED](#adapter-err-relay-frame-oversized) | `cluster-relay.frame-oversized` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.cluster-relay event=cluster-relay.frame-oversized severity=error] A worker sent a relay frame larger than this process will reassemble; its relay stream was stopped.` |
 | [ADAPTER-ERR-RELAY-FRAME-REFUSED](#adapter-err-relay-frame-refused) | `cluster-relay.frame-refused` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.cluster-relay event=cluster-relay.frame-refused severity=warn] A publish was too large for the cluster relay and was not sent to other workers. Local subscribers received it.` |
 | [ADAPTER-ERR-RELAY-SPILL-OVERFLOW](#adapter-err-relay-spill-overflow) | `cluster-relay.up-spill-overflow` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.cluster-relay event=cluster-relay.up-spill-overflow severity=error] This worker could not hand its relay backlog to the primary within its spill ceiling and is exiting to be replaced.` |
+| [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable) | `wire.json-fallback.unserializable` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.wire event=wire.json-fallback.unserializable severity=error] A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.` |
 | [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed) | `relay.codec.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.relay event=relay.codec.failed severity=error] A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.` |
 | [ADAPTER-ERR-CLUSTER-WORKER-ERROR](#adapter-err-cluster-worker-error) | `cluster.worker-error` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.cluster event=cluster.worker-error severity=error] A worker thread reported an error.` |
 | [ADAPTER-ERR-DIVERGENCE](#adapter-err-divergence) | `divergence.detected` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.divergence event=divergence.detected severity=error] Cross-worker state divergence was detected; evidence is retained behind the authenticated diagnostic lookup.` |
@@ -115,8 +116,8 @@ generate and ship their own runtime-owned references on the same release channel
 ## Emitted diagnostic event coverage
 
 This inventory is derived at generation time by scanning `src/runtime/`,
-`src/observability.js`, `src/vite.js`, and `src/testing.js` for emitted diagnostic events; the runtime emits 55 distinct events.
-The 52 indexed above carry stable IDs and full operator guidance; the remaining 3
+`src/observability.js`, `src/vite.js`, and `src/testing.js` for emitted diagnostic events; the runtime emits 56 distinct events.
+The 53 indexed above carry stable IDs and full operator guidance; the remaining 3
 are informational. That split is enforced by severity rather than by a list: an emitted event
 is exempt from the indexed reference only while every severity it is emitted at is
 informational, so promoting one to a warning or an error fails generation until it is indexed.
@@ -132,6 +133,7 @@ Indexed events:
 - `cluster-relay.frame-oversized` - [ADAPTER-ERR-RELAY-FRAME-OVERSIZED](#adapter-err-relay-frame-oversized)
 - `cluster-relay.frame-refused` - [ADAPTER-ERR-RELAY-FRAME-REFUSED](#adapter-err-relay-frame-refused)
 - `cluster-relay.up-spill-overflow` - [ADAPTER-ERR-RELAY-SPILL-OVERFLOW](#adapter-err-relay-spill-overflow)
+- `wire.json-fallback.unserializable` - [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable)
 - `relay.codec.failed` - [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed)
 - `cluster.worker-error` - [ADAPTER-ERR-CLUSTER-WORKER-ERROR](#adapter-err-cluster-worker-error)
 - `divergence.detected` - [ADAPTER-ERR-DIVERGENCE](#adapter-err-divergence)
@@ -346,6 +348,18 @@ searchable log prefix is:
 - **Next action:** Read the reason, droppedBytes, and pendingAgeMs attributes. A blocked or slow primary is the usual cause; if the backlog is legitimate peak traffic, raise the relay ring pending ceilings. Check whether siblings are reporting this too - a process-wide cause will not resolve by replacing one worker.
 - **Runtime help:** `docs/errors.md#adapter-err-relay-spill-overflow`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
+
+<a id="adapter-err-wire-fallback-unserializable"></a>
+## `ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE`
+
+- **Code/event:** `wire.json-fallback.unserializable`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.wire event=wire.json-fallback.unserializable severity=error] A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.`
+- **Cause:** publishWire or publishWireBatch did not serialize the value before stamping it, because nothing known at that moment needed its JSON form: a stateless codec encoded it, nothing relayed it or held it for a resuming client, and the topic was a promoted shared topic with no JSON reader or every live connection decoded the codec. A connection then needed the JSON envelope after the seq was stamped - its wire-id announcement was dropped under backpressure, it joined the topic's JSON readers during the call, or a stateful codec declined to encode a frame relayed from another worker - and the value is a BigInt, a cycle, a `toJSON` that throws, or another value JSON has no form for.
+- **Consequence:** Those connections miss this one frame and see a gap in its seq; every other recipient received it, and the seq, watermark and publish accounting stand. A connection that fell back because its binary wire was degraded stays on JSON for the capability until it reconnects, so later publishes of such a value refuse with a TypeError before they stamp instead of reaching this point.
+- **Automatic recovery:** None for the frame. A client that tracks seq can recover the gap the way it recovers any dropped frame.
+- **Next action:** Publish values that have a JSON form, or convert them (for example a BigInt to a string) before publishing: whether the call needs the JSON form depends on who is connected, so the same value refuses as soon as a JSON reader is present. The event is emitted once per codec per minute; a later event with a repeated count above zero summarizes the publishes in that minute that were not reported on their own, and its topic and connections are null. The serialization error is not reported because it can echo the payload; reproduce with the same value in a test.
+- **Runtime help:** `docs/errors.md#adapter-err-wire-fallback-unserializable`
+- **Runtime sources:** [src/runtime/handler/relay-wire-encoding.js](../src/runtime/handler/relay-wire-encoding.js)
 
 <a id="adapter-err-relay-codec-failed"></a>
 ## `ADAPTER-ERR-RELAY-CODEC-FAILED`

@@ -26,6 +26,32 @@ export function encodeRelayWirePayload(wire, event, data, state, report) {
 
 /** Scope failure windows and connection counts to the receiving server. */
 export function createRelayWireEncoding(wsConnections, wireStatePoisoned) {
+	const reportUnsentJsonFallback = createRelayCodecReporter({
+		monotonicNow,
+		setTimer,
+		clearTimer,
+		emit(attributes) {
+			try {
+				emitOperationalEvent({
+					source: 'svelte-adapter-ws',
+					component: 'runtime.wire',
+					event: 'wire.json-fallback.unserializable',
+					severity: 'error',
+					dataClass: 'pseudonymous',
+					message: 'A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.',
+					attributes: {
+						errorId: ADAPTER_ERROR_IDS.WIRE_FALLBACK_UNSERIALIZABLE,
+						// The registered codec identifier, not application data.
+						capability: attributes.capability,
+						topic: attributes.topic === null ? null : privateValueMetadata(attributes.topic, 'topic'),
+						connections: attributes.connections,
+						repeated: attributes.repeated
+					}
+				});
+			} catch { /* reporting must not escape a publish that already went out */ }
+		}
+	});
+
 	const reportRelayCodecFailure = createRelayCodecReporter({
 		monotonicNow,
 		setTimer,
@@ -73,6 +99,12 @@ export function createRelayWireEncoding(wsConnections, wireStatePoisoned) {
 		report(wire, topic, result) {
 			reportRelayCodecFailure(wire.capability, result.failure, topic, () => result.connections);
 		},
-		dispose: reportRelayCodecFailure.dispose
+		unsent(capability, topic, count) {
+			reportUnsentJsonFallback(capability, 'no-json-form', topic, () => count);
+		},
+		dispose() {
+			reportRelayCodecFailure.dispose();
+			reportUnsentJsonFallback.dispose();
+		}
 	};
 }

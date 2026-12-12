@@ -174,7 +174,7 @@
 		"test/wire-codec-payload.test.js": "1eeadb5",
 		"test/helpers/wire-codec-payload-runner.js": "67789a4a",
 		"src/runtime/utils/epoch.js": "1535133847b0",
-		"test/publish-serialization-real.test.js": "cf2347e",
+		"test/publish-serialization-real.test.js": "7ceb53c7",
 		"src/runtime/wire.js": "7ceb53c7",
 		"src/runtime/handler/wire-state.js": "7ceb53c7",
 		"src/runtime/handler/control-egress.js": "4c734f15065f",
@@ -417,6 +417,8 @@
 		"src/runtime/utils/option-values.js": "c35bb743",
 		"src/runtime/utils/pressure.js": "734db15d",
 		"test/publish-rate-for-real.test.js": "734db15d",
-		"test/fixture/src/platform-contract-hooks.js": "734db15d"
+		"test/fixture/src/platform-contract-hooks.js": "734db15d",
+		"test/wire-stateful-lazy-envelope.test.js": "7ceb53c7",
+		"test/stateless-lazy-envelope-real.test.js": "7ceb53c7"
 	}
 }

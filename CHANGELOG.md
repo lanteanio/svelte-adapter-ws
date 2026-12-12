@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data across hooks. `TestWebSocketHandler` and `TestConnectionPlatform`
   distinguish connection callbacks from worker callbacks.
 
+- A stateless codec can skip JSON serialization for an all-binary audience.
+  A stateful publish and every batch entry that needs JSON serialize before
+  the first sequence is assigned. If a reader needs JSON only after that
+  point and the value has no JSON form, the server skips that reader and
+  reports `wire.json-fallback.unserializable` without logging the payload.
+
 - Binary wire frames omit a zero sequence only after `wire.noseq:1`
   negotiation. Shared frames retain it until every connection opts in.
   `hello-ok` confirms ingress support with `noSeq: true`, and
