@@ -946,8 +946,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported at once; later ones in the following 60 seconds are counted, and
   if there were any, one summary event whose `repeated` attribute counts
   those frames closes the minute. A worker tracks at most 1024 codec and
-  failure-kind pairs; past that, the oldest pair's window is dropped with
-  its pending count, and that pair is reported afresh on its next failure.
+  failure-kind pairs. The oldest pair leaves the lookup table at capacity,
+  but its pending count still appears in the scheduled summary.
   `createTestServer`'s relay receive behaves the same.
 
 - `platform.publish` and `platform.publishBatched` serialize the payload before

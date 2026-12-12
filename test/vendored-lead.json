@@ -386,8 +386,8 @@
 		"test/origin-hardening.test.js": "0083a6359ed2",
 		"test/groups.test.js": "c35bb743",
 		"src/runtime/handler/shared-wire-id.js": "7ceb53c7",
-		"src/runtime/utils/relay-codec-report.js": "3319615c0700",
-		"test/relay-codec-report.test.js": "3319615c0700",
+		"src/runtime/utils/relay-codec-report.js": "4d5d2eb8",
+		"test/relay-codec-report.test.js": "4d5d2eb8",
 		"test/shared-fanout.test.js": "1a3177b6",
 		"test/shared-wire-id.test.js": "7ceb53c7",
 		"src/runtime/handler/response-body.js": "49311b74",
@@ -420,6 +420,8 @@
 		"test/fixture/src/platform-contract-hooks.js": "734db15d",
 		"test/wire-stateful-lazy-envelope.test.js": "7ceb53c7",
 		"test/stateless-lazy-envelope-real.test.js": "7ceb53c7",
-		"test/shared-fanout-real.test.js": "fdc54aca"
+		"test/shared-fanout-real.test.js": "fdc54aca",
+		"test/relay-codec-failure-real.test.js": "779fca70",
+		"test/fixture/src/hooks.ws.relay-codec-failure.js": "779fca70"
 	}
 }

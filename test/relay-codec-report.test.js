@@ -24,7 +24,7 @@ function harness() {
 			else timers.push(t);
 		}
 	};
-	return { report, events, advance, timers };
+	return { report, events, advance };
 }
 
 describe('relay codec failure reporting', () => {
@@ -44,37 +44,6 @@ describe('relay codec failure reporting', () => {
 		// The next failure after the interval is reported at once again.
 		expect(report('cap:1', 'encode-threw', 'room', count)).toBe(true);
 		expect(events).toHaveLength(3);
-	});
-
-	it('keeps one timer as the oldest reporting windows are evicted', () => {
-		const { report, events, advance, timers } = harness();
-		const count = () => 1;
-		for (let i = 0; i < 1025; i++) {
-			report('cap:' + i, 'encode-threw', 'room', count);
-			report('cap:' + i, 'encode-threw', 'room', count);
-		}
-		expect(timers).toHaveLength(1);
-		advance(RELAY_CODEC_REPORT_INTERVAL_MS);
-		expect(timers).toHaveLength(0);
-		const summaries = events.filter(event => event.repeated > 0);
-		expect(summaries).toHaveLength(1024);
-		expect(summaries[0].capability).toBe('cap:1');
-		expect(summaries.at(-1).capability).toBe('cap:1024');
-	});
-
-	it('preserves independent expiry times with a single outstanding timer', () => {
-		const { report, events, advance, timers } = harness();
-		const count = () => 1;
-		report('early', 'encode-threw', 'room', count);
-		advance(500);
-		report('late', 'encode-threw', 'room', count);
-		report('late', 'encode-threw', 'room', count);
-		advance(RELAY_CODEC_REPORT_INTERVAL_MS - 500);
-		expect(events.map(event => event.repeated)).toEqual([0, 0]);
-		expect(timers).toHaveLength(1);
-		advance(500);
-		expect(events.at(-1)).toMatchObject({ capability: 'late', repeated: 1 });
-		expect(timers).toHaveLength(0);
 	});
 
 	it('keeps codecs and failure kinds apart, and emits no summary for a lone failure', () => {

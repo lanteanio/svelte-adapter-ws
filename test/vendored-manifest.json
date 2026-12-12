@@ -3586,6 +3586,10 @@
 			{
 				"lead": "\ttlspolicy: {",
 				"ours": "\trelaygeneration: {\n\t\tout: 'build-relay-generation',\n\t\thandler: './src/hooks.ws.relay-generation.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 1000, stateHashIntervalMs: 50 }\n\t},\n\n\ttlspolicy: {"
+			},
+			{
+				"lead": "export const FIXTURE_VARIANTS = {",
+				"ours": "export const FIXTURE_VARIANTS = {\n\trelaycodecfailure: { out: 'build-relay-codec-failure', handler: './src/hooks.ws.relay-codec-failure.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },"
 			}
 		]
 	},
@@ -6100,13 +6104,7 @@
 		]
 	},
 	{
-		"file": "src/runtime/utils/relay-codec-report.js",
-		"adaptations": [
-			{
-				"lead": "\t/** @type {Map<string, { until: number, repeated: number }>} */\n\tconst windows = new Map();\n\t/** @type {Set<any>} */\n\tconst timers = new Set();\n\tlet disposed = false;\n\tfunction reportRelayCodecFailure(capability, failure, topic, countConnections) {\n\t\tif (disposed) return false;\n\t\tconst key = capability + '\\0' + failure;\n\t\tconst at = monotonicNow();\n\t\tconst open = windows.get(key);\n\t\tif (open !== undefined && at < open.until) {\n\t\t\topen.repeated++;\n\t\t\treturn false;\n\t\t}\n\t\tif (open === undefined && windows.size >= MAX_TRACKED_RELAY_CODEC_FAILURES) {\n\t\t\tconst oldest = windows.keys().next().value;\n\t\t\tif (oldest !== undefined) windows.delete(oldest);\n\t\t}\n\t\tconst state = { until: at + RELAY_CODEC_REPORT_INTERVAL_MS, repeated: 0 };\n\t\twindows.delete(key);\n\t\twindows.set(key, state);\n\t\temit({ failure, capability, topic, connections: countConnections(), repeated: 0 });\n\t\tif (disposed) return true;\n\t\tconst timer = setTimer(() => {\n\t\t\ttimers.delete(timer);\n\t\t\tif (disposed) return;\n\t\t\tif (windows.get(key) === state) windows.delete(key);\n\t\t\tif (state.repeated > 0) emit({ failure, capability, topic: null, connections: null, repeated: state.repeated });\n\t\t}, RELAY_CODEC_REPORT_INTERVAL_MS);\n\t\ttimers.add(timer);\n\t\tif (timer && typeof timer.unref === 'function') timer.unref();\n\t\treturn true;\n\t}\n\treportRelayCodecFailure.dispose = () => {\n\t\tdisposed = true;\n\t\tfor (const timer of timers) clearTimer?.(timer);\n\t\ttimers.clear();\n\t\twindows.clear();\n\t};\n\treturn reportRelayCodecFailure;\n}\n",
-				"ours": "\t/** @type {Map<string, { capability: string, failure: string, until: number, repeated: number }>} */\n\tconst windows = new Map();\n\tlet timer = null;\n\tlet disposed = false;\n\n\t// Monotonic insertion order also orders the expiry times. One wakeup serves\n\t// all codecs, even when new windows displace older ones before expiry.\n\tfunction expire(at) {\n\t\tfor (const [key, state] of windows) {\n\t\t\tif (state.until > at) break;\n\t\t\twindows.delete(key);\n\t\t\tif (state.repeated > 0) {\n\t\t\t\temit({ failure: state.failure, capability: state.capability, topic: null, connections: null, repeated: state.repeated });\n\t\t\t}\n\t\t}\n\t}\n\tfunction schedule(at) {\n\t\tif (disposed || timer !== null) return;\n\t\tconst first = windows.values().next().value;\n\t\tif (!first) return;\n\t\ttimer = setTimer(() => {\n\t\t\ttimer = null;\n\t\t\tif (disposed) return;\n\t\t\tconst now = monotonicNow();\n\t\t\texpire(now);\n\t\t\tschedule(now);\n\t\t}, Math.max(0, Math.ceil(first.until - at)));\n\t\ttimer?.unref?.();\n\t}\n\tfunction reportRelayCodecFailure(capability, failure, topic, countConnections) {\n\t\tif (disposed) return false;\n\t\tconst key = capability + '\\0' + failure;\n\t\tconst at = monotonicNow();\n\t\texpire(at);\n\t\tif (disposed) return false;\n\t\tconst open = windows.get(key);\n\t\tif (open !== undefined) {\n\t\t\topen.repeated++;\n\t\t\treturn false;\n\t\t}\n\t\tif (windows.size >= MAX_TRACKED_RELAY_CODEC_FAILURES) {\n\t\t\tconst oldest = windows.keys().next().value;\n\t\t\tif (oldest !== undefined) windows.delete(oldest);\n\t\t}\n\t\twindows.set(key, { capability, failure, until: at + RELAY_CODEC_REPORT_INTERVAL_MS, repeated: 0 });\n\t\temit({ failure, capability, topic, connections: countConnections(), repeated: 0 });\n\t\tschedule(at);\n\t\treturn true;\n\t}\n\treportRelayCodecFailure.dispose = () => {\n\t\tdisposed = true;\n\t\tif (timer !== null) clearTimer?.(timer);\n\t\ttimer = null;\n\t\twindows.clear();\n\t};\n\treturn reportRelayCodecFailure;\n}\n"
-			}
-		]
+		"file": "src/runtime/utils/relay-codec-report.js"
 	},
 	{
 		"file": "test/relay-codec-report.test.js",
@@ -6118,14 +6116,6 @@
 			{
 				"lead": "expect(held.size).toBe(1);",
 				"ours": "expect([...held].filter(timer => !priorTimers.has(timer))).toHaveLength(1);"
-			},
-			{
-				"lead": "return { report, events, advance };",
-				"ours": "return { report, events, advance, timers };"
-			},
-			{
-				"lead": "\tit('keeps codecs and failure kinds apart",
-				"ours": "\tit('keeps one timer as the oldest reporting windows are evicted', () => {\n\t\tconst { report, events, advance, timers } = harness();\n\t\tconst count = () => 1;\n\t\tfor (let i = 0; i < 1025; i++) {\n\t\t\treport('cap:' + i, 'encode-threw', 'room', count);\n\t\t\treport('cap:' + i, 'encode-threw', 'room', count);\n\t\t}\n\t\texpect(timers).toHaveLength(1);\n\t\tadvance(RELAY_CODEC_REPORT_INTERVAL_MS);\n\t\texpect(timers).toHaveLength(0);\n\t\tconst summaries = events.filter(event => event.repeated > 0);\n\t\texpect(summaries).toHaveLength(1024);\n\t\texpect(summaries[0].capability).toBe('cap:1');\n\t\texpect(summaries.at(-1).capability).toBe('cap:1024');\n\t});\n\n\tit('preserves independent expiry times with a single outstanding timer', () => {\n\t\tconst { report, events, advance, timers } = harness();\n\t\tconst count = () => 1;\n\t\treport('early', 'encode-threw', 'room', count);\n\t\tadvance(500);\n\t\treport('late', 'encode-threw', 'room', count);\n\t\treport('late', 'encode-threw', 'room', count);\n\t\tadvance(RELAY_CODEC_REPORT_INTERVAL_MS - 500);\n\t\texpect(events.map(event => event.repeated)).toEqual([0, 0]);\n\t\texpect(timers).toHaveLength(1);\n\t\tadvance(500);\n\t\texpect(events.at(-1)).toMatchObject({ capability: 'late', repeated: 1 });\n\t\texpect(timers).toHaveLength(0);\n\t});\n\n\tit('keeps codecs and failure kinds apart"
 			}
 		]
 	},
@@ -6252,5 +6242,49 @@
 	},
 	{
 		"file": "test/shared-fanout-real.test.js"
+	},
+	{
+		"file": "test/fixture/src/hooks.ws.relay-codec-failure.js"
+	},
+	{
+		"file": "test/relay-codec-failure-real.test.js",
+		"adaptations": [
+			{
+				"lead": "describeUWS('codec failure containment between real workers'",
+				"ours": "(hasUWS && process.platform === 'linux' ? describe : describe.skip)('codec failure containment between real workers'"
+			},
+			{
+				"lead": "CLUSTER_MODE: 'acceptor'",
+				"ours": "CLUSTER_MODE: 'reuseport'"
+			},
+			{
+				"lead": "// The acceptor starts listening as soon as the first worker registers.",
+				"ours": "// Each worker has its own Linux reuseport listener."
+			},
+			{
+				"lead": "Worker thread (\\d+) registered",
+				"ours": "Worker thread (\\d+) listening"
+			},
+			{
+				"lead": "output.includes('Acceptor listening') && registered.size >= workerCount",
+				"ours": "registered.size >= workerCount"
+			},
+			{
+				"lead": "// Retain other landings until teardown so least-loaded assignment moves on.\n\t\tfor (let i = 0; i < 16; i++) {",
+				"ours": "// Reuseport selects a listener from the connection tuple.\n\t\tfor (let i = 0; i < 64; i++) {"
+			},
+			{
+				"lead": "for (const failure of ['throw', 'invalid']) it('delivers JSON when the codec '",
+				"ours": "for (const stateful of [false, true]) for (const failure of ['throw', 'invalid']) it((stateful ? 'stateful' : 'stateless') + ' delivers JSON when the codec '"
+			},
+			{
+				"lead": "capability, schemaVersion: 1,\n\t\t\tencode",
+				"ours": "capability, schemaVersion: 1,\n\t\t\t...(stateful ? { state: { onAttach: () => ({}) } } : {}),\n\t\t\tencode"
+			},
+			{
+				"lead": "expect(updates()[3].binary).toBe(true);",
+				"ours": "expect(updates()[3].binary).toBe(!stateful);"
+			}
+		]
 	}
 ]
