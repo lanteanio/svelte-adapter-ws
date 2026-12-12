@@ -225,7 +225,7 @@ describe('cluster sequence authority policy', () => {
 		const publish = carve(source, 'function publish(', '\n/**\n * Publish one event');
 		const wire = carve(source, 'function publishWire(', '\nfunction send(');
 		const wireBatch = carve(source, '\tpublishWireBatch(', '\n\t/**');
-		const loopBatch = carve(source, '\tbatch(messages, options, deferredToken = null)', '\n\t/**');
+		const loopBatch = carve(source, '\tbatch(messages, options)', '\n\t/**');
 		const batch = carve(source, '\tpublishBatched(', '\n\t/**');
 		// The single lanes follow the one-read rule the batch pioneered: every
 		// option field is read into a local BEFORE the authority check, and the
@@ -279,7 +279,7 @@ describe('cluster sequence authority policy', () => {
 		// stamping reads must be the same one read of the caller's object, and
 		// a spread would let an inherited or accessor-carried numeric seq
 		// vanish from the copy and slip the refusal.
-		expect(beforeAssert).toContain(': { seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };');
+		expect(beforeAssert).toContain(': { seq: options.seq, epoch: resolvePublishEpoch(options.epoch), relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };');
 		expect(beforeAssert, 'the batch inspects entries or fans out before its authority check')
 			.not.toMatch(/stampSeq|fanOut\(|captureResumeFrame|entries\.length|Array\.isArray/);
 		// The per-entry authority check runs inside the batch too - in BOTH
@@ -385,7 +385,7 @@ describe('cluster sequence authority policy', () => {
 		const relayClose = source.indexOf('\n}\n', relayStart);
 		expect(relayClose, 'relayPublishWire has no closing brace').toBeGreaterThan(relayStart);
 		const relaySet = source.slice(relayStart + 'export '.length, relayClose + 2);
-		expectStatement(relaySet, 'builtinPublishWire.call(platform, topic, event, data, codec, { compress }, RELAY_RECEIVE, seq);', 'the relay set site hands the marker and the seq as arguments');
+		expectStatement(relaySet, 'builtinPublishWire.call(platform, topic, event, data, codec, { compress, epoch }, RELAY_RECEIVE, seq);', 'the relay set site hands the marker and the seq as arguments');
 		// The coercion is on the READ side now, and it is the whole of what
 		// keeps a non-number off the wire: a relayed frame legitimately
 		// arrives with no seq, and the envelope must carry null rather than
@@ -404,7 +404,7 @@ describe('cluster sequence authority policy', () => {
 		// batch() snapshots each message's option fields once and judges the
 		// snapshot, then hands publish() the SAME snapshot - so the atomic
 		// pre-pass and the per-message stamp cannot disagree.
-		expect(loopBatch).toContain(': { seq: o.seq, relay: o.relay, compress: o.compress, jitterMs: o.jitterMs, onCommit: readCommitHook(o, \'batch\') };');
+		expect(loopBatch).toContain(': { seq: o.seq, epoch: resolvePublishEpoch(o.epoch), relay: o.relay, compress: o.compress, jitterMs: o.jitterMs, onCommit: readCommitHook(o, \'batch\') };');
 		const publishEntryAt = codeLineIndex(loopBatch, 'results.push(builtinPublish.call(');
 		expect(publishEntryAt, 'batch dispatches through the built-in publish function').toBeGreaterThan(-1);
 		expectStatement(loopBatch, 'assertClusterSequenceAuthority(snap);', 'batch vets every snapshot');
