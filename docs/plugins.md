@@ -162,7 +162,7 @@ key until its residency ends).
 
 ## Binary state and spatial cells
 
-Use the same 0.6 prerelease in the server and client. Smooth and CellSnap
+Use the same adapter prerelease on the server and client. Smooth and CellSnap
 use their existing schema 1 capabilities. Update all workers and browser
 assets together when moving from an earlier prerelease.
 
@@ -173,6 +173,9 @@ assets together when moving from an earlier prerelease.
   The decoder receives its own copy. With `wire.state`, encode the packed
   value and return that packed shape from the decoder for `unpack`.
   Only use an application encoder when every subscriber has its decoder.
+  For cross-worker delivery, use one layout per capability across all
+  topics and workers. A receiving worker selects the last codec registered
+  for that capability when it encodes a relayed update.
 - Publish a `cell-batch` with `{ t, entries }` for one cell and tick.
   Each entry is `{ key, data }` or `{ key, remove: true }`. A removal from
   a previous cell cannot remove an entity that has already moved.
