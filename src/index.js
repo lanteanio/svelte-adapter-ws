@@ -463,10 +463,21 @@ export function renderRefusedDotfileWarning(refused) {
  * @param {import('@sveltejs/kit').Builder} builder
  * @param {string} entry - path to the user module to bundle
  * @param {string} outfile - destination in the build temp dir
+ * @param {boolean} [viteFallback] - the Vite plugin can bundle this entry
  */
-async function esbuildServerModule(builder, entry, outfile) {
+async function esbuildServerModule(builder, entry, outfile, viteFallback = false) {
 	const kitConfig = builder.config.paths ? builder.config : builder.config.kit;
-	const esbuild = await importFromApp('esbuild');
+	let esbuild;
+	try {
+		esbuild = await importFromApp('esbuild');
+	} catch (error) {
+		if (!viteFallback || error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+		throw new Error(
+			"WebSocket handlers and metrics require the Vite plugin when esbuild is not installed. " +
+			"Add uws() from 'svelte-adapter-ws/vite' after the sveltekit plugin in your Vite config.",
+			{ cause: error }
+		);
+	}
 	const { loadEnv } = await importFromApp('vite');
 	const libDir = path.resolve(kitConfig.files?.lib || 'src/lib');
 	const publicPrefix = kitConfig.env?.publicPrefix ?? 'PUBLIC_';
@@ -874,8 +885,13 @@ export default function (opts = {}) {
 							);
 						}
 						// Bundle through esbuild to resolve SvelteKit aliases and TS.
-						await esbuildServerModule(builder, handlerFile, `${tmp}/ws-handler.js`);
-						builder.log.minor(`WebSocket handler: ${handlerFile}`);
+						await esbuildServerModule(builder, handlerFile, `${tmp}/ws-handler.js`, true);
+						builder.log.minor(`WebSocket handler: ${handlerFile} (esbuild fallback)`);
+						builder.log.warn(
+							'To share modules between hooks.ws and the server bundle, put uws() immediately ' +
+							'after the existing SvelteKit plugin in your Vite config. Add this import.\n' +
+							"  import uws from 'svelte-adapter-ws/vite';"
+						);
 					} else {
 						writeFileSync(`${tmp}/ws-handler.js`, DEFAULT_WS_HANDLER);
 						builder.log.minor('WebSocket enabled (built-in handler)');
@@ -913,7 +929,7 @@ export default function (opts = {}) {
 					'const pick = (ns) => ns.default ?? ns.metrics ?? ns.registry ?? null;\n' +
 					'export default pick(m);\n'
 				);
-				await esbuildServerModule(builder, metricsEntry, `${tmp}/metrics-registry.js`);
+				await esbuildServerModule(builder, metricsEntry, `${tmp}/metrics-registry.js`, true);
 				builder.log.minor(`Metrics registry: ${metricsPath}`);
 				// A standalone bundle is its own instance of the module. Adapter
 				// counters land on it; an app-graph import instantiates a second

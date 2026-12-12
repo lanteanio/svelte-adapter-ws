@@ -78,8 +78,11 @@ function copyTree(from, to, replace) {
 /** @type {Array<{ dest: string, opts: any }>} */
 const instanceCalls = [];
 
+/** @type {string[]} */
+const warnings = [];
+
 function makeKit3Builder() {
-	const log = Object.assign(() => {}, { minor() {}, info() {}, success() {}, warn() {}, error() {} });
+	const log = Object.assign(() => {}, { minor() {}, info() {}, success() {}, warn(/** @type {string} */ message) { warnings.push(message); }, error() {} });
 	return {
 		log,
 		rimraf: (/** @type {string} */ p) => rmSync(p, { recursive: true, force: true }),
@@ -224,6 +227,11 @@ describe('adapter build against a SvelteKit 3 builder', () => {
 		expect(report.body).toBe('SSR:/page:_app');
 		expect(report.readStatus, JSON.stringify(report)).toBe(200);
 		expect(report.readBody).toBe('body { margin: 0 }');
+	});
+
+	it('warns how to share handler modules when using the standalone fallback', () => {
+		expect(warnings.some((warning) => warning.includes('hooks.ws') &&
+			warning.includes('svelte-adapter-ws/vite'))).toBe(true);
 	});
 
 	it('evaluates the WebSocket handler module after SvelteKit initialization', () => {

@@ -1602,6 +1602,10 @@
 			{
 				"lead": " *   - `Sec-Fetch-Site: same-origin` is present, OR",
 				"ours": " *   - `allowedOrigins` is the explicit wildcard `'*'`, OR\n *   - `Sec-Fetch-Site: same-origin` is present, OR"
+			},
+			{
+				"lead": "in svelte.config.js.",
+				"ours": "in the adapter options (Vite config on SvelteKit 3, svelte.config.js on SvelteKit 2)."
 			}
 		]
 	},

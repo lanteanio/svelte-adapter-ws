@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `binaryFrameChargeBytes` accepts an optional third argument for short
   frames. Private topic IDs are even and shared IDs are odd.
 
+- A standalone WebSocket handler build warns how to register the Vite
+  plugin and share module state with server routes. Handler and metrics
+  builds without esbuild point to the plugin, and the host-pin error
+  identifies where each SvelteKit major configures the adapter.
+
 - Subscribe hooks expose the original wire topic through `ctx.wireTopic`
   or aligned `ctx.wireTopics` when prefix authorization rewrites topics.
   Unsubscribe hooks receive the wire topic. Programmatic subscriptions
