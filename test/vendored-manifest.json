@@ -5706,5 +5706,8 @@
 	},
 	{
 		"file": "test/replay-authorize.test.js"
+	},
+	{
+		"file": "test/envelope-cache.test.js"
 	}
 ]

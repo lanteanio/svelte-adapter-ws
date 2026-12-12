@@ -4,8 +4,8 @@
 // same bytes the same way. Pinned against the real built platform over
 // scripted sockets: each lane's first frame on a new topic+event pair adds
 // exactly that pair, a second frame on the pair is served from the cache,
-// the bytes on the wire equal the inline build, and the cache evicts at its
-// bound instead of growing.
+// the bytes on the wire equal the inline build, and the cache stays bounded
+// between maintenance sweeps.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pathToFileURL } from 'node:url';
@@ -77,7 +77,7 @@ async function connect(name, caps, topics) {
 	return conn;
 }
 
-/** The cache key the module uses for a pair. */
+/** A stable label for a pair in the two-level cache. */
 function keyOf(topic, event) {
 	return topic + '\0' + event;
 }
@@ -98,18 +98,28 @@ function inlinePrefix(topic, event) {
  */
 function expectServedFromCache(conn, topic, event, send) {
 	const poison = '{"poisoned":1,"data":';
-	state.envelopePrefixCache.set(keyOf(topic, event), poison);
+	const bucket = state.envelopePrefixCache.get(event);
+	const saved = bucket.get(topic);
+	bucket.set(topic, poison);
 	conn.frames.length = 0;
 	send();
 	expect(conn.frames[0]?.startsWith(poison), topic + '/' + event + ' was served from the cache').toBe(true);
-	state.envelopePrefixCache.delete(keyOf(topic, event));
+	bucket.set(topic, saved);
+}
+
+function cacheKeys() {
+	const keys = [];
+	for (const [event, bucket] of state.envelopePrefixCache) {
+		for (const topic of bucket.keys()) keys.push(keyOf(topic, event));
+	}
+	return keys;
 }
 
 /** Run `fn` and return the cache keys it added. */
 function addedBy(fn) {
-	const before = new Set(state.envelopePrefixCache.keys());
+	const before = new Set(cacheKeys());
 	fn();
-	return [...state.envelopePrefixCache.keys()].filter((k) => !before.has(k));
+	return cacheKeys().filter((k) => !before.has(k));
 }
 
 beforeAll(async () => {
@@ -223,27 +233,40 @@ describe('every envelope build goes through the prefix cache', () => {
 		expect(batchy.frames[0]).toContain(inlinePrefix('uniform', 'u1'));
 	});
 
-	it('evicts at the bound rather than growing', () => {
+	it.each(['topic', 'event'])('refuses a non-string %s before a colliding cache hit or coercion', field => {
+		cache.envelopePrefix('123', '123');
+		for (const value of [123, ['123'], new String('123'), { toString() { return '123'; } }, new Proxy({}, { get() { throw new Error('unexpected coercion'); } })]) {
+			expect(() => cache.envelopePrefix(field === 'topic' ? value : '123', field === 'event' ? value : '123')).toThrow(TypeError);
+		}
+	});
+
+	it('keeps hot pairs and serves uncached misses until the next sweep', () => {
+		cache.clearEnvelopePrefixCache();
 		for (let i = 0; i < cache.ENVELOPE_CACHE_MAX + 10; i++) platform.publish('room', 'ev' + i, null);
-		expect(state.envelopePrefixCache.size).toBe(cache.ENVELOPE_CACHE_MAX);
-		expect(state.envelopePrefixCache.has(keyOf('room', 'ev' + (cache.ENVELOPE_CACHE_MAX + 9)))).toBe(true);
+		expect(cache.envelopePrefixCacheSize()).toBe(cache.ENVELOPE_CACHE_MAX);
+		expect(state.envelopePrefixCache.get('ev0')?.has('room')).toBe(true);
+		const last = 'ev' + (cache.ENVELOPE_CACHE_MAX + 9);
+		expect(state.envelopePrefixCache.has(last)).toBe(false);
+		cache.trimEnvelopePrefixCache();
+		platform.publish('room', last, null);
+		expect(state.envelopePrefixCache.get(last)?.has('room')).toBe(true);
 	});
 
 	it('publish re-populates the prefix cache after delete or clear', () => {
 		const plain = connections.find((c) => c.name === 'plain');
-		const key = keyOf('room', 'mru-reset');
-		platform.publish('room', 'mru-reset', { n: 1 });
-		expect(state.envelopePrefixCache.has(key)).toBe(true);
-		state.envelopePrefixCache.delete(key);
-		expect(state.envelopePrefixCache.has(key)).toBe(false);
-		platform.publish('room', 'mru-reset', { n: 2 });
-		expect(state.envelopePrefixCache.has(key)).toBe(true);
+		const event = 'cache-reset';
+		platform.publish('room', event, { n: 1 });
+		expect(state.envelopePrefixCache.get(event)?.has('room')).toBe(true);
+		state.envelopePrefixCache.delete(event);
+		expect(state.envelopePrefixCache.has(event)).toBe(false);
+		platform.publish('room', event, { n: 2 });
+		expect(state.envelopePrefixCache.get(event)?.has('room')).toBe(true);
 		state.envelopePrefixCache.clear();
-		expect(state.envelopePrefixCache.size).toBe(0);
+		expect(cache.envelopePrefixCacheSize()).toBe(0);
 		plain.frames.length = 0;
-		platform.publish('room', 'mru-reset', { n: 3 });
-		expect(state.envelopePrefixCache.has(key)).toBe(true);
-		expect(JSON.parse(plain.frames[0])).toMatchObject({ topic: 'room', event: 'mru-reset', data: { n: 3 } });
+		platform.publish('room', event, { n: 3 });
+		expect(state.envelopePrefixCache.get(event)?.has('room')).toBe(true);
+		expect(JSON.parse(plain.frames[0])).toMatchObject({ topic: 'room', event, data: { n: 3 } });
 	});
 
 	it('publish observes topic subscriptions added during data serialization', () => {

@@ -80,14 +80,14 @@ import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diag
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorDefinition, adapterErrorMessage } from '../error-registry.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import {
-	capCounts, counters, decodeCache, divergenceDiagnostics, envelopePrefixCache, GAP_CONFIRM_MS,
+	capCounts, counters, decodeCache, divergenceDiagnostics, GAP_CONFIRM_MS,
 	lastPublishWarnAt, maxSeenSeq, originStreams, pressureSnapshot, topicSubscriberCounts, sharedTopics, staticCache, streamTracking,
 	subscribeAuth, takeConfirmedGaps, topicPublishStats, wsConnections, wsWrappers
 } from './state.js';
 import { isClosePending } from '../utils/close-frame.js';
 import { joinSharedCohort, joinSharedCohortsBatch, leaveSharedCohort, pruneSharedTopic, releaseSharedJsonCohorts } from './cohort.js';
 import { DECODE_CACHE_MAX } from './static-assets.js';
-import { ENVELOPE_CACHE_MAX } from './envelope-cache.js';
+import { envelopePrefixCacheSize, trimEnvelopePrefixCache } from './envelope-cache.js';
 import { releaseSharedWireId } from './shared-wire-id.js';
 import { signalRelayGaps, signalRelayStreamReset } from './platform.js';
 import { seqBound } from './seq-bound.js';
@@ -877,7 +877,7 @@ if (RESOURCE_GROWTH_AUDIT_INTERVAL_MS > 0) {
 			topicPublishStats,
 			lastPublishWarnAt,
 			decodeCache,
-			envelopePrefixCache,
+			envelopePrefixCache: envelopePrefixCacheSize,
 			staticCache
 		}),
 		intervalMs: RESOURCE_GROWTH_AUDIT_INTERVAL_MS,
@@ -1029,10 +1029,8 @@ const _rateSweepTimer = setIntervalTimer(() => {
 	const t = now();
 	upgradeRateLimiter.sweep(t);
 	authPathRateLimiter.sweep(t);
-	// Trim module-level FIFO caches if they are full. When a cache is at
-	// capacity it evicts one entry per insertion, but traffic patterns can
-	// shift and leave the cache full of stale entries. Clearing the oldest
-	// half every 60 s lets hot entries reclaim the freed slots.
+	// Release the oldest half only at capacity. Decode cache entries can
+	// rotate between sweeps. New envelope pairs wait for the next sweep.
 	if (decodeCache.size >= DECODE_CACHE_MAX) {
 		let i = 0;
 		for (const k of decodeCache.keys()) {
@@ -1040,13 +1038,7 @@ const _rateSweepTimer = setIntervalTimer(() => {
 			decodeCache.delete(k);
 		}
 	}
-	if (envelopePrefixCache.size >= ENVELOPE_CACHE_MAX) {
-		let i = 0;
-		for (const k of envelopePrefixCache.keys()) {
-			if (i++ >= ENVELOPE_CACHE_MAX / 2) break;
-			envelopePrefixCache.delete(k);
-		}
-	}
+	trimEnvelopePrefixCache();
 }, 60_000);
 if (typeof _rateSweepTimer?.unref === 'function') _rateSweepTimer.unref();
 

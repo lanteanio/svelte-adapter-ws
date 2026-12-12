@@ -1013,27 +1013,8 @@ export const subscribeAuth = {
 	strict: false
 };
 
-/** Monotone counter bumped whenever `envelopePrefixCache` is mutated. */
-export let envelopePrefixCacheVersion = 0;
-
-class ObservedPrefixCache extends Map {
-	set(key, value) {
-		envelopePrefixCacheVersion++;
-		return super.set(key, value);
-	}
-	delete(key) {
-		const removed = super.delete(key);
-		if (removed) envelopePrefixCacheVersion++;
-		return removed;
-	}
-	clear() {
-		if (this.size > 0) envelopePrefixCacheVersion++;
-		super.clear();
-	}
-}
-
-/** Cache of `{"topic":...,"event":...` envelope prefixes. @type {Map<string, string>} */
-export const envelopePrefixCache = new ObservedPrefixCache();
+/** JSON envelope prefixes grouped by event, then topic. @type {Map<string, Map<string, string>>} */
+export const envelopePrefixCache = new Map();
 
 import { createCapCounts } from '../wire.js';
 

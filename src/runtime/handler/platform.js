@@ -49,7 +49,7 @@ import { REPLAY_GENERATION_CAP, withEnvelopeEpoch, readPublishEpoch, resolvePubl
 import { isClosePending } from '../utils/close-frame.js';
 import { sendControl } from './control-egress.js';
 import { WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, buildBinaryGenerationFrame, isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame } from '../wire.js';
-import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, envelopePrefixCacheVersion, hasRetiredRelaySequence, maxSeenSeq, originStreams, pressureListeners, pressureSnapshot, publishRateListeners, recordOriginStream, recordSeen, recordStampedSeen, relayAttach, resumeBuffers, sharedTopics, sharedTopicPrefixes, topicSubscriberCounts, streamTracking, subscribeAuth, topicSeqs, wsConnections, wsWrappers } from './state.js';
+import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, hasRetiredRelaySequence, maxSeenSeq, originStreams, pressureListeners, pressureSnapshot, publishRateListeners, recordOriginStream, recordSeen, recordStampedSeen, relayAttach, resumeBuffers, sharedTopics, sharedTopicPrefixes, topicSubscriberCounts, streamTracking, subscribeAuth, topicSeqs, wsConnections, wsWrappers } from './state.js';
 import { envelopePrefix } from './envelope-cache.js';
 import { createSharedTopicEntry, registerSharedCodecPrefixes, matchSharedTopicPrefix, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './relay-wire-encoding.js';
@@ -110,37 +110,6 @@ function logWirePublish(topic, event, payloadBytes) {
 }
 
 const OPEN = 1;
-
-let lastPrefixTopic = '';
-let lastPrefixEvent = '';
-let lastPrefixValue = '';
-let lastPrefixVersion = -1;
-
-/**
- * Single-entry MRU front for `envelopePrefix` invalidated on any mutation to
- * `envelopePrefixCache`, avoiding key concatenation and Map hashing on repeated
- * publishes to the same topic and event.
- * @param {string} topic
- * @param {string} event
- * @returns {string}
- */
-function cachedEnvelopePrefix(topic, event) {
-	if (
-		lastPrefixVersion === envelopePrefixCacheVersion &&
-		topic === lastPrefixTopic &&
-		event === lastPrefixEvent
-	) {
-		return lastPrefixValue;
-	}
-	const prefix = envelopePrefix(topic, event);
-	if (typeof topic === 'string' && typeof event === 'string') {
-		lastPrefixTopic = topic;
-		lastPrefixEvent = event;
-		lastPrefixValue = prefix;
-		lastPrefixVersion = envelopePrefixCacheVersion;
-	}
-	return prefix;
-}
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
 
@@ -590,7 +559,7 @@ function publish(topic, event, data, options, preparedToken = null, preparedBody
 			!admitPublishEgress(topic, egressTenant, 1, recipients)) return false;
 	}
 	const body = (preparedToken === PUBLISH_PREPARED ? preparedBody : undefined) ??
-		(cachedEnvelopePrefix(topic, event) + envelopeData(data));
+		(envelopePrefix(topic, event) + envelopeData(data));
 	const seq = seqOption === false || seqOption === null
 		? null
 		: stampSeqValue(seqOption, topicSeqs, topic, seqBound);

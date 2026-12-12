@@ -1,10 +1,33 @@
 import { esc } from '../utils.js';
 import { envelopePrefixCache } from './state.js';
 
-// Cache for pre-built envelope prefixes. Repeated publishes to the same
-// topic+event (e.g. platform.topic('chat').created()) reuse the prefix
-// instead of rebuilding it from 4 string concatenations each time.
-export const ENVELOPE_CACHE_MAX = 256;
+// Two-level cache for pre-built envelope prefixes: Map<event, Map<topic, string>>.
+// Keying outer-by-event, inner-by-topic avoids allocating a combined
+// `topic + '\0' + event` string on every cache hit. Total cached (event, topic)
+// pairs across all inner maps are bounded by ENVELOPE_CACHE_MAX.
+export const ENVELOPE_CACHE_MAX = 4096;
+
+let totalSize = 0;
+let lastOuterSize = 0;
+function syncTotalSize() {
+	totalSize = 0;
+	for (const topics of envelopePrefixCache.values()) totalSize += topics.size;
+	lastOuterSize = envelopePrefixCache.size;
+}
+
+/** The 60-second maintenance sweep frees half the pairs only at capacity. */
+export function trimEnvelopePrefixCache() {
+	if (envelopePrefixCacheSize() < ENVELOPE_CACHE_MAX) return;
+	for (const [event, topics] of envelopePrefixCache) {
+		for (const topic of topics.keys()) {
+			topics.delete(topic);
+			if (--totalSize === ENVELOPE_CACHE_MAX / 2) break;
+		}
+		if (topics.size === 0) envelopePrefixCache.delete(event);
+		if (totalSize === ENVELOPE_CACHE_MAX / 2) break;
+	}
+	lastOuterSize = envelopePrefixCache.size;
+}
 
 /**
  * Build or retrieve the JSON envelope prefix for a topic+event pair.
@@ -13,14 +36,40 @@ export const ENVELOPE_CACHE_MAX = 256;
  * @returns {string} e.g. '{"topic":"chat","event":"created","data":'
  */
 export function envelopePrefix(topic, event) {
-	const key = topic + '\0' + event;
-	let prefix = envelopePrefixCache.get(key);
-	if (prefix === undefined) {
-		prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
-		if (envelopePrefixCache.size >= ENVELOPE_CACHE_MAX) {
-			envelopePrefixCache.delete(envelopePrefixCache.keys().next().value);
-		}
-		envelopePrefixCache.set(key, prefix);
+	// Check before key coercion, including when a string equivalent is cached.
+	if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
+	let byTopic = envelopePrefixCache.get(event);
+	const hit = byTopic?.get(topic);
+	if (hit !== undefined) return hit;
+	const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
+	if (envelopePrefixCache.size !== lastOuterSize) syncTotalSize();
+	// Let the periodic sweep make space. Replacing an entry on every
+	// miss turns a scan larger than the cache into all writes and no hits.
+	if (totalSize >= ENVELOPE_CACHE_MAX) return prefix;
+	if (byTopic === undefined) {
+		byTopic = new Map();
+		envelopePrefixCache.set(event, byTopic);
 	}
+	byTopic.set(topic, prefix);
+	totalSize++;
+	lastOuterSize = envelopePrefixCache.size;
 	return prefix;
+}
+
+/**
+ * Clear all cached envelope prefixes and reset tracked entry counts.
+ */
+export function clearEnvelopePrefixCache() {
+	envelopePrefixCache.clear();
+	totalSize = 0;
+	lastOuterSize = 0;
+}
+
+/**
+ * Current number of cached (event, topic) prefix entries across all event buckets.
+ * @returns {number}
+ */
+export function envelopePrefixCacheSize() {
+	if (envelopePrefixCache.size !== lastOuterSize) syncTotalSize();
+	return totalSize;
 }

@@ -497,6 +497,8 @@
 		"test/replay-outcome.test.js": "7ceb53c7",
 		"test/replay-outcome-types.test.js": "7ceb53c7",
 		"test/replay-buffer-restart-epoch.test.js": "7ceb53c7",
-		"test/replay-authorize.test.js": "7ceb53c7"
+		"test/replay-authorize.test.js": "7ceb53c7",
+		"src/runtime/handler/envelope-cache.js": "d9607d22",
+		"test/envelope-cache.test.js": "d9607d22"
 	}
 }

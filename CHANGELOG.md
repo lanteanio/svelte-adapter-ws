@@ -353,6 +353,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Publishing across topics reuses JSON prefixes by event and topic. The
+  cache holds up to 4096 pairs. At capacity, new pairs stay uncached until
+  the next 60-second maintenance sweep frees half the entries.
+
 - Startup rejects malformed `PROXY_PROTOCOL`, `WS_DEBUG`, `SSL_WATCH`,
   `RESTART_ON_STATE_DIVERGENCE` and `RECONNECT_DISPERSAL_MS` settings.
   The error names the variable with its configured prefix. See the
