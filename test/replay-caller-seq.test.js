@@ -40,7 +40,7 @@ const uncopyable = () => ({ fn() {}, big: 1n });
 
 describe('replay features', () => {
 	it('declares exactly the shipped capabilities, frozen', () => {
-		expect(replayModule.features).toEqual({ callerSeq: true });
+		expect(replayModule.features).toEqual({ callerSeq: true, publishOutcome: true });
 		expect(Object.isFrozen(replayModule.features)).toBe(true);
 		expect(() => { /** @type {any} */ (replayModule.features).callerSeq = false; }).toThrow(TypeError);
 		expect(replayModule.features.callerSeq).toBe(true);
@@ -60,7 +60,10 @@ describe('replay.publish with a caller seq', () => {
 	it('stores and stamps the caller seq, numbers and bigints alike', () => {
 		expect(replay.publish(platform, 'feed', 'created', { id: 1 }, { seq: 10 })).toBe(true);
 		replay.publish(platform, 'feed', 'created', { id: 2 }, { seq: 12n });
-		expect(platform.published.map((p) => p.options)).toEqual([{ seq: 10 }, { seq: 12 }]);
+		expect(platform.published.map((p) => p.options)).toEqual([
+			{ seq: 10, epoch: expect.any(Number) },
+			{ seq: 12, epoch: expect.any(Number) }
+		]);
 		expect(replay.seq('feed')).toBe(12);
 		expect(replay.since('feed', 0).map((m) => m.seq)).toEqual([10, 12]);
 	});
@@ -70,7 +73,12 @@ describe('replay.publish with a caller seq', () => {
 		replay.publish(platform, 'chat', 'msg', 'b', {});
 		replay.publish(platform, 'chat', 'msg', 'c', { seq: undefined });
 		replay.publish(platform, 'chat', 'msg', 'd', null);
-		expect(platform.published.map((p) => p.options)).toEqual([{ seq: 1 }, { seq: 2 }, { seq: 3 }, { seq: 4 }]);
+		expect(platform.published.map((p) => p.options)).toEqual([
+			{ seq: 1, epoch: expect.any(Number) },
+			{ seq: 2, epoch: expect.any(Number) },
+			{ seq: 3, epoch: expect.any(Number) },
+			{ seq: 4, epoch: expect.any(Number) }
+		]);
 	});
 
 	it('refuses a seq that does not increase, before storing or sending anything', () => {
@@ -173,7 +181,10 @@ describe('replay.publish with a caller seq', () => {
 		} finally {
 			delete (/** @type {any} */ (Object.prototype)).seq;
 		}
-		expect(platform.published.map((p) => p.options)).toEqual([{ seq: 1 }, { seq: 2 }]);
+		expect(platform.published.map((p) => p.options)).toEqual([
+			{ seq: 1, epoch: expect.any(Number) },
+			{ seq: 2, epoch: expect.any(Number) }
+		]);
 	});
 
 	it('changes nothing when the data cannot be copied, on either numbering', () => {
@@ -187,7 +198,12 @@ describe('replay.publish with a caller seq', () => {
 		expect(replay.seq('chat')).toBe(1);
 		replay.publish(platform, 'chat', 'e', 2);
 
-		expect(platform.published.map((p) => p.options)).toEqual([{ seq: 3 }, { seq: 4 }, { seq: 1 }, { seq: 2 }]);
+		expect(platform.published.map((p) => p.options)).toEqual([
+			{ seq: 3, epoch: expect.any(Number) },
+			{ seq: 4, epoch: expect.any(Number) },
+			{ seq: 1, epoch: expect.any(Number) },
+			{ seq: 2, epoch: expect.any(Number) }
+		]);
 		expect(replay.since('chat', 0).map((m) => m.data)).toEqual([1, 2]);
 	});
 
@@ -414,6 +430,35 @@ describe('replay.publish with a caller seq', () => {
 		expect(small.seq('z')).toBe(0);
 		expect(small.seq('b')).toBe(0);
 		expect(nesting.epochBumps).toBe(2);
+	});
+
+	it('keeps every in-flight topic across nested first publishes', () => {
+		const small = createReplay({ size: 2, maxTopics: 1 });
+		const nesting = recordingPlatform();
+		const publish = nesting.publish;
+		nesting.publish = (...args) => {
+			if (args[0] === 'outer') {
+				expect(() => small.publish(nesting, 'middle', 'e', 'b')).toThrow('middle refused');
+				expect(small.seq('outer')).toBe(1);
+				throw new TypeError('outer refused');
+			}
+			if (args[0] === 'middle') {
+				small.publish(nesting, 'inner', 'e', 'c');
+				expect(small.seq('outer')).toBe(1);
+				expect(small.seq('middle')).toBe(1);
+				throw new TypeError('middle refused');
+			}
+			// Put the protected topics ahead of the only candidate for eviction.
+			if (args[0] === 'inner') small.seq('old');
+			return publish(...args);
+		};
+		small.publish(nesting, 'old', 'e', 'a');
+		expect(() => small.publish(nesting, 'outer', 'e', 'b')).toThrow('outer refused');
+		expect(small.seq('old')).toBe(0);
+		expect(small.seq('outer')).toBe(0);
+		expect(small.seq('middle')).toBe(0);
+		expect(small.since('inner', 0).map((entry) => entry.data)).toEqual(['c']);
+		expect(nesting.epochBumps).toBe(1);
 	});
 
 	it('leaves the eviction order alone for a publish the buffer itself refuses', () => {

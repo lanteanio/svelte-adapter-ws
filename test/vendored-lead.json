@@ -306,7 +306,7 @@
 		"test/wire-codec.test.js": "7ceb53c7",
 		"test/game-fanout.test.js": "fe699125d57c",
 		"src/plugins/groups/client.js": "7a46e32d",
-		"test/replay-caller-seq.test.js": "417af1abb1f4",
+		"test/replay-caller-seq.test.js": "7ceb53c7",
 		"test/plugin-taps-built-real.test.js": "b4f6d176",
 		"test/fixture/src/hooks.ws.plugin-taps.js": "bcc16be0c861",
 		"test/cursor-movers-real.test.js": "3df55988372c",
