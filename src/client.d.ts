@@ -913,8 +913,8 @@ export interface IngressBinding {
 	/**
 	 * Emit a `0x03` ingress frame for this binding. Returns `true` when the frame
 	 * was sent (a volatile drop under backpressure also returns `true`), or
-	 * `false` when the binding is not currently live so the caller must use its
-	 * own fallback transport - a message is never silently lost.
+	 * `false` when the binding is offline or the codec version is outside the
+	 * integer range 0..127. Use the fallback transport in either case.
 	 */
 	send(schemaVersion: number, payload: Uint8Array): boolean;
 	/** Whether binary sends are currently accepted. */

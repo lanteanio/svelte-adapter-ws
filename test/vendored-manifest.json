@@ -42,7 +42,13 @@
 		"file": "src/client-runtime.js"
 	},
 	{
-		"file": "src/client.d.ts"
+		"file": "src/client.d.ts",
+		"adaptations": [
+			{
+				"lead": "`false` when the binding is not currently live so the caller must use its\n\t * own fallback transport - a message is never silently lost.",
+				"ours": "`false` when the binding is offline or the codec version is outside the\n\t * integer range 0..127. Use the fallback transport in either case."
+			}
+		]
 	},
 	{
 		"file": "src/client-connection.js",
@@ -230,6 +236,14 @@
 			{
 				"lead": "if (receiver?.control(msg)) return;",
 				"ours": "if (msg.type === 'hello-ok') {\n\t\t\t\t\tingressNoSeq = msg.noSeq === true;\n\t\t\t\t\tif (msg.lease) receiver?.control({ ...msg.lease, type: 'lease' });\n\t\t\t\t\tif (msg.ingress === true) onIngressOk();\n\t\t\t\t\tif (msg.liveness === true && !livenessSupported) {\n\t\t\t\t\t\tlivenessSupported = true;\n\t\t\t\t\t\tlivenessIdleMs = LIVENESS_IDLE_MS + randomFloat() * LIVENESS_SPREAD_MS;\n\t\t\t\t\t\tarmLiveness(livenessIdleMs);\n\t\t\t\t\t}\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif (receiver?.control(msg)) return;"
+			},
+			{
+				"lead": "WIRE_FLAG_NO_SEQ,",
+				"ours": "isWireVersion, WIRE_FLAG_NO_SEQ,"
+			},
+			{
+				"lead": "if (!binding.bound || ws?.readyState",
+				"ours": "if (!isWireVersion(schemaVersion) || !binding.bound || ws?.readyState"
 			}
 		]
 	},
@@ -1165,6 +1179,38 @@
 			{
 				"lead": "try { return deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache); }",
 				"ours": "try { return deliveryAuthorizationArmed ? deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache) : ws.send(value, binary, io.compress); }"
+			},
+			{
+				"lead": "WIRE_FLAG_NO_SEQ,",
+				"ours": "isWireVersion, WIRE_FLAG_NO_SEQ,"
+			},
+			{
+				"lead": "*   envelope: string | null,",
+				"ours": "*   version?: number,\n *   envelope: string | null,"
+			},
+			{
+				"lead": "const frames = new Map();",
+				"ours": "const frames = new Map();\n\tconst version = io.version ?? wire.schemaVersion;"
+			},
+			{
+				"lead": "buildGenFrame(wire.schemaVersion,",
+				"ours": "buildGenFrame(version,"
+			},
+			{
+				"lead": "buildFrame(noSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion,",
+				"ours": "buildFrame(noSeq ? version | WIRE_FLAG_NO_SEQ : version,"
+			},
+			{
+				"lead": "const schemaVersion = typeof io.state.schemaVersion === 'number'\n\t\t? io.state.schemaVersion\n\t\t: io.wire.schemaVersion;",
+				"ours": "const override = io.state.schemaVersion;\n\tconst schemaVersion = typeof override === 'number' ? override : io.wire.schemaVersion;"
+			},
+			{
+				"lead": "\tconst payload = io.wire.encode(io.event + '-batch', { updates }, io.state);\n",
+				"ours": ""
+			},
+			{
+				"lead": "\tif (payload == null) {\n\t\tlet result = 1;",
+				"ours": "\tif (!isWireVersion(schemaVersion)) return sendJsonFrom(0);\n\tconst payload = io.wire.encode(io.event + '-batch', { updates }, io.state);\n\tif (payload == null) {\n\t\tlet result = 1;"
 			}
 		]
 	},
@@ -1660,6 +1706,10 @@
 			{
 				"lead": " * Both pairs are pinned in test/pressure-sampler-isolation.test.js, which drives\n * the SHIPPED sizer against the SHIPPED threshold rather than restating either,\n * and which also fails when a reading joins the object below without a\n * calibration of its own. The subscriber pair's shared basis - one counter,\n * one LIVE connection-count denominator, for this gate and the sampler both -\n * is pinned on a real worker in test/pressure-calibration-real.test.js.\n * A change to a producer's basis or to a threshold below must move with them.\n",
 				"ours": " * Both pairs are pinned in test/lease-grant.test.js, which drives the SHIPPED\n * sizer against these thresholds rather than restating either. A change to a\n * producer's basis or to a threshold below must move with them.\n"
+			},
+			{
+				"lead": "export const WIRE_SCHEMA_VERSION_MASK = 0x7f;",
+				"ours": "export const WIRE_SCHEMA_VERSION_MASK = 0x7f;\n\n/** Validate a codec version before combining it with negotiated layout flags. */\nexport function isWireVersion(value) {\n\treturn Number.isInteger(value) && value >= 0 && value <= WIRE_SCHEMA_VERSION_MASK;\n}"
 			}
 		]
 	},
@@ -6171,7 +6221,13 @@
 		"file": "src/runtime/replay-generation.js"
 	},
 	{
-		"file": "test/wire-noseq-negotiation.test.js"
+		"file": "test/wire-noseq-negotiation.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('omits the zero seq on a shared cohort",
+				"ours": "\tit.each(['stateless', 'shared', 'state override'])('keeps an invalid %s version out of both header layouts', async kind => {\n\t\tconst sockets = [];\n\t\tserver = await createTestServer({ handler: { open(ws) { sockets.push(ws); } } });\n\t\tconst cap = 'noseq.invalid:1';\n\t\tconst wire = kind === 'state override'\n\t\t\t? { ...stateful(cap), state: { onAttach: () => ({ schemaVersion: 129 }) } }\n\t\t\t: { ...(kind === 'shared' ? shared(cap) : stateless(cap)), schemaVersion: 129 };\n\t\twire.encode = () => { throw new Error('an unsupported codec must not advance state'); };\n\t\tclients.push(await connect(server.wsUrl, [cap, NO_SEQ], ['feed']), await connect(server.wsUrl, [cap], ['feed']));\n\t\tconst p = server.platform;\n\t\tp.publishWire('feed', 'e', 1, wire, { seq: false });\n\t\tp.publishWire('feed', 'e', 2, wire);\n\t\tp.publishWireBatch('feed', 'e', [{ data: 3 }], wire);\n\t\tfor (const ws of sockets) {\n\t\t\tp.sendWire(ws, 'feed', 'e', 4, wire);\n\t\t\tp.sendWireBatch(ws, 'feed', 'e', [{ data: 5 }], wire);\n\t\t}\n\t\tfor (const c of clients) {\n\t\t\tawait until(() => c.json.some(f => f.data === 5), 'all JSON fallback frames');\n\t\t\texpect(c.json.filter(f => f.event === 'e').map(f => f.data)).toEqual([1, 2, 3, 4, 5]);\n\t\t\texpect(c.binary).toEqual([]);\n\t\t}\n\t});\n\n\tit('omits the zero seq on a shared cohort"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/option-values.js"

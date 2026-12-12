@@ -20,7 +20,7 @@ describe('module store ownership across nested replacement and disposal', () => 
 		await new Promise(resolve => server.once('listening', resolve));
 		server.on('connection', socket => {
 			peers.push(socket);
-			socket.on('message', bytes => frames.push({ socket, frame: JSON.parse(bytes.toString()) }));
+			socket.on('message', (bytes, binary) => frames.push({ socket, frame: binary ? [...bytes] : JSON.parse(bytes.toString()) }));
 		});
 		connection = client.connect({ url: 'ws://127.0.0.1:' + server.address().port, maxReconnectAttempts: 0 });
 		await client.ready();
@@ -56,6 +56,21 @@ describe('module store ownership across nested replacement and disposal', () => 
 		// receipt proves the assertion is independent of network scheduling.
 		await roundTrip('released nested follower');
 		expect(frames.filter(value => value.socket === peers[1] && value.frame.type === 'unsubscribe').map(value => value.frame.topic)).toEqual(['room']);
+	});
+	it.each([false, true])('sends two zero sequences and reserves bit seven with noSeq=%s', async modern => {
+		const binding = client.bindIngress('probe:1', { topic: 'room' });
+		stops.push(() => binding.dispose());
+		peers[0].send(JSON.stringify(modern ? { type: 'hello-ok', ingress: true, noSeq: true } : { type: 'ingress-ok' }));
+		await waitFor(() => frames.some(value => value.frame.type === 'ingress-bind'));
+		const { id } = frames.find(value => value.frame.type === 'ingress-bind').frame;
+		peers[0].send(JSON.stringify({ type: 'ingress-bound', id }));
+		await waitFor(() => binding.live());
+		const bytes = Uint8Array.of(42);
+		for (const version of [128, 129, -1, 0.5]) expect(binding.send(version, bytes)).toBe(false);
+		for (const version of [0, 127]) expect(binding.send(version, bytes)).toBe(true);
+		await roundTrip('received ingress');
+		expect(frames.filter(value => Array.isArray(value.frame)).map(value => value.frame)).toEqual(
+			modern ? [[3, 128, id, 42], [3, 255, id, 42]] : [[3, 0, id, 0, 42], [3, 127, id, 0, 42]]);
 	});
 	it('does not register a disposed ingress handle on a later explicit replacement', async () => {
 		const binding = client.bindIngress('probe:1', { topic: 'room' });

@@ -28,7 +28,7 @@ import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { binaryOnly, lateWireEnvelope, wantsEpoch, wireEnvelope, wireFrame } from './runtime/handler/wire-envelope.js';
 import { REPLAY_GENERATION_CAP, withEnvelopeEpoch, readPublishEpoch, resolvePublishEpoch } from './runtime/replay-generation.js';
-import { buildBinaryGenerationFrame, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, HELLO_OK_CAP, helloOkFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
+import { buildBinaryGenerationFrame, isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, HELLO_OK_CAP, helloOkFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './runtime/handler/relay-wire-encoding.js';
 import { admitSharedTopic } from './runtime/handler/shared-topic-admission.js';
 import { createSharedTopicsFullReporter, createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
@@ -2392,7 +2392,8 @@ export async function createTestServer(options = {}) {
 				const relayed = Boolean(onPublishT && !isRelay && relayOption !== false);
 				const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
 				const capable = capCountsT.has(wire?.capability);
-				const encodes = wire && !wire.state && (capable || excludeWs !== null);
+				const version = prepared?.version ?? wire?.schemaVersion;
+				const encodes = wire && !wire.state && isWireVersion(version) && (capable || excludeWs !== null);
 				let payload = !encodes ? null : isRelay ? relayEncoding.stateless(wire, event, data, topic)
 					: prepared?.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
 				const capturedBody = prepared ? prepared.body : preparedBatchBody(options);
@@ -2493,7 +2494,7 @@ export async function createTestServer(options = {}) {
 						if (state == null) {
 							// A poisoned capability is served exactly like a caps-less
 							// connection: the shared JSON envelope, never binary.
-							if (wireStatePoisonedT(ud, wire.capability)) { if (sendFallback(ws, caps)) delivered = true; continue; }
+							if (!isWireVersion(version) || wireStatePoisonedT(ud, wire.capability)) { if (sendFallback(ws, caps)) delivered = true; continue; }
 							if (!sharedEncoded) {
 								sharedPayload = relayReport ? encodeRelayWirePayload(wire, event, data, null, relayReport) : wire.encode(event, data, null);
 								sharedEncoded = true;
@@ -2512,19 +2513,20 @@ export async function createTestServer(options = {}) {
 							const noSeq = seqOnWire === 0 && caps.has(WIRE_NO_SEQ_CAP);
 							const key = noSeq || wantsEpoch(caps, epoch) ? -id : id;
 							let frame = sharedFrameById.get(key);
-							if (!frame) { frame = wireFrame(wire.schemaVersion, id, seqOnWire, sharedPayload, caps, epoch); sharedFrameById.set(key, frame); }
+							if (!frame) { frame = wireFrame(version, id, seqOnWire, sharedPayload, caps, epoch); sharedFrameById.set(key, frame); }
 							// A dropped shared frame needs no poisoning: the payload
 							// carries no per-connection state.
 							sendWireFanoutT(ws, frame, true, topic);
 						} else {
-							const payload = relayReport ? encodeRelayWirePayload(wire, event, data, state, relayReport) : wire.encode(event, data, state);
+							const override = state.schemaVersion;
+							const sv = typeof override === 'number' ? override : version;
+							const payload = !isWireVersion(sv) ? null : relayReport ? encodeRelayWirePayload(wire, event, data, state, relayReport) : wire.encode(event, data, state);
 							if (payload === RELAY_CODEC_FAILED) {
 								poisonWireStateT(ws, ud, wire.capability);
 								relayReport.connections++;
 							}
 							if (payload == null || payload === RELAY_CODEC_FAILED) { if (sendFallback(ws, caps)) delivered = true; continue; }
 							if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
-							const sv = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
 							const id = ensureWireIdT(ws, ud, topic);
 							if (id === -1) {
 								// Dropped wire-id announce: JSON for this frame + poison.
@@ -2579,6 +2581,7 @@ export async function createTestServer(options = {}) {
 					// Declined frame with sender exclusion: per-subscriber JSON walk,
 					// skipping the excluded socket. Mirrors handler.js.
 					const delivered = deliverStatelessWireFanout(wire, payload, {
+						version,
 						topic, envelope: env, getEnvelope: fallback, epoch, seq: seqOnWire, excludeWs, connections: wsConnections,
 						ensureId: ensureWireIdT, isPoisoned: wireStatePoisonedT,
 						poison: poisonWireStateT, send: sendWireFanoutT, cache: deliveryAuthorization.cache()
@@ -2617,7 +2620,7 @@ export async function createTestServer(options = {}) {
 							(env === null ? 0 : chargeableBytes(env, app.numSubscribers(json))));
 					}
 					const id = sharedWireIds.get(topic);
-					const frame = id !== undefined ? buildBinaryFrame(cohortNoSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion, id, seqOnWire, payload) : null;
+					const frame = id !== undefined ? buildBinaryFrame(cohortNoSeq ? version | WIRE_FLAG_NO_SEQ : version, id, seqOnWire, payload) : null;
 					const splitGeneration = epoch !== null && capCountsT.has(REPLAY_GENERATION_CAP);
 					let delivered = false;
 					if (!splitGeneration && chaos.scenario === null) {
@@ -2627,7 +2630,7 @@ export async function createTestServer(options = {}) {
 					} else {
 						// Chaos cannot intercept the app's fan-out, so degrade to a
 						// per-recipient walk through the chaos chokepoint, like every other path.
-						const generationFrame = splitGeneration && frame ? buildBinaryGenerationFrame(wire.schemaVersion, id, seq, epoch, payload) : null;
+						const generationFrame = splitGeneration && frame ? buildBinaryGenerationFrame(version, id, seq, epoch, payload) : null;
 						const generationJson = splitGeneration && env ? withEnvelopeEpoch(env, epoch) : null;
 						for (const ws of wsConnections) {
 							const modern = splitGeneration && ws.getUserData()[WS_CAPS]?.has(REPLAY_GENERATION_CAP);
@@ -2651,6 +2654,7 @@ export async function createTestServer(options = {}) {
 					chargeEgressT(topic, egressTenant, 1, recipients, wireBytes);
 				}
 				const delivered = deliverStatelessWireFanout(wire, payload, {
+					version,
 					topic, envelope: env, getEnvelope: fallback, epoch, seq: seqOnWire, excludeWs, connections: wsConnections,
 					ensureId: ensureWireIdT, isPoisoned: wireStatePoisonedT,
 					poison: poisonWireStateT, send: sendWireFanoutT, cache: deliveryAuthorization.cache()
@@ -2767,13 +2771,14 @@ export async function createTestServer(options = {}) {
 					const prepared = new Array(count);
 					for (let i = 0; i < count; i++) {
 						const excluded = statelessExcludes[i] ?? opts?.excludeWs;
-						const encoded = wire != null && (capCountsT.has(wire.capability) || excluded != null);
+						const version = wire?.schemaVersion;
+						const encoded = wire != null && isWireVersion(version) && (capCountsT.has(wire.capability) || excluded != null);
 						const payload = encoded ? encodeStatelessWirePayload(wire, event, statelessDatas[i]) : undefined;
 						const skip = canSkip && encoded && binaryOnly(wire, payload, wire.shared && !excluded,
 							topic, sharedTopicsT, jsonSubscribersT, wsConnections, capCountsT, hasPoisonedWireCapT);
 						prepared[i] = {
 							body: skip ? null : bodies ? bodies[i] : prefix + envelopeData(statelessDatas[i]),
-							encoded,
+							encoded, version,
 							missed,
 							// A codec can reuse its output buffer on the very next encode.
 							payload: payload == null ? payload : new Uint8Array(payload)
@@ -3015,9 +3020,10 @@ export async function createTestServer(options = {}) {
 				if (caps && caps.has(wire.capability) && !wireStatePoisonedT(ud, wire.capability)) {
 					if (wire.state) {
 						const state = ensureWireStateT(ws, ud, wire);
-						payload = wire.encode(event, data, state);
-						if (state != null && typeof state.schemaVersion === 'number') schemaVersion = state.schemaVersion;
-					} else {
+						const override = state?.schemaVersion;
+						if (typeof override === 'number') schemaVersion = override;
+						if (isWireVersion(schemaVersion)) payload = wire.encode(event, data, state);
+					} else if (isWireVersion(schemaVersion)) {
 						payload = wire.encode(event, data);
 					}
 				}
@@ -3078,7 +3084,9 @@ export async function createTestServer(options = {}) {
 				// directly rather than copied into a second array.
 				const datas = new Array(count);
 				for (let i = 0; i < count; i++) datas[i] = entries[i].data;
-				const version = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
+				const override = state.schemaVersion;
+				const version = typeof override === 'number' ? override : wire.schemaVersion;
+				if (!isWireVersion(version)) return sendJsonFromT(0, datas);
 				const schemaVersion = caps.has(WIRE_NO_SEQ_CAP) ? version | WIRE_FLAG_NO_SEQ : version;
 				const payload = wire.encode(event + '-batch', { updates: datas }, state);
 				if (payload == null) {

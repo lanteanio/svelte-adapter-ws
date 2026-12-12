@@ -100,6 +100,30 @@ describe('createTestServer negotiates the zero-seq layout per peer', () => {
 		expect(full.length).toBe(short.length + 1);
 	});
 
+	it.each(['stateless', 'shared', 'state override'])('keeps an invalid %s version out of both header layouts', async kind => {
+		const sockets = [];
+		server = await createTestServer({ handler: { open(ws) { sockets.push(ws); } } });
+		const cap = 'noseq.invalid:1';
+		const wire = kind === 'state override'
+			? { ...stateful(cap), state: { onAttach: () => ({ schemaVersion: 129 }) } }
+			: { ...(kind === 'shared' ? shared(cap) : stateless(cap)), schemaVersion: 129 };
+		wire.encode = () => { throw new Error('an unsupported codec must not advance state'); };
+		clients.push(await connect(server.wsUrl, [cap, NO_SEQ], ['feed']), await connect(server.wsUrl, [cap], ['feed']));
+		const p = server.platform;
+		p.publishWire('feed', 'e', 1, wire, { seq: false });
+		p.publishWire('feed', 'e', 2, wire);
+		p.publishWireBatch('feed', 'e', [{ data: 3 }], wire);
+		for (const ws of sockets) {
+			p.sendWire(ws, 'feed', 'e', 4, wire);
+			p.sendWireBatch(ws, 'feed', 'e', [{ data: 5 }], wire);
+		}
+		for (const c of clients) {
+			await until(() => c.json.some(f => f.data === 5), 'all JSON fallback frames');
+			expect(c.json.filter(f => f.event === 'e').map(f => f.data)).toEqual([1, 2, 3, 4, 5]);
+			expect(c.binary).toEqual([]);
+		}
+	});
+
 	it('omits the zero seq on a shared cohort only while every connection negotiated it', async () => {
 		server = await createTestServer({});
 		const cap = 'noseq.shared:1';

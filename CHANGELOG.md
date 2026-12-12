@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data across hooks. `TestWebSocketHandler` and `TestConnectionPlatform`
   distinguish connection callbacks from worker callbacks.
 
+- Codec versions must be integers from 0 to 127. Out-of-range versions
+  use JSON on the server and return false on client ingress so the caller
+  can fall back. The high bit is reserved for negotiated framing.
+
 - A stateless codec can skip JSON serialization for an all-binary audience.
   A stateful publish and every batch entry that needs JSON serialize before
   the first sequence is assigned. If a reader needs JSON only after that

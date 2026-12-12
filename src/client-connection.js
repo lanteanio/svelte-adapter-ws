@@ -7,7 +7,7 @@
 // Nothing here runs at module evaluation beyond declarations, so a bundler
 // keeps only what the importing code reaches.
 import { clientWritable as writable } from './client-store.js';
-import { parseBinaryFrame, WIRE_FLAG_NO_SEQ, buildBinaryFrame } from './runtime/wire.js';
+import { parseBinaryFrame, isWireVersion, WIRE_FLAG_NO_SEQ, buildBinaryFrame } from './runtime/wire.js';
 import { decodeValue } from './runtime/wire-value.js';
 import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
@@ -711,7 +711,7 @@ function createConnection(options, urlResolver = null) {
 			},
 			/** @param {number} schemaVersion @param {Uint8Array} payload */
 			send(schemaVersion, payload) {
-				if (!binding.bound || ws?.readyState !== WebSocket.OPEN) return false;
+				if (!isWireVersion(schemaVersion) || !binding.bound || ws?.readyState !== WebSocket.OPEN) return false;
 				if ((ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
 				ws.send(buildBinaryFrame(ingressNoSeq ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion, id, 0, payload));
 				return true;

@@ -1,6 +1,6 @@
 import { deliveryAuthorization, deliveryAuthorizationArmed } from './delivery-authorization.js';
 import { isUint8Array } from 'node:util/types';
-import { WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
+import { isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils.js';
 import { REPLAY_GENERATION_CAP, withEnvelopeEpoch } from '../replay-generation.js';
 
@@ -36,6 +36,7 @@ export function encodeStatelessWirePayload(wire, event, data) {
  * @param {Uint8Array | null} payload
  * @param {{
  *   topic: string,
+ *   version?: number,
  *   envelope: string | null,
  *   getEnvelope?: () => (string | null),
  *   seq: number,
@@ -54,6 +55,7 @@ export function encodeStatelessWirePayload(wire, event, data) {
 export function deliverStatelessWireFanout(wire, payload, io) {
 	/** @type {Map<number, Uint8Array>} */
 	const frames = new Map();
+	const version = io.version ?? wire.schemaVersion;
 	/** @type {Map<number, Uint8Array> | null} */
 	let epochFrames = null;
 	const buildFrame = io.buildFrame || buildBinaryFrame;
@@ -99,7 +101,7 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 			epochFrames ??= new Map();
 			frame = epochFrames.get(id);
 			if (!frame) {
-				frame = buildGenFrame(wire.schemaVersion, id, io.seq, epoch, payload);
+				frame = buildGenFrame(version, id, io.seq, epoch, payload);
 				epochFrames.set(id, frame);
 			}
 		} else {
@@ -110,7 +112,7 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 			const key = noSeq ? -id : id;
 			frame = frames.get(key);
 			if (!frame) {
-				frame = buildFrame(noSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion, id, io.seq, payload);
+				frame = buildFrame(noSeq ? version | WIRE_FLAG_NO_SEQ : version, id, io.seq, payload);
 				frames.set(key, frame);
 			}
 		}
@@ -156,9 +158,8 @@ export function deliverStatefulWireBatch(io) {
 	const epoch = io.epoch != null ? io.epoch : null;
 	const caps = io.ud?.[WS_CAPS];
 	const wantsEpoch = epoch !== null && Boolean(caps?.has(REPLAY_GENERATION_CAP));
-	const schemaVersion = typeof io.state.schemaVersion === 'number'
-		? io.state.schemaVersion
-		: io.wire.schemaVersion;
+	const override = io.state.schemaVersion;
+	const schemaVersion = typeof override === 'number' ? override : io.wire.schemaVersion;
 	const frameVersion = caps?.has(WIRE_NO_SEQ_CAP) ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion;
 	// Payloads arrive already read out of the caller's entries. When this
 	// subscriber is not excluded from any entry, pass the snapshotted array
@@ -183,7 +184,6 @@ export function deliverStatefulWireBatch(io) {
 	} else {
 		updates = io.datas;
 	}
-	const payload = io.wire.encode(io.event + '-batch', { updates }, io.state);
 
 	const jsonEnvAt = (i) => {
 		if (io.getEnvelope) return io.getEnvelope(i, wantsEpoch && io.seqs[i] > 0);
@@ -211,6 +211,8 @@ export function deliverStatefulWireBatch(io) {
 		return result;
 	};
 
+	if (!isWireVersion(schemaVersion)) return sendJsonFrom(0);
+	const payload = io.wire.encode(io.event + '-batch', { updates }, io.state);
 	if (payload == null) {
 		let result = 1;
 		for (let i = 0; i < io.datas.length; i++) {

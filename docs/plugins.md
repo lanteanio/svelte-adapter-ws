@@ -198,6 +198,11 @@ peer negotiated `wire.noseq:1` and the frame omits its zero sequence.
 Wrap `batch` and `publishBatched` separately to intercept those calls.
 Replacing `platform.publish` alone only intercepts direct calls.
 
+Set `wire.schemaVersion` and any per-connection override to an integer from
+0 to 127. Bit 7 is reserved for negotiated framing. An invalid version selects
+JSON delivery on the server and makes `binding.send()` return `false` on
+client ingress.
+
 Use JSON-compatible data even for binary codecs. A stateless publish can
 skip JSON when all readers accept binary, but the same value may need JSON
 when a reader joins or a relay or resume buffer is active. Stateful codecs

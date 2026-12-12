@@ -53,6 +53,11 @@ export const WIRE_NO_SEQ_CAP = 'wire.noseq:1';
 /** Lower 7-bit mask extracting the plugin codec `schemaVersion` (`0..127`). */
 export const WIRE_SCHEMA_VERSION_MASK = 0x7f;
 
+/** Validate a codec version before combining it with negotiated layout flags. */
+export function isWireVersion(value) {
+	return Number.isInteger(value) && value >= 0 && value <= WIRE_SCHEMA_VERSION_MASK;
+}
+
 const ENC = /* @__PURE__ */ new TextEncoder();
 const DEC = /* @__PURE__ */ new TextDecoder();
 const FRAME_IO = /* @__PURE__ */ Object.freeze({
