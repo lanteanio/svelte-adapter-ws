@@ -11,6 +11,7 @@
 // once the file exists but its own imports do not resolve.
 
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -22,6 +23,12 @@ const ours = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'
 
 const leadPkg = readLeadAtPin(['package.json']).get('package.json');
 
+// The full package pin is independent of our export map, including subpaths
+// whose implementation is pinned separately. Removing one cannot hide it.
+const transportOnly = {
+	'./internal/native': 'The native addon loader belongs to the uWebSockets.js server.',
+	'./client/webtransport': 'This client connects through WebSocket only.'
+};
 // Root types carried from the lead after the general export pin.
 const ROOT_TYPE_CARRIES = [
 	{
@@ -71,6 +78,7 @@ function carriedRevision(condition) {
 const CARRIED = new Map();
 if (leadPkg !== null) {
 	for (const [subpath, condition] of Object.entries(ours)) {
+		if (typeof condition === 'string') continue;
 		const rev = carriedRevision(condition);
 		if (rev === null) continue;
 		const pkg = leadFileAt(rev, 'package.json');
@@ -84,6 +92,10 @@ if (leadPkg !== null) {
 function leadExports() {
 	expect(leadPkg, `lead package.json missing at ${LEAD.rev}`).not.toBe(null);
 	const exports = { ...JSON.parse(/** @type {string} */ (leadPkg)).exports };
+	for (const subpath of Object.keys(transportOnly)) {
+		expect(Object.hasOwn(exports, subpath), subpath + ' exception is stale').toBe(true);
+		delete exports[subpath];
+	}
 	for (const [subpath, carried] of CARRIED) exports[subpath] = carried.exports[subpath];
 	return exports;
 }
@@ -134,7 +146,7 @@ describe('declared subpaths stay inside the lead surface', () => {
 	// silently. Deleting a subpath from the export map used to pass every
 	// assertion in this file, which made "all of the lead's subpaths ship" a
 	// hand count wearing a test's clothes.
-	it('declares every subpath the lead declares', () => {
+	it('declares every shared subpath the lead declares', () => {
 		const lead = leadExports();
 		const missing = Object.keys(lead).filter((subpath) => !(subpath in ours));
 		expect(
@@ -169,7 +181,7 @@ describe('declared subpaths stay inside the lead surface', () => {
 		const roots = (pkg.files ?? []).map((entry) => entry.replace(/^\.\//, '').replace(/\/$/, ''));
 		const uncovered = [];
 		for (const [subpath, condition] of Object.entries(ours)) {
-			for (const target of Object.values(condition)) {
+			for (const target of typeof condition === 'string' ? [condition] : Object.values(condition)) {
 				const rel = String(target).replace(/^\.\//, '');
 				if (!roots.some((root) => rel === root || rel.startsWith(root + '/'))) {
 					uncovered.push(`${subpath} -> ${target}`);
@@ -186,6 +198,15 @@ describe('declared subpaths stay inside the lead surface', () => {
 
 describe('every declared subpath resolves', () => {
 	for (const [subpath, condition] of Object.entries(ours)) {
+		if (subpath === './package.json') {
+			it('resolves the package manifest through the public name', () => {
+				const require = createRequire(import.meta.url);
+				expect(require('svelte-adapter-ws/package.json')).toEqual(
+					JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
+				);
+			});
+			continue;
+		}
 		it(`${subpath} has both targets on disk and imports`, async () => {
 			for (const target of Object.values(condition)) {
 				expect(
@@ -371,6 +392,7 @@ function readOursBatch(files) {
 describe('every subpath exposes exactly the names the lead exposes', () => {
 	const lead = leadExports();
 	for (const [subpath, condition] of Object.entries(ours)) {
+		if (subpath === './package.json') continue;
 		for (const [kind, scan] of /** @type {const} */ ([['default', runtimeExportNames], ['types', declaredNames]])) {
 			it(`${subpath} (${kind}) has the lead's name set`, () => {
 				// A declaration re-export names a declaration: tsc reads a

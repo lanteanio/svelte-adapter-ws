@@ -43,6 +43,10 @@
 			"types": "./src/client.d.ts",
 			"default": "./src/client.js"
 		},
+		"./client/core": {
+			"types": "./src/client-core.d.ts",
+			"default": "./src/client-core.js"
+		},
 		"./vite": {
 			"types": "./src/vite.d.ts",
 			"default": "./src/vite.js"
@@ -70,6 +74,10 @@
 		"./plugins/replay/client": {
 			"types": "./src/plugins/replay/client.d.ts",
 			"default": "./src/plugins/replay/client.js"
+		},
+		"./plugins/revocation": {
+			"types": "./src/plugins/revocation/server.d.ts",
+			"default": "./src/plugins/revocation/server.js"
 		},
 		"./plugins/presence": {
 			"types": "./src/plugins/presence/server.d.ts",
@@ -102,6 +110,10 @@
 		"./plugins/cursor/client": {
 			"types": "./src/plugins/cursor/client.d.ts",
 			"default": "./src/plugins/cursor/client.js"
+		},
+		"./plugins/cursor/store": {
+			"types": "./src/plugins/cursor/store.d.ts",
+			"default": "./src/plugins/cursor/store.js"
 		},
 		"./plugins/middleware": {
 			"types": "./src/plugins/middleware/server.d.ts",
@@ -162,9 +174,11 @@
 		"./plugins/webhooks": {
 			"types": "./src/plugins/webhooks/server.d.ts",
 			"default": "./src/plugins/webhooks/server.js"
-		}
+		},
+		"./package.json": "./package.json"
 	},
 	"files": [
+		"package.json",
 		"src",
 		"protocol.schema.json",
 		"test-vectors",

@@ -151,7 +151,9 @@ describe('the sideEffects declaration', () => {
 
 	it('declares side effects for everything but the browser client modules', () => {
 		expect(undeclared.sort()).toEqual([
+			'src/client-connect-options.js',
 			'src/client-connection.js',
+			'src/client-core.js',
 			'src/client-diagnostic.js',
 			'src/client-runtime.js',
 			'src/client-store.js',

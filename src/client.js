@@ -2,8 +2,11 @@ import { derived } from 'svelte/store';
 import { clientWritable as writable, subscribeContained } from './client-store.js';
 import { reportStoreFailure, reportInvalidKey } from './client-diagnostic.js';
 import { now, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
-import { singleton, singletonCreatedBy, singletonClosed, connectionFollowers, wireCodecs, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
+import { singleton, connectionFollowers, wireCodecs, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
+import { connectCore } from './client-core.js';
+
+export { connectCore };
 
 /**
  * Capabilities a consumer may need to detect in this client, one `true` flag
@@ -108,151 +111,6 @@ export function bindIngress(kind, target) {
 	};
 }
 
-const MAX_PROVIDER_DELAY_MS = 300_000;
-const MAX_IMMEDIATE_REFETCHES = 3;
-const PROVIDER_TIMEOUT_MS = 15_000;
-const INVALID_RESULT_DIAG = 'invalid url provider result';
-const UNAVAILABLE_DIAG = 'url provider unavailable';
-
-/**
- * Validate `connect()` options before reading or mutating the singleton.
- * @param {import('./client.js').ConnectOptions} options
- */
-function validateConnectOptions(options) {
-	/** @param {string} msg */
-	const bad = (msg) => { throw new TypeError(msg); };
-	if (options === null || typeof options !== 'object') bad('connect options must be an object');
-	const { url, resolveUrl, refreshOnUnauthorized = false } = options;
-	if (resolveUrl !== undefined && typeof resolveUrl !== 'function') bad('resolveUrl must be a function');
-	if (url !== undefined && resolveUrl !== undefined) bad('connect: url and resolveUrl cannot both be set');
-	if (typeof refreshOnUnauthorized !== 'boolean') bad('refreshOnUnauthorized must be a boolean');
-	if (refreshOnUnauthorized && !resolveUrl) bad('refreshOnUnauthorized requires resolveUrl');
-}
-
-/**
- * Normalize a `resolveUrl` return value into `[status, valueOrDelay, diagnostic]`.
- * Wraps every property access so proxies and throwing getters degrade cleanly to
- * `unavailable` without leaking credentials or causing an unhandled rejection.
- * @param {unknown} raw
- * @returns {['ok' | 'refetch' | 'unavailable' | 'terminal', any, string]}
- */
-function normalizeResolveResult(raw) {
-	try {
-		let target = typeof raw === 'string' ? raw : null;
-		if (raw !== null && typeof raw === 'object') {
-			const r = /** @type {any} */ (raw);
-			const s = r.status;
-			if (s === 'ok') target = r.url;
-			else if (s === 'refetch' || s === 'unavailable') {
-				const ms = s === 'refetch' ? r.delayMs : r.retryAfterMs;
-				const delay = typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? Math.min(ms, MAX_PROVIDER_DELAY_MS) : null;
-				return [s, delay, s === 'refetch' ? 'url refetch required' : UNAVAILABLE_DIAG];
-			} else if (s === 'terminal') {
-				const reason = r.reason;
-				return [s, null, typeof reason === 'string' ? reason : 'url provider terminal'];
-			} else {
-				return ['unavailable', null, INVALID_RESULT_DIAG];
-			}
-		}
-		if (typeof target === 'string' && target !== '' && !target.includes('#') && !/[\x00-\x1f\x7f]/.test(target)) {
-			try {
-				const parsed = new URL(target);
-				if (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') return ['ok', target, ''];
-			} catch {}
-		}
-		return ['unavailable', null, 'invalid connection url'];
-	} catch {
-		return ['unavailable', null, INVALID_RESULT_DIAG];
-	}
-}
-
-/**
- * Build a `url-provider` failure payload matching `docs/messages.v1.json`.
- * @param {'refetch' | 'unavailable' | 'terminal'} status
- * @param {string} diag
- */
-function providerFailure(status, diag) {
-	return {
-		kind: 'url-provider',
-		class: status === 'terminal' ? 'TERMINAL' : 'RETRY',
-		status,
-		diagnosticReason: diag,
-		reason: diag
-	};
-}
-
-/**
- * Build the per-attempt URL resolver wired only by `connect({ resolveUrl })`.
- * Keeping this in `client.js` lets entries that never import `connect`
- * (`status`, `on`, `crud`) tree-shake the entire `resolveUrl` path away.
- * @param {import('./client.js').ResolveUrlProvider} resolveUrl
- */
-function createUrlResolver(resolveUrl) {
-	let refetchStreak = 0;
-	return {
-		reset() { refetchStreak = 0; },
-		fail() { return providerFailure('unavailable', 'socket open failed'); },
-		/**
-		 * @param {number} attempt
-		 * @param {number} lastCloseCode
-		 * @param {string} lastCloseReason
-		 * @param {boolean} debug
-		 * @param {(handle: { abort: () => void }) => void} setHandle
-		 * @param {(urlOrFail: any, terminal?: boolean, floorMs?: number, refetchDelayMs?: number) => void} done
-		 */
-		run(attempt, lastCloseCode, lastCloseReason, debug, setHandle, done) {
-			const abort = typeof AbortController === 'function' ? new AbortController() : null;
-			let settled = false;
-			/** @param {['ok' | 'refetch' | 'unavailable' | 'terminal', any, string]} res */
-			const finish = (res) => {
-				if (settled) return;
-				settled = true;
-				clearTimer(timer);
-				const [status, val, diag] = res;
-				if (status === 'ok') {
-					done(val);
-					return;
-				}
-				if (debug) console.warn('[ws] url provider ' + status);
-				const terminal = status === 'terminal';
-				if (!terminal && status === 'refetch' && val !== null && refetchStreak < MAX_IMMEDIATE_REFETCHES) {
-					refetchStreak++;
-					done(providerFailure(status, diag), false, undefined, val);
-				} else {
-					done(providerFailure(status, diag), terminal, val || 0);
-				}
-			};
-			/** @param {string} diag */
-			const fail = (diag) => finish(['unavailable', null, diag]);
-			const timer = setTimer(() => {
-				if (settled) return;
-				abort?.abort();
-				if (!settled) fail('url provider timed out');
-			}, PROVIDER_TIMEOUT_MS);
-			setHandle({
-				abort() {
-					settled = true;
-					clearTimer(timer);
-					abort?.abort();
-				}
-			});
-			try {
-				Promise.resolve(resolveUrl({
-					attempt,
-					signal: abort ? abort.signal : /** @type {any} */ ({ aborted: false }),
-					lastCloseCode,
-					lastCloseReason
-				})).then(
-					(raw) => finish(normalizeResolveResult(raw)),
-					() => fail(UNAVAILABLE_DIAG)
-				);
-			} catch {
-				Promise.resolve().then(() => fail(UNAVAILABLE_DIAG));
-			}
-		}
-	};
-}
-
 /**
  * Connect to the WebSocket server.
  *
@@ -265,19 +123,7 @@ function createUrlResolver(resolveUrl) {
  * @returns {import('./client.js').WSConnection}
  */
 export function connect(options = {}) {
-	validateConnectOptions(options);
-	if (singleton && !singletonClosed && singletonCreatedBy === 'implicit' && Object.keys(options).length > 0) {
-		console.warn(
-			'[ws] connect() was called with options, but the connection already exists ' +
-			'(created automatically by on(), status, or ready()). ' +
-			'Your options are ignored. Call connect() before using other client functions.\n' +
-			'  See: https://svti.me/client-connect'
-		);
-	}
-	const resolver = (!singleton || singletonClosed) && options.resolveUrl
-		? createUrlResolver(options.resolveUrl)
-		: null;
-	return withTopics(ensureConnection(options, true, resolver));
+	return withTopics(connectCore(options));
 }
 
 /**
@@ -524,6 +370,10 @@ export function ready() {
 // are coerced to string (e.g. for the maxAge variants whose long-lived
 // timestamp Map needs primitive-stable keys) or left as-is.
 
+function withoutArrayId(list, id, keyOf) {
+	return list.filter((item) => keyOf(item) !== id);
+}
+
 const arrayCrudStorage = {
 	create(list, item, { prepend }) {
 		return prepend ? [item, ...list] : [...list, item];
@@ -533,8 +383,11 @@ const arrayCrudStorage = {
 		return list.map((x) => keyOf(x) === id ? item : x);
 	},
 	delete(list, item, { keyOf }) {
-		const id = keyOf(item);
-		return list.filter((x) => keyOf(x) !== id);
+		return withoutArrayId(list, keyOf(item), keyOf);
+	},
+	expire(list, id, { keyOf }) {
+		const next = withoutArrayId(list, id, keyOf);
+		return next.length === list.length ? list : next;
 	}
 };
 
@@ -556,7 +409,10 @@ const recordCrudStorage = {
 	},
 	delete(map, item, { keyOf }) {
 		const id = keyOf(item);
-		if (id === undefined || !Object.hasOwn(map, id)) return map;
+		return id === undefined ? map : recordCrudStorage.expire(map, id);
+	},
+	expire(map, id) {
+		if (!Object.hasOwn(map, id)) return map;
 		const { [id]: _, ...rest } = map;
 		return rest;
 	}
@@ -584,6 +440,75 @@ function applyCrudReducer(state, event, data, storage, options) {
 }
 
 /**
+ * Keep track of update times and the subscription lifetime for either shape
+ * of collection. The seed recreates the initial snapshot and timestamps when
+ * the last reader leaves.
+ * @template S
+ * @param {string} topic
+ * @param {number} maxAge
+ * @param {(timestamps: Map<string, number>) => S} seed
+ * @param {{ create: Function, update: Function, delete: Function, expire: (state: S, id: string, options: any) => S }} storage
+ * @param {{ keyOf: (item: any) => string | undefined, prepend?: boolean }} options
+ */
+function createTimedCollection(topic, maxAge, seed, storage, options) {
+	const source = on(topic);
+	const timestamps = new Map();
+	const { keyOf } = options;
+	let state = seed(timestamps);
+	const output = writable(state);
+	let sourceUnsub;
+	let sweepTimer;
+	let subCount = 0;
+
+	function sweep() {
+		const cutoff = now() - maxAge;
+		let next = state;
+		for (const [id, ts] of timestamps) {
+			if (ts < cutoff) {
+				timestamps.delete(id);
+				next = storage.expire(next, id, options);
+			}
+		}
+		if (next !== state) output.set(state = next);
+	}
+
+	function start() {
+		sourceUnsub = source.subscribe((event) => {
+			if (event === null) return;
+			const { event: evt, data } = event;
+			if (evt !== 'created' && evt !== 'updated' && evt !== 'deleted') return;
+			if (data == null || typeof data !== 'object') return;
+			const id = keyOf(data);
+			if (id === undefined) return;
+			if (evt === 'deleted') timestamps.delete(id);
+			else timestamps.set(id, now());
+			const next = applyCrudReducer(state, evt, data, storage, options);
+			if (next !== state) output.set(state = next);
+		});
+		sweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));
+	}
+
+	function stop() {
+		sourceUnsub?.();
+		clearIntervalTimer(sweepTimer);
+		sourceUnsub = sweepTimer = undefined;
+		timestamps.clear();
+		output.set(state = seed(timestamps));
+	}
+
+	return {
+		subscribe(fn) {
+			if (subCount++ === 0) start();
+			const unsub = output.subscribe(fn);
+			return () => {
+				unsub();
+				if (--subCount === 0) stop();
+			};
+		}
+	};
+}
+
+/**
  * Live CRUD list - one line for real-time collections.
  * Auto-connects, auto-subscribes, and auto-handles created/updated/deleted events.
  *
@@ -608,81 +533,16 @@ export function crud(topic, initial = [], options = {}) {
 		);
 	}
 
-	// maxAge mode: track timestamps per key, sweep on interval
-	const source = on(topic);
 	const keyOf = (/** @type {any} */ x) => collectionId(x, key);
-	const reducerOpts = { keyOf, prepend };
-
-	/** @type {any[]} */
-	let list = initial.filter(item => keyOf(item) !== undefined);
-	/** @type {Map<string, number>} */
-	const timestamps = new Map();
-	const seededAt = now();
-	for (const item of initial) {
-		const id = keyOf(item);
-		if (id !== undefined) timestamps.set(id, seededAt);
-	}
-
-	const output = writable(list);
-	/** @type {(() => void) | null} */
-	let sourceUnsub = null;
-	/** @type {ReturnType<typeof setIntervalTimer> | null} */
-	let sweepTimer = null;
-	let subCount = 0;
-
-	function sweep() {
-		const cutoff = now() - /** @type {number} */ (maxAge);
-		let changed = false;
-		for (const [id, ts] of timestamps) {
-			if (ts < cutoff) {
-				timestamps.delete(id);
-				const before = list.length;
-				list = list.filter((item) => keyOf(item) !== id);
-				if (list.length !== before) changed = true;
-			}
-		}
-		if (changed) output.set(list);
-	}
-
-	function start() {
-		sourceUnsub = source.subscribe((event) => {
-			if (event === null) return;
-			const { event: evt, data } = event;
-			if (evt !== 'created' && evt !== 'updated' && evt !== 'deleted') return;
-			if (data == null || typeof data !== 'object') return;
-			const id = keyOf(data);
-			if (id === undefined) return;
-			if (evt === 'deleted') timestamps.delete(id);
-			else timestamps.set(id, now());
-			list = applyCrudReducer(list, evt, data, arrayCrudStorage, reducerOpts);
-			output.set(list);
-		});
-		sweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));
-	}
-
-	function stop() {
-		if (sourceUnsub) { sourceUnsub(); sourceUnsub = null; }
-		if (sweepTimer) { clearIntervalTimer(sweepTimer); sweepTimer = null; }
-		list = initial.filter(item => keyOf(item) !== undefined);
+	return createTimedCollection(topic, maxAge, (timestamps) => {
+		const list = initial.filter(item => keyOf(item) !== undefined);
 		const seededAt = now();
-		timestamps.clear();
 		for (const item of initial) {
 			const id = keyOf(item);
 			if (id !== undefined) timestamps.set(id, seededAt);
 		}
-		output.set(list);
-	}
-
-	return {
-		subscribe(fn) {
-			if (subCount++ === 0) start();
-			const unsub = output.subscribe(fn);
-			return () => {
-				unsub();
-				if (--subCount === 0) stop();
-			};
-		}
-	};
+		return list;
+	}, arrayCrudStorage, { keyOf, prepend });
 }
 
 /**
@@ -716,85 +576,12 @@ export function lookup(topic, initial = [], options = {}) {
 		);
 	}
 
-	// maxAge mode: track timestamps per key, sweep on interval
-	const source = on(topic);
-	const keyOf = (/** @type {any} */ x) => collectionId(x, key);
-	const reducerOpts = { keyOf };
-
-	/** @type {Record<string, any>} */
-	let map = { ...initialMap };
-	/** @type {Map<string, number>} */
-	const timestamps = new Map();
-	const seededAt = now();
-	for (const id in initialMap) {
-		timestamps.set(id, seededAt);
-	}
-
-	const output = writable(map);
-	/** @type {(() => void) | null} */
-	let sourceUnsub = null;
-	/** @type {ReturnType<typeof setIntervalTimer> | null} */
-	let sweepTimer = null;
-	let subCount = 0;
-
-	function sweep() {
-		const cutoff = now() - /** @type {number} */ (maxAge);
-		let changed = false;
-		for (const [id, ts] of timestamps) {
-			if (ts < cutoff) {
-				timestamps.delete(id);
-				if (id in map) {
-					const { [id]: _, ...rest } = map;
-					map = rest;
-					changed = true;
-				}
-			}
-		}
-		if (changed) output.set(map);
-	}
-
-	function start() {
-		sourceUnsub = source.subscribe((event) => {
-			if (event === null) return;
-			const { event: evt, data } = event;
-			if (evt !== 'created' && evt !== 'updated' && evt !== 'deleted') return;
-			if (data == null || typeof data !== 'object') return;
-			const id = keyOf(data);
-			if (id === undefined) return;
-			if (evt === 'deleted') timestamps.delete(id);
-			else timestamps.set(id, now());
-			const next = applyCrudReducer(map, evt, data, recordCrudStorage, reducerOpts);
-			if (next === map) return;
-			map = next;
-			output.set(map);
-		});
-		// Sweep at half the maxAge interval for responsive cleanup
-		// without burning cycles on very short intervals
-		sweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));
-	}
-
-	function stop() {
-		if (sourceUnsub) { sourceUnsub(); sourceUnsub = null; }
-		if (sweepTimer) { clearIntervalTimer(sweepTimer); sweepTimer = null; }
-		map = { ...initialMap };
+	return createTimedCollection(topic, maxAge, (timestamps) => {
+		const map = { ...initialMap };
 		const seededAt = now();
-		timestamps.clear();
-		for (const id in initialMap) {
-			timestamps.set(id, seededAt);
-		}
-		output.set(map);
-	}
-
-	return {
-		subscribe(fn) {
-			if (subCount++ === 0) start();
-			const unsub = output.subscribe(fn);
-			return () => {
-				unsub();
-				if (--subCount === 0) stop();
-			};
-		}
-	};
+		for (const id in initialMap) timestamps.set(id, seededAt);
+		return map;
+	}, recordCrudStorage, { keyOf: (/** @type {any} */ x) => collectionId(x, key) });
 }
 
 /**

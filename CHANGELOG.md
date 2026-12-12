@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added `client/core` for sends and requests, `plugins/cursor/store` for DOM rendering,
+  `plugins/revocation` for worker-local identity revocation, metric profiles on
+  `observability` and access to the package manifest through `package.json`.
+
 - Plugin sockets expose `getUserData()` and the full socket API. Sockets
   accept buffer views, return themselves from `cork`, expose the TCP peer
   port and support pings and bounded fragmented messages.
