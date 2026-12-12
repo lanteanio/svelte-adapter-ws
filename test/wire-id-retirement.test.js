@@ -65,16 +65,16 @@ function exercise(platform, firstKind) {
 	platform.sendWire(ws, topic, 'probe', 1, CODECS[firstKind]);
 	// The refused announce, then the JSON envelope for this frame.
 	expect(sent.map((s) => s.result)).toEqual([2, 1]);
-	expect(parsed(sent[0])).toEqual({ type: 'wire-id', topic, id: 1 });
+	expect(parsed(sent[0])).toEqual({ type: 'wire-id', topic, id: 2 });
 	expect(parsed(sent[1])).toMatchObject({ topic, event: 'probe' });
 
 	sent.length = 0;
 	platform.sendWire(ws, topic, 'probe', 2, CODECS[secondKind]);
 	expect(sent).toHaveLength(2);
-	expect(parsed(sent[0])).toEqual({ type: 'wire-id', topic, id: 2 });
+	expect(parsed(sent[0])).toEqual({ type: 'wire-id', topic, id: 4 });
 	expect(sent[1].binary).toBe(true);
 	const frame = parseBinaryFrame(sent[1].value);
-	expect(frame.topicId).toBe(2);
+	expect(frame.topicId).toBe(4);
 	expect([...frame.payload]).toEqual([0xa5, 42]);
 
 	// The refused capability stays on JSON; the healthy one reuses its
@@ -85,7 +85,7 @@ function exercise(platform, firstKind) {
 	expect(sent).toHaveLength(2);
 	expect(parsed(sent[0])).toMatchObject({ topic, event: 'probe', data: 3 });
 	expect(sent[1].binary).toBe(true);
-	expect(parseBinaryFrame(sent[1].value).topicId).toBe(2);
+	expect(parseBinaryFrame(sent[1].value).topicId).toBe(4);
 }
 
 describe('retireWireId', () => {
@@ -94,14 +94,14 @@ describe('retireWireId', () => {
 		const first = {};
 		const second = {};
 		retireWireId(first, slot, 'a');
-		expect(allocWireId(first, slot, 'a').id).toBe(1);
-		expect(allocWireId(first, slot, 'b').id).toBe(2);
-		expect(allocWireId(second, slot, 'a').id).toBe(1);
+		expect(allocWireId(first, slot, 'a').id).toBe(2);
+		expect(allocWireId(first, slot, 'b').id).toBe(4);
+		expect(allocWireId(second, slot, 'a').id).toBe(2);
 		retireWireId(first, slot, 'a');
 		retireWireId(first, slot, 'a');
-		expect(allocWireId(first, slot, 'a')).toEqual({ id: 3, isNew: true });
-		expect(allocWireId(first, slot, 'b')).toEqual({ id: 2, isNew: false });
-		expect(allocWireId(second, slot, 'a')).toEqual({ id: 1, isNew: false });
+		expect(allocWireId(first, slot, 'a')).toEqual({ id: 6, isNew: true });
+		expect(allocWireId(first, slot, 'b')).toEqual({ id: 4, isNew: false });
+		expect(allocWireId(second, slot, 'a')).toEqual({ id: 2, isNew: false });
 	});
 });
 

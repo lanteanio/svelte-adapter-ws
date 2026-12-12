@@ -52,11 +52,11 @@ function exercise(platform) {
 	platform.sendWire(ws, 'nullattach', 'probe', { n: 1 }, wire);
 	expect(states).toEqual([null]);
 	expect(sent).toHaveLength(2);
-	expect(JSON.parse(sent[0].value)).toEqual({ type: 'wire-id', topic: 'nullattach', id: 1 });
+	expect(JSON.parse(sent[0].value)).toEqual({ type: 'wire-id', topic: 'nullattach', id: 2 });
 	expect(sent[1].binary).toBe(true);
 	const frame = parseBinaryFrame(sent[1].value);
 	expect(frame.schemaVersion).toBe(3);
-	expect(frame.topicId).toBe(1);
+	expect(frame.topicId).toBe(2);
 	expect([...frame.payload]).toEqual([7, 9]);
 }
 

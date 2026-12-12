@@ -176,7 +176,7 @@
 		"src/runtime/wire.js": "7ceb53c7",
 		"src/runtime/handler/wire-state.js": "7ceb53c7",
 		"src/runtime/handler/control-egress.js": "4c734f15065f",
-		"test/wire-id-retirement-real.test.js": "0fa9803",
+		"test/wire-id-retirement-real.test.js": "7ceb53c7",
 		"src/runtime/utils/backpressure.js": "24e92e6",
 		"test/coalesced-drain-real.test.js": "6c8290a",
 		"test/fixture/src/hooks.ws.js": "a5f15c5e80f0",

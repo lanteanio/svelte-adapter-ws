@@ -50,14 +50,14 @@ describe('0x03 frame conformance', () => {
 });
 
 describe('per-connection topic ids', () => {
-	it('allocates monotonically from 1 and never reclaims', () => {
+	it('allocates even IDs monotonically from 2 and never reclaims', () => {
 		const ud = {};
 		const a = allocWireId(ud, WS_TOPIC_IDS, 'alpha');
 		const b = allocWireId(ud, WS_TOPIC_IDS, 'beta');
 		const aAgain = allocWireId(ud, WS_TOPIC_IDS, 'alpha');
-		expect(a).toEqual({ id: 1, isNew: true });
-		expect(b).toEqual({ id: 2, isNew: true });
-		expect(aAgain).toEqual({ id: 1, isNew: false });
+		expect(a).toEqual({ id: 2, isNew: true });
+		expect(b).toEqual({ id: 4, isNew: true });
+		expect(aAgain).toEqual({ id: 2, isNew: false });
 	});
 
 	it('announces the mapping as a compact type-first control frame', () => {
