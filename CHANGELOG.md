@@ -362,6 +362,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `platform.batch()` calls the built-in `publish` for each message. If you
+  wrap `platform.publish` to observe every publication, wrap `batch` and
+  `publishBatched` too.
+
 - Static and prerendered files use content-based ETags for revalidation.
   GET and HEAD omit `Last-Modified` and ignore file date conditions by
   default. Set [`staticLastModified: true`](./docs/configuration.md#static-file-revalidation)
