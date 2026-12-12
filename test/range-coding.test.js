@@ -111,7 +111,7 @@ describe('ranges over coded representations', () => {
 	it('refuses a range whose If-Range carries a weak validator, even the matching one', async () => {
 		// RFC 9110 s13.1.5 evaluates If-Range with the STRONG comparison, and a
 		// weak validator never strong-matches. This lane issues nothing BUT weak
-		// validators (mtime and size), so an If-Range here can never authorise a
+		// validators, so an If-Range here can never authorise a
 		// splice - and authorising one anyway is how a client joins a slice onto
 		// a prefix of different octets that happened to share a tag, ending up
 		// with a corrupt body under a 206 that says it is fine. Selecting the

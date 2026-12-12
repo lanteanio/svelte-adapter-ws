@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { gzipSync, brotliCompressSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
@@ -13,6 +14,7 @@ let rt;
 
 beforeAll(async () => {
 	payload = buildRuntime({
+		replace: { STATIC_LAST_MODIFIED: 'true' },
 		files: {
 			'client/_app/immutable/chunk-abc.js': 'export const immutable = true;',
 			'client/logo.svg': IDENTITY,
@@ -62,7 +64,7 @@ describe('static serving', () => {
 		expect(res.headers.get('vary')).toBe('Accept-Encoding');
 		expect(res.headers.get('accept-ranges')).toBe('bytes');
 		expect(res.headers.get('cache-control')).toBe('no-cache');
-		expect(res.headers.get('etag')).toMatch(/^W\/"[0-9a-z.]+-[0-9a-z]+"$/);
+		expect(res.headers.get('etag')).toBe('W/"' + createHash('sha256').update(IDENTITY).digest('base64url') + '"');
 		expect(res.headers.get('content-length')).toBe(String(Buffer.byteLength(IDENTITY)));
 	});
 
@@ -370,6 +372,7 @@ describe('304 revalidation headers', () => {
 	beforeAll(async () => {
 		configured = buildRuntime({
 			files: {
+				'prerendered/about.html': '<html>about page</html>',
 				'client/logo.svg': IDENTITY,
 				'client/logo.svg.br': BR,
 				'client/download.zip': 'PK-fake-zip-bytes'
@@ -391,6 +394,37 @@ describe('304 revalidation headers', () => {
 
 	/** @param {string} path @param {Record<string, string>} headers */
 	const fetchConfigured = (path, headers) => fetch(configuredRt.origin + path, { headers });
+
+	it.each(['GET', 'HEAD'])('uses content tags on prerendered pages with and without file dates for %s', async (method) => {
+		const headers = { 'accept-encoding': 'identity' };
+		const page = await fetch(configuredRt.origin + '/about', { method, headers });
+		const tag = page.headers.get('etag');
+		expect(page.status).toBe(200);
+		expect(tag).toBeTruthy();
+		expect(page.headers.has('last-modified')).toBe(false);
+		expect(await page.text()).toBe(method === 'GET' ? '<html>about page</html>' : '');
+
+		const dated = await fetch(rt.origin + '/about', { method, headers });
+		expect(dated.status).toBe(200);
+		expect(dated.headers.get('etag')).toBe(tag);
+		const date = dated.headers.get('last-modified');
+		expect(date).toMatch(/GMT$/);
+		await dated.arrayBuffer();
+
+		for (const [origin, expected] of [[configuredRt.origin, 200], [rt.origin, 304]]) {
+			const conditional = await fetch(origin + '/about', {
+				method, headers: { ...headers, 'if-modified-since': /** @type {string} */ (date) }
+			});
+			expect(conditional.status).toBe(expected);
+			await conditional.arrayBuffer();
+			const cached = await fetch(origin + '/about', {
+				method, headers: { ...headers, 'if-none-match': /** @type {string} */ (tag) }
+			});
+			expect(cached.status).toBe(304);
+			expect(cached.headers.get('etag')).toBe(tag);
+			expect(cached.headers.get('last-modified')).toBe(expected === 304 ? date : null);
+		}
+	});
 
 	it('repeats the configured headers and the validator set on a coded 304', async () => {
 		const first = await fetchConfigured('/logo.svg', { 'accept-encoding': 'br' });

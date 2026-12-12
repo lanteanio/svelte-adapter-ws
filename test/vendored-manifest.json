@@ -2947,8 +2947,8 @@
 		"file": "test/fixture/svelte.config.js",
 		"adaptations": [
 			{
-				"lead": "\tkit: isConsolidated ? {} : {\n\t\tadapter: adapter({\n\t\t\tout: variant.out,\n\t\t\ttracing: variant.tracing,\n\t\t\tstaticDotfiles: variant.staticDotfiles,\n\t\t\twebsocket: variant.handler\n",
-				"ours": "\tkit: isConsolidated ? {} : {\n\t\tadapter: adapter({\n\t\t\tout: variant.out,\n\t\t\thealthCheckPath: variant.healthCheckPath,\n\t\t\treadinessCheckPath: variant.readinessCheckPath,\n\t\t\ttracing: variant.tracing,\n\t\t\tstaticDotfiles: variant.staticDotfiles,\n\t\t\twebsocket: variant.handler\n"
+				"lead": "\tkit: isConsolidated ? {} : {\n\t\tadapter: adapter({\n\t\t\tout: variant.out,\n\t\t\ttracing: variant.tracing,\n\t\t\tstaticDotfiles: variant.staticDotfiles,\n\t\t\tstaticLastModified: variant.staticLastModified,\n\t\t\twebsocket: variant.handler\n",
+				"ours": "\tkit: isConsolidated ? {} : {\n\t\tadapter: adapter({\n\t\t\tout: variant.out,\n\t\t\thealthCheckPath: variant.healthCheckPath,\n\t\t\treadinessCheckPath: variant.readinessCheckPath,\n\t\t\ttracing: variant.tracing,\n\t\t\tstaticDotfiles: variant.staticDotfiles,\n\t\t\tstaticLastModified: variant.staticLastModified,\n\t\t\twebsocket: variant.handler\n"
 			},
 			{
 				"lead": "\t\t\tout: variant.out,\n\t\t\thealthCheckPath: variant.healthCheckPath,\n",
@@ -3896,18 +3896,6 @@
 			{
 				"lead": "function bindingLoads() {\n\ttry {\n\t\tcreateRequire(import.meta.url).resolve('uWebSockets.js');\n\t\treturn true;\n\t} catch {\n\t\treturn false;\n\t}\n}",
 				"ours": "function bindingLoads() {\n\t// The fixture build resolves on this adapter's transport, which is always\n\t// present; the native probe would only ever answer no here.\n\treturn true;\n}"
-			},
-			{
-				"lead": "\t\tconst { staticCache } = await import('./fixture/build/handler/state.js');\n\t\tconst { manifest } = await import('./fixture/build/manifest-bridge.js');\n\t\tstaticPreconditions = mod.staticPreconditions;",
-				"ours": "\t\tconst { staticCache } = await import('./fixture/build/handler/state.js');\n\t\tconst { appPath } = await import('./fixture/build/manifest-bridge.js');\n\t\tstaticPreconditions = mod.staticPreconditions;"
-			},
-			{
-				"lead": "\n\t\tconst immutableRel = path.join(manifest.appPath, 'immutable', 'pin.js');\n\t\tfs.mkdirSync(path.dirname(path.join(tmpDir, immutableRel)), { recursive: true });",
-				"ours": "\n\t\tconst immutableRel = path.join(appPath, 'immutable', 'pin.js');\n\t\tfs.mkdirSync(path.dirname(path.join(tmpDir, immutableRel)), { recursive: true });"
-			},
-			{
-				"lead": "\t\tfracEntry = staticCache.get('/precond/doc-frac.txt');\n\t\timmutableEntry = staticCache.get(`/precond-immutable/${manifest.appPath}/immutable/pin.js`);\n\t\toverrideEntry = staticCache.get('/precond-override/doc.txt');",
-				"ours": "\t\tfracEntry = staticCache.get('/precond/doc-frac.txt');\n\t\timmutableEntry = staticCache.get(`/precond-immutable/${appPath}/immutable/pin.js`);\n\t\toverrideEntry = staticCache.get('/precond-override/doc.txt');"
 			}
 		]
 	},

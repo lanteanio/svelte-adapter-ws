@@ -263,6 +263,7 @@ export function buildRuntime(options = {}) {
 		STATIC_HEADERS: JSON.stringify(null),
 		STATIC_CACHE_CONTROL: JSON.stringify(null),
 		STATIC_DOTFILES: JSON.stringify(false),
+		STATIC_LAST_MODIFIED: JSON.stringify(false),
 		PRIMARY_INIT: './server/primary-init.js',
 		WORKERS_CONFIG: JSON.stringify({ compute: 0 }),
 		...options.replace

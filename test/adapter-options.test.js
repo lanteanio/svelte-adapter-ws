@@ -234,6 +234,13 @@ describe('adapter factory options', () => {
 		expect(() => adapter({ websocket: { handler: 42 } })).toThrow(/websocket\.handler/);
 	});
 
+	it('accepts only booleans for staticLastModified', () => {
+		for (const value of [true, false]) expect(() => adapter({ staticLastModified: value })).not.toThrow();
+		for (const value of [null, 0, 'true', {}]) {
+			expect(() => adapter({ staticLastModified: value })).toThrow(/staticLastModified must be a boolean/);
+		}
+	});
+
 	it('validates staticDotfiles strictly', () => {
 		expect(() => adapter({ staticDotfiles: true })).not.toThrow();
 		expect(() => adapter({ staticDotfiles: 'yes' })).toThrow(/staticDotfiles must be a boolean/);

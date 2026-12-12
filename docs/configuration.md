@@ -6,7 +6,7 @@
 
 Adapter options (`adapter({ ... })`): `out`, `precompress`, `envPrefix`,
 `healthCheckPath`, `readinessCheckPath`, `staticHeaders`,
-`staticCacheControl`, `staticDotfiles`, `warmup`, `tracing`, and the
+`staticCacheControl`, `staticDotfiles`, `staticLastModified`, `warmup`, `tracing`, and the
 `websocket` block (`handler`, `path`, `authPath`, `adminPath`,
 `adminAuthAcknowledged`, `maxPayloadLength`,
 `idleTimeout`, `maxBackpressure`, `closeOnBackpressureLimit`, `closeDrainTimeoutMs`, `compression`,
@@ -299,6 +299,21 @@ cannot be an alias. Raw paths and queries and the request method are preserved.
 Mounted health and readiness probes remain available. Unlisted hosts serve
 normally; configured proxy host, port and protocol headers keep their existing
 trust behavior. This feature is disabled by default.
+
+## Static file revalidation
+
+The adapter hashes mutable static and prerendered files once when it indexes
+them. A timestamp change alone keeps the weak ETag stable. Editing the bytes
+changes the tag even if the size and file time stay the same. Identity,
+Brotli and gzip have distinct tags. Send the tag for the selected encoding
+in `If-None-Match` to revalidate it. A weak tag in `If-Range` results in the
+full response. An unconditional byte range still works.
+
+By default, `staticLastModified` is `false`. GET and HEAD omit `Last-Modified`
+and ignore `If-Modified-Since` and `If-Unmodified-Since`. Set
+`adapter({ staticLastModified: true })` to enable file dates for clients
+that use them. Future dates and dates before 1900 are omitted. Immutable
+assets keep their long-lived cache policy without validators.
 
 ## Environment variables
 

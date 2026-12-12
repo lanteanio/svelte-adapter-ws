@@ -179,6 +179,10 @@ For [Smooth and CellSnap binary updates](./docs/plugins.md#binary-state-and-spat
 update browser bundles and server workers together. Older prereleases can
 decode a position incorrectly even when the capability name matches.
 
+Static and prerendered files use content-based ETags. Set
+[`staticLastModified: true`](./docs/configuration.md#static-file-revalidation)
+to enable date-based revalidation too.
+
 ## Documentation
 
 - [Configuration and environment](./docs/configuration.md) and [admin route](./docs/configuration.md#admin-route)

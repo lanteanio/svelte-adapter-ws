@@ -357,6 +357,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Static and prerendered files use content-based ETags for revalidation.
+  GET and HEAD omit `Last-Modified` and ignore file date conditions by
+  default. Set [`staticLastModified: true`](./docs/configuration.md#static-file-revalidation)
+  to restore date checks.
+
 - Publishing across topics reuses JSON prefixes by event and topic. The
   cache holds up to 4096 pairs. At capacity, new pairs stay uncached until
   the next 60-second maintenance sweep frees half the entries.

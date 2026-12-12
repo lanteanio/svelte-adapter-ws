@@ -658,6 +658,7 @@ export const FIXTURE_VARIANTS = {
 		out: 'build-dotfiles',
 		handler: null,
 		staticDotfiles: true,
+		staticLastModified: true,
 		websocket: {
 			allowedOrigins: '*',
 			upgradeRateLimit: 100

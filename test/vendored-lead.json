@@ -26,7 +26,7 @@
 		"test/recover-ref-batch-real.test.js": "45ba6f1",
 		"test/subscription-authority-real.test.js": "70a7ef5b534c",
 		"test/static-date-header-real.test.js": "7106fe8",
-		"test/static-future-mtime-real.test.js": "7106fe8",
+		"test/static-future-mtime-real.test.js": "24b47d5e",
 		"test/static-last-modified.test.js": "7106fe8",
 		"test/subscription-release-real.test.js": "9ffcf830",
 		"test/vite-subscriber-walk-real.test.js": "da9d3e2",
@@ -193,8 +193,8 @@
 		"test/helpers/static-backpressure-child.js": "b12b308",
 		"test/admin-prefix-entry-real.test.js": "2694deb",
 		"test/static-path-index-real.test.js": "7c48234",
-		"test/static-preconditions.test.js": "3aee879",
-		"test/static-weak-etag-real.test.js": "6015741",
+		"test/static-preconditions.test.js": "24b47d5e",
+		"test/static-weak-etag-real.test.js": "24b47d5e",
 		"src/plugins/cursor/client.d.ts": "7ceb53c7",
 		"src/plugins/cursor/codec.js": "7ceb53c7",
 		"src/plugins/cursor/cursor-worker.js": "7ceb53c7",
@@ -581,6 +581,31 @@
 			"rev": "86c62ec3",
 			"ranges": [
 				[114, 174, 113, 173]
+			]
+		},
+		"test/fixture/svelte.config.js": {
+			"rev": "24b47d5e",
+			"ranges": [
+				[31, 31, 38, 39]
+			]
+		},
+		"test/fixture/vite.config.js": {
+			"rev": "24b47d5e",
+			"ranges": [
+				[25, 25, 26, 27]
+			]
+		},
+		"test/fixture/variants.js": {
+			"rev": "24b47d5e",
+			"ranges": [
+				[457, 457, 869, 870]
+			]
+		},
+		"test/static-assets-negotiate.test.js": {
+			"rev": "24b47d5e",
+			"ranges": [
+				[4, 5, 4, 5],
+				[249, 250, 249, 250]
 			]
 		}
 	}

@@ -27,7 +27,7 @@ describeUWS('static date validators on the wire', () => {
 	let dir;
 	let payload;
 	beforeAll(async () => {
-		payload = buildRuntime();
+		payload = buildRuntime({ replace: { STATIC_LAST_MODIFIED: 'true' } });
 		server = await bootRuntime(payload);
 		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uws-date-validation-'));
 		const file = path.join(dir, 'doc.txt');

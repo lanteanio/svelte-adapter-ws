@@ -2,6 +2,12 @@
 
 ## From 0.0.1 to 0.0.2-next.0
 
+### Revalidate static files by content
+
+Static and prerendered files now use content-based ETags. If a client
+relies on `Last-Modified`, set [`staticLastModified: true`](./docs/configuration.md#static-file-revalidation)
+in the adapter options.
+
 ### Update Smooth clients and servers together
 
 The binary layouts of Smooth acknowledgements, entity updates and CellSnap

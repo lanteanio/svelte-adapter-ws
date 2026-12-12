@@ -861,6 +861,15 @@ export interface AdapterOptions {
 	staticCacheControl?: StaticCacheControlRule[];
 	/** Serve dot-segment static paths (default false; .well-known stays served). */
 	staticDotfiles?: boolean;
+
+	/**
+	 * Send Last-Modified for mutable static and prerendered files with a
+	 * representable file time. By default only entity tags are used and
+	 * date preconditions are ignored.
+	 * @default false
+	 */
+	staticLastModified?: boolean;
+
 	/**
 	 * Module path to an optional vendor-neutral tracing provider. The module's
 	 * default or named tracing export implements startSpan(name, options)

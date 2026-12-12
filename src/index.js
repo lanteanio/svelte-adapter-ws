@@ -262,7 +262,7 @@ export function serializeWsOptions(websocket, adminPath) {
  */
 export const KNOWN_ADAPTER_OPTION_KEYS = new Set([
 	'out', 'precompress', 'envPrefix', 'healthCheckPath', 'readinessCheckPath',
-	'tracing', 'staticHeaders', 'staticCacheControl', 'staticDotfiles', 'websocket',
+	'tracing', 'staticHeaders', 'staticCacheControl', 'staticDotfiles', 'staticLastModified', 'websocket',
 	'warmup', 'bodyLimits'
 ]);
 
@@ -604,6 +604,11 @@ export default function (opts = {}) {
 	// inside adapt(); the throw-on-bad-shape path runs here at factory time.
 	const staticHeadersResult = normalizeStaticHeaders(opts.staticHeaders);
 	const staticCacheControl = normalizeStaticCacheControl(opts.staticCacheControl);
+
+	if (opts.staticLastModified !== undefined && typeof opts.staticLastModified !== 'boolean') {
+		throw new Error('staticLastModified must be a boolean.');
+	}
+	const staticLastModified = opts.staticLastModified ?? false;
 
 	if (opts.staticDotfiles !== undefined && typeof opts.staticDotfiles !== 'boolean') {
 		// JSON.stringify throws on a BigInt and erases functions and Symbols;
@@ -1160,6 +1165,7 @@ export default function (opts = {}) {
 					STATIC_HEADERS: `JSON.parse(${serializeRuntimeLiteral(JSON.stringify(staticHeadersResult.headers))})`,
 					STATIC_CACHE_CONTROL: serializeRuntimeLiteral(staticCacheControl),
 					STATIC_DOTFILES: serializeRuntimeLiteral(staticDotfiles),
+					STATIC_LAST_MODIFIED: serializeRuntimeLiteral(staticLastModified),
 					PRIMARY_INIT: './server/primary-init.js',
 					WORKERS_CONFIG: serializeRuntimeLiteral({ compute: computeWorkers })
 				}

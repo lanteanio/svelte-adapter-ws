@@ -26,6 +26,35 @@ describeUWS('weak static entity tags on the wire', () => {
 	let server;
 	let dir;
 	let immutable;
+	it('keeps entity-tag revalidation by default without file dates', async () => {
+		const { cacheDir } = await import('./fixture/build/handler/static-assets.js');
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'uws-static-validators-'));
+		try {
+			const file = path.join(dir, 'sample.txt');
+			const time = new Date('2020-01-02T03:04:05Z');
+			fs.writeFileSync(file, 'sample');
+			fs.utimesSync(file, time, time);
+			cacheDir(dir, '/tag-only', false);
+		} finally { fs.rmSync(dir, { recursive: true, force: true }); }
+
+		const url = server.httpUrl + '/tag-only/sample.txt';
+		for (const method of ['GET', 'HEAD']) {
+			for (const headers of [{ 'if-modified-since': 'Fri, 02 Jan 2026 03:04:05 GMT' }, { 'if-unmodified-since': 'Sat, 01 Jan 2000 00:00:00 GMT' }]) {
+				const full = await fetch(url, { method, headers });
+				expect(full.status).toBe(200);
+				expect(full.headers.has('last-modified')).toBe(false);
+				expect(await full.text()).toBe(method === 'GET' ? 'sample' : '');
+				const etag = full.headers.get('etag');
+				expect(etag).toBeTruthy();
+				const cached = await fetch(url, { method, headers: { 'if-none-match': etag } });
+				expect(cached.status).toBe(304);
+				expect(cached.headers.get('etag')).toBe(etag);
+				expect(cached.headers.has('last-modified')).toBe(false);
+			}
+		}
+	});
+
+
 	const variants = {};
 	beforeAll(async () => {
 		server = await startRealRuntime();
@@ -36,6 +65,19 @@ describeUWS('weak static entity tags on the wire', () => {
 		fs.writeFileSync(file + '.gz', zlib.gzipSync(CONTENT));
 		const mtime = new Date('2026-01-02T03:04:05Z');
 		fs.utimesSync(file, mtime, mtime);
+		const changed = Buffer.from(CONTENT);
+		changed[0]++;
+		for (const [name, bytes, time] of [
+			['copy', CONTENT, new Date('2020-01-02T03:04:05Z')],
+			['replace', changed, mtime],
+			['resize', CONTENT.subarray(1), mtime]
+		]) {
+			const asset = path.join(dir, name + '.txt');
+			fs.writeFileSync(asset, bytes);
+			fs.writeFileSync(asset + '.br', zlib.brotliCompressSync(bytes));
+			fs.writeFileSync(asset + '.gz', zlib.gzipSync(bytes));
+			fs.utimesSync(asset, time, time);
+		}
 		const { appPath } = await import('./fixture/build/manifest-bridge.js');
 		immutable = '/weak-etag/' + appPath + '/immutable/etag.js';
 		fs.mkdirSync(path.join(dir, appPath, 'immutable'), { recursive: true });
@@ -55,6 +97,20 @@ describeUWS('weak static entity tags on the wire', () => {
 		await server?.stop();
 		if (dir) fs.rmSync(dir, { recursive: true, force: true });
 	});
+	it.each(['identity', 'br', 'gzip'])('revalidates %s by content across builds', async coding => {
+		const tag = variants[coding].headers.etag;
+		const conditional = { 'If-None-Match': tag };
+		const same = await request(server.port, 'GET', coding, conditional, '/weak-etag/copy.txt');
+		expect(same.status).toBe(304);
+		expect(same.headers.etag).toBe(tag);
+		for (const name of ['replace', 'resize']) {
+			const res = await request(server.port, 'GET', coding, conditional, '/weak-etag/' + name + '.txt');
+			expect(res.status).toBe(200);
+			expect(res.headers.etag).not.toBe(tag);
+			expect(res.body).not.toEqual(variants[coding].body);
+		}
+	});
+
 	for (const method of ['GET', 'HEAD']) {
 		for (const coding of ['identity', 'br', 'gzip']) {
 			it(method + ' weakly compares its selected ' + coding + ' validator, alone and in lists', async () => {
