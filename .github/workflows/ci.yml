@@ -80,14 +80,7 @@ jobs:
         run: npm install --global npm@11.8.0 --no-audit --no-fund
       - name: Install project dependencies
         run: npm install --no-audit --no-fund
-      # The adapter is built against measured behavior, not documented
-      # behavior. Re-running the probe here catches a Node or ws upgrade that
-      # changes an observed fact, on a platform that is not the dev machine -
-      # reusePort in particular answers differently per OS.
-      # The report it writes is not diffed here: it stamps a generation time and
-      # the running Node and ws versions, so a diff is guaranteed and would gate
-      # on noise. Drift is caught by reading the report a run produces, which is
-      # why this job runs it at all rather than trusting the committed copy.
+      # The live probe reports platform differences such as reusePort.
       - name: Run the API probe
         run: npm run probe
 

@@ -1,7 +1,7 @@
 // Empirical probe of every node:http + ws behavior this adapter's design relies
 // on. Run with `node probe/ws-api-facts.mjs`; it writes
-// probe/ws-api-facts.report.md next to itself. The report is committed so a
-// Node or ws upgrade that changes an observed behavior shows up as a diff.
+// probe/ws-api-facts.report.md next to itself. Compare reports locally
+// when changing the Node or ws version.
 //
 // Design rules:
 // - every probe is isolated: its own server on an ephemeral port, its own
