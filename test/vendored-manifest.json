@@ -289,10 +289,6 @@
 		"file": "src/plugins/presence/server.d.ts",
 		"adaptations": [
 			{
-				"lead": "`svelte-adapter-ws-extensions/redis/presence`)",
-				"ours": "`svelte-adapter-uws-extensions/redis/presence`)"
-			},
-			{
 				"lead": "'uWebSockets.js'",
 				"ours": "'../../index.js'",
 				"all": true
@@ -309,10 +305,6 @@
 			{
 				"lead": "\t\t\t\t\t\t// `maxAge` sweep between heartbeats can re-add it from the\n\t\t\t\t\t\t// heartbeat alone, without waiting for a diff /\n\t\t\t\t\t\t// state to reconcile. Matches the Redis-backed\n\t\t\t\t\t\t// variant in svelte-adapter-ws-extensions.\n\t\t\t\t\t\t/** @type {Record<string, any>} */\n\t\t\t\t\t\tconst dataMap = Object.create(null); // attacker-controlled keys - see flushDiffs\n\t\t\t\t\t\tfor (const [userKey, entry] of users) dataMap[userKey] = publicData(entry);\n",
 				"ours": "\t\t\t\t\t\t// `maxAge` sweep between heartbeats can re-add it from the\n\t\t\t\t\t\t// heartbeat alone, without waiting for a diff /\n\t\t\t\t\t\t// state to reconcile. Matches the Redis-backed\n\t\t\t\t\t\t// variant in svelte-adapter-uws-extensions.\n\t\t\t\t\t\t/** @type {Record<string, any>} */\n\t\t\t\t\t\tconst dataMap = Object.create(null); // attacker-controlled keys - see flushDiffs\n\t\t\t\t\t\tfor (const [userKey, entry] of users) dataMap[userKey] = publicData(entry);\n"
-			},
-			{
-				"lead": "\n/**\n * Build the presence binary wire codec (`presence.protocol:1`, stateless).\n * Exported so the cluster-backed variant (`svelte-adapter-ws-extensions`\n * `redis/presence`) builds the IDENTICAL codec from one definition - no drift.\n * `null` when `binary: false` (JSON for everyone). Stateless: one encode is fanned\n * out to all subscribers (encode-once-send-many).\n",
-				"ours": "\n/**\n * Build the presence binary wire codec (`presence.protocol:1`, stateless).\n * Exported so the cluster-backed variant (`svelte-adapter-uws-extensions`\n * `redis/presence`) builds the IDENTICAL codec from one definition - no drift.\n * `null` when `binary: false` (JSON for everyone). Stateless: one encode is fanned\n * out to all subscribers (encode-once-send-many).\n"
 			}
 		]
 	},

@@ -1,8 +1,52 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { createPresence } from '../src/plugins/presence/server.js';
-import { encodePresence } from '../src/plugins/presence/codec.js';
+import {
+	createPresence,
+	createPresenceWireCodec,
+	PRESENCE_CAPABILITY,
+	PRESENCE_SCHEMA_VERSION
+} from '../src/plugins/presence/server.js';
+import { encodePresence, decodePresence } from '../src/plugins/presence/codec.js';
 import { mockWs, mockPlatform } from './_helpers.js';
 import { WS_SUBSCRIPTIONS, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../src/runtime/utils.js';
+import { createTestServer } from '../src/testing.js';
+import { parseBinaryFrame } from '../src/runtime/wire.js';
+import { connectRealClient, hasUWS } from './helpers/real-runtime.js';
+
+it.skipIf(!hasUWS)('encodes a shared roster and field diff once each for four binary subscribers', async () => {
+	const server = await createTestServer({ handler: {} });
+	const peers = [];
+	try {
+		const topic = 'roster';
+		const codec = createPresenceWireCodec();
+		const encode = vi.spyOn(codec, 'encode');
+		for (let i = 0; i < 4; i++) {
+			const client = await connectRealClient(server.wsUrl);
+			const messages = [];
+			peers.push({ client, messages });
+			client.ws.on('message', (bytes, binary) => {
+				if (!binary) return;
+				const frame = parseBinaryFrame(new Uint8Array(bytes));
+				if (frame) messages.push(decodePresence(frame.payload, null, frame.schemaVersion));
+			});
+			client.send({ type: 'hello', caps: [codec.capability] });
+			client.send({ type: 'subscribe', topic, ref: 1 });
+			expect(await client.waitFor((p) => p?.type === 'subscribed', 2000)).not.toBeNull();
+		}
+		const roster = Object.fromEntries(Array.from({ length: 64 }, (_, id) => [id, { id, online: true }]));
+		const diff = { joins: {}, leaves: {}, updates: { '3': { online: false } } };
+		server.platform.publishWire(topic, 'state', roster, codec);
+		server.platform.publishWire(topic, 'diff', diff, codec);
+		server.platform.publish(topic, 'barrier', null);
+		for (const { client, messages } of peers) {
+			expect(await client.waitFor((p) => p?.event === 'barrier', 2000)).not.toBeNull();
+			expect(messages).toEqual([{ event: 'state', data: roster }, { event: 'diff', data: diff }]);
+		}
+		expect(encode).toHaveBeenCalledTimes(2);
+	} finally {
+		for (const { client } of peers) client.close();
+		await server.close();
+	}
+});
 
 describe('presence plugin - server', () => {
 	let presence;
@@ -877,7 +921,7 @@ describe('presence plugin - server', () => {
 			expect(Object.keys(platform.sent.at(-1).data)).not.toContain(before);
 			tracker.join(first, 'room', platform);
 			expect(tracker.count('room')).toBe(2);
-			tracker.leave(first, 'room', platform);
+			tracker.leave(first, platform);
 			expect(tracker.count('room')).toBe(1);
 			tracker.clear();
 		});
@@ -894,9 +938,9 @@ describe('presence plugin - server', () => {
 			expect(roster['__conn:user:__conn:1']).toEqual({ id: '__conn:1' });
 			expect(roster['__conn:user:__conn:user:__conn:1']).toEqual({ id: '__conn:user:__conn:1' });
 			expect(tracker.count('room')).toBe(3);
-			tracker.leave(named, 'room', platform);
+			tracker.leave(named, platform);
 			expect(tracker.count('room')).toBe(3);
-			tracker.leave(otherTab, 'room', platform);
+			tracker.leave(otherTab, platform);
 			expect(tracker.count('room')).toBe(2);
 			tracker.clear();
 		});
@@ -1886,6 +1930,18 @@ describe('presence plugin - binary wire', () => {
 		expect(wire).not.toContain('private');
 		expect(wire).not.toContain('Bearer secret');
 		expect(wire).not.toContain('sid=secret');
+	});
+
+	it('shares one stateless encoding across presence clients', () => {
+		const codec = createPresenceWireCodec();
+		expect(PRESENCE_CAPABILITY).toBe('presence.protocol:1');
+		expect(PRESENCE_SCHEMA_VERSION).toBe(1);
+		expect(codec.capability).toBe(PRESENCE_CAPABILITY);
+		expect(codec.schemaVersion).toBe(PRESENCE_SCHEMA_VERSION);
+		expect(codec.state).toBeUndefined();
+		const data = { joins: {}, leaves: {}, updates: { '1': { typing: true } } };
+		const payload = codec.encode('diff', data);
+		expect(decodePresence(payload, null, codec.schemaVersion)).toEqual({ event: 'diff', data });
 	});
 
 	it('multi-tab dedup: the encoded roster carries each key once regardless of tab count', () => {

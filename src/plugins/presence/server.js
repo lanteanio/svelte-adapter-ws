@@ -45,6 +45,8 @@ import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEP
 import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
 import { mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
 
+export { PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION };
+
 /** The keys createPresence reads; anything else draws one unknown-key warning. */
 const PRESENCE_OPTION_KEYS = new Set([
 	'key', 'select', 'heartbeat', 'maxConnections', 'maxTopics', 'binary', 'transient',
@@ -1722,18 +1724,15 @@ export function createPresence(options = {}) {
 }
 
 /**
- * Build the presence binary wire codec (`presence.protocol:1`, stateless).
- * Exported so the cluster-backed variant (`svelte-adapter-uws-extensions`
- * `redis/presence`) builds the IDENTICAL codec from one definition - no drift.
- * `null` when `binary: false` (JSON for everyone). Stateless: one encode is fanned
- * out to all subscribers (encode-once-send-many).
+ * Stateless presence roster and field updates share one encode per publish.
  * @param {{ binary?: boolean }} [options]
  */
 export function createPresenceWireCodec(options = {}) {
-	// null means "not set", as for every plugin option.
 	if (options == null) options = {};
 	assertBooleanOption('presence: binary', options.binary);
-	return options.binary === false
-		? null
-		: { capability: PRESENCE_CAPABILITY, schemaVersion: PRESENCE_SCHEMA_VERSION, encode: encodePresence };
+	return options.binary === false ? null : {
+		capability: PRESENCE_CAPABILITY,
+		schemaVersion: PRESENCE_SCHEMA_VERSION,
+		encode: encodePresence
+	};
 }

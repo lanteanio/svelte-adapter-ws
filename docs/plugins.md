@@ -266,6 +266,19 @@ Set `validateCommand(command)` to check client commands during `enqueue()`.
 Only a return value of `true` admits the command. Validation runs before a
 command can evict queued work, and trusted `inject()` commands bypass it.
 
+## Binary presence and document updates
+
+Presence uses `presence.protocol:1` for rosters and field updates. A diff
+with changed fields carries an `updates` object keyed by member. The
+`presence()` store receives the same event on JSON and binary connections.
+Set `createPresence({ binary: false })` to send JSON to everyone.
+
+On a CRDT channel, set the transport's `ingress` to `{ topic }` to send
+raw updates over `crdt.update:1`. Keep `sendUpdate` available for use
+before the binding is ready or when the binary send is declined. The
+optional `canSendBinaryUpdate(byteLength)` can also select that path.
+See section 6.5 of the [wire protocol](../PROTOCOL.md).
+
 ## CRDT byte budgets
 
 `createCrdtAuthority()` bounds each topic's retained and pending state with

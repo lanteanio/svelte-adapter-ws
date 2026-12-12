@@ -34,18 +34,6 @@ describe('presence binary wire (presence.protocol:1)', () => {
 			.toEqual({ event: 'diff', data: { joins: { '3': { id: '3', name: 'Cara' } }, leaves: { '2': { id: '2', name: 'Bob' } } } });
 	});
 
-	it('falls back to JSON for an update-bearing diff (the field-level `updates` is JSON-only)', () => {
-		// The binary DIFF op is `{joins, leaves}` by schema 1, so a diff carrying a
-		// field-level `updates` map returns null (JSON fallback) - `updates` is
-		// never silently dropped. A binary-capable client merges it from the JSON
-		// frame the same way.
-		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: { '1': { typing: true } } })).toBeNull();
-		// A pure join/leave diff (even with an empty/absent updates) still encodes
-		// binary - the common case is unchanged.
-		expect(encodePresence('diff', { joins: { '1': { id: '1' } }, leaves: {} })).not.toBeNull();
-		expect(encodePresence('diff', { joins: { '1': { id: '1' } }, leaves: {}, updates: {} })).not.toBeNull();
-	});
-
 	it('carries leave DATA losslessly (not keys-only): the binary diff is a 1:1 of the JSON diff', () => {
 		// The client only reads Object.keys(leaves), but the wire stays byte-for-byte
 		// equal to the JSON path so no field silently differs by transport.
@@ -127,7 +115,7 @@ describe('presence binary wire (presence.protocol:1)', () => {
 		const good = encodePresence('state', { a: { id: 'a' } });
 		expect(decodePresence(good, null, 99)).toBeNull();
 		expect(decodePresence(good, null, 0)).toBeNull();
-		expect(decodePresence(good, null, 2)).toBeNull();
+		expect(decodePresence(good, null, 3)).toBeNull();
 	});
 
 	it('drops an unknown opcode without throwing', () => {
@@ -187,5 +175,64 @@ describe('presence roster __proto__ keys (JSON.parse parity)', () => {
 		expect(out.data.joins.__proto__).toEqual({ trusted: true });
 		expect(Object.getPrototypeOf(out.data.joins)).toBe(Object.prototype);
 		expect(out.data.joins.trusted).toBeUndefined();
+	});
+});
+
+describe('binary presence field updates', () => {
+	it('carries joins, leaves and compact field updates together in op 4', () => {
+		const data = {
+			joins: { '1': { id: '1', name: 'Alice' } },
+			leaves: { '2': { id: '2', name: 'Bob' } },
+			updates: { '3': { typing: true, selection: { start: 0, end: 5 } } }
+		};
+		const payload = encodePresence('diff', data);
+		expect(payload).not.toBeNull();
+		expect(payload[0]).toBe(4); // OP_DIFF_UPDATES
+		const decoded = decodePresence(payload, null, PRESENCE_SCHEMA_VERSION);
+		expect(decoded).toEqual({ event: 'diff', data });
+	});
+
+	it('keeps pure join/leave diffs on op 2', () => {
+		const data = { joins: { '1': { id: '1' } }, leaves: {} };
+		const base = encodePresence('diff', data);
+		expect(base[0]).toBe(2);
+		expect(encodePresence('diff', { ...data, updates: {} })).toEqual(base);
+		expect(decodePresence(base)).toEqual({ event: 'diff', data });
+	});
+
+	it('packs field changes as a compact object with JSON value semantics', () => {
+		const data = { joins: {}, leaves: {}, updates: { '1': { typing: true, skipped: undefined } } };
+		const payload = encodePresence('diff', data);
+		// op, empty joins and leaves, object(1), key "1", object(1), key "typing", true.
+		expect([...payload]).toEqual([4, 0, 0, 7, 1, 1, 49, 7, 1, 6, 116, 121, 112, 105, 110, 103, 2]);
+		expect(decodePresence(payload).data).toEqual(JSON.parse(JSON.stringify(data)));
+		expect(decodePresence(payload, null, 2)).toBeNull();
+		expect(decodePresence(payload.subarray(0, -1))).toBeNull();
+		expect(decodePresence(Uint8Array.from([...payload, 0]))).toBeNull();
+	});
+
+	it('falls back to JSON when updates is malformed or unserializable', () => {
+		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: [1] })).toBeNull();
+		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: 'bad' })).toBeNull();
+		expect(encodePresence('diff', { joins: {}, leaves: {}, updates: { a: { v: 1n } } })).toBeNull();
+	});
+
+	it('preserves __proto__ own-property safety and bounds checks in OP_DIFF_UPDATES updates roster', () => {
+		const data = { joins: {}, leaves: {}, updates: JSON.parse('{"__proto__":{"typing":true}}') };
+		const payload = encodePresence('diff', data);
+		const decoded = decodePresence(payload, null, PRESENCE_SCHEMA_VERSION);
+		expect(Object.prototype.hasOwnProperty.call(decoded.data.updates, '__proto__')).toBe(true);
+		expect(decoded.data.updates.__proto__).toEqual({ typing: true });
+		expect(Object.getPrototypeOf(decoded.data.updates)).toBe(Object.prototype);
+		expect(decoded.data.updates.typing).toBeUndefined();
+
+		// Oversized update roster count rejected without allocating.
+		const w = new ByteWriter(16);
+		w.u8(4); // OP_DIFF_UPDATES
+		w.varint(0); // joins
+		w.varint(0); // leaves
+		w.u8(7); // object
+		w.varint(1_000_000); // bogus updates count
+		expect(decodePresence(w.take(), null, PRESENCE_SCHEMA_VERSION)).toBeNull();
 	});
 });

@@ -46,16 +46,17 @@
  */
 
 import * as Y from 'yjs';
-import { on, status } from '../../client.js';
+import { on, status, bindIngress } from '../../client.js';
 import { randomU32, setTimer, clearTimer } from '../../client-runtime.js';
 import { onCrdtFrame, CRDT_TOPIC_PREFIX } from './client.js';
+import { CRDT_INGRESS_KIND, CRDT_INGRESS_SCHEMA_VERSION, encodeCrdtIngressUpdate } from './decode.js';
 
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
 
-const OPTION_KEYS = new Set(['transport', 'gc', 'reconcileIntervalMs']);
+const OPTION_KEYS = /* @__PURE__ */ new Set(['transport', 'gc', 'reconcileIntervalMs']);
 
 /** Transaction origin for updates applied from the wire (never re-sent). */
-const REMOTE_ORIGIN = Object.freeze({ crdt: 'remote' });
+const REMOTE_ORIGIN = /* @__PURE__ */ Object.freeze({ crdt: 'remote' });
 
 /** How long a dependency gap may stand before the channel resyncs (ms). */
 const PENDING_RESYNC_DEBOUNCE_MS = 250;
@@ -145,8 +146,10 @@ function isEmptyUpdate(u8) {
  * @param {{
  *   transport: {
  *     sendUpdate: (bytes: number[]) => void,
- *     sync: (stateVector: number[]) => Promise<{ topic?: string, access?: any, diff?: number[] | Uint8Array, sv?: number[] | Uint8Array } | null | undefined>,
- *     close?: () => void
+ *     sync: (stateVector: number[], mountId: number) => Promise<{ topic?: string, access?: any, diff?: number[] | Uint8Array, sv?: number[] | Uint8Array } | null | undefined>,
+ *     close?: (mountId: number) => void,
+ *     ingress?: Record<string, unknown>,
+ *     canSendBinaryUpdate?: (byteLength: number) => boolean
  *   },
  *   gc?: boolean,
  *   reconcileIntervalMs?: number
@@ -181,11 +184,20 @@ export function createCrdtChannel(options) {
 	// two argument tuples normalizing to one name), and the server counts
 	// mounts - not syncs - so one mount's close never severs the others.
 	const mountId = randomU32();
+	// Binary upstream ingress: when the transport declares an ingress target,
+	// bind `crdt.update:1` so updates travel as raw `0x03` frames with zero
+	// `Array.from` / JSON serialization overhead. Reliable (`volatile: false`):
+	// frames are never silently dropped under client socket backpressure, and
+	// any not-yet-live or over-cap update falls back cleanly to JSON.
+	const ingressTarget = transport.ingress && typeof transport.ingress === 'object' ? transport.ingress : null;
+	const ingressHandle = ingressTarget !== null ? bindIngress(CRDT_INGRESS_KIND, ingressTarget) : null;
 
 	let destroyed = false;
 	let synced = false;
 	let everSynced = false;
 	let degraded = false;
+	/** Dispatched transport.sync calls that have not settled yet. */
+	let inFlightSyncs = 0;
 	/**
 	 * Connection-epoch generation: bumped on every status transition. A sync
 	 * is stamped with the generation it was issued under; a settle from an
@@ -235,6 +247,25 @@ export function createCrdtChannel(options) {
 		notifyState();
 	}
 
+	/**
+	 * Send one local update upstream via binary ingress when live and within
+	 * the transport's binary size guard, otherwise fall back to JSON.
+	 * @param {Uint8Array} u8
+	 */
+	function sendUpstream(u8) {
+		if (
+			ingressHandle !== null &&
+			ingressHandle.live() &&
+			(typeof transport.canSendBinaryUpdate !== 'function' || transport.canSendBinaryUpdate(u8.byteLength))
+		) {
+			const payload = encodeCrdtIngressUpdate(u8, mountId);
+			if (payload !== null && ingressHandle.send(CRDT_INGRESS_SCHEMA_VERSION, payload, { volatile: false })) {
+				return;
+			}
+		}
+		transport.sendUpdate(Array.from(u8));
+	}
+
 	// Forward every locally-originated update upstream. Updates applied from
 	// the wire carry REMOTE_ORIGIN and are never re-sent (no echo storm). An
 	// update emitted before the channel is synced is deliberately NOT sent:
@@ -244,7 +275,7 @@ export function createCrdtChannel(options) {
 	function onDocUpdate(update, origin) {
 		if (destroyed || origin === REMOTE_ORIGIN) return;
 		if (!synced) return;
-		transport.sendUpdate(Array.from(update));
+		sendUpstream(update);
 	}
 	doc.on('update', onDocUpdate);
 
@@ -298,7 +329,7 @@ export function createCrdtChannel(options) {
 	 */
 	function bindTap() {
 		if (tapUnsub !== null || wireTopic === null) return;
-		tapUnsub = on(wireTopic).subscribe((ev) => {
+		const unsub = on(wireTopic).subscribe((ev) => {
 			if (destroyed || ev === null || typeof ev !== 'object') return;
 			if (ev.event !== 'crdt') return;
 			const d = ev.data;
@@ -307,6 +338,11 @@ export function createCrdtChannel(options) {
 			const u8 = toBytes(d.bytes);
 			if (u8 !== null) applyRemote(u8);
 		});
+		if (destroyed) {
+			unsub();
+			return;
+		}
+		tapUnsub = unsub;
 	}
 
 	function clearRetry() {
@@ -332,6 +368,11 @@ export function createCrdtChannel(options) {
 		}, SYNC_RETRY_MS);
 	}
 
+	function closeMount() {
+		if (typeof transport.close !== 'function') return;
+		try { transport.close(mountId); } catch { /* never throw out of destroy or sync settle */ }
+	}
+
 	/** Sentinel: a sync discarded before its request was sent. */
 	const SYNC_DISCARDED = Object.freeze({});
 
@@ -349,19 +390,42 @@ export function createCrdtChannel(options) {
 		} catch {
 			sv = [];
 		}
+		let sent = false;
 		Promise.resolve()
 			.then(() => {
 				// Re-check before the request leaves: a destroy (or an epoch
 				// flip) in the same task must not send a sync the server would
 				// pair with a reference no close will ever release.
 				if (destroyed || gen !== syncGen) return SYNC_DISCARDED;
+				sent = true;
+				inFlightSyncs++;
 				return transport.sync(sv, mountId);
 			})
 			.then((reply) => {
+				if (sent) {
+					sent = false;
+					inFlightSyncs--;
+				}
 				if (syncInFlightGen === gen) syncInFlightGen = -1;
-				if (destroyed || reply === SYNC_DISCARDED) return;
+				if (reply === SYNC_DISCARDED) return;
+				const hasReply = reply !== null && reply !== undefined && typeof reply === 'object';
+				if (destroyed) {
+					// Destroyed while this sync was in flight: if the server
+					// claimed the mount only after destroy()'s close arrived
+					// (for example after an async guard), close now so the
+					// mount does not stay pinned on the socket. Server close is
+					// idempotent when the destroy-time close already won.
+					if (hasReply) closeMount();
+					return;
+				}
+				// Record that the server answered before any epoch discard or
+				// synchronous callback: a stale-epoch reply on the same live
+				// socket (for example 'open' -> 'suspended') or a re-entrant
+				// destroy() during initial-sync callbacks must still release
+				// the mount on destroy().
+				if (hasReply) everSynced = true;
 				if (gen !== syncGen) return; // a stale epoch's reply: discard
-				if (reply === null || reply === undefined || typeof reply !== 'object') {
+				if (!hasReply) {
 					setDegraded(true);
 					scheduleRetry();
 					return;
@@ -371,6 +435,7 @@ export function createCrdtChannel(options) {
 					// bind once and survive reconnects (stores are name-keyed).
 					wireTopic = CRDT_TOPIC_PREFIX + reply.topic;
 					bindTap();
+					if (destroyed) return;
 				}
 				// The server re-runs the guard on every sync (a mid-session
 				// downgrade takes effect through this reply), and the background
@@ -393,7 +458,10 @@ export function createCrdtChannel(options) {
 				}
 				if (reply.diff !== undefined && reply.diff !== null) {
 					const diff = toBytes(reply.diff);
-					if (diff !== null) applyRemote(diff);
+					if (diff !== null) {
+						applyRemote(diff);
+						if (destroyed) return;
+					}
 				}
 				// Replay anything that raced past the diff while the topic was
 				// unknown; overlap is a no-op (idempotent merge).
@@ -401,8 +469,10 @@ export function createCrdtChannel(options) {
 					const buffered = presyncBuffer;
 					presyncBuffer = [];
 					for (let i = 0; i < buffered.length; i++) {
+						if (destroyed) return;
 						if (buffered[i].topic === wireTopic) applyRemote(buffered[i].bytes);
 					}
+					if (destroyed) return;
 				}
 				if (wireTopic === null) {
 					// A reply that never named the topic cannot receive frames:
@@ -420,10 +490,12 @@ export function createCrdtChannel(options) {
 						try {
 							mine = Y.encodeStateAsUpdate(doc, serverSv);
 						} catch { /* malformed server vector: skip the upload, stay correct */ }
-						if (mine !== null && !isEmptyUpdate(mine)) transport.sendUpdate(Array.from(mine));
+						if (mine !== null && !isEmptyUpdate(mine)) {
+							sendUpstream(mine);
+							if (destroyed) return;
+						}
 					}
 				}
-				everSynced = true;
 				if (lastStatus !== 'open') {
 					// Settled while disconnected: the data applied (correct
 					// either way), but the connection it described is gone -
@@ -433,6 +505,7 @@ export function createCrdtChannel(options) {
 				const wasSynced = synced;
 				synced = true;
 				clearRetry();
+				if (ingressHandle !== null && !ingressHandle.live()) ingressHandle.reannounce();
 				if (degraded) {
 					setDegraded(false); // notifies with the fresh synced + access values
 				} else if (!wasSynced || accessChanged) {
@@ -442,6 +515,10 @@ export function createCrdtChannel(options) {
 				// redundant state callback every cadence tick.
 			})
 			.catch(() => {
+				if (sent) {
+					sent = false;
+					inFlightSyncs--;
+				}
 				if (syncInFlightGen === gen) syncInFlightGen = -1;
 				if (destroyed || gen !== syncGen) return;
 				// A failed sync (offline, server restarting, version skew)
@@ -720,11 +797,13 @@ export function createCrdtChannel(options) {
 			if (destroyed) return;
 			destroyed = true;
 			// Tell the server this mount is gone so its reference releases
-			// now, not at socket close. Lossy by contract: a lost close frame
-			// self-heals when the connection drops.
-			if (everSynced && typeof transport.close === 'function') {
-				try { transport.close(mountId); } catch { /* never throw out of destroy */ }
-			}
+			// now, not at socket close. Cover in-flight syncs so a mount
+			// already claimed on the server releases immediately; if the
+			// server had not claimed yet, the late sync reply sends a
+			// follow-up close once it settles. Lossy by contract: a lost
+			// close frame self-heals when the connection drops.
+			if (everSynced || inFlightSyncs > 0) closeMount();
+			ingressHandle?.dispose();
 			statusUnsub();
 			frameUnsub();
 			if (tapUnsub !== null) tapUnsub();

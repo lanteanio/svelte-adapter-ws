@@ -58,18 +58,18 @@
 		"test/client-managed-authority.test.js": "b5c336f",
 		"test/client-throttle-budget.test.js": "9681fd4",
 		"test/surface-policy-parity.test.js": "70a7ef5b534c",
-		"src/plugins/presence/server.js": "bcc16be0c861",
-		"src/plugins/presence/server.d.ts": "3c50d223",
+		"src/plugins/presence/server.js": "d7498475",
+		"src/plugins/presence/server.d.ts": "d7498475",
 		"test/presence-unicode-key.test.js": "3c50d223132f",
 		"test/presence-key.test.js": "5638d38",
 		"src/plugins/_shared/topic.js": "f86401c",
 		"src/plugins/cursor/server.js": "7ceb53c7",
 		"src/plugins/cursor/server.d.ts": "3c50d223",
 		"test/plugin-topic-validation.test.js": "6aaabe685122",
-		"src/plugins/crdt/channel.js": "2fbfc56a",
-		"src/plugins/crdt/channel.d.ts": "2fbfc56a",
-		"test/crdt-channel.test.js": "2fbfc56a",
-		"src/plugins/crdt/codec.js": "18b72a47",
+		"src/plugins/crdt/channel.js": "d7498475",
+		"src/plugins/crdt/channel.d.ts": "d7498475",
+		"test/crdt-channel.test.js": "d7498475",
+		"src/plugins/crdt/codec.js": "d7498475",
 		"src/plugins/dedup/server.js": "2fbfc56a",
 		"src/plugins/lock/server.js": "2fbfc56a",
 		"src/plugins/queue/server.js": "2fbfc56a",
@@ -80,7 +80,7 @@
 		"src/plugins/smooth/cell-codec.js": "b9cbf7df",
 		"src/plugins/cursor/client.js": "7ceb53c7",
 		"test/cursor-handle.test.js": "7ceb53c7",
-		"src/plugins/presence/client.js": "bcc16be0c861",
+		"src/plugins/presence/client.js": "d7498475",
 		"test/client-module-stores-real.test.js": "f295dbc2",
 		"src/plugins/replay/client.js": "e024ae7c",
 		"src/plugins/replay/client.d.ts": "417af1abb1f4",
@@ -241,7 +241,7 @@
 		"test/cursor-detach-types.test.js": "b4f6d176",
 		"test/fixtures/types/cursor-detach.mts": "b4f6d176",
 		"src/runtime/utils/close-contract.js": "b5475b84f3c6",
-		"test/presence.test.js": "b5475b84f3c6",
+		"test/presence.test.js": "d7498475",
 		"test/grant-model.test.js": "3c50d223132f",
 		"test/plugin-options.test.js": "7d77f790",
 		"test/presence-eviction-real.test.js": "4da1fc5808ac",
@@ -300,7 +300,7 @@
 		"src/runtime/handler/liveness.js": "7ceb53c7",
 		"test/client-bundles.test.js": "3df55988372c",
 		"src/runtime/wire-value.js": "86c62ec3",
-		"src/runtime/keydict.js": "7ceb53c7",
+		"src/runtime/keydict.js": "aeb8270a",
 		"src/plugins/smooth/codec.js": "9c4aba23",
 		"test/smooth-codec.test.js": "f919670f",
 		"test/wire-value.test.js": "86c62ec3",
@@ -453,7 +453,7 @@
 		"test/game-event-name-real.test.js": "7ceb53c7",
 		"test/fixture/src/lib/server/game-serialization-check.js": "7ceb53c7",
 		"test/helpers/game-depth-child.mjs": "7ceb53c7",
-		"test/wire-dict.test.js": "7ceb53c7",
+		"test/wire-dict.test.js": "a6434a68",
 		"test/trusted-proxies.test.js": "ccc25307",
 		"src/plugins/smooth/clock.js": "7ceb53c7",
 		"test/smooth-clock.test.js": "7ceb53c7",
@@ -491,7 +491,7 @@
 		"test/game-room-fallback-lifecycle-real.test.js": "7ceb53c7",
 		"test/wire-mode.test.js": "7ceb53c7",
 		"test/message-envelope-shape-real.test.js": "7ceb53c7",
-		"src/plugins/crdt/decode.js": "18b72a47",
+		"src/plugins/crdt/decode.js": "d7498475",
 		"src/plugins/crdt/client.js": "18b72a47",
 		"test/dst-goldens/adapter-cluster.golden.json": "7ceb53c7",
 		"src/runtime/env.js": "af9ffdb0",
@@ -511,7 +511,13 @@
 		"test/wire-stream.test.js": "86c62ec3",
 		"test/smooth-cell-codec.test.js": "86c62ec3",
 		"test-vectors/smooth-state.json": "86c62ec3",
-		"test/static-validator-reads.test.js": "37843227"
+		"test/static-validator-reads.test.js": "37843227",
+		"src/plugins/crdt/server.d.ts": "d7498475",
+		"src/plugins/crdt/server.js": "d7498475",
+		"test/crdt-codec.test.js": "d7498475",
+		"src/plugins/presence/codec.js": "d7498475",
+		"test/presence-client.test.js": "d7498475",
+		"test/presence-codec.test.js": "d7498475"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -547,12 +553,6 @@
 			"ranges": [
 				[1, 127, 1, 132],
 				[215, 931, 669, 2251]
-			]
-		},
-		"src/runtime/keydict.js": {
-			"rev": "86c62ec3",
-			"ranges": [
-				[255, 255, 270, 326]
 			]
 		},
 		"src/plugins/smooth/client.d.ts": {

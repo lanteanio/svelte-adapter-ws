@@ -181,6 +181,8 @@ UTF-8 bytes. For a typed array or DataView, only the visible range is used.
 For [Smooth and CellSnap binary updates](./docs/plugins.md#binary-state-and-spatial-cells),
 update browser bundles and server workers together. Older prereleases can
 decode a position incorrectly even when the capability name matches.
+The [plugin guide](./docs/plugins.md#binary-presence-and-document-updates)
+also covers binary presence diffs and CRDT document updates.
 
 Static and prerendered files use content-based ETags. Set
 [`staticLastModified: true`](./docs/configuration.md#static-file-revalidation)
