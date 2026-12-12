@@ -1,4 +1,4 @@
-import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload } from './runtime/handler/socket-payload.js';
+import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './runtime/handler/socket-payload.js';
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { createHlc, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveReceivedSeq, stampSeqValue } from './runtime/utils/epoch.js';
 import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
@@ -326,7 +326,8 @@ function createNodeApp(host) {
 			},
 			unsubscribe(topic) {
 				if (invalid || rawWs.readyState !== NODE_WS_OPEN) throw new Error(CLOSED_MESSAGE);
-				topics.delete(topic);
+				topic = socketTopic(topic);
+				if (!topics.delete(topic)) return false;
 				const set = topicSockets.get(topic);
 				if (set) { set.delete(wrapper); if (set.size === 0) topicSockets.delete(topic); }
 				return true;
@@ -344,7 +345,7 @@ function createNodeApp(host) {
 				}
 				return delivered;
 			},
-			isSubscribed(topic) { return topics.has(topic); },
+			isSubscribed(topic) { return topics.has(socketTopic(topic)); },
 			getTopics() { return [...topics]; },
 			getBufferedAmount() {
 				if (invalid || rawWs.readyState !== NODE_WS_OPEN) throw new Error(CLOSED_MESSAGE);

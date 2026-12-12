@@ -21,7 +21,7 @@ import { assertPublishTopic } from './runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { normalizePeerClose } from './runtime/handler/ws-close.js';
-import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload } from './runtime/handler/socket-payload.js';
+import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './runtime/handler/socket-payload.js';
 import { observeWsDrain } from './runtime/handler/ws-drain-observer.js';
 import { createResumeEgress } from './runtime/handler/resume-egress.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -624,7 +624,7 @@ export default function uws(options = {}) {
 				topics.add(topic);
 				return true;
 			},
-			unsubscribe(topic) { topics.delete(topic); return true; },
+			unsubscribe(topic) { return topics.delete(socketTopic(topic)); },
 			publish(topic, message, isBinary = false, _compress = false) {
 				assertPublishTopic(topic);
 				const msg = socketPayload(message);
@@ -635,7 +635,7 @@ export default function uws(options = {}) {
 				}
 				return true;
 			},
-			isSubscribed(topic) { return topics.has(topic); },
+			isSubscribed(topic) { return topics.has(socketTopic(topic)); },
 			getTopics() { return [...topics]; },
 			getUserData() { return userData; },
 			getBufferedAmount() {

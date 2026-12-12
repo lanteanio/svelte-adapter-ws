@@ -66,6 +66,27 @@ it.each(['built', 'testing', 'vite'])('exposes socket control and binary range o
 		expect(binary).toBe(true);
 		expect([...frame]).toEqual([10, 11, 13, 14, 15]);
 		expect(() => socket.sendFragment('orphan')).toThrow(TypeError);
+		const name = new TextEncoder().encode('!room?');
+		const range = new DataView(name.buffer, 1, 4);
+		socket.subscribe('room');
+		expect(socket.isSubscribed(name)).toBe(false);
+		expect(socket.isSubscribed(range)).toBe(true);
+		expect(socket.unsubscribe(name.subarray(1, 5))).toBe(true);
+		expect(socket.isSubscribed('room')).toBe(false);
+		expect(socket.getTopics()).not.toContain('room');
+		expect(socket.unsubscribe('room')).toBe(false);
+
+		const sharedTopic = new SharedArrayBuffer(4);
+		new Uint8Array(sharedTopic).set(name.subarray(1, 5));
+		socket.subscribe('room');
+		expect(socket.isSubscribed(sharedTopic)).toBe(true);
+		expect(socket.unsubscribe(new Uint16Array(sharedTopic))).toBe(true);
+		expect(socket.isSubscribed(range)).toBe(false);
+		socket.subscribe('�');
+		expect(socket.isSubscribed(new Uint8Array([0xff]))).toBe(false);
+		expect(socket.unsubscribe(new Uint8Array([0xff]))).toBe(false);
+		expect(socket.unsubscribe(new TextEncoder().encode('�').buffer)).toBe(true);
+
 		other.subscribe('payload');
 		const broadcast = once(clients[1], 'message');
 		expect(socket.publish('payload', view, true)).toBe(true);

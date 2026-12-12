@@ -175,6 +175,9 @@ testing and type imports too. Compare the [entry points](./docs/entry-points.md)
 before removing your old dependency. Follow the [Vite example](#configure-vite)
 and check the built app.
 
+Socket `isSubscribed(topic)` and `unsubscribe(topic)` accept a string or its
+UTF-8 bytes. For a typed array or DataView, only the visible range is used.
+
 For [Smooth and CellSnap binary updates](./docs/plugins.md#binary-state-and-spatial-cells),
 update browser bundles and server workers together. Older prereleases can
 decode a position incorrectly even when the capability name matches.

@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Socket `isSubscribed` and `unsubscribe` now accept UTF-8 topic bytes and
+  respect view offsets. Removing an absent topic returns false.
+
 - CRDT replicas validate available parents before holding out-of-order
   edits. They account for pending changes without encoding the entire
   document after each unrelated edit.

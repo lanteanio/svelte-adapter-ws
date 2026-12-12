@@ -32,10 +32,10 @@ export interface WebSocket<UserData = unknown> {
 	sendFragment(message: SocketPayload, compress?: boolean): number;
 	sendLastFragment(message: SocketPayload, compress?: boolean): number;
 	subscribe(topic: string): boolean;
-	unsubscribe(topic: string): boolean;
+	unsubscribe(topic: SocketPayload): boolean;
 	/** Fan a frame out to the topic's subscribers, this socket excluded. */
 	publish(topic: string, message: SocketPayload, isBinary?: boolean, compress?: boolean): boolean;
-	isSubscribed(topic: string): boolean;
+	isSubscribed(topic: SocketPayload): boolean;
 	getTopics(): string[];
 	/** The object the `upgrade` hook returned; the same identity for the connection's life. */
 	getUserData(): UserData;

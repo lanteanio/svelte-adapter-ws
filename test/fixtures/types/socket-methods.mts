@@ -16,6 +16,11 @@ options.handler = {
 		const socket: WebSocket<User> = ws.cork(() => ws.ping());
 		const bytes = new DataView(new SharedArrayBuffer(4));
 		socket.ping(bytes);
+		const member: boolean = socket.isSubscribed(bytes);
+		const removed: boolean = socket.unsubscribe(bytes.buffer);
+		socket.unsubscribe(new TextEncoder().encode('room'));
+		// @ts-expect-error Topic lookups require a string or byte source.
+		socket.isSubscribed(42);
 		socket.sendFirstFragment(bytes, true);
 		socket.sendFragment(new Uint16Array(3));
 		socket.sendLastFragment(bytes.buffer);

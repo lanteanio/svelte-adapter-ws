@@ -11,6 +11,19 @@ export function socketPayload(message) {
 	return Buffer.from(message);
 }
 
+// Stored topics are strings. Compare their UTF-8 bytes exactly, including a
+// leading BOM. Invalid bytes cannot match even a literal replacement character.
+const topicDecoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+export function socketTopic(topic) {
+	if (typeof topic === 'string') return topic;
+	try {
+		return topicDecoder.decode(topic);
+	} catch {
+		return undefined;
+	}
+}
+
 export function pingPayload(message = '') {
 	if (sizeOf(message) > 125) throw new RangeError('A WebSocket ping can carry at most 125 bytes');
 	return socketPayload(message);

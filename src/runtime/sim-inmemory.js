@@ -18,7 +18,7 @@
 // uses to bridge string <-> ArrayBuffer are the wire's own encoding, nothing
 // time- or randomness-dependent.
 
-import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload } from './handler/socket-payload.js';
+import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './handler/socket-payload.js';
 import { CLOSED_MESSAGE } from './handler/ws-facade.js';
 import { applicationCloseReason, closeFrameReason } from './utils/close-frame.js';
 
@@ -137,8 +137,8 @@ export function createInMemoryApp(opts) {
 				return delivered;
 			},
 			subscribe(topic) { if (closed) throw new Error(CLOSED_MESSAGE); topics.add(topic); return true; },
-			unsubscribe(topic) { if (closed) throw new Error(CLOSED_MESSAGE); return topics.delete(topic); },
-			isSubscribed(topic) { return topics.has(topic); },
+			unsubscribe(topic) { if (closed) throw new Error(CLOSED_MESSAGE); return topics.delete(socketTopic(topic)); },
+			isSubscribed(topic) { return topics.has(socketTopic(topic)); },
 			getTopics() { return [...topics]; },
 			getBufferedAmount() { if (closed) throw new Error(CLOSED_MESSAGE); return 0; },
 			// Report the same peer the upgrade resolved (the dispatch stamps it onto

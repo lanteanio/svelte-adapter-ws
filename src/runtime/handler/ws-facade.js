@@ -10,7 +10,7 @@
 // Platform methods that must be closed-socket safe catch the throw themselves
 // and bump `closedWsAborts`.
 
-import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload } from './socket-payload.js';
+import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './socket-payload.js';
 import { subscribeSocket, unsubscribeSocket, socketHolds, socketTopicList, subscribersOf } from './topic-registry.js';
 import { applicationCloseReason } from '../utils/close-frame.js';
 import { observeWsDrain } from './ws-drain-observer.js';
@@ -182,11 +182,10 @@ export function wrapWebSocket(rawWs, userData, opts) {
 			return true;
 		},
 
-		/** @param {string} topic */
+		/** @param {string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView} topic */
 		unsubscribe(topic) {
 			if (rawWs.readyState !== OPEN) throwClosed();
-			unsubscribeSocket(rawWs, topic);
-			return true;
+			return unsubscribeSocket(rawWs, socketTopic(topic));
 		},
 
 		/**
@@ -221,9 +220,9 @@ export function wrapWebSocket(rawWs, userData, opts) {
 			return sent;
 		},
 
-		/** @param {string} topic */
+		/** @param {string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView} topic */
 		isSubscribed(topic) {
-			return socketHolds(rawWs, topic);
+			return socketHolds(rawWs, socketTopic(topic));
 		},
 
 		getTopics() {
