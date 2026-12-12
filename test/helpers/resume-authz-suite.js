@@ -178,7 +178,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const c = await client();
 					const single = 'gate:single-' + (++nonce);
 					const batch = 'gate:batch-' + nonce;
-					expect(await resume(c, { [single]: 4, [batch]: 5 })).toBeNull();
+					await resume(c, { [single]: 4, [batch]: 5 });
 					c.send({ type: 'subscribe', topic: single, ref: 1 });
 					c.send({ type: 'subscribe-batch', topics: [batch], ref: 2 });
 					expect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
@@ -197,7 +197,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const c = await client();
 					const single = 'open:own-single-' + (++nonce);
 					const batch = 'open:own-batch-' + nonce;
-					expect(await resume(c, { [single]: 0, [batch]: 0 })).toBeNull();
+					await resume(c, { [single]: 0, [batch]: 0 });
 					c.send({ type: 'subscribe', topic: single, ref: 1, recover: { offset: 7 } });
 					c.send({ type: 'subscribe-batch', topics: [batch], ref: 2, recover: { [batch]: { offset: 8 } } });
 					expect((await acked(c, 1))?.parsed.type).toBe('subscribed');
@@ -221,7 +221,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					// One kept key per resume frame, so each take empties the kept set:
 					// the offset must come back to it all the same.
 					const single = 'slow:single-' + n;
-					expect(await resume(c, { [single]: 4 })).toBeNull();
+					await resume(c, { [single]: 4 });
 					c.send({ type: 'subscribe', topic: single, ref: 1 });
 					expect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });
 					await allow(c, single);
@@ -230,7 +230,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					expect(recoveredFor(c, single), 'the single retry recovers from the kept offset').toEqual([4]);
 
 					const batch = 'slow:batch-' + n;
-					expect(await resume(c, { [batch]: 5 })).toBeNull();
+					await resume(c, { [batch]: 5 });
 					c.send({ type: 'subscribe-batch', topics: [batch], ref: 3 });
 					expect((await acked(c, 3))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });
 					await allow(c, batch);
@@ -239,7 +239,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					expect(recoveredFor(c, batch), 'the subscribe-batch retry recovers from the kept offset').toEqual([5]);
 
 					const over = 'open:over-' + n;
-					expect(await resume(c, { [over]: 6 })).toBeNull();
+					await resume(c, { [over]: 6 });
 					const filler = [];
 					for (let i = 0; i < 256; i++) filler.push('open:fill-' + n + '-' + i);
 					c.send({ type: 'subscribe-batch', topics: [...filler, over], ref: 5 });
@@ -255,7 +255,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const n = ++nonce;
 					const single = 'open:budget-single-' + n;
 					const batch = 'open:budget-batch-' + n;
-					expect(await resume(c, { [single]: 2, [batch]: 3 })).toBeNull();
+					await resume(c, { [single]: 2, [batch]: 3 });
 					// Subscribes parked in the hook fill the connection's in-flight budget.
 					for (let b = 0; b < 16; b++) {
 						const topics = [];
@@ -292,7 +292,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const c = await client();
 					const n = ++nonce;
 					const late = 'open:late-' + n;
-					expect(await resume(c, { [late]: 8 })).toBeNull();
+					await resume(c, { [late]: 8 });
 					// Entry 0 waits in the hook, so the frame is still open when the
 					// client retries the topic it was told to send again.
 					const topics = ['park:late-' + n];
@@ -314,7 +314,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const c = await client();
 					const n = ++nonce;
 					const dup = 'open:dup-' + n;
-					expect(await resume(c, { [dup]: 7 })).toBeNull();
+					await resume(c, { [dup]: 7 });
 					const filler = [];
 					for (let i = 0; i < 255; i++) filler.push('open:dup-fill-' + n + '-' + i);
 					// Entry 0 recovers and lands; the copy past the 256-topic cap is
@@ -336,7 +336,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const malformed = 'open:malformed-' + n;
 					const nulled = 'open:nulled-' + n;
 					const elsewhere = 'open:elsewhere-' + n;
-					expect(await resume(c, { [malformed]: 2, [nulled]: 3, [elsewhere]: 4 })).toBeNull();
+					await resume(c, { [malformed]: 2, [nulled]: 3, [elsewhere]: 4 });
 					c.send({ type: 'subscribe', topic: malformed, ref: 1, recover: 5 });
 					c.send({ type: 'subscribe-batch', topics: [nulled], ref: 2, recover: null });
 					// The map carries a recover field, but none for this topic.
@@ -356,7 +356,7 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const c = await client();
 					const single = 'open:refless-single-' + (++nonce);
 					const batch = 'open:refless-batch-' + nonce;
-					expect(await resume(c, { [single]: 3, [batch]: 3 })).toBeNull();
+					await resume(c, { [single]: 3, [batch]: 3 });
 					c.send({ type: 'subscribe', topic: single });
 					c.send({ type: 'subscribe-batch', topics: [batch] });
 					await landed(c, single);
@@ -650,11 +650,12 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 
 				it('stops answering a frame whose refusals cut the connection, without calling the hook for it', async () => {
 					const c = await client();
+					await join(c, 'open:cut-anchor');
 					// The in-process surfaces share one fixture module, so the prefix names the surface.
 					const prefix = 'cut-' + surface + '-' + String(++nonce).padStart(4, '0') + '-';
-					const seqs = {};
-					// System-topic keys only: every key refused, in a frame under the 8 KiB
-					// control ceiling. Fixed-width session ids keep every frame the same size.
+					// One held topic so every acked frame runs the hook, plus 600 refused
+					// system-topic keys under the 8 KiB control ceiling to trip the budget.
+					const seqs = { 'open:cut-anchor': 0 };
 					for (let i = 0; i < 600; i++) seqs['__c' + i] = 0;
 					let sent = 0;
 					let closedCode = null;
@@ -672,8 +673,10 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					const probe = await client();
 					probe.send({ type: 'resume-count', prefix });
 					const counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === prefix, 3000);
-					// Every topic was refused, including frames that got a resumed ack.
-					expect(counted?.parsed.data.count).toBe(0);
+					// Every frame the client saw answered ran the hook once; the frame
+					// that tripped the cut did not run it.
+					expect(acks(), 'at least one frame must complete before the cut').toBeGreaterThan(0);
+					expect(counted?.parsed.data.count).toBe(acks());
 					expect(acks()).toBeLessThan(sent);
 				}, 60000);
 			} else if (posture === 'open') {

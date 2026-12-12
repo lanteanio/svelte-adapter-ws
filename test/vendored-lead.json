@@ -57,7 +57,7 @@
 		"src/client-connection.js": "7ceb53c7",
 		"test/client-managed-authority.test.js": "b5c336f",
 		"test/client-throttle-budget.test.js": "9681fd4",
-		"test/surface-policy-parity.test.js": "7115e334db57",
+		"test/surface-policy-parity.test.js": "70a7ef5b534c",
 		"src/plugins/presence/server.js": "bcc16be0c861",
 		"src/plugins/presence/server.d.ts": "b5475b84f3c6",
 		"test/presence-unicode-key.test.js": "3c50d223132f",

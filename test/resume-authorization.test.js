@@ -127,7 +127,7 @@ describe('authorizeResumeTopics value validation', () => {
 		const keptRes = authorizeResumeTopics({
 			ud: keptUd,
 			seqs: keptSeqs,
-			epochs: { 'kept:ok': 4, 'kept:negzero': 2, 'kept:max': '8', constructor: 9.5, 'kept:unsafe': 7 },
+			epochs: { 'kept:ok': 4, 'kept:negzero': 2, 'kept:unsafe': 7 },
 			allowNonAscii: false,
 			allowSystem: false,
 			authorizationInForce: true

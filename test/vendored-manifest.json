@@ -3953,57 +3953,7 @@
 		"file": "test/restart-supervisor.test.js"
 	},
 	{
-		"file": "test/helpers/resume-authz-suite.js",
-		"adaptations": [
-			{
-				"lead": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'gate:single-' + (++nonce);\n\t\t\t\t\tconst batch = 'gate:batch-' + nonce;\n\t\t\t\t\tawait resume(c, { [single]: 4, [batch]: 5 });\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1 });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 2 });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });\n",
-				"ours": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'gate:single-' + (++nonce);\n\t\t\t\t\tconst batch = 'gate:batch-' + nonce;\n\t\t\t\t\texpect(await resume(c, { [single]: 4, [batch]: 5 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1 });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 2 });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });\n"
-			},
-			{
-				"lead": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'open:own-single-' + (++nonce);\n\t\t\t\t\tconst batch = 'open:own-batch-' + nonce;\n\t\t\t\t\tawait resume(c, { [single]: 0, [batch]: 0 });\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1, recover: { offset: 7 } });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 2, recover: { [batch]: { offset: 8 } } });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed.type).toBe('subscribed');\n",
-				"ours": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'open:own-single-' + (++nonce);\n\t\t\t\t\tconst batch = 'open:own-batch-' + nonce;\n\t\t\t\t\texpect(await resume(c, { [single]: 0, [batch]: 0 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1, recover: { offset: 7 } });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 2, recover: { [batch]: { offset: 8 } } });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed.type).toBe('subscribed');\n"
-			},
-			{
-				"lead": "\t\t\t\t\t// One kept key per resume frame, so each take empties the kept set:\n\t\t\t\t\t// the offset must come back to it all the same.\n\t\t\t\t\tconst single = 'slow:single-' + n;\n\t\t\t\t\tawait resume(c, { [single]: 4 });\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1 });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });\n\t\t\t\t\tawait allow(c, single);\n",
-				"ours": "\t\t\t\t\t// One kept key per resume frame, so each take empties the kept set:\n\t\t\t\t\t// the offset must come back to it all the same.\n\t\t\t\t\tconst single = 'slow:single-' + n;\n\t\t\t\t\texpect(await resume(c, { [single]: 4 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single, ref: 1 });\n\t\t\t\t\texpect((await acked(c, 1))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });\n\t\t\t\t\tawait allow(c, single);\n"
-			},
-			{
-				"lead": "\t\t\t\t\texpect(recoveredFor(c, single), 'the single retry recovers from the kept offset').toEqual([4]);\n\n\t\t\t\t\tconst batch = 'slow:batch-' + n;\n\t\t\t\t\tawait resume(c, { [batch]: 5 });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 3 });\n\t\t\t\t\texpect((await acked(c, 3))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });\n\t\t\t\t\tawait allow(c, batch);\n",
-				"ours": "\t\t\t\t\texpect(recoveredFor(c, single), 'the single retry recovers from the kept offset').toEqual([4]);\n\n\t\t\t\t\tconst batch = 'slow:batch-' + n;\n\t\t\t\t\texpect(await resume(c, { [batch]: 5 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch], ref: 3 });\n\t\t\t\t\texpect((await acked(c, 3))?.parsed).toMatchObject({ type: 'subscribe-denied', reason: 'RATE_LIMITED' });\n\t\t\t\t\tawait allow(c, batch);\n"
-			},
-			{
-				"lead": "\t\t\t\t\texpect(recoveredFor(c, batch), 'the subscribe-batch retry recovers from the kept offset').toEqual([5]);\n\n\t\t\t\t\tconst over = 'open:over-' + n;\n\t\t\t\t\tawait resume(c, { [over]: 6 });\n\t\t\t\t\tconst filler = [];\n\t\t\t\t\tfor (let i = 0; i < 256; i++) filler.push('open:fill-' + n + '-' + i);\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [...filler, over], ref: 5 });\n",
-				"ours": "\t\t\t\t\texpect(recoveredFor(c, batch), 'the subscribe-batch retry recovers from the kept offset').toEqual([5]);\n\n\t\t\t\t\tconst over = 'open:over-' + n;\n\t\t\t\t\texpect(await resume(c, { [over]: 6 })).toBeNull();\n\t\t\t\t\tconst filler = [];\n\t\t\t\t\tfor (let i = 0; i < 256; i++) filler.push('open:fill-' + n + '-' + i);\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [...filler, over], ref: 5 });\n"
-			},
-			{
-				"lead": "\t\t\t\t\tconst n = ++nonce;\n\t\t\t\t\tconst single = 'open:budget-single-' + n;\n\t\t\t\t\tconst batch = 'open:budget-batch-' + n;\n\t\t\t\t\tawait resume(c, { [single]: 2, [batch]: 3 });\n\t\t\t\t\t// Subscribes parked in the hook fill the connection's in-flight budget.\n\t\t\t\t\tfor (let b = 0; b < 16; b++) {\n\t\t\t\t\t\tconst topics = [];\n",
-				"ours": "\t\t\t\t\tconst n = ++nonce;\n\t\t\t\t\tconst single = 'open:budget-single-' + n;\n\t\t\t\t\tconst batch = 'open:budget-batch-' + n;\n\t\t\t\t\texpect(await resume(c, { [single]: 2, [batch]: 3 })).toBeNull();\n\t\t\t\t\t// Subscribes parked in the hook fill the connection's in-flight budget.\n\t\t\t\t\tfor (let b = 0; b < 16; b++) {\n\t\t\t\t\t\tconst topics = [];\n"
-			},
-			{
-				"lead": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst n = ++nonce;\n\t\t\t\t\tconst late = 'open:late-' + n;\n\t\t\t\t\tawait resume(c, { [late]: 8 });\n\t\t\t\t\t// Entry 0 waits in the hook, so the frame is still open when the\n\t\t\t\t\t// client retries the topic it was told to send again.\n\t\t\t\t\tconst topics = ['park:late-' + n];\n",
-				"ours": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst n = ++nonce;\n\t\t\t\t\tconst late = 'open:late-' + n;\n\t\t\t\t\texpect(await resume(c, { [late]: 8 })).toBeNull();\n\t\t\t\t\t// Entry 0 waits in the hook, so the frame is still open when the\n\t\t\t\t\t// client retries the topic it was told to send again.\n\t\t\t\t\tconst topics = ['park:late-' + n];\n"
-			},
-			{
-				"lead": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst n = ++nonce;\n\t\t\t\t\tconst dup = 'open:dup-' + n;\n\t\t\t\t\tawait resume(c, { [dup]: 7 });\n\t\t\t\t\tconst filler = [];\n\t\t\t\t\tfor (let i = 0; i < 255; i++) filler.push('open:dup-fill-' + n + '-' + i);\n\t\t\t\t\t// Entry 0 recovers and lands; the copy past the 256-topic cap is\n",
-				"ours": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst n = ++nonce;\n\t\t\t\t\tconst dup = 'open:dup-' + n;\n\t\t\t\t\texpect(await resume(c, { [dup]: 7 })).toBeNull();\n\t\t\t\t\tconst filler = [];\n\t\t\t\t\tfor (let i = 0; i < 255; i++) filler.push('open:dup-fill-' + n + '-' + i);\n\t\t\t\t\t// Entry 0 recovers and lands; the copy past the 256-topic cap is\n"
-			},
-			{
-				"lead": "\t\t\t\t\tconst malformed = 'open:malformed-' + n;\n\t\t\t\t\tconst nulled = 'open:nulled-' + n;\n\t\t\t\t\tconst elsewhere = 'open:elsewhere-' + n;\n\t\t\t\t\tawait resume(c, { [malformed]: 2, [nulled]: 3, [elsewhere]: 4 });\n\t\t\t\t\tc.send({ type: 'subscribe', topic: malformed, ref: 1, recover: 5 });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [nulled], ref: 2, recover: null });\n\t\t\t\t\t// The map carries a recover field, but none for this topic.\n",
-				"ours": "\t\t\t\t\tconst malformed = 'open:malformed-' + n;\n\t\t\t\t\tconst nulled = 'open:nulled-' + n;\n\t\t\t\t\tconst elsewhere = 'open:elsewhere-' + n;\n\t\t\t\t\texpect(await resume(c, { [malformed]: 2, [nulled]: 3, [elsewhere]: 4 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe', topic: malformed, ref: 1, recover: 5 });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [nulled], ref: 2, recover: null });\n\t\t\t\t\t// The map carries a recover field, but none for this topic.\n"
-			},
-			{
-				"lead": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'open:refless-single-' + (++nonce);\n\t\t\t\t\tconst batch = 'open:refless-batch-' + nonce;\n\t\t\t\t\tawait resume(c, { [single]: 3, [batch]: 3 });\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch] });\n\t\t\t\t\tawait landed(c, single);\n",
-				"ours": "\t\t\t\t\tconst c = await client();\n\t\t\t\t\tconst single = 'open:refless-single-' + (++nonce);\n\t\t\t\t\tconst batch = 'open:refless-batch-' + nonce;\n\t\t\t\t\texpect(await resume(c, { [single]: 3, [batch]: 3 })).toBeNull();\n\t\t\t\t\tc.send({ type: 'subscribe', topic: single });\n\t\t\t\t\tc.send({ type: 'subscribe-batch', topics: [batch] });\n\t\t\t\t\tawait landed(c, single);\n"
-			},
-			{
-				"lead": "\n\t\t\t\tit('stops answering a frame whose refusals cut the connection, without calling the hook for it', async () => {\n\t\t\t\t\tconst c = await client();\n\t\t\t\t\tawait join(c, 'open:cut-anchor');\n\t\t\t\t\t// The in-process surfaces share one fixture module, so the prefix names the surface.\n\t\t\t\t\tconst prefix = 'cut-' + surface + '-' + String(++nonce).padStart(4, '0') + '-';\n\t\t\t\t\t// One held topic so every acked frame runs the hook, plus 600 refused\n\t\t\t\t\t// system-topic keys under the 8 KiB control ceiling to trip the budget.\n\t\t\t\t\tconst seqs = { 'open:cut-anchor': 0 };\n\t\t\t\t\tfor (let i = 0; i < 600; i++) seqs['__c' + i] = 0;\n\t\t\t\t\tlet sent = 0;\n\t\t\t\t\tlet closedCode = null;\n",
-				"ours": "\n\t\t\t\tit('stops answering a frame whose refusals cut the connection, without calling the hook for it', async () => {\n\t\t\t\t\tconst c = await client();\n\t\t\t\t\t// The in-process surfaces share one fixture module, so the prefix names the surface.\n\t\t\t\t\tconst prefix = 'cut-' + surface + '-' + String(++nonce).padStart(4, '0') + '-';\n\t\t\t\t\tconst seqs = {};\n\t\t\t\t\t// System-topic keys only: every key refused, in a frame under the 8 KiB\n\t\t\t\t\t// control ceiling. Fixed-width session ids keep every frame the same size.\n\t\t\t\t\tfor (let i = 0; i < 600; i++) seqs['__c' + i] = 0;\n\t\t\t\t\tlet sent = 0;\n\t\t\t\t\tlet closedCode = null;\n"
-			},
-			{
-				"lead": "\t\t\t\t\tconst probe = await client();\n\t\t\t\t\tprobe.send({ type: 'resume-count', prefix });\n\t\t\t\t\tconst counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === prefix, 3000);\n\t\t\t\t\t// Every frame the client saw answered ran the hook once; the frame\n\t\t\t\t\t// that tripped the cut did not run it.\n\t\t\t\t\texpect(acks(), 'at least one frame must complete before the cut').toBeGreaterThan(0);\n\t\t\t\t\texpect(counted?.parsed.data.count).toBe(acks());\n\t\t\t\t\texpect(acks()).toBeLessThan(sent);\n\t\t\t\t}, 60000);\n\t\t\t} else if (posture === 'open') {\n",
-				"ours": "\t\t\t\t\tconst probe = await client();\n\t\t\t\t\tprobe.send({ type: 'resume-count', prefix });\n\t\t\t\t\tconst counted = await probe.waitFor((f) => f?.event === 'resume-count' && f.data?.prefix === prefix, 3000);\n\t\t\t\t\t// Every topic was refused, including frames that got a resumed ack.\n\t\t\t\t\texpect(counted?.parsed.data.count).toBe(0);\n\t\t\t\t\texpect(acks()).toBeLessThan(sent);\n\t\t\t\t}, 60000);\n\t\t\t} else if (posture === 'open') {\n"
-			}
-		]
+		"file": "test/helpers/resume-authz-suite.js"
 	},
 	{
 		"file": "test/resume-authorization-bad-subscribe-real.test.js"
@@ -4020,10 +3970,6 @@
 			{
 				"lead": "import { WS_HOOK_SIDE_EFFECT_ONLY, WS_RESUME_OFFSETS, WS_SUBSCRIPTIONS, trackedSubscribe } from '../src/runtime/utils/ws-symbols.js';\nimport { authorizeResumeTopics, takeDeferredRecover } from '../src/runtime/utils/resume-authorization.js';\n\nlet uWS = null;\ntry { uWS = (await import('uWebSockets.js')).default; } catch { uWS = null; }\nif (!uWS && (process.env.REQUIRE_UWS === '1' || process.env.CI === 'true')) {\n\tthrow new Error('uWebSockets.js is not installed; these suites would skip and report PASSED.');\n}\nconst describeUWS = uWS ? describe : describe.skip;\n\n/** @type {any} */\nlet server = null;\n",
 				"ours": "import { WS_HOOK_SIDE_EFFECT_ONLY, WS_RESUME_OFFSETS, WS_SUBSCRIPTIONS, trackedSubscribe } from '../src/runtime/utils/ws-symbols.js';\nimport { authorizeResumeTopics, takeDeferredRecover } from '../src/runtime/utils/resume-authorization.js';\n\nconst describeUWS = describe;\n\n/** @type {any} */\nlet server = null;\n"
-			},
-			{
-				"lead": "\t\tconst keptRes = authorizeResumeTopics({\n\t\t\tud: keptUd,\n\t\t\tseqs: keptSeqs,\n\t\t\tepochs: { 'kept:ok': 4, 'kept:negzero': 2, 'kept:unsafe': 7 },\n\t\t\tallowNonAscii: false,\n\t\t\tallowSystem: false,\n\t\t\tauthorizationInForce: true\n",
-				"ours": "\t\tconst keptRes = authorizeResumeTopics({\n\t\t\tud: keptUd,\n\t\t\tseqs: keptSeqs,\n\t\t\tepochs: { 'kept:ok': 4, 'kept:negzero': 2, 'kept:max': '8', constructor: 9.5, 'kept:unsafe': 7 },\n\t\t\tallowNonAscii: false,\n\t\t\tallowSystem: false,\n\t\t\tauthorizationInForce: true\n"
 			}
 		]
 	},
@@ -4615,10 +4561,6 @@
 			{
 				"lead": "\t'src/runtime/handler/subscribe-hooks.js',\n",
 				"ours": ""
-			},
-			{
-				"lead": "\t// Registry lifetime reads only the canonical settled WeakSet, never a cap.\n\t'isSettledSubscriptionRegistry',\n\t'deniesUngrantedObserve'\n",
-				"ours": "\t// Registry lifetime reads only the canonical settled WeakSet, never a cap.\n\t'isSettledSubscriptionRegistry',\n\t// Removal observer attaches/detaches a Symbol-keyed listener Set, never a cap.\n\t'attachSubscriptionRemovalListener',\n\t'deniesUngrantedObserve'\n"
 			},
 			{
 				"lead": "\t\t// Each surface also settles a denial when strict policy arms during awaited resume.\n\t\t{ fn: 'settlePendingSubscribe', production: 7, testing: 7, dev: 7, shared: 1 },\n",
