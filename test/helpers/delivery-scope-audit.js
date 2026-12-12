@@ -351,6 +351,12 @@ export function auditDeliveryScopes(modules) {
 		node.type === 'ImportDeclaration' && node.source.value === './delivery-authorization.js' &&
 		node.specifiers.some((spec) => spec.imported?.name === 'deliveryAuthorizationArmed' && spec.local.name === 'deliveryAuthorizationArmed')
 	)).map(({ file }) => file));
+	const sharedFiles = new Set(files.filter(({ ast }) => ast.body.some((node) =>
+		node.type === 'ImportDeclaration' && node.source.value === './ws-facade.js' &&
+		node.specifiers.some((spec) => spec.imported?.name === 'publishShared' && spec.local.name === 'publishShared')
+	)).map(({ file }) => file));
+	const sharedCall = (call) => call?.type === 'CallExpression' &&
+		call.callee.type === 'Identifier' && call.callee.name === 'publishShared';
 	function isUnarmedReturn({ file, call, ancestors }) {
 		if (call === null || !armedFiles.has(file) || !call.arguments.every((arg) => arg.type === 'Identifier')) return false;
 		const guard = ancestors.at(-5);
@@ -537,16 +543,17 @@ export function auditDeliveryScopes(modules) {
 				walk(node.body, (call, parents) => {
 					if (call.type !== 'CallExpression') return;
 					const name = call.callee.property?.name ?? call.callee.property?.value;
-					if (name !== 'send' && !reachingCall(file, call)) return;
+					if (name !== 'send' && !sharedCall(call) && !reachingCall(file, call)) return;
 					const choice = parents.at(-1);
+					const plain = choice?.alternate;
+					const recipient = sharedCall(plain) && sharedFiles.has(file) ? plain.arguments[0]
+						: plain?.callee?.property?.name === 'send' ? plain.callee.object : null;
 					if (choice?.type !== 'ConditionalExpression' ||
 						choice.test.type !== 'Identifier' || choice.test.name !== 'deliveryAuthorizationArmed' ||
 						choice.consequent.callee?.object?.name !== GATE_NAME ||
 						choice.consequent.callee?.property?.name !== 'send' ||
-						choice.alternate.callee?.property?.name !== 'send' ||
-						choice.alternate.callee.object.type !== 'Identifier' ||
-						choice.consequent.arguments[0]?.name !== choice.alternate.callee.object.name ||
-						choice.alternate.callee.object.name === GATE_NAME) unsafe = true;
+						recipient?.type !== 'Identifier' || recipient.name === GATE_NAME ||
+						choice.consequent.arguments[0]?.name !== recipient.name) unsafe = true;
 				});
 				if (unsafe) report('loop');
 			} else if (isLoop(node) && !insideScope(here)) {

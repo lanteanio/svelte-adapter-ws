@@ -104,6 +104,13 @@ describe('delivery authorization fan-out scopes', () => {
 		const indirect = direct.replace(dispatch, 'dispatch(ws, frame)') +
 			'function dispatch(ws, frame) { deliveryAuthorization.send(ws, frame); }';
 		expect(one(indirect)).toContain('src/fixture.js:fanOut:loop');
+		const shared = "import { publishShared } from './ws-facade.js';\n" +
+			direct.replace('ws.send(frame)', 'publishShared(ws, frame, false, false, shared)');
+		expect(one(shared)).toEqual([]);
+		expect(one(shared.replace('./ws-facade.js', './something.js'))).toContain('src/fixture.js:fanOut:loop');
+		expect(one(shared.replace('publishShared(ws,', 'publishShared(other,'))).toContain('src/fixture.js:fanOut:loop');
+		expect(one(shared.replace('deliveryAuthorizationArmed ? deliveryAuthorization.send(ws, frame) : ', '')))
+			.toContain('src/fixture.js:fanOut:loop');
 		for (const broken of [
 			'deliveryAuthorization.send(ws, frame)',
 			'ws.send(frame)',
