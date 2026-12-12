@@ -4,7 +4,7 @@
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev.",
 	"fileRevisions": {
 		"protocol.schema.json": "4e0f3556",
-		"src/testing.d.ts": "b094e676",
+		"src/testing.d.ts": "ce5713ec",
 		"src/runtime/utils/tls-policy.js": "6463e803",
 		"test/tls-policy.test.js": "6463e803",
 		"test/tls-policy-compat.test.js": "6463e803",
@@ -396,6 +396,7 @@
 		"src/runtime/utils/body-limits.js": "ae208b3c",
 		"src/runtime/utils/response-headers.js": "961fd5eb",
 		"test/body-limits.test.js": "ae208b3c",
-		"src/config-guards.js": "b3987380"
+		"src/config-guards.js": "b3987380",
+		"test/testing-platform-types.test.js": "ce5713ec"
 	}
 }

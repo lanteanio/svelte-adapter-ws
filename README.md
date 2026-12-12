@@ -116,6 +116,10 @@ an explicit `source` and do not depend on legacy prefix attribution.
 with `404 File Not Found` and an HTML body, including on HEAD. Without an
 admission limit, a plain GET to the WebSocket path uses the same answer.
 
+Use `createTestServer<{ userId: string }>()` to type the data returned by
+`upgrade` and read by `ws.getUserData()`. Connection hooks have a request ID.
+The worker platform and the test server have no pressure sampler.
+
 ## Install
 
 ```sh

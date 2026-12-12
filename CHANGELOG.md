@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `createTestServer<UserData>` and `TestServerOptions<UserData>` type socket
+  data across hooks. `TestWebSocketHandler` and `TestConnectionPlatform`
+  distinguish connection callbacks from worker callbacks.
+
 - Subscribe hooks expose the original wire topic through `ctx.wireTopic`
   or aligned `ctx.wireTopics` when prefix authorization rewrites topics.
   Unsubscribe hooks receive the wire topic. Programmatic subscriptions

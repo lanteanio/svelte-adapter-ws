@@ -1841,14 +1841,14 @@
 		"adaptations": [
 			{
 				"lead": "import type { WebSocket } from 'uWebSockets.js';\n",
-				"ours": ""
+				"ours": "import type { WebSocket } from './index.js';\n"
 			},
 			{
 				"lead": "\t * real uWS socket AND reported by `platform.maxPayloadLength` from the\n",
 				"ours": "\t * real ws receiver AND reported by `platform.maxPayloadLength` from the\n"
 			},
 			{
-				"lead": "\t * Idle timeout in seconds applied by the harness's real uWS socket,\n\t * mirroring the production `websocket.idleTimeout` option with the same\n\t * guard and the same pass-through: values reach uWS unclamped, and uWS\n\t * applies its own coarse (roughly 4-second) timeout grid and refuses very\n\t * low nonzero values at socket setup. `0` disables the idle reaper\n\t * entirely. A test that wants to observe an idle close should use `8`.\n",
+				"lead": "\t * Seconds of inactivity before the test socket closes, with the same range as\n\t * `websocket.idleTimeout`. Use whole seconds from 8 through 960 inclusive,\n\t * or `0` to disable the idle reaper and automatic ping. uWS checks for\n\t * inactivity on a coarse (roughly four-second) timer.\n",
 				"ours": "\t * Idle timeout in seconds applied by the harness's ping/pong idle reaper,\n\t * mirroring the production runtime's own: a live peer answers the\n\t * half-interval ping and the deadline never fires; a vanished peer is\n\t * terminated at the timeout. `0` disables the idle reaper entirely. A\n\t * test that wants to observe an idle close should use `8`.\n"
 			},
 			{
@@ -1857,7 +1857,7 @@
 			},
 			{
 				"lead": "\twsConnections: Set<import('uWebSockets.js').WebSocket<any>>;\n",
-				"ours": "\twsConnections: Set<any>;\n"
+				"ours": "\twsConnections: Set<WebSocket<any>>;\n"
 			},
 			{
 				"lead": " * Create a lightweight test server backed by a real uWebSockets.js instance.\n",
@@ -1866,14 +1866,6 @@
 			{
 				"lead": " * `res.upgrade()` on. Nothing is stamped on it any more: uWS copies upgrade\n * userData with plain assignments, which an accessor on `Object.prototype`\n * for a nameable key can intercept, so the id now crosses on a key private\n * to the runtime. Read `userData[WS_PLATFORM].requestId` instead.\n",
 				"ours": " * `res.upgrade()` on. Nothing is stamped on it any more: a carrier that\n * copies upgrade userData with plain assignments, as the family's native\n * tier does, hands a nameable key to an accessor on `Object.prototype`, so\n * the id now crosses on a key private to the runtime. Read\n * `userData[WS_PLATFORM].requestId` instead.\n"
-			},
-			{
-				"lead": "\t * Prometheus-style registry, mirroring the production handler's\n\t * `metrics` option at the upgrade branches this harness mirrors:\n",
-				"ours": "\t * Prometheus-style registry, mirroring the production handler's\n\t * `metrics` option (and also attachable at runtime via\n\t * `platform.setMetrics(registry)`) at the upgrade branches this harness mirrors:\n"
-			},
-			{
-				"lead": "\tmaxPayloadLength?: number;\n",
-				"ours": "\tmaxPayloadLength?: number;\n\t/**\n\t * Outbound backpressure ceiling in bytes.\n\t * @default 1048576\n\t */\n\tmaxBackpressure?: number;\n\t/**\n\t * Terminate a slow peer when a frame is shed past `maxBackpressure`.\n\t * @default false\n\t */\n\tcloseOnBackpressureLimit?: boolean;\n\t/**\n\t * Maximum milliseconds to flush queued writes and complete a close\n\t * handshake, as with `websocket.closeDrainTimeoutMs`.\n\t * @default 5000\n\t */\n\tcloseDrainTimeoutMs?: number;\n"
 			}
 		]
 	},
@@ -6259,5 +6251,8 @@
 				"ours": "\n\t\t\t\t? host === name.slice(1)"
 			}
 		]
+	},
+	{
+		"file": "test/testing-platform-types.test.js"
 	}
 ]
