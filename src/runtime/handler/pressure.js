@@ -6,14 +6,15 @@
 
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { createMemoryWallReader } from '../utils/memory-wall.js';
-import { createOsPressureSampler } from '../utils/os-pressure.js';
+import { readProcessMemory, reportPressureSampleFailure, resetPressureMemory } from './pressure-memory.js';
+import { createOsPressureSampler, retainOnTransientFailure } from '../utils/os-pressure.js';
 import { applyCapacityReason, computePressureReason, computeTopPublishers } from '../utils/pressure.js';
 import { samplePressureValue } from '../wire.js';
 import {
 	foldConnectionBackpressure, takeBackpressureDropWindow,
 	BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES
 } from '../utils/backpressure.js';
-import { setIntervalTimer, clearIntervalTimer, wallEpoch } from '../runtime.js';
+import { setIntervalTimer, clearIntervalTimer, monotonicNow, wallEpoch } from '../runtime.js';
 import { emitOperationalEvent } from '../diagnostic.js';
 import {
 	counters, pressureListeners, pressureSnapshot, publishRateListeners,
@@ -56,16 +57,20 @@ export function normalizePressureThresholds(opts) {
 
 const memoryWall = createMemoryWallReader();
 let osPressure = createOsPressureSampler();
+let lastGoodPsi = null;
+let lastGoodCpuThrottle = null;
 
 /**
  * Update the OS pressure sampler's probed sources when a metrics registry is
  * attached at runtime after `startPressureSampler` has already begun.
  *
- * @param {{ psi: boolean | null, cpuThrottle: boolean | null, readFile?: (path: string) => string } | null | undefined} sources
+ * @param {{ psi: boolean | null, cpuThrottle: boolean | null, readFile?: (path: string) => string, readStat?: (path: string) => { content: string, dev: number | bigint, ino: number | bigint } } | null | undefined} sources
  */
 export function setOsPressureSources(sources) {
 	if (sources !== undefined && sources !== null) {
-		osPressure = createOsPressureSampler({ sources, readFile: sources.readFile });
+		osPressure = createOsPressureSampler({ sources, readFile: sources.readFile, readStat: sources.readStat });
+		lastGoodPsi = null;
+		lastGoodCpuThrottle = null;
 	}
 }
 
@@ -111,7 +116,7 @@ export function samplePressureOnce(thresholds) {
 	counters.lastDroppedFrames = droppedFrames;
 	counters.lastDroppedBytes = droppedBytes;
 
-	const mem = process.memoryUsage();
+	const mem = readProcessMemory();
 	// Distance to the nearest memory WALL, not arena fullness: heapUsed
 	// against the V8 limit, rss against the cgroup limit - the kernel's OOM
 	// killer charges the whole resident set, never the JS heap alone.
@@ -123,20 +128,36 @@ export function samplePressureOnce(thresholds) {
 	counters.memoryWallPermanent = memoryWall.hasEngineLimit();
 	counters.lastResidentBytes = mem.rss;
 
+	// Kernel signals for this window. Raw `os` keeps `null` on transient read
+	// failure so optional Prometheus gauges still emit NaN rather than presenting
+	// a stale gauge as fresh; for pressure decisions and the snapshot, transient
+	// failures retain the last known valid kernel reading and mark `stale: true`
+	// so descriptor exhaustion cannot masquerade as "no pressure" and silently
+	// relax an elevated posture.
 	const os = osPressure.sample(thresholds.sampleIntervalMs);
-	/** @type {any} */
-	const sampleReadings = { heapUsedRatio, publishRate, subscriberRatio };
-	if (os.psi !== null) {
-		sampleReadings.psiCpuSome10 = os.psi.cpuSome10;
-		sampleReadings.psiMemoryFull10 = os.psi.memoryFull10;
-		sampleReadings.psiIoFull10 = os.psi.ioFull10;
+	const osFailed = osPressure.lastReadFailed();
+	if (osFailed.psi || osFailed.cpuThrottle) {
+		reportPressureSampleFailure('os', osPressure.lastReadError() ?? new Error('OS pressure source read failed'));
 	}
-	if (os.cpuThrottle !== null) {
-		sampleReadings.cpuThrottledRatio = os.cpuThrottle.throttledRatio;
+	const psiState = retainOnTransientFailure(os.psi, osFailed.psi, lastGoodPsi);
+	lastGoodPsi = psiState.lastGood;
+	const cpuState = retainOnTransientFailure(os.cpuThrottle, osFailed.cpuThrottle, lastGoodCpuThrottle);
+	lastGoodCpuThrottle = cpuState.lastGood;
+	const sampleStale = mem.stale || memoryWall.lastReadStale() || psiState.stale || cpuState.stale;
+	/** @type {{ heapUsedRatio: number, publishRate: number, subscriberRatio: number, psiCpuSome10?: number, psiMemoryFull10?: number, psiIoFull10?: number, cpuThrottledRatio?: number }} */
+	const sampleReadings = { heapUsedRatio, publishRate, subscriberRatio };
+	if (psiState.value !== null) {
+		sampleReadings.psiCpuSome10 = psiState.value.cpuSome10;
+		sampleReadings.psiMemoryFull10 = psiState.value.memoryFull10;
+		sampleReadings.psiIoFull10 = psiState.value.ioFull10;
+	}
+	if (cpuState.value !== null) {
+		sampleReadings.cpuThrottledRatio = cpuState.value.throttledRatio;
 	}
 
 	const { topPublishers, overThreshold } = computeTopPublishers(topicPublishStats, interval, thresholds);
 	topicPublishStats.clear();
+	counters.publishWindowOpenedAt = monotonicNow();
 
 	const reason = computePressureReason(sampleReadings, thresholds);
 	counters.lastBasePressureReason = reason;
@@ -164,8 +185,9 @@ export function samplePressureOnce(thresholds) {
 	pressureSnapshot.memoryMB = memoryMB;
 	pressureSnapshot.reason = effectiveReason;
 	pressureSnapshot.active = effectiveReason !== 'NONE';
-	pressureSnapshot.psi = os.psi;
-	pressureSnapshot.cpuThrottle = os.cpuThrottle;
+	pressureSnapshot.stale = sampleStale;
+	pressureSnapshot.psi = psiState.value;
+	pressureSnapshot.cpuThrottle = cpuState.value;
 	pressureSnapshot.maxBufferedBytes = maxBufferedBytes;
 	pressureSnapshot.backpressuredConnections = backpressuredConnections;
 	pressureSnapshot.droppedFrames = droppedFrames;
@@ -267,15 +289,20 @@ let samplerTimer = null;
 /**
  * Start the sampler. Idempotent; the timer never holds the loop open.
  * @param {Record<string, unknown> | undefined} pressureOptions
- * @param {{ psi: boolean | null, cpuThrottle: boolean | null, readFile?: (path: string) => string } | undefined} [sources]
+ * @param {{ psi: boolean | null, cpuThrottle: boolean | null, readFile?: (path: string) => string, readStat?: (path: string) => { content: string, dev: number | bigint, ino: number | bigint } } | undefined} [sources]
  */
 export function startPressureSampler(pressureOptions, sources) {
 	if (samplerTimer !== null) return;
 	const thresholds = normalizePressureThresholds(pressureOptions);
-	if (sources !== undefined && sources !== null) {
-		osPressure = createOsPressureSampler({ sources, readFile: sources.readFile });
-	}
-	samplerTimer = setIntervalTimer(() => samplePressureOnce(thresholds), thresholds.sampleIntervalMs);
+	setOsPressureSources(sources);
+	counters.publishWindowOpenedAt = monotonicNow();
+	samplerTimer = setIntervalTimer(() => {
+		try {
+			samplePressureOnce(thresholds);
+		} catch (err) {
+			reportPressureSampleFailure('tick', err);
+		}
+	}, thresholds.sampleIntervalMs);
 	if (typeof samplerTimer?.unref === 'function') samplerTimer.unref();
 }
 
@@ -285,4 +312,9 @@ export function stopPressureSampler() {
 		clearIntervalTimer(samplerTimer);
 		samplerTimer = null;
 	}
+	resetPressureMemory();
+	counters.publishWindowOpenedAt = null;
+	osPressure = createOsPressureSampler();
+	lastGoodPsi = null;
+	lastGoodCpuThrottle = null;
 }

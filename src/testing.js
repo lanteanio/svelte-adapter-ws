@@ -3148,6 +3148,7 @@ export async function createTestServer(options = {}) {
 				versions: { ...runtimeVersionInfo },
 				pressure: {
 					sampledAt: p.sampledAt ?? null,
+					stale: p.stale === true,
 					active: p.active,
 					reason: p.reason,
 					value: p.value,
@@ -3729,6 +3730,7 @@ export async function createTestServer(options = {}) {
 				// than a reading. A test asserting on real pressure values needs the
 				// production runtime, and this is what says so.
 				sampledAt: null,
+				stale: false,
 				active: reason !== 'NONE',
 				value: 0,
 				subscriberRatio: 0,

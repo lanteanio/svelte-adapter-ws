@@ -891,6 +891,14 @@ export interface PressureSnapshot {
 	 * the snapshot and never sample.
 	 */
 	readonly sampledAt: number | null;
+	/**
+	 * `true` when at least one kernel (`psi`, `cpuThrottle`, cgroup memory wall)
+	 * or process-memory (`memoryMB` / RSS) source encountered a transient read
+	 * failure on the latest sample (for example `EMFILE` under fd exhaustion)
+	 * and retained its last known valid reading instead of collapsing to `null`
+	 * or `0`. `false` when all active sources read cleanly or before sampling.
+	 */
+	readonly stale: boolean;
 	/** `true` when `reason !== 'NONE'`. Convenience flag for boolean checks. */
 	readonly active: boolean;
 	/**
@@ -1510,6 +1518,7 @@ export interface Platform {
 		versions: RuntimeVersionInfo;
 		pressure: {
 			sampledAt: number | null;
+			stale: boolean;
 			active: boolean;
 			reason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY';
 			value: number;

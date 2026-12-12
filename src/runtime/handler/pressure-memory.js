@@ -8,8 +8,8 @@ import { diagnosticError, emitOperationalEvent } from '../diagnostic.js';
 // zero during descriptor exhaustion and falsely relax memory pressure.
 /** @type {{ rss: number, heapUsed: number } | null} */
 let lastGoodMemory = null;
-/** @type {{ memory: number | null, tick: number | null }} */
-const lastSampleErrorWarnAt = { memory: null, tick: null };
+/** @type {{ memory: number | null, os: number | null, tick: number | null }} */
+const lastSampleErrorWarnAt = { memory: null, os: null, tick: null };
 const SAMPLE_ERROR_WARN_INTERVAL_MS = 60_000;
 
 /**
@@ -18,7 +18,7 @@ const SAMPLE_ERROR_WARN_INTERVAL_MS = 60_000;
  * time so backward wall-clock steps cannot silence diagnostics, and contains
  * any clock or diagnostic failure so nothing escapes the 1 Hz timer.
  *
- * @param {'memory' | 'tick'} phase
+ * @param {'memory' | 'os' | 'tick'} phase
  * @param {unknown} err
  */
 export function reportPressureSampleFailure(phase, err) {
@@ -48,7 +48,7 @@ export function reportPressureSampleFailure(phase, err) {
  * committed V8 heap plus external memory floor so memoryMB never drops to zero
  * and still reflects external-memory or heap growth during descriptor storms.
  *
- * @returns {{ rss: number, heapUsed: number }}
+ * @returns {{ rss: number, heapUsed: number, stale: boolean }}
  */
 function fallbackProcessMemory() {
 	let heapUsed = lastGoodMemory ? lastGoodMemory.heapUsed : 0;
@@ -67,7 +67,7 @@ function fallbackProcessMemory() {
 	const rss = lastGoodMemory !== null
 		? Math.max(lastGoodMemory.rss, heapFloor)
 		: heapFloor;
-	return { rss, heapUsed };
+	return { rss, heapUsed, stale: true };
 }
 
 /**
@@ -79,7 +79,7 @@ function fallbackProcessMemory() {
  * because it opens the same proc file. Non-finite or non-positive rss readings
  * also fall back rather than overwriting lastGoodMemory with zero.
  *
- * @returns {{ rss: number, heapUsed: number }}
+ * @returns {{ rss: number, heapUsed: number, stale: boolean }}
  */
 export function readProcessMemory() {
 	try {
@@ -89,7 +89,7 @@ export function readProcessMemory() {
 				? mem.heapUsed
 				: (lastGoodMemory ? lastGoodMemory.heapUsed : 0);
 			lastGoodMemory = { rss: mem.rss, heapUsed };
-			return lastGoodMemory;
+			return { ...lastGoodMemory, stale: false };
 		}
 		return fallbackProcessMemory();
 	} catch (err) {
@@ -102,4 +102,5 @@ export function resetPressureMemory() {
 	lastGoodMemory = null;
 	lastSampleErrorWarnAt.memory = null;
 	lastSampleErrorWarnAt.tick = null;
+	lastSampleErrorWarnAt.os = null;
 }

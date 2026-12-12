@@ -2,7 +2,7 @@ import { deliveryAuthorization } from './delivery-authorization.js';
 import { computePressureReason, computeTopPublishers, applyCapacityReason, WS_STATS, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from '../utils.js';
 import { foldConnectionBackpressure, takeBackpressureDropWindow, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES } from '../utils/backpressure.js';
 import { DEFAULT_GRANT, leaseGrantSize, samplePressureValue } from '../wire.js';
-import { now, setIntervalTimer, clearIntervalTimer } from '../runtime.js';
+import { now, monotonicNow, setIntervalTimer, clearIntervalTimer } from '../runtime.js';
 import { readProcessMemory, reportPressureSampleFailure, resetPressureMemory } from './pressure-memory.js';
 import { createOsPressureSampler } from '../utils/os-pressure.js';
 import { createMemoryWallReader } from '../utils/memory-wall.js';
@@ -82,10 +82,15 @@ export function maybeWarnTopicRegistry(threshold = TOPIC_SEQS_WARN_THRESHOLD, ob
 	topicSeqsWarnFired = true;
 	let topPublishers;
 	try {
-		topPublishers = computeTopPublishers(topicPublishStats, 0).slice(0, 5).map((entry) => ({
-			topic: privateValueMetadata(entry.topic, 'topic'),
-			messagesPerSec: entry.messagesPerSec,
-			bytesPerSec: entry.bytesPerSec
+		// The busiest topics of the open window, by message count. Rates
+		// divide by that window's true age so far; before the sampler opens a
+		// window, or within the millisecond it opened, there is no age to divide
+		// by and the rates read 0 rather than an inflated figure.
+		const ageMs = counters.publishWindowOpenedAt === null ? 0 : monotonicNow() - counters.publishWindowOpenedAt;
+		topPublishers = [...topicPublishStats].sort((a, b) => b[1].m - a[1].m).slice(0, 5).map(([topic, stats]) => ({
+			topic: privateValueMetadata(topic, 'topic'),
+			messagesPerSec: ageMs > 0 ? stats.m * 1000 / ageMs : 0,
+			bytesPerSec: ageMs > 0 ? stats.b * 1000 / ageMs : 0
 		}));
 	}
 	catch { topPublishers = []; }

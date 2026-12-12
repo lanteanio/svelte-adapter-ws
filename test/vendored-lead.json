@@ -8,7 +8,7 @@
 		"src/runtime/utils/tls-policy.js": "6463e803",
 		"test/tls-policy.test.js": "6463e803",
 		"test/tls-policy-compat.test.js": "6463e803",
-		"src/runtime/utils/memory-wall.js": "3ce7ff0",
+		"src/runtime/utils/memory-wall.js": "3319615c07",
 		"test/memory-wall.test.js": "3ce7ff0",
 		"test/helpers/reset-modules.js": "9d8bf780",
 		"test/client-worker-isolation.test.js": "00c0a4b",
@@ -403,6 +403,13 @@
 		"src/runtime/platform-contract-data.js": "ccc25307",
 		"test/platform-capabilities.test.js": "ccc25307",
 		"test/platform-capabilities-types.test.js": "ccc25307",
-		"test/testing-platform-real.test.js": "ccc25307"
+		"test/testing-platform-real.test.js": "ccc25307",
+		"src/runtime/utils/cgroup.js": "3319615c07",
+		"src/runtime/utils/os-pressure.js": "3319615c07",
+		"test/os-posture.test.js": "3319615c07",
+		"src/runtime/leak-probes.js": "3319615c07",
+		"test/pressure-emfile-linux-real.test.js": "3319615c07",
+		"test/pressure-sampler-emfile.test.js": "3319615c07",
+		"test/topic-registry-warning.test.js": "3319615c07"
 	}
 }

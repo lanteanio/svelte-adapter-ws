@@ -1,0 +1,371 @@
+import v8 from 'node:v8';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const wallFixture = vi.hoisted(() => ({ limit: 'max', failWith: null }));
+
+vi.mock('../src/runtime/handler/config.js', () => ({ closeHookRegistered: false }));
+vi.mock('../src/runtime/utils/memory-wall.js', async (original) => {
+	const actual = await original();
+	return {
+		...actual,
+		createMemoryWallReader: () => actual.createMemoryWallReader({
+			readFile(path) {
+				if (wallFixture.failWith !== null) throw wallFixture.failWith;
+				if (path === '/proc/self/cgroup') return '0::/';
+				if (path === '/sys/fs/cgroup/memory.max') return wallFixture.limit;
+				throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+			}
+		})
+	};
+});
+
+import { startPressureSampler, stopPressureSampler } from '../src/runtime/handler/pressure.js';
+import { counters, pressureSnapshot } from '../src/runtime/handler/state.js';
+import { samplePressureValue } from '../src/runtime/wire.js';
+import { createPosture } from '../src/runtime/utils/pressure.js';
+import {
+	createOsPressureSampler,
+	emitPressureMetricTelemetry,
+	retainOnTransientFailure
+} from '../src/runtime/utils/os-pressure.js';
+import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
+import { installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
+
+const MIB = 1024 * 1024;
+
+function emfileError(source = 'open') {
+	return Object.assign(new Error(`EMFILE: too many open files, ${source}`), { code: 'EMFILE' });
+}
+
+function enoentError(path) {
+	return Object.assign(new Error(`ENOENT: no such file ${path}`), { code: 'ENOENT' });
+}
+
+function resetState() {
+	stopPressureSampler();
+	counters.lastHeapUsedRatio = 0;
+	counters.activePosture = null;
+	counters.metricsSampleHook = null;
+	counters.postureExportHook = null;
+	pressureSnapshot.stale = false;
+	pressureSnapshot.reason = 'NONE';
+	pressureSnapshot.active = false;
+	pressureSnapshot.value = 0;
+	pressureSnapshot.psi = null;
+	pressureSnapshot.cpuThrottle = null;
+	wallFixture.limit = 'max';
+	wallFixture.failWith = null;
+	setOperationalEventSink(null);
+}
+
+afterEach(() => {
+	resetState();
+	releaseRuntimeClock();
+	vi.restoreAllMocks();
+	vi.useRealTimers();
+});
+
+describe('transient sample retention: failed PSI, cpu.stat, and RSS samples retain prior values and mark stale', () => {
+	function makeKernelFixture() {
+		let psiCpu = 90;
+		let throttledUsec = 100_000;
+		let quota = '50000 100000\n';
+		let failPsi = false;
+		let failCpu = false;
+		let absentQuota = false;
+
+		const readFile = (path) => {
+			if (path === '/proc/self/cgroup') return '0::/service\n';
+			if (path === '/proc/self/mountinfo') return '29 23 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n';
+			if (path === '/sys/fs/cgroup/service/cpu.max') {
+				if (absentQuota) return 'max 100000\n';
+				if (failCpu) throw emfileError('cpu.max');
+				return quota;
+			}
+			if (path === '/sys/fs/cgroup/service/cpu.pressure') {
+				if (failPsi) throw emfileError('cpu.pressure');
+				return `some avg10=${psiCpu.toFixed(2)} avg60=0.00 avg300=0.00 total=1\n`;
+			}
+			if (path === '/sys/fs/cgroup/service/memory.pressure' || path === '/sys/fs/cgroup/service/io.pressure') {
+				if (failPsi) throw emfileError(path);
+				return 'some avg10=0.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n';
+			}
+			if (path === '/sys/fs/cgroup/service/cpu.stat') {
+				if (failCpu) throw emfileError('cpu.stat');
+				return `nr_throttled 4\nthrottled_usec ${throttledUsec}\n`;
+			}
+			throw enoentError(path);
+		};
+		return {
+			setPsiCpu: (v) => { psiCpu = v; },
+			advanceThrottleUsec: (d) => { throttledUsec += d; },
+			setFailPsi: (v) => { failPsi = v; },
+			setFailCpu: (v) => { failCpu = v; },
+			setAbsentQuota: (v) => { absentQuota = v; },
+			sources: {
+				psi: true,
+				cpuThrottle: true,
+				readFile,
+				readStat: (path) => ({ content: readFile(path), dev: 1, ino: 1 })
+			}
+		};
+	}
+
+	it('retainOnTransientFailure retains on transient failure, clears on confirmed absence, and resets stale on fresh read', () => {
+		const prev = { cpuSome10: 85, memoryFull10: 0, ioFull10: 0 };
+		expect(retainOnTransientFailure(null, true, prev)).toEqual({ value: prev, lastGood: prev, stale: true });
+		expect(retainOnTransientFailure(null, true, null)).toEqual({ value: null, lastGood: null, stale: true });
+		expect(retainOnTransientFailure(null, false, prev)).toEqual({ value: null, lastGood: null, stale: false });
+		const fresh = { cpuSome10: 5, memoryFull10: 0, ioFull10: 0 };
+		expect(retainOnTransientFailure(fresh, false, prev)).toEqual({ value: fresh, lastGood: fresh, stale: false });
+	});
+
+	it('retains PSI pressure across 15 EMFILE ticks so elevated posture does not silently relax, while gauges still emit NaN', () => {
+		vi.useFakeTimers();
+		installFakeRuntimeClock();
+		vi.spyOn(process, 'memoryUsage').mockReturnValue({
+			rss: 64 * MIB, heapUsed: 16 * MIB, heapTotal: 32 * MIB, external: 0, arrayBuffers: 0
+		});
+
+		const fixture = makeKernelFixture();
+		const posture = createPosture({
+			admission: { maxConcurrent: 10 },
+			getThresholds: () => ({ sampleIntervalMs: 1000 })
+		});
+		counters.activePosture = posture;
+
+		const gaugeValues = [];
+		const diagEvents = [];
+		setOperationalEventSink((ev) => diagEvents.push(ev));
+		counters.metricsSampleHook = (telemetry) => {
+			emitPressureMetricTelemetry(telemetry, {
+				psiCpuSome: { set: (v) => gaugeValues.push(v) }
+			});
+		};
+
+		startPressureSampler({
+			sampleIntervalMs: 1000,
+			memoryHeapUsedRatio: false,
+			publishRatePerSec: false,
+			subscriberRatio: false,
+			cpuThrottledRatio: false
+		}, fixture.sources);
+
+		// 5 hot PSI ticks escalate posture to elevated.
+		for (let i = 0; i < 5; i++) vi.advanceTimersByTime(1000);
+		expect(posture.level).toBe('elevated');
+		expect(pressureSnapshot.psi.cpuSome10).toBe(90);
+		expect(pressureSnapshot.stale).toBe(false);
+		expect(gaugeValues.at(-1)).toBe(90);
+
+		// Inject EMFILE for 15 consecutive ticks (> RELAX_SAMPLES = 10).
+		fixture.setFailPsi(true);
+		for (let i = 0; i < 15; i++) {
+			vi.advanceTimersByTime(1000);
+			expect(pressureSnapshot.stale).toBe(true);
+			expect(pressureSnapshot.psi.cpuSome10).toBe(90);
+			expect(counters.lastBasePressureReason).toBe('PSI');
+			expect(posture.level).toBe('elevated');
+			expect(Number.isNaN(gaugeValues.at(-1))).toBe(true);
+		}
+		expect(diagEvents.some((e) => e.event === 'pressure.sample-failed' && e.attributes.phase === 'os')).toBe(true);
+
+		// Recovery with calm PSI clears stale immediately and relaxes posture after 10 fresh calm ticks.
+		fixture.setFailPsi(false);
+		fixture.setPsiCpu(2);
+		vi.advanceTimersByTime(1000);
+		expect(pressureSnapshot.stale).toBe(false);
+		expect(pressureSnapshot.psi.cpuSome10).toBe(2);
+		expect(counters.lastBasePressureReason).toBe('NONE');
+		expect(gaugeValues.at(-1)).toBe(2);
+		expect(posture.level).toBe('elevated');
+
+		for (let i = 0; i < 9; i++) vi.advanceTimersByTime(1000);
+		expect(posture.level).toBe('normal');
+	});
+
+	it('retains cpu.stat throttle across EMFILE ticks, keeps posture elevated, and clears cleanly when quota is removed', () => {
+		vi.useFakeTimers();
+		installFakeRuntimeClock();
+		vi.spyOn(process, 'memoryUsage').mockReturnValue({
+			rss: 64 * MIB, heapUsed: 16 * MIB, heapTotal: 32 * MIB, external: 0, arrayBuffers: 0
+		});
+
+		const fixture = makeKernelFixture();
+		fixture.setPsiCpu(0);
+		const posture = createPosture({
+			admission: { maxConcurrent: 10 },
+			getThresholds: () => ({ sampleIntervalMs: 1000 })
+		});
+		counters.activePosture = posture;
+
+		startPressureSampler({
+			sampleIntervalMs: 1000,
+			memoryHeapUsedRatio: false,
+			publishRatePerSec: false,
+			subscriberRatio: false,
+			psiCpuSome: false,
+			psiMemoryFull: false,
+			psiIoFull: false
+		}, fixture.sources);
+
+		// Baseline tick + 5 throttled ticks (0.50 >= 0.25) -> elevated posture.
+		vi.advanceTimersByTime(1000);
+		for (let i = 0; i < 5; i++) {
+			fixture.advanceThrottleUsec(500_000);
+			vi.advanceTimersByTime(1000);
+		}
+		expect(posture.level).toBe('elevated');
+		expect(pressureSnapshot.cpuThrottle.throttledRatio).toBeCloseTo(0.5, 5);
+		expect(pressureSnapshot.stale).toBe(false);
+
+		// 12 EMFILE ticks keep last valid throttle and elevated posture.
+		fixture.setFailCpu(true);
+		for (let i = 0; i < 12; i++) {
+			vi.advanceTimersByTime(1000);
+			expect(pressureSnapshot.stale).toBe(true);
+			expect(pressureSnapshot.cpuThrottle.throttledRatio).toBeCloseTo(0.5, 5);
+			expect(counters.lastBasePressureReason).toBe('CPU_QUOTA');
+			expect(posture.level).toBe('elevated');
+		}
+
+		// Confirmed absence (quota changed to unlimited `max`) clears retained value and stale flag.
+		fixture.setFailCpu(false);
+		fixture.setAbsentQuota(true);
+		vi.advanceTimersByTime(1000);
+		expect(pressureSnapshot.cpuThrottle).toBeNull();
+		expect(pressureSnapshot.stale).toBe(false);
+		expect(counters.lastBasePressureReason).toBe('NONE');
+	});
+
+	it('marks snapshot stale and never treats failed/zero RSS reads as 0 bytes', () => {
+		vi.useFakeTimers();
+		installFakeRuntimeClock();
+		let rssMode = 'ok';
+		vi.spyOn(process, 'memoryUsage').mockImplementation(() => {
+			if (rssMode === 'throw') throw emfileError('uv_resident_set_memory');
+			if (rssMode === 'zero') return { rss: 0, heapUsed: 16 * MIB, heapTotal: 32 * MIB, external: 0, arrayBuffers: 0 };
+			return { rss: 128 * MIB, heapUsed: 16 * MIB, heapTotal: 32 * MIB, external: 0, arrayBuffers: 0 };
+		});
+		vi.spyOn(v8, 'getHeapStatistics').mockReturnValue({
+			heap_size_limit: 512 * MIB,
+			used_heap_size: 16 * MIB,
+			total_heap_size: 32 * MIB,
+			external_memory: 0
+		});
+
+		startPressureSampler({ sampleIntervalMs: 1000 }, { psi: false, cpuThrottle: false });
+
+		vi.advanceTimersByTime(1000);
+		expect(pressureSnapshot.memoryMB).toBe(128);
+		expect(pressureSnapshot.stale).toBe(false);
+
+		// Zero RSS (the C++ failure sentinel) retains prior RSS and marks stale.
+		rssMode = 'zero';
+		vi.advanceTimersByTime(1000);
+		expect(pressureSnapshot.memoryMB).toBe(128);
+		expect(pressureSnapshot.stale).toBe(true);
+
+		// Throwing RSS (the JS Linux EMFILE path) retains prior RSS and marks stale.
+		rssMode = 'throw';
+		vi.advanceTimersByTime(1000);
+		expect(pressureSnapshot.memoryMB).toBe(128);
+		expect(pressureSnapshot.stale).toBe(true);
+
+		// Recovery clears stale.
+		rssMode = 'ok';
+		vi.advanceTimersByTime(1000);
+		expect(pressureSnapshot.memoryMB).toBe(128);
+		expect(pressureSnapshot.stale).toBe(false);
+	});
+
+	it('reports transient read failures accurately from createOsPressureSampler without changing raw null output', () => {
+		const fixture = makeKernelFixture();
+		const sampler = createOsPressureSampler(fixture.sources);
+		expect(sampler.sample(1000).psi.cpuSome10).toBe(90);
+		expect(sampler.lastReadFailed()).toEqual({ psi: false, cpuThrottle: false });
+
+		fixture.setFailPsi(true);
+		const failed = sampler.sample(1000);
+		expect(failed.psi).toBeNull();
+		expect(sampler.lastReadFailed()).toEqual({ psi: true, cpuThrottle: false });
+		expect(sampler.lastReadError()?.code).toBe('EMFILE');
+
+		// Pure value fold with retained PSI still scores saturation truthfully.
+		expect(samplePressureValue(
+			{ heapUsedRatio: 0, publishRate: 0, subscriberRatio: 0, psiCpuSome10: 90 },
+			{ memoryHeapUsedRatio: 0.85, publishRatePerSec: 10000, subscriberRatio: 50, psiCpuSome: 60 },
+			0
+		)).toBe(1);
+	});
+
+	it('treats ENOENT, EOPNOTSUPP, and ENOTSUP on PSI files as confirmed absence (stale stays false, no failure diagnostic)', () => {
+		for (const code of ['ENOENT', 'EOPNOTSUPP', 'ENOTSUP']) {
+			stopPressureSampler();
+			resetState();
+			vi.useFakeTimers();
+			installFakeRuntimeClock();
+			vi.spyOn(process, 'memoryUsage').mockReturnValue({
+				rss: 64 * MIB, heapUsed: 16 * MIB, heapTotal: 32 * MIB, external: 0, arrayBuffers: 0
+			});
+			const diagEvents = [];
+			setOperationalEventSink((ev) => diagEvents.push(ev));
+
+			const readFile = (path) => {
+				if (path === '/proc/self/cgroup') return '0::/service\n';
+				if (path === '/proc/self/mountinfo') return '29 23 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n';
+				if (path.endsWith('.pressure')) {
+					const err = new Error(`${code}: ${path}`);
+					err.code = code;
+					throw err;
+				}
+				throw enoentError(path);
+			};
+
+			startPressureSampler(
+				{ sampleIntervalMs: 1000, memoryHeapUsedRatio: false, publishRatePerSec: false, subscriberRatio: false, cpuThrottledRatio: false },
+				{ psi: true, cpuThrottle: false, readFile, readStat: (p) => ({ content: readFile(p), dev: 1, ino: 1 }) }
+			);
+
+			for (let i = 0; i < 3; i++) vi.advanceTimersByTime(1000);
+			expect(pressureSnapshot.psi, code).toBeNull();
+			expect(pressureSnapshot.stale, code).toBe(false);
+			expect(diagEvents.filter((e) => e.event === 'pressure.sample-failed'), code).toHaveLength(0);
+		}
+	});
+
+	it('handles a very-first-tick EMFILE when lastGood is still null without NaN or throws, and recovers cleanly', () => {
+		vi.useFakeTimers();
+		installFakeRuntimeClock();
+		vi.spyOn(process, 'memoryUsage').mockReturnValue({
+			rss: 64 * MIB, heapUsed: 16 * MIB, heapTotal: 32 * MIB, external: 0, arrayBuffers: 0
+		});
+
+		const fixture = makeKernelFixture();
+		fixture.setFailPsi(true);
+		fixture.setFailCpu(true);
+
+		startPressureSampler(
+			{ sampleIntervalMs: 1000, memoryHeapUsedRatio: false, publishRatePerSec: false, subscriberRatio: false },
+			fixture.sources
+		);
+
+		// Very first tick fails before any valid kernel reading exists.
+		vi.advanceTimersByTime(1000);
+		expect(pressureSnapshot.stale).toBe(true);
+		expect(pressureSnapshot.psi).toBeNull();
+		expect(pressureSnapshot.cpuThrottle).toBeNull();
+		expect(Number.isFinite(pressureSnapshot.value)).toBe(true);
+		expect(Number.isNaN(pressureSnapshot.value)).toBe(false);
+
+		// Recovery populates fresh readings and clears stale cleanly.
+		fixture.setFailPsi(false);
+		fixture.setFailCpu(false);
+		fixture.setPsiCpu(10);
+		vi.advanceTimersByTime(1000);
+		expect(pressureSnapshot.stale).toBe(false);
+		expect(pressureSnapshot.psi.cpuSome10).toBe(10);
+		expect(pressureSnapshot.cpuThrottle).toEqual({ throttledRatio: 0, nrThrottledDelta: 0 });
+		expect(Number.isFinite(pressureSnapshot.value)).toBe(true);
+	});
+});

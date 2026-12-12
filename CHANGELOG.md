@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The pressure sampler keeps the last usable memory and kernel readings
+  on transient read errors, marks `platform.pressure.stale` and reports
+  `ADAPTER-ERR-PRESSURE-SAMPLE`. A failing resource probe no longer stops
+  sampling its siblings. Topic registry warnings include the busiest
+  publishers in the open window with rates based on elapsed time.
+
 - `svelte-adapter-ws/platform-contract` exports production and test contracts,
   `definePlatformContract`, `assertPlatformContract` and typed activation errors.
   The test platform now exposes the runtime clocks, random source and warmup check.

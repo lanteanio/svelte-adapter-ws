@@ -151,6 +151,7 @@ export const counters = {
 	lastDroppedBytes: 0,
 	lastResidentBytes: 0,
 	lastSampleWallMs: 0,
+	publishWindowOpenedAt: /** @type {number | null} */ (null),
 	/** Live logical subscription count across every connection. */
 	totalSubscriptions: 0,
 	/** Worst client-reported send-gate backlog since the last sample. */
@@ -1061,6 +1062,7 @@ export const sharedTopics = new Map();
  * null is the only discriminator between a real reading and this placeholder.
  */
 export const pressureSnapshot = {
+	stale: false,
 	sampledAt: /** @type {number | null} */ (null),
 	active: false,
 	value: 0,

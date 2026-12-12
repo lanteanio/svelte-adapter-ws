@@ -2898,6 +2898,7 @@ export const platform = {
 			maxPayloadLength: /** @type {any} */ (this).maxPayloadLength,
 			pressure: {
 				sampledAt: p.sampledAt ?? null,
+				stale: p.stale === true,
 				active: p.active,
 				reason: p.reason,
 				value: p.value ?? 0,

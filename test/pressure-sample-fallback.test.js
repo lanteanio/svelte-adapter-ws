@@ -19,10 +19,11 @@ vi.mock('../src/runtime/utils/memory-wall.js', async (original) => {
 	};
 });
 
-import { startPressureSampling, stopPressureSampling } from '../src/runtime/handler/pressure-metrics.js';
+import { startPressureSampler as startPressureSampling, stopPressureSampler as stopPressureSampling } from '../src/runtime/handler/pressure.js';
 import { counters, pressureSnapshot } from '../src/runtime/handler/state.js';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS, ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
+import { processResourceProbes, createResourceGrowthAuditor } from '../src/runtime/leak-probes.js';
 import { setRuntimeEnv } from '../src/runtime/runtime.js';
 import { installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 
@@ -72,6 +73,7 @@ describe('pressure sampler EMFILE containment', () => {
 
 		vi.advanceTimersByTime(1000);
 		expect(pressureSnapshot.memoryMB).toBe(120);
+		expect(pressureSnapshot.stale).toBe(false);
 		expect(counters.lastResidentBytes).toBe(120 * MIB);
 		expect(pressureSnapshot.reason).toBe('NONE');
 		expect(events).toHaveLength(0);
@@ -82,6 +84,7 @@ describe('pressure sampler EMFILE containment', () => {
 		wallFixture.failWith = emfileError();
 		expect(() => vi.advanceTimersByTime(1000)).not.toThrow();
 		expect(pressureSnapshot.memoryMB).toBe(120);
+		expect(pressureSnapshot.stale).toBe(true);
 		expect(counters.lastResidentBytes).toBe(120 * MIB);
 		expect(counters.lastHeapUsedRatio).toBeCloseTo(0.6, 5);
 		expect(pressureSnapshot.reason).toBe('NONE');
@@ -120,6 +123,7 @@ describe('pressure sampler EMFILE containment', () => {
 		wallFixture.failWith = null;
 		expect(() => vi.advanceTimersByTime(1000)).not.toThrow();
 		expect(pressureSnapshot.memoryMB).toBe(96);
+		expect(pressureSnapshot.stale).toBe(false);
 		expect(counters.lastResidentBytes).toBe(96 * MIB);
 		expect(pressureSnapshot.reason).toBe('NONE');
 		expect(events).toHaveLength(2);
@@ -247,8 +251,8 @@ describe('pressure sampler EMFILE containment', () => {
 		expect(hookCalls).toBe(3);
 		expect(events.map((e) => e.attributes.phase)).toEqual(['memory', 'tick', 'memory', 'tick']);
 
-		// Tick 4: even if the monotonic clock seam throws inside the error reporter,
-		// the remaining sample and metrics hook still run, and nothing escapes the 1 Hz interval callback.
+		// Tick 4: even if the monotonic clock seam throws inside the error reporter
+		// (and samplePressure), nothing escapes the 1 Hz interval callback.
 		throwClock = true;
 		expect(() => vi.advanceTimersByTime(1000)).not.toThrow();
 
@@ -256,7 +260,7 @@ describe('pressure sampler EMFILE containment', () => {
 		throwClock = false;
 		monoMs += 60_000;
 		expect(() => vi.advanceTimersByTime(1000)).not.toThrow();
-		expect(hookCalls).toBe(5);
+		expect(hookCalls).toBe(4);
 		expect(events.map((e) => e.attributes.phase)).toEqual(['memory', 'tick', 'memory', 'tick', 'memory', 'tick']);
 	});
 
@@ -267,5 +271,99 @@ describe('pressure sampler EMFILE containment', () => {
 		expect(entry.component).toBe('runtime.pressure');
 		expect(entry.severity).toBe('warn');
 		expect(entry.sources).toContain('src/runtime/handler/pressure-metrics.js');
+	});
+});
+
+describe('leak-probes EMFILE containment', () => {
+	it('keeps processResourceProbes alive on EMFILE, reflects external-memory growth, and recovers', () => {
+		let mode = 'baseline';
+		vi.spyOn(process, 'memoryUsage').mockImplementation(() => {
+			if (mode === 'emfile') throw emfileError();
+			if (mode === 'recovered') {
+				return { rss: 72 * MIB, heapUsed: 18 * MIB, heapTotal: 28 * MIB, external: 2 * MIB, arrayBuffers: 512 * 1024 };
+			}
+			return { rss: 80 * MIB, heapUsed: 20 * MIB, heapTotal: 32 * MIB, external: 3 * MIB, arrayBuffers: MIB };
+		});
+		let heapStats = {
+			heap_size_limit: 512 * MIB,
+			used_heap_size: 25 * MIB,
+			total_heap_size: 36 * MIB,
+			external_memory: 4 * MIB
+		};
+		vi.spyOn(v8, 'getHeapStatistics').mockImplementation(() => heapStats);
+
+		const probes = processResourceProbes();
+		const readAll = () => Object.fromEntries(probes.map((probe) => [probe.name, probe.read()]));
+
+		expect(readAll()).toMatchObject({
+			rss: 80 * MIB,
+			heapUsed: 20 * MIB,
+			external: 3 * MIB,
+			arrayBuffers: MIB
+		});
+
+		mode = 'emfile';
+		expect(readAll()).toMatchObject({
+			rss: 80 * MIB,
+			heapUsed: 25 * MIB,
+			external: 4 * MIB,
+			arrayBuffers: MIB
+		});
+
+		// External-memory growth pushing total_heap_size + external_memory past prior RSS raises rss probe.
+		heapStats = { ...heapStats, total_heap_size: 40 * MIB, external_memory: 90 * MIB };
+		expect(readAll()).toMatchObject({
+			rss: 130 * MIB,
+			heapUsed: 25 * MIB,
+			external: 90 * MIB,
+			arrayBuffers: MIB
+		});
+
+		mode = 'recovered';
+		expect(readAll()).toMatchObject({
+			rss: 72 * MIB,
+			heapUsed: 18 * MIB,
+			external: 2 * MIB,
+			arrayBuffers: 512 * 1024
+		});
+	});
+
+	it('isolates a throwing probe inside createResourceGrowthAuditor so sibling probes stay synchronized and still detect leaks', () => {
+		let beforeCount = 0;
+		let afterCount = 0;
+		let middleTick = 0;
+		const reports = [];
+		const auditor = createResourceGrowthAuditor({
+			probes: [
+				{ name: 'leakyBefore', read: () => ++beforeCount },
+				{
+					name: 'flakyMiddle',
+					read: () => {
+						middleTick++;
+						if (middleTick === 1) return 10;
+						throw emfileError();
+					}
+				},
+				{ name: 'leakyAfter', read: () => ++afterCount }
+			],
+			onGrowth: (report) => { reports.push(report); }
+		});
+
+		expect(() => {
+			for (let i = 0; i < 12; i++) auditor.runOnce();
+		}).not.toThrow();
+
+		expect(auditor.stats.ticks).toBe(12);
+		expect(auditor.stats.samples).toBe(12);
+
+		const beforeReports = reports.filter((r) => r.name === 'leakyBefore');
+		const afterReports = reports.filter((r) => r.name === 'leakyAfter');
+		const middleReports = reports.filter((r) => r.name === 'flakyMiddle');
+
+		expect(beforeReports.length).toBeGreaterThan(0);
+		expect(afterReports.length).toBe(beforeReports.length);
+		expect(afterReports.map((r) => r.n)).toEqual(beforeReports.map((r) => r.n));
+		expect(afterReports[afterReports.length - 1]).toMatchObject({ n: 12, leaking: true });
+		expect(middleReports).toEqual([]);
 	});
 });

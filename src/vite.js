@@ -1593,6 +1593,7 @@ export default function uws(options = {}) {
 				// handle in production before the first tick, instead of believing
 				// this worker measured 0 MB of resident memory.
 				sampledAt: null,
+				stale: false,
 				active: false,
 				subscriberRatio: 0,
 				publishRate: 0,
@@ -1879,6 +1880,7 @@ export default function uws(options = {}) {
 				maxPayloadLength: platform.maxPayloadLength,
 				pressure: {
 					sampledAt: p.sampledAt ?? null,
+					stale: p.stale === true,
 					active: p.active,
 					reason: p.reason,
 					value: p.value ?? 0,
