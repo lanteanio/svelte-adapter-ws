@@ -594,6 +594,32 @@ function planDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf) {
 }
 
 /**
+ * A nested frame can change the baseline, the repeat set or even the key
+ * assigned to a dictionary slot. Compare the captured values with the new
+ * state. Read serialized literals back so a nested getter runs only once.
+ * If another frame interrupts this retry the caller declines the frame.
+ * @param {SmoothEncodeDict} dict
+ * @param {string | null} key Null selects the acknowledgement baseline.
+ * @param {ReturnType<typeof createPlanSlot>} slot
+ * @param {number} valueNodes
+ * @param {string[]} numBuf
+ * @param {string[]} litBuf
+ * @param {string[]} remBuf
+ * @param {import('../../runtime/wire-value.js').StateReads} [capture]
+ */
+function replanDelta(dict, key, slot, valueNodes, numBuf, litBuf, remBuf, capture) {
+	if (slot.litBytes) {
+		const reader = new ByteReader(slot.litBytes);
+		for (let i = slot.litStart; i < slot.litEnd; i++) slot.state[litBuf[i]] = readValue(reader);
+	}
+	if (key === null) {
+		planObjectDelta(dict.ackBaseline, dict.ackLastNum, slot.state, valueNodes, slot, numBuf, litBuf, remBuf, capture);
+	} else {
+		planDelta(dict, key, slot.state, valueNodes, slot, numBuf, litBuf, remBuf);
+	}
+}
+
+/**
  * Write one planned delta body - keyref plus the byte-aligned head - into `w`,
  * stream the numeric values into `bw`, and advance the key's delta state
  * (baseline, slots, remembered numeric set). A repeat-set plan writes no field
@@ -703,11 +729,11 @@ let spareDeltaAck;
  * @param {number} sub
  * @param {number} id
  * @param {number} t
- * @param {boolean} idDelta
- * @param {boolean} tDelta
  * @param {SmoothEncodeDict} dict
  */
-function writeAckHeader(w, sub, id, t, idDelta, tDelta, dict) {
+function writeAckHeader(w, sub, id, t, dict) {
+	const idDelta = dict.lastAckId >= 0 && id >= dict.lastAckId && Number.isSafeInteger(id - dict.lastAckId);
+	const tDelta = dict.lastAckT !== null && Number.isSafeInteger(t - dict.lastAckT) && Math.abs(t - dict.lastAckT) <= MAX_ZIGZAG_DELTA;
 	const flags = (idDelta ? ACK_FLAG_ID_DELTA : 0) | (tDelta ? ACK_FLAG_T_DELTA : 0) | ((sub & 0x07) << 2);
 	w.u8(OP_ACK);
 	w.u8(flags);
@@ -779,6 +805,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 	if (!dict) return null;
 	try {
 		dict.beginFrame();
+		const frameClock = dict.clock;
 		switch (event) {
 			case 'update': {
 				const key = data?.key;
@@ -837,10 +864,17 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							// every dictionary untouched (planDelta is read-only).
 							return null;
 						}
+						const time = dict.timeSource() ?? NaN;
+						if (dict.clock !== frameClock) {
+							dict.beginFrame();
+							const clock = dict.clock;
+							replanDelta(dict, key, plan, 0, numBuf, litBuf, remBuf);
+							if (dict.clock !== clock) return null;
+						}
 						dict.fields.beginFrame();
 						const w = scratch ?? new ByteWriter(32);
 						w.u8(plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);
-						writeDeltaStamp(w, dict);
+						writeDeltaStamp(w, dict, time);
 						const bw = bitWriterFor(scratch);
 						const hasBits = writeDeltaBody(w, bw, dict, key, plan.state, plan, numBuf, litBuf, remBuf);
 						if (hasBits) bw.appendTo(w);
@@ -949,6 +983,20 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						slot.sub = OP_STATE;
 						slot.json = json;
 					}
+					const time = dict.timeSource() ?? NaN;
+					if (dict.clock !== frameClock) {
+						dict.beginFrame();
+						const clock = dict.clock;
+						valueNodes = 0;
+						for (let i = 0; i < count; i++) {
+							const slot = plans[i];
+							if (slot.sub !== OP_STATE_DELTA && slot.sub !== OP_STATE_DELTA_SAME) continue;
+							replanDelta(dict, slot.key, slot, valueNodes, numBuf, litBuf, remBuf);
+							valueNodes = slot.valueNodes;
+							slot.sub = slot.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA;
+						}
+						if (dict.clock !== clock) return null;
+					}
 					// Pin every already-interned key in this batch to the current frame
 					// clock before any allocation runs so a new key in Pass 2 can never
 					// evict a later key in the same batch whose delta was planned in Pass 1.
@@ -959,7 +1007,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					dict.fields.beginFrame();
 					const w = scratch ?? new ByteWriter(64);
 					w.u8(OP_UPDATE_BATCH);
-					writeDeltaStamp(w, dict);
+					writeDeltaStamp(w, dict, time);
 					w.varint(count);
 					const bw = bitWriterFor(scratch);
 					let anyBits = false;
@@ -1029,15 +1077,13 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 				let s = data.state;
 				// OP_ACK: delta-coded id & t + sub-ops XY/JSON/VALUE/DELTA/BINARY.
 				// Everything that can fail or decline runs BEFORE mutating dict state.
-				const idDelta = dict.lastAckId >= 0 && id >= dict.lastAckId && Number.isSafeInteger(id - dict.lastAckId);
-				const tDelta = dict.lastAckT !== null && Number.isSafeInteger(t - dict.lastAckT) && Math.abs(t - dict.lastAckT) <= MAX_ZIGZAG_DELTA;
 				if (typeof encodeBinary === 'function' && s !== undefined) {
 					const bin = encodeBinary(s);
 					if (bin instanceof Uint8Array) {
 						if (bin.byteLength > MAX_BINARY_STATE_BYTES) return null;
 						if (bin.byteLength > 0) {
 							const w = scratch ?? new ByteWriter(16 + bin.byteLength);
-							writeAckHeader(w, ACK_SUB_BINARY, id, t, idDelta, tDelta, dict);
+							writeAckHeader(w, ACK_SUB_BINARY, id, t, dict);
 							w.varint(bin.byteLength);
 							w.bytes(bin);
 							dict.lastAckId = id;
@@ -1054,7 +1100,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					// fit in 26 bytes. A caller-owned writer stays with the caller.
 					const w = scratch ?? sparePositionAck ?? new ByteWriter(26);
 					if (!scratch) sparePositionAck = undefined;
-					writeAckHeader(w, ACK_SUB_XY, id, t, idDelta, tDelta, dict);
+					writeAckHeader(w, ACK_SUB_XY, id, t, dict);
 					w.f32(xy.x);
 					w.f32(xy.y);
 					dict.lastAckId = id;
@@ -1078,6 +1124,11 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					try {
 						try {
 							planObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, capture);
+							if (dict.clock !== frameClock) {
+								const clock = dict.clock;
+								replanDelta(dict, null, plan, 0, numBuf, litBuf, remBuf, capture);
+								if (dict.clock !== clock) return null;
+							}
 							planned = true;
 						} catch {
 							planned = false;
@@ -1087,7 +1138,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							dict.fields.beginFrame();
 							const w = scratch ?? spareDeltaAck ?? new ByteWriter(32);
 							if (!scratch) spareDeltaAck = undefined;
-							writeAckHeader(w, ACK_SUB_DELTA, id, t, idDelta, tDelta, dict);
+							writeAckHeader(w, ACK_SUB_DELTA, id, t, dict);
 							w.u8(plan.same ? 1 : 0);
 							/** @type {string[]} */
 							let numList;
@@ -1169,8 +1220,16 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					const start = w.len;
 					const nodes = w.valueNodes;
 					try {
-						writeAckHeader(w, ACK_SUB_VALUE, id, t, idDelta, tDelta, dict);
+						const clock = dict.clock;
+						writeAckHeader(w, ACK_SUB_VALUE, id, t, dict);
+						const bodyAt = w.len;
 						writeValue(w, s === undefined ? null : s, capture);
+						if (dict.clock !== clock) {
+							const body = w._buf.slice(bodyAt, w.len);
+							w.len = start;
+							writeAckHeader(w, ACK_SUB_VALUE, id, t, dict);
+							w.bytes(body);
+						}
 						dict.lastAckId = id;
 						dict.lastAckT = t;
 						return w.take();
@@ -1183,7 +1242,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 				const json = stringifyState('state', s === undefined ? null : s, capture);
 				if (typeof json !== 'string') return null;
 				const w = scratch ?? new ByteWriter(24 + json.length);
-				writeAckHeader(w, ACK_SUB_JSON, id, t, idDelta, tDelta, dict);
+				writeAckHeader(w, ACK_SUB_JSON, id, t, dict);
 				w.str(json);
 				dict.lastAckId = id;
 				dict.lastAckT = t;

@@ -662,6 +662,70 @@
 			{
 				"lead": "\t\t\t\tconst json = stringifyState('state', s === undefined ? null : s);",
 				"ours": "\t\t\t\tconst json = stringifyState('state', s === undefined ? null : s, capture);"
+			},
+			{
+				"lead": "\t\t\t\twriteAckHeader(w, ACK_SUB_JSON, id, t, idDelta, tDelta, dict);",
+				"ours": "\t\t\t\twriteAckHeader(w, ACK_SUB_JSON, id, t, dict);"
+			},
+			{
+				"lead": "\t\t\t\t\t\twriteValue(w, s === undefined ? null : s, capture);",
+				"ours": "\t\t\t\t\t\twriteValue(w, s === undefined ? null : s, capture);\n\t\t\t\t\t\tif (dict.clock !== clock) {\n\t\t\t\t\t\t\tconst body = w._buf.slice(bodyAt, w.len);\n\t\t\t\t\t\t\tw.len = start;\n\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_VALUE, id, t, dict);\n\t\t\t\t\t\t\tw.bytes(body);\n\t\t\t\t\t\t}"
+			},
+			{
+				"lead": "\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_VALUE, id, t, idDelta, tDelta, dict);",
+				"ours": "\t\t\t\t\t\tconst clock = dict.clock;\n\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_VALUE, id, t, dict);\n\t\t\t\t\t\tconst bodyAt = w.len;"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_DELTA, id, t, idDelta, tDelta, dict);",
+				"ours": "\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_DELTA, id, t, dict);"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, capture);",
+				"ours": "\t\t\t\t\t\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, capture);\n\t\t\t\t\t\t\tif (dict.clock !== frameClock) {\n\t\t\t\t\t\t\t\tconst clock = dict.clock;\n\t\t\t\t\t\t\t\treplanDelta(dict, null, plan, 0, numBuf, litBuf, remBuf, capture);\n\t\t\t\t\t\t\t\tif (dict.clock !== clock) return null;\n\t\t\t\t\t\t\t}"
+			},
+			{
+				"lead": "\t\t\t\t\twriteAckHeader(w, ACK_SUB_XY, id, t, idDelta, tDelta, dict);",
+				"ours": "\t\t\t\t\twriteAckHeader(w, ACK_SUB_XY, id, t, dict);"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_BINARY, id, t, idDelta, tDelta, dict);",
+				"ours": "\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_BINARY, id, t, dict);"
+			},
+			{
+				"lead": "\t\t\t\t// Everything that can fail or decline runs BEFORE mutating dict state.\n\t\t\t\tconst idDelta = dict.lastAckId >= 0 && id >= dict.lastAckId && Number.isSafeInteger(id - dict.lastAckId);\n\t\t\t\tconst tDelta = dict.lastAckT !== null && Number.isSafeInteger(t - dict.lastAckT) && Math.abs(t - dict.lastAckT) <= MAX_ZIGZAG_DELTA;",
+				"ours": "\t\t\t\t// Everything that can fail or decline runs BEFORE mutating dict state."
+			},
+			{
+				"lead": "\t\t\t\t\tw.u8(OP_UPDATE_BATCH);\n\t\t\t\t\twriteDeltaStamp(w, dict);",
+				"ours": "\t\t\t\t\tw.u8(OP_UPDATE_BATCH);\n\t\t\t\t\twriteDeltaStamp(w, dict, time);"
+			},
+			{
+				"lead": "\t\t\t\t\t}\n\t\t\t\t\t// Pin every already-interned key in this batch to the current frame",
+				"ours": "\t\t\t\t\t}\n\t\t\t\t\tconst time = dict.timeSource() ?? NaN;\n\t\t\t\t\tif (dict.clock !== frameClock) {\n\t\t\t\t\t\tdict.beginFrame();\n\t\t\t\t\t\tconst clock = dict.clock;\n\t\t\t\t\t\tvalueNodes = 0;\n\t\t\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\t\t\tconst slot = plans[i];\n\t\t\t\t\t\t\tif (slot.sub !== OP_STATE_DELTA && slot.sub !== OP_STATE_DELTA_SAME) continue;\n\t\t\t\t\t\t\treplanDelta(dict, slot.key, slot, valueNodes, numBuf, litBuf, remBuf);\n\t\t\t\t\t\t\tvalueNodes = slot.valueNodes;\n\t\t\t\t\t\t\tslot.sub = slot.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tif (dict.clock !== clock) return null;\n\t\t\t\t\t}\n\t\t\t\t\t// Pin every already-interned key in this batch to the current frame"
+			},
+			{
+				"lead": "\t\t\t\t\t\tw.u8(plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);\n\t\t\t\t\t\twriteDeltaStamp(w, dict);",
+				"ours": "\t\t\t\t\t\tw.u8(plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);\n\t\t\t\t\t\twriteDeltaStamp(w, dict, time);"
+			},
+			{
+				"lead": "\t\t\t\t\t\t}\n\t\t\t\t\t\tdict.fields.beginFrame();",
+				"ours": "\t\t\t\t\t\t}\n\t\t\t\t\t\tconst time = dict.timeSource() ?? NaN;\n\t\t\t\t\t\tif (dict.clock !== frameClock) {\n\t\t\t\t\t\t\tdict.beginFrame();\n\t\t\t\t\t\t\tconst clock = dict.clock;\n\t\t\t\t\t\t\treplanDelta(dict, key, plan, 0, numBuf, litBuf, remBuf);\n\t\t\t\t\t\t\tif (dict.clock !== clock) return null;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tdict.fields.beginFrame();"
+			},
+			{
+				"lead": "\t\tdict.beginFrame();\n\t\tswitch (event) {",
+				"ours": "\t\tdict.beginFrame();\n\t\tconst frameClock = dict.clock;\n\t\tswitch (event) {"
+			},
+			{
+				"lead": "function writeAckHeader(w, sub, id, t, idDelta, tDelta, dict) {",
+				"ours": "function writeAckHeader(w, sub, id, t, dict) {\n\tconst idDelta = dict.lastAckId >= 0 && id >= dict.lastAckId && Number.isSafeInteger(id - dict.lastAckId);\n\tconst tDelta = dict.lastAckT !== null && Number.isSafeInteger(t - dict.lastAckT) && Math.abs(t - dict.lastAckT) <= MAX_ZIGZAG_DELTA;"
+			},
+			{
+				"lead": " * @param {number} t\n * @param {boolean} idDelta\n * @param {boolean} tDelta",
+				"ours": " * @param {number} t"
+			},
+			{
+				"lead": "}\n\n/**\n * Write one planned delta body - keyref plus the byte-aligned head - into `w`,",
+				"ours": "}\n\n/**\n * A nested frame can change the baseline, the repeat set or even the key\n * assigned to a dictionary slot. Compare the captured values with the new\n * state. Read serialized literals back so a nested getter runs only once.\n * If another frame interrupts this retry the caller declines the frame.\n * @param {SmoothEncodeDict} dict\n * @param {string | null} key Null selects the acknowledgement baseline.\n * @param {ReturnType<typeof createPlanSlot>} slot\n * @param {number} valueNodes\n * @param {string[]} numBuf\n * @param {string[]} litBuf\n * @param {string[]} remBuf\n * @param {import('../../runtime/wire-value.js').StateReads} [capture]\n */\nfunction replanDelta(dict, key, slot, valueNodes, numBuf, litBuf, remBuf, capture) {\n\tif (slot.litBytes) {\n\t\tconst reader = new ByteReader(slot.litBytes);\n\t\tfor (let i = slot.litStart; i < slot.litEnd; i++) slot.state[litBuf[i]] = readValue(reader);\n\t}\n\tif (key === null) {\n\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, slot.state, valueNodes, slot, numBuf, litBuf, remBuf, capture);\n\t} else {\n\t\tplanDelta(dict, key, slot.state, valueNodes, slot, numBuf, litBuf, remBuf);\n\t}\n}\n\n/**\n * Write one planned delta body - keyref plus the byte-aligned head - into `w`,"
 			}
 		]
 	},
@@ -1291,7 +1355,17 @@
 		]
 	},
 	{
-		"file": "src/runtime/keydict.js"
+		"file": "src/runtime/keydict.js",
+		"adaptations": [
+			{
+				"lead": "export function writeDeltaStamp(w, dict) {\n\tlet t = dict.timeSource();",
+				"ours": "export function writeDeltaStamp(w, dict, t = dict.timeSource()) {"
+			},
+			{
+				"lead": " * @param {{ timeSource: () => number, lastT: number }} dict",
+				"ours": " * @param {{ timeSource: () => number, lastT: number }} dict\n * @param {number} [t] A sample taken before checking for nested writes."
+			}
+		]
 	},
 	{
 		"file": "src/runtime/leak-detect.js"

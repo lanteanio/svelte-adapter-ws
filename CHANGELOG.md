@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Smooth rechecks pending updates and acknowledgements when a state getter
+  sends another frame on the same connection. The next frame uses the
+  state the recipient actually received.
 - `platform.batch` checks the message array and each entry's topic and
   event types before publishing. `sendTo` checks its filter even with no
   peers. `send` reports a missing socket and keeps returning `2` for a
