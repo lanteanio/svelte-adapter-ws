@@ -156,7 +156,7 @@ export function isTrustedProxyPeer(directAddress, effectiveAddress = directAddre
 }
 
 /** Where `get_origin` reads the origin from for a trusted proxy peer. Default scheme: 'https' for SSLApp. */
-const ORIGIN_SOURCE = Object.freeze({
+export const ORIGIN_SOURCE = Object.freeze({
 	isTls: is_tls,
 	protocolHeader: protocol_header,
 	hostHeader: host_header,
@@ -164,7 +164,7 @@ const ORIGIN_SOURCE = Object.freeze({
 });
 
 /** Where `get_origin` reads the origin from for an untrusted peer (ignores forwarding headers). */
-const DIRECT_ORIGIN_SOURCE = Object.freeze({
+export const DIRECT_ORIGIN_SOURCE = Object.freeze({
 	isTls: is_tls,
 	protocolHeader: '',
 	hostHeader: '',

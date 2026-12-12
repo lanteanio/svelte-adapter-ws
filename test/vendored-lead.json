@@ -456,6 +456,7 @@
 		"test/trusted-proxies.test.js": "ccc25307",
 		"src/plugins/smooth/clock.js": "7ceb53c7",
 		"test/smooth-clock.test.js": "7ceb53c7",
-		"test/ws-auth-origin.test.js": "ccc25307"
+		"test/ws-auth-origin.test.js": "ccc25307",
+		"test/trusted-proxies-headers.test.js": "ccc25307"
 	}
 }

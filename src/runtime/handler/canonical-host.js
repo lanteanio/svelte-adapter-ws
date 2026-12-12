@@ -1,4 +1,5 @@
-import { canonical_host_aliases, origin, get_origin, trustsOriginHeaders } from './config.js';
+import { canonical_host_aliases, origin, ORIGIN_SOURCE, DIRECT_ORIGIN_SOURCE, trustsOriginHeaders } from './config.js';
+import { originFromHeaders } from '../utils/origin.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { invalidHost } from '../utils/request-target.js';
 import { FORBIDDEN_METHODS, send400, send405, releaseTurnIfFull } from './http-helpers.js';
@@ -27,7 +28,7 @@ export function tryCanonicalHostRedirect(res, req, pathname, query, method) {
 	}
 	let authority;
 	try {
-		const fromHeaders = get_origin(headers, trustsOriginHeaders(req.socket));
+		const fromHeaders = originFromHeaders(headers, trustsOriginHeaders(req.socket) ? ORIGIN_SOURCE : DIRECT_ORIGIN_SOURCE);
 		// Validate port range and IPv6 as well as the shared authority grammar.
 		new URL(fromHeaders);
 		authority = fromHeaders.slice(fromHeaders.indexOf('://') + 3).toLowerCase();

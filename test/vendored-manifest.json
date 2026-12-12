@@ -5977,5 +5977,22 @@
 	},
 	{
 		"file": "test/ws-auth-origin.test.js"
+	},
+	{
+		"file": "test/trusted-proxies-headers.test.js",
+		"adaptations": [
+			{
+				"lead": "import { requestWire } from './helpers/http-wire.js';",
+				"ours": "import { requestWire } from './helpers/canonical-http-wire.js';\nimport { bootRuntime, buildRuntime } from './helpers/build-runtime.js';"
+			},
+			{
+				"lead": "variant: 'hookcrash',",
+				"ours": "variant: 'hookcrashproxy',"
+			},
+			{
+				"lead": "\t\tconst built = new URL('./fixture/' + variantOut('hookcrash') + '/handler/', import.meta.url);\n\t\tconst { handleAdminRequest } = await import(new URL('admin.js', built).href);\n\n\t\tasync function invokeAdmin(peerIp, headerPairs) {\n\t\t\t/** @type {string[]} */\n\t\t\tconst seenUrls = [];\n\t\t\tconst OrigRequest = globalThis.Request;\n\t\t\tconst spy = vi.spyOn(globalThis, 'Request').mockImplementation(function (input, init) {\n\t\t\t\tseenUrls.push(String(input));\n\t\t\t\treturn new OrigRequest(input, init);\n\t\t\t});\n\t\t\ttry {\n\t\t\t\tlet status = '';\n\t\t\t\tlet done;\n\t\t\t\tconst finished = new Promise((resolve) => { done = resolve; });\n\t\t\t\tconst req = {\n\t\t\t\t\tgetMethod: () => 'get',\n\t\t\t\t\tgetUrl: () => '/__realtime/probe',\n\t\t\t\t\tgetQuery: () => '',\n\t\t\t\t\tforEach: (cb) => { for (const [k, v] of headerPairs) cb(k, v); }\n\t\t\t\t};\n\t\t\t\tconst res = {\n\t\t\t\t\tonAborted() {},\n\t\t\t\t\tgetRemoteAddressAsText: () => Buffer.from(peerIp),\n\t\t\t\t\tgetProxiedRemoteAddressAsText: () => Buffer.alloc(0),\n\t\t\t\t\tcork(cb) { cb(); },\n\t\t\t\t\twriteStatus(s) { status = s; return this; },\n\t\t\t\t\twriteHeader() { return this; },\n\t\t\t\t\ttryEnd() { done(); return [true, true]; },\n\t\t\t\t\tend() { done(); }\n\t\t\t\t};\n\t\t\t\thandleAdminRequest(res, req);\n\t\t\t\tawait finished;\n\t\t\t\treturn { status, seenUrls };\n\t\t\t} finally {\n\t\t\t\tspy.mockRestore();\n\t\t\t}\n\t\t}\n\n\t\tconst headerPairs = [\n\t\t\t['host', 'internal:3000'],\n\t\t\t['x-forwarded-host', 'evil.example'],\n\t\t\t['x-forwarded-proto', 'https'],\n\t\t\t['x-forwarded-port', '8443']\n\t\t];\n\n\t\tconst untrusted = await invokeAdmin('127.0.0.1', headerPairs);\n\t\texpect(untrusted.status).toMatch(/^200\\b/);\n\t\texpect(untrusted.seenUrls).toEqual(['http://internal:3000/__realtime/probe']);\n\n\t\tconst trusted = await invokeAdmin('192.0.2.1', headerPairs);\n\t\texpect(trusted.status).toMatch(/^200\\b/);\n\t\texpect(trusted.seenUrls).toEqual(['https://evil.example:8443/__realtime/probe']);",
+				"ours": "\t\tfor (const [peer, expected] of [['192.0.2.1', 'http://internal:3000'], ['127.0.0.1', 'https://public.example:8443']]) {\n\t\t\tvi.stubEnv('TRUSTED_PROXIES', peer);\n\t\t\tconst payload = buildRuntime({\n\t\t\t\treplace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ adminPath: '/__realtime', adminAuthAcknowledged: true }) },\n\t\t\t\twsHandlerSource: 'export function admin(request) { return new Response(request.url); }'\n\t\t\t});\n\t\t\tlet running;\n\t\t\ttry {\n\t\t\t\trunning = await bootRuntime(payload);\n\t\t\t\tconst reply = await requestWire(running.port, '/__realtime/probe', {\n\t\t\t\t\thost: 'internal:3000',\n\t\t\t\t\theaders: [['X-Forwarded-Host', 'public.example'], ['X-Forwarded-Proto', 'https'], ['X-Forwarded-Port', '8443']]\n\t\t\t\t});\n\t\t\t\texpect(reply.status).toBe(200);\n\t\t\t\texpect(reply.body).toBe(expected + '/__realtime/probe');\n\t\t\t} finally {\n\t\t\t\tvi.unstubAllEnvs();\n\t\t\t\tawait running?.close();\n\t\t\t\tpayload.cleanup();\n\t\t\t}\n\t\t}"
+			}
+		]
 	}
 ]
