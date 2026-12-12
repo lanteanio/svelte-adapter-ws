@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscribers that support binary presence.
 - CellSnap reuses a bounded scratch buffer and writes structured updates
   directly into each frame. Encoded payloads still own their bytes.
+- The package root exports only the default adapter factory at runtime.
+  Public types remain available. Build helpers are now private.
 - An in-memory replay requested with a stale epoch ends with `rehydrate`
   and the current epoch. The `onReplay` store keeps its `truncated` signal.
 - CI and contributor setup use `npm ci` with committed lockfiles for the

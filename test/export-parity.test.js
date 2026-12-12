@@ -28,26 +28,9 @@ const leadPkg = readLeadAtPin(['package.json']).get('package.json');
 const transportOnly = {
 	'./internal/native': 'The native addon loader belongs to the uWebSockets.js server.'
 };
-// Root types carried from the lead after the general export pin.
-const ROOT_TYPE_CARRIES = [
-	{
-		rev: 'b094e676c57326555f1ff82dcedbfc15ec3034dd',
-		names: ['DeliveryAuthorizationContext', 'DeliveryAuthorizationOptions']
-	},
-	{
-		rev: '3df55988372c2af4a7fca3ddbfe34a8659abf7ad',
-		names: ['ExternalBusEgressOptions']
-	},
-	{
-		rev: 'ae208b3cc630aa6705fd676056b6b675c651f9fb',
-		names: ['BodyLimitRule']
-	},
-	{
-		rev: 'ccc25307',
-		names: ['TopicPublishRateEstimate']
-	}
-];
 
+// The root uses the public adapter entry. Its two declaration spans keep the
+// earlier publish and hook contexts until those contracts move together.
 // A subpath with both targets pinned at one lead revision takes its package
 // declarations from that revision as well. This covers new
 // subpaths and revisions to existing subpaths such as the connection
@@ -405,17 +388,6 @@ describe('every subpath exposes exactly the names the lead exposes', () => {
 					: undefined;
 				const oursNames = surfaceOf(readOursBatch, condition[kind], scan, mapFollow);
 				const leadNames = surfaceOf(readLeadAtPin, lead[subpath][kind], scan, mapFollow);
-				if (subpath === '.' && kind === 'types') {
-					for (const carry of ROOT_TYPE_CARRIES) {
-						const source = leadFileAt(carry.rev, 'src/index.d.ts');
-						expect(source, `cannot read lead root declarations at ${carry.rev}`).not.toBeNull();
-						const { names } = declaredNames(/** @type {string} */ (source));
-						for (const name of carry.names) {
-							expect(names.has(name), `${name} missing from the lead at ${carry.rev}`).toBe(true);
-							leadNames.add(name);
-						}
-					}
-				}
 				expect(
 					[...leadNames].filter((name) => !oursNames.has(name)).sort(),
 					`the lead exposes these on ${subpath} and this package does not; an app ` +

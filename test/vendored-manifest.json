@@ -1401,6 +1401,9 @@
 		"file": "src/trace-context.js"
 	},
 	{
+		"file": "src/adapter.js"
+	},
+	{
 		"file": "src/upgrade-response.d.ts",
 		"adaptations": [
 			{
@@ -3995,6 +3998,9 @@
 	},
 	{
 		"file": "test/upgrade-carry-real.test.js"
+	},
+	{
+		"file": "test/upgrade-response-exports.test.js"
 	},
 	{
 		"file": "test/upgrade-response-handshake-real.test.js"
