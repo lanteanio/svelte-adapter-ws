@@ -1,3 +1,4 @@
+import { get } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 
@@ -188,37 +189,66 @@ describe('SSR dedup', () => {
 		expect(/** @type {any} */ (globalThis).__renders - before).toBe(2);
 	});
 
-	it('does not coalesce credentialed requests', async () => {
-		const before = /** @type {any} */ (globalThis).__renders ?? 0;
-		await Promise.all([
-			req('/api/counted', { headers: { cookie: 's=1' } }),
-			req('/api/counted', { headers: { cookie: 's=2' } })
-		]).then((rs) => Promise.all(rs.map((r) => r.arrayBuffer())));
-		const after = /** @type {any} */ (globalThis).__renders ?? 0;
-		expect(after - before).toBe(2);
-	});
+	// Use raw HTTP headers so a client library cannot add cache directives
+	// to a conditional request or suppress Proxy-Authorization.
+	function render(user, headers = {}) {
+		return new Promise((resolve, reject) => {
+			get(rt.origin + '/api/share', { agent: false, headers: { 'x-user': user, ...headers } }, res => {
+				let body = '';
+				res.setEncoding('utf8');
+				res.on('data', chunk => { body += chunk; });
+				res.on('end', () => resolve({ body, cookies: res.headers['set-cookie'] }));
+				res.on('error', reject);
+			}).on('error', reject);
+		});
+	}
 
-	it('never shares a response that sets cookies - each waiter renders its own', async () => {
-		const before = /** @type {any} */ (globalThis).__renders ?? 0;
-		const responses = await Promise.all([
-			req('/api/cookie-counted'),
-			req('/api/cookie-counted'),
-			req('/api/cookie-counted')
-		]);
-		for (const res of responses) {
-			expect(res.headers.getSetCookie()).toEqual(['per=request; Path=/']);
-			await res.arrayBuffer();
+	async function overlap(left, right) {
+		// Prime the public key for the same URL and Accept. Hold the render
+		// until the runtime has received both requests, even on a busy host.
+		expect((await render('warm')).body).toBe('warm');
+		const gate = Promise.withResolvers();
+		globalThis.__renderGate = gate.promise;
+		let requests = 0;
+		const received = () => { if (++requests === 2) setImmediate(gate.resolve); };
+		rt.handler.server.on('request', received);
+		try {
+			return await Promise.all([render('left', left), render('right', right)]);
+		} finally {
+			gate.resolve();
+			delete globalThis.__renderGate;
+			rt.handler.server.off('request', received);
 		}
-		const after = /** @type {any} */ (globalThis).__renders ?? 0;
-		expect(after - before).toBe(3);
+	}
+
+	it('shares the public render when both requests qualify', async () => {
+		const [left, right] = await overlap({}, {});
+		expect(['left', 'right']).toContain(left.body);
+		expect(right.body).toBe(left.body);
 	});
 
-	it('never shares a response personalized by a non-encoding Vary', async () => {
-		const before = /** @type {any} */ (globalThis).__renders ?? 0;
-		await Promise.all([req('/api/vary-lang'), req('/api/vary-lang')])
-			.then((rs) => Promise.all(rs.map((r) => r.arrayBuffer())));
-		const after = /** @type {any} */ (globalThis).__renders ?? 0;
-		expect(after - before).toBe(2);
+	it.each([
+		'cookie', 'language', 'star', 'invalid-vary', 'encoding', 'partial', 'unmarked', 'late-private',
+		'private', 'public, private', 'public, no-cache', 'public, no-store',
+		'public=1', 's-maxage=abc'
+	])('keeps a formerly public response separate for each caller with %s', async policy => {
+		const headers = { 'x-policy': policy };
+		const pair = await overlap(headers, headers);
+		expect(pair.map(reply => reply.body)).toEqual(['left', 'right']);
+		if (policy === 'cookie') {
+			expect(pair.map(reply => reply.cookies)).toEqual([['sid=left; Path=/'], ['sid=right; Path=/']]);
+		}
+	});
+
+	it.each([
+		['cookie', 'session=secret'], ['authorization', 'Bearer token'], ['proxy-authorization', 'Basic dTpw'],
+		['range', 'bytes=0-9'], ['if-none-match', '"tag"'], ['if-match', '"tag"'], ['if-range', '"tag"'],
+		['if-modified-since', 'Wed, 21 Oct 2015 07:28:00 GMT'], ['if-unmodified-since', 'Wed, 21 Oct 2015 07:28:00 GMT'],
+		['cache-control', 'no-cache'], ['cache-control', 'no-store'], ['pragma', 'no-cache'],
+		['x-sveltekit-pathname', '/page'], ['x-sveltekit-search', '?q=test'], ['x-sveltekit-error', 'true']
+	])('keeps %s: %s separate from a concurrent plain GET', async (name, value) => {
+		const pair = await overlap({ [name]: value }, {});
+		expect(pair.map(reply => reply.body)).toEqual(['left', 'right']);
 	});
 
 	it('stops buffering at the share cap and streams the remainder', async () => {

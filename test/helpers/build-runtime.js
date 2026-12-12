@@ -112,19 +112,29 @@ export class Server {
 			});
 			return new Response(stream, { headers: { 'content-type': 'text/html' } });
 		}
-		if (p === '/api/vary-lang') {
-			globalThis.__renders = (globalThis.__renders || 0) + 1;
-			await new Promise((r) => setTimeout(r, 80));
-			return new Response('<html>lang</html>', {
-				headers: { 'content-type': 'text/html', vary: 'Accept-Language' }
-			});
-		}
-		if (p === '/api/cookie-counted') {
-			globalThis.__renders = (globalThis.__renders || 0) + 1;
-			await new Promise((r) => setTimeout(r, 80));
-			const headers = new Headers({ 'content-type': 'text/html' });
-			headers.append('set-cookie', 'per=request; Path=/');
-			return new Response('<html>cookie</html>', { headers });
+		if (p === '/api/share') {
+			await globalThis.__renderGate;
+			const user = request.headers.get('x-user');
+			const policy = request.headers.get('x-policy');
+			const headers = new Headers({ 'cache-control': 'public' });
+			if (policy === 'cookie') headers.set('set-cookie', 'sid=' + user + '; Path=/');
+			else if (policy === 'language') headers.set('vary', 'Accept-Language');
+			else if (policy === 'star') headers.set('vary', '*');
+			else if (policy === 'invalid-vary') headers.set('vary', 'Accept=x');
+			else if (policy === 'encoding') headers.set('content-encoding', 'identity');
+			else if (policy === 'partial') return new Response(user, { headers, status: 206 });
+			else if (policy === 'unmarked') headers.delete('cache-control');
+			else if (policy === 'late-private') {
+				const response = new Response(new ReadableStream({
+					pull(controller) {
+						response.headers.set('cache-control', 'private');
+						controller.enqueue(new TextEncoder().encode(user));
+						controller.close();
+					}
+				}, { highWaterMark: 0 }), { headers });
+				return response;
+			} else if (policy) headers.set('cache-control', policy);
+			return new Response(user, { headers });
 		}
 		if (p === '/api/tiny') {
 			return new Response('ok', { headers: { 'content-type': 'text/html' } });
