@@ -497,6 +497,9 @@ function sameFieldSlice(buf, start, len, b) {
  */
 function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf, remBuf, jsonState = false) {
 	if (jsonState && stateNeedsJSON(s)) throw new TypeError('smooth: acknowledgement requires JSON');
+	// Keep the wire values and the next baseline independent of getters on
+	// the caller's row. A late read could throw after we intern a field.
+	const current = Object.create(null);
 	const prev = baseline?.state;
 	let unmatched = baseline?.count ?? 0;
 	let fields = 0;
@@ -506,12 +509,13 @@ function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf,
 	for (const k in s) {
 		if (!Object.prototype.hasOwnProperty.call(s, k)) continue;
 		const v = s[k];
+		current[k] = v;
 		if (!isKeptValue(v)) {
 			if (jsonState && typeof v === 'function' && 'toJSON' in v) throw new TypeError('smooth: acknowledgement requires JSON');
 			continue;
 		}
 		fields++;
-		if (prev !== undefined && Object.prototype.propertyIsEnumerable.call(prev, k)) {
+		if (prev !== undefined) {
 			const old = prev[k];
 			if (isKeptValue(old)) unmatched--;
 			if (v === old) continue;
@@ -521,6 +525,7 @@ function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf,
 	}
 	// Count matched keys, not just the new shape's width. A rename can
 	// otherwise conceal a removal. Count only fields represented on the wire.
+	s = slot.state = current;
 	slot.fieldCount = fields;
 	if (unmatched > 0) {
 		for (const k in prev) {
@@ -832,7 +837,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						w.u8(plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);
 						writeDeltaStamp(w, dict);
 						const bw = bitWriterFor(scratch);
-						const hasBits = writeDeltaBody(w, bw, dict, key, s, plan, numBuf, litBuf, remBuf);
+						const hasBits = writeDeltaBody(w, bw, dict, key, plan.state, plan, numBuf, litBuf, remBuf);
 						if (hasBits) bw.appendTo(w);
 						return w.take();
 					} finally {
@@ -840,6 +845,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							numBuf.length = 0;
 							litBuf.length = 0;
 							remBuf.length = 0;
+							plan.state = null;
 							plan.litBytes = null;
 							plan.litOffsets = null;
 							dict._planning = false;
@@ -1013,7 +1019,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 				if (!Number.isFinite(time) || time < 0) return null;
 				const t = Math.floor(time);
 				if (!Number.isSafeInteger(t)) return null;
-				const s = data.state;
+				let s = data.state;
 				// OP_ACK: delta-coded id & t + sub-ops XY/JSON/VALUE/DELTA/BINARY.
 				// Everything that can fail or decline runs BEFORE mutating dict state.
 				const idDelta = dict.lastAckId >= 0 && id >= dict.lastAckId && Number.isSafeInteger(id - dict.lastAckId);
@@ -1067,6 +1073,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						} catch {
 							planned = false;
 						}
+						s = plan.state ?? s;
 						if (planned) {
 							dict.fields.beginFrame();
 							const w = scratch ?? new ByteWriter(32);
@@ -1134,6 +1141,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							numBuf.length = 0;
 							litBuf.length = 0;
 							remBuf.length = 0;
+							plan.state = null;
 							plan.litBytes = null;
 							plan.litOffsets = null;
 							dict._planning = false;

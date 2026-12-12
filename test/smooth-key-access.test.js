@@ -103,3 +103,43 @@ describe('Smooth acknowledgement headers', () => {
 		}
 	});
 });
+
+it.each(['ack', 'update', 'update-batch'])('does not re-read numeric fields after advancing a %s dictionary', event => {
+	const enc = new SmoothEncodeDict(() => 10);
+	const dec = new SmoothDecodeDict();
+	function send(id, state) {
+		const row = { key: 'a', data: state };
+		const payload = event === 'ack' ? { id, t: id, state } : event === 'update' ? row : { updates: [row] };
+		const frame = encodeSmooth(event, payload, enc);
+		expect(frame).toBeInstanceOf(Uint8Array);
+		const { data } = decodeSmooth(frame, dec, 1);
+		return event === 'ack' ? data.state : event === 'update' ? data.data : data.updates[0].data;
+	}
+	let reads = 0;
+	expect(send(1, { get hp() {
+		if (++reads > 1) throw new Error('repeated field read');
+		return 5;
+	} })).toEqual({ hp: 5 });
+	expect(send(2, { hp: 10 })).toEqual({ hp: 10 });
+	expect(reads).toBe(1);
+});
+
+it.each(['ack', 'update', 'cell-batch'])('uses the captured fields when %s needs a JSON serializer', event => {
+	let reads = 0;
+	let times = 0;
+	const state = { get hp() { return ++reads; }, nested: new Date(0) };
+	const row = { key: 'a', data: state };
+	const header = { get t() { return ++times; } };
+	let result;
+	if (event === 'ack') {
+		const frame = encodeSmooth(event, Object.assign(header, { id: 1, state }), new SmoothEncodeDict(() => 10));
+		result = decodeSmooth(frame, new SmoothDecodeDict(), 1).data.state;
+	} else {
+		const frame = encodeCell(event, Object.assign(header, event === 'update' ? row : { entries: [row] }));
+		const { data, t } = decodeCell(frame);
+		expect(t).toBe(1);
+		result = event === 'update' ? data.data : data.entries[0].data;
+	}
+	expect(result).toEqual({ hp: 1, nested: new Date(0).toJSON() });
+	expect([reads, times]).toEqual([1, 1]);
+});

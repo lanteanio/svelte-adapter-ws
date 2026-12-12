@@ -380,6 +380,37 @@
 			{
 				"lead": "\tif (typeof entry.entityId === 'number' && Number.isSafeInteger(entry.entityId) && entry.entityId >= 0) {\n\t\treturn { numeric: true, id: entry.entityId, key: '' };\n\t}\n\tif (typeof entry.key === 'number' && Number.isSafeInteger(entry.key) && entry.key >= 0) {\n\t\treturn { numeric: true, id: entry.key, key: '' };\n\t}\n\tif (typeof entry.key === 'string') {\n\t\treturn { numeric: false, id: 0, key: entry.key };\n\t}",
 				"ours": "\tconst id = entry.entityId;\n\tif (Number.isSafeInteger(id) && id >= 0) return { numeric: true, id, key: '' };\n\tconst key = entry.key;\n\tif (Number.isSafeInteger(key) && key >= 0) return { numeric: true, id: key, key: '' };\n\tif (typeof key === 'string') return { numeric: false, id: 0, key };"
+			},
+			{
+				"lead": "import { writeValue, stringifyState }",
+				"ours": "import { writeValue, stringifyState, stateNeedsJSON }"
+			},
+			{
+				"lead": "let spareWriter;",
+				"ours": "let spareWriter;\n\n// A nested serializer may require JSON after compact encoding has read\n// other fields. Preserve their original values across both attempts.\n/** @param {any} state */\nfunction captureCellState(state) {\n\tif (state === null || typeof state !== 'object' || Array.isArray(state) || ArrayBuffer.isView(state) || stateNeedsJSON(state)) return state;\n\tconst fields = Object.create(null);\n\tfor (const key of Object.keys(state)) fields[key] = state[key];\n\treturn fields;\n}"
+			},
+			{
+				"lead": "if (typeof data.t !== 'number' || !Number.isFinite(data.t) || data.t < 0) return null;\n\t\t\tconst t = Math.floor(data.t);",
+				"ours": "const time = data.t;\n\t\t\tif (!Number.isFinite(time) || time < 0) return null;\n\t\t\tconst t = Math.floor(time);",
+				"all": true
+			},
+			{
+				"lead": "try {\n\t\t\t\tw.u8(OP_CELL_VALUE);",
+				"ours": "const captured = captureCellState(s);\n\t\t\ttry {\n\t\t\t\tw.u8(OP_CELL_VALUE);"
+			},
+			{
+				"lead": "const start = w.len;\n\t\t\t\tconst nodes = w.valueNodes;",
+				"ours": "const captured = captureCellState(s);\n\t\t\t\tconst start = w.len;\n\t\t\t\tconst nodes = w.valueNodes;"
+			},
+			{
+				"lead": "writeValue(w, s, true);",
+				"ours": "writeValue(w, captured, true);",
+				"all": true
+			},
+			{
+				"lead": "stringifyState('data', s)",
+				"ours": "stringifyState('data', captured)",
+				"all": true
 			}
 		]
 	},
@@ -465,6 +496,39 @@
 			{
 				"lead": "\t\t\t\t\tconst w = scratch ?? new ByteWriter(20);\n\t\t\t\t\twriteAckHeader(w, ACK_SUB_XY, id, t, idDelta, tDelta, dict);\n\t\t\t\t\tw.f32(xy.x);\n\t\t\t\t\tw.f32(xy.y);\n\t\t\t\t\tdict.lastAckId = id;\n\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\treturn w.take();",
 				"ours": "\t\t\t\t\t// Take the spare out of circulation before a nested encode can\n\t\t\t\t\t// borrow it. Two tags, two safe-integer varints and two floats\n\t\t\t\t\t// fit in 26 bytes. A caller-owned writer stays with the caller.\n\t\t\t\t\tconst w = scratch ?? sparePositionAck ?? new ByteWriter(26);\n\t\t\t\t\tif (!scratch) sparePositionAck = undefined;\n\t\t\t\t\twriteAckHeader(w, ACK_SUB_XY, id, t, idDelta, tDelta, dict);\n\t\t\t\t\tw.f32(xy.x);\n\t\t\t\t\tw.f32(xy.y);\n\t\t\t\t\tdict.lastAckId = id;\n\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\tconst frame = w.take();\n\t\t\t\t\tif (!scratch) {\n\t\t\t\t\t\tw.len = 0;\n\t\t\t\t\t\tsparePositionAck = w;\n\t\t\t\t\t}\n\t\t\t\t\treturn frame;"
+			},
+			{
+				"lead": "const prev = baseline?.state;\n\tlet unmatched",
+				"ours": "// Keep the wire values and the next baseline independent of getters on\n\t// the caller's row. A late read could throw after we intern a field.\n\tconst current = Object.create(null);\n\tconst prev = baseline?.state;\n\tlet unmatched"
+			},
+			{
+				"lead": "for (const k in s) {\n\t\tif (!Object.prototype.hasOwnProperty.call(s, k)) continue;\n\t\tconst v = s[k];",
+				"ours": "for (const k in s) {\n\t\tif (!Object.prototype.hasOwnProperty.call(s, k)) continue;\n\t\tconst v = s[k];\n\t\tcurrent[k] = v;"
+			},
+			{
+				"lead": "if (prev !== undefined && Object.prototype.propertyIsEnumerable.call(prev, k)) {\n\t\t\tconst old = prev[k];\n\t\t\tif (isKeptValue(old)) unmatched--;\n\t\t\tif (v === old) continue;\n\t\t}",
+				"ours": "if (prev !== undefined) {\n\t\t\tconst old = prev[k];\n\t\t\tif (isKeptValue(old)) unmatched--;\n\t\t\tif (v === old) continue;\n\t\t}"
+			},
+			{
+				"lead": "slot.fieldCount = fields;",
+				"ours": "s = slot.state = current;\n\tslot.fieldCount = fields;"
+			},
+			{
+				"lead": "writeDeltaBody(w, bw, dict, key, s, plan, numBuf, litBuf, remBuf);",
+				"ours": "writeDeltaBody(w, bw, dict, key, plan.state, plan, numBuf, litBuf, remBuf);"
+			},
+			{
+				"lead": "plan.litBytes = null;\n\t\t\t\t\t\t\tplan.litOffsets",
+				"ours": "plan.state = null;\n\t\t\t\t\t\t\tplan.litBytes = null;\n\t\t\t\t\t\t\tplan.litOffsets",
+				"all": true
+			},
+			{
+				"lead": "const s = data.state;\n\t\t\t\t// OP_ACK:",
+				"ours": "let s = data.state;\n\t\t\t\t// OP_ACK:"
+			},
+			{
+				"lead": "planned = true;\n\t\t\t\t\t\t} catch {\n\t\t\t\t\t\t\tplanned = false;\n\t\t\t\t\t\t}",
+				"ours": "planned = true;\n\t\t\t\t\t\t} catch {\n\t\t\t\t\t\t\tplanned = false;\n\t\t\t\t\t\t}\n\t\t\t\t\t\ts = plan.state ?? s;"
 			}
 		]
 	},

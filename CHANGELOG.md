@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   values and custom JSON serializers, including the original property name.
   Both codecs retain the coordinates they validate. Smooth also retains each
   row's key and state while writing a group of updates.
+- Compact acknowledgements keep their validated IDs and timestamps. Smooth
+  captures field values before updating the connection dictionary, so a
+  changing getter cannot corrupt later updates.
 - `createTestServer` rejects empty and non-string bind addresses before
   opening a listener. Omit `host` to use the default address.
 

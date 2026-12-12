@@ -31,7 +31,7 @@
 
 import { readXY } from './coordinates.js';
 import { ByteWriter } from '../../runtime/wire.js';
-import { writeValue, stringifyState } from '../../runtime/wire-value.js';
+import { writeValue, stringifyState, stateNeedsJSON } from '../../runtime/wire-value.js';
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
 import {
 	CELL_CAPABILITY,
@@ -230,6 +230,16 @@ class CellWriter extends ByteWriter {
 
 let spareWriter;
 
+// A nested serializer may require JSON after compact encoding has read
+// other fields. Preserve their original values across both attempts.
+/** @param {any} state */
+function captureCellState(state) {
+	if (state === null || typeof state !== 'object' || Array.isArray(state) || ArrayBuffer.isView(state) || stateNeedsJSON(state)) return state;
+	const fields = Object.create(null);
+	for (const key of Object.keys(state)) fields[key] = state[key];
+	return fields;
+}
+
 /**
  * Encode one cell frame (`cellsnap.protocol:1`).
  *
@@ -246,8 +256,9 @@ function encodeCellInternal(event, data, options, w) {
 		case 'update': {
 			const ident = resolveCellIdentity(data);
 			if (ident === null) return null;
-			if (typeof data.t !== 'number' || !Number.isFinite(data.t) || data.t < 0) return null;
-			const t = Math.floor(data.t);
+			const time = data.t;
+			if (!Number.isFinite(time) || time < 0) return null;
+			const t = Math.floor(time);
 			if (!Number.isSafeInteger(t)) return null;
 			// A short absolute varint costs at most two bytes and needs no clock anchor.
 			const fullT = t < 0x4000 || data.fullT === true || defaultFullT;
@@ -281,19 +292,20 @@ function encodeCellInternal(event, data, options, w) {
 				w.f32(xy.y);
 				return w.take();
 			}
+			const captured = captureCellState(s);
 			try {
 				w.u8(OP_CELL_VALUE);
 				w.u8(flags);
 				writeCellStamp(w, t, fullT);
 				writeCellIdentity(w, ident);
-				writeValue(w, s, true);
+				writeValue(w, captured, true);
 				return w.take();
 			} catch {
 				// Exceeded wire-value limits: fall back to OP_CELL_STATE JSON string.
 				w.len = 0;
 				w.valueNodes = 0;
 			}
-			const json = stringifyState('data', s);
+			const json = stringifyState('data', captured);
 			if (typeof json !== 'string') return null;
 			w.u8(OP_CELL_STATE);
 			w.u8(flags);
@@ -315,8 +327,9 @@ function encodeCellInternal(event, data, options, w) {
 		case 'batch':
 		case 'update-batch': {
 			if (!data || typeof data !== 'object') return null;
-			if (typeof data.t !== 'number' || !Number.isFinite(data.t) || data.t < 0) return null;
-			const t = Math.floor(data.t);
+			const time = data.t;
+			if (!Number.isFinite(time) || time < 0) return null;
+			const t = Math.floor(time);
 			if (!Number.isSafeInteger(t)) return null;
 			// A short absolute varint costs at most two bytes and needs no clock anchor.
 			const fullT = t < 0x4000 || data.fullT === true || defaultFullT;
@@ -374,19 +387,20 @@ function encodeCellInternal(event, data, options, w) {
 					w.f32(xy.y);
 					return true;
 				}
+				const captured = captureCellState(s);
 				const start = w.len;
 				const nodes = w.valueNodes;
 				try {
 					w.u8(CELL_ENTRY_VALUE | idBit);
 					writeCellIdentity(w, ident);
-					writeValue(w, s, true);
+					writeValue(w, captured, true);
 					return true;
 				} catch {
 					// Discard this partial entry and its node charges only.
 					w.len = start;
 					w.valueNodes = nodes;
 				}
-				const json = stringifyState('data', s);
+				const json = stringifyState('data', captured);
 				if (typeof json !== 'string') return false;
 				w.u8(CELL_ENTRY_JSON | idBit);
 				writeCellIdentity(w, ident);
