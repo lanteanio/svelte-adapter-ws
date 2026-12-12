@@ -1117,17 +1117,7 @@
 		"file": "src/runtime/transport-metrics.js"
 	},
 	{
-		"file": "src/runtime/utils/address.js",
-		"adaptations": [
-			{
-				"lead": " * IPv4-in-IPv6 to defeat smuggling - is the canonical\n * `svelte-adapter-ws/safe-url`, and there is intentionally one copy of that",
-				"ours": " * IPv4-in-IPv6 to defeat smuggling - is\n * `svelte-adapter-ws/safe-url`, and there is intentionally one copy of that"
-			},
-			{
-				"lead": "back (`getRemoteAddressAsText`), including",
-				"ours": "back (`socket.remoteAddress`), including"
-			}
-		]
+		"file": "src/runtime/utils/address.js"
 	},
 	{
 		"file": "src/runtime/utils/assertions.js",
@@ -1351,25 +1341,7 @@
 		"file": "src/runtime/utils/topic.js"
 	},
 	{
-		"file": "src/runtime/utils/trusted-proxies.js",
-		"adaptations": [
-			{
-				"lead": " * This module is pure (no env, no uWS import) so it is unit-testable;\n",
-				"ours": " * This module is pure (no env, no server import) so it is unit-testable;\n"
-			},
-			{
-				"lead": " * the entry's lifetime - measured, 10,000 entries retained ~40 MB per worker\n * instead of the ~2 MB the entry cap implies, with the documented 128-character\n * key bound doing nothing about it because the bound counts characters and the\n * cost is in the parent.\n *\n * Concatenating and re-slicing forces a fresh, compact backing string, so what\n * survives is the address and nothing else. Only reached on the configured\n * address-header path; the default `getRemoteAddressAsText()` value is already\n * a standalone string and pays none of this.\n",
-				"ours": " * the entry's lifetime. Concatenating and re-slicing forces a fresh, compact\n * backing string, so what survives is the address and nothing else.\n"
-			},
-			{
-				"lead": "\t\t\t//\n\t\t\t// This branch used to answer `rawIp` for anything over the bound, which\n\t\t\t// is the behaviour the comment below this block argues is unacceptable\n\t\t\t// for the other headers: it merges every client behind one proxy into a\n\t\t\t// single rate-limit identity, and a client that can pad the header can\n\t\t\t// therefore force that merge on demand.\n\t\t\t//\n\t\t\t// The tail is the part to keep. Every hop APPENDS to X-Forwarded-For, so\n\t\t\t// the rightmost addresses are the ones infrastructure added and the\n\t\t\t// leftmost is the only region a client controls - which is also why\n\t\t\t// `xffDepth` counts from the right. Cutting the head keeps exactly the\n\t\t\t// addresses the depth selects while bounding the work, where cutting the\n\t\t\t// tail would throw away the only trustworthy end.\n",
-				"ours": "\t\t\t// Every hop APPENDS to X-Forwarded-For, so the rightmost addresses\n\t\t\t// are the ones infrastructure added and the leftmost is the only\n\t\t\t// region a client controls - which is also why `xffDepth` counts\n\t\t\t// from the right. Cutting the head keeps exactly the addresses the\n\t\t\t// depth selects while bounding the work; cutting the tail would\n\t\t\t// throw away the only trustworthy end. Falling back to the socket\n\t\t\t// address instead would merge every client behind one proxy into a\n\t\t\t// single rate-limit identity, on demand for any client that can\n\t\t\t// pad the header.\n"
-			},
-			{
-				"lead": "\t\t// THIS BRANCH REQUIRES A SINGLE HEADER LINE, and gets one. Every\n\t\t// configured address header EXCEPT the literal `x-forwarded-for` reaches\n\t\t// here - including names that chain by grammar, such as `forwarded`,\n\t\t// `via` and `x-original-forwarded-for` - and header collection puts\n\t\t// exactly those in the last-line-wins class rather than joining their\n\t\t// repeats (utils/request-headers.js keys that class off the configured\n\t\t// name, not off the grammar). Widening the comparison above therefore\n\t\t// requires widening RESOLVER_CHAIN_HEADER in the same change, or this\n\t\t// branch starts receiving joined values again. The requirement is not\n\t\t// cosmetic. A proxy that APPENDS\n\t\t// rather than overwrites arrives as two lines, and a joined\n\t\t// \"<client's 130 bytes of padding>, 203.0.113.5\" is both over the bound\n\t\t// below and leading-truncated - so the resolved address, the rate-limit\n\t\t// key and `getClientAddress()` would all be entirely client-authored,\n\t\t// which is the opposite of what naming a trusted proxy header is for.\n\t\t// A collector that ever comma-joins a configured ADDRESS_HEADER hands\n\t\t// this branch that value.\n\t\t//\n\t\t// TRUNCATE an over-long value; do NOT fall back to the socket address.\n\t\t//\n\t\t// Nothing bounded the non-XFF headers (`x-real-ip`, `cf-connecting-ip`,\n\t\t// `true-client-ip`, ...), so a client could name itself with kilobytes\n\t\t// and have that string become a rate-limit identity. But answering\n\t\t// `rawIp` for anything over the bound MERGES every client behind one\n\t\t// proxy into a single identity, and some of these headers legitimately\n\t\t// CHAIN: `x-original-forwarded-for` (ingress-nginx, the GCP external LB)\n\t\t// and RFC 7239 `Forwarded` carry every hop, so three IPv6 hops already\n\t\t// reach ~121 characters. Measured, thirty distinct clients behind such a\n\t\t// header collapsed to one bucket and two thirds of their upgrades were\n\t\t// refused. The limiter states the rule this broke: merging distinct\n\t\t// clients is a far worse error than failing to merge one client's\n\t\t// addresses.\n\t\t//\n\t\t// Truncation keeps the LEADING address, which is the client's, so\n\t\t// distinct clients stay distinct while the stored value stays bounded.\n\t\t// Only this branch detaches, and only when it slices: below the bound\n\t\t// the header value is already a standalone string from the uWS binding\n\t\t// (`request.js` builds it per key), so detaching it there would copy for\n\t\t// no reason on every single request.\n",
-				"ours": "\t\t// THIS BRANCH REQUIRES A SINGLE HEADER LINE, and header collection\n\t\t// guarantees one: every configured address header except the literal\n\t\t// `x-forwarded-for` is placed in the last-line-wins class (see\n\t\t// utils/request-headers.js, RESOLVER_CHAIN_HEADER). TRUNCATE an\n\t\t// over-long value keeping the LEADING address - the proxy's for a\n\t\t// single line - rather than falling back to the socket address, which\n\t\t// would merge every client behind one proxy into a single identity.\n"
-			}
-		]
+		"file": "src/runtime/utils/trusted-proxies.js"
 	},
 	{
 		"file": "src/runtime/utils/unsubscribe-hook.js"
@@ -5997,5 +5969,14 @@
 	},
 	{
 		"file": "test/wire-dict.test.js"
+	},
+	{
+		"file": "test/trusted-proxies.test.js",
+		"adaptations": [
+			{
+				"lead": "\n// - PROXY protocol v2 (live binary behavior) ---------------------------------\n// Locks the two facts resolveTransportAddress depends on: uWS parses a PP2\n// preamble natively (getProxiedRemoteAddressAsText returns the claimed source\n// address), and returns an empty string when no preamble was sent.\n\ndescribe('uWS PROXY protocol v2 parsing (live)', () => {\n\tit('matches an actual IPv4 loopback peer on a dual-stack listener', async () => {\n\t\tconst uWS = (await import('uWebSockets.js')).default;\n\t\tlet peer;\n\t\tconst app = uWS.App().get('/', (res) => {\n\t\t\tpeer = new TextDecoder().decode(res.getRemoteAddressAsText());\n\t\t\tres.end('ok', true);\n\t\t});\n\t\tconst token = await new Promise((resolve) => app.listen('::', 0, resolve));\n\t\texpect(token).toBeTruthy();\n\t\ttry {\n\t\t\tconst response = await fetch('http://127.0.0.1:' + uWS.us_socket_local_port(token));\n\t\t\texpect(await response.text()).toBe('ok');\n\t\t\texpect(peer).toContain(':');\n\t\t\texpect(createTrustedProxyMatcher('127.0.0.1').match(peer)).toBe(true);\n\t\t\texpect(createTrustedProxyMatcher('127.0.0.0/8').match(peer)).toBe(true);\n\t\t\texpect(createTrustedProxyMatcher('192.0.2.0/24').match(peer)).toBe(false);\n\t\t} finally {\n\t\t\tuWS.us_listen_socket_close(token);\n\t\t}\n\t});\n\n\tit('reports the PP2 source address, and empty without a preamble', async () => {\n\t\tconst uWS = (await import('uWebSockets.js')).default;\n\t\tconst net = await import('node:net');\n\t\tconst td = new TextDecoder();\n\n\t\t/** @type {{ direct: string, proxied: string }[]} */\n\t\tconst seen = [];\n\t\tconst app = uWS.App().get('/*', (res) => {\n\t\t\tseen.push({\n\t\t\t\tdirect: td.decode(res.getRemoteAddressAsText()),\n\t\t\t\tproxied: td.decode(res.getProxiedRemoteAddressAsText())\n\t\t\t});\n\t\t\tres.end('ok');\n\t\t});\n\n\t\tconst token = await new Promise((resolve) => app.listen('127.0.0.1', 0, resolve));\n\t\texpect(token).toBeTruthy();\n\t\tconst port = uWS.us_socket_local_port(token);\n\n\t\tconst pp2 = (() => {\n\t\t\tconst sig = Buffer.from([0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a]);\n\t\t\tconst meta = Buffer.from([0x21, 0x11, 0x00, 0x0c]); // v2 PROXY, AF_INET/STREAM, len 12\n\t\t\tconst addrs = Buffer.alloc(12);\n\t\t\t'203.0.113.99'.split('.').forEach((o, i) => addrs.writeUInt8(Number(o), i));\n\t\t\t'127.0.0.1'.split('.').forEach((o, i) => addrs.writeUInt8(Number(o), 4 + i));\n\t\t\taddrs.writeUInt16BE(51234, 8);\n\t\t\taddrs.writeUInt16BE(port, 10);\n\t\t\treturn Buffer.concat([sig, meta, addrs]);\n\t\t})();\n\n\t\tconst request = (prefix) => new Promise((resolve, reject) => {\n\t\t\tconst sock = net.connect(port, '127.0.0.1', () => {\n\t\t\t\tif (prefix) sock.write(prefix);\n\t\t\t\tsock.write('GET / HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n');\n\t\t\t});\n\t\t\tsock.on('data', () => {});\n\t\t\tsock.on('end', resolve);\n\t\t\tsock.on('error', reject);\n\t\t\tsock.setTimeout(5000, () => { sock.destroy(); reject(new Error('timeout')); });\n\t\t});\n\n\t\ttry {\n\t\t\tawait request(null);\n\t\t\tawait request(pp2);\n\t\t} finally {\n\t\t\tuWS.us_listen_socket_close(token);\n\t\t}\n\n\t\texpect(seen).toHaveLength(2);\n\t\texpect(seen[0].proxied).toBe('');\n\t\texpect(seen[1].direct === '127.0.0.1' || seen[1].direct === '::ffff:127.0.0.1').toBe(true);\n\t\texpect(seen[1].proxied).toBe('203.0.113.99');\n\t});\n});\n",
+				"ours": ""
+			}
+		]
 	}
 ]

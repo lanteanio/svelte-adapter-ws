@@ -6,11 +6,11 @@
  * each intermediate proxy must be listed up to the configured depth.
  * An unset allowlist uses the configured header position directly.
  *
- * This module is pure (no env, no server import) so it is unit-testable;
+ * This module is pure (no env, no uWS import) so it is unit-testable;
  * `runtime/handler/config.js` wires the env knobs into it.
  */
 
-import { parseIpLiteral } from './address.js';
+import { canonicalizeAddress, parseIpLiteral } from './address.js';
 
 /**
  * Longest a non-XFF address header may be before it stops being an address.
@@ -35,8 +35,15 @@ const MAX_XFF_LENGTH = 8192;
  * characters or longer, and a SlicedString keeps its PARENT alive. The client
  * IP derived from a multi-kilobyte header is therefore a small string holding
  * the whole header, and storing it as a rate-limit key pins that header for
- * the entry's lifetime. Concatenating and re-slicing forces a fresh, compact
- * backing string, so what survives is the address and nothing else.
+ * the entry's lifetime - measured, 10,000 entries retained ~40 MB per worker
+ * instead of the ~2 MB the entry cap implies, with the documented 128-character
+ * key bound doing nothing about it because the bound counts characters and the
+ * cost is in the parent.
+ *
+ * Concatenating and re-slicing forces a fresh, compact backing string, so what
+ * survives is the address and nothing else. Only reached on the configured
+ * address-header path; the default `getRemoteAddressAsText()` value is already
+ * a standalone string and pays none of this.
  *
  * @param {string} value
  * @returns {string}
@@ -57,22 +64,6 @@ function hextetsToBigInt(hextets) {
 		out = (out << 16n) | BigInt(hextets[i]);
 	}
 	return out;
-}
-
-/**
- * Canonicalize a single IP address string when it parses as a valid IP
- * literal: all IPv4-mapped IPv6 spellings unwrap to canonical dotted-quad
- * IPv4 (`1.2.3.4`), pure IPv6 addresses normalize per RFC 5952, and brackets
- * plus valid `:port` suffixes are stripped. Non-address values are returned
- * unchanged.
- *
- * @param {string} value
- * @returns {string}
- */
-function canonicalizeAddress(value) {
-	if (!value) return value;
-	const parsed = parseIpLiteral(value.trim(), true);
-	return parsed === null ? value : parsed.canonical;
 }
 
 /**
@@ -235,15 +226,19 @@ export function createClientIpResolver({ addressHeader, xffDepth, matcher, onUnt
 		if (addressHeader === 'x-forwarded-for') {
 			if (!(xffDepth >= 1)) return canonicalizeAddress(rawIp);
 			// TRUNCATE FROM THE HEAD, do not fall back to the socket address.
-			// Every hop APPENDS to X-Forwarded-For, so the rightmost addresses
-			// are the ones infrastructure added and the leftmost is the only
-			// region a client controls - which is also why `xffDepth` counts
-			// from the right. Cutting the head keeps exactly the addresses the
-			// depth selects while bounding the work; cutting the tail would
-			// throw away the only trustworthy end. Falling back to the socket
-			// address instead would merge every client behind one proxy into a
-			// single rate-limit identity, on demand for any client that can
-			// pad the header.
+			//
+			// This branch used to answer `rawIp` for anything over the bound, which
+			// is the behaviour the comment below this block argues is unacceptable
+			// for the other headers: it merges every client behind one proxy into a
+			// single rate-limit identity, and a client that can pad the header can
+			// therefore force that merge on demand.
+			//
+			// The tail is the part to keep. Every hop APPENDS to X-Forwarded-For, so
+			// the rightmost addresses are the ones infrastructure added and the
+			// leftmost is the only region a client controls - which is also why
+			// `xffDepth` counts from the right. Cutting the head keeps exactly the
+			// addresses the depth selects while bounding the work, where cutting the
+			// tail would throw away the only trustworthy end.
 			const bounded = value.length > MAX_XFF_LENGTH
 				? value.slice(value.length - MAX_XFF_LENGTH)
 				: value;
@@ -276,13 +271,45 @@ export function createClientIpResolver({ addressHeader, xffDepth, matcher, onUnt
 			const target = normalizeXffEntry(addresses[available - xffDepth]);
 			return target ? detachFromHeader(target) : canonicalizeAddress(rawIp);
 		}
-		// THIS BRANCH REQUIRES A SINGLE HEADER LINE, and header collection
-		// guarantees one: every configured address header except the literal
-		// `x-forwarded-for` is placed in the last-line-wins class (see
-		// utils/request-headers.js, RESOLVER_CHAIN_HEADER). TRUNCATE an
-		// over-long value keeping the LEADING address - the proxy's for a
-		// single line - rather than falling back to the socket address, which
-		// would merge every client behind one proxy into a single identity.
+		// THIS BRANCH REQUIRES A SINGLE HEADER LINE, and gets one. Every
+		// configured address header EXCEPT the literal `x-forwarded-for` reaches
+		// here - including names that chain by grammar, such as `forwarded`,
+		// `via` and `x-original-forwarded-for` - and header collection puts
+		// exactly those in the last-line-wins class rather than joining their
+		// repeats (utils/request-headers.js keys that class off the configured
+		// name, not off the grammar). Widening the comparison above therefore
+		// requires widening RESOLVER_CHAIN_HEADER in the same change, or this
+		// branch starts receiving joined values again. The requirement is not
+		// cosmetic. A proxy that APPENDS
+		// rather than overwrites arrives as two lines, and a joined
+		// "<client's 130 bytes of padding>, 203.0.113.5" is both over the bound
+		// below and leading-truncated - so the resolved address, the rate-limit
+		// key and `getClientAddress()` would all be entirely client-authored,
+		// which is the opposite of what naming a trusted proxy header is for.
+		// A collector that ever comma-joins a configured ADDRESS_HEADER hands
+		// this branch that value.
+		//
+		// TRUNCATE an over-long value; do NOT fall back to the socket address.
+		//
+		// Nothing bounded the non-XFF headers (`x-real-ip`, `cf-connecting-ip`,
+		// `true-client-ip`, ...), so a client could name itself with kilobytes
+		// and have that string become a rate-limit identity. But answering
+		// `rawIp` for anything over the bound MERGES every client behind one
+		// proxy into a single identity, and some of these headers legitimately
+		// CHAIN: `x-original-forwarded-for` (ingress-nginx, the GCP external LB)
+		// and RFC 7239 `Forwarded` carry every hop, so three IPv6 hops already
+		// reach ~121 characters. Measured, thirty distinct clients behind such a
+		// header collapsed to one bucket and two thirds of their upgrades were
+		// refused. The limiter states the rule this broke: merging distinct
+		// clients is a far worse error than failing to merge one client's
+		// addresses.
+		//
+		// Truncation keeps the LEADING address, which is the client's, so
+		// distinct clients stay distinct while the stored value stays bounded.
+		// Only this branch detaches, and only when it slices: below the bound
+		// the header value is already a standalone string from the uWS binding
+		// (`request.js` builds it per key), so detaching it there would copy for
+		// no reason on every single request.
 		if (value.length > MAX_ADDRESS_HEADER_LENGTH) {
 			return detachFromHeader(value.slice(0, MAX_ADDRESS_HEADER_LENGTH));
 		}
