@@ -80,6 +80,33 @@ describe('the harness listen seam answers from the token it is handed', () => {
 		}
 	});
 
+	it.each(['getter', 'proxy'])('leaves a message %s for the connecting clients', async (kind) => {
+		let selections = 0;
+		function select() {
+			const slot = ++selections;
+			return (ws, { platform }) => platform.send(ws, 'listener', 'selected', { slot });
+		}
+		const handler = kind === 'getter'
+			? { get message() { return select(); } }
+			: new Proxy({}, {
+				get(target, key, receiver) {
+					return key === 'message' ? select() : Reflect.get(target, key, receiver);
+				}
+			});
+		const server = await createTestServer({ handler });
+		try {
+			expect(selections).toBe(0);
+			for (const slot of [1, 2]) {
+				const peer = await connectRealClient(server.wsUrl);
+				try {
+					peer.send({ slot });
+					const answer = await peer.waitFor(frame => frame?.event === 'selected');
+					expect(answer?.parsed.data).toEqual({ slot });
+				} finally { peer.close(); }
+			}
+		} finally { await server.close(); }
+	});
+
 	it('reports a refused simulated listen with no underlying code', async () => {
 		const app = createInMemoryApp({});
 		app.listen = (_port, ready) => ready(null);

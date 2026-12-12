@@ -26,7 +26,9 @@ const handler: TestWebSocketHandler<{ account: string }> = {
 		platform.onPublishRate(() => {});
 	}
 };
-await createTestServer({ handler });
+await createTestServer({ handler, workers: { compute: 1 } });
+// @ts-expect-error Worker counts must be numbers.
+await createTestServer({ workers: { compute: '1' } });
 const server = await createTestServer({ handler: {
 	open(ws, { platform }) {
 		const id: string = platform.requestId;

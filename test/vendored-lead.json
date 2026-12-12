@@ -529,9 +529,9 @@
 		"src/plugins/presence/codec.js": "d7498475",
 		"test/presence-client.test.js": "d7498475",
 		"test/presence-codec.test.js": "d7498475",
-		"src/internal/test-server-options.js": "d3b896cb",
+		"src/internal/test-server-options.js": "a9d2db31",
 		"src/websocket-option-keys.js": "d3b896cb",
-		"test/testing-startup-options.test.js": "d3b896cb"
+		"test/testing-startup-options.test.js": "a9d2db31"
 	},
 	"fileSections": {
 		"src/runtime/utils/hook-boundary.js": {
@@ -727,9 +727,9 @@
 			]
 		},
 		"src/testing.d.ts": {
-			"rev": "d3b896cb",
+			"rev": "a9d2db31",
 			"ranges": [
-				[13, 14, 13, 14]
+				[9, 21, 9, 24]
 			]
 		}
 	}

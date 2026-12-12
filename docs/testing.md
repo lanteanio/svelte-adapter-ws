@@ -17,10 +17,13 @@ Node error in `error.cause`. For an occupied port, check
 
 The server warns about unknown options and handler names, suggesting
 corrections such as `upgradeAdmission.maxConcurrent` for
-`upgradeAdmission.maxConcurent`. Invalid hooks and ports reject startup before
-binding. You can forward production WebSocket settings for validation.
-The harness checks `path` against the production routes. Use `wsPath` to
-set the test endpoint.
+`upgradeAdmission.maxConcurent`. Invalid ports and malformed static hooks
+reject startup before binding. When a getter or proxy supplies `message`,
+the server reads it only when dispatching a client message.
+
+You can forward production WebSocket settings for validation. The harness
+checks `workers.compute` and runs in the current process. It also checks
+`path` against the production routes. Use `wsPath` to set the test endpoint.
 
 Use `createTestServer<{ userId: string }>()` to type the data returned by
 `upgrade` and read by `ws.getUserData()`. Connection hooks have a request ID.

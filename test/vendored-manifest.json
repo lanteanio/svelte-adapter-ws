@@ -5839,7 +5839,13 @@
 		"file": "src/vite-dev-host.js"
 	},
 	{
-		"file": "test/testing-platform-types.test.js"
+		"file": "test/testing-platform-types.test.js",
+		"adaptations": [
+			{
+				"lead": "await createTestServer({ handler });",
+				"ours": "await createTestServer({ handler, workers: { compute: 1 } });\n// @ts-expect-error Worker counts must be numbers.\nawait createTestServer({ workers: { compute: '1' } });"
+			}
+		]
 	},
 	{
 		"file": "src/platform-contract-validation.js"
