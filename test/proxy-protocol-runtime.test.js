@@ -117,13 +117,13 @@ describe('PROXY protocol on the production transport', () => {
 		const rt = await boot({ PROXY_PROTOCOL: '1', TRUSTED_PROXIES: '127.0.0.1, 203.0.113.99, 10.0.0.2', ADDRESS_HEADER: 'x-forwarded-for', XFF_DEPTH: '2' });
 		expect(bodies(await exchange(rt, [Buffer.concat([frame(), get('X-Forwarded-For: 198.51.100.8, 10.0.0.2\r\n')])]))[0].ip).toBe('198.51.100.8');
 	});
-	it('accepts fragmented IPv6 metadata in native address spelling', async () => {
+	it('reports the canonical IPv6 address from fragmented metadata', async () => {
 		const rt = await boot({ PROXY_PROTOCOL: '1' });
 		const source = '2001:0db8:0000:0000:0000:0000:0000:0007';
 		const bytes = Buffer.concat([frame(source, { family: 0x21, length: 36 }), get()]);
 		const chunks = [...bytes.subarray(0, 52)].map((b) => Buffer.from([b]));
 		chunks.push(bytes.subarray(52));
-		expect(bodies(await exchange(rt, chunks))[0].ip).toBe(source);
+		expect(bodies(await exchange(rt, chunks))[0].ip).toBe('2001:db8::7');
 	});
 	it('consumes a LOCAL/UNSPEC frame without replacing the peer', async () => {
 		const rt = await boot({ PROXY_PROTOCOL: '1' });

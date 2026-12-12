@@ -8,6 +8,7 @@ import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId } from '../utils/request-id.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer } from '../runtime.js';
 import { DRAIN_ALLOWANCE, PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, assertResponseStatus } from './http-helpers.js';
+import { canonicalizeAddress } from '../utils/address.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
@@ -881,7 +882,7 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 				}
 				return resolveClientIp(remoteAddress, headers, directAddress);
 			}
-			: () => remoteAddress;
+			: () => canonicalizeAddress(remoteAddress);
 
 		// Per-request platform: same surface as the shared platform plus a unique
 		// requestId for structured logging. Object.create keeps live getters and

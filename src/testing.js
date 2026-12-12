@@ -20,6 +20,7 @@ import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
+import { canonicalizeAddress } from './runtime/utils/address.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { discardResponseBody, readResponseBytes } from './runtime/handler/response-body.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
@@ -217,8 +218,8 @@ const NODE_WS_OPEN = 1;
 const DEFAULT_MAX_BACKPRESSURE = 1024 * 1024;
 
 /** @param {string | undefined} ip */
-function stripMappedV4(ip) {
-	return String(ip || '127.0.0.1').replace(/^::ffff:/, '');
+function peerAddress(ip) {
+	return canonicalizeAddress(ip || '127.0.0.1');
 }
 
 function createNodeApp(host) {
@@ -348,14 +349,14 @@ function createNodeApp(host) {
 				return rawWs.bufferedAmount || 0;
 			},
 			getRemoteAddress() {
-				const ip = stripMappedV4(rawWs._socket?.remoteAddress);
+				const ip = peerAddress(rawWs._socket?.remoteAddress);
 				const parts = ip.split('.');
 				return parts.length === 4
 					? new Uint8Array(parts.map((n) => Number(n) & 0xff)).buffer
 					: new Uint8Array([127, 0, 0, 1]).buffer;
 			},
 			getRemoteAddressAsText() {
-				return enc.encode(stripMappedV4(rawWs._socket?.remoteAddress)).buffer;
+				return enc.encode(peerAddress(rawWs._socket?.remoteAddress)).buffer;
 			},
 			getRemotePort() { return rawWs._socket?.remotePort ?? 0; },
 			ping(message) {
@@ -475,7 +476,7 @@ function createNodeApp(host) {
 				return res;
 			},
 			getRemoteAddressAsText: () =>
-				new TextEncoder().encode(stripMappedV4(nodeReq.socket?.remoteAddress)).buffer,
+				new TextEncoder().encode(peerAddress(nodeReq.socket?.remoteAddress)).buffer,
 			end: (body) => {
 				if (aborted || ended) return res;
 				ended = true;
@@ -626,7 +627,7 @@ function createNodeApp(host) {
 			writeStatus: (s) => { statusCode = Number.parseInt(String(s), 10) || 500; return res; },
 			writeHeader: (name, value) => { pendingHeaders.push([String(name), String(value)]); return res; },
 			getRemoteAddressAsText: () =>
-				new TextEncoder().encode(stripMappedV4(nodeReq.socket?.remoteAddress)).buffer,
+				new TextEncoder().encode(peerAddress(nodeReq.socket?.remoteAddress)).buffer,
 			end: (body) => {
 				if (aborted || settled) return res;
 				settled = true;
@@ -4214,7 +4215,7 @@ export async function createTestServer(options = {}) {
 			};
 			const query = req.getQuery();
 			const url = query ? req.getUrl() + '?' + query : req.getUrl();
-			const rawIp = new TextDecoder().decode(res.getRemoteAddressAsText());
+			const clientIp = canonicalizeAddress(new TextDecoder().decode(res.getRemoteAddressAsText()));
 
 			const wsRequestId = resolveRequestId(headers['x-request-id']) || randomUuid();
 
@@ -4227,7 +4228,7 @@ export async function createTestServer(options = {}) {
 					if (fastPathAborted) return;
 					try {
 						res.cork(() => {
-							upgradeWithConnectionPermit({ remoteAddress: rawIp, [CARRY_REQUEST_ID]: wsRequestId });
+							upgradeWithConnectionPermit({ remoteAddress: clientIp, [CARRY_REQUEST_ID]: wsRequestId });
 						});
 						mUpgradeAdmittedT?.inc();
 					} finally {
@@ -4249,7 +4250,7 @@ export async function createTestServer(options = {}) {
 			// slot (releaseInFlight would never run).
 			let upgradeHookResult;
 			try {
-				upgradeHookResult = handler.upgrade({ headers, cookies, url, remoteAddress: rawIp, requestId: wsRequestId });
+				upgradeHookResult = handler.upgrade({ headers, cookies, url, remoteAddress: clientIp, requestId: wsRequestId });
 			} catch (err) {
 				upgradeHookResult = Promise.reject(err);
 			}
@@ -4292,7 +4293,7 @@ export async function createTestServer(options = {}) {
 						userData = result || {};
 					}
 					userData = copyUpgradeUserData(userData);
-					if (!userData.remoteAddress) userData.remoteAddress = rawIp;
+					if (!userData.remoteAddress) userData.remoteAddress = clientIp;
 					userData[CARRY_REQUEST_ID] = wsRequestId;
 					const pacingOutcome = admission.admit(() => {
 						if (aborted) { releaseInFlight(); return; }

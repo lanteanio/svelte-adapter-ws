@@ -2713,6 +2713,14 @@
 			{
 				"lead": "\t\t\t\tws.on('message', (raw, isBinary) => {\n\t\t\t\t\tdispatchMessage(raw, isBinary).catch(err => {\n\t\t\t\t\t\ttry { server.config.logger.error('[adapter-ws] WebSocket message dispatch failed: ' + diagnosticError(err).message); } catch {}\n\t\t\t\t\t\ttry { ws.close(1011, 'Message handler error'); } catch {}\n\t\t\t\t\t});\n\t\t\t\t});\n",
 				"ours": "\t\t\t\tws.on('message', (raw, isBinary) => {\n\t\t\t\t\tdispatchMessage(raw, isBinary).catch(error => containMessageWorkFailure(wrapped, error));\n\t\t\t\t});\n"
+			},
+			{
+				"lead": "import { installAttribution } from './runtime/utils/attribution.js';\nimport { authRequestBody, refuseUnreadBody } from './vite-request-body.js';\n",
+				"ours": "import { installAttribution } from './runtime/utils/attribution.js';\nimport { canonicalizeAddress } from './runtime/utils/address.js';\nimport { authRequestBody, refuseUnreadBody } from './vite-request-body.js';\n"
+			},
+			{
+				"lead": "\n\t\t\t/** @type {typeof import('ws').WebSocketServer} */\n",
+				"ours": "\n\t\t\t// One client, one address, spelled as production reports it. Node\n\t\t\t// prints an IPv4 client of a dual-stack listener as `::ffff:a.b.c.d`\n\t\t\t// where production reports `a.b.c.d`, so the peer address is\n\t\t\t// canonicalized once per connection, on the socket every reader takes\n\t\t\t// it from: SvelteKit's dev `getClientAddress()` answers\n\t\t\t// `req.socket.remoteAddress`, and so do the authenticate and upgrade\n\t\t\t// paths below. A TLS listener hands requests the socket of its\n\t\t\t// `secureConnection` event, not the raw one.\n\t\t\tconst canonicalPeerAddress = (socket) => {\n\t\t\t\tconst address = socket.remoteAddress;\n\t\t\t\tconst canonical = canonicalizeAddress(address);\n\t\t\t\tif (canonical !== address) {\n\t\t\t\t\tObject.defineProperty(socket, 'remoteAddress', { configurable: true, enumerable: true, value: canonical });\n\t\t\t\t}\n\t\t\t};\n\t\t\tserver.httpServer.on('connection', canonicalPeerAddress);\n\t\t\tserver.httpServer.on('secureConnection', canonicalPeerAddress);\n\n\t\t\t/** @type {typeof import('ws').WebSocketServer} */\n"
 			}
 		]
 	},
@@ -3474,6 +3482,10 @@
 			{
 				"lead": "\n\tdeliveryauth: {\n",
 				"ours": "\n\tauthFraction: {\n\t\tout: 'build-auth-fraction',\n\t\thandler: null,\n\t\twebsocket: {\n\t\t\tallowedOrigins: 'same-origin',\n\t\t\tupgradeRateLimit: 100,\n\t\t\tauthPathRateLimit: 1,\n\t\t\tauthPathRateLimitWindow: 1.5\n\t\t}\n\t},\n\tbodybudget: {\n\t\tout: 'build-body-budget',\n\t\thandler: './src/hooks.ws.body-budget.js',\n\t\t// A fixed origin list, so the auth path has an origin refusal to exercise.\n\t\twebsocket: { allowedOrigins: ['http://allowed.test'], authPathRateLimit: 0, upgradeRateLimit: 100 },\n\t\tbodyLimits: [\n\t\t\t{ path: '/body-budget/small', bytes: 3 * 1024 * 1024 },\n\t\t\t{ path: '/body-budget/large', prefix: true, bytes: 16 * 1024 * 1024 },\n\t\t\t{ path: '/body-budget/large/capped', bytes: 256 * 1024 },\n\t\t\t{ path: '/body-budget/star*/path', bytes: 5 },\n\t\t\t{ path: '/body-budget/method', methods: ['POST'], bytes: 10 },\n\t\t\t{ path: '/body-budget/zero', bytes: 0 },\n\t\t\t{ path: '/__ws/auth', bytes: 1024 },\n\t\t\t{ path: '/__realtime', prefix: true, bytes: 1024 }\n\t\t]\n\t},\n\tdeliveryauth: {\n"
+			},
+			{
+				"lead": "\t\t\tauthPathRateLimitWindow: 1.5\n\t\t}\n\t},\n",
+				"ours": "\t\t\tauthPathRateLimitWindow: 1.5\n\t\t}\n\t},\n\tclientaddress: {\n\t\tout: 'build-client-address',\n\t\thandler: './src/hooks.ws.client-address.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n"
 			}
 		]
 	},
@@ -3606,6 +3618,14 @@
 			{
 				"lead": "\t{ env: 'SSL_KEY', read: (c) => c.ssl_key, expect: (raw) => raw },\n",
 				"ours": "\t{ env: 'SSL_KEY', read: (c) => c.ssl_key, expect: (raw) => raw },\n\t{ env: 'SSL_CIPHER_POLICY', read: (c) => c.ssl_cipher_policy, expect: (raw) => raw ?? 'aead' },\n"
+			},
+			{
+				"lead": " *\n * @param {{ variant?: string, env?: Record<string, string|undefined> }} [opts]\n * @returns {Promise<{ port: number, wsUrl: string, httpUrl: string, handler: any, stop: () => Promise<void> }>}\n */\nexport async function startRealRuntime({ variant = 'default', env = {} } = {}) {\n\tconst built = buildFixtureOnce(variant);\n",
+				"ours": " *\n * @param {{ variant?: string, env?: Record<string, string|undefined>, host?: string }} [opts]\n * @returns {Promise<{ port: number, wsUrl: string, httpUrl: string, handler: any, stop: () => Promise<void> }>}\n */\nexport async function startRealRuntime({ variant = 'default', env = {}, host = '127.0.0.1' } = {}) {\n\tconst built = buildFixtureOnce(variant);\n"
+			},
+			{
+				"lead": "\tconst port = await freePort();\n\tawait handler.start('127.0.0.1', port);\n\n",
+				"ours": "\tconst port = await freePort();\n\tawait handler.start(host, port);\n\n"
 			}
 		]
 	},
@@ -6049,5 +6069,14 @@
 				"ours": "\t\t\texpect(block, `could not locate enclosing block for ${idName} = setIntervalTimer(...)`).toBeTruthy();\n\t\t\tconst stmtIdx = block.body.findIndex(assignsTimer);\n\t\t\texpect(\n"
 			}
 		]
+	},
+	{
+		"file": "test/client-address-real.test.js"
+	},
+	{
+		"file": "test/fixture/src/routes/client-address/+server.js"
+	},
+	{
+		"file": "test/fixture/src/hooks.ws.client-address.js"
 	}
 ]

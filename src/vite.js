@@ -44,6 +44,7 @@ import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metri
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { installAttribution } from './runtime/utils/attribution.js';
+import { canonicalizeAddress } from './runtime/utils/address.js';
 import { authRequestBody, refuseUnreadBody } from './vite-request-body.js';
 import { bodylessLength, declaresBody } from './runtime/handler/http-helpers.js';
 import { discardResponseBody, readResponseBytes } from './runtime/handler/response-body.js';
@@ -2642,6 +2643,24 @@ export default function uws(options = {}) {
 				);
 				return;
 			}
+
+			// One client, one address, spelled as production reports it. Node
+			// prints an IPv4 client of a dual-stack listener as `::ffff:a.b.c.d`
+			// where production reports `a.b.c.d`, so the peer address is
+			// canonicalized once per connection, on the socket every reader takes
+			// it from: SvelteKit's dev `getClientAddress()` answers
+			// `req.socket.remoteAddress`, and so do the authenticate and upgrade
+			// paths below. A TLS listener hands requests the socket of its
+			// `secureConnection` event, not the raw one.
+			const canonicalPeerAddress = (socket) => {
+				const address = socket.remoteAddress;
+				const canonical = canonicalizeAddress(address);
+				if (canonical !== address) {
+					Object.defineProperty(socket, 'remoteAddress', { configurable: true, enumerable: true, value: canonical });
+				}
+			};
+			server.httpServer.on('connection', canonicalPeerAddress);
+			server.httpServer.on('secureConnection', canonicalPeerAddress);
 
 			/** @type {typeof import('ws').WebSocketServer} */
 			let WebSocketServer;

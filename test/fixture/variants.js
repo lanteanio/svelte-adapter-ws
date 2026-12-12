@@ -57,6 +57,11 @@ export const FIXTURE_VARIANTS = {
 			authPathRateLimitWindow: 1.5
 		}
 	},
+	clientaddress: {
+		out: 'build-client-address',
+		handler: './src/hooks.ws.client-address.js',
+		websocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }
+	},
 	bodybudget: {
 		out: 'build-body-budget',
 		handler: './src/hooks.ws.body-budget.js',

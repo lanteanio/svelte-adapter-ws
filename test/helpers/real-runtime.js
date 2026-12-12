@@ -279,10 +279,10 @@ export function freePort() {
  * Env must be applied BEFORE the built handler is imported - the runtime reads
  * it at module eval - which is why this helper sets it rather than the caller.
  *
- * @param {{ variant?: string, env?: Record<string, string|undefined> }} [opts]
+ * @param {{ variant?: string, env?: Record<string, string|undefined>, host?: string }} [opts]
  * @returns {Promise<{ port: number, wsUrl: string, httpUrl: string, handler: any, stop: () => Promise<void> }>}
  */
-export async function startRealRuntime({ variant = 'default', env = {} } = {}) {
+export async function startRealRuntime({ variant = 'default', env = {}, host = '127.0.0.1' } = {}) {
 	const built = buildFixtureOnce(variant);
 	if (!built) throw new Error(`fixture variant "${variant}" failed to build`);
 
@@ -369,7 +369,7 @@ export async function startRealRuntime({ variant = 'default', env = {} } = {}) {
 	}
 
 	const port = await freePort();
-	await handler.start('127.0.0.1', port);
+	await handler.start(host, port);
 
 	const runtime = {
 		port,

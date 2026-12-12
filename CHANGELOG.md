@@ -312,6 +312,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- SSR `getClientAddress()`, authentication, upgrades and the default
+  `userData.remoteAddress` now report the same client IP in production,
+  in `vite dev` and on the test server wherever those APIs are available.
+  IPv4-mapped IPv6 becomes a dotted quad and IPv6 uses RFC 5952 short form.
+  Update stored keys and allowlists that use older spellings, for example
+  `::ffff:127.0.0.1` becomes `127.0.0.1` on a dual-stack listener.
+
 - Ordinary JSON publishes make one authorization check before selecting the
   inline unarmed path or armed helpers with scoped cleanup. Per-recipient
   checks remain live if a policy arrives during a walk, and socket writes reuse

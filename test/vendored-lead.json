@@ -461,6 +461,9 @@
 		"src/vite-request-body.js": "5f1088d7",
 		"test/vite-dev-request-shape.test.js": "5f1088d7",
 		"test/fixture/src/hooks.ws.body-budget.js": "65f7aceb",
-		"test/cluster-posture-timer-unref.test.js": "ccc25307"
+		"test/cluster-posture-timer-unref.test.js": "ccc25307",
+		"test/client-address-real.test.js": "3781a4bd",
+		"test/fixture/src/routes/client-address/+server.js": "41f03f33",
+		"test/fixture/src/hooks.ws.client-address.js": "41f03f33"
 	}
 }

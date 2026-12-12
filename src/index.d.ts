@@ -1890,7 +1890,7 @@ export interface UpgradeContext {
 	cookies: Record<string, string>;
 	/** The request URL path, including query string if present (e.g. '/ws?token=abc'). */
 	url: string;
-	/** Remote IP address. */
+	/** Canonical client IP. Mapped IPv4 uses dotted decimal and IPv6 uses RFC 5952. */
 	remoteAddress: string;
 	/**
 	 * Per-connection correlation id. Reads `X-Request-ID` from the upgrade
@@ -1921,7 +1921,7 @@ export interface AuthenticateContext {
 	cookies: AuthenticateCookies;
 	/** The request URL path, including query string if present. */
 	url: string;
-	/** Remote IP address (honoring `ADDRESS_HEADER` / `XFF_DEPTH`). */
+	/** Canonical client IP, as in the upgrade hook. Honors `ADDRESS_HEADER` and `XFF_DEPTH`. */
 	remoteAddress: string;
 	/** Shorthand for returning `remoteAddress`. Matches the SvelteKit event shape. */
 	getClientAddress: () => string;
