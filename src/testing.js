@@ -4686,7 +4686,10 @@ export async function createTestServer(options = {}) {
 			connectionWaiters = [];
 		},
 
-		async message(ws, message, isBinary) {
+		async message(ws, raw, isBinary) {
+			// The in-memory transport delivers an ArrayBuffer. Use the same byte
+			// view and UTF-8 conversion for control frames as a live socket.
+			const message = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
 			bumpInT(ws, message);
 			// Binary ingress (client->server 0x03), mirroring the production
 			// handler: an ingress-capable connection's id-addressed binary frames
