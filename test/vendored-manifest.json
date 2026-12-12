@@ -5689,5 +5689,8 @@
 				"ours": "// ws server (createTestServer)"
 			}
 		]
+	},
+	{
+		"file": "src/plugins/crdt/decode.js"
 	}
 ]
