@@ -9,17 +9,17 @@ it('drops plugin spelling suggestions only from production browser builds', asyn
 		['no Vite environment', {}, true]
 	]) {
 		const result = await build({
-		stdin: { contents, resolveDir: process.cwd(), loader: 'js' },
-		bundle: true,
-		minifySyntax: true,
-		minifyWhitespace: true,
-		define,
-		format: 'esm',
-		platform: 'browser',
-		external: ['svelte', 'svelte/*'],
-		write: false
-	});
-	const bundle = result.outputFiles[0];
+			stdin: { contents, resolveDir: process.cwd(), loader: 'js' },
+			bundle: true,
+			minifySyntax: true,
+			minifyWhitespace: true,
+			define,
+			format: 'esm',
+			platform: 'browser',
+			external: ['svelte', 'svelte/*'],
+			write: false
+		});
+		const bundle = result.outputFiles[0];
 		expect(bundle.text, name).toContain('unknown ');
 		expect(bundle.text.includes('did you mean'), name).toBe(hasSuggestion);
 		expect(bundle.text.includes('suggestOptionKey'), name).toBe(hasSuggestion);

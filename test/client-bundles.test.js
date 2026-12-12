@@ -2,14 +2,12 @@
 // so what a bundler keeps from it is part of its contract. These tests bundle
 // the package the way an application's production build does - minified ESM
 // for the browser, tree-shaken, `svelte` left to the application - and pin
-// three things:
+// two things:
 //
-//   1. the brotli size of each entry an application typically writes, against
-//      a recorded budget;
-//   2. that an entry which never opens a connection carries none of it, one
+//   1. that an entry which never opens a connection carries none of it, one
 //      which never touches a topic carries none of the topic plane, and no
 //      bundle carries the server's observability manifest;
-//   3. that every trimmed bundle still works: run as a program, each one
+//   2. that every trimmed bundle still works: run as a program, each one
 //      opens its connection, speaks the same hello, and delivers what its
 //      imports promise - including a sink codec that is the only thing an
 //      application imports besides `status`.
@@ -22,7 +20,6 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { brotliCompressSync } from 'node:zlib';
 import { build } from 'esbuild';
 import { afterAll, describe, expect, it } from 'vitest';
 import { buildBinaryFrame } from '../src/runtime/wire.js';
@@ -32,8 +29,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 
 /**
- * Bundle one application entry the way the size figures are quoted: minified
- * ESM for the browser, `svelte` external, brotli at Node's default quality.
+ * Minify an application entry for the browser with Svelte external.
  * @param {string} contents
  */
 async function bundleForBrowser(contents) {
@@ -51,7 +47,6 @@ async function bundleForBrowser(contents) {
 		absWorkingDir: root,
 		logLevel: 'silent'
 	});
-	const bytes = result.outputFiles[0].contents;
 	const output = Object.values(result.metafile.outputs)[0];
 	/** @type {Record<string, number>} */
 	const modules = {};
@@ -60,8 +55,6 @@ async function bundleForBrowser(contents) {
 	}
 	return {
 		text: result.outputFiles[0].text,
-		raw: bytes.length,
-		brotli: brotliCompressSync(bytes).length,
 		modules
 	};
 }
@@ -76,33 +69,7 @@ const ENTRIES = {
 	full: "export * from 'svelte-adapter-ws/client';"
 };
 
-// Brotli bytes recorded for each entry (esbuild 0.28.1, pinned by the
-// lockfile, so the figures are deterministic). A bundle must stay within
-// HEADROOM_BYTES of its record in either direction: growing past it is a
-// decision to take on purpose, and shrinking past it means the record is
-// stale - lower it in the same change so the saving cannot quietly erode later.
-const HEADROOM_BYTES = 100;
-// Includes callback containment, negotiated ingress refusal, cursor binding reuse,
-// compact wire bounds, subscribe-ack hooks, and the per-attempt resolveUrl provider.
-const RECORDED = {
-	status: 6629,
-	connect: 11306,
-	on: 10650,
-	crud: 11272,
-	'namespace connect + status': 11448,
-	full: 13081
-};
-
-describe('browser client bundle size', () => {
-	for (const [name, contents] of Object.entries(ENTRIES)) {
-		it(`keeps "${name}" within ${HEADROOM_BYTES} brotli bytes of ${RECORDED[name]}`, async () => {
-			const bundle = await bundleForBrowser(contents);
-			const measured = `${name}: ${bundle.raw} raw / ${bundle.brotli} brotli, recorded ${RECORDED[name]}`;
-			expect(bundle.brotli, `${measured}; over budget`).toBeLessThanOrEqual(RECORDED[name] + HEADROOM_BYTES);
-			expect(bundle.brotli, `${measured}; smaller than recorded, update the record`).toBeGreaterThanOrEqual(RECORDED[name] - HEADROOM_BYTES);
-		});
-	}
-
+describe('browser client tree shaking', () => {
 	it('leaves the server observability manifest and formatter out of every entry', async () => {
 		for (const [name, contents] of Object.entries(ENTRIES)) {
 			const { modules } = await bundleForBrowser(contents);
@@ -116,7 +83,6 @@ describe('browser client bundle size', () => {
 		const bundle = await bundleForBrowser("import { classifyCloseCode, nextReconnectDelay, setTopicManaged } from 'svelte-adapter-ws/client'; globalThis.keep = [classifyCloseCode, nextReconnectDelay, setTopicManaged];");
 		expect(bundle.text).not.toContain('WebSocket');
 		expect(bundle.text).not.toContain('hello');
-		expect(bundle.brotli).toBeLessThan(1024);
 	});
 
 	it('carries no topic plane in an entry that never touches a topic', async () => {

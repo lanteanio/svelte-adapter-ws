@@ -9,6 +9,7 @@ const { jobs } = parse(read('.github/workflows/ci.yml'));
 const floor = Number(pkg.engines.node.match(/\d+/)[0]);
 const nodes = jobs.test.strategy.matrix.node;
 const linux = nodes.filter(version => version.endsWith('.x'));
+
 describe('supported runtime and application CI', () => {
 	it('runs the suite on a pinned patch of the oldest supported major and on each rolling Node line', () => {
 		const majors = linux.map(version => parseInt(version, 10));
