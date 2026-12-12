@@ -473,6 +473,7 @@
 		"test/static-assets-symlink-security.test.js": "1adc5db1",
 		"test/ssr-compression-etag.test.js": "1adc5db1",
 		"test/forward-extensibility.test.js": "7ceb53c7",
-		"src/runtime/utils/caps.js": "7ceb53c7"
+		"src/runtime/utils/caps.js": "7ceb53c7",
+		"src/vite.js": "77737b74"
 	}
 }
