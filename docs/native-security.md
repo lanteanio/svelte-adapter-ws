@@ -4,6 +4,8 @@
 1.2 accepts ECDHE suites with AES-GCM or ChaCha20-Poly1305 for RSA and ECDSA
 certificates. TLS 1.3 keeps Node's cipher selection. The same policy applies
 at boot and after SNI certificate renewal, including all reuseport workers.
+For TLS 1.2, both policies use the first compatible suite in the client offer
+and refuse client-initiated renegotiation.
 A client without an SNI match keeps the boot certificate until restart.
 
 Clients that only offer CBC or static-RSA TLS 1.2 suites need an updated

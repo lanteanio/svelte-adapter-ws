@@ -8,6 +8,7 @@
 import { spawn } from 'node:child_process';
 import { Worker } from 'node:worker_threads';
 import net from 'node:net';
+import tls from 'node:tls';
 import http from 'node:http';
 import https from 'node:https';
 import { symlinkSync, rmdirSync, unlinkSync } from 'node:fs';
@@ -221,6 +222,45 @@ describe('TLS cipher policy at process startup', () => {
 		expect(run.out()).not.toContain('Primary thread starting');
 	});
 });
+
+it.each([
+	['wrong', 0, 'WORKERS'],
+	['1', 1, 'COMPUTE']
+])('validates cluster size %s and compute %i before cipher policy', async (workers, compute, code) => {
+	const run = spawnPayload({ CLUSTER_WORKERS: workers, SSL_CIPHER_POLICY: 'wrong' },
+		{ replace: { WORKERS_CONFIG: JSON.stringify({ compute }) } });
+	expect(await run.exited).toBe(1);
+	expect(run.err()).toContain('ADAPTER-ERR-CLUSTER-CONFIG-' + code);
+	expect(run.err()).not.toContain('ADAPTER-ERR-TLS-CIPHER-POLICY');
+});
+
+it.each(['aead', 'compatibility'])('uses client TLS 1.2 preference and refuses renegotiation under %s', async (policy) => {
+	const port = await freePort();
+	const run = spawnPayload({
+		CLUSTER_WORKERS: '', HOST: '127.0.0.1', PORT: String(port), SSL_CIPHER_POLICY: policy,
+		SSL_CERT: fileURLToPath(new URL('./fixtures/tls/localhost.crt', import.meta.url)),
+		SSL_KEY: fileURLToPath(new URL('./fixtures/tls/localhost.key', import.meta.url)), SSL_WATCH: '0'
+	});
+	await run.waitFor(/Listening on https/);
+	const suites = ['ECDHE-RSA-AES128-GCM-SHA256', 'ECDHE-RSA-AES256-GCM-SHA384'];
+	for (const order of [suites, [...suites].reverse()]) {
+		expect((await requestTls12(port, order.join(':'))).negotiated).toBe(order[0]);
+	}
+	const socket = tls.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, maxVersion: 'TLSv1.2' });
+	try {
+		const refusal = await new Promise((resolve, reject) => {
+			socket.setTimeout(3000, () => reject(new Error('renegotiation timed out')));
+			socket.once('error', resolve);
+			socket.once('secureConnect', () => socket.renegotiate({}, (err) => {
+				if (err) resolve(err);
+				else reject(new Error('server accepted TLS renegotiation'));
+			}));
+		});
+		expect(refusal.code).toBe('ERR_SSL_NO_RENEGOTIATION');
+	} finally {
+		socket.destroy();
+	}
+}, 30000);
 
 function requestTls12(port, cipher) {
 	return new Promise((resolve, reject) => {

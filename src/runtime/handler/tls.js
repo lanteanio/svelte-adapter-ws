@@ -13,7 +13,7 @@ import https from 'node:https';
 import fs from 'node:fs';
 import tls from 'node:tls';
 import { isMainThread } from 'node:worker_threads';
-import { X509Certificate } from 'node:crypto';
+import { constants, X509Certificate } from 'node:crypto';
 import {
 	ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts
 } from './config.js';
@@ -40,7 +40,7 @@ const TLS_WATCH_LOST = 'the certificate directory watch stopped, so no further r
  * @returns {import('node:tls').SecureContextOptions}
  */
 function readTlsContextOptions(options) {
-	const context = { cert: fs.readFileSync(options.cert_file_name), key: fs.readFileSync(options.key_file_name) };
+	const context = { secureOptions: constants.SSL_OP_NO_RENEGOTIATION, cert: fs.readFileSync(options.cert_file_name), key: fs.readFileSync(options.key_file_name) };
 	return options.ssl_ciphers === undefined ? context : { ...context, ciphers: options.ssl_ciphers };
 }
 
@@ -64,6 +64,7 @@ export function createTlsServer(handleRequest, shouldUpgradeCallback) {
 
 	const server = https.createServer({
 		...baseOptions,
+		honorCipherOrder: false,
 		shouldUpgradeCallback,
 		// The listener refuses a request without a Host itself, in its turn.
 		requireHostHeader: false,

@@ -306,7 +306,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SSL_CIPHER_POLICY` defaults to `aead` on native HTTPS and WSS listeners,
   including cluster workers and renewed SNI contexts. TLS 1.2 requires ECDHE
   with AES-GCM or ChaCha20-Poly1305. `compatibility` restores Node's default
-  cipher selection. An empty or unknown value stops startup with
+  suite list. Both policies follow client preference for compatible TLS 1.2
+  suites and refuse renegotiation. An empty or unknown value stops startup with
   `ADAPTER-ERR-TLS-CIPHER-POLICY`, including when TLS is disabled or the
   cluster primary's initialization hook sets the value.
 

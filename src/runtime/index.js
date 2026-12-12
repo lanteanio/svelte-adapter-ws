@@ -170,7 +170,7 @@ function validateTlsCipherPolicy() {
 	}
 }
 
-if (isMainThread) validateTlsCipherPolicy();
+if (isMainThread && !is_primary) validateTlsCipherPolicy();
 
 if (is_primary) {
 	// ── Primary thread: spawn workers, coordinate shutdown ──
@@ -262,6 +262,7 @@ if (is_primary) {
 			`${compute_count}) must be less than the total worker count (${num}).`));
 		process.exit(1);
 	}
+	validateTlsCipherPolicy();
 	const io_count = num - compute_count;
 
 	// The only cluster mode this runtime has is reuseport: every io worker
