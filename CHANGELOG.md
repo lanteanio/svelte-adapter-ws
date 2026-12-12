@@ -553,6 +553,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WebSocket option errors identify the rejected option without serializing
+  its contents, including circular objects and bigints.
+
 - Production SSR builds retain spelling suggestions for unknown plugin
   options. Production browser bundles omit the suggestion code.
 

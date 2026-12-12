@@ -237,7 +237,17 @@
 		"file": "src/client.js"
 	},
 	{
-		"file": "src/config-guards.js"
+		"file": "src/config-guards.js",
+		"adaptations": [
+			{
+				"lead": "\tassertIdleTimeout(bag?.idleTimeout, surfaceFor('idleTimeout'));\n",
+				"ours": ""
+			},
+			{
+				"lead": "\n/** Validate the seconds accepted by native WebSocket route registration.\n * @param {number | null | undefined} value\n * @param {string} surface\n */\nexport function assertIdleTimeout(value, surface) {\n\tif (value == null || value === 0) return;\n\tif (!Number.isInteger(value) || value < 8 || value > 960) {\n\t\tthrow new RangeError(surface + ' must be a number: 0 to disable the idle timeout, or whole seconds from 8 through 960 inclusive.');\n\t}\n}\n",
+				"ours": ""
+			}
+		]
 	},
 	{
 		"file": "src/connection.d.ts"
@@ -6177,5 +6187,8 @@
 	},
 	{
 		"file": "test/wire-noseq-negotiation.test.js"
+	},
+	{
+		"file": "src/runtime/utils/option-values.js"
 	}
 ]
