@@ -753,7 +753,8 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	const encodes = wire && !wire.state && isWireVersion(version) && (capable || excludeWs !== null);
 	let payload = !encodes ? null : isRelay ? relayEncoding.stateless(wire, event, data, topic)
 		: prepared?.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
-	const capturedBody = prepared ? prepared.body : preparedBatchBody(options);
+	const capturedBody = prepared ? prepared.body :
+		deliveryAuthorizationArmed || isRelay ? preparedBatchBody(options) : undefined;
 	const lazy = prepared ? capturedBody === null
 		: capturedBody == null && !relayed && resumeBuffers.size === 0 && capable &&
 			(wire.state ? isRelay && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size
