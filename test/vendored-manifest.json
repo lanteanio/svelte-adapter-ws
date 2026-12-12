@@ -2103,6 +2103,34 @@
 			{
 				"lead": "\t\t\t\t// location the structured record deliberately bounds away.\n\t\t\t\tconsole.error(`[adapter-uws] handler ${phase} error detail:`, err);\n\t\t\t});\n",
 				"ours": "\t\t\t\t// location the structured record deliberately bounds away.\n\t\t\t\tconsole.error(`[adapter-ws] handler ${phase} error detail:`, err);\n\t\t\t});\n"
+			},
+			{
+				"lead": "import { isSet } from 'node:util/types';\nimport { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';\n",
+				"ours": "import { serverModuleEntry, serverModuleOptions } from './server-module.js';\nimport { isSet } from 'node:util/types';\nimport { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';\n"
+			},
+			{
+				"lead": "\t * @param {string} root\n\t * @param {{ plugins?: Array<any> } | null | undefined} resolved\n\t * @returns {Promise<{ handler: string | null, metrics: string | null, path: string | null, authPath: string | null, bodyLimits: Array<any>, envPrefix: string, from: string | null, configName: string | null }>}\n\t */\n\tasync function adapterHandlerOption(root, resolved) {\n",
+				"ours": "\t * @param {string} root\n\t * @param {{ plugins?: Array<any> } | null | undefined} resolved\n\t * @returns {Promise<{ serverModules?: Record<string, string>, handler: string | null, metrics: string | null, path: string | null, authPath: string | null, bodyLimits: Array<any>, envPrefix: string, from: string | null, configName: string | null }>}\n\t */\n\tasync function adapterHandlerOption(root, resolved) {\n"
+			},
+			{
+				"lead": "\t\t\tconst metrics = adapter.websocketMetrics;\n\t\t\treturn {\n\t\t\t\thandler: typeof handler === 'string' && handler ? handler : null,\n\t\t\t\tmetrics: typeof metrics === 'string' && metrics ? metrics : null,\n",
+				"ours": "\t\t\tconst metrics = adapter.websocketMetrics;\n\t\t\treturn {\n\t\t\t\tserverModules: adapter.serverModules,\n\t\t\t\thandler: typeof handler === 'string' && handler ? handler : null,\n\t\t\t\tmetrics: typeof metrics === 'string' && metrics ? metrics : null,\n"
+			},
+			{
+				"lead": "\t\t\t\tconst metrics = adapter.websocketMetrics;\n\t\t\t\treturn {\n\t\t\t\t\thandler: typeof handler === 'string' && handler ? handler : null,\n\t\t\t\t\tmetrics: typeof metrics === 'string' && metrics ? metrics : null,\n",
+				"ours": "\t\t\t\tconst metrics = adapter.websocketMetrics;\n\t\t\t\treturn {\n\t\t\t\t\tserverModules: adapter.serverModules,\n\t\t\t\t\thandler: typeof handler === 'string' && handler ? handler : null,\n\t\t\t\t\tmetrics: typeof metrics === 'string' && metrics ? metrics : null,\n"
+			},
+			{
+				"lead": "\tlet ssrHandler = /** @type {{ path: string, from: string } | null} */ (null);\n\tlet ssrRoot = '';\n\t// The adapter's `websocket.metrics` module, resolved for the SSR build. Kept\n\t// beside ssrHandler because the two ride the same mechanism: emitted as a\n\t// chunk of the app's own Rollup pass, so modules shared with routes dedupe\n\t// into `chunks/` and the registry is ONE instance per module graph (one per\n\t// cluster worker; workers each evaluate their own graph). Bundling it\n\t// separately (the adapter's esbuild fallback) instantiates the module a\n\t// second time in any graph that also imports it: adapter counters land on\n\t// one copy while an app-graph import reads the other, and module-level side\n\t// effects run once per copy.\n\tlet ssrMetrics = /** @type {{ path: string, source: string, from: string } | null} */ (null);\n\t// Rollup virtual-module id for the emitted registry entry. The entry cannot\n\t// be the user's module itself: its default export must be the NORMALIZED\n\t// registry (`default` / `metrics` / `registry`, whichever the app exported),\n\t// so a wrapper module does the pick and the user's module stays a plain\n\t// import that Rollup can dedupe with the routes.\n\tconst METRICS_REGISTRY_ENTRY_ID = '\\0adapter-uws:metrics-registry-entry';\n\n\treturn {\n",
+				"ours": "\tlet ssrHandler = /** @type {{ path: string, from: string } | null} */ (null);\n\tlet ssrRoot = '';\n\t// Separate server entries participate in Vite's SSR graph. In particular,\n\t// routes that import the registry and platform.metrics share one instance.\n\tconst ssrModules = new Map();\n\n\treturn {\n"
+			},
+			{
+				"lead": "\t\t\t\tuseAdapterPaths(adapterOption);\n\t\t\t\tssrHandler = await discoverHandler(ssrRoot, resolved, adapterOption);\n\t\t\t\t// Resolved from the process cwd, NOT the Vite root, for the same\n\t\t\t\t// reason as the handler above: the adapter's esbuild fallback\n\t\t\t\t// resolves `websocket.metrics` with path.resolve() from cwd, and the\n\t\t\t\t// two sides must name the same file or the adapter's origin check\n\t\t\t\t// reports a mismatch for the module the plugin actually bundled.\n\t\t\t\tssrMetrics = adapterOption.metrics\n\t\t\t\t\t? {\n\t\t\t\t\t\tpath: path.resolve(adapterOption.metrics),\n\t\t\t\t\t\tsource: adapterOption.metrics,\n\t\t\t\t\t\tfrom: `websocket.metrics in ${adapterOption.configName ?? 'SvelteKit config'}`\n\t\t\t\t\t}\n\t\t\t\t\t: null;\n\t\t\t}\n\t\t},\n\t\tresolveId(id) {\n\t\t\tif (id === METRICS_REGISTRY_ENTRY_ID) return id;\n\t\t},\n\t\tload(id) {\n\t\t\tif (id !== METRICS_REGISTRY_ENTRY_ID || !ssrMetrics) return;\n\t\t\t// The same normalization the adapter's esbuild fallback generates:\n\t\t\t// accept `default`, `metrics`, or `registry` exports. Read through a\n\t\t\t// function so Rollup does not statically bind the export names the\n\t\t\t// user's module happens not to have and warn about each one.\n\t\t\treturn (\n\t\t\t\t`import * as m from ${JSON.stringify(ssrMetrics.path)};\\n` +\n\t\t\t\t'const pick = (ns) => ns.default ?? ns.metrics ?? ns.registry ?? null;\\n' +\n\t\t\t\t'export default pick(m);\\n'\n\t\t\t);\n\t\t},\n\t\tbuildStart() {\n",
+				"ours": "\t\t\t\tuseAdapterPaths(adapterOption);\n\t\t\t\tssrHandler = await discoverHandler(ssrRoot, resolved, adapterOption);\n\t\t\t\tssrModules.clear();\n\t\t\t\tfor (const [name, option] of Object.entries({ 'metrics-registry': 'websocket.metrics', ...serverModuleOptions })) {\n\t\t\t\t\tconst source = name === 'metrics-registry' ? adapterOption.metrics : adapterOption.serverModules?.[name];\n\t\t\t\t\tif (typeof source !== 'string' || !source) continue;\n\t\t\t\t\tconst absolute = path.resolve(source);\n\t\t\t\t\tconst from = `${option} in ${adapterOption.configName ?? 'SvelteKit config'}`;\n\t\t\t\t\tssrModules.set(`\\0adapter-uws:${name}-entry`, { name, source, absolute, from });\n\t\t\t\t}\n\t\t\t}\n\t\t},\n\t\tresolveId(id) {\n\t\t\tif (ssrModules.has(id)) return id;\n\t\t},\n\t\tload(id) {\n\t\t\tconst entry = ssrModules.get(id);\n\t\t\tif (entry) return serverModuleEntry(entry.name, entry.absolute);\n\t\t},\n\t\tbuildStart() {\n"
+			},
+			{
+				"lead": "\t\t\t// into the ws-handler bundle.\n\t\t\tif (this.environment?.name && this.environment.name !== 'ssr') return;\n\t\t\t// The metrics registry rides the same mechanism, and sharing is the\n\t\t\t// POINT here rather than a nicety: emitted into the app's own Rollup\n\t\t\t// pass, the user's registry module dedupes into `chunks/` with every\n\t\t\t// route that imports it, so `platform.metrics` and an app-graph\n\t\t\t// import read ONE instance. The adapter's standalone esbuild fallback\n\t\t\t// instantiates the module a second time by construction.\n\t\t\tif (ssrMetrics) {\n\t\t\t\tif (!existsSync(ssrMetrics.path)) {\n\t\t\t\t\tthrow new Error(\n\t\t\t\t\t\t`[adapter-ws] websocket.metrics names '${ssrMetrics.source}', which does not exist ` +\n\t\t\t\t\t\t`(resolved from the process working directory to ${ssrMetrics.path}; the option ` +\n\t\t\t\t\t\t'must name the registry file exactly, including its extension).'\n\t\t\t\t\t);\n\t\t\t\t}\n\t\t\t\tthis.emitFile({\n\t\t\t\t\ttype: 'chunk',\n\t\t\t\t\tid: METRICS_REGISTRY_ENTRY_ID,\n\t\t\t\t\tfileName: 'metrics-registry.js'\n\t\t\t\t});\n\t\t\t\t// Record WHICH module was bundled, beside the chunk, for the same\n\t\t\t\t// reason as the handler record below: the adapter takes the emitted\n\t\t\t\t// file as it stands, so without a record a substitution would ship\n\t\t\t\t// silently - here as counters incrementing on a registry no scrape\n\t\t\t\t// route reads.\n\t\t\t\tthis.emitFile({\n\t\t\t\t\ttype: 'asset',\n\t\t\t\t\tfileName: 'metrics-registry.origin.json',\n\t\t\t\t\tsource: JSON.stringify({\n\t\t\t\t\t\tsource: ssrMetrics.source,\n\t\t\t\t\t\tabsolute: ssrMetrics.path,\n\t\t\t\t\t\tfrom: ssrMetrics.from\n\t\t\t\t\t}) + '\\n'\n\t\t\t\t});\n\t\t\t}\n",
+				"ours": "\t\t\t// into the ws-handler bundle.\n\t\t\tif (this.environment?.name && this.environment.name !== 'ssr') return;\n\t\t\tfor (const [id, { name, source, absolute, from }] of ssrModules) {\n\t\t\t\tif (name === 'metrics-registry' && !existsSync(absolute)) {\n\t\t\t\t\tthrow new Error(\n\t\t\t\t\t\t`[adapter-ws] websocket.metrics names '${source}', which does not exist ` +\n\t\t\t\t\t\t`(resolved from the process working directory to ${absolute}; the option ` +\n\t\t\t\t\t\t'must name the registry file exactly, including its extension).'\n\t\t\t\t\t);\n\t\t\t\t}\n\t\t\t\tthis.emitFile({ type: 'chunk', id, fileName: `${name}.js` });\n\t\t\t\t// Record which module was bundled so the adapter can verify it.\n\t\t\t\tthis.emitFile({\n\t\t\t\t\ttype: 'asset',\n\t\t\t\t\tfileName: `${name}.origin.json`,\n\t\t\t\t\tsource: JSON.stringify({ source, absolute, from }) + '\\n'\n\t\t\t\t});\n\t\t\t}\n"
 			}
 		]
 	},
@@ -5542,5 +5570,23 @@
 	},
 	{
 		"file": "test/forward-extensibility.test.js"
+	},
+	{
+		"file": "src/server-module.js",
+		"adaptations": [
+			{
+				"lead": "[adapter-uws]",
+				"ours": "[adapter-ws]"
+			}
+		]
+	},
+	{
+		"file": "src/runtime/utils/html-parser.js"
+	},
+	{
+		"file": "test/fixtures/kit3/packed-modules.mjs"
+	},
+	{
+		"file": "test/helpers/run-npm.js"
 	}
 ]

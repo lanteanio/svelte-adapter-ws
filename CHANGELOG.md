@@ -613,6 +613,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Vite plugin now builds tracing, primary initialization and waiting-room
+  modules alongside handlers and metrics. Add `uws()` from
+  `svelte-adapter-ws/vite` after `sveltekit()` when using Vite 8 without esbuild.
+
 - Reject an explicit empty port in an allowed origin before URL parsing can
   erase it. This also applies to the authentication endpoint.
 

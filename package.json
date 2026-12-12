@@ -216,6 +216,7 @@
 		"./src/testing.js",
 		"./src/trace-context.js",
 		"./src/upgrade-response.js",
+		"./src/server-module.js",
 		"./src/vite-dev-host.js",
 		"./src/vite-request-body.js",
 		"./src/vite.js"

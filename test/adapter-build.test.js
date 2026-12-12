@@ -254,7 +254,7 @@ describe('adapter build output', () => {
 	it('bundles the configured tracing provider and arms it in the booted runtime', async () => {
 		// The emitted provider is the BUNDLED user module behind its shape
 		// validator, not the null stub.
-		const provider = readFileSync(path.join(out, 'tracing-provider.js'), 'utf8');
+		const provider = readFileSync(path.join(out, 'server/tracing-provider.js'), 'utf8');
 		expect(provider).toContain('startSpan');
 		expect(provider).not.toBe('export default null;\n');
 		// A served request produces spans through the provider: the recording

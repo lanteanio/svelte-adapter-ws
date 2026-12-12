@@ -1,3 +1,4 @@
+import { serverModuleEntry, serverModuleOptions } from './server-module.js';
 import { randomUuid } from './runtime/runtime.js';
 import { normalizeBodyLimits } from './runtime/utils/body-limits.js';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
@@ -463,17 +464,17 @@ export function renderRefusedDotfileWarning(refused) {
  * @param {import('@sveltejs/kit').Builder} builder
  * @param {string} entry - path to the user module to bundle
  * @param {string} outfile - destination in the build temp dir
- * @param {boolean} [viteFallback] - the Vite plugin can bundle this entry
  */
-async function esbuildServerModule(builder, entry, outfile, viteFallback = false) {
+async function esbuildServerModule(builder, entry, outfile) {
 	const kitConfig = builder.config.paths ? builder.config : builder.config.kit;
 	let esbuild;
 	try {
 		esbuild = await importFromApp('esbuild');
 	} catch (error) {
-		if (!viteFallback || error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+		const missing = error?.code === 'ERR_MODULE_NOT_FOUND' || error?.pnpCode === 'UNDECLARED_DEPENDENCY';
+		if (!missing || !/\besbuild\b/.test(error.message)) throw error;
 		throw new Error(
-			"WebSocket handlers and metrics require the Vite plugin when esbuild is not installed. " +
+			"Bundling server modules without esbuild requires the Vite plugin. " +
 			"Add uws() from 'svelte-adapter-ws/vite' after the sveltekit plugin in your Vite config.",
 			{ cause: error }
 		);
@@ -786,8 +787,15 @@ export default function (opts = {}) {
 		}
 	}
 
+	const serverModules = {
+		'tracing-provider': tracingPath,
+		'waiting-room-renderer': websocket?.upgradeAdmission?.waitingRoom?.renderer,
+		'primary-init': websocket?.primaryInit
+	};
+
 	return {
 		name: 'adapter-ws',
+		serverModules,
 		bodyLimits,
 
 		// The dev plugin reads the same environment namespace as the build.
@@ -885,7 +893,7 @@ export default function (opts = {}) {
 							);
 						}
 						// Bundle through esbuild to resolve SvelteKit aliases and TS.
-						await esbuildServerModule(builder, handlerFile, `${tmp}/ws-handler.js`, true);
+						await esbuildServerModule(builder, handlerFile, `${tmp}/ws-handler.js`);
 						builder.log.minor(`WebSocket handler: ${handlerFile} (esbuild fallback)`);
 						builder.log.warn(
 							'To share modules between hooks.ws and the server bundle, put uws() immediately ' +
@@ -920,16 +928,8 @@ export default function (opts = {}) {
 				builder.log.minor('Metrics registry: built by Vite plugin (one instance, shared with the app graph)');
 			} else if (metricsPath) {
 				const metricsEntry = `${tmp}/metrics-entry-src.js`;
-				// Pass the namespace through a function so esbuild does not statically
-				// resolve `.default`/`.metrics`/`.registry` against the user's module
-				// and warn for whichever export form they did not use.
-				writeFileSync(
-					metricsEntry,
-					`import * as m from ${JSON.stringify(path.resolve(metricsPath))};\n` +
-					'const pick = (ns) => ns.default ?? ns.metrics ?? ns.registry ?? null;\n' +
-					'export default pick(m);\n'
-				);
-				await esbuildServerModule(builder, metricsEntry, `${tmp}/metrics-registry.js`, true);
+				writeFileSync(metricsEntry, serverModuleEntry('metrics-registry', path.resolve(metricsPath)));
+				await esbuildServerModule(builder, metricsEntry, `${tmp}/metrics-registry.js`);
 				builder.log.minor(`Metrics registry: ${metricsPath}`);
 				// A standalone bundle is its own instance of the module. Adapter
 				// counters land on it; an app-graph import instantiates a second
@@ -949,30 +949,28 @@ export default function (opts = {}) {
 				writeFileSync(`${tmp}/metrics-registry.js`, 'export default null;\n');
 			}
 
-			// - primaryInit module ------------------------------------------------
-			// Like `handler`, this is a module PATH, not a live function: it is
-			// bundled as its own isolated rollup entry whose default export (or a
-			// named `primaryInit` export) runs ONCE in the cluster primary before
-			// any worker spawns. Importing the entry must never pull the app graph
-			// into the primary, which is why it gets its own bundle.
-			const primaryInitPath = websocket?.primaryInit;
-			if (primaryInitPath && existsSync(`${tmp}/primary-init.js`)) {
-				builder.log.minor('primaryInit: built by Vite plugin');
-			} else if (primaryInitPath) {
-				const primaryInitEntry = `${tmp}/primary-init-src.js`;
-				// Pass the namespace through a pick() so esbuild does not
-				// statically resolve `.default`/`.primaryInit` against the user's
-				// module and warn for whichever export form they did not use.
-				writeFileSync(
-					primaryInitEntry,
-					`import * as m from ${JSON.stringify(path.resolve(primaryInitPath))};\n` +
-					'const pick = (ns) => ns.default ?? ns.primaryInit ?? null;\n' +
-					'export default pick(m);\n'
-				);
-				await esbuildServerModule(builder, primaryInitEntry, `${tmp}/primary-init.js`);
-				builder.log.minor(`primaryInit: ${primaryInitPath}`);
-			} else {
-				writeFileSync(`${tmp}/primary-init.js`, 'export default null;\n');
+			// Each module has its own entry. In particular, the supervisor must
+			// be able to load primaryInit without evaluating hooks.ws.
+			for (const [name, option] of Object.entries(serverModuleOptions)) {
+				const source = serverModules[name];
+				const outfile = `${tmp}/${name}.js`;
+				if (!source) {
+					writeFileSync(outfile, 'export default null;\n');
+					continue;
+				}
+				const file = path.resolve(source);
+				if (existsSync(outfile)) {
+					const origin = readEmittedOrigin(`${tmp}/${name}.origin.json`);
+					if (!origin?.absolute || !samePath(file, origin.absolute)) {
+						throw new Error(`${option} names '${source}', but the emitted ${name} entry could not be matched to that module.`);
+					}
+					builder.log.minor(`${option}: built by Vite plugin`);
+				} else {
+					const entry = `${tmp}/${name}-entry-src.js`;
+					writeFileSync(entry, serverModuleEntry(name, file));
+					await esbuildServerModule(builder, entry, outfile);
+					builder.log.minor(`${option}: ${source}`);
+				}
 			}
 
 			// `workers: { comptue: 2 }` would silently run zero compute workers -
@@ -1011,7 +1009,9 @@ export default function (opts = {}) {
 				'kit-node': `${tmp}/kit-node.js`,
 				'ws-handler': `${tmp}/ws-handler.js`,
 				'metrics-registry': `${tmp}/metrics-registry.js`,
-				'primary-init': `${tmp}/primary-init.js`
+				'primary-init': `${tmp}/primary-init.js`,
+				'tracing-provider': `${tmp}/tracing-provider.js`,
+				'waiting-room-renderer': `${tmp}/waiting-room-renderer.js`
 			};
 
 			if (builder.hasServerInstrumentationFile?.()) {
@@ -1189,52 +1189,18 @@ export default function (opts = {}) {
 				out + '/trace-context.js',
 				readFileSync(new URL('./trace-context.js', import.meta.url), 'utf8')
 			);
-			// The tracing provider: the configured module is bundled through
-			// esbuild (resolving SvelteKit aliases and TS) behind a wrapper that
-			// validates the export shape at boot; a null stub keeps the bridge
-			// import resolvable when the option is unset.
-			if (tracingPath) {
-				const tracingEntry = `${tmp}/tracing-provider-entry-src.js`;
-				writeFileSync(
-					tracingEntry,
-					`import * as m from ${JSON.stringify(path.resolve(tracingPath))};\n` +
-					'const pick = (ns) => ns.default ?? ns.tracing ?? ns.provider ?? null;\n' +
-					'const selected = pick(m);\n' +
-					"if (!selected || typeof selected.startSpan !== 'function') {\n" +
-					"  throw new Error('[adapter-ws] configured tracing module must export a provider with startSpan(name, options).');\n" +
-					'}\n' +
-					'export default selected;\n'
-				);
-				await esbuildServerModule(builder, tracingEntry, out + '/tracing-provider.js');
-				builder.log.minor(`Tracing provider: ${tracingPath}`);
-			} else {
-				writeFileSync(out + '/tracing-provider.js', 'export default null;\n');
-			}
-
-			// Per-request waiting-room renderer. A module path rather than a
-			// live function for the same serialization reason as primaryInit:
-			// adapter options are serialized into the build. The user's default
-			// or named renderWaitingRoom export is bundled into an isolated
-			// server entry; a null stub keeps the runtime bridge resolvable
-			// when the feature is unused.
-			const waitingRoomRendererPath =
-				websocket?.upgradeAdmission?.waitingRoom &&
-				typeof websocket.upgradeAdmission.waitingRoom === 'object'
-					? websocket.upgradeAdmission.waitingRoom.renderer
-					: null;
-			if (waitingRoomRendererPath) {
-				const rendererEntry = `${tmp}/waiting-room-renderer-entry-src.js`;
-				writeFileSync(
-					rendererEntry,
-					`import * as m from ${JSON.stringify(path.resolve(waitingRoomRendererPath))};\n` +
-					'const pick = (ns) => ns.default ?? ns.renderWaitingRoom ?? null;\n' +
-					'export default pick(m);\n'
-				);
-				await esbuildServerModule(builder, rendererEntry, out + '/server/waiting-room-renderer.js');
-				builder.log.minor(`Waiting-room renderer: ${waitingRoomRendererPath}`);
-			} else {
-				writeFileSync(out + '/server/waiting-room-renderer.js', 'export default null;\n');
-			}
+			// Keep the runtime bridge independent of the application's output layout.
+			writeFileSync(out + '/tracing-provider.js', "export { default } from './server/tracing-provider.js';\n");
+			// The copied runtime lives in the app, but only the adapter declares
+			// parse5. Anchor the generated import there, including on strict
+			// installs where transitive dependencies are not hoisted.
+			writeFileSync(
+				out + '/utils/html-parser.js',
+				"import { createRequire } from 'node:module';\n" +
+				"import { pathToFileURL } from 'node:url';\n" +
+				"const adapter = createRequire(import.meta.resolve('svelte-adapter-ws/package.json'));\n" +
+				"export const { parse } = await import(pathToFileURL(adapter.resolve('parse5')).href);\n"
+			);
 
 			// Runtime-readable identity metadata. Keep this as package/schema
 			// files beside the copied runtime rather than compiling version

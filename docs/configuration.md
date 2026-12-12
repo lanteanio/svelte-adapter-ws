@@ -259,6 +259,14 @@ authentication. Set `websocket.adminAuthAcknowledged: true` once the handler
 validates a session cookie, bearer token or equivalent and that line stops
 appearing; it changes nothing about routing or authorization.
 
+## Building server modules
+
+Register `uws()` from `svelte-adapter-ws/vite` after `sveltekit()` in your Vite
+config. The plugin builds handlers, metrics, tracing, the waiting-room renderer
+and `primaryInit` with the app. Each gets a separate entry so starting the
+cluster primary does not load the WebSocket handler. Without the plugin,
+building those modules requires esbuild in the app.
+
 ## Tracing
 
 Tracing is opt-in and vendor-neutral: point `tracing` at a server module whose

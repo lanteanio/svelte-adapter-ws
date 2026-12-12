@@ -155,3 +155,6 @@ jobs:
       - name: Exercise SvelteKit 3 development HTTP and WebSocket shared state
         working-directory: test/fixtures/kit3
         run: npm run smoke:dev
+      - name: Build packed server modules without esbuild
+        working-directory: test/fixtures/kit3
+        run: node packed-modules.mjs
