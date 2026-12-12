@@ -650,6 +650,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On POSIX, a WebSocket upgrade on the first request keeps Node's normal
+  socket reads, even when the handshake spans multiple TCP or TLS reads.
+  Ordinary HTTP keep-alive requests still use direct reads after the first head.
+
 - The CRDT client and channel import the browser decoder directly.
   Browser builds no longer reach Node socket utilities through the encoder.
 

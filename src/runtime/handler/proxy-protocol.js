@@ -33,17 +33,18 @@ export function validProxyAddressBlock(header) {
 /**
  * @param {import('node:http').Server | import('node:https').Server} server
  * @param {boolean} [proxyProtocol]
+ * @param {boolean} [websocket]
  */
-export function installHttpReads(server, proxyProtocol = false) {
+export function installHttpReads(server, proxyProtocol = false, websocket = false) {
 	const event = server instanceof HttpServer ? 'connection' : 'secureConnection';
-	server.on(event, proxyProtocol ? (socket) => {
-		if (!socket.destroyed) installHttpSocket(socket, true);
-	} : installHttpSocket);
-	server.on(Symbol.for('svelte-adapter-ws.httpParserReady'), installHttpSocket);
+	server.on(event, function installHttpSocket(socket) {
+		if (!socket.destroyed) prepareHttpSocket(socket, proxyProtocol, websocket && !WINDOWS);
+	});
+	server.on(Symbol.for('svelte-adapter-ws.httpParserReady'), prepareHttpSocket);
 }
 
-/** @param {import('node:net').Socket} socket @param {boolean} [proxyProtocol] */
-function installHttpSocket(socket, proxyProtocol = false) {
+/** @param {import('node:net').Socket} socket @param {boolean} [proxyProtocol] @param {boolean} [deferBuffer] */
+function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 	const parser = socket.parser;
 	const heads = parser && createRequestHeadExecutor(parser, socket);
 	if (!heads) {
@@ -67,7 +68,7 @@ function installHttpSocket(socket, proxyProtocol = false) {
 		if (originalExecute) Object.defineProperty(parser, 'execute', originalExecute);
 		else delete parser.execute;
 	};
-	const executeHttp = (data) => {
+	const runHttp = (data) => {
 		const plain = heads.boundary ? plainHeadCount(data) : 0;
 		if (plain === 1 && heads.plainReady) return heads.runPlain(data);
 		let held = !heads.boundary || plain > 1;
@@ -85,6 +86,19 @@ function installHttpSocket(socket, proxyProtocol = false) {
 		} finally {
 			if (held && !parserFailed) endHttpRead(socket);
 		}
+	};
+	// Node cannot remove a native user buffer once installed. On POSIX a
+	// WebSocket handshake can use Node's ordinary reads for its entire life
+	// if the first request upgrades. Wait through partial heads and metadata,
+	// then switch ordinary HTTP keep-alive connections to direct reads once.
+	const executeHttp = !deferBuffer ? runHttp : (data) => {
+		const result = runHttp(data);
+		if (parser.execute === executeHttp && socket.parser === parser && parser.incoming &&
+			!parser.incoming.upgrade && !socket.destroyed) {
+			parser.execute = runHttp;
+			installReadBuffer(socket);
+		}
+		return result;
 	};
 	parser.execute = executeHttp;
 	if (proxyProtocol) {
@@ -139,7 +153,7 @@ function installHttpSocket(socket, proxyProtocol = false) {
 			return data.length;
 		};
 	}
-	readThroughExecute(socket);
+	readThroughExecute(socket, deferBuffer);
 	socket.once('close', restore);
 }
 
@@ -238,11 +252,17 @@ function pauseWithBuffer() {
  * state - paused, upgraded (restore clears DATA_HANDLER), unshifted bytes,
  * decoder, or another listener - takes the ordinary readable path.
  * @param {any} socket
+ * @param {boolean} deferBuffer
  */
-function readThroughExecute(socket) {
+function readThroughExecute(socket, deferBuffer) {
 	const noop = () => {};
 	socket.on('data', noop);
 	socket.removeListener('data', noop);
+	if (!deferBuffer) installReadBuffer(socket);
+}
+
+/** @param {any} socket */
+function installReadBuffer(socket) {
 	const onData = socket._events?.data;
 	if (typeof onData !== 'function') return;
 	if (readSlots === undefined) {

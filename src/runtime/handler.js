@@ -223,7 +223,7 @@ export const server = tlsModule
 	: http.createServer({ shouldUpgradeCallback, requireHostHeader: false }, handleRequest);
 // The same routing on a node that ignores the option, before 22.21 and 24.9.
 applyShouldUpgradeCallback(server, shouldUpgradeCallback);
-installHttpReads(server, proxy_protocol);
+installHttpReads(server, proxy_protocol, WS_ENABLED);
 // A stalled TLS reader holds no encrypted copy of a large static body.
 if (tlsModule) paceStaticTlsWrites(server);
 // A method node's parser refuses is answered like the ones it accepts.

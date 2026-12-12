@@ -2,6 +2,7 @@
 // node's handler is the only reader, over TCP and TLS on the production runtime,
 // and fall back cleanly for paused, readable, unshifted, upgraded,
 // declined-upgrade, and multi-reader sockets on every platform.
+import { Receiver } from 'ws';
 import net from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
@@ -100,7 +101,7 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		for (const name of ['SSL_CERT', 'SSL_KEY', 'SSL_WATCH']) delete process.env[prefix + name];
 	});
 
-	it('answers keep-alive requests without pushing reads through the readable stream', async () => {
+	it('bypasses readable pushes on every subsequent keep-alive request', async () => {
 		let pushed = 0;
 		let server;
 		let bufferGenerator;
@@ -140,7 +141,8 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		});
 		const targets = Array.from({ length: 12 }, (_, i) => '/r' + i);
 		expect(await sequential(runtime.port, secure, targets)).toEqual(targets.map((target) => 'HTTP/1.1 200 OK ' + target));
-		expect(pushed).toBe(0);
+		// On POSIX the first head may still be a WebSocket handshake.
+		expect(pushed).toBe(process.platform === 'win32' ? 0 : 1);
 		expect(server.readableDidRead).toBe(true);
 		if (process.platform === 'win32') {
 			expect(bufferGenerator).toBeTypeOf('function');
@@ -228,13 +230,15 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 			handle = socket._handle;
 			useUserBuffer = handle?.useUserBuffer;
 			if (typeof useUserBuffer === 'function') {
-				handle.useUserBuffer = () => { throw new Error('native buffer unavailable'); };
+				handle.useUserBuffer = () => {
+					handle.useUserBuffer = useUserBuffer;
+					throw new Error('native buffer unavailable');
+				};
 			}
 		};
 		runtime.handler.server.prependListener(event, failInstallation);
 		onSocket.push((socket) => {
 			server = socket;
-			if (typeof useUserBuffer === 'function') handle.useUserBuffer = useUserBuffer;
 			const push = socket.push;
 			socket.push = function (chunk) { if (chunk !== null) pushed++; return push.call(this, chunk); };
 		});
@@ -371,7 +375,9 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		let queueOnNativeRead = false;
 		let queuedAtRead;
 		const injected = Buffer.from(request('/injected'), 'latin1');
-		onSocket.push((socket) => {
+		let server;
+		onSocket.push((socket) => { server = socket; });
+		function observeRead(socket) {
 			const callback = Object.getOwnPropertySymbols(socket).find((symbol) => symbol.description === 'kBufferCb');
 			const nativeRead = socket[callback];
 			if (typeof nativeRead !== 'function') return;
@@ -387,7 +393,7 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 				}
 				return nativeRead.call(this, length, buffer);
 			};
-		});
+		}
 		const received = await new Promise((resolve, reject) => {
 			const client = secure ? tls.connect({ host: '127.0.0.1', port: runtime.port, rejectUnauthorized: false }) : net.connect(runtime.port, '127.0.0.1');
 			const bodies = [];
@@ -406,6 +412,7 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 					bodies.push(head[0] + ' ' + pending.slice(end + 4, end + 4 + length));
 					pending = pending.slice(end + 4 + length);
 					if (bodies.length === 1) {
+						observeRead(server);
 						queueOnNativeRead = true;
 						client.write(request('/after'));
 					} else if (bodies.length === 3) {
@@ -420,6 +427,53 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		expect(received).toEqual(['HTTP/1.1 200 OK /first', 'HTTP/1.1 200 OK /injected', 'HTTP/1.1 200 OK /after']);
 		expect(queuedAtRead).toEqual({ bytes: injected.length, flowing: true });
 	});
+
+	it.each([false, true])('answers a WebSocket ping after a split handshake (prior HTTP request: %s)', async (prior) => {
+		let server;
+		let firstRead;
+		const read = new Promise((resolve) => { firstRead = resolve; });
+		onSocket.push((socket) => {
+			server = socket;
+			if (!prior) socket.once('data', firstRead);
+		});
+		const client = secure ? tls.connect({ host: '127.0.0.1', port: runtime.port, rejectUnauthorized: false }) : net.connect(runtime.port, '127.0.0.1');
+		try {
+			const pong = new Promise((resolve, reject) => {
+				// The welcome can travel with the handshake or on another TLS record.
+				const receiver = new Receiver({ isServer: false });
+				receiver.once('error', reject);
+				receiver.once('pong', resolve);
+				let raw = '';
+				let step = prior ? 0 : 1;
+				client.once('error', reject);
+				client.on('data', (data) => {
+					if (step === 2) { receiver.write(data); return; }
+					raw += data.toString('latin1');
+					if (step === 0 && raw.includes('\r\n\r\n/before')) {
+						step = 1;
+						raw = '';
+						server.once('data', () => client.write(end));
+						client.write(start);
+					} else if (step === 1 && raw.includes('\r\n\r\n')) {
+						if (!raw.startsWith('HTTP/1.1 101 ')) return reject(new Error(raw));
+						step = 2;
+						receiver.write(Buffer.from(raw.slice(raw.indexOf('\r\n\r\n') + 4), 'latin1'));
+						client.write(Buffer.from([0x89, 0x81, 1, 2, 3, 4, 0x40]));
+					}
+				});
+			});
+			const start = 'GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgr';
+			const end = 'ade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n';
+			client.write(prior ? request('/before') : start);
+			if (!prior) { await read; client.write(end); }
+			expect(await pong).toEqual(Buffer.from('A'));
+			const cb = Object.getOwnPropertySymbols(server).find((s) => s.description === 'kBufferCb');
+			if (prior || process.platform === 'win32') expect(server[cb]).toBeTypeOf('function');
+			else expect(server[cb]).toBeNull();
+		} finally {
+			client.destroy();
+		}
+	}, 10000);
 
 	it('clears the HTTP handler on upgrade and rebinds after a declined upgrade', async () => {
 		let upgraded;
@@ -441,6 +495,11 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		const handlerSym = Object.getOwnPropertySymbols(upgraded).find((s) => s.description === 'svelte-adapter-ws.dataHandler');
 		expect(handlerSym).toBeDefined();
 		expect(upgraded[handlerSym]).toBeNull();
+		if (process.platform !== 'win32') {
+			const slot = Object.getOwnPropertySymbols(upgraded).find((s) => s.description === 'kBufferCb');
+			expect(upgraded[slot]).toBeNull();
+			expect(Object.hasOwn(upgraded, 'pause')).toBe(false);
+		}
 
 		let declined;
 		let pushedAfterDecline = 0;
