@@ -1,9 +1,10 @@
 // The pressure sampler against synthetic state: threshold reasons, listener
 // transition semantics, the drop window, and the live snapshot identity.
 
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, afterEach, beforeEach } from 'vitest';
 import {
-	DEFAULT_PRESSURE_THRESHOLDS, normalizePressureThresholds, samplePressureOnce
+	DEFAULT_PRESSURE_THRESHOLDS, normalizePressureThresholds, samplePressureOnce,
+	setOsPressureSources, stopPressureSampler
 } from '../src/runtime/handler/pressure.js';
 import {
 	counters, pressureListeners, pressureSnapshot, publishRateListeners, topicPublishStats
@@ -28,8 +29,25 @@ function notePublish(topic, bytes) {
 	}
 }
 
+// The worker's counters are synthetic. Sample a synthetic cgroup too, so
+// another process on a busy build host cannot override the expected reason.
+let cpuSome;
+function readKernelFile(path) {
+	if (path === '/proc/self/cgroup') return '0::/\n';
+	if (path === '/proc/self/mountinfo') return '29 23 0:26 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n';
+	if (path === '/sys/fs/cgroup/cgroup.events') return 'populated 1\n';
+	if (path === '/sys/fs/cgroup/cpu.max') return 'max 100000\n';
+	if (path === '/sys/fs/cgroup/cpu.pressure') return 'some avg10=' + cpuSome + '.00 avg60=0.00 avg300=0.00 total=1\n';
+	if (path === '/sys/fs/cgroup/memory.pressure' || path === '/sys/fs/cgroup/io.pressure') {
+		return 'some avg10=0.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\n';
+	}
+	throw new Error('Unexpected cgroup source ' + path);
+}
+
 /** Reset the sampler-facing state between cases. */
 beforeEach(() => {
+	cpuSome = 0;
+	setOsPressureSources({ psi: true, cpuThrottle: true, readFile: readKernelFile });
 	counters.publishCountWindow = 0;
 	counters.totalSubscriptions = 0;
 	counters.leaseSaturationPeak = 0;
@@ -41,6 +59,8 @@ beforeEach(() => {
 	pressureSnapshot.reason = 'NONE';
 	pressureSnapshot.active = false;
 });
+
+afterEach(stopPressureSampler);
 
 const thresholds = normalizePressureThresholds(undefined);
 
@@ -58,8 +78,22 @@ describe('samplePressureOnce', () => {
 	it('stamps sampledAt and reads NONE on a healthy worker', () => {
 		samplePressureOnce(thresholds);
 		expect(pressureSnapshot.sampledAt).not.toBeNull();
+		expect(pressureSnapshot.psi.cpuSome10).toBe(0);
 		expect(pressureSnapshot.reason).toBe('NONE');
 		expect(pressureSnapshot.active).toBe(false);
+	});
+
+	it('reports CPU stalls ahead of a high publish rate and clears them after recovery', () => {
+		cpuSome = thresholds.psiCpuSome;
+		counters.publishCountWindow = thresholds.publishRatePerSec;
+		samplePressureOnce(thresholds);
+		expect(pressureSnapshot.psi.cpuSome10).toBe(thresholds.psiCpuSome);
+		expect(pressureSnapshot.reason).toBe('PSI');
+		expect(pressureSnapshot.active).toBe(true);
+		cpuSome = 0;
+		samplePressureOnce(thresholds);
+		expect(pressureSnapshot.psi.cpuSome10).toBe(0);
+		expect(pressureSnapshot.reason).toBe('NONE');
 	});
 
 	it('fires PUBLISH_RATE at the threshold and resets the window', () => {

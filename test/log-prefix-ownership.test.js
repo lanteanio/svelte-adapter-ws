@@ -28,6 +28,9 @@ describe('server log prefixes', () => {
 		// which no server log parser reads.
 		const browserClientFiles = new Set([
 			'client.js',
+			'client-core.js',
+			'client-stream-core.js',
+			'client-connect-options.js',
 			'client-connection.js',
 			'client-topics.js',
 			'client-store.js',
