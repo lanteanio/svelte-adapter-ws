@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `binaryFrameChargeBytes` accepts an optional third argument for short
   frames. Private topic IDs are even and shared IDs are odd.
 
+- The package includes a migration guide for TLS deployments on 0.0.1,
+  contributor setup instructions and security reporting guidance.
+
 - A standalone WebSocket handler build warns how to register the Vite
   plugin and share module state with server routes. Handler and metrics
   builds without esbuild point to the plugin, and the host-pin error

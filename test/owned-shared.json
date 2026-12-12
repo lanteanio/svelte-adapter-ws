@@ -208,5 +208,20 @@
 		"file": "vitest.config.js",
 		"reason": "this repository's own configuration",
 		"lead": "f128512d03bb7a02976b3da96e8397371ef6a6b6"
+	},
+	{
+		"file": "CONTRIBUTING.md",
+		"reason": "this adapter's own documentation",
+		"lead": "92a00536e00795dd0129417736a5f9bd2ffdcc80"
+	},
+	{
+		"file": "MIGRATION.md",
+		"reason": "this adapter's own documentation",
+		"lead": "5a18cb120c695f2ea493b7908e6413fe156b0f32"
+	},
+	{
+		"file": "SECURITY.md",
+		"reason": "this adapter's own documentation",
+		"lead": "b2b613c3e52afa8de04193f7034e2af12a9c22b3"
 	}
 ]
