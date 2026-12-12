@@ -3,141 +3,6 @@
 		"file": "LICENSE"
 	},
 	{
-		"file": "PROTOCOL.md",
-		"adaptations": [
-			{
-				"lead": "# The Lantean protocol\n\n[README](./README.md) | [migration guide](./MIGRATION.md) |\n[conformance index](./docs/protocol-conformance.md) |\n[protocol schema](./protocol.schema.json) | [test vectors](./test-vectors/README.md) |\n[release history](./CHANGELOG.md)\n\nThe Lantean protocol is the WebSocket wire contract spoken by\n`svelte-adapter-ws` and its client (`svelte-adapter-ws/client`). It is the\ncontract a third-party client - in any language - implements against.\n`svelte-adapter-ws` is the reference implementation; `svelte-realtime` is\nbuilt on top of it and speaks the same wire. The name is implementation-neutral\non purpose: four surfaces speak this protocol (the uWS production runtime, the\nVite dev server, the in-process test handler, and the deterministic simulator),\nand a third party may add more, so the contract is named for itself, not for\none package.\n",
-				"ours": "# The Lantean protocol\n\n[README](./README.md) | [migration guide](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/MIGRATION.md) |\n[conformance index](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/protocol-conformance.md) |\n[protocol schema](./protocol.schema.json) | [test vectors](./test-vectors/README.md) |\n[release history](./CHANGELOG.md)\n\nThe Lantean protocol is the WebSocket wire contract spoken by\n`svelte-adapter-ws` and its client (`svelte-adapter-ws/client`). It is the\ncontract a third-party client - in any language - implements against.\n`svelte-adapter-uws` is the reference implementation; `svelte-realtime` is\nbuilt on top of it and speaks the same wire. The name is implementation-neutral\non purpose: four surfaces speak this protocol (the reference uWS production runtime, the\nVite dev server, the in-process test handler, and the deterministic simulator),\nand a third party may add more, so the contract is named for itself, not for\none package.\n"
-			},
-			{
-				"lead": "section 14 as frozen, section 15 at its own wire status (see Meta) - and that\ndoes not create a JavaScript server or client deliverable.\n\nThe reference implementation is [src/client.js](./src/client.js) with\n[src/client-connection.js](./src/client-connection.js) and\n[src/client-topics.js](./src/client-topics.js) (client) and\n[src/runtime/wire.js](./src/runtime/wire.js) plus\n[src/runtime/handler.js](./src/runtime/handler.js) (server);\n[src/vite.js](./src/vite.js) (dev) and [src/testing.js](./src/testing.js) (test)\n",
-				"ours": "section 14 as frozen, section 15 at its own wire status (see Meta) - and that\ndoes not create a JavaScript server or client deliverable.\n\nThe reference implementation is [src/client.js](./src/client.js) (client) and\n[src/runtime/wire.js](./src/runtime/wire.js) plus\n[src/runtime/handler.js](./src/runtime/handler.js) (server);\n[src/vite.js](./src/vite.js) (dev) and [src/testing.js](./src/testing.js) (test)\n"
-			},
-			{
-				"lead": "\n## Meta\n\n- **Canonical location:** `PROTOCOL.md` in the `svelte-adapter-ws` repository.\n- **Revision:** 1.\n- **Date:** 2026-07-05.\n- **Applies to:** `svelte-adapter-ws` 0.6.0 and later, its bundled client, and\n  `svelte-realtime` built on it.\n- **Status: frozen.** Revision 1 is a backward-compatibility commitment: within\n  the 0.6.x line the control-frame shapes, the data-event envelope, the binary\n",
-				"ours": "\n## Meta\n\n- **Canonical location:** `PROTOCOL.md` in the `svelte-adapter-uws` repository.\n- **Revision:** 1.\n- **Date:** 2026-07-05.\n- **Applies to:** `svelte-adapter-uws` 0.6.0 and later, its bundled client, and\n  `svelte-realtime` built on it.\n- **Status: frozen.** Revision 1 is a backward-compatibility commitment: within\n  the 0.6.x line the control-frame shapes, the data-event envelope, the binary\n"
-			},
-			{
-				"lead": "entry ends with the `4403` that revokes it, since the client does not\nreconnect to reclaim it.\n\nThese close codes are registered in appendix C.7, which section 10 makes\nadditive.\n\n",
-				"ours": "entry ends with the `4403` that revokes it, since the client does not\nreconnect to reclaim it.\n\nProduction, `createTestServer`, and Vite dev report peer-initiated closes\nwith service restart, try again later, bad gateway, or a library- or\nframework-registered code as abnormal closure. For these peer codes in\n`1012`–`3999`, the close hook receives `1006` and the diagnostic reason\n`Received invalid close payload`. Presence holds the member for its configured\ngrace window. Reserved or out-of-range peer codes also reach the hook as\nabnormal closure. An adapter-initiated close retains its explicit code and\nreason. Peer-sent `1008` and `4410` reach the close hook unchanged on each\nsurface.\n\nThese close codes are registered in appendix C.7, which section 10 makes\nadditive.\n\n"
-			},
-			{
-				"lead": "| `ingress-ok` | s->c | `{\"type\":\"ingress-ok\"}` |\n| `ingress-bind` | c->s | `{\"type\":\"ingress-bind\",\"id\":<int>,\"kind\":\"<string>\",\"target\":<any>}` |\n| `ingress-bound` | s->c | `{\"type\":\"ingress-bound\",\"id\":<int>}` |\n\nNegotiation for client-to-server binary payload frames (section 6.5), active only\nwhen the client advertised the `wire.ingress:1` capability. `ingress-ok` confirms\n",
-				"ours": "| `ingress-ok` | s->c | `{\"type\":\"ingress-ok\"}` |\n| `ingress-bind` | c->s | `{\"type\":\"ingress-bind\",\"id\":<int>,\"kind\":\"<string>\",\"target\":<any>}` |\n| `ingress-bound` | s->c | `{\"type\":\"ingress-bound\",\"id\":<int>}` |\n| `ingress-refused` | s->c | `{\"type\":\"ingress-refused\",\"id\":<int>}` |\n\nNegotiation for client-to-server binary payload frames (section 6.5), active only\nwhen the client advertised the `wire.ingress:1` capability. `ingress-ok` confirms\n"
-			},
-			{
-				"lead": "interprets. The server acks a successful bind with `ingress-bound`; the client\nMUST NOT send `0x03` ingress frames for an `id` before its `ingress-bound` ack.\n\nA server that does not know the `kind` sends no ack (and no rejection), and the\nclient keeps that destination on its JSON path - a message is never silently\nlost. The silence is deliberate, not an oversight: ingress handlers register\n",
-				"ours": "interprets. The server acks a successful bind with `ingress-bound`; the client\nMUST NOT send `0x03` ingress frames for an `id` before its `ingress-bound` ack.\n\nA registered owner can supply a synchronous `bind(ws, target, platform)`\npolicy. A strict `true` admits the destination. A refusal, exception or\nasynchronous verdict clears that ID and answers `ingress-refused`; the\nclient continues over JSON. A later successful bind may use the ID again.\nDetect this hook via `features?.ingressBind` on the smooth server module.\nA connection may retain 32 bindings and 1,024 UTF-8 bytes of serialized\ntarget per binding. The game kind derives its room from its grant and\nretains no target.\n\nA server that does not know the `kind` sends no ack (and no rejection), and the\nclient keeps that destination on its JSON path - a message is never silently\nlost. The silence is deliberate, not an oversight: ingress handlers register\n"
-			},
-			{
-				"lead": "\n| Frame | Dir | Shape |\n|---|---|---|\n| `game` | c->s | `{\"type\":\"game\",\"event\":\"<string>\",\"data\":<any>,\"id\"?:<int\\|string>}` |\n| `game-denied` | s->c | `{\"type\":\"game-denied\",\"reason\":\"<string>\",\"id\"?:<int\\|string>}` |\n\n- The `game` frame carries **no topic**. The server derives the destination from\n  the connection's *publish grant* - a single topic bound server-side (typically\n",
-				"ours": "\n| Frame | Dir | Shape |\n|---|---|---|\n| `game` | c->s | `{\"type\":\"game\",\"event\":\"<string>\",\"data\":<any>,\"id\"?:<number\\|string>}` |\n| `game-denied` | s->c | `{\"type\":\"game-denied\",\"reason\":\"<string>\",\"id\"?:<number\\|string>}` |\n\n- The `game` frame carries **no topic**. The server derives the destination from\n  the connection's *publish grant* - a single topic bound server-side (typically\n"
-			},
-			{
-				"lead": "  connection holds at most one grant (one room per socket); binding a second topic\n  replaces the first.\n- `event` is a string; `data` is any JSON value (or `null`); `id` is an OPTIONAL\n  client-chosen input id (a number or string) the client attaches to correlate\n  the server's fan-out back to its own local prediction.\n- On a valid granted frame the server stamps a monotonic per-room `seq` (the\n  session-home sequencer, section 7) and fans the frame out to the room's other\n",
-				"ours": "  connection holds at most one grant (one room per socket); binding a second topic\n  replaces the first.\n- `event` is a string; `data` is any JSON value (or `null`); `id` is an OPTIONAL\n  client-chosen input id (a finite number or string) the client attaches to correlate\n  the server's fan-out back to its own local prediction.\n- On a valid granted frame the server stamps a monotonic per-room `seq` (the\n  session-home sequencer, section 7) and fans the frame out to the room's other\n"
-			},
-			{
-				"lead": "  | Reason | When |\n  |---|---|\n  | `FORBIDDEN` | The connection holds no publish grant (never granted, or revoked). |\n  | `INVALID` | The connection is granted but the frame was malformed: `event` is not a string, or not a valid name (empty, longer than 256 UTF-16 code units, or containing `\"`, `\\`, a control character or an unpaired surrogate). |\n\n  The frame's `id` is echoed on `game-denied` when present, so a client can tie\n  the rejection to the input it sent. A well-behaved client stops sending `game`\n  frames after a `FORBIDDEN` until it re-joins.\n- The lane is additive and unknown-type-safe (sections 1.4, 10): a server that\n",
-				"ours": "  | Reason | When |\n  |---|---|\n  | `FORBIDDEN` | The connection holds no publish grant (never granted, or revoked). |\n  | `INVALID` | A supplied `id` is neither a finite number nor a string, the granted event name is empty, exceeds 256 UTF-16 code units, or contains a quote, backslash, code unit below U+0020 or unpaired surrogate, or the granted payload cannot be serialized. A non-string event also receives this denial. |\n\n  A valid `id` is echoed on `game-denied`. An invalid id is omitted. A client can tie\n  the rejection to the input it sent. A well-behaved client stops sending `game`\n  frames after a `FORBIDDEN` until it re-joins.\n- The lane is additive and unknown-type-safe (sections 1.4, 10): a server that\n"
-			},
-			{
-				"lead": "declares what it can decode; the server honours it or falls back to JSON).\n\nThe reference client assembles `caps` as `[\"batch\", \"lease\", \"wire.ingress:1\",\n\"game.fanout:1\", \"relay.resync:1\", \"liveness:1\"]` plus every token each\nregistered wire codec can decode.\n\n### 5.1 Capability registry\n\n",
-				"ours": "declares what it can decode; the server honours it or falls back to JSON).\n\nThe reference client assembles `caps` as `[\"batch\", \"lease\", \"wire.ingress:1\",\n\"game.fanout:1\", \"relay.resync:1\", \"liveness:1\"]` plus every token each registered wire codec\ncan decode.\n\n### 5.1 Capability registry\n\n"
-			},
-			{
-				"lead": "subscribers of the same topic simultaneously.\n\nBinary delivery for a capability MAY cease permanently mid-connection. If a\n`wire-id` announce or a stateful binary frame is dropped under backpressure, or a\nstateful codec fails while encoding against that connection's state, the server\ncan no longer trust that connection's decoder state for that capability, so it\ndegrades that capability to JSON for the rest of the connection (it recovers on\nreconnect). A server MAY also send any single frame as JSON, for example when a\nstateless codec cannot encode that value. Therefore **a client MUST accept the JSON data-event form of any\ntopic at any time, even after it has received `0x03` frames for that topic.** A\nclient that treats the first binary frame for a topic as a commitment to binary\nwill break.\n",
-				"ours": "subscribers of the same topic simultaneously.\n\nBinary delivery for a capability MAY cease permanently mid-connection. If a\n`wire-id` announce or a stateful binary frame is dropped under backpressure, the\nserver can no longer trust that connection's decoder state for that capability, so\nit degrades that capability to JSON for the rest of the connection (it recovers on\nreconnect). Therefore **a client MUST accept the JSON data-event form of any\ntopic at any time, even after it has received `0x03` frames for that topic.** A\nclient that treats the first binary frame for a topic as a commitment to binary\nwill break.\n"
-			},
-			{
-				"lead": "codec (a tagged encoding of the JSON value space - null, boolean, integer as a\nzigzag varint, other numbers as f64, string, array, object - matching a\n`JSON.stringify`/`JSON.parse` round trip exactly). The decoded batch is identical\nto what the JSON path delivers.\n\n### 6.6 Client-driven relay binary twin (the `game` lane)\n\n",
-				"ours": "codec (a tagged encoding of the JSON value space - null, boolean, integer as a\nzigzag varint, other numbers as f64, string, array, object - matching a\n`JSON.stringify`/`JSON.parse` round trip exactly). The decoded batch is identical\nto what the JSON path delivers. The adapter accepts up to 64 nested containers\nand 65,536 compact values per frame, counting roots, containers and their\nvalues. Object keys are length-prefixed strings outside the node count.\nDeclared child counts must fit the remaining bytes before a container is\nallocated. These limits also apply to game payloads and to compact literals\nin smooth-state deltas. Senders fall back to JSON when a compact value would\nexceed them. Smooth full-state and JSON acknowledgment payloads carry JSON text.\n\n### 6.6 Client-driven relay binary twin (the `game` lane)\n\n"
-			},
-			{
-				"lead": "  (`platform.publishGame(ws, grant, event, data, id)`), so the fan-out is\n  byte-identical to the JSON lane's fan-out: the JSON lane is the conformance\n  ORACLE and the binary twin produces the identical room delivery.\n- A grantless connection, or an `event` that is not a valid name, is answered\n  `game-denied` (`FORBIDDEN` / `INVALID`) exactly as the JSON lane (the gate is on the grant, not\n  the transport). A client uses the JSON `game` frame whenever it has not\n  negotiated binary ingress; the two are interchangeable on the same grant.\n\n",
-				"ours": "  (`platform.publishGame(ws, grant, event, data, id)`), so the fan-out is\n  byte-identical to the JSON lane's fan-out: the JSON lane is the conformance\n  ORACLE and the binary twin produces the identical room delivery.\n- A grantless connection, or a non-string `event`, is answered `game-denied`\n  (`FORBIDDEN` / `INVALID`) exactly as the JSON lane (the gate is on the grant, not\n  the transport). A client uses the JSON `game` frame whenever it has not\n  negotiated binary ingress; the two are interchangeable on the same grant.\n\n"
-			},
-			{
-				"lead": "inputs, or send `game:1` binary inputs while receiving JSON fan-out, in any\ncombination.\n\n---\n\n## 7. Resume\n",
-				"ours": "inputs, or send `game:1` binary inputs while receiving JSON fan-out, in any\ncombination.\n\n### 6.8 Cursor move binary twin (`cursor.move:1`)\n\nThe `cursor` plugin ingress frame (section 8) has a compact binary twin on the\nshared `0x03` ingress transport (section 6.5), registered as ingress kind\n**`cursor.move:1`**:\n\n```\n[0x03][schemaVersion:u8][ingressId:varint][seq:varint][x:f64][y:f64]\n```\n\n- The client `ingress-bind`s a per-connection id to kind `cursor.move:1` with\n  target `{\"topic\":\"<string>\"}` where `topic` is a non-empty, safe,\n  non-`__`-prefixed wire topic of at most 256 UTF-16 code units. Any other\n  target shape is refused with `ingress-refused` (section 3.8).\n- `schemaVersion` is `1`. `payload` is exactly 16 bytes: two big-endian\n  IEEE-754 `f64` values (`x` then `y`, section 6.3), preserving finite JS\n  numbers bit-for-bit without float32 narrowing (20 bytes total on the wire\n  when `ingressId` and `seq` fit in one varint byte each).\n- A frame with an unknown `schemaVersion`, byte length other than 16, or a\n  non-finite decoded float (`NaN` or `Infinity`) is dropped.\n- A valid frame decodes to the logical message\n  `{\"type\":\"cursor\",\"topic\":target.topic,\"data\":{\"x\":x,\"y\":y}}` and enters the\n  application's `message` hook under the same established-message admission,\n  authorization, confirmed tap membership, and exception containment as the\n  JSON `cursor` frame.\n- Clients MUST use the binary form only for plain `{ x, y }` objects (two own\n  enumerable finite numeric keys `x` and `y`, plain prototype, no `toJSON`)\n  while the binding is live, and MUST fall back to the JSON `cursor` frame for\n  richer payloads, non-finite numbers, unnegotiated or refused bindings,\n  and reconnect or rebind windows before the fresh `ingress-bound` ack arrives.\n  A client MAY reuse a settled id for another topic after any previous bind\n  response for that id arrives. Send moves to the new topic in binary only after\n  the replacement receives its own `ingress-bound` response.\n\n---\n\n## 7. Resume\n"
-			},
-			{
-				"lead": "- **epoch** - the sequence-space generation for a topic. The server reports the\n  current epoch in the `subscribed` ack; the client tracks it and reports it back\n  per topic (in `recover.epoch`, or in the optional `resume.lastSeenEpochs`). An\n  epoch is an OPAQUE generation token, never a timestamp (a random 32-bit\n  integer latched once per process in the single-process default;\n  backend-defined otherwise). **Epochs compare by EQUALITY ONLY** - a client\n  MUST NOT infer ordering, age or time from epoch values.\n\nTwo mechanisms carry the same `(offset, epoch)` recovery, and both drive the\nidentical per-topic gap-fill:\n",
-				"ours": "- **epoch** - the sequence-space generation for a topic. The server reports the\n  current epoch in the `subscribed` ack; the client tracks it and reports it back\n  per topic (in `recover.epoch`, or in the optional `resume.lastSeenEpochs`). An\n  epoch is an OPAQUE generation stamp (wall-clock ms in the single-process\n  default; backend-defined otherwise). **Epochs compare by EQUALITY ONLY** - a\n  client MUST NOT infer ordering from epoch values.\n\nTwo mechanisms carry the same `(offset, epoch)` recovery, and both drive the\nidentical per-topic gap-fill:\n"
-			},
-			{
-				"lead": "| `cursor-viewport` | c->s | `{\"type\":\"cursor-viewport\",\"topic\":\"<string>\",\"rect\":{\"x\":<num>,\"y\":<num>,\"w\":<num>,\"h\":<num>,\"zoom\":<num>}}` |\n| `presence-update` | c->s | `{\"type\":\"presence-update\",\"topic\":\"<string>\",\"fields\":{ ... }}` |\n| `presence-snapshot` | c->s | `{\"type\":\"presence-snapshot\",\"topic\":\"<string>\"}` |\n| `replay` | c->s | `{\"type\":\"replay\",\"topic\":\"<string>\",\"since\":<int>,\"reqId\"?:<id>}` |\n\n### 8.1 Replay results\n\n",
-				"ours": "| `cursor-viewport` | c->s | `{\"type\":\"cursor-viewport\",\"topic\":\"<string>\",\"rect\":{\"x\":<num>,\"y\":<num>,\"w\":<num>,\"h\":<num>,\"zoom\":<num>}}` |\n| `presence-update` | c->s | `{\"type\":\"presence-update\",\"topic\":\"<string>\",\"fields\":{ ... }}` |\n| `presence-snapshot` | c->s | `{\"type\":\"presence-snapshot\",\"topic\":\"<string>\"}` |\n| `replay` | c->s | `{\"type\":\"replay\",\"topic\":\"<string>\",\"since\":<int>,\"reqId\"?:<id>,\"epoch\"?:<int>}` |\n\nA client MAY send `replay` immediately behind `subscribe` (or `subscribe-batch`)\nfor the same topic without waiting a round trip for `subscribed`. An authorized\nserver replay handler MUST wait for any in-flight subscribe on that connection\nand topic to settle before evaluating access, so an asynchronous subscribe hook\nor plugin-owned join in flight does not race ahead of membership installation.\nAuthorization is fail-closed: under grant enforcement or for a plugin-owned\nnamespace (such as `__group:*`) or other `__`-prefixed topic, a connection that\ndoes not hold confirmed membership after any in-flight subscribe settles MUST\nreceive zero `msg` frames and a terminal `__replay:{topic}` `denied` event\n(below) rather than a silent drop.\n\n### 8.1 Replay results\n\n"
-			},
-			{
-				"lead": "| `msg` | `{reqId?, seq, event, data}` | One recovered message. |\n| `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete. `truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15's stream a message was too large to carry. |\n| `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15's stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |\n| `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |\n| `rehydrate` | `{epoch}` | Terminal: the reported epoch did not match the topic's current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |\n| `gap` | `{lost}` | Unsolicited, and only on a connection that advertised `relay.resync:1` (section 5.1): the server proved it lost at least `lost` relayed frames for this topic, so the connection's view of it is short and its resume offset can no longer be trusted. `lost` is a lower bound. |\n\n",
-				"ours": "| `msg` | `{reqId?, seq, event, data}` | One recovered message. |\n| `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete. `truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15's stream a message was too large to carry. |\n| `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15's stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |\n| `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a replay authorization failed, a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |\n| `rehydrate` | `{epoch}` | Terminal: the reported epoch did not match the topic's current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |\n| `gap` | `{lost}` | Unsolicited, and only on a connection that advertised `relay.resync:1` (section 5.1): the server proved it lost at least `lost` relayed frames for this topic, so the connection's view of it is short and its resume offset can no longer be trusted. `lost` is a lower bound. |\n\n"
-			},
-			{
-				"lead": "satisfy a later event, because what was lost after it was taken is signalled\nonly by that later event. That holds for a `replay` request's own `end` too: the\noffset is the cheap thing to drop, and a client cannot always tell a resume's\ngap-fill from a replay. Not every backend emits every event: the in-memory\nbackend signals truncation inline on `end` and never emits `denied` or\n`rehydrate` itself; clustered backends emit the standalone `truncated`, `denied`,\nand `rehydrate` forms, and the server sends `denied` for a `resume` key it\nrefuses (section 3.5) whatever the backend. A standalone `truncated` can also arrive with no `end` after\nit, ahead of the frame that answers a topic's resume - its `subscribed`,\n",
-				"ours": "satisfy a later event, because what was lost after it was taken is signalled\nonly by that later event. That holds for a `replay` request's own `end` too: the\noffset is the cheap thing to drop, and a client cannot always tell a resume's\ngap-fill from a replay. On `denied` for an in-flight `replay` request, a client\nMUST NOT switch to live mode as if replay completed; if a `subscribed`\nacknowledgement for that topic arrives later on the same connection (for example\nafter a `RATE_LIMITED` subscribe retry or delayed subscribe), the client MAY\nreissue the `replay` request once with a fresh `reqId`. Not every backend emits every event: the in-memory\nbackend signals truncation inline on `end`, its authorized replay handler emits\n`denied` on refusal, and it never emits `rehydrate` itself; clustered backends emit the standalone `truncated`, `denied`,\nand `rehydrate` forms, and the server sends `denied` for a `resume` key it\nrefuses (section 3.5) whatever the backend. A standalone `truncated` can also arrive with no `end` after\nit, ahead of the frame that answers a topic's resume - its `subscribed`,\n"
-			},
-			{
-				"lead": "- A zero-`hello`, JSON-only client is a fully supported first-class client.\n- This document is revision 1, frozen for the 0.6.x line (see Meta). The shapes\n  above are stable; only additive changes land within revision 1.\n- Application close codes this protocol gives a meaning form a registry\n  (appendix C.7). Its rows are additive within a revision: a peer that does not\n  know a code treats it as any other close of that code.\n\n---\n\n",
-				"ours": "- A zero-`hello`, JSON-only client is a fully supported first-class client.\n- This document is revision 1, frozen for the 0.6.x line (see Meta). The shapes\n  above are stable; only additive changes land within revision 1.\n\n---\n\n"
-			},
-			{
-				"lead": "WebTransport later adds sessions to the same rooms without touching the\nWebSocket path.\n\nThe reference `svelte-adapter-ws` runtime does not terminate QUIC and does\nnot implement this binding; it is normative for any runtime that does, and\nthe JSON lane of section 3.10 - including its committed conformance vectors -\nis the behavioral oracle such a runtime's relay output is proved against.\n",
-				"ours": "WebTransport later adds sessions to the same rooms without touching the\nWebSocket path.\n\nThe reference `svelte-adapter-uws` runtime does not terminate QUIC and does\nnot implement this binding; it is normative for any runtime that does, and\nthe JSON lane of section 3.10 - including its committed conformance vectors -\nis the behavioral oracle such a runtime's relay output is proved against.\n"
-			},
-			{
-				"lead": "\nSection 14 remains the datagram binding and section 15 remains the reliable\nbinding. A runtime may implement either or both. The reference\n`svelte-adapter-ws` runtime does not terminate QUIC; this section is\nnormative for a runtime that claims the binding.\n\n**Wire status: freeze candidate.** The binding is additive within revision 1:\n",
-				"ours": "\nSection 14 remains the datagram binding and section 15 remains the reliable\nbinding. A runtime may implement either or both. The reference\n`svelte-adapter-uws` runtime does not terminate QUIC; this section is\nnormative for a runtime that claims the binding.\n\n**Wire status: freeze candidate.** The binding is additive within revision 1:\n"
-			},
-			{
-				"lead": "  subscriber is larger than it may emit, and MUST NOT reset that subscriber's\n  lane for it, as section 14.3 handles an over-size datagram. A `game.fanout:1`\n  record left undelivered this way is a dropped frame for section 6.7. The room\n  `seq` advances regardless, but the undelivered event is lost for that\n  subscriber. No gap signal is sent, and later received events can advance\n  the client's resume offset past the loss. A `batch` record (section 3.3) is one\n  message on the wire, but which events share one is the server's own choice, so\n  a server MUST NOT form one larger than it may emit: an event larger than the\n  sender may emit goes out as a bare data-event in its place and is judged as\n",
-				"ours": "  subscriber is larger than it may emit, and MUST NOT reset that subscriber's\n  lane for it, as section 14.3 handles an over-size datagram. A `game.fanout:1`\n  record left undelivered this way is a dropped frame for section 6.7. The room\n  `seq` advances regardless, so the gap is visible. Recovery of such an event\n  follows the truncation rule above. A `batch` record (section 3.3) is one\n  message on the wire, but which events share one is the server's own choice, so\n  a server MUST NOT form one larger than it may emit: an event larger than the\n  sender may emit goes out as a bare data-event in its place and is judged as\n"
-			},
-			{
-				"lead": "withheld events included), cuts it from a `__replay:{topic}` recovery, drops the\n`end` of a cut gap-fill whose standalone `truncated` came first, or does not\ndeliver it, and such a message never enters the send queue: 15.1's truncation\nsignals the gaps that withheld frames and cut messages leave, an undelivered\n`game` event is lost without a gap signal, and a withheld or undelivered\n`0x03` record degrades a capability or a room only as 15.1 says.\n\nBytes sent but not yet acknowledged are a separate store: a peer that grants\n",
-				"ours": "withheld events included), cuts it from a `__replay:{topic}` recovery, drops the\n`end` of a cut gap-fill whose standalone `truncated` came first, or does not\ndeliver it, and such a message never enters the send queue: 15.1's truncation\nsignals the gaps that withheld frames and cut messages leave, the room `seq`\nshows the gap an undelivered `game` event leaves, and a withheld or undelivered\n`0x03` record degrades a capability or a room only as 15.1 says.\n\nBytes sent but not yet acknowledged are a separate store: a peer that grants\n"
-			},
-			{
-				"lead": "Binary conformance continues to require JSON fallback. The unanswered-recovery\noffset rule in section 7 applies to every lane ending, including network loss\nand slow-consumer resets. A client that recovers topics over this carriage MUST\nalso act on the truncation that section 15.1 answers such a recovery with - a\n`truncated` event on `__replay:{topic}`, or an\n`end` there that carries `truncated:true`, with or without a `reqId` - even if\nit implements no section 8 plugin: it drops the topic's resume offset and\nsurfaces the truncation to the application, which re-snapshots the topic as\n",
-				"ours": "Binary conformance continues to require JSON fallback. The unanswered-recovery\noffset rule in section 7 applies to every lane ending, including network loss\nand slow-consumer resets. A client that recovers topics over this carriage MUST\nalso act on the truncation that section 15.1 answers such a recovery with - a `truncated` event on `__replay:{topic}`, or an\n`end` there that carries `truncated:true`, with or without a `reqId` - even if\nit implements no section 8 plugin: it drops the topic's resume offset and\nsurfaces the truncation to the application, which re-snapshots the topic as\n"
-			},
-			{
-				"lead": "- `AA BB CC` - payload, opaque to the framework (the `smooth.protocol:1` codec's\n  own bytes).\n\nThe epoch `1720094400000` is an example generation token, an opaque integer\nwith no meaning beyond equality; the client stores it verbatim and reports it\nback on `recover`. Because the reconnect reported the same epoch, the server gap-fills\nfrom seq 300 rather than cold-rehydrating.\n\n---\n",
-				"ours": "- `AA BB CC` - payload, opaque to the framework (the `smooth.protocol:1` codec's\n  own bytes).\n\nThe epoch `1720094400000` is a wall-clock-ms generation stamp in the\nsingle-process default; the client stores it verbatim and reports it back on\n`recover`. Because the reconnect reported the same epoch, the server gap-fills\nfrom seq 300 rather than cold-rehydrating.\n\n---\n"
-			},
-			{
-				"lead": "`welcome`, `hello`, `lease-ok`, `subscribe`, `subscribe-batch`, `unsubscribe`,\n`subscribed`, `subscribe-denied`, `batch`, `request`, `reply`, `wire-id`,\n`resume`, `resumed`, `lease`, `request-n`, `error`, `ingress-ok`,\n`ingress-bind`, `ingress-bound`, `reconnect`, `game`, `game-denied`,\n`message-overloaded`, `liveness`, and the\nplugin frames of section 8 (`cursor`,\n`cursor-snapshot`, `cursor-viewport`, `presence-update`, `presence-snapshot`,\n",
-				"ours": "`welcome`, `hello`, `lease-ok`, `subscribe`, `subscribe-batch`, `unsubscribe`,\n`subscribed`, `subscribe-denied`, `batch`, `request`, `reply`, `wire-id`,\n`resume`, `resumed`, `lease`, `request-n`, `error`, `ingress-ok`,\n`ingress-bind`, `ingress-bound`, `ingress-refused`, `reconnect`, `game`, `game-denied`,\n`message-overloaded`, `liveness`, and the\nplugin frames of section 8 (`cursor`,\n`cursor-snapshot`, `cursor-viewport`, `presence-update`, `presence-snapshot`,\n"
-			},
-			{
-				"lead": "  meant to spread, so each client rolls its own delay in `[0, j)`.\n- **Poison-to-JSON on a dropped binary frame** degrades one capability rather than\n  desyncing a client dictionary or dropping the connection.\n- **Epoch on resume.** A generation token per topic is what lets a resume survive\n  a server restart or a shard move without silently serving stale sequence\n  numbers - the failure mode most homegrown resume schemes hit.\n- **`schemaVersion` rides every `0x03` frame** even though a connection's\n",
-				"ours": "  meant to spread, so each client rolls its own delay in `[0, j)`.\n- **Poison-to-JSON on a dropped binary frame** degrades one capability rather than\n  desyncing a client dictionary or dropping the connection.\n- **Epoch on resume.** A generation stamp per topic is what lets a resume survive\n  a server restart or a shard move without silently serving stale sequence\n  numbers - the failure mode most homegrown resume schemes hit.\n- **`schemaVersion` rides every `0x03` frame** even though a connection's\n"
-			},
-			{
-				"lead": "| `ingress-ok` | s->c | 3.8 |\n| `ingress-bind` | c->s | 3.8 |\n| `ingress-bound` | s->c | 3.8 |\n| `reconnect` | s->c | 3.9 |\n| `game` | c->s | 3.10 |\n| `game-denied` | s->c | 3.10 |\n",
-				"ours": "| `ingress-ok` | s->c | 3.8 |\n| `ingress-bind` | c->s | 3.8 |\n| `ingress-bound` | s->c | 3.8 |\n| `ingress-refused` | s->c | 3.8 |\n| `reconnect` | s->c | 3.9 |\n| `game` | c->s | 3.10 |\n| `game-denied` | s->c | 3.10 |\n"
-			},
-			{
-				"lead": "\n## Appendix F. Companion artifacts\n\nThe [conformance index](./docs/protocol-conformance.md) is the task-oriented\nentry point for these artifacts and their executable proofs. Three\nmachine-checkable artifact families live beside this document and are validated\nin CI against the reference implementation, so the spec cannot drift from the\n",
-				"ours": "\n## Appendix F. Companion artifacts\n\nThe [conformance index](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/protocol-conformance.md) is the task-oriented\nentry point for these artifacts and their executable proofs. Three\nmachine-checkable artifact families live beside this document and are validated\nin CI against the reference implementation, so the spec cannot drift from the\n"
-			},
-			{
-				"lead": "  record-limit, topology, and stream-error constants for runtimes whose schema\n  tooling ignores prose.\n\nA [minimal dependency-free Core client](./examples/minimal-client.mjs) (~40\nlines) implements connect, subscribe, data-event dispatch, and\nresume-on-subscribe - the complete Core class (section 13) by construction. It\nis exercised by the repository's\n[minimal-client conformance test](https://github.com/lanteanio/svelte-adapter-ws/blob/dev/test/minimal-client.test.js)\nagainst the reference server.\n",
-				"ours": "  record-limit, topology, and stream-error constants for runtimes whose schema\n  tooling ignores prose.\n\nA [minimal dependency-free Core client](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/examples/minimal-client.mjs) (~40\nlines) implements connect, subscribe, data-event dispatch, and\nresume-on-subscribe - the complete Core class (section 13) by construction. It\nis exercised by the repository's\n[minimal-client conformance test](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/test/minimal-client.test.js)\nagainst the reference server.\n"
-			},
-			{
-				"lead": "SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.\n\n#### 3.2.2 Denial reasons",
-				"ours": "SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.\n\nA server hook's raw `ws.publish(topic, message)` follows the topic length,\ncontrol-character, quote and backslash rules, and always permits well-formed\nUnicode. `allowNonAsciiTopics` governs client wire subscriptions only. An\ninvalid name throws before publication.\n\n#### 3.2.2 Denial reasons"
-			}
-		]
-	},
-	{
-		"file": "scripts/check-source-bytes.js"
-	},
-	{
-		"file": "scripts/check-tracked-imports.js"
-	},
-	{
 		"file": "scripts/check-types.js",
 		"adaptations": [
 			{
@@ -2930,35 +2795,6 @@
 		]
 	},
 	{
-		"file": "test-vectors/README.md",
-		"adaptations": [
-			{
-				"lead": "[conformance index](../docs/protocol-conformance.md) |",
-				"ours": "[conformance index](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/protocol-conformance.md) |"
-			},
-			{
-				"lead": "https://github.com/lanteanio/svelte-adapter-ws/blob/dev/test/protocol-schema.test.js",
-				"ours": "https://github.com/lanteanio/svelte-adapter-ws/blob/main/test/protocol-schema.test.js"
-			},
-			{
-				"lead": "Return to the [conformance index](../docs/protocol-conformance.md) to choose a",
-				"ours": "Return to the [conformance index](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/protocol-conformance.md) to choose a"
-			},
-			{
-				"lead": "validated in CI by the [repository protocol contract test](https://github.com/lanteanio/svelte-adapter-ws/blob/main/test/protocol-schema.test.js)\nagainst both the [protocol schema](../protocol.schema.json) and\nframes captured from the reference server, so the specification cannot drift\nfrom the shipped wire.\n\n- **`frames.json`** - one canonical example per control frame plus the\n  data-event envelope (`frames`), and a set of deliberately invalid frames the\n",
-				"ours": "validated in CI by the [repository protocol contract test](https://github.com/lanteanio/svelte-adapter-ws/blob/main/test/protocol-schema.test.js)\nagainst both the [protocol schema](../protocol.schema.json) and\nframes captured from the reference server, so the specification cannot drift\nfrom the shipped wire. The reference server does not implement section 15, so\n`webtransport-stream.json` is checked against the schema and against the\ntest's own models of section 15's rules instead.\n\n- **`frames.json`** - one canonical example per control frame plus the\n  data-event envelope (`frames`), and a set of deliberately invalid frames the\n"
-			},
-			{
-				"lead": "  depends on it with\n  `dependsOnReceiverLimit`: a receiver configured higher accepts a length the\n  file refuses, one at the 125-byte floor refuses a long close reason for its\n  length first, and every such behaviour is conformant.\n\nA third-party implementer can validate captured frames against the\n[protocol schema](../protocol.schema.json) with any JSON Schema validator, and replay these\n",
-				"ours": "  depends on it with\n  `dependsOnReceiverLimit`: a receiver configured higher accepts a length the\n  file refuses, one at the 125-byte floor refuses a long close reason for its\n  length first, and every such behaviour is conformant. `recoveryTruncation`\n  describes messages rather than bytes: each case is a transcript of the\n  client's requests, each with the topics it opens a recovery window for, and\n  the messages the server would write if none were too large to send, followed\n  by the messages it does write (section 15.1). Each answer names the request\n  it answers, since a `resumed` carries no correlation of its own, and in a\n  transcript a `__replay:{topic}` event of a resume's own gap-fill names that\n  request (`fills`), with or without a `reqId`; the standalone `truncated`\n  events the rule adds name none. `relayedGame` marks a live relayed `game`\n  event, `holdExpires` marks a point by which, if a hold for that topic is on,\n  an open window for it has outlasted the server's bound, and a `0x03` record\n  of a stateful or `game.fanout:1` capability carries, unless over-bound, the\n  data-event it stands for, which the server writes in its place once that\n  capability or room falls back to JSON. A recovery on `__replay:{topic}`\n  stops at the over-bound message and ends with `end` carrying\n  `truncated:true`, unless it is a resume's own gap-fill that has written no\n  `end` by its request's answer, which gets the standalone `truncated` just\n  before that answer and no `end` after it. While a recovery window for a\n  topic is open, the server withholds every sequenced frame for it from the\n  first over-bound one until no window for the topic remains open, live frames\n  included and never a `wire-id`, and writes the standalone\n  `truncated` immediately before every answer that closes one of those windows\n  meanwhile. Events for several topics before one answer may come in any\n  order; `written` lists them by topic. The cases cover `subscribe`,\n  `subscribe-batch` and `resume` windows, an epoch that does not match,\n  overlapping and successive windows, one answer closing windows for two\n  topics, a refused request, `batch` and `0x03` records, stateful and per-room\n  `game.fanout:1` degradation, unsequenced frames, concurrent replays, cut\n  gap-fills with and without an `end` and with and without a `reqId`, relayed\n  `game` events inside and outside a window, a hold that outlasts its bound, a\n  message exactly at the bound, and the lane resets for over-bound frames that\n  neither of 15.1's exceptions covers.\n\nA third-party implementer can validate captured frames against the\n[protocol schema](../protocol.schema.json) with any JSON Schema validator, and replay these\n"
-			},
-			{
-				"lead": "  6.2) to catch a decoder that uses 32-bit varint shifts.\n- **`webtransport-stream.json`**",
-				"ours": "  6.2) to catch a decoder that uses 32-bit varint shifts.\n- **`delivery-authorization-traces.json`** - schema-versioned (`schemaVersion: 1`)\n  portable synthetic traces for one recipient delivery-authorization queue\n  (async close + late allow/drain, blocked transport FIFO + control frame,\n  policy change + delayed approval re-decision, pending-byte limit boundary\n  cleanup, reject/throw/exact-deadline timeout, reentrant enqueue/close, and\n  recipient replacement + old callback). Replayed against both the independent\n  bounded reference model (`createDeliveryQueueModel`) and the real\n  implementation via `runDeliveryConformanceTrace` in `svelte-adapter-ws/sim`,\n  and reusable across `ws`, `bunserve`, and `svelte-adapter-uws-cpp` followers.\n- **`webtransport-stream.json`**"
-			}
-		]
-	},
-	{
 		"file": "test-vectors/binary.json"
 	},
 	{
@@ -5128,15 +4964,6 @@
 		"file": "test/subscription-authority-real.test.js"
 	},
 	{
-		"file": "docs/subscription-lifecycle.md",
-		"adaptations": [
-			{
-				"lead": "../README.md#authorization-model",
-				"ours": "./plugins.md#authorization-model"
-			}
-		]
-	},
-	{
 		"file": "test/static-date-header-real.test.js",
 		"adaptations": [
 			{
@@ -5391,16 +5218,6 @@
 		]
 	},
 	{
-		"file": "docs/platform-contract.md",
-		"adaptations": [
-			{
-				"lead": "uWS",
-				"ours": "ws",
-				"all": true
-			}
-		]
-	},
-	{
 		"file": "test/platform-contract.test.js"
 	},
 	{
@@ -5512,15 +5329,6 @@
 	},
 	{
 		"file": "test/smooth-drain-types.test.js"
-	},
-	{
-		"file": "docs/smooth-authority.md",
-		"adaptations": [
-			{
-				"lead": "[the Smooth overview](../README.md#smooth-prediction-and-reconciliation)\ndescribes prediction, pacing and client setup.",
-				"ours": "[command pacing](./plugins.md#smooth-command-pacing) describes the per-entity\ncommand budget."
-			}
-		]
 	},
 	{
 		"file": "src/runtime/utils/delivery-authorization.js",
@@ -5677,9 +5485,6 @@
 		"file": "src/client-diagnostic.js"
 	},
 	{
-		"file": "docs/connection-url-provider.md"
-	},
-	{
 		"file": "test/client-resolve-url.test.js"
 	},
 	{
@@ -5761,19 +5566,6 @@
 	},
 	{
 		"file": "src/runtime/handler/liveness.js"
-	},
-	{
-		"file": "test/client-bundles.test.js",
-		"adaptations": [
-			{
-				"lead": "// decision to take on purpose, and shrinking past it means the record is\n// stale - lower it in the same change so the saving cannot quietly erode later.\nconst HEADROOM_BYTES = 100;\n// Includes callback containment, negotiated ingress refusal, compact wire bounds,\n// subscribe-ack hooks for ordered replay recovery, and the per-attempt resolveUrl provider.\nconst RECORDED = {\n\tstatus: 6530,\n\tconnect: 11137,\n\ton: 10483,\n\tcrud: 11074,\n\t'namespace connect + status': 11313,\n\tfull: 12924\n};\n\ndescribe('browser client bundle size', () => {\n",
-				"ours": "// decision to take on purpose, and shrinking past it means the record is\n// stale - lower it in the same change so the saving cannot quietly erode later.\nconst HEADROOM_BYTES = 100;\n// Includes callback containment, negotiated ingress refusal, cursor binding reuse,\n// compact wire bounds, subscribe-ack hooks, and the per-attempt resolveUrl provider.\nconst RECORDED = {\n\tstatus: 6629,\n\tconnect: 11306,\n\ton: 10650,\n\tcrud: 11272,\n\t'namespace connect + status': 11448,\n\tfull: 13081\n};\n\ndescribe('browser client bundle size', () => {\n"
-			},
-			{
-				"lead": "'relay.resync:1', 'liveness:1'",
-				"ours": "'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.noseq:1'"
-			}
-		]
 	},
 	{
 		"file": "test/compact-wire-value.test.js",
@@ -6252,9 +6044,6 @@
 				"ours": "subscriber times out into an error entry). Exercised over a real WebSocket server."
 			}
 		]
-	},
-	{
-		"file": "docs/coalesced-delivery.md"
 	},
 	{
 		"file": "test/origin-hardening.test.js",

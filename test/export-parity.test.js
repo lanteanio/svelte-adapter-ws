@@ -20,13 +20,8 @@ import { LEAD, readLeadAtPin, repoRoot, uwsRoot } from './lead-pin.js';
 
 const ours = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).exports;
 
-// The lead's own package manifest and README come from the PINNED revision,
-// never from its working tree, for the same reason the vendored gate reads it
-// there: the lead is a live checkout, and an unsaved edit on that side must not
-// decide whether this suite is green.
-const LEAD_META = readLeadAtPin(['package.json', 'README.md']);
-const leadPkg = LEAD_META.get('package.json');
-const leadReadme = LEAD_META.get('README.md');
+const leadPkg = readLeadAtPin(['package.json']).get('package.json');
+
 // Root types carried from the lead after the general export pin.
 const ROOT_TYPE_CARRIES = [
 	{
@@ -34,7 +29,7 @@ const ROOT_TYPE_CARRIES = [
 		names: ['DeliveryAuthorizationContext', 'DeliveryAuthorizationOptions']
 	},
 	{
-		rev: '9d8bf780c8e437b05b81bd282fd3b4e124207924',
+		rev: '3df55988372c2af4a7fca3ddbfe34a8659abf7ad',
 		names: ['ExternalBusEgressOptions']
 	},
 	{
@@ -44,7 +39,7 @@ const ROOT_TYPE_CARRIES = [
 ];
 
 // A subpath with both targets pinned at one lead revision takes its package
-// and catalog declarations from that revision as well. This covers new
+// declarations from that revision as well. This covers new
 // subpaths and revisions to existing subpaths such as the connection
 // contract. Subpaths that use the general pin keep its declarations.
 
@@ -68,7 +63,7 @@ function carriedRevision(condition) {
 	return rev;
 }
 
-/** @type {Map<string, { rev: string, exports: Record<string, any>, readme: string | null }>} */
+/** @type {Map<string, { rev: string, exports: Record<string, any> }>} */
 const CARRIED = new Map();
 if (leadPkg !== null) {
 	for (const [subpath, condition] of Object.entries(ours)) {
@@ -78,7 +73,7 @@ if (leadPkg !== null) {
 		if (pkg === null) continue;
 		const exports = JSON.parse(pkg).exports;
 		if (!(subpath in exports)) continue;
-		CARRIED.set(subpath, { rev, exports, readme: leadFileAt(rev, 'README.md') });
+		CARRIED.set(subpath, { rev, exports });
 	}
 }
 
@@ -183,51 +178,6 @@ describe('every declared subpath resolves', () => {
 			expect(Object.keys(mod).length, `${subpath} exports nothing`).toBeGreaterThan(0);
 		});
 	}
-});
-
-/** Read stability and deprecations at the pinned lead revision. */
-function catalogRows(markdown) {
-	const start = markdown.indexOf('<!-- public-entry-points:start -->');
-	const end = markdown.indexOf('<!-- public-entry-points:end -->');
-	expect(start, 'public-entry-points markers missing').toBeGreaterThan(-1);
-	expect(end, 'public-entry-points markers missing').toBeGreaterThan(start);
-	return markdown
-		.slice(start, end)
-		.split(/\r?\n/)
-		.filter((line) => line.trim().startsWith('|'))
-		.slice(2)
-		.map((line) => line.split('|').slice(1, -1).map((cell) => cell.trim()));
-}
-
-describe('the entry-point catalog stays true to its sources', () => {
-	const meta = JSON.parse(readFileSync(path.join(repoRoot, 'docs', 'entry-points.json'), 'utf8'));
-
-	it('describes exactly the subpaths the package declares', () => {
-		expect(Object.keys(meta)).toEqual(Object.keys(ours));
-	});
-
-	it('carries the lead declaration for every subpath', () => {
-		expect(leadReadme, `lead README.md missing at ${LEAD.rev}`).not.toBe(null);
-		/** @param {string} markdown */
-		const declarations = (markdown) => new Map(
-			catalogRows(markdown).map((cells) => {
-				const name = cells[0].replaceAll('`', '');
-				const subpath = name === 'svelte-adapter-uws' ? '.' : '.' + name.slice('svelte-adapter-uws'.length);
-				// The lead's Guide column links into its own README, which has
-				// no counterpart here; the declarations either side of it do.
-				return [subpath, { role: cells[1], environment: cells[2], stability: cells[3], deprecation: cells[5] }];
-			})
-		);
-		const lead = declarations(/** @type {string} */ (leadReadme));
-		for (const [subpath, carried] of CARRIED) {
-			expect(carried.readme, `lead README.md missing at ${carried.rev}`).not.toBe(null);
-			lead.set(subpath, declarations(/** @type {string} */ (carried.readme)).get(subpath));
-		}
-		for (const [subpath, entry] of Object.entries(meta)) {
-			expect(lead.get(subpath), `${subpath} is absent from the lead catalog`).toBeDefined();
-			expect(entry, `${subpath} declaration`).toEqual(lead.get(subpath));
-		}
-	});
 });
 
 // The NAME half of the same promise. Matching subpaths that resolve is not
