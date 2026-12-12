@@ -47,6 +47,7 @@
 		"test/integration/smooth-sync.mjs": "06579e5e",
 		"test/smooth-channel.test.js": "06579e5e",
 		"test/smooth-pull-mode.test.js": "06579e5e",
+		"test/smooth-cell-recovery-real.test.js": "8d26c40e",
 		"test/smooth-predict.test.js": "f295dbc2",
 		"test/smooth-predict-reference.test.js": "f295dbc2",
 		"test/fixtures/smooth-reference/predict.js": "f295dbc2",
@@ -626,11 +627,11 @@
 			]
 		},
 		"src/plugins/smooth/client.js": {
-			"rev": "06579e5e",
+			"rev": "8d26c40e",
 			"ranges": [
-				[1, 53, 1, 54],
-				[54, 63, 76, 90],
-				[64, 1023, 105, 1279]
+				[1, 53, 1, 56],
+				[54, 63, 78, 93],
+				[64, 1023, 108, 1370]
 			]
 		},
 		"test/smooth-decline-fanout.test.js": {

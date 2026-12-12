@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Smooth cell updates and removals now resolve numeric identities in the same
+  order over JSON and binary. The first removal after sync clears that row.
 - Compact CellSnap updates and Smooth acknowledgements preserve dates, boxed
   values and custom JSON serializers, including the original property name.
   Both codecs retain the coordinates they validate. Smooth also retains each

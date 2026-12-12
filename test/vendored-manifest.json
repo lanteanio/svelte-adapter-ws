@@ -3910,6 +3910,9 @@
 		"file": "test/smooth-pull-mode.test.js"
 	},
 	{
+		"file": "test/smooth-cell-recovery-real.test.js"
+	},
+	{
 		"file": "test/smooth-predict.test.js"
 	},
 	{
