@@ -484,8 +484,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   last declared byte is held until the body ends. A body that ends short of
   its length or runs past it has its connection closed before the length
   completes, so the client sees a failed exchange rather than a truncated or
-  overlong body, and a write that cannot drain within 30 seconds ends the
-  response the same way. When later pipelined requests arrived in the same
+  overlong body. A blocked write gets another 30 seconds only if its queue
+  shrank during the previous interval. A stalled write closes the connection
+  without a second wait. When later pipelined requests arrived in the same
   read, the connection closes without sending the responses still corked
   from that read, as the family's native tier closes inside a read. The
   mismatch is reported once per route as `runtime.ssr.length-mismatch` with
@@ -707,7 +708,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If a chunked SSR response fails after writing part of the page, clients
   can receive the partial page before the connection closes. This corrects
   an empty reply seen on Node 24.22 and later releases that coalesce
-  automatic chunked writes.
+  automatic chunked writes. The runtime flushes queued bytes without a
+  terminal chunk and checks for progress every 30 seconds.
 
 - In-memory presence passes `relay: false` alongside `seq: false` on both
   `platform.publishWire` and `platform.publish` so diffs and heartbeats stay

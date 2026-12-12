@@ -469,7 +469,15 @@ async function writeDeclaredBody(res, response, state, reader, declared, firstBy
 				const accepted = res.write(prefix);
 				wrotePrefix = true;
 				releaseTurnIfFull(res);
-				if (!accepted && !(await waitForDrain(res, RESPONSE_DRAIN_TIMEOUT_MS))) return;
+				if (!accepted && !(await waitForDrain(res))) {
+					// The transport has already stalled for a full interval.
+					// Do not give the same queued bytes another wait in cut().
+					if (!state.aborted) {
+						state.closedByServer = true;
+						res.destroy();
+					}
+					return;
+				}
 			}
 			if (state.aborted) return;
 			if (observed > declared) {
@@ -492,7 +500,7 @@ async function writeDeclaredBody(res, response, state, reader, declared, firstBy
 		releaseTurnIfFull(res);
 		complete = true;
 	} finally {
-		if (!complete && !state.aborted) {
+		if (!complete && !state.aborted && !res.destroyed) {
 			state.closedByServer = true;
 			cut(res, wrotePrefix);
 		}
@@ -628,7 +636,7 @@ async function writeResponse(res, response, state, acceptEncoding, headOnly = fa
 			const accepted = res.write(value);
 			releaseTurnIfFull(res);
 			if (!accepted) {
-				const drained = await waitForDrain(res, RESPONSE_DRAIN_TIMEOUT_MS);
+				const drained = await waitForDrain(res);
 				if (!drained) {
 					if (!state.aborted) {
 						state.closedByServer = true;
@@ -692,9 +700,7 @@ function cut(res, flushPrefix = false) {
 		if (!socket.destroyed) while (socket.writableCorked > 0) socket.uncork();
 		if (!socket.destroyed && socket.writableLength > 0) {
 			// Close after pending transport writes without ending the HTTP body.
-			const timer = setTimer(() => socket.destroy(), RESPONSE_DRAIN_TIMEOUT_MS);
-			timer.unref?.();
-			socket.once('close', () => clearTimer(timer));
+			socket.once('close', drainDeadline(res, () => socket.destroy()));
 			socket.destroySoon();
 			return;
 		}
@@ -758,26 +764,53 @@ function writeHeaders(res, response, state, length, encoding = '') {
 }
 
 /**
- * Wait for the socket to drain, bounded: a reader that never drains would
- * otherwise hold the render forever.
+ * Renew the deadline only when the pending write made progress. Node's
+ * writableLength counts an entire write until its callback runs. For a
+ * single large write, consult the native queue too when available, as
+ * net.Socket does for its own timeouts. Incoming traffic does not count.
  *
  * @param {import('node:http').ServerResponse} res
- * @param {number} timeoutMs
- * @returns {Promise<boolean>} true when drained, false on the deadline
+ * @param {() => void} expire
  */
-function waitForDrain(res, timeoutMs) {
+function drainDeadline(res, expire) {
+	const nativeQueue = () => /** @type {any} */ (res.socket)?._handle?.writeQueueSize;
+	let pending = res.writableLength;
+	let queued = nativeQueue();
+	// A write that filled the buffer can still be auto-corked until the
+	// next tick. Take its native baseline once the write has been submitted.
+	if (!queued && res.writableCorked) setImmediateTimer(() => { queued = nativeQueue(); });
+	let timer = setTimer(check, RESPONSE_DRAIN_TIMEOUT_MS);
+	timer.unref?.();
+	function check() {
+		const remaining = res.writableLength;
+		const native = nativeQueue();
+		if (remaining < pending || native < queued) {
+			pending = remaining;
+			queued = native;
+			timer = setTimer(check, RESPONSE_DRAIN_TIMEOUT_MS);
+			timer.unref?.();
+		} else {
+			expire();
+		}
+	}
+	return () => clearTimer(timer);
+}
+
+/**
+ * @param {import('node:http').ServerResponse} res
+ * @returns {Promise<boolean>} true when drained, false on close or a stall
+ */
+function waitForDrain(res) {
 	return new Promise((resolve) => {
-		/** @type {any} */
-		let timer = null;
 		const done = (ok) => {
-			if (timer !== null) clearTimer(timer);
+			cancelDeadline();
 			res.off('drain', onDrain);
 			res.off('close', onClose);
 			resolve(ok);
 		};
 		const onDrain = () => done(true);
 		const onClose = () => done(false);
-		timer = setTimer(() => done(false), timeoutMs);
+		const cancelDeadline = drainDeadline(res, onClose);
 		res.once('drain', onDrain);
 		res.once('close', onClose);
 	});
