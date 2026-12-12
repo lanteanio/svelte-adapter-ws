@@ -2167,7 +2167,12 @@ export const platform = {
 			const seqs = new Array(count);
 			const envelopes = new Array(count);
 			const batchEpoch = opts?.epoch ?? readPublishEpoch(platform, topic, topicEpochValue);
-			const declined = codecDeclinesWireBatch(wire, event, datas);
+			const declined = codecDeclinesWireBatch(wire, event, datas, anyExclude
+				? excludes.map((value, i) => {
+					const peer = value ?? sharedExclude;
+					return wsWrappers.get(peer) ?? (exDeduct?.[i] ? peer : null);
+				})
+				: null);
 			const prefix = envelopePrefix(topic, event);
 			for (let i = 0; i < count; i++) {
 				envelopes[i] = bodies ? bodies[i] : prefix + envelopeData(datas[i]);

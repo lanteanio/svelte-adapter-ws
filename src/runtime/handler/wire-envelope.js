@@ -52,11 +52,22 @@ export function codecDeclinesWire(wire, event, data, isRelay) {
 }
 
 // A codec may decline the group but still encode individual updates.
-export function codecDeclinesWireBatch(wire, event, datas) {
+export function codecDeclinesWireBatch(wire, event, datas, excludes) {
 	const canEncode = wire.canEncode;
 	if (typeof canEncode !== 'function' || canEncode.call(wire, event + '-batch', { updates: datas }) !== false) return false;
 	for (let i = 0; i < datas.length; i++) {
 		if (canEncode.call(wire, event, datas[i]) !== false) return false;
+	}
+	// An exclusion changes the codec's input. Even when the full batch and
+	// every single decline, a codec may accept the remaining batch. Check
+	// each distinct nonempty view once, independent of the room size.
+	if (excludes) {
+		const recipients = new Set(excludes);
+		for (const peer of recipients) {
+			if (peer == null) continue;
+			const updates = datas.filter((_, i) => excludes[i] !== peer);
+			if (updates.length && canEncode.call(wire, event + '-batch', { updates }) !== false) return false;
+		}
 	}
 	return true;
 }

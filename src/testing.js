@@ -3150,7 +3150,7 @@ export async function createTestServer(options = {}) {
 					if (!egressAccountT.admit(topic, egressTenant, count, deliveries)) return false;
 				}
 				let batchWireBytes = 0;
-				const declined = codecDeclinesWireBatch(wire, event, datas);
+				const declined = codecDeclinesWireBatch(wire, event, datas, excludes?.map((peer, i) => exDeduct?.[i] ? peer : null));
 				const hasEntrySeqs = entrySeqs !== null;
 				const batchEpoch = opts?.epoch ?? readPublishEpoch(platform, topic, topicEpochValue);
 				const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
