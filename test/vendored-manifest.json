@@ -875,6 +875,10 @@
 			{
 				"lead": "envelope: string, compress: boolean }[]",
 				"ours": "envelope: string, compress: boolean, epoch?: number | null }[]"
+			},
+			{
+				"lead": "const buffer = { frames: [], overflow: false };",
+				"ours": "const buffer = { ws, frames: [], overflow: false };"
 			}
 		]
 	},
@@ -2244,6 +2248,22 @@
 			{
 				"lead": "\t\t\t\t\tconst arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);\n\t\t\t\t\tbumpInV(userData, arrayBuffer);",
 				"ours": "\t\t\t\t\tbumpInV(userData, buf);"
+			},
+			{
+				"lead": "if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);",
+				"ours": "if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope, null, excludeWs);"
+			},
+			{
+				"lead": "function captureResumeFrameV(topic, env, epochEnv = null) {",
+				"ours": "function captureResumeFrameV(topic, env, epochEnv = null, excludeWs = null) {"
+			},
+			{
+				"lead": "if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_V)",
+				"ours": "if (excludeWs !== null && (b.ws === excludeWs || wsWrappers.get(b.ws) === excludeWs)) continue;\n\t\t\tif (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_V)"
+			},
+			{
+				"lead": "const buffer = { frames: [], overflow: false };",
+				"ours": "const buffer = { ws, frames: [], overflow: false };"
 			}
 		]
 	},
@@ -3789,6 +3809,27 @@
 	},
 	{
 		"file": "test/sim.test.js"
+	},
+	{
+		"file": "test/smooth-decline-fanout.test.js",
+		"adaptations": [
+			{
+				"lead": "import { WS_CAPS, WS_SUBSCRIPTIONS } from '../src/runtime/utils.js';",
+				"ours": "import { measureRoomDelivery } from './helpers/declined-wire-room.js';"
+			},
+			{
+				"lead": "\tit('honors excludeWs, seq.epoch:1 mixed peers, and resume buffers",
+				"ours": "\tit('shares declined room events as subscribers join and leave', async () => {\n\t\tawait measureRoomDelivery(platform, state, connect, barrier, createInstrumentedSmoothCodec);\n\t});\n\n\tit('honors excludeWs, seq.epoch:1 mixed peers, and resume buffers"
+			},
+			{
+				"lead": "\t\tconst bufSet = new Set([resumeBuf]);",
+				"ours": "\t\tconst legacyBuf = { ws: peerLegacy.socket, frames: [], overflow: false };\n\t\tconst modernBuf = { ws: peerEpoch.socket, frames: [], overflow: false };\n\t\tconst bufSet = new Set([resumeBuf, legacyBuf, modernBuf]);"
+			},
+			{
+				"lead": "expect(resumeBuf.frames).toHaveLength(4);",
+				"ours": "expect(resumeBuf.frames).toHaveLength(4);\n\t\t\texpect(legacyBuf.frames.map(f => JSON.parse(f.envelope).data.step)).toEqual([1, 3]);\n\t\t\texpect(modernBuf.frames.map(f => JSON.parse(f.envelope).data.step)).toEqual([1, 2, 4]);"
+			}
+		]
 	},
 	{
 		"file": "test/smooth-authority-perf.test.js"

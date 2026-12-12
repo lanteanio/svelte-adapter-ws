@@ -39,7 +39,7 @@ export function beginResumeCapture(topics, ws) {
 	/** @type {ResumeCaptureEntry[]} */
 	const entries = [];
 	for (const topic of topics) {
-		const buffer = { frames: [], overflow: false };
+		const buffer = { ws, frames: [], overflow: false };
 		let set = resumeBuffers.get(topic);
 		if (set === undefined) { set = new Set(); resumeBuffers.set(topic, set); }
 		set.add(buffer);

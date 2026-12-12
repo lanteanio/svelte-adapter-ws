@@ -44,7 +44,7 @@ import { deliveryAuthorization, deliveryAuthorizationArmed } from './delivery-au
 import { requestSendFailureDetail } from '../utils/request-outcome.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
 import { validateMetricsRegistry } from '../utils/metrics.js';
-import { binaryOnly, lateWireEnvelope, wantsEpoch, wireEnvelope, wireFrame } from './wire-envelope.js';
+import { binaryOnly, codecDeclinesWire, codecDeclinesWireBatch, lateWireEnvelope, wantsEpoch, wireEnvelope, wireFrame } from './wire-envelope.js';
 import { REPLAY_GENERATION_CAP, withEnvelopeEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from '../replay-generation.js';
 import { isClosePending } from '../utils/close-frame.js';
 import { sendControl } from './control-egress.js';
@@ -748,6 +748,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	const excludeWs = excludeOption || null;
 	const relayed = !isRelay && !!(parentPort && relayOption !== false);
 	const prefix = envelopePrefix(topic, event);
+	const declined = wire?.state && codecDeclinesWire(wire, event, data, isRelay);
 	const capable = capCounts.has(wire?.capability);
 	const version = prepared?.version ?? wire?.schemaVersion;
 	const encodes = wire && !wire.state && isWireVersion(version) && (capable || excludeWs !== null);
@@ -795,7 +796,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	// caps-less subscriber; it flushes on subscribe. One guarded size check.
 	if (resumeBuffers.size > 0) {
 		if (envelope === null) envelope = fallback();
-		if (envelope !== null) captureResumeFrame(topic, seq, envelope, compress, epoch);
+		if (envelope !== null) captureResumeFrame(topic, seq, envelope, compress, epoch, excludeWs);
 	}
 	// Cross-worker relay decision, taken once for every exit below. A codec
 	// registered in the wire-codec registry relays its capability + raw
@@ -808,15 +809,14 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	// The marker forces the decision off by itself, so a relayed frame
 	// cannot be relayed onward whatever else the options say. Two settings
 	// that have to agree are one that can be forgotten.
-	const relayCap = relayed && wire && typeof wire.capability === 'string' && getWireCodec(wire.capability)
+	const relayCap = relayed && !declined && wire && typeof wire.capability === 'string' && getWireCodec(wire.capability)
 		? wire.capability
 		: undefined;
 	const relayEvent = relayCap !== undefined ? event : undefined;
 	const relayData = relayCap !== undefined ? data : undefined;
-	// JSON fast path: nobody on this worker advertised the capability.
-	// Cross-worker subscribers that did still re-encode binary on their
-	// own worker, so the codec carry rides the relay regardless.
-	if (!wire || typeof wire.capability !== 'string' || !capCounts.has(wire.capability)) {
+	// A global decline uses the same JSON envelope on every worker.
+	// A local absence of capable peers still allows binary on the relay.
+	if (declined || !wire || typeof wire.capability !== 'string' || !capCounts.has(wire.capability)) {
 		if (envelope === null && (envelope = fallback(numSubscribers(topic))) === null) {
 			counters.publishOutcomeHook?.(false);
 			if (!prepared && missed.count) relayEncoding.unsent(wire.capability, topic, missed.count);
@@ -2108,7 +2108,7 @@ export const platform = {
 				const entry = entries[i];
 				datas[i] = entry.data;
 				excludes[i] = entry.excludeWs;
-				if (entry.excludeWs != null) anyExclude = true;
+				if (excludes[i] != null) anyExclude = true;
 				// The entry lane speaks the same table as the options lane, and
 				// resolveEntrySeq is the ONE spelling of it for every surface:
 				// number and bigint are the explicit authority, true is the
@@ -2167,6 +2167,7 @@ export const platform = {
 			const seqs = new Array(count);
 			const envelopes = new Array(count);
 			const batchEpoch = opts?.epoch ?? readPublishEpoch(platform, topic, topicEpochValue);
+			const declined = codecDeclinesWireBatch(wire, event, datas);
 			const prefix = envelopePrefix(topic, event);
 			for (let i = 0; i < count; i++) {
 				envelopes[i] = bodies ? bodies[i] : prefix + envelopeData(datas[i]);
@@ -2232,22 +2233,19 @@ export const platform = {
 			// Resume cutover in flight: hold the per-entry JSON envelopes a caps-less
 			// resuming subscriber would receive from this stateful batch.
 			if (resumeBuffers.size > 0) {
-				for (let i = 0; i < count; i++) captureResumeFrame(topic, seqs[i] === 0 ? null : seqs[i], envelopes[i], compress, seqs[i] === 0 ? null : batchEpoch);
+				for (let i = 0; i < count; i++) captureResumeFrame(topic, seqs[i] === 0 ? null : seqs[i], envelopes[i], compress, seqs[i] === 0 ? null : batchEpoch, excludes[i] ?? sharedExclude);
 			}
-			// JSON fast path: no live connection wants binary for this codec and
-			// no entry excludes a socket - N fan-outs, byte-identical to N
-			// publishWire calls, each reporting its own outcome off its walk. A
-			// batch into an empty topic is N fan-outs that reached nobody. The
-			// per-connection walk below reports none, as the family's walk
-			// reports none.
-			if (!anyExclude && !capCounts.has(wire?.capability)) {
+			// Reuse the serialized entry across the topic, including when a
+			// declined entry excludes one socket. Only unrestricted fan-outs
+			// report publish outcomes, as on the single-event path.
+			if (declined || (!anyExclude && !capCounts.has(wire?.capability))) {
 				let sent = false;
 				for (let i = 0; i < count; i++) {
-					const walked = fanOut(topic, envelopes[i], null, compress, seqs[i] === 0 ? null : batchEpoch);
-					counters.publishOutcomeHook?.((walked & FANOUT_REACHED) !== 0);
+					const walked = fanOut(topic, envelopes[i], excludes[i] ?? sharedExclude, compress, seqs[i] === 0 ? null : batchEpoch);
+					if (!anyExclude) counters.publishOutcomeHook?.((walked & FANOUT_REACHED) !== 0);
 					if ((walked & FANOUT_SENT) !== 0) sent = true;
 				}
-				finishStatefulWireBatch(relayed, onCommit, topic, event, wire, envelopes, datas, seqs, entrySeqs, compressIntent, batchEpoch);
+				finishStatefulWireBatch(relayed, onCommit, topic, event, declined ? null : wire, envelopes, datas, seqs, entrySeqs, compressIntent, batchEpoch);
 				return sent || relayed;
 			}
 			const subscribers = subscribersOf(topic);

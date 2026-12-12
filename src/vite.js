@@ -750,7 +750,7 @@ export default function uws(options = {}) {
 					!egressAccountV.admit(topic, egressTenant, 1, recipients)) return false;
 				egressAccountV.charge(topic, egressTenant, 1, recipients, chargeableBytesV(envelope, recipients));
 			}
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope, null, excludeWs);
 			// Serialization can install the policy after the outer scope started.
 			const fanout = deliveryAuthorization.begin();
 			try {
@@ -1184,10 +1184,11 @@ export default function uws(options = {}) {
 	// its buffer stays empty and this is a no-op.
 	const resumeBuffersV = new Map();
 	const MAX_RESUME_BUFFERED_FRAMES_V = 4096;
-	function captureResumeFrameV(topic, env, epochEnv = null) {
+	function captureResumeFrameV(topic, env, epochEnv = null, excludeWs = null) {
 		const set = resumeBuffersV.get(topic);
 		if (set === undefined) return;
 		for (const b of set) {
+			if (excludeWs !== null && (b.ws === excludeWs || wsWrappers.get(b.ws) === excludeWs)) continue;
 			if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_V) { b.overflow = true; continue; }
 			b.frames.push({ env, epochEnv });
 		}
@@ -1195,7 +1196,7 @@ export default function uws(options = {}) {
 	function beginResumeCaptureV(topics, ws) {
 		const entries = [];
 		for (const topic of topics) {
-			const buffer = { frames: [], overflow: false };
+			const buffer = { ws, frames: [], overflow: false };
 			let set = resumeBuffersV.get(topic);
 			if (set === undefined) { set = new Set(); resumeBuffersV.set(topic, set); }
 			set.add(buffer);

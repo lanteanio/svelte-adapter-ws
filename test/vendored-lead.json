@@ -223,6 +223,7 @@
 		"test/resume-authorization.test.js": "70a7ef5b534c",
 		"src/plugins/smooth/server.js": "0671ef89",
 		"src/plugins/smooth/server.d.ts": "58b5fde8ecd9",
+		"test/smooth-decline-fanout.test.js": "4d5f5644",
 		"test/smooth-authority-perf.test.js": "06579e5e",
 		"test/smooth-authority.test.js": "58b5fde8ecd9",
 		"test/smooth-drain-types.test.js": "0de56868a1fe",
@@ -629,6 +630,15 @@
 				[1, 53, 1, 54],
 				[54, 63, 76, 90],
 				[64, 1023, 105, 1279]
+			]
+		},
+		"test/smooth-decline-fanout.test.js": {
+			"rev": "06579e5e",
+			"ranges": [
+				[142, 166, 141, 142],
+				[169, 171, 168, 169],
+				[178, 180, 177, 178],
+				[215, 286, 214, 215]
 			]
 		},
 		"test/smooth-drain-types.test.js": {

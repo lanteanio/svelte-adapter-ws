@@ -1295,6 +1295,9 @@ export interface Platform {
 		wire?: {
 			capability: string;
 			schemaVersion: number;
+			/** A pure stateful codec test. A false result promises that every connection's
+			 * encode would return null. Room publishes can then share the JSON envelope. */
+			canEncode?: (event: string, data: unknown) => boolean;
 			encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 			shared?: boolean;
 			state?: {
@@ -1367,6 +1370,9 @@ export interface Platform {
 		wire: {
 			capability: string;
 			schemaVersion: number;
+			/** A pure stateful codec test. A false result promises that every connection's
+			 * encode would return null. Room publishes can then share the JSON envelope. */
+			canEncode?: (event: string, data: unknown) => boolean;
 			encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 			shared?: boolean;
 			state?: {
@@ -1395,6 +1401,9 @@ export interface Platform {
 		wire: {
 			capability: string;
 			schemaVersion: number;
+			/** A pure stateful codec test. A false result promises that every connection's
+			 * encode would return null. Room publishes can then share the JSON envelope. */
+			canEncode?: (event: string, data: unknown) => boolean;
 			encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 			state?: {
 				onAttach: (ws: WebSocket<any>) => unknown;
@@ -1474,6 +1483,9 @@ export interface Platform {
 		wire: {
 			capability: string;
 			schemaVersion: number;
+			/** A pure stateful codec test. A false result promises that every connection's
+			 * encode would return null. Room publishes can then share the JSON envelope. */
+			canEncode?: (event: string, data: unknown) => boolean;
 			encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 			state?: {
 				onAttach: (ws: WebSocket<any>) => unknown;
@@ -1502,6 +1514,9 @@ export interface Platform {
 		wire: {
 			capability: string;
 			schemaVersion: number;
+			/** A pure stateful codec test. A false result promises that every connection's
+			 * encode would return null. Room publishes can then share the JSON envelope. */
+			canEncode?: (event: string, data: unknown) => boolean;
 			encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 			state?: {
 				onAttach: (ws: WebSocket<any>) => unknown;
@@ -1514,6 +1529,9 @@ export interface Platform {
 	registerWireCodec(wire: {
 		capability: string;
 		schemaVersion: number;
+		/** A pure stateful codec test. A false result promises that every connection's
+		 * encode would return null. Room publishes can then share the JSON envelope. */
+		canEncode?: (event: string, data: unknown) => boolean;
 		encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 		shared?: boolean;
 		sharedPrefix?: string;
@@ -1526,6 +1544,9 @@ export interface Platform {
 	registerWireCodec(prefix: string, wire: {
 		capability: string;
 		schemaVersion: number;
+		/** A pure stateful codec test. A false result promises that every connection's
+		 * encode would return null. Room publishes can then share the JSON envelope. */
+		canEncode?: (event: string, data: unknown) => boolean;
 		encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 		shared?: boolean;
 		sharedPrefix?: string;

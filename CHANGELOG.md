@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adapter and its SvelteKit test fixture.
 - Smooth `removeWs()` now visits only the entities bound to that socket and
   returns their keys in binding order after a rebind.
+- Room publishes share a JSON envelope when a stateful codec's
+  `canEncode()` declines the event for every subscriber.
 
 ### Fixed
 
@@ -46,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   document after each unrelated edit.
 - Smooth channels hold commands until the current connection finishes syncing.
   Queued commands still predict immediately and replay on the new state.
+- Wire publishes honor sender exclusions during the replay-to-live handoff.
 
 ## [0.0.2-next.0] - 2026-12-12
 

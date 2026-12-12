@@ -37,3 +37,26 @@ export function wireFrame(version, id, seq, payload, caps, epoch) {
 export function wireEnvelope(value, caps, epoch) {
 	return value != null && wantsEpoch(caps, epoch) ? withEnvelopeEpoch(value, epoch) : value;
 }
+
+// A stateful codec can promise that no dictionary will accept this value.
+// Origin failures abort before stamping. A received frame already committed,
+// so a failed preflight there falls back to the usual per-connection codec.
+export function codecDeclinesWire(wire, event, data, isRelay) {
+	try {
+		const canEncode = wire.canEncode;
+		return typeof canEncode === 'function' && canEncode.call(wire, event, data) === false;
+	} catch (error) {
+		if (!isRelay) throw error;
+		return false;
+	}
+}
+
+// A codec may decline the group but still encode individual updates.
+export function codecDeclinesWireBatch(wire, event, datas) {
+	const canEncode = wire.canEncode;
+	if (typeof canEncode !== 'function' || canEncode.call(wire, event + '-batch', { updates: datas }) !== false) return false;
+	for (let i = 0; i < datas.length; i++) {
+		if (canEncode.call(wire, event, datas[i]) !== false) return false;
+	}
+	return true;
+}
