@@ -33,6 +33,28 @@ const subscriptionAccountingSlot = Symbol.for('adapter-uws.subscription-accounti
 /** @type {WeakMap<object, (delta: number, topic: string) => void>} */
 const runtimeAccountingHooks = new WeakMap();
 let fixtureImports = Promise.resolve();
+/** @type {Map<string, string | undefined>[]} */
+const fixtureEnvironments = [];
+
+// When an older fixture stops first, the younger fixture still owns the
+// overlapping keys. Pass their original values on for its eventual cleanup.
+/** @param {string[]} keys */
+function saveEnvironment(keys) {
+	const before = new Map(keys.map(key => [key, process.env[key]]));
+	fixtureEnvironments.push(before);
+	return () => {
+		const index = fixtureEnvironments.indexOf(before);
+		if (index === -1) return;
+		fixtureEnvironments.splice(index, 1);
+		const later = fixtureEnvironments.slice(index);
+		for (const [key, value] of before) {
+			const owner = later.find(snapshot => snapshot.has(key));
+			if (owner) owner.set(key, value);
+			else if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
+	};
+}
 
 let transport;
 try {
@@ -284,10 +306,19 @@ export async function startRealRuntime({ variant = 'default', env = {}, host = '
 	// Each module evaluation reads process.env and installs a process-wide
 	// accounting hook. Capture both before the next import can replace them.
 	// Keep the listener outside this queue so live fixtures can bind together.
-	const prepared = fixtureImports.then(() => prepareRuntime(variant, env));
+	let restore = () => {};
+	const prepared = fixtureImports.then(() => {
+		restore = saveEnvironment(EVAL_TIME_ENV.concat(Object.keys(env)));
+		return prepareRuntime(variant, env);
+	});
 	fixtureImports = prepared.then(() => {}, () => {});
-	const { handler, envBefore } = await prepared;
-	return listenRuntime(handler, host, envBefore);
+	try {
+		const handler = await prepared;
+		return await listenRuntime(handler, host, restore);
+	} catch (error) {
+		restore();
+		throw error;
+	}
 }
 
 /** @param {string} variant @param {Record<string, string|undefined>} env */
@@ -309,14 +340,6 @@ async function prepareRuntime(variant, env) {
 	// So: every eval-time knob starts absent unless this call names it. A suite
 	// that needs one passes it; a suite that does not gets the documented
 	// default regardless of what ran before it.
-	// Snapshot before touching anything, so `stop()` can put the process back the
-	// way it found it. The scrub deletes 18 variables process-wide and nothing
-	// depended on them persisting, which made this latent rather than broken - but
-	// a helper that permanently edits the environment of every later suite in the
-	// worker is a trap waiting for the first suite that reads one outside a boot.
-	/** @type {Array<[string, string | undefined]>} */
-	const envBefore = EVAL_TIME_ENV.concat(Object.keys(env))
-		.map((key) => /** @type {[string, string | undefined]} */ ([key, process.env[key]]));
 
 	for (const key of EVAL_TIME_ENV) {
 		if (!(key in env)) delete process.env[key];
@@ -377,15 +400,15 @@ async function prepareRuntime(variant, env) {
 		);
 	}
 
-	return { handler, envBefore };
+	return handler;
 }
 
 /**
  * @param {any} handler
  * @param {string} host
- * @param {Array<[string, string | undefined]>} envBefore
+ * @param {() => void} restore
  */
-async function listenRuntime(handler, host, envBefore) {
+async function listenRuntime(handler, host, restore) {
 	await handler.start(host, 0);
 	const { port } = handler.server.address();
 
@@ -398,14 +421,7 @@ async function listenRuntime(handler, host, envBefore) {
 			forgetRuntime(runtime);
 			try { await handler.shutdown(); } catch { /* already down */ }
 			try { handler.forceCloseApp(); } catch { /* already closed */ }
-			// RESTORE, rather than delete what this call set. Deleting only the
-			// caller's keys left the other scrubbed variables gone for the rest of
-			// the process, so the helper's cleanup was itself a source of
-			// cross-suite env drift - the thing the scrub exists to prevent.
-			for (const [key, value] of envBefore) {
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			}
+			restore();
 		}
 	};
 

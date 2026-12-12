@@ -3,9 +3,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { connectRealClient, startRealRuntime } from './helpers/real-runtime.js';
 
 let server;
-afterEach(async () => { await server?.stop(); });
+afterEach(async () => {
+	await server?.stop();
+	vi.unstubAllEnvs();
+});
 
 it('lets the kernel choose a distinct port for each live fixture', async () => {
+	vi.stubEnv('ADDRESS_HEADER', 'x-before');
 	const listen = vi.spyOn(Server.prototype, 'listen');
 	const boots = await Promise.allSettled([
 		startRealRuntime({ variant: 'default' }),
@@ -29,10 +33,20 @@ it('lets the kernel choose a distinct port for each live fixture', async () => {
 		expect(second.address_header).toBe('x-fixture-address');
 	} finally {
 		listen.mockRestore();
-		for (const boot of boots.reverse()) {
+		for (const boot of boots) {
 			if (boot.status === 'fulfilled') await boot.value.stop();
 		}
 	}
+	expect(process.env.ADDRESS_HEADER).toBe('x-before');
+}, 120000);
+
+it('restores the environment when a cached fixture rejects another configuration', async () => {
+	vi.stubEnv('ADDRESS_HEADER', 'x-before');
+	server = await startRealRuntime({ variant: 'default' });
+	await server.stop();
+	await expect(startRealRuntime({ variant: 'default', env: { ADDRESS_HEADER: 'x-other' } }))
+		.rejects.toThrow(/ADDRESS_HEADER/);
+	expect(process.env.ADDRESS_HEADER).toBe('x-before');
 }, 120000);
 
 it('restores the original accounting owner when a cached fixture boots again', async () => {
