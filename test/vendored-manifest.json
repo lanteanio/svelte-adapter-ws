@@ -467,21 +467,7 @@
 		"file": "src/runtime/divergence-diagnostics.js"
 	},
 	{
-		"file": "src/runtime/env.js",
-		"adaptations": [
-			{
-				"lead": "/* global ENV_PREFIX */\n\nconst expected = new Set([",
-				"ours": "/* global ENV_PREFIX */\n\n// The full family env surface, shared with svelte-adapter-uws so a prefixed\n// deployment can swap adapters without its environment tripping the conflict\n// check. Vars a given adapter does not consume are simply unread.\nconst expected = new Set(["
-			},
-			{
-				"lead": "\t'ORIGIN',\n\t'XFF_DEPTH',",
-				"ours": "\t'ORIGIN',\n\t'CANONICAL_HOST_ALIASES',\n\t'XFF_DEPTH',"
-			},
-			{
-				"lead": "\t'SSL_KEY',\n",
-				"ours": "\t'SSL_KEY',\n\t'SSL_CIPHER_POLICY',\n"
-			}
-		]
+		"file": "src/runtime/env.js"
 	},
 	{
 		"file": "src/runtime/handler/ssr-dedup.js",
@@ -3120,6 +3106,22 @@
 			{
 				"lead": "\tconst port = await freePort();\n\tawait handler.start('127.0.0.1', port);\n\n",
 				"ours": "\tconst port = await freePort();\n\tawait handler.start(host, port);\n\n"
+			},
+			{
+				"lead": "\t'PROTOCOL_HEADER', 'PROXY_PROTOCOL', 'RECONNECT_DISPERSAL_MS', 'SSL_CERT',\n\t'SSL_KEY', 'SSL_CIPHER_POLICY', 'SSL_RELOAD_DEBOUNCE_MS', 'SSL_SNI_HOSTS', 'SSL_WATCH',\n\t'TRUSTED_PROXIES', 'WS_DEBUG', 'XFF_DEPTH',\n\t// Read by `src/runtime/index.js`, the server BOOT entry - which this helper\n\t// does not import (it imports the built `handler.js`, and nothing in that\n",
+				"ours": "\t'PROTOCOL_HEADER', 'PROXY_PROTOCOL', 'RECONNECT_DISPERSAL_MS', 'SSL_CERT',\n\t'SSL_KEY', 'SSL_CIPHER_POLICY', 'SSL_RELOAD_DEBOUNCE_MS', 'SSL_SNI_HOSTS', 'SSL_WATCH',\n\t'TRUSTED_PROXIES', 'WS_DEBUG', 'XFF_DEPTH', 'RESTART_ON_STATE_DIVERGENCE',\n\t// Read by `src/runtime/index.js`, the server BOOT entry - which this helper\n\t// does not import (it imports the built `handler.js`, and nothing in that\n"
+			},
+			{
+				"lead": "\t\tenv: 'SSL_WATCH',\n\t\tread: (c) => c.ssl_watch,\n\t\texpect: (raw, c) => (c.is_tls ? raw !== '0' : false)\n\t},\n\t{\n",
+				"ours": "\t\tenv: 'SSL_WATCH',\n\t\tread: (c) => c.ssl_watch,\n\t\texpect: (raw, c) => c.is_tls && (raw ?? '1') === '1'\n\t},\n\t{\n"
+			},
+			{
+				"lead": "\t\tenv: 'RECONNECT_DISPERSAL_MS',\n\t\tread: (c) => c.reconnect_dispersal_ms,\n\t\texpect: (raw) => {\n\t\t\tconst n = parseInt(raw ?? '5000', 10);\n\t\t\treturn Number.isFinite(n) && n >= 0 ? n : 5000;\n\t\t}\n\t},\n\t// Every fixture variant enables WebSockets - they exist to exercise the WS\n",
+				"ours": "\t\tenv: 'RECONNECT_DISPERSAL_MS',\n\t\tread: (c) => c.reconnect_dispersal_ms,\n\t\texpect: (raw) => Number(raw ?? '5000')\n\t},\n\t// Every fixture variant enables WebSockets - they exist to exercise the WS\n"
+			},
+			{
+				"lead": " * added later forces the choice instead of quietly landing in a blind spot.\n */\nexport const UNOBSERVABLE_EVAL_TIME_ENV = ['CLUSTER_WORKERS', 'CLUSTER_MODE'];\n\n/**\n",
+				"ours": " * added later forces the choice instead of quietly landing in a blind spot.\n */\nexport const UNOBSERVABLE_EVAL_TIME_ENV = ['CLUSTER_WORKERS', 'CLUSTER_MODE', 'RESTART_ON_STATE_DIVERGENCE'];\n\n/**\n"
 			}
 		]
 	},

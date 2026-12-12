@@ -170,11 +170,10 @@ describe('the primary judges a bucket once every live worker has reported', () =
 	});
 
 	it('terminates a minority worker only behind the explicit switch', () => {
-		expect(arm).toContain('if (restart_on_state_divergence) {');
-		const gated = arm.slice(arm.indexOf('if (restart_on_state_divergence) {'));
+		expect(arm).toContain('if (bootSettings.restartOnStateDivergence) {');
+		const gated = arm.slice(arm.indexOf('if (bootSettings.restartOnStateDivergence) {'));
 		expect(gated).toContain('requestWorkerExit(w, 1);');
-		// One reader of the env var, so the gate cannot be half-applied.
-		expect(index).toContain("const restart_on_state_divergence = env('RESTART_ON_STATE_DIVERGENCE', '') === '1';");
+		expect(index).toContain('let bootSettings = readBootSettings();');
 		expect([...index.matchAll(/requestWorkerExit\(w, 1\)/g)].length, 'a second ungated termination site appeared').toBe(1);
 	});
 

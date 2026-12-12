@@ -353,6 +353,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Startup rejects malformed `PROXY_PROTOCOL`, `WS_DEBUG`, `SSL_WATCH`,
+  `RESTART_ON_STATE_DIVERGENCE` and `RECONNECT_DISPERSAL_MS` settings.
+  The error names the variable with its configured prefix. See the
+  [upgrade guide](./MIGRATION.md#check-environment-values) before restarting.
+
 - Uncompressed topic broadcasts prepare one complete WebSocket frame for
   subscribers receiving identical bytes. Each eligible socket writes it
   immediately. A decorated send, a pending fragment or an active delivery

@@ -28,6 +28,14 @@ by clients without matching SNI.
 TLS 1.2 now requires ECDHE and AEAD by default. Check client compatibility
 and the [TLS policy](./docs/native-security.md) before deployment.
 
+### Check environment values
+
+Replace `true` and `false` with `1` and `0` for `PROXY_PROTOCOL`, `WS_DEBUG`,
+`SSL_WATCH` and `RESTART_ON_STATE_DIVERGENCE`. Remove empty assignments to
+use the defaults. Write `RECONNECT_DISPERSAL_MS` as a nonnegative integer
+in milliseconds, for example `5000`. Invalid settings now stop startup.
+Check the environment supplied by `primaryInit` as well.
+
 ### Check requests and stored addresses
 
 Configure load balancers and probes to send HTTP/1.1 with a Host header.

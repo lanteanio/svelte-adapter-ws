@@ -10,12 +10,14 @@ import { normalizeBodyLimits, requestBodyLimit } from '../utils/body-limits.js';
 /* global ENV_PREFIX */
 
 import { proxiedAddress } from './proxy-protocol.js';
-import { env } from '../env.js';
+import { env, readBootSettings } from '../env.js';
 import { parseTlsCipherPolicy } from '../utils/tls-policy.js';
 import { parseCanonicalHostAliases } from '../utils/canonical-host.js';
 import { parse_as_bytes, parse_origin } from '../utils/parse.js';
 import { originFromHeaders, OriginHeaderError, refusedHeaderSetting } from '../utils/origin.js';
 import { createTrustedProxyMatcher, createClientIpResolver, untrustedHop } from '../utils/trusted-proxies.js';
+
+const bootSettings = readBootSettings();
 
 // Whether the app wired a `close` hook - the only place per-connection close
 // accounting surfaces. A live binding armed by realtime.js at init (this
@@ -45,7 +47,7 @@ export const is_tls = !!(ssl_cert && ssl_key);
  * non-SNI / unmatched-SNI client keeps the boot-time cert until a restart
  * (the default context is not hot-swapped).
  */
-export const ssl_watch = is_tls && env('SSL_WATCH', '1') !== '0';
+export const ssl_watch = is_tls && bootSettings.sslWatch;
 
 /** Debounce window (ms) coalescing a burst of cert-file writes into one reload. */
 const _ssl_debounce_raw = parseInt(env('SSL_RELOAD_DEBOUNCE_MS', '500'), 10);
@@ -83,7 +85,7 @@ export const bodyLimitFor = (method, url, ceiling = body_size_limit) => requestB
 export const trusted_proxies = createTrustedProxyMatcher(env('TRUSTED_PROXIES', ''), ENV_PREFIX + 'TRUSTED_PROXIES');
 
 /** Opt in to the PROXY v2 source address, gated by TRUSTED_PROXIES when set. */
-export const proxy_protocol = env('PROXY_PROTOCOL', '') === '1';
+export const proxy_protocol = bootSettings.proxyProtocol;
 
 /**
  * @param {import('node:net').Socket} socket
@@ -107,14 +109,11 @@ export function resolveTransportAddress(socket, direct) {
  * the replacement. Default 5000 (zero-config gets the good behavior); 0
  * restores the plain close-only drain.
  */
-const _reconnect_dispersal_raw = parseInt(env('RECONNECT_DISPERSAL_MS', '5000'), 10);
-export const reconnect_dispersal_ms = Number.isFinite(_reconnect_dispersal_raw) && _reconnect_dispersal_raw >= 0
-	? _reconnect_dispersal_raw
-	: 5000;
+export const reconnect_dispersal_ms = bootSettings.reconnectDispersalMs;
 
 // WS_DEBUG=1 enables per-event logging for the wire lanes. Read once at
 // module load so it is never sampled inside a hot callback.
-export const wsDebug = WS_ENABLED && env('WS_DEBUG', '') === '1';
+export const wsDebug = WS_ENABLED && bootSettings.wsDebug;
 
 let warnedUntrustedClaim = false;
 /** @param {string} hop @param {string} kind */

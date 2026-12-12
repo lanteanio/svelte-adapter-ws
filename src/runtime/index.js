@@ -13,7 +13,7 @@ import process from 'node:process';
 import { isMainThread, parentPort, threadId, Worker, workerData } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
-import { env } from './env.js';
+import { env, readBootSettings } from './env.js';
 import { parseTlsCipherPolicy } from './utils/tls-policy.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from './error-registry.js';
 import { monotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, randomUuid, randomBytes as runtimeRandomBytes } from './runtime.js';
@@ -126,12 +126,7 @@ const relay_frame_max_bytes = parseIntEnv(
 	0
 ) * 1024;
 
-// Cross-worker state-hash divergence ACTION gate. The primary owns the worker
-// exit request and never sees the per-build websocket options, so the
-// restart action is threaded as a primary-level env var, like the other
-// cluster knobs above. Default off: a detected divergence is logged and
-// counted (via a notice the worker increments) but no worker is auto-killed.
-const restart_on_state_divergence = env('RESTART_ON_STATE_DIVERGENCE', '') === '1';
+let bootSettings = readBootSettings();
 // Optional primary override for the epoch-bucket width used to group worker
 // hash reports. Unset (0) derives it from each worker's advertised reporting
 // interval - twice the interval, so one fixed-period round from every worker
@@ -334,6 +329,7 @@ if (is_primary) {
 	if (typeof primaryInit === 'function') {
 		app_worker_data = (await primaryInit({ env: process.env })) ?? null;
 		// The workers inherit this environment after the primary hook runs.
+		bootSettings = readBootSettings();
 		validateTlsCipherPolicy();
 	}
 
@@ -345,7 +341,7 @@ if (is_primary) {
 	const ssl_cert = env('SSL_CERT', '');
 	const ssl_key = env('SSL_KEY', '');
 	const is_tls = !!(ssl_cert && ssl_key);
-	const ssl_watch = is_tls && env('SSL_WATCH', '1') !== '0';
+	const ssl_watch = is_tls && bootSettings.sslWatch;
 	const _ssl_debounce_raw = parseInt(env('SSL_RELOAD_DEBOUNCE_MS', '500'), 10);
 	const ssl_reload_debounce_ms = Number.isFinite(_ssl_debounce_raw) && _ssl_debounce_raw >= 0 ? _ssl_debounce_raw : 500;
 	const ssl_sni_hosts = env('SSL_SNI_HOSTS', '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
@@ -940,7 +936,7 @@ if (is_primary) {
 					// primary terminate the minority worker(s); the existing exit handler
 					// respawns them under the restart budget so they reconnect and
 					// re-converge. Off means log and count, never auto-kill.
-					if (restart_on_state_divergence) {
+					if (bootSettings.restartOnStateDivergence) {
 						for (const [w] of workers) {
 							if (minoritySet.has(w.threadId)) {
 								console.error('[svelte-adapter-ws/runtime.primary] asking minority worker %d to exit to re-converge (RESTART_ON_STATE_DIVERGENCE=1)', w.threadId);
@@ -973,7 +969,7 @@ if (is_primary) {
 				// Same action gate as a divergence, for the same reason: the worker
 				// is missing state its siblings have, and a restart is what re-syncs
 				// it. Off by default - logged and counted, never auto-killed.
-				if (restart_on_state_divergence) {
+				if (bootSettings.restartOnStateDivergence) {
 					console.error('[svelte-adapter-ws/runtime.primary] asking worker %d to exit to re-sync after a relay gap (RESTART_ON_STATE_DIVERGENCE=1)', msg.threadId);
 					requestWorkerExit(worker, 1);
 				}

@@ -492,6 +492,7 @@
 		"test/message-envelope-shape-real.test.js": "7ceb53c7",
 		"src/plugins/crdt/decode.js": "18b72a47",
 		"src/plugins/crdt/client.js": "18b72a47",
-		"test/dst-goldens/adapter-cluster.golden.json": "7ceb53c7"
+		"test/dst-goldens/adapter-cluster.golden.json": "7ceb53c7",
+		"src/runtime/env.js": "af9ffdb0"
 	}
 }

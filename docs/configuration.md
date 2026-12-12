@@ -302,8 +302,14 @@ trust behavior. This feature is disabled by default.
 
 ## Environment variables
 
-Runtime environment (prefix configurable via the `envPrefix` option, which
-must be a string; default `''`):
+Set `envPrefix` to a string to prefix runtime variables. It defaults to an
+empty string.
+
+Set `PROXY_PROTOCOL`, `WS_DEBUG`, `RESTART_ON_STATE_DIVERGENCE` and
+`SSL_WATCH` to exactly `0` or `1`, or leave them unset. Set
+`RECONNECT_DISPERSAL_MS` to decimal digits from `0` to `9007199254740991`.
+An empty or invalid value stops startup even if the feature is inactive.
+The cluster primary checks the settings again after `primaryInit`.
 
 The Vite plugin reads the same prefix from the adapter configuration. For
 `envPrefix: 'MY_APP_'`, set `MY_APP_ORIGIN` to pin the dev authentication
@@ -334,7 +340,7 @@ keeps using `ORIGIN`.
 | `CLUSTER_RELAY_MAX_FRAME_KB` | pending KB | Sender-side ceiling on one relayed envelope; `0` disables. |
 | `WORKER_BOOT_TIMEOUT_MS` | `60000` | Boot deadline for a worker that stops acking liveness mid-init; `0` disables. |
 | `RESTART_ON_STATE_DIVERGENCE` | off | Set to `1` to restart minority workers after state divergence and workers that report a relay gap. |
-| `WS_DEBUG` | - | Set to `1` to enable structured WebSocket debug logging (open, close, subscribe, publish) |
+| `WS_DEBUG` | off | Set to `1` to enable structured WebSocket debug logging (open, close, subscribe, publish) |
 
 A second `SIGTERM` or `SIGINT` forces shutdown, including during
 initialization or the load-balancer delay. It aborts outstanding request
