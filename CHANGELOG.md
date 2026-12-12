@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Restored deferred delivery receipts on drops and continued draining after a
+  refused frame when the transport remains writable. Deferred batch and wire
+  sends serialize their values again if the policy is removed before replay.
+
 - The optional `svelte-adapter-ws/client/webtransport` entry connects to
   a compatible HTTPS endpoint over a reliable stream. The bundled server
   continues to use WebSocket. The browser client loads binary ingress only

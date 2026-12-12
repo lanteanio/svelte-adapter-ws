@@ -78,8 +78,6 @@ const jsonSubscribers = (topic) => subscribersOf(topic + '\0json')?.size ?? 0;
 const sharedSubscribers = { numSubscribers };
 const PUBLISH_PREPARED = Symbol();
 const WIRE_BATCH_PREPARED = Symbol();
-const WIRE_DEFERRED = Symbol();
-const BATCH_DEFERRED = Symbol();
 import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameCompact, prepareGamePublish, assertGameLaneClusterSafe, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt } from './game-ingress.js';
 import { allSockets, numSubscribers, socketHolds, subscribersOf, topicRegistryVersion } from './topic-registry.js';
 import { WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS, wsDebug } from './config.js';
@@ -493,7 +491,7 @@ function deferPublishWire(topic, event, data, wire, options, captured, relayToke
 	if (admittedByBatch(options)) markAdmitted(captured);
 	rememberPreparedBody(captured, preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data)));
 	deliveryAuthorization.deferOperation(() =>
-		builtinPublishWire.call(platform, topic, event, data, wire, captured, relayToken, relaySeq, WIRE_DEFERRED));
+		builtinPublishWire.call(platform, topic, event, data, wire, captured, relayToken, relaySeq));
 }
 
 function finishStatefulWireBatch(relayed, onCommit, topic, event, wire, envelopes, datas, seqs, entrySeqs, compressIntent) {
@@ -682,7 +680,7 @@ function publishAuthorized(topic, event, data, options, seqOption, relayOption, 
  *   seq, carried verbatim. Read only when the token matches.
  * @returns {boolean}
  */
-function publishWire(topic, event, data, wire, options, relayToken, relaySeq, deferredToken = null) {
+function publishWire(topic, event, data, wire, options, relayToken, relaySeq) {
 	// One read per option field (see publish). Locals, no capture object.
 	const seqOption = options != null ? options.seq : undefined;
 	const relayOption = options != null ? options.relay : undefined;
@@ -698,8 +696,7 @@ function publishWire(topic, event, data, wire, options, relayToken, relaySeq, de
 	// counter. There is no property lookup here for such an object to
 	// answer, and the origin path pays one comparison rather than a read.
 	const isRelay = relayToken === RELAY_RECEIVE;
-	let prepared = relayToken === WIRE_BATCH_PREPARED ? relaySeq : undefined;
-	if (deferredToken === WIRE_DEFERRED) prepared = { ...prepared, body: preparedBatchBody(options) };
+	const prepared = relayToken === WIRE_BATCH_PREPARED ? relaySeq : undefined;
 	const onCommit = isRelay ? undefined : readCommitHook(options, 'publishWire');
 	if (!isRelay) assertClusterSequenceAuthorityValues(seqOption, relayOption);
 	// And the value, before the admission below (see publish()). A relayed
@@ -1518,7 +1515,7 @@ export const platform = {
 	 * @param {Array<{ topic: string, event: string, data?: unknown, options?: object }>} messages
 	 * @param {{ compress?: boolean, onCommit?: Function } | undefined} [options]
 	 */
-	publishBatched(messages, options, deferredToken = null) {
+	publishBatched(messages, options) {
 		const onCommit = readCommitHook(options, 'publishBatched');
 		// One compression decision for the whole batch, applied identically on
 		// the shared-frame and per-event paths - the delivered shape must not
@@ -1567,13 +1564,13 @@ export const platform = {
 			}));
 			captureDeferredBodies(captured, ({ topic, event, data }) => envelopePrefix(topic, event) + envelopeData(data));
 			deliveryAuthorization.deferOperation(() =>
-				builtinPublishBatched.call(platform, captured, { compress: compressOptIn, onCommit }, BATCH_DEFERRED));
+				builtinPublishBatched.call(platform, captured, { compress: compressOptIn, onCommit }));
 			return;
 		}
 		const operation = deliveryAuthorization.begin();
 		try {
 			const firstTopic = messages[0].topic;
-			const bodies = deferredToken === BATCH_DEFERRED ? deferredBodies(messages) : undefined;
+			const bodies = operation ? deferredBodies(messages) : undefined;
 			let allSameTopic = true;
 			for (let i = 1; i < messages.length; i++) {
 				if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
@@ -1591,7 +1588,7 @@ export const platform = {
 				// recipient count here (the paths differ only in dispatch), and a
 				// tenant decides once on everything it owns in the batch.
 				if (egressGate.armed && !admitBatchEgress(messages, null)) return;
-				const prepared = prepareBatchPublications(messages, (topic, event, data) => envelopePrefix(topic, event) + envelopeData(data), deferredToken === BATCH_DEFERRED);
+				const prepared = prepareBatchPublications(messages, (topic, event, data) => envelopePrefix(topic, event) + envelopeData(data), operation);
 				/** @type {unknown[] | null} */
 				let commitErrors = null;
 				// Slow-path fallback: per-event publish() so small / disjoint batch
@@ -1735,7 +1732,7 @@ export const platform = {
 	 * @param {{ onCommit?: Function } | undefined} [options]
 	 * @returns {boolean[]}
 	 */
-	batch(messages, options, deferredToken = null) {
+	batch(messages, options) {
 		const onCommit = readCommitHook(options, 'batch');
 		// Snapshot every message's option fields once and vet each snapshot
 		// BEFORE the first publish: a mixed safe/unsafe batch fails atomically
@@ -1764,13 +1761,13 @@ export const platform = {
 		if (deliveryAuthorization.deciding) {
 			const captured = messages.map(({ topic, event, data }, i) => ({ topic, event, data, options: snapshots[i] }));
 			captureDeferredBodies(captured, ({ topic, event, data }) => envelopePrefix(topic, event) + envelopeData(data));
-			deliveryAuthorization.deferOperation(() => builtinBatch.call(platform, captured, { onCommit }, BATCH_DEFERRED));
+			deliveryAuthorization.deferOperation(() => builtinBatch.call(platform, captured, { onCommit }));
 			return captured.map((message) =>
 				numSubscribers(message.topic) > 0 || !!(parentPort && message.options?.relay !== false));
 		}
 		const operation = deliveryAuthorization.begin();
 		try {
-			const bodies = deferredToken === BATCH_DEFERRED ? deferredBodies(messages) : undefined;
+			const bodies = operation ? deferredBodies(messages) : undefined;
 			const results = [];
 			/** @type {unknown[] | null} */
 			let commitErrors = null;
@@ -1822,7 +1819,7 @@ export const platform = {
 	 * @param {{ seq?: number | bigint | false | null, compress?: boolean } | undefined} [options]
 	 * @returns {number} 0 | 1 | 2
 	 */
-	sendWire(ws, topic, event, data, wire, options, deferredToken = null) {
+	sendWire(ws, topic, event, data, wire, options) {
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		if (deliveryAuthorization.deciding) {
 			const captured = { seq: seq ?? false, compress: options?.compress };
@@ -1831,7 +1828,7 @@ export const platform = {
 			if (!ud[WS_CAPS]?.has(wire.capability) || wireStatePoisoned(ud, wire.capability)) {
 				rememberPreparedBody(captured, envelopePrefix(topic, event) + envelopeData(data));
 			}
-			deliveryAuthorization.deferOperation(() => builtinSendWire.call(platform, ws, topic, event, data, wire, captured, BATCH_DEFERRED));
+			deliveryAuthorization.deferOperation(() => builtinSendWire.call(platform, ws, topic, event, data, wire, captured));
 			return 0;
 		}
 		const operation = deliveryAuthorization.begin();
@@ -1857,7 +1854,7 @@ export const platform = {
 					payload = wire.encode(event, data);
 				}
 			}
-			if (payload == null) return sendDirectJson(ws, ud, topic, event, data, seq, compress, operation || deferredToken === BATCH_DEFERRED ? preparedBatchBody(options) : undefined);
+			if (payload == null) return sendDirectJson(ws, ud, topic, event, data, seq, compress, operation ? preparedBatchBody(options) : undefined);
 			if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
 			const id = ensureWireId(ws, ud, topic);
 			if (id === -1) {
@@ -1865,7 +1862,7 @@ export const platform = {
 				// topic's numeric id, so binary for this capability is permanently
 				// undecodable here. JSON for this frame + poison.
 				poisonWireState(ws, ud, wire.capability);
-				return sendDirectJson(ws, ud, topic, event, data, seq, compress, operation || deferredToken === BATCH_DEFERRED ? preparedBatchBody(options) : undefined);
+				return sendDirectJson(ws, ud, topic, event, data, seq, compress, operation ? preparedBatchBody(options) : undefined);
 			}
 			// The frame slot carries 0 for "no seq", which is the wire's own
 			// spelling for absent - not a stamped zero.
@@ -1891,7 +1888,7 @@ export const platform = {
 	 * @param {{ seq?: boolean | number, relay?: boolean, compress?: boolean, excludeWs?: object } | undefined} [options]
 	 * @returns {boolean}
 	 */
-	publishWireBatch(topic, event, entries, wire, options, deferredToken = null) {
+	publishWireBatch(topic, event, entries, wire, options) {
 		// The contract is checked before the data is: an invalid seq is
 		// invalid whether or not this call happens to carry entries, so an
 		// empty batch cannot silently accept options a full one refuses.
@@ -1919,13 +1916,13 @@ export const platform = {
 			captureDeferredBodies(captured, ({ data }) => envelopePrefix(topic, event) + envelopeData(data));
 			const capturedOptions = onCommit === undefined ? opts : { ...opts, onCommit };
 			deliveryAuthorization.deferOperation(() =>
-				builtinPublishWireBatch.call(platform, topic, event, captured, wire, capturedOptions, BATCH_DEFERRED));
+				builtinPublishWireBatch.call(platform, topic, event, captured, wire, capturedOptions));
 			return numSubscribers(topic) > 0 || !!(parentPort && opts?.relay !== false);
 		}
 		const operation = deliveryAuthorization.begin();
 		try {
 			const count = entries.length;
-			const bodies = deferredToken === BATCH_DEFERRED ? deferredBodies(entries) : undefined;
+			const bodies = operation ? deferredBodies(entries) : undefined;
 			// A stateless codec gains nothing from a batched walk (encode-once
 			// already amortizes it) - route through the per-entry path unchanged.
 			if (!wire || !wire.state) {
@@ -2302,7 +2299,7 @@ export const platform = {
 	 * @param {{ compress?: boolean }} [options]
 	 * @returns {number} send status of the LAST frame sent (0/1/2), or 2 on a closed socket
 	 */
-	sendWireBatch(ws, topic, event, entries, wire, options, deferredToken = null) {
+	sendWireBatch(ws, topic, event, entries, wire, options) {
 		if (!Array.isArray(entries) || entries.length === 0) return 1;
 		if (deliveryAuthorization.deciding) {
 			const captured = entries.map(({ data }) => ({ data }));
@@ -2313,7 +2310,7 @@ export const platform = {
 				captureDeferredBodies(captured, ({ data }) => envelopePrefix(topic, event) + envelopeData(data));
 			}
 			deliveryAuthorization.deferOperation(() =>
-				builtinSendWireBatch.call(platform, ws, topic, event, captured, wire, capturedOptions, BATCH_DEFERRED));
+				builtinSendWireBatch.call(platform, ws, topic, event, captured, wire, capturedOptions));
 			return 0;
 		}
 		let ud = null;
@@ -2323,7 +2320,7 @@ export const platform = {
 		try {
 			const compress = WS_COMPRESSION_ON && Boolean(options && options.compress === true);
 			const count = entries.length;
-			const bodies = deferredToken === BATCH_DEFERRED ? deferredBodies(entries) : undefined;
+			const bodies = operation ? deferredBodies(entries) : undefined;
 			// `source` is the pinned payload array once one exists, and null while it
 			// does not - this walk then reads the caller's entry as it reaches it.
 			// Pinning protects what has already been BUILT, and a JSON-only send

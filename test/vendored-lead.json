@@ -256,7 +256,7 @@
 		"src/runtime/utils/metrics.js": "58b5fde8ecd9",
 		"src/observability.generated.d.ts": "0de56868a1fe",
 		"test/replay-subscribe-race-real.test.js": "417af1abb1f4",
-		"src/runtime/utils/delivery-authorization.js": "575d6ed686c2",
+		"src/runtime/utils/delivery-authorization.js": "7ceb53c7",
 		"src/runtime/leak-lane-rules.js": "3319615c0700",
 		"test-vectors/delivery-authorization-traces.json": "9674bcd9faf7",
 		"test/delivery-authorization-conformance.test.js": "9674bcd9faf7",
@@ -316,14 +316,14 @@
 		"test/presence-grace.test.js": "3df55988372c",
 		"test/presence-tap-subscribe-real.test.js": "bcc16be0c861",
 		"test/presence-delivery-real.test.js": "3df55988372c",
-		"src/runtime/handler/delivery-authorization.js": "3df55988372c",
+		"src/runtime/handler/delivery-authorization.js": "7ceb53c7",
 		"src/runtime/utils/seq-bound.js": "f709bc143a06",
 		"test/relay-generation-receive-real.test.js": "3df55988372c",
 		"test/subscription-removal-observer-real.test.js": "60b2c0aa6987",
 		"test/relay-stream-retention.test.js": "87b246665334",
 		"test/leak-lane-rules.test.js": "3319615c0700",
 		"test/ingress.test.js": "87e4c4929db9",
-		"test/delivery-authorization.test.js": "3319615c0700",
+		"test/delivery-authorization.test.js": "7ceb53c7",
 		"test/delivery-authorization-surfaces.test.js": "6aaabe685122",
 		"test/delivery-authorization-coalesce-reentrant.test.js": "3319615c0700",
 		"test/delivery-authorization-real.test.js": "6aaabe685122",
@@ -447,6 +447,7 @@
 		"test/client-webtransport.test.js": "7ceb53c7",
 		"src/runtime/utils/revocation-reason.js": "7ceb53c7",
 		"test/revocation-reason.test.js": "7ceb53c7",
-		"test/connection.test.js": "7ceb53c7"
+		"test/connection.test.js": "7ceb53c7",
+		"src/runtime/utils/close-frame.js": "7ceb53c7"
 	}
 }

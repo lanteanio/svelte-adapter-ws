@@ -121,4 +121,41 @@ describe('send results for clients that keep up', () => {
 		expect(clients[0].readyState).toBe(WebSocket.OPEN);
 		expect(await delivered).toBe(count);
 	}, 30000);
+
+	it('hands an authorized backlog to an idle socket in one pass without drainage', async () => {
+		const platform = runtime.handler.platform;
+		const peer = handler.peers[0];
+		const statuses = [];
+		const send = peer.send;
+		let release;
+		const first = new Promise((resolve) => { release = resolve; });
+		let deciding = true;
+		platform.authorizeDelivery((recipient) => {
+			if (recipient !== peer || !deciding) return true;
+			deciding = false;
+			return first;
+		});
+		await settle();
+		const before = handler.drains.length;
+		const delivered = receive(clients[0], 4, (text) => text.includes('"event":"queued"'));
+		peer.send = function (...args) {
+			const result = send.apply(this, args);
+			statuses.push(result);
+			return result;
+		};
+		try {
+			for (let i = 0; i < 4; i++) platform.publish('board', 'queued', { i });
+			expect(deciding).toBe(false);
+			expect(statuses).toEqual([]);
+			release(true);
+			await delivered;
+			await settle();
+			expect(statuses).toEqual([SUCCESS, SUCCESS, SUCCESS, SUCCESS]);
+			expect(peer.getBufferedAmount()).toBe(0);
+			expect(handler.drains.slice(before)).toEqual([]);
+		} finally {
+			release(true);
+			peer.send = send;
+		}
+	});
 });

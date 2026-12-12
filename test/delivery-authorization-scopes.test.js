@@ -326,7 +326,7 @@ describe('delivery authorization fan-out scopes', () => {
 	it('reports a production fan-out whose scope is removed', () => {
 		const platform = 'src/runtime/handler/platform.js';
 		const source = read(platform);
-		const batch = source.indexOf('\tbatch(messages, options, deferredToken = null) {');
+		const batch = source.indexOf('\tbatch(messages, options) {');
 		const scope = 'const operation = deliveryAuthorization.begin();';
 		const open = source.indexOf(scope, batch);
 		expect(batch).toBeGreaterThan(0);

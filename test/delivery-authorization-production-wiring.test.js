@@ -202,7 +202,7 @@ it('keeps a deferred publish body stable when its input is mutated', async () =>
 	});
 });
 
-it('keeps a deferred wire body stable when authorization resets before replay', async () => {
+it('serializes the deferred wire body again when authorization resets before replay', async () => {
 	await exerciseProduction(async ({ gate, platform, socket, client }) => {
 		expect(await platform.subscribe(socket, 'room')).toBeNull();
 		const frames = [];
@@ -210,7 +210,8 @@ it('keeps a deferred wire body stable when authorization resets before replay', 
 			const parsed = JSON.parse(frame.toString());
 			if (parsed.topic === 'room') frames.push(parsed);
 		});
-		const data = { value: 'before' };
+		let serializations = 0;
+		const data = { value: 'before', toJSON() { serializations++; return { value: this.value }; } };
 		const codec = { capability: 'test.deferred-reset:1', schemaVersion: 1, encode: () => null };
 		let deferred;
 		platform.authorizeDelivery((_recipient, delivery) => {
@@ -224,7 +225,8 @@ it('keeps a deferred wire body stable when authorization resets before replay', 
 		platform.publish('room', 'trigger', null, { seq: false, relay: false });
 		expect(deferred).toBe(true);
 		await expect.poll(() => frames.map((frame) => frame.event)).toEqual(['trigger', 'deferred']);
-		expect(frames[1].data).toEqual({ value: 'before' });
+		expect(frames[1].data).toEqual({ value: 'after' });
+		expect(serializations).toBe(2);
 	});
 });
 
@@ -258,7 +260,7 @@ it('keeps relay authority and origin sequence when a deferred wire publish repla
 	});
 });
 
-it.each(['batch', 'publishBatched-fast', 'publishBatched-slow', 'publishWireBatch', 'sendWireBatch', 'sendWire'])('keeps %s bodies stable when authorization resets before replay', async (lane) => {
+it.each(['batch', 'publishBatched-fast', 'publishBatched-slow', 'publishWireBatch', 'sendWireBatch', 'sendWire'])('serializes %s bodies again when authorization resets before replay', async (lane) => {
 	await exerciseProduction(async ({ gate, platform, socket, client }) => {
 		if (lane === 'publishBatched-fast') {
 			client.send(JSON.stringify({ type: 'hello', caps: ['batch'] }));
@@ -267,7 +269,8 @@ it.each(['batch', 'publishBatched-fast', 'publishBatched-slow', 'publishWireBatc
 		expect(await platform.subscribe(socket, 'room')).toBeNull();
 		const frames = [];
 		client.on('message', (frame) => frames.push(frame.toString()));
-		const data = { value: 'before' };
+		let serializations = 0;
+		const data = { value: 'before', toJSON() { serializations++; return { value: this.value }; } };
 		const codec = { capability: `test.deferred-${lane}:1`, schemaVersion: 1, encode: () => null };
 		platform.authorizeDelivery((_recipient, delivery) => {
 			if (delivery.event === 'trigger') {
@@ -284,8 +287,9 @@ it.each(['batch', 'publishBatched-fast', 'publishBatched-slow', 'publishWireBatc
 		});
 		platform.publish('room', 'trigger', null, { seq: false, relay: false });
 		await expect.poll(() => frames.some((frame) => frame.includes('"event":"deferred"'))).toBe(true);
-		expect(frames.filter((frame) => frame.includes('"event":"deferred"')).join('\n')).toContain('"value":"before"');
-		expect(frames.filter((frame) => frame.includes('"event":"deferred"')).join('\n')).not.toContain('"value":"after"');
+		expect(frames.filter((frame) => frame.includes('"event":"deferred"')).join('\n')).toContain('"value":"after"');
+		expect(frames.filter((frame) => frame.includes('"event":"deferred"')).join('\n')).not.toContain('"value":"before"');
+		expect(serializations).toBe(2);
 	});
 });
 
