@@ -251,6 +251,58 @@ describe('immediate publication writes', () => {
 		expect(publication.frame).toBeNull();
 	});
 
+	it('charges only flushed bytes and respects a separate socket cork', async () => {
+		const raw = fakeRawWs();
+		raw.extensions = '';
+		Object.assign(raw._socket, {
+			writable: true,
+			writableHighWaterMark: 1024,
+			writableCorked: 0,
+			cork() { this.writableCorked++; },
+			uncork() { this.writableCorked--; }
+		});
+		raw._sender = {
+			_state: 0, _firstFragment: true,
+			sendFrame([frame], done) {
+				raw.sent.push(frame);
+				raw.bufferedAmount += frame.length;
+				raw._cb = done;
+			}
+		};
+		const onDrain = vi.fn();
+		const facade = facadeFor(raw, { onDrain, maxBackpressure: 16 });
+		unregisterSocket(raw);
+		const payload = Buffer.alloc(6);
+		expect(facade.send(payload, true)).toBe(1);
+		expect(facade.getBufferedAmount()).toBe(0);
+		expect(raw._socket.writableCorked).toBe(1);
+		// At the ceiling the adapter flushes synchronously. Here the
+		// transport retains all bytes, so the very next send must shed.
+		expect(facade.send(payload, true)).toBe(0);
+		expect(raw._socket.writableCorked).toBe(0);
+		expect(facade.getBufferedAmount()).toBe(16);
+		expect(facade.send(payload, true)).toBe(2);
+		raw.bufferedAmount = 0;
+		raw._cb();
+		expect(onDrain).toHaveBeenCalledOnce();
+		expect(facade.send(payload, true)).toBe(1);
+		await Promise.resolve();
+		expect(facade.getBufferedAmount()).toBe(8);
+		raw.bufferedAmount = 0;
+		raw._cb();
+		expect(onDrain).toHaveBeenCalledTimes(2);
+
+		raw._socket.cork();
+		expect(facade.send(payload, true)).toBe(0);
+		await Promise.resolve();
+		expect(raw._socket.writableCorked).toBe(1);
+		expect(facade.getBufferedAmount()).toBe(8);
+		raw._socket.uncork();
+		raw.bufferedAmount = 0;
+		raw._cb();
+		expect(onDrain).toHaveBeenCalledTimes(3);
+	});
+
 	it('reports actual transport pressure and applies the ceiling per recipient', () => {
 		const onDrain = vi.fn(), onDrop = vi.fn();
 		const publication = { frame: null };

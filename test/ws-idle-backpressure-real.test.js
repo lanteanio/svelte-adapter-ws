@@ -141,6 +141,92 @@ describe('send results for clients that keep up', () => {
 		}
 	});
 
+	it('submits one vector per peer for shared and direct binary sends in a turn', async () => {
+		const codec = {
+			capability: 'test.cell:1', schemaVersion: 1, shared: true,
+			encode: (_, index) => Buffer.alloc(index % 2 ? 32 : 140, index)
+		};
+		const group = [];
+		const platform = runtime.handler.platform;
+		const drainsBefore = handler.drains.length;
+		try {
+			for (let i = 0; i < 3; i++) {
+				const client = new WebSocket('ws://127.0.0.1:' + runtime.port + '/ws');
+				const item = { client, received: [] };
+				group.push(item);
+				await once(client, 'message');
+				item.peer = handler.peers.at(-1);
+				client.send(JSON.stringify({ type: 'hello', caps: [codec.capability] }));
+				client.send(JSON.stringify({ type: 'subscribe', topic: 'cells', ref: 1 }));
+				const [ack] = await once(client, 'message');
+				expect(JSON.parse(String(ack)).type).toBe('subscribed');
+				client.on('message', (frame, binary) => {
+					if (binary) item.received.push(frame.at(-1));
+				});
+			}
+			// Prime the shared and private IDs before counting transport writes.
+			platform.publishWire('cells', 'cell', 7, codec);
+			for (const { peer } of group) platform.sendWire(peer, 'private', 'ack', 8, codec);
+			for (const item of group) {
+				await expect.poll(() => item.received).toEqual([7, 8]);
+				const socket = item.peer._raw._socket;
+				item.single = vi.spyOn(socket, '_write');
+				item.vector = vi.spyOn(socket, '_writev');
+			}
+			for (let n = 0; n < 6; n += 2) {
+				expect(platform.publishWire('cells', 'cell', n, codec)).toBe(true);
+				for (const { peer } of group) {
+					expect(platform.sendWire(peer, 'private', 'ack', n + 1, codec)).toBe(SUCCESS);
+					expect(peer.getBufferedAmount()).toBe(0);
+				}
+			}
+			for (const item of group) {
+				await expect.poll(() => item.received).toEqual([7, 8, 0, 1, 2, 3, 4, 5]);
+				expect(item.single).not.toHaveBeenCalled();
+				expect(item.vector).toHaveBeenCalledOnce();
+			}
+			expect(handler.drains.slice(drainsBefore)).toEqual([]);
+		} finally {
+			for (const { client, single, vector } of group) {
+				single?.mockRestore();
+				vector?.mockRestore();
+				client.terminate();
+			}
+		}
+	});
+
+	it('counts a slow reader as soon as the transport holds a flushed vector', async () => {
+		const client = new WebSocket('ws://127.0.0.1:' + runtime.port + '/ws');
+		try {
+			await once(client, 'message');
+			const peer = handler.peers.at(-1);
+			const start = handler.drains.length;
+			client.pause();
+			const chunk = Buffer.alloc(8192);
+			let accepted = 0;
+			let received = 0;
+			client.on('message', () => received++);
+			let pressure = false;
+			while (accepted < 4096) {
+				const result = peer.send(chunk, true);
+				if (result === DROPPED) break;
+				if (result === 0) pressure = true;
+				accepted++;
+			}
+			expect(pressure).toBe(true);
+			expect(accepted).toBeLessThan(4096);
+			expect(peer.getBufferedAmount()).toBeGreaterThanOrEqual(1024 * 1024);
+			expect(peer.send(chunk, true)).toBe(DROPPED);
+			expect(handler.drains.slice(start)).toEqual([]);
+			client.resume();
+			await expect.poll(() => received, { timeout: 10000 }).toBe(accepted);
+			expect(peer.getBufferedAmount()).toBe(0);
+			expect(handler.drains.slice(start)).toEqual([handler.peers.indexOf(peer)]);
+		} finally {
+			client.terminate();
+		}
+	}, 15000);
+
 	it('passes a decorated send the original three arguments while other peers share a frame', async () => {
 		const peer = handler.peers[0];
 		const original = peer.send;

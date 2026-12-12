@@ -14,6 +14,8 @@ import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayl
 import { subscribeSocket, unsubscribeSocket, socketHolds, socketTopicList, subscribersOf } from './topic-registry.js';
 import { applicationCloseReason } from '../utils/close-frame.js';
 import { observeWsDrain } from './ws-drain-observer.js';
+import { isUint8Array } from 'node:util/types';
+import { microtask } from '../runtime.js';
 
 const OPEN = 1;
 // Keep the internal write path off the public socket. If an app wrapped
@@ -22,8 +24,8 @@ const sharedWriters = new WeakMap();
 
 /**
  * Frame one final, unmasked server message. The header and payload go to
- * Node in one write, with no pending flush or extra backpressure accounting.
- * @param {string | Buffer} payload
+ * Node in one write and can share a vector write with adjacent frames.
+ * @param {string | Uint8Array} payload
  * @param {boolean} binary
  */
 function encodeFrame(payload, binary) {
@@ -99,9 +101,62 @@ export function wrapWebSocket(rawWs, userData, opts) {
 	const onFlushed = drain.check;
 	rawWs.once?.('close', drain.cancel);
 
+	// Only start a cork on an empty transport. Never discount bytes queued
+	// by another writer, and submit pending frames before a control frame,
+	// a close or a send through a different path.
+	const socket = /** @type {any} */ (rawWs)._socket;
+	const limit = !opts.compressionEnabled && socket && !socket.encrypted &&
+		typeof socket.cork === 'function' && typeof socket.uncork === 'function'
+		? Math.min(16384, socket.writableHighWaterMark, opts.maxBackpressure) : 0;
+	let held = 0;
+	let scheduled = false;
+	function flush() {
+		if (!held) return;
+		held = 0;
+		socket.uncork();
+		if (rawWs.readyState === OPEN && rawWs.bufferedAmount > 0) drain.noteWritePressure();
+	}
+	function flushTurn() {
+		scheduled = false;
+		flush();
+	}
+
+	function submit(sender, frame, batch) {
+		if (!batch || frame.length >= limit || (!held && socket.writableCorked !== 0)) {
+			if (held) flush();
+			sender.sendFrame([frame], onFlushed);
+			return false;
+		}
+		if (!held) socket.cork();
+		held += frame.length;
+		try {
+			sender.sendFrame([frame], onFlushed);
+			if (held < limit && rawWs.bufferedAmount === held) {
+				if (!scheduled) {
+					scheduled = true;
+					microtask(flushTurn);
+				}
+				return true;
+			}
+		} catch (error) {
+			scheduled = false;
+			flush();
+			throw error;
+		}
+		flush();
+		return false;
+	}
+
 	function write(message, isBinary, compress, publication) {
 		if (rawWs.readyState !== OPEN) throwClosed();
-		const bufferedBefore = rawWs.bufferedAmount;
+		const sender = /** @type {any} */ (rawWs)._sender;
+		const plain = !opts.compressionEnabled && rawWs.extensions === '' &&
+			sender?._state === 0 && sender._firstFragment && socket?.writable &&
+			typeof sender.sendFrame === 'function';
+		const batch = plain && limit && (publication ||
+			(isBinary && isUint8Array(message) && message.byteLength < limit));
+		if (held && (!batch || socket.writableCorked !== 1 || rawWs.bufferedAmount !== held)) flush();
+		const bufferedBefore = held ? 0 : rawWs.bufferedAmount;
 		if (bufferedBefore >= opts.maxBackpressure) {
 			// Past the ceiling: the frame is shed, exactly as the native
 			// tier sheds it. `closeOnBackpressureLimit` trades the shed for
@@ -115,21 +170,25 @@ export function wrapWebSocket(rawWs, userData, opts) {
 			}
 			return 2;
 		}
-		const payload = typeof message === 'string' ? message : socketPayload(message);
-		// ws 8 sends one-element frame lists immediately. Only an idle sender
-		// can take this path. Leave fragment state, compression and queueing
-		// to ws, and fall back when its internal shape differs.
-		const sender = /** @type {any} */ (rawWs)._sender;
-		if (publication && !opts.compressionEnabled && rawWs.extensions === '' &&
-			sender?._state === 0 && sender._firstFragment && /** @type {any} */ (rawWs)._socket?.writable &&
-			typeof sender.sendFrame === 'function') {
-			sender.sendFrame([publication.frame ??= encodeFrame(payload, isBinary)], onFlushed);
-		} else if (opts.compressionEnabled) {
-			rawWs.send(payload, isBinary
-				? (compress === true ? SEND_BINARY_COMPRESS : SEND_BINARY_NO_COMPRESS)
-				: (compress === true ? SEND_TEXT_COMPRESS : SEND_TEXT_NO_COMPRESS), onFlushed);
+		// ws 8 immediately submits a single complete frame. Leave fragment
+		// state, compression and busy senders with ws.
+		if (plain && (publication || (batch && bufferedBefore === 0))) {
+			let frame = publication?.frame;
+			if (!frame) {
+				const bytes = typeof message === 'string' || isUint8Array(message) ? message : socketPayload(message);
+				frame = encodeFrame(bytes, isBinary);
+				if (publication) publication.frame = frame;
+			}
+			if (submit(sender, frame, batch && bufferedBefore === 0)) return 1;
 		} else {
-			rawWs.send(payload, isBinary ? SEND_BINARY : SEND_TEXT, onFlushed);
+			const payload = typeof message === 'string' ? message : socketPayload(message);
+			if (opts.compressionEnabled) {
+				rawWs.send(payload, isBinary
+					? (compress === true ? SEND_BINARY_COMPRESS : SEND_BINARY_NO_COMPRESS)
+					: (compress === true ? SEND_TEXT_COMPRESS : SEND_TEXT_NO_COMPRESS), onFlushed);
+			} else {
+				rawWs.send(payload, isBinary ? SEND_BINARY : SEND_TEXT, onFlushed);
+			}
 		}
 		if (rawWs.bufferedAmount > 0) {
 			drain.noteWritePressure();
@@ -150,6 +209,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		},
 
 		close() {
+			flush();
 			try { rawWs.terminate(); } catch { /* already gone */ }
 		},
 
@@ -167,6 +227,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 			const sent = applicationCloseReason(code, reason);
 			const wasOpen = rawWs.readyState === OPEN;
 			if (wasOpen) opts.onEnd?.(code, sent);
+			flush();
 			try {
 				if (code === undefined) rawWs.close();
 				else if (sent === undefined) rawWs.close(code);
@@ -239,6 +300,8 @@ export function wrapWebSocket(rawWs, userData, opts) {
 
 		getBufferedAmount() {
 			if (rawWs.readyState !== OPEN) throwClosed();
+			if (held && rawWs.bufferedAmount === held && socket.writableCorked === 1) return 0;
+			flush();
 			return drain.amount();
 		},
 
@@ -270,6 +333,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		ping(message) {
 			if (rawWs.readyState !== 1) throw new Error(CLOSED_MESSAGE);
 			const payload = pingPayload(message);
+			flush();
 			if (rawWs.bufferedAmount >= opts.maxBackpressure) {
 				opts.onDrop?.(Buffer.byteLength(payload));
 				if (opts.closeOnBackpressureLimit) rawWs.terminate();

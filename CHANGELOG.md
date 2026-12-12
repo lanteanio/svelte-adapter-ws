@@ -395,10 +395,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [upgrade guide](./MIGRATION.md#check-environment-values) before restarting.
 
 - Uncompressed topic broadcasts prepare one complete WebSocket frame for
-  subscribers receiving identical bytes. Each eligible socket writes it
-  immediately. A decorated send, a pending fragment or an active delivery
-  policy keeps the regular send path. Buffer limits and drain notifications
-  still follow each connection's actual write queue.
+  subscribers receiving identical bytes. On idle TCP sockets, small shared
+  broadcasts and binary sends in the same turn share a vector write. The
+  adapter flushes before a ping or close. Buffer limits and drain notifications
+  follow each connection's transport queue.
 
 - SSR `getClientAddress()`, authentication, upgrades and the default
   `userData.remoteAddress` now report the same client IP in production,
