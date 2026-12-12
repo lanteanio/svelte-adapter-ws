@@ -1644,6 +1644,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- TypeScript consumers that imported `PressureThresholds`, `WaitingRoomOptions`
+  or `UpgradeAdmissionOptions` from 0.0.1 can [derive those types from
+  `WebSocketOptions`](./MIGRATION.md#check-websocket-options-and-hooks).
+
 - Removed the separate `SSL_KEY` directory watcher. TLS renewal watches only
   the certificate directory, including in the cluster primary. A key stored
   in another directory is read during renewal, but changes in that directory

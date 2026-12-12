@@ -36,6 +36,34 @@ use the defaults. Write `RECONNECT_DISPERSAL_MS` as a nonnegative integer
 in milliseconds, for example `5000`. Invalid settings now stop startup.
 Check the environment supplied by `primaryInit` as well.
 
+### Check WebSocket options and hooks
+
+Use booleans for `sendPingsAutomatically` and `closeOnBackpressureLimit`.
+Keep numeric `compression` and `maxBackpressure` values at or below
+`2147483647`. Custom authentication middleware that checks
+`x-requested-with` must accept `XMLHttpRequest` on the preflight request.
+
+If you imported option interfaces from 0.0.1, derive them from
+`WebSocketOptions` instead. This also works with the native adapter.
+
+```ts
+import type { WebSocketOptions } from 'svelte-adapter-ws';
+
+type PressureThresholds = NonNullable<WebSocketOptions['pressure']>;
+type UpgradeAdmissionOptions = NonNullable<WebSocketOptions['upgradeAdmission']>;
+type WaitingRoomOptions = Exclude<UpgradeAdmissionOptions['waitingRoom'], false | undefined>;
+```
+
+In `unsubscribe`, return nothing or a promise that resolves to nothing.
+For example, write `unsubscribe(ws, topic) { memberships.delete(topic); }`
+so the return value of `Set.delete` stays inside the hook.
+
+For handlers shared with `createTestServer`, use
+`satisfies TestWebSocketHandler` from `svelte-adapter-ws/testing` on the
+handler object. A value annotated as `WebSocketHandler` can require
+production capabilities the test server lacks. Read `requestId` from the
+connection context. Test `onPressure` and `onPublishRate` on a built server.
+
 ### Check requests and stored addresses
 
 Configure load balancers and probes to send HTTP/1.1 with a Host header.
