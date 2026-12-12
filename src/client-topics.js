@@ -11,7 +11,7 @@ import { clientWritable as writable } from './client-store.js';
 import { requestNFrame } from './runtime/wire.js';
 import { now, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
-import { singleton, wireCodecs, provideTopicPlane, readBinaryFrame, isSourceGapFrame } from './client-connection.js';
+import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame, isSourceGapFrame, utf8ByteLength } from './client-connection.js';
 
 /**
  * Topics a framework has marked SERVER-MANAGED: the server subscribes the
@@ -137,27 +137,30 @@ function createTopicPlane(connection, link) {
 	/** @type {Map<string, number>} */
 	const lastSeenSeqs = frames.seqs;
 
-	// Live frames can overtake an outstanding gap-fill. Keep their watermark
-	// separate until the matching topic acknowledgement completes recovery.
-	/** @type {Map<string, { ref: number, highest?: number }>} */
+	/** @type {Map<string, { ref: number, epoch?: number, highest?: number, highestEpoch?: number }>} */
 	const pendingRecoveries = new Map();
 
-	// Process generation the server last reported per topic, learned from the
-	// subscribe ack. Sent back on resume so the server can tell whether the seq
-	// space we last saw still exists; a mismatch means the server reset that
-	// topic and we must re-read it from scratch rather than trust our old
-	// offset. Topics without a recorded epoch (subscribed before the server
-	// reported one, or an old server that sends none) are simply absent, and
-	// the server treats absence as a match - the gap-fill path stays
-	// byte-identical for an unchanged deployment.
 	/** @type {Map<string, number>} */
 	const lastSeenEpochs = frames.epochs;
+	/** @type {Set<string>} */
+	const epochedTopics = frames.epoched;
 
 	// Starts from the latest event the connection saw before this plane
-	// attached, if any; the plane keeps the store from here on.
-	/** @type {import('svelte/store').Writable<import('./client.js').WSEvent | null>} */
-	const eventsStore = writable(frames.latest);
+	// attached, if any; kept in a plain variable while nobody subscribes to
+	// `events` so the hot dispatch path skips store writes when unused.
+	/** @type {import('./client.js').WSEvent | null} */
+	let latestEvent = frames.latest;
 	frames.latest = null;
+	let eventsSubscribed = false;
+	/** @type {import('svelte/store').Writable<import('./client.js').WSEvent | null>} */
+	const eventsStore = writable(null, (set) => {
+		eventsSubscribed = true;
+		set(latestEvent);
+		return () => {
+			eventsSubscribed = false;
+			set(null);
+		};
+	});
 
 	/** @type {Map<string, import('svelte/store').Writable<import('./client.js').WSEvent | null>>} */
 	const topicStores = new Map();
@@ -235,7 +238,7 @@ function createTopicPlane(connection, link) {
 		if (_flowQueue.length > 0 || !_flowFresh() || _flowAvail <= _FLOW_LOW_WATER) {
 			_flowReplenishSent = true;
 			const ws = socket();
-			if (ws && ws.readyState === WebSocket.OPEN) {
+			if (ws && ws.readyState === SOCKET_OPEN) {
 				// Carry the permit-starved backlog so the server's pressure fold
 				// sees real client saturation. A low-water replenish has no
 				// backlog and emits the historical two-field frame.
@@ -258,7 +261,7 @@ function createTopicPlane(connection, link) {
 		if (_flowReportedQueue !== 0 && depth < _flowReportedQueue * 2) return;
 		_flowReportedQueue = depth;
 		const ws = socket();
-		if (ws && ws.readyState === WebSocket.OPEN) {
+		if (ws && ws.readyState === SOCKET_OPEN) {
 			ws.send(requestNFrame(_FLOW_REQUEST_N, depth));
 		}
 	}
@@ -301,62 +304,32 @@ function createTopicPlane(connection, link) {
 	const SUBSCRIBE_BATCH_ENVELOPE_BYTES = 50;
 	const SUBSCRIBE_BATCH_MAX_BYTES = 8000;
 	const SUBSCRIBE_BATCH_MAX_TOPICS = 200;
-	const subscribeBatchEncoder = new TextEncoder();
 
 	/**
-	 * Chunk a list of topics into subscribe-batch payloads bounded by the
-	 * server's parse ceiling and topic cap. Pure helper shared by the
-	 * reconnect-time resubscribe path and the initial-mount microtask
-	 * flush so the two cannot drift on the byte / topic limits.
+	 * Chunk subscribe frames within the same byte and topic limits on mount
+	 * and after reconnect. A resubscribe includes tracked offsets and epochs;
+	 * the recovery map and its topic keys count toward the same byte limit.
 	 * @param {string[]} topics
-	 * @returns {string[][]}
-	 */
-	function chunkTopicsForBatch(topics) {
-		const out = [];
-		let chunk = [];
-		let chunkBytes = SUBSCRIBE_BATCH_ENVELOPE_BYTES;
-		for (const t of topics) {
-			const entryBytes = subscribeBatchEncoder.encode(JSON.stringify(t)).length + 1;
-			if (chunk.length > 0 && (chunk.length >= SUBSCRIBE_BATCH_MAX_TOPICS || chunkBytes + entryBytes > SUBSCRIBE_BATCH_MAX_BYTES)) {
-				out.push(chunk);
-				chunk = [];
-				chunkBytes = SUBSCRIBE_BATCH_ENVELOPE_BYTES;
-			}
-			chunk.push(t);
-			chunkBytes += entryBytes;
-		}
-		if (chunk.length > 0) out.push(chunk);
-		return out;
-	}
-
-	/**
-	 * Reconnect resubscribe chunker with recovery. Like chunkTopicsForBatch,
-	 * but each chunk also carries a `recover` map of `{ offset, epoch }` for
-	 * every topic in the chunk we hold a tracked seq for, and the recover fields
-	 * count toward the same byte / topic budget so a chunk never overflows the
-	 * control-frame ceiling. That is what lets recovery scale to high
-	 * subscription counts where a single all-topics resume frame would overflow
-	 * it. `recover` is null for a chunk with no recoverable topics (a plain
-	 * resubscribe, byte-identical to before).
-	 * @param {string[]} topics
+	 * @param {boolean} recovering
 	 * @returns {{ topics: string[], recover: Record<string, { offset: number, epoch?: number }> | null }[]}
 	 */
-	function chunkResubscribe(topics) {
+	function chunkSubscriptions(topics, recovering) {
 		const out = [];
 		let chunk = [];
 		/** @type {Record<string, { offset: number, epoch?: number }> | null} */
 		let recover = null;
 		let chunkBytes = SUBSCRIBE_BATCH_ENVELOPE_BYTES;
 		for (const t of topics) {
-			if (managedTopics.has(t)) continue;
-			let entryBytes = subscribeBatchEncoder.encode(JSON.stringify(t)).length + 1;
+			if (recovering && managedTopics.has(t)) continue;
+			const topicBytes = utf8ByteLength(JSON.stringify(t));
+			let entryBytes = topicBytes + 1;
 			let entry = null;
-			const offset = lastSeenSeqs.get(t);
+			const offset = recovering ? lastSeenSeqs.get(t) : undefined;
 			if (offset !== undefined) {
 				const epoch = lastSeenEpochs.get(t);
 				entry = epoch !== undefined ? { offset, epoch } : { offset };
 				// The recover map's contribution to the frame: `"topic":{...},`.
-				entryBytes += subscribeBatchEncoder.encode(JSON.stringify(t) + ':' + JSON.stringify(entry)).length + 1;
+				entryBytes += topicBytes + utf8ByteLength(JSON.stringify(entry)) + 2;
 			}
 			if (chunk.length > 0 && (chunk.length >= SUBSCRIBE_BATCH_MAX_TOPICS || chunkBytes + entryBytes > SUBSCRIBE_BATCH_MAX_BYTES)) {
 				out.push({ topics: chunk, recover });
@@ -375,28 +348,37 @@ function createTopicPlane(connection, link) {
 		return out;
 	}
 
-	/** @param {{ ref: number, recover?: Record<string, { offset: number }> }} frame */
+	/** @param {{ ref: number, recover?: Record<string, { offset: number, epoch?: number }> }} frame */
 	function sendRecoveryFrame(frame) {
 		const ws = socket();
-		if (!ws || ws.readyState !== WebSocket.OPEN) return;
+		if (!ws || ws.readyState !== SOCKET_OPEN) return;
+		flushPendingUnsubscribes();
 		const text = JSON.stringify(frame);
 		if (frame.recover) {
 			for (const topic of Object.keys(frame.recover)) {
-				pendingRecoveries.set(topic, { ref: frame.ref });
+				pendingRecoveries.set(topic, { ref: frame.ref, epoch: frame.recover[topic].epoch });
 				lastSeenSeqs.set(topic, frame.recover[topic].offset);
 			}
 		}
 		ws.send(text);
 	}
 
-	/** @param {{ topic: string, ref?: number | string }} ack @param {boolean} accepted */
+	/** @param {{ topic: string, ref?: number | string, epoch?: number }} ack @param {boolean} accepted */
 	function finishRecovery(ack, accepted) {
 		const pending = pendingRecoveries.get(ack.topic);
 		if (!pending || ack.ref !== pending.ref) return;
 		pendingRecoveries.delete(ack.topic);
 		if (accepted && pending.highest !== undefined) {
-			const previous = lastSeenSeqs.get(ack.topic);
-			if (previous === undefined || pending.highest > previous) lastSeenSeqs.set(ack.topic, pending.highest);
+			const ackEpoch = typeof ack.epoch === 'number' ? ack.epoch : undefined;
+			if ((pending.highestEpoch !== undefined || !epochedTopics.has(ack.topic)) &&
+				(ackEpoch === undefined || (pending.highestEpoch ?? pending.epoch) === undefined || (pending.highestEpoch ?? pending.epoch) === ackEpoch)) {
+				const previous = lastSeenSeqs.get(ack.topic);
+				if (previous === undefined || pending.highest > previous) lastSeenSeqs.set(ack.topic, pending.highest);
+				if (pending.highestEpoch !== undefined) {
+					epochedTopics.add(ack.topic);
+					lastSeenEpochs.set(ack.topic, pending.highestEpoch);
+				}
+			}
 		}
 	}
 
@@ -415,8 +397,12 @@ function createTopicPlane(connection, link) {
 		const batch = pendingSubscribes;
 		pendingSubscribes = null;
 		if (!batch || batch.length === 0) return;
+		// A release made before this flush goes out first, as it did when
+		// unsubscribes were sent at once: at the subscription cap, the freed
+		// slot has to reach the server before the subscribe that uses it.
+		flushPendingUnsubscribes();
 		const ws = socket();
-		if (!ws || ws.readyState !== WebSocket.OPEN) return;
+		if (!ws || ws.readyState !== SOCKET_OPEN) return;
 		// Route the flow-controlled SUBSCRIBE through the window. Topics
 		// already live in subscribedTopics, so a queued subscribe still
 		// resubscribes on the next window or reconnect; nothing is lost and
@@ -431,12 +417,59 @@ function createTopicPlane(connection, link) {
 			});
 			return;
 		}
-		for (const chunk of chunkTopicsForBatch(batch)) {
+		for (const { topics: chunk } of chunkSubscriptions(batch, false)) {
 			if (debug) console.log('[ws] subscribe-batch ->', chunk);
 			_flowSend(() => {
 				const topics = chunk.filter(topic => subscribedTopics.has(topic) && !managedTopics.has(topic));
 				if (topics.length) socket().send(JSON.stringify({ type: 'subscribe-batch', topics, ref: nextSubscribeRef++ }));
 			});
+		}
+	}
+
+	// Unsubscribe coalescer (active when the server confirmed `unsubscribeBatch`
+	// via `hello-ok`). Multiple release()/unsubscribe() calls in the same microtask
+	// collapse to a single `unsubscribe-batch` frame; a single topic stays a plain
+	// `unsubscribe` frame. Legacy servers without `hello-ok` keep synchronous
+	// per-topic `unsubscribe` frames unchanged. Coalescing never reorders the
+	// wire: every later frame that names topics or reaches application code
+	// flushes the held unsubscribes ahead of it, so a later message that makes
+	// the server subscribe the socket again is not undone by an earlier
+	// release. That is the coalesced subscribe and the recovery frame here, and
+	// through `flush` below the connection's send, sendQueued, sendSerialized
+	// and request replies, and the ingress bind announce and binary ingress
+	// frame. Exempt are the frames that touch no topic membership: `hello`
+	// (capabilities only; on a fresh socket nothing can be held, since batching
+	// turns on with that socket's `hello-ok`), `request-n` (the flow-control
+	// window) and `liveness` with its clock-sync ping (connection health).
+	/** @type {string[] | null} */
+	let pendingUnsubscribes = null;
+	let pendingUnsubscribeGen = -1;
+
+	function flushPendingUnsubscribes() {
+		const batch = pendingUnsubscribes;
+		const gen = pendingUnsubscribeGen;
+		pendingUnsubscribes = null;
+		if (!batch || batch.length === 0 || gen !== connectionGeneration()) return;
+		const ws = socket();
+		if (!ws || ws.readyState !== SOCKET_OPEN) return;
+		/** @type {Set<string>} */
+		const seen = new Set();
+		/** @type {string[]} */
+		const topics = [];
+		for (let i = 0; i < batch.length; i++) {
+			const t = batch[i];
+			if (!topicRefCounts.has(t) && !seen.has(t)) {
+				seen.add(t);
+				topics.push(t);
+			}
+		}
+		if (topics.length === 0) return;
+		if (topics.length === 1) {
+			ws.send(JSON.stringify({ type: 'unsubscribe', topic: topics[0] }));
+			return;
+		}
+		for (const { topics: chunk } of chunkSubscriptions(topics, false)) {
+			ws.send(JSON.stringify({ type: 'unsubscribe-batch', topics: chunk }));
 		}
 	}
 
@@ -480,14 +513,14 @@ function createTopicPlane(connection, link) {
 		}
 		if (topics.length === 0) return;
 		const ws = socket();
-		if (!ws || ws.readyState !== WebSocket.OPEN) return; // the reopen resubscribes everything
-		// chunkResubscribe, not the plain chunker: a topic refused during a
+		if (!ws || ws.readyState !== SOCKET_OPEN) return; // the reopen resubscribes everything
+		// Include recovery: a topic refused during a
 		// reconnect resubscribe was asking for its missed tail as well, and the
 		// truncated frame served no replay for it. Re-asking without the offset
 		// would restore the subscription and silently drop the gap. Outside a
 		// reconnect no topic carries a tracked seq, so `recover` is null and the
 		// frame is byte-identical to a plain resubscribe.
-		for (const { topics: chunk, recover } of chunkResubscribe(topics)) {
+		for (const { topics: chunk, recover } of chunkSubscriptions(topics, true)) {
 			const frame = { type: 'subscribe-batch', topics: chunk, ref: nextSubscribeRef++ };
 			if (recover !== null) frame.recover = recover;
 			if (debug) console.log('[ws] subscribe-batch retry ->', chunk, recover ? '(+recover)' : '');
@@ -576,7 +609,7 @@ function createTopicPlane(connection, link) {
 		// never a wire frame, never the resubscribe-batch.
 		if ((topic.charCodeAt(0) === 95 && topic.charCodeAt(1) === 95) || managedTopics.has(topic)) return;
 		subscribedTopics.add(topic);
-		if (socket()?.readyState !== WebSocket.OPEN) return;
+		if (socket()?.readyState !== SOCKET_OPEN) return;
 		if (!pendingSubscribes) {
 			pendingSubscribes = [];
 			microtask(flushPendingSubscribes);
@@ -645,8 +678,17 @@ function createTopicPlane(connection, link) {
 		// the unsubscribe hook chain is required to be idempotent), so a framework that
 		// also sends its own release frame stays correct.
 		const ws = socket();
-		if (ws?.readyState === WebSocket.OPEN) {
-			ws.send(JSON.stringify({ type: 'unsubscribe', topic }));
+		if (ws?.readyState === SOCKET_OPEN) {
+			if (frames.unsubscribeBatch) {
+				if (!pendingUnsubscribes) {
+					pendingUnsubscribes = [];
+					pendingUnsubscribeGen = connectionGeneration();
+					microtask(flushPendingUnsubscribes);
+				}
+				pendingUnsubscribes.push(topic);
+			} else {
+				ws.send(JSON.stringify({ type: 'unsubscribe', topic }));
+			}
 		}
 	}
 
@@ -773,21 +815,36 @@ function createTopicPlane(connection, link) {
 		// ingests), `seq` the per-topic sequence. Consumers that never read
 		// them are unaffected - the store merges ignore extra fields.
 		if (typeof msg.t === 'number') wsEvent.t = msg.t;
-		if (typeof msg.seq === 'number') wsEvent.seq = msg.seq;
-		// Forward the de-herd window so a consumer (svelte-realtime's stream /
-		// health de-herd dispatcher) can defer its reaction by a local random
-		// delay. Without this the `j` stamped by `publish({ jitterMs })` is
-		// dropped here and the client never staggers.
+		if (typeof msg.seq === 'number') {
+			wsEvent.seq = msg.seq;
+			if (typeof msg.epoch === 'number' && (msg.epoch >>> 0) === msg.epoch) wsEvent.epoch = msg.epoch;
+		}
 		if (typeof msg.j === 'number') wsEvent.j = msg.j;
 		if (json === true && msg.event === '__realtime.gap' && isSourceGapFrame(msg)) wsEvent.sourceGap = true;
 		if (debug) console.log('[ws] <-', msg.topic, msg.event, msg.data);
 		if (typeof msg.seq === 'number') {
-			const pending = pendingRecoveries.size === 0 ? undefined : pendingRecoveries.get(msg.topic);
-			if (pending) {
-				if (pending.highest === undefined || msg.seq > pending.highest) pending.highest = msg.seq;
-			} else {
-				const prev = lastSeenSeqs.get(msg.topic);
-				if (prev === undefined || msg.seq > prev) lastSeenSeqs.set(msg.topic, msg.seq);
+			const frameEpoch = wsEvent.epoch;
+			const ackedEpoch = lastSeenEpochs.get(msg.topic);
+			if (frameEpoch !== undefined ? (ackedEpoch === undefined || frameEpoch === ackedEpoch) : !epochedTopics.has(msg.topic)) {
+				const pending = pendingRecoveries.size === 0 ? undefined : pendingRecoveries.get(msg.topic);
+				if (pending) {
+					if (frameEpoch !== undefined) {
+						if (pending.highestEpoch === undefined || (frameEpoch === pending.highestEpoch && msg.seq > pending.highest)) {
+							pending.highest = msg.seq;
+							pending.highestEpoch = frameEpoch;
+						}
+						epochedTopics.add(msg.topic);
+					} else if (pending.highestEpoch === undefined && (pending.highest === undefined || msg.seq > pending.highest)) {
+						pending.highest = msg.seq;
+					}
+				} else {
+					const prev = lastSeenSeqs.get(msg.topic);
+					if (prev === undefined || msg.seq > prev) lastSeenSeqs.set(msg.topic, msg.seq);
+					if (frameEpoch !== undefined) {
+						epochedTopics.add(msg.topic);
+						if (ackedEpoch === undefined) lastSeenEpochs.set(msg.topic, frameEpoch);
+					}
+				}
 			}
 		} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
 			msg.event === 'denied' || (msg.event === 'end' && msg.data?.truncated === true)) &&
@@ -800,30 +857,36 @@ function createTopicPlane(connection, link) {
 			const baseTopic = msg.topic.slice('__replay:'.length);
 			lastSeenSeqs.delete(baseTopic);
 			const pending = pendingRecoveries.get(baseTopic);
-			if (pending) pending.highest = undefined;
+			if (pending) { pending.highest = undefined; pending.highestEpoch = undefined; }
 			if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') {
 				lastSeenEpochs.set(baseTopic, msg.data.epoch);
+				if (pending) pending.epoch = -1;
 			}
 		}
-		eventsStore.set(wsEvent);
+		latestEvent = wsEvent;
+		if (eventsSubscribed) eventsStore.set(wsEvent);
 		const tStore = topicStores.get(msg.topic);
 		if (tStore) tStore.set(wsEvent);
-		const eStore = eventStores.get(`${msg.topic}\0${msg.event}`);
-		if (eStore) eStore.set(wsEvent.sourceGap === true ? { data: msg.data, sourceGap: true } : { data: msg.data });
+		if (eventStores.size > 0) {
+			const eStore = eventStores.get(`${msg.topic}\0${msg.event}`);
+			if (eStore) eStore.set(wsEvent.sourceGap === true ? { data: msg.data, sourceGap: true } : { data: msg.data });
+		}
 	}
 
 	/**
 	 * Decode a `0x03` frame on a topic with a registered codec.
 	 * @param {{ prefix: string, codec: any }} match
-	 * @param {{ schemaVersion: number, seq: number, payload: Uint8Array }} parsed
+	 * @param {{ schemaVersion: number, seq: number, payload: Uint8Array, epoch?: number }} parsed
 	 * @param {string} topic
+	 * @param {any} [parsedTopic]
 	 */
-	function codecFrame(match, parsed, topic) {
+	function codecFrame(match, parsed, topic, parsedTopic) {
 		// The resolved topic name rides as the fifth decode argument so a
 		// sink codec that serves several documents on one prefix can route
 		// the frame to the right replica; per-PREFIX decoder state cannot
-		// carry that. Non-sink codecs ignore it.
-		const decoded = match.codec.decode(parsed.payload, ensureDecoderState(match.prefix, match.codec), parsed.schemaVersion, parsed.seq, topic);
+		// carry that. Any codec-owned parsed topic metadata cached on the
+		// wire-id entry rides as the sixth. Non-sink codecs ignore them.
+		const decoded = match.codec.decode(parsed.payload, ensureDecoderState(match.prefix, match.codec), parsed.schemaVersion, parsed.seq, topic, parsedTopic);
 		// A sink codec applies the frame in place inside decode (e.g.
 		// into a local document replica) and drives its own reactive
 		// surface, so there is no store event to dispatch even when
@@ -832,7 +895,10 @@ function createTopicPlane(connection, link) {
 		// is a decode miss (unknown opcode/version) and the frame drops.
 		if (decoded && !match.codec.sink) {
 			const out = { topic, event: decoded.event, data: decoded.data };
-			if (parsed.seq > 0) out.seq = parsed.seq;
+			if (parsed.seq > 0) {
+				out.seq = parsed.seq;
+				if (typeof parsed.epoch === 'number') out.epoch = parsed.epoch;
+			}
 			// Additive codec metadata (e.g. the cursor wire's server
 			// stamp): rides the dispatched event for consumers that
 			// want it; the store merge ignores it.
@@ -871,14 +937,19 @@ function createTopicPlane(connection, link) {
 
 	return {
 		// A new attempt starts: recoveries and retries of the old socket are void.
+		// Another frame is about to leave on this socket: unsubscribes held for
+		// coalescing go first.
+		flush: flushPendingUnsubscribes,
 		attempt() {
 			pendingRecoveries.clear();
 			pendingRetryRefs.clear();
+			pendingUnsubscribes = null;
 		},
 		// A new socket: the server resets its codec state (the core drops the
 		// topic-ids it reassigns).
 		reset() {
 			resetWireDecoderStates();
+			pendingUnsubscribes = null;
 		},
 		open() {
 			// Resubscribe every tracked topic, attaching per-topic recovery
@@ -894,7 +965,7 @@ function createTopicPlane(connection, link) {
 			// rather than sent as a separate `resume` frame (which the server still
 			// accepts from older / third-party clients).
 			if (subscribedTopics.size > 0) {
-				for (const { topics, recover } of chunkResubscribe([...subscribedTopics])) {
+				for (const { topics, recover } of chunkSubscriptions([...subscribedTopics], true)) {
 					const frame = { type: 'subscribe-batch', topics, ref: nextSubscribeRef++ };
 					if (recover !== null) frame.recover = recover;
 					if (debug) console.log('[ws] resubscribe-batch ->', topics, recover ? '(+recover)' : '');
@@ -915,15 +986,18 @@ function createTopicPlane(connection, link) {
 			// queued flow-controlled sends.
 			if (frames.control(msg)) {
 				_flowActive = frames.leaseActive;
-				if (msg.type === 'lease') _applyFlowWindow(frames.lease);
+				if ((msg.type === 'lease' || (msg.type === 'hello-ok' && msg.lease != null && typeof msg.lease === 'object' && typeof msg.lease.count === 'number' && typeof msg.lease.ttlMs === 'number')) && frames.lease !== null) {
+					_applyFlowWindow(frames.lease);
+				}
 				return true;
 			}
 			if (msg.type === 'subscribed' && typeof msg.topic === 'string') {
 				finishRecovery(msg, true);
-				// Record the per-topic generation the server reported so we
-				// can present it back on resume. Old servers omit it; the
-				// map entry is simply absent and resume treats it as a match.
-				if (typeof msg.epoch === 'number') lastSeenEpochs.set(msg.topic, msg.epoch);
+				if (typeof msg.epoch === 'number') {
+					const prevEpoch = lastSeenEpochs.get(msg.topic);
+					if (prevEpoch !== undefined && prevEpoch !== msg.epoch) lastSeenSeqs.delete(msg.topic);
+					lastSeenEpochs.set(msg.topic, msg.epoch);
+				}
 				// The topic landed, so its backoff has served its purpose: a
 				// later refusal is a new episode and starts from the first step.
 				rateLimitedTopics.delete(msg.topic);

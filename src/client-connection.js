@@ -7,11 +7,16 @@
 // Nothing here runs at module evaluation beyond declarations, so a bundler
 // keeps only what the importing code reaches.
 import { clientWritable as writable } from './client-store.js';
-import { parseBinaryFrame, isWireVersion, WIRE_FLAG_NO_SEQ, buildBinaryFrame } from './runtime/wire.js';
+import { parseBinaryFrame } from './runtime/wire.js';
 import { decodeValue } from './runtime/wire-value.js';
 import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
+
+const SOCKET_CONNECTING = 0;
+export const SOCKET_OPEN = 1;
+
+/** @typedef {ReturnType<typeof import('./client-webtransport-socket.js').openReliableStream>} StreamSocket */
 
 /** @type {ReturnType<typeof createConnection> | null} */
 export let singleton = null;
@@ -38,21 +43,34 @@ export const connectionFollowers = new Set();
  * stateful wire (the cursor short-id dictionary, or a future apply-in-place
  * CRDT codec); the decoder then receives that state plus the frame's
  * `schemaVersion` so it can dispatch between schema revisions.
- * @type {Map<string, { capability: string, capabilities?: string[], state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string) => ({ event: string, data: any } | null) }>}
+ * @type {Map<string, { capability: string, capabilities?: string[], sink?: boolean, parseTopic?: (topic: string) => any, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string, parsedTopic?: any) => ({ event: string, data: any } | null | void) }>}
  */
 export const wireCodecs = new Map();
 
+let wireCodecsVersion = 0;
+
+/**
+ * Register a client-side wire codec and bump the registry version so cached
+ * per-`wireId` codec matches invalidate lazily on the next inbound frame.
+ * @param {string} prefix
+ * @param {{ capability: string, capabilities?: string[], sink?: boolean, parseTopic?: (topic: string) => any, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string, parsedTopic?: any) => ({ event: string, data: any } | null | void) }} codec
+ */
+export function setWireCodec(prefix, codec) {
+	wireCodecs.set(prefix, codec);
+	wireCodecsVersion++;
+}
+
 /**
  * UTF-8 byte length of a string, allocation-free (no TextEncoder buffer).
- * Runs only inside the inbound size guard's ambiguous band, where the UTF-16
- * code-unit count alone cannot decide the byte cap. A well-formed surrogate
+ * Shared by the inbound size guard and outbound subscribe chunking.
+ * A well-formed surrogate
  * pair counts as its four encoded bytes; a lone surrogate counts as the three
  * bytes its replacement character would encode to, matching what any encoder
  * would have produced for it.
  * @param {string} s
  * @returns {number}
  */
-function utf8ByteLength(s) {
+export function utf8ByteLength(s) {
 	let bytes = 0;
 	for (let i = 0; i < s.length; i++) {
 		const c = s.charCodeAt(i);
@@ -77,10 +95,11 @@ function utf8ByteLength(s) {
  * The list is the same whether or not the bundle links the topic plane, so the
  * hello never depends on what an application imports. Without the plane there
  * is no subscription for the frames these capabilities enable to arrive on.
+ * The WebTransport reliable lane derives its own list from this one.
  * @returns {string[]}
  */
-function buildHelloCaps() {
-	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.noseq:1'];
+export function buildHelloCaps() {
+	const caps = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1'];
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];
 		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);
@@ -92,18 +111,88 @@ function buildHelloCaps() {
  * Resolve a topic name to its registered wire codec (and its prefix, for
  * per-connection state keying) by longest matching prefix.
  * @param {string} topic
- * @returns {{ prefix: string, codec: { capability: string, capabilities?: string[], sink?: boolean, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string) => ({ event: string, data: any } | null | void) } } | null}
+ * @returns {{ prefix: string, codec: { capability: string, capabilities?: string[], sink?: boolean, parseTopic?: (topic: string) => any, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string, parsedTopic?: any) => ({ event: string, data: any } | null | void) } } | null}
  */
 function wireCodecForTopic(topic) {
-	let best = null;
+	let bestPrefix = '';
+	let bestCodec = null;
 	let bestLen = -1;
 	for (const [prefix, codec] of wireCodecs) {
 		if (topic.startsWith(prefix) && prefix.length > bestLen) {
-			best = { prefix, codec };
+			bestPrefix = prefix;
+			bestCodec = codec;
 			bestLen = prefix.length;
 		}
 	}
-	return best;
+	return bestCodec === null ? null : { prefix: bestPrefix, codec: bestCodec };
+}
+
+/**
+ * Resolve an explicit capability token announced on a `wire-id` frame to its
+ * registered wire codec (and its prefix, for per-connection state keying).
+ * When multiple prefixes register the same capability, prefer the longest
+ * matching topic prefix, falling back to the first matching codec.
+ * @param {string} cap
+ * @param {string} topic
+ * @returns {{ prefix: string, codec: { capability: string, capabilities?: string[], sink?: boolean, parseTopic?: (topic: string) => any, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string, parsedTopic?: any) => ({ event: string, data: any } | null | void) } } | null}
+ */
+function wireCodecForCap(cap, topic) {
+	let firstMatch = null;
+	let bestPrefix = '';
+	let bestCodec = null;
+	let bestLen = -1;
+	for (const [prefix, codec] of wireCodecs) {
+		if (codec.capability === cap || (Array.isArray(codec.capabilities) && codec.capabilities.includes(cap))) {
+			if (firstMatch === null) firstMatch = { prefix, codec };
+			if (topic.startsWith(prefix) && prefix.length > bestLen) {
+				bestPrefix = prefix;
+				bestCodec = codec;
+				bestLen = prefix.length;
+			}
+		}
+	}
+	return bestCodec !== null ? { prefix: bestPrefix, codec: bestCodec } : firstMatch;
+}
+
+/**
+ * Per-`wireId` cached routing entry: the announced topic name, optional
+ * explicit capability token, matching wire codec, any codec-owned parsed topic
+ * metadata, whether an unrecognized explicit capability must drop frames
+ * instead of falling back to `game.fanout:1`, and the `wireCodecsVersion` stamp
+ * at which they were computed.
+ * @typedef {{ topic: string, cap: string | undefined, match: { prefix: string, codec: any } | null, parsedTopic: any, dropUnknownCap: boolean, codecVersion: number }} WireIdEntry
+ */
+
+/**
+ * Refresh a `wireId` entry's cached codec match and parsed topic metadata
+ * against the current `wireCodecs` registry.
+ * @param {WireIdEntry} entry
+ */
+function refreshWireEntry(entry) {
+	entry.parsedTopic = undefined;
+	entry.dropUnknownCap = false;
+	entry.codecVersion = wireCodecsVersion;
+	if (entry.cap !== undefined) {
+		if (entry.cap === 'game.fanout:1') {
+			entry.match = null;
+			return;
+		}
+		const match = wireCodecForCap(entry.cap, entry.topic);
+		entry.match = match;
+		if (!match) {
+			entry.dropUnknownCap = true;
+			return;
+		}
+		if (typeof match.codec.parseTopic === 'function') {
+			try { entry.parsedTopic = match.codec.parseTopic(entry.topic); } catch { /* malformed topic */ }
+		}
+		return;
+	}
+	const match = wireCodecForTopic(entry.topic);
+	entry.match = match;
+	if (match && typeof match.codec.parseTopic === 'function') {
+		try { entry.parsedTopic = match.codec.parseTopic(entry.topic); } catch { /* malformed topic */ }
+	}
 }
 
 /**
@@ -111,15 +200,45 @@ function wireCodecForTopic(topic) {
  * @param {import('./client.js').ConnectOptions} [options]
  * @param {boolean} [explicit]
  * @param {any} [urlResolver]
+ * @param {any} [authPreflight]
  * @returns {ReturnType<typeof createConnection>}
  */
-export function ensureConnection(options, explicit = false, urlResolver = null) {
+export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null) {
 	if (!singleton || (explicit && singletonClosed)) {
 		const followers = [...connectionFollowers];
-		const connection = createConnection(options || {}, urlResolver);
+		const connection = createConnection(options || {}, urlResolver, authPreflight);
 		singletonCreatedBy = explicit ? 'explicit' : 'implicit';
 		singletonClosed = false;
 		singleton = connection;
+		connection._start();
+		for (const follow of followers) {
+			if (singleton !== connection) break;
+			if (connectionFollowers.has(follow)) follow(connection);
+		}
+	}
+	return singleton;
+}
+
+/**
+ * Ensure the explicit singleton with an alternate transport policy. The
+ * ordinary connector tree-shakes this entry; `prepare` runs before startup so
+ * synchronous followers see the fully adapted connection.
+ * @param {import('./client.js').ConnectOptions} options
+ * @param {any} urlResolver
+ * @param {any} authPreflight
+ * @param {(url: string) => WebSocket | StreamSocket} openSocket
+ * @param {() => string[]} helloCaps
+ * @param {(connection: any) => void} prepare
+ * @returns {ReturnType<typeof createConnection>}
+ */
+export function ensureTransportConnection(options, urlResolver, authPreflight, openSocket, helloCaps, prepare) {
+	if (!singleton || singletonClosed) {
+		const followers = [...connectionFollowers];
+		const connection = createConnection(options || {}, urlResolver, authPreflight, openSocket, helloCaps);
+		singletonCreatedBy = 'explicit';
+		singletonClosed = false;
+		singleton = connection;
+		prepare(connection);
 		connection._start();
 		for (const follow of followers) {
 			if (singleton !== connection) break;
@@ -173,7 +292,7 @@ export const provideTopicPlane = /* @__PURE__ */ createTopicPlaneProvider();
  * @returns {boolean}
  */
 export function isSourceGapFrame(msg) {
-	if ('type' in msg || 'seq' in msg || 'id' in msg) return false;
+	if ('type' in msg || 'seq' in msg || 'id' in msg || 'epoch' in msg) return false;
 	const { topic, data, j } = msg;
 	return (j === undefined || (typeof j === 'number' && j >= 0 && j <= 60000)) &&
 		typeof topic === 'string' && topic !== '' && !topic.startsWith('__') &&
@@ -182,30 +301,31 @@ export function isSourceGapFrame(msg) {
 }
 
 /**
- * Read an inbound `0x03` frame: resolve its numeric topic-id to the topic
+ * Read an inbound `0x03` or `0x04` frame: resolve its numeric topic-id to the topic
  * name, hand a frame for a topic with a registered codec to `codecFrame`, and
  * turn a game-lane frame into the event its JSON envelope would carry for
  * `deliver`. Shared by the topic plane and the frame state, so both read a
  * binary frame the same way.
- * @param {Map<number, string>} wireIds
+ * @param {Map<number, WireIdEntry>} wireIds
  * @param {ArrayBuffer} data
  * @param {boolean} debug
  * @param {(event: any) => void} deliver
- * @param {(match: { prefix: string, codec: any }, parsed: { schemaVersion: number, topicId: number, seq: number, payload: Uint8Array }, topic: string) => void} codecFrame
+ * @param {(match: { prefix: string, codec: any }, parsed: { schemaVersion: number, topicId: number, seq: number, payload: Uint8Array, epoch?: number }, topic: string, parsedTopic?: any) => void} codecFrame
  */
 export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 	const parsed = parseBinaryFrame(new Uint8Array(data));
 	if (!parsed) return;
-	const topic = wireIds.get(parsed.topicId);
-	if (topic === undefined) {
+	const entry = wireIds.get(parsed.topicId);
+	if (entry === undefined) {
 		if (debug) console.warn('[ws] 0x03 frame for unknown topicId', parsed.topicId);
 		return;
 	}
-	const match = wireCodecForTopic(topic);
-	if (match) {
-		codecFrame(match, parsed, topic);
+	if (entry.codecVersion !== wireCodecsVersion) refreshWireEntry(entry);
+	if (entry.match) {
+		codecFrame(entry.match, parsed, entry.topic, entry.parsedTopic);
 		return;
 	}
+	if (entry.dropUnknownCap) return;
 	// Compact game fan-out (PROTOCOL.md 6.7): a 0x03 frame for a
 	// known topic with NO prefix codec is the game lane's egress
 	// twin - the client advertised game.fanout:1 and the server
@@ -217,8 +337,11 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 	let value;
 	try { value = decodeValue(parsed.payload); } catch { value = null; }
 	if (Array.isArray(value) && typeof value[0] === 'string') {
-		const out = { topic, event: value[0], data: value[1] };
-		if (parsed.seq > 0) out.seq = parsed.seq;
+		const out = { topic: entry.topic, event: value[0], data: value[1] };
+		if (parsed.seq > 0) {
+			out.seq = parsed.seq;
+			if (typeof parsed.epoch === 'number') out.epoch = parsed.epoch;
+		}
 		deliver(out);
 	}
 }
@@ -226,13 +349,17 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 /**
  * Record a binary topic-id the server assigned. It arrives before the first
  * binary frame for the topic (same socket, ordered), so a later `0x03` frame's
- * numeric id resolves to this topic name.
- * @param {Map<number, string>} wireIds
- * @param {{ topic: string, id: number }} msg
+ * numeric id resolves to this topic name and cached codec match.
+ * @param {Map<number, WireIdEntry>} wireIds
+ * @param {{ topic: string, id: number, cap?: unknown }} msg
  * @param {boolean} debug
  */
 function recordWireId(wireIds, msg, debug) {
-	wireIds.set(msg.id, msg.topic);
+	const cap = typeof msg.cap === 'string' && msg.cap.length > 0 ? msg.cap : undefined;
+	/** @type {WireIdEntry} */
+	const entry = { topic: msg.topic, cap, match: null, parsedTopic: undefined, dropUnknownCap: false, codecVersion: -1 };
+	refreshWireEntry(entry);
+	wireIds.set(msg.id, entry);
 	if (debug) console.log(formatDiagnostic({
 		source: 'svelte-adapter-ws',
 		component: 'client.wire',
@@ -256,15 +383,18 @@ function recordWireId(wireIds, msg, debug) {
  */
 function createFrameState(debug) {
 	const frames = {
-		/** @type {Map<number, string>} */
+		/** @type {Map<number, WireIdEntry>} */
 		wireIds: new Map(),
 		/** @type {Map<string, number>} */
 		seqs: new Map(),
 		/** @type {Map<string, number>} */
 		epochs: new Map(),
+		/** @type {Set<string>} topics that have observed at least one generation-tagged live frame */
+		epoched: new Set(),
 		leaseActive: false,
 		/** @type {{ count: number, expiresAt: number } | null} */
 		lease: null,
+		unsubscribeBatch: false,
 		/** @type {import('./client.js').WSEvent | null} */
 		latest: null,
 		/**
@@ -283,21 +413,30 @@ function createFrameState(debug) {
 			/** @type {import('./client.js').WSEvent} */
 			const wsEvent = { topic: msg.topic, event: msg.event, data: msg.data };
 			if (typeof msg.t === 'number') wsEvent.t = msg.t;
-			if (typeof msg.seq === 'number') wsEvent.seq = msg.seq;
+			if (typeof msg.seq === 'number') {
+				wsEvent.seq = msg.seq;
+				if (typeof msg.epoch === 'number' && (msg.epoch >>> 0) === msg.epoch) wsEvent.epoch = msg.epoch;
+			}
 			if (typeof msg.j === 'number') wsEvent.j = msg.j;
 			if (json === true && msg.event === '__realtime.gap' && isSourceGapFrame(msg)) wsEvent.sourceGap = true;
 			if (debug) console.log('[ws] <-', msg.topic, msg.event, msg.data);
 			if (typeof msg.seq === 'number') {
-				const prev = frames.seqs.get(msg.topic);
-				if (prev === undefined || msg.seq > prev) frames.seqs.set(msg.topic, msg.seq);
+				const frameEpoch = wsEvent.epoch;
+				const ackedEpoch = frames.epochs.get(msg.topic);
+				if (frameEpoch !== undefined ? (ackedEpoch === undefined || frameEpoch === ackedEpoch) : !frames.epoched.has(msg.topic)) {
+					const prev = frames.seqs.get(msg.topic);
+					if (prev === undefined || msg.seq > prev) frames.seqs.set(msg.topic, msg.seq);
+					if (frameEpoch !== undefined) {
+						frames.epoched.add(msg.topic);
+						if (ackedEpoch === undefined) frames.epochs.set(msg.topic, frameEpoch);
+					}
+				}
 			} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
 				msg.event === 'denied' || (msg.event === 'end' && msg.data?.truncated === true)) &&
 				typeof msg.topic === 'string' && msg.topic.startsWith('__replay:')) {
 				const baseTopic = msg.topic.slice('__replay:'.length);
 				frames.seqs.delete(baseTopic);
-				if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') {
-					frames.epochs.set(baseTopic, msg.data.epoch);
-				}
+				if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') frames.epochs.set(baseTopic, msg.data.epoch);
 			}
 			frames.latest = wsEvent;
 		},
@@ -314,6 +453,14 @@ function createFrameState(debug) {
 		 * @returns {boolean} whether the frame was one of these
 		 */
 		control(msg) {
+			if (msg.type === 'hello-ok') {
+				if (msg.unsubscribeBatch === true) frames.unsubscribeBatch = true;
+				if (msg.lease && typeof msg.lease === 'object' && typeof msg.lease.count === 'number' && typeof msg.lease.ttlMs === 'number') {
+					frames.leaseActive = true;
+					frames.lease = { count: msg.lease.count, expiresAt: now() + msg.lease.ttlMs };
+				}
+				return true;
+			}
 			if (msg.type === 'lease-ok') {
 				// The server honours internal flow control: the window is on,
 				// and the first window frame follows.
@@ -328,6 +475,30 @@ function createFrameState(debug) {
 			}
 			if (msg.type === 'wire-id' && typeof msg.topic === 'string' && typeof msg.id === 'number') {
 				recordWireId(frames.wireIds, msg, debug);
+				return true;
+			}
+			if (msg.type === 'wire-id-batch' && Array.isArray(msg.m)) {
+				if (Array.isArray(msg.r)) {
+					for (let i = 0; i < msg.r.length; i++) {
+						const id = msg.r[i];
+						if (Number.isSafeInteger(id) && id >= 1) frames.wireIds.delete(id);
+					}
+				}
+				const prefix = typeof msg.p === 'string' ? msg.p : '';
+				const cap = typeof msg.cap === 'string' && msg.cap.length > 0 ? msg.cap : undefined;
+				for (let i = 0; i < msg.m.length; i++) {
+					const pair = msg.m[i];
+					if (Array.isArray(pair) && pair.length >= 2 && typeof pair[0] === 'string' && Number.isSafeInteger(pair[1]) && pair[1] >= 1) {
+						recordWireId(frames.wireIds, { topic: prefix + pair[0], id: pair[1], cap }, debug);
+					}
+				}
+				return true;
+			}
+			if (msg.type === 'wire-id-retire' && Array.isArray(msg.ids)) {
+				for (let i = 0; i < msg.ids.length; i++) {
+					const id = msg.ids[i];
+					if (Number.isSafeInteger(id) && id >= 1) frames.wireIds.delete(id);
+				}
 				return true;
 			}
 			return false;
@@ -405,27 +576,6 @@ function failureDiagnosticText(diagnosticReason) {
 // Close codes that indicate the server has permanently rejected this client.
 // Reconnecting would be pointless (credentials invalid, policy violation, etc.).
 const UNAUTHORIZED_CLOSE_CODE = 4401;
-const TERMINAL_CLOSE_CODES = new Set([
-	1008, // Policy Violation
-	UNAUTHORIZED_CLOSE_CODE, // Unauthorized (custom)
-	REVOCATION_CLOSE_CODE, // 4403 Forbidden (custom); a revocation when its reason is a token
-]);
-
-/**
- * A `Retry-After` value as milliseconds: delta-seconds or an HTTP date, capped
- * at five minutes so one bad header cannot park a client; 0 when absent or
- * unreadable.
- * @param {string | null | undefined} value
- * @returns {number}
- */
-function retryAfterMs(value) {
-	if (typeof value !== 'string') return 0;
-	const text = value.trim();
-	if (text === '') return 0;
-	const seconds = /^\d+$/.test(text) ? Number(text) : (Date.parse(text) - now()) / 1000;
-	if (!Number.isFinite(seconds) || seconds <= 0) return 0;
-	return Math.min(seconds, 300) * 1000;
-}
 
 /**
  * How long one connection attempt may take - the auth preflight, or the
@@ -444,12 +594,6 @@ export const ATTEMPT_TIMEOUT_MS = 15_000;
 // a 4403 with other text, or none, is a plain refusal. Both codes come from the
 // close contract the server reads too.
 const REVOCATION_TOKEN = /^[a-z][a-z0-9_]{0,63}$/;
-
-// Close codes indicating server-side throttling. Reconnect is still attempted
-// but we jump ahead in the backoff curve to avoid hammering a rate-limited server.
-const THROTTLE_CLOSE_CODES = new Set([
-	4429, // Rate limited (custom)
-]);
 
 /**
  * Classify a WebSocket close code into one of three reconnect behaviors.
@@ -471,19 +615,24 @@ const THROTTLE_CLOSE_CODES = new Set([
  * @returns {'TERMINAL' | 'THROTTLE' | 'RETRY'}
  */
 export function classifyCloseCode(code) {
-	if (TERMINAL_CLOSE_CODES.has(code)) return 'TERMINAL';
-	if (THROTTLE_CLOSE_CODES.has(code)) return 'THROTTLE';
+	if (code === 1008) return 'TERMINAL';
+	if (typeof code !== 'number' || code < UNAUTHORIZED_CLOSE_CODE) return 'RETRY';
+	if (code === UNAUTHORIZED_CLOSE_CODE || code === REVOCATION_CLOSE_CODE) return 'TERMINAL';
+	if (code === 4429) return 'THROTTLE';
 	return 'RETRY';
 }
 
 /**
  * @param {import('./client.js').ConnectOptions} options
  * @param {any} [urlResolver]
+ * @param {any} [authPreflight]
+ * @param {(url: string) => WebSocket | StreamSocket} [openTransport]
+ * @param {() => string[]} [helloCaps]
  * @returns {import('./client.js').WSConnection & { _onEvent: (topic: string, event: string) => import('svelte/store').Readable<unknown> }}
  *   the topic members (`on`, `_onEvent`, `subscribe`, `events` and the rest)
  *   arrive with the topic plane
  */
-function createConnection(options, urlResolver = null) {
+function createConnection(options, urlResolver, authPreflight, openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps) {
 	const {
 		url,
 		refreshOnUnauthorized = false,
@@ -491,18 +640,12 @@ function createConnection(options, urlResolver = null) {
 		reconnectInterval = 3000,
 		maxReconnectInterval = 300000,
 		maxReconnectAttempts = Infinity,
-		debug = false,
-		auth = false
+		debug = false
 	} = options;
 
 	const hasExplicitTarget = Boolean(url || urlResolver);
 
-	// Resolve the auth preflight path. `auth: true` -> default '/__ws/auth',
-	// `auth: '/custom'` -> use the provided path, `auth: false` (default) -> disabled.
-	/** @type {string | null} */
-	const authPath = auth === true ? '/__ws/auth' : (typeof auth === 'string' && auth) ? auth : null;
-
-	/** @type {WebSocket | null} */
+	/** @type {WebSocket | StreamSocket | null} */
 	let ws = null;
 
 	/** @type {ReturnType<typeof setTimer> | null} */
@@ -514,12 +657,8 @@ function createConnection(options, urlResolver = null) {
 	/** @type {ReturnType<typeof setIntervalTimer> | null} */
 	let activityTimer = null;
 
-	/** @type {Promise<any> | null} deduped in-flight auth preflight */
-	let authInFlight = null;
-	/** @type {AbortController | null} active abort controller for auth or url resolver */
-	let authAbort = null;
-	/** @type {ReturnType<typeof setTimer> | null} active attempt deadline for auth or url resolver */
-	let authTimer = null;
+	/** @type {{ abort: () => void } | null} */
+	let resolveAbort = null;
 	/** @type {object | null} active token while url resolver is pending */
 	let resolveInFlight = null;
 	let connectionGeneration = 0;
@@ -540,9 +679,6 @@ function createConnection(options, urlResolver = null) {
 	// advisory whose close never actually arrives).
 	/** @type {{ afterMs: number, windowMs: number, deadline: number } | null} */
 	let reconnectAdvisory = null;
-	// Set when the page is hidden  - signals that the next disconnect may be
-	// browser-initiated and should reconnect immediately when the tab resumes.
-	let hiddenDisconnect = false;
 	// Timestamp of the last message received from the server. Used to detect
 	// zombie connections  - cases where onclose was suppressed by browser throttling.
 	let lastServerMessage = now();
@@ -621,116 +757,20 @@ function createConnection(options, urlResolver = null) {
 		return excess;
 	}
 
-	// - Binary ingress (client->server 0x03) --------------------------------
-	//
-	// The reverse of the egress wire-id machinery. A consumer (e.g. the smooth
-	// command channel) binds a destination via `_bindIngress()`; the manager
-	// allocates a client-side per-connection id, announces `id -> destination`
-	// to the server (`{type:'ingress-bind'}`) once the server has confirmed it
-	// speaks ingress (`{type:'ingress-ok'}`), and - after the server acks the
-	// bind (`{type:'ingress-bound'}`) - lets the consumer send `0x03` frames on
-	// that id. Until the bind is live (old server, an unknown kind, or a fresh
-	// reconnect not yet re-announced) the consumer uses its JSON fallback, so a
-	// command is never silently lost. Ids are stable for a binding's life; on
-	// each (re)connect the manager resets `supported`/`bound` and re-announces
-	// every binding from the same ids (the server reset its map with the fresh
-	// connection), mirroring the egress `wireIdMap` reset.
-	let ingressSupported = false;
+	let ingressOkSeen = false;
+	// The server's hello-ok answered `wire.noseq:1`: it parses ingress frames
+	// that omit their zero seq. A server that never says so gets the full header.
 	let ingressNoSeq = false;
-	let ingressNextId = 1;
-	/** @type {Map<number, { kind: string, target: any, bound: boolean, seq: number, reusable: boolean, pending: boolean }> } */
-	const ingressBindings = new Map();
-	// Volatile drop threshold for ingress sends: above it a frame is dropped
-	// (recovered by the consumer's own reconciliation) rather than growing the
-	// socket buffer unbounded, matching the JSON volatile path.
-	const INGRESS_BACKPRESSURE_BYTES = 4 * 1024 * 1024;
-
-	function sendIngressAnnounce(id, binding) {
-		if (ws?.readyState !== WebSocket.OPEN || (binding.reusable && (binding.pending || binding.bound))) return;
-		const announce = JSON.stringify({ type: 'ingress-bind', id, kind: binding.kind, target: binding.target });
-		if (binding.reusable) binding.pending = true;
-		try {
-			ws.send(announce);
-		} catch (error) {
-			binding.pending = false;
-			throw error;
-		}
-	}
-
-	// Reset ingress negotiation for a fresh socket. Re-announcing happens once
-	// the server's `ingress-ok` confirms support on the new connection.
-	function resetIngress() {
-		ingressNoSeq = false;
-		ingressSupported = false;
-		for (const b of ingressBindings.values()) { b.bound = false; b.pending = false; b.seq = 0; }
-	}
-
-	// Server confirmed it speaks ingress on this connection: announce every
-	// binding now.
-	function onIngressOk() {
-		ingressSupported = true;
-		for (const [id, b] of ingressBindings) sendIngressAnnounce(id, b);
-	}
-
-	// Server acked one binding: the consumer may now send 0x03 frames on it.
-	function onIngressBound(id) {
-		const b = ingressBindings.get(id);
-		if (b && (!b.reusable || b.pending)) {
-			b.pending = false;
-			b.bound = true;
-		}
-	}
-
-	/**
-	 * Bind an ingress destination for a consumer. Returns a handle whose
-	 * `send(schemaVersion, payload)` emits a `0x03` frame when the binding is
-	 * live (returns true; a volatile drop under backpressure also returns true),
-	 * or returns false when the binding is not live so the caller uses its JSON
-	 * fallback. `live()` reports the current state; `dispose()` drops it.
-	 * @param {string} kind
-	 * @param {any} target
-	 * @param {boolean} [reusable] allow serial destination replacement on this id
-	 */
-	function bindIngressDest(kind, target, reusable = false) {
-		const id = ingressNextId++;
-		const binding = { kind, target, bound: false, seq: 0, reusable, pending: false };
-		ingressBindings.set(id, binding);
-		if (ingressSupported) sendIngressAnnounce(id, binding);
-		return {
-			live() {
-				return binding.bound && ws?.readyState === WebSocket.OPEN;
-			},
-			// Re-send the announce if this binding is not yet live. The first
-			// announce (on `ingress-ok`) can lose a race against the server's
-			// lazy load of the destination's ingress handler; a consumer that
-			// reaches a point where the server is known-ready (the smooth channel
-			// after a sync reply) calls this to converge the binding to binary.
-			// A no-op once bound, or before the server confirmed ingress support.
-			reannounce() {
-				if (!binding.bound && ingressSupported) sendIngressAnnounce(id, binding);
-			},
-			/** @param {number} schemaVersion @param {Uint8Array} payload */
-			send(schemaVersion, payload) {
-				if (!isWireVersion(schemaVersion) || !binding.bound || ws?.readyState !== WebSocket.OPEN) return false;
-				if ((ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
-				ws.send(buildBinaryFrame(ingressNoSeq ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion, id, 0, payload));
-				return true;
-			},
-			// The server acknowledges only the id. Wait for the earlier response
-			// before replacing the target so it cannot acknowledge this one.
-			/** @param {any} nextTarget */
-			replace(nextTarget) {
-				if (!reusable || binding.pending || !ingressBindings.has(id)) return false;
-				binding.target = nextTarget;
-				binding.bound = false;
-				if (ingressSupported) sendIngressAnnounce(id, binding);
-				return true;
-			},
-			dispose() {
-				ingressBindings.delete(id);
-			}
-		};
-	}
+	/** @type {ReturnType<import('./client-ingress.js').withIngress> | null} */
+	let ingress = null;
+	/** @type {{ onLiveness: (msg?: any) => void, onBinary: (data: ArrayBuffer) => boolean, onClose: () => void } | null} */
+	let clockSync = null;
+	/** @type {number | null} */
+	let serverMaxPayloadLength = null;
+	/** @type {readonly string[] | null} */
+	let serverCaps = null;
+	/** @type {number | null} */
+	let baseEpochMs = null;
 
 	// sessionStorage key for the previous connection's session id. Scoped
 	// by ws path so two clients on different endpoints in the same tab do
@@ -738,11 +778,6 @@ function createConnection(options, urlResolver = null) {
 	// (where sessionStorage throws) silently fall back to no-resume.
 	const sessionStorageKey = 'svelte-adapter-ws.session.' + path;
 
-	function storedSessionId() {
-		try {
-			return typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(sessionStorageKey) : null;
-		} catch { return null; }
-	}
 	function storeSessionId(id) {
 		try {
 			if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(sessionStorageKey, id);
@@ -785,7 +820,7 @@ function createConnection(options, urlResolver = null) {
 	// whichever of the two takes inbound frames: the frame state until a plane
 	// attaches, the plane from then on. `link` is the narrow view of this
 	// connection the plane works through.
-	/** @type {null | { attempt: () => void, reset: () => void, open: () => void, clear: () => void, event: (msg: any, json?: boolean) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
+	/** @type {null | { flush: () => void, attempt: () => void, reset: () => void, open: () => void, clear: () => void, event: (msg: any, json?: boolean) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
 	let plane = null;
 	const frames = frameStateFactory === null ? null : frameStateFactory(debug);
 	/** @type {null | { event: (msg: any, json?: boolean) => void, binary: (data: ArrayBuffer) => void, control: (msg: any) => boolean }} */
@@ -832,99 +867,6 @@ function createConnection(options, urlResolver = null) {
 		return `${protocol}//${window.location.host}${path}`;
 	}
 
-	/**
-	 * Build the HTTP URL for the auth preflight. Mirrors getUrl() but emits
-	 * http/https instead of ws/wss so same-origin cookies flow correctly.
-	 * Returns null in SSR or when auth is disabled.
-	 */
-	function getAuthUrl() {
-		if (!authPath) return null;
-		if (url) {
-			try {
-				const wsUrl = new URL(url);
-				const httpScheme = wsUrl.protocol === 'wss:' ? 'https:' : 'http:';
-				return httpScheme + '//' + wsUrl.host + authPath;
-			} catch {
-				return null;
-			}
-		}
-		if (typeof window === 'undefined') return null;
-		return window.location.origin + authPath;
-	}
-
-	/**
-	 * Run the auth preflight. Returns one of:
-	 *  - `'ok'` - request accepted (2xx). Open the socket.
-	 *  - `'unauthorized'` - server rejected with 4xx. Terminal: the user is
-	 *    not authenticated and retrying won't help without new credentials.
-	 *  - `'transient'` - 5xx or network error. Fall back to normal reconnect
-	 *    backoff so the preflight retries alongside the socket.
-	 *
-	 * Deduped: concurrent doConnect() calls share a single in-flight fetch.
-	 *
-	 * Returns the outcome plus the HTTP status (0 on network error) and a
-	 * human-readable reason label, so callers can populate the failure
-	 * store without repeating the fetch logic.
-	 *
-	 * @returns {Promise<{ outcome: 'ok' | 'unauthorized' | 'transient', status: number, reason: string }>}
-	 */
-	function runAuth() {
-		if (!authPath) return Promise.resolve({ outcome: 'ok', status: 0, reason: '' });
-		if (authInFlight) return authInFlight;
-		const target = getAuthUrl();
-		if (!target) return Promise.resolve({ outcome: 'ok', status: 0, reason: '' });
-
-		const abort = typeof AbortController === 'function' ? new AbortController() : null;
-		const abortTimer = abort ? setTimer(() => abort.abort(), ATTEMPT_TIMEOUT_MS) : null;
-		authAbort = abort;
-		authTimer = abortTimer;
-		const pending = (async () => {
-			try {
-				// Bounded like the handshake: an abandoned preflight rejects, and
-				// the catch below treats it as a transient failure to retry.
-				let resp;
-				try {
-					resp = await fetch(target, {
-						method: 'POST',
-						credentials: 'include',
-						headers: { 'x-requested-with': 'XMLHttpRequest' },
-						signal: abort?.signal
-					});
-				} finally {
-					if (abortTimer !== null) clearTimer(abortTimer);
-					if (authTimer === abortTimer) authTimer = null;
-				}
-				if (debug) console.log('[ws] auth preflight status=%d', resp.status);
-				if (resp.ok) return { outcome: 'ok', status: resp.status, reason: '' };
-				if (resp.status === 429) {
-					// Rate-limited, not refused: many clients behind one address can
-					// hit the per-IP budget together, and none of them is unauthorized.
-					return {
-						outcome: 'throttled',
-						status: 429,
-						reason: resp.statusText || 'too many requests',
-						retryAfterMs: retryAfterMs(resp.headers?.get?.('retry-after'))
-					};
-				}
-				if (resp.status >= 400 && resp.status < 500) {
-					return { outcome: 'unauthorized', status: resp.status, reason: resp.statusText || 'unauthorized' };
-				}
-				return { outcome: 'transient', status: resp.status, reason: resp.statusText || 'service unavailable' };
-			} catch (err) {
-				if (debug) console.warn('[ws] auth preflight network error:', err);
-				return { outcome: 'transient', status: 0, reason: 'network error' };
-			}
-		})();
-		authInFlight = pending;
-		const clearAuth = () => {
-			if (authInFlight !== pending) return;
-			authInFlight = null;
-			if (authAbort === abort) authAbort = null;
-		};
-		pending.then(clearAuth, clearAuth);
-		return pending;
-	}
-
 	function currentAttempt(generation) {
 		return generation === connectionGeneration && !intentionallyClosed && !terminalClosed && !offlineSimulated && !pageSuspended;
 	}
@@ -940,13 +882,11 @@ function createConnection(options, urlResolver = null) {
 
 	function cancelAttempt() {
 		connectionGeneration++;
-		const abort = authAbort;
-		authAbort = null;
-		authInFlight = null;
+		const abort = resolveAbort;
+		resolveAbort = null;
 		resolveInFlight = null;
-		if (authTimer !== null) clearTimer(authTimer);
-		authTimer = null;
 		clearSocketAttemptTimer();
+		authPreflight?.cancel();
 		abort?.abort();
 	}
 
@@ -959,14 +899,15 @@ function createConnection(options, urlResolver = null) {
 	}
 
 	/**
-	 * Apply a URL resolver failure outcome while guarding against re-entrant close/cancel.
+	 * Apply a failed auth preflight or URL resolution while guarding against re-entrant close/cancel.
 	 * @param {number} generation
 	 * @param {any} payload
 	 * @param {boolean} [terminal]
 	 * @param {number} [floorMs]
 	 * @param {number} [refetchDelayMs]
+	 * @param {boolean} [throttle]
 	 */
-	function failUrlResolve(generation, payload, terminal, floorMs, refetchDelayMs) {
+	function failAttempt(generation, payload, terminal, floorMs, refetchDelayMs, throttle) {
 		reconnectAttemptReserved = false;
 		if (terminal) {
 			terminalClosed = true;
@@ -974,6 +915,7 @@ function createConnection(options, urlResolver = null) {
 		}
 		failureStore.set(payload);
 		if (!terminal && !currentAttempt(generation)) return;
+		if (throttle) backoffAttempt = Math.max(backoffAttempt, 5);
 		statusStore.set(terminal ? 'failed' : 'disconnected');
 		if (terminal || !currentAttempt(generation)) return;
 		scheduleReconnect(undefined, floorMs, refetchDelayMs);
@@ -992,12 +934,12 @@ function createConnection(options, urlResolver = null) {
 			lastCloseCode,
 			lastCloseReason,
 			debug,
-			(handle) => { authAbort = handle; },
+			(handle) => { resolveAbort = handle; },
 			(urlOrFail, terminal, floorMs, refetchMs) => {
-				if (resolveInFlight === token) resolveInFlight = authAbort = null;
+				if (resolveInFlight === token) resolveInFlight = resolveAbort = null;
 				if (!currentAttempt(generation)) return;
 				if (typeof urlOrFail === 'string') openSocket(urlOrFail, generation);
-				else failUrlResolve(generation, urlOrFail, terminal, floorMs, refetchMs);
+				else failAttempt(generation, urlOrFail, terminal, floorMs, refetchMs);
 			}
 		);
 	}
@@ -1026,8 +968,8 @@ function createConnection(options, urlResolver = null) {
 	function doConnect() {
 		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 		if (!hasExplicitTarget && typeof window === 'undefined') return;
-		if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) return;
-		if (authInFlight || resolveInFlight) return;
+		if (ws && (ws.readyState === SOCKET_CONNECTING || ws.readyState === SOCKET_OPEN)) return;
+		if (authPreflight?.pending() || resolveInFlight) return;
 		const generation = ++connectionGeneration;
 		plane?.attempt();
 		if (ws) {
@@ -1040,57 +982,10 @@ function createConnection(options, urlResolver = null) {
 		statusStore.set('connecting');
 		if (!currentAttempt(generation)) return;
 
-		if (authPath) {
-			runAuth().then((result) => {
-				if (!currentAttempt(generation)) return;
-				if (result.outcome !== 'ok') reconnectAttemptReserved = false;
-				if (result.outcome === 'unauthorized') {
-					// Server rejected the request with a 4xx. The user is not
-					// authenticated and retrying won't help until they log in.
-					if (debug) console.warn('[ws] auth preflight rejected (4xx), not opening WebSocket');
-					terminalClosed = true;
-					permaClosedStore.set(true);
-					failureStore.set({
-						kind: 'auth-preflight',
-						class: 'AUTH',
-						status: result.status,
-						...failureDiagnosticText(result.reason)
-					});
-					statusStore.set('failed');
-					return;
-				}
-				if (result.outcome === 'throttled') {
-					// Back off as for a throttling close, and no sooner than the
-					// server asked.
-					if (debug) console.warn('[ws] auth preflight rate-limited (429), backing off');
-					failureStore.set({
-						kind: 'auth-preflight',
-						class: 'THROTTLE',
-						status: result.status,
-						...failureDiagnosticText(result.reason)
-					});
-					if (!currentAttempt(generation)) return;
-					backoffAttempt = Math.max(backoffAttempt, 5);
-					statusStore.set('disconnected');
-					if (currentAttempt(generation)) scheduleReconnect(undefined, result.retryAfterMs);
-					return;
-				}
-				if (result.outcome === 'transient') {
-					// Network error or 5xx. Retry via the normal backoff loop so
-					// the preflight automatically re-runs on the next attempt.
-					if (debug) console.warn('[ws] auth preflight transient failure, scheduling reconnect');
-					failureStore.set({
-						kind: 'auth-preflight',
-						class: 'AUTH',
-						status: result.status,
-						...failureDiagnosticText(result.reason)
-					});
-					if (!currentAttempt(generation)) return;
-					statusStore.set('disconnected');
-					if (currentAttempt(generation)) scheduleReconnect();
-					return;
-				}
-				if (currentAttempt(generation)) resolveAndOpen(generation);
+		if (authPreflight) {
+			authPreflight.run(() => currentAttempt(generation), (payload, terminal, waitMs, throttle) => {
+				if (payload) failAttempt(generation, payload, terminal, waitMs, undefined, throttle);
+				else resolveAndOpen(generation);
 			});
 			return;
 		}
@@ -1103,10 +998,10 @@ function createConnection(options, urlResolver = null) {
 	 */
 	function openSocket(targetUrl, generation) {
 		try {
-			ws = new WebSocket(targetUrl);
+			ws = openTransport(targetUrl);
 		} catch {
 			reconnectAttemptReserved = false;
-			if (urlResolver) failUrlResolve(generation, urlResolver.fail());
+			if (urlResolver) failAttempt(generation, urlResolver.fail());
 			else if (currentAttempt(generation)) scheduleReconnect();
 			return;
 		}
@@ -1121,7 +1016,7 @@ function createConnection(options, urlResolver = null) {
 		// A silent or rejected handshake can leave the socket in CONNECTING.
 		// Settle the attempt ourselves if the transport has not done so.
 		function failHandshake() {
-			if (ws === sock && sock.readyState === WebSocket.CONNECTING) abandonSocket();
+			if (ws === sock && sock.readyState === SOCKET_CONNECTING) abandonSocket();
 		}
 		socketAttemptTimer = setTimer(failHandshake, ATTEMPT_TIMEOUT_MS);
 		// Read inbound binary frames as ArrayBuffer (default is Blob, which is
@@ -1135,15 +1030,21 @@ function createConnection(options, urlResolver = null) {
 		// fresh encoder dictionary on the new connection, so a stale client
 		// dictionary would resolve ids to the wrong keys.
 		frames?.wireIds.clear();
+		if (frames) frames.unsubscribeBatch = false;
 		plane?.reset();
 		// Ingress ids are stable per binding, but the server reset its binding
 		// map with this fresh connection - clear support/bound so every binding
 		// re-announces once the new connection's `ingress-ok` arrives.
-		resetIngress();
+		ingressOkSeen = false;
+		ingressNoSeq = false;
+		ingress?.reset();
 		// Liveness is per connection too: probing resumes once this socket's
 		// server echoes the token.
 		clearLiveness();
 		livenessSupported = false;
+		serverMaxPayloadLength = null;
+		serverCaps = null;
+		baseEpochMs = null;
 
 		ws.onopen = () => {
 			if (ws !== sock) return;
@@ -1168,7 +1069,7 @@ function createConnection(options, urlResolver = null) {
 			// codec capabilities (e.g. 'cursor.protocol:2'). A client always
 			// advertises what it can decode; the wire format is the server's
 			// call. Old servers ignore the unknown frame type.
-			ws?.send(JSON.stringify({ type: 'hello', caps: buildHelloCaps() }));
+			resendHello();
 
 			// Resubscribe every tracked topic, with recovery for the window
 			// the disconnect missed, ahead of anything queued below.
@@ -1202,6 +1103,7 @@ function createConnection(options, urlResolver = null) {
 						if (debug) console.warn('[ws] binary frame too large, dropped:', rawEvent.data.byteLength, 'bytes');
 						return;
 					}
+					if (clockSync !== null && clockSync.onBinary(rawEvent.data)) return;
 					receiver?.binary(rawEvent.data);
 					return;
 				}
@@ -1232,7 +1134,11 @@ function createConnection(options, urlResolver = null) {
 					}
 				}
 				const msg = JSON.parse(rawEvent.data);
-				if (msg.topic && msg.event !== undefined) {
+				// An envelope that carries a `type` of its own is still a data
+				// event (PROTOCOL.md section 4.1). The one exception is a
+				// `batch` frame whose topic and event were hoisted beside its
+				// `events` array (section 3.3).
+				if (msg.topic && msg.event !== undefined && (msg.type !== 'batch' || !Array.isArray(msg.events))) {
 					receiver?.event(msg, true);
 					return;
 				}
@@ -1241,15 +1147,36 @@ function createConnection(options, urlResolver = null) {
 					// Demux: drive each contained event through the same
 					// per-topic store ladder a single-event frame would
 					// take. Order matches the server's submitted order.
+					// Hoisted top-level topic/event (under `batch.hoist:1`)
+					// fills in items that omit them.
+					const hoistedTopic = typeof msg.topic === 'string' ? msg.topic : undefined;
+					const hoistedEvent = typeof msg.event === 'string' ? msg.event : undefined;
 					for (let i = 0; i < msg.events.length; i++) {
 						const e = msg.events[i];
-						if (receiver !== null && e && typeof e.topic === 'string' && e.event !== undefined) {
-							receiver.event(e, true);
+						if (receiver === null || !e || typeof e !== 'object') continue;
+						const topic = typeof e.topic === 'string' ? e.topic : hoistedTopic;
+						const event = e.event !== undefined ? e.event : hoistedEvent;
+						if (typeof topic === 'string' && event !== undefined) {
+							receiver.event(topic === e.topic && event === e.event ? e : { ...e, topic, event }, true);
 						}
 					}
 					return;
 				}
 				if (msg.type === 'welcome' && typeof msg.sessionId === 'string') {
+					serverMaxPayloadLength = Number.isSafeInteger(msg.maxPayloadLength) && msg.maxPayloadLength >= 1
+						? msg.maxPayloadLength
+						: null;
+					if (Array.isArray(msg.caps)) {
+						/** @type {string[]} */
+						const parsedCaps = [];
+						for (let i = 0; i < msg.caps.length; i++) {
+							const token = msg.caps[i];
+							if (typeof token === 'string' && token.length > 0) parsedCaps.push(token);
+						}
+						serverCaps = Object.freeze(parsedCaps);
+					} else {
+						serverCaps = null;
+					}
 					storeSessionId(msg.sessionId);
 					if (debug) console.log('[ws] welcome sessionId=%s', msg.sessionId);
 					return;
@@ -1259,13 +1186,28 @@ function createConnection(options, urlResolver = null) {
 					return;
 				}
 				if (msg.type === 'hello-ok') {
+					if (typeof msg.t === 'number' && Number.isFinite(msg.t)) baseEpochMs = msg.t;
 					ingressNoSeq = msg.noSeq === true;
-					if (msg.lease) receiver?.control({ ...msg.lease, type: 'lease' });
-					if (msg.ingress === true) onIngressOk();
-					if (msg.liveness === true && !livenessSupported) {
-						livenessSupported = true;
-						livenessIdleMs = LIVENESS_IDLE_MS + randomFloat() * LIVENESS_SPREAD_MS;
-						armLiveness(livenessIdleMs);
+					receiver?.control(msg);
+					if (msg.ingress === true) {
+						ingressOkSeen = true;
+						ingress?.available();
+						if (debug) console.log(formatDiagnostic({
+							source: 'svelte-adapter-ws',
+							component: 'client.ingress',
+							event: 'client.ingress.available',
+							severity: 'debug',
+							message: 'The server supports binary ingress.',
+							attributes: null
+						}));
+					}
+					if (msg.liveness === true) {
+						if (!livenessSupported) {
+							livenessSupported = true;
+							livenessIdleMs = LIVENESS_IDLE_MS + randomFloat() * LIVENESS_SPREAD_MS;
+							armLiveness(livenessIdleMs);
+						}
+						if (clockSync !== null) clockSync.onLiveness(msg);
 					}
 					return;
 				}
@@ -1274,7 +1216,8 @@ function createConnection(options, urlResolver = null) {
 					// Server speaks binary ingress. Announce every bound
 					// destination now; each is confirmed by an `ingress-bound`.
 					// Absorbed here; never reaches the app surface.
-					onIngressOk();
+					ingressOkSeen = true;
+					ingress?.available();
 					if (debug) console.log(formatDiagnostic({
 						source: 'svelte-adapter-ws',
 						component: 'client.ingress',
@@ -1286,25 +1229,11 @@ function createConnection(options, urlResolver = null) {
 					return;
 				}
 				if (msg.type === 'ingress-refused' && typeof msg.id === 'number') {
-					const binding = ingressBindings.get(msg.id);
-					if (binding && (!binding.reusable || binding.pending)) {
-						binding.pending = false;
-						binding.bound = false;
-					}
+					ingress?.settle(msg.id, false);
 					return;
 				}
 				if (msg.type === 'ingress-bound' && typeof msg.id === 'number') {
-					// Server armed one ingress binding: promote it to binary so
-					// the consumer's next send goes as a 0x03 frame. Absorbed here.
-					onIngressBound(msg.id);
-					if (debug) console.log(formatDiagnostic({
-						source: 'svelte-adapter-ws',
-						component: 'client.ingress',
-						event: 'client.ingress.bound',
-						severity: 'debug',
-						message: 'The server bound a binary ingress destination.',
-						attributes: { id: msg.id }
-					}));
+					ingress?.settle(msg.id, true);
 					return;
 				}
 				if (msg.type === 'message-overloaded' && typeof msg.reason === 'string' &&
@@ -1355,13 +1284,15 @@ function createConnection(options, urlResolver = null) {
 					Promise.resolve()
 						.then(() => requestHandler(msg.event, msg.data))
 						.then((result) => {
-							if (ws?.readyState === WebSocket.OPEN) {
+							if (ws?.readyState === SOCKET_OPEN) {
+								plane?.flush();
 								ws.send(JSON.stringify({ type: 'reply', ref, data: result ?? null }));
 							}
 						})
 						.catch((err) => {
 							const message = err && err.message ? String(err.message) : String(err);
-							if (ws?.readyState === WebSocket.OPEN) {
+							if (ws?.readyState === SOCKET_OPEN) {
+								plane?.flush();
 								ws.send(JSON.stringify({ type: 'reply', ref, error: message }));
 							}
 						});
@@ -1396,6 +1327,7 @@ function createConnection(options, urlResolver = null) {
 						livenessIdleMs = LIVENESS_IDLE_MS + randomFloat() * LIVENESS_SPREAD_MS;
 						armLiveness(livenessIdleMs);
 					}
+					if (clockSync !== null) clockSync.onLiveness(msg);
 					return;
 				}
 			} catch {
@@ -1411,6 +1343,9 @@ function createConnection(options, urlResolver = null) {
 			reconnectAttemptReserved = false;
 			clearSubscriptionRetries();
 			clearLiveness();
+			serverMaxPayloadLength = null;
+			serverCaps = null;
+			baseEpochMs = null;
 			ws = null;
 			const generation = connectionGeneration;
 			if (debug) console.log('[ws] disconnected');
@@ -1561,11 +1496,12 @@ function createConnection(options, urlResolver = null) {
 	 */
 	function send(data) {
 		const sock = ws;
-		if (sock && sock.readyState === WebSocket.OPEN) {
+		if (sock && sock.readyState === SOCKET_OPEN) {
 			if (debug) console.log('[ws] send ->', data);
 			const serialized = serializeForSend(data);
 			// A caller's toJSON can pause or close the connection while serializing.
-			if (ws !== sock || sock.readyState !== WebSocket.OPEN) return false;
+			if (ws !== sock || sock.readyState !== SOCKET_OPEN) return false;
+			plane?.flush();
 			sock.send(serialized);
 			return true;
 		} else if (debug) {
@@ -1585,7 +1521,8 @@ function createConnection(options, urlResolver = null) {
 	 */
 	function sendSerialized(text) {
 		if (typeof text !== 'string') throw new TypeError('sendSerialized requires a string');
-		if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+		if (!ws || ws.readyState !== SOCKET_OPEN) return false;
+		plane?.flush();
 		ws.send(text);
 		return true;
 	}
@@ -1604,8 +1541,9 @@ function createConnection(options, urlResolver = null) {
 	 */
 	function sendQueued(data) {
 		const serialized = serializeForSend(data);
-		if (ws?.readyState === WebSocket.OPEN) {
+		if (ws?.readyState === SOCKET_OPEN) {
 			if (debug) console.log('[ws] send ->', data);
+			plane?.flush();
 			ws.send(serialized);
 		} else {
 			if (sendQueue.length >= MAX_QUEUE_SIZE) {
@@ -1639,6 +1577,9 @@ function createConnection(options, urlResolver = null) {
 		clearReconnect(true);
 		clearSubscriptionRetries();
 		clearLiveness();
+		serverMaxPayloadLength = null;
+		serverCaps = null;
+		baseEpochMs = null;
 		reconnectAdvisory = null;
 		const sock = ws;
 		ws = null;
@@ -1695,6 +1636,8 @@ function createConnection(options, urlResolver = null) {
 		if (livenessTimer !== null) clearTimer(livenessTimer);
 		livenessTimer = null;
 		probeOutstanding = false;
+		livenessSupported = false;
+		if (clockSync !== null) clockSync.onClose();
 	}
 
 	/** @param {number} delay */
@@ -1707,7 +1650,7 @@ function createConnection(options, urlResolver = null) {
 
 	function sendProbe() {
 		const sock = ws;
-		if (!sock || sock.readyState !== WebSocket.OPEN) return;
+		if (!sock || sock.readyState !== SOCKET_OPEN) return;
 		probeOutstanding = true;
 		messageStampAtProbe = lastServerMessage;
 		bufferedAtProbe = sock.bufferedAmount ?? 0;
@@ -1719,7 +1662,7 @@ function createConnection(options, urlResolver = null) {
 	function livenessTick() {
 		livenessTimer = null;
 		const late = now() - livenessDueWall > LIVENESS_LATE_MS;
-		if (!livenessSupported || ws?.readyState !== WebSocket.OPEN ||
+		if (!livenessSupported || ws?.readyState !== SOCKET_OPEN ||
 			intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) {
 			probeOutstanding = false;
 			return;
@@ -1776,7 +1719,7 @@ function createConnection(options, urlResolver = null) {
 			if (remaining <= 0) doConnect();
 			else armReconnectTimer(remaining);
 		}
-		if (livenessSupported && ws?.readyState === WebSocket.OPEN) {
+		if (livenessSupported && ws?.readyState === SOCKET_OPEN) {
 			if (probeOutstanding || now() - lastServerMessage >= WAKE_PROBE_SILENCE_MS) sendProbe();
 			else armLiveness(livenessIdleMs - (now() - lastServerMessage));
 		}
@@ -1796,6 +1739,9 @@ function createConnection(options, urlResolver = null) {
 		clearReconnect();
 		clearSubscriptionRetries();
 		clearLiveness();
+		serverMaxPayloadLength = null;
+		serverCaps = null;
+		baseEpochMs = null;
 		permaClosedStore.set(true);
 		if (activityTimer) {
 			clearIntervalTimer(activityTimer);
@@ -1832,7 +1778,6 @@ function createConnection(options, urlResolver = null) {
 	if (typeof document !== 'undefined') {
 		visibilityHandler = () => {
 			if (document.hidden) {
-				hiddenDisconnect = true;
 				// Restart the suspend measurement at hide so only the hidden
 				// span - where a device sleep usually happens - counts at
 				// resume. The read also surfaces a gap accrued while VISIBLE
@@ -1841,7 +1786,7 @@ function createConnection(options, urlResolver = null) {
 				// re-stamp would silently swallow it.
 				const gapAtHide = readSuspendGap();
 				if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
-				if (ws?.readyState === WebSocket.OPEN) {
+				if (ws?.readyState === SOCKET_OPEN) {
 					if (gapAtHide > SUSPEND_GAP_MS && now() - lastServerMessage > 5000) {
 						if (debug) console.log('[ws] suspend gap detected at hide, reconnecting');
 						attempt = backoffAttempt = 0;
@@ -1862,7 +1807,7 @@ function createConnection(options, urlResolver = null) {
 				return;
 			}
 			if (intentionallyClosed || terminalClosed || offlineSimulated) return;
-			if (ws?.readyState === WebSocket.OPEN) {
+			if (ws?.readyState === SOCKET_OPEN) {
 				if (readSuspendGap() > SUSPEND_GAP_MS && now() - lastServerMessage > 5000) {
 					// The device slept through the hide. The socket still reads
 					// OPEN, but the server has likely idle-dropped it with the
@@ -1872,19 +1817,16 @@ function createConnection(options, urlResolver = null) {
 					// frame received in the last few seconds proves the socket
 					// survived the sleep, so that case is trusted as-is.
 					if (debug) console.log('[ws] suspend gap detected on resume, reconnecting');
-					hiddenDisconnect = false;
 					attempt = backoffAttempt = 0;
 					abandonSocket('suspend gap');
 					return;
 				}
 				// Connection survived the hide - clear the 'suspended' overlay.
 				statusStore.set('open');
-				hiddenDisconnect = false;
 				rearmAfterWake();
 				return;
 			}
 			// Connection did not survive (or was never open) - force a reconnect.
-			hiddenDisconnect = false;
 			resetBackoff();
 			clearReconnect();
 			doConnect();
@@ -1907,11 +1849,11 @@ function createConnection(options, urlResolver = null) {
 		offlineHandler = () => {
 			if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 			if (debug) console.log('[ws] browser reported offline, dropping the socket');
-			if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+			if (ws && (ws.readyState === SOCKET_OPEN || ws.readyState === SOCKET_CONNECTING)) {
 				// Report the drop now; onclose classifies RETRY and schedules the
 				// reconnect. The online handler skips the backoff on recovery.
 				disconnectSocket();
-			} else if (authInFlight || resolveInFlight) {
+			} else if (authPreflight?.pending() || resolveInFlight) {
 				cancelAttempt();
 				clearReconnect(true);
 				if (!intentionallyClosed && !terminalClosed && !offlineSimulated && !pageSuspended) {
@@ -1929,7 +1871,7 @@ function createConnection(options, urlResolver = null) {
 			if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 			// The socket survived the drop (rare): it may still be a dead path
 			// the browser has not noticed, so let the liveness probe decide.
-			if (ws?.readyState === WebSocket.OPEN) {
+			if (ws?.readyState === SOCKET_OPEN) {
 				rearmAfterWake();
 				return;
 			}
@@ -1988,7 +1930,7 @@ function createConnection(options, urlResolver = null) {
 		// suspend-gap branch (re-measured on the next on-cadence tick).
 		const timerThrottled = (nowMs - lastActivityTickWall) > ACTIVITY_INTERVAL_MS * 1.5;
 		lastActivityTickWall = nowMs;
-		if (ws?.readyState === WebSocket.OPEN
+		if (ws?.readyState === SOCKET_OPEN
 			&& ((silence > SERVER_TIMEOUT_MS && !timerThrottled) || (suspendGap > SUSPEND_GAP_MS && silence > 5000))) {
 			if (debug) console.log('[ws] server silent for', silence, 'ms (suspend gap', suspendGap, 'ms), reconnecting');
 			abandonSocket('server silent');
@@ -2008,8 +1950,8 @@ function createConnection(options, urlResolver = null) {
 	// capability still reaches the server (the common case - import before
 	// connect - is covered by buildHelloCaps() reading the registry at open).
 	function resendHello() {
-		if (ws && ws.readyState === WebSocket.OPEN) {
-			ws.send(JSON.stringify({ type: 'hello', caps: buildHelloCaps() }));
+		if (ws && ws.readyState === SOCKET_OPEN) {
+			ws.send(JSON.stringify({ type: 'hello', caps: helloCaps() }));
 		}
 	}
 
@@ -2043,20 +1985,21 @@ function createConnection(options, urlResolver = null) {
 		// each chunk, check `conn.bufferedAmount` against a high-water
 		// mark and back off until it drops below a low-water mark.
 		get bufferedAmount() { return ws?.bufferedAmount ?? 0; },
+		get maxPayloadLength() { return serverMaxPayloadLength; },
+		get serverCaps() { return serverCaps; },
+		get baseEpochMs() { return baseEpochMs; },
 		onRequest,
 		_resendHello: resendHello,
-		// Internal: bind a client->server binary ingress destination. A plugin
-		// consumer (e.g. the smooth command channel) calls this to negotiate an
-		// id-addressed `0x03` ingress binding and gets back a handle that sends
-		// binary when the binding is live and reports when it is not (so the
-		// consumer can fall back to its JSON path). See `bindIngressDest`.
-		_bindIngress: bindIngressDest,
-		// Internal: the resolved WebSocket URL this connection dials. A plugin
-		// that opens its own dedicated socket (the cursor render worker) must
-		// reach the same endpoint the main connection negotiated - including a
-		// custom `url` / `path` option - so the derivation is exposed here
-		// rather than re-derived from window.location in the plugin.
+		// Attach binary ingress only when a consumer asks for its first binding.
+		_ingress(factory) {
+			return ingress ??= factory(() => ws, debug, ingressOkSeen, () => ingressNoSeq, () => plane?.flush());
+		},
+		// Attach demand-driven clock sync only when a consumer (e.g. smooth) subscribes.
+		_clockSync(factory) {
+			return clockSync ??= factory(() => ws, () => livenessSupported);
+		},
 		// An auxiliary WebSocket can reuse only this connection's static URL.
+		// Resolver grants belong to the main connection.
 		_url() { return urlResolver ? null : getUrl(); },
 		simulateOffline,
 		resumeOnline,
