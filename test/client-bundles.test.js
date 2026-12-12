@@ -20,6 +20,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'acorn';
 import { build } from 'esbuild';
 import { afterAll, describe, expect, it } from 'vitest';
 import { buildBinaryFrame } from '../src/runtime/wire.js';
@@ -106,11 +107,20 @@ describe('browser client tree shaking', () => {
 		}
 	});
 
-	it('leaves resolveUrl out of entries that never import connect', async () => {
+	it('keeps ingress writers out of common connection and subscription imports', async () => {
+		for (const name of ['connect', 'on', 'crud']) {
+			const bundle = await bundleForBrowser(ENTRIES[name]);
+			expect(Object.keys(bundle.modules), name).not.toContain('src/client-ingress.js');
+			expect(bundle.text, name).not.toContain('ingress-bind');
+		}
+	});
+
+	it('leaves resolveUrl and auth preflight out of entries that never import connect', async () => {
 		for (const name of ['status', 'on', 'crud']) {
 			const bundle = await bundleForBrowser(ENTRIES[name]);
 			expect(bundle.text, name).not.toContain('url-provider');
 			expect(bundle.text, name).not.toContain('resolveUrl');
+			expect(bundle.text, name).not.toContain('auth-preflight');
 		}
 	});
 
@@ -151,13 +161,19 @@ describe('the sideEffects declaration', () => {
 
 	it('declares side effects for everything but the browser client modules', () => {
 		expect(undeclared.sort()).toEqual([
+			'src/client-clock-sync.js',
 			'src/client-connect-options.js',
 			'src/client-connection.js',
 			'src/client-core.js',
 			'src/client-diagnostic.js',
+			'src/client-ingress.js',
 			'src/client-runtime.js',
 			'src/client-store.js',
+			'src/client-stream-core.js',
+			'src/client-stream-records.js',
 			'src/client-topics.js',
+			'src/client-webtransport-socket.js',
+			'src/client-webtransport.js',
 			'src/client.js'
 		]);
 	});
@@ -185,9 +201,8 @@ describe('the sideEffects declaration', () => {
 					}
 				}]
 			});
-			const kept = result.outputFiles[0].text
-				.split('\n')
-				.filter((line) => line.trim() !== '' && !/^\s*(import|export)\b/.test(line) && !/^\s*\/\//.test(line));
+			const { body } = parse(result.outputFiles[0].text, { sourceType: 'module', ecmaVersion: 'latest' });
+			const kept = body.filter(node => node.type !== 'ImportDeclaration');
 			expect(kept, file).toEqual([]);
 		}
 	});
@@ -240,7 +255,7 @@ describe('trimmed bundles run', () => {
 		return { report: JSON.parse(out.trim().split('\n').pop()), text: result.outputFiles[0].text };
 	}
 
-	const CAPS = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.noseq:1'];
+	const CAPS = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1'];
 
 	it('reports status from a bundle that imports only status, with the full hello', async () => {
 		const { report, text } = await run('status', `
