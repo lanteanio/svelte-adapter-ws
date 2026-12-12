@@ -108,7 +108,7 @@ import { platform, flushCoalescedFor, hasUserSubscribeHook, runSubscribeHook, ru
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './resume-buffer.js';
 import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
 import { sendControl, CONTROL_GONE } from './control-egress.js';
-import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from '../utils/resume-authorization.js';
+import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from '../utils/resume-authorization.js';
 import { wsDebug, origin as pinnedOrigin, get_origin, isTrustedProxyPeer, host_header, protocol_header, port_header, address_header, bodyLimitFor, is_tls, resolveClientIp, resolveTransportAddress, armCloseHookAccounting } from './config.js';
 import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, settleEscapedRequest, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
@@ -1831,7 +1831,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		finishClose(peerCode, peerReason);
 	});
 
-	sendControl(facade, '{"type":"welcome","sessionId":"' + sessionId + '"}');
+	sendControl(facade, '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH + '}');
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d session=%s', wsConnections.size, sessionId);
 
 	rawWs.on('message', (raw, isBinary) => {
@@ -2683,7 +2683,7 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 			}
 		}
 	}
-	sendControl(facade, '{"type":"resumed"}');
+	sendControl(facade, resumedFrame(msg.ref));
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] resume sessionId=%s', msg.sessionId);
 }
 

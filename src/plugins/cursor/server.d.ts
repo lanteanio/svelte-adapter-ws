@@ -321,7 +321,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 *
 	 * Call this from your `close` hook.
 	 */
-	remove(ws: WebSocket<any>, platform: Platform): void;
+	remove(ws: WebSocket<any>, platform?: Platform): void;
 
 	/**
 	 * Get current cursor positions for a topic.
@@ -348,11 +348,11 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * @example
 	 * ```js
 	 * if (msg.type === 'cursor-snapshot') {
-	 *   cursors.snapshot(ws, msg.topic, platform);
+	 *   await cursors.snapshot(ws, msg.topic, platform);
 	 * }
 	 * ```
 	 */
-	snapshot(ws: WebSocket<any>, topic: string, platform: Platform): void;
+	snapshot(ws: WebSocket<any>, topic: string, platform: Platform): Promise<void>;
 
 	/**
 	 * Server-side join: authorize `topic`, subscribe the connection to its
@@ -411,8 +411,11 @@ export interface CursorTracker<UserInfo = unknown> {
 
 	/**
 	 * The last viewport rect this subscriber reported for a topic, or `null`
-	 * if it never reported one. The `null` return is the per-subscriber opt-in
-	 * that makes culling safe by construction. Read by viewport culling.
+	 * when never reported or after rectangle release (unsubscribe of the tap
+	 * or base topic, `detach()`, per-subscriber `maxTopics` or connection
+	 * eviction, `remove()`, `clear()`, or socket close). The `null` return is
+	 * the per-subscriber opt-in that makes culling safe by construction. Read
+	 * by viewport culling.
 	 */
 	viewportFor(
 		ws: WebSocket<any>,
@@ -464,7 +467,9 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * messages automatically.
 	 * `subscribe` answers a client wire subscribe to `__cursor:{topic}`, which
 	 * reaches it only where the app enabled `allowSystemTopicSubscribe`. It
-	 * runs the same observer authorization as `cursor-snapshot`, installs the
+	 * requires the same observer authorization as `cursor-snapshot`. With an
+	 * application authorization hook or armed wire authorization, the socket
+	 * must already hold the base topic. On success it installs the
 	 * tap and sends the snapshot, and resolves to `null` then; to
 	 * `'INVALID_TOPIC'` for a name `attach` would reject; or to the denial
 	 * reason. Other topics return `undefined`. It is marked as a plugin side

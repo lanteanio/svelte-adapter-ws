@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Cursor roster renewal now runs in small groups of rooms. Closed and
+  denied cursor subscriptions keep the topic on the error object without
+  including it in the message. Reserved socket method names in upgrade
+  data are skipped before property access.
+
+- The welcome frame advertises the server payload limit. Resume replies
+  echo valid references and clients can use an optional capability on
+  topic ID announcements to select a decoder.
+
 - Smooth channels share clock samples with the active connection and
   stop receiving samples when the channel is destroyed.
 

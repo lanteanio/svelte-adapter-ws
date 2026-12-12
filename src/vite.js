@@ -12,7 +12,7 @@ import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic,
 import { HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
-import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
+import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { applicationCloseReason } from './runtime/utils/close-frame.js';
 import { assertPublishTopic } from './runtime/utils/subscription-topics.js';
@@ -3550,7 +3550,7 @@ export default function uws(options = {}) {
 				const wrapped = wrapWebSocket(ws, userData);
 				wsWrappers.set(ws, wrapped);
 
-				const welcome = '{"type":"welcome","sessionId":"' + sessionId + '"}';
+				const welcome = '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH_V + '}';
 				sendControlV(ws, welcome);
 
 				// Call user open handler
@@ -4198,7 +4198,7 @@ export default function uws(options = {}) {
 										}
 									}
 								}
-								sendControlV(ws, '{"type":"resumed"}');
+								sendControlV(ws, resumedFrame(msg.ref));
 								return;
 							}
 							if (msg.type === 'request-n') {

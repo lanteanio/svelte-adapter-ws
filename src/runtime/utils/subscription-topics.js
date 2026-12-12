@@ -1,4 +1,5 @@
 import { isValidWireTopic } from './topic.js';
+import { isClosePending } from './close-frame.js';
 
 const DERIVED_PREFIXES_KEY = Symbol.for('adapter-uws.derived-topic-prefixes');
 const OWNED_PREFIXES_KEY = Symbol.for('adapter-uws.plugin-owned-topic-prefixes');
@@ -57,9 +58,64 @@ export function isValidSubscriptionTopic(topic, allowNonAscii = true) {
 		hasValidRegisteredPrefix(topic, ownedPrefixes, derivedPrefixes, ownedPrefixes, allowNonAscii);
 }
 
+/** Trusted server code may use well-formed Unicode topic names. @param {unknown} topic */
+export function assertSubscriptionTopic(topic) {
+	if (!isValidSubscriptionTopic(topic, true)) throw new TypeError('Invalid WebSocket subscription topic');
+}
+
 /** @param {unknown} topic */
 export function assertPublishTopic(topic) {
 	if (!isValidSubscriptionTopic(topic, true)) throw new TypeError('Invalid WebSocket publish topic');
+}
+
+/** Logical memberships exposed to hooks and plugins retain ordinary Set behavior. */
+export class LogicalSubscriptionSet extends Set {
+	add(topic) {
+		assertSubscriptionTopic(topic);
+		return super.add(topic);
+	}
+}
+
+// Capture each transport's raw subscribe method once (on the native prototype
+// or on an own-method socket such as the in-memory simulator). Application
+// instrumentation may replace the socket's public method without changing
+// transport enrollment.
+const transportSubscribe = new WeakMap();
+const guardedSockets = new WeakSet();
+
+/** @param {any} ws */
+function rawSubscribeFor(ws) {
+	const own = transportSubscribe.get(ws);
+	if (own !== undefined) return own;
+	const proto = Object.getPrototypeOf(ws);
+	return proto !== null ? transportSubscribe.get(proto) : undefined;
+}
+
+function guardedSubscribe(topic) {
+	if (isClosePending(this)) return false;
+	assertSubscriptionTopic(topic);
+	return rawSubscribeFor(this).call(this, topic);
+}
+
+const SUBSCRIBE = Object.freeze({ value: guardedSubscribe, writable: true, configurable: true, enumerable: false });
+
+/** Install the logical topic rule on a socket exposed to hooks. @param {any} ws */
+export function guardSocketSubscribe(ws) {
+	if (!ws || (typeof ws !== 'object' && typeof ws !== 'function')) return;
+	if (guardedSockets.has(ws)) return;
+	if (Object.hasOwn(ws, 'subscribe')) {
+		const own = ws.subscribe;
+		if (own === guardedSubscribe || typeof own !== 'function') return;
+		if (!transportSubscribe.has(ws)) transportSubscribe.set(ws, own);
+		Object.defineProperty(ws, 'subscribe', SUBSCRIBE);
+		guardedSockets.add(ws);
+		return;
+	}
+	const proto = Object.getPrototypeOf(ws);
+	if (typeof proto?.subscribe !== 'function') return;
+	if (!transportSubscribe.has(proto)) transportSubscribe.set(proto, proto.subscribe);
+	Object.defineProperty(ws, 'subscribe', SUBSCRIBE);
+	guardedSockets.add(ws);
 }
 
 const transportPublish = new WeakMap();
@@ -75,9 +131,17 @@ const PUBLISH = Object.freeze({ value: guardedPublish, writable: true, configura
 
 /** Install the topic rules on raw APIs exposed to hooks. @param {any} ws */
 export function guardSocketTopics(ws) {
+	guardSocketSubscribe(ws);
 	if (guardedPublishSockets.has(ws) || typeof ws?.publish !== 'function') return;
 	const owner = Object.hasOwn(ws, 'publish') ? ws : Object.getPrototypeOf(ws);
 	if (!transportPublish.has(owner)) transportPublish.set(owner, owner.publish);
 	Object.defineProperty(ws, 'publish', PUBLISH);
 	guardedPublishSockets.add(ws);
+}
+
+/** The transport alone subscribes to private cohort names. @param {any} ws @param {string} topic */
+export function subscribeToCohort(ws, topic) {
+	if (isClosePending(ws)) return false;
+	const subscribe = rawSubscribeFor(ws) ?? ws.subscribe;
+	return subscribe.call(ws, topic);
 }

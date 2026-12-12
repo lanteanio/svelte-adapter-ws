@@ -24,6 +24,23 @@
  */
 export const MAX_SUBSCRIPTIONS_PER_CONNECTION = 65_536;
 
+/**
+ * Maximum subscriptions any single connection contributes to the worker-wide
+ * average used by `grantSizeFor()` to size send-gate lease windows.
+ *
+ * `MAX_SUBSCRIPTIONS_PER_CONNECTION` (65,536) is intentionally generous for a
+ * single heavy client, while the default `subscriberRatio` pressure threshold
+ * is 50 and the lease-window knee is 25. Without a per-connection cap on the
+ * average, one connection at 65,536 subscriptions on a 100-connection worker
+ * drives `totalSubscriptions / connections` to 655+ and collapses every healthy
+ * peer's window to 13 permits. Capping each connection's contribution to the
+ * worker average at 100 (2x the default `subscriberRatio` threshold, 4x the
+ * lease knee) keeps fleet-wide subscriber pressure responsive in O(1) while
+ * preventing one outlier from starving peers (the outlier itself is still
+ * narrowed against its own subscription count).
+ */
+export const LEASE_SUB_CONTRIBUTION_CAP = 100;
+
 /** Max in-flight server-initiated `platform.request` calls per connection before further requests reject immediately. */
 export const MAX_PENDING_REQUESTS_PER_CONNECTION = 1_000_000;
 
@@ -43,8 +60,27 @@ export const MAX_PENDING_REQUESTS_PER_CONNECTION = 1_000_000;
  */
 export const MAX_PENDING_SUBSCRIBES_PER_CONNECTION = 4096;
 
+/**
+ * Max concurrent in-flight `resume` hook invocations one connection may hold
+ * at once before further `resume` frames close the connection with `1013`
+ * (`Too many concurrent resumes`). Each `resume` frame invokes the app's
+ * async `resume` hook (typically replay-store reads), so without a bound one
+ * connection flooding `resume` frames against a slow replay store can pile up
+ * unbounded concurrent application work. 256 is far above any healthy
+ * reconnect flow while bounding worst-case per-connection concurrency.
+ */
+export const MAX_PENDING_RESUMES_PER_CONNECTION = 256;
+
 /** Max distinct keys in the per-connection sendCoalesced buffer before the oldest insertion-order entry is dropped on insert. */
 export const MAX_COALESCED_KEYS_PER_CONNECTION = 1_000_000;
+
+/**
+ * Consecutive times a sendCoalesced value may be replaced, from inside its own
+ * serialization, by a newer value for the same key before that key is dropped
+ * and reported. A toJSON that queues its own key again on every call would
+ * otherwise be serialized forever without a frame ever going out.
+ */
+export const MAX_COALESCED_SELF_REPLACEMENTS = 8;
 
 /**
  * Distinct topics in the server-side seq registry that triggers a single

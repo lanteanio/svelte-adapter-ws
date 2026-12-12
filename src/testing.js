@@ -11,10 +11,10 @@ import { NO_SAMPLER_PUBLISH_RATE } from './runtime/utils/pressure.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, isFramingHeader } from './runtime/utils/request-headers.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
-import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
+import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { applicationCloseReason, closeFrameReason } from './runtime/utils/close-frame.js';
-import { guardSocketTopics } from './runtime/utils/subscription-topics.js';
+import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization } from './runtime/utils/delivery-authorization.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -1917,7 +1917,7 @@ export async function createTestServer(options = {}) {
 			if (sendControlT(ws, wireIdAnnounce(topic, id)) === 2) {
 				sharedWireIds.release(topic);
 				if (ud[WS_CONTROL_BUDGET] !== null) {
-					try { ws.subscribe(json); } catch { closedWsAbortsT++; }
+					try { subscribeToCohort(ws, json); } catch { closedWsAbortsT++; }
 				}
 				return;
 			}
@@ -1929,7 +1929,7 @@ export async function createTestServer(options = {}) {
 			// JSON cohort, and a later successful join must move it rather than
 			// add to it, or it receives every shared publish twice.
 			try { ws.unsubscribe(json); } catch { closedWsAbortsT++; }
-			try { ws.subscribe(bin); } catch { closedWsAbortsT++; }
+			try { subscribeToCohort(ws, bin); } catch { closedWsAbortsT++; }
 		} else {
 			// And the move in the other direction, as production: a connection
 			// whose capability went away or whose wire state was poisoned
@@ -1939,7 +1939,7 @@ export async function createTestServer(options = {}) {
 				sharedWireIds.release(topic);
 				try { ws.unsubscribe(bin); } catch { closedWsAbortsT++; }
 			}
-			try { ws.subscribe(json); } catch { closedWsAbortsT++; }
+			try { subscribeToCohort(ws, json); } catch { closedWsAbortsT++; }
 		}
 	}
 	function leaveCohortT(ws, ud, topic) {
@@ -4405,7 +4405,7 @@ export async function createTestServer(options = {}) {
 				};
 			}
 			wsConnections.add(ws);
-			const welcome = '{"type":"welcome","sessionId":"' + sessionId + '"}';
+			const welcome = '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + maxPayloadLength + '}';
 			sendControlT(ws, welcome);
 			if (wsConnections.has(ws) && handler.open) runOpenHook(handler, ws, { platform: userData[WS_PLATFORM] });
 			for (const resolve of connectionWaiters) resolve(undefined);
@@ -5055,7 +5055,7 @@ export async function createTestServer(options = {}) {
 									}
 								}
 							}
-							sendControlT(ws, '{"type":"resumed"}');
+							sendControlT(ws, resumedFrame(msg.ref));
 							return;
 						}
 						if (msg.type === 'request-n') {

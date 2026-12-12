@@ -36,7 +36,7 @@
  *                                      this tracker's live cursors.
  *
  * User metadata (the `select()`ed userData) lives on the catalog channel
- * (catalog + join), not on every position frame. This matches the
+ * (catalog + join + roster), not on every position frame. This matches the
  * cluster-aware Redis-backed variant in the extensions package so a
  * single browser bundle (`plugins/cursor/client`) works against either
  * backend.
@@ -55,7 +55,7 @@ import { types as utilTypes } from 'node:util';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { INDEX_CROSSOVER, createViewportCuller } from './viewport-grid.js';
 import { encodeCursor, CURSOR_CAPABILITY, CURSOR_SCHEMA_VERSION, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorEncodeDict, CursorTimeEncodeDict, CursorStreamEncodeDict } from './codec.js';
-import { WS_CAPS, WS_SUBSCRIPTIONS, isSettledSubscriptionRegistry, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
+import { WS_CAPS, isSubscriptionSettled, observeSubscriptionRemovals, trackedUnsubscribe, registerDerivedTopicPrefix, authorizeDerivedSubscribe, pendingSubscribe, markSideEffectHooks } from '../../runtime/utils.js';
 import { MAX_PROJECTION_DEPTH, exceedsDepth } from '../_shared/sensitive.js';
 import { monotonicNow, wallEpoch, randomBytes as runtimeRandomBytes, setTimer, clearTimer } from '../../runtime/runtime.js';
 import { readPluginOptions, assertBooleanOption, assertTimerCeiling } from '../_shared/options.js';
@@ -126,7 +126,7 @@ function brandedInstance(self, base, brand, value) {
 export class WsClosedError extends Error {
 	/** @param {string} operation @param {string} topic */
 	constructor(operation, topic) {
-		super(operation + ': websocket closed before the subscription landed (topic="' + topic + '")');
+		super(operation + ': websocket closed before the subscription landed');
 		this.name = 'WsClosedError';
 		this.code = 'WS_CLOSED';
 		this.operation = operation;
@@ -148,7 +148,7 @@ export class WsClosedError extends Error {
 export class SubscribeDeniedError extends Error {
 	/** @param {string} operation @param {string} topic @param {string} reason */
 	constructor(operation, topic, reason) {
-		super(operation + ': subscribe denied for topic="' + topic + '" (' + reason + ')');
+		super(operation + ': subscribe denied (' + reason + ')');
 		this.name = 'SubscribeDeniedError';
 		this.code = 'SUBSCRIBE_DENIED';
 		this.operation = operation;
@@ -194,10 +194,11 @@ const EVENTS = Object.freeze({
  *   where wire bytes dominate. 0 disables the tick; per-cursor `throttle`
  *   then governs broadcast rate.
  * @property {(userData: any) => any} [select] - Extract user-identifying data
- *   from the connection's userData. This is announced on the `catalog` /
- *   `join` channel when a user first appears on a topic - frames that go to
- *   every peer on the topic. The default copies only an own `id` whose value
- *   is a string or finite number. Names, profiles, transport metadata and all
+ *   from the connection's userData. The selected fields appear in `catalog`
+ *   snapshots and `join` announcements. Periodic `roster` confirmations
+ *   resend them to topic subscribers on the 30 s renewal cycle.
+ *   The default copies only an own `id` with a string or finite numeric
+ *   value. Names, profiles, transport metadata and all
  *   other fields require an explicit `select` allowlist. An explicit selector
  *   is an application-owned override and its return value is used as-is.
  *   Should return JSON-serializable data (plain objects, arrays, strings,
@@ -526,7 +527,11 @@ export function createCursor(options = {}) {
 	// Keep the publishing platform with its room. clear() and viewport-induced
 	// connection eviction have no caller platform to publish removals through.
 	const roomPlatforms = new Map();
+	const ROSTER_SLICE_ROOMS = 256;
+	const ROSTER_SLICE_MIN_MS = 10;
 	let rosterTimer = null;
+	/** @type {{ rooms: string[], index: number, end: number, budget: number, sliceDelay: number, remainingDelay: number, current: Generator<void, void, unknown> | null } | null} */
+	let rosterSweep = null;
 
 	/**
 	 * Per-ws state: connection key, selected user data, and which topics
@@ -575,8 +580,9 @@ export function createCursor(options = {}) {
 	 * `cursor-viewport` frame. Outer key is the subscriber's `wsState` key;
 	 * inner key is the topic. Read by per-subscriber viewport culling, which
 	 * never culls a subscriber that has not reported a rect (a non-reporter is
-	 * treated as whole-board). Torn down with the subscriber in `remove()` /
-	 * `clear()`, exactly like the other per-subscriber state.
+	 * treated as whole-board). Released per topic on tap or base unsubscribe,
+	 * `detach()`, or per-subscriber `maxTopics` eviction, and cleared in full
+	 * on `remove()`, connection eviction, socket close, or `clear()`.
 	 * @type {Map<string, Map<string, { x: number, y: number, w: number, h: number, zoom: number }>>}
 	 */
 	const subViewport = new Map();
@@ -588,7 +594,9 @@ export function createCursor(options = {}) {
 	 * same bytes - so enabling culling globally costs nothing on topics whose
 	 * clients have not (or never) reported. Maintained alongside `subViewport`:
 	 * incremented when a `(subscriber, topic)` rect is first recorded, decremented
-	 * when the subscriber is removed or evicted, cleared in `clear()`.
+	 * when that rectangle is released (tap or base unsubscribe, `detach()`,
+	 * per-subscriber `maxTopics` or connection eviction, `remove()`, or socket
+	 * close), and cleared in `clear()`.
 	 * @type {Map<string, number>}
 	 */
 	const topicReporters = new Map();
@@ -915,9 +923,9 @@ export function createCursor(options = {}) {
 	}
 
 	/**
-	 * Read a subscriber's last reported viewport rect for a topic, or null if it
-	 * never reported one. The null return is the per-subscriber opt-in that keeps
-	 * culling safe by construction. Does not create `wsState`.
+	 * Read a subscriber's viewport rect for a topic. Missing or released
+	 * reports return null, so the subscriber receives the whole board.
+	 * Does not create `wsState`.
 	 * @param {any} ws
 	 * @param {string} topic
 	 * @returns {{ x: number, y: number, w: number, h: number, zoom: number } | null}
@@ -1144,7 +1152,7 @@ export function createCursor(options = {}) {
 			if (typeof ws.getBufferedAmount !== 'function') return false;
 			try { ws.getBufferedAmount(); return false; } catch { return true; }
 		};
-		// A refused tracked subscribe is a closed socket or the cap.
+		// A refused tracked subscribe is a closed socket, a refused topic name, or the cap.
 		if (refusedInstall) return closed() ? 'WS_CLOSED' : 'RATE_LIMITED';
 		if (!allowed && typeof reason === 'string') return reason;
 		return closed() ? 'WS_CLOSED' : 'FORBIDDEN';
@@ -1207,9 +1215,12 @@ export function createCursor(options = {}) {
 		topics.delete(topic);
 		roomPlatforms.delete(topic);
 		clearTopicFlush(topic);
-		if (!topics.size && rosterTimer !== null) {
-			clearTimer(rosterTimer);
-			rosterTimer = null;
+		if (!topics.size) {
+			if (rosterTimer !== null) {
+				clearTimer(rosterTimer);
+				rosterTimer = null;
+			}
+			rosterSweep = null;
 		}
 	}
 
@@ -1232,36 +1243,81 @@ export function createCursor(options = {}) {
 		}
 	}
 
-	function scheduleRoster() {
+	function scheduleRoster(delay = ROSTER_INTERVAL) {
 		if (rosterTimer !== null) return;
-		rosterTimer = setTimer(renewRoster, ROSTER_INTERVAL);
+		rosterTimer = setTimer(renewRoster, delay);
 		rosterTimer?.unref?.();
+	}
+
+	/** @param {string} topic */
+	function* renewRoom(topic) {
+		const entries = topics.get(topic);
+		if (!entries) return;
+		try {
+			const platform = roomPlatforms.get(topic);
+			let users = [];
+			let bytes = 0;
+			let split = false;
+			for (const [key, entry] of entries) {
+				const member = { key, user: entry.user };
+				let size;
+				try { size = Buffer.byteLength(JSON.stringify(member)) + 1; }
+				catch { continue; }
+				if (users.length && (users.length === 64 || bytes + size > 16_384)) {
+					emit(TOPIC_PREFIX + topic, 'roster', users, platform);
+					users = [];
+					bytes = 0;
+					split = true;
+					yield;
+					if (topics.get(topic) !== entries) return;
+					// This member did not fit in the earlier frame. It may have
+					// left while the event loop served the next timer.
+					if (entries.get(key) !== entry) continue;
+				}
+				users.push(member);
+				bytes += size;
+			}
+			if (users.length) {
+				emit(TOPIC_PREFIX + topic, 'roster', users, platform);
+				if (split) yield;
+			}
+		} catch { /* Retry this room on the next renewal. */ }
 	}
 
 	function renewRoster() {
 		rosterTimer = null;
-		for (const [topic, entries] of topics) {
-			try {
-				const platform = roomPlatforms.get(topic);
-				let users = [];
-				let bytes = 0;
-				for (const [key, entry] of entries) {
-					const member = { key, user: entry.user };
-					let size;
-					try { size = Buffer.byteLength(JSON.stringify(member)) + 1; }
-					catch { continue; }
-					if (users.length && (users.length === 64 || bytes + size > 16_384)) {
-						emit(TOPIC_PREFIX + topic, 'roster', users, platform);
-						users = [];
-						bytes = 0;
-					}
-					users.push(member);
-					bytes += size;
-				}
-				if (users.length) emit(TOPIC_PREFIX + topic, 'roster', users, platform);
-			} catch { /* Retry this room on the next renewal. */ }
+		if (rosterSweep === null) {
+			if (!topics.size) return;
+			// Spread room counts across the renewal interval while retaining
+			// the same cadence for a room that fits in one roster frame.
+			const rooms = [...topics.keys()];
+			const maxSlices = Math.floor(ROSTER_INTERVAL / ROSTER_SLICE_MIN_MS);
+			const budget = Math.max(ROSTER_SLICE_ROOMS, Math.ceil(rooms.length / maxSlices));
+			const sliceDelay = Math.floor(ROSTER_INTERVAL / Math.ceil(rooms.length / budget));
+			rosterSweep = { rooms, index: 0, end: Math.min(budget, rooms.length), budget, sliceDelay, remainingDelay: sliceDelay, current: null };
 		}
-		if (topics.size) scheduleRoster();
+		const sweep = rosterSweep;
+		for (; sweep.index < sweep.end; sweep.index++) {
+			const room = sweep.current ??= renewRoom(sweep.rooms[sweep.index]);
+			const { done } = room.next();
+			if (rosterSweep !== sweep) return;
+			if (!done) {
+				// Let I/O drain after one frame of a dense room. Spend that
+				// delay from the current slice so it keeps its renewal cadence.
+				const delay = Math.max(1, Math.min(ROSTER_SLICE_MIN_MS, sweep.remainingDelay));
+				sweep.remainingDelay = Math.max(0, sweep.remainingDelay - delay);
+				scheduleRoster(delay);
+				return;
+			}
+			sweep.current = null;
+		}
+		const delay = Math.max(1, sweep.remainingDelay);
+		if (sweep.index === sweep.rooms.length) rosterSweep = null;
+		else {
+			sweep.end = Math.min(sweep.index + sweep.budget, sweep.rooms.length);
+			sweep.remainingDelay = sweep.sliceDelay;
+		}
+		if (topics.size) scheduleRoster(delay);
 	}
 
 	function removeConnection(ws, platform = undefined) {
@@ -1514,9 +1570,7 @@ export function createCursor(options = {}) {
 			// a rect culling would later resolve to an empty slice. x/y may be
 			// negative (board coordinates).
 			if (w <= 0 || h <= 0 || zoom <= 0) return;
-			let subscriptions;
-			try { subscriptions = ws.getUserData?.()?.[WS_SUBSCRIPTIONS]; } catch { return; }
-			if (isSettledSubscriptionRegistry(subscriptions)) return;
+			if (isSubscriptionSettled(ws)) return;
 			const state = getWsState(ws);
 			let byTopic = subViewport.get(state.key);
 			if (!byTopic) {
@@ -1542,9 +1596,11 @@ export function createCursor(options = {}) {
 
 		/**
 		 * The last viewport rect this subscriber reported for a topic, or `null`
-		 * if it never reported one. The `null` return is the per-subscriber
-		 * opt-in that makes culling safe by construction. Read by viewport
-		 * culling; does not create `wsState`.
+		 * when never reported or after rectangle release (unsubscribe of the tap
+		 * or base topic, `detach()`, per-subscriber `maxTopics` or connection
+		 * eviction, `remove()`, `clear()`, or socket close). The `null` return is
+		 * the per-subscriber opt-in that makes culling safe by construction. Read
+		 * by viewport culling; does not create `wsState`.
 		 * @param {any} ws
 		 * @param {string} topic
 		 * @returns {{ x: number, y: number, w: number, h: number, zoom: number } | null}
@@ -1555,6 +1611,8 @@ export function createCursor(options = {}) {
 
 		clear() {
 			for (const topic of topics.keys()) removeRoom(topic);
+			if (rosterTimer !== null) { clearTimer(rosterTimer); rosterTimer = null; }
+			rosterSweep = null;
 			if (tickTimer !== null) { clearTimer(tickTimer); tickTimer = null; }
 			dirtyTopics.clear();
 			topics.clear();
@@ -1624,7 +1682,7 @@ export function createCursor(options = {}) {
 				// and the binary `cursor.move:1` ingress bridge keeps `ctx.data`
 				// lazy so this hot path performs zero JSON serialization or parse.
 				// `msg` is absent exactly where it cannot help - a binary frame, one
-				// over 8 KiB, one not starting `{"ty`, a parse failure, or a value
+				// over 8 KiB, one not starting `{"type":`, a parse failure, or a value
 				// that is not a plain object - so the fallback still handles those.
 				const { msg, platform } = ctx;
 				let parsed = (msg && typeof msg === 'object' && !Array.isArray(msg)) ? msg : null;

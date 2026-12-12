@@ -29,14 +29,15 @@
 // can now reach these slots; that is a deliberate accept since the
 // alternative was a silent cluster-routing break in production.
 
-import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION } from './caps.js';
+import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION, LEASE_SUB_CONTRIBUTION_CAP } from './caps.js';
+import { CLOSE_PENDING_SUBSCRIBE, isClosePending } from './close-frame.js';
 // Cyclic with subscribe-policy.js, which imports isPluginOwnedTopic from here.
 // Safe and deliberate: neither module touches the other's bindings at module
 // eval, only inside function bodies, so the live bindings are resolved by the
 // time either can run. The alternative is the plugin subscribe lane keeping its
 // own copy of the cap decision, which is the divergence this seam exists to end.
+import { LogicalSubscriptionSet, isValidSubscriptionTopic } from './subscription-topics.js';
 import { isValidWireTopic } from './topic.js';
-import { isValidSubscriptionTopic } from './subscription-topics.js';
 import { exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './subscribe-policy.js';
 
 export const WS_SUBSCRIPTIONS = Symbol.for('adapter-uws.ws.subscriptions');
@@ -75,6 +76,14 @@ export const WS_PENDING_SUBSCRIBES = Symbol.for('adapter-uws.ws.pending-subscrib
  * sees.
  */
 export const WS_PENDING_SUBSCRIBES_TOTAL = Symbol.for('adapter-uws.ws.pending-subscribes-total');
+
+/**
+ * Per-connection count of `resume` hook invocations currently in flight.
+ * Bounded by `MAX_PENDING_RESUMES_PER_CONNECTION` so a connection flooding
+ * `resume` frames against a slow replay store cannot pile up unbounded
+ * concurrent application work.
+ */
+export const WS_PENDING_RESUMES = Symbol.for('adapter-uws.ws.pending-resumes');
 
 /**
  * Per-connection recoveries a whole-session `resume` frame named for topics the
@@ -220,12 +229,9 @@ export function waitForPendingSubscribe(ws, topic) {
 	const promise = new Promise((r) => { resolve = r; });
 	const settled = { promise, resolve: /** @type {() => void} */ (resolve), stop: /** @type {(() => void) | null} */ (null) };
 	entry.settled = settled;
-	const subs = ud[WS_SUBSCRIPTIONS];
-	if (subs instanceof Set) {
-		settled.stop = attachSubscriptionRemovalListener(subs, (removed) => {
-			if (removed === null && entry.settled === settled) flushPendingSubscribeWaiters(entry);
-		});
-	}
+	settled.stop = observeSubscriptionRemovals(ws, (removed) => {
+		if (removed === null && entry.settled === settled) flushPendingSubscribeWaiters(entry);
+	});
 	return promise;
 }
 
@@ -487,6 +493,7 @@ export async function authorizeDerivedSubscribe(ws, topic, authorize) {
 	let ud;
 	try { ud = ws.getUserData(); } catch { return false; }
 	const subs = ud[WS_SUBSCRIPTIONS];
+	if (isSettledSubscriptionRegistry(subs) || reportsClosed(ws)) return false;
 	// Bounded like every other lane that parks in authorization. This one is
 	// client-triggered too (a presence sync or cursor snapshot frame runs the
 	// app's authorization chain through it), so leaving it unbounded would
@@ -526,38 +533,44 @@ export async function authorizeDerivedSubscribe(ws, topic, authorize) {
  */
 function closeEnrolment(ws, ud, topic, token, allowed, granted) {
 	const subs = ud[WS_SUBSCRIPTIONS];
-	if (!allowed) {
-		if (settleDeniedSubscribe(ud, topic, token, subs instanceof Set && subs.has(topic)) === 'deny-unwind') {
-			unwindRevokedMembership(ws, topic);
-			ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+	const closed = isSettledSubscriptionRegistry(subs) || reportsClosed(ws);
+	if (!closed) {
+		if (!allowed) {
+			if (settleDeniedSubscribe(ud, topic, token, subs instanceof Set && subs.has(topic)) === 'deny-unwind') {
+				unwindRevokedMembership(ws, topic);
+				ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+			}
+			return false;
 		}
-		return false;
-	}
-	// Allow path. A topic HELD at this landing closes the enrolment through
-	// the held-provenance read instead of the plain settle, for the same
-	// reason the surface lanes' held branches do: the plain settle answers
-	// only 'was this attempt revoked', and a revoked answer must still decide
-	// what happens to the standing membership. settleHeldSubscribe's 'deny'
-	// deferral hands that decision to the LAST in-flight attempt - which can
-	// be this lane, when a revoked wire sibling's hook installed the
-	// membership and its landing deferred here. Settling plain at this exit
-	// refused the tap and walked away: revocation honored on paper, socket
-	// still subscribed to the base topic until disconnect. An 'ack' means
-	// current authority backs the membership (it predates every attempt, or
-	// a re-grant landed after the revocation), so the tap may install.
-	if (subs instanceof Set && subs.has(topic)) {
-		const verdict = settleHeldSubscribe(ud, topic, token);
-		if (verdict === 'ack') return true;
-		if (verdict === 'deny-unwind') {
-			unwindRevokedMembership(ws, topic);
-			ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+		// Allow path. A topic HELD at this landing closes the enrolment through
+		// the held-provenance read instead of the plain settle, for the same
+		// reason the surface lanes' held branches do: the plain settle answers
+		// only 'was this attempt revoked', and a revoked answer must still decide
+		// what happens to the standing membership. settleHeldSubscribe's 'deny'
+		// deferral hands that decision to the LAST in-flight attempt - which can
+		// be this lane, when a revoked wire sibling's hook installed the
+		// membership and its landing deferred here. Settling plain at this exit
+		// refused the tap and walked away: revocation honored on paper, socket
+		// still subscribed to the base topic until disconnect. An 'ack' means
+		// current authority backs the membership (it predates every attempt, or
+		// a re-grant landed after the revocation), so the tap may install.
+		if (subs instanceof Set && subs.has(topic)) {
+			const verdict = settleHeldSubscribe(ud, topic, token);
+			if (verdict === 'ack') return true;
+			if (verdict === 'deny-unwind') {
+				unwindRevokedMembership(ws, topic);
+				ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+			}
+			return false;
 		}
-		return false;
 	}
 	// settlePendingSubscribe closes the enrolment AND reports whether this
 	// subscribe survived: false means a revocation bumped the epoch while the
-	// authorization was parked.
-	return settlePendingSubscribe(ud, topic, token, granted);
+	// authorization was parked. When the socket closed mid-await, settling with
+	// granted=false clears pending state without mutating membership or running
+	// hooks on a closed handle.
+	const survived = settlePendingSubscribe(ud, topic, token, !closed && granted);
+	return !closed && survived;
 }
 
 
@@ -616,6 +629,11 @@ export const WS_PUBLISH_GRANT = Symbol.for('adapter-uws.ws.publish-grant');
 export const WS_COHORT_JOIN = Symbol.for('adapter-uws.platform.cohort-join');
 export const WS_COHORT_LEAVE = Symbol.for('adapter-uws.platform.cohort-leave');
 
+// Platform slot letting the bundled replay plugin align a topic's transport
+// epoch with its buffer generation so subscribed acks, live frames, and
+// replay.read() agree on one generation token.
+export const WS_SYNC_TOPIC_EPOCH = Symbol.for('adapter-uws.platform.sync-topic-epoch');
+
 // Each surface owns its membership accounting. Returns null for a closed
 // handle, otherwise whether native/logical membership was removed.
 export const WS_RELEASE_MEMBERSHIP = Symbol.for('adapter-uws.platform.release-membership');
@@ -633,7 +651,7 @@ const SUBSCRIPTION_ACCOUNTING_HOOK = Symbol.for('adapter-uws.subscription-accoun
  * @returns {Set<string>}
  */
 export function createUnaccountedSubscriptionRegistry() {
-	const subscriptions = new Set();
+	const subscriptions = new LogicalSubscriptionSet();
 	subscriptionRegistryStates().set(subscriptions, REGISTRY_UNACCOUNTED);
 	return subscriptions;
 }
@@ -647,27 +665,37 @@ export function createUnaccountedSubscriptionRegistry() {
  * merely slower; on an app whose WebSocket route was never registered it
  * aborts the process, and imported-runtime harnesses hold exactly such an
  * app).
+ * The slot is one `Symbol.for` on globalThis, so every copy of this module in
+ * the worker addresses the same sink - which is the point, and also the hazard:
+ * an install REPLACES whatever was there, and nothing about that is visible.
+ * Two copies of the handler in one worker each register their own counter at
+ * module scope, the second silently takes every delta, and from then on one
+ * counter is frozen while the other receives releases for memberships it never
+ * charged. That reads downstream as a subscription total drifting under its
+ * summed bookkeeping on one side and going negative on the other, with nothing
+ * naming the cause. So the install says whether it displaced a DIFFERENT sink,
+ * and the caller decides what that is worth reporting.
+ *
  * @param {((delta: number, topic: string) => void) | null} onChange
+ * @returns {boolean} true when this replaced a different, already-installed sink
  */
 export function setSubscriptionAccountingHook(onChange) {
-	// The slot is one `Symbol.for` on globalThis, so every copy of this module
-	// in the worker addresses the same sink - which is the point, and also the
-	// hazard: an install REPLACES whatever was there, and nothing about that is
-	// visible. So the install says whether it displaced a DIFFERENT sink, and
-	// the caller decides what that is worth reporting. Only a function
-	// displacing a different function is a takeover: clearing to null is how a
-	// test releases the slot, and re-installing the same function is idempotent.
 	const next = typeof onChange === 'function' ? onChange : null;
 	const previous = /** @type {any} */ (globalThis)[SUBSCRIPTION_ACCOUNTING_HOOK];
+	// Only a function displacing a DIFFERENT function is a takeover. Clearing to
+	// null is how a test releases the slot, and re-installing the same function
+	// is idempotent.
 	const displaced = typeof previous === 'function' && next !== null && previous !== next;
+	// Defined, not assigned, so an accessor on the key cannot take the hook and
+	// leave every subscribe unaccounted while the installer reports success.
 	defineSlot(globalThis, SUBSCRIPTION_ACCOUNTING_HOOK, next);
 	return displaced;
 }
 
-/** @param {number} delta @param {string} topic */
-function accountSubscriptionDelta(delta, topic) {
+/** @param {number} delta @param {string} topic @param {number} [excessDelta=0] */
+function accountSubscriptionDelta(delta, topic, excessDelta = 0) {
 	const hook = /** @type {any} */ (globalThis)[SUBSCRIPTION_ACCOUNTING_HOOK];
-	if (typeof hook === 'function') hook(delta, topic);
+	if (typeof hook === 'function') hook(delta, topic, excessDelta);
 }
 
 // Registries the close path has already settled. The close path charges every
@@ -720,8 +748,8 @@ const REMOVAL_LISTENERS = Symbol.for('adapter-uws.subscription-removal-listeners
 
 /**
  * Attach a removal listener to `subscriptions` and return an idempotent stop
- * function. Kept separate so callers holding a socket never let the
- * subscription Set escape to an opaque helper.
+ * function. Kept separate so the public `ws`-taking wrapper never lets the
+ * subscription Set escape to a generic helper.
  * @param {Set<string>} subscriptions
  * @param {(topic: string | null) => void} listener
  * @returns {() => void}
@@ -762,11 +790,15 @@ export function isSubscriptionSettled(ws) {
 }
 
 /**
- * Observe actual subscription removals for one connection. `listener` runs after logical
- * membership and accounting are updated: with the removed `topic` string on
- * unsubscribe / release / revoked unwind, and once with `null` on socket close
- * after close accounting has settled. Returns an idempotent stop function, or
- * `null` when the socket is closed, settled, or has no subscription registry.
+ * Observe actual subscription removals for one connection. `listener` runs
+ * after logical membership and accounting are updated: with the removed
+ * `topic` string on `platform.unsubscribe`, `trackedUnsubscribe`,
+ * `releaseSubscription`, wire unsubscribe, or revoked subscribe unwind, and
+ * once with `null` on socket close after close accounting has settled.
+ * Returns an idempotent stop function, or `null` when the socket is closed,
+ * settled, or has no subscription registry. Listeners must be synchronous.
+ * The adapter does not observe returned promises. Synchronous throws are
+ * contained and cannot disrupt accounting, close teardown, or sibling listeners.
  * @param {any} ws
  * @param {(topic: string | null) => void} listener
  * @returns {(() => void) | null}
@@ -793,7 +825,9 @@ export function observeSubscriptionRemovals(ws, listener) {
 export function addLogicalSubscription(subscriptions, topic) {
 	if (subscriptions.has(topic)) return false;
 	subscriptions.add(topic);
-	if (subscriptionRegistryStates().get(subscriptions) === undefined) accountSubscriptionDelta(1, topic);
+	if (subscriptionRegistryStates().get(subscriptions) === undefined) {
+		accountSubscriptionDelta(1, topic, subscriptions.size > LEASE_SUB_CONTRIBUTION_CAP ? 1 : 0);
+	}
 	return true;
 }
 
@@ -807,7 +841,9 @@ export function addLogicalSubscription(subscriptions, topic) {
  */
 export function removeLogicalSubscription(subscriptions, topic) {
 	if (!subscriptions.delete(topic)) return false;
-	if (subscriptionRegistryStates().get(subscriptions) === undefined) accountSubscriptionDelta(-1, topic);
+	if (subscriptionRegistryStates().get(subscriptions) === undefined) {
+		accountSubscriptionDelta(-1, topic, subscriptions.size >= LEASE_SUB_CONTRIBUTION_CAP ? -1 : 0);
+	}
 	const listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
 	if (listeners instanceof Set && listeners.size) {
 		for (const listener of [...listeners]) {
@@ -866,7 +902,11 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 	// held membership, on the close path only. Run before removal listeners so
 	// listeners observe settled accounting and cannot abort the release loop.
 	if (state !== REGISTRY_UNACCOUNTED) {
-		for (const topic of subscriptions) accountSubscriptionDelta(-1, topic);
+		let remaining = count;
+		for (const topic of subscriptions) {
+			remaining--;
+			accountSubscriptionDelta(-1, topic, remaining >= LEASE_SUB_CONTRIBUTION_CAP ? -1 : 0);
+		}
 	}
 	const listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
 	if (listeners instanceof Set) {
@@ -890,31 +930,55 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
  * server-side membership (a snapshot handshake, a presence join) must use
  * this instead of raw `ws.subscribe`.
  *
- * Returns false when the socket is already closed (uWS throws on access),
- * or when the connection's subscription registry is already at
+ * Returns false when the socket is already closed (uWS throws on access) or
+ * settled, when the connection's subscription registry is already at
  * `MAX_SUBSCRIPTIONS_PER_CONNECTION` for a new topic - the same cap the
  * wire-level and `platform.subscribe` paths enforce, so a plugin lane
  * (a snapshot handshake, a presence join) cannot grow a connection past
- * it. An already-present topic stays idempotent: no growth, no refusal.
+ * it - when the topic name is refused by the server topic validator, or when
+ * the native subscribe returns false or throws. An already-present valid topic
+ * stays idempotent: no growth, no refusal.
  *
  * @param {any} ws
  * @param {string} topic
  * @returns {boolean}
  */
 export function trackedSubscribe(ws, topic) {
-	if (!isValidSubscriptionTopic(topic)) return false;
+	return attemptTrackedSubscribe(ws, topic).ok;
+}
+
+/**
+ * The tracked subscribe attempt with its machine-readable refusal reason.
+ * This is the same synchronous native, registry, accounting and cohort
+ * operation behind {@link trackedSubscribe}, not a separate eligibility probe.
+ * An already-held topic remains a successful, idempotent attempt.
+ *
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {{ ok: true } | { ok: false, reason: 'invalid-topic' | 'closed' | 'subscription-cap' | 'native-error' }}
+ */
+export function attemptTrackedSubscribe(ws, topic) {
+	if (!isValidSubscriptionTopic(topic)) return { ok: false, reason: 'invalid-topic' };
 	let ud;
-	try { ud = ws.getUserData(); } catch { return false; }
-	const subs = ud[WS_SUBSCRIPTIONS];
-	if (isSettledSubscriptionRegistry(subs)) return false;
-	if (subs instanceof Set && exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return false;
-	try { ws.subscribe(topic); } catch { return false; }
+	try { ud = ws.getUserData(); } catch { return { ok: false, reason: 'closed' }; }
+	const subs = ud?.[WS_SUBSCRIPTIONS];
+	if (isSettledSubscriptionRegistry(subs)) return { ok: false, reason: 'closed' };
+	if (subs instanceof Set && exceedsSubscriptionCap({ held: subs.has(topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+		return { ok: false, reason: reportsClosed(ws) ? 'closed' : 'subscription-cap' };
+	}
+	let subscribed;
+	try { subscribed = ws.subscribe(topic); } catch {
+		return { ok: false, reason: reportsClosed(ws) ? 'closed' : 'native-error' };
+	}
+	if (subscribed === false) {
+		return { ok: false, reason: reportsClosed(ws) ? 'closed' : 'native-error' };
+	}
 	try {
 		if (subs instanceof Set) addLogicalSubscription(subs, topic);
 		// Join the shared fan-out cohort if the topic is already shared.
-		ud[WS_PLATFORM]?.[WS_COHORT_JOIN]?.(ws, ud, topic);
+		ud?.[WS_PLATFORM]?.[WS_COHORT_JOIN]?.(ws, ud, topic);
 	} catch { /* socket died between the calls; close cleanup owns the registry */ }
-	return true;
+	return { ok: true };
 }
 
 /**
@@ -955,15 +1019,17 @@ export function trackedUnsubscribe(ws, topic) {
 }
 
 /**
- * Whether a socket reports itself closed. Every surface that can close throws
- * from getBufferedAmount once it has, while getUserData keeps answering; a
- * surface without the method never reports a close.
+ * Whether a socket is pending-close or reports itself closed. The close guard
+ * marks its blocked subscribe so duplicated runtime bundles recognize it. Every
+ * surface that can close throws from getBufferedAmount once it has, while
+ * getUserData keeps answering; a surface without the method never reports a close.
  * @param {any} ws
  * @returns {boolean}
  */
 function reportsClosed(ws) {
 	if (!ws) return false;
 	try {
+		if (isClosePending(ws) || ws.subscribe?.[CLOSE_PENDING_SUBSCRIBE] === true) return true;
 		if (typeof ws.getBufferedAmount !== 'function') return false;
 		ws.getBufferedAmount();
 		return false;
@@ -981,8 +1047,10 @@ function reportsClosed(ws) {
  * {@link trackedUnsubscribe}, a `platform.unsubscribe` or a client unsubscribe
  * for the same topic has landed since the lane opened, and `install()`, which
  * subscribes the socket through {@link trackedSubscribe} only while the attempt
- * is not cancelled, in one synchronous step - so a cancelled attempt never
- * installs, and a cancellation after the install removes the membership
+ * is not cancelled, in one synchronous step - returning false when cancelled,
+ * when the socket is closed or settled, at the subscription cap, or when the
+ * topic name is refused by the server topic validator - so a cancelled attempt
+ * never installs, and a cancellation after the install removes the membership
  * itself. `live` comes back false for a cancelled attempt, or when the
  * socket's surface reports it closed.
  *
@@ -1601,10 +1669,15 @@ export const WS_PLATFORM = Symbol.for('adapter-uws.ws.platform');
 export const WS_CAPS = Symbol.for('adapter-uws.ws.caps');
 
 /**
- * Per-connection binary wire-id allocation for `0x03` topic frames:
- * `{ byName: Map<topicName, number>, next: number }`. Allocated lazily on the
- * first binary publish to a connection (never for JSON-only connections, so
- * the common case pays nothing). The id replaces the topic string on the wire;
+ * Per-connection binary wire-id allocation for `0x03` topic frames.
+ * The slot has `byName`, `next`, and an optional `hasGameDrop` flag. Each
+ * `byName` value is a numeric wire id or `{ id, gameJson: true, firstDrop }`
+ * for a room that switched to JSON after a dropped frame. That entry's
+ * `id` is null when no wire id remains assigned. `firstDrop` records the
+ * earliest refused sequence, or zero when the wire-id announcement failed.
+ * `hasGameDrop` indicates that at least one room has such an entry.
+ * The slot is allocated lazily on the first binary
+ * publish to a connection. The id replaces the topic string on the wire;
  * the server announces each `name -> id` assignment to the client in a
  * `{type:'wire-id'}` control frame the first time it emits a binary frame for
  * that topic. Per-connection and reset on reconnect - no cross-reconnect id
@@ -1639,6 +1712,17 @@ export const WS_WIRE_STATE = Symbol.for('adapter-uws.ws.wire-state');
  * never joins a shared topic's binary cohort.
  */
 export const WS_SHARED_COHORTS = Symbol.for('adapter-uws.ws.shared-cohorts');
+
+/**
+ * Per-connection LRU `Map<topic, id>` (capped at 512 unsubscribed entries) of
+ * server-wide shared wire-ids already announced to this socket. On re-entry to
+ * a topic whose shared wire-id is still live (`announced.get(topic) === id`),
+ * the server touches the LRU entry and skips re-announcing completely. Stale or
+ * LRU-evicted unsubscribed IDs are retired via `wire-id-batch.r` /
+ * `wire-id-retire` for `wire.id.batch:1` peers. Allocated lazily on the first
+ * binary cohort join and cleared on close.
+ */
+export const WS_ANNOUNCED_SHARED_IDS = Symbol.for('adapter-uws.ws.announced-shared-ids');
 
 /**
  * Marks a WebSocket that owns one `upgradeAdmission.maxConnections` permit.
@@ -1691,10 +1775,9 @@ export const WS_CONTROL_BUDGET = Symbol.for('adapter-uws.ws.control-budget');
  * The list exists because those writes are plain assignments, and a plain
  * assignment is a `[[Set]]`: it walks the prototype chain, and an accessor
  * installed for that key anywhere on the chain takes the value and creates NO
- * own property. The userData object is whatever the app's upgrade hook
- * returned - a plain object whose chain reaches `Object.prototype`, or any
- * class instance the app chose - so an application that puts an accessor on
- * one of these keys silences the write.
+ * own property. The userData object uWS hands to `open` inherits from
+ * `uWS.WebSocket.prototype`, whose chain reaches `Object.prototype`, so an
+ * application that puts an accessor on one of these keys silences the write.
  *
  * Silencing is worse than losing one value. Every site here is a lazy init or
  * a transition behind a falsy guard, so the guard never closes and the lane
@@ -1708,12 +1791,15 @@ export const WS_CONTROL_BUDGET = Symbol.for('adapter-uws.ws.control-budget');
  * Declaring each slot as an own property once, at open, is what closes it: a
  * `[[Set]]` that finds an own data property writes it in place and never
  * consults the chain, so every later assignment in the runtime stays a plain
- * assignment and pays nothing.
+ * assignment and pays nothing. The declaration cannot ride the upgrade object
+ * instead - uWS copies that object into its own with `[[Set]]`, so a slot
+ * declared there is intercepted on the way across and arrives absent.
  */
 export const CONNECTION_SLOTS = Object.freeze([
 	WS_SUBSCRIPTIONS,
 	WS_PENDING_SUBSCRIBES,
 	WS_PENDING_SUBSCRIBES_TOTAL,
+	WS_PENDING_RESUMES,
 	WS_RESUME_OFFSETS,
 	WS_PUBLISH_GRANT,
 	WS_ATTRIBUTION,
@@ -1726,6 +1812,7 @@ export const CONNECTION_SLOTS = Object.freeze([
 	WS_TOPIC_IDS,
 	WS_WIRE_STATE,
 	WS_SHARED_COHORTS,
+	WS_ANNOUNCED_SHARED_IDS,
 	WS_CONNECTION_PERMIT,
 	WS_INGRESS_BINDINGS,
 	WS_LEASE,
@@ -1735,18 +1822,55 @@ export const CONNECTION_SLOTS = Object.freeze([
 const connectionSlotSet = new Set(CONNECTION_SLOTS);
 
 /**
+ * Top-level upgrade data keys dropped before reading their values so
+ * application or client-influenced upgrade objects cannot alter the socket
+ * prototype or shadow native uWebSockets.js `WebSocket` methods when uWS
+ * copies top-level keys onto the socket instance.
+ */
+export const RESERVED_UPGRADE_DATA_KEYS = Object.freeze([
+	'__proto__',
+	'send',
+	'getBufferedAmount',
+	'end',
+	'close',
+	'ping',
+	'subscribe',
+	'unsubscribe',
+	'isSubscribed',
+	'getTopics',
+	'publish',
+	'cork',
+	'getRemoteAddress',
+	'getRemoteAddressAsText',
+	'getRemotePort',
+	'getUserData',
+	'sendFirstFragment',
+	'sendFragment',
+	'sendLastFragment'
+]);
+
+const reservedUpgradeDataKeySet = new Set(RESERVED_UPGRADE_DATA_KEYS);
+
+/**
  * Copy application-owned upgrade data without carrying another connection's
- * adapter state. Skip reserved keys before reading their values, and leave the
- * source object untouched. Application string and Symbol keys remain enumerable.
+ * adapter state or shadowing native socket methods. Skip reserved keys before
+ * reading their values, and leave the source object untouched. Application
+ * string and Symbol keys remain enumerable.
  *
  * @param {object | null | undefined} source
  * @returns {Record<string | symbol, any>}
  */
 export function copyUpgradeUserData(source) {
 	const copy = {};
-	for (const key of Reflect.ownKeys(source ?? {})) {
-		if (connectionSlotSet.has(key) || !Object.prototype.propertyIsEnumerable.call(source, key)) continue;
-		defineSlot(copy, key, source[key]);
+	const obj = source ?? {};
+	for (const key of Reflect.ownKeys(obj)) {
+		// uWS assigns each top-level key onto the native WebSocket instance.
+		if (
+			reservedUpgradeDataKeySet.has(key) ||
+			connectionSlotSet.has(key) ||
+			!Object.prototype.propertyIsEnumerable.call(obj, key)
+		) continue;
+		defineSlot(copy, key, obj[key]);
 	}
 	return copy;
 }
