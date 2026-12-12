@@ -9,8 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Exposed the optional browser WebTransport client for compatible endpoints.
-  Connection metadata and ingress options are shared by both client entries.
+- The optional `svelte-adapter-ws/client/webtransport` entry connects to
+  a compatible HTTPS endpoint over a reliable stream. The bundled server
+  continues to use WebSocket. The browser client loads binary ingress only
+  when used and can consume negotiated topic ID and batched event frames.
 
 - Added `client/core` for sends and requests, `plugins/cursor/store` for DOM rendering,
   `plugins/revocation` for worker-local identity revocation, metric profiles on
@@ -725,6 +727,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   multi-connection leaves no longer overwrite or delete members on another
   worker.
 
+- Presence keeps anonymous keys distinct across `clear()` and escapes the
+  generated-key prefix on caller-selected identities.
+- A wire subscribe to a presence tap channel `__presence:<topic>` now returns
+  the observer decision. A denied check refuses the subscription with its
+  reason. Names that cannot frame a snapshot topic return `INVALID_TOPIC`.
+- Outside production, an application close with code `4403` and an
+  unregistered reason warns once without printing the reason.
 - Presence `maxTopics` eviction removes every evicted participant's `wsTopics`
   entry (deleting empty per-connection maps and freeing `maxConnections` and
   `maxTopicsPerConnection` capacity), cancels held grace timers, folds any

@@ -20,7 +20,9 @@
 
 import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload } from './handler/socket-payload.js';
 import { CLOSED_MESSAGE } from './handler/ws-facade.js';
-import { closeFrameReason } from './utils/close-frame.js';
+import { applicationCloseReason, closeFrameReason } from './utils/close-frame.js';
+
+const PEER_CLOSE = Symbol('sim.peer-close');
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -163,19 +165,20 @@ export function createInMemoryApp(opts) {
 			sendLastFragment,
 			cork(fn) { fn(); return this; },
 			end(code, reason) {
-				// The close rule the real transport applies, checked before the
-				// closed test as it is there, so a simulated app cannot close in a
-				// way production refuses.
-				const sent = closeFrameReason(code, reason);
-				if (closed) return;
-				const text = sent === undefined ? '' : typeof sent === 'string' ? sent : dec.decode(sent);
-				// What the server's own close handler reads for a close it sent: 0
-				// when no code was given, while the peer reads 1005.
-				finishClose(code ?? 0, code ?? 1005, text);
+				closeWith(code, applicationCloseReason(code, reason));
 			},
 			// close(): no close frame, so both sides read 1006.
 			close() { if (!closed) finishClose(1006, 1006, ''); }
 		};
+		// The application did not choose the reason in a peer close.
+		Object.defineProperty(ws, PEER_CLOSE, {
+			value: (code, reason) => closeWith(code, closeFrameReason(code, reason))
+		});
+		function closeWith(code, sent) {
+			if (closed) return;
+			const text = sent === undefined ? '' : typeof sent === 'string' ? sent : dec.decode(sent);
+			finishClose(code ?? 0, code ?? 1005, text);
+		}
 		/** @param {number} serverCode @param {number} peerCode @param {string} text */
 		function finishClose(serverCode, peerCode, text) {
 			closed = true;
@@ -327,7 +330,7 @@ export function createInMemoryApp(opts) {
 			},
 			/** Client-initiated close: fire the server close handler. */
 			close(code = 1000, reason = '') {
-				if (serverWs && openState === 'open') serverWs.end(code, reason);
+				if (serverWs && openState === 'open') serverWs[PEER_CLOSE](code, reason);
 				openState = 'closed';
 			},
 			get serverWs() { return serverWs; }

@@ -12,7 +12,7 @@
 
 import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload } from './socket-payload.js';
 import { subscribeSocket, unsubscribeSocket, socketHolds, socketTopicList, subscribersOf } from './topic-registry.js';
-import { closeFrameReason } from '../utils/close-frame.js';
+import { applicationCloseReason } from '../utils/close-frame.js';
 import { observeWsDrain } from './ws-drain-observer.js';
 
 const OPEN = 1;
@@ -110,7 +110,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		 * @param {string | ArrayBuffer | ArrayBufferView} [reason]
 		 */
 		end(code, reason) {
-			const sent = closeFrameReason(code, reason);
+			const sent = applicationCloseReason(code, reason);
 			const wasOpen = rawWs.readyState === OPEN;
 			if (wasOpen) opts.onEnd?.(code, sent);
 			try {

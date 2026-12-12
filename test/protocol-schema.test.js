@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 // is what makes REQUIRE_UWS / CI turn a missing addon into a failure here too.
 import { hasUWS } from './helpers/real-runtime.js';
 import { decodeValue } from '../src/runtime/wire-value.js';
+import { parseBinaryFrame } from '../src/runtime/wire.js';
+import { ingressRefusedFrame } from '../src/runtime/handler/ingress.js';
 
 const root = JSON.parse(readFileSync(new URL('../protocol.schema.json', import.meta.url), 'utf8'));
 // Line endings are a checkout property, not a contract property: git may hand
@@ -57,12 +59,9 @@ const expectedTransportStatus = [
 	'**Transport status (reference runtime):**',
 	'WebSocket/WSS is the permanent default and complete transport for the',
 	'JavaScript adapter; no capability of this protocol requires sections 14 or 15',
-	'to be available. Those sections define how this same wire binds to',
-	'WebTransport for a runtime that implements them. Whether and when any package',
-	"ships such a lane is that package's own decision, not a statement of this",
-	'contract. A native runtime may implement those bindings independently -',
-	'section 14 as frozen, section 15 at its own wire status (see Meta) - and that',
-	'does not create a JavaScript server or client deliverable.'
+	'to be available. The [bundled client](./docs/client-webtransport.md) can opt into',
+	'the section 15 binding with a WebTransport endpoint. The JavaScript server',
+	'uses WebSocket/WSS. Native runtimes can implement the two bindings independently.'
 ].join('\n');
 // Every shipped source, not just the entry file: a WebTransport lane could
 // land in client-runtime.js, a plugin client, or a new module the entry
@@ -79,13 +78,17 @@ function walkSources(dir) {
 const sourceRoot = fileURLToPath(new URL('../src', import.meta.url));
 const vectors = JSON.parse(readFileSync(new URL('../test-vectors/frames.json', import.meta.url), 'utf8'));
 const binaryVector = JSON.parse(readFileSync(new URL('../test-vectors/binary.json', import.meta.url), 'utf8'));
+const generationVector = JSON.parse(readFileSync(new URL('../test-vectors/generation.json', import.meta.url), 'utf8'));
 const streamVector = JSON.parse(readFileSync(new URL('../test-vectors/webtransport-stream.json', import.meta.url), 'utf8'));
 
-// A minimal JSON Schema validator covering exactly the subset protocol.schema.json
-// uses: $ref (local), type (string or array), const, enum, minimum, exclusiveMinimum, required, properties,
-// additionalProperties (false only), items, oneOf, and the empty schema {} (matches anything). Kept dependency-free
-// so the schema is enforced in CI without pulling a validator into the tree; a
-// third party validates the same schema with any standard tool.
+// A minimal JSON Schema validator covering the subset protocol.schema.json
+// uses: boolean schemas (true/false), $ref (local), type (string or array),
+// const, enum, minimum, maximum, exclusiveMinimum, minLength, pattern, not,
+// required, dependentRequired, properties, additionalProperties (false only),
+// items, oneOf, anyOf, allOf, if/then/else, and the empty schema {} (matches
+// anything). Kept dependency-free so the schema is enforced in CI without
+// pulling a validator into the tree; a third party validates the same schema
+// with any standard tool.
 function resolveRef(ref) {
 	if (!ref.startsWith('#/')) throw new Error('only local refs supported: ' + ref);
 	let node = root;
@@ -111,8 +114,10 @@ function matchesType(want, v) {
 }
 
 function validate(schema, value, path = '$') {
-	if (schema.$ref) return validate(resolveRef(schema.$ref), value, path);
+	if (schema === true) return [];
+	if (schema === false) return [`${path}: forbidden by false schema`];
 	const errors = [];
+	if (schema.$ref) errors.push(...validate(resolveRef(schema.$ref), value, path));
 	// Empty schema {} matches anything.
 	if (schema.type && !matchesType(schema.type, value)) {
 		errors.push(`${path}: expected type ${JSON.stringify(schema.type)}, got ${typeOf(value)}`);
@@ -127,19 +132,40 @@ function validate(schema, value, path = '$') {
 	if ('minimum' in schema && typeof value === 'number' && value < schema.minimum) {
 		errors.push(`${path}: ${value} < minimum ${schema.minimum}`);
 	}
+	if ('maximum' in schema && typeof value === 'number' && value > schema.maximum) {
+		errors.push(`${path}: ${value} > maximum ${schema.maximum}`);
+	}
 	if ('exclusiveMinimum' in schema && typeof value === 'number' && value <= schema.exclusiveMinimum) {
 		errors.push(`${path}: ${value} <= exclusiveMinimum ${schema.exclusiveMinimum}`);
 	}
+	if ('minLength' in schema && typeof value === 'string' && value.length < schema.minLength) {
+		errors.push(`${path}: length ${value.length} < minLength ${schema.minLength}`);
+	}
+	if ('pattern' in schema && typeof value === 'string' && !new RegExp(schema.pattern).test(value)) {
+		errors.push(`${path}: ${JSON.stringify(value)} does not match pattern ${JSON.stringify(schema.pattern)}`);
+	}
+	if ('not' in schema && validate(schema.not, value, path).length === 0) {
+		errors.push(`${path}: must not match "not" subschema`);
+	}
 	if (schema.required) {
 		for (const key of schema.required) {
-			if (value == null || typeof value !== 'object' || !(key in value)) {
+			if (value == null || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, key)) {
 				errors.push(`${path}: missing required "${key}"`);
+			}
+		}
+	}
+	if (schema.dependentRequired && value && typeof value === 'object' && !Array.isArray(value)) {
+		for (const [key, deps] of Object.entries(schema.dependentRequired)) {
+			if (Object.hasOwn(value, key)) {
+				for (const dep of deps) {
+					if (!Object.hasOwn(value, dep)) errors.push(`${path}: "${key}" requires "${dep}"`);
+				}
 			}
 		}
 	}
 	if (schema.properties && value && typeof value === 'object' && !Array.isArray(value)) {
 		for (const [key, sub] of Object.entries(schema.properties)) {
-			if (key in value) errors.push(...validate(sub, value[key], `${path}.${key}`));
+			if (Object.hasOwn(value, key)) errors.push(...validate(sub, value[key], `${path}.${key}`));
 		}
 	}
 	if (schema.additionalProperties === false && schema.properties && value && typeof value === 'object' && !Array.isArray(value)) {
@@ -150,10 +176,25 @@ function validate(schema, value, path = '$') {
 	if (schema.items && Array.isArray(value)) {
 		value.forEach((el, i) => errors.push(...validate(schema.items, el, `${path}[${i}]`)));
 	}
+	if (schema.allOf) {
+		for (const sub of schema.allOf) errors.push(...validate(sub, value, path));
+	}
+	if (schema.anyOf) {
+		if (!schema.anyOf.some((sub) => validate(sub, value, path).length === 0)) {
+			errors.push(`${path}: matched 0 of anyOf`);
+		}
+	}
 	if (schema.oneOf) {
 		const matches = schema.oneOf.filter((sub) => validate(sub, value, path).length === 0);
 		if (matches.length !== 1) {
 			errors.push(`${path}: matched ${matches.length} of oneOf (expected exactly 1)`);
+		}
+	}
+	if ('if' in schema) {
+		if (validate(schema.if, value, path).length === 0) {
+			if ('then' in schema) errors.push(...validate(schema.then, value, path));
+		} else if ('else' in schema) {
+			errors.push(...validate(schema.else, value, path));
 		}
 	}
 	return errors;
@@ -202,6 +243,91 @@ describe('protocol.schema.json (the Lantean protocol, revision 1)', () => {
 			scope: 'connection'
 		})).toBe(false);
 	});
+
+	it('accepts the ingress refusal emitted by the server and requires an integer ID', () => {
+		const frame = JSON.parse(ingressRefusedFrame(12));
+		expect(frame).toEqual({ type: 'ingress-refused', id: 12 });
+		expect(validate(root, frame)).toEqual([]);
+		expect(validate(root.$defs['ingress-refused'], frame)).toEqual([]);
+		for (const malformed of [{ type: frame.type }, { ...frame, id: '12' }, { ...frame, id: 12.5 }, { ...frame, id: 0 }, { ...frame, id: -1 }]) {
+			expect(isValid(root, malformed)).toBe(false);
+		}
+	});
+
+	it('uses only RE2-compatible patterns (no lookarounds) anywhere in protocol.schema.json', () => {
+		const patterns = [];
+		const collect = (node, path = '$') => {
+			if (!node || typeof node !== 'object') return;
+			if (Array.isArray(node)) {
+				node.forEach((item, i) => collect(item, `${path}[${i}]`));
+				return;
+			}
+			for (const [key, val] of Object.entries(node)) {
+				if (key === 'pattern' && typeof val === 'string') patterns.push({ path: `${path}.pattern`, pattern: val });
+				else collect(val, `${path}.${key}`);
+			}
+		};
+		collect(root);
+		expect(patterns.length).toBeGreaterThanOrEqual(2);
+		for (const { path, pattern } of patterns) {
+			expect(pattern, `${path} contains RE2-incompatible lookaround`).not.toMatch(/\(\?[=!<]/);
+		}
+		// Verify source-gap-event enforces non-__ topic via { not: { pattern: "^__" } }.
+		expect(isValid(root, { topic: 'todos', event: '__realtime.gap', data: { source: 'db' } })).toBe(true);
+		expect(isValid(root, { topic: '__presence:todos', event: '__realtime.gap', data: { source: 'db' } })).toBe(false);
+		expect(isValid(root, { topic: '', event: '__realtime.gap', data: { source: 'db' } })).toBe(false);
+	});
+
+	it('validates error.topic, targetless ingress-bind, float data-event.id, and excludes type from data-event', () => {
+		expect(validate(root, { type: 'error', code: 'RECOVER_REQUIRES_REF', topic: 'room:1' })).toEqual([]);
+		expect(validate(root, { type: 'error', code: 'RECOVER_REQUIRES_REF', topic: null })).toEqual([]);
+		expect(isValid(root, { type: 'error', code: 'RECOVER_REQUIRES_REF', topic: 42 })).toBe(false);
+
+		expect(validate(root, { type: 'ingress-bind', id: 1, kind: 'game:1' })).toEqual([]);
+		expect(validate(root, { type: 'ingress-bind', id: 4294967299, kind: 'smooth.command:1', target: { topic: 'arena:1' } })).toEqual([]);
+		expect(isValid(root, { type: 'ingress-bind', id: 0, kind: 'game:1' })).toBe(false);
+		expect(isValid(root, { type: 'ingress-bound', id: 0 })).toBe(false);
+
+		expect(validate(root, { topic: 'arena:1', event: 'move', data: { dx: 2 }, seq: 3, id: 2.5 })).toEqual([]);
+		expect(validate(root, { topic: 'arena:1', event: 'move', data: { dx: 2 }, seq: 3, id: 'turn-3' })).toEqual([]);
+		expect(isValid(root, { type: 'application', topic: 'arena:1', event: 'move', data: null })).toBe(false);
+		expect(validate(root, { type: 'request', ref: 1, topic: 'arena:1', event: 'ping', data: null })).toEqual([]);
+	});
+
+	it('enforces safe integer bounds while allowing backend epochs up to MAX_SAFE_INTEGER', () => {
+		const MAX = Number.MAX_SAFE_INTEGER;
+		expect(validate(root, { type: 'subscribe', topic: 'a', ref: 1, recover: { offset: 0, epoch: 1720094400000 } })).toEqual([]);
+		expect(validate(root, { type: 'subscribed', topic: 'a', ref: 1, epoch: MAX })).toEqual([]);
+		expect(isValid(root, { type: 'subscribe', topic: 'a', ref: 1, recover: { offset: -1 } })).toBe(false);
+		expect(isValid(root, { type: 'subscribe', topic: 'a', ref: 1, recover: { offset: 0, epoch: -1 } })).toBe(false);
+		expect(isValid(root, { type: 'subscribed', topic: 'a', ref: 1, epoch: -1 })).toBe(false);
+		expect(isValid(root, { type: 'subscribed', topic: 'a', ref: 1, epoch: MAX + 1 })).toBe(false);
+		expect(isValid(root, { type: 'wire-id', topic: 'a', id: 0 })).toBe(false);
+		expect(isValid(root, { type: 'wire-id', topic: 'a', id: -1 })).toBe(false);
+		expect(validate(root, { type: 'wire-id', topic: 'a', id: MAX })).toEqual([]);
+		expect(isValid(root, { type: 'lease', count: -1, ttlMs: 1000 })).toBe(false);
+		expect(isValid(root, { type: 'lease', count: 1, ttlMs: -1 })).toBe(false);
+		expect(validate(root, { type: 'lease', count: 0, ttlMs: 0 })).toEqual([]);
+		expect(isValid(root, { type: 'request-n', n: 0 })).toBe(false);
+		expect(isValid(root, { type: 'request-n', n: 1, queued: -1 })).toBe(false);
+		expect(validate(root, { type: 'request-n', n: 1, queued: 0 })).toEqual([]);
+		expect(isValid(root, { type: 'error', code: 'CONTROL_FRAME_TOO_LARGE', limit: -1, size: 10 })).toBe(false);
+		expect(isValid(root, { type: 'error', code: 'CONTROL_FRAME_TOO_LARGE', limit: 8192, size: -1 })).toBe(false);
+		expect(isValid(root, { topic: 'a', event: 'e', seq: 0 })).toBe(false);
+		expect(isValid(root, { topic: 'a', event: 'e', seq: -1 })).toBe(false);
+		expect(isValid(root, { topic: 'a', event: 'e', seq: MAX + 1 })).toBe(false);
+	});
+
+	it('documents canonical <=8-byte varints and the 65,536 stateful decoder dictionary cap in section 6.3', () => {
+		const section63 = flatProtocol.slice(flatProtocol.indexOf('### 6.3 '), flatProtocol.indexOf('### 6.4 '));
+		expect(section63).toContain('0..2^53 - 1');
+		expect(section63).toContain('9007199254740991');
+		expect(section63).toContain('at most 8 bytes long');
+		expect(section63).toContain('<= 0x0f');
+		expect(section63).toContain('non-canonical overlong encodings');
+		expect(section63).toContain('**65,536** entries');
+		expect(section63).toContain('>= 65536');
+	});
 });
 
 describe('binary 0x03 vector decodes to the documented layout', () => {
@@ -232,6 +358,35 @@ describe('binary 0x03 vector decodes to the documented layout', () => {
 		expect(seq).toBe(binaryVector.decoded.seq);
 		expect(payloadHex).toBe(binaryVector.decoded.payloadHex);
 	});
+
+	it('matches the decoded fields in generation.json and rejects invalid 0x04 frames', () => {
+		const bytes = Buffer.from(generationVector.hexFrame, 'hex');
+		expect(bytes[0]).toBe(generationVector.decoded.tag); // 0x04
+		let pos = 1;
+		const schemaVersion = bytes[pos++];
+		let topicId, seq, epoch;
+		[topicId, pos] = readVarint(bytes, pos);
+		[seq, pos] = readVarint(bytes, pos);
+		[epoch, pos] = readVarint(bytes, pos);
+		const payloadHex = bytes.subarray(pos).toString('hex');
+		expect(schemaVersion).toBe(generationVector.decoded.schemaVersion);
+		expect(topicId).toBe(generationVector.decoded.topicId);
+		expect(topicId).toBeGreaterThan(2 ** 32);
+		expect(seq).toBe(generationVector.decoded.seq);
+		expect(epoch).toBe(generationVector.decoded.epoch);
+		expect(payloadHex).toBe(generationVector.decoded.payloadHex);
+		const parsed = parseBinaryFrame(bytes);
+		expect(parsed).toMatchObject({
+			schemaVersion: generationVector.decoded.schemaVersion,
+			topicId: generationVector.decoded.topicId,
+			seq: generationVector.decoded.seq,
+			epoch: generationVector.decoded.epoch
+		});
+		expect(Buffer.from(parsed.payload).toString('hex')).toBe(generationVector.decoded.payloadHex);
+		for (const entry of generationVector.invalid) {
+			expect(parseBinaryFrame(Buffer.from(entry.hexFrame, 'hex')), entry.reason).toBeNull();
+		}
+	});
 });
 
 describe('WebTransport reliable-stream carriage', () => {
@@ -250,18 +405,14 @@ describe('WebTransport reliable-stream carriage', () => {
 		}
 	});
 
-	// The status paragraph is falsifiable against the implementation it
-	// describes: the moment ANY shipped source grows a WebTransport lane -
-	// entry file, client runtime, plugin client, or a new module - this fails
-	// and forces the preamble to be rewritten, which the old prose-duplicating
-	// pin could never do. The WebTransport global constructor must appear
-	// somewhere in the sources for a lane to exist.
-	it('matches the transport status against the actual shipped sources', () => {
+	it('keeps WebTransport stream setup on the opt-in client path', () => {
 		const files = walkSources(sourceRoot);
 		expect(files.length).toBeGreaterThan(100);
-		for (const file of files) {
-			expect(readFileSync(file, 'utf8'), file).not.toMatch(/WebTransport|createBidirectionalStream/i);
-		}
+		const endpoints = files.filter((file) => /new WebTransport\s*\(|createBidirectionalStream\s*\(/.test(readFileSync(file, 'utf8')));
+		expect(endpoints).toEqual([join(sourceRoot, 'client-webtransport-socket.js')]);
+		const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+		expect(manifest.exports['./client/webtransport'].default).toBe('./src/client-webtransport.js');
+		expect(readFileSync(join(sourceRoot, 'client.js'), 'utf8')).not.toMatch(/^import.+client-webtransport/m);
 	});
 
 	function encodeVarint(value) {
@@ -401,7 +552,8 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(wt.connectCapabilityQueryKey).toBe('lantean-cap');
 		expect(wt.connectCapabilities).toEqual({
 			'game.fanout:1': 'compact-datagram-fanout',
-			'lantean.reliable:1': 'reliable-bidirectional-stream'
+			'lantean.reliable:1': 'reliable-bidirectional-stream',
+			'lantean.dgram:1': 'multiplexed-unreliable-datagrams'
 		});
 		expect(wt.reliableStream).toEqual({
 			opener: 'client',
@@ -735,25 +887,20 @@ describe('WebTransport reliable-stream carriage', () => {
 	// Every place that states section 15's status must agree, in both directions,
 	// and deleting the status line entirely may not read as a silent promotion.
 	it('states section 15 status consistently everywhere it is claimed', () => {
-		const sectionIsCandidate = protocol.includes('**Wire status: freeze candidate.**');
-		const metaCarvesItOut = /Provisional today[\s\S]{0,600}?\*\*section 15\*\* in whole/.test(protocol);
-		// Non-vacuous: the section must carry SOME status line either way.
-		expect(protocol).toMatch(/\*\*Wire status:[^*]*\*\*[\s\S]{0,200}?additive within revision 1/);
-		expect(metaCarvesItOut).toBe(sectionIsCandidate);
-		// The header block calls section 14 frozen; it must not sweep 15 in with it.
-		expect(protocol).not.toContain('A native runtime may implement those frozen bindings');
-		// Promotion has to move the schema's description too, or a machine consumer
-		// keeps reading "provisional" after the wire froze.
-		expect(root.description.includes('freeze candidate')).toBe(sectionIsCandidate);
-		// Scoped to Meta itself: these strings all occur elsewhere in the document,
-		// so an unscoped search passes with the whole enumeration deleted.
+		const intro = protocol.match(/^## 15\. [^\n]+\n([\s\S]*?)^### 15\.1 /m)?.[1];
+		const status = intro?.match(/\*\*Wire status: (frozen|freeze candidate)\.\*\* The binding is additive within revision 1/)?.[1];
+		expect(status).toBeDefined();
+		const frozen = status === 'frozen';
+		expect(metaBlock.includes('Section 15 is frozen within revision 1.')).toBe(frozen);
+		expect(/Provisional today[\s\S]{0,600}?\*\*section 15\*\* in whole/.test(metaBlock)).toBe(!frozen);
+		expect(root.description.includes('reliable-stream error registry are frozen within revision 1')).toBe(frozen);
+		expect(root.description.includes('freeze candidate')).toBe(!frozen);
+		// The rule includes every reference, including sites outside section 15.
 		for (const reference of ['section 13', '14.1', '14.2', '14.5', 'appendices D, E']) {
-			expect(metaBlock, `Meta must name ${reference} as carrying provisional references`)
+			expect(metaBlock, `Meta must name ${reference} in the status rule`)
 				.toContain(reference);
 		}
-		// It is a RULE, not a closed list - the list can never enumerate every site.
-		expect(metaBlock).toContain('This is a rule, not a list');
-		expect(metaBlock).not.toContain('it is exhaustive');
+		expect(metaBlock).toMatch(/every reference to these constructs|This is a rule, not a list/);
 	});
 
 	it('decodes the repeated CONNECT capability carrier exactly once', () => {
@@ -1132,15 +1279,13 @@ describe('WebTransport reliable-stream carriage', () => {
 		);
 		expect(flatProtocol).toContain(`a ${closeRecord.codeBytes}-byte big-endian status code followed by a UTF-8 reason of at most **${closeRecord.maximumReasonBytes} bytes**`);
 
-		// Check close codes with a protocol meaning before the WebTransport bindings.
-		// Peer normalization describes a range and a locally reported status.
+		// Every code the frozen sections give a meaning is one the record can
+		// carry, and 15.4 names it. The whole frozen body is scanned, so a close
+		// code given a meaning anywhere before the WebTransport bindings is seen.
 		const frozenEnd = protocol.indexOf('\n## 14. ');
 		expect(frozenEnd).toBeGreaterThan(protocol.indexOf('\n## 13. '));
-		const frozenBody = protocol.slice(0, frozenEnd).replace(
-			/\nProduction, `createTestServer`, and Vite dev report peer-initiated closes\n[^\n]*(?:\n[^\n]+)*/, ''
-		);
 		const meaningful = new Set();
-		for (const match of frozenBody.matchAll(/`(\d{4})`/g)) meaningful.add(Number(match[1]));
+		for (const match of protocol.slice(0, frozenEnd).matchAll(/`(\d{4})`/g)) meaningful.add(Number(match[1]));
 		expect([...meaningful].sort((a, b) => a - b)).toEqual([1001, 1008, 4401, 4403, 4410, 4429]);
 		// Every application-range code given a meaning has a C.7 row, every row
 		// names such a code, and a row marked terminal is one the bundled client
@@ -1156,7 +1301,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		}
 		// A code written without backticks in a sentence about closing is caught
 		// too: every such number must be one of the codes found above.
-		const frozenFlat = frozenBody.replace(/\s+/g, ' ');
+		const frozenFlat = flatProtocol.slice(0, flatProtocol.indexOf('## 14. '));
 		let numbersSeen = 0;
 		for (const sentence of frozenFlat.split(/(?<=\.)\s/)) {
 			if (!/\bclos/i.test(sentence)) continue;
@@ -1177,6 +1322,8 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(isUtf8Text(clamped)).toBe(true);
 		const closure = flatProtocol.slice(flatProtocol.indexOf('### 15.4'), flatProtocol.indexOf('### 15.5'));
 		for (const code of meaningful) expect(allowed(code), String(code)).toBe(true);
+		// The WebTransport closure text predates the application close code
+		// registry and names the codes it carries with a meaning of their own.
 		for (const code of [1001, 1008, 4401, 4429]) {
 			expect(closure, String(code)).toContain(`\`${code}\``);
 		}
@@ -1290,7 +1437,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(flatProtocol).toContain('only the gap-fill, and what the server writes for a topic while a recovery window for it is open, differ, by 15.1\'s rule for a message larger than its sender may emit.');
 		expect(flatProtocol).toContain('a signalled `RECORD_TOO_LARGE` here (15.1\'s two exceptions aside)');
 		expect(root.description).toContain('rather than emitting, dropping, or splitting it, except that a recovery answers with truncation and withholds a topic\'s sequenced frames from the first over-bound one while a recovery window for it is open (PROTOCOL.md 15.1), and a live relayed game event outside a recovery window for its room is not delivered');
-		expect(flatProtocol).toContain('15.1\'s truncation signals the gaps that withheld frames and cut messages leave, the room `seq` shows the gap an undelivered `game` event leaves, and a withheld or undelivered `0x03` record degrades a capability or a room only as 15.1 says.');
+		expect(flatProtocol).toContain('15.1\'s truncation signals the gaps that withheld frames and cut messages leave, an undelivered `game` event is lost without a gap signal, and a withheld or undelivered `0x03` record degrades a capability or a room only as 15.1 says.');
 		expect(flatProtocol).toContain('`truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15\'s stream a message was too large to carry. |');
 		// A relayed game event too large for the lane is loss, as the datagram
 		// carriage of the same lane already treats it - never a reset, and never a
@@ -1301,7 +1448,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(flatProtocol).toContain('This binding leaves out a message the server would otherwise write only where 15.1 withholds it (a `batch` record that would have carried only withheld events included), cuts it from a `__replay:{topic}` recovery, drops the `end` of a cut gap-fill whose standalone `truncated` came first, or does not deliver it, and such a message never enters the send queue');
 		expect(flatProtocol).toContain('resets its lane with the same code (15.1), as does a server whose recovery hold outlasts its bound (15.1).');
 		expect(flatProtocol).toContain('the server MUST NOT deliver a relayed event whose fan-out to a stream subscriber is larger than it may emit, and MUST NOT reset that subscriber\'s lane for it, as section 14.3 handles an over-size datagram');
-		expect(flatProtocol).toContain('The room `seq` advances regardless, so the gap is visible. Recovery of such an event follows the truncation rule above');
+		expect(flatProtocol).toContain('The room `seq` advances regardless, but the undelivered event is lost for that subscriber. No gap signal is sent, and later received events can advance the client\'s resume offset past the loss.');
 		expect(flatProtocol).toContain('An envelope that exceeds the session\'s maximum datagram size is not delivered to that session');
 		// Every sentence of the bullet that states the sender rule and its two exceptions.
 		expect(bulletAt('- **A sender MUST NOT emit a record whose'), '15.1 sender bullet').toBe([
@@ -1314,8 +1461,8 @@ describe('WebTransport reliable-stream carriage', () => {
 			'On this carriage truncation therefore also covers history the server holds but cannot carry; 8.1\'s client action applies as written.',
 			'The second exception is live delivery on the relayed `game` lane (section 3.10) while no recovery window for its room is open, because its WebTransport carriage already treats an over-size event as loss: the server MUST NOT deliver a relayed event whose fan-out to a stream subscriber is larger than it may emit, and MUST NOT reset that subscriber\'s lane for it, as section 14.3 handles an over-size datagram.',
 			'A `game.fanout:1` record left undelivered this way is a dropped frame for section 6.7.',
-			'The room `seq` advances regardless, so the gap is visible.',
-			'Recovery of such an event follows the truncation rule above.',
+			'The room `seq` advances regardless, but the undelivered event is lost for that subscriber.',
+			'No gap signal is sent, and later received events can advance the client\'s resume offset past the loss.',
 			'A `batch` record (section 3.3) is one message on the wire, but which events share one is the server\'s own choice, so a server MUST NOT form one larger than it may emit: an event larger than the sender may emit goes out as a bare data-event in its place and is judged as above, so no event queued after it goes out in an earlier record.'
 		].join(' '));
 		const binding = flatProtocol.slice(flatProtocol.indexOf('## 15. '), flatProtocol.indexOf('## Appendix A.'));
@@ -1833,6 +1980,14 @@ describe('WebTransport reliable-stream carriage', () => {
 			'a relayed game event dropped for a room with no window while another room has one': (c) => recovering(c).length === 1 && !c.thenResets &&
 				overBound(c).some((m) => m.relayedGame && m.kind === 'text' && !recovering(c)[0].recovers.includes(m.frame.topic) && c.transcript.indexOf(m) > c.transcript.indexOf(recovering(c)[0]) && c.transcript.indexOf(m) < answerAt(c, recovering(c)[0])),
 			'a relayed game event dropped with no request in flight': (c) => requests(c).length === 0 && overBound(c).some((m) => m.relayedGame && m.kind === 'text') && !c.thenResets,
+			'a later resume starts after a lost relayed game event': (c) => {
+				const request = recovering(c)[0];
+				return recovering(c).length === 1 && request.client.type === 'resume' && !c.thenResets &&
+					overBound(c).some((m) => m.relayedGame && c.transcript.indexOf(m) < c.transcript.indexOf(request) &&
+						request.client.lastSeenSeqs[m.frame.topic] > m.frame.seq &&
+						c.written.some((w) => w.frame?.topic === m.frame.topic && w.frame.seq === request.client.lastSeenSeqs[m.frame.topic])) &&
+					!c.written.some((m) => m.frame?.event === 'gap' || m.frame?.event === 'truncated');
+			},
 			'a relayed game event withheld inside a window': (c) => recovering(c).length === 1 && oneOverInsideWindow(c) && c.transcript[firstOver(c)]?.relayedGame === true && c.transcript[firstOver(c)].kind === 'text' && truncatedCount(c) === 1,
 			'a relayed game event dropped during a replay': (c) => replays(c).length === 1 && !c.thenResets &&
 				overBound(c).some((m) => m.relayedGame && m.frame?.topic === replays(c)[0].topic && c.transcript.indexOf(m) > c.transcript.findIndex((e) => e.client === replays(c)[0]) &&
@@ -1972,10 +2127,24 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(flatProtocol).toContain('| `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete.');
 		expect(flatProtocol).toContain('The `__replay:{topic}` events of section 8.1 can also carry a resume\'s gap-fill and its truncation (sections 7 and 15.7), so a client that recovers topics sees them whether or not it uses a plugin.');
 		expect(flatProtocol).toContain('A client that recovers topics over this carriage MUST also act on the truncation that section 15.1 answers such a recovery with - a `truncated` event on `__replay:{topic}`, or an `end` there that carries `truncated:true`, with or without a `reqId` - even if it implements no section 8 plugin: it drops the topic\'s resume offset and surfaces the truncation to the application, which re-snapshots the topic as section 8.1 describes, once per truncation: a snapshot already in flight does not satisfy a later event, since frames withheld after it was taken are signalled only by that event.');
-		expect(flatProtocol).toContain('A client whose lane ends with `RECORD_TOO_LARGE`, whichever side reset it, MUST likewise drop the resume offset of every topic it asked that lane to recover and has not read every answer for, and surface a truncation for each such topic to the application, as for a `truncated` event, so its next session re-snapshots those topics instead of replaying that recovery. If a client\'s own receiver limit is lower than the sender\'s, a frame within the sender\'s bound can reset live delivery first and recovery on the next session; that second reset drops the unanswered recovery offset, so the following session re-snapshots. The requests that count are those 15.1\'s recovery windows belong to, in the shapes 15.1 defines: a `subscribe` or `subscribe-batch` that names the topic in `topic` or `topics` and carries a number or string `ref` and a `recover` entry for the topic that is an object with a non-negative integer `offset`, whose topic counts as answered only once the client has read as many `subscribed` or `subscribe-denied` frames for it as the times the client has named it in `topic` or `topics` of any `subscribe` or `subscribe-batch` on that lane that carries a number or string `ref`, with or without `recover`, since a `ref` can be reused (a request without one is never acked and does not count, section 3.2), and a `resume` frame of section 3.5\'s shape, answered by a `resumed`: since `resumed` names no frame, the client counts as unanswered the topics of every `resume` frame it sent after the last time it had read as many `resumed` frames as it had sent `resume` frames. A `replay` request does not count.');
+		expect(flatProtocol).toContain('A client whose lane ends with `RECORD_TOO_LARGE`, whichever side reset it, MUST likewise drop the resume offset of every topic it asked that lane to recover and has not read every answer for, and surface a truncation for each such topic to the application, as for a `truncated` event, so its next session re-snapshots those topics instead of replaying that recovery. If a client\'s own receiver limit is lower than the sender\'s, a frame within the sender\'s bound can reset live delivery first and recovery on the next session; that second reset drops the unanswered recovery offset, so the following session re-snapshots. The requests that count are those 15.1\'s recovery windows belong to, in the shapes 15.1 defines: a `subscribe` or `subscribe-batch` that names the topic in `topic` or `topics` and carries a number or string `ref` and a `recover` entry for the topic that is an object with a non-negative integer `offset`, whose topic counts as answered only once the client has read as many `subscribed` or `subscribe-denied` frames for it as the times the client has named it in `topic` or `topics` of any `subscribe` or `subscribe-batch` on that lane that carries a number or string `ref`, with or without `recover`, since a `ref` can be reused (a request without one is never acked and does not count, section 3.2), and a `resume` frame of section 3.5\'s shape, answered by a `resumed`. A keyed `resume` frame, one whose `ref` is a string or safe integer, is answered by a `resumed` that echoes that `ref`; keyed frames sharing a `ref` are answered in the order they were sent. A `resumed` without a `ref` names no frame: while unkeyed `resume` frames are unanswered, each one answers one of them, and the client counts as unanswered the topics of every unkeyed `resume` frame it sent since the last time none was unanswered. An unkeyed `resumed` read while no unkeyed `resume` frame is unanswered comes from a server that does not echo `ref` (section 3.5); the client counts those, and once their number reaches the number of keyed `resume` frames still unanswered it counts all of them as answered and starts that count again, so with one keyed frame outstanding the first such `resumed` answers it. A `replay` request does not count.');
 		expect(flatProtocol).toContain('The reset names no topic, so every unanswered recovery counts as truncated; the cost is a re-snapshot of each.');
-		expect(flatProtocol).toContain('A request the server refuses with an `error` (section 3.7) gets none of these answers, so its topics stay unanswered for the rest of the lane; for a `resume` frame that reaches the topics of every later `resume` frame too, since the two counts never meet again; that is the intended outcome, a re-snapshot of those topics at each later reset, and a client that resends a refused frame in smaller pieces names its topics again, which counts like any other request.');
+		expect(flatProtocol).toContain('A request the server refuses with an `error` (section 3.7) gets none of these answers, so its topics stay unanswered for the rest of the lane; for an unkeyed `resume` frame that reaches the topics of every later unkeyed `resume` frame too, and for a keyed one sent to a server that does not echo `ref` the topics of every later keyed frame, since the two counts never meet again; that is the intended outcome, a re-snapshot of those topics at each later reset, and a client that resends a refused frame in smaller pieces names its topics again, which counts like any other request.');
 		expect(flatProtocol).toContain('or a server\'s recovery hold outlasted its bound (15.1). |');
+		// The section 7 rule the 15.7 paragraph points at, whole and inside
+		// section 7, so weakening its MUST NOT, dropping it or moving it fails here.
+		const unansweredRecovery = 'While a topic\'s recovery is unanswered, a client MUST NOT advance its resume offset';
+		expect(paragraphAt(unansweredRecovery), 'section 7 unanswered-recovery paragraph').toBe([
+			'While a topic\'s recovery is unanswered, a client MUST NOT advance its resume offset beyond the offset that request presented, even if newer live frames arrive.',
+			'It MAY keep their highest sequence separately and commit it once the matching topic `subscribed` or whole-session `resumed` acknowledges completion; `subscribe-denied` ends that attempt without committing speculative progress.',
+			'A truncation, denial, rehydrate or gap marker still invalidates the saved offset as described in section 8.1.',
+			'If the connection ends before the answer, the next recovery uses the saved offset, so live traffic cannot skip an unreceived gap-fill.',
+			'Match acknowledgements to the outstanding request\'s reference and topic when the request carries a reference.'
+		].join(' '));
+		const sectionSeven = flatProtocol.slice(flatProtocol.indexOf('## 7. Resume'), flatProtocol.indexOf('## 8. Plugin ingress frames'));
+		expect(sectionSeven.split('\n\n').some((p) => p.startsWith(unansweredRecovery)), 'the rule sits in section 7').toBe(true);
+		const sectionFifteenTwo = flatProtocol.slice(flatProtocol.indexOf('### 15.2 Negotiation and topology'), flatProtocol.indexOf('### 15.3 Inner protocol lifecycle'));
+		expect(sectionFifteenTwo.split('\n\n')).toContain('The binding uses only WebTransport stream opening, FIN, `RESET_STREAM`, `STOP_SENDING`, and session close, leaves HTTP/3 session negotiation to WebTransport, and assigns no meaning to bytes discarded by a reset, so an endpoint MAY use `RESET_STREAM_AT` as an optional transport detail.');
 		// The whole 15.7 client paragraph and the whole 15.6 bound paragraph, so a
 		// sentence added between two pinned ones is caught.
 		expect(paragraphAt('A client SHOULD treat `truncated` in either form'), '8.1 client paragraph').toBe([
@@ -1992,9 +2161,12 @@ describe('WebTransport reliable-stream carriage', () => {
 			'The unanswered-recovery offset rule in section 7 applies to every lane ending, including network loss and slow-consumer resets.',
 			'A client that recovers topics over this carriage MUST also act on the truncation that section 15.1 answers such a recovery with - a `truncated` event on `__replay:{topic}`, or an `end` there that carries `truncated:true`, with or without a `reqId` - even if it implements no section 8 plugin: it drops the topic\'s resume offset and surfaces the truncation to the application, which re-snapshots the topic as section 8.1 describes, once per truncation: a snapshot already in flight does not satisfy a later event, since frames withheld after it was taken are signalled only by that event.',
 			'A client whose lane ends with `RECORD_TOO_LARGE`, whichever side reset it, MUST likewise drop the resume offset of every topic it asked that lane to recover and has not read every answer for, and surface a truncation for each such topic to the application, as for a `truncated` event, so its next session re-snapshots those topics instead of replaying that recovery. If a client\'s own receiver limit is lower than the sender\'s, a frame within the sender\'s bound can reset live delivery first and recovery on the next session; that second reset drops the unanswered recovery offset, so the following session re-snapshots.',
-			'The requests that count are those 15.1\'s recovery windows belong to, in the shapes 15.1 defines: a `subscribe` or `subscribe-batch` that names the topic in `topic` or `topics` and carries a number or string `ref` and a `recover` entry for the topic that is an object with a non-negative integer `offset`, whose topic counts as answered only once the client has read as many `subscribed` or `subscribe-denied` frames for it as the times the client has named it in `topic` or `topics` of any `subscribe` or `subscribe-batch` on that lane that carries a number or string `ref`, with or without `recover`, since a `ref` can be reused (a request without one is never acked and does not count, section 3.2), and a `resume` frame of section 3.5\'s shape, answered by a `resumed`: since `resumed` names no frame, the client counts as unanswered the topics of every `resume` frame it sent after the last time it had read as many `resumed` frames as it had sent `resume` frames.',
+			'The requests that count are those 15.1\'s recovery windows belong to, in the shapes 15.1 defines: a `subscribe` or `subscribe-batch` that names the topic in `topic` or `topics` and carries a number or string `ref` and a `recover` entry for the topic that is an object with a non-negative integer `offset`, whose topic counts as answered only once the client has read as many `subscribed` or `subscribe-denied` frames for it as the times the client has named it in `topic` or `topics` of any `subscribe` or `subscribe-batch` on that lane that carries a number or string `ref`, with or without `recover`, since a `ref` can be reused (a request without one is never acked and does not count, section 3.2), and a `resume` frame of section 3.5\'s shape, answered by a `resumed`.',
+			'A keyed `resume` frame, one whose `ref` is a string or safe integer, is answered by a `resumed` that echoes that `ref`; keyed frames sharing a `ref` are answered in the order they were sent.',
+			'A `resumed` without a `ref` names no frame: while unkeyed `resume` frames are unanswered, each one answers one of them, and the client counts as unanswered the topics of every unkeyed `resume` frame it sent since the last time none was unanswered.',
+			'An unkeyed `resumed` read while no unkeyed `resume` frame is unanswered comes from a server that does not echo `ref` (section 3.5); the client counts those, and once their number reaches the number of keyed `resume` frames still unanswered it counts all of them as answered and starts that count again, so with one keyed frame outstanding the first such `resumed` answers it.',
 			'A `replay` request does not count.',
-			'A request the server refuses with an `error` (section 3.7) gets none of these answers, so its topics stay unanswered for the rest of the lane; for a `resume` frame that reaches the topics of every later `resume` frame too, since the two counts never meet again; that is the intended outcome, a re-snapshot of those topics at each later reset, and a client that resends a refused frame in smaller pieces names its topics again, which counts like any other request.',
+			'A request the server refuses with an `error` (section 3.7) gets none of these answers, so its topics stay unanswered for the rest of the lane; for an unkeyed `resume` frame that reaches the topics of every later unkeyed `resume` frame too, and for a keyed one sent to a server that does not echo `ref` the topics of every later keyed frame, since the two counts never meet again; that is the intended outcome, a re-snapshot of those topics at each later reset, and a client that resends a refused frame in smaller pieces names its topics again, which counts like any other request.',
 			'The reset names no topic, so every unanswered recovery counts as truncated; the cost is a re-snapshot of each.',
 			'A stream client MUST take a topic\'s resume offset only from frames for that topic, as 15.1 defines them, that a reliable lane or a WebSocket carries, never from `__replay:{topic}` events, which can keep flowing while the topic is withheld, and never from the datagram lane.',
 			'A datagram-only implementation claims section 14, not section 15.'
@@ -2014,7 +2186,7 @@ describe('WebTransport reliable-stream carriage', () => {
 			'Recoverable topics then resume on a new connection by section 15.5; non-recoverable topics re-snapshot as section 7 already requires.',
 			'The datagram lane may continue after the reset.',
 			'While the lane is open it MUST NOT drop that record or any queued record, or spill into a second stream; section 6.4\'s drop under backpressure does not apply on this carriage.',
-			'This binding leaves out a message the server would otherwise write only where 15.1 withholds it (a `batch` record that would have carried only withheld events included), cuts it from a `__replay:{topic}` recovery, drops the `end` of a cut gap-fill whose standalone `truncated` came first, or does not deliver it, and such a message never enters the send queue: 15.1\'s truncation signals the gaps that withheld frames and cut messages leave, the room `seq` shows the gap an undelivered `game` event leaves, and a withheld or undelivered `0x03` record degrades a capability or a room only as 15.1 says.'
+			'This binding leaves out a message the server would otherwise write only where 15.1 withholds it (a `batch` record that would have carried only withheld events included), cuts it from a `__replay:{topic}` recovery, drops the `end` of a cut gap-fill whose standalone `truncated` came first, or does not deliver it, and such a message never enters the send queue: 15.1\'s truncation signals the gaps that withheld frames and cut messages leave, an undelivered `game` event is lost without a gap signal, and a withheld or undelivered `0x03` record degrades a capability or a room only as 15.1 says.'
 		].join(' '));
 	});
 
@@ -2158,6 +2330,41 @@ describeUWS('reference server frames conform to the schema', () => {
 	});
 });
 
+describe('revocation reason registry', () => {
+	it('names the same 4403 reason tokens in the schema, section 3.7, appendix C.7, the client, the exported list and its types', async () => {
+		const declared = root['x-close-reasons']['4403'];
+		const tokens = declared.enum;
+		expect(tokens).toEqual(['session_revoked', 'user_banned', 'tenant_suspended', 'replaced', 'policy']);
+		const pattern = new RegExp(declared.pattern);
+		for (const token of tokens) expect(pattern.test(token), token).toBe(true);
+		const body = protocol.slice(protocol.indexOf('### 3.7 '), protocol.indexOf('### 3.8 '));
+		const row = protocol.slice(protocol.indexOf('### C.7 ')).split('\n').find((line) => line.startsWith('| `4403` |'));
+		expect(row, 'the C.7 4403 row').toBeTruthy();
+		for (const token of tokens) {
+			expect(body, token).toContain('`' + token + '`');
+			expect(row, token).toContain('`' + token + '`');
+		}
+		// The client tells a token from free text with the schema's own pattern.
+		const client = readFileSync(new URL('../src/client-connection.js', import.meta.url), 'utf8');
+		expect(client).toContain('const REVOCATION_TOKEN = /' + declared.pattern + '/;');
+		// The exported list, which the server's development warning reads too.
+		const { REVOCATION_REASONS } = await import('../src/connection.js');
+		expect([...REVOCATION_REASONS]).toEqual(tokens);
+		// Its declared tuple, which the server and client types both derive from.
+		const types = readFileSync(new URL('../src/connection.d.ts', import.meta.url), 'utf8');
+		const tuple = /export declare const REVOCATION_REASONS: readonly \[([^\]]+)\];/.exec(types);
+		expect(tuple, 'the REVOCATION_REASONS tuple').not.toBeNull();
+		expect([...tuple[1].matchAll(/'([a-z0-9_]+)'/g)].map((m) => m[1])).toEqual(tokens);
+		expect(types).toContain('export type RevocationReason = (typeof REVOCATION_REASONS)[number];');
+		const clientTypes = readFileSync(new URL('../src/client.d.ts', import.meta.url), 'utf8');
+		expect(clientTypes).toContain('export type ConnectionRevocationReason = RevocationReason;');
+		expect(clientTypes).toContain("import type { REVOCATION_CLOSE_CODE, RevocationReason } from './connection.js';");
+		// The client's types read the contract from a declaration file that imports
+		// nothing, so a browser build never resolves the server's type graph.
+		expect(types).not.toMatch(/^\s*(import|export\s[^;]*\sfrom)\s/m);
+	});
+});
+
 // Every protocol `error` code the runtime can put on the wire must be declared
 // in PROTOCOL.md - both in section 3.7's prose and in the C.4 registry.
 //
@@ -2209,5 +2416,137 @@ describe('protocol error code registry', () => {
 		for (const code of declared) {
 			expect(emitted.has(code), `${code} is registered in C.4 but nothing emits it`).toBe(true);
 		}
+	});
+});
+
+describe('epoch is an opaque generation token', () => {
+	// The default epoch is a random token latched per process, never the boot
+	// time: section 7 and the appendix A transcript must not describe it as one.
+	it('describes the default epoch as an opaque random token, never a time', () => {
+		const bullet = bulletAt('- **epoch**');
+		expect(bullet).toContain('An epoch is an OPAQUE generation token, never a timestamp (a random 32-bit integer latched once per process in the single-process default; backend-defined otherwise).');
+		expect(bullet).toContain('MUST NOT infer ordering, age or time from epoch values');
+		expect(flatProtocol).toContain('The epoch `1720094400000` is an example generation token, an opaque integer with no meaning beyond equality');
+		const epochParagraphs = flatProtocol.split('\n\n').filter((paragraph) => /\bepochs?\b/i.test(paragraph));
+		expect(epochParagraphs.length).toBeGreaterThan(5);
+		for (const paragraph of epochParagraphs) expect(paragraph).not.toMatch(/wall-clock|generation stamp/i);
+	});
+});
+
+describe('WebTransport multiplexed datagrams (lantean.dgram:1)', () => {
+	const dgramHeading = '### 14.8 Multiplexed datagrams (the `lantean.dgram:1` carriage)';
+
+	function section148() {
+		const start = protocol.indexOf(dgramHeading);
+		const end = protocol.indexOf('\n## 15. ');
+		expect(start, 'section 14.8 heading present').toBeGreaterThan(protocol.indexOf('### 14.7 CONNECT capability declarations'));
+		expect(end, 'section 14.8 precedes section 15').toBeGreaterThan(start);
+		return protocol.slice(start, end);
+	}
+
+	it('pins the multiplexed datagram schema metadata and CONNECT capability', () => {
+		const wt = root['x-webtransport'];
+		expect(wt.connectCapabilities['lantean.dgram:1']).toBe('multiplexed-unreliable-datagrams');
+		expect(wt.multiplexedDatagrams).toEqual({
+			capability: 'lantean.dgram:1',
+			status: 'provisional',
+			requires: 'lantean.reliable:1',
+			leadingBytes: {
+				ingress: [3],
+				egress: [3, 4]
+			},
+			reservedImplicitId: 0,
+			minimumBoundId: 1,
+			controlFramesAllowed: false,
+			statefulCodecsAllowed: false,
+			fragmentationAllowed: false,
+			advancesResumeOffset: false,
+			oversizeAction: ['drop', 'reliable-stream-fallback'],
+			malformedAction: 'drop-datagram-only'
+		});
+		expect(Object.keys(wt.connectCapabilities)).toContain(wt.multiplexedDatagrams.capability);
+		expect(Object.keys(wt.connectCapabilities)).toContain(wt.multiplexedDatagrams.requires);
+	});
+
+	it('marks section 14.8 provisional consistently in Meta and section 14.8 without altering section 15 freeze status', () => {
+		const body = section148();
+		const flatBody = body.replace(/\s+/g, ' ');
+		expect(flatBody).toContain('**Wire status: provisional.** The carriage is additive within revision 1');
+		const metaParagraphs = metaBlock.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim());
+		const dgramMeta = metaParagraphs.find((p) => p.startsWith('The `lantean.dgram:1` CONNECT capability token'));
+		expect(dgramMeta, 'Meta provisional paragraph for lantean.dgram:1').toBeDefined();
+		expect(dgramMeta).toContain('provisional under section 14.8\'s own wire-status line');
+		for (const ref of ['14.8', '14.7', 'C.5', '14.4', 'appendix E']) {
+			expect(dgramMeta, `Meta lantean.dgram:1 paragraph must mention ${ref}`).toContain(ref);
+		}
+		expect(dgramMeta).toContain('While that line reads anything other than frozen an implementer MUST NOT read the revision-1 freeze commitment above as covering it.');
+		expect(metaBlock).toContain('Section 15 is frozen within revision 1.');
+	});
+
+	it('requires pairing with lantean.reliable:1 at CONNECT and excludes hello.caps', () => {
+		const flatBody = section148().replace(/\s+/g, ' ');
+		expect(flatBody).toContain('?lantean-cap=lantean.dgram%3A1');
+		expect(flatBody).toContain('`lantean.dgram:1` MUST NOT appear in `hello.caps`');
+		expect(flatBody).toContain('`lantean.dgram:1` is effective ONLY when `lantean.reliable:1` is also declared at CONNECT');
+		expect(flatBody).toContain('Declared alone without `lantean.reliable:1`, it has no reliable control plane to bind non-zero ids and grants no multiplexed datagram carriage');
+	});
+
+	it('reuses 0x03/0x04 headers with non-zero stream-bound ids and reserves id 0', () => {
+		const body = section148();
+		const flatBody = body.replace(/\s+/g, ' ');
+		expect(body).toContain('c->s: [0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]');
+		expect(body).toContain('s->c: [0x03][schemaVersion:u8][topicId:varint][seq:varint][payload ...]');
+		expect(body).toContain('s->c: [0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload ...]');
+		expect(flatBody).toContain('without introducing any new leading byte');
+		expect(flatBody).toContain('`ingressId >= 1` bound via `ingress-bind` and confirmed by `ingress-bound`');
+		expect(flatBody).toContain('`ingressId` `0` stays exclusively reserved for section 14.2\'s implicit `game:1` room binding');
+		expect(flatBody).toContain('A client MUST NOT send `0x04` in the ingress direction');
+		expect(flatBody).toContain('`topicId >= 1` announced via `wire-id`');
+		expect(flatBody).toContain('when `seq.epoch:1` was negotiated in `hello.caps` and `seq >= 1`');
+		expect(flatBody).toContain('`topicId` `0` stays exclusively reserved for section 14.6\'s implicit `game.fanout:1` room binding');
+	});
+
+	it('enforces stateless/self-contained eligibility, oversize fallback, fault isolation, and resume isolation', () => {
+		const flatBody = section148().replace(/\s+/g, ' ');
+		expect(flatBody).toContain('Stateful cross-frame codecs - any codec relying on per-connection dictionaries or inter-frame delta state - MUST NOT ride `lantean.dgram:1`');
+		expect(flatBody).toContain('Only self-contained, loss-tolerant payloads');
+		expect(flatBody).toContain('MUST remain on the section 15 reliable stream and MUST NOT be sent as datagrams');
+		expect(flatBody).toContain('this carriage defines no application-layer fragmentation');
+		expect(flatBody).toContain('A frame exceeding the session\'s `maxDatagramSize` MUST NOT be sent as a datagram: the sender either drops volatile loss-tolerant payloads or falls back automatically to the section 15 reliable stream');
+		expect(flatBody).toContain('on non-WebTransport transports such as WebSocket/WSS, all traffic rides the reliable stream transparently');
+		expect(flatBody).toContain('MUST silently drop that single datagram and MUST NOT reset the section 15 reliable stream or close the WebTransport session');
+		expect(flatBody).toContain('an early egress datagram that overtakes its `wire-id` control frame (or a premature ingress datagram arriving before its `ingress-bind` is installed) is simply dropped as unbound');
+		expect(flatBody).toContain('Receivers MUST NOT advance reliable resume offsets (`lastSeenSeqs`, section 7) from unreliable datagram traffic');
+		expect(flatBody).toContain('sequence gaps on datagram-delivered topics are tolerated as loss rather than repaired via section 7 resume or gap-fill');
+	});
+
+	it('covers lantean.dgram:1 in sections 14.4, 14.7, appendix C.5, and appendix E', () => {
+		const section144 = protocol.slice(protocol.indexOf('### 14.4 '), protocol.indexOf('### 14.5 ')).replace(/\s+/g, ' ');
+		expect(section144).toContain('Section 14.8 is the additive exception for multiplexed loss-tolerant payloads when `lantean.dgram:1` is negotiated alongside `lantean.reliable:1`.');
+		const section147 = protocol.slice(protocol.indexOf('### 14.7 '), protocol.indexOf(dgramHeading));
+		const row147 = section147.split('\n').find((line) => line.startsWith('| `lantean.dgram:1` |'));
+		expect(row147, '14.7 table row for lantean.dgram:1').toBeTruthy();
+		expect(row147).toContain('14.8');
+		expect(row147).toContain('provisional');
+		const c5 = protocol.slice(protocol.indexOf('### C.5 '), protocol.indexOf('### C.6 '));
+		const rowC5 = c5.split('\n').find((line) => line.startsWith('| `lantean.dgram:1` |'));
+		expect(rowC5, 'C.5 table row for lantean.dgram:1').toBeTruthy();
+		expect(rowC5).toContain('14.8');
+		expect(rowC5).toContain('provisional');
+		const appendixERaw = protocol.slice(protocol.indexOf('## Appendix E.'), protocol.indexOf('## Appendix F.'));
+		const rowE = appendixERaw.split('\n').find((line) => line.startsWith('| multiplexed `0x03`/`0x04` datagram '));
+		expect(rowE, 'Appendix E table row for multiplexed datagrams').toBeTruthy();
+		expect(rowE).toContain('`0x03` both, `0x04` s->c');
+		expect(rowE).toContain('`lantean.dgram:1`');
+		expect(rowE).toContain('`lantean.reliable:1`');
+		expect(rowE).toContain('provisional');
+		expect(rowE).toMatch(/\| both \| 14\.8 \|$/);
+		const footnoteE = appendixERaw.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim()).find((p) => p.startsWith('*Provisional entries:*'));
+		expect(footnoteE, 'Appendix E provisional footnote').toBeDefined();
+		expect(footnoteE).toContain('`liveness:1`');
+		expect(footnoteE).toContain('3.12');
+		expect(footnoteE).toContain('`lantean.dgram:1`');
+		expect(footnoteE).toContain('14.8');
+		expect(footnoteE).toContain('provisional');
 	});
 });

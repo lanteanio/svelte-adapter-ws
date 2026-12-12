@@ -14,7 +14,7 @@ import { isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionR
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
-import { closeFrameReason } from './runtime/utils/close-frame.js';
+import { applicationCloseReason } from './runtime/utils/close-frame.js';
 import { assertPublishTopic } from './runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
@@ -615,7 +615,7 @@ export default function uws(options = {}) {
 			// peer reads 1006, and end() sends one under the shared close rule.
 			close() { deliveryAuthorization.closed(this); messageAdmission.close(this); rawWs.terminate(); },
 			end(code, message) {
-				const reason = closeFrameReason(code, message);
+				const reason = applicationCloseReason(code, message);
 				if (rawWs.readyState === 1 && deliveryAuthorization.isRecoveryClose(this)) recoveryCloseV.add(this);
 				deliveryAuthorization.closed(this);
 				messageAdmission.close(this);

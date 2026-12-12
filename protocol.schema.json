@@ -2,12 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:lantean-protocol:revision-1",
   "title": "The Lantean protocol, revision 1",
-  "description": "JSON Schema for every CORE-OWNED control frame and the data-event envelope of the Lantean protocol (PROTOCOL.md). Additional properties are permitted everywhere except on liveness, whose exact form is what makes a frame a probe (PROTOCOL.md section 3.12): the protocol is forward-compatible and a peer ignores fields it does not recognize (PROTOCOL.md section 10). The same rule holds at the frame level: an unrecognized application control frame passes through to the application handler, and higher layers define their own frames that way (svelte-realtime ships its companion schema as svelte-realtime/protocol.schema.json). A validator for mixed ecosystem traffic accepts a frame when it matches the core schema OR a composed layer schema. A core frame is one of the definitions in $defs; correlate control frames by their `type` const. The x-webtransport annotation carries the non-JSON carriage constants from PROTOCOL.md sections 14.7 and 15; that binding is a freeze candidate (see the Meta section's Additive additions), so these constants are provisional until its wire-status line reads frozen. Record size splits into two obligations because nothing on that carriage negotiates a size: maximumSenderMessageBytes is what a sender may emit unnegotiated, and defaultReceiverMessageBytes is what a receiver accepts absent configuration, which a deployment SHOULD move in step with its WebSocket limit in either direction (receiverMessageBytesConfigurable), so one deployment does not accept a message on one carriage and refuse it on the other. innerControlFrameCeilingBytes restates the core section 1.2 constant, which is not stream-specific but does keep applying after deframing, and only client-to-server as in that section. A sender holding a message larger than it may emit (maximumSenderMessageBytes unless raised out of band) resets its lane with senderOverBoundError rather than emitting, dropping, or splitting it, except that a recovery answers with truncation and withholds a topic's sequenced frames from the first over-bound one while a recovery window for it is open (PROTOCOL.md 15.1), and a live relayed game event outside a recovery window for its room is not delivered. minimumPendingBytes is a floor on the send-queue bound, which must also cover the largest record this endpoint may itself emit; minimumPendingRecords is the floor on an optional bound on the number of pending records, which bounds what byte accounting cannot, because minimumMessageBytes is 0 and an empty message counts nothing. maximumLengthPrefixBytes caps the prefix parse at 5 groups, so no length above 34359738367 is expressible and a receiver decides on the complete prefix rather than a partial value. Each record carries one kind byte between the length prefix and the message bytes (recordKindBytes), restating the WebSocket text, binary, or close opcode the byte stream itself discards; recordKinds registers the values, and both an unregistered kind and an invalid-UTF-8 text record are structural rejections with the named stream errors rather than pass-through, because a record whose type is unknown cannot be delivered anywhere safely. A close record carries the WebSocket close frame's payload (closeRecord), so a close code keeps the meaning sections 3.7 and 3.9 give it; it is the last record on its direction, a server may send it in place of welcome when it closes the lane before admitting it (mayReplaceFirstServerFrame), and it counts against neither pending bound. allowedCodes lists inclusive ranges; a code outside them, a one-byte payload, or a reason over maximumReasonBytes or not UTF-8 is malformedError, and a byte after a close record on its direction is bytesAfterError for a receiver that reads on. An endpoint reports the code of the first well-formed close record it read (emptyPayloadReportsCode for an empty one), else laneEndedWithoutCloseReportsCode, as RFC 6455 reports the first close frame received; a close record is answered with one. A receiver's stream limit is the larger of its configured limit and minimumReceiverMessageBytes, so every legal close record fits. minimumServerUnacknowledgedBytes is the floor on a server's bound on bytes sent but not yet acknowledged, and minimumAcknowledgementOnlyPendingBytes the floor on the one combined bound an endpoint keeps when its stack reports only acknowledgement. Neither the prefix nor the kind byte counts toward pending-byte accounting. The NO_ERROR stream error closes a direction of a lane that is already closing and reports no error.",
+  "description": "JSON Schema for every CORE-OWNED control frame and the data-event envelope of the Lantean protocol (PROTOCOL.md). Additional properties are permitted everywhere: the protocol is forward-compatible and a peer ignores fields it does not recognize (PROTOCOL.md section 10). The same rule holds at the frame level: an unrecognized application control frame passes through to the application handler, and higher layers define their own frames that way (svelte-realtime ships its companion schema as svelte-realtime/protocol.schema.json). A validator for mixed ecosystem traffic accepts a frame when it matches the core schema OR a composed layer schema. A core frame is one of the definitions in $defs; correlate control frames by their `type` const. The x-webtransport annotation carries the non-JSON carriage constants from PROTOCOL.md sections 14.7 and 15; that binding, its CONNECT capability carrier and reliable-stream error registry are frozen within revision 1 (see the Meta section's Additive additions). Record size splits into two obligations because nothing on that carriage negotiates a size: maximumSenderMessageBytes is what a sender may emit unnegotiated, and defaultReceiverMessageBytes is what a receiver accepts absent configuration, which a deployment SHOULD move in step with its WebSocket limit in either direction (receiverMessageBytesConfigurable), so one deployment does not accept a message on one carriage and refuse it on the other. innerControlFrameCeilingBytes restates the core section 1.2 constant, which is not stream-specific but does keep applying after deframing, and only client-to-server as in that section. A sender holding a message larger than it may emit (maximumSenderMessageBytes unless raised out of band) resets its lane with senderOverBoundError rather than emitting, dropping, or splitting it, except that a recovery answers with truncation and withholds a topic's sequenced frames from the first over-bound one while a recovery window for it is open (PROTOCOL.md 15.1), and a live relayed game event outside a recovery window for its room is not delivered. minimumPendingBytes is a floor on the send-queue bound, which must also cover the largest record this endpoint may itself emit; minimumPendingRecords is the floor on an optional bound on the number of pending records, which bounds what byte accounting cannot, because minimumMessageBytes is 0 and an empty message counts nothing. maximumLengthPrefixBytes caps the prefix parse at 5 groups, so no length above 34359738367 is expressible and a receiver decides on the complete prefix rather than a partial value. Each record carries one kind byte between the length prefix and the message bytes (recordKindBytes), restating the WebSocket text, binary, or close opcode the byte stream itself discards; recordKinds registers the values, and both an unregistered kind and an invalid-UTF-8 text record are structural rejections with the named stream errors rather than pass-through, because a record whose type is unknown cannot be delivered anywhere safely. A close record carries the WebSocket close frame's payload (closeRecord), so a close code keeps the meaning sections 3.7 and 3.9 give it; it is the last record on its direction, a server may send it in place of welcome when it closes the lane before admitting it (mayReplaceFirstServerFrame), and it counts against neither pending bound. allowedCodes lists inclusive ranges; a code outside them, a one-byte payload, or a reason over maximumReasonBytes or not UTF-8 is malformedError, and a byte after a close record on its direction is bytesAfterError for a receiver that reads on. An endpoint reports the code of the first well-formed close record it read (emptyPayloadReportsCode for an empty one), else laneEndedWithoutCloseReportsCode, as RFC 6455 reports the first close frame received; a close record is answered with one. A receiver's stream limit is the larger of its configured limit and minimumReceiverMessageBytes, so every legal close record fits. minimumServerUnacknowledgedBytes is the floor on a server's bound on bytes sent but not yet acknowledged, and minimumAcknowledgementOnlyPendingBytes the floor on the one combined bound an endpoint keeps when its stack reports only acknowledgement. Neither the prefix nor the kind byte counts toward pending-byte accounting. The NO_ERROR stream error closes a direction of a lane that is already closing and reports no error.",
   "x-webtransport": {
     "connectCapabilityQueryKey": "lantean-cap",
     "connectCapabilities": {
       "game.fanout:1": "compact-datagram-fanout",
-      "lantean.reliable:1": "reliable-bidirectional-stream"
+      "lantean.reliable:1": "reliable-bidirectional-stream",
+      "lantean.dgram:1": "multiplexed-unreliable-datagrams"
     },
     "reliableStream": {
       "opener": "client",
@@ -52,6 +53,23 @@
       "RECORD_TOO_LARGE": 2,
       "PROTOCOL_ERROR": 3,
       "SLOW_CONSUMER": 4
+    },
+    "multiplexedDatagrams": {
+      "capability": "lantean.dgram:1",
+      "status": "provisional",
+      "requires": "lantean.reliable:1",
+      "leadingBytes": {
+        "ingress": [3],
+        "egress": [3, 4]
+      },
+      "reservedImplicitId": 0,
+      "minimumBoundId": 1,
+      "controlFramesAllowed": false,
+      "statefulCodecsAllowed": false,
+      "fragmentationAllowed": false,
+      "advancesResumeOffset": false,
+      "oversizeAction": ["drop", "reliable-stream-fallback"],
+      "malformedAction": "drop-datagram-only"
     }
   },
   "x-close-reasons": {
@@ -65,16 +83,20 @@
   "oneOf": [
     { "$ref": "#/$defs/welcome" },
     { "$ref": "#/$defs/hello" },
+    { "$ref": "#/$defs/hello-ok" },
     { "$ref": "#/$defs/lease-ok" },
     { "$ref": "#/$defs/subscribe" },
     { "$ref": "#/$defs/subscribe-batch" },
     { "$ref": "#/$defs/unsubscribe" },
+    { "$ref": "#/$defs/unsubscribe-batch" },
     { "$ref": "#/$defs/subscribed" },
     { "$ref": "#/$defs/subscribe-denied" },
     { "$ref": "#/$defs/batch" },
     { "$ref": "#/$defs/request" },
     { "$ref": "#/$defs/reply" },
     { "$ref": "#/$defs/wire-id" },
+    { "$ref": "#/$defs/wire-id-batch" },
+    { "$ref": "#/$defs/wire-id-retire" },
     { "$ref": "#/$defs/resume" },
     { "$ref": "#/$defs/resumed" },
     { "$ref": "#/$defs/lease" },
@@ -83,6 +105,7 @@
     { "$ref": "#/$defs/ingress-ok" },
     { "$ref": "#/$defs/ingress-bind" },
     { "$ref": "#/$defs/ingress-bound" },
+    { "$ref": "#/$defs/ingress-refused" },
     { "$ref": "#/$defs/reconnect" },
     { "$ref": "#/$defs/game" },
     { "$ref": "#/$defs/game-denied" },
@@ -98,8 +121,8 @@
     "recover-one": {
       "type": "object",
       "properties": {
-        "offset": { "type": "integer" },
-        "epoch": { "type": "integer", "description": "Opaque per-process generation token, compared for equality only. Never a timestamp: do not interpret, render as a date, or store in a time-typed column. It changes when the server's seq space resets, which is the only fact a client reads from it." }
+        "offset": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "epoch": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Opaque per-process generation token, compared for equality only. Never a timestamp: do not interpret, render as a date, or store in a time-typed column. It changes when the server's seq space resets, which is the only fact a client reads from it." }
       },
       "required": ["offset"]
     },
@@ -107,7 +130,9 @@
       "type": "object",
       "properties": {
         "type": { "const": "welcome" },
-        "sessionId": { "type": "string" }
+        "sessionId": { "type": "string" },
+        "maxPayloadLength": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "caps": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       },
       "required": ["type", "sessionId"]
     },
@@ -116,8 +141,8 @@
       "type": "object",
       "properties": {
         "type": { "const": "reconnect" },
-        "windowMs": { "type": "integer", "exclusiveMinimum": 0 },
-        "afterMs": { "type": "integer", "minimum": 0 }
+        "windowMs": { "type": "integer", "exclusiveMinimum": 0, "maximum": 9007199254740991 },
+        "afterMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
       },
       "required": ["type", "windowMs"]
     },
@@ -128,6 +153,27 @@
         "caps": { "type": "array", "items": { "type": "string" } }
       },
       "required": ["type", "caps"]
+    },
+    "hello-ok": {
+      "description": "Server -> client coalesced post-hello control confirmation (PROTOCOL.md section 3.1), emitted only when the client advertised hello.ok:1.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "hello-ok" },
+        "t": { "type": "number", "description": "Server wall-clock epoch millisecond timestamp anchor." },
+        "unsubscribeBatch": { "type": "boolean" },
+        "lease": {
+          "type": "object",
+          "properties": {
+            "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+            "ttlMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+          },
+          "required": ["count", "ttlMs"]
+        },
+        "ingress": { "type": "boolean" },
+        "liveness": { "type": "boolean" },
+        "noSeq": { "type": "boolean", "description": "Answers wire.noseq:1: the server accepts 0x03 ingress frames that omit a zero seq (PROTOCOL.md section 6.5)." }
+      },
+      "required": ["type", "t"]
     },
     "lease-ok": {
       "type": "object",
@@ -162,13 +208,22 @@
       },
       "required": ["type", "topic"]
     },
+    "unsubscribe-batch": {
+      "description": "Client -> server silent batch unsubscribe of up to 256 topics (PROTOCOL.md section 3.2).",
+      "type": "object",
+      "properties": {
+        "type": { "const": "unsubscribe-batch" },
+        "topics": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["type", "topics"]
+    },
     "subscribed": {
       "type": "object",
       "properties": {
         "type": { "const": "subscribed" },
         "topic": { "type": "string" },
         "ref": { "$ref": "#/$defs/ref" },
-        "epoch": { "type": "integer", "description": "Opaque per-process generation token, compared for equality only. Never a timestamp: do not interpret, render as a date, or store in a time-typed column. A reconnecting client compares it to the one it last saw; a different value means the server's seq space reset and the client must re-read rather than trust its old offsets." }
+        "epoch": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "Opaque per-process generation token, compared for equality only. Never a timestamp: do not interpret, render as a date, or store in a time-typed column. A reconnecting client compares it to the one it last saw; a different value means the server's seq space reset and the client must re-read rather than trust its old offsets." }
       },
       "required": ["type", "topic", "ref", "epoch"]
     },
@@ -182,13 +237,66 @@
       },
       "required": ["type", "topic", "ref", "reason"]
     },
+    "batch-item": {
+      "description": "A batch event entry when topic (and optionally event) is hoisted to the enclosing batch envelope (PROTOCOL.md section 3.3).",
+      "type": "object",
+      "properties": {
+        "type": false,
+        "topic": { "type": "string" },
+        "event": { "type": "string" },
+        "data": {},
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "epoch": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "j": { "type": "number" },
+        "id": { "type": ["number", "string"] }
+      },
+      "dependentRequired": {
+        "epoch": ["seq"]
+      }
+    },
     "batch": {
       "type": "object",
       "properties": {
         "type": { "const": "batch" },
-        "events": { "type": "array", "items": { "$ref": "#/$defs/data-event" } }
+        "topic": { "type": "string" },
+        "event": { "type": "string" },
+        "events": { "type": "array" }
       },
-      "required": ["type", "events"]
+      "required": ["type", "events"],
+      "dependentRequired": {
+        "event": ["topic"]
+      },
+      "if": {
+        "required": ["topic", "event"]
+      },
+      "then": {
+        "properties": {
+          "events": { "type": "array", "items": { "$ref": "#/$defs/batch-item" } }
+        }
+      },
+      "else": {
+        "if": {
+          "required": ["topic"]
+        },
+        "then": {
+          "properties": {
+            "events": {
+              "type": "array",
+              "items": {
+                "allOf": [
+                  { "$ref": "#/$defs/batch-item" },
+                  { "required": ["event"] }
+                ]
+              }
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "events": { "type": "array", "items": { "$ref": "#/$defs/data-event" } }
+          }
+        }
+      }
     },
     "request": {
       "type": "object",
@@ -215,9 +323,43 @@
       "properties": {
         "type": { "const": "wire-id" },
         "topic": { "type": "string" },
-        "id": { "type": "integer" }
+        "id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "cap": { "type": "string", "minLength": 1 }
       },
       "required": ["type", "topic", "id"]
+    },
+    "wire-id-batch": {
+      "description": "Server -> client prefix-compressed batch topic-id announcement with optional retirements (PROTOCOL.md section 3.4), gated by wire.id.batch:1.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "wire-id-batch" },
+        "p": { "type": "string" },
+        "m": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": { "type": ["string", "integer"] }
+          }
+        },
+        "r": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        },
+        "cap": { "type": "string", "minLength": 1 }
+      },
+      "required": ["type", "p", "m"]
+    },
+    "wire-id-retire": {
+      "description": "Server -> client retirement of dead or evicted numeric topic ids (PROTOCOL.md section 3.4), gated by wire.id.batch:1.",
+      "type": "object",
+      "properties": {
+        "type": { "const": "wire-id-retire" },
+        "ids": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        }
+      },
+      "required": ["type", "ids"]
     },
     "resume": {
       "type": "object",
@@ -225,21 +367,25 @@
         "type": { "const": "resume" },
         "sessionId": { "type": "string" },
         "lastSeenSeqs": { "type": "object" },
-        "lastSeenEpochs": { "type": "object" }
+        "lastSeenEpochs": { "type": "object" },
+        "ref": { "$ref": "#/$defs/ref" }
       },
       "required": ["type", "sessionId", "lastSeenSeqs"]
     },
     "resumed": {
       "type": "object",
-      "properties": { "type": { "const": "resumed" } },
+      "properties": {
+        "type": { "const": "resumed" },
+        "ref": { "$ref": "#/$defs/ref" }
+      },
       "required": ["type"]
     },
     "lease": {
       "type": "object",
       "properties": {
         "type": { "const": "lease" },
-        "count": { "type": "integer" },
-        "ttlMs": { "type": "integer" }
+        "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "ttlMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
       },
       "required": ["type", "count", "ttlMs"]
     },
@@ -247,8 +393,8 @@
       "type": "object",
       "properties": {
         "type": { "const": "request-n" },
-        "n": { "type": "integer" },
-        "queued": { "type": "integer", "description": "The sender's permit-starved backlog at request time: how many sends are waiting because the current window is spent or expired. Optional and additive; absent or zero claims no backlog. Advisory and untrusted: a server clamps any use of it and never requires it for a grant decision." }
+        "n": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "queued": { "type": "integer", "minimum": 0, "maximum": 9007199254740991, "description": "The sender's permit-starved backlog at request time: how many sends are waiting because the current window is spent or expired. Optional and additive; absent or zero claims no backlog. Advisory and untrusted: a server clamps any use of it and never requires it for a grant decision." }
       },
       "required": ["type", "n"]
     },
@@ -257,8 +403,9 @@
       "properties": {
         "type": { "const": "error" },
         "code": { "type": "string" },
-        "limit": { "type": "integer" },
-        "size": { "type": "integer" }
+        "limit": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "size": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "topic": { "type": ["string", "null"] }
       },
       "required": ["type", "code"]
     },
@@ -271,17 +418,26 @@
       "type": "object",
       "properties": {
         "type": { "const": "ingress-bind" },
-        "id": { "type": "integer" },
+        "id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "kind": { "type": "string" },
         "target": {}
       },
-      "required": ["type", "id", "kind", "target"]
+      "required": ["type", "id", "kind"]
     },
     "ingress-bound": {
       "type": "object",
       "properties": {
         "type": { "const": "ingress-bound" },
-        "id": { "type": "integer" }
+        "id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      },
+      "required": ["type", "id"]
+    },
+    "ingress-refused": {
+      "description": "Server refusal of an ingress binding, identified by the original bind ID (PROTOCOL.md section 3.8).",
+      "type": "object",
+      "properties": {
+        "type": { "const": "ingress-refused" },
+        "id": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
       },
       "required": ["type", "id"]
     },
@@ -313,34 +469,42 @@
         "type": { "const": "message-overloaded" },
         "reason": { "enum": ["rate_limit", "concurrency_limit", "queue_full"] },
         "scope": { "enum": ["connection", "global"] },
-        "retryAfterMs": { "type": "integer", "minimum": 1 }
+        "retryAfterMs": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
       },
       "required": ["type", "reason", "scope"]
     },
     "liveness": {
-      "description": "Application-level liveness probe and its answer, the same frame in both directions (PROTOCOL.md section 3.12). Only on a connection whose hello advertised liveness:1: the server sends one right after that hello and answers each client probe with one. The probe is the exact 19-byte text {\"type\":\"liveness\"}; a liveness-typed frame with any other field or spelling is application data, delivered to the message handler and never answered. Provisional: section 3.12 carries its wire status.",
-      "type": "object",
-      "properties": { "type": { "const": "liveness" } },
-      "required": ["type"],
-      "additionalProperties": false
-    },
-    "data-event": {
-      "description": "The published-event carrier. No `type` field: identified by `topic` + `event`. `id` appears only on the fan-out of a `game`-lane frame (section 3.10), echoing the sender's input id.",
+      "description": "Application-level liveness probe and clock-sync ping/pong (PROTOCOL.md section 3.12). Only on a connection whose hello advertised liveness:1: the server sends {\"type\":\"liveness\"} right after that hello, answers bare probes (or probes with unrecognized additive fields or non-finite c) with {\"type\":\"liveness\"}, and answers {\"type\":\"liveness\",\"c\":<finiteNumber>} with {\"type\":\"liveness\",\"c\":<c>,\"s\":<serverWallEpochMs>}. Optional additive fields are permitted per section 10; any liveness-typed frame from a connection that did not negotiate liveness:1 (or without the section 1.1 control prefix) is application data. Provisional: section 3.12 carries its wire status.",
       "type": "object",
       "properties": {
+        "type": { "const": "liveness" },
+        "c": { "type": "number", "description": "Optional finite client monotonic millisecond timestamp echoed in clock-sync replies." },
+        "s": { "type": "number", "description": "Optional finite server wall-clock epoch millisecond timestamp stamped in clock-sync replies." }
+      },
+      "required": ["type"]
+    },
+    "data-event": {
+      "description": "The published-event carrier. No `type` field: identified by `topic` + `event`. `epoch` is an opaque uint32 replay generation token paired with `seq` for connections that negotiated `seq.epoch:1`; omitted whenever `seq` is absent. `id` appears only on the fan-out of a `game`-lane frame (section 3.10), echoing the sender's input id.",
+      "type": "object",
+      "properties": {
+        "type": false,
         "topic": { "type": "string" },
         "event": { "type": "string" },
         "data": {},
-        "seq": { "type": "integer" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "epoch": { "type": "integer", "minimum": 0, "maximum": 4294967295, "description": "Opaque uint32 replay generation token paired with `seq`, compared for equality only. Emitted on numbered live frames only for connections that negotiated `seq.epoch:1`; omitted whenever `seq` is absent." },
         "j": { "type": "number" },
-        "id": { "$ref": "#/$defs/ref" }
+        "id": { "type": ["number", "string"] }
       },
       "required": ["topic", "event"],
+      "dependentRequired": {
+        "epoch": ["seq"]
+      },
       "allOf": [{
         "if": {
           "properties": { "event": { "const": "__realtime.gap" } },
           "required": ["event"],
-          "not": { "anyOf": [{ "required": ["type"] }, { "required": ["seq"] }, { "required": ["id"] }] }
+          "not": { "anyOf": [{ "required": ["type"] }, { "required": ["seq"] }, { "required": ["epoch"] }, { "required": ["id"] }] }
         },
         "then": { "$ref": "#/$defs/source-gap-event" }
       }]
@@ -349,7 +513,7 @@
       "description": "Server-authored notice of a possible external-source delivery gap on one application topic (PROTOCOL.md section 4.1). Invalidate saved resume offsets and fetch authoritative state. Uses ordinary publish authorization and relay, without a capability token or application sequence number.",
       "type": "object",
       "properties": {
-        "topic": { "type": "string", "minLength": 1, "pattern": "^(?!__)" },
+        "topic": { "type": "string", "minLength": 1, "not": { "pattern": "^__" } },
         "event": { "const": "__realtime.gap" },
         "data": {
           "type": "object",
@@ -361,6 +525,7 @@
         },
         "type": false,
         "seq": false,
+        "epoch": false,
         "id": false,
         "j": { "type": "number", "minimum": 0, "maximum": 60000 }
       },

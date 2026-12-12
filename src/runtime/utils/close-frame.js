@@ -1,5 +1,6 @@
 import { isUtf8 } from 'node:buffer';
 import { types } from 'node:util';
+import { noteRevocationReason } from './revocation-reason.js';
 
 // What `ws.end(code, reason)` may put in a close frame, on every surface.
 //
@@ -84,6 +85,13 @@ export function closeFrameReason(code, reason) {
 	return clampAtCharacter(bytes);
 }
 
+/** Validate the bytes first. A peer close never triggers the application advisory. */
+export function applicationCloseReason(code, reason) {
+	const sent = closeFrameReason(code, reason);
+	noteRevocationReason(code, sent);
+	return sent;
+}
+
 /**
  * The `end` a guarded socket answers with. The transport's own `end` is the
  * one on the socket's prototype, which the guard shadows and never changes.
@@ -94,7 +102,7 @@ export function closeFrameReason(code, reason) {
 function guardedEnd(code, reason) {
 	const nativeEnd = Object.getPrototypeOf(this).end;
 	if (code === undefined && reason === undefined) return nativeEnd.call(this);
-	const sent = closeFrameReason(code, reason);
+	const sent = applicationCloseReason(code, reason);
 	if (code === undefined) return nativeEnd.call(this);
 	if (sent === undefined) return nativeEnd.call(this, code);
 	return nativeEnd.call(this, code, sent);

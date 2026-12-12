@@ -13,7 +13,7 @@ import { collectRequestHeaders, isFramingHeader } from './runtime/utils/request-
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
-import { closeFrameReason } from './runtime/utils/close-frame.js';
+import { applicationCloseReason, closeFrameReason } from './runtime/utils/close-frame.js';
 import { guardSocketTopics } from './runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization } from './runtime/utils/delivery-authorization.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
@@ -376,7 +376,7 @@ function createNodeApp(host) {
 			cork(fn) { fn(); return this; },
 			// The same close rule as production, before anything is sent.
 			end(code, reason) {
-				const sent = closeFrameReason(code, reason);
+				const sent = applicationCloseReason(code, reason);
 				const wasOpen = rawWs.readyState === NODE_WS_OPEN;
 				if (serverEnd === null && wasOpen) {
 					serverEnd = { code: code ?? 0, reason: sent === undefined ? Buffer.alloc(0) : Buffer.from(typeof sent === 'string' ? Buffer.from(sent) : sent) };

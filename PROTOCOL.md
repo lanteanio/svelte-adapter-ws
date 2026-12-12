@@ -25,14 +25,13 @@ copies.
 **Transport status (reference runtime):**
 WebSocket/WSS is the permanent default and complete transport for the
 JavaScript adapter; no capability of this protocol requires sections 14 or 15
-to be available. Those sections define how this same wire binds to
-WebTransport for a runtime that implements them. Whether and when any package
-ships such a lane is that package's own decision, not a statement of this
-contract. A native runtime may implement those bindings independently -
-section 14 as frozen, section 15 at its own wire status (see Meta) - and that
-does not create a JavaScript server or client deliverable.
+to be available. The [bundled client](./docs/client-webtransport.md) can opt into
+the section 15 binding with a WebTransport endpoint. The JavaScript server
+uses WebSocket/WSS. Native runtimes can implement the two bindings independently.
 
-The reference implementation is [src/client.js](./src/client.js) (client) and
+The reference implementation is [src/client.js](./src/client.js) with
+[src/client-connection.js](./src/client-connection.js) and
+[src/client-topics.js](./src/client-topics.js) (client) and
 [src/runtime/wire.js](./src/runtime/wire.js) plus
 [src/runtime/handler.js](./src/runtime/handler.js) (server);
 [src/vite.js](./src/vite.js) (dev) and [src/testing.js](./src/testing.js) (test)
@@ -42,51 +41,52 @@ speak the identical wire.
 
 - **Canonical location:** `PROTOCOL.md` in the `svelte-adapter-uws` repository.
 - **Revision:** 1.
-- **Date:** 2026-07-05.
+- **Date:** 2026-12-09, the date of the last wire change. Once revision 1
+  freezes, this line carries the freeze date.
 - **Applies to:** `svelte-adapter-uws` 0.6.0 and later, its bundled client, and
   `svelte-realtime` built on it.
-- **Status: frozen.** Revision 1 is a backward-compatibility commitment: within
-  the 0.6.x line the control-frame shapes, the data-event envelope, the binary
-  `0x03` layout, and the capability-token mechanics in this document will not
-  change incompatibly. The wire evolves only additively - new optional fields,
+- **Status: not yet frozen.** Revision 1 freezes with the 0.6.0 release on the
+  main line of the reference implementation. Until then a 0.6.0-next.N
+  prerelease may change any surface of this document incompatibly, so both ends
+  of a connection must run the same prerelease. From the 0.6.0 release on,
+  revision 1 is a backward-compatibility commitment: within the 0.6.x line the
+  control-frame shapes, the data-event envelope, the binary `0x03` layout, and
+  the capability-token mechanics in this document will not change
+  incompatibly. The wire then evolves only additively - new optional fields,
   new capability tokens, new schema versions within a token - per section 5 and
   section 10. A change that is not additive ships as revision 2 behind a new
   token and is never a silent reinterpretation of anything frozen here. The
-  provisional surface described under Additive additions is the one exception:
-  anything outside it is frozen.
+  exceptions are the surfaces still marked provisional under Additive additions.
+  Where a section or the companion schema calls a surface frozen, that surface
+  belongs to this commitment, which takes effect with the 0.6.0 release.
 - **Additive additions.** A new optional carriage or token that no existing peer
   can observe until it opts in lands inside this revision rather than as a new
-  one, and stays provisional until it freezes. **Section 15's wire-status line
-  is the single normative status** for the section 15 surface below; this list
-  and the companion schema's description restate it and move with it. While that line
-  reads anything other than frozen an implementer MUST NOT read the commitment
-  above as covering any of it. Provisional today (added in 0.6.0-next.91):
-  - **section 15** in whole;
-  - the exact `lantean-cap` CONNECT query carrier and its registered tokens
-    (section 14.7, appendix C.5);
-  - the reliable-stream error registry (appendix C.6);
-  - and, in otherwise frozen prose, EVERY reference to anything named above.
-    This is a rule, not a list: the references include the transport-status
-    preamble, 14.1's reliable-session sentences, 14.2's `hello` note, 14.4's
-    stream reservation and its `lantean.reliable:1` MUST NOT, 14.6's
-    negotiation bullet, 14.5's closing sentence, section 13's reliable-stream
-    claimant paragraph, and the section 15 rows and bullets of appendices D, E
-    and F. Those references describe provisional constructs, so they move when
-    the constructs do, and a third party MUST NOT read one as frozen merely
-    because the section around it is. Section 14's datagram carriage, its frame
-    shapes, and its posture of declaring capabilities in the CONNECT query are
-    frozen; only the spelling of that carrier can still move.
+  one and stays provisional until it freezes. **Section 15's wire-status line
+  is the single normative status** for its surface. This paragraph and the
+  companion schema restate it. Section 15 is frozen within revision 1. Its freeze
+  covers the exact `lantean-cap` CONNECT query carrier and its registered tokens
+  (section 14.7, appendix C.5), the reliable-stream error registry (appendix C.6),
+  and every reference to these constructs, including section 13, the transport
+  status, sections 14.1, 14.2, 14.4, 14.5 and 14.6, and appendices D, E and F.
 
-  Also provisional, under its own wire-status line in section 3.12 rather
-  than section 15's: the `liveness:1` capability token, its section 5.1
+  The `liveness:1` capability token is provisional under section 3.12's
+  own wire-status line, along with its section 5.1
   registry row and the `liveness` frame of section 3.12 (added in
   0.6.0-next.97), with every reference to them elsewhere in this document
   (sections 1.3, 5 and 15.4, appendices C.1 and E). While that line reads
   anything other than frozen an implementer MUST NOT read the commitment above
   as covering them.
+
+  The `lantean.dgram:1` CONNECT capability token is provisional under section
+  14.8's own wire-status line, along with its section 14.7 and appendix C.5
+  registry rows and every reference to it elsewhere in this document (section
+  14.4 and appendix E). While that line reads anything other than frozen an
+  implementer MUST NOT read the revision-1 freeze commitment above as covering
+  it.
 - **Errata:** corrections that document shipped behavior more accurately (never a
   wire change) land as editorial updates to this revision; report them on the
-  repository issue tracker. A wire change lands as a new revision.
+  repository issue tracker. After the freeze, a wire change lands as a new
+  revision.
 - **License:** this document may be reproduced, in whole or in part (including
   its frame tables), to implement or describe the protocol.
 
@@ -123,21 +123,25 @@ All multi-byte text frames are UTF-8.
 
 The server recognizes a client-to-server control frame by a hot-path byte check,
 not by parsing: a text frame is treated as a control frame only when it is under
-the control-frame size ceiling (section 1.2) AND its 4th byte (index 3) is `y`
-(`0x79`) - i.e. the frame begins exactly `{"type`. Only then is it JSON-parsed.
+the control-frame size ceiling (section 1.2) AND its first 8 bytes are exactly
+`{"type":` (ASCII `7b 22 74 79 70 65 22 3a`). Only then is it JSON-parsed.
 
 A consequence a third-party client MUST honour: **client-to-server control
 frames MUST be serialized as compact JSON with `"type"` as the first key, with
-no leading whitespace and nothing before `type`.** A frame such as
-`{ "type": "subscribe" }` (leading space), `{"ref":1,"type":"subscribe"}` (a key
-before `type`), or a pretty-printed frame does not begin `{"type`, so the server
-does not recognize it as a control frame: it is delivered to the application
-message handler as opaque data, with no ack and no error. The reference client
-always emits compact, `type`-first control frames. Server-to-client frames carry
-no such constraint - the reference client full-parses every inbound text frame,
-so key order in a server frame is free.
+no leading whitespace and no whitespace before `:`.** A frame such as
+`{ "type": "subscribe" }` (leading space), `{"type" : "subscribe"}` (space
+before `:`), `{"ref":1,"type":"subscribe"}` (a key before `type`), or a
+pretty-printed frame does not begin `{"type":`, so the server does not recognize
+it as a control frame: it is delivered to the application message handler as
+opaque data, with no ack and no error. Likewise, application frames whose first
+key merely shares a byte (such as `{"sync":...}`, `{"system":...}`,
+`{"types":...}`, or JSON arrays `[{"y":...}]`) do not begin `{"type":` and
+reach the application message handler unchanged at any size up to the transport
+limit. The reference client always emits compact, `type`-first control frames.
+Server-to-client frames carry no such constraint - the reference client
+full-parses every inbound text frame, so key order in a server frame is free.
 
-Data-event frames (`{"topic`, byte[3] = `o`) are not control frames and are
+Data-event frames (`{"topic":`) are not control frames and are
 never subject to this check; they are identified after parsing by the presence
 of `topic` + `event` (section 4) and MAY appear in either direction.
 
@@ -150,7 +154,7 @@ array plus any `recover` map, section 3.2) so each frame stays below 8192 bytes,
 rather than relying on the 256-topic cap alone; the reference client chunks at
 8000 bytes and 200 topics for headroom.
 
-A control-SHAPED text frame (it begins `{"type`) that reaches or exceeds 8192
+A control-SHAPED text frame (it begins `{"type":`) that reaches or exceeds 8192
 bytes is rejected: the server replies with an `error` control frame
 (`{"type":"error","code":"CONTROL_FRAME_TOO_LARGE","limit":8192}`, section 3.7)
 and does not act on the oversized frame. This turns what would otherwise be a
@@ -158,8 +162,9 @@ silent loss into a signal. A `reply` frame (section 3.3) is a control frame and
 so is subject to this ceiling: a large reply payload MUST NOT be sent as a
 `reply` control frame - use the application-layer binary RPC that `svelte-realtime`
 provides for large request/reply payloads. A large text frame that is NOT
-control-shaped (a data-event `{"topic`, or any other application text) is not
-rejected by this ceiling; it is bounded only by the transport limit (section 1.3).
+control-shaped (a data-event `{"topic":`, `{"sync":`, or any other application
+text) is not rejected by this ceiling; it is bounded only by the transport limit
+(section 1.3).
 
 ### 1.3 Transport limits and liveness
 
@@ -228,14 +233,34 @@ either direction.
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `welcome` | s->c | `{"type":"welcome","sessionId":"<uuid>"}` |
+| `welcome` | s->c | `{"type":"welcome","sessionId":"<uuid>","maxPayloadLength"?:<int>,"caps"?:["<string>", ...]}` |
 | `hello` | c->s | `{"type":"hello","caps":["batch","lease", ...]}` |
+| `hello-ok` | s->c | `{"type":"hello-ok","t":<number>,"unsubscribeBatch"?:true,"lease"?:{"count":<int>,"ttlMs":<int>},"ingress"?:true,"liveness"?:true,"noSeq"?:true}` |
 | `lease-ok` | s->c | `{"type":"lease-ok"}` |
 
-`welcome` is sent once, unprompted, as the first server frame. It carries only
-the session id (used by `resume`). `hello` advertises the client's decodable
-capabilities (section 5); it is OPTIONAL. `lease-ok` confirms the server will
-honour credit-based flow control for a client that advertised `lease`.
+`welcome` is sent once, unprompted, as the first server frame. It carries the
+session id (used by `resume`), and MAY also carry two optional additive fields:
+`maxPayloadLength` (a positive integer advertising the server's configured
+inbound message limit in bytes) and `caps` (an array of non-empty server
+capability tokens). Both fields are connection-scoped and reset on reconnect;
+`maxPayloadLength` is advisory for outbound sizing and MUST NOT raise a browser
+client's own inbound DoS guard (section 1.3). `hello` advertises the client's
+decodable capabilities (section 5); it is OPTIONAL. `lease-ok` confirms the
+server will honour credit-based flow control for a client that advertised
+`lease`.
+
+When `hello.caps` includes `hello.ok:1`, the server coalesces its post-`hello`
+confirmations (`lease-ok`, the initial `lease` grant, `ingress-ok`, and the
+initial `liveness` confirmation) into a single `hello-ok` frame instead of
+emitting those frames individually. `hello-ok` always carries `t` (the server's
+Unix-millisecond timestamp anchor) and `unsubscribeBatch: true`
+(advertising support for `unsubscribe-batch`, section 3.2), plus `lease` (on
+the first `hello` carrying `lease` only), `ingress: true` (when
+`wire.ingress:1` was advertised), `liveness: true` (when `liveness:1` was
+advertised), and `noSeq: true` (when `wire.noseq:1` was advertised: the server
+accepts `0x03` ingress frames that omit a zero `seq`, section 6.5).
+Connections that do not advertise `hello.ok:1` continue receiving the
+individual legacy control frames unchanged.
 
 A re-sent `hello` REPLACES the connection's capability set (it is not merged);
 this supports a lazily-loaded plugin re-advertising an extended set. Two effects
@@ -256,6 +281,7 @@ advertising a token the server does not know is harmless.
 | `subscribe` | c->s | `{"type":"subscribe","topic":"<string>","ref":<int\|string>,"recover"?:{"offset":<int>,"epoch"?:<int>}}` |
 | `subscribe-batch` | c->s | `{"type":"subscribe-batch","topics":["<string>", ...],"ref":<int\|string>,"recover"?:{"<topic>":{"offset":<int>,"epoch"?:<int>}}}` |
 | `unsubscribe` | c->s | `{"type":"unsubscribe","topic":"<string>"}` |
+| `unsubscribe-batch` | c->s | `{"type":"unsubscribe-batch","topics":["<string>", ...]}` |
 | `subscribed` | s->c | `{"type":"subscribed","topic":"<string>","ref":<int\|string>,"epoch":<int>}` |
 | `subscribe-denied` | s->c | `{"type":"subscribe-denied","topic":"<string>","ref":<int\|string>,"reason":"<string>"}` |
 
@@ -284,6 +310,13 @@ advertising a token the server does not know is harmless.
   1.2.)
 - `unsubscribe` carries no `ref` and is not acked; the server drops the
   subscription silently.
+- `unsubscribe-batch` caps at **256 topics per frame**, carries no `ref`, and is
+  not acked; the server drops each string entry in order with the same semantics
+  as `unsubscribe` (including pending-subscribe cancellation, shared-cohort
+  departure, and unsubscribe hooks). Clients SHOULD send `unsubscribe-batch`
+  only when `hello-ok` reported `unsubscribeBatch: true`, falling back to
+  individual `unsubscribe` frames against older servers, and SHOULD chunk well
+  below the 8192-byte control-frame ceiling (section 1.2).
 - A duplicate `subscribe` to a topic already subscribed is acked idempotently
   with the same `subscribed` shape (no double-count). Any authorization gate
   (below) re-runs on the duplicate, so a topic whose authorization has since been
@@ -329,10 +362,17 @@ that MUST NOT be client-subscribable by default. Both options are
 deployment-dependent: a third-party client MUST NOT assume either is enabled and
 SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.
 
-A server hook's raw `ws.publish(topic, message)` follows the topic length,
-control-character, quote and backslash rules, and always permits well-formed
-Unicode. `allowNonAsciiTopics` governs client wire subscriptions only. An
-invalid name throws before publication.
+Server-named topics may use well-formed Unicode. `platform.subscribe` and
+`checkSubscribe` apply the 256-code-unit limit to the whole topic name. A server
+hook's raw `ws.subscribe(topic)` and the logical subscription Set use that limit
+for ordinary names. They also accept a longer name formed from one registered
+derived or plugin-owned prefix and a non-empty base topic, each of which follows
+the character and length rules. An invalid name throws before joining or
+recording membership. The NUL separator used by native fan-out cohorts is
+reserved for the transport.
+
+A server hook's raw `ws.publish(topic, message)` follows the same topic rules
+as raw `ws.subscribe(topic)`. An invalid name throws before publication.
 
 #### 3.2.2 Denial reasons
 
@@ -357,7 +397,7 @@ retry blindly.
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `batch` | s->c | `{"type":"batch","events":[<data-event>, ...]}` |
+| `batch` | s->c | `{"type":"batch","topic"?:"<string>","event"?:"<string>","events":[<data-event>, ...]}` |
 | `request` | s->c | `{"type":"request","ref":<int\|string>,"event":"<string>","data":<any\|null>}` |
 | `reply` | c->s | `{"type":"reply","ref":<int\|string>,"data":<any\|null>}` or `{"type":"reply","ref":<int\|string>,"error":"<string>"}` |
 
@@ -365,6 +405,13 @@ retry blindly.
   only to a client that advertised the `batch` capability. A client decodes it by
   dispatching each element as if it had arrived on its own. Batched events never
   carry `j` (section 4): they are envelopes produced without a jitter window.
+  When the client also advertised `batch.hoist:1` and every item in the batch
+  shares the same `topic` (and optionally the same `event`), the server MAY hoist
+  `topic` (and `event`, when `topic` is also hoisted) to the top-level `batch`
+  object and omit the hoisted field(s) from individual entries in `events`. A
+  `batch.hoist:1` receiver fills each item's missing `topic` and `event` from the
+  enclosing `batch` envelope before dispatch; connections without `batch.hoist:1`
+  always receive full per-item `topic` and `event` fields.
 - `request` is a server-initiated round-trip: the client answers with `reply`
   carrying the same `ref`. A `reply` with a string `error` field is a rejection;
   otherwise `data` is the result. The server times the pending request out
@@ -376,17 +423,38 @@ retry blindly.
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `wire-id` | s->c | `{"type":"wire-id","topic":"<string>","id":<int>}` |
+| `wire-id` | s->c | `{"type":"wire-id","topic":"<string>","id":<int>,"cap"?:"<string>"}` |
+| `wire-id-batch` | s->c | `{"type":"wire-id-batch","p":"<string>","m":[["<suffix>",<int>], ...],"r"?:[<int>, ...],"cap"?:"<string>"}` |
+| `wire-id-retire` | s->c | `{"type":"wire-id-retire","ids":[<int>, ...]}` |
 
 Binds a numeric `id` to a topic name so the client can resolve an inbound `0x03`
-frame (which carries only the numeric id). See section 6.
+frame (which carries only the numeric id). See section 6. The optional non-empty
+`cap` string names the capability codec that owns frames for this binding: when
+`cap` is absent, the client resolves the codec by topic prefix with
+`game.fanout:1` fallback; when `cap` is `"game.fanout:1"`, the client routes
+directly to the compact game fan-out decoder; when any other `cap` is present,
+the client routes by registered capability token and MUST drop binary frames for
+an unrecognized `cap` rather than falling back to `game.fanout:1`.
+
+When `hello.caps` includes `wire.id.batch:1`, the server MAY coalesce multiple
+topic-id announcements into `wire-id-batch` and MAY evict obsolete ids via
+`wire-id-retire` (or inline via `wire-id-batch.r`). In `wire-id-batch`, `p` is
+the common topic-name prefix (possibly `""`), each `[suffix, id]` pair in `m`
+binds `p + suffix` to `id` (sharing the optional `cap`), and each numeric id in
+optional `r` is deleted from the client's `wire-id` map. `wire-id-retire`
+deletes every numeric id in `ids` from the client's `wire-id` map when the
+server reclaims a dead shared topic id (whose last subscriber left) or evicts
+an unsubscribed entry from its per-connection announced-id cache (bounded at
+512 entries per connection; still-live shared ids are retained across temporary
+unsubscribes so re-entry skips re-announcing). Connections that did not
+advertise `wire.id.batch:1` receive individual `wire-id` frames only.
 
 ### 3.5 Resume
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `resume` | c->s | `{"type":"resume","sessionId":"<uuid>","lastSeenSeqs":{"<topic>":<int>},"lastSeenEpochs"?:{"<topic>":<int>}}` |
-| `resumed` | s->c | `{"type":"resumed"}` |
+| `resume` | c->s | `{"type":"resume","sessionId":"<uuid>","lastSeenSeqs":{"<topic>":<int>},"lastSeenEpochs"?:{"<topic>":<int>},"ref"?:<int\|string>}` |
+| `resumed` | s->c | `{"type":"resumed","ref"?:<int\|string>}` |
 
 See section 7. Resume-on-subscribe (`recover`, section 3.2) is the reference
 client's mechanism; the whole-session `resume` frame is retained for compatibility.
@@ -420,6 +488,14 @@ For each key it refuses outright the server sends the
 reading the ack as covering it. `lastSeenEpochs` entries are read only for
 topics that are also `lastSeenSeqs` keys.
 
+`ref` is an OPTIONAL client-allocated correlation id (a safe integer or string,
+matching section 3.2). When a recognized `resume` carries a valid `ref`, the
+server echoes that `ref` on its `resumed` reply; when `ref` is absent or not a
+string or safe integer, the server omits `ref` and emits `{"type":"resumed"}`.
+Clients that send keyed `resume` frames correlate keyed `resumed` replies
+independently across concurrent resumes while falling back conservatively when
+an older server answers with an unkeyed `{"type":"resumed"}`.
+
 ### 3.6 Flow control (optional)
 
 | Frame | Dir | Shape |
@@ -440,9 +516,19 @@ sends are waiting because the current window is spent or expired. It is an
 optional additive field (section 10): a client with no backlog SHOULD omit it,
 an absent or zero field claims no backlog, and a peer that predates the field
 ignores it. It is advisory and untrusted - a server MAY fold it into its own
-pressure accounting but MUST clamp any use of the value to its own bounds, and
-MUST NOT require the field for any grant decision, so a client that never
-sends it remains fully flow-controlled.
+pressure accounting but MUST clamp any use of the value to its own bounds, MUST
+ignore `queued` on a connection with no granted window, MUST deduplicate and
+weight each connection's contribution by live connection count (so one peer on
+an N-connection worker contributes at most `1 / N` to worker-wide saturation
+and cannot unilaterally pin `platform.pressure.value` to `1.0`), and MUST NOT
+require the field for any grant decision, so a client that never sends it
+remains fully flow-controlled.
+
+When sizing a grant window from subscriber density, a server SHOULD cap each
+connection's contribution to the worker-wide subscription average (the reference
+server caps each connection at 100 subscriptions in the worker mean while still
+narrowing an individual heavy connection against its own subscription count), so
+one subscriber-heavy peer cannot collapse healthy peers' lease windows.
 
 ### 3.7 Errors
 
@@ -526,8 +612,7 @@ reconnect to reclaim it.
 
 Production, `createTestServer`, and Vite dev report peer-initiated closes
 with service restart, try again later, bad gateway, or a library- or
-framework-registered code as abnormal closure. For these peer codes in
-`1012`–`3999`, the close hook receives `1006` and the diagnostic reason
+framework-registered code as abnormal closure with the diagnostic reason
 `Received invalid close payload`. Presence holds the member for its configured
 grace window. Reserved or out-of-range peer codes also reach the hook as
 abnormal closure. An adapter-initiated close retains its explicit code and
@@ -547,7 +632,7 @@ the ignore rule is what makes adding one safe.
 | Frame | Dir | Shape |
 |---|---|---|
 | `ingress-ok` | s->c | `{"type":"ingress-ok"}` |
-| `ingress-bind` | c->s | `{"type":"ingress-bind","id":<int>,"kind":"<string>","target":<any>}` |
+| `ingress-bind` | c->s | `{"type":"ingress-bind","id":<int>,"kind":"<string>","target"?:<any>}` |
 | `ingress-bound` | s->c | `{"type":"ingress-bound","id":<int>}` |
 | `ingress-refused` | s->c | `{"type":"ingress-refused","id":<int>}` |
 
@@ -692,7 +777,8 @@ immediately.
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `liveness` | both | `{"type":"liveness"}` |
+| `liveness` | both | `{"type":"liveness","c"?:<number>,"s"?:<number>}` |
+| `0x05` binary | both | c->s: `[0x05][c:f64 BE]` (9 bytes); s->c: `[0x05][c:f64 BE][s:f64 BE]` (17 bytes) |
 
 **Wire status:** provisional (see Meta). The token, the frame and the rules
 below can still change before they freeze; an implementer that ships them
@@ -707,19 +793,41 @@ already holds as a no-op. A re-sent `hello` without the token replaces the set
 (3.1), so the server stops answering; a client MUST NOT drop the token from a
 re-sent `hello` while it still probes.
 
-The probe is the exact 19-byte text frame `{"type":"liveness"}`: no other
-field, no whitespace, no escape. A client MUST send it in exactly that form. Any
-other frame whose `type` is `liveness` - one with further fields, or spelled
-differently - is not a probe: the server forwards it to the application message
-handler unchanged (section 1.4) and does not answer it. The same holds for every
-frame from a connection that did not negotiate the token, and the server never
-sends a `liveness` frame to one. A client MUST NOT probe before it holds the
-confirmation for the current connection; like every capability the token is
-connection-scoped (section 2), so a reconnect learns it again.
+A probe is any control-prefixed (`{"type":`, section 1.1) text frame within
+section 1.2's control-frame ceiling whose `type` is `"liveness"` on a connection
+that negotiated `liveness:1`. Two clock-sync forms ride this same `liveness:1`
+capability without introducing a new `hello.caps` token:
 
-The answer is a core control frame, outside established-message admission
-(3.11) and flow control (3.6), and the server keeps no state for it: a probe
-costs one small frame in each direction.
+- **JSON timestamped form.** When a `liveness` probe carries only `type` and a
+  finite numeric `c` (`{"type":"liveness","c":<clientMonoMs>}`), the server
+  answers with `{"type":"liveness","c":<c>,"s":<serverUnixMs>}`, echoing `c`
+  and stamping `s` with the server's Unix time in milliseconds. Bare
+  `{"type":"liveness"}`, or any `liveness` probe carrying a non-finite `c` or
+  unrecognized additive fields, is answered with bare `{"type":"liveness"}`
+  (preserving section 10 forward extensibility).
+- **Binary `0x05` form.** A connection that negotiated `liveness:1` MAY send a
+  9-byte binary clock-sync ping `[0x05][c:f64 BE]` where `c` is a finite
+  IEEE-754 big-endian float64 client monotonic millisecond timestamp. The server
+  answers with a 17-byte binary pong `[0x05][c:f64 BE][s:f64 BE]` echoing `c`
+  and appending the server's Unix time in milliseconds `s` as a big-endian
+  float64. A malformed `0x05` binary frame on a `liveness:1` connection (byte
+  length other than 9 or non-finite `c`) is silently dropped and never reaches
+  the application handler.
+
+Any `liveness`-typed text frame that lacks the section 1.1 `{"type":` prefix,
+any `liveness`-typed text frame on a connection that did not negotiate
+`liveness:1`, and any `0x05` binary frame on a connection that did not negotiate
+`liveness:1`, is not a probe: the server forwards it to the application message
+handler unchanged (section 1.4) and does not answer it. The server never sends a
+`liveness` or `0x05` frame to a connection that did not negotiate the token. A
+client MUST NOT probe before it holds the confirmation for the current
+connection; like every capability the token is connection-scoped (section 2), so
+a reconnect learns it again.
+
+The answer (text or binary `0x05`) is a core control frame, outside
+established-message admission (3.11) and flow control (3.6), bounded by the
+per-connection control-frame egress budget, and the server keeps no state for
+it: a probe costs one small frame in each direction.
 
 The reference client probes a socket that has received nothing for an idle
 window it draws once per connection between 30 and 35 seconds, and drops it
@@ -743,7 +851,7 @@ The carrier for every published event. It has no `type` field - it is identified
 by the presence of `topic` + `event`:
 
 ```
-{"topic":"<string>","event":"<string>","data":<any>,"seq"?:<int>,"j"?:<number>,"id"?:<int|string>}
+{"topic":"<string>","event":"<string>","data":<any>,"seq"?:<int>,"epoch"?:<int>,"j"?:<number>,"id"?:<number|string>}
 ```
 
 - `data` is any JSON value (or `null`).
@@ -751,6 +859,11 @@ by the presence of `topic` + `event`:
   when the publisher disabled sequencing, so a frame without `seq` is the legacy
   shape and is valid. When present it is load-bearing for resume (section 7) and
   for gap detection.
+- `epoch` is an OPTIONAL opaque uint32 (`0..4294967295`) replay generation token
+  paired with `seq`. The server emits it on numbered live frames only for
+  connections that negotiated `seq.epoch:1` (section 5.1) and MUST omit it
+  whenever `seq` is omitted. A client compares `epoch` by equality only and
+  MUST NOT interpret it as an ordered counter or timestamp.
 - `j` is an OPTIONAL de-herd window in milliseconds: a hint that the client
   SHOULD stagger its reaction to this event by a random delay in `[0, j)` to
   avoid a thundering herd. It is a number (floats are legal), not necessarily an
@@ -768,17 +881,17 @@ message handler.
 
 ### 4.1 External-source delivery gaps
 
-An event named `__realtime.gap` without `type`, `seq` or `id` is reserved for a
+An event named `__realtime.gap` without `type`, `seq`, `epoch` or `id` is reserved for a
 server-authored notice that an external change source may have missed events
 for the envelope's exact
 application topic. Its data is `{ "source": "<non-blank identifier>",
 "reason"?: "<string>" }`. `source` identifies the bridge or source, not a user;
 `reason` is optional diagnostic context. Additional data fields are ignored by
 a receiver that does not recognize them. The topic MUST NOT begin with `__`.
-The event carries none of `type`, `seq` or `id`. Its optional `j` is a finite number
+The event carries none of `type`, `seq`, `epoch` or `id`. Its optional `j` is a finite number
 in `[0, 60000]` milliseconds, with the section 4 dispersal meaning.
 A receiver MUST validate this complete shape before treating the envelope as
-a notice. In particular, a frame carrying `type`, `seq` or `id` is application data,
+a notice. In particular, a frame carrying `type`, `seq`, `epoch` or `id` is application data,
 including a `game` fan-out with the same event name, and MUST NOT trigger this
 recovery behavior. A malformed unsequenced notice MUST be ignored.
 
@@ -824,9 +937,11 @@ token guards. There is no per-topic negotiation and no server-driven downgrade
 handshake - capability is connection-level and one-directional (the client
 declares what it can decode; the server honours it or falls back to JSON).
 
-The reference client assembles `caps` as `["batch", "lease", "wire.ingress:1",
-"game.fanout:1", "relay.resync:1", "liveness:1"]` plus every token each registered wire codec
-can decode.
+The reference client assembles `caps` as `["batch", "batch.hoist:1", "lease",
+"wire.ingress:1", "game.fanout:1", "relay.resync:1", "liveness:1",
+"seq.epoch:1", "hello.ok:1", "wire.id.batch:1", "wire.noseq:1"]` plus every
+token each registered wire codec can decode. On the WebTransport reliable
+stream (section 15) it sends the same list without `liveness:1`.
 
 ### 5.1 Capability registry
 
@@ -837,24 +952,33 @@ token here.
 | Token | Binary | schema version | Gates |
 |---|---|---|---|
 | `batch` | no | n/a | Server may coalesce multiple events into one `batch` frame. |
+| `batch.hoist:1` | no | n/a | Top-level `topic` (and optional `event`) hoisting on `batch` frames (section 3.3); effective alongside `batch`. |
 | `lease` | no | n/a | Credit-based flow control (`lease` / `request-n`, section 3.6). |
+| `hello.ok:1` | no | n/a | Coalesces post-`hello` control confirmations into one `hello-ok` frame carrying Unix-ms timestamp `t` and `unsubscribeBatch: true` (section 3.1). |
+| `wire.id.batch:1` | no | n/a | Enables prefix-compressed `wire-id-batch` announcements and `wire-id-retire` id evictions (section 3.4). |
+| `wire.noseq:1` | yes | n/a | `0x03` frames whose `schemaVersion` bit 7 omits a zero `seq` varint (section 6.1): the server sends that layout only to this connection, and the client sends it on ingress only after `hello-ok` carried `noSeq: true` (section 6.5). |
 | `cursor.protocol:2` | yes | 1 | Binary cursor wire, full-string keys (stateless). The GATING token for the whole cursor family: without it no cursor binary is sent at all. |
 | `cursor.protocol:3` | yes | 2 | Binary cursor wire, per-connection short-id dictionary. Effective only alongside `cursor.protocol:2`; advertised alone it has no effect (no cursor binary is sent). |
 | `cursor.protocol:4` | yes | 3 | Binary cursor wire, time-stamped short-id dictionary. Effective only alongside `cursor.protocol:2` AND `cursor.protocol:3`; without `:3` it has no effect (the connection falls back to the schema-version-1 full-string encode). |
 | `cursor.protocol:5` | yes | 4 | Binary cursor wire, time-stamped short-id dictionary with temporally-streamed positions: each cursor's position is bit-packed against its own previous sample, and the streamed value is the float32-narrowed position, so the decoded value is identical to the schema-version-3 wire's. Effective only alongside `cursor.protocol:2` AND `:3` AND `:4`; without the full ladder the connection stays on its highest complete rung. |
 | `presence.protocol:1` | yes | 1 | Binary presence roster wire. |
+| `presence.protocol:2` | yes | 2 | Binary presence wire that also carries a diff's field-level `updates` as a binary op. Effective only alongside `presence.protocol:1`. |
 | `crdt.protocol:1` | yes | 1 | Binary CRDT update wire (opaque bytes; JSON fallback when absent). |
 | `smooth.protocol:1` | yes | 1 | Binary smoothed-entity state wire (server to client). |
+| `smooth.protocol:2` | yes | 2 | Binary smoothed-entity state wire, revision 2 (server to client). |
+| `cellsnap.protocol:1` | yes | 1 | Binary spatial cell-snapshot state wire (server to client). |
+| `cellsnap.protocol:2` | yes | 2 | Binary spatial cell-snapshot state wire, revision 2 (server to client). |
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
 | `game.fanout:1` | yes | 1 | Server-to-client compact binary fan-out of the `game` lane (section 6.7); the egress mirror of the `game:1` ingress twin. Independent of `wire.ingress:1`. |
 | `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost relayed frames for a topic the connection subscribes. |
 | `liveness:1` | no | n/a | Application-level liveness (section 3.12): the server confirms the token right after `hello` and answers each client `liveness` frame in kind. |
+| `seq.epoch:1` | yes | n/a | Replay generation tokens on numbered live frames: the server carries `epoch` on sequenced JSON data-event envelopes (section 4) and uses the `0x04` binary frame layout for sequenced egress binary frames (section 6.1). |
 
 Rules:
 
 1. **Per-feature, versioned tokens.** Each binary plugin owns its token and
    versions it independently. A future incompatible schema ships as a new token
-   version (for example a hypothetical `presence.protocol:2`); a client that does
+   version (for example `presence.protocol:2`); a client that does
    not know it simply never advertises it and keeps the version it knows, or JSON.
 2. **The schema version is the fine gate within a token.** It is the second byte
    of every `0x03` frame (section 6). The cursor family shares one gating token
@@ -866,6 +990,20 @@ Rules:
 4. **Absence is JSON.** Old client, old server, or a missing token all converge on
    the same JSON path.
 
+### 5.1b Ingress kind registry
+
+`ingress-bind` frames (section 3.8) bind a client-allocated ingress id to a
+versioned `kind` token on connections that negotiated `wire.ingress:1`. This
+table is the formal registry of core and plugin ingress kinds:
+
+| Kind | schema version | Target | Payload / meaning |
+|---|---|---|---|
+| `smooth.command:1` | 1 | `{topic}` | Smoothed-entity command batch: `[count:varint]` followed by `[idDelta:varint][cmd:wire-value]` entries (section 6.5). |
+| `smooth.command:2` | 2 | `{topic}` | Smoothed-entity command batch, revision 2: compact schema-version-2 binary command encoding (section 6.5). |
+| `game:1` | omitted | none (derived from publish grant) | Client-driven relay binary twin: single `wire-value` array `[event, data]` or `[event, data, id]` (section 6.6). |
+| `cursor.move:1` | 1 | `{topic}` | Binary cursor-movement ingress frame bound to a cursor topic (section 6.5). |
+| `crdt.update:1` | 1 | `{topic}` | Binary CRDT update ingress frame bound to a CRDT document topic: `[mountId:varint]` followed by the raw update bytes (section 6.5). |
+
 ### 5.2 Not capability tokens
 
 Three mechanisms look like they might be tokens but are not, and a client MUST
@@ -875,9 +1013,11 @@ NOT advertise them:
   capability. It is always available; a server that predates resume-on-subscribe
   simply ignores the `recover` field and the client degrades to a plain
   resubscribe (section 7).
-- **Resume epochs** are not negotiated. They travel as the optional
+- **Resume epochs** on control frames are not negotiated. They travel as the optional
   `lastSeenEpochs` field of the `resume` frame and the `epoch` field of the
-  `subscribed` ack (section 7). There is no `resume.epoch` token.
+  `subscribed` ack (section 7). There is no `resume.epoch` token. Carrying
+  replay generation tokens on numbered live frames is separately negotiated by
+  `seq.epoch:1` (section 5.1).
 - **Cursor viewport** culling is not negotiated. The `cursor-viewport` ingress
   frame (section 8) is plain JSON, gated only by topic membership; there is no
   `cursor.viewport` token. Viewport culling is a server-side option, transparent
@@ -885,52 +1025,90 @@ NOT advertise them:
 
 ---
 
-## 6. The binary topic frame (`0x03`)
+## 6. The binary topic frame (`0x03` and `0x04`)
 
-A single optional binary frame type carries codec-encoded payloads. It is the
-only non-JSON wire shape. In the egress (server-to-client) direction it carries a
-capability-negotiated topic payload (sections 6.1-6.4). In the ingress
-(client-to-server) direction it carries a bound input payload (section 6.5), and
+A binary frame family carries codec-encoded payloads. It is the
+only non-JSON wire shape. In the egress (server-to-client) direction `0x03` carries a
+capability-negotiated topic payload (sections 6.1-6.4), and `0x04` carries the
+same sequenced topic payload paired with its replay generation `epoch` when the
+connection negotiated `seq.epoch:1`. In the ingress
+(client-to-server) direction `0x03` carries a bound input payload (section 6.5), and
 ONLY when `wire.ingress:1` was negotiated; a client MUST NOT emit a `0x03` frame
 otherwise (client-originated binary without an ingress binding is application
-payload).
+payload), and MUST NOT emit `0x04` in the ingress direction.
 
 ### 6.1 Layout
 
 ```
 [0x03][schemaVersion:u8][topicId:varint][seq:varint][payload ...]
+[0x03][schemaVersion|0x80:u8][topicId:varint][payload ...]           (seq == 0, wire.noseq:1)
+[0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload ...]
 ```
 
-- `0x03` - the demux byte (one octet).
-- `schemaVersion` - one unsigned byte; the fine gate within a capability token
-  (section 5). A client rejects a version its codec does not implement.
+- `0x03` - the base demux byte (one octet), used for all ingress binary frames,
+  all unsequenced egress binary frames (`seq == 0`), and all egress binary
+  frames to connections that did not negotiate `seq.epoch:1`.
+- `0x04` - the generation-tagged egress demux byte (one octet), emitted ONLY by
+  the server to connections that negotiated `seq.epoch:1` and ONLY when
+  `seq >= 1`. A receiver MUST reject a `0x04` frame whose `schemaVersion` byte
+  has bit 7 (`0x80`) set, whose `seq` is `0`, or whose `epoch` exceeds
+  `4294967295` (uint32).
+- `schemaVersion` - one unsigned byte. Bits 0-6 (`0x7f`) carry the 7-bit plugin
+  codec schema version (`0..127`), the fine gate within a capability token
+  (section 5). Bit 7 (`0x80`, `WIRE_FLAG_NO_SEQ`) is a flag on `0x03` frames:
+  when set, the `seq` varint is omitted from the wire header and decodes as
+  `seq == 0`; when clear, the `seq` varint is present, including an explicit
+  `0x00`. A receiver that negotiated `wire.noseq:1` accepts both forms. The
+  layout is negotiated because a receiver without the token reads the `seq`
+  varint unconditionally: a server sets bit 7 and omits a zero `seq` only on a
+  frame to a connection that advertised `wire.noseq:1`, and SHOULD do so there;
+  every other connection gets the explicit `0x00`. A frame shared byte for byte
+  by several connections (a shared cohort, section 6.2) uses bit 7 only when
+  every one of them may receive it. The client direction is section 6.5. Bit 7
+  MUST be clear on `0x04` frames. A client rejects a schema version its codec
+  does not implement.
 - `topicId` - the numeric topic id (egress) or ingress id (section 6.5),
   announced by a `wire-id` frame (section 3.4, 6.2) at or before the first `0x03`
-  frame that uses it. See section 6.2 for the id value range.
+  or `0x04` frame that uses it. See section 6.2 for the id value range.
 - `seq` - the per-topic monotonic sequence number (the same value the JSON
-  envelope carries in `seq`). It is `0` in two cases: the publisher disabled
-  sequencing for the topic, OR the frame is a single-target send that lies
-  outside the topic's sequence space. A client MUST NOT treat a `0` seq as a
-  meaningful position.
+  envelope carries in `seq`). On `0x03` it is `0` (omitted via bit 7 `0x80`
+  where the layout was negotiated) in three cases: the publisher disabled sequencing for the topic, the frame is
+  a single-target send that lies outside the topic's sequence space, or the
+  frame is an ingress frame (section 6.5). A client MUST NOT treat a `0` seq as
+  a meaningful position. On `0x04`, `seq` MUST be at least `1`.
+- `epoch` (`0x04` only) - the opaque uint32 replay generation token for this
+  numbered frame, encoded as an unsigned LEB128 varint.
 - `payload` - opaque codec bytes; the framework does not inspect them. Their
   layout is the plugin codec's own contract.
 
+A separate binary leading byte `0x05` is assigned to provisional `liveness:1`
+clock-sync ping/pong frames (section 3.12): `[0x05][c:f64 BE]` (9 bytes, c->s)
+and `[0x05][c:f64 BE][s:f64 BE]` (17 bytes, s->c). It carries no `schemaVersion`,
+`topicId`, or `seq`.
+
 ### 6.2 Topic-id binding and id range
 
-A `0x03` frame carries a numeric `topicId`, never a topic name. `topicId` is an
-unsigned integer up to 2^53-1. A client MUST decode and store it as such (the
-varint decode of section 6.3 uses division, not 32-bit shifts, for this reason):
+A `0x03` or `0x04` frame carries a numeric `topicId`, never a topic name.
+`topicId` is an unsigned integer up to 2^53-1. A client MUST decode and store it
+as such (the varint decode of section 6.3 uses division, not 32-bit shifts, for
+this reason), and resolves any `topicId` strictly through the `wire-id` mappings
+it has recorded rather than assuming a fixed numeric range. The reference server
+partitions its two monotonic id spaces by parity so they remain provably
+disjoint across `1..2^53 - 1` without widening headers:
 
-- **Per-connection ids start at 1.** The server allocates one lazily, on the
+- **Per-connection ids are positive even integers starting at 2 (`2, 4, 6, ...`).**
+  `0` is never allocated because section 14.6 reserves it for the WebTransport
+  datagram implicit room binding. The server allocates an even id lazily, on the
   first binary frame it sends for a topic to a given connection, and announces it
   in a `wire-id` frame on the same ordered socket immediately before that first
   binary frame. The binding resets on reconnect.
-- **Shared (cohort) fan-out ids are large.** A topic promoted to shared fan-out
-  (a cohort of connections receiving one server-encoded frame) announces a
-  SERVER-WIDE id allocated from 2^32 upward - so ids at or above 4294967296 occur
-  in normal operation. A client that stores topic ids in a 32-bit integer, or
-  decodes the varint with 32-bit shifts, WILL break the moment a deployment uses
-  a shared codec.
+- **Shared (cohort) fan-out ids are positive odd integers starting at 1 (`1, 3, 5, ...`).**
+  A topic promoted to shared fan-out (a cohort of connections receiving one
+  server-encoded frame) announces a SERVER-WIDE odd id, keeping the first 64
+  shared topics in a 1-byte varint (`1..127`) and up to 8,192 in 2 bytes. Older
+  servers allocated shared ids from 2^32 upward (4294967296 and above), and a
+  long-lived monotonic counter can exceed 32 bits, so a client MUST still decode
+  and store any `topicId` up to 2^53-1 without 32-bit truncation.
 
 A shared-fan-out `wire-id` is announced at COHORT-JOIN time - at subscribe for
 a topic already promoted to shared fan-out, or at the topic's FIRST shared
@@ -945,15 +1123,109 @@ record every `wire-id` mapping on arrival.
 
 The framework helpers a plugin codec builds on:
 
-- **varint** - unsigned LEB128: 7 data bits per byte, least-significant byte
-  first, continuation bit `0x80` set on every byte but the last. A decoder MUST
-  advance the accumulated value by multiplication/division (or 64-bit-safe math),
-  NOT a 32-bit shift, so values above 2^32 (section 6.2) round-trip exactly and a
-  sequence number is never truncated.
+- **varint** - canonical unsigned LEB128 carrying an unsigned safe integer in
+  `0..2^53 - 1` (`9007199254740991`): 7 data bits per byte, least-significant
+  byte first, continuation bit `0x80` set on every byte but the last. Because
+  values above `2^53 - 1` cannot be represented, a canonical varint is at most
+  8 bytes long, with byte index 7 (the 8th byte) carrying at most 4 payload bits
+  (`<= 0x0f`, continuation bit clear). Senders MUST emit the minimal canonical
+  form. Decoders MUST advance the accumulated value by multiplication/division
+  (or 64-bit-safe math), NOT a 32-bit shift, so values above 2^32 (section 6.2)
+  round-trip exactly and a sequence number is never truncated, and MUST reject
+  varints exceeding 8 bytes, values exceeding `2^53 - 1` (8th byte `> 0x0f`),
+  and non-canonical overlong encodings (a multi-byte varint whose trailing byte
+  is `0x00`).
 - **f32** - 4-byte big-endian IEEE-754 single precision.
 - **f64** - 8-byte big-endian IEEE-754 double precision.
 - **str** - a varint byte-length prefix followed by that many UTF-8 bytes (not
   null-terminated).
+- **Per-connection key dictionaries (stateful codecs)** - stateful binary codecs
+  (such as `cursor.protocol:3`+ and `smooth.protocol:1`) intern repeated key and
+  field-name strings into per-connection short-id dictionaries (`v == 0`
+  `KEY-ASSIGN` binding `id -> key`, `v == 1` `INLINE` key without binding,
+  `v >= 2` `REF` resolving `id = v - 2`). Each dictionary id space is bounded to
+  at most **65,536** entries (`0..65535`). Decoders MUST reject any `KEY-ASSIGN`
+  whose `id` is `>= 65536` or that would grow the dictionary past 65,536
+  entries. Re-assigning an existing `id` evicts the previously bound key; any
+  associated per-key codec state (such as cursor value-stream slots or smooth
+  delta state) MUST be evicted or bounded to the same 65,536-entry cap so
+  neither `KEY-ASSIGN` nor `INLINE` key floods can grow decoder memory
+  unboundedly.
+
+#### 6.3.1 Generic compact value codec (`wire-value`) (normative)
+
+The schema-free compact value codec used by `smooth.command:1` (section 6.5),
+`game:1` (section 6.6), `game.fanout:1` (section 6.7), and compact literal
+fields in `smooth.protocol:1` encodes the JSON value space plus raw byte slices
+as a self-describing `[tag:u8][payload...]` stream. On JSON values, an encode
+followed by a decode MUST match `JSON.stringify` / `JSON.parse` round-trip
+semantics:
+
+| Tag byte(s) | Name | Payload | Decoded value / notes |
+| --- | --- | --- | --- |
+| `0x00` | `TAG_NULL` | none | `null` (also encodes `undefined`, non-finite numbers, and unsupported JS scalars) |
+| `0x01` | `TAG_FALSE` | none | `false` |
+| `0x02` | `TAG_TRUE` | none | `true` |
+| `0x03` | `TAG_INT` | `[zigzag:varint]` | Signed integer in `[-2^52, 2^52 - 1]`: `v >= 0 ? v * 2 : v * -2 - 1`; decode `(u % 2 === 0) ? u / 2 : -(u + 1) / 2` |
+| `0x04` | `TAG_FLOAT` | `[f64]` (8-byte BE) | Finite IEEE-754 double; decoders MUST reject `NaN` and `+/-Infinity` |
+| `0x05` | `TAG_STRING` | `[str]` (`[len:varint][utf8]`) | UTF-8 string |
+| `0x06` | `TAG_ARRAY` | `[count:varint][value...]` | Array of `count` nested `wire-value` elements |
+| `0x07` | `TAG_OBJECT` | `[count:varint]([key:str][value])...` | Plain object; each key is a raw `str` primitive (not tagged) |
+| `0x08` | `TAG_BYTES` | `[len:varint][raw bytes]` | Raw byte slice of `len` bytes (`len <= 1048576`); decoders return an owned copy |
+| `0x09` | `TAG_F32` | `[f32]` (4-byte BE) | Finite IEEE-754 single; decoders MUST reject `NaN` and `+/-Infinity` |
+| `0x0A..0x3F` | reserved | - | Unassigned; decoders MUST reject with a decode error |
+| `0x40..0x5F` | `INLINE_STR` | `[utf8]` (`tag & 0x1f` bytes) | UTF-8 string of `0..31` UTF-8 bytes |
+| `0x60..0x6F` | `INLINE_ARR` | `[value...]` (`tag & 0x0f` items) | Array of `0..15` nested `wire-value` elements |
+| `0x70..0x7F` | reserved | - | Unassigned; decoders MUST reject with a decode error |
+| `0x80..0xFF` | `INLINE_INT` | none | Signed integer `tag - 0xA0` (`-32..95`; `0x80` = `-32`, `0xA0` = `0`, `0xFF` = `95`) |
+
+Encoder selection rules:
+
+- **Integers** - a finite integer `v` in `[-32, 95]` encodes as the single-byte
+  `INLINE_INT` tag `v + 0xA0` (`-0` maps to `0xA0` and decodes as `0`, matching
+  JSON). Any other integer in `[-2^52, 2^52 - 1]` encodes as `TAG_INT` with an
+  unsigned LEB128 zigzag varint.
+- **Floating-point and wider numbers** - any other finite number encodes as
+  `TAG_F32` when single-precision round-trips losslessly (`Math.fround(v) === v`),
+  and as `TAG_FLOAT` (`f64`) otherwise. Non-finite numbers (`NaN`, `+/-Infinity`)
+  encode as `TAG_NULL`.
+- **Strings** - encoders compute the UTF-8 byte length (NOT UTF-16 code unit
+  count). Strings of `0..31` UTF-8 bytes encode as `INLINE_STR` (`0x40 | byteLength`)
+  followed by the UTF-8 bytes; longer strings encode as `TAG_STRING` followed by
+  a varint byte length and the UTF-8 bytes.
+- **Byte slices** - raw byte buffers (`Uint8Array`) encode as `TAG_BYTES`
+  followed by `[len:varint][raw bytes]`. Encoders MUST reject slices longer than
+  `1048576` bytes (1 MiB).
+- **Arrays** - arrays of `0..15` elements encode as `INLINE_ARR` (`0x60 | count`)
+  followed by the encoded elements; longer arrays encode as `TAG_ARRAY` followed
+  by `[count:varint]` and the encoded elements.
+- **Objects** - plain objects omit own-enumerable keys whose value is
+  `undefined`, a function, or a symbol (matching `JSON.stringify`), then emit
+  `TAG_OBJECT`, `[keptCount:varint]`, and each `[key:str][value]` pair.
+
+Decoder requirements and resource bounds:
+
+- **Backward compatibility** - decoders MUST accept both the compact inline tags
+  (`INLINE_INT`, `INLINE_STR`, `INLINE_ARR`) and the long-form tags (`TAG_INT`,
+  `TAG_STRING`, `TAG_ARRAY`) for every value, regardless of magnitude or length.
+- **Unassigned tags and non-finite floats** - decoders MUST reject any byte in
+  `0x0A..0x3F` or `0x70..0x7F`, any `TAG_INT` varint exceeding `2^53 - 1`, and
+  any `TAG_F32` or `TAG_FLOAT` payload decoding to `NaN` or `+/-Infinity`.
+- **Container and byte-slice bounds** - decoders MUST enforce at most **64**
+  nested containers, at most **65,536** value nodes across a frame (counting
+  roots, containers, and element/property values; object keys are raw `str`
+  primitives outside the node count), and at most **1,048,576** bytes (`1 MiB`)
+  for any single `TAG_BYTES` slice. Before allocating a container (`TAG_ARRAY`,
+  `INLINE_ARR`, or `TAG_OBJECT`), the decoder MUST verify that the nesting depth
+  is below 64, that `count` fits in the remaining frame bytes (at least 1 byte
+  per array element and 2 bytes per object pair), and that `count` fits in the
+  remaining per-frame node budget. Before copying a `TAG_BYTES` slice, the
+  decoder MUST verify that `len <= 1048576` and `len` does not exceed the
+  remaining frame bytes, and MUST return an owned copy so decoded values do not
+  pin the incoming frame buffer.
+- **Prototype safety** - a `"__proto__"` object key MUST be defined as an own
+  enumerable data property on the decoded object (matching `JSON.parse`), never
+  invoking a prototype setter.
 
 ### 6.4 Backward compatibility and degradation
 
@@ -964,10 +1236,12 @@ are interchangeable at the topic level; a deployment can serve binary and JSON
 subscribers of the same topic simultaneously.
 
 Binary delivery for a capability MAY cease permanently mid-connection. If a
-`wire-id` announce or a stateful binary frame is dropped under backpressure, the
-server can no longer trust that connection's decoder state for that capability, so
-it degrades that capability to JSON for the rest of the connection (it recovers on
-reconnect). Therefore **a client MUST accept the JSON data-event form of any
+`wire-id` announce or a stateful binary frame is dropped under backpressure, or a
+stateful codec fails while encoding against that connection's state, the server
+can no longer trust that connection's decoder state for that capability, so it
+degrades that capability to JSON for the rest of the connection (it recovers on
+reconnect). A server MAY also send any single frame as JSON, for example when a
+stateless codec cannot encode that value. Therefore **a client MUST accept the JSON data-event form of any
 topic at any time, even after it has received `0x03` frames for that topic.** A
 client that treats the first binary frame for a topic as a commitment to binary
 will break.
@@ -980,14 +1254,20 @@ off the JSON control envelope (and off the per-frame `JSON.parse` it costs). The
 layout is identical:
 
 ```
-[0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]
+[0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]  (explicit seq)
+[0x03][schemaVersion|0x80:u8][ingressId:varint][payload ...]         (seq omitted, after hello-ok noSeq)
 ```
 
 The only reinterpretation is the id slot: it carries a client-allocated *ingress
 id*, bound to a destination by an `ingress-bind` frame (section 3.8) and confirmed
-by `ingress-bound` before the first `0x03` ingress frame. `schemaVersion` selects
-the destination codec's payload revision; `seq` is a per-binding monotonic counter
-(`0` allowed); `payload` is the consumer's encoded value, opaque to the framework.
+by `ingress-bound` before the first `0x03` ingress frame. `schemaVersion` (bits
+0-6) selects the destination codec's payload revision; `payload` is the
+consumer's encoded value, opaque to the framework. The reference client sends
+`seq` `0`. It sets bit 7 (`0x80`, section 6.1) and omits that `seq` varint only
+after the server's `hello-ok` carried `noSeq: true` in answer to its
+`wire.noseq:1` (section 3.1); a server that never says so gets the explicit
+`seq`, which every server parses. A server that confirms `noSeq` accepts both
+forms.
 
 The ingress id space is client-allocated and per-connection (starting at 1), fully
 separate from the server-allocated topic-id space of the egress direction, so the
@@ -1001,10 +1281,13 @@ interchangeable and a deployment can serve both on the same destination.
 The first consumer is the smoothed-entity command channel (`smooth.command:1`): a
 flush batch of `{id, cmd}` commands encodes as `[count:varint]` then, per command,
 `[idDelta:varint][cmd]`, where `cmd` is encoded with the generic compact value
-codec (a tagged encoding of the JSON value space - null, boolean, integer as a
-zigzag varint, other numbers as f64, string, array, object - matching a
-`JSON.stringify`/`JSON.parse` round trip exactly). The decoded batch is identical
-to what the JSON path delivers. The adapter accepts up to 64 nested containers
+codec (`wire-value`, section 6.3.1 - matching a `JSON.stringify`/`JSON.parse`
+round trip on the JSON value space). The decoded batch is identical
+to what the JSON path delivers. On either path, command ids must increase
+per binding: the reference authority drops a command whose id is not above
+the last id it accepted for that binding, and a rebind of the entity to a new
+connection starts a fresh id sequence. A client that resends recent commands
+for loss tolerance relies on this to have each applied once. The adapter accepts up to 64 nested containers
 and 65,536 compact values per frame, counting roots, containers and their
 values. Object keys are length-prefixed strings outside the node count.
 Declared child counts must fit the remaining bytes before a container is
@@ -1022,7 +1305,8 @@ registered as the ingress kind **`game:1`** - it introduces no new leading byte
 and no new framing:
 
 ```
-[0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]
+[0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]  (explicit seq)
+[0x03][schemaVersion|0x80:u8][ingressId:varint][payload ...]         (seq omitted, after hello-ok noSeq)
 ```
 
 - The client `ingress-bind`s an id to kind `game:1` with **no `target`** (the
@@ -1033,15 +1317,16 @@ and no new framing:
   generic codec the `smooth.command:1` kind also uses, so the ingress seam stays
   one codec table): the array `[event, data]`, or `[event, data, id]` when the
   client supplied an input id. A decoded non-array, or a `game`-with-no-grant, is a
-  denial (below), never a crash. The frame's `seq` slot is the per-binding ingress
-  counter (section 6.5); the authoritative ROOM seq is the one the server stamps on
-  fan-out, as in the JSON lane.
+  denial (below), never a crash. The frame's `seq` slot carries `0`, or is
+  omitted via bit 7 (`0x80`) under the negotiation of section 6.5; the
+  authoritative ROOM seq is the one the server stamps on fan-out, as in the
+  JSON lane.
 - Decode routes to the same server primitive the JSON lane calls
   (`platform.publishGame(ws, grant, event, data, id)`), so the fan-out is
   byte-identical to the JSON lane's fan-out: the JSON lane is the conformance
   ORACLE and the binary twin produces the identical room delivery.
-- A grantless connection, or a non-string `event`, is answered `game-denied`
-  (`FORBIDDEN` / `INVALID`) exactly as the JSON lane (the gate is on the grant, not
+- A grantless connection, or an `event` that is not a valid name, is answered
+  `game-denied` (`FORBIDDEN` / `INVALID`) exactly as the JSON lane (the gate is on the grant, not
   the transport). A client uses the JSON `game` frame whenever it has not
   negotiated binary ingress; the two are interchangeable on the same grant.
 
@@ -1110,6 +1395,7 @@ shared `0x03` ingress transport (section 6.5), registered as ingress kind
 
 ```
 [0x03][schemaVersion:u8][ingressId:varint][seq:varint][x:f64][y:f64]
+[0x03][schemaVersion|0x80:u8][ingressId:varint][x:f64][y:f64]   (after hello-ok noSeq)
 ```
 
 - The client `ingress-bind`s a per-connection id to kind `cursor.move:1` with
@@ -1119,7 +1405,8 @@ shared `0x03` ingress transport (section 6.5), registered as ingress kind
 - `schemaVersion` is `1`. `payload` is exactly 16 bytes: two big-endian
   IEEE-754 `f64` values (`x` then `y`, section 6.3), preserving finite JS
   numbers bit-for-bit without float32 narrowing (20 bytes total on the wire
-  when `ingressId` and `seq` fit in one varint byte each).
+  when `ingressId` fits in one varint byte, or 19 bytes once `seq` is omitted
+  via bit 7 `0x80` under the negotiation of section 6.5).
 - A frame with an unknown `schemaVersion`, byte length other than 16, or a
   non-finite decoded float (`NaN` or `Infinity`) is dropped.
 - A valid frame decodes to the logical message
@@ -1149,9 +1436,10 @@ is a per-topic `(offset, epoch)` pair:
 - **epoch** - the sequence-space generation for a topic. The server reports the
   current epoch in the `subscribed` ack; the client tracks it and reports it back
   per topic (in `recover.epoch`, or in the optional `resume.lastSeenEpochs`). An
-  epoch is an OPAQUE generation stamp (wall-clock ms in the single-process
-  default; backend-defined otherwise). **Epochs compare by EQUALITY ONLY** - a
-  client MUST NOT infer ordering from epoch values.
+  epoch is an OPAQUE generation token, never a timestamp (a random 32-bit
+  integer latched once per process in the single-process default;
+  backend-defined otherwise). **Epochs compare by EQUALITY ONLY** - a client
+  MUST NOT infer ordering, age or time from epoch values.
 
 Two mechanisms carry the same `(offset, epoch)` recovery, and both drive the
 identical per-topic gap-fill:
@@ -1201,6 +1489,18 @@ offset as described in section 8.1. If the connection ends before the answer,
 the next recovery uses the saved offset, so live traffic cannot skip an
 unreceived gap-fill. Match acknowledgements to the outstanding request's
 reference and topic when the request carries a reference.
+
+When `seq.epoch:1` is negotiated, every numbered live frame carries its replay
+generation token (`epoch` on JSON data-event envelopes and on `0x04` binary
+frames). A client pairs each saved `seq` cursor with the `epoch` that authored
+it and compares epochs by equality only. Once a generation is established by a
+`subscribed` ack, `rehydrate`, or generation-tagged live frame, any frame
+carrying a different `epoch` - and any un-epoched frame on a topic that has
+observed generation-tagged frames - is fenced and MUST NOT advance or overwrite
+the saved cursor until a `subscribed` ack or `rehydrate` announces a
+replacement generation. Frames whose `epoch` matches the active generation
+advance the cursor normally without being disturbed by delayed frames from
+another generation.
 
 Some topic classes (cursors, for example) carry `seq` for uniformity and gap
 *detection* but are not recoverable: a gap triggers a fresh snapshot, not a
@@ -1343,8 +1643,12 @@ author can ignore all of it:
 - There is no wire version number, by design: the capability tokens ARE the
   versioning (appendix D). A client and server negotiate feature by feature.
 - A zero-`hello`, JSON-only client is a fully supported first-class client.
-- This document is revision 1, frozen for the 0.6.x line (see Meta). The shapes
-  above are stable; only additive changes land within revision 1.
+- This document is revision 1, which freezes for the 0.6.x line with the 0.6.0
+  release (see Meta). From then on the shapes above are stable and only additive
+  changes land within revision 1.
+- Application close codes this protocol gives a meaning form a registry
+  (appendix C.7). Its rows are additive within a revision: a peer that does not
+  know a code treats it as any other close of that code.
 
 ---
 
@@ -1571,7 +1875,9 @@ The datagram carriage carries the `game` lane and nothing else. It carries no
 compact `game` fan-out. Membership comes from CONNECT acceptance and its
 carriage capabilities come only from section 14.7. A combined session may
 carry all of those reliable frames on section 15's stream; they never appear
-as datagrams.
+as datagrams. Section 14.8 is the additive exception for multiplexed
+loss-tolerant payloads when `lantean.dgram:1` is negotiated alongside
+`lantean.reliable:1`.
 Liveness is the QUIC transport's own idle/keepalive machinery; the ping
 expectations of section 1.3 do not apply. WebTransport STREAMS are reserved:
 a session that did not declare `lantean.reliable:1` at CONNECT MUST NOT open
@@ -1655,12 +1961,114 @@ The registered CONNECT tokens are:
 |---|---|
 | `game.fanout:1` | Compact server-to-client datagram fan-out (14.6); absence falls back to JSON datagrams. |
 | `lantean.reliable:1` | Permission to open the one reliable bidirectional stream defined by section 15. |
+| `lantean.dgram:1` | Multiplexed non-zero-id `0x03`/`0x04` datagrams paired with `lantean.reliable:1` (14.8; provisional). |
 
 CONNECT declarations gate only WebTransport carriage. They do not populate the
 reliable lane's `hello.caps`: after the stream opens, `hello` still negotiates
 `batch`, `lease`, and binary codec tokens exactly as section 5 specifies.
 This separation prevents a CONNECT routing intermediary from silently enabling
 an inner codec the endpoint never advertised.
+
+`lantean-cap` is transport-owned carriage metadata. Servers and intermediaries
+that expose the CONNECT request's query parameters to application routing or
+authentication hooks SHOULD strip `lantean-cap` parameters from application
+query views, while clients appending `lantean-cap` to an already-signed URL
+preserve existing query bytes untouched.
+
+### 14.8 Multiplexed datagrams (the `lantean.dgram:1` carriage)
+
+**Wire status: provisional.** The carriage is additive within revision 1 (see
+Meta): its framing, eligibility rules, and negotiation details can still change
+before they freeze, and an implementer that ships it tracks this line.
+
+Sections 14.1-14.6 bind one implicit CONNECT-scoped `game` room to id `0`.
+This section defines an optional hybrid carriage that pairs QUIC datagrams with
+section 15's reliable bidirectional stream on the same WebTransport session so
+stream-bound, loss-tolerant binary payloads can travel as unreliable datagrams
+without head-of-line blocking, while control, recovery, and stateful traffic
+remain on the reliable stream.
+
+- **Negotiation and pairing.** A client declares this carriage at CONNECT via
+  section 14.7's query carrier (`?lantean-cap=lantean.dgram%3A1`);
+  `lantean.dgram:1` MUST NOT appear in `hello.caps`, which continues to
+  negotiate inner codecs and protocol features solely on the section 15 stream.
+  `lantean.dgram:1` is effective ONLY when `lantean.reliable:1` is also
+  declared at CONNECT on the same session. Declared alone without
+  `lantean.reliable:1`, it has no reliable control plane to bind non-zero ids
+  and grants no multiplexed datagram carriage (the session stays on sections
+  14.1-14.6 unchanged).
+- **Datagram framing (no new leading byte).** Multiplexed datagrams reuse the
+  existing `0x03` and `0x04` binary header layouts of sections 6.1 and 6.5
+  without introducing any new leading byte:
+
+  ```
+  c->s: [0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]
+  c->s: [0x03][schemaVersion|0x80:u8][ingressId:varint][payload ...]   (seq == 0)
+  s->c: [0x03][schemaVersion:u8][topicId:varint][seq:varint][payload ...]
+  s->c: [0x03][schemaVersion|0x80:u8][topicId:varint][payload ...]     (seq == 0)
+  s->c: [0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload ...]
+  ```
+
+  - **Client -> Server (ingress):** carries `[0x03]` with `ingressId >= 1`
+    bound via `ingress-bind` and confirmed by `ingress-bound` (sections 3.8,
+    6.5) on the session's section 15 reliable stream (requiring `wire.ingress:1`
+    in `hello.caps`). `ingressId` `0` stays exclusively reserved for section
+    14.2's implicit `game:1` room binding. A client MUST NOT send `0x04` in the
+    ingress direction (section 6).
+  - **Server -> Client (egress):** carries `[0x03]` with `topicId >= 1`
+    announced via `wire-id` (sections 3.4, 6.2) on the session's section 15
+    reliable stream, or `[0x04]` when `seq.epoch:1` was negotiated in
+    `hello.caps` and `seq >= 1` (section 6.1), carrying the opaque uint32
+    replay generation `epoch` (`0..4294967295`; compared by equality only and
+    never a timestamp). `topicId` `0` stays exclusively reserved for section
+    14.6's implicit `game.fanout:1` room binding.
+  - Direction disambiguates ingress (`ingressId`) from egress (`topicId`), and
+    id `0` versus `id >= 1` separates section 14's implicit single-room lane
+    from section 14.8's stream-bound multiplexed datagrams.
+- **Stateless/self-contained eligibility.** Unreliable QUIC datagrams MAY be
+  lost, duplicated, or reordered without transport recovery. Stateful
+  cross-frame codecs - any codec relying on per-connection dictionaries or
+  inter-frame delta state - MUST NOT ride `lantean.dgram:1`. Only
+  self-contained, loss-tolerant payloads (for example stateless cell snapshots,
+  self-contained absolute or redundant-tail command batches, stateless cursor
+  frames, or stateless `game` frames) MAY ride `lantean.dgram:1`. Control
+  frames (`welcome`, `hello`, `hello-ok`, `subscribe`, `subscribe-batch`,
+  `unsubscribe`, `unsubscribe-batch`, `subscribed`, `subscribe-denied`,
+  `wire-id`, `wire-id-batch`, `wire-id-retire`, `ingress-ok`, `ingress-bind`,
+  `ingress-bound`, `ingress-refused`, `resume`, `resumed`, `batch`, `lease`,
+  `lease-ok`, `request-n`, `request`, `reply`, `error`, `reconnect`,
+  `message-overloaded`, `liveness`, and section 15.4 close records) MUST remain
+  on the section 15 reliable stream and MUST NOT be sent as datagrams.
+- **MTU bound, fallback, and fault isolation.** Each QUIC datagram carries
+  exactly one logical frame; this carriage defines no application-layer
+  fragmentation. Applications SHOULD keep datagram-eligible payloads
+  comfortably under a conservative path MTU (~1,200 bytes total / ~1 KB
+  payload). A frame exceeding the session's `maxDatagramSize` MUST NOT be sent
+  as a datagram: the sender either drops volatile loss-tolerant payloads or
+  falls back automatically to the section 15 reliable stream. When
+  `lantean.dgram:1` is not negotiated, or on non-WebTransport transports such
+  as WebSocket/WSS, all traffic rides the reliable stream transparently without
+  changing inner payload codecs. A receiver that reads a malformed datagram
+  (for example a truncated varint, an unknown leading byte, or a `0x04` frame
+  with `seq == 0` or `epoch > 4294967295`), an unbound `id >= 1`, or a datagram
+  for an ineligible stateful-only binding MUST silently drop that single
+  datagram and MUST NOT reset the section 15 reliable stream or close the
+  WebTransport session.
+- **Ordering and resume isolation.** There is no cross-carriage ordering
+  guarantee between datagrams and section 15's reliable stream; an early
+  egress datagram that overtakes its `wire-id` control frame (or a premature
+  ingress datagram arriving before its `ingress-bind` is installed) is simply
+  dropped as unbound. Receivers MUST NOT advance reliable resume offsets
+  (`lastSeenSeqs`, section 7) from unreliable datagram traffic (consistent with
+  section 15.7), and sequence gaps on datagram-delivered topics are tolerated as
+  loss rather than repaired via section 7 resume or gap-fill.
+- **Security.** Sections 14.5 and 12 apply: the CONNECT `origin` header SHOULD
+  be checked as on WebSocket; every non-zero `topicId` and `ingressId` remains
+  gated by reliable-stream authorization (`subscribe` authorization,
+  `ingress-bind`, and publish grants) so an unauthorized peer cannot mint or
+  spoof a binding; and a server SHOULD enforce per-session datagram ingress
+  rate limits and admission controls, dropping excess datagrams or closing a
+  session that persists past denial.
 
 ---
 
@@ -1675,15 +2083,14 @@ simultaneously carry section 14's unreliable `game` datagrams.
 
 Section 14 remains the datagram binding and section 15 remains the reliable
 binding. A runtime may implement either or both. The reference
-`svelte-adapter-uws` runtime does not terminate QUIC; this section is
+`svelte-adapter-ws` runtime does not terminate QUIC; this section is
 normative for a runtime that claims the binding.
 
-**Wire status: freeze candidate.** The binding is additive within revision 1:
+**Wire status: frozen.** The binding is additive within revision 1:
 only a session that declares `lantean.reliable:1` may open the stream, while
 an older client opens none and an older server keeps section 14.4's
 close-or-ignore behavior. The inner frames and their meanings do not change.
-A freeze is an explicit revision of this section; an incompatible future
-carriage requires a new CONNECT token.
+An incompatible future carriage requires a new CONNECT token.
 
 ### 15.1 Record framing
 
@@ -1730,8 +2137,9 @@ Each stream record is:
   subscriber is larger than it may emit, and MUST NOT reset that subscriber's
   lane for it, as section 14.3 handles an over-size datagram. A `game.fanout:1`
   record left undelivered this way is a dropped frame for section 6.7. The room
-  `seq` advances regardless, so the gap is visible. Recovery of such an event
-  follows the truncation rule above. A `batch` record (section 3.3) is one
+  `seq` advances regardless, but the undelivered event is lost for that
+  subscriber. No gap signal is sent, and later received events can advance
+  the client's resume offset past the loss. A `batch` record (section 3.3) is one
   message on the wire, but which events share one is the server's own choice, so
   a server MUST NOT form one larger than it may emit: an event larger than the
   sender may emit goes out as a bare data-event in its place and is judged as
@@ -1875,7 +2283,7 @@ Each stream record is:
   disagree about the record's content - while a binary record is subject to
   the leading-byte registry of appendix C.3 and section 1.4's
   unknown-leading-byte rule, and never to control-frame recognition. A control
-  record is therefore a TEXT record beginning exactly `{"type`, a binary topic
+  record is therefore a TEXT record beginning exactly `{"type":`, a binary topic
   record is a BINARY record beginning `0x03`, and a binary record whose bytes
   happen to be printable JSON stays an application binary payload: two records
   with identical `messageBytes` and different `kind` are as distinct here as a
@@ -1902,6 +2310,16 @@ differently: a record-limit breach resets the lane, while a client-to-server
 control record that reaches section 1.2's ceiling is answered with the ordinary
 `error` control frame (section 3.7) on the same stream and leaves the lane open.
 
+A server enforcing the bounded recovery-window hold above without an explicit
+hook-timeout configuration SHOULD default its hold deadline to **30 seconds**
+from the later of the hold's start and the window's opening, resetting the lane
+with `RECORD_TOO_LARGE` once that deadline elapses. When a server advertises
+`welcome.maxPayloadLength` (section 3.1) on the reliable stream, a client MAY
+clamp its outbound message limit to `[125, 34359738367]` using that advisory
+value and scale its pending-byte bound to at least
+`max(1,048,576, sendMessageLimit)` (section 15.6) while keeping its own inbound
+receiver cap bounded independently.
+
 ### 15.2 Negotiation and topology
 
 The client MUST declare `lantean.reliable:1` using section 14.7 before opening
@@ -1910,6 +2328,11 @@ bidirectional stream. The client MUST NOT open the stream before the response:
 WebTransport lets a client open streams optimistically, and this lane does not
 take up that permission. The stream is optional: a declaring session may still
 use only datagrams.
+
+The binding uses only WebTransport stream opening, FIN, `RESET_STREAM`,
+`STOP_SENDING`, and session close, leaves HTTP/3 session negotiation to
+WebTransport, and assigns no meaning to bytes discarded by a reset, so an
+endpoint MAY use `RESET_STREAM_AT` as an optional transport detail.
 
 The reliable lane is the first client-initiated bidirectional stream of the
 session that the server's WebTransport stack hands it, unless the server
@@ -2107,8 +2530,8 @@ only where 15.1 withholds it (a `batch` record that would have carried only
 withheld events included), cuts it from a `__replay:{topic}` recovery, drops the
 `end` of a cut gap-fill whose standalone `truncated` came first, or does not
 deliver it, and such a message never enters the send queue: 15.1's truncation
-signals the gaps that withheld frames and cut messages leave, the room `seq`
-shows the gap an undelivered `game` event leaves, and a withheld or undelivered
+signals the gaps that withheld frames and cut messages leave, an undelivered
+`game` event is lost without a gap signal, and a withheld or undelivered
 `0x03` record degrades a capability or a room only as 15.1 says.
 
 Bytes sent but not yet acknowledged are a separate store: a peer that grants
@@ -2174,7 +2597,8 @@ rules of section 15, and every optional inner capability it advertises or emits.
 Binary conformance continues to require JSON fallback. The unanswered-recovery
 offset rule in section 7 applies to every lane ending, including network loss
 and slow-consumer resets. A client that recovers topics over this carriage MUST
-also act on the truncation that section 15.1 answers such a recovery with - a `truncated` event on `__replay:{topic}`, or an
+also act on the truncation that section 15.1 answers such a recovery with - a
+`truncated` event on `__replay:{topic}`, or an
 `end` there that carries `truncated:true`, with or without a `reqId` - even if
 it implements no section 8 plugin: it drops the topic's resume offset and
 surfaces the truncation to the application, which re-snapshots the topic as
@@ -2198,16 +2622,26 @@ the times the client has named it in `topic` or `topics` of any `subscribe` or
 `subscribe-batch` on that lane that carries a number or string `ref`, with or
 without `recover`, since a `ref` can be reused (a request without one is never
 acked and does not count, section 3.2), and a `resume` frame of section 3.5's
-shape, answered by a `resumed`: since `resumed` names no frame, the client
-counts as unanswered the topics of every `resume` frame it sent after the last
-time it had read as many `resumed` frames as it had sent `resume` frames. A
-`replay` request does not count. A request the server refuses with an `error`
-(section 3.7) gets none of these answers, so its topics stay unanswered for the
-rest of the lane; for a `resume` frame that reaches the topics of every later
-`resume` frame too, since the two counts never meet again; that is the intended
-outcome, a re-snapshot of those topics at each later reset, and a client that
-resends a refused frame in smaller pieces names its topics again, which counts
-like any other request. The reset names no topic, so every unanswered recovery
+shape, answered by a `resumed`. A keyed `resume` frame, one whose `ref` is a
+string or safe integer, is answered by a `resumed` that echoes that `ref`; keyed
+frames sharing a `ref` are answered in the order they were sent. A `resumed`
+without a `ref` names no frame: while unkeyed `resume` frames are unanswered,
+each one answers one of them, and the client counts as unanswered the topics of
+every unkeyed `resume` frame it sent since the last time none was unanswered. An
+unkeyed `resumed` read while no unkeyed `resume` frame is unanswered comes from
+a server that does not echo `ref` (section 3.5); the client counts those, and
+once their number reaches the number of keyed `resume` frames still unanswered
+it counts all of them as answered and starts that count again, so with one keyed
+frame outstanding the first such `resumed` answers it. A `replay` request does
+not count. A request the server refuses with an `error` (section 3.7) gets none
+of these answers, so its topics stay unanswered for the rest of the lane; for an
+unkeyed `resume` frame that reaches the topics of every later unkeyed `resume`
+frame too, and for a keyed one sent to a server that does not echo `ref` the
+topics of every later keyed frame, since the two counts never meet again; that
+is the intended outcome, a re-snapshot of those topics at each later reset, and
+a client that resends a refused frame in smaller pieces names its topics again,
+which counts like any other request. The reset names no topic, so every
+unanswered recovery
 counts as truncated; the cost is a re-snapshot of each. A stream client MUST
 take a topic's resume offset only from frames for that topic, as 15.1 defines
 them, that a reliable lane or a WebSocket carries, never from `__replay:{topic}`
@@ -2267,16 +2701,17 @@ Reading the `0x03` frame byte by byte:
 - `01` - schema version 1.
 - `81 80 80 80 10` - `topicId` varint. LEB128, least-significant byte first,
   continuation bit `0x80`: `0x01 + (0x00<<7) + (0x00<<14) + (0x00<<21) + (0x10<<28)`
-  = `1 + (16 * 2^28)` = `4294967297`. This id is at or above 2^32 because
-  `arena:1` is a shared-cohort topic (section 6.2) - a client decoding this with
-  32-bit shifts would read the wrong number.
+  = `1 + (16 * 2^28)` = `4294967297`. This wide odd id sits above 2^32
+  (exercising the legacy shared-cohort base and long-lived monotonic counters,
+  section 6.2) - a client decoding this with 32-bit shifts would read the wrong
+  number.
 - `AC 02` - `seq` varint: `0x2C + (0x02<<7)` = `44 + 256` = `300`.
 - `AA BB CC` - payload, opaque to the framework (the `smooth.protocol:1` codec's
   own bytes).
 
-The epoch `1720094400000` is a wall-clock-ms generation stamp in the
-single-process default; the client stores it verbatim and reports it back on
-`recover`. Because the reconnect reported the same epoch, the server gap-fills
+The epoch `1720094400000` is an example generation token, an opaque integer
+with no meaning beyond equality; the client stores it verbatim and reports it
+back on `recover`. Because the reconnect reported the same epoch, the server gap-fills
 from seq 300 rather than cold-rehydrating.
 
 ---
@@ -2329,8 +2764,10 @@ Client reconnects, re-subscribes with recover:{offset, epoch}
 Framework-defined `type` values. An unrecognized `type` is passed through
 (server: to the app handler; client: ignored) per section 1.4.
 
-`welcome`, `hello`, `lease-ok`, `subscribe`, `subscribe-batch`, `unsubscribe`,
+`welcome`, `hello`, `hello-ok`, `lease-ok`, `subscribe`, `subscribe-batch`,
+`unsubscribe`, `unsubscribe-batch`,
 `subscribed`, `subscribe-denied`, `batch`, `request`, `reply`, `wire-id`,
+`wire-id-batch`, `wire-id-retire`,
 `resume`, `resumed`, `lease`, `request-n`, `error`, `ingress-ok`,
 `ingress-bind`, `ingress-bound`, `ingress-refused`, `reconnect`, `game`, `game-denied`,
 `message-overloaded`, `liveness`, and the
@@ -2366,7 +2803,9 @@ application MUST NOT define its own `__`-prefixed topics.
 | `0x01` | Upload chunk (`svelte-realtime`, client to server) |
 | `0x02` | Upload cancel (`svelte-realtime`, client to server) |
 | `0x03` | Topic payload (egress) / ingress payload (section 6) |
-| `0x04`-`0xFF` | Reserved |
+| `0x04` | Topic payload with replay generation (egress, gated by `seq.epoch:1`, section 6) |
+| `0x05` | Clock-sync ping/pong (both directions, gated by `liveness:1`, provisional, section 3.12) |
+| `0x06`-`0xFF` | Reserved |
 
 A Reserved value is not an open slot: it is assignable only behind a future
 negotiated capability token (sections 5, 10), whether that token arrives in
@@ -2394,6 +2833,7 @@ values are:
 |---|---|
 | `game.fanout:1` | Decode compact `game` fan-out datagrams (14.6). |
 | `lantean.reliable:1` | Permit the reliable bidirectional stream (15). |
+| `lantean.dgram:1` | Multiplexed non-zero-id `0x03`/`0x04` datagrams paired with `lantean.reliable:1` (14.8; provisional). |
 
 ### C.6 WebTransport reliable-stream error registry
 
@@ -2450,7 +2890,7 @@ These non-choices are deliberate and are recorded so they are not relitigated:
   meant to spread, so each client rolls its own delay in `[0, j)`.
 - **Poison-to-JSON on a dropped binary frame** degrades one capability rather than
   desyncing a client dictionary or dropping the connection.
-- **Epoch on resume.** A generation stamp per topic is what lets a resume survive
+- **Epoch on resume.** A generation token per topic is what lets a resume survive
   a server restart or a shard move without silently serving stale sequence
   numbers - the failure mode most homegrown resume schemes hit.
 - **`schemaVersion` rides every `0x03` frame** even though a connection's
@@ -2549,16 +2989,20 @@ These non-choices are deliberate and are recorded so they are not relitigated:
 |---|---|---|
 | `welcome` | s->c | 3.1 |
 | `hello` | c->s | 3.1 |
+| `hello-ok` | s->c | 3.1 |
 | `lease-ok` | s->c | 3.1 |
 | `subscribe` | c->s | 3.2 |
 | `subscribe-batch` | c->s | 3.2 |
 | `unsubscribe` | c->s | 3.2 |
+| `unsubscribe-batch` | c->s | 3.2 |
 | `subscribed` | s->c | 3.2 |
 | `subscribe-denied` | s->c | 3.2 |
 | `batch` | s->c | 3.3 |
 | `request` | s->c | 3.3 |
 | `reply` | c->s | 3.3 |
 | `wire-id` | s->c | 3.4 |
+| `wire-id-batch` | s->c | 3.4 |
+| `wire-id-retire` | s->c | 3.4 |
 | `resume` | c->s | 3.5 |
 | `resumed` | s->c | 3.5 |
 | `lease` | s->c | 3.6 |
@@ -2575,9 +3019,16 @@ These non-choices are deliberate and are recorded so they are not relitigated:
 | `liveness` | both | 3.12 |
 | data-event envelope | both | 4 |
 | `0x03` binary | both | 6 |
+| `0x04` binary (replay generation, gated by `seq.epoch:1`) | s->c | 6 |
+| `0x05` binary (clock-sync ping/pong, gated by `liveness:1`; provisional) | both | 3.12 |
 | plugin ingress (`cursor`, `presence-*`, `replay`, ...) | c->s | 8 |
 | varint-length + kind stream record (carriage; inner frame unchanged) | both | 15.1 |
 | close record (`kind` `0x02`; the WebSocket close frame's payload) | both | 15.4 |
+| multiplexed `0x03`/`0x04` datagram (carriage; `0x03` both, `0x04` s->c; gated by `lantean.dgram:1` + `lantean.reliable:1`; provisional) | both | 14.8 |
+
+*Provisional entries:* `liveness` (`liveness:1`, section 3.12) and multiplexed
+`0x03`/`0x04` datagrams (`lantean.dgram:1`, section 14.8) remain provisional
+under their sections' wire-status lines (see Meta).
 
 ---
 
@@ -2592,8 +3043,8 @@ wire:
 - **[`protocol.schema.json`](./protocol.schema.json)** - a JSON Schema for every control frame and the
   data-event envelope. A third-party implementer can validate captured frames
   against it.
-- **[`test-vectors/`](./test-vectors/README.md)** - recorded transcripts (including a byte-exact `0x03`
-  frame and a fragmented WebTransport reliable-stream transcript) a third-party
+- **[`test-vectors/`](./test-vectors/README.md)** - recorded transcripts (including byte-exact `0x03`
+  and `0x04` frames and a fragmented WebTransport reliable-stream transcript) a third-party
   implementer can replay to check a decoder.
 - **`protocol.schema.json#x-webtransport`** - machine-readable CONNECT token,
   record-limit, topology, and stream-error constants for runtimes whose schema
