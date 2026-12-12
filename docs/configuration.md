@@ -184,8 +184,12 @@ remains disabled unless explicitly enabled.
 Deferred response streams flush their first ready bytes without waiting for
 later producer work. Ready finite bodies retain length framing and compression.
 Streams waiting for later data preserve a valid declared length or use
-chunked framing. They bypass shared rendering and compression. Socket disconnects cancel and release response readers even
-after a POST body has finished.
+chunked framing. They bypass shared rendering and compression. Socket disconnects
+cancel and release response readers even after a POST body has finished.
+
+When [proxying a decoded fetch response](proxy-responses.md), drop stale
+`Content-Length` and `Content-Encoding` headers. A length mismatch closes
+the connection and reports [`ADAPTER-ERR-SSR-LENGTH`](errors.md#adapter-err-ssr-length).
 
 ## Admin route
 
