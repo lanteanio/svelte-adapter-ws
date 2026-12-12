@@ -406,6 +406,19 @@ export function buildRequest(req, baseOrigin, headers, state, res) {
 }
 
 /**
+ * Weaken a strong ETag (`"..."` -> `W/"..."`) when dynamic content-coding
+ * transforms the representation bytes (RFC 9110 8.8.3.3). Already-weak tags
+ * (`W/"..."`) and non-quoted values are preserved unchanged.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+export function weakenStrongEtag(value) {
+	const trimmed = value.trim();
+	return trimmed.startsWith('"') ? `W/${trimmed}` : value;
+}
+
+/**
  * Pick the coding a single-chunk body is sent with, or '' to send it as is:
  * compressible types past the size floor, when the client negotiated a coding
  * and the app set none, and only when the coded body is actually smaller.
@@ -533,7 +546,7 @@ async function writeDeclaredBody(res, response, state, reader, declared, firstBy
  * @param {boolean} [headOnly] the request was a HEAD: headers go out, the
  *   body never does
  */
-async function writeResponse(res, response, state, acceptEncoding, headOnly = false) {
+export async function writeResponse(res, response, state, acceptEncoding, headOnly = false) {
 	assertResponseStatus(response.status);
 	if (state.aborted) {
 		// Nothing will consume this body; cancel it so the render's upstream
@@ -744,7 +757,7 @@ function writeHeaders(res, response, state, length, encoding = '') {
 	for (const [key, value] of response.headers) {
 		if (key === 'set-cookie' || key === 'content-length' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
-		staged.push([key, encoding && key === 'etag' && value.startsWith('"') ? 'W/' + value : value]);
+		staged.push([key, encoding && key === 'etag' ? weakenStrongEtag(value) : value]);
 	}
 	const cookies = nominated?.has('set-cookie') ? [] : response.headers.getSetCookie();
 	if (cookies.length > 0) staged.push(['set-cookie', cookies]);

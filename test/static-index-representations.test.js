@@ -41,11 +41,12 @@ describe.each([true, false])('static index with precompression %s', precompress 
 		expect(await (await get('label%2520name.txt')).text()).toBe('literal escape');
 		expect((await get('_app/immutable/chunk.js')).headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
 	});
-	it('loads companions from indexed files and preserves standalone archives and directory aliases', async () => {
-		const encoded = await get('alias/label.txt', 'br,gzip');
+	it('loads companions and standalone archives under their real directory only', async () => {
+		expect(await (await get('alias/label.txt')).text()).toBe('SSR:/site/alias/label.txt');
+		const encoded = await get('assets/label.txt', 'br,gzip');
 		expect(encoded.headers.get('content-encoding')).toBe(precompress ? 'gzip' : null);
 		expect(await encoded.text()).toBe(text);
-		expect(await (await get('alias/label.txt.br/notes.txt')).text()).toBe('archive notes');
+		expect(await (await get('assets/label.txt.br/notes.txt')).text()).toBe('archive notes');
 		expect(Buffer.from(await (await get('archive.gz')).arrayBuffer())).toEqual(gzip);
 		const companion = await get('assets/label.txt.gz');
 		if (precompress) expect(await companion.text()).toBe('SSR:/site/assets/label.txt.gz');

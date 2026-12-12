@@ -57,7 +57,15 @@ context is static. The probe TLS section runs unattended against committed
 fixtures. HTTP serving goes through the public
 `@sveltejs/kit/node` primitives - `getRequest`, `setResponse`,
 `createReadableStream` - bundled into the build output so a production
-install needs no devDependencies. The in-memory static cache answers with
+install needs no devDependencies.
+
+At startup the static index resolves the client and prerendered roots
+separately. Symbolic links and junctions must stay inside their own resolved
+root and respect the dotfile policy, including links for precompressed
+files. The index visits each directory once under its real path. A link
+from `latest` to `v3` leaves `v3` as the public directory.
+
+The in-memory static cache answers with
 precompressed representations negotiated by the weights in
 `Accept-Encoding` (RFC 9110 12.5.3; per-representation weak ETags),
 single byte ranges cut in the negotiated representation's coordinates

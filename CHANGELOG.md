@@ -1590,17 +1590,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocating containers and reject overflowing integers. Game and smooth
   messages that exceed the compact encoding budget keep their JSON fallback.
 
-- Static files are indexed from inside their asset root only. A symbolic
-  link or Windows junction in the client or prerendered output is followed
-  only when its real target lies inside the same root and is not an excluded
-  dot path. A link that leaves the root, a broken link and a link to one of
-  its own parent directories are skipped; before, a link out of the root was
-  served and a broken or circular one stopped startup. Precompressed `.br`
-  and `.gz` companions are taken from the same index, so a companion link
-  that leaves the root is not served either. A directory reached through a
-  link inside the root is served under each of its names. The client or
-  prerendered directory may itself be a link: it is resolved first, and the
-  links inside it are confined to the directory it resolves to.
+- Static files and their `.br` and `.gz` companions stay inside the client
+  or prerendered output directory. Either root can itself be a link. Inside
+  it, the index skips broken links, links to excluded dot paths and links
+  outside the resolved root. Each directory is indexed once under its real
+  path, so a directory alias such as `latest -> v3` serves only under `v3`.
+  Update URLs that used an alias. To publish content outside the root, copy
+  it into the build or serve it through a route.
 - SSR compresses an eligible single-chunk dynamic body only up to 1 MiB, so
   the synchronous gzip or brotli work for one response stays bounded; a
   larger body goes out uncompressed.

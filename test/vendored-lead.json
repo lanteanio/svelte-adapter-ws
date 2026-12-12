@@ -469,6 +469,8 @@
 		"test/clock-sync-ntp.test.js": "7ceb53c7",
 		"test/fixture/src/hooks.ws.control-boundary.js": "7ceb53c7",
 		"src/runtime/handler/pressure-metrics.js": "b094e676",
-		"src/runtime/handler/resume-buffer.js": "9050f59f"
+		"src/runtime/handler/resume-buffer.js": "9050f59f",
+		"test/static-assets-symlink-security.test.js": "1adc5db1",
+		"test/ssr-compression-etag.test.js": "1adc5db1"
 	}
 }
