@@ -24,3 +24,41 @@ export function normalizeDeflateOffer(headers) {
 	}
 	delete headers[key];
 }
+
+/**
+ * ws 8 resets the zlib history on FIN but keeps both native streams until the
+ * socket closes. Wrap just this negotiated extension. Close the completed
+ * direction before ws can start the next message, leaving the other direction
+ * and intermediate fragments alone. ws still owns failure and shutdown cleanup.
+ * @param {import('ws').WebSocket} socket
+ */
+export function releaseIdleCompression(socket) {
+	const extension = /** @type {any} */ (socket)._extensions?.['permessage-deflate'];
+	if (!extension) return;
+	const { compress, decompress } = extension;
+	if (extension.params.server_no_context_takeover) {
+		extension.compress = (data, fin, done) => compress.call(extension, data, fin,
+			fin ? releaseStream(extension, '_deflate', done) : done);
+	}
+	if (extension.params.client_no_context_takeover) {
+		extension.decompress = (data, fin, done) => decompress.call(extension, data, fin,
+			fin ? releaseStream(extension, '_inflate', done) : done);
+	}
+}
+
+/**
+ * @param {any} extension
+ * @param {'_deflate'|'_inflate'} key
+ * @param {(error: Error | null, data?: Buffer) => void} done
+ */
+function releaseStream(extension, key, done) {
+	/** @param {Error | null} error @param {Buffer} [data] */
+	return (error, data) => {
+		const stream = extension[key];
+		if (!error && stream) {
+			extension[key] = null;
+			stream.close();
+		}
+		done(error, data);
+	};
+}

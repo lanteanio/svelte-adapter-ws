@@ -11,7 +11,7 @@ import { isSet } from 'node:util/types';
 /* global WS_AUTH_PATH */
 /* global ENV_PREFIX */
 import { WebSocket, WebSocketServer } from 'ws';
-import { normalizeDeflateOffer } from './ws-deflate.js';
+import { normalizeDeflateOffer, releaseIdleCompression } from './ws-deflate.js';
 import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose } from './ws-close.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
@@ -1638,6 +1638,7 @@ export async function handleUpgrade(req, socket, head) {
 					mUpgradeAdmitted?.inc();
 					observeUpgradeOutcome(socket, 'admitted');
 					try {
+						if (COMPRESSION) releaseIdleCompression(ws);
 						openConnection(ws, merged, wsRequestId, connectionTraceContext);
 					} catch (err) {
 						// A failure between accept and full registration must tear

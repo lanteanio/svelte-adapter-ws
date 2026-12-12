@@ -1,4 +1,8 @@
 import net from 'node:net';
+import { once } from 'node:events';
+import { pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+import { WebSocket } from 'ws';
 import zlib from 'node:zlib';
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -34,7 +38,16 @@ let server;
 beforeAll(async () => {
 	payload = buildRuntime({
 		replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ allowedOrigins: '*', upgradeRateLimit: 0, compression: true }) },
-		wsHandlerSource: 'export function message(ws, { data, isBinary }) { ws.send(data, isBinary, true); }\n'
+		wsHandlerSource: `export function upgrade({ url }) {
+	return url.endsWith('?plain=1') ? {
+		__upgradeResponse: true, headers: { 'x-marker': 'unexpected' },
+		kind: 'ordinary', userData: { kind: 'wrapped' }
+	} : {};
+}
+export function message(ws, { data, isBinary }) {
+	ws.send(ws.getUserData().kind ?? data, isBinary, true);
+}
+`
 	});
 	server = await bootRuntime(payload);
 });
@@ -156,4 +169,51 @@ describe('permessage-deflate negotiation on the built runtime', () => {
 		});
 		expect(inflated.toString('utf8')).toBe(TEXT);
 	});
+});
+
+it('releases both native streams on a still-open socket after each compressed message', async () => {
+	const { wss } = await import(pathToFileURL(join(payload.dir, 'handler/realtime.js')).href);
+	const client = new WebSocket(server.origin.replace('http:', 'ws:') + '/ws', {
+		perMessageDeflate: { threshold: 0 }
+	});
+	try {
+		const welcome = once(client, 'message');
+		await once(client, 'open');
+		await welcome;
+		const peer = [...wss.clients].find((s) => s._socket.remotePort === client._socket.localPort);
+		const extension = peer._extensions['permessage-deflate'];
+		expect(extension).toBeDefined();
+		for (const text of [TEXT, TEXT + ' again']) {
+			const message = once(client, 'message');
+			client.send(text.slice(0, 1100), { compress: true, fin: false });
+			await expect.poll(() => !!extension._inflate).toBe(true);
+			client.send(text.slice(1100), { fin: true });
+			const [frame] = await message;
+			expect(frame.toString()).toBe(text);
+			expect(extension._inflate).toBeNull();
+			expect(extension._deflate).toBeNull();
+		}
+		expect(peer.readyState).toBe(WebSocket.OPEN);
+	} finally {
+		client.terminate();
+	}
+});
+
+it('treats a plain upgrade marker as user data in the built runtime', async () => {
+	const client = new WebSocket(server.origin.replace('http:', 'ws:') + '/ws?plain=1');
+	try {
+		const response = once(client, 'upgrade');
+		const opened = once(client, 'open');
+		const marker = new Promise((resolve) => client.on('message', (frame) => {
+			if (!frame.toString().startsWith('{"type":"welcome"')) resolve(frame);
+		}));
+		const [res] = await response;
+		await opened;
+		expect(res.headers['x-marker']).toBeUndefined();
+		client.send('check');
+		const frame = await marker;
+		expect(frame.toString()).toBe('ordinary');
+	} finally {
+		client.terminate();
+	}
 });

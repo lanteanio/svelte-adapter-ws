@@ -574,8 +574,8 @@ export interface WebSocketOptions {
 	 * Enable per-message deflate compression. Pass `true` to compress, or a uWS
 	 * compression constant so a config written for the family carries over
 	 * unchanged: a non-zero constant reads as on, `uWS.DISABLED` (`0`) as off.
-	 * The `ws` permessage-deflate extension has one compressor, so the choice
-	 * between a shared and a dedicated one does not reach the wire here.
+	 * Both directions negotiate no context takeover. The server releases zlib
+	 * streams after each complete message, including fragmented messages.
 	 *
 	 * Compression is applied per frame, not blanket: text frames (`publish` /
 	 * `send`) compress by default, binary codec frames (`publishWire` /
@@ -2356,6 +2356,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * Called during the HTTP upgrade handshake.
 	 *
 	 * - Return an object to accept - it becomes `ws.getUserData()`.
+	 * - Return `upgradeResponse()` directly to set handshake headers. A plain object's `__upgradeResponse` key is ordinary user data.
 	 * - Return `false` to reject with 401.
 	 * - Omit this export to accept all connections with `{}` as user data.
 	 *
