@@ -574,8 +574,9 @@ export interface WebSocketOptions {
 	 * Enable per-message deflate compression. Pass `true` to compress, or a uWS
 	 * compression constant so a config written for the family carries over
 	 * unchanged: a non-zero constant reads as on, `uWS.DISABLED` (`0`) as off.
-	 * Both directions negotiate no context takeover. The server releases zlib
-	 * streams after each complete message, including fragmented messages.
+	 * Both directions negotiate no context takeover. After each complete
+	 * message, the server closes the inflater or returns the reset deflater
+	 * to a bounded pool shared by the worker.
 	 *
 	 * Compression is applied per frame, not blanket: text frames (`publish` /
 	 * `send`) compress by default, binary codec frames (`publishWire` /

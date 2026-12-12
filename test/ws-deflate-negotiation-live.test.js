@@ -1,11 +1,12 @@
 import net from 'node:net';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import zlib from 'node:zlib';
 import { randomBytes } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 
 // permessage-deflate offers as browsers and small-window clients send them,
@@ -196,6 +197,70 @@ it('releases both native streams on a still-open socket after each compressed me
 		expect(peer.readyState).toBe(WebSocket.OPEN);
 	} finally {
 		client.terminate();
+	}
+});
+
+it('reuses reset deflaters with matching windows and keeps fragmented sends separate', async () => {
+	const { wss } = await import(pathToFileURL(join(payload.dir, 'handler/realtime.js')).href);
+	const clients = [];
+	const scope = new AsyncLocalStorage();
+	const reset = vi.spyOn(zlib.DeflateRaw.prototype, 'reset');
+	async function connect(bits) {
+		const client = new WebSocket(server.origin.replace('http:', 'ws:') + '/ws', {
+			perMessageDeflate: { serverMaxWindowBits: bits }
+		});
+		clients.push(client);
+		await once(client, 'message');
+		const peer = [...wss.clients].find((s) => s._socket.remotePort === client._socket.localPort);
+		const extension = peer._extensions['permessage-deflate'];
+		return { client, peer, extension };
+	}
+	function send(peer, fragment, fin) {
+		return scope.run(peer, () => new Promise((resolve, reject) => {
+			peer.send(fragment, { compress: true, fin }, (error) => {
+				if (error) reject(error);
+				else resolve(scope.getStore() === peer);
+			});
+		}));
+	}
+	async function complete({ client, peer, extension }, data, expected = data) {
+		const message = once(client, 'message');
+		expect(await send(peer, data, true)).toBe(true);
+		const [bytes] = await message;
+		expect(bytes.equals(Buffer.from(expected))).toBe(true);
+		expect(extension._deflate).toBeNull();
+	}
+	try {
+		const first = await connect(13);
+		const second = await connect(13);
+		const small = await connect(12);
+		await complete(first, TEXT);
+		const compressor = reset.mock.instances.at(-1);
+		expect(compressor).toBeTruthy();
+		await complete(second, TEXT);
+		expect(reset.mock.instances.at(-1)).toBe(compressor);
+		await complete(small, TEXT);
+		expect(reset.mock.instances.at(-1)).not.toBe(compressor);
+
+		// Incomplete messages have private streams. Interleave a different
+		// socket's message and verify the continuation and the next message.
+		await send(first.peer, TEXT, false);
+		const fragment = first.extension._deflate;
+		expect(fragment).toBeTruthy();
+		await complete(second, randomBytes(98000));
+		expect(first.extension._deflate).toBe(fragment);
+		await complete(first, ' done', TEXT + ' done');
+		expect(fragment.destroyed).toBe(true);
+		await complete(first, TEXT);
+
+		// More peers than the concurrency limit, with every connection open.
+		const group = await Promise.all(Array.from({ length: 16 }, () => connect(13)));
+		await Promise.all(group.map((member, i) => complete(member, TEXT + i)));
+		expect([...new Set(reset.mock.instances)].filter((stream) => !stream.destroyed).length).toBeLessThanOrEqual(10);
+	} finally {
+		reset.mockRestore();
+		scope.disable();
+		for (const client of clients) client.terminate();
 	}
 });
 

@@ -749,9 +749,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WebSocket upgrade hooks set handshake headers only through the value
   `upgradeResponse()` returns; a plain object's `__upgradeResponse` key is
   ordinary data. Compression negotiates no context takeover in either
-  direction and releases the zlib streams after each message. An offer
-  asking for a small server window is accepted rather than
-  refused.
+  direction. Each worker reuses up to ten reset compressors across
+  connections with matching windows. Idle sockets keep no zlib streams.
+  Clients can still request a small server window.
 
 - Setting `upgradeTimeout` to zero lets asynchronous admission finish without a deadline. Cluster workers report ready when using the message-port relay. Generated builds preserve static header keys and CSS comments in configuration, and skip reserved static environment names.
 
