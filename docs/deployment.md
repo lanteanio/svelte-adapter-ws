@@ -1,0 +1,73 @@
+# Deployment
+
+[Overview](../README.md) | [Reference](../README.md#documentation)
+
+One process serves one core well. On a multi-core Linux host, set
+`CLUSTER_WORKERS=<n|auto>` and the built server runs the ecosystem's in-process
+cluster: a primary thread supervises one worker thread per slot, every io
+worker binds the shared port itself with SO_REUSEPORT so the kernel
+distributes accepts (no acceptor bottleneck, no single point of failure), and
+publishes fan out across workers over shared-memory relay rings. Same env,
+same options, same behavior as the native-tier adapter: `websocket.primaryInit`
+seeds shared memory once in the primary, `websocket.workers.compute` carves
+out compute workers that boot the app without a socket, crashed workers
+respawn into their slot under a backoff budget, and one SIGTERM drains the
+whole fleet through the ordinary readiness-flip/hook/drain sequence.
+
+The cluster is Linux-only because it stands on SO_REUSEPORT accept
+distribution, which is a Linux kernel behavior; anywhere else the boot
+refuses loudly. The dev loop does not need it - a single process is the
+default and serves development fine - and multi-HOST scale-out is unchanged:
+one instance per host (or per core, where the cluster is not in play) under
+the platform process manager behind a load balancer, with
+[svelte-adapter-uws-extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions)
+providing the cross-instance relay, presence and clustering primitives over
+Redis. Container fleets that scale by replicas need neither `reusePort` nor
+`CLUSTER_WORKERS` - the balancer already spreads connections across replicas.
+
+**Speak HTTP/1.1 to it, in origin form.** The server answers an HTTP/1.1
+request whose target is a path: a request in any other version, `OPTIONS *`,
+a target in absolute form or a tab or another byte below SP in the method or
+the target gets `505` and a closed connection (a DEL there gets a `400` and
+the connection stays open), as on the native tier, so nginx before 1.29.7,
+which proxies with HTTP/1.0 by default, needs `proxy_http_version 1.1;` on
+every location that proxies to it, and a load balancer's health check has to
+probe a path in HTTP/1.1. Pipelined
+requests are answered while each response is written before the next request
+on the connection is parsed, which the native tier does once the request
+ahead has been handed to the application and the ticks and microtasks it
+queued have run. If its answer is still waiting then - on I/O or a timer,
+as an endpoint doing I/O does - the connection closes and neither request
+gets a byte it did not already have, the native tier's rule. A client that sends the `close` connection token receives its answer
+before the socket closes, including when a fixed-length or chunked body ends
+in a later read. Later requests on that connection are discarded. RFC 9112 9.3.2 has a client
+retry requests a closed connection left unanswered, and browsers do not
+pipeline. `vite dev` runs on Vite's own
+server, which serves HTTP/1.0 and queues pipelined requests instead.
+`test/http-pipelining-real.test.js` and `test/http-request-close.test.js` pin
+these boundaries on the built runtime.
+An incomplete following request head does not interrupt an active answer,
+including an SSE stream. Its 10-second idle deadline starts after that answer
+finishes. Completed static, SSR and realtime HTTP answers that fill the
+16 KiB response buffer for a read are released before a later pipelined refusal; smaller
+answers still held in that read are discarded.
+
+**systemd integration** is automatic under a `Type=notify` unit and a no-op
+everywhere else: the runtime detects `NOTIFY_SOCKET` and sends `READY` once
+the service accepts traffic (after the app's `init` hook resolves in
+single-process mode; on first listen in clustered mode), `STOPPING` when a
+graceful shutdown begins, and, when `WatchdogSec=` is set, a `WATCHDOG` ping
+at half the timeout from a main-loop timer. `Type=notify` is the readiness
+gate: systemd does not consider the unit started before `READY=1`, and a
+frozen event loop stops the watchdog pings. The messages go through the
+`systemd-notify` helper, which on systemd 246 and later waits until the
+manager has processed each one before it exits; an older manager may fail to
+attribute a datagram whose sender has already exited and silently drop it,
+so below systemd 246 run the unit as `Type=simple` without `WatchdogSec=`.
+
+Deployment examples include a [systemd unit](../examples/deployment/svelte-adapter-ws.service)
+and [container configuration](../examples/deployment/compose.yaml) with readiness,
+restart policy and shutdown grace. On Linux, run `npm run drill:respawner` to
+verify recovery after a worker wedges and after the primary process is killed.
+The drill uses its own token-protected fixture and checks that each replacement
+process becomes ready before continuing.

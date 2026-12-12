@@ -4011,15 +4011,6 @@
 		]
 	},
 	{
-		"file": "test/metrics-label-contract.test.js",
-		"adaptations": [
-			{
-				"lead": "\t'src/runtime/handler.js',\n\t'src/testing.js',\n\t'src/runtime/utils/assertions.js'\n];",
-				"ours": "\t'src/runtime/handler/realtime.js',\n\t'src/testing.js',\n\t'src/runtime/utils/assertions.js',\n\t'src/plugins/smooth/server.js'\n];"
-			}
-		]
-	},
-	{
 		"file": "test/metrics-snapshot.test.js"
 	},
 	{
@@ -5038,6 +5029,14 @@
 			{
 				"lead": "const workflow = read('.github/workflows/test.yml');",
 				"ours": "const workflow = read('.github/workflows/ci.yml');"
+			},
+			{
+				"lead": "const readme = read('README.md');\n",
+				"ours": ""
+			},
+			{
+				"lead": "it('ships the examples and links operators to them', () => {\n\t\texpect(pkg.files).toContain('examples');\n\t\texpect(readme).toContain('./examples/deployment/svelte-adapter-ws.service');\n\t\texpect(readme).toContain('./examples/deployment/compose.yaml');\n\t});",
+				"ours": "it('ships the deployment examples', () => {\n\t\texpect(pkg.files).toContain('examples');\n\t});"
 			}
 		]
 	},
@@ -5129,7 +5128,13 @@
 		"file": "test/subscription-authority-real.test.js"
 	},
 	{
-		"file": "docs/subscription-lifecycle.md"
+		"file": "docs/subscription-lifecycle.md",
+		"adaptations": [
+			{
+				"lead": "../README.md#authorization-model",
+				"ours": "./plugins.md#authorization-model"
+			}
+		]
 	},
 	{
 		"file": "test/static-date-header-real.test.js",
@@ -5513,7 +5518,7 @@
 		"adaptations": [
 			{
 				"lead": "[the Smooth overview](../README.md#smooth-prediction-and-reconciliation)\ndescribes prediction, pacing and client setup.",
-				"ours": "[command pacing](../README.md#smooth-command-pacing) describes the per-entity\ncommand budget."
+				"ours": "[command pacing](./plugins.md#smooth-command-pacing) describes the per-entity\ncommand budget."
 			}
 		]
 	},

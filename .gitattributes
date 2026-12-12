@@ -15,3 +15,5 @@ protocol.schema.json -text
 # on bytes git invented.
 test-vectors/*.json -text
 test/dst-goldens/*.json -text
+
+docs/assets/*.png binary

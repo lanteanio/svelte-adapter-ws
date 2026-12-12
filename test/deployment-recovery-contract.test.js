@@ -8,7 +8,6 @@ const unit = read('examples/deployment/svelte-adapter-ws.service');
 const composeSource = read('examples/deployment/compose.yaml');
 const compose = YAML.parse(composeSource);
 const workflow = read('.github/workflows/ci.yml');
-const readme = read('README.md');
 const pkg = JSON.parse(read('package.json'));
 
 describe('external recovery deployment examples', () => {
@@ -33,10 +32,8 @@ describe('external recovery deployment examples', () => {
 		expect(app.deploy.update_config.order).toBe('start-first');
 	});
 
-	it('ships the examples and links operators to them', () => {
+	it('ships the deployment examples', () => {
 		expect(pkg.files).toContain('examples');
-		expect(readme).toContain('./examples/deployment/svelte-adapter-ws.service');
-		expect(readme).toContain('./examples/deployment/compose.yaml');
 	});
 });
 

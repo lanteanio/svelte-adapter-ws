@@ -223,5 +223,15 @@
 		"file": "SECURITY.md",
 		"reason": "this adapter's own documentation",
 		"lead": "b2b613c3e52afa8de04193f7034e2af12a9c22b3"
+	},
+	{
+		"file": "test/metrics-label-contract.test.js",
+		"reason": "Checks the ws instrument registration sites and public registry interface independently of documentation layout.",
+		"lead": "cc22cea1df66e36f4b0eb6c1e04c3f4383a5184e"
+	},
+	{
+		"file": "docs/architecture.md",
+		"reason": "this adapter's own documentation",
+		"lead": "85ed464fc4c9d052ad4b1d53a3f7d5bf7d9c0a86"
 	}
 ]

@@ -185,11 +185,7 @@ describe('every declared subpath resolves', () => {
 	}
 });
 
-// The catalog half: README documents the surface, and both the table and the
-// declarations behind it are held to their sources - the export map for which
-// subpaths exist, the lead's own catalog for what each one is.
-
-/** Parses a lead/local `public-entry-points` markdown block into rows. */
+/** Read stability and deprecations at the pinned lead revision. */
 function catalogRows(markdown) {
 	const start = markdown.indexOf('<!-- public-entry-points:start -->');
 	const end = markdown.indexOf('<!-- public-entry-points:end -->');
@@ -208,18 +204,6 @@ describe('the entry-point catalog stays true to its sources', () => {
 
 	it('describes exactly the subpaths the package declares', () => {
 		expect(Object.keys(meta)).toEqual(Object.keys(ours));
-	});
-
-	it('has a README table matching the renderer', async () => {
-		const { renderEntryPoints } = await import('../scripts/render-entry-points.js');
-		const readme = readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
-		const rendered = renderEntryPoints().split('\n').map((line) =>
-			line.split('|').slice(1, -1).map((cell) => cell.trim())
-		);
-		expect(
-			catalogRows(readme),
-			'run: node scripts/render-entry-points.js'
-		).toEqual(rendered.slice(2));
 	});
 
 	it('carries the lead declaration for every subpath', () => {

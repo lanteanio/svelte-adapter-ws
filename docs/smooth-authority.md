@@ -2,7 +2,7 @@
 
 **Decision:** Use the authority drain result to deliver committed updates,
 acknowledgements and one-shot events. Each tick belongs to the application;
-[command pacing](../README.md#smooth-command-pacing) describes the per-entity
+[command pacing](./plugins.md#smooth-command-pacing) describes the per-entity
 command budget.
 
 ## Deliver one completed result

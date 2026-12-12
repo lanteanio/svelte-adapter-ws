@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `binaryFrameChargeBytes` accepts an optional third argument for short
   frames. Private topic IDs are even and shared IDs are odd.
 
+- The README now walks through a working WebSocket handler and Svelte
+  client on SvelteKit 2 and 3. Configuration, metrics and deployment
+  references are available under `docs/`. The environment table covers
+  `RESTART_ON_STATE_DIVERGENCE`.
+
 - The package includes a migration guide for TLS deployments on 0.0.1,
   contributor setup instructions and security reporting guidance.
 
@@ -1842,12 +1847,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that fails a hot reload, both documented in the error reference. With it the
   package declares all 34 of the lead adapter's export subpaths.
 
-- A public entry-point catalog in the README, rendered from the export map by
-  `node scripts/render-entry-points.js`. Each subpath lists its
-  role, execution environment, stability and deprecation state, carried from
-  the lead adapter so the same import reads the same in either package. The
-  table, the declarations and the export map are gated against each other and
-  against the lead.
+- The [public entry points](./docs/entry-points.md) link the available
+  exports to their declarations and shared guides.
 
 - The `./testing` and `./sim` subpaths: the in-process handler harness and
   the deterministic network/cluster simulator, both running against this

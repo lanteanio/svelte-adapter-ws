@@ -1,0 +1,22 @@
+# Testing and simulation
+
+[Overview](../README.md) | [Reference](../README.md#documentation)
+
+`createTestServer` from `svelte-adapter-ws/testing` answers unmatched HTTP routes
+with `404 File Not Found`. A GET includes an HTML body. Without an
+admission limit, a plain GET to the WebSocket path uses the same answer.
+
+## Delivery queue simulation
+
+`svelte-adapter-ws/sim` exposes the deterministic delivery queue model
+through `createDeliveryQueueModel`. Use `runDeliveryConformanceTrace` to
+replay portable traces and `exploreDeliveryConformance` to check seeded
+histories against the model. A failed history can be reduced to a smaller
+reproducible trace. `DELIVERY_CONFORMANCE_SCHEMA_VERSION`
+identifies the trace format, and `sutFactory` lets a caller supply the
+delivery implementation it wants to exercise.
+
+For resource growth checks, `LEAK_LANE_THRESHOLDS` defines the measurement
+windows and limits. `judgeLeakLane` reports growth failures and measurement
+health. `judgeLeakLaneSelfCheck` verifies that the detector flags a planted
+leak.

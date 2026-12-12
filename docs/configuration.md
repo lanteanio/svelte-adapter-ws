@@ -1,0 +1,313 @@
+# Configuration
+
+[Overview](../README.md) | [Reference](../README.md#documentation)
+
+[Environment variables](#environment-variables) | [Admin route](#admin-route) | [Metrics](./metrics.md)
+
+Adapter options (`adapter({ ... })`): `out`, `precompress`, `envPrefix`,
+`healthCheckPath`, `readinessCheckPath`, `staticHeaders`,
+`staticCacheControl`, `staticDotfiles`, `warmup`, `tracing`, and the
+`websocket` block (`handler`, `path`, `authPath`, `adminPath`,
+`adminAuthAcknowledged`, `maxPayloadLength`,
+`idleTimeout`, `maxBackpressure`, `closeOnBackpressureLimit`, `closeDrainTimeoutMs`, `compression`,
+`allowedOrigins`, `upgradeTimeout`, `upgradeRateLimit`, `upgradeAdmission`,
+`messageAdmission`, `maxTopicSeqEntries`, `pressure`, `egress`, `protection`,
+`postureExport`, `consistencyAuditIntervalMs`,
+`resourceGrowthAuditIntervalMs`, `metrics`, `primaryInit`, `workers`, and the
+shared policy flags). The typed surface in [src/index.d.ts](../src/index.d.ts) is the reference.
+
+`websocket.closeDrainTimeoutMs` gives a closing socket up to 5000 milliseconds
+by default to flush queued writes and complete the close handshake. The adapter
+terminates the transport if the deadline expires. `createTestServer` accepts
+the same option. Vite dev uses the `ws` transport's 30-second close timeout.
+
+The two probes, like every path the adapter answers ahead of your routes -
+the auth path, the waiting-room pages, the WebSocket path while an admission
+ceiling answers its GETs - are matched on the target **as sent**. A target
+that resolves or decodes onto one of them without being spelled as it, such
+as `/x/../healthz` or `/%68ealthz`, or that SvelteKit answers as a data or
+route-resolution request for one of them, such as `/healthz/__data.json`, is
+refused with `400` rather than handed to your router. So is any request
+target carrying a byte outside visible ASCII or a `#`, which RFC 9112 does not
+allow in a request line: send such characters percent-encoded, as browsers
+and HTTP libraries do.
+
+Because a mount is matched as sent, every mounted path (`healthCheckPath`,
+`readinessCheckPath`, `websocket.path`, `websocket.authPath`,
+`websocket.adminPath`, `waitingRoom.path` and `waitingRoom.admitCheckPath`)
+must be spelled the way a client sends it: the WHATWG URL spelling browsers,
+fetch and the `ws` client produce, with uppercase escapes. Write
+`/gesundheit-pr%C3%BCfung` rather than `/gesundheit-prüfung`, `/a%20b` rather
+than `/a b`, and a literal `%` as `%25`; a raw character clients encode, an
+escape in lowercase hex, an escape of a character clients send as it is
+(`%70`, `%2F`), a `%` that starts no escape, a tab, line feed or carriage
+return (which the URL parser drops, so no spelling can carry one), a `.` or
+`..` segment or a `\` fails the build with an error naming the option and the
+spelling to use. A segment may not start with `:` or `*`, which the router
+reads as a parameter and a wildcard; inside a segment both are plain
+characters (`/v1/items:get`). `websocket.adminPath` takes no escapes at all,
+because the guard that keeps encoded spellings out of the admin prefix reads
+ASCII escapes only: spell it with letters, digits and
+`- . _ ~ ! $ & ' ( ) * + , ; = : @ | [ ]`. Two exact mounts may not share a
+spelling and no mount may sit at or under `websocket.adminPath`, which answers
+every path beneath it; exact mounts may nest, and `/healthz` and `/healthz/`
+are two routes. A mount that is not in use - the WebSocket paths with
+`websocket: false`, the admin prefix when disabled, the waiting-room pages
+without an admission ceiling, a `healthCheckPath` of `false`, `null` or `''` -
+is not checked for overlaps. `createTestServer` applies the same rule to its
+own path options. The `uws()` dev plugin applies it to its `path` and
+`authPath`, and to `dashboard.path`, which like `websocket.adminPath` takes no
+escapes; since the dashboard answers every path beneath it, neither endpoint
+may sit at or under it.
+
+Vite reads `websocket.path` and `websocket.authPath` from the adapter,
+including through a wrapper adapter. If the `uws()` plugin also names either
+path, the values must agree. An unreadable fallback SvelteKit configuration
+stops startup instead of dropping its paths or environment prefix.
+
+`websocket.maxTopicSeqEntries` (default `1000000`) caps the per-topic sequence
+registry. Past the cap the least recently published unprotected topic is
+evicted and its high-water number carried forward, so a re-published topic
+always resumes above what any forgotten topic reached - a counter may skip
+numbers, it never repeats one. `0` disables the bound.
+
+`websocket.upgradeAdmission` gates NEW handshakes; an open connection is never
+touched. `maxConcurrent` caps upgrades in flight, `maxConnections` caps
+reserved-plus-live sockets with a permit held until close, `perTickBudget`
+paces how many handshakes complete per event-loop tick behind a finite
+`maxDeferred` queue, and `cursorLane.fraction` reserves part of the concurrent
+ceiling for the cursor-only lane so a flood of cursor reconnects cannot starve
+the main lane. Whenever a ceiling is set the refusal is content-negotiated: a
+browser navigation to the WebSocket path (or to `waitingRoom.path`, default
+`/__waiting-room`) gets a self-polling holding page that reloads when a slot
+frees, polling `waitingRoom.admitCheckPath` (default `/__admit-check`), while
+WebSocket clients and non-HTML requests keep `503` with a jittered
+`Retry-After`. `waitingRoom: false` drops the polling page and answers an HTML
+navigation with a minimal accessible `503` instead. `waitingRoom.template`
+takes a full HTML document with `{{token}}` substitution, and
+`waitingRoom.renderer` takes a module path that renders per request for
+locale-aware pages; the two are mutually exclusive and both are validated when
+the adapter is configured.
+
+`websocket.egress` caps publish egress per accounting window: `topic` and
+`tenant` ceilings over `messages`, `bytes` and `deliveries`, with `windowMs`,
+`maxKeys` and `evictionSample` sizing the ledger. A refused publish returns
+`false` (batches refuse atomically), stamps no sequence, and is counted in
+`platform.pressure.egress`. Tenants resolve through the WebSocket handler's
+`egressTenantOf(topic)` export.
+
+Protocol control frames - `welcome`, subscribe acks and denials, `lease-ok`,
+the flow-control window grants, protocol errors - are charged against no
+egress budget: those budgets meter application-data fan-out, and charging
+control frames to them would let an exhausted tenant budget refuse the very
+grant frames that pace a client down. They carry their own ceiling instead,
+because the channel amplifies: a client names a topic in a few bytes and is
+answered with a whole frame. The worst legal shape, an 8 KB
+`subscribe-batch` that fills the 256-topic cap and pads the rest with empty
+entries, each answered with its own denial, comes back as roughly 175 KB
+across 2,466 frames, twenty-one times what it cost to ask, and an amplifier
+reaches the ceiling from about 20 KB/s of sustained inbound. Each connection
+may be sent 4 MiB of control frames per 10-second window, after which it is
+closed with `4429`, the throttle code the bundled client already reconnects
+on. The ceiling is
+fixed: a client restoring 256 topics is answered with about 15 KB and a
+5,000-topic restore costs about 300 KB, so a healthy burst sits far under it.
+Application `send` and `publish` traffic is never charged here. See
+[`ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED`](./errors.md#adapter-err-control-egress-exhausted).
+
+`websocket.protection` (default `'normal'`) is the graduated protection
+posture over the 1 Hz pressure signal, and it governs only the admission of
+NEW upgrades - an open connection is never touched at any level. `'auto'`
+escalates fast and relaxes slow: `normal -> elevated` after sustained
+`pressure.active`, `elevated -> siege` once over-capacity upgrade rejects run
+at twice the gate's admit rate, and each step down needs a longer quiet dwell.
+`'elevated'` and `'siege'` pin a level for incident response. At `elevated`
+every capacity refusal widens its `Retry-After` jitter; at `siege` new
+upgrades are refused at static-serve cost, `/__admit-check` always answers
+`202` with a doubled `pollAfterMs`, and a browser navigation to the WebSocket
+path gets the capacity page rather than `426`. A per-IP `429` never feeds the
+escalation - that is an attack signal, not capacity. The live level reads back
+as `platform.protection` and layers `'CAPACITY'` onto `platform.pressure`
+(`MEMORY` still outranks it). Only the `siege` step needs a ceiling:
+escalation to `siege` compares the over-capacity reject rate against the
+gate's admit rate, so without `upgradeAdmission.maxConcurrent` or
+`maxConnections` there is no rate to compare and `'auto'` stops at
+`elevated` - which it still reaches on sustained pressure alone.
+
+`websocket.postureExport` opens a local stream socket - a unix domain socket
+path, or a `\\.\pipe\...` named pipe on Windows - and pushes the live posture
+to every connected consumer as newline-delimited JSON
+(`{"v":1,"posture":"elevated","reason":"PSI","value":0.83,"psi":{...},"cpuThrottle":{...}}`):
+once on connect, once per transition, and once per 1 Hz sample, so a consumer
+that stops receiving lines knows the adapter is gone. Local-only and
+payload-free.
+
+`websocket.consistencyAuditIntervalMs` (default `5000`) runs the shared
+invariant predicates against a bounded, structure-only snapshot of live
+connections on a slow, jittered, unref'd timer, off the hot path. A violation
+logs and increments `platform.assertions`; only a subscription slot that is no
+longer a `Set`, persisting across two consecutive audits, escalates to a
+deferred worker restart. `0` disables it and schedules no timer.
+`websocket.resourceGrowthAuditIntervalMs` (default `0`, off) is the
+observe-only counterpart: it trends the SIZE of the live bookkeeping
+collections and logs one throttled warning when a series climbs monotonically,
+the signature of a close, unsubscribe or eviction path that stopped shedding.
+
+## HTTP response streams
+
+Response streams normalize strings to UTF-8 and preserve the exact bytes of
+ArrayBuffers and typed-array/DataView slices. Invalid chunks fail the response
+and cancel the producer. A finite single-string body has the same dynamic
+compression eligibility as its byte equivalent; credentialed response compression
+remains disabled unless explicitly enabled.
+
+Deferred response streams flush their first ready bytes without waiting for
+later producer work. Ready finite bodies retain length framing and compression.
+Streams waiting for later data preserve a valid declared length or use
+chunked framing. They bypass shared rendering and compression. Socket disconnects cancel and release response readers even
+after a POST body has finished.
+
+## Admin route
+
+When your WebSocket handler exports an `admin(request)` function -
+`svelte-realtime`'s auth-gated observability handler is the canonical one - the
+adapter mounts it at the reserved `/__realtime/*` path, matched **before** the
+static and SSR lanes. The adapter bridges the `node:http` request to the
+framework-agnostic Web `Request` -> `Response` contract the handler speaks and
+writes the response back; it is pure transport plumbing, so **all**
+authorization lives in your handler (the adapter never inspects or
+short-circuits the decision). A handler that throws, rejects, or returns a
+non-`Response` yields a generic `500` with no detail leaked. The route is a
+no-op unless the handler exports `admin`, so existing apps are unaffected.
+
+The prefix is matched on the target **as sent**, while the lanes behind it read
+the target differently - building the `Request` resolves dot segments, and both
+the prerendered lookup and SvelteKit's router percent-decode before matching.
+Where those readings disagree the request is refused with `400` rather than
+rerouted:
+
+```
+GET /__realtime/../reflect          inside the prefix, resolves out of it
+GET /foo/../__realtime/introspect   outside the prefix, resolves into it
+GET /%5f%5frealtime/introspect      outside the prefix, decodes into it
+```
+
+Each is routed as one path and read as another, and rerouting would pick one of
+those readings on the caller's behalf. So while the route is mounted, an app
+route inside the prefix is unreachable by the encoded spellings as well as the
+resolved ones. That is worth knowing if the reservation is part of a security
+boundary: a fronting proxy's ACL written against the literal `/__realtime` sees
+none of these spellings, so the guarantee rests on the adapter refusing them
+rather than on the proxy. Without an `admin` export there is no mount and no
+reservation, and the prefix is an ordinary path your own routes can serve. One
+spelling stays inside the prefix on every reading and is passed through: an
+encoded separator, as in `/__realtime/..%2freflect`, reaches your `admin()`
+handler with the `%2F` intact. Split the pathname on `/` before decoding any
+segment - as `svelte-realtime`'s `admin()` does - so a decoded `..` can never walk
+your own routing.
+
+Configure the prefix with `websocket.adminPath`:
+
+```js
+// vite.config.ts - inside sveltekit({ adapter: ... })
+adapter({
+  websocket: {
+    adminPath: "/__ops", // relocate it (default '/__realtime')
+    // adminPath: false    // OR disable the auto-mount entirely
+  },
+});
+```
+
+Set a **string** to relocate the route (defense-in-depth, or to avoid colliding
+with an app route), or **`false`** to disable the auto-mount entirely - for apps
+that mount the `admin` handler themselves through a SvelteKit `+server.js` route
+(with their own middleware), so there is no second adapter-owned mount point. It
+must be an absolute path differing from `websocket.path` and
+`websocket.authPath`, spelled as [every mounted path](#configuration) is but
+without escapes, with no other adapter mount at or beneath it; an invalid value
+fails the build. The `svelte-realtime`
+admin handler is mount-prefix agnostic, so the path is configured here in one
+place.
+
+Because the adapter cannot see whether your handler gates its own requests, it
+warns once at boot that the mounted route carries no adapter-level
+authentication. Set `websocket.adminAuthAcknowledged: true` once the handler
+validates a session cookie, bearer token or equivalent and that line stops
+appearing; it changes nothing about routing or authorization.
+
+## Tracing
+
+Tracing is opt-in and vendor-neutral: point `tracing` at a server module whose
+default (or named `tracing`/`provider`) export implements
+`startSpan(name, options)` - an OpenTelemetry adapter fits in a dozen lines.
+With a provider configured, the runtime opens spans for SSR, static and
+prerendered serving, WebSocket upgrades and per-message hooks, propagates W3C
+`traceparent`/`tracestate` from the request into the connection, and exposes
+the active context as `platform.trace` / `platform.traceContext`. Without the
+option the tracing paths cost one boolean test.
+
+Use `platform.trace.withContext(null, fn)` for carrier-less background work.
+It clears inherited context, including the connection fallback, for the callback
+and its async descendants. A valid context activates that parent instead.
+The caller's context is restored after return, throw, or rejection. This boundary
+also works without a provider and in development and testing. Inside it,
+`current()` and `platform.traceContext` return null until a new context or span is
+activated, and `run()` starts a root operation. Providers must treat a null parent
+as a root, so an OpenTelemetry adapter extracts a carried parent into
+`ROOT_CONTEXT` and starts from `ROOT_CONTEXT` when there is none, rather than
+from `context.active()`.
+
+## Canonical host aliases
+
+Set `CANONICAL_HOST_ALIASES` to comma-separated, case-insensitive exact authorities
+(such as `www.example.com,preview.example.com:8443`) to return a 308 redirect to
+`ORIGIN` before static delivery or SSR. Ports match exactly. `ORIGIN` must be an
+HTTP(S) origin without credentials, path, query or fragment, and its authority
+cannot be an alias. Raw paths and queries and the request method are preserved.
+Mounted health and readiness probes remain available. Unlisted hosts serve
+normally; configured proxy host, port and protocol headers keep their existing
+trust behavior. This feature is disabled by default.
+
+## Environment variables
+
+Runtime environment (prefix configurable via the `envPrefix` option, which
+must be a string; default `''`):
+
+The Vite plugin reads the same prefix from the adapter configuration. For
+`envPrefix: 'MY_APP_'`, set `MY_APP_ORIGIN` to pin the dev authentication
+request URL and same-origin checks; bare `ORIGIN` is ignored. An empty prefix
+keeps using `ORIGIN`.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HOST` / `PORT` | `0.0.0.0` / `3000` | Listen address. |
+| `ORIGIN` | - | The public origin, including scheme and port. Set this behind a TLS proxy to pin same-origin WebSocket upgrades. |
+| `CANONICAL_HOST_ALIASES` | _(disabled)_ | Comma-separated host authorities redirected to `ORIGIN` with 308 before static, prerendered and SSR handling. Example: `www.example.com,preview.example.com:8443`. Matching ignores case and preserves explicit ports; no wildcards. `ORIGIN` must be an HTTP(S) origin without credentials, path, query or fragment and cannot be listed as an alias. |
+| `PROTOCOL_HEADER` / `HOST_HEADER` / `PORT_HEADER` | - | Proxy identity headers from peers in `TRUSTED_PROXIES` when `ORIGIN` is not pinned. Without `ORIGIN`, the URL your app, your `admin()` handler and your `authenticate` hook see is built from these or from the `Host` header, and each must be what it names: a host name, IPv4 address or bracketed IPv6 address with an optional port, a port number, and `http` or `https`. Anything else is answered `400` before your code runs, and a refused configured header prints one warning naming it. |
+| `ADDRESS_HEADER` / `XFF_DEPTH` | - / `1` | Client IP resolution behind proxies. |
+| `TRUSTED_PROXIES` | - | CIDR allowlist for the socket peer, PROXY v2 source, and intermediate X-Forwarded-For hops. |
+| `BODY_SIZE_LIMIT` | `512K` | Request body cap (413 above it). Adapter `bodyLimits` rules can lower the cap by path and method. |
+| `SHUTDOWN_TIMEOUT` | `30` | Seconds for the WHOLE teardown sequence - app shutdown hooks, the WebSocket drain, then the HTTP in-flight drain share this one budget; `0` removes it (live WebSockets still drain within 30s - a socket never ends on its own), so a hook that never settles holds the process until a second stop signal or the supervisor forces it to exit. A request still open when it runs out has its `request.signal` aborted before it is dropped. |
+| `SHUTDOWN_DELAY_MS` | `0` | Readiness-flip lead time for balancers that poll. |
+| `RECONNECT_DISPERSAL_MS` | `5000` | Reconnect-advisory window at drain; `0` disables the advisory. |
+| `PROXY_PROTOCOL` | off | `1` uses the PROXY v2 source address, gated by `TRUSTED_PROXIES` when set. |
+| `SSL_CERT` / `SSL_KEY` | - | Paths to one PEM certificate and private key. |
+| `SSL_CIPHER_POLICY` | `aead` | TLS 1.2 requires ECDHE and AEAD. `compatibility` restores Node's default cipher selection. Empty or unknown values stop startup. See [native TLS cipher policy](./native-security.md). |
+| `SSL_SNI_HOSTS` | - | Flat comma-separated SNI host override for the certificate's hot-reload; defaults to SAN DNS names, then subject CN. |
+| `SSL_WATCH` / `SSL_RELOAD_DEBOUNCE_MS` | `1` / `500` | Certificate hot-reload watch. |
+| `CLUSTER_WORKERS` | - | In-process cluster: worker-thread count or `auto` (Linux, see [deployment](./deployment.md)). |
+| `CLUSTER_MODE` | `reuseport` | The one mode this runtime has; `acceptor` refuses with the reason. |
+| `CLUSTER_RELAY_RING_KB` | `256` | Shared-memory relay ring per direction per worker; `0` = postMessage only. |
+| `CLUSTER_RELAY_MAX_PENDING_KB` / `_MAX_PENDING_MS` | `4096` / `5000` | Per-peer relay spill ceilings; a worker past them is quarantined and replaced. |
+| `CLUSTER_RELAY_MAX_FRAME_KB` | pending KB | Sender-side ceiling on one relayed envelope; `0` disables. |
+| `WORKER_BOOT_TIMEOUT_MS` | `60000` | Boot deadline for a worker that stops acking liveness mid-init; `0` disables. |
+| `RESTART_ON_STATE_DIVERGENCE` | off | Set to `1` to restart minority workers after state divergence and workers that report a relay gap. |
+| `WS_DEBUG` | - | Set to `1` to enable structured WebSocket debug logging (open, close, subscribe, publish) |
+
+A second `SIGTERM` or `SIGINT` forces shutdown, including during
+initialization or the load-balancer delay. It aborts outstanding request
+signals, bypasses unfinished hooks and cleanup, and exits with status 1. In a
+cluster, workers first abort their own requests; a worker that cannot respond
+reaches the existing five-second `SIGKILL` fallback. The first signal retains
+the normal graceful shutdown behavior. Invalid cluster configurations refuse
+the boot (see [deployment](./deployment.md)).

@@ -1,0 +1,235 @@
+# Plugins and authorization
+
+[Overview](../README.md) | [Reference](../README.md#documentation)
+
+Opt-in modules build on the adapter's public API. Where a plugin runs on both ends, it has separate
+server and client entry points. A plugin that joins or leaves a connection's
+topics outside the wire protocol should use `trackedSubscribe(ws, topic)` /
+`trackedUnsubscribe(ws, topic)` from `svelte-adapter-ws/subscriptions`, as the
+bundled plugins do. Calling `ws.subscribe` directly or writing the subscription
+registry by hand bypasses the worker's subscription accounting. These helpers
+record membership without minting an authorization grant: when a server grant
+must survive a denied wire attempt already awaiting its hook,
+`await platform.subscribe(ws, topic)` instead; once the application hook allows
+it, the grant it records survives that denial. For rollback
+after an admitted loader or setup fails, see
+[subscription rollback](./subscription-lifecycle.md).
+
+Use `pendingSubscribe(ws, topic, land)` when a plugin authorizes and installs
+its own membership. The adapter tracks the attempt while `land` runs and can
+cancel it if the socket closes or the topic is withdrawn. Use
+`registerPluginOwnedPrefix()` for a plugin namespace and `markSideEffectHooks()`
+for hooks that observe or install plugin membership. This lets the adapter
+continue to enforce server grants for ordinary application topics.
+
+External bus wrappers can relay a committed publish from its `onCommit`
+callback, and deliver an incoming bus message locally with
+`platform.deliverReceived(topic, event, data)`. The receiving worker does
+not re-relay that message. Use `platform.processId` to suppress same-process
+echoes when the commit reports `relayed: true`. If the worker relay refuses
+the write, the external broker copy can still reach local siblings.
+`registerPrefixSubscribeGate(prefix, guard)` validates a namespace on the
+subscription path and can pass its logical topic to the application hook.
+Use `ctx.wireTopic` in `subscribe`, or the matching entry in `ctx.wireTopics`
+when supplied to `subscribeBatch`, to retain the original topic name.
+`unsubscribe` receives that original name.
+
+## Authorization model
+
+Plugin action APIs are **authorization-free primitives**: they do not know
+roles or ownership, and execute whatever trusted server code passes. Calling
+`withLock(key, fn)`, `replay.replay(ws, topic, since)`, or
+`idempotency.handle(key, fn)` is no more an authorization check than calling
+`Map.set(key, value)` is one. The narrow exception is a client-facing observer
+or replay handshake: `presence.sync()`, `cursor.snapshot()`, and
+`replay.handleReplay()` (wired by `replay.hooks.message`) consult
+`platform.checkSubscribe` before serving or installing their private tap, because
+the built-in `message` hooks feed them a client-named topic (`replay.handleReplay()`
+also waits for any in-flight subscribe on the same topic, requires confirmed
+membership before and after authorization, and replies with `__replay:{topic}`
+`denied` on refusal). That transport check
+does not replace your application authorization for mutations or other plugin
+calls. Presence and cursor snapshots require confirmed base membership when
+wire authorization is armed, a prefix gate matches, or an exported hook
+lacks observer-check support. The bundled stores request a fresh snapshot
+after the base subscribe is acknowledged, including after reconnect.
+Unarmed public deployments can opt in with `markSideEffectHooks(hooks,
+names, { observerCheck: true })`. Hooks receive `authorizationOnly: true`
+for observer checks and must skip joins and other subscription side effects.
+
+Your message handler is the gate. Identity is established at connect time by
+the `upgrade()` hook and stashed on the socket via `ws.getUserData()`. Your
+`message()` handler reads that identity, decides whether the action is allowed,
+and only then invokes the plugin.
+
+## Replay hooks and caller sequence numbers
+
+Export `const { message } = replay.hooks` from `src/hooks.ws.js` when replay
+owns the message hook. A shared hook can dispatch a replay frame through
+`replay.handleReplay(ws, topic, since, platform, reqId, epoch)`. Let that
+helper wait for pending subscriptions. `ws.isSubscribed()` alone cannot tell
+whether the subscription has settled. Refusals arrive on `__replay:{topic}`
+as `denied` events whose `data.code` describes the refusal.
+
+`replay.publish(platform, topic, event, data, { seq })` can use the sequence
+number assigned by your source. The first publish selects how the topic is
+numbered for the generation, and caller-supplied sequence numbers must
+increase. The fifth argument accepts `seq`. Other keys such as `relay` throw.
+
+## Delivery authorization
+
+Install a recipient policy in the WebSocket handler's `init` hook when
+permissions can change after a connection subscribes:
+
+```js
+export function init({ platform }) {
+	platform.authorizeDelivery((ws, delivery) => {
+		const { session } = ws.getUserData();
+		return session.canReceive(delivery.topic, delivery.event);
+	});
+}
+```
+
+The policy runs for platform messages, replay, and server-initiated requests.
+A `platform.requestTopic` delivery carries the addressed topic, including while
+it waits. A direct `platform.request` delivery has a null topic. The policy can
+return a boolean or a promise. Each recipient's queued frames preserve their
+order while a decision is pending. A refusal closes that recipient with code
+1013. A failed or timed-out decision closes it with code 1011. Direct
+application calls to `ws.send` and `ws.publish` use the transport directly.
+Raw `ws.publish` validates its topic before sending. The optional
+`maxPendingBytes` and `timeoutMs` settings bound queued bytes and decision time.
+
+## Resume authorization
+
+The standalone `resume` frame installs no subscriptions. A truthy `subscribe`
+or `subscribeBatch` export, or a call to `authorizeWireSubscribe()`, limits the
+resume hook to topics the connection already holds. The adapter accepts
+non-negative safe integer offsets and ignores unusable epochs while keeping
+valid offsets. When there are no topics to replay, the adapter acknowledges
+the frame with `resumed` and skips the hook. Other valid offsets wait for a
+subscribe with a `ref` and no `recover` field. That subscribe uses the offset
+after authorization, before live delivery. A subscription cap refusal keeps
+the offset for the retry. See [the resume protocol](../PROTOCOL.md#35-resume).
+
+## Cursor moves
+
+`move(topic, { x, y })` uses compact binary ingress when the server accepts
+a `cursor.move:1` binding for the topic. A move with two finite own enumerable
+coordinates and no additional properties uses a 16-byte float64 payload,
+preserving JavaScript numeric precision. The application message hook sees
+the same cursor message as it does on the JSON path, with the same membership
+checks and sender echo. The client keeps up to 16 cursor bindings per
+connection. When moving in more rooms, the client can reuse a settled binding
+for a new room and sends JSON until the server confirms the replacement.
+Rich payloads also use JSON. See [Cursor move binary twin](../PROTOCOL.md#68-cursor-move-binary-twin-cursormove1).
+
+## Cursor expiry and roster renewal
+
+`await cursors.attach(ws, topic, platform)` waits for topic authorization and
+throws `SubscribeDeniedError` on denial or `WsClosedError` when the socket
+closes. `cursors.detach(ws, topic)` cancels a pending attach. The `maxMovers`
+option defaults to 64 per topic per tick. Excess movers retain their latest
+position for a later tick and are counted in `stats().moversDeferred`.
+Set `maxMovers: Infinity` to lift the tick limit. When system-topic
+subscriptions are enabled, cursor `hooks.subscribe` checks authorization
+before it installs a `__cursor:<topic>` observer tap.
+
+The `cursor()` function accepts an optional second argument with a `maxAge`
+option (in milliseconds). When set, cursor entries that haven't received a
+position update within that window are automatically removed. This makes clients
+self-healing when the server fails to broadcast `remove` events under load. An
+expired cursor reappears with its user's next position: the sweep removes stale
+positions only, and keeps the user metadata each cursor is shown with until
+removal, a new snapshot or expiry of the server's membership confirmation:
+
+```js
+const positions = cursor("canvas", { maxAge: 30_000 });
+```
+
+The in-memory cursor tracker confirms its live members every 30 seconds with a
+`roster` event, marks its `join` and `catalog` entries with `renew: true`, and
+emits `remove` on close, explicit removal, `maxConnections` / `maxTopics`
+eviction or `clear()`. A confirmation repairs a missed `join` while the socket
+stays open; if confirmations stop for 90 seconds, the client discards the
+unconfirmed key and its position on the next 30-second sweep while leaving
+backends that do not send `renew` alone. Each tracked connection receives a
+fresh 16-character base64url roster key drawn from 96 random bits for its
+tracking residency; `maxConnections` eviction, removal or `clear()` ends that
+residency so readmission draws a new key and sends a new `you` and `join`
+(`maxTopics` room eviction removes the room entry while keeping the connection's
+key until its residency ends).
+
+## Smooth command pacing
+
+`createSmoothAuthority` from `svelte-adapter-ws/plugins/smooth` accepts an
+optional positive integer `maxCommandsPerTick`:
+
+```js
+import { createSmoothAuthority } from 'svelte-adapter-ws/plugins/smooth';
+
+const authority = createSmoothAuthority({
+	apply: (state, command) => ({ x: state.x + command.dx }),
+	maxCommandsPerTick: 1
+});
+```
+
+Each caller-driven `drain()` applies at most that many client commands per
+entity, retains the remaining tail in order, and acknowledges only the applied
+prefix. A limit of one bounds command steps to the tick rate; larger limits
+allow bounded catch-up. Keep the authoritative tick cadence bounded. Trusted
+server `inject()` commands remain unpaced, and `queueCap` still drops the oldest
+commands on overflow.
+
+Existing applications need no migration when the option is omitted: draining
+all queued client commands, including synchronous enqueue from `apply`, stays
+the default. Bounded drains own their prefix while callbacks enqueue more work.
+If `apply` throws before state commit, the whole prefix is restored ahead of
+the waiting tail and the normal queue cap is reapplied; callback side effects
+remain the caller's responsibility. Higher-level consumers must forward the
+same setting to each authoritative owner, including cluster relay owners. The
+option requires no wire-format or dependency change.
+
+## Smooth drain failures
+
+Callback failures throw `SmoothDrainError` with code `SMOOTH_DRAIN_FAILED`,
+the exact original `cause`, and a non-enumerable `partial` drain result.
+Other entities still commit. `failures` lists each failure, and `key` and
+`commandId` identify the first. Deliver
+that committed output exactly once before handling its cause. A later drain
+does not replay it; failed batches retain their commands subject to `queueCap`.
+The [authority delivery and callback failure guide](./smooth-authority.md)
+shows how to route updates, owner acknowledgements and events through
+`publishWire` and `sendWire`.
+
+`queueCap` must be a positive integer. `stats()` reports client and injected
+command evictions. `onEvict(key, count, reason)` observes each overrun, and an
+optional metrics registry counts evictions by queue.
+Set `validateCommand(command)` to check client commands during `enqueue()`.
+Only a return value of `true` admits the command. Validation runs before a
+command can evict queued work, and trusted `inject()` commands bypass it.
+
+## CRDT byte budgets
+
+`createCrdtAuthority()` bounds each topic's retained and pending state with
+`maxDocumentBytes` (1 MiB by default). Client updates are bounded by
+`maxUpdateBytes` (the smaller of 256 KiB and the document limit). Cluster
+updates default to the document limit and can set `maxClusterUpdateBytes`.
+`admitUpdate()` reports refusals without changing the document. Loading a
+persisted document over the limit rejects with `CrdtAuthorityError`. Set the
+limits for your largest persisted documents before upgrading.
+Check `features.documentBudget` on the replica module when detecting support.
+`authority.documentBytes(topic)` reports retained and pending bytes for a loaded
+topic and returns `null` for an unloaded topic.
+
+## Smooth local placements
+
+`createSmoothChannel` from `svelte-adapter-ws/plugins/smooth/client` applies
+`snapSpeedPerSec` to local authoritative placements as well as remote motion.
+The automatic policy snaps a correction whose speed over `smoothTimeMs` exceeds
+eight times the peak of the last 32 tick-like command intervals; before two
+measured intervals exist, only a positive numeric ceiling applies. Same-instant
+catch-up commands neither establish nor evict that history, and full sync,
+reset and prediction overflow clear it. A snap clears the correction and render
+sweep while preserving unacknowledged command replay. `snapSpeedPerSec: 0`
+disables the speed check; the separate `snapGapMs` rule still applies.

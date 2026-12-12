@@ -1,0 +1,239 @@
+# Architecture
+
+[Overview](../README.md) | [Reference](../README.md#documentation)
+
+## API probe
+
+`probe/ws-api-facts.mjs` empirically verifies every
+`node:http` and `ws` behavior the adapter design relies on - send results and
+backpressure signals, closed-socket behavior, the upgrade flow, payload
+limits, compression, shutdown drain, listen options - and writes a committed
+facts report. The adapter is built against what these libraries were measured
+to do, not against what their documentation says. Run it with `npm run probe`
+after any Node or `ws` upgrade and review the diff.
+
+What the first run established, and what each fact costs:
+
+- `send()` returns nothing and never throws, on an open or a closed socket.
+  The uWS-shaped tri-state return has to be synthesized by the facade from
+  `bufferedAmount` plus the send callback, which does report
+  `WebSocket is not open: readyState 3 (CLOSED)` for a dead socket.
+- Nothing on a `ws` socket throws when it is closed - not `send`, not `ping`,
+  not `close`. The throw-on-closed contract that drives dead-connection
+  cleanup in the extensions package is entirely facade work here.
+- There is no native pub/sub: none of `subscribe`, `unsubscribe`, `publish`,
+  `isSubscribed`, `getTopics`, `cork` or `getBufferedAmount` exists on a
+  socket, and `WebSocketServer` has no `publish`. Topic fan-out is a JS
+  registry walk.
+- `bufferedAmount` is in bytes and grows under a slow consumer; the send
+  callback fires once the peer drains, which is the drain signal the
+  backpressure pump needs.
+- The handshake survives an `await` before `handleUpgrade`, so async
+  admission before completing the upgrade works; destroying the socket
+  mid-upgrade refuses the client cleanly.
+- `http.close()` does not call back while a WebSocket is open, and live
+  sockets keep working after it. A managed drain is required equipment.
+- `server.listen({ reusePort: true })` is `ENOTSUP` on Windows, which is
+  why the in-process cluster requires Linux and refuses everywhere else
+  instead of booting workers whose binds fail.
+- The public `@sveltejs/kit/node` primitives (`getRequest`, `setResponse`,
+  `createReadableStream`) are all present, which is what the HTTP half is
+  built on - never adapter-node's private handler.
+
+## HTTP and TLS
+
+A built SvelteKit app serves over `node:http` - or
+`node:https` with first-class in-process TLS: a PEM pair (`SSL_CERT`/
+`SSL_KEY`) and certificate
+hot-reload (`SSL_WATCH`, default on; `SSL_RELOAD_DEBOUNCE_MS`) that
+registers a renewed certificate under its SAN DNS names (or the flat
+`SSL_SNI_HOSTS` override) in place, so a certbot
+renewal is served on new SNI-matched handshakes without re-binding the
+listen socket or dropping a live connection. Both the certificate directory
+and its parent must permit filesystem watching. If a watch fails, fix the
+path or permissions and restart to resume hot reload. A non-SNI / unmatched-SNI
+client keeps the boot-time certificate until a restart: the default
+context is static. The probe TLS section runs unattended against committed
+fixtures. HTTP serving goes through the public
+`@sveltejs/kit/node` primitives - `getRequest`, `setResponse`,
+`createReadableStream` - bundled into the build output so a production
+install needs no devDependencies. The in-memory static cache answers with
+precompressed representations negotiated by the weights in
+`Accept-Encoding` (RFC 9110 12.5.3; per-representation weak ETags),
+single byte ranges cut in the negotiated representation's coordinates
+(an unsatisfiable one, a zero-length suffix `bytes=-0` included, is a 416
+quoting that representation's length),
+If-Match/If-Unmodified-Since/If-None-Match/If-Modified-Since/If-Range
+preconditions (a 304 repeats the representation's 200 header fields,
+every configured `staticHeaders` entry included, except what describes the
+body: `Content-Type`, `Content-Length`, `Content-Encoding` and
+`Content-Disposition`; `If-None-Match` uses weak comparison, so the
+selected tag matches with or without its `W/` prefix, including in a
+list, while `If-Match` keeps the exact-issued-validator policy: a
+complete tag issued for any coding succeeds, removing `W/` does not),
+the dotfile refusal with its
+`.well-known` carve-out, and the prerendered trailing-slash alias and 308
+rules, the Location percent-encoded so a route with a non-ASCII name
+redirects to the bytes a browser sends for it. Static text responses
+declare `charset=utf-8` for plain text, CSV, Markdown, HTML, CSS,
+JavaScript, calendar, WebVTT, and YAML; XML and RTF retain their in-band
+encoding declarations. Bodies and ranges are written as views of the
+cached buffer, so a slow reader does not retain a separate copy of the
+unsent body; under native TLS, which encrypts what it is handed at once,
+a body over 1 MiB is handed to the socket one 1 MiB slice at a time as
+the socket writes them. Browser-encoded names match indexed filenames, including
+Unicode names with a tilde on Windows. Prerendered clean URLs also
+accept a composed Unicode alias when it remains non-ASCII and does not
+conflict with a real name; directory-style aliases keep their trailing
+slash. A request line carrying raw
+non-ASCII bytes is refused 400 by node's own parser before any lane reads
+it: a request target is ASCII (RFC 9112 3.2) and no `node:http` option,
+the insecure parser included, admits one, where the native tier hands the
+decoded characters to the lookup. Concurrent anonymous SSR GETs with matching
+URL and Accept may share a render when the page marks its response public
+and the body fits the sharing cap. SSR compresses eligible single-chunk bodies from 1 KiB to 1 MiB, weakens strong
+ETags on the coded representation, and skips credentialed responses by default
+for BREACH protection. It applies a
+default `x-content-type-options: nosniff` fill, and the ecosystem
+duplicate-header policy (repeated singleton headers are refused, proxy
+identity headers keep their last line). SSR preserves a valid application-declared Content-Length on an
+uncompressed body. It verifies the final byte against the end of the stream
+and closes the connection if the body and declared length disagree. Without
+a declared length, a body read whole carries its measured length and a
+deferred stream uses chunked framing. HEAD, 204 and 304 responses follow
+the bodyless rules in RFC 9110 section 8.6. Health and readiness probes
+answering GET and HEAD, readiness-gated SSR warmup, `ADDRESS_HEADER`/`TRUSTED_PROXIES` client-IP
+resolution and a managed drain of in-flight requests are in. Each SSR
+and admin request's `request.signal` aborts when its client disconnects
+before the request body has arrived in full - always, for a request
+without one - as under SvelteKit's Node adapter, and, with a reason
+naming the shutdown, when the shutdown budget runs out and the request is
+about to be dropped, so a handler that passes the signal to a `fetch` or a
+query can stop.
+With `PROXY_PROTOCOL=1`, the server accepts one optional PROXY v2 preamble
+at the start of a TCP or decrypted TLS stream. A TCP/IPv4 or TCP/IPv6 source
+address applies to every request on that connection. A LOCAL health check
+uses the socket peer. The maximum preamble payload is 2048 bytes, including
+optional TLVs. When `TRUSTED_PROXIES` is set, the PROXY-enabled listener
+closes connections from peers outside the allowlist.
+Forwarded addresses also require a trusted PROXY source. Resolution walks
+X-Forwarded-For from the right and stops at the first unlisted hop.
+
+## JSON realtime
+
+The upgrade path with async admission, origin
+policy, per-IP rate limiting, upgrade timeout and validated custom 101
+headers; the socket facade that synthesizes the ecosystem tri-state send
+result (0 enqueued / 1 sent / 2 dropped) from `bufferedAmount` plus the
+backpressure ceiling and throws on closed sockets exactly where the
+sibling packages' liveness sweeps expect it; the JS topic registry with a
+per-topic reverse index so a publish walks subscribers, not connections;
+and the full `platform` surface - publish (seq-stamped per topic),
+publishBatched with the shared batch frame when every interested
+subscriber can decode it, send, sendTo, sendCoalesced with the drain pump,
+request/requestTopic over reply frames,
+subscribe/checkSubscribe/unsubscribe with the shared authorization-policy
+predicates and pending-subscribe revocation machinery, the game lane
+(grantPublish/publishGame), adviseReconnect, hlc, and the extensions-facing
+symbol slots under the ecosystem's shared `Symbol.for` keys. Control frames:
+welcome, hello/caps with the lease grant, subscribe and subscribe-batch
+with resume-on-subscribe gap-fill barriers, unsubscribe, resume, reply,
+request-n, game, and the oversized-control-frame refusal. The
+`authenticate` preflight endpoint has CSRF defense and rate limiting.
+`connect({ auth: true })` sends `x-requested-with: XMLHttpRequest` before
+opening the socket. Custom middleware that checks this header must accept
+`XMLHttpRequest`. With `allowedOrigins: '*'`, native clients can call
+the endpoint without an `Origin` header. The endpoint rejects requests
+marked `Sec-Fetch-Site: cross-site` under every origin policy.
+App hooks fire through the same lifecycle as the lead adapter (init
+before readiness, shutdown inside the drain budget). Every `websocket.*`
+option the ecosystem declares ships here. The per-connection caps are the
+ecosystem's: 1,000,000 for the large retained-state maps, 65,536 for
+subscriptions per connection (a landed subscription is a topic-registry
+entry as well as a Set entry, so one connection must not be able to hold
+hundreds of megabytes the connection ceiling cannot see), and the small
+fixed ones for pending subscribes and ingress bindings; the 65,537th
+subscribe is answered `subscribe-denied` with `RATE_LIMITED` and
+everything held stays.
+Graceful shutdown drains live sockets itself (`http.close()` never
+completes while one is open). Readiness becomes unavailable when drain
+begins; upgrades on accepted connections still follow ordinary admission.
+Refused handshakes keep their HTTP connection usable after the listener
+closes. Every live client gets the reconnect advisory with the
+`RECONNECT_DISPERSAL_MS` window (default 5000, 0 disables the advisory)
+and a 1001 close, and whatever ignores the close frame past the budget is
+terminated.
+
+## Binary wire
+
+The `0x03` frame fan-out for capability-advertising
+subscribers with the `wire-id` announce ordered on the same socket before
+the first frame, per-connection topic ids (monotonic from 1, never
+reclaimed), per-connection codec state attached once per capability and
+detached on close, the stateful-drop poison rule (a frame shed past
+`maxBackpressure` degrades that capability to JSON until reconnect - a
+stateful decoder cannot resync in-band), the shared batch encode with
+per-entry JSON fallback, the client-to-server ingress lane
+(`wire.ingress:1`, `ingress-bind`/`ingress-bound`, the `game:1` twin
+routed through the publish grant) and the compact `game.fanout:1` egress.
+The frame layout is pinned against the ecosystem conformance vector
+(`test-vectors/binary.json`), varints decoded with division so shared ids
+above 2^32 survive. Seq values ride both representations from one stamp.
+
+## Pressure
+
+The 1 Hz sampler behind `platform.pressure` mutates
+one stable snapshot in place - publish rate, subscriber ratio, the
+memory-wall ratio (distance to the nearest of the V8 heap limit and the
+cgroup limit, never arena fullness), the bounded `bufferedAmount` walk
+(1024-connection cap, 64 KiB threshold), the exact shed window, kernel PSI
+and CFS-throttle signals where Linux provides them, and the top publishers
+by rate. `platform.onPressure` fires on reason transitions,
+`platform.onPublishRate` once per window; lease grants are sized from the
+live heap ratio and subscriber ratio, and the client-reported send-gate
+backlog folds into the headline `value`. `websocket.pressure` thresholds
+are honored. `npm run bench:slow-consumer` proves engagement end to end: a
+TCP-paused consumer must appear in the sampler, shed at the
+`maxBackpressure` ceiling, and recover to a clean snapshot - a zero stub
+fails the bench.
+
+## In-process cluster
+
+`CLUSTER_WORKERS=<n|auto>` turns the process
+entry into a primary that runs the app's `websocket.primaryInit` once
+(its return value - SharedArrayBuffers included - replays as
+`workerData.app` to every worker and respawn) and spawns one worker
+thread per slot. Each io worker binds the shared port itself with
+SO_REUSEPORT and the kernel distributes accepts; `websocket.workers`
+`{ compute }` slots boot the full app without a listen socket for
+app-driven shared-memory work. Cross-worker publish fan-out rides two
+SharedArrayBuffer rings per worker (encode once, primary forwards bytes
+verbatim, only receivers decode) with postMessage as the fallback and
+control lane; per-peer spill ceilings quarantine a worker that stops
+draining, and a sender-side frame ceiling refuses the pathological
+publish at its source. The primary heartbeats the fleet, escalates a
+wedged worker through the clean-exit protocol (terminating just that
+thread after the grace), respawns crashed slots under per-slot
+exponential backoff with a stable-uptime budget reset, owns the TLS
+cert-directory watch (workers swap their own contexts on its
+broadcast), and drains readiness fleet-wide before the shutdown delay.
+Every invalid configuration refuses before a worker spawns, through
+the error catalog. In a multi-worker topology sequenced publishes
+require an explicit external authority (`{ seq: <n>, relay: false }`)
+or `{ seq: false }` - per-worker counters cannot preserve one
+monotonic topic sequence, and the refusal says so at the publish site.
+
+## Runtime parity
+
+The platform-surface parity site reads both
+adapters' platform object literals by AST and fails when a key the lead
+carries is missing here - and it fails loudly when the lead checkout is
+absent, because a gate that skips is not a gate (`UWS_SRC` names the
+checkout). The wire revision is pinned byte-identical against the lead's
+`protocol.schema.json`, and the frame layout against the ecosystem
+conformance vector. The deterministic golden trace runs the REAL built
+runtime platform under a seeded seam and a virtual clock over scripted
+connections and pins every emitted frame - JSON envelopes, batch frames,
+wire-id announces, 0x03 bytes, seq continuity across lanes - against a
+committed corpus, byte-for-byte (`test/dst-goldens/`; regenerate
+deliberately with `UPDATE_GOLDENS=1` and review the diff).
