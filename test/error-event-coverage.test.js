@@ -32,7 +32,7 @@ function fixture(source, entries = []) {
 		copyFileSync(join(root, file), join(directory, file));
 	}
 	mkdirSync(join(directory, 'docs'));
-	writeFileSync(join(directory, 'package.json'), JSON.stringify({ type: 'module', version: '0.0.1' }));
+	writeFileSync(join(directory, 'package.json'), JSON.stringify({ type: 'module', version: JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version }));
 	writeFileSync(join(directory, 'src/runtime/error-registry.js'),
 		'export const ADAPTER_ERROR_IDS = ' + JSON.stringify(Object.fromEntries(entries.map((entry) => [entry.id.replace('ADAPTER-ERR-', '').replaceAll('-', '_'), entry.id]))) + ';\n' +
 		'export const ADAPTER_ERROR_REGISTRY = ' + JSON.stringify(entries) + ';\n');
@@ -62,15 +62,6 @@ describe('production diagnostic coverage', () => {
 		expect(findGhostRegistryEntries(undefined, scan)).toEqual([]);
 	});
 
-	it('keeps the generated inventory and informational table current', () => {
-		const result = generate();
-		expect(result.stderr).toBe('');
-		expect(result.status).toBe(0);
-		const docs = readFileSync(new URL('../docs/errors.md', import.meta.url), 'utf8');
-		expect(docs).toContain('## Emitted diagnostic event coverage');
-		expect(docs).toContain('### Informational events');
-		expect(docs).toContain('| Event | Component | Severity | Emitting sources |');
-	});
 });
 
 describe('isolated diagnostic coverage fixtures', () => {

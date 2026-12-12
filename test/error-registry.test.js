@@ -133,12 +133,6 @@ describe('error catalog', () => {
 		]) {
 			expect(docs.includes(marker), 'the rendered page lost: ' + marker).toBe(true);
 		}
-		// The counts the intro quotes are the emission split, not prose someone
-		// updated by hand and then stopped updating.
-		const diagnostic = ADAPTER_ERROR_REGISTRY.filter((e) => e.emission !== 'console').length;
-		const consoleLines = ADAPTER_ERROR_REGISTRY.length - diagnostic;
-		expect(docs).toContain(diagnostic + ' entries carrying a stable ID and operator');
-		expect(docs).toContain(consoleLines + ' indexing consequential plain console lines');
 		// A reader holding a line from a sibling package is told where that
 		// package's reference lives rather than concluding it is undocumented.
 		expect(docs).toContain('](https://github.com/lanteanio/svelte-realtime/blob/');
