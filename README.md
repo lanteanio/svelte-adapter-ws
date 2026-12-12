@@ -171,10 +171,6 @@ and current release lines. Exact floors exercise compatibility with the
 earliest declared versions.
 [Vite release policy](https://vite.dev/releases) and [Vite 8 release](https://vite.dev/blog/announcing-vite8).
 
-The CI support table records Node's published EOL dates and the next review.
-For SvelteKit, Svelte and ws, `unscheduled` means the cited upstream policies
-give no calendar EOL for that major. [CI support table](.github/ci-support.json).
-
 ## Usage
 
 SvelteKit 2 and 3 are supported. On SvelteKit 3, pass the adapter to
