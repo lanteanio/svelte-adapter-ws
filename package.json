@@ -199,6 +199,7 @@
 	"sideEffects": [
 		"./src/runtime/**",
 		"./src/plugins/**",
+		"./src/adapter.js",
 		"./src/build-config.js",
 		"./src/build-rollup-lifecycle.js",
 		"./src/config-guards.js",
