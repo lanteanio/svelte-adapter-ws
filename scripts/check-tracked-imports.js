@@ -40,7 +40,7 @@
 // anyone imports it, so it is reported for completeness rather than as the
 // motivating case.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as acorn from 'acorn';
@@ -199,7 +199,7 @@ function main() {
 	console.log(`  ${scanned} tracked source file(s) scanned; every relative import resolves to a tracked file.`);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)))) {
 	try {
 		main();
 	} catch (error) {

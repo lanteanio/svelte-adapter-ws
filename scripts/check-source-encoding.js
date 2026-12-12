@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { declaredBinary, divergentPaths, indexBlobs, trackedEol } from './check-source-bytes.js';
+import { controlCharacters, declaredBinary, divergentPaths, indexBlobs, trackedEol } from './check-source-bytes.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -82,13 +82,20 @@ export function findEncodingOffenses(rootDirectory = root, read = file => {
 			else copies.push(['staged blob', blob]);
 		}
 		for (const [where, bytes] of copies) {
-			for (const hit of encodingProblems(bytes)) offenses.push(`${row.path}:${hit.line}: ${hit.reason} (${where})`);
+			const problems = encodingProblems(bytes);
+			for (const hit of problems) offenses.push(`${row.path}:${hit.line}: ${hit.reason} (${where})`);
+			if (problems.length === 0) {
+				for (const { line, code } of controlCharacters(bytes)) {
+					const hex = code.toString(16).padStart(4, '0').toUpperCase();
+					offenses.push(`${row.path}:${line}: unexpected U+${hex} (${where})`);
+				}
+			}
 		}
 	}
 	return { offenses, scanned: rows.length };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)))) {
 	try {
 		const { offenses, scanned } = findEncodingOffenses();
 		if (offenses.length) {

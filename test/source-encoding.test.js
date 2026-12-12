@@ -39,6 +39,11 @@ it('refuses invalid UTF-8 instead of silently inserting replacement characters',
 });
 
 describe('tracked files and index', () => {
+	it('catches a staged control character even after a local repair', () => {
+		const { root } = fixture({ 'note.md': 'first\nsecond\0line' });
+		writeFileSync(join(root, 'note.md'), 'fixed\n');
+		expect(findEncodingOffenses(root).offenses).toEqual(['note.md:2: unexpected U+0000 (staged blob)']);
+	});
 	it('finds damaged text on disk with a useful path and line', () => {
 		const { root } = fixture();
 		writeFileSync(join(root, 'note.md'), 'clean\n' + latin1Accident('caf\u00e9'), 'utf8');

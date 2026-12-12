@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { relativeImports } from './check-tracked-imports.js';
@@ -58,7 +58,7 @@ export function findOrphanModules(rootDirectory = root, additionalEntries = SOUR
 	return { orphans: [...modules.keys()].filter((file) => !reachable.has(file)).sort(), scanned: modules.size };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)))) {
 	try {
 		const { orphans, scanned } = findOrphanModules();
 		if (orphans.length) throw new Error('Source modules unreachable from package exports or declared entries:\n' + orphans.map((file) => '  ' + file).join('\n'));
