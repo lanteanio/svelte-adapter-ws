@@ -2509,6 +2509,9 @@
 		"file": "test/crdt-codec.test.js"
 	},
 	{
+		"file": "test/crdt-replica-pending-fuzz.test.js"
+	},
+	{
 		"file": "test/crdt-replica.test.js"
 	},
 	{

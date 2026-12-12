@@ -271,7 +271,10 @@ persisted document over the limit rejects with `CrdtAuthorityError`. Set the
 limits for your largest persisted documents before upgrading.
 Check `features.documentBudget` on the replica module when detecting support.
 `authority.documentBytes(topic)` reports retained and pending bytes for a loaded
-topic and returns `null` for an unloaded topic.
+topic and returns `null` for an unloaded topic. An edit that arrives before
+its predecessors is checked against the parent references already present.
+The replica counts pending bytes separately so unrelated edits can proceed
+without re-encoding the integrated history.
 
 ## Smooth local placements
 
