@@ -10,7 +10,7 @@ import { isSet } from 'node:util/types';
 /* global WS_PATH */
 /* global WS_AUTH_PATH */
 /* global ENV_PREFIX */
-import { WebSocket, WebSocketServer } from 'ws';
+import { WebSocket, WebSocketServer } from './ws-transport.js';
 import { normalizeDeflateOffer, releaseIdleCompression } from './ws-deflate.js';
 import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose } from './ws-close.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';

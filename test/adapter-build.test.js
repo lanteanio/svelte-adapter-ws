@@ -242,7 +242,7 @@ describe('adapter build output', () => {
 		expect(await response.text()).toBe('fallback-ok');
 	});
 
-	it('loads the HTML parser after deploying the build with just runtime dependencies', () => {
+	it('loads the HTML parser and ws after deploying the build with just runtime dependencies', () => {
 		const dir = mkdtempSync(path.join(tmpdir(), 'ws-deployed-'));
 		try {
 			const parser = path.join(dir, 'node_modules', 'parse5');
@@ -250,10 +250,15 @@ describe('adapter build output', () => {
 			writeFileSync(path.join(parser, 'package.json'), '{"type":"module","exports":"./index.js"}');
 			writeFileSync(path.join(parser, 'index.js'), 'export function parse() { return "deployed"; }');
 			copyFileSync(path.join(out, 'utils/html-parser.js'), path.join(dir, 'parser.mjs'));
+			const transport = path.join(dir, 'node_modules', 'ws');
+			mkdirSync(transport, { recursive: true });
+			writeFileSync(path.join(transport, 'index.js'), 'module.exports = { WebSocket: "client", WebSocketServer: "server" };');
+			copyFileSync(path.join(out, 'handler/ws-transport.js'), path.join(dir, 'transport.mjs'));
 			const result = execFileSync(process.execPath, ['--input-type=module', '--eval',
-				"import { parse } from './parser.mjs'; process.stdout.write(parse());"
+				"import { parse } from './parser.mjs'; import { WebSocket, WebSocketServer } from './transport.mjs';" +
+				"process.stdout.write([parse(), WebSocket, WebSocketServer].join('/'));"
 			], { cwd: dir, encoding: 'utf8' });
-			expect(result).toBe('deployed');
+			expect(result).toBe('deployed/client/server');
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

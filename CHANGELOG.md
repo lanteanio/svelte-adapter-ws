@@ -659,6 +659,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A built WebSocket server resolves `ws` from the adapter even when the
+  package manager keeps it private. Standalone builds can still load
+  `ws` and `parse5` from their own runtime dependencies.
+
 - On POSIX, a WebSocket upgrade on the first request keeps Node's normal
   socket reads, even when the handshake spans multiple TCP or TLS reads.
   Ordinary HTTP keep-alive requests still use direct reads after the first head.

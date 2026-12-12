@@ -28,6 +28,8 @@ function substitute(source, replace) {
 	}
 	// The payload lives outside the repository. Pin its bare imports to
 	// this install so a plain Node child can run it without Vite's resolver.
+	const adapter = "import.meta.resolve('svelte-adapter-ws/package.json')";
+	if (out.includes(adapter)) out = out.replace(adapter, JSON.stringify(import.meta.resolve('svelte-adapter-ws/package.json')));
 	for (const name of ['ws', 'parse5']) {
 		if (out.includes("from '" + name + "';")) out = out.replace("from '" + name + "';", `from ${JSON.stringify(import.meta.resolve(name))};`);
 	}

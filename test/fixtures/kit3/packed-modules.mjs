@@ -41,10 +41,10 @@ try {
 	execFileSync(tar, ['-xzf', pack.filename, '-C', installed, '--strip-components=1'], { cwd: app });
 
 	// Reuse the locked Kit 3 and Vite 8 install offline. Keep the adapter's
-	// HTML parser private to it, as it is on a non-hoisted install.
+	// HTML parser and transport private to it, as it is on a non-hoisted install.
 	for (const name of readdirSync(join(fixture, 'node_modules'))) {
 		if (name.startsWith('.') || name === 'svelte-adapter-ws' || name === 'esbuild') continue;
-		const modules = join(name === 'parse5' ? installed : app, 'node_modules');
+		const modules = join(name === 'parse5' || name === 'ws' ? installed : app, 'node_modules');
 		mkdirSync(modules, { recursive: true });
 		const target = join(modules, name);
 		symlinkSync(join(fixture, 'node_modules', name), target, 'junction');
@@ -69,7 +69,7 @@ try {
 	const hooks = join(app, 'src/hooks.ws.ts');
 	writeFileSync(hooks, 'globalThis.__handlerLoaded = true; export function open() { return "open"; }');
 
-	build({ tracing, websocket: { metrics, primaryInit, upgradeAdmission } }, true);
+	build({ tracing, websocket: { allowedOrigins: ['http://127.0.0.1'], metrics, primaryInit, upgradeAdmission } }, true);
 	const load = name => import(pathToFileURL(join(app, 'build', name + '.js')).href);
 	assert.equal((await load('server/primary-init')).default(), 'primary');
 	assert.equal(globalThis.__handlerLoaded, undefined, 'primaryInit must not evaluate hooks.ws');
@@ -78,6 +78,14 @@ try {
 	assert.equal((await load('server/waiting-room-renderer')).default(), 'rendered');
 	assert.equal((await load('server/metrics-registry')).default.label, 'metrics');
 	assert.equal(typeof (await load('utils/html-parser')).parse, 'function');
+
+	const runtime = await load('handler');
+	try {
+		await runtime.start('127.0.0.1', 0);
+		assert.ok(runtime.server.listening);
+	} finally {
+		await runtime.shutdown({ timeoutMs: 2000 });
+	}
 
 	build({ websocket: true }, false);
 	unlinkSync(hooks);
