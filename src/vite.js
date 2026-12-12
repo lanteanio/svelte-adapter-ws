@@ -19,6 +19,7 @@ import { assertPublishTopic } from './runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { normalizePeerClose } from './runtime/handler/ws-close.js';
+import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload } from './runtime/handler/socket-payload.js';
 import { observeWsDrain } from './runtime/handler/ws-drain-observer.js';
 import { createResumeEgress } from './runtime/handler/resume-egress.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
@@ -603,7 +604,7 @@ export default function uws(options = {}) {
 			send(message, isBinary = false, _compress = false) {
 				if (rawWs.readyState !== 1) throw new Error('Cannot send on a closed WebSocket');
 				if (rawWs.bufferedAmount > DEFAULT_DELIVERY_PENDING_BYTES) return 2;
-				rawWs.send(typeof message === 'string' ? message : Buffer.from(message), { binary: !!isBinary }, drain.check);
+				rawWs.send(socketPayload(message), { binary: !!isBinary }, drain.check);
 				if (rawWs.bufferedAmount > 0) {
 					drain.noteWritePressure();
 					return 0;
@@ -633,7 +634,7 @@ export default function uws(options = {}) {
 			unsubscribe(topic) { topics.delete(topic); return true; },
 			publish(topic, message, isBinary = false, _compress = false) {
 				assertPublishTopic(topic);
-				const msg = typeof message === 'string' ? message : Buffer.from(message);
+				const msg = socketPayload(message);
 				for (const [ws, wsTopics] of subscriptions) {
 					if (ws !== rawWs && wsTopics.has(topic) && ws.readyState === 1) {
 						ws.send(msg, { binary: !!isBinary }, () => afterWriteV(ws));
@@ -670,7 +671,24 @@ export default function uws(options = {}) {
 			getRemoteAddressAsText() {
 				return new TextEncoder().encode(rawWs._socket?.remoteAddress || '127.0.0.1').buffer;
 			},
-			cork(fn) { fn(); }
+			getRemotePort() { return rawWs._socket?.remotePort ?? 0; },
+			ping(message) {
+				if (rawWs.readyState !== 1) throw new Error('Cannot ping a closed WebSocket');
+				const payload = pingPayload(message);
+				if (rawWs.bufferedAmount >= DEFAULT_DELIVERY_PENDING_BYTES) {
+					return 2;
+				}
+				rawWs.ping(payload, false, drain.check);
+				if (rawWs.bufferedAmount === 0) return 1;
+				drain.noteWritePressure();
+				return 0;
+			},
+			sendFirstFragment(message, binary = false, compress = false) {
+				return beginFragments(this, message, binary, compress, DEFAULT_DELIVERY_PENDING_BYTES);
+			},
+			sendFragment,
+			sendLastFragment,
+			cork(fn) { fn(); return this; }
 		};
 	}
 

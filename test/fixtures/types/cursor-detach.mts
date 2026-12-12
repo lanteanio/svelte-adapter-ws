@@ -1,7 +1,8 @@
 import type { Platform } from 'svelte-adapter-ws';
 import { createCursor } from 'svelte-adapter-ws/plugins/cursor';
+import type { WebSocket } from 'svelte-adapter-ws';
 
-declare const socket: object;
+declare const socket: WebSocket<unknown>;
 declare const platform: Platform;
 const cursor = createCursor();
 cursor.detach(socket, 'room');

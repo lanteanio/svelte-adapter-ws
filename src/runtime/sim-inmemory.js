@@ -18,6 +18,7 @@
 // uses to bridge string <-> ArrayBuffer are the wire's own encoding, nothing
 // time- or randomness-dependent.
 
+import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload } from './handler/socket-payload.js';
 import { CLOSED_MESSAGE } from './handler/ws-facade.js';
 import { closeFrameReason } from './utils/close-frame.js';
 
@@ -119,14 +120,25 @@ export function createInMemoryApp(opts) {
 				// undefined for a direct send. It rides through the fault-gated channel so
 				// the client can be checked for misdelivery against the UNcorrupted routing
 				// key rather than the (corruptible) decoded envelope body.
-				channelSend(message, (payload) => clientSide.deliver(payload, !!isBinary, _routingTopic));
+				channelSend(socketPayload(message), (payload) => clientSide.deliver(payload, !!isBinary, _routingTopic));
 				return SEND_SUCCESS;
+			},
+			publish(topic, message, isBinary = false) {
+				if (closed) throw new Error(CLOSED_MESSAGE);
+				let delivered = false;
+				for (const peer of connections) {
+					if (peer !== ws && peer._topics.has(topic)) {
+						peer.send(message, isBinary, false, topic);
+						delivered = true;
+					}
+				}
+				return delivered;
 			},
 			subscribe(topic) { if (closed) throw new Error(CLOSED_MESSAGE); topics.add(topic); return true; },
 			unsubscribe(topic) { if (closed) throw new Error(CLOSED_MESSAGE); return topics.delete(topic); },
 			isSubscribed(topic) { return topics.has(topic); },
 			getTopics() { return [...topics]; },
-			getBufferedAmount() { return 0; },
+			getBufferedAmount() { if (closed) throw new Error(CLOSED_MESSAGE); return 0; },
 			// Report the same peer the upgrade resolved (the dispatch stamps it onto
 			// userData.remoteAddress), so a live-ws read agrees with the upgrade-time
 			// res.getRemoteAddressAsText() as it does on the live transport.
@@ -138,7 +150,18 @@ export function createInMemoryApp(opts) {
 					: new Uint8Array([127, 0, 0, 1]).buffer;
 			},
 			getRemoteAddressAsText() { return enc.encode(String((userData && userData.remoteAddress) || '127.0.0.1')).buffer; },
-			cork(fn) { return fn(); },
+			getRemotePort() { return 0; },
+			ping(message) {
+				if (closed) throw new Error(CLOSED_MESSAGE);
+				pingPayload(message);
+				return SEND_SUCCESS;
+			},
+			sendFirstFragment(message, binary = false, compress = false) {
+				return beginFragments(this, message, binary, compress, behavior.maxBackpressure ?? 1048576);
+			},
+			sendFragment,
+			sendLastFragment,
+			cork(fn) { fn(); return this; },
 			end(code, reason) {
 				// The close rule the real transport applies, checked before the
 				// closed test as it is there, so a simulated app cannot close in a

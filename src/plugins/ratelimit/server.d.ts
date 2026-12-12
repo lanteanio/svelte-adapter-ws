@@ -40,7 +40,7 @@ export interface RateLimitOptions<UserData = unknown> {
 	 *
 	 * @default 'ip'
 	 */
-	keyBy?: 'ip' | 'connection' | ((ws: object) => RateLimitKey);
+	keyBy?: 'ip' | 'connection' | ((ws: import('../../index.js').WebSocket<UserData>) => RateLimitKey);
 
 	/**
 	 * Optional per-connection tenant resolver. When set, the bucket key is scoped by the
@@ -56,7 +56,7 @@ export interface RateLimitOptions<UserData = unknown> {
 	 * overrides that read; a deployment with neither stays byte-identical
 	 * single-tenant.
 	 */
-	tenant?: (ws: object) => string | null | undefined;
+	tenant?: (ws: import('../../index.js').WebSocket<UserData>) => string | null | undefined;
 
 	/**
 	 * What one bucket's allowance covers inside a tenant's namespace.
@@ -190,7 +190,7 @@ export interface RateLimiter {
 	 * if (!allowed) return; // drop message
 	 * ```
 	 */
-	consume(ws: object, cost?: number): ConsumeResult;
+	consume(ws: import('../../index.js').WebSocket<any>, cost?: number): ConsumeResult;
 
 	/**
 	 * Clear the bucket for a key (optionally scoped to a tenant), allowing fresh requests.

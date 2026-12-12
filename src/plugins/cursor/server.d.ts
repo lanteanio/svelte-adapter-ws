@@ -1,4 +1,5 @@
 import type { Platform } from '../../index.js';
+import type { WebSocket } from '../../index.js';
 
 export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	/**
@@ -312,7 +313,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * ```
 	 * @throws {TypeError} Topic contains quotes, backslashes, or control characters.
 	 */
-	update(ws: object, topic: string, data: unknown, platform: Platform): void;
+	update(ws: WebSocket<any>, topic: string, data: unknown, platform: Platform): void;
 
 	/**
 	 * Remove a connection's cursor state from all topics.
@@ -320,7 +321,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 *
 	 * Call this from your `close` hook.
 	 */
-	remove(ws: object, platform: Platform): void;
+	remove(ws: WebSocket<any>, platform: Platform): void;
 
 	/**
 	 * Get current cursor positions for a topic.
@@ -351,7 +352,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * }
 	 * ```
 	 */
-	snapshot(ws: object, topic: string, platform: Platform): void;
+	snapshot(ws: WebSocket<any>, topic: string, platform: Platform): void;
 
 	/**
 	 * Server-side join: authorize `topic`, subscribe the connection to its
@@ -383,7 +384,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * await cursors.attach(ws, 'board:' + boardId, platform);
 	 * ```
 	 */
-	attach(ws: object, topic: string, platform: Platform): Promise<void>;
+	attach(ws: WebSocket<any>, topic: string, platform: Platform): Promise<void>;
 
 	/**
 	 * Stop the connection receiving `__cursor:{topic}` and end its frame
@@ -392,7 +393,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * a closed connection; the socket's close releases taps by itself. The
 	 * connection's own cursor stays in the roster until `remove` or close.
 	 */
-	detach(ws: object, topic: string, platform?: Platform): void;
+	detach(ws: WebSocket<any>, topic: string, platform?: Platform): void;
 
 	/**
 	 * Record a subscriber's viewport rect for a topic, from the inbound
@@ -403,7 +404,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * non-finite `x`/`y`/`w`/`h`) is dropped silently; `zoom` defaults to 1.
 	 */
 	viewport(
-		ws: object,
+		ws: WebSocket<any>,
 		topic: string,
 		rect: { x: number; y: number; w: number; h: number; zoom?: number }
 	): void;
@@ -414,7 +415,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * that makes culling safe by construction. Read by viewport culling.
 	 */
 	viewportFor(
-		ws: object,
+		ws: WebSocket<any>,
 		topic: string
 	): { x: number; y: number; w: number; h: number; zoom: number } | null;
 
@@ -487,9 +488,9 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * ```
 	 */
 	hooks: {
-		subscribe(ws: object, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
-		message(ws: object, ctx: { data: ArrayBuffer; isBinary?: boolean; platform: Platform }): boolean | void;
-		close(ws: object, ctx: { platform: Platform }): void;
+		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
+		message(ws: WebSocket<any>, ctx: { data: ArrayBuffer; isBinary?: boolean; platform: Platform }): boolean | void;
+		close(ws: WebSocket<any>, ctx: { platform: Platform }): void;
 	};
 }
 

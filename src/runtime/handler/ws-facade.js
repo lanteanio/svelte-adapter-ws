@@ -10,6 +10,7 @@
 // Platform methods that must be closed-socket safe catch the throw themselves
 // and bump `closedWsAborts`.
 
+import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload } from './socket-payload.js';
 import { subscribeSocket, unsubscribeSocket, socketHolds, socketTopicList, subscribersOf } from './topic-registry.js';
 import { closeFrameReason } from '../utils/close-frame.js';
 import { observeWsDrain } from './ws-drain-observer.js';
@@ -79,7 +80,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 				}
 				return 2;
 			}
-			const payload = typeof message === 'string' ? message : Buffer.from(/** @type {ArrayBuffer} */ (message));
+			const payload = typeof message === 'string' ? message : socketPayload(message);
 			if (opts.compressionEnabled) {
 				rawWs.send(payload, isBinary
 					? (compress === true ? SEND_BINARY_COMPRESS : SEND_BINARY_NO_COMPRESS)
@@ -157,7 +158,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 					if (peerFacade) {
 						if (peerFacade.send(message, isBinary, compress) !== 2) sent = true;
 					} else {
-						const payload = typeof message === 'string' ? message : Buffer.from(/** @type {ArrayBuffer} */ (message));
+						const payload = typeof message === 'string' ? message : socketPayload(message);
 						peer.send(payload, isBinary ? SEND_BINARY : SEND_TEXT);
 						sent = true;
 					}
@@ -212,12 +213,31 @@ export function wrapWebSocket(rawWs, userData, opts) {
 			return new TextEncoder().encode(/** @type {any} */ (rawWs)._socket?.remoteAddress || '127.0.0.1').buffer;
 		},
 
+		getRemotePort() { return rawWs._socket?.remotePort ?? 0; },
+		ping(message) {
+			if (rawWs.readyState !== 1) throw new Error(CLOSED_MESSAGE);
+			const payload = pingPayload(message);
+			if (rawWs.bufferedAmount >= opts.maxBackpressure) {
+				opts.onDrop?.(Buffer.byteLength(payload));
+				if (opts.closeOnBackpressureLimit) rawWs.terminate();
+				return 2;
+			}
+			rawWs.ping(payload, false, onFlushed);
+			if (rawWs.bufferedAmount === 0) return 1;
+			drain.noteWritePressure();
+			return 0;
+		},
+		sendFirstFragment(message, binary = false, compress = false) {
+			return beginFragments(this, message, binary, compress, opts.maxBackpressure);
+		},
+		sendFragment,
+		sendLastFragment,
 		/**
 		 * uWS batches syscalls under cork; node's socket layer batches on its
 		 * own, so a synchronous passthrough is the conforming implementation.
 		 * @param {() => void} fn
 		 */
-		cork(fn) { fn(); },
+		cork(fn) { fn(); return this; },
 
 		/** Drain-edge backstop for callback-less writes (ping/pong/close). */
 		_checkDrain: onFlushed,

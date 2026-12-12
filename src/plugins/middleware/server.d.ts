@@ -1,8 +1,9 @@
 import type { Platform } from '../../index.js';
+import type { WebSocket } from '../../index.js';
 
 export interface MiddlewareContext {
 	/** The WebSocket connection. */
-	ws: object;
+	ws: WebSocket<any>;
 	/** The original parsed message object. */
 	message: { topic: string; event: string; data?: unknown };
 	/** Message topic (mutable - downstream middlewares see changes). */
@@ -36,7 +37,7 @@ export interface Middleware {
 	 * or `null` if any middleware stopped the chain.
 	 */
 	run(
-		ws: object,
+		ws: WebSocket<any>,
 		message: { topic: string; event: string; data?: unknown },
 		platform: Platform
 	): Promise<MiddlewareContext | null>;

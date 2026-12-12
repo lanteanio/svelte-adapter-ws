@@ -4,6 +4,8 @@ import type { upgradeResponse } from './upgrade-response.js';
 
 export type { ExternalBusEgressOptions } from './egress.js';
 
+type SocketPayload = string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView;
+
 /**
  * A live server-side WebSocket handle: the first argument every hook in
  * {@link WebSocketHandler} receives, and the `ws` argument the {@link Platform}
@@ -18,15 +20,21 @@ export type { ExternalBusEgressOptions } from './egress.js';
  */
 export interface WebSocket<UserData = unknown> {
 	/** Send one frame. Returns `0` enqueued, `1` sent clean, `2` shed past the ceiling. */
-	send(message: string | ArrayBuffer | Uint8Array, isBinary?: boolean, compress?: boolean): number;
+	send(message: SocketPayload, isBinary?: boolean, compress?: boolean): number;
 	/** Drop the connection abruptly, without a close handshake. */
 	close(): void;
 	/** Close with a code and reason. */
-	end(code?: number, message?: string | ArrayBuffer): void;
+	end(code?: number, message?: SocketPayload): void;
+	/** Control frame, at most 125 bytes. Returns the same status as send. */
+	ping(message?: SocketPayload): number;
+	/** Start a message buffered up to maxBackpressure and sent as a unit at the last fragment. */
+	sendFirstFragment(message: SocketPayload, isBinary?: boolean, compress?: boolean): number;
+	sendFragment(message: SocketPayload, compress?: boolean): number;
+	sendLastFragment(message: SocketPayload, compress?: boolean): number;
 	subscribe(topic: string): boolean;
 	unsubscribe(topic: string): boolean;
 	/** Fan a frame out to the topic's subscribers, this socket excluded. */
-	publish(topic: string, message: string | ArrayBuffer | Uint8Array, isBinary?: boolean, compress?: boolean): boolean;
+	publish(topic: string, message: SocketPayload, isBinary?: boolean, compress?: boolean): boolean;
 	isSubscribed(topic: string): boolean;
 	getTopics(): string[];
 	/** The object the `upgrade` hook returned; the same identity for the connection's life. */
@@ -35,8 +43,10 @@ export interface WebSocket<UserData = unknown> {
 	/** Raw address bytes: 4 for IPv4, 16 for IPv6. */
 	getRemoteAddress(): ArrayBuffer;
 	getRemoteAddressAsText(): ArrayBuffer;
+	/** TCP peer port, or zero when no TCP peer exists. */
+	getRemotePort(): number;
 	/** Batch writes. Node's socket layer batches on its own, so this runs `fn` directly. */
-	cork(fn: () => void): void;
+	cork(fn: () => void): WebSocket<UserData>;
 }
 
 /** Path-scoped Cache-Control rule for static assets. */

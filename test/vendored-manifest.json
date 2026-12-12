@@ -292,12 +292,8 @@
 		"file": "src/plugins/channels/server.d.ts",
 		"adaptations": [
 			{
-				"lead": "import type { WebSocket } from 'uWebSockets.js';\n",
-				"ours": ""
-			},
-			{
-				"lead": "WebSocket<any>",
-				"ours": "object",
+				"lead": "'uWebSockets.js'",
+				"ours": "'../../index.js'",
 				"all": true
 			}
 		]
@@ -420,12 +416,8 @@
 				"ours": " * `svelte-adapter-uws-extensions/redis/cursor`) builds the IDENTICAL codec from"
 			},
 			{
-				"lead": "import type { WebSocket } from 'uWebSockets.js';\n",
-				"ours": ""
-			},
-			{
-				"lead": "WebSocket<any>",
-				"ours": "object",
+				"lead": "'uWebSockets.js'",
+				"ours": "'../../index.js'",
 				"all": true
 			}
 		]
@@ -518,12 +510,8 @@
 		"file": "src/plugins/groups/server.d.ts",
 		"adaptations": [
 			{
-				"lead": "import type { WebSocket } from 'uWebSockets.js';\n",
-				"ours": ""
-			},
-			{
-				"lead": "WebSocket<any>",
-				"ours": "object",
+				"lead": "'uWebSockets.js'",
+				"ours": "'../../index.js'",
 				"all": true
 			}
 		]
@@ -541,16 +529,9 @@
 		"file": "src/plugins/middleware/server.d.ts",
 		"adaptations": [
 			{
-				"lead": "import type { Platform } from '../../index.js';\nimport type { WebSocket } from 'uWebSockets.js';",
-				"ours": "import type { Platform } from '../../index.js';"
-			},
-			{
-				"lead": "\tws: WebSocket<any>;",
-				"ours": "\tws: object;"
-			},
-			{
-				"lead": "\t\tws: WebSocket<any>,",
-				"ours": "\t\tws: object,"
+				"lead": "'uWebSockets.js'",
+				"ours": "'../../index.js'",
+				"all": true
 			}
 		]
 	},
@@ -580,12 +561,8 @@
 				"ours": "`svelte-adapter-uws-extensions/redis/presence`)"
 			},
 			{
-				"lead": "import type { WebSocket } from 'uWebSockets.js';\n",
-				"ours": ""
-			},
-			{
-				"lead": "WebSocket<any>",
-				"ours": "object",
+				"lead": "'uWebSockets.js'",
+				"ours": "'../../index.js'",
 				"all": true
 			}
 		]
@@ -617,16 +594,9 @@
 		"file": "src/plugins/ratelimit/server.d.ts",
 		"adaptations": [
 			{
-				"lead": "\tkeyBy?: 'ip' | 'connection' | ((ws: import('uWebSockets.js').WebSocket<UserData>) => RateLimitKey);",
-				"ours": "\tkeyBy?: 'ip' | 'connection' | ((ws: object) => RateLimitKey);"
-			},
-			{
-				"lead": "\ttenant?: (ws: import('uWebSockets.js').WebSocket<UserData>) => string | null | undefined;",
-				"ours": "\ttenant?: (ws: object) => string | null | undefined;"
-			},
-			{
-				"lead": "\tconsume(ws: import('uWebSockets.js').WebSocket<any>, cost?: number): ConsumeResult;",
-				"ours": "\tconsume(ws: object, cost?: number): ConsumeResult;"
+				"lead": "'uWebSockets.js'",
+				"ours": "'../../index.js'",
+				"all": true
 			}
 		]
 	},
@@ -649,12 +619,8 @@
 		"file": "src/plugins/replay/server.d.ts",
 		"adaptations": [
 			{
-				"lead": "import type { WebSocket } from 'uWebSockets.js';\n",
-				"ours": ""
-			},
-			{
-				"lead": "WebSocket<any>",
-				"ours": "object",
+				"lead": "'uWebSockets.js'",
+				"ours": "'../../index.js'",
 				"all": true
 			}
 		]
@@ -2813,6 +2779,22 @@
 			{
 				"lead": "topPublishers: []\n\t\t\t};",
 				"ours": "topPublishers: []\n\t\t\t}, 'publishRateFor', NO_SAMPLER_PUBLISH_RATE);"
+			},
+			{
+				"lead": "import { observeWsDrain }",
+				"ours": "import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload } from './runtime/handler/socket-payload.js';\nimport { observeWsDrain }"
+			},
+			{
+				"lead": "cork(fn) { fn(); }",
+				"ours": "getRemotePort() { return rawWs._socket?.remotePort ?? 0; },\n\t\t\tping(message) {\n\t\t\t\tif (rawWs.readyState !== 1) throw new Error('Cannot ping a closed WebSocket');\n\t\t\t\tconst payload = pingPayload(message);\n\t\t\t\tif (rawWs.bufferedAmount >= DEFAULT_DELIVERY_PENDING_BYTES) {\n\t\t\t\t\treturn 2;\n\t\t\t\t}\n\t\t\t\trawWs.ping(payload, false, drain.check);\n\t\t\t\tif (rawWs.bufferedAmount === 0) return 1;\n\t\t\t\tdrain.noteWritePressure();\n\t\t\t\treturn 0;\n\t\t\t},\n\t\t\tsendFirstFragment(message, binary = false, compress = false) {\n\t\t\t\treturn beginFragments(this, message, binary, compress, DEFAULT_DELIVERY_PENDING_BYTES);\n\t\t\t},\n\t\t\tsendFragment,\n\t\t\tsendLastFragment,\n\t\t\tcork(fn) { fn(); return this; }"
+			},
+			{
+				"lead": "rawWs.send(typeof message === 'string' ? message : Buffer.from(message), { binary: !!isBinary }, drain.check);",
+				"ours": "rawWs.send(socketPayload(message), { binary: !!isBinary }, drain.check);"
+			},
+			{
+				"lead": "const msg = typeof message === 'string' ? message : Buffer.from(message);",
+				"ours": "const msg = socketPayload(message);"
 			}
 		]
 	},
@@ -3170,12 +3152,9 @@
 		"file": "test/fixtures/types/cursor-detach.mts",
 		"adaptations": [
 			{
-				"lead": "import type { WebSocket } from 'uWebSockets.js';\n",
-				"ours": ""
-			},
-			{
-				"lead": "declare const socket: WebSocket<unknown>;",
-				"ours": "declare const socket: object;"
+				"lead": "'uWebSockets.js'",
+				"ours": "'svelte-adapter-ws'",
+				"all": true
 			}
 		]
 	},

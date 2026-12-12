@@ -1,4 +1,5 @@
 import type { Platform } from '../../index.js';
+import type { WebSocket } from '../../index.js';
 
 export interface ReplayOptions {
 	/**
@@ -259,7 +260,7 @@ export interface ReplayBuffer {
 	 * never reported as lost messages. A malformed cursor, and a topic that
 	 * holds none (unless the epoch is stale), get a plain end marker.
 	 */
-	replay(ws: object, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): void;
+	replay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): void;
 
 	/**
 	 * Authorize a client-initiated replay request fail-closed and serve buffered
@@ -284,7 +285,7 @@ export interface ReplayBuffer {
 	 * }
 	 * ```
 	 */
-	handleReplay(ws: object, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): Promise<string | null>;
+	handleReplay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): Promise<string | null>;
 
 	/**
 	 * Ready-made WebSocket hooks for `src/hooks.ws.js`.
@@ -294,7 +295,7 @@ export interface ReplayBuffer {
 	 * chained alongside other plugin message hooks.
 	 */
 	hooks: {
-		message(ws: object, ctx: { data?: unknown; msg?: unknown; platform: Platform }): true | undefined;
+		message(ws: WebSocket<any>, ctx: { data?: unknown; msg?: unknown; platform: Platform }): true | undefined;
 	};
 
 	/**

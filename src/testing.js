@@ -1,3 +1,4 @@
+import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload } from './runtime/handler/socket-payload.js';
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { createHlc, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveReceivedSeq, stampSeqValue } from './runtime/utils/epoch.js';
 import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
@@ -302,7 +303,7 @@ function createNodeApp(host) {
 				}
 				const payload = typeof message === 'string' || message instanceof Uint8Array
 					? message
-					: Buffer.from(/** @type {ArrayBuffer} */ (message));
+					: socketPayload(message);
 				rawWs.send(payload, { binary: !!isBinary }, onFlushed);
 				if (rawWs.bufferedAmount > 0) {
 					pressured = true;
@@ -354,7 +355,25 @@ function createNodeApp(host) {
 			getRemoteAddressAsText() {
 				return enc.encode(stripMappedV4(rawWs._socket?.remoteAddress)).buffer;
 			},
-			cork(fn) { return fn(); },
+			getRemotePort() { return rawWs._socket?.remotePort ?? 0; },
+			ping(message) {
+				if (rawWs.readyState !== 1) throw new Error(CLOSED_MESSAGE);
+				const payload = pingPayload(message);
+				if (rawWs.bufferedAmount >= behavior.maxBackpressure) {
+					if (behavior.closeOnBackpressureLimit) rawWs.terminate();
+					return 2;
+				}
+				rawWs.ping(payload, false, onFlushed);
+				if (rawWs.bufferedAmount === 0) return 1;
+				pressured = true;
+				return 0;
+			},
+			sendFirstFragment(message, binary = false, compress = false) {
+				return beginFragments(this, message, binary, compress, behavior.maxBackpressure);
+			},
+			sendFragment,
+			sendLastFragment,
+			cork(fn) { fn(); return this; },
 			// The same close rule as production, before anything is sent.
 			end(code, reason) {
 				const sent = closeFrameReason(code, reason);

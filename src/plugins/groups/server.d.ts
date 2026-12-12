@@ -1,4 +1,5 @@
 import type { Platform } from '../../index.js';
+import type { WebSocket } from '../../index.js';
 
 export type GroupRole = 'member' | 'admin' | 'viewer';
 
@@ -19,20 +20,20 @@ export interface GroupOptions {
 	 * Return `false` to reject, a role to override the requested role, or
 	 * `undefined` to accept it unchanged. Throwing also fails closed.
 	 */
-	onJoin?: (ws: object, role: GroupRole) => GroupRole | false | void;
+	onJoin?: (ws: WebSocket<any>, role: GroupRole) => GroupRole | false | void;
 
 	/** Called after a member leaves. */
-	onLeave?: (ws: object, role: GroupRole) => void;
+	onLeave?: (ws: WebSocket<any>, role: GroupRole) => void;
 
 	/** Called when a join is rejected because the group is full. */
-	onFull?: (ws: object, role: GroupRole) => void;
+	onFull?: (ws: WebSocket<any>, role: GroupRole) => void;
 
 	/** Called when the group is closed. */
 	onClose?: () => void;
 }
 
 export interface GroupMember {
-	ws: object;
+	ws: WebSocket<any>;
 	role: GroupRole;
 }
 
@@ -59,12 +60,12 @@ export interface Group {
 	 * }
 	 * ```
 	 */
-	join(ws: object, platform: Platform, role?: GroupRole): boolean;
+	join(ws: WebSocket<any>, platform: Platform, role?: GroupRole): boolean;
 
 	/**
 	 * Remove a member from the group. No-op if not a member.
 	 */
-	leave(ws: object, platform: Platform): void;
+	leave(ws: WebSocket<any>, platform: Platform): void;
 
 	/**
 	 * Broadcast to all members, or filter by role.
@@ -80,7 +81,7 @@ export interface Group {
 	/**
 	 * Send to a single member. Throws if the ws is not a member.
 	 */
-	send(platform: Platform, ws: object, event: string, data?: unknown): void;
+	send(platform: Platform, ws: WebSocket<any>, event: string, data?: unknown): void;
 
 	/** List all members with their roles. */
 	members(): GroupMember[];
@@ -89,7 +90,7 @@ export interface Group {
 	count(): number;
 
 	/** Check if a ws is a member. */
-	has(ws: object): boolean;
+	has(ws: WebSocket<any>): boolean;
 
 	/**
 	 * Dissolve the group. Broadcasts a `close` event, unsubscribes all
@@ -114,9 +115,9 @@ export interface Group {
 	 * ```
 	 */
 	hooks: {
-		subscribe(ws: object, topic: string, ctx: { platform: Platform }): boolean | void;
-		unsubscribe(ws: object, topic: string, ctx: { platform: Platform }): void;
-		close(ws: object, ctx: { platform: Platform }): void;
+		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): boolean | void;
+		unsubscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void;
+		close(ws: WebSocket<any>, ctx: { platform: Platform }): void;
 	};
 }
 
