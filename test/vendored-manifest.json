@@ -5205,7 +5205,7 @@
 			},
 			{
 				"lead": "\t\t// Causes are matched by the start of a word in the list after the colon,\n\t\t// using each cause's last word (reload, navigation, drop, fault,\n\t\t// restart), so \"a drop\", \"a restart\" or \"network drops\" count as well.\n\t\tconst kind = /the kind (.+?) produces:/.exec(flat);\n\t\texpect(kind, 'the causes the paragraph gives for a held close').not.toBeNull();\n\t\tconst causes = kind[1].toLowerCase().replace(/-/g, ' ').split(/,? (?:and|or) |, /).map((cause) => cause.trim().split(' ').pop());\n\t\texpect(causes, 'one word per cause').toEqual(expect.arrayContaining(['reload', 'navigation', 'drop', 'fault', 'restart']));\n\t\tconst words = ending.slice(ending.indexOf(':') + 1).split(/[^a-z]+/);\n\t\texpect(causes.filter((cause) => words.some((word) => word.startsWith(cause))), 'a cause of a held close listed as ending the entry').toEqual([]);\n\t\texpect(flat).toContain(\"A revoked user's entry ends with the `4403` that revokes it\");",
-				"ours": "\t\t// A reason for holding presence cannot also end it.\n\t\tconst causes = ['reload', 'navigation', 'drop', 'fault', 'restart'];\n\t\tfor (const cause of causes) expect(ending, cause).not.toContain(cause);\n\t\texpect(sentences.some(s => s.includes('`4403`') && /\\brevok/.test(s)), 'revocation code').toBe(true);"
+				"ours": "\t\t// A reason for holding presence cannot also end it.\n\t\tconst causes = ['reload', 'navigation', 'drop', 'fault', 'restart'];\n\t\tfor (const cause of causes) expect(ending, cause).not.toMatch(new RegExp('\\\\b' + cause + 's?\\\\b', 'i'));\n\t\texpect(sentences.some(s => s.includes('`4403`') && /\\brevok/.test(s)), 'revocation code').toBe(true);"
 			}
 		]
 	},

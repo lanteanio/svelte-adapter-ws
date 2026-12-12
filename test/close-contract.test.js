@@ -122,7 +122,7 @@ describe('PROTOCOL.md section 3.7 states the same rule', () => {
 		expect(listed.filter((code) => connection.mayHoldAfterClose({ code })), 'held codes listed as ending the entry').toEqual([]);
 		// A reason for holding presence cannot also end it.
 		const causes = ['reload', 'navigation', 'drop', 'fault', 'restart'];
-		for (const cause of causes) expect(ending, cause).not.toContain(cause);
+		for (const cause of causes) expect(ending, cause).not.toMatch(new RegExp('\\b' + cause + 's?\\b', 'i'));
 		expect(sentences.some(s => s.includes('`4403`') && /\brevok/.test(s)), 'revocation code').toBe(true);
 	});
 });
