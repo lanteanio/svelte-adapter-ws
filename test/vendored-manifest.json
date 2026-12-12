@@ -5837,6 +5837,14 @@
 			{
 				"lead": "vi.stubGlobal('STATIC_LAST_MODIFIED', dates);",
 				"ours": "vi.stubGlobal('HEALTH_CHECK_PATH', false);\n\t\tvi.stubGlobal('READINESS_CHECK_PATH', false);\n\t\tvi.stubGlobal('STATIC_LAST_MODIFIED', dates);"
+			},
+			{
+				"lead": "stat.mockRestore();\n\t\t\t}",
+				"ours": "stat.mockRestore();\n\t\t\t}\n\t\t\t// Client files and prerendered pages have separate roots.\n\t\t\tconst client = path.join(dir, 'client');\n\t\t\tconst immutable = path.join(client, '_app', 'immutable');\n\t\t\tfs.mkdirSync(immutable, { recursive: true });\n\t\t\tfs.writeFileSync(path.join(immutable, 'bundle.js'), 'sample');\n\t\t\tcacheDir(client, '', true);"
+			},
+			{
+				"lead": "for (const url of ['/plain.txt'",
+				"ours": "// Even with dates enabled, an immutable file has no date validator.\n\t\tconst asset = request('/_app/immutable/bundle.js', 'get', { 'if-unmodified-since': modified });\n\t\texpect(asset.status).toBe(200);\n\t\texpect(asset.headers['cache-control']).toContain('immutable');\n\t\texpect(asset.headers['last-modified']).toBeUndefined();\n\t\texpect(asset.reads).toEqual([]);\n\n\t\tfor (const url of ['/plain.txt'"
 			}
 		]
 	}

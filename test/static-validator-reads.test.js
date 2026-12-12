@@ -94,9 +94,22 @@ describe.each([false, true])('staticLastModified=%s', dates => {
 			} finally {
 				stat.mockRestore();
 			}
+			// Client files and prerendered pages have separate roots.
+			const client = path.join(dir, 'client');
+			const immutable = path.join(client, '_app', 'immutable');
+			fs.mkdirSync(immutable, { recursive: true });
+			fs.writeFileSync(path.join(immutable, 'bundle.js'), 'sample');
+			cacheDir(client, '', true);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
+
+		// Even with dates enabled, an immutable file has no date validator.
+		const asset = request('/_app/immutable/bundle.js', 'get', { 'if-unmodified-since': modified });
+		expect(asset.status).toBe(200);
+		expect(asset.headers['cache-control']).toContain('immutable');
+		expect(asset.headers['last-modified']).toBeUndefined();
+		expect(asset.reads).toEqual([]);
 
 		for (const url of ['/plain.txt', '/some%20file.txt', '/about%20us']) {
 			const cached = request(url, 'get', { 'if-modified-since': modified });

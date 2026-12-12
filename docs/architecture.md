@@ -65,24 +65,28 @@ root and respect the dotfile policy, including links for precompressed
 files. The index visits each directory once under its real path. A link
 from `latest` to `v3` leaves `v3` as the public directory.
 
-The in-memory static cache answers with
-precompressed representations negotiated by the weights in
-`Accept-Encoding` (RFC 9110 12.5.3; per-representation weak ETags),
-single byte ranges cut in the negotiated representation's coordinates
-(an unsatisfiable one, a zero-length suffix `bytes=-0` included, is a 416
-quoting that representation's length),
-If-Match/If-Unmodified-Since/If-None-Match/If-Modified-Since/If-Range
-preconditions (a 304 repeats the representation's 200 header fields,
-every configured `staticHeaders` entry included, except what describes the
-body: `Content-Type`, `Content-Length`, `Content-Encoding` and
-`Content-Disposition`; `If-None-Match` uses weak comparison, so the
-selected tag matches with or without its `W/` prefix, including in a
-list, while `If-Match` keeps the exact-issued-validator policy: a
-complete tag issued for any coding succeeds, removing `W/` does not),
-the dotfile refusal with its
-`.well-known` carve-out, and the prerendered trailing-slash alias and 308
-rules, the Location percent-encoded so a route with a non-ASCII name
-redirects to the bytes a browser sends for it. Static text responses
+The in-memory static cache negotiates precompressed representations by
+the weights in `Accept-Encoding` (RFC 9110 12.5.3). Each coding of a
+mutable file has its own weak ETag. Single byte ranges use the selected
+representation's coordinates. An unsatisfiable range, including the
+zero-length suffix `bytes=-0`, returns 416 with that representation's
+length.
+
+The cache checks `If-Match`, `If-None-Match` and `If-Range`. With
+`staticLastModified: true`, files with a usable modification time also
+honor `If-Unmodified-Since` and `If-Modified-Since`.
+`If-None-Match` uses weak comparison, so the selected tag matches with
+or without its `W/` prefix, including in a list. `If-Match` accepts a
+complete tag issued for any coding and requires the prefix. `If-Range` needs
+a strong match, so sending a weak tag returns the whole representation.
+
+A 304 repeats the representation's 200 headers, including configured
+`staticHeaders`, except for `Content-Type`, `Content-Length`,
+`Content-Encoding` and `Content-Disposition`. The cache enforces the
+dotfile policy with its `.well-known` exception and the prerendered
+trailing-slash alias and 308 rules. Redirect locations are percent-encoded
+so a route with a non-ASCII name redirects to the bytes a browser sends
+for it. Static text responses
 declare `charset=utf-8` for plain text, CSV, Markdown, HTML, CSS,
 JavaScript, calendar, WebVTT, and YAML; XML and RTF retain their in-band
 encoding declarations. Bodies and ranges are written as views of the
