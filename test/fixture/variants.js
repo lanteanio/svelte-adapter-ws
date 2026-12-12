@@ -96,6 +96,11 @@ export const FIXTURE_VARIANTS = {
 		handler: './src/hooks.ws.presence-cluster.js',
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
 	},
+	originproxy: {
+		out: 'build-origin-proxy',
+		handler: null,
+		websocket: { allowedOrigins: 'same-origin', authPathRateLimit: 0, upgradeRateLimit: 100 }
+	},
 	envprefix: {
 		out: 'build-env-prefix',
 		configStyle: 'consolidated',

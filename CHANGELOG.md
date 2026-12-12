@@ -592,6 +592,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject an explicit empty port in an allowed origin before URL parsing can
+  erase it. This also applies to the authentication endpoint.
+
 - A WebSocket client offering unknown deflate parameters or invalid window
   sizes can still connect. Valid small server windows remain effective.
 

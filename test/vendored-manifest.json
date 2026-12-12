@@ -1270,21 +1270,7 @@
 		]
 	},
 	{
-		"file": "src/runtime/utils/origin.js",
-		"adaptations": [
-			{
-				"lead": "\tif (entry.includes('?') || entry.includes('#') || entry.includes('@')) return entry;",
-				"ours": "\t// URL normalizes dot segments, backslashes and some malformed schemes.\n\t// Only normalize a raw authority, with at most its optional trailing slash.\n\tif (!/^https?:\\/\\/[^/?#@\\s\\\\\\x00-\\x1f\\x7f]+\\/?$/i.test(entry)) return entry;"
-			},
-			{
-				"lead": " *   - `Sec-Fetch-Site: same-origin` is present, OR",
-				"ours": " *   - `allowedOrigins` is the explicit wildcard `'*'`, OR\n *   - `Sec-Fetch-Site: same-origin` is present, OR"
-			},
-			{
-				"lead": "in svelte.config.js.",
-				"ours": "in the adapter options (Vite config on SvelteKit 3, svelte.config.js on SvelteKit 2)."
-			}
-		]
+		"file": "src/runtime/utils/origin.js"
 	},
 	{
 		"file": "src/runtime/utils/os-pressure.js"
@@ -3374,6 +3360,10 @@
 			{
 				"lead": "export const FIXTURE_VARIANTS = {",
 				"ours": "export const FIXTURE_VARIANTS = {\n\trelaycodecfailure: { out: 'build-relay-codec-failure', handler: './src/hooks.ws.relay-codec-failure.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },"
+			},
+			{
+				"lead": "\tenvprefix: {",
+				"ours": "\toriginproxy: {\n\t\tout: 'build-origin-proxy',\n\t\thandler: null,\n\t\twebsocket: { allowedOrigins: 'same-origin', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n\tenvprefix: {"
 			}
 		]
 	},
@@ -5681,13 +5671,7 @@
 		]
 	},
 	{
-		"file": "test/origin-hardening.test.js",
-		"adaptations": [
-			{
-				"lead": "\t\t\t'https://example.com/subpath',",
-				"ours": "\t\t\t'https://example.com/subpath',\n\t\t\t'https://example.com/section/..',\n\t\t\t'https://example.com/%2e',\n\t\t\t'https://example.com\\\\',\n\t\t\t'https:example.com',\n\t\t\t' https://example.com',\n\t\t\t'https://example.com' + String.fromCharCode(0),\n\t\t\t'https://example.com' + String.fromCharCode(31),"
-			}
-		]
+		"file": "test/origin-hardening.test.js"
 	},
 	{
 		"file": "src/runtime/utils/relay-codec-report.js"
@@ -5990,5 +5974,8 @@
 				"ours": ""
 			}
 		]
+	},
+	{
+		"file": "test/ws-auth-origin.test.js"
 	}
 ]

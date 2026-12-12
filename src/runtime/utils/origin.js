@@ -15,20 +15,32 @@ import { invalidHost } from './request-target.js';
  */
 
 /**
+ * Plain HTTP(S) origin grammar checked before WHATWG `URL` parsing: `http://`
+ * or `https://` followed by a non-empty authority free of path/query/fragment
+ * delimiters, backslashes, userinfo `@`, whitespace, and ASCII control
+ * characters, with at most a single optional trailing `/`. Checked up front
+ * because `new URL()` silently strips leading/trailing C0 controls and internal
+ * tabs/newlines, normalizes backslashes and missing scheme slashes, and
+ * resolves dot-segment paths (`/.`, `/..`, `/./`) to `/`.
+ */
+const RAW_HTTP_ORIGIN = /^https?:\/\/([^/?#\\@\s\x00-\x1f\x7f]+)\/?$/i;
+
+/**
  * Canonicalize a single `allowedOrigins` entry when it is a plain `http:` or
- * `https:` origin (lowercasing scheme/host and stripping default ports `:80`
- * and `:443`). Non-HTTP(S), non-URL, and entries carrying userinfo, paths,
- * queries, or fragments are kept verbatim so custom non-browser origins keep
- * working without silently widening malformed entries.
+ * `https:` origin (lowercasing scheme/host, stripping default ports `:80` and
+ * `:443`, and trimming a single trailing `/`). Non-HTTP(S), non-URL, and
+ * entries carrying ASCII controls, whitespace, userinfo, non-root or
+ * dot-segment paths, backslashes, queries, or fragments are kept verbatim so
+ * custom non-browser origins keep working without silently widening malformed
+ * entries.
  *
  * @param {string} entry
  * @returns {string}
  */
 function canonicalizeOriginEntry(entry) {
 	if (typeof entry !== 'string') return entry;
-	// URL normalizes dot segments, backslashes and some malformed schemes.
-	// Only normalize a raw authority, with at most its optional trailing slash.
-	if (!/^https?:\/\/[^/?#@\s\\\x00-\x1f\x7f]+\/?$/i.test(entry)) return entry;
+	const match = RAW_HTTP_ORIGIN.exec(entry);
+	if (!match || match[1].endsWith(':')) return entry;
 	try {
 		const parsed = new URL(entry);
 		if (
@@ -168,7 +180,6 @@ export function isOriginAllowed(reqOrigin, headers, ctx) {
  *
  * When `Origin` is absent and `Sec-Fetch-Site` is not `cross-site`, returns
  * `true` when:
- *   - `allowedOrigins` is the explicit wildcard `'*'`, OR
  *   - `Sec-Fetch-Site: same-origin` is present, OR
  *   - `Sec-Fetch-Site` is absent and `x-requested-with: XMLHttpRequest` is
  *     present (fallback signal for the adapter client and legacy browsers).
@@ -254,7 +265,7 @@ export function describeUnsafeSameOriginConfig(input) {
 		'  - export an upgrade() hook from hooks.ws.{js,ts} that authenticates the connection itself\n' +
 		'  - allowedOrigins: [...] with an explicit allowlist\n' +
 		"Apps that have audited this and want the previous warn-only behavior can pass " +
-		'`websocket.unsafeSameOriginWithoutHostPin: true` in the adapter options (Vite config on SvelteKit 3, svelte.config.js on SvelteKit 2).'
+		'`websocket.unsafeSameOriginWithoutHostPin: true` in svelte.config.js.'
 	);
 }
 

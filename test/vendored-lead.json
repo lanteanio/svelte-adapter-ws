@@ -376,8 +376,8 @@
 		"src/runtime/utils/rate-limiter.js": "ccc25307",
 		"src/runtime/utils/trusted-proxies.js": "ccc25307",
 		"test/ip-normalization-security.test.js": "a47dea676df1",
-		"src/runtime/utils/origin.js": "1b3beb7af1c7",
-		"test/origin-hardening.test.js": "0083a6359ed2",
+		"src/runtime/utils/origin.js": "ccc25307",
+		"test/origin-hardening.test.js": "ccc25307",
 		"test/groups.test.js": "c35bb743",
 		"src/runtime/handler/shared-wire-id.js": "7ceb53c7",
 		"src/runtime/utils/relay-codec-report.js": "4d5d2eb8",
@@ -455,6 +455,7 @@
 		"test/wire-dict.test.js": "7ceb53c7",
 		"test/trusted-proxies.test.js": "ccc25307",
 		"src/plugins/smooth/clock.js": "7ceb53c7",
-		"test/smooth-clock.test.js": "7ceb53c7"
+		"test/smooth-clock.test.js": "7ceb53c7",
+		"test/ws-auth-origin.test.js": "ccc25307"
 	}
 }
