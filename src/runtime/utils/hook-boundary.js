@@ -1,3 +1,4 @@
+import { isArrayBuffer } from 'node:util/types';
 import { traceOperation, tracingEnabled } from '../tracing.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
 
@@ -22,8 +23,8 @@ async function invokeMessageHook(hook, ws, context, span) {
 /**
  * Invoke the app/plugin message hook inside the runtime's exception boundary.
  *
- * Socket message callbacks are async on all three server surfaces, but their
- * hosts do not await the returned Promise. Letting a hook throw or reject out
+ * Production dispatches synchronous routes inline. None of the three socket
+ * hosts await async hooks. Letting a hook throw or reject out
  * of that callback therefore becomes an unhandled rejection and, under Node's
  * default policy, terminates the worker. A bad frame or plugin bug must take
  * down only the connection that triggered it.
@@ -43,6 +44,30 @@ export async function runMessageHook(hook, ws, context) {
 	}, async (span) => {
 		await invokeMessageHook(hook, ws, context, span);
 	});
+}
+
+/**
+ * uWebSockets.js detaches the native buffer when the callback returns.
+ * Give the hook its own buffer so it can still read the bytes after an
+ * await. Even an empty buffer must stay attached.
+ *
+ * @template T
+ * @param {T} value
+ * @returns {T | ArrayBuffer}
+ */
+export function copyTransientArrayBuffer(value) {
+	if (value instanceof ArrayBuffer) {
+		return value.byteLength === 0 ? new ArrayBuffer(0) : value.slice(0);
+	}
+	if (ArrayBuffer.isView(value)) {
+		return value.byteLength === 0
+			? new ArrayBuffer(0)
+			: new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice().buffer;
+	}
+	if (typeof value === 'object' && value !== null && isArrayBuffer(value)) {
+		return value.byteLength === 0 ? new ArrayBuffer(0) : new Uint8Array(value).slice().buffer;
+	}
+	return value;
 }
 
 function reportOpenHook(err) {

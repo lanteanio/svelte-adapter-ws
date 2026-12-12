@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Synchronous binary ingress routes now release their message admission slot in
+  the same turn. Queued and asynchronous routes still hold their slot until they settle.
 - CRDT channels can send reliable binary updates through a bound ingress.
   Presence now sends field changes in the same binary format to all
   subscribers that support binary presence.

@@ -142,11 +142,11 @@
 		"test/request-body-delayed-real.test.js": "5a14b77",
 		"test/fixture/src/routes/delayed-body-read/+server.js": "5a14b77",
 		"src/runtime/utils/hook-boundary.js": "36e71f9",
-		"test/control-egress.test.js": "acd50c50",
+		"test/control-egress.test.js": "b83c6892",
 		"test/error-registry-hook-crash.test.js": "36e71f9",
 		"test/fixture/src/hooks.ws.hookcrash.js": "36e71f9",
 		"test/lifecycle-hook-boundary.test.js": "36e71f9",
-		"test/message-hook-containment.test.js": "36e71f9",
+		"test/message-hook-containment.test.js": "b83c6892",
 		"src/build-rollup-lifecycle.js": "1925f07",
 		"test/extra-entry-imports.test.js": "1925f07",
 		"src/sim.js": "7ceb53c7",
@@ -351,8 +351,8 @@
 		"test/observer-membership-real.test.js": "bcc16be0c861",
 		"src/runtime/handler/game-ingress.js": "fe699125d57c",
 		"src/runtime/utils/assertions.js": "4e0f3556",
-		"src/runtime/utils/message-admission.js": "4e0f3556",
-		"test/message-work-boundary.test.js": "4e0f3556",
+		"src/runtime/utils/message-admission.js": "b83c6892",
+		"test/message-work-boundary.test.js": "b83c6892",
 		"test/resume-grant-gate-real.test.js": "70a7ef5b534c",
 		"test/replay-epoch-real.test.js": "3df55988372c",
 		"test/close-contract.test.js": "7ceb53c7",
@@ -364,7 +364,7 @@
 		"test/relay-coalesced-real.test.js": "96c7f557",
 		"test/fixture/src/hooks.ws.relay-generation.js": "d7b0026af04b",
 		"test/primary-relay-generation-real.test.js": "d7b0026af04b",
-		"test/message-admission-lanes.test.js": "7115e334db57",
+		"test/message-admission-lanes.test.js": "b83c6892",
 		"src/runtime/utils/topic.js": "e1b2c191",
 		"test/cursor-presence-tap-wire.test.js": "3c50d223132f",
 		"test/request-topic.test.js": "575d6ed686c2",
@@ -520,6 +520,14 @@
 		"test/presence-codec.test.js": "d7498475"
 	},
 	"fileSections": {
+		"src/runtime/utils/hook-boundary.js": {
+			"rev": "b83c6892",
+			"ranges": [
+				[1, 1, 1, 2],
+				[25, 27, 32, 34],
+				[48, 48, 149, 173]
+			]
+		},
 		"src/vite.js": {
 			"rev": "77737b74",
 			"unindent": [[2182, 2223]],

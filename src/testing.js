@@ -734,8 +734,7 @@ function createNodeApp(host) {
 			const buf = Buffer.isBuffer(raw)
 				? raw
 				: Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw);
-			const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-			Promise.resolve(behavior.message?.(wrapper, ab, !!isBinary)).catch((err) => {
+			Promise.resolve(behavior.message?.(wrapper, buf, !!isBinary)).catch((err) => {
 				containMessageWorkFailure(wrapper, err);
 			});
 		});
@@ -4683,12 +4682,12 @@ export async function createTestServer(options = {}) {
 			// handler: an ingress-capable connection's id-addressed binary frames
 			// decode and route here ahead of the JSON control block and the app
 			// hook. Only an actual 0x03 frame pays the cap lookup.
-			if (isBinary && new Uint8Array(message)[0] === WIRE_CLOCK_SYNC_TAG && ws.getUserData()[WS_CAPS]?.has(LIVENESS_CAP)) {
-				const reply = clockReply(new Uint8Array(message));
+			if (isBinary && message[0] === WIRE_CLOCK_SYNC_TAG && ws.getUserData()[WS_CAPS]?.has(LIVENESS_CAP)) {
+				const reply = clockReply(message);
 				if (reply) sendControlT(ws, reply);
 				return;
 			}
-			if (isBinary && new Uint8Array(message)[0] === 0x03) {
+			if (isBinary && message[0] === 0x03) {
 				const iud = ws.getUserData();
 				const icaps = iud[WS_CAPS];
 				if (icaps !== undefined && icaps.has(WIRE_INGRESS_CAP)) {
@@ -4699,7 +4698,7 @@ export async function createTestServer(options = {}) {
 			// Oversized control-shaped frame: reject explicitly instead of a
 			// silent fall-through. Mirrors handler.js + vite.js.
 			if (!isBinary && message.byteLength >= 8192 &&
-				isControlFramePrefix(new Uint8Array(message))) {
+				isControlFramePrefix(message)) {
 				// Count the reject bytes into the connection's outbound total, matching
 				// handler.js so the mock and the real handler agree on a close hook's
 				// byte accounting.
@@ -4718,10 +4717,10 @@ export async function createTestServer(options = {}) {
 			/** @type {any} */
 			let msg;
 			if (!isBinary && message.byteLength < 8192) {
-				const bytes = new Uint8Array(message);
+				const bytes = message;
 				if (isControlFramePrefix(bytes)) {
 					try {
-						msg = JSON.parse(Buffer.from(message).toString());
+						msg = JSON.parse(message.toString());
 					} catch { msg = undefined; }
 					if (!carriesPreParsedEnvelope(msg)) msg = undefined;
 					// A control callback that throws must never redeliver the frame as application data.
@@ -5398,7 +5397,7 @@ export async function createTestServer(options = {}) {
 
 			for (const waiter of messageWaiters) {
 				clearTimer(waiter.timer);
-				waiter.resolve({ data: Buffer.from(message).toString(), isBinary });
+				waiter.resolve({ data: message.toString(), isBinary });
 			}
 			messageWaiters = [];
 

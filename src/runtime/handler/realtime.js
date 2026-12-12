@@ -1844,7 +1844,21 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		const messages = mWsMessages;
 		const duration = hWsMessageDuration;
 		const startedAt = duration === undefined ? 0 : monotonicNow();
-		void handleMessage(rawWs, facade, userData, /** @type {Buffer} */ (raw), !!isBinary).then(
+		let result;
+		try {
+			result = handleMessage(rawWs, facade, userData, /** @type {Buffer} */ (raw), !!isBinary);
+		} catch (err) {
+			observeWsMessage(kind, 'error', messages, duration, startedAt);
+			containMessageWorkFailure(facade, err);
+			return;
+		}
+		// Admission normalizes asynchronous work to a native Promise. Leave
+		// synchronous routes in this turn, including their metrics and slot release.
+		if (!(result instanceof Promise)) {
+			observeWsMessage(kind, 'ok', messages, duration, startedAt);
+			return;
+		}
+		void result.then(
 			() => observeWsMessage(kind, 'ok', messages, duration, startedAt),
 			(err) => {
 				observeWsMessage(kind, 'error', messages, duration, startedAt);
@@ -1925,7 +1939,7 @@ function rejectApplicationMessage(facade, rejection) {
  * @param {Buffer} raw
  * @param {boolean} isBinary
  */
-async function handleMessage(rawWs, facade, userData, raw, isBinary) {
+function handleMessage(rawWs, facade, userData, raw, isBinary) {
 	// A message on a connection with no platform slot means open never ran or
 	// the slot was clobbered - unrecoverable. One truthiness check (the property
 	// read happens regardless), so the hot path is unchanged.
@@ -1944,8 +1958,7 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 	if (isBinary && buf[0] === 0x03) {
 		const icaps = userData[WS_CAPS];
 		if (icaps !== undefined && icaps.has(WIRE_INGRESS_CAP)) {
-			await runAdmittedMessageWork(messageAdmission, facade, { data: buf, platform: userData[WS_PLATFORM] }, runIngressApplicationWork, rejectApplicationMessage);
-			return;
+			return runAdmittedMessageWork(messageAdmission, facade, { data: buf, ud: userData, platform: userData[WS_PLATFORM] }, runIngressApplicationWork, rejectApplicationMessage);
 		}
 	}
 
@@ -1978,8 +1991,7 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 			// The shape question is the shared policy's, not this
 			// surface's, because all three surfaces have to answer it
 			// the same way and this one used to answer it differently.
-			await runAdmittedMessageHook(messageAdmission, wsModule.message, facade, { data: buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), isBinary, msg, platform: userData[WS_PLATFORM] }, rejectApplicationMessage);
-			return;
+			return runAdmittedMessageHook(messageAdmission, wsModule.message, facade, { data: buf, isBinary, msg, platform: userData[WS_PLATFORM] }, rejectApplicationMessage);
 		}
 		msg = parsed;
 	}
@@ -1990,8 +2002,7 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 	if (msg !== undefined) {
 
 			if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
-				await handleSubscribe(rawWs, facade, userData, msg);
-				return;
+				return handleSubscribe(rawWs, facade, userData, msg);
 			}
 			if ((msg.type === 'unsubscribe' && typeof msg.topic === 'string') ||
 				(msg.type === 'unsubscribe-batch' && Array.isArray(msg.topics))) {
@@ -2035,8 +2046,7 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				return;
 			}
 			if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {
-				await handleSubscribeBatch(rawWs, facade, userData, msg);
-				return;
+				return handleSubscribeBatch(rawWs, facade, userData, msg);
 			}
 			if (msg.type === 'hello' && Array.isArray(msg.caps)) {
 				const caps = new Set();
@@ -2101,8 +2111,7 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 			}
 			if (msg.type === 'resume' && typeof msg.sessionId === 'string' &&
 				msg.lastSeenSeqs && typeof msg.lastSeenSeqs === 'object') {
-				await handleWholeSessionResume(rawWs, facade, userData, msg);
-				return;
+				return handleWholeSessionResume(rawWs, facade, userData, msg);
 			}
 			if (msg.type === 'ingress-bind' && typeof msg.id === 'number' && typeof msg.kind === 'string') {
 				// Client binds a client-allocated ingress id to a decode+route
@@ -2133,18 +2142,16 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				return;
 			}
 			if (msg.type === 'game') {
-				await runAdmittedMessageWork(messageAdmission, facade, { msg, platform: userData[WS_PLATFORM], data: raw }, runGameApplicationWork, rejectApplicationMessage);
-				return;
+				return runAdmittedMessageWork(messageAdmission, facade, { msg, platform: userData[WS_PLATFORM], data: raw }, runGameApplicationWork, rejectApplicationMessage);
 			}
 	}
 
-	const arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-	await runAdmittedMessageHook(messageAdmission, wsModule.message, facade, { data: arrayBuffer, isBinary, msg, platform: userData[WS_PLATFORM] }, rejectApplicationMessage);
+	return runAdmittedMessageHook(messageAdmission, wsModule.message, facade, { data: buf, isBinary, msg, platform: userData[WS_PLATFORM] }, rejectApplicationMessage);
 }
 
 /** @param {any} facade @param {any} context */
 const runIngressApplicationWork = (facade, context) =>
-	dispatchIngressFrame(facade, facade.getUserData(), context.data, context.platform, sendControl);
+	dispatchIngressFrame(facade, context.ud, context.data, context.platform, sendControl);
 /** @param {any} facade @param {any} context */
 const runGameApplicationWork = (facade, context) => {
 	const grantTopic = facade.getUserData()[WS_PUBLISH_GRANT];

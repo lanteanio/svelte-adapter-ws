@@ -1,6 +1,6 @@
 import { isTestInvariantFailure } from './assertions.js';
 import { monotonicNow } from '../runtime.js';
-import { runMessageHook } from './hook-boundary.js';
+import { copyTransientArrayBuffer, runMessageHook } from './hook-boundary.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../error-registry.js';
 import { WS_PLATFORM } from './ws-symbols.js';
@@ -293,31 +293,24 @@ function contextBytes(context) {
 function retainedContext(context) {
 	const data = context?.data;
 	let retained = data;
-	if (data instanceof ArrayBuffer) retained = data.slice(0);
-	else if (ArrayBuffer.isView(data)) retained = new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+	if (data instanceof ArrayBuffer) {
+		retained = data.byteLength === 0 ? new ArrayBuffer(0) : data.slice(0);
+	} else if (ArrayBuffer.isView(data)) {
+		retained = data.byteLength === 0
+			? new Uint8Array(0)
+			: new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice();
+	}
 	return { ...context, data: retained };
 }
 
-/**
- * Run one application-work lane through the established-message gate.
- * Protocol-control frames deliberately stay outside this boundary so clients
- * can still unsubscribe, request a fresh lease, or recover while application
- * work is saturated.
- *
- * `work` receives the socket and context separately so callers can pass a
- * stable function rather than allocating a closure for every hot-path frame.
- *
- * @param {ReturnType<typeof createMessageAdmission>} admission
- * @param {object} ws
- * @param {any} context
- * @param {(ws: object, context: any) => unknown | Promise<unknown>} work
- * @param {(ws: object, rejection: { reason: string, scope: string, retryAfterMs?: number }) => void} onOverload
- */
-export async function runAdmittedMessageWork(admission, ws, context, work, onOverload) {
-	if (!admission.enabled) return runContainedWork(ws, context, work);
-	const decision = admission.enter(ws, contextBytes(context));
-	const queuedContext = decision.ok === null ? retainedContext(context) : context;
-	const result = decision.ok === null ? await decision.wait : decision;
+function retainedHookContext(context) {
+	const data = context?.data;
+	const retained = copyTransientArrayBuffer(data);
+	return retained === data ? context : { ...context, data: retained };
+}
+
+async function runQueuedAdmittedWork(wait, ws, queuedContext, work, onOverload) {
+	const result = await wait;
 	if (!result.ok) {
 		if (result.reason !== 'connection_closed') {
 			try { onOverload(ws, result); } catch {}
@@ -330,6 +323,90 @@ export async function runAdmittedMessageWork(admission, ws, context, work, onOve
 		containMessageWorkFailure(ws, err);
 	} finally {
 		result.release();
+	}
+}
+
+/**
+ * Attach failure containment (and optional permit release) to a thenable whose
+ * `.then` property has already been read once. Never re-reads `result.then`,
+ * and always returns a native Promise even if `result.constructor` throws or
+ * `result` is a non-Promise thenable.
+ *
+ * @param {object} ws
+ * @param {any} result
+ * @param {Function} then
+ * @param {(() => void) | null} onFinally
+ * @returns {Promise<unknown>}
+ */
+function containThenable(ws, result, then, onFinally) {
+	const onRejected = (err) => { containMessageWorkFailure(ws, err); };
+	/** @type {Promise<unknown>} */
+	let contained;
+	if (then === Promise.prototype.then) {
+		try {
+			if (result.constructor === Promise) {
+				contained = Promise.prototype.then.call(result, undefined, onRejected);
+			} else {
+				contained = new Promise((resolve, reject) => {
+					then.call(result, resolve, reject);
+				}).then(undefined, onRejected);
+			}
+		} catch (error) {
+			contained = Promise.reject(error).then(undefined, onRejected);
+		}
+	} else {
+		contained = new Promise((resolve, reject) => {
+			then.call(result, resolve, reject);
+		}).then(undefined, onRejected);
+	}
+	return onFinally === null ? contained : contained.finally(onFinally);
+}
+
+/**
+ * Run one application-work lane through the established-message gate.
+ * Protocol-control frames deliberately stay outside this boundary so clients
+ * can still unsubscribe, request a fresh lease, or recover while application
+ * work is saturated.
+ *
+ * `work` receives the socket and context separately so callers can pass a
+ * stable function rather than allocating a closure for every hot-path frame.
+ * Returns synchronously without allocating a Promise when work completes
+ * synchronously and is not queued.
+ *
+ * @param {ReturnType<typeof createMessageAdmission>} admission
+ * @param {object} ws
+ * @param {any} context
+ * @param {(ws: object, context: any) => unknown | Promise<unknown>} work
+ * @param {(ws: object, rejection: { reason: string, scope: string, retryAfterMs?: number }) => void} onOverload
+ */
+export function runAdmittedMessageWork(admission, ws, context, work, onOverload) {
+	if (!admission.enabled) return runContainedWork(ws, context, work);
+	const decision = admission.enter(ws, contextBytes(context));
+	if (decision.ok === null) {
+		return runQueuedAdmittedWork(decision.wait, ws, retainedContext(context), work, onOverload);
+	}
+	if (!decision.ok) {
+		if (decision.reason !== 'connection_closed') {
+			try { onOverload(ws, decision); } catch {}
+		}
+		return;
+	}
+	let asyncWork = false;
+	try {
+		const result = work(ws, context);
+		if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+			const then = /** @type {any} */ (result).then;
+			if (typeof then === 'function') {
+				const settled = containThenable(ws, result, then, () => { decision.release(); });
+				asyncWork = true;
+				return settled;
+			}
+		}
+		return result;
+	} catch (err) {
+		containMessageWorkFailure(ws, err);
+	} finally {
+		if (!asyncWork) decision.release();
 	}
 }
 
@@ -348,8 +425,11 @@ export async function runAdmittedMessageWork(admission, ws, context, work, onOve
 function runContainedWork(ws, context, work) {
 	try {
 		const result = work(ws, context);
-		if (result !== null && (typeof result === 'object' || typeof result === 'function') && typeof (/** @type {any} */ (result)).then === 'function') {
-			return Promise.resolve(result).catch(error => { containMessageWorkFailure(ws, error); });
+		if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+			const then = /** @type {any} */ (result).then;
+			if (typeof then === 'function') {
+				return containThenable(ws, result, then, null);
+			}
 		}
 		return result;
 	} catch (error) {
@@ -375,7 +455,7 @@ export function containMessageWorkFailure(ws, err) {
 			component: 'runtime.websocket',
 			event: 'ws.message-work.failed',
 			severity: 'error',
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: 'Handling a client frame failed inside the adapter; the connection was closed.',
 			attributes: { errorId: ADAPTER_ERROR_IDS.MESSAGE_WORK, requestId, error: diagnosticError(err) }
 		});
@@ -388,21 +468,8 @@ export function containMessageWorkFailure(ws, err) {
 	}
 }
 
-/**
- * Run an application message hook through the gate.
- *
- * @param {ReturnType<typeof createMessageAdmission>} admission
- * @param {unknown} hook
- * @param {object} ws
- * @param {any} context
- * @param {(ws: object, rejection: { reason: string, scope: string, retryAfterMs?: number }) => void} onOverload
- */
-export async function runAdmittedMessageHook(admission, hook, ws, context, onOverload) {
-	if (typeof hook !== 'function') return;
-	if (!admission.enabled) return runMessageHook(hook, ws, context);
-	const decision = admission.enter(ws, contextBytes(context));
-	const queuedContext = decision.ok === null ? retainedContext(context) : context;
-	const result = decision.ok === null ? await decision.wait : decision;
+async function runQueuedAdmittedHook(wait, hook, ws, queuedContext, onOverload) {
+	const result = await wait;
 	if (!result.ok) {
 		if (result.reason !== 'connection_closed') {
 			try { onOverload(ws, result); } catch {}
@@ -414,4 +481,49 @@ export async function runAdmittedMessageHook(admission, hook, ws, context, onOve
 	} finally {
 		result.release();
 	}
+}
+
+/**
+ * Run an application message hook through the gate.
+ *
+ * Copies a transient payload buffer synchronously once on admission
+ * (disabled, immediate, or queued) before uWebSockets.js detaches it on
+ * callback return. Rejected frames and unmounted hooks skip the copy.
+ *
+ * @param {ReturnType<typeof createMessageAdmission>} admission
+ * @param {unknown} hook
+ * @param {object} ws
+ * @param {any} context
+ * @param {(ws: object, rejection: { reason: string, scope: string, retryAfterMs?: number }) => void} onOverload
+ */
+export function runAdmittedMessageHook(admission, hook, ws, context, onOverload) {
+	if (typeof hook !== 'function') return;
+	if (!admission.enabled) return runMessageHook(hook, ws, retainedHookContext(context));
+	const decision = admission.enter(ws, contextBytes(context));
+	if (decision.ok === null) {
+		let queuedContext;
+		try {
+			queuedContext = retainedHookContext(context);
+		} catch (err) {
+			decision.wait.then((result) => {
+				if (result && result.ok) result.release();
+			});
+			throw err;
+		}
+		return runQueuedAdmittedHook(decision.wait, hook, ws, queuedContext, onOverload);
+	}
+	if (!decision.ok) {
+		if (decision.reason !== 'connection_closed') {
+			try { onOverload(ws, decision); } catch {}
+		}
+		return;
+	}
+	let ownedContext;
+	try {
+		ownedContext = retainedHookContext(context);
+	} catch (err) {
+		decision.release();
+		throw err;
+	}
+	return runMessageHook(hook, ws, ownedContext).finally(() => { decision.release(); });
 }

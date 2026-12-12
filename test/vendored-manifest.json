@@ -1160,13 +1160,7 @@
 		"file": "src/runtime/utils/memory-wall.js"
 	},
 	{
-		"file": "src/runtime/utils/message-admission.js",
-		"adaptations": [
-			{
-				"lead": " */\nfunction containMessageWorkFailure(ws, err) {\n\tif (isTestInvariantFailure(err)) throw err;\n",
-				"ours": " */\nexport function containMessageWorkFailure(ws, err) {\n\tif (isTestInvariantFailure(err)) throw err;\n"
-			}
-		]
+		"file": "src/runtime/utils/message-admission.js"
 	},
 	{
 		"file": "src/runtime/utils/metrics-merge.js"
@@ -2054,7 +2048,7 @@
 			},
 			{
 				"lead": "\t\t\t\t\tawait runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);\n\t\t\t\t});\n\n\t\t\t\tws.on('close', (code, reason) => {\n\t\t\t\t\tdeliveryAuthorization.closed(wsWrappers.get(ws));\n\t\t\t\t\tconst reasonBuf = reason || Buffer.alloc(0);\n",
-				"ours": "\t\t\t\t\tawait runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);\n\t\t\t\t};\n\t\t\t\tws.on('message', (raw, isBinary) => {\n\t\t\t\t\tdispatchMessage(raw, isBinary).catch(error => containMessageWorkFailure(wrapped, error));\n\t\t\t\t});\n\n\t\t\t\tconst connectionHandlers = userHandlers;\n\t\t\t\tws.on('close', (code, reason) => {\n\t\t\t\t\tif (!locallyClosing.has(ws)) ({ code, reason } = normalizePeerClose(code, reason));\n\t\t\t\t\tdeliveryAuthorization.closed(wrapped);\n\t\t\t\t\tcoalescedV.delete(wrapped);\n\t\t\t\t\tconst reasonBuf = reason || Buffer.alloc(0);\n"
+				"ours": "\t\t\t\t\tawait runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: buf, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);\n\t\t\t\t};\n\t\t\t\tws.on('message', (raw, isBinary) => {\n\t\t\t\t\tdispatchMessage(raw, isBinary).catch(error => containMessageWorkFailure(wrapped, error));\n\t\t\t\t});\n\n\t\t\t\tconst connectionHandlers = userHandlers;\n\t\t\t\tws.on('close', (code, reason) => {\n\t\t\t\t\tif (!locallyClosing.has(ws)) ({ code, reason } = normalizePeerClose(code, reason));\n\t\t\t\t\tdeliveryAuthorization.closed(wrapped);\n\t\t\t\t\tcoalescedV.delete(wrapped);\n\t\t\t\t\tconst reasonBuf = reason || Buffer.alloc(0);\n"
 			},
 			{
 				"lead": "\t\t\t\t\t\t\t\t\tADAPTER_ERROR_IDS.REQUEST_CLOSED,\n\t\t\t\t\t\t\t\t\t!entry.held && entry.status !== 2\n\t\t\t\t\t\t\t\t\t\t? REQUEST_CLOSED_DETAIL.UNANSWERED\n",
@@ -2215,6 +2209,14 @@
 			{
 				"lead": "{ seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };",
 				"ours": "{ seq: options.seq, epoch: resolvePublishEpoch(options.epoch), relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };"
+			},
+			{
+				"lead": "// Convert to ArrayBuffer (matching uWS interface)",
+				"ours": "// Admission copies just this view for the application hook, if mounted."
+			},
+			{
+				"lead": "\t\t\t\t\tconst arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);\n\t\t\t\t\tbumpInV(userData, arrayBuffer);",
+				"ours": "\t\t\t\t\tbumpInV(userData, buf);"
 			}
 		]
 	},
@@ -2473,8 +2475,8 @@
 		"file": "test/control-egress.test.js",
 		"adaptations": [
 			{
-				"lead": "\t\texpectStatementBlock(read('../src/runtime/handler.js'), [\n\t\t\t'const runIngressApplicationWork = (ws, context) =>',\n\t\t\t'dispatchIngressFrame(ws, ws.getUserData(), context.data, context.platform, sendControl);'\n\t\t], 'handler.js');\n",
-				"ours": "\t\texpectStatementBlock(read('../src/runtime/handler/realtime.js'), [\n\t\t\t'const runIngressApplicationWork = (facade, context) =>',\n\t\t\t'dispatchIngressFrame(facade, facade.getUserData(), context.data, context.platform, sendControl);'\n\t\t], 'handler/realtime.js');\n"
+				"lead": "\t\texpectStatementBlock(read('../src/runtime/handler.js'), [\n\t\t\t'const runIngressApplicationWork = (ws, context) =>',\n\t\t\t'dispatchIngressFrame(ws, context.ud, context.data, context.platform, sendControl);'\n\t\t], 'handler.js');\n",
+				"ours": "\t\texpectStatementBlock(read('../src/runtime/handler/realtime.js'), [\n\t\t\t'const runIngressApplicationWork = (facade, context) =>',\n\t\t\t'dispatchIngressFrame(facade, context.ud, context.data, context.platform, sendControl);'\n\t\t], 'handler/realtime.js');\n"
 			},
 			{
 				"lead": "true, grantTopic, msg, sendControlWrappedV);",

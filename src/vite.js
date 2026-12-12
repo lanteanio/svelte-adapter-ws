@@ -3553,10 +3553,9 @@ export default function uws(options = {}) {
 				if (userHandlers.open) runOpenHook(userHandlers, wrapped, { platform: userData[WS_PLATFORM] });
 
 				const dispatchMessage = async (raw, isBinary) => {
-					// Convert to ArrayBuffer (matching uWS interface)
+					// Admission copies just this view for the application hook, if mounted.
 					const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(/** @type {any} */ (raw));
-					const arrayBuffer = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-					bumpInV(userData, arrayBuffer);
+					bumpInV(userData, buf);
 
 					// Binary ingress (client->server 0x03), mirroring the production
 					// handler: an ingress-capable connection's id-addressed binary
@@ -4244,7 +4243,7 @@ export default function uws(options = {}) {
 					// when the prefix matched + parsed to an object + no control
 					// type matched; otherwise undefined.
 					await handlerReady;
-					await runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
+					await runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: buf, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
 				};
 				ws.on('message', (raw, isBinary) => {
 					dispatchMessage(raw, isBinary).catch(error => containMessageWorkFailure(wrapped, error));
