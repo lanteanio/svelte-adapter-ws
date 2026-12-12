@@ -5987,6 +5987,22 @@
 			{
 				"lead": "hoisted batches on real uWS",
 				"ours": "hoisted batches on the real ws server"
+			},
+			{
+				"lead": "import { createTestServer } from '../src/testing.js';",
+				"ours": "import { createTestServer } from '../src/testing.js';\nimport { SMOOTH_CAPABILITY, SMOOTH_COMMAND_CAPABILITY } from '../src/plugins/smooth/codec.js';\nimport { CELL_CAPABILITY } from '../src/plugins/smooth/cell-decode.js';"
+			},
+			{
+				"lead": "[7, 9], 'cellsnap.protocol:2'",
+				"ours": "[7, 9], CELL_CAPABILITY"
+			},
+			{
+				"lead": "cap: 'cellsnap.protocol:2'",
+				"ours": "cap: CELL_CAPABILITY"
+			},
+			{
+				"lead": "\t\tfor (const cap of [\n\t\t\t'cellsnap.protocol:1',\n\t\t\t'cellsnap.protocol:2',\n\t\t\t'smooth.protocol:2',\n\t\t\t'hello.ok:1',\n\t\t\t'wire.id.batch:1',\n\t\t\t'batch.hoist:1'\n\t\t]) {\n\t\t\texpect(protocolMd).toContain(`| \\`${cap}\\` |`);\n\t\t}\n\t\tfor (const kind of ['smooth.command:1', 'smooth.command:2', 'game:1', 'cursor.move:1', 'crdt.update:1']) {\n\t\t\texpect(protocolMd).toContain(`| \\`${kind}\\` |`);\n\t\t}",
+				"ours": "\t\tconst rows = new Set(Array.from(protocolMd.matchAll(/^\\|\\s*`([^`]+)`\\s*\\|/gm), match => match[1]));\n\t\tfor (const capability of [CELL_CAPABILITY, SMOOTH_CAPABILITY, SMOOTH_COMMAND_CAPABILITY]) {\n\t\t\tconst prefix = capability.split(':')[0] + ':';\n\t\t\texpect([...rows].filter(row => row.startsWith(prefix))).toEqual([capability]);\n\t\t}\n\t\tfor (const token of [HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, 'game:1', 'cursor.move:1', 'crdt.update:1']) {\n\t\t\texpect(rows.has(token), token).toBe(true);\n\t\t}"
 			}
 		]
 	},

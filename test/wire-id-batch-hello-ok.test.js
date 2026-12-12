@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { Worker, MessageChannel } from 'node:worker_threads';
 import WebSocket from 'ws';
 import { createTestServer } from '../src/testing.js';
+import { SMOOTH_CAPABILITY, SMOOTH_COMMAND_CAPABILITY } from '../src/plugins/smooth/codec.js';
+import { CELL_CAPABILITY } from '../src/plugins/smooth/cell-decode.js';
 import { bootViteDev } from './helpers/vite-dev.js';
 import { hasUWS, freePort, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
@@ -98,13 +100,13 @@ describe('wire builders & delivery-authorization batch hoisting', () => {
 			['world:cell:10', 1],
 			['world:cell:11', 3],
 			['world:cell:12', 5]
-		], [7, 9], 'cellsnap.protocol:2'));
+		], [7, 9], CELL_CAPABILITY));
 		expect(b1).toEqual({
 			type: 'wire-id-batch',
 			p: 'world:cell:1',
 			m: [['0', 1], ['1', 3], ['2', 5]],
 			r: [7, 9],
-			cap: 'cellsnap.protocol:2'
+			cap: CELL_CAPABILITY
 		});
 
 		// Surrogate pair safety: shared high surrogate must not split a code point.
@@ -1339,18 +1341,13 @@ describe('PROTOCOL.md and protocol.schema.json registry completeness', () => {
 	const schema = JSON.parse(readFileSync(new URL('../protocol.schema.json', import.meta.url), 'utf8'));
 
 	it('registers all required capabilities and ingress kinds in PROTOCOL.md', () => {
-		for (const cap of [
-			'cellsnap.protocol:1',
-			'cellsnap.protocol:2',
-			'smooth.protocol:2',
-			'hello.ok:1',
-			'wire.id.batch:1',
-			'batch.hoist:1'
-		]) {
-			expect(protocolMd).toContain(`| \`${cap}\` |`);
+		const rows = new Set(Array.from(protocolMd.matchAll(/^\|\s*`([^`]+)`\s*\|/gm), match => match[1]));
+		for (const capability of [CELL_CAPABILITY, SMOOTH_CAPABILITY, SMOOTH_COMMAND_CAPABILITY]) {
+			const prefix = capability.split(':')[0] + ':';
+			expect([...rows].filter(row => row.startsWith(prefix))).toEqual([capability]);
 		}
-		for (const kind of ['smooth.command:1', 'smooth.command:2', 'game:1', 'cursor.move:1', 'crdt.update:1']) {
-			expect(protocolMd).toContain(`| \`${kind}\` |`);
+		for (const token of [HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, 'game:1', 'cursor.move:1', 'crdt.update:1']) {
+			expect(rows.has(token), token).toBe(true);
 		}
 	});
 

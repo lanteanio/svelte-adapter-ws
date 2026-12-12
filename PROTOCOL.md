@@ -964,9 +964,7 @@ token here.
 | `presence.protocol:1` | yes | 1 | Binary presence rosters and field updates (section 6.3.2). |
 | `crdt.protocol:1` | yes | 1 | Binary CRDT update wire (opaque bytes; JSON fallback when absent). |
 | `smooth.protocol:1` | yes | 1 | Binary entity updates and owner acknowledgements, including field deltas and optional application state bytes. |
-| `smooth.protocol:2` | yes | 2 | Binary smoothed-entity state wire, revision 2 (server to client). |
 | `cellsnap.protocol:1` | yes | 1 | Stateless cell updates, removals and batches with string keys or numeric ids. |
-| `cellsnap.protocol:2` | yes | 2 | Binary spatial cell-snapshot state wire, revision 2 (server to client). |
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
 | `game.fanout:1` | yes | 1 | Server-to-client compact binary fan-out of the `game` lane (section 6.7); the egress mirror of the `game:1` ingress twin. Independent of `wire.ingress:1`. |
 | `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost relayed frames for a topic the connection subscribes. |
@@ -998,7 +996,6 @@ table is the formal registry of core and plugin ingress kinds:
 | Kind | schema version | Target | Payload / meaning |
 |---|---|---|---|
 | `smooth.command:1` | 1 | `{topic}` | Smoothed-entity command batch: `[count:varint]` followed by `[idDelta:varint][cmd:wire-value]` entries (section 6.5). |
-| `smooth.command:2` | 2 | `{topic}` | Smoothed-entity command batch, revision 2: compact schema-version-2 binary command encoding (section 6.5). |
 | `game:1` | omitted | none (derived from publish grant) | Client-driven relay binary twin: single `wire-value` array `[event, data]` or `[event, data, id]` (section 6.6). |
 | `cursor.move:1` | 1 | `{topic}` | Binary cursor-movement ingress frame bound to a cursor topic (section 6.5). |
 | `crdt.update:1` | 1 | `{topic}` | Binary CRDT update ingress frame bound to a CRDT document topic: `[mountId:varint]` followed by the raw update bytes (section 6.5). |
