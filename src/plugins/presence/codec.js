@@ -137,7 +137,7 @@ export function encodePresence(event, data) {
 					const json = JSON.stringify(updates);
 					// JSON preserves lone surrogates in both keys and values. UTF-8
 					// would replace them and could merge two different keys.
-					if (json === undefined || /(?:^|[^\\])(?:\\\\)*\\ud[89a-f][0-9a-f]{2}/.test(json)) return null;
+					if (json === undefined || /(?:^|[^\\])(?:\\\\)*\\ud[89a-f][0-9a-f]{2}/i.test(json)) return null;
 					const fields = JSON.parse(json);
 					if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) return null;
 					writeValue(w, fields);

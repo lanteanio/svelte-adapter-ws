@@ -9,6 +9,11 @@ describe('presence field updates preserve JSON text', () => {
 		}
 	});
 
+	it.runIf(typeof JSON.rawJSON === 'function')('recognizes escaped uppercase surrogate code units in raw JSON', () => {
+		const updates = { a: { label: JSON.rawJSON('"\\uD83D"') } };
+		expect(encodePresence('diff', { joins: {}, leaves: {}, updates })).toBeNull();
+	});
+
 	it('preserves complete pairs, replacement characters and literal escapes on the binary lane', () => {
 		const fields = { '\ud83d\udd2c': 1, '\ufffd': 2, label: '\\ud83d' };
 		const data = { joins: {}, leaves: {}, updates: { a: fields } };
