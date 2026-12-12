@@ -1,10 +1,10 @@
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
-import { completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveReceivedSeq, stampSeqValue } from './runtime/utils/epoch.js';
+import { createHlc, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveReceivedSeq, stampSeqValue } from './runtime/utils/epoch.js';
 import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import { activeTraceContext, trace } from './runtime/tracing.js';
 import { installHttpReads } from './runtime/handler/proxy-protocol.js';
-import { now, monotonicNow, wallEpoch, setTimer, clearTimer, randomUuid } from './runtime/runtime.js';
+import { now, monotonicNow, wallEpoch, setTimer, clearTimer, randomFloat, randomU32, randomBytes, randomUuid } from './runtime/runtime.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, isFramingHeader } from './runtime/utils/request-headers.js';
@@ -2142,7 +2142,17 @@ export async function createTestServer(options = {}) {
 		});
 	}
 
+	let testHlc;
 	const platform = {
+		now,
+		monotonic: monotonicNow,
+		random: { float: randomFloat, u32: randomU32, uuid: randomUuid, bytes: randomBytes },
+		hlc() {
+			// Allocate the node identity on first use so unused clocks consume no RNG.
+			testHlc ??= createHlc();
+			return testHlc();
+		},
+		isWarmupRequest() { return false; },
 		authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
 		get traceContext() { return activeTraceContext(); },
 		trace,

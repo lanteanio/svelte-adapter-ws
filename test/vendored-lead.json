@@ -152,10 +152,10 @@
 		"test/extra-entry-imports.test.js": "1925f07",
 		"src/sim.js": "01501f94dcfcc2b6300f8839103382559aee33e0",
 		"test/sim-framework-assertions.test.js": "11404d8",
-		"src/platform-contract.js": "71debb5",
-		"src/platform-contract.d.ts": "71debb5",
-		"scripts/generate-platform-contract.js": "71debb5",
-		"docs/platform-contract.md": "71debb5",
+		"src/platform-contract.js": "ccc25307",
+		"src/platform-contract.d.ts": "ccc25307",
+		"scripts/generate-platform-contract.js": "ccc25307",
+		"docs/platform-contract.md": "8210a5bb",
 		"test/platform-contract.test.js": "71debb5",
 		"test/fixture/src/hooks.ws.platform-contract.js": "71debb5",
 		"src/runtime/tracing.js": "1a74816",
@@ -397,6 +397,12 @@
 		"src/runtime/utils/response-headers.js": "961fd5eb",
 		"test/body-limits.test.js": "ae208b3c",
 		"src/config-guards.js": "b3987380",
-		"test/testing-platform-types.test.js": "ce5713ec"
+		"test/testing-platform-types.test.js": "ce5713ec",
+		"src/platform-contract-validation.js": "ccc25307",
+		"src/platform-contract-validation.d.ts": "ccc25307",
+		"src/runtime/platform-contract-data.js": "ccc25307",
+		"test/platform-capabilities.test.js": "ccc25307",
+		"test/platform-capabilities-types.test.js": "ccc25307",
+		"test/testing-platform-real.test.js": "ccc25307"
 	}
 }

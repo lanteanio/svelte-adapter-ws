@@ -187,6 +187,7 @@
 		"./src/index.js",
 		"./src/observability.js",
 		"./src/platform-contract.js",
+		"./src/platform-contract-validation.js",
 		"./src/safe-url.js",
 		"./src/sim.js",
 		"./src/static-scan.js",

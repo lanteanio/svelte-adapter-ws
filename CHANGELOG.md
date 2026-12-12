@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `svelte-adapter-ws/platform-contract` exports production and test contracts,
+  `definePlatformContract`, `assertPlatformContract` and typed activation errors.
+  The test platform now exposes the runtime clocks, random source and warmup check.
+
 - `createTestServer<UserData>` and `TestServerOptions<UserData>` type socket
   data across hooks. `TestWebSocketHandler` and `TestConnectionPlatform`
   distinguish connection callbacks from worker callbacks.
