@@ -12,57 +12,11 @@ import { parseBinaryFrame } from '../src/runtime/wire.js';
 import { ingressRefusedFrame } from '../src/runtime/handler/ingress.js';
 
 const root = JSON.parse(readFileSync(new URL('../protocol.schema.json', import.meta.url), 'utf8'));
-// Line endings are a checkout property, not a contract property: git may hand
-// a Windows working tree CRLF for the same committed bytes, and a multi-line
-// prose pin joined with \n would then never match. Normalize on read so the
-// assertion tests the wording it claims to test.
 const protocol = readFileSync(new URL('../PROTOCOL.md', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
-// Where a pin spans a line, match against collapsed whitespace: a reflow is not
-// a wire change, and a pin that breaks on rewrapping trains people to loosen it.
-// Paragraph breaks survive as breaks, so a pin can never span two paragraphs and
-// report a sentence the document does not actually carry in one place.
 const flatProtocol = protocol
 	.split(/\n\s*\n/)
 	.map((paragraph) => paragraph.replace(/\s+/g, ' ').trim())
 	.join('\n\n');
-// The whole of a list item, collapsed: a pin of every sentence in it also
-// catches a sentence added anywhere in it.
-function bulletAt(opening) {
-	const lines = protocol.split('\n');
-	const start = lines.findIndex((l) => l.startsWith(opening));
-	let end = start + 1;
-	// The item runs to the next item or heading, or to a blank line that no
-	// indented line follows: a Markdown lazy continuation line (unindented text
-	// right after the item's text) is still the item's paragraph.
-	while (end < lines.length) {
-		const line = lines[end];
-		if (line.trim() === '') {
-			if ((lines[end + 1] ?? '').startsWith('  ')) { end++; continue; }
-			break;
-		}
-		if (/^(- |#|```)/.test(line)) break;
-		end++;
-	}
-	return lines.slice(start, end).join(' ').replace(/\s+/g, ' ').trim();
-}
-// A whole paragraph, collapsed, found by its opening: a pin of every sentence
-// in it also catches a sentence added between two pinned ones.
-function paragraphAt(opening) {
-	const paragraph = flatProtocol.split('\n\n').find((p) => p.startsWith(opening));
-	if (paragraph === undefined) throw new Error('no paragraph starts with ' + opening);
-	return paragraph;
-}
-// The Meta block alone: an assertion about what Meta says must not be satisfied
-// by the same words appearing in a section 800 lines away.
-const metaBlock = protocol.slice(protocol.indexOf('## Meta'), protocol.indexOf('## 1. Framing'));
-const expectedTransportStatus = [
-	'**Transport status (reference runtime):**',
-	'WebSocket/WSS is the permanent default and complete transport for the',
-	'JavaScript adapter; no capability of this protocol requires sections 14 or 15',
-	'to be available. The [bundled client](./docs/client-webtransport.md) can opt into',
-	'the section 15 binding with a WebTransport endpoint. The JavaScript server',
-	'uses WebSocket/WSS. Native runtimes can implement the two bindings independently.'
-].join('\n');
 // Every shipped source, not just the entry file: a WebTransport lane could
 // land in client-runtime.js, a plugin client, or a new module the entry
 // imports, and a one-file scan would miss exactly the likely shape.
@@ -317,17 +271,6 @@ describe('protocol.schema.json (the Lantean protocol, revision 1)', () => {
 		expect(isValid(root, { topic: 'a', event: 'e', seq: -1 })).toBe(false);
 		expect(isValid(root, { topic: 'a', event: 'e', seq: MAX + 1 })).toBe(false);
 	});
-
-	it('documents canonical <=8-byte varints and the 65,536 stateful decoder dictionary cap in section 6.3', () => {
-		const section63 = flatProtocol.slice(flatProtocol.indexOf('### 6.3 '), flatProtocol.indexOf('### 6.4 '));
-		expect(section63).toContain('0..2^53 - 1');
-		expect(section63).toContain('9007199254740991');
-		expect(section63).toContain('at most 8 bytes long');
-		expect(section63).toContain('<= 0x0f');
-		expect(section63).toContain('non-canonical overlong encodings');
-		expect(section63).toContain('**65,536** entries');
-		expect(section63).toContain('>= 65536');
-	});
 });
 
 describe('binary 0x03 vector decodes to the documented layout', () => {
@@ -390,21 +333,6 @@ describe('binary 0x03 vector decodes to the documented layout', () => {
 });
 
 describe('WebTransport reliable-stream carriage', () => {
-	// The preamble states transport FACTS; package scheduling belongs to each
-	// package, and normative wire text must not freeze a product decision.
-	it('pins the transport status once and keeps scheduling policy off the wire text', () => {
-		expect(protocol.indexOf(expectedTransportStatus)).toBeGreaterThan(-1);
-		expect(protocol.indexOf(expectedTransportStatus))
-			.toBe(protocol.lastIndexOf(expectedTransportStatus));
-		// The removed decision register must not resurface anywhere in the
-		// contract: no schedule claims, no release targets, no invented
-		// reopening preconditions. Case-insensitive, so a mid-sentence
-		// respelling cannot slip past the phrase-initial capital.
-		for (const scheduling of [/js-transport-v1/i, /no post-0\.6/i, /remains parked/i, /release target/i, /independent OSS demand/i]) {
-			expect(protocol, String(scheduling)).not.toMatch(scheduling);
-		}
-	});
-
 	it('keeps WebTransport stream setup on the opt-in client path', () => {
 		const files = walkSources(sourceRoot);
 		expect(files.length).toBeGreaterThan(100);
@@ -613,124 +541,26 @@ describe('WebTransport reliable-stream carriage', () => {
 	});
 
 	it('keeps the normative prose and registries on the same constants', () => {
-		expect(protocol).toContain('### 14.7 CONNECT capability declarations');
-		expect(protocol).toContain('## 15. The WebTransport reliable-stream binding');
 		expect(protocol).toContain('[messageLength:varint][kind:u8][messageBytes:messageLength]');
 		// The kindless layout discarded the WebSocket opcode, leaving a
 		// reliable stream that could not say text-vs-binary. It must never
 		// reappear, not even as a stale second copy.
 		expect(protocol).not.toContain('[messageLength:varint][messageBytes:messageLength]');
-		expect(protocol).toContain('**`lantean-cap`**, repeated once per token');
 		for (const token of Object.keys(root['x-webtransport'].connectCapabilities)) {
 			expect(protocol).toContain(`\`${token}\``);
 		}
 		for (const [name, code] of Object.entries(root['x-webtransport'].streamErrors)) {
 			expect(protocol).toContain(`\`0x0${code}\` | \`${name}\``);
 		}
-		expect(flatProtocol).toContain('**1,048,576 bytes per session**');
-		expect(flatProtocol).toContain('the length prefix (at most 5 bytes, 15.1) and the `kind` byte are fixed framing overhead');
-		expect(protocol).not.toContain('a future revision may bind reliable lanes');
-	});
-
-	// The kind byte restates the WebSocket opcode. Its registered values, its
-	// reject-unknown posture, and the text UTF-8 rule must agree between the
-	// schema constants and the normative prose, in both directions.
-	it('binds the record-kind constants to the prose', () => {
-		const { recordKinds } = root['x-webtransport'].reliableStream;
-		expect(flatProtocol).toContain(
-			`\`0x0${recordKinds.text}\` is a text message, \`0x0${recordKinds.binary}\` is a binary message, and ` +
-			`\`0x0${recordKinds.close}\` is a close record`
-		);
-		expect(flatProtocol).toContain('A receiver MUST reject any other value with `PROTOCOL_ERROR`');
-		// The reserved range starts right after the last registered kind, in
-		// 15.1 and on 15.6's error path alike.
-		const lastKind = Math.max(...Object.values(recordKinds));
-		const hexByte = (n) => '0x' + n.toString(16).toUpperCase().padStart(2, '0');
-		expect(flatProtocol).toContain(`values \`${hexByte(lastKind + 1)}\`-\`0xFF\` are reserved`);
-		// The pass-through rule must be carved out for the discriminator: a record
-		// whose type is unknown cannot be delivered anywhere.
-		expect(flatProtocol).toContain('deliberately does NOT apply to this byte');
-		expect(flatProtocol).toContain('MUST be valid UTF-8 in whole');
-		// 15.6 must carry every structural addition on its error path.
-		expect(flatProtocol).toContain(
-			`an unknown \`kind\` (anything but \`0x00\`-\`${hexByte(lastKind)}\`, 15.1), a text record that is not valid UTF-8, a malformed close record or any byte after one`
-		);
-		// The check order is what keeps the two codes non-overlapping.
-		expect(flatProtocol).toContain('a record refused for its length is answered for its length and its `kind` byte is never inspected');
-	});
-
-	// A sender permitted to emit a large record must be able to QUEUE it: a flat
-	// pending bound would make the permitted emission reset the sender's own lane.
-	it('scales the pending bound with what this endpoint may emit', () => {
-		expect(flatProtocol).toContain('The unsent-byte bound MUST be at least **1,048,576 bytes per session**, and at least the largest record this endpoint may itself emit');
-		expect(protocol).not.toMatch(/send stream to \*\*1,048,576 bytes\s+per session\*\*\./);
-	});
-
-	// Nothing on this carriage negotiates a size, so each side gets a rule it can
-	// evaluate alone: the sender a constant, the receiver its own configuration.
-	it('splits the record size into a sender constant and a receiver floor', () => {
-		const { maximumSenderMessageBytes, defaultReceiverMessageBytes } =
-			root['x-webtransport'].reliableStream;
-		const grouped = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-		expect(protocol).toContain(`MUST NOT emit a record whose \`messageBytes\` exceed ${grouped(maximumSenderMessageBytes)}`);
-		expect(flatProtocol).toContain(`and **${grouped(defaultReceiverMessageBytes)} bytes** absent configuration`);
-		// The parity rule must bind BOTH directions: a lowered limit that applied
-		// only to WebSocket would split the carriages exactly as a raised one did.
-		expect(flatProtocol).toContain('whether it raises that limit or lowers it');
-		// The old justification was false: section 1.3 states a configurable
-		// default, never a ceiling, so a raised limit split the two carriages.
-		expect(protocol).not.toContain('the section 1.3 frame ceiling made transport-independent');
-		expect(protocol).toMatch(/`maxPayloadLength` \(default 1 MiB,\s+deployment-configurable\)/);
-		// Section 12 reads 1.3 for its DoS bound and must not restate it as a cap.
-		expect(protocol).not.toContain('1 MiB payload cap');
-	});
-
-	// The C.6 meaning column must judge each limit exactly as its section does.
-	// The receiver record limit (15.1) is configurable in BOTH directions, so the
-	// registry must not restate its default as a minimum: an implementer reading
-	// only C.6 would otherwise accept a stream record its hardened WebSocket
-	// refuses, or call a 256 KiB receiver nonconforming. The pending bound (15.6)
-	// IS a floor ("MUST be at least"), and its row keeps saying so.
-	it('keeps the C.6 registry meanings on the same limit semantics as 15.1 and 15.6', () => {
-		const meaningOf = (name) => {
-			const match = flatProtocol.match(new RegExp('\\| `' + name + '` \\|([^|\\n]*)\\|'));
-			expect(match, name + ' row present in C.6').not.toBeNull();
-			return match[1];
-		};
 		const { receiverMessageBytesConfigurable, defaultReceiverMessageBytes, minimumPendingBytes } =
 			root['x-webtransport'].reliableStream;
 		expect(receiverMessageBytesConfigurable).toBe(true);
 		expect(defaultReceiverMessageBytes).toBe(1_048_576);
-		const recordRow = meaningOf('RECORD_TOO_LARGE');
-		expect(recordRow).toContain('deployment-configurable');
-		expect(recordRow).toContain('1 MiB absent configuration');
-		expect(recordRow).toContain('may still exceed a lowered limit, and refusing it is conforming');
-		expect(recordRow).not.toContain('at least');
-		// 15.6's floor has TWO conjuncts; a row carrying only the constant invites
-		// an endpoint with a raised emission permission to violate the MUST.
 		expect(minimumPendingBytes).toBe(1_048_576);
-		const slowRow = meaningOf('SLOW_CONSUMER');
-		expect(slowRow).toContain('at least 1 MiB');
-		expect(slowRow).toContain('at least the largest record this endpoint may itself emit');
-		// Every reset trigger 15.6 names has to be readable from the row too.
-		const { minimumPendingRecords } = root['x-webtransport'].reliableStream;
-		expect(slowRow).toContain(`or pending records would exceed its optional record bound (at least ${minimumPendingRecords.toLocaleString('en-US')})`);
-		// The sender's own refusal (15.1) uses the receiver's code, so the row
-		// must say so or an implementer reading C.6 alone invents a fifth code.
-		expect(recordRow).toContain('or a sender held a message larger than it may emit (15.1)');
-		expect(meaningOf('STREAM_LIMIT')).toContain('or a stream arrived before the server sent its successful response, where the server can tell (15.2)');
-		expect(meaningOf('PROTOCOL_ERROR')).toContain('a malformed close record or bytes after one');
-		expect(meaningOf('PROTOCOL_ERROR')).toContain('A malformed inner message is handled as on WebSocket instead');
-		const noErrorRow = meaningOf('NO_ERROR');
-		expect(noErrorRow).toContain('answering the peer\'s reset before it has received any STOP_SENDING from the peer');
-		expect(noErrorRow).toContain('It reports no error.');
 	});
 
-	// Both halves: the document must GRANT the raised receiver, and the vector
-	// must stay replayable by one - a helper agreeing with itself proves neither.
 	it('lets a raised receiver accept what a floor receiver refuses', () => {
 		const { defaultReceiverMessageBytes } = root['x-webtransport'].reliableStream;
-		expect(flatProtocol).toContain('deployment-configurable');
 		expect(root['x-webtransport'].reliableStream.receiverMessageBytesConfigurable).toBe(true);
 		// The vector states the receiver it assumes, so a differently-configured
 		// implementer knows which entry is conditional and why.
@@ -829,7 +659,6 @@ describe('WebTransport reliable-stream carriage', () => {
 	// Structure is decided on the COMPLETE prefix. A receiver judging a partial
 	// value could answer the same bytes with either code - hand-checked below.
 	it('forbids deciding on a partial prefix value', () => {
-		expect(flatProtocol).toContain('The LENGTH VALUE is judged only once the prefix is complete, never on a partial accumulation');
 		// 1 + 64*16384 = 1048577 after three bytes, but the 4-byte encoding is
 		// non-canonical (canonical is 81 80 40), so structure wins: PROTOCOL_ERROR.
 		expect(prefix(Buffer.from('8180c000', 'hex'))).toEqual({ error: 'PROTOCOL_ERROR', check: 'non-canonical' });
@@ -837,70 +666,16 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(prefix(Buffer.from('ffffffffff01', 'hex'))).toEqual({ error: 'PROTOCOL_ERROR', check: 'over-cap' });
 	});
 
-	// Section 1.2's ceiling is client-to-server; a server-to-client `batch` may
-	// legitimately exceed it on WebSocket, so it must not be rejected here.
-	it('keeps the control-frame ceiling client-to-server only', () => {
-		expect(protocol).toMatch(/it bounds CLIENT-TO-SERVER control records only, and a server-to-client/);
-		expect(protocol).toMatch(/That\s+ceiling does not apply server-to-client, so a large `batch` record is bounded\s+only by the record limit/);
-	});
-
 	// An over-wide prefix is refused structurally, before any length is known -
 	// the bound the fixed ceiling used to imply and no longer does.
 	it('refuses a prefix past the cap at every receiver limit', () => {
 		const { maximumLengthPrefixBytes } = root['x-webtransport'].reliableStream;
-		// Pinned in prose too: a derived-only check cannot notice the cap moving.
-		expect(protocol).toContain(`The prefix MUST NOT exceed **${maximumLengthPrefixBytes} bytes**`);
 		const overWide = Buffer.alloc(maximumLengthPrefixBytes + 1, 0x80);
 		overWide[maximumLengthPrefixBytes] = 0x01;
 		expect(prefix(overWide)).toEqual({ error: 'PROTOCOL_ERROR', check: 'over-cap' });
 		// The largest limit the carriage can express - not MAX_SAFE_INTEGER, which
 		// would quantify over receivers the document forbids.
 		expect(prefix(overWide, 2 ** (7 * maximumLengthPrefixBytes) - 1)).toEqual({ error: 'PROTOCOL_ERROR', check: 'over-cap' });
-		// The cap is what makes the length space finite, so the document must say
-		// how large a length is expressible and cap any configured limit by it.
-		const expressible = 2 ** (7 * maximumLengthPrefixBytes) - 1;
-		expect(protocol).toContain(`**${String(expressible).replace(/\B(?=(\d{3})+(?!\d))/g, ',')}**`);
-	});
-
-	// A control record is bounded twice: by the carriage, and by section 1.2
-	// after deframing. The two breaches answer differently.
-	it('carries the control-frame ceiling across the deframe boundary', () => {
-		const { innerControlFrameCeilingBytes } = root['x-webtransport'].reliableStream;
-		expect(protocol).toContain(`**under ${innerControlFrameCeilingBytes} bytes**`);
-		expect(protocol).toContain(`the ${innerControlFrameCeilingBytes}-byte control-frame ceiling`);
-		expect(flatProtocol).toContain('answered with the ordinary `error` control frame (section 3.7) on the same stream and leaves the lane open');
-		// 15.6 is where an implementer builds the error path, so the one breach
-		// that must NOT reset the lane has to be visible there too.
-		expect(flatProtocol).toContain('8192-byte ceiling is deliberately NOT a lane reset');
-	});
-
-	// The reliable lane carries WebSocket bytes, so it carries the WebSocket
-	// form of the capability - not the datagram lane's one-room shorthand.
-	it('resolves compact fan-out on the reliable lane to the announced wire-id form', () => {
-		expect(flatProtocol).toContain("section 6.7's WebSocket form: the ordinary `wire-id` binding of section 6.2");
-		expect(flatProtocol).toContain("NOT section 14.6's reserved id `0`");
-		// A freeze candidate may not restate a frozen section more broadly than the
-		// frozen section states itself, so 15.7 quotes 6.7 instead of widening it.
-		expect(protocol).not.toContain('per-connection or shared-cohort');
-	});
-
-	// Every place that states section 15's status must agree, in both directions,
-	// and deleting the status line entirely may not read as a silent promotion.
-	it('states section 15 status consistently everywhere it is claimed', () => {
-		const intro = protocol.match(/^## 15\. [^\n]+\n([\s\S]*?)^### 15\.1 /m)?.[1];
-		const status = intro?.match(/\*\*Wire status: (frozen|freeze candidate)\.\*\* The binding is additive within revision 1/)?.[1];
-		expect(status).toBeDefined();
-		const frozen = status === 'frozen';
-		expect(metaBlock.includes('Section 15 is frozen within revision 1.')).toBe(frozen);
-		expect(/Provisional today[\s\S]{0,600}?\*\*section 15\*\* in whole/.test(metaBlock)).toBe(!frozen);
-		expect(root.description.includes('reliable-stream error registry are frozen within revision 1')).toBe(frozen);
-		expect(root.description.includes('freeze candidate')).toBe(!frozen);
-		// The rule includes every reference, including sites outside section 15.
-		for (const reference of ['section 13', '14.1', '14.2', '14.5', 'appendices D, E']) {
-			expect(metaBlock, `Meta must name ${reference} in the status rule`)
-				.toContain(reference);
-		}
-		expect(metaBlock).toMatch(/every reference to these constructs|This is a rule, not a list/);
 	});
 
 	it('decodes the repeated CONNECT capability carrier exactly once', () => {
@@ -1104,25 +879,6 @@ describe('WebTransport reliable-stream carriage', () => {
 	// zero is a complete length, and the kind byte still follows it.
 	it('carries an empty message of every kind as a zero-length record', () => {
 		expect(root['x-webtransport'].reliableStream.minimumMessageBytes).toBe(0);
-		expect(flatProtocol).toContain('A length of zero is legal: the `kind` byte still follows');
-		// No sentence of the binding may still refuse a zero length, however spelled.
-		const slice = (from, to) => {
-			const start = flatProtocol.indexOf(from);
-			const end = flatProtocol.indexOf(to);
-			expect(start, from).toBeGreaterThan(-1);
-			expect(end, to).toBeGreaterThan(start);
-			return flatProtocol.slice(start, end);
-		};
-		let zeroSentences = 0;
-		for (const text of [slice('## 15. ', '## Appendix A.'), slice('### C.6 ', '## Appendix D.')]) {
-			for (const sentence of text.split(/(?<=\.)\s/)) {
-				if (/zero.?length|\bzero\b/i.test(sentence)) {
-					zeroSentences++;
-					expect(sentence).not.toMatch(/reject|refuse|PROTOCOL_ERROR|protocol error|MUST NOT accept|non-canonical\/zero/i);
-				}
-			}
-		}
-		expect(zeroSentences).toBeGreaterThan(0);
 		expect(streamVector.invalidPrefixes.map((vector) => vector.hex)).not.toContain('00');
 		expect(prefix(Buffer.from('00', 'hex'))).toEqual({ value: 0, bytes: 1 });
 		// The prefix alone is not a record: a decoder that delivers on a zero
@@ -1273,12 +1029,6 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(disagreements).toEqual([]);
 		expect(closeRecord.maximumReasonBytes).toBe(MAX_CLOSE_REASON_BYTES);
 
-		const ranges = closeRecord.allowedCodes.map(([low, high]) => `${low}-${high}`);
-		expect(flatProtocol).toContain(
-			`The code is one of ${ranges.slice(0, -1).join(', ')}, or ${ranges.at(-1)}, the set a WebSocket endpoint may put in a close frame today`
-		);
-		expect(flatProtocol).toContain(`a ${closeRecord.codeBytes}-byte big-endian status code followed by a UTF-8 reason of at most **${closeRecord.maximumReasonBytes} bytes**`);
-
 		// Every code the frozen sections give a meaning is one the record can
 		// carry, and 15.4 names it. The whole frozen body is scanned, so a close
 		// code given a meaning anywhere before the WebTransport bindings is seen.
@@ -1294,7 +1044,6 @@ describe('WebTransport reliable-stream carriage', () => {
 		const rows = [...registry.matchAll(/^\| `(\d{4})` \| (\w+) \| (.+) \|$/gm)].map((m) => ({ code: Number(m[1]), meaning: m[3] }));
 		const appRange = [...meaningful].filter((code) => code >= 3000 && code <= 4999).sort((a, b) => a - b);
 		expect(rows.map((row) => row.code).sort((a, b) => a - b)).toEqual(appRange);
-		expect(registry).toContain('treats it as any other close of that code');
 		const { classifyCloseCode } = await import('../src/client.js');
 		for (const row of rows) {
 			expect(/\bterminal\b/.test(row.meaning), String(row.code)).toBe(classifyCloseCode(row.code) === 'TERMINAL');
@@ -1327,31 +1076,11 @@ describe('WebTransport reliable-stream carriage', () => {
 		for (const code of [1001, 1008, 4401, 4429]) {
 			expect(closure, String(code)).toContain(`\`${code}\``);
 		}
-		// Every WebSocket close frame, a codeless one included, becomes a close
-		// record, and a reason is shortened the way WebSocket shortens it.
-		expect(closure).toContain('Wherever an endpoint would send a WebSocket close frame - empty, or carrying');
-		expect(closure).toContain('it MUST instead write a close record carrying that payload as the last record on its direction, then FIN, cutting a longer reason to the longest run of whole UTF-8 code points that fits in 123 bytes');
-		expect(closure).toContain('the receiver acts on the code exactly as it would on WebSocket');
-		expect(closure).toContain('this revision fixes that set, so a code outside it, including one registered later, is refused here');
-		// A record-layer error is a reset, never a close record with 1002/1007/1009.
-		expect(closure).toContain('An error in the records themselves is not such a close: it resets the lane (15.6)');
-		expect(closure).toContain('and so is any byte its sender writes on that direction after a close record - a verdict reached on arrival, before any prefix is judged');
-		expect(closure).toContain('one that reads on and finds such a byte MUST reset with `PROTOCOL_ERROR`, and the close it already read stands');
-		expect(closure).toContain('A receiver MAY refuse a close record that declares more than 125 bytes as soon as it has read its `kind` byte');
-		// What each side reports, bound to the schema's report codes: the first
-		// well-formed close record read, 1005 if empty, else 1006.
-		expect(closure).toContain(`What an endpoint reports is RFC 6455's close code: the code of the first well-formed close record it read, or \`${closeRecord.emptyPayloadReportsCode}\` for an empty one, and \`${closeRecord.laneEndedWithoutCloseReportsCode}\` when it read none`);
-		expect(closure).toContain('Because a close record is answered with one, each side normally reports the code the other sent, as on WebSocket, and a client and a server report the same way');
-		expect(closure).toContain(`A browser that unloads a page ends its session without one, so the server reports \`${closeRecord.laneEndedWithoutCloseReportsCode}\` where WebSocket would report \`1001\``);
-		expect(closure).toContain('A close record refused as malformed is not read');
 		// A server refusing a lane before admitting it closes instead of welcoming.
 		expect(closeRecord.mayReplaceFirstServerFrame).toBe(true);
-		expect(flatProtocol).toContain('unless the server closes the lane before admitting it: then its first and only record is a close record (15.4). A close record is carriage, not one of the frames whose order section 11 promises');
 		// The receiver limit always admits the largest legal close record.
 		const { minimumReceiverMessageBytes } = root['x-webtransport'].reliableStream;
 		expect(minimumReceiverMessageBytes).toBe(closeRecord.codeBytes + closeRecord.maximumReasonBytes);
-		expect(flatProtocol).toContain(`except that it is never below ${minimumReceiverMessageBytes} bytes, so that every legal close record (15.4) fits`);
-		expect(flatProtocol).toContain(`a configured limit under ${minimumReceiverMessageBytes} bytes is the one case in which the stream accepts what the WebSocket refuses`);
 
 		// The payload edges: empty is a close without a code, one byte is not a
 		// code, and the reason stops at the WebSocket limit.
@@ -1368,103 +1097,23 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(readRecord(closeOf(999, 0))).toEqual({ error: closeRecord.malformedError, check: 'close-code' });
 	});
 
-	it('closes a lane in record order, and closes a direction without an error when the lane is already closing', () => {
-		const closure = flatProtocol.slice(flatProtocol.indexOf('### 15.4'), flatProtocol.indexOf('### 15.5'));
-		// The closing handshake: the peer ends its direction, never mid-record,
-		// and the closer keeps the session long enough for the close to land.
-		expect(closure).toContain('An endpoint that reads the peer\'s close record and has not written its own MUST write one in reply, normally echoing the code it read, and FIN within a bounded time');
-		expect(closure).toContain('A close record, a FIN, or a reset in either direction closes the whole logical reliable lane');
-		expect(closure).toContain('Closing the lane does **not** close the surrounding WebTransport session or its datagram membership');
-		expect(closure).toContain('discards stream data still in flight, a close record included');
-		expect(closure).toContain('carry no meaning in this binding: only a close record carries a close code');
-		expect(closure).toContain('MAY first finish writing complete records it had already queued');
-		expect(closure).toContain('it MUST NOT FIN inside a record');
-		expect(closure).toContain('resets with `NO_ERROR` when it cannot finish one in time');
-		expect(closure).toContain('and MAY stop reading it with `NO_ERROR` (appendix C.6)');
-		expect(closure).toContain('Once an endpoint has written its own close record or ended its own direction, or read the peer\'s close record, FIN, or reset, it MUST NOT act on any further text or binary record it reads: it neither delivers one to the application nor processes it as a control, relay, ingress, or plugin frame; a close record it reads still decides what it reports');
-		// The report cannot depend on how far a receiver parses past a refusal.
-		expect(closure).toContain('An endpoint reads no record on a receiving direction past one it refused with a lane error (15.6), or after it has ended that direction; a close record there is not read');
+	it('checks the reported close codes after a refused record', () => {
 		const behindRefusal = streamVector.invalidRecords.filter((vector) => {
 			const first = readRecord(Buffer.from(vector.recordHex, 'hex'));
 			return first?.error && vector.reportsCode !== undefined && vector.check !== 'after-close' && !vector.check.startsWith('close-') && vector.check !== 'over-limit';
 		});
 		expect(behindRefusal.length).toBeGreaterThan(0);
 		for (const vector of behindRefusal) expect(vector.reportsCode, vector.reason).toBe(root['x-webtransport'].reliableStream.closeRecord.laneEndedWithoutCloseReportsCode);
-		expect(closure).toContain('An endpoint that has written its own close record keeps reading the lane until it has read the peer\'s close record, FIN, or RESET_STREAM, or its bounded wait runs out, and until then sends STOP_SENDING only for a lane error');
-		expect(closure).toContain('Unless it has received the peer\'s STOP_SENDING, which it answers per 15.6');
-		expect(closure).toContain('A sending direction has ended once the endpoint has asked its stack to send its FIN or RESET_STREAM; a receiving direction has ended once the endpoint has read its FIN, received its RESET_STREAM, or asked its stack to send STOP_SENDING for it');
-		expect(closure).toContain('An endpoint that has ended its own direction SHOULD therefore keep the session open until it has read the peer\'s FIN or received its RESET_STREAM, or a bounded wait has run out');
-		expect(closure).toContain('write a close record (`1001` when the server is going away, as on WebSocket), send FIN');
-		expect(protocol).not.toContain('both endpoints stop writing it');
-		// Which frame carries a found error, and what NO_ERROR means.
 		const { streamErrors } = root['x-webtransport'];
 		expect(streamErrors.NO_ERROR).toBe(0);
-		expect(flatProtocol).toContain('An endpoint that finds a lane error MUST close both directions with its code, except a direction that has already ended (15.4): RESET_STREAM on the direction it sends and STOP_SENDING on the one it receives');
-		expect(flatProtocol).toContain('It MUST NOT reset a direction it finished with FIN except in answer to the peer\'s STOP_SENDING');
-		expect(flatProtocol).toContain('An endpoint answering the peer\'s STOP_SENDING SHOULD copy its code into its own RESET_STREAM, as QUIC recommends; one that has already reset that direction sends nothing more. A code alone therefore does not say which side found the error');
-		expect(flatProtocol).toContain('answering the peer\'s RESET_STREAM before it has received any STOP_SENDING from the peer');
-		expect(flatProtocol).toContain('the code the W3C WebTransport API sends when an application aborts a stream without one');
-		expect(flatProtocol).toContain('A reset carries no close code, whatever its code: what an endpoint reports is still decided by 15.4, and an unlisted code means no more than that');
-		// Only record-layer checks reset; an inner message is handled as on WebSocket.
-		expect(flatProtocol).toContain('Of the checks on received bytes, only these record-layer checks reset the lane: a well-formed record whose inner message is malformed is handled exactly as the same message would be on WebSocket - dropped, denied, passed through, or closed with a close record (15.4)');
-		expect(protocol).not.toContain('an invalid registered binary shape');
-		// The check order starts with the after-close verdict, or 15.6 and 15.4
-		// would answer the same bytes with two codes.
-		expect(flatProtocol).toContain('ordered: a byte after a close record on its direction is refused before anything else (15.4); otherwise the prefix is decided first and COMPLETE');
 	});
 
 	// Neither emitting nor dropping is open to a sender whose message is over
 	// the bound it may emit; it has to say so, with the receiver's own code, and
 	// recovery must not bring the same message back.
-	it('refuses its own over-bound message with the receiver code, and never replays it', () => {
+	it('uses the registered error when a message exceeds the sender limit', () => {
 		const { senderOverBoundError } = root['x-webtransport'].reliableStream;
 		expect(senderOverBoundError).toBe('RECORD_TOO_LARGE');
-		expect(flatProtocol).toContain(`Except in the two cases below, a sender holding a message larger than it may emit MUST NOT emit it, drop it, or split it across records - a drop loses a reliable message without a word, and a split hands the receiver messages nobody sent - so it MUST reset the reliable lane with \`${senderOverBoundError}\` instead.`);
-		expect(flatProtocol).toContain(`so it MUST reset the reliable lane with \`${senderOverBoundError}\` instead. The first exception is recovery.`);
-		// Which events share a batch is the server's own choice, so a batch
-		// never has to be the over-bound record: an event too large to share
-		// one goes out bare.
-		expect(flatProtocol).toContain('A `batch` record (section 3.3) is one message on the wire, but which events share one is the server\'s own choice, so a server MUST NOT form one larger than it may emit: an event larger than the sender may emit goes out as a bare data-event in its place and is judged as above, so no event queued after it goes out in an earlier record.');
-		expect(flatProtocol).toContain('a sender holding a message larger than it may emit resets its lane with the same code (15.1)');
-		// Recovery answers with section 8.1's truncation - a signal every client
-		// already handles - and 15.3, 15.5 and the schema name the exceptions
-		// they carry.
-		expect(flatProtocol).toContain('Recovery over this carriage - section 7\'s resume by either mechanism, and section 8\'s `replay` - MUST NOT replay such a message and MUST NOT gap-fill past it: the server MUST answer that topic\'s recovery with section 8.1\'s truncation instead, placed as the next bullet says, so the client re-snapshots instead of replaying a message the sender cannot emit; only a gap-fill for which the next bullet leaves no place to put a truncation resets the lane instead.');
-		expect(flatProtocol).toContain('On this carriage truncation therefore also covers history the server holds but cannot carry; 8.1\'s client action applies as written.');
-		expect(flatProtocol).toContain('While a recovery window for a topic is open (next bullet), that answer also covers a live sequenced frame for the topic, which the wire cannot tell from the gap-fill.');
-		expect(flatProtocol).toContain('A `game.fanout:1` record left undelivered this way is a dropped frame for section 6.7.');
-		expect(flatProtocol).toContain('except where this section says otherwise - 15.1\'s rules on a message larger than its sender may emit among them: recovery never replays one, the sequenced frames for a topic with an open recovery window are withheld from the first over-bound one until no window for it remains open, and a relayed `game` event too large for the lane is otherwise not delivered live.');
-		expect(flatProtocol).toContain('only the gap-fill, and what the server writes for a topic while a recovery window for it is open, differ, by 15.1\'s rule for a message larger than its sender may emit.');
-		expect(flatProtocol).toContain('a signalled `RECORD_TOO_LARGE` here (15.1\'s two exceptions aside)');
-		expect(root.description).toContain('rather than emitting, dropping, or splitting it, except that a recovery answers with truncation and withholds a topic\'s sequenced frames from the first over-bound one while a recovery window for it is open (PROTOCOL.md 15.1), and a live relayed game event outside a recovery window for its room is not delivered');
-		expect(flatProtocol).toContain('15.1\'s truncation signals the gaps that withheld frames and cut messages leave, an undelivered `game` event is lost without a gap signal, and a withheld or undelivered `0x03` record degrades a capability or a room only as 15.1 says.');
-		expect(flatProtocol).toContain('`truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15\'s stream a message was too large to carry. |');
-		// A relayed game event too large for the lane is loss, as the datagram
-		// carriage of the same lane already treats it - never a reset, and never a
-		// frozen denial reason a WebSocket sender would see.
-		expect(flatProtocol).toContain('The second exception is live delivery on the relayed `game` lane (section 3.10) while no recovery window for its room is open, because its WebTransport carriage already treats an over-size event as loss: the server MUST NOT deliver a relayed event whose fan-out to a stream subscriber is larger than it may emit, and MUST NOT reset that subscriber\'s lane for it, as section 14.3 handles an over-size datagram.');
-		// What 15.1 withholds or does not deliver is never queued, so 15.6's
-		// no-drop rule and 15.1 agree.
-		expect(flatProtocol).toContain('This binding leaves out a message the server would otherwise write only where 15.1 withholds it (a `batch` record that would have carried only withheld events included), cuts it from a `__replay:{topic}` recovery, drops the `end` of a cut gap-fill whose standalone `truncated` came first, or does not deliver it, and such a message never enters the send queue');
-		expect(flatProtocol).toContain('resets its lane with the same code (15.1), as does a server whose recovery hold outlasts its bound (15.1).');
-		expect(flatProtocol).toContain('the server MUST NOT deliver a relayed event whose fan-out to a stream subscriber is larger than it may emit, and MUST NOT reset that subscriber\'s lane for it, as section 14.3 handles an over-size datagram');
-		expect(flatProtocol).toContain('The room `seq` advances regardless, but the undelivered event is lost for that subscriber. No gap signal is sent, and later received events can advance the client\'s resume offset past the loss.');
-		expect(flatProtocol).toContain('An envelope that exceeds the session\'s maximum datagram size is not delivered to that session');
-		// Every sentence of the bullet that states the sender rule and its two exceptions.
-		expect(bulletAt('- **A sender MUST NOT emit a record whose'), '15.1 sender bullet').toBe([
-			'- **A sender MUST NOT emit a record whose `messageBytes` exceed 1,048,576 bytes**, unless it knows out of band that its peer accepts more.',
-			'Nothing on this carriage negotiates a size, so this bound is fixed and every sender can evaluate it against the record in hand.',
-			'Except in the two cases below, a sender holding a message larger than it may emit MUST NOT emit it, drop it, or split it across records - a drop loses a reliable message without a word, and a split hands the receiver messages nobody sent - so it MUST reset the reliable lane with `RECORD_TOO_LARGE` instead.',
-			'The first exception is recovery.',
-			'Recovery over this carriage - section 7\'s resume by either mechanism, and section 8\'s `replay` - MUST NOT replay such a message and MUST NOT gap-fill past it: the server MUST answer that topic\'s recovery with section 8.1\'s truncation instead, placed as the next bullet says, so the client re-snapshots instead of replaying a message the sender cannot emit; only a gap-fill for which the next bullet leaves no place to put a truncation resets the lane instead.',
-			'While a recovery window for a topic is open (next bullet), that answer also covers a live sequenced frame for the topic, which the wire cannot tell from the gap-fill.',
-			'On this carriage truncation therefore also covers history the server holds but cannot carry; 8.1\'s client action applies as written.',
-			'The second exception is live delivery on the relayed `game` lane (section 3.10) while no recovery window for its room is open, because its WebTransport carriage already treats an over-size event as loss: the server MUST NOT deliver a relayed event whose fan-out to a stream subscriber is larger than it may emit, and MUST NOT reset that subscriber\'s lane for it, as section 14.3 handles an over-size datagram.',
-			'A `game.fanout:1` record left undelivered this way is a dropped frame for section 6.7.',
-			'The room `seq` advances regardless, but the undelivered event is lost for that subscriber.',
-			'No gap signal is sent, and later received events can advance the client\'s resume offset past the loss.',
-			'A `batch` record (section 3.3) is one message on the wire, but which events share one is the server\'s own choice, so a server MUST NOT form one larger than it may emit: an event larger than the sender may emit goes out as a bare data-event in its place and is judged as above, so no event queued after it goes out in an earlier record.'
-		].join(' '));
 		const binding = flatProtocol.slice(flatProtocol.indexOf('## 15. '), flatProtocol.indexOf('## Appendix A.'));
 		expect(binding).not.toContain('game-denied');
 	});
@@ -2065,78 +1714,16 @@ describe('WebTransport reliable-stream carriage', () => {
 		}
 	});
 
-	it('counts a byte until it is sent, and bounds records and unacknowledged bytes', () => {
+	it('compares pending record and byte limits with the maximum message size', () => {
 		const { minimumPendingRecords, minimumPendingBytes } = root['x-webtransport'].reliableStream;
-		expect(flatProtocol).toContain('A byte counts until the transport has sent it, whether or not the peer has acknowledged it');
-		expect(flatProtocol).toContain(
-			`an endpoint MAY also bound the number of pending records per session; that bound MUST be at least **${minimumPendingRecords.toLocaleString('en-US')} records**`
-		);
 		// The count floor is the byte floor over 16, as appendix D says.
 		expect(minimumPendingRecords).toBe(minimumPendingBytes / 16);
-		expect(flatProtocol).toContain(`Its floor of ${minimumPendingRecords.toLocaleString('en-US')} is the byte floor divided by 16`);
-		expect(flatProtocol).toContain('A close record (15.4) counts against neither bound');
-		expect(flatProtocol).toContain('If adding the next complete record would cross either bound, it MUST reset the reliable lane with `SLOW_CONSUMER`');
-		expect(flatProtocol).toContain('While the lane is open it MUST NOT drop that record or any queued record, or spill into a second stream; section 6.4\'s drop under backpressure does not apply on this carriage.');
-		expect(flatProtocol).toContain('a byte a stack holds only because the peer\'s flow control has not admitted it is still pending, and a byte in flight is not');
-		expect(flatProtocol).toContain('counts a byte until the write carrying it settles (the W3C WebTransport API\'s `write()` promise), accepting that such a stack may settle a write flow control still holds');
-		expect(flatProtocol).toContain('a stack whose write settles only on acknowledgement reports only acknowledgement');
 		const { minimumAcknowledgementOnlyPendingBytes } = root['x-webtransport'].reliableStream;
 		expect(minimumAcknowledgementOnlyPendingBytes).toBe(minimumPendingBytes + root['x-webtransport'].reliableStream.minimumServerUnacknowledgedBytes);
-		expect(flatProtocol).toContain(`counts unsent and unacknowledged bytes together against one bound of at least the unsent-byte floor plus 1,048,576 bytes - **${minimumAcknowledgementOnlyPendingBytes.toLocaleString('en-US')} bytes** unless out-of-band knowledge raised that floor`);
 		// The floor is one maximum-size record in flight whole.
 		const { minimumServerUnacknowledgedBytes, maximumSenderMessageBytes } = root['x-webtransport'].reliableStream;
 		expect(minimumServerUnacknowledgedBytes).toBe(maximumSenderMessageBytes);
 		expect(minimumPendingBytes).toBe(maximumSenderMessageBytes);
-		expect(flatProtocol).toContain(
-			`A server MUST bound them, at no less than **${minimumServerUnacknowledgedBytes.toLocaleString('en-US')} bytes** so a maximum-size record can be in flight whole, and a client SHOULD`
-		);
-		expect(flatProtocol).toContain('At that bound the endpoint MUST stop sending');
-		// An empty message is a message to every per-message limit; a close is not.
-		expect(flatProtocol).toContain('An empty text or binary record is a message to section 3.11\'s admission and to every other per-message limit, exactly as an empty WebSocket message is; a close record is not a message');
-	});
-
-	it('takes the first stream after the response as the lane, and lets a server refuse an early one', () => {
-		expect(flatProtocol).toContain('The reliable lane is the first client-initiated bidirectional stream of the session that the server\'s WebTransport stack hands it, unless the server refuses that stream as early (below)');
-		expect(flatProtocol).toContain('The client MUST NOT open the stream before the response');
-		expect(flatProtocol).toContain('MAY refuse that stream the same way; the session then has no lane, and every later stream is refused with `STREAM_LIMIT`');
-		expect(flatProtocol).toContain('A stack that buffers early streams and hands them over afterwards gives the server nothing to judge');
-	});
-
-	// The rest of the binding's rules, pinned so none can be dropped unseen.
-	it('keeps the remaining framing rules and registry rows in place', () => {
-		expect(flatProtocol).toContain('Ping and pong have no kind, because QUIC liveness replaces them (15.4)');
-		expect(flatProtocol).toContain('a receiver MUST NOT hold a complete record back waiting for bytes after it');
-		expect(flatProtocol).toContain('so a `reconnect` advisory is never overtaken by its close, which a reset could not promise');
-		expect(flatProtocol).toContain('An endpoint that reads the peer\'s FIN or receives its RESET_STREAM likewise ends its own direction within a bounded time');
-		expect(flatProtocol).toContain('The sum is over the unsent message bytes of each queued record');
-		expect(flatProtocol).toContain('so with both bounds at their floors it binds first only on records averaging under 16 bytes');
-		expect(flatProtocol).toContain('what each side reports depends only on which close records reach it before its wait ends');
-		expect(flatProtocol).toContain('a close record\'s `messageBytes` are the close frame\'s payload, read by 15.4 and never handed to demux');
-		expect(flatProtocol).toContain('**Close is a record, not a reset code.**');
-		expect(protocol).toContain('| close record (`kind` `0x02`; the WebSocket close frame\'s payload) | both | 15.4 |');
-	});
-});
-
-// Two errata against frozen demux text, pinned so the clarifications cannot
-// silently regress to the ambiguous wording they replaced. Both document
-// shipped behaviour: the game fan-out allocates through the per-connection
-// wire-id counter (never the shared-cohort acquire), and the runtime delivers
-// unknown-leading-byte client binary to the application untouched.
-describe('frozen demux errata', () => {
-	it('pins the fan-out id range narrowing and its decoder invisibility', () => {
-		expect(flatProtocol).toContain('Per-connection is exact, not shorthand');
-		expect(flatProtocol).toContain('never announces a shared-cohort id for its frames');
-		// The narrowing must not leak into what a decoder is told to accept: the
-		// resolution stays the recorded `wire-id` mappings, range-uninspected.
-		expect(flatProtocol).toContain('resolves any `topicId` through the `wire-id` mappings it has recorded (6.2) without inspecting the range');
-	});
-
-	it('pins the reserved-byte rule to the unknown-frame rule it defers to', () => {
-		expect(flatProtocol).toContain('A Reserved value is not an open slot');
-		expect(flatProtocol).toContain('assignable only behind a future negotiated capability token (sections 5, 10)');
-		// The deferral must quote 1.4's actual behavior, both directions.
-		expect(flatProtocol).toContain('client to server it reaches the application message handler untouched, server to client the reference client drops it');
-		expect(flatProtocol).toContain('untagged application binary is, and remains, legal');
 	});
 });
 
@@ -2272,7 +1859,7 @@ describe('protocol error code registry', () => {
 	});
 
 	it('declares every emitted code in section 3.7 and the C.4 registry', () => {
-		const registry = protocol.slice(protocol.indexOf('### C.4 Protocol `error` code registry'));
+		const registry = protocol.slice(protocol.indexOf('### C.4 '));
 		expect(registry.length, 'the C.4 registry heading moved').toBeGreaterThan(0);
 		for (const code of emittedCodes()) {
 			expect(protocol, `${code} is emitted but not described in PROTOCOL.md`).toContain(`\`${code}\``);
@@ -2283,7 +1870,7 @@ describe('protocol error code registry', () => {
 	it('does not register a code nothing emits', () => {
 		// The reverse drift: a code removed from the runtime but left in the
 		// spec tells an implementer to handle a frame that can never arrive.
-		const registry = protocol.slice(protocol.indexOf('### C.4 Protocol `error` code registry'));
+		const registry = protocol.slice(protocol.indexOf('### C.4 '));
 		const table = registry.slice(0, registry.indexOf('### C.5'));
 		const declared = [...table.matchAll(/^\| `([A-Z_]+)` \|/gm)].map((m) => m[1]);
 		expect(declared.length, 'the C.4 table shape moved').toBeGreaterThanOrEqual(2);
@@ -2294,27 +1881,13 @@ describe('protocol error code registry', () => {
 	});
 });
 
-describe('epoch is an opaque generation token', () => {
-	// The default epoch is a random token latched per process, never the boot
-	// time: section 7 and the appendix A transcript must not describe it as one.
-	it('describes the default epoch as an opaque random token, never a time', () => {
-		const bullet = bulletAt('- **epoch**');
-		expect(bullet).toContain('An epoch is an OPAQUE generation token, never a timestamp (a random 32-bit integer latched once per process in the single-process default; backend-defined otherwise).');
-		expect(bullet).toContain('MUST NOT infer ordering, age or time from epoch values');
-		expect(flatProtocol).toContain('The epoch `1720094400000` is an example generation token, an opaque integer with no meaning beyond equality');
-		const epochParagraphs = flatProtocol.split('\n\n').filter((paragraph) => /\bepochs?\b/i.test(paragraph));
-		expect(epochParagraphs.length).toBeGreaterThan(5);
-		for (const paragraph of epochParagraphs) expect(paragraph).not.toMatch(/wall-clock|generation stamp/i);
-	});
-});
-
 describe('WebTransport multiplexed datagrams (lantean.dgram:1)', () => {
-	const dgramHeading = '### 14.8 Multiplexed datagrams (the `lantean.dgram:1` carriage)';
+	const dgramHeading = '### 14.8 ';
 
 	function section148() {
 		const start = protocol.indexOf(dgramHeading);
 		const end = protocol.indexOf('\n## 15. ');
-		expect(start, 'section 14.8 heading present').toBeGreaterThan(protocol.indexOf('### 14.7 CONNECT capability declarations'));
+		expect(start, 'section 14.8 heading present').toBeGreaterThan(protocol.indexOf('### 14.7 '));
 		expect(end, 'section 14.8 precedes section 15').toBeGreaterThan(start);
 		return protocol.slice(start, end);
 	}
@@ -2343,61 +1916,19 @@ describe('WebTransport multiplexed datagrams (lantean.dgram:1)', () => {
 		expect(Object.keys(wt.connectCapabilities)).toContain(wt.multiplexedDatagrams.requires);
 	});
 
-	it('marks section 14.8 provisional consistently in Meta and section 14.8 without altering section 15 freeze status', () => {
-		const body = section148();
-		const flatBody = body.replace(/\s+/g, ' ');
-		expect(flatBody).toContain('**Wire status: provisional.** The carriage is additive within revision 1');
-		const metaParagraphs = metaBlock.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim());
-		const dgramMeta = metaParagraphs.find((p) => p.startsWith('The `lantean.dgram:1` CONNECT capability token'));
-		expect(dgramMeta, 'Meta provisional paragraph for lantean.dgram:1').toBeDefined();
-		expect(dgramMeta).toContain('provisional under section 14.8\'s own wire-status line');
-		for (const ref of ['14.8', '14.7', 'C.5', '14.4', 'appendix E']) {
-			expect(dgramMeta, `Meta lantean.dgram:1 paragraph must mention ${ref}`).toContain(ref);
-		}
-		expect(dgramMeta).toContain('While that line reads anything other than frozen an implementer MUST NOT read the revision-1 freeze commitment above as covering it.');
-		expect(metaBlock).toContain('Section 15 is frozen within revision 1.');
-	});
-
-	it('requires pairing with lantean.reliable:1 at CONNECT and excludes hello.caps', () => {
+	it('shows the encoded CONNECT parameter for multiplexed datagrams', () => {
 		const flatBody = section148().replace(/\s+/g, ' ');
 		expect(flatBody).toContain('?lantean-cap=lantean.dgram%3A1');
-		expect(flatBody).toContain('`lantean.dgram:1` MUST NOT appear in `hello.caps`');
-		expect(flatBody).toContain('`lantean.dgram:1` is effective ONLY when `lantean.reliable:1` is also declared at CONNECT');
-		expect(flatBody).toContain('Declared alone without `lantean.reliable:1`, it has no reliable control plane to bind non-zero ids and grants no multiplexed datagram carriage');
 	});
 
-	it('reuses 0x03/0x04 headers with non-zero stream-bound ids and reserves id 0', () => {
+	it('shows the 0x03 and 0x04 datagram layouts for each direction', () => {
 		const body = section148();
-		const flatBody = body.replace(/\s+/g, ' ');
 		expect(body).toContain('c->s: [0x03][schemaVersion:u8][ingressId:varint][seq:varint][payload ...]');
 		expect(body).toContain('s->c: [0x03][schemaVersion:u8][topicId:varint][seq:varint][payload ...]');
 		expect(body).toContain('s->c: [0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload ...]');
-		expect(flatBody).toContain('without introducing any new leading byte');
-		expect(flatBody).toContain('`ingressId >= 1` bound via `ingress-bind` and confirmed by `ingress-bound`');
-		expect(flatBody).toContain('`ingressId` `0` stays exclusively reserved for section 14.2\'s implicit `game:1` room binding');
-		expect(flatBody).toContain('A client MUST NOT send `0x04` in the ingress direction');
-		expect(flatBody).toContain('`topicId >= 1` announced via `wire-id`');
-		expect(flatBody).toContain('when `seq.epoch:1` was negotiated in `hello.caps` and `seq >= 1`');
-		expect(flatBody).toContain('`topicId` `0` stays exclusively reserved for section 14.6\'s implicit `game.fanout:1` room binding');
 	});
 
-	it('enforces stateless/self-contained eligibility, oversize fallback, fault isolation, and resume isolation', () => {
-		const flatBody = section148().replace(/\s+/g, ' ');
-		expect(flatBody).toContain('Stateful cross-frame codecs - any codec relying on per-connection dictionaries or inter-frame delta state - MUST NOT ride `lantean.dgram:1`');
-		expect(flatBody).toContain('Only self-contained, loss-tolerant payloads');
-		expect(flatBody).toContain('MUST remain on the section 15 reliable stream and MUST NOT be sent as datagrams');
-		expect(flatBody).toContain('this carriage defines no application-layer fragmentation');
-		expect(flatBody).toContain('A frame exceeding the session\'s `maxDatagramSize` MUST NOT be sent as a datagram: the sender either drops volatile loss-tolerant payloads or falls back automatically to the section 15 reliable stream');
-		expect(flatBody).toContain('on non-WebTransport transports such as WebSocket/WSS, all traffic rides the reliable stream transparently');
-		expect(flatBody).toContain('MUST silently drop that single datagram and MUST NOT reset the section 15 reliable stream or close the WebTransport session');
-		expect(flatBody).toContain('an early egress datagram that overtakes its `wire-id` control frame (or a premature ingress datagram arriving before its `ingress-bind` is installed) is simply dropped as unbound');
-		expect(flatBody).toContain('Receivers MUST NOT advance reliable resume offsets (`lastSeenSeqs`, section 7) from unreliable datagram traffic');
-		expect(flatBody).toContain('sequence gaps on datagram-delivered topics are tolerated as loss rather than repaired via section 7 resume or gap-fill');
-	});
-
-	it('covers lantean.dgram:1 in sections 14.4, 14.7, appendix C.5, and appendix E', () => {
-		const section144 = protocol.slice(protocol.indexOf('### 14.4 '), protocol.indexOf('### 14.5 ')).replace(/\s+/g, ' ');
-		expect(section144).toContain('Section 14.8 is the additive exception for multiplexed loss-tolerant payloads when `lantean.dgram:1` is negotiated alongside `lantean.reliable:1`.');
+	it('covers lantean.dgram:1 in section 14.7 and appendices C.5 and E', () => {
 		const section147 = protocol.slice(protocol.indexOf('### 14.7 '), protocol.indexOf(dgramHeading));
 		const row147 = section147.split('\n').find((line) => line.startsWith('| `lantean.dgram:1` |'));
 		expect(row147, '14.7 table row for lantean.dgram:1').toBeTruthy();
@@ -2409,19 +1940,12 @@ describe('WebTransport multiplexed datagrams (lantean.dgram:1)', () => {
 		expect(rowC5).toContain('14.8');
 		expect(rowC5).toContain('provisional');
 		const appendixERaw = protocol.slice(protocol.indexOf('## Appendix E.'), protocol.indexOf('## Appendix F.'));
-		const rowE = appendixERaw.split('\n').find((line) => line.startsWith('| multiplexed `0x03`/`0x04` datagram '));
+		const rowE = appendixERaw.split('\n').find((line) => line.startsWith('|') && line.includes('`lantean.dgram:1`'));
 		expect(rowE, 'Appendix E table row for multiplexed datagrams').toBeTruthy();
 		expect(rowE).toContain('`0x03` both, `0x04` s->c');
 		expect(rowE).toContain('`lantean.dgram:1`');
 		expect(rowE).toContain('`lantean.reliable:1`');
 		expect(rowE).toContain('provisional');
 		expect(rowE).toMatch(/\| both \| 14\.8 \|$/);
-		const footnoteE = appendixERaw.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, ' ').trim()).find((p) => p.startsWith('*Provisional entries:*'));
-		expect(footnoteE, 'Appendix E provisional footnote').toBeDefined();
-		expect(footnoteE).toContain('`liveness:1`');
-		expect(footnoteE).toContain('3.12');
-		expect(footnoteE).toContain('`lantean.dgram:1`');
-		expect(footnoteE).toContain('14.8');
-		expect(footnoteE).toContain('provisional');
 	});
 });

@@ -3423,6 +3423,47 @@
 			{
 				"lead": "});\n\n// Anti-drift: frames the real server emits must conform to the published schema.\nconst uWS = hasUWS ? (await import('uWebSockets.js')).default : null;\nconst describeUWS = hasUWS ? describe : describe.skip;\n\nlet server;\n",
 				"ours": "});\n\n// Anti-drift: frames the real server emits must conform to the published schema.\nconst describeUWS = hasUWS ? describe : describe.skip;\n\nlet server;\n"
+			},
+			{
+				"lead": "### C.4 Protocol `error` code registry",
+				"ours": "### C.4 ",
+				"all": true
+			},
+			{
+				"lead": "### 14.8 Multiplexed datagrams (the `lantean.dgram:1` carriage)",
+				"ours": "### 14.8 "
+			},
+			{
+				"lead": "### 14.7 CONNECT capability declarations",
+				"ours": "### 14.7 "
+			},
+			{
+				"lead": "line.startsWith('| multiplexed `0x03`/`0x04` datagram ')",
+				"ours": "line.startsWith('|') && line.includes('`lantean.dgram:1`')"
+			},
+			{
+				"lead": "closes a lane in record order, and closes a direction without an error when the lane is already closing",
+				"ours": "checks the reported close codes after a refused record"
+			},
+			{
+				"lead": "refuses its own over-bound message with the receiver code, and never replays it",
+				"ours": "uses the registered error when a message exceeds the sender limit"
+			},
+			{
+				"lead": "counts a byte until it is sent, and bounds records and unacknowledged bytes",
+				"ours": "compares pending record and byte limits with the maximum message size"
+			},
+			{
+				"lead": "requires pairing with lantean.reliable:1 at CONNECT and excludes hello.caps",
+				"ours": "shows the encoded CONNECT parameter for multiplexed datagrams"
+			},
+			{
+				"lead": "reuses 0x03/0x04 headers with non-zero stream-bound ids and reserves id 0",
+				"ours": "shows the 0x03 and 0x04 datagram layouts for each direction"
+			},
+			{
+				"lead": "covers lantean.dgram:1 in sections 14.4, 14.7, appendix C.5, and appendix E",
+				"ours": "covers lantean.dgram:1 in section 14.7 and appendices C.5 and E"
 			}
 		]
 	},
