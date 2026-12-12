@@ -684,25 +684,7 @@
 		"file": "src/runtime/handler/codec-registry.js"
 	},
 	{
-		"file": "src/runtime/handler/cohort.js",
-		"adaptations": [
-			{
-				"lead": "import { WS_CAPS, WS_SHARED_COHORTS }",
-				"ours": "import { subscribeToCohort } from '../utils/subscription-topics.js';\nimport { WS_CAPS, WS_SHARED_COHORTS }"
-			},
-			{
-				"lead": "ws.subscribe(json);",
-				"ours": "subscribeToCohort(ws, json);"
-			},
-			{
-				"lead": "ws.subscribe(bin);",
-				"ours": "subscribeToCohort(ws, bin);"
-			},
-			{
-				"lead": "ws.subscribe(json);",
-				"ours": "subscribeToCohort(ws, json);"
-			}
-		]
+		"file": "src/runtime/handler/cohort.js"
 	},
 	{
 		"file": "src/runtime/handler/control-egress.js",
@@ -2131,6 +2113,18 @@
 			{
 				"lead": "\t\t\t// into the ws-handler bundle.\n\t\t\tif (this.environment?.name && this.environment.name !== 'ssr') return;\n\t\t\t// The metrics registry rides the same mechanism, and sharing is the\n\t\t\t// POINT here rather than a nicety: emitted into the app's own Rollup\n\t\t\t// pass, the user's registry module dedupes into `chunks/` with every\n\t\t\t// route that imports it, so `platform.metrics` and an app-graph\n\t\t\t// import read ONE instance. The adapter's standalone esbuild fallback\n\t\t\t// instantiates the module a second time by construction.\n\t\t\tif (ssrMetrics) {\n\t\t\t\tif (!existsSync(ssrMetrics.path)) {\n\t\t\t\t\tthrow new Error(\n\t\t\t\t\t\t`[adapter-ws] websocket.metrics names '${ssrMetrics.source}', which does not exist ` +\n\t\t\t\t\t\t`(resolved from the process working directory to ${ssrMetrics.path}; the option ` +\n\t\t\t\t\t\t'must name the registry file exactly, including its extension).'\n\t\t\t\t\t);\n\t\t\t\t}\n\t\t\t\tthis.emitFile({\n\t\t\t\t\ttype: 'chunk',\n\t\t\t\t\tid: METRICS_REGISTRY_ENTRY_ID,\n\t\t\t\t\tfileName: 'metrics-registry.js'\n\t\t\t\t});\n\t\t\t\t// Record WHICH module was bundled, beside the chunk, for the same\n\t\t\t\t// reason as the handler record below: the adapter takes the emitted\n\t\t\t\t// file as it stands, so without a record a substitution would ship\n\t\t\t\t// silently - here as counters incrementing on a registry no scrape\n\t\t\t\t// route reads.\n\t\t\t\tthis.emitFile({\n\t\t\t\t\ttype: 'asset',\n\t\t\t\t\tfileName: 'metrics-registry.origin.json',\n\t\t\t\t\tsource: JSON.stringify({\n\t\t\t\t\t\tsource: ssrMetrics.source,\n\t\t\t\t\t\tabsolute: ssrMetrics.path,\n\t\t\t\t\t\tfrom: ssrMetrics.from\n\t\t\t\t\t}) + '\\n'\n\t\t\t\t});\n\t\t\t}\n",
 				"ours": "\t\t\t// into the ws-handler bundle.\n\t\t\tif (this.environment?.name && this.environment.name !== 'ssr') return;\n\t\t\tfor (const [id, { name, source, absolute, from }] of ssrModules) {\n\t\t\t\tif (name === 'metrics-registry' && !existsSync(absolute)) {\n\t\t\t\t\tthrow new Error(\n\t\t\t\t\t\t`[adapter-ws] websocket.metrics names '${source}', which does not exist ` +\n\t\t\t\t\t\t`(resolved from the process working directory to ${absolute}; the option ` +\n\t\t\t\t\t\t'must name the registry file exactly, including its extension).'\n\t\t\t\t\t);\n\t\t\t\t}\n\t\t\t\tthis.emitFile({ type: 'chunk', id, fileName: `${name}.js` });\n\t\t\t\t// Record which module was bundled so the adapter can verify it.\n\t\t\t\tthis.emitFile({\n\t\t\t\t\ttype: 'asset',\n\t\t\t\t\tfileName: `${name}.origin.json`,\n\t\t\t\t\tsource: JSON.stringify({ source, absolute, from }) + '\\n'\n\t\t\t\t});\n\t\t\t}\n"
+			},
+			{
+				"lead": "HELLO_OK_CAP, helloOkFrame,",
+				"ours": "BATCH_HOIST_CAP, wrapHoistedBatchEnvelope, HELLO_OK_CAP, helloOkFrame,"
+			},
+			{
+				"lead": "const batchCache = deliveryAuthorization.cache();",
+				"ours": "const batchCache = deliveryAuthorization.cache();\n\t\t\tlet hoistedBatchEnv = null;\n\t\t\tlet hoistedBatchCache = null;"
+			},
+			{
+				"lead": "deliverApplicationV(ws, sharedBatchEnv, batchCache);",
+				"ours": "if (allSameTopic && caps.has(BATCH_HOIST_CAP)) {\n\t\t\t\t\t\tif (hoistedBatchEnv === null) {\n\t\t\t\t\t\t\tconst firstEvent = messages[0].event;\n\t\t\t\t\t\t\tconst sameEvent = typeof firstEvent === 'string' && messages.every(m => m.event === firstEvent);\n\t\t\t\t\t\t\thoistedBatchEnv = wrapHoistedBatchEnvelope(slice, firstTopic, sameEvent ? firstEvent : null);\n\t\t\t\t\t\t\thoistedBatchCache = deliveryAuthorization.cache();\n\t\t\t\t\t\t}\n\t\t\t\t\t\tdeliverApplicationV(ws, hoistedBatchEnv, hoistedBatchCache);\n\t\t\t\t\t} else deliverApplicationV(ws, sharedBatchEnv, batchCache);"
 			}
 		]
 	},
@@ -5588,5 +5582,18 @@
 	},
 	{
 		"file": "test/helpers/run-npm.js"
+	},
+	{
+		"file": "test/wire-id-batch-hello-ok.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\t\thandler.forceCloseApp();\n",
+				"ours": ""
+			},
+			{
+				"lead": "hoisted batches on real uWS",
+				"ours": "hoisted batches on the real ws server"
+			}
+		]
 	}
 ]

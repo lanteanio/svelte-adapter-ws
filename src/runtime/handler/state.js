@@ -1045,17 +1045,118 @@ import { createCapCounts } from '../wire.js';
 export const capCounts = createCapCounts();
 
 /**
- * Topics that have been published through a `shared: true` wire codec, mapped to the
- * codec's capability. A topic enters on its FIRST shared publish (which also
+ * Topics that have been published through a `shared: true` wire codec, mapped to
+ * the cached entry holding the codec's capability and its four precomputed cohort
+ * topic strings (`bin`, `binEpoch`, `json`, `jsonEpoch`). The registry admits at
+ * most MAX_SHARED_TOPICS entries.
+ * A topic enters on its first admitted shared publish (which also
  * migrates the topic's current subscribers into cohorts); the subscribe path reads
  * this so a LATER joiner of an already-shared topic is dual-subscribed into the right
  * cohort at subscribe time, and the close path reads it to release each shared
  * topic's wire-id reference. Per worker (one process/worker per module instance),
  * which is all the single-instance fan-out needs: a client only ever talks to its
  * home worker, so each worker's cohort topics + wire-ids are self-consistent.
- * @type {Map<string, string>}
+ * @type {Map<string, { capability: string, bin: string, binEpoch: string, json: string, jsonEpoch: string }>}
  */
 export const sharedTopics = new Map();
+export const topicSubscriberCounts = new Map();
+
+/** Maximum number of registered shared-topic prefixes per worker/server. */
+export const MAX_SHARED_TOPIC_PREFIXES = 128;
+
+/**
+ * Bounded list of registered shared-topic prefixes (`{ prefix, capability }`),
+ * sorted longest-prefix-first so more specific prefixes win over shorter ones.
+ * Populated via `platform.registerWireCodec` for stateless `shared: true`
+ * codecs carrying `sharedPrefix` / `sharedPrefixes` or registered via the
+ * two-argument `registerWireCodec(prefix, wire)` form. Read on subscribe paths
+ * so matching topics enter `sharedTopics` and cohort immediately in O(1),
+ * avoiding an O(N) `wsConnections` walk on the first `publishWire`.
+ * @type {Array<{ prefix: string, capability: string }>}
+ */
+export const sharedTopicPrefixes = [];
+
+/**
+ * Register one topic prefix for a stateless `shared: true` wire codec.
+ * Duplicate prefixes update their capability in place; entries stay sorted
+ * longest-prefix-first so specific prefixes match before general ones.
+ * @param {Array<{ prefix: string, capability: string }>} prefixes
+ * @param {string} prefix
+ * @param {string} capability
+ * @returns {boolean}
+ */
+export function registerSharedTopicPrefix(prefixes, prefix, capability) {
+	if (typeof prefix !== 'string' || prefix.length === 0 || typeof capability !== 'string' || capability.length === 0) {
+		return false;
+	}
+	for (let i = 0; i < prefixes.length; i++) {
+		if (prefixes[i].prefix === prefix) {
+			prefixes[i].capability = capability;
+			return true;
+		}
+	}
+	if (prefixes.length >= MAX_SHARED_TOPIC_PREFIXES) return false;
+	let insertAt = prefixes.length;
+	for (let i = 0; i < prefixes.length; i++) {
+		if (prefix.length > prefixes[i].prefix.length) {
+			insertAt = i;
+			break;
+		}
+	}
+	prefixes.splice(insertAt, 0, { prefix, capability });
+	return true;
+}
+
+/**
+ * Extract and register any shared-topic prefixes declared by a
+ * `registerWireCodec(wire)` or `registerWireCodec(prefix, wire)` call.
+ * Only stateless (`!wire.state`) `shared: true` codecs with a non-empty string
+ * `capability` register prefixes.
+ * @param {Array<{ prefix: string, capability: string }>} prefixes
+ * @param {any} wire
+ * @param {string | undefined} [explicitPrefix]
+ */
+export function registerSharedCodecPrefixes(prefixes, wire, explicitPrefix) {
+	if (!wire || typeof wire !== 'object' || wire.shared !== true || wire.state || typeof wire.capability !== 'string' || wire.capability.length === 0) {
+		return;
+	}
+	if (typeof explicitPrefix === 'string' && explicitPrefix.length > 0) {
+		registerSharedTopicPrefix(prefixes, explicitPrefix, wire.capability);
+	}
+	if (typeof wire.sharedPrefix === 'string' && wire.sharedPrefix.length > 0) {
+		registerSharedTopicPrefix(prefixes, wire.sharedPrefix, wire.capability);
+	}
+	if (Array.isArray(wire.sharedPrefixes)) {
+		for (let i = 0; i < wire.sharedPrefixes.length; i++) {
+			const p = wire.sharedPrefixes[i];
+			if (typeof p === 'string' && p.length > 0) {
+				registerSharedTopicPrefix(prefixes, p, wire.capability);
+			}
+		}
+	}
+}
+
+/**
+ * Find the registered shared-topic capability matching `topic`, or `null` when
+ * no registered prefix matches. Fast-exits in one length check when empty.
+ * @param {Array<{ prefix: string, capability: string }>} prefixes
+ * @param {string} topic
+ * @returns {string | null}
+ */
+export function matchSharedTopicPrefix(prefixes, topic) {
+	const len = prefixes.length;
+	if (len === 0) return null;
+	for (let i = 0; i < len; i++) {
+		if (topic.startsWith(prefixes[i].prefix)) return prefixes[i].capability;
+	}
+	return null;
+}
+
+/** Test seam: clear registered shared-topic prefixes. @internal */
+export function _resetSharedTopicPrefixes() {
+	sharedTopicPrefixes.length = 0;
+}
+
 
 /**
  * The live pressure snapshot: ONE stable object mutated in place by the 1 Hz

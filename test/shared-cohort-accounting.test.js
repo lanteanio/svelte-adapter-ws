@@ -194,6 +194,7 @@ describeUWS('joinSharedCohort holds one wire-id reference per membership', () =>
 		cohort.joinSharedCohort(ws, ud, TOPIC, CAP);
 		const id = table.getSharedWireId(TOPIC);
 		expect(id).toBeGreaterThanOrEqual(table.SHARED_WIRE_ID_BASE);
+		expect(id % 2).toBe(1);
 
 		cohort.leaveSharedCohort(ws, ud, TOPIC);
 		expect(table.sharedWireIdRefs(TOPIC)).toBe(0);
@@ -201,7 +202,9 @@ describeUWS('joinSharedCohort holds one wire-id reference per membership', () =>
 		// A later cohort draws a fresh id: the reclaimed one is retired.
 		const next = fakeSocket();
 		cohort.joinSharedCohort(next.ws, next.ud, TOPIC, CAP);
-		expect(table.getSharedWireId(TOPIC)).not.toBe(id);
+		const nextId = table.getSharedWireId(TOPIC);
+		expect(nextId).not.toBe(id);
+		expect(nextId % 2).toBe(1);
 	});
 
 	it('two members hold two references and leave one at a time', () => {
@@ -271,9 +274,13 @@ describeUWS('the test server announces one wire id per cohort membership', () =>
 		await sleep(50);
 		const b = await connectClient(server.wsUrl, [CAP]);
 		clients.push(b);
+		// The emptied topic left the shared registry, so the subscribe joins no
+		// cohort: an announce would have arrived before the ack. The next shared
+		// publish forms the new cohort.
+		expect(b.frames.wireIds).toHaveLength(0);
+		server.platform.publishWire(TOPIC, 'snapshot', { tick: 3 }, sharedCodec());
 		await until(() => b.frames.wireIds.length >= 1, 'the new cohort announce');
 		expect(b.frames.wireIds[0].id, 'a reclaimed id is retired, so the next cohort draws a new one').not.toBe(firstId);
-		server.platform.publishWire(TOPIC, 'snapshot', { tick: 3 }, sharedCodec());
 		await until(() => b.frames.binary.length >= 1, 'a shared frame on the new id');
 		expect(parseBinaryFrame(b.frames.binary[0]).topicId).toBe(b.frames.wireIds[0].id);
 	});

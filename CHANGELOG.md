@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A peer can negotiate compact lists of shared topic IDs and releases.
+  Active subscriptions keep their IDs through cache pressure, and leaving
+  the last cohort releases its slot. Single-topic batches can also lift
+  the topic and repeated event name into the batch header.
+
 - Cursor roster renewal now runs in small groups of rooms. Closed and
   denied cursor subscriptions keep the topic on the error object without
   including it in the message. Reserved socket method names in upgrade

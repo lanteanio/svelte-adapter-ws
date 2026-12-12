@@ -17,7 +17,7 @@ import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
 import {
 	WS_ATTRIBUTION, WS_CAPS, WS_CONNECTION_PERMIT, WS_LEASE, WS_PENDING_REQUESTS, WS_PLATFORM,
-	WS_PUBLISH_GRANT, WS_SESSION_ID, WS_SHARED_COHORTS, WS_STATS, WS_SUBSCRIPTIONS,
+	WS_PUBLISH_GRANT, WS_SESSION_ID, WS_ANNOUNCED_SHARED_IDS, WS_TOPIC_IDS, WS_SHARED_COHORTS, WS_STATS, WS_SUBSCRIPTIONS,
 	beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe,
 	settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, isPendingSubscribeCancelled,
@@ -81,10 +81,11 @@ import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterEr
 import { wsModule } from '../ws-handler-bridge.js';
 import {
 	capCounts, counters, decodeCache, divergenceDiagnostics, envelopePrefixCache, GAP_CONFIRM_MS,
-	lastPublishWarnAt, maxSeenSeq, originStreams, pressureSnapshot, sharedTopics, staticCache, streamTracking,
+	lastPublishWarnAt, maxSeenSeq, originStreams, pressureSnapshot, topicSubscriberCounts, sharedTopics, staticCache, streamTracking,
 	subscribeAuth, takeConfirmedGaps, topicPublishStats, wsConnections, wsWrappers
 } from './state.js';
-import { joinSharedCohort, leaveSharedCohort } from './cohort.js';
+import { isClosePending } from '../utils/close-frame.js';
+import { joinSharedCohort, joinSharedCohortsBatch, leaveSharedCohort, pruneSharedTopic, releaseSharedJsonCohorts } from './cohort.js';
 import { DECODE_CACHE_MAX } from './static-assets.js';
 import { ENVELOPE_CACHE_MAX } from './envelope-cache.js';
 import { releaseSharedWireId } from './shared-wire-id.js';
@@ -95,7 +96,7 @@ import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from '../divergence-d
 import { detachWireStates } from './wire-state.js';
 import { normalizePressureThresholds, setOsPressureSources, startPressureSampler } from './pressure.js';
 import { configureEgress } from './egress-budget.js';
-import { HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantSize } from '../wire.js';
+import { WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantSize } from '../wire.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
 import { accountClosedLogicalSubscriptions, addLogicalSubscription, isSettledSubscriptionRegistry, removeLogicalSubscription, setSubscriptionAccountingHook } from '../utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './ingress.js';
@@ -104,7 +105,7 @@ import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCurso
 import { registerSocket, unregisterSocket } from './topic-registry.js';
 import { wrapWebSocket } from './ws-facade.js';
 import { guardSocketTopics } from '../utils/subscription-topics.js';
-import { platform, flushCoalescedFor, hasUserSubscribeHook, runSubscribeHook, runUserSubscribeGate, reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS } from './platform.js';
+import { platform, resolveSharedTopicOnSubscribe, flushCoalescedFor, hasUserSubscribeHook, runSubscribeHook, runUserSubscribeGate, reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS } from './platform.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './resume-buffer.js';
 import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
 import { sendControl, CONTROL_GONE } from './control-egress.js';
@@ -214,7 +215,7 @@ registerCursorMoveIngress();
 // even if a pre-existing mismatch is encountered; the assertion makes that
 // corruption visible while the clamp prevents it from poisoning pressure and
 // every subsequent close.
-function adjustTotalSubscriptions(delta) {
+function adjustTotalSubscriptions(delta, topic) {
 	const next = counters.totalSubscriptions + delta;
 	if (next < 0) {
 		assert(false, 'subs.total-negative', { totalSubscriptions: next });
@@ -222,6 +223,11 @@ function adjustTotalSubscriptions(delta) {
 	} else {
 		counters.totalSubscriptions = next;
 	}
+	if (typeof topic !== 'string') return;
+	const held = topicSubscriberCounts.get(topic) || 0;
+	const nextHeld = held + delta;
+	if (nextHeld > 0) topicSubscriberCounts.set(topic, nextHeld);
+	else topicSubscriberCounts.delete(topic);
 }
 if (setSubscriptionAccountingHook(adjustTotalSubscriptions)) {
 	emitOperationalEvent({
@@ -1982,6 +1988,7 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 			}
 			if ((msg.type === 'unsubscribe' && typeof msg.topic === 'string') ||
 				(msg.type === 'unsubscribe-batch' && Array.isArray(msg.topics))) {
+				let retiredIds = null;
 				const topics = msg.type === 'unsubscribe-batch' ? msg.topics : [msg.topic];
 				for (let i = 0; i < Math.min(topics.length, 256); i++) {
 					if (rawWs.readyState !== 1 || isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS])) break;
@@ -1994,7 +2001,11 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 					// Drop the cohort memberships + release the shared wire-id ref for a
 					// shared topic, so an unsubscribed client stops receiving its
 					// cohort-split publishes. No-op for an ordinary topic.
-					if (sharedTopics.has(topic)) leaveSharedCohort(facade, userData, topic);
+					const sharedEntry = sharedTopics.get(topic);
+					if (sharedEntry !== undefined) {
+						const retired = leaveSharedCohort(facade, userData, topic, sharedEntry, true);
+						if (retired !== undefined) (retiredIds ??= []).push(retired);
+					}
 					if (wsDebug) console.log(formatDiagnostic({
 						source: 'svelte-adapter-ws',
 						component: 'runtime.subscription',
@@ -2005,6 +2016,14 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 					}));
 					releaseDerivedSubscriptions(facade, topic);
 					runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: userData[WS_PLATFORM] });
+				}
+				const evicted = evictUnsubscribedTopicWireIds(userData, WS_TOPIC_IDS, WS_SUBSCRIPTIONS);
+				if (evicted.length > 0) {
+					if (retiredIds === null) retiredIds = evicted;
+					else for (const id of evicted) retiredIds.push(id);
+				}
+				if (retiredIds?.length && wsConnections.has(facade) && !isClosePending(facade) && !isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS]) && userData[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
+					sendControl(facade, wireIdRetireFrame(retiredIds));
 				}
 				return;
 			}
@@ -2021,6 +2040,14 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				// counts follow the diff.
 				capCounts.adjust(userData[WS_CAPS], caps);
 				userData[WS_CAPS] = caps;
+				if (sharedTopics.size > 0) {
+					const joins = [];
+					for (const topic of userData[WS_SUBSCRIPTIONS] ?? []) {
+						const entry = sharedTopics.get(topic);
+						if (entry) joins.push({ topic, entry });
+					}
+					if (joins.length) joinSharedCohortsBatch(facade, userData, joins);
+				}
 				// Only the first hello allocates the lease slot and emits the
 				// first window, so a re-sent hello does not reset the gate.
 				let lease;
@@ -2326,7 +2353,8 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	// A topic already promoted to shared fan-out cohorts this new joiner
 	// into the right cohort (announcing the server-wide id now) so the
 	// next cohort-split publish reaches it. No-op for an ordinary topic.
-	if (sharedTopics.has(msg.topic)) joinSharedCohort(facade, userData, msg.topic, sharedTopics.get(msg.topic));
+	const sharedEntry = resolveSharedTopicOnSubscribe(msg.topic);
+	if (sharedEntry !== undefined) joinSharedCohort(facade, userData, msg.topic, sharedEntry);
 	if (wsDebug) console.log(formatDiagnostic({
 		source: 'svelte-adapter-ws',
 		component: 'runtime.subscription',
@@ -2556,6 +2584,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 		}
 	}
 
+	let pendingCohortJoins = null;
 	let subscribed = 0;
 	const fanout = deliveryAuthorization.begin();
 	try {
@@ -2620,8 +2649,16 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 				const cov = (batchCovered !== null && typeof batchCovered === 'object') ? coveredSeqFor(batchCovered, topic) : undefined;
 				if (flushResumeTopic(batchCapture, topic, cov)) break;
 			}
-			if (sharedTopics.has(topic)) joinSharedCohort(facade, userData, topic, sharedTopics.get(topic));
+			const sharedEntry = resolveSharedTopicOnSubscribe(topic);
+			if (sharedEntry !== undefined) {
+				if (userData[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
+					(pendingCohortJoins ??= []).push({ topic, entry: sharedEntry });
+				} else joinSharedCohort(facade, userData, topic, sharedEntry);
+			}
 			sendSubscribed(facade, topic, ref);
+		}
+		if (pendingCohortJoins !== null && wsConnections.has(facade) && !isClosePending(facade) && !isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS])) {
+			joinSharedCohortsBatch(facade, userData, pendingCohortJoins);
 		}
 	} finally {
 		deliveryAuthorization.finish(fanout);
@@ -2765,7 +2802,10 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 	const sharedCohorts = userData[WS_SHARED_COHORTS];
 	// Emptied once released, so nothing that still holds the userData can
 	// release a reference twice.
-	if (sharedCohorts) { for (const t of sharedCohorts) releaseSharedWireId(t); sharedCohorts.clear(); }
+	if (sharedCohorts) { for (const t of sharedCohorts) { releaseSharedWireId(t); pruneSharedTopic(t); } sharedCohorts.clear(); }
+	releaseSharedJsonCohorts(userData);
+	userData[WS_ANNOUNCED_SHARED_IDS]?.clear();
+	userData[WS_ANNOUNCED_SHARED_IDS] = undefined;
 	unregisterSocket(rawWs);
 	wsWrappers.delete(rawWs);
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] close code=%d connections=%d', code, wsConnections.size);

@@ -288,7 +288,7 @@
 		"src/egress.js": "7ceb53c7",
 		"src/egress.d.ts": "7ceb53c7",
 		"src/runtime/utils/egress-account.js": "7ceb53c7",
-		"src/runtime/utils/publish-options.js": "3df55988372c",
+		"src/runtime/utils/publish-options.js": "7ceb53c7",
 		"src/runtime/utils/relay-streams.js": "87b246665334",
 		"test/helpers/in-memory-vite-client.js": "3df55988372c",
 		"test/egress-ceilings.test.js": "3df55988372c",
@@ -382,7 +382,7 @@
 		"src/runtime/handler/shared-wire-id.js": "7ceb53c7",
 		"src/runtime/utils/relay-codec-report.js": "4d5d2eb8",
 		"test/relay-codec-report.test.js": "4d5d2eb8",
-		"test/shared-fanout.test.js": "1a3177b6",
+		"test/shared-fanout.test.js": "7ceb53c7",
 		"test/shared-wire-id.test.js": "7ceb53c7",
 		"src/runtime/handler/response-body.js": "49311b74",
 		"src/vite-dev-host.js": "9ce89180",
@@ -479,6 +479,9 @@
 		"src/runtime/utils/html-parser.js": "1e1d8e13",
 		"src/runtime/utils/waiting-room-template.js": "1e1d8e13",
 		"test/fixtures/kit3/packed-modules.mjs": "1e1d8e13",
-		"test/helpers/run-npm.js": "1e1d8e13"
+		"test/helpers/run-npm.js": "1e1d8e13",
+		"src/runtime/handler/cohort.js": "7ceb53c7",
+		"test/wire-id-batch-hello-ok.test.js": "7ceb53c7",
+		"test/shared-cohort-accounting.test.js": "7ceb53c7"
 	}
 }
