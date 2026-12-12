@@ -21,11 +21,16 @@ describe('supported runtime and application CI', () => {
 		expect(jobs.test.steps.some(step => step.run?.includes('npm test'))).toBe(true);
 	});
 
+	it.each(['test', 'peers'])('installs the selected Node version in %s', (job) => {
+		const setup = jobs[job].steps.find(step => step.uses?.startsWith('actions/setup-node@'));
+		expect(setup?.with['node-version']).toBe('${{ matrix.node }}');
+	});
+
 	it('executes each consumer profile on each rolling Node line', () => {
 		const matrix = jobs.peers.strategy.matrix;
 		expect(new Set(matrix.node)).toEqual(new Set(linux));
 		expect(new Set(matrix.profile)).toEqual(new Set(Object.keys(support.profiles)));
-		expect(jobs.peers.steps.some(step => step.run?.includes('test:peers'))).toBe(true);
+		expect(jobs.peers.steps.some(step => step.run?.includes('test:peers') && step.run.includes('${{ matrix.profile }}'))).toBe(true);
 	});
 
 	it('exercises the exact floor and rolling release of every declared peer and transport major', () => {
