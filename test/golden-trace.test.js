@@ -2,7 +2,7 @@
 // runtime platform (built payload, not source imports) over fake sockets,
 // captured frame-for-frame and pinned against a committed corpus. Any change
 // to envelope bytes, seq stamping, batch shaping, wire framing or fan-out
-// order shows up as a fingerprint drift here before a client ever sees it.
+// order shows up as a trace difference here before a client ever sees it.
 //
 // Regenerate deliberately with UPDATE_GOLDENS=1 and review the diff like any
 // other contract change.
@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pathToFileURL } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { buildRuntime } from './helpers/build-runtime.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -27,16 +27,6 @@ function mulberry32(seed) {
 		t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
 		return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 	};
-}
-
-/** @param {string} str */
-function fnv32(str) {
-	let hash = 0x811c9dc5;
-	for (let i = 0; i < str.length; i++) {
-		hash ^= str.charCodeAt(i);
-		hash = Math.imul(hash, 0x01000193);
-	}
-	return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 async function runTrace() {
@@ -168,12 +158,12 @@ async function runTrace() {
 	resetTopicEpochs();
 	payload.cleanup();
 	const serialized = JSON.stringify(result, null, '\t') + '\n';
-	return { serialized, fingerprint: fnv32(serialized) };
+	return serialized;
 }
 
 describe('deterministic platform golden trace', () => {
 	it('reproduces the committed corpus byte-for-byte', async () => {
-		const { serialized, fingerprint } = await runTrace();
+		const serialized = await runTrace();
 		if (process.env.UPDATE_GOLDENS === '1') {
 			writeFileSync(goldenPath, serialized);
 		}
@@ -186,17 +176,12 @@ describe('deterministic platform golden trace', () => {
 			);
 		}
 		const golden = readFileSync(goldenPath, 'utf8');
-		expect(fingerprint).toBe(fnv32(golden));
 		expect(serialized).toBe(golden);
 	});
 
 	it('is stable across two runs in one process', async () => {
 		const first = await runTrace();
 		const second = await runTrace();
-		expect(second.fingerprint).toBe(first.fingerprint);
+		expect(second).toBe(first);
 	});
-});
-
-afterAll(() => {
-	// Nothing persistent: each run builds and removes its own payload.
 });
