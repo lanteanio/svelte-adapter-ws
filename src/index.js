@@ -1193,13 +1193,16 @@ export default function (opts = {}) {
 			writeFileSync(out + '/tracing-provider.js', "export { default } from './server/tracing-provider.js';\n");
 			// The copied runtime lives in the app, but only the adapter declares
 			// parse5. Anchor the generated import there, including on strict
-			// installs where transitive dependencies are not hoisted.
+			// installs where transitive dependencies are not hoisted. A deployed
+			// build can also supply parse5 directly without the build adapter.
 			writeFileSync(
 				out + '/utils/html-parser.js',
 				"import { createRequire } from 'node:module';\n" +
 				"import { pathToFileURL } from 'node:url';\n" +
-				"const adapter = createRequire(import.meta.resolve('svelte-adapter-ws/package.json'));\n" +
-				"export const { parse } = await import(pathToFileURL(adapter.resolve('parse5')).href);\n"
+				"let adapter;\n" +
+				"try { adapter = createRequire(import.meta.resolve('svelte-adapter-ws/package.json')); }\n" +
+				"catch (error) { if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; }\n" +
+				"export const { parse } = await import(adapter ? pathToFileURL(adapter.resolve('parse5')).href : 'parse5');\n"
 			);
 
 			// Runtime-readable identity metadata. Keep this as package/schema

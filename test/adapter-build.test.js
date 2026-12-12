@@ -6,7 +6,9 @@
 // devDependencies" claim honest: the emitted bundle is scanned for bare
 // imports, and only `ws` and node builtins may remain.
 
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { builtinModules } from 'node:module';
@@ -238,6 +240,23 @@ describe('adapter build output', () => {
 		});
 		expect(response.status).toBe(200);
 		expect(await response.text()).toBe('fallback-ok');
+	});
+
+	it('loads the HTML parser after deploying the build with just runtime dependencies', () => {
+		const dir = mkdtempSync(path.join(tmpdir(), 'ws-deployed-'));
+		try {
+			const parser = path.join(dir, 'node_modules', 'parse5');
+			mkdirSync(parser, { recursive: true });
+			writeFileSync(path.join(parser, 'package.json'), '{"type":"module","exports":"./index.js"}');
+			writeFileSync(path.join(parser, 'index.js'), 'export function parse() { return "deployed"; }');
+			copyFileSync(path.join(out, 'utils/html-parser.js'), path.join(dir, 'parser.mjs'));
+			const result = execFileSync(process.execPath, ['--input-type=module', '--eval',
+				"import { parse } from './parser.mjs'; process.stdout.write(parse());"
+			], { cwd: dir, encoding: 'utf8' });
+			expect(result).toBe('deployed');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it('emits the complete server tree', () => {
