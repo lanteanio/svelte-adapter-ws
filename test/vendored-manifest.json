@@ -4717,38 +4717,6 @@
 			{
 				"lead": "\n\t\ttry {\n\t\t\tawait new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); });\n\t\t\tws.send(JSON.stringify({ type: 'hello', caps: ['wire.ingress:1'] }));\n\t\t\tawait waitFor((f) => f.parsed?.type === 'ingress-ok');\n\n\t\t\tws.send(JSON.stringify({ type: 'cursor-snapshot', topic: 'dev-room' }));\n\t\t\tawait waitFor((f) => f.parsed?.topic === '__cursor:dev-room' && f.parsed.event === 'catalog');\n",
 				"ours": "\n\t\ttry {\n\t\t\tawait new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); });\n\t\t\tws.send(JSON.stringify({ type: 'ingress-bind', id: 2, kind: CURSOR_MOVE_INGRESS_KIND, target: { topic: 'dev-room' } }));\n\t\t\tws.send(JSON.stringify({ type: 'hello', caps: ['wire.ingress:1'] }));\n\t\t\tawait waitFor((f) => f.parsed?.type === 'ingress-ok');\n\t\t\texpect(frames.some((f) => f.parsed?.id === 2)).toBe(false);\n\n\t\t\tws.send(JSON.stringify({ type: 'cursor-snapshot', topic: 'dev-room' }));\n\t\t\tawait waitFor((f) => f.parsed?.topic === '__cursor:dev-room' && f.parsed.event === 'catalog');\n"
-			},
-			{
-				"lead": "import { buildBinaryFrame, parseBinaryFrame }",
-				"ours": "import { buildBinaryFrame, parseBinaryFrame, WIRE_FLAG_NO_SEQ }"
-			},
-			{
-				"lead": "sends 20-byte binary frames for plain",
-				"ours": "sends 19-byte binary frames for plain"
-			},
-			{
-				"lead": "Plain { x, y } move rides a 20-byte",
-				"ours": "Plain { x, y } move rides a 19-byte"
-			},
-			{
-				"lead": "binarySent[0].bytes).toBe(20)",
-				"ours": "binarySent[0].bytes).toBe(19)"
-			},
-			{
-				"lead": "postBinary[0].bytes).toBe(20)",
-				"ours": "postBinary[0].bytes).toBe(19)"
-			},
-			{
-				"lead": "topicId: binds[0].id, seq: 2",
-				"ours": "topicId: binds[0].id, seq: 0"
-			},
-			{
-				"lead": "expect(resumed[0].byteLength).toBe(20);",
-				"ours": "expect(resumed[0].byteLength).toBe(20);\n\t});\n\n\tit.each([\n\t\t['a hello-ok that answers wire.noseq:1', { noSeq: true }, 19, CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ],\n\t\t['a hello-ok without noSeq, as a server that predates the short layout sends', {}, 20, CURSOR_MOVE_SCHEMA_VERSION]\n\t])('omits the zero seq on ingress only after %s', async (_label, fields, bytes, versionByte) => {\n\t\tconst { flushRaf } = setupMockEnv();\n\t\tconst { connect } = await import('../src/client.js');\n\t\tconst { move } = await import('../src/plugins/cursor/client.js');\n\n\t\tactiveConn = connect({ url: 'ws://app.test/ws' });\n\t\tawait sleep(10);\n\t\tconst sock = MockIngressSocket.last;\n\t\tconst hello = JSON.parse(sock.sent.find((f) => typeof f === 'string' && f.includes('\"hello\"')));\n\t\texpect(hello.caps).toContain('wire.noseq:1');\n\t\tsock.receive({ type: 'hello-ok', t: 1, unsubscribeBatch: true, ingress: true, ...fields });\n\n\t\tmove('noseq-room', { x: 1, y: 2 });\n\t\tconst bind = sock.sent\n\t\t\t.filter((f) => typeof f === 'string')\n\t\t\t.map((m) => JSON.parse(m))\n\t\t\t.find((m) => m.type === 'ingress-bind' && m.kind === CURSOR_MOVE_INGRESS_KIND);\n\t\tsock.receive({ type: 'ingress-bound', id: bind.id });\n\t\tflushRaf();\n\t\tconst before = sock.sent.length;\n\t\tmove('noseq-room', { x: 3, y: 4 });\n\t\tflushRaf();\n\t\tconst [frame] = sock.sent.slice(before);\n\t\texpect(frame).toBeInstanceOf(Uint8Array);\n\t\texpect(frame.byteLength).toBe(bytes);\n\t\texpect(frame[1]).toBe(versionByte);\n\t\texpect(parseBinaryFrame(frame)).toMatchObject({ topicId: bind.id, seq: 0 });"
-			},
-			{
-				"lead": "binarySent[0].data[1]).toBe(CURSOR_MOVE_SCHEMA_VERSION);",
-				"ours": "binarySent[0].data[1]).toBe(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ);"
 			}
 		]
 	},
@@ -5693,5 +5661,33 @@
 	},
 	{
 		"file": "test/replay-generation-real.test.js"
+	},
+	{
+		"file": "test/control-frame-limit.test.js",
+		"adaptations": [
+			{
+				"lead": "let uWS;\ntry {\n\tuWS = (await import('uWebSockets.js')).default;\n} catch {\n\tuWS = null;\n}\n\nconst describeUWS = uWS ? describe : describe.skip;\n\n",
+				"ours": "const describeUWS = describe;\n\n"
+			}
+		]
+	},
+	{
+		"file": "test/source-gap-contract.test.js"
+	},
+	{
+		"file": "test/game-room-fallback-lifecycle-real.test.js"
+	},
+	{
+		"file": "test/wire-mode.test.js",
+		"adaptations": [
+			{
+				"lead": "let uWS;\ntry {\n\tuWS = (await import('uWebSockets.js')).default;\n} catch {\n\tuWS = null;\n}\nconst describeUWS = uWS ? describe : describe.skip;\n// Imported only when uWS is present (testing.js statically imports uWS).\nconst { createTestServer } = uWS ? await import('../src/testing.js') : {};\n\n",
+				"ours": "import { createTestServer } from '../src/testing.js';\nconst describeUWS = describe;\n\n"
+			},
+			{
+				"lead": "// uWS server (createTestServer)",
+				"ours": "// ws server (createTestServer)"
+			}
+		]
 	}
 ]

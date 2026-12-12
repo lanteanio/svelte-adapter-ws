@@ -279,7 +279,7 @@
 		"test/smooth-random.test.js": "ec30a43e9740",
 		"src/runtime/handler/ingress.js": "7ceb53c7",
 		"src/runtime/handler/cursor-ingress.js": "6261cd10f46d",
-		"test/cursor-move-ingress.test.js": "7dc34ea598d1",
+		"test/cursor-move-ingress.test.js": "7ceb53c7",
 		"src/runtime/handler/metrics-snapshot.js": "5937a8e0dd44",
 		"test/fixture/src/runtime-metrics-store.js": "5937a8e0dd44",
 		"test/fixture/src/hooks.ws.runtime-metrics.js": "58b5fde8ecd9",
@@ -291,7 +291,7 @@
 		"src/runtime/utils/publish-options.js": "7ceb53c7",
 		"src/runtime/utils/relay-streams.js": "87b246665334",
 		"test/helpers/in-memory-vite-client.js": "3df55988372c",
-		"test/egress-ceilings.test.js": "3df55988372c",
+		"test/egress-ceilings.test.js": "7ceb53c7",
 		"test/fixture/src/hooks.ws.egress.js": "3df55988372c",
 		"test/relay-marker-authority.test.js": "3df55988372c",
 		"src/runtime/handler/egress-budget.js": "3df55988372c",
@@ -484,6 +484,11 @@
 		"test/wire-id-batch-hello-ok.test.js": "7ceb53c7",
 		"test/shared-cohort-accounting.test.js": "7ceb53c7",
 		"test/client-late-plane.test.js": "7ceb53c7",
-		"test/replay-generation-real.test.js": "7ceb53c7"
+		"test/replay-generation-real.test.js": "7ceb53c7",
+		"test/control-frame-limit.test.js": "7ceb53c7",
+		"test/source-gap-contract.test.js": "7ceb53c7",
+		"test/game-room-fallback-lifecycle-real.test.js": "7ceb53c7",
+		"test/wire-mode.test.js": "7ceb53c7",
+		"test/message-envelope-shape-real.test.js": "7ceb53c7"
 	}
 }

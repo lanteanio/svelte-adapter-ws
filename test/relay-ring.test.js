@@ -27,6 +27,15 @@ async function until(predicate, ms = 2000) {
 }
 
 describe('relay frame codec', () => {
+	it.each([0, 0xffffffff])('keeps replay epoch %i distinct from the stream generation', (epoch) => {
+		const frame = encodePublishFrame('feed', '{}', false, 5, 'cap', 'tick', 3, 11, 12, 13, 14, epoch);
+		expect(frame[5] & 0xc0).toBe(0xc0);
+		expect(decodeRelayFrame(frame)).toMatchObject({
+			type: 'publish', topic: 'feed', seq: 5, origin: 11, ord: 12, birth: 13,
+			generation: 14, epoch, capability: 'cap', event: 'tick', data: 3
+		});
+	});
+
 	it('round-trips a full publish frame', () => {
 		const frame = encodePublishFrame('room:1', '{"e":"moved"}', true, 42, 'smooth.protocol:1', 'update', { key: 'p1', x: 1.5 });
 		const msg = decodeRelayFrame(frame);

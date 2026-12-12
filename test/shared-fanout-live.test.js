@@ -1,7 +1,7 @@
 // Shared binary fan-out on the PRODUCTION runtime, read off frames real
 // clients receive. A stateless codec marked `shared: true` fans a topic out
 // by cohort: every binary-capable subscriber is announced ONE server-wide
-// wire id (partitioned above the per-connection id space) and receives the
+// odd wire id (private IDs are even) and receives the
 // byte-identical 0x03 frame, everyone else receives the JSON envelope. The
 // first shared publish migrates the topic's current subscribers into cohorts;
 // a later joiner is cohorted at subscribe time, on the wire and on the
@@ -62,6 +62,8 @@ export async function message(ws, { data, msg, platform }) {
 	msg = cmd;
 	if (msg.cmd === 'publishShared') {
 		platform.publishWire(msg.topic, msg.event, msg.data, sharedCodec, msg.options);
+	} else if (msg.cmd === 'sendWire') {
+		platform.sendWire(ws, msg.topic, msg.event, msg.data, sharedCodec, msg.options);
 	} else if (msg.cmd === 'publishSharedExcludingMe') {
 		platform.publishWire(msg.topic, msg.event, msg.data, sharedCodec, { excludeWs: ws });
 	} else if (msg.cmd === 'subscribeMe') {
@@ -496,6 +498,36 @@ it('keeps ordinary and epoch-stamped frames separate across successive shared pu
 			}
 			expect(binary ? client.envelopes(topic, 'update') : client.binaries()).toEqual([]);
 		}));
+	} finally {
+		for (const { client } of clients) client.close();
+	}
+}, 30000);
+
+it('separates shared JSON writes and explicit binary sends by negotiated generation', async () => {
+	const topic = 'mixed.explicit-epoch';
+	const clients = [];
+	try {
+		for (const modern of [false, true, true, false]) {
+			const client = connect();
+			clients.push({ client, modern });
+			await client.open();
+			client.send({ type: 'hello', caps: [CAP, 'wire.noseq:1', ...(modern ? ['seq.epoch:1'] : [])] });
+			client.send({ type: 'subscribe', topic, ref: 1 });
+			await client.next(f => f.json?.type === 'subscribed' && f.json.topic === topic);
+		}
+		for (const epoch of [0, 0xffffffff]) {
+			const seq = epoch === 0 ? 1 : 2;
+			expect(rt.handler.platform.publish(topic, 'plain', { seq }, { seq, epoch })).toBe(true);
+			await Promise.all(clients.map(async ({ client, modern }) => {
+				await client.next(f => f.json?.event === 'plain' && f.json.seq === seq);
+				expect(client.envelopes(topic, 'plain')[seq - 1].epoch).toBe(modern ? epoch : undefined);
+				client.send({ cmd: 'sendWire', topic, event: 'direct', data: { seq }, options: { seq, epoch } });
+				await client.next(f => f.binary && parseBinaryFrame(f.binary)?.seq === seq);
+				const direct = client.binaries()[seq - 1];
+				expect(direct.epoch).toBe(modern ? epoch : undefined);
+				expect(decodePayload(direct.payload)).toEqual({ event: 'direct', data: { seq } });
+			}));
+		}
 	} finally {
 		for (const { client } of clients) client.close();
 	}

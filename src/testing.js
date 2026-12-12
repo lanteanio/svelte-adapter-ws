@@ -5478,6 +5478,7 @@ export async function createTestServer(options = {}) {
 				capCountsT.adjust(ud[WS_CAPS], null);
 				gameFanoutSockets.delete(ws);
 				detachWireStatesT(ws, ud);
+				ud[WS_TOPIC_IDS] = undefined;
 				const sc = ud[WS_SHARED_COHORTS];
 				// Emptied once released: the simulator's socket still answers
 				// getUserData after close, so a late tracked leave would otherwise

@@ -28,6 +28,7 @@ import {
 	_resetIngressRegistry
 } from '../src/runtime/handler/ingress.js';
 import { buildBinaryFrame, parseBinaryFrame, WIRE_FLAG_NO_SEQ } from '../src/runtime/wire.js';
+import { withIngress } from '../src/client-ingress.js';
 import { createTestServer } from '../src/testing.js';
 import { createInMemoryApp, createInMemoryUwsHelpers } from '../src/sim.js';
 import { bootViteDev } from './helpers/vite-dev.js';
@@ -197,24 +198,33 @@ describe('cursor.move:1 float64 codec & wire byte budget', () => {
 		expect(rt.y).toBe(highPrecision.y);
 	});
 
-	it('achieves exact 20-byte wire frame vs 93-102 bytes JSON for a UUID room', () => {
+	it('achieves exact 19-byte seq-omitted (and 20-byte explicit-seq) wire frame vs 93-102 bytes JSON for a UUID room', () => {
 		const uuidRoom = '550e8400-e29b-41d4-a716-446655440000';
 		const coords = { x: 156.25, y: 82.5 };
 		const jsonBytes = Buffer.byteLength(JSON.stringify({ type: 'cursor', topic: uuidRoom, data: coords }));
 		const payload = encodeCursorMove(coords);
+		const noSeqFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ, 1, 0, payload);
 		const wireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 1, payload);
 
 		expect(jsonBytes).toBe(93);
+		expect(noSeqFrame.byteLength).toBe(19);
+		expect(noSeqFrame[0]).toBe(0x03);
+		expect(noSeqFrame[1]).toBe(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ);
 		expect(wireFrame.byteLength).toBe(20);
 		expect(wireFrame[0]).toBe(0x03);
 		expect(wireFrame[1]).toBe(CURSOR_MOVE_SCHEMA_VERSION);
-		expect(wireFrame.byteLength / jsonBytes).toBeLessThan(0.25);
+		expect(noSeqFrame.byteLength / jsonBytes).toBeLessThan(0.25);
 
 		const longerCoords = { x: 156.251234, y: 82.512345 };
 		const longerJsonBytes = Buffer.byteLength(JSON.stringify({ type: 'cursor', topic: uuidRoom, data: longerCoords }));
-		const longerWireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 2, encodeCursorMove(longerCoords));
+		const longerWireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ, 1, 0, encodeCursorMove(longerCoords));
 		expect(longerJsonBytes).toBe(102);
-		expect(longerWireFrame.byteLength).toBe(20);
+		expect(longerWireFrame.byteLength).toBe(19);
+
+		const parsedNoSeq = parseBinaryFrame(noSeqFrame);
+		expect(parsedNoSeq).not.toBeNull();
+		expect(parsedNoSeq.seq).toBe(0);
+		expect(decodeCursorMove(parsedNoSeq.payload, parsedNoSeq.schemaVersion)).toEqual(coords);
 
 		const parsed = parseBinaryFrame(wireFrame);
 		expect(parsed).not.toBeNull();
@@ -704,11 +714,17 @@ describe('cursor.move:1 parity on Vite dev server (in-memory RFC6455 transport)'
 	let dev = null;
 
 	afterEach(async () => {
-		await dev?.close();
-		dev = null;
+		try {
+			await dev?.close();
+		} finally {
+			dev = null;
+			_resetIngressRegistry();
+		}
 	});
 
 	it('negotiates cursor.move:1 and routes binary moves through userHandlers.message', async () => {
+		// Earlier createTestServer cases register this kind in the same process.
+		_resetIngressRegistry();
 		const cursors = createCursor({ throttle: 0, topicThrottle: 0, binary: false, select: (u) => ({ id: u.id }) });
 		let n = 0;
 		dev = await bootViteDev({
@@ -937,7 +953,7 @@ describe('cursor client move() end-to-end against createTestServer (binary uplin
 			await waitUntil(() => recorded.some((f) => !f.binary && f.text.includes('"cursor.move:1"')));
 			await sleep(25);
 
-			// Plain { x, y } move rides a 19-byte 0x03 binary frame, preserving exact float64 and sender echo!
+			// Plain { x, y } move rides a 19-byte 0x03 seq-omitted binary frame, preserving exact float64 and sender echo!
 			const beforeBinary = recorded.length;
 			const exact = { x: 156.25123456789, y: 82.59876543211 };
 			move(room, exact);
@@ -988,6 +1004,7 @@ describe('cursor client move() end-to-end against createTestServer (binary uplin
 			expect(postBinary.length).toBeGreaterThanOrEqual(1);
 			expect(postBinary[0].bytes).toBe(19);
 			expect(postBinary[0].data[0]).toBe(0x03);
+			expect(postBinary[0].data[1]).toBe(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ);
 		} finally {
 			unsub();
 		}
@@ -1225,6 +1242,8 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		const resumed = sock.sent.slice(beforeResume);
 		expect(resumed).toHaveLength(1);
 		expect(resumed[0]).toBeInstanceOf(Uint8Array);
+		// The legacy ingress-ok confirms ingress but not wire.noseq:1, so the
+		// frame keeps its explicit zero seq.
 		expect(resumed[0].byteLength).toBe(20);
 	});
 
@@ -1261,13 +1280,42 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 	});
 });
 
+it('waits for the current ingress announcement to settle before replacing its destination', () => {
+	const announcements = [];
+	const socket = { readyState: 1, send: (frame) => announcements.push(JSON.parse(frame)) };
+	const ingress = withIngress({ _ingress: (create) => create(() => socket, false, true) });
+	const first = { topic: 'board-one' };
+	const second = { topic: 'board-two' };
+	const binding = ingress.bind(CURSOR_MOVE_INGRESS_KIND, first, true);
+	const [initial] = announcements;
+
+	expect(initial.target).toEqual(first);
+	expect(binding.replace(second)).toBe(false);
+	expect(announcements).toEqual([initial]);
+	expect(binding.live()).toBe(false);
+	ingress.settle(initial.id, true);
+	expect(binding.live()).toBe(true);
+
+	expect(binding.replace(second)).toBe(true);
+	expect(announcements).toEqual([initial, { ...initial, target: second }]);
+	expect(binding.live()).toBe(false);
+	ingress.settle(initial.id, true);
+	expect(binding.live()).toBe(true);
+});
+
 (hasUWS ? describe : describe.skip)('cursor.move:1 through the built native handler', () => {
 	let runtime;
 	beforeAll(async () => {
+		// The in-memory and Vite handlers above register into this same process.
+		_resetIngressRegistry();
 		runtime = await startRealRuntime({ variant: 'default' });
 	}, 60000);
 	afterAll(async () => {
-		await runtime?.stop();
+		try {
+			await runtime?.stop();
+		} finally {
+			_resetIngressRegistry();
+		}
 	});
 
 	it('preserves exact coordinates and sender echo after replacing a negotiated cursor move binding', async () => {
@@ -1318,9 +1366,11 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 
 (hasUWS ? it : it.skip)('contains a throwing cursor message hook in the built native handler', async () => {
 	const topic = 'native-cursor-hook-failure';
-	const runtime = await startRealRuntime({ variant: 'hookcrash', env: { CURSOR_MOVE_HOOK_CRASH_TOPIC: topic } });
+	_resetIngressRegistry();
+	let runtime;
 	let peer;
 	try {
+		runtime = await startRealRuntime({ variant: 'hookcrash', env: { CURSOR_MOVE_HOOK_CRASH_TOPIC: topic } });
 		peer = await connectRealClient(runtime.wsUrl);
 		peer.send({ type: 'hello', caps: ['wire.ingress:1'] });
 		expect(await peer.waitFor((frame) => frame?.type === 'ingress-ok', 4000)).not.toBeNull();
@@ -1332,6 +1382,10 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		expect(code).toBe(1011);
 	} finally {
 		peer?.close();
-		await runtime.stop();
+		try {
+			await runtime?.stop();
+		} finally {
+			_resetIngressRegistry();
+		}
 	}
 }, 60000);

@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Active subscriptions keep their IDs through cache pressure, and leaving
   the last cohort releases its slot. Single-topic batches can also lift
   the topic and repeated event name into the batch header.
+  When a peer offers `hello.ok:1`, the server confirms the negotiated
+  options in one `hello-ok` reply. The client can then group topic
+  departures in `unsubscribe-batch` frames.
 
 - Cursor roster renewal now runs in small groups of rooms. Closed and
   denied cursor subscriptions keep the topic on the error object without

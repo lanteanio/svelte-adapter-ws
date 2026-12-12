@@ -160,12 +160,12 @@ describe('topic ceilings refuse pre-hoc through the real publish entry point', (
 			{ egressAdmitted: true },
 			{ [Symbol.for('adapter-uws.egress-admitted')]: true },
 			{ [Symbol('adapter-uws.egress-admitted')]: true },
-			// Leave `onCommit` undefined (a documented function-typed option
+			// Leave `onCommit` and `epoch` undefined (documented typed options
 			// validated ahead of admission) so each answering forgery reaches
 			// the egress ceiling check instead of throwing TypeError first.
-			new Proxy({}, { get: (_t, key) => (key === 'onCommit' ? undefined : true) }),
-			new Proxy({}, { get: (_t, key) => (key === 'onCommit' ? undefined : 1) }),
-			Object.create(new Proxy({}, { get: (_t, key) => (key === 'onCommit' ? undefined : true) })),
+			new Proxy({}, { get: (_t, key) => (key === 'onCommit' || key === 'epoch' ? undefined : true) }),
+			new Proxy({}, { get: (_t, key) => (key === 'onCommit' || key === 'epoch' ? undefined : 1) }),
+			Object.create(new Proxy({}, { get: (_t, key) => (key === 'onCommit' || key === 'epoch' ? undefined : true) })),
 			new Proxy({}, { get: (_t, key) => (typeof key === 'symbol' ? key : undefined) }),
 			Object.create(new Proxy({}, { get: (_t, key) => (typeof key === 'symbol' ? key : undefined) }))
 		];
@@ -252,23 +252,29 @@ describe('the charge is serialized bytes times recipients', () => {
 		expect(after.deliveries - before.deliveries).toBe(2);
 	});
 
-	it('a binary walk charges the 0x03 frame bytes, not the JSON envelope', async () => {
+	// One recipient, unsequenced (seq === 0): tag + schemaVersion + id varint +
+	// the explicit zero seq + payload = 4 + 8, or 3 + 8 without the seq varint
+	// once the recipient negotiated wire.noseq:1. The 200-char JSON envelope
+	// must NOT be the charged size on this lane.
+	it.each([
+		['the explicit zero seq', [], 12, '01'],
+		['the short layout for a wire.noseq:1 recipient', ['wire.noseq:1'], 11, '81']
+	])('a binary walk charges the 0x03 frame bytes, not the JSON envelope, with %s', async (_label, extraCaps, bytes, versionByte) => {
 		const server = await boot({});
 		const cap = 'egress-bin';
 		const payload = Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8);
 		const wire = { capability: cap, schemaVersion: 1, encode: () => payload };
-		const binaryClient = await connect(server.wsUrl, 'feed', [cap]);
+		const binaryClient = await connect(server.wsUrl, 'feed', [cap, ...extraCaps]);
 
 		const before = { ...server.platform.pressure.egress };
 		expect(server.platform.publishWire('feed', 'e', { big: 'x'.repeat(200) }, wire, { seq: false })).toBe(true);
 		const after = server.platform.pressure.egress;
-		// One recipient, frame = tag + schemaVersion + id varint + seq varint
-		// + payload = 3 + 1 + 8. The 200-char JSON envelope must NOT be the
-		// charged size on this lane.
 		expect(after.deliveries - before.deliveries).toBe(1);
-		expect(after.bytes - before.bytes).toBe(12);
+		expect(after.bytes - before.bytes).toBe(bytes);
 		await sleep(120);
-		expect(binaryClient.binary.length).toBeGreaterThan(0);
+		expect(binaryClient.binary).toHaveLength(1);
+		expect(binaryClient.binary[0].byteLength).toBe(bytes);
+		expect(Buffer.from(binaryClient.binary[0].subarray(1, 2)).toString('hex')).toBe(versionByte);
 	});
 
 	it('a batched fast path charges per event at the shared recipient set', async () => {

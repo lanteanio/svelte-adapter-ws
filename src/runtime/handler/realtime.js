@@ -2811,6 +2811,7 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 	capCounts.adjust(userData[WS_CAPS], null);
 	userData[WS_CAPS] = undefined;
 	detachWireStates(facade, userData);
+	userData[WS_TOPIC_IDS] = undefined;
 	// Release each shared-topic wire-id reference this connection held so
 	// the server-wide id table reclaims a topic on its last cohort leave.
 	// The topic registry drops the cohort subscriptions themselves below.
