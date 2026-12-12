@@ -67,8 +67,12 @@ const PLUGIN_PREFIX_SYMBOL = Symbol.for('adapter-uws.plugin-owned-topic-prefixes
 
 const MODULE_GRAPH = [
 	'subscriptions.js',
+	'runtime/runtime.js',
 	'runtime/utils/ws-symbols.js',
 	'runtime/utils/caps.js',
+	'runtime/utils/close-contract.js',
+	'runtime/utils/close-frame.js',
+	'runtime/utils/revocation-reason.js',
 	'runtime/utils/subscribe-policy.js',
 	'runtime/utils/subscription-topics.js',
 	'runtime/utils/topic.js'
