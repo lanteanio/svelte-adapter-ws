@@ -1313,9 +1313,11 @@ function deliverBatchedEnvelopes(events, firstTopic, batchTopics, compress) {
 /** @type {string | null} */
 let processIdValue = null;
 
-function captureGamePublish(senderWs, topic, event, data, id) {
+function captureGamePublish(senderWs, topic, event, data, id, reuseRecipients = true) {
 	const prepared = prepareGamePublish(envelopePrefix(topic, event), event, data, id, false);
+	let jsonTargets = null;
 	if (capCounts.has(GAME_FANOUT_CAP)) {
+		if (reuseRecipients) jsonTargets = [];
 		const subscribers = subscribersOf(topic);
 		if (subscribers) for (const raw of subscribers) {
 			const ws = wsWrappers.get(raw);
@@ -1323,11 +1325,13 @@ function captureGamePublish(senderWs, topic, event, data, id) {
 			const ud = /** @type {any} */ (ws).getUserData();
 			if (ud[WS_CAPS]?.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
 				prepared.payload = encodeGameCompact(event, data, id);
+				jsonTargets = null;
 				break;
 			}
+			jsonTargets?.push({ raw, ws, ud });
 		}
 	}
-	return prepared;
+	return { ...prepared, jsonTargets };
 }
 
 function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
@@ -1369,6 +1373,19 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 		const subscribers = subscribersOf(topic);
 		let delivered = 0;
 		const cache = deliveryAuthorization.cache();
+		// A room with only JSON readers already supplied its live targets while
+		// checking for a compact subscriber. Deferred publishes must walk fresh.
+		if (subscribers && captured.jsonTargets !== null) {
+			for (const { raw, ws, ud } of captured.jsonTargets) {
+				if (raw.readyState !== OPEN || !subscribers.has(raw)) continue;
+				try {
+					const result = deliveryAuthorization.send(ws, env, false, false, null, cache);
+					if (result !== 2) bumpOut(ud, env);
+					delivered++;
+				} catch { counters.closedWsAborts++; }
+			}
+			return { seq, delivered };
+		}
 		// The compact fan-out payload is shared by every capable recipient.
 		/** @type {Uint8Array | null} */
 		const fanoutPayload = captured.payload;
@@ -1386,7 +1403,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 					const ud = /** @type {any} */ (facade).getUserData();
 					const caps = ud[WS_CAPS];
 					if (fanoutPayload !== null && caps?.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
-						const wid = ensureWireId(facade, ud, topic, true);
+						const wid = ensureWireId(facade, ud, topic);
 						if (wid !== -1) {
 							let frame;
 							if (firstFrame === null) {
@@ -2947,7 +2964,7 @@ export const platform = {
 		// The room sequencer belongs to the single socket-owning I/O worker.
 		assertGameLaneClusterSafe();
 		if (deliveryAuthorization.deciding) {
-			const captured = captureGamePublish(senderWs, topic, event, data, id);
+			const captured = captureGamePublish(senderWs, topic, event, data, id, false);
 			deliveryAuthorization.deferOperation(() => publishGameToRoom(senderWs, topic, event, data, id, captured));
 			return { seq: null, delivered: 0 };
 		}

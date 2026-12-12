@@ -1648,8 +1648,8 @@ export async function createTestServer(options = {}) {
 				let result;
 				try { result = sendDeliveryT(ws, payload, kind, cache, receipt); }
 				catch { closedWsAbortsT++; return; }
-				if (result === 2) receipt?.onDrop?.();
-				else if (countStats) bumpOutT(ws, payload);
+				if (result === 2 && receipt?.status !== 2) receipt?.onDrop?.();
+				else if (countStats && result !== 2) bumpOutT(ws, payload);
 			}, delay);
 			return 1;
 		}
@@ -1718,16 +1718,16 @@ export async function createTestServer(options = {}) {
 				let result;
 				try { result = deliveryAuthorization.send(ws, payload, binary, false, binary ? topic : null, null, binary ? receipt : null); }
 				catch { closedWsAbortsT++; return; }
-				if (result === 2) receipt?.onDrop?.();
-				else if (countStats) bumpOutT(ws, payload);
+				if (result === 2 && receipt?.status !== 2) receipt?.onDrop?.();
+				else if (countStats && result !== 2) bumpOutT(ws, payload);
 			}, delay);
 			return 1;
 		}
 		let result;
 		try { result = deliveryAuthorization.send(ws, frame, true, false, topic, null, receipt); }
 		catch { closedWsAbortsT++; return 2; }
-		if (result === 2) receipt?.onDrop?.();
-		else if (countStats) bumpOutT(ws, frame);
+		if (result === 2 && receipt?.status !== 2) receipt?.onDrop?.();
+		else if (countStats && result !== 2) bumpOutT(ws, frame);
 		return result;
 	}
 
@@ -1763,16 +1763,16 @@ export async function createTestServer(options = {}) {
 	 * @param {string} topic
 	 * @returns {number} the topic id, or -1 when the announce was dropped
 	 */
-	function ensureWireIdT(ws, ud, topic, game = false) {
+	function ensureWireIdT(ws, ud, topic) {
 		const { id, isNew } = allocWireId(ud, WS_TOPIC_IDS, topic);
 		if (isNew) {
 			// The announce is a control frame the client's subscribe or first
 			// binary publish bought, so it is charged to the connection's control
 			// budget like every other one - and a connection the budget cut is a
 			// dropped announce too (sendControlT answers 2 for both).
-			const result = sendControlT(ws, wireIdAnnounce(topic, id), game ? gameAnnouncementReceipt(ud, topic, id) : null);
+			const result = sendControlT(ws, wireIdAnnounce(topic, id), gameAnnouncementReceipt(ud, topic, id));
 			if (result === 2) {
-				retireWireId(ud, WS_TOPIC_IDS, topic);
+				retireWireId(ud, WS_TOPIC_IDS, topic, id);
 				return -1;
 			}
 		}
@@ -2119,7 +2119,7 @@ export async function createTestServer(options = {}) {
 				const caps = wantBinary ? ud[WS_CAPS] : null;
 				const compact = caps && caps.has(GAME_FANOUT_CAP) && !wireStatePoisonedT(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic);
 				if (compact && sharedPayload !== null) {
-					const wid = ensureWireIdT(ws, ud, topic, true);
+					const wid = ensureWireIdT(ws, ud, topic);
 					if (wid === -1) {
 						markGameRoomJson(ud, topic, seqOnWire);
 						sendOutboundT(ws, env, true, 'message', cache);

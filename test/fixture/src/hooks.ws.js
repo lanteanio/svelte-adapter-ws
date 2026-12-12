@@ -1,6 +1,7 @@
 import { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';
 import { createCursor } from 'svelte-adapter-ws/plugins/cursor';
 import { markSideEffectHooks, trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-ws/subscriptions';
+import { checkGameSerialization } from './lib/server/game-serialization-check.js';
 import { coalescedBadValue, coalescedNameProbe, coalescedReentrantProbe } from './coalesced-probe.js';
 import { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-fallback-probe.js';
 
@@ -155,13 +156,42 @@ export function message(ws, ctx) {
 	if (cursors.hooks.message(ws, ctx)) return;
 	const { data, platform } = ctx;
 	const msg = JSON.parse(Buffer.from(data).toString());
+	if (msg?.type === 'game-fallback-probe') return gameFallbackProbe(ws, platform, msg);
+	if (msg?.type === 'game-serialization-check') {
+		checkGameSerialization(ws, platform, msg.topic);
+		return;
+	}
+	if (msg?.type === 'game-grant') {
+		// Bind this connection's game-frame publish grant to a room.
+		platform.grantPublish(ws, msg.topic);
+		platform.send(ws, 'probe', 'game-granted', { topic: msg.topic });
+		return;
+	}
+	if (msg?.type === 'name-probe') {
+		// Topic and event names with an unpaired surrogate are refused; one in
+		// data is escaped by JSON and stays a valid text frame.
+		const outcome = (fn) => { try { fn(); return 'sent'; } catch (error) { return error.constructor.name; } };
+		platform.send(ws, 'probe', 'names', {
+			topic: outcome(() => platform.publish('n' + String.fromCharCode(0xd800), 'e', 1)),
+			event: outcome(() => platform.publish('n', String.fromCharCode(0xdfff), 1)),
+			pair: outcome(() => platform.publish('n' + String.fromCodePoint(0x1f600), 'e', 1)),
+			data: outcome(() => platform.send(ws, 'probe', 'lone-data', String.fromCharCode(0xd800))),
+			grant: String(platform.grantPublish(ws, 'r' + String.fromCharCode(0xd800)))
+		});
+		return;
+	}
+	if (msg?.type === 'text-frame-probe') {
+		// The raw socket is the runtime's own: a string with an unpaired
+		// surrogate is handed to it untouched.
+		ws.send(String.fromCharCode(0x6c, 0xd800, 0x21), false);
+		return;
+	}
 	if (msg?.type === 'liveness') {
 		// A liveness-typed frame the framework did not answer as a probe: report
 		// its size, so a suite can tell which frames reached the application.
 		platform.send(ws, 'probe', 'liveness-hook', { bytes: data.byteLength });
 		return;
 	}
-	if (msg?.type === 'game-fallback-probe') return gameFallbackProbe(ws, platform, msg);
 	if (Array.isArray(msg) || msg.type === 'envelope-shape-probe') {
 		// What the runtime put in `ctx.msg`, reported back so a case can assert
 		// it. Both shapes take this branch on purpose: an array must arrive
@@ -205,6 +235,10 @@ export function message(ws, ctx) {
 		// by writing the registry directly, so a suite can compare the worker's
 		// subscription counter with what the registries hold.
 		const subs = ws.getUserData()[Symbol.for('adapter-uws.ws.subscriptions')];
+		if (msg.instrumentSubscribe) {
+			const original = ws.subscribe;
+			ws.subscribe = function (name) { return original.call(this, name); };
+		}
 		if (msg.mode === 'tracked') trackedSubscribe(ws, msg.topic);
 		else if (msg.mode === 'tracked-leave') trackedUnsubscribe(ws, msg.topic);
 		else if (msg.mode === 'raw') { ws.subscribe(msg.topic); subs.add(msg.topic); }

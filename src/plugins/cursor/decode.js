@@ -1,9 +1,9 @@
 /**
  * Pure cursor-store merge semantics for svelte-adapter-ws.
  *
- * The catalog / join / update / bulk / remove merge, the output build, and the
- * maxAge sweep that maintain the client-side cursor Map live here as pure
- * functions over an explicit `state = { positionMap, userMap, timestamps }`.
+ * The `catalog`, `join`, `roster`, `update`, `bulk` and `remove` merge,
+ * the output build, and the expiry sweeps maintain the client-side cursor Map
+ * as pure functions over an explicit state object.
  * `plugins/cursor/client.js` owns the store, subscription, and viewport
  * reporting; it imports these functions so the merge is a single definition.
  *
@@ -13,10 +13,11 @@
  * input these functions consume. So a frame's transport (JSON or binary) makes
  * no difference here.
  *
- * `state` holds three Maps keyed by connection key:
+ * `state` holds Maps keyed by connection key:
  *   - `positionMap` key -> latest position `data` (from update / bulk).
- *   - `userMap`     key -> user metadata (from catalog / join).
+ *   - `userMap`     key -> user metadata (from catalog, join or roster).
  *   - `timestamps`  key -> ms timestamp of the last position, for the sweep.
+ *   - `rosterSeen`  optional map of last membership confirmations.
  *
  * @module svelte-adapter-ws/plugins/cursor/decode
  */
@@ -27,7 +28,7 @@
 // Under node (tests, SSR passes that never call the merge) the same seam
 // binds to the identical primitives.
 import { ROSTER_INTERVAL } from './roster.js';
-import { now as runtimeNow } from '../../client-runtime.js';
+import { monotonicNow as runtimeMonotonicNow } from '../../client-runtime.js';
 
 /**
  * @typedef {object} CursorState
@@ -45,18 +46,19 @@ import { now as runtimeNow } from '../../client-runtime.js';
  * nothing). The caller decides how to surface the change - this function never
  * builds the output Map itself.
  *
- * Mirrors the wire shape exactly: `catalog` replaces the user roster, `join`
- * adds one user, `update` / `bulk` set positions and stamp timestamps,
- * `remove` clears a key from all three Maps.
+ * `catalog` replaces the user roster, `join` adds a user, and `roster`
+ * confirms membership and restores missing user metadata. `update` and
+ * `bulk` set positions and stamp timestamps. `remove` clears all state for
+ * a key.
  *
  * @param {CursorState} state
  * @param {{ event: string, data: any } | null} event decoded frame
- * @param {number} [now] timestamp stamped onto positions; defaults to the
- *   injectable runtime clock so production behavior matches the inline merge
- *   and a seeded harness can pin time for a deterministic characterization.
+ * @param {number} [now] monotonic timestamp stamped onto positions and roster
+ *   confirmations; defaults to the injectable runtime monotonic clock so wall-clock
+ *   steps cannot prematurely expire leases while harnesses can still pin time.
  * @returns {boolean} whether the caller should re-emit the merged output
  */
-export function applyEvent(state, event, now = runtimeNow()) {
+export function applyEvent(state, event, now = runtimeMonotonicNow()) {
 	if (event === null) return false;
 	const { positionMap, userMap, timestamps } = state;
 
@@ -131,7 +133,7 @@ export function applyEvent(state, event, now = runtimeNow()) {
 }
 
 /** Release members whose tracker has missed three successive renewals. */
-export function sweepRoster(state, now = runtimeNow()) {
+export function sweepRoster(state, now = runtimeMonotonicNow()) {
 	if (!state.rosterSeen) return false;
 	const cutoff = now - ROSTER_INTERVAL * 3;
 	let changed = false;
@@ -157,9 +159,8 @@ export function sweepRoster(state, now = runtimeNow()) {
 
 /**
  * Build the public output Map from `state`: a `Map<key, { user, data }>` that
- * skips any position whose user has not yet been seen via catalog / join, so a
- * position frame that races ahead of its roster entry stays hidden until the
- * user arrives.
+ * skips positions until their user metadata arrives through `catalog`,
+ * `join` or `roster`.
  *
  * @param {CursorState} state
  * @returns {Map<string, { user: any, data: any }>}
@@ -187,10 +188,10 @@ export function mergeOutput(state) {
  *
  * @param {CursorState} state
  * @param {number} maxAge expiry window in ms
- * @param {number} [now] current time; defaults to the injectable runtime clock.
+ * @param {number} [now] current monotonic time; defaults to the injectable runtime monotonic clock.
  * @returns {boolean} whether a position was removed
  */
-export function sweepExpired(state, maxAge, now = runtimeNow()) {
+export function sweepExpired(state, maxAge, now = runtimeMonotonicNow()) {
 	if (!maxAge || maxAge <= 0) return false;
 	const { positionMap, timestamps } = state;
 	const cutoff = now - maxAge;

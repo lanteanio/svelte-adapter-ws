@@ -1003,6 +1003,14 @@
 			{
 				"lead": "gameAnnouncementReceipt(ud, topic, id)",
 				"ours": "game ? gameAnnouncementReceipt(ud, topic, id) : null"
+			},
+			{
+				"lead": "ws, ud, topic, game = false)",
+				"ours": "ws, ud, topic)"
+			},
+			{
+				"lead": "game ? gameAnnouncementReceipt(ud, topic, id) : null",
+				"ours": "gameAnnouncementReceipt(ud, topic, id)"
 			}
 		]
 	},
@@ -3193,19 +3201,11 @@
 		"adaptations": [
 			{
 				"lead": "import { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-fallback-probe.js';\nimport { checkGameSerialization } from './lib/server/game-serialization-check.js';\nimport { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';\nimport { createCursor } from 'svelte-adapter-ws/plugins/cursor';\nimport { markSideEffectHooks, trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-ws/subscriptions';\nimport { coalescedBadValue, coalescedNameProbe, coalescedOverwriteProbe, coalescedReentrantCalls, coalescedReentrantProbe } from './coalesced-probe.js';\n\nconst cursors = createCursor({\n\tthrottle: 0,\n",
-				"ours": "import { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';\nimport { createCursor } from 'svelte-adapter-ws/plugins/cursor';\nimport { markSideEffectHooks, trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-ws/subscriptions';\nimport { coalescedBadValue, coalescedNameProbe, coalescedReentrantProbe } from './coalesced-probe.js';\nimport { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-fallback-probe.js';\n\nconst cursors = createCursor({\n\tthrottle: 0,\n"
+				"ours": "import { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';\nimport { createCursor } from 'svelte-adapter-ws/plugins/cursor';\nimport { markSideEffectHooks, trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-ws/subscriptions';\nimport { checkGameSerialization } from './lib/server/game-serialization-check.js';\nimport { coalescedBadValue, coalescedNameProbe, coalescedReentrantProbe } from './coalesced-probe.js';\nimport { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-fallback-probe.js';\n\nconst cursors = createCursor({\n\tthrottle: 0,\n"
 			},
 			{
 				"lead": "\tws.getBufferedAmount();\n\tws.getRemoteAddressAsText();\n}\nmarkSideEffectHooks({ subscribe }, ['subscribe'], { observerCheck: true });\n\nexport function open(ws, { platform }) {\n",
 				"ours": "\tws.getBufferedAmount();\n\tws.getRemoteAddressAsText();\n}\n\nmarkSideEffectHooks({ subscribe }, ['subscribe'], { observerCheck: true });\n\nexport function open(ws, { platform }) {\n"
-			},
-			{
-				"lead": "\tif (cursors.hooks.message(ws, ctx)) return;\n\tconst { data, platform } = ctx;\n\tconst msg = JSON.parse(Buffer.from(data).toString());\n\tif (msg?.type === 'game-fallback-probe') return gameFallbackProbe(ws, platform, msg);\n\tif (msg?.type === 'game-serialization-check') {\n\t\tcheckGameSerialization(ws, platform, msg.topic);\n\t\treturn;\n\t}\n\tif (msg?.type === 'game-grant') {\n\t\t// Bind this connection's game-frame publish grant to a room.\n\t\tplatform.grantPublish(ws, msg.topic);\n\t\tplatform.send(ws, 'probe', 'game-granted', { topic: msg.topic });\n\t\treturn;\n\t}\n\tif (msg?.type === 'name-probe') {\n\t\t// Topic and event names with an unpaired surrogate are refused; one in\n\t\t// data is escaped by JSON and stays a valid text frame.\n\t\tconst outcome = (fn) => { try { fn(); return 'sent'; } catch (error) { return error.constructor.name; } };\n\t\tplatform.send(ws, 'probe', 'names', {\n\t\t\ttopic: outcome(() => platform.publish('n' + String.fromCharCode(0xd800), 'e', 1)),\n\t\t\tevent: outcome(() => platform.publish('n', String.fromCharCode(0xdfff), 1)),\n\t\t\tpair: outcome(() => platform.publish('n' + String.fromCodePoint(0x1f600), 'e', 1)),\n\t\t\tdata: outcome(() => platform.send(ws, 'probe', 'lone-data', String.fromCharCode(0xd800))),\n\t\t\tgrant: String(platform.grantPublish(ws, 'r' + String.fromCharCode(0xd800)))\n\t\t});\n\t\treturn;\n\t}\n\tif (msg?.type === 'text-frame-probe') {\n\t\t// The raw socket is the runtime's own: a string with an unpaired\n\t\t// surrogate is handed to it untouched.\n\t\tws.send(String.fromCharCode(0x6c, 0xd800, 0x21), false);\n\t\treturn;\n\t}\n\tif (msg?.type === 'liveness') {\n\t\t// A liveness-typed frame the framework did not answer as a probe: report\n\t\t// its size, so a suite can tell which frames reached the application.\n\t\tplatform.send(ws, 'probe', 'liveness-hook', { bytes: data.byteLength });\n\t\treturn;\n\t}\n\tif (Array.isArray(msg) || msg.type === 'envelope-shape-probe') {\n\t\t// What the runtime put in `ctx.msg`, reported back so a case can assert\n\t\t// it. Both shapes take this branch on purpose: an array must arrive\n",
-				"ours": "\tif (cursors.hooks.message(ws, ctx)) return;\n\tconst { data, platform } = ctx;\n\tconst msg = JSON.parse(Buffer.from(data).toString());\n\tif (msg?.type === 'liveness') {\n\t\t// A liveness-typed frame the framework did not answer as a probe: report\n\t\t// its size, so a suite can tell which frames reached the application.\n\t\tplatform.send(ws, 'probe', 'liveness-hook', { bytes: data.byteLength });\n\t\treturn;\n\t}\n\tif (msg?.type === 'game-fallback-probe') return gameFallbackProbe(ws, platform, msg);\n\tif (Array.isArray(msg) || msg.type === 'envelope-shape-probe') {\n\t\t// What the runtime put in `ctx.msg`, reported back so a case can assert\n\t\t// it. Both shapes take this branch on purpose: an array must arrive\n"
-			},
-			{
-				"lead": "\t\t// by writing the registry directly, so a suite can compare the worker's\n\t\t// subscription counter with what the registries hold.\n\t\tconst subs = ws.getUserData()[Symbol.for('adapter-uws.ws.subscriptions')];\n\t\tif (msg.instrumentSubscribe) {\n\t\t\tconst original = ws.subscribe;\n\t\t\tws.subscribe = function (name) { return original.call(this, name); };\n\t\t}\n\t\tif (msg.mode === 'tracked') trackedSubscribe(ws, msg.topic);\n\t\telse if (msg.mode === 'tracked-leave') trackedUnsubscribe(ws, msg.topic);\n\t\telse if (msg.mode === 'raw') { ws.subscribe(msg.topic); subs.add(msg.topic); }\n",
-				"ours": "\t\t// by writing the registry directly, so a suite can compare the worker's\n\t\t// subscription counter with what the registries hold.\n\t\tconst subs = ws.getUserData()[Symbol.for('adapter-uws.ws.subscriptions')];\n\t\tif (msg.mode === 'tracked') trackedSubscribe(ws, msg.topic);\n\t\telse if (msg.mode === 'tracked-leave') trackedUnsubscribe(ws, msg.topic);\n\t\telse if (msg.mode === 'raw') { ws.subscribe(msg.topic); subs.add(msg.topic); }\n"
 			},
 			{
 				"lead": "\t\treturn;\n\t}\n\tif (msg.type === 'coalesce-reentrant-probe') { coalescedReentrantProbe(ws, platform, msg); return; }\n\tif (msg.type === 'coalesce-reentrant-calls') { coalescedReentrantCalls(ws, platform); return; }\n\tif (msg.type === 'coalesce-overwrite-probe') { coalescedOverwriteProbe(ws, platform, msg); return; }\n\tif (msg.type === 'fill-buffer') {\n\t\t// Push the outbound buffer past maxBackpressure (1 MB here) so the next\n\t\t// frame this connection is sent is refused.\n",
@@ -5433,8 +5433,8 @@
 		"file": "test/game-room-fallback-real.test.js",
 		"adaptations": [
 			{
-				"lead": "\t\tit.each(['refused', 'announce', 'queued', 'held-refusal', 'held-success'])('%s keeps each room and subscriber independent', async mode => {\n",
-				"ours": "\t\tit('preserves the next sequence when compact serialization cannot read a value', async () => {\n\t\t\tconst topic = 'game-room-serialization';\n\t\t\tconst json = await connect(server.url);\n\t\t\tconst compact = await connect(server.url);\n\t\t\ttry {\n\t\t\t\tcompact.send({ type: 'hello', caps: ['game.fanout:1'] });\n\t\t\t\tfor (const peer of [json, compact]) {\n\t\t\t\t\tpeer.send({ type: 'subscribe', topic, ref: 1 });\n\t\t\t\t\tawait until(() => peer.records.some(frame => frame.type === 'subscribed' && frame.ref === 1));\n\t\t\t\t}\n\t\t\t\tjson.send({ type: 'game-fallback-probe', topic, mode: 'serialization' });\n\t\t\t\tawait until(() => json.records.some(frame => frame.event === 'probe-finished') && compact.events.length > 0);\n\t\t\t\texpect(json.events).toEqual([[topic, 1, 'move', { ok: true }, 'json']]);\n\t\t\t\texpect(compact.events).toEqual([[topic, 1, 'move', { ok: true }, 'binary']]);\n\t\t\t\texpect(json.records.find(frame => frame.event === 'probe-finished').data).toEqual({\n\t\t\t\t\terrorName: 'TypeError', result: { seq: 1, delivered: 2 }\n\t\t\t\t});\n\t\t\t} finally {\n\t\t\t\tjson.ws.terminate();\n\t\t\t\tcompact.ws.terminate();\n\t\t\t}\n\t\t});\n\n\t\tit.each(['refused', 'announce', 'queued', 'held-refusal', 'held-success'])('%s keeps each room and subscriber independent', async mode => {\n"
+				"lead": "on a real uWS socket after a frame drops",
+				"ours": "on a real ws socket after a frame drops"
 			}
 		]
 	},
@@ -5445,13 +5445,7 @@
 		"file": "test/fixture/src/hooks.ws.delivery-reentrant.js"
 	},
 	{
-		"file": "test/fixture/src/lib/server/game-fallback-probe.js",
-		"adaptations": [
-			{
-				"lead": "\tconst original = ws.send;\n",
-				"ours": "\tif (mode === 'serialization') {\n\t\tlet errorName;\n\t\ttry {\n\t\t\tplatform.publishGame(null, topic, 'move', {\n\t\t\t\ttoJSON() { return { ok: true }; },\n\t\t\t\tget unavailable() { throw new Error('Value unavailable'); }\n\t\t\t});\n\t\t} catch (error) {\n\t\t\terrorName = error.name;\n\t\t}\n\t\tconst result = platform.publishGame(null, topic, 'move', { ok: true });\n\t\tplatform.send(ws, 'control', 'probe-finished', { errorName, result });\n\t\treturn;\n\t}\n\tconst original = ws.send;\n"
-			}
-		]
+		"file": "test/fixture/src/lib/server/game-fallback-probe.js"
 	},
 	{
 		"file": "test/fixture/src/lib/server/policy-publication-check.js"
@@ -5991,5 +5985,17 @@
 	},
 	{
 		"file": "test/connection.test.js"
+	},
+	{
+		"file": "test/game-event-name-real.test.js"
+	},
+	{
+		"file": "test/fixture/src/lib/server/game-serialization-check.js"
+	},
+	{
+		"file": "test/helpers/game-depth-child.mjs"
+	},
+	{
+		"file": "test/wire-dict.test.js"
 	}
 ]

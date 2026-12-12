@@ -154,7 +154,7 @@ function ingressBindPolicy(handler) {
  * @returns {boolean | null} null when the registered owner refuses the binding
  */
 export function bindIngress(ud, ws, id, kind, target) {
-	if (!Number.isSafeInteger(id) || id < 0) return false;
+	if (!Number.isSafeInteger(id) || id < 1) return false;
 	const handler = getIngress(kind);
 	if (!handler) return false;
 	let map = ud[WS_INGRESS_BINDINGS];
@@ -225,7 +225,7 @@ export function dispatchIngressFrame(ws, ud, message, platform, sendControl) {
 	if (!map) return;
 	const bytes = message instanceof Uint8Array ? message : new Uint8Array(message);
 	const parsed = parseBinaryFrame(bytes);
-	if (!parsed) return;
+	if (!parsed || parsed.epoch !== undefined) return;
 	const binding = map.get(parsed.topicId);
 	if (binding === undefined) return;
 	let value;

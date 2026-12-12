@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused frame when the transport remains writable. Deferred batch and wire
   sends serialize their values again if the policy is removed before replay.
 
+- Compact values now encode small integers, short strings and short arrays
+  inline, use 32-bit floats when exact, and support byte arrays. Decoders
+  enforce canonical varints and bound their per-connection dictionaries.
+
 - The optional `svelte-adapter-ws/client/webtransport` entry connects to
   a compatible HTTPS endpoint over a reliable stream. The bundled server
   continues to use WebSocket. The browser client loads binary ingress only
@@ -783,7 +787,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   most `maxTopics` rectangles.
 
 - Bound cursor viewport index walks by the number of movers. Viewports outside
-  the safe grid range receive the whole flush.
+  the safe grid range receive the whole flush on the indexed path (512 or
+  more movers). Smaller flushes cull by exact bounds.
 
 - Cursor clients re-send the current rectangle when the snapshot catalog
   arrives after asynchronous subscription admission and after reconnecting.

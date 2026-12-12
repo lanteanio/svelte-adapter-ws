@@ -307,6 +307,9 @@ export class CursorStreamEncodeDict extends CursorTimeEncodeDict {
 		this.schemaVersion = CURSOR_SCHEMA_VERSION_STREAM;
 		/** @type {Map<string, { x: ReturnType<typeof createStreamSlot>, y: ReturnType<typeof createStreamSlot> }>} */
 		this.slots = new Map();
+		this.onEvict = (evictedKey) => {
+			this.slots.delete(evictedKey);
+		};
 	}
 }
 
@@ -319,14 +322,18 @@ export class CursorStreamEncodeDict extends CursorTimeEncodeDict {
  * schemaVersion-3 frames. Reset on reconnect.
  */
 export class CursorDecodeDict extends KeyDecodeDict {
-	constructor() {
-		super();
+	/** @param {number} [maxEntries] */
+	constructor(maxEntries = DEFAULT_MAX_ENTRIES) {
+		super(maxEntries);
 		this.schemaVersion = CURSOR_SCHEMA_VERSION_DICT;
 		this.lastT = -1;
 		// Per-cursor value-stream state, the decode twin of the schemaVersion-4
 		// encoder's `slots`. Populated only by v4 frames; inert on older wires.
 		/** @type {Map<string, { x: ReturnType<typeof createStreamSlot>, y: ReturnType<typeof createStreamSlot> }>} */
 		this.slots = new Map();
+		this.onEvict = (evictedKey) => {
+			this.slots.delete(evictedKey);
+		};
 	}
 }
 
@@ -352,11 +359,18 @@ const readStamp = readDeltaStamp;
 function slotsFor(dict, key) {
 	let s = dict.slots.get(key);
 	if (s === undefined) {
+		const limit = dict.maxEntries ?? DEFAULT_MAX_ENTRIES;
+		if (!(dict.slots.size < limit)) {
+			throw new RangeError('wire: cursor stream slots capacity exceeded');
+		}
 		s = { x: createStreamSlot(), y: createStreamSlot() };
 		dict.slots.set(key, s);
 	}
 	return s;
 }
+
+/** Defensive ceiling on bulk / catalog entry counts. */
+const CURSOR_COLLECTION_MAX = DEFAULT_MAX_ENTRIES;
 
 /**
  * Encode a cursor wire event into a codec payload.
@@ -380,6 +394,7 @@ export function encodeCursor(event, data, state) {
 		switch (event) {
 			case 'update': {
 				if (!data || typeof data.key !== 'string' || !isXY(data.data)) return null;
+				if (streamed && !(dict.maxEntries >= 1)) return null;
 				// A legacy update carries the full 16-byte roster key and two floats.
 				const w = new ByteWriter(dict ? 24 : 26);
 				w.u8(OP_UPDATE);
@@ -400,12 +415,19 @@ export function encodeCursor(event, data, state) {
 				return w.take();
 			}
 			case 'bulk': {
-				if (!Array.isArray(data)) return null;
+				if (!Array.isArray(data) || data.length > CURSOR_COLLECTION_MAX) return null;
 				// Validate every entry before interning any key: a frame that
 				// returns null falls back to JSON and must leave the dict untouched.
 				for (let i = 0; i < data.length; i++) {
 					const e = data[i];
 					if (!e || typeof e.key !== 'string' || !isXY(e.data)) return null;
+				}
+				if (streamed && !(data.length <= dict.maxEntries)) {
+					const distinct = new Set();
+					for (let i = 0; i < data.length; i++) {
+						distinct.add(data[i].key);
+						if (!(distinct.size <= dict.maxEntries)) return null;
+					}
 				}
 				const w = new ByteWriter(16 + data.length * (dict ? 16 : 25));
 				w.u8(OP_BULK);
@@ -457,8 +479,8 @@ export function encodeCursor(event, data, state) {
 				return w.take();
 			}
 			case 'catalog': {
-				if (Array.isArray(data) && data.some(entry => entry?.renew === true)) return null;
-				if (!Array.isArray(data)) return null;
+				if (!Array.isArray(data) || data.length > CURSOR_COLLECTION_MAX) return null;
+				if (data.some(entry => entry?.renew === true)) return null;
 				// Validate + pre-serialize every entry before interning any key,
 				// for the same dict-stays-untouched-on-fallback reason as bulk.
 				const userJsons = new Array(data.length);
@@ -487,15 +509,16 @@ export function encodeCursor(event, data, state) {
 }
 
 /**
- * Read an entry count and verify enough bytes remain for that many minimum-
- * sized entries before allocating the output array.
+ * Read an entry count and verify it stays within the collection cap and that
+ * enough bytes remain for that many minimum-sized entries before allocating
+ * the output array.
  * @param {ByteReader} r
  * @param {number} minEntryBytes
  * @returns {number | null}
  */
 function readBoundedCount(r, minEntryBytes) {
 	const count = r.varint();
-	if (!Number.isSafeInteger(count) || count < 0 || count > r.remaining / minEntryBytes) return null;
+	if (!Number.isSafeInteger(count) || count < 0 || count > CURSOR_COLLECTION_MAX || count > r.remaining / minEntryBytes) return null;
 	return count;
 }
 
