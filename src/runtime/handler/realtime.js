@@ -1029,8 +1029,8 @@ const _rateSweepTimer = setIntervalTimer(() => {
 	const t = now();
 	upgradeRateLimiter.sweep(t);
 	authPathRateLimiter.sweep(t);
-	// Release the oldest half only at capacity. Decode cache entries can
-	// rotate between sweeps. New envelope pairs wait for the next sweep.
+	// At capacity, evict the oldest decoded paths and trim envelope pairs
+	// in event bucket order. New envelope pairs wait for the next sweep.
 	if (decodeCache.size >= DECODE_CACHE_MAX) {
 		let i = 0;
 		for (const k of decodeCache.keys()) {

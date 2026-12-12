@@ -437,7 +437,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected by the authentication size cap, so keep-alive requests continue
   while the body arrives within the receive deadline.
 
-- Full request-path and envelope-prefix caches discard their oldest half
+- A full request-path cache discards its oldest half
   every 60 seconds, allowing stale entries to age out after traffic changes.
 
 - The deprecated `WS_REQUEST_ID_KEY` constant and its declaration now use
