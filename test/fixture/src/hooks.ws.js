@@ -249,7 +249,7 @@ export function message(ws, ctx) {
 		// capability; otherwise the publish takes the JSON fast path.
 		platform.publishWire(msg.topic, 'snapshot', { n: msg.n ?? 1 }, {
 			capability: 'fixture.shared:1', schemaVersion: 1, shared: true, encode: () => new Uint8Array([msg.n ?? 1])
-		});
+		}, msg.options);
 	}
 	if (msg.type === 'broadcast') {
 		// `inflate` synthesizes a large payload server-side: the inbound frame

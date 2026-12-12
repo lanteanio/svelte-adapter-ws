@@ -7,7 +7,7 @@
 // Nothing here runs at module evaluation beyond declarations, so a bundler
 // keeps only what the importing code reaches.
 import { clientWritable as writable } from './client-store.js';
-import { parseBinaryFrame, buildBinaryFrame } from './runtime/wire.js';
+import { parseBinaryFrame, WIRE_FLAG_NO_SEQ, buildBinaryFrame } from './runtime/wire.js';
 import { decodeValue } from './runtime/wire-value.js';
 import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
@@ -80,7 +80,7 @@ function utf8ByteLength(s) {
  * @returns {string[]}
  */
 function buildHelloCaps() {
-	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1'];
+	const caps = ['batch', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.noseq:1'];
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];
 		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);
@@ -636,6 +636,7 @@ function createConnection(options, urlResolver = null) {
 	// every binding from the same ids (the server reset its map with the fresh
 	// connection), mirroring the egress `wireIdMap` reset.
 	let ingressSupported = false;
+	let ingressNoSeq = false;
 	let ingressNextId = 1;
 	/** @type {Map<number, { kind: string, target: any, bound: boolean, seq: number, reusable: boolean, pending: boolean }> } */
 	const ingressBindings = new Map();
@@ -659,6 +660,7 @@ function createConnection(options, urlResolver = null) {
 	// Reset ingress negotiation for a fresh socket. Re-announcing happens once
 	// the server's `ingress-ok` confirms support on the new connection.
 	function resetIngress() {
+		ingressNoSeq = false;
 		ingressSupported = false;
 		for (const b of ingressBindings.values()) { b.bound = false; b.pending = false; b.seq = 0; }
 	}
@@ -711,8 +713,7 @@ function createConnection(options, urlResolver = null) {
 			send(schemaVersion, payload) {
 				if (!binding.bound || ws?.readyState !== WebSocket.OPEN) return false;
 				if ((ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
-				binding.seq++;
-				ws.send(buildBinaryFrame(schemaVersion, id, binding.seq, payload));
+				ws.send(buildBinaryFrame(ingressNoSeq ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion, id, 0, payload));
 				return true;
 			},
 			// The server acknowledges only the id. Wait for the earlier response
@@ -1255,6 +1256,17 @@ function createConnection(options, urlResolver = null) {
 				}
 				if (msg.type === 'resumed') {
 					if (debug) console.log('[ws] resumed');
+					return;
+				}
+				if (msg.type === 'hello-ok') {
+					ingressNoSeq = msg.noSeq === true;
+					if (msg.lease) receiver?.control({ ...msg.lease, type: 'lease' });
+					if (msg.ingress === true) onIngressOk();
+					if (msg.liveness === true && !livenessSupported) {
+						livenessSupported = true;
+						livenessIdleMs = LIVENESS_IDLE_MS + randomFloat() * LIVENESS_SPREAD_MS;
+						armLiveness(livenessIdleMs);
+					}
 					return;
 				}
 				if (receiver?.control(msg)) return;

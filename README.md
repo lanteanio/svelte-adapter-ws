@@ -467,6 +467,12 @@ The [authority delivery and callback failure guide](docs/smooth-authority.md)
 shows how to route updates, owner acknowledgements and events through
 `publishWire` and `sendWire`.
 
+For binary egress accounting, `binaryFrameChargeBytes(length, seq)` includes
+the full header. Pass `true` as its third argument only when the receiving
+peer negotiated `wire.noseq:1` and the frame omits its zero sequence.
+Wrap `batch` and `publishBatched` separately to intercept those calls.
+Replacing `platform.publish` alone only intercepts direct calls.
+
 `queueCap` must be a positive integer. `stats()` reports client and injected
 command evictions. `onEvict(key, count, reason)` observes each overrun, and an
 optional metrics registry counts evictions by queue.

@@ -9,13 +9,19 @@
  * The `0x03` frame envelope, owned by the framework (not the plugin codec):
  *
  *   [0x03][schemaVersion:u8][topicId:varint][seq:varint][codec payload...]
+ *   [0x03][schemaVersion|0x80:u8][topicId:varint][codec payload...]  (seq === 0, `wire.noseq:1`)
  *
- * `topicId` is the per-connection short id assigned by the server and
- * advertised to the client out-of-band (see the `wire-id` control frame).
- * `seq` is the per-topic monotonic sequence (0 means "no seq", matching the
- * seq-less single-target send path). The codec payload is opaque to the
- * framework - a plugin's `wire.encode` produced it and that plugin's
- * `wire.decode` consumes it.
+ * `topicId` is the short id assigned by the server and advertised to the
+ * client out-of-band (see the `wire-id` control frame): positive even integers
+ * (`2, 4, 6...`) for per-connection allocations and positive odd integers
+ * (`1, 3, 5...`) for server-wide shared cohorts. `seq` is the per-topic
+ * monotonic sequence (0 means "no seq", matching the seq-less single-target
+ * send and ingress paths). Toward a peer that negotiated `wire.noseq:1` a
+ * sender sets bit 7 (`WIRE_FLAG_NO_SEQ = 0x80`) on `schemaVersion` and omits a
+ * zero `seq` varint; every other peer gets the explicit `seq = 0` it parses.
+ * Decoders accept both. The codec payload is opaque to the framework - a
+ * plugin's `wire.encode` produced it and that plugin's `wire.decode` consumes
+ * it.
  *
  * Integers use unsigned LEB128 varints. Division/multiplication (not bit
  * shifts) carry values past 2^31 so a long-lived per-topic `seq` never wraps
@@ -27,6 +33,25 @@
 
 /** Leading byte of a binary topic-PAYLOAD frame. */
 export const WIRE_BINARY_TAG = 0x03;
+
+/** Leading byte of a generation-stamped binary topic-PAYLOAD frame (`seq.epoch:1`). */
+export const WIRE_BINARY_GENERATION_TAG = 0x04;
+
+/** Leading byte of a binary clock-sync ping/pong frame (provisional `liveness:1`). */
+export const WIRE_CLOCK_SYNC_TAG = 0x05;
+
+/** Bit 7 of `schemaVersion` on `0x03` frames: omits the `seq` varint (decodes as `seq = 0`). */
+export const WIRE_FLAG_NO_SEQ = 0x80;
+
+/**
+ * Capability token for the bit-7 `0x03` layout (`PROTOCOL.md` sections 5.1 and
+ * 6.1). A peer without it reads the `seq` varint unconditionally, so it is only
+ * ever sent the explicit `seq = 0`.
+ */
+export const WIRE_NO_SEQ_CAP = 'wire.noseq:1';
+
+/** Lower 7-bit mask extracting the plugin codec `schemaVersion` (`0..127`). */
+export const WIRE_SCHEMA_VERSION_MASK = 0x7f;
 
 const ENC = /* @__PURE__ */ new TextEncoder();
 const DEC = /* @__PURE__ */ new TextDecoder();
@@ -93,8 +118,11 @@ export class ByteWriter {
 		this._buf[this.len++] = n & 0xff;
 	}
 
-	/** Write an unsigned LEB128 varint. @param {number} value - non-negative, < 2^53 */
+	/** Write an unsigned LEB128 varint. @param {number} value - non-negative safe integer (< 2^53) */
 	varint(value) {
+		if (!Number.isSafeInteger(value) || value < 0) {
+			throw new RangeError('wire: invalid varint value');
+		}
 		// Math (not >>>) so values above 2^31 stay correct - `seq` can exceed
 		// 32 bits on a long-lived high-throughput topic.
 		while (value > 0x7f) {
@@ -175,16 +203,28 @@ export class ByteReader {
 		const first = this._buf[this.pos];
 		if (first === undefined) throw new RangeError('wire: read past end');
 		if (first < 0x80) { this.pos++; return first; }
-		let result = 0;
-		let mul = 1;
-		let b;
-		do {
-			b = this._buf[this.pos++];
+		let result = first & 0x7f;
+		let mul = 128;
+		this.pos++;
+		// Safe unsigned integers (< 2^53) fit in at most 8 canonical LEB128
+		// bytes: 7*7 = 49 payload bits in bytes 0..6, plus 4 bits (<= 0x0f) in
+		// byte 7. Reject longer encodings, values above MAX_SAFE_INTEGER, and
+		// non-canonical overlong forms (trailing 0x00 byte) before multiplication
+		// can overflow to Infinity / NaN.
+		for (let byteIndex = 1; byteIndex < 8; byteIndex++) {
+			const b = this._buf[this.pos++];
 			if (b === undefined) throw new RangeError('wire: read past end');
+			if ((b & 0x80) === 0) {
+				if (b === 0 || (byteIndex === 7 && b > 0x0f)) {
+					throw new RangeError('wire: invalid varint');
+				}
+				return result + b * mul;
+			}
+			if (byteIndex === 7) throw new RangeError('wire: varint overflow');
 			result += (b & 0x7f) * mul;
 			mul *= 128;
-		} while (b & 0x80);
-		return result;
+		}
+		throw new RangeError('wire: varint overflow');
 	}
 
 	/** @returns {number} big-endian float32 */
@@ -203,13 +243,39 @@ export class ByteReader {
 		return v;
 	}
 
+	/** @param {number} len @returns {number} */
+	_takeRange(len) {
+		if (!Number.isSafeInteger(len) || len < 0 || len > this.remaining) throw new RangeError('wire: read past end');
+		const start = this.pos;
+		this.pos = start + len;
+		return start;
+	}
+
+	/**
+	 * Read an exact-length UTF-8 string without a length prefix.
+	 * @param {number} len
+	 * @returns {string}
+	 */
+	utf8(len) {
+		const start = this._takeRange(len);
+		return DEC.decode(this._buf.subarray(start, start + len));
+	}
+
 	/** @returns {string} length-prefixed UTF-8 string */
 	str() {
-		const len = this.varint();
-		if (!Number.isSafeInteger(len) || len > this.remaining) throw new RangeError('wire: read past end');
-		const s = DEC.decode(this._buf.subarray(this.pos, this.pos + len));
-		this.pos += len;
-		return s;
+		return this.utf8(this.varint());
+	}
+
+	/**
+	 * Read an exact-length owned byte slice without a length prefix.
+	 * Copies into a fresh plain `Uint8Array` so callers never retain a view over
+	 * an incoming frame slab (including Node `Buffer`, whose `.slice()` aliases).
+	 * @param {number} len
+	 * @returns {Uint8Array}
+	 */
+	bytes(len) {
+		const start = this._takeRange(len);
+		return new Uint8Array(this._buf.subarray(start, start + len));
 	}
 
 	/** @returns {Uint8Array} a zero-copy view of the bytes from the cursor to the
@@ -223,8 +289,10 @@ export class ByteReader {
 /**
  * Build a complete `0x03` topic-PAYLOAD frame from a codec payload.
  *
- * @param {number} schemaVersion - 1-byte plugin codec schema version
- * @param {number} topicId - per-connection short topic id
+ * @param {number} schemaVersion - 7-bit plugin codec schema version (`0..127`).
+ *   OR in `WIRE_FLAG_NO_SEQ` only for a peer that negotiated `wire.noseq:1`: a
+ *   zero `seq` is then omitted. Without the flag a zero `seq` is written out.
+ * @param {number} topicId - per-connection (even) or shared-cohort (odd) short topic id
  * @param {number} seq - per-topic monotonic seq, or 0 for "no seq"
  * @param {Uint8Array} payload - bytes returned by the plugin's `wire.encode`
  * @param {{ allocate: (length: number) => Uint8Array, copy: (target: Uint8Array, source: Uint8Array, offset: number) => void }} [io]
@@ -235,7 +303,7 @@ export class ByteReader {
 export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = activeFrameIO) {
 	// Exact sizing avoids ByteWriter's grow-buffer allocation plus take() copy.
 	// One outbound frame is one allocation and one bulk copy of the codec payload;
-	// the four small header fields are written directly into the destination.
+	// the small header fields are written directly into the destination.
 	const lengthOfVarint = (value) => {
 		let length = 1;
 		while (value > 0x7f) {
@@ -244,11 +312,52 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
 		}
 		return length;
 	};
-	const headerLength = 2 + lengthOfVarint(topicId) + lengthOfVarint(seq);
+	const noSeq = seq === 0 && (schemaVersion & WIRE_FLAG_NO_SEQ) !== 0;
+	const headerLength = 2 + lengthOfVarint(topicId) + (noSeq ? 0 : lengthOfVarint(seq));
 	const frame = io.allocate(headerLength + payload.length);
 	let at = 0;
 	frame[at++] = WIRE_BINARY_TAG;
-	frame[at++] = schemaVersion & 0xff;
+	frame[at++] = (schemaVersion & WIRE_SCHEMA_VERSION_MASK) | (noSeq ? WIRE_FLAG_NO_SEQ : 0);
+	const writeVarint = (value) => {
+		while (value > 0x7f) {
+			frame[at++] = (value & 0x7f) | 0x80;
+			value = Math.floor(value / 128);
+		}
+		frame[at++] = value & 0x7f;
+	};
+	writeVarint(topicId);
+	if (!noSeq) writeVarint(seq);
+	io.copy(frame, payload, at);
+	return frame;
+}
+
+/**
+ * Build a complete `0x04` generation-stamped topic-PAYLOAD frame (`seq.epoch:1`).
+ * Layout: `[0x04][schemaVersion:u8][topicId:varint][seq:varint][epoch:varint][payload...]`.
+ * Keeps the exact single allocation and single bulk copy budget of `buildBinaryFrame`.
+ *
+ * @param {number} schemaVersion - 7-bit plugin codec schema version (bit 7 is forbidden on `0x04`)
+ * @param {number} topicId - per-connection or shared short topic id
+ * @param {number} seq - positive per-topic monotonic seq
+ * @param {number} epoch - unsigned 32-bit topic generation
+ * @param {Uint8Array} payload - bytes returned by the plugin's `wire.encode`
+ * @param {{ allocate: (length: number) => Uint8Array, copy: (target: Uint8Array, source: Uint8Array, offset: number) => void }} [io]
+ * @returns {Uint8Array}
+ */
+export function buildBinaryGenerationFrame(schemaVersion, topicId, seq, epoch, payload, io = activeFrameIO) {
+	const lengthOfVarint = (value) => {
+		let length = 1;
+		while (value > 0x7f) {
+			value = Math.floor(value / 128);
+			length++;
+		}
+		return length;
+	};
+	const headerLength = 2 + lengthOfVarint(topicId) + lengthOfVarint(seq) + lengthOfVarint(epoch);
+	const frame = io.allocate(headerLength + payload.length);
+	let at = 0;
+	frame[at++] = WIRE_BINARY_GENERATION_TAG;
+	frame[at++] = schemaVersion & WIRE_SCHEMA_VERSION_MASK;
 	const writeVarint = (value) => {
 		while (value > 0x7f) {
 			frame[at++] = (value & 0x7f) | 0x80;
@@ -258,26 +367,41 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
 	};
 	writeVarint(topicId);
 	writeVarint(seq);
+	writeVarint(epoch);
 	io.copy(frame, payload, at);
 	return frame;
 }
 
 /**
- * Parse the framework header of a `0x03` frame and return the header fields
- * plus a zero-copy view of the codec payload.
+ * Parse the framework header of a `0x03` or `0x04` frame and return the header
+ * fields plus a zero-copy view of the codec payload.
  *
  * @param {Uint8Array} bytes - the full inbound binary frame
- * @returns {{ schemaVersion: number, topicId: number, seq: number, payload: Uint8Array } | null}
- *   null when the frame is not a `0x03` frame or is truncated.
+ * @returns {{ schemaVersion: number, topicId: number, seq: number, epoch?: number, payload: Uint8Array } | null}
+ *   null when the frame is not a valid `0x03`/`0x04` frame or is truncated.
  */
 export function parseBinaryFrame(bytes) {
-	if (bytes.length < 2 || bytes[0] !== WIRE_BINARY_TAG) return null;
+	if (bytes.length < 2) return null;
+	const tag = bytes[0];
+	if (tag !== WIRE_BINARY_TAG && tag !== WIRE_BINARY_GENERATION_TAG) return null;
 	try {
 		const r = new ByteReader(bytes);
 		r.u8(); // tag, already checked
-		const schemaVersion = r.u8();
+		const svByte = r.u8();
+		const noSeq = (svByte & WIRE_FLAG_NO_SEQ) !== 0;
+		const schemaVersion = svByte & WIRE_SCHEMA_VERSION_MASK;
+		if (tag === WIRE_BINARY_GENERATION_TAG) {
+			if (noSeq) return null;
+			const topicId = r.varint();
+			const seq = r.varint();
+			const epoch = r.varint();
+			if (!Number.isSafeInteger(seq) || seq < 1 || !Number.isInteger(epoch) || epoch < 0 || epoch > 0xffffffff) {
+				return null;
+			}
+			return { schemaVersion, topicId, seq, epoch, payload: bytes.subarray(r.pos) };
+		}
 		const topicId = r.varint();
-		const seq = r.varint();
+		const seq = noSeq ? 0 : r.varint();
 		return { schemaVersion, topicId, seq, payload: bytes.subarray(r.pos) };
 	} catch {
 		return null;
@@ -285,10 +409,80 @@ export function parseBinaryFrame(bytes) {
 }
 
 /**
+ * Build a 9-byte binary clock-sync ping frame (`[0x05][c:f64 BE]`).
+ * Pure: zero `node:` imports.
+ *
+ * @param {number} clientMonoMs - finite client monotonic millisecond timestamp
+ * @returns {Uint8Array}
+ */
+export function buildClockSyncPing(clientMonoMs) {
+	if (typeof clientMonoMs !== 'number' || !Number.isFinite(clientMonoMs)) {
+		throw new RangeError('wire: clock-sync timestamp must be finite');
+	}
+	const frame = new Uint8Array(9);
+	frame[0] = WIRE_CLOCK_SYNC_TAG;
+	new DataView(frame.buffer, frame.byteOffset, 9).setFloat64(1, clientMonoMs, false);
+	return frame;
+}
+
+/**
+ * Build a 17-byte binary clock-sync pong frame (`[0x05][c:f64 BE][s:f64 BE]`).
+ * Pure: zero `node:` imports.
+ *
+ * @param {number} clientMonoMs - finite echoed client monotonic millisecond timestamp
+ * @param {number} serverWallMs - finite server wall-clock epoch millisecond timestamp
+ * @returns {Uint8Array}
+ */
+export function buildClockSyncPong(clientMonoMs, serverWallMs) {
+	if (typeof clientMonoMs !== 'number' || !Number.isFinite(clientMonoMs) ||
+		typeof serverWallMs !== 'number' || !Number.isFinite(serverWallMs)) {
+		throw new RangeError('wire: clock-sync timestamp must be finite');
+	}
+	const frame = new Uint8Array(17);
+	frame[0] = WIRE_CLOCK_SYNC_TAG;
+	const view = new DataView(frame.buffer, frame.byteOffset, 17);
+	view.setFloat64(1, clientMonoMs, false);
+	view.setFloat64(9, serverWallMs, false);
+	return frame;
+}
+
+/**
+ * Parse a 9-byte binary clock-sync ping frame (`[0x05][c:f64 BE]`).
+ * Returns `null` for wrong tag, wrong length, or non-finite `c`.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{ c: number } | null}
+ */
+export function parseClockSyncPing(bytes) {
+	if (!bytes || bytes.byteLength !== 9 || bytes[0] !== WIRE_CLOCK_SYNC_TAG) return null;
+	const c = new DataView(bytes.buffer, bytes.byteOffset, 9).getFloat64(1, false);
+	return Number.isFinite(c) ? { c } : null;
+}
+
+/**
+ * Parse a 17-byte binary clock-sync pong frame (`[0x05][c:f64 BE][s:f64 BE]`).
+ * Returns `null` for wrong tag, wrong length, or non-finite `c` / `s`.
+ *
+ * @param {Uint8Array} bytes
+ * @returns {{ c: number, s: number } | null}
+ */
+export function parseClockSyncPong(bytes) {
+	if (!bytes || bytes.byteLength !== 17 || bytes[0] !== WIRE_CLOCK_SYNC_TAG) return null;
+	const view = new DataView(bytes.buffer, bytes.byteOffset, 17);
+	const c = view.getFloat64(1, false);
+	const s = view.getFloat64(9, false);
+	return Number.isFinite(c) && Number.isFinite(s) ? { c, s } : null;
+}
+
+/**
  * Allocate (or return the existing) per-connection binary topic-id for a
  * topic, managing the `WS_TOPIC_IDS` slot `{ byName, next }` on the userData
  * object. Shared across the prod / test / dev platform implementations so the
  * id space is identical in all three.
+ *
+ * Per-connection ids are positive even integers (`2, 4, 6...`, never `0` which
+ * stays reserved for WebTransport datagram implicit room bindings), keeping
+ * them provably disjoint from server-wide shared-cohort odd ids (`1, 3, 5...`).
  *
  * @param {any} ud - ws.getUserData()
  * @param {symbol} slotKey - the WS_TOPIC_IDS symbol
@@ -298,7 +492,7 @@ export function parseBinaryFrame(bytes) {
 export function allocWireId(ud, slotKey, topic) {
 	let slot = ud[slotKey];
 	if (!slot) {
-		slot = { byName: new Map(), next: 1 };
+		slot = { byName: new Map(), next: 2 };
 		ud[slotKey] = slot;
 	}
 	const existing = slot.byName.get(topic);
@@ -306,7 +500,8 @@ export function allocWireId(ud, slotKey, topic) {
 	// same topic entry. Its numeric binding is still available to other codecs.
 	if (typeof existing === 'number') return { id: existing, isNew: false };
 	if (existing?.id != null) return { id: existing.id, isNew: false };
-	const id = slot.next++;
+	const id = slot.next;
+	slot.next += 2;
 	if (existing) existing.id = id;
 	else slot.byName.set(topic, id);
 	return { id, isNew: true };
@@ -329,15 +524,178 @@ export function retireWireId(ud, slotKey, topic, expectedId = undefined) {
 	else topics?.delete(topic);
 }
 
+/** Capability token gating coalesced `hello-ok` replies (`PROTOCOL.md` section 3.1). */
+export const HELLO_OK_CAP = 'hello.ok:1';
+
+/** Capability token gating `wire-id-batch` and `wire-id-retire` frames (`PROTOCOL.md` section 3.4). */
+export const WIRE_ID_BATCH_CAP = 'wire.id.batch:1';
+
+/** Capability token gating top-level `topic`/`event` hoisting on `batch` frames (`PROTOCOL.md` section 3.3). */
+export const BATCH_HOIST_CAP = 'batch.hoist:1';
+
+/** Per-connection LRU cap for announced shared wire-ids and retained per-connection wire-ids. */
+export const MAX_ANNOUNCED_WIRE_IDS = 512;
+
+/** Maximum topic bindings emitted per `wire-id-batch` control frame. */
+export const WIRE_ID_BATCH_CHUNK_SIZE = 128;
+
+/**
+ * Evict oldest unsubscribed per-connection entries from `WS_TOPIC_IDS` when the
+ * map exceeds `maxEntries`, returning the retired numeric IDs. Entries held in
+ * `ud[subSlotKey]` or pinned in `gameJson` fallback mode are preserved.
+ *
+ * @param {any} ud - ws.getUserData()
+ * @param {symbol} slotKey - the WS_TOPIC_IDS symbol
+ * @param {symbol} subSlotKey - the WS_SUBSCRIPTIONS symbol
+ * @param {number} [maxEntries]
+ * @returns {number[]}
+ */
+export function evictUnsubscribedTopicWireIds(ud, slotKey, subSlotKey, maxEntries = MAX_ANNOUNCED_WIRE_IDS) {
+	const byName = ud[slotKey]?.byName;
+	if (!byName || byName.size <= maxEntries) return [];
+	const subs = ud[subSlotKey];
+	/** @type {number[]} */
+	const retired = [];
+	for (const [topic, entry] of byName) {
+		if (byName.size <= maxEntries) break;
+		if (subs && subs.has(topic)) continue;
+		if (typeof entry === 'number') {
+			byName.delete(topic);
+			retired.push(entry);
+		} else if (entry && !entry.gameJson) {
+			byName.delete(topic);
+			if (typeof entry.id === 'number') retired.push(entry.id);
+		}
+	}
+	return retired;
+}
+
 /**
  * Build the `{type:'wire-id'}` control frame announcing which numeric topic-id
  * maps to which topic name, so an inbound `0x03` frame resolves to a topic.
+ * When a non-empty `cap` token is supplied, it is included on the frame so
+ * receivers can route directly by capability without topic-prefix inference.
  * @param {string} topic
  * @param {number} id
+ * @param {string} [cap]
  * @returns {string}
  */
-export function wireIdAnnounce(topic, id) {
-	return '{"type":"wire-id","topic":' + JSON.stringify(topic) + ',"id":' + id + '}';
+export function wireIdAnnounce(topic, id, cap) {
+	const capField = typeof cap === 'string' && cap.length > 0 ? ',"cap":' + JSON.stringify(cap) : '';
+	return '{"type":"wire-id","topic":' + JSON.stringify(topic) + ',"id":' + id + capField + '}';
+}
+
+/**
+ * Compute the longest common UTF-16 prefix of an array of `[topic, id]` pairs,
+ * avoiding splitting a UTF-16 surrogate pair. For fewer than 2 entries returns
+ * `""` so single-entry batches do not duplicate the full topic name in `p`.
+ * @param {Array<[string, number]>} entries
+ * @returns {string}
+ */
+function commonTopicPrefix(entries) {
+	if (entries.length < 2) return '';
+	let prefix = entries[0][0];
+	for (let i = 1; i < entries.length && prefix.length > 0; i++) {
+		const topic = entries[i][0];
+		const limit = Math.min(prefix.length, topic.length);
+		let j = 0;
+		while (j < limit && prefix.charCodeAt(j) === topic.charCodeAt(j)) j++;
+		if (j < prefix.length) prefix = prefix.slice(0, j);
+	}
+	if (prefix.length > 0) {
+		const last = prefix.charCodeAt(prefix.length - 1);
+		if (last >= 0xd800 && last <= 0xdbff) prefix = prefix.slice(0, -1);
+	}
+	return prefix;
+}
+
+/**
+ * Build a prefix-compressed `wire-id-batch` control frame for `wire.id.batch:1`
+ * peers: `{"type":"wire-id-batch","p":"<prefix>","m":[["<suffix>",<id>],...],"r"?:[<id>,...],"cap"?:"<cap>"}`.
+ *
+ * @param {Array<[string, number]>} entries - `[topic, id]` assignments
+ * @param {number[] | null} [retiredIds] - optional retired numeric IDs to evict on the client
+ * @param {string} [cap] - optional explicit capability token for all bindings in `entries`
+ * @returns {string}
+ */
+export function wireIdBatchFrame(entries, retiredIds = null, cap = undefined) {
+	const prefix = commonTopicPrefix(entries);
+	const prefixLen = prefix.length;
+	const mapped = new Array(entries.length);
+	for (let i = 0; i < entries.length; i++) {
+		const suffix = prefixLen > 0 ? entries[i][0].slice(prefixLen) : entries[i][0];
+		mapped[i] = '[' + JSON.stringify(suffix) + ',' + entries[i][1] + ']';
+	}
+	let frame = '{"type":"wire-id-batch","p":' + JSON.stringify(prefix) + ',"m":[' + mapped.join(',') + ']';
+	if (retiredIds !== null && retiredIds.length > 0) {
+		frame += ',"r":[' + retiredIds.join(',') + ']';
+	}
+	if (typeof cap === 'string' && cap.length > 0) {
+		frame += ',"cap":' + JSON.stringify(cap);
+	}
+	return frame + '}';
+}
+
+/**
+ * Build a `wire-id-retire` control frame for `wire.id.batch:1` peers:
+ * `{"type":"wire-id-retire","ids":[<id>,...]}`.
+ *
+ * @param {number[]} ids
+ * @returns {string}
+ */
+export function wireIdRetireFrame(ids) {
+	return '{"type":"wire-id-retire","ids":[' + ids.join(',') + ']}';
+}
+
+/**
+ * Build the coalesced `hello-ok` control frame for `hello.ok:1` peers,
+ * collapsing post-hello `lease-ok`, initial `lease`, `ingress-ok`, and initial
+ * `liveness` confirmations into one frame carrying the server wall-epoch
+ * millisecond anchor `t` and `unsubscribeBatch: true`. `noSeq: true` answers a
+ * `wire.noseq:1` hello: the server accepts bit-7 `0x03` ingress frames, so the
+ * client may omit their zero `seq`.
+ *
+ * @param {{ t: number, lease?: { count: number, ttlMs: number } | null, ingress?: boolean, liveness?: boolean, noSeq?: boolean }} opts
+ * @returns {string}
+ */
+export function helloOkFrame(opts) {
+	let frame = '{"type":"hello-ok","t":' + opts.t + ',"unsubscribeBatch":true';
+	if (opts.lease != null) {
+		frame += ',"lease":{"count":' + (opts.lease.count | 0) + ',"ttlMs":' + (opts.lease.ttlMs | 0) + '}';
+	}
+	if (opts.ingress === true) frame += ',"ingress":true';
+	if (opts.liveness === true) frame += ',"liveness":true';
+	if (opts.noSeq === true) frame += ',"noSeq":true';
+	return frame + '}';
+}
+
+/**
+ * Wrap pre-built per-event JSON envelopes into a hoisted `batch` frame for
+ * `batch.hoist:1` peers, lifting the shared `topic` (and optional shared
+ * `event`) to top-level fields and omitting them from each element of `events`.
+ *
+ * @param {string[]} eventEnvelopes
+ * @param {string} topic
+ * @param {string | null} [event]
+ * @returns {string}
+ */
+export function wrapHoistedBatchEnvelope(eventEnvelopes, topic, event = null) {
+	const topicJson = JSON.stringify(topic);
+	const eventJson = event !== null ? JSON.stringify(event) : null;
+	const stripPrefix = eventJson !== null
+		? '{"topic":' + topicJson + ',"event":' + eventJson + ','
+		: '{"topic":' + topicJson + ',';
+	const header = eventJson !== null
+		? '{"type":"batch","topic":' + topicJson + ',"event":' + eventJson + ',"events":['
+		: '{"type":"batch","topic":' + topicJson + ',"events":[';
+	if (eventEnvelopes.length === 0) return header + ']}';
+	const stripLen = stripPrefix.length;
+	const items = new Array(eventEnvelopes.length);
+	for (let i = 0; i < eventEnvelopes.length; i++) {
+		const env = eventEnvelopes[i];
+		items[i] = env.startsWith(stripPrefix) ? '{' + env.slice(stripLen) : env;
+	}
+	return header + items.join(',') + ']}';
 }
 
 /**
@@ -346,7 +704,7 @@ export function wireIdAnnounce(topic, id) {
  * per-subscriber walk entirely when no connected client wants binary for a
  * codec (a JSON-only deployment pays nothing).
  *
- * @returns {{ has(cap: string): boolean, adjust(prev: Set<string>|null|undefined, next: Set<string>|null|undefined): void }}
+ * @returns {{ has(cap: string): boolean, count(cap: string): number, adjust(prev: Set<string>|null|undefined, next: Set<string>|null|undefined): void }}
  */
 export function createCapCounts() {
 	/** @type {Map<string, number>} */
@@ -354,6 +712,9 @@ export function createCapCounts() {
 	return {
 		has(cap) {
 			return (counts.get(cap) || 0) > 0;
+		},
+		count(cap) {
+			return counts.get(cap) || 0;
 		},
 		adjust(prev, next) {
 			if (prev) {
@@ -557,16 +918,44 @@ export function leasePressureValue(w) {
  *
  * The report is advisory input off the wire: the field is an integer by
  * schema, so everything non-numeric, non-integer, or non-positive collapses
- * to 0, and the scalar caps at 1 no matter what the peer claims. 0 is also
- * what an old client that never sends the field produces, so the pre-field
- * wire behaves exactly as before.
+ * to 0, and the scalar caps at 1 no matter what the peer claims. When
+ * `granted` is supplied, a connection with no granted window (`<= 0`) cannot
+ * assert saturation and also collapses to 0. 0 is also what an old client that
+ * never sends the field produces, so the pre-field wire behaves exactly as
+ * before.
  *
  * @param {unknown} raw
+ * @param {number} [granted]
  * @returns {number}
  */
-export function leaseReportedSaturation(raw) {
+export function leaseReportedSaturation(raw, granted) {
+	if (granted !== undefined && (typeof granted !== 'number' || !Number.isFinite(granted) || granted <= 0)) return 0;
 	if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) return 0;
 	return raw >= MAX_QUEUED_REQUESTS ? 1 : raw / MAX_QUEUED_REQUESTS;
+}
+
+/**
+ * Bound per-connection reported send-gate saturation into a worker-wide 0..1
+ * scalar by averaging the deduplicated per-window sum over the live connection
+ * count. On a single-connection worker (`liveConnections === 1`) a starved
+ * connection still reads up to 1.0; on an N-connection worker one lying peer
+ * asserting an arbitrary `queued` depth contributes at most `1 / N`, so it
+ * cannot unilaterally pin `platform.pressure.value` to 1.0.
+ *
+ * Pure: no I/O, no globals.
+ *
+ * @param {number} windowSum - sum of per-connection max saturations (each in 0..1) in the current sample window
+ * @param {number} liveConnections - live connections on this worker
+ * @returns {number}
+ */
+export function leaseWorkerSaturation(windowSum, liveConnections) {
+	if (typeof windowSum !== 'number' || !Number.isFinite(windowSum) || windowSum <= 0) return 0;
+	const denom = typeof liveConnections === 'number' && Number.isFinite(liveConnections) && liveConnections > 0
+		? liveConnections
+		: 0;
+	if (denom <= 0) return 0;
+	const r = windowSum / denom;
+	return r >= 1 ? 1 : r;
 }
 
 /** Heap ratio above which the send-gate window starts to narrow. See leaseGrantSize. */
@@ -687,7 +1076,7 @@ export function samplePressureValue(sample, thresholds, leaseSaturationPeak) {
 
 // - Send-gate control frames -----------------------------------------------
 // JSON control frames carrying no data body, JSON transport
-// only. Routed through the existing JSON-control demux (byte[3] === 'y') on
+// only. Routed through the existing JSON-control demux (prefix `{"type":`) on
 // both ends; no new demux branch. ASCII-safe numeric serialization.
 
 /**
@@ -724,8 +1113,26 @@ export function requestNFrame(n, queued) {
 export const CONTROL_FRAME_LIMIT = 8192;
 
 /**
+ * True when `bytes` begins with the 8-byte compact control-frame prefix
+ * `{"type":` (ASCII 7b 22 74 79 70 65 22 3a).
+ * @param {Uint8Array} bytes
+ * @returns {boolean}
+ */
+export function isControlFramePrefix(bytes) {
+	return bytes.byteLength >= 8
+		&& bytes[0] === 0x7b
+		&& bytes[1] === 0x22
+		&& bytes[2] === 0x74
+		&& bytes[3] === 0x79
+		&& bytes[4] === 0x70
+		&& bytes[5] === 0x65
+		&& bytes[6] === 0x22
+		&& bytes[7] === 0x3a;
+}
+
+/**
  * Build the server-to-client frame rejecting an oversized control-shaped
- * frame: a text frame that begins `{"type` (byte[3] = 'y') but is at or above
+ * frame: a text frame that begins `{"type":` but is at or above
  * CONTROL_FRAME_LIMIT, so it can never be acted on as a control frame. The
  * server sends this instead of letting the frame fall through silently, so the
  * client learns its control frame overflowed. `limit` is the ceiling in

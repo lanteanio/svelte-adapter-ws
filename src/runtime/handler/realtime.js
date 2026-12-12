@@ -94,7 +94,7 @@ import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from '../divergence-d
 import { detachWireStates } from './wire-state.js';
 import { normalizePressureThresholds, setOsPressureSources, startPressureSampler } from './pressure.js';
 import { configureEgress } from './egress-budget.js';
-import { leaseGrantSize } from '../wire.js';
+import { HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantSize } from '../wire.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
 import { accountClosedLogicalSubscriptions, addLogicalSubscription, isSettledSubscriptionRegistry, removeLogicalSubscription, setSubscriptionAccountingHook } from '../utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './ingress.js';
@@ -1972,25 +1972,32 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				await handleSubscribe(rawWs, facade, userData, msg);
 				return;
 			}
-			if (msg.type === 'unsubscribe' && typeof msg.topic === 'string') {
-				tombstonePendingSubscribe(userData, msg.topic);
-				{ const subsSet = userData[WS_SUBSCRIPTIONS]; if (subsSet instanceof Set) removeLogicalSubscription(subsSet, msg.topic); }
-				try { facade.unsubscribe(msg.topic); } catch { /* closed */ }
-				if (userData[WS_PUBLISH_GRANT] === msg.topic) userData[WS_PUBLISH_GRANT] = undefined;
-				// Drop the cohort memberships + release the shared wire-id ref for a
-				// shared topic, so an unsubscribed client stops receiving its
-				// cohort-split publishes. No-op for an ordinary topic.
-				if (sharedTopics.has(msg.topic)) leaveSharedCohort(facade, userData, msg.topic);
-				if (wsDebug) console.log(formatDiagnostic({
-					source: 'svelte-adapter-ws',
-					component: 'runtime.subscription',
-					event: 'runtime.subscription.removed',
-					severity: 'debug',
-					message: 'A client topic subscription was removed.',
-					attributes: { topic: msg.topic }
-				}));
-				releaseDerivedSubscriptions(facade, msg.topic);
-				runUnsubscribeHook(wsModule.unsubscribe, facade, msg.topic, { platform: userData[WS_PLATFORM] });
+			if ((msg.type === 'unsubscribe' && typeof msg.topic === 'string') ||
+				(msg.type === 'unsubscribe-batch' && Array.isArray(msg.topics))) {
+				const topics = msg.type === 'unsubscribe-batch' ? msg.topics : [msg.topic];
+				for (let i = 0; i < Math.min(topics.length, 256); i++) {
+					if (rawWs.readyState !== 1 || isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS])) break;
+					const topic = topics[i];
+					if (typeof topic !== 'string') continue;
+					tombstonePendingSubscribe(userData, topic);
+					{ const subsSet = userData[WS_SUBSCRIPTIONS]; if (subsSet instanceof Set) removeLogicalSubscription(subsSet, topic); }
+					try { facade.unsubscribe(topic); } catch { /* closed */ }
+					if (userData[WS_PUBLISH_GRANT] === topic) userData[WS_PUBLISH_GRANT] = undefined;
+					// Drop the cohort memberships + release the shared wire-id ref for a
+					// shared topic, so an unsubscribed client stops receiving its
+					// cohort-split publishes. No-op for an ordinary topic.
+					if (sharedTopics.has(topic)) leaveSharedCohort(facade, userData, topic);
+					if (wsDebug) console.log(formatDiagnostic({
+						source: 'svelte-adapter-ws',
+						component: 'runtime.subscription',
+						event: 'runtime.subscription.removed',
+						severity: 'debug',
+						message: 'A client topic subscription was removed.',
+						attributes: { topic }
+					}));
+					releaseDerivedSubscriptions(facade, topic);
+					runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: userData[WS_PLATFORM] });
+				}
 				return;
 			}
 			if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {
@@ -2008,6 +2015,7 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				userData[WS_CAPS] = caps;
 				// Only the first hello allocates the lease slot and emits the
 				// first window, so a re-sent hello does not reset the gate.
+				let lease;
 				if (caps.has('lease') && !userData[WS_LEASE]) {
 					const grantCount = leaseGrantSize({
 						heapRatio: counters.lastHeapUsedRatio,
@@ -2016,13 +2024,20 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 					const gate = createLeaseState({ requestCount: grantCount, ttlMs: DEFAULT_GRANT.ttlMs });
 					gate.grant();
 					userData[WS_LEASE] = { gate, saturation: 0 };
+					lease = { count: grantCount, ttlMs: DEFAULT_GRANT.ttlMs };
+				}
+				if (caps.has(HELLO_OK_CAP)) {
+					sendControl(facade, helloOkFrame({
+						t: wallEpoch(), lease, ingress: caps.has(WIRE_INGRESS_CAP),
+						liveness: caps.has(LIVENESS_CAP), noSeq: caps.has(WIRE_NO_SEQ_CAP)
+					}));
+					return;
+				}
+				if (lease) {
 					sendControl(facade, '{"type":"lease-ok"}');
-					sendControl(facade, leaseGrantFrame(grantCount, DEFAULT_GRANT.ttlMs));
+					sendControl(facade, leaseGrantFrame(lease.count, lease.ttlMs));
 				}
-				// Opt-in confirm for binary ingress (mirror of lease-ok).
-				if (caps.has(WIRE_INGRESS_CAP)) {
-					sendControl(facade, ingressOkFrame());
-				}
+				if (caps.has(WIRE_INGRESS_CAP)) sendControl(facade, ingressOkFrame());
 				if (caps.has(LIVENESS_CAP)) sendControl(facade, LIVENESS_FRAME);
 				if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] hello caps=%o', [...caps]);
 				return;

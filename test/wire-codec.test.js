@@ -7,12 +7,16 @@ import {
 	ByteWriter,
 	ByteReader,
 	buildBinaryFrame,
+	buildBinaryGenerationFrame,
 	parseBinaryFrame,
 	allocWireId,
 	retireWireId,
 	wireIdAnnounce,
 	createCapCounts,
-	WIRE_BINARY_TAG
+	WIRE_BINARY_TAG,
+	WIRE_BINARY_GENERATION_TAG,
+	WIRE_FLAG_NO_SEQ,
+	WIRE_SCHEMA_VERSION_MASK
 } from '../src/runtime/wire.js';
 import {
 	encodeCursor,
@@ -47,6 +51,64 @@ describe('ByteWriter / ByteReader', () => {
 		const r = new ByteReader(new Uint8Array([1]));
 		r.u8();
 		expect(() => r.u8()).toThrow(RangeError);
+	});
+
+	it('reads exact-length UTF-8 strings via utf8(len) and rejects invalid lengths', () => {
+		const raw = new TextEncoder().encode('hello€🎮');
+		const r = new ByteReader(raw);
+		expect(r.utf8(0)).toBe('');
+		expect(r.utf8(5)).toBe('hello');
+		expect(r.utf8(3)).toBe('€');
+		expect(r.utf8(4)).toBe('🎮');
+		expect(r.done).toBe(true);
+		expect(() => r.utf8(1)).toThrow(RangeError);
+		expect(() => new ByteReader(raw).utf8(-1)).toThrow(RangeError);
+		expect(() => new ByteReader(raw).utf8(1.5)).toThrow(RangeError);
+		expect(() => new ByteReader(raw).utf8(raw.length + 1)).toThrow(RangeError);
+	});
+
+	it('reads owned byte slices via bytes(len) without pinning the input buffer', () => {
+		const slab = new Uint8Array([0xaa, 0x01, 0x02, 0x03, 0xbb]);
+		const view = slab.subarray(1, 4);
+		const r = new ByteReader(view);
+		const empty = r.bytes(0);
+		expect(empty).toBeInstanceOf(Uint8Array);
+		expect(empty.byteLength).toBe(0);
+		expect(empty.buffer).not.toBe(slab.buffer);
+
+		const slice = r.bytes(3);
+		expect([...slice]).toEqual([0x01, 0x02, 0x03]);
+		expect(slice.buffer).not.toBe(slab.buffer);
+		expect(slice.buffer.byteLength).toBe(3);
+		slab[1] = 0xff;
+		expect(slice[0]).toBe(0x01);
+
+		expect(r.done).toBe(true);
+		expect(() => r.bytes(1)).toThrow(RangeError);
+		expect(() => new ByteReader(view).bytes(-1)).toThrow(RangeError);
+		expect(() => new ByteReader(view).bytes(4)).toThrow(RangeError);
+	});
+
+	it('returns owned plain Uint8Array copies when reading bytes(len) from a Node Buffer', () => {
+		const input = Buffer.from([0x11, 0x22, 0x33]);
+		const r = new ByteReader(input);
+
+		const empty = r.bytes(0);
+		expect(Buffer.isBuffer(empty)).toBe(false);
+		expect(empty).toBeInstanceOf(Uint8Array);
+		expect(empty.byteLength).toBe(0);
+		expect(empty.buffer).not.toBe(input.buffer);
+		expect(empty.buffer.byteLength).toBe(0);
+
+		const out = r.bytes(3);
+		expect(Buffer.isBuffer(out)).toBe(false);
+		expect(out).toBeInstanceOf(Uint8Array);
+		expect([...out]).toEqual([0x11, 0x22, 0x33]);
+		expect(out.buffer).not.toBe(input.buffer);
+		expect(out.buffer.byteLength).toBe(out.byteLength);
+		input[0] = 0xff;
+		expect(out[0]).toBe(0x11);
+		expect(r.done).toBe(true);
 	});
 });
 
@@ -84,20 +146,86 @@ describe('buildBinaryFrame / parseBinaryFrame', () => {
 		expect([...parsed.payload]).toEqual([4]);
 	});
 
-	it('returns null for a non-0x03 leading byte or a truncated frame', () => {
+	it('returns null for a non-0x03/0x04 leading byte or a truncated frame', () => {
 		expect(parseBinaryFrame(new Uint8Array([0x01, 0x02, 0x03]))).toBeNull();
 		expect(parseBinaryFrame(new Uint8Array([WIRE_BINARY_TAG]))).toBeNull();
+		expect(parseBinaryFrame(new Uint8Array([WIRE_BINARY_GENERATION_TAG]))).toBeNull();
 		expect(parseBinaryFrame(new Uint8Array([]))).toBeNull();
+	});
+
+	it('round-trips the 0x04 generation-stamped header across wide ids, seqs, and uint32 epochs', () => {
+		const payload = new Uint8Array([1, 2, 3, 4]);
+		const frame = buildBinaryGenerationFrame(2, 4294967297, Number.MAX_SAFE_INTEGER, 0xffffffff, payload);
+		expect(frame[0]).toBe(WIRE_BINARY_GENERATION_TAG);
+		const parsed = parseBinaryFrame(frame);
+		expect(parsed).not.toBeNull();
+		expect(parsed.schemaVersion).toBe(2);
+		expect(parsed.topicId).toBe(4294967297);
+		expect(parsed.seq).toBe(Number.MAX_SAFE_INTEGER);
+		expect(parsed.epoch).toBe(0xffffffff);
+		expect([...parsed.payload]).toEqual([1, 2, 3, 4]);
+	});
+
+	it('writes a zero seq out unless the caller passes WIRE_FLAG_NO_SEQ for a wire.noseq:1 peer', () => {
+		// A peer that did not negotiate the short layout reads the seq varint
+		// unconditionally, so the default is the full header.
+		const payload = new Uint8Array([0xaa, 0xbb, 0xcc]);
+		const legacy = buildBinaryFrame(1, 1, 0, payload);
+		expect(Buffer.from(legacy).toString('hex')).toBe('03010100aabbcc');
+		expect(parseBinaryFrame(legacy)).toMatchObject({ schemaVersion: 1, topicId: 1, seq: 0 });
+		// The flag only ever omits a zero seq; a stamped seq is written and the bit cleared.
+		const stamped = buildBinaryFrame(1 | WIRE_FLAG_NO_SEQ, 1, 5, payload);
+		expect(Buffer.from(stamped).toString('hex')).toBe('03010105aabbcc');
+	});
+
+	it('omits the seq varint via WIRE_FLAG_NO_SEQ (0x80) when seq === 0 on 0x03 frames', () => {
+		const payload = new Uint8Array([0xaa, 0xbb, 0xcc]);
+		const frame = buildBinaryFrame(1 | WIRE_FLAG_NO_SEQ, 1, 0, payload);
+		expect(Buffer.from(frame).toString('hex')).toBe('038101aabbcc');
+		expect(frame[0]).toBe(WIRE_BINARY_TAG);
+		expect(frame[1]).toBe(1 | WIRE_FLAG_NO_SEQ);
+		expect(frame[1] & WIRE_SCHEMA_VERSION_MASK).toBe(1);
+		const parsed = parseBinaryFrame(frame);
+		expect(parsed).not.toBeNull();
+		expect(parsed.schemaVersion).toBe(1);
+		expect(parsed.topicId).toBe(1);
+		expect(parsed.seq).toBe(0);
+		expect([...parsed.payload]).toEqual([0xaa, 0xbb, 0xcc]);
+	});
+
+	it('decodes legacy bit-7-clear 0x03 frames with explicit seq = 0x00 for backward compatibility', () => {
+		const legacy = Buffer.from('03010100aabbcc', 'hex');
+		const parsed = parseBinaryFrame(legacy);
+		expect(parsed).not.toBeNull();
+		expect(parsed.schemaVersion).toBe(1);
+		expect(parsed.topicId).toBe(1);
+		expect(parsed.seq).toBe(0);
+		expect([...parsed.payload]).toEqual([0xaa, 0xbb, 0xcc]);
+	});
+
+	it('rejects 0x04 frames with bit 7 set, seq === 0, epoch > uint32, or truncated epoch', () => {
+		const bit7OnGen = Buffer.from('0481010111aabbcc', 'hex');
+		expect(parseBinaryFrame(bit7OnGen)).toBeNull();
+		const masked = buildBinaryGenerationFrame(1 | WIRE_FLAG_NO_SEQ, 7, 1, 17, new Uint8Array([9]));
+		expect(masked[1]).toBe(1);
+		expect(parseBinaryFrame(masked)).toMatchObject({ schemaVersion: 1, topicId: 7, seq: 1, epoch: 17 });
+		const badSeq = buildBinaryGenerationFrame(1, 7, 0, 17, new Uint8Array([9]));
+		expect(parseBinaryFrame(badSeq)).toBeNull();
+		const badEpoch = buildBinaryGenerationFrame(1, 7, 1, 0x100000000, new Uint8Array([9]));
+		expect(parseBinaryFrame(badEpoch)).toBeNull();
+		const truncated = new Uint8Array([WIRE_BINARY_GENERATION_TAG, 1, 7, 1]);
+		expect(parseBinaryFrame(truncated)).toBeNull();
 	});
 });
 
 describe('wire id + cap-count helpers', () => {
-	it('allocWireId assigns monotonic per-connection ids and reuses them', () => {
+	it('allocWireId assigns monotonic positive even per-connection ids and reuses them', () => {
 		const ud = {};
 		const SLOT = Symbol('topic-ids');
-		expect(allocWireId(ud, SLOT, 'a')).toEqual({ id: 1, isNew: true });
-		expect(allocWireId(ud, SLOT, 'b')).toEqual({ id: 2, isNew: true });
-		expect(allocWireId(ud, SLOT, 'a')).toEqual({ id: 1, isNew: false });
+		expect(allocWireId(ud, SLOT, 'a')).toEqual({ id: 2, isNew: true });
+		expect(allocWireId(ud, SLOT, 'b')).toEqual({ id: 4, isNew: true });
+		expect(allocWireId(ud, SLOT, 'c')).toEqual({ id: 6, isNew: true });
+		expect(allocWireId(ud, SLOT, 'a')).toEqual({ id: 2, isNew: false });
 	});
 
 	it('retired ids are never reused and leave other topics and connections alone', () => {
@@ -105,14 +233,14 @@ describe('wire id + cap-count helpers', () => {
 		const first = {};
 		const second = {};
 		retireWireId(first, slot, 'a');
-		expect(allocWireId(first, slot, 'a').id).toBe(1);
-		expect(allocWireId(first, slot, 'b').id).toBe(2);
-		expect(allocWireId(second, slot, 'a').id).toBe(1);
+		expect(allocWireId(first, slot, 'a').id).toBe(2);
+		expect(allocWireId(first, slot, 'b').id).toBe(4);
+		expect(allocWireId(second, slot, 'a').id).toBe(2);
 		retireWireId(first, slot, 'a');
 		retireWireId(first, slot, 'a');
-		expect(allocWireId(first, slot, 'a')).toEqual({ id: 3, isNew: true });
-		expect(allocWireId(first, slot, 'b')).toEqual({ id: 2, isNew: false });
-		expect(allocWireId(second, slot, 'a')).toEqual({ id: 1, isNew: false });
+		expect(allocWireId(first, slot, 'a')).toEqual({ id: 6, isNew: true });
+		expect(allocWireId(first, slot, 'b')).toEqual({ id: 4, isNew: false });
+		expect(allocWireId(second, slot, 'a')).toEqual({ id: 2, isNew: false });
 	});
 
 	it('wireIdAnnounce builds a parseable control frame', () => {
@@ -127,11 +255,15 @@ describe('wire id + cap-count helpers', () => {
 		cc.adjust(undefined, new Set(['x', 'y']));
 		cc.adjust(undefined, new Set(['x']));
 		expect(cc.has('x')).toBe(true);
+		expect(cc.count('x')).toBe(2);
 		expect(cc.has('y')).toBe(true);
+		expect(cc.count('y')).toBe(1);
 		cc.adjust(new Set(['x']), null); // one x leaves
 		expect(cc.has('x')).toBe(true);  // one x remains
+		expect(cc.count('x')).toBe(1);
 		cc.adjust(new Set(['x', 'y']), null);
 		expect(cc.has('x')).toBe(false);
+		expect(cc.count('x')).toBe(0);
 		expect(cc.has('y')).toBe(false);
 	});
 });

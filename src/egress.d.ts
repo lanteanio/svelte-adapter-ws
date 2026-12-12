@@ -20,7 +20,7 @@ export type EgressTenantResolver = (topic: string) => string | null | undefined;
 export interface ExternalBusEgressOptions {
 	/** Publish-egress ceilings, window, and ledger sizing (same schema and validation as `websocket.egress`). */
 	egress?: EgressOptions | null;
-	/** Pure synchronous `topic -> tenantId | null` resolver for `egress.tenant` ceilings. */
+	/** Pure synchronous topic-to-tenant resolver for `egress.tenant` ceilings. */
 	egressTenantOf?: EgressTenantResolver | null;
 }
 
@@ -123,5 +123,7 @@ export function envelopeWireBytes(envelope: string, recipients: number, exact?: 
 /**
  * Compute chargeable wire bytes for one recipient of a `0x03` binary frame
  * carrying `payloadLength` codec bytes and on-wire `seq` (`0` when unstamped).
+ * Pass `noSeq: true` for a frame that omits a zero `seq`, which only a
+ * recipient that negotiated `wire.noseq:1` is sent; it is one byte shorter.
  */
-export function binaryFrameChargeBytes(payloadLength: number, seq: number): number;
+export function binaryFrameChargeBytes(payloadLength: number, seq: number, noSeq?: boolean): number;

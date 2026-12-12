@@ -24,7 +24,7 @@ import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, processE
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
-import { buildBinaryFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
+import { WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, HELLO_OK_CAP, helloOkFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './runtime/handler/relay-wire-encoding.js';
 import { admitSharedTopic } from './runtime/handler/shared-topic-admission.js';
 import { createSharedTopicsFullReporter, createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
@@ -2432,8 +2432,10 @@ export async function createTestServer(options = {}) {
 								delivered = true;
 								continue;
 							}
-							let frame = sharedFrameById.get(id);
-							if (!frame) { frame = buildBinaryFrame(wire.schemaVersion, id, seqOnWire, sharedPayload); sharedFrameById.set(id, frame); }
+							const noSeq = seqOnWire === 0 && caps.has(WIRE_NO_SEQ_CAP);
+							const key = noSeq ? -id : id;
+							let frame = sharedFrameById.get(key);
+							if (!frame) { frame = buildBinaryFrame(noSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion, id, seqOnWire, sharedPayload); sharedFrameById.set(key, frame); }
 							// A dropped shared frame needs no poisoning: the payload
 							// carries no per-connection state.
 							sendWireFanoutT(ws, frame, true, topic);
@@ -2454,7 +2456,7 @@ export async function createTestServer(options = {}) {
 								delivered = true;
 								continue;
 							}
-							const result = sendWireFanoutT(ws, buildBinaryFrame(sv, id, seqOnWire, payload), true, topic);
+							const result = sendWireFanoutT(ws, buildBinaryFrame(caps.has(WIRE_NO_SEQ_CAP) ? sv | WIRE_FLAG_NO_SEQ : sv, id, seqOnWire, payload), true, topic);
 							// 2 = dropped past maxBackpressure (0 = enqueued or a chaos
 							// drop, NOT a drop here). The encode above already mutated
 							// this connection's dictionary for the dropped frame, so
@@ -2519,15 +2521,16 @@ export async function createTestServer(options = {}) {
 						sharedTopicsT.set(topic, wire.capability);
 					}
 					const { bin, json } = cohortTopicsT(topic);
+					const cohortNoSeq = seqOnWire === 0 && capCountsT.count(WIRE_NO_SEQ_CAP) >= wsConnections.size;
 					// Cohort split charge, as production: the binary cohort pays its
 					// 0x03 frame, the JSON cohort its envelope.
 					if (!isRelay) {
 						chargeEgressT(topic, egressTenant, 1, recipients,
-							binaryFrameChargeBytes(payload.length, seqOnWire) * app.numSubscribers(bin) +
+							binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq) * app.numSubscribers(bin) +
 							chargeableBytes(env, app.numSubscribers(json)));
 					}
 					const id = sharedWireIds.get(topic);
-					const frame = id !== undefined ? buildBinaryFrame(wire.schemaVersion, id, seqOnWire, payload) : null;
+					const frame = id !== undefined ? buildBinaryFrame(cohortNoSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion, id, seqOnWire, payload) : null;
 					let delivered = false;
 					if (chaos.scenario === null) {
 						const binRes = frame ? deliveryAuthorization.publish(app, wsConnections, bin, frame, true, false, topic) : false;
@@ -2551,7 +2554,7 @@ export async function createTestServer(options = {}) {
 				// and every recipient gets the envelope.
 				if (!isRelay) {
 					const wireBytes = capCountsT.has(wire.capability)
-						? binaryFrameChargeBytes(payload.length, seqOnWire) * recipients
+						? binaryFrameChargeBytes(payload.length, seqOnWire, (seqOnWire) === 0 && capCountsT.count(WIRE_NO_SEQ_CAP) >= wsConnections.size) * recipients
 						: chargeableBytes(env, recipients);
 					chargeEgressT(topic, egressTenant, 1, recipients, wireBytes);
 				}
@@ -2922,7 +2925,7 @@ export async function createTestServer(options = {}) {
 					poisonWireStateT(ws, ud, wire.capability);
 					return sendOutboundT(ws, envelope(topic, event, data, seq));
 				}
-				const frame = buildBinaryFrame(schemaVersion, id, seq == null ? 0 : seq, payload);
+				const frame = buildBinaryFrame(caps.has(WIRE_NO_SEQ_CAP) ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion, id, seq == null ? 0 : seq, payload);
 				const result = sendOutboundBinaryT(ws, frame, topic);
 				// 2 = dropped past maxBackpressure. A stateful encode already mutated
 				// this connection's dictionary for the dropped frame - degrade the
@@ -2969,7 +2972,8 @@ export async function createTestServer(options = {}) {
 				// directly rather than copied into a second array.
 				const datas = new Array(count);
 				for (let i = 0; i < count; i++) datas[i] = entries[i].data;
-				const schemaVersion = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
+				const version = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
+				const schemaVersion = caps.has(WIRE_NO_SEQ_CAP) ? version | WIRE_FLAG_NO_SEQ : version;
 				const payload = wire.encode(event + '-batch', { updates: datas }, state);
 				if (payload == null) {
 					let result = 1;
@@ -4546,26 +4550,33 @@ export async function createTestServer(options = {}) {
 							sendSubscribedT(ws, msg.topic, ref);
 							return;
 						}
-						if (msg.type === 'unsubscribe' && typeof msg.topic === 'string') {
-							// Same TOCTOU as platform.unsubscribe: a subscribe for this topic may
-							// still be parked in the app's authorization hook, so the membership
-							// does not exist yet and removing it is a no-op.
-							tombstonePendingSubscribe(ws.getUserData(), msg.topic);
-							// The observer taps are authority derived from the base topic: a
-							// client-driven revocation must release them just like
-							// platform.unsubscribe does, or leaving `room` removes the base
-							// membership while `__cursor:room` / `__presence:room` keeps
-							// delivering private fan-out (and cursor keeps accepting writes).
-							releaseDerivedSubscriptions(ws, msg.topic);
-							ws.unsubscribe(msg.topic);
-							const wireSubs = ws.getUserData()[WS_SUBSCRIPTIONS];
-							if (wireSubs) removeLogicalSubscription(wireSubs, msg.topic);
-							// Read access gone means write access gone, as production and the
-							// platform.unsubscribe above both do.
-							const udWireUnsub = ws.getUserData();
-							if (udWireUnsub[WS_PUBLISH_GRANT] === msg.topic) udWireUnsub[WS_PUBLISH_GRANT] = undefined;
-							if (sharedTopicsT.has(msg.topic)) leaveCohortT(ws, ws.getUserData(), msg.topic);
-							runUnsubscribeHook(handler.unsubscribe, ws, msg.topic, { platform: udWireUnsub[WS_PLATFORM] });
+						if ((msg.type === 'unsubscribe' && typeof msg.topic === 'string') ||
+							(msg.type === 'unsubscribe-batch' && Array.isArray(msg.topics))) {
+							const topics = msg.type === 'unsubscribe-batch' ? msg.topics : [msg.topic];
+							for (let i = 0; i < Math.min(topics.length, 256); i++) {
+								if (!wsConnections.has(ws) || isSubscriptionSettled(ws)) break;
+								const topic = topics[i];
+								if (typeof topic !== 'string') continue;
+								// Same TOCTOU as platform.unsubscribe: a subscribe for this topic may
+								// still be parked in the app's authorization hook, so the membership
+								// does not exist yet and removing it is a no-op.
+								tombstonePendingSubscribe(ws.getUserData(), topic);
+								// The observer taps are authority derived from the base topic: a
+								// client-driven revocation must release them just like
+								// platform.unsubscribe does, or leaving `room` removes the base
+								// membership while `__cursor:room` / `__presence:room` keeps
+								// delivering private fan-out (and cursor keeps accepting writes).
+								releaseDerivedSubscriptions(ws, topic);
+								ws.unsubscribe(topic);
+								const wireSubs = ws.getUserData()[WS_SUBSCRIPTIONS];
+								if (wireSubs) removeLogicalSubscription(wireSubs, topic);
+								// Read access gone means write access gone, as production and the
+								// platform.unsubscribe above both do.
+								const udWireUnsub = ws.getUserData();
+								if (udWireUnsub[WS_PUBLISH_GRANT] === topic) udWireUnsub[WS_PUBLISH_GRANT] = undefined;
+								if (sharedTopicsT.has(topic)) leaveCohortT(ws, ws.getUserData(), topic);
+								runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: udWireUnsub[WS_PLATFORM] });
+							}
 							return;
 						}
 						if (msg.type === 'hello' && Array.isArray(msg.caps)) {
@@ -4588,17 +4599,25 @@ export async function createTestServer(options = {}) {
 							// backlog on request-n. The harness pins the static
 							// default window so the wire transcript is stable;
 							// production sizes it from live worker posture.
+							let lease;
 							if (caps.has('lease') && !helloUd[WS_LEASE]) {
 								const window = createLeaseState({ requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs });
 								window.grant();
 								helloUd[WS_LEASE] = { gate: window, saturation: 0 };
+								lease = { count: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs };
+							}
+							if (caps.has(HELLO_OK_CAP)) {
+								sendControlT(ws, helloOkFrame({
+									t: wallEpoch(), lease, ingress: caps.has(WIRE_INGRESS_CAP),
+									liveness: caps.has(LIVENESS_CAP), noSeq: caps.has(WIRE_NO_SEQ_CAP)
+								}));
+								return;
+							}
+							if (lease) {
 								sendControlT(ws, '{"type":"lease-ok"}');
-								sendControlT(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs));
+								sendControlT(ws, leaseGrantFrame(lease.count, lease.ttlMs));
 							}
-							// Opt-in confirm for binary ingress (mirror of lease-ok).
-							if (caps.has(WIRE_INGRESS_CAP)) {
-								sendControlT(ws, ingressOkFrame());
-							}
+							if (caps.has(WIRE_INGRESS_CAP)) sendControlT(ws, ingressOkFrame());
 							if (caps.has(LIVENESS_CAP)) sendControlT(ws, LIVENESS_FRAME);
 							return;
 						}

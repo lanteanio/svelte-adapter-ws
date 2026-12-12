@@ -23,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data across hooks. `TestWebSocketHandler` and `TestConnectionPlatform`
   distinguish connection callbacks from worker callbacks.
 
+- Binary wire frames omit a zero sequence only after `wire.noseq:1`
+  negotiation. Shared frames retain it until every connection opts in.
+  `hello-ok` confirms ingress support with `noSeq: true`, and
+  `binaryFrameChargeBytes` accepts an optional third argument for short
+  frames. Private topic IDs are even and shared IDs are odd.
+
 - Subscribe hooks expose the original wire topic through `ctx.wireTopic`
   or aligned `ctx.wireTopics` when prefix authorization rewrites topics.
   Unsubscribe hooks receive the wire topic. Programmatic subscriptions

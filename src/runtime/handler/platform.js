@@ -44,7 +44,7 @@ import { deliveryAuthorization, deliveryAuthorizationArmed } from './delivery-au
 import { requestSendFailureDetail } from '../utils/request-outcome.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
 import { validateMetricsRegistry } from '../utils/metrics.js';
-import { buildBinaryFrame } from '../wire.js';
+import { WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame } from '../wire.js';
 import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, envelopePrefixCacheVersion, hasRetiredRelaySequence, maxSeenSeq, originStreams, pressureListeners, pressureSnapshot, publishRateListeners, recordOriginStream, recordSeen, recordStampedSeen, relayAttach, resumeBuffers, sharedTopics, streamTracking, subscribeAuth, topicSeqs, wsConnections, wsWrappers } from './state.js';
 import { envelopePrefix } from './envelope-cache.js';
 import { cohortTopics, joinSharedCohort, leaveSharedCohort } from './cohort.js';
@@ -841,6 +841,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 				sharedTopics.set(topic, wire.capability);
 			}
 			const { bin, json } = cohortTopics(topic);
+			const cohortNoSeq = (seq ?? 0) === 0 && capCounts.count(WIRE_NO_SEQ_CAP) >= wsConnections.size;
 			// The one egress charge for this logical publish, split by
 			// cohort: the binary cohort is charged its 0x03 frame, everyone
 			// else the envelope. The binary-cohort size is the shared wire-id
@@ -849,7 +850,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 			if (!isRelay) {
 				const binCount = Math.min(sharedWireIdRefs(topic), recipients);
 				chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length,
-					binaryFrameChargeBytes(payload.length, seq ?? 0) * binCount + chargeableBytes(envelope, recipients - binCount));
+					binaryFrameChargeBytes(payload.length, seq ?? 0, cohortNoSeq) * binCount + chargeableBytes(envelope, recipients - binCount));
 			}
 			// The binary cohort exists only if a capable client joined it (its
 			// announce succeeded); otherwise this shared topic currently has
@@ -876,7 +877,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 			// one that answers a different question from the rest.
 			let binSent = false;
 			if (id !== undefined) {
-				const walkedBin = fanOutCohort(bin, buildBinaryFrame(wire.schemaVersion, id, seq ?? 0, payload), true, compress, topic);
+				const walkedBin = fanOutCohort(bin, buildBinaryFrame(cohortNoSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion, id, seq ?? 0, payload), true, compress, topic);
 				binSent = (walkedBin & FANOUT_SENT) !== 0;
 				counters.publishOutcomeHook?.((walkedBin & FANOUT_REACHED) !== 0);
 			}
@@ -902,7 +903,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 		// charge O(1)); a declined frame delivers the envelope everywhere.
 		if (!isRelay) {
 			const wireBytes = payload != null
-				? binaryFrameChargeBytes(payload.length, seq ?? 0) * recipients
+				? binaryFrameChargeBytes(payload.length, seq ?? 0, (seq ?? 0) === 0 && capCounts.count(WIRE_NO_SEQ_CAP) >= wsConnections.size) * recipients
 				: chargeableBytes(envelope, recipients);
 			chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, wireBytes);
 		}
@@ -1023,8 +1024,10 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 					continue;
 				}
 				if (sharedFrameById === null) sharedFrameById = new Map();
-				let frame = sharedFrameById.get(id);
-				if (!frame) { frame = buildBinaryFrame(wire.schemaVersion, id, seqOnWire, sharedPayload); sharedFrameById.set(id, frame); }
+				const noSeq = seqOnWire === 0 && caps.has(WIRE_NO_SEQ_CAP);
+				const key = noSeq ? -id : id;
+				let frame = sharedFrameById.get(key);
+				if (!frame) { frame = buildBinaryFrame(noSeq ? wire.schemaVersion | WIRE_FLAG_NO_SEQ : wire.schemaVersion, id, seqOnWire, sharedPayload); sharedFrameById.set(key, frame); }
 				// A dropped shared frame needs no poisoning: the payload was
 				// encoded against no per-connection state, so the client's
 				// decoder stays in sync and the next frame is independent.
@@ -1056,7 +1059,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 			}
 			let result;
 			try {
-				result = deliveryAuthorization.send(facade, buildBinaryFrame(sv, id, seqOnWire, payload), true, compress, topic);
+				result = deliveryAuthorization.send(facade, buildBinaryFrame(caps.has(WIRE_NO_SEQ_CAP) ? sv | WIRE_FLAG_NO_SEQ : sv, id, seqOnWire, payload), true, compress, topic);
 			} catch {
 				counters.closedWsAborts++;
 				continue;
@@ -1809,7 +1812,7 @@ export const platform = {
 			}
 			// The frame slot carries 0 for "no seq", which is the wire's own
 			// spelling for absent - not a stamped zero.
-			const frame = buildBinaryFrame(schemaVersion, id, seq == null ? 0 : seq, payload);
+			const frame = buildBinaryFrame(caps.has(WIRE_NO_SEQ_CAP) ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion, id, seq == null ? 0 : seq, payload);
 			let result;
 			try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; return 2; }
 			if (result !== 2) bumpOut(ud, frame);
@@ -2289,7 +2292,8 @@ export const platform = {
 			// away before the frame it can encode is ever built.
 			const datas = new Array(count);
 			for (let i = 0; i < count; i++) datas[i] = entries[i].data;
-			const schemaVersion = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
+			const version = typeof state.schemaVersion === 'number' ? state.schemaVersion : wire.schemaVersion;
+			const schemaVersion = caps.has(WIRE_NO_SEQ_CAP) ? version | WIRE_FLAG_NO_SEQ : version;
 			const payload = wire.encode(event + '-batch', { updates: datas }, state);
 			if (payload == null) {
 				// The codec declined the batch (older codec, unrepresentable entry):

@@ -715,9 +715,12 @@ export function normalizeEgressOptions(input) {
  *
  * @param {number} payloadLength
  * @param {number} seq - the on-wire seq (0 when unstamped)
+ * @param {boolean} [noSeq] - the frame omits a zero seq (`WIRE_FLAG_NO_SEQ`),
+ *   which only a recipient that negotiated `wire.noseq:1` is sent
  * @returns {number}
  */
-export function binaryFrameChargeBytes(payloadLength, seq) {
+export function binaryFrameChargeBytes(payloadLength, seq, noSeq = false) {
+	if (seq === 0 && noSeq) return 3 + payloadLength;
 	let seqLen = 1;
 	let v = seq;
 	while (v > 0x7f) {

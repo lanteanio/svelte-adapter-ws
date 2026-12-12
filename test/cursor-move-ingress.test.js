@@ -27,7 +27,7 @@ import {
 	dispatchIngressFrame,
 	_resetIngressRegistry
 } from '../src/runtime/handler/ingress.js';
-import { buildBinaryFrame, parseBinaryFrame } from '../src/runtime/wire.js';
+import { buildBinaryFrame, parseBinaryFrame, WIRE_FLAG_NO_SEQ } from '../src/runtime/wire.js';
 import { createTestServer } from '../src/testing.js';
 import { createInMemoryApp, createInMemoryUwsHelpers } from '../src/sim.js';
 import { bootViteDev } from './helpers/vite-dev.js';
@@ -901,7 +901,7 @@ describe('cursor client move() end-to-end against createTestServer (binary uplin
 		return { recorded, sockets };
 	}
 
-	it('sends 20-byte binary frames for plain {x,y}, preserves sender echo & exact float64, falls back for extra fields, and re-binds on reconnect', async () => {
+	it('sends 19-byte binary frames for plain {x,y}, preserves sender echo & exact float64, falls back for extra fields, and re-binds on reconnect', async () => {
 		const cursors = createCursor({ throttle: 0, topicThrottle: 0, binary: false, select: (u) => ({ id: u.id }) });
 		const serverSockets = new Set();
 		let n = 0;
@@ -937,7 +937,7 @@ describe('cursor client move() end-to-end against createTestServer (binary uplin
 			await waitUntil(() => recorded.some((f) => !f.binary && f.text.includes('"cursor.move:1"')));
 			await sleep(25);
 
-			// Plain { x, y } move rides a 20-byte 0x03 binary frame, preserving exact float64 and sender echo!
+			// Plain { x, y } move rides a 19-byte 0x03 binary frame, preserving exact float64 and sender echo!
 			const beforeBinary = recorded.length;
 			const exact = { x: 156.25123456789, y: 82.59876543211 };
 			move(room, exact);
@@ -945,9 +945,9 @@ describe('cursor client move() end-to-end against createTestServer (binary uplin
 
 			const binarySent = recorded.slice(beforeBinary).filter((f) => f.binary);
 			expect(binarySent.length).toBeGreaterThanOrEqual(1);
-			expect(binarySent[0].bytes).toBe(20);
+			expect(binarySent[0].bytes).toBe(19);
 			expect(binarySent[0].data[0]).toBe(0x03);
-			expect(binarySent[0].data[1]).toBe(CURSOR_MOVE_SCHEMA_VERSION);
+			expect(binarySent[0].data[1]).toBe(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ);
 			expect(latestMap.size).toBe(1);
 			expect([...latestMap.values()][0].data).toEqual(exact);
 
@@ -986,7 +986,7 @@ describe('cursor client move() end-to-end against createTestServer (binary uplin
 
 			const postBinary = recorded.slice(beforePostReconnect).filter((f) => f.binary);
 			expect(postBinary.length).toBeGreaterThanOrEqual(1);
-			expect(postBinary[0].bytes).toBe(20);
+			expect(postBinary[0].bytes).toBe(19);
 			expect(postBinary[0].data[0]).toBe(0x03);
 		} finally {
 			unsub();
@@ -1162,7 +1162,7 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		flushRaf();
 		const recycledMove = sock1.sent.slice(afterReplace);
 		expect(recycledMove).toHaveLength(1);
-		expect(parseBinaryFrame(recycledMove[0])).toMatchObject({ topicId: binds[0].id, seq: 2 });
+		expect(parseBinaryFrame(recycledMove[0])).toMatchObject({ topicId: binds[0].id, seq: 0 });
 
 		// Closing and opening a brand-new connection gets a fresh bounded table (no leaked bindings).
 		activeConn.close();
@@ -1226,6 +1226,38 @@ describe('cursor client move() fallback, bounded binding cap, and backpressure (
 		expect(resumed).toHaveLength(1);
 		expect(resumed[0]).toBeInstanceOf(Uint8Array);
 		expect(resumed[0].byteLength).toBe(20);
+	});
+
+	it.each([
+		['a hello-ok that answers wire.noseq:1', { noSeq: true }, 19, CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ],
+		['a hello-ok without noSeq, as a server that predates the short layout sends', {}, 20, CURSOR_MOVE_SCHEMA_VERSION]
+	])('omits the zero seq on ingress only after %s', async (_label, fields, bytes, versionByte) => {
+		const { flushRaf } = setupMockEnv();
+		const { connect } = await import('../src/client.js');
+		const { move } = await import('../src/plugins/cursor/client.js');
+
+		activeConn = connect({ url: 'ws://app.test/ws' });
+		await sleep(10);
+		const sock = MockIngressSocket.last;
+		const hello = JSON.parse(sock.sent.find((f) => typeof f === 'string' && f.includes('"hello"')));
+		expect(hello.caps).toContain('wire.noseq:1');
+		sock.receive({ type: 'hello-ok', t: 1, unsubscribeBatch: true, ingress: true, ...fields });
+
+		move('noseq-room', { x: 1, y: 2 });
+		const bind = sock.sent
+			.filter((f) => typeof f === 'string')
+			.map((m) => JSON.parse(m))
+			.find((m) => m.type === 'ingress-bind' && m.kind === CURSOR_MOVE_INGRESS_KIND);
+		sock.receive({ type: 'ingress-bound', id: bind.id });
+		flushRaf();
+		const before = sock.sent.length;
+		move('noseq-room', { x: 3, y: 4 });
+		flushRaf();
+		const [frame] = sock.sent.slice(before);
+		expect(frame).toBeInstanceOf(Uint8Array);
+		expect(frame.byteLength).toBe(bytes);
+		expect(frame[1]).toBe(versionByte);
+		expect(parseBinaryFrame(frame)).toMatchObject({ topicId: bind.id, seq: 0 });
 	});
 });
 
