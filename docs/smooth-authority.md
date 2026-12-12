@@ -41,6 +41,7 @@ const codec = createSmoothWireCodec();
 // behind the reserved smooth prefix - the same topic the client's tap binds.
 const wireTopic = SMOOTH_TOPIC_PREFIX + room;
 function runTick() {
+  if (!codec) throw new Error("This tick requires a binary codec");
   let result;
   let failure;
   try {
