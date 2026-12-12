@@ -99,7 +99,7 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 	// "there is no socket any more": only the first is worth signalling to, and
 	// only the second must stop us calling end() on a corpse.
 	let gone = false;
-	/** @param {string} payload @param {boolean} compress @returns {boolean} */
+	/** @param {string} payload @param {boolean} compress @param {'control' | 'message'} kind @param {{ onDrop: () => void } | null} receipt @returns {boolean} */
 	// The truncation marker carries no application data: it rides the control
 	// lane, never checked, still ordered behind any held frame.
 	const deliver = (payload, compress, kind, receipt) => {

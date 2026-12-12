@@ -94,10 +94,20 @@ describe('delivery authorization fan-out scopes', () => {
 			import { deliveryAuthorizationArmed } from './delivery-authorization.js';
 			export function fanOut(sockets, frame) {
 				if (!deliveryAuthorizationArmed) {
-					for (const ws of sockets) deliveryAuthorization.send(ws, frame);
+					for (const ws of sockets) {
+						deliveryAuthorizationArmed ? deliveryAuthorization.send(ws, frame) : ws.send(frame);
+					}
 				}
 			}`;
 		expect(one(direct)).toEqual([]);
+		const dispatch = 'deliveryAuthorizationArmed ? deliveryAuthorization.send(ws, frame) : ws.send(frame)';
+		for (const broken of [
+			'deliveryAuthorization.send(ws, frame)',
+			'ws.send(frame)',
+			'ws.send(frame); ' + dispatch,
+			'ready ? deliveryAuthorization.send(ws, frame) : ws.send(frame)',
+			'deliveryAuthorizationArmed ? ws.send(frame) : deliveryAuthorization.send(ws, frame)'
+		]) expect(one(direct.replace(dispatch, broken))).toContain('src/fixture.js:fanOut:loop');
 		expect(one(direct.replace('!deliveryAuthorizationArmed', 'deliveryAuthorizationArmed')))
 			.toEqual(['src/fixture.js:fanOut:loop']);
 	});

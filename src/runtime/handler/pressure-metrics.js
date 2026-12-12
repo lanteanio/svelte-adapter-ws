@@ -1,4 +1,3 @@
-import { deliveryAuthorization } from './delivery-authorization.js';
 import { computePressureReason, computeTopPublishers, applyCapacityReason, WS_STATS, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from '../utils.js';
 import { foldConnectionBackpressure, takeBackpressureDropWindow, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES } from '../utils/backpressure.js';
 import { DEFAULT_GRANT, leaseGrantSize, samplePressureValue } from '../wire.js';
@@ -10,6 +9,7 @@ import { counters, wsConnections, topicSeqs, topicPublishStats, pressureSnapshot
 import { closeHookRegistered } from './config.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
+import { deliveryAuthorization } from './delivery-authorization.js';
 
 // Kernel pressure sources (PSI + cgroup CPU quota), sampled on the same 1 Hz
 // tick as the process-local counters. Probes once; on hosts without the
@@ -198,7 +198,7 @@ function samplePressure(thresholds) {
 	// gauge). The fold is zero-alloc and unit-tested in isolation.
 	const { maxBufferedBytes, backpressuredConnections } = foldConnectionBackpressure(
 		wsConnections, BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES,
-		deliveryAuthorization.pendingBytes
+		deliveryAuthorization.armed ? deliveryAuthorization.pendingBytes : null
 	);
 	// The facade reports every frame it sheds through `onDrop`. Close that exact event
 	// window independently of the bounded queue-depth walk above: a queue can

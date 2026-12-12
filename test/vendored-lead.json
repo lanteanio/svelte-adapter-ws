@@ -177,7 +177,7 @@
 		"src/runtime/handler/wire-state.js": "7ceb53c7",
 		"src/runtime/handler/control-egress.js": "4c734f15065f",
 		"test/wire-id-retirement-real.test.js": "7ceb53c7",
-		"src/runtime/utils/backpressure.js": "24e92e6",
+		"src/runtime/utils/backpressure.js": "b094e676",
 		"test/coalesced-drain-real.test.js": "6c8290a",
 		"test/fixture/src/hooks.ws.js": "a5f15c5e80f0",
 		"test/fixture/src/coalesced-probe.js": "24e92e6",
@@ -467,6 +467,8 @@
 		"test/fixture/src/hooks.ws.client-address.js": "41f03f33",
 		"test/control-message-boundary-real.test.js": "7ceb53c7",
 		"test/clock-sync-ntp.test.js": "7ceb53c7",
-		"test/fixture/src/hooks.ws.control-boundary.js": "7ceb53c7"
+		"test/fixture/src/hooks.ws.control-boundary.js": "7ceb53c7",
+		"src/runtime/handler/pressure-metrics.js": "b094e676",
+		"src/runtime/handler/resume-buffer.js": "9050f59f"
 	}
 }

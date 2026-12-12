@@ -530,7 +530,26 @@ export function auditDeliveryScopes(modules) {
 				const called = member && grand?.type === 'CallExpression' && grand.callee === parent;
 				if (!declared && !(member && (called || !GATE_METHODS.has(parent.property.name)))) report('alias');
 			}
-			if (isLoop(node) && !insideScope(here) && !isUnarmedLoop(file, ancestors)) {
+			if (isLoop(node) && !insideScope(here) && isUnarmedLoop(file, ancestors)) {
+				// A send can install a policy synchronously. Inspect every dispatch
+				// inside the loop, even if a change removes the gate call entirely.
+				let unsafe = false;
+				walk(node.body, (call, parents) => {
+					if (call.type !== 'CallExpression' || call.callee.type !== 'MemberExpression') return;
+					const name = call.callee.property.name ?? call.callee.property.value;
+					if (name !== 'send' && !reachingCall(file, call)) return;
+					const choice = parents.at(-1);
+					if (choice?.type !== 'ConditionalExpression' ||
+						choice.test.type !== 'Identifier' || choice.test.name !== 'deliveryAuthorizationArmed' ||
+						choice.consequent.callee?.object?.name !== GATE_NAME ||
+						choice.consequent.callee?.property?.name !== 'send' ||
+						choice.alternate.callee?.property?.name !== 'send' ||
+						choice.alternate.callee.object.type !== 'Identifier' ||
+						choice.consequent.arguments[0]?.name !== choice.alternate.callee.object.name ||
+						choice.alternate.callee.object.name === GATE_NAME) unsafe = true;
+				});
+				if (unsafe) report('loop');
+			} else if (isLoop(node) && !insideScope(here)) {
 				let reaches = false;
 				walk(node.body, (inner, innerAncestors) => {
 					if (reaches) return;
