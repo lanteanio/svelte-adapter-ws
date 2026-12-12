@@ -6,6 +6,11 @@
 with `404 File Not Found`. A GET includes an HTML body. Without an
 admission limit, a plain GET to the WebSocket path uses the same answer.
 
+Use `createTestServer<{ userId: string }>()` to type the data returned by
+`upgrade` and read by `ws.getUserData()`. Connection hooks have a request ID.
+The test server has no pressure sampler. Use `TEST_PLATFORM_CONTRACT`
+when [validating its platform](./platform-contract.md).
+
 ## Delivery queue simulation
 
 `svelte-adapter-ws/sim` exposes the deterministic delivery queue model

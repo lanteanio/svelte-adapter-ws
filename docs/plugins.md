@@ -190,6 +190,14 @@ remain the caller's responsibility. Higher-level consumers must forward the
 same setting to each authoritative owner, including cluster relay owners. The
 option requires no wire-format or dependency change.
 
+## Binary delivery and egress
+
+For binary egress accounting, `binaryFrameChargeBytes(length, seq)` includes
+the full header. Pass `true` as its third argument only when the receiving
+peer negotiated `wire.noseq:1` and the frame omits its zero sequence.
+Wrap `batch` and `publishBatched` separately to intercept those calls.
+Replacing `platform.publish` alone only intercepts direct calls.
+
 ## Smooth drain failures
 
 Callback failures throw `SmoothDrainError` with code `SMOOTH_DRAIN_FAILED`,

@@ -58,6 +58,12 @@ The registry contract is four methods, two of them optional:
 | `histogram(name, help, options?)`  | no       | `{ observe(labels?, value?) }`. Takes an **options object** - `{ labelNames, buckets }` - not a positional `labelNames`, because a registry that cannot be told which buckets to use silently falls back to its own.                                                                                                                                   |
 | `serialize()`                      | no       | Prometheus text exposition. Any route that renders `platform.metrics` itself needs it, and that is always one worker's view; `platform.metricsSnapshot()` is built from mirrored values and never calls it.                                                                                                                   |
 
+Check `platform.pressure.stale` before using a sample as a fresh reading.
+On a transient memory or kernel read error, the sampler retains the last
+usable readings and reports `ADAPTER-ERR-PRESSURE-SAMPLE` at most once per
+minute for each failing phase. PSI and CPU throttling follow the service
+cgroup. A missing source stays absent.
+
 The `heap_used_ratio` sample is unavailable when neither an engine ceiling nor a
 finite cgroup limit is known. Pressure decisions use zero then: the `MEMORY` reason
 stays silent, the memory contribution to pressure is zero, and send-gate windows do
