@@ -269,7 +269,7 @@
 		"test/client-resolve-url.test.js": "b77fecc9d7e6",
 		"test/client-resolve-url-real.test.js": "b77fecc9d7e6",
 		"test/client-resilience.test.js": "71f8c462",
-		"test/client-resilience-real.test.js": "de817a0c",
+		"test/client-resilience-real.test.js": "7ceb53c7",
 		"test/client-bfcache-real.test.js": "71f8c462",
 		"test/fixture/src/hooks.ws.pagecache.js": "71f8c462",
 		"test-vectors/frames.json": "7ceb53c7",
@@ -296,7 +296,7 @@
 		"test/relay-marker-authority.test.js": "3df55988372c",
 		"src/runtime/handler/egress-budget.js": "3df55988372c",
 		"src/runtime/sim-cluster.js": "3df55988372c",
-		"src/runtime/handler/liveness.js": "71f8c462",
+		"src/runtime/handler/liveness.js": "7ceb53c7",
 		"test/client-bundles.test.js": "3df55988372c",
 		"src/runtime/wire-value.js": "7ceb53c7",
 		"src/runtime/keydict.js": "7ceb53c7",
@@ -464,6 +464,9 @@
 		"test/cluster-posture-timer-unref.test.js": "ccc25307",
 		"test/client-address-real.test.js": "3781a4bd",
 		"test/fixture/src/routes/client-address/+server.js": "41f03f33",
-		"test/fixture/src/hooks.ws.client-address.js": "41f03f33"
+		"test/fixture/src/hooks.ws.client-address.js": "41f03f33",
+		"test/control-message-boundary-real.test.js": "7ceb53c7",
+		"test/clock-sync-ntp.test.js": "7ceb53c7",
+		"test/fixture/src/hooks.ws.control-boundary.js": "7ceb53c7"
 	}
 }

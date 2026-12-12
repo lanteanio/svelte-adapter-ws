@@ -102,9 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `4401` close. The client also reports revocations and source gaps through
   its connection and topic stores.
 - Clients that negotiate `liveness:1` can detect a quiet connection whose
-  network path has failed and reconnect with resume. The exact
-  `{"type":"liveness"}` probe from a negotiated client receives a framework
-  reply. Other liveness-shaped messages still reach the application hook.
+  network path has failed and reconnect with resume. Negotiated probes
+  support additive fields, JSON clock samples and binary clock pings.
+  Unnegotiated probes still reach the application hook. Only text starting
+  with the exact `{"type":` prefix enters the control parser.
   The client closes with code 1000 on `pagehide` and reconnects with resume on
   `pageshow` or when the page first becomes visible again.
 - `svelte-adapter-ws/connection` exports `LEAVE_CLOSE_CODE`,

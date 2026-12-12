@@ -83,7 +83,7 @@ export const CONTROL_GONE = 2;
  * more than it saves.
  *
  * @param {import('uWebSockets.js').WebSocket<any>} ws
- * @param {string} payload
+ * @param {string | Uint8Array} payload
  * @param {{ onDrop: () => void } | null} [receipt]
  * @returns {0 | 1 | 2} CONTROL_DELIVERED, CONTROL_REFUSED or CONTROL_GONE
  */
@@ -93,7 +93,7 @@ export function sendControl(ws, payload, receipt = null) {
 		return CONTROL_GONE;
 	}
 	let result;
-	try { result = deliveryAuthorization.control(ws, payload, false, receipt); }
+	try { result = deliveryAuthorization.control(ws, payload, false, receipt, typeof payload !== 'string'); }
 	catch {
 		counters.closedWsAborts++;
 		return CONTROL_GONE;

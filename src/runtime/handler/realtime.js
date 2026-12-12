@@ -26,7 +26,7 @@ import {
 } from '../utils/ws-symbols.js';
 import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../utils/caps.js';
 import { LEAVE_CLOSE_CODE } from '../utils/close-contract.js';
-import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './liveness.js';
+import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply } from './liveness.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
 import {
 	carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook,
@@ -55,7 +55,7 @@ import { addressScope } from '../utils/address.js';
 import { activeTraceContext, extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
 import { resolveRequestId } from '../utils/request-id.js';
 import {
-	createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork, messageOverloadedFrame
+	containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork, messageOverloadedFrame
 } from '../utils/message-admission.js';
 import {
 	createUpgradeAdmission, negotiateRejection, isCursorLaneUpgrade, resolveWaitingRoom,
@@ -73,7 +73,7 @@ import { waitingRoomRenderer } from '../waiting-room-renderer-bridge.js';
 import { parseCookies, createCookies } from '../cookies.js';
 import {
 	createLeaseState, leaseGrantFrame, leaseReportedSaturation,
-	controlFrameTooLargeFrame, DEFAULT_GRANT
+	controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT
 } from '../wire.js';
 import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, setIntervalTimer, clearIntervalTimer, clearTimer } from '../runtime.js';
 import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diagnostic.js';
@@ -1850,7 +1850,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 			() => observeWsMessage(kind, 'ok', messages, duration, startedAt),
 			(err) => {
 				observeWsMessage(kind, 'error', messages, duration, startedAt);
-				console.error('[svelte-adapter-ws] message handling failed:', err);
+				containMessageWorkFailure(facade, err);
 			}
 		);
 	});
@@ -1923,6 +1923,11 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 	// Binary ingress (client-to-server 0x03): an ingress-capable connection's
 	// id-addressed binary frames decode and route ahead of the JSON control
 	// block and the app hook. Only an actual 0x03 frame pays the cap lookup.
+	if (isBinary && buf[0] === WIRE_CLOCK_SYNC_TAG && userData[WS_CAPS]?.has(LIVENESS_CAP)) {
+		const reply = clockReply(buf);
+		if (reply) sendControl(facade, reply);
+		return;
+	}
 	if (isBinary && buf[0] === 0x03) {
 		const icaps = userData[WS_CAPS];
 		if (icaps !== undefined && icaps.has(WIRE_INGRESS_CAP)) {
@@ -1933,7 +1938,7 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 
 	// Oversized control-shaped frame: reject explicitly instead of a silent
 	// fall-through.
-	if (!isBinary && buf.byteLength >= 8192 && buf[3] === 0x79 /* 'y' in {"type" */) {
+	if (!isBinary && buf.byteLength >= 8192 && isControlFramePrefix(buf)) {
 		// Charged and counted like every other control-demux send
 		// (welcome, lease-ok, resumed, ingress-ok, subscribe-denied). An
 		// error frame is outbound traffic like any other: a close hook's
@@ -1946,7 +1951,7 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 
 	/** @type {any} */
 	let msg;
-	if (!isBinary && buf.byteLength < 8192 && buf[3] === 0x79) {
+	if (!isBinary && buf.byteLength < 8192 && isControlFramePrefix(buf)) {
 		/** @type {any} */
 		let parsed;
 		try {
@@ -2046,7 +2051,7 @@ async function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				return;
 			}
 			if (msg.type === 'liveness' && isLivenessProbe(buf, userData[WS_CAPS])) {
-				sendControl(facade, LIVENESS_FRAME);
+				sendControl(facade, livenessReply(msg));
 				return;
 			}
 			if (msg.type === 'reply' && (typeof msg.ref === 'number' || typeof msg.ref === 'string')) {
@@ -2124,7 +2129,7 @@ function sendSubscribed(facade, topic, ref) {
 /** @param {any} facade @param {string} topic @param {number | string | null} ref @param {string} reason */
 function sendDenied(facade, topic, ref, reason) {
 	if (ref === null) return;
-	sendControl(facade, JSON.stringify({ type: 'subscribe-denied', topic, ref, reason }));
+	sendControl(facade, JSON.stringify({ type: 'subscribe-denied', topic: typeof topic === 'string' ? topic : '', ref, reason }));
 }
 
 /** @param {unknown} ref @returns {ref is number | string} */

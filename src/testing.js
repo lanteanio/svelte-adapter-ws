@@ -18,7 +18,7 @@ import { guardSocketTopics } from './runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization } from './runtime/utils/delivery-authorization.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
-import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
+import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply } from './runtime/handler/liveness.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
@@ -31,7 +31,7 @@ import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { binaryOnly, lateWireEnvelope, wantsEpoch, wireEnvelope, wireFrame } from './runtime/handler/wire-envelope.js';
 import { REPLAY_GENERATION_CAP, withEnvelopeEpoch, readPublishEpoch, resolvePublishEpoch } from './runtime/replay-generation.js';
-import { buildBinaryGenerationFrame, isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, HELLO_OK_CAP, helloOkFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
+import { buildBinaryGenerationFrame, isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, HELLO_OK_CAP, helloOkFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './runtime/handler/relay-wire-encoding.js';
 import { admitSharedTopic } from './runtime/handler/shared-topic-admission.js';
 import { createSharedTopicsFullReporter, createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
@@ -43,7 +43,7 @@ import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, i
 import { registerGameIngress, relayClientGame, prepareGamePublish, encodeGameCompact, GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, gameRoomUsesJson, markGameRoomJson, gameAnnouncementReceipt, gameDeliveryReceipt } from './runtime/handler/game-ingress.js';
 import { createResumeEgress } from './runtime/handler/resume-egress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
-import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
+import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
 import { installAttribution } from './runtime/utils/attribution.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
@@ -733,7 +733,7 @@ function createNodeApp(host) {
 				: Array.isArray(raw) ? Buffer.concat(raw) : Buffer.from(raw);
 			const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 			Promise.resolve(behavior.message?.(wrapper, ab, !!isBinary)).catch((err) => {
-				console.error('[svelte-adapter-ws/runtime.testing] message handling failed:', err);
+				containMessageWorkFailure(wrapper, err);
 			});
 		});
 
@@ -1441,7 +1441,7 @@ export async function createTestServer(options = {}) {
 	/** @param {any} ws @param {string} topic @param {number | string | null} ref @param {string} reason */
 	function sendDeniedT(ws, topic, ref, reason) {
 		if (ref === null) return;
-		const payload = JSON.stringify({ type: 'subscribe-denied', topic, ref, reason });
+		const payload = JSON.stringify({ type: 'subscribe-denied', topic: typeof topic === 'string' ? topic : '', ref, reason });
 		sendControlT(ws, payload);
 	}
 
@@ -1623,7 +1623,7 @@ export async function createTestServer(options = {}) {
 	const chaos = createChaosState();
 
 	function sendDeliveryT(ws, payload, kind, cache, receipt) {
-		if (kind === 'control') return deliveryAuthorization.control(ws, payload, false, receipt);
+		if (kind === 'control') return deliveryAuthorization.control(ws, payload, false, receipt, typeof payload !== 'string');
 		if (kind === 'replaceable') return deliveryAuthorization.sendReplaceable(ws, payload);
 		return deliveryAuthorization.send(ws, payload, false, false, null, cache, receipt);
 	}
@@ -4418,6 +4418,11 @@ export async function createTestServer(options = {}) {
 			// handler: an ingress-capable connection's id-addressed binary frames
 			// decode and route here ahead of the JSON control block and the app
 			// hook. Only an actual 0x03 frame pays the cap lookup.
+			if (isBinary && new Uint8Array(message)[0] === WIRE_CLOCK_SYNC_TAG && ws.getUserData()[WS_CAPS]?.has(LIVENESS_CAP)) {
+				const reply = clockReply(new Uint8Array(message));
+				if (reply) sendControlT(ws, reply);
+				return;
+			}
 			if (isBinary && new Uint8Array(message)[0] === 0x03) {
 				const iud = ws.getUserData();
 				const icaps = iud[WS_CAPS];
@@ -4429,7 +4434,7 @@ export async function createTestServer(options = {}) {
 			// Oversized control-shaped frame: reject explicitly instead of a
 			// silent fall-through. Mirrors handler.js + vite.js.
 			if (!isBinary && message.byteLength >= 8192 &&
-				new Uint8Array(message)[3] === 0x79 /* 'y' in {"type" */) {
+				isControlFramePrefix(new Uint8Array(message))) {
 				// Count the reject bytes into the connection's outbound total, matching
 				// handler.js so the mock and the real handler agree on a close hook's
 				// byte accounting.
@@ -4449,14 +4454,13 @@ export async function createTestServer(options = {}) {
 			let msg;
 			if (!isBinary && message.byteLength < 8192) {
 				const bytes = new Uint8Array(message);
-				if (bytes[3] === 0x79) {
+				if (isControlFramePrefix(bytes)) {
 					try {
 						msg = JSON.parse(Buffer.from(message).toString());
-						// Reject null / primitives / arrays so `msg` only reaches
-						// the user handler as a {type,...} object envelope. Throw
-						// to the catch (which clears `msg`) for a unified fall-
-						// through path with parse failures.
-						if (!carriesPreParsedEnvelope(msg)) throw 0;
+					} catch { msg = undefined; }
+					if (!carriesPreParsedEnvelope(msg)) msg = undefined;
+					// A control callback that throws must never redeliver the frame as application data.
+					if (msg !== undefined) {
 						if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
 							const ref = hasRefT(msg.ref) ? msg.ref : null;
 							// A recovery a whole-session resume frame deferred to this topic is taken
@@ -4740,7 +4744,7 @@ export async function createTestServer(options = {}) {
 							return;
 						}
 						if (msg.type === 'liveness' && isLivenessProbe(message, ws.getUserData()[WS_CAPS])) {
-							sendControlT(ws, LIVENESS_FRAME);
+							sendControlT(ws, livenessReply(msg));
 							return;
 						}
 						if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {
@@ -5092,12 +5096,6 @@ export async function createTestServer(options = {}) {
 							await runAdmittedMessageWork(messageAdmission, ws, { msg, platform, data: message }, runGameApplicationWorkT, rejectApplicationMessageT);
 							return;
 						}
-					} catch {
-						// Not JSON, not an object envelope, or a known control
-						// type that threw inside its handler. Clear `msg` so the
-						// fall-through delegation sees `msg: undefined` (raw
-						// bytes only).
-						msg = undefined;
 					}
 				}
 			}

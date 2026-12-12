@@ -69,7 +69,9 @@ describe.each([
 			ws.off('message', rememberReply);
 			expect(helloReplies).toEqual(['lease-ok', 'lease', 'ingress-ok', 'liveness']);
 			expect(await exchange(PROBE)).toBe(PROBE);
-			expect(JSON.parse(await exchange(APP_FRAME))).toEqual({ received: APP_FRAME });
+			expect(await exchange(APP_FRAME)).toBe(PROBE);
+			const other = '{"type":"application","value":1}';
+			expect(JSON.parse(await exchange(other))).toEqual({ received: other });
 			ws.send('{"type":"hello","caps":[]}');
 			expect(JSON.parse(await exchange(PROBE))).toEqual({ received: PROBE });
 		} finally {

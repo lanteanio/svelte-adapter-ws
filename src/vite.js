@@ -9,7 +9,7 @@ import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-pat
 import { NO_SAMPLER_PUBLISH_RATE } from './runtime/utils/pressure.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
-import { HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
+import { HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -23,7 +23,7 @@ import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayl
 import { observeWsDrain } from './runtime/handler/ws-drain-observer.js';
 import { createResumeEgress } from './runtime/handler/resume-egress.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
-import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
+import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply } from './runtime/handler/liveness.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import {
 	assertWireSubscribeAuthorization,
@@ -558,7 +558,7 @@ export default function uws(options = {}) {
 
 	function deliverControlV(recipient, payload, receipt = null) {
 		if (!recipient) return 2;
-		try { return deliveryAuthorization.control(recipient, payload, false, receipt); }
+		try { return deliveryAuthorization.control(recipient, payload, false, receipt, typeof payload !== 'string'); }
 		catch { closedWsAbortsV++; return 2; }
 	}
 
@@ -2169,7 +2169,7 @@ export default function uws(options = {}) {
 	 */
 	function sendDenied(ws, topic, ref, reason) {
 		if (ref === null) return;
-		sendControlV(ws, JSON.stringify({ type: 'subscribe-denied', topic, ref, reason }));
+		sendControlV(ws, JSON.stringify({ type: 'subscribe-denied', topic: typeof topic === 'string' ? topic : '', ref, reason }));
 	}
 
 	/**
@@ -3566,6 +3566,11 @@ export default function uws(options = {}) {
 					// handler: an ingress-capable connection's id-addressed binary
 					// frames decode and route here ahead of the JSON control block
 					// and the app hook. Only an actual 0x03 frame pays the cap lookup.
+					if (isBinary && buf[0] === WIRE_CLOCK_SYNC_TAG && userData[WS_CAPS]?.has(LIVENESS_CAP)) {
+						const reply = clockReply(buf);
+						if (reply) sendControlV(ws, reply);
+						return;
+					}
 					if (isBinary && buf[0] === 0x03) {
 						const icaps = userData[WS_CAPS];
 						if (icaps !== undefined && icaps.has(WIRE_INGRESS_CAP)) {
@@ -3576,7 +3581,7 @@ export default function uws(options = {}) {
 
 					// Oversized control-shaped frame: reject explicitly instead of a
 					// silent fall-through. Mirrors handler.js + the lead adapter's testing.js.
-					if (!isBinary && buf.byteLength >= 8192 && buf[3] === 0x79 /* 'y' in {"type" */) {
+					if (!isBinary && buf.byteLength >= 8192 && isControlFramePrefix(buf)) {
 						// Count the reject bytes into the connection's outbound total, matching
 						// handler.js so the dev server and the real handler agree on a close
 						// hook's byte accounting.
@@ -3586,8 +3591,7 @@ export default function uws(options = {}) {
 					}
 
 					// Handle subscribe/unsubscribe/subscribe-batch from client store.
-				// Byte-prefix check: {"type" has byte[3]='y' (0x79), user envelopes
-				// {"topic" have byte[3]='o' - skip JSON.parse for non-control messages.
+				// Only the exact control prefix enters the framework parser.
 				// 8192 bytes matches the production handler ceiling and is large
 				// enough for a subscribe-batch with many topics.
 				//
@@ -3600,14 +3604,13 @@ export default function uws(options = {}) {
 				// every frame.
 					/** @type {any} */
 					let msg;
-					if (!isBinary && buf.byteLength < 8192 && buf[3] === 0x79) {
+					if (!isBinary && buf.byteLength < 8192 && isControlFramePrefix(buf)) {
 						try {
 							msg = JSON.parse(buf.toString());
-							// Reject null / primitives / arrays so `msg` only reaches
-							// the user handler as a {type,...} object envelope. Throw
-							// to the catch (which clears `msg`) for a unified fall-
-							// through path with parse failures.
-							if (!carriesPreParsedEnvelope(msg)) throw 0;
+						} catch { msg = undefined; }
+						if (!carriesPreParsedEnvelope(msg)) msg = undefined;
+						// A control callback that throws must never redeliver the frame as application data.
+						if (msg !== undefined) {
 							if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
 								const ref = hasRefValue(msg.ref) ? msg.ref : null;
 								// A recovery a whole-session resume frame deferred to this topic is taken
@@ -3883,7 +3886,7 @@ export default function uws(options = {}) {
 								return;
 							}
 							if (msg.type === 'liveness' && isLivenessProbe(buf, userData[WS_CAPS])) {
-								sendControlV(ws, LIVENESS_FRAME);
+								sendControlV(ws, livenessReply(msg));
 								return;
 							}
 							if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {
@@ -4238,12 +4241,6 @@ export default function uws(options = {}) {
 								await runAdmittedMessageWork(messageAdmission, wrapped, { msg, platform, data: raw }, runGameApplicationWorkV, rejectApplicationMessageV);
 								return;
 							}
-						} catch {
-							// Not JSON, not an object envelope, or a known control
-							// type that threw inside its handler. Clear `msg` so the
-							// fall-through delegation sees `msg: undefined` (raw
-							// bytes only).
-							msg = undefined;
 						}
 					}
 

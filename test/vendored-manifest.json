@@ -786,6 +786,14 @@
 			{
 				"lead": "\t// Only bytes that reached the wire are counted out, matching platform.send:\n\t// a frame refused past the backpressure limit never went anywhere.\n\tif (result === 2) return CONTROL_REFUSED;\n\tbumpOut(ws, payload);\n\treturn CONTROL_DELIVERED;\n}\n\n",
 				"ours": "\t// Only bytes that reached the wire are counted out, matching platform.send:\n\t// a frame refused past the backpressure limit never went anywhere.\n\tif (result === 2) return CONTROL_REFUSED;\n\tbumpOut(ws.getUserData(), payload);\n\treturn CONTROL_DELIVERED;\n}\n\n"
+			},
+			{
+				"lead": "deliveryAuthorization.control(ws, payload, false, receipt)",
+				"ours": "deliveryAuthorization.control(ws, payload, false, receipt, typeof payload !== 'string')"
+			},
+			{
+				"lead": "@param {string} payload\n * @param {{ onDrop:",
+				"ours": "@param {string | Uint8Array} payload\n * @param {{ onDrop:"
 			}
 		]
 	},
@@ -2721,6 +2729,58 @@
 			{
 				"lead": "\n\t\t\t/** @type {typeof import('ws').WebSocketServer} */\n",
 				"ours": "\n\t\t\t// One client, one address, spelled as production reports it. Node\n\t\t\t// prints an IPv4 client of a dual-stack listener as `::ffff:a.b.c.d`\n\t\t\t// where production reports `a.b.c.d`, so the peer address is\n\t\t\t// canonicalized once per connection, on the socket every reader takes\n\t\t\t// it from: SvelteKit's dev `getClientAddress()` answers\n\t\t\t// `req.socket.remoteAddress`, and so do the authenticate and upgrade\n\t\t\t// paths below. A TLS listener hands requests the socket of its\n\t\t\t// `secureConnection` event, not the raw one.\n\t\t\tconst canonicalPeerAddress = (socket) => {\n\t\t\t\tconst address = socket.remoteAddress;\n\t\t\t\tconst canonical = canonicalizeAddress(address);\n\t\t\t\tif (canonical !== address) {\n\t\t\t\t\tObject.defineProperty(socket, 'remoteAddress', { configurable: true, enumerable: true, value: canonical });\n\t\t\t\t}\n\t\t\t};\n\t\t\tserver.httpServer.on('connection', canonicalPeerAddress);\n\t\t\tserver.httpServer.on('secureConnection', canonicalPeerAddress);\n\n\t\t\t/** @type {typeof import('ws').WebSocketServer} */\n"
+			},
+			{
+				"lead": "LIVENESS_FRAME, isLivenessProbe",
+				"ours": "LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply"
+			},
+			{
+				"lead": "controlFrameTooLargeFrame, DEFAULT_GRANT",
+				"ours": "controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT"
+			},
+			{
+				"lead": "if (isBinary && buf[0] === 0x03) {",
+				"ours": "if (isBinary && buf[0] === WIRE_CLOCK_SYNC_TAG && userData[WS_CAPS]?.has(LIVENESS_CAP)) {\n\t\t\t\t\t\tconst reply = clockReply(buf);\n\t\t\t\t\t\tif (reply) sendControlV(ws, reply);\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t\tif (isBinary && buf[0] === 0x03) {"
+			},
+			{
+				"lead": "buf[3] === 0x79 /* 'y' in {\"type\" */",
+				"ours": "isControlFramePrefix(buf)"
+			},
+			{
+				"lead": "buf[3] === 0x79",
+				"ours": "isControlFramePrefix(buf)"
+			},
+			{
+				"lead": "if (msg.type === 'liveness' && isLivenessProbe(buf, userData[WS_CAPS])) {\n\t\t\t\t\t\t\t\tsendControlV(ws, LIVENESS_FRAME);\n\t\t\t\t\t\t\t\t",
+				"ours": "if (msg.type === 'liveness' && isLivenessProbe(buf, userData[WS_CAPS])) {\n\t\t\t\t\t\t\t\tsendControlV(ws, livenessReply(msg));\n\t\t\t\t\t\t\t\t"
+			},
+			{
+				"lead": "deliveryAuthorization.control(recipient, payload, false, receipt)",
+				"ours": "deliveryAuthorization.control(recipient, payload, false, receipt, typeof payload !== 'string')"
+			},
+			{
+				"lead": "// Byte-prefix check: {\"type\" has byte[3]='y' (0x79), user envelopes\n\t\t\t\t// {\"topic\" have byte[3]='o' - skip JSON.parse for non-control messages.",
+				"ours": "// Only the exact control prefix enters the framework parser."
+			},
+			{
+				"lead": "createMessageAdmission, ",
+				"ours": "containMessageWorkFailure, createMessageAdmission, "
+			},
+			{
+				"lead": "type: 'subscribe-denied', topic, ref, reason",
+				"ours": "type: 'subscribe-denied', topic: typeof topic === 'string' ? topic : '', ref, reason"
+			},
+			{
+				"lead": "\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\tmsg = JSON.parse(buf.toString());\n\t\t\t\t\t\t\t// Reject null / primitives / arrays so `msg` only reaches\n\t\t\t\t\t\t\t// the user handler as a {type,...} object envelope. Throw\n\t\t\t\t\t\t\t// to the catch (which clears `msg`) for a unified fall-\n\t\t\t\t\t\t\t// through path with parse failures.\n\t\t\t\t\t\t\tif (!carriesPreParsedEnvelope(msg)) throw 0;\n",
+				"ours": "\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\tmsg = JSON.parse(buf.toString());\n\t\t\t\t\t\t} catch { msg = undefined; }\n\t\t\t\t\t\tif (!carriesPreParsedEnvelope(msg)) msg = undefined;\n\t\t\t\t\t\t// A control callback that throws must never redeliver the frame as application data.\n\t\t\t\t\t\tif (msg !== undefined) {\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t} catch {\n\t\t\t\t\t\t\t// Not JSON, not an object envelope, or a known control\n\t\t\t\t\t\t\t// type that threw inside its handler. Clear `msg` so the\n\t\t\t\t\t\t\t// fall-through delegation sees `msg: undefined` (raw\n\t\t\t\t\t\t\t// bytes only).\n\t\t\t\t\t\t\tmsg = undefined;\n",
+				"ours": ""
+			},
+			{
+				"lead": "try { server.config.logger.error('[adapter-ws] WebSocket message dispatch failed: ' + diagnosticError(err).message); } catch {}\n\t\t\t\t\t\ttry { ws.close(1011, 'Message handler error'); } catch {}",
+				"ours": "containMessageWorkFailure(wrapped, err);"
 			}
 		]
 	},
@@ -3486,6 +3546,10 @@
 			{
 				"lead": "\t\t\tauthPathRateLimitWindow: 1.5\n\t\t}\n\t},\n",
 				"ours": "\t\t\tauthPathRateLimitWindow: 1.5\n\t\t}\n\t},\n\tclientaddress: {\n\t\tout: 'build-client-address',\n\t\thandler: './src/hooks.ws.client-address.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n"
+			},
+			{
+				"lead": "export const FIXTURE_VARIANTS = {",
+				"ours": "export const FIXTURE_VARIANTS = {\n\tcontrolboundary: { out: 'build-control-boundary', handler: './src/hooks.ws.control-boundary.js', websocket: { allowedOrigins: '*' } },"
 			}
 		]
 	},
@@ -5286,7 +5350,17 @@
 		"file": "test/helpers/in-memory-vite-client.js"
 	},
 	{
-		"file": "src/runtime/handler/liveness.js"
+		"file": "src/runtime/handler/liveness.js",
+		"adaptations": [
+			{
+				"lead": "/** The capability token a client advertises in `hello.caps`. */\nexport const LIVENESS_CAP =",
+				"ours": "import { wallEpoch } from '../runtime.js';\nimport { parseClockSyncPing, buildClockSyncPong } from '../wire.js';\n\n/** The capability token a client advertises in `hello.caps`. */\nexport const LIVENESS_CAP ="
+			},
+			{
+				"lead": "export function isLivenessProbe(_frame, caps) {\n\treturn caps !== undefined && caps.has(LIVENESS_CAP);\n}\n",
+				"ours": "export function isLivenessProbe(_frame, caps) {\n\treturn caps !== undefined && caps.has(LIVENESS_CAP);\n}\n\n/** A timestamp is meaningful only on a two-field JSON probe. */\nexport function livenessReply(msg) {\n\tif (typeof msg.c !== 'number' || !Number.isFinite(msg.c) || Object.keys(msg).length !== 2) return LIVENESS_FRAME;\n\tconst s = wallEpoch();\n\treturn Number.isFinite(s) ? '{\"type\":\"liveness\",\"c\":' + msg.c + ',\"s\":' + s + '}' : LIVENESS_FRAME;\n}\n\n/** A malformed negotiated binary probe is consumed without a reply. */\nexport function clockReply(bytes) {\n\tconst ping = parseClockSyncPing(bytes);\n\tif (!ping) return null;\n\tconst s = wallEpoch();\n\treturn Number.isFinite(s) ? buildClockSyncPong(ping.c, s) : null;\n}\n"
+			}
+		]
 	},
 	{
 		"file": "test/compact-wire-value.test.js",
@@ -6078,5 +6152,14 @@
 	},
 	{
 		"file": "test/fixture/src/hooks.ws.client-address.js"
+	},
+	{
+		"file": "test/control-message-boundary-real.test.js"
+	},
+	{
+		"file": "test/clock-sync-ntp.test.js"
+	},
+	{
+		"file": "test/fixture/src/hooks.ws.control-boundary.js"
 	}
 ]
