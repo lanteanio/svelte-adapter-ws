@@ -464,9 +464,11 @@ export class RingReader {
 //                          [f64le seq]?[u16le capLen][capability]?
 //                          [u16le eventLen][event]?[u32le dataLen][dataJson]?
 //                          [u32le origin][f64le ord][f64le birth]?
+//                          [f64le generation]?[u32le epoch]?
 //   flags: bit0 compress, bit1 has seq, bit2 has capability, bit3 has event,
 //          bit4 has data, bit5 has origin+ord+birth (one flag: the three are
 //          stamped together by the sending worker or not at all).
+//          bit6 has stream generation, bit7 has replay epoch.
 //   ord/birth are f64 rather than u32: a long-lived high-rate topic can relay
 //   past 2^32 frames, and birth is a fractional-ms clock reading.
 // kind 2 (publish-batched): [u8 flags(bit0 compress)][u32le len][eventsJson]
@@ -488,10 +490,11 @@ const KIND_PUBLISH_COALESCED = 3;
  * string); a value that cannot stringify makes this THROW, and the caller
  * falls back to the structured-clone path for that message.
  */
-export function encodePublishFrame(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation) {
+export function encodePublishFrame(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, epoch) {
 	const topicB = textEncoder.encode(topic);
 	const envB = textEncoder.encode(envelope);
 	const hasSeq = typeof seq === 'number';
+	const hasEpoch = Number.isInteger(epoch) && epoch >= 0 && epoch <= 0xffffffff;
 	const capB = capability !== undefined ? textEncoder.encode(capability) : null;
 	const eventB = event !== undefined ? textEncoder.encode(event) : null;
 	const dataB = data !== undefined ? textEncoder.encode(JSON.stringify(data)) : null;
@@ -505,6 +508,7 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 	if (dataB !== null) len += 4 + dataB.length;
 	if (hasOrigin) len += 4 + 8 + 8;
 	if (hasGeneration) len += 8;
+	if (hasEpoch) len += 4;
 	const out = new Uint8Array(4 + len);
 	const dv = new DataView(out.buffer);
 	dv.setUint32(0, len, true);
@@ -516,7 +520,8 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 		(eventB !== null ? 8 : 0) |
 		(dataB !== null ? 16 : 0) |
 		(hasOrigin ? 32 : 0) |
-		(hasGeneration ? 64 : 0);
+		(hasGeneration ? 64 : 0) |
+		(hasEpoch ? 128 : 0);
 	let o = 6;
 	dv.setUint16(o, topicB.length, true); o += 2;
 	out.set(topicB, o); o += topicB.length;
@@ -532,6 +537,7 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 		dv.setFloat64(o, /** @type {number} */ (birth), true); o += 8;
 	}
 	if (hasGeneration) { dv.setFloat64(o, generation, true); o += 8; }
+	if (hasEpoch) { dv.setUint32(o, epoch, true); o += 4; }
 	return out;
 }
 
@@ -625,6 +631,8 @@ export function decodeRelayFrame(frame) {
 		}
 		let generation;
 		if (flags & 64) { generation = dv.getFloat64(o, true); o += 8; }
+		let epoch;
+		if (flags & 128) { epoch = dv.getUint32(o, true); o += 4; }
 		return {
 			type: 'publish',
 			topic,
@@ -637,7 +645,8 @@ export function decodeRelayFrame(frame) {
 			origin,
 			ord,
 			birth,
-			generation
+			generation,
+			epoch
 		};
 	}
 	if (kind === KIND_PUBLISH_BATCHED) {

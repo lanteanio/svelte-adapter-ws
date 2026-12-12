@@ -4,7 +4,7 @@ import { REPLAY_GENERATION_CAP, withEnvelopeEpoch } from '../replay-generation.j
 
 // Compute each representation at most once per operation. Authorization
 // caches belong to exact payloads, including the two forms of topic hoist.
-export function batchEnvelopeFor(events, sameTopic, authorization) {
+export function batchEnvelopeFor(events, sameTopic, createCache) {
 	const frames = [];
 	const first = events[0];
 	const hasEpoch = events.some(entry => entry.epoch != null);
@@ -21,6 +21,6 @@ export function batchEnvelopeFor(events, sameTopic, authorization) {
 			slice[i] = epoch && entry.epoch != null ? withEnvelopeEpoch(entry.env, entry.epoch) : entry.env;
 		}
 		const frame = hoist ? wrapHoistedBatchEnvelope(slice, first.topic, event) : wrapBatchEnvelope(slice);
-		return frames[index] = { frame, cache: authorization.cache() };
+		return frames[index] = { frame, cache: createCache() };
 	};
 }

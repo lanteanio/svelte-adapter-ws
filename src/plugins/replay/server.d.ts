@@ -64,6 +64,11 @@ export const features: Readonly<{
 	 * its own counter.
 	 */
 	callerSeq: true;
+	/**
+	 * `publishOutcome(...)` reports storage commit, live fan-out and failure
+	 * phase without changing `publish(...)` or its boolean truthiness.
+	 */
+	publishOutcome: true;
 }>;
 
 /**
@@ -92,7 +97,176 @@ export interface ReplayPublishOptions {
 	seq?: number | bigint;
 }
 
-export interface ReplayBuffer {
+/**
+ * Sends one `__replay:{topic}` frame of a replay {@link authorizeReplay}
+ * admitted, as `platform.send(ws, '__replay:' + topic, event, data)` would.
+ *
+ * Each call first checks that the connection still holds confirmed membership
+ * in the topic and that the membership admission saw has not ended since: an
+ * unsubscribe, a revocation or a socket close while the store read was in
+ * flight ends it, and a later re-subscribe does not restore it. When it has
+ * ended, nothing is sent, the terminal `__replay:{topic}` `denied` event goes out
+ * once (`{ code, reqId? }`, with the code admission gives a connection that
+ * does not hold the topic), and this and every later call return `false`.
+ * Returns `true` when the frame was sent.
+ *
+ * Valid until the store operation settles; a call after that throws.
+ */
+export type ReplaySend = (event: string, data?: unknown) => boolean;
+
+/**
+ * The store operation admitted by {@link authorizeReplay}. Receives the bounded
+ * request id to echo on the operation's own `msg` and `end` responses, and the
+ * {@link ReplaySend} to send them with. Send history only through `send`: a
+ * direct `platform.send` after the store's own await can reach a connection
+ * whose membership ended while the read was in flight.
+ */
+export type ReplayAdmittedHandler = (reqId: number | string | undefined, send: ReplaySend) => void | Promise<void>;
+
+/**
+ * Admit a client-initiated replay request, then invoke an external store's
+ * replay operation. This is the same authorization check used by
+ * `ReplayBuffer.handleReplay()`, exported for stores that keep history outside
+ * the in-memory buffer.
+ *
+ * Waits for an existing in-flight subscribe for `(ws, topic)` to settle,
+ * requires confirmed membership before and after authorization, and verifies
+ * access through `platform.checkSubscribe(ws, topic, { requireGrant: true })`.
+ * An unsubscribe or socket close while either wait is in progress cancels
+ * admission. The store operation is never invoked on a refusal. One that lands
+ * while the store operation runs makes its {@link ReplaySend} refuse, so no
+ * history reaches a connection that no longer holds the topic.
+ *
+ * On refusal, sends the usual terminal `__replay:{topic}` `denied` event
+ * (`{ code, reqId? }`) and resolves to the denial reason string. On admission,
+ * awaits `replay` and resolves to `null`, or to the denial reason when `send`
+ * refused a frame because the membership ended meanwhile; an error from the
+ * store operation propagates. At most 64 replay operations per connection may
+ * be in flight; further requests are denied with `RATE_LIMITED`.
+ *
+ * The callback receives the sanitized request id: a finite number, a string of
+ * at most 256 UTF-16 code units, or `undefined`. Use it on the store's own
+ * `__replay:{topic}` `msg` and `end` frames, sent through `send`. No new request
+ * option or wire field is needed; the store keeps its cursor and generation in
+ * the callback closure.
+ *
+ * @example
+ * ```js
+ * const denial = await authorizeReplay(ws, frame.topic, platform, frame.reqId, async (reqId, send) => {
+ *   const { events } = await store.read(frame.topic, frame.since, frame.epoch);
+ *   for (const event of events) {
+ *     if (!send('msg', reqId === undefined ? event : { ...event, reqId })) return;
+ *   }
+ *   send('end', reqId === undefined ? null : { reqId });
+ * });
+ * ```
+ */
+export function authorizeReplay(
+	ws: WebSocket<any>,
+	topic: string,
+	platform: Platform,
+	reqId: number | string | undefined,
+	replay: ReplayAdmittedHandler
+): Promise<string | null>;
+export function authorizeReplay(
+	ws: WebSocket<any>,
+	topic: string,
+	platform: Platform,
+	replay: ReplayAdmittedHandler
+): Promise<string | null>;
+
+/** The publish phase that produced an outcome. Retention is maintenance after storage commit, not a rolled-back write. */
+export type ReplayPublishPhase = 'storage' | 'retention' | 'fanout' | 'complete';
+
+/**
+ * The observable result of one storage-and-publish attempt. `persisted` and
+ * `broadcasted` are nullable only where the backend cannot know: a lost storage
+ * acknowledgement leaves `persisted: null`, and a transport throw leaves
+ * `broadcasted: null` because part of the fan-out may already have escaped.
+ * A false `broadcasted` is the legacy platform answer (normally no local
+ * recipients), not a storage failure and not a reason to publish again.
+ *
+ * - `committed`: storage committed and the publish attempt completed. The row is
+ *   durable even when `broadcasted` is false.
+ * - `storage-rejected`: the backend proved rejection before commit and attempted
+ *   no fan-out. This is the only outcome on which an availability-first caller
+ *   may perform its own single unsequenced local fallback.
+ * - `degraded`: an availability-first backend already performed local-only
+ *   fan-out after confirmed storage rejection. Do not perform another fallback.
+ *   A fallback that itself throws is `indeterminate`, not `degraded`.
+ * - `fanout-failed`: storage committed, then live transport threw. Delivery may
+ *   be partial; recover clients from the stored row instead of republishing it.
+ * - `retention-failed`: storage committed, but retention maintenance failed.
+ *   Retry maintenance, not the event write or its live fan-out.
+ * - `indeterminate`: commit and/or transport cannot be proved. Reconcile through
+ *   an application id or an idempotent backend before any retry.
+ *
+ * Caller-input and sequence refusals still throw; they are not operational
+ * outcomes. `error` preserves the original operational failure for diagnostics.
+ */
+export type ReplayPublishOutcome =
+	| {
+		outcome: 'committed';
+		persisted: true;
+		broadcasted: boolean;
+		phase: 'complete';
+		seq: number;
+		error?: never;
+	}
+	| {
+		outcome: 'storage-rejected';
+		persisted: false;
+		broadcasted: false;
+		phase: 'storage';
+		seq?: never;
+		error: unknown;
+	}
+	| {
+		outcome: 'degraded';
+		persisted: false;
+		broadcasted: boolean;
+		phase: 'complete';
+		seq?: never;
+		error: unknown;
+	}
+	| {
+		outcome: 'fanout-failed';
+		persisted: true;
+		broadcasted: null;
+		phase: 'fanout';
+		seq: number;
+		error: unknown;
+	}
+	| {
+		outcome: 'retention-failed';
+		persisted: true;
+		broadcasted: boolean | null;
+		phase: 'retention';
+		seq: number;
+		error: unknown;
+	}
+	| {
+		outcome: 'indeterminate';
+		persisted: boolean | null;
+		broadcasted: boolean | null;
+		phase: 'storage' | 'retention' | 'fanout';
+		seq?: number;
+		error: unknown;
+	};
+
+/**
+ * Structural contract for any in-memory or shared-backend replay publisher
+ * that implements the typed outcome companion. Synchronous in-memory buffers
+ * return `ReplayPublishOutcome`; asynchronous durable backends (such as Redis
+ * or PostgreSQL stores) return `Promise<ReplayPublishOutcome>`.
+ */
+export interface ReplayOutcomePublisher<
+	Outcome extends ReplayPublishOutcome | Promise<ReplayPublishOutcome> = ReplayPublishOutcome | Promise<ReplayPublishOutcome>
+> {
+	publishOutcome(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions): Outcome;
+}
+
+export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcome> {
 	/**
 	 * Publish a message through the buffer. Stores it with a sequence number,
 	 * then calls `platform.publish()` as normal, stamped with that seq.
@@ -122,6 +296,21 @@ export interface ReplayBuffer {
 	 * @returns The result of `platform.publish()`.
 	 */
 	publish(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions): boolean;
+
+	/**
+	 * Make the same single storage-and-fan-out attempt as `publish()`, returning
+	 * its typed outcome instead of throwing an expected operational fan-out
+	 * failure. The legacy method keeps its exact boolean and throw behavior.
+	 * This method never retries and never performs an availability fallback.
+	 * Caller-input, malformed option and sequence refusals still throw.
+	 *
+	 * Buffers supplied by another package can implement this method with a
+	 * Promise of the same outcome. During a rolling upgrade, feature-detect the
+	 * buffer itself (`typeof replay.publishOutcome === 'function'`): an older
+	 * buffer has only `publish()`. Do not infer commit safety by catching that
+	 * legacy method, and do not call both methods for one logical event.
+	 */
+	publishOutcome(platform: Platform, topic: string, event: string, data?: unknown, options?: ReplayPublishOptions): ReplayPublishOutcome;
 
 	/**
 	 * Get the current sequence number for a topic.

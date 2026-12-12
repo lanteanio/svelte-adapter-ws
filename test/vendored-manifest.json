@@ -825,6 +825,18 @@
 			{
 				"lead": "\t\t\t}\n\t\t}\n\t\tif (needsSignal && !signalled && !gone) {\n\t\t\t// Either the overflow marker above was itself dropped, or the flush was\n\t\t\t// refused partway. The client drops its stale offset and cold-resyncs\n\t\t\t// rather than trusting a window it only partly received.\n\t\t\tif (!deliver(truncationMarker(), false, true) && !gone) {\n\t\t\t\t// The socket is refusing even this: there is no way to tell the\n\t\t\t\t// client it has a hole, and staying connected is the one outcome\n\t\t\t\t// that leaves it silently wrong. Closing forces a reconnect, whose\n\t\t\t\t// resume starts from the last seq the client actually received - so\n\t\t\t\t// the missed tail is re-delivered rather than lost. 1013 is a RETRY\n\t\t\t\t// class code for the client, not a terminal one.\n\t\t\t\ttry { deliveryAuthorization.endForRecovery(ws, 'Resume incomplete'); closed = true; }\n\t\t\t\tcatch { counters.closedWsAborts++; gone = true; }\n\t\t\t}\n\t\t}\n\t} finally {\n",
 				"ours": "\t\t\t}\n\t\t}\n\t\tif (needsSignal && !gone && !egress.signal()) {\n\t\t\t// Either the overflow marker above was itself dropped, or the flush was\n\t\t\t// refused partway. The client drops its stale offset and cold-resyncs\n\t\t\t// rather than trusting a window it only partly received.\n\t\t\tegress.recover();\n\t\t}\n\t} finally {\n"
+			},
+			{
+				"lead": "import { deliveryAuthorization }",
+				"ours": "import { WS_CAPS } from '../utils.js';\nimport { wireEnvelope } from './wire-envelope.js';\nimport { deliveryAuthorization }"
+			},
+			{
+				"lead": "deliver(f.envelope, WS_COMPRESSION_ON",
+				"ours": "deliver(wireEnvelope(f.envelope, ws.getUserData()[WS_CAPS], f.epoch), WS_COMPRESSION_ON"
+			},
+			{
+				"lead": "envelope: string, compress: boolean }[]",
+				"ours": "envelope: string, compress: boolean, epoch?: number | null }[]"
 			}
 		]
 	},
@@ -2125,6 +2137,82 @@
 			{
 				"lead": "deliverApplicationV(ws, sharedBatchEnv, batchCache);",
 				"ours": "if (allSameTopic && caps.has(BATCH_HOIST_CAP)) {\n\t\t\t\t\t\tif (hoistedBatchEnv === null) {\n\t\t\t\t\t\t\tconst firstEvent = messages[0].event;\n\t\t\t\t\t\t\tconst sameEvent = typeof firstEvent === 'string' && messages.every(m => m.event === firstEvent);\n\t\t\t\t\t\t\thoistedBatchEnv = wrapHoistedBatchEnvelope(slice, firstTopic, sameEvent ? firstEvent : null);\n\t\t\t\t\t\t\thoistedBatchCache = deliveryAuthorization.cache();\n\t\t\t\t\t\t}\n\t\t\t\t\t\tdeliverApplicationV(ws, hoistedBatchEnv, hoistedBatchCache);\n\t\t\t\t\t} else deliverApplicationV(ws, sharedBatchEnv, batchCache);"
+			},
+			{
+				"lead": "topicEpochValue, mintTopicEpoch",
+				"ours": "WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch"
+			},
+			{
+				"lead": "import { BATCH_HOIST_CAP,",
+				"ours": "import { REPLAY_GENERATION_CAP, withEnvelopeEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from './runtime/replay-generation.js';\nimport { BATCH_HOIST_CAP,"
+			},
+			{
+				"lead": "\t\ttopicEpoch(name) {",
+				"ours": "\t\t[WS_SYNC_TOPIC_EPOCH](topic, epoch) {\n\t\t\tif (isReplayGenerationEpoch(epoch) && topicEpochValue(topic) !== epoch) overrideTopicEpoch(topic, epoch);\n\t\t},\n\t\ttopicEpoch(name) {"
+			},
+			{
+				"lead": "const seq = options?.seq;",
+				"ours": "const seq = options?.seq;\n\t\t\tconst epoch = resolvePublishEpoch(options?.epoch);"
+			},
+			{
+				"lead": "const captured = { seq, jitterMs, onCommit };",
+				"ours": "const captured = { seq, epoch, jitterMs, onCommit };"
+			},
+			{
+				"lead": "const seq = resolveReceivedSeq(seqOption);",
+				"ours": "const seq = resolveReceivedSeq(seqOption);\n\t\t\tconst epochOption = resolvePublishEpoch(options?.epoch);\n\t\t\tconst epoch = seq === null ? null : epochOption ?? readPublishEpoch(platform, topic, topicEpochValue);"
+			},
+			{
+				"lead": "const captured = { seq: seqOption, jitterMs: jitterOption, wire: wireOption };",
+				"ours": "const captured = { seq: seqOption, epoch, jitterMs: jitterOption, wire: wireOption };"
+			},
+			{
+				"lead": "const envelope = completeSerializedEnvelope(body, seq, wireOption != null ? null : jitterOption);\n\t\t\tif (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);",
+				"ours": "const envelope = completeSerializedEnvelope(body, seq, wireOption != null ? null : jitterOption);\n\t\t\tconst epochEnvelope = epoch === null ? null : withEnvelopeEpoch(envelope, epoch);\n\t\t\tif (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope, epochEnvelope);"
+			},
+			{
+				"lead": "\n\t\t\t\t\tif (deliverApplicationV(ws, envelope, envelopeCache) !== 2) sent = true;",
+				"ours": "\n\t\t\t\t\tconst modern = epochEnvelope !== null && ws.__userData?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP);\n\t\t\t\t\tif (deliverApplicationV(ws, modern ? epochEnvelope : envelope, modern ? null : envelopeCache) !== 2) sent = true;"
+			},
+			{
+				"lead": "const payload = completeSerializedEnvelope(preparedBatchBody(options) ?? messageBodyV(topic, event, data), seq, null);",
+				"ours": "const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);\n\t\tlet epoch = null;\n\t\tif (seq !== null) {\n\t\t\tlet ud = null;\n\t\t\ttry { ud = typeof ws.getUserData === 'function' ? ws.getUserData() : /** @type {any} */ (ws).__userData; } catch { ud = null; }\n\t\t\tif (ud?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP)) {\n\t\t\t\tepoch = epochOption ?? readPublishEpoch(platform, topic, topicEpochValue);\n\t\t\t}\n\t\t}\n\t\tconst payload = completeSerializedEnvelope(preparedBatchBody(options) ?? messageBodyV(topic, event, data), seq, null, epoch);"
+			},
+			{
+				"lead": "function captureResumeFrameV(topic, env)",
+				"ours": "function captureResumeFrameV(topic, env, epochEnv = null)"
+			},
+			{
+				"lead": "b.frames.push(env);",
+				"ours": "b.frames.push({ env, epochEnv });"
+			},
+			{
+				"lead": "for (const env of entry.buffer.frames) {",
+				"ours": "for (const frame of entry.buffer.frames) {\n\t\t\t\tconst env = frame.epochEnv !== null && ws.__userData?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP) ? frame.epochEnv : frame.env;"
+			},
+			{
+				"lead": "const env = finishGameEnvelope(captured.body, seq, captured.idTail);",
+				"ours": "const env = finishGameEnvelope(captured.body, seq, captured.idTail);\n\t\t\tconst epoch = captured.epoch ?? readPublishEpoch(platform, topic, topicEpochValue);\n\t\t\tconst epochEnv = finishGameEnvelope(captured.body, seq, captured.idTail, epoch);"
+			},
+			{
+				"lead": "if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);",
+				"ours": "if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env, epochEnv);"
+			},
+			{
+				"lead": "deliverApplicationV(ws, env, cache);\n\t\t\t\tbumpOutV(/** @type {any} */ (ws).__userData, env);",
+				"ours": "const modern = ws.__userData?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP);\n\t\t\t\tdeliverApplicationV(ws, modern ? epochEnv : env, modern ? null : cache);\n\t\t\t\tbumpOutV(/** @type {any} */ (ws).__userData, modern ? epochEnv : env);"
+			},
+			{
+				"lead": "const captured = captureGamePublish(topic, event, data, id);",
+				"ours": "const captured = captureGamePublish(topic, event, data, id);\n\t\t\t\tcaptured.epoch = readPublishEpoch(platform, topic, topicEpochValue);"
+			},
+			{
+				"lead": "{ seq: options.seq, relay: options.relay, compress: options.compress, onCommit };",
+				"ours": "{ seq: options.seq, epoch: resolvePublishEpoch(options.epoch), relay: options.relay, compress: options.compress, onCommit };"
+			},
+			{
+				"lead": "{ seq: options.seq, relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };",
+				"ours": "{ seq: options.seq, epoch: resolvePublishEpoch(options.epoch), relay: options.relay, compress: options.compress, excludeWs: options.excludeWs };"
 			}
 		]
 	},
@@ -5595,5 +5683,11 @@
 				"ours": "hoisted batches on the real ws server"
 			}
 		]
+	},
+	{
+		"file": "test/client-late-plane.test.js"
+	},
+	{
+		"file": "test/replay-generation-real.test.js"
 	}
 ]

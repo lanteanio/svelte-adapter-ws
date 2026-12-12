@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Negotiating `seq.epoch:1` adds a 32-bit generation to numbered JSON
+  events and uses the `0x04` binary header. A replay reset now synchronizes
+  subscription acknowledgments, buffered deliveries and live traffic.
+  Legacy peers keep their existing frames, including the `0x03` header.
+
 - A peer can negotiate compact lists of shared topic IDs and releases.
   Active subscriptions keep their IDs through cache pressure, and leaving
   the last cohort releases its slot. Single-topic batches can also lift

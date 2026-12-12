@@ -7,11 +7,13 @@
 //
 // Public subpath: `svelte-adapter-ws/sim`.
 
+import { createRequire } from 'node:module';
 import { createScheduler, createSeededRng, createFaultEngine, DEFAULT_SEED, FIXED_EPOCH } from './runtime/sim-core.js';
 import { createInMemoryApp, createInMemoryUwsHelpers } from './runtime/sim-inmemory.js';
 import { setRuntimeEnv, resetRuntimeEnv } from './runtime/runtime.js';
 import { createTestServer } from './testing.js';
-import { WS_SUBSCRIPTIONS, WS_PLATFORM, resetProcessEpoch, processEpoch } from './runtime/utils.js';
+import { WS_SUBSCRIPTIONS, WS_PLATFORM, WS_SYNC_TOPIC_EPOCH, resetProcessEpoch, processEpoch } from './runtime/utils.js';
+import { isReplayGenerationEpoch } from './runtime/replay-generation.js';
 import { createDeliveryAuthorization, DELIVERY_REFUSED_CLOSE_CODE, DELIVERY_FAILED_CLOSE_CODE } from './runtime/utils/delivery-authorization.js';
 import { setOperationalEventSink } from './runtime/diagnostic.js';
 import { checkSubscriptionBookkeeping } from './runtime/invariants.js';
@@ -20,7 +22,8 @@ import { createResourceTracker } from './runtime/leak-detect.js';
 import { structuralResourceProbes } from './runtime/leak-probes.js';
 import { createClusterRelay, createClusterBus, createSupervisor, clusterFinalState, checkNoMisdelivery, checkStateConvergence } from './runtime/sim-cluster.js';
 import { runSteadyState, faultClasses } from './runtime/steadystate.js';
-import packageManifest from '../package.json' with { type: 'json' };
+
+const packageManifest = createRequire(import.meta.url)('../package.json');
 
 // Building blocks for composing a custom multi-instance runner over the SAME
 // virtual clock and seam (e.g. a redis/postgres-backed sim in a downstream
@@ -583,6 +586,9 @@ async function runClusterSim(config) {
 				const v = (epoch + Math.imul(++mints, 0x9e3779b1)) >>> 0;
 				minted.set(t, v);
 				return v;
+			};
+			server.platform[WS_SYNC_TOPIC_EPOCH] = (t, e) => {
+				if (isReplayGenerationEpoch(e) && server.platform.topicEpoch(t) !== e) minted.set(t, e);
 			};
 			bus.register(id, server.platform.__relayReceive);
 			const wobj = { id, app, server, relay, epoch, clients: [], auditor: createSimAuditor(() => app) };
@@ -2163,7 +2169,7 @@ function createRealDeliverySut(cfg, scheduler) {
 				const nestedFrame = materializeDeliveryPayload(reentrant, cfg.maxPendingBytes);
 				if (conn && !conn.closed) {
 					registerPayloadMeta(conn, nestedFrame.payload, { payloadId: nestedFrame.payloadId, frameClass: nestedFrame.frameClass });
-					const neededHeldWrites = nestedFrame.frameClass === 'control' ? 1 : 2;
+					const neededHeldWrites = 2;
 					let heldWrites = 0;
 					let isHeld = false;
 					const nestedReceipt = {

@@ -1075,19 +1075,19 @@ export interface TopicPublishRate {
 /** The per-topic publish helper returned by `platform.topic(name)`. */
 export interface TopicHelper {
 	/** Publish a custom event to this topic. */
-	publish(event: string, data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
+	publish(event: string, data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; epoch?: number | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 	/** Shorthand for `.publish('created', data)`. Pairs with `crud()` / `lookup()`. */
-	created(data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
+	created(data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; epoch?: number | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 	/** Shorthand for `.publish('updated', data)`. Pairs with `crud()` / `lookup()`. */
-	updated(data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
+	updated(data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; epoch?: number | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 	/** Shorthand for `.publish('deleted', data)`. Pairs with `crud()` / `lookup()`. */
-	deleted(data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
+	deleted(data?: unknown, options?: { relay?: boolean; seq?: boolean | number | bigint | null; epoch?: number | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 	/** Shorthand for `.publish('set', value)`. Pairs with `count()`. */
-	set(value: number, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
+	set(value: number, options?: { relay?: boolean; seq?: boolean | number | bigint | null; epoch?: number | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 	/** Shorthand for `.publish('increment', amount)`. Pairs with `count()`. */
-	increment(amount?: number, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
+	increment(amount?: number, options?: { relay?: boolean; seq?: boolean | number | bigint | null; epoch?: number | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 	/** Shorthand for `.publish('decrement', amount)`. Pairs with `count()`. */
-	decrement(amount?: number, options?: { relay?: boolean; seq?: boolean | number | bigint | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
+	decrement(amount?: number, options?: { relay?: boolean; seq?: boolean | number | bigint | null; epoch?: number | null; compress?: boolean; jitterMs?: number; onCommit?: (commit: PublishCommit) => void }): void;
 }
 
 /** The versions the running adapter resolved for itself and its companions. */
@@ -1256,6 +1256,7 @@ export interface Platform {
 	publish(topic: string, event: string, data?: unknown, options?: {
 		relay?: boolean;
 		seq?: boolean | number | bigint | null;
+		epoch?: number | null;
 		compress?: boolean;
 		jitterMs?: number;
 		/**
@@ -1278,6 +1279,7 @@ export interface Platform {
 	 */
 	deliverReceived(topic: string, event: string, data?: unknown, options?: {
 		seq?: number | bigint | false | null;
+		epoch?: number | null;
 		compress?: boolean;
 		jitterMs?: number;
 		wire?: {
@@ -1365,6 +1367,7 @@ export interface Platform {
 		options?: {
 			relay?: boolean;
 			seq?: boolean | number | bigint | null;
+			epoch?: number | null;
 			compress?: boolean;
 			excludeWs?: WebSocket<any>;
 			/**
@@ -1388,7 +1391,7 @@ export interface Platform {
 				onDetach?: (ws: WebSocket<any>, state: unknown) => void;
 			};
 		},
-		options?: { compress?: boolean; seq?: number | bigint | false | null }
+		options?: { compress?: boolean; seq?: number | bigint | false | null; epoch?: number | null }
 	): number;
 	/**
 	 * Multi-entry fan-out via a STATEFUL wire codec: one tick's same-event
@@ -1469,6 +1472,7 @@ export interface Platform {
 		},
 		options?: {
 			seq?: boolean | null;
+			epoch?: number | null;
 			relay?: boolean;
 			compress?: boolean;
 			excludeWs?: WebSocket<any>;
@@ -1496,11 +1500,26 @@ export interface Platform {
 		},
 		options?: { compress?: boolean }
 	): number;
+	/** Static shared prefixes enroll the first subscriber without a full connection scan. */
 	registerWireCodec(wire: {
 		capability: string;
 		schemaVersion: number;
 		encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
 		shared?: boolean;
+		sharedPrefix?: string;
+		sharedPrefixes?: readonly string[];
+		state?: {
+			onAttach: (ws: WebSocket<any>) => unknown;
+			onDetach?: (ws: WebSocket<any>, state: unknown) => void;
+		};
+	}): void;
+	registerWireCodec(prefix: string, wire: {
+		capability: string;
+		schemaVersion: number;
+		encode: (event: string, data: unknown, state?: unknown) => Uint8Array | null;
+		shared?: boolean;
+		sharedPrefix?: string;
+		sharedPrefixes?: readonly string[];
 		state?: {
 			onAttach: (ws: WebSocket<any>) => unknown;
 			onDetach?: (ws: WebSocket<any>, state: unknown) => void;
@@ -1513,6 +1532,7 @@ export interface Platform {
 		options?: {
 			relay?: boolean;
 			seq?: boolean | number | bigint | null;
+			epoch?: number | null;
 			compress?: boolean;
 			jitterMs?: number;
 			/** Called synchronously when this individual message commits. */
@@ -1530,6 +1550,7 @@ export interface Platform {
 		options?: {
 			relay?: boolean;
 			seq?: boolean | number | bigint | null;
+			epoch?: number | null;
 			jitterMs?: number;
 			/** Called synchronously when this surviving entry commits. */
 			onCommit?: (commit: PublishCommit) => void;
@@ -1554,7 +1575,7 @@ export interface Platform {
 		data?: unknown,
 		options?: { timeoutMs?: number }
 	): Promise<Array<{ ok: true; reply: TReply } | { ok: false; error: string }>>;
-	send(ws: WebSocket<any>, topic: string, event: string, data?: unknown, options?: { compress?: boolean; seq?: number | bigint | false | null }): number;
+	send(ws: WebSocket<any>, topic: string, event: string, data?: unknown, options?: { compress?: boolean; seq?: number | bigint | false | null; epoch?: number | null }): number;
 	/**
 	 * Send a message to a single connection with coalesce-by-key semantics.
 	 *
