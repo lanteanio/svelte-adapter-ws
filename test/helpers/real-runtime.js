@@ -32,6 +32,7 @@ const fixtureDir = fileURLToPath(new URL('../fixture', import.meta.url));
 const subscriptionAccountingSlot = Symbol.for('adapter-uws.subscription-accounting-hook');
 /** @type {WeakMap<object, (delta: number, topic: string) => void>} */
 const runtimeAccountingHooks = new WeakMap();
+let fixtureImports = Promise.resolve();
 
 let transport;
 try {
@@ -280,6 +281,17 @@ export function freePort() {
  * @returns {Promise<{ port: number, wsUrl: string, httpUrl: string, handler: any, stop: () => Promise<void> }>}
  */
 export async function startRealRuntime({ variant = 'default', env = {}, host = '127.0.0.1' } = {}) {
+	// Each module evaluation reads process.env and installs a process-wide
+	// accounting hook. Capture both before the next import can replace them.
+	// Keep the listener outside this queue so live fixtures can bind together.
+	const prepared = fixtureImports.then(() => prepareRuntime(variant, env));
+	fixtureImports = prepared.then(() => {}, () => {});
+	const { handler, envBefore } = await prepared;
+	return listenRuntime(handler, host, envBefore);
+}
+
+/** @param {string} variant @param {Record<string, string|undefined>} env */
+async function prepareRuntime(variant, env) {
 	const built = buildFixtureOnce(variant);
 	if (!built) throw new Error(`fixture variant "${variant}" failed to build`);
 
@@ -365,6 +377,15 @@ export async function startRealRuntime({ variant = 'default', env = {}, host = '
 		);
 	}
 
+	return { handler, envBefore };
+}
+
+/**
+ * @param {any} handler
+ * @param {string} host
+ * @param {Array<[string, string | undefined]>} envBefore
+ */
+async function listenRuntime(handler, host, envBefore) {
 	await handler.start(host, 0);
 	const { port } = handler.server.address();
 

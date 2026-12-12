@@ -9,7 +9,7 @@ it('lets the kernel choose a distinct port for each live fixture', async () => {
 	const listen = vi.spyOn(Server.prototype, 'listen');
 	const boots = await Promise.allSettled([
 		startRealRuntime({ variant: 'default' }),
-		startRealRuntime({ variant: 'hookcrash' })
+		startRealRuntime({ variant: 'hookcrash', env: { ADDRESS_HEADER: 'x-fixture-address' } })
 	]);
 	try {
 		const ports = new Set();
@@ -23,6 +23,10 @@ it('lets the kernel choose a distinct port for each live fixture', async () => {
 			ports.add(port);
 		}
 		expect(ports.size).toBe(2);
+		const first = await import('./fixture/build/handler/config.js');
+		const second = await import('./fixture/build-hook-crash/handler/config.js');
+		expect(first.address_header).toBe('');
+		expect(second.address_header).toBe('x-fixture-address');
 	} finally {
 		listen.mockRestore();
 		for (const boot of boots.reverse()) {
@@ -37,7 +41,7 @@ it('restores the original accounting owner when a cached fixture boots again', a
 	expect(typeof original).toBe('function');
 	await server.stop();
 
-	server = await startRealRuntime({ variant: 'hookcrash' });
+	server = await startRealRuntime({ variant: 'hookcrash', env: { ADDRESS_HEADER: 'x-fixture-address' } });
 	const other = await import('./fixture/build-hook-crash/handler/state.js');
 	expect(globalThis[Symbol.for('adapter-uws.subscription-accounting-hook')]).not.toBe(original);
 	await server.stop();

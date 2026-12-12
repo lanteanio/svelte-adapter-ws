@@ -3144,7 +3144,7 @@
 			},
 			{
 				"lead": "const fixtureDir = fileURLToPath(new URL('../fixture', import.meta.url));\n",
-				"ours": "const fixtureDir = fileURLToPath(new URL('../fixture', import.meta.url));\nconst subscriptionAccountingSlot = Symbol.for('adapter-uws.subscription-accounting-hook');\n/** @type {WeakMap<object, (delta: number, topic: string) => void>} */\nconst runtimeAccountingHooks = new WeakMap();\n"
+				"ours": "const fixtureDir = fileURLToPath(new URL('../fixture', import.meta.url));\nconst subscriptionAccountingSlot = Symbol.for('adapter-uws.subscription-accounting-hook');\n/** @type {WeakMap<object, (delta: number, topic: string) => void>} */\nconst runtimeAccountingHooks = new WeakMap();\nlet fixtureImports = Promise.resolve();\n"
 			},
 			{
 				"lead": "\tconst handler = await import(pathToFileURL(builtHandler).href);\n\n\t// The import above is a CACHE READ",
@@ -3168,11 +3168,11 @@
 			},
 			{
 				"lead": " *\n * @param {{ variant?: string, env?: Record<string, string|undefined> }} [opts]\n * @returns {Promise<{ port: number, wsUrl: string, httpUrl: string, handler: any, stop: () => Promise<void> }>}\n */\nexport async function startRealRuntime({ variant = 'default', env = {} } = {}) {\n\tconst built = buildFixtureOnce(variant);\n",
-				"ours": " *\n * @param {{ variant?: string, env?: Record<string, string|undefined>, host?: string }} [opts]\n * @returns {Promise<{ port: number, wsUrl: string, httpUrl: string, handler: any, stop: () => Promise<void> }>}\n */\nexport async function startRealRuntime({ variant = 'default', env = {}, host = '127.0.0.1' } = {}) {\n\tconst built = buildFixtureOnce(variant);\n"
+				"ours": " *\n * @param {{ variant?: string, env?: Record<string, string|undefined>, host?: string }} [opts]\n * @returns {Promise<{ port: number, wsUrl: string, httpUrl: string, handler: any, stop: () => Promise<void> }>}\n */\nexport async function startRealRuntime({ variant = 'default', env = {}, host = '127.0.0.1' } = {}) {\n\t// Each module evaluation reads process.env and installs a process-wide\n\t// accounting hook. Capture both before the next import can replace them.\n\t// Keep the listener outside this queue so live fixtures can bind together.\n\tconst prepared = fixtureImports.then(() => prepareRuntime(variant, env));\n\tfixtureImports = prepared.then(() => {}, () => {});\n\tconst { handler, envBefore } = await prepared;\n\treturn listenRuntime(handler, host, envBefore);\n}\n\n/** @param {string} variant @param {Record<string, string|undefined>} env */\nasync function prepareRuntime(variant, env) {\n\tconst built = buildFixtureOnce(variant);\n"
 			},
 			{
 				"lead": "\tconst port = await freePort();\n\tawait handler.start('127.0.0.1', port);\n\n",
-				"ours": "\tawait handler.start(host, 0);\n\tconst { port } = handler.server.address();\n\n"
+				"ours": "\treturn { handler, envBefore };\n}\n\n/**\n * @param {any} handler\n * @param {string} host\n * @param {Array<[string, string | undefined]>} envBefore\n */\nasync function listenRuntime(handler, host, envBefore) {\n\tawait handler.start(host, 0);\n\tconst { port } = handler.server.address();\n\n"
 			},
 			{
 				"lead": "\t'PROTOCOL_HEADER', 'PROXY_PROTOCOL', 'RECONNECT_DISPERSAL_MS', 'SSL_CERT',\n\t'SSL_KEY', 'SSL_CIPHER_POLICY', 'SSL_RELOAD_DEBOUNCE_MS', 'SSL_SNI_HOSTS', 'SSL_WATCH',\n\t'TRUSTED_PROXIES', 'WS_DEBUG', 'XFF_DEPTH',\n\t// Read by `src/runtime/index.js`, the server BOOT entry - which this helper\n\t// does not import (it imports the built `handler.js`, and nothing in that\n",
