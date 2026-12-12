@@ -2354,7 +2354,7 @@ export async function createTestServer(options = {}) {
 				recipients = null;
 				break;
 			}
-			recipients?.push(ws);
+			recipients?.push({ ws, ud });
 		}
 		return { ...prepared, recipients };
 	}
@@ -2400,9 +2400,9 @@ export async function createTestServer(options = {}) {
 			const cache = deliveryAuthorization.cache();
 			let delivered = 0;
 			if (captured.recipients !== null) {
-				for (const ws of captured.recipients) {
+				for (const { ws, ud } of captured.recipients) {
 					if (!wsConnections.has(ws) || !isGameSubscriber(ws, topic)) continue;
-					const payload = wireEnvelope(env, ws.getUserData()[WS_CAPS], epoch);
+					const payload = wireEnvelope(env, ud[WS_CAPS], epoch);
 					sendOutboundT(ws, payload, true, 'message', payload === env ? cache : null);
 					delivered++;
 				}
