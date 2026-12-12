@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import MarkdownIt from 'markdown-it';
@@ -10,15 +11,22 @@ import { runNpm } from './helpers/run-npm.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const markdown = new MarkdownIt();
+const links = [];
 let consumer;
 let installed;
 
 beforeAll(() => {
-	// Keep the app under test/ so the packed adapter resolves its peers from
-	// the root install. Its own node_modules takes precedence over the checkout.
-	consumer = mkdtempSync(join(root, 'test', '.tmp-adapt-examples-'));
+	// A consumer under the checkout can resolve a missing declaration from
+	// the root install's self-link. Share only the other packages offline.
+	consumer = mkdtempSync(join(tmpdir(), 'ws-examples-'));
 	installed = join(consumer, 'node_modules', 'svelte-adapter-ws');
 	mkdirSync(installed, { recursive: true });
+	for (const entry of readdirSync(join(root, 'node_modules'), { withFileTypes: true })) {
+		if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'svelte-adapter-ws') continue;
+		const target = join(consumer, 'node_modules', entry.name);
+		symlinkSync(join(root, 'node_modules', entry.name), target, 'junction');
+		links.push(target);
+	}
 	writeFileSync(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
 	const [packed] = JSON.parse(runNpm(['pack', '--json', '--pack-destination', consumer], {
 		cwd: root, encoding: 'utf8', timeout: 120000
@@ -29,6 +37,7 @@ beforeAll(() => {
 }, 180000);
 
 afterAll(() => {
+	for (const link of links) unlinkSync(link);
 	if (consumer) rmSync(consumer, { recursive: true, force: true });
 });
 
