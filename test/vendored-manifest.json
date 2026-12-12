@@ -3140,7 +3140,7 @@
 			},
 			{
 				"lead": "\tconst port = await freePort();\n\tawait handler.start('127.0.0.1', port);\n\n",
-				"ours": "\tconst port = await freePort();\n\tawait handler.start(host, port);\n\n"
+				"ours": "\tawait handler.start(host, 0);\n\tconst { port } = handler.server.address();\n\n"
 			},
 			{
 				"lead": "\t'PROTOCOL_HEADER', 'PROXY_PROTOCOL', 'RECONNECT_DISPERSAL_MS', 'SSL_CERT',\n\t'SSL_KEY', 'SSL_CIPHER_POLICY', 'SSL_RELOAD_DEBOUNCE_MS', 'SSL_SNI_HOSTS', 'SSL_WATCH',\n\t'TRUSTED_PROXIES', 'WS_DEBUG', 'XFF_DEPTH',\n\t// Read by `src/runtime/index.js`, the server BOOT entry - which this helper\n\t// does not import (it imports the built `handler.js`, and nothing in that\n",

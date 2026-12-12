@@ -365,8 +365,8 @@ export async function startRealRuntime({ variant = 'default', env = {}, host = '
 		);
 	}
 
-	const port = await freePort();
-	await handler.start(host, port);
+	await handler.start(host, 0);
+	const { port } = handler.server.address();
 
 	const runtime = {
 		port,

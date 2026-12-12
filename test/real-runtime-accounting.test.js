@@ -1,8 +1,35 @@
-import { afterEach, expect, it } from 'vitest';
+import { Server } from 'node:net';
+import { afterEach, expect, it, vi } from 'vitest';
 import { connectRealClient, startRealRuntime } from './helpers/real-runtime.js';
 
 let server;
 afterEach(async () => { await server?.stop(); });
+
+it('lets the kernel choose a distinct port for each live fixture', async () => {
+	const listen = vi.spyOn(Server.prototype, 'listen');
+	const boots = await Promise.allSettled([
+		startRealRuntime({ variant: 'default' }),
+		startRealRuntime({ variant: 'hookcrash' })
+	]);
+	try {
+		const ports = new Set();
+		for (const boot of boots) {
+			if (boot.status === 'rejected') throw boot.reason;
+			const { port, handler } = boot.value;
+			const index = listen.mock.contexts.indexOf(handler.server);
+			expect(listen.mock.calls[index]?.[0]).toBe(0);
+			expect(port).toBeGreaterThan(0);
+			expect(handler.server.address().port).toBe(port);
+			ports.add(port);
+		}
+		expect(ports.size).toBe(2);
+	} finally {
+		listen.mockRestore();
+		for (const boot of boots.reverse()) {
+			if (boot.status === 'fulfilled') await boot.value.stop();
+		}
+	}
+}, 120000);
 
 it('restores the original accounting owner when a cached fixture boots again', async () => {
 	server = await startRealRuntime({ variant: 'default' });
