@@ -54,6 +54,7 @@
  * @module svelte-adapter-ws/plugins/crdt/replica
  */
 
+import { isUtf8 } from 'node:buffer';
 import * as Y from 'yjs';
 import { now, monotonicNow, randomU32, setTimer, clearTimer } from '../../runtime/runtime.js';
 
@@ -364,14 +365,14 @@ function scanUpdateV1(u8) {
 	const state = { pos: 0 };
 	const numClients = readStrictVarUint(u8, state);
 	if (numClients < 0 || numClients > u8.length - state.pos) return false;
-	/** @type {Set<number>} */
-	const seenStructClients = new Set();
+	/** @type {Set<number> | null} */
+	const seenStructClients = numClients > 1 ? new Set() : null;
 	for (let c = 0; c < numClients; c++) {
 		const numberOfStructs = readStrictVarUint(u8, state);
 		if (numberOfStructs <= 0 || numberOfStructs > u8.length - state.pos) return false;
 		const client = readStrictVarUint(u8, state);
-		if (client < 0 || seenStructClients.has(client)) return false;
-		seenStructClients.add(client);
+		if (client < 0 || seenStructClients?.has(client)) return false;
+		seenStructClients?.add(client);
 		let clock = readStrictVarUint(u8, state);
 		if (clock < 0) return false;
 		for (let i = 0; i < numberOfStructs; i++) {
@@ -467,12 +468,12 @@ function scanUpdateV1(u8) {
 	}
 	const numDsClients = readStrictVarUint(u8, state);
 	if (numDsClients < 0 || numDsClients > u8.length - state.pos) return false;
-	/** @type {Set<number>} */
-	const seenDsClients = new Set();
+	/** @type {Set<number> | null} */
+	const seenDsClients = numDsClients > 1 ? new Set() : null;
 	for (let c = 0; c < numDsClients; c++) {
 		const client = readStrictVarUint(u8, state);
-		if (client < 0 || seenDsClients.has(client)) return false;
-		seenDsClients.add(client);
+		if (client < 0 || seenDsClients?.has(client)) return false;
+		seenDsClients?.add(client);
 		const numDels = readStrictVarUint(u8, state);
 		if (numDels < 0 || numDels > Math.floor((u8.length - state.pos) / 2)) return false;
 		let prevEnd = 0;
@@ -711,11 +712,94 @@ function mergeNormalizedClientLists(left, right) {
 	return out;
 }
 
+const MAX_PREVIEWED_CASCADE_ITEMS = 64;
+const CASCADE_GROWTH_BYTES_PER_ITEM = 128;
+
+/** @type {WeakMap<Uint8Array, Map<number, number> | null>} */
+const PENDING_FLOORS = new WeakMap();
+
+/**
+ * Lowest pending clock per client of one retained pending buffer (struct
+ * starts for `pendingStructs.update`, range starts for `pendingDs`), decoded
+ * once per buffer. `null` when the buffer does not decode.
+ * @param {Uint8Array} buffer
+ * @param {boolean} deletes
+ * @returns {Map<number, number> | null}
+ */
+function pendingFloor(buffer, deletes) {
+	const cached = PENDING_FLOORS.get(buffer);
+	if (cached !== undefined) return cached;
+	/** @type {Map<number, number> | null} */
+	let floor = new Map();
+	/** @param {Map<number, number>} map @param {number} client @param {number} clock */
+	const lower = (map, client, clock) => {
+		const min = map.get(client);
+		if (min === undefined || clock < min) map.set(client, clock);
+	};
+	try {
+		const decoded = Y.decodeUpdateV2(buffer);
+		if (deletes) {
+			for (const [client, ranges] of decoded.ds.clients) {
+				for (let i = 0; i < ranges.length; i++) lower(floor, client, ranges[i].clock);
+			}
+		} else {
+			for (const struct of decoded.structs) {
+				if (!(struct instanceof Y.Skip)) lower(floor, struct.id.client, struct.id.clock);
+			}
+		}
+	} catch {
+		floor = null;
+	}
+	PENDING_FLOORS.set(buffer, floor);
+	return floor;
+}
+
+/**
+ * Upper bound on what retained pending buffers add to a replica's retained
+ * bytes on top of the canonical encoding of its integrated history alone,
+ * which `encodeStateAsUpdate` merges with both buffers. Per client the
+ * integrated run is contiguous from clock 0. A pending run past its end
+ * costs at most one Skip between the two (one tag and one safe varuint,
+ * nine bytes); spare eight bytes cover growth of the client count. A pending
+ * struct that starts inside the integrated run is dropped or sliced by the
+ * merge, and a slice can re-encode one struct per side with a new left
+ * origin (two safe varuints): 32 bytes per such struct. A merged delete set
+ * is the union of both range lists, where shared client headers and
+ * coalesced ranges only shrink it, with eight more spare bytes. The raw
+ * buffers are retained as well and count once more. The charge holds for
+ * any later integrated history while both buffers stay untouched and no
+ * client clock moves past its lowest pending struct, so no new struct
+ * starts inside the integrated run.
+ * @param {Uint8Array | null} structs `pendingStructs.update` (V2)
+ * @param {Uint8Array | null} deletes `pendingDs` (V2)
+ * @param {import('yjs').Doc['store']} store
+ * @returns {number} the charge, or -1 when a buffer does not convert
+ */
+function pendingChargeOf(structs, deletes, store) {
+	let charge = 0;
+	if (structs !== null) {
+		const snapshot = Y.convertUpdateFormatV2ToV1(structs);
+		const clients = readStrictVarUint(snapshot, { pos: 0 });
+		if (clients < 1) return -1;
+		let inside = 0;
+		for (const struct of Y.decodeUpdateV2(structs).structs) {
+			if (!(struct instanceof Y.Skip) && struct.id.clock < Y.getState(store, struct.id.client)) inside++;
+		}
+		charge += snapshot.byteLength + clients * 9 + 8 + inside * 32 + structs.byteLength;
+	}
+	if (deletes !== null) {
+		charge += Y.convertUpdateFormatV2ToV1(deletes).byteLength + 8 + deletes.byteLength;
+	}
+	return charge;
+}
+
 const INVALID_UPDATE_ANALYSIS = Object.freeze({
 	valid: false,
 	noop: false,
 	createsPending: false,
+	touchesPending: false,
 	hasComplexDelete: false,
+	cascadeItems: 0,
 	numStructs: 0,
 	numDeleteRanges: 0
 });
@@ -724,8 +808,21 @@ const EMPTY_UPDATE_ANALYSIS = Object.freeze({
 	valid: true,
 	noop: true,
 	createsPending: false,
+	touchesPending: false,
 	hasComplexDelete: false,
+	cascadeItems: 0,
 	numStructs: 0,
+	numDeleteRanges: 0
+});
+
+const TEXT_INSERT_ANALYSIS = Object.freeze({
+	valid: true,
+	noop: false,
+	createsPending: false,
+	touchesPending: false,
+	hasComplexDelete: false,
+	cascadeItems: 0,
+	numStructs: 1,
 	numDeleteRanges: 0
 });
 
@@ -757,15 +854,104 @@ function resolveLiveType(parentKey, doc) {
 }
 
 /**
+ * Count whole items that Yjs can revisit when a shared type is deleted and
+ * garbage-collected. Include map history as well as current keys and sequence
+ * items because GC walks both. When the walk exhausts its allowance or finds a
+ * subdocument, take the exact staging path.
+ * @param {Y.AbstractType<any>} type
+ * @param {number} limit
+ * @returns {number}
+ */
+function countCascadeItems(type, limit) {
+	const pending = [type];
+	let count = 1;
+	/** @param {Y.Item} item */
+	function visit(item) {
+		count++;
+		if (count > limit || item.content instanceof Y.ContentDoc) return false;
+		if (item.content instanceof Y.ContentType) pending.push(item.content.type);
+		return true;
+	}
+	if (count > limit) return -1;
+	while (pending.length > 0) {
+		const current = pending.pop();
+		for (let item = current._start; item !== null; item = item.right) {
+			if (!visit(item)) return -1;
+		}
+		for (const tail of current._map.values()) {
+			for (let item = tail; item !== null; item = item.left) {
+				if (!visit(item)) return -1;
+			}
+		}
+	}
+	return count;
+}
+
+/**
+ * Find the shared list containing an integrated anchor without splitting it.
+ * @param {Uint8Array} u8
+ * @param {{ pos: number }} state
+ * @param {Y.Doc} doc
+ * @returns {Y.AbstractType | null}
+ */
+function readTextAnchorParent(u8, state, doc) {
+	const client = readStrictVarUint(u8, state);
+	const clock = readStrictVarUint(u8, state);
+	if (client < 0 || clock < 0) return null;
+	const items = doc.store.clients.get(client);
+	if (!items?.length || clock < items[0].id.clock) return null;
+	const last = items[items.length - 1];
+	if (clock >= last.id.clock + last.length) return null;
+	const item = items[Y.findIndexSS(items, clock)];
+	return item instanceof Y.Item && item.parentSub === null && item.parent instanceof Y.AbstractType
+		? item.parent
+		: null;
+}
+
+/**
+ * Validate the complete single-item V1 encoding of an anchored text insert.
+ * The anchors must be integrated list neighbors in the same container.
+ * An unfamiliar shape needs the general scanner and integration preview.
+ * @param {Uint8Array} u8
+ * @param {Y.Doc} doc
+ */
+function isAnchoredTextInsert(u8, doc) {
+	// Exactly one client section and one struct, with no pending retry work.
+	if (u8[0] !== 1 || u8[1] !== 1 || doc.store.pendingStructs || doc.store.pendingDs) return false;
+	const state = { pos: 2 };
+	const client = readStrictVarUint(u8, state);
+	const clock = readStrictVarUint(u8, state);
+	if (client < 0 || clock < 0 || clock !== Y.getState(doc.store, client)) return false;
+	const info = u8[state.pos++];
+	// ContentString, no keyed parent and at least one inherited anchor.
+	if ((info & 63) !== 4 || (info & 192) === 0) return false;
+	const hasLeft = (info & 128) !== 0;
+	const left = hasLeft ? readTextAnchorParent(u8, state, doc) : null;
+	if (hasLeft && left === null) return false;
+	if ((info & 64) !== 0) {
+		const right = readTextAnchorParent(u8, state, doc);
+		if (right === null || (hasLeft && left !== right)) return false;
+	}
+	const length = readStrictVarUint(u8, state);
+	const end = state.pos + length;
+	// The UTF-16 clock advance cannot exceed the valid UTF-8 byte length.
+	// The only byte after the string is the zero DeleteSet client count.
+	if (length <= 0 || !Number.isSafeInteger(clock + length) || end !== u8.length - 1 || u8[end] !== 0) return false;
+	return length === 1 ? u8[state.pos] < 128 : isUtf8(u8.subarray(state.pos, end));
+}
+
+/**
  * Fully decode, structurally validate, and classify an inbound Yjs v1 update
  * BEFORE applying it to the authoritative `Y.Doc`, including a read-only
  * dry-run of struct integration and any triggered `pendingStructs` retry.
  *
  * Also reports in O(u8.length) whether the update is a guaranteed no-op
  * (`noop`), whether it would create unintegrated pending structs/deletes
- * (`createsPending`), whether it triggers a cascading/complex delete or
- * `ContentDoc` (`hasComplexDelete`), and its struct/delete counts for the
- * conservative direct-apply byte bound.
+ * (`createsPending`), whether applying it would retry, apply or reach
+ * past retained pending structs/deletes (`touchesPending`), whether it needs
+ * exact staging for a complex delete
+ * (`hasComplexDelete`), and its struct/delete counts for the conservative
+ * direct-apply byte bound.
  *
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
@@ -773,7 +959,10 @@ function resolveLiveType(parentKey, doc) {
  *   valid: boolean,
  *   noop: boolean,
  *   createsPending: boolean,
+ *   touchesPending: boolean,
+ *   clockGap?: Y.ID | null,
  *   hasComplexDelete: boolean,
+ *   cascadeItems?: number,
  *   numStructs: number,
  *   numDeleteRanges: number
  * }}
@@ -781,6 +970,7 @@ function resolveLiveType(parentKey, doc) {
 function analyzeUpdate(u8, doc) {
 	// Canonical empty Yjs v1 update (`numClients = 0, numDsClients = 0`).
 	if (u8.length === 2 && u8[0] === 0 && u8[1] === 0) return EMPTY_UPDATE_ANALYSIS;
+	if (isAnchoredTextInsert(u8, doc)) return TEXT_INSERT_ANALYSIS;
 	if (!scanUpdateV1(u8)) return INVALID_UPDATE_ANALYSIS;
 	let decoded;
 	try {
@@ -829,6 +1019,7 @@ function analyzeUpdate(u8, doc) {
 	 *   end: number,
 	 *   isItem: boolean,
 	 *   isContentType: boolean,
+	 *   isDeletedContent: boolean,
 	 *   parentInfo: { parentKey: string, parentSub: string | null } | null
 	 * }>>}
 	 */
@@ -859,10 +1050,11 @@ function analyzeUpdate(u8, doc) {
 				return {
 					isItem: true,
 					isContentType: st.content instanceof Y.ContentType,
+					isDeletedContent: st.content instanceof Y.ContentDeleted,
 					parentInfo: resolveDocItemParent(st, doc)
 				};
 			}
-			return { isItem: false, isContentType: false, parentInfo: null };
+			return { isItem: false, isContentType: false, isDeletedContent: false, parentInfo: null };
 		}
 		const added = virtualAdded.get(client);
 		if (!added || added.length === 0) return null;
@@ -900,6 +1092,12 @@ function analyzeUpdate(u8, doc) {
 			return { ok: true, resolvedParent: null };
 		}
 		if (s.parent === null) {
+			// Neighboring items belong to the same container and, for keyed
+			// items, the same key. Both anchors must agree when both are live.
+			if (left?.parentInfo && right?.parentInfo && (
+				left.parentInfo.parentKey !== right.parentInfo.parentKey ||
+				left.parentInfo.parentSub !== right.parentInfo.parentSub
+			)) return { ok: false, resolvedParent: null };
 			if (left && left.isItem) return { ok: true, resolvedParent: left.parentInfo };
 			if (right && right.isItem) return { ok: true, resolvedParent: right.parentInfo };
 			return { ok: true, resolvedParent: null };
@@ -909,9 +1107,10 @@ function analyzeUpdate(u8, doc) {
 		}
 		const parentSt = vLookupStruct(s.parent.client, s.parent.clock);
 		if (!parentSt) return { ok: false, resolvedParent: null };
-		if (!parentSt.isItem || !parentSt.isContentType) {
+		if (!parentSt.isItem || parentSt.isDeletedContent) {
 			return { ok: true, resolvedParent: null };
 		}
+		if (!parentSt.isContentType) return { ok: false, resolvedParent: null };
 		return {
 			ok: true,
 			resolvedParent: { parentKey: 'i:' + s.parent.client + ':' + s.parent.clock, parentSub: s.parentSub }
@@ -1031,7 +1230,7 @@ function analyzeUpdate(u8, doc) {
 						let list = virtualAdded.get(client);
 						if (!list) { list = []; virtualAdded.set(client, list); }
 						if (stackHead.kind === 'gc') {
-							list.push({ clock: localClock, end, isItem: false, isContentType: false, parentInfo: null });
+							list.push({ clock: localClock, end, isItem: false, isContentType: false, isDeletedContent: false, parentInfo: null });
 							virtualState.set(client, end);
 						} else {
 							const res = vResolveItem(stackHead);
@@ -1084,6 +1283,7 @@ function analyzeUpdate(u8, doc) {
 								end,
 								isItem: res.resolvedParent !== null,
 								isContentType: res.resolvedParent !== null && stackHead.isContentType,
+								isDeletedContent: res.resolvedParent !== null && stackHead.isDeletedContent,
 								parentInfo: res.resolvedParent
 							});
 							virtualState.set(client, end);
@@ -1107,7 +1307,39 @@ function analyzeUpdate(u8, doc) {
 	const pass1 = simulateIntegrate(incomingByClient);
 	if (!pass1.ok) return INVALID_UPDATE_ANALYSIS;
 
+	// Whether applying this update would touch the retained pending buffers
+	// or move past their charge (pendingChargeOf): a pending delete range
+	// whose client clock it reaches (Yjs re-reads `pendingDs` after every
+	// update), a client clock moved past its lowest pending struct, or a
+	// pending struct retry once a missing clock is reached.
+	let touchesPending = false;
+	if (doc.store.pendingDs) {
+		const floor = pendingFloor(doc.store.pendingDs, true);
+		if (floor === null) {
+			touchesPending = true;
+		} else {
+			for (const [client, clock] of floor) {
+				if (clock < vGetState(client)) {
+					touchesPending = true;
+					break;
+				}
+			}
+		}
+	}
 	const pending = doc.store.pendingStructs;
+	if (pending && !touchesPending) {
+		const floor = pendingFloor(pending.update, false);
+		if (floor === null) {
+			touchesPending = true;
+		} else {
+			for (const [client, clock] of virtualState) {
+				if (clock > (floor.get(client) ?? Infinity)) {
+					touchesPending = true;
+					break;
+				}
+			}
+		}
+	}
 	if (pending) {
 		let retry = false;
 		for (const [client, clock] of pending.missing) {
@@ -1117,6 +1349,7 @@ function analyzeUpdate(u8, doc) {
 			}
 		}
 		if (retry) {
+			touchesPending = true;
 			let pendingDecoded;
 			try {
 				pendingDecoded = Y.decodeUpdateV2(pending.update);
@@ -1141,6 +1374,7 @@ function analyzeUpdate(u8, doc) {
 	let createsPending = pass1.restByClient.size > 0;
 	let allDeletesAlreadyApplied = true;
 	let deleteScanSteps = 0;
+	let cascadeItems = 0;
 	for (const [client, items] of decoded.ds.clients) {
 		const baseClock = Y.getState(doc.store, client);
 		const afterClock = vGetState(client);
@@ -1174,12 +1408,19 @@ function analyzeUpdate(u8, doc) {
 				}
 				if (!(st instanceof Y.GC) && !(st instanceof Y.Item && st.deleted)) {
 					allDeletesAlreadyApplied = false;
-					if (
-						!(st instanceof Y.Item) ||
-						st.content instanceof Y.ContentType ||
-						st.content instanceof Y.ContentDoc
-					) {
+					if (!(st instanceof Y.Item) || st.content instanceof Y.ContentDoc) {
 						hasComplexDelete = true;
+					} else if (st.content instanceof Y.ContentType && !hasComplexDelete) {
+						// Retained pending structures stay out of the cascade:
+						// an update that would retry or apply them takes
+						// exact staging (`touchesPending`).
+						if (decoded.structs.length !== 0) {
+							hasComplexDelete = true;
+						} else {
+							const count = countCascadeItems(st.content.type, MAX_PREVIEWED_CASCADE_ITEMS - cascadeItems);
+							if (count < 0) hasComplexDelete = true;
+							else cascadeItems += count;
+						}
 					}
 				}
 				idx++;
@@ -1188,11 +1429,17 @@ function analyzeUpdate(u8, doc) {
 	}
 
 	const noop = virtualAdded.size === 0 && pass1.restByClient.size === 0 && allDeletesAlreadyApplied;
+	const first = decoded.structs[0];
 	return {
 		valid: true,
 		noop,
 		createsPending,
+		touchesPending,
+		clockGap: createsPending && !hasComplexDelete && !doc.store.pendingDs && numDeleteRanges === 0 &&
+			decoded.structs.length === 1 && first instanceof Y.Item &&
+			first.id.clock > Y.getState(doc.store, first.id.client) ? first.id : null,
 		hasComplexDelete,
+		cascadeItems,
 		numStructs: decoded.structs.length,
 		numDeleteRanges: numDeleteRanges + implicitOverwriteCount
 	};
@@ -1213,12 +1460,9 @@ function isValidUpdate(u8, doc) {
  *   so the safe choice is the default when a field is omitted (`{read: true}`
  *   means read-only).
  *
- * The `comment` right is carried, cached, and surfaced in full, but no
- * comment producer exists in 0.6: comment-tagged updates are not a separate
- * accepted class yet, because the server cannot structurally verify that a
- * client-tagged update touches only comment marks until the rich-text marks
- * layer lands. Guards written against the record today keep working
- * unchanged when that layer activates the right.
+ * The `comment` right is carried and cached in the access record. Shared
+ * document updates require write access because the authority cannot verify
+ * that a client-tagged update changes only comment metadata.
  *
  * @param {any} value - whatever the guard returned
  * @returns {{ read: boolean, write: boolean, comment: boolean }}
@@ -1412,6 +1656,9 @@ export function createCrdtAuthority(options = {}) {
 	 *   docBytes: number,
 	 *   docBytesBound: number,
 	 *   docBytesExact: boolean,
+	 *   pendingBaseBytesBound: number | null,
+	 *   pendingBaseExact: boolean,
+	 *   pendingChargeBytes: number,
 	 *   cachedEncoded: Uint8Array | null,
 	 *   refs: number,
 	 *   loading: Promise<void> | null,
@@ -1765,6 +2012,9 @@ export function createCrdtAuthority(options = {}) {
 			docBytes: EMPTY_DOC_ENCODED_BYTES,
 			docBytesBound: EMPTY_DOC_ENCODED_BYTES,
 			docBytesExact: true,
+			pendingBaseBytesBound: null,
+			pendingBaseExact: false,
+			pendingChargeBytes: 0,
 			cachedEncoded: null,
 			refs: 0,
 			loading: null,
@@ -2002,6 +2252,84 @@ export function createCrdtAuthority(options = {}) {
 	}
 
 	/**
+	 * Measure the integrated history alone, with both pending buffers set
+	 * aside for one encode, and the fixed charge of those buffers. Leaves
+	 * `pendingBaseBytesBound` null when a buffer does not convert, which keeps
+	 * later updates on exact staging.
+	 * @param {TopicRecord} rec
+	 */
+	function measurePendingBase(rec) {
+		const store = rec.doc.store;
+		const structs = store.pendingStructs;
+		const deletes = store.pendingDs;
+		rec.pendingBaseBytesBound = null;
+		rec.pendingBaseExact = false;
+		let integrated;
+		let charge;
+		try {
+			store.pendingStructs = null;
+			store.pendingDs = null;
+			try {
+				integrated = Y.encodeStateAsUpdate(rec.doc).byteLength;
+			} finally {
+				store.pendingStructs = structs;
+				store.pendingDs = deletes;
+			}
+			charge = pendingChargeOf(structs?.update ?? null, deletes, store);
+		} catch {
+			return;
+		}
+		if (charge < 0) return;
+		rec.pendingBaseBytesBound = integrated;
+		rec.pendingBaseExact = true;
+		rec.pendingChargeBytes = charge;
+	}
+
+	/**
+	 * Preview a single item whose own client clock is ahead of the replica.
+	 * Yjs parks it before inspecting its other dependencies, so the preview
+	 * needs only the pending buffer from earlier clock gaps.
+	 * @param {TopicRecord} rec
+	 * @param {Uint8Array} u8
+	 * @param {Y.ID} gap
+	 */
+	function previewClockGap(rec, u8, gap) {
+		const previous = rec.doc.store.pendingStructs;
+		const baseBytes = previous === null ? rec.docBytesBound : rec.pendingBaseBytesBound;
+		if (baseBytes === null) return null;
+		try {
+			const addition = Y.convertUpdateFormatV1ToV2(u8);
+			const update = previous === null ? addition : Y.mergeUpdatesV2([previous.update, addition]);
+			const charge = pendingChargeOf(update, null, rec.doc.store);
+			if (charge < 0) return null;
+			const bound = baseBytes + charge;
+			const missing = new Map(previous?.missing);
+			// A retry becomes possible once the stored clock exceeds this gap.
+			const missingClock = Math.min(missing.get(gap.client) ?? gap.clock, gap.clock - 1);
+			missing.set(gap.client, missingClock);
+			return { pending: { missing, update }, bound, baseBytes, charge };
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * @param {string} topic
+	 * @param {TopicRecord} rec
+	 * @param {Uint8Array | null} [encoded]
+	 */
+	function recordAdmission(topic, rec, encoded = null) {
+		rec.cachedEncoded = null;
+		rec.dirty = true;
+		rec.updatesSinceStore++;
+		if (rec.updatesSinceStore >= snapshotEvery) {
+			storeNow(topic, rec, null, encoded);
+		} else {
+			scheduleStore(topic, rec);
+		}
+	}
+
+	/**
 	 * Admit and merge one inbound update into a topic's replica with exact
 	 * pre-commit byte budgeting (retained canonical state plus any unintegrated
 	 * pendingStructs/pendingDs) and zero partial mutation on refusal.
@@ -2053,24 +2381,60 @@ export function createCrdtAuthority(options = {}) {
 			if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
 			return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
 		}
-		// Fast path: when no pending structs/deletes exist or would be created,
-		// no cascading container delete can run, and the conservative post-merge
-		// upper bound stays within maxDocumentBytes, apply directly to rec.doc
-		// in O(u8.length) with zero full-doc clone or encode.
+		// Fast path: when the update neither creates pending structs/deletes
+		// nor retries or applies retained ones, cascading deletes have a
+		// conservative bound, and the post-merge upper bound stays within
+		// maxDocumentBytes, apply directly to rec.doc in O(u8.length) with
+		// zero full-doc clone or encode.
+		const store = rec.doc.store;
+		const keptStructs = store.pendingStructs;
+		const keptStructsUpdate = keptStructs?.update ?? null;
+		const keptDeletes = store.pendingDs;
+		const holdsPending = keptStructs !== null || keptDeletes !== null;
 		const directEligible =
-			!rec.doc.store.pendingStructs &&
-			!rec.doc.store.pendingDs &&
 			!analysis.createsPending &&
-			!analysis.hasComplexDelete;
+			!analysis.hasComplexDelete &&
+			!(holdsPending && analysis.touchesPending);
 		if (directEligible) {
-			const expansion = u8.byteLength * 8 + analysis.numStructs * 128 + analysis.numDeleteRanges * 160 + 256;
-			if (rec.docBytesBound + expansion > maxDocumentBytes && !rec.docBytesExact) {
-				// Re-tighten to exact bytes once (caching the encoded snapshot so
-				// if staging is still required below, rec.doc is not re-encoded).
-				refreshExactBytes(rec, true);
+			// A delete-only cascade never splits a descendant or introduces
+			// content. Charge each visited whole item for a potential new
+			// V1 delete range (client, clock, length and counts, up to 8 bytes
+			// per integer), a GC replacement and length-prefix growth from merges.
+			// Explicit range splits remain covered by the per-delete-range charge.
+			const expansion =
+				u8.byteLength * 8 + analysis.numStructs * 128 + analysis.numDeleteRanges * 160 +
+				(analysis.cascadeItems ?? 0) * CASCADE_GROWTH_BYTES_PER_ITEM + 256;
+			// Retained pending buffers stay untouched by such an update, so
+			// only the integrated history grows, by at most `expansion` as on
+			// a pending-free replica. The retained total then stays within
+			// that history's own bound plus the buffers' fixed charge
+			// (pendingChargeOf), which needs no full encode per update.
+			let base;
+			let charge = 0;
+			if (holdsPending) {
+				if (rec.pendingBaseBytesBound === null || (
+					!rec.pendingBaseExact &&
+					rec.pendingBaseBytesBound + expansion + rec.pendingChargeBytes > maxDocumentBytes
+				)) {
+					measurePendingBase(rec);
+				}
+				base = rec.pendingBaseBytesBound;
+				charge = rec.pendingChargeBytes;
+			} else {
+				if (rec.docBytesBound + expansion > maxDocumentBytes && !rec.docBytesExact) {
+					// Re-tighten to exact bytes once (caching the encoded snapshot so
+					// if staging is still required below, rec.doc is not re-encoded).
+					refreshExactBytes(rec, true);
+				}
+				base = rec.docBytesBound;
 			}
-			if (rec.docBytesBound + expansion <= maxDocumentBytes) {
+			if (base !== null && base + expansion + charge <= maxDocumentBytes) {
 				let transaction;
+				let strayDeletes = null;
+				// Yjs re-reads and re-encodes `pendingDs` after every update.
+				// With no range reachable that pass changes nothing, so the
+				// buffer sits out and keeps exactly the bytes it was charged.
+				store.pendingDs = null;
 				try {
 					transaction = Y.transact(rec.doc, tx => {
 						Y.applyUpdate(rec.doc, u8, REMOTE_ORIGIN);
@@ -2078,26 +2442,59 @@ export function createCrdtAuthority(options = {}) {
 					}, REMOTE_ORIGIN);
 				} catch {
 					return { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
+				} finally {
+					strayDeletes = store.pendingDs;
+					store.pendingDs = strayDeletes === null || keptDeletes === null
+						? strayDeletes ?? keptDeletes
+						: Y.mergeUpdatesV2([strayDeletes, keptDeletes]);
 				}
+				const drifted = strayDeletes !== null || store.pendingStructs !== keptStructs ||
+					(store.pendingStructs?.update ?? null) !== keptStructsUpdate;
 				let changed = transaction.changed.size > 0 || transaction.deleteSet.clients.size > 0;
 				if (!changed) for (const [client, clock] of transaction.afterState) {
 					if (transaction.beforeState.get(client) !== clock) { changed = true; break; }
 				}
-				if (!changed) {
+				if (!changed && !drifted) {
 					if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
 					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
 				}
-				rec.cachedEncoded = null;
-				rec.docBytesBound += expansion;
-				rec.docBytesExact = false;
-				rec.dirty = true;
-				rec.updatesSinceStore++;
-				if (rec.updatesSinceStore >= snapshotEvery) {
-					storeNow(topic, rec);
+				if (drifted) {
+					// Reachable only if the analysis misjudged pending state:
+					// drop the stale charge and return to measured bytes.
+					rec.pendingBaseBytesBound = null;
+					refreshExactBytes(rec);
+				} else if (holdsPending) {
+					rec.pendingBaseBytesBound += expansion;
+					rec.pendingBaseExact = false;
+					rec.docBytesBound = rec.pendingBaseBytesBound + charge;
+					rec.docBytesExact = false;
 				} else {
-					scheduleStore(topic, rec);
+					rec.docBytesBound += expansion;
+					rec.docBytesExact = false;
 				}
+				recordAdmission(topic, rec);
 				return { ok: true, applied: true, bytes: u8, code: null, documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
+			}
+		}
+		if (analysis.clockGap) {
+			const preview = previewClockGap(rec, u8, analysis.clockGap);
+			if (preview !== null) {
+				if (sameBytes(rec.doc.store.pendingStructs?.update, preview.pending.update)) {
+					if (u8.length <= MAX_CACHED_NOOP_BYTES) rec.lastNoop = new Uint8Array(u8);
+					return { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };
+				}
+				if (preview.bound <= maxDocumentBytes) {
+					// A pending-free replica's whole retained size is its
+					// integrated history, exact when its total was exact.
+					if (keptStructs === null) rec.pendingBaseExact = rec.docBytesExact;
+					rec.doc.store.pendingStructs = preview.pending;
+					rec.pendingBaseBytesBound = preview.baseBytes;
+					rec.pendingChargeBytes = preview.charge;
+					rec.docBytesBound = preview.bound;
+					rec.docBytesExact = false;
+					recordAdmission(topic, rec);
+					return { ok: true, applied: true, bytes: u8, code: null, documentBytes: rec.docBytesExact ? rec.docBytes : rec.docBytesBound };
+				}
 			}
 		}
 		// Exact staging path: near the ceiling, with pending structs/deletes, or
@@ -2154,14 +2551,13 @@ export function createCrdtAuthority(options = {}) {
 			rec.docBytes = next.totalBytes;
 			rec.docBytesBound = next.totalBytes;
 			rec.docBytesExact = true;
-			rec.cachedEncoded = null;
-			rec.dirty = true;
-			rec.updatesSinceStore++;
-			if (rec.updatesSinceStore >= snapshotEvery) {
-				storeNow(topic, rec, null, next.encoded);
-			} else {
-				scheduleStore(topic, rec);
+			rec.pendingBaseBytesBound = null;
+			if (staged.store.pendingStructs !== null || staged.store.pendingDs !== null) {
+				// Price the pending buffers once here, so later updates that
+				// leave them alone keep the fast path without an encode.
+				measurePendingBase(rec);
 			}
+			recordAdmission(topic, rec, next.encoded);
 			return { ok: true, applied: true, bytes: u8, code: null, documentBytes: next.totalBytes };
 		} finally {
 			if (!committed) {

@@ -520,6 +520,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CRDT admission validates a new item's parent against its anchors before
+  applying the update. Pending edits and deletes count against the document
+  budget without cloning the document for each small edit.
+
 - SSR, admin and auth enforce route-specific request body budgets, including
   chunked uploads the handler leaves unread. Response writers strip
   connection-specific fields before sending the answer.

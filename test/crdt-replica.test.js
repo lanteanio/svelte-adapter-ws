@@ -14,6 +14,15 @@ import * as Y from 'yjs';
 import { createCrdtAuthority, normalizeCrdtAccess, CrdtAuthorityError, features } from '../src/plugins/crdt/replica.js';
 import { installFakeRuntimeClock, releaseRuntimeClock } from './_helpers.js';
 
+vi.mock(import('yjs'), async (importOriginal) => {
+	const actual = await importOriginal();
+	return {
+		...actual,
+		decodeUpdate: vi.fn(actual.decodeUpdate),
+		encodeStateAsUpdate: vi.fn(actual.encodeStateAsUpdate)
+	};
+});
+
 /** Drain pending microtasks (promise chains between scripted timer steps). */
 const tick = async (n = 4) => {
 	for (let i = 0; i < n; i++) await Promise.resolve();
@@ -46,6 +55,164 @@ function captureUpdate(doc, fn) {
 	doc.off('update', grab);
 	return update;
 }
+
+it('admits anchored text inserts without a second Yjs decode', async () => {
+	const editor = new Y.Doc();
+	const seed = editor.getText('notes');
+	seed.insert(0, 'Weekly notes');
+	const initial = Y.encodeStateAsUpdate(editor);
+	const authority = createCrdtAuthority({ persist: { load: async () => initial } });
+	try {
+		await authority.acquire('document');
+		const edits = [
+			() => seed.insert(0, '!'),
+			() => seed.insert(seed.length, ' end'),
+			() => seed.insert(4, 'résumé 📄')
+		];
+		for (const edit of edits) {
+			const update = captureUpdate(editor, edit);
+			const decodesBefore = Y.decodeUpdate.mock.calls.length;
+			expect(authority.admitUpdate('document', update)).toMatchObject({ ok: true, applied: true });
+			expect(Y.decodeUpdate.mock.calls).toHaveLength(decodesBefore);
+			expect(authority.diff('document')).toEqual(Y.encodeStateAsUpdate(editor));
+		}
+	} finally {
+		editor.destroy();
+		authority.destroy();
+	}
+});
+
+describe('bounded nested removals', () => {
+	it.each([true, false])('fast-paths a bounded pure removal with gc=%s', async (gc) => {
+		const editor = new Y.Doc({ gc });
+		const root = editor.getMap('root');
+		const folder = new Y.Map();
+		root.set('folder', folder);
+		folder.set('name', 'completed checklist');
+		folder.set('entries', new Y.Array());
+		folder.get('entries').push(['prepare agenda', 'publish decision']);
+		const initial = Y.encodeStateAsUpdate(editor);
+		const deletion = captureUpdate(editor, () => root.delete('folder'));
+		const final = Y.encodeStateAsUpdate(editor);
+		const auth = createCrdtAuthority({ gc, persist: { load: async () => initial } });
+		try {
+			await auth.acquire('t');
+			const encodesBefore = Y.encodeStateAsUpdate.mock.calls.length;
+			expect(auth.admitUpdate('t', deletion)).toMatchObject({ ok: true, applied: true });
+			expect(Y.encodeStateAsUpdate.mock.calls).toHaveLength(encodesBefore);
+			expect(auth.diff('t')).toEqual(final);
+		} finally {
+			auth.destroy();
+			editor.destroy();
+		}
+	});
+
+	it('stages a larger nested removal and preserves its final state', async () => {
+		const editor = new Y.Doc();
+		const root = editor.getMap('root');
+		const folder = new Y.Map();
+		root.set('folder', folder);
+		for (let i = 0; i < 80; i++) folder.set('note:' + i, 'completed');
+		const initial = Y.encodeStateAsUpdate(editor);
+		const deletion = captureUpdate(editor, () => root.delete('folder'));
+		const final = Y.encodeStateAsUpdate(editor);
+		const auth = createCrdtAuthority({ persist: { load: async () => initial } });
+		try {
+			await auth.acquire('t');
+			const encodesBefore = Y.encodeStateAsUpdate.mock.calls.length;
+			expect(auth.admitUpdate('t', deletion)).toMatchObject({ ok: true, applied: true });
+			expect(Y.encodeStateAsUpdate.mock.calls.length).toBeGreaterThan(encodesBefore);
+			expect(auth.diff('t')).toEqual(final);
+		} finally {
+			auth.destroy();
+			editor.destroy();
+		}
+	});
+
+	it('refuses document growth from a normal nested removal near the byte ceiling', async () => {
+		const editor = new Y.Doc({ gc: false });
+		const peer = new Y.Doc({ gc: false });
+		const root = editor.getMap('root');
+		root.set('folder', new Y.Map());
+		Y.applyUpdate(peer, Y.encodeStateAsUpdate(editor));
+		peer.getMap('root').get('folder').set('title', 'team notes');
+		Y.applyUpdate(editor, Y.encodeStateAsUpdate(peer));
+		const initial = Y.encodeStateAsUpdate(editor);
+		const deletion = captureUpdate(editor, () => root.delete('folder'));
+		const final = Y.encodeStateAsUpdate(editor);
+		expect(final.byteLength).toBeGreaterThan(initial.byteLength);
+		const auth = createCrdtAuthority({
+			gc: false,
+			maxDocumentBytes: initial.byteLength,
+			persist: { load: async () => initial }
+		});
+		try {
+			await auth.acquire('t');
+			expect(auth.admitUpdate('t', deletion)).toMatchObject({
+				ok: false, applied: false, code: 'DOCUMENT_TOO_LARGE', actual: final.byteLength
+			});
+			expect(auth.diff('t')).toEqual(initial);
+		} finally {
+			auth.destroy();
+			peer.destroy();
+			editor.destroy();
+		}
+	});
+});
+
+it('keeps incremental subscribers and full snapshots equal through ordinary nested edits', async () => {
+	const authority = createCrdtAuthority();
+	const editors = [new Y.Doc(), new Y.Doc()];
+	editors[0].clientID = 101;
+	editors[1].clientID = 102;
+	const subscriber = new Y.Doc();
+	const topic = 'board:notes';
+	await authority.acquire(topic);
+	try {
+		function submit(editor, edit) {
+			const update = captureUpdate(editor, () => edit(editor.getMap('root')));
+			expect(update).toBeInstanceOf(Uint8Array);
+			const result = authority.admitUpdate(topic, update);
+			expect(result).toMatchObject({ ok: true, applied: true });
+			Y.applyUpdate(subscriber, result.bytes);
+			for (const other of editors) if (other !== editor) Y.applyUpdate(other, result.bytes);
+			expect(subscriber.getMap('root').toJSON()).toEqual(readState(authority, topic));
+		}
+		submit(editors[0], (root) => {
+			root.set('text', new Y.Text('abcd'));
+			root.set('left', new Y.Array());
+			root.set('right', new Y.Array());
+			const note = new Y.Map();
+			note.set('label', 'draft');
+			root.get('left').push([note]);
+		});
+		for (let index = 0; index < 60; index++) {
+			submit(editors[index % 2], (root) => {
+				if (index % 3 === 0) {
+					const text = root.get('text');
+					text.insert(1 + index % (text.length - 1), String(index));
+				} else if (index % 3 === 1) {
+					const text = root.get('text');
+					text.delete(index % text.length, 1);
+				} else {
+					const left = root.get('left');
+					const right = root.get('right');
+					const [from, to] = left.length > 0 ? [left, right] : [right, left];
+					const item = from.get(0);
+					const moved = new Y.Map();
+					moved.set('label', item.get('label'));
+					moved.set('edit', index);
+					from.delete(0, 1);
+					to.insert(0, [moved]);
+				}
+			});
+		}
+	} finally {
+		authority.destroy();
+		for (const editor of editors) editor.destroy();
+		subscriber.destroy();
+	}
+});
 
 describe('normalizeCrdtAccess', () => {
 	it('widens a boolean gate to all three rights', () => {
@@ -1030,6 +1197,35 @@ describe('persistence schedule', () => {
 		expect(Object.keys(scratch.getMap('root').toJSON()).sort()).toEqual(['a', 'b', 'c']);
 	});
 
+	it('reports a debounced snapshot encoding failure and retries the same dirty replica', async () => {
+		const failure = new Error('snapshot encoding failed');
+		const onError = vi.fn();
+		auth = makeAuth({ onError });
+		await auth.acquire('t');
+		edit('t', 'a', true);
+
+		const encode = vi.mocked(Y.encodeStateAsUpdate).mockImplementationOnce(() => { throw failure; });
+		try {
+			await vi.advanceTimersByTimeAsync(2000);
+			expect(onError).toHaveBeenCalledExactlyOnceWith(failure, { topic: 't', op: 'store' });
+			expect(stores).toHaveLength(0);
+			await vi.advanceTimersByTimeAsync(4999);
+			expect(stores).toHaveLength(0);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(stores).toHaveLength(1);
+
+			const restored = new Y.Doc();
+			try {
+				Y.applyUpdate(restored, stores[0].bytes);
+				expect(restored.getMap('root').toJSON()).toEqual({ a: true });
+			} finally {
+				restored.destroy();
+			}
+		} finally {
+			encode.mockRestore();
+		}
+	});
+
 	it('forces a checkpoint at debounceMaxWait during sustained editing', async () => {
 		auth = makeAuth();
 		await auth.acquire('t');
@@ -1913,6 +2109,145 @@ function varUint(n) {
 }
 
 describe('document and update byte budgets', () => {
+	it('bounds an out-of-order text suffix without encoding the integrated document', async () => {
+		const editor = new Y.Doc();
+		const peer = new Y.Doc();
+		const notes = editor.getText('notes');
+		notes.insert(0, 'Notes for the weekly meeting. '.repeat(1024));
+		const initial = Y.encodeStateAsUpdate(editor);
+		Y.applyUpdate(peer, initial);
+		const edits = ['One ', 'two ', 'three.'].map((text) =>
+			captureUpdate(editor, () => notes.insert(notes.length, text))
+		);
+		const authority = createCrdtAuthority({ persist: { load: async () => initial } });
+		const tight = createCrdtAuthority({
+			maxDocumentBytes: initial.byteLength,
+			persist: { load: async () => initial }
+		});
+		try {
+			await authority.acquire('notes');
+			await tight.acquire('notes');
+			for (const edit of [edits[2], edits[1]]) {
+				const start = Y.encodeStateAsUpdate.mock.calls.length;
+				const result = authority.admitUpdate('notes', edit);
+				expect(result).toMatchObject({ ok: true, applied: true });
+				expect(Y.encodeStateAsUpdate.mock.calls).toHaveLength(start);
+				Y.applyUpdate(peer, edit);
+				const snapshot = Y.encodeStateAsUpdate(peer);
+				const retainedBytes = snapshot.byteLength + peer.store.pendingStructs.update.byteLength;
+				expect(result.documentBytes).toBeGreaterThanOrEqual(retainedBytes);
+				expect(authority.documentBytes('notes')).toBe(retainedBytes);
+				expect(authority.diff('notes')).toEqual(snapshot);
+				expect(tight.admitUpdate('notes', edit)).toMatchObject({ ok: false, code: 'DOCUMENT_TOO_LARGE' });
+				expect(tight.diff('notes')).toEqual(initial);
+			}
+			expect(authority.admitUpdate('notes', edits[1])).toMatchObject({ ok: true, code: 'DUPLICATE' });
+			expect(authority.admitUpdate('notes', edits[0])).toMatchObject({ ok: true, applied: true });
+			expect(authority.diff('notes')).toEqual(Y.encodeStateAsUpdate(editor));
+		} finally {
+			editor.destroy();
+			peer.destroy();
+			authority.destroy();
+			tight.destroy();
+		}
+	});
+
+	// One frame that leaves pending state behind (a struct past its client's
+	// clock, a struct anchored on a client the replica has never seen, or a
+	// delete of a range nobody has written yet) must not push every later
+	// unrelated edit through a full-document rebuild. The encode counter is
+	// the rebuild witness: the staged path encodes the replica at least once.
+	it.each(['clock gap', 'unknown origin', 'unknown range delete'])(
+		'keeps unrelated edits off the staged rebuild while a %s stays pending',
+		async (kind) => {
+			const editor = new Y.Doc();
+			const notes = editor.getText('notes');
+			const root = editor.getMap('root');
+			notes.insert(0, 'Agenda for the planning meeting. '.repeat(64));
+			root.set('owner', 'ops');
+			for (let i = 0; i < 3; i++) {
+				const entry = new Y.Map();
+				root.set('entry:' + i, entry);
+				entry.set('n', i);
+			}
+			const initial = Y.encodeStateAsUpdate(editor);
+			const peer = new Y.Doc();
+			const origin = new Y.Doc();
+			let missing;
+			let frame;
+			if (kind === 'clock gap') {
+				const text = peer.getText('notes');
+				missing = captureUpdate(peer, () => text.insert(0, 'early '));
+				frame = captureUpdate(peer, () => text.insert(text.length, 'late'));
+			} else if (kind === 'unknown origin') {
+				missing = captureUpdate(origin, () => origin.getText('notes').insert(0, 'anchor'));
+				Y.applyUpdate(peer, missing);
+				frame = captureUpdate(peer, () => peer.getText('notes').insert(3, 'ed'));
+			} else {
+				missing = captureUpdate(peer, () => peer.getText('notes').insert(0, 'draft'));
+				frame = captureUpdate(peer, () => peer.getText('notes').delete(0, 5));
+			}
+			const reference = new Y.Doc();
+			Y.applyUpdate(reference, initial);
+			const retainedBytes = () => Y.encodeStateAsUpdate(reference).byteLength
+				+ (reference.store.pendingStructs?.update.byteLength ?? 0)
+				+ (reference.store.pendingDs?.byteLength ?? 0);
+			Y.applyUpdate(reference, frame);
+			expect(reference.store.pendingStructs !== null || reference.store.pendingDs !== null).toBe(true);
+			const authority = createCrdtAuthority({ persist: { load: async () => initial } });
+			// Its ceiling is the exact retained size once the frame is merged.
+			const tight = createCrdtAuthority({
+				maxDocumentBytes: retainedBytes(),
+				persist: { load: async () => initial }
+			});
+			try {
+				await authority.acquire('t');
+				await tight.acquire('t');
+				expect(authority.admitUpdate('t', frame)).toMatchObject({ ok: true, applied: true });
+				expect(tight.admitUpdate('t', frame)).toMatchObject({ ok: true, applied: true });
+				const tightBefore = tight.diff('t');
+				const edits = [
+					() => notes.insert(0, '!'),
+					() => root.set('owner', 'platform'),
+					() => root.delete('entry:0'),
+					() => notes.insert(notes.length, ' Done.')
+				];
+				for (const [i, edit] of edits.entries()) {
+					const update = captureUpdate(editor, edit);
+					if (i === 0) {
+						// The ceiling still holds with pending state retained,
+						// and a refusal leaves the replica untouched.
+						expect(tight.admitUpdate('t', update)).toMatchObject({ ok: false, code: 'DOCUMENT_TOO_LARGE' });
+						expect(tight.diff('t')).toEqual(tightBefore);
+					}
+					const encodes = Y.encodeStateAsUpdate.mock.calls.length;
+					const result = authority.admitUpdate('t', update);
+					expect(result).toMatchObject({ ok: true, applied: true });
+					expect(Y.encodeStateAsUpdate.mock.calls).toHaveLength(encodes);
+					Y.applyUpdate(reference, update);
+					expect(result.documentBytes).toBeGreaterThanOrEqual(retainedBytes());
+				}
+				expect(authority.documentBytes('t')).toBe(retainedBytes());
+				expect(authority.diff('t')).toEqual(Y.encodeStateAsUpdate(reference));
+
+				// Filling the hole integrates the pending state exactly as Yjs does.
+				expect(authority.admitUpdate('t', missing)).toMatchObject({ ok: true, applied: true });
+				Y.applyUpdate(reference, missing);
+				expect(reference.store.pendingStructs).toBeNull();
+				expect(reference.store.pendingDs).toBeNull();
+				expect(authority.diff('t')).toEqual(Y.encodeStateAsUpdate(reference));
+				expect(authority.documentBytes('t')).toBe(retainedBytes());
+			} finally {
+				authority.destroy();
+				tight.destroy();
+				editor.destroy();
+				peer.destroy();
+				origin.destroy();
+				reference.destroy();
+			}
+		}
+	);
+
 	it('bounds repeated unique-update growth (10x 100 KiB reproducer) under the default 1 MiB ceiling with zero partial mutation', async () => {
 		let stores = 0;
 		const auth = createCrdtAuthority({
