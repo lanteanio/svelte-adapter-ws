@@ -1747,7 +1747,10 @@ async function connectClient(url) {
 	return { ws, messages };
 }
 
-const tick = () => new Promise((r) => setTimeout(r, 40));
+const waitForFrame = (messages, type, count = 1) =>
+	expect.poll(() => messages.filter((m) => m.type === type).length, {
+		timeout: 5000, message: 'waiting for ' + type
+	}).toBeGreaterThanOrEqual(count);
 
 describeUWS('reference server frames conform to the schema', () => {
 	afterEach(async () => {
@@ -1760,14 +1763,16 @@ describeUWS('reference server frames conform to the schema', () => {
 		server = await createTestServer({});
 
 		const { ws, messages } = await connectClient(server.wsUrl);
-		await tick();
+		await waitForFrame(messages, 'welcome');
 		ws.send(JSON.stringify({ type: 'hello', caps: ['lease', 'liveness:1'] }));
 		ws.send(JSON.stringify({ type: 'liveness' }));
 		ws.send(JSON.stringify({ type: 'subscribe', topic: 'chat', ref: 1 }));
 		ws.send(JSON.stringify({ type: 'subscribe', topic: '__system', ref: 2 }));
 		// Oversized control-shaped frame -> error CONTROL_FRAME_TOO_LARGE.
 		ws.send('{"type":"subscribe","topic":"chat","ref":3,"pad":"' + 'x'.repeat(9000) + '"}');
-		await tick();
+		for (const type of ['lease-ok', 'lease', 'liveness', 'subscribed', 'subscribe-denied', 'error']) {
+			await waitForFrame(messages, type, type === 'liveness' ? 2 : 1);
+		}
 
 		const seen = {};
 		for (const m of messages) {

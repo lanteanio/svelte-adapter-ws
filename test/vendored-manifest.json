@@ -3466,6 +3466,18 @@
 			{
 				"lead": "covers lantean.dgram:1 in sections 14.4, 14.7, appendix C.5, and appendix E",
 				"ours": "covers lantean.dgram:1 in section 14.7 and appendices C.5 and E"
+			},
+			{
+				"lead": "const tick = () => new Promise((r) => setTimeout(r, 40));",
+				"ours": "const waitForFrame = (messages, type, count = 1) =>\n\texpect.poll(() => messages.filter((m) => m.type === type).length, {\n\t\ttimeout: 5000, message: 'waiting for ' + type\n\t}).toBeGreaterThanOrEqual(count);"
+			},
+			{
+				"lead": "await tick();\n\t\tws.send",
+				"ours": "await waitForFrame(messages, 'welcome');\n\t\tws.send"
+			},
+			{
+				"lead": "await tick();\n\n\t\tconst seen",
+				"ours": "for (const type of ['lease-ok', 'lease', 'liveness', 'subscribed', 'subscribe-denied', 'error']) {\n\t\t\tawait waitForFrame(messages, type, type === 'liveness' ? 2 : 1);\n\t\t}\n\n\t\tconst seen"
 			}
 		]
 	},
