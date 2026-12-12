@@ -217,6 +217,7 @@
 		"./src/trace-context.js",
 		"./src/upgrade-response.js",
 		"./src/vite-dev-host.js",
+		"./src/vite-request-body.js",
 		"./src/vite.js"
 	],
 	"scripts": {
