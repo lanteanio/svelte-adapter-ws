@@ -166,6 +166,10 @@ describe('unanswered recovery offsets on the actual client socket', () => {
 			await pause(0);
 			send(recovering.socket, { type: 'lease', count: 8, ttlMs: 60000 });
 			await barrier(recovering.socket, 'release settled');
+			// The barrier proves the client received the lease. Wait for a
+			// marker in the other direction before counting earlier sends.
+			expect(connection.send({ type: 'probe', label: 'release received' })).toBe(true);
+			await waitFor(() => frames.some(value => value.socket === recovering.socket && value.frame.label === 'release received'));
 			const sent = requests.filter(value => value.socket === recovering.socket);
 			expect(sent).toHaveLength(resubscribe ? 2 : 1);
 			if (resubscribe) expect(sent[1].frame.recover).toBeUndefined();

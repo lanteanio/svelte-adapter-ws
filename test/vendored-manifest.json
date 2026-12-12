@@ -4435,7 +4435,13 @@
 		"file": "test/client-module-stores-real.test.js"
 	},
 	{
-		"file": "test/client-recovery-window-real.test.js"
+		"file": "test/client-recovery-window-real.test.js",
+		"adaptations": [
+			{
+				"lead": "await barrier(recovering.socket, 'release settled');",
+				"ours": "await barrier(recovering.socket, 'release settled');\n\t\t\t// The barrier proves the client received the lease. Wait for a\n\t\t\t// marker in the other direction before counting earlier sends.\n\t\t\texpect(connection.send({ type: 'probe', label: 'release received' })).toBe(true);\n\t\t\tawait waitFor(() => frames.some(value => value.socket === recovering.socket && value.frame.label === 'release received'));"
+			}
+		]
 	},
 	{
 		"file": "test/client-replay-real.test.js"
