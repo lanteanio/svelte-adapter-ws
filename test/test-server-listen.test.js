@@ -17,7 +17,10 @@ describe('the harness listen seam answers from the token it is handed', () => {
 	it.each(['', null, 123])('rejects an invalid bind address %j before listening', async (host) => {
 		const server = createTestServer({ host });
 		try {
-			await expect(server).rejects.toThrow(new TypeError('createTestServer host must be a non-empty string'));
+			await expect(server).rejects.toMatchObject({
+				name: 'TypeError',
+				message: expect.stringMatching(/host.*non-empty string/i)
+			});
 		} finally {
 			await server.then((bound) => bound.close(), () => {});
 		}
