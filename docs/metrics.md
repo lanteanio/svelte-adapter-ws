@@ -58,6 +58,12 @@ The registry contract is four methods, two of them optional:
 | `histogram(name, help, options?)`  | no       | `{ observe(labels?, value?) }`. Takes an **options object** - `{ labelNames, buckets }` - not a positional `labelNames`, because a registry that cannot be told which buckets to use silently falls back to its own.                                                                                                                                   |
 | `serialize()`                      | no       | Prometheus text exposition. Any route that renders `platform.metrics` itself needs it, and that is always one worker's view; `platform.metricsSnapshot()` is built from mirrored values and never calls it.                                                                                                                   |
 
+Use `platform.pressure.publishRateFor(topic)` to read message, byte and
+delivery rates from the last completed window. It returns `null` before
+the first sample and on Vite and test servers. The busiest 4096 topics
+have exact rates. When the sampler omits any topics, other lookups return
+upper bounds with `exact: false`.
+
 Check `platform.pressure.stale` before using a sample as a fresh reading.
 On a transient memory or kernel read error, the sampler retains the last
 usable readings and reports `ADAPTER-ERR-PRESSURE-SAMPLE` at most once per

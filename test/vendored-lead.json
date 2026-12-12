@@ -157,7 +157,7 @@
 		"scripts/generate-platform-contract.js": "ccc25307",
 		"docs/platform-contract.md": "8210a5bb",
 		"test/platform-contract.test.js": "71debb5",
-		"test/fixture/src/hooks.ws.platform-contract.js": "71debb5",
+		"test/fixture/src/hooks.ws.platform-contract.js": "734db15d",
 		"src/runtime/tracing.js": "1a74816",
 		"src/observability.d.ts": "1a74816",
 		"test/vite-grant-conjunct.test.js": "3c50d223132f",
@@ -414,6 +414,9 @@
 		"src/runtime/replay-generation.js": "7ceb53c7",
 		"test/egress-account.test.js": "7ceb53c7",
 		"test/wire-noseq-negotiation.test.js": "7ceb53c7",
-		"src/runtime/utils/option-values.js": "c35bb743"
+		"src/runtime/utils/option-values.js": "c35bb743",
+		"src/runtime/utils/pressure.js": "734db15d",
+		"test/publish-rate-for-real.test.js": "734db15d",
+		"test/fixture/src/platform-contract-hooks.js": "734db15d"
 	}
 }

@@ -2801,6 +2801,18 @@
 			{
 				"lead": "if (msg.type === 'unsubscribe' && typeof msg.topic === 'string') {\n\t\t\t\t\t\t\t\t// A client-driven unsubscribe is a revocation too: it must\n\t\t\t\t\t\t\t\t// cancel this connection's own subscribe if one is still\n\t\t\t\t\t\t\t\t// parked in its authorization hook, or the parked frame\n\t\t\t\t\t\t\t\t// lands afterwards and re-installs the membership the\n\t\t\t\t\t\t\t\t// client just asked to drop. Production tombstones here for\n\t\t\t\t\t\t\t\t// exactly this TOCTOU.\n\t\t\t\t\t\t\t\tconst uudV = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\tif (uudV) tombstonePendingSubscribe(uudV, msg.topic);\n\t\t\t\t\t\t\t\tsubscriptions.get(ws)?.delete(msg.topic);\n\t\t\t\t\t\t\t\tconst wireSubs = uudV?.[WS_SUBSCRIPTIONS];\n\t\t\t\t\t\t\t\tif (wireSubs) removeLogicalSubscription(wireSubs, msg.topic);\n\t\t\t\t\t\t\t\t// Read access gone means write access gone, as production does.\n\t\t\t\t\t\t\t\tif (uudV && uudV[WS_PUBLISH_GRANT] === msg.topic) uudV[WS_PUBLISH_GRANT] = undefined;\n\t\t\t\t\t\t\t\treleaseDerivedSubscriptions(wrapped, msg.topic);\n\t\t\t\t\t\t\t\trunUnsubscribeHook(userHandlers.unsubscribe, wrapped, msg.topic, { platform: wrapped.getUserData()[WS_PLATFORM] });\n",
 				"ours": "if ((msg.type === 'unsubscribe' && typeof msg.topic === 'string') ||\n\t\t\t\t\t\t\t\t(msg.type === 'unsubscribe-batch' && Array.isArray(msg.topics))) {\n\t\t\t\t\t\t\t\tconst topics = msg.type === 'unsubscribe-batch' ? msg.topics : [msg.topic];\n\t\t\t\t\t\t\t\tfor (let i = 0; i < Math.min(topics.length, 256); i++) {\n\t\t\t\t\t\t\t\t\tif (ws.readyState !== 1 || isSubscriptionSettled(wrapped)) break;\n\t\t\t\t\t\t\t\t\tconst topic = topics[i];\n\t\t\t\t\t\t\t\t\tif (typeof topic !== 'string') continue;\n\t\t\t\t\t\t\t\t\t// A client-driven unsubscribe is a revocation too: it must\n\t\t\t\t\t\t\t\t\t// cancel this connection's own subscribe if one is still\n\t\t\t\t\t\t\t\t\t// parked in its authorization hook, or the parked frame\n\t\t\t\t\t\t\t\t\t// lands afterwards and re-installs the membership the\n\t\t\t\t\t\t\t\t\t// client just asked to drop. Production tombstones here for\n\t\t\t\t\t\t\t\t\t// exactly this TOCTOU.\n\t\t\t\t\t\t\t\t\tconst uudV = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\t\tif (uudV) tombstonePendingSubscribe(uudV, topic);\n\t\t\t\t\t\t\t\t\tsubscriptions.get(ws)?.delete(topic);\n\t\t\t\t\t\t\t\t\tconst wireSubs = uudV?.[WS_SUBSCRIPTIONS];\n\t\t\t\t\t\t\t\t\tif (wireSubs) removeLogicalSubscription(wireSubs, topic);\n\t\t\t\t\t\t\t\t\t// Read access gone means write access gone, as production does.\n\t\t\t\t\t\t\t\t\tif (uudV && uudV[WS_PUBLISH_GRANT] === topic) uudV[WS_PUBLISH_GRANT] = undefined;\n\t\t\t\t\t\t\t\t\treleaseDerivedSubscriptions(wrapped, topic);\n\t\t\t\t\t\t\t\t\trunUnsubscribeHook(userHandlers.unsubscribe, wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM] });\n\t\t\t\t\t\t\t\t}\n"
+			},
+			{
+				"lead": "import { parseCookies",
+				"ours": "import { NO_SAMPLER_PUBLISH_RATE } from './runtime/utils/pressure.js';\nimport { parseCookies"
+			},
+			{
+				"lead": "\t\t\treturn {\n\t\t\t\t// Permanently null:",
+				"ours": "\t\t\treturn Object.defineProperty({\n\t\t\t\t// Permanently null:"
+			},
+			{
+				"lead": "topPublishers: []\n\t\t\t};",
+				"ours": "topPublishers: []\n\t\t\t}, 'publishRateFor', NO_SAMPLER_PUBLISH_RATE);"
 			}
 		]
 	},
@@ -6190,5 +6202,11 @@
 	},
 	{
 		"file": "src/runtime/utils/option-values.js"
+	},
+	{
+		"file": "test/publish-rate-for-real.test.js"
+	},
+	{
+		"file": "test/fixture/src/platform-contract-hooks.js"
 	}
 ]

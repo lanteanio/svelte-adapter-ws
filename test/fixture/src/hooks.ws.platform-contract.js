@@ -1,8 +1,9 @@
-import { assertPlatformContract, PLATFORM_CONTRACT } from 'svelte-adapter-ws/platform-contract';
+import { PLATFORM_CONTRACT } from 'svelte-adapter-ws/platform-contract';
+import { platformContractHooks } from './platform-contract-hooks.js';
 
-export function open(ws, { platform }) {
-	assertPlatformContract(platform, PLATFORM_CONTRACT, { context: 'connection' });
-	const members = [];
-	for (const member in platform) members.push(member);
-	platform.send(ws, 'contract', 'members', { members: members.sort(), requestId: platform.requestId });
-}
+// The built server and Vite dev serve the production platform.
+const hooks = platformContractHooks(PLATFORM_CONTRACT);
+export const init = hooks.init;
+export const open = hooks.open;
+export const message = hooks.message;
+export const close = hooks.close;

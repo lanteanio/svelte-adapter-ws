@@ -6,6 +6,7 @@ import { activeTraceContext, trace } from './runtime/tracing.js';
 import { installHttpReads } from './runtime/handler/proxy-protocol.js';
 import { now, monotonicNow, wallEpoch, setTimer, clearTimer, randomFloat, randomU32, randomBytes, randomUuid } from './runtime/runtime.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
+import { NO_SAMPLER_PUBLISH_RATE } from './runtime/utils/pressure.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, isFramingHeader } from './runtime/utils/request-headers.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -3728,7 +3729,7 @@ export async function createTestServer(options = {}) {
 		 */
 		get pressure() {
 			const reason = applyCapacityReason('NONE', postureLevelT());
-			return {
+			return Object.defineProperty({
 				// Permanently null: the harness fabricates this snapshot and never
 				// runs the sampler, so every number below is a placeholder rather
 				// than a reading. A test asserting on real pressure values needs the
@@ -3757,7 +3758,7 @@ export async function createTestServer(options = {}) {
 					refusedTenant: egressLiveT.refusedTenant
 				},
 				topPublishers: []
-			};
+			}, 'publishRateFor', NO_SAMPLER_PUBLISH_RATE);
 		},
 		/**
 		 * Test-only seam: move the live protection level on a running

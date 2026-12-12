@@ -35,6 +35,10 @@ const ROOT_TYPE_CARRIES = [
 	{
 		rev: 'ae208b3cc630aa6705fd676056b6b675c651f9fb',
 		names: ['BodyLimitRule']
+	},
+	{
+		rev: 'ccc25307',
+		names: ['TopicPublishRateEstimate']
 	}
 ];
 
@@ -83,6 +87,23 @@ function leadExports() {
 	for (const [subpath, carried] of CARRIED) exports[subpath] = carried.exports[subpath];
 	return exports;
 }
+
+it('matches nested pressure and subscription declarations on the lead', async () => {
+	const ts = await import('typescript');
+	const printer = ts.createPrinter({ removeComments: true });
+	const members = (source, name) => {
+		const file = ts.createSourceFile('index.d.ts', source, ts.ScriptTarget.Latest, true);
+		const declaration = file.statements.find(node => ts.isInterfaceDeclaration(node) && node.name.text === name);
+		expect(declaration, name).toBeDefined();
+		return declaration.members.map(member => printer.printNode(ts.EmitHint.Unspecified, member, file)).sort();
+	};
+	const reference = leadFileAt('ccc25307', 'src/index.d.ts');
+	expect(reference).not.toBeNull();
+	const local = readFileSync(path.join(repoRoot, 'src/index.d.ts'), 'utf8');
+	for (const name of ['PressureSnapshot', 'TopicPublishRateEstimate', 'SubscribeContext']) {
+		expect(members(local, name), name).toEqual(members(reference, name));
+	}
+});
 
 describe('declared subpaths stay inside the lead surface', () => {
 	it('finds the lead checkout its oracle reads from', () => {

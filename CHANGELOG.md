@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `platform.pressure.publishRateFor(topic)` returns a frozen
+  `TopicPublishRateEstimate` for the last completed sample window.
+
 - The pressure sampler keeps the last usable memory and kernel readings
   on transient read errors, marks `platform.pressure.stale` and reports
   `ADAPTER-ERR-PRESSURE-SAMPLE`. A failing resource probe no longer stops

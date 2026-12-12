@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { validateHeaderValue } from 'node:http';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
+import { NO_SAMPLER_PUBLISH_RATE } from './runtime/utils/pressure.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';
@@ -1586,7 +1587,7 @@ export default function uws(options = {}) {
 			// Zero-valued snapshot rather than null so downstream code that
 			// destructures `pressure.active` / `.reason` / `.topPublishers`
 			// does not crash on field access.
-			return {
+			return Object.defineProperty({
 				// Permanently null: dev runs no pressure sampler, so these zeros are
 				// placeholders and never become readings. An ops dashboard developed
 				// against dev therefore sees the same "not sampled yet" state it must
@@ -1608,7 +1609,7 @@ export default function uws(options = {}) {
 				// exactly like every figure above them.
 				egress: { deliveries: 0, bytes: 0, refusedTopic: 0, refusedTenant: 0 },
 				topPublishers: []
-			};
+			}, 'publishRateFor', NO_SAMPLER_PUBLISH_RATE);
 		},
 		get protection() {
 			// Dev never engages upgrade admission control, so the protection

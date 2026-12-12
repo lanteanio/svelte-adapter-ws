@@ -8,7 +8,7 @@ import { deliveryAuthorization } from './delivery-authorization.js';
 import { createMemoryWallReader } from '../utils/memory-wall.js';
 import { readProcessMemory, reportPressureSampleFailure, resetPressureMemory } from './pressure-memory.js';
 import { createOsPressureSampler, retainOnTransientFailure } from '../utils/os-pressure.js';
-import { applyCapacityReason, computePressureReason, computeTopPublishers } from '../utils/pressure.js';
+import { applyCapacityReason, computePressureReason, buildPublishRateTable, computeTopPublishers } from '../utils/pressure.js';
 import { samplePressureValue } from '../wire.js';
 import {
 	foldConnectionBackpressure, takeBackpressureDropWindow,
@@ -18,7 +18,7 @@ import { setIntervalTimer, clearIntervalTimer, monotonicNow, wallEpoch } from '.
 import { emitOperationalEvent } from '../diagnostic.js';
 import {
 	counters, pressureListeners, pressureSnapshot, publishRateListeners,
-	topicPublishStats, wsConnections
+	topicPublishStats, publishRateWindow, wsConnections
 } from './state.js';
 
 /**
@@ -155,8 +155,9 @@ export function samplePressureOnce(thresholds) {
 		sampleReadings.cpuThrottledRatio = cpuState.value.throttledRatio;
 	}
 
-	const { topPublishers, overThreshold } = computeTopPublishers(topicPublishStats, interval, thresholds);
+	const { topPublishers, overThreshold, rates } = computeTopPublishers(topicPublishStats, interval, thresholds);
 	topicPublishStats.clear();
+	const rateTable = buildPublishRateTable(rates);
 	counters.publishWindowOpenedAt = monotonicNow();
 
 	const reason = computePressureReason(sampleReadings, thresholds);
@@ -193,6 +194,8 @@ export function samplePressureOnce(thresholds) {
 	pressureSnapshot.droppedFrames = droppedFrames;
 	pressureSnapshot.droppedBytes = droppedBytes;
 	pressureSnapshot.topPublishers = topPublishers;
+	publishRateWindow.fallback = rateTable.fallback;
+	publishRateWindow.rates = rateTable.rates;
 
 	// Advance the posture once per sample, AFTER folding the snapshot - the
 	// level just read drove this sample's reason; the tick decides the next.
