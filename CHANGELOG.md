@@ -46,8 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   order over JSON and binary. The first removal after sync clears that row.
 - Compact CellSnap updates and Smooth acknowledgements preserve dates, boxed
   values and custom JSON serializers, including the original property name.
-  Both codecs retain the coordinates they validate. Smooth also retains each
-  row's key and state while writing a group of updates.
+  Both codecs retain the coordinates they validate, even for nonnumeric
+  pairs. Nested getters run once when the state needs JSON. Smooth also
+  retains each row's key and state while writing a group of updates.
 - Compact acknowledgements keep their validated IDs and timestamps. Smooth
   captures field values before updating the connection dictionary, so a
   changing getter cannot corrupt later updates.

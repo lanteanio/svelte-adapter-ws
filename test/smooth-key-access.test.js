@@ -2,6 +2,48 @@ import { describe, it, expect } from 'vitest';
 import { encodeCell, decodeCell } from '../src/plugins/smooth/cell-codec.js';
 import { encodeSmooth, decodeSmooth, SmoothEncodeDict, SmoothDecodeDict } from '../src/plugins/smooth/codec.js';
 
+function roundTrip(event, state) {
+	const row = { key: 'a', data: state };
+	if (event === 'cell') return decodeCell(encodeCell('update', { ...row, t: 1 })).data.data;
+	if (event === 'cell-batch') return decodeCell(encodeCell(event, { entries: [row], t: 1 })).data.entries[0].data;
+	const payload = event === 'ack' ? { id: 1, t: 1, state } : event === 'update' ? row : { updates: [row] };
+	const frame = encodeSmooth(event, payload, new SmoothEncodeDict(() => 1));
+	const { data } = decodeSmooth(frame, new SmoothDecodeDict(), 1);
+	return event === 'ack' ? data.state : event === 'update' ? data.data : data.updates[0].data;
+}
+
+it.each(['ack', 'update', 'update-batch', 'cell', 'cell-batch'])('keeps the first non-position coordinates on %s', event => {
+	let reads = 0;
+	const state = { y: 'north', get x() { return ++reads; } };
+	expect(roundTrip(event, state)).toEqual({ y: 'north', x: 1 });
+	expect(reads).toBe(1);
+});
+
+it.each(['ack', 'cell', 'cell-batch'])('reads nested fields once during a %s JSON fallback', event => {
+	let reads = 0;
+	const obj = { get hp() { return ++reads; } };
+	const date = new Date(0);
+	expect(roundTrip(event, { obj, date })).toEqual({ obj: { hp: 1 }, date: date.toJSON() });
+	expect(roundTrip(event, [obj, date])).toEqual([{ hp: 2 }, date.toJSON()]);
+	const list = [null, date];
+	Object.defineProperty(list, 0, { get() { return ++reads; } });
+	expect(roundTrip(event, list)).toEqual([3, date.toJSON()]);
+	const fn = Object.assign(() => {}, { toJSON: key => key });
+	expect(roundTrip(event, { get hp() { return ++reads; }, fn })).toEqual({ hp: 4, fn: 'fn' });
+	expect(roundTrip(event, [obj, obj, date])).toEqual([{ hp: 5 }, { hp: 6 }, date.toJSON()]);
+	expect(reads).toBe(6);
+});
+
+it.each(['ack', 'cell', 'cell-batch'])('keeps bytes beside a nested getter on %s', event => {
+	let reads = 0;
+	const bytes = Uint8Array.of(1, 2, 3);
+	const state = { nested: { get hp() { return ++reads; }, bytes } };
+	const result = roundTrip(event, state);
+	expect(result.nested.bytes).toBeInstanceOf(Uint8Array);
+	expect(result.nested).toEqual({ hp: 1, bytes });
+	expect(reads).toBe(1);
+});
+
 describe('CellSnap row identities', () => {
 	it.each(['update', 'remove', 'cell-batch'])('writes the first valid numeric binding for %s without reading its alias', event => {
 		let reads = 0;

@@ -242,13 +242,13 @@ function captureCellState(state) {
 	return { keys, values };
 }
 
-/** @param {any} state @param {ReturnType<typeof captureCellState>} captured */
-function cellJSON(state, captured) {
-	if (!captured) return stringifyState('data', state);
+/** @param {any} state @param {ReturnType<typeof captureCellState>} captured @param {import('../../runtime/wire-value.js').StateReads} reads */
+function cellJSON(state, captured, reads) {
+	if (!captured) return stringifyState('data', state, reads);
 	const fields = Object.create(null);
 	const { keys, values } = captured;
 	for (let i = 0; i < keys.length; i++) fields[keys[i]] = values[i];
-	return stringifyState('data', fields);
+	return stringifyState('data', fields, reads);
 }
 
 /**
@@ -274,7 +274,7 @@ function encodeCellInternal(event, data, options, w) {
 			// A short absolute varint costs at most two bytes and needs no clock anchor.
 			const fullT = t < 0x4000 || data.fullT === true || defaultFullT;
 			const flags = (ident.numeric ? CELL_FLAG_NUMERIC_ID : 0) | (fullT ? CELL_FLAG_FULL_T : 0);
-			const s = data.data;
+			let s = data.data;
 			if (s === undefined) return null;
 			if (typeof encodeBinary === 'function') {
 				const bin = encodeBinary(s);
@@ -294,7 +294,8 @@ function encodeCellInternal(event, data, options, w) {
 				}
 			}
 			const xy = readXY(s);
-			if (xy) {
+			if (xy && 'fallback' in xy) s = xy.fallback;
+			else if (xy) {
 				w.u8(OP_CELL_XY);
 				w.u8(flags);
 				writeCellStamp(w, t, fullT);
@@ -304,19 +305,20 @@ function encodeCellInternal(event, data, options, w) {
 				return w.take();
 			}
 			const captured = captureCellState(s);
+			const reads = {};
 			try {
 				w.u8(OP_CELL_VALUE);
 				w.u8(flags);
 				writeCellStamp(w, t, fullT);
 				writeCellIdentity(w, ident);
-				writeValue(w, s, true, captured);
+				writeValue(w, s, reads, captured);
 				return w.take();
 			} catch {
 				// Exceeded wire-value limits: fall back to OP_CELL_STATE JSON string.
 				w.len = 0;
 				w.valueNodes = 0;
 			}
-			const json = cellJSON(s, captured);
+			const json = cellJSON(s, captured, reads);
 			if (typeof json !== 'string') return null;
 			w.u8(OP_CELL_STATE);
 			w.u8(flags);
@@ -375,7 +377,7 @@ function encodeCellInternal(event, data, options, w) {
 					writeCellIdentity(w, ident);
 					return true;
 				}
-				const s = entry.data;
+				let s = entry.data;
 				if (s === undefined) return false;
 				if (typeof encodeBinary === 'function') {
 					const bin = encodeBinary(s);
@@ -391,7 +393,8 @@ function encodeCellInternal(event, data, options, w) {
 					}
 				}
 				const xy = readXY(s);
-				if (xy) {
+				if (xy && 'fallback' in xy) s = xy.fallback;
+				else if (xy) {
 					w.u8(CELL_ENTRY_XY | idBit);
 					writeCellIdentity(w, ident);
 					w.f32(xy.x);
@@ -399,19 +402,20 @@ function encodeCellInternal(event, data, options, w) {
 					return true;
 				}
 				const captured = captureCellState(s);
+				const reads = {};
 				const start = w.len;
 				const nodes = w.valueNodes;
 				try {
 					w.u8(CELL_ENTRY_VALUE | idBit);
 					writeCellIdentity(w, ident);
-					writeValue(w, s, true, captured);
+					writeValue(w, s, reads, captured);
 					return true;
 				} catch {
 					// Discard this partial entry and its node charges only.
 					w.len = start;
 					w.valueNodes = nodes;
 				}
-				const json = cellJSON(s, captured);
+				const json = cellJSON(s, captured, reads);
 				if (typeof json !== 'string') return false;
 				w.u8(CELL_ENTRY_JSON | idBit);
 				writeCellIdentity(w, ident);

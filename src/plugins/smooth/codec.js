@@ -493,13 +493,14 @@ function sameFieldSlice(buf, start, len, b) {
  * @param {string[]} numBuf
  * @param {string[]} litBuf
  * @param {string[]} remBuf
- * @param {boolean} [jsonState]
+ * @param {false | import('../../runtime/wire-value.js').StateReads} [jsonState]
  */
 function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf, remBuf, jsonState = false) {
 	if (jsonState && stateNeedsJSON(s)) throw new TypeError('smooth: acknowledgement requires JSON');
 	// Keep the wire values and the next baseline independent of getters on
 	// the caller's row. A late read could throw after we intern a field.
 	const current = Object.create(null);
+	let requiresJSON = false;
 	const prev = baseline?.state;
 	let unmatched = baseline?.count ?? 0;
 	let fields = 0;
@@ -511,7 +512,7 @@ function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf,
 		const v = s[k];
 		current[k] = v;
 		if (!isKeptValue(v)) {
-			if (jsonState && typeof v === 'function' && 'toJSON' in v) throw new TypeError('smooth: acknowledgement requires JSON');
+			if (jsonState && typeof v === 'function' && 'toJSON' in v) requiresJSON = true;
 			continue;
 		}
 		fields++;
@@ -526,6 +527,7 @@ function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf,
 	// Count matched keys, not just the new shape's width. A rename can
 	// otherwise conceal a removal. Count only fields represented on the wire.
 	s = slot.state = current;
+	if (requiresJSON) throw new TypeError('smooth: acknowledgement requires JSON');
 	slot.fieldCount = fields;
 	if (unmatched > 0) {
 		for (const k in prev) {
@@ -782,7 +784,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 				const key = data?.key;
 				if (typeof key !== 'string') return null;
 				if (!(dict.maxEntries >= 1)) return null;
-				const s = data.data;
+				let s = data.data;
 				if (s === undefined) return null;
 				if (typeof encodeBinary === 'function') {
 					const bin = encodeBinary(s);
@@ -800,7 +802,8 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					}
 				}
 				const xy = readXY(s);
-				if (xy) {
+				if (xy && 'fallback' in xy) s = xy.fallback;
+				else if (xy) {
 					const w = scratch ?? new ByteWriter(24);
 					w.u8(OP_XY);
 					writeDeltaStamp(w, dict);
@@ -913,7 +916,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							slot.sub = OP_REMOVE;
 							continue;
 						}
-						const s = e.data;
+						let s = e.data;
 						if (s === undefined) return null;
 						if (typeof encodeBinary === 'function') {
 							const bin = encodeBinary(s);
@@ -929,7 +932,9 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							}
 						}
 						slot.state = s;
-						if (readXY(s, slot)) {
+						const xy = readXY(s, slot);
+						if (xy && 'fallback' in xy) s = xy.fallback;
+						else if (xy) {
 							slot.sub = OP_XY;
 							continue;
 						}
@@ -1042,7 +1047,8 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					}
 				}
 				const xy = readXY(s);
-				if (xy) {
+				if (xy && 'fallback' in xy) s = xy.fallback;
+				else if (xy) {
 					// Take the spare out of circulation before a nested encode can
 					// borrow it. Two tags, two safe-integer varints and two floats
 					// fit in 26 bytes. A caller-owned writer stays with the caller.
@@ -1060,6 +1066,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					}
 					return frame;
 				}
+				const capture = {};
 				if (s !== null && typeof s === 'object' && !Array.isArray(s)) {
 					const reuse = !dict._planning && dict._numBuf !== undefined;
 					const numBuf = reuse ? dict._numBuf : [];
@@ -1070,7 +1077,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					let planned = false;
 					try {
 						try {
-							planObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, true);
+							planObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, capture);
 							planned = true;
 						} catch {
 							planned = false;
@@ -1163,7 +1170,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					const nodes = w.valueNodes;
 					try {
 						writeAckHeader(w, ACK_SUB_VALUE, id, t, idDelta, tDelta, dict);
-						writeValue(w, s === undefined ? null : s, true);
+						writeValue(w, s === undefined ? null : s, capture);
 						dict.lastAckId = id;
 						dict.lastAckT = t;
 						return w.take();
@@ -1173,7 +1180,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						w.valueNodes = nodes;
 					}
 				}
-				const json = stringifyState('state', s === undefined ? null : s);
+				const json = stringifyState('state', s === undefined ? null : s, capture);
 				if (typeof json !== 'string') return null;
 				const w = scratch ?? new ByteWriter(24 + json.length);
 				writeAckHeader(w, ACK_SUB_JSON, id, t, idDelta, tDelta, dict);
