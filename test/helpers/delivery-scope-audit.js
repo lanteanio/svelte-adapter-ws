@@ -535,8 +535,8 @@ export function auditDeliveryScopes(modules) {
 				// inside the loop, even if a change removes the gate call entirely.
 				let unsafe = false;
 				walk(node.body, (call, parents) => {
-					if (call.type !== 'CallExpression' || call.callee.type !== 'MemberExpression') return;
-					const name = call.callee.property.name ?? call.callee.property.value;
+					if (call.type !== 'CallExpression') return;
+					const name = call.callee.property?.name ?? call.callee.property?.value;
 					if (name !== 'send' && !reachingCall(file, call)) return;
 					const choice = parents.at(-1);
 					if (choice?.type !== 'ConditionalExpression' ||

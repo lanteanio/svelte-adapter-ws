@@ -101,6 +101,9 @@ describe('delivery authorization fan-out scopes', () => {
 			}`;
 		expect(one(direct)).toEqual([]);
 		const dispatch = 'deliveryAuthorizationArmed ? deliveryAuthorization.send(ws, frame) : ws.send(frame)';
+		const indirect = direct.replace(dispatch, 'dispatch(ws, frame)') +
+			'function dispatch(ws, frame) { deliveryAuthorization.send(ws, frame); }';
+		expect(one(indirect)).toContain('src/fixture.js:fanOut:loop');
 		for (const broken of [
 			'deliveryAuthorization.send(ws, frame)',
 			'ws.send(frame)',
