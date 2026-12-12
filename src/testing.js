@@ -965,6 +965,9 @@ export async function createTestServer(options = {}) {
 	// test suite can never certify a config the production build rejects.
 	assertSharedOptionValues(options, (key) => `the createTestServer option ${key}`);
 	const { port = 0, host, wsPath = '/ws', handler = {}, upgradeAdmission, messageAdmission: messageAdmissionOptions, protection, metrics, adminPath = '/__realtime', readinessCheckPath = '/readyz', healthCheckPath = '/healthz', primaryInit } = options;
+	if (host !== undefined && (typeof host !== 'string' || host.length === 0)) {
+		throw new TypeError('createTestServer host must be a non-empty string');
+	}
 	assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission);
 	// Read with `??`, not as a destructuring default. Every other surface folds
 	// `null` into the default - assertProtectiveNumber returns early for it as an

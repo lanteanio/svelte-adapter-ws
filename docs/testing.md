@@ -6,6 +6,10 @@
 with `404 File Not Found`. A GET includes an HTML body. Without an
 admission limit, a plain GET to the WebSocket path uses the same answer.
 
+For a loopback listener, use `createTestServer({ host: '127.0.0.1' })`.
+Omit `host` for the default listener. An empty string would leave the
+advertised HTTP and WebSocket URLs without a host, so the server rejects it.
+
 Use `createTestServer<{ userId: string }>()` to type the data returned by
 `upgrade` and read by `ws.getUserData()`. Connection hooks have a request ID.
 The test server has no pressure sampler. Use `TEST_PLATFORM_CONTRACT`

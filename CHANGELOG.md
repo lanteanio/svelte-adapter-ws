@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `createTestServer` rejects empty and non-string bind addresses before
+  opening a listener. Omit `host` to use the default address.
+
 - Nested Smooth drains leave the active command and its random sequence
   with the calling tick, so each command is applied and acknowledged once.
 

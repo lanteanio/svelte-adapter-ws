@@ -14,6 +14,15 @@ import { createTestServer } from '../src/testing.js';
 import { connectRealClient } from './helpers/real-runtime.js';
 
 describe('the harness listen seam answers from the token it is handed', () => {
+	it.each(['', null, 123])('rejects an invalid bind address %j before listening', async (host) => {
+		const server = createTestServer({ host });
+		try {
+			await expect(server).rejects.toThrow(new TypeError('createTestServer host must be a non-empty string'));
+		} finally {
+			await server.then((bound) => bound.close(), () => {});
+		}
+	});
+
 	it('binds an explicit loopback address and advertises that address', async () => {
 		const server = await createTestServer({ host: '127.0.0.1' });
 		let peer;
