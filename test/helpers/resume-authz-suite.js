@@ -51,7 +51,12 @@ export function resumeAuthorizationSuites({ posture, handler, startBuilt }) {
 					};
 				} else {
 					const { createTestServer } = await import('../../src/testing.js');
-					const test = await createTestServer({ handler });
+					// The harness rejects invalid static hooks before binding. Keep
+					// the same invalid value observable at dispatch for this case.
+					const hooks = posture === 'bad-subscribe'
+						? { ...handler, get subscribe() { return handler.subscribe; } }
+						: handler;
+					const test = await createTestServer({ handler: hooks });
 					server = { wsUrl: test.wsUrl, stop: () => test.close() };
 				}
 			}, 400000);

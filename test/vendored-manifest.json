@@ -4191,7 +4191,13 @@
 		"file": "test/restart-supervisor.test.js"
 	},
 	{
-		"file": "test/helpers/resume-authz-suite.js"
+		"file": "test/helpers/resume-authz-suite.js",
+		"adaptations": [
+			{
+				"lead": "const test = await createTestServer({ handler });",
+				"ours": "// The harness rejects invalid static hooks before binding. Keep\n\t\t\t\t\t// the same invalid value observable at dispatch for this case.\n\t\t\t\t\tconst hooks = posture === 'bad-subscribe'\n\t\t\t\t\t\t? { ...handler, get subscribe() { return handler.subscribe; } }\n\t\t\t\t\t\t: handler;\n\t\t\t\t\tconst test = await createTestServer({ handler: hooks });"
+			}
+		]
 	},
 	{
 		"file": "test/resume-authorization-bad-subscribe-real.test.js"
