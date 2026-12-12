@@ -160,6 +160,19 @@ observe-only counterpart: it trends the SIZE of the live bookkeeping
 collections and logs one throttled warning when a series climbs monotonically,
 the signature of a close, unsubscribe or eviction path that stopped shedding.
 
+## WebSocket methods
+
+The socket passed to a handler accepts strings, array buffers and views.
+`ws.cork(fn)` returns the socket. `ws.ping(data)` sends up to 125 bytes and
+`ws.getRemotePort()` reads the TCP peer port. The simulator accepts pings
+without network traffic and reports port zero.
+
+Use `sendFirstFragment`, `sendFragment` and `sendLastFragment` for one
+message. The adapter buffers the parts up to the backpressure limit and
+sends them together on the final call. Binary and compression flags come
+from the first part. Starting another message discards any unfinished one.
+A return value of `2` means the message was dropped.
+
 ## HTTP response streams
 
 Response streams normalize strings to UTF-8 and preserve the exact bytes of
