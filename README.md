@@ -181,7 +181,8 @@ and check the built app.
 - [Client stores](./docs/client.md) and [connection URL providers](./docs/connection-url-provider.md)
 - [Plugins and authorization](./docs/plugins.md), [platform contract](./docs/platform-contract.md) and [public entry points](./docs/entry-points.md)
 - [Metrics](./docs/metrics.md), [diagnostics](./docs/errors.md) and [deployment](./docs/deployment.md)
-- [Testing and simulation](./docs/testing.md), [architecture](./docs/architecture.md) and [wire protocol](./PROTOCOL.md)
+- [Testing and simulation](./docs/testing.md) and [delivery queue conformance](./docs/protocol-conformance.md)
+- [Architecture](./docs/architecture.md) and [wire protocol](./PROTOCOL.md)
 - [Contributing](./CONTRIBUTING.md) and [security reporting](./SECURITY.md)
 
 ## Ecosystem

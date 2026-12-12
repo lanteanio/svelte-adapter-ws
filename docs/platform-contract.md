@@ -96,14 +96,28 @@ and report that requirement before activating that feature. Indexed members on
 the shared `PlatformContract` type may be absent; declarations returned by
 `definePlatformContract` retain the exact known keys.
 
-A wrapper that relays a `publishWireBatch` call to other instances calls the
-source method with its own receiver and passes `onCommit` in the options. The
-source keeps its whole-batch validation, egress admission, return value and
-exceptions, and reports each entry it delivered, in entry order, with the
-payload reference it delivered and the entry's own resolved `seq`. Relay
-exactly those entries: an entry that was not delivered is never reported, and
-a refused batch reports nothing. A throwing `onCommit` never hides a delivery
-exception; both arrive together as an `AggregateError`.
+A wrapper that relays publish-family calls to other instances calls the source
+method with its own receiver and passes `onCommit` in the options across every
+publish/relay lane (`publish`, `batch`, `publishBatched`, `publishWire`,
+`publishWireBatch`, and `relayCoalesced`). The source keeps its validation,
+egress admission, return value, and exceptions, and invokes `onCommit`
+synchronously only when an entry actually committed (including when local
+subscriber count is zero, and never on an egress refusal or validation error).
+Calls made while an `authorizeDelivery` policy is deciding defer `onCommit`
+until the deferred operation commits, preserving exact issue order across
+mixed lanes. Each commit payload includes `relayed: boolean`, reporting whether
+the sending worker's relay accepted the frame. Single-process delivery,
+`relay: false`, a refused write or an exceeded frame or name limit reports
+`false`. Relay admission does not guarantee delivery to peer workers. If
+`publishWireBatch` encounters both an exception during delivery and an
+exception from `onCommit`, it reports both in an `AggregateError`.
+
+When delivering a frame received from an external bus to local subscribers,
+wrappers call `platform.deliverReceived(topic, event, data, options?)` instead
+of `platform.publish(..., { relay: false })`. `deliverReceived` is exempt from
+local egress admission and egress charge, never re-relays, and never draws the
+local sequence counter. It preserves explicit external `seq`, optional binary `wire`
+codecs, resume-buffer capture, and `authorizeDelivery`. Use `jitterMs` for plain received publishes without a wire codec.
 
 ## Declaring an alternate adapter
 

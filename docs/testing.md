@@ -19,7 +19,8 @@ replay portable traces and `exploreDeliveryConformance` to check seeded
 histories against the model. A failed history can be reduced to a smaller
 reproducible trace. `DELIVERY_CONFORMANCE_SCHEMA_VERSION`
 identifies the trace format, and `sutFactory` lets a caller supply the
-delivery implementation it wants to exercise.
+delivery implementation it wants to exercise. See the [delivery queue
+conformance guide](./protocol-conformance.md) for the guarantees and test commands.
 
 For resource growth checks, `LEAK_LANE_THRESHOLDS` defines the measurement
 windows and limits. `judgeLeakLane` reports growth failures and measurement

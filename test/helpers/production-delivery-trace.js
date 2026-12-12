@@ -39,6 +39,9 @@ function traceFrame(action, limit) {
 	return { topic, id, data, payload: JSON.stringify({ topic, event: 'ev', data }), control: false, binary: false };
 }
 
+// Model the raw ws send callback and bufferedAmount. The production facade
+// runs cork callbacks directly. Real socket status and drain timing under
+// cork are covered separately in ws-idle-backpressure-real.test.js.
 class TraceTransport extends EventEmitter {
 	readyState = 1;
 	bufferedAmount = 0;
