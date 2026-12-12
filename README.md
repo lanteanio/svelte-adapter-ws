@@ -165,8 +165,8 @@ Choose a transport for your deployment.
 | [svelte-adapter-bunserve](https://github.com/lanteanio/svelte-adapter-bunserve) | Bun.serve | Bun deployments |
 
 Use HTTP/1.1 between your proxy and this server. In-process clustering
-requires Linux. The native transport and WebTransport client entries are
-absent here.
+requires Linux. The optional [WebTransport client](./docs/client-webtransport.md)
+requires a compatible endpoint. This adapter serves WebSockets only.
 
 To switch from `svelte-adapter-uws`, change the adapter import in Vite
 on SvelteKit 3 or in `svelte.config.js` on SvelteKit 2. Change the Vite

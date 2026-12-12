@@ -1,5 +1,5 @@
 import { singleton, singletonCreatedBy, singletonClosed, ensureConnection } from './client-connection.js';
-import { createUrlResolver, validateConnectOptions } from './client-connect-options.js';
+import { createAuthPreflight, createUrlResolver, validateConnectOptions } from './client-connect-options.js';
 
 /**
  * Open the shared connection for requests and sends. Applications that only
@@ -19,5 +19,6 @@ export function connectCore(options = {}) {
 	}
 	const createsConnection = !singleton || singletonClosed;
 	const resolver = createsConnection && options.resolveUrl ? createUrlResolver(options.resolveUrl) : null;
-	return ensureConnection(options, true, resolver);
+	const preflight = createsConnection ? createAuthPreflight(options) : null;
+	return ensureConnection(options, true, resolver, preflight);
 }

@@ -2,7 +2,8 @@ import { derived } from 'svelte/store';
 import { clientWritable as writable, subscribeContained } from './client-store.js';
 import { reportStoreFailure, reportInvalidKey } from './client-diagnostic.js';
 import { now, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
-import { singleton, connectionFollowers, wireCodecs, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
+import { withIngress } from './client-ingress.js';
+import { singleton, connectionFollowers, setWireCodec, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
 import { connectCore } from './client-core.js';
 
@@ -58,14 +59,17 @@ export function setTopicManaged(topic) {
  * NOT track `lastSeenSeqs` for a sink codec's topic, so a sink codec that needs
  * resume must recover its own state (e.g. a CRDT codec resyncs via a
  * state-vector diff, not seq replay). `decode` receives the frame's `seq` as a
- * fourth argument and the resolved topic name as a fifth, for codecs that want
- * them (a multi-document sink routes frames by topic).
+ * fourth argument, the resolved topic name as a fifth, and any value returned
+ * by `parseTopic(topic)` (cached once per announced `wire-id` and refreshed if
+ * the codec registry changes) as a sixth, for codecs that want them (a
+ * multi-document or cell sink routes frames by topic without re-parsing on
+ * every frame).
  *
  * @param {string} prefix - topic-name prefix the codec owns (e.g. '__cursor:')
- * @param {{ capability: string, capabilities?: string[], sink?: boolean, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string) => ({ event: string, data: any } | null | void) }} codec
+ * @param {{ capability: string, capabilities?: string[], sink?: boolean, parseTopic?: (topic: string) => unknown, state?: { onAttach?: () => any, onDetach?: (state: any) => void }, decode: (payload: Uint8Array, state?: any, schemaVersion?: number, seq?: number, topic?: string, parsedTopic?: any) => ({ event: string, data: any } | null | void) }} codec
  */
 export function registerWireCodec(prefix, codec) {
-	wireCodecs.set(prefix, codec);
+	setWireCodec(prefix, codec);
 	// The topic plane decodes the frames a codec is registered for, so going
 	// through withTopics keeps the plane in every bundle that registers one -
 	// a sink codec reached only through this call still gets its frames.
@@ -78,11 +82,11 @@ export function registerWireCodec(prefix, codec) {
  * to negotiate an id-addressed `0x03` ingress binding for a `kind` + opaque
  * `target`; it returns a handle:
  *
- *   - `send(schemaVersion, payload)` emits a `0x03` frame when the binding is
- *     live (returns true; a volatile drop under backpressure also returns
- *     true), or returns false when the binding is not yet/never live so the
- *     caller uses its existing JSON fallback - a command is never silently
- *     lost.
+ *   - `send(schemaVersion, payload, options)` emits a `0x03` frame when the
+ *     binding is live (returns true; a volatile drop under backpressure also
+ *     returns true unless `options.volatile === false`), or returns false when
+ *     the binding is not yet/never live so the caller uses its existing JSON
+ *     fallback - a command is never silently lost.
  *   - `live()` reports whether binary sends are currently accepted.
  *   - `dispose()` releases the binding.
  *
@@ -92,19 +96,19 @@ export function registerWireCodec(prefix, codec) {
  *
  * @param {string} kind - the binding kind (e.g. `'smooth.command:1'`)
  * @param {any} target - opaque destination the server-side handler interprets
- * @returns {{ send: (schemaVersion: number, payload: Uint8Array) => boolean, live: () => boolean, dispose: () => void }}
+ * @returns {{ send: (schemaVersion: number, payload: Uint8Array, options?: { volatile?: boolean }) => boolean, live: () => boolean, reannounce: () => void, dispose: () => void }}
  */
 export function bindIngress(kind, target) {
 	let binding = null;
 	const stop = followStore(connection => ({
 		subscribe(fn) {
-			const next = connection._bindIngress(kind, target);
+			const next = withIngress(connection).bind(kind, target);
 			fn(next);
 			return () => next.dispose();
 		}
 	})).subscribe(value => { binding = value; });
 	return {
-		send(schemaVersion, payload) { return binding?.send(schemaVersion, payload) ?? false; },
+		send(schemaVersion, payload, options) { return binding?.send(schemaVersion, payload, options) ?? false; },
 		live() { return binding?.live() ?? false; },
 		reannounce() { binding?.reannounce(); },
 		dispose() { stop(); binding = null; }
@@ -122,7 +126,8 @@ export function bindIngress(kind, target) {
  * @param {import('./client.js').ConnectOptions} [options]
  * @returns {import('./client.js').WSConnection}
  */
-export function connect(options = {}) {
+export function connect(options = undefined) {
+	// connectCore owns the default object; the undefined default preserves connect.length.
 	return withTopics(connectCore(options));
 }
 

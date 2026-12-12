@@ -53,9 +53,9 @@ export interface CursorHandle<UserInfo = unknown> {
 	 * the canvas surface are kept, so a later mount on the same element
 	 * resumes - including on a different topic).
 	 *
-	 * Throws when `rendering: 'worker'` is set and the browser cannot
-	 * provide a worker pipeline, and when the canvas is currently rendering
-	 * a different topic.
+	 * Throws if the canvas is already rendering another topic or a worker
+	 * was explicitly requested without a reusable WebSocket URL or browser
+	 * worker support.
 	 */
 	mount(): () => void;
 	/**

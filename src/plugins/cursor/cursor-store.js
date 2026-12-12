@@ -41,6 +41,7 @@
 export const TOPIC_PREFIX = '__cursor:';
 
 import { on, status, registerWireCodec } from '../../client.js';
+import { withIngress } from '../../client-ingress.js';
 import { clientConnection } from '../../client-connection.js';
 import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
 import { managedTopics } from '../../client-topics.js';
@@ -483,7 +484,7 @@ const movedTopics = new Set();
  * ingress consumers (`smooth.command:1`, `game:1`) keep headroom. New rooms
  * reuse settled bindings from rooms with no queued move, using JSON until the
  * replacement is acknowledged.
- * @type {WeakMap<object, Map<string, ReturnType<ReturnType<typeof clientConnection.get>['_bindIngress']>>>}
+ * @type {WeakMap<object, Map<string, ReturnType<ReturnType<typeof withIngress>['bind']>>>}
  */
 const moveBindings = new WeakMap();
 const MAX_MOVE_INGRESS_BINDINGS = 16;
@@ -506,7 +507,7 @@ function canBindMoveTopic(topic) {
 
 /** @param {any} conn @param {string} topic */
 function ensureMoveBinding(conn, topic) {
-	if (!conn || typeof conn._bindIngress !== 'function') return null;
+	if (!conn || typeof conn._ingress !== 'function') return null;
 	let byTopic = moveBindings.get(conn);
 	const existing = byTopic?.get(topic);
 	if (existing !== undefined) return existing;
@@ -525,7 +526,7 @@ function ensureMoveBinding(conn, topic) {
 		}
 		return null;
 	}
-	const binding = conn._bindIngress(CURSOR_MOVE_INGRESS_KIND, { topic }, true);
+	const binding = withIngress(conn).bind(CURSOR_MOVE_INGRESS_KIND, { topic }, true);
 	byTopic.set(topic, binding);
 	return binding;
 }

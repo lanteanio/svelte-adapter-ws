@@ -202,6 +202,12 @@ export interface WSEvent<T = unknown> {
 	 */
 	seq?: number;
 	/**
+	 * Opaque uint32 topic sequence-space generation carried on numbered live
+	 * frames when `seq.epoch:1` was negotiated. Omitted on unsequenced frames
+	 * and against servers predating `seq.epoch:1`.
+	 */
+	epoch?: number;
+	/**
 	 * Server wall-clock stamp reconstructed by a binary topic codec (the
 	 * stamped cursor and smooth wires). The time axis interpolation ingests;
 	 * absent on JSON frames and on codecs that carry no stamp.
@@ -857,6 +863,23 @@ export interface WSConnection {
 	readonly bufferedAmount: number;
 
 	/**
+	 * Maximum inbound message payload length in bytes advertised by the server
+	 * in the current connection's `welcome` frame, or `null` when absent or
+	 * disconnected. Advisory for outbound sizing; does not raise the client's
+	 * own 1 MiB inbound frame guard.
+	 */
+	readonly maxPayloadLength: number | null;
+
+	/**
+	 * Server capability tokens advertised in the current connection's `welcome`
+	 * frame, or `null` when absent or disconnected.
+	 */
+	readonly serverCaps: readonly string[] | null;
+
+	/** Server Unix time in ms from the current connection's `hello-ok` frame (`t`), or `null` before it arrives and after a disconnect. */
+	readonly baseEpochMs: number | null;
+
+	/**
 	 * Pause this connection until resumeOnline(). Cancels the current socket or
 	 * auth attempt and emits disconnected immediately, preserving subscriptions,
 	 * listeners and queued messages. Browser events and retry timers cannot
@@ -910,6 +933,7 @@ export function connect(options?: ConnectOptions): WSConnection;
 export type WSCoreConnection = Pick<WSConnection,
 	| 'status' | 'failure' | 'overloads' | 'revoked' | 'onRequest'
 	| 'send' | 'sendQueued' | 'sendSerialized' | 'bufferedAmount'
+	| 'maxPayloadLength' | 'serverCaps' | 'baseEpochMs'
 	| 'simulateOffline' | 'resumeOnline' | 'close'
 >;
 
@@ -927,11 +951,13 @@ export function connectCore(options?: ConnectOptions): WSCoreConnection;
 export interface IngressBinding {
 	/**
 	 * Emit a `0x03` ingress frame for this binding. Returns `true` when the frame
-	 * was sent (a volatile drop under backpressure also returns `true`), or
-	 * `false` when the binding is offline or the codec version is outside the
+	 * was sent (when `options?.volatile !== false`, a volatile drop under
+	 * backpressure also returns `true`; pass `{ volatile: false }` for reliable
+	 * ingress that must not be silently dropped under backpressure), or `false`
+	 * when the binding is offline or the codec version is outside the
 	 * integer range 0..127. Use the fallback transport in either case.
 	 */
-	send(schemaVersion: number, payload: Uint8Array): boolean;
+	send(schemaVersion: number, payload: Uint8Array, options?: { volatile?: boolean }): boolean;
 	/** Whether binary sends are currently accepted. */
 	live(): boolean;
 	/**
@@ -992,11 +1018,14 @@ export function bindIngress(kind: string, target: unknown): IngressBinding;
  * the framework does NOT track `lastSeenSeqs` for a sink codec's topic, so a
  * sink codec that needs resume must recover its own state (e.g. a CRDT codec
  * resyncs via a state-vector diff, not seq replay). `decode` receives the
- * frame's `seq` as a fourth argument and the resolved topic name as a fifth,
- * for codecs that want them (a multi-document sink routes frames by topic).
+ * frame's `seq` as a fourth argument, the resolved topic name as a fifth, and
+ * any value returned by `parseTopic(topic)` (cached once per announced
+ * `wire-id` and refreshed if the codec registry changes) as a sixth, for
+ * codecs that want them (a multi-document or cell sink routes frames by topic
+ * without re-parsing on every frame).
  *
  * @param prefix - topic-name prefix the codec owns (e.g. `'__cursor:'`)
- * @param codec - `{ capability, capabilities?, sink?, state?, decode }`
+ * @param codec - `{ capability, capabilities?, sink?, parseTopic?, state?, decode }`
  */
 export function registerWireCodec(
 	prefix: string,
@@ -1004,6 +1033,7 @@ export function registerWireCodec(
 		capability: string;
 		capabilities?: string[];
 		sink?: boolean;
+		parseTopic?: (topic: string) => unknown;
 		state?: {
 			onAttach?: () => unknown;
 			onDetach?: (state: unknown) => void;
@@ -1013,7 +1043,8 @@ export function registerWireCodec(
 			state?: unknown,
 			schemaVersion?: number,
 			seq?: number,
-			topic?: string
+			topic?: string,
+			parsedTopic?: unknown
 		) => { event: string; data: unknown } | null | void;
 	}
 ): void;

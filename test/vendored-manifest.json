@@ -45,8 +45,8 @@
 		"file": "src/client.d.ts",
 		"adaptations": [
 			{
-				"lead": "`false` when the binding is not currently live so the caller must use its\n\t * own fallback transport - a message is never silently lost.",
-				"ours": "`false` when the binding is offline or the codec version is outside the\n\t * integer range 0..127. Use the fallback transport in either case."
+				"lead": "when the binding is not currently live so the caller must use its own\n\t * fallback transport - a message is never silently lost.",
+				"ours": "when the binding is offline or the codec version is outside the\n\t * integer range 0..127. Use the fallback transport in either case."
 			}
 		]
 	},
@@ -248,17 +248,7 @@
 		]
 	},
 	{
-		"file": "src/client.js",
-		"adaptations": [
-			{
-				"lead": "import { withIngress } from './client-ingress.js';\n",
-				"ours": ""
-			},
-			{
-				"lead": "withIngress(connection).bind(kind, target)",
-				"ours": "connection._bindIngress(kind, target)"
-			}
-		]
+		"file": "src/client.js"
 	},
 	{
 		"file": "src/config-guards.js",
@@ -371,26 +361,10 @@
 		]
 	},
 	{
-		"file": "src/plugins/cursor/client.d.ts",
-		"adaptations": [
-			{
-				"lead": "\t * the canvas surface are kept, so a later mount on the same element\n\t * resumes - including on a different topic).\n\t *\n\t * Throws if the canvas is already rendering another topic or a worker\n\t * was explicitly requested without a reusable WebSocket URL or browser\n\t * worker support.\n\t */\n\tmount(): () => void;\n\t/**\n",
-				"ours": "\t * the canvas surface are kept, so a later mount on the same element\n\t * resumes - including on a different topic).\n\t *\n\t * Throws when `rendering: 'worker'` is set and the browser cannot\n\t * provide a worker pipeline, and when the canvas is currently rendering\n\t * a different topic.\n\t */\n\tmount(): () => void;\n\t/**\n"
-			}
-		]
+		"file": "src/plugins/cursor/client.d.ts"
 	},
 	{
-		"file": "src/plugins/cursor/client.js",
-		"adaptations": [
-			{
-				"lead": " * `cursor(topic, { canvas })` hands the entire ingest-decode-merge-paint\n * pipeline to a dedicated worker that owns its own WebSocket and an\n * `OffscreenCanvas` transferred from the element, so the main thread reads\n * nothing from the cursor stream. Without browser worker support or a reusable\n * WebSocket URL, automatic mode paints on the main thread using the connection's\n * cursor store and the same renderer backends.\n *\n * One worker serves one canvas element for the element's whole lifetime:\n * `transferControlToOffscreen()` is once-per-element, so unmounting pauses\n",
-				"ours": " * `cursor(topic, { canvas })` hands the entire ingest-decode-merge-paint\n * pipeline to a dedicated worker that owns its own WebSocket and an\n * `OffscreenCanvas` transferred from the element, so the main thread reads\n * nothing from the cursor stream. Where the browser cannot do that\n * (no Worker / no OffscreenCanvas / no transferControlToOffscreen, or the\n * app forces `rendering: 'main'`), the same call renders on the main thread\n * against the same renderer backends, fed by the unchanged store above - so\n * the visual result is identical and the API never branches in app code.\n *\n * One worker serves one canvas element for the element's whole lifetime:\n * `transferControlToOffscreen()` is once-per-element, so unmounting pauses\n"
-			},
-			{
-				"lead": "\tfunction mountWorker() {\n\t\thost.activeTopic = topic;\n\t\thost.activeSink = workerSink;\n\t\t// Init waits for the main connection's first 'open': by then the auth\n\t\t// preflight has run (cookies are minted) and the endpoint is proven\n\t\t// reachable, so the worker socket can dial the same URL cold.\n",
-				"ours": "\tfunction mountWorker() {\n\t\thost.activeTopic = topic;\n\t\thost.activeSink = workerSink;\n\t\tclientConnection.get();\n\t\t// Init waits for the main connection's first 'open': by then the auth\n\t\t// preflight has run (cookies are minted) and the endpoint is proven\n\t\t// reachable, so the worker socket can dial the same URL cold.\n"
-			}
-		]
+		"file": "src/plugins/cursor/client.js"
 	},
 	{
 		"file": "src/plugins/cursor/codec.js"
@@ -3022,7 +2996,7 @@
 		"adaptations": [
 			{
 				"lead": "const CLIENT_SAFE_EXTRAS = [",
-				"ours": "const CLIENT_SAFE_EXTRAS = ['./client/core', './plugins/cursor/store', "
+				"ours": "const CLIENT_SAFE_EXTRAS = ['./client/core', './client/webtransport', './plugins/cursor/store', "
 			}
 		]
 	},
@@ -3129,7 +3103,31 @@
 		"file": "test/cursor-decode.test.js"
 	},
 	{
-		"file": "test/cursor-handle.test.js"
+		"file": "test/cursor-handle.test.js",
+		"adaptations": [
+			{
+				"lead": "beforeEach } from 'vitest'",
+				"ours": "beforeEach, onTestFinished } from 'vitest'"
+			},
+			{
+				"lead": "const teardown = handle.mount();",
+				"ours": "const teardown = handle.mount(); onTestFinished(teardown);",
+				"all": true
+			},
+			{
+				"lead": "await flush(30);\n\n\t\t\tconst arcs",
+				"ours": "await expect.poll(() => canvas.ctx.ops.some((op) => op[0] === 'arc')).toBe(true);\n\n\t\t\tconst arcs"
+			},
+			{
+				"lead": "await flush(30);\n\n\t\tconst arcs",
+				"ours": "await expect.poll(() => canvas.ctx.ops.some((op) => op[0] === 'arc')).toBe(true);\n\n\t\tconst arcs",
+				"all": true
+			},
+			{
+				"lead": "await flush(30);\n\t\t\texpect(canvas.ctx.ops.some((o) => o[0] === 'arc')).toBe(true);",
+				"ours": "await expect.poll(() => canvas.ctx.ops.some((o) => o[0] === 'arc')).toBe(true);"
+			}
+		]
 	},
 	{
 		"file": "test/cursor-max-age-real.test.js"
@@ -6327,53 +6325,15 @@
 		]
 	},
 	{
-		"file": "src/plugins/cursor/cursor-store.js",
-		"adaptations": [
-			{
-				"lead": "const TOPIC_PREFIX = '__cursor:';\n\nimport { on, status, registerWireCodec } from '../../client.js';\nimport { withIngress } from '../../client-ingress.js';\nimport { clientConnection } from '../../client-connection.js';\nimport { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';\nimport { managedTopics } from '../../client-topics.js';\n",
-				"ours": "const TOPIC_PREFIX = '__cursor:';\n\nimport { on, status, registerWireCodec } from '../../client.js';\nimport { clientConnection } from '../../client-connection.js';\nimport { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';\nimport { managedTopics } from '../../client-topics.js';\n"
-			},
-			{
-				"lead": " * ingress consumers (`smooth.command:1`, `game:1`) keep headroom. New rooms\n * reuse settled bindings from rooms with no queued move, using JSON until the\n * replacement is acknowledged.\n * @type {WeakMap<object, Map<string, ReturnType<ReturnType<typeof withIngress>['bind']>>>}\n */\nconst moveBindings = new WeakMap();\nconst MAX_MOVE_INGRESS_BINDINGS = 16;\n",
-				"ours": " * ingress consumers (`smooth.command:1`, `game:1`) keep headroom. New rooms\n * reuse settled bindings from rooms with no queued move, using JSON until the\n * replacement is acknowledged.\n * @type {WeakMap<object, Map<string, ReturnType<ReturnType<typeof clientConnection.get>['_bindIngress']>>>}\n */\nconst moveBindings = new WeakMap();\nconst MAX_MOVE_INGRESS_BINDINGS = 16;\n"
-			},
-			{
-				"lead": "\n/** @param {any} conn @param {string} topic */\nfunction ensureMoveBinding(conn, topic) {\n\tif (!conn || typeof conn._ingress !== 'function') return null;\n\tlet byTopic = moveBindings.get(conn);\n\tconst existing = byTopic?.get(topic);\n\tif (existing !== undefined) return existing;\n",
-				"ours": "\n/** @param {any} conn @param {string} topic */\nfunction ensureMoveBinding(conn, topic) {\n\tif (!conn || typeof conn._bindIngress !== 'function') return null;\n\tlet byTopic = moveBindings.get(conn);\n\tconst existing = byTopic?.get(topic);\n\tif (existing !== undefined) return existing;\n"
-			},
-			{
-				"lead": "\t\t}\n\t\treturn null;\n\t}\n\tconst binding = withIngress(conn).bind(CURSOR_MOVE_INGRESS_KIND, { topic }, true);\n\tbyTopic.set(topic, binding);\n\treturn binding;\n}\n",
-				"ours": "\t\t}\n\t\treturn null;\n\t}\n\tconst binding = conn._bindIngress(CURSOR_MOVE_INGRESS_KIND, { topic }, true);\n\tbyTopic.set(topic, binding);\n\treturn binding;\n}\n"
-			}
-		]
+		"file": "src/plugins/cursor/cursor-store.js"
 	},
 	{
 		"file": "src/client-core.d.ts"
 	},
 	{
-		"file": "src/client-core.js",
-		"adaptations": [
-			{
-				"lead": "createAuthPreflight, ",
-				"ours": ""
-			},
-			{
-				"lead": "\tconst preflight = createsConnection ? createAuthPreflight(options) : null;\n",
-				"ours": ""
-			},
-			{
-				"lead": "options, true, resolver, preflight",
-				"ours": "options, true, resolver"
-			}
-		]
+		"file": "src/client-core.js"
 	},
 	{
-		"file": "src/client-connect-options.js",
-		"adaptations": [
-			{
-				"lead": "import { now, setTimer, clearTimer } from './client-runtime.js';\nimport { ATTEMPT_TIMEOUT_MS } from './client-connection.js';\n\n/**\n * A `Retry-After` value as milliseconds: delta-seconds or an HTTP date, capped\n * at five minutes so one bad header cannot park a client; 0 when absent or\n * unreadable.\n * @param {string | null | undefined} value\n * @returns {number}\n */\nfunction retryAfterMs(value) {\n\tif (typeof value !== 'string') return 0;\n\tconst text = value.trim();\n\tif (text === '') return 0;\n\tconst seconds = /^\\d+$/.test(text) ? Number(text) : (Date.parse(text) - now()) / 1000;\n\tif (!Number.isFinite(seconds) || seconds <= 0) return 0;\n\treturn Math.min(seconds, 300) * 1000;\n}\n\n/**\n * Attach HTTP preflight only to explicit connections that request it.\n * @param {import('./client.js').ConnectOptions} options\n */\nexport function createAuthPreflight({ url, auth, debug }) {\n\tconst authPath = auth === true ? '/__ws/auth' : (typeof auth === 'string' && auth) ? auth : null;\n\tif (!authPath) return null;\n\tlet authInFlight = null;\n\tlet authAbort = null;\n\tlet authTimer = null;\n\n\t/**\n\t * Build the HTTP URL for the auth preflight. Mirrors getUrl() but emits\n\t * http/https instead of ws/wss so same-origin cookies flow correctly.\n\t * Returns null when there is no HTTP origin to call.\n\t */\n\tfunction getAuthUrl() {\n\t\tif (url) {\n\t\t\ttry {\n\t\t\t\tconst wsUrl = new URL(url);\n\t\t\t\tconst httpScheme = wsUrl.protocol === 'wss:' || wsUrl.protocol === 'https:' ? 'https:' : 'http:';\n\t\t\t\treturn httpScheme + '//' + wsUrl.host + authPath;\n\t\t\t} catch {\n\t\t\t\treturn null;\n\t\t\t}\n\t\t}\n\t\tif (typeof window === 'undefined') return null;\n\t\treturn window.location.origin + authPath;\n\t}\n\n\t/**\n\t * Run the auth preflight. Returns one of:\n\t *  - `'ok'` - request accepted (2xx). Open the socket.\n\t *  - `'unauthorized'` - server rejected with 4xx. Terminal: the user is\n\t *    not authenticated and retrying won't help without new credentials.\n\t *  - `'transient'` - 5xx or network error. Fall back to normal reconnect\n\t *    backoff so the preflight retries alongside the socket.\n\t *\n\t * Deduped: concurrent doConnect() calls share a single in-flight fetch.\n\t *\n\t * Returns the outcome plus the HTTP status (0 on network error) and a\n\t * human-readable reason label, so callers can populate the failure\n\t * store without repeating the fetch logic.\n\t *\n\t * @returns {Promise<{ outcome: 'ok' | 'unauthorized' | 'transient' | 'throttled', status: number, reason: string, retryAfterMs?: number }>}\n\t */\n\tfunction runAuth() {\n\t\tif (authInFlight) return authInFlight;\n\t\tconst target = getAuthUrl();\n\t\tif (!target) return Promise.resolve({ outcome: 'ok', status: 0, reason: '' });\n\n\t\tconst abort = typeof AbortController === 'function' ? new AbortController() : null;\n\t\tconst abortTimer = abort ? setTimer(() => abort.abort(), ATTEMPT_TIMEOUT_MS) : null;\n\t\tauthAbort = abort;\n\t\tauthTimer = abortTimer;\n\t\tconst pending = (async () => {\n\t\t\ttry {\n\t\t\t\t// Bounded like the handshake: an abandoned preflight rejects, and\n\t\t\t\t// the catch below treats it as a transient failure to retry.\n\t\t\t\tlet resp;\n\t\t\t\ttry {\n\t\t\t\t\tresp = await fetch(target, {\n\t\t\t\t\t\tmethod: 'POST',\n\t\t\t\t\t\tcredentials: 'include',\n\t\t\t\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest' },\n\t\t\t\t\t\tsignal: abort?.signal\n\t\t\t\t\t});\n\t\t\t\t} finally {\n\t\t\t\t\tif (abortTimer !== null) clearTimer(abortTimer);\n\t\t\t\t\tif (authTimer === abortTimer) authTimer = null;\n\t\t\t\t}\n\t\t\t\tif (debug) console.log('[ws] auth preflight status=%d', resp.status);\n\t\t\t\tif (resp.ok) return { outcome: 'ok', status: resp.status, reason: '' };\n\t\t\t\tif (resp.status === 429) {\n\t\t\t\t\t// Rate-limited, not refused: many clients behind one address can\n\t\t\t\t\t// hit the per-IP budget together, and none of them is unauthorized.\n\t\t\t\t\treturn {\n\t\t\t\t\t\toutcome: 'throttled',\n\t\t\t\t\t\tstatus: 429,\n\t\t\t\t\t\treason: resp.statusText || 'too many requests',\n\t\t\t\t\t\tretryAfterMs: retryAfterMs(resp.headers?.get?.('retry-after'))\n\t\t\t\t\t};\n\t\t\t\t}\n\t\t\t\tif (resp.status >= 400 && resp.status < 500) {\n\t\t\t\t\treturn { outcome: 'unauthorized', status: resp.status, reason: resp.statusText || 'unauthorized' };\n\t\t\t\t}\n\t\t\t\treturn { outcome: 'transient', status: resp.status, reason: resp.statusText || 'service unavailable' };\n\t\t\t} catch (err) {\n\t\t\t\tif (debug) console.warn('[ws] auth preflight network error:', err);\n\t\t\t\treturn { outcome: 'transient', status: 0, reason: 'network error' };\n\t\t\t}\n\t\t})();\n\t\tauthInFlight = pending;\n\t\tconst clearAuth = () => {\n\t\t\tif (authInFlight !== pending) return;\n\t\t\tauthInFlight = null;\n\t\t\tif (authAbort === abort) authAbort = null;\n\t\t};\n\t\tpending.then(clearAuth, clearAuth);\n\t\treturn pending;\n\t}\n\n\treturn {\n\t\tpending() { return authInFlight !== null; },\n\t\tcancel() {\n\t\t\tconst abort = authAbort;\n\t\t\tauthAbort = authInFlight = null;\n\t\t\tif (authTimer !== null) clearTimer(authTimer);\n\t\t\tauthTimer = null;\n\t\t\tabort?.abort();\n\t\t},\n\t\t/**\n\t\t * @param {() => boolean} current\n\t\t * @param {(payload: import('./client.js').Failure | null, terminal?: boolean, waitMs?: number, throttle?: boolean) => void} done\n\t\t */\n\t\trun(current, done) {\n\t\t\trunAuth().then(({ outcome, status, reason, retryAfterMs: waitMs }) => {\n\t\t\t\tif (!current()) return;\n\t\t\t\tif (outcome === 'ok') { done(null); return; }\n\t\t\t\tconst terminal = outcome === 'unauthorized';\n\t\t\t\tconst throttle = outcome === 'throttled';\n\t\t\t\tif (debug) console.warn('[ws] auth preflight ' + (terminal ? 'rejected (4xx), not opening WebSocket'\n\t\t\t\t\t: throttle ? 'rate-limited (429), backing off'\n\t\t\t\t\t\t: 'transient failure, scheduling reconnect'));\n\t\t\t\tdone({ kind: 'auth-preflight', class: throttle ? 'THROTTLE' : 'AUTH', status,\n\t\t\t\t\tdiagnosticReason: reason, reason }, terminal, waitMs, throttle);\n\t\t\t});\n\t\t}\n\t};\n}\n\n",
-				"ours": "import { setTimer, clearTimer } from './client-runtime.js';\n\n"
-			}
-		]
+		"file": "src/client-connect-options.js"
 	}
 ]

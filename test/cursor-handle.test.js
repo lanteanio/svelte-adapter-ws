@@ -7,7 +7,7 @@
 // Browser globals are patched before the module import, mirroring
 // cursor-viewport-client.test.js. Each vitest vmForks file owns its globals.
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, onTestFinished } from 'vitest';
 import { get } from 'svelte/store';
 
 class MockWebSocket {
@@ -155,7 +155,7 @@ describe('self identity', () => {
 		const topic = freshTopic();
 		const handle = cursorClient.cursor(topic, { canvas, hideSelf: true });
 		expect(handle.self).toBe(null);
-		const teardown = handle.mount();
+		const teardown = handle.mount(); onTestFinished(teardown);
 		await flush();
 
 		const worker = MockWorker.instances[0];
@@ -175,6 +175,23 @@ describe('self identity', () => {
 });
 
 describe('worker mount', () => {
+	it('gives a worker its configured reusable WebSocket URL', async () => {
+		clientModule.connect().close();
+		const url = 'wss://cursor-static.test/custom-socket';
+		const connection = clientModule.connect({ url });
+		const canvas = makeCanvas();
+		const handle = cursorClient.cursor(freshTopic(), { canvas, rendering: 'worker' });
+		const teardown = handle.mount(); onTestFinished(teardown);
+		try {
+			await flush();
+			expect(initsOf(MockWorker.instances[0])[0].msg.url).toBe(url);
+			expect(canvas._transfers).toBe(1);
+		} finally {
+			teardown();
+			handle.destroy();
+			connection.close();
+		}
+	});
 
 	it('unwinds a synchronous transfer failure before another topic mounts', async () => {
 		clientModule.connect();
@@ -272,7 +289,7 @@ describe('worker mount', () => {
 		};
 		try {
 			const handle = cursorClient.cursor(freshTopic(), { canvas: makeCanvas(), smooth: true });
-			const teardown = handle.mount();
+			const teardown = handle.mount(); onTestFinished(teardown);
 			await flush();
 			const worker = MockWorker.instances[0];
 			expect(initsOf(worker)[0].msg.reducedMotion).toBe(true);
@@ -294,7 +311,7 @@ describe('worker mount', () => {
 		const canvas = makeCanvas();
 		const topic = freshTopic();
 		const handle = cursorClient.cursor(topic, { canvas });
-		const teardown = handle.mount();
+		const teardown = handle.mount(); onTestFinished(teardown);
 		await flush();
 
 		expect(MockWorker.instances).toHaveLength(1);
@@ -385,7 +402,7 @@ describe('worker mount', () => {
 	it('mount after destroy throws the terminal-handle error', async () => {
 		const canvas = makeCanvas();
 		const handle = cursorClient.cursor(freshTopic(), { canvas });
-		const teardown = handle.mount();
+		const teardown = handle.mount(); onTestFinished(teardown);
 		await flush();
 		void teardown;
 		handle.destroy();
@@ -396,7 +413,7 @@ describe('worker mount', () => {
 		const canvas = makeCanvas();
 		const topic = freshTopic();
 		const handle = cursorClient.cursor(topic, { canvas });
-		const teardown = handle.mount();
+		const teardown = handle.mount(); onTestFinished(teardown);
 		await flush();
 		const worker = MockWorker.instances[0];
 		void teardown;
@@ -415,7 +432,7 @@ describe('feed, roster, and display config', () => {
 		const canvas = makeCanvas();
 		const handle = cursorClient.cursor(freshTopic(), { canvas, mainThreadFeed: { rate: 20 } });
 		expect(handle.feed).toBeDefined();
-		const teardown = handle.mount();
+		const teardown = handle.mount(); onTestFinished(teardown);
 		await flush();
 		const worker = MockWorker.instances[0];
 
@@ -435,7 +452,7 @@ describe('feed, roster, and display config', () => {
 	it('resolves configure() against the roster on the main thread and ships packed results; callbacks are contained', async () => {
 		const canvas = makeCanvas();
 		const handle = cursorClient.cursor(freshTopic(), { canvas });
-		const teardown = handle.mount();
+		const teardown = handle.mount(); onTestFinished(teardown);
 		await flush();
 		const worker = MockWorker.instances[0];
 
@@ -470,6 +487,48 @@ describe('feed, roster, and display config', () => {
 });
 
 describe('main-thread fallback', () => {
+
+	it('auto renders on the authenticated main socket with a per-attempt URL provider', async () => {
+		clientModule.connect().close();
+		let attempts = 0;
+		const url = 'wss://cursor-provider.test/socket?ticket=fixture-value';
+		const connection = clientModule.connect({ resolveUrl: async () => { attempts++; return url; } });
+		const canvas = makeCanvas();
+		const topic = freshTopic();
+		const handle = cursorClient.cursor(topic, { canvas });
+		const teardown = handle.mount(); onTestFinished(teardown);
+		try {
+			await flush();
+			expect(MockWebSocket._last.url).toBe(url);
+			expect(MockWorker.instances).toHaveLength(0);
+			expect(canvas._transfers).toBe(0);
+			expect(attempts).toBe(1);
+			const socket = MockWebSocket._last;
+			socket.emit({ topic: '__cursor:' + topic, event: 'catalog', data: [{ key: 'u1', user: {} }] });
+			socket.emit({ topic: '__cursor:' + topic, event: 'update', data: { key: 'u1', data: { x: 40, y: 50 } } });
+			await expect.poll(() => canvas.ctx.ops.filter((op) => op[0] === 'arc').at(-1)?.slice(1, 3)).toEqual([80, 100]);
+		} finally {
+			teardown();
+			connection.close();
+		}
+	});
+
+	it('requires a reusable WebSocket URL for explicit worker rendering', async () => {
+		clientModule.connect().close();
+		const connection = clientModule.connect({ resolveUrl: async () => 'wss://cursor-provider.test/socket' });
+		const canvas = makeCanvas();
+		const handle = cursorClient.cursor(freshTopic(), { canvas, rendering: 'worker' });
+		try {
+			expect(() => handle.mount()).toThrow(/requires a reusable WebSocket URL/);
+			await flush();
+			expect(MockWorker.instances).toHaveLength(0);
+			expect(canvas._transfers).toBe(0);
+		} finally {
+			handle.destroy();
+			connection.close();
+		}
+	});
+
 	it('reduced motion keeps smoothing to discrete dirty paints on the main thread', async () => {
 		const previous = globalThis.window.matchMedia;
 		globalThis.window.matchMedia = () => ({
@@ -481,14 +540,14 @@ describe('main-thread fallback', () => {
 			const canvas = makeCanvas();
 			const topic = freshTopic();
 			const handle = cursorClient.cursor(topic, { canvas, rendering: 'main', smooth: true });
-			const teardown = handle.mount();
+			const teardown = handle.mount(); onTestFinished(teardown);
 			await flush();
 
 			const mock = MockWebSocket._last;
 			mock.emit({ topic: '__cursor:' + topic, event: 'catalog', data: [{ key: 'u1', user: {} }] });
 			mock.emit({ topic: '__cursor:' + topic, event: 'update', data: { key: 'u1', data: { x: 10, y: 20 } } });
 			mock.emit({ topic: '__cursor:' + topic, event: 'update', data: { key: 'u1', data: { x: 50, y: 20 } } });
-			await flush(30);
+			await expect.poll(() => canvas.ctx.ops.some((op) => op[0] === 'arc')).toBe(true);
 
 			const arcs = canvas.ctx.ops.filter((op) => op[0] === 'arc');
 			expect(arcs.length).toBeGreaterThanOrEqual(1);
@@ -508,7 +567,7 @@ describe('main-thread fallback', () => {
 		const topic = freshTopic();
 		const handle = cursorClient.cursor(topic, { canvas, rendering: 'main' });
 		expect(handle.store).toBeDefined();
-		const teardown = handle.mount();
+		const teardown = handle.mount(); onTestFinished(teardown);
 		await flush();
 		expect(MockWorker.instances).toHaveLength(0);
 
@@ -516,7 +575,7 @@ describe('main-thread fallback', () => {
 		const mock = MockWebSocket._last;
 		mock.emit({ topic: '__cursor:' + topic, event: 'catalog', data: [{ key: 'u1', user: { name: 'Ada' } }] });
 		mock.emit({ topic: '__cursor:' + topic, event: 'update', data: { key: 'u1', data: { x: 40, y: 50 } } });
-		await flush(30);
+		await expect.poll(() => canvas.ctx.ops.some((op) => op[0] === 'arc')).toBe(true);
 
 		const arcs = canvas.ctx.ops.filter((o) => o[0] === 'arc');
 		expect(arcs.length).toBeGreaterThanOrEqual(1);
@@ -530,14 +589,14 @@ describe('main-thread fallback', () => {
 		const canvas = makeCanvas();
 		const topic = freshTopic();
 		const handle = cursorClient.cursor(topic, { canvas, rendering: 'main', hideSelf: true });
-		const teardown = handle.mount();
+		const teardown = handle.mount(); onTestFinished(teardown);
 		await flush();
 
 		const mock = MockWebSocket._last;
 		mock.emit({ topic: '__cursor:' + topic, event: 'you', data: { key: 'me' } });
 		mock.emit({ topic: '__cursor:' + topic, event: 'catalog', data: [{ key: 'me', user: {} }, { key: 'other', user: {} }] });
 		mock.emit({ topic: '__cursor:' + topic, event: 'bulk', data: [{ key: 'me', data: { x: 10, y: 10 } }, { key: 'other', data: { x: 40, y: 50 } }] });
-		await flush(30);
+		await expect.poll(() => canvas.ctx.ops.some((op) => op[0] === 'arc')).toBe(true);
 
 		const arcs = canvas.ctx.ops.filter((o) => o[0] === 'arc');
 		expect(arcs.length).toBeGreaterThanOrEqual(1);
@@ -559,15 +618,14 @@ describe('main-thread fallback', () => {
 			const canvas = makeCanvas();
 			const topic = freshTopic();
 			const handle = cursorClient.cursor(topic, { canvas });
-			const teardown = handle.mount();
+			const teardown = handle.mount(); onTestFinished(teardown);
 			await flush();
 			expect(MockWorker.instances).toHaveLength(0);
 
 			const mock = MockWebSocket._last;
 			mock.emit({ topic: '__cursor:' + topic, event: 'catalog', data: [{ key: 'u1', user: {} }] });
 			mock.emit({ topic: '__cursor:' + topic, event: 'update', data: { key: 'u1', data: { x: 10, y: 10 } } });
-			await flush(30);
-			expect(canvas.ctx.ops.some((o) => o[0] === 'arc')).toBe(true);
+			await expect.poll(() => canvas.ctx.ops.some((o) => o[0] === 'arc')).toBe(true);
 			teardown();
 		} finally {
 			globalThis.Worker = savedWorker;

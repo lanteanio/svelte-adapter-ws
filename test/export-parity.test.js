@@ -26,8 +26,7 @@ const leadPkg = readLeadAtPin(['package.json']).get('package.json');
 // The full package pin is independent of our export map, including subpaths
 // whose implementation is pinned separately. Removing one cannot hide it.
 const transportOnly = {
-	'./internal/native': 'The native addon loader belongs to the uWebSockets.js server.',
-	'./client/webtransport': 'This client connects through WebSocket only.'
+	'./internal/native': 'The native addon loader belongs to the uWebSockets.js server.'
 };
 // Root types carried from the lead after the general export pin.
 const ROOT_TYPE_CARRIES = [

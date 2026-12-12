@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Exposed the optional browser WebTransport client for compatible endpoints.
+  Connection metadata and ingress options are shared by both client entries.
+
 - Added `client/core` for sends and requests, `plugins/cursor/store` for DOM rendering,
   `plugins/revocation` for worker-local identity revocation, metric profiles on
   `observability` and access to the package manifest through `package.json`.

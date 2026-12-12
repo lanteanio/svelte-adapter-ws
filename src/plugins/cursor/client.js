@@ -76,11 +76,9 @@ function resolveSmoothOptions(raw) {
  * `cursor(topic, { canvas })` hands the entire ingest-decode-merge-paint
  * pipeline to a dedicated worker that owns its own WebSocket and an
  * `OffscreenCanvas` transferred from the element, so the main thread reads
- * nothing from the cursor stream. Where the browser cannot do that
- * (no Worker / no OffscreenCanvas / no transferControlToOffscreen, or the
- * app forces `rendering: 'main'`), the same call renders on the main thread
- * against the same renderer backends, fed by the unchanged store above - so
- * the visual result is identical and the API never branches in app code.
+ * nothing from the cursor stream. Without browser worker support or a reusable
+ * WebSocket URL, automatic mode paints on the main thread using the connection's
+ * cursor store and the same renderer backends.
  *
  * One worker serves one canvas element for the element's whole lifetime:
  * `transferControlToOffscreen()` is once-per-element, so unmounting pauses
@@ -456,7 +454,6 @@ function cursorOnCanvas(topic, options) {
 	function mountWorker() {
 		host.activeTopic = topic;
 		host.activeSink = workerSink;
-		clientConnection.get();
 		// Init waits for the main connection's first 'open': by then the auth
 		// preflight has run (cookies are minted) and the endpoint is proven
 		// reachable, so the worker socket can dial the same URL cold.
