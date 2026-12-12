@@ -199,6 +199,7 @@
 	"sideEffects": [
 		"./src/runtime/**",
 		"./src/plugins/**",
+		"./src/internal/**",
 		"./src/adapter.js",
 		"./src/build-config.js",
 		"./src/build-rollup-lifecycle.js",
@@ -220,7 +221,8 @@
 		"./src/server-module.js",
 		"./src/vite-dev-host.js",
 		"./src/vite-request-body.js",
-		"./src/vite.js"
+		"./src/vite.js",
+		"./src/websocket-option-keys.js"
 	],
 	"scripts": {
 		"probe": "node probe/ws-api-facts.mjs",
