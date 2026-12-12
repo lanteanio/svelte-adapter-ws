@@ -485,8 +485,8 @@ function sameFieldSlice(buf, start, len, b) {
  * numeric, literal (pre-serialized), and removed field slices. Read-only over
  * dictionary state so a throw in `writeValue` leaves every dictionary untouched.
  *
- * @param {any} baseline
- * @param {string[] | null | undefined} lastNum
+ * @param {SmoothEncodeDict} dict
+ * @param {string | null} key Null selects the acknowledgement baseline.
  * @param {Record<string, any>} s
  * @param {number} valueNodes
  * @param {ReturnType<typeof createPlanSlot>} slot
@@ -495,8 +495,10 @@ function sameFieldSlice(buf, start, len, b) {
  * @param {string[]} remBuf
  * @param {false | import('../../runtime/wire-value.js').StateReads} [jsonState]
  */
-function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf, remBuf, jsonState = false) {
+function planObjectDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf, jsonState = false) {
 	if (jsonState && stateNeedsJSON(s)) throw new TypeError('smooth: acknowledgement requires JSON');
+	const baseline = key === null ? dict.ackBaseline : dict.baseline.get(key);
+	const lastNum = key === null ? dict.ackLastNum : dict.lastNum.get(key);
 	// Keep the wire values and the next baseline independent of getters on
 	// the caller's row. A late read could throw after we intern a field.
 	const current = Object.create(null);
@@ -536,6 +538,27 @@ function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf,
 			if (Object.prototype.propertyIsEnumerable.call(s, k) && isKeptValue(s[k])) continue;
 			remBuf.push(k);
 		}
+	}
+	// Receivers allocate new streams before dropping removed fields. Use
+	// ordinary wire-value numbers for overflow, including a rename at capacity.
+	// The prior field count bounds the live slots on the common path.
+	const limit = dict.fields.maxEntries;
+	if (numBuf.length > numStart && (baseline?.count ?? 0) + numBuf.length - numStart > limit) {
+		const streams = key === null ? undefined : dict.slots.get(key);
+		let free = limit - (streams?.size ?? 0);
+		if (key === null) for (const _field in dict.ackSlots) free--;
+		let end = numStart;
+		for (let i = numStart; i < numBuf.length; i++) {
+			const name = numBuf[i];
+			const active = key === null ? dict.ackSlots[name] !== undefined : streams?.has(name);
+			if (!active && free === 0) {
+				litBuf.push(name);
+				continue;
+			}
+			if (!active) free--;
+			numBuf[end++] = name;
+		}
+		numBuf.length = end;
 	}
 	const numEnd = numBuf.length;
 	const litEnd = litBuf.length;
@@ -590,7 +613,7 @@ function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf,
  * @param {string[]} remBuf
  */
 function planDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf) {
-	planObjectDelta(dict.baseline.get(key), dict.lastNum.get(key), s, valueNodes, slot, numBuf, litBuf, remBuf);
+	planObjectDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf);
 }
 
 /**
@@ -612,11 +635,7 @@ function replanDelta(dict, key, slot, valueNodes, numBuf, litBuf, remBuf, captur
 		const reader = new ByteReader(slot.litBytes);
 		for (let i = slot.litStart; i < slot.litEnd; i++) slot.state[litBuf[i]] = readValue(reader);
 	}
-	if (key === null) {
-		planObjectDelta(dict.ackBaseline, dict.ackLastNum, slot.state, valueNodes, slot, numBuf, litBuf, remBuf, capture);
-	} else {
-		planDelta(dict, key, slot.state, valueNodes, slot, numBuf, litBuf, remBuf);
-	}
+	planObjectDelta(dict, key, slot.state, valueNodes, slot, numBuf, litBuf, remBuf, capture);
 }
 
 /**
@@ -1123,7 +1142,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					let planned = false;
 					try {
 						try {
-							planObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, capture);
+							planObjectDelta(dict, null, s, 0, plan, numBuf, litBuf, remBuf, capture);
 							if (dict.clock !== frameClock) {
 								const clock = dict.clock;
 								replanDelta(dict, null, plan, 0, numBuf, litBuf, remBuf, capture);

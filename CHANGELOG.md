@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Smooth updates and acknowledgements now send excess numeric fields as
+  literal values when the connection's stream dictionary is full. Renaming
+  a field at capacity no longer drops the update.
 - Smooth rechecks pending updates and acknowledgements when a state getter
   sends another frame on the same connection. The next frame uses the
   state the recipient actually received.

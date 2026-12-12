@@ -726,6 +726,34 @@
 			{
 				"lead": "}\n\n/**\n * Write one planned delta body - keyref plus the byte-aligned head - into `w`,",
 				"ours": "}\n\n/**\n * A nested frame can change the baseline, the repeat set or even the key\n * assigned to a dictionary slot. Compare the captured values with the new\n * state. Read serialized literals back so a nested getter runs only once.\n * If another frame interrupts this retry the caller declines the frame.\n * @param {SmoothEncodeDict} dict\n * @param {string | null} key Null selects the acknowledgement baseline.\n * @param {ReturnType<typeof createPlanSlot>} slot\n * @param {number} valueNodes\n * @param {string[]} numBuf\n * @param {string[]} litBuf\n * @param {string[]} remBuf\n * @param {import('../../runtime/wire-value.js').StateReads} [capture]\n */\nfunction replanDelta(dict, key, slot, valueNodes, numBuf, litBuf, remBuf, capture) {\n\tif (slot.litBytes) {\n\t\tconst reader = new ByteReader(slot.litBytes);\n\t\tfor (let i = slot.litStart; i < slot.litEnd; i++) slot.state[litBuf[i]] = readValue(reader);\n\t}\n\tif (key === null) {\n\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, slot.state, valueNodes, slot, numBuf, litBuf, remBuf, capture);\n\t} else {\n\t\tplanDelta(dict, key, slot.state, valueNodes, slot, numBuf, litBuf, remBuf);\n\t}\n}\n\n/**\n * Write one planned delta body - keyref plus the byte-aligned head - into `w`,"
+			},
+			{
+				"lead": " * @param {any} baseline\n * @param {string[] | null | undefined} lastNum",
+				"ours": " * @param {SmoothEncodeDict} dict\n * @param {string | null} key Null selects the acknowledgement baseline."
+			},
+			{
+				"lead": "function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf, remBuf, jsonState = false) {",
+				"ours": "function planObjectDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf, jsonState = false) {"
+			},
+			{
+				"lead": "\tif (jsonState && stateNeedsJSON(s)) throw new TypeError('smooth: acknowledgement requires JSON');",
+				"ours": "\tif (jsonState && stateNeedsJSON(s)) throw new TypeError('smooth: acknowledgement requires JSON');\n\tconst baseline = key === null ? dict.ackBaseline : dict.baseline.get(key);\n\tconst lastNum = key === null ? dict.ackLastNum : dict.lastNum.get(key);"
+			},
+			{
+				"lead": "\t}\n\tconst numEnd = numBuf.length;",
+				"ours": "\t}\n\t// Receivers allocate new streams before dropping removed fields. Use\n\t// ordinary wire-value numbers for overflow, including a rename at capacity.\n\t// The prior field count bounds the live slots on the common path.\n\tconst limit = dict.fields.maxEntries;\n\tif (numBuf.length > numStart && (baseline?.count ?? 0) + numBuf.length - numStart > limit) {\n\t\tconst streams = key === null ? undefined : dict.slots.get(key);\n\t\tlet free = limit - (streams?.size ?? 0);\n\t\tif (key === null) for (const _field in dict.ackSlots) free--;\n\t\tlet end = numStart;\n\t\tfor (let i = numStart; i < numBuf.length; i++) {\n\t\t\tconst name = numBuf[i];\n\t\t\tconst active = key === null ? dict.ackSlots[name] !== undefined : streams?.has(name);\n\t\t\tif (!active && free === 0) {\n\t\t\t\tlitBuf.push(name);\n\t\t\t\tcontinue;\n\t\t\t}\n\t\t\tif (!active) free--;\n\t\t\tnumBuf[end++] = name;\n\t\t}\n\t\tnumBuf.length = end;\n\t}\n\tconst numEnd = numBuf.length;"
+			},
+			{
+				"lead": "\tplanObjectDelta(dict.baseline.get(key), dict.lastNum.get(key), s, valueNodes, slot, numBuf, litBuf, remBuf);",
+				"ours": "\tplanObjectDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf);"
+			},
+			{
+				"lead": "\tif (key === null) {\n\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, slot.state, valueNodes, slot, numBuf, litBuf, remBuf, capture);\n\t} else {\n\t\tplanDelta(dict, key, slot.state, valueNodes, slot, numBuf, litBuf, remBuf);\n\t}",
+				"ours": "\tplanObjectDelta(dict, key, slot.state, valueNodes, slot, numBuf, litBuf, remBuf, capture);"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, capture);",
+				"ours": "\t\t\t\t\t\t\tplanObjectDelta(dict, null, s, 0, plan, numBuf, litBuf, remBuf, capture);"
 			}
 		]
 	},
