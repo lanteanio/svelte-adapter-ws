@@ -2,20 +2,6 @@
 
 ## From 0.0.1 to 0.0.2-next.0
 
-### Revalidate static files by content
-
-Static and prerendered files now use content-based ETags. If a client
-relies on `Last-Modified`, set [`staticLastModified: true`](./docs/configuration.md#static-file-revalidation)
-in the adapter options.
-
-### Update Smooth clients and servers together
-
-The binary layouts of Smooth acknowledgements, entity updates and CellSnap
-frames changed in place. The capability names still end in `:1`. Mixing
-versions can drop updates or decode a position incorrectly. Replace every
-worker and browser bundle together, and reload open tabs before resuming
-binary traffic. See the [payload examples](./test-vectors/smooth-state.json).
-
 ### Configure one TLS certificate and key
 
 Before restarting the server, replace comma-separated `SSL_CERT` and
@@ -41,6 +27,20 @@ by clients without matching SNI.
 
 TLS 1.2 now requires ECDHE and AEAD by default. Check client compatibility
 and the [TLS policy](./docs/native-security.md) before deployment.
+
+### Revalidate static files by content
+
+Static and prerendered files now use content-based ETags. If a client
+relies on `Last-Modified`, set [`staticLastModified: true`](./docs/configuration.md#static-file-revalidation)
+in the adapter options.
+
+### Update Smooth clients and servers together
+
+The binary layouts of Smooth acknowledgements, entity updates and CellSnap
+frames changed in place. The capability names still end in `:1`. Mixing
+versions can drop updates or decode a position incorrectly. Replace every
+worker and browser bundle together, and reload open tabs before resuming
+binary traffic. See the [payload examples](./test-vectors/smooth-state.json).
 
 ### Check environment values
 
