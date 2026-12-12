@@ -82,10 +82,10 @@
 		"test/cursor-handle.test.js": "7ceb53c7",
 		"src/plugins/presence/client.js": "bcc16be0c861",
 		"test/client-module-stores-real.test.js": "f295dbc2",
-		"src/plugins/replay/client.js": "417af1abb1f4",
+		"src/plugins/replay/client.js": "e024ae7c",
 		"src/plugins/replay/client.d.ts": "417af1abb1f4",
 		"test/client-recovery-window-real.test.js": "ee186d3",
-		"test/client-replay-real.test.js": "417af1abb1f4",
+		"test/client-replay-real.test.js": "e024ae7c",
 		"src/runtime/manifest-bridge.js": "3319615c0700",
 		"src/runtime/metrics-bridge.js": "1925f07",
 		"src/runtime/waiting-room-renderer-bridge.js": "1925f07",
@@ -231,9 +231,9 @@
 		"src/plugins/ratelimit/server.js": "fe699125d57c",
 		"src/plugins/ratelimit/server.d.ts": "fe699125d57c",
 		"test/ratelimit.test.js": "fe699125d57c",
-		"src/plugins/replay/server.js": "7ceb53c7",
-		"src/plugins/replay/server.d.ts": "7ceb53c7",
-		"test/replay.test.js": "7ceb53c7",
+		"src/plugins/replay/server.js": "e024ae7c",
+		"src/plugins/replay/server.d.ts": "e024ae7c",
+		"test/replay.test.js": "e024ae7c",
 		"src/plugins/cursor/viewport-grid.js": "fe699125d57c",
 		"test/cursor.test.js": "fe699125d57c",
 		"test/cursor-attach-real.test.js": "7ceb53c7",
@@ -307,7 +307,7 @@
 		"test/wire-codec.test.js": "7ceb53c7",
 		"test/game-fanout.test.js": "fe699125d57c",
 		"src/plugins/groups/client.js": "7a46e32d",
-		"test/replay-caller-seq.test.js": "7ceb53c7",
+		"test/replay-caller-seq.test.js": "e024ae7c",
 		"test/plugin-taps-built-real.test.js": "b4f6d176",
 		"test/fixture/src/hooks.ws.plugin-taps.js": "bcc16be0c861",
 		"test/cursor-movers-real.test.js": "3df55988372c",
@@ -497,7 +497,7 @@
 		"src/runtime/env.js": "af9ffdb0",
 		"test/replay-outcome.test.js": "7ceb53c7",
 		"test/replay-outcome-types.test.js": "7ceb53c7",
-		"test/replay-buffer-restart-epoch.test.js": "7ceb53c7",
+		"test/replay-buffer-restart-epoch.test.js": "e024ae7c",
 		"test/replay-authorize.test.js": "7ceb53c7",
 		"src/runtime/handler/envelope-cache.js": "d9607d22",
 		"test/envelope-cache.test.js": "d9607d22",
@@ -522,6 +522,24 @@
 				[27, 2182, 19, 1631],
 				[2223, 2595, 1671, 1967],
 				[2691, 6383, 2048, 4231]
+			]
+		},
+		"test/protocol-schema.test.js": {
+			"rev": "3280d868",
+			"ranges": [
+				[2045, 2192, 1981, 2003]
+			]
+		},
+		"test/replay-buffer-restart-epoch.test.js": {
+			"rev": "7ceb53c7",
+			"ranges": [
+				[34, 34, 34, 35]
+			]
+		},
+		"test/replay-caller-seq.test.js": {
+			"rev": "7ceb53c7",
+			"ranges": [
+				[702, 704, 700, 702]
 			]
 		},
 		"src/plugins/smooth/codec.js": {

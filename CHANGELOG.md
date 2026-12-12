@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - CellSnap reuses a bounded scratch buffer and writes structured updates
   directly into each frame. Encoded payloads still own their bytes.
+- An in-memory replay requested with a stale epoch ends with `rehydrate`
+  and the current epoch. The `onReplay` store keeps its `truncated` signal.
 - CI and contributor setup use `npm ci` with committed lockfiles for the
   adapter and its SvelteKit test fixture.
 

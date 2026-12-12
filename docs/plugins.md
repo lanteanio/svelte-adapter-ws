@@ -71,6 +71,12 @@ helper wait for pending subscriptions. `ws.isSubscribed()` alone cannot tell
 whether the subscription has settled. Refusals arrive on `__replay:{topic}`
 as `denied` events whose `data.code` describes the refusal.
 
+`onReplay(topic, { since, epoch })` sends the epoch with each request.
+If the sequence has restarted, the server sends a terminal `rehydrate`
+event with the current epoch. The store emits `truncated` once so you can
+reload the topic. A trimmed history in the same generation still ends
+with `truncated: true`.
+
 `replay.publish(platform, topic, event, data, { seq })` can use the sequence
 number assigned by your source. The first publish selects how the topic is
 numbered for the generation, and caller-supplied sequence numbers must

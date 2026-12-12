@@ -21,6 +21,7 @@
  */
 
 import { on, status } from '../../client.js';
+import { makeScan } from '../../client-topics.js';
 import { clientConnection } from '../../client-connection.js';
 import { microtask } from '../../client-runtime.js';
 import { clientWritable as writable } from '../../client-store.js';
@@ -104,7 +105,7 @@ export function onReplay(topic, options) {
 	const since = options.since;
 	// The generation `since` was read in. Sent with every request, including
 	// the ones a reconnect reissues, so a server whose sequence restarted in
-	// between answers with a truncated end instead of a foreign history.
+	// between answers with a rehydrate marker instead of a foreign history.
 	const epoch = options.epoch;
 
 	// Unique ID for this request, used to correlate responses on the shared
@@ -219,10 +220,10 @@ export function onReplay(topic, options) {
 				return;
 			}
 
-			if (event.event === 'end') {
-				// If the server's buffer was overwritten before we connected, signal
-				// truncation so the app can show a warning or reload all data.
-				if (d != null && d.truncated && !truncated) {
+			if (event.event === 'end' || event.event === 'rehydrate') {
+				// Both a trimmed history and a changed generation invalidate
+				// the view. Preserve the store's existing reload signal.
+				if ((event.event === 'rehydrate' || d?.truncated) && !truncated) {
 					truncated = true;
 					output.set({ topic, event: 'truncated', data: null });
 				}
@@ -325,49 +326,6 @@ export function onReplay(topic, options) {
 		if (replayUnsub) { replayUnsub(); replayUnsub = null; }
 		replayDone = false;
 		output.set(null);
-	}
-
-	/**
-	 * Create a .scan() method bound to a source store.
-	 * @param {{ subscribe: (fn: (value: any) => void) => () => void }} source
-	 */
-	function makeScan(source) {
-		/**
-		 * @template A
-		 * @param {A} initial
-		 * @param {(acc: A, value: any) => A} reducer
-		 * @returns {import('svelte/store').Readable<A>}
-		 */
-		return function scan(initial, reducer) {
-			let acc = initial;
-			const accumulated = writable(initial);
-			/** @type {(() => void) | null} */
-			let sourceUnsub = null;
-			let subCount = 0;
-
-			return {
-				subscribe(fn) {
-					if (subCount === 0) {
-						sourceUnsub = source.subscribe((value) => {
-							if (value !== null) {
-								acc = reducer(acc, value);
-								accumulated.set(acc);
-							}
-						});
-					}
-					subCount++;
-					const unsub = accumulated.subscribe(fn);
-					return () => {
-						unsub();
-						subCount--;
-						if (subCount === 0 && sourceUnsub) {
-							sourceUnsub();
-							sourceUnsub = null;
-						}
-					};
-				}
-			};
-		};
 	}
 
 	const wrapped = {
