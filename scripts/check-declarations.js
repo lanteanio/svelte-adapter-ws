@@ -74,7 +74,7 @@ const tsc = path.join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
 
 if (!existsSync(tsc)) {
 	console.error(
-		'check-declarations: typescript is not installed. It is a devDependency of this package - run `npm install`.'
+		'check-declarations: typescript is not installed. It is a devDependency of this package - run `npm ci`.'
 	);
 	process.exit(1);
 }

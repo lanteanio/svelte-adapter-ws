@@ -9,16 +9,20 @@ Parity tests read commits named in `test/vendored-lead.json` through Git.
 They do not require a separate install in the lead checkout. If you
 already have it elsewhere, set `UWS_SRC` to its absolute path.
 
-From the root of this checkout, install both the project and the SvelteKit
-fixture, then run the checks and suite.
+From the root of this checkout, install the project and SvelteKit fixture
+from their committed lockfiles, just as CI does. Then run the checks and suite.
 
 ```sh
 git clone https://github.com/lanteanio/svelte-adapter-uws.git ../svelte-adapter-uws
-npm install
-npm install --prefix test/fixture
+npm ci
+npm ci --prefix test/fixture
 npm run check
 npm test
 ```
+
+When changing dependencies, run `npm install` in the affected package and
+commit the updated lockfile with its manifest. The fixture links the local
+adapter, so refresh its lockfile when the adapter dependencies change.
 
 The `check` script runs the source byte, encoding, diagnostic, reachability
 and declaration checks used in CI. To check the lead checkout first, run

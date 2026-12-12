@@ -31,7 +31,7 @@ jobs:
       - name: Install npm
         run: npm install --global npm@11.8.0 --no-audit --no-fund
       - name: Install project dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Check source encoding
         run: npm run check:source-encoding
       - name: Check diagnostic event coverage
@@ -42,7 +42,7 @@ jobs:
         run: npm run check:declarations
       - name: Install the real-runtime fixture
         working-directory: test/fixture
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Run the suite
         run: npm test
         env:
@@ -79,7 +79,7 @@ jobs:
       - name: Install npm
         run: npm install --global npm@11.8.0 --no-audit --no-fund
       - name: Install project dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       # The live probe reports platform differences such as reusePort.
       - name: Run the API probe
         run: npm run probe
@@ -111,10 +111,10 @@ jobs:
           check-latest: true
       - name: Install npm
         run: npm install --global npm@11.8.0 --no-audit --no-fund
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - name: Install fixture dependencies
         working-directory: test/fixture
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Restart after a wedged worker and a primary kill
         run: npm run drill:respawner
 
@@ -135,7 +135,7 @@ jobs:
       - name: Install npm
         run: npm install --global npm@11.8.0 --no-audit --no-fund
       - name: Install project dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Install the locked SvelteKit 3 application
         working-directory: test/fixtures/kit3
         run: npm ci --install-links

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI and contributor setup use `npm ci` with committed lockfiles for the
+  adapter and its SvelteKit test fixture.
+
 ## [0.0.2-next.0] - 2026-12-12
 
 ### Upgrade highlights
