@@ -119,6 +119,23 @@ local egress admission and egress charge, never re-relays, and never draws the
 local sequence counter. It preserves explicit external `seq`, optional binary `wire`
 codecs, resume-buffer capture, and `authorizeDelivery`. Use `jitterMs` for plain received publishes without a wire codec.
 
+## Sending messages
+
+The built server, Vite dev server and `createTestServer` check the same
+arguments before sending.
+
+- Pass an array to `platform.batch(messages)`, even for one message.
+  Each entry needs a string `topic` and a string `event`. A missing entry
+  or either field having the wrong type raises a `TypeError` with the
+  entry index before any message is published. An empty array returns
+  `[]`. Topic character checks and serialization still run per message.
+- Pass a synchronous function to `platform.sendTo(filter, topic, event, data)`.
+  The function receives each connection's `userData`. Return `true` for
+  each recipient. A non-function raises a `TypeError` even with no peers.
+- For `platform.send(ws, topic, event, data)`, use the socket from the
+  `open` or `message` hook. A missing socket or an object without a send
+  method raises a `TypeError`. A closed socket returns `2` (DROPPED).
+
 ## Declaring an alternate adapter
 
 This small example declares only the two members its transport provides. Real

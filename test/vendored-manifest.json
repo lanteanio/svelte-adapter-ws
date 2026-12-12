@@ -2441,6 +2441,50 @@
 			{
 				"lead": "const buffer = { frames: [], overflow: false };",
 				"ours": "const buffer = { ws, frames: [], overflow: false };"
+			},
+			{
+				"lead": "import { snapshotBatchOptions } from './runtime/utils/publish-options.js';",
+				"ours": "import { assertSendSocket, assertSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';"
+			},
+			{
+				"lead": "function send(ws, topic, event, data, options) {",
+				"ours": "function send(ws, topic, event, data, options) {\n\t\tws = wsWrappers.get(ws) ?? ws;\n\t\tassertSendSocket(ws);"
+			},
+			{
+				"lead": "if (result !== 2) bumpOutV(ws.getUserData(), payload);",
+				"ours": "if (result !== 2) bumpOutV(ws.getUserData?.(), payload);"
+			},
+			{
+				"lead": "function sendTo(filter, topic, event, data) {",
+				"ours": "function sendTo(filter, topic, event, data) {\n\t\tassertSendFilter(filter);"
+			},
+			{
+				"lead": "const onCommit = readCommitHook(options, 'batch');\n\t\t\t\t// Every message's options are snapshotted and its value vetted\n\t\t\t\t// before the first publish, as production's batch does: a bad value\n\t\t\t\t// on message k would otherwise throw from inside publish() with\n\t\t\t\t// 0..k-1 already delivered, and an accessor answering the check\n\t\t\t\t// with one value and the delivery with another would do the same.\n\t\t\t\tconst snapshots = snapshotBatchOptions(messages, 'batch');",
+				"ours": "const { entries, onCommit } = snapshotBatchEntries(messages, options);"
+			},
+			{
+				"lead": "\t\t\t\t\tconst captured = messages.map(({ topic, event, data }, i) => ({ topic, event, data, options: snapshots[i] }));",
+				"ours": "\t\t\t\t\tconst captured = entries.map(({ topic, event, message, options }) => ({ topic, event, data: message.data, options }));"
+			},
+			{
+				"lead": "for (let i = 0; i < messages.length; i++) {\n\t\t\t\t\tconst { topic, event, data } = messages[i];\n\t\t\t\t\tlet snap = snapshots[i];",
+				"ours": "for (let i = 0; i < entries.length; i++) {\n\t\t\t\t\tconst { topic, event, message } = entries[i];\n\t\t\t\t\tconst data = message.data;\n\t\t\t\t\tlet snap = entries[i].options;"
+			},
+			{
+				"lead": "import { randomUUID } from 'node:crypto';",
+				"ours": "import { createHash, randomUUID } from 'node:crypto';\nimport { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';\nimport { describeValue } from './runtime/utils/option-values.js';"
+			},
+			{
+				"lead": "function viteDiagnosticEndpoint(server) {",
+				"ours": "// Kit evaluates the config again for the client and in newly spawned\n// analysis and prerender workers. They inherit Node's environment data.\n// Share only a fingerprint. Different typos can have identical labels.\n/** @param {import('./vite.d.ts').UWSPluginOptions} options */\nfunction warnUnknownPluginOptions(options) {\n\t/** @type {string[]} */\n\tconst keys = [];\n\tconst labels = describeUnknownOptionKeys(options, KNOWN_PLUGIN_OPTION_KEYS, undefined, key => {\n\t\tkeys.push(key);\n\t\treturn describeValue(key);\n\t});\n\tif (!keys.length) return null;\n\tconst slot = 'svelte-adapter-ws.vite.unknownOptions';\n\tconst id = createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex');\n\tconst active = getEnvironmentData(slot) ?? new Map();\n\tif (active.has(id)) return null;\n\t// A factory called outside Vite might never receive closeBundle.\n\tif (active.size >= 128) active.delete(active.keys().next().value);\n\tconst owner = {};\n\tactive.set(id, owner);\n\tsetEnvironmentData(slot, active);\n\tconsole.warn(\n\t\t`[adapter-ws] unknown uws() plugin option(s): ${labels.join(', ')} - ` +\n\t\t'not recognized by the dev plugin and ignored. Check the spelling against ' +\n\t\t'UWSPluginOptions in vite.d.ts. Note the dev plugin takes these FLAT, not under ' +\n\t\t'a `websocket` key as svelte.config.js does.'\n\t);\n\treturn () => {\n\t\tif (active.get(id) === owner) active.delete(id);\n\t};\n}\n\nfunction viteDiagnosticEndpoint(server) {"
+			},
+			{
+				"lead": "\tconst unknownPluginKeys = describeUnknownOptionKeys(options, KNOWN_PLUGIN_OPTION_KEYS);\n\tif (unknownPluginKeys.length) {\n\t\tconsole.warn(\n\t\t\t`[adapter-ws] unknown uws() plugin option(s): ${unknownPluginKeys.join(', ')} - ` +\n\t\t\t'not recognized by the dev plugin and ignored. Check the spelling against ' +\n\t\t\t'UWSPluginOptions in vite.d.ts. Note the dev plugin takes these FLAT, not under ' +\n\t\t\t'a `websocket` key as svelte.config.js does.'\n\t\t);\n\t}\n",
+				"ours": ""
+			},
+			{
+				"lead": "\treturn {\n\t\tname: 'svelte-adapter-ws',",
+				"ours": "\t// A factory that throws during validation never receives closeBundle.\n\tconst releaseWarning = warnUnknownPluginOptions(options);\n\treturn {\n\t\tname: 'svelte-adapter-ws',\n\t\tcloseBundle() {\n\t\t\treleaseWarning?.();\n\t\t},"
 			}
 		]
 	},
@@ -5080,6 +5124,12 @@
 	},
 	{
 		"file": "src/runtime/utils/publish-options.js"
+	},
+	{
+		"file": "test/platform-arguments-real.test.js"
+	},
+	{
+		"file": "test/vite-option-warnings.test.js"
 	},
 	{
 		"file": "src/runtime/utils/relay-streams.js"

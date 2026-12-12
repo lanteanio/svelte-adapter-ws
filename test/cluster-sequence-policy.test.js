@@ -50,6 +50,10 @@ import {
 } from '../src/runtime/handler/cluster-sequence-policy.js';
 import * as sequencePolicy from '../src/runtime/handler/cluster-sequence-policy.js';
 import { stampSeq, stampSeqValue } from '../src/runtime/utils/epoch.js';
+import { once } from 'node:events';
+import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
+import { buildRuntime } from './helpers/build-runtime.js';
 
 describe('cluster sequence authority policy', () => {
 	const cluster = { totalWorkers: 3, ioWorkers: 2 };
@@ -216,6 +220,31 @@ describe('cluster sequence authority policy', () => {
 		}
 	});
 
+	it.each([1, 3])('checks every batch sequence before reading payloads with totalWorkers set to %i', async totalWorkers => {
+		const fixture = buildRuntime({ replace: { WS_ENABLED: 'true', WS_OPTIONS: '{}' } });
+		let worker;
+		try {
+			// A lone worker rejects zero at the stamp check. A cluster must
+			// also reject per-worker counters, which are otherwise valid.
+			worker = new Worker(new URL('./helpers/platform-batch-worker.mjs', import.meta.url), {
+				workerData: {
+					platformURL: pathToFileURL(fixture.dir + '/handler/platform.js').href,
+					totalWorkers, invalid: totalWorkers === 1 ? 0 : true
+				}
+			});
+			const [{ invalid, valid }] = await once(worker, 'message');
+			expect(invalid.commits).toEqual([]);
+			expect(invalid.reads.sort()).toEqual(['options', 'relay', 'seq']);
+			if (totalWorkers === 1) expect(invalid.error).toBe('TypeError');
+			else expect(invalid.message).toBe(CLUSTER_SEQUENCE_ERROR);
+			expect(valid.reads.sort()).toEqual(['data', 'options', 'relay', 'seq']);
+			expect(valid.commits).toEqual([41, 42]);
+		} finally {
+			await worker?.terminate();
+			fixture.cleanup();
+		}
+	});
+
 	it('guards every production sequence-stamping entry point before mutation', () => {
 		const indexSource = readSource('../src/runtime/index.js');
 		const source = readSource('../src/runtime/handler/platform.js');
@@ -225,7 +254,6 @@ describe('cluster sequence authority policy', () => {
 		const publish = carve(source, 'function publish(', '\n/**\n * Publish one event');
 		const wire = carve(source, 'function publishWire(', '\nfunction send(');
 		const wireBatch = carve(source, '\tpublishWireBatch(', '\n\t/**');
-		const loopBatch = carve(source, '\tbatch(messages, options)', '\n\t/**');
 		const batch = carve(source, '\tpublishBatched(', '\n\t/**');
 		// The single lanes follow the one-read rule the batch pioneered: every
 		// option field is read into a local BEFORE the authority check, and the
@@ -401,24 +429,6 @@ describe('cluster sequence authority policy', () => {
 		const relayBody = relaySet.slice(0, relayEnd).replace(/^[ \t]*\/\/.*$/gm, '');
 		expect(relayBody, 'the marker alone must carry the relay decision')
 			.not.toContain('relay: false');
-		// batch() snapshots each message's option fields once and judges the
-		// snapshot, then hands publish() the SAME snapshot - so the atomic
-		// pre-pass and the per-message stamp cannot disagree.
-		expect(loopBatch).toContain(': { seq: o.seq, epoch: resolvePublishEpoch(o.epoch), relay: o.relay, compress: o.compress, jitterMs: o.jitterMs, onCommit: readCommitHook(o, \'batch\') };');
-		const publishEntryAt = codeLineIndex(loopBatch, 'results.push(builtinPublish.call(');
-		expect(publishEntryAt, 'batch dispatches through the built-in publish function').toBeGreaterThan(-1);
-		expectStatement(loopBatch, 'assertClusterSequenceAuthority(snap);', 'batch vets every snapshot');
-		expect(codeLineIndex(loopBatch, 'assertClusterSequenceAuthority(snap);'),
-			'batch must vet every snapshot before the first publish')
-			.toBeLessThan(publishEntryAt);
-		// The topology check above short-circuits on a single worker without
-		// reading the value, so the pre-pass has to ask the value question
-		// itself or the all-or-nothing promise holds only in a cluster.
-		expectStatement(loopBatch, 'assertStampableSeq(snap?.seq);', 'batch asks the value question itself');
-		expect(codeLineIndex(loopBatch, 'assertStampableSeq(snap?.seq);'), 'batch must vet every value before the first publish')
-			.toBeLessThan(publishEntryAt);
-		expect(loopBatch).toContain('let snap = snapshots[i];');
-		expectStatement(loopBatch, 'results.push(builtinPublish.call(platform, topic, event, data, snap, PUBLISH_PREPARED, bodies?.[i]));', 'batch hands publish the vetted snapshot and prepared body');
 		// publishBatched captures per-message seq/relay/jitter into arrays in
 		// its atomic pre-pass; the stamp and the relay filter both consume the
 		// captured values.

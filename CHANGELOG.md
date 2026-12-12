@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `platform.batch` checks the message array and each entry's topic and
+  event types before publishing. `sendTo` checks its filter even with no
+  peers. `send` reports a missing socket and keeps returning `2` for a
+  closed connection.
+- The Vite plugin warns once per build for the same set of unrecognized
+  options and keeps their names and values out of the warning.
 - Smooth cell updates and removals now resolve numeric identities in the same
   order over JSON and binary. The first removal after sync clears that row.
 - Compact CellSnap updates and Smooth acknowledgements preserve dates, boxed

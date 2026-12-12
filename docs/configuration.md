@@ -28,6 +28,11 @@ Plugin factories warn about unknown option names and suggest the closest
 recognized key in development and production SSR. Production browser
 bundles keep the warning and omit the spelling suggestions.
 
+The `uws()` Vite plugin warns once per build for each set of unknown keys,
+even when SvelteKit loads the configuration again in a worker. It describes
+the keys by length and suggests recognized names without printing the
+supplied names or values.
+
 The two probes, like every path the adapter answers ahead of your routes -
 the auth path, the waiting-room pages, the WebSocket path while an admission
 ceiling answers its GETs - are matched on the target **as sent**. A target

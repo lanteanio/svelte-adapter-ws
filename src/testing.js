@@ -1,7 +1,7 @@
 import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './runtime/handler/socket-payload.js';
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { createHlc, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveReceivedSeq, stampSeqValue } from './runtime/utils/epoch.js';
-import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
+import { assertSendSocket, assertSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import { activeTraceContext, trace } from './runtime/tracing.js';
 import { installHttpReads } from './runtime/handler/proxy-protocol.js';
@@ -2634,6 +2634,7 @@ export async function createTestServer(input = {}) {
 			}
 		},
 		send(ws, topic, event, data, options) {
+			if (!wsConnections.has(ws)) assertSendSocket(ws);
 			// `compress` is accepted for Platform-shape parity and ignored: the
 			// test server configures no compressor. `seq` is NOT ignored - it
 			// goes through the same resolver production uses, because a
@@ -2643,7 +2644,11 @@ export async function createTestServer(input = {}) {
 			const epochOption = resolveSendEpoch(options?.epoch);
 			const epoch = seq === null ? null : epochOption ?? readPublishEpoch(platform, topic, topicEpochValue);
 			const payload = envelope(topic, event, data, seq);
-			return sendOutboundT(ws, epoch === null ? payload : wireEnvelope(payload, ws.getUserData()[WS_CAPS], epoch));
+			if (epoch === null) return sendOutboundT(ws, payload);
+			let caps;
+			try { caps = ws.getUserData?.()?.[WS_CAPS]; }
+			catch { closedWsAbortsT++; return 2; }
+			return sendOutboundT(ws, wireEnvelope(payload, caps, epoch));
 		},
 		publishWire(topic, event, data, wire, options, relayToken, relaySeq) {
 			const operation = deliveryAuthorization.begin();
@@ -3464,6 +3469,7 @@ export async function createTestServer(input = {}) {
 			return true;
 		},
 		sendTo(filter, topic, event, data, options) {
+			assertSendFilter(filter);
 			const operation = deliveryAuthorization.begin();
 			try {
 				void options; // Platform-shape parity; the test server configures no compressor.
@@ -3810,14 +3816,12 @@ export async function createTestServer(input = {}) {
 		batch(messages, options) {
 			const operation = deliveryAuthorization.begin();
 			try {
-				const onCommit = readCommitHook(options, 'batch');
-				const snapshots = snapshotBatchOptions(messages, 'batch');
+				const { entries, onCommit } = snapshotBatchEntries(messages, options);
 				if (deliveryAuthorization.deciding) {
-					const captured = messages.map(({ topic, event, data }, i) => {
-						const snap = snapshots[i];
+					const captured = entries.map(({ topic, event, message, options: snap }) => {
 						const options = snap?.seq === false || snap?.seq === null || snap?.epoch != null
 							? snap : { ...snap, epoch: readPublishEpoch(platform, topic, topicEpochValue) };
-						return { topic, event, data, options };
+						return { topic, event, data: message.data, options };
 					});
 					captureDeferredBodies(captured, ({ topic, event, data }) => envelopeBody(topic, event, data));
 					deliveryAuthorization.deferOperation(() => builtinBatch.call(platform, captured, { onCommit }));
@@ -3826,8 +3830,9 @@ export async function createTestServer(input = {}) {
 				const bodies = deferredBodies(messages);
 				/** @type {unknown[] | null} */
 				let commitErrors = null;
-				const results = messages.map(({ topic, event, data }, i) => {
-					let snap = snapshots[i];
+				const results = entries.map(({ topic, event, message, options }, i) => {
+					const data = message.data;
+					let snap = options;
 					if (bodies) rememberPreparedBody(snap ??= {}, bodies[i]);
 					const perCommit = snap?.onCommit;
 					if (onCommit !== undefined || perCommit !== undefined) {

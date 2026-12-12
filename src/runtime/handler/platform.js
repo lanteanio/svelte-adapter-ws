@@ -7,6 +7,7 @@
 
 // Substituted by the adapter's build step; free identifiers until then.
 /* global WS_OPTIONS */
+import { assertSendSocket, assertSendFilter, snapshotBatchEntries } from '../utils/publish-options.js';
 import {
 	WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM,
 	WS_SYNC_TOPIC_EPOCH, WS_TOPIC_IDS, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SESSION_ID, WS_SUBSCRIPTIONS,
@@ -1161,6 +1162,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
  * @returns {number} 0 | 1 | 2
  */
 function send(facade, topic, event, data, options) {
+	if (!wsConnections.has(facade)) assertSendSocket(facade);
 	// Resolved BEFORE the try below, so an invalid spelling throws to the
 	// caller regardless of socket state rather than being collapsed into the
 	// DROPPED sentinel by the catch.
@@ -1170,14 +1172,14 @@ function send(facade, topic, event, data, options) {
 	const envelope = completeEnvelope(envelopePrefix(topic, event), data, seq, null);
 	let payload = envelope;
 	if (epoch !== null) {
-		try { payload = wireEnvelope(envelope, facade.getUserData()[WS_CAPS], epoch); }
+		try { payload = wireEnvelope(envelope, facade.getUserData?.()?.[WS_CAPS], epoch); }
 		catch { counters.closedWsAborts++; return 2; }
 	}
 	assert(payload.length > 0, 'envelope.send-empty', null);
 	const compress = WS_COMPRESSION_ON && (!options || options.compress !== false);
 	try {
 		const result = deliveryAuthorization.send(facade, payload, false, compress);
-		if (result !== 2) bumpOut(/** @type {any} */ (facade).getUserData(), payload);
+		if (result !== 2) bumpOut(/** @type {any} */ (facade).getUserData?.(), payload);
 		return result;
 	} catch {
 		// The documented tri-state collapse: a freed handle reports DROPPED so
@@ -1773,37 +1775,12 @@ export const platform = {
 	 * @returns {boolean[]}
 	 */
 	batch(messages, options) {
-		const onCommit = readCommitHook(options, 'batch');
-		// Snapshot every message's option fields once and vet each snapshot
-		// BEFORE the first publish: a mixed safe/unsafe batch fails atomically
-		// instead of delivering a prefix, and the snapshot handed to publish()
-		// is the same read the check judged - a stateful accessor cannot pass
-		// the pre-pass and stamp under different values.
-		const snapshots = new Array(messages.length);
-		for (let i = 0; i < messages.length; i++) {
-			const o = /** @type {any} */ (messages[i].options);
-			const snap = o == null
-				? o
-				: { seq: o.seq, epoch: resolvePublishEpoch(o.epoch), relay: o.relay, compress: o.compress, jitterMs: o.jitterMs, onCommit: readCommitHook(o, 'batch') };
-			assertClusterSequenceAuthority(snap);
-			// And the VALUE, on the same snapshot the authority check just
-			// read. The authority question is answered for the whole batch up
-			// here, but the value question used to happen inside each
-			// per-message publish() below - so a batch whose third entry
-			// carried an unstampable seq delivered its first two and then
-			// threw. Independent of topology, which is the point:
-			// clusterSequenceValuesAccepted returns accepted without reading
-			// the value whenever the runtime is not multi-worker, so on the
-			// default deployment the pre-pass vetted nothing the caller wrote.
-			assertStampableSeq(snap?.seq);
-			snapshots[i] = snap;
-		}
+		const { entries, onCommit } = snapshotBatchEntries(messages, options, assertClusterSequenceAuthority);
 		if (deliveryAuthorization.deciding) {
-			const captured = messages.map(({ topic, event, data }, i) => {
-				const snap = snapshots[i];
+			const captured = entries.map(({ topic, event, message, options: snap }) => {
 				const options = snap?.seq === false || snap?.seq === null || snap?.epoch != null
 					? snap : { ...snap, epoch: readPublishEpoch(platform, topic, topicEpochValue) };
-				return { topic, event, data, options };
+				return { topic, event, data: message.data, options };
 			});
 			captureDeferredBodies(captured, ({ topic, event, data }) => envelopePrefix(topic, event) + envelopeData(data));
 			deliveryAuthorization.deferOperation(() => builtinBatch.call(platform, captured, { onCommit }));
@@ -1816,9 +1793,10 @@ export const platform = {
 			const results = [];
 			/** @type {unknown[] | null} */
 			let commitErrors = null;
-			for (let i = 0; i < messages.length; i++) {
-				const { topic, event, data } = messages[i];
-				let snap = snapshots[i];
+			for (let i = 0; i < entries.length; i++) {
+				const { topic, event, message } = entries[i];
+				const data = message.data;
+				let snap = entries[i].options;
 				if (bodies && snap == null) snap = {};
 				const perCommit = snap?.onCommit;
 				if (onCommit !== undefined || perCommit !== undefined) {
@@ -2482,6 +2460,7 @@ export const platform = {
 	 * @returns {number}
 	 */
 	sendTo(filter, topic, event, data, options) {
+		assertSendFilter(filter);
 		const envelope = envelopePrefix(topic, event) + envelopeData(data) + '}';
 		const operation = deliveryAuthorization.begin();
 		try {

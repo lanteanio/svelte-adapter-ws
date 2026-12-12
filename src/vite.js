@@ -4,7 +4,9 @@ import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLo
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
+import { describeValue } from './runtime/utils/option-values.js';
 import { validateHeaderValue } from 'node:http';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { NO_SAMPLER_PUBLISH_RATE } from './runtime/utils/pressure.js';
@@ -38,7 +40,7 @@ import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assert
 import { assertStampableSeq, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveReceivedSeq } from './runtime/utils/epoch.js';
 import { drainCoalesced } from './runtime/utils/backpressure.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION } from './runtime/utils/caps.js';
-import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
+import { assertSendSocket, assertSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
@@ -88,6 +90,38 @@ const KNOWN_PLUGIN_OPTION_KEYS = new Set([
 	'timeoutMs',
 	'dashboard'
 ]);
+
+// Kit evaluates the config again for the client and in newly spawned
+// analysis and prerender workers. They inherit Node's environment data.
+// Share only a fingerprint. Different typos can have identical labels.
+/** @param {import('./vite.d.ts').UWSPluginOptions} options */
+function warnUnknownPluginOptions(options) {
+	/** @type {string[]} */
+	const keys = [];
+	const labels = describeUnknownOptionKeys(options, KNOWN_PLUGIN_OPTION_KEYS, undefined, key => {
+		keys.push(key);
+		return describeValue(key);
+	});
+	if (!keys.length) return null;
+	const slot = 'svelte-adapter-ws.vite.unknownOptions';
+	const id = createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex');
+	const active = getEnvironmentData(slot) ?? new Map();
+	if (active.has(id)) return null;
+	// A factory called outside Vite might never receive closeBundle.
+	if (active.size >= 128) active.delete(active.keys().next().value);
+	const owner = {};
+	active.set(id, owner);
+	setEnvironmentData(slot, active);
+	console.warn(
+		`[adapter-ws] unknown uws() plugin option(s): ${labels.join(', ')} - ` +
+		'not recognized by the dev plugin and ignored. Check the spelling against ' +
+		'UWSPluginOptions in vite.d.ts. Note the dev plugin takes these FLAT, not under ' +
+		'a `websocket` key as svelte.config.js does.'
+	);
+	return () => {
+		if (active.get(id) === owner) active.delete(id);
+	};
+}
 
 function viteDiagnosticEndpoint(server) {
 	const configured = server?.config?.server ?? {};
@@ -197,15 +231,6 @@ export default function uws(options = {}) {
 	// must refuse here too, not ride through `vite dev` as an ignorable
 	// warning and fail the first production build.
 	assertSharedOptionValues(options, (key) => `the uws() dev plugin option ${key}`);
-	const unknownPluginKeys = describeUnknownOptionKeys(options, KNOWN_PLUGIN_OPTION_KEYS);
-	if (unknownPluginKeys.length) {
-		console.warn(
-			`[adapter-ws] unknown uws() plugin option(s): ${unknownPluginKeys.join(', ')} - ` +
-			'not recognized by the dev plugin and ignored. Check the spelling against ' +
-			'UWSPluginOptions in vite.d.ts. Note the dev plugin takes these FLAT, not under ' +
-			'a `websocket` key as svelte.config.js does.'
-		);
-	}
 
 	let wsPath = options.path ?? '/ws';
 	let wsAuthPath = options.authPath ?? '/__ws/auth';
@@ -1012,6 +1037,8 @@ export default function uws(options = {}) {
 	 * @returns {number}
 	 */
 	function send(ws, topic, event, data, options) {
+		ws = wsWrappers.get(ws) ?? ws;
+		assertSendSocket(ws);
 		// Dev stamps no counter seq anywhere, but an EXPLICIT gap-fill seq is
 		// caller-supplied and rides the envelope here exactly as production
 		// carries it - a resume flow exercised against dev must deliver the
@@ -1030,7 +1057,7 @@ export default function uws(options = {}) {
 		let result;
 		try { result = deliveryAuthorization.send(ws, payload); }
 		catch { closedWsAbortsV++; return 2; }
-		if (result !== 2) bumpOutV(ws.getUserData(), payload);
+		if (result !== 2) bumpOutV(ws.getUserData?.(), payload);
 		return result;
 	}
 
@@ -1043,6 +1070,7 @@ export default function uws(options = {}) {
 	 * @returns {number}
 	 */
 	function sendTo(filter, topic, event, data) {
+		assertSendFilter(filter);
 		const operation = deliveryAuthorization.begin();
 		try {
 			const envelope = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data) + '}';
@@ -1486,15 +1514,9 @@ export default function uws(options = {}) {
 		batch(messages, options) {
 			const operation = deliveryAuthorization.begin();
 			try {
-				const onCommit = readCommitHook(options, 'batch');
-				// Every message's options are snapshotted and its value vetted
-				// before the first publish, as production's batch does: a bad value
-				// on message k would otherwise throw from inside publish() with
-				// 0..k-1 already delivered, and an accessor answering the check
-				// with one value and the delivery with another would do the same.
-				const snapshots = snapshotBatchOptions(messages, 'batch');
+				const { entries, onCommit } = snapshotBatchEntries(messages, options);
 				if (deliveryAuthorization.deciding) {
-					const captured = messages.map(({ topic, event, data }, i) => ({ topic, event, data, options: snapshots[i] }));
+					const captured = entries.map(({ topic, event, message, options }) => ({ topic, event, data: message.data, options }));
 					captureDeferredBodies(captured, ({ topic, event, data }) => messageBodyV(topic, event, data));
 					deliveryAuthorization.deferOperation(() => builtinBatchV.call(platform, captured, { onCommit }));
 					return captured.map(({ topic }) => countEgressRecipientsV(topic, null) > 0);
@@ -1503,9 +1525,10 @@ export default function uws(options = {}) {
 				const results = [];
 				/** @type {unknown[] | null} */
 				let commitErrors = null;
-				for (let i = 0; i < messages.length; i++) {
-					const { topic, event, data } = messages[i];
-					let snap = snapshots[i];
+				for (let i = 0; i < entries.length; i++) {
+					const { topic, event, message } = entries[i];
+					const data = message.data;
+					let snap = entries[i].options;
 					if (bodies) rememberPreparedBody(snap ??= {}, bodies[i]);
 					const perCommit = snap?.onCommit;
 					if (onCommit !== undefined || perCommit !== undefined) {
@@ -2518,8 +2541,13 @@ export default function uws(options = {}) {
 	// routes that import the registry and platform.metrics share one instance.
 	const ssrModules = new Map();
 
+	// A factory that throws during validation never receives closeBundle.
+	const releaseWarning = warnUnknownPluginOptions(options);
 	return {
 		name: 'svelte-adapter-ws',
+		closeBundle() {
+			releaseWarning?.();
+		},
 		config() {
 			return {
 				server: {
