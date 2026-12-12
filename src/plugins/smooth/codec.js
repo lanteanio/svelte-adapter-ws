@@ -768,7 +768,8 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 		dict.beginFrame();
 		switch (event) {
 			case 'update': {
-				if (!data || typeof data.key !== 'string') return null;
+				const key = data?.key;
+				if (typeof key !== 'string') return null;
 				if (!(dict.maxEntries >= 1)) return null;
 				const s = data.data;
 				if (s === undefined) return null;
@@ -780,7 +781,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							const w = scratch ?? new ByteWriter(24 + bin.byteLength);
 							w.u8(OP_STATE_BINARY);
 							writeDeltaStamp(w, dict);
-							dict.writeKey(w, data.key);
+							dict.writeKey(w, key);
 							w.varint(bin.byteLength);
 							w.bytes(bin);
 							return w.take();
@@ -792,7 +793,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					const w = scratch ?? new ByteWriter(24);
 					w.u8(OP_XY);
 					writeDeltaStamp(w, dict);
-					dict.writeKey(w, data.key);
+					dict.writeKey(w, key);
 					w.f32(xy.x);
 					w.f32(xy.y);
 					return w.take();
@@ -816,7 +817,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					if (reuse) dict._planning = true;
 					try {
 						try {
-							planDelta(dict, data.key, s, 0, plan, numBuf, litBuf, remBuf);
+							planDelta(dict, key, s, 0, plan, numBuf, litBuf, remBuf);
 						} catch {
 							// A literal the value codec cannot carry: JSON fallback with
 							// every dictionary untouched (planDelta is read-only).
@@ -827,7 +828,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						w.u8(plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);
 						writeDeltaStamp(w, dict);
 						const bw = bitWriterFor(scratch);
-						const hasBits = writeDeltaBody(w, bw, dict, data.key, s, plan, numBuf, litBuf, remBuf);
+						const hasBits = writeDeltaBody(w, bw, dict, key, s, plan, numBuf, litBuf, remBuf);
 						if (hasBits) bw.appendTo(w);
 						return w.take();
 					} finally {
@@ -850,7 +851,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 				const w = scratch ?? new ByteWriter(32 + json.length);
 				w.u8(OP_STATE);
 				writeDeltaStamp(w, dict);
-				dict.writeKey(w, data.key);
+				dict.writeKey(w, key);
 				w.str(json);
 				return w.take();
 			}
@@ -1150,15 +1151,16 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 				return w.take();
 			}
 			case 'remove': {
-				if (!data || typeof data.key !== 'string') return null;
+				const key = data?.key;
+				if (typeof key !== 'string') return null;
 				const w = scratch ?? new ByteWriter(16);
 				w.u8(OP_REMOVE);
-				dict.writeKey(w, data.key);
+				dict.writeKey(w, key);
 				// A departed entity leaves the delta chain: a re-appearing key is
 				// first-sight again. Both ends clear from the same REMOVE frame.
-				dict.baseline.delete(data.key);
-				dict.slots.delete(data.key);
-				dict.lastNum.delete(data.key);
+				dict.baseline.delete(key);
+				dict.slots.delete(key);
+				dict.lastNum.delete(key);
 				return w.take();
 			}
 			default:

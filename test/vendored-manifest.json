@@ -408,7 +408,31 @@
 		"file": "src/plugins/smooth/clock.js"
 	},
 	{
-		"file": "src/plugins/smooth/codec.js"
+		"file": "src/plugins/smooth/codec.js",
+		"adaptations": [
+			{
+				"lead": "if (!data || typeof data.key !== 'string') return null;",
+				"ours": "const key = data?.key;\n\t\t\t\tif (typeof key !== 'string') return null;",
+				"all": true
+			},
+			{
+				"lead": "dict.writeKey(w, data.key);",
+				"ours": "dict.writeKey(w, key);",
+				"all": true
+			},
+			{
+				"lead": "planDelta(dict, data.key, s,",
+				"ours": "planDelta(dict, key, s,"
+			},
+			{
+				"lead": "writeDeltaBody(w, bw, dict, data.key, s,",
+				"ours": "writeDeltaBody(w, bw, dict, key, s,"
+			},
+			{
+				"lead": "dict.baseline.delete(data.key);\n\t\t\t\tdict.slots.delete(data.key);\n\t\t\t\tdict.lastNum.delete(data.key);",
+				"ours": "dict.baseline.delete(key);\n\t\t\t\tdict.slots.delete(key);\n\t\t\t\tdict.lastNum.delete(key);"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/smooth/interpolate.js"
