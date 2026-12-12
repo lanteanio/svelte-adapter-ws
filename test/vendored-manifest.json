@@ -5694,5 +5694,17 @@
 	},
 	{
 		"file": "src/plugins/crdt/decode.js"
+	},
+	{
+		"file": "test/replay-outcome.test.js"
+	},
+	{
+		"file": "test/replay-outcome-types.test.js"
+	},
+	{
+		"file": "test/replay-buffer-restart-epoch.test.js"
+	},
+	{
+		"file": "test/replay-authorize.test.js"
 	}
 ]
