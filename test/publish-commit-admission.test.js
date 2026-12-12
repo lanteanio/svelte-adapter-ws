@@ -1195,7 +1195,7 @@ describe('commit hook helpers', () => {
 		const s = await createTestServer({
 			__app: app,
 			__uws: createInMemoryUwsHelpers(app),
-			onPublish: (frame) => relayedFrames.push(frame)
+			__onPublish: (frame) => relayedFrames.push(frame)
 		});
 		try {
 			const p = s.platform;
@@ -1255,6 +1255,7 @@ describe('commit hook helpers', () => {
 				clientBin.subscribe('throw-room', 2);
 				await scheduler.run();
 				await new Promise((r) => setTimeout(r, 10));
+				expect(relayedFrames).toContainEqual(expect.objectContaining({ kind: 'publish', topic: 'defer-trigger' }));
 				const beforeRelay = relayedFrames.length;
 				const commits = [];
 				expect(() => p.publishWire('throw-room', 'ev', { x: 1 }, throwingCodec, { onCommit: (c) => commits.push(c) })).toThrow('codec boom');

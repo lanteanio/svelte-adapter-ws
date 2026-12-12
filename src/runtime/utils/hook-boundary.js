@@ -2,6 +2,13 @@ import { isArrayBuffer } from 'node:util/types';
 import { traceOperation, tracingEnabled } from '../tracing.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
 
+export const knownWsExports = new Set([
+	'init', 'shutdown',
+	'open', 'message', 'upgrade', 'close', 'drain',
+	'subscribe', 'subscribeBatch', 'unsubscribe',
+	'authenticate', 'resume', 'admin', 'attribution', 'egressTenantOf'
+]);
+
 async function invokeMessageHook(hook, ws, context, span) {
 	try {
 		await hook(ws, context);

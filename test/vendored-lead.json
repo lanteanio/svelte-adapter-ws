@@ -222,7 +222,7 @@
 		"test/helpers/resume-authz-suite.js": "e0c3d98ae9f5",
 		"test/resume-authorization-open-real.test.js": "99632ae",
 		"test/resume-authorization-real.test.js": "99632ae",
-		"test/resume-authorization.test.js": "70a7ef5b534c",
+		"test/resume-authorization.test.js": "d3b896cb",
 		"src/plugins/smooth/server.js": "0671ef89",
 		"src/plugins/smooth/server.d.ts": "58b5fde8ecd9",
 		"test/smooth-decline-fanout.test.js": "4d5f5644",
@@ -234,7 +234,7 @@
 		"test/helpers/vite-env-prefix-runner.js": "a880b556",
 		"test/fixture/vite.config.js": "a880b556",
 		"src/plugins/_shared/value-kind.js": "7d77f790",
-		"src/plugins/_shared/options.js": "a2789159",
+		"src/plugins/_shared/options.js": "d3b896cb",
 		"src/plugins/cursor/render/index.js": "7d77f790",
 		"src/plugins/groups/server.js": "c35bb743",
 		"src/plugins/ratelimit/server.js": "fe699125d57c",
@@ -400,7 +400,7 @@
 		"src/runtime/utils/body-limits.js": "ae208b3c",
 		"src/runtime/utils/response-headers.js": "961fd5eb",
 		"test/body-limits.test.js": "ae208b3c",
-		"src/config-guards.js": "c35bb743",
+		"src/config-guards.js": "d3b896cb",
 		"test/testing-platform-types.test.js": "ce5713ec",
 		"src/platform-contract-validation.js": "ccc25307",
 		"src/platform-contract-validation.d.ts": "ccc25307",
@@ -526,15 +526,19 @@
 		"test/crdt-codec.test.js": "d7498475",
 		"src/plugins/presence/codec.js": "d7498475",
 		"test/presence-client.test.js": "d7498475",
-		"test/presence-codec.test.js": "d7498475"
+		"test/presence-codec.test.js": "d7498475",
+		"src/internal/test-server-options.js": "d3b896cb",
+		"src/websocket-option-keys.js": "d3b896cb",
+		"test/testing-startup-options.test.js": "d3b896cb"
 	},
 	"fileSections": {
 		"src/runtime/utils/hook-boundary.js": {
-			"rev": "b83c6892",
+			"rev": "d3b896cb",
 			"ranges": [
 				[1, 1, 1, 2],
-				[25, 27, 32, 34],
-				[48, 48, 149, 173]
+				[4, 4, 6, 13],
+				[25, 27, 39, 41],
+				[48, 48, 156, 180]
 			]
 		},
 		"src/vite.js": {
@@ -718,6 +722,12 @@
 			"ranges": [
 				[4, 5, 4, 5],
 				[249, 250, 249, 250]
+			]
+		},
+		"src/testing.d.ts": {
+			"rev": "d3b896cb",
+			"ranges": [
+				[13, 14, 13, 14]
 			]
 		}
 	}

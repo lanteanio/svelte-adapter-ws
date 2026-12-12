@@ -85,6 +85,9 @@
 		]
 	},
 	{
+		"file": "src/internal/test-server-options.js"
+	},
+	{
 		"file": "src/observability.d.ts"
 	},
 	{
@@ -841,6 +844,45 @@
 		]
 	},
 	{
+		"file": "test/testing-startup-options.test.js",
+		"adaptations": [
+			{
+				"lead": "import { hasUWS } from './helpers/real-runtime.js';\n",
+				"ours": ""
+			},
+			{
+				"lead": "allowedOrigins: '*', sendPingsAutomatically: false, workers: { compute: 1 },",
+				"ours": "allowedOrigins: '*', idleTimeout: 1, sendPingsAutomatically: false, workers: { compute: 1 },"
+			},
+			{
+				"lead": "const App = vi.fn(() => { throw new Error('native app created'); });",
+				"ours": "const listen = vi.fn(() => { throw new Error('listener called'); });",
+				"all": true
+			},
+			{
+				"lead": "createTestServer({ port, __uws: { App } })",
+				"ours": "simulated({ port }, listen)"
+			},
+			{
+				"lead": "createTestServer({ handler: { [key]: 'yes' }, __uws: { App } })",
+				"ours": "simulated({ handler: { [key]: 'yes' } }, listen)"
+			},
+			{
+				"lead": "expect(App).not.toHaveBeenCalled();",
+				"ours": "expect(listen).not.toHaveBeenCalled();",
+				"all": true
+			},
+			{
+				"lead": "it.runIf(hasUWS)('reports an occupied loopback port without guessing the native errno'",
+				"ours": "it('reports the native error on an occupied loopback port'"
+			},
+			{
+				"lead": "cause: expect.objectContaining({ code: 'LISTEN_FAILED', message: expect.stringContaining('listen socket') })",
+				"ours": "cause: expect.objectContaining({ code: 'EADDRINUSE', address: host, port })"
+			}
+		]
+	},
+	{
 		"file": "test/tls-policy.test.js"
 	},
 	{
@@ -1339,6 +1381,10 @@
 			{
 				"lead": " * that exists for it. The call sites here pass two arguments and keep the\n * placeholder.\n",
 				"ours": " * that exists for it. The call site here passes the bind error node reports.\n"
+			},
+			{
+				"lead": "new Error('uWebSockets.js returned no listen socket')",
+				"ours": "new Error('The transport returned no listen socket')"
 			}
 		]
 	},
@@ -5387,6 +5433,14 @@
 			{
 				"lead": "\t\tsender.next('e');\n\t\tconst aGen3_1",
 				"ours": "\t\tsender.next('e');\n\t\tsender.next('f');\n\t\tconst aGen3_1"
+			},
+			{
+				"lead": "\t\t\tonPublish: (frame) => relayedFrames.push(frame)",
+				"ours": "\t\t\t__onPublish: (frame) => relayedFrames.push(frame)"
+			},
+			{
+				"lead": "\t\t\t\tconst beforeRelay = relayedFrames.length;",
+				"ours": "\t\t\t\texpect(relayedFrames).toContainEqual(expect.objectContaining({ kind: 'publish', topic: 'defer-trigger' }));\n\t\t\t\tconst beforeRelay = relayedFrames.length;"
 			}
 		]
 	},
@@ -6131,5 +6185,8 @@
 				"ours": "// Even with dates enabled, an immutable file has no date validator.\n\t\tconst asset = request('/_app/immutable/bundle.js', 'get', { 'if-unmodified-since': modified });\n\t\texpect(asset.status).toBe(200);\n\t\texpect(asset.headers['cache-control']).toContain('immutable');\n\t\texpect(asset.headers['last-modified']).toBeUndefined();\n\t\texpect(asset.reads).toEqual([]);\n\n\t\tfor (const url of ['/plain.txt'"
 			}
 		]
+	},
+	{
+		"file": "src/websocket-option-keys.js"
 	}
 ]

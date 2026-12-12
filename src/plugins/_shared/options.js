@@ -7,9 +7,8 @@
  *   preserve it), so destructuring defaults, `??` and `!== undefined`
  *   checks all treat it as omitted.
  * - A key the factory does not read WARNS, once per distinct set of unknown
- *   keys, with the closest documented key when one is close enough (except
- * in production browser builds). It never
- *   throws: an app carrying a stale or newer key must still start.
+ *   keys, with the closest documented key when one is close enough
+ *   (except in production browser builds). It never throws: an app carrying a stale or newer key must still start.
  * - A known key whose value cannot be honored THROWS a plain Error from the
  *   factory's own checks, because most of these values are read with `=== false`,
  *   `> 0` or `Array.isArray`, where a wrong type silently picks a behavior
@@ -96,7 +95,7 @@ function describeSuggestedKey(key, known, prefix) {
  * @param {string} types
  * @param {string[]} described
  */
-function warnUnknown(factory, types, described) {
+export function warnUnknown(factory, types, described) {
 	const id = `${factory}\0${described.slice().sort().join('\0')}`;
 	if (warnedUnknownKeySets.has(id)) return;
 	if (warnedUnknownKeySets.size >= MAX_WARNED_UNKNOWN_KEY_SETS) warnedUnknownKeySets.clear();

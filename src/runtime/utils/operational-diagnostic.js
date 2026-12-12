@@ -137,7 +137,7 @@ export function listenFailureDiagnostic(host, port, error) {
 		host,
 		port,
 		error: error === undefined
-			? Object.assign(new Error('uWebSockets.js returned no listen socket'), { code: 'LISTEN_FAILED' })
+			? Object.assign(new Error('The transport returned no listen socket'), { code: 'LISTEN_FAILED' })
 			: error
 	};
 }

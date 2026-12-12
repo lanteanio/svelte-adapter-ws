@@ -118,7 +118,7 @@ import { discardResponseBody, readResponseBytes } from './response-body.js';
 import { openRequestSignal, closeRequestSignal } from './lifecycle.js';
 import { discardRefusedBody, readBody } from './ssr.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
-import { runOpenHook, runDrainHook, runCloseHook } from '../utils/hook-boundary.js';
+import { knownWsExports, runOpenHook, runDrainHook, runCloseHook } from '../utils/hook-boundary.js';
 
 const OPEN = 1;
 deliveryAuthorization.setIdleHandler(flushCoalescedFor);
@@ -162,12 +162,6 @@ const _unsafeOriginErr = describeUnsafeSameOriginConfig({
 if (_unsafeOriginErr) throw new Error(_unsafeOriginErr);
 
 // Warn about unrecognized handler exports - catches typos like "mesage".
-const knownWsExports = new Set([
-	'init', 'shutdown',
-	'open', 'message', 'upgrade', 'close', 'drain',
-	'subscribe', 'subscribeBatch', 'unsubscribe',
-	'authenticate', 'resume', 'admin', 'attribution', 'egressTenantOf'
-]);
 for (const name of Object.keys(wsModule)) {
 	if (!knownWsExports.has(name)) {
 		console.warn(

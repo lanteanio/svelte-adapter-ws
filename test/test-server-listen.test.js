@@ -11,6 +11,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { createTestServer } from '../src/testing.js';
+import { createInMemoryApp } from '../src/runtime/sim-inmemory.js';
 import { connectRealClient } from './helpers/real-runtime.js';
 
 describe('the harness listen seam answers from the token it is handed', () => {
@@ -77,6 +78,34 @@ describe('the harness listen seam answers from the token it is handed', () => {
 		} finally {
 			await second.close();
 		}
+	});
+
+	it('reports a refused simulated listen with no underlying code', async () => {
+		const app = createInMemoryApp({});
+		app.listen = (_port, ready) => ready(null);
+		await expect(createTestServer({ __app: app, port: 4321 })).rejects.toMatchObject({
+			message: expect.stringContaining('*:4321'),
+			cause: expect.objectContaining({ code: 'LISTEN_FAILED' })
+		});
+	});
+
+	it.each(['port', 'primaryInit', 'init'])('closes the bound token if %s fails during startup', async (step) => {
+		const cause = new Error(step);
+		const fail = () => { throw cause; };
+		let closed;
+		const app = createInMemoryApp({});
+		const token = { port: 4321 };
+		app.listen = (_port, ready) => ready(token);
+		await expect(createTestServer({
+			__app: app,
+			__uws: {
+				us_socket_local_port: step === 'port' ? fail : socket => socket.port,
+				us_listen_socket_close: socket => { closed = socket; }
+			},
+			primaryInit: step === 'primaryInit' ? fail : undefined,
+			handler: { init: step === 'init' ? fail : () => {} }
+		})).rejects.toBe(cause);
+		expect(closed).toBe(token);
 	});
 
 	it('takes an injected helper bundle over the default one', async () => {

@@ -17,11 +17,13 @@ import {
 	assertSharedOptionValues,
 	assertEgressSection,
 	describeUnknownOptionKeys,
-	KNOWN_PRESSURE_OPTION_KEYS,
-	KNOWN_EGRESS_OPTION_KEYS,
-	KNOWN_EGRESS_CEILING_KEYS,
+	assertUpgradeLimits,
+	computeWorkerCount,
 	DEFAULT_MAX_PAYLOAD_LENGTH
 } from './config-guards.js';
+import { KNOWN_WEBSOCKET_OPTION_KEYS, unknownWebsocketOptionKeys } from './websocket-option-keys.js';
+export { KNOWN_WEBSOCKET_OPTION_KEYS, unknownWebsocketOptionKeys };
+export { KNOWN_NESTED_WEBSOCKET_OPTION_KEYS } from './websocket-option-keys.js';
 import { normalizeMessageAdmission } from './runtime/utils/message-admission.js';
 import { compileAccessibleWaitingRoomTemplate } from './runtime/utils/waiting-room-template.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
@@ -54,109 +56,12 @@ async function importFromApp(name) {
 const DEFAULT_WS_HANDLER = '// Built-in: subscribe/unsubscribe handled by the runtime\n';
 
 /**
- * Every `websocket.*` option key the family declares. Keys whose lanes have
- * not shipped in this adapter REFUSE the build (see UNSHIPPED_WEBSOCKET_KEYS)
- * rather than silently no-op'ing; unknown keys warn like the top level.
- */
-export const KNOWN_WEBSOCKET_OPTION_KEYS = new Set([
-	'handler', 'path', 'authPath', 'adminPath', 'adminAuthAcknowledged', 'metrics', 'primaryInit', 'workers',
-	'maxPayloadLength', 'idleTimeout', 'maxBackpressure', 'closeOnBackpressureLimit', 'closeDrainTimeoutMs', 'maxTopicSeqEntries',
-	'sendPingsAutomatically', 'compression', 'allowedOrigins',
-	'upgradeTimeout', 'upgradeRateLimit', 'upgradeRateLimitWindow', 'upgradeAdmission',
-	'messageAdmission', 'egress',
-	'authPathRateLimit', 'authPathRateLimitWindow',
-	'pressure', 'protection', 'stateHashIntervalMs', 'consistencyAuditIntervalMs',
-	'resourceGrowthAuditIntervalMs', 'postureExport',
-	'allowSystemTopicSubscribe', 'authorizeWireSubscribe', 'allowNonAsciiTopics',
-	'authPathRequireOrigin', 'compressCredentialedResponses', 'unsafeSameOriginWithoutHostPin'
-]);
-
-/**
  * Family websocket options whose lanes have not shipped here. A config that
  * sets one expects behavior this build cannot deliver, so the build refuses
  * loudly - a protection knob that silently does nothing is worse than an
  * error at the only moment anyone is watching.
  */
 const UNSHIPPED_WEBSOCKET_KEYS = [];
-
-/**
- * Object-valued options whose CONTENTS are also checked, keyed by dotted path.
- *
- * A top-level-only walk cannot see a typo one level down, and for
- * `upgradeAdmission` that is not cosmetic: `maxConcurent: 500` leaves the
- * handshake ceiling and cursor lane switched off (and the waiting room too
- * unless the separate `maxConnections` ceiling is enabled), silently. The
- * whole-lifetime socket bound is a separate option by design.
- *
- * `pressure` is milder - its thresholds are merged over defaults, so a typo
- * leaves the default threshold rather than "off" - but a dropped key there
- * still means the operator's tuning silently did nothing.
- */
-export const KNOWN_NESTED_WEBSOCKET_OPTION_KEYS = {
-	upgradeAdmission: new Set(['maxConcurrent', 'maxConnections', 'perTickBudget', 'maxDeferred', 'cursorLane', 'waitingRoom']),
-	'upgradeAdmission.cursorLane': new Set(['fraction']),
-	'upgradeAdmission.waitingRoom': new Set([
-		'path', 'admitCheckPath', 'pollIntervalMs', 'retryAfterSeconds', 'template',
-		'renderer', 'appName', 'statusUrl', 'supportUrl', 'incidentId'
-	]),
-	messageAdmission: new Set([
-		'perConnectionRate', 'globalRate',
-		'perConnectionBytesRate', 'globalBytesRate', 'rateWindowMs',
-		'perConnectionConcurrent', 'globalConcurrent', 'maxQueue'
-	]),
-	// One set with the value judgment in config-guards.js, so the unknown-key
-	// warning and the threshold guard can never recognize different keys.
-	pressure: KNOWN_PRESSURE_OPTION_KEYS,
-	// Same sharing rule for the egress ledger: the guard and the walk read one
-	// key set. A typo'd ceiling (`deliverys`) would otherwise leave that
-	// ceiling silently open while the operator believes it is enforced.
-	egress: KNOWN_EGRESS_OPTION_KEYS,
-	'egress.topic': KNOWN_EGRESS_CEILING_KEYS,
-	'egress.tenant': KNOWN_EGRESS_CEILING_KEYS,
-	// `workers: { comptue: 2 }` silently runs zero compute workers - the same
-	// failure class, one level down, on a different option.
-	workers: new Set(['compute']),
-	postureExport: new Set(['path'])
-};
-
-/**
- * Every `websocket.*` key - at any depth this walk knows about - the adapter
- * does not recognize, as dotted paths. The adapt step warns on every returned
- * key.
- *
- * @param {Record<string, unknown> | null} websocket - normalized websocket options
- * @returns {string[]}
- */
-export function unknownWebsocketOptionKeys(websocket) {
-	if (!websocket || typeof websocket !== 'object') return [];
-	/** @type {string[]} */
-	const out = [];
-	collectUnknownKeys(websocket, KNOWN_WEBSOCKET_OPTION_KEYS, '', out);
-	return out;
-}
-
-/**
- * @param {Record<string, unknown>} bag
- * @param {Set<string>} known
- * @param {string} prefix
- * @param {string[]} out
- */
-function collectUnknownKeys(bag, known, prefix, out) {
-	for (const key of Object.keys(bag)) {
-		const dotted = prefix ? `${prefix}.${key}` : key;
-		if (!known.has(key)) {
-			out.push(dotted);
-			continue;
-		}
-		const nested = KNOWN_NESTED_WEBSOCKET_OPTION_KEYS[dotted];
-		const value = bag[key];
-		// `false` disables a whole section (waitingRoom, pressure) and an array
-		// is never a section - neither has keys worth walking.
-		if (nested && value && typeof value === 'object' && !Array.isArray(value)) {
-			collectUnknownKeys(/** @type {Record<string, unknown>} */ (value), nested, dotted, out);
-		}
-	}
-}
 
 /**
  * The `wsOpts` payload serialized into the build as `WS_OPTIONS`. Every
@@ -172,14 +77,7 @@ export function serializeWsOptions(websocket, adminPath) {
 	// A flag that RESTRICTS access must never be coerced: `=== true` reads
 	// treat every other value as "off", so a misshaped value is a build error.
 	assertWireSubscribeAuthorization(websocket, 'authorizeWireSubscribe');
-	assertProtectiveNumber(websocket, 'upgradeRateLimit');
-	assertProtectiveNumber(websocket, 'authPathRateLimit');
-	const ZERO_WINDOW =
-		'A zero WINDOW does not disable the limiter, it breaks it: every request then looks ' +
-		'like a fresh window, the estimate evaluates to NaN, and NaN >= limit is false - so ' +
-		'everything is admitted. Set the limit itself to 0 to disable it deliberately.';
-	assertProtectiveNumber(websocket, 'upgradeRateLimitWindow', 'websocket.upgradeRateLimitWindow', { allowZero: false, zeroMeans: ZERO_WINDOW });
-	assertProtectiveNumber(websocket, 'authPathRateLimitWindow', 'websocket.authPathRateLimitWindow', { allowZero: false, zeroMeans: ZERO_WINDOW });
+	assertUpgradeLimits(websocket, key => `websocket.${key}`);
 	assertProtectiveNumber(websocket, 'maxPayloadLength', 'websocket.maxPayloadLength', {
 		allowZero: false,
 		ceiling: 0x7fffffff,
@@ -188,7 +86,6 @@ export function serializeWsOptions(websocket, adminPath) {
 			'Raise the limit instead.'
 	});
 	assertProtectiveNumber(websocket, 'idleTimeout');
-	assertProtectiveNumber(websocket, 'upgradeTimeout');
 	assertProtectiveNumber(websocket, 'maxTopicSeqEntries');
 	assertSharedOptionValues(websocket, (key) => `websocket.${key}`);
 	normalizeMessageAdmission(websocket?.messageAdmission, 'websocket.messageAdmission');
@@ -775,22 +672,7 @@ export default function (opts = {}) {
 	// app-driven via the primaryInit shared memory). io = total - compute.
 	// Serialized into the primary-visible WORKERS_CONFIG placeholder (plain
 	// data - the count - so it rides the JSON cleanly, unlike primaryInit).
-	let computeWorkers = 0;
-	if (websocket?.workers != null) {
-		const w = websocket.workers;
-		if (typeof w !== 'object' || Array.isArray(w)) {
-			throw new Error('websocket.workers must be an object, e.g. { compute: 2 }.');
-		}
-		if (w.compute != null) {
-			if (!Number.isInteger(w.compute) || w.compute < 0) {
-				throw new Error(
-					`websocket.workers.compute must be a non-negative integer (how many of the ` +
-					`CLUSTER_WORKERS total are compute workers), got ${JSON.stringify(w.compute)}.`
-				);
-			}
-			computeWorkers = w.compute;
-		}
-	}
+	const computeWorkers = computeWorkerCount(websocket?.workers, 'websocket.workers', envPrefix);
 
 	const serverModules = {
 		'tracing-provider': tracingPath,
