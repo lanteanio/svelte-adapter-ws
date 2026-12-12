@@ -444,6 +444,18 @@
 			{
 				"lead": "export const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-ws.smooth.freshness');",
 				"ours": "export const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-uws.smooth.freshness');"
+			},
+			{
+				"lead": "import { monotonicNow, now, setTimer, clearTimer }",
+				"ours": "import { subscribeClockSync } from '../../client-clock-sync.js';\nimport { monotonicNow, now, setTimer, clearTimer }"
+			},
+			{
+				"lead": "prevStatus = s;\n\t});",
+				"ours": "prevStatus = s;\n\t});\n\tconst clockSyncUnsub = subscribeClockSync(smoother.clock);"
+			},
+			{
+				"lead": "\t\t\tstatusUnsub();",
+				"ours": "\t\t\tclockSyncUnsub();\n\t\t\tstatusUnsub();"
 			}
 		]
 	},

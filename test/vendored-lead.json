@@ -453,6 +453,8 @@
 		"test/fixture/src/lib/server/game-serialization-check.js": "7ceb53c7",
 		"test/helpers/game-depth-child.mjs": "7ceb53c7",
 		"test/wire-dict.test.js": "7ceb53c7",
-		"test/trusted-proxies.test.js": "ccc25307"
+		"test/trusted-proxies.test.js": "ccc25307",
+		"src/plugins/smooth/clock.js": "7ceb53c7",
+		"test/smooth-clock.test.js": "7ceb53c7"
 	}
 }
