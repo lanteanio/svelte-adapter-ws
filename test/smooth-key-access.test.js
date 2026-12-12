@@ -82,10 +82,13 @@ describe('Smooth acknowledgement headers', () => {
 		expect(decodeSmooth(encodeSmooth('ack', next, enc), dec, 1).data).toEqual(next);
 	});
 
-	it('keeps position frames independent through nested and later writes', () => {
+	it.each([
+		[{ x: 1, y: 2 }, { x: -3, y: 5 }],
+		[{ hp: 100, name: 'first' }, { hp: -3, name: 'second' }]
+	])('keeps %j independent through nested and later writes', (a, b) => {
 		const enc = new SmoothEncodeDict(() => 10);
-		const first = { id: 1, t: 10, state: { x: 1, y: 2 } };
-		const second = { id: 2, t: 20, state: { x: -3, y: 5 } };
+		const first = { id: 1, t: 10, state: a };
+		const second = { id: 2, t: 20, state: b };
 		let nested;
 		let stamp = null;
 		Object.defineProperty(enc, 'lastAckT', {
@@ -102,6 +105,23 @@ describe('Smooth acknowledgement headers', () => {
 			expect(decodeSmooth(bytes, new SmoothDecodeDict(), 1).data).toEqual(expected);
 		}
 	});
+});
+
+it.each([false, true])('preserves nested keys and omitted fields through cell encoding with JSON fallback %s', fallback => {
+	let reads = 0;
+	const data = {
+		get first() { return ++reads; },
+		skip: undefined,
+		['__proto__']: { nested: [2, { a: 3 }] },
+		last: fallback ? new Date(0) : 4
+	};
+	const frame = encodeCell('update', { key: 'a', t: 1, data });
+	const decoded = decodeCell(frame).data.data;
+	expect(Object.keys(decoded)).toEqual(['first', '__proto__', 'last']);
+	expect(decoded.first).toBe(1);
+	expect(decoded['__proto__']).toEqual({ nested: [2, { a: 3 }] });
+	expect(decoded.last).toBe(fallback ? new Date(0).toJSON() : 4);
+	expect(reads).toBe(1);
 });
 
 it.each(['ack', 'update', 'update-batch'])('does not re-read numeric fields after advancing a %s dictionary', event => {

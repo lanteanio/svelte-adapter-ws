@@ -168,15 +168,16 @@ export function stringifyState(key, value) {
  * @param {import('./wire.js').ByteWriter} w
  * @param {any} v
  * @param {boolean} [jsonState] Decline values that need the enclosing state serialized as JSON.
+ * @param {{keys: string[], values: any[]}} [fields] Captured top-level object fields for a possible JSON retry.
  */
-export function writeValue(w, v, jsonState = false) {
+export function writeValue(w, v, jsonState = false, fields) {
 	if (w.valueNodes >= MAX_VALUE_NODES) throw new CompactValueLimitError('wire-value: node limit exceeded');
 	w.valueNodes++;
-	writeNode(w, v, 0, jsonState);
+	writeNode(w, fields ?? v, 0, jsonState, fields);
 }
 
-/** @param {ByteWriter} w @param {any} v @param {number} depth @param {boolean} jsonState */
-function writeNode(w, v, depth, jsonState) {
+/** @param {ByteWriter} w @param {any} v @param {number} depth @param {boolean} jsonState @param {{keys: string[], values: any[]}} [fields] */
+function writeNode(w, v, depth, jsonState, fields) {
 	// null / undefined and anything JSON drops-to-null at a value position.
 	if (v === null || v === undefined) { w.u8(TAG_NULL); return; }
 	const t = typeof v;
@@ -241,7 +242,7 @@ function writeNode(w, v, depth, jsonState) {
 		// remove later keys. Start with the maximum count and patch it
 		// only if some fields were omitted, as in JSON.stringify.
 		reserveChildren(w, 0, depth);
-		const keys = Object.keys(v);
+		const keys = fields ? fields.keys : Object.keys(v);
 		w.u8(TAG_OBJECT);
 		const countAt = w.len;
 		w.varint(keys.length);
@@ -249,7 +250,7 @@ function writeNode(w, v, depth, jsonState) {
 		let kept = 0;
 		for (let i = 0; i < keys.length; i++) {
 			const key = keys[i];
-			const val = v[key];
+			const val = fields ? fields.values[i] : v[key];
 			const vt = typeof val;
 			if (jsonState && vt === 'function' && 'toJSON' in val) throw new TypeError('wire-value: state requires JSON serialization');
 			if (val === undefined || vt === 'function' || vt === 'symbol') continue;

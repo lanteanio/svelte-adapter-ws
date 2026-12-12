@@ -691,6 +691,8 @@ function writeDeltaBody(w, bw, dict, key, s, plan, numBuf, litBuf, remBuf) {
 
 /** @type {ByteWriter | undefined} */
 let sparePositionAck;
+/** @type {ByteWriter | undefined} */
+let spareDeltaAck;
 
 /**
  * Write the `OP_ACK` header: `[OP_ACK][ackFlags][id][t]`.
@@ -1076,7 +1078,8 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						s = plan.state ?? s;
 						if (planned) {
 							dict.fields.beginFrame();
-							const w = scratch ?? new ByteWriter(32);
+							const w = scratch ?? spareDeltaAck ?? new ByteWriter(32);
+							if (!scratch) spareDeltaAck = undefined;
 							writeAckHeader(w, ACK_SUB_DELTA, id, t, idDelta, tDelta, dict);
 							w.u8(plan.same ? 1 : 0);
 							/** @type {string[]} */
@@ -1110,7 +1113,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							}
 							const ackSlots = dict.ackSlots;
 							if (numCount > 0) {
-								const bw = bitWriterFor(scratch);
+								const bw = bitWriterFor(w);
 								for (let i = 0; i < numCount; i++) {
 									const k = numList[numStart + i];
 									let slot = ackSlots[k];
@@ -1134,7 +1137,13 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 							dict.ackBaseline = { state: s, count: plan.fieldCount };
 							dict.lastAckId = id;
 							dict.lastAckT = t;
-							return w.take();
+							const frame = w.take();
+							// Numeric bits are appended to w, so this also bounds its bit buffer.
+							if (!scratch && w._buf.length <= 4096) {
+								w.len = 0;
+								spareDeltaAck = w;
+							}
+							return frame;
 						}
 					} finally {
 						if (reuse) {

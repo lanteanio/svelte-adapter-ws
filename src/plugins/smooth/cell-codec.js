@@ -231,13 +231,24 @@ class CellWriter extends ByteWriter {
 let spareWriter;
 
 // A nested serializer may require JSON after compact encoding has read
-// other fields. Preserve their original values across both attempts.
+// other fields. Capture them once, in wire order, without building a
+// second object or enumerating its keys on the compact path.
 /** @param {any} state */
 function captureCellState(state) {
-	if (state === null || typeof state !== 'object' || Array.isArray(state) || ArrayBuffer.isView(state) || stateNeedsJSON(state)) return state;
+	if (state === null || typeof state !== 'object' || Array.isArray(state) || ArrayBuffer.isView(state) || stateNeedsJSON(state)) return undefined;
+	const keys = Object.keys(state);
+	const values = new Array(keys.length);
+	for (let i = 0; i < keys.length; i++) values[i] = state[keys[i]];
+	return { keys, values };
+}
+
+/** @param {any} state @param {ReturnType<typeof captureCellState>} captured */
+function cellJSON(state, captured) {
+	if (!captured) return stringifyState('data', state);
 	const fields = Object.create(null);
-	for (const key of Object.keys(state)) fields[key] = state[key];
-	return fields;
+	const { keys, values } = captured;
+	for (let i = 0; i < keys.length; i++) fields[keys[i]] = values[i];
+	return stringifyState('data', fields);
 }
 
 /**
@@ -298,14 +309,14 @@ function encodeCellInternal(event, data, options, w) {
 				w.u8(flags);
 				writeCellStamp(w, t, fullT);
 				writeCellIdentity(w, ident);
-				writeValue(w, captured, true);
+				writeValue(w, s, true, captured);
 				return w.take();
 			} catch {
 				// Exceeded wire-value limits: fall back to OP_CELL_STATE JSON string.
 				w.len = 0;
 				w.valueNodes = 0;
 			}
-			const json = stringifyState('data', captured);
+			const json = cellJSON(s, captured);
 			if (typeof json !== 'string') return null;
 			w.u8(OP_CELL_STATE);
 			w.u8(flags);
@@ -393,14 +404,14 @@ function encodeCellInternal(event, data, options, w) {
 				try {
 					w.u8(CELL_ENTRY_VALUE | idBit);
 					writeCellIdentity(w, ident);
-					writeValue(w, captured, true);
+					writeValue(w, s, true, captured);
 					return true;
 				} catch {
 					// Discard this partial entry and its node charges only.
 					w.len = start;
 					w.valueNodes = nodes;
 				}
-				const json = stringifyState('data', captured);
+				const json = cellJSON(s, captured);
 				if (typeof json !== 'string') return false;
 				w.u8(CELL_ENTRY_JSON | idBit);
 				writeCellIdentity(w, ident);

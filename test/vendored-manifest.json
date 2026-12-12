@@ -390,7 +390,7 @@
 			},
 			{
 				"lead": "let spareWriter;",
-				"ours": "let spareWriter;\n\n// A nested serializer may require JSON after compact encoding has read\n// other fields. Preserve their original values across both attempts.\n/** @param {any} state */\nfunction captureCellState(state) {\n\tif (state === null || typeof state !== 'object' || Array.isArray(state) || ArrayBuffer.isView(state) || stateNeedsJSON(state)) return state;\n\tconst fields = Object.create(null);\n\tfor (const key of Object.keys(state)) fields[key] = state[key];\n\treturn fields;\n}"
+				"ours": "let spareWriter;\n\n// A nested serializer may require JSON after compact encoding has read\n// other fields. Capture them once, in wire order, without building a\n// second object or enumerating its keys on the compact path.\n/** @param {any} state */\nfunction captureCellState(state) {\n\tif (state === null || typeof state !== 'object' || Array.isArray(state) || ArrayBuffer.isView(state) || stateNeedsJSON(state)) return undefined;\n\tconst keys = Object.keys(state);\n\tconst values = new Array(keys.length);\n\tfor (let i = 0; i < keys.length; i++) values[i] = state[keys[i]];\n\treturn { keys, values };\n}\n\n/** @param {any} state @param {ReturnType<typeof captureCellState>} captured */\nfunction cellJSON(state, captured) {\n\tif (!captured) return stringifyState('data', state);\n\tconst fields = Object.create(null);\n\tconst { keys, values } = captured;\n\tfor (let i = 0; i < keys.length; i++) fields[keys[i]] = values[i];\n\treturn stringifyState('data', fields);\n}"
 			},
 			{
 				"lead": "if (typeof data.t !== 'number' || !Number.isFinite(data.t) || data.t < 0) return null;\n\t\t\tconst t = Math.floor(data.t);",
@@ -407,12 +407,12 @@
 			},
 			{
 				"lead": "writeValue(w, s, true);",
-				"ours": "writeValue(w, captured, true);",
+				"ours": "writeValue(w, s, true, captured);",
 				"all": true
 			},
 			{
 				"lead": "stringifyState('data', s)",
-				"ours": "stringifyState('data', captured)",
+				"ours": "cellJSON(s, captured)",
 				"all": true
 			}
 		]
@@ -468,7 +468,7 @@
 			},
 			{
 				"lead": "/**\n * Write the `OP_ACK` header:",
-				"ours": "/** @type {ByteWriter | undefined} */\nlet sparePositionAck;\n\n/**\n * Write the `OP_ACK` header:"
+				"ours": "/** @type {ByteWriter | undefined} */\nlet sparePositionAck;\n/** @type {ByteWriter | undefined} */\nlet spareDeltaAck;\n\n/**\n * Write the `OP_ACK` header:"
 			},
 			{
 				"lead": "if (!d || typeof d.id !== 'number' || !Number.isSafeInteger(d.id) || d.id < 0) return false;\n\t\t\t\tif (typeof d.t !== 'number' || !Number.isFinite(d.t) || d.t < 0) return false;\n\t\t\t\treturn Number.isSafeInteger(Math.floor(d.t));",
@@ -532,6 +532,18 @@
 			{
 				"lead": "planned = true;\n\t\t\t\t\t\t} catch {\n\t\t\t\t\t\t\tplanned = false;\n\t\t\t\t\t\t}",
 				"ours": "planned = true;\n\t\t\t\t\t\t} catch {\n\t\t\t\t\t\t\tplanned = false;\n\t\t\t\t\t\t}\n\t\t\t\t\t\ts = plan.state ?? s;"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\tdict.fields.beginFrame();\n\t\t\t\t\t\t\tconst w = scratch ?? new ByteWriter(32);\n\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_DELTA, id, t, idDelta, tDelta, dict);\n\t\t\t\t\t\t\tw.u8(plan.same ? 1 : 0);",
+				"ours": "\t\t\t\t\t\t\tdict.fields.beginFrame();\n\t\t\t\t\t\t\tconst w = scratch ?? spareDeltaAck ?? new ByteWriter(32);\n\t\t\t\t\t\t\tif (!scratch) spareDeltaAck = undefined;\n\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_DELTA, id, t, idDelta, tDelta, dict);\n\t\t\t\t\t\t\tw.u8(plan.same ? 1 : 0);"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\tif (numCount > 0) {\n\t\t\t\t\t\t\t\tconst bw = bitWriterFor(scratch);\n\t\t\t\t\t\t\t\tfor (let i = 0; i < numCount; i++) {\n\t\t\t\t\t\t\t\t\tconst k = numList[numStart + i];",
+				"ours": "\t\t\t\t\t\t\tif (numCount > 0) {\n\t\t\t\t\t\t\t\tconst bw = bitWriterFor(w);\n\t\t\t\t\t\t\t\tfor (let i = 0; i < numCount; i++) {\n\t\t\t\t\t\t\t\t\tconst k = numList[numStart + i];"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\t\t\treturn w.take();\n\t\t\t\t\t\t}\n\t\t\t\t\t} finally {",
+				"ours": "\t\t\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\t\t\tconst frame = w.take();\n\t\t\t\t\t\t\t// Numeric bits are appended to w, so this also bounds its bit buffer.\n\t\t\t\t\t\t\tif (!scratch && w._buf.length <= 4096) {\n\t\t\t\t\t\t\t\tw.len = 0;\n\t\t\t\t\t\t\t\tspareDeltaAck = w;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\treturn frame;\n\t\t\t\t\t\t}\n\t\t\t\t\t} finally {"
 			}
 		]
 	},
@@ -1519,7 +1531,33 @@
 		"file": "src/runtime/wire-stream.js"
 	},
 	{
-		"file": "src/runtime/wire-value.js"
+		"file": "src/runtime/wire-value.js",
+		"adaptations": [
+			{
+				"lead": " * @param {boolean} [jsonState] Decline values that need the enclosing state serialized as JSON.",
+				"ours": " * @param {boolean} [jsonState] Decline values that need the enclosing state serialized as JSON.\n * @param {{keys: string[], values: any[]}} [fields] Captured top-level object fields for a possible JSON retry."
+			},
+			{
+				"lead": "export function writeValue(w, v, jsonState = false) {",
+				"ours": "export function writeValue(w, v, jsonState = false, fields) {"
+			},
+			{
+				"lead": "\twriteNode(w, v, 0, jsonState);",
+				"ours": "\twriteNode(w, fields ?? v, 0, jsonState, fields);"
+			},
+			{
+				"lead": "/** @param {ByteWriter} w @param {any} v @param {number} depth @param {boolean} jsonState */\nfunction writeNode(w, v, depth, jsonState) {",
+				"ours": "/** @param {ByteWriter} w @param {any} v @param {number} depth @param {boolean} jsonState @param {{keys: string[], values: any[]}} [fields] */\nfunction writeNode(w, v, depth, jsonState, fields) {"
+			},
+			{
+				"lead": "\t\tconst keys = Object.keys(v);",
+				"ours": "\t\tconst keys = fields ? fields.keys : Object.keys(v);"
+			},
+			{
+				"lead": "\t\t\tconst val = v[key];",
+				"ours": "\t\t\tconst val = fields ? fields.values[i] : v[key];"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/wire.js",
