@@ -160,6 +160,35 @@ residency so readmission draws a new key and sends a new `you` and `join`
 (`maxTopics` room eviction removes the room entry while keeping the connection's
 key until its residency ends).
 
+## Binary state and spatial cells
+
+Use the same 0.6 prerelease in the server and client. Smooth and CellSnap
+use their existing schema 1 capabilities. Update all workers and browser
+assets together when moving from an earlier prerelease.
+
+- Pass `encodeBinary(state)` to `createSmoothWireCodec` or
+  `createCellWireCodec` and `decodeBinary(bytes)` to `createSmoothChannel`
+  for an application-specific state layout. Return a nonempty `Uint8Array`
+  for states you encode, or `null` to use the built-in representation.
+  The decoder receives its own copy. With `wire.state`, encode the packed
+  value and return that packed shape from the decoder for `unpack`.
+  Only use an application encoder when every subscriber has its decoder.
+- Publish a `cell-batch` with `{ t, entries }` for one cell and tick.
+  Each entry is `{ key, data }` or `{ key, remove: true }`. A removal from
+  a previous cell cannot remove an entity that has already moved.
+- To use `entityId` in place of `key`, give each room a
+  `createEntityIdRegistry()` and assign ids with `getOrAssign(key)`.
+  Send the mapping to every viewer before the first update that uses it,
+  including on join and resync. Resolve ids on the channel with
+  `resolveEntityKey(id)` so they match the sync roster and the owner's
+  key. Unmapped ids use their decimal string. Release departed keys and
+  avoid reusing ids while late frames can arrive.
+- The short cell timestamp uses the nearest millisecond in the server's
+  clock estimate modulo 65536. For delays or clock error of 32768 ms or
+  more, or a synthetic clock without a matching reference, configure
+  `fullTimestamp: true`. Direct callers of `decodeCell` can set
+  `refEpochMs` explicitly.
+
 ## Smooth command pacing
 
 `createSmoothAuthority` from `svelte-adapter-ws/plugins/smooth` accepts an

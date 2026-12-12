@@ -964,9 +964,9 @@ token here.
 | `presence.protocol:1` | yes | 1 | Binary presence roster wire. |
 | `presence.protocol:2` | yes | 2 | Binary presence wire that also carries a diff's field-level `updates` as a binary op. Effective only alongside `presence.protocol:1`. |
 | `crdt.protocol:1` | yes | 1 | Binary CRDT update wire (opaque bytes; JSON fallback when absent). |
-| `smooth.protocol:1` | yes | 1 | Binary smoothed-entity state wire (server to client). |
+| `smooth.protocol:1` | yes | 1 | Binary entity updates and owner acknowledgements, including field deltas and optional application state bytes. |
 | `smooth.protocol:2` | yes | 2 | Binary smoothed-entity state wire, revision 2 (server to client). |
-| `cellsnap.protocol:1` | yes | 1 | Binary spatial cell-snapshot state wire (server to client). |
+| `cellsnap.protocol:1` | yes | 1 | Stateless cell updates, removals and batches with string keys or numeric ids. |
 | `cellsnap.protocol:2` | yes | 2 | Binary spatial cell-snapshot state wire, revision 2 (server to client). |
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
 | `game.fanout:1` | yes | 1 | Server-to-client compact binary fan-out of the `game` lane (section 6.7); the egress mirror of the `game:1` ingress twin. Independent of `wire.ingress:1`. |

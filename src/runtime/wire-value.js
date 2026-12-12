@@ -142,15 +142,16 @@ const INT_LIMIT = 0x10000000000000; // 2^52
  * Write one value using the compact value codec.
  * @param {import('./wire.js').ByteWriter} w
  * @param {any} v
+ * @param {boolean} [rejectBigInt] Preserve JSON refusal for cell states.
  */
-export function writeValue(w, v) {
+export function writeValue(w, v, rejectBigInt = false) {
 	if (w.valueNodes >= MAX_VALUE_NODES) throw new CompactValueLimitError('wire-value: node limit exceeded');
 	w.valueNodes++;
-	writeNode(w, v, 0);
+	writeNode(w, v, 0, rejectBigInt);
 }
 
-/** @param {ByteWriter} w @param {any} v @param {number} depth */
-function writeNode(w, v, depth) {
+/** @param {ByteWriter} w @param {any} v @param {number} depth @param {boolean} rejectBigInt */
+function writeNode(w, v, depth, rejectBigInt) {
 	// null / undefined and anything JSON drops-to-null at a value position.
 	if (v === null || v === undefined) { w.u8(TAG_NULL); return; }
 	const t = typeof v;
@@ -203,7 +204,7 @@ function writeNode(w, v, depth) {
 			w.u8(TAG_ARRAY);
 			w.varint(v.length);
 		}
-		for (let i = 0; i < v.length; i++) writeNode(w, v[i], depth + 1);
+		for (let i = 0; i < v.length; i++) writeNode(w, v[i], depth + 1, rejectBigInt);
 		return;
 	}
 	if (t === 'object') {
@@ -227,10 +228,11 @@ function writeNode(w, v, depth) {
 			const vt = typeof val;
 			if (val === undefined || vt === 'function' || vt === 'symbol') continue;
 			w.str(key);
-			writeNode(w, val, depth + 1);
+			writeNode(w, val, depth + 1, rejectBigInt);
 		}
 		return;
 	}
+	if (rejectBigInt && t === 'bigint') throw new TypeError('wire-value: bigint has no JSON representation');
 	// function / symbol / bigint at a value position: JSON would drop bigint by
 	// throwing, but here (like an array element) it degrades to null rather than
 	// failing the whole frame.
@@ -262,8 +264,19 @@ export function readValue(r) {
  * @returns {any}
  */
 function readNode(r, depth) {
+	// Keep the common numeric path small enough to inline in array loops.
 	const tag = r.u8();
 	if (tag >= INLINE_INT_BASE) return tag - INLINE_INT_BIAS;
+	if (tag === TAG_FLOAT || tag === TAG_F32) {
+		const value = tag === TAG_F32 ? r.f32() : r.f64();
+		if (!Number.isFinite(value)) throw new RangeError('wire-value: non-finite float');
+		return value;
+	}
+	return readOtherNode(r, depth, tag);
+}
+
+/** @param {ByteReader} r @param {number} depth @param {number} tag */
+function readOtherNode(r, depth, tag) {
 	if (tag >= INLINE_STR_BASE) {
 		if (tag <= INLINE_STR_END) return r.utf8(tag & 0x1f);
 		if (tag <= INLINE_ARR_END) return readArray(r, tag & 0x0f, depth);
@@ -278,12 +291,6 @@ function readNode(r, depth) {
 			if (!Number.isSafeInteger(u)) throw new RangeError('wire-value: integer varint overflow');
 			// un-zigzag: even -> +u/2, odd -> -(u+1)/2. Integer math throughout.
 			return (u % 2 === 0) ? u / 2 : -(u + 1) / 2;
-		}
-		case TAG_FLOAT:
-		case TAG_F32: {
-			const value = tag === TAG_F32 ? r.f32() : r.f64();
-			if (!Number.isFinite(value)) throw new RangeError('wire-value: non-finite float');
-			return value;
 		}
 		case TAG_STRING: return r.str();
 		case TAG_ARRAY:

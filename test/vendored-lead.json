@@ -77,7 +77,7 @@
 		"src/plugins/throttle/server.js": "2fbfc56a",
 		"src/plugins/webhooks/controls.js": "2fbfc56a",
 		"test/plugin-options-remaining.test.js": "86ab6259",
-		"src/plugins/smooth/cell-codec.js": "2fbfc56a",
+		"src/plugins/smooth/cell-codec.js": "86c62ec3",
 		"src/plugins/cursor/client.js": "7ceb53c7",
 		"test/cursor-handle.test.js": "7ceb53c7",
 		"src/plugins/presence/client.js": "bcc16be0c861",
@@ -298,7 +298,7 @@
 		"src/runtime/sim-cluster.js": "7ceb53c7",
 		"src/runtime/handler/liveness.js": "7ceb53c7",
 		"test/client-bundles.test.js": "3df55988372c",
-		"src/runtime/wire-value.js": "7ceb53c7",
+		"src/runtime/wire-value.js": "86c62ec3",
 		"src/runtime/keydict.js": "7ceb53c7",
 		"src/plugins/smooth/codec.js": "9c4aba23",
 		"test/smooth-codec.test.js": "f919670f",
@@ -499,6 +499,69 @@
 		"test/replay-buffer-restart-epoch.test.js": "7ceb53c7",
 		"test/replay-authorize.test.js": "7ceb53c7",
 		"src/runtime/handler/envelope-cache.js": "d9607d22",
-		"test/envelope-cache.test.js": "d9607d22"
+		"test/envelope-cache.test.js": "d9607d22",
+		"src/plugins/smooth/cell-decode.js": "86c62ec3",
+		"src/runtime/wire-bits.js": "86c62ec3",
+		"src/runtime/wire-stream.js": "86c62ec3",
+		"test/smooth-codec-plan-delta.test.js": "86c62ec3",
+		"test/smooth-binary-binding.test.js": "86c62ec3",
+		"test/smooth-state-codec.test.js": "86c62ec3",
+		"test/cellsnap-state-codec.test.js": "86c62ec3",
+		"test/wire-stream.test.js": "86c62ec3",
+		"test/smooth-cell-codec.test.js": "86c62ec3",
+		"test-vectors/smooth-state.json": "86c62ec3"
+	},
+	"fileSections": {
+		"src/plugins/smooth/codec.js": {
+			"rev": "86c62ec3",
+			"ranges": [
+				[1, 127, 1, 132],
+				[215, 931, 669, 2251]
+			]
+		},
+		"src/runtime/keydict.js": {
+			"rev": "86c62ec3",
+			"ranges": [
+				[255, 255, 270, 326]
+			]
+		},
+		"src/plugins/smooth/client.d.ts": {
+			"rev": "86c62ec3",
+			"ranges": [
+				[157, 157, 234, 245],
+				[289, 289, 408, 411]
+			]
+		},
+		"src/plugins/smooth/client.js": {
+			"rev": "86c62ec3",
+			"ranges": [
+				[54, 55, 76, 82],
+				[64, 64, 105, 107],
+				[81, 118, 124, 187],
+				[248, 248, 321, 329],
+				[357, 389, 480, 516],
+				[396, 403, 523, 534],
+				[437, 437, 568, 575],
+				[480, 480, 618, 633],
+				[577, 578, 739, 747],
+				[1002, 1003, 1254, 1255]
+			]
+		},
+		"src/plugins/smooth/server.d.ts": {
+			"rev": "86c62ec3",
+			"ranges": [
+				[245, 271, 267, 352],
+				[326, 361, 662, 763]
+			]
+		},
+		"src/plugins/smooth/server.js": {
+			"rev": "86c62ec3",
+			"ranges": [
+				[63, 66, 78, 109],
+				[70, 71, 114, 144],
+				[80, 85, 185, 228],
+				[651, 706, 1100, 1176]
+			]
+		}
 	}
 }

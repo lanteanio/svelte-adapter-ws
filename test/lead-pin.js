@@ -44,10 +44,16 @@ export function readLeadAtPin(leadRelativePaths) {
 	const requests = leadRelativePaths.map((p) => p.split(path.sep).join('/'));
 	if (requests.length === 0) return out;
 
+	// A codec and its callers can share a file with a separately versioned
+	// command path. Fetch both immutable sources in the same Git batch.
+	const requestsWithSections = [...new Set(requests.filter((p) => LEAD.fileSections?.[p]))];
+	const sources = requests.map((p) => `${LEAD.fileRevisions?.[p] || LEAD.rev}:${p}`);
+	for (const p of requestsWithSections) sources.push(`${LEAD.fileSections[p].rev}:${p}`);
+
 	let stdout;
 	try {
 		stdout = execFileSync('git', ['-C', uwsRoot, 'cat-file', '--batch'], {
-			input: requests.map((p) => `${LEAD.fileRevisions?.[p] || LEAD.rev}:${p}`).join('\n') + '\n',
+			input: sources.join('\n') + '\n',
 			maxBuffer: 512 * 1024 * 1024,
 			stdio: ['pipe', 'pipe', 'ignore']
 		});
@@ -57,15 +63,35 @@ export function readLeadAtPin(leadRelativePaths) {
 	}
 
 	let at = 0;
-	for (const request of requests) {
+	for (const [index, request] of requests.concat(requestsWithSections).entries()) {
 		const newline = stdout.indexOf(0x0a, at);
 		if (newline === -1) { out.set(request, null); continue; }
 		const header = stdout.toString('utf8', at, newline);
 		if (header.endsWith(' missing')) { out.set(request, null); at = newline + 1; continue; }
 		const size = Number(header.slice(header.lastIndexOf(' ') + 1));
 		const start = newline + 1;
-		out.set(request, stdout.toString('utf8', start, start + size));
+		const source = stdout.toString('utf8', start, start + size);
 		at = start + size + 1; // trailing newline the batch writer appends
+		if (index < requests.length) {
+			out.set(request, source);
+			continue;
+		}
+		const base = out.get(request);
+		if (base == null) continue;
+		// Each row replaces [first, end) with [from, to), using one-based
+		// line numbers in the two pinned blobs. Later edits cannot shift
+		// the coordinates of earlier ones.
+		const lines = base.split('\n');
+		const donor = source.split('\n');
+		let limit = lines.length;
+		for (const [first, end, from, to] of [...LEAD.fileSections[request].ranges].reverse()) {
+			if (first < 1 || first > end || end > limit || from < 1 || from >= to || to > donor.length) {
+				throw new Error('Invalid lead source range for ' + request);
+			}
+			lines.splice(first - 1, end - first, ...donor.slice(from - 1, to - 1));
+			limit = first;
+		}
+		out.set(request, lines.join('\n'));
 	}
 	return out;
 }

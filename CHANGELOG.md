@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Smooth acknowledgements encode field and timestamp deltas. Cell updates
+  can share timestamps and use numeric ids. Both accept application state
+  bytes. See [binary state and spatial cells](./docs/plugins.md#binary-state-and-spatial-cells).
+
 - Negotiating `seq.epoch:1` adds a 32-bit generation to numbered JSON
   events and uses the `0x04` binary header. A replay reset now synchronizes
   subscription acknowledgments, buffered deliveries and live traffic.

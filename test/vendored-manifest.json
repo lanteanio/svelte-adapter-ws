@@ -400,6 +400,10 @@
 			{
 				"lead": "\t\t\tstatusUnsub();",
 				"ours": "\t\t\tclockSyncUnsub();\n\t\t\tstatusUnsub();"
+			},
+			{
+				"lead": "'cmdRate', 'wire'",
+				"ours": "'cmdRate', 'wire', 'decodeBinary', 'resolveEntityKey'"
 			}
 		]
 	},
@@ -422,10 +426,38 @@
 		"file": "src/plugins/smooth/random.js"
 	},
 	{
-		"file": "src/plugins/smooth/server.d.ts"
+		"file": "src/plugins/smooth/server.d.ts",
+		"adaptations": [
+			{
+				"lead": "with zero JSON serialization;\n\t * returning",
+				"ours": "without JSON in the binary payload.\n\t * The transport can still prepare a JSON envelope for other subscribers.\n\t * Returning"
+			},
+			{
+				"lead": "\t * dictionary state), letting `publishWire` / `publishWireBatch` skip the\n\t * per-connection stateful walk and fan out via a single native JSON publish.",
+				"ours": "\t * dictionary state)."
+			},
+			{
+				"lead": "state), so a cell topic fans out natively to its subscribers.",
+				"ours": "state), so a cell topic shares its payload across subscribers."
+			}
+		]
 	},
 	{
-		"file": "src/plugins/smooth/server.js"
+		"file": "src/plugins/smooth/server.js",
+		"adaptations": [
+			{
+				"lead": "SMOOTH_TOPIC_PREFIX, SmoothEncodeDict, encodeSmooth }",
+				"ours": "SMOOTH_TOPIC_PREFIX, SmoothEncodeDict, encodeSmooth, encodeSmoothInto, canEncodeSmooth }"
+			},
+			{
+				"lead": "\t/** @type {typeof encodeSmoothInto} */\n\tconst write = encodeBinary === null ? encodeSmoothInto\n\t\t: (event, data, state, scratch) => encodeSmoothInto(event, data, state, scratch, encodeBinary);\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t[FRAME_ENCODER]: { encode, write },\n",
+				"ours": ""
+			}
+		]
 	},
 	{
 		"file": "src/plugins/throttle/server.d.ts"
@@ -3716,7 +3748,13 @@
 		"file": "test/smooth-clock.test.js"
 	},
 	{
-		"file": "test/smooth-codec.test.js"
+		"file": "test/smooth-codec.test.js",
+		"adaptations": [
+			{
+				"lead": "import { createStreamSlot, writeStreamValue }",
+				"ours": "import { createStreamSlot, writeSmoothValue as writeStreamValue }"
+			}
+		]
 	},
 	{
 		"file": "test/smooth-cursor-worker.test.js"
@@ -5727,5 +5765,72 @@
 	},
 	{
 		"file": "test/envelope-cache.test.js"
+	},
+	{
+		"file": "src/plugins/smooth/cell-decode.js"
+	},
+	{
+		"file": "test/smooth-codec-plan-delta.test.js"
+	},
+	{
+		"file": "test/smooth-binary-binding.test.js",
+		"adaptations": [
+			{
+				"lead": "import { FRAME_ENCODER, borrowFrameWriter } from '../src/runtime/wire.js';\n",
+				"ours": ""
+			},
+			{
+				"lead": "\tfor (const borrowed of [false, true]) {\n\t\tfor (const [codec, expected] of [[first, [1, 7]], [second, [2, 13]], [plain, data.data]]) {\n\t\t\tconst writer = codec[FRAME_ENCODER];\n\t\t\texpect(writer.encode).toBe(codec.encode);\n\t\t\tconst scratch = borrowed ? borrowFrameWriter() : null;\n\t\t\ttry {\n\t\t\t\tif (borrowed) expect(scratch).not.toBeNull();\n\t\t\t\tconst payload = borrowed\n\t\t\t\t\t? writer.write('update', data, state, scratch)\n\t\t\t\t\t: codec.encode('update', data, state);\n\t\t\t\texpect(payload[0]).toBe(codec === plain ? OP_XY : OP_STATE_BINARY);\n\t\t\t\texpect(decodeSmooth(payload, decoder, 1)?.data).toEqual({ key: 'p', data: expected });\n\t\t\t} finally {\n\t\t\t\tscratch?.release();\n\t\t\t}\n\t\t}\n\t}",
+				"ours": "\tfor (let pass = 0; pass < 2; pass++) {\n\t\tfor (const [codec, expected] of [[first, [1, 7]], [second, [2, 13]], [plain, data.data]]) {\n\t\t\tconst payload = codec.encode('update', data, state);\n\t\t\texpect(payload[0]).toBe(codec === plain ? OP_XY : OP_STATE_BINARY);\n\t\t\texpect(decodeSmooth(payload, decoder, 1)?.data).toEqual({ key: 'p', data: expected });\n\t\t}\n\t}"
+			}
+		]
+	},
+	{
+		"file": "test/smooth-state-codec.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\tmode: 'pull',\n",
+				"ours": ""
+			},
+			{
+				"lead": "const { createSmoothChannel } = await import('../src/plugins/smooth/client.js');",
+				"ours": "const { createSmoothChannel, SMOOTH_FRESHNESS } = await import('../src/plugins/smooth/client.js');\n\t\tlet nextFrame;\n\t\tvi.stubGlobal('requestAnimationFrame', (cb) => { nextFrame = cb; return 1; });\n\t\tvi.stubGlobal('cancelAnimationFrame', () => {});"
+			},
+			{
+				"lead": "const remotes = new Map();\n\t\tch.sample((key, x, y, state) => remotes.set(key, { x, y, state }));",
+				"ours": "const remotes = new Map();\n\t\tch.onFrame((_local, remote) => {\n\t\t\tfor (const [key, value] of remote) {\n\t\t\t\tconst { [SMOOTH_FRESHNESS]: freshness, ...state } = value;\n\t\t\t\tremotes.set(key, { state });\n\t\t\t}\n\t\t});\n\t\tnextFrame();"
+			},
+			{
+				"lead": "ch.sample((key, x, y, state) => remotes.set(key, { x, y, state }));",
+				"ours": "nextFrame();"
+			},
+			{
+				"lead": "ch.destroy();\n\t\tconn.close();",
+				"ours": "ch.destroy();\n\t\tconn.close();\n\t\tvi.unstubAllGlobals();"
+			},
+			{
+				"lead": "cell batches end-to-end', async () => {",
+				"ours": "cell batches end-to-end', async ({ onTestFinished }) => {"
+			}
+		]
+	},
+	{
+		"file": "test/cellsnap-state-codec.test.js",
+		"adaptations": [
+			{
+				"lead": "let uWS;\ntry {\n\tuWS = (await import('uWebSockets.js')).default;\n} catch {\n\tuWS = null;\n}\nconst describeUWS = uWS ? describe : describe.skip;\nconst { createTestServer } = uWS ? await import('../src/testing.js') : {};\n\n",
+				"ours": "const { createTestServer } = await import('../src/testing.js');\n\n"
+			},
+			{
+				"lead": "describeUWS('cellsnap.protocol:1 shared: true native cohort fan-out'",
+				"ours": "describe('cellsnap.protocol:1 shared: true ws cohort fan-out'"
+			}
+		]
+	},
+	{
+		"file": "test/wire-stream.test.js"
+	},
+	{
+		"file": "test-vectors/smooth-state.json"
 	}
 ]
