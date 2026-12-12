@@ -444,6 +444,34 @@
 			{
 				"lead": "\t\t[FRAME_ENCODER]: { encode, write },\n",
 				"ours": ""
+			},
+			{
+				"lead": "let draining = false;",
+				"ours": "let draining = false;\n\tlet currentEntity = null;\n\tconst suspendedEntities = new Set();"
+			},
+			{
+				"lead": "const rng = createSharedRandom();",
+				"ours": "let rng = createSharedRandom();"
+			},
+			{
+				"lead": "let prevEventOrdinal;",
+				"ours": "let prevEventOrdinal;\n\t\t\tlet prevRng;\n\t\t\tlet prevEntity;"
+			},
+			{
+				"lead": "prevEventOrdinal = eventOrdinal;",
+				"ours": "prevEventOrdinal = eventOrdinal;\n\t\t\t\t// A nested drain may process other entities, but the caller still\n\t\t\t\t// owns its queue and the partially consumed command random stream.\n\t\t\t\tprevEntity = currentEntity;\n\t\t\t\tsuspendedEntities.add(prevEntity);\n\t\t\t\tprevRng = rng;\n\t\t\t\tctx.rng = rng = createSharedRandom();"
+			},
+			{
+				"lead": "const key = e.key;\n\t\t\t\t\t// Attribution",
+				"ours": "if (reentrant && suspendedEntities.has(e)) continue;\n\t\t\t\t\tcurrentEntity = e;\n\t\t\t\t\tconst key = e.key;\n\t\t\t\t\t// Attribution"
+			},
+			{
+				"lead": "eventSink = /** @type {any[]} */ (prevEventSink);",
+				"ours": "suspendedEntities.delete(prevEntity);\n\t\t\t\t\tcurrentEntity = prevEntity;\n\t\t\t\t\tctx.rng = rng = /** @type {ReturnType<typeof createSharedRandom>} */ (prevRng);\n\t\t\t\t\teventSink = /** @type {any[]} */ (prevEventSink);"
+			},
+			{
+				"lead": "ctx.key = null;\n\t\t\t\t\tdraining = false;",
+				"ours": "ctx.key = null;\n\t\t\t\t\tcurrentEntity = null;\n\t\t\t\t\tdraining = false;"
 			}
 		]
 	},

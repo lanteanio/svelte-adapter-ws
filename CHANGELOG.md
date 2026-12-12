@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Nested Smooth drains leave the active command and its random sequence
+  with the calling tick, so each command is applied and acknowledged once.
+
 - Socket `isSubscribed` and `unsubscribe` now accept UTF-8 topic bytes and
   respect view offsets. Removing an absent topic returns false.
 - Vite keeps the same subscription hooks throughout an observer check,
