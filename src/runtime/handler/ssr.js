@@ -7,7 +7,7 @@ import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId } from '../utils/request-id.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer } from '../runtime.js';
-import { PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, assertResponseStatus } from './http-helpers.js';
+import { DRAIN_ALLOWANCE, PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, assertResponseStatus } from './http-helpers.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
@@ -307,7 +307,7 @@ export function readBody(req, limit, state, res) {
 			receivedSinceDeadline = 0;
 			armDeadline();
 		}
-		if (size - limit > 8 * 1024 * 1024) {
+		if (size - limit > DRAIN_ALLOWANCE) {
 			// Bound the discarded tail of an upload that already received its 413.
 			req.socket.destroy();
 			return;

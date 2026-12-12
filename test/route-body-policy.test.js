@@ -4,7 +4,9 @@ import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 let payload, rt;
 const reply = `
 	async function reply(request) {
-		const body = await request.text();
+		let body;
+		try { body = await request.text(); }
+		catch { return new Response('swallowed', { status: 200 }); }
 		return new Response(body, {
 			headers: { connection: 'x-upstream', 'x-upstream': 'internal', 'x-app': 'preserved' }
 		});
@@ -32,6 +34,18 @@ describe.each(['/upload', '/__ws/auth', '/__realtime/upload'])('body and respons
 		expect(res.headers.get('x-app')).toBe('preserved');
 		expect(res.headers.get('x-upstream')).toBeNull();
 		expect(await res.text()).toBe('1234');
+	});
+
+	it('keeps the transport 413 when the app swallows a chunked overrun', async () => {
+		const body = new ReadableStream({
+			start(controller) {
+				controller.enqueue(new TextEncoder().encode('12345'));
+				controller.close();
+			}
+		});
+		const res = await fetch(rt.origin + path, { method: 'POST', body, duplex: 'half' });
+		expect(res.status).toBe(413);
+		expect(await res.text()).not.toContain('swallowed');
 	});
 
 	it('rejects a request beyond its route budget', async () => {

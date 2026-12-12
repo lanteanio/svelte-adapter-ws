@@ -47,6 +47,32 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	authFraction: {
+		out: 'build-auth-fraction',
+		handler: null,
+		websocket: {
+			allowedOrigins: 'same-origin',
+			upgradeRateLimit: 100,
+			authPathRateLimit: 1,
+			authPathRateLimitWindow: 1.5
+		}
+	},
+	bodybudget: {
+		out: 'build-body-budget',
+		handler: './src/hooks.ws.body-budget.js',
+		// A fixed origin list, so the auth path has an origin refusal to exercise.
+		websocket: { allowedOrigins: ['http://allowed.test'], authPathRateLimit: 0, upgradeRateLimit: 100 },
+		bodyLimits: [
+			{ path: '/body-budget/small', bytes: 3 * 1024 * 1024 },
+			{ path: '/body-budget/large', prefix: true, bytes: 16 * 1024 * 1024 },
+			{ path: '/body-budget/large/capped', bytes: 256 * 1024 },
+			{ path: '/body-budget/star*/path', bytes: 5 },
+			{ path: '/body-budget/method', methods: ['POST'], bytes: 10 },
+			{ path: '/body-budget/zero', bytes: 0 },
+			{ path: '/__ws/auth', bytes: 1024 },
+			{ path: '/__realtime', prefix: true, bytes: 1024 }
+		]
+	},
 	deliveryauth: {
 		out: 'build-delivery-auth',
 		handler: './src/hooks.ws.delivery-auth.js',

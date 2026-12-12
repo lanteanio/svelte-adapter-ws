@@ -13,7 +13,7 @@ import { responseConnectionHeaders, responseContentLength, isResponseHopHeader }
 // throws or rejects yields a generic 500 with no detail leaked to the client.
 
 import { origin, get_origin, trustsOriginHeaders, bodyLimitFor, ADMIN_PATH } from './config.js';
-import { FORBIDDEN_METHODS, send405, endText, bodylessLength, statusAllowsBody, stageHeaders, assertResponseStatus } from './http-helpers.js';
+import { FORBIDDEN_METHODS, send405, endText, bodylessLength, statusAllowsBody, stageHeaders, settleEscapedRequest, assertResponseStatus } from './http-helpers.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { discardResponseBody, readResponseBytes } from './response-body.js';
 import { buildRequest, discardRefusedBody } from './ssr.js';
@@ -280,6 +280,8 @@ export function tryAdminRoute(req, res, pathname, state) {
 		: bridgeAdminRequest(req, res, baseOrigin, headers, state, null);
 	// The handler has already tried to send its error response. Close an
 	// exchange whose error handling itself failed.
-	void result.catch(() => res.destroy()).finally(() => closeRequestSignal(controller));
+	const done = () => closeRequestSignal(controller);
+	const escaped = (error) => settleEscapedRequest(res, state, 'admin.request-escaped', error, done);
+	void result.then(done, escaped);
 	return true;
 }

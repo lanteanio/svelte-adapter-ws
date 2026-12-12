@@ -21,6 +21,8 @@ import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe } from './runtime/handler/liveness.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
+import { discardResponseBody, readResponseBytes } from './runtime/handler/response-body.js';
+import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { ALLOW_HEADER, FORBIDDEN_METHODS, upgradeTurn, endOpenTurns, applyShouldUpgradeCallback, missesHost, sendHost400, answerExpectations, refuseUnparsedForbiddenMethods, bodylessLength, resumeAfterDeclinedUpgrade, send400, send505, servePipelined, acceptsRequestLine, stageHeaders, assertWritableStatus, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './runtime/handler/http-helpers.js';
 import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, processEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
@@ -5365,13 +5367,14 @@ export async function createTestServer(options = {}) {
 			const adminUrl = query ? `${pathname}?${query}` : pathname;
 
 			let adminAborted = false;
+			const adminReading = { cancelResponse: null };
 			// Mirrors production: the handler's request.signal aborts when the client
 			// goes away before the body has arrived - this lane buffers a body in
 			// full before the handler runs, so that is a request without one.
 			let adminBodyReceived = false;
 			/** @type {AbortController | null} */
 			let adminController = null;
-			res.onAborted(() => { adminAborted = true; if (!adminBodyReceived) adminController?.abort(); });
+			res.onAborted(() => { adminAborted = true; adminReading.cancelResponse?.(); if (!adminBodyReceived) adminController?.abort(); });
 
 			const failAdmin = (status, closeConnection = false) => {
 				if (adminAborted) return;
@@ -5414,25 +5417,27 @@ export async function createTestServer(options = {}) {
 			}
 
 			const writeAdmin = (response) => {
-				Promise.resolve(response.body ? response.arrayBuffer() : null)
-					.then((ab) => {
+				Promise.resolve(response.body ? readResponseBytes(response.body, adminReading) : null)
+					.then((body) => {
 						if (adminAborted) return;
-						const body = ab ? Buffer.from(ab) : null;
+						const nominated = responseConnectionHeaders(response.headers);
 						res.cork(() => {
 							res.writeStatus(String(response.status));
 							let hasCTO = false;
 							for (const [k, v] of response.headers) {
-								if (k === 'content-length' || k === 'transfer-encoding' || k === 'trailer' || k === 'set-cookie' || k === 'date') continue;
+								if (k === 'content-length' || k === 'set-cookie' || k === 'date' || isResponseHopHeader(k, nominated)) continue;
 								if (k === 'x-content-type-options') hasCTO = true;
 								res.writeHeader(k, v);
 							}
 							if (!hasCTO) res.writeHeader('x-content-type-options', 'nosniff');
-							for (const c of response.headers.getSetCookie()) res.writeHeader('set-cookie', c);
+							if (!nominated?.has('set-cookie')) {
+								for (const c of response.headers.getSetCookie()) res.writeHeader('set-cookie', c);
+							}
 							if (body && body.byteLength) {
 								if (headOnly) res.endWithoutBody(body.byteLength);
 								else res.end(body);
 							} else {
-								const length = bodylessLength(response.status, response.headers.get('content-length'), headOnly);
+								const length = bodylessLength(response.status, responseContentLength(response.headers), headOnly);
 								if (length === null) res.endWithoutBody();
 								else res.endWithoutBody(length);
 							}
@@ -5450,9 +5455,10 @@ export async function createTestServer(options = {}) {
 				Promise.resolve()
 					.then(() => handler.admin(request))
 					.then((response) => {
-						if (adminAborted) return;
+						if (adminAborted) { discardResponseBody(response); return; }
 						if (!(response instanceof Response)) { failAdmin(500); return; }
-						assertResponseStatus(response.status);
+						try { assertResponseStatus(response.status); }
+						catch (error) { discardResponseBody(response); throw error; }
 						writeAdmin(response);
 					})
 					.catch(() => failAdmin(500));

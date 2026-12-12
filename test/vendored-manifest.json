@@ -1246,7 +1246,13 @@
 		"file": "src/runtime/utils/memory-wall.js"
 	},
 	{
-		"file": "src/runtime/utils/message-admission.js"
+		"file": "src/runtime/utils/message-admission.js",
+		"adaptations": [
+			{
+				"lead": " */\nfunction containMessageWorkFailure(ws, err) {\n\tif (isTestInvariantFailure(err)) throw err;\n",
+				"ours": " */\nexport function containMessageWorkFailure(ws, err) {\n\tif (isTestInvariantFailure(err)) throw err;\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/metrics-merge.js"
@@ -2611,6 +2617,102 @@
 			{
 				"lead": "= closeFrameReason(code,",
 				"ours": "= applicationCloseReason(code,"
+			},
+			{
+				"lead": "import { snapshotBatchOptions } from './runtime/utils/publish-options.js';\nimport { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';\nimport { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';\n",
+				"ours": "import { snapshotBatchOptions } from './runtime/utils/publish-options.js';\nimport { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';\nimport { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';\n"
+			},
+			{
+				"lead": "import { installAttribution } from './runtime/utils/attribution.js';\nimport { responseConnectionHeaders, isResponseHopHeader } from './runtime/utils/response-headers.js';\nimport { requestBodyLimit } from './runtime/utils/body-limits.js';\n",
+				"ours": "import { installAttribution } from './runtime/utils/attribution.js';\nimport { authRequestBody, refuseUnreadBody } from './vite-request-body.js';\nimport { bodylessLength, declaresBody } from './runtime/handler/http-helpers.js';\nimport { discardResponseBody, readResponseBytes } from './runtime/handler/response-body.js';\nimport { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';\nimport { requestBodyLimit } from './runtime/utils/body-limits.js';\n"
+			},
+			{
+				"lead": "\n/**\n * The length a bodiless 304 carries, read from the length its Response\n * declares as an unsigned decimal integer, or null\n * when that names no length: no number, a negative one, or one past a safe\n * integer.\n *\n * @param {string | null} declared\n * @returns {string | null}\n */\nfunction notModifiedLength(declared) {\n\tif (!declared || !/^\\d+$/.test(declared)) return null;\n\tconst length = Number(declared);\n\treturn Number.isSafeInteger(length) && length >= 0 ? String(length) : null;\n}\n\n",
+				"ours": "\nfunction ignoreRequestError() {}\n\n"
+			},
+			{
+				"lead": "\t\t\t// Vite installs CORS before configureServer. Insert a refusal-only\n\t\t\t// guard ahead of it through Connect's stack so auth preflights cannot\n\t\t\t// be approved by the application's broader CORS policy. Other paths\n\t\t\t// and methods keep the existing middleware order.\n\t\t\tconst refuseAuthPreflight = (req, res, next) => {\n\t\t\t\tif (req.method !== 'OPTIONS') return next();\n\t\t\t\tconst target = req.originalUrl || req.url || '';\n\t\t\t\tif (target.split('?')[0] !== wsAuthPath) return next();\n\t\t\t\tconst invalid = invalidRequestTarget(target, undefined);\n\t\t\t\tres.statusCode = invalid ? 400 : 405;\n\t\t\t\tif (!invalid) res.setHeader('allow', 'POST');\n\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\treq.resume();\n\t\t\t\tres.end(invalid ? 'Bad Request' : 'Method Not Allowed');\n\t\t\t};\n\t\t\tserver.middlewares.stack.unshift({ route: '', handle: refuseAuthPreflight });\n\n",
+				"ours": "\t\t\t// Vite installs CORS before configureServer. Insert a refusal-only\n\t\t\t// guard ahead of it through Connect's stack to require origin-form\n\t\t\t// targets and apply the auth route's preflight policy. A target on\n\t\t\t// the auth path with a fragment is refused here too, as production\n\t\t\t// refuses it, ahead of Vite's own bare 400 for one. Other paths and\n\t\t\t// methods keep the existing middleware order. Either refusal waits\n\t\t\t// for a body still coming, within the drain allowance. The\n\t\t\t// preflight is refused only while the handler exports an `authenticate`\n\t\t\t// function: production has no auth route without one, and the app\n\t\t\t// answers it.\n\t\t\tconst refuseBeforeRouting = async (req, res, next) => {\n\t\t\t\tconst rawTarget = req.originalUrl || req.url;\n\t\t\t\tconst target = typeof rawTarget === 'string' ? rawTarget : '';\n\t\t\t\tconst isOriginForm = target.charCodeAt(0) === 47;\n\t\t\t\tif (isOriginForm && target.split(/[?#]/)[0] !== wsAuthPath) return next();\n\t\t\t\tconst invalid = !isOriginForm || invalidRequestTarget(target, undefined);\n\t\t\t\tif (!invalid && req.method !== 'OPTIONS') return next();\n\t\t\t\tif (!invalid) {\n\t\t\t\t\treq.on('error', ignoreRequestError);\n\t\t\t\t\tawait handlerReady;\n\t\t\t\t\tif (req.aborted || res.destroyed) return;\n\t\t\t\t\tif (typeof userHandlers.authenticate !== 'function') return next();\n\t\t\t\t}\n\t\t\t\trefuseUnreadBody(req, res, (close) => {\n\t\t\t\t\tres.statusCode = invalid ? 400 : 405;\n\t\t\t\t\tif (!invalid) res.setHeader('allow', 'POST');\n\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\tif (close) res.setHeader('connection', 'close');\n\t\t\t\t\tres.end(invalid ? 'Bad Request' : 'Method Not Allowed');\n\t\t\t\t});\n\t\t\t};\n\t\t\t// Connect's empty mount does not match the asterisk form.\n\t\t\tserver.middlewares.stack.unshift(\n\t\t\t\t{ route: '*', handle: refuseBeforeRouting },\n\t\t\t\t{ route: '', handle: refuseBeforeRouting }\n\t\t\t);\n\n"
+			},
+			{
+				"lead": "\t\t\t\t// (`https://pinned.examplehttp//host`).\n\t\t\t\tconst authTarget = req.originalUrl || req.url || '';\n\t\t\t\tif (invalidRequestTarget(authTarget, undefined) || authTarget[0] !== '/') {\n\t\t\t\t\tres.statusCode = 400;\n\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\tres.end('Bad Request');\n\t\t\t\t\treturn;\n",
+				"ours": "\t\t\t\t// (`https://pinned.examplehttp//host`).\n\t\t\t\t// A refusal before the body is read is written once a body still\n\t\t\t\t// coming has been read and discarded, as production's is (see\n\t\t\t\t// refuseUnreadBody).\n\t\t\t\t/**\n\t\t\t\t * @param {number} status\n\t\t\t\t * @param {string} text\n\t\t\t\t * @param {Record<string, string>} fields\n\t\t\t\t */\n\t\t\t\tconst refuseBeforeBody = (status, text, fields) => refuseUnreadBody(req, res, (close) => {\n\t\t\t\t\tres.statusCode = status;\n\t\t\t\t\tfor (const name in fields) res.setHeader(name, fields[name]);\n\t\t\t\t\tif (close) res.setHeader('connection', 'close');\n\t\t\t\t\tres.end(text);\n\t\t\t\t});\n\t\t\t\tconst authTarget = req.originalUrl || req.url || '';\n\t\t\t\tif (invalidRequestTarget(authTarget, undefined)) {\n\t\t\t\t\trefuseBeforeBody(400, 'Bad Request', { 'content-type': 'text/plain' });\n\t\t\t\t\treturn;\n"
+			},
+			{
+				"lead": "\t\t\t\tif (targetPath(authTarget) !== wsAuthPath) { next(); return; }\n\t\t\t\tawait handlerReady;\n\t\t\t\tif (!userHandlers.authenticate) { next(); return; }\n\t\t\t\tif (req.method !== 'POST') {\n\t\t\t\t\tres.statusCode = 405;\n\t\t\t\t\tres.setHeader('allow', 'POST');\n\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\tres.end('Method Not Allowed');\n\t\t\t\t\treturn;\n",
+				"ours": "\t\t\t\tif (targetPath(authTarget) !== wsAuthPath) { next(); return; }\n\t\t\t\treq.on('error', ignoreRequestError);\n\t\t\t\tawait handlerReady;\n\t\t\t\tif (req.aborted || res.destroyed) return;\n\t\t\t\tif (typeof userHandlers.authenticate !== 'function') { next(); return; }\n\t\t\t\tif (req.method !== 'POST') {\n\t\t\t\t\trefuseBeforeBody(405, 'Method Not Allowed', { allow: 'POST', 'content-type': 'text/plain' });\n\t\t\t\t\treturn;\n"
+			},
+			{
+				"lead": "\t\t\t\t})) {\n\t\t\t\t\tres.statusCode = 403;\n\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\tres.end('Origin not allowed');\n\t\t\t\t\treturn;\n",
+				"ours": "\t\t\t\t})) {\n\t\t\t\t\trefuseBeforeBody(403, 'Origin not allowed', { 'content-type': 'text/plain' });\n\t\t\t\t\treturn;\n"
+			},
+			{
+				"lead": "\t\t\t\tif (!PINNED_ORIGIN_V && invalidHost(headers['host'])) {\n\t\t\t\t\tres.statusCode = 400;\n\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\tres.end('Bad Request');\n\t\t\t\t\treturn;\n",
+				"ours": "\t\t\t\tif (!PINNED_ORIGIN_V && invalidHost(headers['host'])) {\n\t\t\t\t\trefuseBeforeBody(400, 'Bad Request', { 'content-type': 'text/plain' });\n\t\t\t\t\treturn;\n"
+			},
+			{
+				"lead": "\n\t\t\t\tif (checkDevHost && !checkDevHost(headers['host'])) {\n\t\t\t\t\tres.statusCode = 403;\n\t\t\t\t\tres.end('Host not allowed');\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tconst overHttp2 = req.httpVersionMajor >= 2;\n\t\t\t\t// Read body (capped at 64 KB; the hook rarely needs it).\n\t\t\t\tconst AUTH_BODY_LIMIT = requestBodyLimit(adapterOption.bodyLimits, 'POST', wsAuthPath, Math.min(64 * 1024, bodyLimit));\n\t\t\t\t/** @type {Buffer[]} */\n\t\t\t\tconst chunks = [];\n\t\t\t\tlet total = 0;\n\t\t\t\t// A refusal finishes the HTTP/1 connection or the individual HTTP/2 stream.\n\t\t\t\tconst answerOversized = () => {\n\t\t\t\t\tchunks.length = 0;\n\t\t\t\t\tif (overHttp2) {\n\t\t\t\t\t\tconst stream = req.stream;\n\t\t\t\t\t\tconst deadline = setTimer(() => stream?.close(), 10000);\n\t\t\t\t\t\tdeadline.unref?.();\n\t\t\t\t\t\tstream?.once('close', () => clearTimer(deadline));\n\t\t\t\t\t\treq.resume();\n\t\t\t\t\t} else {\n\t\t\t\t\t\tres.setHeader('connection', 'close');\n\t\t\t\t\t}\n\t\t\t\t\tres.statusCode = 413;\n\t\t\t\t\t// Production's reason phrase; HTTP/2 carries none.\n\t\t\t\t\tif (!overHttp2) res.statusMessage = 'Content Too Large';\n\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\tres.end('Content Too Large');\n\t\t\t\t};\n\t\t\t\t// A declared length past the cap is answered before the body\n\t\t\t\t// arrives, as production answers it.\n\t\t\t\tif (parseInt(headers['content-length'], 10) > AUTH_BODY_LIMIT) {\n\t\t\t\t\tanswerOversized();\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\t// A client that goes away mid-body ends the read with an error. It\n\t\t\t\t// is caught here: the middleware's promise has no one to hand a\n\t\t\t\t// rejection to, and an unhandled one ends the dev server. Nothing\n\t\t\t\t// answers a request whose client left, so the hook does not run\n\t\t\t\t// for it.\n\t\t\t\ttry {\n\t\t\t\t\tfor await (const chunk of req.iterator({ destroyOnReturn: false })) {\n\t\t\t\t\t\ttotal += chunk.length;\n\t\t\t\t\t\tif (total > AUTH_BODY_LIMIT) {\n\t\t\t\t\t\t\tanswerOversized();\n\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tchunks.push(chunk);\n\t\t\t\t\t}\n\t\t\t\t} catch {\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\t// Over HTTP/2 a stream reset before the read began ends it empty.\n\t\t\t\tif (req.aborted) return;\n\t\t\t\tconst bodyBuf = Buffer.concat(chunks);\n\n",
+				"ours": "\n\t\t\t\tif (!options.devSkipOriginCheck && checkDevHost && !checkDevHost(headers['host'])) {\n\t\t\t\t\trefuseBeforeBody(403, 'Host not allowed', { 'content-type': 'text/plain' });\n\t\t\t\t\treturn;\n\t\t\t\t}\n\n\t\t\t\tconst overHttp2 = req.httpVersionMajor >= 2;\n\t\t\t\tconst AUTH_BODY_LIMIT = requestBodyLimit(adapterOption.bodyLimits, 'POST', wsAuthPath, Math.min(64 * 1024, bodyLimit));\n\t\t\t\t// Closing the connection behind an answer is HTTP/1.1's to say;\n\t\t\t\t// over HTTP/2 the answer ends the stream and the rest is drained.\n\t\t\t\t/** @param {boolean} close */\n\t\t\t\tconst closeBehind = (close) => {\n\t\t\t\t\tif (close && !overHttp2) res.setHeader('connection', 'close');\n\t\t\t\t};\n\t\t\t\t// Hold a 413 until the unused body drains. Close the connection\n\t\t\t\t// if the remaining bytes exceed the drain allowance.\n\t\t\t\t/** @param {boolean} close */\n\t\t\t\tconst answerOversized = (close) => {\n\t\t\t\t\tres.statusCode = 413;\n\t\t\t\t\tif (!overHttp2) res.statusMessage = 'Content Too Large';\n\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\tcloseBehind(close);\n\t\t\t\t\tres.end('Content Too Large');\n\t\t\t\t};\n\t\t\t\tconst declaredLength = parseInt(headers['content-length'], 10);\n\t\t\t\tif (declaredLength > AUTH_BODY_LIMIT) {\n\t\t\t\t\trefuseUnreadBody(req, res, answerOversized, AUTH_BODY_LIMIT);\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\t// Stop both the hook and any pending Response read if the client\n\t\t\t\t// leaves or the transport must send a 413 in place of its answer.\n\t\t\t\tconst controller = new AbortController();\n\t\t\t\t/** @type {{ cancelResponse: (() => void) | null }} */\n\t\t\t\tconst reading = { cancelResponse: null };\n\t\t\t\tconst abandon = () => {\n\t\t\t\t\tif (controller.signal.aborted) return;\n\t\t\t\t\treading.cancelResponse?.();\n\t\t\t\t\tcontroller.abort();\n\t\t\t\t};\n\t\t\t\tres.once('close', () => { if (!res.writableFinished) abandon(); });\n\t\t\t\tconst carriesBody = overHttp2\n\t\t\t\t\t? !/** @type {import('node:http2').Http2ServerRequest} */ (req).stream?.endAfterHeaders\n\t\t\t\t\t: declaresBody(headers);\n\t\t\t\tconst input = carriesBody\n\t\t\t\t\t? authRequestBody(req, AUTH_BODY_LIMIT, {\n\t\t\t\t\t\t// The budget is the transport's, as in production: the 413\n\t\t\t\t\t\t// goes out whatever the hook is doing, unless an answer\n\t\t\t\t\t\t// already has.\n\t\t\t\t\t\trefuse: (close) => {\n\t\t\t\t\t\t\tabandon();\n\t\t\t\t\t\t\tif (!res.headersSent && !res.destroyed) answerOversized(close);\n\t\t\t\t\t\t},\n\t\t\t\t\t\tclose: () => { res.destroy(); }\n\t\t\t\t\t})\n\t\t\t\t\t: null;\n\t\t\t\t// Settle the body for the answer about to be written: false or\n\t\t\t\t// true for whether that answer closes the connection, null when\n\t\t\t\t// it must not be written.\n\t\t\t\t/**\n\t\t\t\t * @param {boolean} canClose\n\t\t\t\t * @returns {Promise<boolean | null>}\n\t\t\t\t */\n\t\t\t\tconst settleBody = async (canClose) => {\n\t\t\t\t\tconst settled = input === null ? false : input.answer(canClose);\n\t\t\t\t\tconst close = settled === false ? false : await settled;\n\t\t\t\t\tif (close === null || req.aborted || res.destroyed || res.headersSent) return null;\n\t\t\t\t\treturn close;\n\t\t\t\t};\n\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\theaders,\n\t\t\t\t\t\tbody: bodyBuf.length > 0 ? bodyBuf : undefined,\n\t\t\t\t\t\t// @ts-expect-error\n",
+				"ours": "\t\t\t\t\t\theaders,\n\t\t\t\t\t\tbody: input?.body,\n\t\t\t\t\t\tsignal: controller.signal,\n\t\t\t\t\t\t// @ts-expect-error\n"
+			},
+			{
+				"lead": "\t\t\t\t} catch {\n\t\t\t\t\tres.statusCode = 400;\n\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\tres.end('Bad Request');\n",
+				"ours": "\t\t\t\t} catch {\n\t\t\t\t\tconst close = await settleBody(true);\n\t\t\t\t\tinput?.release();\n\t\t\t\t\tif (close === null) return;\n\t\t\t\t\tres.statusCode = 400;\n\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\tcloseBehind(close);\n\t\t\t\t\tres.end('Bad Request');\n"
+			},
+			{
+				"lead": "\t\t\t\t\tconst result = await Promise.resolve(userHandlers.authenticate(event));\n\n\t\t\t\t\tif (result === false) {\n\t\t\t\t\t\tres.statusCode = 401;\n\t\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\t\tres.end('Unauthorized');\n",
+				"ours": "\t\t\t\t\tconst result = await Promise.resolve(userHandlers.authenticate(event));\n\t\t\t\t\t// Returned after the client left: nothing reads the body.\n\t\t\t\t\tif (controller.signal.aborted || input?.refused || res.headersSent) { discardResponseBody(result); return; }\n\n\t\t\t\t\tif (result === false) {\n\t\t\t\t\t\tconst close = await settleBody(true);\n\t\t\t\t\t\tif (close === null) return;\n\t\t\t\t\t\tres.statusCode = 401;\n\t\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\t\tcloseBehind(close);\n\t\t\t\t\t\tres.end('Unauthorized');\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\tif (!(Number.isInteger(result.status) && result.status >= 200 && result.status <= 999)) {\n\t\t\t\t\t\t\tthrow new RangeError('the authenticate hook returned a Response with status ' + result.status);\n",
+				"ours": "\t\t\t\t\t\tif (!(Number.isInteger(result.status) && result.status >= 200 && result.status <= 999)) {\n\t\t\t\t\t\t\tdiscardResponseBody(result);\n\t\t\t\t\t\t\tthrow new RangeError('the authenticate hook returned a Response with status ' + result.status);\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t// Read first, as production reads it.\n\t\t\t\t\t\tconst buf = result.body ? Buffer.from(await result.arrayBuffer()) : null;\n\t\t\t\t\t\t/** @type {Array<[string, string]>} */\n",
+				"ours": "\t\t\t\t\t\t// Read first, as production reads it.\n\t\t\t\t\t\tconst buf = result.body ? await readResponseBytes(result.body, reading) : null;\n\t\t\t\t\t\tif (req.aborted || res.destroyed || input?.refused) return;\n\t\t\t\t\t\t/** @type {Array<[string, string]>} */\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\tfor (const [hk, hv] of result.headers) {\n\t\t\t\t\t\t\tif (isResponseHopHeader(hk, nominated)) continue;\n\t\t\t\t\t\t\tif (hk === 'set-cookie') continue;\n\t\t\t\t\t\t\tif (hk === 'content-length') {\n",
+				"ours": "\t\t\t\t\t\tfor (const [hk, hv] of result.headers) {\n\t\t\t\t\t\t\tif (hk === 'set-cookie') continue;\n\t\t\t\t\t\t\tif (isResponseHopHeader(hk, nominated)) continue;\n\t\t\t\t\t\t\tif (hk === 'content-length') {\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t// reads as one the way production's endBodyless reads it.\n\t\t\t\t\t\t\t\tconst declared = result.status === 304 ? notModifiedLength(hv) : null;\n\t\t\t\t\t\t\t\tif (declared !== null) outHeaders.push([hk, declared]);\n\t\t\t\t\t\t\t\tcontinue;\n",
+				"ours": "\t\t\t\t\t\t\t\t// reads as one the way production's endBodyless reads it.\n\t\t\t\t\t\t\t\tconst declared = result.status === 304 ? bodylessLength(304, hv, false) : null;\n\t\t\t\t\t\t\t\tif (declared !== null) outHeaders.push([hk, String(declared)]);\n\t\t\t\t\t\t\t\tcontinue;\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t// What HTTP/1.1's setHeader would refuse partway through, which\n\t\t\t\t\t\t\t// past wireValue is a control character. A Headers name is\n\t\t\t\t\t\t\t// already a token; over HTTP/2 node writes these values, as\n",
+				"ours": "\t\t\t\t\t\t\t// What HTTP/1.1's setHeader would refuse partway through, which\n\t\t\t\t\t\t\t// is a control character. A Headers name is\n\t\t\t\t\t\t\t// already a token; over HTTP/2 node writes these values, as\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t}\n\t\t\t\t\t\t// Over HTTP/2 the setter refuses 600-999 before storing it.\n",
+				"ours": "\t\t\t\t\t\t}\n\t\t\t\t\t\tconst close = await settleBody(buf !== null || bodylessLength(result.status, responseContentLength(result.headers), false) !== null);\n\t\t\t\t\t\tif (close === null) return;\n\t\t\t\t\t\t// Over HTTP/2 the setter refuses 600-999 before storing it.\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\tif (outCookies.length > 0) res.setHeader('set-cookie', outCookies);\n\t\t\t\t\t\tif (buf !== null) res.end(buf);\n",
+				"ours": "\t\t\t\t\t\tif (outCookies.length > 0) res.setHeader('set-cookie', outCookies);\n\t\t\t\t\t\tcloseBehind(close);\n\t\t\t\t\t\tif (buf !== null) res.end(buf);\n"
+			},
+			{
+				"lead": "\t\t\t\t\t}\n\t\t\t\t\tres.statusCode = 204;\n",
+				"ours": "\t\t\t\t\t}\n\t\t\t\t\t// An implicit 204 waits for the entire upload.\n\t\t\t\t\tif ((await settleBody(false)) === null) return;\n\t\t\t\t\tres.statusCode = 204;\n"
+			},
+			{
+				"lead": "\t\t\t\t} catch (err) {\n\t\t\t\t\t// Same event and echo as the production endpoint: a\n",
+				"ours": "\t\t\t\t} catch (err) {\n\t\t\t\t\tif (req.aborted || res.destroyed) return;\n\t\t\t\t\t// A body over its budget was answered 413 as it went over.\n\t\t\t\t\tif (input?.refused) return;\n\t\t\t\t\t// Same event and echo as the production endpoint: a\n"
+			},
+			{
+				"lead": "\t\t\t\t\t}\n\t\t\t\t\tres.statusCode = 500;\n",
+				"ours": "\t\t\t\t\t}\n\t\t\t\t\tconst close = await settleBody(true);\n\t\t\t\t\tif (close === null) return;\n\t\t\t\t\tres.statusCode = 500;\n"
+			},
+			{
+				"lead": "\t\t\t\t\tif (authRequestId) res.setHeader('x-request-id', authRequestId);\n\t\t\t\t\tres.end('Internal Server Error');\n\t\t\t\t}\n",
+				"ours": "\t\t\t\t\tif (authRequestId) res.setHeader('x-request-id', authRequestId);\n\t\t\t\t\tcloseBehind(close);\n\t\t\t\t\tres.end('Internal Server Error');\n\t\t\t\t} finally {\n\t\t\t\t\tinput?.release();\n\t\t\t\t}\n"
+			},
+			{
+				"lead": "\t\t\t\tws.on('message', (raw, isBinary) => {\n\t\t\t\t\tdispatchMessage(raw, isBinary).catch(err => {\n\t\t\t\t\t\ttry { server.config.logger.error('[adapter-ws] WebSocket message dispatch failed: ' + diagnosticError(err).message); } catch {}\n\t\t\t\t\t\ttry { ws.close(1011, 'Message handler error'); } catch {}\n\t\t\t\t\t});\n\t\t\t\t});\n",
+				"ours": "\t\t\t\tws.on('message', (raw, isBinary) => {\n\t\t\t\t\tdispatchMessage(raw, isBinary).catch(error => containMessageWorkFailure(wrapped, error));\n\t\t\t\t});\n"
 			}
 		]
 	},
@@ -3331,6 +3433,10 @@
 			{
 				"lead": "\tkit: isConsolidated ? {} : {\n\t\tadapter: adapter({\n\t\t\tout: variant.out,\n\t\t\ttracing: variant.tracing,\n\t\t\tstaticDotfiles: variant.staticDotfiles,\n\t\t\twebsocket: variant.handler\n",
 				"ours": "\tkit: isConsolidated ? {} : {\n\t\tadapter: adapter({\n\t\t\tout: variant.out,\n\t\t\thealthCheckPath: variant.healthCheckPath,\n\t\t\treadinessCheckPath: variant.readinessCheckPath,\n\t\t\ttracing: variant.tracing,\n\t\t\tstaticDotfiles: variant.staticDotfiles,\n\t\t\twebsocket: variant.handler\n"
+			},
+			{
+				"lead": "\t\t\tout: variant.out,\n\t\t\thealthCheckPath: variant.healthCheckPath,\n",
+				"ours": "\t\t\tout: variant.out,\n\t\t\tbodyLimits: variant.bodyLimits,\n\t\t\thealthCheckPath: variant.healthCheckPath,\n"
 			}
 		]
 	},
@@ -3364,6 +3470,10 @@
 			{
 				"lead": "\tenvprefix: {",
 				"ours": "\toriginproxy: {\n\t\tout: 'build-origin-proxy',\n\t\thandler: null,\n\t\twebsocket: { allowedOrigins: 'same-origin', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n\tenvprefix: {"
+			},
+			{
+				"lead": "\n\tdeliveryauth: {\n",
+				"ours": "\n\tauthFraction: {\n\t\tout: 'build-auth-fraction',\n\t\thandler: null,\n\t\twebsocket: {\n\t\t\tallowedOrigins: 'same-origin',\n\t\t\tupgradeRateLimit: 100,\n\t\t\tauthPathRateLimit: 1,\n\t\t\tauthPathRateLimitWindow: 1.5\n\t\t}\n\t},\n\tbodybudget: {\n\t\tout: 'build-body-budget',\n\t\thandler: './src/hooks.ws.body-budget.js',\n\t\t// A fixed origin list, so the auth path has an origin refusal to exercise.\n\t\twebsocket: { allowedOrigins: ['http://allowed.test'], authPathRateLimit: 0, upgradeRateLimit: 100 },\n\t\tbodyLimits: [\n\t\t\t{ path: '/body-budget/small', bytes: 3 * 1024 * 1024 },\n\t\t\t{ path: '/body-budget/large', prefix: true, bytes: 16 * 1024 * 1024 },\n\t\t\t{ path: '/body-budget/large/capped', bytes: 256 * 1024 },\n\t\t\t{ path: '/body-budget/star*/path', bytes: 5 },\n\t\t\t{ path: '/body-budget/method', methods: ['POST'], bytes: 10 },\n\t\t\t{ path: '/body-budget/zero', bytes: 0 },\n\t\t\t{ path: '/__ws/auth', bytes: 1024 },\n\t\t\t{ path: '/__realtime', prefix: true, bytes: 1024 }\n\t\t]\n\t},\n\tdeliveryauth: {\n"
 			}
 		]
 	},
@@ -3515,36 +3625,16 @@
 		"file": "test/helpers/vite-dev.js",
 		"adaptations": [
 			{
-				"lead": " *   handler?: Record<string, Function>,\n *   ready?: Promise<unknown>,\n *   h2?: boolean,\n *   tls?: { key: string, cert: string }\n * }} [options]\n */\nexport async function bootViteDev({ pluginOptions = {}, handler = {}, ready, h2 = false, tls } = {}) {\n\t// An empty root keeps Vite's static and public-dir middlewares from serving\n\t// anything in this repository at the paths the suites probe.\n\tconst root = mkdtempSync(join(tmpdir(), 'uws-vite-dev-'));",
-				"ours": " *   handler?: Record<string, Function>,\n *   ready?: Promise<unknown>,\n *   h2?: boolean,\n *   cors?: import('vite').CorsOptions | boolean,\n *   tls?: { key: string, cert: string }\n * }} [options]\n */\nexport async function bootViteDev({ pluginOptions = {}, handler = {}, ready, h2 = false, tls, cors } = {}) {\n\t// An empty root keeps Vite's static and public-dir middlewares from serving\n\t// anything in this repository at the paths the suites probe.\n\tconst root = mkdtempSync(join(tmpdir(), 'uws-vite-dev-'));"
+				"lead": "\ttry {\n\t\tserver = await createServer({\n",
+				"ours": "\ttry {\n\t\tconst adapterPlugin = uws({ handler: '/virtual-dev-handler', ...pluginOptions });\n\t\tserver = await createServer({\n"
 			},
 			{
-				"lead": "\t\t\tclearScreen: false,\n\t\t\tappType: 'custom',\n\t\t\toptimizeDeps: { noDiscovery: true, include: [] },\n\t\t\tserver: { host: '127.0.0.1', allowedHosts: true, watch: null, hmr: false, ws: false, https: tls },\n\t\t\tplugins: [\n\t\t\t\thandlerModule(handler, ready),\n\t\t\t\tuws({ handler: '/virtual-dev-handler', ...pluginOptions }),",
-				"ours": "\t\t\tclearScreen: false,\n\t\t\tappType: 'custom',\n\t\t\toptimizeDeps: { noDiscovery: true, include: [] },\n\t\t\tserver: { host: '127.0.0.1', allowedHosts: true, watch: null, hmr: false, ws: false, https: tls, cors },\n\t\t\tplugins: [\n\t\t\t\thandlerModule(handler, ready),\n\t\t\t\tuws({ handler: '/virtual-dev-handler', ...pluginOptions }),"
+				"lead": "\t\t\t\t...(adapter === undefined ? [] : [kitConfig(adapter)]),\n\t\t\t\tuws({ handler: '/virtual-dev-handler', ...pluginOptions }),\n\t\t\t\tappStandIn(app)\n",
+				"ours": "\t\t\t\t...(adapter === undefined ? [] : [kitConfig(adapter)]),\n\t\t\t\tadapterPlugin,\n\t\t\t\tappStandIn(app)\n"
 			},
 			{
-				"lead": " *   ready?: Promise<unknown>,\n *   h2?: boolean,\n *   cors?: import('vite').CorsOptions | boolean,\n *   tls?: { key: string, cert: string }\n * }} [options]\n */\nexport async function bootViteDev({ pluginOptions = {}, handler = {}, ready, h2 = false, tls, cors } = {}) {\n\t// An empty root keeps Vite's static and public-dir middlewares from serving\n\t// anything in this repository at the paths the suites probe.\n\tconst root = mkdtempSync(join(tmpdir(), 'uws-vite-dev-'));\n",
-				"ours": " *   ready?: Promise<unknown>,\n *   h2?: boolean,\n *   cors?: import('vite').CorsOptions | boolean,\n *   tls?: { key: string, cert: string },\n *   adapter?: Record<string, unknown>\n * }} [options]\n */\nexport async function bootViteDev({ pluginOptions = {}, handler = {}, ready, h2 = false, tls, cors, adapter } = {}) {\n\t// An empty root keeps Vite's static and public-dir middlewares from serving\n\t// anything in this repository at the paths the suites probe.\n\tconst root = mkdtempSync(join(tmpdir(), 'uws-vite-dev-'));\n"
-			},
-			{
-				"lead": "\t\t\tserver: { host: '127.0.0.1', allowedHosts: true, watch: null, hmr: false, ws: false, https: tls, cors },\n\t\t\tplugins: [\n\t\t\t\thandlerModule(handler, ready),\n\t\t\t\tuws({ handler: '/virtual-dev-handler', ...pluginOptions }),\n\t\t\t\tappStandIn()\n\t\t\t]\n",
-				"ours": "\t\t\tserver: { host: '127.0.0.1', allowedHosts: true, watch: null, hmr: false, ws: false, https: tls, cors },\n\t\t\tplugins: [\n\t\t\t\thandlerModule(handler, ready),\n\t\t\t\t...(adapter === undefined ? [] : [kitConfig(adapter)]),\n\t\t\t\tuws({ handler: '/virtual-dev-handler', ...pluginOptions }),\n\t\t\t\tappStandIn()\n\t\t\t]\n"
-			},
-			{
-				"lead": "\t};\n}\n\n/** @returns {import('vite').Plugin} */\nfunction appStandIn() {\n\treturn {\n",
-				"ours": "\t};\n}\n\nfunction kitConfig(adapter) {\n\treturn { name: 'test-kit-config', api: { options: { kit: { adapter } } } };\n}\n\n/** @returns {import('vite').Plugin} */\nfunction appStandIn() {\n\treturn {\n"
-			},
-			{
-				"lead": "\n\ttry {\n\t\tserver = await createServer({\n\t\t\tconfigFile: false,\n",
-				"ours": "\n\ttry {\n\t\tconst adapterPlugin = uws({ handler: '/virtual-dev-handler', ...pluginOptions });\n\t\tserver = await createServer({\n\t\t\tconfigFile: false,\n"
-			},
-			{
-				"lead": "\t\t\t\thandlerModule(handler, ready),\n\t\t\t\t...(adapter === undefined ? [] : [kitConfig(adapter)]),\n\t\t\t\tuws({ handler: '/virtual-dev-handler', ...pluginOptions }),\n\t\t\t\tappStandIn()\n\t\t\t]\n",
-				"ours": "\t\t\t\thandlerModule(handler, ready),\n\t\t\t\t...(adapter === undefined ? [] : [kitConfig(adapter)]),\n\t\t\t\tadapterPlugin,\n\t\t\t\tappStandIn()\n\t\t\t]\n"
-			},
-			{
-				"lead": "\t\t\th2Port = /** @type {import('node:net').AddressInfo} */ (h2Server.address()).port;\n\t\t}\n\t\treturn { port, h2Port, httpServer, close };\n\t} catch (err) {\n\t\tawait close();\n",
-				"ours": "\t\t\th2Port = /** @type {import('node:net').AddressInfo} */ (h2Server.address()).port;\n\t\t}\n\t\treturn {\n\t\t\tport, h2Port, httpServer, close,\n\t\t\treloadHandler() { adapterPlugin.handleHotUpdate({ server }); }\n\t\t};\n\t} catch (err) {\n\t\tawait close();\n"
+				"lead": "\t\t}\n\t\treturn { port, h2Port, httpServer, close };\n\t} catch (err) {\n",
+				"ours": "\t\t}\n\t\treturn { port, h2Port, httpServer, close, reloadHandler() { adapterPlugin.handleHotUpdate({ server }); } };\n\t} catch (err) {\n"
 			}
 		]
 	},
@@ -4347,46 +4437,64 @@
 		"file": "test/vite-dev-request-shape.test.js",
 		"adaptations": [
 			{
-				"lead": "\t\t}\n\t});\n\n\tit('keeps the hook\\'s answer when a header value or cookie is one HTTP/1.1 refuses', async () => {\n\t\tfor (const [lane, status] of [['value', 200], ['set-cookie', 200], ['implicit-expires', 204]]) {\n\t\t\tconst res = await h2Exchange(server.h2Port, {\n\t\t\t\t':method': 'POST',\n\t\t\t\t':path': '/__ws/auth',\n\t\t\t\t':authority': `127.0.0.1:${server.h2Port}`,",
-				"ours": "\t\t}\n\t});\n\n\tit('keeps the hook\\'s answer when a header value or cookie is one HTTP/1.1 refuses', async () => {\n\t\tfor (const [lane, status] of [['value', 200], ['set-cookie', 200]]) {\n\t\t\tconst res = await h2Exchange(server.h2Port, {\n\t\t\t\t':method': 'POST',\n\t\t\t\t':path': '/__ws/auth',\n\t\t\t\t':authority': `127.0.0.1:${server.h2Port}`,"
+				"lead": "\tif (lane !== 'response') return;\n\texpect(headers['x-text']).toBe(NON_ASCII_TEXT);\n\texpect(cookies).toContain(NON_ASCII_RESPONSE_COOKIE);\n}\n",
+				"ours": "\tif (lane !== 'response') return;\n\texpect(headers['x-text']).toBe(asWire(NON_ASCII_TEXT));\n\texpect(cookies).toContain(asWire(NON_ASCII_RESPONSE_COOKIE));\n}\n"
 			},
 			{
-				"lead": "\t\t\t}\n\t\t}\n\t});\n\n\tit('answers 413 as the body crosses 64 KiB, before the client has sent it all', async () => {\n\t\tconst status = await new Promise((resolve, reject) => {\n\t\t\tconst session = http2Connect(`http://127.0.0.1:${server.h2Port}`);\n\t\t\tsession.once('error', reject);",
-				"ours": "\t\t\t}\n\t\t}\n\t});\n\n\tit('rejects a cookie whose Expires is not a Date over HTTP/2', async () => {\n\t\tconst res = await h2Exchange(server.h2Port, {\n\t\t\t':method': 'POST',\n\t\t\t':path': '/__ws/auth',\n\t\t\t':authority': `127.0.0.1:${server.h2Port}`,\n\t\t\t'x-requested-with': 'XMLHttpRequest',\n\t\t\t'x-refused': 'implicit-expires'\n\t\t});\n\t\texpect(res.status).toBe(500);\n\t\texpect(res.headers['set-cookie']).toBeUndefined();\n\t});\n\n\tit('answers 413 as the body crosses 64 KiB, before the client has sent it all', async () => {\n\t\tconst status = await new Promise((resolve, reject) => {\n\t\t\tconst session = http2Connect(`http://127.0.0.1:${server.h2Port}`);\n\t\t\tsession.once('error', reject);"
+				"lead": "/**\n * A refusal decided before the body is read: with a body still coming,\n * declared or chunked, it waits for the rest, read and discarded, and keeps\n * the connection; without one it goes out at once. A declared length past the\n * 8 MiB drain allowance is not read: the refusal goes out at once and closes\n * the connection.\n *\n",
+				"ours": "/**\n * Production refuses immediately and discards under a deadline. Vite\n * waits for any remaining bytes up to its drain allowance, closing the\n * connection at once when the declared length exceeds that allowance.\n *\n"
 			},
 			{
-				"lead": "\t\t\tif (surface.label === 'vite dev') expect(otherGet.status).toBe(APP_STATUS);\n\t\t});\n\n\t\tit('answers a declared body past 64 KiB with 413, and takes one of 64 KiB', async () => {\n\t\t\tconst over = await postBody(server.port, 64 * 1024 + 1);\n\t\t\texpect(over.status).toBe(413);",
-				"ours": "\t\t\tif (surface.label === 'vite dev') expect(otherGet.status).toBe(APP_STATUS);\n\t\t});\n\n\t\tit.each(['http://localhost:3000', 'http://127.0.0.1:3000', 'https://other.example'])('refuses auth preflight from %s', async (origin) => {\n\t\t\tfor (const [target] of ROUTED) {\n\t\t\t\tconst response = await send(server.port, target, {\n\t\t\t\t\tmethod: 'OPTIONS',\n\t\t\t\t\theaders: { origin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'x-requested-with' }\n\t\t\t\t});\n\t\t\t\texpect(response.status, target).toBe(405);\n\t\t\t\texpect(response.headers.allow, target).toBe('POST');\n\t\t\t\texpect(response.headers['access-control-allow-origin'], target).toBeUndefined();\n\t\t\t\texpect(response.headers['access-control-allow-credentials'], target).toBeUndefined();\n\t\t\t\texpect(response.echoed, target).toBe(false);\n\t\t\t}\n\t\t});\n\n\t\tit('answers a declared body past 64 KiB with 413, and takes one of 64 KiB', async () => {\n\t\t\tconst over = await postBody(server.port, 64 * 1024 + 1);\n\t\t\texpect(over.status).toBe(413);"
+				"lead": " * @param {number} status\n */\nasync function expectRefusalWaits(port, line, extra, status) {\n\tfor (const framing of ['content-length: 5', 'transfer-encoding: chunked', null, `content-length: ${8 * 1024 * 1024 + 1}`]) {\n",
+				"ours": " * @param {number} status\n * @param {boolean} production\n */\nasync function expectRefusal(port, line, extra, status, production) {\n\tfor (const framing of ['content-length: 5', 'transfer-encoding: chunked', null, `content-length: ${8 * 1024 * 1024 + 1}`]) {\n"
 			},
 			{
-				"lead": "// Vite's CORS middleware admits a localhost origin before the plugin runs.\n\t\tconst res = await send(server.port, '/__ws/auth', {\n\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-broken-body': '1', origin: 'http://localhost:5173' }\n\t\t});\n\t\texpect(res.status).toBe(500);\n\t\texpect(res.headers['access-control-allow-origin']).toBe('http://localhost:5173');",
-				"ours": "// Vite's CORS middleware admits a localhost origin before the plugin runs.\n\t\tconst origin = `http://127.0.0.1:${server.port}`;\n\t\tconst res = await send(server.port, '/__ws/auth', {\n\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-broken-body': '1', origin }\n\t\t});\n\t\texpect(res.status).toBe(500);\n\t\texpect(res.headers['access-control-allow-origin']).toBe(origin);"
+				"lead": "\t\t\t\tawait new Promise((resolve) => setTimeout(resolve, 100));\n\t\t\t\texpect(conn.text, String(framing)).toBe('');\n\t\t\t\tconn.socket.write(chunked ? '1\\r\\nc\\r\\n0\\r\\n\\r\\n' : 'cde');\n",
+				"ours": "\t\t\t\tawait new Promise((resolve) => setTimeout(resolve, 100));\n\t\t\t\tif (production) {\n\t\t\t\t\t// The Node production handler refuses before reading and lets\n\t\t\t\t\t// IncomingMessage discard the rest under its receive deadline.\n\t\t\t\t\tawait until(() => conn.text.includes('\\r\\n\\r\\n'));\n\t\t\t\t\texpect(conn.text.slice(0, 12), String(framing)).toBe('HTTP/1.1 ' + status);\n\t\t\t\t} else expect(conn.text, String(framing)).toBe('');\n\t\t\t\tconn.socket.write(chunked ? '1\\r\\nc\\r\\n0\\r\\n\\r\\n' : 'cde');\n"
 			},
 			{
-				"lead": "['304-loose', 304, '42']",
-				"ours": "['304-loose', 304, undefined]"
+				"lead": "\t\t\tconst connection = headerBlock(conn.text).match(/^connection:.*$/gim)?.map((h) => h.toLowerCase());\n\t\t\tif (past) {\n\t\t\t\texpect(connection, String(framing)).toEqual(['connection: close']);\n",
+				"ours": "\t\t\tconst connection = headerBlock(conn.text).match(/^connection:.*$/gim)?.map((h) => h.toLowerCase());\n\t\t\tif (past && !production) {\n\t\t\t\texpect(connection, String(framing)).toEqual(['connection: close']);\n"
 			},
 			{
-				"lead": "['0x10', '0']",
-				"ours": "['0x10', undefined]"
+				"lead": "\n\t\tit('answers a refused origin once a body still coming has arrived', async () => {\n\t\t\tfor (const extra of [{ origin: 'https://other.example' }, {}, { 'sec-fetch-site': 'cross-site' }]) {\n\t\t\t\tawait expectRefusalWaits(server.port, 'POST /__ws/auth', extra, 403);\n\t\t\t}\n",
+				"ours": "\n\t\tit('refuses an origin while bounding the remaining body', async () => {\n\t\t\tfor (const extra of [{ origin: 'https://other.example' }, {}, { 'sec-fetch-site': 'cross-site' }]) {\n\t\t\t\tawait expectRefusal(server.port, 'POST /__ws/auth', extra, 403, surface.label === 'production');\n\t\t\t}\n"
 			},
 			{
-				"lead": "keeps a hook Response\\'s connection headers over HTTP/1.1",
-				"ours": "drops a hook Response\\'s connection headers over HTTP/1.1",
-				"all": true
+				"lead": "\t\t// rather than slow.\n\t\tit('holds the answer to an ignored declared body until the rest of it arrives', async () => {\n\t\t\tawait withHeldTimers(surface.runtimeUrl, WAIT_LIMIT_MS, async (waits) => {\n",
+				"ours": "\t\t// rather than slow.\n\t\tit('handles an ignored declared body split across writes', async () => {\n\t\t\tawait withHeldTimers(surface.runtimeUrl, WAIT_LIMIT_MS, async (waits) => {\n"
 			},
 			{
-				"lead": "expect(res.headers[name], name).toBe(CONNECTION_HEADERS[name]);",
-				"ours": "expect(res.headers[name], name).not.toBe(CONNECTION_HEADERS[name]);",
-				"all": true
+				"lead": "\t\t\t\t\tawait settleTurn();\n\t\t\t\t\texpect(conn.text).toBe('');\n\t\t\t\t\tconn.socket.write('x'.repeat(64 * 1024 - 10));\n",
+				"ours": "\t\t\t\t\tawait settleTurn();\n\t\t\t\t\tif (surface.label === 'production') await until(() => conn.text.startsWith('HTTP/1.1 204'));\n\t\t\t\t\telse expect(conn.text).toBe('');\n\t\t\t\t\tconn.socket.write('x'.repeat(64 * 1024 - 10));\n"
 			},
 			{
-				"lead": "closes the connection on what node refuses only as it writes, and keeps serving",
-				"ours": "strips an application Trailer before writing a bodyless reply"
+				"lead": "\n\t\tit.each(REFUSALS)('answers a refusal of %s once a body still coming has arrived', async (_case, line, extra, status) => {\n\t\t\tawait expectRefusalWaits(server.port, line, extra, status);\n\t\t});\n\n\t\tit('drops the implicit 204, with its connection, once the rest of an ignored body stops coming', async () => {\n\t\t\tawait withHeldTimers(surface.runtimeUrl, WAIT_LIMIT_MS, async (waits) => {\n",
+				"ours": "\n\t\tit.each(REFUSALS)('refuses %s and bounds the remaining body', async (_case, line, extra, status) => {\n\t\t\tawait expectRefusal(server.port, line, extra, status, surface.label === 'production');\n\t\t});\n\n\t\tit('closes the connection if the rest of an ignored body stops coming', async () => {\n\t\t\tawait withHeldTimers(surface.runtimeUrl, WAIT_LIMIT_MS, async (waits) => {\n"
 			},
 			{
-				"lead": "await expect(send(server.port, '/__ws/auth', {\n\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest', 'x-refused': 'trailer' }\n\t\t})).rejects.toThrow(/socket hang up|ECONNRESET/);",
-				"ours": "const response = await send(server.port, '/__ws/auth', {\n\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest', 'x-refused': 'trailer' }\n\t\t});\n\t\texpect(response.status).toBe(204);\n\t\texpect(response.headers.trailer).toBeUndefined();"
+				"lead": "\t\t\t\t\tawait settleTurn();\n\t\t\t\t\texpect(conn.text).toBe('');\n\t\t\t\t\texpect(conn.closed).toBe(false);\n\t\t\t\t\twait.fire();\n\t\t\t\t\tawait until(() => conn.closed);\n\t\t\t\t\texpect(conn.text).toBe('');\n\t\t\t\t} finally { conn.socket.destroy(); }\n",
+				"ours": "\t\t\t\t\tawait settleTurn();\n\t\t\t\t\tif (surface.label === 'production') await until(() => conn.text.startsWith('HTTP/1.1 204'));\n\t\t\t\t\telse expect(conn.text).toBe('');\n\t\t\t\t\texpect(conn.closed).toBe(false);\n\t\t\t\t\tconst beforeClose = conn.text;\n\t\t\t\t\twait.fire();\n\t\t\t\t\tawait until(() => conn.closed);\n\t\t\t\t\texpect(conn.text).toBe(beforeClose);\n\t\t\t\t} finally { conn.socket.destroy(); }\n"
+			},
+			{
+				"lead": "\t\t\texpect(res.status).toBe(413);\n\t\t\texpect(res.headers.connection).toBe('close');\n\t\t\t// A Host that is not an authority is refused first, as production\n",
+				"ours": "\t\t\texpect(res.status).toBe(413);\n\t\t\t// The production reader uses a fixed timeout to discard a refused\n\t\t\t// declaration. Vite closes immediately beyond its drain allowance.\n\t\t\texpect(res.headers.connection).toBe(surface.label === 'production' ? 'keep-alive' : 'close');\n\t\t\t// A Host that is not an authority is refused first, as production\n"
+			},
+			{
+				"lead": "\n\t\tit('preserves Response header bytes and encodes cookie serializer text as UTF-8', async () => {\n\t\t\tfor (const [lane, status] of [['response', 200], ['implicit', 204]]) {\n",
+				"ours": "\n\t\tit('encodes Response headers and cookie serializer text as UTF-8', async () => {\n\t\t\tfor (const [lane, status] of [['response', 200], ['implicit', 204]]) {\n"
+			},
+			{
+				"lead": "\t\tcap: 2048,\n\t\tproduction: () => startRealRuntime({ variant: 'envprefix', env: { BODY_SIZE_LIMIT: '2K' } }),\n\t\tdev: () => withEnv('TEST_APP_BODY_SIZE_LIMIT', '2K', () => bootWithoutOrigin({\n",
+				"ours": "\t\tcap: 2048,\n\t\tproduction: () => startRealRuntime({ variant: 'envprefix', env: {\n\t\t\t// The runtime reads the prefixed settings. Its environment guard\n\t\t\t// compares the resolved values to the canonical names.\n\t\t\tTEST_APP_BODY_SIZE_LIMIT: '2K', TEST_APP_ORIGIN: 'http://127.0.0.1',\n\t\t\tBODY_SIZE_LIMIT: '2K', ORIGIN: 'http://127.0.0.1'\n\t\t} }),\n\t\tdev: () => withEnv('TEST_APP_BODY_SIZE_LIMIT', '2K', () => bootWithoutOrigin({\n"
+			},
+			{
+				"lead": "\t\t// Vite's CORS middleware admits a localhost origin before the plugin runs.\n\t\tconst res = await send(server.port, '/__ws/auth', {\n\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-broken-body': '1', origin: 'http://localhost:5173' }\n\t\t});\n\t\texpect(res.status).toBe(500);\n\t\texpect(res.headers['access-control-allow-origin']).toBe('http://localhost:5173');\n\t});\n",
+				"ours": "\t\t// Vite's CORS middleware admits a localhost origin before the plugin runs.\n\t\tconst origin = 'http://127.0.0.1:' + server.port;\n\t\tconst res = await send(server.port, '/__ws/auth', {\n\t\t\theaders: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-broken-body': '1', origin }\n\t\t});\n\t\texpect(res.status).toBe(500);\n\t\texpect(res.headers['access-control-allow-origin']).toBe(origin);\n\t});\n"
+			},
+			{
+				"lead": "\n\tit('preserves Response header bytes and encodes cookie serializer text as UTF-8', async () => {\n\t\tfor (const [lane, status] of [['response', 200], ['implicit', 204]]) {\n",
+				"ours": "\n\tit('encodes Response headers and cookie serializer text as UTF-8', async () => {\n\t\tfor (const [lane, status] of [['response', 200], ['implicit', 204]]) {\n"
 			}
 		]
 	},
@@ -5638,25 +5746,7 @@
 		"file": "src/runtime/handler/response-body.js"
 	},
 	{
-		"file": "src/vite-dev-host.js",
-		"adaptations": [
-			{
-				"lead": "const host = authority.split(':', 1)[0];",
-				"ours": "const host = authority.split(':', 1)[0].toLowerCase();"
-			},
-			{
-				"lead": "return names.some(name =>",
-				"ours": "return names.some(entry => {\n\t\t\tconst name = entry.toLowerCase();\n\t\t\treturn"
-			},
-			{
-				"lead": ": host === name);",
-				"ours": "\t: host === name;\n\t\t});"
-			},
-			{
-				"lead": "\n\t\t\t? host === name.slice(1)",
-				"ours": "\n\t\t\t\t? host === name.slice(1)"
-			}
-		]
+		"file": "src/vite-dev-host.js"
 	},
 	{
 		"file": "test/testing-platform-types.test.js"
@@ -5934,6 +6024,29 @@
 			{
 				"lead": "\t\tconst built = new URL('./fixture/' + variantOut('hookcrash') + '/handler/', import.meta.url);\n\t\tconst { handleAdminRequest } = await import(new URL('admin.js', built).href);\n\n\t\tasync function invokeAdmin(peerIp, headerPairs) {\n\t\t\t/** @type {string[]} */\n\t\t\tconst seenUrls = [];\n\t\t\tconst OrigRequest = globalThis.Request;\n\t\t\tconst spy = vi.spyOn(globalThis, 'Request').mockImplementation(function (input, init) {\n\t\t\t\tseenUrls.push(String(input));\n\t\t\t\treturn new OrigRequest(input, init);\n\t\t\t});\n\t\t\ttry {\n\t\t\t\tlet status = '';\n\t\t\t\tlet done;\n\t\t\t\tconst finished = new Promise((resolve) => { done = resolve; });\n\t\t\t\tconst req = {\n\t\t\t\t\tgetMethod: () => 'get',\n\t\t\t\t\tgetUrl: () => '/__realtime/probe',\n\t\t\t\t\tgetQuery: () => '',\n\t\t\t\t\tforEach: (cb) => { for (const [k, v] of headerPairs) cb(k, v); }\n\t\t\t\t};\n\t\t\t\tconst res = {\n\t\t\t\t\tonAborted() {},\n\t\t\t\t\tgetRemoteAddressAsText: () => Buffer.from(peerIp),\n\t\t\t\t\tgetProxiedRemoteAddressAsText: () => Buffer.alloc(0),\n\t\t\t\t\tcork(cb) { cb(); },\n\t\t\t\t\twriteStatus(s) { status = s; return this; },\n\t\t\t\t\twriteHeader() { return this; },\n\t\t\t\t\ttryEnd() { done(); return [true, true]; },\n\t\t\t\t\tend() { done(); }\n\t\t\t\t};\n\t\t\t\thandleAdminRequest(res, req);\n\t\t\t\tawait finished;\n\t\t\t\treturn { status, seenUrls };\n\t\t\t} finally {\n\t\t\t\tspy.mockRestore();\n\t\t\t}\n\t\t}\n\n\t\tconst headerPairs = [\n\t\t\t['host', 'internal:3000'],\n\t\t\t['x-forwarded-host', 'evil.example'],\n\t\t\t['x-forwarded-proto', 'https'],\n\t\t\t['x-forwarded-port', '8443']\n\t\t];\n\n\t\tconst untrusted = await invokeAdmin('127.0.0.1', headerPairs);\n\t\texpect(untrusted.status).toMatch(/^200\\b/);\n\t\texpect(untrusted.seenUrls).toEqual(['http://internal:3000/__realtime/probe']);\n\n\t\tconst trusted = await invokeAdmin('192.0.2.1', headerPairs);\n\t\texpect(trusted.status).toMatch(/^200\\b/);\n\t\texpect(trusted.seenUrls).toEqual(['https://evil.example:8443/__realtime/probe']);",
 				"ours": "\t\tfor (const [peer, expected] of [['192.0.2.1', 'http://internal:3000'], ['127.0.0.1', 'https://public.example:8443']]) {\n\t\t\tvi.stubEnv('TRUSTED_PROXIES', peer);\n\t\t\tconst payload = buildRuntime({\n\t\t\t\treplace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ adminPath: '/__realtime', adminAuthAcknowledged: true }) },\n\t\t\t\twsHandlerSource: 'export function admin(request) { return new Response(request.url); }'\n\t\t\t});\n\t\t\tlet running;\n\t\t\ttry {\n\t\t\t\trunning = await bootRuntime(payload);\n\t\t\t\tconst reply = await requestWire(running.port, '/__realtime/probe', {\n\t\t\t\t\thost: 'internal:3000',\n\t\t\t\t\theaders: [['X-Forwarded-Host', 'public.example'], ['X-Forwarded-Proto', 'https'], ['X-Forwarded-Port', '8443']]\n\t\t\t\t});\n\t\t\t\texpect(reply.status).toBe(200);\n\t\t\t\texpect(reply.body).toBe(expected + '/__realtime/probe');\n\t\t\t} finally {\n\t\t\t\tvi.unstubAllEnvs();\n\t\t\t\tawait running?.close();\n\t\t\t\tpayload.cleanup();\n\t\t\t}\n\t\t}"
+			}
+		]
+	},
+	{
+		"file": "src/vite-request-body.js"
+	},
+	{
+		"file": "test/fixture/src/hooks.ws.body-budget.js"
+	},
+	{
+		"file": "test/cluster-posture-timer-unref.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\texpect(\n\t\t\t\tparent?.type === 'AssignmentExpression' && parent.left?.type === 'Identifier',\n\t\t\t\t`setIntervalTimer at offset ${node.start} is neither chained with .unref() nor assigned to an identifier`\n\t\t\t).toBe(true);\n\t\t\tconst idName = parent.left.name;\n\n",
+				"ours": "\t\t\texpect(\n\t\t\t\t(parent?.type === 'AssignmentExpression' && parent.left?.type === 'Identifier') ||\n\t\t\t\t(parent?.type === 'VariableDeclarator' && parent.id?.type === 'Identifier'),\n\t\t\t\t`setIntervalTimer at offset ${node.start} is neither chained with .unref() nor assigned to an identifier`\n\t\t\t).toBe(true);\n\t\t\tconst idName = (parent.left ?? parent.id).name;\n\t\t\tconst assignsTimer = stmt => stmt.type === 'VariableDeclaration' ? stmt.declarations.includes(parent) : stmt.type === 'ExpressionStatement' && stmt.expression === parent;\n\n"
+			},
+			{
+				"lead": "\t\t\t\t\tfor (const stmt of candidate.body) {\n\t\t\t\t\t\tif (stmt.type === 'ExpressionStatement' && stmt.expression === parent) {\n\t\t\t\t\t\t\tblock = candidate;\n",
+				"ours": "\t\t\t\t\tfor (const stmt of candidate.body) {\n\t\t\t\t\t\tif (assignsTimer(stmt)) {\n\t\t\t\t\t\t\tblock = candidate;\n"
+			},
+			{
+				"lead": "\t\t\texpect(block, `could not locate enclosing block for ${idName} = setIntervalTimer(...)`).toBeTruthy();\n\t\t\tconst stmtIdx = block.body.findIndex((s) => s.type === 'ExpressionStatement' && s.expression === parent);\n\t\t\texpect(\n",
+				"ours": "\t\t\texpect(block, `could not locate enclosing block for ${idName} = setIntervalTimer(...)`).toBeTruthy();\n\t\t\tconst stmtIdx = block.body.findIndex(assignsTimer);\n\t\t\texpect(\n"
 			}
 		]
 	}

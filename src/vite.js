@@ -37,14 +37,17 @@ import { assertStampableSeq, completeSerializedEnvelope, finishGameEnvelope, env
 import { drainCoalesced } from './runtime/utils/backpressure.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION } from './runtime/utils/caps.js';
 import { snapshotBatchOptions } from './runtime/utils/publish-options.js';
-import { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
+import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { installAttribution } from './runtime/utils/attribution.js';
-import { responseConnectionHeaders, isResponseHopHeader } from './runtime/utils/response-headers.js';
+import { authRequestBody, refuseUnreadBody } from './vite-request-body.js';
+import { bodylessLength, declaresBody } from './runtime/handler/http-helpers.js';
+import { discardResponseBody, readResponseBytes } from './runtime/handler/response-body.js';
+import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { requestBodyLimit } from './runtime/utils/body-limits.js';
 import { devHostPolicy } from './vite-dev-host.js';
 import { canonicalizeAllowedOrigins } from './runtime/utils/origin.js';
@@ -116,20 +119,7 @@ function http1Headers(req) {
 	return headers;
 }
 
-/**
- * The length a bodiless 304 carries, read from the length its Response
- * declares as an unsigned decimal integer, or null
- * when that names no length: no number, a negative one, or one past a safe
- * integer.
- *
- * @param {string | null} declared
- * @returns {string | null}
- */
-function notModifiedLength(declared) {
-	if (!declared || !/^\d+$/.test(declared)) return null;
-	const length = Number(declared);
-	return Number.isSafeInteger(length) && length >= 0 ? String(length) : null;
-}
+function ignoreRequestError() {}
 
 /**
  * A header value as the bytes production puts on the wire. uWS writes text
@@ -2670,21 +2660,41 @@ export default function uws(options = {}) {
 			useAdapterPaths(adapterOption);
 
 			// Vite installs CORS before configureServer. Insert a refusal-only
-			// guard ahead of it through Connect's stack so auth preflights cannot
-			// be approved by the application's broader CORS policy. Other paths
-			// and methods keep the existing middleware order.
-			const refuseAuthPreflight = (req, res, next) => {
-				if (req.method !== 'OPTIONS') return next();
-				const target = req.originalUrl || req.url || '';
-				if (target.split('?')[0] !== wsAuthPath) return next();
-				const invalid = invalidRequestTarget(target, undefined);
-				res.statusCode = invalid ? 400 : 405;
-				if (!invalid) res.setHeader('allow', 'POST');
-				res.setHeader('content-type', 'text/plain');
-				req.resume();
-				res.end(invalid ? 'Bad Request' : 'Method Not Allowed');
+			// guard ahead of it through Connect's stack to require origin-form
+			// targets and apply the auth route's preflight policy. A target on
+			// the auth path with a fragment is refused here too, as production
+			// refuses it, ahead of Vite's own bare 400 for one. Other paths and
+			// methods keep the existing middleware order. Either refusal waits
+			// for a body still coming, within the drain allowance. The
+			// preflight is refused only while the handler exports an `authenticate`
+			// function: production has no auth route without one, and the app
+			// answers it.
+			const refuseBeforeRouting = async (req, res, next) => {
+				const rawTarget = req.originalUrl || req.url;
+				const target = typeof rawTarget === 'string' ? rawTarget : '';
+				const isOriginForm = target.charCodeAt(0) === 47;
+				if (isOriginForm && target.split(/[?#]/)[0] !== wsAuthPath) return next();
+				const invalid = !isOriginForm || invalidRequestTarget(target, undefined);
+				if (!invalid && req.method !== 'OPTIONS') return next();
+				if (!invalid) {
+					req.on('error', ignoreRequestError);
+					await handlerReady;
+					if (req.aborted || res.destroyed) return;
+					if (typeof userHandlers.authenticate !== 'function') return next();
+				}
+				refuseUnreadBody(req, res, (close) => {
+					res.statusCode = invalid ? 400 : 405;
+					if (!invalid) res.setHeader('allow', 'POST');
+					res.setHeader('content-type', 'text/plain');
+					if (close) res.setHeader('connection', 'close');
+					res.end(invalid ? 'Bad Request' : 'Method Not Allowed');
+				});
 			};
-			server.middlewares.stack.unshift({ route: '', handle: refuseAuthPreflight });
+			// Connect's empty mount does not match the asterisk form.
+			server.middlewares.stack.unshift(
+				{ route: '*', handle: refuseBeforeRouting },
+				{ route: '', handle: refuseBeforeRouting }
+			);
 
 			// Warn if our WS path collides with the Vite HMR WebSocket path.
 			const hmrConfig = server.config.server?.hmr;
@@ -2858,11 +2868,23 @@ export default function uws(options = {}) {
 				// in front of what remains after it strips the mount, so the URL
 				// built below would read that scheme into its host
 				// (`https://pinned.examplehttp//host`).
+				// A refusal before the body is read is written once a body still
+				// coming has been read and discarded, as production's is (see
+				// refuseUnreadBody).
+				/**
+				 * @param {number} status
+				 * @param {string} text
+				 * @param {Record<string, string>} fields
+				 */
+				const refuseBeforeBody = (status, text, fields) => refuseUnreadBody(req, res, (close) => {
+					res.statusCode = status;
+					for (const name in fields) res.setHeader(name, fields[name]);
+					if (close) res.setHeader('connection', 'close');
+					res.end(text);
+				});
 				const authTarget = req.originalUrl || req.url || '';
-				if (invalidRequestTarget(authTarget, undefined) || authTarget[0] !== '/') {
-					res.statusCode = 400;
-					res.setHeader('content-type', 'text/plain');
-					res.end('Bad Request');
+				if (invalidRequestTarget(authTarget, undefined)) {
+					refuseBeforeBody(400, 'Bad Request', { 'content-type': 'text/plain' });
 					return;
 				}
 				// Connect matches a mount without regard to case and with anything
@@ -2870,13 +2892,12 @@ export default function uws(options = {}) {
 				// and strips it from `req.url`. Production routes the exact path only
 				// and hands every other spelling to the application.
 				if (targetPath(authTarget) !== wsAuthPath) { next(); return; }
+				req.on('error', ignoreRequestError);
 				await handlerReady;
-				if (!userHandlers.authenticate) { next(); return; }
+				if (req.aborted || res.destroyed) return;
+				if (typeof userHandlers.authenticate !== 'function') { next(); return; }
 				if (req.method !== 'POST') {
-					res.statusCode = 405;
-					res.setHeader('allow', 'POST');
-					res.setHeader('content-type', 'text/plain');
-					res.end('Method Not Allowed');
+					refuseBeforeBody(405, 'Method Not Allowed', { allow: 'POST', 'content-type': 'text/plain' });
 					return;
 				}
 
@@ -2896,9 +2917,7 @@ export default function uws(options = {}) {
 					isTls: !!req.socket?.encrypted,
 					hasUpgradeHook: false
 				})) {
-					res.statusCode = 403;
-					res.setHeader('content-type', 'text/plain');
-					res.end('Origin not allowed');
+					refuseBeforeBody(403, 'Origin not allowed', { 'content-type': 'text/plain' });
 					return;
 				}
 
@@ -2908,67 +2927,77 @@ export default function uws(options = {}) {
 				// the body, and with ORIGIN set builds the URL on that and reads no
 				// Host at all; node's parser hands such a value on.
 				if (!PINNED_ORIGIN_V && invalidHost(headers['host'])) {
-					res.statusCode = 400;
-					res.setHeader('content-type', 'text/plain');
-					res.end('Bad Request');
+					refuseBeforeBody(400, 'Bad Request', { 'content-type': 'text/plain' });
 					return;
 				}
 
-				if (checkDevHost && !checkDevHost(headers['host'])) {
-					res.statusCode = 403;
-					res.end('Host not allowed');
+				if (!options.devSkipOriginCheck && checkDevHost && !checkDevHost(headers['host'])) {
+					refuseBeforeBody(403, 'Host not allowed', { 'content-type': 'text/plain' });
 					return;
 				}
+
 				const overHttp2 = req.httpVersionMajor >= 2;
-				// Read body (capped at 64 KB; the hook rarely needs it).
 				const AUTH_BODY_LIMIT = requestBodyLimit(adapterOption.bodyLimits, 'POST', wsAuthPath, Math.min(64 * 1024, bodyLimit));
-				/** @type {Buffer[]} */
-				const chunks = [];
-				let total = 0;
-				// A refusal finishes the HTTP/1 connection or the individual HTTP/2 stream.
-				const answerOversized = () => {
-					chunks.length = 0;
-					if (overHttp2) {
-						const stream = req.stream;
-						const deadline = setTimer(() => stream?.close(), 10000);
-						deadline.unref?.();
-						stream?.once('close', () => clearTimer(deadline));
-						req.resume();
-					} else {
-						res.setHeader('connection', 'close');
-					}
+				// Closing the connection behind an answer is HTTP/1.1's to say;
+				// over HTTP/2 the answer ends the stream and the rest is drained.
+				/** @param {boolean} close */
+				const closeBehind = (close) => {
+					if (close && !overHttp2) res.setHeader('connection', 'close');
+				};
+				// Hold a 413 until the unused body drains. Close the connection
+				// if the remaining bytes exceed the drain allowance.
+				/** @param {boolean} close */
+				const answerOversized = (close) => {
 					res.statusCode = 413;
-					// Production's reason phrase; HTTP/2 carries none.
 					if (!overHttp2) res.statusMessage = 'Content Too Large';
 					res.setHeader('content-type', 'text/plain');
+					closeBehind(close);
 					res.end('Content Too Large');
 				};
-				// A declared length past the cap is answered before the body
-				// arrives, as production answers it.
-				if (parseInt(headers['content-length'], 10) > AUTH_BODY_LIMIT) {
-					answerOversized();
+				const declaredLength = parseInt(headers['content-length'], 10);
+				if (declaredLength > AUTH_BODY_LIMIT) {
+					refuseUnreadBody(req, res, answerOversized, AUTH_BODY_LIMIT);
 					return;
 				}
-				// A client that goes away mid-body ends the read with an error. It
-				// is caught here: the middleware's promise has no one to hand a
-				// rejection to, and an unhandled one ends the dev server. Nothing
-				// answers a request whose client left, so the hook does not run
-				// for it.
-				try {
-					for await (const chunk of req.iterator({ destroyOnReturn: false })) {
-						total += chunk.length;
-						if (total > AUTH_BODY_LIMIT) {
-							answerOversized();
-							return;
-						}
-						chunks.push(chunk);
-					}
-				} catch {
-					return;
-				}
-				// Over HTTP/2 a stream reset before the read began ends it empty.
-				if (req.aborted) return;
-				const bodyBuf = Buffer.concat(chunks);
+				// Stop both the hook and any pending Response read if the client
+				// leaves or the transport must send a 413 in place of its answer.
+				const controller = new AbortController();
+				/** @type {{ cancelResponse: (() => void) | null }} */
+				const reading = { cancelResponse: null };
+				const abandon = () => {
+					if (controller.signal.aborted) return;
+					reading.cancelResponse?.();
+					controller.abort();
+				};
+				res.once('close', () => { if (!res.writableFinished) abandon(); });
+				const carriesBody = overHttp2
+					? !/** @type {import('node:http2').Http2ServerRequest} */ (req).stream?.endAfterHeaders
+					: declaresBody(headers);
+				const input = carriesBody
+					? authRequestBody(req, AUTH_BODY_LIMIT, {
+						// The budget is the transport's, as in production: the 413
+						// goes out whatever the hook is doing, unless an answer
+						// already has.
+						refuse: (close) => {
+							abandon();
+							if (!res.headersSent && !res.destroyed) answerOversized(close);
+						},
+						close: () => { res.destroy(); }
+					})
+					: null;
+				// Settle the body for the answer about to be written: false or
+				// true for whether that answer closes the connection, null when
+				// it must not be written.
+				/**
+				 * @param {boolean} canClose
+				 * @returns {Promise<boolean | null>}
+				 */
+				const settleBody = async (canClose) => {
+					const settled = input === null ? false : input.answer(canClose);
+					const close = settled === false ? false : await settled;
+					if (close === null || req.aborted || res.destroyed || res.headersSent) return null;
+					return close;
+				};
 
 				// A host that passed the check above can still be one the URL
 				// parser refuses, as production answers it.
@@ -2981,13 +3010,18 @@ export default function uws(options = {}) {
 					request = new Request(origin + url, {
 						method: 'POST',
 						headers,
-						body: bodyBuf.length > 0 ? bodyBuf : undefined,
+						body: input?.body,
+						signal: controller.signal,
 						// @ts-expect-error
 						duplex: 'half'
 					});
 				} catch {
+					const close = await settleBody(true);
+					input?.release();
+					if (close === null) return;
 					res.statusCode = 400;
 					res.setHeader('content-type', 'text/plain');
+					closeBehind(close);
 					res.end('Bad Request');
 					return;
 				}
@@ -3017,10 +3051,15 @@ export default function uws(options = {}) {
 				let writing = false;
 				try {
 					const result = await Promise.resolve(userHandlers.authenticate(event));
+					// Returned after the client left: nothing reads the body.
+					if (controller.signal.aborted || input?.refused || res.headersSent) { discardResponseBody(result); return; }
 
 					if (result === false) {
+						const close = await settleBody(true);
+						if (close === null) return;
 						res.statusCode = 401;
 						res.setHeader('content-type', 'text/plain');
+						closeBehind(close);
 						res.end('Unauthorized');
 						return;
 					}
@@ -3029,22 +3068,24 @@ export default function uws(options = {}) {
 						// A network-error Response (`Response.error()`) has status 0, and
 						// a 1xx is no final status.
 						if (!(Number.isInteger(result.status) && result.status >= 200 && result.status <= 999)) {
+							discardResponseBody(result);
 							throw new RangeError('the authenticate hook returned a Response with status ' + result.status);
 						}
 						// Read first, as production reads it.
-						const buf = result.body ? Buffer.from(await result.arrayBuffer()) : null;
+						const buf = result.body ? await readResponseBytes(result.body, reading) : null;
+						if (req.aborted || res.destroyed || input?.refused) return;
 						/** @type {Array<[string, string]>} */
 						const outHeaders = [];
 						const nominated = responseConnectionHeaders(result.headers);
 						for (const [hk, hv] of result.headers) {
-							if (isResponseHopHeader(hk, nominated)) continue;
 							if (hk === 'set-cookie') continue;
+							if (isResponseHopHeader(hk, nominated)) continue;
 							if (hk === 'content-length') {
 								// The body's own length is node's to write. A 304 has no
 								// body and keeps the length the hook declares, when that
 								// reads as one the way production's endBodyless reads it.
-								const declared = result.status === 304 ? notModifiedLength(hv) : null;
-								if (declared !== null) outHeaders.push([hk, declared]);
+								const declared = result.status === 304 ? bodylessLength(304, hv, false) : null;
+								if (declared !== null) outHeaders.push([hk, String(declared)]);
 								continue;
 							}
 							outHeaders.push([hk, wireValue(hv)]);
@@ -3055,17 +3096,20 @@ export default function uws(options = {}) {
 						].map(wireValue);
 						if (!overHttp2) {
 							// What HTTP/1.1's setHeader would refuse partway through, which
-							// past wireValue is a control character. A Headers name is
+							// is a control character. A Headers name is
 							// already a token; over HTTP/2 node writes these values, as
 							// production does.
 							for (const [hk, hv] of outHeaders) validateHeaderValue(hk, hv);
 							for (const cookie of outCookies) validateHeaderValue('set-cookie', cookie);
 						}
+						const close = await settleBody(buf !== null || bodylessLength(result.status, responseContentLength(result.headers), false) !== null);
+						if (close === null) return;
 						// Over HTTP/2 the setter refuses 600-999 before storing it.
 						res.statusCode = result.status;
 						writing = true;
 						for (const [hk, hv] of outHeaders) res.setHeader(hk, hv);
 						if (outCookies.length > 0) res.setHeader('set-cookie', outCookies);
+						closeBehind(close);
 						if (buf !== null) res.end(buf);
 						else res.end();
 						return;
@@ -3075,11 +3119,16 @@ export default function uws(options = {}) {
 					if (!overHttp2) {
 						for (const cookie of outCookies) validateHeaderValue('set-cookie', cookie);
 					}
+					// An implicit 204 waits for the entire upload.
+					if ((await settleBody(false)) === null) return;
 					res.statusCode = 204;
 					writing = true;
 					if (outCookies.length > 0) res.setHeader('set-cookie', outCookies);
 					res.end();
 				} catch (err) {
+					if (req.aborted || res.destroyed) return;
+					// A body over its budget was answered 413 as it went over.
+					if (input?.refused) return;
 					// Same event and echo as the production endpoint: a
 					// developer verifying correlation under `vite dev` must
 					// see the id and the structured record, not dev-only
@@ -3097,10 +3146,15 @@ export default function uws(options = {}) {
 						res.destroy();
 						return;
 					}
+					const close = await settleBody(true);
+					if (close === null) return;
 					res.statusCode = 500;
 					res.setHeader('content-type', 'text/plain');
 					if (authRequestId) res.setHeader('x-request-id', authRequestId);
+					closeBehind(close);
 					res.end('Internal Server Error');
+				} finally {
+					input?.release();
 				}
 			});
 
@@ -4181,10 +4235,7 @@ export default function uws(options = {}) {
 					await runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: arrayBuffer, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
 				};
 				ws.on('message', (raw, isBinary) => {
-					dispatchMessage(raw, isBinary).catch(err => {
-						try { server.config.logger.error('[adapter-ws] WebSocket message dispatch failed: ' + diagnosticError(err).message); } catch {}
-						try { ws.close(1011, 'Message handler error'); } catch {}
-					});
+					dispatchMessage(raw, isBinary).catch(error => containMessageWorkFailure(wrapped, error));
 				});
 
 				const connectionHandlers = userHandlers;

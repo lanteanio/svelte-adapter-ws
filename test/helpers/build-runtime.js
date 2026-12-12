@@ -26,10 +26,11 @@ function substitute(source, replace) {
 	for (const [key, value] of Object.entries(replace)) {
 		out = out.replace(new RegExp(`\\b${key}\\b`, 'g'), value);
 	}
-	// The payload lives in a temp dir with no node_modules; the `ws` bare
-	// specifier (resolved from the deployment's install in production) is
-	// pinned to this repo's own dependency so plain `node` can run payloads.
-	out = out.replace("from 'ws';", `from ${JSON.stringify(import.meta.resolve('ws'))};`);
+	// The payload lives outside the repository. Pin its bare imports to
+	// this install so a plain Node child can run it without Vite's resolver.
+	for (const name of ['ws', 'parse5']) {
+		if (out.includes("from '" + name + "';")) out = out.replace("from '" + name + "';", `from ${JSON.stringify(import.meta.resolve(name))};`);
+	}
 	return out;
 }
 

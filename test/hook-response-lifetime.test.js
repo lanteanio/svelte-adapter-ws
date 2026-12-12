@@ -1,7 +1,11 @@
+import { request } from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 
-let payload, rt;
+import { bootViteDev } from './helpers/vite-dev.js';
+import { createTestServer } from '../src/testing.js';
+
+let payload, rt, dev, mirror;
 
 beforeAll(async () => {
 	payload = buildRuntime({
@@ -15,8 +19,18 @@ beforeAll(async () => {
 		`
 	});
 	rt = await bootRuntime(payload);
+	dev = await bootViteDev({
+		pluginOptions: { allowedOrigins: '*' },
+		handler: { authenticate: ({ request }) => globalThis.__hookResponse(request) }
+	});
+	mirror = await createTestServer({
+		handler: { admin: request => globalThis.__hookResponse(request) },
+		adminAuthAcknowledged: true
+	});
 });
 afterAll(async () => {
+	await dev?.close();
+	await mirror?.close();
 	await rt?.close();
 	payload?.cleanup();
 	delete globalThis.__hookResponse;
@@ -24,10 +38,16 @@ afterAll(async () => {
 
 describe.each([
 	['authenticate', '/__ws/auth', 'POST'],
-	['admin', '/__realtime/status', 'GET']
-])('%s response lifetime', (_name, route, method) => {
+	['admin', '/__realtime/status', 'GET'],
+	['development', '/__ws/auth', 'POST'],
+	['test server', '/__realtime/status', 'GET']
+])('%s response lifetime', (name, route, method) => {
 	function start(signal) {
-		return fetch(rt.origin + route, { method, signal, body: method === 'POST' ? 'ok' : undefined });
+		const port = name === 'development' ? dev.port : name === 'test server' ? mirror.port : rt.port;
+		return fetch('http://127.0.0.1:' + port + route, {
+			method, signal, body: method === 'POST' ? 'ok' : undefined,
+			headers: { 'x-requested-with': 'XMLHttpRequest' }
+		});
 	}
 
 	it('cancels the reader when its client stops waiting for a response body', async () => {
@@ -78,4 +98,28 @@ describe.each([
 			await expect.poll(() => cancelled).toBe(true);
 		} finally { client.abort(); gate.resolve(); await result; }
 	});
+});
+
+it('cancels the development hook response when an upload crosses its limit mid-read', async () => {
+	let reading = false, cancelled = false;
+	globalThis.__hookResponse = () => new Response(new ReadableStream({
+		pull() { reading = true; return new Promise(() => {}); },
+		cancel() { cancelled = true; }
+	}, { highWaterMark: 0 }));
+	const answer = Promise.withResolvers();
+	const upload = request({
+		host: '127.0.0.1', port: dev.port, path: '/__ws/auth', method: 'POST',
+		headers: { 'x-requested-with': 'XMLHttpRequest' }
+	}, response => {
+		response.resume();
+		answer.resolve(response.statusCode);
+	});
+	upload.once('error', answer.reject);
+	try {
+		upload.write('x');
+		await expect.poll(() => reading).toBe(true);
+		upload.end('y'.repeat(64 * 1024));
+		expect(await answer.promise).toBe(413);
+		await expect.poll(() => cancelled).toBe(true);
+	} finally { upload.destroy(); }
 });

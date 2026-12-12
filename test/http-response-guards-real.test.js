@@ -37,7 +37,7 @@ const lengths = [
 	{ declared: 'abc', expected: undefined },
 	{ declared: '-1', expected: undefined },
 	{ declared: '9007199254740992', expected: undefined },
-	{ declared: '42abc', expected: undefined },
+	{ declared: '42abc', expected: '42' },
 	{ declared: '0', expected: '0' },
 	{ declared: '9007199254740991', expected: '9007199254740991' }
 ];

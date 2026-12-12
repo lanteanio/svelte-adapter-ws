@@ -10,6 +10,7 @@
 // answers with the event it was handed, and each is held to the same literal
 // expectations, so the production arm is what shows those are production's.
 
+import { isBuiltin } from 'node:module';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
@@ -17,11 +18,18 @@ import { connect as http2Connect, constants as http2Constants, Http2ServerRespon
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { connect as netConnect } from 'node:net';
+import { once, EventEmitter } from 'node:events';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
+import { variantOut } from './fixture/variants.js';
+import { authRequestBody } from '../src/vite-request-body.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
-import { bootViteDev, APP_STATUS } from './helpers/vite-dev.js';
+import { nodeBuiltins, bootViteDev, APP_STATUS } from './helpers/vite-dev.js';
 import { findOpenssl, loopbackCertificate } from './helpers/openssl.js';
 import { authenticate } from './fixture/src/hooks.ws.js';
+import { authenticate as budgetAuthenticate } from './fixture/src/hooks.ws.body-budget.js';
+import adapter from '../src/index.js';
 
 /** Targets production routes to the hook, and the `url` the hook is handed. */
 const ROUTED = [
@@ -46,8 +54,15 @@ const DECLARED_LENGTHS = [
 	['declared-empty', 200, '0'],
 	['declared-204', 204, undefined],
 	['304', 304, '42'],
-	['304-loose', 304, undefined]
+	['304-loose', 304, '42']
 ];
+
+it('uses string names for Node built-ins, including the prefix-only modules omitted by Node 22', () => {
+	for (const name of ['fs', 'node:fs', 'node:test', 'node:test/reporters', 'node:sqlite', 'node:sea', 'sqlite', 'sea']) {
+		expect(nodeBuiltins.includes(name), name).toBe(isBuiltin(name));
+	}
+	expect(nodeBuiltins.every(name => typeof name === 'string')).toBe(true);
+});
 
 /**
  * The start of the cookie the fixture's non-ASCII lane sets, and on its
@@ -100,34 +115,43 @@ class StatusResponse extends Response {
 	}
 }
 
-/** The headers HTTP/2 does not carry, as a hook Response may hold them. */
+/** Connection-specific response headers, including a nominated field. */
 const CONNECTION_HEADERS = {
 	// node's http2 layer throws only on this value; it drops any other.
-	connection: 'trailers',
+	connection: 'trailers, X-Private',
 	// Not node's own default, so a value it wrote itself does not pass.
 	'keep-alive': 'timeout=7',
 	'proxy-connection': 'keep-alive',
 	'transfer-encoding': 'chunked',
 	upgrade: 'h2c',
 	'http2-settings': 'AAMAAABkAAQAAP__',
-	te: 'gzip'
+	te: 'gzip',
+	trailer: 'x-sum',
+	'x-private': 'hidden'
 };
 
-/** The ones that do not frame the body; `transfer-encoding` does, so it is left out. */
-const NONFRAMING_CONNECTION_HEADERS = ['connection', 'keep-alive', 'proxy-connection', 'upgrade', 'http2-settings', 'te'];
+/** Fields the HTTP/1.1 transport does not generate itself. */
+const NONFRAMING_CONNECTION_HEADERS = ['proxy-connection', 'upgrade', 'http2-settings', 'te', 'trailer', 'x-private'];
 
 /**
  * The fixture's hook, with lanes of this file's own: a Response carrying the
  * HTTP/1.1 connection headers an app may pass on from an upstream fetch;
  * answers that carry something node's HTTP/1.1 writer refuses, before
  * writing (a header value, a Set-Cookie value, the status of
- * `Response.error()`, a cookie on the implicit 204) or as it writes (a
- * `trailer` on a 204); a Response reporting a given status; and 304s
+ * `Response.error()`, a cookie on the implicit 204); a trailer declaration
+ * on a 204; a Response reporting a given status; and 304s
  * declaring a given length.
  */
 const withOwnLanes = {
 	/** @param {any} event */
 	authenticate(event) {
+		if (event.headers['x-cookie-hop'] === '1') {
+			event.cookies.set('retained', 'visible', { path: '/' });
+			return new Response(null, {
+				status: 304,
+				headers: { connection: 'Set-Cookie, Content-Length', 'set-cookie': 'hidden=secret', 'content-length': '123' }
+			});
+		}
 		if (event.headers['x-connection-headers'] === '1') {
 			return new Response('kept', { headers: { ...CONNECTION_HEADERS, 'x-kept': '1' } });
 		}
@@ -219,6 +243,7 @@ function postBody(port, size, sent = size, headers = { 'x-requested-with': 'XMLH
 			});
 		});
 		req.once('error', (err) => { if (sent === size) reject(err); });
+		req.setTimeout(2000, () => { req.destroy(); reject(new Error('Auth response timed out')); });
 		if (sent === size) req.end('x'.repeat(size));
 		else req.write('x'.repeat(sent));
 	});
@@ -226,19 +251,20 @@ function postBody(port, size, sent = size, headers = { 'x-requested-with': 'XMLH
 
 /**
  * An auth POST over HTTP/1.1 whose body of `size` bytes goes out chunked, with
- * no declared length, asking the fixture's hook to read it.
+ * no declared length, optionally asking the fixture's hook to read it.
  *
  * @param {number} port
  * @param {number} size
+ * @param {boolean} [read]
  */
-function postChunked(port, size) {
+function postChunked(port, size, read = true) {
 	return new Promise((resolve, reject) => {
 		const req = httpRequest({
 			host: '127.0.0.1',
 			port,
 			path: '/__ws/auth',
 			method: 'POST',
-			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-read-body': '1' }
+			headers: { 'x-requested-with': 'XMLHttpRequest', ...(read ? { 'x-auth-read-body': '1' } : {}) }
 		}, (res) => {
 			let body = '';
 			res.setEncoding('utf8');
@@ -317,9 +343,175 @@ async function bootWithoutOrigin(options) {
 	}
 }
 
+/** The bound on an answer held for the rest of its body, on both surfaces. */
+const WAIT_LIMIT_MS = 10000;
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// A macrotask, then a poll: an answer the server had written would have
+// reached a loopback client by now.
+const settleTurn = async () => { await new Promise((resolve) => setImmediate(resolve)); await pause(50); };
+
+/**
+ * @param {() => boolean} predicate
+ * @param {number} [ms]
+ */
+async function until(predicate, ms = 5000) {
+	const deadline = Date.now() + ms;
+	while (!predicate()) {
+		if (Date.now() > deadline) throw new Error('The condition was never met');
+		await pause(5);
+	}
+}
+
+/**
+ * A raw HTTP/1.1 connection, and what came back on it.
+ *
+ * @param {number} port
+ */
+async function wire(port) {
+	const socket = netConnect(port, '127.0.0.1');
+	const conn = { socket, text: '', closed: false };
+	socket.on('data', (data) => { conn.text += data.toString('latin1'); });
+	socket.on('error', () => {});
+	socket.on('close', () => { conn.closed = true; });
+	await once(socket, 'connect');
+	return conn;
+}
+
+/** @param {string} text */
+const headerBlock = (text) => text.slice(0, text.indexOf('\r\n\r\n'));
+
+/** @param {number} size */
+const chunk = (size) => size.toString(16) + '\r\n' + 'x'.repeat(size) + '\r\n';
+
+/**
+ * The runtime timer seam of the module graph a surface runs: timers of
+ * `ms` are held back for the case to fire, every other timer runs.
+ *
+ * @param {string} runtimeUrl
+ * @param {number} ms
+ * @param {(held: Set<{ fire: () => void }>) => Promise<void>} run
+ */
+async function withHeldTimers(runtimeUrl, ms, run) {
+	const runtime = await import(runtimeUrl);
+	/** @type {Set<{ fire: () => void }>} */
+	const held = new Set();
+	runtime.setRuntimeEnv({ timers: {
+		/**
+		 * @param {(...args: any[]) => void} callback
+		 * @param {number} delay
+		 * @param {...any} args
+		 */
+		set: (callback, delay, ...args) => {
+			if (delay !== ms) return setTimeout(callback, delay, ...args);
+			const timer = { fire: () => { held.delete(timer); callback(...args); } };
+			held.add(timer);
+			return timer;
+		},
+		/** @param {any} timer */
+		clear: (timer) => { if (!held.delete(timer)) clearTimeout(timer); }
+	} });
+	try { await run(held); } finally { runtime.resetRuntimeEnv(); }
+}
+
+/**
+ * Refusals of the auth endpoint answered before any body is read: the case,
+ * the request line, header fields beyond Host, and the status.
+ *
+ * @type {Array<[string, string, Record<string, string>, number]>}
+ */
+const REFUSALS = [
+	['a method other than POST', 'GET /__ws/auth', {}, 405],
+	['a preflight', 'OPTIONS /__ws/auth', { origin: 'https://other.example', 'access-control-request-method': 'POST' }, 405],
+	['a Host that is not an authority', 'POST /__ws/auth', { 'x-requested-with': 'XMLHttpRequest', host: 'a/other?' }, 400],
+	['a target with a fragment', 'POST /__ws/auth#x', { 'x-requested-with': 'XMLHttpRequest' }, 400]
+];
+
+/**
+ * Production refuses immediately and discards under a deadline. Vite
+ * waits for any remaining bytes up to its drain allowance, closing the
+ * connection at once when the declared length exceeds that allowance.
+ *
+ * @param {number} port
+ * @param {string} line
+ * @param {Record<string, string>} extra
+ * @param {number} status
+ * @param {boolean} production
+ */
+async function expectRefusal(port, line, extra, status, production) {
+	for (const framing of ['content-length: 5', 'transfer-encoding: chunked', null, `content-length: ${8 * 1024 * 1024 + 1}`]) {
+		const conn = await wire(port);
+		try {
+			const fields = { host: `127.0.0.1:${port}`, ...extra };
+			const head = line + ' HTTP/1.1\r\n' + Object.entries(fields).map(([k, v]) => k + ': ' + v + '\r\n').join('') +
+				(framing === null ? '' : framing + '\r\n') + '\r\n';
+			const past = framing !== null && framing.endsWith(String(8 * 1024 * 1024 + 1));
+			if (framing !== null && !past) {
+				// A body still on its way: only part of it is sent, and nothing
+				// is answered until the rest has come.
+				const chunked = framing.startsWith('transfer');
+				conn.socket.write(head + (chunked ? '2\r\nab\r\n' : 'ab'));
+				await new Promise((resolve) => setTimeout(resolve, 100));
+				if (production) {
+					// The Node production handler refuses before reading and lets
+					// IncomingMessage discard the rest under its receive deadline.
+					await until(() => conn.text.includes('\r\n\r\n'));
+					expect(conn.text.slice(0, 12), String(framing)).toBe('HTTP/1.1 ' + status);
+				} else expect(conn.text, String(framing)).toBe('');
+				conn.socket.write(chunked ? '1\r\nc\r\n0\r\n\r\n' : 'cde');
+			} else {
+				conn.socket.write(head);
+			}
+			await until(() => conn.text.includes('\r\n\r\n'));
+			expect(conn.text.slice(0, 12), String(framing)).toBe('HTTP/1.1 ' + status);
+			const connection = headerBlock(conn.text).match(/^connection:.*$/gim)?.map((h) => h.toLowerCase());
+			if (past && !production) {
+				expect(connection, String(framing)).toEqual(['connection: close']);
+				await until(() => conn.closed);
+			} else {
+				expect(connection ?? ['connection: keep-alive'], String(framing)).toEqual(['connection: keep-alive']);
+				await settleTurn();
+				expect(conn.closed, String(framing)).toBe(false);
+			}
+		} finally { conn.socket.destroy(); }
+	}
+}
+
+// The same-origin rule, which the default production fixture relaxes to any
+// origin, on both surfaces.
+const SAME_ORIGIN_SURFACES = [
+	...(hasUWS ? [{
+		label: 'production',
+		boot: async () => {
+			const server = await startRealRuntime({ variant: 'authFraction', env: { ORIGIN: undefined } });
+			return { port: server.port, close: () => server.stop() };
+		}
+	}] : []),
+	{
+		label: 'vite dev',
+		boot: () => bootWithoutOrigin({ handler: { authenticate } })
+	}
+];
+
+for (const surface of SAME_ORIGIN_SURFACES) {
+	describe(`the auth endpoint's origin refusal on ${surface.label}`, () => {
+		/** @type {{ port: number, close: () => Promise<void> }} */
+		let server;
+		beforeAll(async () => { server = await surface.boot(); }, 400_000);
+		afterAll(async () => { await server?.close(); });
+
+		it('refuses an origin while bounding the remaining body', async () => {
+			for (const extra of [{ origin: 'https://other.example' }, {}, { 'sec-fetch-site': 'cross-site' }]) {
+				await expectRefusal(server.port, 'POST /__ws/auth', extra, 403, surface.label === 'production');
+			}
+		});
+	});
+}
+
 const SURFACES = [
 	...(hasUWS ? [{
 		label: 'production',
+		runtimeUrl: pathToFileURL(join(fileURLToPath(new URL('./fixture', import.meta.url)), variantOut('default'), 'runtime.js')).href,
 		boot: async () => {
 			const server = await startRealRuntime({ variant: 'default' });
 			return { port: server.port, close: () => server.stop() };
@@ -327,6 +519,7 @@ const SURFACES = [
 	}] : []),
 	{
 		label: 'vite dev',
+		runtimeUrl: new URL('../src/runtime/runtime.js', import.meta.url).href,
 		boot: () => bootWithoutOrigin({ handler: { authenticate } })
 	}
 ];
@@ -382,6 +575,8 @@ for (const surface of SURFACES) {
 			expect(over.statusMessage).toBe('Content Too Large');
 			expect(over.headers['content-type']).toBe('text/plain');
 			expect(over.body).toBe('Content Too Large');
+			// Sent in full, so read and discarded, and the connection kept.
+			expect(over.headers.connection).not.toBe('close');
 			expect((await postBody(server.port, 64 * 1024)).status).toBe(204);
 		});
 
@@ -395,12 +590,115 @@ for (const surface of SURFACES) {
 			expect(within.headers['x-body-length']).toBe('1024');
 		});
 
-		it('answers a declared length past 64 KiB before the body arrives, after the Host check', async () => {
-			const res = await postBody(server.port, 64 * 1024 + 1, 10);
+		it('counts the bytes of an undeclared body the hook does not read, and refuses one past 64 KiB', async () => {
+			const res = await postChunked(server.port, 70 * 1024, false);
 			expect(res.status).toBe(413);
+			expect(res.body).toBe('Content Too Large');
+			expect(res.headers.connection).not.toBe('close');
+		});
+
+		// The held answer arms its wait, so the case knows the answer is held
+		// rather than slow.
+		it('handles an ignored declared body split across writes', async () => {
+			await withHeldTimers(surface.runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+				const before = new Set(waits);
+				const conn = await wire(server.port);
+				try {
+					conn.socket.write(`POST /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nX-Requested-With: XMLHttpRequest\r\nContent-Length: ${64 * 1024}\r\n\r\n` + 'x'.repeat(10));
+					await until(() => [...waits].some((t) => !before.has(t)));
+					await settleTurn();
+					if (surface.label === 'production') await until(() => conn.text.startsWith('HTTP/1.1 204'));
+					else expect(conn.text).toBe('');
+					conn.socket.write('x'.repeat(64 * 1024 - 10));
+					await until(() => conn.text.includes('\r\n\r\n'));
+					expect(conn.text.slice(0, 12)).toBe('HTTP/1.1 204');
+					await settleTurn();
+					expect(conn.closed).toBe(false);
+				} finally { conn.socket.destroy(); }
+			});
+		});
+
+		it('holds the answer to an ignored undeclared body until the rest of it arrives', async () => {
+			const conn = await wire(server.port);
+			try {
+				conn.socket.write(`POST /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nX-Requested-With: XMLHttpRequest\r\nX-Auth-Response: date\r\nTransfer-Encoding: chunked\r\n\r\n` + chunk(512));
+				await new Promise((resolve) => setTimeout(resolve, 100));
+				expect(conn.text).toBe('');
+				conn.socket.write('0\r\n\r\n');
+				await until(() => conn.text.includes('dated'));
+				expect(conn.text.slice(0, 12)).toBe('HTTP/1.1 200');
+				expect(headerBlock(conn.text).match(/^connection:.*$/gim)?.map((h) => h.toLowerCase()) ?? []).not.toContain('connection: close');
+				await settleTurn();
+				expect(conn.closed).toBe(false);
+			} finally { conn.socket.destroy(); }
+		});
+
+		it.each(REFUSALS)('refuses %s and bounds the remaining body', async (_case, line, extra, status) => {
+			await expectRefusal(server.port, line, extra, status, surface.label === 'production');
+		});
+
+		it('closes the connection if the rest of an ignored body stops coming', async () => {
+			await withHeldTimers(surface.runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+				const before = new Set(waits);
+				const conn = await wire(server.port);
+				try {
+					conn.socket.write(`POST /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nX-Requested-With: XMLHttpRequest\r\nContent-Length: 1000\r\n\r\n` + 'x'.repeat(10));
+					await until(() => [...waits].some((t) => !before.has(t)));
+					const wait = /** @type {{ fire: () => void }} */ ([...waits].find((t) => !before.has(t)));
+					await settleTurn();
+					if (surface.label === 'production') await until(() => conn.text.startsWith('HTTP/1.1 204'));
+					else expect(conn.text).toBe('');
+					expect(conn.closed).toBe(false);
+					const beforeClose = conn.text;
+					wait.fire();
+					await until(() => conn.closed);
+					expect(conn.text).toBe(beforeClose);
+				} finally { conn.socket.destroy(); }
+			});
+		});
+
+		// The wait is measured in what the client delivers: 160 KiB per period
+		// starts the next one. Under the 64 KiB cap the whole rest of a body is
+		// less than that, so its period is never restarted.
+		it('keeps the period of a held answer for a rest short of 160 KiB, and answers once it has arrived', async () => {
+			await withHeldTimers(surface.runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+				const before = new Set(waits);
+				const conn = await wire(server.port);
+				try {
+					conn.socket.write(`POST /__ws/auth HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nX-Requested-With: XMLHttpRequest\r\nTransfer-Encoding: chunked\r\n\r\n` + chunk(512));
+					await until(() => [...waits].some((t) => !before.has(t)));
+					const wait = /** @type {{ fire: () => void }} */ ([...waits].find((t) => !before.has(t)));
+					conn.socket.write(chunk(60 * 1024));
+					await settleTurn();
+					expect(waits.has(wait)).toBe(true);
+					expect(conn.text).toBe('');
+					conn.socket.write('0\r\n\r\n');
+					await until(() => conn.text.startsWith('HTTP/1.1 204'));
+					expect(waits.has(wait)).toBe(false);
+					await settleTurn();
+					expect(conn.closed).toBe(false);
+				} finally { conn.socket.destroy(); }
+			});
+		});
+
+		it('reads all 64 KiB of a body at the cap', async () => {
+			const res = await postBody(server.port, 64 * 1024, undefined, {
+				'x-requested-with': 'XMLHttpRequest', 'x-auth-read-body': '1'
+			});
+			expect(res.status).toBe(204);
+			expect(res.headers['x-body-length']).toBe(String(64 * 1024));
+		});
+
+		// Past the 8 MiB drain allowance nothing of the body is read.
+		it('answers a declared length past 64 KiB and the drain allowance before the body arrives, after the Host check', async () => {
+			const res = await postBody(server.port, 64 * 1024 + 8 * 1024 * 1024 + 1, 10);
+			expect(res.status).toBe(413);
+			// The production reader uses a fixed timeout to discard a refused
+			// declaration. Vite closes immediately beyond its drain allowance.
+			expect(res.headers.connection).toBe(surface.label === 'production' ? 'keep-alive' : 'close');
 			// A Host that is not an authority is refused first, as production
 			// refuses it before it looks at the length.
-			const badHost = await postBody(server.port, 1024 * 1024, 10, { 'x-requested-with': 'XMLHttpRequest', host: 'a/other?' });
+			const badHost = await postBody(server.port, 9 * 1024 * 1024, 10, { 'x-requested-with': 'XMLHttpRequest', host: 'a/other?' });
 			expect(badHost.status).toBe(400);
 		});
 
@@ -415,7 +713,7 @@ for (const surface of SURFACES) {
 			expect(res.headers.date).not.toBe(HOOK_DATE);
 		});
 
-		it('writes cookies and header values past ASCII as their UTF-8 bytes', async () => {
+		it('encodes Response headers and cookie serializer text as UTF-8', async () => {
 			for (const [lane, status] of [['response', 200], ['implicit', 204]]) {
 				const res = await send(server.port, '/__ws/auth', {
 					headers: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-non-ascii': lane }
@@ -436,6 +734,157 @@ for (const surface of SURFACES) {
 		});
 	});
 }
+
+/**
+ * Run `boot` with an environment variable set, as the runtime and the dev
+ * plugin both read it as they start.
+ *
+ * @template T
+ * @param {string} name
+ * @param {string} value
+ * @param {() => Promise<T>} boot
+ */
+async function withEnv(name, value, boot) {
+	const saved = process.env[name];
+	process.env[name] = value;
+	try {
+		return await boot();
+	} finally {
+		if (saved === undefined) delete process.env[name];
+		else process.env[name] = saved;
+	}
+}
+
+// The auth cap below 64 KiB, by a bodyLimits rule on the path or by
+// BODY_SIZE_LIMIT, on both surfaces.
+const NARROWED = [
+	{
+		label: 'a bodyLimits rule',
+		cap: 1024,
+		production: () => startRealRuntime({ variant: 'bodybudget' }),
+		dev: () => bootWithoutOrigin({
+			handler: { authenticate: budgetAuthenticate },
+			adapter: adapter({ bodyLimits: [{ path: '/__ws/auth', bytes: 1024 }] })
+		})
+	},
+	// Under the adapter's envPrefix, which both surfaces read it with.
+	{
+		label: 'BODY_SIZE_LIMIT',
+		cap: 2048,
+		production: () => startRealRuntime({ variant: 'envprefix', env: {
+			// The runtime reads the prefixed settings. Its environment guard
+			// compares the resolved values to the canonical names.
+			TEST_APP_BODY_SIZE_LIMIT: '2K', TEST_APP_ORIGIN: 'http://127.0.0.1',
+			BODY_SIZE_LIMIT: '2K', ORIGIN: 'http://127.0.0.1'
+		} }),
+		dev: () => withEnv('TEST_APP_BODY_SIZE_LIMIT', '2K', () => bootWithoutOrigin({
+			handler: { authenticate },
+			adapter: adapter({ envPrefix: 'TEST_APP_' })
+		}))
+	}
+];
+
+for (const narrowed of NARROWED) {
+	const surfaces = [
+		...(hasUWS ? [{
+			label: 'production',
+			boot: async () => {
+				const server = await narrowed.production();
+				return { port: server.port, close: () => server.stop() };
+			}
+		}] : []),
+		{ label: 'vite dev', boot: narrowed.dev }
+	];
+	for (const surface of surfaces) {
+		describe(`the auth body cap under ${narrowed.label} on ${surface.label}`, () => {
+			/** @type {{ port: number, close: () => Promise<void> }} */
+			let server;
+			beforeAll(async () => { server = await surface.boot(); }, 120_000);
+			afterAll(async () => { await server?.close(); });
+
+			it('answers a declared length past the cap with 413, and takes one at it', async () => {
+				const over = await postBody(server.port, narrowed.cap + 1);
+				expect(over.status).toBe(413);
+				expect(over.headers.connection).not.toBe('close');
+				const at = await postBody(server.port, narrowed.cap, undefined, {
+					'x-requested-with': 'XMLHttpRequest', 'x-auth-read-body': '1'
+				});
+				expect(at.status).toBeLessThan(300);
+			});
+
+			it('answers an undeclared body past the cap with 413', async () => {
+				const res = await postChunked(server.port, narrowed.cap + 1);
+				expect(res.status).toBe(413);
+				expect(res.body).toBe('Content Too Large');
+			});
+		});
+	}
+}
+
+// A handler that exports no `authenticate`: production mounts no auth route.
+const WITHOUT_AUTH_SURFACES = [
+	...(hasUWS ? [{
+		label: 'production',
+		boot: async () => {
+			const server = await startRealRuntime({ variant: 'deliveryauth' });
+			return { port: server.port, close: () => server.stop() };
+		}
+	}] : []),
+	{ label: 'vite dev', boot: () => bootWithoutOrigin({ handler: {} }) }
+];
+
+for (const surface of WITHOUT_AUTH_SURFACES) {
+	describe(`the auth path without an authenticate hook on ${surface.label}`, () => {
+		/** @type {{ port: number, close: () => Promise<void> }} */
+		let server;
+		beforeAll(async () => { server = await surface.boot(); }, 120_000);
+		afterAll(async () => { await server?.close(); });
+
+		// The same answer a preflight to any other path gets: the application's,
+		// or under Vite that of its CORS middleware.
+		it('answers a preflight as it answers one to another path', async () => {
+			const preflight = { method: 'OPTIONS', headers: { origin: 'https://other.example', 'access-control-request-method': 'POST' } };
+			const res = await send(server.port, '/__ws/auth', preflight);
+			const elsewhere = await send(server.port, '/__ws/elsewhere', preflight);
+			expect(res.status).not.toBe(405);
+			expect(res.headers.allow).toBeUndefined();
+			expect(res.status).toBe(elsewhere.status);
+		});
+
+		it.each(['POST', 'OPTIONS'])('still refuses a %s target with a fragment', async (method) => {
+			const conn = await wire(server.port);
+			try {
+				conn.socket.write(`${method} /__ws/auth#x HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nContent-Length: 0\r\n\r\n`);
+				await until(() => conn.text.includes('\r\n\r\n'));
+				expect(conn.text.slice(0, 12)).toBe('HTTP/1.1 400');
+			} finally { conn.socket.destroy(); }
+		});
+	});
+}
+
+// Production mounts the route only for an `authenticate` that is a function.
+describe('the dev auth path with an authenticate export that is not a function', () => {
+	/** @type {{ port: number, close: () => Promise<void> }} */
+	let server;
+	beforeAll(async () => { server = await bootWithoutOrigin({ handler: { authenticate: /** @type {any} */ (true) } }); }, 120_000);
+	afterAll(async () => { await server?.close(); });
+
+	it('hands the preflight and the POST to the application', async () => {
+		const options = { method: 'OPTIONS', headers: { origin: 'https://other.example', 'access-control-request-method': 'POST' } };
+		const preflight = await send(server.port, '/__ws/auth', options);
+		expect(preflight.status).not.toBe(405);
+		expect(preflight.headers.allow).toBeUndefined();
+		expect(preflight.status).toBe((await send(server.port, '/__ws/elsewhere', options)).status);
+		expect((await send(server.port, '/__ws/auth')).status).toBe(APP_STATUS);
+	});
+});
+
+describe('the dev plugin\'s BODY_SIZE_LIMIT', () => {
+	it('refuses to start on a value that is not a size, as production does', async () => {
+		await expect(withEnv('BODY_SIZE_LIMIT', 'lots', () => bootWithoutOrigin({ handler: { authenticate } })))
+			.rejects.toThrow("Invalid BODY_SIZE_LIMIT: 'lots'");
+	});
+});
 
 describe('the dev plugin over plain HTTP/1.1', () => {
 	/** @type {{ port: number, close: () => Promise<void> }} */
@@ -482,7 +931,7 @@ describe('the dev plugin over plain HTTP/1.1', () => {
 		expect(highest.body).toBe('written');
 	});
 
-	it('strips an application Trailer before writing a bodyless reply', async () => {
+	it('drops a trailer declaration on a bodyless response', async () => {
 		const response = await send(server.port, '/__ws/auth', {
 			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-refused': 'trailer' }
 		});
@@ -492,7 +941,7 @@ describe('the dev plugin over plain HTTP/1.1', () => {
 	});
 
 	it('writes no length for a 304 whose declared one does not read as a length', async () => {
-		for (const [declared, length] of [['0', '0'], ['0x10', undefined], ['-1', undefined], ['99999999999999999999', undefined], ['abc', undefined]]) {
+		for (const [declared, length] of [['0', '0'], ['0x10', '0'], ['-1', undefined], ['99999999999999999999', undefined], ['abc', undefined]]) {
 			const res = await send(server.port, '/__ws/auth', {
 				headers: { 'x-requested-with': 'XMLHttpRequest', 'x-304-length': declared }
 			});
@@ -501,14 +950,15 @@ describe('the dev plugin over plain HTTP/1.1', () => {
 		}
 	});
 
+	// Declared past the 8 MiB drain allowance, so the refusal goes out at once.
 	it('refuses a cross-origin POST before it looks at the declared length', async () => {
-		const res = await postBody(server.port, 1024 * 1024, 10, { origin: 'http://elsewhere.example' });
+		const res = await postBody(server.port, 9 * 1024 * 1024, 10, { origin: 'http://elsewhere.example' });
 		expect(res.status).toBe(403);
 	});
 
 	it('keeps on the 500 the headers middleware ahead of the plugin set', async () => {
 		// Vite's CORS middleware admits a localhost origin before the plugin runs.
-		const origin = `http://127.0.0.1:${server.port}`;
+		const origin = 'http://127.0.0.1:' + server.port;
 		const res = await send(server.port, '/__ws/auth', {
 			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-broken-body': '1', origin }
 		});
@@ -516,15 +966,27 @@ describe('the dev plugin over plain HTTP/1.1', () => {
 		expect(res.headers['access-control-allow-origin']).toBe(origin);
 	});
 
-	it('drops a hook Response\'s connection headers over HTTP/1.1', async () => {
+	it('drops nominated Response cookies and length but keeps separately serialized cookies', async () => {
+		const res = await send(server.port, '/__ws/auth', {
+			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-cookie-hop': '1' }
+		});
+		expect(res.status).toBe(304);
+		expect(res.headers['content-length']).toBeUndefined();
+		expect(res.headers['set-cookie']).toHaveLength(1);
+		expect(res.headers['set-cookie'][0]).toMatch(/^retained=visible;/);
+	});
+
+	it('strips a hook Response\'s connection headers over HTTP/1.1', async () => {
 		const res = await send(server.port, '/__ws/auth', {
 			headers: { 'x-requested-with': 'XMLHttpRequest', 'x-connection-headers': '1' }
 		});
 		expect(res.status).toBe(200);
 		expect(res.body).toBe('kept');
 		expect(res.headers['x-kept']).toBe('1');
+		expect(res.headers.connection).not.toBe(CONNECTION_HEADERS.connection);
+		expect(res.headers['keep-alive']).not.toBe(CONNECTION_HEADERS['keep-alive']);
 		for (const name of NONFRAMING_CONNECTION_HEADERS) {
-			expect(res.headers[name], name).not.toBe(CONNECTION_HEADERS[name]);
+			expect(res.headers[name], name).toBeUndefined();
 		}
 	});
 });
@@ -594,6 +1056,17 @@ describe('the dev plugin over HTTP/2', () => {
 		expect(JSON.parse(res.body).requestUrl).toBe(`http://${authority}/__ws/auth`);
 	});
 
+	it('drops nominated Response cookies and length over HTTP/2 while retaining app cookies', async () => {
+		const res = await h2Exchange(server.h2Port, {
+			':method': 'POST', ':path': '/__ws/auth', ':authority': `127.0.0.1:${server.h2Port}`,
+			'x-requested-with': 'XMLHttpRequest', 'x-cookie-hop': '1'
+		});
+		expect(res.status).toBe(304);
+		expect(res.headers['content-length']).toBeUndefined();
+		expect(res.headers['set-cookie']).toHaveLength(1);
+		expect(res.headers['set-cookie'][0]).toMatch(/^retained=visible;/);
+	});
+
 	it('writes a hook Response without the headers HTTP/2 does not carry', async () => {
 		const res = await h2Exchange(server.h2Port, {
 			':method': 'POST',
@@ -626,7 +1099,7 @@ describe('the dev plugin over HTTP/2', () => {
 		}
 	});
 
-	it('writes cookies and header values past ASCII as their UTF-8 bytes', async () => {
+	it('encodes Response headers and cookie serializer text as UTF-8', async () => {
 		for (const [lane, status] of [['response', 200], ['implicit', 204]]) {
 			const res = await h2Exchange(server.h2Port, {
 				':method': 'POST',
@@ -677,7 +1150,8 @@ describe('the dev plugin over HTTP/2', () => {
 				':method': 'POST',
 				':path': '/__ws/auth',
 				':authority': `127.0.0.1:${server.h2Port}`,
-				'x-requested-with': 'XMLHttpRequest'
+				'x-requested-with': 'XMLHttpRequest',
+				'x-auth-read-body': '1'
 			});
 			stream.once('error', () => {});
 			stream.once('response', (headers) => {
@@ -709,7 +1183,8 @@ describe('the dev plugin over HTTP/2', () => {
 			':method': 'POST',
 			':path': '/__ws/auth',
 			':authority': `127.0.0.1:${server.h2Port}`,
-			'x-requested-with': 'XMLHttpRequest'
+			'x-requested-with': 'XMLHttpRequest',
+			'x-auth-read-body': '1'
 		}, undefined, 'x'.repeat(4 * 1024 * 1024));
 		expect(res.status).toBe(413);
 	});
@@ -838,16 +1313,16 @@ describe('the dev auth lane\'s body read', () => {
 		expect(calls).toBe(1);
 	});
 
-	it('runs no hook for a body past 64 KiB over HTTP/1.1, declared or not', async () => {
+	it('refuses a declared body past 64 KiB before the hook, and an ignored chunked one as it crosses the budget', async () => {
 		release();
 		const before = calls;
 		expect((await postBody(server.port, 64 * 1024 + 1)).status).toBe(413);
-		expect((await postChunked(server.port, 70 * 1024)).status).toBe(413);
-		await new Promise((resolve) => setTimeout(resolve, 100));
 		expect(calls).toBe(before);
+		expect((await postChunked(server.port, 70 * 1024, false)).status).toBe(413);
+		expect(calls).toBe(before + 1);
 	});
 
-	it('runs no hook for a body past 64 KiB over HTTP/2', async () => {
+	it('refuses an ignored HTTP/2 body as it crosses 64 KiB', async () => {
 		release();
 		const before = calls;
 		const res = await h2Exchange(server.h2Port, {
@@ -857,8 +1332,396 @@ describe('the dev auth lane\'s body read', () => {
 			'x-requested-with': 'XMLHttpRequest'
 		}, undefined, 'x'.repeat(4 * 1024 * 1024));
 		expect(res.status).toBe(413);
+		expect(res.body).toBe('Content Too Large');
 		await new Promise((resolve) => setTimeout(resolve, 100));
-		expect(calls).toBe(before);
+		expect(calls).toBe(before + 1);
+	});
+});
+
+describe('the dev auth body\'s held answer', () => {
+	const runtimeUrl = new URL('../src/runtime/runtime.js', import.meta.url).href;
+
+	/**
+	 * A request that delivers what a case emits on it.
+	 *
+	 * @param {Record<string, string>} [headers]
+	 */
+	const fakeRequest = (headers = {}) => Object.assign(new EventEmitter(), {
+		headers,
+		aborted: false,
+		readableEnded: false,
+		pause() {},
+		resume() {}
+	});
+
+	// The endpoint's 64 KiB cap is under one period's 160 KiB, so the restart
+	// is driven on the reader itself with a larger budget. One period is 10 s
+	// at 16 KiB/s.
+	it('starts a new period once 160 KiB of the rest has come, and drops an answer that cannot close when one falls short', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+			const req = fakeRequest();
+			let closed = 0;
+			const input = authRequestBody(/** @type {any} */ (req), 1024 * 1024, { refuse: () => {}, close: () => { closed++; } });
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(false));
+			expect(waits.size).toBe(1);
+			const first = [...waits][0];
+			req.emit('data', Buffer.alloc(100 * 1024));
+			req.emit('data', Buffer.alloc(60 * 1024 - 1));
+			expect(waits.has(first)).toBe(true);
+			req.emit('data', Buffer.alloc(1));
+			expect(waits.has(first)).toBe(false);
+			expect(waits.size).toBe(1);
+			const second = [...waits][0];
+			req.emit('data', Buffer.alloc(160 * 1024 - 1));
+			expect(waits.has(second)).toBe(true);
+			second.fire();
+			expect(await answer).toBe(null);
+			expect(closed).toBe(1);
+		});
+	});
+
+	it('fails the body for a reader that stops taking chunks, and waits for the rest instead', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
+			const req = fakeRequest();
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => {} });
+			const reader = input.body.getReader();
+			/** @type {boolean | null | undefined} */
+			let decided;
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
+			req.emit('data', Buffer.alloc(64 * 1024));
+			await settleTurn();
+			await expect(reader.read()).rejects.toThrow('Request body not read');
+			expect(decided).toBeUndefined();
+			req.emit('end');
+			expect(await answer).toBe(false);
+		});
+	});
+
+	it('keeps a split body below the 64 KiB queue cap readable for a reader that drains after the answer', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
+			const req = fakeRequest();
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => {} });
+			const reader = input.body.getReader();
+			/** @type {boolean | null | undefined} */
+			let decided;
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
+			const first = Buffer.alloc(32 * 1024, 1);
+			const second = Buffer.alloc(16 * 1024, 2);
+			req.emit('data', first);
+			await settleTurn();
+			expect(decided).toBeUndefined();
+			req.emit('data', second);
+			await settleTurn();
+			req.emit('end');
+			expect(await answer).toBe(false);
+			/** @type {Uint8Array[]} */
+			const chunks = [];
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				chunks.push(value);
+			}
+			expect(Buffer.concat(chunks)).toEqual(Buffer.concat([first, second]));
+		});
+	});
+
+	it('hands every chunk to a reader that keeps up while the answer waits', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
+			const req = fakeRequest();
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => {} });
+			const reader = input.body.getReader();
+			/** @type {number[]} */
+			const got = [];
+			const reading = (async () => {
+				for (;;) {
+					const { done, value } = await reader.read();
+					if (done) return;
+					got.push(value.byteLength);
+				}
+			})();
+			const answer = input.answer(true);
+			req.emit('data', Buffer.alloc(10));
+			await settleTurn();
+			req.emit('data', Buffer.alloc(20));
+			await settleTurn();
+			req.emit('end');
+			expect(await answer).toBe(false);
+			await reading;
+			expect(got).toEqual([10, 20]);
+		});
+	});
+
+	it('waits for the rest of a body of undeclared length behind an answer that can carry the close', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+			const req = fakeRequest();
+			let closed = 0;
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => { closed++; } });
+			req.emit('data', Buffer.alloc(10));
+			/** @type {boolean | null | undefined} */
+			let decided;
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
+			await settleTurn();
+			expect(decided).toBeUndefined();
+			req.emit('data', Buffer.alloc(10));
+			req.emit('end');
+			expect(await answer).toBe(false);
+			// The wait was cleared, never fired.
+			expect(waits.size).toBe(0);
+			expect(closed).toBe(0);
+		});
+	});
+
+	it('waits for the rest of a declared body behind an answer that can carry the close', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
+			const req = fakeRequest();
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => {} });
+			/** @type {boolean | null | undefined} */
+			let decided;
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
+			await settleTurn();
+			expect(decided).toBeUndefined();
+			req.emit('end');
+			expect(await answer).toBe(false);
+		});
+	});
+
+	it('waits for the rest once a reader holding an undeclared body cancels it', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+			const req = fakeRequest();
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => {} });
+			const reader = input.body.getReader();
+			/** @type {boolean | null | undefined} */
+			let decided;
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
+			await settleTurn();
+			expect(decided).toBeUndefined();
+			await reader.cancel();
+			await settleTurn();
+			expect(decided).toBeUndefined();
+			req.emit('end');
+			expect(await answer).toBe(false);
+			expect(waits.size).toBe(0);
+		});
+	});
+
+	// The rest of a body nothing uses any more is discarded up to the drain
+	// allowance past what had arrived when its answer was decided, as
+	// production discards it. The endpoint's own cap is far below that, so a
+	// larger budget drives it here.
+	it.each([
+		['declared past the allowance', { 'content-length': String(20 * 1024 * 1024) }, () => {}],
+		['of undeclared length that runs past it', {}, (/** @type {any} */ req) => { req.emit('data', Buffer.alloc(8 * 1024 * 1024 + 1)); }]
+	])('closes behind the answer to an ignored body %s, after the read in progress', async (_case, headers, more) => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
+			const req = fakeRequest(headers);
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024 * 1024, { refuse: () => {}, close: () => {} });
+			req.emit('data', Buffer.alloc(10));
+			/** @type {boolean | null | undefined} */
+			let decided;
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
+			more(req);
+			await Promise.resolve();
+			expect(decided).toBeUndefined();
+			expect(await answer).toBe(true);
+		});
+	});
+
+	it('waits for an ignored body declared within the allowance past what has arrived', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
+			const req = fakeRequest({ 'content-length': String(4 * 1024 * 1024 + 8 * 1024 * 1024) });
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024 * 1024, { refuse: () => {}, close: () => {} });
+			req.emit('data', Buffer.alloc(4 * 1024 * 1024));
+			/** @type {boolean | null | undefined} */
+			let decided;
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true)).then((close) => (decided = close));
+			req.emit('data', Buffer.alloc(8 * 1024 * 1024));
+			await settleTurn();
+			expect(decided).toBeUndefined();
+			req.emit('end');
+			expect(await answer).toBe(false);
+		});
+	});
+
+	// Past the cap the answer the hook holds is dropped, and the 413 waits for
+	// the rest, read and discarded, as production's does.
+	it('writes the 413 of a body past the cap once the rest has arrived', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+			const req = fakeRequest();
+			/** @type {boolean[]} */
+			const refused = [];
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: (close) => { refused.push(close); }, close: () => {} });
+			const answer = input.answer(true);
+			req.emit('data', Buffer.alloc(64 * 1024 + 1));
+			expect(await answer).toBe(null);
+			expect(input.refused).toBe(true);
+			req.emit('data', Buffer.alloc(1024 * 1024));
+			expect(refused).toEqual([]);
+			req.emit('end');
+			expect(refused).toEqual([false]);
+			expect(waits.size).toBe(0);
+		});
+	});
+
+	it('writes the 413 with the close once the rest runs past the drain allowance', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
+			const req = fakeRequest();
+			/** @type {boolean[]} */
+			const refused = [];
+			authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: (close) => { refused.push(close); }, close: () => {} });
+			req.emit('data', Buffer.alloc(64 * 1024 + 1));
+			req.emit('data', Buffer.alloc(8 * 1024 * 1024 - 1));
+			expect(refused).toEqual([]);
+			req.emit('data', Buffer.alloc(1));
+			expect(refused).toEqual([true]);
+			req.emit('end');
+			expect(refused).toEqual([true]);
+		});
+	});
+
+	it('drops the connection without the 413 once the rest of a refused body stops coming', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+			const req = fakeRequest();
+			/** @type {boolean[]} */
+			const refused = [];
+			let closed = 0;
+			authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: (close) => { refused.push(close); }, close: () => { closed++; } });
+			req.emit('data', Buffer.alloc(64 * 1024 + 1));
+			expect(waits.size).toBe(1);
+			[...waits][0].fire();
+			expect(closed).toBe(1);
+			req.emit('end');
+			expect(refused).toEqual([]);
+		});
+	});
+
+	it('gives the same decision when asked again, and none for a second answer behind a held one', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async () => {
+			const complete = fakeRequest();
+			const done = authRequestBody(/** @type {any} */ (complete), 64 * 1024, { refuse: () => {}, close: () => {} });
+			complete.emit('end');
+			expect(done.answer(true)).toBe(false);
+			expect(done.answer(true)).toBe(false);
+
+			const req = fakeRequest();
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => {} });
+			const held = input.answer(false);
+			expect(await input.answer(true)).toBe(null);
+			req.emit('end');
+			expect(await held).toBe(false);
+			expect(input.answer(true)).toBe(false);
+		});
+	});
+
+	it('answers with the close once the rest falls short, when the answer can carry it', async () => {
+		await withHeldTimers(runtimeUrl, WAIT_LIMIT_MS, async (waits) => {
+			const req = fakeRequest();
+			let closed = 0;
+			const input = authRequestBody(/** @type {any} */ (req), 64 * 1024, { refuse: () => {}, close: () => { closed++; } });
+			const answer = /** @type {Promise<boolean | null>} */ (input.answer(true));
+			req.emit('data', Buffer.alloc(10));
+			expect(waits.size).toBe(1);
+			[...waits][0].fire();
+			expect(await answer).toBe(true);
+			expect(closed).toBe(0);
+		});
+	});
+});
+
+describe('the dev auth request stream', () => {
+	/** @type {Awaited<ReturnType<typeof bootViteDev>>} */
+	let server;
+	/** @type {() => void} */
+	let entered;
+	beforeAll(async () => {
+		server = await bootWithoutOrigin({
+			h2: true,
+			handler: {
+				async authenticate({ request, headers }) {
+					if (headers['x-auth-read-body'] !== '1') return undefined;
+					entered?.();
+					const bytes = await request.arrayBuffer();
+					return new Response(null, { status: 204, headers: { 'x-body-length': String(bytes.byteLength) } });
+				}
+			}
+		});
+	});
+	afterAll(async () => { await server?.close(); });
+
+	it.each(['proxy', 'native error'])('contains a %s rejection whose prototype cannot be inspected', async (kind) => {
+		let fail = true;
+		const hostile = new Proxy({}, { getPrototypeOf() { throw new Error('prototype unavailable'); } });
+		const rejection = kind === 'native error' ? Object.setPrototypeOf(new Error('hook failed'), hostile) : hostile;
+		const isolated = await bootWithoutOrigin({ handler: {
+			authenticate() { if (fail) throw rejection; return undefined; }
+		} });
+		try {
+			expect((await postChunked(isolated.port, 0, false)).status).toBe(500);
+			fail = false;
+			expect((await postChunked(isolated.port, 0, false)).status).toBe(204);
+		} finally { await isolated.close(); }
+	});
+
+	it('contains a disconnect during an HTTP/1.1 body read and keeps serving', async () => {
+		const reading = new Promise((resolve) => { entered = () => resolve(undefined); });
+		const req = httpRequest({
+			host: '127.0.0.1', port: server.port, path: '/__ws/auth', method: 'POST',
+			headers: { 'content-length': '1024', 'x-requested-with': 'XMLHttpRequest', 'x-auth-read-body': '1' }
+		});
+		req.on('error', () => {});
+		req.write('partial');
+		await reading;
+		req.destroy();
+		const next = await postChunked(server.port, 1024);
+		expect(next.status).toBe(204);
+		expect(next.headers['x-body-length']).toBe('1024');
+	});
+
+	it('contains an HTTP/2 reset during a body read and keeps serving', async () => {
+		const reading = new Promise((resolve) => { entered = () => resolve(undefined); });
+		const session = http2Connect(`http://127.0.0.1:${server.h2Port}`);
+		session.on('error', () => {});
+		const stream = session.request({
+			':method': 'POST', ':path': '/__ws/auth',
+			'x-requested-with': 'XMLHttpRequest', 'x-auth-read-body': '1'
+		});
+		stream.on('error', () => {});
+		try {
+			stream.write('partial');
+			await reading;
+			const closed = new Promise((resolve) => stream.once('close', resolve));
+			stream.close(http2Constants.NGHTTP2_CANCEL);
+			await closed;
+		} finally { session.destroy(); }
+		const next = await h2Exchange(server.h2Port, {
+			':method': 'POST', ':path': '/__ws/auth',
+			'x-requested-with': 'XMLHttpRequest', 'x-auth-read-body': '1'
+		}, undefined, 'next-body');
+		expect(next.status).toBe(204);
+		expect(next.headers['x-body-length']).toBe('9');
+	});
+
+	it('holds the answer to an ignored HTTP/2 body until its declared length has arrived', async () => {
+		// The seam goes in before the request, whose wait it has to hold.
+		await withHeldTimers(new URL('../src/runtime/runtime.js', import.meta.url).href, WAIT_LIMIT_MS, async (waits) => {
+			const before = new Set(waits);
+			const session = http2Connect(`http://127.0.0.1:${server.h2Port}`);
+			session.on('error', () => {});
+			const stream = session.request({
+				':method': 'POST', ':path': '/__ws/auth',
+				'x-requested-with': 'XMLHttpRequest', 'content-length': String(64 * 1024)
+			});
+			stream.on('error', () => {});
+			try {
+				let answered = false;
+				const response = new Promise((resolve) => stream.once('response', (headers) => { answered = true; resolve(headers); }));
+				stream.write('partial');
+				await until(() => [...waits].some((t) => !before.has(t)));
+				await settleTurn();
+				expect(answered).toBe(false);
+				stream.end('x'.repeat(64 * 1024 - 'partial'.length));
+				expect((await response)[':status']).toBe(204);
+			} finally { session.destroy(); }
+		});
 	});
 });
 
@@ -938,12 +1801,14 @@ function sendTls(port, headers, ca) {
 		expect((await sendTls(server.port, { origin: `http://${authority}`, 'x-auth-echo': '1' }, ca)).status).toBe(403);
 	});
 
-	it('drops a hook Response\'s connection headers over HTTP/1.1 on TLS', async () => {
+	it('strips a hook Response\'s connection headers over HTTP/1.1 on TLS', async () => {
 		const res = await sendTls(server.port, { 'x-requested-with': 'XMLHttpRequest', 'x-connection-headers': '1' }, ca);
 		expect(res.status).toBe(200);
 		expect(res.body).toBe('kept');
+		expect(res.headers.connection).not.toBe(CONNECTION_HEADERS.connection);
+		expect(res.headers['keep-alive']).not.toBe(CONNECTION_HEADERS['keep-alive']);
 		for (const name of NONFRAMING_CONNECTION_HEADERS) {
-			expect(res.headers[name], name).not.toBe(CONNECTION_HEADERS[name]);
+			expect(res.headers[name], name).toBeUndefined();
 		}
 	});
 

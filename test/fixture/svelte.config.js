@@ -26,6 +26,7 @@ export default {
 	kit: isConsolidated ? {} : {
 		adapter: adapter({
 			out: variant.out,
+			bodyLimits: variant.bodyLimits,
 			healthCheckPath: variant.healthCheckPath,
 			readinessCheckPath: variant.readinessCheckPath,
 			tracing: variant.tracing,

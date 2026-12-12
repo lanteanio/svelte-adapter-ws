@@ -110,7 +110,7 @@ import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
 import { sendControl, CONTROL_GONE } from './control-egress.js';
 import { authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from '../utils/resume-authorization.js';
 import { wsDebug, origin as pinnedOrigin, get_origin, isTrustedProxyPeer, host_header, protocol_header, port_header, address_header, bodyLimitFor, is_tls, resolveClientIp, resolveTransportAddress, armCloseHookAccounting } from './config.js';
-import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
+import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, settleEscapedRequest, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
 import { invalidRequestTarget } from '../utils/request-target.js';
 import { discardResponseBody, readResponseBytes } from './response-body.js';
@@ -3000,7 +3000,9 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 			'network.protocol.name': 'http'
 		}
 	}, authenticate) : authenticate(null);
-	void result.catch(() => res.destroy()).finally(() => closeRequestSignal(controller));
+	const done = () => closeRequestSignal(controller);
+	const escaped = (error) => settleEscapedRequest(res, state, 'authenticate.request-escaped', error, done);
+	void result.then(done, escaped);
 	return true;
 }
 

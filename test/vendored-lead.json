@@ -100,7 +100,7 @@
 		"test/fixtures/kit3/src/shared.js": "1925f07",
 		"test/fixtures/kit3/src/socket.js": "1925f07",
 		"test/fixtures/kit3/vite.config.js": "1925f07",
-		"test/helpers/vite-dev.js": "c384a1c",
+		"test/helpers/vite-dev.js": "3781a4bd",
 		"test/vite-upgrade-lifetime.test.js": "c384a1c",
 		"test/fixture/src/hooks.ws.wire-stats.js": "8d9f1fc",
 		"test/wire-broadcast-stats-real.test.js": "8d9f1fc",
@@ -221,7 +221,7 @@
 		"test/smooth-authority.test.js": "58b5fde8ecd9",
 		"test/smooth-drain-types.test.js": "0de56868a1fe",
 		"test/host-header-real.test.js": "a880b556",
-		"test/vite-origin-parity.test.js": "a880b556",
+		"test/vite-origin-parity.test.js": "9ce89180",
 		"test/helpers/vite-env-prefix-runner.js": "a880b556",
 		"test/fixture/vite.config.js": "a880b556",
 		"src/plugins/_shared/value-kind.js": "7d77f790",
@@ -385,7 +385,7 @@
 		"test/shared-fanout.test.js": "1a3177b6",
 		"test/shared-wire-id.test.js": "7ceb53c7",
 		"src/runtime/handler/response-body.js": "49311b74",
-		"src/vite-dev-host.js": "7b47e2f53e65",
+		"src/vite-dev-host.js": "9ce89180",
 		"src/static-scan.js": "0cc2c3a270ac",
 		"src/runtime/utils/body-limits.js": "ae208b3c",
 		"src/runtime/utils/response-headers.js": "961fd5eb",
@@ -457,6 +457,10 @@
 		"src/plugins/smooth/clock.js": "7ceb53c7",
 		"test/smooth-clock.test.js": "7ceb53c7",
 		"test/ws-auth-origin.test.js": "ccc25307",
-		"test/trusted-proxies-headers.test.js": "ccc25307"
+		"test/trusted-proxies-headers.test.js": "ccc25307",
+		"src/vite-request-body.js": "5f1088d7",
+		"test/vite-dev-request-shape.test.js": "5f1088d7",
+		"test/fixture/src/hooks.ws.body-budget.js": "65f7aceb",
+		"test/cluster-posture-timer-unref.test.js": "5e38d949"
 	}
 }

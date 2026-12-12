@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `plugins/revocation` for worker-local identity revocation, metric profiles on
   `observability` and access to the package manifest through `package.json`.
 
+- The adapter option `bodyLimits` lowers upload budgets by path, prefix and
+  HTTP method. The authentication endpoint also respects `BODY_SIZE_LIMIT`
+  when it is below 64 KiB.
+
 - Plugin sockets expose `getUserData()` and the full socket API. Sockets
   accept buffer views, return themselves from `cork`, expose the TCP peer
   port and support pings and bounded fragmented messages.
@@ -612,6 +616,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CRDT admission validates a new item's parent against its anchors before
   applying the update. Pending edits and deletes count against the document
   budget without cloning the document for each small edit.
+
+- Under Vite, authentication and upgrade hooks enforce the configured
+  development Host policy before accepting unpinned same-origin requests.
+  Non-GET upgrades receive 405. A failed message dispatch reports
+  `ws.message-work.failed` and closes the affected socket with code 1011.
+- Vite authentication streams request bodies to the hook and bounds unread
+  uploads. Disconnected clients cancel pending response reads in development
+  and on the test server's admin route. Production records escaped request
+  failures in `platform.assertions` after releasing the request.
 
 - SSR, admin and auth enforce route-specific request body budgets, including
   chunked uploads the handler leaves unread. Response writers strip

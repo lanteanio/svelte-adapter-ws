@@ -8,6 +8,8 @@ import { isNativeError } from 'node:util/types';
 import { webSocketKeyByteLength } from './header-values.js';
 import { clearTimer, setImmediateTimer, setTimer } from '../runtime.js';
 import { httpReadHeld, releaseHttpReadIfFull, endParserRefusal, httpCallbackCheckpoint } from './read-turn.js';
+import { assert } from '../utils/assertions.js';
+import { diagnosticError } from '../diagnostic.js';
 import { framingRefusal } from '../utils/request-headers.js';
 
 // The methods this adapter can deliver to a route. Node's parser only accepts
@@ -18,6 +20,34 @@ import { framingRefusal } from '../utils/request-headers.js';
 // application route, so they are refused at the edge with the status the RFC
 // requires.
 const payloadTooLargeErrors = new WeakSet();
+
+/** A rejection past the handler's own error response is an adapter defect.
+ * Release the request before reporting it, including when assertions throw.
+ * @param {import('node:http').ServerResponse} res
+ * @param {{ aborted: boolean }} state
+ * @param {string} category
+ * @param {unknown} error
+ * @param {() => void} done
+ */
+export function settleEscapedRequest(res, state, category, error, done) {
+	if (!state.aborted) {
+		try { res.destroy(); } catch { /* the response already ended */ }
+	}
+	done();
+	assert(false, category, { error: diagnosticError(error) });
+}
+
+export const DRAIN_ALLOWANCE = 8 * 1024 * 1024;
+
+/** @param {number} budget */
+export function drainLimit(budget) {
+	return (Number.isFinite(budget) ? budget : 0) + DRAIN_ALLOWANCE;
+}
+
+/** @param {Record<string, string>} headers */
+export function declaresBody(headers) {
+	return headers['transfer-encoding'] !== undefined || parseInt(headers['content-length'], 10) > 0;
+}
 
 export class PayloadTooLargeError extends Error {
 	constructor() {
@@ -216,10 +246,8 @@ export function stageHeaders(res, entries) {
  */
 export function bodylessLength(status, declaredLength, headOnly) {
 	if (status === 204) return null;
-	if (status === 205) return 0;
 	if (status === 304 || headOnly) {
-		if (!declaredLength || !/^\d+$/.test(declaredLength)) return null;
-		const length = Number(declaredLength);
+		const length = declaredLength ? parseInt(declaredLength, 10) : NaN;
 		return Number.isSafeInteger(length) && length >= 0 ? length : null;
 	}
 	return 0;

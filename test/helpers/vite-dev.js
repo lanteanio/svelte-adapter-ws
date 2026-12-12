@@ -24,10 +24,20 @@
 
 import { createServer } from 'vite';
 import { createServer as createH2Server } from 'node:http2';
+import { builtinModules, isBuiltin } from 'node:module';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import uws from '../../src/vite.js';
+
+// Rolldown's native resolver does not recognize a RegExp from Vitest's
+// vmForks realm. Give the fixture the string names this Node release lists,
+// including node: imports of modules that also have a bare name.
+// Node 22 omits prefix-only built-ins from builtinModules.
+export const nodeBuiltins = [...new Set([
+	...builtinModules.flatMap(id => id.startsWith('node:') ? [id] : [id, 'node:' + id]),
+	...['node:test', 'node:test/reporters', 'node:sqlite', 'node:sea'].filter(isBuiltin)
+])];
 
 /** A status nothing in the plugin answers. */
 export const APP_STATUS = 299;
@@ -39,14 +49,18 @@ export const APP_STATUS = 299;
  * @param {{
  *   pluginOptions?: Record<string, unknown>,
  *   handler?: Record<string, Function>,
+ *   preserveHandler?: boolean,
  *   ready?: Promise<unknown>,
+ *   allowedHosts?: true | string[],
  *   h2?: boolean,
  *   cors?: import('vite').CorsOptions | boolean,
  *   tls?: { key: string, cert: string },
- *   adapter?: Record<string, unknown>
+ *   adapter?: Record<string, unknown>,
+ *   host?: string,
+ *   app?: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void
  * }} [options]
  */
-export async function bootViteDev({ pluginOptions = {}, handler = {}, ready, h2 = false, tls, cors, adapter } = {}) {
+export async function bootViteDev({ pluginOptions = {}, handler = {}, preserveHandler = false, ready, allowedHosts = true, h2 = false, tls, cors, adapter, host = '127.0.0.1', app } = {}) {
 	// An empty root keeps Vite's static and public-dir middlewares from serving
 	// anything in this repository at the paths the suites probe.
 	const root = mkdtempSync(join(tmpdir(), 'uws-vite-dev-'));
@@ -71,13 +85,14 @@ export async function bootViteDev({ pluginOptions = {}, handler = {}, ready, h2 
 			logLevel: 'silent',
 			clearScreen: false,
 			appType: 'custom',
+			environments: { ssr: { resolve: { builtins: nodeBuiltins } } },
 			optimizeDeps: { noDiscovery: true, include: [] },
-			server: { host: '127.0.0.1', allowedHosts: true, watch: null, hmr: false, ws: false, https: tls, cors },
+			server: { host: '127.0.0.1', allowedHosts, watch: null, hmr: false, ws: false, https: tls, cors },
 			plugins: [
-				handlerModule(handler, ready),
+				handlerModule(handler, ready, preserveHandler),
 				...(adapter === undefined ? [] : [kitConfig(adapter)]),
 				adapterPlugin,
-				appStandIn()
+				appStandIn(app)
 			]
 		});
 		// Not `server.listen()`, which reads port 0 as unset and walks up from
@@ -86,7 +101,7 @@ export async function bootViteDev({ pluginOptions = {}, handler = {}, ready, h2 
 		const httpServer = server.httpServer;
 		await new Promise((resolve, reject) => {
 			httpServer.once('error', reject);
-			httpServer.listen(0, '127.0.0.1', () => {
+			httpServer.listen(0, host, () => {
 				httpServer.off('error', reject);
 				resolve(undefined);
 			});
@@ -103,10 +118,7 @@ export async function bootViteDev({ pluginOptions = {}, handler = {}, ready, h2 
 			await new Promise((resolve) => h2Server.listen(0, '127.0.0.1', () => resolve(undefined)));
 			h2Port = /** @type {import('node:net').AddressInfo} */ (h2Server.address()).port;
 		}
-		return {
-			port, h2Port, httpServer, close,
-			reloadHandler() { adapterPlugin.handleHotUpdate({ server }); }
-		};
+		return { port, h2Port, httpServer, close, reloadHandler() { adapterPlugin.handleHotUpdate({ server }); } };
 	} catch (err) {
 		await close();
 		throw err;
@@ -116,9 +128,10 @@ export async function bootViteDev({ pluginOptions = {}, handler = {}, ready, h2 
 /**
  * @param {Record<string, Function>} handler
  * @param {Promise<unknown> | undefined} ready
+ * @param {boolean} preserveHandler
  * @returns {import('vite').Plugin}
  */
-function handlerModule(handler, ready) {
+function handlerModule(handler, ready, preserveHandler) {
 	return {
 		name: 'test-handler-module',
 		enforce: 'pre',
@@ -127,29 +140,39 @@ function handlerModule(handler, ready) {
 			handler(server) {
 				server.ssrLoadModule = async () => {
 					await ready;
-					return { ...handler };
+					return preserveHandler ? handler : { ...handler };
 				};
 			}
 		}
 	};
 }
 
+/**
+ * The SvelteKit config as Kit's plugin API exposes it, naming `adapter`.
+ *
+ * @param {Record<string, unknown>} adapter
+ * @returns {import('vite').Plugin}
+ */
 function kitConfig(adapter) {
 	return { name: 'test-kit-config', api: { options: { kit: { adapter } } } };
 }
 
-/** @returns {import('vite').Plugin} */
-function appStandIn() {
+/**
+ * @param {((req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void) | undefined} app
+ *   answers in place of the stand-in, from the same position in the stack
+ * @returns {import('vite').Plugin}
+ */
+function appStandIn(app) {
 	return {
 		name: 'test-app-stand-in',
 		configureServer(server) {
 			return () => {
-				server.middlewares.use((req, res) => {
+				server.middlewares.use(app ?? ((req, res) => {
 					req.resume();
 					res.statusCode = APP_STATUS;
 					res.setHeader('content-type', 'text/plain');
 					res.end('app');
-				});
+				}));
 			};
 		}
 	};
