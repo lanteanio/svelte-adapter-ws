@@ -576,6 +576,12 @@
 			"ranges": [
 				[37, 37, 65, 89]
 			]
+		},
+		"test/stateless-lazy-envelope-real.test.js": {
+			"rev": "86c62ec3",
+			"ranges": [
+				[114, 174, 113, 173]
+			]
 		}
 	}
 }
