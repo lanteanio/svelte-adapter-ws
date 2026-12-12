@@ -122,6 +122,38 @@ describe('SvelteKit 3 development server', () => {
 		expect(dev.captured.platform.metrics).toBe(dev.registry);
 	});
 
+	it('keeps an observer check on its starting handlers while a prefix gate awaits a reload', async () => {
+		const { registerPrefixSubscribeGate, WS_SUBSCRIPTIONS, WS_PLATFORM } = await import('../src/runtime/utils/ws-symbols.js');
+		const dev = await bootDev(kit3Plugins({}));
+		await vi.waitFor(() => expect(dev.captured.platform).toBeTruthy());
+		const platform = dev.captured.platform;
+		const topic = '@reload/room';
+		const data = { [WS_SUBSCRIPTIONS]: new Set([topic]), [WS_PLATFORM]: platform };
+		const ws = { getUserData: () => data };
+		const ready = Promise.withResolvers();
+		const check = () => platform.checkSubscribe(ws, topic, { requireGrant: true });
+		const subscribe = vi.fn(() => false);
+		dev.viteServer.environments.ssr.runner.import = async () => ({
+			init() { ready.resolve(); }, message() {}, subscribe
+		});
+		const gate = vi.fn(async () => {
+			await ready.promise;
+			return true;
+		});
+		registerPrefixSubscribeGate('@reload/', gate);
+		try {
+			const pending = check();
+			expect(gate).toHaveBeenCalledOnce();
+			dev.plugin.handleHotUpdate({ server: dev.viteServer });
+			expect(await pending).toBeNull();
+			expect(subscribe).not.toHaveBeenCalled();
+			expect(await check()).toBe('FORBIDDEN');
+			expect(subscribe).toHaveBeenCalledWith(ws, topic, { platform, wireTopic: topic, authorizationOnly: true });
+		} finally {
+			globalThis[Symbol.for('adapter-uws.prefix-subscribe-gates')].delete('@reload/');
+		}
+	});
+
 	it('reloads the handler through the runner on a hot update', async () => {
 		const dev = await bootDev(kit3Plugins({}));
 		const before = dev.runnerImports.length;

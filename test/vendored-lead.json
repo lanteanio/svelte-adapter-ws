@@ -475,7 +475,7 @@
 		"test/ssr-compression-etag.test.js": "1adc5db1",
 		"test/forward-extensibility.test.js": "7ceb53c7",
 		"src/runtime/utils/caps.js": "7ceb53c7",
-		"src/vite.js": "77737b74",
+		"src/vite.js": "bcc16be0",
 		"src/server-module.js": "1e1d8e13",
 		"src/runtime/utils/html-parser.js": "1e1d8e13",
 		"src/runtime/utils/waiting-room-template.js": "1e1d8e13",
@@ -514,6 +514,16 @@
 		"test/static-validator-reads.test.js": "37843227"
 	},
 	"fileSections": {
+		"src/vite.js": {
+			"rev": "77737b74",
+			"unindent": [[2182, 2223]],
+			"ranges": [
+				[1, 26, 1, 18],
+				[27, 2182, 19, 1631],
+				[2223, 2595, 1671, 1967],
+				[2691, 6383, 2048, 4231]
+			]
+		},
 		"src/plugins/smooth/codec.js": {
 			"rev": "86c62ec3",
 			"ranges": [

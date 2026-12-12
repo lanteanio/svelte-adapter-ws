@@ -82,6 +82,15 @@ export function readLeadAtPin(leadRelativePaths) {
 		// line numbers in the two pinned blobs. Later edits cannot shift
 		// the coordinates of earlier ones.
 		const lines = base.split('\n');
+		// The development plugin builds its platform one level shallower.
+		// Preserve every token in the shared method while moving the block.
+		for (const [first, end] of LEAD.fileSections[request].unindent ?? []) {
+			if (first < 1 || first >= end || end > lines.length) throw new Error('Invalid indentation range for ' + request);
+			for (let i = first - 1; i < end - 1; i++) {
+				if (!lines[i].startsWith('\t')) throw new Error('Expected an indented block in ' + request);
+				lines[i] = lines[i].slice(1);
+			}
+		}
 		const donor = source.split('\n');
 		let limit = lines.length;
 		for (const [first, end, from, to] of [...LEAD.fileSections[request].ranges].reverse()) {

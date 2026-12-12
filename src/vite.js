@@ -12,7 +12,7 @@ import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { REPLAY_GENERATION_CAP, withEnvelopeEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from './runtime/replay-generation.js';
 import { BATCH_HOIST_CAP, wrapHoistedBatchEnvelope, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
-import { isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
@@ -1735,7 +1735,7 @@ export default function uws(options = {}) {
 			// kick racing a server-side join must cancel it, not install the
 			// grant a moment after `unsubscribe` answered "nothing to revoke".
 			const tokenS = beginPendingSubscribe(ud, topic, subs.has(topic));
-			const denial = await runUserSubscribeGateV(ws, topic, 'platform');
+			const denial = await runUserSubscribeGateV(ws, topic, userHandlers, 'platform');
 			// A closed socket is a counted abort on the programmatic path.
 			if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
 				settlePendingSubscribe(ud, topic, tokenS);
@@ -1780,6 +1780,7 @@ export default function uws(options = {}) {
 		// `opts`, not `options`: the plugin-wide `options` is in scope here, and
 		// shadowing it invites a future config read from the caller's object.
 		async checkSubscribe(ws, topic, opts) {
+			const handlers = userHandlers;
 			// Pure gate: consult the user's hook chain without subscribing.
 			// Same precedence as production (subscribeBatch first, falls
 			// back to subscribe). No state mutation, no cap check.
@@ -1797,7 +1798,7 @@ export default function uws(options = {}) {
 			const requireGrant = Boolean(opts && opts.requireGrant);
 			let observerRequiresMembership = false;
 			if (requireGrant) {
-				observerRequiresMembership = requiresObserverMembership(userHandlers.subscribe, userHandlers.subscribeBatch);
+				observerRequiresMembership = requiresObserverMembership(handlers.subscribe, handlers.subscribeBatch);
 				let granted;
 				try { const ud = ws.getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
 				catch { return 'FORBIDDEN'; }
@@ -1805,7 +1806,7 @@ export default function uws(options = {}) {
 					return 'FORBIDDEN';
 				}
 			}
-			const denial = await runUserSubscribeGateV(ws, topic, requireGrant ? 'observer' : 'check');
+			const denial = await runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check');
 			if (denial !== null) return denial;
 			if (requireGrant) {
 				// Re-read after the async hook: a grant revoked inside that await must
@@ -2083,19 +2084,20 @@ export default function uws(options = {}) {
 	/**
 	 * @param {object} wrapped
 	 * @param {string} topic
+	 * @param {any} [handlers]
 	 * @param {string} [wireTopic]
 	 * @param {true} [authorizationOnly]
 	 * @returns {Promise<string | null>}
 	 */
-	async function runSubscribeHookV(wrapped, topic, wireTopic = topic, authorizationOnly) {
-		if (!userHandlers.subscribe) return null;
+	async function runSubscribeHookV(wrapped, topic, handlers = userHandlers, wireTopic = topic, authorizationOnly) {
+		if (!handlers.subscribe) return null;
 		try {
-			const result = await userHandlers.subscribe(wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
+			const result = await handlers.subscribe(wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
 			if (result === false) return 'FORBIDDEN';
 			if (typeof result === 'string') return result;
 			return null;
 		} catch (err) {
-			console.error('[svelte-adapter-ws/runtime.websocket] subscribe hook threw:', err);
+			reportSubscribeHookErrorV(err);
 			return 'INTERNAL_ERROR';
 		}
 	}
@@ -2103,15 +2105,16 @@ export default function uws(options = {}) {
 	/**
 	 * @param {object} wrapped
 	 * @param {string[]} topics
+	 * @param {any} [handlers]
 	 * @param {string[]} [wireTopics]
 	 * @param {true} [authorizationOnly]
 	 * @returns {Promise<Record<string, string> | null>}
 	 */
-	async function runSubscribeBatchHookV(wrapped, topics, wireTopics, authorizationOnly) {
-		if (!userHandlers.subscribeBatch) return null;
+	async function runSubscribeBatchHookV(wrapped, topics, handlers = userHandlers, wireTopics, authorizationOnly) {
+		if (!handlers.subscribeBatch) return null;
 		let result;
 		try {
-			result = await userHandlers.subscribeBatch(wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
+			result = await handlers.subscribeBatch(wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
 		} catch (err) {
 			console.error('[svelte-adapter-ws/runtime.websocket] subscribeBatch hook threw:', err);
 			/** @type {Record<string, string>} */
@@ -2154,16 +2157,16 @@ export default function uws(options = {}) {
 	}
 
 	/**
-	 * Run any registered prefix subscribe gate first, then the user's
-	 * subscribe-hook chain for a single topic, mirroring production:
-	 * subscribeBatch wins if exported, else fall back to subscribe.
+	 * Run the user's subscribe-hook chain for a single topic, mirroring
+	 * production: subscribeBatch wins if exported, else fall back to
+	 * subscribe. Used by platform.subscribe, platform.checkSubscribe, and
+	 * the wire-level single-subscribe path.
 	 *
 	 * @param {object} wrapped
 	 * @param {string} topic
-	 * @param {'wire' | 'wire-batch' | 'platform' | 'check' | 'observer'} [lane]
 	 * @returns {Promise<string | null>}
 	 */
-	async function runUserSubscribeGateV(wrapped, topic, lane = 'wire') {
+	async function runUserSubscribeGateV(wrapped, topic, handlers = userHandlers, lane = 'wire') {
 		let hookTopic = topic;
 		if (hasMatchingPrefixSubscribeGate(topic)) {
 			const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS_V;
@@ -2173,11 +2176,11 @@ export default function uws(options = {}) {
 			hookTopic = prefixResult.topic;
 		}
 		const authorizationOnly = lane === 'observer' ? true : undefined;
-		const batchDenials = await runSubscribeBatchHookV(wrapped, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);
+		const batchDenials = await runSubscribeBatchHookV(wrapped, [hookTopic], handlers, hookTopic === topic ? undefined : [topic], authorizationOnly);
 		if (batchDenials !== null) {
 			return batchDenials[hookTopic] ?? null;
 		}
-		return await runSubscribeHookV(wrapped, hookTopic, topic, authorizationOnly);
+		return await runSubscribeHookV(wrapped, hookTopic, handlers, topic, authorizationOnly);
 	}
 
 	/**
@@ -3677,7 +3680,7 @@ export default function uws(options = {}) {
 									return;
 								}
 								const pendingTokenV = beginPendingSubscribe(pendingUdV, msg.topic, subs.has(msg.topic));
-								const denial = await runUserSubscribeGateV(wrapped, msg.topic, 'wire');
+								const denial = await runUserSubscribeGateV(wrapped, msg.topic, userHandlers, 'wire');
 								if (denial !== null) {
 									// The hook denied, but it may have installed tracked membership
 									// (a plugin join) before deciding, and a revocation may have tombstoned
@@ -3991,13 +3994,13 @@ export default function uws(options = {}) {
 									}
 								}
 								const batchDenials = hookTopics.length > 0
-									? await runSubscribeBatchHookV(wrapped, hookTopics, hookWireTopics)
+									? await runSubscribeBatchHookV(wrapped, hookTopics, userHandlers, hookWireTopics)
 									: null;
 								const perTopicDenials = batchDenials === null && userHandlers.subscribe
 									? await Promise.all(valid.map((t, i) =>
 										(authzDeniedV !== null && authzDeniedV[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 											? null
-											: runSubscribeHookV(wrapped, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)))
+											: runSubscribeHookV(wrapped, prefixGateResults !== null ? prefixGateResults[i].topic : t, userHandlers, t)))
 									: null;
 								const udSubs = /** @type {any} */ (ws).__userData?.[WS_SUBSCRIPTIONS];
 								assert(udSubs instanceof Set, 'subs.shape-batch', null);
