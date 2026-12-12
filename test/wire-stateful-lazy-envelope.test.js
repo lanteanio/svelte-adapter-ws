@@ -129,6 +129,30 @@ for (const surface of ['production', 'testing']) {
 			await expect.poll(() => connections.size).toBe(0);
 		}
 
+		it('frames compact acknowledgements and a JSON fallback in sequence with and without epochs', async () => {
+			const topic = 'smooth-ack-' + ++serial;
+			const peer = await connect([topic], [SMOOTH_CAPABILITY, REPLAY_GENERATION_CAP]);
+			const wire = createSmoothWireCodec();
+			let deep = 1;
+			for (let i = 0; i < 66; i++) deep = [deep];
+			const states = [null, 42, [1, 'ok'], deep, { x: 1, y: 2, hp: 100 }];
+			const dict = new SmoothDecodeDict();
+			try {
+				for (const seq of [false, true]) {
+					const start = peer.binaryFrames.length;
+					const sent = states.map((state, index) => ({ id: start + index + 1, t: 10 + start + index, state }));
+					for (const data of sent) platform.publishWire(topic, 'ack', data, wire, { seq });
+					await barrier(peer);
+					const received = peer.binaryFrames.slice(start);
+					expect(received.map(frame => frame.epoch !== undefined)).toEqual(states.map(() => seq));
+					expect(received.map(frame => decodeSmooth(frame.payload, dict, frame.schemaVersion)))
+						.toEqual(sent.map(data => ({ event: 'ack', data })));
+				}
+			} finally {
+				await closeAll(peer);
+			}
+		});
+
 		it('serializes a stateful publish once before the stamp, whoever is connected', async () => {
 			const smoothCodec = createSmoothWireCodec({ timeSource: () => 5000 });
 			const topic = 'stateful-json-form-' + ++serial;

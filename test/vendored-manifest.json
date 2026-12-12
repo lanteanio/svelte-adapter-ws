@@ -378,6 +378,9 @@
 		"file": "src/plugins/smooth/cell-codec.js"
 	},
 	{
+		"file": "src/plugins/smooth/coordinates.js"
+	},
+	{
 		"file": "src/plugins/smooth/client.d.ts",
 		"adaptations": [
 			{
@@ -5497,7 +5500,13 @@
 		"file": "test/fixture/src/platform-contract-hooks.js"
 	},
 	{
-		"file": "test/wire-stateful-lazy-envelope.test.js"
+		"file": "test/wire-stateful-lazy-envelope.test.js",
+		"adaptations": [
+			{
+				"lead": "const topic = 'smooth-ack-' + ++serial;\n\t\t\tconst peer = await connect([topic], [SMOOTH_CAPABILITY]);",
+				"ours": "const topic = 'smooth-ack-' + ++serial;\n\t\t\tconst peer = await connect([topic], [SMOOTH_CAPABILITY, REPLAY_GENERATION_CAP]);"
+			}
+		]
 	},
 	{
 		"file": "test/stateless-lazy-envelope-real.test.js"

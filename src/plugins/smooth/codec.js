@@ -73,8 +73,9 @@
  * @module svelte-adapter-ws/plugins/smooth/codec
  */
 
+import { readXY } from './coordinates.js';
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
-import { CompactValueLimitError, writeValue, readValue } from '../../runtime/wire-value.js';
+import { CompactValueLimitError, writeValue, readValue, stateNeedsJSON, stringifyState } from '../../runtime/wire-value.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
 import {
 	createStreamSlot,
@@ -301,24 +302,6 @@ function isKeptValue(v) {
 }
 
 /**
- * True when `d` is exactly a `{ x, y }` pair of finite numbers that survive
- * the float32 wire format - the only shape the compact coordinate encoding
- * is lossless-enough for. A magnitude past float32 range would narrow to
- * Infinity on the wire (states are arbitrary app data, unlike screen-pixel
- * cursors), so such values ride the lossless JSON state encoding instead.
- * @param {any} d
- */
-function isXY(d) {
-	if (d === null || typeof d !== 'object') return false;
-	if (typeof d.x !== 'number' || !Number.isFinite(Math.fround(d.x))) return false;
-	if (typeof d.y !== 'number' || !Number.isFinite(Math.fround(d.y))) return false;
-	for (const k in d) {
-		if (k !== 'x' && k !== 'y') return false;
-	}
-	return true;
-}
-
-/**
  * Per-connection encoder dictionary for the smooth wire: the shared short-id
  * dictionary plus the delta-coded stamp state and the injected time source
  * the update stamps are read from.
@@ -464,6 +447,10 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 function createPlanSlot() {
 	return {
 		sub: 0,
+		key: '',
+		state: /** @type {any} */ (null),
+		x: 0,
+		y: 0,
 		fieldCount: 0,
 		same: false,
 		numStart: 0,
@@ -498,7 +485,7 @@ function sameFieldSlice(buf, start, len, b) {
  * numeric, literal (pre-serialized), and removed field slices. Read-only over
  * dictionary state so a throw in `writeValue` leaves every dictionary untouched.
  *
- * @param {any} prev
+ * @param {any} baseline
  * @param {string[] | null | undefined} lastNum
  * @param {Record<string, any>} s
  * @param {number} valueNodes
@@ -506,8 +493,10 @@ function sameFieldSlice(buf, start, len, b) {
  * @param {string[]} numBuf
  * @param {string[]} litBuf
  * @param {string[]} remBuf
+ * @param {boolean} [jsonState]
  */
-function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf, remBuf) {
+function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf, remBuf, jsonState = false) {
+	if (jsonState && stateNeedsJSON(s)) throw new TypeError('smooth: acknowledgement requires JSON');
 	const prev = baseline?.state;
 	let unmatched = baseline?.count ?? 0;
 	let fields = 0;
@@ -517,7 +506,10 @@ function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf,
 	for (const k in s) {
 		if (!Object.prototype.hasOwnProperty.call(s, k)) continue;
 		const v = s[k];
-		if (!isKeptValue(v)) continue;
+		if (!isKeptValue(v)) {
+			if (jsonState && typeof v === 'function' && 'toJSON' in v) throw new TypeError('smooth: acknowledgement requires JSON');
+			continue;
+		}
 		fields++;
 		if (prev !== undefined && Object.prototype.propertyIsEnumerable.call(prev, k)) {
 			const old = prev[k];
@@ -555,7 +547,7 @@ function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf,
 		litOffsets = new Array(litCount + 1);
 		litOffsets[0] = 0;
 		for (let i = 0; i < litCount; i++) {
-			writeValue(lw, s[litBuf[litStart + i]]);
+			writeValue(lw, s[litBuf[litStart + i]], jsonState);
 			litOffsets[i + 1] = lw.len;
 		}
 		litBytes = lw.take();
@@ -795,13 +787,14 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						}
 					}
 				}
-				if (isXY(s)) {
+				const xy = readXY(s);
+				if (xy) {
 					const w = scratch ?? new ByteWriter(24);
 					w.u8(OP_XY);
 					writeDeltaStamp(w, dict);
 					dict.writeKey(w, data.key);
-					w.f32(s.x);
-					w.f32(s.y);
+					w.f32(xy.x);
+					w.f32(xy.y);
 					return w.take();
 				}
 				if (s !== null && typeof s === 'object' && !Array.isArray(s)) {
@@ -870,28 +863,38 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 				// the per-entity path, which has per-entity fallback. One entry per
 				// key (the decoder applies entries in order against shared per-key
 				// state); a duplicate rejects the batch.
-				const u = data && Array.isArray(data.updates) ? data.updates : null;
-				if (u === null || u.length === 0 || u.length > UPDATE_BATCH_MAX || !(u.length <= dict.maxEntries)) return null;
+				const u = data?.updates;
+				const count = Array.isArray(u) ? u.length : 0;
+				if (count === 0 || count > UPDATE_BATCH_MAX || !(count <= dict.maxEntries)) return null;
 				const reuse = !dict._planning && dict._numBuf !== undefined;
 				const numBuf = reuse ? dict._numBuf : [];
 				const litBuf = reuse ? dict._litBuf : [];
 				const remBuf = reuse ? dict._remBuf : [];
-				const seen = reuse ? dict._seen : new Set();
-				const plans = reuse ? dict._planPool : new Array(u.length);
+				// A pair needs one string comparison. Filling and clearing a Set
+				// for it would allocate a new hash table on every tick.
+				const seen = count > 2 ? (reuse ? dict._seen : new Set()) : null;
+				let firstKey;
+				const plans = reuse ? dict._planPool : new Array(count);
 				if (reuse) dict._planning = true;
 				let plannedCount = 0;
 				try {
 					let valueNodes = 0;
-					for (let i = 0; i < u.length; i++) {
+					for (let i = 0; i < count; i++) {
 						const e = u[i];
-						if (!e || typeof e.key !== 'string') return null;
-						if (seen.has(e.key)) return null;
-						seen.add(e.key);
+						const key = e?.key;
+						if (typeof key !== 'string') return null;
+						if (seen !== null) {
+							if (seen.has(key)) return null;
+							seen.add(key);
+						} else if (i === 0) firstKey = key;
+						else if (firstKey === key) return null;
 						let slot = plans[i];
 						if (slot === undefined) {
 							slot = createPlanSlot();
 							plans[i] = slot;
 						}
+						// Pin getter results across validation, planning and assembly.
+						slot.key = key;
 						plannedCount = i + 1;
 						if (e.remove === true) {
 							slot.sub = OP_REMOVE;
@@ -912,12 +915,13 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 								}
 							}
 						}
-						if (isXY(s)) {
+						slot.state = s;
+						if (readXY(s, slot)) {
 							slot.sub = OP_XY;
 							continue;
 						}
 						if (s !== null && typeof s === 'object' && !Array.isArray(s)) {
-							planDelta(dict, e.key, s, valueNodes, slot, numBuf, litBuf, remBuf);
+							planDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf);
 							valueNodes = slot.valueNodes;
 							slot.sub = slot.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA;
 							continue;
@@ -930,7 +934,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					// Pin every already-interned key in this batch to the current frame
 					// clock before any allocation runs so a new key in Pass 2 can never
 					// evict a later key in the same batch whose delta was planned in Pass 1.
-					for (let i = 0; i < u.length; i++) dict.touch(u[i].key);
+					for (let i = 0; i < count; i++) dict.touch(plans[i].key);
 					// Assembly: shared stamp, then per entry a sub-op byte + keyref +
 					// that op's byte-aligned head; every entity's numeric values ride
 					// ONE trailing bit block in entry order.
@@ -938,50 +942,52 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					const w = scratch ?? new ByteWriter(64);
 					w.u8(OP_UPDATE_BATCH);
 					writeDeltaStamp(w, dict);
-					w.varint(u.length);
+					w.varint(count);
 					const bw = bitWriterFor(scratch);
 					let anyBits = false;
-					for (let i = 0; i < u.length; i++) {
-						const e = u[i];
+					for (let i = 0; i < count; i++) {
 						const p = plans[i];
+						const key = p.key;
 						w.u8(p.sub);
 						if (p.sub === OP_REMOVE) {
-							dict.writeKey(w, e.key);
-							dict.baseline.delete(e.key);
-							dict.slots.delete(e.key);
-							dict.lastNum.delete(e.key);
+							dict.writeKey(w, key);
+							dict.baseline.delete(key);
+							dict.slots.delete(key);
+							dict.lastNum.delete(key);
 							continue;
 						}
 						if (p.sub === OP_STATE_BINARY) {
-							dict.writeKey(w, e.key);
+							dict.writeKey(w, key);
 							const bin = /** @type {Uint8Array} */ (p.bin);
 							w.varint(bin.byteLength);
 							w.bytes(bin);
 							continue;
 						}
 						if (p.sub === OP_XY) {
-							dict.writeKey(w, e.key);
-							w.f32(e.data.x);
-							w.f32(e.data.y);
+							dict.writeKey(w, key);
+							w.f32(p.x);
+							w.f32(p.y);
 							continue;
 						}
 						if (p.sub === OP_STATE) {
-							dict.writeKey(w, e.key);
+							dict.writeKey(w, key);
 							w.str(/** @type {string} */ (p.json));
 							continue;
 						}
-						if (writeDeltaBody(w, bw, dict, e.key, e.data, p, numBuf, litBuf, remBuf)) anyBits = true;
+						if (writeDeltaBody(w, bw, dict, key, p.state, p, numBuf, litBuf, remBuf)) anyBits = true;
 					}
 					if (anyBits) bw.appendTo(w);
 					return w.take();
 				} finally {
 					if (reuse) {
-						seen.clear();
-						numBuf.length = 0;
-						litBuf.length = 0;
-						remBuf.length = 0;
+						if (seen !== null) seen.clear();
+						if (numBuf.length) numBuf.length = 0;
+						if (litBuf.length) litBuf.length = 0;
+						if (remBuf.length) remBuf.length = 0;
 						for (let i = 0; i < plannedCount; i++) {
 							const slot = plans[i];
+							slot.key = '';
+							slot.state = null;
 							slot.litBytes = null;
 							slot.litOffsets = null;
 							slot.json = null;
@@ -1020,11 +1026,12 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 						}
 					}
 				}
-				if (isXY(s)) {
+				const xy = readXY(s);
+				if (xy) {
 					const w = scratch ?? new ByteWriter(20);
 					writeAckHeader(w, ACK_SUB_XY, data.id, t, idDelta, tDelta, dict);
-					w.f32(s.x);
-					w.f32(s.y);
+					w.f32(xy.x);
+					w.f32(xy.y);
 					dict.lastAckId = data.id;
 					dict.lastAckT = t;
 					return w.take();
@@ -1039,7 +1046,7 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					let planned = false;
 					try {
 						try {
-							planObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf);
+							planObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, true);
 							planned = true;
 						} catch {
 							planned = false;
@@ -1118,21 +1125,22 @@ export function encodeSmoothInto(event, data, state, scratch, encodeBinary = sta
 					}
 				} else {
 					// Non-object state (array / primitive / null): compact wire-value (zero JSON).
+					const w = scratch ?? new ByteWriter(40);
+					const start = w.len;
+					const nodes = w.valueNodes;
 					try {
-						const vw = new ByteWriter(24);
-						writeValue(vw, s === undefined ? null : s);
-						const valBytes = vw.take();
-						const w = new ByteWriter(16 + valBytes.byteLength);
 						writeAckHeader(w, ACK_SUB_VALUE, data.id, t, idDelta, tDelta, dict);
-						w.bytes(valBytes);
+						writeValue(w, s === undefined ? null : s, true);
 						dict.lastAckId = data.id;
 						dict.lastAckT = t;
 						return w.take();
 					} catch {
-						// Exceeded wire-value limits: fall back to ACK_SUB_JSON below.
+						// Rewind before writing the JSON form into the same borrowed buffer.
+						w.len = start;
+						w.valueNodes = nodes;
 					}
 				}
-				const json = JSON.stringify(s === undefined ? null : s);
+				const json = stringifyState('state', s === undefined ? null : s);
 				if (typeof json !== 'string') return null;
 				const w = scratch ?? new ByteWriter(24 + json.length);
 				writeAckHeader(w, ACK_SUB_JSON, data.id, t, idDelta, tDelta, dict);

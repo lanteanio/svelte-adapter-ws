@@ -29,8 +29,9 @@
  * @module svelte-adapter-ws/plugins/smooth/cell-codec
  */
 
+import { readXY } from './coordinates.js';
 import { ByteWriter } from '../../runtime/wire.js';
-import { writeValue } from '../../runtime/wire-value.js';
+import { writeValue, stringifyState } from '../../runtime/wire-value.js';
 import { readPluginOptions, assertBooleanOption } from '../_shared/options.js';
 import {
 	CELL_CAPABILITY,
@@ -160,23 +161,6 @@ export function createEntityIdRegistry() {
 }
 
 /**
- * True when `d` is exactly a `{ x, y }` pair of finite numbers that survive the
- * float32 wire format - the only shape the compact coordinate encoding is
- * lossless-enough for. Mirrors ./codec.js isXY so the two wires agree on which
- * states take the compact path.
- * @param {any} d
- */
-function isXY(d) {
-	if (d === null || typeof d !== 'object') return false;
-	if (typeof d.x !== 'number' || !Number.isFinite(Math.fround(d.x))) return false;
-	if (typeof d.y !== 'number' || !Number.isFinite(Math.fround(d.y))) return false;
-	for (const k in d) {
-		if (k !== 'x' && k !== 'y') return false;
-	}
-	return true;
-}
-
-/**
  * Resolve an entity identifier from `entry` for cell frames: prefers a valid
  * non-negative safe integer `entityId` (or numeric `key`), falling back to a
  * string `key`. Returns `null` when neither is valid.
@@ -291,13 +275,14 @@ function encodeCellInternal(event, data, options, w) {
 					}
 				}
 			}
-			if (isXY(s)) {
+			const xy = readXY(s);
+			if (xy) {
 				w.u8(OP_CELL_XY);
 				w.u8(flags);
 				writeCellStamp(w, t, fullT);
 				writeCellIdentity(w, ident);
-				w.f32(s.x);
-				w.f32(s.y);
+				w.f32(xy.x);
+				w.f32(xy.y);
 				return w.take();
 			}
 			try {
@@ -312,7 +297,7 @@ function encodeCellInternal(event, data, options, w) {
 				w.len = 0;
 				w.valueNodes = 0;
 			}
-			const json = JSON.stringify(s);
+			const json = stringifyState('data', s);
 			if (typeof json !== 'string') return null;
 			w.u8(OP_CELL_STATE);
 			w.u8(flags);
@@ -385,11 +370,12 @@ function encodeCellInternal(event, data, options, w) {
 						}
 					}
 				}
-				if (isXY(s)) {
+				const xy = readXY(s);
+				if (xy) {
 					w.u8(CELL_ENTRY_XY | idBit);
 					writeCellIdentity(w, ident);
-					w.f32(s.x);
-					w.f32(s.y);
+					w.f32(xy.x);
+					w.f32(xy.y);
 					return true;
 				}
 				const start = w.len;
@@ -404,7 +390,7 @@ function encodeCellInternal(event, data, options, w) {
 					w.len = start;
 					w.valueNodes = nodes;
 				}
-				const json = JSON.stringify(s);
+				const json = stringifyState('data', s);
 				if (typeof json !== 'string') return false;
 				w.u8(CELL_ENTRY_JSON | idBit);
 				writeCellIdentity(w, ident);

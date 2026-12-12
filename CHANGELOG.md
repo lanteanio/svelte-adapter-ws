@@ -36,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Compact CellSnap updates and Smooth acknowledgements preserve dates, boxed
+  values and custom JSON serializers, including the original property name.
+  Both codecs retain the coordinates they validate. Smooth also retains each
+  row's key and state while writing a group of updates.
 - `createTestServer` rejects empty and non-string bind addresses before
   opening a listener. Omit `host` to use the default address.
 

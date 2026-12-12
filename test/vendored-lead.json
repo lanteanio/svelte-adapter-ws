@@ -82,7 +82,8 @@
 		"src/plugins/throttle/server.js": "2fbfc56a",
 		"src/plugins/webhooks/controls.js": "2fbfc56a",
 		"test/plugin-options-remaining.test.js": "06579e5e",
-		"src/plugins/smooth/cell-codec.js": "b9cbf7df",
+		"src/plugins/smooth/cell-codec.js": "8d26c40e",
+		"src/plugins/smooth/coordinates.js": "8d26c40e",
 		"src/plugins/cursor/client.js": "7ceb53c7",
 		"test/cursor-handle.test.js": "7ceb53c7",
 		"src/plugins/presence/client.js": "d7498475",
@@ -306,11 +307,11 @@
 		"src/runtime/sim-cluster.js": "7ceb53c7",
 		"src/runtime/handler/liveness.js": "7ceb53c7",
 		"test/client-bundles.test.js": "3df55988372c",
-		"src/runtime/wire-value.js": "86c62ec3",
+		"src/runtime/wire-value.js": "8d26c40e",
 		"src/runtime/keydict.js": "aeb8270a",
 		"src/plugins/smooth/codec.js": "9c4aba23",
 		"test/smooth-codec.test.js": "f919670f",
-		"test/wire-value.test.js": "86c62ec3",
+		"test/wire-value.test.js": "8d26c40e",
 		"test/wire-codec.test.js": "7ceb53c7",
 		"test/game-fanout.test.js": "fe699125d57c",
 		"src/plugins/groups/client.js": "7a46e32d",
@@ -511,10 +512,10 @@
 		"src/plugins/smooth/cell-decode.js": "86c62ec3",
 		"src/runtime/wire-bits.js": "86c62ec3",
 		"src/runtime/wire-stream.js": "86c62ec3",
-		"test/smooth-codec-plan-delta.test.js": "86c62ec3",
+		"test/smooth-codec-plan-delta.test.js": "8d26c40e",
 		"test/smooth-binary-binding.test.js": "86c62ec3",
-		"test/smooth-state-codec.test.js": "06579e5e",
-		"test/cellsnap-state-codec.test.js": "b9cbf7df",
+		"test/smooth-state-codec.test.js": "8d26c40e",
+		"test/cellsnap-state-codec.test.js": "8d26c40e",
 		"test/wire-stream.test.js": "86c62ec3",
 		"test/smooth-cell-codec.test.js": "86c62ec3",
 		"test-vectors/smooth-state.json": "86c62ec3",
@@ -612,10 +613,10 @@
 			]
 		},
 		"src/plugins/smooth/codec.js": {
-			"rev": "86c62ec3",
+			"rev": "8d26c40e",
 			"ranges": [
-				[1, 127, 1, 132],
-				[215, 931, 669, 2251]
+				[1, 127, 1, 133],
+				[215, 931, 670, 2259]
 			]
 		},
 		"src/plugins/smooth/client.d.ts": {
@@ -681,10 +682,16 @@
 				[37, 37, 65, 89]
 			]
 		},
-		"test/stateless-lazy-envelope-real.test.js": {
-			"rev": "86c62ec3",
+		"test/wire-stateful-lazy-envelope.test.js": {
+			"rev": "8d26c40e",
 			"ranges": [
-				[114, 174, 113, 173]
+				[132, 132, 227, 251]
+			]
+		},
+		"test/stateless-lazy-envelope-real.test.js": {
+			"rev": "8d26c40e",
+			"ranges": [
+				[114, 174, 160, 220]
 			]
 		},
 		"test/fixture/svelte.config.js": {

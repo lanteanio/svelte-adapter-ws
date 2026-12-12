@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect, vi } from 'vitest';
 import { ByteWriter } from '../src/runtime/wire.js';
+import { encodeCell, decodeCell } from '../src/plugins/smooth/cell-codec.js';
 import { BitWriter } from '../src/runtime/wire-bits.js';
 import { createStreamSlot, writeSmoothValue } from '../src/runtime/wire-stream.js';
 import { writeValue } from '../src/runtime/wire-value.js';
@@ -33,6 +34,24 @@ import {
 } from '../src/plugins/smooth/server.js';
 import { WS_CAPS } from '../src/runtime/utils.js';
 import { mockWs } from './_helpers.js';
+
+it.each(['ack', 'update', 'update-batch', 'cell', 'cell-batch'])('writes the validated XY coordinates once for %s', (event) => {
+	let reads = 0;
+	const state = { get x() { return ++reads === 1 ? 10 : undefined; }, y: 1 };
+	const row = { key: 'p', data: state };
+	const xy = { x: 10, y: 1 };
+	if (event === 'cell') {
+		expect(decodeCell(encodeCell('update', { ...row, t: 10 })).data.data).toEqual(xy);
+	} else if (event === 'cell-batch') {
+		expect(decodeCell(encodeCell(event, { entries: [row], t: 10 })).data.entries[0].data).toEqual(xy);
+	} else {
+		const data = event === 'ack' ? { id: 1, t: 10, state } : event === 'update' ? row : { updates: [row] };
+		const bytes = encodeSmooth(event, data, new SmoothEncodeDict(() => 10));
+		const result = decodeSmooth(bytes, new SmoothDecodeDict(), 1).data;
+		expect(event === 'ack' ? result.state : event === 'update' ? result.data : result.updates[0].data).toEqual(xy);
+	}
+	expect(reads).toBe(1);
+});
 
 /** Scripted deterministic wall clock for encoder tests. */
 function scriptedTime(values) {
@@ -599,6 +618,15 @@ describe('smooth.protocol:1 OP_UPDATE_BATCH & f32 delta streams', () => {
 });
 
 describe('smooth.protocol:1 OP_ACK (delta id/t + sub-ops XY, JSON, VALUE, DELTA, BINARY)', () => {
+	it('decodes independent schema 1 snapshots with absolute ids and times', () => {
+		const xy = Buffer.from('0300090a3f80000040000000', 'hex');
+		const json = Buffer.from('0304090a027b7d', 'hex');
+		const data = { id: 9, t: 10, state: { x: 1, y: 2 } };
+		expect(Buffer.from(encodeSmooth('ack', data, new SmoothEncodeDict(() => 10)))).toEqual(xy);
+		expect(decodeSmooth(xy, new SmoothDecodeDict(), 1)).toEqual({ event: 'ack', data });
+		expect(decodeSmooth(json, new SmoothDecodeDict(), 1)).toEqual({ event: 'ack', data: { ...data, state: {} } });
+	});
+
 	it('shrinks consecutive ack.id & ack.t to 2 bytes and handles negative clock-step deltas exactly', () => {
 		const enc = new SmoothEncodeDict(scriptedTime([1000]), { version: 1 });
 		const dec = new SmoothDecodeDict({ version: 1 });
@@ -708,6 +736,22 @@ describe('smooth.protocol:1 OP_ACK (delta id/t + sub-ops XY, JSON, VALUE, DELTA,
 			stringifySpy.mockRestore();
 			parseSpy.mockRestore();
 		}
+	});
+
+	it('uses JSON for serialized values without changing the acknowledgement delta baseline', () => {
+		const enc = new SmoothEncodeDict(() => 10);
+		const dec = new SmoothDecodeDict();
+		const xy = Object.assign(Object.create({ toJSON: () => 'position' }), { x: 1, y: 2 });
+		const custom = { a: 1, toJSON: key => 'value-' + key };
+		const states = [{ hp: 100 }, { dt: new Date(1000), custom }, [custom, new Date(2000)], xy, Object(true), custom, Object.assign(Object(1), { x: 1, y: 2 }), { hp: 99 }];
+		for (const [index, state] of states.entries()) {
+			const data = { id: index + 1, t: index + 10, state };
+			const frame = encodeSmooth('ack', data, enc);
+			expect(decodeSmooth(frame, dec, 1).data).toEqual(JSON.parse(JSON.stringify(data)));
+			expect((frame[1] >>> 2) & 7).toBe(index === 0 || index === states.length - 1 ? ACK_SUB_DELTA : ACK_SUB_JSON);
+		}
+		expect(encodeSmooth('ack', { id: states.length + 1, t: 18, state: { nested: [2n] } }, enc)).toBeNull();
+		expect(enc.lastAckId).toBe(states.length);
 	});
 
 	it('falls back to ACK_SUB_JSON when wire-value limits are exceeded', () => {
