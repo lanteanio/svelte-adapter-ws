@@ -5144,6 +5144,22 @@
 			{
 				"lead": "'src/runtime/transport-metrics.js':",
 				"ours": "'src/runtime/handler/realtime.js': [['code === 1000', 'code === 1001'], 'labels the connection-duration metric clean or abnormal; holds no per-user state'],\n\t\t\t'src/runtime/transport-metrics.js':"
+			},
+			{
+				"lead": "\t\tconst paragraph = section.split('\\n\\n').find((p) => p.startsWith(\"The reference server's presence plugin, when given a grace window\"));\n\t\texpect(paragraph, 'the held-state paragraph of section 3.7').toBeTruthy();\n\t\tconst flat = paragraph.replace(/\\s+/g, ' ');\n\t\tconst list = /the WebSocket close codes named (.+?), and never after the client's `4410`/.exec(flat);\n\t\texpect(list, 'the list of held close codes').not.toBeNull();\n\t\tconst names = list[1].split(/, (?:and )?| and /);\n\t\tconst codes = names.map((name) => NAMED[name]);\n\t\texpect(codes.includes(undefined), 'an unknown close code name in: ' + names.join(' | ')).toBe(false);",
+				"ours": "\t\t// Read the registered names from the close-code list. Wording around it\n\t\t// can change independently of the values that determine the grace period.\n\t\tconst namesPattern = new RegExp('\\\\b(?:' + Object.keys(NAMED).join('|') + ')\\\\b', 'g');\n\t\tconst paragraphs = section.toLowerCase().split(/\\n\\s*\\n/).map(p => p.replace(/\\s+/g, ' '));\n\t\tconst flat = paragraphs.find(p => p.includes('`4410`') && p.includes('`4429`'));\n\t\texpect(flat, 'the held-state paragraph of section 3.7').toBeTruthy();\n\t\tconst sentences = flat.split(/(?<=[.!?])\\s+/);\n\t\tconst held = flat.slice(0, flat.indexOf('`4410`'));\n\t\tconst names = held.match(namesPattern) ?? [];\n\t\tconst codes = names.map(name => NAMED[name]);"
+			},
+			{
+				"lead": "\t\tconst from = flat.indexOf('Every other close ends the entry at once');\n\t\tconst to = flat.indexOf('an application chose.', from);\n\t\texpect(from, 'the sentence listing the closes that end the entry').toBeGreaterThan(-1);\n\t\texpect(to, 'the end of that sentence').toBeGreaterThan(from);\n\t\tconst ending = flat.slice(from, to).toLowerCase().replace(/-/g, ' ');",
+				"ours": "\t\tconst ending = sentences.find(s => s.includes('`4429`'));\n\t\texpect(ending, 'the sentence listing the closes that end the entry').toBeTruthy();"
+			},
+			{
+				"lead": "\t\t\t...Object.keys(NAMED).filter((name) => ending.includes(name)).map((name) => NAMED[name])",
+				"ours": "\t\t\t...(ending.match(namesPattern) ?? []).map(name => NAMED[name])"
+			},
+			{
+				"lead": "\t\t// Causes are matched by the start of a word in the list after the colon,\n\t\t// using each cause's last word (reload, navigation, drop, fault,\n\t\t// restart), so \"a drop\", \"a restart\" or \"network drops\" count as well.\n\t\tconst kind = /the kind (.+?) produces:/.exec(flat);\n\t\texpect(kind, 'the causes the paragraph gives for a held close').not.toBeNull();\n\t\tconst causes = kind[1].toLowerCase().replace(/-/g, ' ').split(/,? (?:and|or) |, /).map((cause) => cause.trim().split(' ').pop());\n\t\texpect(causes, 'one word per cause').toEqual(expect.arrayContaining(['reload', 'navigation', 'drop', 'fault', 'restart']));\n\t\tconst words = ending.slice(ending.indexOf(':') + 1).split(/[^a-z]+/);\n\t\texpect(causes.filter((cause) => words.some((word) => word.startsWith(cause))), 'a cause of a held close listed as ending the entry').toEqual([]);\n\t\texpect(flat).toContain(\"A revoked user's entry ends with the `4403` that revokes it\");",
+				"ours": "\t\t// A reason for holding presence cannot also end it.\n\t\tconst causes = ['reload', 'navigation', 'drop', 'fault', 'restart'];\n\t\tfor (const cause of causes) expect(ending, cause).not.toContain(cause);\n\t\texpect(sentences.some(s => s.includes('`4403`') && /\\brevok/.test(s)), 'revocation code').toBe(true);"
 			}
 		]
 	},

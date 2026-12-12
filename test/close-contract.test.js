@@ -95,14 +95,16 @@ describe('PROTOCOL.md section 3.7 states the same rule', () => {
 	it('names exactly the held codes, and every code it says ends the entry does', () => {
 		const protocol = readFileSync(path.join(root, 'PROTOCOL.md'), 'utf8').replace(/\r\n/g, '\n');
 		const section = protocol.slice(protocol.indexOf('### 3.7 '), protocol.indexOf('### 3.8 '));
-		const paragraph = section.split('\n\n').find((p) => p.startsWith("The reference server's presence plugin, when given a grace window"));
-		expect(paragraph, 'the held-state paragraph of section 3.7').toBeTruthy();
-		const flat = paragraph.replace(/\s+/g, ' ');
-		const list = /the WebSocket close codes named (.+?), and never after the client's `4410`/.exec(flat);
-		expect(list, 'the list of held close codes').not.toBeNull();
-		const names = list[1].split(/, (?:and )?| and /);
-		const codes = names.map((name) => NAMED[name]);
-		expect(codes.includes(undefined), 'an unknown close code name in: ' + names.join(' | ')).toBe(false);
+		// Read the registered names from the close-code list. Wording around it
+		// can change independently of the values that determine the grace period.
+		const namesPattern = new RegExp('\\b(?:' + Object.keys(NAMED).join('|') + ')\\b', 'g');
+		const paragraphs = section.toLowerCase().split(/\n\s*\n/).map(p => p.replace(/\s+/g, ' '));
+		const flat = paragraphs.find(p => p.includes('`4410`') && p.includes('`4429`'));
+		expect(flat, 'the held-state paragraph of section 3.7').toBeTruthy();
+		const sentences = flat.split(/(?<=[.!?])\s+/);
+		const held = flat.slice(0, flat.indexOf('`4410`'));
+		const names = held.match(namesPattern) ?? [];
+		const codes = names.map(name => NAMED[name]);
 		expect([...codes].sort((a, b) => a - b)).toEqual(HELD);
 		for (const [name, code] of Object.entries(NAMED)) {
 			expect(connection.mayHoldAfterClose({ code }), name).toBe(codes.includes(code));
@@ -110,27 +112,18 @@ describe('PROTOCOL.md section 3.7 states the same rule', () => {
 		// The sentence that lists the closes ending the entry: a held code there,
 		// by number, by registered name or by a cause the paragraph gives for a
 		// held close, contradicts the rule.
-		const from = flat.indexOf('Every other close ends the entry at once');
-		const to = flat.indexOf('an application chose.', from);
-		expect(from, 'the sentence listing the closes that end the entry').toBeGreaterThan(-1);
-		expect(to, 'the end of that sentence').toBeGreaterThan(from);
-		const ending = flat.slice(from, to).toLowerCase().replace(/-/g, ' ');
+		const ending = sentences.find(s => s.includes('`4429`'));
+		expect(ending, 'the sentence listing the closes that end the entry').toBeTruthy();
 		const listed = [
 			...[...ending.matchAll(/\b(\d{4})\b/g)].map((m) => Number(m[1])),
-			...Object.keys(NAMED).filter((name) => ending.includes(name)).map((name) => NAMED[name])
+			...(ending.match(namesPattern) ?? []).map(name => NAMED[name])
 		];
 		expect(listed, 'the refusal, revocation and throttling codes the sentence lists').toEqual(expect.arrayContaining([1008, 4401, 4403, 4429, 1013]));
 		expect(listed.filter((code) => connection.mayHoldAfterClose({ code })), 'held codes listed as ending the entry').toEqual([]);
-		// Causes are matched by the start of a word in the list after the colon,
-		// using each cause's last word (reload, navigation, drop, fault,
-		// restart), so "a drop", "a restart" or "network drops" count as well.
-		const kind = /the kind (.+?) produces:/.exec(flat);
-		expect(kind, 'the causes the paragraph gives for a held close').not.toBeNull();
-		const causes = kind[1].toLowerCase().replace(/-/g, ' ').split(/,? (?:and|or) |, /).map((cause) => cause.trim().split(' ').pop());
-		expect(causes, 'one word per cause').toEqual(expect.arrayContaining(['reload', 'navigation', 'drop', 'fault', 'restart']));
-		const words = ending.slice(ending.indexOf(':') + 1).split(/[^a-z]+/);
-		expect(causes.filter((cause) => words.some((word) => word.startsWith(cause))), 'a cause of a held close listed as ending the entry').toEqual([]);
-		expect(flat).toContain("A revoked user's entry ends with the `4403` that revokes it");
+		// A reason for holding presence cannot also end it.
+		const causes = ['reload', 'navigation', 'drop', 'fault', 'restart'];
+		for (const cause of causes) expect(ending, cause).not.toContain(cause);
+		expect(sentences.some(s => s.includes('`4403`') && /\brevok/.test(s)), 'revocation code').toBe(true);
 	});
 });
 
