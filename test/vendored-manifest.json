@@ -5640,7 +5640,25 @@
 		"file": "src/runtime/utils/html-parser.js"
 	},
 	{
-		"file": "test/fixtures/kit3/packed-modules.mjs"
+		"file": "test/fixtures/kit3/packed-modules.mjs",
+		"adaptations": [
+			{
+				"lead": "\t// HTML parser private to it, as it is on a non-hoisted install.",
+				"ours": "\t// HTML parser and transport private to it, as it is on a non-hoisted install."
+			},
+			{
+				"lead": "\t\tconst modules = join(name === 'parse5' ? installed : app, 'node_modules');",
+				"ours": "\t\tconst modules = join(name === 'parse5' || name === 'ws' ? installed : app, 'node_modules');"
+			},
+			{
+				"lead": "\tbuild({ tracing, websocket: { metrics, primaryInit, upgradeAdmission } }, true);",
+				"ours": "\tbuild({ tracing, websocket: { allowedOrigins: ['http://127.0.0.1'], metrics, primaryInit, upgradeAdmission } }, true);"
+			},
+			{
+				"lead": "\tbuild({ websocket: true }, false);",
+				"ours": "\tconst runtime = await load('handler');\n\ttry {\n\t\tawait runtime.start('127.0.0.1', 0);\n\t\tassert.ok(runtime.server.listening);\n\t} finally {\n\t\tawait runtime.shutdown({ timeoutMs: 2000 });\n\t}\n\n\tbuild({ websocket: true }, false);"
+			}
+		]
 	},
 	{
 		"file": "test/helpers/run-npm.js"
