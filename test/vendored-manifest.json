@@ -375,7 +375,13 @@
 		"file": "src/plugins/session/server.js"
 	},
 	{
-		"file": "src/plugins/smooth/cell-codec.js"
+		"file": "src/plugins/smooth/cell-codec.js",
+		"adaptations": [
+			{
+				"lead": "\tif (typeof entry.entityId === 'number' && Number.isSafeInteger(entry.entityId) && entry.entityId >= 0) {\n\t\treturn { numeric: true, id: entry.entityId, key: '' };\n\t}\n\tif (typeof entry.key === 'number' && Number.isSafeInteger(entry.key) && entry.key >= 0) {\n\t\treturn { numeric: true, id: entry.key, key: '' };\n\t}\n\tif (typeof entry.key === 'string') {\n\t\treturn { numeric: false, id: 0, key: entry.key };\n\t}",
+				"ours": "\tconst id = entry.entityId;\n\tif (Number.isSafeInteger(id) && id >= 0) return { numeric: true, id, key: '' };\n\tconst key = entry.key;\n\tif (Number.isSafeInteger(key) && key >= 0) return { numeric: true, id: key, key: '' };\n\tif (typeof key === 'string') return { numeric: false, id: 0, key };"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/smooth/coordinates.js"

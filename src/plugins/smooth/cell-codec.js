@@ -176,15 +176,11 @@ function resolveCellIdentity(entry) {
 		return { numeric: false, id: 0, key: entry };
 	}
 	if (!entry || typeof entry !== 'object') return null;
-	if (typeof entry.entityId === 'number' && Number.isSafeInteger(entry.entityId) && entry.entityId >= 0) {
-		return { numeric: true, id: entry.entityId, key: '' };
-	}
-	if (typeof entry.key === 'number' && Number.isSafeInteger(entry.key) && entry.key >= 0) {
-		return { numeric: true, id: entry.key, key: '' };
-	}
-	if (typeof entry.key === 'string') {
-		return { numeric: false, id: 0, key: entry.key };
-	}
+	const id = entry.entityId;
+	if (Number.isSafeInteger(id) && id >= 0) return { numeric: true, id, key: '' };
+	const key = entry.key;
+	if (Number.isSafeInteger(key) && key >= 0) return { numeric: true, id: key, key: '' };
+	if (typeof key === 'string') return { numeric: false, id: 0, key };
 	return null;
 }
 
