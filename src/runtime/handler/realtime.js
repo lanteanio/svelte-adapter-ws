@@ -11,6 +11,7 @@ import { isSet } from 'node:util/types';
 /* global WS_AUTH_PATH */
 /* global ENV_PREFIX */
 import { WebSocket, WebSocketServer } from 'ws';
+import { normalizeDeflateOffer } from './ws-deflate.js';
 import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose } from './ws-close.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
@@ -1626,6 +1627,7 @@ export async function handleUpgrade(req, socket, head) {
 			if (connectionPermitHeld) carrier = connectionPermitCarrier.install(merged);
 			try {
 				forgetUpgradeRefusal(socket);
+				if (COMPRESSION) normalizeDeflateOffer(req.headers);
 				wss.handleUpgrade(req, socket, head, (ws) => {
 					// ws owns the socket's error handling from here on.
 					socket.removeListener('error', onSocketError);

@@ -9,6 +9,14 @@ import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 // the answer turns context takeover off in both directions and names a server
 // window only when the client asked for one, carrying the client's own value.
 const OFFERS = [
+	['permessage-deflate; unknown=x', undefined],
+	['permessage-deflate; client_max_window_bits=16', undefined],
+	['permessage-deflate; server_max_window_bits=7', undefined],
+	['permessage-deflate; server_max_window_bits=16', undefined],
+	['permessage-deflate; server_max_window_bits=foo', undefined],
+	['permessage-deflate; server_max_window_bits', undefined],
+	['permessage-deflate; client_no_context_takeover=0', undefined],
+	['permessage-deflate; unknown=x; server_max_window_bits="10"', 10],
 	['permessage-deflate', undefined],
 	['permessage-deflate; client_max_window_bits', undefined],
 	['permessage-deflate; server_max_window_bits=11', 11],
