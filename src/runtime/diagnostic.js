@@ -22,6 +22,48 @@ export { DIAGNOSTIC_PREFIX, DIAGNOSTIC_SCHEMA_VERSION, createDiagnostic, formatD
 const OPERATIONAL_EVENT_SINK = Symbol.for('lantean.operational-event-sink.v1');
 const OPERATIONAL_EVENT_SINK_REGISTRY = Symbol.for('lantean.operational-event-sink-registry.v1');
 
+// The hook events selected below retain application error text for a configured
+// sink. The default console and sink-failure fallback for these events print
+// the stable error identity.
+function consoleSafeHookDiagnostic(record) {
+	if (record.source !== 'svelte-adapter-ws') return record;
+	let errorId;
+	if (record.component === 'runtime.websocket') {
+		switch (record.event) {
+			case 'ws.message-hook.threw': errorId = ADAPTER_ERROR_IDS.MESSAGE_HOOK; break;
+			case 'ws.open-hook.threw': errorId = ADAPTER_ERROR_IDS.OPEN_HOOK; break;
+			case 'ws.drain-hook.threw': errorId = ADAPTER_ERROR_IDS.DRAIN_HOOK; break;
+			case 'ws.close-hook.threw': errorId = ADAPTER_ERROR_IDS.CLOSE_HOOK; break;
+			case 'ws.shutdown-hook.threw': errorId = ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW; break;
+			case 'ws.upgrade.deferred-failed': errorId = ADAPTER_ERROR_IDS.UPGRADE_DEFERRED; break;
+			case 'ws.posture-observer.threw': errorId = ADAPTER_ERROR_IDS.POSTURE_OBSERVER; break;
+			case 'ws.waiting-room.renderer-failed': errorId = ADAPTER_ERROR_IDS.WAITING_ROOM_FALLBACK; break;
+			default: return record;
+		}
+	} else if (record.component === 'runtime.subscribe') {
+		switch (record.event) {
+			case 'subscribe.hook-failed': errorId = ADAPTER_ERROR_IDS.SUBSCRIBE_HOOK; break;
+			case 'unsubscribe.hook-failed': errorId = ADAPTER_ERROR_IDS.UNSUBSCRIBE_HOOK; break;
+			case 'subscribe.batch-hook-failed': errorId = ADAPTER_ERROR_IDS.SUBSCRIBE_BATCH_HOOK; break;
+			case 'subscribe.batch-result-read-failed': errorId = ADAPTER_ERROR_IDS.SUBSCRIBE_BATCH_RESULT; break;
+			default: return record;
+		}
+	} else if (record.component === 'runtime.resume') {
+		switch (record.event) {
+			case 'resume.hook-failed': errorId = ADAPTER_ERROR_IDS.RESUME_HOOK; break;
+			case 'ws.recover-hook.threw': errorId = ADAPTER_ERROR_IDS.RECOVER_HOOK; break;
+			case 'resume.hook-read-failed': errorId = ADAPTER_ERROR_IDS.RESUME_HOOK_READ; break;
+			default: return record;
+		}
+	} else if (record.component === 'plugins.groups' && record.event === 'group.async-on-join.rejected') {
+		errorId = ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN;
+	} else {
+		return record;
+	}
+	// Use the registry-owned id even if a failing sink changed the attributes.
+	return { ...record, dataClass: 'operational', attributes: { errorId } };
+}
+
 function defaultOperationalEventSink(record) {
 	const method = record.severity === 'debug' ? 'debug'
 		: record.severity === 'info' ? 'info'
@@ -36,7 +78,7 @@ function defaultOperationalEventSink(record) {
 	// that actually produced it.
 	let line;
 	try {
-		line = formatDiagnostic(record);
+		line = formatDiagnostic(consoleSafeHookDiagnostic(record));
 	} catch {
 		// An unserializable attribute (BigInt, circular reference) must not
 		// erase the event: drop the attributes, keep the envelope.
@@ -61,6 +103,20 @@ function defaultOperationalEventSink(record) {
 	}
 }
 
+// Captured at module evaluation, so a getter on the value being described
+// cannot replace the slicer that bounds its own fields.
+const stringSlice = String.prototype.slice;
+const applyIntrinsic = Reflect.apply;
+
+/**
+ * @param {string} text
+ * @param {number} limit
+ * @returns {string}
+ */
+function sliceDiagnosticText(text, limit) {
+	return applyIntrinsic(stringSlice, text, [0, limit]);
+}
+
 /**
  * Bounded, throw-proof projection of a caught value for diagnostic
  * attributes: name, code, and message only - never the stack, never
@@ -74,10 +130,23 @@ export function diagnosticError(error) {
 	let name = 'Error';
 	let code = null;
 	let message = 'Uninspectable thrown value';
-	try { if (typeof (/** @type {any} */ (error))?.name === 'string') name = /** @type {any} */ (error).name; } catch { /* hostile getter */ }
-	try { if ((/** @type {any} */ (error))?.code != null) code = String((/** @type {any} */ (error)).code); } catch { /* hostile getter */ }
-	try { message = String((/** @type {any} */ (error))?.message ?? error); } catch { /* hostile toString */ }
-	return { name: name.slice(0, 80), code: code === null ? null : code.slice(0, 80), message: message.slice(0, 512) };
+	try {
+		const value = (/** @type {any} */ (error))?.name;
+		if (typeof value === 'string') name = sliceDiagnosticText(value, 80);
+	} catch { /* hostile getter */ }
+	try {
+		const value = (/** @type {any} */ (error))?.code;
+		if (value != null) {
+			const text = String(value);
+			if (typeof text === 'string') code = sliceDiagnosticText(text, 80);
+		}
+	} catch { /* hostile getter or conversion */ }
+	try {
+		const value = (/** @type {any} */ (error))?.message;
+		const text = String(value ?? error);
+		if (typeof text === 'string') message = sliceDiagnosticText(text, 512);
+	} catch { /* hostile getter or conversion */ }
+	return { name, code, message };
 }
 
 function sinkFailureFallback(record) {

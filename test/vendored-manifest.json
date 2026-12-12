@@ -5222,13 +5222,7 @@
 		"file": "test/platform-contract.test.js"
 	},
 	{
-		"file": "test/fixture/src/hooks.ws.platform-contract.js",
-		"adaptations": [
-			{
-				"lead": "export function open(ws, { platform }) {\n",
-				"ours": "import { assertPlatformContract, PLATFORM_CONTRACT } from 'svelte-adapter-ws/platform-contract';\n\nexport function open(ws, { platform }) {\n\tassertPlatformContract(platform, PLATFORM_CONTRACT, { context: 'connection' });\n"
-			}
-		]
+		"file": "test/fixture/src/hooks.ws.platform-contract.js"
 	},
 	{
 		"file": "test/tracing.test.js",

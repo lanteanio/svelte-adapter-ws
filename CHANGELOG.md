@@ -1039,11 +1039,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A rejection from an asynchronous group `onJoin` is reported through the
   operational sink as `group.async-on-join.rejected` with the stable
   `ADAPTER-ERR-GROUP-ASYNC-ON-JOIN` id instead of a plain console line. The
-  record carries the error's name, code and message, but not its stack.
-  Without a custom sink the record still prints to console. `join()` still
-  refuses such a hook at once with `group <name>: onJoin must be
-  synchronous`, and the late rejection still cannot become an unhandled
-  rejection.
+  configured sink receives a bounded error projection. The default console
+  prints only the stable identifier for hook failures. Group names stay out
+  of thrown errors. An async hook still fails synchronously with
+  `group: onJoin must be synchronous`, and the late rejection is contained.
 
 - Membership installed by a pending subscription hook does not grant observe or recovery access until authorization succeeds. Strict subscription policy is checked again after asynchronous hooks settle.
 

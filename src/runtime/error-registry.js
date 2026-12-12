@@ -104,11 +104,11 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	RESOURCE_GROWTH: 'ADAPTER-ERR-RESOURCE-GROWTH',
 	UPGRADE_DEFERRED: 'ADAPTER-ERR-UPGRADE-DEFERRED',
 	WAITING_ROOM_FALLBACK: 'ADAPTER-ERR-WAITING-ROOM-FALLBACK',
-	WIRE_FALLBACK_UNSERIALIZABLE: 'ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE',
 	RELAY_CODEC_FAILED: 'ADAPTER-ERR-RELAY-CODEC-FAILED',
 	PRESSURE_SAMPLE: 'ADAPTER-ERR-PRESSURE-SAMPLE',
 	SSR_LENGTH: 'ADAPTER-ERR-SSR-LENGTH',
 	SHARED_TOPICS_FULL: 'ADAPTER-ERR-SHARED-TOPICS-FULL',
+	WIRE_FALLBACK_UNSERIALIZABLE: 'ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE',
 	GROUP_ASYNC_ON_JOIN: 'ADAPTER-ERR-GROUP-ASYNC-ON-JOIN'
 });
 
@@ -284,23 +284,6 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/index.js']),
 		anchor: 'adapter-err-relay-spill-overflow',
 		help: 'docs/errors.md#adapter-err-relay-spill-overflow'
-	}),
-	Object.freeze({
-		id: ADAPTER_ERROR_IDS.WIRE_FALLBACK_UNSERIALIZABLE,
-		code: null,
-		event: 'wire.json-fallback.unserializable',
-		component: 'runtime.wire',
-		severity: 'error',
-		emission: 'direct',
-		problemPrefix: 'A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.',
-		messagePrefix: direct('runtime.wire', 'wire.json-fallback.unserializable', 'error', 'A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.'),
-		cause: 'publishWire or publishWireBatch did not serialize the value before stamping it, because nothing known at that moment needed its JSON form: a stateless codec encoded it, nothing relayed it or held it for a resuming client, and the topic was a promoted shared topic with no JSON reader or every live connection decoded the codec. A connection then needed the JSON envelope after the seq was stamped - its wire-id announcement was dropped under backpressure, it joined the topic\'s JSON readers during the call, or a stateful codec declined to encode a frame relayed from another worker - and the value is a BigInt, a cycle, a `toJSON` that throws, or another value JSON has no form for.',
-		consequence: 'Those connections miss this one frame and see a gap in its seq; every other recipient received it, and the seq, watermark and publish accounting stand. A connection that fell back because its binary wire was degraded stays on JSON for the capability until it reconnects, so later publishes of such a value refuse with a TypeError before they stamp instead of reaching this point.',
-		automaticRecovery: 'None for the frame. A client that tracks seq can recover the gap the way it recovers any dropped frame.',
-		nextAction: 'Publish values that have a JSON form, or convert them (for example a BigInt to a string) before publishing: whether the call needs the JSON form depends on who is connected, so the same value refuses as soon as a JSON reader is present. The event is emitted once per codec per minute; a later event with a repeated count above zero summarizes the publishes in that minute that were not reported on their own, and its topic and connections are null. The serialization error is not reported because it can echo the payload; reproduce with the same value in a test.',
-		sources: Object.freeze(['src/runtime/handler/relay-wire-encoding.js']),
-		anchor: 'adapter-err-wire-fallback-unserializable',
-		help: 'docs/errors.md#adapter-err-wire-fallback-unserializable'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.RELAY_CODEC_FAILED,
@@ -1684,6 +1667,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		help: 'docs/errors.md#adapter-err-shared-topics-full'
 	}),
 	Object.freeze({
+		id: ADAPTER_ERROR_IDS.WIRE_FALLBACK_UNSERIALIZABLE,
+		code: null,
+		event: 'wire.json-fallback.unserializable',
+		component: 'runtime.wire',
+		severity: 'error',
+		emission: 'direct',
+		problemPrefix: 'A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.',
+		messagePrefix: direct('runtime.wire', 'wire.json-fallback.unserializable', 'error', 'A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.'),
+		cause: 'publishWire or publishWireBatch did not serialize the value before stamping it, because nothing known at that moment needed its JSON form: a stateless codec encoded it, nothing relayed it or held it for a resuming client, and the topic was a promoted shared topic with no JSON reader or every live connection decoded the codec. A connection then needed the JSON envelope after the seq was stamped - its wire-id announcement was dropped under backpressure, it joined the topic\'s JSON readers during the call, or a stateful codec declined to encode a frame relayed from another worker - and the value is a BigInt, a cycle, a `toJSON` that throws, or another value JSON has no form for.',
+		consequence: 'Those connections miss this one frame and see a gap in its seq; every other recipient received it, and the seq, watermark and publish accounting stand. A connection that fell back because its binary wire was degraded stays on JSON for the capability until it reconnects, so later publishes of such a value refuse with a TypeError before they stamp instead of reaching this point.',
+		automaticRecovery: 'None for the frame. A client that tracks seq can recover the gap the way it recovers any dropped frame.',
+		nextAction: 'Publish values that have a JSON form, or convert them (for example a BigInt to a string) before publishing: whether the call needs the JSON form depends on who is connected, so the same value refuses as soon as a JSON reader is present. The event is emitted once per codec per minute; a later event with a repeated count above zero summarizes the publishes in that minute that were not reported on their own, and its topic and connections are null. The serialization error is not reported because it can echo the payload; reproduce with the same value in a test.',
+		sources: Object.freeze(['src/runtime/handler/relay-wire-encoding.js']),
+		anchor: 'adapter-err-wire-fallback-unserializable',
+		help: 'docs/errors.md#adapter-err-wire-fallback-unserializable'
+	}),
+	Object.freeze({
 		id: ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN,
 		code: null,
 		event: 'group.async-on-join.rejected',
@@ -1693,7 +1693,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		problemPrefix: 'An async group onJoin hook rejected after the join was refused.',
 		messagePrefix: direct('plugins.groups', 'group.async-on-join.rejected', 'error', 'An async group onJoin hook rejected after the join was refused.'),
 		cause: 'A group onJoin hook returned a Promise (or thenable) instead of a synchronous verdict, so group.join() threw synchronously and refused membership; the returned Promise later rejected.',
-		consequence: 'Membership was never installed and the late rejection was contained so it could not become an unhandled rejection that terminates the worker. Only a redacted group reference and bounded error projection are emitted.',
+		consequence: 'Membership was never installed and the late rejection was contained so it could not become an unhandled rejection that terminates the worker. A configured sink receives a redacted group reference and bounded error projection. The default console prints the stable error id.',
 		automaticRecovery: 'None; the join was already refused synchronously.',
 		nextAction: 'Make onJoin synchronous: complete any async authorization or database checks before calling group.join() (or inside an async subscribe hook before delegating to group.join()).',
 		sources: Object.freeze(['src/plugins/groups/server.js']),
