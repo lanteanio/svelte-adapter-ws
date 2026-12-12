@@ -4,22 +4,22 @@ import { WebSocket } from 'ws';
 import { startRealRuntime, connectRealClient } from './real-runtime.js';
 
 // The fixture builds with the default idleTimeout of 120 s, so each
-// connection's idle interval ticks every 60 s.
+// connection's idle timer first runs after 60 s.
 const IDLE_HALF_MS = 60000;
 const failPoint = process.argv[2];
 
 /** @type {Set<any>} */
-const liveIdleIntervals = new Set();
-const realSetInterval = globalThis.setInterval;
-const realClearInterval = globalThis.clearInterval;
-globalThis.setInterval = function (cb, ms, ...args) {
-	const handle = realSetInterval(cb, ms, ...args);
-	if (ms === IDLE_HALF_MS) liveIdleIntervals.add(handle);
+const liveIdleTimers = new Set();
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
+globalThis.setTimeout = function (cb, ms, ...args) {
+	const handle = realSetTimeout(cb, ms, ...args);
+	if (ms === IDLE_HALF_MS) liveIdleTimers.add(handle);
 	return handle;
 };
-globalThis.clearInterval = function (handle) {
-	liveIdleIntervals.delete(handle);
-	return realClearInterval(handle);
+globalThis.clearTimeout = function (handle) {
+	liveIdleTimers.delete(handle);
+	return realClearTimeout(handle);
 };
 
 // One-shot throw from the server socket's listener registration for the
@@ -48,17 +48,17 @@ async function until(predicate, ms = 5000) {
 const server = await startRealRuntime({ variant: 'setupfailure' });
 let healthy;
 try {
-	const baseline = liveIdleIntervals.size;
+	const baseline = liveIdleTimers.size;
 
-	// Positive control: a healthy connection arms exactly one idle interval
+	// Positive control: a healthy connection arms exactly one idle timer
 	// and its close clears it.
 	const warmup = await connectRealClient(server.wsUrl);
 	assert.ok(await warmup.waitFor(frame => frame?.topic === 'probe'), 'warmup opened');
-	assert.equal(liveIdleIntervals.size, baseline + 1, 'an open connection arms one idle interval');
+	assert.equal(liveIdleTimers.size, baseline + 1, 'an open connection arms one idle timer');
 	const warmupClosed = once(warmup.ws, 'close');
 	warmup.close();
 	await warmupClosed;
-	assert.ok(await until(() => liveIdleIntervals.size === baseline), 'close clears the idle interval');
+	assert.ok(await until(() => liveIdleTimers.size === baseline), 'close clears the idle timer');
 
 	armed = true;
 	const failing = new WebSocket(server.wsUrl);
@@ -74,7 +74,7 @@ try {
 	// setup released its permit; by then the failed socket is fully gone.
 	healthy = await connectRealClient(server.wsUrl);
 	assert.ok(await healthy.waitFor(frame => frame?.topic === 'probe'), 'healthy client opened');
-	assert.equal(liveIdleIntervals.size, baseline + 1, 'no idle interval survives the failed setup');
+	assert.equal(liveIdleTimers.size, baseline + 1, 'no idle timer survives the failed setup');
 	console.log('SETUP_FAILURE_IDLE_TIMER_CLEAN');
 } finally {
 	healthy?.close();

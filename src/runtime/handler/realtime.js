@@ -75,7 +75,7 @@ import {
 	createLeaseState, leaseGrantFrame, leaseReportedSaturation,
 	controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT
 } from '../wire.js';
-import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, setIntervalTimer, clearIntervalTimer, clearTimer } from '../runtime.js';
+import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, setIntervalTimer, clearTimer } from '../runtime.js';
 import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorDefinition, adapterErrorMessage } from '../error-registry.js';
 import { wsModule } from '../ws-handler-bridge.js';
@@ -1760,7 +1760,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		if (closed) return;
 		closed = true;
 		const { code, reason } = serverEnd ?? normalizePeerClose(peerCode, peerReason);
-		if (idleTimer !== null) { clearIntervalTimer(idleTimer); idleTimer = null; }
+		if (idleTimer !== null) { clearTimer(idleTimer); idleTimer = null; }
 		if (failedOpenConnections.delete(rawWs)) return;
 		// 1000 (normal) and 1001 (going away) are the two codes a peer sends
 		// deliberately; everything else - including the 1006 a dropped TCP
@@ -1864,20 +1864,35 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	// Armed after the close listener: a setup throw before this point leaves
 	// no timer behind, and any later end reaches close, which clears it.
 	if (IDLE_TIMEOUT_S > 0 && !closed) {
-		const halfMs = (IDLE_TIMEOUT_S * 1000) / 2;
-		idleTimer = setIntervalTimer(() => {
-			const idleFor = monotonicNow() - lastActivity;
-			// The idle tick doubles as the drain-edge backstop: a pressure
-			// episode whose last flush callback rode a callback-less write
-			// (ping, pong, close frame) is caught here within a half-interval.
+		const timeoutMs = IDLE_TIMEOUT_S * 1000;
+		const halfMs = timeoutMs / 2;
+		let probedActivity = null;
+		/** @param {number} delay */
+		function arm(delay) {
+			idleTimer = setTimer(checkIdle, Math.ceil(delay));
+			idleTimer?.unref?.();
+		}
+		function checkIdle() {
+			idleTimer = null;
+			// A callback-less write (ping, pong, close) may have drained.
 			/** @type {any} */ (facade)._checkDrain?.();
-			if (idleFor >= IDLE_TIMEOUT_S * 1000) {
+			if (closed) return;
+			const idleFor = monotonicNow() - lastActivity;
+			if (idleFor >= timeoutMs) {
 				rawWs.terminate();
-			} else if (SEND_PINGS && idleFor >= halfMs && rawWs.readyState === OPEN) {
+				return;
+			}
+			if (SEND_PINGS && idleFor >= halfMs && probedActivity !== lastActivity && rawWs.readyState === OPEN) {
+				probedActivity = lastActivity;
 				try { rawWs.ping(); } catch { /* closing */ }
 			}
-		}, halfMs);
-		if (typeof idleTimer?.unref === 'function') idleTimer.unref();
+			// A timer can wake just before the midpoint, especially when a
+			// pong moved it by one round trip. Waiting a full half-interval
+			// again could miss the ping and terminate a responsive peer.
+			const next = SEND_PINGS && idleFor < halfMs ? halfMs : timeoutMs;
+			arm(Math.min(halfMs, next - idleFor));
+		}
+		arm(halfMs);
 	}
 
 	// The app open hook runs LAST, with every listener armed: a throw or a

@@ -4,10 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 
 // A connection whose setup throws after the upgrade must not leave its idle
-// interval running. Each failure point sits where the old arming order had
+// timer running. Each failure point sits where the old arming order had
 // already started the timer but no close listener existed to clear it.
 beforeAll(() => { expect(buildFixtureOnce('setupfailure')).toBe(true); }, 400000);
-it.each(['message', 'close'])('leaves no idle interval after a setup failure registering %s', failPoint => {
+it.each(['message', 'close'])('leaves no idle timer after a setup failure registering %s', failPoint => {
 	const env = { ...process.env };
 	delete env.VITEST; delete env.VITEST_WORKER_ID; delete env.VITEST_POOL_ID;
 	if (env.NODE_ENV === 'test') delete env.NODE_ENV;

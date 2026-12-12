@@ -39,14 +39,14 @@ beforeAll(async () => {
 	environment = await import(pathToFileURL(path.join(payload.dir, 'runtime.js')).href);
 	environment.setRuntimeEnv({
 		timers: {
-			setInterval(callback, ms, ...args) {
+			set(callback, ms, ...args) {
 				// Only the per-connection idle timer, armed inside connection setup.
-				if (failNextIdleTimer && String(new Error().stack).includes('openConnection')) {
+				if (failNextIdleTimer && ms === 60000 && String(new Error().stack).includes('openConnection')) {
 					failNextIdleTimer = false;
 					failedIdleTimers++;
 					throw new Error('idle timer unavailable');
 				}
-				return setInterval(callback, ms, ...args); // determinism-allow: test scheduler delegates to the real timer
+				return setTimeout(callback, ms, ...args); // determinism-allow: test scheduler delegates to the real timer
 			}
 		}
 	});
@@ -108,4 +108,71 @@ it('closes a socket whose setup fails after its close listener without running t
 	healthy.close();
 	await healthyClosed;
 	await expect.poll(counts).toEqual({ opens: 2, closes: 2 });
+}, 30000);
+
+it('retries an early idle tick and gives an answering peer its next ping', async () => {
+	const { wss } = await import(pathToFileURL(path.join(payload.dir, 'handler/realtime.js')).href);
+	const native = environment.getRuntimeEnv();
+	let time = 0;
+	let pending;
+	let checking = false;
+	function capture(callback, ms, ...args) {
+		if (!checking && ms !== 60000) return native.timers.set(callback, ms, ...args);
+		expect(pending).toBeUndefined();
+		pending = { callback, ms, unref() {} };
+		return pending;
+	}
+	function fire(at) {
+		const next = pending;
+		pending = undefined;
+		time = at;
+		checking = true;
+		try { next.callback(); } finally { checking = false; }
+	}
+	environment.setRuntimeEnv({
+		clock: { monotonic: () => time },
+		timers: {
+			set: capture,
+			clear(timer) {
+				if (timer === pending) pending = undefined;
+				else native.timers.clear(timer);
+			}
+		}
+	});
+	const client = new WebSocket(runtime.origin.replace('http:', 'ws:') + '/ws', { autoPong: false });
+	try {
+		await once(client, 'message');
+		const [peer] = wss.clients;
+		expect(pending.ms).toBe(60000);
+		fire(59999.5);
+		expect(pending?.ms).toBe(1);
+		const first = once(client, 'ping');
+		fire(60000.5);
+		await first;
+
+		// A pong shortly after the probe also puts the next scheduled check
+		// just before the midpoint of the new idle period.
+		time = 60012.5;
+		const answered = once(peer, 'pong');
+		client.pong();
+		await answered;
+		fire(120000.5);
+		expect(pending.ms).toBe(12);
+		const second = once(client, 'ping');
+		fire(120012.5);
+		await second;
+		expect(client.readyState).toBe(WebSocket.OPEN);
+
+		// A vanished peer gets no extension. The deadline is still measured
+		// from its last message or pong, including a slightly early expiry.
+		fire(180012);
+		expect(pending.ms).toBe(1);
+		const closed = once(client, 'close');
+		fire(180013);
+		expect((await closed)[0]).toBe(1006);
+		expect(pending).toBeUndefined();
+	} finally {
+		client.terminate();
+		environment.setRuntimeEnv(native);
+	}
 }, 30000);

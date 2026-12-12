@@ -622,6 +622,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modules alongside handlers and metrics. Add `uws()` from
   `svelte-adapter-ws/vite` after `sveltekit()` when using Vite 8 without esbuild.
 
+- A responsive WebSocket client stays connected when the idle timer runs
+  just before its next ping is due. A pong moves the next ping deadline
+  with it. Unanswered pings still expire at the configured idle timeout.
+
 - Reject an explicit empty port in an allowed origin before URL parsing can
   erase it. This also applies to the authentication endpoint.
 
