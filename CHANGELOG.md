@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.2-next.0] - 2026-12-12
+
+### Upgrade highlights
+
+- SvelteKit 3 is supported alongside SvelteKit 2. On Kit 3, pass the
+  adapter to `sveltekit()` in Vite. See the [quick start](./README.md#quick-start)
+  for both configurations.
+- Before restarting, [check your TLS and proxy settings](./MIGRATION.md).
+  The server loads one certificate and key pair. Only changes in the
+  certificate directory trigger a reload. TLS 1.2 uses forward-secret
+  AEAD suites by default.
+- Set health probes and upstream proxies to HTTP/1.1. HTTP/1.0 requests
+  now receive 505. Review custom mount paths and address-based keys before
+  rolling out the new server.
+- WebSocket subscribers can negotiate compact topic IDs and replay
+  generations. Applications can authorize each delivery and distinguish
+  local publication from a relay commit.
+
 ### Added
 
 - A peer can negotiate compact lists of shared topic IDs and releases.

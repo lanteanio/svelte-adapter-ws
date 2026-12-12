@@ -19,7 +19,7 @@ the built server loads [ws](https://github.com/websockets/ws) at runtime.
 adapter directory, then install the resulting tarball from your app.
 
 ```sh
-npm install /path/to/svelte-adapter-ws-0.0.1.tgz
+npm install /path/to/svelte-adapter-ws-0.0.2-next.0.tgz
 ```
 
 **SvelteKit 2** also supports the published 0.0.1 release. For the features

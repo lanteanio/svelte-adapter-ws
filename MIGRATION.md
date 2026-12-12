@@ -1,6 +1,6 @@
 # Upgrading svelte-adapter-ws
 
-## From 0.0.1 to the next release
+## From 0.0.1 to 0.0.2-next.0
 
 ### Configure one TLS certificate and key
 
@@ -27,6 +27,19 @@ by clients without matching SNI.
 
 TLS 1.2 now requires ECDHE and AEAD by default. Check client compatibility
 and the [TLS policy](./docs/native-security.md) before deployment.
+
+### Check requests and stored addresses
+
+Configure load balancers and probes to send HTTP/1.1 with a Host header.
+The server returns 505 for HTTP/1.0, including WebSocket handshakes.
+
+Use the URL spelling a browser sends for mounted paths. For example, use
+`/pr%C3%BCfung` for a probe path containing a u with an umlaut. Keep
+mounts distinct and outside the admin and dashboard prefixes.
+
+If you store client addresses as keys, migrate IPv4-mapped IPv6 addresses
+such as `::ffff:127.0.0.1` to `127.0.0.1` and use the RFC 5952 short form
+for IPv6. Check rate limits and allowlists that compare address strings.
 
 ### Check the production origin
 
