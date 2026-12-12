@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Smooth channels support `mode: 'pull'` with `sample()` and `forEachRemote()`
   for renderers that drive their own frame loop.
+- Smooth authorities offer a reusable tick view with `drain({ reuse: true })`.
+  Default results and partial results from failures remain safe to keep.
 
 ### Changed
 
@@ -25,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the current epoch. The `onReplay` store keeps its `truncated` signal.
 - CI and contributor setup use `npm ci` with committed lockfiles for the
   adapter and its SvelteKit test fixture.
+- Smooth `removeWs()` now visits only the entities bound to that socket and
+  returns their keys in binding order after a rebind.
 
 ### Fixed
 

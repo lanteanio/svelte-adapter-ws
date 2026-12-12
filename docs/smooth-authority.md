@@ -5,12 +5,25 @@ acknowledgements and one-shot events. Each tick belongs to the application;
 [command pacing](./plugins.md#smooth-command-pacing) describes the per-entity
 command budget.
 
+## Remove a disconnected owner
+
+`authority.removeWs(ws)` looks up the keys owned by that socket and returns
+them in binding order. Rebinding an entity with `ensure()` moves its key to
+the end of the new owner's list, even if the entity was created earlier.
+
 ## Deliver one completed result
 
 **Required action:** Deliver the committed result once, including a partial
 result returned with a callback failure, before applying the application's
 failure policy. Owner acknowledgements use `sendWire`; updates and events use
 `publishWire` with their owner-exclusion and `toAuthor` rules.
+
+By default `authority.drain()` returns fresh arrays and entries you can keep
+across ticks. For a synchronous publisher, `authority.drain({ reuse: true })`
+returns a read-only `SmoothDrainView` backed by the authority's work arrays.
+The next drain, including a default drain, invalidates the view. Copy the
+entries you need before queuing work or awaiting another operation. Re-entrant
+drains and `SmoothDrainError.partial` always have independent storage.
 
 ```js
 // Server: the authoritative command processor + the binary codec.

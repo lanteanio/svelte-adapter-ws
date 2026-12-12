@@ -218,8 +218,9 @@
 		"test/resume-authorization-open-real.test.js": "99632ae",
 		"test/resume-authorization-real.test.js": "99632ae",
 		"test/resume-authorization.test.js": "70a7ef5b534c",
-		"src/plugins/smooth/server.js": "58b5fde8ecd9",
+		"src/plugins/smooth/server.js": "0671ef89",
 		"src/plugins/smooth/server.d.ts": "58b5fde8ecd9",
+		"test/smooth-authority-perf.test.js": "06579e5e",
 		"test/smooth-authority.test.js": "58b5fde8ecd9",
 		"test/smooth-drain-types.test.js": "0de56868a1fe",
 		"test/host-header-real.test.js": "a880b556",
@@ -620,20 +621,30 @@
 				[64, 1023, 105, 1279]
 			]
 		},
-		"src/plugins/smooth/server.d.ts": {
-			"rev": "86c62ec3",
+		"test/smooth-drain-types.test.js": {
+			"rev": "06579e5e",
 			"ranges": [
+				[46, 46, 50, 58]
+			]
+		},
+		"src/plugins/smooth/server.d.ts": {
+			"rev": "06579e5e",
+			"ranges": [
+				[142, 142, 142, 150],
+				[211, 217, 225, 239],
 				[245, 271, 267, 352],
+				[307, 307, 640, 643],
 				[326, 361, 662, 763]
 			]
 		},
 		"src/plugins/smooth/server.js": {
-			"rev": "86c62ec3",
+			"rev": "06579e5e",
 			"ranges": [
 				[63, 66, 78, 109],
 				[70, 71, 114, 144],
 				[80, 85, 185, 228],
-				[651, 706, 1100, 1176]
+				[248, 251, 393, 396],
+				[496, 975, 670, 1176]
 			]
 		},
 		"src/runtime/wire.js": {

@@ -139,6 +139,14 @@ export interface SmoothDrainResult<State = any> {
 	idle: boolean;
 }
 
+/** Read-only tick view that expires at the next drain on this authority. */
+export interface SmoothDrainView<State = any> {
+	readonly updates: ReadonlyArray<Readonly<SmoothDrainResult<State>['updates'][number]>>;
+	readonly acks: ReadonlyArray<Readonly<SmoothDrainResult<State>['acks'][number]>>;
+	readonly events: ReadonlyArray<Readonly<SmoothDrainResult<State>['events'][number]>>;
+	readonly idle: boolean;
+}
+
 /** The first failed callback for an entity during this drain. */
 export interface SmoothDrainFailure {
 	readonly key: string;
@@ -208,12 +216,20 @@ export interface SmoothAuthority<State = any, Command = any> {
 	 * The caller publishes `updates` (excluding
 	 * each entity's owner for commanded updates) and sends each ack to its
 	 * owner after this returns.
+	 *
+	 * By default the result, arrays and entries are fresh and safe to retain.
+	 * With `reuse: true` the authority lends a read-only view until its next
+	 * drain. Copy any arrays and entries you need to keep across that call.
+	 * Re-entrant drains and `SmoothDrainError.partial` always stay detached.
+	 *
 	 * A failed callback throws SmoothDrainError: publish its committed `partial`
 	 * result once before handling its original `cause`. Do not call drain again
 	 * to recover that output. Failed batches stay queued; callback side effects
 	 * are not rolled back, so apply must continue to return immutable state.
 	 */
-	drain(): SmoothDrainResult<State>;
+	drain(options?: { reuse?: false }): SmoothDrainResult<State>;
+	/** Opt into the authority's read-only, reusable tick view. */
+	drain(options: { reuse?: boolean }): SmoothDrainView<State>;
 	/** Drop one entity. True when it existed. */
 	remove(key: string): boolean;
 	/** Drop every entity owned by a closing connection; returns their keys. */
@@ -363,6 +379,9 @@ export const features: Readonly<{ ingressBind: true; evictionStats: true }>;
  * frame is then charged to the connection's control-egress window like every
  * other answer, on the production runtime, `createTestServer` and `vite dev`
  * alike. A raw send on the socket is an uncharged frame on every surface.
+ *
+ * The payload is valid only during `decode`. Copy any bytes the route
+ * needs to keep before returning from `decode`.
  */
 export function registerIngress(
 	kind: string,

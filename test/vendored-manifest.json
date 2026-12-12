@@ -3754,6 +3754,9 @@
 		"file": "test/sim.test.js"
 	},
 	{
+		"file": "test/smooth-authority-perf.test.js"
+	},
+	{
 		"file": "test/smooth-authority.test.js"
 	},
 	{
