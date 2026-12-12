@@ -821,7 +821,7 @@ describe('smooth.protocol:1 OP_ACK (delta id/t + sub-ops XY, JSON, VALUE, DELTA,
 });
 
 describe('createSmoothChannel integration (decodeBinary + OP_CELL_BATCH)', () => {
-	it('advertises smooth.protocol:1 and cellsnap.protocol:1 and decodes binary frames + cell batches end-to-end', async ({ onTestFinished }) => {
+	it('advertises smooth.protocol:1 and cellsnap.protocol:1 and decodes binary frames + cell batches end-to-end', async () => {
 		const { buildBinaryFrame } = await import('../src/runtime/wire.js');
 		const { encodeCell, CELL_CAPABILITY, CELL_SCHEMA_VERSION } = await import('../src/plugins/smooth/cell-codec.js');
 
@@ -859,10 +859,7 @@ describe('createSmoothChannel integration (decodeBinary + OP_CELL_BATCH)', () =>
 		globalThis.window = /** @type {any} */ ({ location: { protocol: 'http:', host: 'localhost:5173' } });
 
 		const clientMod = await import('../src/client.js');
-		const { createSmoothChannel, SMOOTH_FRESHNESS } = await import('../src/plugins/smooth/client.js');
-		let nextFrame;
-		vi.stubGlobal('requestAnimationFrame', (cb) => { nextFrame = cb; return 1; });
-		vi.stubGlobal('cancelAnimationFrame', () => {});
+		const { createSmoothChannel } = await import('../src/plugins/smooth/client.js');
 
 		const conn = clientMod.connect({ url: 'ws://localhost:5173/ws' });
 		await new Promise((r) => setTimeout(r, 15));
@@ -875,6 +872,7 @@ describe('createSmoothChannel integration (decodeBinary + OP_CELL_BATCH)', () =>
 		const ch = createSmoothChannel({
 			apply: (s, c) => ({ ...s, x: s.x + (c.dx || 0), y: s.y + (c.dy || 0) }),
 			initial: { __kind: 'ship', x: 0, y: 0, hp: 100, flags: 1 },
+			mode: 'pull',
 			decodeBinary: (bytes) => {
 				const state = decodeCustomBinary(bytes);
 				if (state.hp === 13) throw new Error('unreadable state');
@@ -934,13 +932,7 @@ describe('createSmoothChannel integration (decodeBinary + OP_CELL_BATCH)', () =>
 		sock.emitBinary(buildBinaryFrame(CELL_SCHEMA_VERSION, 3, 1, cellBatch));
 
 		const remotes = new Map();
-		ch.onFrame((_local, remote) => {
-			for (const [key, value] of remote) {
-				const { [SMOOTH_FRESHNESS]: freshness, ...state } = value;
-				remotes.set(key, { state });
-			}
-		});
-		nextFrame();
+		ch.sample((key, x, y, state) => remotes.set(key, { x, y, state }));
 		expect(ch.predicted).toEqual({ __kind: 'ship', x: 5, y: 0, hp: 95, flags: 3 });
 		expect(remotes.get('other')?.state).toEqual({ __kind: 'ship', x: 42.5, y: -12.25, hp: 88, flags: 5 });
 		expect(remotes.get('cellShip')?.state).toEqual({ __kind: 'ship', x: 100.5, y: 200.25, hp: 77, flags: 2 });
@@ -953,13 +945,12 @@ describe('createSmoothChannel integration (decodeBinary + OP_CELL_BATCH)', () =>
 		});
 		sock.emitBinary(buildBinaryFrame(CELL_SCHEMA_VERSION, 3, 2, cellRem));
 		remotes.clear();
-		nextFrame();
+		ch.sample((key, x, y, state) => remotes.set(key, { x, y, state }));
 		expect(remotes.has('cellShip')).toBe(false);
 		expect(remotes.has('99')).toBe(true);
 
 		ch.destroy();
 		conn.close();
-		vi.unstubAllGlobals();
 	});
 });
 
@@ -970,10 +961,15 @@ it('matches the published schema 1 acknowledgement and cell payload vectors', as
 	const decodeBinary = bytes => ({ pair: [...bytes] });
 	const enc = new SmoothEncodeDict(() => 65538, { encodeBinary });
 	const dec = new SmoothDecodeDict({ decodeBinary });
+	expect(vectors.smooth.map(({ event, data }) => [event, data.state])).toEqual([
+		['ack', { x: 1, y: 2, hp: 3 }],
+		['ack', { x: 1.5, y: 2, hp: 3 }],
+		['ack', { pair: [90, 149] }]
+	]);
 	for (const { event, data, hex } of vectors.smooth) {
 		const bytes = Buffer.from(hex, 'hex');
 		expect(Buffer.from(encodeSmooth(event, data, enc))).toEqual(bytes);
-		expect(decodeSmooth(bytes, dec, 1)).toMatchObject({ event, data });
+		expect(decodeSmooth(bytes, dec, 1)).toEqual({ event, data });
 	}
 	const decoded = [];
 	for (const { event, data, hex } of vectors.cellsnap) {

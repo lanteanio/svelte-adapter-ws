@@ -295,6 +295,30 @@ its predecessors is checked against the parent references already present.
 The replica counts pending bytes separately so unrelated edits can proceed
 without re-encoding the integrated history.
 
+## Smooth render loops
+
+By default, `createSmoothChannel` schedules frames when you attach `onFrame`.
+For a renderer with its own frame loop, pass `mode: 'pull'` and call
+`channel.sample(visitor)` each frame. To skip redraws when nothing changed,
+call `const frame = channel.sample()` and visit the remotes with
+`channel.forEachRemote(visitor)` when `frame.changed` is true.
+
+The visitor receives `(key, x, y, state, freshness)`. The channel reuses its
+frame and local views and passes the original state objects. Treat them as
+read-only and copy values you need to retain. The client exports
+`SmoothRenderMode`, `SmoothSample`, `SmoothLocalSample` and `SmoothRemoteVisitor`.
+
+Pull mode runs no internal frame loop or fallback timer. Keep sampling even
+when nothing needs painting so commands flush at the configured `cmdRate`.
+Commands are predicted immediately and wait for sync before transmission.
+Omit the time argument in a browser. The timestamp from
+`requestAnimationFrame` is relative to the browser's time origin, while
+`sample(monoNow)` expects the channel's epoch-anchored monotonic clock.
+
+One consumer advances each frame. Calling `sample()` during another sample
+or while `onFrame` is attached throws. Attaching `onFrame` in pull mode also
+throws.
+
 ## Smooth local placements
 
 `createSmoothChannel` from `svelte-adapter-ws/plugins/smooth/client` applies

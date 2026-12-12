@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Smooth channels support `mode: 'pull'` with `sample()` and `forEachRemote()`
+  for renderers that drive their own frame loop.
+
 ### Changed
 
 - Synchronous binary ingress routes now release their message admission slot in
@@ -30,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CRDT replicas validate available parents before holding out-of-order
   edits. They account for pending changes without encoding the entire
   document after each unrelated edit.
+- Smooth channels hold commands until the current connection finishes syncing.
+  Queued commands still predict immediately and replay on the new state.
 
 ## [0.0.2-next.0] - 2026-12-12
 

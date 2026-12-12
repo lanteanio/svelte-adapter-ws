@@ -40,8 +40,10 @@
 		"test/lifecycle-readiness.test.js": "dac1eef",
 		"src/plugins/smooth/client.js": "f295dbc2",
 		"src/plugins/smooth/client.d.ts": "2fbfc56a",
-		"src/plugins/smooth/predict.js": "f295dbc2",
-		"test/smooth-channel.test.js": "f295dbc2",
+		"src/plugins/smooth/predict.js": "54be98a1",
+		"test/integration/smooth-sync.mjs": "06579e5e",
+		"test/smooth-channel.test.js": "06579e5e",
+		"test/smooth-pull-mode.test.js": "06579e5e",
 		"test/smooth-predict.test.js": "f295dbc2",
 		"test/smooth-predict-reference.test.js": "f295dbc2",
 		"test/fixtures/smooth-reference/predict.js": "f295dbc2",
@@ -76,7 +78,7 @@
 		"src/plugins/session/server.js": "2fbfc56a",
 		"src/plugins/throttle/server.js": "2fbfc56a",
 		"src/plugins/webhooks/controls.js": "2fbfc56a",
-		"test/plugin-options-remaining.test.js": "86ab6259",
+		"test/plugin-options-remaining.test.js": "06579e5e",
 		"src/plugins/smooth/cell-codec.js": "b9cbf7df",
 		"src/plugins/cursor/client.js": "7ceb53c7",
 		"test/cursor-handle.test.js": "7ceb53c7",
@@ -506,7 +508,7 @@
 		"src/runtime/wire-stream.js": "86c62ec3",
 		"test/smooth-codec-plan-delta.test.js": "86c62ec3",
 		"test/smooth-binary-binding.test.js": "86c62ec3",
-		"test/smooth-state-codec.test.js": "86c62ec3",
+		"test/smooth-state-codec.test.js": "06579e5e",
 		"test/cellsnap-state-codec.test.js": "b9cbf7df",
 		"test/wire-stream.test.js": "86c62ec3",
 		"test/smooth-cell-codec.test.js": "86c62ec3",
@@ -605,25 +607,17 @@
 			]
 		},
 		"src/plugins/smooth/client.d.ts": {
-			"rev": "86c62ec3",
+			"rev": "06579e5e",
 			"ranges": [
-				[157, 157, 234, 245],
-				[289, 289, 408, 411]
+				[1, 289, 1, 411]
 			]
 		},
 		"src/plugins/smooth/client.js": {
-			"rev": "86c62ec3",
+			"rev": "06579e5e",
 			"ranges": [
-				[54, 55, 76, 82],
-				[64, 64, 105, 107],
-				[81, 118, 124, 187],
-				[248, 248, 321, 329],
-				[357, 389, 480, 516],
-				[396, 403, 523, 534],
-				[437, 437, 568, 575],
-				[480, 480, 618, 633],
-				[577, 578, 739, 747],
-				[1002, 1003, 1254, 1255]
+				[1, 53, 1, 54],
+				[54, 63, 76, 90],
+				[64, 1023, 105, 1279]
 			]
 		},
 		"src/plugins/smooth/server.d.ts": {
@@ -685,13 +679,6 @@
 			"ranges": [
 				[4, 5, 4, 5],
 				[249, 250, 249, 250]
-			]
-		},
-		"test/smooth-channel.test.js": {
-			"rev": "2686ec03",
-			"ranges": [
-				[10, 10, 10, 11],
-				[865, 952, 981, 1077]
 			]
 		}
 	}

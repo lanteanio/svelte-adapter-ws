@@ -372,7 +372,13 @@
 		"file": "src/plugins/smooth/cell-codec.js"
 	},
 	{
-		"file": "src/plugins/smooth/client.d.ts"
+		"file": "src/plugins/smooth/client.d.ts",
+		"adaptations": [
+			{
+				"lead": "successful sync while commands flow immediately.",
+				"ours": "successful sync. Commands predict immediately and wait for sync before transmission."
+			}
+		]
 	},
 	{
 		"file": "src/plugins/smooth/client.js",
@@ -380,22 +386,6 @@
 			{
 				"lead": "export const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-ws.smooth.freshness');",
 				"ours": "export const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-uws.smooth.freshness');"
-			},
-			{
-				"lead": "import { monotonicNow, now, setTimer, clearTimer }",
-				"ours": "import { subscribeClockSync } from '../../client-clock-sync.js';\nimport { monotonicNow, now, setTimer, clearTimer }"
-			},
-			{
-				"lead": "prevStatus = s;\n\t});",
-				"ours": "prevStatus = s;\n\t});\n\tconst clockSyncUnsub = subscribeClockSync(smoother.clock);"
-			},
-			{
-				"lead": "\t\t\tstatusUnsub();",
-				"ours": "\t\t\tclockSyncUnsub();\n\t\t\tstatusUnsub();"
-			},
-			{
-				"lead": "'cmdRate', 'wire'",
-				"ours": "'cmdRate', 'wire', 'decodeBinary', 'resolveEntityKey'"
 			}
 		]
 	},
@@ -3780,6 +3770,9 @@
 		]
 	},
 	{
+		"file": "test/integration/smooth-sync.mjs"
+	},
+	{
 		"file": "test/smooth-channel.test.js"
 	},
 	{
@@ -3828,6 +3821,9 @@
 	},
 	{
 		"file": "test/smooth-predict-reference.test.js"
+	},
+	{
+		"file": "test/smooth-pull-mode.test.js"
 	},
 	{
 		"file": "test/smooth-predict.test.js"
@@ -5834,33 +5830,7 @@
 		]
 	},
 	{
-		"file": "test/smooth-state-codec.test.js",
-		"adaptations": [
-			{
-				"lead": "\t\t\tmode: 'pull',\n",
-				"ours": ""
-			},
-			{
-				"lead": "const { createSmoothChannel } = await import('../src/plugins/smooth/client.js');",
-				"ours": "const { createSmoothChannel, SMOOTH_FRESHNESS } = await import('../src/plugins/smooth/client.js');\n\t\tlet nextFrame;\n\t\tvi.stubGlobal('requestAnimationFrame', (cb) => { nextFrame = cb; return 1; });\n\t\tvi.stubGlobal('cancelAnimationFrame', () => {});"
-			},
-			{
-				"lead": "const remotes = new Map();\n\t\tch.sample((key, x, y, state) => remotes.set(key, { x, y, state }));",
-				"ours": "const remotes = new Map();\n\t\tch.onFrame((_local, remote) => {\n\t\t\tfor (const [key, value] of remote) {\n\t\t\t\tconst { [SMOOTH_FRESHNESS]: freshness, ...state } = value;\n\t\t\t\tremotes.set(key, { state });\n\t\t\t}\n\t\t});\n\t\tnextFrame();"
-			},
-			{
-				"lead": "ch.sample((key, x, y, state) => remotes.set(key, { x, y, state }));",
-				"ours": "nextFrame();"
-			},
-			{
-				"lead": "ch.destroy();\n\t\tconn.close();",
-				"ours": "ch.destroy();\n\t\tconn.close();\n\t\tvi.unstubAllGlobals();"
-			},
-			{
-				"lead": "cell batches end-to-end', async () => {",
-				"ours": "cell batches end-to-end', async ({ onTestFinished }) => {"
-			}
-		]
+		"file": "test/smooth-state-codec.test.js"
 	},
 	{
 		"file": "test/cellsnap-state-codec.test.js",
