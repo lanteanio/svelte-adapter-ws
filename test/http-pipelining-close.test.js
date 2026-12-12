@@ -50,9 +50,10 @@ const get = (target, extra = '') => `GET ${target} HTTP/1.1\r\nHost: x\r\n${extr
  * @param {number} port
  * @param {Array<[number, string]>} writes
  * @param {number} [wait]
+ * @param {{ body: string, request: string }} [follow] Write after receiving the complete fixed response body.
  * @returns {Promise<{ raw: string, closed: boolean, ms: number }>}
  */
-function converse(port, writes, wait = 1500) {
+function converse(port, writes, wait = 1500, follow) {
 	return new Promise((resolve) => {
 		const socket = net.connect(port, '127.0.0.1');
 		const started = Date.now();
@@ -71,7 +72,13 @@ function converse(port, writes, wait = 1500) {
 				setTimeout(() => { if (!socket.destroyed && socket.writable) socket.write(text); }, at);
 			}
 		});
-		socket.on('data', (chunk) => { raw += chunk.toString('latin1'); });
+		socket.on('data', (chunk) => {
+			raw += chunk.toString('latin1');
+			if (follow && raw.endsWith('\r\n\r\n' + follow.body)) {
+				socket.write(follow.request);
+				follow = undefined;
+			}
+		});
 		socket.on('end', () => finish(true));
 		socket.on('error', () => finish(true));
 	});
@@ -203,9 +210,13 @@ describe('the built runtime', () => {
 		const alone = await converse(open.rt.port, [[0, 'GET /ws HTTP/1.1\r\n' + HANDSHAKE + '\r\n']]);
 		expect(statusLines(alone.raw)).toEqual(['HTTP/1.1 400 Bad Request']);
 		expect(alone.closed).toBe(true);
-		const behind = await converse(open.rt.port, [[0, get('/api/tiny')], [30, 'GET /ws HTTP/1.1\r\n' + HANDSHAKE + '\r\n']]);
-		expect(statusLines(behind.raw)).toEqual(['HTTP/1.1 200 OK', 'HTTP/1.1 400 Bad Request']);
-		expect(behind.closed).toBe(true);
+		for (const [path, body] of [['/api/tiny', 'ok'], ['/api/slow', 'slow-done']]) {
+			const behind = await converse(open.rt.port, [[0, get(path)]], 1500, {
+				body, request: 'GET /ws HTTP/1.1\r\n' + HANDSHAKE + '\r\n'
+			});
+			expect(statusLines(behind.raw)).toEqual(['HTTP/1.1 200 OK', 'HTTP/1.1 400 Bad Request']);
+			expect(behind.closed).toBe(true);
+		}
 	});
 
 	it('refuses a request without a Host before answering its Expect', async () => {
