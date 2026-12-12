@@ -122,8 +122,10 @@ for (const canonical of [PLATFORM_CONTRACT, TEST_PLATFORM_CONTRACT]) {
 
 it('runs the documented wrapper and preserves live getters, method receivers and explicit association', () => {
 	const markdown = readFileSync(new URL('../docs/platform-contract.md', import.meta.url), 'utf8');
-	const blocks = [...markdown.matchAll(/```js\n([\s\S]*?)```/g)].map(match => match[1].replace(/^export /gm, ''));
-	expect(blocks).toHaveLength(2);
+	// Unrelated examples are separate programs with their own imports.
+	const blocks = [...markdown.matchAll(/```(?:js|javascript)[ \t]*\r?\n([\s\S]*?)```/g)]
+		.map(match => match[1])
+		.filter(block => /^\s*export\s+(?:function|const)\s+(?:forwardPlatform|contract)\b/m.test(block));
 	const result = execFileSync(process.execPath, ['--input-type=module', '-e', blocks.join('\n') + `
 const source = { value: 1, publish() { return this.value; }, get traceContext() { return this.value ? { version: this.value } : null; } };
 const wrapped = forwardPlatform(source, contract, 'worker');

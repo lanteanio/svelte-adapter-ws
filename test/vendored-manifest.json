@@ -5278,7 +5278,13 @@
 		"file": "src/runtime/platform-contract-data.js"
 	},
 	{
-		"file": "test/platform-capabilities.test.js"
+		"file": "test/platform-capabilities.test.js",
+		"adaptations": [
+			{
+				"lead": "\tconst blocks = [...markdown.matchAll(/```js\\n([\\s\\S]*?)```/g)].map(match => match[1].replace(/^export /gm, ''));\n\texpect(blocks).toHaveLength(2);\n",
+				"ours": "\t// Unrelated examples are separate programs with their own imports.\n\tconst blocks = [...markdown.matchAll(/```(?:js|javascript)[ \\t]*\\r?\\n([\\s\\S]*?)```/g)]\n\t\t.map(match => match[1])\n\t\t.filter(block => /^\\s*export\\s+(?:function|const)\\s+(?:forwardPlatform|contract)\\b/m.test(block));\n"
+			}
+		]
 	},
 	{
 		"file": "test/platform-capabilities-types.test.js"
