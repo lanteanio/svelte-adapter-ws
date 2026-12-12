@@ -1,16 +1,9 @@
-// Which lane refuses an ambiguously framed request, on the BUILT runtime and on
-// createTestServer, over raw sockets. node's own parser refuses most framing
-// shapes before any lane runs - an unknown or doubled coding, an empty
-// Content-Length or one repeated with another value - so a probe built on one
-// of those passes whether a lane is wired or not. A Content-Length repeated
-// with the same value reaches the runtime and is driven in
-// http-native-framing.test.js. Two more shapes reach it and are what this
-// file drives: a coding list that ENDS in chunked, which node decodes as chunked
-// and the one lookup in front of every lane refuses, and an EMPTY
-// Transfer-Encoding, which that lookup reads as absent and every lane that
-// builds a header set refuses. Both refusals end the connection; a repeated
-// non-framing header is refused too and keeps it.
+// Check refusal and accounting over raw sockets. A coding list ending in
+// chunked reaches the handler. Whether an empty coding reaches it depends
+// on Node's parser. Neither case may keep the connection open.
 
+import http from 'node:http';
+import { once } from 'node:events';
 import net from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
@@ -118,10 +111,34 @@ function expectRefusedAndClosed(answer) {
 	expect(answer.lines.filter((l) => l.replace(/ /g, '') === 'connection:close')).toHaveLength(1);
 }
 
-// Parser refusals end at llhttp. Only a request delivered to the upgrade
-// handler can increment the rejection counter.
-function expectedUpgradeRejections(answer) {
-	return answer.body === 'Bad Request' ? 1 : 0;
+// Measure parser dispatch independently of the adapter. A parser refusal
+// never reaches either the admin writer or the upgrade counters.
+const delivered = new Set();
+async function measureParser() {
+	const server = http.createServer((_req, res) => {
+		res.writeHead(204, { connection: 'close' }).end();
+	});
+	server.on('clientError', (_err, socket) => socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'));
+	server.listen(0, '127.0.0.1');
+	await once(server, 'listening');
+	try {
+		for (const body of ['', 'hello']) {
+			const lines = ['GET / HTTP/1.1', 'Transfer-Encoding:'];
+			if (body) lines.push('Content-Length: 5');
+			const answer = await probe(server.address().port, lines, body);
+			expect(['204', '400']).toContain(answer.status);
+			if (answer.status === '204') delivered.add(body);
+		}
+	} finally {
+		server.close();
+	}
+}
+
+function expectAdminRefusal(answer, body) {
+	expectRefusedAndClosed(answer);
+	expect(answer.body).toBe(delivered.has(body)
+		? 'Bad Request'
+		: '<h1>Bad Request</h1><hr><i>uWebSockets/20 Server</i>');
 }
 
 const LIST = 'Transfer-Encoding: gzip, chunked';
@@ -152,6 +169,7 @@ async function boot(wsOptions) {
 /** @type {any} */ let sieged;
 
 beforeAll(async () => {
+	await measureParser();
 	open = await boot({});
 	sieged = await boot({ protection: 'siege' });
 }, 60000);
@@ -184,7 +202,7 @@ describe('the built runtime refuses a coding list ending in chunked ahead of eve
 	}
 });
 
-describe('every lane that builds a header set refuses an empty Transfer-Encoding', () => {
+describe('every lane refuses an empty Transfer-Encoding', () => {
 	for (const [label, framing, body] of [
 		['lone', ['Transfer-Encoding:'], ''],
 		['alongside Content-Length', ['Transfer-Encoding:', 'Content-Length: 5'], 'hello']
@@ -201,8 +219,14 @@ describe('every lane that builds a header set refuses an empty Transfer-Encoding
 
 		it(`on the admin lane, before dispatch (${label})`, async () => {
 			const answer = await probe(open.rt.port, ['GET /__realtime/introspect HTTP/1.1', ...framing], body);
-			expectRefusedAndClosed(answer);
+			expectAdminRefusal(answer, body);
 		});
+
+		for (const path of ['/healthz', '/readyz']) {
+			it(`on ${path} (${label})`, async () => {
+				expectRefusedAndClosed(await probe(open.rt.port, [`GET ${path} HTTP/1.1`, ...framing], body));
+			});
+		}
 
 		it(`on a built asset (${label})`, async () => {
 			expectRefusedAndClosed(await probe(open.rt.port, ['GET /asset.txt HTTP/1.1', ...framing], body));
@@ -246,7 +270,7 @@ describe('the handshake answers the framing question first, under its own reason
 			const before = { framing: rejected('ambiguous_framing'), duplicate: rejected('duplicate_header') };
 			const answer = await probe(open.rt.port, [...HANDSHAKE, ...framing], body);
 			expectRefusedAndClosed(answer);
-			expect(rejected('ambiguous_framing') - before.framing).toBe(expectedUpgradeRejections(answer));
+			expect(rejected('ambiguous_framing') - before.framing).toBe(Number(delivered.has(body)));
 			expect(rejected('duplicate_header') - before.duplicate).toBe(0);
 		}
 	});
@@ -259,14 +283,14 @@ describe('the handshake answers the framing question first, under its own reason
 			const beforeSiege = { framing: rejected('ambiguous_framing'), siege: rejected('siege') };
 			const siegedAnswer = await probe(sieged.rt.port, [...HANDSHAKE, ...framing], body);
 			expectRefusedAndClosed(siegedAnswer);
-			expect(rejected('ambiguous_framing') - beforeSiege.framing).toBe(expectedUpgradeRejections(siegedAnswer));
+			expect(rejected('ambiguous_framing') - beforeSiege.framing).toBe(Number(delivered.has(body)));
 			expect(rejected('siege') - beforeSiege.siege).toBe(0);
 
 			const beforeMalformed = { framing: rejected('ambiguous_framing'), malformed: rejected('malformed_handshake') };
 			const badVersion = [...HANDSHAKE.slice(0, 4), 'Sec-WebSocket-Version: 99', ...framing];
 			const malformedAnswer = await probe(open.rt.port, badVersion, body);
 			expectRefusedAndClosed(malformedAnswer);
-			expect(rejected('ambiguous_framing') - beforeMalformed.framing).toBe(expectedUpgradeRejections(malformedAnswer));
+			expect(rejected('ambiguous_framing') - beforeMalformed.framing).toBe(Number(delivered.has(body)));
 			expect(rejected('malformed_handshake') - beforeMalformed.malformed).toBe(0);
 		}
 	});
@@ -311,7 +335,7 @@ describe('the handshake answers the framing question first, under its own reason
 				const before = { framing: rejected('ambiguous_framing'), cap: rejected('connection_capacity') };
 				const answer = await probe(capped.rt.port, [...HANDSHAKE, ...framing], body);
 				expectRefusedAndClosed(answer);
-				expect(rejected('ambiguous_framing') - before.framing).toBe(expectedUpgradeRejections(answer));
+				expect(rejected('ambiguous_framing') - before.framing).toBe(Number(delivered.has(body)));
 				expect(rejected('connection_capacity') - before.cap).toBe(0);
 			}
 		} finally {
@@ -372,7 +396,7 @@ describe('createTestServer mirrors the refusals', () => {
 			[['Transfer-Encoding:', 'Content-Length: 5'], 'hello']
 		]) {
 			const answer = await probe(mirror.port, ['GET /__realtime/introspect HTTP/1.1', ...framing], body);
-			expectRefusedAndClosed(answer);
+			expectAdminRefusal(answer, body);
 		}
 	});
 
@@ -412,19 +436,19 @@ describe('createTestServer mirrors the refusals', () => {
 				const before = { framing: mirrored('ambiguous_framing'), duplicate: mirrored('duplicate_header') };
 				const mirrorAnswer = await probe(mirror.port, [...HANDSHAKE, ...framing], body);
 				expectRefusedAndClosed(mirrorAnswer);
-				expect(mirrored('ambiguous_framing') - before.framing).toBe(expectedUpgradeRejections(mirrorAnswer));
+				expect(mirrored('ambiguous_framing') - before.framing).toBe(Number(delivered.has(body)));
 				expect(mirrored('duplicate_header') - before.duplicate).toBe(0);
 
 				const beforeSiege = { framing: mirrored('ambiguous_framing'), siege: mirrored('siege') };
 				const siegedMirrorAnswer = await probe(siegedMirror.port, [...HANDSHAKE, ...framing], body);
 				expectRefusedAndClosed(siegedMirrorAnswer);
-				expect(mirrored('ambiguous_framing') - beforeSiege.framing).toBe(expectedUpgradeRejections(siegedMirrorAnswer));
+				expect(mirrored('ambiguous_framing') - beforeSiege.framing).toBe(Number(delivered.has(body)));
 				expect(mirrored('siege') - beforeSiege.siege).toBe(0);
 
 				const beforeCap = { framing: mirrored('ambiguous_framing'), cap: mirrored('connection_capacity') };
 				const cappedMirrorAnswer = await probe(cappedMirror.port, [...HANDSHAKE, ...framing], body);
 				expectRefusedAndClosed(cappedMirrorAnswer);
-				expect(mirrored('ambiguous_framing') - beforeCap.framing).toBe(expectedUpgradeRejections(cappedMirrorAnswer));
+				expect(mirrored('ambiguous_framing') - beforeCap.framing).toBe(Number(delivered.has(body)));
 				expect(mirrored('connection_capacity') - beforeCap.cap).toBe(0);
 			}
 		} finally {
