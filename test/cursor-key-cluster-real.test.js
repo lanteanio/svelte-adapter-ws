@@ -40,8 +40,7 @@ import { connectRealClient, EVAL_TIME_ENV, freePort, hasUWS } from './helpers/re
 		for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { output += data.toString(); });
 		await vi.waitFor(() => {
 			if (child.exitCode !== null) throw new Error('cluster exited: ' + output);
-			expect(output).toContain('Acceptor listening');
-			expect(new Set([...output.matchAll(/Worker thread (\d+) registered/g)].map(match => match[1])).size).toBe(2);
+			expect(new Set([...output.matchAll(/Worker thread (\d+) listening on :/g)].map((match) => match[1])).size).toBe(2);
 		}, { timeout: 20000 });
 		return 'ws://127.0.0.1:' + port + '/ws';
 	}

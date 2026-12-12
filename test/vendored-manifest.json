@@ -5074,6 +5074,10 @@
 			{
 				"lead": "CLUSTER_MODE: 'acceptor', CLUSTER_WORKERS: '2'",
 				"ours": "CLUSTER_WORKERS: '2'"
+			},
+			{
+				"lead": "\t\t\texpect(output).toContain('Acceptor listening');\n\t\t\texpect(new Set([...output.matchAll(/Worker thread (\\d+) registered/g)].map(match => match[1])).size).toBe(2);",
+				"ours": "\t\t\texpect(new Set([...output.matchAll(/Worker thread (\\d+) listening on :/g)].map((match) => match[1])).size).toBe(2);"
 			}
 		]
 	},
