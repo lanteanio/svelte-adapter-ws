@@ -202,6 +202,23 @@ describe('the built runtime refuses a coding list ending in chunked ahead of eve
 	}
 });
 
+it('refuses coding lists on the zero-config health and readiness fast paths without a metrics registry', async () => {
+	const payload = buildRuntime();
+	const runtime = await bootRuntime(payload);
+	try {
+		for (const method of ['GET', 'HEAD']) {
+			for (const path of ['/healthz', '/readyz']) {
+				const answer = await probe(runtime.port, [method + ' ' + path + ' HTTP/1.1', LIST], CHUNKED_AA);
+				expectRefusedAndClosed(answer);
+				expect(answer.statuses).toEqual(['400']);
+			}
+		}
+	} finally {
+		await runtime.close();
+		payload.cleanup();
+	}
+}, 30000);
+
 describe('every lane refuses an empty Transfer-Encoding', () => {
 	for (const [label, framing, body] of [
 		['lone', ['Transfer-Encoding:'], ''],
