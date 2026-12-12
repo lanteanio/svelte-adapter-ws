@@ -1481,6 +1481,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cohort fan-out, so a `no_subscribers` on a shared topic answers for one
   cohort and not for the publish; the README and the type documentation now
   say so.
+- Publishing to an existing shared binary topic preserves its position in
+  the registry. Only admission of a new topic rotates the scan.
+
 - The registry of topics on shared binary fan-out holds at most 4096 topics
   per worker, and per server under `createTestServer`. A topic enters it on
   its first shared publish with a local subscriber; a publish to a topic

@@ -6249,5 +6249,8 @@
 				"ours": "smooth/cell-codec.js"
 			}
 		]
+	},
+	{
+		"file": "test/shared-fanout-real.test.js"
 	}
 ]

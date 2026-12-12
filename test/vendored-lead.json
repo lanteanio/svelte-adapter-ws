@@ -388,7 +388,7 @@
 		"src/runtime/handler/shared-wire-id.js": "7ceb53c7",
 		"src/runtime/utils/relay-codec-report.js": "3319615c0700",
 		"test/relay-codec-report.test.js": "3319615c0700",
-		"test/shared-fanout.test.js": "3319615c0700",
+		"test/shared-fanout.test.js": "1a3177b6",
 		"test/shared-wire-id.test.js": "7ceb53c7",
 		"src/runtime/handler/response-body.js": "49311b74",
 		"src/vite-dev-host.js": "7b47e2f53e65",
@@ -419,6 +419,7 @@
 		"test/publish-rate-for-real.test.js": "734db15d",
 		"test/fixture/src/platform-contract-hooks.js": "734db15d",
 		"test/wire-stateful-lazy-envelope.test.js": "7ceb53c7",
-		"test/stateless-lazy-envelope-real.test.js": "7ceb53c7"
+		"test/stateless-lazy-envelope-real.test.js": "7ceb53c7",
+		"test/shared-fanout-real.test.js": "fdc54aca"
 	}
 }

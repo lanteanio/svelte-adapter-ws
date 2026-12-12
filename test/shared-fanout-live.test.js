@@ -18,7 +18,6 @@ import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
-import { SHARED_WIRE_ID_BASE } from '../src/runtime/handler/shared-wire-id.js';
 
 const WS_OPTS = {
 	maxPayloadLength: 64 * 1024,
@@ -180,7 +179,7 @@ describe('shared binary fan-out via cohorts on the production runtime', () => {
 		const announces = bin.announces();
 		expect(announces.length, 'exactly one announce precedes the first shared frame').toBe(1);
 		expect(announces[0].topic).toBe(topic);
-		expect(announces[0].id).toBeGreaterThanOrEqual(SHARED_WIRE_ID_BASE);
+		expect(announces[0].id % 2).toBe(1);
 		expect(bin.frames.findIndex((f) => f.json?.type === 'wire-id')).toBeLessThan(bin.frames.indexOf(binary));
 		const frame = parseBinaryFrame(binary.binary);
 		expect(frame).toBeTruthy();
@@ -214,8 +213,8 @@ describe('shared binary fan-out via cohorts on the production runtime', () => {
 		const fb = await b.next((f) => f.binary !== undefined);
 		expect(Buffer.from(fa.binary).equals(Buffer.from(fb.binary))).toBe(true);
 		const idOf = (c, t) => c.announces().find((x) => x.topic === t)?.id;
-		expect(idOf(a, first)).toBeGreaterThanOrEqual(SHARED_WIRE_ID_BASE);
-		expect(idOf(a, topic)).toBeGreaterThanOrEqual(SHARED_WIRE_ID_BASE);
+		expect(idOf(a, first) % 2).toBe(1);
+		expect(idOf(a, topic) % 2).toBe(1);
 		expect(idOf(a, topic), 'two shared topics take two ids').not.toBe(idOf(a, first));
 		expect(idOf(b, topic), 'the second topic carries one id for every client').toBe(idOf(a, topic));
 		expect(parseBinaryFrame(fb.binary).topicId).toBe(idOf(b, topic));
@@ -282,7 +281,7 @@ describe('shared binary fan-out via cohorts on the production runtime', () => {
 		a.send({ cmd: 'publishShared', topic, event: 'snapshot', data: { tick: 1 } });
 		await a.next((f) => f.binary !== undefined);
 		await b.next((f) => f.binary !== undefined);
-		expect(b.announces()[0].id, 'b was cohorted under the shared id').toBeGreaterThanOrEqual(SHARED_WIRE_ID_BASE);
+		expect(b.announces()[0].id % 2, 'b was cohorted under the shared id').toBe(1);
 
 		b.send({ type: 'unsubscribe', topic });
 		// The app's unsubscribe hook runs after the cohort leave, so its ack
@@ -303,7 +302,7 @@ describe('shared binary fan-out via cohorts on the production runtime', () => {
 		bin.send({ cmd: 'publishShared', topic, event: 'snapshot', data: { tick: 1 } });
 		await json.next((f) => f.json?.topic === topic && f.json?.data?.tick === 1);
 		await bin.next((f) => f.binary !== undefined);
-		expect(bin.announces()[0].id, 'the binary peer was cohorted under the shared id').toBeGreaterThanOrEqual(SHARED_WIRE_ID_BASE);
+		expect(bin.announces()[0].id % 2, 'the binary peer was cohorted under the shared id').toBe(1);
 		// The booted runtime's own id table: the close path must release the
 		// peer's reference, or the topic keeps a binary cohort nobody is in.
 		const ids = await import(pathToFileURL(joinPath(payload.dir, 'handler', 'shared-wire-id.js')).href);
@@ -335,10 +334,14 @@ describe('shared binary fan-out via cohorts on the production runtime', () => {
 		// per-connection id (announced on the way) and skips the author.
 		audience.send({ cmd: 'publishShared', topic, event: 'snapshot', data: { tick: 2 } });
 		await author.next((f) => f.binary !== undefined && decodePayload(parseBinaryFrame(f.binary).payload).data.tick === 2);
-		expect(author.announces().find((x) => x.topic === topic)?.id).toBeGreaterThanOrEqual(SHARED_WIRE_ID_BASE);
+		expect(author.announces().find((x) => x.topic === topic)?.id % 2).toBe(1);
 		author.send({ cmd: 'publishSharedExcludingMe', topic, event: 'snapshot', data: { tick: 3 } });
 		const third = await audience.next((f) => f.binary !== undefined && decodePayload(parseBinaryFrame(f.binary).payload).data.tick === 3);
-		expect(parseBinaryFrame(third.binary).topicId, 'the walk announces and uses a per-connection id').toBeLessThan(SHARED_WIRE_ID_BASE);
+		const privateId = parseBinaryFrame(third.binary).topicId;
+		expect(privateId).toBeGreaterThan(0);
+		expect(privateId % 2).toBe(0);
+		expect(privateId).toBe(parseBinaryFrame(frame.binary).topicId);
+		expect(audience.announces()).toContainEqual(expect.objectContaining({ topic, id: privateId }));
 		await sleep(80);
 		expect(author.binaries().map((f) => decodePayload(f.payload).data.tick), 'the author hears the shared tick, never its own excluding one').toEqual([2]);
 		author.close();
@@ -359,7 +362,7 @@ describe('shared binary fan-out via cohorts on the production runtime', () => {
 
 		const frame = await bin.next((f) => f.binary !== undefined);
 		const parsed = parseBinaryFrame(frame.binary);
-		expect(parsed.topicId).toBeGreaterThanOrEqual(SHARED_WIRE_ID_BASE);
+		expect(parsed.topicId % 2).toBe(1);
 		expect(parsed.seq, 'the origin seq is preserved across the relay').toBe(77);
 		expect(decodePayload(parsed.payload)).toEqual({ event: 'snapshot', data: { tick: 9 } });
 		const env = await json.next((f) => f.json?.topic === topic && f.json?.event === 'snapshot');
