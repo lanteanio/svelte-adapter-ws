@@ -60,3 +60,28 @@ it('keeps coalesced relay values separate when two topics share a key', async ()
 		await server.close();
 	}
 });
+
+it('hands relayed values to a replaced sendCoalesced, as a wrapping library expects', async () => {
+	const server = await createTestServer();
+	let peer;
+	try {
+		peer = await connectRealClient(server.wsUrl);
+		peer.send({ type: 'subscribe', topic: 'quotes', ref: 1 });
+		expect(await peer.waitFor(frame => frame.type === 'subscribed' && frame.ref === 1)).not.toBeNull();
+		const calls = [];
+		const sendCoalesced = server.platform.sendCoalesced;
+		server.platform.sendCoalesced = function (ws, message) {
+			calls.push(message);
+			return sendCoalesced.call(this, ws, message);
+		};
+		server.platform.__relayReceive({
+			kind: 'coalesced', topic: 'quotes', key: 'AAPL', event: 'set', json: '{"price":215}'
+		});
+		expect(calls).toEqual([{ key: 'quotes\0AAPL', topic: 'quotes', event: 'set', data: { price: 215 } }]);
+		const frame = await peer.waitFor(message => message.topic === 'quotes' && message.event === 'set');
+		expect(frame?.parsed.data).toEqual({ price: 215 });
+	} finally {
+		peer?.close();
+		await server.close();
+	}
+});

@@ -44,9 +44,18 @@ it('retains the latest coalesced value separately for each relayed topic', async
 			expect(frame).toEqual({ type: 'publish-coalesced', topic, event: 'position', key: 'sender', json });
 			relayPublishCoalesced(frame.topic, frame.event, frame.key, frame.json);
 		}
+		const queued = [];
+		const sendCoalesced = platform.sendCoalesced;
+		platform.sendCoalesced = function (ws, message) {
+			queued.push([message.key, message.data]);
+			return sendCoalesced.call(this, ws, message);
+		};
 		relay(topics[0], 1);
 		relay(topics[1], 2);
 		relay(topics[0], 3);
+		expect(queued).toEqual([
+			[topics[0] + '\0sender', 1], [topics[1] + '\0sender', 2], [topics[0] + '\0sender', 3]
+		]);
 		expect(frames.some(frame => frame.event === 'position')).toBe(false);
 		socket.uncork();
 

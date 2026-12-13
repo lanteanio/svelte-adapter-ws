@@ -3130,7 +3130,6 @@ const builtinSendWireBatch = platform.sendWireBatch;
 const builtinBatch = platform.batch;
 const builtinPublishBatched = platform.publishBatched;
 const builtinDeliverReceived = platform.deliverReceived;
-const builtinSendCoalesced = platform.sendCoalesced;
 
 /** @type {((name: string) => object) | null} */
 let _topicHelperCache = null;
@@ -3598,7 +3597,7 @@ export function relayPublishCoalesced(topic, event, key, json) {
 			if (rawWs.readyState !== OPEN) continue;
 			const facade = wsWrappers.get(rawWs);
 			if (!facade) continue;
-			builtinSendCoalesced.call(platform, facade, { key: topic + '\0' + key, topic, event, data });
+			platform.sendCoalesced(facade, { key: topic + '\0' + key, topic, event, data });
 		}
 	} finally {
 		deliveryAuthorization.finish(operation);

@@ -119,6 +119,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Coalesced values from another worker go through `platform.sendCoalesced`
+  on the receiving worker and in `createTestServer`, so a library that wraps
+  that method sees them.
 - TypeScript accepts `'smooth'` as a `MetricSource` for `createMetricProfile`.
 - The private brand of `upgradeResponse()` is no longer visible as an
   export of `svelte-adapter-ws/upgrade-response` in TypeScript.

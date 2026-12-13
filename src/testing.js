@@ -4281,7 +4281,7 @@ export async function createTestServer(input = {}) {
 						let ud;
 						try { ud = ws.getUserData(); } catch { continue; }
 						if (!ud?.[WS_SUBSCRIPTIONS]?.has(frame.topic)) continue;
-						builtinSendCoalesced.call(platform, ws, { key: frame.topic + '\0' + frame.key, topic: frame.topic, event: frame.event, data });
+						platform.sendCoalesced(ws, { key: frame.topic + '\0' + frame.key, topic: frame.topic, event: frame.event, data });
 					}
 					return;
 				}
@@ -4356,7 +4356,6 @@ export async function createTestServer(input = {}) {
 	const builtinBatch = platform.batch;
 	const builtinPublishBatched = platform.publishBatched;
 	const builtinDeliverReceived = platform.deliverReceived;
-	const builtinSendCoalesced = platform.sendCoalesced;
 	let nextRequestRefT = 1;
 
 	app.ws(wsPath, {
