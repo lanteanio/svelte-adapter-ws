@@ -23,7 +23,7 @@ const surfaces = [
 	}],
 	['Vite dev', true, async () => {
 		const dev = await bootViteDev({ handler });
-		return { url: 'ws://127.0.0.1:' + dev.port + '/ws', stop: () => dev.close() };
+		return { url: 'ws://127.0.0.1:' + dev.port + '/ws', headers: { origin: 'http://127.0.0.1:' + dev.port }, stop: () => dev.close() };
 	}]
 ];
 
@@ -33,7 +33,7 @@ for (const [surface, enabled, boot] of surfaces) {
 			const server = await boot();
 			let raw;
 			try {
-				raw = await connectRealClient(server.url);
+				raw = await connectRealClient(server.url, { headers: server.headers });
 				const topic = 'game-resume';
 				const ref = 34;
 				raw.send({ type: 'subscribe', topic, ref, recover: { offset: 0 } });
