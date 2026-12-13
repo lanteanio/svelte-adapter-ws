@@ -187,6 +187,7 @@
 		"protocol.schema.json",
 		"test-vectors",
 		"LICENSE",
+		"THIRD-PARTY-LICENSES",
 		"README.md",
 		"MIGRATION.md",
 		"CONTRIBUTING.md",
