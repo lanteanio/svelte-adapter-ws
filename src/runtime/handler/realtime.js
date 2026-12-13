@@ -118,7 +118,7 @@ import { discardResponseBody, readResponseBytes } from './response-body.js';
 import { openRequestSignal, closeRequestSignal } from './lifecycle.js';
 import { discardRefusedBody, readBody } from './ssr.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
-import { knownWsExports, runOpenHook, runDrainHook, runCloseHook } from '../utils/hook-boundary.js';
+import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from '../utils/hook-boundary.js';
 
 const OPEN = 1;
 deliveryAuthorization.setIdleHandler(flushCoalescedFor);
@@ -187,7 +187,7 @@ registerGameIngress();
 // to kind `cursor.move:1` and send plain `{ x, y }` moves as `0x03`, routed
 // back through the application's `message` hook.
 platform[WS_CURSOR_MOVE_DISPATCH] = (ws, msg, connPlatform) =>
-	dispatchCursorMoveToMessageHook(wsModule.message, ws, msg, connPlatform);
+	dispatchCursorMoveToMessageHook(getMountedMessageHook(ws), ws, msg, connPlatform);
 registerCursorMoveIngress();
 
 // The live logical-subscription counter the 1 Hz pressure sampler reads.
@@ -1804,6 +1804,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		return;
 	}
 
+	const openContext = createOpenContext(wsModule, userData[WS_PLATFORM], facade);
 	const sessionId = randomUuid();
 	userData[WS_SESSION_ID] = sessionId;
 	userData[WS_STATS] = createConnStats(monotonicNow());
@@ -1897,7 +1898,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 
 	// The app open hook runs LAST, with every listener armed: a throw or a
 	// rejection closes the connection with 1011, and its close path runs.
-	if (!closed && wsModule.open) runOpenHook(wsModule, facade, { platform: userData[WS_PLATFORM] });
+	if (!closed && wsModule.open) runOpenHook(wsModule, facade, openContext);
 	// An admission hook can finish after the drain's connection sweep. Its
 	// accepted socket still receives the same closing handshake.
 	if (socketsDraining && !closed) {
@@ -1985,7 +1986,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 			// The shape question is the shared policy's, not this
 			// surface's, because all three surfaces have to answer it
 			// the same way and this one used to answer it differently.
-			return runAdmittedMessageHook(messageAdmission, wsModule.message, facade, { data: buf, isBinary, msg, platform: userData[WS_PLATFORM] }, rejectApplicationMessage);
+			return runAdmittedMessageHook(messageAdmission, getMountedMessageHook(facade), facade, { data: buf, isBinary, msg, platform: userData[WS_PLATFORM] }, rejectApplicationMessage);
 		}
 		msg = parsed;
 	}
@@ -2140,7 +2141,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 			}
 	}
 
-	return runAdmittedMessageHook(messageAdmission, wsModule.message, facade, { data: buf, isBinary, msg, platform: userData[WS_PLATFORM] }, rejectApplicationMessage);
+	return runAdmittedMessageHook(messageAdmission, getMountedMessageHook(facade), facade, { data: buf, isBinary, msg, platform: userData[WS_PLATFORM] }, rejectApplicationMessage);
 }
 
 /** @param {any} facade @param {any} context */

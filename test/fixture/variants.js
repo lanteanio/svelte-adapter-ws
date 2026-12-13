@@ -134,6 +134,7 @@ export const FIXTURE_VARIANTS = {
 		handler: null,
 		websocket: { allowedOrigins: 'same-origin', authPathRateLimit: 0, upgradeRateLimit: 100 }
 	},
+	openmessageattestation: { out: 'build-open-message-attestation', handler: './src/hooks.ws.open-message-attestation.js', websocket: { allowedOrigins: '*' } },
 	envprefix: {
 		out: 'build-env-prefix',
 		configStyle: 'consolidated',

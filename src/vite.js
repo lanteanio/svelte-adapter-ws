@@ -17,7 +17,7 @@ import { BATCH_HOIST_CAP, wrapHoistedBatchEnvelope, HELLO_OK_CAP, helloOkFrame, 
 import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
-import { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
+import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { applicationCloseReason } from './runtime/utils/close-frame.js';
 import { assertPublishTopic } from './runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
@@ -2366,7 +2366,7 @@ export default function uws(options = {}) {
 			shutdown: mod.shutdown,
 			upgrade: mod.upgrade,
 			open: mod.open,
-			message: mod.message,
+			get message() { return mod.message; },
 			close: mod.close,
 			drain: mod.drain,
 			subscribe: mod.subscribe,
@@ -3589,7 +3589,7 @@ export default function uws(options = {}) {
 					return removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
 				};
 				wsPlatform[WS_CURSOR_MOVE_DISPATCH] = (wrappedWs, msg, connPlatform) =>
-					dispatchCursorMoveToMessageHook(userHandlers.message, wrappedWs, msg, connPlatform);
+					dispatchCursorMoveToMessageHook(getMountedMessageHook(wrappedWs), wrappedWs, msg, connPlatform);
 				const carriedRequestId = userData[CARRY_REQUEST_ID];
 				assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
 				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
@@ -3628,13 +3628,31 @@ export default function uws(options = {}) {
 					bytesOut: 0
 				};
 				const wrapped = wrapWebSocket(ws, userData);
+				let openContext;
+				try {
+					openContext = createOpenContext(userHandlers, userData[WS_PLATFORM], wrapped);
+				} catch (err) {
+					emitOperationalEvent({
+						source: 'svelte-adapter-ws',
+						component: 'runtime.websocket-open',
+						event: 'runtime.websocket-open.failed',
+						severity: 'error',
+						dataClass: 'pseudonymous',
+						message: 'Connection setup failed after the upgrade completed.',
+						attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
+					});
+					connections.delete(ws);
+					subscriptions.delete(ws);
+					try { endDevSocket(ws, 1011, 'Connection setup failed'); } catch { /* already closed */ }
+					return;
+				}
 				wsWrappers.set(ws, wrapped);
 
 				const welcome = '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH_V + '}';
 				sendControlV(ws, welcome);
 
 				// Call user open handler
-				if (userHandlers.open) runOpenHook(userHandlers, wrapped, { platform: userData[WS_PLATFORM] });
+				if (userHandlers.open) runOpenHook(userHandlers, wrapped, openContext);
 
 				const dispatchMessage = async (raw, isBinary) => {
 					// Admission copies just this view for the application hook, if mounted.
@@ -4327,7 +4345,7 @@ export default function uws(options = {}) {
 					// when the prefix matched + parsed to an object + no control
 					// type matched; otherwise undefined.
 					await handlerReady;
-					await runAdmittedMessageHook(messageAdmission, userHandlers.message, wrapped, { data: buf, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
+					await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(wrapped), wrapped, { data: buf, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
 				};
 				ws.on('message', (raw, isBinary) => {
 					dispatchMessage(raw, isBinary).catch(error => containMessageWorkFailure(wrapped, error));

@@ -7,7 +7,7 @@
 		"src/index.d.ts": "d5d54d60",
 		"test/upgrade-response-exports.test.js": "d5d54d60",
 		"protocol.schema.json": "7ceb53c7",
-		"src/testing.d.ts": "ce5713ec",
+		"src/testing.d.ts": "c1b49347",
 		"src/runtime/utils/tls-policy.js": "6463e803",
 		"test/tls-policy.test.js": "6463e803",
 		"test/tls-policy-compat.test.js": "6463e803",
@@ -403,7 +403,7 @@
 		"src/runtime/utils/response-headers.js": "961fd5eb",
 		"test/body-limits.test.js": "ae208b3c",
 		"src/config-guards.js": "d3b896cb",
-		"test/testing-platform-types.test.js": "ce5713ec",
+		"test/testing-platform-types.test.js": "c1b49347",
 		"src/platform-contract-validation.js": "ccc25307",
 		"src/platform-contract-validation.d.ts": "ccc25307",
 		"src/runtime/platform-contract-data.js": "ccc25307",
@@ -551,7 +551,9 @@
 		"test/helpers/real-runtime.js": "c1b49347",
 		"test/real-runtime-env-scrub.test.js": "c1b49347",
 		"test/subscription-attempt-result.test.js": "c1b49347",
-		"test/subscriptions-entry-real.test.js": "619f0de1"
+		"test/subscriptions-entry-real.test.js": "619f0de1",
+		"test/open-message-attestation-real.test.js": "c1b49347",
+		"test/fixture/src/hooks.ws.open-message-attestation.js": "c1b49347"
 	},
 	"fileSections": {
 		"src/runtime/utils/hook-boundary.js": {
@@ -560,7 +562,8 @@
 				[1, 1, 1, 2],
 				[4, 4, 6, 13],
 				[25, 27, 39, 41],
-				[48, 48, 156, 180]
+				[48, 48, 156, 180],
+				[60, 60, 110, 146]
 			]
 		},
 		"src/vite.js": {
@@ -680,12 +683,6 @@
 			"ranges": [
 				[4, 5, 4, 5],
 				[249, 250, 249, 250]
-			]
-		},
-		"src/testing.d.ts": {
-			"rev": "a9d2db31",
-			"ranges": [
-				[9, 21, 9, 24]
 			]
 		},
 		"src/client.d.ts": {

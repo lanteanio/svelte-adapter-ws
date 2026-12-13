@@ -19,3 +19,9 @@ including when TLS is disabled. A cluster primary validates before running
 its initialization hook and again after the hook updates the environment
 that the workers inherit. A configured `envPrefix` also applies to this
 variable.
+
+## Message hooks at connection open
+
+The `open` context includes a read-only `message` property. It holds the exact function that receives ordinary messages and decoded cursor moves on this connection, or `undefined` when no function is mounted. A later change to the handler affects subsequent connections. A throwing getter closes the connection before the welcome frame.
+
+A composition layer can look up `context.message` in a registry of known functions. Register a wrapper separately from its delegate when using function identity to select a policy. The `drain` context exposes only `platform`.

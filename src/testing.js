@@ -13,7 +13,7 @@ import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, isFramingHeader } from './runtime/utils/request-headers.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
-import { runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
+import { createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from './runtime/utils/hook-boundary.js';
 import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/handler/state.js';
 import { isClosePending, applicationCloseReason, closeFrameReason } from './runtime/utils/close-frame.js';
 import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
@@ -2529,7 +2529,7 @@ export async function createTestServer(input = {}) {
 			if (sharedTopicsT.has(topic)) leaveCohortT(ws, ud, topic);
 		},
 		[WS_CURSOR_MOVE_DISPATCH](ws, msg, connPlatform) {
-			return dispatchCursorMoveToMessageHook(handler.message, ws, msg, connPlatform);
+			return dispatchCursorMoveToMessageHook(getMountedMessageHook(ws), ws, msg, connPlatform);
 		},
 		publish(topic, event, data, options) {
 			const operation = deliveryAuthorization.begin();
@@ -4668,6 +4668,22 @@ export async function createTestServer(input = {}) {
 				try { ws.end(1008, 'Attribution failed'); } catch { /* native side already gone */ }
 				return;
 			}
+			let openContext;
+			try {
+				openContext = createOpenContext(handler, userData[WS_PLATFORM], ws);
+			} catch (err) {
+				emitOperationalEvent({
+					source: 'svelte-adapter-ws',
+					component: 'runtime.websocket-open',
+					event: 'runtime.websocket-open.failed',
+					severity: 'error',
+					dataClass: 'pseudonymous',
+					message: 'Connection setup failed after the upgrade completed.',
+					attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
+				});
+				try { ws.end(1011, 'Connection setup failed'); } catch { /* already closed */ }
+				return;
+			}
 			const sessionId = randomUuid();
 			userData[WS_SESSION_ID] = sessionId;
 			if (closeHookRegisteredT) {
@@ -4682,7 +4698,7 @@ export async function createTestServer(input = {}) {
 			wsConnections.add(ws);
 			const welcome = '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + maxPayloadLength + '}';
 			sendControlT(ws, welcome);
-			if (wsConnections.has(ws) && handler.open) runOpenHook(handler, ws, { platform: userData[WS_PLATFORM] });
+			if (wsConnections.has(ws) && handler.open) runOpenHook(handler, ws, openContext);
 			for (const resolve of connectionWaiters) resolve(undefined);
 			connectionWaiters = [];
 		},
@@ -5417,7 +5433,7 @@ export async function createTestServer(input = {}) {
 
 			// `msg` is the JSON-parsed envelope when the prefix matched + parsed
 			// to an object + no control type matched; otherwise undefined.
-			await runAdmittedMessageHook(messageAdmission, handler.message, ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessageT);
+			await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(ws), ws, { data: message, isBinary, msg, platform: ws.getUserData()[WS_PLATFORM] }, rejectApplicationMessageT);
 		},
 
 		drain(ws) {

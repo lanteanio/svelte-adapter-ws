@@ -645,7 +645,7 @@ using the shared log prefix.
 - **Automatic recovery:** The client can reconnect and repeat setup. The worker remains available to accept connections.
 - **Next action:** Read the attached error and requestId. Check custom instrumentation or changes to runtime built-ins, then reproduce the exception with the same adapter version. This event describes internal setup, not an exception thrown by the application open hook.
 - **Runtime help:** `docs/errors.md#adapter-err-connection-setup`
-- **Runtime sources:** [src/runtime/handler/realtime.js](../src/runtime/handler/realtime.js)
+- **Runtime sources:** [src/runtime/handler/realtime.js](../src/runtime/handler/realtime.js), [src/testing.js](../src/testing.js), [src/vite.js](../src/vite.js)
 
 <a id="adapter-err-subscription-sink-displaced"></a>
 ## `ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED`

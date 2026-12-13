@@ -5,7 +5,26 @@ import { expect, it } from 'vitest';
 it('types only the worker and connection capabilities the test server supplies', () => {
 	const fixture = fileURLToPath(new URL('./testing-platform-consumer.mts', import.meta.url));
 	const source = `
+import type { WebSocketHandler } from '../src/index.js';
 import { createTestServer, type TestWebSocketHandler } from '../src/testing.js';
+
+// An async callback is assignable even to a void-only hook. Check the
+// declared return values themselves on both public handler types.
+type Hook = 'open' | 'message' | 'drain' | 'close';
+type Results<T extends Partial<Record<Hook, (...args: any[]) => unknown>>> = {
+	[K in Hook]: ReturnType<NonNullable<T[K]>>;
+};
+declare const returns: Record<Hook, void | Promise<void>>;
+const productionResults: Results<WebSocketHandler> = returns;
+const testingResults: Results<TestWebSocketHandler> = returns;
+const asyncHooks = {
+	open: async () => {},
+	message: async () => {},
+	drain: async () => {},
+	close: async () => {}
+} satisfies WebSocketHandler;
+await createTestServer({ handler: asyncHooks });
+
 const handler: TestWebSocketHandler<{ account: string }> = {
 	init({ platform }) {
 		const wall: number = platform.now();
@@ -30,11 +49,34 @@ await createTestServer({ handler, workers: { compute: 1 } });
 // @ts-expect-error Worker counts must be numbers.
 await createTestServer({ workers: { compute: '1' } });
 const server = await createTestServer({ handler: {
-	open(ws, { platform }) {
-		const id: string = platform.requestId;
-		const bytes: Uint8Array = platform.random.bytes(3);
+	open(ws, ctx) {
+		const id: string = ctx.platform.requestId;
+		const bytes: Uint8Array = ctx.platform.random.bytes(3);
+		const mounted: TestWebSocketHandler<{ account: string }>['message'] = ctx.message;
+		// @ts-expect-error The mounted hook attestation is read-only.
+		ctx.message = mounted;
+		type AttestedPlatform = Parameters<NonNullable<typeof ctx.message>>[1]['platform'];
+		const attestedPlatform = null as unknown as AttestedPlatform;
+		// @ts-expect-error The attested message hook platform excludes production-only samplers.
+		attestedPlatform.onPressure(() => {});
+		// @ts-expect-error The attested message hook platform excludes publish-rate samplers.
+		attestedPlatform.onPublishRate(() => {});
 		// @ts-expect-error Inferred callbacks also exclude pressure subscriptions.
-		platform.onPressure(() => {});
+		ctx.platform.onPressure(() => {});
+	},
+	drain(ws, ctx) {
+		const id: string = ctx.platform.requestId;
+		// @ts-expect-error DrainContext does not expose open-time message attestation.
+		ctx.message;
+		// @ts-expect-error Drain callbacks exclude pressure subscriptions.
+		ctx.platform.onPressure(() => {});
+	},
+	close(ws, ctx) {
+		const reason: ArrayBuffer = ctx.message;
+		const len: number = ctx.message.byteLength;
+		const id: string = ctx.platform.requestId;
+		// @ts-expect-error Close callbacks exclude pressure subscriptions.
+		ctx.platform.onPressure(() => {});
 	},
 	init({ platform }) {
 		// @ts-expect-error Inferred worker callbacks have no request ID.
@@ -47,19 +89,23 @@ server.platform.requestId;
 // @ts-expect-error The returned worker platform has no sampler subscriptions.
 server.platform.onPublishRate(() => {});
 `;
-	const options = {
-		strict: true, noEmit: true, skipLibCheck: true,
-		module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2022, types: []
-	};
-	const host = ts.createCompilerHost(options);
-	const getSource = host.getSourceFile;
-	const isFixture = path => path.replaceAll('\\', '/') === fixture.replaceAll('\\', '/');
-	host.getSourceFile = (path, ...args) => isFixture(path)
-		? ts.createSourceFile(path, source, options.target)
-		: getSource(path, ...args);
-	const program = ts.createProgram([fixture], options, host);
-	const diagnostics = ts.getPreEmitDiagnostics(program);
-	expect(ts.formatDiagnosticsWithColorAndContext(diagnostics, {
-		getCanonicalFileName: path => path, getCurrentDirectory: () => process.cwd(), getNewLine: () => '\n'
-	})).toBe('');
-});
+	let previousProgram;
+	for (const exactOptionalPropertyTypes of [false, true]) {
+		const options = {
+			strict: true, exactOptionalPropertyTypes, noEmit: true, skipLibCheck: true,
+			module: ts.ModuleKind.NodeNext, target: ts.ScriptTarget.ES2022, types: []
+		};
+		const host = ts.createCompilerHost(options);
+		const getSource = host.getSourceFile;
+		const isFixture = path => path.replaceAll('\\', '/') === fixture.replaceAll('\\', '/');
+		host.getSourceFile = (path, ...args) => isFixture(path)
+			? ts.createSourceFile(path, source, options.target)
+			: getSource(path, ...args);
+		const program = ts.createProgram([fixture], options, host, previousProgram);
+		previousProgram = program;
+		const diagnostics = ts.getPreEmitDiagnostics(program);
+		expect(ts.formatDiagnosticsWithColorAndContext(diagnostics, {
+			getCanonicalFileName: path => path, getCurrentDirectory: () => process.cwd(), getNewLine: () => '\n'
+		}), `exactOptionalPropertyTypes=${exactOptionalPropertyTypes}`).toBe('');
+	}
+}, 30_000);
