@@ -14,10 +14,12 @@ import {
   validateRedirectHop
 } from 'svelte-adapter-ws/safe-url';
 
+/** @type {import('svelte-adapter-ws/safe-url').SafeUrlOptions} */
 const policy = {
   resolve: (hostname) => lookup(hostname, { all: true })
 };
 
+/** @param {string} url */
 export async function requestOptions(url) {
   const target = await checkUrlResolved(url, policy);
   if (!target.safe || !target.addresses || !target.hostname) {
@@ -29,6 +31,7 @@ export async function requestOptions(url) {
   };
 }
 
+/** @param {string} url @param {string} location */
 export async function redirectTarget(url, location) {
   const target = await validateRedirectHop(url, location, policy);
   if (!target.safe || !target.url) throw new Error('Redirect rejected');

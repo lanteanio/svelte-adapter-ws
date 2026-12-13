@@ -258,13 +258,17 @@ server entry exports `features.commandV2`, `smoothCommandV2IngressCodec`,
 ```js
 import { createCommandBundler } from "svelte-adapter-ws/plugins/smooth/client";
 
-const batch = createCommandBundler({
-  send: (bytes, version) => binding.send(version, bytes, { volatile: false }),
-  maxBatch: 3,
-});
-batch.push(10, { dx: 2 });
-batch.push(11, { dx: 3 });
-batch.push(12, { dx: -1 }); // one frame with three commands
+/** @param {import('svelte-adapter-ws/client').IngressBinding} binding */
+export function sendMoves(binding) {
+  const batch = createCommandBundler({
+    send: (bytes, version) => binding.send(version, bytes, { volatile: false }),
+    maxBatch: 3,
+  });
+  batch.push(10, { dx: 2 });
+  batch.push(11, { dx: 3 });
+  batch.push(12, { dx: -1 }); // one frame with three commands
+  return batch;
+}
 ```
 
 Call `batch.acknowledge(id)` when the owner acknowledgement confirms the

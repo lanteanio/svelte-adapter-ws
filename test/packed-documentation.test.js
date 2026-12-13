@@ -64,7 +64,7 @@ function withHookTypes(source) {
 		if (!['upgrade', 'open', 'message', 'init'].includes(name)) continue;
 		const at = node.getStart(file);
 		const type = `NonNullable<import('svelte-adapter-ws').WebSocketHandler<any>['${name}']>`;
-		source = source.slice(0, at) + `/** @type {${type}} */ ` + source.slice(at);
+		source = source.slice(0, at) + `/** @type {(...args: Parameters<${type}>) => ReturnType<${type}>} */ ` + source.slice(at);
 	}
 	return source;
 }
