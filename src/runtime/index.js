@@ -14,7 +14,7 @@ import { isMainThread, parentPort, threadId, Worker, workerData } from 'node:wor
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 import { env, readBootSettings } from './env.js';
-import { parseTlsCipherPolicy } from './utils/tls-policy.js';
+import { checkTlsPair, parseTlsCipherPolicy } from './utils/tls-policy.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from './error-registry.js';
 import { monotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, randomUuid, randomBytes as runtimeRandomBytes } from './runtime.js';
 import { createStateHashDetector } from './state-hash-detector.js';
@@ -165,7 +165,22 @@ function validateTlsCipherPolicy() {
 	}
 }
 
-if (isMainThread && !is_primary) validateTlsCipherPolicy();
+function checkTlsFilesOrExit() {
+	const cert = env('SSL_CERT', '');
+	const key = env('SSL_KEY', '');
+	if (!cert || !key) return; // The handler reports incomplete pairs.
+	try {
+		checkTlsPair(cert, key, ENV_PREFIX);
+	} catch (error) {
+		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_FILES, error.message));
+		process.exit(1);
+	}
+}
+
+if (!is_primary) {
+	if (isMainThread) validateTlsCipherPolicy();
+	checkTlsFilesOrExit();
+}
 
 if (is_primary) {
 	// ── Primary thread: spawn workers, coordinate shutdown ──
@@ -258,6 +273,7 @@ if (is_primary) {
 		process.exit(1);
 	}
 	validateTlsCipherPolicy();
+	checkTlsFilesOrExit();
 	const io_count = num - compute_count;
 
 	// The only cluster mode this runtime has is reuseport: every io worker
@@ -331,6 +347,7 @@ if (is_primary) {
 		// The workers inherit this environment after the primary hook runs.
 		bootSettings = readBootSettings();
 		validateTlsCipherPolicy();
+		checkTlsFilesOrExit();
 	}
 
 	// TLS cert hot-reload knobs, mirrored from the worker config

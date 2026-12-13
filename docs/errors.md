@@ -63,6 +63,7 @@ see their error references.
 | [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode) | `cluster.config.invalid-mode` | `[svelte-adapter-ws] Invalid CLUSTER_MODE: '` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-PORT](#adapter-err-cluster-config-port) | `cluster.config.ephemeral-port` | `[svelte-adapter-ws] PORT=0 cannot be combined with CLUSTER_WORKERS (each worker would bind its own kernel-assigned port, so the workers do not share one: ` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport) | `cluster.config.reuseport-unsupported` | `[svelte-adapter-ws] CLUSTER_WORKERS requires Linux (SO_REUSEPORT accept distribution is not available on ` |
+| [ADAPTER-ERR-TLS-FILES](#adapter-err-tls-files) | `tls.config.invalid-files` | `[svelte-adapter-ws] Invalid TLS files: ` |
 | [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy) | `tls.config.invalid-cipher-policy` | `[svelte-adapter-ws] Invalid TLS cipher policy: ` |
 | [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read) | `tls.primary.boot-read-failed` | `[svelte-adapter-ws/runtime.tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` |
 | [ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ](#adapter-err-tls-primary-reload-read) | `tls.primary.reload-read-failed` | `[svelte-adapter-ws/runtime.tls] renewed certificate unreadable on the primary (workers gate on their own reads)` |
@@ -173,6 +174,7 @@ the stable ID tag on the line):
 - `[svelte-adapter-ws] Invalid CLUSTER_MODE: '` - [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode)
 - `[svelte-adapter-ws] PORT=0 cannot be combined with CLUSTER_WORKERS (each worker would bind its own kernel-assigned port, so the workers do not share one: ` - [ADAPTER-ERR-CLUSTER-CONFIG-PORT](#adapter-err-cluster-config-port)
 - `[svelte-adapter-ws] CLUSTER_WORKERS requires Linux (SO_REUSEPORT accept distribution is not available on ` - [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport)
+- `[svelte-adapter-ws] Invalid TLS files: ` - [ADAPTER-ERR-TLS-FILES](#adapter-err-tls-files)
 - `[svelte-adapter-ws] Invalid TLS cipher policy: ` - [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy)
 - `[svelte-adapter-ws/runtime.tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` - [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read)
 - `[svelte-adapter-ws/runtime.tls] renewed certificate unreadable on the primary (workers gate on their own reads)` - [ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ](#adapter-err-tls-primary-reload-read)
@@ -863,6 +865,18 @@ using the shared log prefix.
 - **Next action:** Deploy on Linux to keep the in-process cluster, or unset CLUSTER_WORKERS and run one process per core under your process manager behind a load balancer.
 - **Operator shortlink:** `https://svti.me/cluster-mode`
 - **Runtime help:** `docs/errors.md#adapter-err-cluster-config-reuseport`
+- **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
+
+<a id="adapter-err-tls-files"></a>
+## `ADAPTER-ERR-TLS-FILES`
+
+- **Code/event:** `tls.config.invalid-files`
+- **Message prefix:** `[svelte-adapter-ws] Invalid TLS files: `
+- **Cause:** A configured certificate or key file could not be read, could not be parsed as PEM, or the private key does not match the certificate.
+- **Consequence:** The server exits with status 1 before opening its TLS listener.
+- **Automatic recovery:** None. The file watcher starts only after successful startup.
+- **Next action:** Check the reported path and read permissions. Set SSL_CERT and SSL_KEY to a matching PEM certificate and unencrypted private key, then restart.
+- **Runtime help:** `docs/errors.md#adapter-err-tls-files`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
 
 <a id="adapter-err-tls-cipher-policy"></a>

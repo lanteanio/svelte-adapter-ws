@@ -1,5 +1,5 @@
 import fs, { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -25,6 +25,39 @@ function certificateFiles() {
 	copyFileSync(path.join(fixtures, 'localhost.key'), key);
 	return { dir, certDir, keyDir, cert, key };
 }
+
+it.each([
+	['SSL_CERT', 'missing', 'ENOENT'],
+	['SSL_KEY', 'missing', 'ENOENT'],
+	['SSL_CERT', 'invalid', 'PEM certificate'],
+	['SSL_KEY', 'invalid', 'PEM private key'],
+	['SSL_KEY', 'mismatch', 'does not match']
+])('rejects %s (%s) before constructing a listener', (name, problem, reason) => {
+	const files = certificateFiles();
+	const prefix = 'SAW_DIAGNOSTIC_';
+	const payload = buildRuntime({ replace: { ENV_PREFIX: JSON.stringify(prefix) } });
+	cleanup.push(() => payload.cleanup());
+	const file = problem === 'mismatch' ? path.join(fixtures, 'sni.key') : path.join(files.dir, problem + '.pem');
+	if (problem === 'invalid') writeFileSync(file, 'invalid-file-content-never-log');
+	for (const workers of ['', '2']) {
+		const result = spawnSync(process.execPath, [path.join(payload.dir, 'index.js')], {
+			cwd: payload.dir, windowsHide: true, timeout: 15000, encoding: 'utf8',
+			env: {
+				...process.env, [prefix + 'HOST']: '127.0.0.1', [prefix + 'PORT']: '43001',
+				[prefix + 'CLUSTER_WORKERS']: workers, [prefix + 'CLUSTER_MODE']: 'reuseport',
+				[prefix + 'SSL_CERT']: files.cert, [prefix + 'SSL_KEY']: files.key, [prefix + name]: file
+			}
+		});
+		expect(result.error).toBeUndefined();
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain('ADAPTER-ERR-TLS-FILES');
+		expect(result.stderr).toContain(prefix + name);
+		expect(result.stderr).toContain(JSON.stringify(file));
+		expect(result.stderr).toContain(reason);
+		expect(result.stderr).not.toMatch(/invalid-file-content-never-log|BEGIN (?:CERTIFICATE|PRIVATE KEY)|App construction failed|at .*config\.js/);
+		expect(result.stdout).not.toContain('Listening on');
+	}
+}, 35000);
 
 it('the primary reads literal comma-containing certificate paths and watches its directory and parent', async () => {
 	const files = certificateFiles();
@@ -75,7 +108,8 @@ it('the primary reads literal comma-containing certificate paths and watches its
 	const line = stdout.split(/\r?\n/).find(line => line.startsWith('TLS_PRIMARY_PROBE '));
 	expect(line, stdout + stderr).toBeDefined();
 	const observed = JSON.parse(line.slice('TLS_PRIMARY_PROBE '.length));
-	expect(observed.reads).toEqual([files.cert, files.cert]);
+	// Pair validation, boot identity and the renewal each read the certificate.
+	expect(observed.reads).toEqual([files.cert, files.cert, files.cert]);
 	expect(observed.watches).toEqual([files.dir, files.certDir]);
 	expect(observed.messages.filter(type => type === 'tls-reload')).toHaveLength(1);
 	expect(stdout.match(/\[svelte-adapter-ws\/runtime\.tls\] primary watching /g)).toHaveLength(1);
