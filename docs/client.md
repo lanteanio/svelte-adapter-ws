@@ -41,6 +41,11 @@ access and plugin construction after close do not reopen the socket; call
 `connect()` to start a new session. Connection-object stores stay bound to that
 object. Existing global subscriptions need no manual rebind.
 
+A bridge to an external source can publish `__realtime.gap` after it lost
+changes. The client marks a complete notice with `event.sourceGap: true`, also
+on the value of `on(topic, event)`. Reload that view when you see the mark. See
+[External-source delivery gaps](./source-gaps.md).
+
 For short-lived upgrade credentials, pass `resolveUrl` to `connect()` to get a
 fresh WebSocket URL on each attempt. Set `refreshOnUnauthorized` to retry a
 `4401` close with fresh credentials. A `4403` revocation stays terminal. See

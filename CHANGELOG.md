@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Browser clients mark complete `__realtime.gap` notices with
+  `sourceGap: true`, also on `channel().on(event)`. Reload the affected view
+  on that mark. See [source gaps](docs/source-gaps.md).
 - [Smooth command bundling](docs/plugins.md#smooth-command-bundling) sends multiple inputs on a single binary binding. The server checks socket ownership, ignores repeated command IDs and routes center changes and actions separately.
 
 - `platform.pressure` and `platform.introspect().pressure` expose the underlying sampled reason, the live protection level and the number of HTTP requests still in flight, including streamed responses.

@@ -6386,6 +6386,9 @@
 		"file": "test/source-gap-contract.test.js"
 	},
 	{
+		"file": "test/source-gap-client.test.js"
+	},
+	{
 		"file": "test/game-room-fallback-lifecycle-real.test.js"
 	},
 	{
