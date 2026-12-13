@@ -53,7 +53,7 @@ export function decodeCursorMovePayload(payload, schemaVersion = CURSOR_MOVE_SCH
  * so concurrent servers and dev reloads in one process stay strictly isolated
  * while sharing one stateless process-global ingress registration.
  */
-export const WS_CURSOR_MOVE_DISPATCH = Symbol.for('svelte-adapter-ws.platform.cursor-move-dispatch');
+export const WS_CURSOR_MOVE_DISPATCH = Symbol.for('svelte-adapter-uws.platform.cursor-move-dispatch');
 
 const TEXT_ENCODER = new TextEncoder();
 

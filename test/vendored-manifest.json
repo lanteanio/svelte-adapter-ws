@@ -1002,6 +1002,10 @@
 			{
 				"lead": "Symbol.for('svelte-adapter-ws.ingress-registry')",
 				"ours": "Symbol.for('svelte-adapter-uws.ingress-registry')"
+			},
+			{
+				"lead": "Symbol.for('svelte-adapter-ws.ingress-core-game-route')",
+				"ours": "Symbol.for('svelte-adapter-uws.ingress-core-game-route')"
 			}
 		]
 	},
@@ -1446,7 +1450,13 @@
 		"file": "src/runtime/utils/metrics-merge.js"
 	},
 	{
-		"file": "src/runtime/utils/metrics.js"
+		"file": "src/runtime/utils/metrics.js",
+		"adaptations": [
+			{
+				"lead": "Symbol.for('svelte-adapter-ws.plugin-metrics')",
+				"ours": "Symbol.for('svelte-adapter-uws.plugin-metrics')"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/mime.js"
@@ -1551,6 +1561,10 @@
 			{
 				"lead": "'[adapter-uws] Set-Cookie",
 				"ours": "'[adapter-ws] Set-Cookie"
+			},
+			{
+				"lead": "Symbol.for('svelte-adapter-ws.upgrade-response')",
+				"ours": "Symbol.for('svelte-adapter-uws.upgrade-response')"
 			}
 		]
 	},
@@ -5310,7 +5324,13 @@
 		"file": "test/client-features.test.js"
 	},
 	{
-		"file": "src/runtime/handler/cursor-ingress.js"
+		"file": "src/runtime/handler/cursor-ingress.js",
+		"adaptations": [
+			{
+				"lead": "Symbol.for('svelte-adapter-ws.platform.cursor-move-dispatch')",
+				"ours": "Symbol.for('svelte-adapter-uws.platform.cursor-move-dispatch')"
+			}
+		]
 	},
 	{
 		"file": "test/cursor-move-ingress.test.js",

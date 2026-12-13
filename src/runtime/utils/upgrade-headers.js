@@ -20,7 +20,7 @@ export const UPGRADE_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9a-z]+$/i;
 
 // The app and runtime may load different module copies. A symbol lets those
 // copies agree on the wrapper without reserving any string key in user data.
-export const UPGRADE_RESPONSE_BRAND = /* @__PURE__ */ Symbol.for('svelte-adapter-ws.upgrade-response');
+export const UPGRADE_RESPONSE_BRAND = /* @__PURE__ */ Symbol.for('svelte-adapter-uws.upgrade-response');
 
 /** @param {unknown} value */
 export function isUpgradeResponse(value) {

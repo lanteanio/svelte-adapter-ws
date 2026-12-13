@@ -91,7 +91,7 @@ export function registerIngress(kind, handler) {
 
 // A replacement registration owns its own error policy. Only the exact
 // adapter game route delegates failures to the admitted-work boundary.
-const coreGameRoute = Symbol.for('svelte-adapter-ws.ingress-core-game-route');
+const coreGameRoute = Symbol.for('svelte-adapter-uws.ingress-core-game-route');
 
 export function registerCoreGameIngress(handler) {
 	/** @type {any} */ (registry())[coreGameRoute] = handler.route;

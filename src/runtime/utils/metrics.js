@@ -57,7 +57,7 @@ let registryWrapped = false;
 let writePluginMetric;
 
 function pluginMetricsFor(registry) {
-	const key = Symbol.for('svelte-adapter-ws.plugin-metrics');
+	const key = Symbol.for('svelte-adapter-uws.plugin-metrics');
 	/** @type {WeakMap<object, { registry?: any, counters: Map<string, any>, writers: Set<PluginMetricWriter> }>} */
 	const pluginMetrics = (/** @type {any} */ (globalThis)[key] ??= new WeakMap());
 	let state = pluginMetrics.get(registry);

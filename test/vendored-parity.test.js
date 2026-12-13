@@ -68,6 +68,22 @@ describe('vendored files stay byte-identical to the lead', () => {
 		expect(missingLeadFile(sectioned)).toContain(section.rev);
 	});
 
+	// The global symbol registry is shared by every package in the process, so
+	// the package-name substitution must not reach its keys.
+	it('keeps the lead\'s spelling of every Symbol.for key', () => {
+		const renamed = [];
+		for (const entry of VENDORED) {
+			if (!entry.file.startsWith('src/')) continue;
+			const lead = leadSourceOf(entry.leadFile ?? entry.file) ?? '';
+			const ours = readFileSync(path.join(repoRoot, entry.file), 'utf8');
+			for (const [, key] of lead.matchAll(/Symbol\.for\('([^']+)'\)/g)) {
+				const substituted = key.replace(/svelte-adapter-uws/g, 'svelte-adapter-ws');
+				if (substituted !== key && ours.includes(`Symbol.for('${substituted}')`)) renamed.push(entry.file + ' ' + substituted);
+			}
+		}
+		expect(renamed).toEqual([]);
+	});
+
 	for (const entry of VENDORED) {
 		it(`${entry.file} matches the lead modulo the recorded adaptations`, () => {
 			const leadRelative = entry.leadFile ?? entry.file;
