@@ -1,200 +1,129 @@
-// The cross-worker state-hash lane, pinned where it is wired.
-//
-// The lane exists to catch a publish that reached some workers and not another.
-// Everything about it is arranged so that it can only ever report a real
-// disagreement, and almost every way of getting it wrong produces a lane that
-// reports nothing and looks healthy:
-//
-//   - jitter the PERIOD instead of the first fire and workers drift out of the
-//     primary's epoch bucket, so a bucket never fills and nothing is ever
-//     judged - a silent false negative in the one mechanism that exists to
-//     catch silent divergence;
-//   - let a still-booting worker into the live set and it either stalls every
-//     bucket or is judged a phantom minority;
-//   - leave an exited worker in the detector and its bucket never fills again;
-//   - put the quiet lane on the restart path and an ordinary respawn, which
-//     legitimately holds none of its siblings' quiet history, becomes a kill
-//     loop on an idle cluster.
-//
-// WHY SOURCE TEXT. The primary half lives inside `if (is_primary)` in
-// runtime/index.js, entered only with CLUSTER_WORKERS set, and this runtime
-// refuses CLUSTER_WORKERS off Linux because SO_REUSEPORT cannot distribute
-// accepts (test/cluster-boot.test.js pins that refusal). The worker half lives
-// in handler/realtime.js, which cannot be imported: its build-substituted
-// globals are free identifiers until the adapter emits the runtime. The
-// detector's own decision rules are driven directly in
-// test/state-hash-detector.test.js, and the map it hashes in
-// test/state-convergence.test.js.
-//
-// Every carve asserts BOTH anchors: a missed closing anchor widens the slice to
-// nearly the whole file, where a negative assertion gets easier to satisfy.
+import { afterEach, expect, it, vi } from 'vitest';
+import { reportingRuntime } from './helpers/reporting-runtime.js';
 
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+let runtime;
+afterEach(() => {
+	runtime?.cleanup();
+	runtime = undefined;
+});
 
-/** @param {string} rel */
-function readSource(rel) {
-	return readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
-}
-
-const realtime = readSource('../src/runtime/handler/realtime.js');
-const index = readSource('../src/runtime/index.js');
-
-/** The source between two anchors, with BOTH anchors asserted. */
-function block(source, from, to) {
-	const start = source.indexOf(from);
-	expect(start, `anchor not found: ${JSON.stringify(from)}`).toBeGreaterThan(-1);
-	const end = source.indexOf(to, start + from.length);
-	expect(end, `closing anchor not found after ${JSON.stringify(from)}: ${JSON.stringify(to)}`)
-		.toBeGreaterThan(-1);
-	return source.slice(start, end);
-}
-
-const reporter = block(
-	realtime,
-	'const STATE_HASH_INTERVAL_MS = wsOptions.stateHashIntervalMs ?? 0;',
-	'\nconst messageAdmission ='
+it.each([{ total: 0, options: { stateHashIntervalMs: 2000 } }, { total: 2, options: {} }])(
+	'leaves reporting off without a parent or without an interval ($total workers)',
+	async settings => {
+		runtime = await reportingRuntime(settings);
+		const { streamTracking } = await runtime.load('handler/state');
+		expect(streamTracking.enabled).toBe(false);
+		expect([...runtime.timers].some(timer => !timer.repeat && timer.delay === 500)).toBe(false);
+	}, 60000
 );
 
-describe('the worker reports, and only where there is someone to disagree with', () => {
-	it('is off by default and off in a single process', () => {
-		// Two conditions, not one: an interval with no siblings would schedule a
-		// timer that reports into nothing, and siblings with no interval is the
-		// documented default.
-		expect(reporter).toContain('if (parentPort && STATE_HASH_INTERVAL_MS > 0) {');
-		expect(realtime).toContain('const STATE_HASH_INTERVAL_MS = wsOptions.stateHashIntervalMs ?? 0;');
+it('jitters only the first report, partitions by activity and sends bounded evidence on request', async () => {
+	let install;
+	runtime = await reportingRuntime({
+		options: { stateHashIntervalMs: 2000 },
+		configure: async load => {
+			install = vi.spyOn((await load('handler/seq-bound')).seqBound, 'useQuietProbe');
+		}
 	});
-
-	it('jitters the FIRST report and holds the period constant', () => {
-		// The whole trap. A per-worker phase spreads the herd; a per-worker
-		// PERIOD spreads the workers across buckets that then never fill, and a
-		// lane that never judges anything reports no divergence forever.
-		expect(reporter).toContain('const firstReportDelay = randomFloat() * STATE_HASH_INTERVAL_MS;');
-		expect(reporter).toContain('const stateHashKickoff = setTimer(() => {');
-		expect(reporter).toContain('const stateHashTimer = setIntervalTimer(reportStateHash, STATE_HASH_INTERVAL_MS);');
-		// Every repeating timer in this lane, listed - so a second one, or one
-		// whose period is a jittered local rather than the constant, fails by
-		// showing what it became. A negative lookahead would not: `\s*` can
-		// backtrack to zero width and satisfy it against the correct call.
-		expect(
-			reporter.match(/setIntervalTimer\([^)]*\)/g) ?? [],
-			'the reporting PERIOD is jittered, so workers drift out of the shared bucket'
-		).toEqual(['setIntervalTimer(reportStateHash, STATE_HASH_INTERVAL_MS)']);
-		// And the jitter is drawn from the injectable RNG, so a seeded harness
-		// reproduces the phase rather than being flaky about it.
-		expect(realtime).toMatch(/import \{[^}]*\brandomFloat\b[^}]*\} from '\.\.\/runtime\.js';/);
+	const [quiet] = install.mock.calls[0];
+	expect(quiet('private')).toBe(false);
+	const { parent, load, timers } = runtime;
+	const { maxSeenSeq, streamTracking } = await load('handler/state');
+	const { platform } = await load('handler/platform');
+	const { computeStateHash } = await load('invariants');
+	const { DIVERGENCE_TOPIC_LIMIT } = await load('divergence-diagnostics');
+	const counts = [];
+	platform.setMetrics({
+		counter: name => ({ inc(labels) { if (name === 'state_divergence_total') counts.push(labels.role); } }),
+		gauge: () => ({ set() {} })
 	});
+	platform.publish('private', 'update', 1, { relay: false, seq: 42 });
+	expect(streamTracking.enabled).toBe(true);
+	const first = [...timers].find(timer => !timer.repeat && timer.delay === 500);
+	expect(first).toMatchObject({ referenced: false });
+	expect(parent.reports('state-hash')).toEqual([]);
+	first.fire();
+	const periodic = [...timers].find(timer => timer.repeat && timer.delay === 2000);
+	expect(periodic).toMatchObject({ referenced: false });
+	periodic.fire();
+	expect(quiet('private')).toBe(false);
+	periodic.fire();
+	expect(quiet('private')).toBe(true);
+	const empty = computeStateHash({ topicSeqs: {} });
+	const full = computeStateHash({ topicSeqs: { private: 42 } });
+	const active = { type: 'state-hash', hash: full, quietHash: empty, threadId: 7, intervalMs: 2000 };
+	expect(parent.reports('state-hash')).toEqual([active, active, { ...active, hash: empty, quietHash: full }]);
 
-	it('holds neither timer open', () => {
-		// A clustered process that will not exit is the failure an unref'd
-		// reporter avoids; both the one-shot and the repeat need it.
-		expect(reporter).toContain('if (stateHashTimer.unref) stateHashTimer.unref();');
-		expect(reporter).toContain('if (stateHashKickoff.unref) stateHashKickoff.unref();');
+	for (let i = 0; i <= DIVERGENCE_TOPIC_LIMIT; i++) maxSeenSeq.set('private-' + i, i + 1);
+	for (const [role, topicLimit] of [['minority', 1], ['majority', DIVERGENCE_TOPIC_LIMIT + 10]]) {
+		parent.send({ type: 'state-divergence', role, diagnosticId: 'incident', topicLimit });
+		const detail = parent.reports('state-divergence-detail').at(-1);
+		expect(detail).toMatchObject({ diagnosticId: 'incident', threadId: 7 });
+		expect(detail.summary.streams).toHaveLength(Math.min(topicLimit, DIVERGENCE_TOPIC_LIMIT));
+		expect(JSON.stringify(detail)).not.toContain('private');
+	}
+	expect(counts).toEqual(['minority', 'majority']);
+}, 60000);
+
+function epoch(workers, activeDifference, quietDifference) {
+	for (const [index, worker] of workers.entries()) {
+		worker.send({
+			type: 'state-hash', threadId: worker.threadId, intervalMs: 1000,
+			hash: index === 0 && activeDifference ? 2 : 1,
+			quietHash: index === 0 && quietDifference ? 4 : 3
+		});
+	}
+}
+
+it.each([false, true])('notifies only live workers and gates minority restart (enabled %s)', async restart => {
+	let detector;
+	const width = restart ? 3000 : 2000;
+	runtime = await reportingRuntime({
+		primary: true, total: 4,
+		env: restart ? { RESTART_ON_STATE_DIVERGENCE: '1', STATE_HASH_EPOCH_MS: String(width) } : {},
+		configure: async load => {
+			detector = vi.spyOn(await load('state-hash-detector'), 'createStateHashDetector');
+		}
 	});
+	const { workers, events, clock } = runtime;
+	const live = workers.slice(0, 3);
+	const [minority, majority, other, booting] = workers;
+	for (const worker of live) worker.send({ type: 'ready' });
+	epoch(live, false, true);
+	clock.now = width + 1;
+	epoch(live, false, true);
+	expect(events.some(event => event.event === 'divergence.quiet-state')).toBe(true);
+	for (const worker of workers) expect(worker.reports('terminate')).toEqual([]);
 
-	it('reports structure only, keyed by the reporting thread', () => {
-		expect(reporter).toContain(
-			"parentPort.postMessage({ type: 'state-hash', hash, quietHash, threadId, intervalMs: STATE_HASH_INTERVAL_MS });"
-		);
-		// The two halves are hashed apart, or the quiet lane could not be
-		// log-only while the active lane carries restart authority.
-		expect(reporter).toContain('const { active, quiet } = partitionActiveTopics(maxSeenSeq, reporterPrevSeqs, reporterLastChanged, reporterTick);');
-		expect(reporter).toContain('const hash = computeStateHash({ topicSeqs: active });');
-		expect(reporter).toContain('const quietHash = computeStateHash({ topicSeqs: quiet });');
-		// The interval rides the report because the primary sizes its bucket
-		// from it and never sees the per-build websocket options.
-		expect(reporter).toContain('intervalMs: STATE_HASH_INTERVAL_MS');
-	});
+	// Two reported intervals form a bucket unless the deployment sets its own width.
+	clock.now = 2 * width + 1;
+	epoch(live, true, false);
+	clock.now = 3 * width - 1;
+	epoch(live, true, false);
+	expect(minority.reports('state-divergence')).toEqual([]);
+	clock.now = 3 * width + 1;
+	epoch(live, true, false);
+	const [notice] = minority.reports('state-divergence');
+	expect(notice.role).toBe('minority');
+	expect(majority.reports('state-divergence')[0].role).toBe('majority');
+	expect(booting.reports('state-divergence')).toEqual([]);
+	expect(minority.reports('terminate')).toEqual(restart ? [{ type: 'terminate', code: 1 }] : []);
+	for (const worker of [majority, other, booting]) expect(worker.reports('terminate')).toEqual([]);
+	const { diagnosticId } = notice;
+	expect(events.find(event => event.event === 'divergence.detected').attributes).toEqual({ diagnosticId });
 
-	it('lends the registry bound its activity window', () => {
-		// The bound may forget a subscriber-free topic to stay inside its
-		// ceiling, and a sibling that still holds it then hashes differently.
-		// Safe only while the topic is QUIET - the active lane can restart a
-		// worker over a disagreement - so eviction must not take a topic whose
-		// seq moved inside the reporter's window.
-		// The WHOLE line, so a probe neutralized in place - `if (false) seqBound
-		// .useQuietProbe(...)` - fails here rather than satisfying a needle that
-		// only asks whether the call is written down somewhere.
-		expect(reporter).toContain('\n\tseqBound.useQuietProbe((topic) => {');
-		expect(reporter).toContain('return changedAt !== undefined && reporterTick - changedAt > 1;');
-	});
-
-	it('raises its own counter from the notice, since the primary owns no registry', () => {
-		expect(reporter).toContain("mStateDivergence?.inc({ role: msg.role === 'minority' ? 'minority' : 'majority' });");
-		// The keyed snapshot is a cold path taken only after the aggregate has
-		// fired, and it is capped by this worker's own limit so a bad primary
-		// message cannot inflate it.
-		expect(reporter).toContain('? Math.min(msg.topicLimit, DIVERGENCE_TOPIC_LIMIT)');
-		expect(reporter).toContain('workerData?.divergenceDiagnosticKey');
-	});
-});
-
-describe('the primary judges a bucket once every live worker has reported', () => {
-	const arm = block(index, "} else if (msg.type === 'state-hash') {", "} else if (msg.type === 'state-divergence-detail') {");
-
-	it('constructs the detector with an epoch width and the primary clock', () => {
-		expect(index).toContain('const stateHashDetector = createStateHashDetector({ epochMs: state_hash_epoch_ms > 0 ? state_hash_epoch_ms : 60000, monotonicNow });');
-	});
-
-	it('counts only workers that have confirmed themselves alive', () => {
-		// A still-booting worker (lastHeartbeat 0) can neither stall a bucket
-		// nor be judged a phantom minority.
-		expect(arm).toContain('for (const [w, m] of workers) if (m.lastHeartbeat > 0) liveThreadIds.push(w.threadId);');
-	});
-
-	it("sizes the bucket from the worker's advertised period, not from a guess", () => {
-		// Twice the period, so one fixed-period round from every worker lands in
-		// one bucket. This is the half of the jitter contract that lives here.
-		expect(arm).toContain('const epochMs = state_hash_epoch_ms > 0');
-		expect(arm).toContain(': 2 * (msg.intervalMs > 0 ? msg.intervalMs : 30000);');
-	});
-
-	it('runs the quiet lane first and never lets it restart anyone', () => {
-		const quiet = block(arm, "if (typeof msg.quietHash === 'number') {", 'const divergence = stateHashDetector.record(');
-		expect(quiet).toContain('stateHashDetector.recordQuiet(msg.threadId, msg.quietHash, liveThreadIds, epochMs);');
-		expect(quiet).toContain("event: 'divergence.quiet-state',");
-		expect(quiet, 'the quiet lane can terminate a worker').not.toContain('requestWorkerExit');
-		// Counts and an epoch only: the record must not carry topic evidence.
-		expect(quiet, 'the quiet record carries a diagnostic id, which is the active lane\'s shape')
-			.not.toContain('diagnosticId');
-	});
-
-	it('names only an opaque id in the log, and keeps the evidence behind it', () => {
-		expect(arm).toContain('const diagnosticId = beginDivergenceCollection(divergence, liveThreadIds);');
-		expect(arm).toContain('attributes: { diagnosticId }');
-		// Per-thread hashes and keyed summaries are identifier-bearing, so the
-		// production signal must not carry them.
-		expect(arm, 'the divergence log line carries per-thread evidence')
-			.not.toMatch(/attributes:\s*\{[^}]*\bhash\b/);
-	});
-
-	it('terminates a minority worker only behind the explicit switch', () => {
-		expect(arm).toContain('if (bootSettings.restartOnStateDivergence) {');
-		const gated = arm.slice(arm.indexOf('if (bootSettings.restartOnStateDivergence) {'));
-		expect(gated).toContain('requestWorkerExit(w, 1);');
-		expect(index).toContain('let bootSettings = readBootSettings();');
-		expect([...index.matchAll(/requestWorkerExit\(w, 1\)/g)].length, 'a second ungated termination site appeared').toBe(1);
-	});
-
-	it('drops an exited worker from the comparison', () => {
-		// A thread that will never report again must not hold a bucket open, or
-		// the lane stops judging the workers that are still alive.
-		const death = block(index, 'postureAggregate.retire(deadThreadId);', '\n\t\t\t// Release the relay rings');
-		expect(death).toContain('stateHashDetector.forget(deadThreadId);');
-	});
-
-	it('replays retained records to a worker only once it is ready', () => {
-		// Ready means the handler graph has installed its listener; replaying
-		// earlier lets the boot-time control backlog eat the message.
-		expect(index).toContain('const replayDivergenceDiagnostics = () => {');
-		const ready = block(index, "if (msg.type === 'ready') {", "} else if (msg.type === 'heartbeat-ack') {");
-		expect(ready).toContain('replayDivergenceDiagnostics();');
-	});
-
-	it('accepts second-stage evidence only from a thread the collection expected', () => {
-		const detail = block(index, "} else if (msg.type === 'state-divergence-detail') {", "} else if (msg.type === 'metrics-request') {");
-		expect(detail).toContain('entry.expectedThreadIds.includes(reporter)');
-		expect(detail).toContain('if (entry.reports.size === entry.expectedThreadIds.length) {');
-	});
-});
+	// The collection uses the actual sender, even if a different thread ID
+	// appears on a message. The fourth worker was absent from this epoch.
+	const evidence = { type: 'state-divergence-detail', diagnosticId, threadId: other.threadId, summary: { streams: [] } };
+	for (const worker of [minority, majority, booting]) worker.send(evidence);
+	const diagnostics = worker => worker.reports('state-divergence-diagnostic');
+	expect(diagnostics(minority)).toEqual([]);
+	other.send(evidence);
+	expect(diagnostics(minority)[0].diagnostic.workers.map(worker => worker.threadId)).toEqual([1, 2, 3]);
+	const before = diagnostics(booting).length;
+	booting.send({ type: 'ready' });
+	expect(diagnostics(booting)).toHaveLength(before + 1);
+	const forget = vi.spyOn(detector.mock.results[0].value, 'forget');
+	other.emit('exit', 1);
+	expect(forget).toHaveBeenCalledWith(other.threadId);
+}, 60000);

@@ -1,22 +1,6 @@
-// Follower-only coverage for the protection posture where it is wired into
-// THIS transport, which the ported lead suites cannot reach:
-//
-//   - the live 1 Hz sampler in handler/pressure.js is the only sampler this
-//     adapter runs, and it is the one that layers CAPACITY, ticks the posture
-//     and drives the export heartbeat,
-//   - the production upgrade path in handler/realtime.js runs a per-IP
-//     limiter the createTestServer harness does not, so the one branch that
-//     must NOT feed the escalation has no live driver anywhere else, and
-//   - handler/realtime.js and handler/platform.js cannot be imported (their
-//     build-substituted globals are free identifiers until the adapter emits
-//     the runtime), so those wiring facts are pinned against the source.
-//
-// The state machine itself is covered in protection-posture-unit.test.js and
-// its live coupling in protection-posture.test.js.
-
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { createServer, request } from 'node:http';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { reportingRuntime } from './helpers/reporting-runtime.js';
 import { normalizePressureThresholds, samplePressureOnce } from '../src/runtime/handler/pressure.js';
 import { counters, pressureListeners, pressureSnapshot, publishRateListeners, topicPublishStats } from '../src/runtime/handler/state.js';
 import { createPosture } from '../src/runtime/utils/pressure.js';
@@ -137,193 +121,141 @@ describe('the live sampler carries the posture', () => {
 	});
 });
 
-/**
- * Read a source with its line endings normalized.
- *
- * The anchors below are written with LF, and this repo checks out CRLF under
- * git's autocrlf - so an anchor spanning a line break matches only on whichever
- * of the two the working tree happens to hold. Normalizing here is what keeps
- * these pins from passing locally and failing on a fresh clone.
- *
- * @param {string} rel
- * @returns {string}
- */
-function readSource(rel) {
-	return readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+// Exercise the emitted HTTP upgrade handler over loopback. Keep the queue
+// and permission checks real, including handshakes refused before admission.
+function upgrade(port) {
+	return new Promise((resolve, reject) => {
+		const req = request({
+			host: '127.0.0.1', port, path: '/ws',
+			headers: {
+				Origin: 'https://example.test', Upgrade: 'websocket', Connection: 'Upgrade',
+				'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==', 'Sec-WebSocket-Version': '13'
+			}
+		});
+		req.on('error', reject);
+		req.on('response', response => {
+			response.resume();
+			resolve([response.statusCode, response.headers['retry-after']]);
+		});
+		req.on('upgrade', (_response, socket) => {
+			socket.destroy();
+			reject(new Error('Unexpected successful upgrade'));
+		});
+		req.end();
+	});
 }
 
-const realtimeSource = readSource('../src/runtime/handler/realtime.js');
-const platformSource = readSource('../src/runtime/handler/platform.js');
-const lifecycleSource = readSource('../src/runtime/handler/lifecycle.js');
-
-/** The source between two anchors, so a branch is asserted on its own text. */
-function block(source, from, to) {
-	const start = source.indexOf(from);
-	expect(start, `anchor not found: ${from}`).toBeGreaterThan(-1);
-	const end = source.indexOf(to, start + from.length);
-	expect(end, `closing anchor not found: ${to}`).toBeGreaterThan(-1);
-	return source.slice(start, end);
-}
-
-function occurrences(source, pattern) {
-	return [...source.matchAll(pattern)].length;
-}
-
-describe('the production upgrade path counts each refusal on the right accumulator', () => {
-	it('has exactly the four capacity reject sites and the one rate-limit site', () => {
-		// Four capacity sites: the siege short-circuit, the handshake ceiling,
-		// the deferred-queue overflow, and the live-connection permit. A fifth
-		// would mean a refusal was counted twice, or the per-IP branch was
-		// wired to the wrong accumulator.
-		expect(occurrences(realtimeSource, /\.recordCapacityReject\(\)/g)).toBe(4);
-		expect(occurrences(realtimeSource, /\.recordRateLimitReject\(\)/g)).toBe(1);
+it('separates handshake, connection and queue pressure from per-IP rate limits', async () => {
+	let factory;
+	const runtime = await reportingRuntime({
+		total: 0,
+		options: {
+			protection: 'auto', upgradeRateLimit: 1,
+			upgradeAdmission: { maxConcurrent: 1, maxConnections: 1, waitingRoom: { retryAfterSeconds: 8 } }
+		},
+		configure: async load => {
+			factory = vi.spyOn(await load('utils/upgrade-admission'), 'createUpgradeAdmission');
+		}
 	});
+	const server = createServer();
+	try {
+		const { load } = runtime;
+		const { platform } = await load('handler/platform');
+		const { handleUpgrade } = await load('handler/realtime');
+		const { counters } = await load('handler/state');
+		const machine = counters.activePosture;
+		const capacity = vi.spyOn(machine, 'recordCapacityReject');
+		const rateLimit = vi.spyOn(machine, 'recordRateLimitReject');
+		const admission = factory.mock.results[0].value;
+		server.on('upgrade', handleUpgrade);
+		await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+		const { port } = server.address();
+		expect(platform.protection).toBe('normal');
+		expect(admission.tryAcquire()).toBe(true);
+		expect(await upgrade(port)).toEqual([503, '9']);
+		admission.release();
+		expect(capacity).toHaveBeenCalledOnce();
 
-	it('records the per-IP 429 as a rate-limit reject, never as capacity pressure', () => {
-		// An attack-driven 429 storm must never push the posture toward siege:
-		// createPosture keeps the two accumulators apart deliberately, and this
-		// is the only branch in the file that must land on the inert one. The
-		// harness runs no per-IP limiter, so nothing else can observe it.
-		const rateLimit = block(
-			realtimeSource,
-			'if (upgradeRateLimiter.exceeded(clientIp, now())) {',
-			'\n\t}'
-		);
-		expect(rateLimit).toContain('recordRateLimitReject()');
-		expect(rateLimit).not.toContain('recordCapacityReject()');
-		expect(rateLimit).toContain("noteUpgradeRejection(headers, 'ip_rate_limit')");
+		// With the same RNG draw an elevated worker widens the retry band.
+		for (let i = 0; i < 5; i++) machine.tick({ active: true });
+		expect(platform.protection).toBe('elevated');
+		expect(admission.tryAcquireConnection()).toBe(true);
+		expect(await upgrade(port)).toEqual([503, '10']);
+		admission.releaseConnection();
+		expect(capacity).toHaveBeenCalledTimes(2);
+
+		// Emulate a full deferred queue at the gate. The production handler
+		// must release the permits held for that upgrade and charge capacity.
+		vi.spyOn(admission, 'admit').mockReturnValueOnce(null);
+		expect(await upgrade(port)).toEqual([503, '10']);
+		expect(capacity).toHaveBeenCalledTimes(3);
+		expect((await upgrade(port))[0]).toBe(429);
+		expect(rateLimit).toHaveBeenCalledOnce();
+		expect(capacity).toHaveBeenCalledTimes(3);
+		expect(admission.inFlight).toBe(0);
+	} finally {
+		server.closeAllConnections();
+		await new Promise(resolve => server.close(resolve));
+		runtime.cleanup();
+	}
+}, 60000);
+
+it('refuses under siege before acquiring a slot, then stops auditors before releasing the posture listener', async () => {
+	let factory, consistency, growth;
+	const runtime = await reportingRuntime({
+		total: 0,
+		options: {
+			protection: 'siege', postureExport: '/local', resourceGrowthAuditIntervalMs: 1000,
+			upgradeAdmission: { maxConcurrent: 1, waitingRoom: { retryAfterSeconds: 8 } }
+		},
+		configure: async load => {
+			factory = vi.spyOn(await load('utils/upgrade-admission'), 'createUpgradeAdmission');
+			consistency = vi.spyOn(await load('auditor'), 'createConsistencyAuditor');
+			growth = vi.spyOn(await load('leak-probes'), 'createResourceGrowthAuditor');
+		}
 	});
+	const server = createServer();
+	try {
+		const { load, sockets } = runtime;
+		const lifecycle = await load('handler/lifecycle');
+		const { handleUpgrade } = await load('handler/realtime');
+		const { counters } = await load('handler/state');
+		const { platform } = await load('handler/platform');
+		const acquire = vi.spyOn(factory.mock.results[0].value, 'tryAcquire');
+		const capacity = vi.spyOn(counters.activePosture, 'recordCapacityReject');
+		server.on('upgrade', handleUpgrade);
+		await lifecycle.start(server, '127.0.0.1', 0);
+		expect(platform.protection).toBe('siege');
+		expect(await upgrade(server.address().port)).toEqual([503, '11']);
+		expect(capacity).toHaveBeenCalledOnce();
+		expect(acquire).not.toHaveBeenCalled();
 
-	it('refuses at siege before any slot is acquired', () => {
-		const siege = block(
-			realtimeSource,
-			"if (postureLevel() === 'siege') {",
-			'\n\t}'
-		);
-		expect(siege).toContain('recordCapacityReject()');
-		expect(siege).toContain("noteUpgradeRejection(undefined, 'siege', req)");
-		expect(siege).toContain('serveUpgradeRefusal()');
-		expect(siege).not.toContain('tryAcquire');
-		// Placement is the whole point: a short-circuit that ran after the gate
-		// had taken a slot would hold one per refused upgrade.
-		expect(realtimeSource.indexOf("if (postureLevel() === 'siege') {"))
-			.toBeLessThan(realtimeSource.indexOf('const handshakeAcquired ='));
-	});
+		const { snapshot } = consistency.mock.calls[0][0];
+		counters.totalSubscriptions = 3;
+		expect(snapshot({ offset: 0, limit: 16 }).totalSubscriptions).toBe(3);
+		counters.totalSubscriptions = 0;
+		const names = growth.mock.calls[0][0].probes.map(probe => probe.name);
+		expect(names).toEqual(expect.arrayContaining([
+			'wsConnections', 'topicPublishStats', 'lastPublishWarnAt', 'decodeCache', 'envelopePrefixCache', 'staticCache'
+		]));
+		expect(names).not.toContain('topicSeqs');
+		expect(names).not.toContain('sharedTopics');
 
-	it('counts the handshake ceiling, the deferred overflow and the connection permit as capacity', () => {
-		expect(block(realtimeSource, 'if (!handshakeAcquired) {', '\n\t}'))
-			.toContain('recordCapacityReject()');
-		const deferred = block(realtimeSource, 'function rejectDeferredOverflow(collected) {', '\n\t}');
-		expect(deferred).toContain('recordCapacityReject()');
-		// Refused after the header set is collected, so its span is parented on
-		// that set; the one caller hands it over.
-		expect(deferred).toContain("noteUpgradeRejection(collected, 'deferred_overflow')");
-		expect(realtimeSource).toContain('if (admission.admit(acceptUpgrade) === null) rejectDeferredOverflow(headers);');
-		expect(block(realtimeSource, 'if (!admission.tryAcquireConnection()) {', '\n\t}'))
-			.toContain('recordCapacityReject()');
-	});
-
-	it('widens the refusal Retry-After band with the posture', () => {
-		const retryAfter = block(realtimeSource, 'function refusalRetryAfter() {', '\n}');
-		expect(retryAfter).toContain('const lvl = postureLevel();');
-		expect(retryAfter).toContain("lvl === 'siege' ? 1.5 : lvl === 'elevated' ? 1.0 : 0.5");
-		expect(retryAfter).toContain('WAITING_ROOM.jitteredRetryAfter(spread)');
-		expect(retryAfter).toContain('jitterRetryAfter(REFUSAL_RETRY_AFTER_SECONDS, spread)');
-	});
-
-	it('answers a browser navigation to the WebSocket path the way the upgrade door answers', () => {
-		// Without the posture test a sieged server with a ceiling hands a
-		// navigation `426 upgrade required` and then refuses the upgrade it just
-		// asked for. Without a ceiling the route yields to the application
-		// before the posture is read, as the lead's does, and an attempted
-		// upgrade is refused ahead of both. Driven live in
-		// test/protection-posture-live.test.js; this pins the order.
-		const route = block(realtimeSource, 'export function serveWsPathGet(', '\n}');
-		const attempt = route.indexOf('if (isWebSocketUpgradeAttempt(readRawHandshake(req.rawHeaders))) {');
-		const unarmed = route.indexOf('if (!ADMISSION_ARMED) return false;');
-		const posture = route.indexOf("if (postureLevel() !== 'siege' && admission.hasCapacity()) {");
-		expect(attempt, 'the attempted-upgrade refusal').toBeGreaterThan(-1);
-		expect(unarmed, 'the yield without a ceiling').toBeGreaterThan(attempt);
-		expect(posture, 'the posture test').toBeGreaterThan(unarmed);
-	});
-
-	it('holds the waiting room at siege and doubles the poll cadence it serves', () => {
-		const room = block(realtimeSource, 'export function tryWaitingRoomRoute(', '\n}');
-		expect(room).toContain("if (postureLevel() !== 'siege' && admission.hasCapacity()) {");
-		expect(room).toContain("const pollAfterMs = postureLevel() === 'siege'");
-		expect(room).toContain('WAITING_ROOM.pollIntervalMs * 2');
-		// The served number is what the client honours, so the widened cadence
-		// has to reach the body rather than only the local.
-		expect(room).toContain("',\"pollAfterMs\":' + pollAfterMs");
-	});
-});
-
-describe('the posture reaches the surfaces that report and tear it down', () => {
-	it('reads platform.protection through the live machine', () => {
-		const getter = block(platformSource, '\tget protection() {', '\n\t},');
-		expect(getter).toContain("counters.activePosture !== null ? counters.activePosture.level : 'normal'");
-	});
-
-	it('stops both auditors when the drain begins and drops the export only at the end', () => {
-		// The auditors report to nobody outside the process, so nothing is owed
-		// them once the drain starts. The export is the opposite: its steady
-		// cadence is documented as a liveness signal, so cutting it at
-		// beginDrain would report the adapter gone while this worker is still
-		// serving every connection it has left.
-		const teardown = block(lifecycleSource, 'async function performShutdown(opts) {', 'const server = httpServer;');
-		expect(teardown).toContain('counters.consistencyAuditor?.stop();');
-		expect(teardown).toContain('counters.consistencyAuditor = null;');
-		expect(teardown).toContain('counters.resourceGrowthAuditor?.stop();');
-		expect(teardown).toContain('counters.resourceGrowthAuditor = null;');
-		expect(teardown).not.toContain('counters.postureExporter?.close();');
-
-		const closer = block(lifecycleSource, 'function closePostureExport() {', '\n}');
-		expect(closer).toContain('counters.postureExporter?.close();');
-		expect(closer).toContain('counters.postureExporter = null;');
-		expect(closer).toContain('counters.postureExportHook = null;');
-		// Called after the listener is closed and the drain has been awaited,
-		// and on the no-server path too so a boot that never listened still
-		// removes its socket.
-		const cut = block(lifecycleSource, 'export async function closeConnections(', '\n}');
-		expect(cut).toContain('closePostureExport();');
-		const awaited = cut.indexOf('await Promise.race([listenerClosed');
-		expect(awaited, 'the listener close is no longer awaited in the cut').toBeGreaterThan(-1);
-		expect(cut.indexOf('closePostureExport();'), 'the export must be dropped only after the listener close was awaited')
-			.toBeGreaterThan(awaited);
-	});
-
-	it('assigns the export holders on both branches so a re-run drops a stale hook', () => {
-		const exportBlock = block(realtimeSource, 'const POSTURE_EXPORT = wsOptions.postureExport;', '\n}\n');
-		expect(exportBlock).toContain('counters.postureExporter = exporter;');
-		expect(exportBlock).toContain('counters.postureExportHook = () => exporter.broadcast();');
-		expect(exportBlock).toContain('counters.postureExporter = null;');
-		expect(exportBlock).toContain('counters.postureExportHook = null;');
-		expect(exportBlock).toContain(
-			'websocket.postureExport must be a socket path string or { path } (or omitted)'
-		);
-	});
-
-	it('keeps the growth probes off the registries that grow with topic cardinality', () => {
-		// topicSeqs and sharedTopics climb with topic count BY DESIGN, so
-		// probing them would make the auditor self-fire a false leak.
-		const probes = block(realtimeSource, 'probes: structuralResourceProbes({', '}),');
-		expect(probes).toContain('wsConnections');
-		expect(probes).toContain('topicPublishStats');
-		expect(probes).toContain('lastPublishWarnAt');
-		expect(probes).toContain('decodeCache');
-		expect(probes).toContain('envelopePrefixCache');
-		expect(probes).toContain('staticCache');
-		expect(probes).not.toContain('topicSeqs');
-		expect(probes).not.toContain('sharedTopics');
-	});
-
-	it('reads the live subscription total at call time, not at boot', () => {
-		// A captured value freezes the cap accountant at zero and the
-		// summed-bookkeeping cross-check then reports drift no membership
-		// explains, on every tick, forever.
-		const snapshot = block(realtimeSource, 'const buildAuditSnapshot = ', '});');
-		expect(snapshot).toContain('totalSubscriptions: counters.totalSubscriptions,');
-		expect(realtimeSource.indexOf('const buildAuditSnapshot = '))
-			.toBeGreaterThan(realtimeSource.indexOf('setSubscriptionAccountingHook((delta)'));
-	});
-});
+		const stopAudit = vi.spyOn(counters.consistencyAuditor, 'stop');
+		const stopGrowth = vi.spyOn(counters.resourceGrowthAuditor, 'stop');
+		const closed = vi.fn();
+		server.once('close', closed);
+		await lifecycle.shutdown();
+		expect(stopAudit).toHaveBeenCalledOnce();
+		expect(stopGrowth).toHaveBeenCalledOnce();
+		expect(sockets[0].close).not.toHaveBeenCalled();
+		await lifecycle.closeConnections();
+		expect(closed).toHaveBeenCalledBefore(sockets[0].close);
+		expect(counters.postureExporter).toBeNull();
+		expect(counters.postureExportHook).toBeNull();
+	} finally {
+		server.closeAllConnections();
+		if (server.listening) await new Promise(resolve => server.close(resolve));
+		runtime.cleanup();
+	}
+}, 60000);
