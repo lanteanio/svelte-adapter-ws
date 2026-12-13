@@ -543,7 +543,8 @@
 		"test/client-pause.test.js": "c1b49347",
 		"test/client-recovery-epoch-real.test.js": "c1b49347",
 		"test/smooth-cursor-worker.test.js": "c1b49347",
-		"test/error-registry-subscribe-hook.test.js": "c1b49347"
+		"test/error-registry-subscribe-hook.test.js": "c1b49347",
+		"test/crdt-channel-real.test.js": "c1b49347"
 	},
 	"fileSections": {
 		"src/runtime/utils/hook-boundary.js": {
