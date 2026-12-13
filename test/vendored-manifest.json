@@ -3222,6 +3222,18 @@
 			{
 				"lead": "\tif (msg.type === 'coalesce-reentrant-probe') { coalescedReentrantProbe(ws, platform, msg); return; }",
 				"ours": "\tif (msg.type === 'coalesce-reentrant-probe') { coalescedReentrantProbe(ws, platform, msg); return; }\n\tif (msg.type === 'coalesce-reentrant-calls') { coalescedReentrantCalls(ws, platform); return; }\n\tif (msg.type === 'coalesce-overwrite-probe') { coalescedOverwriteProbe(ws, platform, msg); return; }"
+			},
+			{
+				"lead": "import { markSideEffectHooks, trackedSubscribe",
+				"ours": "import { attemptTrackedSubscribe, markSideEffectHooks, trackedSubscribe"
+			},
+			{
+				"lead": "\t\tif (msg.mode === 'tracked') trackedSubscribe(ws, msg.topic);",
+				"ours": "\t\tlet result;\n\t\tif (msg.mode === 'tracked') trackedSubscribe(ws, msg.topic);\n\t\telse if (msg.mode === 'tracked-result') result = attemptTrackedSubscribe(ws, msg.topic);"
+			},
+			{
+				"lead": "platform.send(ws, 'probe', 'membership-done', { nonce: msg.nonce });",
+				"ours": "platform.send(ws, 'probe', 'membership-done', { nonce: msg.nonce, result });"
 			}
 		]
 	},
@@ -4451,20 +4463,16 @@
 		"file": "test/subscriptions-entry-real.test.js",
 		"adaptations": [
 			{
-				"lead": "\t\t\texpect(state.counters.totalSubscriptions).toBe(baseTotal);\n\t\t} finally {\n\t\t\tclient.close();\n\t\t}",
-				"ours": "\t\t\texpect(state.counters.totalSubscriptions).toBe(baseTotal);\n\t\t} finally {\n\t\t\t// The hand-written entry was never charged, so releasing it at the close\n\t\t\t// drives the counter below zero, and that soft assertion throws in a test\n\t\t\t// run out of the transport close event. Undo it first.\n\t\t\tfor (const ws of state.wsConnections) ws.getUserData()[SUBSCRIPTIONS]?.delete('__probe:raw');\n\t\t\tclient.close();\n\t\t}"
+				"lead": "\t\tlet holder;\n\t\ttry {\n\t\t\tconst topic = '__probe:shared-tracked';\n\t\t\tholder = await connectRealClient(server.wsUrl);\n\t\t\tawait holder.waitFor((m) => m?.type === 'welcome', 3000);\n\t\t\tawait probe(holder, 'tracked', topic, 9);\n\t\t\t// The first publish registers a shared topic only after a local\n\t\t\t// subscriber holds it. The capable connection joins that cohort later.\n\t\t\tsend({ type: 'hello', caps: ['fixture.shared:1'] });\n\t\t\tsend({ type: 'shared-publish', topic, n: 1 });\n\t\t\tawait holder.waitFor((m) => m?.topic === topic && m?.event === 'snapshot', 3000);\n\t\t\texpect(state.sharedTopics.has(topic)).toBe(true);\n\t\t\texpect(frames.wireIds).toHaveLength(0);\n\t\t\tsend({ type: 'membership-probe', mode: 'tracked-result', instrumentSubscribe: true, topic, nonce: 10 });\n\t\t\tawait until(() => frames.probes.some((p) => p.event === 'membership-done' && p.data?.nonce === 10), 'the tracked join');\n\t\t\texpect(frames.probes.find((p) => p.event === 'membership-done' && p.data?.nonce === 10)?.data?.result).toEqual({ ok: true });\n",
+				"ours": "\t\tconst existing = await connectRealClient(server.wsUrl);\n\t\ttry {\n\t\t\tconst topic = '__probe:shared-tracked';\n\t\t\tawait probe(existing, 'tracked', topic, 9);\n\t\t\tsend({ type: 'hello', caps: ['fixture.shared:1'] });\n\t\t\t// A publish to the existing subscriber registers the topic. The\n\t\t\t// capable socket joins afterwards through the tracked helper.\n\t\t\tsend({ type: 'shared-publish', topic, n: 1 });\n\t\t\tsend({ type: 'membership-probe', mode: 'tracked', topic, nonce: 10 });\n\t\t\tawait until(() => frames.probes.some((p) => p.event === 'membership-done' && p.data?.nonce === 10), 'the tracked join');\n"
 			},
 			{
-				"lead": "\t\ttry {\n\t\t\tconst topic = '__probe:shared-tracked';",
-				"ours": "\t\tconst existing = await connectRealClient(server.wsUrl);\n\t\ttry {\n\t\t\tconst topic = '__probe:shared-tracked';\n\t\t\tawait probe(existing, 'tracked', topic, 9);"
+				"lead": "\t\t\tholder?.close();\n",
+				"ours": "\t\t\texisting.close();\n"
 			},
 			{
-				"lead": "\t\t\t// Shared before anyone holds it: this connection is capable, so the\n\t\t\t// publish takes the cohort split and registers the topic.",
-				"ours": "\t\t\t// A publish to the existing subscriber registers the topic. The\n\t\t\t// capable socket joins afterwards through the tracked helper."
-			},
-			{
-				"lead": "\t\t} finally {\n\t\t\tws.terminate();",
-				"ours": "\t\t} finally {\n\t\t\texisting.close();\n\t\t\tws.terminate();"
+				"lead": "\t\t\ttry {\n\t\t\t\t// Undo the deliberately uncharged entry before close releases the\n\t\t\t\t// remaining, accounted memberships.\n\t\t\t\tawait probe(client, 'raw-leave', '__probe:raw', 4);\n\t\t\t\texpect(state.counters.totalSubscriptions).toBe(summed());\n\t\t\t} finally {\n\t\t\t\tif (client.ws.readyState !== 3) await new Promise((resolve) => { client.ws.once('close', resolve); client.close(); });\n\t\t\t}\n\t\t}\n\t\texpect(state.counters.totalSubscriptions, 'close leaves the worker balanced').toBe(summed());\n\t\texpect(state.counters.totalSubscriptions).toBeGreaterThanOrEqual(0);\n",
+				"ours": "\t\t\t// The hand-written entry was never charged, so releasing it at the close\n\t\t\t// drives the counter below zero, and that soft assertion throws in a test\n\t\t\t// run out of the transport close event. Undo it first.\n\t\t\tfor (const ws of state.wsConnections) ws.getUserData()[SUBSCRIPTIONS]?.delete('__probe:raw');\n\t\t\tclient.close();\n\t\t}\n"
 			}
 		]
 	},
@@ -6455,5 +6463,8 @@
 	},
 	{
 		"file": "test/real-runtime-env-scrub.test.js"
+	},
+	{
+		"file": "test/subscription-attempt-result.test.js"
 	}
 ]

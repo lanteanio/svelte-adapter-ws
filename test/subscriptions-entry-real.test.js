@@ -34,6 +34,7 @@ describeUWS('accounted membership through svelte-adapter-ws/subscriptions', () =
 		client.send({ type: 'membership-probe', mode, topic, nonce });
 		const done = await client.waitFor((m) => m?.event === 'membership-done' && m?.data?.nonce === nonce, 3000);
 		expect(done, `${mode} ${topic} answered`).toBeTruthy();
+		return done;
 	}
 
 	it('charges and releases the counter with the registry', async () => {
@@ -50,6 +51,16 @@ describeUWS('accounted membership through svelte-adapter-ws/subscriptions', () =
 			await probe(client, 'tracked-leave', '__probe:tracked', 2);
 			expect(summed()).toBe(baseSum);
 			expect(state.counters.totalSubscriptions, 'the leave is released').toBe(baseTotal);
+
+			const joined = await probe(client, 'tracked-result', '__probe:attempt', 5);
+			expect(joined.parsed.data.result).toEqual({ ok: true });
+			expect(summed()).toBe(baseSum + 1);
+			expect(state.counters.totalSubscriptions).toBe(baseTotal + 1);
+			await probe(client, 'tracked-leave', '__probe:attempt', 6);
+			const refused = await probe(client, 'tracked-result', '', 7);
+			expect(refused.parsed.data.result).toEqual({ ok: false, reason: 'invalid-topic' });
+			expect(summed()).toBe(baseSum);
+			expect(state.counters.totalSubscriptions).toBe(baseTotal);
 		} finally {
 			client.close();
 		}

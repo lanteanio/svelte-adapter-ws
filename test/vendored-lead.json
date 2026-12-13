@@ -34,8 +34,8 @@
 		"test/subscription-release-real.test.js": "9ffcf830",
 		"test/vite-subscriber-walk-real.test.js": "da9d3e2",
 		"test/smooth-drain-budget-real.test.js": "0de56868a1fe",
-		"src/subscriptions.js": "3df55988372c",
-		"src/subscriptions.d.ts": "bcc16be0c861",
+		"src/subscriptions.js": "c1b49347",
+		"src/subscriptions.d.ts": "c1b49347",
 		"test/connection-setup-real.test.js": "4aca50aab470f8a6718863da2339bb19992a4d90",
 		"test/helpers/setup-failure-child.mjs": "4aca50aab470f8a6718863da2339bb19992a4d90",
 		"test/fixture/src/hooks.ws.setup-failure.js": "4aca50aab470f8a6718863da2339bb19992a4d90",
@@ -549,7 +549,9 @@
 		"src/shutdown.d.ts": "c1b49347",
 		"test/shutdown-listener.test.js": "c1b49347",
 		"test/helpers/real-runtime.js": "c1b49347",
-		"test/real-runtime-env-scrub.test.js": "c1b49347"
+		"test/real-runtime-env-scrub.test.js": "c1b49347",
+		"test/subscription-attempt-result.test.js": "c1b49347",
+		"test/subscriptions-entry-real.test.js": "619f0de1"
 	},
 	"fileSections": {
 		"src/runtime/utils/hook-boundary.js": {
