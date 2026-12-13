@@ -59,7 +59,7 @@ it('delivers a deferred game publication to a member who joins during authorizat
 			platform.send(first.socket, 'probe', 'authorize', null);
 			expect(deferred).toEqual({ seq: null, delivered: 0 });
 			expect(joined).toBe(true);
-			const move = { topic, event: 'move', seq: 1, data };
+			const move = { topic, event: 'move', seq: 1, epoch: platform.topicEpoch(topic), data };
 			await receivedThroughBarrier(platform, first);
 			await receivedThroughBarrier(platform, joiner);
 			expect(first.frames.filter(frame => frame.event === 'move')).toEqual([move]);
@@ -82,7 +82,7 @@ it.each([0, 3])('uses actual topic membership with %i compact peers in other roo
 		expect(platform.publishGame(null, topic, 'move', 3)).toEqual({ seq: 1, delivered: 1 });
 		await receivedThroughBarrier(platform, current);
 		await receivedThroughBarrier(platform, departed);
-		expect(current.frames.filter(frame => frame.event === 'move')).toEqual([{ topic, event: 'move', seq: 1, data: 3 }]);
+		expect(current.frames.filter(frame => frame.event === 'move')).toEqual([{ topic, event: 'move', seq: 1, epoch: platform.topicEpoch(topic), data: 3 }]);
 		expect(departed.frames.filter(frame => frame.event === 'move')).toEqual([]);
 	});
 });
