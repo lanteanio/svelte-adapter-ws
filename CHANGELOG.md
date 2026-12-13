@@ -87,6 +87,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An empty topic keeps the replay epoch it sent with `rehydrate` across
   reads, a refused publish and the first delivery.
 
+- `publishGame` excludes dropped sends from its delivered count and omits the sender from recovery. Binary `sendWire` and `sendWireBatch` validate topic and event names before attaching a codec or encoding data.
 - Invalid TLS files now stop startup before the listener opens. The diagnostic names the configured path and environment variable without printing certificate or key data.
 - Smooth updates and acknowledgements now send excess numeric fields as
   literal values when the connection's stream dictionary is full. Renaming

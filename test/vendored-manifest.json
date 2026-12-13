@@ -2652,6 +2652,14 @@
 			{
 				"lead": "runOpenHook(userHandlers, wrapped, { platform: userData[WS_PLATFORM] });",
 				"ours": "runOpenHook(userHandlers, wrapped, openContext);"
+			},
+			{
+				"lead": "if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);",
+				"ours": "if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env, senderWs);"
+			},
+			{
+				"lead": "\t\t\t\tdeliverApplicationV(ws, env, cache);\n\t\t\t\tbumpOutV(/** @type {any} */ (ws).__userData, env);\n\t\t\t\tdelivered++;",
+				"ours": "\t\t\t\tif (deliverApplicationV(ws, env, cache) !== 2) {\n\t\t\t\t\tbumpOutV(/** @type {any} */ (ws).__userData, env);\n\t\t\t\t\tdelivered++;\n\t\t\t\t}"
 			}
 		]
 	},

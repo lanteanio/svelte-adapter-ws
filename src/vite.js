@@ -1366,15 +1366,16 @@ export default function uws(options = {}) {
 			if (egressAccountV.enabled) {
 				egressAccountV.charge(topic, egressTenant, 1, egressRecipients, chargeableBytesV(env, egressRecipients));
 			}
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env, senderWs);
 			const cache = deliveryAuthorization.cache();
 			let delivered = 0;
 			for (const [ws, topics] of subscriptions) {
 				if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
 				if (!topics.has(topic) || ws.readyState !== 1) continue;
-				deliverApplicationV(ws, env, cache);
-				bumpOutV(/** @type {any} */ (ws).__userData, env);
-				delivered++;
+				if (deliverApplicationV(ws, env, cache) !== 2) {
+					bumpOutV(/** @type {any} */ (ws).__userData, env);
+					delivered++;
+				}
 			}
 			return { seq, delivered };
 		} finally {

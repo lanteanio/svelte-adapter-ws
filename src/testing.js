@@ -147,7 +147,12 @@ function envelope(topic, event, data, seq) {
 
 /** @param {string} topic @param {string} event @param {unknown} data */
 function envelopeBody(topic, event, data) {
-	return '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data);
+	return envelopePrefixT(topic, event) + envelopeData(data);
+}
+
+/** @param {string} topic @param {string} event */
+function envelopePrefixT(topic, event) {
+	return '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
 }
 
 /** Default shutdown budget in seconds, the same value the server entry defaults to. */
@@ -2391,7 +2396,7 @@ export async function createTestServer(input = {}) {
 			// publishGame - a game.fanout:1 subscriber receives the value-codec
 			// 0x03 frame (encoded once, framed per connection by its wire-id),
 			// everyone else the JSON envelope; the sender is excluded either way.
-			if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, env, epoch);
+			if (resumeBuffersT.size > 0) captureResumeFrameT(topic, seq, env, epoch, senderWs);
 			const wantBinary = capCountsT.has(GAME_FANOUT_CAP);
 			const seqOnWire = seq == null ? 0 : seq;
 			/** @type {Uint8Array | null} */
@@ -2404,8 +2409,7 @@ export async function createTestServer(input = {}) {
 				for (const { ws, ud } of captured.recipients) {
 					if (!wsConnections.has(ws) || !isGameSubscriber(ws, topic)) continue;
 					const payload = wireEnvelope(env, epoch);
-					sendOutboundT(ws, payload, true, 'message', payload === env ? cache : null);
-					delivered++;
+					if (sendOutboundT(ws, payload, true, 'message', payload === env ? cache : null) !== 2) delivered++;
 				}
 				return { seq, delivered };
 			}
@@ -2420,8 +2424,7 @@ export async function createTestServer(input = {}) {
 					const wid = ensureWireIdT(ws, ud, topic);
 					if (wid === -1) {
 						markGameRoomJson(ud, topic, seqOnWire);
-						sendOutboundT(ws, payload, true, 'message', payload === env ? cache : null);
-						delivered++;
+						if (sendOutboundT(ws, payload, true, 'message', payload === env ? cache : null) !== 2) delivered++;
 						continue;
 					}
 					const key = wid;
@@ -2430,12 +2433,10 @@ export async function createTestServer(input = {}) {
 						frame = wireFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, sharedPayload, caps, epoch);
 						sharedFrameById.set(key, frame);
 					}
-					sendOutboundBinaryT(ws, frame, topic, true, gameDeliveryReceipt(ud, topic, seqOnWire, payload));
-					delivered++;
+					if (sendOutboundBinaryT(ws, frame, topic, true, gameDeliveryReceipt(ud, topic, seqOnWire, payload)) !== 2) delivered++;
 					continue;
 				}
-				sendOutboundT(ws, payload, true, 'message', payload === env ? cache : null);
-				delivered++;
+				if (sendOutboundT(ws, payload, true, 'message', payload === env ? cache : null) !== 2) delivered++;
 			}
 			return { seq, delivered };
 		} finally {
@@ -3295,6 +3296,7 @@ export async function createTestServer(input = {}) {
 				// `compress` is ignored here - the test server has no compressor.
 				const seq = resolveSendSeq(options != null ? options.seq : undefined);
 				const epochOption = resolveSendEpoch(options?.epoch);
+				const prefix = envelopePrefixT(topic, event);
 				const epoch = seq === null ? null : epochOption ?? readPublishEpoch(platform, topic, topicEpochValue);
 				let ud;
 				try { ud = ws.getUserData(); } catch { closedWsAbortsT++; return 2; }
@@ -3314,14 +3316,14 @@ export async function createTestServer(input = {}) {
 					}
 				}
 				if (payload == null) {
-					return sendOutboundT(ws, wireEnvelope(envelope(topic, event, data, seq), epoch));
+					return sendOutboundT(ws, wireEnvelope(completeSerializedEnvelope(prefix + envelopeData(data), seq), epoch));
 				}
 				if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
 				const id = ensureWireIdT(ws, ud, topic);
 				if (id === -1) {
 					// Dropped wire-id announce: JSON for this frame + poison.
 					poisonWireStateT(ws, ud, wire.capability);
-					return sendOutboundT(ws, wireEnvelope(envelope(topic, event, data, seq), epoch));
+					return sendOutboundT(ws, wireEnvelope(completeSerializedEnvelope(prefix + envelopeData(data), seq), epoch));
 				}
 				const frame = wireFrame(schemaVersion, id, seq ?? 0, payload, caps, epoch);
 				const result = sendOutboundBinaryT(ws, frame, topic);
@@ -3343,6 +3345,7 @@ export async function createTestServer(input = {}) {
 				// envelopes otherwise, poison-on-drop.
 				void options;
 				if (!Array.isArray(entries) || entries.length === 0) return 1;
+				const prefix = envelopePrefixT(topic, event);
 				let ud;
 				try { ud = ws.getUserData(); } catch { closedWsAbortsT++; return 2; }
 				const caps = ud[WS_CAPS];
@@ -3355,7 +3358,7 @@ export async function createTestServer(input = {}) {
 				const sendJsonFromT = (i, source, prior = 1) => {
 					let result = prior;
 					for (; i < count; i++) {
-						result = sendOutboundT(ws, envelope(topic, event, source === null ? entries[i].data : source[i]));
+						result = sendOutboundT(ws, prefix + envelopeData(source === null ? entries[i].data : source[i]) + '}');
 					}
 					return result;
 				};
@@ -3379,7 +3382,7 @@ export async function createTestServer(input = {}) {
 					let result = 1;
 					for (let i = 0; i < count; i++) {
 						const p = wire.encode(event, datas[i], state);
-						if (p == null) { result = sendOutboundT(ws, envelope(topic, event, datas[i])); continue; }
+						if (p == null) { result = sendOutboundT(ws, prefix + envelopeData(datas[i]) + '}'); continue; }
 						if (!isUint8Array(p)) throw new TypeError('sendWireBatch: wire.encode must return Uint8Array or null');
 						const id = ensureWireIdT(ws, ud, topic);
 						if (id === -1) { poisonWireStateT(ws, ud, wire.capability); return sendJsonFromT(i, datas); }

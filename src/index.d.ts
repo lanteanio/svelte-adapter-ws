@@ -1825,6 +1825,7 @@ export interface Platform {
 	grantPublish(ws: WebSocket<unknown>, topic: string): boolean;
 	revokePublish(ws: WebSocket<unknown>): boolean;
 	publishGrant(ws: WebSocket<unknown>): string | null;
+	/** Excludes the sender during live delivery and recovery. The delivered count includes accepted and backpressured sends and excludes drops. */
 	publishGame(
 		senderWs: WebSocket<unknown> | null,
 		topic: string,

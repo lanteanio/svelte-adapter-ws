@@ -1367,7 +1367,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 		const env = finishGameEnvelope(captured.body, seq, captured.idTail);
 		const seqOnWire = seq ?? 0;
 		chargePublishEgress(topic, egressTenant, 1, recipients, env.length, chargeableBytes(env, recipients));
-		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, env, false, epoch);
+		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, env, false, epoch, senderWs);
 		const subscribers = subscribersOf(topic);
 		let delivered = 0;
 		const cache = deliveryAuthorization.cache();
@@ -1379,8 +1379,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 				try {
 					const payload = wireEnvelope(env, epoch);
 					const result = deliveryAuthorization.send(ws, payload, false, false, null, payload === env ? cache : null);
-					if (result !== 2) bumpOut(ud, payload);
-					delivered++;
+					if (result !== 2) { bumpOut(ud, payload); delivered++; }
 				} catch { counters.closedWsAborts++; }
 			}
 			return { seq, delivered };
@@ -1424,15 +1423,13 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 							const receipt = deliveryAuthorization.armed ? gameDeliveryReceipt(ud, topic, seqOnWire, payload) : null;
 							const result = deliveryAuthorization.send(facade, frame, true, false, topic, null, receipt);
 							if (result === 2) markGameRoomJson(ud, topic, seqOnWire);
-							else bumpOut(ud, frame);
-							delivered++;
+							else { bumpOut(ud, frame); delivered++; }
 							continue;
 						}
 						markGameRoomJson(ud, topic, seqOnWire);
 					}
 					const result = deliveryAuthorization.send(facade, payload, false, false, null, payload === env ? cache : null);
-					if (result !== 2) bumpOut(ud, payload);
-					delivered++;
+					if (result !== 2) { bumpOut(ud, payload); delivered++; }
 				} catch {
 					counters.closedWsAborts++;
 				}
@@ -1829,13 +1826,14 @@ export const platform = {
 	sendWire(ws, topic, event, data, wire, options) {
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const epochOption = resolveSendEpoch(options?.epoch);
+		const prefix = envelopePrefix(topic, event);
 		const epoch = seq === null ? null : epochOption ?? readPublishEpoch(platform, topic, topicEpochValue);
 		if (deliveryAuthorization.deciding) {
 			const captured = { seq: seq ?? false, epoch, compress: options?.compress };
 			let ud;
 			try { ud = /** @type {any} */ (ws).getUserData(); } catch { counters.closedWsAborts++; return 2; }
 			if (!ud[WS_CAPS]?.has(wire.capability) || wireStatePoisoned(ud, wire.capability)) {
-				rememberPreparedBody(captured, envelopePrefix(topic, event) + envelopeData(data));
+				rememberPreparedBody(captured, prefix + envelopeData(data));
 			}
 			deliveryAuthorization.deferOperation(() => builtinSendWire.call(platform, ws, topic, event, data, wire, captured));
 			return 0;
@@ -2314,13 +2312,14 @@ export const platform = {
 	 */
 	sendWireBatch(ws, topic, event, entries, wire, options) {
 		if (!Array.isArray(entries) || entries.length === 0) return 1;
+		const prefix = envelopePrefix(topic, event);
 		if (deliveryAuthorization.deciding) {
 			const captured = entries.map(({ data }) => ({ data }));
 			const capturedOptions = { compress: options?.compress };
 			let ud;
 			try { ud = /** @type {any} */ (ws).getUserData(); } catch { counters.closedWsAborts++; return 2; }
 			if (!wire.state || !ud[WS_CAPS]?.has(wire.capability) || wireStatePoisoned(ud, wire.capability)) {
-				captureDeferredBodies(captured, ({ data }) => envelopePrefix(topic, event) + envelopeData(data));
+				captureDeferredBodies(captured, ({ data }) => prefix + envelopeData(data));
 			}
 			deliveryAuthorization.deferOperation(() =>
 				builtinSendWireBatch.call(platform, ws, topic, event, captured, wire, capturedOptions));
@@ -2347,7 +2346,7 @@ export const platform = {
 				let result = prior;
 				for (; i < count; i++) {
 					const d = source === null ? entries[i].data : source[i];
-					const json = (bodies ? bodies[i] : envelopePrefix(topic, event) + envelopeData(d)) + '}';
+					const json = (bodies ? bodies[i] : prefix + envelopeData(d)) + '}';
 					try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
 					if (result !== 2) bumpOut(ud, json);
 				}
@@ -2380,7 +2379,7 @@ export const platform = {
 				for (let i = 0; i < count; i++) {
 					const p = wire.encode(event, datas[i], state);
 					if (p == null) {
-						const json = (bodies ? bodies[i] : envelopePrefix(topic, event) + envelopeData(datas[i])) + '}';
+						const json = (bodies ? bodies[i] : prefix + envelopeData(datas[i])) + '}';
 						try { result = deliveryAuthorization.send(ws, json, false, compress); } catch { counters.closedWsAborts++; return 2; }
 						if (result !== 2) bumpOut(ud, json);
 						continue;
