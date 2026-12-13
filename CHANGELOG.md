@@ -188,6 +188,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CRDT replicas validate available parents before holding out-of-order
   edits. They account for pending changes without encoding the entire
   document after each unrelated edit.
+- CRDT updates compare root objects directly when resolving list edits.
+  This keeps work per edit independent of the number of roots.
 - Smooth channels hold commands until the current connection finishes syncing.
   Queued commands still predict immediately and replay on the new state.
 - Wire publishes honor sender exclusions during the replay-to-live handoff.
