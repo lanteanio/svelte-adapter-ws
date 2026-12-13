@@ -20,7 +20,7 @@ import { microtask } from '../runtime.js';
 const OPEN = 1;
 // Keep the internal write path off the public socket. If an app wrapped
 // send(), it still receives each publication with its original arguments.
-const sharedWriters = new WeakMap();
+const SHARED_WRITER = Symbol('shared writer');
 
 // Pay for one turn boundary across all subscribers. A lone text frame
 // goes straight to the socket, while a second one can start a burst.
@@ -65,8 +65,8 @@ function encodeFrame(payload, binary) {
  * @param {{ frame: Buffer | null } | null} publication
  */
 export function publishShared(facade, message, binary, compress, publication) {
-	const writer = publication && sharedWriters.get(facade);
-	if (writer && facade.send === writer.original) return writer.write(message, binary, compress, publication);
+	const writer = publication !== null ? facade[SHARED_WRITER] : undefined;
+	if (writer !== undefined && facade.send === writer.original) return writer.write(message, binary, compress, publication);
 	return facade.send(message, binary, compress);
 }
 
@@ -163,6 +163,24 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		const plain = !opts.compressionEnabled && rawWs.extensions === '' &&
 			sender?._state === 0 && sender._firstFragment && socket?.writable &&
 			typeof sender.sendFrame === 'function';
+		// The first text publication of a turn has nothing to wait for, and most
+		// turns carry only one. Keep its path free of the batching bookkeeping.
+		if (plain && publication !== null && !isBinary && held === 0 && lastTextTurn !== textTurn) {
+			const buffered = rawWs.bufferedAmount;
+			if (buffered < opts.maxBackpressure) {
+				if (buffered === 0 && limit !== 0) {
+					lastTextTurn = textTurn;
+					if (!turnScheduled) {
+						turnScheduled = true;
+						microtask(advanceTextTurn);
+					}
+				}
+				sender.sendFrame([publication.frame ??= encodeFrame(typeof message === 'string' ? message : socketPayload(message), false)], onFlushed);
+				if (rawWs.bufferedAmount === 0) return 1;
+				drain.noteWritePressure();
+				return 0;
+			}
+		}
 		const batch = plain && limit && (publication ||
 			(isBinary && isUint8Array(message) && message.byteLength < limit));
 		if (held && (!batch || socket.writableCorked !== 1 || rawWs.bufferedAmount !== held)) flush();
@@ -189,16 +207,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 				frame = encodeFrame(bytes, isBinary);
 				if (publication) publication.frame = frame;
 			}
-			let hold = batch && bufferedBefore === 0;
-			if (hold && !isBinary && !held && lastTextTurn !== textTurn) {
-				lastTextTurn = textTurn;
-				if (!turnScheduled) {
-					turnScheduled = true;
-					microtask(advanceTextTurn);
-				}
-				hold = false;
-			}
-			if (submit(sender, frame, hold)) return 1;
+			if (submit(sender, frame, batch && bufferedBefore === 0)) return 1;
 		} else {
 			const payload = typeof message === 'string' ? message : socketPayload(message);
 			if (opts.compressionEnabled) {
@@ -382,7 +391,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		_raw: rawWs
 	};
 
-	sharedWriters.set(facade, { original: facade.send, write });
+	Object.defineProperty(facade, SHARED_WRITER, { value: { original: facade.send, write } });
 	return facade;
 }
 
