@@ -48,7 +48,9 @@ export function snapshotBatchSlots(messages, options, assertAuthority) {
 	const length = messages.length;
 	// Four adjacent slots per message hold the pinned destination, original
 	// payload owner and options. Validate every name before reading options.
-	const slots = new Array(length * 4);
+	// A sparse array can have a legitimate length that cannot be quadrupled.
+	// Grow on demand in that case so a hole still names its message index.
+	const slots = length <= 0x3fffffff ? new Array(length * 4) : [];
 	for (let i = 0, at = 0; i < length; i++, at += 4) {
 		const message = messages[i];
 		const topic = message?.topic;
