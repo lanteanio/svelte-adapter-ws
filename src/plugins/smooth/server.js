@@ -54,7 +54,19 @@
  */
 
 import { createSharedRandom } from './random.js';
-import { SMOOTH_CAPABILITY, SMOOTH_SCHEMA_VERSION, SMOOTH_TOPIC_PREFIX, SmoothEncodeDict, encodeSmooth, encodeSmoothInto, canEncodeSmooth } from './codec.js';
+import {
+	SMOOTH_CAPABILITY,
+	SMOOTH_SCHEMA_VERSION,
+	SMOOTH_TOPIC_PREFIX,
+	SMOOTH_COMMAND_V2_CAP,
+	SMOOTH_COMMAND_V2_SCHEMA_VERSION,
+	SmoothEncodeDict,
+	encodeSmooth,
+	encodeSmoothInto,
+	canEncodeSmooth,
+	createCommandV2DecoderState,
+	decodeSmoothCommandV2
+} from './codec.js';
 import { WS_CAPS } from '../../runtime/utils.js';
 import { pluginMetricRegistry } from '../../runtime/utils/metrics.js';
 import { wallEpoch } from '../../runtime/runtime.js';
@@ -91,6 +103,7 @@ import {
 
 const AUTHORITY_OPTION_KEYS = new Set(['apply', 'onMissing', 'queueCap', 'maxCommandsPerTick', 'validateCommand', 'metrics', 'onEvict']);
 const WIRE_OPTION_KEYS = new Set(['binary', 'timeSource', 'encodeBinary']);
+const COMMAND_V2_INGRESS_OPTION_KEYS = new Set(['bind', 'onBatch', 'onCenter', 'onCenterClear', 'onAction', 'authority', 'resolveKey', 'unpackCommand']);
 // Re-exported so a server-side consumer reaches the whole smooth server
 // surface through one subpath (the topic prefix names the wire topics, the
 // generator serves command-id-seeded draws outside `apply`).
@@ -129,11 +142,43 @@ export {
 // consumer (svelte-realtime) registers a route for, plus the core
 // `registerIngress` seam it registers through. Colocated here because realtime
 // already loads this server plugin dynamically.
-export { decodeSmoothCommandBatch, SMOOTH_COMMAND_CAPABILITY, SMOOTH_COMMAND_SCHEMA_VERSION } from './codec.js';
+export {
+	decodeSmoothCommandBatch,
+	SMOOTH_COMMAND_CAPABILITY,
+	SMOOTH_COMMAND_SCHEMA_VERSION,
+	SMOOTH_COMMAND_V2_CAP,
+	SMOOTH_COMMAND_V2_CAPABILITY,
+	SMOOTH_COMMAND_V2_SCHEMA_VERSION,
+	SMOOTH_COLLECTION_MAX,
+	CMD_OP_BATCH,
+	CMD_OP_CENTER,
+	CMD_OP_CENTER_CLEAR,
+	CMD_OP_ACTION,
+	CMD_FLAG_ABSOLUTE,
+	CMD_ACTION_FLAG_ID,
+	CMD_ACTION_FLAG_XY,
+	CMD_ACTION_FLAG_ANGLE,
+	CMD_ACTION_FLAG_DATA,
+	createCommandV2EncoderState,
+	createCommandV2DecoderState,
+	commitCommandV2EncoderState,
+	resetCommandV2State,
+	encodeSmoothCommandBatchV2,
+	encodeSmoothCenterV2,
+	encodeSmoothCenterClearV2,
+	encodeSmoothActionV2,
+	encodeSmoothCommandV2,
+	prepareSmoothCommandV2,
+	decodeSmoothCommandV2
+} from './codec.js';
 export { registerIngress } from '../../runtime/handler/ingress.js';
 
 /** Feature flags exposed through a namespace import. */
-export const features = /* @__PURE__ */ Object.freeze({ ingressBind: true, evictionStats: true });
+export const features = /* @__PURE__ */ Object.freeze({
+	ingressBind: true,
+	evictionStats: true,
+	commandV2: true
+});
 // Stateless cell-snapshot wire (spatial cell-topic interest). The stateless twin
 // of the smooth codec: `shared: true`, so a cell topic fans out natively to its
 // subscribers. Consumed by the realtime smooth server (per-cell publish) and the
@@ -177,6 +222,7 @@ export function createCellWireCodec(options) {
 	if (codec === null) return null;
 	return { ...codec, sharedPrefix: codec.sharedPrefix ?? CELL_TOPIC_PREFIX };
 }
+
 
 /**
  * A failed drain's committed output. Publish `partial` exactly as a successful
@@ -266,6 +312,7 @@ export function createSmoothAuthority(options) {
 	 *   queue: Array<{ id: number, cmd: any }>,
 	 *   serverQueue?: Array<{ id: number, cmd: any }>,
 	 *   lastAckedId: number,
+	 *   lastAcceptedCmdId: number,
 	 *   lastCommand: any,
 	 *   active: boolean,
 	 *   clientEvicted: number,
@@ -436,6 +483,7 @@ export function createSmoothAuthority(options) {
 					queue: [],
 					serverQueue: undefined,
 					lastAckedId: 0,
+					lastAcceptedCmdId: -1,
 					lastCommand: undefined,
 					active: opts !== undefined && opts.active === true,
 					clientEvicted: 0,
@@ -451,6 +499,7 @@ export function createSmoothAuthority(options) {
 				linkWsKey(ws, key);
 				e.queue.length = 0;
 				e.lastAckedId = 0;
+				e.lastAcceptedCmdId = -1;
 				// Detach fresh slots instead of mutating the previous ones in place, so
 				// a rebind while the caller is still consuming the current tick's result
 				// never blanks out live updates/acks while immediately dropping old refs on `e`.
@@ -464,13 +513,19 @@ export function createSmoothAuthority(options) {
 		 * Queue commands for the next tick. Unknown keys are ignored (the
 		 * sync request creates the entity before its first command). Returns
 		 * true when anything was queued - the caller's cue to arm its tick.
+		 * A command whose id is not above the binding's last accepted id is
+		 * dropped; a rebind of the key to another socket resets that counter.
+		 * When `ws` is given, the commands are refused unless that socket owns
+		 * the entity, so a client cannot drive another client's entity.
 		 * @param {string} key
 		 * @param {Array<{ id: number, cmd: any }>} commands
+		 * @param {any} [ws]
 		 * @returns {boolean}
 		 */
-		enqueue(key, commands) {
+		enqueue(key, commands, ws) {
 			const e = entities.get(key);
 			if (e === undefined || !Array.isArray(commands)) return false;
+			if (ws !== undefined && e.ws !== ws) return false;
 			const len = commands.length;
 			if (len === 0) return false;
 			// Only the newest `queueCap` entries of an oversized batch can
@@ -480,10 +535,12 @@ export function createSmoothAuthority(options) {
 			// length times the cap.
 			const start = len > queueCap ? len - queueCap : 0;
 			const accepted = validateCommand === undefined ? null : [];
+			const ownerWs = e.ws;
+			let watermark = e.lastAcceptedCmdId;
 			let incoming = 0;
 			for (let i = start; i < len; i++) {
 				const c = commands[i];
-				if (!c || typeof c.id !== 'number' || !Number.isInteger(c.id) || c.id < 0) continue;
+				if (!c || typeof c.id !== 'number' || !Number.isSafeInteger(c.id) || c.id <= watermark) continue;
 				if (accepted !== null) {
 					try {
 						const verdict = validateCommand(c.cmd);
@@ -494,12 +551,24 @@ export function createSmoothAuthority(options) {
 							continue;
 						}
 					} catch { continue; }
+					if (entities.get(key) !== e || e.ws !== ownerWs) return false;
+					if (c.id <= e.lastAcceptedCmdId) continue;
 					accepted.push(c);
 				}
+				watermark = c.id;
 				incoming++;
 			}
-			// Guard against re-entrant removal/rebind inside validateCommand.
-			if (accepted !== null && entities.get(key) !== e) return false;
+			// Guard against re-entrant removal, socket rebind, or watermark advance inside validateCommand.
+			if (accepted !== null) {
+				if (entities.get(key) !== e || e.ws !== ownerWs) return false;
+				const floor = e.lastAcceptedCmdId;
+				let kept = 0;
+				for (let i = 0; i < accepted.length; i++) {
+					if (accepted[i].id > floor) accepted[kept++] = accepted[i];
+				}
+				accepted.length = kept;
+				incoming = kept;
+			}
 			if (incoming === 0) {
 				if (start > 0) recordEviction(key, e, 'client', start);
 				return false;
@@ -508,11 +577,18 @@ export function createSmoothAuthority(options) {
 			const spliced = overflow > 0 ? e.queue.splice(0, overflow).length : 0;
 			if (accepted !== null) {
 				for (const c of accepted) e.queue.push(c);
+				const lastId = accepted[accepted.length - 1].id;
+				if (lastId > e.lastAcceptedCmdId) e.lastAcceptedCmdId = lastId;
 			} else {
+				let pushWatermark = e.lastAcceptedCmdId;
 				for (let i = start; i < len; i++) {
 					const c = commands[i];
-					if (c && typeof c.id === 'number' && Number.isInteger(c.id) && c.id >= 0) e.queue.push(c);
+					if (c && typeof c.id === 'number' && Number.isSafeInteger(c.id) && c.id > pushWatermark) {
+						pushWatermark = c.id;
+						e.queue.push(c);
+					}
 				}
+				e.lastAcceptedCmdId = pushWatermark;
 			}
 			const evicted = start + spliced;
 			if (evicted > 0) recordEviction(key, e, 'client', evicted);
@@ -1106,3 +1182,97 @@ export function createSmoothWireCodec(options = {}) {
 
 /** Alias for {@link createSmoothWireCodec}. */
 export const smoothWireCodec = createSmoothWireCodec;
+
+/**
+ * Build a stateful `smooth.command:2` binary ingress handler suitable for
+ * {@link registerIngress}. Each bound connection receives its own
+ * `createCommandV2DecoderState()` via `state.onAttach` / `state.create` so
+ * consecutive ordered batches decode 1-byte command-id deltas and reset
+ * cleanly on re-bind or close.
+ *
+ * Sub-ops route to `onBatch` (or directly into `authority.enqueue` when
+ * `authority` is supplied), `onCenter`, `onCenterClear`, and `onAction`.
+ *
+ * @param {{
+ *   bind?: (ws: any, target: any, platform: any) => boolean,
+ *   onBatch?: (ws: any, target: any, msg: { op: 'batch', entries: Array<{ id: number, input: any }>, absolute: boolean }, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown,
+ *   onCenter?: (ws: any, target: any, msg: { op: 'center', x: number, y: number }, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown,
+ *   onCenterClear?: (ws: any, target: any, msg: { op: 'center-clear' }, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown,
+ *   onAction?: (ws: any, target: any, msg: { op: 'action', id?: number, x?: number, y?: number, angle?: number, data?: any }, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => unknown,
+ *   authority?: { enqueue: (key: string, commands: Array<{ id: number, cmd: any }>, ws?: any) => boolean },
+ *   resolveKey?: (ws: any, target: any, platform: any) => string | null | undefined,
+ *   unpackCommand?: (input: any) => any
+ * }} [options]
+ */
+export function smoothCommandV2IngressCodec(options = {}) {
+	options = readPluginOptions(options ?? {}, {
+		factory: 'smoothCommandV2IngressCodec',
+		types: 'SmoothCommandV2IngressOptions in svelte-adapter-ws/plugins/smooth',
+		known: COMMAND_V2_INGRESS_OPTION_KEYS
+	});
+	const { bind, onBatch, onCenter, onCenterClear, onAction, authority, resolveKey, unpackCommand } = options;
+	if (bind !== undefined && typeof bind !== 'function') throw new Error('smooth: bind must be a function');
+	if (onBatch !== undefined && typeof onBatch !== 'function') throw new Error('smooth: onBatch must be a function');
+	if (onCenter !== undefined && typeof onCenter !== 'function') throw new Error('smooth: onCenter must be a function');
+	if (onCenterClear !== undefined && typeof onCenterClear !== 'function') throw new Error('smooth: onCenterClear must be a function');
+	if (onAction !== undefined && typeof onAction !== 'function') throw new Error('smooth: onAction must be a function');
+	if (authority !== undefined && (authority === null || typeof authority !== 'object' || typeof authority.enqueue !== 'function')) {
+		throw new Error('smooth: authority must provide an enqueue(key, commands) function');
+	}
+	if (resolveKey !== undefined && typeof resolveKey !== 'function') throw new Error('smooth: resolveKey must be a function');
+	if (unpackCommand !== undefined && typeof unpackCommand !== 'function') throw new Error('smooth: unpackCommand must be a function');
+
+	/** @type {{ kind: string, capability: string, schemaVersion: number, bind?: (ws: any, target: any, platform: any) => boolean, state: { onAttach: (ws?: any) => { prevCmdId: number, initialized: boolean }, create: () => { prevCmdId: number, initialized: boolean } }, decode: (payload: Uint8Array, schemaVersion?: number, seq?: number, state?: { prevCmdId: number, initialized: boolean } | null) => any, route: (ws: any, target: any, value: any, platform: any, seq: number, sendControl: (ws: any, payload: string) => unknown) => any }} */
+	const handler = {
+		kind: SMOOTH_COMMAND_V2_CAP,
+		capability: SMOOTH_COMMAND_V2_CAP,
+		schemaVersion: SMOOTH_COMMAND_V2_SCHEMA_VERSION,
+		state: {
+			onAttach: () => createCommandV2DecoderState(),
+			create: createCommandV2DecoderState
+		},
+		decode(payload, schemaVersion, _seq, state) {
+			const version = schemaVersion === undefined ? SMOOTH_COMMAND_V2_SCHEMA_VERSION : schemaVersion;
+			return decodeSmoothCommandV2(payload, state, version);
+		},
+		route(ws, target, value, platform, seq, sendControl) {
+			if (value === null || typeof value !== 'object') return;
+			switch (value.op) {
+				case 'batch':
+					if (onBatch !== undefined) {
+						return onBatch(ws, target, value, platform, seq, sendControl);
+					}
+					if (authority !== undefined) {
+						const key = resolveKey !== undefined
+							? resolveKey(ws, target, platform)
+							: (typeof target === 'string' ? target : (target && typeof target.key === 'string' ? target.key : null));
+						if (typeof key !== 'string' || key.length === 0) return;
+						const entries = value.entries;
+						const batch = new Array(entries.length);
+						for (let i = 0; i < entries.length; i++) {
+							const entry = entries[i];
+							batch[i] = {
+								id: entry.id,
+								cmd: unpackCommand !== undefined ? unpackCommand(entry.input) : entry.input
+							};
+						}
+						// The key comes from the client's bind target, so pass the sending
+						// socket and let the authority refuse an entity it does not own.
+						return authority.enqueue(key, batch, ws);
+					}
+					return;
+				case 'center':
+					if (onCenter !== undefined) return onCenter(ws, target, value, platform, seq, sendControl);
+					return;
+				case 'center-clear':
+					if (onCenterClear !== undefined) return onCenterClear(ws, target, value, platform, seq, sendControl);
+					return;
+				case 'action':
+					if (onAction !== undefined) return onAction(ws, target, value, platform, seq, sendControl);
+					return;
+			}
+		}
+	};
+	if (bind !== undefined) handler.bind = bind;
+	return handler;
+}

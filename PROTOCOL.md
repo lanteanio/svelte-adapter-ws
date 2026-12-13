@@ -996,6 +996,7 @@ table is the formal registry of core and plugin ingress kinds:
 | Kind | schema version | Target | Payload / meaning |
 |---|---|---|---|
 | `smooth.command:1` | 1 | `{topic}` | Smoothed-entity command batch: `[count:varint]` followed by `[idDelta:varint][cmd:wire-value]` entries (section 6.5). |
+| `smooth.command:2` | 2 | string or `{key}` by default | Command batches, center updates, center clears and application-defined actions (section 6.5). |
 | `game:1` | omitted | none (derived from publish grant) | Client-driven relay binary twin: single `wire-value` array `[event, data]` or `[event, data, id]` (section 6.6). |
 | `cursor.move:1` | 1 | `{topic}` | Binary cursor-movement ingress frame bound to a cursor topic (section 6.5). |
 | `crdt.update:1` | 1 | `{topic}` | Binary CRDT update ingress frame bound to a CRDT document topic: `[mountId:varint]` followed by the raw update bytes (section 6.5). |
@@ -1317,6 +1318,47 @@ requests reliable delivery (`volatile: false`) and uses its JSON update
 transport when the binding is unavailable, the binary size limit excludes
 the update, or the binary send returns false. The receiver must copy the
 update before retaining it past the synchronous ingress route.
+
+#### Smooth command batches and actions
+
+A `smooth.command:2` binding uses schema version 2. Its payload starts with one
+sub-op byte. The reference authority accepts an entity key string or
+`{key}` as the target and checks ownership against the sending socket on
+each enqueue. An application can supply its own bind policy and key resolver.
+
+| Byte | Payload after the sub-op |
+| --- | --- |
+| `0x01` batch | `[flags:u8][count:varint]`, then `[idDelta:varint][input:wire-value]` per command |
+| `0x02` center | `[x:f32 BE][y:f32 BE]` |
+| `0x03` center-clear | Empty |
+| `0x04` action | `[flags:u8]`, then the indicated application fields in bit order |
+
+Batch flag bit 0 (`CMD_FLAG_ABSOLUTE`) makes the first id an absolute varint.
+With bit 0 clear, add the first delta to the greatest command id decoded for
+this binding (`prevCmdId`). Every subsequent delta adds to the preceding id
+in this batch. The decoder accepts nondecreasing ids, each a nonnegative
+safe integer. It commits the greatest id only after a complete, nonempty
+batch. Older redundant entries cannot lower it. The authority separately
+filters duplicate and stale commands using its last **accepted** id.
+
+Both peers start with no base and reset their codec state on rebind or
+reconnect. A relative batch requires an initialized base. Use it only on an
+ordered binding after confirmation of the current base from that binding.
+A transport can accept a send that the server later sheds before decode.
+Until confirmation, or on an unreliable transport, send the first id in
+full. An absolute frame with the latest commands restores the common base.
+Switching to JSON requires a fresh absolute batch on return to binary.
+
+Action flag bits select an optional id varint (bit 0), a pair of floats
+`x, y` (bit 1), a float `angle` (bit 2), and `data` as one wire-value (bit 3).
+The application defines their meaning. Only batches change the command base.
+
+Drop a frame with the wrong schema, unknown sub-op or flag bits, a missing
+base, an invalid id, a nonfinite float, a malformed or truncated value, or
+trailing bytes. Floats are big-endian binary32. A batch may have at most
+4096 entries, each requiring at least two remaining bytes before allocation.
+All compact inputs in the frame share the section 6.3.1 limits. A rejected
+frame leaves decoder state unchanged.
 
 ### 6.6 Client-driven relay binary twin (the `game` lane)
 
@@ -2063,6 +2105,49 @@ remain on the reliable stream.
   `lease-ok`, `request-n`, `request`, `reply`, `error`, `reconnect`,
   `message-overloaded`, `liveness`, and section 15.4 close records) MUST remain
   on the section 15 reliable stream and MUST NOT be sent as datagrams.
+- **Redundant input.** For a bound `smooth.command:1` or `smooth.command:2`
+  ingress, the client MAY prepend up to 16 recently sent commands to new
+  input. Keep their original ids and values. The combined batch MUST contain
+  1 to 4096 commands in strictly increasing id order and fit the datagram.
+  Drop the oldest repeats first to fit. Each batch starts from zero, so its
+  first id is absolute. Version 1 uses the section 6.5 count and entries.
+  Version 2 uses `[0x01][0x01][count:varint]` followed by the same
+  `[idDelta:varint][cmd:wire-value]` entries. The second byte sets the
+  absolute-id flag. Never read or advance the reliable stream's delta
+  baseline for a datagram.
+
+  The authority keeps the greatest command id accepted for the binding
+  across both lanes. It discards ids at or below that watermark, accepts
+  gaps and processes the remaining inputs in order. A late missing input
+  therefore cannot undo a newer one. Only a fresh binding starts a new id
+  sequence. Discard the client's repeat history on rebind.
+- **Stateless acknowledgement.** The server MAY return an `OP_ACK` as a
+  self-contained smooth schema 1 payload on the bound egress topic. Use a
+  datagram with sequence zero or the reliable stream fallback below. The
+  inner payload is `[0x03][flags:u8][id:varint][t:varint][state]`. The
+  `flags` byte carries the subtype in bits 2-4. Bits 0 and 1 (id and time
+  deltas) and bits 5-7 (reserved) MUST be zero. Both `id`, the last accepted
+  command id, and `t`, the authoritative sample time in nonnegative integer
+  milliseconds, are absolute. The flags byte MUST have one of two values.
+
+  - `0x00` (subtype 0) carries two big-endian float32 coordinates, x then y.
+    For id 9, time 10 and position (1, 2), the payload is
+    `03 00 09 0a 3f 80 00 00 40 00 00 00`.
+  - `0x04` (subtype 1) carries a varint byte length followed by a UTF-8 JSON
+    snapshot. For the same id and time with state `{}`, the payload is
+    `03 04 09 0a 02 7b 7d`.
+
+  Encode and decode each datagram independently. Discard its temporary
+  state after the frame. Neither endpoint may read or update the reliable
+  stream's acknowledgement baseline or dictionaries for a datagram. On
+  fallback, encode the acknowledgement through the reliable stream's normal
+  codec so its sender and receiver advance together.
+
+  The client ignores stale acknowledgements and retires pending
+  commands through the acknowledged id. This confirms the state after that
+  input, without promising that every lower id arrived. A lost acknowledgement
+  leaves the client waiting for a later snapshot. It does not reset a stream,
+  require a retransmission or advance a resume cursor.
 - **MTU bound, fallback, and fault isolation.** Each QUIC datagram carries
   exactly one logical frame; this carriage defines no application-layer
   fragmentation. Applications SHOULD keep datagram-eligible payloads

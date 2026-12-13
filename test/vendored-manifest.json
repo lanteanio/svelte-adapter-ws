@@ -490,8 +490,8 @@
 		"file": "src/plugins/smooth/client.d.ts",
 		"adaptations": [
 			{
-				"lead": "successful sync while commands flow immediately.",
-				"ours": "successful sync. Commands predict immediately and wait for sync before transmission."
+				"lead": " * are validated eagerly; the wire topic is announced by the first sync reply\n * (the topic resolves server-side), so the inbound tap binds on the first\n * successful sync while commands flow immediately.\n */\nexport function createSmoothChannel<State = any, Command = any>(\n",
+				"ours": " * are validated eagerly; the wire topic is announced by the first sync reply\n * (the topic resolves server-side), so the inbound tap binds on the first\n * successful sync. Commands predict immediately and wait for sync before transmission.\n */\nexport function createSmoothChannel<State = any, Command = any>(\n"
 			}
 		]
 	},
@@ -499,8 +499,8 @@
 		"file": "src/plugins/smooth/client.js",
 		"adaptations": [
 			{
-				"lead": "export const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-ws.smooth.freshness');",
-				"ours": "export const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-uws.smooth.freshness');"
+				"lead": "// the render-visible half of a frame stall). `Symbol.for` so a duplicated module\n// instance (a bundler resolving the dep twice) still agrees on the one key.\nexport const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-ws.smooth.freshness');\n// Indexed by the numeric FRESH_* the smoother writes into the sample scratch.\nconst FRESHNESS_LABEL = ['live', 'coasting', 'stale'];\n",
+				"ours": "// the render-visible half of a frame stall). `Symbol.for` so a duplicated module\n// instance (a bundler resolving the dep twice) still agrees on the one key.\nexport const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-uws.smooth.freshness');\n// Indexed by the numeric FRESH_* the smoother writes into the sample scratch.\nconst FRESHNESS_LABEL = ['live', 'coasting', 'stale'];\n"
 			}
 		]
 	},
@@ -511,249 +511,120 @@
 		"file": "src/plugins/smooth/codec.js",
 		"adaptations": [
 			{
-				"lead": "if (!data || typeof data.key !== 'string') return null;",
-				"ours": "const key = data?.key;\n\t\t\t\tif (typeof key !== 'string') return null;",
-				"all": true
+				"lead": " * dictionary state so a throw in `writeValue` leaves every dictionary untouched.\n *\n * @param {any} baseline\n * @param {string[] | null | undefined} lastNum\n * @param {Record<string, any>} s\n * @param {number} valueNodes\n",
+				"ours": " * dictionary state so a throw in `writeValue` leaves every dictionary untouched.\n *\n * @param {SmoothEncodeDict} dict\n * @param {string | null} key Null selects the acknowledgement baseline.\n * @param {Record<string, any>} s\n * @param {number} valueNodes\n"
 			},
 			{
-				"lead": "dict.writeKey(w, data.key);",
-				"ours": "dict.writeKey(w, key);",
-				"all": true
+				"lead": " * @param {string[]} litBuf\n * @param {string[]} remBuf\n * @param {boolean} [jsonState]\n */\nfunction planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf, remBuf, jsonState = false) {\n\tif (jsonState && stateNeedsJSON(s)) throw new TypeError('smooth: acknowledgement requires JSON');\n\tconst prev = baseline?.state;\n\tlet unmatched = baseline?.count ?? 0;\n",
+				"ours": " * @param {string[]} litBuf\n * @param {string[]} remBuf\n * @param {false | import('../../runtime/wire-value.js').StateReads} [jsonState]\n */\nfunction planObjectDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf, jsonState = false) {\n\tif (jsonState && stateNeedsJSON(s)) throw new TypeError('smooth: acknowledgement requires JSON');\n\tconst baseline = key === null ? dict.ackBaseline : dict.baseline.get(key);\n\tconst lastNum = key === null ? dict.ackLastNum : dict.lastNum.get(key);\n\t// Keep the wire values and the next baseline independent of getters on\n\t// the caller's row. A late read could throw after we intern a field.\n\tconst current = Object.create(null);\n\tlet requiresJSON = false;\n\tconst prev = baseline?.state;\n\tlet unmatched = baseline?.count ?? 0;\n"
 			},
 			{
-				"lead": "planDelta(dict, data.key, s,",
-				"ours": "planDelta(dict, key, s,"
+				"lead": "\t\tif (!Object.prototype.hasOwnProperty.call(s, k)) continue;\n\t\tconst v = s[k];\n\t\tif (!isKeptValue(v)) {\n\t\t\tif (jsonState && typeof v === 'function' && 'toJSON' in v) throw new TypeError('smooth: acknowledgement requires JSON');\n\t\t\tcontinue;\n\t\t}\n\t\tfields++;\n\t\tif (prev !== undefined && Object.prototype.propertyIsEnumerable.call(prev, k)) {\n\t\t\tconst old = prev[k];\n\t\t\tif (isKeptValue(old)) unmatched--;\n",
+				"ours": "\t\tif (!Object.prototype.hasOwnProperty.call(s, k)) continue;\n\t\tconst v = s[k];\n\t\tcurrent[k] = v;\n\t\tif (!isKeptValue(v)) {\n\t\t\tif (jsonState && typeof v === 'function' && 'toJSON' in v) requiresJSON = true;\n\t\t\tcontinue;\n\t\t}\n\t\tfields++;\n\t\tif (prev !== undefined) {\n\t\t\tconst old = prev[k];\n\t\t\tif (isKeptValue(old)) unmatched--;\n"
 			},
 			{
-				"lead": "writeDeltaBody(w, bw, dict, data.key, s,",
-				"ours": "writeDeltaBody(w, bw, dict, key, s,"
+				"lead": "\t// Count matched keys, not just the new shape's width. A rename can\n\t// otherwise conceal a removal. Count only fields represented on the wire.\n\tslot.fieldCount = fields;\n\tif (unmatched > 0) {\n",
+				"ours": "\t// Count matched keys, not just the new shape's width. A rename can\n\t// otherwise conceal a removal. Count only fields represented on the wire.\n\ts = slot.state = current;\n\tif (requiresJSON) throw new TypeError('smooth: acknowledgement requires JSON');\n\tslot.fieldCount = fields;\n\tif (unmatched > 0) {\n"
 			},
 			{
-				"lead": "dict.baseline.delete(data.key);\n\t\t\t\tdict.slots.delete(data.key);\n\t\t\t\tdict.lastNum.delete(data.key);",
-				"ours": "dict.baseline.delete(key);\n\t\t\t\tdict.slots.delete(key);\n\t\t\t\tdict.lastNum.delete(key);"
+				"lead": "\t\t}\n\t}\n\tconst numEnd = numBuf.length;\n\tconst litEnd = litBuf.length;\n",
+				"ours": "\t\t}\n\t}\n\t// Receivers allocate new streams before dropping removed fields. Use\n\t// ordinary wire-value numbers for overflow, including a rename at capacity.\n\t// The prior field count bounds the live slots on the common path.\n\tconst limit = dict.fields.maxEntries;\n\tif (numBuf.length > numStart && (baseline?.count ?? 0) + numBuf.length - numStart > limit) {\n\t\tconst streams = key === null ? undefined : dict.slots.get(key);\n\t\tlet free = limit - (streams?.size ?? 0);\n\t\tif (key === null) for (const _field in dict.ackSlots) free--;\n\t\tlet end = numStart;\n\t\tfor (let i = numStart; i < numBuf.length; i++) {\n\t\t\tconst name = numBuf[i];\n\t\t\tconst active = key === null ? dict.ackSlots[name] !== undefined : streams?.has(name);\n\t\t\tif (!active && free === 0) {\n\t\t\t\tlitBuf.push(name);\n\t\t\t\tcontinue;\n\t\t\t}\n\t\t\tif (!active) free--;\n\t\t\tnumBuf[end++] = name;\n\t\t}\n\t\tnumBuf.length = end;\n\t}\n\tconst numEnd = numBuf.length;\n\tconst litEnd = litBuf.length;\n"
 			},
 			{
-				"lead": "/**\n * Write the `OP_ACK` header:",
-				"ours": "/** @type {ByteWriter | undefined} */\nlet sparePositionAck;\n/** @type {ByteWriter | undefined} */\nlet spareDeltaAck;\n\n/**\n * Write the `OP_ACK` header:"
+				"lead": " */\nfunction planDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf) {\n\tplanObjectDelta(dict.baseline.get(key), dict.lastNum.get(key), s, valueNodes, slot, numBuf, litBuf, remBuf);\n}\n\n",
+				"ours": " */\nfunction planDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf) {\n\tplanObjectDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf);\n}\n\n/**\n * A nested frame can change the baseline, the repeat set or even the key\n * assigned to a dictionary slot. Compare the captured values with the new\n * state. Read serialized literals back so a nested getter runs only once.\n * If another frame interrupts this retry the caller declines the frame.\n * @param {SmoothEncodeDict} dict\n * @param {string | null} key Null selects the acknowledgement baseline.\n * @param {ReturnType<typeof createPlanSlot>} slot\n * @param {number} valueNodes\n * @param {string[]} numBuf\n * @param {string[]} litBuf\n * @param {string[]} remBuf\n * @param {import('../../runtime/wire-value.js').StateReads} [capture]\n */\nfunction replanDelta(dict, key, slot, valueNodes, numBuf, litBuf, remBuf, capture) {\n\tif (slot.litBytes) {\n\t\tconst reader = new ByteReader(slot.litBytes);\n\t\tfor (let i = slot.litStart; i < slot.litEnd; i++) slot.state[litBuf[i]] = readValue(reader);\n\t}\n\tplanObjectDelta(dict, key, slot.state, valueNodes, slot, numBuf, litBuf, remBuf, capture);\n}\n\n"
 			},
 			{
-				"lead": "if (!d || typeof d.id !== 'number' || !Number.isSafeInteger(d.id) || d.id < 0) return false;\n\t\t\t\tif (typeof d.t !== 'number' || !Number.isFinite(d.t) || d.t < 0) return false;\n\t\t\t\treturn Number.isSafeInteger(Math.floor(d.t));",
-				"ours": "const id = d?.id;\n\t\t\t\tif (!Number.isSafeInteger(id) || id < 0) return false;\n\t\t\t\tconst time = d.t;\n\t\t\t\treturn Number.isFinite(time) && time >= 0 && Number.isSafeInteger(Math.floor(time));"
+				"lead": "}\n\n/**\n * Write the `OP_ACK` header: `[OP_ACK][ackFlags][id][t]`.\n",
+				"ours": "}\n\n/** @type {ByteWriter | undefined} */\nlet sparePositionAck;\n/** @type {ByteWriter | undefined} */\nlet spareDeltaAck;\n\n/**\n * Write the `OP_ACK` header: `[OP_ACK][ackFlags][id][t]`.\n"
 			},
 			{
-				"lead": "if (!data || typeof data.id !== 'number' || !Number.isSafeInteger(data.id) || data.id < 0) return null;",
-				"ours": "const id = data?.id;\n\t\t\t\tif (!Number.isSafeInteger(id) || id < 0) return null;"
+				"lead": " * @param {number} id\n * @param {number} t\n * @param {boolean} idDelta\n * @param {boolean} tDelta\n * @param {SmoothEncodeDict} dict\n */\nfunction writeAckHeader(w, sub, id, t, idDelta, tDelta, dict) {\n\tconst flags = (idDelta ? ACK_FLAG_ID_DELTA : 0) | (tDelta ? ACK_FLAG_T_DELTA : 0) | ((sub & 0x07) << 2);\n\tw.u8(OP_ACK);\n",
+				"ours": " * @param {number} id\n * @param {number} t\n * @param {SmoothEncodeDict} dict\n */\nfunction writeAckHeader(w, sub, id, t, dict) {\n\tconst idDelta = dict.lastAckId >= 0 && id >= dict.lastAckId && Number.isSafeInteger(id - dict.lastAckId);\n\tconst tDelta = dict.lastAckT !== null && Number.isSafeInteger(t - dict.lastAckT) && Math.abs(t - dict.lastAckT) <= MAX_ZIGZAG_DELTA;\n\tconst flags = (idDelta ? ACK_FLAG_ID_DELTA : 0) | (tDelta ? ACK_FLAG_T_DELTA : 0) | ((sub & 0x07) << 2);\n\tw.u8(OP_ACK);\n"
 			},
 			{
-				"lead": "if (typeof data.t !== 'number' || !Number.isFinite(data.t) || data.t < 0) return null;\n\t\t\t\tconst t = Math.floor(data.t);",
-				"ours": "const time = data.t;\n\t\t\t\tif (!Number.isFinite(time) || time < 0) return null;\n\t\t\t\tconst t = Math.floor(time);"
+				"lead": "\t\t\tcase 'ack': {\n\t\t\t\tconst d = /** @type {any} */ (data);\n\t\t\t\tif (!d || typeof d.id !== 'number' || !Number.isSafeInteger(d.id) || d.id < 0) return false;\n\t\t\t\tif (typeof d.t !== 'number' || !Number.isFinite(d.t) || d.t < 0) return false;\n\t\t\t\treturn Number.isSafeInteger(Math.floor(d.t));\n\t\t\t}\n\t\t\tcase 'remove':\n",
+				"ours": "\t\t\tcase 'ack': {\n\t\t\t\tconst d = /** @type {any} */ (data);\n\t\t\t\tconst id = d?.id;\n\t\t\t\tif (!Number.isSafeInteger(id) || id < 0) return false;\n\t\t\t\tconst time = d.t;\n\t\t\t\treturn Number.isFinite(time) && time >= 0 && Number.isSafeInteger(Math.floor(time));\n\t\t\t}\n\t\t\tcase 'remove':\n"
 			},
 			{
-				"lead": "data.id >= dict.lastAckId && Number.isSafeInteger(data.id - dict.lastAckId)",
-				"ours": "id >= dict.lastAckId && Number.isSafeInteger(id - dict.lastAckId)"
+				"lead": "\ttry {\n\t\tdict.beginFrame();\n\t\tswitch (event) {\n\t\t\tcase 'update': {\n\t\t\t\tif (!data || typeof data.key !== 'string') return null;\n\t\t\t\tif (!(dict.maxEntries >= 1)) return null;\n\t\t\t\tconst s = data.data;\n\t\t\t\tif (s === undefined) return null;\n\t\t\t\tif (typeof encodeBinary === 'function') {\n",
+				"ours": "\ttry {\n\t\tdict.beginFrame();\n\t\tconst frameClock = dict.clock;\n\t\tswitch (event) {\n\t\t\tcase 'update': {\n\t\t\t\tconst key = data?.key;\n\t\t\t\tif (typeof key !== 'string') return null;\n\t\t\t\tif (!(dict.maxEntries >= 1)) return null;\n\t\t\t\tlet s = data.data;\n\t\t\t\tif (s === undefined) return null;\n\t\t\t\tif (typeof encodeBinary === 'function') {\n"
 			},
 			{
-				"lead": ", data.id, t, idDelta,",
-				"ours": ", id, t, idDelta,",
-				"all": true
+				"lead": "\t\t\t\t\t\t\tw.u8(OP_STATE_BINARY);\n\t\t\t\t\t\t\twriteDeltaStamp(w, dict);\n\t\t\t\t\t\t\tdict.writeKey(w, data.key);\n\t\t\t\t\t\t\tw.varint(bin.byteLength);\n\t\t\t\t\t\t\tw.bytes(bin);\n",
+				"ours": "\t\t\t\t\t\t\tw.u8(OP_STATE_BINARY);\n\t\t\t\t\t\t\twriteDeltaStamp(w, dict);\n\t\t\t\t\t\t\tdict.writeKey(w, key);\n\t\t\t\t\t\t\tw.varint(bin.byteLength);\n\t\t\t\t\t\t\tw.bytes(bin);\n"
 			},
 			{
-				"lead": "dict.lastAckId = data.id;",
-				"ours": "dict.lastAckId = id;",
-				"all": true
+				"lead": "\t\t\t\t}\n\t\t\t\tconst xy = readXY(s);\n\t\t\t\tif (xy) {\n\t\t\t\t\tconst w = scratch ?? new ByteWriter(24);\n\t\t\t\t\tw.u8(OP_XY);\n\t\t\t\t\twriteDeltaStamp(w, dict);\n\t\t\t\t\tdict.writeKey(w, data.key);\n\t\t\t\t\tw.f32(xy.x);\n\t\t\t\t\tw.f32(xy.y);\n",
+				"ours": "\t\t\t\t}\n\t\t\t\tconst xy = readXY(s);\n\t\t\t\tif (xy && 'fallback' in xy) s = xy.fallback;\n\t\t\t\telse if (xy) {\n\t\t\t\t\tconst w = scratch ?? new ByteWriter(24);\n\t\t\t\t\tw.u8(OP_XY);\n\t\t\t\t\twriteDeltaStamp(w, dict);\n\t\t\t\t\tdict.writeKey(w, key);\n\t\t\t\t\tw.f32(xy.x);\n\t\t\t\t\tw.f32(xy.y);\n"
 			},
 			{
-				"lead": "\t\t\t\t\tconst w = scratch ?? new ByteWriter(20);\n\t\t\t\t\twriteAckHeader(w, ACK_SUB_XY, id, t, idDelta, tDelta, dict);\n\t\t\t\t\tw.f32(xy.x);\n\t\t\t\t\tw.f32(xy.y);\n\t\t\t\t\tdict.lastAckId = id;\n\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\treturn w.take();",
-				"ours": "\t\t\t\t\t// Take the spare out of circulation before a nested encode can\n\t\t\t\t\t// borrow it. Two tags, two safe-integer varints and two floats\n\t\t\t\t\t// fit in 26 bytes. A caller-owned writer stays with the caller.\n\t\t\t\t\tconst w = scratch ?? sparePositionAck ?? new ByteWriter(26);\n\t\t\t\t\tif (!scratch) sparePositionAck = undefined;\n\t\t\t\t\twriteAckHeader(w, ACK_SUB_XY, id, t, idDelta, tDelta, dict);\n\t\t\t\t\tw.f32(xy.x);\n\t\t\t\t\tw.f32(xy.y);\n\t\t\t\t\tdict.lastAckId = id;\n\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\tconst frame = w.take();\n\t\t\t\t\tif (!scratch) {\n\t\t\t\t\t\tw.len = 0;\n\t\t\t\t\t\tsparePositionAck = w;\n\t\t\t\t\t}\n\t\t\t\t\treturn frame;"
+				"lead": "\t\t\t\t\ttry {\n\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\tplanDelta(dict, data.key, s, 0, plan, numBuf, litBuf, remBuf);\n\t\t\t\t\t\t} catch {\n\t\t\t\t\t\t\t// A literal the value codec cannot carry: JSON fallback with\n",
+				"ours": "\t\t\t\t\ttry {\n\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\tplanDelta(dict, key, s, 0, plan, numBuf, litBuf, remBuf);\n\t\t\t\t\t\t} catch {\n\t\t\t\t\t\t\t// A literal the value codec cannot carry: JSON fallback with\n"
 			},
 			{
-				"lead": "const prev = baseline?.state;\n\tlet unmatched",
-				"ours": "// Keep the wire values and the next baseline independent of getters on\n\t// the caller's row. A late read could throw after we intern a field.\n\tconst current = Object.create(null);\n\tconst prev = baseline?.state;\n\tlet unmatched"
+				"lead": "\t\t\t\t\t\t\treturn null;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tdict.fields.beginFrame();\n\t\t\t\t\t\tconst w = scratch ?? new ByteWriter(32);\n\t\t\t\t\t\tw.u8(plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);\n\t\t\t\t\t\twriteDeltaStamp(w, dict);\n\t\t\t\t\t\tconst bw = bitWriterFor(scratch);\n\t\t\t\t\t\tconst hasBits = writeDeltaBody(w, bw, dict, data.key, s, plan, numBuf, litBuf, remBuf);\n\t\t\t\t\t\tif (hasBits) bw.appendTo(w);\n\t\t\t\t\t\treturn w.take();\n",
+				"ours": "\t\t\t\t\t\t\treturn null;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tconst time = dict.timeSource() ?? NaN;\n\t\t\t\t\t\tif (dict.clock !== frameClock) {\n\t\t\t\t\t\t\tdict.beginFrame();\n\t\t\t\t\t\t\tconst clock = dict.clock;\n\t\t\t\t\t\t\treplanDelta(dict, key, plan, 0, numBuf, litBuf, remBuf);\n\t\t\t\t\t\t\tif (dict.clock !== clock) return null;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tdict.fields.beginFrame();\n\t\t\t\t\t\tconst w = scratch ?? new ByteWriter(32);\n\t\t\t\t\t\tw.u8(plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);\n\t\t\t\t\t\twriteDeltaStamp(w, dict, time);\n\t\t\t\t\t\tconst bw = bitWriterFor(scratch);\n\t\t\t\t\t\tconst hasBits = writeDeltaBody(w, bw, dict, key, plan.state, plan, numBuf, litBuf, remBuf);\n\t\t\t\t\t\tif (hasBits) bw.appendTo(w);\n\t\t\t\t\t\treturn w.take();\n"
 			},
 			{
-				"lead": "for (const k in s) {\n\t\tif (!Object.prototype.hasOwnProperty.call(s, k)) continue;\n\t\tconst v = s[k];",
-				"ours": "for (const k in s) {\n\t\tif (!Object.prototype.hasOwnProperty.call(s, k)) continue;\n\t\tconst v = s[k];\n\t\tcurrent[k] = v;"
+				"lead": "\t\t\t\t\t\treturn w.take();\n\t\t\t\t\t} finally {\n\t\t\t\t\t\tif (reuse) {\n\t\t\t\t\t\t\tnumBuf.length = 0;\n\t\t\t\t\t\t\tlitBuf.length = 0;\n\t\t\t\t\t\t\tremBuf.length = 0;\n\t\t\t\t\t\t\tplan.litBytes = null;\n\t\t\t\t\t\t\tplan.litOffsets = null;\n",
+				"ours": "\t\t\t\t\t\treturn w.take();\n\t\t\t\t\t} finally {\n\t\t\t\t\t\tif (reuse) {\n\t\t\t\t\t\t\tnumBuf.length = 0;\n\t\t\t\t\t\t\tlitBuf.length = 0;\n\t\t\t\t\t\t\tremBuf.length = 0;\n\t\t\t\t\t\t\tplan.state = null;\n\t\t\t\t\t\t\tplan.litBytes = null;\n\t\t\t\t\t\t\tplan.litOffsets = null;\n"
 			},
 			{
-				"lead": "if (prev !== undefined && Object.prototype.propertyIsEnumerable.call(prev, k)) {\n\t\t\tconst old = prev[k];\n\t\t\tif (isKeptValue(old)) unmatched--;\n\t\t\tif (v === old) continue;\n\t\t}",
-				"ours": "if (prev !== undefined) {\n\t\t\tconst old = prev[k];\n\t\t\tif (isKeptValue(old)) unmatched--;\n\t\t\tif (v === old) continue;\n\t\t}"
+				"lead": "\t\t\t\tw.u8(OP_STATE);\n\t\t\t\twriteDeltaStamp(w, dict);\n\t\t\t\tdict.writeKey(w, data.key);\n\t\t\t\tw.str(json);\n\t\t\t\treturn w.take();\n",
+				"ours": "\t\t\t\tw.u8(OP_STATE);\n\t\t\t\twriteDeltaStamp(w, dict);\n\t\t\t\tdict.writeKey(w, key);\n\t\t\t\tw.str(json);\n\t\t\t\treturn w.take();\n"
 			},
 			{
-				"lead": "slot.fieldCount = fields;",
-				"ours": "s = slot.state = current;\n\tslot.fieldCount = fields;"
+				"lead": "\t\t\t\t\t\t\tcontinue;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tconst s = e.data;\n\t\t\t\t\t\tif (s === undefined) return null;\n\t\t\t\t\t\tif (typeof encodeBinary === 'function') {\n",
+				"ours": "\t\t\t\t\t\t\tcontinue;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tlet s = e.data;\n\t\t\t\t\t\tif (s === undefined) return null;\n\t\t\t\t\t\tif (typeof encodeBinary === 'function') {\n"
 			},
 			{
-				"lead": "writeDeltaBody(w, bw, dict, key, s, plan, numBuf, litBuf, remBuf);",
-				"ours": "writeDeltaBody(w, bw, dict, key, plan.state, plan, numBuf, litBuf, remBuf);"
+				"lead": "\t\t\t\t\t\t}\n\t\t\t\t\t\tslot.state = s;\n\t\t\t\t\t\tif (readXY(s, slot)) {\n\t\t\t\t\t\t\tslot.sub = OP_XY;\n\t\t\t\t\t\t\tcontinue;\n",
+				"ours": "\t\t\t\t\t\t}\n\t\t\t\t\t\tslot.state = s;\n\t\t\t\t\t\tconst xy = readXY(s, slot);\n\t\t\t\t\t\tif (xy && 'fallback' in xy) s = xy.fallback;\n\t\t\t\t\t\telse if (xy) {\n\t\t\t\t\t\t\tslot.sub = OP_XY;\n\t\t\t\t\t\t\tcontinue;\n"
 			},
 			{
-				"lead": "plan.litBytes = null;\n\t\t\t\t\t\t\tplan.litOffsets",
-				"ours": "plan.state = null;\n\t\t\t\t\t\t\tplan.litBytes = null;\n\t\t\t\t\t\t\tplan.litOffsets",
-				"all": true
+				"lead": "\t\t\t\t\t\tslot.json = json;\n\t\t\t\t\t}\n\t\t\t\t\t// Pin every already-interned key in this batch to the current frame\n\t\t\t\t\t// clock before any allocation runs so a new key in Pass 2 can never\n",
+				"ours": "\t\t\t\t\t\tslot.json = json;\n\t\t\t\t\t}\n\t\t\t\t\tconst time = dict.timeSource() ?? NaN;\n\t\t\t\t\tif (dict.clock !== frameClock) {\n\t\t\t\t\t\tdict.beginFrame();\n\t\t\t\t\t\tconst clock = dict.clock;\n\t\t\t\t\t\tvalueNodes = 0;\n\t\t\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\t\t\tconst slot = plans[i];\n\t\t\t\t\t\t\tif (slot.sub !== OP_STATE_DELTA && slot.sub !== OP_STATE_DELTA_SAME) continue;\n\t\t\t\t\t\t\treplanDelta(dict, slot.key, slot, valueNodes, numBuf, litBuf, remBuf);\n\t\t\t\t\t\t\tvalueNodes = slot.valueNodes;\n\t\t\t\t\t\t\tslot.sub = slot.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tif (dict.clock !== clock) return null;\n\t\t\t\t\t}\n\t\t\t\t\t// Pin every already-interned key in this batch to the current frame\n\t\t\t\t\t// clock before any allocation runs so a new key in Pass 2 can never\n"
 			},
 			{
-				"lead": "const s = data.state;\n\t\t\t\t// OP_ACK:",
-				"ours": "let s = data.state;\n\t\t\t\t// OP_ACK:"
+				"lead": "\t\t\t\t\tconst w = scratch ?? new ByteWriter(64);\n\t\t\t\t\tw.u8(OP_UPDATE_BATCH);\n\t\t\t\t\twriteDeltaStamp(w, dict);\n\t\t\t\t\tw.varint(count);\n\t\t\t\t\tconst bw = bitWriterFor(scratch);\n",
+				"ours": "\t\t\t\t\tconst w = scratch ?? new ByteWriter(64);\n\t\t\t\t\tw.u8(OP_UPDATE_BATCH);\n\t\t\t\t\twriteDeltaStamp(w, dict, time);\n\t\t\t\t\tw.varint(count);\n\t\t\t\t\tconst bw = bitWriterFor(scratch);\n"
 			},
 			{
-				"lead": "planned = true;\n\t\t\t\t\t\t} catch {\n\t\t\t\t\t\t\tplanned = false;\n\t\t\t\t\t\t}",
-				"ours": "planned = true;\n\t\t\t\t\t\t} catch {\n\t\t\t\t\t\t\tplanned = false;\n\t\t\t\t\t\t}\n\t\t\t\t\t\ts = plan.state ?? s;"
+				"lead": "\t\t\t}\n\t\t\tcase 'ack': {\n\t\t\t\tif (!data || typeof data.id !== 'number' || !Number.isSafeInteger(data.id) || data.id < 0) return null;\n\t\t\t\t// A missing or invalid stamp declines to JSON (where the field\n\t\t\t\t// is simply absent and the client skips the clock sample) -\n\t\t\t\t// coercing it would seed binary clients' clock estimators with\n\t\t\t\t// a bogus epoch the JSON form never carries.\n\t\t\t\tif (typeof data.t !== 'number' || !Number.isFinite(data.t) || data.t < 0) return null;\n\t\t\t\tconst t = Math.floor(data.t);\n\t\t\t\tif (!Number.isSafeInteger(t)) return null;\n\t\t\t\tconst s = data.state;\n\t\t\t\t// OP_ACK: delta-coded id & t + sub-ops XY/JSON/VALUE/DELTA/BINARY.\n\t\t\t\t// Everything that can fail or decline runs BEFORE mutating dict state.\n\t\t\t\tconst idDelta = dict.lastAckId >= 0 && data.id >= dict.lastAckId && Number.isSafeInteger(data.id - dict.lastAckId);\n\t\t\t\tconst tDelta = dict.lastAckT !== null && Number.isSafeInteger(t - dict.lastAckT) && Math.abs(t - dict.lastAckT) <= MAX_ZIGZAG_DELTA;\n\t\t\t\tif (typeof encodeBinary === 'function' && s !== undefined) {\n\t\t\t\t\tconst bin = encodeBinary(s);\n",
+				"ours": "\t\t\t}\n\t\t\tcase 'ack': {\n\t\t\t\tconst id = data?.id;\n\t\t\t\tif (!Number.isSafeInteger(id) || id < 0) return null;\n\t\t\t\t// A missing or invalid stamp declines to JSON (where the field\n\t\t\t\t// is simply absent and the client skips the clock sample) -\n\t\t\t\t// coercing it would seed binary clients' clock estimators with\n\t\t\t\t// a bogus epoch the JSON form never carries.\n\t\t\t\tconst time = data.t;\n\t\t\t\tif (!Number.isFinite(time) || time < 0) return null;\n\t\t\t\tconst t = Math.floor(time);\n\t\t\t\tif (!Number.isSafeInteger(t)) return null;\n\t\t\t\tlet s = data.state;\n\t\t\t\t// OP_ACK: delta-coded id & t + sub-ops XY/JSON/VALUE/DELTA/BINARY.\n\t\t\t\t// Everything that can fail or decline runs BEFORE mutating dict state.\n\t\t\t\tif (typeof encodeBinary === 'function' && s !== undefined) {\n\t\t\t\t\tconst bin = encodeBinary(s);\n"
 			},
 			{
-				"lead": "\t\t\t\t\t\t\tdict.fields.beginFrame();\n\t\t\t\t\t\t\tconst w = scratch ?? new ByteWriter(32);\n\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_DELTA, id, t, idDelta, tDelta, dict);\n\t\t\t\t\t\t\tw.u8(plan.same ? 1 : 0);",
-				"ours": "\t\t\t\t\t\t\tdict.fields.beginFrame();\n\t\t\t\t\t\t\tconst w = scratch ?? spareDeltaAck ?? new ByteWriter(32);\n\t\t\t\t\t\t\tif (!scratch) spareDeltaAck = undefined;\n\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_DELTA, id, t, idDelta, tDelta, dict);\n\t\t\t\t\t\t\tw.u8(plan.same ? 1 : 0);"
+				"lead": "\t\t\t\t\t\tif (bin.byteLength > 0) {\n\t\t\t\t\t\t\tconst w = scratch ?? new ByteWriter(16 + bin.byteLength);\n\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_BINARY, data.id, t, idDelta, tDelta, dict);\n\t\t\t\t\t\t\tw.varint(bin.byteLength);\n\t\t\t\t\t\t\tw.bytes(bin);\n\t\t\t\t\t\t\tdict.lastAckId = data.id;\n\t\t\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\t\t\treturn w.take();\n",
+				"ours": "\t\t\t\t\t\tif (bin.byteLength > 0) {\n\t\t\t\t\t\t\tconst w = scratch ?? new ByteWriter(16 + bin.byteLength);\n\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_BINARY, id, t, dict);\n\t\t\t\t\t\t\tw.varint(bin.byteLength);\n\t\t\t\t\t\t\tw.bytes(bin);\n\t\t\t\t\t\t\tdict.lastAckId = id;\n\t\t\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\t\t\treturn w.take();\n"
 			},
 			{
-				"lead": "\t\t\t\t\t\t\tif (numCount > 0) {\n\t\t\t\t\t\t\t\tconst bw = bitWriterFor(scratch);\n\t\t\t\t\t\t\t\tfor (let i = 0; i < numCount; i++) {\n\t\t\t\t\t\t\t\t\tconst k = numList[numStart + i];",
-				"ours": "\t\t\t\t\t\t\tif (numCount > 0) {\n\t\t\t\t\t\t\t\tconst bw = bitWriterFor(w);\n\t\t\t\t\t\t\t\tfor (let i = 0; i < numCount; i++) {\n\t\t\t\t\t\t\t\t\tconst k = numList[numStart + i];"
+				"lead": "\t\t\t\t}\n\t\t\t\tconst xy = readXY(s);\n\t\t\t\tif (xy) {\n\t\t\t\t\tconst w = scratch ?? new ByteWriter(20);\n\t\t\t\t\twriteAckHeader(w, ACK_SUB_XY, data.id, t, idDelta, tDelta, dict);\n\t\t\t\t\tw.f32(xy.x);\n\t\t\t\t\tw.f32(xy.y);\n\t\t\t\t\tdict.lastAckId = data.id;\n\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\treturn w.take();\n\t\t\t\t}\n\t\t\t\tif (s !== null && typeof s === 'object' && !Array.isArray(s)) {\n\t\t\t\t\tconst reuse = !dict._planning && dict._numBuf !== undefined;\n",
+				"ours": "\t\t\t\t}\n\t\t\t\tconst xy = readXY(s);\n\t\t\t\tif (xy && 'fallback' in xy) s = xy.fallback;\n\t\t\t\telse if (xy) {\n\t\t\t\t\t// Take the spare out of circulation before a nested encode can\n\t\t\t\t\t// borrow it. Two tags, two safe-integer varints and two floats\n\t\t\t\t\t// fit in 26 bytes. A caller-owned writer stays with the caller.\n\t\t\t\t\tconst w = scratch ?? sparePositionAck ?? new ByteWriter(26);\n\t\t\t\t\tif (!scratch) sparePositionAck = undefined;\n\t\t\t\t\twriteAckHeader(w, ACK_SUB_XY, id, t, dict);\n\t\t\t\t\tw.f32(xy.x);\n\t\t\t\t\tw.f32(xy.y);\n\t\t\t\t\tdict.lastAckId = id;\n\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\tconst frame = w.take();\n\t\t\t\t\tif (!scratch) {\n\t\t\t\t\t\tw.len = 0;\n\t\t\t\t\t\tsparePositionAck = w;\n\t\t\t\t\t}\n\t\t\t\t\treturn frame;\n\t\t\t\t}\n\t\t\t\tconst capture = {};\n\t\t\t\tif (s !== null && typeof s === 'object' && !Array.isArray(s)) {\n\t\t\t\t\tconst reuse = !dict._planning && dict._numBuf !== undefined;\n"
 			},
 			{
-				"lead": "\t\t\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\t\t\treturn w.take();\n\t\t\t\t\t\t}\n\t\t\t\t\t} finally {",
-				"ours": "\t\t\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\t\t\tconst frame = w.take();\n\t\t\t\t\t\t\t// Numeric bits are appended to w, so this also bounds its bit buffer.\n\t\t\t\t\t\t\tif (!scratch && w._buf.length <= 4096) {\n\t\t\t\t\t\t\t\tw.len = 0;\n\t\t\t\t\t\t\t\tspareDeltaAck = w;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\treturn frame;\n\t\t\t\t\t\t}\n\t\t\t\t\t} finally {"
+				"lead": "\t\t\t\t\ttry {\n\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, true);\n\t\t\t\t\t\t\tplanned = true;\n\t\t\t\t\t\t} catch {\n\t\t\t\t\t\t\tplanned = false;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tif (planned) {\n\t\t\t\t\t\t\tdict.fields.beginFrame();\n\t\t\t\t\t\t\tconst w = scratch ?? new ByteWriter(32);\n\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_DELTA, data.id, t, idDelta, tDelta, dict);\n\t\t\t\t\t\t\tw.u8(plan.same ? 1 : 0);\n\t\t\t\t\t\t\t/** @type {string[]} */\n",
+				"ours": "\t\t\t\t\ttry {\n\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\tplanObjectDelta(dict, null, s, 0, plan, numBuf, litBuf, remBuf, capture);\n\t\t\t\t\t\t\tif (dict.clock !== frameClock) {\n\t\t\t\t\t\t\t\tconst clock = dict.clock;\n\t\t\t\t\t\t\t\treplanDelta(dict, null, plan, 0, numBuf, litBuf, remBuf, capture);\n\t\t\t\t\t\t\t\tif (dict.clock !== clock) return null;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tplanned = true;\n\t\t\t\t\t\t} catch {\n\t\t\t\t\t\t\tplanned = false;\n\t\t\t\t\t\t}\n\t\t\t\t\t\ts = plan.state ?? s;\n\t\t\t\t\t\tif (planned) {\n\t\t\t\t\t\t\tdict.fields.beginFrame();\n\t\t\t\t\t\t\tconst w = scratch ?? spareDeltaAck ?? new ByteWriter(32);\n\t\t\t\t\t\t\tif (!scratch) spareDeltaAck = undefined;\n\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_DELTA, id, t, dict);\n\t\t\t\t\t\t\tw.u8(plan.same ? 1 : 0);\n\t\t\t\t\t\t\t/** @type {string[]} */\n"
 			},
 			{
-				"lead": " * @param {boolean} [jsonState]",
-				"ours": " * @param {false | import('../../runtime/wire-value.js').StateReads} [jsonState]"
+				"lead": "\t\t\t\t\t\t\tconst ackSlots = dict.ackSlots;\n\t\t\t\t\t\t\tif (numCount > 0) {\n\t\t\t\t\t\t\t\tconst bw = bitWriterFor(scratch);\n\t\t\t\t\t\t\t\tfor (let i = 0; i < numCount; i++) {\n\t\t\t\t\t\t\t\t\tconst k = numList[numStart + i];\n",
+				"ours": "\t\t\t\t\t\t\tconst ackSlots = dict.ackSlots;\n\t\t\t\t\t\t\tif (numCount > 0) {\n\t\t\t\t\t\t\t\tconst bw = bitWriterFor(w);\n\t\t\t\t\t\t\t\tfor (let i = 0; i < numCount; i++) {\n\t\t\t\t\t\t\t\t\tconst k = numList[numStart + i];\n"
 			},
 			{
-				"lead": "\tconst current = Object.create(null);",
-				"ours": "\tconst current = Object.create(null);\n\tlet requiresJSON = false;"
+				"lead": "\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tdict.ackBaseline = { state: s, count: plan.fieldCount };\n\t\t\t\t\t\t\tdict.lastAckId = data.id;\n\t\t\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\t\t\treturn w.take();\n\t\t\t\t\t\t}\n\t\t\t\t\t} finally {\n",
+				"ours": "\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tdict.ackBaseline = { state: s, count: plan.fieldCount };\n\t\t\t\t\t\t\tdict.lastAckId = id;\n\t\t\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\t\t\tconst frame = w.take();\n\t\t\t\t\t\t\t// Numeric bits are appended to w, so this also bounds its bit buffer.\n\t\t\t\t\t\t\tif (!scratch && w._buf.length <= 4096) {\n\t\t\t\t\t\t\t\tw.len = 0;\n\t\t\t\t\t\t\t\tspareDeltaAck = w;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\treturn frame;\n\t\t\t\t\t\t}\n\t\t\t\t\t} finally {\n"
 			},
 			{
-				"lead": "\t\t\tif (jsonState && typeof v === 'function' && 'toJSON' in v) throw new TypeError('smooth: acknowledgement requires JSON');",
-				"ours": "\t\t\tif (jsonState && typeof v === 'function' && 'toJSON' in v) requiresJSON = true;"
+				"lead": "\t\t\t\t\t\t\tlitBuf.length = 0;\n\t\t\t\t\t\t\tremBuf.length = 0;\n\t\t\t\t\t\t\tplan.litBytes = null;\n\t\t\t\t\t\t\tplan.litOffsets = null;\n",
+				"ours": "\t\t\t\t\t\t\tlitBuf.length = 0;\n\t\t\t\t\t\t\tremBuf.length = 0;\n\t\t\t\t\t\t\tplan.state = null;\n\t\t\t\t\t\t\tplan.litBytes = null;\n\t\t\t\t\t\t\tplan.litOffsets = null;\n"
 			},
 			{
-				"lead": "\ts = slot.state = current;",
-				"ours": "\ts = slot.state = current;\n\tif (requiresJSON) throw new TypeError('smooth: acknowledgement requires JSON');"
+				"lead": "\t\t\t\t\tconst nodes = w.valueNodes;\n\t\t\t\t\ttry {\n\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_VALUE, data.id, t, idDelta, tDelta, dict);\n\t\t\t\t\t\twriteValue(w, s === undefined ? null : s, true);\n\t\t\t\t\t\tdict.lastAckId = data.id;\n\t\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\t\treturn w.take();\n",
+				"ours": "\t\t\t\t\tconst nodes = w.valueNodes;\n\t\t\t\t\ttry {\n\t\t\t\t\t\tconst clock = dict.clock;\n\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_VALUE, id, t, dict);\n\t\t\t\t\t\tconst bodyAt = w.len;\n\t\t\t\t\t\twriteValue(w, s === undefined ? null : s, capture);\n\t\t\t\t\t\tif (dict.clock !== clock) {\n\t\t\t\t\t\t\tconst body = w._buf.slice(bodyAt, w.len);\n\t\t\t\t\t\t\tw.len = start;\n\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_VALUE, id, t, dict);\n\t\t\t\t\t\t\tw.bytes(body);\n\t\t\t\t\t\t}\n\t\t\t\t\t\tdict.lastAckId = id;\n\t\t\t\t\t\tdict.lastAckT = t;\n\t\t\t\t\t\treturn w.take();\n"
 			},
 			{
-				"lead": "\t\t\t\tconst s = data.data;",
-				"ours": "\t\t\t\tlet s = data.data;"
-			},
-			{
-				"lead": "\t\t\t\tif (xy) {\n\t\t\t\t\tconst w = scratch ?? new ByteWriter(24);",
-				"ours": "\t\t\t\tif (xy && 'fallback' in xy) s = xy.fallback;\n\t\t\t\telse if (xy) {\n\t\t\t\t\tconst w = scratch ?? new ByteWriter(24);"
-			},
-			{
-				"lead": "\t\t\t\t\t\tconst s = e.data;",
-				"ours": "\t\t\t\t\t\tlet s = e.data;"
-			},
-			{
-				"lead": "\t\t\t\t\t\tif (readXY(s, slot)) {",
-				"ours": "\t\t\t\t\t\tconst xy = readXY(s, slot);\n\t\t\t\t\t\tif (xy && 'fallback' in xy) s = xy.fallback;\n\t\t\t\t\t\telse if (xy) {"
-			},
-			{
-				"lead": "\t\t\t\tif (xy) {",
-				"ours": "\t\t\t\tif (xy && 'fallback' in xy) s = xy.fallback;\n\t\t\t\telse if (xy) {"
-			},
-			{
-				"lead": "\t\t\t\t}\n\t\t\t\tif (s !== null && typeof s === 'object' && !Array.isArray(s)) {\n\t\t\t\t\tconst reuse = !dict._planning && dict._numBuf !== undefined;",
-				"ours": "\t\t\t\t}\n\t\t\t\tconst capture = {};\n\t\t\t\tif (s !== null && typeof s === 'object' && !Array.isArray(s)) {\n\t\t\t\t\tconst reuse = !dict._planning && dict._numBuf !== undefined;"
-			},
-			{
-				"lead": "\t\t\t\t\t\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, true);",
-				"ours": "\t\t\t\t\t\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, capture);"
-			},
-			{
-				"lead": "\t\t\t\t\t\twriteValue(w, s === undefined ? null : s, true);",
-				"ours": "\t\t\t\t\t\twriteValue(w, s === undefined ? null : s, capture);"
-			},
-			{
-				"lead": "\t\t\t\tconst json = stringifyState('state', s === undefined ? null : s);",
-				"ours": "\t\t\t\tconst json = stringifyState('state', s === undefined ? null : s, capture);"
-			},
-			{
-				"lead": "\t\t\t\twriteAckHeader(w, ACK_SUB_JSON, id, t, idDelta, tDelta, dict);",
-				"ours": "\t\t\t\twriteAckHeader(w, ACK_SUB_JSON, id, t, dict);"
-			},
-			{
-				"lead": "\t\t\t\t\t\twriteValue(w, s === undefined ? null : s, capture);",
-				"ours": "\t\t\t\t\t\twriteValue(w, s === undefined ? null : s, capture);\n\t\t\t\t\t\tif (dict.clock !== clock) {\n\t\t\t\t\t\t\tconst body = w._buf.slice(bodyAt, w.len);\n\t\t\t\t\t\t\tw.len = start;\n\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_VALUE, id, t, dict);\n\t\t\t\t\t\t\tw.bytes(body);\n\t\t\t\t\t\t}"
-			},
-			{
-				"lead": "\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_VALUE, id, t, idDelta, tDelta, dict);",
-				"ours": "\t\t\t\t\t\tconst clock = dict.clock;\n\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_VALUE, id, t, dict);\n\t\t\t\t\t\tconst bodyAt = w.len;"
-			},
-			{
-				"lead": "\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_DELTA, id, t, idDelta, tDelta, dict);",
-				"ours": "\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_DELTA, id, t, dict);"
-			},
-			{
-				"lead": "\t\t\t\t\t\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, capture);",
-				"ours": "\t\t\t\t\t\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, capture);\n\t\t\t\t\t\t\tif (dict.clock !== frameClock) {\n\t\t\t\t\t\t\t\tconst clock = dict.clock;\n\t\t\t\t\t\t\t\treplanDelta(dict, null, plan, 0, numBuf, litBuf, remBuf, capture);\n\t\t\t\t\t\t\t\tif (dict.clock !== clock) return null;\n\t\t\t\t\t\t\t}"
-			},
-			{
-				"lead": "\t\t\t\t\twriteAckHeader(w, ACK_SUB_XY, id, t, idDelta, tDelta, dict);",
-				"ours": "\t\t\t\t\twriteAckHeader(w, ACK_SUB_XY, id, t, dict);"
-			},
-			{
-				"lead": "\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_BINARY, id, t, idDelta, tDelta, dict);",
-				"ours": "\t\t\t\t\t\t\twriteAckHeader(w, ACK_SUB_BINARY, id, t, dict);"
-			},
-			{
-				"lead": "\t\t\t\t// Everything that can fail or decline runs BEFORE mutating dict state.\n\t\t\t\tconst idDelta = dict.lastAckId >= 0 && id >= dict.lastAckId && Number.isSafeInteger(id - dict.lastAckId);\n\t\t\t\tconst tDelta = dict.lastAckT !== null && Number.isSafeInteger(t - dict.lastAckT) && Math.abs(t - dict.lastAckT) <= MAX_ZIGZAG_DELTA;",
-				"ours": "\t\t\t\t// Everything that can fail or decline runs BEFORE mutating dict state."
-			},
-			{
-				"lead": "\t\t\t\t\tw.u8(OP_UPDATE_BATCH);\n\t\t\t\t\twriteDeltaStamp(w, dict);",
-				"ours": "\t\t\t\t\tw.u8(OP_UPDATE_BATCH);\n\t\t\t\t\twriteDeltaStamp(w, dict, time);"
-			},
-			{
-				"lead": "\t\t\t\t\t}\n\t\t\t\t\t// Pin every already-interned key in this batch to the current frame",
-				"ours": "\t\t\t\t\t}\n\t\t\t\t\tconst time = dict.timeSource() ?? NaN;\n\t\t\t\t\tif (dict.clock !== frameClock) {\n\t\t\t\t\t\tdict.beginFrame();\n\t\t\t\t\t\tconst clock = dict.clock;\n\t\t\t\t\t\tvalueNodes = 0;\n\t\t\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\t\t\tconst slot = plans[i];\n\t\t\t\t\t\t\tif (slot.sub !== OP_STATE_DELTA && slot.sub !== OP_STATE_DELTA_SAME) continue;\n\t\t\t\t\t\t\treplanDelta(dict, slot.key, slot, valueNodes, numBuf, litBuf, remBuf);\n\t\t\t\t\t\t\tvalueNodes = slot.valueNodes;\n\t\t\t\t\t\t\tslot.sub = slot.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tif (dict.clock !== clock) return null;\n\t\t\t\t\t}\n\t\t\t\t\t// Pin every already-interned key in this batch to the current frame"
-			},
-			{
-				"lead": "\t\t\t\t\t\tw.u8(plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);\n\t\t\t\t\t\twriteDeltaStamp(w, dict);",
-				"ours": "\t\t\t\t\t\tw.u8(plan.same ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);\n\t\t\t\t\t\twriteDeltaStamp(w, dict, time);"
-			},
-			{
-				"lead": "\t\t\t\t\t\t}\n\t\t\t\t\t\tdict.fields.beginFrame();",
-				"ours": "\t\t\t\t\t\t}\n\t\t\t\t\t\tconst time = dict.timeSource() ?? NaN;\n\t\t\t\t\t\tif (dict.clock !== frameClock) {\n\t\t\t\t\t\t\tdict.beginFrame();\n\t\t\t\t\t\t\tconst clock = dict.clock;\n\t\t\t\t\t\t\treplanDelta(dict, key, plan, 0, numBuf, litBuf, remBuf);\n\t\t\t\t\t\t\tif (dict.clock !== clock) return null;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tdict.fields.beginFrame();"
-			},
-			{
-				"lead": "\t\tdict.beginFrame();\n\t\tswitch (event) {",
-				"ours": "\t\tdict.beginFrame();\n\t\tconst frameClock = dict.clock;\n\t\tswitch (event) {"
-			},
-			{
-				"lead": "function writeAckHeader(w, sub, id, t, idDelta, tDelta, dict) {",
-				"ours": "function writeAckHeader(w, sub, id, t, dict) {\n\tconst idDelta = dict.lastAckId >= 0 && id >= dict.lastAckId && Number.isSafeInteger(id - dict.lastAckId);\n\tconst tDelta = dict.lastAckT !== null && Number.isSafeInteger(t - dict.lastAckT) && Math.abs(t - dict.lastAckT) <= MAX_ZIGZAG_DELTA;"
-			},
-			{
-				"lead": " * @param {number} t\n * @param {boolean} idDelta\n * @param {boolean} tDelta",
-				"ours": " * @param {number} t"
-			},
-			{
-				"lead": "}\n\n/**\n * Write one planned delta body - keyref plus the byte-aligned head - into `w`,",
-				"ours": "}\n\n/**\n * A nested frame can change the baseline, the repeat set or even the key\n * assigned to a dictionary slot. Compare the captured values with the new\n * state. Read serialized literals back so a nested getter runs only once.\n * If another frame interrupts this retry the caller declines the frame.\n * @param {SmoothEncodeDict} dict\n * @param {string | null} key Null selects the acknowledgement baseline.\n * @param {ReturnType<typeof createPlanSlot>} slot\n * @param {number} valueNodes\n * @param {string[]} numBuf\n * @param {string[]} litBuf\n * @param {string[]} remBuf\n * @param {import('../../runtime/wire-value.js').StateReads} [capture]\n */\nfunction replanDelta(dict, key, slot, valueNodes, numBuf, litBuf, remBuf, capture) {\n\tif (slot.litBytes) {\n\t\tconst reader = new ByteReader(slot.litBytes);\n\t\tfor (let i = slot.litStart; i < slot.litEnd; i++) slot.state[litBuf[i]] = readValue(reader);\n\t}\n\tif (key === null) {\n\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, slot.state, valueNodes, slot, numBuf, litBuf, remBuf, capture);\n\t} else {\n\t\tplanDelta(dict, key, slot.state, valueNodes, slot, numBuf, litBuf, remBuf);\n\t}\n}\n\n/**\n * Write one planned delta body - keyref plus the byte-aligned head - into `w`,"
-			},
-			{
-				"lead": " * @param {any} baseline\n * @param {string[] | null | undefined} lastNum",
-				"ours": " * @param {SmoothEncodeDict} dict\n * @param {string | null} key Null selects the acknowledgement baseline."
-			},
-			{
-				"lead": "function planObjectDelta(baseline, lastNum, s, valueNodes, slot, numBuf, litBuf, remBuf, jsonState = false) {",
-				"ours": "function planObjectDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf, jsonState = false) {"
-			},
-			{
-				"lead": "\tif (jsonState && stateNeedsJSON(s)) throw new TypeError('smooth: acknowledgement requires JSON');",
-				"ours": "\tif (jsonState && stateNeedsJSON(s)) throw new TypeError('smooth: acknowledgement requires JSON');\n\tconst baseline = key === null ? dict.ackBaseline : dict.baseline.get(key);\n\tconst lastNum = key === null ? dict.ackLastNum : dict.lastNum.get(key);"
-			},
-			{
-				"lead": "\t}\n\tconst numEnd = numBuf.length;",
-				"ours": "\t}\n\t// Receivers allocate new streams before dropping removed fields. Use\n\t// ordinary wire-value numbers for overflow, including a rename at capacity.\n\t// The prior field count bounds the live slots on the common path.\n\tconst limit = dict.fields.maxEntries;\n\tif (numBuf.length > numStart && (baseline?.count ?? 0) + numBuf.length - numStart > limit) {\n\t\tconst streams = key === null ? undefined : dict.slots.get(key);\n\t\tlet free = limit - (streams?.size ?? 0);\n\t\tif (key === null) for (const _field in dict.ackSlots) free--;\n\t\tlet end = numStart;\n\t\tfor (let i = numStart; i < numBuf.length; i++) {\n\t\t\tconst name = numBuf[i];\n\t\t\tconst active = key === null ? dict.ackSlots[name] !== undefined : streams?.has(name);\n\t\t\tif (!active && free === 0) {\n\t\t\t\tlitBuf.push(name);\n\t\t\t\tcontinue;\n\t\t\t}\n\t\t\tif (!active) free--;\n\t\t\tnumBuf[end++] = name;\n\t\t}\n\t\tnumBuf.length = end;\n\t}\n\tconst numEnd = numBuf.length;"
-			},
-			{
-				"lead": "\tplanObjectDelta(dict.baseline.get(key), dict.lastNum.get(key), s, valueNodes, slot, numBuf, litBuf, remBuf);",
-				"ours": "\tplanObjectDelta(dict, key, s, valueNodes, slot, numBuf, litBuf, remBuf);"
-			},
-			{
-				"lead": "\tif (key === null) {\n\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, slot.state, valueNodes, slot, numBuf, litBuf, remBuf, capture);\n\t} else {\n\t\tplanDelta(dict, key, slot.state, valueNodes, slot, numBuf, litBuf, remBuf);\n\t}",
-				"ours": "\tplanObjectDelta(dict, key, slot.state, valueNodes, slot, numBuf, litBuf, remBuf, capture);"
-			},
-			{
-				"lead": "\t\t\t\t\t\t\tplanObjectDelta(dict.ackBaseline, dict.ackLastNum, s, 0, plan, numBuf, litBuf, remBuf, capture);",
-				"ours": "\t\t\t\t\t\t\tplanObjectDelta(dict, null, s, 0, plan, numBuf, litBuf, remBuf, capture);"
+				"lead": "\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tconst json = stringifyState('state', s === undefined ? null : s);\n\t\t\t\tif (typeof json !== 'string') return null;\n\t\t\t\tconst w = scratch ?? new ByteWriter(24 + json.length);\n\t\t\t\twriteAckHeader(w, ACK_SUB_JSON, data.id, t, idDelta, tDelta, dict);\n\t\t\t\tw.str(json);\n\t\t\t\tdict.lastAckId = data.id;\n\t\t\t\tdict.lastAckT = t;\n\t\t\t\treturn w.take();\n\t\t\t}\n\t\t\tcase 'remove': {\n\t\t\t\tif (!data || typeof data.key !== 'string') return null;\n\t\t\t\tconst w = scratch ?? new ByteWriter(16);\n\t\t\t\tw.u8(OP_REMOVE);\n\t\t\t\tdict.writeKey(w, data.key);\n\t\t\t\t// A departed entity leaves the delta chain: a re-appearing key is\n\t\t\t\t// first-sight again. Both ends clear from the same REMOVE frame.\n\t\t\t\tdict.baseline.delete(data.key);\n\t\t\t\tdict.slots.delete(data.key);\n\t\t\t\tdict.lastNum.delete(data.key);\n\t\t\t\treturn w.take();\n\t\t\t}\n",
+				"ours": "\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tconst json = stringifyState('state', s === undefined ? null : s, capture);\n\t\t\t\tif (typeof json !== 'string') return null;\n\t\t\t\tconst w = scratch ?? new ByteWriter(24 + json.length);\n\t\t\t\twriteAckHeader(w, ACK_SUB_JSON, id, t, dict);\n\t\t\t\tw.str(json);\n\t\t\t\tdict.lastAckId = id;\n\t\t\t\tdict.lastAckT = t;\n\t\t\t\treturn w.take();\n\t\t\t}\n\t\t\tcase 'remove': {\n\t\t\t\tconst key = data?.key;\n\t\t\t\tif (typeof key !== 'string') return null;\n\t\t\t\tconst w = scratch ?? new ByteWriter(16);\n\t\t\t\tw.u8(OP_REMOVE);\n\t\t\t\tdict.writeKey(w, key);\n\t\t\t\t// A departed entity leaves the delta chain: a re-appearing key is\n\t\t\t\t// first-sight again. Both ends clear from the same REMOVE frame.\n\t\t\t\tdict.baseline.delete(key);\n\t\t\t\tdict.slots.delete(key);\n\t\t\t\tdict.lastNum.delete(key);\n\t\t\t\treturn w.take();\n\t\t\t}\n"
 			}
 		]
 	},
@@ -773,16 +644,16 @@
 		"file": "src/plugins/smooth/server.d.ts",
 		"adaptations": [
 			{
-				"lead": "with zero JSON serialization;\n\t * returning",
-				"ours": "without JSON in the binary payload.\n\t * The transport can still prepare a JSON envelope for other subscribers.\n\t * Returning"
+				"lead": "\t * Optional raw binary state encoder (`state -> Uint8Array | null`).\n\t * Returning a non-empty `Uint8Array` (<= 1 MiB) emits `OP_STATE_BINARY` /\n\t * `ACK_SUB_BINARY` / `BATCH_SUB_BINARY` with zero JSON serialization;\n\t * returning `null` or `undefined` falls back to `OP_XY` / `OP_STATE_DELTA` /\n\t * `OP_STATE`.\n\t */\n",
+				"ours": "\t * Optional raw binary state encoder (`state -> Uint8Array | null`).\n\t * Returning a non-empty `Uint8Array` (<= 1 MiB) emits `OP_STATE_BINARY` /\n\t * `ACK_SUB_BINARY` / `BATCH_SUB_BINARY` without JSON in the binary payload.\n\t * The transport can still prepare a JSON envelope for other subscribers.\n\t * Returning `null` or `undefined` falls back to `OP_XY` / `OP_STATE_DELTA` /\n\t * `OP_STATE`.\n\t */\n"
 			},
 			{
-				"lead": "\t * dictionary state), letting `publishWire` / `publishWireBatch` skip the\n\t * per-connection stateful walk and fan out via a single native JSON publish.",
-				"ours": "\t * dictionary state)."
+				"lead": "\t * Pure O(1) pre-filter: returning `false` guarantees `encode(event, data, state)`\n\t * returns `null` for every connection state (regardless of `schemaVersion` or\n\t * dictionary state), letting `publishWire` / `publishWireBatch` skip the\n\t * per-connection stateful walk and fan out via a single native JSON publish.\n\t */\n\tcanEncode: (event: string, data: unknown) => boolean;\n",
+				"ours": "\t * Pure O(1) pre-filter: returning `false` guarantees `encode(event, data, state)`\n\t * returns `null` for every connection state (regardless of `schemaVersion` or\n\t * dictionary state).\n\t */\n\tcanEncode: (event: string, data: unknown) => boolean;\n"
 			},
 			{
-				"lead": "state), so a cell topic fans out natively to its subscribers.",
-				"ours": "state), so a cell topic shares its payload across subscribers."
+				"lead": " * Build the stateless cell-snapshot wire codec - the stateless twin of the smooth\n * codec used for spatial cell-topic interest. `shared: true` (no per-connection\n * state), so a cell topic fans out natively to its subscribers. Encodes an\n * interpolated entity snapshots or batches\n * so every subscriber's frame is byte-identical. `binary: false` returns null.\n",
+				"ours": " * Build the stateless cell-snapshot wire codec - the stateless twin of the smooth\n * codec used for spatial cell-topic interest. `shared: true` (no per-connection\n * state), so a cell topic shares its payload across subscribers. Encodes an\n * interpolated entity snapshots or batches\n * so every subscriber's frame is byte-identical. `binary: false` returns null.\n"
 			}
 		]
 	},
@@ -790,44 +661,40 @@
 		"file": "src/plugins/smooth/server.js",
 		"adaptations": [
 			{
-				"lead": "SMOOTH_TOPIC_PREFIX, SmoothEncodeDict, encodeSmooth }",
-				"ours": "SMOOTH_TOPIC_PREFIX, SmoothEncodeDict, encodeSmooth, encodeSmoothInto, canEncodeSmooth }"
+				"lead": " */\n\nimport { FRAME_ENCODER } from '../../runtime/wire.js';\nimport { createSharedRandom } from './random.js';\nimport {\n\tSMOOTH_CAPABILITY,\n\tSMOOTH_SCHEMA_VERSION,\n\n\n\tSMOOTH_TOPIC_PREFIX,\n\tSMOOTH_COMMAND_V2_CAP,\n",
+				"ours": " */\n\nimport { createSharedRandom } from './random.js';\nimport {\n\tSMOOTH_CAPABILITY,\n\tSMOOTH_SCHEMA_VERSION,\n\tSMOOTH_TOPIC_PREFIX,\n\tSMOOTH_COMMAND_V2_CAP,\n"
 			},
 			{
-				"lead": "\t/** @type {typeof encodeSmoothInto} */\n\tconst write = encodeBinary === null ? encodeSmoothInto\n\t\t: (event, data, state, scratch) => encodeSmoothInto(event, data, state, scratch, encodeBinary);\n",
-				"ours": ""
+				"lead": "\tconst scratchResult = { updates: scratchUpdates, acks: scratchAcks, events: scratchEvents, idle: true };\n\tlet draining = false;\n\n\t/**\n",
+				"ours": "\tconst scratchResult = { updates: scratchUpdates, acks: scratchAcks, events: scratchEvents, idle: true };\n\tlet draining = false;\n\tlet currentEntity = null;\n\tconst suspendedEntities = new Set();\n\n\t/**\n"
 			},
 			{
-				"lead": "\t\t[FRAME_ENCODER]: { encode, write },\n",
-				"ours": ""
+				"lead": "\t}\n\n\tconst rng = createSharedRandom();\n\tconst ctx = { firstTime: true, rng, key: null };\n\n",
+				"ours": "\t}\n\n\tlet rng = createSharedRandom();\n\tconst ctx = { firstTime: true, rng, key: null };\n\n"
 			},
 			{
-				"lead": "let draining = false;",
-				"ours": "let draining = false;\n\tlet currentEntity = null;\n\tconst suspendedEntities = new Set();"
+				"lead": "\t\t\tlet prevCurrentId;\n\t\t\tlet prevEventOrdinal;\n\t\t\tlet updates;\n\t\t\tlet acks;\n",
+				"ours": "\t\t\tlet prevCurrentId;\n\t\t\tlet prevEventOrdinal;\n\t\t\tlet prevRng;\n\t\t\tlet prevEntity;\n\t\t\tlet updates;\n\t\t\tlet acks;\n"
 			},
 			{
-				"lead": "const rng = createSharedRandom();",
-				"ours": "let rng = createSharedRandom();"
+				"lead": "\t\t\t\tprevCurrentId = currentId;\n\t\t\t\tprevEventOrdinal = eventOrdinal;\n\t\t\t\tupdates = [];\n\t\t\t\tacks = [];\n",
+				"ours": "\t\t\t\tprevCurrentId = currentId;\n\t\t\t\tprevEventOrdinal = eventOrdinal;\n\t\t\t\t// A nested drain may process other entities, but the caller still\n\t\t\t\t// owns its queue and the partially consumed command random stream.\n\t\t\t\tprevEntity = currentEntity;\n\t\t\t\tsuspendedEntities.add(prevEntity);\n\t\t\t\tprevRng = rng;\n\t\t\t\tctx.rng = rng = createSharedRandom();\n\t\t\t\tupdates = [];\n\t\t\t\tacks = [];\n"
 			},
 			{
-				"lead": "let prevEventOrdinal;",
-				"ours": "let prevEventOrdinal;\n\t\t\tlet prevRng;\n\t\t\tlet prevEntity;"
+				"lead": "\t\t\t\t\t\tcontinue;\n\t\t\t\t\t}\n\t\t\t\t\tconst key = e.key;\n\t\t\t\t\t// Attribution for this entity's applications (client-commanded and\n",
+				"ours": "\t\t\t\t\t\tcontinue;\n\t\t\t\t\t}\n\t\t\t\t\tif (reentrant && suspendedEntities.has(e)) continue;\n\t\t\t\t\tcurrentEntity = e;\n\t\t\t\t\tconst key = e.key;\n\t\t\t\t\t// Attribution for this entity's applications (client-commanded and\n"
 			},
 			{
-				"lead": "prevEventOrdinal = eventOrdinal;",
-				"ours": "prevEventOrdinal = eventOrdinal;\n\t\t\t\t// A nested drain may process other entities, but the caller still\n\t\t\t\t// owns its queue and the partially consumed command random stream.\n\t\t\t\tprevEntity = currentEntity;\n\t\t\t\tsuspendedEntities.add(prevEntity);\n\t\t\t\tprevRng = rng;\n\t\t\t\tctx.rng = rng = createSharedRandom();"
+				"lead": "\t\t\t} finally {\n\t\t\t\tif (reentrant) {\n\t\t\t\t\teventSink = /** @type {any[]} */ (prevEventSink);\n\t\t\t\t\tctx.key = /** @type {string | null} */ (prevCtxKey);\n",
+				"ours": "\t\t\t} finally {\n\t\t\t\tif (reentrant) {\n\t\t\t\t\tsuspendedEntities.delete(prevEntity);\n\t\t\t\t\tcurrentEntity = prevEntity;\n\t\t\t\t\tctx.rng = rng = /** @type {ReturnType<typeof createSharedRandom>} */ (prevRng);\n\t\t\t\t\teventSink = /** @type {any[]} */ (prevEventSink);\n\t\t\t\t\tctx.key = /** @type {string | null} */ (prevCtxKey);\n"
 			},
 			{
-				"lead": "const key = e.key;\n\t\t\t\t\t// Attribution",
-				"ours": "if (reentrant && suspendedEntities.has(e)) continue;\n\t\t\t\t\tcurrentEntity = e;\n\t\t\t\t\tconst key = e.key;\n\t\t\t\t\t// Attribution"
+				"lead": "\t\t\t\t\t}\n\t\t\t\t\tctx.key = null;\n\t\t\t\t\tdraining = false;\n\t\t\t\t}\n",
+				"ours": "\t\t\t\t\t}\n\t\t\t\t\tctx.key = null;\n\t\t\t\t\tcurrentEntity = null;\n\t\t\t\t\tdraining = false;\n\t\t\t\t}\n"
 			},
 			{
-				"lead": "eventSink = /** @type {any[]} */ (prevEventSink);",
-				"ours": "suspendedEntities.delete(prevEntity);\n\t\t\t\t\tcurrentEntity = prevEntity;\n\t\t\t\t\tctx.rng = rng = /** @type {ReturnType<typeof createSharedRandom>} */ (prevRng);\n\t\t\t\t\teventSink = /** @type {any[]} */ (prevEventSink);"
-			},
-			{
-				"lead": "ctx.key = null;\n\t\t\t\t\tdraining = false;",
-				"ours": "ctx.key = null;\n\t\t\t\t\tcurrentEntity = null;\n\t\t\t\t\tdraining = false;"
+				"lead": "\tconst encode = encodeBinary === null ? encodeSmooth\n\t\t: (event, data, state) => encodeSmoothInto(event, data, state, undefined, encodeBinary);\n\t/** @type {typeof encodeSmoothInto} */\n\tconst write = encodeBinary === null ? encodeSmoothInto\n\t\t: (event, data, state, scratch) => encodeSmoothInto(event, data, state, scratch, encodeBinary);\n\treturn {\n\t\tcapability,\n\t\tschemaVersion: SMOOTH_SCHEMA_VERSION,\n\t\tcanEncode: canEncodeSmooth,\n\t\t[FRAME_ENCODER]: { encode, write },\n\t\tencode,\n\t\tstate: {\n",
+				"ours": "\tconst encode = encodeBinary === null ? encodeSmooth\n\t\t: (event, data, state) => encodeSmoothInto(event, data, state, undefined, encodeBinary);\n\treturn {\n\t\tcapability,\n\t\tschemaVersion: SMOOTH_SCHEMA_VERSION,\n\t\tcanEncode: canEncodeSmooth,\n\t\tencode,\n\t\tstate: {\n"
 			}
 		]
 	},
@@ -5343,7 +5210,13 @@
 		"file": "bench/micro-cursor-roster.mjs"
 	},
 	{
-		"file": "test/smooth-drain-types.test.js"
+		"file": "test/smooth-drain-types.test.js",
+		"adaptations": [
+			{
+				"lead": "\ttype SmoothEvictReason\n} from '../src/plugins/smooth/server.js';\nimport { createMetricProfile, METRIC_SOURCE_GROUPS, type MetricSource } from '../src/observability.js';\nconst source: MetricSource = 'smooth';\nconst signals = METRIC_SOURCE_GROUPS.smooth;\ncreateMetricProfile({ sources: [source] });\ntype State = { x: number };\nconst evictionFlag: true = features.evictionStats;\n",
+				"ours": "\ttype SmoothEvictReason\n} from '../src/plugins/smooth/server.js';\ntype State = { x: number };\nconst evictionFlag: true = features.evictionStats;\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/delivery-authorization.js"
@@ -6536,5 +6409,8 @@
 	},
 	{
 		"file": "src/websocket-option-keys.js"
+	},
+	{
+		"file": "test/smooth-command-v2.test.js"
 	}
 ]

@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [Smooth command bundling](docs/plugins.md#smooth-command-bundling) sends multiple inputs on a single binary binding. The server checks socket ownership, ignores repeated command IDs and routes center changes and actions separately.
+
 - Smooth channels support `mode: 'pull'` with `sample()` and `forEachRemote()`
   for renderers that drive their own frame loop.
 - Smooth authorities offer a reusable tick view with `drain({ reuse: true })`.

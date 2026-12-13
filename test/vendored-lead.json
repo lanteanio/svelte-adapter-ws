@@ -41,8 +41,8 @@
 		"test/fixture/src/hooks.ws.setup-failure.js": "4aca50aab470f8a6718863da2339bb19992a4d90",
 		"test/vite-config-fallback.test.js": "45ba6f1",
 		"test/lifecycle-readiness.test.js": "dac1eef",
-		"src/plugins/smooth/client.js": "f295dbc2",
-		"src/plugins/smooth/client.d.ts": "2fbfc56a",
+		"src/plugins/smooth/client.js": "c1b49347",
+		"src/plugins/smooth/client.d.ts": "c1b49347",
 		"src/plugins/smooth/predict.js": "54be98a1",
 		"test/integration/smooth-sync.mjs": "06579e5e",
 		"test/smooth-channel.test.js": "06579e5e",
@@ -223,12 +223,12 @@
 		"test/resume-authorization-open-real.test.js": "99632ae",
 		"test/resume-authorization-real.test.js": "99632ae",
 		"test/resume-authorization.test.js": "d3b896cb",
-		"src/plugins/smooth/server.js": "0671ef89",
-		"src/plugins/smooth/server.d.ts": "58b5fde8ecd9",
+		"src/plugins/smooth/server.js": "c1b49347",
+		"src/plugins/smooth/server.d.ts": "c1b49347",
 		"test/smooth-decline-fanout.test.js": "4d5f5644",
 		"test/smooth-authority-perf.test.js": "06579e5e",
 		"test/smooth-authority.test.js": "58b5fde8ecd9",
-		"test/smooth-drain-types.test.js": "0de56868a1fe",
+		"test/smooth-drain-types.test.js": "c1b49347",
 		"test/host-header-real.test.js": "a880b556",
 		"test/vite-origin-parity.test.js": "9ce89180",
 		"test/helpers/vite-env-prefix-runner.js": "a880b556",
@@ -312,7 +312,7 @@
 		"test/client-bundles.test.js": "3df55988372c",
 		"src/runtime/wire-value.js": "8d26c40e",
 		"src/runtime/keydict.js": "aeb8270a",
-		"src/plugins/smooth/codec.js": "9c4aba23",
+		"src/plugins/smooth/codec.js": "c1b49347",
 		"test/smooth-codec.test.js": "f919670f",
 		"test/wire-value.test.js": "8d26c40e",
 		"test/wire-codec.test.js": "7ceb53c7",
@@ -534,7 +534,8 @@
 		"test/testing-startup-options.test.js": "a9d2db31",
 		"src/safe-url.js": "c1b49347",
 		"src/safe-url.d.ts": "c1b49347",
-		"test/safe-url.test.js": "c1b49347"
+		"test/safe-url.test.js": "c1b49347",
+		"test/smooth-command-v2.test.js": "c1b49347"
 	},
 	"fileSections": {
 		"src/runtime/utils/hook-boundary.js": {
@@ -622,27 +623,6 @@
 				[702, 704, 700, 702]
 			]
 		},
-		"src/plugins/smooth/codec.js": {
-			"rev": "8d26c40e",
-			"ranges": [
-				[1, 127, 1, 133],
-				[215, 931, 670, 2259]
-			]
-		},
-		"src/plugins/smooth/client.d.ts": {
-			"rev": "06579e5e",
-			"ranges": [
-				[1, 289, 1, 411]
-			]
-		},
-		"src/plugins/smooth/client.js": {
-			"rev": "8d26c40e",
-			"ranges": [
-				[1, 53, 1, 56],
-				[54, 63, 78, 93],
-				[64, 1023, 108, 1370]
-			]
-		},
 		"test/smooth-decline-fanout.test.js": {
 			"rev": "06579e5e",
 			"ranges": [
@@ -650,32 +630,6 @@
 				[169, 171, 168, 169],
 				[178, 180, 177, 178],
 				[215, 286, 214, 215]
-			]
-		},
-		"test/smooth-drain-types.test.js": {
-			"rev": "06579e5e",
-			"ranges": [
-				[46, 46, 50, 58]
-			]
-		},
-		"src/plugins/smooth/server.d.ts": {
-			"rev": "06579e5e",
-			"ranges": [
-				[142, 142, 142, 150],
-				[211, 217, 225, 239],
-				[245, 271, 267, 352],
-				[307, 307, 640, 643],
-				[326, 361, 662, 763]
-			]
-		},
-		"src/plugins/smooth/server.js": {
-			"rev": "06579e5e",
-			"ranges": [
-				[63, 66, 78, 109],
-				[70, 71, 114, 144],
-				[80, 85, 185, 228],
-				[248, 251, 393, 396],
-				[496, 975, 670, 1176]
 			]
 		},
 		"src/runtime/wire.js": {
