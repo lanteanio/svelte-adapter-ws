@@ -302,9 +302,12 @@ sends. Choose `absolute: true` until the peer confirms the base. See
 
 ## Binary delivery and egress
 
-For binary egress accounting, `binaryFrameChargeBytes(length, seq)` includes
-the full header. Pass `true` as its third argument only when the receiving
-peer negotiated `wire.noseq:1` and the frame omits its zero sequence.
+For binary egress accounting, pass the shared topic ID as the fourth argument
+to `binaryFrameChargeBytes(length, seq, noSeq, topicId)`. Set `noSeq` only if
+the peer negotiated `wire.noseq:1` and the frame omits a zero sequence.
+The server also charges generation bytes on numbered frames. The topic
+publish rate counts each message once, using JSON UTF-16 code units when
+serialized and binary frame bytes when the publisher skips JSON.
 Wrap `batch` and `publishBatched` separately to intercept those calls.
 Replacing `platform.publish` alone only intercepts direct calls.
 
@@ -312,6 +315,11 @@ Set `wire.schemaVersion` and any per-connection override to an integer from
 0 to 127. Bit 7 is reserved for negotiated framing. An invalid version selects
 JSON delivery on the server and makes `binding.send()` return `false` on
 client ingress.
+
+A shared topic keeps the capability it announced to subscribers. Publishing
+with a different shared capability sends JSON to everyone on that topic.
+When only binary readers subscribe, the first shared publish can skip JSON
+as soon as their topic ID announcements succeed.
 
 Use JSON-compatible data even for binary codecs. A stateless publish can
 skip JSON when all readers accept binary, but the same value may need JSON

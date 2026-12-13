@@ -1198,8 +1198,8 @@ export const publishRateListeners = new Set();
 
 /**
  * Per-topic publish counters for runaway-publisher detection (sampled + reset
- * each pressure tick). `m`/`b` keep their original meanings (publish calls and
- * envelope UTF-16 length); `d` is the additive egress deliveries dimension
+ * each pressure tick). `m` counts messages and `b` their serialized size
+ * (JSON code units, or frame bytes for skipped JSON). `d` counts deliveries
  * (recipients times messages, exclusions deducted), charged by the egress
  * charge point where that lane is armed.
  * @type {Map<string, { m: number, b: number, d: number }>}

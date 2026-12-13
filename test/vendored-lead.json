@@ -297,8 +297,8 @@
 		"test/fixture/src/routes/runtime-metrics/+server.js": "5937a8e0dd44",
 		"test/runtime-metrics-real.test.js": "58b5fde8ecd9",
 		"src/egress.js": "7ceb53c7",
-		"src/egress.d.ts": "7ceb53c7",
-		"src/runtime/utils/egress-account.js": "7ceb53c7",
+		"src/egress.d.ts": "c1b49347",
+		"src/runtime/utils/egress-account.js": "c1b49347",
 		"src/runtime/utils/publish-options.js": "60e17ddb",
 		"test/platform-arguments-real.test.js": "60e17ddb",
 		"test/vite-option-warnings.test.js": "60e17ddb",
@@ -307,7 +307,7 @@
 		"test/egress-ceilings.test.js": "7ceb53c7",
 		"test/fixture/src/hooks.ws.egress.js": "3df55988372c",
 		"test/relay-marker-authority.test.js": "3df55988372c",
-		"src/runtime/handler/egress-budget.js": "3df55988372c",
+		"src/runtime/handler/egress-budget.js": "c1b49347",
 		"src/runtime/sim-cluster.js": "7ceb53c7",
 		"src/runtime/handler/liveness.js": "7ceb53c7",
 		"test/client-bundles.test.js": "3df55988372c",
@@ -419,14 +419,14 @@
 		"test/pressure-sampler-emfile.test.js": "3319615c07",
 		"test/topic-registry-warning.test.js": "3319615c07",
 		"src/runtime/replay-generation.js": "e87ed1d6",
-		"test/egress-account.test.js": "7ceb53c7",
+		"test/egress-account.test.js": "c1b49347",
 		"test/wire-noseq-negotiation.test.js": "7ceb53c7",
 		"src/runtime/utils/option-values.js": "c35bb743",
 		"src/runtime/utils/pressure.js": "734db15d",
 		"test/publish-rate-for-real.test.js": "734db15d",
 		"test/fixture/src/platform-contract-hooks.js": "734db15d",
 		"test/wire-stateful-lazy-envelope.test.js": "81686e58",
-		"test/stateless-lazy-envelope-real.test.js": "81686e58",
+		"test/stateless-lazy-envelope-real.test.js": "c1b49347",
 		"test/shared-fanout-real.test.js": "fdc54aca",
 		"test/relay-codec-failure-real.test.js": "779fca70",
 		"test/fixture/src/hooks.ws.relay-codec-failure.js": "779fca70",
@@ -655,12 +655,6 @@
 			"rev": "8d26c40e",
 			"ranges": [
 				[131, 210, 227, 251]
-			]
-		},
-		"test/stateless-lazy-envelope-real.test.js": {
-			"rev": "8d26c40e",
-			"ranges": [
-				[113, 173, 160, 220]
 			]
 		},
 		"test/fixture/svelte.config.js": {

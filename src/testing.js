@@ -38,7 +38,7 @@ import { buildBinaryGenerationFrame, isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SE
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './runtime/handler/relay-wire-encoding.js';
 import { batchEnvelopeFor } from './runtime/handler/batch-envelope.js';
 import { admitSharedTopic } from './runtime/handler/shared-topic-admission.js';
-import { sharedTopicAvailable, createSharedTopicsFullReporter, createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
+import { MAX_SHARED_TOPICS, sharedTopicAvailable, createSharedTopicsFullReporter, createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
@@ -1973,6 +1973,26 @@ export async function createTestServer(input = {}) {
 	function createSharedTopicEntryT(topic, capability) {
 		return { capability, ...cohortTopicsT(topic) };
 	}
+	function promoteSharedTopicT(topic, capability) {
+		const entry = createSharedTopicEntryT(topic, capability);
+		sharedTopicsT.set(topic, entry);
+		for (const ws of wsConnections) {
+			let ud;
+			try { ud = ws.getUserData(); } catch { continue; }
+			const subs = ud[WS_SUBSCRIPTIONS];
+			if (!subs || !subs.has(topic)) continue;
+			joinCohortT(ws, ud, topic, entry);
+		}
+		return entry;
+	}
+
+	function prepareSharedTopicT(topic, capability, mayPromote = true) {
+		const entry = sharedTopicsT.get(topic);
+		if (entry !== undefined || sharedTopicsT.size >= MAX_SHARED_TOPICS || !mayPromote) return entry;
+		if (app.numSubscribers(topic) === 0 || !sharedTopicAvailable(sharedTopicsT, topic, app, sharedWireIds.cohortRefs)) return undefined;
+		return promoteSharedTopicT(topic, capability);
+	}
+
 	function resolveSharedTopicOnSubscribeT(topic) {
 		let entry = sharedTopicsT.get(topic);
 		if (entry !== undefined) return entry;
@@ -2690,7 +2710,7 @@ export async function createTestServer(input = {}) {
 				const lazy = prepared ? capturedBody === null
 					: capturedBody == null && !relayed && resumeBuffersT.size === 0 && capable &&
 						(wire.state ? isRelay && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size
-							: binaryOnly(wire, payload, wire.shared && !excludeWs, topic, sharedTopicsT, jsonSubscribersT, wsConnections, capCountsT, hasPoisonedWireCapT));
+							: binaryOnly(wire, payload, wire.shared && !excludeWs, topic, prepareSharedTopicT, jsonSubscribersT, wsConnections, capCountsT, hasPoisonedWireCapT));
 				const body = lazy ? null : capturedBody ?? (prefix + envelopeData(data));
 				const requestedEpoch = resolvePublishEpoch(options?.epoch);
 				// The coercion stays on the READ side, as production: it decides the
@@ -2831,7 +2851,7 @@ export async function createTestServer(input = {}) {
 				}
 				// Stateless codec: encode once, send many.
 				const cohortFallback = wire.shared && excludeWs === null && payload != null &&
-					!admitSharedTopic(sharedTopicsT, topic, app, sharedWireIds.cohortRefs, reportSharedTopicsFullT);
+					!admitSharedTopic(sharedTopicsT, topic, app, sharedWireIds.cohortRefs, reportSharedTopicsFullT, wire.capability);
 				if (cohortFallback) {
 					payload = null;
 					if (env === null && (env = fallback(app.numSubscribers(topic))) === null) {
@@ -2868,32 +2888,21 @@ export async function createTestServer(input = {}) {
 				// app.publish calls - the 0x03 frame to `topic\0bin`, the envelope to
 				// `topic\0json`. excludeWs falls through to the per-subscriber walk below.
 				if (wire.shared && excludeWs === null) {
-					let entry = sharedTopicsT.get(topic);
-					if (!entry) {
-						entry = createSharedTopicEntryT(topic, wire.capability);
-						for (const ws of wsConnections) {
-							let ud;
-							try { ud = ws.getUserData(); } catch { continue; }
-							const subs = ud[WS_SUBSCRIPTIONS];
-							if (!subs || !subs.has(topic)) continue;
-							joinCohortT(ws, ud, topic, entry);
-						}
-						sharedTopicsT.set(topic, entry);
-					}
+					const entry = sharedTopicsT.get(topic) ?? promoteSharedTopicT(topic, wire.capability);
 					const { bin, json } = entry;
 					if (env === null) {
 						const readers = jsonSubscribersT(topic);
 						if (readers) env = fallback(readers);
 					}
+					const id = sharedWireIds.get(topic);
 					const cohortNoSeq = seqOnWire === 0 && capCountsT.count(WIRE_NO_SEQ_CAP) >= wsConnections.size;
 					// Cohort split charge, as production: the binary cohort pays its
 					// 0x03 frame, the JSON cohort its envelope.
 					if (!isRelay) {
 						chargeEgressT(topic, egressTenant, 1, recipients,
-							binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq) * app.numSubscribers(bin) +
+							binaryFrameChargeBytes(payload.length, seqOnWire, cohortNoSeq, id, epoch) * app.numSubscribers(bin) +
 							(env === null ? 0 : chargeableBytes(env, jsonSubscribersT(topic))));
 					}
-					const id = sharedWireIds.get(topic);
 					const frame = id === undefined ? null
 						: epoch !== null && seqOnWire > 0
 							? buildBinaryGenerationFrame(version, id, seqOnWire, epoch, payload)
@@ -2923,7 +2932,7 @@ export async function createTestServer(input = {}) {
 				// and every recipient gets the envelope.
 				if (!isRelay) {
 					const wireBytes = env === null || capCountsT.has(wire.capability)
-						? binaryFrameChargeBytes(payload.length, seqOnWire, seqOnWire === 0 && capCountsT.count(WIRE_NO_SEQ_CAP) >= wsConnections.size) * recipients
+						? binaryFrameChargeBytes(payload.length, seqOnWire, seqOnWire === 0 && capCountsT.count(WIRE_NO_SEQ_CAP) >= wsConnections.size, undefined, epoch) * recipients
 						: chargeableBytes(env, recipients);
 					chargeEgressT(topic, egressTenant, 1, recipients, wireBytes);
 				}
@@ -2988,6 +2997,7 @@ export async function createTestServer(input = {}) {
 				if (!wire || !wire.state) {
 					const statelessDatas = new Array(count);
 					const statelessExcludes = new Array(count);
+				let mayPromote = true;
 					// Per-entry seqs validated before the first publish fans out,
 					// as production does: whole batch or nothing.
 					let statelessSeqs = null;
@@ -2996,6 +3006,7 @@ export async function createTestServer(input = {}) {
 						const entry = entries[i];
 						statelessDatas[i] = entry.data;
 						statelessExcludes[i] = entry.excludeWs;
+					if (statelessExcludes[i]) mayPromote = false;
 						// Same resolver as the stateful lane above and as production:
 						// one table, so the two lanes of this harness cannot answer
 						// a call differently from each other either.
@@ -3049,7 +3060,7 @@ export async function createTestServer(input = {}) {
 						const encoded = wire != null && isWireVersion(version) && (capCountsT.has(wire.capability) || excluded != null);
 						const payload = encoded ? encodeStatelessWirePayload(wire, event, statelessDatas[i]) : undefined;
 						const skip = canSkip && encoded && binaryOnly(wire, payload, wire.shared && !excluded,
-							topic, sharedTopicsT, jsonSubscribersT, wsConnections, capCountsT, hasPoisonedWireCapT);
+							topic, prepareSharedTopicT, jsonSubscribersT, wsConnections, capCountsT, hasPoisonedWireCapT, mayPromote);
 						prepared[i] = {
 							body: skip ? null : bodies ? bodies[i] : prefix + envelopeData(statelessDatas[i]),
 							encoded, version,

@@ -3,9 +3,9 @@ import { WIRE_NO_SEQ_CAP, WIRE_FLAG_NO_SEQ, buildBinaryFrame, buildBinaryGenerat
 
 // The caller has validated the prefix, admission and sequence authority.
 // A null body is a decision, not an invitation to serialize after stamping.
-export function binaryOnly(wire, payload, shared, topic, promoted, jsonReaders, connections, counts, poisoned) {
+export function binaryOnly(wire, payload, shared, topic, prepare, jsonReaders, connections, counts, poisoned, mayPromote = true) {
 	if (payload == null || !counts.has(wire.capability)) return false;
-	if (shared) return promoted.get(topic)?.capability === wire.capability && jsonReaders(topic) === 0;
+	if (shared) return prepare(topic, wire.capability, mayPromote)?.capability === wire.capability && jsonReaders(topic) === 0;
 	return connections.size > 0 && !poisoned(wire.capability) && counts.count(wire.capability) >= connections.size;
 }
 

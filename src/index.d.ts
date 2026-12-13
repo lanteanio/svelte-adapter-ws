@@ -65,6 +65,8 @@ interface PressureThresholds {
 	subscriberRatio?: number | false;
 	sampleIntervalMs?: number;
 	topicPublishRatePerSec?: number | false;
+	/** Count each publish once. Use JSON UTF-16 code units when serialized,
+	 * otherwise binary frame bytes including the shared topic id when known. */
 	topicPublishBytesPerSec?: number | false;
 	psiCpuSome?: number | false;
 	psiMemoryFull?: number | false;
@@ -1083,9 +1085,9 @@ export interface TopicPublishRate {
 	topic: string;
 	messagesPerSec: number;
 	/**
-	 * Envelope size per second in UTF-16 code units (equal to bytes for
-	 * ASCII envelopes) - the unit `topicPublishBytesPerSec` is compared
-	 * against.
+	 * Serialized size per second, counted once per publish. Uses JSON
+	 * UTF-16 code units when available, otherwise binary frame bytes,
+	 * as described by `topicPublishBytesPerSec`.
 	 */
 	bytesPerSec: number;
 	/**
@@ -1343,8 +1345,10 @@ export interface Platform {
 	 * these holds when it is made: the codec has no `state` and `encode`
 	 * returned bytes for this value; nothing relays the frame to other workers
 	 * or holds it for a resuming client; and the topic is a `shared` topic
-	 * already promoted with no JSON-reading subscriber, or every connection
-	 * advertises the capability and none has been degraded to JSON. A stateful
+	 * promoted with no JSON-reading subscriber, or every connection
+	 * advertises the capability and none has been degraded to JSON. On the first
+	 * shared publish, cohort announcements run before this check unless the
+	 * registry is full or the batch excludes individual sockets. A stateful
 	 * codec always needs it, because any connection's `encode` may return
 	 * `null` once the walk runs. So the same value can go out as binary while
 	 * every reader decodes it and refuse once a JSON reader is present; convert

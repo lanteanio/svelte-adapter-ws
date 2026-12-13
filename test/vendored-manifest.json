@@ -1012,13 +1012,7 @@
 		]
 	},
 	{
-		"file": "src/runtime/handler/egress-budget.js",
-		"adaptations": [
-			{
-				"lead": "\t} else {\n\t\tassert(typeof s.m === 'number' && typeof s.b === 'number' && typeof s.d === 'number', 'topic.stats-shape', {\n\t\t\tmessagesType: typeof s.m,\n\t\t\tbytesType: typeof s.b,\n\t\t\tdeliveriesType: typeof s.d\n\t\t});\n\t}\n",
-				"ours": "\t} else if (typeof s.m !== 'number' || typeof s.b !== 'number' || typeof s.d !== 'number') {\n\t\tassert(false, 'topic.stats-shape', {\n\t\t\tmessagesType: typeof s.m,\n\t\t\tbytesType: typeof s.b,\n\t\t\tdeliveriesType: typeof s.d\n\t\t});\n\t}\n"
-			}
-		]
+		"file": "src/runtime/handler/egress-budget.js"
 	},
 	{
 		"file": "src/runtime/handler/envelope-cache.js"

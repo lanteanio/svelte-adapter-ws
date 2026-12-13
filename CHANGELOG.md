@@ -76,6 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each key without serializing every overwrite. A serializer that continually
   replaces its own key is dropped and reported after eight replacements.
 
+- The first shared binary publish and its batch counterpart skip redundant
+  JSON serialization. A different codec capability on a promoted topic
+  falls back to JSON. Egress charges include wide topic IDs and generations.
+
 - Clients can opt into three retries after temporary subscription hook failures
   with `retryDenied: ['INTERNAL_ERROR']`. Permission denials remain final.
   The retry queue stays bounded when subscription leases fill it.

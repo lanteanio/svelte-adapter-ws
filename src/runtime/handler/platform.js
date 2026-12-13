@@ -57,7 +57,7 @@ import { createSharedTopicEntry, registerSharedCodecPrefixes, matchSharedTopicPr
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './relay-wire-encoding.js';
 import { batchEnvelopeFor } from './batch-envelope.js';
 import { admitSharedTopic } from './shared-topic-admission.js';
-import { sharedCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
+import { MAX_SHARED_TOPICS, sharedCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
 import { seqBound } from './seq-bound.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, hasPoisonedWireCap } from './wire-state.js';
@@ -81,6 +81,29 @@ const RELAY_RECEIVE = Symbol('adapter-ws.relay-receive');
 const relayEncoding = createRelayWireEncoding(wsConnections, wireStatePoisoned);
 const jsonSubscribers = (topic) => numSubscribers(topic + '\0json');
 const sharedSubscribers = { numSubscribers };
+
+function promoteSharedTopic(topic, capability) {
+	const entry = createSharedTopicEntry(topic, capability);
+	sharedTopics.set(topic, entry);
+	for (const rawWs of subscribersOf(topic) ?? []) {
+		if (rawWs.readyState !== OPEN) continue;
+		const ws = wsWrappers.get(rawWs);
+		if (!ws) continue;
+		let ud;
+		try { ud = ws.getUserData(); } catch { continue; }
+		const subs = ud[WS_SUBSCRIPTIONS];
+		if (!subs || !subs.has(topic)) continue;
+		joinSharedCohort(ws, ud, topic, entry);
+	}
+	return entry;
+}
+
+function prepareSharedTopic(topic, capability, mayPromote = true) {
+	const entry = sharedTopics.get(topic);
+	if (entry !== undefined || sharedTopics.size >= MAX_SHARED_TOPICS || !mayPromote) return entry;
+	if (sharedSubscribers.numSubscribers(topic) === 0 || !sharedTopicAvailable(sharedTopics, topic, sharedSubscribers, sharedCohortRefs)) return undefined;
+	return promoteSharedTopic(topic, capability);
+}
 
 // An earlier uncohorted subscriber must still get first-publish migration.
 export function resolveSharedTopicOnSubscribe(topic) {
@@ -750,7 +773,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	const lazy = prepared ? capturedBody === null
 		: capturedBody == null && !relayed && resumeBuffers.size === 0 && capable &&
 			(wire.state ? isRelay && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size
-				: binaryOnly(wire, payload, wire.shared && !excludeWs, topic, sharedTopics, jsonSubscribers, wsConnections, capCounts, hasPoisonedWireCap));
+				: binaryOnly(wire, payload, wire.shared && !excludeWs, topic, prepareSharedTopic, jsonSubscribers, wsConnections, capCounts, hasPoisonedWireCap));
 	const body = lazy ? null : capturedBody ?? (prefix + envelopeData(data));
 	const requestedEpoch = resolvePublishEpoch(options?.epoch);
 	// A relayed frame carries the origin worker's stamp verbatim: the
@@ -832,7 +855,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	}
 	if (!wire.state) {
 		const cohortFallback = wire.shared && excludeWs === null && payload != null &&
-			!admitSharedTopic(sharedTopics, topic, sharedSubscribers, sharedCohortRefs, reportSharedTopicsFull);
+			!admitSharedTopic(sharedTopics, topic, sharedSubscribers, sharedCohortRefs, reportSharedTopicsFull, wire.capability);
 		if (cohortFallback) {
 			payload = null;
 			if (envelope === null && (envelope = fallback(numSubscribers(topic))) === null) {
@@ -857,39 +880,28 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 			// current subscribers (a one-time walk, paid once per topic), then
 			// marks the topic shared so a later joiner is cohorted at
 			// subscribe time instead.
-			let entry = sharedTopics.get(topic);
-			if (!entry) {
-				entry = createSharedTopicEntry(topic, wire.capability);
-				for (const ws of wsConnections) {
-					let ud;
-					try { ud = /** @type {any} */ (ws).getUserData(); } catch { continue; }
-					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || !subs.has(topic)) continue;
-					joinSharedCohort(ws, ud, topic, entry);
-				}
-				sharedTopics.set(topic, entry);
-			}
+			const entry = sharedTopics.get(topic) ?? promoteSharedTopic(topic, wire.capability);
 			const { bin, json } = entry;
 			if (envelope === null) {
 				const readers = jsonSubscribers(topic);
 				if (readers) envelope = fallback(readers);
 			}
+			const id = getSharedWireId(topic);
 			const cohortNoSeq = (seq ?? 0) === 0 && capCounts.count(WIRE_NO_SEQ_CAP) >= wsConnections.size;
 			// The one egress charge for this logical publish, split by
-			// cohort: the binary cohort is charged its 0x03 frame, everyone
+			// cohort: the binary cohort is charged its frame, everyone
 			// else the envelope. The binary-cohort size is the shared wire-id
 			// refcount (one reference per cohorted socket), so the split is
 			// exact without a walk.
 			if (!isRelay) {
 				const binCount = Math.min(sharedWireIdRefs(topic), recipients);
-				const frameBytes = binaryFrameChargeBytes(payload.length, seq ?? 0, cohortNoSeq);
+				const frameBytes = binaryFrameChargeBytes(payload.length, seq ?? 0, cohortNoSeq, id, epoch);
 				chargePublishEgress(topic, egressTenant, 1, recipients, envelope?.length ?? frameBytes,
 					frameBytes * binCount + (envelope === null ? 0 : chargeableBytes(envelope, recipients - binCount)));
 			}
 			// The binary cohort exists only if a capable client joined it (its
 			// announce succeeded); otherwise this shared topic currently has
 			// only JSON subscribers and skips the binary fan-out entirely.
-			const id = getSharedWireId(topic);
 			// ONE OUTCOME PER COHORT FAN-OUT, so a publish that reaches this
 			// split reports one for each cohort it publishes to. The two
 			// fan-outs below are not symmetric about that: the binary one runs
@@ -941,7 +953,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 		// charge O(1)); a declined frame delivers the envelope everywhere.
 		if (!isRelay) {
 			const frameBytes = payload != null
-				? binaryFrameChargeBytes(payload.length, seq ?? 0, (seq ?? 0) === 0 && capCounts.count(WIRE_NO_SEQ_CAP) >= wsConnections.size)
+				? binaryFrameChargeBytes(payload.length, seq ?? 0, (seq ?? 0) === 0 && capCounts.count(WIRE_NO_SEQ_CAP) >= wsConnections.size, 1, epoch)
 				: 0;
 			const wireBytes = payload != null ? frameBytes * recipients : chargeableBytes(envelope, recipients);
 			chargePublishEgress(topic, egressTenant, 1, recipients, envelope?.length ?? frameBytes, wireBytes);
@@ -1940,12 +1952,14 @@ export const platform = {
 				// entries already delivered for a batch that never went out whole.
 				const datas = new Array(count);
 				const excludes = new Array(count);
+			let mayPromote = true;
 				let entrySeqs = null;
 				let sawExplicitEntrySeq = false;
 				for (let i = 0; i < count; i++) {
 					const entry = entries[i];
 					datas[i] = entry.data;
 					excludes[i] = entry.excludeWs;
+				if (excludes[i]) mayPromote = false;
 					// The entry lane speaks the same table as the options lane -
 					// resolveEntrySeq is the ONE spelling of it for every surface:
 					// number and bigint are the explicit authority, true is the
@@ -2011,7 +2025,7 @@ export const platform = {
 					const encoded = wire != null && isWireVersion(version) && (capCounts.has(wire.capability) || excluded != null);
 					const payload = encoded ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
 					const skip = canSkip && encoded && binaryOnly(wire, payload, wire.shared && !excluded,
-						topic, sharedTopics, jsonSubscribers, wsConnections, capCounts, hasPoisonedWireCap);
+						topic, prepareSharedTopic, jsonSubscribers, wsConnections, capCounts, hasPoisonedWireCap, mayPromote);
 					prepared[i] = {
 						body: skip ? null : bodies ? bodies[i] : prefix + envelopeData(datas[i]),
 						encoded, version,
