@@ -2,7 +2,7 @@ import { isMainThread, parentPort, threadId, workerData as threadWorkerData } fr
 import { createCursor } from 'svelte-adapter-ws/plugins/cursor';
 import { markSideEffectHooks, trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-ws/subscriptions';
 import { checkGameSerialization } from './lib/server/game-serialization-check.js';
-import { coalescedBadValue, coalescedNameProbe, coalescedReentrantProbe } from './coalesced-probe.js';
+import { coalescedBadValue, coalescedNameProbe, coalescedOverwriteProbe, coalescedReentrantCalls, coalescedReentrantProbe } from './coalesced-probe.js';
 import { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-fallback-probe.js';
 
 const cursors = createCursor({
@@ -247,6 +247,8 @@ export function message(ws, ctx) {
 		return;
 	}
 	if (msg.type === 'coalesce-reentrant-probe') { coalescedReentrantProbe(ws, platform, msg); return; }
+	if (msg.type === 'coalesce-reentrant-calls') { coalescedReentrantCalls(ws, platform); return; }
+	if (msg.type === 'coalesce-overwrite-probe') { coalescedOverwriteProbe(ws, platform, msg); return; }
 	if (msg.type === 'fill-buffer') {
 		// Push the outbound buffer past maxBackpressure (1 MB here) so the next
 		// frame this connection is sent is refused.

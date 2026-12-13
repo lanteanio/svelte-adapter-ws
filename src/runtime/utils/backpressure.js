@@ -1,4 +1,5 @@
 import { setTimer, clearTimer } from '../runtime.js';
+import { MAX_COALESCED_SELF_REPLACEMENTS } from './caps.js';
 
 /**
  * Write a chunk to a uWS HttpResponse inside a cork and, if backpressure
@@ -34,6 +35,51 @@ export function writeChunkWithBackpressure(res, value, timeoutMs = 30000) {
 	return ok ? true : /** @type {Promise<boolean>} */ (drainPromise);
 }
 
+/**
+ * drainCoalesced for a queue that holds exactly `(key, value)`, the shape every
+ * sendCoalesced on an idle socket leaves: one send with no Map iterator, under
+ * the same reentrancy guard. When that send leaves anything behind - the
+ * serializer replaced the value or queued other keys - the general drain takes
+ * over with the one send this pass has left, so the replacement, growth and
+ * yield rules are drainCoalesced's own.
+ *
+ * @template T
+ * @param {Map<string, T>} pending  must hold only `key`, set to `value`
+ * @param {string} key
+ * @param {T} value
+ * @param {(value: T, key: string) => number} send
+ * @returns {boolean | undefined}
+ */
+export function drainCoalescedEntry(pending, key, value, send) {
+	if (drainingCoalesced !== null) return drainCoalesced(pending, send);
+	drainingCoalesced = pending;
+	let result;
+	try { result = send(value, key); }
+	finally { drainingCoalesced = null; }
+	if (result === 2) return;
+	const current = pending.get(key);
+	if (Object.is(current, value)) {
+		pending.delete(key);
+		if (result === 0 || pending.size === 0) return;
+	} else if (result === 0) {
+		return;
+	}
+	return drainCoalesced(pending, send, 1);
+}
+
+/**
+ * One connection's sendCoalesced queue: the newest pending value per key, in
+ * insertion order. `awaitingDrain` is set when a flush stopped because the
+ * socket answered with pressure (status 0 or 2). Until the next flush - from the
+ * socket's drain event or the delivery policy's idle handler - sendCoalesced
+ * only records the newest value, so overwrites behind backpressure cost no
+ * serialization and no send attempt.
+ * @extends {Map<any, any>}
+ */
+export class CoalescedQueue extends Map {
+	awaitingDrain = false;
+}
+
 // Only nested drains need a set; the ordinary synchronous call owns one slot.
 let drainingCoalesced = null;
 const parentDrains = new Set();
@@ -63,16 +109,17 @@ const parentDrains = new Set();
  * @template T
  * @param {Map<string, T>} pending
  * @param {(value: T, key: string) => number} send  uWS send status: 1 sent clean, 0 enqueued-under-backpressure, 2 dropped
+ * @param {number} [budget]  sends this pass may make; twice the queue size by default
  * @returns {boolean | undefined} true when reentrant work needs a continuation
  */
-export function drainCoalesced(pending, send) {
+export function drainCoalesced(pending, send, budget) {
 	const previous = drainingCoalesced;
 	if (previous !== null) {
 		if (previous === pending || parentDrains.has(pending)) return;
 		parentDrains.add(previous);
 	}
 	drainingCoalesced = pending;
-	let remaining = pending.size * 2;
+	let remaining = budget === undefined ? pending.size * 2 : budget;
 	let yielded = false;
 	try {
 		for (const [key, first] of pending) {
@@ -99,6 +146,33 @@ export function drainCoalesced(pending, send) {
 		drainingCoalesced = previous;
 		if (previous !== null) parentDrains.delete(previous);
 	}
+}
+
+/** Self-replacement depth per entry: how many consecutive values led to it. */
+const selfReplacements = new WeakMap();
+
+/**
+ * Record that `current` replaced `previous` under `key` while `previous` was
+ * being serialized. A chain of such replacements longer than
+ * MAX_COALESCED_SELF_REPLACEMENTS means the value queues its own key on every
+ * serialization: the key is dropped and the returned RangeError is reported (or
+ * thrown to the caller that set `previous`). Otherwise returns null and the
+ * drain sends `current` in the same slot.
+ *
+ * @param {Map<string, object>} pending
+ * @param {string} key
+ * @param {object} previous
+ * @param {object} current
+ * @returns {RangeError | null}
+ */
+export function supersededCoalesced(pending, key, previous, current) {
+	const depth = (selfReplacements.get(previous) ?? 0) + 1;
+	if (depth < MAX_COALESCED_SELF_REPLACEMENTS) {
+		selfReplacements.set(current, depth);
+		return null;
+	}
+	pending.delete(key);
+	return new RangeError('a sendCoalesced value queued its own key from inside its serialization ' + depth + ' times in a row; the key was dropped');
 }
 
 /**

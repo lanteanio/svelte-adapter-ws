@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- While a socket is backpressured, `sendCoalesced` keeps the newest value for
+  each key without serializing every overwrite. A serializer that continually
+  replaces its own key is dropped and reported after eight replacements.
+
 - Smooth updates and acknowledgements now send excess numeric fields as
   literal values when the connection's stream dictionary is full. Renaming
   a field at capacity no longer drops the update.

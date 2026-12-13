@@ -41,3 +41,15 @@ export function observeWsDrain(raw, onDrain) {
 	}
 	return { amount, noteWritePressure, check, cancel };
 }
+
+/**
+ * A ws write can finish before its drain callback runs. A new value may
+ * flush the queue then, unless the delivery policy owns the next retry.
+ * @param {{getBufferedAmount(): number}} ws
+ * @param {boolean} armed
+ */
+export function transportDrained(ws, armed) {
+	if (armed) return false;
+	try { return ws.getBufferedAmount() === 0; }
+	catch { return true; } // Let the flush discard the closed socket's queue.
+}

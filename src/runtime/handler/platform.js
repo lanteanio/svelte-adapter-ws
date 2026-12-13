@@ -32,7 +32,7 @@ import {
 } from '../utils/epoch.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array, isNativeError } from 'node:util/types';
-import { collapseByCoalesceKey, drainCoalesced } from '../utils/backpressure.js';
+import { collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced } from '../utils/backpressure.js';
 import { readAssertionCounts, assert, fatal } from '../utils/assertions.js';
 import { now, monotonicNow, processMonotonicNow, randomFloat, randomU32, randomUuid, randomBytes, setTimer, clearTimer } from '../runtime.js';
 import { trace, resolveTraceContext } from '../tracing.js';
@@ -42,6 +42,7 @@ import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { metricsRegistry } from '../metrics-bridge.js';
 import { deliveryAuthorization, deliveryAuthorizationArmed } from './delivery-authorization.js';
+import { transportDrained } from './ws-drain-observer.js';
 import { requestSendFailureDetail } from '../utils/request-outcome.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
 import { validateMetricsRegistry } from '../utils/metrics.js';
@@ -2521,18 +2522,14 @@ export const platform = {
 	 * @param {object} facade
 	 * @param {{ key?: string, topic: string, event: string, data?: unknown }} message
 	 */
-	sendCoalesced(facade, { key, topic, event, data }) {
+	sendCoalesced(ws, { key, topic, event, data }) {
 		let userData;
-		try {
-			userData = /** @type {any} */ (facade).getUserData();
-		} catch {
-			counters.closedWsAborts++;
-			return;
-		}
+		try { userData = ws.getUserData(); }
+		catch { counters.closedWsAborts++; return; }
 		const prefix = envelopePrefix(topic, event);
 		let pending = userData[WS_COALESCED];
 		if (!pending) {
-			pending = new Map();
+			pending = new CoalescedQueue();
 			userData[WS_COALESCED] = pending;
 		}
 		assert(pending instanceof Map, 'coalesce.userdata-pending-type', null);
@@ -2544,18 +2541,12 @@ export const platform = {
 		// is the most stale value to lose).
 		if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
 			const oldest = pending.keys().next().value;
-			if (oldest !== undefined) {
-				pending.delete(oldest);
-				if (pending === singleFlushPending) { singleFlushEvicted = true; singleFlushTouched = true; }
-			}
+			pending.delete(oldest);
 		}
 		const entry = { topic, event, data, prefix };
 		pending.set(key, entry);
-		if (pending.size === 1 && singleFlushPending === null && coalescedDrainDepth === 0) {
-			flushSingleCoalesced(facade, userData, pending, key, entry);
-		} else {
-			flushCoalescedFor(facade, entry);
-		}
+		// Behind backpressure only the newest value is kept; the drain sends it.
+		if (pending.awaitingDrain !== true || transportDrained(ws, deliveryAuthorization.armed)) flushCoalescedFor(ws, entry, userData, key);
 	},
 
 	/**
@@ -3136,35 +3127,6 @@ let _topicHelperCache = null;
 
 const coalescedContinuations = new WeakSet();
 
-/**
- * The queue a single-entry flush is draining without drainCoalesced, or null.
- * A flush reached for it from inside its own serializer only enqueues, as a
- * nested drainCoalesced of an active queue does.
- */
-let singleFlushPending = null;
-
-/**
- * drainCoalesced calls in progress. While any runs, sendCoalesced takes the
- * drainCoalesced flush, so a drain of the same queue further up the stack is
- * seen there and a nested call only enqueues.
- */
-let coalescedDrainDepth = 0;
-
-/** Set when sendCoalesced evicts from the queue the single-entry flush is draining. */
-let singleFlushEvicted = false;
-
-/**
- * Set when anything queues into, or evicts from, the queue the single-entry
- * flush is draining. Every such change goes through sendCoalesced, which
- * ends in flushCoalescedFor, so while this is clear the queue holds exactly
- * what the flush last saw and the lookups that detect a replacement can be
- * skipped.
- */
-let singleFlushTouched = false;
-
-/** writeCoalesced's result when the socket threw on send. */
-const COALESCED_ABORTED = -1;
-
 /** Report a dropped entry with private identifier fields and bounded application error text. */
 function reportCoalescedFailure(userData, msg, key, err) {
 	try {
@@ -3173,8 +3135,8 @@ function reportCoalescedFailure(userData, msg, key, err) {
 			component: 'runtime.websocket',
 			event: 'ws.send-coalesced.unserializable',
 			severity: 'error',
-			dataClass: 'pseudonymous',
-			message: 'A queued sendCoalesced value has no JSON form and was dropped.',
+			dataClass: 'application',
+			message: 'A queued sendCoalesced value could not be sent and was dropped.',
 			attributes: {
 				errorId: ADAPTER_ERROR_IDS.COALESCED_UNSERIALIZABLE,
 				requestId: userData[WS_PLATFORM]?.requestId ?? null,
@@ -3188,179 +3150,112 @@ function reportCoalescedFailure(userData, msg, key, err) {
 }
 
 /**
- * Serialize one queued entry and write it. Returns the transport's send
- * status, 1 for a value a serializer superseded or a reported failure,
- * COALESCED_ABORTED when the socket threw, or the error to throw to the
- * caller whose own value failed.
- * @returns {number | Error}
- */
-function writeCoalesced(facade, ud, pending, msg, key, callerEntry) {
-	assert(typeof msg.topic === 'string', 'coalesce.entry-topic-type', null);
-	assert(typeof msg.event === 'string', 'coalesce.entry-event-type', null);
-	let payload;
-	let failure;
-	try {
-		const body = JSON.stringify(msg.data ?? null);
-		if (typeof body === 'string') payload = msg.prefix + body + '}';
-	}
-	catch (err) { failure = err; }
-	// A serializer may have queued a newer value for this key.
-	if ((pending !== singleFlushPending || singleFlushTouched) && pending.get(key) !== msg) return 1;
-	if (payload === undefined) {
-		const err = isNativeError(failure) ? failure : new TypeError('sendCoalesced data has no JSON form');
-		if (msg === callerEntry) return err;
-		reportCoalescedFailure(ud, msg, key, err);
-		return 1;
-	}
-	let result;
-	try { result = deliveryAuthorization.sendReplaceable(facade, payload); }
-	catch {
-		// Socket closed mid-drain. There will be no further drain to retry
-		// on, so the rest of the buffer is dropped: the drain treats this as
-		// enqueued (0), which removes the entry and halts, and the flush then
-		// clears the rest.
-		counters.closedWsAborts++;
-		return COALESCED_ABORTED;
-	}
-	if (result !== 2) bumpOut(ud, payload);
-	return result;
-}
-
-/**
- * Flush a connection's coalesced entries through the drain-aware pump.
- * Exported for the facade's drain callback.
+ * Drain any pending coalesce-by-key messages on a single connection.
+ * Serializes lazily: only the surviving (latest) value per key pays
+ * JSON.stringify cost.
  *
  * A value JSON cannot carry (a BigInt, a cycle, a throwing `toJSON`, a
  * function) is dropped here and the rest of the queue still goes out. When
  * the value is the one the caller of `sendCoalesced` just set, the flush is
- * running inside that call, so the caller gets the serializer's native error,
- * or a TypeError for any other thrown value, exactly as `send` would. Any
- * other failing entry was set while the socket was backpressured and is being
- * flushed from the drain callback, where a throw would end the process, so it
- * is reported through the operational sink instead.
+ * running inside that call, so the caller gets the TypeError exactly as
+ * `send` would give it. Any other failing entry was set while the socket was
+ * backpressured and is being flushed from the drain callback, where a throw
+ * would take the worker down, so it is reported instead.
  *
- * A serializer that queues again only enqueues: the active drain sends the
- * newer value for the key and never the superseded one. Repeated requeues
- * yield after bounded work and continue on a timer while the connection
- * stays open.
- *
- * @param {object} facade
+ * @param {any} ws
  * @param {object} [callerEntry] the entry the calling `sendCoalesced` just set
+ * @param {any} [callerUserData] that caller's `ws.getUserData()`
+ * @param {string} [callerKey] the key it set `callerEntry` under
  */
-export function flushCoalescedFor(facade, callerEntry) {
-	const operation = deliveryAuthorization.begin();
-	try {
-		let ud;
-		try { ud = /** @type {any} */ (facade).getUserData(); }
+export function flushCoalescedFor(ws, callerEntry, callerUserData, callerKey) {
+	let userData = callerUserData;
+	if (userData === undefined) {
+		try { userData = ws.getUserData(); }
 		catch { counters.closedWsAborts++; return; }
-		const pending = ud[WS_COALESCED];
-		if (!pending || pending.size === 0) return;
-		assert(pending instanceof Map, 'coalesce.pending-type', null);
-		if (pending === singleFlushPending) { singleFlushTouched = true; return; }
-		let aborted = false;
-		let callerError = null;
-		let yielded;
-		coalescedDrainDepth++;
-		try {
-			yielded = drainCoalesced(pending, (msg, key) => {
-				if (aborted) return 2;
-				const outcome = writeCoalesced(facade, ud, pending, msg, key, callerEntry);
-				if (typeof outcome !== 'number') { callerError = outcome; return 1; }
-				if (outcome !== COALESCED_ABORTED) return outcome;
+	}
+	const pending = userData[WS_COALESCED];
+	if (!pending) return;
+	// Any flush ends the wait, an empty one too: the value that met pressure may
+	// have been the last one, and the next sendCoalesced must flush at once.
+	pending.awaitingDrain = false;
+	if (pending.size === 0) return;
+	assert(pending instanceof Map, 'coalesce.pending-type', null);
+	let aborted = false;
+	let pressured = false;
+	let callerError = null;
+	// One scope for every value this flush sends.
+	let yielded;
+	const fanout = deliveryAuthorization.begin();
+	try {
+		/** @param {any} msg @param {string} key */
+		const send = (msg, key) => {
+			if (aborted) return 2;
+			assert(typeof msg.topic === 'string', 'coalesce.entry-topic-type', null);
+			assert(typeof msg.event === 'string', 'coalesce.entry-event-type', null);
+			let payload;
+			let failure;
+			try {
+				const body = JSON.stringify(msg.data ?? null);
+				if (typeof body === 'string') payload = msg.prefix + body + '}';
+			}
+			catch (err) { failure = err; }
+			// A serializer may have queued a newer value for this key.
+			const current = pending.get(key);
+			if (current !== msg) {
+				if (current !== undefined) {
+					// Dropped on a later pass than the caller's own flush, so
+					// it is always reported, never thrown.
+					const err = supersededCoalesced(pending, key, msg, current);
+					if (err !== null) reportCoalescedFailure(userData, current, key, err);
+				}
+				return 1;
+			}
+			if (payload === undefined) {
+				const err = isNativeError(failure) ? failure : new TypeError('sendCoalesced data has no JSON form');
+				if (msg === callerEntry) callerError = err;
+				else reportCoalescedFailure(userData, msg, key, err);
+				return 1;
+			}
+			let result;
+			try { result = deliveryAuthorization.sendReplaceable(ws, payload); }
+			catch {
+				// Socket closed mid-drain. There will be no further `drain`
+				// event to retry on, so dropping the rest of the buffer is the
+				// only correct outcome - returning 0 (enqueued-under-backpressure,
+				// which is drainCoalesced's "stop" signal) clears the current
+				// entry and halts the loop; `pending.clear()` below wipes the rest.
+				counters.closedWsAborts++;
 				aborted = true;
 				return 0;
-			});
-		} finally {
-			coalescedDrainDepth--;
-		}
-		settleCoalescedFlush(facade, pending, aborted, yielded, callerError);
-	} finally {
-		deliveryAuthorization.finish(operation);
-	}
-}
-
-/**
- * The flush for the common `sendCoalesced` call: the queue holds only the
- * entry that call just set, and no flush of any queue is running. It applies
- * drainCoalesced's rules without its iterator: the same send statuses, the
- * same handling of a serializer that replaces or adds entries, and the same
- * bound of two sends per queued entry. Entries a serializer adds are then
- * visited in queue order, past the first entry's own slot, exactly as
- * drainCoalesced's iteration reaches them.
- */
-function flushSingleCoalesced(facade, ud, pending, firstKey, firstEntry) {
-	const operation = deliveryAuthorization.begin();
-	try {
-		singleFlushPending = pending;
-		singleFlushEvicted = false;
-		singleFlushTouched = false;
-		let aborted = false;
-		let callerError = null;
-		let yielded = false;
-		try {
-			let remaining = 2;
-			let key = firstKey;
-			let first = firstEntry;
-			/** @type {IterableIterator<[any, any]> | null} */
-			let rest = null;
-			drain: for (;;) {
-				let value = first;
-				let retried = false;
-				for (;;) {
-					if (remaining-- === 0) { yielded = true; break drain; }
-					let result;
-					if (aborted) result = 2;
-					else {
-						const outcome = writeCoalesced(facade, ud, pending, value, key, firstEntry);
-						if (typeof outcome !== 'number') { callerError = outcome; result = 1; }
-						else if (outcome === COALESCED_ABORTED) { aborted = true; result = 0; }
-						else result = outcome;
-					}
-					if (result === 2) { yielded = false; break drain; }
-					if (!singleFlushTouched || Object.is(pending.get(key), value)) {
-						pending.delete(key);
-						if (result === 0) { yielded = false; break drain; }
-						break;
-					}
-					if (result === 0) { yielded = false; break drain; }
-					if (!pending.has(key)) break;
-					if (retried) { yielded = true; break; }
-					retried = true;
-					value = pending.get(key);
-				}
-				if (rest === null) {
-					if (pending.size === 0) break;
-					// Continue past the first entry's slot. That slot is still
-					// live only if the first key is present and was never removed
-					// - the drain's own delete is followed by nothing that could
-					// add it back, and an eviction takes the oldest entry, which
-					// is this one while it is live.
-					rest = pending.entries();
-					if (!singleFlushEvicted && pending.has(firstKey)) rest.next();
-				}
-				const step = rest.next();
-				if (step.done) break;
-				key = step.value[0];
-				first = step.value[1];
 			}
-		} finally {
-			singleFlushPending = null;
-		}
-		settleCoalescedFlush(facade, pending, aborted, yielded, callerError);
+			// `result` is the raw send status and MUST propagate to
+			// drainCoalesced: 1=sent removes the entry and continues; 0=enqueued-
+			// under-backpressure removes it and halts; 2=dropped (or refused while
+			// the delivery policy holds frames or decides) retains the entry for the
+			// next drain or idle flush. Without the explicit return every refused
+			// value would be removed as if it had been sent.
+			if (result !== 2) bumpOut(userData, payload);
+			if (result !== 1) pressured = true;
+			return result;
+		};
+		// The caller set its entry just before this flush, so a queue of one
+		// holds exactly that entry: the idle-socket case.
+		yielded = callerKey !== undefined && pending.size === 1
+			? drainCoalescedEntry(pending, callerKey, callerEntry, send)
+			: drainCoalesced(pending, send);
+		// Set before the scope closes: a delivery decision that refused the
+		// value runs the idle handler from finish(), which flushes again.
+		if (pressured && !aborted) pending.awaitingDrain = true;
 	} finally {
-		deliveryAuthorization.finish(operation);
+		deliveryAuthorization.finish(fanout);
 	}
-}
-
-/** Drop an aborted queue, schedule a yielded one's continuation, throw the caller's own failure. */
-function settleCoalescedFlush(facade, pending, aborted, yielded, callerError) {
 	if (aborted) pending.clear();
 	else if (yielded && !coalescedContinuations.has(pending)) {
 		coalescedContinuations.add(pending);
 		setTimer(() => {
 			coalescedContinuations.delete(pending);
-			if (!wsConnections.has(facade)) { pending.clear(); return; }
-			flushCoalescedFor(facade);
+			if (!wsConnections.has(ws)) { pending.clear(); return; }
+			flushCoalescedFor(ws);
 		}, 0);
 	}
 	if (callerError !== null) throw callerError;

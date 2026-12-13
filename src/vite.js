@@ -1,5 +1,5 @@
 import { serverModuleEntry, serverModuleOptions } from './server-module.js';
-import { isSet } from 'node:util/types';
+import { isNativeError, isSet } from 'node:util/types';
 import { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -24,7 +24,7 @@ import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './r
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { normalizePeerClose } from './runtime/handler/ws-close.js';
 import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './runtime/handler/socket-payload.js';
-import { observeWsDrain } from './runtime/handler/ws-drain-observer.js';
+import { observeWsDrain, transportDrained } from './runtime/handler/ws-drain-observer.js';
 import { createResumeEgress } from './runtime/handler/resume-egress.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply } from './runtime/handler/liveness.js';
@@ -38,7 +38,7 @@ import {
 } from './config-guards.js';
 import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';
 import { assertStampableSeq, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveReceivedSeq } from './runtime/utils/epoch.js';
-import { drainCoalesced } from './runtime/utils/backpressure.js';
+import { CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced } from './runtime/utils/backpressure.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION } from './runtime/utils/caps.js';
 import { assertSendSocket, assertSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
@@ -530,41 +530,105 @@ export default function uws(options = {}) {
 		return '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data);
 	}
 
-	function flushCoalescedV(recipient, caller = null) {
-		const pending = coalescedV.get(recipient);
-		if (!pending || pending.size === 0) return;
-		let callerError = null;
-		const operation = deliveryAuthorization.begin();
+	const COALESCED_DROPPED_MESSAGE = 'A queued sendCoalesced value could not be sent and was dropped.';
+
+	/** Report a dropped entry as production's flush does. */
+	function reportCoalescedFailureV(wrapped, msg, key, err) {
 		try {
-			const yielded = drainCoalesced(pending, (entry, key) => {
-				let payload;
-				try {
-					payload = messageBodyV(entry.topic, entry.event, entry.data) + '}';
-				} catch (error) {
-					if (entry === caller) callerError = error;
-					else closedWsAbortsV++;
-					return 1;
-				}
-				if (pending.get(key) !== entry) return 1;
-				try {
-					const result = deliveryAuthorization.sendReplaceable(recipient, payload);
-					if (result !== 2) bumpOutV(recipient.getUserData(), payload);
-					return result;
-				} catch {
-					closedWsAbortsV++;
-					pending.clear();
-					return 2;
+			let requestId = null;
+			try { requestId = wrapped.getUserData()[WS_PLATFORM]?.requestId ?? null; } catch { /* closed */ }
+			emitOperationalEvent({
+				source: 'svelte-adapter-ws',
+				component: 'runtime.websocket',
+				event: 'ws.send-coalesced.unserializable',
+				severity: 'error',
+				dataClass: 'application',
+				message: COALESCED_DROPPED_MESSAGE,
+				attributes: {
+					errorId: ADAPTER_ERROR_IDS.COALESCED_UNSERIALIZABLE,
+					requestId,
+					key: privateValueMetadata(key, 'coalesced-key'),
+					topic: privateValueMetadata(msg.topic, 'topic'),
+					event: privateValueMetadata(msg.event, 'event'),
+					error: diagnosticError(err)
 				}
 			});
-			if (yielded && !coalescedContinuationsV.has(pending)) {
-				coalescedContinuationsV.add(pending);
-				setTimer(() => {
-					coalescedContinuationsV.delete(pending);
-					flushCoalescedV(recipient);
-				}, 0);
-			}
+		} catch { /* reporting must not escape drain */ }
+	}
+
+	/**
+	 * Drain one connection's pending sendCoalesced values exactly as
+	 * production's flushCoalescedFor does: serialization waits for the flush, a
+	 * value the caller just set and JSON cannot carry throws to that caller, one
+	 * flushed later is dropped and reported, a value replaced from inside its own
+	 * serialization is retried and dropped after the self-replacement bound, and
+	 * a send that meets pressure leaves the queue waiting for the transport.
+	 * @param {object} wrapped
+	 * @param {object} [callerEntry]
+	 * @param {unknown} [callerKey]
+	 */
+	function flushCoalescedV(wrapped, callerEntry, callerKey) {
+		const pending = coalescedV.get(wrapped);
+		if (pending === undefined) return;
+		pending.awaitingDrain = false;
+		if (pending.size === 0) return;
+		let aborted = false;
+		let pressured = false;
+		let callerError = null;
+		let yielded;
+		// One scope for every value this flush sends, as production.
+		const fanout = deliveryAuthorization.begin();
+		try {
+			/** @param {any} msg @param {any} key */
+			const send = (msg, key) => {
+				if (aborted) return 2;
+				let payload;
+				let failure;
+				try {
+					const body = JSON.stringify(msg.data ?? null);
+					if (typeof body === 'string') payload = msg.prefix + body + '}';
+				}
+				catch (err) { failure = err; }
+				// A serializer may have queued a newer value for this key.
+				const current = pending.get(key);
+				if (current !== msg) {
+					if (current !== undefined) {
+						const err = supersededCoalesced(pending, key, msg, current);
+						if (err !== null) reportCoalescedFailureV(wrapped, current, key, err);
+					}
+					return 1;
+				}
+				if (payload === undefined) {
+					const err = isNativeError(failure) ? failure : new TypeError('sendCoalesced data has no JSON form');
+					if (msg === callerEntry) callerError = err;
+					else reportCoalescedFailureV(wrapped, msg, key, err);
+					return 1;
+				}
+				let result;
+				try { result = deliveryAuthorization.sendReplaceable(wrapped, payload); }
+				catch {
+					closedWsAbortsV++;
+					aborted = true;
+					return 0;
+				}
+				if (result !== 2) bumpOutV(wrapped.getUserData(), payload);
+				if (result !== 1) pressured = true;
+				return result;
+			};
+			yielded = callerKey !== undefined && pending.size === 1
+				? drainCoalescedEntry(pending, callerKey, callerEntry, send)
+				: drainCoalesced(pending, send);
+			if (pressured && !aborted) pending.awaitingDrain = true;
 		} finally {
-			deliveryAuthorization.finish(operation);
+			deliveryAuthorization.finish(fanout);
+		}
+		if (aborted) pending.clear();
+		else if (yielded && !coalescedContinuationsV.has(pending)) {
+			coalescedContinuationsV.add(pending);
+			setTimer(() => {
+				coalescedContinuationsV.delete(pending);
+				flushCoalescedV(wrapped);
+			}, 0);
 		}
 		if (callerError !== null) throw callerError;
 	}
@@ -1565,21 +1629,24 @@ export default function uws(options = {}) {
 		send,
 		sendTo,
 		sendCoalesced(ws, { key, topic, event, data }) {
-			if (!deliveryAuthorization.armed) {
-				send(ws, topic, event, data);
-				return;
-			}
+			// The production queue, drain rules and pressure wait over the ws
+			// library transport: a send that meets the delivery policy or the
+			// transport's buffer leaves only the newest value per key queued
+			// until the frame is written or the policy hands frames on.
+			// Names are validated before queueing, as production does.
+			const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
 			let pending = coalescedV.get(ws);
-			if (!pending) {
-				pending = new Map();
+			if (pending === undefined) {
+				pending = new CoalescedQueue();
 				coalescedV.set(ws, pending);
 			}
-			if (!pending.has(key) && pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION) {
-				pending.delete(pending.keys().next().value);
+			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
+				const oldest = pending.keys().next().value;
+				pending.delete(oldest);
 			}
-			const entry = { topic, event, data };
+			const entry = { topic, event, data, prefix };
 			pending.set(key, entry);
-			flushCoalescedV(ws, entry);
+			if (pending.awaitingDrain !== true || transportDrained(ws, deliveryAuthorization.armed)) flushCoalescedV(ws, entry, key);
 		},
 		relayCoalesced(topic, event, data, coalesceKey, options) {
 			const onCommit = readCommitHook(options, 'relayCoalesced');

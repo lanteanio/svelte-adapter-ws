@@ -18,6 +18,7 @@ import { registerSharedCodecPrefixes, matchSharedTopicPrefix } from './runtime/h
 import { isClosePending, applicationCloseReason, closeFrameReason } from './runtime/utils/close-frame.js';
 import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization } from './runtime/utils/delivery-authorization.js';
+import { transportDrained } from './runtime/handler/ws-drain-observer.js';
 import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply } from './runtime/handler/liveness.js';
@@ -27,7 +28,7 @@ import { invalidRequestTarget, invalidHost } from './runtime/utils/request-targe
 import { discardResponseBody, readResponseBytes } from './runtime/handler/response-body.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { ALLOW_HEADER, FORBIDDEN_METHODS, upgradeTurn, endOpenTurns, applyShouldUpgradeCallback, missesHost, sendHost400, answerExpectations, refuseUnparsedForbiddenMethods, bodylessLength, resumeAfterDeclinedUpgrade, send400, send505, servePipelined, acceptsRequestLine, stageHeaders, assertWritableStatus, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './runtime/handler/http-helpers.js';
-import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, drainCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_ANNOUNCED_SHARED_IDS, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_ANNOUNCED_SHARED_IDS, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
@@ -1572,8 +1573,8 @@ export async function createTestServer(input = {}) {
 				component: 'runtime.websocket',
 				event: 'ws.send-coalesced.unserializable',
 				severity: 'error',
-				dataClass: 'pseudonymous',
-				message: 'A queued sendCoalesced value has no JSON form and was dropped.',
+				dataClass: 'application',
+				message: 'A queued sendCoalesced value could not be sent and was dropped.',
 				attributes: {
 					errorId: ADAPTER_ERROR_IDS.COALESCED_UNSERIALIZABLE,
 					requestId: userData[WS_PLATFORM]?.requestId ?? null,
@@ -1585,7 +1586,6 @@ export async function createTestServer(input = {}) {
 			});
 		} catch { /* reporting must not escape drain */ }
 	}
-
 	/**
 	 * Drain one connection's pending sendCoalesced values, as production's
 	 * flushCoalescedFor does: through the outbound chokepoint, stopping on
@@ -1593,17 +1593,25 @@ export async function createTestServer(input = {}) {
 	 * that set it or, flushed later from a drain, dropped and reported.
 	 * @param {any} ws
 	 * @param {object} [callerEntry]
+	 * @param {any} [callerKey]
 	 */
-	function flushCoalescedForT(ws, callerEntry) {
-		const operation = deliveryAuthorization.begin();
+	function flushCoalescedForT(ws, callerEntry, callerKey) {
+		let userData;
+		try { userData = ws.getUserData(); }
+		catch { closedWsAbortsT++; return; }
+		const pending = userData[WS_COALESCED];
+		if (!pending) return;
+		// Any flush ends the wait, an empty one too (see production).
+		pending.awaitingDrain = false;
+		if (pending.size === 0) return;
+		let callerError = null;
+		let pressured = false;
+		let yielded;
+		// One scope for every value this flush sends, as production.
+		const fanout = deliveryAuthorization.begin();
 		try {
-			let userData;
-			try { userData = ws.getUserData(); }
-			catch { closedWsAbortsT++; return; }
-			const pending = userData[WS_COALESCED];
-			if (!pending || pending.size === 0) return;
-			let callerError = null;
-			const yielded = drainCoalesced(pending, (msg, key) => {
+			/** @param {any} msg @param {any} key */
+			const send = (msg, key) => {
 				let payload;
 				let failure;
 				try {
@@ -1612,27 +1620,44 @@ export async function createTestServer(input = {}) {
 				}
 				catch (err) { failure = err; }
 				// A serializer may have queued a newer value for this key.
-				if (pending.get(key) !== msg) return 1;
+				const current = pending.get(key);
+				if (current !== msg) {
+					if (current !== undefined) {
+						const err = supersededCoalesced(pending, key, msg, current);
+						if (err !== null) reportCoalescedFailureT(userData, current, key, err);
+					}
+					return 1;
+				}
 				if (payload === undefined) {
 					const err = isNativeError(failure) ? failure : new TypeError('sendCoalesced data has no JSON form');
 					if (msg === callerEntry) callerError = err;
 					else reportCoalescedFailureT(userData, msg, key, err);
 					return 1;
 				}
-				return sendOutboundT(ws, payload, true, 'replaceable');
-			});
-			if (yielded && !coalescedContinuationsT.has(pending)) {
-				coalescedContinuationsT.add(pending);
-				setTimer(() => {
-					coalescedContinuationsT.delete(pending);
-					if (!wsConnections.has(ws)) { pending.clear(); return; }
-					flushCoalescedForT(ws);
-				}, 0);
-			}
-			if (callerError !== null) throw callerError;
+				const result = sendOutboundT(ws, payload, true, 'replaceable');
+				if (result !== 1) pressured = true;
+				return result;
+			};
+			// As production: a queue of one right after the caller's set holds
+			// only the caller's entry.
+			yielded = callerKey !== undefined && pending.size === 1
+				? drainCoalescedEntry(pending, callerKey, callerEntry, send)
+				: drainCoalesced(pending, send);
+			// As production. A chaos drop answers 0 with nothing buffered, so no
+			// drain event would follow: under a chaos scenario every call flushes.
+			if (pressured && chaos.scenario === null) pending.awaitingDrain = true;
 		} finally {
-			deliveryAuthorization.finish(operation);
+			deliveryAuthorization.finish(fanout);
 		}
+		if (yielded && !coalescedContinuationsT.has(pending)) {
+			coalescedContinuationsT.add(pending);
+			setTimer(() => {
+				coalescedContinuationsT.delete(pending);
+				if (!wsConnections.has(ws)) { pending.clear(); return; }
+				flushCoalescedForT(ws);
+			}, 0);
+		}
+		if (callerError !== null) throw callerError;
 	}
 
 	// Chaos / fault-injection harness. Inactive by default - all platform
@@ -3431,16 +3456,16 @@ export async function createTestServer(input = {}) {
 			const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
 			let pending = userData[WS_COALESCED];
 			if (!pending) {
-				pending = new Map();
+				pending = new CoalescedQueue();
 				userData[WS_COALESCED] = pending;
 			}
 			if (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {
 				const oldest = pending.keys().next().value;
-				if (oldest !== undefined) pending.delete(oldest);
+				pending.delete(oldest);
 			}
 			const entry = { topic, event, data, prefix };
 			pending.set(key, entry);
-			flushCoalescedForT(ws, entry);
+			if (pending.awaitingDrain !== true || transportDrained(ws, deliveryAuthorization.armed)) flushCoalescedForT(ws, entry, key);
 		},
 		relayCoalesced(topic, event, data, coalesceKey, options) {
 			const onCommit = readCommitHook(options, 'relayCoalesced');

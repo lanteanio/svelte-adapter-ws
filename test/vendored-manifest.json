@@ -1369,7 +1369,17 @@
 		"file": "src/runtime/utils/attribution.js"
 	},
 	{
-		"file": "src/runtime/utils/backpressure.js"
+		"file": "src/runtime/utils/backpressure.js",
+		"adaptations": [
+			{
+				"lead": " * @param {any} value\n * @param {number} [timeoutMs]\n * @param {{ aborted?: boolean, cancelResponse?: (() => void) | null }} [state]\n * @returns {true | Promise<boolean>} true if the write succeeded without drain; otherwise a promise that resolves true on drain or false on timeout or cancellation.\n */\nexport function writeChunkWithBackpressure(res, value, timeoutMs = 30000, state) {\n\tif (state?.aborted) return Promise.resolve(false);\n\tlet ok = false;\n\t/** @type {Promise<boolean> | null} */\n\tlet drainPromise = null;\n\tres.cork(() => {\n\t\tif (state?.aborted) return;\n\t\tok = res.write(value);\n\t\tif (!ok) {\n\t\t\tif (state?.aborted) return;\n\t\t\tdrainPromise = new Promise((resolve) => {\n\t\t\t\tconst previousCancel = state?.cancelResponse;\n\t\t\t\tlet settled = false;\n\t\t\t\tconst finish = (drained) => {\n\t\t\t\t\tif (settled) return;\n\t\t\t\t\tsettled = true;\n\t\t\t\t\tclearTimer(timer);\n\t\t\t\t\tif (state?.cancelResponse === cancel) state.cancelResponse = previousCancel;\n\t\t\t\t\tresolve(drained);\n\t\t\t\t};\n\t\t\t\tconst cancel = () => {\n\t\t\t\t\ttry { previousCancel?.(); } finally { finish(false); }\n\t\t\t\t};\n\t\t\t\tconst timer = setTimer(() => finish(false), timeoutMs);\n\t\t\t\tif (state) state.cancelResponse = cancel;\n\t\t\t\tres.onWritable(() => {\n\t\t\t\t\tfinish(true);\n\t\t\t\t\treturn true;\n\t\t\t\t});\n",
+				"ours": " * @param {any} value\n * @param {number} [timeoutMs]\n * @returns {true | Promise<boolean>} true if the write succeeded without drain; otherwise a promise that resolves true on drain or false on timeout.\n */\nexport function writeChunkWithBackpressure(res, value, timeoutMs = 30000) {\n\tlet ok = false;\n\t/** @type {Promise<boolean> | null} */\n\tlet drainPromise = null;\n\tres.cork(() => {\n\t\tok = res.write(value);\n\t\tif (!ok) {\n\t\t\tdrainPromise = new Promise((resolve) => {\n\t\t\t\tconst timer = setTimer(() => resolve(false), timeoutMs);\n\t\t\t\tres.onWritable(() => {\n\t\t\t\t\tclearTimer(timer);\n\t\t\t\t\tresolve(true);\n\t\t\t\t\treturn true;\n\t\t\t\t});\n"
+			},
+			{
+				"lead": "\t\t}\n\t});\n\tif (state?.aborted && drainPromise === null) return Promise.resolve(false);\n\treturn ok ? true : /** @type {Promise<boolean>} */ (drainPromise);\n}\n",
+				"ours": "\t\t}\n\t});\n\treturn ok ? true : /** @type {Promise<boolean>} */ (drainPromise);\n}\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/byte-budget.js",
@@ -2638,6 +2648,30 @@
 			{
 				"lead": "\treturn {\n\t\tname: 'svelte-adapter-ws',",
 				"ours": "\t// A factory that throws during validation never receives closeBundle.\n\tconst releaseWarning = warnUnknownPluginOptions(options);\n\treturn {\n\t\tname: 'svelte-adapter-ws',\n\t\tcloseBundle() {\n\t\t\treleaseWarning?.();\n\t\t},"
+			},
+			{
+				"lead": "import { isSet } from 'node:util/types';",
+				"ours": "import { isNativeError, isSet } from 'node:util/types';"
+			},
+			{
+				"lead": "import { drainCoalesced } from './runtime/utils/backpressure.js';",
+				"ours": "import { CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced } from './runtime/utils/backpressure.js';"
+			},
+			{
+				"lead": "\tfunction flushCoalescedV(recipient, caller = null) {\n\t\tconst pending = coalescedV.get(recipient);\n\t\tif (!pending || pending.size === 0) return;\n\t\tlet callerError = null;\n\t\tconst operation = deliveryAuthorization.begin();\n\t\ttry {\n\t\t\tconst yielded = drainCoalesced(pending, (entry, key) => {\n\t\t\t\tlet payload;\n\t\t\t\ttry {\n\t\t\t\t\tpayload = messageBodyV(entry.topic, entry.event, entry.data) + '}';\n\t\t\t\t} catch (error) {\n\t\t\t\t\tif (entry === caller) callerError = error;\n\t\t\t\t\telse closedWsAbortsV++;\n\t\t\t\t\treturn 1;\n\t\t\t\t}\n\t\t\t\tif (pending.get(key) !== entry) return 1;\n\t\t\t\ttry {\n\t\t\t\t\tconst result = deliveryAuthorization.sendReplaceable(recipient, payload);\n\t\t\t\t\tif (result !== 2) bumpOutV(recipient.getUserData(), payload);\n\t\t\t\t\treturn result;\n\t\t\t\t} catch {\n\t\t\t\t\tclosedWsAbortsV++;\n\t\t\t\t\tpending.clear();\n\t\t\t\t\treturn 2;\n\t\t\t\t}\n\t\t\t});\n\t\t\tif (yielded && !coalescedContinuationsV.has(pending)) {\n\t\t\t\tcoalescedContinuationsV.add(pending);\n\t\t\t\tsetTimer(() => {\n\t\t\t\t\tcoalescedContinuationsV.delete(pending);\n\t\t\t\t\tflushCoalescedV(recipient);\n\t\t\t\t}, 0);\n\t\t\t}\n\t\t} finally {\n\t\t\tdeliveryAuthorization.finish(operation);\n\t\t}\n\t\tif (callerError !== null) throw callerError;\n\t}\n",
+				"ours": "\tconst COALESCED_DROPPED_MESSAGE = 'A queued sendCoalesced value could not be sent and was dropped.';\n\n\t/** Report a dropped entry as production's flush does. */\n\tfunction reportCoalescedFailureV(wrapped, msg, key, err) {\n\t\ttry {\n\t\t\tlet requestId = null;\n\t\t\ttry { requestId = wrapped.getUserData()[WS_PLATFORM]?.requestId ?? null; } catch { /* closed */ }\n\t\t\temitOperationalEvent({\n\t\t\t\tsource: 'svelte-adapter-ws',\n\t\t\t\tcomponent: 'runtime.websocket',\n\t\t\t\tevent: 'ws.send-coalesced.unserializable',\n\t\t\t\tseverity: 'error',\n\t\t\t\tdataClass: 'application',\n\t\t\t\tmessage: COALESCED_DROPPED_MESSAGE,\n\t\t\t\tattributes: {\n\t\t\t\t\terrorId: ADAPTER_ERROR_IDS.COALESCED_UNSERIALIZABLE,\n\t\t\t\t\trequestId,\n\t\t\t\t\tkey: privateValueMetadata(key, 'coalesced-key'),\n\t\t\t\t\ttopic: privateValueMetadata(msg.topic, 'topic'),\n\t\t\t\t\tevent: privateValueMetadata(msg.event, 'event'),\n\t\t\t\t\terror: diagnosticError(err)\n\t\t\t\t}\n\t\t\t});\n\t\t} catch { /* reporting must not escape drain */ }\n\t}\n\n\t/**\n\t * Drain one connection's pending sendCoalesced values exactly as\n\t * production's flushCoalescedFor does: serialization waits for the flush, a\n\t * value the caller just set and JSON cannot carry throws to that caller, one\n\t * flushed later is dropped and reported, a value replaced from inside its own\n\t * serialization is retried and dropped after the self-replacement bound, and\n\t * a send that meets pressure leaves the queue waiting for the transport.\n\t * @param {object} wrapped\n\t * @param {object} [callerEntry]\n\t * @param {unknown} [callerKey]\n\t */\n\tfunction flushCoalescedV(wrapped, callerEntry, callerKey) {\n\t\tconst pending = coalescedV.get(wrapped);\n\t\tif (pending === undefined) return;\n\t\tpending.awaitingDrain = false;\n\t\tif (pending.size === 0) return;\n\t\tlet aborted = false;\n\t\tlet pressured = false;\n\t\tlet callerError = null;\n\t\tlet yielded;\n\t\t// One scope for every value this flush sends, as production.\n\t\tconst fanout = deliveryAuthorization.begin();\n\t\ttry {\n\t\t\t/** @param {any} msg @param {any} key */\n\t\t\tconst send = (msg, key) => {\n\t\t\t\tif (aborted) return 2;\n\t\t\t\tlet payload;\n\t\t\t\tlet failure;\n\t\t\t\ttry {\n\t\t\t\t\tconst body = JSON.stringify(msg.data ?? null);\n\t\t\t\t\tif (typeof body === 'string') payload = msg.prefix + body + '}';\n\t\t\t\t}\n\t\t\t\tcatch (err) { failure = err; }\n\t\t\t\t// A serializer may have queued a newer value for this key.\n\t\t\t\tconst current = pending.get(key);\n\t\t\t\tif (current !== msg) {\n\t\t\t\t\tif (current !== undefined) {\n\t\t\t\t\t\tconst err = supersededCoalesced(pending, key, msg, current);\n\t\t\t\t\t\tif (err !== null) reportCoalescedFailureV(wrapped, current, key, err);\n\t\t\t\t\t}\n\t\t\t\t\treturn 1;\n\t\t\t\t}\n\t\t\t\tif (payload === undefined) {\n\t\t\t\t\tconst err = isNativeError(failure) ? failure : new TypeError('sendCoalesced data has no JSON form');\n\t\t\t\t\tif (msg === callerEntry) callerError = err;\n\t\t\t\t\telse reportCoalescedFailureV(wrapped, msg, key, err);\n\t\t\t\t\treturn 1;\n\t\t\t\t}\n\t\t\t\tlet result;\n\t\t\t\ttry { result = deliveryAuthorization.sendReplaceable(wrapped, payload); }\n\t\t\t\tcatch {\n\t\t\t\t\tclosedWsAbortsV++;\n\t\t\t\t\taborted = true;\n\t\t\t\t\treturn 0;\n\t\t\t\t}\n\t\t\t\tif (result !== 2) bumpOutV(wrapped.getUserData(), payload);\n\t\t\t\tif (result !== 1) pressured = true;\n\t\t\t\treturn result;\n\t\t\t};\n\t\t\tyielded = callerKey !== undefined && pending.size === 1\n\t\t\t\t? drainCoalescedEntry(pending, callerKey, callerEntry, send)\n\t\t\t\t: drainCoalesced(pending, send);\n\t\t\tif (pressured && !aborted) pending.awaitingDrain = true;\n\t\t} finally {\n\t\t\tdeliveryAuthorization.finish(fanout);\n\t\t}\n\t\tif (aborted) pending.clear();\n\t\telse if (yielded && !coalescedContinuationsV.has(pending)) {\n\t\t\tcoalescedContinuationsV.add(pending);\n\t\t\tsetTimer(() => {\n\t\t\t\tcoalescedContinuationsV.delete(pending);\n\t\t\t\tflushCoalescedV(wrapped);\n\t\t\t}, 0);\n\t\t}\n\t\tif (callerError !== null) throw callerError;\n\t}\n"
+			},
+			{
+				"lead": "\t\tsendCoalesced(ws, { key, topic, event, data }) {\n\t\t\tif (!deliveryAuthorization.armed) {\n\t\t\t\tsend(ws, topic, event, data);\n\t\t\t\treturn;\n\t\t\t}\n\t\t\tlet pending = coalescedV.get(ws);\n\t\t\tif (!pending) {\n\t\t\t\tpending = new Map();\n\t\t\t\tcoalescedV.set(ws, pending);\n\t\t\t}\n\t\t\tif (!pending.has(key) && pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION) {\n\t\t\t\tpending.delete(pending.keys().next().value);\n\t\t\t}\n\t\t\tconst entry = { topic, event, data };\n\t\t\tpending.set(key, entry);\n\t\t\tflushCoalescedV(ws, entry);\n\t\t},",
+				"ours": "\t\tsendCoalesced(ws, { key, topic, event, data }) {\n\t\t\t// The production queue, drain rules and pressure wait over the ws\n\t\t\t// library transport: a send that meets the delivery policy or the\n\t\t\t// transport's buffer leaves only the newest value per key queued\n\t\t\t// until the frame is written or the policy hands frames on.\n\t\t\t// Names are validated before queueing, as production does.\n\t\t\tconst prefix = '{\"topic\":' + esc(topic) + ',\"event\":' + esc(event) + ',\"data\":';\n\t\t\tlet pending = coalescedV.get(ws);\n\t\t\tif (pending === undefined) {\n\t\t\t\tpending = new CoalescedQueue();\n\t\t\t\tcoalescedV.set(ws, pending);\n\t\t\t}\n\t\t\tif (pending.size >= MAX_COALESCED_KEYS_PER_CONNECTION && !pending.has(key)) {\n\t\t\t\tconst oldest = pending.keys().next().value;\n\t\t\t\tpending.delete(oldest);\n\t\t\t}\n\t\t\tconst entry = { topic, event, data, prefix };\n\t\t\tpending.set(key, entry);\n\t\t\tif (pending.awaitingDrain !== true) flushCoalescedV(ws, entry, key);\n\t\t},"
+			},
+			{
+				"lead": "import { observeWsDrain } from './runtime/handler/ws-drain-observer.js';",
+				"ours": "import { observeWsDrain, transportDrained } from './runtime/handler/ws-drain-observer.js';"
+			},
+			{
+				"lead": "pending.awaitingDrain !== true)",
+				"ours": "pending.awaitingDrain !== true || transportDrained(ws, deliveryAuthorization.armed))"
 			}
 		]
 	},
@@ -3208,6 +3242,14 @@
 			{
 				"lead": "encode: () => new Uint8Array([msg.n ?? 1])\n\t\t});",
 				"ours": "encode: () => new Uint8Array([msg.n ?? 1])\n\t\t}, msg.options);"
+			},
+			{
+				"lead": "import { coalescedBadValue, coalescedNameProbe, coalescedReentrantProbe } from './coalesced-probe.js';",
+				"ours": "import { coalescedBadValue, coalescedNameProbe, coalescedOverwriteProbe, coalescedReentrantCalls, coalescedReentrantProbe } from './coalesced-probe.js';"
+			},
+			{
+				"lead": "\tif (msg.type === 'coalesce-reentrant-probe') { coalescedReentrantProbe(ws, platform, msg); return; }",
+				"ours": "\tif (msg.type === 'coalesce-reentrant-probe') { coalescedReentrantProbe(ws, platform, msg); return; }\n\tif (msg.type === 'coalesce-reentrant-calls') { coalescedReentrantCalls(ws, platform); return; }\n\tif (msg.type === 'coalesce-overwrite-probe') { coalescedOverwriteProbe(ws, platform, msg); return; }"
 			}
 		]
 	},
@@ -6422,5 +6464,8 @@
 	},
 	{
 		"file": "test/fixture/src/hooks.ws.resume-wire.js"
+	},
+	{
+		"file": "test/coalesced-dev.test.js"
 	}
 ]

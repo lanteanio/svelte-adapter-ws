@@ -184,10 +184,10 @@
 		"src/runtime/handler/wire-state.js": "7ceb53c7",
 		"src/runtime/handler/control-egress.js": "4c734f15065f",
 		"test/wire-id-retirement-real.test.js": "7ceb53c7",
-		"src/runtime/utils/backpressure.js": "b094e676",
-		"test/coalesced-drain-real.test.js": "6c8290a",
+		"src/runtime/utils/backpressure.js": "c1b49347",
+		"test/coalesced-drain-real.test.js": "c1b49347",
 		"test/fixture/src/hooks.ws.js": "a5f15c5e80f0",
-		"test/fixture/src/coalesced-probe.js": "24e92e6",
+		"test/fixture/src/coalesced-probe.js": "c1b49347",
 		"test/coalesced-reentrant-child.test.js": "24e92e6",
 		"test/helpers/coalesced-reentrant-child.mjs": "24e92e6",
 		"src/runtime/diagnostic.js": "c35bb743",
@@ -537,7 +537,8 @@
 		"test/safe-url.test.js": "c1b49347",
 		"test/smooth-command-v2.test.js": "c1b49347",
 		"test/publishwire-resume-real.test.js": "c1b49347",
-		"test/fixture/src/hooks.ws.resume-wire.js": "c1b49347"
+		"test/fixture/src/hooks.ws.resume-wire.js": "c1b49347",
+		"test/coalesced-dev.test.js": "c1b49347"
 	},
 	"fileSections": {
 		"src/runtime/utils/hook-boundary.js": {
