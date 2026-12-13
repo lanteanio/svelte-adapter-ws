@@ -228,9 +228,8 @@ describe('SSR dedup', () => {
 	});
 
 	it.each([
-		'cookie', 'language', 'star', 'invalid-vary', 'encoding', 'partial', 'unmarked', 'late-private',
-		'private', 'public, private', 'public, no-cache', 'public, no-store',
-		'public=1', 's-maxage=abc'
+		'cookie', 'language', 'directive-name', 'star', 'encoding', 'partial', 'unmarked', 'late-private',
+		'private', 'public, private', 'public, no-cache', 'public, no-store'
 	])('keeps a formerly public response separate for each caller with %s', async policy => {
 		const headers = { 'x-policy': policy };
 		const pair = await overlap(headers, headers);

@@ -123,7 +123,8 @@ export class Server {
 			if (policy === 'cookie') headers.set('set-cookie', 'sid=' + user + '; Path=/');
 			else if (policy === 'language') headers.set('vary', 'Accept-Language');
 			else if (policy === 'star') headers.set('vary', '*');
-			else if (policy === 'invalid-vary') headers.set('vary', 'Accept=x');
+			// A request header that shares its name with a response directive.
+			else if (policy === 'directive-name') headers.set('vary', 'S-Maxage');
 			else if (policy === 'encoding') headers.set('content-encoding', 'identity');
 			else if (policy === 'partial') return new Response(user, { headers, status: 206 });
 			else if (policy === 'unmarked') headers.delete('cache-control');

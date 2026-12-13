@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Concurrent requests that share a public render also share its compressed
+  copy, so a traffic spike compresses each page once per encoding.
+
 - HTTP/1.0 requests and WebSocket handshakes receive 400 Bad Request.
   Configure proxies and health checks for [HTTP/1.1](MIGRATION.md#check-requests-and-stored-addresses).
 

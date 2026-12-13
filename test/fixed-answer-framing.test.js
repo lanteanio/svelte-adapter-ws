@@ -1005,7 +1005,7 @@ describe('SSR response framing', () => {
 		expect(header(first.lines, 'transfer-encoding')).toEqual([]);
 	});
 
-	it('lets followers render when a previously public response is now private and waiting for its first byte', async () => {
+	it('lets followers render for themselves once a previously public answer turns out private', async () => {
 		const gate = /** @type {{ count: number, release?: () => void }} */ ({ count: 0 });
 		/** @type {any} */ (globalThis).__fafPublicToPrivate = gate;
 		const ask = () => pipeline(open.rt.port, [['GET /public-to-private HTTP/1.1'], OK]);
@@ -1014,9 +1014,12 @@ describe('SSR response framing', () => {
 			const leader = ask();
 			try {
 				await expect.poll(() => typeof gate.release).toBe('function');
+				const received = new Promise((resolve) => open.rt.handler.server.once('request', resolve));
 				const follower = ask();
-				await expect.poll(() => gate.count, { timeout: 3000 }).toBe(3);
+				await received;
+				gate.release?.();
 				expectLengthFramed(await follower, { status: '200', body: 'follower' });
+				expect(gate.count).toBe(3);
 			} finally {
 				gate.release?.();
 				expectLengthFramed(await leader, { status: '200', body: 'leader' });

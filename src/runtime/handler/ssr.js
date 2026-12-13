@@ -94,7 +94,7 @@ export function reportLengthMismatch(target, requestId, declaredLength, observed
 }
 
 /**
- * @typedef {{ status: number, statusText: string, headers: [string, string][], body: Uint8Array }} SharedResponse
+ * @typedef {{ response: Response, body: Uint8Array, br?: Uint8Array, gzip?: Uint8Array }} SharedResponse
  */
 
 /**
@@ -426,9 +426,10 @@ export function weakenStrongEtag(value) {
  * @param {Response} response
  * @param {Uint8Array} body
  * @param {string} acceptEncoding - '' suppresses compression (BREACH defense)
+ * @param {SharedResponse | null} shared
  * @returns {{ body: Uint8Array, encoding: string }}
  */
-function compressWhole(response, body, acceptEncoding) {
+function compressWhole(response, body, acceptEncoding, shared) {
 	if (!acceptEncoding || body.byteLength < COMPRESS_MIN_SIZE || body.byteLength > MAX_DYNAMIC_COMPRESS_BYTES ||
 		response.status === 206 || response.headers.has('content-encoding') || !responseMayBeCompressed(response.headers)) {
 		return { body, encoding: '' };
@@ -441,9 +442,13 @@ function compressWhole(response, body, acceptEncoding) {
 	// `gzip;q=1, br;q=0.5` prefers gzip.
 	const chosen = negotiateEncoding(acceptEncoding, true, true);
 	if (chosen === '') return { body, encoding: '' };
-	const compressed = chosen === 'br'
-		? brotliCompressSync(body, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
-		: gzipSync(body, { level: 6 });
+	let compressed = shared?.[chosen];
+	if (compressed === undefined) {
+		compressed = chosen === 'br'
+			? brotliCompressSync(body, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
+			: gzipSync(body, { level: 6 });
+		if (shared) shared[chosen] = compressed.byteLength < body.byteLength ? compressed : body;
+	}
 	if (compressed.byteLength >= body.byteLength) return { body, encoding: '' };
 	return { body: compressed, encoding: chosen };
 }
@@ -545,8 +550,9 @@ async function writeDeclaredBody(res, response, state, reader, declared, firstBy
  * @param {string} [acceptEncoding] '' suppresses compression (BREACH defense)
  * @param {boolean} [headOnly] the request was a HEAD: headers go out, the
  *   body never does
+ * @param {SharedResponse | null} [shared] complete GET render owned by the dedup entry
  */
-export async function writeResponse(res, response, state, acceptEncoding, headOnly = false) {
+export async function writeResponse(res, response, state, acceptEncoding, headOnly = false, shared = null) {
 	assertResponseStatus(response.status);
 	if (state.aborted) {
 		// Nothing will consume this body; cancel it so the render's upstream
@@ -591,14 +597,14 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		return;
 	}
 
-	const reader = response.body.getReader();
-	const cancel = () => { reader.cancel().catch(() => {}); };
+	const reader = shared ? null : response.body.getReader();
+	const cancel = reader ? () => { reader.cancel().catch(() => {}); } : null;
 	state.cancelResponse = cancel;
 	let streaming = false;
 	let streamDone = false;
 	try {
 		const declared = declaredBodyLength(response);
-		const first = await reader.read();
+		const first = reader ? await reader.read() : { done: false, value: shared.body };
 		if (state.aborted) return;
 		if (first.done) {
 			if (declared !== null && declared !== 0) {
@@ -612,7 +618,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 			return;
 		}
 		const firstBytes = responseChunkBytes(first.value);
-		const second = await readReady(reader);
+		const second = reader ? await readReady(reader) : { done: true };
 		if (state.aborted) return;
 		if (declared !== null && (!second.done || firstBytes.byteLength !== declared)) {
 			await writeDeclaredBody(res, response, state, reader, declared, firstBytes, second);
@@ -621,7 +627,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		const secondBytes = second.done || second.pending ? null : responseChunkBytes(second.value);
 		if (second.done) {
 			if (state.finishBody && !await state.finishBody()) return;
-			const whole = compressWhole(response, firstBytes, acceptEncoding || '');
+			const whole = compressWhole(response, firstBytes, acceptEncoding || '', shared);
 			writeHeaders(res, response, state, whole.body.byteLength, whole.encoding);
 			res.end(whole.body);
 			releaseTurnIfFull(res);
@@ -673,8 +679,8 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				cut(res);
 			}
 		}
-		reader.cancel().catch(() => {});
-		reader.releaseLock();
+		reader?.cancel().catch(() => {});
+		reader?.releaseLock();
 	}
 }
 
@@ -956,18 +962,7 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 				const shared = await waitForRender(existing, state);
 				if (state.aborted) return;
 				if (shared) {
-					// Each request gets an independent body reader over the owned bytes.
-					await writeResponse(
-						res,
-						new Response(streamOwnedBytes(shared.body), {
-							status: shared.status,
-							statusText: shared.statusText,
-							headers: shared.headers
-						}),
-						state,
-						respAcceptEncoding,
-						headOnly
-					);
+					await writeResponse(res, shared.response, state, respAcceptEncoding, headOnly, shared);
 					return;
 				}
 				// The leader's answer was not shareable: render our own.
@@ -1067,13 +1062,6 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 					await writeResponse(res, response, state, respAcceptEncoding, headOnly);
 					return;
 				}
-				// Unblock current waiters and revoke the public hint as soon as the
-				// headers rule out sharing. This response's first byte may never
-				// arrive. Its own framing still follows the regular buffering path.
-				if (!responseMayBeShared(response)) {
-					note(false);
-					settle(null);
-				}
 				if (!holds) {
 					// Every place is taken: written as it streams, and saying
 					// nothing about whether the key answers publicly.
@@ -1107,18 +1095,17 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 				// about whether the answer was authorized for this caller alone.
 				// The headers are read after the body, which is when they are
 				// copied for the waiters.
-				const shareable = !judged && read.complete && responseMayBeShared(response);
-				if (!judged) note(shareable);
+				const shareable = read.complete && responseMayBeShared(response);
+				note(shareable);
 				// A server that is stopping aborts every request signal without
 				// a disconnect: such an answer is not handed on either.
-				settle(shareable && read.complete && !state.signal?.aborted ? /** @type {SharedResponse} */ ({
-					status: response.status,
-					statusText: response.statusText,
-					headers: /** @type {[string, string][]} */ ([...response.headers]),
-					body: read.bytes
-				}) : null);
+				// Headers and bytes are owned by this render. Waiters negotiate
+				// independently but share each coding, including a failed size win.
+				const shared = shareable && read.complete && !state.signal?.aborted
+					? { response: own, body: read.bytes } : null;
+				settle(shared);
 				release();
-				await writeResponse(res, own, state, respAcceptEncoding, headOnly);
+				await writeResponse(res, own, state, respAcceptEncoding, headOnly, shared);
 			} catch (err) {
 				// A render that failed before its answer was judged is no public
 				// answer: waiting for its key would only cost a second render.
