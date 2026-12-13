@@ -64,6 +64,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each key without serializing every overwrite. A serializer that continually
   replaces its own key is dropped and reported after eight replacements.
 
+- An empty topic keeps the replay epoch it sent with `rehydrate` across
+  reads, a refused publish and the first delivery.
+
 - Smooth updates and acknowledgements now send excess numeric fields as
   literal values when the connection's stream dictionary is full. Renaming
   a field at capacity no longer drops the update.

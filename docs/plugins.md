@@ -75,7 +75,9 @@ as `denied` events whose `data.code` describes the refusal.
 If the sequence has restarted, the server sends a terminal `rehydrate`
 event with the current epoch. The store emits `truncated` once so you can
 reload the topic. A trimmed history in the same generation still ends
-with `truncated: true`.
+with `truncated: true`. On an empty topic, the epoch sent with `rehydrate`
+stays current across reads and a refused publish so the first stored event
+can be replayed with that cursor.
 
 `replay.publish(platform, topic, event, data, { seq })` can use the sequence
 number assigned by your source. The first publish selects how the topic is
