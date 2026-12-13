@@ -186,6 +186,16 @@ residency so readmission draws a new key and sends a new `you` and `join`
 (`maxTopics` room eviction removes the room entry while keeping the connection's
 key until its residency ends).
 
+## Webhook circuit breaker
+
+Pass `createWebhookBreaker()` as `hooks.breaker` to stop calling an endpoint
+that keeps failing. After `resetMs` a single delivery probes the endpoint.
+Its result closes or reopens the circuit. If that delivery ends before the
+first request, for example because admission or the URL policy refused it,
+`deliverWebhook` calls the release function returned by `guard()` and the
+next delivery can probe. A custom breaker can return its own release
+function or nothing.
+
 ## Binary state and spatial cells
 
 Use the same adapter prerelease on the server and client. Smooth and CellSnap

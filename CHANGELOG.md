@@ -119,7 +119,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A session attached by the `withHooks` helper of
   `svelte-adapter-uws-extensions` reaches the connection when the wrapped
   `upgrade` hook returns `upgradeResponse()`.
-
+- A webhook delivery that ends before its first request gives its half-open
+  probe back, so the circuit breaker can try the endpoint again. `guard()`
+  returns that release function. Custom breakers may still return nothing.
+  The open-circuit error no longer prints the endpoint key.
 - WebSocket compression applies to short text messages again. Each worker
   reuses up to ten reset inflaters across connections with matching windows
   and payload limits. Idle connections hold no compression streams.
