@@ -2,7 +2,6 @@ import { deliveryAuthorization, deliveryAuthorizationArmed } from './delivery-au
 import { isUint8Array } from 'node:util/types';
 import { isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils.js';
-import { REPLAY_GENERATION_CAP, withEnvelopeEpoch } from '../replay-generation.js';
 
 const SEND_THROWN = 3;
 
@@ -49,6 +48,8 @@ export function encodeStatelessWirePayload(wire, event, data) {
  *   compress?: boolean,
  *   counters?: { closedWsAborts: number },
  *   buildFrame?: typeof buildBinaryFrame,
+ *   buildGenerationFrame?: typeof buildBinaryGenerationFrame,
+ *   epoch?: number | null,
  *   cache?: object | null
  * }} io
  */
@@ -56,14 +57,10 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 	/** @type {Map<number, Uint8Array>} */
 	const frames = new Map();
 	const version = io.version ?? wire.schemaVersion;
-	/** @type {Map<number, Uint8Array> | null} */
-	let epochFrames = null;
 	const buildFrame = io.buildFrame || buildBinaryFrame;
 	const buildGenFrame = io.buildGenerationFrame || buildBinaryGenerationFrame;
 	const epoch = io.epoch != null && io.seq > 0 ? io.epoch : null;
 	let envelope = io.envelope;
-	let epochEnvelope = io.epochEnvelope ?? null;
-	const epochCache = io.epochCache ?? null;
 	let delivered = false;
 	for (const ws of io.connections) {
 		if (ws === io.excludeWs) continue;
@@ -73,14 +70,12 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 		if (!subscriptions || !subscriptions.has(io.topic)) continue;
 
 		const caps = ud[WS_CAPS];
-		const wantsEpoch = epoch !== null && !!(caps && caps.has(REPLAY_GENERATION_CAP));
 		if (payload == null || !caps || !caps.has(wire.capability) || io.isPoisoned(ud, wire.capability)) {
 			if (envelope == null) {
 				envelope = io.getEnvelope();
 				if (envelope == null) continue;
 			}
-			const env = wantsEpoch ? (epochEnvelope ??= withEnvelopeEpoch(envelope, epoch)) : envelope;
-			if (send(io, ws, env, false, wantsEpoch ? epochCache : io.cache) !== SEND_THROWN) delivered = true;
+			if (send(io, ws, envelope, false, io.cache) !== SEND_THROWN) delivered = true;
 			continue;
 		}
 
@@ -91,30 +86,20 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 				envelope = io.getEnvelope();
 				if (envelope == null) continue;
 			}
-			const env = wantsEpoch ? (epochEnvelope ??= withEnvelopeEpoch(envelope, epoch)) : envelope;
-			if (send(io, ws, env, false, wantsEpoch ? epochCache : io.cache) !== SEND_THROWN) delivered = true;
+			if (send(io, ws, envelope, false, io.cache) !== SEND_THROWN) delivered = true;
 			continue;
 		}
 
-		let frame;
-		if (wantsEpoch) {
-			epochFrames ??= new Map();
-			frame = epochFrames.get(id);
-			if (!frame) {
-				frame = buildGenFrame(version, id, io.seq, epoch, payload);
-				epochFrames.set(id, frame);
-			}
-		} else {
-			// Only a wire.noseq:1 peer may be sent a frame that omits its zero
-			// seq. That layout is memoized under the negated id, which no
-			// assigned id (always positive) can be.
-			const noSeq = io.seq === 0 && caps.has(WIRE_NO_SEQ_CAP);
-			const key = noSeq ? -id : id;
-			frame = frames.get(key);
-			if (!frame) {
-				frame = buildFrame(noSeq ? version | WIRE_FLAG_NO_SEQ : version, id, io.seq, payload);
-				frames.set(key, frame);
-			}
+		// Only wire.noseq:1 peers may omit zero. Cache this layout by
+		// the negated id, which no assigned id (always positive) can be.
+		const noSeq = io.seq === 0 && caps.has(WIRE_NO_SEQ_CAP);
+		const key = noSeq ? -id : id;
+		let frame = frames.get(key);
+		if (!frame) {
+			frame = epoch !== null
+				? buildGenFrame(version, id, io.seq, epoch, payload)
+				: buildFrame(noSeq ? version | WIRE_FLAG_NO_SEQ : version, id, io.seq, payload);
+			frames.set(key, frame);
 		}
 		if (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;
 	}
@@ -130,9 +115,8 @@ export function deliverStatelessWireFanout(wire, payload, io) {
  *   event: string,
  *   datas: unknown[],
  *   envelopes?: string[] | null,
- *   epochEnvelopes?: string[] | null,
- *   getEnvelope?: (index: number, useEpoch: boolean) => string,
- *   getCache?: (index: number, useEpoch: boolean) => (object | null),
+ *   getEnvelope?: (index: number) => string,
+ *   getCache?: (index: number) => (object | null),
  *   seqs: number[],
  *   epoch?: number | null,
  *   excludes?: unknown[] | null,
@@ -148,8 +132,7 @@ export function deliverStatelessWireFanout(wire, payload, io) {
  *   counters?: { closedWsAborts: number },
  *   buildFrame?: typeof buildBinaryFrame,
  *   buildGenerationFrame?: typeof buildBinaryGenerationFrame,
- *   caches?: Array<object | null> | null,
- *   epochCaches?: Array<object | null> | null
+ *   caches?: Array<object | null> | null
  * }} io
  */
 export function deliverStatefulWireBatch(io) {
@@ -157,7 +140,6 @@ export function deliverStatefulWireBatch(io) {
 	const buildGenFrame = io.buildGenerationFrame || buildBinaryGenerationFrame;
 	const epoch = io.epoch != null ? io.epoch : null;
 	const caps = io.ud?.[WS_CAPS];
-	const wantsEpoch = epoch !== null && Boolean(caps?.has(REPLAY_GENERATION_CAP));
 	const override = io.state.schemaVersion;
 	const schemaVersion = typeof override === 'number' ? override : io.wire.schemaVersion;
 	const frameVersion = caps?.has(WIRE_NO_SEQ_CAP) ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion;
@@ -185,17 +167,9 @@ export function deliverStatefulWireBatch(io) {
 		updates = io.datas;
 	}
 
-	const jsonEnvAt = (i) => {
-		if (io.getEnvelope) return io.getEnvelope(i, wantsEpoch && io.seqs[i] > 0);
-		return wantsEpoch && io.seqs[i] > 0
-			? (io.epochEnvelopes ? io.epochEnvelopes[i] : withEnvelopeEpoch(io.envelopes[i], epoch))
-			: io.envelopes[i];
-	};
-	const jsonCacheAt = (i) => {
-		if (io.getCache) return io.getCache(i, wantsEpoch && io.seqs[i] > 0);
-		return wantsEpoch && io.seqs[i] > 0 ? io.epochCaches?.[i] : io.caches?.[i];
-	};
-	const buildEntryFrame = (id, seq, bytes) => (wantsEpoch && seq > 0
+	const jsonEnvAt = (i) => io.getEnvelope ? io.getEnvelope(i) : io.envelopes[i];
+	const jsonCacheAt = (i) => io.getCache ? io.getCache(i) : io.caches?.[i];
+	const buildEntryFrame = (id, seq, bytes) => (epoch !== null && seq > 0
 		? buildGenFrame(schemaVersion, id, seq, epoch, bytes)
 		: buildFrame(frameVersion, id, seq, bytes));
 

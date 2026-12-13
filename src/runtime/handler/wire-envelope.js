@@ -1,5 +1,4 @@
 import { completeSerializedEnvelope, envelopeData } from '../utils/epoch.js';
-import { REPLAY_GENERATION_CAP, withEnvelopeEpoch } from '../replay-generation.js';
 import { WIRE_NO_SEQ_CAP, WIRE_FLAG_NO_SEQ, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 
 // The caller has validated the prefix, admission and sequence authority.
@@ -25,17 +24,13 @@ export function lateWireEnvelope(prefix, data, seq, missed) {
 	};
 }
 
-export function wantsEpoch(caps, epoch) {
-	return epoch != null && caps?.has(REPLAY_GENERATION_CAP);
-}
-
 export function wireFrame(version, id, seq, payload, caps, epoch) {
-	if (seq > 0 && wantsEpoch(caps, epoch)) return buildBinaryGenerationFrame(version, id, seq, epoch, payload);
+	if (seq > 0 && epoch != null) return buildBinaryGenerationFrame(version, id, seq, epoch, payload);
 	return buildBinaryFrame(seq === 0 && caps?.has(WIRE_NO_SEQ_CAP) ? version | WIRE_FLAG_NO_SEQ : version, id, seq, payload);
 }
 
-export function wireEnvelope(value, caps, epoch) {
-	return value != null && wantsEpoch(caps, epoch) ? withEnvelopeEpoch(value, epoch) : value;
+export function wireEnvelope(value, epoch) {
+	return value != null && epoch != null ? value.slice(0, -1) + ',"epoch":' + epoch + '}' : value;
 }
 
 // A stateful codec can promise that no dictionary will accept this value.

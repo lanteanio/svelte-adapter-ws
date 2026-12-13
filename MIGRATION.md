@@ -64,6 +64,13 @@ use. A replay cursor from a previous server generation now receives a
 `rehydrate` reply. An older client can keep waiting for `end` and miss live
 messages. Reload open tabs to pick up the new client.
 
+Numbered topic messages now carry a generation on every connection.
+JSON messages include `epoch` alongside `seq`. Numbered binary messages use
+`0x04`. Update custom decoders before enabling these messages on the server.
+The client only saves recovery offsets that arrive with their generation.
+While an older server still sends unpaired offsets, reload the application
+snapshot after reconnecting.
+
 Binary presence now carries field changes with joins and leaves. An older
 client can advertise `presence.protocol:1` and still ignore the entire update.
 Keep `createPresence({ binary: false })` on the server until those clients have

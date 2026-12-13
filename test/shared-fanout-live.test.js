@@ -462,7 +462,7 @@ it('delivers JSON on the receiving worker while every shared-topic slot is occup
 	}
 });
 
-it('keeps ordinary and epoch-stamped frames separate across successive shared publications', async () => {
+it('stamps all numbered frames across successive shared publications', async () => {
 	const topic = 'shared.generations';
 	const clients = [];
 	const wire = {
@@ -470,13 +470,13 @@ it('keeps ordinary and epoch-stamped frames separate across successive shared pu
 		encode(event, data) { return new TextEncoder().encode(JSON.stringify({ event, data })); }
 	};
 	try {
-		// Two peers of each spelling exercise all four shared fan-outs.
+		// An obsolete capability must not change the numbered frame layout.
 		for (const binary of [true, false]) {
 			for (const modern of [true, false]) {
 				const caps = [...(binary ? [CAP] : []), ...(modern ? ['seq.epoch:1'] : [])];
 				for (let n = 0; n < 2; n++) {
 					const client = connect();
-					clients.push({ client, binary, modern });
+					clients.push({ client, binary });
 					await client.open();
 					if (caps.length) client.send({ type: 'hello', caps });
 					client.send({ type: 'subscribe', topic, ref: 1 });
@@ -487,13 +487,13 @@ it('keeps ordinary and epoch-stamped frames separate across successive shared pu
 		for (const seq of [1, 2]) {
 			expect(rt.handler.platform.publishWire(topic, 'update', { tick: seq }, wire, { seq, epoch: 41 + seq })).toBe(true);
 		}
-		await Promise.all(clients.map(async ({ client, binary, modern }) => {
+		await Promise.all(clients.map(async ({ client, binary }) => {
 			await client.next(f => binary ? f.binary && parseBinaryFrame(f.binary)?.seq === 2 : f.json?.seq === 2);
 			const frames = binary ? client.binaries() : client.envelopes(topic, 'update');
 			expect(frames).toHaveLength(2);
 			for (const [i, frame] of frames.entries()) {
 				expect(frame.seq).toBe(i + 1);
-				expect(frame.epoch).toBe(modern ? 42 + i : undefined);
+				expect(frame.epoch).toBe(42 + i);
 				expect(binary ? decodePayload(frame.payload).data : frame.data).toEqual({ tick: i + 1 });
 			}
 			expect(binary ? client.envelopes(topic, 'update') : client.binaries()).toEqual([]);
@@ -503,13 +503,13 @@ it('keeps ordinary and epoch-stamped frames separate across successive shared pu
 	}
 }, 30000);
 
-it('separates shared JSON writes and explicit binary sends by negotiated generation', async () => {
+it('stamps shared JSON writes and explicit binary sends without negotiation', async () => {
 	const topic = 'mixed.explicit-epoch';
 	const clients = [];
 	try {
 		for (const modern of [false, true, true, false]) {
 			const client = connect();
-			clients.push({ client, modern });
+			clients.push({ client });
 			await client.open();
 			client.send({ type: 'hello', caps: [CAP, 'wire.noseq:1', ...(modern ? ['seq.epoch:1'] : [])] });
 			client.send({ type: 'subscribe', topic, ref: 1 });
@@ -518,13 +518,13 @@ it('separates shared JSON writes and explicit binary sends by negotiated generat
 		for (const epoch of [0, 0xffffffff]) {
 			const seq = epoch === 0 ? 1 : 2;
 			expect(rt.handler.platform.publish(topic, 'plain', { seq }, { seq, epoch })).toBe(true);
-			await Promise.all(clients.map(async ({ client, modern }) => {
+			await Promise.all(clients.map(async ({ client }) => {
 				await client.next(f => f.json?.event === 'plain' && f.json.seq === seq);
-				expect(client.envelopes(topic, 'plain')[seq - 1].epoch).toBe(modern ? epoch : undefined);
+				expect(client.envelopes(topic, 'plain')[seq - 1].epoch).toBe(epoch);
 				client.send({ cmd: 'sendWire', topic, event: 'direct', data: { seq }, options: { seq, epoch } });
 				await client.next(f => f.binary && parseBinaryFrame(f.binary)?.seq === seq);
 				const direct = client.binaries()[seq - 1];
-				expect(direct.epoch).toBe(modern ? epoch : undefined);
+				expect(direct.epoch).toBe(epoch);
 				expect(decodePayload(direct.payload)).toEqual({ event: 'direct', data: { seq } });
 			}));
 		}

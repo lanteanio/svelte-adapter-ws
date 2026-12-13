@@ -12,7 +12,7 @@ import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-pat
 import { NO_SAMPLER_PUBLISH_RATE } from './runtime/utils/pressure.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
-import { REPLAY_GENERATION_CAP, withEnvelopeEpoch, readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from './runtime/replay-generation.js';
+import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from './runtime/replay-generation.js';
 import { BATCH_HOIST_CAP, wrapHoistedBatchEnvelope, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -839,7 +839,7 @@ export default function uws(options = {}) {
 					!egressAccountV.admit(topic, egressTenant, 1, recipients)) return false;
 				egressAccountV.charge(topic, egressTenant, 1, recipients, chargeableBytesV(envelope, recipients));
 			}
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope, null, excludeWs);
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope, excludeWs);
 			// Serialization can install the policy after the outer scope started.
 			const fanout = deliveryAuthorization.begin();
 			try {
@@ -905,15 +905,13 @@ export default function uws(options = {}) {
 				deliveryAuthorization.deferOperation(() => deliverReceived(topic, event, data, captured));
 				return countEgressRecipientsV(topic, null) > 0;
 			}
-			const envelope = completeSerializedEnvelope(body, seq, wireOption != null ? null : jitterOption);
-			const epochEnvelope = epoch === null ? null : withEnvelopeEpoch(envelope, epoch);
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope, epochEnvelope);
+			const envelope = completeSerializedEnvelope(body, seq, wireOption != null ? null : jitterOption, epoch);
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
 			let sent = false;
 			const envelopeCache = deliveryAuthorization.cache();
 			for (const [ws, topics] of subscriptions) {
 				if (topics.has(topic) && ws.readyState === 1) {
-					const modern = epochEnvelope !== null && ws.__userData?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP);
-					if (deliverApplicationV(ws, modern ? epochEnvelope : envelope, modern ? null : envelopeCache) !== 2) sent = true;
+					if (deliverApplicationV(ws, envelope, envelopeCache) !== 2) sent = true;
 				}
 			}
 			return sent;
@@ -1109,14 +1107,7 @@ export default function uws(options = {}) {
 		// per-frame seqs the client keys its watermark off.
 		const seq = resolveSendSeq(options != null ? options.seq : undefined);
 		const epochOption = resolveSendEpoch(options != null ? options.epoch : undefined);
-		let epoch = null;
-		if (seq !== null) {
-			let ud = null;
-			try { ud = typeof ws.getUserData === 'function' ? ws.getUserData() : /** @type {any} */ (ws).__userData; } catch { ud = null; }
-			if (ud?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP)) {
-				epoch = epochOption ?? readPublishEpoch(platform, topic, topicEpochValue);
-			}
-		}
+		const epoch = seq === null ? null : epochOption ?? readPublishEpoch(platform, topic, topicEpochValue);
 		const payload = completeSerializedEnvelope(preparedBatchBody(options) ?? messageBodyV(topic, event, data), seq, null, epoch);
 		let result;
 		try { result = deliveryAuthorization.send(ws, payload); }
@@ -1276,13 +1267,13 @@ export default function uws(options = {}) {
 	// its buffer stays empty and this is a no-op.
 	const resumeBuffersV = new Map();
 	const MAX_RESUME_BUFFERED_FRAMES_V = 4096;
-	function captureResumeFrameV(topic, env, epochEnv = null, excludeWs = null) {
+	function captureResumeFrameV(topic, env, excludeWs = null) {
 		const set = resumeBuffersV.get(topic);
 		if (set === undefined) return;
 		for (const b of set) {
 			if (excludeWs !== null && (b.ws === excludeWs || wsWrappers.get(b.ws) === excludeWs)) continue;
 			if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES_V) { b.overflow = true; continue; }
-			b.frames.push({ env, epochEnv });
+			b.frames.push(env);
 		}
 	}
 	function beginResumeCaptureV(topics, ws) {
@@ -1320,8 +1311,7 @@ export default function uws(options = {}) {
 			);
 			let needsSignal = entry.buffer.overflow;
 			if (needsSignal) egress.signal();
-			for (const frame of entry.buffer.frames) {
-				const env = frame.epochEnv !== null && ws.__userData?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP) ? frame.epochEnv : frame.env;
+			for (const env of entry.buffer.frames) {
 				if (!egress.frame((receipt) => deliverApplicationV(ws, env, null, receipt) !== 2)) {
 					needsSignal = true;
 					break;
@@ -1371,21 +1361,19 @@ export default function uws(options = {}) {
 			}
 			const captured = prepared ?? captureGamePublish(topic, event, data, id);
 			const seq = stampSeq(undefined, gameTopicSeqs, topic);
-			const env = finishGameEnvelope(captured.body, seq, captured.idTail);
 			const epoch = captured.epoch ?? readPublishEpoch(platform, topic, topicEpochValue);
-			const epochEnv = finishGameEnvelope(captured.body, seq, captured.idTail, epoch);
+			const env = finishGameEnvelope(captured.body, seq, captured.idTail, epoch);
 			if (egressAccountV.enabled) {
 				egressAccountV.charge(topic, egressTenant, 1, egressRecipients, chargeableBytesV(env, egressRecipients));
 			}
-			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env, epochEnv);
+			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, env);
 			const cache = deliveryAuthorization.cache();
 			let delivered = 0;
 			for (const [ws, topics] of subscriptions) {
 				if (ws === senderWs || wsWrappers.get(ws) === senderWs) continue;
 				if (!topics.has(topic) || ws.readyState !== 1) continue;
-				const modern = ws.__userData?.[WS_CAPS]?.has(REPLAY_GENERATION_CAP);
-				deliverApplicationV(ws, modern ? epochEnv : env, modern ? null : cache);
-				bumpOutV(/** @type {any} */ (ws).__userData, modern ? epochEnv : env);
+				deliverApplicationV(ws, env, cache);
+				bumpOutV(/** @type {any} */ (ws).__userData, env);
 				delivered++;
 			}
 			return { seq, delivered };

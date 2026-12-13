@@ -14,7 +14,6 @@ import {
 import { createSmoothWireCodec, canEncodeSmooth as serverCanEncodeSmooth } from '../src/plugins/smooth/server.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
 import { measureRoomDelivery } from './helpers/declined-wire-room.js';
-import { REPLAY_GENERATION_CAP } from '../src/runtime/replay-generation.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 
@@ -192,26 +191,26 @@ describeUWS('stateful codec decline fast-path on production platform.js', () => 
 		await measureRoomDelivery(platform, state, connect, barrier, createInstrumentedSmoothCodec);
 	});
 
-	it('honors excludeWs, seq.epoch:1 mixed peers, and resume buffers without calling onAttach or encode', async () => {
+	it('honors excludeWs, epoch, and resume buffers without calling onAttach or encode', async () => {
 		const topic = 'smooth-decline-exclude-' + ++serial;
-		const peerLegacy = await connect([topic], [SMOOTH_CAPABILITY]);
-		const peerEpoch = await connect([topic], [SMOOTH_CAPABILITY, REPLAY_GENERATION_CAP]);
+		const peerA = await connect([topic], [SMOOTH_CAPABILITY]);
+		const peerB = await connect([topic], [SMOOTH_CAPABILITY]);
 		const resumeBuf = { frames: [], overflow: false };
-		const legacyBuf = { ws: peerLegacy.socket, frames: [], overflow: false };
-		const modernBuf = { ws: peerEpoch.socket, frames: [], overflow: false };
-		const bufSet = new Set([resumeBuf, legacyBuf, modernBuf]);
+		const firstBuf = { ws: peerA.socket, frames: [], overflow: false };
+		const secondBuf = { ws: peerB.socket, frames: [], overflow: false };
+		const bufSet = new Set([resumeBuf, firstBuf, secondBuf]);
 		state.resumeBuffers.set(topic, bufSet);
 		try {
 			const { codec, counts } = createInstrumentedSmoothCodec();
 
-			// 1. Declined publishWire without excludeWs under mixed seq.epoch:1 peers
+			// 1. Declined publishWire without excludeWs
 			platform.publishWire(topic, 'sync', { step: 1 }, codec, { epoch: 42 });
-			// 2. Declined publishWire with excludeWs = peerLegacy
-			platform.publishWire(topic, 'event', { step: 2 }, codec, { excludeWs: peerLegacy.socket, epoch: 42 });
+			// 2. Declined publishWire with excludeWs = peerA
+			platform.publishWire(topic, 'event', { step: 2 }, codec, { excludeWs: peerA.socket, epoch: 42 });
 			// 3. Declined publishWireBatch with per-entry excludeWs
 			platform.publishWireBatch(topic, 'event', [
-				{ data: { step: 3 }, excludeWs: peerEpoch.socket },
-				{ data: { step: 4 }, excludeWs: peerLegacy.socket }
+				{ data: { step: 3 }, excludeWs: peerB.socket },
+				{ data: { step: 4 }, excludeWs: peerA.socket }
 			], codec, { epoch: 42 });
 
 			expect(counts.onAttach).toBe(0);
@@ -219,29 +218,29 @@ describeUWS('stateful codec decline fast-path on production platform.js', () => 
 
 			// Resume buffer captured all 4 frames with seq & epoch
 			expect(resumeBuf.frames).toHaveLength(4);
-			expect(legacyBuf.frames.map(f => JSON.parse(f.envelope).data.step)).toEqual([1, 3]);
-			expect(modernBuf.frames.map(f => JSON.parse(f.envelope).data.step)).toEqual([1, 2, 4]);
+			expect(firstBuf.frames.map(f => JSON.parse(f.envelope).data.step)).toEqual([1, 3]);
+			expect(secondBuf.frames.map(f => JSON.parse(f.envelope).data.step)).toEqual([1, 2, 4]);
 			expect(resumeBuf.frames.map((f) => f.epoch)).toEqual([42, 42, 42, 42]);
 			expect(resumeBuf.frames[3].seq).toBe(resumeBuf.frames[0].seq + 3);
 
-			await barrier(peerLegacy);
-			await barrier(peerEpoch);
-			const legacyMsgs = peerLegacy.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } })
+			await barrier(peerA);
+			await barrier(peerB);
+			const firstMessages = peerA.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } })
 				.filter((f) => f.topic === topic && (f.event === 'sync' || f.event === 'event'));
-			const epochMsgs = peerEpoch.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } })
+			const secondMessages = peerB.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } })
 				.filter((f) => f.topic === topic && (f.event === 'sync' || f.event === 'event'));
 
-			expect(legacyMsgs.map((m) => m.data.step)).toEqual([1, 3]);
-			expect(legacyMsgs.every((m) => m.epoch === undefined)).toBe(true);
-			expect(epochMsgs.map((m) => m.data.step)).toEqual([1, 2, 4]);
-			expect(epochMsgs.every((m) => m.epoch === 42)).toBe(true);
-			expect(peerLegacy.binaryFrames).toHaveLength(0);
-			expect(peerEpoch.binaryFrames).toHaveLength(0);
+			expect(firstMessages.map((m) => m.data.step)).toEqual([1, 3]);
+			expect(firstMessages.every((m) => m.epoch === 42)).toBe(true);
+			expect(secondMessages.map((m) => m.data.step)).toEqual([1, 2, 4]);
+			expect(secondMessages.every((m) => m.epoch === 42)).toBe(true);
+			expect(peerA.binaryFrames).toHaveLength(0);
+			expect(peerB.binaryFrames).toHaveLength(0);
 		} finally {
 			state.resumeBuffers.delete(topic);
-			peerLegacy.client.close();
-			peerEpoch.client.close();
-			await expect.poll(() => !state.wsConnections.has(peerLegacy.socket) && !state.wsConnections.has(peerEpoch.socket)).toBe(true);
+			peerA.client.close();
+			peerB.client.close();
+			await expect.poll(() => !state.wsConnections.has(peerA.socket) && !state.wsConnections.has(peerB.socket)).toBe(true);
 		}
 	});
 
@@ -446,7 +445,7 @@ describeUWS('stateful codec decline fast-path on testing.js (createTestServer)',
 	it('skips onAttach & encode, delivers JSON natively, omits relay codec metadata for declined events, and preserves excludeWs & epoch', async () => {
 		const topic = 'test-smooth-decline-' + ++serial;
 		const p1 = await connect([topic], [SMOOTH_CAPABILITY]);
-		const p2 = await connect([topic], [SMOOTH_CAPABILITY, REPLAY_GENERATION_CAP]);
+		const p2 = await connect([topic], [SMOOTH_CAPABILITY]);
 		try {
 			const { codec, counts } = createInstrumentedSmoothCodec();
 			server.platform.registerWireCodec(codec);
@@ -498,7 +497,7 @@ describeUWS('stateful codec decline fast-path on testing.js (createTestServer)',
 			const p2Json = p2.client.frames.flatMap((raw) => { try { return [JSON.parse(raw)]; } catch { return []; } })
 				.filter((f) => f.topic === topic && f.event === 'event');
 			expect(p1Json.map((m) => m.data.text ?? m.data.i)).toEqual(['hi', 1, 2, 3]);
-			expect(p1Json.every((m) => m.epoch === undefined)).toBe(true);
+			expect(p1Json.every((m) => m.epoch === 7)).toBe(true);
 			expect(p2Json.map((m) => m.data.text ?? m.data.i)).toEqual(['hi', 'only-p2', 1, 2, 4]);
 			expect(p2Json.every((m) => m.epoch === 7)).toBe(true);
 			expect(p1.binaryFrames).toHaveLength(1);

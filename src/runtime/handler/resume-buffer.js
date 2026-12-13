@@ -1,4 +1,3 @@
-import { WS_CAPS } from '../utils.js';
 import { wireEnvelope } from './wire-envelope.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { createResumeEgress } from './resume-egress.js';
@@ -144,7 +143,7 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 		for (const f of entry.buffer.frames) {
 			if (gone) break;
 			if (f.seq !== null && f.seq <= floor) continue; // already covered by the resume
-			if (!egress.frame((receipt) => deliver(wireEnvelope(f.envelope, ws.getUserData()[WS_CAPS], f.epoch), WS_COMPRESSION_ON && f.compress, 'message', receipt))) {
+			if (!egress.frame((receipt) => deliver(wireEnvelope(f.envelope, f.epoch), WS_COMPRESSION_ON && f.compress, 'message', receipt))) {
 				// Same consequence as the overflow above - an uncoverable hole - so it
 				// earns the same signal. Stop here rather than keep feeding a socket
 				// that is discarding everything.

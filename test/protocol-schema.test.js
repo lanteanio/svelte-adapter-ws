@@ -242,8 +242,8 @@ describe('protocol.schema.json (the Lantean protocol, revision 1)', () => {
 		expect(isValid(root, { type: 'ingress-bind', id: 0, kind: 'game:1' })).toBe(false);
 		expect(isValid(root, { type: 'ingress-bound', id: 0 })).toBe(false);
 
-		expect(validate(root, { topic: 'arena:1', event: 'move', data: { dx: 2 }, seq: 3, id: 2.5 })).toEqual([]);
-		expect(validate(root, { topic: 'arena:1', event: 'move', data: { dx: 2 }, seq: 3, id: 'turn-3' })).toEqual([]);
+		expect(validate(root, { topic: 'arena:1', event: 'move', data: { dx: 2 }, seq: 3, epoch: 17, id: 2.5 })).toEqual([]);
+		expect(validate(root, { topic: 'arena:1', event: 'move', data: { dx: 2 }, seq: 3, epoch: 17, id: 'turn-3' })).toEqual([]);
 		expect(isValid(root, { type: 'application', topic: 'arena:1', event: 'move', data: null })).toBe(false);
 		expect(validate(root, { type: 'request', ref: 1, topic: 'arena:1', event: 'ping', data: null })).toEqual([]);
 	});
@@ -273,7 +273,7 @@ describe('protocol.schema.json (the Lantean protocol, revision 1)', () => {
 	});
 });
 
-describe('binary 0x03 vector decodes to the documented layout', () => {
+describe('binary topic vectors decode to the documented layouts', () => {
 	// Decode an unsigned LEB128 varint with division (not 32-bit shifts), per
 	// PROTOCOL.md section 6.3, so a topicId above 2^32 round-trips exactly.
 	function readVarint(bytes, pos) {
@@ -298,6 +298,7 @@ describe('binary 0x03 vector decodes to the documented layout', () => {
 		expect(schemaVersion).toBe(binaryVector.decoded.schemaVersion);
 		expect(topicId).toBe(binaryVector.decoded.topicId);
 		expect(topicId).toBeGreaterThan(2 ** 32); // shared-cohort id
+		expect(seq).toBe(0);
 		expect(seq).toBe(binaryVector.decoded.seq);
 		expect(payloadHex).toBe(binaryVector.decoded.payloadHex);
 	});
@@ -710,8 +711,8 @@ describe('WebTransport reliable-stream carriage', () => {
 				expect(closePayloadCheck(payload)).toBeNull();
 				expect(decodeClose(payload)).toEqual(record.decoded);
 			} else if (record.decoded) {
-				expect(record.payloadHex).toBe(binaryVector.hexFrame);
-				expect(record.decoded).toEqual(binaryVector.decoded);
+				expect(record.payloadHex).toBe(generationVector.hexFrame);
+				expect(record.decoded).toEqual(generationVector.decoded);
 			} else {
 				// An opaque binary payload must say why it is in the vector.
 				expect(record.note).toBeTypeOf('string');
@@ -1100,7 +1101,7 @@ describe('WebTransport reliable-stream carriage', () => {
 	// spec text: every case's `written` sequence has to equal what it produces.
 	const replayPrefix = '__replay:';
 	const truncatedEvent = (topic) => ({ kind: 'text', frame: { topic: replayPrefix + topic, event: 'truncated', data: null } });
-	/** The first `count` varints after a 0x03 record's demux and schema bytes (section 6.1). */
+	/** The first `count` varints after a binary record's demux and schema bytes (section 6.1). */
 	function binaryVarints(m, count) {
 		return binaryHeader(m, count).values;
 	}
@@ -1108,7 +1109,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		const bytes = Buffer.from(m.hex ?? m.headHex, 'hex');
 		const values = [];
 		let i = 2;
-		while (values.length < count) {
+		while (values.length < count || (values.length === 2 && bytes[0] === 4)) {
 			let value = 0;
 			for (let scale = 1; ; i++, scale *= 128) {
 				if (i >= bytes.length) throw new Error('a varint runs past the end of the record');
@@ -1116,6 +1117,12 @@ describe('WebTransport reliable-stream carriage', () => {
 				if ((bytes[i] & 0x80) === 0) { i++; break; }
 			}
 			values.push(value);
+		}
+		if (count >= 2 && values[1] !== 0) {
+			expect(bytes[0]).toBe(4);
+			expect(values[2]).toBeLessThanOrEqual(0xffffffff);
+		} else if (count === 2) {
+			expect(bytes[0]).toBe(3);
 		}
 		return { values, payload: bytes.subarray(i) };
 	}
@@ -1340,6 +1347,12 @@ describe('WebTransport reliable-stream carriage', () => {
 				if (m.client) for (const t of m.recovers) agree(t, askedEpoch(m.client, t), 'reported');
 				else if (m.frame?.event === 'rehydrate') epochOf.set(m.frame.topic.slice(replayPrefix.length), m.frame.data.epoch);
 				else if (m.frame?.type === 'subscribed') agree(m.frame.topic, m.frame.epoch, 'ack');
+				else if (m.kind === 'binary') {
+					const [id, , epoch] = binaryVarints(m, 2);
+					agree(wireTopics.get(id), epoch, 'binary frame');
+				} else if (m.frame?.type === 'batch') {
+					for (const entry of m.frame.events) agree(entry.topic, entry.epoch, 'batch entry');
+				} else if (m.frame?.seq !== undefined) agree(m.frame.topic, m.frame.epoch, 'data-event');
 			}
 			// An epoch that does not match starts a new sequence space, so that
 			// request's offset says nothing about the seqs that follow.
@@ -1425,9 +1438,9 @@ describe('WebTransport reliable-stream carriage', () => {
 					} else {
 						expect(m.kind, label).toBe('binary');
 						if (!m.overBound) {
-							const { values: [id, seq], payload } = binaryHeader(m, 2);
+							const { values: [id, seq, epoch], payload } = binaryHeader(m, 2);
 							expect(validate(root, m.json), label).toEqual([]);
-							expect([m.json.topic, m.json.seq], label).toEqual([wireTopics.get(id), seq]);
+							expect([m.json.topic, m.json.seq, m.json.epoch], label).toEqual([wireTopics.get(id), seq, epoch]);
 							// A game.fanout:1 payload is the value-codec [event, data] (6.7).
 							if (m.capability === 'game.fanout:1') expect(decodeValue(payload), label).toEqual([m.json.event, m.json.data]);
 						}
@@ -1437,9 +1450,10 @@ describe('WebTransport reliable-stream carriage', () => {
 					// Shown without the event data that makes it this large.
 					expect(m.overBound === true, label).toBe(m.length > bound);
 					if (m.kind === 'text') expect((m.frame.topic.startsWith(replayPrefix) ? m.frame.data : m.frame).data, label).toBeUndefined();
-					else expect(m.headHex.startsWith('03'), label).toBe(true);
+					else expect(binaryVarints(m, 2).length, label).toBeGreaterThanOrEqual(2);
 				} else if (m.kind === 'binary') {
-					expect(m.hex.startsWith('03') && m.hex.length / 2 <= bound, label).toBe(true);
+					expect(m.hex.length / 2, label).toBeLessThanOrEqual(bound);
+					binaryVarints(m, 2);
 				} else {
 					expect(m.kind, label).toBe('text');
 					expect(m.overBound, label).toBeUndefined();
@@ -1515,7 +1529,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		// so an earlier reset for another reason cannot stand in for the one the
 		// case exists for.
 		const resetsAt = (c) => { for (let i = 0; i < c.transcript.length; i++) if (carryRecovery(c.transcript.slice(0, i + 1), bound).resets) return i; return -1; };
-		// A frame for T as 15.1 defines it: a sequenced data-event, or a 0x03 record
+		// A frame for T as 15.1 defines it: a sequenced data-event, or a 0x04 record
 		// whose seq is not 0. A reset predicate names one, so an unsequenced
 		// over-bound frame (which resets in or out of a window) cannot stand in.
 		const frameFor = (m) => (m.kind === 'binary' && binaryVarints(m, 2)[1] !== 0) || (m.kind === 'text' && m.frame?.type === undefined && Number.isInteger(m.frame?.seq));
@@ -1541,7 +1555,7 @@ describe('WebTransport reliable-stream carriage', () => {
 				c.written.some((m) => m.frame?.type === 'batch' && m.frame.events.some((e) => recovering(c)[0].recovers.includes(e.topic) && e.seq === undefined)) &&
 				c.transcript.some((t) => t.frame?.type === 'batch' && c.written.some((w) => w.frame?.type === 'batch' && w.frame.events.length > 0 && w.frame.events.length < t.frame.events.length &&
 					w.frame.events.every((e) => t.frame.events.some((x) => JSON.stringify(x) === JSON.stringify(e))) && t.frame.events.some((x) => recovering(c)[0].recovers.includes(x.topic) && typeof x.seq === 'number'))),
-			'a withheld 0x03 record beside a seq-0 record written during the hold': (c) => overBound(c).some((m) => m.kind === 'binary') && truncatedAt(c) !== -1 &&
+			'a withheld 0x04 record beside a seq-0 record written during the hold': (c) => overBound(c).some((m) => m.kind === 'binary') && truncatedAt(c) !== -1 &&
 				afterFirstOver(c, (m) => m.kind === 'binary' && !m.overBound && binaryVarints(m, 2)[1] === 0 && writes(c, m, truncatedAt(c))),
 			'a wire-id inside a hold': (c) => recovering(c).length === 1 && firstOver(c) !== -1 && afterFirstOver(c, (m) => m.frame?.type === 'wire-id' && m.frame.topic === recovering(c)[0].recovers[0] && c.transcript.indexOf(m) < answerAt(c, recovering(c)[0]) && writes(c, m) &&
 				afterFirstOver(c, (b) => b.kind === 'binary' && binaryVarints(b, 1)[0] === m.frame.id && c.transcript.indexOf(b) < answerAt(c, recovering(c)[0]) && !writes(c, b))) && c.written.some((m) => m.kind === 'binary'),
