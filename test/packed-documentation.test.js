@@ -74,6 +74,12 @@ it('exposes the adapter factory and the public hook and commit types from the pa
 	const file = join(consumer, 'public-entry.mts');
 	writeFileSync(file, `
 		import adapter, { type WebSocketHandler, type PublishCommit, type BatchPublishCommit, type RelayCoalescedCommit, type DrainContext } from 'svelte-adapter-ws';
+		import { onShutdown, type ShutdownListener } from 'svelte-adapter-ws/shutdown';
+		const cleanup: ShutdownListener = async (reason, context) => {
+			const signal: AbortSignal | null = context.signal;
+			const deadline: number | null = context.deadline;
+		};
+		const dispose: () => void = onShutdown(cleanup);
 		adapter();
 		const hooks: WebSocketHandler = {
 			drain(ws, { platform }: DrainContext) {

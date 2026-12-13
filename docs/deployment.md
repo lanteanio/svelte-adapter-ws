@@ -71,3 +71,9 @@ restart policy and shutdown grace. On Linux, run `npm run drill:respawner` to
 verify recovery after a worker wedges and after the primary process is killed.
 The drill uses its own token-protected fixture and checks that each replacement
 process becomes ready before continuing.
+
+## Graceful shutdown
+
+Import `onShutdown` from `svelte-adapter-ws/shutdown` to register cleanup after the built server drains requests. Return a promise to let the server wait for cleanup alongside other `sveltekit:shutdown` listeners. The disposer returned by `onShutdown` removes just that registration.
+
+The listener receives the shutdown reason and a context with the same `reason`, an abort `signal` and a `deadline` in Unix milliseconds. The signal aborts when the shared budget expires. With `SHUTDOWN_TIMEOUT=0`, both the signal and the deadline are `null`.

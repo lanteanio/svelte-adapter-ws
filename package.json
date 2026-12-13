@@ -27,6 +27,10 @@
 			"types": "./src/connection.d.ts",
 			"default": "./src/connection.js"
 		},
+		"./shutdown": {
+			"types": "./src/shutdown.d.ts",
+			"default": "./src/shutdown.js"
+		},
 		"./subscriptions": {
 			"types": "./src/subscriptions.d.ts",
 			"default": "./src/subscriptions.js"
@@ -215,6 +219,7 @@
 		"./src/safe-url.js",
 		"./src/sim.js",
 		"./src/static-scan.js",
+		"./src/shutdown.js",
 		"./src/subscriptions.js",
 		"./src/testing.js",
 		"./src/trace-context.js",

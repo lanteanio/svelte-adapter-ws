@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - [Smooth command bundling](docs/plugins.md#smooth-command-bundling) sends multiple inputs on a single binary binding. The server checks socket ownership, ignores repeated command IDs and routes center changes and actions separately.
 
+- `onShutdown` from `svelte-adapter-ws/shutdown` registers post-drain cleanup and returns a disposer for that registration.
 - The root declarations export `PublishCommit`, `BatchPublishCommit`, `RelayCoalescedCommit` and `DrainContext` for `onCommit` callbacks and the `drain` hook.
 - Smooth channels support `mode: 'pull'` with `sample()` and `forEachRemote()`
   for renderers that drive their own frame loop.
