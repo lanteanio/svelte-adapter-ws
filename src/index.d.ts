@@ -188,7 +188,7 @@ export interface EgressOptions {
 }
 
 /** Commit outcome reported to `options.onCommit` on `publish()` and `publishWire()`. */
-interface PublishCommit {
+export interface PublishCommit {
 	/** Whether the native cross-worker relay actually admitted this frame. */
 	relayed: boolean;
 	/** The sequence number stamped onto this publish, or `null` when unstamped. */
@@ -196,7 +196,7 @@ interface PublishCommit {
 }
 
 /** Commit outcome reported to call-level `options.onCommit` on `batch()` and `publishBatched()`. */
-interface BatchPublishCommit {
+export interface BatchPublishCommit {
 	/** Zero-based index of the committed entry (for `publishBatched`, after `coalesceKey` dedup). */
 	index: number;
 	topic: string;
@@ -209,7 +209,7 @@ interface BatchPublishCommit {
 }
 
 /** Commit outcome reported to `options.onCommit` on `relayCoalesced()`. */
-interface RelayCoalescedCommit {
+export interface RelayCoalescedCommit {
 	/** Whether the native cross-worker relay actually admitted this coalesced frame. */
 	relayed: boolean;
 }
@@ -1982,9 +1982,17 @@ export interface AuthenticateContext {
 }
 
 /**
- * Context passed to `open` and `drain` handlers.
+ * Context passed to the `open` handler.
  */
 export interface OpenContext {
+	/** The platform API - publish, send, topic helpers, etc. */
+	platform: Platform;
+}
+
+/**
+ * Context passed to the `drain` handler.
+ */
+export interface DrainContext {
 	/** The platform API - publish, send, topic helpers, etc. */
 	platform: Platform;
 }
@@ -2610,7 +2618,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * throw, or a returned promise that rejects, closes this connection with
 	 * 1011 and is logged as `ADAPTER-ERR-DRAIN-HOOK`.
 	 */
-	drain?: (ws: WebSocket<UserData>, ctx: OpenContext) => void;
+	drain?: (ws: WebSocket<UserData>, ctx: DrainContext) => void;
 
 	/**
 	 * Called when a reconnecting client presents a previous session id and

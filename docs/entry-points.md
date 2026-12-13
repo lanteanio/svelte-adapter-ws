@@ -4,7 +4,7 @@
 
 Each package name links to the declarations in this release. The last column opens the shared guide in svelte-adapter-uws. Replace the package prefix in those examples with `svelte-adapter-ws` and check the local declaration before using features from a newer release. Use the [local configuration](./configuration.md) for transport options.
 
-The default root export is the adapter. The simulator is experimental.
+The default root export is the adapter. Import the types `PublishCommit`, `BatchPublishCommit` and `RelayCoalescedCommit` for `onCommit` callbacks and `DrainContext` for the `drain` hook from the same package root. Build helpers marked `@internal` are outside the application API. The simulator is experimental.
 
 | Import and declarations | Purpose | Environment | Runtime names | Shared guide |
 |---|---|---|---|---|

@@ -29,8 +29,6 @@ const transportOnly = {
 	'./internal/native': 'The native addon loader belongs to the uWebSockets.js server.'
 };
 
-// The root uses the public adapter entry. Its two declaration spans keep the
-// earlier publish and hook contexts until those contracts move together.
 // A subpath with both targets pinned at one lead revision takes its package
 // declarations from that revision as well. This covers new
 // subpaths and revisions to existing subpaths such as the connection

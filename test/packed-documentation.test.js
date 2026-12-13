@@ -70,6 +70,32 @@ const compilerOptions = {
 	noEmit: true
 };
 
+it('exposes the adapter factory and the public hook and commit types from the packed root', () => {
+	const file = join(consumer, 'public-entry.mts');
+	writeFileSync(file, `
+		import adapter, { type WebSocketHandler, type PublishCommit, type BatchPublishCommit, type RelayCoalescedCommit, type DrainContext } from 'svelte-adapter-ws';
+		adapter();
+		const hooks: WebSocketHandler = {
+			drain(ws, { platform }: DrainContext) {
+				platform.publish('events', 'new', null, { onCommit(commit: PublishCommit) { return commit.seq; } });
+				platform.batch([], { onCommit(commit: BatchPublishCommit) { return commit.index; } });
+				platform.relayCoalesced('events', 'new', null, null, { onCommit(commit: RelayCoalescedCommit) { return commit.relayed; } });
+			}
+		};
+		// @ts-expect-error The package root does not expose build internals.
+		import { serializeWsOptions } from 'svelte-adapter-ws';
+	`);
+	const host = ts.createCompilerHost(compilerOptions);
+	const program = ts.createProgram([file], compilerOptions, host);
+	expect(ts.getPreEmitDiagnostics(program).map(d => ts.formatDiagnostic(d, host))).toEqual([]);
+	execFileSync(process.execPath, ['--input-type=module', '-e', `
+		import assert from 'node:assert/strict';
+		import * as entry from 'svelte-adapter-ws';
+		assert.deepEqual(Object.keys(entry), ['default']);
+		assert.equal(typeof entry.default().adapt, 'function');
+	`], { cwd: consumer, stdio: 'pipe' });
+});
+
 it.each(['README.md', 'docs/coalesced-delivery.md', 'docs/smooth-authority.md'])(
 	'compiles the examples in %s and executes modules against the packed adapter',
 	(document) => {
