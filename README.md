@@ -1,72 +1,56 @@
 <p align="center">
-  <a href="https://svelte-realtime.dev"><img src="./docs/assets/svelte-realtime.png" alt="svelte-realtime" width="220" /></a>
+  <a href="https://svelte-realtime.dev">
+    <img src="https://svelte-realtime.dev/svelte_orange.png" alt="svelte-realtime" width="240" />
+  </a>
 </p>
 
-# svelte-adapter-ws
+<h1 align="center">svelte-adapter-ws</h1>
 
-Serve SvelteKit pages and WebSockets on one Node.js port with ws and no required native addon.
+<p align="center">Serve SvelteKit pages and WebSockets on one Node.js port with ws and no required native addon.</p>
 
-[Install](#install) | [Quick start](#quick-start) | [Switch adapters](#how-it-differs-from-svelte-adapter-uws) | [Documentation](#documentation) | [Ecosystem](#ecosystem) | [License](#license)
+<p align="center"><a href="https://svelte-realtime.dev/docs/ecosystem">Docs</a> | <a href="https://svelte-realtime.dev/tutorial">Tutorial</a> | <a href="https://svelte-realtime-demo.lantean.io/">Live demo</a></p>
 
-[Compatibility](./docs/compatibility.md) | [Upgrade from 0.0.1](./MIGRATION.md) | [Release history](./CHANGELOG.md)
-
-## Install
-
-Use Node 22 or later. Keep the adapter in production dependencies because
-the built server loads [ws](https://github.com/websockets/ws) at runtime.
-
-**SvelteKit 3** requires a build of this checkout. Run `npm pack` in the
-adapter directory, then install the resulting tarball from your app.
-
-```sh
-npm install /path/to/svelte-adapter-ws-0.0.2-next.0.tgz
-```
-
-**SvelteKit 2** also supports the published 0.0.1 release. For the features
-described here, use the checkout above. For the registry release run
+## Quick start
 
 ```sh
 npm install svelte-adapter-ws
 ```
 
-## Quick start
-
-Build a local ping button with the bundled client and a server handler.
-For HTTP only, use `adapter()` and omit the WebSocket plugin and handler.
+Run this in your SvelteKit app. Version 0.0.1 supports SvelteKit 2 only.
+For **SvelteKit 3**, use [a compatible release or a local build](#requirements).
 
 ### Configure Vite
 
-On **SvelteKit 3**, put both plugins in `vite.config.js` or `vite.config.ts`.
-Keep your other project options. Do not create a separate `svelte.config.js`.
+On **SvelteKit 3**, edit `vite.config.js` or `vite.config.ts`. Use the same
+layout on **SvelteKit 2** if you already pass options to `sveltekit(...)`.
+Keep your other project options.
 
 ```js
 // vite.config.js
-import { defineConfig } from 'vite';
 import { sveltekit } from '@sveltejs/kit/vite';
 import adapter from 'svelte-adapter-ws';
 import uws from 'svelte-adapter-ws/vite';
 
-export default defineConfig({
+export default {
   plugins: [
     sveltekit({
       adapter: adapter({
-        websocket: {
-          allowedOrigins: ['http://localhost:3000', 'http://localhost:5173']
-        }
+        websocket: { allowedOrigins: ['http://localhost:3000', 'http://localhost:5173'] }
       })
     }),
     uws()
   ]
-});
+};
 ```
 
-The required `uws()` plugin serves WebSockets in development and bundles
-`hooks.ws` with the server routes so they share module state. The import
-comes from this adapter, even though the plugin shares its name with the
-one in `svelte-adapter-uws`.
+`uws()` serves WebSockets in development and bundles the handler with
+server routes so they share state. For HTTP only, use `adapter()` and
+omit `uws()` and the WebSocket handler.
 
-On **SvelteKit 2**, keep the adapter in `svelte.config.js` and register
-the plugin in Vite alongside `sveltekit()`.
+**SvelteKit 2 with separate files.** If your Vite config calls `sveltekit()`
+without arguments, keep the adapter in `svelte.config.js`. SvelteKit 2.62
+and later in the 2.x line ignore that file when you pass options in Vite.
+SvelteKit 3 rejects the separate file.
 
 ```js
 // svelte.config.js
@@ -75,9 +59,7 @@ import adapter from 'svelte-adapter-ws';
 export default {
   kit: {
     adapter: adapter({
-      websocket: {
-        allowedOrigins: ['http://localhost:3000', 'http://localhost:5173']
-      }
+      websocket: { allowedOrigins: ['http://localhost:3000', 'http://localhost:5173'] }
     })
   }
 };
@@ -93,9 +75,6 @@ export default { plugins: [sveltekit(), uws()] };
 
 ### Add the handler
 
-The adapter discovers `src/hooks.ws.js`. This public demo accepts a browser
-connection, sends a greeting, and replies to a ping on the same socket.
-
 ```js
 // src/hooks.ws.js
 export function upgrade({ headers }) {
@@ -107,9 +86,7 @@ export function open(ws, { platform }) {
 }
 
 export function message(ws, { msg, platform }) {
-  if (msg?.type === 'ping-demo') {
-    platform.send(ws, 'demo', 'reply', 'Pong');
-  }
+  if (msg?.type === 'ping-demo') platform.send(ws, 'demo', 'reply', 'Pong');
 }
 ```
 
@@ -133,9 +110,9 @@ export function message(ws, { msg, platform }) {
 {/if}
 ```
 
-This page uses Svelte 5. On Svelte 4 use `on:click={ping}` instead.
-Run `npm run dev`, open http://localhost:5173, and click **Ping** to see
-**Pong**. If your dev server uses another port, update the allowlist.
+On Svelte 4 use `on:click={ping}` instead. Run `npm run dev` and open
+http://localhost:5173. When you see **Ready**, click **Ping** to see
+**Pong**. If your dev server uses another port, update `allowedOrigins`.
 
 ### Build and run
 
@@ -144,19 +121,45 @@ npm run build
 ORIGIN=http://localhost:3000 node build/index.js
 ```
 
-In PowerShell use `$env:ORIGIN = 'http://localhost:3000'` before
-`node build/index.js`. Repeat the check at http://localhost:3000.
-Use the built server for WebSocket testing. Vite preview does not run it.
+In PowerShell set `$env:ORIGIN = 'http://localhost:3000'` first.
+Repeat the check at http://localhost:3000. Use the built server for
+WebSockets because Vite preview does not run it.
 
-Set `ORIGIN` to the public URL behind a reverse proxy and replace the local
-origins with your own. For native TLS, configure [one certificate and key](./MIGRATION.md).
-An origin check does not authenticate users. Verify credentials in `upgrade`
-and [authorize subscriptions](./docs/plugins.md#authorization-model) before
-serving private data.
+Before deploying, set `ORIGIN` to your public URL behind a proxy and
+replace the demo origins. Verify credentials in `upgrade` and
+[authorize subscriptions](./docs/plugins.md#authorization-model) for private data.
+
+## Documentation
+
+- [Configuration](./docs/configuration.md) covers adapter options, environment variables and the admin route.
+- [Client stores](./docs/client.md) subscribe to live data and track connection state.
+- [Plugins](./docs/plugins.md) add presence, replay, CRDT documents and Smooth prediction.
+- [Deployment](./docs/deployment.md) covers proxies, TLS and clustering.
+- [Metrics](./docs/metrics.md) and [diagnostics](./docs/errors.md) help you operate the server.
+- [Testing](./docs/testing.md) runs handlers and simulates delivery.
+- [Public entry points](./docs/entry-points.md) link to types and shared guides.
+- [Architecture](./docs/architecture.md) explains the server and [wire protocol](./PROTOCOL.md).
+
+## Requirements
+
+Use Node 22 or later. SvelteKit 3 requires Node 22.17 or newer. Check the
+[tested versions](./docs/compatibility.md) for your app. Keep the adapter in
+production dependencies. The built server loads [ws](https://github.com/websockets/ws)
+at runtime.
+
+For SvelteKit 3, choose a release whose `@sveltejs/kit` peer range includes
+3.x. For a prerelease tagged `next`, run `npm install svelte-adapter-ws@next`.
+If your registry has no compatible release, run `npm pack` in the adapter
+checkout. In your app, run `npm install` followed by the path to the resulting
+`.tgz` file.
+
+## Upgrading
+
+See the [migration guide](./MIGRATION.md) and [release history](./CHANGELOG.md).
+Native TLS takes one certificate and key. Update browser bundles and workers
+together for [Smooth and CellSnap](./docs/plugins.md#binary-state-and-spatial-cells).
 
 ## How it differs from svelte-adapter-uws
-
-Choose a transport for your deployment.
 
 | Adapter | Transport | Best fit |
 | --- | --- | --- |
@@ -164,51 +167,23 @@ Choose a transport for your deployment.
 | svelte-adapter-ws | Node HTTP and ws | Portability without a required native addon |
 | [svelte-adapter-bunserve](https://github.com/lanteanio/svelte-adapter-bunserve) | Bun.serve | Bun deployments |
 
-Use HTTP/1.1 between your proxy and this server. In-process clustering
-requires Linux. The optional [WebTransport client](./docs/client-webtransport.md)
-requires a compatible endpoint. This adapter serves WebSockets only.
+Use HTTP/1.1 from your proxy to this server. In-process clustering requires
+Linux. The [WebTransport client](./docs/client-webtransport.md) needs a separate endpoint.
 
-To switch from `svelte-adapter-uws`, change the adapter import in Vite
-on SvelteKit 3 or in `svelte.config.js` on SvelteKit 2. Change the Vite
-plugin import on both. Replace the package prefix in client, plugin,
-testing and type imports too. Compare the [entry points](./docs/entry-points.md)
-before removing your old dependency. Follow the [Vite example](#configure-vite)
-and check the built app.
+To switch, change the adapter and Vite plugin imports as shown [above](#configure-vite).
+Replace the prefix on [matching imports](./docs/entry-points.md) in your app and tests.
+There is no `svelte-adapter-ws/internal/native`.
 
-Socket `isSubscribed(topic)` and `unsubscribe(topic)` accept a string or its
-UTF-8 bytes. For a typed array or DataView, only the visible range is used.
+## Contributing and security
 
-For [Smooth and CellSnap binary updates](./docs/plugins.md#binary-state-and-spatial-cells),
-update browser bundles and server workers together. Older prereleases can
-decode a position incorrectly even when the capability name matches.
-The [plugin guide](./docs/plugins.md#binary-presence-and-document-updates)
-also covers binary presence diffs and CRDT document updates.
+[Run the tests](./CONTRIBUTING.md) or [report a security issue privately](./SECURITY.md).
 
-Static and prerendered files use content-based ETags. Set
-[`staticLastModified: true`](./docs/configuration.md#static-file-revalidation)
-to enable date-based revalidation too.
+## Related packages
 
-## Documentation
-
-- [Configuration and environment](./docs/configuration.md) and [admin route](./docs/configuration.md#admin-route)
-- [Client stores](./docs/client.md) and [connection URL providers](./docs/connection-url-provider.md)
-- [Plugins and authorization](./docs/plugins.md), [platform contract](./docs/platform-contract.md) and [public entry points](./docs/entry-points.md)
-- [Metrics](./docs/metrics.md), [diagnostics](./docs/errors.md) and [deployment](./docs/deployment.md)
-- [Testing and simulation](./docs/testing.md) and [delivery queue conformance](./docs/protocol-conformance.md)
-- [Architecture](./docs/architecture.md) and [wire protocol](./PROTOCOL.md)
-- [Contributing](./CONTRIBUTING.md) and [security reporting](./SECURITY.md)
-
-## Ecosystem
-
-[svelte-realtime](https://github.com/lanteanio/svelte-realtime) provides
-reactive subscriptions and RPC. [Extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions)
-provide cross-instance relays, presence and other integrations.
-In shared guides, use the matching `svelte-adapter-ws` import paths.
-
-[Documentation](https://svelte-realtime.dev/docs/ecosystem) | [Tutorial](https://svelte-realtime.dev/tutorial) | [Live demo](https://svelte-realtime-demo.lantean.io/) | [GitHub](https://github.com/lanteanio)
-
-`svti.me` is the ecosystem's runtime help domain. This independent project
-is unaffiliated with the Svelte team.
+[svelte-realtime](https://github.com/lanteanio/svelte-realtime) provides reactive
+subscriptions and RPC. [Extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions)
+connect instances and add integrations. `svti.me` hosts ecosystem help links.
+This independent project is unaffiliated with the Svelte team.
 
 ## License
 

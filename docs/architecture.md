@@ -124,10 +124,11 @@ about to be dropped, so a handler that passes the signal to a `fetch` or a
 query can stop.
 With `PROXY_PROTOCOL=1`, the server accepts one optional PROXY v2 preamble
 at the start of a TCP or decrypted TLS stream. A TCP/IPv4 or TCP/IPv6 source
-address applies to every request on that connection. A LOCAL health check
+address from a trusted peer applies to every request on that connection.
+A LOCAL health check
 uses the socket peer. The maximum preamble payload is 2048 bytes, including
-optional TLVs. When `TRUSTED_PROXIES` is set, the PROXY-enabled listener
-closes connections from peers outside the allowlist.
+optional TLVs. When `TRUSTED_PROXIES` is set, a peer outside the
+allowlist keeps its socket address even if it sends a PROXY preamble.
 Forwarded addresses also require a trusted PROXY source. Resolution walks
 X-Forwarded-For from the right and stops at the first unlisted hop.
 

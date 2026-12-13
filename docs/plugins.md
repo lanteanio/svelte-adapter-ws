@@ -170,7 +170,8 @@ key until its residency ends).
 
 Use the same adapter prerelease on the server and client. Smooth and CellSnap
 use their existing schema 1 capabilities. Update all workers and browser
-assets together when moving from an earlier prerelease.
+assets together when moving from an earlier prerelease. Older versions can
+decode a position incorrectly even when the capability name matches.
 
 - Pass `encodeBinary(state)` to `createSmoothWireCodec` or
   `createCellWireCodec` and `decodeBinary(bytes)` to `createSmoothChannel`
