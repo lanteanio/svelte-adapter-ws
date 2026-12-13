@@ -714,8 +714,8 @@ using the shared log prefix.
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=subscribe.batch-hook-failed severity=error] The subscribeBatch hook threw; every topic in the batch was denied INTERNAL_ERROR.`
 - **Cause:** The application subscribeBatch authorization hook threw.
 - **Consequence:** Every topic in that batch is denied with INTERNAL_ERROR. Authorization is fail-closed, so a throwing hook denies rather than admits.
-- **Automatic recovery:** None. The client may retry the subscribe, which runs the hook again.
-- **Next action:** Fix the hook. Because one throw denies the whole batch, a fault touching a single topic presents as a client that can subscribe to nothing.
+- **Automatic recovery:** None by default. With retryDenied: ['INTERNAL_ERROR'], the bundled client retries up to three times. Each retry runs the hook again.
+- **Next action:** Check the hook and its dependencies for errors or timeouts. Because one throw denies every requested topic, a fault touching a single topic presents as a client that can subscribe to nothing.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-batch-hook`
 - **Runtime sources:** [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/runtime/handler/realtime.js](../src/runtime/handler/realtime.js)
 
@@ -726,7 +726,7 @@ using the shared log prefix.
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=subscribe.batch-result-read-failed severity=error] Reading the subscribeBatch result threw; every topic in the batch was denied INTERNAL_ERROR.`
 - **Cause:** The subscribeBatch hook returned a value whose properties threw while being read, typically a getter or a proxy.
 - **Consequence:** Every topic in that batch is denied with INTERNAL_ERROR, exactly as though the hook itself had thrown.
-- **Automatic recovery:** None. The client may retry the subscribe.
+- **Automatic recovery:** None by default. With retryDenied: ['INTERNAL_ERROR'], the bundled client retries up to three times. Each retry runs the hook again.
 - **Next action:** Return a plain object keyed by topic from the hook, and keep property reads on it free of side effects. An array is not that shape: its entries are read back under index keys, so its denials name topics like 0 and 1 and every real topic in the batch is silently allowed.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-batch-result`
 - **Runtime sources:** [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/runtime/handler/realtime.js](../src/runtime/handler/realtime.js)
@@ -738,8 +738,8 @@ using the shared log prefix.
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=subscribe.hook-failed severity=error] The subscribe hook threw; the subscribe was denied INTERNAL_ERROR.`
 - **Cause:** The application subscribe authorization hook threw for a single topic.
 - **Consequence:** That subscribe is denied with INTERNAL_ERROR. Authorization is fail-closed, and the reason is deliberately distinct: returning false denies with FORBIDDEN, so a throw is reported as a fault rather than as a refusal.
-- **Automatic recovery:** None. The client may retry the subscribe, which runs the hook again.
-- **Next action:** Read the attached error and fix the hook. A client seeing INTERNAL_ERROR rather than FORBIDDEN or UNAUTHENTICATED is being told this is a defect, not a permissions decision, so treat it as one and do not go looking at authorization rules first.
+- **Automatic recovery:** None by default. With retryDenied: ['INTERNAL_ERROR'], the bundled client retries up to three times. Each retry runs the hook again.
+- **Next action:** Check the hook and its dependencies for errors or timeouts. INTERNAL_ERROR here means the authorization check failed. A permission decision returns FORBIDDEN or UNAUTHENTICATED.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-hook`
 - **Runtime sources:** [src/runtime/handler/platform.js](../src/runtime/handler/platform.js)
 

@@ -40,17 +40,22 @@ describe('reliable stream transcript', () => {
 
 	const invalid = [
 		...vector.invalidPrefixes.map(({ hex, ...entry }) => ({ ...entry, recordHex: hex })),
-		...vector.invalidRecords
+		...vector.invalidRecords,
+		{ recordHex: '81000061', check: 'non-canonical', reason: 'overlong length before valid text', error: 'PROTOCOL_ERROR' },
+		{ recordHex: '030303e861', check: 'unknown-kind', reason: 'unknown kind before a valid close payload', error: 'PROTOCOL_ERROR' }
 	];
-	it.each(invalid)('refuses $reason with $error', ({ recordHex, error }) => {
+	it.each(invalid)('refuses $reason with $error', ({ recordHex, check, error }) => {
 		const reader = createStreamRecordReader(() => {}, () => {});
 		let refusal;
+		let atFin = false;
 		try {
 			for (const byte of Buffer.from(recordHex, 'hex')) reader.read(Uint8Array.of(byte));
+			atFin = true;
 			reader.finish();
 		} catch (error) {
 			refusal = error;
 		}
+		expect(atFin).toBe(check === 'fin-inside-record');
 		expect(refusal).toBeInstanceOf(StreamRecordError);
 		expect(refusal?.code).toBe(streamErrors[error]);
 	});
@@ -346,9 +351,9 @@ describe('opt-in reliable connection', () => {
 			await expect.poll(() => refused).toEqual(Array(3).fill(STREAM_ERROR.STREAM_LIMIT));
 			expect(peer.sent[0]).toMatchObject({ type: 'hello' });
 			// The WebSocket hello minus liveness:1, which QUIC liveness replaces.
-			expect(peer.sent[0].caps).toEqual(['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'seq.epoch:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1']);
-			peer.push({ topic: 'board', event: 'moved', data: [1, 2], seq: 1 });
-			await expect.poll(() => seen).toEqual([{ topic: 'board', event: 'moved', data: [1, 2], seq: 1 }]);
+			expect(peer.sent[0].caps).toEqual(['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1']);
+			peer.push({ topic: 'board', event: 'moved', data: [1, 2], seq: 1, epoch: 1 });
+			await expect.poll(() => seen).toEqual([{ topic: 'board', event: 'moved', data: [1, 2], seq: 1, epoch: 1 }]);
 			connection.send(new Uint8Array([9, 0, 7]).subarray(1));
 			await expect.poll(() => peer.sent.at(-1)).toEqual(new Uint8Array([0, 7]));
 			peer.input.enqueue(encodeStreamClose(4403, 'session_revoked'));

@@ -31,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Numbered topic messages include their replay generation even before a
+  capability handshake. Unnumbered messages still omit the generation.
+
 - `replay.publish()` returns a `ReplayPublishOutcome`. Check `result.outcome`
   instead of testing the result as a boolean. The prerelease `publishOutcome()`
   method and feature flag are removed. See the [migration guide](./MIGRATION.md#check-the-replay-publish-result).
@@ -67,6 +70,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - While a socket is backpressured, `sendCoalesced` keeps the newest value for
   each key without serializing every overwrite. A serializer that continually
   replaces its own key is dropped and reported after eight replacements.
+
+- Clients can opt into three retries after temporary subscription hook failures
+  with `retryDenied: ['INTERNAL_ERROR']`. Permission denials remain final.
+  The retry queue stays bounded when subscription leases fill it.
+- The cursor worker follows the server's drain window, terminal refusals
+  and negotiated liveness settings.
 
 - Replay keeps sequence numbers and generations consistent across nested
   writes, buffer restarts and failures during delivery.

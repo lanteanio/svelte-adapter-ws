@@ -106,6 +106,15 @@ export interface ConnectOptions {
 	path?: string;
 
 	/**
+	 * Opt into retrying temporary subscription hook failures with
+	 * `['INTERNAL_ERROR']`. The default retries only `RATE_LIMITED`.
+	 * One jittered backoff per topic allows three retries for internal
+	 * errors and six for rate limits. Every denial still reaches `denials`.
+	 * Permission denials and other custom reasons are final.
+	 */
+	retryDenied?: readonly [] | readonly ['INTERNAL_ERROR'];
+
+	/**
 	 * Base delay in ms before reconnecting after a disconnect.
 	 * The actual delay grows as `base * 2.2^attempt` with a +/- 25%
 	 * jitter, capped at `maxReconnectInterval`.
@@ -191,6 +200,8 @@ export interface WSEvent<T = unknown> {
 	event: string;
 	/** The event payload. */
 	data: T;
+	/** Client input id echoed on game fan-out when the sender supplied one. */
+	id?: number | string;
 	/**
 	 * Monotonic per-topic sequence number stamped by the server on every
 	 * `platform.publish()` (omitted when the publisher opts out via
@@ -203,8 +214,7 @@ export interface WSEvent<T = unknown> {
 	seq?: number;
 	/**
 	 * Opaque uint32 topic sequence-space generation carried on numbered live
-	 * frames when `seq.epoch:1` was negotiated. Omitted on unsequenced frames
-	 * and against servers predating `seq.epoch:1`.
+	 * frames. Omitted on unsequenced frames.
 	 */
 	epoch?: number;
 	/**
@@ -370,12 +380,14 @@ export const status: Readable<'connecting' | 'open' | 'suspended' | 'disconnecte
  * Canonical reasons for a `subscribe-denied` server response. The
  * server's `subscribe` hook may return any of these or any custom
  * string; the framework also emits `'INVALID_TOPIC'` automatically
- * when a client sends a malformed topic.
+ * when a client sends a malformed topic and `'INTERNAL_ERROR'` when a
+ * subscription hook throws or rejects.
  */
 export type SubscribeDenialReason =
 	| 'UNAUTHENTICATED'
 	| 'FORBIDDEN'
 	| 'INVALID_TOPIC'
+	| 'INTERNAL_ERROR'
 	| 'RATE_LIMITED';
 
 /**
@@ -991,7 +1003,7 @@ export function bindIngress(kind: string, target: unknown): IngressBinding;
  * Register a client-side binary wire codec for a topic-name prefix. This is a
  * plugin-author surface, not an app-author one - a plugin (e.g. the cursor
  * client) calls it at import time. The connection then advertises
- * `codec.capability` in its `hello` frame and routes inbound binary `0x03`
+ * `codec.capability` in its `hello` frame and routes inbound binary topic
  * frames whose resolved topic starts with `prefix` to `codec.decode`, which
  * must return the same `{ event, data }` the JSON path would have dispatched
  * (or `null` to drop a malformed frame). Idempotent per prefix. A client

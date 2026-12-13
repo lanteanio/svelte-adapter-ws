@@ -9,7 +9,7 @@
 // `withTopics` declaration at the bottom is what links it in.
 import { clientWritable as writable } from './client-store.js';
 import { requestNFrame } from './runtime/wire.js';
-import { now, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
+import { monotonicNow, setTimer, clearTimer, microtask, dispersedReconnectDelay } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 import { SOCKET_OPEN, singleton, wireCodecs, provideTopicPlane, readBinaryFrame, isSourceGapFrame, utf8ByteLength } from './client-connection.js';
 
@@ -80,7 +80,7 @@ export function makeScan(source) {
  * connection object and return the hooks the core calls.
  *
  * @param {any} connection
- * @param {{ debug: boolean, socket: () => WebSocket | null, generation: () => number, denials: import('svelte/store').Writable<{ topic: string, reason: string, ref: number | string } | null>, frames: any }} link
+ * @param {{ debug: boolean, retryInternalError: boolean, socket: () => WebSocket | null, generation: () => number, denials: import('svelte/store').Writable<{ topic: string, reason: string, ref: number | string } | null>, frames: any }} link
  */
 function createTopicPlane(connection, link) {
 	const { debug, socket, generation: connectionGeneration, frames } = link;
@@ -89,7 +89,7 @@ function createTopicPlane(connection, link) {
 	const subscribedTopics = new Set();
 
 	/** @type {Map<string, number>} */
-	const topicRefCounts = new Map();
+	const topicRefCounts = frames.topicRefCounts;
 
 	// The binary topic-ids, per-topic seqs and epochs, the flow-control window
 	// and the latest event live in the connection's frame state, which the core
@@ -98,7 +98,7 @@ function createTopicPlane(connection, link) {
 
 	// Per-connection decoder state for stateful wire codecs (e.g. the cursor
 	// short-id dictionary), keyed by codec prefix. Created lazily on the first
-	// `0x03` frame for a prefix via the codec's `state.onAttach()`, and cleared
+	// binary frame for a prefix via the codec's `state.onAttach()`, and cleared
 	// (with `state.onDetach()`) on each (re)connect alongside the topic-ids since
 	// the server resets its matching encoder state on a fresh connection.
 	/** @type {Map<string, any>} */
@@ -137,13 +137,11 @@ function createTopicPlane(connection, link) {
 	/** @type {Map<string, number>} */
 	const lastSeenSeqs = frames.seqs;
 
-	/** @type {Map<string, { ref: number, epoch?: number, highest?: number, highestEpoch?: number }>} */
+	/** @type {Map<string, { ref: number, highest?: number, highestEpoch?: number }>} */
 	const pendingRecoveries = new Map();
 
 	/** @type {Map<string, number>} */
 	const lastSeenEpochs = frames.epochs;
-	/** @type {Set<string>} */
-	const epochedTopics = frames.epoched;
 
 	// Starts from the latest event the connection saw before this plane
 	// attached, if any; kept in a plain variable while nobody subscribes to
@@ -175,10 +173,20 @@ function createTopicPlane(connection, link) {
 	// exposed via the `denials` Readable for consumers that want to show
 	// a banner ("Access denied") or reason-coded retry.
 	let nextSubscribeRef = 1;
-	/** @type {Set<(ack: { type: 'subscribed' | 'subscribe-denied', topic: string, reason?: string }) => void>} */
+	// A late reply for a released topic must neither start nor cancel a
+	// retry on its replacement, including the default RATE_LIMITED policy.
+	/** @type {Map<string, number>} */
+	const subscribeRefs = new Map();
+	/** @param {{ topic: string, ref?: number | string }} ack */
+	function currentSubscribeAck(ack) {
+		// Older peers may omit the ref. Preserve that default behavior.
+		if (ack.ref === undefined) return !link.retryInternalError;
+		return subscribeRefs.get(ack.topic) === ack.ref;
+	}
+	/** @type {Set<(ack: { type: 'subscribed' | 'subscribe-denied', topic: string, reason?: string, retrying?: boolean }) => void>} */
 	const subscribeAckListeners = new Set();
 
-	/** @param {{ type: 'subscribed' | 'subscribe-denied', topic: string, reason?: string }} ack */
+	/** @param {{ type: 'subscribed' | 'subscribe-denied', topic: string, reason?: string, retrying?: boolean }} ack */
 	function notifySubscribeAck(ack) {
 		if (subscribeAckListeners.size === 0) return;
 		for (const listener of [...subscribeAckListeners]) {
@@ -225,7 +233,7 @@ function createTopicPlane(connection, link) {
 	let _onFlowDegraded = null;
 
 	function _flowFresh() {
-		return _flowAvail > 0 && now() < _flowExpiresAt;
+		return _flowAvail > 0 && monotonicNow() < _flowExpiresAt;
 	}
 	function _setFlowDegraded(d) {
 		if (d === _flowDegraded) return;
@@ -265,7 +273,7 @@ function createTopicPlane(connection, link) {
 			ws.send(requestNFrame(_FLOW_REQUEST_N, depth));
 		}
 	}
-	// Gate one flow-controlled send. Returns true if it went out immediately.
+	// Gate one flow-controlled send. Return false only when the queue drops it.
 	function _flowSend(doSend) {
 		if (!_flowActive) { doSend(); return true; }
 		if (_flowFresh()) { _flowAvail--; doSend(); _maybeReplenish(); return true; }
@@ -274,7 +282,7 @@ function createTopicPlane(connection, link) {
 			_setFlowDegraded(true);
 			_maybeReplenish();
 			_reportDeeperBacklog();
-			return false;
+			return true;
 		}
 		// Bounded queue full: drop quietly, surface only as degraded.
 		_setFlowDegraded(true);
@@ -325,9 +333,9 @@ function createTopicPlane(connection, link) {
 			let entryBytes = topicBytes + 1;
 			let entry = null;
 			const offset = recovering ? lastSeenSeqs.get(t) : undefined;
-			if (offset !== undefined) {
-				const epoch = lastSeenEpochs.get(t);
-				entry = epoch !== undefined ? { offset, epoch } : { offset };
+			const epoch = offset !== undefined ? lastSeenEpochs.get(t) : undefined;
+			if (offset !== undefined && epoch !== undefined) {
+				entry = { offset, epoch };
 				// The recover map's contribution to the frame: `"topic":{...},`.
 				entryBytes += topicBytes + utf8ByteLength(JSON.stringify(entry)) + 2;
 			}
@@ -348,7 +356,7 @@ function createTopicPlane(connection, link) {
 		return out;
 	}
 
-	/** @param {{ ref: number, recover?: Record<string, { offset: number, epoch?: number }> }} frame */
+	/** @param {{ type: string, topics: string[], ref: number, recover?: Record<string, { offset: number, epoch?: number }> }} frame */
 	function sendRecoveryFrame(frame) {
 		const ws = socket();
 		if (!ws || ws.readyState !== SOCKET_OPEN) return;
@@ -356,10 +364,11 @@ function createTopicPlane(connection, link) {
 		const text = JSON.stringify(frame);
 		if (frame.recover) {
 			for (const topic of Object.keys(frame.recover)) {
-				pendingRecoveries.set(topic, { ref: frame.ref, epoch: frame.recover[topic].epoch });
+				pendingRecoveries.set(topic, { ref: frame.ref });
 				lastSeenSeqs.set(topic, frame.recover[topic].offset);
 			}
 		}
+		for (const topic of frame.topics) subscribeRefs.set(topic, frame.ref);
 		ws.send(text);
 	}
 
@@ -368,17 +377,9 @@ function createTopicPlane(connection, link) {
 		const pending = pendingRecoveries.get(ack.topic);
 		if (!pending || ack.ref !== pending.ref) return;
 		pendingRecoveries.delete(ack.topic);
-		if (accepted && pending.highest !== undefined) {
-			const ackEpoch = typeof ack.epoch === 'number' ? ack.epoch : undefined;
-			if ((pending.highestEpoch !== undefined || !epochedTopics.has(ack.topic)) &&
-				(ackEpoch === undefined || (pending.highestEpoch ?? pending.epoch) === undefined || (pending.highestEpoch ?? pending.epoch) === ackEpoch)) {
-				const previous = lastSeenSeqs.get(ack.topic);
-				if (previous === undefined || pending.highest > previous) lastSeenSeqs.set(ack.topic, pending.highest);
-				if (pending.highestEpoch !== undefined) {
-					epochedTopics.add(ack.topic);
-					lastSeenEpochs.set(ack.topic, pending.highestEpoch);
-				}
-			}
+		if (accepted && pending.highest !== undefined && pending.highestEpoch === ack.epoch) {
+			const previous = lastSeenSeqs.get(ack.topic);
+			if (previous === undefined || pending.highest > previous) lastSeenSeqs.set(ack.topic, pending.highest);
 		}
 	}
 
@@ -413,7 +414,10 @@ function createTopicPlane(connection, link) {
 			const topic = batch[0];
 			if (debug) console.log('[ws] subscribe ->', topic);
 			_flowSend(() => {
-				if (subscribedTopics.has(topic) && !managedTopics.has(topic)) socket().send(JSON.stringify({ type: 'subscribe', topic, ref: nextSubscribeRef++ }));
+				if (!subscribedTopics.has(topic) || managedTopics.has(topic)) return;
+				const ref = nextSubscribeRef++;
+				subscribeRefs.set(topic, ref);
+				socket().send(JSON.stringify({ type: 'subscribe', topic, ref }));
 			});
 			return;
 		}
@@ -421,7 +425,7 @@ function createTopicPlane(connection, link) {
 			if (debug) console.log('[ws] subscribe-batch ->', chunk);
 			_flowSend(() => {
 				const topics = chunk.filter(topic => subscribedTopics.has(topic) && !managedTopics.has(topic));
-				if (topics.length) socket().send(JSON.stringify({ type: 'subscribe-batch', topics, ref: nextSubscribeRef++ }));
+				if (topics.length) sendRecoveryFrame({ type: 'subscribe-batch', topics, ref: nextSubscribeRef++ });
 			});
 		}
 	}
@@ -473,44 +477,31 @@ function createTopicPlane(connection, link) {
 		}
 	}
 
-	// Topics the server refused with RATE_LIMITED, waiting to be asked for
-	// again. That reason means a per-connection bound was momentarily full,
-	// not that the topic is forbidden - the server frees the budget as its
-	// in-flight work settles, so the condition clears on its own and the
-	// only wrong answer is to stop asking. Every other denial reason is a
-	// decision about the topic and is surfaced, never retried.
-	//
-	// This matters most where the refusal is most likely: a reconnect
-	// resubscribe sends every topic at once, so a large subscription set
-	// against a slow authorization hook can exceed the server's in-flight
-	// budget and have its tail refused. Without the retry those topics stay
-	// in `subscribedTopics` - the application believes it is subscribed -
-	// while the server never enrolled them, and nothing corrects it until
-	// the next reconnect.
-	// Topic -> attempts made so far, which is also the backoff step. The
-	// reason is not exclusively the transient bound: the landed-subscription
-	// cap answers RATE_LIMITED too, and an application hook may return it as
-	// its own throttle - and a hook-issued one is re-run by every retry, so
-	// an unbounded loop would amplify the very load the app was shedding.
-	// Retrying therefore backs off and gives up, leaving the denial surfaced
-	// on the `denials` store for the application to act on.
+	// Keep attempt counts separate from scheduled work. An outstanding
+	// request must never be resent by a different topic's retry timer.
 	/** @type {Map<string, number>} */
-	const rateLimitedTopics = new Map();
+	const retrySteps = new Map();
+	/** @type {Map<number, { topics: Map<string, string>, timer: ReturnType<typeof setTimer> }>} */
+	const retryGroups = new Map();
 	/** @type {Map<string, number>} */
 	const pendingRetryRefs = new Map();
-	/** @type {ReturnType<typeof setTimer> | null} */
-	let rateLimitedTimer = null;
-	const RATE_LIMITED_RETRY_MS = 250;
-	const RATE_LIMITED_MAX_ATTEMPTS = 6;
 
-	function flushRateLimitedRetries() {
-		rateLimitedTimer = null;
-		// Still-wanted topics only: one released between the refusal and here
-		// must not be resurrected by its own retry.
-		const topics = [...rateLimitedTopics.keys()].filter((t) => subscribedTopics.has(t) && !managedTopics.has(t));
-		for (const topic of [...rateLimitedTopics.keys()]) {
-			if (!subscribedTopics.has(topic) || managedTopics.has(topic)) rateLimitedTopics.delete(topic);
+	/** @param {string} topic */
+	function cancelRetry(topic) {
+		pendingRetryRefs.delete(topic);
+		const step = retrySteps.get(topic);
+		if (step === undefined) return;
+		retrySteps.delete(topic);
+		const group = retryGroups.get(step);
+		if (group?.topics.delete(topic) && group.topics.size === 0) {
+			clearTimer(group.timer);
+			retryGroups.delete(step);
 		}
+	}
+
+	/** @param {Map<string, string>} group */
+	function flushRetries(group) {
+		const topics = [...group.keys()].filter(t => subscribedTopics.has(t) && !managedTopics.has(t));
 		if (topics.length === 0) return;
 		const ws = socket();
 		if (!ws || ws.readyState !== SOCKET_OPEN) return; // the reopen resubscribes everything
@@ -526,10 +517,13 @@ function createTopicPlane(connection, link) {
 			if (debug) console.log('[ws] subscribe-batch retry ->', chunk, recover ? '(+recover)' : '');
 			const generation = connectionGeneration();
 			for (const topic of chunk) pendingRetryRefs.set(topic, frame.ref);
-			_flowSend(() => {
+			const accepted = _flowSend(() => {
 				if (generation !== connectionGeneration()) return;
-				const wanted = chunk.filter(topic => subscribedTopics.has(topic) && !managedTopics.has(topic) && pendingRetryRefs.get(topic) === frame.ref);
-				for (const topic of wanted) pendingRetryRefs.delete(topic);
+				const wanted = chunk.filter(topic => {
+					if (pendingRetryRefs.get(topic) !== frame.ref) return false;
+					pendingRetryRefs.delete(topic);
+					return subscribedTopics.has(topic) && !managedTopics.has(topic);
+				});
 				if (wanted.length === 0) return;
 				if (wanted.length !== chunk.length) {
 					frame.topics = wanted;
@@ -541,40 +535,63 @@ function createTopicPlane(connection, link) {
 				}
 				sendRecoveryFrame(frame);
 			});
+			if (accepted) continue;
+			// A full lease queue discarded the closure. Spend the next backoff
+			// step, or tell replay the original denial is now final.
+			for (const topic of chunk) {
+				if (pendingRetryRefs.get(topic) !== frame.ref) continue;
+				pendingRetryRefs.delete(topic);
+				const reason = group.get(topic);
+				if (!reason || retryDeniedSubscribe(topic, reason)) continue;
+				subscribeRefs.delete(topic);
+				notifySubscribeAck({ type: 'subscribe-denied', topic, reason, retrying: false });
+			}
 		}
 	}
 
-	/** @param {string} topic */
-	function retryRateLimitedSubscribe(topic) {
-		if (!subscribedTopics.has(topic) || managedTopics.has(topic)) return;
-		const attempts = (rateLimitedTopics.get(topic) ?? 0) + 1;
-		if (attempts > RATE_LIMITED_MAX_ATTEMPTS) {
-			// Out of attempts: this is not the transient bound clearing, so stop
-			// asking and leave the denial standing on the store.
-			rateLimitedTopics.delete(topic);
-			return;
+	/** @param {string} topic @param {string} reason */
+	function retryDeniedSubscribe(topic, reason) {
+		// Share the backoff across reasons so alternating failures cannot
+		// restart either budget. A permission decision always ends the retry.
+		const limit = reason === 'RATE_LIMITED' ? 6 : link.retryInternalError && reason === 'INTERNAL_ERROR' ? 3 : 0;
+		if (!limit || !subscribedTopics.has(topic) || managedTopics.has(topic)) {
+			cancelRetry(topic);
+			return false;
 		}
-		rateLimitedTopics.set(topic, attempts);
-		// One timer for the whole refused set, so a refused batch costs one
-		// retry frame per chunk rather than one per topic, and it runs at the
-		// pace of the LEAST-retried topic in the set - a fresh refusal is never
-		// made to wait out another topic's backoff. Jittered, because every
-		// connection refused by the same full server would otherwise retry in
-		// the same instant and refill it together.
-		if (rateLimitedTimer) return;
-		let step = attempts;
-		for (const n of rateLimitedTopics.values()) if (n < step) step = n;
-		const base = RATE_LIMITED_RETRY_MS * Math.pow(2, step - 1);
-		const generation = connectionGeneration();
-		rateLimitedTimer = setTimer(() => {
-			if (generation === connectionGeneration()) flushRateLimitedRetries();
-		}, base + dispersedReconnectDelay(0, base));
+		const prior = retrySteps.get(topic) ?? 0;
+		if (pendingRetryRefs.has(topic) || retryGroups.get(prior)?.topics.has(topic)) return true;
+		if (prior >= limit) {
+			cancelRetry(topic);
+			return false;
+		}
+		const step = prior + 1;
+		retrySteps.set(topic, step);
+		// One jittered timer per backoff step, so a denied batch retries
+		// together and a fresh topic cannot reset an older topic's delay.
+		let group = retryGroups.get(step);
+		if (!group) {
+			const base = 250 * 2 ** prior;
+			const generation = connectionGeneration();
+			/** @type {Map<string, string>} */
+			const topics = new Map();
+			const timer = setTimer(() => {
+				if (generation !== connectionGeneration()) return;
+				retryGroups.delete(step);
+				flushRetries(topics);
+			}, dispersedReconnectDelay(base, base));
+			group = { topics, timer };
+			retryGroups.set(step, group);
+		}
+		group.topics.set(topic, reason);
+		return true;
 	}
 
 	function clearSubscriptionRetries() {
-		if (rateLimitedTimer !== null) clearTimer(rateLimitedTimer);
-		rateLimitedTimer = null;
-		rateLimitedTopics.clear();
+		for (const group of retryGroups.values()) clearTimer(group.timer);
+		retryGroups.clear();
+		retrySteps.clear();
+		pendingRetryRefs.clear();
+		subscribeRefs.clear();
 	}
 
 	/**
@@ -592,6 +609,7 @@ function createTopicPlane(connection, link) {
 		const count = topicRefCounts.get(topic) || 0;
 		topicRefCounts.set(topic, count + 1);
 		if (count > 0) return; // Already subscribed at WS level
+		frames.inactiveTopics.delete(topic);
 		// __-prefixed topics are framework broadcast taps, not wire subscriptions:
 		// the plugin or extension that owns the topic manages server-side subscriber
 		// membership directly (via ws.subscribe / platform.subscribe), and the client
@@ -649,9 +667,10 @@ function createTopicPlane(connection, link) {
 		// the set bounded across churn of dynamic topics.
 		if (singleton === connection) managedTopics.delete(topic);
 		subscribedTopics.delete(topic);
+		frames.retainInactive(topic);
 		pendingRecoveries.delete(topic);
-		pendingRetryRefs.delete(topic);
-		rateLimitedTopics.delete(topic);
+		subscribeRefs.delete(topic);
+		cancelRetry(topic);
 		topicStores.delete(topic);
 		// Clean up topic+event filtered stores for this topic
 		for (const key of eventStores.keys()) {
@@ -814,6 +833,7 @@ function createTopicPlane(connection, link) {
 		// codec-reconstructed server stamp (the time axis interpolation
 		// ingests), `seq` the per-topic sequence. Consumers that never read
 		// them are unaffected - the store merges ignore extra fields.
+		if (typeof msg.id === 'string' || Number.isFinite(msg.id)) wsEvent.id = msg.id;
 		if (typeof msg.t === 'number') wsEvent.t = msg.t;
 		if (typeof msg.seq === 'number') {
 			wsEvent.seq = msg.seq;
@@ -825,25 +845,17 @@ function createTopicPlane(connection, link) {
 		if (typeof msg.seq === 'number') {
 			const frameEpoch = wsEvent.epoch;
 			const ackedEpoch = lastSeenEpochs.get(msg.topic);
-			if (frameEpoch !== undefined ? (ackedEpoch === undefined || frameEpoch === ackedEpoch) : !epochedTopics.has(msg.topic)) {
+			if (frameEpoch !== undefined && Number.isSafeInteger(msg.seq) && msg.seq > 0 && (ackedEpoch === undefined || frameEpoch === ackedEpoch)) {
 				const pending = pendingRecoveries.size === 0 ? undefined : pendingRecoveries.get(msg.topic);
 				if (pending) {
-					if (frameEpoch !== undefined) {
-						if (pending.highestEpoch === undefined || (frameEpoch === pending.highestEpoch && msg.seq > pending.highest)) {
-							pending.highest = msg.seq;
-							pending.highestEpoch = frameEpoch;
-						}
-						epochedTopics.add(msg.topic);
-					} else if (pending.highestEpoch === undefined && (pending.highest === undefined || msg.seq > pending.highest)) {
+					if (pending.highest === undefined || msg.seq > pending.highest) {
 						pending.highest = msg.seq;
+						pending.highestEpoch = frameEpoch;
 					}
 				} else {
 					const prev = lastSeenSeqs.get(msg.topic);
 					if (prev === undefined || msg.seq > prev) lastSeenSeqs.set(msg.topic, msg.seq);
-					if (frameEpoch !== undefined) {
-						epochedTopics.add(msg.topic);
-						if (ackedEpoch === undefined) lastSeenEpochs.set(msg.topic, frameEpoch);
-					}
+					if (ackedEpoch === undefined) frames.recordEpoch(msg.topic, frameEpoch);
 				}
 			}
 		} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
@@ -859,8 +871,7 @@ function createTopicPlane(connection, link) {
 			const pending = pendingRecoveries.get(baseTopic);
 			if (pending) { pending.highest = undefined; pending.highestEpoch = undefined; }
 			if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') {
-				lastSeenEpochs.set(baseTopic, msg.data.epoch);
-				if (pending) pending.epoch = -1;
+				frames.recordEpoch(baseTopic, msg.data.epoch);
 			}
 		}
 		latestEvent = wsEvent;
@@ -874,7 +885,7 @@ function createTopicPlane(connection, link) {
 	}
 
 	/**
-	 * Decode a `0x03` frame on a topic with a registered codec.
+	 * Decode a binary frame on a topic with a registered codec.
 	 * @param {{ prefix: string, codec: any }} match
 	 * @param {{ schemaVersion: number, seq: number, payload: Uint8Array, epoch?: number }} parsed
 	 * @param {string} topic
@@ -942,7 +953,7 @@ function createTopicPlane(connection, link) {
 		flush: flushPendingUnsubscribes,
 		attempt() {
 			pendingRecoveries.clear();
-			pendingRetryRefs.clear();
+			clearSubscriptionRetries();
 			pendingUnsubscribes = null;
 		},
 		// A new socket: the server resets its codec state (the core drops the
@@ -992,15 +1003,17 @@ function createTopicPlane(connection, link) {
 				return true;
 			}
 			if (msg.type === 'subscribed' && typeof msg.topic === 'string') {
+				if (!currentSubscribeAck(msg)) return true;
+				subscribeRefs.delete(msg.topic);
 				finishRecovery(msg, true);
 				if (typeof msg.epoch === 'number') {
 					const prevEpoch = lastSeenEpochs.get(msg.topic);
 					if (prevEpoch !== undefined && prevEpoch !== msg.epoch) lastSeenSeqs.delete(msg.topic);
-					lastSeenEpochs.set(msg.topic, msg.epoch);
+					frames.recordEpoch(msg.topic, msg.epoch);
 				}
 				// The topic landed, so its backoff has served its purpose: a
 				// later refusal is a new episode and starts from the first step.
-				rateLimitedTopics.delete(msg.topic);
+				cancelRetry(msg.topic);
 				if (debug) console.log(formatDiagnostic({
 					source: 'svelte-adapter-ws',
 					component: 'client.subscription',
@@ -1013,6 +1026,9 @@ function createTopicPlane(connection, link) {
 				return true;
 			}
 			if (msg.type === 'subscribe-denied' && typeof msg.topic === 'string' && typeof msg.reason === 'string') {
+				const current = currentSubscribeAck(msg);
+				const retrying = current && retryDeniedSubscribe(msg.topic, msg.reason);
+				if (current && !retrying) subscribeRefs.delete(msg.topic);
 				finishRecovery(msg, false);
 				console.warn(formatDiagnostic({
 					source: 'svelte-adapter-ws',
@@ -1028,11 +1044,7 @@ function createTopicPlane(connection, link) {
 					}
 				}));
 				link.denials.set({ topic: msg.topic, reason: msg.reason, ref: msg.ref });
-				notifySubscribeAck({ type: 'subscribe-denied', topic: msg.topic, reason: msg.reason });
-				// RATE_LIMITED is a momentarily-full server bound, not a
-				// verdict on the topic: ask again shortly rather than
-				// leaving the application believing it is subscribed.
-				if (msg.reason === 'RATE_LIMITED') retryRateLimitedSubscribe(msg.topic);
+				if (current) notifySubscribeAck({ type: 'subscribe-denied', topic: msg.topic, reason: msg.reason, retrying });
 				return true;
 			}
 			return false;

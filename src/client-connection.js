@@ -9,7 +9,7 @@
 import { clientWritable as writable } from './client-store.js';
 import { parseBinaryFrame } from './runtime/wire.js';
 import { decodeValue } from './runtime/wire-value.js';
-import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay } from './client-runtime.js';
+import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, UNAUTHORIZED_CLOSE_CODE, drainAdvisory } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
 
@@ -31,7 +31,7 @@ export const connectionFollowers = new Set();
  * Client-side binary wire codecs, keyed by topic-name prefix. A plugin (e.g.
  * the cursor client) registers its decoder + capability here at import time;
  * the connection then advertises those capabilities in its `hello` frame and
- * routes inbound `0x03` frames whose resolved topic matches a prefix to the
+ * routes inbound binary frames whose resolved topic matches a prefix to the
  * matching decoder. The decoder returns the same `{ event, data }` the JSON
  * path would have dispatched, so the reactive surface is identical.
  *
@@ -99,7 +99,7 @@ export function utf8ByteLength(s) {
  * @returns {string[]}
  */
 export function buildHelloCaps() {
-	const caps = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'seq.epoch:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1'];
+	const caps = ['batch', 'batch.hoist:1', 'lease', 'wire.ingress:1', 'game.fanout:1', 'relay.resync:1', 'liveness:1', 'hello.ok:1', 'wire.id.batch:1', 'wire.noseq:1'];
 	for (const codec of wireCodecs.values()) {
 		const tokens = codec.capabilities || [codec.capability];
 		for (let i = 0; i < tokens.length; i++) caps.push(tokens[i]);
@@ -201,12 +201,13 @@ function refreshWireEntry(entry) {
  * @param {boolean} [explicit]
  * @param {any} [urlResolver]
  * @param {any} [authPreflight]
+ * @param {boolean} [retryInternalError]
  * @returns {ReturnType<typeof createConnection>}
  */
-export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null) {
+export function ensureConnection(options, explicit = false, urlResolver = null, authPreflight = null, retryInternalError = false) {
 	if (!singleton || (explicit && singletonClosed)) {
 		const followers = [...connectionFollowers];
-		const connection = createConnection(options || {}, urlResolver, authPreflight);
+		const connection = createConnection(options || {}, urlResolver, authPreflight, retryInternalError);
 		singletonCreatedBy = explicit ? 'explicit' : 'implicit';
 		singletonClosed = false;
 		singleton = connection;
@@ -226,15 +227,16 @@ export function ensureConnection(options, explicit = false, urlResolver = null, 
  * @param {import('./client.js').ConnectOptions} options
  * @param {any} urlResolver
  * @param {any} authPreflight
+ * @param {boolean} retryInternalError
  * @param {(url: string) => WebSocket | StreamSocket} openSocket
  * @param {() => string[]} helloCaps
  * @param {(connection: any) => void} prepare
  * @returns {ReturnType<typeof createConnection>}
  */
-export function ensureTransportConnection(options, urlResolver, authPreflight, openSocket, helloCaps, prepare) {
+export function ensureTransportConnection(options, urlResolver, authPreflight, retryInternalError, openSocket, helloCaps, prepare) {
 	if (!singleton || singletonClosed) {
 		const followers = [...connectionFollowers];
-		const connection = createConnection(options || {}, urlResolver, authPreflight, openSocket, helloCaps);
+		const connection = createConnection(options || {}, urlResolver, authPreflight, retryInternalError, openSocket, helloCaps);
 		singletonCreatedBy = 'explicit';
 		singletonClosed = false;
 		singleton = connection;
@@ -317,7 +319,7 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 	if (!parsed) return;
 	const entry = wireIds.get(parsed.topicId);
 	if (entry === undefined) {
-		if (debug) console.warn('[ws] 0x03 frame for unknown topicId', parsed.topicId);
+		if (debug) console.warn('[ws] binary frame for unknown topicId', parsed.topicId);
 		return;
 	}
 	if (entry.codecVersion !== wireCodecsVersion) refreshWireEntry(entry);
@@ -326,18 +328,17 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 		return;
 	}
 	if (entry.dropUnknownCap) return;
-	// Compact game fan-out (PROTOCOL.md 6.7): a 0x03 frame for a
+	// Compact game fan-out (PROTOCOL.md 6.7): a 0x04 frame for a
 	// known topic with NO prefix codec is the game lane's egress
 	// twin - the client advertised game.fanout:1 and the server
 	// sends binary only for negotiated caps, so by elimination
 	// this is a value-codec [event, data, id?] relay. Decode it
-	// and dispatch exactly as the JSON game envelope would (the
-	// JSON path drops id at the store, so this one does too - the
-	// two paths stay byte-identical).
+	// and dispatch the same event, data and optional id as JSON.
 	let value;
 	try { value = decodeValue(parsed.payload); } catch { value = null; }
 	if (Array.isArray(value) && typeof value[0] === 'string') {
 		const out = { topic: entry.topic, event: value[0], data: value[1] };
+		if (value.length === 3) out.id = value[2];
 		if (parsed.seq > 0) {
 			out.seq = parsed.seq;
 			if (typeof parsed.epoch === 'number') out.epoch = parsed.epoch;
@@ -348,7 +349,7 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 
 /**
  * Record a binary topic-id the server assigned. It arrives before the first
- * binary frame for the topic (same socket, ordered), so a later `0x03` frame's
+ * binary frame for the topic (same socket, ordered), so a later binary frame's
  * numeric id resolves to this topic name and cached codec match.
  * @param {Map<number, WireIdEntry>} wireIds
  * @param {{ topic: string, id: number, cap?: unknown }} msg
@@ -389,8 +390,29 @@ function createFrameState(debug) {
 		seqs: new Map(),
 		/** @type {Map<string, number>} */
 		epochs: new Map(),
-		/** @type {Set<string>} topics that have observed at least one generation-tagged live frame */
-		epoched: new Set(),
+		/** @type {Map<string, number>} */
+		topicRefCounts: new Map(),
+		/** @type {Set<string>} */
+		inactiveTopics: new Set(),
+		// Frames can arrive before a topic plane attaches, after the last
+		// release, or for a server-managed topic. Keep a bounded window for
+		// quick re-entry without ever evicting an active subscriber's offset.
+		/** @param {string} topic @param {number} epoch */
+		recordEpoch(topic, epoch) {
+			frames.epochs.set(topic, epoch);
+			if (!frames.topicRefCounts.has(topic)) frames.retainInactive(topic);
+		},
+		/** @param {string} topic */
+		retainInactive(topic) {
+			if (!frames.epochs.has(topic)) return;
+			frames.inactiveTopics.add(topic);
+			if (frames.inactiveTopics.size > 512) {
+				const oldest = frames.inactiveTopics.values().next().value;
+				frames.inactiveTopics.delete(oldest);
+				frames.seqs.delete(oldest);
+				frames.epochs.delete(oldest);
+			}
+		},
 		leaseActive: false,
 		/** @type {{ count: number, expiresAt: number } | null} */
 		lease: null,
@@ -412,6 +434,7 @@ function createFrameState(debug) {
 		event(msg, json) {
 			/** @type {import('./client.js').WSEvent} */
 			const wsEvent = { topic: msg.topic, event: msg.event, data: msg.data };
+			if (typeof msg.id === 'string' || Number.isFinite(msg.id)) wsEvent.id = msg.id;
 			if (typeof msg.t === 'number') wsEvent.t = msg.t;
 			if (typeof msg.seq === 'number') {
 				wsEvent.seq = msg.seq;
@@ -423,20 +446,17 @@ function createFrameState(debug) {
 			if (typeof msg.seq === 'number') {
 				const frameEpoch = wsEvent.epoch;
 				const ackedEpoch = frames.epochs.get(msg.topic);
-				if (frameEpoch !== undefined ? (ackedEpoch === undefined || frameEpoch === ackedEpoch) : !frames.epoched.has(msg.topic)) {
+				if (frameEpoch !== undefined && Number.isSafeInteger(msg.seq) && msg.seq > 0 && (ackedEpoch === undefined || frameEpoch === ackedEpoch)) {
 					const prev = frames.seqs.get(msg.topic);
 					if (prev === undefined || msg.seq > prev) frames.seqs.set(msg.topic, msg.seq);
-					if (frameEpoch !== undefined) {
-						frames.epoched.add(msg.topic);
-						if (ackedEpoch === undefined) frames.epochs.set(msg.topic, frameEpoch);
-					}
+					if (ackedEpoch === undefined) frames.recordEpoch(msg.topic, frameEpoch);
 				}
 			} else if ((msg.event === 'truncated' || msg.event === 'rehydrate' || msg.event === 'gap' ||
 				msg.event === 'denied' || (msg.event === 'end' && msg.data?.truncated === true)) &&
 				typeof msg.topic === 'string' && msg.topic.startsWith('__replay:')) {
 				const baseTopic = msg.topic.slice('__replay:'.length);
 				frames.seqs.delete(baseTopic);
-				if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') frames.epochs.set(baseTopic, msg.data.epoch);
+				if (msg.event === 'rehydrate' && typeof msg.data?.epoch === 'number') frames.recordEpoch(baseTopic, msg.data.epoch);
 			}
 			frames.latest = wsEvent;
 		},
@@ -457,7 +477,7 @@ function createFrameState(debug) {
 				if (msg.unsubscribeBatch === true) frames.unsubscribeBatch = true;
 				if (msg.lease && typeof msg.lease === 'object' && typeof msg.lease.count === 'number' && typeof msg.lease.ttlMs === 'number') {
 					frames.leaseActive = true;
-					frames.lease = { count: msg.lease.count, expiresAt: now() + msg.lease.ttlMs };
+					frames.lease = { count: msg.lease.count, expiresAt: monotonicNow() + msg.lease.ttlMs };
 				}
 				return true;
 			}
@@ -470,7 +490,7 @@ function createFrameState(debug) {
 			if (msg.type === 'lease' && typeof msg.count === 'number' && typeof msg.ttlMs === 'number') {
 				// A fresh window from the server, with an absolute deadline.
 				frames.leaseActive = true;
-				frames.lease = { count: msg.count, expiresAt: now() + msg.ttlMs };
+				frames.lease = { count: msg.count, expiresAt: monotonicNow() + msg.ttlMs };
 				return true;
 			}
 			if (msg.type === 'wire-id' && typeof msg.topic === 'string' && typeof msg.id === 'number') {
@@ -573,10 +593,6 @@ function failureDiagnosticText(diagnosticReason) {
 	return { diagnosticReason, reason: diagnosticReason };
 }
 
-// Close codes that indicate the server has permanently rejected this client.
-// Reconnecting would be pointless (credentials invalid, policy violation, etc.).
-const UNAUTHORIZED_CLOSE_CODE = 4401;
-
 /**
  * How long one connection attempt may take - the auth preflight, or the
  * WebSocket handshake - before it is abandoned and handed to the ordinary
@@ -595,44 +611,20 @@ export const ATTEMPT_TIMEOUT_MS = 15_000;
 // close contract the server reads too.
 const REVOCATION_TOKEN = /^[a-z][a-z0-9_]{0,63}$/;
 
-/**
- * Classify a WebSocket close code into one of three reconnect behaviors.
- *
- * - `'TERMINAL'`: the server has permanently rejected this client.
- *   Reconnecting would be pointless. The client store transitions to a
- *   permanently-closed state and stops trying. Codes: 1008 (policy
- *   violation), 4401 (unauthorized), 4403 (forbidden).
- * - `'THROTTLE'`: the server is rate-limiting. Reconnect is still
- *   attempted but the client jumps ahead in the backoff curve to avoid
- *   hammering a busy server. Code: 4429 (too many requests).
- * - `'RETRY'`: every other code, including normal closes (1000/1001) and
- *   abnormal ones (1006/1011/1012). The client reconnects with the
- *   standard backoff curve.
- *
- * Pure: no I/O, no globals. Suitable for unit tests.
- *
- * @param {number | undefined} code
- * @returns {'TERMINAL' | 'THROTTLE' | 'RETRY'}
- */
-export function classifyCloseCode(code) {
-	if (code === 1008) return 'TERMINAL';
-	if (typeof code !== 'number' || code < UNAUTHORIZED_CLOSE_CODE) return 'RETRY';
-	if (code === UNAUTHORIZED_CLOSE_CODE || code === REVOCATION_CLOSE_CODE) return 'TERMINAL';
-	if (code === 4429) return 'THROTTLE';
-	return 'RETRY';
-}
+export { classifyCloseCode };
 
 /**
  * @param {import('./client.js').ConnectOptions} options
  * @param {any} [urlResolver]
  * @param {any} [authPreflight]
+ * @param {boolean} [retryInternalError]
  * @param {(url: string) => WebSocket | StreamSocket} [openTransport]
  * @param {() => string[]} [helloCaps]
  * @returns {import('./client.js').WSConnection & { _onEvent: (topic: string, event: string) => import('svelte/store').Readable<unknown> }}
  *   the topic members (`on`, `_onEvent`, `subscribe`, `events` and the rest)
  *   arrive with the topic plane
  */
-function createConnection(options, urlResolver, authPreflight, openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps) {
+function createConnection(options, urlResolver, authPreflight, retryInternalError, openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps) {
 	const {
 		url,
 		refreshOnUnauthorized = false,
@@ -827,6 +819,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 	let receiver = frames;
 	const link = {
 		debug,
+		retryInternalError,
 		socket: () => ws,
 		generation: () => connectionGeneration,
 		denials: denialsStore,
@@ -1090,7 +1083,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 			if (ws !== sock) return;
 			lastServerMessage = now();
 			try {
-				// Inbound binary demux, ahead of the JSON path. A 0x03 frame is
+				// Inbound binary demux, ahead of the JSON path. A 0x03 or 0x04 frame is
 				// a binary topic PAYLOAD: the topic plane resolves its numeric
 				// topic-id to a name, decodes it via the registered codec, and
 				// feeds the SAME dispatch the JSON path uses so the reactive
@@ -1299,23 +1292,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 					return;
 				}
 				if (msg.type === 'reconnect') {
-					// Server drain advisory: it is about to close this socket (it is
-					// draining or restarting) and wants us to reconnect on a jittered
-					// schedule so a whole fleet does not stampede the replacement in one
-					// backoff window. Each client rolls its own delay in
-					// [afterMs, afterMs + windowMs) - the frame advertises the WINDOW, not
-					// a pre-rolled offset. We only STASH it here; the dispersed reconnect
-					// is armed in onclose when the close actually arrives.
-					const windowMs = typeof msg.windowMs === 'number' && msg.windowMs > 0 ? msg.windowMs : 0;
-					if (windowMs > 0) {
-						const afterMs = typeof msg.afterMs === 'number' && msg.afterMs > 0 ? msg.afterMs : 0;
-						// Validity grace: honor the advisory only if the server's close lands
-						// within the dispersal window plus this slack, so a stray advisory
-						// whose close never comes goes stale instead of deferring a genuine
-						// later reconnect.
-						const graceMs = 5000;
-						reconnectAdvisory = { afterMs, windowMs, deadline: now() + afterMs + windowMs + graceMs };
-					}
+					reconnectAdvisory = drainAdvisory(msg) ?? reconnectAdvisory;
 					return;
 				}
 				if (msg.type === 'liveness') {
@@ -1395,7 +1372,7 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 			// node, not backing off a failure.
 			const advisory = reconnectAdvisory;
 			reconnectAdvisory = null;
-			if (advisory && now() < advisory.deadline) {
+			if (advisory && monotonicNow() < advisory.deadline) {
 				failureStore.set({ kind: 'ws-close', class: 'DRAIN', code, ...failureDiagnosticText(reason) });
 				if (!currentAttempt(generation)) return;
 				resetBackoff();
@@ -1628,8 +1605,10 @@ function createConnection(options, urlResolver, authPreflight, openTransport = (
 		const sock = ws;
 		if (!sock) return;
 		// Retire the socket before close(), which can synchronously re-enter onerror.
-		sock.onclose?.(/** @type {any} */ ({ code: 1006, reason }));
-		try { sock.close(); } catch { /* already closing */ }
+		try { sock.onclose?.(/** @type {any} */ ({ code: 1006, reason })); }
+		finally {
+			try { sock.close(); } catch { /* already closing */ }
+		}
 	}
 
 	function clearLiveness() {

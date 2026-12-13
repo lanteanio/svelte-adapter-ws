@@ -58,9 +58,9 @@
 		"test/response-framing-real.test.js": "9a6a5d3",
 		"test/fixture/src/hooks.ws.response-framing.js": "9a6a5d3",
 		"test/fixture/src/routes/response-framing/+server.js": "9a6a5d3",
-		"src/client.js": "7ceb53c7",
-		"src/client.d.ts": "7ceb53c7",
-		"src/client-connection.js": "7ceb53c7",
+		"src/client.js": "c1b49347",
+		"src/client.d.ts": "c1b49347",
+		"src/client-connection.js": "c1b49347",
 		"test/client-managed-authority.test.js": "b5c336f",
 		"test/client-throttle-budget.test.js": "9681fd4",
 		"test/surface-policy-parity.test.js": "70a7ef5b534c",
@@ -89,10 +89,10 @@
 		"test/cursor-handle.test.js": "7ceb53c7",
 		"src/plugins/presence/client.js": "d7498475",
 		"test/client-module-stores-real.test.js": "f295dbc2",
-		"src/plugins/replay/client.js": "e024ae7c",
+		"src/plugins/replay/client.js": "c1b49347",
 		"src/plugins/replay/client.d.ts": "417af1abb1f4",
-		"test/client-recovery-window-real.test.js": "ee186d3",
-		"test/client-replay-real.test.js": "e024ae7c",
+		"test/client-recovery-window-real.test.js": "c1b49347",
+		"test/client-replay-real.test.js": "c1b49347",
 		"src/runtime/manifest-bridge.js": "3319615c0700",
 		"src/runtime/metrics-bridge.js": "1925f07",
 		"src/runtime/waiting-room-renderer-bridge.js": "1925f07",
@@ -204,7 +204,7 @@
 		"test/static-weak-etag-real.test.js": "24b47d5e",
 		"src/plugins/cursor/client.d.ts": "7ceb53c7",
 		"src/plugins/cursor/codec.js": "7ceb53c7",
-		"src/plugins/cursor/cursor-worker.js": "7ceb53c7",
+		"src/plugins/cursor/cursor-worker.js": "c1b49347",
 		"src/plugins/cursor/decode.d.ts": "b4f6d17",
 		"src/plugins/cursor/decode.js": "7ceb53c7",
 		"src/plugins/cursor/roster.d.ts": "b4f6d17",
@@ -258,7 +258,7 @@
 		"test/presence-cluster-real.test.js": "1e7e7a7a1f68",
 		"test/cursor-viewport-client.test.js": "f73cc13ae8fb",
 		"test/cursor-viewport-real.test.js": "bcc16be0c861",
-		"test/cursor-worker.test.js": "bcc16be0c861",
+		"test/cursor-worker.test.js": "c1b49347",
 		"src/plugins/crdt/replica.js": "884f6c41",
 		"src/plugins/crdt/replica.d.ts": "884f6c41",
 		"test/crdt-replica.test.js": "884f6c41",
@@ -270,15 +270,15 @@
 		"src/runtime/leak-lane-rules.js": "3319615c0700",
 		"test-vectors/delivery-authorization-traces.json": "9674bcd9faf7",
 		"test/delivery-authorization-conformance.test.js": "9674bcd9faf7",
-		"src/client-topics.js": "7ceb53c7",
+		"src/client-topics.js": "c1b49347",
 		"src/client-store.js": "904cf056e382",
-		"src/client-runtime.js": "7ceb53c7",
+		"src/client-runtime.js": "c1b49347",
 		"src/client-diagnostic.js": "7ceb53c7",
 		"src/connection.js": "904cf056e382",
 		"src/connection.d.ts": "904cf056e382",
-		"test/client-resolve-url.test.js": "b77fecc9d7e6",
-		"test/client-resolve-url-real.test.js": "b77fecc9d7e6",
-		"test/client-resilience.test.js": "71f8c462",
+		"test/client-resolve-url.test.js": "c1b49347",
+		"test/client-resolve-url-real.test.js": "c1b49347",
+		"test/client-resilience.test.js": "c1b49347",
 		"test/client-resilience-real.test.js": "7ceb53c7",
 		"test/client-bfcache-real.test.js": "71f8c462",
 		"test/fixture/src/hooks.ws.pagecache.js": "71f8c462",
@@ -441,8 +441,8 @@
 		"test/identity-revocation-types.test.js": "ccc25307",
 		"src/plugins/cursor/cursor-store.js": "7ceb53c7",
 		"src/client-core.d.ts": "7ceb53c7",
-		"src/client-core.js": "7ceb53c7",
-		"src/client-connect-options.js": "7ceb53c7",
+		"src/client-core.js": "c1b49347",
+		"src/client-connect-options.js": "c1b49347",
 		"package.json": "ccc25307",
 		"test-vectors/binary.json": "7ceb53c7",
 		"test-vectors/generation.json": "7ceb53c7",
@@ -451,12 +451,12 @@
 		"test-vectors/webtransport-stream.json": "7ceb53c7",
 		"src/client-ingress.js": "7ceb53c7",
 		"src/client-clock-sync.js": "7ceb53c7",
-		"src/client-stream-core.js": "7ceb53c7",
+		"src/client-stream-core.js": "c1b49347",
 		"src/client-stream-records.js": "7ceb53c7",
 		"src/client-webtransport.d.ts": "7ceb53c7",
 		"src/client-webtransport.js": "7ceb53c7",
 		"src/client-webtransport-socket.js": "7ceb53c7",
-		"test/client-webtransport.test.js": "7ceb53c7",
+		"test/client-webtransport.test.js": "c1b49347",
 		"src/runtime/utils/revocation-reason.js": "7ceb53c7",
 		"test/revocation-reason.test.js": "7ceb53c7",
 		"test/connection.test.js": "7ceb53c7",
@@ -495,7 +495,7 @@
 		"src/runtime/handler/cohort.js": "7ceb53c7",
 		"test/wire-id-batch-hello-ok.test.js": "7ceb53c7",
 		"test/shared-cohort-accounting.test.js": "7ceb53c7",
-		"test/client-late-plane.test.js": "7ceb53c7",
+		"test/client-late-plane.test.js": "c1b49347",
 		"test/replay-generation-real.test.js": "7ceb53c7",
 		"test/control-frame-limit.test.js": "7ceb53c7",
 		"test/source-gap-contract.test.js": "7ceb53c7",
@@ -538,7 +538,12 @@
 		"test/smooth-command-v2.test.js": "c1b49347",
 		"test/publishwire-resume-real.test.js": "c1b49347",
 		"test/fixture/src/hooks.ws.resume-wire.js": "c1b49347",
-		"test/coalesced-dev.test.js": "c1b49347"
+		"test/coalesced-dev.test.js": "c1b49347",
+		"test/client-denied-retry.test.js": "c1b49347",
+		"test/client-pause.test.js": "c1b49347",
+		"test/client-recovery-epoch-real.test.js": "c1b49347",
+		"test/smooth-cursor-worker.test.js": "c1b49347",
+		"test/error-registry-subscribe-hook.test.js": "c1b49347"
 	},
 	"fileSections": {
 		"src/runtime/utils/hook-boundary.js": {
@@ -678,6 +683,21 @@
 			"rev": "a9d2db31",
 			"ranges": [
 				[9, 21, 9, 24]
+			]
+		},
+		"src/client.d.ts": {
+			"rev": "7ceb53c7",
+			"ranges": [
+				[64, 111, 64, 102],
+				[200, 201, 182, 183]
+			]
+		},
+		"src/runtime/error-registry.js": {
+			"rev": "50cb02d6",
+			"ranges": [
+				[842, 844, 843, 845],
+				[859, 861, 860, 862],
+				[876, 878, 877, 879]
 			]
 		}
 	}

@@ -1309,7 +1309,7 @@ export interface Platform {
 	/**
 	 * Publish via a plugin-declared binary wire codec. Subscribers that
 	 * advertised `wire.capability` in their `hello` frame receive a compact
-	 * binary `0x03` frame; everyone else receives the identical JSON envelope
+	 * binary topic frame; everyone else receives the identical JSON envelope
 	 * `publish()` would have sent. App authors never call this - it is the
 	 * plugin-author surface for a high-throughput topic family (the cursor
 	 * plugin is the first beneficiary, gated by `cursor.protocol:2`).
@@ -2115,6 +2115,9 @@ export interface SubscribeContext {
  * - `'FORBIDDEN'` - user is identified but not authorised for the topic.
  * - `'INVALID_TOPIC'` - topic failed wire-protocol validation
  *   (length / control chars). Emitted by the framework, not the hook.
+ * - `'INTERNAL_ERROR'` - the subscribe or subscribeBatch hook threw or
+ *   rejected. Clients can opt into bounded retries with
+ *   `retryDenied: ['INTERNAL_ERROR']`.
  * - `'RATE_LIMITED'` - a per-connection subscribe bound tripped. Emitted by
  *   the framework for the landed-subscription cap, and for the in-flight
  *   authorization cap - the count of attempts currently parked in their
@@ -2128,6 +2131,7 @@ export type SubscribeDenialReason =
 	| 'UNAUTHENTICATED'
 	| 'FORBIDDEN'
 	| 'INVALID_TOPIC'
+	| 'INTERNAL_ERROR'
 	| 'RATE_LIMITED';
 
 /**
@@ -2501,8 +2505,8 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * - `false` - deny with the default reason `'FORBIDDEN'`.
 	 * - A string - deny with that string as the reason. The framework
 	 *   recognises `'UNAUTHENTICATED'`, `'FORBIDDEN'`, `'INVALID_TOPIC'`,
-	 *   and `'RATE_LIMITED'` as the canonical codes; any other string
-	 *   is forwarded verbatim to the client.
+	 *   `'INTERNAL_ERROR'` and `'RATE_LIMITED'` as the canonical codes. Other
+	 *   strings are forwarded verbatim to the client.
 	 * - Anything else (or omit this export) - allow.
 	 *
 	 * May be async: the returned promise is awaited before the value is
@@ -2549,8 +2553,8 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * - `false` -> deny with the default reason `'FORBIDDEN'`.
 	 * - A string -> deny with that string as the reason. Canonical
 	 *   codes are `'UNAUTHENTICATED'`, `'FORBIDDEN'`, `'INVALID_TOPIC'`,
-	 *   `'RATE_LIMITED'`; any other string is forwarded verbatim to
-	 *   the client.
+	 *   `'INTERNAL_ERROR'` and `'RATE_LIMITED'`. Other strings are forwarded
+	 *   verbatim to the client.
 	 * - Omit a topic, return `true`, or return `undefined` for it -> allow.
 	 *
 	 * Returning `undefined` or `{}` from the hook means "allow

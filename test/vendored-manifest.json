@@ -6455,5 +6455,14 @@
 	},
 	{
 		"file": "test/coalesced-dev.test.js"
+	},
+	{
+		"file": "test/client-denied-retry.test.js"
+	},
+	{
+		"file": "test/client-pause.test.js"
+	},
+	{
+		"file": "test/client-recovery-epoch-real.test.js"
 	}
 ]
