@@ -3404,6 +3404,10 @@
 			{
 				"lead": "export const FIXTURE_VARIANTS = {",
 				"ours": "export const FIXTURE_VARIANTS = {\n\tcontrolboundary: { out: 'build-control-boundary', handler: './src/hooks.ws.control-boundary.js', websocket: { allowedOrigins: '*' } },"
+			},
+			{
+				"lead": "export const FIXTURE_VARIANTS = {",
+				"ours": "export const FIXTURE_VARIANTS = {\n\tresumewire: { out: 'build-resume-wire', handler: './src/hooks.ws.resume-wire.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },"
 			}
 		]
 	},
@@ -6412,5 +6416,11 @@
 	},
 	{
 		"file": "test/smooth-command-v2.test.js"
+	},
+	{
+		"file": "test/publishwire-resume-real.test.js"
+	},
+	{
+		"file": "test/fixture/src/hooks.ws.resume-wire.js"
 	}
 ]

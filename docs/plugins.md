@@ -301,8 +301,9 @@ always prepare JSON before the origin stamps a sequence. See the
 A stateful codec can provide a pure `canEncode(event, data)` predicate.
 Return `false` only if `encode` would return `null` for every connection.
 Then `publishWire` shares a JSON envelope without attaching codec state.
-`publishWireBatch` uses that path only when the codec declines both
-`<event>-batch` with `{ updates }` and every individual entry. Other results
+`publishWireBatch` uses that path only when the codec declines the full
+`<event>-batch` with `{ updates }`, every individual entry and every batch
+filtered by per-entry exclusions for a recipient. Other results
 preserve per-connection encoding. A thrown predicate stops the original
 publish before it takes a sequence number. On relay receipt the runtime
 falls back to the usual encoding path.
