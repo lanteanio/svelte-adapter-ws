@@ -107,6 +107,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Page requests and the authentication POST accept mixed-case HTTP and
   HTTPS schemes from a configured proxy header, just like WebSocket upgrades.
+- `createTestServer` answers 400 and closes the connection for ambiguous
+  request framing on a path no route serves, as the built server does.
 
 - WebSocket compression applies to short text messages again. Each worker
   reuses up to ten reset inflaters across connections with matching windows

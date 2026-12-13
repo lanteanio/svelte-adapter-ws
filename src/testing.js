@@ -583,6 +583,12 @@ function createNodeApp(host, http) {
 			}
 		}
 		if (!handler) {
+			// A path no route serves keeps its connection, so ambiguous framing
+			// has to end it here too.
+			if (scanRawFraming(nodeReq.rawHeaders) !== null) {
+				send400(nodeRes, true);
+				return;
+			}
 			// The default route writes its HTML payload on HEAD as well.
 			/** @type {any} */ (nodeRes)._hasBody = true;
 			sendNotFoundT(makeHttpResDouble(nodeReq, nodeRes));

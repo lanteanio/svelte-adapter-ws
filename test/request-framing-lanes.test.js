@@ -160,7 +160,7 @@ async function boot(wsOptions) {
 		},
 		wsHandlerSource: WS_HANDLER,
 		metricsRegistrySource: REGISTRY_SRC,
-		files: { 'client/asset.txt': 'asset' }
+		files: { 'client/asset.txt': 'asset', 'prerendered/about.html': '<p>about</p>' }
 	});
 	return { payload, rt: await bootRuntime(payload) };
 }
@@ -184,6 +184,7 @@ afterAll(async () => {
 describe('the built runtime refuses a coding list ending in chunked ahead of every lane', () => {
 	const LANES = [
 		['a built asset', ['GET /asset.txt HTTP/1.1']],
+		['a prerendered page', ['GET /about HTTP/1.1']],
 		['the liveness probe', ['GET /healthz HTTP/1.1']],
 		['the readiness probe', ['GET /readyz HTTP/1.1']],
 		['the non-upgrade answer on the WebSocket path', ['GET /ws HTTP/1.1']],
@@ -245,8 +246,11 @@ describe('every lane refuses an empty Transfer-Encoding', () => {
 			});
 		}
 
-		it(`on a built asset (${label})`, async () => {
-			expectRefusedAndClosed(await probe(open.rt.port, ['GET /asset.txt HTTP/1.1', ...framing], body));
+		it(`on a built asset and a prerendered page (${label})`, async () => {
+			for (const path of ['/asset.txt', '/about']) {
+				expect((await probe(open.rt.port, [`GET ${path} HTTP/1.1`])).status).toBe('200');
+				expectRefusedAndClosed(await probe(open.rt.port, [`GET ${path} HTTP/1.1`, ...framing], body));
+			}
 		});
 	}
 });
@@ -414,6 +418,24 @@ describe('createTestServer mirrors the refusals', () => {
 		]) {
 			const answer = await probe(mirror.port, ['GET /__realtime/introspect HTTP/1.1', ...framing], body);
 			expectAdminRefusal(answer, body);
+		}
+	});
+
+	it('refuses ambiguous framing where no route answers, and never reads a follower behind it', async () => {
+		const follower = 'GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n';
+		for (const line of ['GET /missing HTTP/1.1', 'POST /healthz HTTP/1.1', 'POST /__ws/auth HTTP/1.1', 'GET /ws HTTP/1.1']) {
+			const plain = await probe(mirror.port, [line], follower);
+			expect(plain.statuses, 'the control keeps its connection').toEqual(['404', '200']);
+			for (const [framing, body] of [
+				[[LIST], CHUNKED_AA],
+				[['Transfer-Encoding:'], ''],
+				[['Transfer-Encoding:', 'Content-Length: 5'], 'hello'],
+				[['Content-Length: 0', 'Content-Length: 0'], '']
+			]) {
+				const answer = await probe(mirror.port, [line, ...framing], body + follower);
+				expectRefusedAndClosed(answer);
+				expect(answer.statuses).toEqual(['400']);
+			}
 		}
 	});
 
