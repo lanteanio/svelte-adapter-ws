@@ -5299,13 +5299,7 @@
 		"file": "bench/micro-cursor-roster.mjs"
 	},
 	{
-		"file": "test/smooth-drain-types.test.js",
-		"adaptations": [
-			{
-				"lead": "\ttype SmoothEvictReason\n} from '../src/plugins/smooth/server.js';\nimport { createMetricProfile, METRIC_SOURCE_GROUPS, type MetricSource } from '../src/observability.js';\nconst source: MetricSource = 'smooth';\nconst signals = METRIC_SOURCE_GROUPS.smooth;\ncreateMetricProfile({ sources: [source] });\ntype State = { x: number };\nconst evictionFlag: true = features.evictionStats;\n",
-				"ours": "\ttype SmoothEvictReason\n} from '../src/plugins/smooth/server.js';\ntype State = { x: number };\nconst evictionFlag: true = features.evictionStats;\n"
-			}
-		]
+		"file": "test/smooth-drain-types.test.js"
 	},
 	{
 		"file": "src/runtime/utils/delivery-authorization.js"

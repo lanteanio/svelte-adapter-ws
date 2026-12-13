@@ -119,13 +119,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Page requests and the authentication POST accept mixed-case HTTP and
-  HTTPS schemes from a configured proxy header, just like WebSocket upgrades.
-- `createTestServer` answers 400 and closes the connection for ambiguous
-  request framing on a path no route serves, as the built server does.
-- A session attached by the `withHooks` helper of
-  `svelte-adapter-uws-extensions` reaches the connection when the wrapped
-  `upgrade` hook returns `upgradeResponse()`.
+- TypeScript accepts `'smooth'` as a `MetricSource` for `createMetricProfile`.
 - The private brand of `upgradeResponse()` is no longer visible as an
   export of `svelte-adapter-ws/upgrade-response` in TypeScript.
 - `instanceof WebhookCircuitOpenError` recognizes errors from separately
@@ -135,6 +129,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   probe back, so the circuit breaker can try the endpoint again. `guard()`
   returns that release function. Custom breakers may still return nothing.
   The open-circuit error no longer prints the endpoint key.
+- Page requests and the authentication POST accept mixed-case HTTP and
+  HTTPS schemes from a configured proxy header, just like WebSocket upgrades.
+- `createTestServer` answers 400 and closes the connection for ambiguous
+  request framing on a path no route serves, as the built server does.
+- A session attached by the `withHooks` helper of
+  `svelte-adapter-uws-extensions` reaches the connection when the wrapped
+  `upgrade` hook returns `upgradeResponse()`.
 - WebSocket compression applies to short text messages again. Each worker
   reuses up to ten reset inflaters across connections with matching windows
   and payload limits. Idle connections hold no compression streams.

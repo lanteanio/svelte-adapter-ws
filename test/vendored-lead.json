@@ -167,7 +167,7 @@
 		"test/platform-contract.test.js": "71debb5",
 		"test/fixture/src/hooks.ws.platform-contract.js": "734db15d",
 		"src/runtime/tracing.js": "1a74816",
-		"src/observability.d.ts": "ccc25307",
+		"src/observability.d.ts": "ae287f9f",
 		"test/vite-grant-conjunct.test.js": "3c50d223132f",
 		"test/tracing.test.js": "1a74816",
 		"test/tracing-platform.test.js": "1a74816",
