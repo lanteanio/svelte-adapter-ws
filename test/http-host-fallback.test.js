@@ -10,37 +10,36 @@ const run = promisify(execFile);
 const certs = fileURLToPath(new URL('./fixtures/tls/', import.meta.url));
 const testingModule = pathToFileURL(fileURLToPath(new URL('../src/testing.js', import.meta.url))).href;
 const refusal = 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n<h1>Bad Request</h1><hr><i>uWebSockets/20 Server</i>';
-const versionRefusal = 'HTTP/1.1 505 HTTP Version Not Supported\r\nConnection: close\r\n\r\n<h1>HTTP Version Not Supported</h1><p>This server does not support HTTP/1.0.</p><hr><i>uWebSockets/20 Server</i>';
 const oversized = 'HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n<h1>Request Header Fields Too Large</h1><hr><i>uWebSockets/20 Server</i>';
 const pad = 'X-Pad: ' + 'p'.repeat(20000) + '\r\n';
 const cases = ['TRACK', 'track', 'connect'].flatMap(method => [false, true].flatMap(pending => [false, true].map(split => ({ method, pending, split, host: 'Host: x\r\nHost: y\r\n', expected: 400 }))));
 cases.push(
-	{ method: 'GET', host: '', expected: 505, version: '1.0' },
-	{ method: 'HEAD', host: '', expected: 505, version: '1.0' },
+	{ method: 'GET', host: '', expected: 400, version: '1.0' },
+	{ method: 'HEAD', host: '', expected: 400, version: '1.0' },
 	{ method: 'GET', host: '', expected: 400 },
 	{ method: 'HEAD', host: '', expected: 400 },
 	{ method: 'TRACK', host: 'Host: x\r\n', expected: 405 },
 	{ method: 'GET', host: 'Host: x\r\n', expected: 200 },
 	// An answer already held from the same read is replaced by the refusal.
-	{ method: 'GET', host: '', expected: 505, version: '1.0', answered: true },
-	{ method: 'HEAD', host: '', expected: 505, version: '1.0', answered: true },
+	{ method: 'GET', host: '', expected: 400, version: '1.0', answered: true },
+	{ method: 'HEAD', host: '', expected: 400, version: '1.0', answered: true },
 	{ method: 'GET', host: '', expected: 400, answered: true },
 	{ method: 'HEAD', host: '', expected: 400, answered: true },
 	{ method: 'TRACK', host: '', expected: 400, answered: true },
 	{ method: 'CONNECT', host: '', expected: 400, answered: true },
-	{ method: 'CONNECT', host: 'Host: x\r\n', expected: 505, version: '1.0', answered: true },
-	{ raw: 'GET /a\x01b HTTP/1.1\r\nHost: x\r\n\r\n', expected: 505 },
-	{ raw: 'GET /a\x01b HTTP/1.1\r\nHost: x\r\n\r\n', expected: 505, answered: true },
+	{ method: 'CONNECT', host: 'Host: x\r\n', expected: 400, version: '1.0', answered: true },
+	{ raw: 'GET /a\x01b HTTP/1.1\r\nHost: x\r\n\r\n', expected: 400 },
+	{ raw: 'GET /a\x01b HTTP/1.1\r\nHost: x\r\n\r\n', expected: 400, answered: true },
 	// Behind an answer still waiting, the refusal is written as the head is read.
-	{ method: 'GET', host: '', expected: 505, version: '1.0', pending: true },
-	{ method: 'HEAD', host: '', expected: 505, version: '1.0', pending: true },
+	{ method: 'GET', host: '', expected: 400, version: '1.0', pending: true },
+	{ method: 'HEAD', host: '', expected: 400, version: '1.0', pending: true },
 	// A forbidden method: Host and version are read before the 405.
 	{ method: 'TRACK', host: '', expected: 400 },
 	{ method: 'TRACK', host: '', expected: 400, split: true },
-	{ method: 'TRACK', host: 'Host: x\r\n', expected: 505, version: '1.0' },
-	{ method: 'TRACK', host: 'Host: x\r\n', expected: 505, version: '1.0', split: true },
-	{ method: 'TRACK', host: 'Host: x\r\n', expected: 505, version: '1.0', answered: true },
-	{ method: 'TRACK', host: 'Host: x\r\n', expected: 505, version: '1.0', pending: true },
+	{ method: 'TRACK', host: 'Host: x\r\n', expected: 400, version: '1.0' },
+	{ method: 'TRACK', host: 'Host: x\r\n', expected: 400, version: '1.0', split: true },
+	{ method: 'TRACK', host: 'Host: x\r\n', expected: 400, version: '1.0', answered: true },
+	{ method: 'TRACK', host: 'Host: x\r\n', expected: 400, version: '1.0', pending: true },
 	// A target node's parser refuses, and a head past its header limit.
 	{ raw: 'GET /a\x80b HTTP/1.1\r\nHost: x\r\n\r\n', expected: 400 },
 	{ raw: 'HEAD /a\x80b HTTP/1.1\r\nHost: x\r\n\r\n', expected: 400 },
@@ -157,7 +156,6 @@ function fallbackSuite(transport, surface, list) {
 		expect(result.closed).toBe(true);
 		if (surface === 'runtime') expect(result.pendingStarted).toBe(testCase.pending ? 1 : 0);
 		if (testCase.expected === 400) expect(result.raw).toBe(refusal);
-		else if (testCase.expected === 505) expect(result.raw).toBe(versionRefusal);
 		else if (testCase.expected === 431) expect(result.raw).toBe(oversized);
 		else if (testCase.expected === 405) {
 			expect(result.raw).toMatch(/^HTTP\/1\.1 405 Method Not Allowed\r\n/);

@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- HTTP/1.0 requests and WebSocket handshakes receive 400 Bad Request.
+  Configure proxies and health checks for [HTTP/1.1](MIGRATION.md#check-requests-and-stored-addresses).
+
 - Numbered topic messages include their replay generation even before a
   capability handshake. Unnumbered messages still omit the generation.
 

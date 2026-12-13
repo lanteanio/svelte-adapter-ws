@@ -165,11 +165,11 @@ describe('the built runtime', () => {
 	});
 
 	it('never runs a request behind an answer that ends the connection', async () => {
-		// A 505 on an HTTP/1.0 keep-alive request, and the 400 for a framing
+		// A 400 on an HTTP/1.0 keep-alive request, and the 400 for a framing
 		// header that ends the connection: node parses on past each, the native
 		// tier does not.
 		for (const [label, ahead, status] of /** @type {Array<[string, string, string]>} */ ([
-			['behind a 505', 'GET /api/counted HTTP/1.0\r\nConnection: keep-alive\r\n\r\n', 'HTTP/1.1 505 HTTP Version Not Supported'],
+			['behind a 400', 'GET /api/counted HTTP/1.0\r\nConnection: keep-alive\r\n\r\n', 'HTTP/1.1 400 Bad Request'],
 			['behind a framing 400', 'POST /api/counted HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n', 'HTTP/1.1 400 Bad Request']
 		])) {
 			const before = /** @type {any} */ (globalThis).__renders ?? 0;
@@ -181,7 +181,7 @@ describe('the built runtime', () => {
 		}
 		const upgrades = /** @type {any} */ (globalThis).__pipelineUpgrades ?? 0;
 		const handshake = await converse(open.rt.port, [[0, 'GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\n' + get('/ws', HANDSHAKE)]]);
-		expect(statusLines(handshake.raw), 'a handshake behind the 505').toEqual(['HTTP/1.1 505 HTTP Version Not Supported']);
+		expect(statusLines(handshake.raw), 'a handshake behind the 400').toEqual(['HTTP/1.1 400 Bad Request']);
 		expect(/** @type {any} */ (globalThis).__pipelineUpgrades ?? 0).toBe(upgrades);
 		await expectNothingInFlight();
 	});
@@ -241,8 +241,8 @@ describe('the built runtime', () => {
 
 	it('writes the refusal a request line or a missing Host earns at once behind a waiting answer', async () => {
 		const head = await converse(open.rt.port, [[0, get('/api/slow') + 'HEAD / HTTP/1.0\r\n\r\n']]);
-		expect(statusLines(head.raw)).toEqual(['HTTP/1.1 505 HTTP Version Not Supported']);
-		expect(head.raw).toBe('HTTP/1.1 505 HTTP Version Not Supported\r\nConnection: close\r\n\r\n<h1>HTTP Version Not Supported</h1><p>This server does not support HTTP/1.0.</p><hr><i>uWebSockets/20 Server</i>');
+		expect(statusLines(head.raw)).toEqual(['HTTP/1.1 400 Bad Request']);
+		expect(head.raw).toBe('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n<h1>Bad Request</h1><hr><i>uWebSockets/20 Server</i>');
 		const hostless = await converse(open.rt.port, [[0, get('/api/slow') + 'GET / HTTP/1.1\r\n\r\n']]);
 		expect(statusLines(hostless.raw)).toEqual(['HTTP/1.1 400 Bad Request']);
 		expect(hostless.closed).toBe(true);

@@ -123,7 +123,11 @@ connection context. Test `onPressure` and `onPublishRate` on a built server.
 ### Check requests and stored addresses
 
 Configure load balancers and probes to send HTTP/1.1 with a Host header.
-The server returns 505 for HTTP/1.0, including WebSocket handshakes.
+The server returns 400 for HTTP/1.0, including WebSocket handshakes.
+Set `proxy_http_version 1.1;` in each nginx location that forwards to the
+adapter. In HAProxy, use HTTP/1.1 on the backend, including health checks.
+For example, use `http-check send meth GET uri /healthz ver HTTP/1.1 hdr Host example.com`
+with your own hostname and health path.
 
 Use the URL spelling a browser sends for mounted paths. For example, use
 `/pr%C3%BCfung` for a probe path containing a u with an umlaut. Keep

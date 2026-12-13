@@ -6,12 +6,11 @@ import { rawConversation } from './helpers/raw-http.js';
 import { createTestServer } from '../src/testing.js';
 
 const bad = 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n<h1>Bad Request</h1><hr><i>uWebSockets/20 Server</i>';
-const version = 'HTTP/1.1 505 HTTP Version Not Supported\r\nConnection: close\r\n\r\n<h1>HTTP Version Not Supported</h1><p>This server does not support HTTP/1.0.</p><hr><i>uWebSockets/20 Server</i>';
 const healthy = 'GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n';
 const cases = [
-	['incomplete version', 'GET / HTTP/1.0', version],
-	['HEAD version', 'HEAD / HTTP/1.0\r\n\r\n', version],
-	['version before bad header', 'GET / HTTP/1.0\r\nBad Header: x\r\n\r\n', version],
+	['incomplete version', 'GET / HTTP/1.0', bad],
+	['HEAD version', 'HEAD / HTTP/1.0\r\n\r\n', bad],
+	['version before bad header', 'GET / HTTP/1.0\r\nBad Header: x\r\n\r\n', bad],
 	['missing Host', 'GET / HTTP/1.1\r\n\r\n', bad],
 	['HEAD missing Host', 'HEAD / HTTP/1.1\r\n\r\n', bad],
 	['duplicate Host', 'GET / HTTP/1.1\r\nHost: x\r\nHost: y\r\n\r\n', bad],
@@ -47,6 +46,6 @@ describe.each(['tcp', 'tls', 'harness'])('native parser refusal bytes over %s', 
 		const result = await rawConversation(runtime.port, [[0, healthy], [100, 'HEAD / HTTP/1.'], [130, '0']], { secure, wait: 2000 });
 		expect(result.closed).toBe(true);
 		expect(result.raw).toMatch(/^HTTP\/1\.1 200 OK\r\n/);
-		expect(result.raw.slice(result.raw.indexOf('\r\n\r\n') + 4)).toBe('OK' + version);
+		expect(result.raw.slice(result.raw.indexOf('\r\n\r\n') + 4)).toBe('OK' + bad);
 	});
 });

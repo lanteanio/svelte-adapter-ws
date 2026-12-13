@@ -2,7 +2,7 @@ import { METHODS } from 'node:http';
 import { isAscii } from 'node:buffer';
 import { endParserRefusal } from './read-turn.js';
 import { decodeRequestHeaders } from './header-values.js';
-import { executeAfterDeclines, executePlainHttp, HEADER_TOO_LARGE, PARSER_400_RAW, VERSION_505_RAW } from './http-helpers.js';
+import { executeAfterDeclines, executePlainHttp, HEADER_TOO_LARGE, PARSER_400_RAW } from './http-helpers.js';
 import { setTimer, clearTimer } from '../runtime.js';
 
 const METHODS_SET = new Set(METHODS.filter(method => method !== 'CONNECT'));
@@ -198,7 +198,7 @@ export function createRequestHeadExecutor(parser, socket) {
 	const refuse = status => {
 		clearPending(); stopped = true;
 		if (status === 431) { endParserRefusal(socket, HEADER_TOO_LARGE); return; }
-		endParserRefusal(socket, status === 505 ? VERSION_505_RAW : PARSER_400_RAW);
+		endParserRefusal(socket, PARSER_400_RAW);
 	};
 	const runPlain = (data) => {
 		current = null;
@@ -273,7 +273,7 @@ export function createRequestHeadExecutor(parser, socket) {
 					if (mode === 'head') {
 						if (closing) return data.length;
 						const line = requestLine(available, trailingBytes);
-						if (line === REFUSE) { refuse(505); return data.length; }
+						if (line === REFUSE) { refuse(400); return data.length; }
 						const end = line === WAIT ? -1 : available.indexOf('\r\n\r\n', line.end - 2);
 						if (end === -1) {
 							if (line !== WAIT && /(?:^|[^\r])\n/.test(available.toString('latin1', line.end))) { refuse(400); return data.length; }

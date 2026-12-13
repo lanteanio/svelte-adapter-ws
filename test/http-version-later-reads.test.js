@@ -1,9 +1,9 @@
-// A request line in another HTTP version is answered 505 and its connection
+// A request line in another HTTP version is answered 400 and its connection
 // closed as soon as the line shows it, as the family's native tier answers
 // it: before its header block has ended, and in any read of the connection,
 // not only the first. The head reader sees every request line at its message
 // boundary, so a header node's parser would refuse, a forbidden method or a
-// header block past the limit behind that line does not turn the 505 into
+// header block past the limit behind that line does not turn the 400 into
 // node's 400, 405 or 431. Over raw sockets on the BUILT runtime (TCP and TLS)
 // and on createTestServer.
 
@@ -14,7 +14,7 @@ import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 import { rawConversation } from './helpers/raw-http.js';
 import { createTestServer } from '../src/testing.js';
 
-const VERSION_505 = 'HTTP/1.1 505 HTTP Version Not Supported\r\nConnection: close\r\n\r\n<h1>HTTP Version Not Supported</h1><p>This server does not support HTTP/1.0.</p><hr><i>uWebSockets/20 Server</i>';
+const REQUEST_LINE_400 = 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n<h1>Bad Request</h1><hr><i>uWebSockets/20 Server</i>';
 const HEALTHY = 'GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n';
 const ANSWERED = /^HTTP\/1\.1 200 OK\r\n[^]*?\r\n\r\nOK/;
 
@@ -59,13 +59,13 @@ describe.each(['tcp', 'tls', 'harness'])('another version in any read over %s', 
 	it.each(UNENDED)('answers %s at once', async (_, request) => {
 		// The window is far below node's header timeout: the answer comes from
 		// the line, not from a timer.
-		expect(await rawConversation(runtime.port, [[0, request]], { secure, wait: 1500 })).toEqual({ raw: VERSION_505, closed: true });
+		expect(await rawConversation(runtime.port, [[0, request]], { secure, wait: 1500 })).toEqual({ raw: REQUEST_LINE_400, closed: true });
 	});
 
 	it.each(LATER)('answers %s in a later read after an answered request', async (_, writes) => {
 		const result = await rawConversation(runtime.port, [[0, HEALTHY], ...writes], { secure, wait: 1500 });
 		expect(result.closed).toBe(true);
 		expect(result.raw).toMatch(ANSWERED);
-		expect(result.raw.replace(ANSWERED, '')).toBe(VERSION_505);
+		expect(result.raw.replace(ANSWERED, '')).toBe(REQUEST_LINE_400);
 	});
 });

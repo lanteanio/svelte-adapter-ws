@@ -9,7 +9,7 @@
 /* global READINESS_CHECK_PATH */
 import { staticCache, counters } from './state.js';
 import { serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets.js';
-import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, send400, send405, send500, send505, servePipelined, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
+import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, send400, send405, send500, sendRequestLine400, servePipelined, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { handleSSR } from './ssr.js';
 import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
@@ -105,12 +105,12 @@ export function handleRequest(req, res) {
  */
 function serveRequest(req, res) {
 	// A request line the native tier does not read - any version but HTTP/1.1,
-	// a target not in origin form - is refused 505 ahead of everything else, the
+	// a target not in origin form - is refused 400 ahead of everything else, the
 	// framing check included, and the connection ends with it. The native tier
 	// writes it before any handler runs, so it is neither counted in flight nor
 	// observed as a request. Every lane below answers HTTP/1.1 only.
 	if (!acceptsRequestLine(req)) {
-		send505(res);
+		sendRequestLine400(res);
 		return;
 	}
 	// An HTTP/1.1 request without a Host is refused 400 and closes, as the

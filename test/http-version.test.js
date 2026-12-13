@@ -1,7 +1,7 @@
 // A request line the family's native tier does not read - any version but
 // HTTP/1.1, a target not in origin form, a method or target ended by a
 // control byte, a space in front of the method unless the target follows it
-// at once - is answered 505 and its connection closed, before the method, the
+// at once - is answered 400 and its connection closed, before the method, the
 // headers or the route are looked at, as the native tier answers it: on the
 // BUILT runtime over TCP and TLS and on createTestServer, over raw sockets.
 // node parses HTTP/1.0, a line with no version, `HTTP/2.0`, `OPTIONS *` and an
@@ -53,7 +53,7 @@ const HANDSHAKE = [
 const WS_HANDLER = 'export function message() {}\n' +
 	'export function upgrade() { globalThis.__httpVersionUpgrades = (globalThis.__httpVersionUpgrades ?? 0) + 1; return {}; }\n';
 
-/** An HTTP/1.1 request that must go unanswered once the 505 has closed the connection. */
+/** An HTTP/1.1 request that must go unanswered once the 400 has closed the connection. */
 const AFTER = 'GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n';
 
 /**
@@ -123,17 +123,17 @@ function converse(connect, writes, methods) {
 }
 
 /**
- * The 505, whichever door wrote it, as the only answer on a connection the
+ * The 400, whichever door wrote it, as the only answer on a connection the
  * server ended: an HTTP/1.1 request sent after it is never answered.
  *
  * @param {Conversation} conversation
  * @param {string} label
  */
-function expect505(conversation, label) {
+function expectRequestLine400(conversation, label) {
 	const [answer] = conversation.answers;
-	expect(answer?.statusLine, label).toBe('HTTP/1.1 505 HTTP Version Not Supported');
+	expect(answer?.statusLine, label).toBe('HTTP/1.1 400 Bad Request');
 	expect(answer.lines, label).toEqual(['connection: close']);
-	expect(answer.body, label).toBe('<h1>HTTP Version Not Supported</h1><p>This server does not support HTTP/1.0.</p><hr><i>uWebSockets/20 Server</i>');
+	expect(answer.body, label).toBe('<h1>Bad Request</h1><hr><i>uWebSockets/20 Server</i>');
 	expect(conversation.answers, label + ': nothing after it').toHaveLength(1);
 	expect(conversation.rest, label + ': nothing after it').toBe('');
 	expect(conversation.closed, label + ': the connection ended').toBe(true);
@@ -228,14 +228,14 @@ describe('the built runtime', () => {
 		open?.payload.cleanup();
 	});
 
-	it('answers every request line the native tier does not read with 505 and ends the connection', async () => {
+	it('answers every request line the native tier does not read with 400 and ends the connection', async () => {
 		for (const [label, request] of REFUSED) {
-			expect505(await refusal(tcp(open.rt.port), request), label);
+			expectRequestLine400(await refusal(tcp(open.rt.port), request), label);
 		}
 	});
 
 	it('refuses a line as soon as its bytes cannot become an HTTP/1.1 one', async () => {
-		expect505(await converse(tcp(open.rt.port), [[0, 'TRACK / HTTP/1.0'], [150, '\r\n\r\n'], [300, AFTER]], ['GET', 'GET']), 'TRACK in HTTP/1.0, its line unended');
+		expectRequestLine400(await converse(tcp(open.rt.port), [[0, 'TRACK / HTTP/1.0'], [150, '\r\n\r\n'], [300, AFTER]], ['GET', 'GET']), 'TRACK in HTTP/1.0, its line unended');
 		// The same bytes in HTTP/1.1 can still become a line it reads: the
 		// method's own answer, whichever case the method came in, and however
 		// early the parser gave up on it.
@@ -256,7 +256,7 @@ describe('the built runtime', () => {
 		const track = await converse(tcp(open.rt.port), [[0, '\r\n\r\nTRACK / HTTP/1.1\r\nHost: x\r\n\r\n']], ['GET']);
 		expect(track.answers[0]?.statusLine).toBe('HTTP/1.1 405 Method Not Allowed');
 		const oldVersion = await converse(tcp(open.rt.port), [[0, '\r\n\r\nGET / HTTP/1.0\r\nBad Header: x\r\n\r\n']], ['GET']);
-		expect(oldVersion.answers[0]?.statusLine).toBe('HTTP/1.1 505 HTTP Version Not Supported');
+		expect(oldVersion.answers[0]?.statusLine).toBe('HTTP/1.1 400 Bad Request');
 	});
 
 	it('leaves an empty method followed by the target to the parser, which the native tier hands on', async () => {
@@ -353,10 +353,10 @@ describe('the built runtime', () => {
 
 	it('reads a CONNECT in its connection\'s line', async () => {
 		// Behind an answer that ends the connection it goes unanswered: the
-		// 505 for OPTIONS *, and the one for an HTTP/1.0 line asking to keep the
+		// 400 for OPTIONS *, and the one for an HTTP/1.0 line asking to keep the
 		// connection.
 		for (const [label, ahead] of [['OPTIONS *', 'OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n'], ['HTTP/1.0 keep-alive', 'GET /api/tiny HTTP/1.0\r\nConnection: keep-alive\r\n\r\n']]) {
-			expect505(await refusal(tcp(open.rt.port), ahead + 'CONNECT /x HTTP/1.1\r\nHost: x\r\n\r\n'), 'CONNECT behind ' + label);
+			expectRequestLine400(await refusal(tcp(open.rt.port), ahead + 'CONNECT /x HTTP/1.1\r\nHost: x\r\n\r\n'), 'CONNECT behind ' + label);
 		}
 		// Behind a request still waiting for its answer the connection closes
 		// and neither is answered.
@@ -389,7 +389,7 @@ describe('the built runtime', () => {
 				'GET http://x/api/counted HTTP/1.1\r\nHost: x\r\n\r\n',
 				'GET /api/counted HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET /api/counted HTTP/1.1\r\nHost: x\r\n\r\n'
 			]) {
-				expect505(await refusal(tcp(open.rt.port), request), JSON.stringify(request.slice(0, 40)));
+				expectRequestLine400(await refusal(tcp(open.rt.port), request), JSON.stringify(request.slice(0, 40)));
 			}
 			await new Promise((r) => setTimeout(r, 200));
 			expect(/** @type {any} */ (globalThis).__renders ?? 0, 'the application never ran').toBe(before);
@@ -402,19 +402,19 @@ describe('the built runtime', () => {
 	});
 
 	it('answers an HTTP/1.0 HEAD with the head alone, its length included', async () => {
-		expect505(await refusal(tcp(open.rt.port), 'HEAD /api/tiny HTTP/1.0\r\n\r\n', 'HEAD'), 'HEAD');
-		expect505(await refusal(tcp(open.rt.port), 'HEAD /api/tiny HTTP/1.0\r\nBad Header: x\r\n\r\n', 'HEAD'), 'HEAD refused by the parser');
+		expectRequestLine400(await refusal(tcp(open.rt.port), 'HEAD /api/tiny HTTP/1.0\r\n\r\n', 'HEAD'), 'HEAD');
+		expectRequestLine400(await refusal(tcp(open.rt.port), 'HEAD /api/tiny HTTP/1.0\r\nBad Header: x\r\n\r\n', 'HEAD'), 'HEAD refused by the parser');
 	});
 
 	it('answers the version before the method, the target, the headers and the framing', async () => {
 		for (const [label, request] of REFUSED_FIRST) {
-			expect505(await refusal(tcp(open.rt.port), request), label);
+			expectRequestLine400(await refusal(tcp(open.rt.port), request), label);
 		}
 	});
 
 	it('refuses an HTTP/1.0 handshake without running the upgrade hook', async () => {
 		const before = /** @type {any} */ (globalThis).__httpVersionUpgrades ?? 0;
-		expect505(await refusal(tcp(open.rt.port), ['GET /ws HTTP/1.0', 'Host: x', ...HANDSHAKE].join('\r\n') + '\r\n\r\n'), 'handshake');
+		expectRequestLine400(await refusal(tcp(open.rt.port), ['GET /ws HTTP/1.0', 'Host: x', ...HANDSHAKE].join('\r\n') + '\r\n\r\n'), 'handshake');
 		expect(/** @type {any} */ (globalThis).__httpVersionUpgrades ?? 0, 'the hook never ran').toBe(before);
 		// The same handshake in HTTP/1.1 opens, and runs the hook once.
 		const opened = await converse(tcp(open.rt.port), [[0, ['GET /ws HTTP/1.1', 'Host: x', ...HANDSHAKE].join('\r\n') + '\r\n\r\n']], ['GET']);
@@ -427,17 +427,17 @@ describe('the built runtime', () => {
 			[0, 'GET /api/tiny HTTP/1.1\r\nHost: x\r\n\r\n'],
 			[150, 'GET /healthz HTTP/1.0\r\n\r\n']
 		], ['GET', 'GET']);
-		expect(conversation.answers.map((a) => a.statusLine)).toEqual(['HTTP/1.1 200 OK', 'HTTP/1.1 505 HTTP Version Not Supported']);
+		expect(conversation.answers.map((a) => a.statusLine)).toEqual(['HTTP/1.1 200 OK', 'HTTP/1.1 400 Bad Request']);
 		expect(conversation.answers[0].body).toBe('ok');
 		expect(conversation.closed).toBe(true);
 	});
 
-	it('writes the 505 at once behind a request still waiting, which goes unanswered', async () => {
+	it('writes the 400 at once behind a request still waiting, which goes unanswered', async () => {
 		// The native tier answers the line as it reads it, and the connection
 		// that ends with it takes the waiting answer along: a version, a target
 		// not in origin form, OPTIONS *.
 		for (const behind of ['GET /healthz HTTP/1.0\r\n\r\n', 'OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\n', 'GET http://x/healthz HTTP/1.1\r\nHost: x\r\n\r\n']) {
-			expect505(await refusal(tcp(open.rt.port), 'GET /api/slow HTTP/1.1\r\nHost: x\r\n\r\n' + behind), JSON.stringify(behind) + ' behind /api/slow');
+			expectRequestLine400(await refusal(tcp(open.rt.port), 'GET /api/slow HTTP/1.1\r\nHost: x\r\n\r\n' + behind), JSON.stringify(behind) + ' behind /api/slow');
 		}
 	});
 
@@ -490,10 +490,10 @@ describe('the built runtime over TLS', () => {
 		secure?.payload.cleanup();
 	});
 
-	it('answers 505 from the request listener and from the parser alike', async () => {
+	it('answers 400 from the request listener and from the parser alike', async () => {
 		const connect = () => tls.connect({ host: '127.0.0.1', port: secure.rt.port, rejectUnauthorized: false });
-		expect505(await refusal(connect, 'GET /api/tiny HTTP/1.0\r\n\r\n'), 'HTTP/1.0');
-		expect505(await refusal(connect, 'TRACK / HTTP/1.0\r\n\r\n'), 'TRACK');
+		expectRequestLine400(await refusal(connect, 'GET /api/tiny HTTP/1.0\r\n\r\n'), 'HTTP/1.0');
+		expectRequestLine400(await refusal(connect, 'TRACK / HTTP/1.0\r\n\r\n'), 'TRACK');
 		const split = await converse(connect, [[0, 'GET / HTTP/1.1\r\nHost: x\r\n'], [150, 'Bad Header: x\r\n\r\n']], ['GET']);
 		expect(split.answers[0]?.statusLine).toBe('HTTP/1.1 400 Bad Request');
 	});
@@ -532,15 +532,15 @@ describe('createTestServer', () => {
 		});
 	});
 
-	it('never runs the application for a refused line, nor for a request behind its 505', async () => {
+	it('never runs the application for a refused line, nor for a request behind its 400', async () => {
 		// Each refused line names the admin route with the Host it would need,
-		// so only the 505 keeps the mirror from running it.
+		// so only the 400 keeps the mirror from running it.
 		for (const request of [
 			'GET /__realtime/status HTTP/1.0\r\nHost: x\r\n\r\n',
 			'GET http://x/__realtime/status HTTP/1.1\r\nHost: x\r\n\r\n',
 			'GET /__realtime/status HTTP/1.0\r\nHost: x\r\nConnection: keep-alive\r\n\r\nGET /__realtime/status HTTP/1.1\r\nHost: x\r\n\r\n'
 		]) {
-			expect505(await refusal(tcp(mirror.port), request), JSON.stringify(request.slice(0, 40)));
+			expectRequestLine400(await refusal(tcp(mirror.port), request), JSON.stringify(request.slice(0, 40)));
 		}
 		await new Promise((r) => setTimeout(r, 100));
 		expect(adminRuns).toBe(0);
@@ -559,7 +559,7 @@ describe('createTestServer', () => {
 	});
 
 	it('reads a CONNECT in its connection\'s line, as production does', async () => {
-		expect505(await refusal(tcp(mirror.port), 'OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\nCONNECT /x HTTP/1.1\r\nHost: x\r\n\r\n'), 'CONNECT behind OPTIONS *');
+		expectRequestLine400(await refusal(tcp(mirror.port), 'OPTIONS * HTTP/1.1\r\nHost: x\r\n\r\nCONNECT /x HTTP/1.1\r\nHost: x\r\n\r\n'), 'CONNECT behind OPTIONS *');
 		const conversation = await converse(tcp(mirror.port), [[0, 'CONNECT /x HTTP/1.1\r\nHost: x\r\n\r\n']], ['GET']);
 		expect(conversation.answers[0]?.statusLine).toBe('HTTP/1.1 404 File Not Found');
 		expect(conversation.answers[0]?.body).toBe('<html><body><h1>File Not Found</h1><hr><i>uWebSockets/20 Server</i></body></html>');
@@ -571,15 +571,15 @@ describe('createTestServer', () => {
 		await mirror?.close();
 	});
 
-	it('answers the same 505 through every door', async () => {
+	it('answers the same 400 through every door', async () => {
 		for (const [label, request] of [...REFUSED, ...REFUSED_FIRST]) {
-			expect505(await refusal(tcp(mirror.port), request), label);
+			expectRequestLine400(await refusal(tcp(mirror.port), request), label);
 		}
-		expect505(await refusal(tcp(mirror.port), 'HEAD / HTTP/1.0\r\n\r\n', 'HEAD'), 'HEAD');
+		expectRequestLine400(await refusal(tcp(mirror.port), 'HEAD / HTTP/1.0\r\n\r\n', 'HEAD'), 'HEAD');
 	});
 
 	it('refuses an HTTP/1.0 handshake without running the upgrade handler', async () => {
-		expect505(await refusal(tcp(mirror.port), ['GET /ws HTTP/1.0', 'Host: x', ...HANDSHAKE].join('\r\n') + '\r\n\r\n'), 'handshake');
+		expectRequestLine400(await refusal(tcp(mirror.port), ['GET /ws HTTP/1.0', 'Host: x', ...HANDSHAKE].join('\r\n') + '\r\n\r\n'), 'handshake');
 		expect(upgrades).toBe(0);
 		const opened = await converse(tcp(mirror.port), [[0, ['GET /ws HTTP/1.1', 'Host: x', ...HANDSHAKE].join('\r\n') + '\r\n\r\n']], ['GET']);
 		expect(opened.answers[0]?.statusLine).toBe('HTTP/1.1 101 Switching Protocols');

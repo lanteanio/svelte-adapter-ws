@@ -87,7 +87,7 @@ describe('PROXY protocol on the production transport', () => {
 
 	it('leaves binary metadata to the HTTP parser when PROXY_PROTOCOL is off', async () => {
 		const raw = await exchange(await boot(), [Buffer.concat([frame(), get()])]);
-		expect(raw).toMatch(/^HTTP\/1\.1 (400|505) /);
+		expect(raw).toMatch(/^HTTP\/1\.1 400 /);
 		expect(bodies(raw)).toHaveLength(0);
 	});
 
@@ -103,7 +103,7 @@ describe('PROXY protocol on the production transport', () => {
 			if (separate) expect(ips).toEqual([initial.length ? '203.0.113.99' : '127.0.0.1']);
 			else expect(ips.length).toBeLessThanOrEqual(1);
 			expect(ips).not.toContain('198.51.100.9');
-			expect(raw).toMatch(/HTTP\/1\.1 (400|505) /);
+			expect(raw).toMatch(/HTTP\/1\.1 400 /);
 		}
 	});
 

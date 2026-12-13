@@ -209,14 +209,14 @@ async function expectConnectAnswer(port, status) {
 }
 
 /**
- * A complete handshake on the WebSocket path in HTTP/1.0 is the 505 every
+ * A complete handshake on the WebSocket path in HTTP/1.0 is the 400 every
  * version but HTTP/1.1 gets, and the request behind it goes unanswered.
  *
  * @param {number} port
  */
 async function expectVersionRefused(port) {
 	const answers = await exchange(port, [{ lines: ['GET /ws HTTP/1.0', ...HANDSHAKE] }, FOLLOW_UP]);
-	expect(answers.map((a) => a.status)).toEqual(['505']);
+	expect(answers.map((a) => a.status)).toEqual(['400']);
 	expect(answers[0].lines).toContain('connection: close');
 }
 
@@ -324,7 +324,7 @@ for (const { name, build } of UPGRADE_OPTION_MODES) describe(`on ${name}`, () =>
 			await expectConnectAnswer(open.rt.port, '405');
 		});
 
-		it('answers a handshake in HTTP/1.0 with the 505, ending the connection', async () => {
+		it('answers a handshake in HTTP/1.0 with the 400, ending the connection', async () => {
 			await expectVersionRefused(open.rt.port);
 		});
 
@@ -418,7 +418,7 @@ for (const { name, build } of UPGRADE_OPTION_MODES) describe(`on ${name}`, () =>
 			await expectConnectAnswer(mirror.port, '404');
 		});
 
-		it('answers a handshake in HTTP/1.0 with the 505, ending the connection', async () => {
+		it('answers a handshake in HTTP/1.0 with the 400, ending the connection', async () => {
 			await expectVersionRefused(mirror.port);
 		});
 

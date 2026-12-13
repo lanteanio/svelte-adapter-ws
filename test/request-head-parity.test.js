@@ -51,7 +51,7 @@ describe('request lines across socket reads', () => {
 		[[0, healthy], [30, 'GET / HTTP/1.0\r\nBad Header: x\r\n\r\n']]
 	])('refuses a non-native request line %j', async (...args) => {
 		const result = await exchange(args, 1000);
-		expect(result.raw).toContain('505 HTTP Version Not Supported');
+		expect(result.raw).toContain('400 Bad Request');
 		expect(result.closed).toBe(true);
 	});
 	it.each(['TRACK', 'CONNECT', 'track', 'connect'])('keeps %s refusals in HTTP framing', async method => {

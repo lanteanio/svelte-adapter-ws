@@ -312,10 +312,10 @@ export function scanRawFraming(rawHeaders) {
 /**
  * Whether the family's native tier reads this request line. It takes a
  * method, a space, a target that starts with `/`, a space and exactly
- * `HTTP/1.1`, and answers any other line 505 and closes, before the method,
+ * `HTTP/1.1`, and answers any other line 400 and closes, before the method,
  * the headers or the route count: HTTP/1.0, which nginx before 1.29.7 sends
  * by default, a line with no version, `HTTP/2.0` sent as text, `OPTIONS *`, a
- * target in absolute form. node parses those into a request; send505 answers
+ * target in absolute form. node parses those into a request; sendRequestLine400 answers
  * it, and refusedRequestLine reads the lines node's parser refuses itself.
  *
  * @param {import('node:http').IncomingMessage} req
@@ -325,15 +325,15 @@ export function acceptsRequestLine(req) {
 }
 
 /**
- * The 505 for a request line the native tier does not read, see
+ * The 400 for a request line the native tier does not read, see
  * acceptsRequestLine. The connection ends with it, as on the native tier.
  *
  * @param {import('node:http').ServerResponse} res
  */
-export function send505(res) {
+export function sendRequestLine400(res) {
 	if (res.headersSent) return;
 	// A response queued behind another answer has no socket of its own yet.
-	endParserRefusal(res.req.socket, VERSION_505_RAW);
+	endParserRefusal(res.req.socket, PARSER_400_RAW);
 }
 
 /**
@@ -412,7 +412,7 @@ const openTurns = new Map();
  * waiting then, it closes the connection and neither request gets a byte it
  * did not already have; RFC 9112 9.3.2 has a client retry what a closed
  * connection left unanswered. It reads nothing behind an answer that ends the
- * connection, a 505 or a refusal that closes it. node parses on
+ * connection, a refusal that closes it. node parses on
  * and queues each response behind the last, so a request with an answer
  * ahead still open is decided after a microtask checkpoint, before another
  * I/O or timer callback; an answer already ended is served at once.
@@ -672,16 +672,14 @@ function closeAfterLastTurn(socket) {
  * Close a connection on which a request was parsed while an earlier one is
  * still waiting for its answer, as the family's native tier does: neither gets
  * a byte, and the waiting one sees its client go. A request line the native
- * tier does not read gets its 505 first, and an HTTP/1.1 request without a
+ * tier does not read gets its 400 first, and an HTTP/1.1 request without a
  * Host its 400, which the native tier writes as soon as it reads them.
  *
  * @param {import('node:http').IncomingMessage} req
  */
 function closeBehindWaitingAnswer(req) {
 	const socket = req.socket;
-	const refusal = !acceptsRequestLine(req)
-		? VERSION_505_RAW
-		: missesHost(req) ? PARSER_400_RAW : null;
+	const refusal = !acceptsRequestLine(req) || missesHost(req) ? PARSER_400_RAW : null;
 	if (refusal === null || !socket.writable) {
 		socket.destroy();
 		return;
@@ -718,7 +716,6 @@ const FORBIDDEN_405_RAW =
 
 // Native parser refusals are delimited by the connection close, including HEAD.
 export const PARSER_400_RAW = 'HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n<h1>Bad Request</h1><hr><i>uWebSockets/20 Server</i>';
-export const VERSION_505_RAW = 'HTTP/1.1 505 HTTP Version Not Supported\r\nConnection: close\r\n\r\n<h1>HTTP Version Not Supported</h1><p>This server does not support HTTP/1.0.</p><hr><i>uWebSockets/20 Server</i>';
 export const HEADER_TOO_LARGE = 'HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n<h1>Request Header Fields Too Large</h1><hr><i>uWebSockets/20 Server</i>';
 
 // The parser errors raised inside a request line: its method, its target or
@@ -727,12 +724,12 @@ const REQUEST_LINE_ERRORS = new Set(['HPE_INVALID_METHOD', 'HPE_INVALID_URL', 'H
 
 /**
  * Whether node's parser refused a request whose line the native tier answers
- * 505 whatever else is wrong with it, see refusedRequestLine. The connection's
+ * 400 whatever else is wrong with it, see refusedRequestLine. The connection's
  * first read starts with its first request line, which is read whatever node
  * refused. A later line is read when node stopped inside it and the line
  * starts in the refused packet: a read can begin inside a request, and there
  * node's answer stands. A line the native tier refuses ahead of the one node
- * stopped in was answered 505 and ended the connection before that one.
+ * stopped in was answered 400 and ended the connection before that one.
  *
  * @param {any} err
  * @param {any} socket
@@ -766,7 +763,7 @@ function failingLineAt(err) {
 
 /**
  * The answer to a forbidden method once its head has ended, read as the
- * native tier reads a head: a request line it does not read is refused 505,
+ * native tier reads a head: a request line it does not read is refused 400,
  * a bare LF or a header name that is not a token 400 at once, a head past
  * node's header limit is 431, and an ended head is 405 with one Host line and
  * 400 without. Null while the head has not ended.
@@ -775,7 +772,7 @@ function failingLineAt(err) {
  * @param {number} limit
  */
 function forbiddenHeadAnswer(head, limit) {
-	if (refusedRequestLine(head, 0)) return VERSION_505_RAW;
+	if (refusedRequestLine(head, 0)) return PARSER_400_RAW;
 	for (let i = head.indexOf(10); i !== -1; i = head.indexOf(10, i + 1)) {
 		if (i === 0 || head[i - 1] !== 13) return PARSER_400_RAW;
 	}
@@ -795,7 +792,7 @@ function forbiddenHeadAnswer(head, limit) {
 }
 
 /**
- * Whether the request line at `at` is one the native tier refuses 505, as
+ * Whether the request line at `at` is one the native tier refuses 400, as
  * far as its bytes go. The native tier ends the method at the first byte that
  * is a space, a control character below it or outside ASCII, and the target at
  * the first space or control character below it; it then needs a target
@@ -841,7 +838,7 @@ function refusedRequestLine(packet, at) {
  * The family answers the three fetch-forbidden methods alike, 405 with
  * Allow, so the raw request line is read off the failed packet and answered
  * that way. Ahead of that, a request line the native tier does not read gets
- * the 505 the request listener writes for one, as the native tier answers the
+ * the 400 the request listener writes for one, as the native tier answers the
  * line before anything else; a CONNECT gets it too unless its target is in
  * origin form and its version HTTP/1.1. The native tier reads the line, then
  * the Host, then the method, so a CONNECT and a method node's parser refuses
@@ -887,7 +884,7 @@ export function refuseUnparsedForbiddenMethods(server) {
 		}
 		// A line the native tier does not read and a missing Host are refused
 		// as the head is read, replacing the answers still held in that read.
-		const refusal = !acceptsRequestLine(req) ? VERSION_505_RAW : missesHost(req) ? PARSER_400_RAW : null;
+		const refusal = !acceptsRequestLine(req) || missesHost(req) ? PARSER_400_RAW : null;
 		if (refusal !== null) {
 			answerAndClose(socket, refusal);
 			return;
@@ -972,9 +969,9 @@ export function refuseUnparsedForbiddenMethods(server) {
 			return;
 		}
 		// The request line first, as on the native tier: an HTTP/1.0 TRACK or
-		// bad target is a 505.
+		// bad target is a 400.
 		if (refusesRequestLine(err, socket)) {
-			answerAndClose(socket, VERSION_505_RAW);
+			answerAndClose(socket, PARSER_400_RAW);
 			return;
 		}
 		if (err && err.code === 'HPE_INVALID_METHOD' && Buffer.isBuffer(err.rawPacket)) {
@@ -1105,7 +1102,7 @@ export function lineAhead(socket) {
  * tier routes to its handshake. Everything else asking to upgrade is an
  * ordinary request for the HTTP routes, which answer it as they would without
  * the upgrade headers: an upgrade to another protocol, a handshake on another
- * path, with another method or in another version, which gets the 505, and an
+ * path, with another method or in another version, which gets the 400, and an
  * attempt with a key of any other length, which the GET answer on the
  * WebSocket path refuses 400. A handshake behind a request still waiting in
  * its connection's line, or behind an answer that ends the connection, is not
