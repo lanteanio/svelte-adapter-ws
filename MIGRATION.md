@@ -28,6 +28,29 @@ by clients without matching SNI.
 TLS 1.2 now requires ECDHE and AEAD by default. Check client compatibility
 and the [TLS policy](./docs/native-security.md) before deployment.
 
+### Check the replay publish result
+
+In 0.0.1, `replay.publish()` returned a boolean. It now returns an object
+even if nobody received the event. Replace truthiness checks with an
+explicit outcome check. Inspect `broadcasted` for the platform's answer.
+A false answer can mean there were no subscribers.
+
+```js
+const result = await replay.publish(platform, topic, event, data);
+if (result.outcome === 'committed') {
+  console.log(result.seq, result.broadcasted);
+}
+```
+
+A transport error, including a serialization failure during fan-out, now
+appears in the result. Inspect `result.error` for that failure even if you
+previously caught exceptions. Invalid arguments and failures while copying
+data still throw. Do not retry an uncertain delivery blindly.
+
+If you used the prerelease `replay.publishOutcome()`, replace that call with
+`replay.publish()` and remove the `features.publishOutcome` check. For caller
+numbering, read `replay.features?.callerSeq` on the installed buffer.
+
 ### Revalidate static files by content
 
 Static and prerendered files now use content-based ETags. If a client

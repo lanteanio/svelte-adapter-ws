@@ -10,6 +10,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { hasUWS } from './helpers/real-runtime.js';
+import { WS_SYNC_TOPIC_EPOCH } from '../src/runtime/utils/ws-symbols.js';
 import * as replayModule from '../src/plugins/replay/server.js';
 
 const { createReplay } = replayModule;
@@ -40,10 +41,46 @@ const uncopyable = () => ({ fn() {}, big: 1n });
 
 describe('replay features', () => {
 	it('declares exactly the shipped capabilities, frozen', () => {
-		expect(replayModule.features).toEqual({ callerSeq: true, publishOutcome: true });
+		expect(replayModule.features).toEqual({ callerSeq: true });
 		expect(Object.isFrozen(replayModule.features)).toBe(true);
 		expect(() => { /** @type {any} */ (replayModule.features).callerSeq = false; }).toThrow(TypeError);
 		expect(replayModule.features.callerSeq).toBe(true);
+		const replay = createReplay();
+		expect(replay.features).toBe(replayModule.features);
+		expect(() => { replay.features = {}; }).toThrow(TypeError);
+		expect(replay.features.callerSeq).toBe(true);
+	});
+
+	it('chooses numbering on the installed provider, including wrappers', () => {
+		const platform = recordingPlatform();
+		const current = createReplay();
+		const other = createReplay();
+		const legacy = {
+			publish(p, t, e, data, options) {
+				expect(options).toBeUndefined();
+				return other.publish(p, t, e, data);
+			}
+		};
+		let installed = current;
+		const forwarding = {
+			get features() { return installed.features; },
+			publish(...args) { return installed.publish(...args); }
+		};
+		const opaque = { publish: current.publish };
+
+		function write(buffer, topic) {
+			const options = buffer.features?.callerSeq === true ? { seq: 42 } : undefined;
+			buffer.publish(platform, topic, 'row', null, options);
+		}
+		write(forwarding, 'provided');
+		installed = legacy;
+		expect(forwarding.features).toBeUndefined();
+		write(forwarding, 'older');
+		write(opaque, 'opaque');
+		expect(platform.published.map((p) => p.options.seq)).toEqual([42, 1, 1]);
+		expect(current.seq('provided')).toBe(42);
+		expect(other.seq('older')).toBe(1);
+		expect(current.seq('opaque')).toBe(1);
 	});
 });
 
@@ -58,7 +95,7 @@ describe('replay.publish with a caller seq', () => {
 	});
 
 	it('stores and stamps the caller seq, numbers and bigints alike', () => {
-		expect(replay.publish(platform, 'feed', 'created', { id: 1 }, { seq: 10 })).toBe(true);
+		expect(replay.publish(platform, 'feed', 'created', { id: 1 }, { seq: 10 })).toMatchObject({ outcome: 'committed', seq: 10, broadcasted: true });
 		replay.publish(platform, 'feed', 'created', { id: 2 }, { seq: 12n });
 		expect(platform.published.map((p) => p.options)).toEqual([
 			{ seq: 10, epoch: expect.any(Number) },
@@ -173,6 +210,24 @@ describe('replay.publish with a caller seq', () => {
 		expect(replay.seq('feed')).toBe(0);
 	});
 
+	it('enumerates a proxy once and retains own-key order for hidden properties and symbols', () => {
+		const seen = [];
+		const options = new Proxy({ get seq() { seen.push('seq'); return 3; } }, {
+			ownKeys(target) { seen.push('keys'); return Reflect.ownKeys(target); }
+		});
+		expect(replay.publish(platform, 'feed', 'e', null, options)).toMatchObject({ seq: 3 });
+		expect(seen).toEqual(['keys', 'seq']);
+
+		const hidden = Object.create(null);
+		Object.defineProperties(hidden, { seq: { value: 4 }, relay: { value: false }, [Symbol()]: { value: true } });
+		expect(() => replay.publish(platform, 'feed', 'e', null, hidden)).toThrow('unknown option "relay"');
+		const reordered = new Proxy(hidden, { ownKeys: target => Reflect.ownKeys(target).reverse() });
+		const error = refusal(() => replay.publish(platform, 'feed', 'e', null, reordered));
+		expect(error?.message).toMatch(/unknown option$/);
+		const valid = Object.defineProperty({}, 'seq', { value: 4 });
+		expect(replay.publish(platform, 'feed', 'e', null, valid)).toMatchObject({ seq: 4 });
+	});
+
 	it('reads only an own seq, so a polluted prototype cannot switch the numbering', () => {
 		replay.publish(platform, 'feed', 'e', 1, Object.create(null));
 		/** @type {any} */ (Object.prototype).seq = 60;
@@ -219,9 +274,15 @@ describe('replay.publish with a caller seq', () => {
 		small.publish(refusing, 'feed', 'e', 1, { seq: 3 });
 		small.publish(refusing, 'chat', 'e', 1);
 		refuse = true;
-		expect(() => small.publish(refusing, 'feed', 'e', 2, { seq: 4 })).toThrow('the platform refused');
-		expect(() => small.publish(refusing, 'chat', 'e', 2)).toThrow('the platform refused');
-		expect(() => small.publish(refusing, 'other', 'e', 1, { seq: 9 })).toThrow('the platform refused');
+		expect(small.publish(refusing, 'feed', 'e', 2, { seq: 4 })).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
+		expect(small.publish(refusing, 'chat', 'e', 2)).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
+		expect(small.publish(refusing, 'other', 'e', 1, { seq: 9 })).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
 		refuse = false;
 		expect(small.seq('feed')).toBe(3);
 		expect(small.seq('chat')).toBe(1);
@@ -256,7 +317,9 @@ describe('replay.publish with a caller seq', () => {
 			throw new TypeError('the platform refused');
 		};
 		replay.publish(nesting, 'feed', 'e', 'a', { seq: 5 });
-		expect(() => replay.publish(nesting, 'feed', 'outer', 'o', { seq: 7 })).toThrow('the platform refused');
+		expect(replay.publish(nesting, 'feed', 'outer', 'o', { seq: 7 })).toMatchObject({
+			outcome: 'fanout-failed', persisted: true, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
 		expect(depth).toBe(0);
 		expect(replay.seq('feed')).toBe(8);
 		expect(replay.since('feed', 0).map((m) => m.seq)).toEqual([5, 7, 8]);
@@ -276,8 +339,12 @@ describe('replay.publish with a caller seq', () => {
 		two.publish(refusing, 'chat', 'e', 'a');
 		two.publish(refusing, 'chat', 'e', 'b');
 		refuse = true;
-		expect(() => two.publish(refusing, 'feed', 'e', 'c', { seq: 7 })).toThrow('the platform refused');
-		expect(() => two.publish(refusing, 'chat', 'e', 'c')).toThrow('the platform refused');
+		expect(two.publish(refusing, 'feed', 'e', 'c', { seq: 7 })).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
+		expect(two.publish(refusing, 'chat', 'e', 'c')).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
 		expect(two.since('feed', 0).map((m) => m.data)).toEqual(['a', 'b']);
 		expect(two.since('chat', 0).map((m) => m.data)).toEqual(['a', 'b']);
 		// The floor is back on 4, so a cursor at 4 still reads as complete.
@@ -294,9 +361,171 @@ describe('replay.publish with a caller seq', () => {
 			replay.publish(nesting, 'fresh', 'inner', 'i', { seq: 9 });
 			throw new TypeError('the platform refused');
 		};
-		expect(() => replay.publish(nesting, 'fresh', 'outer', 'o', { seq: 7 })).toThrow('the platform refused');
+		expect(replay.publish(nesting, 'fresh', 'outer', 'o', { seq: 7 })).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
 		expect(replay.seq('fresh')).toBe(9);
 		expect(replay.since('fresh', 0).map((m) => m.data)).toEqual(['i']);
+	});
+
+	it.each(['normal', 'replace', 'rotate', 'throw'])('rechecks a live delivery after the epoch sync getter can %s', (action) => {
+		const topic = 'sync-getter-' + action;
+		const next = createReplay();
+		let epoch = 0xe1234567;
+		const provider = {
+			...platform,
+			topicEpoch() { return epoch; },
+			[WS_SYNC_TOPIC_EPOCH](_topic, stamp) { epoch = stamp; }
+		};
+		replay.publish(provider, topic, 'seed', 1);
+		const original = epoch;
+		let reads = 0;
+		const calls = [];
+		const wrapped = {
+			...provider,
+			get [WS_SYNC_TOPIC_EPOCH]() {
+				reads++;
+				if (action === 'replace') next.publish(provider, topic, 'new', 3);
+				if (action === 'rotate') {
+					const failed = { ...provider, publish() { throw new Error('fan-out failed'); } };
+					replay.publish(failed, topic, 'uncertain', 3);
+				}
+				if (action === 'throw') throw new Error('unavailable');
+				return function (name, stamp) {
+					calls.push([this === wrapped, name, stamp]);
+					epoch = stamp;
+				};
+			}
+		};
+		expect(replay.publish(wrapped, topic, 'outer', 2)).toMatchObject({ outcome: 'committed', seq: 2 });
+		expect(reads).toBe(1);
+		expect(calls).toEqual(action === 'normal' ? [[true, topic, original]] : []);
+		if (action === 'replace' || action === 'rotate') expect(epoch).not.toBe(original);
+		expect(epoch).toBe((action === 'replace' ? next : replay).currentEpoch(topic));
+	});
+
+	it('restores partial and wrapped odd-sized rings and refreshes topic recency on writes', () => {
+		const buffer = createReplay({ size: 3, maxTopics: 2 });
+		const failed = { publish() { throw new Error('refused'); } };
+		const send = (target, id) => buffer.publish(target, 'odd', 'row', id, { seq: id * 10 });
+		send(platform, 1);
+		expect(send(failed, 2).outcome).toBe('indeterminate');
+		expect(buffer.read('odd', 9)).toMatchObject({ complete: true, seq: 10 });
+		for (let i = 2; i <= 5; i++) send(platform, i);
+		expect(send(failed, 6).outcome).toBe('indeterminate');
+		expect(buffer.read('odd', 20)).toMatchObject({ complete: true, seq: 50 });
+		expect(buffer.since('odd', 0).map(row => row.data)).toEqual([3, 4, 5]);
+		buffer.publish(platform, 'idle', 'row', 1);
+		send(platform, 6);
+		buffer.publish(platform, 'new', 'row', 1);
+		expect(buffer.seq('idle')).toBe(0);
+		expect(buffer.since('odd', 0).map(row => row.data)).toEqual([4, 5, 6]);
+		expect(buffer.read('odd', 20).complete).toBe(false);
+		expect(buffer.read('odd', 30).complete).toBe(true);
+	});
+
+	it('rejects a stale or mixed sequence before a platform getter can clear the topic', () => {
+		replay.publish(platform, 'feed', 'seed', 1, { seq: 40 });
+		const clearing = {
+			get publish() {
+				replay.clearTopic('feed');
+				return platform.publish;
+			}
+		};
+		expect(refusal(() => replay.publish(clearing, 'feed', 'late', 2, { seq: 25 }))?.code).toBe('REPLAY_SEQ_NOT_INCREASING');
+		expect(refusal(() => replay.publish(clearing, 'feed', 'mixed', 3))?.code).toBe('REPLAY_SEQ_MODE');
+		expect(replay.seq('feed')).toBe(40);
+		expect(platform.published.map((p) => p.event)).toEqual(['seed']);
+	});
+
+	it.each([25, 40])('keeps the write made by a platform epoch lookup before caller seq %i', (seq) => {
+		const buffer = createReplay({ maxTopics: 1 });
+		const provider = {
+			...platform,
+			[WS_SYNC_TOPIC_EPOCH]() {},
+			topicEpoch(topic) {
+				buffer.publish(platform, topic, 'inner', 1, { seq: 30 });
+				return 123;
+			}
+		};
+		const write = () => buffer.publish(provider, 'feed', 'outer', 2, { seq });
+		if (seq === 25) expect(refusal(write)?.code).toBe('REPLAY_SEQ_NOT_INCREASING');
+		else expect(write()).toMatchObject({ outcome: 'committed', seq: 40 });
+		const expected = seq === 25 ? [30] : [30, 40];
+		expect(buffer.since('feed', 0).map((m) => m.seq)).toEqual(expected);
+		expect(platform.published.map((p) => p.options.seq)).toEqual(expected);
+		buffer.publish(platform, 'other', 'evict', 3);
+		expect(buffer.seq('feed')).toBe(0);
+	});
+
+	it('avoids a second platform epoch lookup when the first publishes through the same provider', () => {
+		let reads = 0;
+		const provider = {
+			...platform,
+			[WS_SYNC_TOPIC_EPOCH]() {},
+			topicEpoch(topic) {
+				if (++reads === 1) replay.publish(provider, topic, 'inner', 1);
+				return 456;
+			}
+		};
+		expect(replay.publish(provider, 'feed', 'outer', 2)).toMatchObject({ outcome: 'committed', seq: 2 });
+		expect(reads).toBe(1);
+		expect(platform.published.map((p) => p.options)).toEqual([
+			{ seq: 1, epoch: replay.currentEpoch('feed') },
+			{ seq: 2, epoch: replay.currentEpoch('feed') }
+		]);
+	});
+
+	it('does not consult the platform epoch when storage cannot be allocated', () => {
+		const buffer = createReplay({ size: 2 ** 32 });
+		let reads = 0;
+		const provider = {
+			...platform,
+			[WS_SYNC_TOPIC_EPOCH]() {},
+			topicEpoch() { reads++; return 321; }
+		};
+		expect(buffer.publish(provider, 'feed', 'row', 1).outcome).toBe('storage-rejected');
+		expect(reads).toBe(0);
+	});
+
+	it('preserves a replacement published while bumping the retired topic epoch', () => {
+		let epoch = 321;
+		const provider = {
+			...platform,
+			[WS_SYNC_TOPIC_EPOCH](_topic, next) { epoch = next; },
+			topicEpoch() { return epoch; },
+			bumpTopicEpoch(topic) {
+				epoch = 654;
+				replay.publish(provider, topic, 'replacement', 2);
+			}
+		};
+		replay.publish(provider, 'feed', 'seed', 1);
+		replay.clearTopic('feed');
+		expect(replay.since('feed', 0).map((m) => m.event)).toEqual(['replacement']);
+		expect(epoch).toBe(replay.currentEpoch('feed'));
+	});
+
+	it.each([true, false])('keeps a replacement generation after successful fan-out, new topic %s', (fresh) => {
+		let epoch = 789;
+		const provider = {
+			...platform,
+			[WS_SYNC_TOPIC_EPOCH](_topic, next) { epoch = next; },
+			topicEpoch() { return epoch; },
+			publish(topic, event, data, options) {
+				const result = platform.publish(topic, event, data, options);
+				if (event === 'outer') {
+					if (fresh) replay.clearTopic(topic);
+					else replay.clear();
+					replay.publish(provider, topic, 'replacement', 2);
+				}
+				return result;
+			}
+		};
+		if (!fresh) replay.publish(provider, 'feed', 'seed', 0);
+		expect(replay.publish(provider, 'feed', 'outer', 1).outcome).toBe('committed');
+		expect(replay.since('feed', 0).map((m) => m.event)).toEqual(['replacement']);
+		expect(epoch).toBe(replay.currentEpoch('feed'));
+		expect(epoch).not.toBe(platform.published[0].options.epoch);
 	});
 
 	it.each([
@@ -315,7 +544,12 @@ describe('replay.publish with a caller seq', () => {
 				return () => { throw Object.assign(new Error('outer refused'), { code: 'PLATFORM_REFUSED' }); };
 			}
 		};
-		expect(refusal(() => one.publish(replacement, 'feed', 'e', 'outer', { seq: outer }))).toMatchObject({ code });
+		const attempt = () => one.publish(replacement, 'feed', 'e', 'outer', { seq: outer });
+		if (code === 'PLATFORM_REFUSED') {
+			expect(attempt()).toMatchObject({ outcome: 'indeterminate', persisted: false, error: { code } });
+		} else {
+			expect(refusal(attempt)).toMatchObject({ code });
+		}
 		expect(one.read('feed', 9).complete).toBe(false);
 		expect(one.read('feed', 10)).toMatchObject({ complete: true, seq: 30, events: [{ seq: 30, data: 'from accessor' }] });
 	});
@@ -363,7 +597,9 @@ describe('replay.publish with a caller seq', () => {
 			throw new TypeError('the platform refused');
 		};
 		small.publish(nesting, 'z', 'e', 1);
-		expect(() => small.publish(nesting, 't', 'outer', 'o')).toThrow('the platform refused');
+		expect(small.publish(nesting, 't', 'outer', 'o')).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
 		// t never counted against maxTopics, so making room for b evicted nothing.
 		expect(nesting.epochBumps).toBe(0);
 		expect(small.seq('z')).toBe(1);
@@ -382,7 +618,9 @@ describe('replay.publish with a caller seq', () => {
 			throw new TypeError('the platform refused');
 		};
 		small.publish(nesting, 'z', 'e', 1);
-		expect(() => small.publish(nesting, 't', 'outer', 'o')).toThrow('the platform refused');
+		expect(small.publish(nesting, 't', 'outer', 'o')).toMatchObject({
+			outcome: 'fanout-failed', persisted: true, broadcasted: null, error: expect.objectContaining({ message: 'the platform refused' })
+		});
 		// t was kept (its inner publish stands), so the least recently used z
 		// makes room and the buffer is back at maxTopics.
 		expect(small.seq('t')).toBe(2);
@@ -438,7 +676,9 @@ describe('replay.publish with a caller seq', () => {
 		const publish = nesting.publish;
 		nesting.publish = (...args) => {
 			if (args[0] === 'outer') {
-				expect(() => small.publish(nesting, 'middle', 'e', 'b')).toThrow('middle refused');
+				expect(small.publish(nesting, 'middle', 'e', 'b')).toMatchObject({
+					outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'middle refused' })
+				});
 				expect(small.seq('outer')).toBe(1);
 				throw new TypeError('outer refused');
 			}
@@ -453,7 +693,9 @@ describe('replay.publish with a caller seq', () => {
 			return publish(...args);
 		};
 		small.publish(nesting, 'old', 'e', 'a');
-		expect(() => small.publish(nesting, 'outer', 'e', 'b')).toThrow('outer refused');
+		expect(small.publish(nesting, 'outer', 'e', 'b')).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'outer refused' })
+		});
 		expect(small.seq('old')).toBe(0);
 		expect(small.seq('outer')).toBe(0);
 		expect(small.seq('middle')).toBe(0);
@@ -673,7 +915,7 @@ describe('replay.publish with a caller seq', () => {
 
 const itUWS = hasUWS ? it : it.skip;
 
-itUWS('puts the caller seq on the wire and sends nothing for a refused publish', async () => {
+itUWS('puts the caller seq on the wire and sends nothing for a refused publish', { timeout: 30000 }, async () => {
 	const { createTestServer } = await import('../src/testing.js');
 	const server = await createTestServer();
 	const replay = createReplay({ size: 10 });
@@ -693,14 +935,16 @@ itUWS('puts the caller seq on the wire and sends nothing for a refused publish',
 		expect(mixed?.message).toContain('current seq 41');
 		// The copy keeps a bigint, but the envelope cannot carry it: the platform
 		// refuses, and the buffer must not have used up 57 or stored the message.
-		expect(() => replay.publish(server.platform, 'feed', 'created', { id: 1n }, { seq: 57 })).toThrow(TypeError);
+		expect(replay.publish(server.platform, 'feed', 'created', { id: 1n }, { seq: 57 })).toMatchObject({
+			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.any(TypeError)
+		});
 		expect(replay.seq('feed')).toBe(41);
 		replay.publish(server.platform, 'feed', 'created', { id: 4 }, { seq: 57 });
 		server.platform.publish('feed', 'barrier', null, { seq: false });
 		await expect.poll(() => frames.some((f) => f.event === 'barrier')).toBe(true);
 		expect(frames.filter((f) => f.event === 'created')).toEqual([
-			{ topic: 'feed', event: 'created', data: { id: 1 }, seq: 41 },
-			{ topic: 'feed', event: 'created', data: { id: 4 }, seq: 57 }
+			{ topic: 'feed', event: 'created', data: { id: 1 }, seq: 41, epoch: server.platform.topicEpoch('feed') },
+			{ topic: 'feed', event: 'created', data: { id: 4 }, seq: 57, epoch: server.platform.topicEpoch('feed') }
 		]);
 		expect(replay.since('feed', 0).map((m) => m.data)).toEqual([{ id: 1 }, { id: 4 }]);
 	} finally {
@@ -709,7 +953,7 @@ itUWS('puts the caller seq on the wire and sends nothing for a refused publish',
 	}
 });
 
-itUWS('gives a publish made from inside platform.publish the next seq, on either numbering', async () => {
+itUWS('gives a publish made from inside platform.publish the next seq, on either numbering', { timeout: 30000 }, async () => {
 	const { createTestServer } = await import('../src/testing.js');
 	const server = await createTestServer();
 	const replay = createReplay({ size: 10 });

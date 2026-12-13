@@ -15,12 +15,21 @@ import {
 } from '../src/plugins/replay/server.js';
 import type { Platform } from '../src/index.js';
 
-const hasOutcome: true = features.publishOutcome;
 const replay: ReplayBuffer = createReplay();
 declare const platform: Platform;
+const supported: true = replay.features.callerSeq;
+// @ts-expect-error The buffer's capability record is read-only.
+replay.features.callerSeq = false;
+// @ts-expect-error Replacing the whole record is also forbidden.
+replay.features = features;
+void supported;
 
-// Synchronous ReplayBuffer.publishOutcome returns ReplayPublishOutcome directly (never a Promise union).
-const syncOutcome: ReplayPublishOutcome = replay.publishOutcome(platform, 'chat', 'created', { id: 1 });
+// Synchronous ReplayBuffer.publish returns ReplayPublishOutcome directly (never a Promise union).
+const syncOutcome: ReplayPublishOutcome = replay.publish(platform, 'chat', 'created', { id: 1 });
+replay.publish(platform, 'chat', 'created', null, null);
+replay.publish(platform, 'chat', 'created', null, { seq: undefined });
+// @ts-expect-error null is permitted for the options object only.
+replay.publish(platform, 'chat', 'created', null, { seq: null });
 const phase: ReplayPublishPhase = syncOutcome.phase;
 const maybeErr: unknown = syncOutcome.error;
 
@@ -80,7 +89,7 @@ function handleOutcome(outcome: ReplayPublishOutcome): number | null {
 
 // Asynchronous durable backend implements ReplayOutcomePublisher<Promise<ReplayPublishOutcome>> cleanly.
 const asyncStore: ReplayOutcomePublisher<Promise<ReplayPublishOutcome>> = {
-	async publishOutcome(_p, _topic, _event, _data, _options) {
+	async publish(_p, _topic, _event, _data, _options) {
 		return {
 			outcome: 'storage-rejected',
 			persisted: false,
@@ -93,10 +102,14 @@ const asyncStore: ReplayOutcomePublisher<Promise<ReplayPublishOutcome>> = {
 
 // Generic helper accepts both synchronous ReplayBuffer and asynchronous shared backends.
 async function publishAny(target: ReplayOutcomePublisher): Promise<number | null> {
-	return handleOutcome(await target.publishOutcome(platform, 'chat', 'msg', null));
+	const options = target.features?.callerSeq === true ? { seq: 42 } : undefined;
+	return handleOutcome(await target.publish(platform, 'chat', 'msg', null, options));
 }
 
-void hasOutcome;
+// @ts-expect-error The direct result is never a boolean.
+const legacy: boolean = syncOutcome;
+// @ts-expect-error No second publish entry point.
+replay.publishOutcome(platform, 'chat', 'created');
 void phase;
 void maybeErr;
 void publishAny(replay);

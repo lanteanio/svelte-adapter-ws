@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `replay.publish()` returns a `ReplayPublishOutcome`. Check `result.outcome`
+  instead of testing the result as a boolean. The prerelease `publishOutcome()`
+  method and feature flag are removed. See the [migration guide](./MIGRATION.md#check-the-replay-publish-result).
+
 - Synchronous binary ingress routes now release their message admission slot in
   the same turn. Queued and asynchronous routes still hold their slot until they settle.
 - CRDT channels can send reliable binary updates through a bound ingress.
@@ -63,6 +67,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - While a socket is backpressured, `sendCoalesced` keeps the newest value for
   each key without serializing every overwrite. A serializer that continually
   replaces its own key is dropped and reported after eight replacements.
+
+- Replay keeps sequence numbers and generations consistent across nested
+  writes, buffer restarts and failures during delivery.
 
 - An empty topic keeps the replay epoch it sent with `rehydrate` across
   reads, a refused publish and the first delivery.

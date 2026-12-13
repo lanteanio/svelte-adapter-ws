@@ -84,6 +84,19 @@ number assigned by your source. The first publish selects how the topic is
 numbered for the generation, and caller-supplied sequence numbers must
 increase. The fifth argument accepts `seq`. Other keys such as `relay` throw.
 
+Check `replay.features?.callerSeq === true` on the installed buffer before
+passing your own numbers to a provider. The module-level `features` describes
+buffers created by this module.
+
+Each call to `replay.publish()` returns a `ReplayPublishOutcome` with
+`outcome`, `phase`, `seq`, `persisted` and `broadcasted`. The in-memory buffer
+returns it synchronously. A shared backend may return a promise. Check
+`outcome` even with no subscribers. A committed message can have
+`broadcasted: false`, and `broadcasted: true` does not prove receipt.
+Only `storage-rejected` allows a local fallback without risking a duplicate.
+Reconcile an indeterminate result using an application identifier.
+See the [migration guide](../MIGRATION.md#check-the-replay-publish-result).
+
 ## Delivery authorization
 
 Install a recipient policy in the WebSocket handler's `init` hook when
