@@ -7,7 +7,7 @@
 
 // Substituted by the adapter's build step; free identifiers until then.
 /* global WS_OPTIONS */
-import { assertSendSocket, assertSendFilter, snapshotBatchEntries } from '../utils/publish-options.js';
+import { assertSendSocket, assertSendFilter, snapshotBatchSlots } from '../utils/publish-options.js';
 import {
 	WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM,
 	WS_SYNC_TOPIC_EPOCH, WS_TOPIC_IDS, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SESSION_ID, WS_SUBSCRIPTIONS,
@@ -551,7 +551,12 @@ function publish(topic, event, data, options, preparedToken = null, preparedBody
 	// shed - and with the TypeError only once load dropped. A programming error
 	// must not surface on a schedule set by traffic.
 	assertStampableSeq(seqOption);
+	return publishValidated(topic, event, data, options, seqOption, epochOption, relayOption, compressOption, jitterOption, onCommit, preparedToken, preparedBody);
+}
 
+// Only the public call above and the already validated batch snapshot enter
+// here. Neither path reads mutable user options after validation.
+function publishValidated(topic, event, data, options, seqOption, epochOption, relayOption, compressOption, jitterOption, onCommit, preparedToken, preparedBody) {
 	if (deliveryAuthorizationArmed) {
 		if (deliveryAuthorization.deciding) {
 			deferPublish(topic, event, data, options, {
@@ -1163,7 +1168,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
  * @returns {number} 0 | 1 | 2
  */
 function send(facade, topic, event, data, options) {
-	if (!wsConnections.has(facade)) assertSendSocket(facade);
+	if (!wsConnections.hasSender(facade)) assertSendSocket(facade);
 	// Resolved BEFORE the try below, so an invalid spelling throws to the
 	// caller regardless of socket state rather than being collapsed into the
 	// DROPPED sentinel by the catch.
@@ -1174,7 +1179,9 @@ function send(facade, topic, event, data, options) {
 	assert(payload.length > 0, 'envelope.send-empty', null);
 	const compress = WS_COMPRESSION_ON && (!options || options.compress !== false);
 	try {
-		const result = deliveryAuthorization.send(facade, payload, false, compress);
+		const result = deliveryAuthorizationArmed
+			? deliveryAuthorization.send(facade, payload, false, compress)
+			: /** @type {any} */ (facade).send(payload, false, compress);
 		if (result !== 2) bumpOut(/** @type {any} */ (facade).getUserData?.(), payload);
 		return result;
 	} catch {
@@ -1768,13 +1775,16 @@ export const platform = {
 	 * @returns {boolean[]}
 	 */
 	batch(messages, options) {
-		const { entries, onCommit } = snapshotBatchEntries(messages, options, assertClusterSequenceAuthority);
+		const { slots, onCommit } = snapshotBatchSlots(messages, options, assertClusterSequenceAuthority);
 		if (deliveryAuthorization.deciding) {
-			const captured = entries.map(({ topic, event, message, options: snap }) => {
+			const captured = new Array(slots.length / 4);
+			for (let i = 0, at = 0; i < captured.length; i++, at += 4) {
+				const topic = slots[at];
+				const snap = slots[at + 3];
 				const options = snap?.seq === false || snap?.seq === null || snap?.epoch != null
 					? snap : { ...snap, epoch: readPublishEpoch(platform, topic, topicEpochValue) };
-				return { topic, event, data: message.data, options };
-			});
+				captured[i] = { topic, event: slots[at + 1], data: slots[at + 2].data, options };
+			}
 			captureDeferredBodies(captured, ({ topic, event, data }) => envelopePrefix(topic, event) + envelopeData(data));
 			deliveryAuthorization.deferOperation(() => builtinBatch.call(platform, captured, { onCommit }));
 			return captured.map((message) =>
@@ -1783,13 +1793,14 @@ export const platform = {
 		const operation = deliveryAuthorization.begin();
 		try {
 			const bodies = operation ? deferredBodies(messages) : undefined;
-			const results = [];
+			const results = new Array(slots.length / 4);
 			/** @type {unknown[] | null} */
 			let commitErrors = null;
-			for (let i = 0; i < entries.length; i++) {
-				const { topic, event, message } = entries[i];
-				const data = message.data;
-				let snap = entries[i].options;
+			for (let i = 0, at = 0; i < results.length; i++, at += 4) {
+				const topic = slots[at];
+				const event = slots[at + 1];
+				const data = slots[at + 2].data;
+				let snap = slots[at + 3];
 				if (bodies && snap == null) snap = {};
 				const perCommit = snap?.onCommit;
 				if (onCommit !== undefined || perCommit !== undefined) {
@@ -1807,7 +1818,7 @@ export const platform = {
 					if (snap == null) snap = { onCommit: combined };
 					else snap.onCommit = combined;
 				}
-				results.push(builtinPublish.call(platform, topic, event, data, snap, PUBLISH_PREPARED, bodies?.[i]));
+				results[i] = publishValidated(topic, event, data, snap, snap?.seq, snap?.epoch, snap?.relay, snap?.compress, snap?.jitterMs, snap?.onCommit, PUBLISH_PREPARED, bodies?.[i]);
 			}
 			throwCommitErrors(commitErrors);
 			return results;

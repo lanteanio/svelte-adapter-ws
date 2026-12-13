@@ -41,22 +41,39 @@ function snapshotOptions(o, method, assertAuthority) {
  * @param {any} options
  * @param {Function} [assertAuthority]
  */
-export function snapshotBatchEntries(messages, options, assertAuthority) {
+export function snapshotBatchSlots(messages, options, assertAuthority) {
 	if (!Array.isArray(messages)) {
 		throw new TypeError('platform.batch requires messages to be an array. Wrap even one message in [{ topic, event, data }].');
 	}
-	const entries = new Array(messages.length);
-	for (let i = 0; i < entries.length; i++) {
+	const length = messages.length;
+	// Four adjacent slots per message hold the pinned destination, original
+	// payload owner and options. Validate every name before reading options.
+	const slots = new Array(length * 4);
+	for (let i = 0, at = 0; i < length; i++, at += 4) {
 		const message = messages[i];
 		const topic = message?.topic;
 		const event = message?.event;
 		if (typeof topic !== 'string' || typeof event !== 'string') {
 			throw new TypeError('platform.batch requires messages[' + i + '] to have string topic and event fields. Pass an object such as { topic, event, data } at that index.');
 		}
-		entries[i] = { topic, event, message, options: undefined };
+		slots[at] = topic;
+		slots[at + 1] = event;
+		slots[at + 2] = message;
 	}
 	const onCommit = readCommitHook(options, 'batch');
-	for (const entry of entries) entry.options = snapshotOptions(entry.message.options, 'batch', assertAuthority);
+	for (let at = 0; at < slots.length; at += 4) {
+		slots[at + 3] = snapshotOptions(slots[at + 2].options, 'batch', assertAuthority);
+	}
+	return { slots, onCommit };
+}
+
+/** The development and test surfaces consume the same snapshot as records. */
+export function snapshotBatchEntries(messages, options, assertAuthority) {
+	const { slots, onCommit } = snapshotBatchSlots(messages, options, assertAuthority);
+	const entries = new Array(slots.length / 4);
+	for (let i = 0, at = 0; i < entries.length; i++, at += 4) {
+		entries[i] = { topic: slots[at], event: slots[at + 1], message: slots[at + 2], options: slots[at + 3] };
+	}
 	return { entries, onCommit };
 }
 

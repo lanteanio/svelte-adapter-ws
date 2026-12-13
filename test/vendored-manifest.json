@@ -5364,7 +5364,17 @@
 		"file": "src/egress.d.ts"
 	},
 	{
-		"file": "src/runtime/utils/publish-options.js"
+		"file": "src/runtime/utils/publish-options.js",
+		"adaptations": [
+			{
+				"lead": "export function snapshotBatchEntries(messages, options, assertAuthority) {\n\tif (!Array.isArray(messages)) {\n\t\tthrow new TypeError('platform.batch requires messages to be an array. Wrap even one message in [{ topic, event, data }].');\n\t}\n\tconst entries = new Array(messages.length);\n\tfor (let i = 0; i < entries.length; i++) {\n",
+				"ours": "export function snapshotBatchSlots(messages, options, assertAuthority) {\n\tif (!Array.isArray(messages)) {\n\t\tthrow new TypeError('platform.batch requires messages to be an array. Wrap even one message in [{ topic, event, data }].');\n\t}\n\tconst length = messages.length;\n\t// Four adjacent slots per message hold the pinned destination, original\n\t// payload owner and options. Validate every name before reading options.\n\tconst slots = new Array(length * 4);\n\tfor (let i = 0, at = 0; i < length; i++, at += 4) {\n"
+			},
+			{
+				"lead": "\t\tentries[i] = { topic, event, message, options: undefined };\n\t}\n\tconst onCommit = readCommitHook(options, 'batch');\n\tfor (const entry of entries) entry.options = snapshotOptions(entry.message.options, 'batch', assertAuthority);\n",
+				"ours": "\t\tslots[at] = topic;\n\t\tslots[at + 1] = event;\n\t\tslots[at + 2] = message;\n\t}\n\tconst onCommit = readCommitHook(options, 'batch');\n\tfor (let at = 0; at < slots.length; at += 4) {\n\t\tslots[at + 3] = snapshotOptions(slots[at + 2].options, 'batch', assertAuthority);\n\t}\n\treturn { slots, onCommit };\n}\n\n/** The development and test surfaces consume the same snapshot as records. */\nexport function snapshotBatchEntries(messages, options, assertAuthority) {\n\tconst { slots, onCommit } = snapshotBatchSlots(messages, options, assertAuthority);\n\tconst entries = new Array(slots.length / 4);\n\tfor (let i = 0, at = 0; i < entries.length; i++, at += 4) {\n\t\tentries[i] = { topic: slots[at], event: slots[at + 1], message: slots[at + 2], options: slots[at + 3] };\n\t}\n"
+			}
+		]
 	},
 	{
 		"file": "test/platform-arguments-real.test.js"
