@@ -1833,8 +1833,8 @@
 		"file": "src/safe-url.js",
 		"adaptations": [
 			{
-				"lead": " * This is the single canonical copy for the ecosystem: it lives here in the\n * adapter (the layer every package depends on) and is re-exported by\n * `svelte-adapter-ws-extensions/safe-url`; `svelte-realtime` imports it\n * directly. There is intentionally no second copy to drift.",
-				"ours": " * The ecosystem's canonical copy lives in svelte-adapter-uws (the lead\n * adapter); this package carries the same validator so `./safe-url` resolves\n * identically whichever adapter an app installs. The family conformance\n * suite holds the two in lockstep."
+				"lead": " * importing `node:dns`) keeps the module isomorphic and trivially testable.\n *\n * This is the single canonical copy for the ecosystem: it lives here in the\n * adapter (the layer every package depends on) and is re-exported by\n * `svelte-adapter-ws-extensions/safe-url`; `svelte-realtime` imports it\n * directly. There is intentionally no second copy to drift.\n *\n * Blocked classes (in `strict` and `allowlist` modes):\n *\n",
+				"ours": " * importing `node:dns`) keeps the module isomorphic and trivially testable.\n *\n * Blocked classes (in `strict` and `allowlist` modes):\n *\n"
 			}
 		]
 	},

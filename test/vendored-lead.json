@@ -531,7 +531,10 @@
 		"test/presence-codec.test.js": "d7498475",
 		"src/internal/test-server-options.js": "a9d2db31",
 		"src/websocket-option-keys.js": "d3b896cb",
-		"test/testing-startup-options.test.js": "a9d2db31"
+		"test/testing-startup-options.test.js": "a9d2db31",
+		"src/safe-url.js": "c1b49347",
+		"src/safe-url.d.ts": "c1b49347",
+		"test/safe-url.test.js": "c1b49347"
 	},
 	"fileSections": {
 		"src/runtime/utils/hook-boundary.js": {

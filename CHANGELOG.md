@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The default outbound URL policy rejects more local and platform addresses
+  and URLs with embedded credentials. Use `createPinnedLookup` for checked DNS
+  results and `validateRedirectHop` before following redirects. See
+  [outbound requests](docs/safe-url.md).
+
 ### Added
 
 - Smooth channels support `mode: 'pull'` with `sample()` and `forEachRemote()`
