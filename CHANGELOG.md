@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   port and no trailing slash. The Vite authentication endpoint checks
   origins even with `devSkipOriginCheck`. For an HTTPS development tunnel,
   add the public origin to `allowedOrigins`.
+- The authentication POST rejects `Sec-Fetch-Site: cross-site` by default.
+  `X-Requested-With` cannot override an `Origin` mismatch. Send the POST
+  from the [application origin](./MIGRATION.md#check-the-production-origin).
 
 - The default outbound URL policy rejects more local and platform addresses
   and URLs with embedded credentials. Use `createPinnedLookup` for checked DNS
@@ -63,6 +66,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns their keys in binding order after a rebind.
 - Room publishes share a JSON envelope when a stateful codec's
   `canEncode()` declines the event for every subscriber.
+
+#### Upgrading from 0.0.1
+
+- [TLS](./MIGRATION.md#configure-one-tls-certificate-and-key) loads one
+  certificate and key pair. Install the key first during renewal because
+  only the certificate directory is watched. TLS 1.2 requires ECDHE and
+  AEAD by default. Check `SSL_CIPHER_POLICY` for legacy clients.
+- Startup fails if `TRUSTED_PROXIES` contains only commas or spaces.
+  Supply proxy addresses or ranges. Use a string for `envPrefix` and
+  [literal mount paths](./MIGRATION.md#check-requests-and-stored-addresses)
+  with the same encoding a browser sends.
+- [Static paths](./MIGRATION.md#revalidate-static-files-by-content) use
+  literal slashes and real directories. Replace encoded slash separators
+  and directory aliases in URLs. Dynamic bodies over 1 MiB go out without
+  adapter compression.
+- Use booleans for the [WebSocket options](./MIGRATION.md#check-websocket-options-and-hooks)
+  `sendPingsAutomatically` and `closeOnBackpressureLimit`. Numeric
+  `compression` and `maxBackpressure` have a ceiling of 2147483647. Derive
+  `PressureThresholds`, `UpgradeAdmissionOptions` and `WaitingRoomOptions`
+  from `WebSocketOptions`. Plugin socket parameters use `WebSocket`.
+  Remove boolean returns from `unsubscribe` hooks.
+- [CRDT authorities](./MIGRATION.md#check-crdt-limits-before-loading-stored-documents)
+  default to 1 MiB per document and at most 256 KiB per client update.
+  Size the limits for stored documents before deployment. Cap finite
+  timers at 2147483647 ms.
+- Custom subscribe hooks no longer grant presence or cursor snapshots
+  on their own. [Refresh browser clients](./MIGRATION.md#update-the-browser-bundle-before-switching-servers)
+  and wait for confirmation of the base subscription.
+- [Rate limiter administration](./MIGRATION.md#check-rate-limiter-administration)
+  checks keys, tenant IDs and argument counts. Replace `Infinity` and
+  `null` ban durations with positive finite milliseconds or omit the duration.
+- [Publish calls](./MIGRATION.md#check-publish-calls-and-game-messages)
+  require string topic and event names and reject functions or symbols
+  as JSON data. A shared `publishWire` can return `false` on an empty
+  topic. Return a `Uint8Array` or `null` from wire encoders. Omit a
+  game message's `id` or use a string or finite number in place of `null`.
 
 ### Fixed
 

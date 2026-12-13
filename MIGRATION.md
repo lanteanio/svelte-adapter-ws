@@ -1,6 +1,6 @@
 # Upgrading svelte-adapter-ws
 
-## From 0.0.1 to 0.0.2-next.0
+## From 0.0.1
 
 ### Configure one TLS certificate and key
 
@@ -25,8 +25,11 @@ reloads. When the key lives elsewhere, install the matching key before
 replacing the certificate. Restart to replace the default certificate used
 by clients without matching SNI.
 
-TLS 1.2 now requires ECDHE and AEAD by default. Check client compatibility
-and the [TLS policy](./docs/native-security.md) before deployment.
+TLS 1.2 now requires ECDHE and AEAD by default. Older clients that rely on
+CBC or static RSA suites may fail to connect. Upgrade those clients or
+terminate TLS at a proxy. If you need Node's previous cipher selection,
+set `SSL_CIPHER_POLICY=compatibility` after checking the
+[TLS policy](./docs/native-security.md).
 
 ### Check the replay publish result
 
@@ -57,6 +60,15 @@ Static and prerendered files now use content-based ETags. If a client
 relies on `Last-Modified`, set [`staticLastModified: true`](./docs/configuration.md#static-file-revalidation)
 in the adapter options.
 
+Use real directory names in asset URLs. For example, link to `/a/b.txt`
+instead of `/a%2fb.txt`. The latter goes to the application. If `latest`
+is a directory symlink to `v3`, serve assets under `/v3/` or copy them
+into a real `latest` directory at build time. Keep assets inside the
+output directory.
+
+The adapter skips dynamic compression above 1 MiB. Check the bandwidth of
+large responses. For fixed content, use static files with `precompress: true`.
+
 ### Update the browser bundle before switching servers
 
 Roll out the updated browser client first if an earlier prerelease is still in
@@ -76,6 +88,13 @@ client can advertise `presence.protocol:1` and still ignore the entire update.
 Keep `createPresence({ binary: false })` on the server until those clients have
 reloaded, then enable binary delivery again.
 
+Refresh cursor and presence clients too. A custom `subscribe` hook alone
+no longer grants a viewer access to snapshots. Subscribe to the base
+topic and wait for confirmation before requesting the snapshot, including
+after reconnecting. The bundled stores do this automatically. For public
+viewer-only pages, see the [observer checks](./docs/plugins.md#authorization-model)
+and the hook requirements for `observerCheck: true`.
+
 ### Update Smooth clients and servers together
 
 The binary layouts of Smooth acknowledgements, entity updates and CellSnap
@@ -92,12 +111,18 @@ use the defaults. Write `RECONNECT_DISPERSAL_MS` as a nonnegative integer
 in milliseconds, for example `5000`. Invalid settings now stop startup.
 Check the environment supplied by `primaryInit` as well.
 
+If you set `TRUSTED_PROXIES`, list the IP addresses or CIDR ranges of your
+proxies. A value containing only commas or spaces stops startup. Leaving
+the setting unset trusts every direct peer for configured forwarding
+headers. Set the adapter's `envPrefix` to a string or omit it to use the
+empty prefix. Passing `null` fails the build.
+
 ### Check WebSocket options and hooks
 
 Use booleans for `sendPingsAutomatically` and `closeOnBackpressureLimit`.
-Keep numeric `compression` and `maxBackpressure` values at or below
-`2147483647`. Custom authentication middleware that checks
-`x-requested-with` must accept `XMLHttpRequest` on the preflight request.
+Replace `'false'` with `false` in adapter options. Use a boolean or an
+integer from 0 to 2147483647 for `compression`. For `maxBackpressure`,
+use a positive integer up to 2147483647.
 
 If you imported option interfaces from 0.0.1, derive them from
 `WebSocketOptions` instead. This also works with the native adapter.
@@ -110,6 +135,12 @@ type UpgradeAdmissionOptions = NonNullable<WebSocketOptions['upgradeAdmission']>
 type WaitingRoomOptions = Exclude<UpgradeAdmissionOptions['waitingRoom'], false | undefined>;
 ```
 
+Presence, cursor, groups and replay plugin methods now take the adapter's
+`WebSocket` type. Pass the socket from the hook. If you keep it in a
+wrapper or collection typed as `object`, use
+`import type { WebSocket } from 'svelte-adapter-ws'` and retain the same
+user data type as the hook, for example `WebSocket<UserData>`.
+
 In `unsubscribe`, return nothing or a promise that resolves to nothing.
 For example, write `unsubscribe(ws, topic) { memberships.delete(topic); }`
 so the return value of `Set.delete` stays inside the hook.
@@ -119,6 +150,47 @@ For handlers shared with `createTestServer`, use
 handler object. A value annotated as `WebSocketHandler` can require
 production capabilities the test server lacks. Read `requestId` from the
 connection context. Test `onPressure` and `onPublishRate` on a built server.
+
+### Check publish calls and game messages
+
+- Give `platform.publish` string topic and event names. For a numeric event
+  code, use `String(code)` and update listeners to match. Pass data with a
+  JSON representation. A function or symbol as the data argument throws
+  a `TypeError`. Call the function first or send a string identifier.
+- In a custom wire codec, return a `Uint8Array` from `encode`. Convert byte
+  arrays with `Uint8Array.from(bytes)` or return `null` for JSON fallback.
+  A shared `publishWire` on a topic without subscribers can now return
+  `false`. A return value alone cannot confirm delivery. If you need the
+  committed sequence and relay status, use `options.onCommit`.
+- On client game messages, omit `id` or send a string or finite number.
+  An explicit `null`, boolean, object or array gets a `game-denied` reply
+  with reason `INVALID`.
+
+### Check CRDT limits before loading stored documents
+
+`createCrdtAuthority` defaults to 1 MiB per document and the smaller of
+256 KiB and the document limit per client update. Check your largest
+persisted document before deploying. An oversized document makes
+`acquire()` reject with `DOCUMENT_TOO_LARGE`. Set `maxDocumentBytes` to
+cover your documents and pending updates. For larger client edits, set
+`maxUpdateBytes` as well. Check `admitUpdate()` for `UPDATE_TOO_LARGE`
+and `DOCUMENT_TOO_LARGE`. See [CRDT byte budgets](./docs/plugins.md#crdt-byte-budgets).
+
+Keep `debounceWait` and `debounceMaxWait` between 0 and 2147483647 ms.
+The same range applies to `flushTimeout` and the `timeout` option of
+`persistNow()`. Larger finite values throw. Both flush settings also
+accept `Infinity` if the caller can wait indefinitely.
+
+### Check rate limiter administration
+
+Use a positive finite duration in milliseconds for `ban(key, duration)`.
+The expiry timestamp must fit in `Number.MAX_SAFE_INTEGER`.
+`Infinity` and `null` now throw. Keep permanent bans in application policy.
+Use `ban(key, undefined, tenantId)` for the default duration in a tenant.
+Pass the key to `ban`, `unban` and `reset` explicitly. A `null` key names
+the shared bucket for callers without a key. Call `clear(tenantId)` with a
+nonempty tenant ID to clear one tenant, or `clear()` to clear all tenants.
+Remove extra arguments from these calls.
 
 ### Check requests and stored addresses
 
@@ -131,7 +203,9 @@ with your own hostname and health path.
 
 Use the URL spelling a browser sends for mounted paths. For example, use
 `/pr%C3%BCfung` for a probe path containing a u with an umlaut. Keep
-mounts distinct and outside the admin and dashboard prefixes.
+mounts distinct and outside the admin and dashboard prefixes. Use plain
+ASCII for those prefixes. Replace route parameters and wildcards with
+fixed paths. A segment starting with `:` or `*` fails validation.
 
 If you store client addresses as keys, migrate IPv4-mapped IPv6 addresses
 such as `::ffff:127.0.0.1` to `127.0.0.1` and use the RFC 5952 short form
@@ -141,6 +215,18 @@ for IPv6. Check rate limits and allowlists that compare address strings.
 
 Set `ORIGIN` to your public origin, including the scheme and any non-default
 port, when terminating TLS at a proxy. Restrict trusted proxy addresses
-before using forwarded headers. Test startup, a page load and a WebSocket
-connection with your production hostname. See the [quick start](./README.md#quick-start)
+before using forwarded headers. HTTP and HTTPS entries in `allowedOrigins`
+are normalized, but the incoming `Origin` must match the browser form.
+For example, send `https://example.com` in place of `https://EXAMPLE.com:443/`.
+
+Use a same-origin URL for the authentication POST. With the default
+origin check, `Sec-Fetch-Site: cross-site` is refused even for an
+allowlisted origin. A supplied `Origin` must pass the configured policy.
+`X-Requested-With: XMLHttpRequest` cannot override a mismatch. The adapter
+uses that fallback only when both `Origin` and `Sec-Fetch-Site` are absent.
+If custom middleware checks `X-Requested-With` on the authentication
+request, allow the value `XMLHttpRequest`.
+
+Test startup, a page load, authentication and a WebSocket connection with
+your production hostname. See the [quick start](./README.md#quick-start)
 and [release history](./CHANGELOG.md) for other changes.
