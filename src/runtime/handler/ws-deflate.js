@@ -28,8 +28,8 @@ export function normalizeDeflateOffer(headers) {
 	delete headers[key];
 }
 
-// Reuse at most one concurrency window of reset server compressors across
-// all connections. Never share inflaters, which carry a peer's payload limit.
+// Retain at most one concurrency window of reset streams per direction.
+// Match the negotiated window and, for inflaters, the payload limit.
 const MAX_IDLE = 10;
 const idle = [];
 const context = new AsyncResource('WebSocketDeflatePool', { requireManualDestroy: true });
@@ -108,6 +108,70 @@ function shareDeflaters(extension, socket) {
 	};
 }
 
+// ws keeps the inflater's owner and callback on the zlib stream. Give each
+// pooled stream its own owner so neither can retain a previous connection.
+const idleInflaters = [];
+
+/** @param {number} bits @param {number} maxPayload */
+function createInflater(bits, maxPayload) {
+	const owner = {
+		_isServer: true,
+		_options: {},
+		_maxPayload: maxPayload,
+		params: { client_max_window_bits: bits, client_no_context_takeover: true },
+		_inflate: null,
+		done: null,
+		complete(error, bytes) {
+			const done = owner.done;
+			owner.done = null;
+			// ws resets a successful stream at FIN and discards a failed
+			// or ended stream. Never put a failed stream back in circulation.
+			if (!error && owner._inflate) {
+				if (idleInflaters.length === MAX_IDLE) idleInflaters.shift()._inflate.close();
+				idleInflaters.push(owner);
+			}
+			done(error, bytes);
+		}
+	};
+	return owner;
+}
+
+/** @param {number} bits @param {number} maxPayload */
+function borrowInflater(bits, maxPayload) {
+	for (let i = idleInflaters.length - 1; i >= 0; i--) {
+		const owner = idleInflaters[i];
+		if (owner.params.client_max_window_bits !== bits || owner._maxPayload !== maxPayload) continue;
+		idleInflaters[i] = idleInflaters[idleInflaters.length - 1];
+		idleInflaters.pop();
+		return owner;
+	}
+	return createInflater(bits, maxPayload);
+}
+
+/** @param {any} extension */
+function shareInflaters(extension) {
+	const { decompress, _decompress } = extension;
+	const bits = extension.params.client_max_window_bits ?? 15;
+	extension.decompress = (data, fin, done) => {
+		const call = new AsyncResource('WebSocketInflate', { requireManualDestroy: true });
+		decompress.call(extension, data, fin, (error, bytes) => {
+			try { call.runInAsyncScope(done, undefined, error, bytes); }
+			finally { call.emitDestroy(); }
+		});
+	};
+
+	// Borrow inside the ws limiter. Fragmented messages stay on the
+	// connection so ws cleanup can close an unfinished stream at disconnect.
+	extension._decompress = (data, fin, done) => {
+		if (!fin || extension._inflate) {
+			return _decompress.call(extension, data, fin, fin ? releaseStream(extension, '_inflate', done) : done);
+		}
+		const owner = borrowInflater(bits, extension._maxPayload);
+		owner.done = done;
+		context.runInAsyncScope(_decompress, owner, data, true, owner.complete);
+	};
+}
+
 /**
  * Leave intermediate fragments, failure and shutdown cleanup with ws.
  * @param {import('ws').WebSocket} socket
@@ -125,8 +189,12 @@ export function releaseIdleCompression(socket) {
 		}
 	}
 	if (extension.params.client_no_context_takeover) {
-		extension.decompress = (data, fin, done) => decompress.call(extension, data, fin,
-			fin ? releaseStream(extension, '_inflate', done) : done);
+		if (typeof extension._decompress === 'function' && extension._isServer && !extension._options?.zlibInflateOptions) {
+			shareInflaters(extension);
+		} else {
+			extension.decompress = (data, fin, done) => decompress.call(extension, data, fin,
+				fin ? releaseStream(extension, '_inflate', done) : done);
+		}
 	}
 }
 

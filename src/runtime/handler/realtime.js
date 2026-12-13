@@ -1045,7 +1045,7 @@ export const wss = new WebSocketServer({
 	perMessageDeflate: COMPRESSION ? {
 		serverNoContextTakeover: true,
 		clientNoContextTakeover: true,
-		threshold: 1024,
+		threshold: 0,
 		concurrencyLimit: 10
 	} : false,
 	// Echo the client's offered subprotocol: the native tier passes

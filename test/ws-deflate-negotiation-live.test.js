@@ -30,7 +30,7 @@ const OFFERS = [
 	['permessage-deflate; client_max_window_bits=9; server_max_window_bits=9; server_no_context_takeover', 9]
 ];
 
-// Past the 1024-byte compression threshold, so the echo is compressed too.
+// Long enough to split across two fragments.
 const TEXT = Array.from({ length: 64 }, (_, i) => `deflate round trip line ${i % 7} of ${i}`).join('\n');
 const TAIL = Buffer.from([0x00, 0x00, 0xff, 0xff]);
 
@@ -110,7 +110,7 @@ function readFrame(bytes) {
  * the first frame after the welcome. A refused upgrade returns the head only.
  * @param {string} offer
  */
-function exchange(offer) {
+function exchange(offer, text = TEXT) {
 	return new Promise((resolve, reject) => {
 		const socket = net.connect(server.port, '127.0.0.1');
 		let bytes = Buffer.alloc(0);
@@ -136,7 +136,7 @@ function exchange(offer) {
 				head = bytes.subarray(0, end).toString('latin1').split('\r\n');
 				bytes = bytes.subarray(end + 4);
 				if (head[0] !== 'HTTP/1.1 101 Switching Protocols') return finish({ head });
-				socket.write(compressedFrame(TEXT, windowBits(negotiated(head).params, 'client')));
+				socket.write(compressedFrame(text, windowBits(negotiated(head).params, 'client')));
 			}
 			for (let frame = readFrame(bytes); frame !== null; frame = readFrame(bytes)) {
 				bytes = bytes.subarray(frame.size);
@@ -170,6 +170,67 @@ describe('permessage-deflate negotiation on the built runtime', () => {
 		});
 		expect(inflated.toString('utf8')).toBe(TEXT);
 	});
+});
+
+it('compresses small text messages when compression is requested', async () => {
+	const text = 'a short text message'.repeat(4);
+	const { frame } = /** @type {any} */ (await exchange('permessage-deflate', text));
+	expect(frame.opcode).toBe(1);
+	expect(frame.rsv1).toBe(true);
+	expect(zlib.inflateRawSync(Buffer.concat([frame.payload, TAIL]), {
+		finishFlush: zlib.constants.Z_SYNC_FLUSH
+	}).toString()).toBe(text);
+});
+
+it('reuses reset inflaters across peers with matching windows and limits in the caller context', async () => {
+	const { wss } = await import(pathToFileURL(join(payload.dir, 'handler/realtime.js')).href);
+	const clients = [];
+	const scope = new AsyncLocalStorage();
+	const reset = vi.spyOn(zlib.InflateRaw.prototype, 'reset');
+	async function connect(bits) {
+		const client = new WebSocket(server.origin.replace('http:', 'ws:') + '/ws', {
+			perMessageDeflate: { clientMaxWindowBits: bits }
+		});
+		clients.push(client);
+		await once(client, 'message');
+		const peer = [...wss.clients].find((s) => s._socket.remotePort === client._socket.localPort);
+		return peer._extensions['permessage-deflate'];
+	}
+	async function read(extension, text) {
+		const bytes = zlib.deflateRawSync(Buffer.from(text), {
+			windowBits: extension.params.client_max_window_bits, finishFlush: zlib.constants.Z_SYNC_FLUSH
+		});
+		const result = await scope.run(extension, () => new Promise((resolve, reject) => {
+			extension.decompress(bytes.subarray(0, -4), true, (error, body) => {
+				if (error) reject(error);
+				else resolve({ body, caller: scope.getStore() });
+			});
+		}));
+		expect(result.caller).toBe(extension);
+		expect(result.body.toString()).toBe(text);
+		expect(extension._inflate).toBeNull();
+		return reset.mock.instances.at(-1);
+	}
+	try {
+		const first = await connect(13);
+		const second = await connect(13);
+		const small = await connect(12);
+		const shared = await read(first, TEXT);
+		expect(shared).toBeTruthy();
+		expect(await read(second, 'second')).toBe(shared);
+		expect(await read(small, TEXT)).not.toBe(shared);
+		second._maxPayload = 16;
+		expect(await read(second, 'small')).not.toBe(shared);
+		await expect(read(second, TEXT)).rejects.toMatchObject({ code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' });
+		expect(await read(first, TEXT)).toBe(shared);
+		await Promise.all(Array.from({ length: 16 }, async (_, i) => {
+			const extension = await connect(13);
+			await read(extension, TEXT + i);
+		}));
+	} finally {
+		reset.mockRestore();
+		for (const client of clients) client.terminate();
+	}
 });
 
 it('releases both native streams on a still-open socket after each compressed message', async () => {
