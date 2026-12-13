@@ -595,10 +595,21 @@ NOT grant anything on it.
 The reference server's presence plugin, when given a grace window, holds a
 user's presence entry across a reconnect only after a close that says nothing
 about the user, the kind a reload, a navigation, a network drop, a server
-fault or a server restart produces: the WebSocket close codes named normal
-closure, going away, no status received, abnormal closure, internal error,
-service restart and bad gateway, and never after the client's `4410`. The native
-runtime also holds the entry when it sends try again later to recover an
+fault or a server restart produces. The following WebSocket close codes
+qualify for that grace window.
+
+| Code | Registered name |
+|---|---|
+| 1000 | Normal closure |
+| 1001 | Going away |
+| 1005 | No status received |
+| 1006 | Abnormal closure |
+| 1011 | Internal error |
+| 1012 | Service restart |
+| 1014 | Bad gateway |
+
+The client's `4410` never qualifies. The native runtime also holds the
+entry when it sends try again later to recover an
 incomplete resume or an unreported relay gap. Its close hook marks that case
 with `recovery: true`. A close reason from the peer carries no such authority. Every
 other close ends the entry at once: a leave, a refusal or a revocation

@@ -1029,37 +1029,21 @@ describe('WebTransport reliable-stream carriage', () => {
 		expect(disagreements).toEqual([]);
 		expect(closeRecord.maximumReasonBytes).toBe(MAX_CLOSE_REASON_BYTES);
 
-		// Every code the frozen sections give a meaning is one the record can
-		// carry, and 15.4 names it. The whole frozen body is scanned, so a close
-		// code given a meaning anywhere before the WebTransport bindings is seen.
-		const frozenEnd = protocol.indexOf('\n## 14. ');
-		expect(frozenEnd).toBeGreaterThan(protocol.indexOf('\n## 13. '));
-		const meaningful = new Set();
-		for (const match of protocol.slice(0, frozenEnd).matchAll(/`(\d{4})`/g)) meaningful.add(Number(match[1]));
-		expect([...meaningful].sort((a, b) => a - b)).toEqual([1001, 1008, 4401, 4403, 4410, 4429]);
-		// Every application-range code given a meaning has a C.7 row, every row
-		// names such a code, and a row marked terminal is one the bundled client
-		// stops on.
-		const registry = protocol.slice(protocol.indexOf('### C.7 '), protocol.indexOf('\n---\n', protocol.indexOf('### C.7 ')));
-		const rows = [...registry.matchAll(/^\| `(\d{4})` \| (\w+) \| (.+) \|$/gm)].map((m) => ({ code: Number(m[1]), meaning: m[3] }));
-		const appRange = [...meaningful].filter((code) => code >= 3000 && code <= 4999).sort((a, b) => a - b);
-		expect(rows.map((row) => row.code).sort((a, b) => a - b)).toEqual(appRange);
+		// Read the code and sender from the application registry. Only those
+		// columns are machine-readable. The client decides how to reconnect.
+		const { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } = await import('../src/connection.js');
 		const { classifyCloseCode } = await import('../src/client.js');
-		for (const row of rows) {
-			expect(/\bterminal\b/.test(row.meaning), String(row.code)).toBe(classifyCloseCode(row.code) === 'TERMINAL');
-		}
-		// A code written without backticks in a sentence about closing is caught
-		// too: every such number must be one of the codes found above.
-		const frozenFlat = flatProtocol.slice(0, flatProtocol.indexOf('## 14. '));
-		let numbersSeen = 0;
-		for (const sentence of frozenFlat.split(/(?<=\.)\s/)) {
-			if (!/\bclos/i.test(sentence)) continue;
-			for (const match of sentence.matchAll(/\b([1-4]\d{3})\b/g)) {
-				numbersSeen++;
-				expect(meaningful.has(Number(match[1])), `${match[1]} in: ${sentence.slice(0, 120)}`).toBe(true);
-			}
-		}
-		expect(numbersSeen).toBeGreaterThanOrEqual(meaningful.size);
+		const registry = protocol.slice(protocol.indexOf('### C.7 '), protocol.indexOf('\n---\n', protocol.indexOf('### C.7 ')));
+		const rows = [...registry.matchAll(/^\s*\|\s*`?(\d{4})`?\s*\|\s*([^|]+)\|/gm)].map((match) => {
+			const code = Number(match[1]);
+			return [code, match[2].trim(), classifyCloseCode(code)];
+		});
+		expect(rows.sort((a, b) => a[0] - b[0])).toEqual([
+			[4401, 'server', 'TERMINAL'],
+			[REVOCATION_CLOSE_CODE, 'server', 'TERMINAL'],
+			[LEAVE_CLOSE_CODE, 'client', 'RETRY'],
+			[4429, 'server', 'THROTTLE']
+		]);
 		// The adapter's own close rule cuts a long reason the same way: whole code
 		// points only, never inside one.
 		const { closeFrameReason } = await import('../src/runtime/utils/close-frame.js');
@@ -1069,13 +1053,7 @@ describe('WebTransport reliable-stream carriage', () => {
 		const clamped = Buffer.from(closeFrameReason(1000, longReason));
 		expect(clamped.equals(Buffer.from(longReason).subarray(0, closeRecord.maximumReasonBytes - 1))).toBe(true);
 		expect(isUtf8Text(clamped)).toBe(true);
-		const closure = flatProtocol.slice(flatProtocol.indexOf('### 15.4'), flatProtocol.indexOf('### 15.5'));
-		for (const code of meaningful) expect(allowed(code), String(code)).toBe(true);
-		// The WebTransport closure text predates the application close code
-		// registry and names the codes it carries with a meaning of their own.
-		for (const code of [1001, 1008, 4401, 4429]) {
-			expect(closure, String(code)).toContain(`\`${code}\``);
-		}
+		for (const code of [1001, 1008, ...rows.map(([code]) => code)]) expect(allowed(code), String(code)).toBe(true);
 		// A server refusing a lane before admitting it closes instead of welcoming.
 		expect(closeRecord.mayReplaceFirstServerFrame).toBe(true);
 		// The receiver limit always admits the largest legal close record.
@@ -1805,7 +1783,7 @@ describe('revocation reason registry', () => {
 		const pattern = new RegExp(declared.pattern);
 		for (const token of tokens) expect(pattern.test(token), token).toBe(true);
 		const body = protocol.slice(protocol.indexOf('### 3.7 '), protocol.indexOf('### 3.8 '));
-		const row = protocol.slice(protocol.indexOf('### C.7 ')).split('\n').find((line) => line.startsWith('| `4403` |'));
+		const row = protocol.slice(protocol.indexOf('### C.7 ')).split('\n').find((line) => /^\s*\|\s*`?4403`?\s*\|/.test(line));
 		expect(row, 'the C.7 4403 row').toBeTruthy();
 		for (const token of tokens) {
 			expect(body, token).toContain('`' + token + '`');

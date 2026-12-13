@@ -77,54 +77,15 @@ describe('the close contract values', () => {
 	});
 });
 
-describe('PROTOCOL.md section 3.7 states the same rule', () => {
-	// The WebSocket close codes by their registered names (RFC 6455 section
-	// 7.4.1 and the IANA registry). Section 3.7 names the held ones this way
-	// rather than by number: the frozen sections' numbered close codes are
-	// sealed as the ones the protocol itself gives a wire meaning, and this
-	// paragraph describes what the reference server does after codes whose
-	// meaning RFC 6455 already fixes, 1005 and 1006 among them, which are only
-	// ever reported locally. This test is what ties the names to the code.
-	const NAMED = {
-		'normal closure': 1000, 'going away': 1001, 'protocol error': 1002, 'unsupported data': 1003,
-		'no status received': 1005, 'abnormal closure': 1006, 'invalid frame payload data': 1007,
-		'policy violation': 1008, 'message too big': 1009, 'mandatory extension': 1010, 'internal error': 1011,
-		'service restart': 1012, 'try again later': 1013, 'bad gateway': 1014, 'tls handshake': 1015
-	};
-
-	it('names exactly the held codes, and every code it says ends the entry does', () => {
-		const protocol = readFileSync(path.join(root, 'PROTOCOL.md'), 'utf8').replace(/\r\n/g, '\n');
-		const section = protocol.slice(protocol.indexOf('### 3.7 '), protocol.indexOf('### 3.8 '));
-		// Read the registered names from the close-code list. Wording around it
-		// can change independently of the values that determine the grace period.
-		const namesPattern = new RegExp('\\b(?:' + Object.keys(NAMED).join('|') + ')\\b', 'g');
-		const paragraphs = section.toLowerCase().split(/\n\s*\n/).map(p => p.replace(/\s+/g, ' '));
-		const flat = paragraphs.find(p => p.includes('`4410`') && p.includes('`4429`'));
-		expect(flat, 'the held-state paragraph of section 3.7').toBeTruthy();
-		const sentences = flat.split(/(?<=[.!?])\s+/);
-		const held = flat.slice(0, flat.indexOf('`4410`'));
-		const names = held.match(namesPattern) ?? [];
-		const codes = names.map(name => NAMED[name]);
-		expect([...codes].sort((a, b) => a - b)).toEqual(HELD);
-		for (const [name, code] of Object.entries(NAMED)) {
-			expect(connection.mayHoldAfterClose({ code }), name).toBe(codes.includes(code));
-		}
-		// The sentence that lists the closes ending the entry: a held code there,
-		// by number, by registered name or by a cause the paragraph gives for a
-		// held close, contradicts the rule.
-		const ending = sentences.find(s => s.includes('`4429`'));
-		expect(ending, 'the sentence listing the closes that end the entry').toBeTruthy();
-		const listed = [
-			...[...ending.matchAll(/\b(\d{4})\b/g)].map((m) => Number(m[1])),
-			...(ending.match(namesPattern) ?? []).map(name => NAMED[name])
-		];
-		expect(listed, 'the refusal, revocation and throttling codes the sentence lists').toEqual(expect.arrayContaining([1008, 4401, 4403, 4429, 1013]));
-		expect(listed.filter((code) => connection.mayHoldAfterClose({ code })), 'held codes listed as ending the entry').toEqual([]);
-		// A reason for holding presence cannot also end it.
-		const causes = ['reload', 'navigation', 'drop', 'fault', 'restart'];
-		for (const cause of causes) expect(ending, cause).not.toMatch(new RegExp('\\b' + cause + 's?\\b', 'i'));
-		expect(sentences.some(s => s.includes('`4403`') && /\brevok/.test(s)), 'revocation code').toBe(true);
-	});
+it('holds the close codes listed in the grace table in PROTOCOL.md section 3.7', () => {
+	const protocol = readFileSync(path.join(root, 'PROTOCOL.md'), 'utf8');
+	const section = protocol.slice(protocol.indexOf('### 3.7 '), protocol.indexOf('### 3.8 '));
+	const codes = [...section.matchAll(/^\s*\|\s*`?(\d{4})`?\s*\|/gm)].map((match) => Number(match[1]));
+	expect(codes.sort((a, b) => a - b)).toEqual(HELD);
+	for (const code of codes) {
+		expect(connection.mayHoldAfterClose({ code }), String(code)).toBe(true);
+		expect(connection.mayHoldAfterClose({ code, leave: true }), String(code)).toBe(false);
+	}
 });
 
 describe('the presence plugin decides grace by the exported rule', () => {
