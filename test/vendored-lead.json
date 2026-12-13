@@ -342,7 +342,7 @@
 		"test/delivery-authorization-overflow-real.test.js": "3df55988372c",
 		"test/delivery-authorization-reentrant-real.test.js": "3df55988372c",
 		"test/delivery-authorization-values-real.test.js": "3df55988372c",
-		"test/delivery-authorization-scopes.test.js": "3df55988372c",
+		"test/delivery-authorization-scopes.test.js": "c1b49347",
 		"test/helpers/delivery-scope-audit.js": "3df55988372c",
 		"test/game-room-fallback-real.test.js": "7ceb53c7",
 		"test/fixture/src/hooks.ws.delivery-auth.js": "6aaabe685122",

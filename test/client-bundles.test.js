@@ -155,27 +155,11 @@ describe('the sideEffects declaration', () => {
 	}
 
 	const declared = pkg.sideEffects.map(matcher);
-	const undeclared = modules(path.join(root, 'src'))
-		.map((file) => path.relative(root, file).replaceAll('\\', '/'))
-		.filter((file) => !declared.some((re) => re.test(file)));
+	const files = modules(path.join(root, 'src')).map((file) => path.relative(root, file).replaceAll('\\', '/'));
+	const undeclared = files.filter((file) => !declared.some((re) => re.test(file)));
 
-	it('declares side effects for everything but the browser client modules', () => {
-		expect(undeclared.sort()).toEqual([
-			'src/client-clock-sync.js',
-			'src/client-connect-options.js',
-			'src/client-connection.js',
-			'src/client-core.js',
-			'src/client-diagnostic.js',
-			'src/client-ingress.js',
-			'src/client-runtime.js',
-			'src/client-store.js',
-			'src/client-stream-core.js',
-			'src/client-stream-records.js',
-			'src/client-topics.js',
-			'src/client-webtransport-socket.js',
-			'src/client-webtransport.js',
-			'src/client.js'
-		]);
+	it('declares side effects only for patterns matching existing modules', () => {
+		for (const pattern of declared) expect(files.some((file) => pattern.test(file)), pattern.source).toBe(true);
 	});
 
 	it('leaves out only modules with no top-level code a bundler keeps', async () => {
@@ -207,9 +191,10 @@ describe('the sideEffects declaration', () => {
 		}
 	});
 
-	it('keeps a plugin client that registers its codec on import', async () => {
-		const bundle = await bundleForBrowser("import 'svelte-adapter-ws/plugins/cursor/client';");
-		expect(bundle.text).toContain('__cursor:');
+	it.each(['crdt', 'cursor', 'presence', 'smooth'])('keeps the %s client codec registration on bare import', async (plugin) => {
+		const contents = 'import ' + JSON.stringify(pkg.name + '/plugins/' + plugin + '/client') + ';';
+		const bundle = await bundleForBrowser(contents);
+		expect(bundle.text).toContain('__' + plugin + ':');
 	});
 });
 
