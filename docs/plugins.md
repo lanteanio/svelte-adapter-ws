@@ -316,7 +316,8 @@ Wrap `batch` and `publishBatched` separately to intercept those calls.
 Replacing `platform.publish` alone only intercepts direct calls.
 
 Set `wire.schemaVersion` and any per-connection override to an integer from
-0 to 127. Bit 7 is reserved for negotiated framing. An invalid version selects
+0 to 127. When a server codec omits the version, its binary frames use zero.
+Bit 7 is reserved for negotiated framing. An invalid version selects
 JSON delivery on the server and makes `binding.send()` return `false` on
 client ingress.
 

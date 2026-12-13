@@ -24,6 +24,12 @@ export function lateWireEnvelope(prefix, data, seq, missed) {
 	};
 }
 
+// The original binary header wrote a missing version as zero.
+export function codecVersion(wire) {
+	const version = wire?.schemaVersion;
+	return version === undefined ? 0 : version;
+}
+
 export function wireFrame(version, id, seq, payload, caps, epoch) {
 	if (seq > 0 && epoch != null) return buildBinaryGenerationFrame(version, id, seq, epoch, payload);
 	return buildBinaryFrame(seq === 0 && caps?.has(WIRE_NO_SEQ_CAP) ? version | WIRE_FLAG_NO_SEQ : version, id, seq, payload);

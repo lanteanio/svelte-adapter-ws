@@ -18,9 +18,16 @@ const codec = (capability, byte) => ({
 
 for (const surface of ['production', 'testing']) {
 	(hasUWS ? describe : describe.skip)('shared codec admission on ' + surface, () => {
-		let server, platform;
+		let server, platform, sockets;
 		beforeAll(async () => {
-			server = surface === 'production' ? await startRealRuntime() : await createTestServer({});
+			sockets = new Set();
+			server = surface === 'production' ? await startRealRuntime() : await createTestServer({
+				handler: { open: ws => { sockets.add(ws); }, close: ws => { sockets.delete(ws); } }
+			});
+			if (surface === 'production') {
+				const state = new URL('./fixture/build/handler/state.js', import.meta.url);
+				({ wsConnections: sockets } = await import(state.href));
+			}
 			platform = surface === 'production' ? server.handler.platform : server.platform;
 		}, 400000);
 		afterAll(async () => {
@@ -39,6 +46,39 @@ for (const surface of ['production', 'testing']) {
 			expect(await client.waitFor(f => f?.type === 'subscribed' && f.ref === 1)).not.toBeNull();
 			return { client, binary };
 		}
+
+		it.each(['stateless', 'shared', 'stateful'])('defaults omitted %s schema versions to zero', async kind => {
+			const topic = 'unversioned-' + kind;
+			const wire = {
+				capability: 'unversioned:1',
+				shared: kind === 'shared',
+				state: kind === 'stateful' ? { onAttach: () => ({}), onDetach() {} } : undefined,
+				encode: () => Uint8Array.of(7)
+			};
+			const before = new Set(sockets);
+			const peer = await subscribe(topic, wire.capability);
+			try {
+				const socket = [...sockets].find(ws => !before.has(ws));
+				expect(socket).toBeDefined();
+				platform.publishWire(topic, 'tick', 1, wire);
+				platform.publishWireBatch(topic, 'tick', [{ data: 2 }], wire);
+				platform.sendWire(socket, topic, 'tick', 3, wire);
+				platform.sendWireBatch(socket, topic, 'tick', [{ data: 4 }], wire);
+				platform.publish(topic, 'barrier', null, { seq: false });
+				expect(await peer.client.waitFor(f => f?.event === 'barrier')).not.toBeNull();
+				// sendWireBatch only encodes stateful codecs. For a stateless
+				// codec the last entry must still arrive as a JSON message.
+				const count = kind === 'stateful' ? 4 : 3;
+				expect(peer.binary.map(f => f.schemaVersion)).toEqual(Array(count).fill(0));
+				expect(peer.binary.map(f => f.payload[0])).toEqual(Array(count).fill(7));
+				const json = peer.client.frames.flatMap(raw => {
+					try { return [JSON.parse(raw)]; } catch { return []; }
+				});
+				expect(json.filter(f => f.event === 'tick').map(f => f.data)).toEqual(kind === 'stateful' ? [] : [4]);
+			} finally {
+				peer.client.close();
+			}
+		});
 
 		it.each([false, true])('uses JSON for another capability on a promoted topic, batch %s', async batch => {
 			const topic = 'capability-' + batch;

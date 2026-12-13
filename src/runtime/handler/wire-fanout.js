@@ -1,5 +1,6 @@
 import { deliveryAuthorization, deliveryAuthorizationArmed } from './delivery-authorization.js';
 import { isUint8Array } from 'node:util/types';
+import { codecVersion } from './wire-envelope.js';
 import { isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils.js';
 
@@ -56,7 +57,7 @@ export function encodeStatelessWirePayload(wire, event, data) {
 export function deliverStatelessWireFanout(wire, payload, io) {
 	/** @type {Map<number, Uint8Array>} */
 	const frames = new Map();
-	const version = io.version ?? wire.schemaVersion;
+	const version = io.version ?? codecVersion(wire);
 	const buildFrame = io.buildFrame || buildBinaryFrame;
 	const buildGenFrame = io.buildGenerationFrame || buildBinaryGenerationFrame;
 	const epoch = io.epoch != null && io.seq > 0 ? io.epoch : null;
@@ -141,7 +142,7 @@ export function deliverStatefulWireBatch(io) {
 	const epoch = io.epoch != null ? io.epoch : null;
 	const caps = io.ud?.[WS_CAPS];
 	const override = io.state.schemaVersion;
-	const schemaVersion = typeof override === 'number' ? override : io.wire.schemaVersion;
+	const schemaVersion = typeof override === 'number' ? override : codecVersion(io.wire);
 	const frameVersion = caps?.has(WIRE_NO_SEQ_CAP) ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion;
 	// Payloads arrive already read out of the caller's entries. When this
 	// subscriber is not excluded from any entry, pass the snapshotted array

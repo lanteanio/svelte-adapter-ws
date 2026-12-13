@@ -32,7 +32,7 @@ import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, processE
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
-import { binaryOnly, codecDeclinesWire, codecDeclinesWireBatch, lateWireEnvelope, wireEnvelope, wireFrame } from './runtime/handler/wire-envelope.js';
+import { binaryOnly, codecDeclinesWire, codecDeclinesWireBatch, codecVersion, lateWireEnvelope, wireEnvelope, wireFrame } from './runtime/handler/wire-envelope.js';
 import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from './runtime/replay-generation.js';
 import { buildBinaryGenerationFrame, isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, wireIdBatchFrame, BATCH_HOIST_CAP, HELLO_OK_CAP, helloOkFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './runtime/handler/relay-wire-encoding.js';
@@ -2702,7 +2702,7 @@ export async function createTestServer(input = {}) {
 				const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
 				const declined = wire?.state && codecDeclinesWire(wire, event, data, isRelay);
 				const capable = capCountsT.has(wire?.capability);
-				const version = prepared?.version ?? wire?.schemaVersion;
+				const version = prepared?.version ?? codecVersion(wire);
 				const encodes = wire && !wire.state && isWireVersion(version) && (capable || excludeWs !== null);
 				let payload = !encodes ? null : isRelay ? relayEncoding.stateless(wire, event, data, topic)
 					: prepared?.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
@@ -3056,7 +3056,7 @@ export async function createTestServer(input = {}) {
 					const prepared = new Array(count);
 					for (let i = 0; i < count; i++) {
 						const excluded = statelessExcludes[i] ?? opts?.excludeWs;
-						const version = wire?.schemaVersion;
+						const version = codecVersion(wire);
 						const encoded = wire != null && isWireVersion(version) && (capCountsT.has(wire.capability) || excluded != null);
 						const payload = encoded ? encodeStatelessWirePayload(wire, event, statelessDatas[i]) : undefined;
 						const skip = canSkip && encoded && binaryOnly(wire, payload, wire.shared && !excluded,
@@ -3318,7 +3318,7 @@ export async function createTestServer(input = {}) {
 				try { ud = ws.getUserData(); } catch { closedWsAbortsT++; return 2; }
 				const caps = ud[WS_CAPS];
 				let payload = null;
-				let schemaVersion = wire.schemaVersion;
+				let schemaVersion = codecVersion(wire);
 				// A poisoned capability is served exactly like a caps-less
 				// connection: the JSON envelope, never binary. Mirrors handler.js.
 				if (caps && caps.has(wire.capability) && !wireStatePoisonedT(ud, wire.capability)) {
@@ -3390,7 +3390,7 @@ export async function createTestServer(input = {}) {
 				const datas = new Array(count);
 				for (let i = 0; i < count; i++) datas[i] = entries[i].data;
 				const override = state.schemaVersion;
-				const version = typeof override === 'number' ? override : wire.schemaVersion;
+				const version = typeof override === 'number' ? override : codecVersion(wire);
 				if (!isWireVersion(version)) return sendJsonFromT(0, datas);
 				const schemaVersion = caps.has(WIRE_NO_SEQ_CAP) ? version | WIRE_FLAG_NO_SEQ : version;
 				const payload = wire.encode(event + '-batch', { updates: datas }, state);

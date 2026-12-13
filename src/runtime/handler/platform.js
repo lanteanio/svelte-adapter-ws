@@ -46,7 +46,7 @@ import { transportDrained } from './ws-drain-observer.js';
 import { requestSendFailureDetail } from '../utils/request-outcome.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
 import { validateMetricsRegistry } from '../utils/metrics.js';
-import { binaryOnly, codecDeclinesWire, codecDeclinesWireBatch, lateWireEnvelope, wireEnvelope, wireFrame } from './wire-envelope.js';
+import { binaryOnly, codecDeclinesWire, codecDeclinesWireBatch, codecVersion, lateWireEnvelope, wireEnvelope, wireFrame } from './wire-envelope.js';
 import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from '../replay-generation.js';
 import { isClosePending } from '../utils/close-frame.js';
 import { sendControl } from './control-egress.js';
@@ -764,7 +764,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	const prefix = envelopePrefix(topic, event);
 	const declined = wire?.state && codecDeclinesWire(wire, event, data, isRelay);
 	const capable = capCounts.has(wire?.capability);
-	const version = prepared?.version ?? wire?.schemaVersion;
+	const version = prepared?.version ?? codecVersion(wire);
 	const encodes = wire && !wire.state && isWireVersion(version) && (capable || excludeWs !== null);
 	let payload = !encodes ? null : isRelay ? relayEncoding.stateless(wire, event, data, topic)
 		: prepared?.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
@@ -1857,7 +1857,7 @@ export const platform = {
 			const caps = ud[WS_CAPS];
 			const compress = WS_COMPRESSION_ON && Boolean(options && options.compress === true);
 			let payload = null;
-			let schemaVersion = wire.schemaVersion;
+			let schemaVersion = codecVersion(wire);
 			// A poisoned capability is served exactly like a caps-less connection:
 			// the JSON envelope, never binary (see poisonWireState).
 			if (caps && caps.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) {
@@ -2021,7 +2021,7 @@ export const platform = {
 				const prepared = new Array(count);
 				for (let i = 0; i < count; i++) {
 					const excluded = excludes[i] ?? opts?.excludeWs;
-					const version = wire?.schemaVersion;
+					const version = codecVersion(wire);
 					const encoded = wire != null && isWireVersion(version) && (capCounts.has(wire.capability) || excluded != null);
 					const payload = encoded ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
 					const skip = canSkip && encoded && binaryOnly(wire, payload, wire.shared && !excluded,
@@ -2382,7 +2382,7 @@ export const platform = {
 			const datas = new Array(count);
 			for (let i = 0; i < count; i++) datas[i] = entries[i].data;
 			const override = state.schemaVersion;
-			const version = typeof override === 'number' ? override : wire.schemaVersion;
+			const version = typeof override === 'number' ? override : codecVersion(wire);
 			if (!isWireVersion(version)) return sendJsonFrom(0, datas);
 			const schemaVersion = caps.has(WIRE_NO_SEQ_CAP) ? version | WIRE_FLAG_NO_SEQ : version;
 			const payload = wire.encode(event + '-batch', { updates: datas }, state);

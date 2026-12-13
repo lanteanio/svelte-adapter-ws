@@ -1163,6 +1163,10 @@
 		"file": "src/runtime/handler/wire-fanout.js",
 		"adaptations": [
 			{
+				"lead": "import { isUint8Array } from 'node:util/types';",
+				"ours": "import { isUint8Array } from 'node:util/types';\nimport { codecVersion } from './wire-envelope.js';"
+			},
+			{
 				"lead": "import { deliveryAuthorization }",
 				"ours": "import { deliveryAuthorization, deliveryAuthorizationArmed }"
 			},
@@ -1180,7 +1184,7 @@
 			},
 			{
 				"lead": "const frames = new Map();",
-				"ours": "const frames = new Map();\n\tconst version = io.version ?? wire.schemaVersion;"
+				"ours": "const frames = new Map();\n\tconst version = io.version ?? codecVersion(wire);"
 			},
 			{
 				"lead": "buildGenFrame(wire.schemaVersion,",
@@ -1192,7 +1196,7 @@
 			},
 			{
 				"lead": "const schemaVersion = typeof io.state.schemaVersion === 'number'\n\t\t? io.state.schemaVersion\n\t\t: io.wire.schemaVersion;",
-				"ours": "const override = io.state.schemaVersion;\n\tconst schemaVersion = typeof override === 'number' ? override : io.wire.schemaVersion;"
+				"ours": "const override = io.state.schemaVersion;\n\tconst schemaVersion = typeof override === 'number' ? override : codecVersion(io.wire);"
 			},
 			{
 				"lead": "\tconst payload = io.wire.encode(io.event + '-batch', { updates }, io.state);\n",
