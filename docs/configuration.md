@@ -183,8 +183,9 @@ A return value of `2` means the message was dropped.
 Response streams normalize strings to UTF-8 and preserve the exact bytes of
 ArrayBuffers and typed-array/DataView slices. Invalid chunks fail the response
 and cancel the producer. A finite single-string body has the same dynamic
-compression eligibility as its byte equivalent; credentialed response compression
-remains disabled unless explicitly enabled.
+compression eligibility as its byte equivalent. Requests with credentials
+skip compression unless explicitly enabled. Responses with `Set-Cookie` or
+`Cache-Control: no-transform` always keep their original bytes.
 
 Deferred response streams flush their first ready bytes without waiting for
 later producer work. Ready finite bodies retain length framing and compression.

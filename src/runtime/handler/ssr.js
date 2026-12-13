@@ -12,7 +12,7 @@ import { canonicalizeAddress } from '../utils/address.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
-import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
+import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, streamOwnedBytes, PublicKeys } from './ssr-dedup.js';
 import { inOwnTurn, releaseTurnIfFull } from './http-helpers.js';
 import { httpReadHeld, markShortHttpStatus } from './read-turn.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
@@ -430,7 +430,7 @@ export function weakenStrongEtag(value) {
  */
 function compressWhole(response, body, acceptEncoding) {
 	if (!acceptEncoding || body.byteLength < COMPRESS_MIN_SIZE || body.byteLength > MAX_DYNAMIC_COMPRESS_BYTES ||
-		response.status === 206 || response.headers.has('content-encoding')) {
+		response.status === 206 || response.headers.has('content-encoding') || !responseMayBeCompressed(response.headers)) {
 		return { body, encoding: '' };
 	}
 	const ctRaw = response.headers.get('content-type') || '';

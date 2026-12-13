@@ -25,7 +25,7 @@ import { releaseHttpReadIfFull } from './read-turn.js';
 // Content-Disposition: attachment prompts a download dialog instead of
 // showing a blank or error page.
 const DOWNLOAD_EXTENSIONS = new Set([
-	'.zip', '.tar', '.tgz', '.bz2', '.xz', '.7z', '.rar',
+	'.zip', '.tar', '.tgz', '.gz', '.br', '.bz2', '.xz', '.7z', '.rar',
 	'.exe', '.msi', '.dmg', '.pkg', '.deb', '.rpm', '.apk', '.ipa',
 	'.iso', '.img', '.bin'
 ]);
@@ -330,7 +330,10 @@ function removeCleanAlias(name) {
  */
 function cacheCleanPath(name, entry, directory) {
 	removeCleanAlias(name);
+	// A literal file from the client directory owns its path in either indexing order.
+	if (staticCache.has(name) || staticCache.has(name + '/')) return;
 	staticCache.set(directory ? name + '/' : name, entry);
+	cleanAliases.set(name, { entry, directory });
 	if (directory) prerenderedDirStyle.add(name);
 
 	const composed = name.normalize('NFC');

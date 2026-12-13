@@ -11,11 +11,11 @@ const describeUWS = hasUWS ? describe : describe.skip;
 const composed = '\u00fcber';
 const decomposed = 'u\u0308ber';
 
-function request(port, target, method = 'GET') {
+function request(port, target, method = 'GET', host = '127.0.0.1') {
 	return new Promise((resolve, reject) => {
 		const chunks = [];
 		const socket = connect(port, '127.0.0.1', () => {
-			socket.write(method + ' ' + target + ' HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n');
+			socket.write(method + ' ' + target + ' HTTP/1.1\r\nHost: ' + host + '\r\nConnection: close\r\n\r\n');
 		});
 		socket.setTimeout(10000, () => { socket.destroy(); reject(new Error('HTTP response timed out')); });
 		socket.on('data', (chunk) => chunks.push(chunk));
@@ -63,14 +63,167 @@ describeUWS('encoded static and prerendered names on the built runtime', () => {
 		if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
 	});
 
+	it('serves a standalone compressed archive with an attachment name', async () => {
+		index('/archives', { 'release.tar.gz': 'archive bytes', 'notes.br': 'standalone bytes' });
+		for (const [file, body] of [['release.tar.gz', 'archive bytes'], ['notes.br', 'standalone bytes']]) {
+			const response = await request(server.port, '/archives/' + file);
+			expect(response.status).toBe(200);
+			expect(response.headers['content-disposition']).toContain(file);
+			expect(response.headers['content-encoding']).toBeUndefined();
+			expect(response.body).toBe(body);
+		}
+	});
+
+	it('decodes an ordinary file name once before choosing a literal percent spelling', async () => {
+		index('/quoted-assets', { 'price+tax.txt': 'plus', 'price%2Btax.txt': 'percent' });
+		for (const [target, body] of [['price%2Btax.txt', 'plus'], ['price%252Btax.txt', 'percent']]) {
+			const response = await request(server.port, '/quoted-assets/' + target);
+			expect(response.status).toBe(200);
+			expect(response.body).toBe(body);
+		}
+	});
+
+	it('serves literal bare-percent static and prerendered paths while refusing missing bad escapes', async () => {
+		const pngBody = 'bare-percent-png-bytes';
+		index('/bare-percent-assets', { '50%off.png': pngBody });
+		for (const method of ['GET', 'HEAD']) {
+			for (const target of ['/bare-percent-assets/50%off.png', '/bare-percent-assets/50%25off.png']) {
+				const response = await request(server.port, target, method);
+				expect(response.status, method + ' ' + target).toBe(200);
+				expect(response.body, method + ' ' + target).toBe(method === 'HEAD' ? '' : pngBody);
+				expect(response.headers['content-length'], method + ' ' + target).toBe(String(Buffer.byteLength(pngBody)));
+			}
+		}
+		expect((await request(server.port, '/bare-percent-assets/missing%zz.png')).status).toBe(400);
+
+		index('/bare-percent-pages', { '50%off.html': 'bare-percent-file-page', '50%off-dir/index.html': 'bare-percent-dir-page' });
+		prerendered.add('/bare-percent-pages/50%off');
+		prerendered.add('/bare-percent-pages/50%off-dir');
+		for (const target of ['/bare-percent-pages/50%off', '/bare-percent-pages/50%25off']) {
+			const response = await request(server.port, target);
+			expect(response.status, target).toBe(200);
+			expect(response.body, target).toBe('bare-percent-file-page');
+		}
+		const fileSlash = await request(server.port, '/bare-percent-pages/50%off/');
+		expect(fileSlash.status).toBe(308);
+		expect(fileSlash.headers.location).toBe('/bare-percent-pages/50%25off');
+
+		for (const target of ['/bare-percent-pages/50%off-dir/', '/bare-percent-pages/50%25off-dir/']) {
+			const response = await request(server.port, target);
+			expect(response.status, target).toBe(200);
+			expect(response.body, target).toBe('bare-percent-dir-page');
+		}
+		const dirBare = await request(server.port, '/bare-percent-pages/50%off-dir');
+		expect(dirBare.status).toBe(308);
+		expect(dirBare.headers.location).toBe('/bare-percent-pages/50%25off-dir/');
+		expect((await request(server.port, '/bare-percent-pages/missing%zz')).status).toBe(400);
+	});
+
+	it('preserves a literal file when a prerendered clean path has the same spelling', async () => {
+		for (const directory of [false, true]) {
+			for (const pageFirst of [true, false]) {
+				const prefix = '/literal-clean-' + Number(directory) + Number(pageFirst);
+				const file = { about: 'client file' };
+				const page = { [directory ? 'about/index.html' : 'about.html']: 'prerendered page' };
+				for (const files of pageFirst ? [page, file] : [file, page]) index(prefix, files);
+				prerendered.add(prefix + '/about');
+				const response = await request(server.port, prefix + '/about');
+				expect(response.status).toBe(200);
+				expect(response.body).toBe('client file');
+				expect(state.prerenderedDirStyle.has(prefix + '/about')).toBe(false);
+			}
+		}
+	});
+
+	it('decodes reserved characters inside a prerendered segment exactly once', async () => {
+		index('/quoted-prices', { 'price+tax.html': 'plus', 'price%2Btax.html': 'percent' });
+		for (const [encoded, stored, body] of [
+			['price%2Btax', 'price+tax', 'plus'], ['price%252Btax', 'price%2Btax', 'percent']
+		]) {
+			prerendered.add('/quoted-prices/' + stored);
+			const response = await request(server.port, '/quoted-prices/' + encoded);
+			expect(response.status).toBe(200);
+			expect(response.body).toBe(body);
+			const alternate = await request(server.port, '/quoted-prices/' + encoded + '/');
+			expect(alternate.status).toBe(308);
+			expect(alternate.headers.location).toBe('/quoted-prices/' + encodeURI(stored));
+		}
+	});
+
+	it('keeps an encoded slash in one prerendered path segment', async () => {
+		index('/prerender-segments', { 'a/b.html': 'nested prerender' });
+		prerendered.add('/prerender-segments/a/b');
+		expect((await request(server.port, '/prerender-segments/a/b')).body).toBe('nested prerender');
+		for (const separator of ['%2F', '%2f']) {
+			const response = await request(server.port, '/prerender-segments/a' + separator + 'b');
+			expect([400, 404]).toContain(response.status);
+			expect(response.body).not.toContain('nested prerender');
+		}
+	});
+
+	it('leaves host canonicalization off by default', async () => {
+		const response = await request(server.port, '/test.txt', 'GET', 'www.example.com');
+		expect(response.status).toBe(200);
+		expect(response.headers.location).toBeUndefined();
+		expect(response.body.length).toBeGreaterThan(0);
+	});
+
+	for (const method of ['GET', 'HEAD']) {
+		it('serves browser-encoded spaces and unreserved characters over ' + method, async () => {
+			const body = 'space-paren-hyphen-body';
+			index('/browser-names-' + method, { 'vtt_wct (34).png': body, 'a-b(c).txt': body, 'nested/file name.txt': body });
+			for (const name of ['vtt_wct%20(34).png', 'vtt_wct%20%2834%29.png', 'a%2Db%28c%29.txt', 'a%2db(c).txt', 'nested/file%20name.txt']) {
+				const target = '/browser-names-' + method + '/' + name + '?keep=%2F';
+				const response = await request(server.port, target, method);
+				expect(response.status, target).toBe(200);
+				expect(response.body, target).toBe(method === 'HEAD' ? '' : body);
+				expect(response.headers['content-length'], target).toBe(String(Buffer.byteLength(body)));
+			}
+		});
+	}
+
+	it('decodes an indexed name only once without traversing directories or matching encoded separators', async () => {
+		index('/browser-guards', { 'file name.txt': 'indexed-space-body', 'nested/secret.txt': 'indexed-nested-body' });
+		for (const target of [
+			'/browser-guards/file%2520name.txt',
+			'/browser-guards/nested%2Fsecret.txt',
+			'/browser-guards/nested%2fsecret.txt',
+			'/browser-guards/nested/../file%20name.txt',
+			'/browser-guards/nested/%2e%2e/file%20name.txt',
+			'/browser-guards/absent%20name.txt'
+		]) {
+			const response = await request(server.port, target);
+			expect([400, 404], target).toContain(response.status);
+			expect(response.body, target).not.toContain('indexed-space-body');
+			expect(response.body, target).not.toContain('indexed-nested-body');
+		}
+		for (const target of ['/browser-guards/file%name.txt', '/browser-guards/file%FFname.txt']) {
+			expect((await request(server.port, target)).status, target).toBe(400);
+		}
+	});
+
 	it.runIf(process.platform === 'win32')('serves indexed Unicode tilde names while refusing filesystem aliases', async () => {
 		const name = '\u00dcbersicht~v2.pdf';
-		index('/windows-index', { [name]: 'unicode-tilde-body', 'ascii~v2.txt': 'ascii-tilde-body', ['folder/' + name]: 'nested-body' });
+		const barePercentBody = 'bare-percent-tilde-body';
+		index('/windows-index', {
+			[name]: 'unicode-tilde-body',
+			'ascii~v2.txt': 'ascii-tilde-body',
+			'50%off~v2.txt': barePercentBody,
+			['folder/' + name]: 'nested-body'
+		});
 		const canonical = '/windows-index/' + encodeURIComponent(name);
 		for (const target of [canonical, canonical.replace('~', '%7E'), '/windows-index/ascii~v2.txt', '/windows-index/ascii%7Ev2.txt']) {
 			const response = await request(server.port, target);
 			expect(response.status, target).toBe(200);
 			expect(response.body, target).toBe(target.includes('ascii') ? 'ascii-tilde-body' : 'unicode-tilde-body');
+		}
+		for (const method of ['GET', 'HEAD']) {
+			for (const target of ['/windows-index/50%off~v2.txt', '/windows-index/50%25off~v2.txt']) {
+				const response = await request(server.port, target, method);
+				expect(response.status, method + ' ' + target).toBe(200);
+				expect(response.body, method + ' ' + target).toBe(method === 'HEAD' ? '' : barePercentBody);
+				expect(response.headers['content-length'], method + ' ' + target).toBe(String(Buffer.byteLength(barePercentBody)));
+			}
 		}
 		const head = await request(server.port, canonical, 'HEAD');
 		expect(head.status).toBe(200);
@@ -80,11 +233,14 @@ describeUWS('encoded static and prerendered names on the built runtime', () => {
 			'/windows-index/' + name,
 			'/windows-index/LONGFI~1.PDF',
 			'/windows-index/LONGFI%7E1.PDF',
+			'/windows-index/50%off~v2.txt:private',
+			'/windows-index/missing%zz~v2.txt',
 			canonical + ':private',
 			canonical + '%3Aprivate',
 			'/windows-index/folder%2F' + encodeURIComponent(name)
 		]) expect((await request(server.port, target)).status, target).toBe(400);
 		expect((await request(server.port, canonical, 'POST')).status).toBe(400);
+		expect((await request(server.port, '/windows-index/50%off~v2.txt', 'POST')).status).toBe(400);
 	});
 
 	for (const directory of [false, true]) {

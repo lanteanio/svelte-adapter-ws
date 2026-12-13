@@ -51,6 +51,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Dynamic responses with `Set-Cookie` or `Cache-Control: no-transform`
+  keep their original content and validators. A literal client file takes
+  precedence over a prerendered page at the same path. Standalone `.gz`
+  and `.br` downloads include the original filename.
+
 - While a socket is backpressured, `sendCoalesced` keeps the newest value for
   each key without serializing every overwrite. A serializer that continually
   replaces its own key is dropped and reported after eight replacements.
