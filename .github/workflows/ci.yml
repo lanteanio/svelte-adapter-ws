@@ -27,6 +27,14 @@ jobs:
           repository: lanteanio/svelte-adapter-uws
           path: uws-oracle
           fetch-depth: 0
+      # The packed metrics example runs against the Prometheus entry from
+      # svelte-adapter-uws-extensions@0.6.0-next.66, without its native peer.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: lanteanio/svelte-adapter-uws-extensions
+          ref: 96ba5b9c4ac340c5d25d433d0d3b7591683c9443
+          path: extensions-oracle
+          sparse-checkout: src
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: ${{ matrix.node }}
@@ -50,6 +58,7 @@ jobs:
         run: npm test
         env:
           UWS_SRC: ${{ github.workspace }}/uws-oracle
+          UWS_EXTENSIONS_SRC: ${{ github.workspace }}/extensions-oracle
 
   peers:
     name: Consumer app (${{ matrix.profile }}, Node ${{ matrix.node }})

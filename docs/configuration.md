@@ -201,6 +201,8 @@ specific routes. For example, cap form submissions at 16 KiB on
 `/app/forms` and its descendants.
 
 ```js
+import adapter from 'svelte-adapter-ws';
+
 adapter({
   bodyLimits: [
     { path: '/app/forms', prefix: true, methods: ['POST', 'PUT'], bytes: 16384 }
@@ -280,6 +282,8 @@ your own routing.
 Configure the prefix with `websocket.adminPath`:
 
 ```js
+import adapter from 'svelte-adapter-ws';
+
 // vite.config.ts - inside sveltekit({ adapter: ... })
 adapter({
   websocket: {

@@ -18,7 +18,9 @@ export const metrics = createMetrics();
 In the adapter options, with [the Vite plugin](../README.md#configure-vite) installed, point to this file.
 
 ```js
-adapter({ websocket: { metrics: './src/lib/server/metrics.js' } })
+import adapter from 'svelte-adapter-ws';
+
+adapter({ websocket: { metrics: './src/lib/server/metrics.js' } });
 ```
 
 If your application already owns a shared registry, leave `websocket.metrics`
@@ -46,10 +48,14 @@ The adapter serves no scrape route of its own - write an ordinary one:
 
 ```js
 // src/routes/metrics/+server.js
-export const GET = ({ platform }) =>
-	new Response(platform.metrics.serialize(), {
+/** @param {{ platform: import('svelte-adapter-ws').Platform }} event */
+export function GET({ platform }) {
+	const registry = platform.metrics;
+	if (!registry?.serialize) return new Response('Metrics unavailable', { status: 503 });
+	return new Response(registry.serialize(), {
 		headers: { 'content-type': 'text/plain; version=0.0.4' }
 	});
+}
 ```
 
 The registry contract is four methods, two of them optional:

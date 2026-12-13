@@ -70,11 +70,16 @@ against the contract exported by the copy that serves it.
 ```js
 import { assertPlatformContract } from 'svelte-adapter-ws/platform-contract';
 
+/**
+ * @param {object} source
+ * @param {import('svelte-adapter-ws/platform-contract').PlatformContract} contract
+ * @param {'worker' | 'connection'} context
+ */
 export function forwardPlatform(source, contract, context) {
 	assertPlatformContract(source, contract, { context });
 	const forwarded = {};
 	for (const [name, requirement] of Object.entries(contract.members)) {
-		if (context === 'worker' && requirement.context === 'connection') continue;
+		if (!requirement || (context === 'worker' && requirement.context === 'connection')) continue;
 		Object.defineProperty(forwarded, name, {
 			enumerable: true,
 			get() {

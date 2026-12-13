@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import { compile } from 'svelte/compiler';
@@ -11,6 +11,7 @@ import { runNpm } from './helpers/run-npm.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const markdown = new MarkdownIt();
+const extensions = 'svelte-adapter-uws-extensions';
 const links = [];
 let consumer;
 let installed;
@@ -22,12 +23,23 @@ beforeAll(() => {
 	installed = join(consumer, 'node_modules', 'svelte-adapter-ws');
 	mkdirSync(installed, { recursive: true });
 	for (const entry of readdirSync(join(root, 'node_modules'), { withFileTypes: true })) {
-		if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'svelte-adapter-ws') continue;
+		if ((!entry.isDirectory() && !entry.isSymbolicLink()) || entry.name.startsWith('.') ||
+			entry.name === 'svelte-adapter-ws' || entry.name === extensions) continue;
 		const target = join(consumer, 'node_modules', entry.name);
 		symlinkSync(join(root, 'node_modules', entry.name), target, 'junction');
 		links.push(target);
 	}
-	writeFileSync(join(consumer, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+	// The metrics guide uses the published Prometheus entry from the
+	// extensions package. Copy just its runtime and metadata so #adapter
+	// resolves against the isolated WS package, even from a linked checkout.
+	const source = process.env.UWS_EXTENSIONS_SRC ||
+		resolve(process.env.UWS_SRC || join(root, '..', 'svelte-adapter-uws'), '..', extensions);
+	const target = join(consumer, 'node_modules', extensions);
+	mkdirSync(target);
+	for (const name of ['package.json', 'src']) cpSync(join(source, name), join(target, name), { recursive: true });
+	writeFileSync(join(consumer, 'package.json'), JSON.stringify({
+		private: true, type: 'module', imports: { '#lib/*': './src/lib/*' }
+	}));
 	const [packed] = JSON.parse(runNpm(['pack', '--json', '--pack-destination', consumer], {
 		cwd: root, encoding: 'utf8', timeout: 120000
 	}));
@@ -49,7 +61,7 @@ function withHookTypes(source) {
 		if (!ts.isFunctionDeclaration(node) || !node.name ||
 			!node.modifiers?.some(m => m.kind === ts.SyntaxKind.ExportKeyword)) continue;
 		const name = node.name.text;
-		if (!['upgrade', 'open', 'message'].includes(name)) continue;
+		if (!['upgrade', 'open', 'message', 'init'].includes(name)) continue;
 		const at = node.getStart(file);
 		const type = `NonNullable<import('svelte-adapter-ws').WebSocketHandler<any>['${name}']>`;
 		source = source.slice(0, at) + `/** @type {${type}} */ ` + source.slice(at);
@@ -102,11 +114,12 @@ it('exposes the adapter factory and the public hook and commit types from the pa
 	`], { cwd: consumer, stdio: 'pipe' });
 });
 
-it.each(['README.md', 'docs/coalesced-delivery.md', 'docs/smooth-authority.md'])(
-	'compiles the examples in %s and executes modules against the packed adapter',
-	(document) => {
-		const files = [];
-		const modules = [];
+it('compiles README and guide examples and executes modules against the packed adapter', () => {
+	const files = [];
+	const modules = [];
+	const guides = readdirSync(join(installed, 'docs'), { recursive: true })
+		.filter(file => file.endsWith('.md')).map(file => 'docs/' + file.replaceAll('\\', '/'));
+	for (const document of ['README.md', ...guides]) {
 		const source = readFileSync(join(installed, document), 'utf8');
 		for (const token of markdown.parse(source, {})) {
 			if (token.type !== 'fence') continue;
@@ -124,7 +137,15 @@ it.each(['README.md', 'docs/coalesced-delivery.md', 'docs/smooth-authority.md'])
 					if (script) add('-' + part + '.ts', token.content.slice(script.start, script.end));
 				}
 			} else if (['js', 'javascript', 'mjs'].includes(language)) {
-				add('.mjs', withHookTypes(token.content));
+				const js = withHookTypes(token.content);
+				add('.mjs', js);
+				// Wire the example registry into the application just as the Kit 3
+				// imports map does, so the hook resolves the documented module.
+				if (/\bexport\s+(?:const|let|var)\s+metrics\b/.test(js)) {
+					const lib = join(consumer, 'src/lib/server');
+					mkdirSync(lib, { recursive: true });
+					writeFileSync(join(lib, 'metrics.js'), js);
+				}
 				modules.push('./' + name + '.mjs');
 			} else if (['ts', 'typescript'].includes(language)) {
 				add('.ts', token.content);
@@ -133,34 +154,35 @@ it.each(['README.md', 'docs/coalesced-delivery.md', 'docs/smooth-authority.md'])
 				modules.push('./' + name + '.mjs');
 			}
 		}
+	}
 
-		// The Smooth tick runs inside a room owned by the application.
-		const room = document === 'docs/smooth-authority.md';
-		if (room) {
-			const context = join(consumer, 'room.d.ts');
-			writeFileSync(context, `
-				declare const room: string;
-				declare const apply: import('svelte-adapter-ws/plugins/smooth').SmoothApply;
-				declare const platform: import('svelte-adapter-ws').Platform;
-			`);
-			files.push(context);
+	// The Smooth tick runs inside a room owned by the application.
+	const context = join(consumer, 'room.d.ts');
+	writeFileSync(context, `
+		declare const room: string;
+		declare const apply: import('svelte-adapter-ws/plugins/smooth').SmoothApply;
+		declare const platform: import('svelte-adapter-ws').Platform;
+	`);
+	files.push(context);
+	const host = ts.createCompilerHost(compilerOptions);
+	const program = ts.createProgram(files, compilerOptions, host);
+	const diagnostics = ts.getPreEmitDiagnostics(program);
+	expect(diagnostics.map(d => ts.formatDiagnostic(d, host))).toEqual([]);
+
+	const setup = `
+		import { createTestServer } from 'svelte-adapter-ws/testing';
+		import { connect } from 'svelte-adapter-ws/client';
+		const server = await createTestServer();
+		Object.assign(globalThis, { room: 'demo', apply: state => state, platform: server.platform });
+	`;
+	execFileSync(process.execPath, ['--input-type=module', '-e', setup + `
+		try {
+			for (const file of process.argv.slice(1)) await import(file);
+		} finally {
+			// The URL-provider example starts the shared client. End its retry
+			// timer before closing the temporary application.
+			connect().close();
+			await server.close();
 		}
-		const host = ts.createCompilerHost(compilerOptions);
-		const program = ts.createProgram(files, compilerOptions, host);
-		const diagnostics = ts.getPreEmitDiagnostics(program);
-		expect(diagnostics.map(d => ts.formatDiagnostic(d, host))).toEqual([]);
-
-		const setup = room ? `
-			import { createTestServer } from 'svelte-adapter-ws/testing';
-			const server = await createTestServer();
-			Object.assign(globalThis, { room: 'demo', apply: state => state, platform: server.platform });
-		` : 'const server = null;';
-		execFileSync(process.execPath, ['--input-type=module', '-e', setup + `
-			try {
-				for (const file of process.argv.slice(1)) await import(file);
-			} finally {
-				await server?.close();
-			}
-		`, ...modules], { cwd: consumer, timeout: 120000, stdio: 'pipe' });
-	}, 180000
-);
+	`, ...modules], { cwd: consumer, timeout: 120000, stdio: 'pipe' });
+}, 180000);

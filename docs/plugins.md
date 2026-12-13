@@ -105,7 +105,10 @@ permissions can change after a connection subscribes:
 ```js
 export function init({ platform }) {
 	platform.authorizeDelivery((ws, delivery) => {
-		const { session } = ws.getUserData();
+		// The upgrade hook attaches the application's session.
+		const { session } = /** @type {{ session: {
+			canReceive(topic: string | null, event: string | null): boolean
+		} }} */ (ws.getUserData());
 		return session.canReceive(delivery.topic, delivery.event);
 	});
 }
@@ -165,6 +168,8 @@ positions only, and keeps the user metadata each cursor is shown with until
 removal, a new snapshot or expiry of the server's membership confirmation:
 
 ```js
+import { cursor } from "svelte-adapter-ws/plugins/cursor/client";
+
 const positions = cursor("canvas", { maxAge: 30_000 });
 ```
 

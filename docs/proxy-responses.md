@@ -5,6 +5,7 @@ Node's built-in `fetch()` decodes gzip, deflate and Brotli response bodies while
 Set `REPORT_ORIGIN` to the trusted upstream origin, then use this endpoint as `src/routes/report/+server.js`. The upstream report in this example uses only identity, gzip, deflate or Brotli encoding. The client cannot choose the upstream destination.
 
 ```js
+/** @param {{ request: Request }} event */
 export async function GET({ request }) {
 	const upstream = await fetch(new URL('/report', process.env.REPORT_ORIGIN), {
 		signal: request.signal
