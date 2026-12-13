@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Forwarded ports with leading zeros are read as decimal. List allowed
+  origins in browser form, with a lowercase scheme and host, no default
+  port and no trailing slash. The Vite authentication endpoint checks
+  origins even with `devSkipOriginCheck`. For an HTTPS development tunnel,
+  add the public origin to `allowedOrigins`.
+
 - The default outbound URL policy rejects more local and platform addresses
   and URLs with embedded credentials. Use `createPinnedLookup` for checked DNS
   results and `validateRedirectHop` before following redirects. See
