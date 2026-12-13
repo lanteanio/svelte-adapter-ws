@@ -5,8 +5,7 @@ import { ADAPTER_ERROR_IDS, ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-
 import { DIAGNOSTIC_PREFIX } from '../src/runtime/diagnostic-format.js';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-// The emitted-event inventory is derived from the runtime source at generation
-// time, so a new diagnostic emission makes --check fail until --write reruns.
+// Scan emissions independently of the published reference.
 // The registry module is excluded from the scan: its event fields declare the
 // index itself, and counting them as emissions would make the ghost-entry
 // validation below vacuous.
@@ -173,7 +172,7 @@ export function findUnindexedFailures(scan = scanEmittedEvents(), entries = ADAP
 	return unindexed.map((record) => record.event + ' (severity ' +
 		(record.severities.join('/') || 'not a literal') + ', emitted by ' + record.sources.join(', ') +
 		') is a failure with no entry in ADAPTER_ERROR_REGISTRY; add one with cause, consequence,' +
-		' automatic recovery, and next action, then rerun --write');
+		' automatic recovery, and next action and document it in docs/errors.md');
 }
 
 export function validateErrorRegistry(entries) {
@@ -197,8 +196,7 @@ export function validateErrorRegistry(entries) {
 		if (entry.help !== 'docs/errors.md#' + entry.anchor) errors.push(label + ': help route does not match anchor');
 		// `link` is displayed by the runtime itself (the See: suffix on adapter
 		// error messages), so its characters are load-bearing operator output:
-		// only the registered shortlink domain is acceptable, and the value is
-		// rendered into this generated document so any change is reviewed there.
+		// only the registered shortlink domain is acceptable.
 		if (entry.link !== undefined && entry.link !== null &&
 			(typeof entry.link !== 'string' || !/^https:\/\/svti\.me\/[a-z0-9-]+$/.test(entry.link))) {
 			errors.push(label + ': link must be an https://svti.me/<slug> shortlink');

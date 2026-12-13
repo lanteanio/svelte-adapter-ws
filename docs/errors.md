@@ -1,19 +1,9 @@
 # Adapter error reference
 
-Search this page with the exact stable ID, code, event, or beginning of the
-message you saw. Every operator-facing failure the runtime can emit is indexed
-here with its cause, what it means for traffic, whether anything recovers on its
-own, and what to do next: 53 entries carrying a stable ID and operator
-guidance, plus 39 indexing consequential plain console lines that never enter
-the diagnostic pipeline - each of those is printed through the registry and
-carries its stable ID tag, so the emitted text cannot drift from the prefix
-indexed here.
-
-Generated from `src/runtime/error-registry.js` by
-`node scripts/render-error-docs.js`; edit the registry, not this file.
-
-This is the adapter-owned part of the ecosystem index. The sibling packages
-generate and ship their own runtime-owned references on the same release channel:
+Search for the stable ID, code, event name or beginning of the message you
+saw. Each entry explains the cause, how it affects traffic, what recovers
+automatically and what you can do next. For messages from other packages,
+see their error references.
 
 - [svelte-realtime errors](https://github.com/lanteanio/svelte-realtime/blob/dev/docs/errors.md)
 - [svelte-adapter-uws-extensions errors](https://github.com/lanteanio/svelte-adapter-uws-extensions/blob/dev/docs/errors.md)
@@ -115,12 +105,9 @@ generate and ship their own runtime-owned references on the same release channel
 
 ## Emitted diagnostic event coverage
 
-This inventory is derived at generation time by scanning `src/runtime/`,
-`src/observability.js`, `src/vite.js`, and `src/testing.js` for emitted diagnostic events; the runtime emits 56 distinct events.
-The 53 indexed above carry stable IDs and full operator guidance; the remaining 3
-are informational. That split is enforced by severity rather than by a list: an emitted event
-is exempt from the indexed reference only while every severity it is emitted at is
-informational, so promoting one to a warning or an error fails generation until it is indexed.
+You can also look up a diagnostic event by the name your sink reports.
+Console messages appear in a separate list under the text printed on the
+line. Every warning and error has a stable ID.
 
 Indexed events:
 
@@ -223,9 +210,8 @@ the stable ID tag on the line):
 
 ### Informational events
 
-These carry no stable ID and no recovery guidance because they report normal operation
-rather than a failure. Each is emitted on the shared diagnostic line format, so its
-searchable log prefix is:
+The examples below report normal operation. You can find similar events
+using the shared log prefix.
 
 `[lantean/diagnostic source=svelte-adapter-ws component=<component> event=<event> severity=<severity>] <message>`
 

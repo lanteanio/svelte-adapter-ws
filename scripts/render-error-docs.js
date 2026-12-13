@@ -1,199 +1,144 @@
-// Renders docs/errors.md from the error registry, so every `help:` link in
-// src/runtime/error-registry.js resolves to a real section. The registry is
-// the single source of truth; edit it and re-run this script:
-//
-//   node scripts/render-error-docs.js
-//
-// The page opens with the two indexes an operator reads it for: a row per id
-// carrying the code or event and the searchable start of the line, and a list
-// keyed the other way round - by the event name a sink reports, or by the
-// printed prefix for the lines that never enter the diagnostic pipeline. Both
-// are derived from the registry, so an entry cannot appear in one and be
-// missing from the other.
-
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import path from 'node:path';
+// Check the facts operators search for in docs/errors.md. The explanations,
+// headings and order of entries can change independently of the runtime.
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import MarkdownIt from 'markdown-it';
 import { ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
-import { createRequire } from 'node:module';
-import { DIAGNOSTIC_PREFIX } from '../src/runtime/diagnostic-format.js';
 import { scanEmittedEvents, findGhostRegistryEntries, findUnindexedFailures, validateErrorRegistry } from './error-event-coverage.js';
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const markdown = new MarkdownIt();
+const spans = (children) => children.filter(child => child.type === 'code_inline').map(child => child.content);
+const links = (children) => children.filter(child => child.type === 'link_open').map(child => child.attrGet('href'));
+const text = (children) => children.map(child => child.content).join('');
 
-/** A table cell: a pipe would end the column and a newline the row. */
-function cell(value) {
-	return String(value).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
-}
-
-// Where each sibling package keeps its own error reference. This page is the
-// adapter-owned part of one ecosystem index, and a reader who arrived at it
-// holding a line from the client or the extensions package needs to be told
-// where that package's reference lives rather than concluding the line is
-// undocumented.
-const SIBLING_ERROR_DOCUMENTS = Object.freeze([
-	Object.freeze({ repo: 'svelte-realtime', label: 'svelte-realtime errors', documentPath: 'docs/errors.md' }),
-	Object.freeze({ repo: 'svelte-adapter-uws-extensions', label: 'svelte-adapter-uws-extensions errors', documentPath: 'docs/errors.md' })
-]);
-
-// A prerelease links the siblings' dev branch, a release their main: the
-// reference a reader wants is the one that shipped beside the version they
-// are running.
-const packageVersion = createRequire(import.meta.url)('../package.json').version;
-const siblingRef = String(packageVersion).includes('-') ? 'dev' : 'main';
-
-// Console entries index plain console lines rather than diagnostic events:
-// their event fields are registry keys that never appear in a log, so listing
-// them beside the emitted events would overstate what the pipeline carries.
-const consoleEntries = ADAPTER_ERROR_REGISTRY.filter((entry) => entry.emission === 'console');
-const diagnosticEntries = ADAPTER_ERROR_REGISTRY.filter((entry) => entry.emission !== 'console');
-
-const scan = scanEmittedEvents();
-const errors = [...validateErrorRegistry(ADAPTER_ERROR_REGISTRY), ...findGhostRegistryEntries(ADAPTER_ERROR_REGISTRY, scan), ...findUnindexedFailures(scan)];
-if (errors.length) throw new Error(errors.join('\n'));
-const indexedEvents = new Set(ADAPTER_ERROR_REGISTRY.map((entry) => entry.event));
-const unindexed = scan.events.filter((record) => !indexedEvents.has(record.event));
-const scannedNames = new Set(scan.events.map((record) => record.event));
-const emittedCount = scan.events.length + diagnosticEntries.filter((entry) => !scannedNames.has(entry.event)).length;
-
-const lines = [
-	'# Adapter error reference',
-	'',
-	'Search this page with the exact stable ID, code, event, or beginning of the',
-	'message you saw. Every operator-facing failure the runtime can emit is indexed',
-	'here with its cause, what it means for traffic, whether anything recovers on its',
-	'own, and what to do next: ' + diagnosticEntries.length + ' entries carrying a stable ID and operator',
-	'guidance, plus ' + consoleEntries.length + ' indexing consequential plain console lines that never enter',
-	'the diagnostic pipeline - each of those is printed through the registry and',
-	'carries its stable ID tag, so the emitted text cannot drift from the prefix',
-	'indexed here.',
-	'',
-	'Generated from `src/runtime/error-registry.js` by',
-	'`node scripts/render-error-docs.js`; edit the registry, not this file.',
-	'',
-	'This is the adapter-owned part of the ecosystem index. The sibling packages',
-	'generate and ship their own runtime-owned references on the same release channel:',
-	''
-];
-
-for (const sibling of SIBLING_ERROR_DOCUMENTS) {
-	lines.push('- [' + sibling.label + '](https://github.com/lanteanio/' + sibling.repo + '/blob/' + siblingRef + '/' + sibling.documentPath + ')');
-}
-
-lines.push(
-	'',
-	'| Stable ID | Code or event | Searchable message prefix |',
-	'|---|---|---|'
-);
-
-/**
- * An inline code span that renders `value` exactly: the fence is one backtick
- * longer than the longest run inside it, and a value that starts or ends with a
- * backtick, or starts and ends with a space, is padded with one space each
- * side - the one case CommonMark strips a space, which it then strips again.
- * @param {string} value
- */
-function codeSpan(value) {
-	const text = String(value);
-	let longest = 0;
-	for (const run of text.match(/`+/g) || []) longest = Math.max(longest, run.length);
-	const fence = '`'.repeat(longest + 1);
-	const pad = /^`|`$/.test(text) || (/^ /.test(text) && / $/.test(text)) ? ' ' : '';
-	return fence + pad + text + pad + fence;
-}
-
-for (const entry of ADAPTER_ERROR_REGISTRY) {
-	lines.push(
-		'| [' + entry.id + '](#' + entry.anchor + ') | `' + cell(entry.code || entry.event) +
-		'` | ' + codeSpan(cell(entry.messagePrefix)) + ' |'
-	);
-}
-
-lines.push(
-	'',
-	'## Emitted diagnostic event coverage',
-	'',
-	'This inventory is derived at generation time by scanning `src/runtime/`,',
-	'`src/observability.js`, `src/vite.js`, and `src/testing.js` for emitted diagnostic events; the runtime emits ' + emittedCount + ' distinct events.',
-	'The ' + diagnosticEntries.length + ' indexed above carry stable IDs and full operator guidance; the remaining ' + unindexed.length,
-	'are informational. That split is enforced by severity rather than by a list: an emitted event',
-	'is exempt from the indexed reference only while every severity it is emitted at is',
-	'informational, so promoting one to a warning or an error fails generation until it is indexed.',
-	'',
-
-	'Indexed events:',
-	''
-);
-for (const entry of diagnosticEntries) {
-	lines.push('- `' + entry.event + '` - [' + entry.id + '](#' + entry.anchor + ')');
-}
-lines.push(
-	'',
-	'Indexed console lines (no diagnostic event; the searchable key is the printed prefix and',
-	'the stable ID tag on the line):',
-	''
-);
-for (const entry of consoleEntries) {
-	lines.push('- ' + codeSpan(cell(entry.messagePrefix)) + ' - [' + entry.id + '](#' + entry.anchor + ')');
-}
-lines.push(
-	'',
-	'### Informational events',
-	'',
-	'These carry no stable ID and no recovery guidance because they report normal operation',
-	'rather than a failure. Each is emitted on the shared diagnostic line format, so its',
-	'searchable log prefix is:',
-	'',
-	'`[' + DIAGNOSTIC_PREFIX + ' source=svelte-adapter-ws component=<component> event=<event> severity=<severity>] <message>`',
-	'',
-	'| Event | Component | Severity | Emitting sources |',
-	'|---|---|---|---|'
-);
-for (const record of unindexed) {
-	lines.push(
-		'| `' + record.event + '` | ' +
-		(record.components.length ? record.components.map((component) => '`' + component + '`').join(', ') : 'varies by call site') + ' | ' +
-		(record.severities.length ? record.severities.join(', ') : 'varies by call site') + ' | ' +
-		record.sources.map((source) => '[' + source + '](../' + source + ')').join(', ') + ' |'
-	);
-}
-lines.push('');
-
-for (const entry of ADAPTER_ERROR_REGISTRY) {
-	lines.push(
-		'',
-		'<a id="' + entry.anchor + '"></a>',
-		'## `' + entry.id + '`',
-		'',
-		'- **Code/event:** `' + (entry.code || entry.event) + '`',
-		'- **Message prefix:** ' + codeSpan(entry.messagePrefix),
-		'- **Cause:** ' + entry.cause,
-		'- **Consequence:** ' + entry.consequence,
-		'- **Automatic recovery:** ' + entry.automaticRecovery,
-		'- **Next action:** ' + entry.nextAction,
-		...(entry.link ? ['- **Operator shortlink:** `' + entry.link + '`'] : []),
-		'- **Runtime help:** `' + entry.help + '`',
-		'- **Runtime sources:** ' + entry.sources.map((source) =>
-			'[' + source + '](../' + source.replace(/\\/g, '/') + ')'
-		).join(', ')
-	);
-}
-
-const outPath = path.join(repoRoot, 'docs', 'errors.md');
-const rendered = lines.join('\n') + '\n';
-
-// --check verifies instead of writing. Without it a CI step spelled
-// `render-error-docs.js --check` regenerates the file and reports success, so
-// a stale reference passes the very gate meant to catch it. An unknown flag
-// that silently does the destructive thing is worse than no flag at all.
-if (process.argv.includes('--check')) {
-	const current = existsSync(outPath) ? readFileSync(outPath, 'utf8').split('\r\n').join('\n') : null;
-	if (current !== rendered) {
-		console.error('docs/errors.md is out of date; run: node scripts/render-error-docs.js');
-		process.exit(1);
+// Read rendered cells, including prefixes that contain pipes or backticks.
+// Each reverse lookup belongs to one list, keyed by event or console prefix.
+function readIndex(index, errors) {
+	const rows = new Map();
+	const lookups = new Map();
+	const destinations = new Set();
+	let row;
+	let list;
+	for (const token of markdown.parse(index, {})) {
+		if (token.type === 'tr_open') row = [];
+		if (token.type === 'th_open') row = undefined;
+		if (token.type === 'tr_close') {
+			if (row?.length) {
+				const key = text(row[0]);
+				if (rows.has(key)) errors.push('Duplicate index row: ' + key);
+				rows.set(key, row);
+			}
+			row = undefined;
+		}
+		if (token.type === 'bullet_list_open') list = new Set();
+		if (token.type === 'bullet_list_close') list = undefined;
+		if (token.type !== 'inline') continue;
+		const children = token.children;
+		for (const link of links(children)) destinations.add(link);
+		if (row) row.push(children);
+		if (!list) continue;
+		const anchor = links(children).find(link => link.startsWith('#adapter-err-'));
+		if (!anchor) continue;
+		if (lookups.has(anchor)) errors.push('Duplicate reverse lookup: ' + anchor);
+		lookups.set(anchor, { children, list });
 	}
-	console.log('docs/errors.md is current (' + ADAPTER_ERROR_REGISTRY.length + ' entries).');
-} else {
-	writeFileSync(outPath, rendered);
-	console.log('docs/errors.md rendered (' + ADAPTER_ERROR_REGISTRY.length + ' entries).');
+	return { rows, lookups, destinations };
+}
+
+export function validateErrorReference(document, entries = ADAPTER_ERROR_REGISTRY, scan = scanEmittedEvents()) {
+	const errors = [
+		...validateErrorRegistry(entries),
+		...findGhostRegistryEntries(entries, scan),
+		...findUnindexedFailures(scan, entries)
+	];
+	const [index, ...parts] = document.split(/<a id="(adapter-err-[^"]+)"><\/a>/);
+	const sections = new Map();
+	for (let i = 0; i < parts.length; i += 2) {
+		if (sections.has(parts[i])) errors.push('Duplicate help anchor: ' + parts[i]);
+		sections.set(parts[i], parts[i + 1]);
+	}
+
+	const { rows, lookups, destinations } = readIndex(index, errors);
+	for (const entry of entries) {
+		const anchor = '#' + entry.anchor;
+		const code = entry.code || entry.event;
+		const [key = [], event = [], prefix = []] = rows.get(entry.id) ?? [];
+		if (!links(key).includes(anchor) || text(event) !== code || !spans(event).includes(code) ||
+			text(prefix) !== entry.messagePrefix || !spans(prefix).includes(entry.messagePrefix)) {
+			errors.push(entry.id + ': missing or incorrect index link, code or message prefix');
+		}
+		rows.delete(entry.id);
+		const lookup = lookups.get(anchor);
+		const consoleLine = entry.emission === 'console';
+		const search = consoleLine ? entry.messagePrefix : entry.event;
+		if (!lookup || !text(lookup.children).includes(entry.id) || !spans(lookup.children).includes(search)) {
+			errors.push(entry.id + ': missing event or console prefix in reverse lookup');
+		} else {
+			lookup.list.add(consoleLine);
+			if (lookup.list.size > 1) errors.push(entry.id + ': console lines mixed with diagnostic events');
+		}
+		lookups.delete(anchor);
+
+		const section = sections.get(entry.anchor);
+		if (!section) {
+			errors.push(entry.id + ': missing help section');
+			continue;
+		}
+		sections.delete(entry.anchor);
+		const tokens = markdown.parse(section, {});
+		const children = tokens.flatMap(token => token.children || []);
+		const values = new Set(spans(children));
+		for (const value of [entry.id, code, entry.messagePrefix, entry.help, entry.link]) {
+			if (value && !values.has(value)) errors.push(entry.id + ': missing help value ' + value);
+		}
+		const sources = new Set(links(children));
+		for (const source of entry.sources) {
+			if (!sources.has('../' + source.replace(/\\/g, '/'))) errors.push(entry.id + ': missing source ' + source);
+		}
+
+		// In addition to code, prefix, help, sources and an optional shortlink,
+		// operators need a cause, consequence, recovery and next action.
+		const labels = new Set();
+		for (const token of tokens) {
+			if (token.type !== 'inline') continue;
+			const end = token.children.findIndex(child => child.type === 'strong_close');
+			if (end > 0 && text(token.children.slice(end + 1)).trim()) {
+				labels.add(text(token.children.slice(0, end)).trim().toLowerCase());
+			}
+		}
+		const metadata = [code, entry.messagePrefix, entry.help, entry.sources, entry.link].filter(Boolean);
+		if (labels.size < metadata.length + 4) errors.push(entry.id + ': incomplete operator guidance');
+	}
+	for (const key of sections.keys()) errors.push('Unregistered help section: ' + key);
+	for (const key of lookups.keys()) errors.push('Unregistered reverse lookup: ' + key);
+
+	// Informational rows are examples. Check those that appear without
+	// asking authors to maintain a full list of debug and trace messages.
+	const indexed = new Set(entries.map(entry => entry.event));
+	const informational = new Map(scan.events.filter(event => !indexed.has(event.event)).map(event => [event.event, event]));
+	for (const [name, [, components = [], levels = [], sources = []]] of rows) {
+		const record = informational.get(name);
+		if (!record || !record.components.every(value => spans(components).includes(value)) ||
+			!record.severities.every(value => text(levels).split(/,\s*/).includes(value)) ||
+			!record.sources.every(source => links(sources).includes('../' + source))) {
+			errors.push(name + ': unknown or incorrect informational event');
+		}
+	}
+	for (const repo of ['svelte-realtime', 'svelte-adapter-uws-extensions']) {
+		if (!['dev', 'main'].some(ref => destinations.has('https://github.com/lanteanio/' + repo + '/blob/' + ref + '/docs/errors.md'))) {
+			errors.push('Missing error reference for ' + repo);
+		}
+	}
+	return errors;
+}
+
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)))) {
+	const document = readFileSync(new URL('../docs/errors.md', import.meta.url), 'utf8');
+	const errors = validateErrorReference(document);
+	if (errors.length) {
+		console.error(errors.join('\n'));
+		process.exitCode = 1;
+	} else {
+		console.log('Checked ' + ADAPTER_ERROR_REGISTRY.length + ' entries in docs/errors.md.');
+	}
 }

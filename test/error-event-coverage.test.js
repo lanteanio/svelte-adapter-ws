@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scanEmittedEvents, findUnindexedFailures, findGhostRegistryEntries } from '../scripts/error-event-coverage.js';
@@ -14,12 +13,17 @@ afterEach(() => {
 		expect(existsSync(directory)).toBe(false);
 	}
 });
-const generate = (directory = root, mode = '--check') => spawnSync(process.execPath, ['scripts/render-error-docs.js', mode], { cwd: directory, encoding: 'utf8' });
+const check = directory => spawnSync(process.execPath, ['scripts/render-error-docs.js', '--check'], { cwd: directory, encoding: 'utf8' });
+const references = [
+	'[Client](https://github.com/lanteanio/svelte-realtime/blob/dev/docs/errors.md)',
+	'[Extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions/blob/main/docs/errors.md)'
+].join('\n');
 
 // Mutations must never touch the production source tree: other test workers
 // enumerate it for reachability checks and real-runtime payload builds.
 function fixture(source, entries = []) {
-	const directory = mkdtempSync(join(tmpdir(), 'error-event-coverage-'));
+	// The isolated checker uses the repository's installed Markdown parser.
+	const directory = mkdtempSync(join(root, '.error-event-coverage-'));
 	fixtures.push(directory);
 	for (const file of [
 		'scripts/error-event-coverage.js',
@@ -32,7 +36,8 @@ function fixture(source, entries = []) {
 		copyFileSync(join(root, file), join(directory, file));
 	}
 	mkdirSync(join(directory, 'docs'));
-	writeFileSync(join(directory, 'package.json'), JSON.stringify({ type: 'module', version: JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version }));
+	writeFileSync(join(directory, 'package.json'), JSON.stringify({ type: 'module' }));
+	writeFileSync(join(directory, 'docs/errors.md'), references);
 	writeFileSync(join(directory, 'src/runtime/error-registry.js'),
 		'export const ADAPTER_ERROR_IDS = ' + JSON.stringify(Object.fromEntries(entries.map((entry) => [entry.id.replace('ADAPTER-ERR-', '').replaceAll('-', '_'), entry.id]))) + ';\n' +
 		'export const ADAPTER_ERROR_REGISTRY = ' + JSON.stringify(entries) + ';\n');
@@ -68,61 +73,58 @@ describe('isolated diagnostic coverage fixtures', () => {
 	it.each(['src/observability.js', 'src/vite.js', 'src/testing.js'])('rejects an uncatalogued failure emitted from %s', (source) => {
 		const directory = fixture('');
 		writeFileSync(join(directory, source), indexedSource);
-		const result = generate(directory, '--write');
+		const result = check(directory);
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain('runtime.fixture.failed');
 		expect(result.stderr).toContain('emitted by ' + source);
 		expect(result.stderr).toContain('failure with no entry');
-		expect(existsSync(join(directory, 'docs/errors.md'))).toBe(false);
+		expect(readFileSync(join(directory, 'docs/errors.md'), 'utf8')).toBe(references);
 	});
 
-	it.each(['warn', 'warning', 'error', 'fatal'])('fails the real generator for a new %s event', (severity) => {
+	it.each(['warn', 'warning', 'error', 'fatal'])('fails the reference check for a new %s event', (severity) => {
 		const directory = fixture(`emitOperationalEvent({ component: 'runtime.fixture', event: 'runtime.fixture.failed', severity: '${severity}' });\n`);
-		const result = generate(directory, '--write');
+		const result = check(directory);
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain('runtime.fixture.failed');
 		expect(result.stderr).toContain('failure with no entry');
-		expect(existsSync(join(directory, 'docs/errors.md'))).toBe(false);
+		expect(readFileSync(join(directory, 'docs/errors.md'), 'utf8')).toBe(references);
 	});
 
 	it('requires an index when severity is not a literal', () => {
 		const directory = fixture("emitOperationalEvent({ component: 'runtime.fixture', event: 'runtime.fixture.dynamic', severity });\n");
-		const result = generate(directory, '--write');
+		const result = check(directory);
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain('runtime.fixture.dynamic (severity not a literal');
 		expect(result.stderr).toContain('failure with no entry');
 	});
 
-	it('permits informational events and inventories their source and severity', () => {
+	it('permits new informational events without changing the reference', () => {
 		const directory = fixture("emitOperationalEvent({ component: 'runtime.fixture', event: 'runtime.fixture.ready', severity: 'info' });\n");
-		const result = generate(directory, '--write');
+		const result = check(directory);
 		expect(result.stderr).toBe('');
 		expect(result.status).toBe(0);
-		expect(generate(directory).status).toBe(0);
-		const docs = readFileSync(join(directory, 'docs/errors.md'), 'utf8');
-		expect(docs).toContain('| `runtime.fixture.ready` | `runtime.fixture` | info | [src/runtime/fixture.js](../src/runtime/fixture.js) |');
+		expect(readFileSync(join(directory, 'docs/errors.md'), 'utf8')).toBe(references);
 	});
 
 	it('rejects a registry entry without an emission', () => {
 		const directory = fixture('', [indexedEntry]);
-		const result = generate(directory, '--write');
+		const result = check(directory);
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain('ADAPTER-ERR-FIXTURE: event runtime.fixture.failed is not emitted');
 	});
 
-	it('accepts a complete indexed entry and checks the generated reference', () => {
+	it('requires the reference to cover every indexed failure', () => {
 		const directory = fixture(indexedSource, [indexedEntry]);
-		const result = generate(directory, '--write');
-		expect(result.stderr).toBe('');
-		expect(result.status).toBe(0);
-		expect(generate(directory).status).toBe(0);
+		const result = check(directory);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain('ADAPTER-ERR-FIXTURE: missing help section');
 	});
 
 	it.each(['cause', 'consequence', 'automaticRecovery', 'nextAction'])('rejects an indexed entry with blank %s guidance', (field) => {
 		const directory = fixture(indexedSource, [{ ...indexedEntry, [field]: '  ' }]);
-		const result = generate(directory, '--write');
+		const result = check(directory);
 		expect(result.status).toBe(1);
 		expect(result.stderr).toContain('ADAPTER-ERR-FIXTURE: missing ' + field);
-		expect(existsSync(join(directory, 'docs/errors.md'))).toBe(false);
+		expect(readFileSync(join(directory, 'docs/errors.md'), 'utf8')).toBe(references);
 	});
 });

@@ -1,97 +1,66 @@
-// Each message prefix in docs/errors.md renders as exactly that prefix.
-//
-// The reference quotes every prefix three times: as an inline code span in its
-// index-table row and in the indexed-console-lines bullet, and as an inline code span
-// in its own section. A prefix that carries backticks closed a
-// single-backtick span early, so the rest spilled out as prose. This parses the
-// committed reference with a CommonMark renderer rather than trusting the
-// string it was built from.
-
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
-import MarkdownIt from 'markdown-it';
-import { ADAPTER_ERROR_REGISTRY } from '../src/runtime/error-registry.js';
+import { validateErrorReference } from '../scripts/render-error-docs.js';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const reference = readFileSync(path.join(ROOT, 'docs/errors.md'), 'utf8');
-const lines = reference.split('\n');
-const md = new MarkdownIt();
+// Include a literal backtick and pipe. The prefix must survive both a
+// CommonMark code span and the table cell containing it.
+const entry = {
+	id: 'ADAPTER-ERR-FIXTURE', anchor: 'adapter-err-fixture',
+	event: 'runtime.fixture.failed', code: 'FIXTURE_FAILED', emission: 'thrown',
+	component: null, severity: null, problemPrefix: null,
+	messagePrefix: 'Invalid `mode` | rejected value',
+	cause: 'Invalid mode.', consequence: 'The operation stops.',
+	automaticRecovery: 'None.', nextAction: 'Choose a valid mode.',
+	help: 'docs/errors.md#adapter-err-fixture', sources: ['src/testing.js']
+};
+const scan = {
+	events: [{ event: entry.event, components: [], severities: ['error'], sources: entry.sources }],
+	idKeyReferences: new Set()
+};
+const sample = [
+	'[Client](https://github.com/lanteanio/svelte-realtime/blob/dev/docs/errors.md)',
+	'[Extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions/blob/main/docs/errors.md)',
+	'',
+	'| ID | Code | Prefix |',
+	'|---|---|---|',
+	'| [ADAPTER-ERR-FIXTURE](#adapter-err-fixture) | `FIXTURE_FAILED` | ``Invalid `mode` \\| rejected value`` |',
+	'',
+	'- `runtime.fixture.failed` - [ADAPTER-ERR-FIXTURE](#adapter-err-fixture)',
+	'',
+	'<a id="adapter-err-fixture"></a>',
+	'## `ADAPTER-ERR-FIXTURE`',
+	'',
+	'- **Sources** [Testing](../src/testing.js)',
+	'- **Code** `FIXTURE_FAILED`',
+	'- **Printed text** ``Invalid `mode` | rejected value``',
+	'- **Cause** The requested mode is unknown.',
+	'- **Impact** The call throws.',
+	'- **Recovery** The application must retry.',
+	'- **Action** Correct the mode and try again.',
+	'- **Help** `docs/errors.md#adapter-err-fixture`'
+].join('\n');
 
-/** The code spans markdown-it finds in one markdown line, in order. */
-function codeSpans(line) {
-	const spans = [];
-	for (const token of md.parse(line, {})) {
-		for (const child of token.children || []) {
-			if (child.type === 'code_inline') spans.push(child.content);
-		}
-	}
-	return spans;
-}
-
-const decode = (html) => html
-	.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
-
-describe('message prefixes in the error reference', () => {
-	const withPrefix = ADAPTER_ERROR_REGISTRY.filter((entry) => typeof entry.messagePrefix === 'string');
-
-	it('covers a prefix that carries backticks, so the cases can fail', () => {
-		expect(withPrefix.some((entry) => entry.messagePrefix.includes('`'))).toBe(true);
+describe('the operator reference', () => {
+	it('indexes every runtime failure by ID and by event or printed prefix', () => {
+		const reference = readFileSync(new URL('../docs/errors.md', import.meta.url), 'utf8');
+		expect(validateErrorReference(reference)).toEqual([]);
 	});
 
-	it('renders each prefix exactly in its index-table row', () => {
-		for (const entry of withPrefix) {
-			const row = lines.find((l) => l.startsWith('| [' + entry.id + '](#'));
-			expect(row, entry.id).toBeTruthy();
-			// Rendered as a whole table so the cell boundaries are the renderer's.
-			const table = md.render('| a | b | c |\n|---|---|---|\n' + row);
-			const cells = [...table.matchAll(/<td>([\s\S]*?)<\/td>/g)].map((m) => m[1]);
-			expect(cells, entry.id + ' keeps three cells').toHaveLength(3);
-			expect(decode(cells[2].replace(/^<code>|<\/code>$/g, '')), entry.id).toBe(entry.messagePrefix);
-		}
+	it('accepts different guidance, labels and field order with the same diagnostic facts', () => {
+		expect(validateErrorReference(sample, [entry], scan)).toEqual([]);
 	});
 
-	it('renders each console prefix exactly in its bullet', () => {
-		const from = lines.findIndex((l) => l.startsWith('Indexed console lines'));
-		expect(from, 'the console-lines section moved').toBeGreaterThan(-1);
-		const to = lines.findIndex((l, i) => i > from && l.startsWith('#'));
-		const section = lines.slice(from, to);
-		const consoleEntries = withPrefix.filter((entry) => entry.emission === 'console');
-		expect(consoleEntries.length, 'a scan that found nothing proves nothing').toBeGreaterThan(10);
-		for (const entry of consoleEntries) {
-			const bullet = section.find((l) => l.endsWith(' - [' + entry.id + '](#' + entry.anchor + ')'));
-			expect(bullet, entry.id + ' has a console bullet').toBeTruthy();
-			expect(codeSpans(bullet), entry.id).toEqual([entry.messagePrefix]);
-		}
-	});
-
-	it('renders each prefix exactly in its own section', () => {
-		for (const entry of withPrefix) {
-			const anchor = lines.indexOf('<a id="' + entry.anchor + '"></a>');
-			expect(anchor, entry.id + ' has an explicit anchor').toBeGreaterThan(-1);
-			const next = lines.findIndex((line, index) => index > anchor && line.startsWith('<a id="'));
-			const section = lines.slice(anchor, next === -1 ? lines.length : next);
-			expect(section.slice(0, 3), entry.id + ' retains the heading separator').toEqual([
-				'<a id="' + entry.anchor + '"></a>', '## \x60' + entry.id + '\x60', ''
-			]);
-			const labels = section.filter(line => line.startsWith('- **')).map(line => line.match(/^- \*\*([^:]+):\*\*/)?.[1]);
-			expect(labels, entry.id + ' follows the family detail template').toEqual([
-				'Code/event', 'Message prefix', 'Cause', 'Consequence', 'Automatic recovery', 'Next action',
-				...(entry.link ? ['Operator shortlink'] : []), 'Runtime help', 'Runtime sources'
-			]);
-			const prefix = section.find((line) => line.startsWith('- **Message prefix:** '));
-			expect(prefix, entry.id + ' has a message prefix').toBeTruthy();
-			expect(codeSpans(prefix), entry.id).toEqual([entry.messagePrefix]);
-			const key = section.find((line) => line.startsWith('- **Code/event:** '));
-			expect(codeSpans(key), entry.id).toEqual([entry.code || entry.event]);
-			expect(section).toContain('- **Runtime help:** ' + '\x60' + entry.help + '\x60');
-			for (const [label, field] of [['Cause', 'cause'], ['Consequence', 'consequence'], ['Automatic recovery', 'automaticRecovery'], ['Next action', 'nextAction']]) {
-				expect(section).toContain('- **' + label + ':** ' + entry[field]);
-			}
-			const sources = section.find((line) => line.startsWith('- **Runtime sources:** '));
-			for (const source of entry.sources) expect(sources).toContain('[' + source + '](../' + source + ')');
-			if (entry.link) expect(section).toContain('- **Operator shortlink:** ' + '\x60' + entry.link + '\x60');
-		}
+	it.each([
+		['table link', '(#adapter-err-fixture)', '(#broken)', 'index link'],
+		['table prefix', '``Invalid `mode` \\| rejected value``', '`Invalid `mode` \\| rejected value`', 'message prefix'],
+		['event lookup', '`runtime.fixture.failed`', '`other`', 'reverse lookup'],
+		['help anchor', 'id="adapter-err-fixture"', 'id="other"', 'missing help section'],
+		['help prefix', '``Invalid `mode` | rejected value``', '`other`', 'missing help value'],
+		['source', '(../src/testing.js)', '(../src/vite.js)', 'missing source'],
+		['guidance', 'The call throws.', '', 'incomplete operator guidance']
+	])('rejects a broken %s', (_, original, replacement, expected) => {
+		const errors = validateErrorReference(sample.replace(original, replacement), [entry], scan);
+		expect(errors.join('\n')).toContain(entry.id + ':');
+		expect(errors.join('\n')).toContain(expected);
 	});
 });

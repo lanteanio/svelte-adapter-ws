@@ -1,8 +1,4 @@
-// The error catalog stays tied to reality: every entry must have a live emit
-// site under src/, every source path it names must exist, and docs/errors.md
-// must carry exactly the registry's entries. A catalog row nothing can emit
-// is operator misdirection - it ships in the package and reads as a failure
-// mode this runtime has.
+// Every catalog entry must have a live emit site and real source paths.
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
@@ -13,14 +9,6 @@ import { ADAPTER_ERROR_IDS, ADAPTER_ERROR_REGISTRY, adapterConsoleLine } from '.
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const srcRoot = path.join(repoRoot, 'src');
-
-/**
- * The text between a code span's fences, as CommonMark reads it: one space is
- * stripped from each side when both sides have one and the text is not only
- * spaces.
- * @param {string} inner
- */
-const spanText = (inner) => (/^ [\s\S]* $/.test(inner) && inner.trim() !== '' ? inner.slice(1, -1) : inner);
 
 /** @type {{ f: string, s: string }[]} */
 const corpus = [];
@@ -116,91 +104,5 @@ describe('error catalog', () => {
 				expect(() => adapterConsoleLine(entry.id)).not.toThrow();
 			}
 		}
-	});
-
-	it('carries the structure both indexes are read through', () => {
-		// Every assertion below keys on one of these strings, and a document
-		// that lost one would make those assertions examine nothing rather
-		// than fail. The table's delimiter row is load-bearing for a different
-		// reason: without it the whole index renders as literal pipe text.
-		const docs = readFileSync(path.join(repoRoot, 'docs', 'errors.md'), 'utf8');
-		for (const marker of [
-			'| Stable ID | Code or event | Searchable message prefix |',
-			'|---|---|---|',
-			'## Emitted diagnostic event coverage',
-			'Indexed events:',
-			'Indexed console lines'
-		]) {
-			expect(docs.includes(marker), 'the rendered page lost: ' + marker).toBe(true);
-		}
-		// A reader holding a line from a sibling package is told where that
-		// package's reference lives rather than concluding it is undocumented.
-		expect(docs).toContain('](https://github.com/lanteanio/svelte-realtime/blob/');
-		expect(docs).toContain('](https://github.com/lanteanio/svelte-adapter-uws-extensions/blob/');
-	});
-
-	it('opens with an index row per entry, carrying the code or event and the searchable prefix', () => {
-		// The row is what an operator scanning the top of the page reads: the
-		// id links to its section, the middle column is the key a sink reports
-		// under, and the last is the start of the line as it is printed. A
-		// missing row leaves an entry reachable only by scrolling.
-		const docs = readFileSync(path.join(repoRoot, 'docs', 'errors.md'), 'utf8');
-		const rows = new Map(
-			[...docs.matchAll(/^\| \[(ADAPTER-ERR-[A-Z-]+)\]\(#([a-z0-9-]+)\) \| `([^`]*)` \| (`+)([\s\S]*?)\4 \|$/gm)]
-				.map((m) => [m[1], { anchor: m[2], key: m[3], prefix: spanText(m[5]) }])
-		);
-		expect(rows.size, 'one index row per registry entry').toBe(ADAPTER_ERROR_REGISTRY.length);
-		for (const entry of ADAPTER_ERROR_REGISTRY) {
-			const row = rows.get(entry.id);
-			expect(row, entry.id + ' has no index row - run: node scripts/render-error-docs.js').toBeTruthy();
-			expect(row.anchor, entry.id + ' index row links elsewhere').toBe(entry.anchor);
-			expect(row.key, entry.id + ' index row names the wrong code or event').toBe(entry.code || entry.event);
-			expect(row.prefix, entry.id + ' index row carries the wrong searchable prefix')
-				.toBe(String(entry.messagePrefix).replace(/\|/g, '\\|').replace(/\r?\n/g, ' '));
-		}
-	});
-
-	it('lists every entry the other way round: by event, or by printed prefix for a console line', () => {
-		// The second index answers the question a sink asks: given this event
-		// name, which entry is it? A console-line entry has no event anyone
-		// sees, so it is listed under the prefix that is printed instead.
-		const docs = readFileSync(path.join(repoRoot, 'docs', 'errors.md'), 'utf8');
-		const listed = new Map(
-			[...docs.matchAll(/^- (`+)([\s\S]*?)\1 - \[(ADAPTER-ERR-[A-Z-]+)\]\(#([a-z0-9-]+)\)$/gm)]
-				.map((m) => [m[3], { key: spanText(m[2]), anchor: m[4] }])
-		);
-		expect(listed.size, 'one list entry per registry entry').toBe(ADAPTER_ERROR_REGISTRY.length);
-		for (const entry of ADAPTER_ERROR_REGISTRY) {
-			const row = listed.get(entry.id);
-			expect(row, entry.id + ' is in no list - run: node scripts/render-error-docs.js').toBeTruthy();
-			expect(row.anchor, entry.id + ' list entry links elsewhere').toBe(entry.anchor);
-			const expected = entry.emission === 'console'
-				? String(entry.messagePrefix).replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
-				: entry.event;
-			expect(row.key, entry.id + ' is listed under the wrong key').toBe(expected);
-		}
-		// The two halves are the emission split, not a hand-kept pair of lists.
-		const consoleIds = ADAPTER_ERROR_REGISTRY.filter((e) => e.emission === 'console').map((e) => e.id);
-		const start = docs.indexOf('Indexed events:');
-		const end = docs.indexOf('Indexed console lines');
-		expect(start, 'the events block has no start marker').toBeGreaterThan(-1);
-		expect(end, 'the console block has no start marker').toBeGreaterThan(start);
-		const eventsBlock = docs.slice(start, end);
-		expect(eventsBlock.length, 'an empty block would make the check below examine nothing').toBeGreaterThan(0);
-		for (const id of consoleIds) {
-			expect(eventsBlock.includes(id), id + ' prints a console line and must not be listed as an emitted event').toBe(false);
-		}
-	});
-
-	it('matches docs/errors.md entry for entry', () => {
-		const docs = readFileSync(path.join(repoRoot, 'docs', 'errors.md'), 'utf8');
-		const documented = new Set(
-			[...docs.matchAll(/^## `(ADAPTER-ERR-[A-Z-]+)`$/gm)].map((match) => match[1])
-		);
-		const inRegistry = new Set(ADAPTER_ERROR_REGISTRY.map((entry) => entry.id));
-		const undocumented = [...inRegistry].filter((id) => !documented.has(id));
-		const stale = [...documented].filter((id) => !inRegistry.has(id));
-		expect(undocumented, 'run: node scripts/render-error-docs.js - missing from docs: ' + undocumented.join(', ')).toEqual([]);
-		expect(stale, 'run: node scripts/render-error-docs.js - stale in docs: ' + stale.join(', ')).toEqual([]);
 	});
 });
