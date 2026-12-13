@@ -287,7 +287,9 @@ describe('immediate publication writes', () => {
 		expect(onDrain).toHaveBeenCalledOnce();
 		expect(facade.send(payload, true)).toBe(1);
 		await Promise.resolve();
-		expect(facade.getBufferedAmount()).toBe(8);
+		// Do not read the buffered amount before drain. The microtask
+		// must observe pressure even if the application never polls.
+		expect(raw.bufferedAmount).toBe(8);
 		raw.bufferedAmount = 0;
 		raw._cb();
 		expect(onDrain).toHaveBeenCalledTimes(2);
@@ -301,6 +303,27 @@ describe('immediate publication writes', () => {
 		raw.bufferedAmount = 0;
 		raw._cb();
 		expect(onDrain).toHaveBeenCalledTimes(3);
+
+		raw._socket.uncork = function () { this.writableCorked--; raw.bufferedAmount = 0; };
+		raw.ping = vi.fn();
+		expect(facade.send(payload, true)).toBe(1);
+		expect(raw._socket.writableCorked).toBe(1);
+		expect(facade.ping('p')).toBe(1);
+		expect(raw._socket.writableCorked).toBe(0);
+		expect(raw.ping).toHaveBeenCalledOnce();
+
+		// A single text publication needs no cork or deferred write.
+		raw._sender.sendFrame = () => {
+			if (raw._socket.writableCorked) raw.bufferedAmount += 5;
+		};
+		for (let turn = 0; turn < 2; turn++) {
+			expect(publishShared(facade, 'one', false, false, {})).toBe(1);
+			expect(raw._socket.writableCorked).toBe(0);
+			expect(publishShared(facade, 'two', false, false, {})).toBe(1);
+			expect(raw._socket.writableCorked).toBe(1);
+			await Promise.resolve();
+			expect(raw._socket.writableCorked).toBe(0);
+		}
 	});
 
 	it('reports actual transport pressure and applies the ceiling per recipient', () => {

@@ -22,6 +22,15 @@ const OPEN = 1;
 // send(), it still receives each publication with its original arguments.
 const sharedWriters = new WeakMap();
 
+// Pay for one turn boundary across all subscribers. A lone text frame
+// goes straight to the socket, while a second one can start a burst.
+let textTurn = 1;
+let turnScheduled = false;
+function advanceTextTurn() {
+	textTurn++;
+	turnScheduled = false;
+}
+
 /**
  * Frame one final, unmasked server message. The header and payload go to
  * Node in one write and can share a vector write with adjacent frames.
@@ -108,6 +117,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 	const limit = !opts.compressionEnabled && socket && !socket.encrypted &&
 		typeof socket.cork === 'function' && typeof socket.uncork === 'function'
 		? Math.min(16384, socket.writableHighWaterMark, opts.maxBackpressure) : 0;
+	let lastTextTurn = 0;
 	let held = 0;
 	let scheduled = false;
 	function flush() {
@@ -179,7 +189,16 @@ export function wrapWebSocket(rawWs, userData, opts) {
 				frame = encodeFrame(bytes, isBinary);
 				if (publication) publication.frame = frame;
 			}
-			if (submit(sender, frame, batch && bufferedBefore === 0)) return 1;
+			let hold = batch && bufferedBefore === 0;
+			if (hold && !isBinary && !held && lastTextTurn !== textTurn) {
+				lastTextTurn = textTurn;
+				if (!turnScheduled) {
+					turnScheduled = true;
+					microtask(advanceTextTurn);
+				}
+				hold = false;
+			}
+			if (submit(sender, frame, hold)) return 1;
 		} else {
 			const payload = typeof message === 'string' ? message : socketPayload(message);
 			if (opts.compressionEnabled) {
