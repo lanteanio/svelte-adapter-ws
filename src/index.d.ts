@@ -896,8 +896,9 @@ export interface PressureSnapshot {
 	 * Wall-clock milliseconds of the most recent completed sample, or `null`
 	 * when the sampler has not folded yet - which is the only thing in this
 	 * shape that distinguishes a reading from the initial placeholder, since
-	 * every number below starts at `0` and `0` is a legitimate value for all of
-	 * them except `memoryMB`. Branch on it before rendering or alerting:
+	 * sampled numbers start at `0` and `0` is legitimate for all of them
+	 * except `memoryMB`. The live `inflightRequests` count is independent
+	 * of the sampler. For sampled fields, check before rendering or alerting:
 	 *
 	 * ```js
 	 * const p = platform.pressure;
@@ -960,6 +961,19 @@ export interface PressureSnapshot {
 	 * (kernel stall time) appear only on hosts exposing those sources.
 	 */
 	readonly reason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY';
+	/**
+	 * Live HTTP requests on this worker, including the current request,
+	 * until response completion or abort. Includes streamed responses,
+	 * excludes WebSocket upgrades and is available before the first sample.
+	 */
+	readonly inflightRequests: number;
+	/** Highest-priority sampled signal before protection applies `CAPACITY`. */
+	readonly baseReason: Exclude<PressureSnapshot['reason'], 'CAPACITY'>;
+	/**
+	 * Live posture, including a transition triggered by the last sample.
+	 * `reason` uses the level that applied during that sample window.
+	 */
+	readonly protection: 'normal' | 'elevated' | 'siege';
 	/**
 	 * Kernel stall-time readings (avg10 percentages from `/proc/pressure`),
 	 * or `null` on hosts without PSI.
@@ -1742,7 +1756,10 @@ export interface Platform {
 			sampledAt: number | null;
 			stale: boolean;
 			active: boolean;
-			reason: 'NONE' | 'PUBLISH_RATE' | 'SUBSCRIBERS' | 'MEMORY' | 'CPU_QUOTA' | 'PSI' | 'CAPACITY';
+			reason: PressureSnapshot['reason'];
+			inflightRequests: number;
+			baseReason: PressureSnapshot['baseReason'];
+			protection: PressureSnapshot['protection'];
 			value: number;
 			subscriberRatio: number;
 			publishRate: number;

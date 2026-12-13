@@ -96,6 +96,21 @@ describe('samplePressureOnce', () => {
 		expect(pressureSnapshot.reason).toBe('NONE');
 	});
 
+	it('retains the sampled signal under the live protection level', () => {
+		const previous = counters.activePosture;
+		try {
+			counters.activePosture = { level: 'elevated', tick() {} };
+			counters.publishCountWindow = thresholds.publishRatePerSec;
+			samplePressureOnce(thresholds);
+			expect(pressureSnapshot).toMatchObject({ reason: 'CAPACITY', baseReason: 'PUBLISH_RATE', protection: 'elevated' });
+			counters.activePosture.level = 'siege';
+			expect(pressureSnapshot.protection).toBe('siege');
+			expect(pressureSnapshot.baseReason).toBe('PUBLISH_RATE');
+		} finally {
+			counters.activePosture = previous;
+		}
+	});
+
 	it('fires PUBLISH_RATE at the threshold and resets the window', () => {
 		for (let i = 0; i < DEFAULT_PRESSURE_THRESHOLDS.publishRatePerSec; i++) notePublish('t', 10);
 		samplePressureOnce(thresholds);

@@ -11,7 +11,7 @@
 /* global WARMUP_PATHS */
 /* global WS_ENABLED */
 import './_init.js';
-import { applyShouldUpgradeCallback, answerExpectations, refuseUnparsedForbiddenMethods, resumeAfterDeclinedUpgrade, takesWebSocketRoute } from './handler/http-helpers.js';
+import { countHttpRequest, applyShouldUpgradeCallback, answerExpectations, refuseUnparsedForbiddenMethods, resumeAfterDeclinedUpgrade, takesWebSocketRoute } from './handler/http-helpers.js';
 import http from 'node:http';
 import { installHttpReads } from './handler/proxy-protocol.js';
 import path from 'node:path';
@@ -30,7 +30,7 @@ import { staticCache, counters } from './handler/state.js';
 import { beginMetricRegistration, containMetricInstrument, mirrorRegistry } from './utils/metrics.js';
 import { wireAssertionMetrics } from './utils/assertions.js';
 import { HTTP_DURATION_BUCKETS } from './transport-metrics.js';
-import { handleRequest, installRealtimeRoutes } from './handler/request.js';
+import { handleRequest as dispatchRequest, installRealtimeRoutes } from './handler/request.js';
 import { start as lifecycleStart, shutdown as lifecycleShutdown, drain as drainRequests, closeConnections, whenAborted, beginDrain, lifecycleState, isDraining, abortInFlightRequests } from './handler/lifecycle.js';
 import { platform } from './handler/platform.js';
 import { stopPressureSampler } from './handler/pressure.js';
@@ -217,6 +217,15 @@ const shouldUpgradeCallback = (req) => {
 	resumeAfterDeclinedUpgrade(req);
 	return false;
 };
+
+/**
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ */
+function handleRequest(req, res) {
+	countHttpRequest(counters, req, res);
+	dispatchRequest(req, res);
+}
 
 export const server = tlsModule
 	? tlsModule.createTlsServer(handleRequest, shouldUpgradeCallback)

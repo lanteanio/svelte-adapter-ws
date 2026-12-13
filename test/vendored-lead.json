@@ -553,7 +553,9 @@
 		"test/subscription-attempt-result.test.js": "c1b49347",
 		"test/subscriptions-entry-real.test.js": "619f0de1",
 		"test/open-message-attestation-real.test.js": "c1b49347",
-		"test/fixture/src/hooks.ws.open-message-attestation.js": "c1b49347"
+		"test/fixture/src/hooks.ws.open-message-attestation.js": "c1b49347",
+		"test/pressure-inflight.test.js": "c1b49347",
+		"test/pressure-sampled-at.test.js": "c1b49347"
 	},
 	"fileSections": {
 		"src/runtime/utils/hook-boundary.js": {

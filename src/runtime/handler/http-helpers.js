@@ -1047,6 +1047,29 @@ export function onExchangeClosed(req, res, fn) {
 }
 
 /**
+ * Count a Node response until the last byte is handed off or the client
+ * disconnects. The SSR work counter can outlive an aborted response and
+ * excludes static routes. A queued response may never receive a socket.
+ *
+ * @param {{ inflightRequests: number }} http
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ */
+export function countHttpRequest(http, req, res) {
+	http.inflightRequests++;
+	let finished = false;
+	const done = () => {
+		if (finished) return;
+		finished = true;
+		res.off('finish', done);
+		res.off('close', done);
+		http.inflightRequests--;
+	};
+	res.once('finish', done);
+	onExchangeClosed(req, res, done);
+}
+
+/**
  * node answers a request's Expect before the listener runs: 100 Continue for
  * `100-continue`, 417 for anything else. The native tier reads the Host
  * first and refuses a request without one before any of that, so a Host-less

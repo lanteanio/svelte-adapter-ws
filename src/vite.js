@@ -50,7 +50,7 @@ import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { installAttribution } from './runtime/utils/attribution.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
 import { authRequestBody, refuseUnreadBody } from './vite-request-body.js';
-import { bodylessLength, declaresBody } from './runtime/handler/http-helpers.js';
+import { countHttpRequest, bodylessLength, declaresBody } from './runtime/handler/http-helpers.js';
 import { discardResponseBody, readResponseBytes } from './runtime/handler/response-body.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { requestBodyLimit } from './runtime/utils/body-limits.js';
@@ -1383,6 +1383,7 @@ export default function uws(options = {}) {
 		}
 	}
 
+	const http = { inflightRequests: 0 };
 	const platform = {
 		authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
 		// The observer lane's deny-unwind (authorizeDerivedSubscribe) runs the
@@ -1715,10 +1716,16 @@ export default function uws(options = {}) {
 				sampledAt: null,
 				stale: false,
 				active: false,
+				value: 0,
 				subscriberRatio: 0,
 				publishRate: 0,
 				memoryMB: 0,
 				reason: 'NONE',
+				get inflightRequests() { return http.inflightRequests; },
+				baseReason: 'NONE',
+				protection: 'normal',
+				psi: null,
+				cpuThrottle: null,
 				maxBufferedBytes: 0,
 				backpressuredConnections: 0,
 				droppedFrames: 0,
@@ -2005,6 +2012,9 @@ export default function uws(options = {}) {
 					stale: p.stale === true,
 					active: p.active,
 					reason: p.reason,
+					inflightRequests: p.inflightRequests,
+					baseReason: p.baseReason,
+					protection: p.protection,
 					value: p.value ?? 0,
 					subscriberRatio: p.subscriberRatio,
 					publishRate: p.publishRate,
@@ -2716,7 +2726,12 @@ export default function uws(options = {}) {
 		},
 		async configureServer(server) {
 			// In middleware mode Vite does not own the HTTP server, so WS upgrade cannot be attached.
+			const countRequest = (req, res) => countHttpRequest(http, req, res);
 			if (!server.httpServer) {
+				server.middlewares?.use?.((req, res, next) => {
+					countRequest(req, res);
+					next();
+				});
 				server.config.logger.warn(
 					'[svelte-adapter-ws] WebSocket support requires Vite to own the HTTP server. ' +
 					'It is not available in middleware mode (server.httpServer is null). ' +
@@ -2742,6 +2757,8 @@ export default function uws(options = {}) {
 			};
 			server.httpServer.on('connection', canonicalPeerAddress);
 			server.httpServer.on('secureConnection', canonicalPeerAddress);
+			const requestServer = server.httpServer;
+			requestServer.prependListener?.('request', countRequest);
 
 			/** @type {typeof import('ws').WebSocketServer} */
 			let WebSocketServer;
@@ -2936,6 +2953,7 @@ export default function uws(options = {}) {
 			// (Ctrl-C, restart, programmatic close). Awaited inside vite's
 			// own close pipeline.
 			server.httpServer?.once('close', () => {
+				requestServer.off?.('request', countRequest);
 				void handlerReady.catch(() => {}).then(fireShutdownOnceV);
 			});
 

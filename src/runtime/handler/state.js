@@ -173,6 +173,7 @@ export const counters = {
 	activePosture: null,
 	/** Base (un-layered) pressure reason from the most recent sample, for the posture transition line. */
 	lastBasePressureReason: 'NONE',
+	inflightRequests: 0,
 	/**
 	 * Posture-export push hook, called by the 1 Hz sampler and by a posture
 	 * transition. Null when no export is configured.
@@ -1154,6 +1155,9 @@ export const pressureSnapshot = {
 	publishRate: 0,
 	memoryMB: 0,
 	reason: 'NONE',
+	get inflightRequests() { return counters.inflightRequests; },
+	get baseReason() { return counters.lastBasePressureReason; },
+	get protection() { return counters.activePosture?.level ?? 'normal'; },
 	psi: /** @type {object | null} */ (null),
 	cpuThrottle: /** @type {object | null} */ (null),
 	maxBufferedBytes: 0,

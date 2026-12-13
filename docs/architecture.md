@@ -210,6 +210,13 @@ TCP-paused consumer must appear in the sampler, shed at the
 `maxBackpressure` ceiling, and recover to a clean snapshot - a zero stub
 fails the bench.
 
+Read `platform.pressure.baseReason` for the underlying sampled signal when
+`reason` reports `CAPACITY`. The live `protection` level can change after
+that sample. The live `inflightRequests` count includes HTTP requests
+and streamed responses until completion or disconnect. It excludes
+WebSocket upgrades and is available before the first sample. All three
+fields also appear in `platform.introspect().pressure`.
+
 ## In-process cluster
 
 `CLUSTER_WORKERS=<n|auto>` turns the process

@@ -27,7 +27,7 @@ import { canonicalizeAddress } from './runtime/utils/address.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { discardResponseBody, readResponseBytes } from './runtime/handler/response-body.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
-import { ALLOW_HEADER, FORBIDDEN_METHODS, upgradeTurn, endOpenTurns, applyShouldUpgradeCallback, missesHost, sendHost400, answerExpectations, refuseUnparsedForbiddenMethods, bodylessLength, resumeAfterDeclinedUpgrade, send400, send505, servePipelined, acceptsRequestLine, stageHeaders, assertWritableStatus, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './runtime/handler/http-helpers.js';
+import { countHttpRequest, ALLOW_HEADER, FORBIDDEN_METHODS, upgradeTurn, endOpenTurns, applyShouldUpgradeCallback, missesHost, sendHost400, answerExpectations, refuseUnparsedForbiddenMethods, bodylessLength, resumeAfterDeclinedUpgrade, send400, send505, servePipelined, acceptsRequestLine, stageHeaders, assertWritableStatus, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './runtime/handler/http-helpers.js';
 import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_ANNOUNCED_SHARED_IDS, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
@@ -231,7 +231,7 @@ function peerAddress(ip) {
 	return canonicalizeAddress(ip || '127.0.0.1');
 }
 
-function createNodeApp(host) {
+function createNodeApp(host, http) {
 	// As production: only the WebSocket route's requests go to the 'upgrade'
 	// listener; every other request asking to upgrade is an ordinary one, and
 	// so is whatever the client pipelined behind it, on every node.
@@ -592,8 +592,12 @@ function createNodeApp(host) {
 	};
 	// As production: pipelined requests are served in their connection's
 	// order, or the connection closes.
-	httpServer.on('request', (nodeReq, nodeRes) => servePipelined(nodeReq, nodeRes, serveHttp));
-	answerExpectations(httpServer, (nodeReq, nodeRes) => servePipelined(nodeReq, nodeRes, serveHttp));
+	const handleRequest = (req, res) => {
+		countHttpRequest(http, req, res);
+		servePipelined(req, res, serveHttp);
+	};
+	httpServer.on('request', handleRequest);
+	answerExpectations(httpServer, handleRequest);
 
 	// - The upgrade path ------------------------------------------------------
 
@@ -1475,7 +1479,8 @@ export async function createTestServer(input = {}) {
 	// clock. The default path constructs a real node:http + ws server shaped to
 	// the same app contract, so createTestServer serves real sockets a test can
 	// dial.
-	const app = options.__app || createNodeApp(host);
+	const http = { inflightRequests: 0 };
+	const app = options.__app || createNodeApp(host, http);
 
 	// Port lookup and listen-socket close ride the same seam, so an injected
 	// app answers both from its own listen token. The default reads the PASSED
@@ -3559,6 +3564,9 @@ export async function createTestServer(input = {}) {
 					stale: p.stale === true,
 					active: p.active,
 					reason: p.reason,
+					inflightRequests: p.inflightRequests,
+					baseReason: p.baseReason,
+					protection: p.protection,
 					value: p.value,
 					subscriberRatio: p.subscriberRatio,
 					publishRate: p.publishRate,
@@ -4129,7 +4137,7 @@ export async function createTestServer(input = {}) {
 			const reason = applyCapacityReason('NONE', postureLevelT());
 			return Object.defineProperty({
 				// Permanently null: the harness fabricates this snapshot and never
-				// runs the sampler, so every number below is a placeholder rather
+				// runs the sampler, so sampled numbers are placeholders rather
 				// than a reading. A test asserting on real pressure values needs the
 				// production runtime, and this is what says so.
 				sampledAt: null,
@@ -4140,6 +4148,11 @@ export async function createTestServer(input = {}) {
 				publishRate: 0,
 				memoryMB: 0,
 				reason,
+				get inflightRequests() { return http.inflightRequests; },
+				baseReason: 'NONE',
+				get protection() { return postureLevelT(); },
+				psi: null,
+				cpuThrottle: null,
 				maxBufferedBytes: 0,
 				backpressuredConnections: 0,
 				droppedFrames: 0,

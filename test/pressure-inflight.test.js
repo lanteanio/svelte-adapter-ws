@@ -1,0 +1,105 @@
+import { connect } from 'node:net';
+import { createServer } from 'node:http';
+import { expect, it } from 'vitest';
+import uws from '../src/vite.js';
+import { hasUWS } from './helpers/real-runtime.js';
+
+it('Vite counts before middleware runs and releases on finish and disconnect', async () => {
+	const plugin = uws({ allowedOrigins: '*', handler: '/virtual-ws-handler' });
+	const platform = globalThis.__uws_dev_platform;
+	const retained = platform.pressure;
+	const httpServer = createServer((req, res) => {
+		res.write(String(platform.introspect().pressure.inflightRequests));
+		if (req.url === '/end') res.end();
+	});
+	await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+	const base = 'http://127.0.0.1:' + httpServer.address().port;
+	const disconnect = new AbortController();
+	try {
+		await plugin.configureServer({
+			httpServer, ws: { send() {} }, middlewares: { stack: [], use() {} },
+			config: { root: process.cwd(), logger: { warn() {}, info() {}, error() {} }, server: {} },
+			async ssrLoadModule() { return { default: {} }; }
+		});
+		const stream = await fetch(base + '/stream', { signal: disconnect.signal });
+		expect(new TextDecoder().decode((await stream.body.getReader().read()).value)).toBe('1');
+		expect(retained.inflightRequests).toBe(1);
+		expect(await (await fetch(base + '/end')).text()).toBe('2');
+		expect(retained.inflightRequests).toBe(1);
+		disconnect.abort();
+		await expect.poll(() => retained.inflightRequests).toBe(0);
+	} finally {
+		disconnect.abort();
+		httpServer.closeAllConnections();
+		await new Promise(resolve => httpServer.close(resolve));
+	}
+});
+
+it.each([false, true])('releases pipelined Vite requests on a shared disconnect (middleware mode %s)', async (middleware) => {
+	const plugin = uws({ allowedOrigins: '*', handler: '/virtual-ws-handler' });
+	const pressure = globalThis.__uws_dev_platform.pressure;
+	let dispatch;
+	const server = createServer((req, res) => {
+		const run = () => res.write('still working');
+		if (middleware) dispatch(req, res, run);
+		else run();
+	});
+	await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+	let socket;
+	try {
+		await plugin.configureServer({
+			httpServer: middleware ? null : server, ws: { send() {} },
+			middlewares: { stack: [], use(fn) { dispatch = fn; } },
+			config: { root: process.cwd(), logger: { warn() {}, info() {}, error() {} }, server: {} },
+			async ssrLoadModule() { return { default: {} }; }
+		});
+		if (middleware) expect(dispatch).toBeTypeOf('function');
+		socket = connect(server.address().port, '127.0.0.1');
+		socket.write('GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\n'.repeat(3));
+		await expect.poll(() => pressure.inflightRequests).toBe(3);
+		socket.destroy();
+		await expect.poll(() => pressure.inflightRequests).toBe(0);
+	} finally {
+		socket?.destroy();
+		server.closeAllConnections();
+		await new Promise(resolve => server.close(resolve));
+	}
+});
+
+it.runIf(hasUWS)('the test server counts its own admin streams from entry to end or abort', async () => {
+	const { createTestServer } = await import('../src/testing.js');
+	const streams = [];
+	const atEntry = [];
+	const server = await createTestServer({ handler: {
+		admin() {
+			atEntry.push(server.platform.introspect().pressure.inflightRequests);
+			return new Response(new ReadableStream({
+				start(controller) { streams.push(controller); }
+			}));
+		}
+	} });
+	const retained = server.platform.pressure;
+	const url = 'http://127.0.0.1:' + server.port + '/__realtime/hold';
+	const client = new AbortController();
+	const primary = new AbortController();
+	const first = fetch(url, { signal: primary.signal });
+	try {
+		await expect.poll(() => streams.length).toBe(1);
+		const second = fetch(url, { signal: client.signal }).catch(e => e.name);
+		await expect.poll(() => streams.length).toBe(2);
+		expect(atEntry).toEqual([1, 2]);
+		expect(retained.inflightRequests).toBe(2);
+		expect((await fetch('http://127.0.0.1:' + server.port + '/healthz', { method: 'HEAD' })).status).toBe(200);
+		expect(retained.inflightRequests).toBe(2);
+		client.abort();
+		expect(await second).toBe('AbortError');
+		await expect.poll(() => retained.inflightRequests).toBe(1);
+		streams[0].close();
+		expect((await first).status).toBe(200);
+		expect(retained.inflightRequests).toBe(0);
+	} finally {
+		client.abort();
+		primary.abort();
+		await Promise.allSettled([first, server.close()]);
+	}
+});
