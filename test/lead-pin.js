@@ -36,9 +36,10 @@ export const LEAD = JSON.parse(
  * file containing any multi-byte character.
  *
  * @param {string[]} leadRelativePaths
+ * @param {string} [revision] Read this single revision without per-file or section overrides.
  * @returns {Map<string, string | null>} null value = absent at that revision
  */
-export function readLeadAtPin(leadRelativePaths) {
+export function readLeadAtPin(leadRelativePaths, revision) {
 	/** @type {Map<string, string | null>} */
 	const out = new Map();
 	const requests = leadRelativePaths.map((p) => p.split(path.sep).join('/'));
@@ -46,8 +47,8 @@ export function readLeadAtPin(leadRelativePaths) {
 
 	// A codec and its callers can share a file with a separately versioned
 	// command path. Fetch both immutable sources in the same Git batch.
-	const requestsWithSections = [...new Set(requests.filter((p) => LEAD.fileSections?.[p]))];
-	const sources = requests.map((p) => `${LEAD.fileRevisions?.[p] || LEAD.rev}:${p}`);
+	const requestsWithSections = revision ? [] : [...new Set(requests.filter((p) => LEAD.fileSections?.[p]))];
+	const sources = requests.map((p) => `${revision || LEAD.fileRevisions?.[p] || LEAD.rev}:${p}`);
 	for (const p of requestsWithSections) sources.push(`${LEAD.fileSections[p].rev}:${p}`);
 
 	let stdout;

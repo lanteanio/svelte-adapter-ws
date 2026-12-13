@@ -21,62 +21,35 @@ import { LEAD, readLeadAtPin, repoRoot, uwsRoot } from './lead-pin.js';
 
 const ours = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).exports;
 
-const leadPkg = readLeadAtPin(['package.json']).get('package.json');
+// The complete export map and every transitively reached source file come
+// from one revision. A source comparison can carry individual sections, but
+// those substitutions must never remove a public name from the contract.
+const revision = LEAD.exportsRevision;
+if (!revision) throw new Error('test/vendored-lead.json needs exportsRevision');
+const leadPkg = readLeadAtPin(['package.json'], revision).get('package.json');
+const targets = leadPkg == null ? [] : Object.values(JSON.parse(leadPkg).exports)
+	.flatMap(condition => typeof condition === 'string' ? [condition] : Object.values(condition))
+	.map(normalizeRel);
+const leadSources = readLeadAtPin(targets, revision);
 
-// The full package pin is independent of our export map, including subpaths
-// whose implementation is pinned separately. Removing one cannot hide it.
+/** @param {string[]} files */
+function readExportSources(files) {
+	const missing = files.filter(file => !leadSources.has(file));
+	for (const [file, source] of readLeadAtPin(missing, revision)) leadSources.set(file, source);
+	return leadSources;
+}
+
 const transportOnly = {
 	'./internal/native': 'The native addon loader belongs to the uWebSockets.js server.'
 };
 
-// A subpath with both targets pinned at one lead revision takes its package
-// declarations from that revision as well. This covers new
-// subpaths and revisions to existing subpaths such as the connection
-// contract. Subpaths that use the general pin keep its declarations.
-
-/** @param {string} rev @param {string} file */
-function leadFileAt(rev, file) {
-	try {
-		return execFileSync('git', ['-C', uwsRoot, 'show', `${rev}:${file}`], {
-			encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024
-		});
-	} catch {
-		return null;
-	}
-}
-
-/** @param {Record<string, string>} condition */
-function carriedRevision(condition) {
-	const revs = new Set(Object.values(condition).map((target) =>
-		LEAD.fileRevisions?.[String(target).replace(/^\.\//, '')] ?? null));
-	if (revs.size !== 1) return null;
-	const [rev] = revs;
-	return rev;
-}
-
-/** @type {Map<string, { rev: string, exports: Record<string, any> }>} */
-const CARRIED = new Map();
-if (leadPkg !== null) {
-	for (const [subpath, condition] of Object.entries(ours)) {
-		if (typeof condition === 'string') continue;
-		const rev = carriedRevision(condition);
-		if (rev === null) continue;
-		const pkg = leadFileAt(rev, 'package.json');
-		if (pkg === null) continue;
-		const exports = JSON.parse(pkg).exports;
-		if (!(subpath in exports)) continue;
-		CARRIED.set(subpath, { rev, exports });
-	}
-}
-
 function leadExports() {
-	expect(leadPkg, `lead package.json missing at ${LEAD.rev}`).not.toBe(null);
+	expect(leadPkg, `lead package.json missing at ${revision}`).not.toBe(null);
 	const exports = { ...JSON.parse(/** @type {string} */ (leadPkg)).exports };
 	for (const subpath of Object.keys(transportOnly)) {
 		expect(Object.hasOwn(exports, subpath), subpath + ' exception is stale').toBe(true);
 		delete exports[subpath];
 	}
-	for (const [subpath, carried] of CARRIED) exports[subpath] = carried.exports[subpath];
 	return exports;
 }
 
@@ -89,7 +62,7 @@ it('matches nested pressure and subscription declarations on the lead', async ()
 		expect(declaration, name).toBeDefined();
 		return declaration.members.map(member => printer.printNode(ts.EmitHint.Unspecified, member, file)).sort();
 	};
-	const reference = leadFileAt('ccc25307', 'src/index.d.ts');
+	const reference = readExportSources(['src/index.d.ts']).get('src/index.d.ts');
 	expect(reference).not.toBeNull();
 	const local = readFileSync(path.join(repoRoot, 'src/index.d.ts'), 'utf8');
 	for (const name of ['PressureSnapshot', 'TopicPublishRateEstimate', 'SubscribeContext']) {
@@ -105,8 +78,8 @@ describe('declared subpaths stay inside the lead surface', () => {
 		).toBe(true);
 		expect(
 			leadPkg,
-			`the lead checkout at ${uwsRoot} has no commit ${LEAD.rev}; fetch it, or ` +
-			'bump rev in test/vendored-lead.json to a revision it does have'
+			`the lead checkout at ${uwsRoot} has no commit ${revision}; fetch it, or ` +
+			'bump exportsRevision in test/vendored-lead.json to a revision it does have'
 		).not.toBe(null);
 	});
 
@@ -245,7 +218,9 @@ function runtimeExportNames(src, label) {
 	/** @type {string[]} */
 	const follow = [];
 	for (const node of ast.body) {
-		if (node.type === 'ExportNamedDeclaration') {
+		if (node.type === 'ExportDefaultDeclaration') {
+			names.add('default');
+		} else if (node.type === 'ExportNamedDeclaration') {
 			const d = node.declaration;
 			if (d) {
 				if (d.type === 'FunctionDeclaration' || d.type === 'ClassDeclaration') {
@@ -259,7 +234,7 @@ function runtimeExportNames(src, label) {
 			for (const spec of node.specifiers) {
 				const exported = spec.exported;
 				const name = exported.type === 'Identifier' ? exported.name : exported.value;
-				if (name && name !== 'default') names.add(name);
+				if (name) names.add(name);
 			}
 		} else if (node.type === 'ExportAllDeclaration') {
 			if (node.exported) {
@@ -306,13 +281,14 @@ function declaredNames(raw) {
 	const names = new Set();
 	/** @type {string[]} */
 	const follow = [];
+	if (/(?:^|\n)\s*export\s+default\b/.test(src)) names.add('default');
 	const declared = /(?:^|\n)\s*export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*?|const|let|var|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/g;
 	for (const m of src.matchAll(declared)) names.add(m[1]);
 	const list = /(?:^|\n)\s*export\s+(?:type\s+)?\{([\s\S]*?)\}/g;
 	for (const m of src.matchAll(list)) {
 		for (const part of m[1].split(',')) {
 			const name = part.trim().replace(/^type\s+/, '').split(/\s+as\s+/).pop()?.trim();
-			if (name && name !== 'default' && /^[A-Za-z_$][\w$]*$/.test(name)) names.add(name);
+			if (name && /^[A-Za-z_$][\w$]*$/.test(name)) names.add(name);
 		}
 	}
 	const star = /(?:^|\n)\s*export\s*\*\s+as\s+([A-Za-z_$][\w$]*)\s+from/g;
@@ -349,7 +325,9 @@ function surfaceOf(readBatch, entry, scan, mapFollow = (rel) => rel) {
 			// one; name the file rather than silently comparing fewer names.
 			expect(src, `cannot read ${file} to read its exports`).not.toBe(null);
 			const { names: found, follow } = scan(/** @type {string} */ (src), file);
-			for (const name of found) names.add(name);
+			for (const name of found) {
+				if (name !== 'default' || file === normalizeRel(entry)) names.add(name);
+			}
 			for (const spec of follow) {
 				if (spec.startsWith('.')) pending.push(mapFollow(resolveFrom(file, spec)));
 			}
@@ -385,7 +363,7 @@ describe('every subpath exposes exactly the names the lead exposes', () => {
 						rel.endsWith('.d.ts') ? rel : rel.replace(/\.(?:js|ts)$/, '.d.ts')
 					: undefined;
 				const oursNames = surfaceOf(readOursBatch, condition[kind], scan, mapFollow);
-				const leadNames = surfaceOf(readLeadAtPin, lead[subpath][kind], scan, mapFollow);
+				const leadNames = surfaceOf(readExportSources, lead[subpath][kind], scan, mapFollow);
 				expect(
 					[...leadNames].filter((name) => !oursNames.has(name)).sort(),
 					`the lead exposes these on ${subpath} and this package does not; an app ` +
