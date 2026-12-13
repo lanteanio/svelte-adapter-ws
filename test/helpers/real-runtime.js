@@ -23,7 +23,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildFixtureOnce } from './fixture-build.js';
 import { registerRuntime, forgetRuntime } from './live-runtimes.js';
-import { variantOut } from '../fixture/variants.js';
+import { FIXTURE_VARIANTS, variantOut } from '../fixture/variants.js';
 // The PRODUCTION parsers, so the eval-time-env expectations below cannot drift
 // from what the runtime actually computes from the same string.
 import { parse_as_bytes, parse_origin } from '../../src/runtime/utils/parse.js';
@@ -219,12 +219,14 @@ function normalizeConfigValue(value) {
  *
  * @param {any} config - the booted `handler/config.js` module
  * @param {Record<string, string|undefined>} env
+ * @param {string} [prefix] - the built variant's environment namespace
  * @returns {string[]} one human-readable line per disagreement
  */
-export function evalTimeEnvMismatches(config, env) {
+export function evalTimeEnvMismatches(config, env, prefix = '') {
 	const mismatched = [];
 	for (const entry of OBSERVABLE) {
-		const wanted = env[entry.env];
+		const name = prefix + entry.env;
+		const wanted = env[name];
 		const got = entry.read(config);
 		const gotNorm = normalizeConfigValue(got);
 		if (entry.presenceOnly) {
@@ -235,7 +237,7 @@ export function evalTimeEnvMismatches(config, env) {
 			const gotSet = got !== undefined && got !== null;
 			if (wantedSet === gotSet || typeof got === 'function') continue;
 			mismatched.push(
-				`${entry.env}: asked for ${wantedSet ? 'set' : '(unset)'}, module has ${gotSet ? 'set' : '(unset)'} (presence only)`
+				`${name}: asked for ${wantedSet ? 'set' : '(unset)'}, module has ${gotSet ? 'set' : '(unset)'} (presence only)`
 			);
 			continue;
 		}
@@ -249,13 +251,13 @@ export function evalTimeEnvMismatches(config, env) {
 		} catch (error) {
 			// A knob the runtime itself would have rejected at eval. Report it rather
 			// than letting the comparison throw from inside a guard.
-			mismatched.push(`${entry.env}: ${String(wanted)} is not a value the runtime accepts (${error.message})`);
+			mismatched.push(`${name}: ${String(wanted)} is not a value the runtime accepts (${error.message})`);
 			continue;
 		}
 		if (wantedNorm === undefined && gotNorm === undefined) continue;
 		if (wantedNorm === gotNorm) continue;
 		mismatched.push(
-			`${entry.env}: asked for ${String(wantedNorm)}, module has ${gotNorm === undefined ? '(unset)' : String(gotNorm)}`
+			`${name}: asked for ${String(wantedNorm)}, module has ${gotNorm === undefined ? '(unset)' : String(gotNorm)}`
 		);
 	}
 	return mismatched;
@@ -308,8 +310,9 @@ export async function startRealRuntime({ variant = 'default', env = {}, host = '
 	// Keep the listener outside this queue so live fixtures can bind together.
 	let restore = () => {};
 	const prepared = fixtureImports.then(() => {
-		restore = saveEnvironment(EVAL_TIME_ENV.concat(Object.keys(env)));
-		return prepareRuntime(variant, env);
+		const prefix = FIXTURE_VARIANTS[variant]?.envPrefix ?? '';
+		restore = saveEnvironment(EVAL_TIME_ENV.concat(Object.keys(env)).map(key => prefix + key));
+		return prepareRuntime(variant, env, prefix);
 	});
 	fixtureImports = prepared.then(() => {}, () => {});
 	try {
@@ -321,8 +324,8 @@ export async function startRealRuntime({ variant = 'default', env = {}, host = '
 	}
 }
 
-/** @param {string} variant @param {Record<string, string|undefined>} env */
-async function prepareRuntime(variant, env) {
+/** @param {string} variant @param {Record<string, string|undefined>} env @param {string} prefix */
+async function prepareRuntime(variant, env, prefix) {
 	const built = buildFixtureOnce(variant);
 	if (!built) throw new Error(`fixture variant "${variant}" failed to build`);
 
@@ -342,11 +345,11 @@ async function prepareRuntime(variant, env) {
 	// default regardless of what ran before it.
 
 	for (const key of EVAL_TIME_ENV) {
-		if (!(key in env)) delete process.env[key];
+		if (!(key in env)) delete process.env[prefix + key];
 	}
 	for (const [key, value] of Object.entries(env)) {
-		if (value === undefined) delete process.env[key];
-		else process.env[key] = value;
+		if (value === undefined) delete process.env[prefix + key];
+		else process.env[prefix + key] = value;
 	}
 
 	const builtHandler = path.join(fixtureDir, variantOut(variant), 'handler.js');
@@ -388,7 +391,7 @@ async function prepareRuntime(variant, env) {
 	// A mismatch is not recoverable here (re-importing cannot re-evaluate a
 	// cached module graph), so the answer is to be LOUD about it. The cure is a
 	// dedicated fixture variant, which is what gives a suite its own module.
-	const mismatched = evalTimeEnvMismatches(config, process.env);
+	const mismatched = evalTimeEnvMismatches(config, process.env, prefix);
 	if (mismatched.length > 0) {
 		throw new Error(
 			`real-runtime: variant "${variant}" was already evaluated in this worker under a different ` +

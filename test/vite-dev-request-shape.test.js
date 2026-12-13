@@ -771,12 +771,7 @@ const NARROWED = [
 	{
 		label: 'BODY_SIZE_LIMIT',
 		cap: 2048,
-		production: () => startRealRuntime({ variant: 'envprefix', env: {
-			// The runtime reads the prefixed settings. Its environment guard
-			// compares the resolved values to the canonical names.
-			TEST_APP_BODY_SIZE_LIMIT: '2K', TEST_APP_ORIGIN: 'http://127.0.0.1',
-			BODY_SIZE_LIMIT: '2K', ORIGIN: 'http://127.0.0.1'
-		} }),
+		production: () => startRealRuntime({ variant: 'envprefix', env: { BODY_SIZE_LIMIT: '2K', ORIGIN: 'http://127.0.0.1' } }),
 		dev: () => withEnv('TEST_APP_BODY_SIZE_LIMIT', '2K', () => bootWithoutOrigin({
 			handler: { authenticate },
 			adapter: adapter({ envPrefix: 'TEST_APP_' })
