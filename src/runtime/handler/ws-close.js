@@ -2,6 +2,19 @@ import { clearTimeout, setTimeout } from 'node:timers';
 
 export const DEFAULT_CLOSE_DRAIN_TIMEOUT_MS = 5000;
 
+const PEER_CLOSE = Symbol('peer-close');
+
+/**
+ * Report a peer's close frame in the turn it arrives, as the native tier does.
+ * The `close` event of `ws` waits for the TCP connection to end, and by then
+ * the peer has already seen its own socket close.
+ * @param {import('ws').WebSocket} socket A socket from closeDrainOptions.
+ * @param {(code: number, reason: Buffer) => void} listener
+ */
+export function onPeerClose(socket, listener) {
+	/** @type {any} */ (socket)[PEER_CLOSE] = listener;
+}
+
 /**
  * Match the lead parser's close-hook metadata for peer codes it rejects.
  * The transport has already handled the wire handshake.
@@ -29,11 +42,15 @@ export function closeDrainOptions(WebSocket, timeoutMs) {
 				const wasOpen = this.readyState === WebSocket.OPEN;
 				super.close(code, reason);
 				const socket = /** @type {any} */ (this);
-				if (!wasOpen || socket._closeTimeout !== undefined || !socket._closeTimer) return;
-				clearTimeout(socket._closeTimer); // determinism-allow: actual TCP transport
-				// ws clears this handle with the native timer API on TCP close.
-				socket._closeTimer = setTimeout(() => this.terminate(), timeoutMs); // determinism-allow: actual TCP transport
-				socket._closeTimer.unref();
+				if (!wasOpen) return;
+				if (socket._closeTimeout === undefined && socket._closeTimer) {
+					clearTimeout(socket._closeTimer); // determinism-allow: actual TCP transport
+					// ws clears this handle with the native timer API on TCP close.
+					socket._closeTimer = setTimeout(() => this.terminate(), timeoutMs); // determinism-allow: actual TCP transport
+					socket._closeTimer.unref();
+				}
+				// ws answers a peer's close frame through this method.
+				if (socket._closeFrameReceived) socket[PEER_CLOSE]?.(socket._closeCode, socket._closeMessage);
 			}
 		}
 	};

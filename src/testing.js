@@ -67,7 +67,7 @@ const RELAY_RECEIVE_T = Symbol('adapter-ws.relay-receive');
 const WIRE_BATCH_PREPARED_T = Symbol();
 import { createServer as createHttpServer } from 'node:http';
 import { WebSocket, WebSocketServer } from 'ws';
-import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose } from './runtime/handler/ws-close.js';
+import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, onPeerClose } from './runtime/handler/ws-close.js';
 import { CLOSED_MESSAGE } from './runtime/handler/ws-facade.js';
 import { runtimeVersionInfo } from './runtime/version-info.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from './runtime/error-registry.js';
@@ -708,6 +708,8 @@ function createNodeApp(host, http) {
 		function finishClose(peerCode, peerReason) {
 			if (closed) return;
 			closed = true;
+			// The close frames and the TCP end are still in flight.
+			if (rawWs.readyState === 2) closingSockets.add(rawWs);
 			const { code, reason } = wrapper._serverEnd() ?? normalizePeerClose(peerCode, peerReason);
 			if (idleTimer !== null) { clearTimer(idleTimer); idleTimer = null; }
 			const reasonBuf = reason || Buffer.alloc(0);
@@ -723,10 +725,7 @@ function createNodeApp(host, http) {
 		}
 
 		const wrapper = wrapServerSocket(rawWs, userData, () => {
-			if (!closed) {
-				if (rawWs.readyState === 2) closingSockets.add(rawWs);
-				finishClose(0, Buffer.alloc(0));
-			}
+			finishClose(0, Buffer.alloc(0));
 		});
 		wrappers.add(wrapper);
 
@@ -774,6 +773,7 @@ function createNodeApp(host, http) {
 			closingSockets.delete(rawWs);
 			finishClose(peerCode, peerReason);
 		});
+		onPeerClose(rawWs, finishClose);
 
 		behavior.open?.(wrapper);
 	}

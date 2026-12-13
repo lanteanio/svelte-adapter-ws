@@ -12,7 +12,7 @@ import { isSet } from 'node:util/types';
 /* global ENV_PREFIX */
 import { WebSocket, WebSocketServer } from './ws-transport.js';
 import { normalizeDeflateOffer, releaseIdleCompression } from './ws-deflate.js';
-import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose } from './ws-close.js';
+import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, onPeerClose } from './ws-close.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
 import {
@@ -1782,6 +1782,8 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	function finishClose(peerCode, peerReason) {
 		if (closed) return;
 		closed = true;
+		// The close frames and the TCP end are still in flight.
+		if (rawWs.readyState === 2) closingSockets.add(rawWs);
 		const { code, reason } = serverEnd ?? normalizePeerClose(peerCode, peerReason);
 		if (idleTimer !== null) { clearTimer(idleTimer); idleTimer = null; }
 		if (failedOpenConnections.delete(rawWs)) return;
@@ -1803,10 +1805,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 			serverEnd = { code: code ?? 0, reason: sent === undefined ? Buffer.alloc(0) : Buffer.from(typeof sent === 'string' ? Buffer.from(sent) : sent) };
 		},
 		onEnded: () => {
-			if (!closed) {
-				if (rawWs.readyState === 2) closingSockets.add(rawWs);
-				finishClose(serverEnd ? serverEnd.code : 0, serverEnd ? serverEnd.reason : Buffer.alloc(0));
-			}
+			finishClose(serverEnd ? serverEnd.code : 0, serverEnd ? serverEnd.reason : Buffer.alloc(0));
 		},
 		onDrop: (byteLength) => {
 			counters.droppedFrames++;
@@ -1860,6 +1859,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		closingSockets.delete(rawWs);
 		finishClose(peerCode, peerReason);
 	});
+	onPeerClose(rawWs, finishClose);
 
 	sendControl(facade, '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH + '}');
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d session=%s', wsConnections.size, sessionId);

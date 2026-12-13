@@ -119,6 +119,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `close` hook runs as soon as a client's close frame arrives, in
+  production and in `createTestServer`. A client that has seen its socket
+  close finds its subscriptions already released.
 - Coalesced values from another worker go through `platform.sendCoalesced`
   on the receiving worker and in `createTestServer`, so a library that wraps
   that method sees them.
