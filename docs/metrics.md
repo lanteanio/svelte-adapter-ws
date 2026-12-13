@@ -26,12 +26,15 @@ unset and attach the live object in your WebSocket handler's `init` hook:
 
 ```js
 // src/hooks.ws.js
-import { metrics } from '$lib/server/metrics.js';
+import { metrics } from '#lib/server/metrics.js';
 
 export function init({ platform }) {
 	platform.setMetrics(metrics);
 }
 ```
+
+The SvelteKit 3 starter maps `#lib/*` to `./src/lib/*` in the `imports`
+field of `package.json`. On SvelteKit 2 use `$lib/server/metrics.js` instead.
 
 The adapter registers its instruments on that object and replays bounded
 pre-attachment upgrade refusal counts. Reattaching the same registry is

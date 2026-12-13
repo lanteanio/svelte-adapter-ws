@@ -4,17 +4,30 @@
 
 [Environment variables](#environment-variables) | [Admin route](#admin-route) | [Metrics](./metrics.md)
 
-Adapter options (`adapter({ ... })`): `out`, `precompress`, `envPrefix`,
-`healthCheckPath`, `readinessCheckPath`, `staticHeaders`,
-`staticCacheControl`, `staticDotfiles`, `staticLastModified`, `warmup`, `tracing`, and the
-`websocket` block (`handler`, `path`, `authPath`, `adminPath`,
-`adminAuthAcknowledged`, `maxPayloadLength`,
-`idleTimeout`, `maxBackpressure`, `closeOnBackpressureLimit`, `closeDrainTimeoutMs`, `compression`,
-`allowedOrigins`, `upgradeTimeout`, `upgradeRateLimit`, `upgradeAdmission`,
-`messageAdmission`, `maxTopicSeqEntries`, `pressure`, `egress`, `protection`,
-`postureExport`, `consistencyAuditIntervalMs`,
-`resourceGrowthAuditIntervalMs`, `metrics`, `primaryInit`, `workers`, and the
-shared policy flags). The typed surface in [src/index.d.ts](../src/index.d.ts) is the reference.
+Pass these options to `adapter({ ... })`. See [the types](../src/index.d.ts) for details.
+
+| Adapter setting | Options |
+| --- | --- |
+| Build and startup | `out`, `precompress`, `envPrefix`, `warmup`, `tracing` |
+| HTTP | `healthCheckPath`, `readinessCheckPath`, [`bodyLimits`](#request-body-limits) |
+| Static files | `staticHeaders`, `staticCacheControl`, `staticDotfiles`, `staticLastModified` |
+| WebSockets | `websocket` accepts the options below. |
+
+| In `websocket` | Options |
+| --- | --- |
+| Routes | `handler`, `path`, `authPath`, `adminPath`, `adminAuthAcknowledged` |
+| Connection | `idleTimeout`, `sendPingsAutomatically`, `maxPayloadLength`, `maxBackpressure`, `closeOnBackpressureLimit`, `closeDrainTimeoutMs`, `compression` |
+| Admission | `allowedOrigins`, `upgradeTimeout`, `upgradeRateLimit`, `upgradeRateLimitWindow`, `authPathRateLimit`, `authPathRateLimitWindow`, `upgradeAdmission`, `messageAdmission` |
+| Policy | `allowSystemTopicSubscribe`, `authorizeWireSubscribe`, `allowNonAsciiTopics`, `authPathRequireOrigin`, `compressCredentialedResponses`, `unsafeSameOriginWithoutHostPin` |
+| Resources | `maxTopicSeqEntries`, `pressure`, `egress`, `protection`, `postureExport`, `consistencyAuditIntervalMs`, `resourceGrowthAuditIntervalMs` |
+| Monitoring and workers | `metrics`, `primaryInit`, `workers`, `stateHashIntervalMs` |
+
+To compare worker state in a [Linux cluster](./deployment.md), set
+`websocket.stateHashIntervalMs` to a positive interval in milliseconds,
+such as `30000`. Workers report a hash of their topic sequence numbers.
+The primary logs disagreements. By default (`0`), or with a single
+process, no reports are sent. See the [environment variables](#environment-variables)
+to change the comparison window or enable restarts.
 
 `websocket.closeDrainTimeoutMs` gives a closing socket up to 5000 milliseconds
 by default to flush queued writes and complete the close handshake. The adapter
@@ -172,11 +185,39 @@ The socket passed to a handler accepts strings, array buffers and views.
 `ws.getRemotePort()` reads the TCP peer port. The simulator accepts pings
 without network traffic and reports port zero.
 
+`ws.isSubscribed(topic)` and `ws.unsubscribe(topic)` accept a string or its
+UTF-8 bytes. For a typed array or DataView, only the visible range is used.
+
 Use `sendFirstFragment`, `sendFragment` and `sendLastFragment` for one
 message. The adapter buffers the parts up to the backpressure limit and
 sends them together on the final call. Binary and compression flags come
 from the first part. Starting another message discards any unfinished one.
 A return value of `2` means the message was dropped.
+
+## Request body limits
+
+Use `bodyLimits` to lower [`BODY_SIZE_LIMIT`](#environment-variables) for
+specific routes. For example, cap form submissions at 16 KiB on
+`/app/forms` and its descendants.
+
+```js
+adapter({
+  bodyLimits: [
+    { path: '/app/forms', prefix: true, methods: ['POST', 'PUT'], bytes: 16384 }
+  ]
+})
+```
+
+- Give `path` as a decoded absolute pathname including your SvelteKit base.
+  Leave out the query, fragment and dot segments.
+- By default the path must match exactly. With `prefix: true`, the rule
+  also matches `/app/forms/signup` but skips `/app/forms-old`.
+- Omit `methods` for all methods that can carry a body. Otherwise supply
+  a nonempty array of uppercase methods. The server never reads a body
+  for `GET` or `HEAD`, so neither is allowed in the list.
+- Set `bytes` to a nonnegative safe integer. It counts the whole body,
+  including multipart framing. The smallest matching limit wins. A rule
+  cannot raise the server limit.
 
 ## HTTP response streams
 
@@ -345,7 +386,7 @@ keeps using `ORIGIN`.
 | `PROTOCOL_HEADER` / `HOST_HEADER` / `PORT_HEADER` | - | Proxy identity headers from peers in `TRUSTED_PROXIES` when `ORIGIN` is not pinned. Without `ORIGIN`, the URL your app, your `admin()` handler and your `authenticate` hook see is built from these or from the `Host` header, and each must be what it names: a host name, IPv4 address or bracketed IPv6 address with an optional port, a port number, and `http` or `https`. Anything else is answered `400` before your code runs, and a refused configured header prints one warning naming it. |
 | `ADDRESS_HEADER` / `XFF_DEPTH` | - / `1` | Client IP resolution behind proxies. |
 | `TRUSTED_PROXIES` | - | CIDR allowlist for the socket peer, PROXY v2 source, and intermediate X-Forwarded-For hops. A nonempty list naming no proxies stops startup. CIDR prefixes require decimal digits. |
-| `BODY_SIZE_LIMIT` | `512K` | Request body cap (413 above it). Adapter `bodyLimits` rules can lower the cap by path and method. |
+| `BODY_SIZE_LIMIT` | `512K` | Request body cap (413 above it). Adapter [`bodyLimits` rules](#request-body-limits) can lower the cap by path and method. |
 | `SHUTDOWN_TIMEOUT` | `30` | Seconds for the WHOLE teardown sequence - app shutdown hooks, the WebSocket drain, then the HTTP in-flight drain share this one budget; `0` removes it (live WebSockets still drain within 30s - a socket never ends on its own), so a hook that never settles holds the process until a second stop signal or the supervisor forces it to exit. A request still open when it runs out has its `request.signal` aborted before it is dropped. |
 | `SHUTDOWN_DELAY_MS` | `0` | Readiness-flip lead time for balancers that poll. |
 | `RECONNECT_DISPERSAL_MS` | `5000` | Reconnect-advisory window at drain; `0` disables the advisory. |
@@ -360,7 +401,8 @@ keeps using `ORIGIN`.
 | `CLUSTER_RELAY_MAX_PENDING_KB` / `_MAX_PENDING_MS` | `4096` / `5000` | Per-peer relay spill ceilings; a worker past them is quarantined and replaced. |
 | `CLUSTER_RELAY_MAX_FRAME_KB` | pending KB | Sender-side ceiling on one relayed envelope; `0` disables. |
 | `WORKER_BOOT_TIMEOUT_MS` | `60000` | Boot deadline for a worker that stops acking liveness mid-init; `0` disables. |
-| `RESTART_ON_STATE_DIVERGENCE` | off | Set to `1` to restart minority workers after state divergence and workers that report a relay gap. |
+| `STATE_HASH_EPOCH_MS` | `0` | Time window in milliseconds for grouping worker hashes. With `0`, the primary uses twice `websocket.stateHashIntervalMs`. Set that option above zero to enable reports. |
+| `RESTART_ON_STATE_DIVERGENCE` | off | Set to `1` to restart minority workers after state divergence. Detection requires `websocket.stateHashIntervalMs` above zero. The same switch also restarts workers that report a relay gap, independently of hash reporting. |
 | `WS_DEBUG` | off | Set to `1` to enable structured WebSocket debug logging (open, close, subscribe, publish) |
 
 A second `SIGTERM` or `SIGINT` forces shutdown, including during
