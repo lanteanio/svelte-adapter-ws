@@ -44,8 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state the recipient actually received.
 - `platform.batch` checks the message array and each entry's topic and
   event types before publishing. `sendTo` checks its filter even with no
-  peers. `send` reports a missing socket and keeps returning `2` for a
-  closed connection.
+  peers. `send` throws a `TypeError` for a missing socket or an object
+  without a `send` method, where it returned `2` before. A closed
+  connection still returns `2`.
 - The Vite plugin warns once per build for the same set of unrecognized
   options and keeps their names and values out of the warning.
 - Smooth cell updates and removals now resolve numeric identities in the same
@@ -60,6 +61,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   changing getter cannot corrupt later updates.
 - `createTestServer` rejects empty and non-string bind addresses before
   opening a listener. Omit `host` to use the default address.
+- `createTestServer` warns about unknown options and misspelled hook names
+  and suggests the closest match. Invalid ports, malformed hooks and invalid
+  forwarded production settings now reject startup. Use `undefined` or omit
+  a hook instead of passing `null`. Bind errors include the requested address
+  and port and keep the Node error as `cause`.
 
 - Nested Smooth drains leave the active command and its random sequence
   with the calling tick, so each command is applied and acknowledged once.
@@ -612,8 +618,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   private Symbol, as on the family's native tier, and an application's own
   upgrade userData property of the old request-id name reaches its hooks
   unchanged instead of being overwritten and deleted. `WS_REQUEST_ID_KEY` from
-  `svelte-adapter-ws/testing` is still exported with the same value and
-  marked deprecated: no slot uses it, and the id is read from
+  `svelte-adapter-ws/testing` is still exported and marked deprecated: no slot uses it, and the id is read from
   `userData[WS_PLATFORM].requestId`.
 - **The flow-control window narrows along a ramp as memory fills, not in one
   step.** Past a `heap_used_ratio` of 0.7 a flow-controlled connection's
@@ -700,11 +705,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WebSocket path and the waiting room's two pages answer GET only: a HEAD to
   any of them reaches the application, and the `426` upgrade hint no longer
   carries an `Upgrade` header.
-- **A second `SIGTERM` or `SIGINT` during shutdown no longer ends the process
-  at once.** It exited with status `1` and skipped whatever the shutdown had
-  left to do; the shutdown already running now keeps its `SHUTDOWN_TIMEOUT`
-  budget, as on the family's native tier, in a single process and on the
-  cluster primary alike.
 - The `bytesOut` and `bytesIn` a `close` hook reads count a text frame in
   UTF-16 code units, the `length` JavaScript reports, as the family's native
   tier counts them, where they counted UTF-8 bytes; binary frames are still
@@ -850,6 +850,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a topic epoch reset and an explicit rehydrate signal.
 
 - Game relay frames require a string or finite number when an ID is supplied.
+  Omit the key when there is none: `id: null` is answered with `INVALID` and
+  is not relayed.
   A serialization failure leaves the room sequence available for the next
   valid publication and delivers no partial message.
 
@@ -861,6 +863,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Rate limiter administration validates ban durations and rejects extra
   arguments to `ban`, `unban`, `reset`, and `clear` before changing state.
+  `limiter.ban()` takes a positive finite duration. Pass a long finite
+  duration where you used `Infinity`, and `undefined` instead of `null` for
+  the default.
+
+- `platform.publish` and `platform.batch` throw a `TypeError` for a topic or
+  event name that is not a string. A number was converted before.
 
 - Compact binary decoders reject non-finite floating values and retain the
   existing nesting and value budgets.
