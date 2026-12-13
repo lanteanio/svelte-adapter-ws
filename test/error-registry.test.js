@@ -4,7 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { LEAD, readLeadAtPin, uwsRoot } from './lead-pin.js';
+import { missingLeadFile, readLeadAtPin } from './lead-pin.js';
 import { ADAPTER_ERROR_IDS, ADAPTER_ERROR_REGISTRY, adapterConsoleLine } from '../src/runtime/error-registry.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -38,10 +38,7 @@ function emitSites(entry) {
 describe('error catalog', () => {
 	it('follows the pinned lead registry order', async () => {
 		const leadSource = readLeadAtPin(['src/runtime/error-registry.js']).get('src/runtime/error-registry.js');
-		expect(
-			leadSource,
-			`the lead checkout at ${uwsRoot} has no src/runtime/error-registry.js at ${LEAD.rev}`
-		).toBeTypeOf('string');
+		expect(leadSource, missingLeadFile('src/runtime/error-registry.js')).toBeTypeOf('string');
 		const lead = await import('data:text/javascript;base64,' + Buffer.from(leadSource).toString('base64'));
 		// NATIVE_LOAD belongs to the native addon loader.
 		const sharedOrder = lead.ADAPTER_ERROR_REGISTRY

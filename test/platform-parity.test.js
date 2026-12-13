@@ -8,13 +8,13 @@
 // stands down when its oracle is missing is not a gate. CI provides the
 // sibling checkout the same way the family's own cross-repo checks do.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'acorn';
 import { describe, expect, it } from 'vitest';
 
-import { LEAD, readLeadAtPin, repoRoot, uwsRoot } from './lead-pin.js';
+import { hasLeadCheckout, missingLeadFile, readLeadAtPin, repoRoot, uwsRoot } from './lead-pin.js';
 
 // The lead is read at the revision this repo vendored from, never from its
 // working tree: that checkout belongs to a live session, and a file saved
@@ -54,7 +54,7 @@ function platformKeys(source) {
 describe('platform surface parity with the lead adapter', () => {
 	it('finds the lead checkout its oracle reads from', () => {
 		expect(
-			existsSync(path.join(uwsRoot, 'src', 'runtime', 'handler', 'platform.js')),
+			hasLeadCheckout,
 			`svelte-adapter-uws checkout not found at ${uwsRoot}; set UWS_SRC to its path - ` +
 			'the parity gate needs the lead source as its oracle'
 		).toBe(true);
@@ -62,11 +62,7 @@ describe('platform surface parity with the lead adapter', () => {
 
 	it('carries every key of the lead production platform', () => {
 		const leadSource = LEAD_SOURCES.get('src/runtime/handler/platform.js');
-		expect(
-			leadSource,
-			`the lead checkout at ${uwsRoot} has no commit ${LEAD.rev}; fetch it, or bump ` +
-			'rev in test/vendored-lead.json to a revision it does have'
-		).not.toBe(null);
+		expect(leadSource, missingLeadFile('src/runtime/handler/platform.js')).not.toBe(null);
 		const lead = platformKeys(/** @type {string} */ (leadSource));
 		const ours = platformKeys(readFileSync(path.join(repoRoot, 'src', 'runtime', 'handler', 'platform.js'), 'utf8'));
 		expect(lead.size).toBeGreaterThan(5);
@@ -86,10 +82,7 @@ describe('wire revision parity', () => {
 		const schema = JSON.parse(ours.toString());
 		expect(schema.$id).toMatch(/revision-1$/);
 		const leadSchema = LEAD_SOURCES.get('protocol.schema.json');
-		expect(
-			leadSchema,
-			`the lead checkout at ${uwsRoot} has no protocol.schema.json at ${LEAD.fileRevisions?.['protocol.schema.json'] || LEAD.rev}`
-		).not.toBe(null);
+		expect(leadSchema, missingLeadFile('protocol.schema.json')).not.toBe(null);
 		// Byte-identical, and the schema is checked out with -text so no
 		// line-ending normalization stands between the two copies.
 		expect(ours.toString()).toBe(leadSchema);

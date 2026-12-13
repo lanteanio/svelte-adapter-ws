@@ -12,7 +12,7 @@
 // carried contract without changing the revision used by other source gates.
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,6 +22,27 @@ export const uwsRoot = process.env.UWS_SRC || path.resolve(repoRoot, '..', 'svel
 export const LEAD = JSON.parse(
 	readFileSync(path.join(repoRoot, 'test', 'vendored-lead.json'), 'utf8')
 );
+
+/**
+ * Every lead file is read through git at its pin, so any checkout with a
+ * repository serves, whatever branch its working tree is on.
+ */
+export const hasLeadCheckout = existsSync(path.join(uwsRoot, '.git'));
+
+/**
+ * What to do about a lead file readLeadAtPin returned null for, naming the
+ * commits that file is read from.
+ *
+ * @param {string} file
+ * @param {string} [revision] the single revision it was read at, if one was passed
+ */
+export function missingLeadFile(file, revision) {
+	const section = revision ? undefined : LEAD.fileSections?.[file]?.rev;
+	return `${file} is pinned to ${revision || LEAD.fileRevisions?.[file] || LEAD.rev}` +
+		(section ? ` with line ranges from ${section}` : '') +
+		`, which the lead checkout at ${uwsRoot} does not have; ` +
+		`fetch the lead branch that contains ${section ? 'both commits' : 'the commit'}`;
+}
 
 /**
  * Every requested file's content at the pinned lead revision, read in ONE

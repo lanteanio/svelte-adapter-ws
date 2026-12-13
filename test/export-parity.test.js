@@ -17,7 +17,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as acorn from 'acorn';
 import { describe, expect, it } from 'vitest';
-import { LEAD, readLeadAtPin, repoRoot, uwsRoot } from './lead-pin.js';
+import { hasLeadCheckout, LEAD, missingLeadFile, readLeadAtPin, repoRoot, uwsRoot } from './lead-pin.js';
 
 const ours = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).exports;
 
@@ -44,7 +44,7 @@ const transportOnly = {
 };
 
 function leadExports() {
-	expect(leadPkg, `lead package.json missing at ${revision}`).not.toBe(null);
+	expect(leadPkg, missingLeadFile('package.json', revision)).not.toBe(null);
 	const exports = { ...JSON.parse(/** @type {string} */ (leadPkg)).exports };
 	for (const subpath of Object.keys(transportOnly)) {
 		expect(Object.hasOwn(exports, subpath), subpath + ' exception is stale').toBe(true);
@@ -73,14 +73,10 @@ it('matches nested pressure and subscription declarations on the lead', async ()
 describe('declared subpaths stay inside the lead surface', () => {
 	it('finds the lead checkout its oracle reads from', () => {
 		expect(
-			existsSync(path.join(uwsRoot, 'package.json')),
+			hasLeadCheckout,
 			`svelte-adapter-uws checkout not found at ${uwsRoot}; set UWS_SRC to its path`
 		).toBe(true);
-		expect(
-			leadPkg,
-			`the lead checkout at ${uwsRoot} has no commit ${revision}; fetch it, or ` +
-			'bump exportsRevision in test/vendored-lead.json to a revision it does have'
-		).not.toBe(null);
+		expect(leadPkg, missingLeadFile('package.json', revision)).not.toBe(null);
 	});
 
 	it('declares no subpath the lead does not', () => {

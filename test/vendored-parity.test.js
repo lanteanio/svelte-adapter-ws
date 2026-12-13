@@ -17,7 +17,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { LEAD, readLeadAtPin, repoRoot, uwsRoot } from './lead-pin.js';
+import { hasLeadCheckout, LEAD, missingLeadFile, readLeadAtPin, repoRoot, uwsRoot } from './lead-pin.js';
 
 
 /**
@@ -51,17 +51,21 @@ function leadSourceOf(leadRelativePath) {
 describe('vendored files stay byte-identical to the lead', () => {
 	it('finds the lead checkout its oracle reads from', () => {
 		expect(
-			existsSync(path.join(uwsRoot, 'src', 'safe-url.js')),
+			hasLeadCheckout,
 			`svelte-adapter-uws checkout not found at ${uwsRoot}; set UWS_SRC to its path`
 		).toBe(true);
 	});
 
 	it('can read the lead at the pinned revision', () => {
-		expect(
-			leadSourceOf('src/safe-url.js'),
-			`the lead checkout at ${uwsRoot} has no commit ${LEAD.rev}; fetch it, or ` +
-			'bump rev in test/vendored-lead.json to a revision it does have'
-		).not.toBe(null);
+		expect(leadSourceOf('src/safe-url.js'), missingLeadFile('src/safe-url.js')).not.toBe(null);
+	});
+
+	it('names the commits a file is read from when one of them is missing', () => {
+		const [pinned] = Object.entries(LEAD.fileRevisions).find(([file]) => !LEAD.fileSections[file]);
+		expect(missingLeadFile(pinned)).toContain(LEAD.fileRevisions[pinned]);
+		const [sectioned, section] = Object.entries(LEAD.fileSections)[0];
+		expect(missingLeadFile(sectioned)).toContain(LEAD.fileRevisions[sectioned] || LEAD.rev);
+		expect(missingLeadFile(sectioned)).toContain(section.rev);
 	});
 
 	for (const entry of VENDORED) {
@@ -69,10 +73,7 @@ describe('vendored files stay byte-identical to the lead', () => {
 			const leadRelative = entry.leadFile ?? entry.file;
 			const oursPath = path.join(repoRoot, entry.file);
 			const leadSource = leadSourceOf(leadRelative);
-			expect(
-				leadSource,
-				`lead file missing at ${LEAD.rev}: ${leadRelative}`
-			).not.toBe(null);
+			expect(leadSource, missingLeadFile(leadRelative)).not.toBe(null);
 			expect(existsSync(oursPath), `vendored file missing: ${oursPath}`).toBe(true);
 
 			let expected = normalize(/** @type {string} */ (leadSource))
