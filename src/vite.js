@@ -11,9 +11,9 @@ import { validateHeaderValue } from 'node:http';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { NO_SAMPLER_PUBLISH_RATE } from './runtime/utils/pressure.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelopes, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from './runtime/replay-generation.js';
-import { BATCH_HOIST_CAP, wrapHoistedBatchEnvelope, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
+import { BATCH_HOIST_CAP, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
 import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -28,7 +28,7 @@ import { observeWsDrain, transportDrained } from './runtime/handler/ws-drain-obs
 import { createResumeEgress } from './runtime/handler/resume-egress.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply } from './runtime/handler/liveness.js';
-import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
+import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import {
 	assertWireSubscribeAuthorization,
 	assertProtectiveNumber,
@@ -1042,11 +1042,13 @@ export default function uws(options = {}) {
 			}
 			const slice = new Array(events.length);
 			for (let i = 0; i < events.length; i++) slice[i] = events[i].env;
-			const sharedBatchEnv = wrapBatchEnvelope(slice);
-			const batchCache = deliveryAuthorization.cache();
+			const sharedBatchEnv = wrapBatchEnvelopes(slice);
+			const batchCache = sharedBatchEnv.map(() => deliveryAuthorization.cache());
+			/** @type {string[] | null} */
 			let hoistedBatchEnv = null;
-			let hoistedBatchCache = null;
-			const eventCaches = batchCache === null ? null : events.map(() => deliveryAuthorization.cache());
+			/** @type {ReturnType<typeof deliveryAuthorization.cache>[]} */
+			let hoistedBatchCache = [];
+			const eventCaches = batchCache[0] === null ? null : events.map(() => deliveryAuthorization.cache());
 			for (const [ws, topics] of subscriptions) {
 				if (ws.readyState !== 1) continue;
 				let receives = false;
@@ -1065,11 +1067,17 @@ export default function uws(options = {}) {
 						if (hoistedBatchEnv === null) {
 							const firstEvent = messages[0].event;
 							const sameEvent = typeof firstEvent === 'string' && messages.every(m => m.event === firstEvent);
-							hoistedBatchEnv = wrapHoistedBatchEnvelope(slice, firstTopic, sameEvent ? firstEvent : null);
-							hoistedBatchCache = deliveryAuthorization.cache();
+							hoistedBatchEnv = wrapBatchEnvelopes(slice, firstTopic, sameEvent ? firstEvent : null);
+							hoistedBatchCache = hoistedBatchEnv.map(() => deliveryAuthorization.cache());
 						}
-						deliverApplicationV(ws, hoistedBatchEnv, hoistedBatchCache);
-					} else deliverApplicationV(ws, sharedBatchEnv, batchCache);
+						for (let i = 0; i < hoistedBatchEnv.length; i++) {
+							deliverApplicationV(ws, hoistedBatchEnv[i], hoistedBatchCache[i]);
+						}
+					} else {
+						for (let i = 0; i < sharedBatchEnv.length; i++) {
+							deliverApplicationV(ws, sharedBatchEnv[i], batchCache[i]);
+						}
+					}
 				} else {
 					for (let i = 0; i < events.length; i++) {
 						deliverApplicationV(ws, events[i].env, eventCaches?.[i]);
@@ -4328,6 +4336,11 @@ export default function uws(options = {}) {
 										if (ws.readyState !== 1) return;
 									}
 									if (Object.keys(authorizedV.seqs).length > 0) {
+										if (exceedsPendingResumeCap({ pending: resumeUdV[WS_PENDING_RESUMES] ?? 0, max: MAX_PENDING_RESUMES_PER_CONNECTION })) {
+											try { wrapped.end(1013, 'Too many concurrent resumes'); } catch { /* socket already gone */ }
+											return;
+										}
+										resumeUdV[WS_PENDING_RESUMES] = (resumeUdV[WS_PENDING_RESUMES] ?? 0) + 1;
 										try {
 											// Mirror production: await the user hook so
 											// per-topic replay completes before the
@@ -4341,7 +4354,11 @@ export default function uws(options = {}) {
 											});
 										} catch (err) {
 											reportResumeHookError(err);
+										} finally {
+											const prev = resumeUdV[WS_PENDING_RESUMES];
+											resumeUdV[WS_PENDING_RESUMES] = typeof prev === 'number' && prev > 0 ? prev - 1 : 0;
 										}
+										if (ws.readyState !== 1) return;
 									}
 								}
 								sendControlV(ws, resumedFrame(msg.ref));

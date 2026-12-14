@@ -185,9 +185,9 @@
 		"src/runtime/handler/wire-fanout.js": "e87ed1d6",
 		"test/wire-codec-payload.test.js": "1eeadb5",
 		"test/helpers/wire-codec-payload-runner.js": "67789a4a",
-		"src/runtime/utils/epoch.js": "7ceb53c7",
+		"src/runtime/utils/epoch.js": "88ab7ac7",
 		"test/publish-serialization-real.test.js": "7ceb53c7",
-		"src/runtime/wire.js": "7ceb53c7",
+		"src/runtime/wire.js": "d642b4f6",
 		"src/runtime/handler/wire-state.js": "7ceb53c7",
 		"src/runtime/handler/control-egress.js": "4c734f15065f",
 		"test/wire-id-retirement-real.test.js": "7ceb53c7",
@@ -921,41 +921,6 @@
 					285,
 					214,
 					215
-				]
-			]
-		},
-		"src/runtime/wire.js": {
-			"rev": "86c62ec3",
-			"ranges": [
-				[
-					37,
-					38,
-					37,
-					38
-				],
-				[
-					57,
-					58,
-					57,
-					59
-				],
-				[
-					92,
-					289,
-					93,
-					305
-				],
-				[
-					289,
-					289,
-					350,
-					369
-				],
-				[
-					335,
-					336,
-					400,
-					401
 				]
 			]
 		},

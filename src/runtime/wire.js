@@ -307,6 +307,51 @@ export class ByteReader {
 	}
 }
 
+// The handler and its server plugins can be built as separate module graphs.
+// A codec pairs its public encoder with a private writer here. Replacing the
+// encoder (for example with an application wrapper) opts out again.
+export const FRAME_ENCODER = /* @__PURE__ */ Symbol.for('svelte-adapter-uws.frame-encoder.v1');
+
+// Two fixed bytes, two safe-integer varints and an optional u32 epoch.
+const FRAME_HEADROOM = 2 + 8 + 8 + 5;
+let reusableWriter;
+let writerBusy = false;
+
+/** Only the synchronous, single-recipient native send can borrow this buffer. */
+export function borrowFrameWriter() {
+	if (writerBusy || activeFrameIO !== FRAME_IO) return null;
+	reusableWriter ??= new FrameWriter(128);
+	writerBusy = true;
+	reusableWriter.len = FRAME_HEADROOM;
+	reusableWriter.valueNodes = 0;
+	return reusableWriter;
+}
+
+class FrameWriter extends ByteWriter {
+	// The codec returns a borrowed view. The frame builder then requests a
+	// larger view ending at the same byte, leaving room for its exact header.
+	take() {
+		return this._buf.subarray(FRAME_HEADROOM, this.len);
+	}
+
+	allocate(length) {
+		return this._buf.subarray(this.len - length, this.len);
+	}
+
+	copy(target, source, offset) {
+		if (source.buffer !== target.buffer || source.byteOffset !== target.byteOffset + offset) {
+			throw new Error('wire: expected an in-place frame payload');
+		}
+	}
+
+	release() {
+		// An occasional large frame must not permanently raise the worker's
+		// resident scratch capacity.
+		if (this._buf.length > 65536 || this.bits?.bytes.length > 65536) reusableWriter = undefined;
+		writerBusy = false;
+	}
+}
+
 function lengthOfVarint(value) {
 	if (!Number.isSafeInteger(value) || value < 0) throw new RangeError('wire: invalid varint value');
 	let length = 1;
@@ -344,29 +389,14 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
 	// Exact sizing avoids ByteWriter's grow-buffer allocation plus take() copy.
 	// One outbound frame is one allocation and one bulk copy of the codec payload;
 	// the small header fields are written directly into the destination.
-	const lengthOfVarint = (value) => {
-		let length = 1;
-		while (value > 0x7f) {
-			value = Math.floor(value / 128);
-			length++;
-		}
-		return length;
-	};
 	const noSeq = seq === 0 && (schemaVersion & WIRE_FLAG_NO_SEQ) !== 0;
 	const headerLength = 2 + lengthOfVarint(topicId) + (noSeq ? 0 : lengthOfVarint(seq));
 	const frame = io.allocate(headerLength + payload.length);
 	let at = 0;
 	frame[at++] = WIRE_BINARY_TAG;
 	frame[at++] = (schemaVersion & WIRE_SCHEMA_VERSION_MASK) | (noSeq ? WIRE_FLAG_NO_SEQ : 0);
-	const writeVarint = (value) => {
-		while (value > 0x7f) {
-			frame[at++] = (value & 0x7f) | 0x80;
-			value = Math.floor(value / 128);
-		}
-		frame[at++] = value & 0x7f;
-	};
-	writeVarint(topicId);
-	if (!noSeq) writeVarint(seq);
+	at = writeVarint(frame, at, topicId);
+	if (!noSeq) at = writeVarint(frame, at, seq);
 	io.copy(frame, payload, at);
 	return frame;
 }
@@ -385,29 +415,14 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
  * @returns {Uint8Array}
  */
 export function buildBinaryGenerationFrame(schemaVersion, topicId, seq, epoch, payload, io = activeFrameIO) {
-	const lengthOfVarint = (value) => {
-		let length = 1;
-		while (value > 0x7f) {
-			value = Math.floor(value / 128);
-			length++;
-		}
-		return length;
-	};
 	const headerLength = 2 + lengthOfVarint(topicId) + lengthOfVarint(seq) + lengthOfVarint(epoch);
 	const frame = io.allocate(headerLength + payload.length);
 	let at = 0;
 	frame[at++] = WIRE_BINARY_GENERATION_TAG;
 	frame[at++] = schemaVersion & WIRE_SCHEMA_VERSION_MASK;
-	const writeVarint = (value) => {
-		while (value > 0x7f) {
-			frame[at++] = (value & 0x7f) | 0x80;
-			value = Math.floor(value / 128);
-		}
-		frame[at++] = value & 0x7f;
-	};
-	writeVarint(topicId);
-	writeVarint(seq);
-	writeVarint(epoch);
+	at = writeVarint(frame, at, topicId);
+	at = writeVarint(frame, at, seq);
+	at = writeVarint(frame, at, epoch);
 	io.copy(frame, payload, at);
 	return frame;
 }
@@ -720,6 +735,12 @@ export function helloOkFrame(opts) {
  * @returns {string}
  */
 export function wrapHoistedBatchEnvelope(eventEnvelopes, topic, event = null) {
+	const { header, items } = hoistedBatchParts(eventEnvelopes, topic, event);
+	return header + items.join(',') + ']}';
+}
+
+/** Keep the exact header and stripped items available for byte-bounded framing. */
+export function hoistedBatchParts(eventEnvelopes, topic, event = null) {
 	const topicJson = JSON.stringify(topic);
 	const eventJson = event !== null ? JSON.stringify(event) : null;
 	const stripPrefix = eventJson !== null
@@ -728,14 +749,16 @@ export function wrapHoistedBatchEnvelope(eventEnvelopes, topic, event = null) {
 	const header = eventJson !== null
 		? '{"type":"batch","topic":' + topicJson + ',"event":' + eventJson + ',"events":['
 		: '{"type":"batch","topic":' + topicJson + ',"events":[';
-	if (eventEnvelopes.length === 0) return header + ']}';
 	const stripLen = stripPrefix.length;
 	const items = new Array(eventEnvelopes.length);
+	let units = header.length + 2 + items.length;
 	for (let i = 0; i < eventEnvelopes.length; i++) {
 		const env = eventEnvelopes[i];
-		items[i] = env.startsWith(stripPrefix) ? '{' + env.slice(stripLen) : env;
+		const item = env.startsWith(stripPrefix) ? '{' + env.slice(stripLen) : env;
+		items[i] = item;
+		units += item.length;
 	}
-	return header + items.join(',') + ']}';
+	return { header, items, units };
 }
 
 /**
@@ -777,7 +800,7 @@ export function createCapCounts() {
 // (by advertising the matching capability token) is handed a window: a count
 // of permitted flow-controlled frames and an absolute deadline. The deadline
 // is fixed at the moment the window is granted (the clock reading taken then,
-// plus a duration), and is compared against the wall clock on every check - it
+// plus a duration), and is compared against a monotonic clock on every check - it
 // is never a decremented countdown, so a stalled event loop can never silently
 // extend a window. When the window is spent or expired, further requests queue
 // up to a bound; past the bound they are refused. A re-grant resets the window
@@ -805,7 +828,7 @@ export const MAX_QUEUED_REQUESTS = 256;
  * @param {{ requestCount: number, ttlMs: number, maxQueue?: number, now?: () => number }} opts
  *   `requestCount` / `ttlMs` size the window applied by `grant()`; `maxQueue`
  *   bounds the queue depth (default {@link MAX_QUEUED_REQUESTS}); `now` is an
- *   injectable clock reader (default `Date.now`) so tests drive time.
+ *   injectable monotonic clock reader (default `performance.now` when available).
  * @returns {{
  *   grant(count?: number, ttlMs?: number): void,
  *   live(): boolean,
@@ -820,7 +843,9 @@ export const MAX_QUEUED_REQUESTS = 256;
  * }}
  */
 export function createLeaseState(opts) {
-	const now = (opts && opts.now) || Date.now;
+	const now = opts?.now ?? (typeof globalThis.performance?.now === 'function'
+		? () => globalThis.performance.now() // determinism-allow: standalone browser-safe default, hosts inject their runtime clock
+		: Date.now);
 	const maxQueue = opts && typeof opts.maxQueue === 'number' ? opts.maxQueue : MAX_QUEUED_REQUESTS;
 	const defaultCount = opts && typeof opts.requestCount === 'number' ? opts.requestCount : 0;
 	const defaultTtl = opts && typeof opts.ttlMs === 'number' ? opts.ttlMs : 0;

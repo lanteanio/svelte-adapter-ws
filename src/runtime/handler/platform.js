@@ -1300,8 +1300,10 @@ function deliverBatchedEnvelopes(events, firstTopic, batchTopics, compress) {
 		const facade = wsWrappers.get(rawWs);
 		if (!facade) continue;
 		try {
-			const { frame, cache } = envelopeFor(facade.getUserData()[WS_CAPS]);
-			deliveryAuthorization.send(facade, frame, false, compress, null, cache);
+			const { frames, caches } = envelopeFor(facade.getUserData()[WS_CAPS]);
+			for (let i = 0; i < frames.length; i++) {
+				deliveryAuthorization.send(facade, frames[i], false, compress, null, caches[i]);
+			}
 			reached = true;
 		} catch {
 			counters.closedWsAborts++;

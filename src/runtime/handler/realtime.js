@@ -16,7 +16,7 @@ import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, 
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
 import {
-	WS_ATTRIBUTION, WS_CAPS, WS_CONNECTION_PERMIT, WS_LEASE, WS_PENDING_REQUESTS, WS_PLATFORM,
+	WS_ATTRIBUTION, WS_CAPS, WS_CONNECTION_PERMIT, WS_LEASE, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_PLATFORM,
 	WS_PUBLISH_GRANT, WS_SESSION_ID, WS_ANNOUNCED_SHARED_IDS, WS_TOPIC_IDS, WS_SHARED_COHORTS, WS_STATS, WS_SUBSCRIPTIONS,
 	beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe,
 	settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership,
@@ -24,7 +24,7 @@ import {
 	releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, isSubscriptionSettled,
 	declareConnectionSlots, copyUpgradeUserData
 } from '../utils/ws-symbols.js';
-import { MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../utils/caps.js';
+import { MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../utils/caps.js';
 import { LEAVE_CLOSE_CODE } from '../utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply } from './liveness.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
@@ -32,7 +32,7 @@ import {
 	carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook,
 	deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked,
 	deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame,
-	exceedsSubscriptionCap, exceedsPendingSubscribeCap
+	exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap
 } from '../utils/subscribe-policy.js';
 import { isValidWireTopic } from '../utils/topic.js';
 import { assert, fatal, wireAssertionMetrics } from '../utils/assertions.js';
@@ -2726,6 +2726,11 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 			if (sendControl(facade, replayDeniedFrame(topic, reason)) === CONTROL_GONE) return;
 		}
 		if (Object.keys(authorized.seqs).length > 0) {
+			if (exceedsPendingResumeCap({ pending: userData[WS_PENDING_RESUMES] ?? 0, max: MAX_PENDING_RESUMES_PER_CONNECTION })) {
+				try { facade.end(1013, 'Too many concurrent resumes'); } catch { counters.closedWsAborts++; }
+				return;
+			}
+			userData[WS_PENDING_RESUMES] = (userData[WS_PENDING_RESUMES] ?? 0) + 1;
 			try {
 				// Awaited so per-topic replay completes before the `resumed` ack
 				// tells the client to switch to live mode.
@@ -2737,9 +2742,13 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 				});
 			} catch (err) {
 				reportResumeHookError(err);
+			} finally {
+				const prev = userData[WS_PENDING_RESUMES];
+				userData[WS_PENDING_RESUMES] = typeof prev === 'number' && prev > 0 ? prev - 1 : 0;
 			}
 		}
 	}
+	if (!wsConnections.has(facade) || isClosePending(facade) || isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS])) return;
 	sendControl(facade, resumedFrame(msg.ref));
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] resume sessionId=%s', msg.sessionId);
 }
