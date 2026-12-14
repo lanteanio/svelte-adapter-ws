@@ -287,9 +287,9 @@ function fanOut(topic, envelope, excludeWs, compress) {
 			if (excludeWs !== null && (rawWs === excludeWs || facade === excludeWs)) continue;
 			if (!facade) continue;
 			try {
-				if (deliveryAuthorizationArmed) {
-					deliveryAuthorization.send(facade, envelope, false, compress, null, cache ??= deliveryAuthorization.cache());
-				} else publishShared(facade, envelope, false, compress, shared);
+				deliveryAuthorizationArmed
+					? deliveryAuthorization.send(facade, envelope, false, compress, null, cache ??= deliveryAuthorization.cache())
+					: publishShared(facade, envelope, false, compress, shared);
 				reached = true;
 			} catch {
 				counters.closedWsAborts++;
@@ -310,9 +310,9 @@ function fanOutTopic(subscribers, envelope, compress) {
 			const facade = wsWrappers.get(rawWs);
 			if (!facade) continue;
 			try {
-				if (deliveryAuthorizationArmed) {
-					deliveryAuthorization.send(facade, envelope, false, compress, null, cache ??= deliveryAuthorization.cache());
-				} else publishShared(facade, envelope, false, compress, shared);
+				deliveryAuthorizationArmed
+					? deliveryAuthorization.send(facade, envelope, false, compress, null, cache ??= deliveryAuthorization.cache())
+					: publishShared(facade, envelope, false, compress, shared);
 				reached = true;
 			} catch {
 				counters.closedWsAborts++;

@@ -402,13 +402,11 @@ describeUWS('the app shutdown hook under the shutdown budget', () => {
 		// to its end - the throw is contained, not allowed to refuse the shutdown.
 		expect(globalThis[probe].ctx.reason).toBe('SIGTERM');
 		expect(lifecycle.lifecycleState()).toBe('closed');
-		// The loss is silent unless this line is read, so the line is what these
-		// assertions bind: the documented prefix, the stable ID tag, and the
-		// hook's own error attached so the log says what the flush died of.
+		// Default output identifies the failure without disclosing application text.
 		const text = errors.join('\n');
-		expect(text).toContain('the WebSocket shutdown hook threw');
-		expect(text).toContain('[ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW]');
-		expect(text).toContain('flush failed on purpose');
+		expect(text).toContain('ws.shutdown-hook.threw');
+		expect(text).toContain('ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW');
+		expect(text).not.toContain('flush failed on purpose');
 	}, 120000);
 
 	it('awaits the hook with no deadline at all when no budget is configured', async () => {

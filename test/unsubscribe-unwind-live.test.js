@@ -75,7 +75,8 @@ for (const lane of lanes) for (const failure of ['throw', 'reject']) {
 			expect(state.calls).toEqual([topic]);
 			expect(ud[symbols.WS_SUBSCRIPTIONS].has(topic)).toBe(false);
 			const report = records.find(r => r.event === 'unsubscribe.hook-failed');
-			expect(report.attributes.topic).toBe(topic);
+			expect(report.attributes.topic).toMatchObject({ kind: 'topic', dataClass: 'pseudonymous', valueType: 'string', chars: topic.length });
+			expect(JSON.stringify(report)).not.toContain(topic);
 			expect(report.event).toBe(ADAPTER_ERROR_REGISTRY.find(r => r.id === 'ADAPTER-ERR-UNSUBSCRIBE-HOOK').event);
 			expect(report.attributes.error.message).toBe('unsubscribe failed');
 			const barrier = once(ws, 'message');

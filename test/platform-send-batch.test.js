@@ -26,7 +26,12 @@ it.each(['delete', 'clear'])('forgets a recent send receiver after %s', operatio
 		if (operation === 'delete') state.wsConnections.delete(receiver);
 		else state.wsConnections.clear();
 		Object.defineProperty(receiver, 'send', { value: null });
-		expect(() => platform.send(receiver, 'a', 'third')).toThrow(/platform\.send/);
+		const abortsBefore = state.counters.closedWsAborts;
+		let serialized = false;
+		expect(platform.send(receiver, 'a', 'third', { toJSON() { serialized = true; return 0; } })).toBe(2);
+		expect(serialized).toBe(false);
+		expect(state.counters.closedWsAborts).toBe(abortsBefore);
+		expect(reads).toBe(2);
 	} finally {
 		state.wsConnections.delete(receiver);
 	}

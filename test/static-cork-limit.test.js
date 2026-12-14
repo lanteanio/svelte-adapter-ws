@@ -85,9 +85,9 @@ describe.each([false, true])('static and SSR pipeline cork limit with TLS=%s', s
 		const { raw, closed } = await rawConversation(runtime.port, [[0, input + bad]], { secure, wait: 2000 });
 		expect(closed).toBe(true);
 		const answers = responses(raw);
-		expect(answers.map(answer => answer.status)).toEqual([...expected.map(([status]) => status), 505]);
+		expect(answers.map(answer => answer.status)).toEqual([...expected.map(([status]) => status), 400]);
 		expect(answers.slice(0, -1).map(answer => answer.body)).toEqual(expected.map(([, body]) => body));
-		expect(answers.at(-1).body).toContain('HTTP Version Not Supported');
+		expect(answers.at(-1).body).toContain('Bad Request');
 	});
 
 	it.each([
@@ -99,7 +99,7 @@ describe.each([false, true])('static and SSR pipeline cork limit with TLS=%s', s
 		['duplicate Host', request('/bad', 'Host: duplicate\r\n'), 400],
 		['missing Host', 'GET /bad HTTP/1.1\r\n\r\n', 400],
 		['malformed header', request('/bad', 'Bad Header: value\r\n'), 400],
-		['unsupported target', 'OPTIONS * HTTP/1.1\r\nHost: localhost\r\n\r\n', 505]
+		['unsupported target', 'OPTIONS * HTTP/1.1\r\nHost: localhost\r\n\r\n', 400]
 	].map(([refusal, tail, status]) => [layout, refusal, input + tail, bodies, status])))
 	('preserves completed static %s before %s refusal', async (_layout, refusal, input, bodies, status) => {
 		const { raw, closed } = await rawConversation(runtime.port, [[0, input]], { secure, wait: 2000 });
@@ -159,14 +159,14 @@ describe.each([false, true])('realtime HTTP pipeline cork limit with TLS=%s', se
 		const { raw, closed } = await rawConversation(runtime.port, [[0, input + bad]], { secure, wait: 2000 });
 		expect(closed).toBe(true);
 		const answers = responses(raw);
-		expect(answers.map(answer => answer.status)).toEqual(size === 'large' ? [204, 505] : [505]);
+		expect(answers.map(answer => answer.status)).toEqual(size === 'large' ? [204, 400] : [400]);
 		if (size === 'large') expect(answers[0].head).toContain('session=' + 'c'.repeat(17 * 1024) + ';');
 	});
 	it.each(['small', 'large'])('preserves the %s waiting-room page before refusal', async size => {
 		const { raw, closed } = await rawConversation(runtime.port, [[0, request('/hold', 'X-Size: ' + size + '\r\n') + bad]], { secure, wait: 2000 });
 		expect(closed).toBe(true);
 		const answers = responses(raw);
-		expect(answers.map(answer => answer.status)).toEqual(size === 'large' ? [200, 505] : [505]);
+		expect(answers.map(answer => answer.status)).toEqual(size === 'large' ? [200, 400] : [400]);
 		if (size === 'large') expect(answers[0].body).toContain('<p>' + 'w'.repeat(17 * 1024) + '</p>');
 	});
 });

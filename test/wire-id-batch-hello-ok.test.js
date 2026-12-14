@@ -1341,10 +1341,11 @@ describe('PROTOCOL.md and protocol.schema.json registry completeness', () => {
 
 	it('registers all required capabilities and ingress kinds in PROTOCOL.md', () => {
 		const rows = new Set(Array.from(protocolMd.matchAll(/^\|\s*`([^`]+)`\s*\|/gm), match => match[1]));
-		for (const capability of [CELL_CAPABILITY, SMOOTH_CAPABILITY, SMOOTH_COMMAND_CAPABILITY]) {
+		for (const capability of [CELL_CAPABILITY, SMOOTH_CAPABILITY]) {
 			const prefix = capability.split(':')[0] + ':';
 			expect([...rows].filter(row => row.startsWith(prefix))).toEqual([capability]);
 		}
+		expect([...rows].filter(row => row.startsWith('smooth.command:'))).toEqual([SMOOTH_COMMAND_CAPABILITY, 'smooth.command:2']);
 		for (const token of [HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, 'game:1', 'cursor.move:1', 'crdt.update:1']) {
 			expect(rows.has(token), token).toBe(true);
 		}

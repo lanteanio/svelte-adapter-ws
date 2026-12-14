@@ -78,7 +78,7 @@ describe.each([false, true])('large static answers in a pipeline with TLS=%s', (
 		const { raw, closed } = await rawConversation(runtime.port, [[0, request('/large.txt') + bad]], { secure, wait: 2000 });
 		expect(closed).toBe(true);
 		const answers = responses(raw);
-		expect(answers.map((answer) => answer.status)).toEqual([200, 505]);
+		expect(answers.map((answer) => answer.status)).toEqual([200, 400]);
 		expect(answers[0].body).toBe(large);
 	});
 

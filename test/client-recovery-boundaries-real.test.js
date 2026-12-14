@@ -47,7 +47,7 @@ describe('recovery state at actual socket boundaries', () => {
 		stops.push(connection.on('room').subscribe(() => {}));
 		await waitFor(() => subscription(peers[0]));
 		send(peers[0], { type: 'subscribed', topic: 'room', ref: subscription(peers[0]).frame.ref, epoch: 7 });
-		send(peers[0], { topic: 'room', event: 'put', data: 'initial', seq: 1 });
+		send(peers[0], { topic: 'room', event: 'put', data: 'initial', seq: 1, epoch: 7 });
 		await barrier(peers[0], 'seeded');
 	}
 	async function reconnect() {
@@ -61,7 +61,7 @@ describe('recovery state at actual socket boundaries', () => {
 			await seed();
 			const pending = await reconnect();
 			expect(pending.frame.recover.room).toEqual({ offset: 1, epoch: 7 });
-			send(pending.socket, { topic: 'room', event: 'put', data: 'ahead', seq: 10 });
+			send(pending.socket, { topic: 'room', event: 'put', data: 'ahead', seq: 10, epoch: 7 });
 			send(pending.socket, { topic: '__replay:room', event: marker, data: marker === 'rehydrate' ? { epoch: 9 } : null });
 			send(pending.socket, { type: 'subscribed', topic: 'room', ref: pending.frame.ref, epoch: marker === 'rehydrate' ? 9 : 7 });
 			await barrier(pending.socket, 'acknowledged');
@@ -76,7 +76,7 @@ describe('recovery state at actual socket boundaries', () => {
 		const fresh = await reconnect();
 		expect(fresh.frame.recover?.room).toBeUndefined();
 		send(fresh.socket, { type: 'subscribed', topic: 'room', ref: fresh.frame.ref, epoch: 7 });
-		send(fresh.socket, { topic: 'room', event: 'put', data: 'fresh', seq: 20 });
+		send(fresh.socket, { topic: 'room', event: 'put', data: 'fresh', seq: 20, epoch: 7 });
 		await barrier(fresh.socket, 'fresh delivered');
 		expect((await reconnect()).frame.recover.room).toEqual({ offset: 20, epoch: 7 });
 	});

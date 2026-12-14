@@ -52,7 +52,7 @@ async function recoverAfterFrames(vector, count, withoutMarker = false) {
 		unsubscribe = connection.on(topic).subscribe(() => {});
 		await waitFor(() => requests.length === 1);
 		send(peers[0], { type: 'subscribed', topic, ref: requests[0].frame.ref, epoch: request.recover.epoch });
-		send(peers[0], { topic, event: 'seed', data: 'ready', seq: request.recover.offset });
+		send(peers[0], { topic, event: 'seed', data: 'ready', seq: request.recover.offset, epoch: request.recover.epoch });
 		await waitFor(() => events.some(event => event.data === 'ready'));
 		const recovering = await reconnect();
 		expect(recovering.frame.recover[topic], 'the real reconnect asks for the vector offset').toEqual(request.recover);

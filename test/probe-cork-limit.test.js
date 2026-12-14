@@ -30,7 +30,7 @@ describe.each([false, true])('probe pipeline cork limit with TLS=%s', secure => 
   const { raw, closed } = await rawConversation(runtime.port, [[0, health.repeat(count) + bad]], { secure, wait: 2000 });
   expect(closed).toBe(true);
   expect(raw.match(/HTTP\/1\.1 200/g)?.length ?? 0).toBe(count === 256 ? count : 0);
-  expect(raw.match(/HTTP\/1\.1 505/g)?.length ?? 0).toBe(1);
-  if (count === 256) expect(raw.indexOf('HTTP/1.1 505')).toBeGreaterThan(raw.lastIndexOf('HTTP/1.1 200'));
+  expect(raw.match(/HTTP\/1\.1 400/g)?.length ?? 0).toBe(1);
+  if (count === 256) expect(raw.indexOf('HTTP/1.1 400')).toBeGreaterThan(raw.lastIndexOf('HTTP/1.1 200'));
  });
 });

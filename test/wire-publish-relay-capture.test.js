@@ -54,7 +54,10 @@ async function relayed() {
 it('reports relay success for a fast-path batch with no local recipients', async () => {
 	expect(platform.publishWireBatch('empty-fast', 'tick', entries, wire, { seq: false })).toBe(true);
 	expect(await relayed()).toHaveLength(2);
-	expect(platform.publishWireBatch('empty-local', 'tick', entries, wire, { seq: false, relay: false })).toBe(false);
+	ipc.messages.length = 0;
+	expect(platform.publishWireBatch('empty-local', 'tick', entries, wire, { seq: false, relay: false })).toBe(true);
+	await new Promise(resolve => setTimeout(resolve, 10));
+	expect(ipc.messages).toHaveLength(0);
 });
 it('relays each fast-path envelope with codec carry and entry order intact', async () => {
 	const local = socket('relay-fast');

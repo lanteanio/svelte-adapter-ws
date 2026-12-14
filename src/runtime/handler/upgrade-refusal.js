@@ -4,7 +4,7 @@
 import { STATUS_CODES, validateHeaderName, validateHeaderValue } from 'node:http';
 import { createRequire } from 'node:module';
 import { setImmediateTimer, wallEpoch } from '../runtime.js';
-import { assertResponseStatus, bodylessLength, wireValue } from './http-helpers.js';
+import { assertResponseStatus, bodylessLength } from './http-helpers.js';
 import { readResponseBytes } from './response-body.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from '../utils/response-headers.js';
 import { HANDSHAKE_OWNED_HEADER_NAMES, isUpgradeResponse } from '../utils/upgrade-headers.js';
@@ -72,13 +72,13 @@ export async function readUpgradeRefusal(response, holder) {
 			const name = String(rawName).toLowerCase();
 			if ((hasGetSetCookie && name === 'set-cookie') || name === 'content-length' || handshakeOwned.has(name) || isResponseHopHeader(name, nominated)) continue;
 			validateHeaderName(name);
-			const value = wireValue(String(rawValue));
+			const value = String(rawValue);
 			validateHeaderValue(name, value);
 			headers.push([name, value]);
 		}
 		if (hasGetSetCookie && !nominated?.has('set-cookie')) {
 			for (const cookie of source.getSetCookie()) {
-				const value = wireValue(String(cookie));
+				const value = String(cookie);
 				validateHeaderValue('set-cookie', value);
 				headers.push(['set-cookie', value]);
 			}

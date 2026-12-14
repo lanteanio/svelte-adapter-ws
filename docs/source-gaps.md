@@ -45,9 +45,12 @@ so the reload it triggers supersedes them.
 ```js
 import { on } from 'svelte-adapter-ws/client';
 
-on('todos').subscribe((event) => {
-  if (event?.sourceGap) reloadTodos(event.j);
-});
+/** @param {(delayMs?: number) => void} reloadTodos */
+export function watchTodos(reloadTodos) {
+  return on('todos').subscribe((event) => {
+    if (event?.sourceGap) reloadTodos(event.j);
+  });
+}
 ```
 
 `on(topic, '__realtime.gap')` delivers `{ data, sourceGap: true }` for a notice
