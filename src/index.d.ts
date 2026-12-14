@@ -2466,14 +2466,16 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * - Return an object to accept - it becomes `ws.getUserData()`.
 	 * - Return `upgradeResponse()` directly to set handshake headers. A plain object's `__upgradeResponse` key is ordinary user data.
 	 * - Return `false` to reject with 401.
+	 * - Return a `Response` to reject with its status, headers and body. The connection is never opened, whatever the status.
+	 * - Throw, or return an `Error`, to reject with 500.
 	 * - Omit this export to accept all connections with `{}` as user data.
 	 *
 	 * May be async.
 	 */
 	upgrade?: (ctx: UpgradeContext) =>
-		| UserData | false
+		| UserData | false | Response
 		| ReturnType<typeof upgradeResponse<UserData>>
-		| Promise<UserData | false | ReturnType<typeof upgradeResponse<UserData>>>;
+		| Promise<UserData | false | Response | ReturnType<typeof upgradeResponse<UserData>>>;
 
 	/**
 	 * Resolve who traffic on a connection is accounted to.

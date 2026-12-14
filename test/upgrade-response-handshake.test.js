@@ -1,5 +1,7 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import net from 'node:net';
+import { runInNewContext } from 'node:vm';
+import { rawUpgrade as readHandshake } from './helpers/real-runtime.js';
 
 // createTestServer runs on node:http here, so every case runs.
 const describeUWS = describe;
@@ -134,6 +136,67 @@ describeUWS('upgradeResponse handshake', () => {
 	afterEach(async () => {
 		await server?.close();
 		server = null;
+	});
+
+	it('never completes a handshake for a returned Response or Error', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const { upgradeResponse } = await import('../src/upgrade-response.js');
+		class OwnResponse { status = 403; body = null; headers = new Headers(); get [Symbol.toStringTag]() { return 'Response'; } }
+		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+		let answer;
+		const open = vi.fn();
+		try {
+			server = await createTestServer({ handler: { upgrade: () => answer(), open } });
+			/** @type {Array<[string, () => any, string, string]>} */
+			const cases = [
+				['200', () => new Response('ok'), '200', 'ok'],
+				['async', async () => new Response('no', { status: 401 }), '401', 'no'],
+				['redirect', () => Response.redirect('https://example.com/login', 303), '303', ''],
+				['wrapped', () => upgradeResponse(new Response('no', { status: 403 }), {}), '403', 'no'],
+				['other class', () => new OwnResponse(), '403', ''],
+				['network error', () => Response.error(), '500', 'Internal Server Error'],
+				['Error', () => new Error('lookup failed'), '500', 'Internal Server Error'],
+				['Error of another realm', () => runInNewContext('new Error("x")'), '500', 'Internal Server Error']
+			];
+			for (const [name, make, status, body] of cases) {
+				answer = make;
+				const seen = await readHandshake(server.port);
+				expect(seen.status, name).toBe(status);
+				expect(seen.raw.split('\r\n\r\n')[1], name).toBe(body);
+			}
+			expect(open).not.toHaveBeenCalled();
+		} finally {
+			errors.mockRestore();
+		}
+	});
+
+	it('keeps admitting every other object an upgrade hook returns', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		class User { constructor() { this.id = 1; } }
+		let answer;
+		server = await createTestServer({ handler: { upgrade: () => answer } });
+		for (answer of [undefined, null, {}, new User(), [1], new Map(), { status: 401, body: null }, 0, '']) {
+			expect((await readHandshake(server.port)).status).toBe('101');
+		}
+	});
+
+	it('releases the body of a Response when the client leaves first', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let started;
+		const reading = new Promise((resolve) => { started = resolve; });
+		let cancelled;
+		const released = new Promise((resolve) => { cancelled = resolve; });
+		server = await createTestServer({
+			handler: {
+				upgrade: () => new Response(new ReadableStream({ pull() { started(); return new Promise(() => {}); }, cancel() { cancelled(true); } }, { highWaterMark: 0 }))
+			}
+		});
+		const socket = net.connect(server.port, '127.0.0.1', () => socket.write(
+			'GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+			'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'));
+		await reading;
+		socket.destroy();
+		expect(await released).toBe(true);
 	});
 
 	it('completes the WebSocket handshake and delivers a custom header from an upgrade hook', async () => {

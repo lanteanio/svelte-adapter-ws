@@ -2668,6 +2668,14 @@
 			{
 				"lead": "\t\t\t\tmaxBufferedBytes: 0,",
 				"ours": "\t\t\t\tpsi: null,\n\t\t\t\tcpuThrottle: null,\n\t\t\t\tmaxBufferedBytes: 0,"
+			},
+			{
+				"lead": "import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';",
+				"ours": "import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';\nimport { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\tif (socket.destroyed) return;\n\t\t\t\t\t\t\tif (result === false) {",
+				"ours": "\t\t\t\t\t\t\tif (socket.destroyed) { discardUpgradeRefusal(result); return; }\n\t\t\t\t\t\t\tconst refusal = upgradeRefusalResponse(result);\n\t\t\t\t\t\t\tif (refusal !== null) {\n\t\t\t\t\t\t\t\t/** @type {{ cancelResponse?: (() => void) | null }} */\n\t\t\t\t\t\t\t\tconst reading = {};\n\t\t\t\t\t\t\t\tconst stop = () => reading.cancelResponse?.();\n\t\t\t\t\t\t\t\tsocket.once('close', stop);\n\t\t\t\t\t\t\t\tconst answer = await readUpgradeRefusal(refusal, reading).finally(() => socket.off('close', stop));\n\t\t\t\t\t\t\t\tif (!socket.destroyed) writeUpgradeRefusal(socket, answer);\n\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif (result === false) {"
 			}
 		]
 	},

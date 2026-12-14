@@ -49,6 +49,7 @@ import { parentPort, threadId, workerData } from 'node:worker_threads';
 import { isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig } from '../utils/origin.js';
 import { installAttribution } from '../utils/attribution.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders } from '../utils/upgrade-headers.js';
+import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './upgrade-refusal.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { createSlidingWindowLimiter } from '../utils/rate-limiter.js';
 import { addressScope } from '../utils/address.js';
@@ -1525,28 +1526,64 @@ export async function handleUpgrade(req, socket, head) {
 					attributes: { 'network.protocol.name': 'websocket' }
 				}, callUpgradeHook)
 				: callUpgradeHook());
+			/** @type {{ cancelResponse?: (() => void) | null }} */
+			const refusalRead = {};
+			const cancelRefusal = () => refusalRead.cancelResponse?.();
+			socket.once('close', cancelRefusal);
+			const resolveUpgrade = async () => {
+				const raw = await hookRun;
+				if (socket.destroyed || timedOut) {
+					discardUpgradeRefusal(raw);
+					return { kind: 'aborted' };
+				}
+				const refusal = upgradeRefusalResponse(raw);
+				if (refusal !== null) {
+					const answer = await readUpgradeRefusal(refusal, refusalRead);
+					return { kind: 'refusal', answer };
+				}
+				return { kind: 'result', value: raw };
+			};
 			const TIMEOUT = Symbol('timeout');
 			const admission = UPGRADE_TIMEOUT_S > 0
-				? Promise.race([hookRun, new Promise((resolve) => {
-					timer = setTimeout(() => { timedOut = true; resolve(TIMEOUT); }, UPGRADE_TIMEOUT_S * 1000); // determinism-allow: admission deadline over a real socket
+				? Promise.race([resolveUpgrade(), new Promise((resolve) => {
+					timer = setTimeout(() => { timedOut = true; refusalRead.cancelResponse?.(); resolve(TIMEOUT); }, UPGRADE_TIMEOUT_S * 1000); // determinism-allow: admission deadline over a real socket
 					timer.unref?.();
 				})])
-				: hookRun;
+				: resolveUpgrade();
 			const stopWatching = watchPendingUpgrade(socket, head);
-			let result;
+			let outcome;
 			try {
-				result = await admission;
+				outcome = await admission;
 			} finally {
+				socket.off('close', cancelRefusal);
 				head = stopWatching();
 				updateRefusalHead(head);
 			}
 			if (timer) clearTimeout(timer); // determinism-allow: pairs with the admission deadline above
-			if (result === TIMEOUT) {
+			if (outcome === TIMEOUT) {
 				noteUpgradeRejection(headers, 'auth_timeout');
 				refuseUpgrade(socket, 504, 'Upgrade timed out');
 				releaseInFlight();
 				return;
 			}
+			if (outcome.kind === 'aborted') {
+				observeUpgradeOutcome(socket, 'aborted');
+				releaseInFlight();
+				return;
+			}
+			if (outcome.kind === 'refusal') {
+				if (socket.destroyed) {
+					observeUpgradeOutcome(socket, 'aborted');
+					releaseInFlight();
+					return;
+				}
+				noteUpgradeRejection(headers, 'auth_rejected');
+				observeUpgradeOutcome(socket, 'rejected');
+				writeUpgradeRefusal(socket, outcome.answer);
+				releaseInFlight();
+				return;
+			}
+			const result = outcome.value;
 			if (result === false) {
 				noteUpgradeRejection(headers, 'auth_rejected');
 				refuseUpgrade(socket, 401, 'Unauthorized');

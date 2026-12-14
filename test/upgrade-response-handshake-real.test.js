@@ -35,6 +35,31 @@ describeUWS('101 handshake header injection (built runtime)', () => {
 
 	afterAll(async () => { await server?.stop(); });
 
+	it('answers the handshake with a Response returned from upgrade', async () => {
+		const { status, raw } = await rawUpgrade(server.port, { 'x-fixture-vector': 'response' });
+		expect(status).toBe('403');
+		const [head, body] = raw.split('\r\n\r\n');
+		expect(body).toBe('Use the login page');
+		expect(head).toMatch(/^x-reason: no-session$/mi);
+		expect(head.match(/^set-cookie: .*$/gim)).toEqual(['set-cookie: a=1', 'set-cookie: b=2']);
+		expect(head.match(/^date:/gim)).toHaveLength(1);
+		expect(head).toMatch(/^content-length: 18$/mi);
+		expect(head).not.toContain('forged');
+
+		const bare = await rawUpgrade(server.port, { 'x-fixture-vector': 'response-bare' });
+		expect(bare.status).toBe('401');
+		expect(bare.raw).toMatch(/content-length: 0\r\n/i);
+	});
+
+	it('answers a returned Error and a thrown Response with the hook failure status', async () => {
+		for (const vector of ['error-object', 'thrown-response']) {
+			const { status, raw } = await rawUpgrade(server.port, { 'x-fixture-vector': vector });
+			expect(status).toBe('500');
+			expect(raw).toContain('Internal Server Error');
+			expect(raw).not.toContain('Private message');
+		}
+	});
+
 	it('writes the explicit 101 status before helper-provided response headers', async () => {
 		const { raw } = await rawUpgrade(server.port, { 'x-fixture-vector': 'helper-status' });
 		expect(raw.split('\r\n')[0]).toBe('HTTP/1.1 101 Switching Protocols');

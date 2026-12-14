@@ -41,6 +41,7 @@ import { admitSharedTopic } from './runtime/handler/shared-topic-admission.js';
 import { MAX_SHARED_TOPICS, sharedTopicAvailable, createSharedTopicsFullReporter, createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
+import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
 import { beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './runtime/handler/ingress.js';
@@ -638,11 +639,18 @@ function createNodeApp(host, http) {
 		let settled = false;
 		/** @type {(() => void) | null} */
 		let abortedCb = null;
-		socket.on('close', () => {
-			if (!settled) { aborted = true; try { abortedCb?.(); } catch { /* observer */ } }
-		});
+		const markAborted = () => {
+			if (!settled && !aborted) { aborted = true; try { abortedCb?.(); } catch { /* observer */ } }
+		};
+		socket.on('close', markAborted);
+		socket.on('end', markAborted);
 		const res = {
-			onAborted: (cb) => { abortedCb = cb; },
+			onAborted: (cb) => {
+				abortedCb = cb;
+				// Node parks upgrade sockets paused; resume so a peer FIN/RST
+				// reaches the close/end listeners while async upgrade work runs.
+				if (!settled && !aborted) socket.resume();
+			},
 			cork: (fn) => { fn(); return res; },
 			writeStatus: (s) => { statusCode = Number.parseInt(String(s), 10) || 500; return res; },
 			writeHeader: (name, value) => { pendingHeaders.push([String(name), String(value)]); return res; },
@@ -652,6 +660,12 @@ function createNodeApp(host, http) {
 				if (aborted || settled) return res;
 				settled = true;
 				writeRawRefusal(socket, statusCode, body == null ? '' : String(body), pendingHeaders);
+				return res;
+			},
+			writeRefusal: (refusal) => {
+				if (aborted || settled) return res;
+				settled = true;
+				writeUpgradeRefusal(socket, refusal);
 				return res;
 			},
 			// `onAccepted` fires only once the accept has actually landed. Both
@@ -4549,7 +4563,9 @@ export async function createTestServer(input = {}) {
 			}
 
 			let aborted = false;
-			res.onAborted(() => { aborted = true; releaseInFlight(); });
+			/** @type {{ cancelResponse?: (() => void) | null }} */
+			const refusalRead = {};
+			res.onAborted(() => { aborted = true; refusalRead.cancelResponse?.(); releaseInFlight(); });
 
 			const cookies = parseCookies(headers['cookie']);
 			// A synchronous throw must take the same path as an async rejection:
@@ -4564,7 +4580,17 @@ export async function createTestServer(input = {}) {
 			}
 			Promise.resolve(upgradeHookResult)
 				.then((result) => {
-					if (aborted) { releaseInFlight(); return; }
+					if (aborted) { discardUpgradeRefusal(result); releaseInFlight(); return; }
+					const refusal = upgradeRefusalResponse(result);
+					if (refusal !== null) {
+						return readUpgradeRefusal(refusal, refusalRead).then((answer) => {
+							if (!aborted) {
+								mUpgradeRejectedT?.inc({ reason: 'auth_rejected' });
+								res.writeRefusal(answer);
+							}
+							releaseInFlight();
+						});
+					}
 					if (result === false) {
 						mUpgradeRejectedT?.inc({ reason: 'auth_rejected' });
 						res.cork(() => {

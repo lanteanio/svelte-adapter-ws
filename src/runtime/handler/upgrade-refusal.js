@@ -1,12 +1,99 @@
 // An unsuccessful WebSocket handshake returns to HTTP on the same socket.
 // Node detached its parser before emitting upgrade; only that parser and its
 // adapter hooks are reinstalled, without announcing another TCP connection.
+import { STATUS_CODES } from 'node:http';
 import { createRequire } from 'node:module';
-import { setImmediateTimer } from '../runtime.js';
+import { setImmediateTimer, wallEpoch } from '../runtime.js';
+import { assertResponseStatus, bodylessLength } from './http-helpers.js';
+import { readResponseBytes } from './response-body.js';
+import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from '../utils/response-headers.js';
+import { HANDSHAKE_OWNED_HEADER_NAMES, isUpgradeResponse } from '../utils/upgrade-headers.js';
 
 const { _connectionListener } = createRequire(import.meta.url)('_http_server');
 const PARSER_READY = Symbol.for('svelte-adapter-ws.httpParserReady');
 const refusals = new WeakMap();
+const handshakeOwned = new Set(HANDSHAKE_OWNED_HEADER_NAMES);
+const tagOf = (/** @type {unknown} */ value) => Object.prototype.toString.call(value);
+
+/**
+ * The Response an upgrade hook answered with instead of accepting, or null
+ * when the result is user data. Neither a Response nor an Error describes a
+ * user, so admitting one would open a socket for a client the hook meant to
+ * turn away. A returned Error takes the path of a thrown one.
+ *
+ * The tag is compared beside `instanceof` because a polyfilled fetch or
+ * another realm brings its own classes.
+ *
+ * @param {unknown} result
+ * @returns {Response | null}
+ */
+export function upgradeRefusalResponse(result) {
+	const value = isUpgradeResponse(result) ? /** @type {any} */ (result).userData : result;
+	if (value === null || typeof value !== 'object') return null;
+	if (value instanceof Error || tagOf(value) === '[object Error]') throw value;
+	return value instanceof Response || tagOf(value) === '[object Response]' ? value : null;
+}
+
+/** Release the body of a refusal nobody will read. @param {unknown} result */
+export function discardUpgradeRefusal(result) {
+	try {
+		const body = upgradeRefusalResponse(result)?.body;
+		if (body && !body.locked) body.cancel().catch(() => {});
+	} catch { /* a returned Error holds nothing open */ }
+}
+
+/**
+ * @typedef {{ status: number, headers: Array<[string, string]>, body: Buffer | null, declaredLength: string | null }} UpgradeRefusal
+ */
+
+/**
+ * Read a refusal completely, so a body that fails leaves the handshake
+ * unanswered and the caller can still send its 500. `holder.cancelResponse`
+ * stops the read, as in readResponseBytes.
+ *
+ * @param {Response} response
+ * @param {{ cancelResponse?: (() => void) | null }} holder
+ * @returns {Promise<UpgradeRefusal>}
+ */
+export async function readUpgradeRefusal(response, holder) {
+	const { status, headers: source } = response;
+	try { assertResponseStatus(status); }
+	catch (error) { discardUpgradeRefusal(response); throw error; }
+	const body = response.body ? await readResponseBytes(response.body, holder) : null;
+	const nominated = responseConnectionHeaders(source);
+	/** @type {Array<[string, string]>} */
+	const headers = [];
+	for (const [name, value] of source) {
+		if (name === 'set-cookie' || name === 'content-length' || handshakeOwned.has(name) || isResponseHopHeader(name, nominated)) continue;
+		headers.push([name, value]);
+	}
+	if (!nominated?.has('set-cookie')) {
+		for (const cookie of source.getSetCookie()) headers.push(['set-cookie', cookie]);
+	}
+	return { status, headers, body, declaredLength: responseContentLength(source) };
+}
+
+/**
+ * @param {import('node:stream').Duplex} socket
+ * @param {UpgradeRefusal} refusal
+ */
+export function writeUpgradeRefusal(socket, refusal) {
+	refusals.delete(socket);
+	if (socket.destroyed) return;
+	const { status, headers, body, declaredLength } = refusal;
+	const length = body !== null ? String(body.byteLength) : bodylessLength(status, declaredLength, false);
+	let head = 'HTTP/1.1 ' + status + ' ' + (STATUS_CODES[status] ?? '') + '\r\n';
+	for (const [name, value] of headers) {
+		if (name === 'date') continue;
+		head += name + ': ' + value + '\r\n';
+	}
+	head += 'date: ' + new Date(wallEpoch()).toUTCString() + '\r\n'; // determinism-allow: formats the injected wall clock
+	if (length !== null) head += 'content-length: ' + length + '\r\n';
+	head += 'connection: close\r\n\r\n';
+	try {
+		socket.end(Buffer.concat([Buffer.from(head, 'latin1'), body ?? Buffer.alloc(0)]), () => socket.destroy());
+	} catch { socket.destroy(); }
+}
 
 /**
  * @param {import('node:net').Socket} socket

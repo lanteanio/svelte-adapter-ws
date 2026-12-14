@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A `Response` returned from the `upgrade` hook now refuses the handshake and
+  is sent as the answer with its status, headers and body. It used to open the
+  connection without any user data. A returned `Error` answers 500 as a thrown
+  one does. Production, `vite dev` and `createTestServer` agree.
 - Forwarded ports with leading zeros are read as decimal. List allowed
   origins in browser form, with a lowercase scheme and host, no default
   port and no trailing slash. The Vite authentication endpoint checks

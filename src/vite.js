@@ -57,6 +57,7 @@ import { requestBodyLimit } from './runtime/utils/body-limits.js';
 import { devHostPolicy } from './vite-dev-host.js';
 import { canonicalizeAllowedOrigins } from './runtime/utils/origin.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
+import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { emitOperationalDiagnostic, viteHandlerFailureDiagnostic, viteHandlerRecoveredDiagnostic } from './runtime/utils/operational-diagnostic.js';
@@ -3518,7 +3519,17 @@ export default function uws(options = {}) {
 									requestId: wsRequestId
 								})
 							);
-							if (socket.destroyed) return;
+							if (socket.destroyed) { discardUpgradeRefusal(result); return; }
+							const refusal = upgradeRefusalResponse(result);
+							if (refusal !== null) {
+								/** @type {{ cancelResponse?: (() => void) | null }} */
+								const reading = {};
+								const stop = () => reading.cancelResponse?.();
+								socket.once('close', stop);
+								const answer = await readUpgradeRefusal(refusal, reading).finally(() => socket.off('close', stop));
+								if (!socket.destroyed) writeUpgradeRefusal(socket, answer);
+								return;
+							}
 							if (result === false) {
 								socket.write('HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\n\r\nUnauthorized');
 								socket.destroy();
