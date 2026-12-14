@@ -1,3 +1,4 @@
+import { ServerResponse, validateHeaderName, validateHeaderValue } from 'node:http';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from '../utils/response-headers.js';
 import { readReady } from './response-read.js';
 import { responseChunkBytes } from './response-body.js';
@@ -7,7 +8,7 @@ import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId } from '../utils/request-id.js';
 import { randomUuid, setTimer, clearTimer, setImmediateTimer } from '../runtime.js';
-import { DRAIN_ALLOWANCE, PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, assertResponseStatus } from './http-helpers.js';
+import { DRAIN_ALLOWANCE, PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, statusAllowsBody, assertResponseStatus, wireValue } from './http-helpers.js';
 import { canonicalizeAddress } from '../utils/address.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, trusted_proxies, resolveClientIp } from './config.js';
@@ -229,14 +230,11 @@ const COMPRESSIBLE_TYPES = new Set([
  * @param {import('node:http').ServerResponse} [res]
  */
 export function readBody(req, limit, state, res) {
-	const highWaterMark = 64 * 1024;
+	// Exceeds one socket read buffer (68 KiB) so active readers do not thrash
+	// pause/resume on every chunk, while still tightly bounding unread streams.
+	const highWaterMark = 128 * 1024;
 	const declared = req.headers['content-length'];
 	const contentLength = declared === undefined ? NaN : Number(declared);
-	// A small declared body reaches the application as one chunk at its end.
-	const whole = Number.isSafeInteger(contentLength) && contentLength >= 0 &&
-		contentLength <= highWaterMark && contentLength <= limit;
-	/** @type {Buffer | null} */
-	let buf = null;
 	// A small, known-length body can still be consumed just after a handler
 	// replies. Bound that retention even when the process body limit is unlimited.
 	const retainAfterAnswer = contentLength <= 512 * 1024;
@@ -245,7 +243,7 @@ export function readBody(req, limit, state, res) {
 	let discard = false;
 	let ended = false;
 	let finalizing = false;
-	let timer;
+	let timer = null;
 	let controller;
 	const isChunked = Boolean(req.headers['transfer-encoding']);
 	/** @type {((accepted: boolean) => void) | null} */
@@ -254,19 +252,28 @@ export function readBody(req, limit, state, res) {
 	const completed = isChunked ? new Promise((resolve) => { finish = resolve; }) : null;
 
 	const clearDeadline = () => {
-		if (timer) clearTimer(timer);
+		if (timer !== null) clearTimer(timer);
 		timer = null;
+	};
+	const onDeadline = () => {
+		timer = null;
+		if (ended || req.readableEnded || req.destroyed) return;
+		if (receivedSinceDeadline >= RECEIVE_REFRESH_BYTES) {
+			receivedSinceDeadline = 0;
+			armDeadline();
+			return;
+		}
+		req.socket.destroy();
 	};
 	const armDeadline = () => {
 		clearDeadline();
 		if (ended || req.readableEnded || req.destroyed) return;
-		timer = setTimer(() => req.socket.destroy(), RECEIVE_DEADLINE_MS);
+		timer = setTimer(onDeadline, RECEIVE_DEADLINE_MS);
 		timer?.unref?.();
 	};
 	const stopReading = (error) => {
 		if (!discard) controller.error(error);
 		discard = true;
-		buf = null;
 		req.resume();
 	};
 
@@ -283,16 +290,11 @@ export function readBody(req, limit, state, res) {
 			}
 		});
 	};
-	const stream = whole
-		? new ReadableStream({
-			start(control) { controller = control; },
-			cancel() { discard = true; buf = null; req.resume(); }
-		})
-		: new ReadableStream({
-			start(control) { controller = control; },
-			pull() { req.resume(); },
-			cancel() { discard = true; buf = null; req.resume(); }
-		}, { highWaterMark, size: (chunk) => chunk.byteLength });
+	const stream = new ReadableStream({
+		start(control) { controller = control; },
+		pull() { req.resume(); },
+		cancel() { discard = true; req.resume(); }
+	}, { highWaterMark, size: (chunk) => chunk.byteLength });
 
 	// The parser enforces a valid declared length. With chunked framing the
 	// size is only known at EOF, so a finite answer waits for the budget check.
@@ -304,7 +306,7 @@ export function readBody(req, limit, state, res) {
 		};
 	}
 	const answered = () => {
-		armDeadline();
+		if (timer === null) armDeadline();
 		if (req.isPaused()) {
 			if (retainAfterAnswer) req.resume();
 			else checkReader();
@@ -318,10 +320,6 @@ export function readBody(req, limit, state, res) {
 	req.on('data', (chunk) => {
 		size += chunk.length;
 		receivedSinceDeadline += chunk.length;
-		if (receivedSinceDeadline >= RECEIVE_REFRESH_BYTES) {
-			receivedSinceDeadline = 0;
-			armDeadline();
-		}
 		if (size - limit > DRAIN_ALLOWANCE) {
 			// Bound the discarded tail of an upload that already received its 413.
 			req.socket.destroy();
@@ -338,16 +336,10 @@ export function readBody(req, limit, state, res) {
 			return;
 		}
 		if (discard) return;
-		if (whole) {
-			// One read often carries all of it, already copied out for this request.
-			if (size === chunk.length && chunk.length === contentLength) buf = chunk;
-			else (buf ??= Buffer.allocUnsafeSlow(contentLength)).set(chunk, size - chunk.length);
-		} else {
-			controller.enqueue(chunk);
-			if (controller.desiredSize <= 0 && !(res?.writableFinished && retainAfterAnswer)) {
-				req.pause();
-				if (finalizing || res?.writableFinished) checkReader();
-			}
+		controller.enqueue(chunk);
+		if (controller.desiredSize <= 0 && !(res?.writableFinished && retainAfterAnswer)) {
+			req.pause();
+			if (finalizing || res?.writableFinished) checkReader();
 		}
 	});
 	req.once('end', () => {
@@ -355,15 +347,7 @@ export function readBody(req, limit, state, res) {
 		clearDeadline();
 		res?.off('finish', answered);
 		state.bodyReceived = true;
-		if (!discard) {
-			if (whole) {
-				controller.enqueue(buf ? (size === contentLength ? buf : Buffer.from(buf.subarray(0, size))) : Buffer.alloc(0));
-				// The stream owns the bytes now. Listeners on the exchange outlive
-				// the read, and a buffer they kept would reach the old generation.
-				buf = null;
-			}
-			controller.close();
-		}
+		if (!discard) controller.close();
 		state.finishBody = null;
 		finish?.(!state.aborted);
 	});
@@ -374,7 +358,6 @@ export function readBody(req, limit, state, res) {
 	});
 	req.once('close', () => {
 		ended = true;
-		buf = null;
 		clearDeadline();
 		res?.off('finish', answered);
 		if (!state.bodyReceived) finish?.(false);
@@ -422,28 +405,14 @@ export function buildRequest(req, baseOrigin, headers, state, res) {
 		}
 		body = readBody(req, limit, state, res);
 	}
-	const request = new Request(baseOrigin + req.url, {
+	return new Request(baseOrigin + req.url, {
 		method,
 		headers,
 		body,
+		signal: state.signal ?? undefined,
 		// @ts-expect-error
 		duplex: 'half'
 	});
-	const signalOwner = state.signal;
-	if (signalOwner != null) {
-		const getSignal = 'signal' in signalOwner ? () => signalOwner.signal : () => signalOwner;
-		Object.defineProperty(request, 'signal', { configurable: true, enumerable: true, get: getSignal });
-		const origClone = request.clone;
-		Object.defineProperty(request, 'clone', {
-			configurable: true,
-			value() {
-				const cloned = origClone.call(this);
-				Object.defineProperty(cloned, 'signal', { configurable: true, enumerable: true, get: getSignal });
-				return cloned;
-			}
-		});
-	}
-	return request;
 }
 
 /**
@@ -556,6 +525,7 @@ async function writeDeclaredBody(res, response, state, reader, declared, firstBy
 			return;
 		}
 		if (state.finishBody && !await state.finishBody()) return;
+		if (state.aborted) return;
 		res.end(tail === undefined ? undefined : Uint8Array.of(tail));
 		releaseTurnIfFull(res);
 		complete = true;
@@ -605,6 +575,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 	if ((completeBytes === null && !response.body) || !statusAllowsBody(response.status)) {
 		if (completeBytes === null && response.body && !response.body.locked) response.body.cancel().catch(() => {});
 		if (state.finishBody && !await state.finishBody()) return;
+		if (state.aborted) return;
 		writeHeaders(res, response, state, bodylessLength(response.status, responseContentLength(response.headers), headOnly));
 		res.end();
 		releaseTurnIfFull(res);
@@ -639,14 +610,34 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 	}
 
 	const preRead = shared ? shared.body : completeBytes;
-	const reader = preRead !== null ? null : response.body.getReader();
-	const cancel = reader ? () => { reader.cancel().catch(() => {}); } : null;
+	if (preRead !== null) {
+		const declared = declaredBodyLength(response);
+		if (declared !== null && preRead.byteLength !== declared) {
+			await writeDeclaredBody(res, response, state, null, declared, preRead, { done: true });
+			return;
+		}
+		if (state.finishBody && !await state.finishBody()) return;
+		if (state.aborted) return;
+		if (preRead.byteLength === 0) {
+			writeHeaders(res, response, state, 0);
+			res.end();
+			releaseTurnIfFull(res);
+			return;
+		}
+		const whole = compressWhole(response, preRead, acceptEncoding || '', shared);
+		writeHeaders(res, response, state, whole.body.byteLength, whole.encoding);
+		res.end(whole.body);
+		releaseTurnIfFull(res);
+		return;
+	}
+	const reader = response.body.getReader();
+	const cancel = () => { reader.cancel().catch(() => {}); };
 	state.cancelResponse = cancel;
 	let streaming = false;
 	let streamDone = false;
 	try {
 		const declared = declaredBodyLength(response);
-		const first = reader ? await reader.read() : (preRead.byteLength === 0 ? { done: true } : { done: false, value: preRead });
+		const first = await reader.read();
 		if (state.aborted) return;
 		if (first.done) {
 			if (declared !== null && declared !== 0) {
@@ -654,13 +645,14 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				return;
 			}
 			if (state.finishBody && !await state.finishBody()) return;
+		if (state.aborted) return;
 			writeHeaders(res, response, state, 0);
 			res.end();
 			releaseTurnIfFull(res);
 			return;
 		}
 		const firstBytes = responseChunkBytes(first.value);
-		const second = reader ? await readReady(reader) : { done: true };
+		const second = await readReady(reader);
 		if (state.aborted) return;
 		if (declared !== null && (!second.done || firstBytes.byteLength !== declared)) {
 			await writeDeclaredBody(res, response, state, reader, declared, firstBytes, second);
@@ -669,6 +661,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		const secondBytes = second.done || second.pending ? null : responseChunkBytes(second.value);
 		if (second.done) {
 			if (state.finishBody && !await state.finishBody()) return;
+		if (state.aborted) return;
 			const whole = compressWhole(response, firstBytes, acceptEncoding || '', shared);
 			writeHeaders(res, response, state, whole.body.byteLength, whole.encoding);
 			res.end(whole.body);
@@ -797,32 +790,65 @@ function cut(res, flushPrefix = false) {
  * @param {number | null} length the Content-Length to write, or null for none
  * @param {string} [encoding] the content coding the body was sent with
  */
+const NEEDS_HEADER_SPELLING = /[^\t\x20-\x7e]/;
+
 function writeHeaders(res, response, state, length, encoding = '') {
-	/** @type {Array<[string, string | string[]]>} */
-	const staged = [];
+	/** @type {string[]} */
+	const flat = [];
+	const nativeHeaders = response.headers instanceof Headers;
 	let hasContentTypeOptions = false;
+	let hasSetCookie = false;
+	let varyIndex = -1;
 	const nominated = responseConnectionHeaders(response.headers);
 	for (const [key, value] of response.headers) {
-		if (key === 'set-cookie' || key === 'content-length' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
+		if (key === 'set-cookie') { hasSetCookie = true; continue; }
+		if (key === 'content-length' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
+		if (!nativeHeaders) validateHeaderName(key);
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
-		staged.push([key, encoding && key === 'etag' ? weakenStrongEtag(value) : value]);
+		let out = encoding && key === 'etag' ? weakenStrongEtag(value) : value;
+		if (typeof out !== 'string' || NEEDS_HEADER_SPELLING.test(out)) {
+			out = typeof out === 'string' ? wireValue(out) : out;
+			validateHeaderValue(key, out);
+		}
+		if (key === 'vary') varyIndex = flat.length + 1;
+		flat.push(key, /** @type {string} */ (out));
 	}
-	const cookies = nominated?.has('set-cookie') ? [] : response.headers.getSetCookie();
-	if (cookies.length > 0) staged.push(['set-cookie', cookies]);
-	// Checked whole before the first is set, so a refused header (a cookie
-	// value included) leaves nothing staged for the 500 that answers it.
-	stageHeaders(res, staged);
-	state.responseStarted = true;
-	if (!hasContentTypeOptions) res.setHeader('x-content-type-options', 'nosniff');
+	/** @type {string[] | null} */
+	let cookiesOut = null;
+	if ((hasSetCookie || !nativeHeaders) && !nominated?.has('set-cookie')) {
+		const cookies = response.headers.getSetCookie();
+		if (cookies.length > 0) {
+			cookiesOut = [];
+			for (let i = 0; i < cookies.length; i++) {
+				let c = cookies[i];
+				if (typeof c !== 'string' || NEEDS_HEADER_SPELLING.test(c)) {
+					c = typeof c === 'string' ? wireValue(c) : c;
+					validateHeaderValue('set-cookie', c);
+				}
+				cookiesOut.push(/** @type {string} */ (c));
+			}
+		}
+	}
+	if (!hasContentTypeOptions) flat.push('x-content-type-options', 'nosniff');
 	if (encoding) {
-		res.setHeader('content-encoding', encoding);
-		const vary = res.getHeader('vary');
-		res.setHeader('vary', vary ? vary + ', Accept-Encoding' : 'Accept-Encoding');
+		flat.push('content-encoding', encoding);
+		if (varyIndex !== -1) flat[varyIndex] = flat[varyIndex] ? flat[varyIndex] + ', Accept-Encoding' : 'Accept-Encoding';
+		else flat.push('vary', 'Accept-Encoding');
 	}
-	if (length !== null) res.setHeader('content-length', String(length));
-	res.writeHead(response.status);
+	if (length !== null) flat.push('content-length', String(length));
+	if (res instanceof ServerResponse) {
+		if (cookiesOut !== null) {
+			for (let i = 0; i < cookiesOut.length; i++) flat.push('set-cookie', cookiesOut[i]);
+		}
+		state.responseStarted = true;
+		res.writeHead(response.status, flat);
+	} else {
+		for (let i = 0; i < flat.length; i += 2) res.setHeader(flat[i], flat[i + 1]);
+		if (cookiesOut !== null) res.setHeader('set-cookie', cookiesOut);
+		state.responseStarted = true;
+		res.writeHead(response.status);
+	}
 	markShortHttpStatus(res);
-
 }
 
 /**

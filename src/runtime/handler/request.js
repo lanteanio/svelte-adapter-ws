@@ -9,8 +9,8 @@
 /* global READINESS_CHECK_PATH */
 import { staticCache, counters } from './state.js';
 import { serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets.js';
-import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, send400, send405, send500, sendRequestLine400, servePipelined, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
-import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
+import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, send400, send405, send500, sendRequestLine400, servePipelined, takesWebSocketRoute } from './http-helpers.js';
+import { collectRequestHeaders, framingRefusal, isFramingHeader } from '../utils/request-headers.js';
 import { handleSSR } from './ssr.js';
 import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
 import { lifecycleState, requestDone, openRequestSignal, closeRequestSignal } from './lifecycle.js';
@@ -26,10 +26,65 @@ import { addExactMount, entersExactMount, entersPlainMount } from './exact-mount
 const WINDOWS = process.platform === 'win32';
 const HEALTH_PATH_PLAIN = typeof HEALTH_CHECK_PATH === 'string' && HEALTH_CHECK_PATH.length > 0 && !HEALTH_CHECK_PATH.includes('?') && !invalidRequestTarget(HEALTH_CHECK_PATH, '');
 const READINESS_PATH_PLAIN = typeof READINESS_CHECK_PATH === 'string' && READINESS_CHECK_PATH.length > 0 && !READINESS_CHECK_PATH.includes('?') && !invalidRequestTarget(READINESS_CHECK_PATH, '');
+const INFLIGHT_HOLDER = Symbol.for('svelte-adapter-ws.inflightHolder');
 
 function onProbeClosed() {
 	counters.inFlightCount--;
 	requestDone();
+}
+
+/** @param {any} res */
+function releaseInflight(res) {
+	const holder = res[INFLIGHT_HOLDER];
+	if (holder !== null && holder !== undefined) {
+		res[INFLIGHT_HOLDER] = null;
+		holder.inflightRequests--;
+	}
+}
+
+/**
+ * Combined single-pass check of Host presence/uniqueness and raw framing
+ * headers on an HTTP/1.1 request. Returns 0 when valid, 1 when Host is missing
+ * or duplicated (checked first, matching missesHost), or 2 when Transfer-Encoding
+ * or Content-Length framing is invalid or ambiguous.
+ * @param {import('node:http').IncomingMessage} req
+ */
+function checkHostAndFraming(req) {
+	const raw = req.rawHeaders;
+	if (raw === undefined) return missesHost(req) ? 1 : 0;
+	let hostSeen = false;
+	/** @type {string | undefined} */
+	let transferEncoding;
+	/** @type {string | undefined} */
+	let contentLength;
+	let framingRepeated = false;
+	for (let i = 0; i < raw.length; i += 2) {
+		const name = raw[i];
+		const len = name.length;
+		if (len === 4) {
+			if (name === 'Host' || name === 'host' || (
+				(name.charCodeAt(0) | 32) === 104 &&
+				(name.charCodeAt(1) | 32) === 111 &&
+				(name.charCodeAt(2) | 32) === 115 &&
+				(name.charCodeAt(3) | 32) === 116
+			)) {
+				if (hostSeen) return 1;
+				hostSeen = true;
+			}
+		} else if (len === 14) {
+			if (name === 'Content-Length' || name === 'content-length' || name.toLowerCase() === 'content-length') {
+				if (contentLength === undefined) contentLength = raw[i + 1];
+				else framingRepeated = true;
+			}
+		} else if (len === 17) {
+			if (name === 'Transfer-Encoding' || name === 'transfer-encoding' || name.toLowerCase() === 'transfer-encoding') {
+				if (transferEncoding === undefined) transferEncoding = raw[i + 1];
+				else framingRepeated = true;
+			}
+		}
+	}
+	if (!hostSeen) return 1;
+	return framingRepeated || framingRefusal(transferEncoding, contentLength) !== null ? 2 : 0;
 }
 
 // What makes the URL parser drop a segment of a raw path: a dot segment, a
@@ -64,10 +119,10 @@ const ADMIN_PREFIX = ADMIN_PATH === false ? null : ADMIN_PATH + '/';
  * the checks then cost one comparison.
  * @type {{
  *   wsPath: string,
- *   tryAuthenticateRoute: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, pathname: string, state: { aborted: boolean }) => boolean,
+ *   tryAuthenticateRoute: ((req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, pathname: string, state: { aborted: boolean }) => boolean) | null,
  *   serveWsPathGet: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, pathname: string, search: string) => boolean,
- *   tryWaitingRoomRoute: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, pathname: string, search: string) => boolean,
- *   tryAdminRoute: (req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, pathname: string, state: { aborted: boolean }) => boolean,
+ *   tryWaitingRoomRoute: ((req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, pathname: string, search: string) => boolean) | null,
+ *   tryAdminRoute: ((req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse, pathname: string, state: { aborted: boolean }) => boolean) | null,
  *   exactPaths: string[]
  * } | null}
  */
@@ -91,12 +146,13 @@ export function installRealtimeRoutes(routes) {
  *
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
+ * @param {{ inflightRequests: number } | null} [inflight]
  */
-export function handleRequest(req, res) {
+export function handleRequest(req, res, inflight = null) {
 	// Exact probe requests finish inside the listener and need no later turn callback.
 	const synchronous = (req.method === 'GET' || req.method === 'HEAD') &&
 		(req.url === HEALTH_CHECK_PATH || req.url === READINESS_CHECK_PATH);
-	servePipelined(req, res, serveRequest, synchronous);
+	servePipelined(req, res, serveRequest, synchronous, inflight);
 }
 
 /**
@@ -110,13 +166,22 @@ function serveRequest(req, res) {
 	// writes it before any handler runs, so it is neither counted in flight nor
 	// observed as a request. Every lane below answers HTTP/1.1 only.
 	if (!acceptsRequestLine(req)) {
+		if (/** @type {any} */ (res)[INFLIGHT_HOLDER] != null) {
+			if (res.closed || res.destroyed) releaseInflight(res);
+			else onExchangeClosed(req, res, () => releaseInflight(res));
+		}
 		sendRequestLine400(res);
 		return;
 	}
 	// An HTTP/1.1 request without a Host is refused 400 and closes, as the
 	// native tier refuses it while reading the headers. Discard earlier answers
 	// still buffered in this read before writing the closing refusal.
-	if (missesHost(req)) {
+	const headerCheck = checkHostAndFraming(req);
+	if (headerCheck === 1) {
+		if (/** @type {any} */ (res)[INFLIGHT_HOLDER] != null) {
+			if (res.closed || res.destroyed) releaseInflight(res);
+			else onExchangeClosed(req, res, () => releaseInflight(res));
+		}
 		sendHost400(req, res);
 		return;
 	}
@@ -126,25 +191,35 @@ function serveRequest(req, res) {
 	if (metricsHook === null && (req.method === 'GET' || req.method === 'HEAD')) {
 		const rawUrl = req.url;
 		if (HEALTH_PATH_PLAIN && rawUrl === HEALTH_CHECK_PATH) {
-			onExchangeClosed(req, res, onProbeClosed);
-			if (scanRawFraming(req.rawHeaders) !== null) {
+			if (headerCheck === 2) {
 				send400(res, true);
-				return;
+			} else {
+				if (req.method === 'HEAD') res.setHeader('content-length', '2');
+				res.end('OK');
 			}
-			if (req.method === 'HEAD') res.setHeader('content-length', '2');
-			res.end('OK');
+			if (res.writableFinished || res.closed || res.destroyed) {
+				counters.inFlightCount--;
+				requestDone();
+			} else {
+				onExchangeClosed(req, res, onProbeClosed);
+			}
 			return;
 		}
 		if (READINESS_PATH_PLAIN && rawUrl === READINESS_CHECK_PATH) {
-			onExchangeClosed(req, res, onProbeClosed);
-			if (scanRawFraming(req.rawHeaders) !== null) {
+			if (headerCheck === 2) {
 				send400(res, true);
-				return;
+			} else {
+				const lifecycle = lifecycleState();
+				res.statusCode = lifecycle === 'ready' ? 200 : 503;
+				if (req.method === 'HEAD') res.setHeader('content-length', String(lifecycle.length));
+				res.end(lifecycle);
 			}
-			const lifecycle = lifecycleState();
-			res.statusCode = lifecycle === 'ready' ? 200 : 503;
-			if (req.method === 'HEAD') res.setHeader('content-length', String(lifecycle.length));
-			res.end(lifecycle);
+			if (res.writableFinished || res.closed || res.destroyed) {
+				counters.inFlightCount--;
+				requestDone();
+			} else {
+				onExchangeClosed(req, res, onProbeClosed);
+			}
 			return;
 		}
 	}
@@ -154,6 +229,8 @@ function serveRequest(req, res) {
 	// the failure is still reported where a client-initiated abort stays silent.
 	/** @type {{ aborted: boolean, responseStarted: boolean, closedByServer: boolean, bodyReceived: boolean, signal: AbortSignal | null, cancelResponse: (() => void) | null }} */
 	const state = { aborted: false, responseStarted: false, closedByServer: false, bodyReceived: false, signal: null, cancelResponse: null };
+	/** @type {AbortController | null} */
+	let signalController = null;
 	// The RED observation rides the SAME terminal hook as the in-flight
 	// accounting, so probes, realtime routes, static assets and SSR are all
 	// counted through one funnel with the aborted/finished distinction already
@@ -169,8 +246,9 @@ function serveRequest(req, res) {
 		if (!res.writableFinished) {
 			state.aborted = true;
 			state.cancelResponse?.();
-			if (!state.bodyReceived) state.signal?.abort?.();
+			if (!state.bodyReceived) signalController?.abort();
 		}
+		releaseInflight(res);
 		counters.inFlightCount--;
 		requestDone();
 		if (metricsHook !== null) {
@@ -180,7 +258,7 @@ function serveRequest(req, res) {
 
 	// Validate the full framing field list before static files, probes and
 	// application routes can answer. An invalid frame ends this connection.
-	if (scanRawFraming(req.rawHeaders) !== null) {
+	if (headerCheck === 2) {
 		send400(res, true);
 		return;
 	}
@@ -250,8 +328,8 @@ function serveRequest(req, res) {
 		// The waiting room's poll and holding page. Both are read-only and
 		// answer before the static index so a same-named asset can never
 		// shadow the queue a browser is sitting in.
-		if (method === 'GET' && realtimeRoutes.tryWaitingRoomRoute(req, res, pathname, search)) return;
-		if (realtimeRoutes.tryAuthenticateRoute(req, res, pathname, state)) return;
+		if (method === 'GET' && realtimeRoutes.tryWaitingRoomRoute !== null && realtimeRoutes.tryWaitingRoomRoute(req, res, pathname, search)) return;
+		if (realtimeRoutes.tryAuthenticateRoute !== null && realtimeRoutes.tryAuthenticateRoute(req, res, pathname, state)) return;
 		// The reserved admin prefix, last of the realtime routes and above the
 		// static lane. The exact realtime routes above beat it - the WebSocket
 		// path, the authenticate endpoint, both waiting-room paths, and the two
@@ -261,7 +339,7 @@ function serveRequest(req, res) {
 		// nested under the admin prefix reaches the admin handler; uWS routes the
 		// same way, because a method-scoped route does not claim the other
 		// methods either.
-		if (realtimeRoutes.tryAdminRoute(req, res, pathname, state)) return;
+		if (realtimeRoutes.tryAdminRoute !== null && realtimeRoutes.tryAdminRoute(req, res, pathname, state)) return;
 	}
 
 	if (canonicalRedirectEnabled && tryCanonicalHostRedirect(res, req, pathname, query, method)) return;
@@ -503,11 +581,11 @@ function serveRequest(req, res) {
 	// before its request body has arrived in full, as SvelteKit's Node adapter
 	// does - a form action that has its data finishes what it started. Only
 	// the SSR lane pays for it - every lane above answered without one.
-	const controller = openRequestSignal(res, state, false, false);
+	signalController = openRequestSignal(res, state, false, false);
 	// handleSSR contains its own error handling; this catch covers only a
 	// throw from that handling itself, which must never become an unhandled
 	// rejection that kills the process.
 	handleSSR(req, res, headers, effective, state, direct).catch(() => {
 		try { send500(res); } catch { /* exchange already gone */ }
-	}).finally(() => closeRequestSignal(controller));
+	}).finally(() => closeRequestSignal(signalController));
 }

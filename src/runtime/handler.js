@@ -11,7 +11,7 @@
 /* global WARMUP_PATHS */
 /* global WS_ENABLED */
 import './_init.js';
-import { countHttpRequest, applyShouldUpgradeCallback, answerExpectations, refuseUnparsedForbiddenMethods, resumeAfterDeclinedUpgrade, takesWebSocketRoute } from './handler/http-helpers.js';
+import { applyShouldUpgradeCallback, answerExpectations, refuseUnparsedForbiddenMethods, resumeAfterDeclinedUpgrade, takesWebSocketRoute } from './handler/http-helpers.js';
 import http from 'node:http';
 import { installHttpReads } from './handler/proxy-protocol.js';
 import path from 'node:path';
@@ -223,8 +223,8 @@ const shouldUpgradeCallback = (req) => {
  * @param {import('node:http').ServerResponse} res
  */
 function handleRequest(req, res) {
-	countHttpRequest(counters, req, res);
-	dispatchRequest(req, res);
+	counters.inflightRequests++;
+	dispatchRequest(req, res, counters);
 }
 
 export const server = tlsModule
@@ -328,10 +328,10 @@ if (WS_ENABLED) {
 	});
 	installRealtimeRoutes({
 		wsPath: realtime.wsPath(),
-		tryAuthenticateRoute: realtime.tryAuthenticateRoute,
+		tryAuthenticateRoute: realtime.AUTH_ENDPOINT !== null ? realtime.tryAuthenticateRoute : null,
 		serveWsPathGet: realtime.serveWsPathGet,
 		tryWaitingRoomRoute: realtime.tryWaitingRoomRoute,
-		tryAdminRoute: admin.tryAdminRoute,
+		tryAdminRoute: admin.adminMounted ? admin.tryAdminRoute : null,
 		exactPaths: realtime.exactPaths()
 	});
 	if (realtime.AUTH_ENDPOINT !== null) {

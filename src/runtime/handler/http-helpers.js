@@ -6,7 +6,7 @@ import { STATUS_CODES, Server as HttpServer, validateHeaderName, validateHeaderV
 import { createRequire } from 'node:module';
 import { isNativeError } from 'node:util/types';
 import { webSocketKeyByteLength } from './header-values.js';
-import { clearTimer, setImmediateTimer, setTimer } from '../runtime.js';
+import { clearImmediateTimer, clearTimer, setImmediateTimer, setTimer } from '../runtime.js';
 import { httpReadHeld, releaseHttpReadIfFull, endParserRefusal, httpCallbackCheckpoint } from './read-turn.js';
 import { assert } from '../utils/assertions.js';
 import { diagnosticError } from '../diagnostic.js';
@@ -298,10 +298,10 @@ export function scanRawFraming(rawHeaders) {
 	for (let i = 0; i < rawHeaders.length; i += 2) {
 		const name = rawHeaders[i];
 		const len = name.length;
-		if (len === 17 && name.toLowerCase() === 'transfer-encoding') {
+		if (len === 17 && (name === 'Transfer-Encoding' || name === 'transfer-encoding' || name.toLowerCase() === 'transfer-encoding')) {
 			if (transferEncoding === undefined) transferEncoding = rawHeaders[i + 1];
 			else if (repeated === null) repeated = 'transfer-encoding';
-		} else if (len === 14 && name.toLowerCase() === 'content-length') {
+		} else if (len === 14 && (name === 'Content-Length' || name === 'content-length' || name.toLowerCase() === 'content-length')) {
 			if (contentLength === undefined) contentLength = rawHeaders[i + 1];
 			else if (repeated === null) repeated = 'content-length';
 		}
@@ -388,21 +388,52 @@ const FINISHED_CLOSING = Object.freeze({ writableEnded: true, _last: true });
 // handler and the ticks and microtasks it queued, see servePipelined.
 const TURN = Symbol('svelte-adapter-ws.turn');
 
+// Shared slot carrying the active inflightRequests counter holder on a
+// response whose lifecycle is tracked through aheadFinished / onExchangeClosed.
+const INFLIGHT_HOLDER = Symbol.for('svelte-adapter-ws.inflightHolder');
+
 // What the native tier's cork holds before it hands the turn's writes to the
 // socket and corks nothing more of that turn. node's socket buffer reports
 // backpressure at the same size, so a write refused under the hold is the
 // hold itself.
 const TURN_CORK_BYTES = 16384;
 
-// Every response whose turn is open: the socket its writes are held on, and
-// for a request handed out from the line, the timer that ends the turn.
-/** @type {Map<any, { socket: import('node:net').Socket | null, timer: any }>} */
-const openTurns = new Map();
+// At most one response turn is open at a time because handOut() ends every
+// prior open turn before opening the next one.
+/** @type {any} */
+let openTurnRes = null;
+/** @type {import('node:net').Socket | null} */
+let openTurnSocket = null;
+/** @type {any} */
+let openTurnTimer = null;
 
 /**
  * @typedef {{ req: import('node:http').IncomingMessage | null, res: import('node:http').ServerResponse | null, serve: (req: any, res: any) => void, synchronous?: boolean }} Waiting
  * @typedef {{ ahead: any, waiting: Waiting[], serve: (req: any, res: any) => void, scheduled: boolean }} Line
  */
+
+/**
+ * Attach finish/close release for an already-incremented inflightRequests counter.
+ * @param {{ inflightRequests: number }} http
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ */
+function finishInflight(http, req, res) {
+	if (res.writableFinished || res.closed || res.destroyed) {
+		http.inflightRequests--;
+		return;
+	}
+	let finished = false;
+	const done = () => {
+		if (finished) return;
+		finished = true;
+		res.off('finish', done);
+		res.off('close', done);
+		http.inflightRequests--;
+	};
+	res.once('finish', done);
+	onExchangeClosed(req, res, done);
+}
 
 /**
  * Hand each request to `serve` in the order its connection carried it, as
@@ -436,8 +467,9 @@ const openTurns = new Map();
  * @param {import('node:http').ServerResponse} res
  * @param {(req: import('node:http').IncomingMessage, res: import('node:http').ServerResponse) => void} serve
  * @param {boolean} [synchronous] a built-in answer that finishes before returning
+ * @param {{ inflightRequests: number } | null} [inflight] already-incremented counter holder to release on finish/close
  */
-export function servePipelined(req, res, serve, synchronous = false) {
+export function servePipelined(req, res, serve, synchronous = false, inflight = null) {
 	const socket = /** @type {any} */ (req.socket);
 	/** @type {Line} */
 	let line = socket[LINE];
@@ -447,11 +479,15 @@ export function servePipelined(req, res, serve, synchronous = false) {
 	}
 	const ahead = line.ahead;
 	if (line.waiting.length === 0 && (ahead === null || ahead.writableEnded)) {
-		if (ahead !== null && ahead._last) return;
-		if (synchronous) serveSynchronous(line, req, res, serve);
-		else { handOut(line, res); serve(req, res); }
+		if (ahead !== null && ahead._last) {
+			if (inflight !== null) finishInflight(inflight, req, res);
+			return;
+		}
+		if (synchronous) serveSynchronous(line, req, res, serve, inflight);
+		else { handOut(line, res, inflight); serve(req, res); }
 		return;
 	}
+	if (inflight !== null) finishInflight(inflight, req, res);
 	line.waiting.push({ req, res, serve: line.serve, synchronous });
 	if (!line.scheduled) nextInLine(socket, line);
 }
@@ -459,19 +495,22 @@ export function servePipelined(req, res, serve, synchronous = false) {
 /**
  * @param {Line} line
  * @param {import('node:http').ServerResponse} res
+ * @param {{ inflightRequests: number } | null} [inflight]
  */
-function handOut(line, res) {
+function handOut(line, res, inflight = null) {
 	line.ahead = res;
 	/** @type {any} */ (res)[LINE] = line;
+	if (inflight !== null) /** @type {any} */ (res)[INFLIGHT_HOLDER] = inflight;
 	res.on('finish', aheadFinished);
-	endOpenTurns();
+	if (openTurnRes !== null) endTurn(openTurnRes);
 	/** @type {any} */ (res)[TURN] = true;
 	// A response queued behind one node is still writing has no socket yet;
 	// node holds its output itself until the one ahead has finished.
 	const socket = res.socket;
 	if (socket !== null) socket.cork();
-	openTurns.set(res, { socket, timer: null });
-	setImmediateTimer(endTurn, res);
+	openTurnRes = res;
+	openTurnSocket = socket;
+	openTurnTimer = setImmediateTimer(endTurn, res);
 }
 
 // Built-in probes call no application handler and end before returning. The
@@ -481,18 +520,27 @@ function handOut(line, res) {
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
  * @param {Waiting['serve']} serve
+ * @param {{ inflightRequests: number } | null} [inflight]
  */
-function serveSynchronous(line, req, res, serve) {
-	endOpenTurns();
+function serveSynchronous(line, req, res, serve, inflight = null) {
+	if (openTurnRes !== null) endTurn(openTurnRes);
 	line.ahead = res;
 	/** @type {any} */ (res)[TURN] = true;
 	try { serve(req, res); }
 	finally {
 		/** @type {any} */ (res)[TURN] = false;
-		if (res.writableEnded) {
+		if (res.writableFinished) {
+			if (inflight !== null) inflight.inflightRequests--;
 			releaseHttpReadIfFull(res);
 			if (line.ahead === res) line.ahead = /** @type {any} */ (res)._last ? FINISHED_CLOSING : FINISHED;
-		} else handOut(line, res);
+		} else if (res.writableEnded) {
+			if (inflight !== null) finishInflight(inflight, req, res);
+			releaseHttpReadIfFull(res);
+			if (line.ahead === res) line.ahead = /** @type {any} */ (res)._last ? FINISHED_CLOSING : FINISHED;
+		} else {
+			if (inflight !== null) finishInflight(inflight, req, res);
+			handOut(line, res, null);
+		}
 	}
 }
 
@@ -502,19 +550,20 @@ function serveSynchronous(line, req, res, serve) {
  * handshake.
  */
 export function endOpenTurns() {
-	if (openTurns.size === 0) return;
-	for (const open of openTurns.keys()) endTurn(open);
+	if (openTurnRes !== null) endTurn(openTurnRes);
 }
 
 /** @param {any} res */
 function endTurn(res) {
 	if (res[TURN] !== true) return;
 	res[TURN] = false;
-	const open = openTurns.get(res);
-	openTurns.delete(res);
-	if (open === undefined) return;
-	if (open.timer !== null) clearTimer(open.timer);
-	const socket = open.socket;
+	if (openTurnRes !== res) return;
+	const socket = openTurnSocket;
+	const timer = openTurnTimer;
+	openTurnRes = null;
+	openTurnSocket = null;
+	openTurnTimer = null;
+	if (timer !== null) clearImmediateTimer(timer);
 	if (socket != null && !socket.destroyed && !httpReadHeld(socket)) {
 		while (socket.writableCorked > 0) socket.uncork();
 	}
@@ -542,7 +591,7 @@ export function inOwnTurn(res) {
 export function releaseTurnIfFull(res) {
 	releaseHttpReadIfFull(res);
 	if (/** @type {any} */ (res)[TURN] !== true) return;
-	const socket = openTurns.get(res)?.socket;
+	const socket = openTurnRes === res ? openTurnSocket : null;
 	if (socket != null && (res.writableEnded || socket.writableLength >= TURN_CORK_BYTES)) endTurn(res);
 }
 
@@ -550,6 +599,11 @@ export function releaseTurnIfFull(res) {
 function aheadFinished() {
 	const line = this[LINE];
 	if (line.ahead === this) line.ahead = this._last ? FINISHED_CLOSING : FINISHED;
+	const holder = this[INFLIGHT_HOLDER];
+	if (holder !== null && holder !== undefined) {
+		this[INFLIGHT_HOLDER] = null;
+		holder.inflightRequests--;
+	}
 }
 
 /**
@@ -1054,16 +1108,7 @@ export function onExchangeClosed(req, res, fn) {
  */
 export function countHttpRequest(http, req, res) {
 	http.inflightRequests++;
-	let finished = false;
-	const done = () => {
-		if (finished) return;
-		finished = true;
-		res.off('finish', done);
-		res.off('close', done);
-		http.inflightRequests--;
-	};
-	res.once('finish', done);
-	onExchangeClosed(req, res, done);
+	finishInflight(http, req, res);
 }
 
 /**

@@ -239,6 +239,32 @@ export function declareSingleValuedProxyHeaders(names) {
 const hasOwn = Object.prototype.hasOwnProperty;
 
 /**
+ * Fast ASCII lowercase for the most common HTTP request header names so the
+ * hot loop avoids allocating a new string on standard Title-Case headers.
+ * @param {string} name
+ */
+function lowerHeaderName(name) {
+	switch (name) {
+		case 'Host': case 'host': return 'host';
+		case 'Accept': case 'accept': return 'accept';
+		case 'Content-Type': case 'content-type': return 'content-type';
+		case 'Content-Length': case 'content-length': return 'content-length';
+		case 'Accept-Encoding': case 'accept-encoding': return 'accept-encoding';
+		case 'Connection': case 'connection': return 'connection';
+		case 'User-Agent': case 'user-agent': return 'user-agent';
+		case 'Cookie': case 'cookie': return 'cookie';
+		case 'Origin': case 'origin': return 'origin';
+		case 'Authorization': case 'authorization': return 'authorization';
+		case 'Accept-Language': case 'accept-language': return 'accept-language';
+		case 'Cache-Control': case 'cache-control': return 'cache-control';
+		case 'Referer': case 'referer': return 'referer';
+		case 'Upgrade': case 'upgrade': return 'upgrade';
+		case 'X-Request-Id': case 'x-request-id': return 'x-request-id';
+		default: return name.toLowerCase();
+	}
+}
+
+/**
  * Collect every header line of a node request into `headers`, applying the
  * per-class duplicate policy above. Walks `rawHeaders` (the [name, value,
  * name, value, ...] flat array, case preserved, repeats preserved) because
@@ -298,7 +324,7 @@ export function collectRequestHeaders(source, headers) {
 		// below already speaks lowercase, as the family's request objects do,
 		// and its names are stored exactly as given.
 		for (let i = 0; i < source.length; i += 2) {
-			const refused = takeHeaderLine(headers, source[i].toLowerCase(), source[i + 1]);
+			const refused = takeHeaderLine(headers, lowerHeaderName(source[i]), source[i + 1]);
 			if (refused === null) continue;
 			if (ambiguous === null) ambiguous = refused;
 			if (framingRepeat === null && isFramingHeader(refused)) framingRepeat = refused;

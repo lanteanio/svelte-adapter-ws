@@ -637,4 +637,156 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		expect(raw).toContain('400 Bad Request');
 		expect(await sequential(runtime.port, secure, ['/still-healthy'])).toEqual(['HTTP/1.1 200 OK /still-healthy']);
 	});
+
+	it('keeps err.rawPacket owned on HPE_HEADER_OVERFLOW when server.maxHeaderSize is below 4096', async () => {
+		const prevMax = runtime.handler.server.maxHeaderSize;
+		runtime.handler.server.maxHeaderSize = 512;
+		/** @type {Buffer | null} */
+		let captured = null;
+		/** @type {Buffer | null} */
+		let snapshot = null;
+		const onClientError = (err) => {
+			if (err?.code === 'HPE_HEADER_OVERFLOW' && Buffer.isBuffer(err.rawPacket)) {
+				captured = err.rawPacket;
+				snapshot = Buffer.from(err.rawPacket);
+			}
+		};
+		runtime.handler.server.prependListener('clientError', onClientError);
+		try {
+			// Warm the socket onto the direct read buffer with one short request first.
+			const overflowed = await new Promise((resolve, reject) => {
+				const socket = secure ? tls.connect({ host: '127.0.0.1', port: runtime.port, rejectUnauthorized: false }) : net.connect(runtime.port, '127.0.0.1');
+				let pending = '';
+				let stage = 0;
+				const deadline = setTimeout(() => { socket.destroy(); reject(new Error('overflow timeout')); }, 5000);
+				socket.once(secure ? 'secureConnect' : 'connect', () => socket.write(request('/warm-cap')));
+				socket.on('error', () => { clearTimeout(deadline); resolve(pending); });
+				socket.on('close', () => { clearTimeout(deadline); resolve(pending); });
+				socket.on('data', (chunk) => {
+					pending += chunk.toString('latin1');
+					if (stage === 0 && pending.includes('/warm-cap')) {
+						stage = 1;
+						pending = '';
+						socket.write(`GET /oversize HTTP/1.1\r\nHost: localhost\r\nX-Pad: ${'A'.repeat(700)}\r\n\r\n`);
+					}
+				});
+			});
+			expect(overflowed).toContain('431');
+			expect(captured).not.toBeNull();
+			// Issue a distinct request on another connection that reuses READ_BUFFER on POSIX.
+			expect(await sequential(runtime.port, secure, ['/overwrite-' + 'Z'.repeat(300)])).toEqual(['HTTP/1.1 200 OK /overwrite-' + 'Z'.repeat(300)]);
+			expect(captured.equals(snapshot)).toBe(true);
+		} finally {
+			runtime.handler.server.removeListener('clientError', onClientError);
+			runtime.handler.server.maxHeaderSize = prevMax;
+		}
+	});
+
+	it('clears declinedUpgrade after a multi-read Content-Length body on a declined upgrade', async () => {
+		let serverSocket;
+		onSocket.push((socket) => { serverSocket = socket; });
+		const body = Buffer.alloc(4096, 0x6b);
+		const echoed = await new Promise((resolve, reject) => {
+			const socket = secure ? tls.connect({ host: '127.0.0.1', port: runtime.port, rejectUnauthorized: false }) : net.connect(runtime.port, '127.0.0.1');
+			let pending = Buffer.alloc(0);
+			const answers = [];
+			const deadline = setTimeout(() => { socket.destroy(); reject(new Error('declined body timeout: ' + answers.length)); }, 5000);
+			socket.once(secure ? 'secureConnect' : 'connect', () => {
+				socket.write(request('/warm-decline'));
+			});
+			socket.on('error', (error) => { clearTimeout(deadline); reject(error); });
+			socket.on('data', (chunk) => {
+				pending = Buffer.concat([pending, chunk]);
+				for (;;) {
+					const end = pending.indexOf('\r\n\r\n');
+					if (end < 0) return;
+					const head = pending.subarray(0, end).toString('latin1').split('\r\n');
+					const length = Number(head.find((line) => /^content-length:/i.test(line))?.split(':')[1]);
+					if (!Number.isSafeInteger(length) || pending.length < end + 4 + length) return;
+					answers.push(Buffer.from(pending.subarray(end + 4, end + 4 + length)));
+					pending = pending.subarray(end + 4 + length);
+					if (answers.length === 1) {
+						socket.write(`POST /echo HTTP/1.1\r\nHost: localhost\r\nConnection: upgrade\r\nUpgrade: h2c\r\nContent-Length: ${body.length}\r\n\r\n`);
+						setTimeout(() => socket.write(body), 30);
+					} else if (answers.length === 2) {
+						clearTimeout(deadline);
+						const declinedSlot = serverSocket[Symbol.for('svelte-adapter-ws.declinedUpgrade')];
+						socket.destroy();
+						resolve({ echoed: answers[1], declinedSlot });
+						return;
+					}
+				}
+			});
+		});
+		expect(echoed.echoed.equals(body)).toBe(true);
+		expect(echoed.declinedSlot).toBeUndefined();
+	});
+});
+
+describe('request.signal Web Request integration', () => {
+	it('links native Request internal signal for clone().clone(), new Request(request) and proxied fetch', async () => {
+		const slot = Symbol.for('request-signal-web-integration');
+		const httpMod = await import('node:http');
+		let upstreamSawAbort = false;
+		const upstream = httpMod.createServer((_req, res) => {
+			res.on('close', () => { if (!res.writableFinished) upstreamSawAbort = true; });
+		});
+		await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+		const upstreamPort = /** @type {import('node:net').AddressInfo} */ (upstream.address()).port;
+		const prefix = 'SIGNAL_WEB_INT_';
+		process.env[prefix + 'ORIGIN'] = `http://127.0.0.1:${upstreamPort}`;
+		const payload = buildRuntime({
+			replace: { ENV_PREFIX: JSON.stringify(prefix), WS_ENABLED: 'false', WARMUP_PATHS: '[]' },
+			serverSource: `
+const slot = Symbol.for('request-signal-web-integration');
+export class Server {
+	async init() {}
+	async respond(request) {
+		const protoSignal = Object.getOwnPropertyDescriptor(Request.prototype, 'signal').get.call(request);
+		const derived = new Request(request);
+		const doubleCloned = request.clone().clone();
+		const state = {
+			ownKeys: Object.keys(request),
+			sameAsProto: protoSignal === request.signal,
+			derivedAborted: false,
+			doubleClonedAborted: false,
+			fetchAborted: false,
+			fetchError: null,
+			started: true
+		};
+		globalThis[slot] = state;
+		derived.signal.addEventListener('abort', () => { state.derivedAborted = true; }, { once: true });
+		doubleCloned.signal.addEventListener('abort', () => { state.doubleClonedAborted = true; }, { once: true });
+		try {
+			await fetch(request);
+		} catch (err) {
+			state.fetchError = err?.name || String(err);
+			if (err?.name === 'AbortError') state.fetchAborted = true;
+		}
+		return new Response('done');
+	}
+}`
+		});
+		const runtime = await bootRuntime(payload);
+		try {
+			const socket = net.connect(runtime.port, '127.0.0.1');
+			socket.on('error', () => {});
+			socket.once('connect', () => socket.write('GET /proxy HTTP/1.1\r\nHost: localhost\r\n\r\n'));
+			await expect.poll(() => globalThis[slot]?.started).toBe(true);
+			expect(globalThis[slot].ownKeys).toEqual([]);
+			expect(globalThis[slot].sameAsProto).toBe(true);
+			socket.destroy();
+			await expect.poll(() => globalThis[slot].derivedAborted).toBe(true);
+			await expect.poll(() => globalThis[slot].doubleClonedAborted).toBe(true);
+			await expect.poll(() => globalThis[slot].fetchAborted).toBe(true);
+			await expect.poll(() => upstreamSawAbort).toBe(true);
+		} finally {
+			delete globalThis[slot];
+			delete process.env[prefix + 'ORIGIN'];
+			await runtime.close();
+			payload.cleanup();
+			upstream.closeAllConnections();
+			await new Promise((resolve) => upstream.close(resolve));
+		}
+	});
 });

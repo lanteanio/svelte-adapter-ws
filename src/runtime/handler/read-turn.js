@@ -5,6 +5,7 @@
 const reads = new WeakMap();
 const LIMIT = 16 * 1024;
 let checkpointActive = false;
+let activeReadHolds = 0;
 
 export function httpCallbackCheckpoint() {
 	if (checkpointActive) return;
@@ -24,6 +25,7 @@ export function beginHttpRead(socket) {
 		reads.set(socket, state);
 	}
 	if (state.terminal) return;
+	if (!state.holding) activeReadHolds++;
 	state.holding = true;
 	state.terminal = false;
 	state.queued.clear();
@@ -36,6 +38,10 @@ export function beginHttpRead(socket) {
 export function clearHttpRead(socket) {
 	const state = reads.get(socket);
 	if (!state) return;
+	if (state.holding) {
+		state.holding = false;
+		activeReadHolds--;
+	}
 	socket.uncork = state.uncork;
 	state.queued.clear();
 	state.shortStatus.clear();
@@ -43,13 +49,17 @@ export function clearHttpRead(socket) {
 }
 
 export function httpReadHeld(socket) {
+	if (activeReadHolds === 0) return false;
 	return reads.get(socket)?.holding === true;
 }
 
 export function endHttpRead(socket) {
 	const state = reads.get(socket);
 	if (!state || state.terminal) return;
-	state.holding = false;
+	if (state.holding) {
+		state.holding = false;
+		activeReadHolds--;
+	}
 	socket.uncork = state.uncork;
 	state.queued.clear();
 	state.shortStatus.clear();
@@ -95,6 +105,7 @@ export function holdNativeReads(socket) {
 
 // The native writer uses a numeric status for application Response objects.
 export function markShortHttpStatus(res) {
+	if (activeReadHolds === 0) return;
 	const state = reads.get(res.socket || res.req?.socket);
 	if (state?.holding) state.shortStatus.add(res);
 }
@@ -117,6 +128,7 @@ function headerAdjustment(res, shortStatus) {
 }
 
 export function releaseHttpReadIfFull(res) {
+	if (activeReadHolds === 0) return false;
 	const socket = res.socket || res.req?.socket;
 	const state = reads.get(socket);
 	if (!state?.holding) return false;
@@ -158,6 +170,10 @@ export function endParserRefusal(socket, raw) {
 		};
 		finish();
 		return;
+	}
+	if (state.holding) {
+		state.holding = false;
+		activeReadHolds--;
 	}
 	state.terminal = true;
 	// Bypass only the pending corked responses. Node owns their callbacks and

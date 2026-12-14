@@ -1,4 +1,4 @@
-import { METHODS } from 'node:http';
+import { METHODS, maxHeaderSize as DEFAULT_MAX_HEADER_SIZE } from 'node:http';
 import { isAscii } from 'node:buffer';
 import { endParserRefusal } from './read-turn.js';
 import { decodeRequestHeaders } from './header-values.js';
@@ -8,8 +8,6 @@ import { setTimer, clearTimer } from '../runtime.js';
 const METHODS_SET = new Set(METHODS.filter(method => method !== 'CONNECT'));
 const VERSION = Buffer.from(' HTTP/1.1\r\n');
 const LIMIT = 4096;
-// A read up to this size costs less to copy whole than to split.
-const SHORT_READ = 2048;
 const NO_BYTES = Buffer.alloc(0);
 const WAIT = 0;
 const TOKEN = new Uint8Array(128);
@@ -197,10 +195,25 @@ function requestLine(data, trailingBytes) {
 	return { start, method: data.toString('latin1', start, methodEnd).toUpperCase(), target: data.toString('latin1', targetStart, at), end: at + VERSION.length };
 }
 
+/** Copy `length` bytes from `buffer` into an owned Buffer.
+ * @param {Buffer} buffer
+ * @param {number} length
+ */
+function ownedHead(buffer, length) {
+	const chunk = Buffer.allocUnsafe(length);
+	if (length <= 128) {
+		for (let i = 0; i < length; i++) chunk[i] = buffer[i];
+	} else {
+		buffer.copy(chunk, 0, 0, length);
+	}
+	return chunk;
+}
+
 /** Keep request heads intact across reads; node remains responsible for validation. */
 export function createRequestHeadExecutor(parser, socket) {
 	if (typeof executePlainHttp !== 'function') return null;
 	let mode = 'head';
+	let plainBody = false;
 	let remaining = 0;
 	let pending = null;
 	let timer = null;
@@ -222,6 +235,7 @@ export function createRequestHeadExecutor(parser, socket) {
 			if (!currentAscii) decodeRequestHeaders(req);
 			req.method = current.method;
 			req.url = current.target;
+			plainBody = false;
 			if (req.headers['transfer-encoding']) mode = 'chunk-line';
 			else {
 				const declared = req.headers['content-length'] || '0';
@@ -272,6 +286,7 @@ export function createRequestHeadExecutor(parser, socket) {
 		if (typeof result !== 'number') {
 			failed = true;
 			mode = 'head';
+			plainBody = false;
 			remaining = 0;
 		}
 		return result;
@@ -289,22 +304,28 @@ export function createRequestHeadExecutor(parser, socket) {
 	};
 	const runPlainBody = (head, body) => {
 		mode = 'body';
+		plainBody = true;
 		remaining = bodyLength;
 		const result = runPlain(head);
 		if (typeof result !== 'number') return result;
 		if (socket.destroyed || socket.writableEnded || socket.parser !== parser) {
 			failed = true;
 			mode = 'head';
+			plainBody = false;
 			remaining = 0;
 			return result;
 		}
 		if (body.length === 0) return result;
 		remaining -= body.length;
-		if (remaining === 0) mode = 'head';
+		if (remaining === 0) {
+			mode = 'head';
+			plainBody = false;
+		}
 		const bodyResult = executePlainHttp.call(parser, body);
 		if (typeof bodyResult !== 'number') {
 			failed = true;
 			mode = 'head';
+			plainBody = false;
 			remaining = 0;
 		}
 		return bodyResult;
@@ -321,16 +342,20 @@ export function createRequestHeadExecutor(parser, socket) {
 		runBody(data) {
 			const consumed = data.length;
 			remaining -= typeof remaining === 'bigint' ? BigInt(consumed) : consumed;
-			if (!remaining) mode = 'head';
+			if (!remaining) {
+				mode = 'head';
+				plainBody = false;
+			}
 			const result = executePlainHttp.call(parser, data);
 			if (typeof result !== 'number') {
 				failed = true;
 				mode = 'head';
+				plainBody = false;
 				remaining = 0;
 			}
 			return result;
 		},
-		inPlainBody() { return mode === 'body'; },
+		inPlainBody() { return mode === 'body' && plainBody; },
 		/**
 		 * Run a read that starts with a plain head and holds nothing but its
 		 * body behind it. Answers undefined, having run nothing, for any other.
@@ -369,16 +394,30 @@ export function createRequestHeadExecutor(parser, socket) {
 				return buffer.subarray(0, length);
 			}
 			if (!exclusive || mode !== 'head' || pending !== null || closing) return null;
-			if (allowPlainInPlace && length <= LIMIT && plainHeadCount(buffer, length) === 1) {
+			const headerCap = socket.server?.maxHeaderSize > 0 ? socket.server.maxHeaderSize : DEFAULT_MAX_HEADER_SIZE;
+			const maxPlain = headerCap > 0 && headerCap <= LIMIT ? headerCap - 1 : LIMIT;
+			if (buffer[0] === 80) {
+				const end = scanHead(buffer, 0, length < LIMIT ? length : LIMIT, true);
+				if (end !== 0) {
+					if (declared > 0 && length - end <= declared) {
+						bodyLength = declared;
+						tail = end < length ? buffer.subarray(end, length) : NO_BYTES;
+						return ownedHead(buffer, end);
+					}
+					if (declared === -1 && end === length && allowPlainInPlace && length <= maxPlain) {
+						const view = buffer.subarray(0, length);
+						prevalidatedChunk = view;
+						return view;
+					}
+				}
+				return null;
+			}
+			if (allowPlainInPlace && length <= maxPlain && plainHeadCount(buffer, length) === 1) {
 				const view = buffer.subarray(0, length);
 				prevalidatedChunk = view;
 				return view;
 			}
-			if (length <= SHORT_READ) return null;
-			const end = startsBody(buffer, length);
-			if (end === 0) return null;
-			tail = buffer.subarray(end, length);
-			return Buffer.from(buffer.subarray(0, end));
+			return null;
 		},
 		get hasTail() { return tail !== null; },
 		get boundary() { return mode === 'head' && pending === null; },
@@ -394,6 +433,7 @@ export function createRequestHeadExecutor(parser, socket) {
 		restore() {
 			tail = null;
 			prevalidatedChunk = null;
+			plainBody = false;
 			clearPending();
 			if (incomingWrapped && parser.socket === socket) {
 				parser.onIncoming = originalIncoming;
@@ -475,6 +515,7 @@ export function createRequestHeadExecutor(parser, socket) {
 				if (typeof result !== 'number') {
 					failed = true;
 					mode = 'head';
+					plainBody = false;
 					remaining = 0;
 					if (result) { result.rawPacket = part; }
 					return result;
