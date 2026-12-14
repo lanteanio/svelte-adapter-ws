@@ -6506,6 +6506,9 @@
 		"file": "test/publishwire-resume-real.test.js"
 	},
 	{
+		"file": "test/public-value-types.test.js"
+	},
+	{
 		"file": "test/fixture/src/hooks.ws.resume-wire.js"
 	},
 	{

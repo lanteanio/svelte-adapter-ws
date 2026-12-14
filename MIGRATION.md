@@ -151,6 +151,32 @@ handler object. A value annotated as `WebSocketHandler` can require
 production capabilities the test server lacks. Read `requestId` from the
 connection context. Test `onPressure` and `onPublishRate` on a built server.
 
+### Update TypeScript code that wraps connection options
+
+`ConnectOptions` from `svelte-adapter-ws/client` is now a union. One branch
+takes a static `url` or `path`, the other the new `resolveUrl` provider.
+Passing `url` and `resolveUrl` together, or `refreshOnUnauthorized: true`
+without a provider, fails to compile and throws a `TypeError` at runtime.
+Plain `connect({ ... })` calls from 0.0.1 need no change. Code that names
+the type can need an edit:
+
+- Replace `interface AppOptions extends ConnectOptions { label: string }`
+  with `type AppOptions = ConnectOptions & { label: string }`.
+- Let a class implement one branch, for example
+  `class Settings implements StaticOptions` with
+  `type StaticOptions = Extract<ConnectOptions, { resolveUrl?: undefined }>`.
+- Apply `Omit` or `Pick` to each branch:
+  `type WithoutAuth<T> = T extends unknown ? Omit<T, 'auth'> : never`.
+- If you add the provider later, build the object in one step. Write
+  `resolveUrl ? { resolveUrl } : { url }` in place of assigning
+  `options.resolveUrl` to an object created without it.
+- For options kept in a variable, use `satisfies ConnectOptions` so that
+  `refreshOnUnauthorized: false` stays a literal.
+
+`WebTransportConnectOptions` from `svelte-adapter-ws/client/webtransport`
+follows the same two branches without `path`. See the
+[full examples](./docs/connection-url-provider.md#migrating-typescript-wrappers).
+
 ### Check publish calls and game messages
 
 - Give `platform.publish` string topic and event names. For a numeric event

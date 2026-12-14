@@ -107,6 +107,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Rate limiter administration](./MIGRATION.md#check-rate-limiter-administration)
   checks keys, tenant IDs and argument counts. Replace `Infinity` and
   `null` ban durations with positive finite milliseconds or omit the duration.
+- Client types reject `url` together with `resolveUrl` and require a provider
+  for `refreshOnUnauthorized`, as the runtime does. Code that extends, wraps
+  or implements `ConnectOptions` may need an
+  [edit](./MIGRATION.md#update-typescript-code-that-wraps-connection-options).
 - [Publish calls](./MIGRATION.md#check-publish-calls-and-game-messages)
   require string topic and event names and reject functions or symbols
   as JSON data. A shared `publishWire` can return `false` on an empty
@@ -122,6 +126,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A session attached by the `withHooks` helper of
   `svelte-adapter-uws-extensions` reaches the connection when the wrapped
   `upgrade` hook returns `upgradeResponse()`.
+- The private brand of `upgradeResponse()` is no longer visible as an
+  export of `svelte-adapter-ws/upgrade-response` in TypeScript.
 - `instanceof WebhookCircuitOpenError` recognizes errors from separately
   loaded copies of the webhook breaker. The error code remains
   `WEBHOOK_CIRCUIT_OPEN`.

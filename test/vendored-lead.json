@@ -60,7 +60,7 @@
 		"test/fixture/src/hooks.ws.response-framing.js": "9a6a5d3",
 		"test/fixture/src/routes/response-framing/+server.js": "9a6a5d3",
 		"src/client.js": "c1b49347",
-		"src/client.d.ts": "c1b49347",
+		"src/client.d.ts": "74990b8d",
 		"src/client-connection.js": "c1b49347",
 		"test/client-managed-authority.test.js": "b5c336f",
 		"test/client-throttle-budget.test.js": "9681fd4",
@@ -130,7 +130,7 @@
 		"test/fixture/src/hooks.ws.cookie-safety.js": "a3760f5",
 		"test/cookie-safety-real.test.js": "a3760f5",
 		"src/runtime/utils/upgrade-headers.js": "69864a53e891",
-		"src/upgrade-response.d.ts": "69864a53e891",
+		"src/upgrade-response.d.ts": "74990b8d",
 		"test/fixture/src/handshake-vectors.js": "afbd07e",
 		"test/handshake-header-parity.test.js": "69864a53e891",
 		"test/upgrade-response-handshake-real.test.js": "00321c65",
@@ -462,7 +462,7 @@
 		"src/client-clock-sync.js": "7ceb53c7",
 		"src/client-stream-core.js": "c1b49347",
 		"src/client-stream-records.js": "7ceb53c7",
-		"src/client-webtransport.d.ts": "7ceb53c7",
+		"src/client-webtransport.d.ts": "74990b8d",
 		"src/client-webtransport.js": "7ceb53c7",
 		"src/client-webtransport-socket.js": "7ceb53c7",
 		"test/client-webtransport.test.js": "c1b49347",
@@ -552,6 +552,7 @@
 		"test/safe-url.test.js": "c1b49347",
 		"test/smooth-command-v2.test.js": "c1b49347",
 		"test/publishwire-resume-real.test.js": "c1b49347",
+		"test/public-value-types.test.js": "da5e4746",
 		"test/fixture/src/hooks.ws.resume-wire.js": "c1b49347",
 		"test/coalesced-dev.test.js": "c1b49347",
 		"test/client-denied-retry.test.js": "c1b49347",
@@ -682,13 +683,6 @@
 			"ranges": [
 				[4, 5, 4, 5],
 				[249, 250, 249, 250]
-			]
-		},
-		"src/client.d.ts": {
-			"rev": "7ceb53c7",
-			"ranges": [
-				[64, 111, 64, 102],
-				[200, 201, 182, 183]
 			]
 		},
 		"src/runtime/error-registry.js": {
