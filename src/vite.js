@@ -47,7 +47,9 @@ import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdm
 import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
-import { installAttribution } from './runtime/utils/attribution.js';
+import { createAttributionFailureReporter, installAttribution } from './runtime/utils/attribution.js';
+import { reportResumeHookError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';
+import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
 import { authRequestBody, refuseUnreadBody } from './vite-request-body.js';
 import { countHttpRequest, bodylessLength, declaresBody } from './runtime/handler/http-helpers.js';
@@ -511,6 +513,7 @@ export default function uws(options = {}) {
 
 	/** @type {Set<import('ws').WebSocket>} */
 	const connections = new Set();
+	const reportAttributionFailureV = createAttributionFailureReporter();
 
 	/** @type {Map<import('ws').WebSocket, object>} */
 	const wsWrappers = new Map();
@@ -2188,7 +2191,7 @@ export default function uws(options = {}) {
 			if (typeof result === 'string') return result;
 			return null;
 		} catch (err) {
-			reportSubscribeHookErrorV(err);
+			reportSubscribeHookError(err);
 			return 'INTERNAL_ERROR';
 		}
 	}
@@ -2207,7 +2210,7 @@ export default function uws(options = {}) {
 		try {
 			result = await handlers.subscribeBatch(wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
 		} catch (err) {
-			console.error('[svelte-adapter-ws/runtime.websocket] subscribeBatch hook threw:', err);
+			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */
 			const failed = Object.create(null);
 			for (let i = 0; i < topics.length; i++) failed[topics[i]] = 'INTERNAL_ERROR';
@@ -2233,18 +2236,13 @@ export default function uws(options = {}) {
 				else if (typeof val === 'string') denials[topic] = val;
 			}
 		} catch (err) {
-			console.error('[svelte-adapter-ws/runtime.websocket] subscribeBatch result read threw:', err);
+			reportSubscribeBatchResultError(err);
 			/** @type {Record<string, string>} */
 			const broken = Object.create(null);
 			for (let i = 0; i < topics.length; i++) broken[topics[i]] = 'INTERNAL_ERROR';
 			return broken;
 		}
 		return denials;
-	}
-
-	/** @param {unknown} err */
-	function reportSubscribeHookErrorV(err) {
-		console.error('[svelte-adapter-ws/runtime.websocket] subscribe hook threw:', err);
 	}
 
 	/**
@@ -2261,7 +2259,7 @@ export default function uws(options = {}) {
 		let hookTopic = topic;
 		if (hasMatchingPrefixSubscribeGate(topic)) {
 			const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS_V;
-			const prefixResult = await runPrefixSubscribeGate(wrapped, topic, lane, reportSubscribeHookErrorV, allowNonAscii);
+			const prefixResult = await runPrefixSubscribeGate(wrapped, topic, lane, reportSubscribeHookError, allowNonAscii);
 			if (prefixResult.denial !== null) return prefixResult.denial;
 			if (isSubscriptionSettled(wrapped)) return 'FORBIDDEN';
 			hookTopic = prefixResult.topic;
@@ -2426,7 +2424,7 @@ export default function uws(options = {}) {
 			try {
 				await userHandlers.shutdown({ platform });
 			} catch (err) {
-				console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), err);
+				reportShutdownHookError(err);
 			}
 		}
 	}
@@ -3257,7 +3255,7 @@ export default function uws(options = {}) {
 						component: 'runtime.authenticate',
 						event: 'runtime.authenticate.failed',
 						severity: 'error',
-						dataClass: 'pseudonymous',
+						dataClass: 'application',
 						message: 'The WebSocket authentication endpoint failed.',
 						attributes: { requestId: authRequestId, error: diagnosticError(err) }
 					});
@@ -3560,7 +3558,7 @@ export default function uws(options = {}) {
 								component: 'runtime.websocket-upgrade',
 								event: 'runtime.websocket-upgrade.failed',
 								severity: 'error',
-								dataClass: 'pseudonymous',
+								dataClass: 'application',
 								message: 'The WebSocket upgrade hook failed.',
 								attributes: { requestId: wsRequestId, error: diagnosticError(err) }
 							});
@@ -3631,15 +3629,7 @@ export default function uws(options = {}) {
 				try {
 					installAttribution(userHandlers.attribution, userData);
 				} catch (err) {
-					emitOperationalEvent({
-						source: 'svelte-adapter-ws',
-						component: 'runtime.websocket-attribution',
-						event: 'runtime.websocket-attribution.failed',
-						severity: 'error',
-						dataClass: 'pseudonymous',
-						message: 'The WebSocket attribution hook failed; the connection was refused at open.',
-						attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
-					});
+					reportAttributionFailureV(wsPlatform.requestId, err);
 					// The dev close listener is registered further down, so this early
 					// exit must undo the connection-tracking inserts itself; the app
 					// close hook stays silent, matching an open hook that never ran.
@@ -3667,7 +3657,7 @@ export default function uws(options = {}) {
 						component: 'runtime.websocket-open',
 						event: 'runtime.websocket-open.failed',
 						severity: 'error',
-						dataClass: 'pseudonymous',
+						dataClass: 'application',
 						message: 'Connection setup failed after the upgrade completed.',
 						attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
 					});
@@ -3903,7 +3893,7 @@ export default function uws(options = {}) {
 									_cap = beginResumeCaptureV([msg.topic], ws);
 									try {
 										await userHandlers.resume(wrapped, { sessionId: wrapped.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: wrapped.getUserData()[WS_PLATFORM] });
-									} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }
+									} catch (err) { reportRecoverHookError(err); }
 									if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_V, hasUserHook: hasUserSubscribeHookV() && !SUBSCRIBE_AUTHZ_STRICT_V, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUdV, msg.topic, pendingTokenV), topic: msg.topic })) {
 										if (settleDeniedSubscribe(pendingUdV, msg.topic, pendingTokenV, subs.has(msg.topic)) === 'deny-unwind') {
 											unwindRevokedMembership(wrapped, msg.topic);
@@ -4102,7 +4092,7 @@ export default function uws(options = {}) {
 									? await Promise.all(valid.map((t, i) =>
 										(authzDeniedV !== null && authzDeniedV[i])
 											? { denial: null, topic: t }
-											: runPrefixSubscribeGate(wrapped, t, 'wire-batch', reportSubscribeHookErrorV, ALLOW_NON_ASCII_TOPICS_V)))
+											: runPrefixSubscribeGate(wrapped, t, 'wire-batch', reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS_V)))
 									: null;
 								if (prefixGateResults !== null && isSubscriptionSettled(wrapped)) {
 									if (batchTokensV !== null) {
@@ -4178,7 +4168,7 @@ export default function uws(options = {}) {
 									_batchCap = beginResumeCaptureV(Object.keys(_recoverSeqs), ws);
 										try {
 											await userHandlers.resume(wrapped, { sessionId: wrapped.getUserData()[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: wrapped.getUserData()[WS_PLATFORM] });
-										} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }
+										} catch (err) { reportRecoverHookError(err); }
 									}
 								}
 								const fanout = deliveryAuthorization.begin();
@@ -4321,7 +4311,7 @@ export default function uws(options = {}) {
 												platform: resumePlatformV
 											});
 										} catch (err) {
-											console.error('[adapter-ws] resume hook threw:', err);
+											reportResumeHookError(err);
 										}
 									}
 								}
@@ -4481,6 +4471,7 @@ export default function uws(options = {}) {
 					await fireShutdownOnceV();
 					deliveryAuthorization.reset();
 					userHandlers = next;
+					reportAttributionFailureV.reset();
 					handlerEverLoaded = true;
 					await fireInitOnceV();
 					console.log('[adapter-ws] WebSocket handler reloaded, existing connections closed');

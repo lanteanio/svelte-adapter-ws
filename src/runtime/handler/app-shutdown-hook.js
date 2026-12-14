@@ -11,6 +11,7 @@
 import { wsModule } from '../ws-handler-bridge.js';
 import { platform } from './platform.js';
 import { monotonicNow } from '../runtime.js';
+import { reportShutdownHookError } from '../utils/hook-failure-diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
 
 /**
@@ -48,7 +49,7 @@ export async function runAppShutdownHook(ctx) {
 			})
 		).then(
 			() => true,
-			(err) => { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), err); return true; }
+			(err) => { reportShutdownHookError(err); return true; }
 		);
 		// The hook keeps running after the budget expires - user code cannot be
 		// interrupted - but it no longer holds the close path. Its `signal` is how
@@ -64,7 +65,7 @@ export async function runAppShutdownHook(ctx) {
 	} catch (err) {
 		// A hook that threw synchronously, before it ever returned a promise.
 		// Log-and-continue: shutdown is best-effort and cannot be refused.
-		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), err);
+		reportShutdownHookError(err);
 	}
 }
 

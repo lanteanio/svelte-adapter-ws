@@ -4,7 +4,7 @@ import { createResumeEgress } from './resume-egress.js';
 import { resumeBuffers, maxSeenSeq, counters } from './state.js';
 import { WS_COMPRESSION_ON } from './config.js';
 import { bumpOut } from './conn-stats.js';
-import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { reportResumeHookReadError } from '../utils/hook-failure-diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
 
 // Live-frame buffering for the replay-to-live cutover. When a connection
@@ -207,15 +207,7 @@ export function coveredSeqFor(covered, topic) {
 			const v = /** @type {Record<string, unknown>} */ (covered)[topic];
 			return typeof v === 'number' ? v : undefined;
 		} catch (err) {
-			emitOperationalEvent({
-				source: 'svelte-adapter-ws',
-				component: 'runtime.resume',
-				event: 'resume.hook-read-failed',
-				severity: 'error',
-				dataClass: 'pseudonymous',
-				message: 'Reading the resume hook result threw for a topic; that topic is treated as covering nothing.',
-				attributes: { topic: privateValueMetadata(topic, 'topic'), error: diagnosticError(err) }
-			});
+			reportResumeHookReadError(privateValueMetadata(topic, 'topic'), err);
 			return undefined;
 		}
 	}

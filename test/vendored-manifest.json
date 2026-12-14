@@ -1078,6 +1078,14 @@
 			{
 				"lead": "\t\ttopPublishers = computeTopPublishers(topicPublishStats, 0).slice(0, 5).map((entry) => ({\n\t\t\ttopic: privateValueMetadata(entry.topic, 'topic'),\n\t\t\tmessagesPerSec: entry.messagesPerSec,\n\t\t\tbytesPerSec: entry.bytesPerSec\n\t\t}));\n",
 				"ours": "\t\t// The busiest topics of the open window, by message count. Rates\n\t\t// divide by that window's true age so far; before the sampler opens a\n\t\t// window, or within the millisecond it opened, there is no age to divide\n\t\t// by and the rates read 0 rather than an inflated figure.\n\t\tconst ageMs = counters.publishWindowOpenedAt === null ? 0 : monotonicNow() - counters.publishWindowOpenedAt;\n\t\ttopPublishers = [...topicPublishStats].sort((a, b) => b[1].m - a[1].m).slice(0, 5).map(([topic, stats]) => ({\n\t\t\ttopic: privateValueMetadata(topic, 'topic'),\n\t\t\tmessagesPerSec: ageMs > 0 ? stats.m * 1000 / ageMs : 0,\n\t\t\tbytesPerSec: ageMs > 0 ? stats.b * 1000 / ageMs : 0\n\t\t}));\n"
+			},
+			{
+				"lead": "\t\t\t\t\tevent: 'pressure.listener-failed',\n\t\t\t\t\tseverity: 'error',\n\t\t\t\t\tdataClass: 'pseudonymous',",
+				"ours": "\t\t\t\t\tevent: 'pressure.listener-failed',\n\t\t\t\t\tseverity: 'error',\n\t\t\t\t\tdataClass: 'application',"
+			},
+			{
+				"lead": "\t\t\t\t\t\tevent: 'pressure.publish-rate-listener-failed',\n\t\t\t\t\t\tseverity: 'error',\n\t\t\t\t\t\tdataClass: 'pseudonymous',",
+				"ours": "\t\t\t\t\t\tevent: 'pressure.publish-rate-listener-failed',\n\t\t\t\t\t\tseverity: 'error',\n\t\t\t\t\t\tdataClass: 'application',"
 			}
 		]
 	},
@@ -1123,6 +1131,14 @@
 			{
 				"lead": "const buffer = { frames: [], overflow: false };",
 				"ours": "const buffer = { ws, frames: [], overflow: false };"
+			},
+			{
+				"lead": "import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';",
+				"ours": "import { reportResumeHookReadError } from '../utils/hook-failure-diagnostic.js';"
+			},
+			{
+				"lead": "\t\t\temitOperationalEvent({\n\t\t\t\tsource: 'svelte-adapter-ws',\n\t\t\t\tcomponent: 'runtime.resume',\n\t\t\t\tevent: 'resume.hook-read-failed',\n\t\t\t\tseverity: 'error',\n\t\t\t\tdataClass: 'pseudonymous',\n\t\t\t\tmessage: 'Reading the resume hook result threw for a topic; that topic is treated as covering nothing.',\n\t\t\t\tattributes: { topic: privateValueMetadata(topic, 'topic'), error: diagnosticError(err) }\n\t\t\t});",
+				"ours": "\t\t\treportResumeHookReadError(privateValueMetadata(topic, 'topic'), err);"
 			}
 		]
 	},
@@ -1148,6 +1164,10 @@
 			{
 				"lead": "// Only the SSR lane is warmed, because only it was measured to pay - a cold\n// static or health route already answers at warm latency, and the first\n// envelope build after boot costs about 70 microseconds once (0.3 warm),\n// against the tens of milliseconds of a cold render.\n",
 				"ours": "// Only the SSR lane is warmed, because only it pays a cold-start penalty - a\n// cold static or health route already answers at warm latency.\n"
+			},
+			{
+				"lead": "\t\t\t\tevent: 'runtime.warmup.render-failed',\n\t\t\t\tseverity: 'warn',\n\t\t\t\tdataClass: 'pseudonymous',",
+				"ours": "\t\t\t\tevent: 'runtime.warmup.render-failed',\n\t\t\t\tseverity: 'warn',\n\t\t\t\tdataClass: 'application',"
 			}
 		]
 	},
@@ -1444,6 +1464,9 @@
 		"file": "src/runtime/utils/hook-boundary.js"
 	},
 	{
+		"file": "src/runtime/utils/hook-failure-diagnostic.js"
+	},
+	{
 		"file": "src/runtime/utils/location-target.js",
 		"adaptations": [
 			{
@@ -1502,7 +1525,17 @@
 		"file": "src/runtime/utils/posture-export.js"
 	},
 	{
-		"file": "src/runtime/utils/pressure.js"
+		"file": "src/runtime/utils/pressure.js",
+		"adaptations": [
+			{
+				"lead": "import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';",
+				"ours": "import { reportPostureObserverError } from './hook-failure-diagnostic.js';"
+			},
+			{
+				"lead": "\t\t\t\t\tconsole.error(adapterConsoleLine(ADAPTER_ERROR_IDS.POSTURE_OBSERVER), err);",
+				"ours": "\t\t\t\t\treportPostureObserverError(err);"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/rate-limiter.js"
@@ -1565,7 +1598,25 @@
 		"file": "src/runtime/utils/unsubscribe-hook.js"
 	},
 	{
-		"file": "src/runtime/utils/upgrade-admission.js"
+		"file": "src/runtime/utils/upgrade-admission.js",
+		"adaptations": [
+			{
+				"lead": "import { monotonicNow, randomFloat, setImmediateTimer } from '../runtime.js';",
+				"ours": "import { reportDeferredUpgradeError, reportWaitingRoomRendererError } from './hook-failure-diagnostic.js';\nimport { monotonicNow, randomFloat, setImmediateTimer } from '../runtime.js';"
+			},
+			{
+				"lead": "import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\ttry { entry.fn(); } catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.UPGRADE_DEFERRED), err); }",
+				"ours": "\t\t\ttry { entry.fn(); } catch (err) { reportDeferredUpgradeError(err); }"
+			},
+			{
+				"lead": "\t\t\t\t\t\tconsole.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WAITING_ROOM_FALLBACK), error);",
+				"ours": "\t\t\t\t\t\treportWaitingRoomRendererError(error);"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/upgrade-headers.js",
@@ -2062,24 +2113,8 @@
 				"ours": "\t\thlc: devHlc\n\t};\n\tconst builtinPublishWireBatchV = platform.publishWireBatch;\n\tconst builtinBatchV = platform.batch;\n\n\t// Expose platform globally so hooks/load functions can access it in dev\n"
 			},
 			{
-				"lead": "reportSubscribeHookError(err);",
-				"ours": "reportSubscribeHookErrorV(err);"
-			},
-			{
-				"lead": "reportSubscribeBatchHookError(err);",
-				"ours": "console.error('[svelte-adapter-ws/runtime.websocket] subscribeBatch hook threw:', err);"
-			},
-			{
-				"lead": "reportSubscribeBatchResultError(err);",
-				"ours": "console.error('[svelte-adapter-ws/runtime.websocket] subscribeBatch result read threw:', err);"
-			},
-			{
 				"lead": "runPrefixSubscribeGate(wrapped, topic, lane, reportSubscribeHookError, allowNonAscii)",
-				"ours": "runPrefixSubscribeGate(wrapped, topic, lane, reportSubscribeHookErrorV, allowNonAscii)"
-			},
-			{
-				"lead": "\n\t/**\n\t * Run the user's subscribe-hook chain for a single topic, mirroring\n\t * production: subscribeBatch wins if exported, else fall back to\n\t * subscribe. Used by platform.subscribe, platform.checkSubscribe, and\n\t * the wire-level single-subscribe path.\n\t *\n",
-				"ours": "\n\t/** @param {unknown} err */\n\tfunction reportSubscribeHookErrorV(err) {\n\t\tconsole.error('[svelte-adapter-ws/runtime.websocket] subscribe hook threw:', err);\n\t}\n\n\t/**\n\t * Run the user's subscribe-hook chain for a single topic, mirroring\n\t * production: subscribeBatch wins if exported, else fall back to\n\t * subscribe. Used by platform.subscribe, platform.checkSubscribe, and\n\t * the wire-level single-subscribe path.\n\t *\n"
+				"ours": "runPrefixSubscribeGate(wrapped, topic, lane, reportSubscribeHookError, allowNonAscii)"
 			},
 			{
 				"lead": "\t\tif (ref === null) return;\n\t\tsendControlV(ws, JSON.stringify({ type: 'subscribe-denied', topic, ref, reason }));\n\t}\n",
@@ -2363,7 +2398,7 @@
 			},
 			{
 				"lead": "\t\t\t\t\t\t\t\t\t: null;\n\t\t\t\t\t\t\t\tconst batchDenials = hookTopics.length > 0\n\t\t\t\t\t\t\t\t\t? await runSubscribeBatchHookV(wrapped, hookTopics)\n\t\t\t\t\t\t\t\t\t: null;\n",
-				"ours": "\t\t\t\t\t\t\t\t\t: null;\n\t\t\t\t\t\t\t\t// A topic the grant gate already denied must not reach the\n\t\t\t\t\t\t\t\t// prefix gate or hook, as on the single path.\n\t\t\t\t\t\t\t\tconst prefixGateResults = hasAnyPrefixSubscribeGate()\n\t\t\t\t\t\t\t\t\t? await Promise.all(valid.map((t, i) =>\n\t\t\t\t\t\t\t\t\t\t(authzDeniedV !== null && authzDeniedV[i])\n\t\t\t\t\t\t\t\t\t\t\t? { denial: null, topic: t }\n\t\t\t\t\t\t\t\t\t\t\t: runPrefixSubscribeGate(wrapped, t, 'wire-batch', reportSubscribeHookErrorV, ALLOW_NON_ASCII_TOPICS_V)))\n\t\t\t\t\t\t\t\t\t: null;\n\t\t\t\t\t\t\t\tif (prefixGateResults !== null && isSubscriptionSettled(wrapped)) {\n\t\t\t\t\t\t\t\t\tif (batchTokensV !== null) {\n\t\t\t\t\t\t\t\t\t\tfor (let i = 0; i < valid.length; i++) settlePendingSubscribe(batchUdV, valid[i], batchTokensV[i], false);\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t// Keep the hook's mutable input separate from the landing\n\t\t\t\t\t\t\t\t// queue whose topics/tokens still have to settle.\n\t\t\t\t\t\t\t\tconst hookTopics = [];\n\t\t\t\t\t\t\t\tconst hookWireTopics = prefixGateResults === null ? undefined : [];\n\t\t\t\t\t\t\t\tfor (let i = 0; i < valid.length; i++) {\n\t\t\t\t\t\t\t\t\tif (authzDeniedV !== null && authzDeniedV[i]) continue;\n\t\t\t\t\t\t\t\t\tif (prefixGateResults !== null) {\n\t\t\t\t\t\t\t\t\t\tif (prefixGateResults[i].denial !== null) continue;\n\t\t\t\t\t\t\t\t\t\thookTopics.push(prefixGateResults[i].topic);\n\t\t\t\t\t\t\t\t\t\thookWireTopics?.push(valid[i]);\n\t\t\t\t\t\t\t\t\t} else {\n\t\t\t\t\t\t\t\t\t\thookTopics.push(valid[i]);\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tconst batchDenials = hookTopics.length > 0\n\t\t\t\t\t\t\t\t\t? await runSubscribeBatchHookV(wrapped, hookTopics, userHandlers, hookWireTopics)\n\t\t\t\t\t\t\t\t\t: null;\n"
+				"ours": "\t\t\t\t\t\t\t\t\t: null;\n\t\t\t\t\t\t\t\t// A topic the grant gate already denied must not reach the\n\t\t\t\t\t\t\t\t// prefix gate or hook, as on the single path.\n\t\t\t\t\t\t\t\tconst prefixGateResults = hasAnyPrefixSubscribeGate()\n\t\t\t\t\t\t\t\t\t? await Promise.all(valid.map((t, i) =>\n\t\t\t\t\t\t\t\t\t\t(authzDeniedV !== null && authzDeniedV[i])\n\t\t\t\t\t\t\t\t\t\t\t? { denial: null, topic: t }\n\t\t\t\t\t\t\t\t\t\t\t: runPrefixSubscribeGate(wrapped, t, 'wire-batch', reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS_V)))\n\t\t\t\t\t\t\t\t\t: null;\n\t\t\t\t\t\t\t\tif (prefixGateResults !== null && isSubscriptionSettled(wrapped)) {\n\t\t\t\t\t\t\t\t\tif (batchTokensV !== null) {\n\t\t\t\t\t\t\t\t\t\tfor (let i = 0; i < valid.length; i++) settlePendingSubscribe(batchUdV, valid[i], batchTokensV[i], false);\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t// Keep the hook's mutable input separate from the landing\n\t\t\t\t\t\t\t\t// queue whose topics/tokens still have to settle.\n\t\t\t\t\t\t\t\tconst hookTopics = [];\n\t\t\t\t\t\t\t\tconst hookWireTopics = prefixGateResults === null ? undefined : [];\n\t\t\t\t\t\t\t\tfor (let i = 0; i < valid.length; i++) {\n\t\t\t\t\t\t\t\t\tif (authzDeniedV !== null && authzDeniedV[i]) continue;\n\t\t\t\t\t\t\t\t\tif (prefixGateResults !== null) {\n\t\t\t\t\t\t\t\t\t\tif (prefixGateResults[i].denial !== null) continue;\n\t\t\t\t\t\t\t\t\t\thookTopics.push(prefixGateResults[i].topic);\n\t\t\t\t\t\t\t\t\t\thookWireTopics?.push(valid[i]);\n\t\t\t\t\t\t\t\t\t} else {\n\t\t\t\t\t\t\t\t\t\thookTopics.push(valid[i]);\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tconst batchDenials = hookTopics.length > 0\n\t\t\t\t\t\t\t\t\t? await runSubscribeBatchHookV(wrapped, hookTopics, userHandlers, hookWireTopics)\n\t\t\t\t\t\t\t\t\t: null;\n"
 			},
 			{
 				"lead": "\t\t\t\t\t\t\t\t\t? await Promise.all(valid.map((t, i) =>\n\t\t\t\t\t\t\t\t\t\t(authzDeniedV !== null && authzDeniedV[i]) ? null : runSubscribeHookV(wrapped, t)))\n\t\t\t\t\t\t\t\t\t: null;\n",
@@ -2688,6 +2723,47 @@
 			{
 				"lead": "\t\t\t\t\t\t\tif (socket.destroyed) return;\n\t\t\t\t\t\t\tif (result === false) {",
 				"ours": "\t\t\t\t\t\t\tif (socket.destroyed) { discardUpgradeRefusal(result); return; }\n\t\t\t\t\t\t\tconst refusal = upgradeRefusalResponse(result);\n\t\t\t\t\t\t\tif (refusal !== null) {\n\t\t\t\t\t\t\t\t/** @type {{ cancelResponse?: (() => void) | null }} */\n\t\t\t\t\t\t\t\tconst reading = {};\n\t\t\t\t\t\t\t\tconst stop = () => reading.cancelResponse?.();\n\t\t\t\t\t\t\t\tsocket.once('close', stop);\n\t\t\t\t\t\t\t\tconst answer = await readUpgradeRefusal(refusal, reading).finally(() => socket.off('close', stop));\n\t\t\t\t\t\t\t\tif (!socket.destroyed) writeUpgradeRefusal(socket, answer);\n\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\tif (result === false) {"
+			},
+			{
+				"lead": "import { installAttribution } from './runtime/utils/attribution.js';",
+				"ours": "import { createAttributionFailureReporter, installAttribution } from './runtime/utils/attribution.js';\nimport { reportResumeHookError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';\nimport { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';"
+			},
+			{
+				"lead": "\t/** @type {Set<import('ws').WebSocket>} */\n\tconst connections = new Set();",
+				"ours": "\t/** @type {Set<import('ws').WebSocket>} */\n\tconst connections = new Set();\n\tconst reportAttributionFailureV = createAttributionFailureReporter();"
+			},
+			{
+				"lead": "\t\t\t\tconsole.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), err);",
+				"ours": "\t\t\t\treportShutdownHookError(err);"
+			},
+			{
+				"lead": "\t\t\t\t\t\tevent: 'runtime.authenticate.failed',\n\t\t\t\t\t\tseverity: 'error',\n\t\t\t\t\t\tdataClass: 'pseudonymous',",
+				"ours": "\t\t\t\t\t\tevent: 'runtime.authenticate.failed',\n\t\t\t\t\t\tseverity: 'error',\n\t\t\t\t\t\tdataClass: 'application',"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\tevent: 'runtime.websocket-upgrade.failed',\n\t\t\t\t\t\t\t\tseverity: 'error',\n\t\t\t\t\t\t\t\tdataClass: 'pseudonymous',",
+				"ours": "\t\t\t\t\t\t\t\tevent: 'runtime.websocket-upgrade.failed',\n\t\t\t\t\t\t\t\tseverity: 'error',\n\t\t\t\t\t\t\t\tdataClass: 'application',"
+			},
+			{
+				"lead": "\t\t\t\t\temitOperationalEvent({\n\t\t\t\t\t\tsource: 'svelte-adapter-ws',\n\t\t\t\t\t\tcomponent: 'runtime.websocket-attribution',\n\t\t\t\t\t\tevent: 'runtime.websocket-attribution.failed',\n\t\t\t\t\t\tseverity: 'error',\n\t\t\t\t\t\tdataClass: 'pseudonymous',\n\t\t\t\t\t\tmessage: 'The WebSocket attribution hook failed; the connection was refused at open.',\n\t\t\t\t\t\tattributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }\n\t\t\t\t\t});",
+				"ours": "\t\t\t\t\treportAttributionFailureV(wsPlatform.requestId, err);"
+			},
+			{
+				"lead": "\t\t\t\t\t\tevent: 'runtime.websocket-open.failed',\n\t\t\t\t\t\tseverity: 'error',\n\t\t\t\t\t\tdataClass: 'pseudonymous',",
+				"ours": "\t\t\t\t\t\tevent: 'runtime.websocket-open.failed',\n\t\t\t\t\t\tseverity: 'error',\n\t\t\t\t\t\tdataClass: 'application',"
+			},
+			{
+				"lead": "} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }",
+				"ours": "} catch (err) { reportRecoverHookError(err); }",
+				"all": true
+			},
+			{
+				"lead": "console.error('[adapter-ws] resume hook threw:', err);",
+				"ours": "reportResumeHookError(err);"
+			},
+			{
+				"lead": "\t\t\t\t\tdeliveryAuthorization.reset();\n\t\t\t\t\tuserHandlers = next;\n\t\t\t\t\thandlerEverLoaded = true;",
+				"ours": "\t\t\t\t\tdeliveryAuthorization.reset();\n\t\t\t\t\tuserHandlers = next;\n\t\t\t\t\treportAttributionFailureV.reset();\n\t\t\t\t\thandlerEverLoaded = true;"
 			}
 		]
 	},
@@ -2823,6 +2899,21 @@
 				"ours": "{ method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' } }"
 			}
 		]
+	},
+	{
+		"file": "test/attribution.test.js"
+	},
+	{
+		"file": "test/attribution-testing.test.js",
+		"adaptations": [
+			{
+				"lead": "let uWS;\ntry {\n\tuWS = (await import('uWebSockets.js')).default;\n} catch {\n\tuWS = null;\n}\nconst describeUWS = uWS ? describe : describe.skip;",
+				"ours": "const describeUWS = describe;"
+			}
+		]
+	},
+	{
+		"file": "test/attribution-dev.test.js"
 	},
 	{
 		"file": "test/batch-sequence-mirror-parity.test.js",
@@ -3136,14 +3227,6 @@
 		"file": "test/error-registry-hook-crash.test.js",
 		"adaptations": [
 			{
-				"lead": "\n\t\t\t\texpect(String(line[0]).startsWith('[ws] the open hook threw')).toBe(true);",
-				"ours": "\n\t\t\t\texpect(String(line[0]).startsWith('[svelte-adapter-ws/runtime.websocket] the open hook threw')).toBe(true);"
-			},
-			{
-				"lead": "\n\t\t\t\texpect(String(line[0]).startsWith('[ws] the close hook threw')).toBe(true);",
-				"ours": "\n\t\t\t\texpect(String(line[0]).startsWith('[svelte-adapter-ws/runtime.websocket] the close hook threw')).toBe(true);"
-			},
-			{
 				"lead": "{ method: 'POST' }",
 				"ours": "{ method: 'POST', headers: { 'x-requested-with': 'XMLHttpRequest' } }"
 			},
@@ -3233,10 +3316,6 @@
 			{
 				"lead": "export function admin(request) {\n",
 				"ours": "export function admin(request) {\n\tif (request.headers.get('x-response-error') === '1') return Response.error();\n\tif (request.headers.get('x-response-date') === '1') return new Response('dated', { headers: { date: 'Thu, 01 Jan 1970 00:00:00 GMT' } });\n"
-			},
-			{
-				"lead": "\tif (msg?.type === 'message-hook-failure'",
-				"ours": "\tconst failingCursorTopic = process.env.CURSOR_MOVE_HOOK_CRASH_TOPIC;\n\tif (failingCursorTopic && msg?.type === 'cursor' && msg.topic === failingCursorTopic) {\n\t\tthrow new Error('__CURSOR_MOVE_HOOK_THROWS__');\n\t}\n\tif (msg?.type === 'message-hook-failure'"
 			}
 		]
 	},
@@ -3399,6 +3478,9 @@
 		"file": "test/fixture/src/tracing.invalid.js"
 	},
 	{
+		"file": "test/fixture/src/tracing.hookcrash.js"
+	},
+	{
 		"file": "test/fixture/src/waiting-room.renderer.js"
 	},
 	{
@@ -3476,6 +3558,10 @@
 			{
 				"lead": "/**\n * Output directory for a variant, relative to the fixture root.",
 				"ours": "// Isolate each test build's Kit internals. Ordinary dev and manual builds\n// still use Kit's conventional generated directory.\nexport function fixtureKitOutDir(name) {\n\treturn process.env.FIXTURE_TEST_BUILD === '1' ? `.svelte-kit-fixture/${name}` : '.svelte-kit';\n}\n\n/**\n * Output directory for a variant, relative to the fixture root."
+			},
+			{
+				"lead": "\thookcrash: {\n\t\tout: 'build-hook-crash',\n\t\thandler: './src/hooks.ws.hookcrash.js',",
+				"ours": "\thookcrash: {\n\t\tout: 'build-hook-crash',\n\t\thandler: './src/hooks.ws.hookcrash.js',\n\t\ttracing: './src/tracing.hookcrash.js',"
 			}
 		]
 	},
@@ -3657,6 +3743,12 @@
 		"file": "test/host-header-real.test.js"
 	},
 	{
+		"file": "test/hook-boundary-diagnostic.test.js"
+	},
+	{
+		"file": "test/hook-boundary-trace-projection.test.js"
+	},
+	{
 		"file": "test/http-error-request-id.test.js",
 		"adaptations": [
 			{
@@ -3704,13 +3796,7 @@
 		"file": "test/leak-detect.test.js"
 	},
 	{
-		"file": "test/lifecycle-hook-boundary.test.js",
-		"adaptations": [
-			{
-				"lead": "\tteardown.push(() => new Promise((r) => httpServer.close(() => r(undefined))));\n\tawait plugin.configureServer({\n\t\thttpServer,\n\t\tmiddlewares: { use() {} },\n\t\tconfig: { root: process.cwd(), logger: { warn() {}, info() {}, error() {} }, server: {} },\n\t\tasync ssrLoadModule() { return { default: handler, ...handler }; }\n\t});",
-				"ours": "\tteardown.push(() => new Promise((r) => httpServer.close(() => r(undefined))));\n\tawait plugin.configureServer({\n\t\thttpServer,\n\t\tmiddlewares: { stack: [], use() {} },\n\t\tconfig: { root: process.cwd(), logger: { warn() {}, info() {}, error() {} }, server: {} },\n\t\tasync ssrLoadModule() { return { default: handler, ...handler }; }\n\t});"
-			}
-		]
+		"file": "test/lifecycle-hook-boundary.test.js"
 	},
 	{
 		"file": "test/lifecycle-readiness.test.js",
@@ -4929,6 +5015,9 @@
 		"file": "test/recover-ref-batch-real.test.js"
 	},
 	{
+		"file": "test/recover-hook-diagnostic.test.js"
+	},
+	{
 		"file": "test/subscription-authority-real.test.js"
 	},
 	{
@@ -6143,6 +6232,9 @@
 	},
 	{
 		"file": "src/runtime/utils/revocation-reason.js"
+	},
+	{
+		"file": "src/runtime/utils/recover-hook-diagnostic.js"
 	},
 	{
 		"file": "test/revocation-reason.test.js"

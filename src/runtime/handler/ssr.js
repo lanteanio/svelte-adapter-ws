@@ -16,7 +16,7 @@ import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, 
 import { inOwnTurn, releaseTurnIfFull } from './http-helpers.js';
 import { httpReadHeld, markShortHttpStatus } from './read-turn.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
-import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
+import { extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 
 /* global ENV_PREFIX */
 /* global WS_OPTIONS */
@@ -1129,7 +1129,7 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 		}
 		await writeResponse(res, response, state, respAcceptEncoding, headOnly);
 	} catch (err) {
-		try { span?.recordException?.(err); } catch {}
+		recordTraceException(span, err);
 		if (state.aborted && !state.closedByServer) return;
 		if (isPayloadTooLargeError(err)) {
 			// The limit can also trip mid-stream, through a route that pipes the
@@ -1144,7 +1144,7 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 			component: 'runtime.ssr',
 			event: 'runtime.ssr.failed',
 			severity: 'error',
-			dataClass: 'pseudonymous',
+			dataClass: 'application',
 			message: 'SvelteKit request handling failed.',
 			attributes: { requestId, error: diagnosticError(err) }
 		});

@@ -28,6 +28,7 @@
 		"test/fixture/src/hooks.ws.recover-ref.js": "5c06511",
 		"test/fixture/src/hooks.ws.subscription-state.js": "5c06511",
 		"test/recover-ref-batch-real.test.js": "45ba6f1",
+		"test/recover-hook-diagnostic.test.js": "74990b8d",
 		"test/subscription-authority-real.test.js": "70a7ef5b534c",
 		"test/static-date-header-real.test.js": "7106fe8",
 		"test/static-future-mtime-real.test.js": "24b47d5e",
@@ -121,6 +122,7 @@
 		"src/runtime/utils/ws-symbols.js": "7ceb53c7",
 		"test/subscription-accounting.test.js": "9efd11a",
 		"test/fixture/src/hooks.ws.auth-abort.js": "4a70bca",
+		"test/fixture/src/hooks.ws.attribution.js": "74990b8d",
 		"test/fixture/src/body-cancel-probe.js": "bd56f8d",
 		"test/fixture/src/hooks.ws.body-safety.js": "bd56f8d",
 		"test/fixture/src/routes/cancel-body/+server.js": "bd56f8d",
@@ -130,6 +132,7 @@
 		"test/fixture/src/hooks.ws.cookie-safety.js": "a3760f5",
 		"test/cookie-safety-real.test.js": "a3760f5",
 		"src/runtime/utils/upgrade-headers.js": "69864a53e891",
+		"src/runtime/utils/unsubscribe-hook.js": "74990b8d",
 		"src/upgrade-response.d.ts": "74990b8d",
 		"test/fixture/src/handshake-vectors.js": "afbd07e",
 		"test/handshake-header-parity.test.js": "69864a53e891",
@@ -151,12 +154,13 @@
 		"test/projection-denylist-corpus.test.js": "5a14b77",
 		"test/request-body-delayed-real.test.js": "5a14b77",
 		"test/fixture/src/routes/delayed-body-read/+server.js": "5a14b77",
-		"src/runtime/utils/hook-boundary.js": "36e71f9",
+		"src/runtime/utils/hook-boundary.js": "74990b8d",
+		"src/runtime/utils/hook-failure-diagnostic.js": "74990b8d",
 		"test/control-egress.test.js": "b83c6892",
-		"test/error-registry-hook-crash.test.js": "36e71f9",
-		"test/fixture/src/hooks.ws.hookcrash.js": "36e71f9",
-		"test/lifecycle-hook-boundary.test.js": "36e71f9",
-		"test/message-hook-containment.test.js": "b83c6892",
+		"test/error-registry-hook-crash.test.js": "74990b8d",
+		"test/fixture/src/hooks.ws.hookcrash.js": "74990b8d",
+		"test/lifecycle-hook-boundary.test.js": "74990b8d",
+		"test/message-hook-containment.test.js": "74990b8d",
 		"src/build-rollup-lifecycle.js": "1925f07",
 		"test/extra-entry-imports.test.js": "1925f07",
 		"src/sim.js": "7ceb53c7",
@@ -166,10 +170,10 @@
 		"scripts/generate-platform-contract.js": "ccc25307",
 		"test/platform-contract.test.js": "71debb5",
 		"test/fixture/src/hooks.ws.platform-contract.js": "734db15d",
-		"src/runtime/tracing.js": "1a74816",
+		"src/runtime/tracing.js": "74990b8d",
 		"src/observability.d.ts": "ae287f9f",
 		"test/vite-grant-conjunct.test.js": "3c50d223132f",
-		"test/tracing.test.js": "1a74816",
+		"test/tracing.test.js": "74990b8d",
 		"test/tracing-platform.test.js": "1a74816",
 		"test/tracing-build-real.test.js": "1a74816",
 		"src/runtime/runtime.js": "87052aa",
@@ -202,6 +206,9 @@
 		"test/static-backpressure-real.test.js": "3b87a98",
 		"test/helpers/static-backpressure-child.js": "b12b308",
 		"test/admin-prefix-entry-real.test.js": "2694deb",
+		"test/attribution.test.js": "74990b8d",
+		"test/attribution-testing.test.js": "74990b8d",
+		"test/attribution-dev.test.js": "74990b8d",
 		"test/static-path-index-real.test.js": "c1b49347",
 		"test/static-preconditions.test.js": "24b47d5e",
 		"test/static-weak-etag-real.test.js": "24b47d5e",
@@ -233,6 +240,8 @@
 		"test/smooth-authority.test.js": "58b5fde8ecd9",
 		"test/smooth-drain-types.test.js": "c1b49347",
 		"test/host-header-real.test.js": "a880b556",
+		"test/hook-boundary-diagnostic.test.js": "74990b8d",
+		"test/hook-boundary-trace-projection.test.js": "74990b8d",
 		"test/vite-origin-parity.test.js": "9ce89180",
 		"test/helpers/vite-env-prefix-runner.js": "a880b556",
 		"test/fixture/vite.config.js": "8a73e651",
@@ -394,6 +403,7 @@
 		"test/fixture/src/hooks.ws.crlf.js": "00321c65",
 		"src/build-config.js": "48f74cf782cb",
 		"src/runtime/utils/address.js": "ccc25307",
+		"src/runtime/utils/attribution.js": "74990b8d",
 		"src/runtime/utils/rate-limiter.js": "ccc25307",
 		"src/runtime/utils/trusted-proxies.js": "ccc25307",
 		"test/ip-normalization-security.test.js": "a47dea676df1",
@@ -468,6 +478,7 @@
 		"src/client-webtransport-socket.js": "7ceb53c7",
 		"test/client-webtransport.test.js": "c1b49347",
 		"src/runtime/utils/revocation-reason.js": "7ceb53c7",
+		"src/runtime/utils/recover-hook-diagnostic.js": "74990b8d",
 		"test/revocation-reason.test.js": "7ceb53c7",
 		"test/connection.test.js": "7ceb53c7",
 		"src/runtime/utils/close-frame.js": "7ceb53c7",
@@ -562,6 +573,9 @@
 		"test/client-recovery-epoch-real.test.js": "c1b49347",
 		"test/smooth-cursor-worker.test.js": "c1b49347",
 		"test/error-registry-subscribe-hook.test.js": "c1b49347",
+		"test/error-registry-subscribe-batch.test.js": "74990b8d",
+		"test/error-registry-unsubscribe-hook.test.js": "74990b8d",
+		"test/error-registry-resume-divergence.test.js": "74990b8d",
 		"test/crdt-channel-real.test.js": "c1b49347",
 		"test/channels.test.js": "74990b8d",
 		"src/shutdown.js": "c1b49347",
@@ -573,134 +587,451 @@
 		"test/subscriptions-entry-real.test.js": "619f0de1",
 		"test/open-message-attestation-real.test.js": "c1b49347",
 		"test/fixture/src/hooks.ws.open-message-attestation.js": "c1b49347",
+		"test/fixture/src/tracing.hookcrash.js": "74990b8d",
 		"test/pressure-inflight.test.js": "c1b49347",
 		"test/queue.test.js": "74990b8d",
-		"test/pressure-sampled-at.test.js": "c1b49347"
+		"test/pressure-sampled-at.test.js": "c1b49347",
+		"test/fixture/src/routes/ssr-first-chunk-fail/+server.js": "74990b8d"
 	},
 	"fileSections": {
-		"src/runtime/utils/hook-boundary.js": {
-			"rev": "d3b896cb",
-			"ranges": [
-				[1, 1, 1, 2],
-				[4, 4, 6, 13],
-				[25, 27, 39, 41],
-				[48, 48, 156, 180],
-				[60, 60, 110, 146]
-			]
-		},
 		"src/vite.js": {
 			"rev": "77737b74",
-			"unindent": [[2182, 2223]],
+			"unindent": [
+				[
+					2182,
+					2223
+				]
+			],
 			"ranges": [
-				[1, 26, 1, 18],
-				[27, 2182, 19, 1631],
-				[2223, 2595, 1671, 1967],
-				[2691, 6383, 2048, 4231]
+				[
+					1,
+					26,
+					1,
+					18
+				],
+				[
+					27,
+					2182,
+					19,
+					1631
+				],
+				[
+					2223,
+					2595,
+					1671,
+					1967
+				],
+				[
+					2691,
+					6383,
+					2048,
+					4231
+				]
 			]
 		},
 		"test/protocol-schema.test.js": {
 			"rev": "3280d868",
 			"ranges": [
-				[11, 19, 9, 13],
-				[19, 24, 17, 18],
-				[24, 63, 22, 26],
-				[313, 328, 283, 287],
-				[387, 406, 357, 361],
-				[610, 616, 555, 559],
-				[617, 622, 562, 566],
-				[624, 698, 569, 573],
-				[698, 709, 643, 647],
-				[709, 725, 654, 655],
-				[725, 729, 670, 672],
-				[729, 732, 674, 676],
-				[826, 831, 771, 775],
-				[834, 845, 779, 783],
-				[845, 851, 790, 794],
-				[853, 861, 798, 802],
-				[861, 884, 806, 808],
-				[1081, 1104, 1026, 1030],
-				[1250, 1260, 1195, 1199],
-				[1271, 1276, 1216, 1220],
-				[1304, 1325, 1249, 1253],
-				[1325, 1328, 1270, 1272],
-				[1328, 1333, 1273, 1276],
-				[1346, 1365, 1291, 1295],
-				[1367, 1378, 1312, 1316],
-				[1378, 1392, 1323, 1325],
-				[1396, 1446, 1341, 1345],
-				[2036, 2183, 1981, 2003],
-				[2183, 2190, 2003, 2006],
-				[2190, 2199, 2010, 2012],
-				[2199, 2202, 2019, 2021],
-				[2202, 2212, 2022, 2026],
-				[2212, 2234, 2142, 2143],
-				[2234, 2258, 2178, 2179],
-				[2410, 2428, 2230, 2234],
-				[2459, 2463, 2279, 2283],
-				[2463, 2469, 2283, 2286],
-				[2469, 2474, 2289, 2293],
-				[2474, 2484, 2294, 2297],
-				[2484, 2500, 2318, 2320],
-				[2500, 2503, 2320, 2321],
-				[2517, 2528, 2337, 2341]
+				[
+					11,
+					19,
+					9,
+					13
+				],
+				[
+					19,
+					24,
+					17,
+					18
+				],
+				[
+					24,
+					63,
+					22,
+					26
+				],
+				[
+					313,
+					328,
+					283,
+					287
+				],
+				[
+					387,
+					406,
+					357,
+					361
+				],
+				[
+					610,
+					616,
+					555,
+					559
+				],
+				[
+					617,
+					622,
+					562,
+					566
+				],
+				[
+					624,
+					698,
+					569,
+					573
+				],
+				[
+					698,
+					709,
+					643,
+					647
+				],
+				[
+					709,
+					725,
+					654,
+					655
+				],
+				[
+					725,
+					729,
+					670,
+					672
+				],
+				[
+					729,
+					732,
+					674,
+					676
+				],
+				[
+					826,
+					831,
+					771,
+					775
+				],
+				[
+					834,
+					845,
+					779,
+					783
+				],
+				[
+					845,
+					851,
+					790,
+					794
+				],
+				[
+					853,
+					861,
+					798,
+					802
+				],
+				[
+					861,
+					884,
+					806,
+					808
+				],
+				[
+					1081,
+					1104,
+					1026,
+					1030
+				],
+				[
+					1250,
+					1260,
+					1195,
+					1199
+				],
+				[
+					1271,
+					1276,
+					1216,
+					1220
+				],
+				[
+					1304,
+					1325,
+					1249,
+					1253
+				],
+				[
+					1325,
+					1328,
+					1270,
+					1272
+				],
+				[
+					1328,
+					1333,
+					1273,
+					1276
+				],
+				[
+					1346,
+					1365,
+					1291,
+					1295
+				],
+				[
+					1367,
+					1378,
+					1312,
+					1316
+				],
+				[
+					1378,
+					1392,
+					1323,
+					1325
+				],
+				[
+					1396,
+					1446,
+					1341,
+					1345
+				],
+				[
+					2036,
+					2183,
+					1981,
+					2003
+				],
+				[
+					2183,
+					2190,
+					2003,
+					2006
+				],
+				[
+					2190,
+					2199,
+					2010,
+					2012
+				],
+				[
+					2199,
+					2202,
+					2019,
+					2021
+				],
+				[
+					2202,
+					2212,
+					2022,
+					2026
+				],
+				[
+					2212,
+					2234,
+					2142,
+					2143
+				],
+				[
+					2234,
+					2258,
+					2178,
+					2179
+				],
+				[
+					2410,
+					2428,
+					2230,
+					2234
+				],
+				[
+					2459,
+					2463,
+					2279,
+					2283
+				],
+				[
+					2463,
+					2469,
+					2283,
+					2286
+				],
+				[
+					2469,
+					2474,
+					2289,
+					2293
+				],
+				[
+					2474,
+					2484,
+					2294,
+					2297
+				],
+				[
+					2484,
+					2500,
+					2318,
+					2320
+				],
+				[
+					2500,
+					2503,
+					2320,
+					2321
+				],
+				[
+					2517,
+					2528,
+					2337,
+					2341
+				]
 			]
 		},
 		"test/smooth-decline-fanout.test.js": {
 			"rev": "06579e5e",
 			"ranges": [
-				[141, 165, 141, 142],
-				[168, 170, 168, 169],
-				[177, 179, 177, 178],
-				[214, 285, 214, 215]
+				[
+					141,
+					165,
+					141,
+					142
+				],
+				[
+					168,
+					170,
+					168,
+					169
+				],
+				[
+					177,
+					179,
+					177,
+					178
+				],
+				[
+					214,
+					285,
+					214,
+					215
+				]
 			]
 		},
 		"src/runtime/wire.js": {
 			"rev": "86c62ec3",
 			"ranges": [
-				[37, 38, 37, 38],
-				[57, 58, 57, 59],
-				[92, 289, 93, 305],
-				[289, 289, 350, 369],
-				[335, 336, 400, 401]
+				[
+					37,
+					38,
+					37,
+					38
+				],
+				[
+					57,
+					58,
+					57,
+					59
+				],
+				[
+					92,
+					289,
+					93,
+					305
+				],
+				[
+					289,
+					289,
+					350,
+					369
+				],
+				[
+					335,
+					336,
+					400,
+					401
+				]
 			]
 		},
 		"test/wire-codec.test.js": {
 			"rev": "86c62ec3",
 			"ranges": [
-				[37, 37, 65, 89]
+				[
+					37,
+					37,
+					65,
+					89
+				]
 			]
 		},
 		"test/wire-stateful-lazy-envelope.test.js": {
 			"rev": "8d26c40e",
 			"ranges": [
-				[131, 210, 227, 251]
+				[
+					131,
+					210,
+					227,
+					251
+				]
 			]
 		},
 		"test/fixture/variants.js": {
 			"rev": "24b47d5e",
 			"ranges": [
-				[457, 457, 869, 870]
+				[
+					457,
+					457,
+					869,
+					870
+				]
 			]
 		},
 		"test/static-assets-negotiate.test.js": {
 			"rev": "24b47d5e",
 			"ranges": [
-				[4, 5, 4, 5],
-				[249, 250, 249, 250]
+				[
+					4,
+					5,
+					4,
+					5
+				],
+				[
+					249,
+					250,
+					249,
+					250
+				]
 			]
 		},
 		"src/runtime/error-registry.js": {
 			"rev": "50cb02d6",
 			"ranges": [
-				[842, 844, 843, 845],
-				[859, 861, 860, 862],
-				[876, 878, 877, 879]
+				[
+					842,
+					844,
+					843,
+					845
+				],
+				[
+					859,
+					861,
+					860,
+					862
+				],
+				[
+					876,
+					878,
+					877,
+					879
+				]
 			]
 		},
 		"test/fixture/src/hooks.ws.grant.js": {
 			"rev": "c1b49347",
 			"ranges": [
-				[74, 74, 81, 85]
+				[
+					74,
+					74,
+					81,
+					85
+				]
 			]
 		}
 	}

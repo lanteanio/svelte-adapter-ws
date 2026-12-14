@@ -1106,7 +1106,7 @@ if (is_primary) {
 				component: 'runtime.cluster',
 				event: 'cluster.worker-error',
 				severity: 'error',
-				dataClass: 'pseudonymous',
+				dataClass: 'application',
 				message: 'A worker thread reported an error.',
 				attributes: { error: diagnosticError(err) }
 			});

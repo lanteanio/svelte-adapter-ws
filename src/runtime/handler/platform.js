@@ -39,6 +39,7 @@ import { trace, resolveTraceContext } from '../tracing.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from '../error-registry.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
+import { reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from '../utils/hook-failure-diagnostic.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { metricsRegistry } from '../metrics-bridge.js';
 import { deliveryAuthorization, deliveryAuthorizationArmed } from './delivery-authorization.js';
@@ -148,19 +149,6 @@ function hasUserSubscribeHook() {
 	return isAuthorizationHook(wsModule.subscribe) || isAuthorizationHook(wsModule.subscribeBatch);
 }
 
-/** @param {unknown} err */
-function reportSubscribeHookError(err) {
-	emitOperationalEvent({
-		source: 'svelte-adapter-ws',
-		component: 'runtime.subscribe',
-		event: 'subscribe.hook-failed',
-		severity: 'error',
-		dataClass: 'pseudonymous',
-		message: 'The subscribe hook threw; the subscribe was denied INTERNAL_ERROR.',
-		attributes: { error: diagnosticError(err) }
-	});
-}
-
 /**
  * Run the user's single-topic `subscribe` hook without consulting prefix gates
  * or `subscribeBatch` (used by both `runUserSubscribeGate` and batch fallback).
@@ -211,15 +199,7 @@ async function runUserSubscribeGate(facade, topic, lane = 'wire') {
 		try {
 			result = await wsModule.subscribeBatch(facade, [hookTopic], { platform: facade.getUserData()[WS_PLATFORM], wireTopics: hookTopic === topic ? undefined : [topic], authorizationOnly });
 		} catch (err) {
-			emitOperationalEvent({
-				source: 'svelte-adapter-ws',
-				component: 'runtime.subscribe',
-				event: 'subscribe.batch-hook-failed',
-				severity: 'error',
-				dataClass: 'pseudonymous',
-				message: 'The subscribeBatch hook threw; every topic in the batch was denied INTERNAL_ERROR.',
-				attributes: { error: diagnosticError(err) }
-			});
+			reportSubscribeBatchHookError(err);
 			return 'INTERNAL_ERROR';
 		}
 		try {
@@ -230,15 +210,7 @@ async function runUserSubscribeGate(facade, topic, lane = 'wire') {
 			}
 			return null;
 		} catch (err) {
-			emitOperationalEvent({
-				source: 'svelte-adapter-ws',
-				component: 'runtime.subscribe',
-				event: 'subscribe.batch-result-read-failed',
-				severity: 'error',
-				dataClass: 'pseudonymous',
-				message: 'Reading the subscribeBatch result threw; every topic in the batch was denied INTERNAL_ERROR.',
-				attributes: { error: diagnosticError(err) }
-			});
+			reportSubscribeBatchResultError(err);
 			return 'INTERNAL_ERROR';
 		}
 	}
@@ -3604,4 +3576,4 @@ export function relayPublishCoalesced(topic, event, key, json) {
 	}
 }
 
-export { hasUserSubscribeHook, runSubscribeHook, runUserSubscribeGate, reportSubscribeHookError, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS };
+export { hasUserSubscribeHook, runSubscribeHook, runUserSubscribeGate, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS };

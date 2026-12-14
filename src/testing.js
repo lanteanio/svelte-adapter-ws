@@ -50,7 +50,9 @@ import { createResumeEgress } from './runtime/handler/resume-egress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
-import { installAttribution } from './runtime/utils/attribution.js';
+import { createAttributionFailureReporter, installAttribution } from './runtime/utils/attribution.js';
+import { reportResumeHookError, reportResumeHookReadError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';
+import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import {
@@ -1095,6 +1097,7 @@ export async function createTestServer(input = {}) {
 	// perTickBudget is the only enabled admission control.
 	const admission = createUpgradeAdmission(upgradeAdmission);
 	const connectionPermitCarrier = createConnectionPermitCarrier();
+	const reportAttributionFailureT = createAttributionFailureReporter({ monotonicNow });
 	const ADMISSION_PER_TICK_BUDGET = upgradeAdmission?.perTickBudget || 0;
 	const messageAdmission = createMessageAdmission(messageAdmissionOptions);
 	// Publish-egress ledger and ceilings, mirroring the production wiring: the
@@ -1404,7 +1407,7 @@ export async function createTestServer(input = {}) {
 			if (typeof result === 'string') return result;
 			return null;
 		} catch (err) {
-			console.error('[svelte-adapter-ws/runtime.websocket] subscribe hook threw:', err);
+			reportSubscribeHookError(err);
 			return 'INTERNAL_ERROR';
 		}
 	}
@@ -1415,7 +1418,7 @@ export async function createTestServer(input = {}) {
 		try {
 			result = await handler.subscribeBatch(ws, topics, { platform: ws.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
 		} catch (err) {
-			console.error('[svelte-adapter-ws/runtime.websocket] subscribeBatch hook threw:', err);
+			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */
 			const failed = Object.create(null);
 			for (let i = 0; i < topics.length; i++) failed[topics[i]] = 'INTERNAL_ERROR';
@@ -1439,7 +1442,7 @@ export async function createTestServer(input = {}) {
 				else if (typeof val === 'string') denials[topic] = val;
 			}
 		} catch (err) {
-			console.error('[svelte-adapter-ws/runtime.websocket] subscribeBatch result read threw:', err);
+			reportSubscribeBatchResultError(err);
 			/** @type {Record<string, string>} */
 			const broken = Object.create(null);
 			for (let i = 0; i < topics.length; i++) broken[topics[i]] = 'INTERNAL_ERROR';
@@ -1447,16 +1450,12 @@ export async function createTestServer(input = {}) {
 		}
 		return denials;
 	}
-	/** @param {unknown} err */
-	function reportSubscribeHookErrorT(err) {
-		console.error('[svelte-adapter-ws/runtime.websocket] subscribe hook threw:', err);
-	}
 	/** @param {any} ws @param {string} topic @param {'wire' | 'wire-batch' | 'platform' | 'check' | 'observer'} [lane] @returns {Promise<string | null>} */
 	async function runUserSubscribeGateT(ws, topic, lane = 'wire') {
 		let hookTopic = topic;
 		if (hasMatchingPrefixSubscribeGate(topic)) {
 			const allowNonAscii = lane === 'platform' || lane === 'check' ? true : ALLOW_NON_ASCII_TOPICS_T;
-			const prefixResult = await runPrefixSubscribeGate(ws, topic, lane, reportSubscribeHookErrorT, allowNonAscii);
+			const prefixResult = await runPrefixSubscribeGate(ws, topic, lane, reportSubscribeHookError, allowNonAscii);
 			if (prefixResult.denial !== null) return prefixResult.denial;
 			if (isSubscriptionSettled(ws)) return 'FORBIDDEN';
 			hookTopic = prefixResult.topic;
@@ -2378,7 +2377,7 @@ export async function createTestServer(input = {}) {
 				const v = covered[topic];
 				return typeof v === 'number' ? v : undefined;
 			} catch (err) {
-				console.error('[svelte-adapter-ws/runtime.websocket] resume hook result read threw for topic', topic, err);
+				reportResumeHookReadError(privateValueMetadata(topic, 'topic'), err);
 				return undefined;
 			}
 		}
@@ -4670,7 +4669,7 @@ export async function createTestServer(input = {}) {
 						component: 'runtime.websocket-upgrade',
 						event: 'runtime.websocket-upgrade.failed',
 						severity: 'error',
-						dataClass: 'pseudonymous',
+						dataClass: 'application',
 						message: 'The WebSocket upgrade hook failed.',
 						attributes: { requestId: wsRequestId, error: diagnosticError(err) }
 					});
@@ -4714,15 +4713,7 @@ export async function createTestServer(input = {}) {
 			try {
 				installAttribution(handler.attribution, userData);
 			} catch (err) {
-				emitOperationalEvent({
-					source: 'svelte-adapter-ws',
-					component: 'runtime.websocket-attribution',
-					event: 'runtime.websocket-attribution.failed',
-					severity: 'error',
-					dataClass: 'pseudonymous',
-					message: 'The WebSocket attribution hook failed; the connection was refused at open.',
-					attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
-				});
+				reportAttributionFailureT(wsPlatform.requestId, err);
 				try { ws.end(1008, 'Attribution failed'); } catch { /* native side already gone */ }
 				return;
 			}
@@ -4735,7 +4726,7 @@ export async function createTestServer(input = {}) {
 					component: 'runtime.websocket-open',
 					event: 'runtime.websocket-open.failed',
 					severity: 'error',
-					dataClass: 'pseudonymous',
+					dataClass: 'application',
 					message: 'Connection setup failed after the upgrade completed.',
 					attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
 				});
@@ -4968,7 +4959,7 @@ export async function createTestServer(input = {}) {
 								_cap = beginResumeCaptureT([msg.topic], ws);
 								try {
 									_covered = await handler.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: ws.getUserData()[WS_PLATFORM] });
-								} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }
+								} catch (err) { reportRecoverHookError(err); }
 								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 									if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 										unwindRevokedMembership(ws, msg.topic);
@@ -5201,7 +5192,7 @@ export async function createTestServer(input = {}) {
 								? await Promise.all(valid.map((t, i) =>
 									(authzDeniedT !== null && authzDeniedT[i])
 										? { denial: null, topic: t }
-										: runPrefixSubscribeGate(ws, t, 'wire-batch', reportSubscribeHookErrorT, ALLOW_NON_ASCII_TOPICS_T)))
+										: runPrefixSubscribeGate(ws, t, 'wire-batch', reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS_T)))
 								: null;
 							if (prefixGateResults !== null && isSubscriptionSettled(ws)) {
 								for (let i = 0; i < valid.length; i++) settlePendingSubscribe(batchUd, valid[i], batchTokens[i], false);
@@ -5280,7 +5271,7 @@ export async function createTestServer(input = {}) {
 								_batchCap = beginResumeCaptureT(Object.keys(_recoverSeqs), ws);
 									try {
 										_batchCovered = await handler.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: ws.getUserData()[WS_PLATFORM] });
-									} catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err); }
+									} catch (err) { reportRecoverHookError(err); }
 								}
 							}
 							let pendingCohortJoins = null;
@@ -5434,7 +5425,7 @@ export async function createTestServer(input = {}) {
 											platform: resumePlatformT
 										});
 									} catch (err) {
-										console.error('[svelte-adapter-ws/runtime.testing] resume hook threw:', err);
+										reportResumeHookError(err);
 									}
 								}
 							}
@@ -5987,7 +5978,7 @@ export async function createTestServer(input = {}) {
 							// the middle of teardown.
 							const hook = Promise.resolve(
 								handler.shutdown({ platform, signal, deadline: hookDeadline })
-							).then(() => true, (err) => { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), err); return true; });
+							).then(() => true, (err) => { reportShutdownHookError(err); return true; });
 							// The hook keeps running after the budget expires - user
 							// code cannot be interrupted - but it no longer holds the
 							// close path.
@@ -6005,7 +5996,7 @@ export async function createTestServer(input = {}) {
 						} catch (err) {
 							// A hook that threw synchronously, before it ever returned a
 							// promise. Log-and-continue: shutdown is best-effort.
-							console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW), err);
+							reportShutdownHookError(err);
 						}
 					}
 					// Advise clients to reconnect on a jittered schedule before closing

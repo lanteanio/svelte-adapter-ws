@@ -121,6 +121,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- WebSocket, subscribe, resume, recover, posture and deferred-upgrade hook
+  failures report bounded details through the operational sink as `application`
+  data while default console output prints only the stable error ID. Trace
+  providers receive bounded error details without original stacks or extra
+  properties, and repeated attribution refusals are rate-limited per failure
+  kind.
 - The `close` hook runs as soon as a client's close frame arrives, in
   production and in `createTestServer`. A client that has seen its socket
   close finds its subscriptions already released.

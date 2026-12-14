@@ -20,7 +20,7 @@ import { buildRequest, discardRefusedBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './lifecycle.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { wsModule } from '../ws-handler-bridge.js';
-import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
+import { extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 
 // Substituted by the adapter's build step; a free identifier until then.
@@ -141,13 +141,13 @@ function runAdminHandler(request, res, state, span) {
 			return writeAdminResponse(res, response, state, request.method === 'HEAD');
 		})
 		.catch((err) => {
-			try { span?.recordException?.(err); } catch { /* provider gone */ }
+			recordTraceException(span, err);
 			emitOperationalEvent({
 				source: 'svelte-adapter-ws',
 				component: 'runtime.admin',
 				event: 'admin.handler-failed',
 				severity: 'error',
-				dataClass: 'pseudonymous',
+				dataClass: 'application',
 				message: 'The admin handler failed; the request was answered 500.',
 				attributes: { error: diagnosticError(err) }
 			});

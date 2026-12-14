@@ -8,7 +8,7 @@ export function authenticate({ headers }) {
 		process.env.HOOK_CRASH_DRILL_TOKEN &&
 		headers['x-hook-crash'] === process.env.HOOK_CRASH_DRILL_TOKEN
 	) {
-		throw new Error('__AUTH_HOOK_CRASH__');
+		throw hookFailure('__AUTH_HOOK_CRASH__');
 	}
 	return { userId: 'hookcrash-user' };
 }
@@ -31,10 +31,14 @@ function lifecycleLane(platform) {
 	return id.slice('lifecycle-'.length, id.length - suffix.length);
 }
 
+function hookFailure(message) {
+	return Object.assign(new Error(message), { privateMarker: 'private-hook-property', stack: 'private-hook-stack' });
+}
+
 export function open(ws, { platform }) {
 	const lane = lifecycleLane(platform);
-	if (lane === 'open-throws') throw new Error('__OPEN_HOOK_CRASH__');
-	if (lane === 'open-rejects') return Promise.reject(new Error('__OPEN_HOOK_REJECT__'));
+	if (lane === 'open-throws') throw hookFailure('__OPEN_HOOK_CRASH__');
+	if (lane === 'open-rejects') return Promise.reject(hookFailure('__OPEN_HOOK_REJECT__'));
 	// Send until uWS holds bytes the socket would not take. The client pauses
 	// its socket for this lane, so that happens within a chunk or two, and uWS
 	// fires drain once the client reads again. A loopback socket that is being
@@ -48,19 +52,44 @@ export function open(ws, { platform }) {
 }
 
 export function drain(ws, { platform }) {
-	if (lifecycleLane(platform) === 'drain-throws') throw new Error('__DRAIN_HOOK_CRASH__');
+	if (lifecycleLane(platform) === 'drain-throws') throw hookFailure('__DRAIN_HOOK_CRASH__');
 }
 
 export function close(ws, { platform }) {
 	const lane = lifecycleLane(platform);
 	// Heard by the suite, which loads the built server into the test process.
 	if (lane !== null) process.emit('hookcrash:lifecycle-close', lane);
-	if (lane === 'close-throws') throw new Error('__CLOSE_HOOK_CRASH__');
-	if (lane === 'close-rejects') return Promise.reject(new Error('__CLOSE_HOOK_REJECT__'));
+	if (lane === 'close-throws') throw hookFailure('__CLOSE_HOOK_CRASH__');
+	if (lane === 'close-rejects') return Promise.reject(hookFailure('__CLOSE_HOOK_REJECT__'));
 	return undefined;
 }
 
 export function resume(ws, { lastSeenSeqs, platform }) {
+	const recoverToken = process.env.HOOK_CRASH_DRILL_TOKEN;
+	const topics = Object.keys(lastSeenSeqs || {});
+	const mode = ['error', 'object', 'changing-null', 'changing-private', 'getter-throws', 'proxy-throws', 'coercion-throws'].find(value => recoverToken && topics.includes('recover-' + value + ':' + recoverToken));
+	if (mode) {
+		const failure = mode === 'error' ? new Error('recover-message-' + 'm'.repeat(600)) : { message: 'recover-message-' + 'm'.repeat(600) };
+		failure.name = 'RecoverFailure';
+		failure.code = 'BACKFILL_UNAVAILABLE';
+		failure.stack = 'private-recover-stack';
+		failure.driver = { detail: 'private-recover-driver' };
+		if (mode === 'changing-null' || mode === 'changing-private') {
+			let reads = 0;
+			Object.defineProperty(failure, 'name', { get() {
+				if (reads++ === 0) return 'RecoverFailure';
+				return mode === 'changing-null' ? null : { slice() { return { secret: 'private-recover-slice' }; } };
+			} });
+		}
+		if (mode === 'getter-throws') for (const key of ['name', 'code', 'message']) Object.defineProperty(failure, key, { get() { throw new Error('private-recover-getter'); } });
+		if (mode === 'proxy-throws') throw new Proxy(failure, { get() { throw new Error('private-recover-proxy'); } });
+		if (mode === 'coercion-throws') {
+			const hostile = { [Symbol.toPrimitive]() { throw new Error('private-recover-coercion'); } };
+			failure.code = hostile;
+			failure.message = hostile;
+		}
+		throw failure;
+	}
 	// The gap-fill request names its topics; one keyed on the drill token
 	// selects the throw, so an ordinary resume through this build replays.
 	if (
@@ -82,11 +111,15 @@ export function message(ws, { data, platform }) {
 	}
 	const failingCursorTopic = process.env.CURSOR_MOVE_HOOK_CRASH_TOPIC;
 	if (failingCursorTopic && msg?.type === 'cursor' && msg.topic === failingCursorTopic) {
-		throw new Error('__CURSOR_MOVE_HOOK_THROWS__');
+		throw hookFailure('__CURSOR_MOVE_HOOK_THROWS__');
+	}
+	if (msg?.type === 'recover-live' && process.env.HOOK_CRASH_DRILL_TOKEN && msg.token === process.env.HOOK_CRASH_DRILL_TOKEN) {
+		platform.publish(msg.topic, 'recover-live', { nonce: msg.nonce });
+		return;
 	}
 	if (msg?.type === 'message-hook-failure' && process.env.HOOK_CRASH_DRILL_TOKEN && msg.token === process.env.HOOK_CRASH_DRILL_TOKEN) {
-		if (msg.mode === 'throws') throw new Error('__MESSAGE_HOOK_THROWS__');
-		if (msg.mode === 'rejects') return Promise.reject(new Error('__MESSAGE_HOOK_REJECTS__'));
+		if (msg.mode === 'throws') throw hookFailure('__MESSAGE_HOOK_THROWS__');
+		if (msg.mode === 'rejects') return Promise.reject(hookFailure('__MESSAGE_HOOK_REJECTS__'));
 	}
 	if (
 		msg?.type !== 'sendto-async-drill' ||
@@ -112,11 +145,13 @@ export function message(ws, { data, platform }) {
 export function admin(request) {
 	if (request.headers.get('x-response-error') === '1') return Response.error();
 	if (request.headers.get('x-response-date') === '1') return new Response('dated', { headers: { date: 'Thu, 01 Jan 1970 00:00:00 GMT' } });
+	if (request.headers.get('x-response-error') === '1') return Response.error();
+	if (request.headers.get('x-response-date') === '1') return new Response('dated', { headers: { date: 'Thu, 01 Jan 1970 00:00:00 GMT' } });
 	if (
 		process.env.HOOK_CRASH_DRILL_TOKEN &&
 		request.headers.get('x-hook-crash') === process.env.HOOK_CRASH_DRILL_TOKEN
 	) {
-		throw new Error('__ADMIN_HOOK_CRASH__');
+		throw hookFailure('__ADMIN_HOOK_CRASH__');
 	}
 	if (
 		process.env.HOOK_CRASH_DRILL_TOKEN &&
@@ -158,6 +193,32 @@ export function admin(request) {
 				resolve(new Response('aborted'));
 			}, { once: true });
 		});
+	}
+	// A Response body that never ends by itself and records, on
+	// `globalThis.__adminStreams`, whether it was pulled and cancelled. `late`
+	// returns it 300 ms after the request, `bad-status` with a status no answer
+	// can carry.
+	if (path.includes('/stream/')) {
+		const id = path.slice(path.lastIndexOf('/') + 1);
+		const record = { started: false, cancelled: false, returned: false };
+		(globalThis.__adminStreams ??= new Map()).set(id, record);
+		const make = () => {
+			record.returned = true;
+			const response = new Response(new ReadableStream({
+				pull(controller) {
+					if (!record.started) {
+						record.started = true;
+						controller.enqueue(new Uint8Array(8));
+					}
+					return new Promise(() => {});
+				},
+				cancel() { record.cancelled = true; }
+			}));
+			if (path.includes('/bad-status/')) Object.defineProperty(response, 'status', { value: 103 });
+			return response;
+		};
+		if (path.includes('/late/')) return new Promise((resolve) => setTimeout(() => resolve(make()), 300));
+		return make();
 	}
 	// Bodyless answers, so the wire the admin writer produces for them is
 	// observable on a real build: a 204, and a 200 that declares a length it

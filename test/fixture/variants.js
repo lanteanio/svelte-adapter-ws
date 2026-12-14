@@ -351,6 +351,7 @@ export const FIXTURE_VARIANTS = {
 	hookcrash: {
 		out: 'build-hook-crash',
 		handler: './src/hooks.ws.hookcrash.js',
+		tracing: './src/tracing.hookcrash.js',
 		websocket: {
 			allowedOrigins: '*',
 			upgradeRateLimit: 100

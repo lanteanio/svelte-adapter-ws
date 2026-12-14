@@ -1,6 +1,7 @@
 import { isArrayBuffer } from 'node:util/types';
-import { traceOperation, tracingEnabled } from '../tracing.js';
-import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
+import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';
 
 export const knownWsExports = new Set([
 	'init', 'shutdown',
@@ -9,13 +10,18 @@ export const knownWsExports = new Set([
 	'authenticate', 'resume', 'admin', 'attribution', 'egressTenantOf'
 ]);
 
+const MESSAGE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.MESSAGE_HOOK);
+const OPEN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.OPEN_HOOK);
+const DRAIN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.DRAIN_HOOK);
+const CLOSE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.CLOSE_HOOK);
+
 async function invokeMessageHook(hook, ws, context, span) {
 	try {
 		await hook(ws, context);
 	} catch (err) {
-		try { span?.recordException?.(err); } catch {}
-		// Logging must not prevent the close when a host replaces console.error.
-		try { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.MESSAGE_HOOK), err); }
+		recordTraceException(span, err);
+		// Reporting must not prevent the close when a host replaces its logger.
+		try { reportMessageHook(err); }
 		catch { /* logger unavailable */ }
 		try {
 			if (typeof ws.end === 'function') ws.end(1011, 'Message handler error');
@@ -53,40 +59,52 @@ export async function runMessageHook(hook, ws, context) {
 	});
 }
 
-/**
- * uWebSockets.js detaches the native buffer when the callback returns.
- * Give the hook its own buffer so it can still read the bytes after an
- * await. Even an empty buffer must stay attached.
- *
- * @template T
- * @param {T} value
- * @returns {T | ArrayBuffer}
- */
-export function copyTransientArrayBuffer(value) {
-	if (value instanceof ArrayBuffer) {
-		return value.byteLength === 0 ? new ArrayBuffer(0) : value.slice(0);
-	}
-	if (ArrayBuffer.isView(value)) {
-		return value.byteLength === 0
-			? new ArrayBuffer(0)
-			: new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice().buffer;
-	}
-	if (typeof value === 'object' && value !== null && isArrayBuffer(value)) {
-		return value.byteLength === 0 ? new ArrayBuffer(0) : new Uint8Array(value).slice().buffer;
-	}
-	return value;
+function reportMessageHook(err) {
+	emitOperationalEvent({
+		source: 'svelte-adapter-ws',
+		component: MESSAGE_HOOK.component,
+		event: MESSAGE_HOOK.event,
+		severity: MESSAGE_HOOK.severity,
+		dataClass: 'application',
+		message: MESSAGE_HOOK.problemPrefix,
+		attributes: { errorId: MESSAGE_HOOK.id, error: diagnosticError(err) }
+	});
 }
 
 function reportOpenHook(err) {
-	console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.OPEN_HOOK), err);
+	emitOperationalEvent({
+		source: 'svelte-adapter-ws',
+		component: OPEN_HOOK.component,
+		event: OPEN_HOOK.event,
+		severity: OPEN_HOOK.severity,
+		dataClass: 'application',
+		message: OPEN_HOOK.problemPrefix,
+		attributes: { errorId: OPEN_HOOK.id, error: diagnosticError(err) }
+	});
 }
 
 function reportDrainHook(err) {
-	console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.DRAIN_HOOK), err);
+	emitOperationalEvent({
+		source: 'svelte-adapter-ws',
+		component: DRAIN_HOOK.component,
+		event: DRAIN_HOOK.event,
+		severity: DRAIN_HOOK.severity,
+		dataClass: 'application',
+		message: DRAIN_HOOK.problemPrefix,
+		attributes: { errorId: DRAIN_HOOK.id, error: diagnosticError(err) }
+	});
 }
 
 function reportCloseHook(err) {
-	console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.CLOSE_HOOK), err);
+	emitOperationalEvent({
+		source: 'svelte-adapter-ws',
+		component: CLOSE_HOOK.component,
+		event: CLOSE_HOOK.event,
+		severity: CLOSE_HOOK.severity,
+		dataClass: 'application',
+		message: CLOSE_HOOK.problemPrefix,
+		attributes: { errorId: CLOSE_HOOK.id, error: diagnosticError(err) }
+	});
 }
 
 /** @type {WeakMap<object, Function | undefined>} */
@@ -135,6 +153,30 @@ function lifecycleHookFailed(ws, report, closeReason, err) {
 	}
 }
 
+/**
+ * uWebSockets.js detaches the native buffer when the callback returns.
+ * Give the hook its own buffer so it can still read the bytes after an
+ * await. Even an empty buffer must stay attached.
+ *
+ * @template T
+ * @param {T} value
+ * @returns {T | ArrayBuffer}
+ */
+export function copyTransientArrayBuffer(value) {
+	if (value instanceof ArrayBuffer) {
+		return value.byteLength === 0 ? new ArrayBuffer(0) : value.slice(0);
+	}
+	if (ArrayBuffer.isView(value)) {
+		return value.byteLength === 0
+			? new ArrayBuffer(0)
+			: new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice().buffer;
+	}
+	if (typeof value === 'object' && value !== null && isArrayBuffer(value)) {
+		return value.byteLength === 0 ? new ArrayBuffer(0) : new Uint8Array(value).slice().buffer;
+	}
+	return value;
+}
+
 // The hosts call `open`, `drain` and `close` from a transport callback and
 // never await the result. A synchronous throw out of a uWS callback is an
 // uncaughtException and a rejection is an unhandled rejection; either one
@@ -147,16 +189,21 @@ function lifecycleHookFailed(ws, report, closeReason, err) {
 // throws would otherwise leave through the seam the catch is here to close.
 // An export that is present but not a function is still called, so its
 // TypeError is reported for every connection rather than skipped in silence.
-function runLifecycleHook(handlers, name, ws, context, report, closeReason) {
-	if (handlers?.[name] == null) return;
+function invokeLifecycleHook(handlers, hook, ws, context, report, closeReason) {
 	try {
-		const result = handlers[name](ws, context);
+		const result = typeof hook === 'function' ? hook.call(handlers, ws, context) : hook(ws, context);
 		if (result != null && typeof result.then === 'function') {
 			result.then(ignoreFulfilled, (err) => lifecycleHookFailed(ws, report, closeReason, err));
 		}
 	} catch (err) {
 		lifecycleHookFailed(ws, report, closeReason, err);
 	}
+}
+
+function runLifecycleHook(handlers, name, ws, context, report, closeReason) {
+	const hook = handlers?.[name];
+	if (hook == null) return;
+	invokeLifecycleHook(handlers, hook, ws, context, report, closeReason);
 }
 
 function ignoreFulfilled() {}
@@ -193,5 +240,13 @@ export function runDrainHook(handlers, ws, context) {
  * @param {any} context
  */
 export function runCloseHook(handlers, ws, context) {
-	runLifecycleHook(handlers, 'close', ws, context, reportCloseHook, null);
+	const hook = handlers?.close;
+	if (hook == null) return;
+	let safeContext = context;
+	if (typeof hook === 'function') {
+		const message = context?.message;
+		const retained = copyTransientArrayBuffer(message);
+		if (retained !== message) safeContext = { ...context, message: retained };
+	}
+	invokeLifecycleHook(handlers, hook, ws, safeContext, reportCloseHook, null);
 }

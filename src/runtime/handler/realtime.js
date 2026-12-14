@@ -47,13 +47,15 @@ import { countOpenFds, readFdLimits } from '../utils/fd-limit.js';
 import { PRESSURE_REASON_CODES } from '../observability-manifest.js';
 import { parentPort, threadId, workerData } from 'node:worker_threads';
 import { isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig } from '../utils/origin.js';
-import { installAttribution } from '../utils/attribution.js';
+import { createAttributionFailureReporter, installAttribution } from '../utils/attribution.js';
+import { reportResumeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from '../utils/hook-failure-diagnostic.js';
+import { reportRecoverHookError } from '../utils/recover-hook-diagnostic.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders } from '../utils/upgrade-headers.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './upgrade-refusal.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { createSlidingWindowLimiter } from '../utils/rate-limiter.js';
 import { addressScope } from '../utils/address.js';
-import { activeTraceContext, extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
+import { activeTraceContext, extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 import { resolveRequestId } from '../utils/request-id.js';
 import {
 	containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork, messageOverloadedFrame
@@ -106,7 +108,7 @@ import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCurso
 import { registerSocket, unregisterSocket } from './topic-registry.js';
 import { wrapWebSocket } from './ws-facade.js';
 import { guardSocketTopics } from '../utils/subscription-topics.js';
-import { platform, resolveSharedTopicOnSubscribe, flushCoalescedFor, hasUserSubscribeHook, runSubscribeHook, runUserSubscribeGate, reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS } from './platform.js';
+import { platform, resolveSharedTopicOnSubscribe, flushCoalescedFor, hasUserSubscribeHook, runSubscribeHook, runUserSubscribeGate, ALLOW_NON_ASCII_TOPICS } from './platform.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './resume-buffer.js';
 import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
 import { sendControl, CONTROL_GONE } from './control-egress.js';
@@ -422,6 +424,7 @@ const messageAdmission = createMessageAdmission(wsOptions.messageAdmission);
 // one comparison per upgrade and nothing else.
 const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
 const connectionPermitCarrier = createConnectionPermitCarrier();
+const reportAttributionFailure = createAttributionFailureReporter();
 const ADMISSION_PER_TICK_BUDGET = wsOptions.upgradeAdmission?.perTickBudget ?? 0;
 // Whether any ceiling can reject. Read where the gate's bookkeeping would
 // otherwise cost an unconfigured deployment something it can never use.
@@ -1607,7 +1610,7 @@ export async function handleUpgrade(req, socket, head) {
 					component: 'runtime.websocket-upgrade',
 					event: 'runtime.websocket-upgrade.failed',
 					severity: 'error',
-					dataClass: 'pseudonymous',
+					dataClass: 'application',
 					message: 'The WebSocket upgrade hook failed.',
 					attributes: { requestId: wsRequestId, error: diagnosticError(err) }
 				});
@@ -1681,7 +1684,7 @@ export async function handleUpgrade(req, socket, head) {
 							component: 'runtime.websocket-open',
 							event: 'runtime.websocket-open.failed',
 							severity: 'error',
-							dataClass: 'pseudonymous',
+							dataClass: 'application',
 							message: 'Connection setup failed after the upgrade completed.',
 							attributes: { requestId: wsRequestId, error: diagnosticError(err) }
 						});
@@ -1825,15 +1828,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	try {
 		installAttribution(wsModule.attribution, userData);
 	} catch (err) {
-		emitOperationalEvent({
-			source: 'svelte-adapter-ws',
-			component: 'runtime.websocket-attribution',
-			event: 'runtime.websocket-attribution.failed',
-			severity: 'error',
-			dataClass: 'pseudonymous',
-			message: 'The WebSocket attribution hook failed; the connection was refused at open.',
-			attributes: { requestId, error: diagnosticError(err) }
-		});
+		reportAttributionFailure(requestId, err);
 		unregisterSocket(rawWs);
 		releaseConnectionPermitFor(userData);
 		try { rawWs.close(1008, 'Attribution failed'); } catch { /* already gone */ }
@@ -2336,7 +2331,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 				platform: userData[WS_PLATFORM]
 			});
 		} catch (err) {
-			console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err);
+			reportRecoverHookError(err);
 		}
 		if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(userData, msg.topic, pendingToken), topic: msg.topic })) {
 			discardResumeCapture(capture);
@@ -2518,29 +2513,13 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 						else if (typeof val === 'string') batchDenials[topic] = val;
 					}
 				} catch (err) {
-					emitOperationalEvent({
-						source: 'svelte-adapter-ws',
-						component: 'runtime.subscribe',
-						event: 'subscribe.batch-result-read-failed',
-						severity: 'error',
-						dataClass: 'pseudonymous',
-						message: 'Reading the subscribeBatch result threw; every topic in the batch was denied INTERNAL_ERROR.',
-						attributes: { error: diagnosticError(err) }
-					});
+					reportSubscribeBatchResultError(err);
 					batchDenials = Object.create(null);
 					for (const t of hookTopics) batchDenials[t] = 'INTERNAL_ERROR';
 				}
 			}
 		} catch (err) {
-			emitOperationalEvent({
-				source: 'svelte-adapter-ws',
-				component: 'runtime.subscribe',
-				event: 'subscribe.batch-hook-failed',
-				severity: 'error',
-				dataClass: 'pseudonymous',
-				message: 'The subscribeBatch hook threw; every topic in the batch was denied INTERNAL_ERROR.',
-				attributes: { error: diagnosticError(err) }
-			});
+			reportSubscribeBatchHookError(err);
 			batchDenials = Object.create(null);
 			for (const t of hookTopics) batchDenials[t] = 'INTERNAL_ERROR';
 		}
@@ -2625,7 +2604,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 					platform: userData[WS_PLATFORM]
 				});
 			} catch (err) {
-				console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.RECOVER_HOOK), err);
+				reportRecoverHookError(err);
 			}
 		}
 	}
@@ -2754,15 +2733,7 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 					platform: userData[WS_PLATFORM]
 				});
 			} catch (err) {
-				emitOperationalEvent({
-					source: 'svelte-adapter-ws',
-					component: 'runtime.resume',
-					event: 'resume.hook-failed',
-					severity: 'error',
-					dataClass: 'pseudonymous',
-					message: 'The resume hook threw; the client falls back to a fresh subscribe.',
-					attributes: { error: diagnosticError(err) }
-				});
+				reportResumeHookError(err);
 			}
 		}
 	}
@@ -3067,7 +3038,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 			releaseHttpReadIfFull(res);
 		})
 		.catch((err) => {
-			try { span?.recordException?.(err); } catch { /* provider gone */ }
+			recordTraceException(span, err);
 			if (state.aborted) return;
 			if (isPayloadTooLargeError(err)) {
 				send413(res);
@@ -3078,7 +3049,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 				component: 'runtime.authenticate',
 				event: 'runtime.authenticate.failed',
 				severity: 'error',
-				dataClass: 'pseudonymous',
+				dataClass: 'application',
 				message: 'The WebSocket authentication endpoint failed.',
 				attributes: { requestId: authRequestId, error: diagnosticError(err) }
 			});
