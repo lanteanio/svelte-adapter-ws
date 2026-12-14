@@ -33,6 +33,8 @@ const OFFERS = [
 // Long enough to split across two fragments.
 const TEXT = Array.from({ length: 64 }, (_, i) => `deflate round trip line ${i % 7} of ${i}`).join('\n');
 const TAIL = Buffer.from([0x00, 0x00, 0xff, 0xff]);
+// 64 MiB in about 64 KiB.
+const BOMB = zlib.deflateRawSync(Buffer.alloc(64 * 1024 * 1024, 0x61), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).subarray(0, -4);
 
 let payload;
 let server;
@@ -182,81 +184,297 @@ it('compresses small text messages when compression is requested', async () => {
 	}).toString()).toBe(text);
 });
 
-it('reuses reset inflaters across peers with matching windows and limits in the caller context', async () => {
+/** Connect a ws client and return it with the server's side of the socket. */
+async function connect(options = {}) {
 	const { wss } = await import(pathToFileURL(join(payload.dir, 'handler/realtime.js')).href);
-	const clients = [];
-	const scope = new AsyncLocalStorage();
-	const reset = vi.spyOn(zlib.InflateRaw.prototype, 'reset');
-	async function connect(bits) {
-		const client = new WebSocket(server.origin.replace('http:', 'ws:') + '/ws', {
-			perMessageDeflate: { clientMaxWindowBits: bits }
+	const client = new WebSocket(server.origin.replace('http:', 'ws:') + '/ws', { perMessageDeflate: { threshold: 0 }, ...options });
+	await once(client, 'message');
+	const peer = [...wss.clients].find((s) => s._socket.remotePort === client._socket.localPort);
+	return { client, peer, extension: peer._extensions['permessage-deflate'] };
+}
+
+/** The next `count` messages as text. @param {WebSocket} client */
+function receive(client, count) {
+	return new Promise((resolve, reject) => {
+		const seen = [];
+		const closed = (code) => reject(new Error('closed ' + code + ' after ' + seen.length + ' messages'));
+		client.on('close', closed);
+		client.on('message', function read(data) {
+			seen.push(data.toString());
+			if (seen.length < count) return;
+			client.off('message', read);
+			client.off('close', closed);
+			resolve(seen);
 		});
-		clients.push(client);
-		await once(client, 'message');
-		const peer = [...wss.clients].find((s) => s._socket.remotePort === client._socket.localPort);
-		return peer._extensions['permessage-deflate'];
-	}
-	async function read(extension, text) {
-		const bytes = zlib.deflateRawSync(Buffer.from(text), {
-			windowBits: extension.params.client_max_window_bits, finishFlush: zlib.constants.Z_SYNC_FLUSH
-		});
-		const result = await scope.run(extension, () => new Promise((resolve, reject) => {
-			extension.decompress(bytes.subarray(0, -4), true, (error, body) => {
-				if (error) reject(error);
-				else resolve({ body, caller: scope.getStore() });
-			});
-		}));
-		expect(result.caller).toBe(extension);
-		expect(result.body.toString()).toBe(text);
-		expect(extension._inflate).toBeNull();
-		return reset.mock.instances.at(-1);
-	}
+	});
+}
+
+/** A masked frame. @param {number} first The first header byte. @param {Buffer} body */
+function frame(first, body) {
+	const mask = randomBytes(4);
+	const header = Buffer.alloc(body.length < 126 ? 2 : body.length < 65536 ? 4 : 10);
+	header[0] = first;
+	if (header.length === 2) header[1] = 0x80 | body.length;
+	else if (header.length === 4) { header[1] = 0x80 | 126; header.writeUInt16BE(body.length, 2); }
+	else { header[1] = 0x80 | 127; header.writeBigUInt64BE(BigInt(body.length), 2); }
+	return Buffer.concat([header, mask, Buffer.from(body.map((byte, i) => byte ^ mask[i % 4]))]);
+}
+const TEXT_FRAME = 0x81, PING = 0x89, CONTINUED = 0x80, RSV1 = 0x40;
+const deflated = (text) => zlib.deflateRawSync(text, { finishFlush: zlib.constants.Z_SYNC_FLUSH }).subarray(0, -4);
+
+/** Run with a view of the inflaters the server created and those still open. */
+async function watchInflaters(run) {
+	const create = vi.spyOn(zlib, 'createInflateRaw');
+	// ws links each stream to the extension that owns it. Leave out the clients'.
+	const created = () => create.mock.results.map(({ value }) => value).filter((stream) =>
+		Object.getOwnPropertySymbols(stream).every((key) => stream[key]?._isServer !== false));
+	const open = () => created().filter((stream) => stream._handle && !stream.destroyed);
+	try { return await run(created, open); }
+	finally { create.mockRestore(); }
+}
+
+it('bounds inflaters while every connection stays open after compressed messages', async () => {
+	const peers = await Promise.all(Array.from({ length: 40 }, () => connect()));
+	// Inflates past the inline limit on the event loop.
+	const large = 'x'.repeat(200000);
 	try {
-		const first = await connect(13);
-		const second = await connect(13);
-		const small = await connect(12);
-		const shared = await read(first, TEXT);
-		expect(shared).toBeTruthy();
-		expect(await read(second, 'second')).toBe(shared);
-		expect(await read(small, TEXT)).not.toBe(shared);
-		second._maxPayload = 16;
-		expect(await read(second, 'small')).not.toBe(shared);
-		await expect(read(second, TEXT)).rejects.toMatchObject({ code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' });
-		expect(await read(first, TEXT)).toBe(shared);
-		await Promise.all(Array.from({ length: 16 }, async (_, i) => {
-			const extension = await connect(13);
-			await read(extension, TEXT + i);
+		await watchInflaters(async (created, open) => {
+			for (const text of [TEXT, 'short', large, '']) {
+				await Promise.all(peers.map(async ({ client }, i) => {
+					const answer = receive(client, 1);
+					client.send(text + i);
+					expect(await answer).toEqual([text + i]);
+				}));
+			}
+			// Leave every connection in the middle of a compressed message.
+			const bytes = deflated(TEXT);
+			for (const { client } of peers) client._socket.write(frame(0x01 | RSV1, bytes.subarray(0, 20)));
+			for (const { peer } of peers) await expect.poll(() => peer._receiver._fragmented).toBe(1);
+			// One inflater on the event loop and one concurrency window of
+			// pooled ones serve any number of connections.
+			expect(created().length).toBeLessThanOrEqual(11);
+			expect(open().length).toBeGreaterThan(0);
+			expect(open().length).toBeLessThanOrEqual(11);
+			for (const { extension } of peers) expect(extension._inflate).toBeNull();
+		});
+		await Promise.all(peers.map(async ({ client }) => {
+			const answer = receive(client, 1);
+			client._socket.write(frame(CONTINUED, deflated(TEXT).subarray(20)));
+			expect(await answer).toEqual([TEXT]);
 		}));
 	} finally {
-		reset.mockRestore();
-		for (const client of clients) client.terminate();
+		for (const { client } of peers) client.terminate();
+	}
+}, 30000);
+
+it('keeps order across inline, pooled, plain, fragmented and control frames', async () => {
+	const { client } = await connect();
+	const large = Array.from({ length: 12000 }, (_, i) => 'entry ' + i * 7919 % 10007).join();
+	const split = deflated('fragmented ' + TEXT);
+	const pongs = [];
+	client.on('pong', (data) => pongs.push(data.toString()));
+	try {
+		for (let round = 0; round < 3; round++) {
+			const answer = receive(client, 7);
+			client._socket.write(Buffer.concat([
+				frame(TEXT_FRAME | RSV1, deflated('first')),
+				frame(TEXT_FRAME | RSV1, deflated(large)),
+				frame(TEXT_FRAME, Buffer.from('plain')),
+				frame(PING, Buffer.from('p' + round)),
+				frame(TEXT_FRAME | RSV1, deflated('second')),
+				frame(0x01 | RSV1, split.subarray(0, 7)),
+				frame(PING, Buffer.from('q' + round)),
+				frame(0x00, Buffer.alloc(0)),
+				frame(CONTINUED, split.subarray(7)),
+				frame(0x01, Buffer.from('plain ')),
+				frame(CONTINUED, Buffer.from('parts')),
+				// A final block is legal too and ends the zlib stream.
+				frame(TEXT_FRAME | RSV1, Buffer.concat([zlib.deflateRawSync('final block'), Buffer.from([0])]))
+			]));
+			expect(await answer).toEqual(['first', large, 'plain', 'second', 'fragmented ' + TEXT, 'plain parts', 'final block']);
+		}
+		await expect.poll(() => pongs).toEqual(['p0', 'q0', 'p1', 'q1', 'p2', 'q2']);
+	} finally {
+		client.terminate();
 	}
 });
 
-it('releases both native streams on a still-open socket after each compressed message', async () => {
-	const { wss } = await import(pathToFileURL(join(payload.dir, 'handler/realtime.js')).href);
-	const client = new WebSocket(server.origin.replace('http:', 'ws:') + '/ws', {
-		perMessageDeflate: { threshold: 0 }
-	});
+it.each([
+	['a bomb in one frame', 1009, (bytes) => [frame(TEXT_FRAME | RSV1, bytes)]],
+	['a fragmented bomb', 1009, (bytes) => [frame(0x01 | RSV1, bytes.subarray(0, 30000)), frame(CONTINUED, bytes.subarray(30000))]],
+	['corrupt data', 1007, () => [frame(TEXT_FRAME | RSV1, Buffer.alloc(9, 0xff))]],
+	['text that is not UTF-8', 1007, () => [frame(TEXT_FRAME | RSV1, deflated(Buffer.from([0xc3, 0x28])))]]
+])('closes after %s and keeps serving other connections', async (_name, code, frames) => {
+	const { client } = await connect();
+	const other = await connect();
 	try {
-		const welcome = once(client, 'message');
-		await once(client, 'open');
-		await welcome;
-		const peer = [...wss.clients].find((s) => s._socket.remotePort === client._socket.localPort);
-		const extension = peer._extensions['permessage-deflate'];
-		expect(extension).toBeDefined();
-		for (const text of [TEXT, TEXT + ' again']) {
-			const message = once(client, 'message');
-			client.send(text.slice(0, 1100), { compress: true, fin: false });
-			await expect.poll(() => !!extension._inflate).toBe(true);
-			client.send(text.slice(1100), { fin: true });
-			const [frame] = await message;
-			expect(frame.toString()).toBe(text);
-			expect(extension._inflate).toBeNull();
-			expect(extension._deflate).toBeNull();
+		const before = receive(other.client, 1);
+		other.client.send('before');
+		expect(await before).toEqual(['before']);
+		const closed = once(client, 'close');
+		for (const bytes of frames(BOMB)) client._socket.write(bytes);
+		// A message behind the refused one is never delivered.
+		client._socket.write(frame(TEXT_FRAME, Buffer.from('late')));
+		client.on('message', (data) => { throw new Error('delivered ' + data); });
+		expect((await closed)[0]).toBe(code);
+		for (const text of ['after', TEXT, 'y'.repeat(100000)]) {
+			const answer = receive(other.client, 1);
+			other.client.send(text);
+			expect(await answer).toEqual([text]);
 		}
-		expect(peer.readyState).toBe(WebSocket.OPEN);
 	} finally {
+		client.terminate();
+		other.client.terminate();
+	}
+});
+
+it('accepts an inflated message of exactly the payload limit and refuses one byte more', async () => {
+	const { client, extension } = await connect();
+	const limit = extension._maxPayload;
+	expect(limit).toBeGreaterThan(0);
+	try {
+		const answer = receive(client, 1);
+		client.send('m'.repeat(limit));
+		expect((await answer)[0].length).toBe(limit);
+		const closed = once(client, 'close');
+		client.send('m'.repeat(limit + 1));
+		expect((await closed)[0]).toBe(1009);
+	} finally {
+		client.terminate();
+	}
+});
+
+it('applies a limit below the inline output to inflated bytes', async () => {
+	const { client, extension } = await connect();
+	try {
+		extension._maxPayload = 1000;
+		const read = (length) => new Promise((resolve, reject) => {
+			extension.decompress(deflated('z'.repeat(length)), true, (error, bytes) => error ? reject(error) : resolve(bytes.length));
+		});
+		expect(await read(1000)).toBe(1000);
+		await expect(read(1001)).rejects.toMatchObject({ code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' });
+	} finally {
+		client.terminate();
+	}
+});
+
+it('survives peers that disappear while their messages are inflating', async () => {
+	await watchInflaters(async (created, open) => {
+		const peers = await Promise.all(Array.from({ length: 20 }, () => connect()));
+		const large = deflated('w'.repeat(900000));
+		await Promise.all(peers.map(({ client, peer }, i) => {
+			const closed = once(peer, 'close');
+			client.on('error', () => {});
+			client._socket.write(Buffer.concat([frame(TEXT_FRAME | RSV1, large), frame(0x01 | RSV1, large.subarray(0, 50))]));
+			if (i % 2) client._socket.end();
+			else client.terminate();
+			return closed;
+		}));
+		const { client } = await connect();
+		try {
+			for (const text of ['still here', 'v'.repeat(300000)]) {
+				const answer = receive(client, 1);
+				client.send(text);
+				expect(await answer).toEqual([text]);
+			}
+			expect(open().length).toBeLessThanOrEqual(11);
+		} finally {
+			client.terminate();
+		}
+	});
+});
+
+it('stops reading a socket while one of its messages is inflating', async () => {
+	const { client, peer, extension } = await connect();
+	const { decompress } = extension;
+	/** @type {any} */
+	let release;
+	extension.decompress = (data, fin, done) => {
+		extension.decompress = decompress;
+		decompress(data, fin, (...result) => { release = () => done(...result); });
+	};
+	try {
+		const texts = Array.from({ length: 40 }, (_, i) => i + '-' + 'n'.repeat(50000));
+		// Read at the server: an echo of this burst would pass maxBackpressure.
+		const arrived = receive(peer, texts.length + 1);
+		client.send('held');
+		for (const text of texts) client.send(text, { compress: false });
+		await expect.poll(() => !!release && peer._socket.isPaused()).toBe(true);
+		expect(peer._receiver.writableLength).toBeLessThan(1024 * 1024);
+		release();
+		expect(await arrived).toEqual(['held', ...texts]);
+	} finally {
+		client.terminate();
+	}
+});
+
+it('lets the event loop turn during a chain of messages that expand far', async () => {
+	const { client, extension } = await connect();
+	// About 90 bytes in, 60000 out: one socket read can carry hundreds.
+	const bytes = deflated('e'.repeat(60000));
+	let turned = -1;
+	try {
+		await new Promise((resolve, reject) => {
+			let count = 0;
+			setImmediate(() => { turned = count; });
+			(function next(error) {
+				if (error) return reject(error);
+				if (count++ === 400) return resolve(undefined);
+				extension.decompress(bytes, true, next);
+			})();
+		});
+		expect(turned).toBeGreaterThan(0);
+		expect(turned).toBeLessThan(40);
+	} finally {
+		client.terminate();
+	}
+});
+
+it('inflates short messages in the same turn and stops trying ones that expand too far', async () => {
+	const { client, extension } = await connect();
+	const attempts = vi.spyOn(zlib.InflateRaw.prototype, '_processChunk');
+	/** Whether the result was there before the event loop could turn. */
+	const read = (bytes) => new Promise((resolve, reject) => {
+		let turned = false;
+		setImmediate(() => { turned = true; });
+		extension.decompress(bytes, true, (error) => error ? reject(error) : resolve(!turned));
+	});
+	const short = deflated('short'), far = deflated('f'.repeat(200000));
+	const dense = deflated(randomBytes(far.length * 2).toString('hex').slice(0, far.length * 2));
+	expect(dense.length).toBeGreaterThan(far.length);
+	try {
+		expect(await read(short)).toBe(true);
+		expect(await read(dense)).toBe(true);
+		expect(attempts).toHaveBeenCalledTimes(2);
+		expect(await read(far)).toBe(false);
+		expect(await read(far)).toBe(false);
+		expect(attempts).toHaveBeenCalledTimes(3);
+		// Shorter messages stay inline, and one longer message that turns out
+		// to fit brings the rest back.
+		expect(await read(short)).toBe(true);
+		expect(await read(dense)).toBe(false);
+		expect(await read(dense)).toBe(true);
+	} finally {
+		attempts.mockRestore();
+		client.terminate();
+	}
+});
+
+it('delivers inflated messages in the context of the socket that received them', async () => {
+	const { client, extension } = await connect();
+	const scope = new AsyncLocalStorage();
+	const read = (store, bytes, fin) => scope.run(store, () => new Promise((resolve, reject) => {
+		extension.decompress(bytes, fin, (error, body) => error ? reject(error) : resolve([scope.getStore(), body.toString()]));
+	}));
+	try {
+		const large = 'k'.repeat(90000);
+		expect(await read('one', deflated('inline'), true)).toEqual(['one', 'inline']);
+		expect(await read('two', deflated(large), true)).toEqual(['two', large]);
+		const split = deflated(TEXT);
+		expect(await read('three', split.subarray(0, 9), false)).toEqual(['three', '']);
+		expect(await read('four', split.subarray(9), true)).toEqual(['four', TEXT]);
+	} finally {
+		scope.disable();
 		client.terminate();
 	}
 });
@@ -318,10 +536,69 @@ it('reuses reset deflaters with matching windows and keeps fragmented sends sepa
 		const group = await Promise.all(Array.from({ length: 16 }, () => connect(13)));
 		await Promise.all(group.map((member, i) => complete(member, TEXT + i)));
 		expect([...new Set(reset.mock.instances)].filter((stream) => !stream.destroyed).length).toBeLessThanOrEqual(10);
+
+		// Larger concurrent sends go through the bounded async deflater pool.
+		const bigPayload = 'p'.repeat(24 * 1024);
+		await Promise.all(group.map((member, i) => complete(member, bigPayload + i)));
+		expect([...new Set(reset.mock.instances)].filter((stream) => !stream.destroyed).length).toBeLessThanOrEqual(12);
 	} finally {
 		reset.mockRestore();
 		scope.disable();
 		for (const client of clients) client.terminate();
+	}
+});
+
+it('handles a large burst of pipelined compressed frames in one TCP write without re-entering the receiver', async () => {
+	const { client, peer } = await connect();
+	const warnings = [];
+	const errors = [];
+	const onWarning = (w) => warnings.push(w);
+	const onError = (e) => errors.push(e);
+	process.on('warning', onWarning);
+	peer.on('error', onError);
+	try {
+		const count = 200;
+		const expected = Array.from({ length: count }, (_, i) => `pipelined compressed message #${i}`);
+		const burst = Buffer.concat(expected.map((msg) => frame(TEXT_FRAME | RSV1, deflated(msg))));
+		const answer = receive(client, count);
+		client._socket.write(burst);
+		expect(await answer).toEqual(expected);
+		// The connection must still be healthy after the burst (no ERR_MULTIPLE_CALLBACK).
+		const after = receive(client, 1);
+		client.send('still alive after burst');
+		expect(await after).toEqual(['still alive after burst']);
+		expect(errors).toEqual([]);
+		expect(warnings).toEqual([]);
+	} finally {
+		process.off('warning', onWarning);
+		peer.off('error', onError);
+		client.terminate();
+	}
+});
+
+it('deflates short outbound messages in the same turn and preserves AsyncLocalStorage', async () => {
+	const { client, extension } = await connect();
+	const scope = new AsyncLocalStorage();
+	const write = (store, payload) => scope.run(store, () => new Promise((resolve, reject) => {
+		let turned = false;
+		setImmediate(() => { turned = true; });
+		extension.compress(payload, true, (error, bytes) => {
+			if (error) return reject(error);
+			const inflated = zlib.inflateRawSync(Buffer.concat([bytes, TAIL]), { finishFlush: zlib.constants.Z_SYNC_FLUSH });
+			resolve({ sameTurn: !turned, store: scope.getStore(), text: inflated.toString('utf8') });
+		});
+	}));
+	try {
+		expect(await write('s1', 'short outbound message')).toEqual({ sameTurn: true, store: 's1', text: 'short outbound message' });
+		expect(await write('s2', '')).toEqual({ sameTurn: true, store: 's2', text: '' });
+		expect(await write('s3', Buffer.from('buffer payload'))).toEqual({ sameTurn: true, store: 's3', text: 'buffer payload' });
+		const large = 'L'.repeat(24 * 1024);
+		const big = await write('s4', large);
+		expect(big.store).toBe('s4');
+		expect(big.text).toBe(large);
+	} finally {
+		scope.disable();
+		client.terminate();
 	}
 });
 

@@ -1,5 +1,6 @@
 import zlib from 'node:zlib';
 import { AsyncResource } from 'node:async_hooks';
+import { microtask, setImmediateTimer } from '../runtime.js';
 
 // ws rejects an entire upgrade when one extension parameter is unsupported.
 // Negotiate the first permessage-deflate offer. Unknown parameters and invalid
@@ -29,7 +30,7 @@ export function normalizeDeflateOffer(headers) {
 }
 
 // Retain at most one concurrency window of reset streams per direction.
-// Match the negotiated window and, for inflaters, the payload limit.
+// A deflater matches the negotiated window; an inflater reads every window.
 const MAX_IDLE = 10;
 const idle = [];
 const context = new AsyncResource('WebSocketDeflatePool', { requireManualDestroy: true });
@@ -61,6 +62,70 @@ function borrowDeflater(bits) {
 	return context.runInAsyncScope(createDeflater, undefined, bits);
 }
 
+// A trip through the zlib thread pool costs many times what deflating or
+// inflating a short message does. Keep one reset deflater per window and one
+// reset inflater per worker for the event loop; larger messages still run on
+// the thread pool.
+const INLINE_DEFLATE_INPUT = 16 * 1024;
+/** @type {Map<number, { stream: any, handle: any, close: () => void }>} */
+const inlineDeflaters = new Map();
+
+/** @param {number} bits */
+function createInlineDeflater(bits) {
+	const stream = /** @type {any} */ (zlib.createDeflateRaw({
+		windowBits: bits,
+		chunkSize: INLINE_DEFLATE_INPUT + 1024
+	}));
+	const handle = stream._handle;
+	const close = handle.close;
+	handle.close = ignore;
+	return { stream, handle, close: () => close.call(handle) };
+}
+
+/**
+ * Deflate a complete short message on the event loop, stripping RFC 7692's
+ * four trailing sync-flush bytes. Returns null on any unexpected condition so
+ * the caller falls back to ws's pooled async deflater.
+ * @param {number} bits
+ * @param {Buffer} input
+ */
+function deflateInline(bits, input) {
+	let entry = inlineDeflaters.get(bits);
+	let output = null;
+	try {
+		if (!entry) {
+			entry = context.runInAsyncScope(createInlineDeflater, undefined, bits);
+			inlineDeflaters.set(bits, entry);
+		}
+		const raw = entry.stream._processChunk(input, zlib.constants.Z_SYNC_FLUSH);
+		if (
+			!entry.stream.destroyed &&
+			!entry.stream.errored &&
+			raw.length >= 4 &&
+			raw[raw.length - 4] === 0 &&
+			raw[raw.length - 3] === 0 &&
+			raw[raw.length - 2] === 0xff &&
+			raw[raw.length - 1] === 0xff
+		) {
+			output = Buffer.from(raw.subarray(0, raw.length - 4));
+		}
+	} catch { /* fall back to async path */ }
+	if (entry) {
+		const { stream, handle, close } = entry;
+		stream._handle = handle;
+		stream.removeAllListeners('error');
+		if (stream.destroyed || stream.errored) {
+			// A failed sync call already queued a nextTick 'error' emission.
+			stream.on('error', ignore);
+			close();
+			inlineDeflaters.delete(bits);
+		} else {
+			stream.reset();
+		}
+	}
+	return output;
+}
+
 /**
  * @param {any} extension
  * @param {import('ws').WebSocket} socket
@@ -72,6 +137,22 @@ function shareDeflaters(extension, socket) {
 	// zlib runs callbacks in its creation context. Create shared streams
 	// outside the request and deliver each result in the caller's context.
 	extension.compress = (data, fin, done) => {
+		if (fin && !extension._deflate) {
+			const buf = Buffer.isBuffer(data)
+				? data
+				: typeof data === 'string'
+					? Buffer.from(data)
+					: ArrayBuffer.isView(data)
+						? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+						: null;
+			if (buf !== null && buf.length <= INLINE_DEFLATE_INPUT) {
+				const out = deflateInline(bits, buf);
+				if (out !== null) {
+					deliverInline(done, out);
+					return;
+				}
+			}
+		}
 		const call = new AsyncResource('WebSocketDeflate', { requireManualDestroy: true });
 		compress.call(extension, data, fin, (error, bytes) => {
 			try { call.runInAsyncScope(done, undefined, error, bytes); }
@@ -108,19 +189,96 @@ function shareDeflaters(extension, socket) {
 	};
 }
 
+// A trip through the zlib thread pool costs many times what inflating a short
+// message does, so each worker keeps one reset inflater for the event loop.
+// A message whose output passes this limit is inflated on the thread pool.
+const INLINE_OUTPUT = 64 * 1024;
+// A few received bytes can inflate to a thousand times as many. After this much
+// output the next message waits for the event loop to serve other sockets.
+const YIELD_OUTPUT = 1024 * 1024;
+const TRAILER = Buffer.from([0x00, 0x00, 0xff, 0xff]);
+const INLINE_INPUT = Buffer.allocUnsafe(INLINE_OUTPUT + 4);
+const EMPTY = Buffer.alloc(0);
+const ignore = () => {};
+
+/** @type {{ stream: any, handle: any, close: () => void } | null} */
+let inline = null;
+let inlineOutput = 0;
+
+function createInlineInflater() {
+	const stream = /** @type {any} */ (zlib.createInflateRaw({ chunkSize: INLINE_OUTPUT, maxOutputLength: INLINE_OUTPUT }));
+	const handle = stream._handle;
+	const close = handle.close;
+	// Node closes the handle at the end of every synchronous call.
+	handle.close = ignore;
+	return { stream, handle, close: () => close.call(handle) };
+}
+
+/**
+ * Inflate a complete message on the event loop. Returns null for one that is
+ * too long or not a plain sync-flushed stream; the caller then uses ws's own
+ * path, which also produces the error and close code of an invalid message.
+ * @param {Buffer} input
+ */
+function inflateInline(input) {
+	let output = null;
+	try {
+		inline ??= context.runInAsyncScope(createInlineInflater);
+		// _processChunk is the synchronous call npm's own zlib wrapper uses.
+		const bytes = inline.stream._processChunk(input, zlib.constants.Z_SYNC_FLUSH);
+		// The stream reuses its output buffer for the next message.
+		if (!inline.stream.destroyed && !inline.stream.errored && inline.stream.bytesWritten === input.length) {
+			output = Buffer.from(bytes);
+		}
+	} catch { /* reported by the caller's other path */ }
+	if (inline !== null) {
+		const { stream, handle, close } = inline;
+		stream._handle = handle;
+		stream.removeAllListeners('error');
+		if (stream.destroyed || stream.errored) {
+			// A failed sync call already queued a nextTick 'error' emission.
+			stream.on('error', ignore);
+			close();
+			inline = null;
+		} else {
+			stream.reset();
+		}
+	}
+	return output;
+}
+
+/**
+ * Deliver after the current call returns, as an asynchronous inflater does:
+ * ws's receiver must leave its parsing loop before the next frame.
+ * @param {(error: Error | null, data: Buffer) => void} done
+ * @param {Buffer} bytes
+ */
+function deliverInline(done, bytes) {
+	inlineOutput += bytes.length;
+	if (inlineOutput < YIELD_OUTPUT) {
+		microtask(() => done(null, bytes));
+		return;
+	}
+	inlineOutput = 0;
+	setImmediateTimer(done, null, bytes);
+}
+
 // ws keeps the inflater's owner and callback on the zlib stream. Give each
 // pooled stream its own owner so neither can retain a previous connection.
+/** @type {any[]} */
 const idleInflaters = [];
 
-/** @param {number} bits @param {number} maxPayload */
-function createInflater(bits, maxPayload) {
+function createInflater() {
 	const owner = {
 		_isServer: true,
 		_options: {},
-		_maxPayload: maxPayload,
-		params: { client_max_window_bits: bits, client_no_context_takeover: true },
+		_maxPayload: 0,
+		params: { client_no_context_takeover: true },
+		/** @type {any} */
 		_inflate: null,
+		/** @type {any} */
 		done: null,
+		/** @param {Error | null} error @param {Buffer} [bytes] */
 		complete(error, bytes) {
 			const done = owner.done;
 			owner.done = null;
@@ -136,39 +294,84 @@ function createInflater(bits, maxPayload) {
 	return owner;
 }
 
-/** @param {number} bits @param {number} maxPayload */
-function borrowInflater(bits, maxPayload) {
-	for (let i = idleInflaters.length - 1; i >= 0; i--) {
-		const owner = idleInflaters[i];
-		if (owner.params.client_max_window_bits !== bits || owner._maxPayload !== maxPayload) continue;
-		idleInflaters[i] = idleInflaters[idleInflaters.length - 1];
-		idleInflaters.pop();
-		return owner;
-	}
-	return createInflater(bits, maxPayload);
-}
-
 /** @param {any} extension */
 function shareInflaters(extension) {
-	const { decompress, _decompress } = extension;
-	const bits = extension.params.client_max_window_bits ?? 15;
+	const { decompress, _decompress, cleanup } = extension;
+	// Only compressed bytes wait for the rest of a fragmented message. ws counts
+	// them against the payload limit, and a stalled sender holds no inflater.
+	/** @type {Buffer[]} */
+	let fragments = [];
+	let length = 0;
+	// Compressed length from which this sender's messages inflate too far to be
+	// worth an inline attempt.
+	let inlineInput = INLINE_OUTPUT;
+
+	if (typeof cleanup === 'function') {
+		extension.cleanup = () => {
+			fragments = [];
+			length = 0;
+			return cleanup.call(extension);
+		};
+	}
+
 	extension.decompress = (data, fin, done) => {
+		if (fragments.length === 0 && fin) {
+			const size = data.length;
+			if (size < inlineInput && size <= INLINE_OUTPUT) {
+				if (size > 0) data.copy(INLINE_INPUT, 0);
+				TRAILER.copy(INLINE_INPUT, size);
+				const bytes = inflateInline(INLINE_INPUT.subarray(0, size + 4));
+				if (bytes !== null && (extension._maxPayload < 1 || bytes.length <= extension._maxPayload)) {
+					deliverInline(done, bytes);
+					return;
+				}
+				inlineInput = size;
+			}
+			const call = new AsyncResource('WebSocketInflate', { requireManualDestroy: true });
+			decompress.call(extension, data, true, (error, bytes) => {
+				if (!error && bytes.length <= INLINE_OUTPUT) inlineInput = Math.max(inlineInput, size + 1);
+				try { call.runInAsyncScope(done, undefined, error, bytes); }
+				finally { call.emitDestroy(); }
+			});
+			return;
+		}
+		if (data.length > 0) {
+			fragments.push(data);
+			length += data.length;
+		}
+		if (!fin) {
+			microtask(() => done(null, EMPTY));
+			return;
+		}
+		const parts = fragments;
+		const size = length;
+		fragments = [];
+		length = 0;
+		if (size < inlineInput && size <= INLINE_OUTPUT) {
+			let off = 0;
+			for (const p of parts) { p.copy(INLINE_INPUT, off); off += p.length; }
+			TRAILER.copy(INLINE_INPUT, off);
+			const bytes = inflateInline(INLINE_INPUT.subarray(0, off + 4));
+			if (bytes !== null && (extension._maxPayload < 1 || bytes.length <= extension._maxPayload)) {
+				deliverInline(done, bytes);
+				return;
+			}
+			inlineInput = size;
+		}
 		const call = new AsyncResource('WebSocketInflate', { requireManualDestroy: true });
-		decompress.call(extension, data, fin, (error, bytes) => {
+		decompress.call(extension, parts.length === 1 ? parts[0] : Buffer.concat(parts), true, (error, bytes) => {
+			if (!error && bytes.length <= INLINE_OUTPUT) inlineInput = Math.max(inlineInput, size + 1);
 			try { call.runInAsyncScope(done, undefined, error, bytes); }
 			finally { call.emitDestroy(); }
 		});
 	};
 
-	// Borrow inside the ws limiter. Fragmented messages stay on the
-	// connection so ws cleanup can close an unfinished stream at disconnect.
+	// Borrow inside the ws limiter so a waiting message holds no inflater.
 	extension._decompress = (data, fin, done) => {
-		if (!fin || extension._inflate) {
-			return _decompress.call(extension, data, fin, fin ? releaseStream(extension, '_inflate', done) : done);
-		}
-		const owner = borrowInflater(bits, extension._maxPayload);
+		const owner = idleInflaters.pop() ?? createInflater();
+		owner._maxPayload = extension._maxPayload;
 		owner.done = done;
-		context.runInAsyncScope(_decompress, owner, data, true, owner.complete);
+		context.runInAsyncScope(_decompress, owner, data, fin, owner.complete);
 	};
 }
 
