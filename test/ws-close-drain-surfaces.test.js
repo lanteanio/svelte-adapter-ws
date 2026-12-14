@@ -58,9 +58,14 @@ async function openDev() {
 	const httpServer = createServer();
 	httpServer.listen(0, '127.0.0.1');
 	await once(httpServer, 'listening');
-	const close = () => new Promise((resolve) => httpServer.close(resolve));
+	let plugin = null;
+	const close = () => {
+		plugin?.closeBundle?.();
+		return new Promise((resolve) => httpServer.close(resolve));
+	};
 	try {
-		await realtime({ allowedOrigins, closeDrainTimeoutMs, handler: '/virtual-ws-handler' }).configureServer({
+		plugin = realtime({ allowedOrigins, closeDrainTimeoutMs, handler: '/virtual-ws-handler' });
+		await plugin.configureServer({
 			httpServer,
 			middlewares: { stack: [], use() {} },
 			config: { root: process.cwd(), logger: { warn() {}, info() {}, error() {} }, server: {} },
