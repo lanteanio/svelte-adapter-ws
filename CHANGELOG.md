@@ -194,11 +194,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Smooth rechecks pending updates and acknowledgements when a state getter
   sends another frame on the same connection. The next frame uses the
   state the recipient actually received.
-- `platform.batch` checks the message array and each entry's topic and
-  event types before publishing. `sendTo` checks its filter even with no
-  peers. `send` throws a `TypeError` for a missing socket or an object
-  without a `send` method, where it returned `2` before. A closed
-  connection still returns `2`.
+- `platform.batch` checks each topic and event before publishing. Array-like
+  input still works with a warning. A missing socket returns `2` (DROPPED),
+  and an invalid `sendTo` filter with no peers returns zero. Each method
+  warns once about an invalid argument.
 - The Vite plugin warns once per build for the same set of unrecognized
   options and keeps their names and values out of the warning.
 - Smooth cell updates and removals now resolve numeric identities in the same

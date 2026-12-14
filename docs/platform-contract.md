@@ -130,16 +130,19 @@ The built server, Vite dev server and `createTestServer` check the same
 arguments before sending.
 
 - Pass an array to `platform.batch(messages)`, even for one message.
-  Each entry needs a string `topic` and a string `event`. A missing entry
+  Array-like input works and warns once, and a missing argument raises a
+  `TypeError`. Each entry needs a string `topic` and a string `event`. A missing entry
   or either field having the wrong type raises a `TypeError` with the
   entry index before any message is published. An empty array returns
   `[]`. Topic character checks and serialization still run per message.
 - Pass a synchronous function to `platform.sendTo(filter, topic, event, data)`.
   The function receives each connection's `userData`. Return `true` for
-  each recipient. A non-function raises a `TypeError` even with no peers.
+  each recipient. A non-function raises a `TypeError`. With no open
+  connections it returns `0` and warns once instead.
 - For `platform.send(ws, topic, event, data)`, use the socket from the
-  `open` or `message` hook. A missing socket or an object without a send
-  method raises a `TypeError`. A closed socket returns `2` (DROPPED).
+  `open` or `message` hook. A closed socket returns `2` (DROPPED). So does
+  a missing socket or an object without a send method, with one warning per
+  worker.
 
 ## Declaring an alternate adapter
 

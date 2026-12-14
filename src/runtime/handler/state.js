@@ -203,31 +203,8 @@ export const counters = {
 
 // - Realtime state -----------------------------------------------------------
 
-// Consecutive sends to one peer can reuse the membership check. Invalidate
-// on removal so a closed receiver is never retained or considered live.
-class LiveConnections extends Set {
-	#lastSender = null;
-
-	hasSender(ws) {
-		if (ws === this.#lastSender && ws !== null) return true;
-		if (!super.has(ws)) return false;
-		this.#lastSender = ws;
-		return true;
-	}
-
-	delete(ws) {
-		if (ws === this.#lastSender) this.#lastSender = null;
-		return super.delete(ws);
-	}
-
-	clear() {
-		this.#lastSender = null;
-		super.clear();
-	}
-}
-
-/** Live connection facades. */
-export const wsConnections = new LiveConnections();
+/** Live connection facades. @type {Set<object>} */
+export const wsConnections = new Set();
 
 /** Facade lookup by raw socket. @type {Map<import('ws').WebSocket, object>} */
 export const wsWrappers = new Map();

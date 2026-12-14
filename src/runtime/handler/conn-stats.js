@@ -4,7 +4,8 @@
 
 import { WS_STATS } from '../utils/ws-symbols.js';
 
-let statsEnabled = false;
+// Exported for the send loops, which skip reading userData while it is off.
+export let statsEnabled = false;
 
 /** @param {boolean} enabled */
 export function setStatsEnabled(enabled) {

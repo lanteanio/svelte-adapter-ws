@@ -1574,6 +1574,11 @@ export interface Platform {
 			onDetach?: (ws: WebSocket<any>, state: unknown) => void;
 		};
 	}): void;
+	/**
+	 * Publish multiple messages, returning per-message delivery results.
+	 * Use an array. Array-like arguments work with a warning. Each entry must
+	 * supply a string topic and event before publishing starts.
+	 */
 	batch(messages: {
 		topic: string;
 		event: string;
@@ -1624,6 +1629,10 @@ export interface Platform {
 		data?: unknown,
 		options?: { timeoutMs?: number }
 	): Promise<Array<{ ok: true; reply: TReply } | { ok: false; error: string }>>;
+	/**
+	 * Send a message to a single WebSocket connection.
+	 * A missing socket returns `2` (DROPPED) and warns once.
+	 */
 	send(ws: WebSocket<any>, topic: string, event: string, data?: unknown, options?: { compress?: boolean; seq?: number | bigint | false | null; epoch?: number | null }): number;
 	/**
 	 * Send a message to a single connection with coalesce-by-key semantics.
@@ -1706,6 +1715,12 @@ export interface Platform {
 			onCommit?: (commit: RelayCoalescedCommit) => void;
 		}
 	): boolean;
+	/**
+	 * Send to every local connection whose userData the filter accepts, and
+	 * return the number of connections the message was sent to.
+	 * If the filter is not callable, an empty server warns and returns zero.
+	 * With connections present, an invalid filter throws a TypeError.
+	 */
 	sendTo(filter: (userData: any) => boolean, topic: string, event: string, data?: unknown, options?: { compress?: boolean }): number;
 	adviseReconnect(options?: { windowMs?: number; afterMs?: number; close?: boolean; filter?: (userData: any) => boolean; compress?: boolean }): number;
 	readonly connections: number;

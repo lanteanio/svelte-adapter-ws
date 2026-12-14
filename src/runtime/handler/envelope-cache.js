@@ -9,7 +9,18 @@ export const ENVELOPE_CACHE_MAX = 4096;
 
 let totalSize = 0;
 let lastOuterSize = 0;
+
+// The previous pair and its event bucket. A worker mostly repeats an event,
+// and often the whole pair, so a repeat costs string comparisons instead of
+// two map lookups. Every change to the maps made outside envelopePrefix drops
+// the pair: the functions below do it, and a size mismatch finds the rest.
+let lastBucket;
+let lastEvent = '';
+let lastTopic = '';
+let lastPrefix = '';
+
 function syncTotalSize() {
+	lastBucket = undefined;
 	totalSize = 0;
 	for (const topics of envelopePrefixCache.values()) totalSize += topics.size;
 	lastOuterSize = envelopePrefixCache.size;
@@ -18,6 +29,7 @@ function syncTotalSize() {
 /** The 60-second maintenance sweep frees half the pairs only at capacity. */
 export function trimEnvelopePrefixCache() {
 	if (envelopePrefixCacheSize() < ENVELOPE_CACHE_MAX) return;
+	lastBucket = undefined;
 	for (const [event, topics] of envelopePrefixCache) {
 		for (const topic of topics.keys()) {
 			topics.delete(topic);
@@ -36,16 +48,31 @@ export function trimEnvelopePrefixCache() {
  * @returns {string} e.g. '{"topic":"chat","event":"created","data":'
  */
 export function envelopePrefix(topic, event) {
-	// Check before key coercion, including when a string equivalent is cached.
-	if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
-	let byTopic = envelopePrefixCache.get(event);
+	let byTopic;
+	if (lastBucket !== undefined && event === lastEvent && envelopePrefixCache.size === lastOuterSize) {
+		if (topic === lastTopic) return lastPrefix;
+		byTopic = lastBucket;
+	} else {
+		byTopic = envelopePrefixCache.get(event);
+	}
 	const hit = byTopic?.get(topic);
-	if (hit !== undefined) return hit;
-	const prefix = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
+	if (hit !== undefined) {
+		lastBucket = byTopic;
+		lastEvent = event;
+		lastTopic = topic;
+		lastPrefix = hit;
+		return hit;
+	}
+	// Only strings are cached, so any other key arrives here. Refuse it before
+	// coercion, including when a string equivalent is cached.
+	if (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');
 	if (envelopePrefixCache.size !== lastOuterSize) syncTotalSize();
 	// Let the periodic sweep make space. Replacing an entry on every
 	// miss turns a scan larger than the cache into all writes and no hits.
-	if (totalSize >= ENVELOPE_CACHE_MAX) return prefix;
+	if (totalSize >= ENVELOPE_CACHE_MAX) return '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
+	// Join once on admission so the hot table retains one flat string per
+	// pair. Building a rope here retains its intermediate strings as well.
+	const prefix = ['{"topic":', esc(topic), ',"event":', esc(event), ',"data":'].join('');
 	if (byTopic === undefined) {
 		byTopic = new Map();
 		envelopePrefixCache.set(event, byTopic);
@@ -61,6 +88,7 @@ export function envelopePrefix(topic, event) {
  */
 export function clearEnvelopePrefixCache() {
 	envelopePrefixCache.clear();
+	lastBucket = undefined;
 	totalSize = 0;
 	lastOuterSize = 0;
 }

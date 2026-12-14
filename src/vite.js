@@ -40,7 +40,7 @@ import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assert
 import { assertStampableSeq, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveReceivedSeq } from './runtime/utils/epoch.js';
 import { CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced } from './runtime/utils/backpressure.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION } from './runtime/utils/caps.js';
-import { assertSendSocket, assertSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
+import { hasSendMethod, checkSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
@@ -1104,7 +1104,7 @@ export default function uws(options = {}) {
 	 */
 	function send(ws, topic, event, data, options) {
 		ws = wsWrappers.get(ws) ?? ws;
-		assertSendSocket(ws);
+		if (!hasSendMethod(ws, wsWrappers)) return 2;
 		// Dev stamps no counter seq anywhere, but an EXPLICIT gap-fill seq is
 		// caller-supplied and rides the envelope here exactly as production
 		// carries it - a resume flow exercised against dev must deliver the
@@ -1129,7 +1129,7 @@ export default function uws(options = {}) {
 	 * @returns {number}
 	 */
 	function sendTo(filter, topic, event, data) {
-		assertSendFilter(filter);
+		if (!checkSendFilter(filter, wsWrappers)) return 0;
 		const operation = deliveryAuthorization.begin();
 		try {
 			const envelope = '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":' + envelopeData(data) + '}';
@@ -1572,7 +1572,7 @@ export default function uws(options = {}) {
 		batch(messages, options) {
 			const operation = deliveryAuthorization.begin();
 			try {
-				const { entries, onCommit } = snapshotBatchEntries(messages, options);
+				const { entries, onCommit } = snapshotBatchEntries(messages, options, undefined, wsWrappers);
 				if (deliveryAuthorization.deciding) {
 					const captured = entries.map(({ topic, event, message, options }) => ({ topic, event, data: message.data, options }));
 					captureDeferredBodies(captured, ({ topic, event, data }) => messageBodyV(topic, event, data));

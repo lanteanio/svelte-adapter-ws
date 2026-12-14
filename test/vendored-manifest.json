@@ -999,7 +999,25 @@
 		"file": "src/runtime/handler/egress-budget.js"
 	},
 	{
-		"file": "src/runtime/handler/envelope-cache.js"
+		"file": "src/runtime/handler/envelope-cache.js",
+		"adaptations": [
+			{
+				"lead": "let lastOuterSize = 0;\nfunction syncTotalSize() {\n",
+				"ours": "let lastOuterSize = 0;\n\n// The previous pair and its event bucket. A worker mostly repeats an event,\n// and often the whole pair, so a repeat costs string comparisons instead of\n// two map lookups. Every change to the maps made outside envelopePrefix drops\n// the pair: the functions below do it, and a size mismatch finds the rest.\nlet lastBucket;\nlet lastEvent = '';\nlet lastTopic = '';\nlet lastPrefix = '';\n\nfunction syncTotalSize() {\n\tlastBucket = undefined;\n"
+			},
+			{
+				"lead": "\tif (envelopePrefixCacheSize() < ENVELOPE_CACHE_MAX) return;\n",
+				"ours": "\tif (envelopePrefixCacheSize() < ENVELOPE_CACHE_MAX) return;\n\tlastBucket = undefined;\n"
+			},
+			{
+				"lead": "\t// Check before key coercion, including when a string equivalent is cached.\n\tif (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');\n\tlet byTopic = envelopePrefixCache.get(event);\n\tconst hit = byTopic?.get(topic);\n\tif (hit !== undefined) return hit;\n",
+				"ours": "\tlet byTopic;\n\tif (lastBucket !== undefined && event === lastEvent && envelopePrefixCache.size === lastOuterSize) {\n\t\tif (topic === lastTopic) return lastPrefix;\n\t\tbyTopic = lastBucket;\n\t} else {\n\t\tbyTopic = envelopePrefixCache.get(event);\n\t}\n\tconst hit = byTopic?.get(topic);\n\tif (hit !== undefined) {\n\t\tlastBucket = byTopic;\n\t\tlastEvent = event;\n\t\tlastTopic = topic;\n\t\tlastPrefix = hit;\n\t\treturn hit;\n\t}\n\t// Only strings are cached, so any other key arrives here. Refuse it before\n\t// coercion, including when a string equivalent is cached.\n\tif (typeof topic !== 'string' || typeof event !== 'string') throw new TypeError('Topic/event names must be strings.');\n"
+			},
+			{
+				"lead": "\tenvelopePrefixCache.clear();\n\ttotalSize = 0;\n",
+				"ours": "\tenvelopePrefixCache.clear();\n\tlastBucket = undefined;\n\ttotalSize = 0;\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/handler/game-ingress.js"
@@ -2610,11 +2628,11 @@
 			},
 			{
 				"lead": "import { snapshotBatchOptions } from './runtime/utils/publish-options.js';",
-				"ours": "import { assertSendSocket, assertSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';"
+				"ours": "import { hasSendMethod, checkSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';"
 			},
 			{
 				"lead": "function send(ws, topic, event, data, options) {",
-				"ours": "function send(ws, topic, event, data, options) {\n\t\tws = wsWrappers.get(ws) ?? ws;\n\t\tassertSendSocket(ws);"
+				"ours": "function send(ws, topic, event, data, options) {\n\t\tws = wsWrappers.get(ws) ?? ws;\n\t\tif (!hasSendMethod(ws, wsWrappers)) return 2;"
 			},
 			{
 				"lead": "if (result !== 2) bumpOutV(ws.getUserData(), payload);",
@@ -2622,11 +2640,11 @@
 			},
 			{
 				"lead": "function sendTo(filter, topic, event, data) {",
-				"ours": "function sendTo(filter, topic, event, data) {\n\t\tassertSendFilter(filter);"
+				"ours": "function sendTo(filter, topic, event, data) {\n\t\tif (!checkSendFilter(filter, wsWrappers)) return 0;"
 			},
 			{
 				"lead": "const onCommit = readCommitHook(options, 'batch');\n\t\t\t\t// Every message's options are snapshotted and its value vetted\n\t\t\t\t// before the first publish, as production's batch does: a bad value\n\t\t\t\t// on message k would otherwise throw from inside publish() with\n\t\t\t\t// 0..k-1 already delivered, and an accessor answering the check\n\t\t\t\t// with one value and the delivery with another would do the same.\n\t\t\t\tconst snapshots = snapshotBatchOptions(messages, 'batch');",
-				"ours": "const { entries, onCommit } = snapshotBatchEntries(messages, options);"
+				"ours": "const { entries, onCommit } = snapshotBatchEntries(messages, options, undefined, wsWrappers);"
 			},
 			{
 				"lead": "\t\t\t\t\tconst captured = messages.map(({ topic, event, data }, i) => ({ topic, event, data, options: snapshots[i] }));",
@@ -5493,12 +5511,16 @@
 		"file": "src/runtime/utils/publish-options.js",
 		"adaptations": [
 			{
-				"lead": "export function snapshotBatchEntries(messages, options, assertAuthority) {\n\tif (!Array.isArray(messages)) {\n\t\tthrow new TypeError('platform.batch requires messages to be an array. Wrap even one message in [{ topic, event, data }].');\n\t}\n\tconst entries = new Array(messages.length);\n\tfor (let i = 0; i < entries.length; i++) {\n",
-				"ours": "export function snapshotBatchSlots(messages, options, assertAuthority) {\n\tif (!Array.isArray(messages)) {\n\t\tthrow new TypeError('platform.batch requires messages to be an array. Wrap even one message in [{ topic, event, data }].');\n\t}\n\tconst length = messages.length;\n\t// Four adjacent slots per message hold the pinned destination, original\n\t// payload owner and options. Validate every name before reading options.\n\t// A sparse array can have a legitimate length that cannot be quadrupled.\n\t// Grow on demand in that case so a hole still names its message index.\n\tconst slots = length <= 0x3fffffff ? new Array(length * 4) : [];\n\tfor (let i = 0, at = 0; i < length; i++, at += 4) {\n"
+				"lead": "export function snapshotBatchEntries(messages, options, assertAuthority, connections = snapshotBatchEntries) {\n",
+				"ours": "export function snapshotBatchSlots(messages, options, assertAuthority, connections = snapshotBatchSlots) {\n"
+			},
+			{
+				"lead": "\tconst entries = new Array(length);\n\tfor (let i = 0; i < entries.length; i++) {\n",
+				"ours": "\t// Four adjacent slots per message hold the pinned destination, original\n\t// payload owner and options. Validate every name before reading options.\n\t// A sparse array can have a legitimate length that cannot be quadrupled.\n\t// Grow on demand in that case so a hole still names its message index.\n\tconst slots = length <= 0x3fffffff ? new Array(length * 4) : [];\n\tfor (let i = 0, at = 0; i < length; i++, at += 4) {\n"
 			},
 			{
 				"lead": "\t\tentries[i] = { topic, event, message, options: undefined };\n\t}\n\tconst onCommit = readCommitHook(options, 'batch');\n\tfor (const entry of entries) entry.options = snapshotOptions(entry.message.options, 'batch', assertAuthority);\n",
-				"ours": "\t\tslots[at] = topic;\n\t\tslots[at + 1] = event;\n\t\tslots[at + 2] = message;\n\t}\n\tconst onCommit = readCommitHook(options, 'batch');\n\tfor (let at = 0; at < slots.length; at += 4) {\n\t\tslots[at + 3] = snapshotOptions(slots[at + 2].options, 'batch', assertAuthority);\n\t}\n\treturn { slots, onCommit };\n}\n\n/** The development and test surfaces consume the same snapshot as records. */\nexport function snapshotBatchEntries(messages, options, assertAuthority) {\n\tconst { slots, onCommit } = snapshotBatchSlots(messages, options, assertAuthority);\n\tconst entries = new Array(slots.length / 4);\n\tfor (let i = 0, at = 0; i < entries.length; i++, at += 4) {\n\t\tentries[i] = { topic: slots[at], event: slots[at + 1], message: slots[at + 2], options: slots[at + 3] };\n\t}\n"
+				"ours": "\t\tslots[at] = topic;\n\t\tslots[at + 1] = event;\n\t\tslots[at + 2] = message;\n\t}\n\tconst onCommit = readCommitHook(options, 'batch');\n\tfor (let at = 0; at < slots.length; at += 4) {\n\t\tslots[at + 3] = snapshotOptions(slots[at + 2].options, 'batch', assertAuthority);\n\t}\n\treturn { slots, onCommit };\n}\n\n/** The development and test surfaces consume the same snapshot as records. */\nexport function snapshotBatchEntries(messages, options, assertAuthority, connections) {\n\tconst { slots, onCommit } = snapshotBatchSlots(messages, options, assertAuthority, connections);\n\tconst entries = new Array(slots.length / 4);\n\tfor (let i = 0, at = 0; i < entries.length; i++, at += 4) {\n\t\tentries[i] = { topic: slots[at], event: slots[at + 1], message: slots[at + 2], options: slots[at + 3] };\n\t}\n"
 			}
 		]
 	},

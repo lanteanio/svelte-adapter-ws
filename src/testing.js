@@ -1,7 +1,7 @@
 import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './runtime/handler/socket-payload.js';
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
 import { createHlc, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveReceivedSeq, stampSeqValue } from './runtime/utils/epoch.js';
-import { assertSendSocket, assertSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
+import { hasSendMethod, checkSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import { activeTraceContext, trace } from './runtime/tracing.js';
 import { installHttpReads } from './runtime/handler/proxy-protocol.js';
@@ -2667,7 +2667,7 @@ export async function createTestServer(input = {}) {
 			}
 		},
 		send(ws, topic, event, data, options) {
-			if (!wsConnections.has(ws)) assertSendSocket(ws);
+			if (!wsConnections.has(ws) && !hasSendMethod(ws, wsConnections)) return 2;
 			// `compress` is accepted for Platform-shape parity and ignored: the
 			// test server configures no compressor. `seq` is NOT ignored - it
 			// goes through the same resolver production uses, because a
@@ -3491,7 +3491,7 @@ export async function createTestServer(input = {}) {
 			return true;
 		},
 		sendTo(filter, topic, event, data, options) {
-			assertSendFilter(filter);
+			if (!checkSendFilter(filter, wsConnections)) return 0;
 			const operation = deliveryAuthorization.begin();
 			try {
 				void options; // Platform-shape parity; the test server configures no compressor.
@@ -3852,7 +3852,7 @@ export async function createTestServer(input = {}) {
 		batch(messages, options) {
 			const operation = deliveryAuthorization.begin();
 			try {
-				const { entries, onCommit } = snapshotBatchEntries(messages, options);
+				const { entries, onCommit } = snapshotBatchEntries(messages, options, undefined, wsConnections);
 				if (deliveryAuthorization.deciding) {
 					const captured = entries.map(({ topic, event, message, options: snap }) => {
 						const options = snap?.seq === false || snap?.seq === null || snap?.epoch != null

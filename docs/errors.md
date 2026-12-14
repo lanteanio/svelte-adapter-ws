@@ -63,6 +63,7 @@ see their error references.
 | [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode) | `cluster.config.invalid-mode` | `[svelte-adapter-ws] Invalid CLUSTER_MODE: '` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-PORT](#adapter-err-cluster-config-port) | `cluster.config.ephemeral-port` | `[svelte-adapter-ws] PORT=0 cannot be combined with CLUSTER_WORKERS (each worker would bind its own kernel-assigned port, so the workers do not share one: ` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport) | `cluster.config.reuseport-unsupported` | `[svelte-adapter-ws] CLUSTER_WORKERS requires Linux (SO_REUSEPORT accept distribution is not available on ` |
+| [ADAPTER-ERR-PLATFORM-ARGUMENT](#adapter-err-platform-argument) | `platform.argument.invalid` | `[svelte-adapter-ws] Invalid platform argument. ` |
 | [ADAPTER-ERR-TLS-FILES](#adapter-err-tls-files) | `tls.config.invalid-files` | `[svelte-adapter-ws] Invalid TLS files: ` |
 | [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy) | `tls.config.invalid-cipher-policy` | `[svelte-adapter-ws] Invalid TLS cipher policy: ` |
 | [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read) | `tls.primary.boot-read-failed` | `[svelte-adapter-ws/runtime.tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` |
@@ -183,6 +184,7 @@ the stable ID tag on the line):
 - `[svelte-adapter-ws] Invalid CLUSTER_MODE: '` - [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode)
 - `[svelte-adapter-ws] PORT=0 cannot be combined with CLUSTER_WORKERS (each worker would bind its own kernel-assigned port, so the workers do not share one: ` - [ADAPTER-ERR-CLUSTER-CONFIG-PORT](#adapter-err-cluster-config-port)
 - `[svelte-adapter-ws] CLUSTER_WORKERS requires Linux (SO_REUSEPORT accept distribution is not available on ` - [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport)
+- `[svelte-adapter-ws] Invalid platform argument. ` - [ADAPTER-ERR-PLATFORM-ARGUMENT](#adapter-err-platform-argument)
 - `[svelte-adapter-ws] Invalid TLS files: ` - [ADAPTER-ERR-TLS-FILES](#adapter-err-tls-files)
 - `[svelte-adapter-ws] Invalid TLS cipher policy: ` - [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy)
 - `[svelte-adapter-ws/runtime.tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` - [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read)
@@ -866,6 +868,19 @@ using the shared log prefix.
 - **Operator shortlink:** `https://svti.me/cluster-mode`
 - **Runtime help:** `docs/errors.md#adapter-err-cluster-config-reuseport`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
+
+<a id="adapter-err-platform-argument"></a>
+## `ADAPTER-ERR-PLATFORM-ARGUMENT`
+
+- **Code/event:** `platform.argument.invalid`
+- **Message prefix:** `[svelte-adapter-ws] Invalid platform argument. `
+- **Cause:** A send or batch call received an unsupported argument.
+- **Consequence:** A missing socket drops the message. An empty recipient set returns zero. Array-like input publishes its indexed entries.
+- **Automatic recovery:** Each method warns once. Later calls with valid arguments work normally.
+- **Next action:** Check the socket lookup, pass a synchronous filter to sendTo and supply an array of messages to batch.
+- **Operator shortlink:** `https://svti.me/adapter-platform`
+- **Runtime help:** `docs/errors.md#adapter-err-platform-argument`
+- **Runtime sources:** [src/runtime/utils/publish-options.js](../src/runtime/utils/publish-options.js)
 
 <a id="adapter-err-tls-files"></a>
 ## `ADAPTER-ERR-TLS-FILES`

@@ -7,7 +7,7 @@
 
 // Substituted by the adapter's build step; free identifiers until then.
 /* global WS_OPTIONS */
-import { assertSendSocket, assertSendFilter, snapshotBatchSlots } from '../utils/publish-options.js';
+import { hasSendMethod, checkSendFilter, snapshotBatchSlots } from '../utils/publish-options.js';
 import {
 	WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM,
 	WS_SYNC_TOPIC_EPOCH, WS_TOPIC_IDS, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SESSION_ID, WS_SUBSCRIPTIONS,
@@ -25,7 +25,7 @@ import {
 } from '../utils/subscribe-policy.js';
 import { isValidWireTopic, createTopicHelperCache } from '../utils/topic.js';
 import {
-	completeEnvelope, completeSerializedEnvelope, finishGameEnvelope, envelopeData, createHlc, stampSeqValue,
+	completeSerializedEnvelope, finishGameEnvelope, envelopeData, createHlc, stampSeqValue,
 	resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits,
 	resolveSendSeq, resolveReceivedSeq, assertStampableSeq, prepareBatchPublications, captureDeferredBodies, deferredBodies,
 	overrideTopicEpoch, topicEpochValue, mintTopicEpoch
@@ -125,7 +125,7 @@ import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameCompact, prepare
 import { publishShared } from './ws-facade.js';
 import { allSockets, numSubscribers, socketHolds, subscribersOf, topicRegistryVersion } from './topic-registry.js';
 import { WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS, wsDebug } from './config.js';
-import { bumpOut } from './conn-stats.js';
+import { bumpOut, statsEnabled } from './conn-stats.js';
 import { isWarmupRequest } from './warmup-registry.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 
@@ -1145,29 +1145,50 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
  * @returns {number} 0 | 1 | 2
  */
 function send(facade, topic, event, data, options) {
-	if (!wsConnections.hasSender(facade)) assertSendSocket(facade);
-	// Resolved BEFORE the try below, so an invalid spelling throws to the
-	// caller regardless of socket state rather than being collapsed into the
-	// DROPPED sentinel by the catch.
-	const seq = resolveSendSeq(options != null ? options.seq : undefined);
-	const epochOption = resolveSendEpoch(options?.epoch);
-	const epoch = seq === null ? null : epochOption ?? readPublishEpoch(platform, topic, topicEpochValue);
-	const payload = completeEnvelope(envelopePrefix(topic, event), data, seq, null, epoch);
-	assert(payload.length > 0, 'envelope.send-empty', null);
-	const compress = WS_COMPRESSION_ON && (!options || options.compress !== false);
+	// The write itself proves that a receiver can send, so the receiver is
+	// looked up only where the write cannot answer: an absent socket, and an
+	// armed policy, which may hold the frame instead of writing it. A receiver
+	// without a send method fails one of the blocks below and is told apart
+	// there.
+	if ((facade == null || deliveryAuthorizationArmed) && !isSendReceiver(facade)) return 2;
+	let payload;
+	let compress = WS_COMPRESSION_ON;
+	try {
+		// An invalid spelling throws to the caller regardless of socket state
+		// rather than being collapsed into the DROPPED sentinel.
+		let seq = null;
+		let epochOption = null;
+		if (options != null) {
+			seq = resolveSendSeq(options.seq);
+			epochOption = resolveSendEpoch(options.epoch);
+		}
+		const epoch = seq === null ? null : epochOption ?? readPublishEpoch(platform, topic, topicEpochValue);
+		const body = envelopePrefix(topic, event) + envelopeData(data);
+		payload = seq === null ? body + '}' : completeSerializedEnvelope(body, seq, null, epoch);
+		assert(payload.length > 0, 'envelope.send-empty', null);
+		if (compress && options) compress = options.compress !== false;
+	} catch (error) {
+		if (!isSendReceiver(facade)) return 2;
+		throw error;
+	}
 	try {
 		const result = deliveryAuthorizationArmed
 			? deliveryAuthorization.send(facade, payload, false, compress)
 			: /** @type {any} */ (facade).send(payload, false, compress);
-		if (result !== 2) bumpOut(/** @type {any} */ (facade).getUserData?.(), payload);
+		if (statsEnabled && result !== 2) bumpOut(/** @type {any} */ (facade).getUserData?.(), payload);
 		return result;
 	} catch {
 		// The documented tri-state collapse: a freed handle reports DROPPED so
 		// callers can pattern-match without distinguishing closed from
 		// backpressure-dropped.
-		counters.closedWsAborts++;
+		if (isSendReceiver(facade)) counters.closedWsAborts++;
 		return 2;
 	}
+}
+
+/** Whether `send` accepts this receiver. Warns once when it does not. */
+function isSendReceiver(facade) {
+	return wsConnections.has(facade) || hasSendMethod(facade, wsConnections);
 }
 
 /**
@@ -1752,7 +1773,7 @@ export const platform = {
 	 * @returns {boolean[]}
 	 */
 	batch(messages, options) {
-		const { slots, onCommit } = snapshotBatchSlots(messages, options, assertClusterSequenceAuthority);
+		const { slots, onCommit } = snapshotBatchSlots(messages, options, assertClusterSequenceAuthority, wsConnections);
 		if (deliveryAuthorization.deciding) {
 			const captured = new Array(slots.length / 4);
 			for (let i = 0, at = 0; i < captured.length; i++, at += 4) {
@@ -2445,7 +2466,7 @@ export const platform = {
 	 * @returns {number}
 	 */
 	sendTo(filter, topic, event, data, options) {
-		assertSendFilter(filter);
+		if (!checkSendFilter(filter, wsConnections)) return 0;
 		const envelope = envelopePrefix(topic, event) + envelopeData(data) + '}';
 		const operation = deliveryAuthorization.begin();
 		try {
@@ -2483,9 +2504,12 @@ export const platform = {
 			const cache = deliveryAuthorization.cache();
 			for (const facade of targets) {
 				let result;
-				try { result = deliveryAuthorization.send(facade, envelope, false, compress, null, cache); }
-				catch { counters.closedWsAborts++; continue; }
-				if (result !== 2) bumpOut(/** @type {any} */ (facade).getUserData(), envelope);
+				try {
+					result = deliveryAuthorizationArmed
+						? deliveryAuthorization.send(facade, envelope, false, compress, null, cache)
+						: /** @type {any} */ (facade).send(envelope, false, compress);
+				} catch { counters.closedWsAborts++; continue; }
+				if (statsEnabled && result !== 2) bumpOut(/** @type {any} */ (facade).getUserData(), envelope);
 				count++;
 			}
 			// One egress charge for the delivered set. This lane never feeds the
