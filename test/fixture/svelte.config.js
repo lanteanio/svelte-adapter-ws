@@ -1,5 +1,5 @@
 import adapter from 'svelte-adapter-ws';
-import { FIXTURE_VARIANTS } from './variants.js';
+import { FIXTURE_VARIANTS, fixtureKitOutDir } from './variants.js';
 
 // Which build-time adapter configuration to produce. Unset means the default
 // variant, so a plain `vite build` here keeps behaving exactly as before.
@@ -24,14 +24,21 @@ const isConsolidated = variant.configStyle === 'consolidated';
 
 export default {
 	kit: isConsolidated ? {} : {
+		outDir: fixtureKitOutDir(name),
+		paths: { base: variant.base ?? '' },
+		alias: variant.kitAlias,
 		adapter: adapter({
 			out: variant.out,
-			bodyLimits: variant.bodyLimits,
 			healthCheckPath: variant.healthCheckPath,
 			readinessCheckPath: variant.readinessCheckPath,
+			envPrefix: variant.envPrefix,
 			tracing: variant.tracing,
+			precompress: variant.precompress,
 			staticDotfiles: variant.staticDotfiles,
 			staticLastModified: variant.staticLastModified,
+			staticHeaders: variant.staticHeaders,
+			bodyLimits: variant.bodyLimits,
+			warmup: variant.warmup,
 			websocket: variant.handler
 				? { ...variant.websocket, handler: variant.handler }
 				: variant.websocket

@@ -3414,17 +3414,7 @@
 		"file": "test/fixture/static/test.txt"
 	},
 	{
-		"file": "test/fixture/svelte.config.js",
-		"adaptations": [
-			{
-				"lead": "\tkit: isConsolidated ? {} : {\n\t\tadapter: adapter({\n\t\t\tout: variant.out,\n\t\t\ttracing: variant.tracing,\n\t\t\tstaticDotfiles: variant.staticDotfiles,\n\t\t\tstaticLastModified: variant.staticLastModified,\n\t\t\twebsocket: variant.handler\n",
-				"ours": "\tkit: isConsolidated ? {} : {\n\t\tadapter: adapter({\n\t\t\tout: variant.out,\n\t\t\thealthCheckPath: variant.healthCheckPath,\n\t\t\treadinessCheckPath: variant.readinessCheckPath,\n\t\t\ttracing: variant.tracing,\n\t\t\tstaticDotfiles: variant.staticDotfiles,\n\t\t\tstaticLastModified: variant.staticLastModified,\n\t\t\twebsocket: variant.handler\n"
-			},
-			{
-				"lead": "\t\t\tout: variant.out,\n\t\t\thealthCheckPath: variant.healthCheckPath,\n",
-				"ours": "\t\t\tout: variant.out,\n\t\t\tbodyLimits: variant.bodyLimits,\n\t\t\thealthCheckPath: variant.healthCheckPath,\n"
-			}
-		]
+		"file": "test/fixture/svelte.config.js"
 	},
 	{
 		"file": "test/fixture/variants.js",
@@ -3476,6 +3466,10 @@
 			{
 				"lead": "\tenvprefix: {",
 				"ours": "\topenmessageattestation: { out: 'build-open-message-attestation', handler: './src/hooks.ws.open-message-attestation.js', websocket: { allowedOrigins: '*' } },\n\tenvprefix: {"
+			},
+			{
+				"lead": "/**\n * Output directory for a variant, relative to the fixture root.",
+				"ours": "// Isolate each test build's Kit internals. Ordinary dev and manual builds\n// still use Kit's conventional generated directory.\nexport function fixtureKitOutDir(name) {\n\treturn process.env.FIXTURE_TEST_BUILD === '1' ? `.svelte-kit-fixture/${name}` : '.svelte-kit';\n}\n\n/**\n * Output directory for a variant, relative to the fixture root."
 			}
 		]
 	},
@@ -3483,8 +3477,8 @@
 		"file": "test/fixture/vite.config.js",
 		"adaptations": [
 			{
-				"lead": "\tplugins: [sveltekit(directConfig), uws()]",
-				"ours": "\tplugins: [\n\t\tsveltekit(directConfig),\n\t\tuws(),\n\t\tname === 'envprefix' && {\n\t\t\tname: 'fixture-origin-dependencies',\n\t\t\tenforce: 'post',\n\t\t\tconfigEnvironment(_name, config, { command }) {\n\t\t\t\tif (command !== 'serve') return;\n\t\t\t\t// Kit adds explicit optimizer entries even with discovery disabled.\n\t\t\t\t// This fixture only exercises HTTP auth and WebSocket upgrades.\n\t\t\t\tconst optimizeDeps = config.optimizeDeps ??= {};\n\t\t\t\toptimizeDeps.noDiscovery = true;\n\t\t\t\toptimizeDeps.include = [];\n\t\t\t}\n\t\t}\n\t]"
+				"lead": "\tplugins: [sveltekit(directConfig), ...(variant.vitePlugin === false ? [] : [uws()])]",
+				"ours": "\tplugins: [\n\t\tsveltekit(directConfig),\n\t\t...(variant.vitePlugin === false ? [] : [uws()]),\n\t\tname === 'envprefix' && {\n\t\t\tname: 'fixture-origin-dependencies',\n\t\t\tenforce: 'post',\n\t\t\tconfigEnvironment(_name, config, { command }) {\n\t\t\t\tif (command !== 'serve') return;\n\t\t\t\t// Kit adds explicit optimizer entries even with discovery disabled.\n\t\t\t\t// This fixture only exercises HTTP auth and WebSocket upgrades.\n\t\t\t\tconst optimizeDeps = config.optimizeDeps ??= {};\n\t\t\t\toptimizeDeps.noDiscovery = true;\n\t\t\t\toptimizeDeps.include = [];\n\t\t\t}\n\t\t}\n\t]"
 			}
 		]
 	},
@@ -3553,7 +3547,13 @@
 		"file": "test/helpers/coalesced-reentrant-child.mjs"
 	},
 	{
-		"file": "test/helpers/fixture-build.js"
+		"file": "test/helpers/fixture-build.js",
+		"adaptations": [
+			{
+				"lead": "const viteCli = join(fixtureDir, 'node_modules', 'vite', 'bin', 'vite.js');",
+				"ours": "const fixtureViteCli = join(fixtureDir, 'node_modules', 'vite', 'bin', 'vite.js');\nconst viteCli = existsSync(fixtureViteCli) ? fixtureViteCli : join(repoRoot, 'node_modules', 'vite', 'bin', 'vite.js');"
+			}
+		]
 	},
 	{
 		"file": "test/helpers/global-setup.js"
@@ -6540,5 +6540,8 @@
 	},
 	{
 		"file": "test/pressure-sampled-at.test.js"
+	},
+	{
+		"file": "test/helpers/fixture-prebuild-worker.js"
 	}
 ]

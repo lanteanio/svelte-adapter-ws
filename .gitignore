@@ -5,6 +5,9 @@ build-*/
 big.bin
 big.txt
 .svelte-kit
+test/fixture/.build-lock
+test/fixture/.build-lock-*
+test/fixture/.svelte-kit-fixture/
 package-lock.json
 !/package-lock.json
 !/test/fixture/package-lock.json

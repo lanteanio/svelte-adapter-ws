@@ -233,7 +233,11 @@
 		"test/host-header-real.test.js": "a880b556",
 		"test/vite-origin-parity.test.js": "9ce89180",
 		"test/helpers/vite-env-prefix-runner.js": "a880b556",
-		"test/fixture/vite.config.js": "a880b556",
+		"test/fixture/vite.config.js": "8a73e651",
+		"test/fixture/svelte.config.js": "8a73e651",
+		"test/helpers/global-setup.js": "8a73e651",
+		"test/helpers/fixture-build.js": "8a73e651",
+		"test/helpers/fixture-prebuild-worker.js": "8a73e651",
 		"src/plugins/_shared/value-kind.js": "7d77f790",
 		"src/plugins/_shared/options.js": "d3b896cb",
 		"src/plugins/cursor/render/index.js": "7d77f790",
@@ -655,18 +659,6 @@
 			"rev": "8d26c40e",
 			"ranges": [
 				[131, 210, 227, 251]
-			]
-		},
-		"test/fixture/svelte.config.js": {
-			"rev": "24b47d5e",
-			"ranges": [
-				[31, 31, 38, 39]
-			]
-		},
-		"test/fixture/vite.config.js": {
-			"rev": "24b47d5e",
-			"ranges": [
-				[25, 25, 26, 27]
 			]
 		},
 		"test/fixture/variants.js": {
