@@ -9,7 +9,12 @@ import { readResponseBytes } from './response-body.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from '../utils/response-headers.js';
 import { HANDSHAKE_OWNED_HEADER_NAMES, isUpgradeResponse } from '../utils/upgrade-headers.js';
 
-const { _connectionListener } = createRequire(import.meta.url)('_http_server');
+let _connectionListener = null;
+try {
+	({ _connectionListener } = createRequire(import.meta.url)('_http_server'));
+} catch {
+	// Node internal absent on an alternate runtime; refused handshakes close instead of returning to HTTP.
+}
 const PARSER_READY = Symbol.for('svelte-adapter-ws.httpParserReady');
 const refusals = new WeakMap();
 const handshakeOwned = new Set(HANDSHAKE_OWNED_HEADER_NAMES);
@@ -139,7 +144,7 @@ export function finishUpgradeRefusal(socket, response, closeConnection) {
 	const state = refusals.get(socket);
 	refusals.delete(socket);
 	if (socket.destroyed) return;
-	if (closeConnection || !state || !socket.server) {
+	if (closeConnection || !state || !socket.server || typeof _connectionListener !== 'function') {
 		try { socket.end(response, () => socket.destroy()); } catch { socket.destroy(); }
 		return;
 	}
