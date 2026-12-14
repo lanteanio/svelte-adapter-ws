@@ -14,7 +14,7 @@ import {
 	beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe,
 	settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, releaseDerivedSubscriptions,
-	addLogicalSubscription, removeLogicalSubscription, isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate
+	addLogicalSubscription, confirmServerGrant, recheckWireSubscriptions, removeLogicalSubscription, isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate
 } from '../utils/ws-symbols.js';
 import {
 	MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION,
@@ -149,6 +149,11 @@ function hasUserSubscribeHook() {
 	return isAuthorizationHook(wsModule.subscribe) || isAuthorizationHook(wsModule.subscribeBatch);
 }
 
+/** @param {any} facade @param {string} topic @param {number | string | null} ref @param {string} reason */
+function sendSubscribeDenied(facade, topic, ref, reason) {
+	if (ref === null) return;
+	sendControl(facade, JSON.stringify({ type: 'subscribe-denied', topic: typeof topic === 'string' ? topic : '', ref, reason }));
+}
 /**
  * Run the user's single-topic `subscribe` hook without consulting prefix gates
  * or `subscribeBatch` (used by both `runUserSubscribeGate` and batch fallback).
@@ -2769,7 +2774,10 @@ export const platform = {
 			return null;
 		}
 		const held = subs.has(topic);
-		if (held && !membershipUnconfirmed(ud, topic)) return null;
+		if (held && !membershipUnconfirmed(ud, topic)) {
+			confirmServerGrant(subs, topic);
+			return null;
+		}
 		if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return 'RATE_LIMITED';
 		if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
 		// Track the in-flight subscribe so a revocation landing during the
@@ -2866,8 +2874,16 @@ export const platform = {
 		if (mode !== 'legacy' && mode !== 'strict') {
 			throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
 		}
+		const first = !subscribeAuth.enabled;
 		subscribeAuth.enabled = true;
 		if (mode === 'strict') subscribeAuth.strict = true;
+		if (first) {
+			for (const facade of wsConnections) {
+				recheckWireSubscriptions(facade, !subscribeAuth.strict && hasUserSubscribeHook(),
+					(socket, topic) => platform.unsubscribe(socket, topic),
+					(topic, ref) => sendSubscribeDenied(facade, topic, ref, 'FORBIDDEN'));
+			}
+		}
 		return subscribeAuth.strict ? 'strict' : 'legacy';
 	},
 
@@ -3576,4 +3592,4 @@ export function relayPublishCoalesced(topic, event, key, json) {
 	}
 }
 
-export { hasUserSubscribeHook, runSubscribeHook, runUserSubscribeGate, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS };
+export { hasUserSubscribeHook, sendSubscribeDenied, runSubscribeHook, runUserSubscribeGate, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS };

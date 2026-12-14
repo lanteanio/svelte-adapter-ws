@@ -93,10 +93,12 @@ async function boot() {
 	const dir = pathToFileURL(payload.dir).href;
 	const state = await import(`${dir}/handler/state.js`);
 	const caps = await import(`${dir}/utils/caps.js`);
+	const { platform } = await import(`${dir}/handler/platform.js`);
 	return {
 		rt,
 		state,
 		caps,
+		platform,
 		close: async () => {
 			await rt.close();
 			payload.cleanup();
@@ -161,11 +163,24 @@ async function parked(client) {
 	}, 5000);
 }
 
-/** The subscription set of the one connection the runtime holds. */
-function subscriptionsOf(b) {
+/** The facade of the one connection the runtime holds. */
+function facadeOf(b) {
 	const facades = [...b.state.wsWrappers.values()];
 	expect(facades.length, 'one live connection').toBe(1);
-	return facades[0].getUserData()[Symbol.for('adapter-uws.ws.subscriptions')];
+	return facades[0];
+}
+
+/** The subscription set of the one connection the runtime holds. */
+function subscriptionsOf(b) {
+	return facadeOf(b).getUserData()[Symbol.for('adapter-uws.ws.subscriptions')];
+}
+
+/** Grant every held topic from the server, so arming the gate keeps it. */
+async function grantHeld(b) {
+	const facade = facadeOf(b);
+	for (const topic of [...subscriptionsOf(b)]) {
+		expect(await b.platform.subscribe(facade, topic)).toBeNull();
+	}
 }
 
 /**
@@ -211,9 +226,11 @@ describe('single lane: a full socket whose gate was armed mid-hook hears RATE_LI
 			expect(await parked(client), 'the subscribe reached its parked hook').toBe(true);
 
 			// While it is parked the connection fills to the cap over the wire,
-			// then the app arms the gate. Both are ordinary traffic the runtime
-			// accepts during another subscribe's await.
+			// the server grants those topics, then the app arms the gate. All of
+			// it is ordinary traffic the runtime accepts during another
+			// subscribe's await.
 			await fillTo(client, b, max);
+			await grantHeld(b);
 			client.send({ type: 'arm', mode: 'strict', nonce: 'a' });
 			await client.next((f) => f.json?.event === 'armed');
 
@@ -342,6 +359,7 @@ describe('batch lane: a gate armed during the hook await keeps the resume hook f
 			// proves the resume hook ran for this frame at all.
 			client.send({ type: 'subscribe', topic: held, ref: 1 });
 			expect((await client.next((f) => f.json?.ref === 1)).json.type).toBe('subscribed');
+			await grantHeld(b);
 			const before = (await seenByResume(client, 'before')).length;
 
 			client.send({ type: 'park-subscribe', topic: fresh, nonce: 'p' });

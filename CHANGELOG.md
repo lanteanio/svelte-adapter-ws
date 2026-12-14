@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is sent as the answer with its status, headers and body. It used to open the
   connection without any user data. A returned `Error` answers 500 as a thrown
   one does. Production, `vite dev` and `createTestServer` agree.
+- Arming client subscription authorization during startup now rechecks
+  subscriptions accepted while initialization was pending. Clients receive
+  the usual denial for a refused request with a reference. Server grants stay
+  in place.
 - Forwarded ports with leading zeros are read as decimal. List allowed
   origins in browser form, with a lowercase scheme and host, no default
   port and no trailing slash. The Vite authentication endpoint checks

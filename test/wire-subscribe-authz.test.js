@@ -1,0 +1,290 @@
+// Tests for wire-subscribe authorization (`authorizeWireSubscribe`).
+//
+// With the policy on, a CLIENT-initiated subscribe / subscribe-batch wire frame
+// is honored only for a topic the server already authorized for that connection
+// via platform.subscribe - unless the app exports its own subscribe hook, which
+// then decides. This closes the raw-wire bypass where a client subscribes to a
+// topic it was never granted (a private room, another tenant's channel) and
+// receives its fan-out, because the server-side guard ran only on the
+// server-initiated subscribe, not the client's wire frame.
+
+import { describe, it, expect, afterEach } from 'vitest';
+
+const describeUWS = describe;
+
+let server;
+
+async function connectClient(url) {
+	const { WebSocket } = await import('ws');
+	const ws = new WebSocket(url);
+	const frames = [];
+	ws.on('message', (data) => { frames.push(JSON.parse(data.toString())); });
+	await new Promise((resolve, reject) => {
+		ws.on('open', resolve);
+		ws.on('error', reject);
+	});
+	return { ws, frames };
+}
+
+/** Send a subscribe frame with a ref and wait for its subscribed / subscribe-denied ack. */
+async function subscribeAndAwait(ws, frames, topic, ref) {
+	ws.send(JSON.stringify({ type: 'subscribe', topic, ref }));
+	return waitForAck(frames, ref);
+}
+
+function waitForAck(frames, ref) {
+	return new Promise((resolve) => {
+		const started = Date.now();
+		const poll = () => {
+			const ack = frames.find((f) => (f.type === 'subscribed' || f.type === 'subscribe-denied') && f.ref === ref);
+			if (ack) return resolve(ack);
+			if (Date.now() - started > 2000) return resolve(null);
+			setTimeout(poll, 5);
+		};
+		poll();
+	});
+}
+
+describeUWS('wire-subscribe authorization', () => {
+	afterEach(async () => {
+		await server?.close();
+		server = null;
+	});
+
+	it('denies a raw client subscribe to a topic the server never authorized (no app hook)', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		server = await createTestServer({ authorizeWireSubscribe: true, handler: {} });
+		const { ws, frames } = await connectClient(server.wsUrl);
+
+		const ack = await subscribeAndAwait(ws, frames, 'private:room-42', 1);
+		expect(ack).toMatchObject({ type: 'subscribe-denied', topic: 'private:room-42', reason: 'FORBIDDEN' });
+		expect(server.platform.subscribers('private:room-42')).toBe(0);
+
+		ws.close();
+	});
+
+	it('allows a raw client subscribe to a topic the server already authorized via platform.subscribe', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let capturedWs = null;
+		server = await createTestServer({ authorizeWireSubscribe: true, handler: { open(ws) { capturedWs = ws; } } });
+		const { ws, frames } = await connectClient(server.wsUrl);
+		await new Promise(r => setTimeout(r, 30));
+
+		// Server authorizes the subscription (the RPC path's platform.subscribe).
+		expect(await server.platform.subscribe(capturedWs, 'game:7')).toBeNull();
+
+		// The client's follow-on wire frame for that same topic is honored.
+		const ack = await subscribeAndAwait(ws, frames, 'game:7', 2);
+		expect(ack).toMatchObject({ type: 'subscribed', topic: 'game:7' });
+
+		ws.close();
+	});
+
+	it('defers to an app subscribe hook when one is exported (hook decides, gate does not hard-deny)', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		server = await createTestServer({
+			authorizeWireSubscribe: true,
+			handler: {
+				subscribe(_ws, topic) { return topic.startsWith('ok:') ? undefined : 'FORBIDDEN'; }
+			}
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+
+		// Hook allows this one even though the server never platform.subscribe'd it.
+		const okAck = await subscribeAndAwait(ws, frames, 'ok:public', 1);
+		expect(okAck).toMatchObject({ type: 'subscribed', topic: 'ok:public' });
+
+		// Hook denies this one.
+		const noAck = await subscribeAndAwait(ws, frames, 'no:secret', 2);
+		expect(noAck).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+
+		ws.close();
+	});
+
+	it("strict mode requires both the server grant and the app hook's allow", async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let capturedWs = null;
+		let denyNo = false;
+		server = await createTestServer({
+			authorizeWireSubscribe: 'strict',
+			handler: {
+				open(ws) { capturedWs = ws; },
+				subscribe(_ws, topic) { return topic.startsWith('no:') && denyNo ? 'FORBIDDEN' : undefined; }
+			}
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+		await new Promise(r => setTimeout(r, 30));
+
+		// The hook alone cannot admit a tenant/room topic the server never granted.
+		expect(await subscribeAndAwait(ws, frames, 'ok:ungranted', 31))
+			.toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+
+		// A grant plus hook allow succeeds.
+		expect(await server.platform.subscribe(capturedWs, 'ok:granted')).toBeNull();
+		expect(await subscribeAndAwait(ws, frames, 'ok:granted', 32))
+			.toMatchObject({ type: 'subscribed', topic: 'ok:granted' });
+
+		// A grant cannot override an app-level denial either.
+		expect(await server.platform.subscribe(capturedWs, 'no:granted')).toBeNull();
+		denyNo = true;
+		expect(await subscribeAndAwait(ws, frames, 'no:granted', 33))
+			.toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+
+		ws.close();
+	});
+
+	it('off by default: a client may subscribe to any valid topic (standalone adapter contract)', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		server = await createTestServer({ handler: {} });
+		const { ws, frames } = await connectClient(server.wsUrl);
+
+		const ack = await subscribeAndAwait(ws, frames, 'anything:goes', 1);
+		expect(ack).toMatchObject({ type: 'subscribed', topic: 'anything:goes' });
+
+		ws.close();
+	});
+
+	it('platform.authorizeWireSubscribe() arms the policy at runtime', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		server = await createTestServer({ handler: {} });
+		const { ws, frames } = await connectClient(server.wsUrl);
+
+		// Before arming: allowed.
+		expect(await subscribeAndAwait(ws, frames, 'free:1', 1)).toMatchObject({ type: 'subscribed' });
+
+		// Arm it (what svelte-realtime does at init).
+		expect(server.platform.authorizeWireSubscribe()).toBe('legacy');
+
+		expect(server.platform.subscribers('free:1')).toBe(0);
+		await expect.poll(() => frames.find(f => f.type === 'subscribe-denied' && f.ref === 1)).toMatchObject({ topic: 'free:1', reason: 'FORBIDDEN' });
+
+		// After arming: a never-authorized topic is denied.
+		expect(await subscribeAndAwait(ws, frames, 'free:2', 2)).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+
+		ws.close();
+	});
+
+	it('retains explicit grants and subscriptions approved by an application hook', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let socket;
+		server = await createTestServer({ handler: { open(ws) { socket = ws; }, subscribe() {} } });
+		const { ws, frames } = await connectClient(server.wsUrl);
+		expect(await subscribeAndAwait(ws, frames, 'granted', 21)).toMatchObject({ type: 'subscribed' });
+		expect(await subscribeAndAwait(ws, frames, 'approved', 22)).toMatchObject({ type: 'subscribed' });
+		await server.platform.subscribe(socket, 'granted');
+		server.platform.authorizeWireSubscribe();
+		expect(server.platform.subscribers('granted')).toBe(1);
+		expect(server.platform.subscribers('approved')).toBe(1);
+		ws.close();
+	});
+
+	it('preserves a later explicit grant across strict arming', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let socket;
+		server = await createTestServer({ handler: { open(ws) { socket = ws; } } });
+		const { ws, frames } = await connectClient(server.wsUrl);
+		expect(await subscribeAndAwait(ws, frames, 'granted', 23)).toMatchObject({ type: 'subscribed' });
+		await server.platform.subscribe(socket, 'granted');
+		server.platform.authorizeWireSubscribe('strict');
+		expect(server.platform.subscribers('granted')).toBe(1);
+		ws.close();
+	});
+
+	it('strict runtime arming is latched and cannot be downgraded by a legacy caller', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		server = await createTestServer({ handler: {} });
+
+		expect(server.platform.authorizeWireSubscribe('strict')).toBe('strict');
+		expect(server.platform.authorizeWireSubscribe()).toBe('strict');
+		expect(() => server.platform.authorizeWireSubscribe('loose')).toThrow(/legacy.*strict/);
+	});
+
+	it('honors revocation while a held observer hook is parked across strict arming', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let capturedWs = null;
+		let observing = false;
+		let hookStarted;
+		let releaseHook;
+		const started = new Promise((resolve) => { hookStarted = resolve; });
+		const parked = new Promise((resolve) => { releaseHook = resolve; });
+		server = await createTestServer({
+			handler: {
+				open(ws) { capturedWs = ws; },
+				async subscribe() { if (observing) { hookStarted(); await parked; } }
+			}
+		});
+		const { ws } = await connectClient(server.wsUrl);
+		await new Promise(r => setTimeout(r, 30));
+
+		expect(await server.platform.subscribe(capturedWs, 'tenant:victim')).toBeNull();
+		observing = true;
+		const checking = server.platform.checkSubscribe(capturedWs, 'tenant:victim', { requireGrant: true });
+		await started;
+		expect(server.platform.authorizeWireSubscribe('strict')).toBe('strict');
+		expect(server.platform.unsubscribe(capturedWs, 'tenant:victim')).toBe(true);
+		releaseHook();
+		expect(await checking).toBe('FORBIDDEN');
+
+		ws.close();
+	});
+
+	it('strict arming tightens a subscribe batch already parked in an app hook', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let hookStarted;
+		let releaseHook;
+		const started = new Promise((resolve) => { hookStarted = resolve; });
+		const parked = new Promise((resolve) => { releaseHook = resolve; });
+		server = await createTestServer({
+			handler: {
+				async subscribeBatch(_ws, topics) {
+					hookStarted();
+					await parked;
+					return Object.fromEntries(topics.map((topic) => [topic, null]));
+				}
+			}
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+
+		ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['tenant:victim'], ref: 34 }));
+		await started;
+		expect(server.platform.authorizeWireSubscribe('strict')).toBe('strict');
+		releaseHook();
+		expect(await waitForAckTopic(frames, 34, 'tenant:victim'))
+			.toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+
+		ws.close();
+	});
+
+	it('subscribe-batch: denies un-authorized topics, honors server-authorized ones, in one frame', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let capturedWs = null;
+		server = await createTestServer({ authorizeWireSubscribe: true, handler: { open(ws) { capturedWs = ws; } } });
+		const { ws, frames } = await connectClient(server.wsUrl);
+		await new Promise(r => setTimeout(r, 30));
+
+		expect(await server.platform.subscribe(capturedWs, 'allowed:a')).toBeNull();
+
+		ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['allowed:a', 'denied:b'], ref: 9 }));
+		const [a, b] = await Promise.all([
+			waitForAckTopic(frames, 9, 'allowed:a'),
+			waitForAckTopic(frames, 9, 'denied:b')
+		]);
+		expect(a).toMatchObject({ type: 'subscribed', topic: 'allowed:a' });
+		expect(b).toMatchObject({ type: 'subscribe-denied', topic: 'denied:b', reason: 'FORBIDDEN' });
+
+		ws.close();
+	});
+});
+
+function waitForAckTopic(frames, ref, topic) {
+	return new Promise((resolve) => {
+		const started = Date.now();
+		const poll = () => {
+			const ack = frames.find((f) => (f.type === 'subscribed' || f.type === 'subscribe-denied') && f.ref === ref && f.topic === topic);
+			if (ack) return resolve(ack);
+			if (Date.now() - started > 2000) return resolve(null);
+			setTimeout(poll, 5);
+		};
+		poll();
+	});
+}

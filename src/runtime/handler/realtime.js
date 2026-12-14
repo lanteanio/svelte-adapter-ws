@@ -101,14 +101,14 @@ import { normalizePressureThresholds, setOsPressureSources, startPressureSampler
 import { configureEgress } from './egress-budget.js';
 import { WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantSize } from '../wire.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
-import { accountClosedLogicalSubscriptions, addLogicalSubscription, isSettledSubscriptionRegistry, removeLogicalSubscription, setSubscriptionAccountingHook } from '../utils/ws-symbols.js';
+import { accountClosedLogicalSubscriptions, addWireSubscription, isSettledSubscriptionRegistry, removeLogicalSubscription, setSubscriptionAccountingHook } from '../utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame } from './game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './cursor-ingress.js';
 import { registerSocket, unregisterSocket } from './topic-registry.js';
 import { wrapWebSocket } from './ws-facade.js';
 import { guardSocketTopics } from '../utils/subscription-topics.js';
-import { platform, resolveSharedTopicOnSubscribe, flushCoalescedFor, hasUserSubscribeHook, runSubscribeHook, runUserSubscribeGate, ALLOW_NON_ASCII_TOPICS } from './platform.js';
+import { platform, resolveSharedTopicOnSubscribe, flushCoalescedFor, hasUserSubscribeHook, sendSubscribeDenied as sendDenied, runSubscribeHook, runUserSubscribeGate, ALLOW_NON_ASCII_TOPICS } from './platform.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './resume-buffer.js';
 import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
 import { sendControl, CONTROL_GONE } from './control-egress.js';
@@ -2194,12 +2194,6 @@ function sendSubscribed(facade, topic, ref) {
 	sendControl(facade, JSON.stringify({ type: 'subscribed', topic, ref, epoch: platform.topicEpoch(topic) }));
 }
 
-/** @param {any} facade @param {string} topic @param {number | string | null} ref @param {string} reason */
-function sendDenied(facade, topic, ref, reason) {
-	if (ref === null) return;
-	sendControl(facade, JSON.stringify({ type: 'subscribe-denied', topic: typeof topic === 'string' ? topic : '', ref, reason }));
-}
-
 /** @param {unknown} ref @returns {ref is number | string} */
 function hasRefValue(ref) {
 	return typeof ref === 'number' || typeof ref === 'string';
@@ -2386,7 +2380,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 		counters.closedWsAborts++;
 		return;
 	}
-	addLogicalSubscription(subs, msg.topic);
+	addWireSubscription(subs, msg.topic, ref, subscribeAuth.enabled);
 	// A flush that closed the connection leaves nobody to cohort or to ack:
 	// every send below would charge a closed-socket abort for a close this
 	// runtime performed itself, so the landing stops here.
@@ -2662,7 +2656,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 				counters.closedWsAborts++;
 				continue;
 			}
-			addLogicalSubscription(udSubs, topic);
+			addWireSubscription(udSubs, topic, ref, subscribeAuth.enabled);
 			subscribed++;
 			// A close here ends the connection, so the topics after this one
 			// have nobody to ack and nothing to flush to. Stop the loop; the
