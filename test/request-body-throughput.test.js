@@ -139,12 +139,14 @@ describe.concurrent('request body receive throughput', () => {
 		const socket = net.connect(runtime.port, '127.0.0.1');
 		const started = Date.now();
 		await new Promise((resolve, reject) => {
-			const limit = setTimeout(() => { socket.destroy(); reject(new Error('stalled upload stayed open')); }, DEADLINE * 2);
+			let trickle;
+			const limit = setTimeout(() => { clearTimeout(trickle); socket.destroy(); reject(new Error('stalled upload stayed open')); }, DEADLINE * 2);
 			socket.on('error', () => {});
-			socket.on('close', () => { clearTimeout(limit); resolve(); });
+			socket.on('close', () => { clearTimeout(trickle); clearTimeout(limit); resolve(); });
 			socket.once('connect', () => {
 				const burst = 'x'.repeat(160 * 1024);
 				socket.write(`POST /count HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${320 * 1024}\r\n\r\n${burst}`);
+				trickle = setTimeout(() => { if (!socket.destroyed) socket.write('y'); }, Math.round(DEADLINE * 0.5));
 			});
 		});
 		const elapsed = Date.now() - started;

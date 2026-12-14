@@ -310,9 +310,9 @@ export function readBody(req, limit, state, res) {
 	req.on('data', (chunk) => {
 		size += chunk.length;
 		receivedSinceDeadline += chunk.length;
-		if (receivedSinceDeadline >= RECEIVE_REFRESH_BYTES && timer !== null && monotonicNow() - timerArmedAt >= 250) {
+		if (receivedSinceDeadline >= RECEIVE_REFRESH_BYTES) {
 			receivedSinceDeadline = 0;
-			armDeadline();
+			if (timer !== null && monotonicNow() - timerArmedAt >= 250) armDeadline();
 		}
 		if (size - limit > DRAIN_ALLOWANCE) {
 			// Bound the discarded tail of an upload that already received its 413.
