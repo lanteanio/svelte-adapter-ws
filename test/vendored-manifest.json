@@ -227,6 +227,18 @@
 			{
 				"lead": "\n/**\n * Build the cursor binary wire codec (cursor.protocol:2 full-string / :3 short-id\n * dictionary). Exported so the cluster-backed variant (svelte-adapter-ws-\n * extensions redis/cursor) builds the IDENTICAL codec from one definition - no\n * drift. The per-connection dictionary state lives in the framework (publishWire\n * runs the per-subscriber encode against it), so the cluster variant just hands\n",
 				"ours": "\n/**\n * Build the cursor binary wire codec (cursor.protocol:2 full-string / :3 short-id\n * dictionary). Exported so the cluster-backed variant (svelte-adapter-uws-\n * extensions redis/cursor) builds the IDENTICAL codec from one definition - no\n * drift. The per-connection dictionary state lives in the framework (publishWire\n * runs the per-subscriber encode against it), so the cluster variant just hands\n"
+			},
+			{
+				"lead": "import { FRAME_ENCODER } from '../../runtime/wire.js';\n",
+				"ours": ""
+			},
+			{
+				"lead": "import { encodeCursor, encodeCursorInto, CURSOR_CAPABILITY,",
+				"ours": "import { encodeCursor, CURSOR_CAPABILITY,"
+			},
+			{
+				"lead": "\t\t[FRAME_ENCODER]: { encode: encodeCursor, write: encodeCursorInto },\n",
+				"ours": ""
 			}
 		]
 	},
@@ -4984,6 +4996,9 @@
 	},
 	{
 		"file": "src/plugins/_shared/topic.js"
+	},
+	{
+		"file": "src/plugins/_shared/error-brand.js"
 	},
 	{
 		"file": "test/plugin-topic-validation.test.js",

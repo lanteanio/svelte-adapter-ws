@@ -119,6 +119,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A session attached by the `withHooks` helper of
   `svelte-adapter-uws-extensions` reaches the connection when the wrapped
   `upgrade` hook returns `upgradeResponse()`.
+- `instanceof WebhookCircuitOpenError` recognizes errors from separately
+  loaded copies of the webhook breaker. The error code remains
+  `WEBHOOK_CIRCUIT_OPEN`.
 - A webhook delivery that ends before its first request gives its half-open
   probe back, so the circuit breaker can try the endpoint again. `guard()`
   returns that release function. Custom breakers may still return nothing.

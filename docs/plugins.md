@@ -196,6 +196,10 @@ first request, for example because admission or the URL policy refused it,
 next delivery can probe. A custom breaker can return its own release
 function or nothing.
 
+Use `err.code === 'WEBHOOK_CIRCUIT_OPEN'` to handle an open circuit across
+package versions. Separate copies of the breaker that share the error brand
+also recognize each other's errors with `instanceof WebhookCircuitOpenError`.
+
 ## Binary state and spatial cells
 
 Use the same adapter prerelease on the server and client. Smooth and CellSnap
