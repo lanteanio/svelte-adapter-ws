@@ -47,6 +47,10 @@
 			{
 				"lead": "when the binding is not currently live so the caller must use its own\n\t * fallback transport - a message is never silently lost.",
 				"ours": "when the binding is offline or the codec version is outside the\n\t * integer range 0..127. Use the fallback transport in either case."
+			},
+			{
+				"lead": "/** @deprecated Use `diagnosticReason`. This exact alias remains for the 0.6 compatibility window. */",
+				"ours": "/** @deprecated Use `diagnosticReason`. */"
 			}
 		]
 	},

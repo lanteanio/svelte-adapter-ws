@@ -36,3 +36,8 @@ earliest declared versions.
 [Vite release policy](https://vite.dev/releases) and [Vite 8 release](https://vite.dev/blog/announcing-vite8).
 
 See the [CI support table](https://github.com/lanteanio/svelte-adapter-ws/blob/main/.github/ci-support.json).
+
+## Deprecated names
+
+A deprecated name keeps working until the next major version. This does not cover
+prereleases (`-next`): names can change between them.
