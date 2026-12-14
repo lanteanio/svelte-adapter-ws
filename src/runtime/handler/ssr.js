@@ -243,13 +243,15 @@ export function readBody(req, limit, state, res) {
 	let size = 0;
 	let receivedSinceDeadline = 0;
 	let discard = false;
+	let ended = false;
 	let finalizing = false;
 	let timer;
 	let controller;
-	/** @type {(accepted: boolean) => void} */
-	let finish;
-	/** @type {Promise<boolean>} */
-	const completed = new Promise((resolve) => { finish = resolve; });
+	const isChunked = Boolean(req.headers['transfer-encoding']);
+	/** @type {((accepted: boolean) => void) | null} */
+	let finish = null;
+	/** @type {Promise<boolean> | null} */
+	const completed = isChunked ? new Promise((resolve) => { finish = resolve; }) : null;
 
 	const clearDeadline = () => {
 		if (timer) clearTimer(timer);
@@ -257,13 +259,14 @@ export function readBody(req, limit, state, res) {
 	};
 	const armDeadline = () => {
 		clearDeadline();
-		if (req.readableEnded || req.destroyed) return;
+		if (ended || req.readableEnded || req.destroyed) return;
 		timer = setTimer(() => req.socket.destroy(), RECEIVE_DEADLINE_MS);
 		timer?.unref?.();
 	};
 	const stopReading = (error) => {
 		if (!discard) controller.error(error);
 		discard = true;
+		buf = null;
 		req.resume();
 	};
 
@@ -280,19 +283,24 @@ export function readBody(req, limit, state, res) {
 			}
 		});
 	};
-	const stream = new ReadableStream({
-		start(control) { controller = control; },
-		pull() { req.resume(); },
-		cancel() { discard = true; req.resume(); }
-	}, { highWaterMark, size: (chunk) => chunk.byteLength });
+	const stream = whole
+		? new ReadableStream({
+			start(control) { controller = control; },
+			cancel() { discard = true; buf = null; req.resume(); }
+		})
+		: new ReadableStream({
+			start(control) { controller = control; },
+			pull() { req.resume(); },
+			cancel() { discard = true; buf = null; req.resume(); }
+		}, { highWaterMark, size: (chunk) => chunk.byteLength });
 
 	// The parser enforces a valid declared length. With chunked framing the
 	// size is only known at EOF, so a finite answer waits for the budget check.
-	if (req.headers['transfer-encoding']) {
+	if (isChunked) {
 		state.finishBody = () => {
 			finalizing = true;
 			if (req.isPaused()) checkReader();
-			return completed;
+			return /** @type {Promise<boolean>} */ (completed);
 		};
 	}
 	const answered = () => {
@@ -302,7 +310,10 @@ export function readBody(req, limit, state, res) {
 			else checkReader();
 		}
 	};
-	armDeadline();
+	// Single-read bodies finish synchronously inside the same parser turn before
+	// the microtask checkpoint; deferring the initial timer avoids allocating a
+	// Timeout on every fast upload while still arming immediately for multi-read bodies.
+	queueMicrotask(armDeadline);
 	res?.once('finish', answered);
 	req.on('data', (chunk) => {
 		size += chunk.length;
@@ -323,7 +334,7 @@ export function readBody(req, limit, state, res) {
 			if (res?.headersSent) res.destroy();
 			else if (res) send413(res);
 			state.cancelResponse?.();
-			finish(false);
+			finish?.(false);
 			return;
 		}
 		if (discard) return;
@@ -340,11 +351,13 @@ export function readBody(req, limit, state, res) {
 		}
 	});
 	req.once('end', () => {
+		ended = true;
 		clearDeadline();
+		res?.off('finish', answered);
 		state.bodyReceived = true;
 		if (!discard) {
 			if (whole) {
-				controller.enqueue(buf ? (size === contentLength ? buf : buf.subarray(0, size)) : Buffer.alloc(0));
+				controller.enqueue(buf ? (size === contentLength ? buf : Buffer.from(buf.subarray(0, size))) : Buffer.alloc(0));
 				// The stream owns the bytes now. Listeners on the exchange outlive
 				// the read, and a buffer they kept would reach the old generation.
 				buf = null;
@@ -352,16 +365,19 @@ export function readBody(req, limit, state, res) {
 			controller.close();
 		}
 		state.finishBody = null;
-		finish(!state.aborted);
+		finish?.(!state.aborted);
 	});
 	req.once('error', () => {
+		ended = true;
 		stopReading(new Error('Request aborted'));
-		finish(false);
+		finish?.(false);
 	});
 	req.once('close', () => {
+		ended = true;
+		buf = null;
 		clearDeadline();
 		res?.off('finish', answered);
-		if (!state.bodyReceived) finish(false);
+		if (!state.bodyReceived) finish?.(false);
 	});
 	return stream;
 }
@@ -406,14 +422,28 @@ export function buildRequest(req, baseOrigin, headers, state, res) {
 		}
 		body = readBody(req, limit, state, res);
 	}
-	return new Request(baseOrigin + req.url, {
+	const request = new Request(baseOrigin + req.url, {
 		method,
 		headers,
 		body,
-		signal: state.signal ?? undefined,
 		// @ts-expect-error
 		duplex: 'half'
 	});
+	const signalOwner = state.signal;
+	if (signalOwner != null) {
+		const getSignal = 'signal' in signalOwner ? () => signalOwner.signal : () => signalOwner;
+		Object.defineProperty(request, 'signal', { configurable: true, enumerable: true, get: getSignal });
+		const origClone = request.clone;
+		Object.defineProperty(request, 'clone', {
+			configurable: true,
+			value() {
+				const cloned = origClone.call(this);
+				Object.defineProperty(cloned, 'signal', { configurable: true, enumerable: true, get: getSignal });
+				return cloned;
+			}
+		});
+	}
+	return request;
 }
 
 /**
@@ -563,24 +593,24 @@ async function writeDeclaredBody(res, response, state, reader, declared, firstBy
  *   body never does
  * @param {SharedResponse | null} [shared] complete GET render owned by the dedup entry
  */
-export async function writeResponse(res, response, state, acceptEncoding, headOnly = false, shared = null) {
+export async function writeResponse(res, response, state, acceptEncoding, headOnly = false, shared = null, completeBytes = null) {
 	assertResponseStatus(response.status);
 	if (state.aborted) {
 		// Nothing will consume this body; cancel it so the render's upstream
 		// (a fetch response, a DB cursor held by the stream source) is
 		// released now instead of at GC.
-		await response.body?.cancel().catch(() => {});
+		if (completeBytes === null) await response.body?.cancel().catch(() => {});
 		return;
 	}
-	if (!response.body || !statusAllowsBody(response.status)) {
-		if (response.body && !response.body.locked) response.body.cancel().catch(() => {});
+	if ((completeBytes === null && !response.body) || !statusAllowsBody(response.status)) {
+		if (completeBytes === null && response.body && !response.body.locked) response.body.cancel().catch(() => {});
 		if (state.finishBody && !await state.finishBody()) return;
 		writeHeaders(res, response, state, bodylessLength(response.status, responseContentLength(response.headers), headOnly));
 		res.end();
 		releaseTurnIfFull(res);
 		return;
 	}
-	if (response.body.locked) {
+	if (completeBytes === null && response.body.locked) {
 		state.responseStarted = true;
 		endText(res, 500, { 'content-type': 'text/plain' },
 			'Fatal error: Response body is locked. ' +
@@ -601,21 +631,22 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 	// omit fields settled only while generating the content; the GET's coded
 	// length is one).
 	if (headOnly) {
-		response.body.cancel().catch(() => {});
+		if (completeBytes === null) response.body.cancel().catch(() => {});
 		writeHeaders(res, response, state, bodylessLength(response.status, responseContentLength(response.headers), true));
 		res.end();
 		releaseTurnIfFull(res);
 		return;
 	}
 
-	const reader = shared ? null : response.body.getReader();
+	const preRead = shared ? shared.body : completeBytes;
+	const reader = preRead !== null ? null : response.body.getReader();
 	const cancel = reader ? () => { reader.cancel().catch(() => {}); } : null;
 	state.cancelResponse = cancel;
 	let streaming = false;
 	let streamDone = false;
 	try {
 		const declared = declaredBodyLength(response);
-		const first = reader ? await reader.read() : { done: false, value: shared.body };
+		const first = reader ? await reader.read() : (preRead.byteLength === 0 ? { done: true } : { done: false, value: preRead });
 		if (state.aborted) return;
 		if (first.done) {
 			if (declared !== null && declared !== 0) {
@@ -1093,6 +1124,19 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 					if (!read.complete) read.stream.cancel().catch(() => {});
 					return;
 				}
+				// Only a whole body whose response declares itself public is
+				// shared (responseMayBeShared): a missing Cookie says nothing
+				// about whether the answer was authorized for this caller alone.
+				// The headers are read after the body, which is when they are
+				// copied for the waiters.
+				const shareable = read.complete && responseMayBeShared(response);
+				note(shareable);
+				if (read.complete && (!shareable || state.signal?.aborted)) {
+					settle(null);
+					release();
+					await writeResponse(res, response, state, respAcceptEncoding, headOnly, null, read.bytes);
+					return;
+				}
 				const init = { status: response.status, statusText: response.statusText, headers: response.headers };
 				let own;
 				try {
@@ -1101,13 +1145,6 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 					if (!read.complete) read.stream.cancel().catch(() => {});
 					throw err;
 				}
-				// Only a whole body whose response declares itself public is
-				// shared (responseMayBeShared): a missing Cookie says nothing
-				// about whether the answer was authorized for this caller alone.
-				// The headers are read after the body, which is when they are
-				// copied for the waiters.
-				const shareable = read.complete && responseMayBeShared(response);
-				note(shareable);
 				// A server that is stopping aborts every request signal without
 				// a disconnect: such an answer is not handed on either.
 				// Headers and bytes are owned by this render. Waiters negotiate

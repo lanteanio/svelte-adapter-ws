@@ -123,17 +123,37 @@ export function requestDone() {
  * @param {boolean} [abortAfterBody] whether a disconnect also aborts after the request body completed
  * @returns {AbortController}
  */
-export function openRequestSignal(res, state, abortAfterBody = false) {
-	const controller = new AbortController();
-	requestSignals.add(controller);
-	state.signal = controller.signal;
-	onExchangeClosed(res.req, res, () => {
-		if (!res.writableFinished && (abortAfterBody || !state.bodyReceived)) controller.abort();
-	});
-	return controller;
+export function openRequestSignal(res, state, abortAfterBody = false, attachClose = true) {
+	/** @type {{ aborted: boolean, reason: unknown, controller: AbortController | null, abort(reason?: unknown): void, readonly signal: AbortSignal }} */
+	const tracker = {
+		aborted: false,
+		reason: undefined,
+		controller: null,
+		abort(reason) {
+			if (tracker.aborted) return;
+			tracker.aborted = true;
+			tracker.reason = reason;
+			if (tracker.controller !== null) tracker.controller.abort(reason);
+		},
+		get signal() {
+			if (tracker.controller === null) {
+				tracker.controller = new AbortController();
+				if (tracker.aborted) tracker.controller.abort(tracker.reason);
+			}
+			return tracker.controller.signal;
+		}
+	};
+	requestSignals.add(tracker);
+	state.signal = tracker;
+	if (attachClose) {
+		onExchangeClosed(res.req, res, () => {
+			if (!res.writableFinished && (abortAfterBody || !state.bodyReceived)) tracker.abort();
+		});
+	}
+	return tracker;
 }
 
-/** @param {AbortController} controller */
+/** @param {any} controller */
 export function closeRequestSignal(controller) {
 	requestSignals.delete(controller);
 }

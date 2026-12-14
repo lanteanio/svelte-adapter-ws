@@ -21,6 +21,7 @@ describe('plainHeadCount', () => {
 
 	it.each([
 		['Connection: close'], ['Connection: cl0se'], ['Connection: Upgrade'], ['Connection: keep-alive, close'], ['Connection:'],
+		['Proxy-Connection: close'], ['proxy-connection: cl0se'], ['Proxy-Connection:'],
 		['Content-Length: 0'], ['content-length: 5'], ['Transfer-Encoding: chunked'], ['TRANSFER-ENCODING: x'], ['Upgrade: websocket'], ['upgrade: x']
 	])('refuses a head carrying %s', (line) => {
 		expect(count(head([line]))).toBe(0);
@@ -127,6 +128,7 @@ describe('plainBodyHead', () => {
 		['duplicate Content-Length', head(['Content-Length: 5', 'Content-Length: 5'], 'POST /a HTTP/1.1') + '12345'],
 		['Transfer-Encoding beside Content-Length', head(['Content-Length: 5', 'Transfer-Encoding: chunked'], 'POST /a HTTP/1.1') + '12345'],
 		['Connection: close', head(['Content-Length: 5', 'Connection: close'], 'POST /a HTTP/1.1') + '12345'],
+		['Proxy-Connection: close', head(['Content-Length: 5', 'Proxy-Connection: close'], 'POST /a HTTP/1.1') + '12345'],
 		['Upgrade header', head(['Content-Length: 5', 'Upgrade: websocket'], 'POST /a HTTP/1.1') + '12345'],
 		['trailing pipelined request', head(['Content-Length: 5'], 'POST /a HTTP/1.1') + '12345GET /b HTTP/1.1\r\nHost: x\r\n\r\n'],
 		['non-digit Content-Length', head(['Content-Length: +5'], 'POST /a HTTP/1.1') + '12345'],

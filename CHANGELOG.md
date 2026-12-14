@@ -239,9 +239,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in nested text and field names, including in mixed cell batches.
 - Presence sends roster keys containing unpaired surrogates as JSON, as it
   already does for fields, so distinct keys stay distinct.
-- `encodeCell` preserves absolute time in recordings and room clocks.
-  The live cell codec keeps short stamps. To decode those directly, pass
-  `refEpochMs` in the sender's clock domain.
+- `encodeCell` and `createCellWireCodec` preserve full timestamps by default.
+  Pass `fullTimestamp: false` for short stamps, and `refEpochMs` in the
+  sender's clock domain to decode short stamps directly.
 - `createTestServer` rejects empty and non-string bind addresses before
   opening a listener. Omit `host` to use the default address.
 - `createTestServer` warns about unknown options and misspelled hook names

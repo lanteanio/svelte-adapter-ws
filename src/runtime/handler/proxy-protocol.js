@@ -70,10 +70,11 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 		else delete parser.execute;
 	};
 	const runHttp = (data) => {
+		if (heads.consumePlain(data)) return heads.runPlain(data);
 		// Nothing can follow body bytes in their own read, so no later refusal
 		// has answers to replace and these reads need no hold.
 		if (heads.ownsBodyBytes(data.length)) {
-			const result = heads.execute(data);
+			const result = heads.inPlainBody() ? heads.runBody(data) : heads.execute(data);
 			if (parser.incoming?.upgrade) restore();
 			return result;
 		}
@@ -224,11 +225,12 @@ function readIntoHandler(length, buffer) {
 		state.reading = false;
 		state.dataEmitted = true;
 		const reader = this[HEAD_READER];
-		const chunk = reader?.takeRead(buffer, length, this.encrypted !== true) ?? ownedRead(length, buffer);
-		try {
+		const exclusive = this.encrypted !== true;
+		const chunk = reader?.takeRead(buffer, length, exclusive, !WINDOWS && exclusive) ?? ownedRead(length, buffer);
+		if (reader?.hasTail) {
+			try { onData(chunk); } finally { reader.clearTail(); }
+		} else {
 			onData(chunk);
-		} finally {
-			reader?.clearTail();
 		}
 		return !state.ended && (state.length < state.highWaterMark || state.length === 0);
 	}

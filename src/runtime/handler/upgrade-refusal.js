@@ -56,23 +56,27 @@ export function discardUpgradeRefusal(result) {
  * @returns {Promise<UpgradeRefusal>}
  */
 export async function readUpgradeRefusal(response, holder) {
-	const { status, headers: source } = response;
+	/** @type {number} */
+	let status;
 	/** @type {Array<[string, string]>} */
 	const headers = [];
 	/** @type {string | null} */
 	let declaredLength = null;
 	try {
+		status = response.status;
+		const source = response.headers;
 		assertResponseStatus(status);
 		const nominated = responseConnectionHeaders(source);
+		const hasGetSetCookie = typeof source.getSetCookie === 'function';
 		for (const [rawName, rawValue] of source) {
 			const name = String(rawName).toLowerCase();
-			if (name === 'set-cookie' || name === 'content-length' || handshakeOwned.has(name) || isResponseHopHeader(name, nominated)) continue;
+			if ((hasGetSetCookie && name === 'set-cookie') || name === 'content-length' || handshakeOwned.has(name) || isResponseHopHeader(name, nominated)) continue;
 			validateHeaderName(name);
 			const value = wireValue(String(rawValue));
 			validateHeaderValue(name, value);
 			headers.push([name, value]);
 		}
-		if (!nominated?.has('set-cookie') && typeof source.getSetCookie === 'function') {
+		if (hasGetSetCookie && !nominated?.has('set-cookie')) {
 			for (const cookie of source.getSetCookie()) {
 				const value = wireValue(String(cookie));
 				validateHeaderValue('set-cookie', value);

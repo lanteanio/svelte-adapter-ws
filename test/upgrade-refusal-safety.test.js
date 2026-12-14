@@ -68,6 +68,36 @@ describe('upgrade refusal safety across transports', () => {
 			expect(head).not.toContain('from-iter=1');
 			expect(head.match(/^set-cookie: .*$/gim)).toEqual(['set-cookie: from-cookie=2']);
 
+			// Custom Response lacking getSetCookie preserves validated Set-Cookie entries from iterator.
+			nextRefusal = () => ({
+				[Symbol.toStringTag]: 'Response',
+				status: 401,
+				body: null,
+				headers: {
+					get() { return null; },
+					[Symbol.iterator]() { return [['Set-Cookie', 'custom=1'], ['X-Custom', 'ok']][Symbol.iterator](); }
+				}
+			});
+			const noGetSetCookie = await rawUpgrade(server.port);
+			expect(noGetSetCookie.status).toBe('401');
+			expect(noGetSetCookie.raw.match(/^set-cookie: .*$/gim)).toEqual(['set-cookie: custom=1']);
+
+			// Custom Response whose status getter throws still discards its body stream.
+			let statusErrCancelled = false;
+			const statusErrStream = new ReadableStream({
+				pull() { return new Promise(() => {}); },
+				cancel() { statusErrCancelled = true; }
+			}, { highWaterMark: 0 });
+			nextRefusal = () => ({
+				[Symbol.toStringTag]: 'Response',
+				get status() { throw new Error('status getter boom'); },
+				headers: new Headers(),
+				body: statusErrStream
+			});
+			const statusBoom = await rawUpgrade(server.port);
+			expect(statusBoom.status).toBe('500');
+			expect(statusErrCancelled).toBe(true);
+
 			// CRLF / control bytes in header name, value, or set-cookie reject and cancel the body stream.
 			for (const [label, entries, cookies] of [
 				['CRLF value', [['X-Evil', 'a\r\nInjected: yes']], []],

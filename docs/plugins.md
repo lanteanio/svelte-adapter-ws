@@ -433,8 +433,8 @@ Omit the time argument in a browser. The timestamp from
 `requestAnimationFrame` is relative to the browser's time origin, while
 `sample(monoNow)` expects the channel's epoch-anchored monotonic clock.
 
-One consumer advances each frame. Calling `sample()` during another sample
-or while `onFrame` is attached throws. Attaching `onFrame` in pull mode also
+`sample()` and `onFrame` can coexist with independent change tracking. Calling
+`sample()` during another sample or attaching `onFrame` in pull mode still
 throws.
 
 ## Smooth local placements

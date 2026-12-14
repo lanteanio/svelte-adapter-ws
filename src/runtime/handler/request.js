@@ -166,7 +166,11 @@ function serveRequest(req, res) {
 	// single accounting point, settled once. An end before the response
 	// finished is a client abort.
 	onExchangeClosed(req, res, () => {
-		if (!res.writableFinished) { state.aborted = true; state.cancelResponse?.(); }
+		if (!res.writableFinished) {
+			state.aborted = true;
+			state.cancelResponse?.();
+			if (!state.bodyReceived) state.signal?.abort?.();
+		}
 		counters.inFlightCount--;
 		requestDone();
 		if (metricsHook !== null) {
@@ -499,7 +503,7 @@ function serveRequest(req, res) {
 	// before its request body has arrived in full, as SvelteKit's Node adapter
 	// does - a form action that has its data finishes what it started. Only
 	// the SSR lane pays for it - every lane above answered without one.
-	const controller = openRequestSignal(res, state);
+	const controller = openRequestSignal(res, state, false, false);
 	// handleSSR contains its own error handling; this catch covers only a
 	// throw from that handling itself, which must never become an unhandled
 	// rejection that kills the process.

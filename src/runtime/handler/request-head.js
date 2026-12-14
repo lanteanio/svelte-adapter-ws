@@ -20,6 +20,7 @@ const CONTENT_LENGTH = Buffer.from('content-length');
 const TRANSFER_ENCODING = Buffer.from('transfer-encoding');
 const UPGRADE = Buffer.from('upgrade');
 const CONNECTION = Buffer.from('connection');
+const PROXY_CONNECTION = Buffer.from('proxy-connection');
 
 /**
  * @param {Buffer} data
@@ -103,7 +104,10 @@ function scanHead(data, start, length, body) {
 		}
 		if (nameLength === 17 && namedAs(data, name, nameEnd, TRANSFER_ENCODING)) return 0;
 		if (nameLength === 7 && namedAs(data, name, nameEnd, UPGRADE)) return 0;
-		if (nameLength === 10 && namedAs(data, name, nameEnd, CONNECTION)) {
+		if (
+			(nameLength === 10 && namedAs(data, name, nameEnd, CONNECTION)) ||
+			(nameLength === 16 && namedAs(data, name, nameEnd, PROXY_CONNECTION))
+		) {
 			let left = value, right = at;
 			while (left < right && (data[left] === 32 || data[left] === 9)) left++;
 			while (right > left && (data[right - 1] === 32 || data[right - 1] === 9)) right--;
@@ -137,10 +141,10 @@ function plainDigits(data, at, end) {
  * nothing but complete bodyless heads, see scanHead. Anything else answers 0
  * and goes through the head reader.
  * @param {Buffer} data
+ * @param {number} [length]
  * @returns {number}
  */
-export function plainHeadCount(data) {
-	const length = data.length;
+export function plainHeadCount(data, length = data.length) {
 	if (length === 0 || length > LIMIT) return 0;
 	let at = 0;
 	let count = 0;
@@ -205,6 +209,7 @@ export function createRequestHeadExecutor(parser, socket) {
 	let currentAscii = true;
 	let closing = false;
 	let stopped = false;
+	let failed = false;
 	let chunkSize = 0;
 	let chunkDigitsEnded = false;
 	let trailerBytes = 0;
@@ -263,10 +268,18 @@ export function createRequestHeadExecutor(parser, socket) {
 			parser.onIncoming = originalIncoming;
 			incomingWrapped = false;
 		}
-		return executePlainHttp.call(parser, data);
+		const result = executePlainHttp.call(parser, data);
+		if (typeof result !== 'number') {
+			failed = true;
+			mode = 'head';
+			remaining = 0;
+		}
+		return result;
 	};
 	/** Body bytes behind the head node is being handed, see takeRead. @type {Buffer | null} */
 	let tail = null;
+	/** In-place single bodyless head validated in takeRead. @type {Buffer | null} */
+	let prevalidatedChunk = null;
 	/** Content-Length of the head that starts a body. */
 	let bodyLength = 0;
 	const startsBody = (data, length) => {
@@ -278,20 +291,53 @@ export function createRequestHeadExecutor(parser, socket) {
 		mode = 'body';
 		remaining = bodyLength;
 		const result = runPlain(head);
-		if (typeof result !== 'number' || body.length === 0 || socket.destroyed || socket.writableEnded || socket.parser !== parser) return result;
+		if (typeof result !== 'number') return result;
+		if (socket.destroyed || socket.writableEnded || socket.parser !== parser) {
+			failed = true;
+			mode = 'head';
+			remaining = 0;
+			return result;
+		}
+		if (body.length === 0) return result;
 		remaining -= body.length;
 		if (remaining === 0) mode = 'head';
-		return executePlainHttp.call(parser, body);
+		const bodyResult = executePlainHttp.call(parser, body);
+		if (typeof bodyResult !== 'number') {
+			failed = true;
+			mode = 'head';
+			remaining = 0;
+		}
+		return bodyResult;
 	};
 	return {
 		runPlain,
+		/** @param {Buffer} data */
+		consumePlain(data) {
+			if (prevalidatedChunk !== data) return false;
+			prevalidatedChunk = null;
+			return true;
+		},
+		/** @param {Buffer} data */
+		runBody(data) {
+			const consumed = data.length;
+			remaining -= typeof remaining === 'bigint' ? BigInt(consumed) : consumed;
+			if (!remaining) mode = 'head';
+			const result = executePlainHttp.call(parser, data);
+			if (typeof result !== 'number') {
+				failed = true;
+				mode = 'head';
+				remaining = 0;
+			}
+			return result;
+		},
+		inPlainBody() { return mode === 'body'; },
 		/**
 		 * Run a read that starts with a plain head and holds nothing but its
 		 * body behind it. Answers undefined, having run nothing, for any other.
 		 * @param {Buffer} data
 		 */
 		runBodyStart(data) {
-			if (mode !== 'head' || pending !== null || closing || stopped) return undefined;
+			if (failed || mode !== 'head' || pending !== null || closing || stopped) return undefined;
 			let result;
 			if (tail !== null) {
 				const body = tail;
@@ -308,33 +354,46 @@ export function createRequestHeadExecutor(parser, socket) {
 		 * What to hand node for a read still in the socket's read buffer, or null
 		 * when the read has to be copied out whole. Bytes inside one body are
 		 * parsed in place: the parser copies content out and cannot refuse it. A
-		 * head in front of them is copied, node keeps what it was handed for an
-		 * error, and its body bytes wait in the buffer for runBodyStart.
+		 * single prevalidated bodyless head on POSIX plain TCP is also parsed in
+		 * place without copying. A body-starting head is copied so node keeps an
+		 * owned slice for errors while its body bytes wait for runBodyStart.
 		 * @param {Buffer} buffer
 		 * @param {number} length
 		 * @param {boolean} exclusive nothing the handler does can refill the buffer
+		 * @param {boolean} [allowPlainInPlace]
 		 */
-		takeRead(buffer, length, exclusive) {
+		takeRead(buffer, length, exclusive, allowPlainInPlace = false) {
+			prevalidatedChunk = null;
+			if (failed || stopped) return null;
 			if (mode === 'body' ? remaining >= length : mode === 'chunk-data' && remaining >= length + 2) {
 				return buffer.subarray(0, length);
 			}
-			if (!exclusive || length <= SHORT_READ || mode !== 'head' || pending !== null || closing || stopped) return null;
+			if (!exclusive || mode !== 'head' || pending !== null || closing) return null;
+			if (allowPlainInPlace && length <= LIMIT && plainHeadCount(buffer, length) === 1) {
+				const view = buffer.subarray(0, length);
+				prevalidatedChunk = view;
+				return view;
+			}
+			if (length <= SHORT_READ) return null;
 			const end = startsBody(buffer, length);
 			if (end === 0) return null;
 			tail = buffer.subarray(end, length);
 			return Buffer.from(buffer.subarray(0, end));
 		},
+		get hasTail() { return tail !== null; },
 		get boundary() { return mode === 'head' && pending === null; },
-		get plainReady() { return mode === 'head' && pending === null && !closing && !stopped; },
+		get plainReady() { return !failed && mode === 'head' && pending === null && !closing && !stopped; },
 		/** @param {number} length */
 		ownsBodyBytes(length) {
-			return (mode === 'body' || mode === 'chunk-data') && remaining >= length;
+			return !failed && !stopped && (mode === 'body' || mode === 'chunk-data') && remaining >= length;
 		},
 		clearTail() {
 			tail = null;
+			prevalidatedChunk = null;
 		},
 		restore() {
 			tail = null;
+			prevalidatedChunk = null;
 			clearPending();
 			if (incomingWrapped && parser.socket === socket) {
 				parser.onIncoming = originalIncoming;
@@ -413,7 +472,13 @@ export function createRequestHeadExecutor(parser, socket) {
 					clearPending();
 				}
 				const result = executeAfterDeclines.call(parser, part);
-				if (typeof result !== 'number') { if (result) { result.rawPacket = part; } return result; }
+				if (typeof result !== 'number') {
+					failed = true;
+					mode = 'head';
+					remaining = 0;
+					if (result) { result.rawPacket = part; }
+					return result;
+				}
 				at += consumed;
 				if (parser.incoming?.upgrade) return at;
 				if (socket.destroyed || stopped) return data.length;
