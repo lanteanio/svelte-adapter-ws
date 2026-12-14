@@ -237,9 +237,11 @@ export function readBody(req, limit, state, res) {
 	const retainAfterAnswer = contentLength <= 512 * 1024;
 	let size = 0;
 	let receivedSinceDeadline = 0;
+	let deadlineRemainingMs = RECEIVE_DEADLINE_MS;
 	let timerArmedAt = 0;
 	let discard = false;
 	let ended = false;
+	let paused = false;
 	let finalizing = false;
 	let timer = null;
 	let controller;
@@ -253,17 +255,24 @@ export function readBody(req, limit, state, res) {
 		if (timer !== null) clearTimer(timer);
 		timer = null;
 	};
-	const armDeadline = () => {
+	const armDeadline = (ms = deadlineRemainingMs) => {
 		clearDeadline();
-		if (ended || req.readableEnded || req.destroyed) return;
+		if (paused || ended || req.readableEnded || req.destroyed) return;
+		deadlineRemainingMs = ms;
 		timerArmedAt = monotonicNow();
-		timer = setTimer(() => req.socket.destroy(), RECEIVE_DEADLINE_MS);
+		timer = setTimer(() => req.socket.destroy(), ms);
 		timer?.unref?.();
+	};
+	const resumeReading = () => {
+		const wasPaused = paused;
+		paused = false;
+		if (wasPaused) armDeadline(deadlineRemainingMs);
+		req.resume();
 	};
 	const stopReading = (error) => {
 		if (!discard) controller.error(error);
 		discard = true;
-		req.resume();
+		resumeReading();
 	};
 
 	// Let a reader whose pull was already queued consume the last chunk
@@ -281,8 +290,11 @@ export function readBody(req, limit, state, res) {
 	};
 	const stream = new ReadableStream({
 		start(control) { controller = control; },
-		pull() { req.resume(); },
-		cancel() { discard = true; req.resume(); }
+		pull() {
+			if (paused) resumeReading();
+			else req.resume();
+		},
+		cancel() { discard = true; resumeReading(); }
 	});
 
 	// The parser enforces a valid declared length. With chunked framing the
@@ -296,10 +308,12 @@ export function readBody(req, limit, state, res) {
 	}
 	const answered = () => {
 		receivedSinceDeadline = 0;
-		armDeadline();
-		if (req.isPaused()) {
-			if (retainAfterAnswer) req.resume();
+		deadlineRemainingMs = RECEIVE_DEADLINE_MS;
+		if (paused || req.isPaused()) {
+			if (retainAfterAnswer) resumeReading();
 			else checkReader();
+		} else {
+			armDeadline(RECEIVE_DEADLINE_MS);
 		}
 	};
 	// Single-read bodies finish synchronously inside the same parser turn before
@@ -312,7 +326,9 @@ export function readBody(req, limit, state, res) {
 		receivedSinceDeadline += chunk.length;
 		if (receivedSinceDeadline >= RECEIVE_REFRESH_BYTES) {
 			receivedSinceDeadline = 0;
-			if (timer !== null && monotonicNow() - timerArmedAt >= 250) armDeadline();
+			if (timer !== null && (deadlineRemainingMs < RECEIVE_DEADLINE_MS || monotonicNow() - timerArmedAt >= 250)) {
+				armDeadline(RECEIVE_DEADLINE_MS);
+			}
 		}
 		if (size - limit > DRAIN_ALLOWANCE) {
 			// Bound the discarded tail of an upload that already received its 413.
@@ -332,7 +348,12 @@ export function readBody(req, limit, state, res) {
 		if (discard) return;
 		controller.enqueue(chunk);
 		if (controller.desiredSize <= 0 && size !== contentLength && !(res?.writableFinished && retainAfterAnswer)) {
+			if (timer !== null) {
+				deadlineRemainingMs = Math.max(1, deadlineRemainingMs - (monotonicNow() - timerArmedAt));
+			}
+			paused = true;
 			req.pause();
+			clearDeadline();
 			if (finalizing || res?.writableFinished) checkReader();
 		}
 	});
@@ -347,6 +368,7 @@ export function readBody(req, limit, state, res) {
 	});
 	req.once('error', () => {
 		ended = true;
+		clearDeadline();
 		stopReading(new Error('Request aborted'));
 		finish?.(false);
 	});
@@ -368,10 +390,28 @@ export function readBody(req, limit, state, res) {
  * @param {import('node:http').IncomingMessage} req
  */
 export function discardRefusedBody(req) {
-	if (req.readableEnded) return;
-	const timer = setTimer(() => req.socket.destroy(), RECEIVE_DEADLINE_MS);
+	if (req.readableEnded || req.destroyed) return;
+	let discarded = 0;
+	const timer = setTimer(() => req.socket?.destroy(), RECEIVE_DEADLINE_MS);
 	timer?.unref?.();
-	req.once('end', () => clearTimer(timer));
+	const onData = (chunk) => {
+		discarded += chunk.length;
+		if (discarded > DRAIN_ALLOWANCE) {
+			cleanup();
+			req.socket?.destroy();
+		}
+	};
+	const cleanup = () => {
+		clearTimer(timer);
+		req.off('data', onData);
+		req.off('end', cleanup);
+		req.off('close', cleanup);
+		req.off('error', cleanup);
+	};
+	req.on('data', onData);
+	req.once('end', cleanup);
+	req.once('close', cleanup);
+	req.once('error', cleanup);
 }
 
 /**

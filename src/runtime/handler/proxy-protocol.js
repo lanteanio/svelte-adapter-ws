@@ -119,6 +119,10 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 	else {
 		let frame = Buffer.allocUnsafe(16);
 		let filled = 0;
+		// Arm the preamble deadline as soon as the socket opens so a silent
+		// 0-byte connection cannot hold the parser open indefinitely.
+		timer = setTimer(() => socket.destroy(), PREAMBLE_TIMEOUT_MS);
+		timer?.unref?.();
 		parser.execute = (data) => {
 			let offset = 0;
 			while (filled < SIGNATURE.length && offset < data.length) {
@@ -129,7 +133,7 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 					stopTimer();
 					const before = filled - offset;
 					const result = executeHttp(before ? Buffer.concat([SIGNATURE.subarray(0, before), data]) : data);
-					return typeof result === 'number' ? result - before : result;
+					return typeof result === 'number' ? Math.max(0, result - before) : result;
 				}
 				frame[filled++] = data[offset++];
 			}
@@ -160,10 +164,6 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 				if (typeof result === 'number') return offset + result;
 				if (typeof result?.bytesParsed === 'number') result.bytesParsed += offset;
 				return result;
-			}
-			if (timer === null) {
-				timer = setTimer(() => socket.destroy(), PREAMBLE_TIMEOUT_MS);
-				timer?.unref?.();
 			}
 			return data.length;
 		};

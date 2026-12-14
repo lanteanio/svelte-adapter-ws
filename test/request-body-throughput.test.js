@@ -53,10 +53,21 @@ export class Server {
 }`
 	});
 	runtimeModule = await import(pathToFileURL(path.join(payload.dir, 'runtime.js')).href);
-	runtimeModule.setRuntimeEnv({ timers: {
-		set: (callback, ms, ...args) => setTimeout(callback, ms === 10_000 ? DEADLINE : ms, ...args),
-		clear: handle => clearTimeout(handle)
-	} }, { force: true });
+	const scale = 10_000 / DEADLINE;
+	const baseMono = performance.now();
+	runtimeModule.setRuntimeEnv({
+		clock: {
+			monotonic: () => (performance.now() - baseMono) * scale
+		},
+		timers: {
+			set: (callback, ms, ...args) => setTimeout(
+				callback,
+				ms > 0 && ms <= 10_000 ? Math.max(1, Math.round(ms / scale)) : ms,
+				...args
+			),
+			clear: handle => clearTimeout(handle)
+		}
+	}, { force: true });
 	runtime = await bootRuntime(payload);
 }, 60000);
 afterAll(async () => {
