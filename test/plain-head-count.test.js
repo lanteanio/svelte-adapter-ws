@@ -2,7 +2,7 @@
 // read it refuses goes through the head reader, so each refusal below is a
 // head whose handling differs from node's own parse.
 import { describe, expect, it } from 'vitest';
-import { plainHeadCount } from '../src/runtime/handler/request-head.js';
+import { plainBodyHead, plainHeadCount } from '../src/runtime/handler/request-head.js';
 
 const count = (text) => plainHeadCount(Buffer.from(text, 'latin1'));
 const head = (lines = [], line = 'GET /a HTTP/1.1') => [line, 'Host: x', ...lines].join('\r\n') + '\r\n\r\n';
@@ -93,5 +93,46 @@ describe('plainHeadCount', () => {
 		expect(fits.length).toBe(4096);
 		expect(count(fits)).toBe(1);
 		expect(count(filler(4097 - filler(0).length))).toBe(0);
+	});
+});
+
+describe('plainBodyHead', () => {
+	const bodyHead = (text, length) => {
+		const buf = Buffer.from(text, 'latin1');
+		return plainBodyHead(buf, length ?? buf.length);
+	};
+
+	it('locates the head boundary for POST, PUT and PATCH with a positive Content-Length', () => {
+		for (const method of ['POST', 'PUT', 'PATCH']) {
+			const h = head(['Content-Length: 10'], method + ' /upload HTTP/1.1');
+			expect(bodyHead(h)).toBe(h.length);
+			expect(bodyHead(h + '12345')).toBe(h.length);
+			expect(bodyHead(h + '1234567890')).toBe(h.length);
+		}
+	});
+
+	it('respects the explicit length bound on a larger shared buffer', () => {
+		const h = head(['Content-Length: 10'], 'POST /upload HTTP/1.1');
+		const shared = Buffer.concat([Buffer.from(h + '1234567890', 'latin1'), Buffer.from('GET /next HTTP/1.1\r\nHost: x\r\n\r\n', 'latin1')]);
+		expect(plainBodyHead(shared, h.length + 10)).toBe(h.length);
+		expect(plainBodyHead(shared, shared.length)).toBe(0);
+		expect(plainBodyHead(shared, 4)).toBe(0);
+	});
+
+	it.each([
+		['non-P method', head(['Content-Length: 5'], 'DELETE /a HTTP/1.1') + '12345'],
+		['GET with body', head(['Content-Length: 5'], 'GET /a HTTP/1.1') + '12345'],
+		['zero Content-Length', head(['Content-Length: 0'], 'POST /a HTTP/1.1')],
+		['missing Content-Length', head([], 'POST /a HTTP/1.1')],
+		['duplicate Content-Length', head(['Content-Length: 5', 'Content-Length: 5'], 'POST /a HTTP/1.1') + '12345'],
+		['Transfer-Encoding beside Content-Length', head(['Content-Length: 5', 'Transfer-Encoding: chunked'], 'POST /a HTTP/1.1') + '12345'],
+		['Connection: close', head(['Content-Length: 5', 'Connection: close'], 'POST /a HTTP/1.1') + '12345'],
+		['Upgrade header', head(['Content-Length: 5', 'Upgrade: websocket'], 'POST /a HTTP/1.1') + '12345'],
+		['trailing pipelined request', head(['Content-Length: 5'], 'POST /a HTTP/1.1') + '12345GET /b HTTP/1.1\r\nHost: x\r\n\r\n'],
+		['non-digit Content-Length', head(['Content-Length: +5'], 'POST /a HTTP/1.1') + '12345'],
+		['oversized head', head(['Content-Length: 5', 'X-Pad: ' + 'x'.repeat(4096)], 'POST /a HTTP/1.1') + '12345'],
+		['empty read', '']
+	])('refuses %s', (_, text) => {
+		expect(bodyHead(text)).toBe(0);
 	});
 });

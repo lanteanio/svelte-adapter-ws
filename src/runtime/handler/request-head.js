@@ -8,6 +8,9 @@ import { setTimer, clearTimer } from '../runtime.js';
 const METHODS_SET = new Set(METHODS.filter(method => method !== 'CONNECT'));
 const VERSION = Buffer.from(' HTTP/1.1\r\n');
 const LIMIT = 4096;
+// A read up to this size costs less to copy whole than to split.
+const SHORT_READ = 2048;
+const NO_BYTES = Buffer.alloc(0);
 const WAIT = 0;
 const TOKEN = new Uint8Array(128);
 for (const byte of Buffer.from("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", 'latin1')) TOKEN[byte] = 1;
@@ -21,10 +24,11 @@ const CONNECTION = Buffer.from('connection');
 /**
  * @param {Buffer} data
  * @param {number} at
+ * @param {number} length
  * @param {Buffer} expected
  */
-function startsWith(data, at, expected) {
-	if (at + expected.length > data.length) return false;
+function startsWith(data, at, length, expected) {
+	if (at + expected.length > length) return false;
 	for (let i = 0; i < expected.length; i++) if (data[at + i] !== expected[i]) return false;
 	return true;
 }
@@ -43,12 +47,95 @@ function namedAs(data, at, end, lower) {
 	return true;
 }
 
+/** Content-Length of the head scanHead accepted last, -1 without the field. */
+let declared = -1;
+
+/**
+ * Where the request head at `start` ends, if node may parse it exactly as
+ * received: a common method, a visible-ASCII target, HTTP/1.1, token field
+ * names and visible-ASCII values, no transfer coding or upgrade field, and no
+ * Connection value other than keep-alive. A Content-Length is taken only with
+ * `body`, once and in plain digits. Any other head, and one that does not end
+ * before `length`, answers 0.
+ * @param {Buffer} data
+ * @param {number} start
+ * @param {number} length
+ * @param {boolean} body
+ * @returns {number}
+ */
+function scanHead(data, start, length, body) {
+	let at = start;
+	declared = -1;
+	if (at + 5 <= length && data[at] === 71 && data[at + 1] === 69 && data[at + 2] === 84 && data[at + 3] === 32 && data[at + 4] === 47) {
+		at += 5;
+	} else {
+		let method = null;
+		for (let i = 0; i < PLAIN_METHODS.length; i++) {
+			const candidate = PLAIN_METHODS[i];
+			if (data[at] === candidate[0] && startsWith(data, at, length, candidate)) { method = candidate; break; }
+		}
+		if (method === null) return 0;
+		at += method.length;
+	}
+	while (at < length && data[at] > 32 && data[at] < 127) at++;
+	if (
+		at + 11 > length ||
+		data[at] !== 32 || data[at + 1] !== 72 || data[at + 2] !== 84 || data[at + 3] !== 84 ||
+		data[at + 4] !== 80 || data[at + 5] !== 47 || data[at + 6] !== 49 || data[at + 7] !== 46 ||
+		data[at + 8] !== 49 || data[at + 9] !== 13 || data[at + 10] !== 10
+	) return 0;
+	at += 11;
+	for (;;) {
+		if (at >= length) return 0;
+		if (data[at] === 13) return at + 1 < length && data[at + 1] === 10 ? at + 2 : 0;
+		const name = at;
+		while (at < length && data[at] < 128 && TOKEN[data[at]] === 1) at++;
+		if (at === name || at === length || data[at] !== 58) return 0;
+		const nameEnd = at++;
+		const value = at;
+		while (at < length && (data[at] === 9 || data[at] >= 32 && data[at] < 127)) at++;
+		if (at + 1 >= length || data[at] !== 13 || data[at + 1] !== 10) return 0;
+		const nameLength = nameEnd - name;
+		if (nameLength === 14 && namedAs(data, name, nameEnd, CONTENT_LENGTH)) {
+			if (!body || declared !== -1) return 0;
+			declared = plainDigits(data, value, at);
+			if (declared === -1) return 0;
+		}
+		if (nameLength === 17 && namedAs(data, name, nameEnd, TRANSFER_ENCODING)) return 0;
+		if (nameLength === 7 && namedAs(data, name, nameEnd, UPGRADE)) return 0;
+		if (nameLength === 10 && namedAs(data, name, nameEnd, CONNECTION)) {
+			let left = value, right = at;
+			while (left < right && (data[left] === 32 || data[left] === 9)) left++;
+			while (right > left && (data[right - 1] === 32 || data[right - 1] === 9)) right--;
+			if (!namedAs(data, left, right, KEEP_ALIVE)) return 0;
+		}
+		at += 2;
+	}
+}
+
+/**
+ * The number between `at` and `end`, at most one leading space and then one to
+ * fifteen digits, or -1.
+ * @param {Buffer} data
+ * @param {number} at
+ * @param {number} end
+ */
+function plainDigits(data, at, end) {
+	if (at < end && data[at] === 32) at++;
+	if (at === end || end - at > 15) return -1;
+	let value = 0;
+	for (; at < end; at++) {
+		const digit = data[at] - 48;
+		if (digit < 0 || digit > 9) return -1;
+		value = value * 10 + digit;
+	}
+	return value;
+}
+
 /**
  * Count the request heads in a read that node may parse exactly as received:
- * nothing but complete bodyless heads with a common method, a visible-ASCII
- * target, HTTP/1.1, token field names and visible-ASCII values, no framing or
- * upgrade field, and no Connection value other than keep-alive. Anything else
- * answers 0 and goes through the head reader.
+ * nothing but complete bodyless heads, see scanHead. Anything else answers 0
+ * and goes through the head reader.
  * @param {Buffer} data
  * @returns {number}
  */
@@ -58,54 +145,24 @@ export function plainHeadCount(data) {
 	let at = 0;
 	let count = 0;
 	while (at < length) {
-		if (at + 5 <= length && data[at] === 71 && data[at + 1] === 69 && data[at + 2] === 84 && data[at + 3] === 32 && data[at + 4] === 47) {
-			at += 5;
-		} else {
-			let method = null;
-			for (let i = 0; i < PLAIN_METHODS.length; i++) {
-				const candidate = PLAIN_METHODS[i];
-				if (data[at] === candidate[0] && startsWith(data, at, candidate)) { method = candidate; break; }
-			}
-			if (method === null) return 0;
-			at += method.length;
-		}
-		while (at < length && data[at] > 32 && data[at] < 127) at++;
-		if (
-			at + 11 > length ||
-			data[at] !== 32 || data[at + 1] !== 72 || data[at + 2] !== 84 || data[at + 3] !== 84 ||
-			data[at + 4] !== 80 || data[at + 5] !== 47 || data[at + 6] !== 49 || data[at + 7] !== 46 ||
-			data[at + 8] !== 49 || data[at + 9] !== 13 || data[at + 10] !== 10
-		) return 0;
-		at += 11;
-		for (;;) {
-			if (at >= length) return 0;
-			if (data[at] === 13) {
-				if (at + 1 >= length || data[at + 1] !== 10) return 0;
-				at += 2;
-				break;
-			}
-			const name = at;
-			while (at < length && data[at] < 128 && TOKEN[data[at]] === 1) at++;
-			if (at === name || at === length || data[at] !== 58) return 0;
-			const nameEnd = at++;
-			const value = at;
-			while (at < length && (data[at] === 9 || data[at] >= 32 && data[at] < 127)) at++;
-			if (at + 1 >= length || data[at] !== 13 || data[at + 1] !== 10) return 0;
-			const nameLength = nameEnd - name;
-			if (nameLength === 14 && namedAs(data, name, nameEnd, CONTENT_LENGTH)) return 0;
-			if (nameLength === 17 && namedAs(data, name, nameEnd, TRANSFER_ENCODING)) return 0;
-			if (nameLength === 7 && namedAs(data, name, nameEnd, UPGRADE)) return 0;
-			if (nameLength === 10 && namedAs(data, name, nameEnd, CONNECTION)) {
-				let left = value, right = at;
-				while (left < right && (data[left] === 32 || data[left] === 9)) left++;
-				while (right > left && (data[right - 1] === 32 || data[right - 1] === 9)) right--;
-				if (!namedAs(data, left, right, KEEP_ALIVE)) return 0;
-			}
-			at += 2;
-		}
+		at = scanHead(data, at, length, false);
+		if (at === 0) return 0;
 		count++;
 	}
 	return count;
+}
+
+/**
+ * Where the head of a POST, PUT or PATCH ends in a read that carries it and
+ * nothing but bytes of its declared body behind it, or 0.
+ * @param {Buffer} data
+ * @param {number} length
+ * @returns {number}
+ */
+export function plainBodyHead(data, length) {
+	if (data[0] !== 80) return 0;
+	const end = scanHead(data, 0, length < LIMIT ? length : LIMIT, true);
+	return end !== 0 && declared > 0 && length - end <= declared ? end : 0;
 }
 const REFUSE = 1;
 
@@ -208,15 +265,76 @@ export function createRequestHeadExecutor(parser, socket) {
 		}
 		return executePlainHttp.call(parser, data);
 	};
+	/** Body bytes behind the head node is being handed, see takeRead. @type {Buffer | null} */
+	let tail = null;
+	/** Content-Length of the head that starts a body. */
+	let bodyLength = 0;
+	const startsBody = (data, length) => {
+		const end = plainBodyHead(data, length);
+		bodyLength = declared;
+		return end;
+	};
+	const runPlainBody = (head, body) => {
+		mode = 'body';
+		remaining = bodyLength;
+		const result = runPlain(head);
+		if (typeof result !== 'number' || body.length === 0 || socket.destroyed || socket.writableEnded || socket.parser !== parser) return result;
+		remaining -= body.length;
+		if (remaining === 0) mode = 'head';
+		return executePlainHttp.call(parser, body);
+	};
 	return {
 		runPlain,
+		/**
+		 * Run a read that starts with a plain head and holds nothing but its
+		 * body behind it. Answers undefined, having run nothing, for any other.
+		 * @param {Buffer} data
+		 */
+		runBodyStart(data) {
+			if (mode !== 'head' || pending !== null || closing || stopped) return undefined;
+			let result;
+			if (tail !== null) {
+				const body = tail;
+				tail = null;
+				result = runPlainBody(data, body);
+			} else {
+				const end = startsBody(data, data.length);
+				if (end === 0) return undefined;
+				result = end === data.length ? runPlainBody(data, NO_BYTES) : runPlainBody(data.subarray(0, end), data.subarray(end));
+			}
+			return typeof result === 'number' ? data.length : result;
+		},
+		/**
+		 * What to hand node for a read still in the socket's read buffer, or null
+		 * when the read has to be copied out whole. Bytes inside one body are
+		 * parsed in place: the parser copies content out and cannot refuse it. A
+		 * head in front of them is copied, node keeps what it was handed for an
+		 * error, and its body bytes wait in the buffer for runBodyStart.
+		 * @param {Buffer} buffer
+		 * @param {number} length
+		 * @param {boolean} exclusive nothing the handler does can refill the buffer
+		 */
+		takeRead(buffer, length, exclusive) {
+			if (mode === 'body' ? remaining >= length : mode === 'chunk-data' && remaining >= length + 2) {
+				return buffer.subarray(0, length);
+			}
+			if (!exclusive || length <= SHORT_READ || mode !== 'head' || pending !== null || closing || stopped) return null;
+			const end = startsBody(buffer, length);
+			if (end === 0) return null;
+			tail = buffer.subarray(end, length);
+			return Buffer.from(buffer.subarray(0, end));
+		},
 		get boundary() { return mode === 'head' && pending === null; },
 		get plainReady() { return mode === 'head' && pending === null && !closing && !stopped; },
 		/** @param {number} length */
 		ownsBodyBytes(length) {
 			return (mode === 'body' || mode === 'chunk-data') && remaining >= length;
 		},
+		clearTail() {
+			tail = null;
+		},
 		restore() {
+			tail = null;
 			clearPending();
 			if (incomingWrapped && parser.socket === socket) {
 				parser.onIncoming = originalIncoming;
@@ -236,7 +354,7 @@ export function createRequestHeadExecutor(parser, socket) {
 					consumed = typeof remaining === 'bigint'
 						? Number(remaining < BigInt(data.length - at) ? remaining : BigInt(data.length - at))
 						: Math.min(remaining, data.length - at);
-					part = data.subarray(at, at + consumed);
+					part = consumed === data.length ? data : data.subarray(at, at + consumed);
 					remaining -= typeof remaining === 'bigint' ? BigInt(consumed) : consumed;
 					if (!remaining) mode = mode === 'body' ? 'head' : 'chunk-line';
 				} else if (mode === 'chunk-line' || mode === 'trailers') {

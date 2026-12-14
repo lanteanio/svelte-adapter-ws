@@ -232,8 +232,11 @@ export function readBody(req, limit, state, res) {
 	const highWaterMark = 64 * 1024;
 	const declared = req.headers['content-length'];
 	const contentLength = declared === undefined ? NaN : Number(declared);
-	const buf = Number.isSafeInteger(contentLength) && contentLength >= 0 &&
-		contentLength <= highWaterMark && contentLength <= limit ? Buffer.alloc(contentLength) : null;
+	// A small declared body reaches the application as one chunk at its end.
+	const whole = Number.isSafeInteger(contentLength) && contentLength >= 0 &&
+		contentLength <= highWaterMark && contentLength <= limit;
+	/** @type {Buffer | null} */
+	let buf = null;
 	// A small, known-length body can still be consumed just after a handler
 	// replies. Bound that retention even when the process body limit is unlimited.
 	const retainAfterAnswer = contentLength <= 512 * 1024;
@@ -324,8 +327,11 @@ export function readBody(req, limit, state, res) {
 			return;
 		}
 		if (discard) return;
-		if (buf) buf.set(chunk, size - chunk.length);
-		else {
+		if (whole) {
+			// One read often carries all of it, already copied out for this request.
+			if (size === chunk.length && chunk.length === contentLength) buf = chunk;
+			else (buf ??= Buffer.allocUnsafeSlow(contentLength)).set(chunk, size - chunk.length);
+		} else {
 			controller.enqueue(chunk);
 			if (controller.desiredSize <= 0 && !(res?.writableFinished && retainAfterAnswer)) {
 				req.pause();
@@ -337,7 +343,12 @@ export function readBody(req, limit, state, res) {
 		clearDeadline();
 		state.bodyReceived = true;
 		if (!discard) {
-			if (buf) controller.enqueue(buf.subarray(0, size));
+			if (whole) {
+				controller.enqueue(buf ? (size === contentLength ? buf : buf.subarray(0, size)) : Buffer.alloc(0));
+				// The stream owns the bytes now. Listeners on the exchange outlive
+				// the read, and a buffer they kept would reach the old generation.
+				buf = null;
+			}
 			controller.close();
 		}
 		state.finishBody = null;

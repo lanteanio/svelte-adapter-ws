@@ -61,6 +61,7 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 	const restore = () => {
 		if (socket.destroyed) clearHttpRead(socket);
 		socket[DATA_HANDLER] = null;
+		socket[HEAD_READER] = null;
 		heads.restore();
 		stopTimer();
 		socket.removeListener('close', restore);
@@ -69,10 +70,19 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 		else delete parser.execute;
 	};
 	const runHttp = (data) => {
+		// Nothing can follow body bytes in their own read, so no later refusal
+		// has answers to replace and these reads need no hold.
+		if (heads.ownsBodyBytes(data.length)) {
+			const result = heads.execute(data);
+			if (parser.incoming?.upgrade) restore();
+			return result;
+		}
+		const started = heads.runBodyStart(data);
+		if (started !== undefined) return started;
 		const plain = heads.boundary ? plainHeadCount(data) : 0;
 		if (plain === 1 && heads.plainReady) return heads.runPlain(data);
 		let held = !heads.boundary || plain > 1;
-		if (!held && plain === 0 && !heads.ownsBodyBytes(data.length)) {
+		if (!held && plain === 0) {
 			const end = data.indexOf(HEAD_END);
 			held = end >= 0 && end + HEAD_END.length < data.length;
 		}
@@ -100,8 +110,12 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 		}
 		return result;
 	};
-	parser.execute = executeHttp;
-	if (proxyProtocol) {
+	const readHttp = () => {
+		parser.execute = executeHttp;
+		socket[HEAD_READER] = heads;
+	};
+	if (!proxyProtocol) readHttp();
+	else {
 		let frame = Buffer.allocUnsafe(16);
 		let filled = 0;
 		parser.execute = (data) => {
@@ -110,7 +124,7 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 				if (data[offset] !== SIGNATURE[filled]) {
 					// Before the NUL these bytes can be ordinary HTTP blank lines.
 					if (filled > 4) { socket.destroy(); return data.length; }
-					parser.execute = executeHttp;
+					readHttp();
 					stopTimer();
 					const before = filled - offset;
 					const result = executeHttp(before ? Buffer.concat([SIGNATURE.subarray(0, before), data]) : data);
@@ -138,7 +152,7 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 					if (frame[13] === 0x11) addresses.set(socket, frame.subarray(16, 20).join('.'));
 					else if (frame[13] === 0x21) addresses.set(socket, frame.toString('hex', 16, 32).match(/.{4}/g).join(':'));
 				}
-				parser.execute = executeHttp;
+				readHttp();
 				stopTimer();
 				if (offset === data.length) return offset;
 				const result = executeHttp(data.subarray(offset));
@@ -159,22 +173,27 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 
 // On POSIX, libuv calls the read allocator synchronously right before read(2)
 // and delivers the callback on the same stack turn, so one shared buffer never
-// overlaps across sockets. Each read is copied out before dispatch so no later
-// read can overwrite bytes still in use. Windows reuses one buffer per socket.
-// The next native read starts only after the current callback returns its next
-// buffer, and the callback copies the bytes before dispatch. Later reads cannot
-// mutate retained chunks, and separate sockets never share native storage.
+// overlaps across sockets. Windows reuses one buffer per socket: the next
+// native read starts only after the current callback returns its next buffer.
+// What node or a handler may keep of a read is copied out before dispatch, so
+// later reads cannot mutate it; see takeRead for the body bytes parsed in place.
+//
+// TLS decrypts into its buffer, at most one record at a time, and an empty
+// write on any TLS socket can do so while a handler runs. Those sockets share a
+// buffer of their own, from which a handler never runs ahead of bytes still to
+// be parsed.
 const WINDOWS = process.platform === 'win32';
-const READ_BUFFER = WINDOWS ? null : allocateReadBuffer();
+// Room for a 64 KiB body and the head in front of it, so that a body the
+// application gets as one chunk also arrives in one read.
+const READ_BYTES = 68 * 1024;
+const READ_BUFFER = WINDOWS ? null : Buffer.allocUnsafeSlow(READ_BYTES);
+const TLS_READ_BUFFER = WINDOWS ? null : Buffer.allocUnsafeSlow(16 * 1024);
 const DATA_HANDLER = Symbol('svelte-adapter-ws.dataHandler');
+const HEAD_READER = Symbol('svelte-adapter-ws.headReader');
 /** @type {WeakMap<import('node:net').Socket, () => Buffer>} */
 const readGenerators = new WeakMap();
 /** @type {[symbol, symbol, symbol | undefined] | undefined} */
 let readSlots;
-
-function allocateReadBuffer() {
-	return Buffer.allocUnsafeSlow(64 * 1024);
-}
 
 /**
  * @this {any}
@@ -182,12 +201,6 @@ function allocateReadBuffer() {
  * @param {Buffer} buffer
  */
 function readIntoHandler(length, buffer) {
-	const chunk = Buffer.allocUnsafe(length);
-	if (length <= 128) {
-		for (let i = 0; i < length; i++) chunk[i] = buffer[i];
-	} else {
-		buffer.copy(chunk, 0, 0, length);
-	}
 	const onData = this[DATA_HANDLER];
 	const state = this._readableState;
 	if (
@@ -210,10 +223,30 @@ function readIntoHandler(length, buffer) {
 	) {
 		state.reading = false;
 		state.dataEmitted = true;
-		onData(chunk);
+		const reader = this[HEAD_READER];
+		const chunk = reader?.takeRead(buffer, length, this.encrypted !== true) ?? ownedRead(length, buffer);
+		try {
+			onData(chunk);
+		} finally {
+			reader?.clearTail();
+		}
 		return !state.ended && (state.length < state.highWaterMark || state.length === 0);
 	}
-	return this.push(chunk);
+	return this.push(ownedRead(length, buffer));
+}
+
+/**
+ * @param {number} length
+ * @param {Buffer} buffer
+ */
+function ownedRead(length, buffer) {
+	const chunk = Buffer.allocUnsafe(length);
+	if (length <= 128) {
+		for (let i = 0; i < length; i++) chunk[i] = buffer[i];
+	} else {
+		buffer.copy(chunk, 0, 0, length);
+	}
+	return chunk;
 }
 
 /**
@@ -275,9 +308,10 @@ function installReadBuffer(socket) {
 		readSlots = [buffer[0], callback[0], generator[0]];
 	}
 	const [bufferSlot, callbackSlot, generatorSlot] = readSlots;
+	const shared = socket.encrypted ? TLS_READ_BUFFER : READ_BUFFER;
 	const installed = socket[callbackSlot] === readIntoHandler && (WINDOWS
 		? socket[generatorSlot] === readGenerators.get(socket)
-		: socket[bufferSlot] === READ_BUFFER);
+		: socket[bufferSlot] === shared);
 	if (installed) {
 		socket[DATA_HANDLER] = onData;
 		return;
@@ -290,7 +324,7 @@ function installReadBuffer(socket) {
 		Object.hasOwn(socket, 'pause') ||
 		typeof handle?.useUserBuffer !== 'function'
 	) return;
-	const initial = WINDOWS ? allocateReadBuffer() : READ_BUFFER;
+	const initial = shared ?? Buffer.allocUnsafeSlow(READ_BYTES);
 	const generator = WINDOWS ? () => initial : null;
 	const previousHandler = socket[DATA_HANDLER];
 	socket[DATA_HANDLER] = onData;

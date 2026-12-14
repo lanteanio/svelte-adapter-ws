@@ -576,4 +576,65 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		const echoed = await Promise.all(bodies.map((payloads) => postBodies(runtime.port, secure, payloads)));
 		echoed.forEach((got, c) => got.forEach((buf, i) => expect(buf.equals(bodies[c][i])).toBe(true)));
 	});
+
+	it('echoes multi-read 256 KiB bodies and answers a following pipelined GET cleanly', async () => {
+		const large = Buffer.allocUnsafe(256 * 1024);
+		for (let i = 0; i < large.length; i++) large[i] = (i * 131 + 17) & 255;
+		const small = Buffer.from('a'.repeat(4096));
+		const echoed = await postBodies(runtime.port, secure, [small, large]);
+		expect(echoed[0].equals(small)).toBe(true);
+		expect(echoed[1].equals(large)).toBe(true);
+
+		const pipelined = await new Promise((resolve, reject) => {
+			const socket = secure ? tls.connect({ host: '127.0.0.1', port: runtime.port, rejectUnauthorized: false }) : net.connect(runtime.port, '127.0.0.1');
+			let pending = Buffer.alloc(0);
+			const answers = [];
+			const deadline = setTimeout(() => { socket.destroy(); reject(new Error('pipeline timeout: ' + answers.length)); }, 5000);
+			socket.once(secure ? 'secureConnect' : 'connect', () => {
+				const body = Buffer.alloc(4096, 0x42);
+				socket.write(Buffer.concat([
+					Buffer.from(`POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${body.length}\r\n\r\n`),
+					body,
+					Buffer.from(request('/after-post'))
+				]));
+			});
+			socket.on('error', (error) => { clearTimeout(deadline); reject(error); });
+			socket.on('data', (chunk) => {
+				pending = Buffer.concat([pending, chunk]);
+				for (;;) {
+					const end = pending.indexOf('\r\n\r\n');
+					if (end < 0) return;
+					const head = pending.subarray(0, end).toString('latin1').split('\r\n');
+					const length = Number(head.find((line) => /^content-length:/i.test(line))?.split(':')[1]);
+					if (!Number.isSafeInteger(length) || pending.length < end + 4 + length) return;
+					answers.push({ status: head[0], body: Buffer.from(pending.subarray(end + 4, end + 4 + length)) });
+					pending = pending.subarray(end + 4 + length);
+					if (answers.length === 2) { clearTimeout(deadline); socket.destroy(); resolve(answers); return; }
+				}
+			});
+		});
+		expect(pipelined[0].status).toBe('HTTP/1.1 200 OK');
+		expect(pipelined[0].body.equals(Buffer.alloc(4096, 0x42))).toBe(true);
+		expect(pipelined[1].status).toBe('HTTP/1.1 200 OK');
+		expect(pipelined[1].body.toString('latin1')).toBe('/after-post');
+	});
+
+	it('refuses a large POST without Host cleanly without corrupting later connections', async () => {
+		const raw = await new Promise((resolve, reject) => {
+			const socket = secure ? tls.connect({ host: '127.0.0.1', port: runtime.port, rejectUnauthorized: false }) : net.connect(runtime.port, '127.0.0.1');
+			let out = '';
+			const deadline = setTimeout(() => { socket.destroy(); reject(new Error('missing host timeout')); }, 5000);
+			socket.once(secure ? 'secureConnect' : 'connect', () => {
+				socket.write(Buffer.concat([
+					Buffer.from('POST /echo HTTP/1.1\r\nContent-Length: 4096\r\n\r\n'),
+					Buffer.alloc(4096, 0x58)
+				]));
+			});
+			socket.on('data', (chunk) => { out += chunk.toString('latin1'); });
+			socket.on('end', () => { clearTimeout(deadline); socket.destroy(); resolve(out); });
+			socket.on('error', () => { clearTimeout(deadline); resolve(out); });
+		});
+		expect(raw).toContain('400 Bad Request');
+		expect(await sequential(runtime.port, secure, ['/still-healthy'])).toEqual(['HTTP/1.1 200 OK /still-healthy']);
+	});
 });
