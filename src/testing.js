@@ -930,8 +930,9 @@ function probeMounted(value) {
  * @param {unknown} readinessCheckPath
  * @param {any} upgradeAdmission
  * @param {any} options
+ * @param {string[]} warnings
  */
-function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission, options) {
+function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission, options, warnings) {
 	const wsOption = 'the createTestServer option wsPath';
 	assertMountPath(wsOption, wsPath, TypeError);
 	/** @type {Array<[string, string]>} */
@@ -963,9 +964,13 @@ function assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessChe
 		const auth = options.authPath ?? '/__ws/auth';
 		const pathOption = 'the createTestServer option path';
 		const authOption = 'the createTestServer option authPath';
-		assertMountPath(pathOption, path, TypeError);
-		assertMountPath(authOption, auth, TypeError);
-		assertDistinctMounts([[pathOption, path], [authOption, auth], ...exact], prefixes, TypeError);
+		try {
+			assertMountPath(pathOption, path, TypeError);
+			assertMountPath(authOption, auth, TypeError);
+			assertDistinctMounts([[pathOption, path], [authOption, auth], ...exact], prefixes, TypeError);
+		} catch (error) {
+			warnings.push(error.message);
+		}
 	}
 }
 
@@ -1000,7 +1005,7 @@ function sendWaitingRoomPageT(res, page, status) {
  * @returns {Promise<import('./testing.js').TestServer>}
  */
 export async function createTestServer(input = {}) {
-	const { options, port, host, handler, primaryInit, init, egressTenantOf } = readTestServerOptions(input);
+	const { options, warnings, port, host, handler, primaryInit, init, egressTenantOf } = readTestServerOptions(input);
 	const divergenceDiagnosticsT = createDivergenceDiagnosticStore();
 	// A permissive test double for a restrictive production deployment creates a
 	// false-green authorization test. Apply the same value guard as the adapter
@@ -1018,7 +1023,7 @@ export async function createTestServer(input = {}) {
 	// test suite can never certify a config the production build rejects.
 	assertSharedOptionValues(options, (key) => `the createTestServer option ${key}`);
 	const { wsPath = '/ws', upgradeAdmission, messageAdmission: messageAdmissionOptions, protection, metrics, adminPath = '/__realtime', readinessCheckPath = '/readyz', healthCheckPath = '/healthz' } = options;
-	assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission, options);
+	assertTestServerMounts(wsPath, adminPath, healthCheckPath, readinessCheckPath, upgradeAdmission, options, warnings);
 	// Read with `??`, not as a destructuring default. Every other surface folds
 	// `null` into the default - assertProtectiveNumber returns early for it as an
 	// absent value, and the adapter and Vite both use `??`. A destructuring
@@ -1491,7 +1496,7 @@ export async function createTestServer(input = {}) {
 		sendControlT(ws, payload);
 	}
 
-	warnUnknownTestServerOptions(options, handler);
+	warnUnknownTestServerOptions(options, handler, warnings);
 
 	// The simulator injects an in-memory app plus its helper bundle via the
 	// internal __app / __uws options so the same dispatch runs over the virtual
@@ -5916,7 +5921,7 @@ export async function createTestServer(input = {}) {
 			try {
 				boundPort = uWS.us_socket_local_port(listenSocket);
 				if (metrics != null) bindMetricsT(metrics);
-				if (init) {
+				if (typeof init === 'function') {
 					const testWorkerData = typeof primaryInit === 'function'
 						? ((await primaryInit({ env: process.env })) ?? null)
 						: null;

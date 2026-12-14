@@ -937,10 +937,6 @@
 				"ours": "simulated({ port }, listen)"
 			},
 			{
-				"lead": "createTestServer({ handler: { [key]: 'yes' }, __uws: { App } })",
-				"ours": "simulated({ handler: { [key]: 'yes' } }, listen)"
-			},
-			{
 				"lead": "expect(App).not.toHaveBeenCalled();",
 				"ours": "expect(listen).not.toHaveBeenCalled();",
 				"all": true

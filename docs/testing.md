@@ -11,19 +11,23 @@ Omit `host` for the default listener. An empty string would leave the
 advertised HTTP and WebSocket URLs without a host, so the server rejects it.
 
 Use an integer `port` from 0 to 65535. The default `0` lets the system choose
-a free port. A bind failure names the requested endpoint and preserves the
-Node error in `error.cause`. For an occupied port, check
-`error.cause.code === 'EADDRINUSE'`.
+a free port. Other numbers are wrapped into that range with a warning, and a
+non-empty string or `null` rejects startup. A bind failure names the requested
+endpoint and preserves the Node error in `error.cause`. For an occupied port,
+check `error.cause.code === 'EADDRINUSE'`.
 
 The server warns about unknown options and handler names, suggesting
 corrections such as `upgradeAdmission.maxConcurrent` for
-`upgradeAdmission.maxConcurent`. Invalid ports and malformed static hooks
-reject startup before binding. When a getter or proxy supplies `message`,
-the server reads it only when dispatching a client message.
+`upgradeAdmission.maxConcurent`. Set a hook to `null` or `false` to turn it
+off. Any other value that is not a function starts the server with a warning,
+except for `egressTenantOf`, where it rejects startup. When a getter or proxy
+supplies `message`, the server reads it only when dispatching a client message.
 
 You can forward production WebSocket settings for validation. The harness
 checks `workers.compute` and runs in the current process. It also checks
-`path` against the production routes. Use `wsPath` to set the test endpoint.
+`path` against the production routes. Both checks warn about a bad value
+without stopping the server, because the harness does not use either setting.
+Use `wsPath` to set the test endpoint.
 
 Use `createTestServer<{ userId: string }>()` to type the data returned by
 `upgrade` and read by `ws.getUserData()`. Connection hooks have a request ID.
