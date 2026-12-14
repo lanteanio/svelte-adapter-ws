@@ -1,5 +1,5 @@
 import { parentPort, threadId } from 'node:worker_threads';
-import { clearTimer, setTimer } from '../runtime.js';
+import { clearImmediateTimer, setImmediateTimer } from '../runtime.js';
 import { createRelayOrdinalStreams } from '../utils/relay-streams.js';
 import { counters, streamTracking } from './state.js';
 import { encodePublishFrame, encodePublishBatchedFrame, encodePublishCoalescedFrame } from '../relay-ring.js';
@@ -62,7 +62,7 @@ function nextRelayOrdinal(topic) {
 /** @type {Array<RelayQueued> | null} */
 let relayBatch = null;
 
-/** @type {ReturnType<typeof setTimeout> | null} */
+/** @type {ReturnType<typeof setImmediate> | null} */
 let relayTimer = null;
 
 /**
@@ -72,10 +72,28 @@ let relayTimer = null;
  * @type {import('../relay-ring.js').RingWriter | null}
  */
 let ringWriter = null;
+let ringWriterClosed = false;
 
 /** Wired once at worker startup by runtime/index.js. */
 export function setRelayRingWriter(writer) {
 	ringWriter = writer;
+	ringWriterClosed = false;
+}
+
+/**
+ * Close the outbound ring writer (if any) and drop any queued per-turn relay
+ * batch so no `Atomics.waitAsync` flush wait, age timer, or pending flush timer
+ * remains alive during worker teardown. Idempotent and safe before init.
+ */
+export function closeRelayRingWriter() {
+	if (relayTimer !== null) {
+		clearImmediateTimer(relayTimer);
+		relayTimer = null;
+	}
+	relayBatch = null;
+	if (ringWriter === null || ringWriterClosed) return;
+	ringWriterClosed = true;
+	try { ringWriter?.close?.(); } catch { /* best-effort teardown */ }
 }
 
 /**
@@ -181,8 +199,9 @@ export function batchRelay(topic, envelope, compress, seq, capability, event, da
 
 /** @param {RelayQueued} message @param {boolean} commit */
 function queueRelay(message, commit) {
+	if (ringWriter !== null && (ringWriterClosed || ringWriter.closed)) return false;
 	if (commit) {
-		if (relayTimer !== null) clearTimer(relayTimer);
+		if (relayTimer !== null) clearImmediateTimer(relayTimer);
 		if (relayBatch === null) relayBatch = [message];
 		else relayBatch.push(message);
 		return flushRelayBatch(message);
@@ -192,11 +211,11 @@ function queueRelay(message, commit) {
 	return true;
 }
 
-/** Open the per-tick relay batch: the first queued message of a tick arms its flush. */
+/** Open the per-turn relay batch: the first queued message arms a same-turn setImmediate flush. */
 function armRelayBatch() {
 	relayBatch = [];
-	relayTimer = setTimer(flushRelayBatch, 0);
-	if (relayTimer.unref) relayTimer.unref();
+	relayTimer = setImmediateTimer(flushRelayBatch);
+	if (relayTimer && relayTimer.unref) relayTimer.unref();
 }
 
 /**
@@ -238,6 +257,7 @@ function flushRelayBatch(commit) {
 		}
 		if (admitted.length === 0) return false;
 	}
+	if (ringWriter !== null && (ringWriterClosed || ringWriter.closed)) return false;
 	// Number admitted entries in wire order, after every refusal callback
 	// has returned and before the ring/postMessage split.
 	for (const m of admitted) {
@@ -349,7 +369,7 @@ export function relayBatched(events, compress) {
 			}
 		}
 	}
-	if (ringWriter !== null && ringWriter.closed) return false;
+	if (ringWriter !== null && (ringWriterClosed || ringWriter.closed)) return false;
 	const streamBatch = streamTracking.enabled && events.length > 0
 		? relayStreams.beginBatch(events.map((e) => e.topic))
 		: null;

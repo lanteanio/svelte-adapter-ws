@@ -46,7 +46,7 @@ export { relayPublish, relayPublishBatched, relayPublishCoalesced, signalRelayGa
 export { warmSSR, runWarmup } from './handler/warmup.js';
 export { isWarmupRequest } from './handler/warmup-registry.js';
 export { markRelayAttached } from './handler/state.js';
-export { setRelayRingWriter, setRelayFrameCeiling } from './handler/relay.js';
+export { setRelayRingWriter, closeRelayRingWriter, setRelayFrameCeiling } from './handler/relay.js';
 
 // The cluster metrics round trip. The worker branch of the process entry
 // answers the primary's collect with this worker's mirrored values and hands

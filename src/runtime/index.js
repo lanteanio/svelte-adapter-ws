@@ -1479,6 +1479,9 @@ if (is_primary) {
 		process.stderr.write('', one);
 	}
 
+	/** @type {(() => void) | null} */
+	let closeWorkerRelay = null;
+
 	/**
 	 * @param {string} reason - an OS signal name, or 'shutdown' when the
 	 *   cluster primary asked this worker to go down (the primary already
@@ -1602,6 +1605,8 @@ if (is_primary) {
 			// A request still open is cut off by the exit, and its signal says so
 			// first, also when a throw above skipped the drain that would have.
 			abortInFlightRequests();
+			if (closeWorkerRelay !== null) closeWorkerRelay();
+			else try { handler.closeRelayRingWriter?.(); } catch { /* best-effort teardown */ }
 			exitAfterFlush(0);
 		}
 	}
@@ -1711,6 +1716,14 @@ if (is_primary) {
 		const handler = await import('./handler.js');
 		// The same instance the handler graph above loaded.
 		const { abortInFlightRequests } = await import('./handler/lifecycle.js');
+		/** @type {RingReader | null} */
+		let relayReader = null;
+		closeWorkerRelay = () => {
+			const reader = relayReader;
+			relayReader = null;
+			try { reader?.close?.(); } catch { /* best-effort teardown */ }
+			try { handler.closeRelayRingWriter?.(); } catch { /* best-effort teardown */ }
+		};
 		// A hard-tier fatal() ends this worker. A request still in flight is cut
 		// off by that exit, and its signal says so first, as on every other way
 		// out of a worker.
@@ -1718,6 +1731,7 @@ if (is_primary) {
 		setFatalSink({
 			exit: (code) => {
 				abortInFlightRequests();
+				closeWorkerRelay();
 				process.exit(code);
 			}
 		});
@@ -1815,6 +1829,7 @@ if (is_primary) {
 				// shutdown, and its signal says so whichever timer - this
 				// worker's budget or the primary's - ran out first.
 				abortInFlightRequests();
+				closeWorkerRelay();
 				process.exit(typeof msg.code === 'number' ? msg.code : 0);
 			} else if (action === 'dispatch') {
 				dispatchControl(msg);
@@ -1896,7 +1911,7 @@ if (is_primary) {
 					process.exit(1);
 				}
 			}));
-			const relayReader = new RingReader(workerData.relayRing.down, (frame) => {
+			relayReader = new RingReader(workerData.relayRing.down, (frame) => {
 				const msg = decodeRelayFrame(frame);
 				if (msg === null) return;
 				if (msg.type === 'publish') {
