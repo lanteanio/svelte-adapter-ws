@@ -44,7 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `onShutdown` from `svelte-adapter-ws/shutdown` registers post-drain cleanup and returns a disposer for that registration.
 - The root declarations export `PublishCommit`, `BatchPublishCommit`, `RelayCoalescedCommit` and `DrainContext` for `onCommit` callbacks and the `drain` hook.
 - Smooth channels support `mode: 'pull'` with `sample()` and `forEachRemote()`
-  for renderers that drive their own frame loop.
+  for renderers that drive their own frame loop. `sample()` and an attached
+  `onFrame` callback each track their own changes.
+- Smooth acknowledgements always send the current state even when `apply`
+  mutates it in place. `createCellWireCodec` sends keys and full timestamps
+  by default; pass `numericIds: true` or `fullTimestamp: false` for the
+  shorter forms.
 - Smooth authorities offer a reusable tick view with `drain({ reuse: true })`.
   Default results and partial results from failures remain safe to keep.
 
@@ -78,6 +83,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscribers that support binary presence.
 - CellSnap reuses a bounded scratch buffer and writes structured updates
   directly into each frame. Encoded payloads still own their bytes.
+- Smooth reuses numeric field order across grouped updates, reads packed
+  numbers a word at a time and sends short integer stops in the existing
+  stream when that saves bytes. An incomplete group still rolls back.
 - The package root exports only the default adapter factory at runtime.
   Public types remain available. Build helpers are now private.
 - An in-memory replay requested with a stale epoch ends with `rehydrate`
@@ -219,9 +227,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Both codecs retain the coordinates they validate, even for nonnumeric
   pairs. Nested getters run once when the state needs JSON. Smooth also
   retains each row's key and state while writing a group of updates.
-- Compact acknowledgements keep their validated IDs and timestamps. Smooth
-  captures field values before updating the connection dictionary, so a
-  changing getter cannot corrupt later updates.
+- Compact acknowledgements keep their validated IDs and timestamps.
+- Smooth reads each state field once per frame and keeps only a reference
+  to the application's state between frames. A getter that throws or
+  changes cannot corrupt later updates, and connections that receive the
+  same state share it.
+- Smooth updates preserve dates, boxed primitives and custom `toJSON`
+  results even inside nested state. The serializer sees the same property
+  name in single updates, groups and JSON messages.
+- Cell updates and Smooth acknowledgements preserve unpaired surrogates
+  in nested text and field names, including in mixed cell batches.
+- Presence sends roster keys containing unpaired surrogates as JSON, as it
+  already does for fields, so distinct keys stay distinct.
+- `encodeCell` preserves absolute time in recordings and room clocks.
+  The live cell codec keeps short stamps. To decode those directly, pass
+  `refEpochMs` in the sender's clock domain.
 - `createTestServer` rejects empty and non-string bind addresses before
   opening a listener. Omit `host` to use the default address.
 - `createTestServer` warns about unknown options and misspelled hook names

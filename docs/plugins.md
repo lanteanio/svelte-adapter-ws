@@ -220,18 +220,27 @@ decode a position incorrectly even when the capability name matches.
 - Publish a `cell-batch` with `{ t, entries }` for one cell and tick.
   Each entry is `{ key, data }` or `{ key, remove: true }`. A removal from
   a previous cell cannot remove an entity that has already moved.
-- To use `entityId` in place of `key`, give each room a
+- To send `entityId` instead of `key` for rows that have both, pass
+  `numericIds: true` to `createCellWireCodec`. Give each room a
   `createEntityIdRegistry()` and assign ids with `getOrAssign(key)`.
   Send the mapping to every viewer before the first update that uses it,
   including on join and resync. Resolve ids on the channel with
   `resolveEntityKey(id)` so they match the sync roster and the owner's
   key. Unmapped ids use their decimal string. Release departed keys and
   avoid reusing ids while late frames can arrive.
-- The short cell timestamp uses the nearest millisecond in the server's
-  clock estimate modulo 65536. For delays or clock error of 32768 ms or
-  more, or a synthetic clock without a matching reference, configure
-  `fullTimestamp: true`. Direct callers of `decodeCell` can set
-  `refEpochMs` explicitly.
+- Frames carry the full timestamp, so `decodeCell(payload, 1)` returns it
+  exactly for any clock, a recording included. `fullTimestamp: false` on
+  `createCellWireCodec` or `encodeCell` sends its low 16 bits, which saves
+  about four bytes a frame. `createSmoothChannel` restores the rest from the
+  server clock it estimates from sync. Include `t` in sync replies if the
+  room has a clock of its own.
+- To decode a short stamp yourself, pass a reference with
+  `decodeCell(payload, 1, { refEpochMs })`. It must be within -32768 to
+  +32767 milliseconds of the original timestamp. Without a reference the
+  result is `null`. One outside that window selects the wrong 65536 ms cycle.
+- States and acknowledgements reach the client as `JSON.parse` of
+  `JSON.stringify` would return them. Send raw bytes through
+  `encodeBinary` and `decodeBinary`.
 
 ## Smooth command pacing
 

@@ -23,7 +23,7 @@
  */
 
 import { ByteWriter, ByteReader } from '../../runtime/wire.js';
-import { writeValue, readValue } from '../../runtime/wire-value.js';
+import { writeStateValue, readValue } from '../../runtime/wire-value.js';
 
 /** Negotiated capability for the presence binary wire. Bumped only for an incompatible schema. */
 export const PRESENCE_CAPABILITY = 'presence.protocol:1';
@@ -55,6 +55,7 @@ function writeRoster(w, map) {
 	for (let i = 0; i < keys.length; i++) {
 		const json = JSON.stringify(map[keys[i]]);
 		if (json === undefined) continue; // matches JSON.stringify dropping the key
+		if (!keys[i].isWellFormed()) throw new TypeError('presence: roster key requires JSON');
 		outKeys.push(keys[i]);
 		outJsons.push(json);
 	}
@@ -134,13 +135,9 @@ export function encodePresence(event, data) {
 				if (hasUpdates) {
 					// Match the JSON lane for custom serializers, typed arrays and
 					// omitted values before applying the compact field encoding.
-					const json = JSON.stringify(updates);
-					// JSON preserves lone surrogates in both keys and values. UTF-8
-					// would replace them and could merge two different keys.
-					if (json === undefined || /(?:^|[^\\])(?:\\\\)*\\ud[89a-f][0-9a-f]{2}/i.test(json)) return null;
-					const fields = JSON.parse(json);
+					const fields = JSON.parse(JSON.stringify(updates));
 					if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) return null;
-					writeValue(w, fields);
+					writeStateValue(w, fields);
 				}
 				return w.take();
 			}

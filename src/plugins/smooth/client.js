@@ -77,7 +77,6 @@ import {
 } from './codec.js';
 import {
 	CELL_CAPABILITY,
-	CELL_BATCH_MAX,
 	CELL_TOPIC_PREFIX,
 	decodeCell,
 	unwrapT16
@@ -189,12 +188,11 @@ function receiveCellEvent(frame) {
 	if (data == null) return;
 	/** @param {any} item @param {boolean} remove */
 	function normalize(item, remove) {
-		// Match the binary encoder's identity order for updates and removals.
-		const entityId = item?.entityId;
-		let key = Number.isSafeInteger(entityId) && entityId >= 0
-			? entityId : typeof item === 'object' ? item?.key : item;
+		// JSON always carries the key when the producer knows one.
+		let key = typeof item === 'object' ? item?.key : item;
 		if (typeof key !== 'string') {
-			const id = key;
+			const entityId = item?.entityId;
+			const id = Number.isSafeInteger(entityId) && entityId >= 0 ? entityId : key;
 			if (!Number.isSafeInteger(id) || id < 0) return null;
 			let resolved;
 			try { resolved = channel?.resolveEntityKey?.(id); }
@@ -216,7 +214,9 @@ function receiveCellEvent(frame) {
 	const updates = unified ? data.entries : Array.isArray(data.updates) ? data.updates : [];
 	const removes = !unified && Array.isArray(data.removes) ? data.removes : [];
 	const count = updates.length + removes.length;
-	if (!count || count > CELL_BATCH_MAX) return;
+	// The compact count limit only applies to binary frames. Larger
+	// groups reach this path as complete JSON arrays.
+	if (!count) return;
 	// Resolve every id before applying the first entry. A missing mapping
 	// can request a resync and abort the frame through resolveEntityKey.
 	const entries = new Array(count);
@@ -468,8 +468,9 @@ export function createSmoothChannel(options) {
 	const cellOf = new Map();
 	let smoothName = null;
 	let destroyed = false;
-	let dirty = true;
-	let localMotionPending = false;
+	let revision = 0;
+	const painted = { seen: -1, moving: false };
+	const sampled = { seen: -1, moving: false };
 	let wasOverflowed = false;
 	/** The resolved wire topic, learned from the first sync reply. */
 	let wireTopic = null;
@@ -572,7 +573,7 @@ export function createSmoothChannel(options) {
 		// server moves command-less entities (onMissing) and those
 		// updates are the owner's only feedback.
 		if (selfKey !== null && d.key === selfKey) {
-			if (predictor.rebase(s)) dirty = true;
+			if (predictor.rebase(s)) revision++;
 			return;
 		}
 		// A remote authority frame arrived: the world is live. Stamp it for the
@@ -584,7 +585,7 @@ export function createSmoothChannel(options) {
 		// state (a fresh envelope only when a codec is on - the raw path
 		// stays allocation-identical).
 		smoother.ingest(s === d.data ? ev : { event: 'update', data: { key: d.key, data: s }, t: ev.t }, recvMono);
-		dirty = true;
+		revision++;
 	}
 
 	function ingest(ev) {
@@ -610,7 +611,7 @@ export function createSmoothChannel(options) {
 			catch {
 				reportStoreFailure();
 				predictor.sync(ackState, d.id);
-				dirty = true;
+				revision++;
 				resync();
 				return;
 			}
@@ -621,7 +622,7 @@ export function createSmoothChannel(options) {
 					smoother.noteServerStamp(d.t);
 				}
 				if (wasOverflowed && !predictor.overflowed) notifyOverflow(false);
-				dirty = true;
+				revision++;
 			}
 			return;
 		}
@@ -643,7 +644,7 @@ export function createSmoothChannel(options) {
 					lastFrameAt = recvMono;
 					merged.delete(u.key);
 					smoother.ingest({ event: 'remove', data: { key: u.key } }, recvMono);
-					dirty = true;
+					revision++;
 					continue;
 				}
 				ingestUpdate({ event: 'update', data: u, t: ev.t }, u, recvMono);
@@ -656,7 +657,7 @@ export function createSmoothChannel(options) {
 			lastFrameAt = recvMono;
 			merged.delete(d.key);
 			smoother.ingest(ev, recvMono);
-			dirty = true;
+			revision++;
 			return;
 		}
 		if (ev.event === 'event') {
@@ -864,7 +865,7 @@ export function createSmoothChannel(options) {
 				predictor.sync(own === undefined ? options.initial : own, ack, outQueue[0]?.id);
 				lastFrameAt = recvMono;
 				if (wasOverflowed) notifyOverflow(false);
-				dirty = true;
+				revision++;
 				// A sync reply proves the server loaded this topic's smooth runtime,
 				// so its ingress command route is now registered. Converge the
 				// ingress binding if the first announce (sent on connect) raced ahead
@@ -925,7 +926,13 @@ export function createSmoothChannel(options) {
 		}, synced ? Math.max(minFlushMs, 16) : 1000);
 	}
 
-	function stepFrame(mono) {
+	/**
+	 * Advance to `mono` and report whether anything changed since the given
+	 * reader last asked.
+	 * @param {number} mono
+	 * @param {{ seen: number, moving: boolean }} reader
+	 */
+	function stepFrame(mono, reader) {
 		stepping = true;
 		try {
 			flush(mono);
@@ -941,7 +948,7 @@ export function createSmoothChannel(options) {
 					stalled = nextStalled;
 					if (stallCb) stallCb(nextStalled);
 					if (destroyed) return false;
-					dirty = true;
+					revision++;
 				}
 			}
 			if (predictor.checkOverflow(mono)) {
@@ -964,16 +971,18 @@ export function createSmoothChannel(options) {
 			// frames a packet happened to land in, quantizing motion to the wire
 			// rate. The flag only bridges playback: once every ring settles it
 			// stays false and the loop goes quiet again.
-			const hadMotion = smoother.motionPending;
+			let moving = smoother.motionPending;
 			activeRenderTime = smoother.beginFrame(mono);
 			hasSampled = true;
 			const localMotion = predictor.renderInto(localPoint, mono);
+			if (localMotion) moving = true;
+			const changed = moving || reader.moving || reader.seen !== revision;
+			// The render loop and sample() draw independently. Motion that one of
+			// them played still has to reach the other's next frame.
+			if (moving) painted.moving = sampled.moving = true;
+			reader.seen = revision;
 			// Retain the preceding local verdict so the settling frame is painted.
-			const changed = dirty || hadMotion || localMotion || localMotionPending;
-			if (changed) {
-				localMotionPending = localMotion;
-				dirty = false;
-			}
+			reader.moving = localMotion;
 			return changed;
 		} finally {
 			stepping = false;
@@ -983,7 +992,7 @@ export function createSmoothChannel(options) {
 	function loop() {
 		if (destroyed) return;
 		raf = scheduleFrame(loop);
-		if (!stepFrame(monotonicNow()) || frameCb === null) return;
+		if (!stepFrame(monotonicNow(), painted) || frameCb === null) return;
 
 		const predicted = predictor.predicted;
 		let local = predicted;
@@ -1052,7 +1061,7 @@ export function createSmoothChannel(options) {
 			if (outQueue.length >= 256) outQueue.shift();
 			outQueue.push({ id, cmd: packed });
 			scheduleFlush();
-			dirty = true;
+			revision++;
 			// Deliver the discrete events `apply` emitted on this optimistic
 			// application (`origin:'local'`) the same frame the command was
 			// issued. The drain runs unconditionally so the predictor's event
@@ -1142,7 +1151,7 @@ export function createSmoothChannel(options) {
 				throw new Error("smooth: onFrame cannot be used in 'pull' mode; call sample() from your own frame loop");
 			}
 			frameCb = cb;
-			dirty = true;
+			revision++;
 			if (raf === null && !destroyed) raf = scheduleFrame(loop);
 		},
 
@@ -1163,9 +1172,6 @@ export function createSmoothChannel(options) {
 				throw new Error('smooth: sample() cannot be called re-entrantly');
 			}
 			if (destroyed) return clearFrameView();
-			// Only the active render loop can consume pending updates and the
-			// preceding frame's motion flag.
-			if (frameCb !== null) throw new Error('smooth: sample() cannot run while onFrame is attached');
 			let visitor = null;
 			let monoNow;
 			if (typeof a === 'function') {
@@ -1177,8 +1183,7 @@ export function createSmoothChannel(options) {
 			} else {
 				monoNow = typeof a === 'number' ? a : b;
 			}
-			const mono = typeof monoNow === 'number' && Number.isFinite(monoNow) ? monoNow : monotonicNow();
-			const changed = stepFrame(mono);
+			const changed = stepFrame(typeof monoNow === 'number' && Number.isFinite(monoNow) ? monoNow : monotonicNow(), sampled);
 			if (destroyed) return clearFrameView();
 			const predicted = predictor.predicted;
 			frameLocal.state = predicted;

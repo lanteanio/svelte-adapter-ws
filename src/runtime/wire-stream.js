@@ -45,6 +45,11 @@ function u32ToF32(bits) {
 	return f32Words.f32[0];
 }
 
+/** Every codec drops the frame without reading the reason. */
+function invalidStream() {
+	return new RangeError('wire-stream: invalid or truncated number');
+}
+
 /** Trailing zero bits of a non-zero 32-bit word (0..31). */
 function ctz32(x) {
 	return 31 - Math.clz32(x & -x);
@@ -60,7 +65,7 @@ export function createStreamSlot() {
 		wLead: 0, // window leading-zero count
 		wLen: 64, // window meaningful-bit length
 		/** @type {'int' | 'f32' | 'f64' | null} */
-		mode: null, // v2 active lane
+		mode: null, // Smooth number lane
 		prevF32Bits: 0, // previous finite f32 bit pattern (u32)
 		hasF32Window: false, // an f32 XOR window is established
 		f32Lead: 0, // f32 window leading-zero count (0..31)
@@ -83,29 +88,22 @@ function writeSpan(bw, hi, lo, start, len) {
 
 /** Read a `len`-bit span at MSB index `start` back into two words. */
 function readSpan(br, start, len) {
-	let hi = 0;
-	let lo = 0;
-	for (let i = 0; i < len; i++) {
-		const b = br.readBit();
-		if (b) {
-			const p = start + i;
-			if (p < 32) hi = (hi | (b << (31 - p))) >>> 0;
-			else lo = (lo | (b << (63 - p))) >>> 0;
-		}
-	}
+	const end = start + len;
+	const stop = Math.min(end, 32);
+	const hi = start < 32 ? br.readBits(stop - start) << (32 - stop) : 0;
+	const lo = end > 32 ? br.readBits(end - Math.max(start, 32)) << (64 - end) : 0;
 	return { hi: hi >>> 0, lo: lo >>> 0 };
 }
 
 /** Write `value` as a two's-complement field of `bits` bits (MSB first). */
 function writeSigned(bw, value, bits) {
-	bw.writeBits(value < 0 ? value + Math.pow(2, bits) : value, bits);
+	bw.writeBits(value, bits);
 }
 
 /** Read a two's-complement field of `bits` bits. */
 function readSigned(br, bits) {
-	const u = br.readBits(bits);
-	const half = Math.pow(2, bits - 1);
-	return u >= half ? u - Math.pow(2, bits) : u;
+	const shift = 32 - bits;
+	return (br.readBits(bits) << shift) >> shift;
 }
 
 // Signed delta-of-delta buckets: prefix code + payload width. The escape width
@@ -302,14 +300,14 @@ function readF32XorNonZero(br, slot) {
 	let len;
 	let newWindow = false;
 	if (br.readBit() === 0) {
-		if (!slot.hasF32Window) throw new RangeError('wire-stream: missing f32 XOR window');
+		if (!slot.hasF32Window) throw invalidStream();
 		lead = slot.f32Lead;
 		trail = slot.f32Trail;
 		len = 32 - lead - trail;
 	} else {
 		lead = br.readBits(5);
 		len = br.readBits(5) + 1;
-		if (lead + len > 32) throw new RangeError('wire-stream: invalid f32 XOR window');
+		if (lead + len > 32) throw invalidStream();
 		trail = 32 - lead - len;
 		newWindow = true;
 	}
@@ -317,7 +315,7 @@ function readF32XorNonZero(br, slot) {
 	const xor = (bits << trail) >>> 0;
 	const curBits = (slot.prevF32Bits ^ xor) >>> 0;
 	const value = u32ToF32(curBits);
-	if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f32 value');
+	if (!Number.isFinite(value)) throw invalidStream();
 	if (newWindow) {
 		slot.hasF32Window = true;
 		slot.f32Lead = lead;
@@ -356,18 +354,18 @@ function readF64XorNonZero(br, slot) {
 	let len;
 	let newWindow = false;
 	if (br.readBit() === 0) {
-		if (!slot.hasWindow) throw new RangeError('wire-stream: missing f64 XOR window');
+		if (!slot.hasWindow) throw invalidStream();
 		lead = slot.wLead;
 		len = slot.wLen;
 	} else {
 		lead = br.readBits(6);
 		len = br.readBits(6) + 1;
-		if (lead + len > 64) throw new RangeError('wire-stream: invalid f64 XOR window');
+		if (lead + len > 64) throw invalidStream();
 		newWindow = true;
 	}
 	const x = readSpan(br, lead, len);
 	const value = wordsToF64((x.hi ^ pv.hi) >>> 0, (x.lo ^ pv.lo) >>> 0);
-	if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f64 value');
+	if (!Number.isFinite(value)) throw invalidStream();
 	if (newWindow) {
 		slot.hasWindow = true;
 		slot.wLead = lead;
@@ -380,34 +378,34 @@ function readF64XorNonZero(br, slot) {
 	return value;
 }
 
-/** Apply a decoded integer delta-of-delta on v2 and advance the slot. */
-function applyIntDodV2(slot, dod) {
+/** Apply a decoded integer delta-of-delta on the Smooth stream and advance the slot. */
+function applyIntDod(slot, dod) {
 	if (!Number.isSafeInteger(slot.prev)) {
-		throw new RangeError('wire-stream: int lane requires safe integer baseline');
+		throw invalidStream();
 	}
 	const delta = slot.prevDelta + dod;
 	const value = slot.prev + delta;
 	if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(value)) {
-		throw new RangeError('wire-stream: integer stream overflow');
+		throw invalidStream();
 	}
 	slot.prev = value;
 	slot.prevDelta = delta;
-	if (Number.isFinite(Math.fround(value))) slot.prevF32Bits = f32ToU32(value);
+	slot.prevF32Bits = f32ToU32(value);
 	slot.mode = 'int';
 	return value;
 }
 
 /** Read an integer delta-of-delta after a mode switch into `'int'`. */
-function readIntSwitchedV2(br, slot) {
+function readIntSwitched(br, slot) {
 	const dod = br.readBit() === 0 ? 0 : readDodNonZero(br);
-	return applyIntDodV2(slot, dod);
+	return applyIntDod(slot, dod);
 }
 
 /** Read an f32 value after a mode switch into `'f32'`. */
-function readF32SwitchedV2(br, slot) {
+function readF32Switched(br, slot) {
 	if (br.readBit() === 0) {
 		const value = u32ToF32(slot.prevF32Bits);
-		if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f32 value');
+		if (!Number.isFinite(value)) throw invalidStream();
 		slot.prev = value;
 		slot.prevDelta = 0;
 		slot.mode = 'f32';
@@ -417,10 +415,10 @@ function readF32SwitchedV2(br, slot) {
 }
 
 /** Read an f64 value after a mode switch into `'f64'`. */
-function readF64SwitchedV2(br, slot) {
+function readF64Switched(br, slot) {
 	if (br.readBit() === 0) {
 		const value = slot.prev;
-		if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f64 value');
+		if (!Number.isFinite(value)) throw invalidStream();
 		slot.prevDelta = 0;
 		slot.mode = 'f64';
 		return value;
@@ -429,7 +427,7 @@ function readF64SwitchedV2(br, slot) {
 }
 
 /**
- * Write one finite number into the v2 temporal stream against its slot.
+ * Write one finite number into the Smooth temporal stream against its slot.
  *
  * Uses a 3-lane mode-sticky encoding that stays 100% lossless for every finite
  * IEEE-754 JS number:
@@ -498,6 +496,9 @@ export function writeSmoothValue(bw, slot, value) {
 		if (curMode === 'int') {
 			if (dod === 0) {
 				bw.writeBit(0);
+			} else if (dod >= -64 && dod <= 63) {
+				// Mode 10, short correction 0, seven signed bits.
+				bw.writeBits(512 | (dod & 127), 10);
 			} else {
 				bw.writeBits(0b10, 2);
 				writeDodNonZero(bw, dod);
@@ -588,7 +589,7 @@ export function readSmoothValue(br, slot) {
 		if (br.readBit() === 0) {
 			const bits = br.readBits(32) >>> 0;
 			const value = u32ToF32(bits);
-			if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f32 value');
+			if (!Number.isFinite(value)) throw invalidStream();
 			slot.has = true;
 			slot.prev = value;
 			slot.prevDelta = 0;
@@ -601,7 +602,7 @@ export function readSmoothValue(br, slot) {
 		const hi = br.readBits(32);
 		const lo = br.readBits(32);
 		const value = wordsToF64(hi, lo);
-		if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f64 value');
+		if (!Number.isFinite(value)) throw invalidStream();
 		slot.has = true;
 		slot.prev = value;
 		slot.prevDelta = 0;
@@ -614,33 +615,48 @@ export function readSmoothValue(br, slot) {
 
 	const curMode = slot.mode;
 	if (curMode === 'int') {
-		if (br.readBit() === 0) return applyIntDodV2(slot, 0);
-		if (br.readBit() === 0) return applyIntDodV2(slot, readDodNonZero(br));
-		if (br.readBit() === 0) return readF32SwitchedV2(br, slot);
-		return readF64SwitchedV2(br, slot);
+		// In the common integer lane a constant velocity takes one bit.
+		// A small correction uses 100 followed by a signed seven-bit word.
+		// Inspect both at once whenever ten bits are available.
+		const at = br._byte;
+		const bit = br._bit;
+		const bytes = br._buf;
+		if ((bytes.length - at) * 8 >= bit + 10) {
+			const prefix = ((bytes[at] << 16 | bytes[at + 1] << 8 | (bytes[at + 2] ?? 0)) >>> (14 - bit)) & 1023;
+			if (prefix < 640) {
+				const advance = bit + (prefix < 512 ? 1 : 10);
+				br._byte = at + (advance >>> 3);
+				br._bit = advance & 7;
+				return applyIntDod(slot, prefix < 512 ? 0 : (prefix << 25) >> 25);
+			}
+		}
+		if (br.readBit() === 0) return applyIntDod(slot, 0);
+		if (br.readBit() === 0) return applyIntDod(slot, readDodNonZero(br));
+		if (br.readBit() === 0) return readF32Switched(br, slot);
+		return readF64Switched(br, slot);
 	}
 	if (curMode === 'f32') {
 		if (br.readBit() === 0) {
 			const value = u32ToF32(slot.prevF32Bits);
-			if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f32 value');
+			if (!Number.isFinite(value)) throw invalidStream();
 			slot.prev = value;
 			slot.prevDelta = 0;
 			return value;
 		}
 		if (br.readBit() === 0) return readF32XorNonZero(br, slot);
-		if (br.readBit() === 0) return readIntSwitchedV2(br, slot);
-		return readF64SwitchedV2(br, slot);
+		if (br.readBit() === 0) return readIntSwitched(br, slot);
+		return readF64Switched(br, slot);
 	}
 	if (curMode === 'f64') {
 		if (br.readBit() === 0) {
 			const value = slot.prev;
-			if (!Number.isFinite(value)) throw new RangeError('wire-stream: non-finite f64 value');
+			if (!Number.isFinite(value)) throw invalidStream();
 			slot.prevDelta = 0;
 			return value;
 		}
 		if (br.readBit() === 0) return readF64XorNonZero(br, slot);
-		if (br.readBit() === 0) return readIntSwitchedV2(br, slot);
-		return readF32SwitchedV2(br, slot);
+		if (br.readBit() === 0) return readIntSwitched(br, slot);
+		return readF32Switched(br, slot);
 	}
-	throw new RangeError('wire-stream: invalid v2 slot mode');
+	throw invalidStream();
 }

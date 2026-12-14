@@ -299,8 +299,9 @@ export interface SmoothChannel<State = any, Command = any> {
 	 * Pass a {@link SmoothRemoteVisitor} to visit every tracked remote entity
 	 * inline, or omit it to check `frame.changed` first and call
 	 * {@link SmoothChannel.forEachRemote} only on frames that need redrawing.
-	 * Works in `'pull'` mode and in `'push'` mode before attaching `onFrame`.
-	 * Throws while an `onFrame` consumer owns the render loop.
+	 * Works in both `'pull'` and `'push'` modes. Beside an `onFrame` consumer it
+	 * reads the channel at the current time, and `frame.changed` reports what
+	 * changed since the last `sample()`. The consumer still paints every change.
 	 *
 	 * Browser `requestAnimationFrame` callers should omit `monoNow`: do not pass
 	 * the rAF callback's `DOMHighResTimeStamp`, because the channel's internal

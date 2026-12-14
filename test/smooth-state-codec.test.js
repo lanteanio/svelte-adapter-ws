@@ -35,6 +35,113 @@ import {
 import { WS_CAPS } from '../src/runtime/utils.js';
 import { mockWs } from './_helpers.js';
 
+it.each(['update', 'update-batch'])('matches JSON for Date and custom serializers in %s', event => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	const custom = { toJSON(key) { return 'key-' + key; } };
+	const inherited = Object.assign(Object.create(custom), { x: 1, y: 2 });
+	const time = new Date(2100);
+	const states = [
+		{ steps: 1 }, time, custom, inherited, { time, custom }, [custom, time],
+		{ nested: [{ when: time }, custom] }, Object(7), { steps: 2 }
+	];
+	for (const state of states) {
+		const row = { key: 'p', data: state };
+		const data = event === 'update' ? row : { updates: [row, { key: 'q', data: { t: 1 } }] };
+		const bytes = encodeSmooth(event, data, enc);
+		expect(bytes).toBeInstanceOf(Uint8Array);
+		expect(decodeSmooth(bytes, dec)?.data).toEqual(JSON.parse(JSON.stringify(data)));
+	}
+});
+
+it.each(['update', 'update-batch'])('keeps the existing BigInt representation during a JSON retry in %s', event => {
+	const row = { key: 'p', data: { nested: [1n], date: new Date(0) } };
+	const bytes = encodeSmooth(event, event === 'update' ? row : { updates: [row] }, new SmoothEncodeDict(() => 1));
+	const result = decodeSmooth(bytes, new SmoothDecodeDict())?.data;
+	expect((event === 'update' ? result : result?.updates[0])?.data).toEqual({ nested: [null], date: new Date(0).toJSON() });
+});
+
+it.each(['update', 'update-batch'])('keeps bytes beside serialized and boxed fields in %s', event => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	const bytes = Uint8Array.of(1, 2);
+	const when = new Date(0);
+	const read = state => {
+		const row = { key: 'p', data: state };
+		const result = decodeSmooth(encodeSmooth(event, event === 'update' ? row : { updates: [row] }, enc), dec)?.data;
+		return (event === 'update' ? result : result?.updates[0])?.data;
+	};
+	for (let hp = 1; hp < 4; hp++) {
+		expect(read({ hp, when, bytes, buffer: Buffer.from(bytes), list: [bytes, when], lives: Object(2), tag: Object('a'), on: Object(false), big: Object(3n) })).toEqual({
+			hp, when: when.toJSON(), bytes, buffer: bytes, list: [bytes, when.toJSON()], lives: 2, tag: 'a', on: false, big: null
+		});
+	}
+	// A serializer can leave its field out.
+	const none = { toJSON() {} };
+	expect(read({ hp: 5, when: none, list: [none], nested: { none } })).toEqual({ hp: 5, list: [null], nested: {} });
+});
+
+it.each(['cell', 'cell-batch', 'ack'])('delivers typed arrays in %s as JSON does', event => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	for (const data of [{ a: Uint8Array.of(7, 8) }, Uint8Array.of(9), [new Float32Array([1.5]), Uint8Array.of()], { b: Buffer.from('x') }]) {
+		const entry = { key: 'p', data };
+		const result = event === 'ack' ? decodeSmooth(encodeSmooth('ack', { id: 1, t: 1, state: data }, enc), dec).data.state
+			: event === 'cell' ? decodeCell(encodeCell('update', { ...entry, t: 1 })).data.data
+				: decodeCell(encodeCell('cell-batch', { entries: [entry], t: 1 })).data.entries[0].data;
+		expect(result).toEqual(JSON.parse(JSON.stringify(data)));
+	}
+});
+
+it.each(['update', 'update-batch'])('uses each getter once on a JSON retry in %s', event => {
+	let reads = 0;
+	const nested = { get n() { return ++reads; } };
+	const row = { key: 'p', data: { get n() { return ++reads; }, nested, when: new Date(0) } };
+	const bytes = encodeSmooth(event, event === 'update' ? row : { updates: [row] }, new SmoothEncodeDict(() => 1));
+	const result = decodeSmooth(bytes, new SmoothDecodeDict())?.data;
+	expect((event === 'update' ? result : result?.updates[0])?.data).toEqual({
+		n: 1, nested: { n: 2 }, when: new Date(0).toJSON()
+	});
+	expect(reads).toBe(2);
+});
+
+it('keeps a short integer stop on the moving set, then drops a resting field', () => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	const payloads = [[1, 2], [2, 4], [3, 4], [4, 4], [5, 6]].map(([x, y]) => {
+		const data = { key: 'p', data: { x, y, name: 'cat' } };
+		const bytes = encodeSmooth('update', data, enc);
+		expect(decodeSmooth(bytes, dec).data).toEqual(data);
+		return bytes;
+	});
+	expect(payloads[2][0]).toBe(OP_STATE_DELTA_SAME);
+	expect(payloads[3][0]).toBe(OP_STATE_DELTA);
+});
+
+it('restores every stream when a numeric group ends early or has trailing data', () => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	for (let tick = 0; tick < 8; tick++) {
+		const updates = Array.from({ length: 10 }, (_, n) => ({
+			key: 'p' + n,
+			data: { a: n + tick, b: Math.fround((tick + n) / 3), c: 1 / (tick + n + 1), d: tick < 3 ? n : n + tick }
+		}));
+		const bytes = encodeSmooth('update-batch', { updates }, enc);
+		if (tick >= 2) {
+			const snapshot = () => Array.from(dec.slots, ([name, fields]) => [
+				name,
+				Array.from(fields, ([field, slot]) => [field, { ...slot }])
+			]);
+			const slots = snapshot();
+			for (const bad of [bytes.slice(0, -1), Uint8Array.of(...bytes, 1)]) {
+				expect(decodeSmooth(bad, dec)).toBeNull();
+				expect(snapshot()).toEqual(slots);
+			}
+		}
+		expect(decodeSmooth(bytes, dec)?.data.updates).toEqual(updates);
+	}
+});
+
 it.each(['ack', 'update', 'update-batch', 'cell', 'cell-batch'])('writes the validated XY coordinates once for %s', (event) => {
 	let reads = 0;
 	const state = { get x() { return ++reads === 1 ? 10 : undefined; }, y: 1 };
@@ -51,6 +158,37 @@ it.each(['ack', 'update', 'update-batch', 'cell', 'cell-batch'])('writes the val
 		expect(event === 'ack' ? result.state : event === 'update' ? result.data : result.updates[0].data).toEqual(xy);
 	}
 	expect(reads).toBe(1);
+});
+
+it('declines lossy cell identities, including removals', () => {
+	const key = 'player\ud83d';
+	expect(encodeCell('remove', { key })).toBeNull();
+	expect(encodeCell('update', { key, data: { x: 1, y: 1 }, t: 10 })).toBeNull();
+	expect(encodeCell('cell-batch', { entries: [{ key, remove: true }], t: 10 })).toBeNull();
+});
+
+it.each([
+	{ name: 'player\ud83d' },
+	{ votes: { '\ud83d': 1, '\ud83e': 2, '\ufffd': 3 } },
+	{ '\ud83d': 1, '\ud83e': 2, '\ufffd': 3 },
+	['ok', '\udc00']
+])('preserves unpaired code units in cell updates, groups and acknowledgements (%j)', state => {
+	const entry = { key: 'p', data: state };
+	const expected = JSON.parse(JSON.stringify(state));
+	expect(decodeCell(encodeCell('update', { ...entry, t: 10 })).data.data).toEqual(expected);
+	const entries = [{ key: 'left', data: 2 }, entry, { key: 'right', remove: true }];
+	expect(decodeCell(encodeCell('cell-batch', { entries, t: 10 })).data.entries).toEqual([
+		{ event: 'update', ...entries[0] },
+		{ event: 'update', key: 'p', data: expected },
+		{ event: 'remove', key: 'right' }
+	]);
+	const enc = new SmoothEncodeDict(() => 10);
+	const dec = new SmoothDecodeDict();
+	for (const [i, value] of [{ score: 1 }, state, { score: 2 }].entries()) {
+		const data = { id: i + 1, t: 10 + i, state: value };
+		const bytes = encodeSmooth('ack', data, enc);
+		expect(decodeSmooth(bytes, dec, 1).data).toEqual(data);
+	}
 });
 
 /** Scripted deterministic wall clock for encoder tests. */
@@ -102,7 +240,7 @@ describe('smooth.protocol:1 constants & codec factories', () => {
 		codec.state.onDetach(wsV2, st);
 		expect(st.lastAckId).toBe(-1);
 		expect(st.lastAckT).toBeNull();
-		expect(st.ackBaseline).toBeUndefined();
+		expect(st.ackSlots.size + st.ackValues.size).toBe(0);
 	});
 });
 
@@ -793,7 +931,7 @@ describe('smooth.protocol:1 OP_ACK (delta id/t + sub-ops XY, JSON, VALUE, DELTA,
 		expect(decodeSmooth(a2.subarray(0, a2.length - 1), dec, 1)).toBeNull();
 		expect(dec.lastAckId).toBe(10);
 		expect(dec.lastAckT).toBe(5000);
-		expect(dec.ackBaseline).toEqual({ x: 1, y: 2, hp: 100 });
+		expect(dec.ack.baseline.get('')).toEqual({ x: 1, y: 2, hp: 100 });
 
 		// Valid a2 still decodes cleanly after all those rejected frames!
 		expect(decodeSmooth(a2, dec, 1)).toEqual({ event: 'ack', data: { id: 11, t: 5016, state: { x: 2, y: 3, hp: 99 } } });
@@ -883,7 +1021,8 @@ describe('createSmoothChannel integration (decodeBinary + OP_CELL_BATCH)', () =>
 				queueMicrotask(() => {
 					if (this.readyState === MockWebSocket.CONNECTING) {
 						this.readyState = MockWebSocket.OPEN;
-						this.onopen?.();
+						this.onopen?.({});
+						this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' });
 					}
 				});
 			}
@@ -1018,7 +1157,7 @@ it('matches the published schema 1 acknowledgement and cell payload vectors', as
 	const decoded = [];
 	for (const { event, data, hex } of vectors.cellsnap) {
 		const bytes = Buffer.from(hex, 'hex');
-		expect(Buffer.from(encodeCell(event, data, { encodeBinary }))).toEqual(bytes);
+		expect(Buffer.from(encodeCell(event, data, { encodeBinary, fullTimestamp: false }))).toEqual(bytes);
 		decoded.push(decodeCell(bytes, 1, { decodeBinary, refEpochMs: 65535 }));
 	}
 	expect(decoded).toEqual([

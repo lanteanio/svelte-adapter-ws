@@ -13,6 +13,13 @@ the end of the new owner's list, even if the entity was created earlier.
 
 ## Deliver one completed result
 
+Treat each state returned from `apply` as immutable. Updates to other
+viewers compare fields by reference with the previous state. When changing
+nested data, return a new object for each changed level. For example, use
+`{ ...state, items: [...state.items, item] }` to append an item. Mutating
+the existing array can hide the change from other viewers. The owner's
+acknowledgement always carries the current values.
+
 **Required action:** Deliver the committed result once, including a partial
 result returned with a callback failure, before applying the application's
 failure policy. Owner acknowledgements use `sendWire`; updates and events use
