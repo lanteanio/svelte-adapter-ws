@@ -58,7 +58,7 @@ describe('resolveAttribution', () => {
 		expect(resolveAttribution(() => ({ tenantId: 'A-Z_09' }), {})).toEqual({ tenantId: 'A-Z_09' });
 		expect(resolveAttribution(() => ({ tenantId: 'x'.repeat(64) }), {}))
 			.toEqual({ tenantId: 'x'.repeat(64) });
-		for (const bad of ['', 'x'.repeat(65), 'has space', 'a\0b', 'a/b', 'a:b', 'ümlaut', 42, {}, true]) {
+		for (const bad of ['', 'x'.repeat(65), 'has space', 'a\0b', 'a/b', 'a:b', '\u00fcmlaut', 42, {}, true]) {
 			expect(() => resolveAttribution(() => ({ tenantId: /** @type {any} */ (bad) }), {}))
 				.toThrow(/attribution\.tenantId/);
 		}

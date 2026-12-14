@@ -1533,14 +1533,18 @@ export async function handleUpgrade(req, socket, head) {
 			const refusalRead = {};
 			const cancelRefusal = () => refusalRead.cancelResponse?.();
 			socket.once('close', cancelRefusal);
+			socket.once('end', cancelRefusal);
 			const resolveUpgrade = async () => {
 				const raw = await hookRun;
-				if (socket.destroyed || timedOut) {
+				if (socket.destroyed || socket.readableEnded || timedOut) {
 					discardUpgradeRefusal(raw);
 					return { kind: 'aborted' };
 				}
 				const refusal = upgradeRefusalResponse(raw);
 				if (refusal !== null) {
+					// Half-open upgrade sockets emit 'end' on client disconnect only
+					// while flowing; a refusal response closes the connection anyway.
+					socket.resume();
 					const answer = await readUpgradeRefusal(refusal, refusalRead);
 					return { kind: 'refusal', answer };
 				}
@@ -1559,6 +1563,7 @@ export async function handleUpgrade(req, socket, head) {
 				outcome = await admission;
 			} finally {
 				socket.off('close', cancelRefusal);
+				socket.off('end', cancelRefusal);
 				head = stopWatching();
 				updateRefusalHead(head);
 			}
@@ -1571,12 +1576,16 @@ export async function handleUpgrade(req, socket, head) {
 			}
 			if (outcome.kind === 'aborted') {
 				observeUpgradeOutcome(socket, 'aborted');
+				forgetUpgradeRefusal(socket);
+				if (!socket.destroyed) socket.destroy();
 				releaseInFlight();
 				return;
 			}
 			if (outcome.kind === 'refusal') {
-				if (socket.destroyed) {
+				if (socket.destroyed || socket.readableEnded) {
 					observeUpgradeOutcome(socket, 'aborted');
+					forgetUpgradeRefusal(socket);
+					if (!socket.destroyed) socket.destroy();
 					releaseInFlight();
 					return;
 				}

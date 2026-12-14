@@ -838,11 +838,13 @@ export function recheckWireSubscriptions(ws, hasUserHook, unsubscribe, deny) {
 	if (!early) return;
 	for (const [topic, ref] of early) {
 		if (isSettledSubscriptionRegistry(subs)) break;
-		if (!subs.has(topic) || !deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) continue;
+		if (!subs.has(topic)) { early.delete(topic); continue; }
+		if (!deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) continue;
+		early.delete(topic);
 		unsubscribe(ws, topic);
 		if (!isSettledSubscriptionRegistry(subs)) deny(topic, ref);
 	}
-	delete subs[EARLY_WIRE];
+	if (early.size === 0 || !hasUserHook) delete subs[EARLY_WIRE];
 }
 
 /**

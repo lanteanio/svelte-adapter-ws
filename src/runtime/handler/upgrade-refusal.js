@@ -1,10 +1,10 @@
 // An unsuccessful WebSocket handshake returns to HTTP on the same socket.
 // Node detached its parser before emitting upgrade; only that parser and its
 // adapter hooks are reinstalled, without announcing another TCP connection.
-import { STATUS_CODES } from 'node:http';
+import { STATUS_CODES, validateHeaderName, validateHeaderValue } from 'node:http';
 import { createRequire } from 'node:module';
 import { setImmediateTimer, wallEpoch } from '../runtime.js';
-import { assertResponseStatus, bodylessLength } from './http-helpers.js';
+import { assertResponseStatus, bodylessLength, wireValue } from './http-helpers.js';
 import { readResponseBytes } from './response-body.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from '../utils/response-headers.js';
 import { HANDSHAKE_OWNED_HEADER_NAMES, isUpgradeResponse } from '../utils/upgrade-headers.js';
@@ -57,20 +57,35 @@ export function discardUpgradeRefusal(result) {
  */
 export async function readUpgradeRefusal(response, holder) {
 	const { status, headers: source } = response;
-	try { assertResponseStatus(status); }
-	catch (error) { discardUpgradeRefusal(response); throw error; }
-	const body = response.body ? await readResponseBytes(response.body, holder) : null;
-	const nominated = responseConnectionHeaders(source);
 	/** @type {Array<[string, string]>} */
 	const headers = [];
-	for (const [name, value] of source) {
-		if (name === 'set-cookie' || name === 'content-length' || handshakeOwned.has(name) || isResponseHopHeader(name, nominated)) continue;
-		headers.push([name, value]);
+	/** @type {string | null} */
+	let declaredLength = null;
+	try {
+		assertResponseStatus(status);
+		const nominated = responseConnectionHeaders(source);
+		for (const [rawName, rawValue] of source) {
+			const name = String(rawName).toLowerCase();
+			if (name === 'set-cookie' || name === 'content-length' || handshakeOwned.has(name) || isResponseHopHeader(name, nominated)) continue;
+			validateHeaderName(name);
+			const value = wireValue(String(rawValue));
+			validateHeaderValue(name, value);
+			headers.push([name, value]);
+		}
+		if (!nominated?.has('set-cookie') && typeof source.getSetCookie === 'function') {
+			for (const cookie of source.getSetCookie()) {
+				const value = wireValue(String(cookie));
+				validateHeaderValue('set-cookie', value);
+				headers.push(['set-cookie', value]);
+			}
+		}
+		declaredLength = responseContentLength(source);
+	} catch (error) {
+		discardUpgradeRefusal(response);
+		throw error;
 	}
-	if (!nominated?.has('set-cookie')) {
-		for (const cookie of source.getSetCookie()) headers.push(['set-cookie', cookie]);
-	}
-	return { status, headers, body, declaredLength: responseContentLength(source) };
+	const body = response.body ? await readResponseBytes(response.body, holder) : null;
+	return { status, headers, body, declaredLength };
 }
 
 /**

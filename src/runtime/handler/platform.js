@@ -1138,45 +1138,38 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
  * @returns {number} 0 | 1 | 2
  */
 function send(facade, topic, event, data, options) {
-	// The write itself proves that a receiver can send, so the receiver is
-	// looked up only where the write cannot answer: an absent socket, and an
-	// armed policy, which may hold the frame instead of writing it. A receiver
-	// without a send method fails one of the blocks below and is told apart
-	// there.
-	if ((facade == null || deliveryAuthorizationArmed) && !isSendReceiver(facade)) return 2;
+	if (!isSendReceiver(facade)) return 2;
 	let payload;
 	let compress = WS_COMPRESSION_ON;
-	try {
-		// An invalid spelling throws to the caller regardless of socket state
-		// rather than being collapsed into the DROPPED sentinel.
-		let seq = null;
-		let epochOption = null;
-		if (options != null) {
-			seq = resolveSendSeq(options.seq);
-			epochOption = resolveSendEpoch(options.epoch);
-		}
-		const epoch = seq === null ? null : epochOption ?? readPublishEpoch(platform, topic, topicEpochValue);
-		const body = envelopePrefix(topic, event) + envelopeData(data);
-		payload = seq === null ? body + '}' : completeSerializedEnvelope(body, seq, null, epoch);
-		assert(payload.length > 0, 'envelope.send-empty', null);
-		if (compress && options) compress = options.compress !== false;
-	} catch (error) {
-		if (!isSendReceiver(facade)) return 2;
-		throw error;
+	// An invalid spelling throws to the caller regardless of socket state
+	// rather than being collapsed into the DROPPED sentinel.
+	let seq = null;
+	let epochOption = null;
+	if (options != null) {
+		seq = resolveSendSeq(options.seq);
+		epochOption = resolveSendEpoch(options.epoch);
 	}
+	const epoch = seq === null ? null : epochOption ?? readPublishEpoch(platform, topic, topicEpochValue);
+	const body = envelopePrefix(topic, event) + envelopeData(data);
+	payload = seq === null ? body + '}' : completeSerializedEnvelope(body, seq, null, epoch);
+	assert(payload.length > 0, 'envelope.send-empty', null);
+	if (compress && options) compress = options.compress !== false;
+	let result;
 	try {
-		const result = deliveryAuthorizationArmed
+		result = deliveryAuthorizationArmed
 			? deliveryAuthorization.send(facade, payload, false, compress)
 			: /** @type {any} */ (facade).send(payload, false, compress);
-		if (statsEnabled && result !== 2) bumpOut(/** @type {any} */ (facade).getUserData?.(), payload);
-		return result;
 	} catch {
 		// The documented tri-state collapse: a freed handle reports DROPPED so
 		// callers can pattern-match without distinguishing closed from
 		// backpressure-dropped.
-		if (isSendReceiver(facade)) counters.closedWsAborts++;
+		counters.closedWsAborts++;
 		return 2;
 	}
+	if (statsEnabled && result !== 2) {
+		try { bumpOut(/** @type {any} */ (facade).getUserData?.(), payload); } catch { /* stats lookup failed after send */ }
+	}
+	return result;
 }
 
 /** Whether `send` accepts this receiver. Warns once when it does not. */
@@ -2812,7 +2805,10 @@ export const platform = {
 		const heldAfter = subs.has(topic);
 		if (heldAfter) {
 			const heldVerdict = settleHeldSubscribe(ud, topic, pendingToken);
-			if (heldVerdict === 'ack') return null;
+			if (heldVerdict === 'ack') {
+				confirmServerGrant(subs, topic);
+				return null;
+			}
 			if (heldVerdict === 'deny-unwind') {
 				unwindRevokedMembership(facade, topic);
 				runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: ud[WS_PLATFORM] });
@@ -2882,9 +2878,10 @@ export const platform = {
 			throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
 		}
 		const first = !subscribeAuth.enabled;
+		const tightened = mode === 'strict' && !subscribeAuth.strict;
 		subscribeAuth.enabled = true;
 		if (mode === 'strict') subscribeAuth.strict = true;
-		if (first) {
+		if (first || tightened) {
 			for (const facade of wsConnections) {
 				recheckWireSubscriptions(facade, !subscribeAuth.strict && hasUserSubscribeHook(),
 					(socket, topic) => platform.unsubscribe(socket, topic),

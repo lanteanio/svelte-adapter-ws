@@ -18,6 +18,7 @@
 // uses to bridge string <-> ArrayBuffer are the wire's own encoding, nothing
 // time- or randomness-dependent.
 
+import { STATUS_CODES } from 'node:http';
 import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './handler/socket-payload.js';
 import { CLOSED_MESSAGE } from './handler/ws-facade.js';
 import { applicationCloseReason, closeFrameReason } from './utils/close-frame.js';
@@ -230,6 +231,19 @@ export function createInMemoryApp(opts) {
 				if (settled) return res;
 				settled = true;
 				settle({ ok: false, status, body: body == null ? '' : String(body) });
+				return res;
+			},
+			writeRefusal: (refusal) => {
+				if (settled) return res;
+				settled = true;
+				const phrase = STATUS_CODES[refusal.status];
+				const line = phrase ? `${refusal.status} ${phrase}` : String(refusal.status);
+				settle({
+					ok: false,
+					status: line,
+					headers: refusal.headers,
+					body: refusal.body ? refusal.body.toString('utf8') : ''
+				});
 				return res;
 			},
 			upgrade: (ud, _secKey, _secProtocol, _secExtensions, _context) => {

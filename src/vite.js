@@ -1858,7 +1858,10 @@ export default function uws(options = {}) {
 				// its own hook installed the membership (a plugin join): read the
 				// provenance, and unwind a grant no live authority backs.
 				const heldVerdict = settleHeldSubscribe(ud, topic, tokenS);
-				if (heldVerdict === 'ack') return null;
+				if (heldVerdict === 'ack') {
+					confirmServerGrant(subs, topic);
+					return null;
+				}
 				if (heldVerdict === 'deny-unwind') {
 					unwindRevokedMembership(ws, topic);
 					runUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
@@ -1922,9 +1925,10 @@ export default function uws(options = {}) {
 				throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
 			}
 			const first = !SUBSCRIBE_AUTHZ_V;
+			const tightened = mode === 'strict' && !SUBSCRIBE_AUTHZ_STRICT_V;
 			SUBSCRIBE_AUTHZ_V = true;
 			if (mode === 'strict') SUBSCRIBE_AUTHZ_STRICT_V = true;
-			if (first) {
+			if (first || tightened) {
 				for (const raw of connections) {
 					const wrapped = wsWrappers.get(raw);
 					if (!wrapped) continue;
@@ -3532,15 +3536,25 @@ export default function uws(options = {}) {
 									requestId: wsRequestId
 								})
 							);
-							if (socket.destroyed) { discardUpgradeRefusal(result); return; }
+							if (socket.destroyed || socket.readableEnded) {
+								discardUpgradeRefusal(result);
+								if (!socket.destroyed) socket.destroy();
+								return;
+							}
 							const refusal = upgradeRefusalResponse(result);
 							if (refusal !== null) {
 								/** @type {{ cancelResponse?: (() => void) | null }} */
 								const reading = {};
 								const stop = () => reading.cancelResponse?.();
 								socket.once('close', stop);
-								const answer = await readUpgradeRefusal(refusal, reading).finally(() => socket.off('close', stop));
-								if (!socket.destroyed) writeUpgradeRefusal(socket, answer);
+								socket.once('end', stop);
+								socket.resume();
+								const answer = await readUpgradeRefusal(refusal, reading).finally(() => {
+									socket.off('close', stop);
+									socket.off('end', stop);
+								});
+								if (!socket.destroyed && !socket.readableEnded) writeUpgradeRefusal(socket, answer);
+								else if (!socket.destroyed) socket.destroy();
 								return;
 							}
 							if (result === false) {

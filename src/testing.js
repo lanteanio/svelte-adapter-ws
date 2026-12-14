@@ -3700,7 +3700,10 @@ export async function createTestServer(input = {}) {
 				// its own hook installed the membership (a plugin join): read the
 				// provenance, and unwind a grant no live authority backs.
 				const heldVerdict = settleHeldSubscribe(ud, topic, token);
-				if (heldVerdict === 'ack') return null;
+				if (heldVerdict === 'ack') {
+					confirmServerGrant(subs, topic);
+					return null;
+				}
 				if (heldVerdict === 'deny-unwind') {
 					unwindRevokedMembership(ws, topic);
 					runUnsubscribeHook(handler.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
@@ -3764,9 +3767,10 @@ export async function createTestServer(input = {}) {
 				throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
 			}
 			const first = !SUBSCRIBE_AUTHZ_T;
+			const tightened = mode === 'strict' && !SUBSCRIBE_AUTHZ_STRICT_T;
 			SUBSCRIBE_AUTHZ_T = true;
 			if (mode === 'strict') SUBSCRIBE_AUTHZ_STRICT_T = true;
-			if (first) {
+			if (first || tightened) {
 				for (const raw of wsConnections) {
 					recheckWireSubscriptions(raw, !SUBSCRIBE_AUTHZ_STRICT_T && hasUserSubscribeHookT(),
 						(socket, topic) => platform.unsubscribe(socket, topic),
@@ -4724,7 +4728,7 @@ export async function createTestServer(input = {}) {
 			// the app open hook, fail-closed. A test server that admitted what
 			// production refuses would certify a resolver production closes on.
 			try {
-				installAttribution(handler.attribution, userData);
+				installAttribution(handler.attribution === false ? null : handler.attribution, userData);
 			} catch (err) {
 				reportAttributionFailureT(wsPlatform.requestId, err);
 				try { ws.end(1008, 'Attribution failed'); } catch { /* native side already gone */ }
@@ -5559,7 +5563,7 @@ export async function createTestServer(input = {}) {
 				// hook never ran, and a counter paired across open/close must
 				// not go negative. The session id's absence marks exactly
 				// those connections; the finally cleanup still runs.
-				if (ud[WS_SESSION_ID] !== undefined) runCloseHook(handler, ws, ctx);
+				if (ud[WS_SESSION_ID] !== undefined && handler.close !== false) runCloseHook(handler, ws, ctx);
 			} finally {
 				accountClosedLogicalSubscriptions(subs);
 				if (ud[WS_CONNECTION_PERMIT]) {
