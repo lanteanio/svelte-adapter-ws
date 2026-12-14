@@ -163,19 +163,25 @@ export function wrapWebSocket(rawWs, userData, opts) {
 		const plain = !opts.compressionEnabled && rawWs.extensions === '' &&
 			sender?._state === 0 && sender._firstFragment && socket?.writable &&
 			typeof sender.sendFrame === 'function';
-		// The first text publication of a turn has nothing to wait for, and most
-		// turns carry only one. Keep its path free of the batching bookkeeping.
-		if (plain && publication !== null && !isBinary && held === 0 && lastTextTurn !== textTurn) {
+		// A direct text send and the first text publication of a turn have
+		// nothing to wait for, and most turns carry only one. Keep their path
+		// free of the batching bookkeeping.
+		if (plain && !isBinary && held === 0 && (publication === null || lastTextTurn !== textTurn)) {
 			const buffered = rawWs.bufferedAmount;
 			if (buffered < opts.maxBackpressure) {
-				if (buffered === 0 && limit !== 0) {
+				if (publication !== null && buffered === 0 && limit !== 0) {
 					lastTextTurn = textTurn;
 					if (!turnScheduled) {
 						turnScheduled = true;
 						microtask(advanceTextTurn);
 					}
 				}
-				sender.sendFrame([publication.frame ??= encodeFrame(typeof message === 'string' ? message : socketPayload(message), false)], onFlushed);
+				let frame = publication === null ? null : publication.frame;
+				if (!frame) {
+					frame = encodeFrame(typeof message === 'string' ? message : socketPayload(message), false);
+					if (publication !== null) publication.frame = frame;
+				}
+				sender.sendFrame([frame], onFlushed);
 				if (rawWs.bufferedAmount === 0) return 1;
 				drain.noteWritePressure();
 				return 0;

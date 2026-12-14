@@ -238,7 +238,7 @@ function fanOutCohort(cohort, frame, binary, compress, logicalTopic = null) {
 	let sent = false;
 	let refused = false;
 	let cache = null;
-	const shared = subscribers.size > 1 ? { frame: null } : null;
+	const shared = { frame: null };
 	for (const rawWs of subscribers) {
 		if (rawWs.readyState !== OPEN) continue;
 		const facade = wsWrappers.get(rawWs);
@@ -289,7 +289,7 @@ function fanOut(topic, envelope, excludeWs, compress, epoch = null) {
 		let sent = false;
 		let refused = false;
 		let cache = null;
-		const shared = subscribers.size > 1 ? { frame: null } : null;
+		const shared = { frame: null };
 		for (const rawWs of subscribers) {
 			if (rawWs.readyState !== OPEN) continue;
 			const facade = wsWrappers.get(rawWs);
@@ -315,7 +315,7 @@ function fanOutTopic(subscribers, envelope, compress) {
 		let sent = false;
 		let refused = false;
 		let cache = null;
-		const shared = subscribers.size > 1 ? { frame: null } : null;
+		const shared = { frame: null };
 		for (const rawWs of subscribers) {
 			if (rawWs.readyState !== OPEN) continue;
 			const facade = wsWrappers.get(rawWs);
