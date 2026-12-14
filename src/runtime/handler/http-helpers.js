@@ -502,7 +502,7 @@ function handOut(line, res, inflight = null) {
 	/** @type {any} */ (res)[LINE] = line;
 	if (inflight !== null) /** @type {any} */ (res)[INFLIGHT_HOLDER] = inflight;
 	res.on('finish', aheadFinished);
-	if (openTurnRes !== null) endTurn(openTurnRes);
+	while (openTurnRes !== null) endTurn(openTurnRes);
 	/** @type {any} */ (res)[TURN] = true;
 	// A response queued behind one node is still writing has no socket yet;
 	// node holds its output itself until the one ahead has finished.
@@ -523,7 +523,7 @@ function handOut(line, res, inflight = null) {
  * @param {{ inflightRequests: number } | null} [inflight]
  */
 function serveSynchronous(line, req, res, serve, inflight = null) {
-	if (openTurnRes !== null) endTurn(openTurnRes);
+	while (openTurnRes !== null) endTurn(openTurnRes);
 	line.ahead = res;
 	/** @type {any} */ (res)[TURN] = true;
 	try { serve(req, res); }
@@ -550,7 +550,7 @@ function serveSynchronous(line, req, res, serve, inflight = null) {
  * handshake.
  */
 export function endOpenTurns() {
-	if (openTurnRes !== null) endTurn(openTurnRes);
+	while (openTurnRes !== null) endTurn(openTurnRes);
 }
 
 /** @param {any} res */

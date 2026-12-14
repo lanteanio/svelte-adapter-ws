@@ -7,7 +7,7 @@ import { server } from '../_init.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId } from '../utils/request-id.js';
-import { randomUuid, setTimer, clearTimer, setImmediateTimer } from '../runtime.js';
+import { randomUuid, monotonicNow, microtask, setTimer, clearTimer, setImmediateTimer } from '../runtime.js';
 import { DRAIN_ALLOWANCE, PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, statusAllowsBody, assertResponseStatus, wireValue } from './http-helpers.js';
 import { canonicalizeAddress } from '../utils/address.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
@@ -230,9 +230,6 @@ const COMPRESSIBLE_TYPES = new Set([
  * @param {import('node:http').ServerResponse} [res]
  */
 export function readBody(req, limit, state, res) {
-	// Exceeds one socket read buffer (68 KiB) so active readers do not thrash
-	// pause/resume on every chunk, while still tightly bounding unread streams.
-	const highWaterMark = 128 * 1024;
 	const declared = req.headers['content-length'];
 	const contentLength = declared === undefined ? NaN : Number(declared);
 	// A small, known-length body can still be consumed just after a handler
@@ -240,6 +237,7 @@ export function readBody(req, limit, state, res) {
 	const retainAfterAnswer = contentLength <= 512 * 1024;
 	let size = 0;
 	let receivedSinceDeadline = 0;
+	let timerArmedAt = 0;
 	let discard = false;
 	let ended = false;
 	let finalizing = false;
@@ -255,20 +253,11 @@ export function readBody(req, limit, state, res) {
 		if (timer !== null) clearTimer(timer);
 		timer = null;
 	};
-	const onDeadline = () => {
-		timer = null;
-		if (ended || req.readableEnded || req.destroyed) return;
-		if (receivedSinceDeadline >= RECEIVE_REFRESH_BYTES) {
-			receivedSinceDeadline = 0;
-			armDeadline();
-			return;
-		}
-		req.socket.destroy();
-	};
 	const armDeadline = () => {
 		clearDeadline();
 		if (ended || req.readableEnded || req.destroyed) return;
-		timer = setTimer(onDeadline, RECEIVE_DEADLINE_MS);
+		timerArmedAt = monotonicNow();
+		timer = setTimer(() => req.socket.destroy(), RECEIVE_DEADLINE_MS);
 		timer?.unref?.();
 	};
 	const stopReading = (error) => {
@@ -294,7 +283,7 @@ export function readBody(req, limit, state, res) {
 		start(control) { controller = control; },
 		pull() { req.resume(); },
 		cancel() { discard = true; req.resume(); }
-	}, { highWaterMark, size: (chunk) => chunk.byteLength });
+	});
 
 	// The parser enforces a valid declared length. With chunked framing the
 	// size is only known at EOF, so a finite answer waits for the budget check.
@@ -306,7 +295,8 @@ export function readBody(req, limit, state, res) {
 		};
 	}
 	const answered = () => {
-		if (timer === null) armDeadline();
+		receivedSinceDeadline = 0;
+		armDeadline();
 		if (req.isPaused()) {
 			if (retainAfterAnswer) req.resume();
 			else checkReader();
@@ -315,11 +305,15 @@ export function readBody(req, limit, state, res) {
 	// Single-read bodies finish synchronously inside the same parser turn before
 	// the microtask checkpoint; deferring the initial timer avoids allocating a
 	// Timeout on every fast upload while still arming immediately for multi-read bodies.
-	queueMicrotask(armDeadline);
+	microtask(armDeadline);
 	res?.once('finish', answered);
 	req.on('data', (chunk) => {
 		size += chunk.length;
 		receivedSinceDeadline += chunk.length;
+		if (receivedSinceDeadline >= RECEIVE_REFRESH_BYTES && timer !== null && monotonicNow() - timerArmedAt >= 250) {
+			receivedSinceDeadline = 0;
+			armDeadline();
+		}
 		if (size - limit > DRAIN_ALLOWANCE) {
 			// Bound the discarded tail of an upload that already received its 413.
 			req.socket.destroy();
@@ -337,7 +331,7 @@ export function readBody(req, limit, state, res) {
 		}
 		if (discard) return;
 		controller.enqueue(chunk);
-		if (controller.desiredSize <= 0 && !(res?.writableFinished && retainAfterAnswer)) {
+		if (controller.desiredSize <= 0 && size !== contentLength && !(res?.writableFinished && retainAfterAnswer)) {
 			req.pause();
 			if (finalizing || res?.writableFinished) checkReader();
 		}

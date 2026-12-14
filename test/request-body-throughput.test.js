@@ -135,6 +135,23 @@ describe.concurrent('request body receive throughput', () => {
 		expect(result.answers).toEqual([]);
 	}, 30000);
 
+	it('closes a reader that bursts 160 KiB immediately and then stalls at one deadline', async () => {
+		const socket = net.connect(runtime.port, '127.0.0.1');
+		const started = Date.now();
+		await new Promise((resolve, reject) => {
+			const limit = setTimeout(() => { socket.destroy(); reject(new Error('stalled upload stayed open')); }, DEADLINE * 2);
+			socket.on('error', () => {});
+			socket.on('close', () => { clearTimeout(limit); resolve(); });
+			socket.once('connect', () => {
+				const burst = 'x'.repeat(160 * 1024);
+				socket.write(`POST /count HTTP/1.1\r\nHost: localhost\r\nContent-Length: ${320 * 1024}\r\n\r\n${burst}`);
+			});
+		});
+		const elapsed = Date.now() - started;
+		expect(elapsed).toBeGreaterThanOrEqual(DEADLINE * 0.8);
+		expect(elapsed).toBeLessThan(DEADLINE * 1.5);
+	}, 30000);
+
 	it('validates an ignored chunked SSR body while it arrives above the floor', async () => {
 		const result = await upload('/ignore', { size: FAST, duration: SUSTAIN });
 		expect(result.elapsed).toBeGreaterThanOrEqual(SUSTAIN);

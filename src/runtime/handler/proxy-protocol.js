@@ -184,9 +184,10 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 // buffer of their own, from which a handler never runs ahead of bytes still to
 // be parsed.
 const WINDOWS = process.platform === 'win32';
-// Room for a 64 KiB body and the head in front of it, so that a body the
-// application gets as one chunk also arrives in one read.
-const READ_BYTES = 68 * 1024;
+// POSIX shares one process-wide buffer across sockets, so 256 KiB cuts
+// multi-chunk upload transitions without multiplying per-connection memory.
+// Windows allocates per socket and stays at 68 KiB (head plus a 64 KiB body).
+const READ_BYTES = WINDOWS ? 68 * 1024 : 256 * 1024;
 const READ_BUFFER = WINDOWS ? null : Buffer.allocUnsafeSlow(READ_BYTES);
 const TLS_READ_BUFFER = WINDOWS ? null : Buffer.allocUnsafeSlow(16 * 1024);
 const DATA_HANDLER = Symbol('svelte-adapter-ws.dataHandler');

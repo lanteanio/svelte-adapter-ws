@@ -150,4 +150,31 @@ describe('a request\'s turn', () => {
 		releaseTurnIfFull(d.res);
 		expect(d.socket.corked, 'a cork the line does not own is left alone').toBe(1);
 	});
+
+	it('closes turns opened re-entrantly during uncork without leaving sockets corked', async () => {
+		// Cross-socket re-entrancy: flushing a's uncork dispatches c on another socket.
+		const a = connection();
+		const b = connection();
+		const c = connection();
+		let reentered = false;
+		const origUncork = a.socket.uncork;
+		a.socket.uncork = function () {
+			origUncork.call(this);
+			if (!reentered) {
+				reentered = true;
+				servePipelined(c.req, c.res, () => {});
+			}
+		};
+		servePipelined(a.req, a.res, () => {});
+		servePipelined(b.req, b.res, () => {});
+		expect(inOwnTurn(a.res)).toBe(false);
+		expect(a.socket.corked).toBe(0);
+		expect(inOwnTurn(c.res), 're-entrant turn was closed before b took the slot').toBe(false);
+		expect(c.socket.corked, 're-entrant socket is not left permanently corked').toBe(0);
+		expect(inOwnTurn(b.res)).toBe(true);
+		expect(b.socket.corked).toBe(1);
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(inOwnTurn(b.res)).toBe(false);
+		expect(b.socket.corked).toBe(0);
+	});
 });
