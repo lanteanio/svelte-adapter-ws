@@ -63,6 +63,28 @@ for (const surface of ['production', 'createTestServer']) {
 				expect(sender.binary).toHaveLength(batch ? 2 : 1);
 			});
 
+			it('is built once when a shared excluding publish walks a poisoned subscriber', async () => {
+				const topic = topicName();
+				const sender = await server.connect([topic], [capability]);
+				const reader = await server.connect([topic], [capability]);
+				// Promote the shared topic first, then poison reader for the capability
+				// via a backpressure drop on a stateful send.
+				expect(count(topic, shared, batch)).toBe(0);
+				const send = reader.socket.send;
+				reader.socket.send = () => 2;
+				try {
+					expect(server.platform.sendWire(reader.socket, topic, 'poison', 1, stateful)).toBe(2);
+				} finally {
+					reader.socket.send = send;
+				}
+				expect(count(topic, shared, batch, { excludeWs: sender.socket })).toBe(1);
+				await expect.poll(() => reader.frames.filter((raw) => raw.includes('"event":"e"')).length).toBe(batch ? 2 : 1);
+				const publish = (data) => batch
+					? server.platform.publishWireBatch(topic, 'e', [{ data: 1 }, { data }], shared, { excludeWs: sender.socket })
+					: server.platform.publishWire(topic, 'e', data, shared, { excludeWs: sender.socket });
+				expect(() => publish(1n)).toThrow(TypeError);
+			});
+
 			it('is built once for a shared topic with a JSON reader, whatever came first', async () => {
 				const topic = topicName();
 				await server.connect([topic], [capability]);

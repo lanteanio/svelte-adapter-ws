@@ -113,15 +113,25 @@ for (const surface of ['production', 'createTestServer']) {
 		});
 
 		it('counts a reader the delivery policy refuses as reached', async () => {
-			server.platform.authorizeDelivery((ws, delivery) => delivery.event !== 'e');
+			const refusedTopics = new Set();
+			server.platform.authorizeDelivery((ws, delivery) => {
+				if (delivery.topic?.endsWith('-refused')) {
+					refusedTopics.add(delivery.topic);
+					return false;
+				}
+				return true;
+			});
 			const topics = freshTopics();
 			await server.connect(Object.values(topics), [capability]);
+			const expectedTopics = [];
 			for (const [lane, call] of Object.entries(LANES)) {
 				// A refused reader is closed, so every lane needs its own.
 				const topic = topics[lane] + '-refused';
+				expectedTopics.push(topic);
 				await server.connect([topic], [capability]);
 				expect(call(server.platform, topic), lane).toBe(true);
 			}
+			expect([...refusedTopics].sort()).toEqual(expectedTopics.sort());
 			await server.disconnect();
 		});
 	});

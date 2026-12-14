@@ -10,7 +10,7 @@ export function binaryOnly(wire, payload, excluding, topic, prepare, empty, json
 		// A promoted topic knows its JSON readers, also when the publish walks
 		// its connections to leave one out. Connections elsewhere do not matter.
 		const matches = prepare(topic, wire.capability, mayPromote && !excluding)?.capability === wire.capability;
-		if (matches) return jsonReaders(topic) === 0;
+		if (matches) return jsonReaders(topic) === 0 && (!excluding || !poisoned(wire.capability));
 		if (!excluding) return false;
 	}
 	return connections.size > 0 && !poisoned(wire.capability) && counts.count(wire.capability) >= connections.size;

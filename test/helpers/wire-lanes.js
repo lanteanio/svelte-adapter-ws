@@ -79,9 +79,11 @@ export async function inRelayingWorker(body) {
 	});
 	const href = (file) => JSON.stringify(pathToFileURL(path.join(payload.dir, 'handler', file)).href);
 	const frames = [];
+	/** @type {Worker | undefined} */
+	let worker;
 	try {
 		const result = await new Promise((resolve, reject) => {
-			const worker = new Worker(`
+			worker = new Worker(`
 				import { parentPort } from 'node:worker_threads';
 				import { platform } from ${href('platform.js')};
 				import * as state from ${href('state.js')};
@@ -90,13 +92,14 @@ export async function inRelayingWorker(body) {
 				parentPort.postMessage({ result });
 			`, { eval: true, workerData: { totalWorkers: 2, ioWorkers: 2 }, execArgv: ['--input-type=module'] });
 			worker.on('message', (message) => {
-				if (message && 'result' in message) { resolve(message.result); worker.terminate(); } else frames.push(message);
+				if (message && 'result' in message) resolve(message.result); else frames.push(message);
 			});
 			worker.on('error', reject);
 			worker.on('exit', () => reject(new Error('the worker exited without a result')));
 		});
 		return { result, frames };
 	} finally {
+		await worker?.terminate();
 		payload.cleanup();
 	}
 }
