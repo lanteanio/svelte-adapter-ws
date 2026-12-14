@@ -61,6 +61,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Numbered topic messages include their replay generation even before a
   capability handshake. Unnumbered messages still omit the generation.
 
+- `platform.publish`, `batch` and `deliverReceived` return `true` when the
+  topic had a subscriber, also if each one was past its backpressure limit.
+  `publishWire` with a per-connection codec and `publishWireBatch` with a
+  stateful codec return `true` once they commit. See the
+  [migration guide](./MIGRATION.md#check-publish-calls-and-game-messages).
+
 - `replay.publish()` returns a `ReplayPublishOutcome`. Check `result.outcome`
   instead of testing the result as a boolean. The prerelease `publishOutcome()`
   method and feature flag are removed. See the [migration guide](./MIGRATION.md#check-the-replay-publish-result).
@@ -173,6 +179,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The first shared binary publish and its batch counterpart skip redundant
   JSON serialization. A different codec capability on a promoted topic
   falls back to JSON. Egress charges include wide topic IDs and generations.
+
+- `websocket.egress` byte ceilings count the replay generation of numbered
+  JSON messages on every publish method.
+
+- A binary publish to a topic without subscribers, and a shared publish that
+  excludes its sender among binary readers, no longer serialize JSON.
 
 - Clients can opt into three retries after temporary subscription hook failures
   with `retryDenied: ['INTERNAL_ERROR']`. Permission denials remain final.

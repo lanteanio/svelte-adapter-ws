@@ -47,14 +47,15 @@ let rt;
 beforeAll(async () => {
 	payload = buildRuntime({
 		replace: { WS_ENABLED: JSON.stringify(true), WS_OPTIONS: JSON.stringify(WS_OPTS) },
-		wsHandlerSource: WS_HANDLER
+		wsHandlerSource: WS_HANDLER,
+		native: true
 	});
 	rt = await bootRuntime(payload);
 });
 
 afterAll(async () => {
-	await rt.close();
-	payload.cleanup();
+	await rt?.close();
+	payload?.cleanup();
 });
 
 function connect() {

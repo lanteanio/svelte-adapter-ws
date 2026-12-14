@@ -228,6 +228,8 @@ export default defineConfig({
 		sequence: { setupFiles: 'list' },
 		testTimeout: 15000,
 		hookTimeout: 15000,
+		// buildRuntime({ native: true }) payloads are plain ES modules.
+		server: { deps: { external: [/\/saw-rt-native-/] } },
 		projects: [
 			{
 				extends: true,

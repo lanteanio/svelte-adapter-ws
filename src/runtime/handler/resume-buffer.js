@@ -1,4 +1,3 @@
-import { wireEnvelope } from './wire-envelope.js';
 import { deliveryAuthorization } from './delivery-authorization.js';
 import { createResumeEgress } from './resume-egress.js';
 import { resumeBuffers, maxSeenSeq, counters } from './state.js';
@@ -22,7 +21,7 @@ import { privateValueMetadata } from '../utils/observability-privacy.js';
 // window only ever holds frames behind a network-backed resume.
 
 /**
- * @typedef {{ topic: string, buffer: { frames: { seq: number | null, envelope: string, compress: boolean, epoch?: number | null }[], overflow: boolean }, before: number }} ResumeCaptureEntry
+ * @typedef {{ topic: string, buffer: { frames: { seq: number | null, envelope: string, compress: boolean }[], overflow: boolean }, before: number }} ResumeCaptureEntry
  * @typedef {{ ws: any, entries: ResumeCaptureEntry[] }} ResumeCaptureHandle
  */
 
@@ -143,7 +142,7 @@ export function flushResumeTopic(handle, topic, coveredSeq) {
 		for (const f of entry.buffer.frames) {
 			if (gone) break;
 			if (f.seq !== null && f.seq <= floor) continue; // already covered by the resume
-			if (!egress.frame((receipt) => deliver(wireEnvelope(f.envelope, f.epoch), WS_COMPRESSION_ON && f.compress, 'message', receipt))) {
+			if (!egress.frame((receipt) => deliver(f.envelope, WS_COMPRESSION_ON && f.compress, 'message', receipt))) {
 				// Same consequence as the overflow above - an uncoverable hole - so it
 				// earns the same signal. Stop here rather than keep feeding a socket
 				// that is discarding everything.

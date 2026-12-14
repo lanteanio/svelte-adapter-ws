@@ -228,6 +228,12 @@ export class Server {
 /**
  * Build a runnable runtime payload in a temp dir.
  *
+ * Every payload has its own path, so Vite transforms all of its modules again,
+ * and it does so in the one Vitest main process that serves every worker. On a
+ * busy machine that queue alone can outlast a hook. `native` leaves the import
+ * to Node (see `server.deps.external` in vitest.config.js); use it for a suite
+ * that does not mock modules of the payload.
+ *
  * @param {{
  *   replace?: Partial<Record<string, string>>,
  *   serverSource?: string,
@@ -235,12 +241,14 @@ export class Server {
  *   metricsRegistrySource?: string,
  *   waitingRoomRendererSource?: string,
  *   files?: Record<string, string | Buffer>,
- *   mtime?: Date
+ *   mtime?: Date,
+ *   native?: boolean
  * }} [options]
  * @returns {{ dir: string, importRuntime: () => Promise<any>, cleanup: () => void }}
  */
 export function buildRuntime(options = {}) {
-	const dir = mkdtempSync(path.join(tmpdir(), 'saw-rt-'));
+	const dir = mkdtempSync(path.join(tmpdir(), options.native ? 'saw-rt-native-' : 'saw-rt-'));
+	if (options.native) writeFileSync(path.join(dir, 'package.json'), '{"type":"module"}\n');
 
 	// Defaults mirror adapt()'s production defaults so tests boot what a real
 	// build boots; a test that needs a different value overrides per key.

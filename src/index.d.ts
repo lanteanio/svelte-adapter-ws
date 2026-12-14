@@ -1279,6 +1279,13 @@ export interface Platform {
 		 * Applies across awaits and restores the caller context on return or throw. */
 		withContext<T>(context: TraceContext | null, fn: () => T): T;
 	}>;
+	/**
+	 * @returns `true` when the topic had a live local subscriber or the publish
+	 *   relayed to other workers. Neither confirms delivery to a client: a
+	 *   subscriber past its backpressure limit still counts. `false` with no
+	 *   local subscriber and no relay, or when a configured `websocket.egress`
+	 *   ceiling refused the publish.
+	 */
 	publish(topic: string, event: string, data?: unknown, options?: {
 		relay?: boolean;
 		seq?: boolean | number | bigint | null;
@@ -1344,9 +1351,10 @@ export interface Platform {
 	 * watermark or frame left behind. The call needs it unless every one of
 	 * these holds when it is made: the codec has no `state` and `encode`
 	 * returned bytes for this value; nothing relays the frame to other workers
-	 * or holds it for a resuming client; and the topic is a `shared` topic
-	 * promoted with no JSON-reading subscriber, or every connection
-	 * advertises the capability and none has been degraded to JSON. On the first
+	 * or holds it for a resuming client; and the topic has no subscriber here,
+	 * or is a `shared` topic promoted with no JSON-reading subscriber, or
+	 * every connection advertises the capability and none has been degraded to
+	 * JSON. On the first
 	 * shared publish, cohort announcements run before this check unless the
 	 * registry is full or the batch excludes individual sockets. A stateful
 	 * codec always needs it, because any connection's `encode` may return
@@ -1380,6 +1388,10 @@ export interface Platform {
 	 *   still fires, since the excluded socket only exists locally). `jitterMs`
 	 *   is not supported on wire publishes and is ignored across all surfaces;
 	 *   use `publish()`, `batch()`, or `publishBatched()` for de-herd windows.
+	 * @returns `false` when an egress ceiling refused the publish. A JSON
+	 *   publish (nobody advertises the capability, or the codec declined the
+	 *   value) and a `shared` codec answer like `publish()`. Otherwise `true`
+	 *   once the frame is committed, whether or not the topic had a subscriber.
 	 */
 	publishWire(
 		topic: string,

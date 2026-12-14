@@ -179,10 +179,9 @@ describe('the single-publish lane', () => {
 		expect(take()).toEqual([true, false]);
 	});
 
-	it('reports a subscriber past its backpressure ceiling as reached, while the publish itself reports no send', () => {
+	it('reports a subscriber past its backpressure ceiling as reached', () => {
 		// A shed frame is a fan-out that reached a subscriber and delivered
-		// nothing: the outcome family says reached, the return value says not
-		// sent, and the two must not be read off one bit.
+		// nothing. The outcome family and the return value both say reached.
 		const shed = connections.find((c) => c.name === 'shed');
 		expect(shed, 'the buried subscriber is scripted in').toBeDefined();
 		const stateless = {
@@ -193,11 +192,10 @@ describe('the single-publish lane', () => {
 		take();
 		// The lanes that read the outcome off the walk itself: the wire fast
 		// path and the relay receive half.
-		expect(platform.publishWire('buried', 'pos', { x: 1 }, stateless)).toBe(false);
+		expect(platform.publishWire('buried', 'pos', { x: 1 }, stateless)).toBe(true);
 		relay.relayPublish('buried', envelope('buried', 'e', 1), false, null);
 		expect(take()).toEqual([true, true]);
-		// And the single-publish lane's return value says not sent.
-		expect(platform.publish('buried', 'e', 1)).toBe(false);
+		expect(platform.publish('buried', 'e', 1)).toBe(true);
 		expect(take(), 'publish reports the shed subscriber as reached').toEqual([true]);
 	});
 
@@ -432,17 +430,16 @@ describe('the wire lane', () => {
 		}
 	});
 
-	it('reports a shed declined frame as reached, while the publish itself reports no send', () => {
+	it('reports a shed declined frame as reached', () => {
 		// The one holder of 'buried' sits past its ceiling: the walk reached
-		// it and it shed the envelope. Reached is the outcome, as on the
-		// native tier; the call answers whether a send was accepted.
+		// it and it shed the envelope. Reached is the outcome and the answer.
 		const declining = {
 			capability: STATELESS_CAP,
 			schemaVersion: 1,
 			encode() { return null; }
 		};
 		take();
-		expect(platform.publishWire('buried', 'pos', { x: 1 }, declining)).toBe(false);
+		expect(platform.publishWire('buried', 'pos', { x: 1 }, declining)).toBe(true);
 		expect(take()).toEqual([true]);
 	});
 
@@ -567,7 +564,7 @@ describe('the wire batch lane', () => {
 
 	it('reports one outcome per entry on the JSON fast path', () => {
 		take();
-		expect(platform.publishWireBatch('mixed', 'pos', [{ data: 1 }, { data: 2 }, { data: 3 }], stateful), 'a send was accepted').toBe(true);
+		expect(platform.publishWireBatch('mixed', 'pos', [{ data: 1 }, { data: 2 }, { data: 3 }], stateful)).toBe(true);
 		expect(take()).toEqual([true, true, true]);
 	});
 
@@ -577,23 +574,22 @@ describe('the wire batch lane', () => {
 		expect(take()).toEqual([false, false]);
 	});
 
-	it('reports a shed fast-path entry as reached, while the batch reports no send', () => {
+	it('reports a shed fast-path entry as reached', () => {
 		// The one holder of 'buried' sits past its ceiling: each entry's walk
-		// reached it and it shed the envelope. Reached is the outcome, as on
-		// the native tier; the call answers whether any send was accepted.
+		// reached it and it shed the envelope.
 		take();
-		expect(platform.publishWireBatch('buried', 'pos', [{ data: 1 }, { data: 2 }], stateful)).toBe(false);
+		expect(platform.publishWireBatch('buried', 'pos', [{ data: 1 }, { data: 2 }], stateful)).toBe(true);
 		expect(take()).toEqual([true, true]);
 	});
 
 	it('classifies each fast-path entry from its own walk, not the admission count', async () => {
 		// One orphan in the registry, no facade: N fan-outs that reached
-		// nobody, and the batch reports no send. Then one live connection
+		// nobody, while the batch committed. Then one live connection
 		// whose transport throws: reached nobody again, one abort per entry.
 		const removeOrphan = orphanOn('orphan-only');
 		try {
 			take();
-			expect(platform.publishWireBatch('orphan-only', 'pos', [{ data: 1 }, { data: 2 }], stateful)).toBe(false);
+			expect(platform.publishWireBatch('orphan-only', 'pos', [{ data: 1 }, { data: 2 }], stateful)).toBe(true);
 			expect(take()).toEqual([false, false]);
 		} finally {
 			removeOrphan();
@@ -602,7 +598,7 @@ describe('the wire batch lane', () => {
 		const before = state.counters.closedWsAborts;
 		try {
 			take();
-			expect(platform.publishWireBatch('doomed-batch', 'pos', [{ data: 1 }, { data: 2 }], stateful)).toBe(false);
+			expect(platform.publishWireBatch('doomed-batch', 'pos', [{ data: 1 }, { data: 2 }], stateful)).toBe(true);
 			expect(take()).toEqual([false, false]);
 			expect(state.counters.closedWsAborts - before).toBe(2);
 		} finally {

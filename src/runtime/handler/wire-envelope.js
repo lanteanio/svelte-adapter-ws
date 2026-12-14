@@ -3,20 +3,27 @@ import { WIRE_NO_SEQ_CAP, WIRE_FLAG_NO_SEQ, buildBinaryFrame, buildBinaryGenerat
 
 // The caller has validated the prefix, admission and sequence authority.
 // A null body is a decision, not an invitation to serialize after stamping.
-export function binaryOnly(wire, payload, shared, topic, prepare, jsonReaders, connections, counts, poisoned, mayPromote = true) {
+export function binaryOnly(wire, payload, excluding, topic, prepare, empty, jsonReaders, connections, counts, poisoned, mayPromote = true) {
 	if (payload == null || !counts.has(wire.capability)) return false;
-	if (shared) return prepare(topic, wire.capability, mayPromote)?.capability === wire.capability && jsonReaders(topic) === 0;
+	if (empty(topic)) return true;
+	if (wire.shared) {
+		// A promoted topic knows its JSON readers, also when the publish walks
+		// its connections to leave one out. Connections elsewhere do not matter.
+		const matches = prepare(topic, wire.capability, mayPromote && !excluding)?.capability === wire.capability;
+		if (matches) return jsonReaders(topic) === 0;
+		if (!excluding) return false;
+	}
 	return connections.size > 0 && !poisoned(wire.capability) && counts.count(wire.capability) >= connections.size;
 }
 
 // A failed announcement or reentrant membership change can make a JSON
 // reader appear after admission. Try its representation once per frame.
 // Count missed connections without retaining the error or payload in a timer.
-export function lateWireEnvelope(prefix, data, seq, missed) {
+export function lateWireEnvelope(prefix, data, seq, missed, epoch) {
 	let value;
 	return (count = 1) => {
 		if (value === undefined) {
-			try { value = completeSerializedEnvelope(prefix + envelopeData(data), seq, null); }
+			try { value = completeSerializedEnvelope(prefix + envelopeData(data), seq, null, epoch); }
 			catch { value = null; }
 		}
 		if (value === null) missed.count += count;
@@ -33,10 +40,6 @@ export function codecVersion(wire) {
 export function wireFrame(version, id, seq, payload, caps, epoch) {
 	if (seq > 0 && epoch != null) return buildBinaryGenerationFrame(version, id, seq, epoch, payload);
 	return buildBinaryFrame(seq === 0 && caps?.has(WIRE_NO_SEQ_CAP) ? version | WIRE_FLAG_NO_SEQ : version, id, seq, payload);
-}
-
-export function wireEnvelope(value, epoch) {
-	return value != null && epoch != null ? value.slice(0, -1) + ',"epoch":' + epoch + '}' : value;
 }
 
 // A stateful codec can promise that no dictionary will accept this value.

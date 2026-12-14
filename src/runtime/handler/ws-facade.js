@@ -285,7 +285,8 @@ export function wrapWebSocket(rawWs, userData, opts) {
 
 		/**
 		 * Fan a frame out to the topic's subscribers, excluding this socket -
-		 * the uWS socket-level publish contract.
+		 * the uWS socket-level publish contract. True when another live socket
+		 * holds the topic, whether or not its send was shed behind backpressure.
 		 * @param {string} topic
 		 * @param {string | ArrayBuffer | Uint8Array} message
 		 * @param {boolean} [isBinary]
@@ -295,7 +296,7 @@ export function wrapWebSocket(rawWs, userData, opts) {
 			if (rawWs.readyState !== OPEN) throwClosed();
 			const subscribers = subscribersOf(topic);
 			if (!subscribers) return false;
-			let sent = false;
+			let reached = false;
 			for (const peer of subscribers) {
 				if (peer === rawWs || peer.readyState !== OPEN) continue;
 				// Through the peer FACADE, never the raw socket: the ceiling,
@@ -303,16 +304,15 @@ export function wrapWebSocket(rawWs, userData, opts) {
 				// to socket-level publishes exactly as to platform sends.
 				const peerFacade = opts.peerFacadeOf?.(peer);
 				try {
-					if (peerFacade) {
-						if (peerFacade.send(message, isBinary, compress) !== 2) sent = true;
-					} else {
+					if (peerFacade) peerFacade.send(message, isBinary, compress);
+					else {
 						const payload = typeof message === 'string' ? message : socketPayload(message);
 						peer.send(payload, isBinary ? SEND_BINARY : SEND_TEXT);
-						sent = true;
 					}
+					reached = true;
 				} catch { /* peer closed mid-walk */ }
 			}
-			return sent;
+			return reached;
 		},
 
 		/** @param {string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView} topic */

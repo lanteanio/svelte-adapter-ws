@@ -1131,18 +1131,6 @@
 				"ours": "\t\t\t}\n\t\t}\n\t\tif (needsSignal && !gone && !egress.signal()) {\n\t\t\t// Either the overflow marker above was itself dropped, or the flush was\n\t\t\t// refused partway. The client drops its stale offset and cold-resyncs\n\t\t\t// rather than trusting a window it only partly received.\n\t\t\tegress.recover();\n\t\t}\n\t} finally {\n"
 			},
 			{
-				"lead": "import { deliveryAuthorization }",
-				"ours": "import { wireEnvelope } from './wire-envelope.js';\nimport { deliveryAuthorization }"
-			},
-			{
-				"lead": "deliver(f.envelope, WS_COMPRESSION_ON",
-				"ours": "deliver(wireEnvelope(f.envelope, f.epoch), WS_COMPRESSION_ON"
-			},
-			{
-				"lead": "envelope: string, compress: boolean }[]",
-				"ours": "envelope: string, compress: boolean, epoch?: number | null }[]"
-			},
-			{
 				"lead": "const buffer = { frames: [], overflow: false };",
 				"ours": "const buffer = { ws, frames: [], overflow: false };"
 			},
@@ -2802,6 +2790,14 @@
 			{
 				"lead": "\t\t\t\t\t\t\t\t\t\taddLogicalSubscription(udSubs, topic);\n",
 				"ours": "\t\t\t\t\t\t\t\t\t\taddWireSubscription(udSubs, topic, ref, SUBSCRIBE_AUTHZ_V);\n"
+			},
+			{
+				"lead": "\t\t\t\tlet sent = false;\n\t\t\t\tconst envelopeCache = deliveryAuthorization.cache();\n\t\t\t\tfor (const [ws, topics] of subscriptions) {\n\t\t\t\t\tif (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;\n\t\t\t\t\tif (topics.has(topic) && ws.readyState === 1) {\n\t\t\t\t\t\tif (deliverApplicationV(ws, envelope, envelopeCache) !== 2) sent = true;\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tif (onCommit !== undefined) onCommit({ relayed: false, seq: null });\n\t\t\t\treturn sent;",
+				"ours": "\t\t\t\tlet reached = false;\n\t\t\t\tconst envelopeCache = deliveryAuthorization.cache();\n\t\t\t\tfor (const [ws, topics] of subscriptions) {\n\t\t\t\t\tif (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;\n\t\t\t\t\tif (topics.has(topic) && ws.readyState === 1) {\n\t\t\t\t\t\tdeliverApplicationV(ws, envelope, envelopeCache);\n\t\t\t\t\t\treached = true;\n\t\t\t\t\t}\n\t\t\t\t}\n\t\t\t\tif (onCommit !== undefined) onCommit({ relayed: false, seq: null });\n\t\t\t\treturn reached;"
+			},
+			{
+				"lead": "\t\t\tlet sent = false;\n\t\t\tconst envelopeCache = deliveryAuthorization.cache();\n\t\t\tfor (const [ws, topics] of subscriptions) {\n\t\t\t\tif (topics.has(topic) && ws.readyState === 1) {\n\t\t\t\t\tif (deliverApplicationV(ws, envelope, envelopeCache) !== 2) sent = true;\n\t\t\t\t}\n\t\t\t}\n\t\t\treturn sent;",
+				"ours": "\t\t\tlet reached = false;\n\t\t\tconst envelopeCache = deliveryAuthorization.cache();\n\t\t\tfor (const [ws, topics] of subscriptions) {\n\t\t\t\tif (topics.has(topic) && ws.readyState === 1) {\n\t\t\t\t\tdeliverApplicationV(ws, envelope, envelopeCache);\n\t\t\t\t\treached = true;\n\t\t\t\t}\n\t\t\t}\n\t\t\treturn reached;"
 			}
 		]
 	},

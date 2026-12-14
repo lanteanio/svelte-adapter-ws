@@ -847,16 +847,17 @@ export default function uws(options = {}) {
 			// Serialization can install the policy after the outer scope started.
 			const fanout = deliveryAuthorization.begin();
 			try {
-				let sent = false;
+				let reached = false;
 				const envelopeCache = deliveryAuthorization.cache();
 				for (const [ws, topics] of subscriptions) {
 					if (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;
 					if (topics.has(topic) && ws.readyState === 1) {
-						if (deliverApplicationV(ws, envelope, envelopeCache) !== 2) sent = true;
+						deliverApplicationV(ws, envelope, envelopeCache);
+						reached = true;
 					}
 				}
 				if (onCommit !== undefined) onCommit({ relayed: false, seq: null });
-				return sent;
+				return reached;
 			} finally {
 				deliveryAuthorization.finish(fanout);
 			}
@@ -911,14 +912,15 @@ export default function uws(options = {}) {
 			}
 			const envelope = completeSerializedEnvelope(body, seq, wireOption != null ? null : jitterOption, epoch);
 			if (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);
-			let sent = false;
+			let reached = false;
 			const envelopeCache = deliveryAuthorization.cache();
 			for (const [ws, topics] of subscriptions) {
 				if (topics.has(topic) && ws.readyState === 1) {
-					if (deliverApplicationV(ws, envelope, envelopeCache) !== 2) sent = true;
+					deliverApplicationV(ws, envelope, envelopeCache);
+					reached = true;
 				}
 			}
-			return sent;
+			return reached;
 		} finally {
 			deliveryAuthorization.finish(operation);
 		}

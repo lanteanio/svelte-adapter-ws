@@ -186,8 +186,14 @@ follows the same two branches without `path`. See the
 - In a custom wire codec, return a `Uint8Array` from `encode`. Convert byte
   arrays with `Uint8Array.from(bytes)` or return `null` for JSON fallback.
   A shared `publishWire` on a topic without subscribers can now return
-  `false`. A return value alone cannot confirm delivery. If you need the
-  committed sequence and relay status, use `options.onCommit`.
+  `false`.
+- Read the boolean from a publish call as "the topic had a subscriber or a
+  relay took the message". It is now `true` when every subscriber was past
+  its backpressure limit, where 0.0.1 answered `false`. `publishWire` with
+  a per-connection codec and `publishWireBatch` with a stateful codec
+  return `true` once they commit, even if nobody was there. A return value
+  alone cannot confirm delivery. If you need the committed sequence and
+  relay status, use `options.onCommit`.
 - On client game messages, omit `id` or send a string or finite number.
   An explicit `null`, boolean, object or array gets a `game-denied` reply
   with reason `INVALID`.
