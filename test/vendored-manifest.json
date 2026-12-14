@@ -6166,6 +6166,9 @@
 		"file": "test/ws-auth-origin.test.js"
 	},
 	{
+		"file": "test/origin-port-proxy-real.test.js"
+	},
+	{
 		"file": "test/trusted-proxies-headers.test.js",
 		"adaptations": [
 			{

@@ -105,6 +105,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Page requests and the authentication POST accept mixed-case HTTP and
+  HTTPS schemes from a configured proxy header, just like WebSocket upgrades.
+
 - WebSocket compression applies to short text messages again. Each worker
   reuses up to ten reset inflaters across connections with matching windows
   and payload limits. Idle connections hold no compression streams.
