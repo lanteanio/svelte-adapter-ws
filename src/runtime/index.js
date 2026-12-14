@@ -1730,8 +1730,8 @@ if (is_primary) {
 		const { setFatalSink } = await import('./utils/assertions.js');
 		setFatalSink({
 			exit: (code) => {
-				abortInFlightRequests();
 				closeWorkerRelay();
+				abortInFlightRequests();
 				process.exit(code);
 			}
 		});
