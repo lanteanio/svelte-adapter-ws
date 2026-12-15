@@ -5945,6 +5945,7 @@ export async function createTestServer(input = {}) {
 			res.onAborted(() => {});
 			res.cork(() => {
 				res.writeStatus('200 OK');
+				res.writeHeader('cache-control', 'no-store');
 				if (headOnly) res.endWithoutBody(2);
 				else res.end('OK');
 			});
@@ -5964,12 +5965,14 @@ export async function createTestServer(input = {}) {
 				const state = lifecycleT;
 				res.cork(() => {
 					res.writeStatus('503 Service Unavailable');
+					res.writeHeader('cache-control', 'no-store');
 					if (headOnly) res.endWithoutBody(state.length);
 					else res.end(state);
 				});
 			} else {
 				res.cork(() => {
 					res.writeStatus('200 OK');
+					res.writeHeader('cache-control', 'no-store');
 					if (headOnly) res.endWithoutBody(5);
 					else res.end('ready');
 				});

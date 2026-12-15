@@ -77,6 +77,15 @@ verify recovery after a worker wedges and after the primary process is killed.
 The drill uses its own token-protected fixture and checks that each replacement
 process becomes ready before continuing.
 
+## Health probes
+
+Use HTTP/1.1 GET or HEAD. The default liveness route `/healthz` returns
+200 with `OK` even during a drain. The readiness route `/readyz` returns
+200 with `ready` once the server accepts traffic and 503 with the current
+state otherwise. Both routes send `Cache-Control: no-store`. HEAD carries
+the same length as GET and no body. Use readiness to decide when to route
+traffic and liveness to decide whether to restart the process.
+
 ## Graceful shutdown
 
 Import `onShutdown` from `svelte-adapter-ws/shutdown` to register cleanup after the built server drains requests. Return a promise to let the server wait for cleanup alongside other `sveltekit:shutdown` listeners. The disposer returned by `onShutdown` removes just that registration.

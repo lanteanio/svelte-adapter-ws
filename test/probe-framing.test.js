@@ -9,9 +9,11 @@ describe.each(['ready', 'draining'])('fixed probe framing while %s', lifecycle =
   if (lifecycle === 'draining') runtime.handler.beginDrain();
  });
  afterAll(async () => { await runtime?.close(); payload?.cleanup(); });
- it.each([['GET', '/healthz'], ['HEAD', '/healthz'], ['GET', '/readyz'], ['HEAD', '/readyz']])('%s %s retains its fixed body length', async (method, route) => {
-  const body = route === '/healthz' ? 'OK' : lifecycle;
-  const status = route === '/healthz' || lifecycle === 'ready' ? 200 : 503;
+ const routes = ['/healthz', '/readyz', '/healthz?check=1', '/readyz?check=1'];
+ it.each(routes.flatMap(route => [['GET', route], ['HEAD', route]]))('%s %s keeps its length and prevents caching', async (method, route) => {
+  const live = route.startsWith('/healthz');
+  const body = live ? 'OK' : lifecycle;
+  const status = live || lifecycle === 'ready' ? 200 : 503;
   const { raw, closed, error } = await rawConversation(runtime.port, [[0,
    `${method} ${route} HTTP/1.1\r\nHost: localhost\r\n\r\n` +
    'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'
@@ -23,6 +25,7 @@ describe.each(['ready', 'draining'])('fixed probe framing while %s', lifecycle =
   expect(head).toMatch(new RegExp('^HTTP/1.1 ' + status + ' '));
   expect(head).toMatch(new RegExp('\\r\\ncontent-length: ' + body.length + '(?:\\r\\n|$)', 'i'));
   expect(head).not.toMatch(/\r\n(?:transfer-encoding|content-type):/i);
+  expect(head.match(/^cache-control: .+$/gim)?.map(h => h.toLowerCase())).toEqual(['cache-control: no-store']);
   const payload = method === 'GET' ? body : '';
   const rest = raw.slice(boundary + 4);
   if (lifecycle === 'draining') {

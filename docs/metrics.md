@@ -214,16 +214,18 @@ the adapter samples and any built-in application instruments. It needs no
 registry renders its own output. Under `CLUSTER_WORKERS` the primary collects
 every worker and merges.
 
-Two different things can go wrong, and they are reported by different signals.
-A worker that misses the primary's deadline is simply absent from the merge:
-the document renders what arrived and `metrics_snapshot_workers_reporting`
-falls below `..._expected`, with `metrics_snapshot_degraded` still `0`. A
-scrape that never hears back from the primary at all answers with the
-requesting worker ALONE and sets `metrics_snapshot_degraded 1` - the
-expected/reporting pair cannot say so, because a worker that got no answer
-does not know how many siblings it has. Alert on both: degraded means the
-collection failed, a reporting shortfall means it succeeded and someone was
-missing.
+Alert on both a shortfall in reporting workers and a degraded snapshot.
+
+- When a worker misses the primary's deadline, `metrics_snapshot_workers_reporting`
+  falls below `metrics_snapshot_workers_expected` and `metrics_snapshot_degraded`
+  stays at `0`. The primary keeps the last reported counters and histograms
+  for that worker, including application instruments from the built-in
+  registry. It drops stale gauges. When a worker exits, the primary folds
+  its last cumulative values into a bounded collection of retired series.
+- When the requesting worker receives no primary response, it sets
+  `metrics_snapshot_degraded 1`. Its local gauges remain available. It
+  omits counters and histograms so a partial total cannot look like a
+  counter reset. The local worker count cannot reveal a missing peer.
 
 `metrics_snapshot_workers_expected` and `..._reporting` are how you tell a
 healthy fleet from a partial one - a worker counts as reporting only once it

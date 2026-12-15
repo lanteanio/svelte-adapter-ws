@@ -123,6 +123,25 @@ let realtimeRoutes = null;
 if (HEALTH_CHECK_PATH) addExactMount(HEALTH_CHECK_PATH);
 if (READINESS_CHECK_PATH !== false) addExactMount(READINESS_CHECK_PATH);
 
+// All probe bodies are ASCII. Reuse the same length and cache policy for
+// GET and HEAD, including requests that take the instrumented path.
+const LIVE_HEADERS = ['content-length', '2', 'cache-control', 'no-store'];
+const READY_HEADERS = ['content-length', '5', 'cache-control', 'no-store'];
+
+/** @param {import('node:http').ServerResponse} res */
+function sendLiveness(res) {
+	res.writeHead(200, LIVE_HEADERS);
+	res.end('OK', 'latin1');
+}
+
+/** @param {import('node:http').ServerResponse} res */
+function sendReadiness(res) {
+	const state = lifecycleState();
+	if (state === 'ready') res.writeHead(200, READY_HEADERS);
+	else res.writeHead(503, ['content-length', String(state.length), 'cache-control', 'no-store']);
+	res.end(state, 'latin1');
+}
+
 /** @param {NonNullable<typeof realtimeRoutes>} routes */
 export function installRealtimeRoutes(routes) {
 	realtimeRoutes = routes;
@@ -178,8 +197,7 @@ function serveRequest(req, res) {
 			if (headerCheck === 2) {
 				send400(res, true);
 			} else {
-				if (req.method === 'HEAD') res.setHeader('content-length', '2');
-				res.end('OK', 'latin1');
+				sendLiveness(res);
 			}
 			return finishProbe(req, res, onProbeClosed);
 		}
@@ -187,10 +205,7 @@ function serveRequest(req, res) {
 			if (headerCheck === 2) {
 				send400(res, true);
 			} else {
-				const lifecycle = lifecycleState();
-				res.statusCode = lifecycle === 'ready' ? 200 : 503;
-				if (req.method === 'HEAD') res.setHeader('content-length', String(lifecycle.length));
-				res.end(lifecycle, 'latin1');
+				sendReadiness(res);
 			}
 			return finishProbe(req, res, onProbeClosed);
 		}
@@ -274,25 +289,8 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 	// answered by the app's own 404. HEAD gets the GET status and the body's
 	// length; node drops the body of a HEAD reply itself.
 	if (isGetLike) {
-		// The probes are length-framed like every other fixed-shape answer:
-		// uWS derives a length from the body it is handed, and a balancer
-		// probing with HEAD gets no size at all when the header is absent.
-		// The length is the only header written: the family's probes carry no
-		// content-type.
-		if (HEALTH_CHECK_PATH && pathname === HEALTH_CHECK_PATH) {
-			if (method === 'HEAD') res.setHeader('content-length', '2');
-			res.end('OK');
-			return;
-		}
-		if (READINESS_CHECK_PATH !== false && pathname === READINESS_CHECK_PATH) {
-			// The body is the state's own name: `ready`, or `starting`,
-			// `draining` or `closed` behind a 503.
-			const lifecycle = lifecycleState();
-			res.statusCode = lifecycle === 'ready' ? 200 : 503;
-			if (method === 'HEAD') res.setHeader('content-length', String(lifecycle.length));
-			res.end(lifecycle);
-			return;
-		}
+		if (HEALTH_CHECK_PATH && pathname === HEALTH_CHECK_PATH) return sendLiveness(res);
+		if (READINESS_CHECK_PATH !== false && pathname === READINESS_CHECK_PATH) return sendReadiness(res);
 	}
 
 	if (realtimeRoutes !== null) {

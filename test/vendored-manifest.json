@@ -4820,6 +4820,34 @@
 			{
 				"lead": "// Not at the default (uWS built-in 404 - route absent there).",
 				"ours": "// Not at the default (the test server's 404 - route absent there)."
+			},
+			{
+				"lead": "\t\texpect(ready.status).toBe(200);\n\t\texpect(await ready.text()).toBe('ready');",
+				"ours": "\t\texpect(ready.status).toBe(200);\n\t\texpect(ready.headers.get('cache-control')).toBe('no-store');\n\t\texpect(await ready.text()).toBe('ready');"
+			},
+			{
+				"lead": "\t\texpect(live.status).toBe(200);\n\t\texpect(await live.text()).toBe('OK');",
+				"ours": "\t\texpect(live.status).toBe(200);\n\t\texpect(live.headers.get('cache-control')).toBe('no-store');\n\t\texpect(await live.text()).toBe('OK');"
+			},
+			{
+				"lead": "\t\texpect(ready.status).toBe(200);\n\t\texpect(ready.headers.get('content-length')).toBe('5');",
+				"ours": "\t\texpect(ready.status).toBe(200);\n\t\texpect(ready.headers.get('cache-control')).toBe('no-store');\n\t\texpect(ready.headers.get('content-length')).toBe('5');"
+			},
+			{
+				"lead": "\t\texpect(live.status).toBe(200);\n\t\texpect(live.headers.get('content-length')).toBe('2');",
+				"ours": "\t\texpect(live.status).toBe(200);\n\t\texpect(live.headers.get('cache-control')).toBe('no-store');\n\t\texpect(live.headers.get('content-length')).toBe('2');"
+			},
+			{
+				"lead": "\t\texpect(draining.status).toBe(503);",
+				"ours": "\t\texpect(draining.status).toBe(503);\n\t\texpect(draining.headers.get('cache-control')).toBe('no-store');"
+			},
+			{
+				"lead": "\t\texpect(ready.status).toBe(503);",
+				"ours": "\t\texpect(ready.status).toBe(503);\n\t\texpect(ready.headers.get('cache-control')).toBe('no-store');"
+			},
+			{
+				"lead": "\t\tconst live = await fetch(`${server.url}/healthz`);\n\t\texpect(live.status).toBe(200);\n\n\t\tserver.platform.__setDraining(false); // recovers (not a real lifecycle, just the seam)",
+				"ours": "\t\tconst live = await fetch(`${server.url}/healthz`);\n\t\texpect(live.status).toBe(200);\n\t\texpect(live.headers.get('cache-control')).toBe('no-store');\n\n\t\tserver.platform.__setDraining(false); // recovers (not a real lifecycle, just the seam)"
 			}
 		]
 	},

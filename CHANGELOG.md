@@ -82,6 +82,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Liveness and readiness probes send `Cache-Control: no-store` on GET and
+  HEAD, including during shutdown. Their status codes and bodies are unchanged.
 - Connections that negotiate flow control retain a smaller lease record.
   Built-in capability names are reused across sockets while each socket
   keeps its own capability set.
