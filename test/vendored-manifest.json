@@ -2120,7 +2120,7 @@
 			},
 			{
 				"lead": "import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';\nimport { runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';\nimport { closeFrameReason } from './runtime/utils/close-frame.js';\nimport { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';\n",
-				"ours": "import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';\nimport { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';\nimport { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';\nimport { applicationCloseReason } from './runtime/utils/close-frame.js';\nimport { assertPublishTopic } from './runtime/utils/subscription-topics.js';\nimport { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';\nimport { requestSendFailureDetail } from './runtime/utils/request-outcome.js';\nimport { normalizePeerClose } from './runtime/handler/ws-close.js';\nimport { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './runtime/handler/socket-payload.js';\nimport { observeWsDrain } from './runtime/handler/ws-drain-observer.js';\nimport { createResumeEgress } from './runtime/handler/resume-egress.js';\nimport { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';\nimport { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply } from './runtime/handler/liveness.js';\nimport { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';\n"
+				"ours": "import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';\nimport { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';\nimport { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';\nimport { applicationCloseReason } from './runtime/utils/close-frame.js';\nimport { assertPublishTopic } from './runtime/utils/subscription-topics.js';\nimport { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';\nimport { registerRequest, requestSendFailureDetail, reserveRequestRef } from './runtime/utils/request-outcome.js';\nimport { normalizePeerClose } from './runtime/handler/ws-close.js';\nimport { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './runtime/handler/socket-payload.js';\nimport { observeWsDrain } from './runtime/handler/ws-drain-observer.js';\nimport { createResumeEgress } from './runtime/handler/resume-egress.js';\nimport { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';\nimport { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply } from './runtime/handler/liveness.js';\nimport { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';\n"
 			},
 			{
 				"lead": "import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';\nimport { assertStampableSeq, completeSerializedGameEnvelope, envelopeData } from './runtime/utils/epoch.js';\nimport { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';\nimport { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';\nimport { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, admittedByBatch } from './runtime/utils/egress-account.js';\nimport { readMetricMirror } from './runtime/utils/metrics.js';\nimport { mergeSamples } from './runtime/utils/metrics-merge.js';\n",
@@ -2264,11 +2264,11 @@
 			},
 			{
 				"lead": "\t\t\t}, timeoutMs);\n\t\t\t// Buffered frames reached the transport; dropped or policy-held frames did not.\n\t\t\tconst entry = { resolve, reject, timer, status: 2, held: false };\n",
-				"ours": "\t\t\t}, timeoutMs);\n\t\t\t// The wrapper's send returns 0 without sending when the socket is\n\t\t\t// not open, so only a 1 counts as handed to the transport - the\n\t\t\t// close sweep reads this to say which side of transmission the\n\t\t\t// close landed on.\n\t\t\tconst entry = { resolve, reject, timer, status: 2, held: false };\n"
+				"ours": "\t\t\t}, timeoutMs);\n\t\t\t// The wrapper's send returns 0 without sending when the socket is\n\t\t\t// not open, so only a 1 counts as handed to the transport - the\n\t\t\t// close sweep reads this to say which side of transmission the\n\t\t\t// close landed on.\n\t\t\tconst entry = { resolve, reject, timer, cancelTimer: clearTimeout, status: 2, held: false };\n"
 			},
 			{
-				"lead": "\t\t\tconst payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });\n\t\t\ttry { entry.status = deliveryAuthorization.send(wrapped, payload, false, false, null, null, entry); }\n\t\t\tcatch {\n",
-				"ours": "\t\t\tconst payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });\n\t\t\ttry { entry.status = deliveryAuthorization.send(wrapped, payload, false, false, topic, null, entry); }\n\t\t\tcatch {\n"
+				"lead": "\t\t\tpending.set(ref, entry);\n\t\t\tconst payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });\n\t\t\ttry { entry.status = deliveryAuthorization.send(wrapped, payload, false, false, null, null, entry); }\n\t\t\tcatch {\n",
+				"ours": "\t\t\tconst payload = registerRequest(pending, ref, entry, event, data);\n\t\t\ttry { entry.status = deliveryAuthorization.send(wrapped, payload, false, false, topic, null, entry); }\n\t\t\tcatch {\n"
 			},
 			{
 				"lead": "\t\t\t\tpending.delete(ref);\n\t\t\t\treject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_CLOSED, REQUEST_CLOSED_DETAIL.SEND_FAILED)));\n\t\t\t\treturn;\n",
@@ -3186,6 +3186,18 @@
 			{
 				"lead": "\t\t\t\t\t\t\t\t\t// The frame's reported backlog is the saturation reading\n\t\t\t\t\t\t\t\t\t// (mirror of the production handler): the mirror gate\n\t\t\t\t\t\t\t\t\t// never consumes a permit, so reading it here would\n\t\t\t\t\t\t\t\t\t// always say 0.",
 				"ours": "\t\t\t\t\t\t\t\t\t// The client alone queues work and reports its backlog."
+			},
+			{
+				"lead": "const ref = nextRequestRefV++;",
+				"ours": "const ref = reserveRequestRef(pending, nextRequestRefV);\n\t\tnextRequestRefV = ref + 1;"
+			},
+			{
+				"lead": "pending.delete(msg.ref);\n\t\t\t\t\t\t\t\t\tclearTimeout(entry.timer);",
+				"ours": "pending.delete(msg.ref);\n\t\t\t\t\t\t\t\t\t(entry.cancelTimer ?? clearTimeout)(entry.timer);"
+			},
+			{
+				"lead": "for (const entry of pending.values()) {\n\t\t\t\t\t\t\tclearTimeout(entry.timer);",
+				"ours": "for (const entry of pending.values()) {\n\t\t\t\t\t\t\t(entry.cancelTimer ?? clearTimeout)(entry.timer);"
 			}
 		]
 	},

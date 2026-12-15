@@ -46,7 +46,7 @@ import { wsModule } from '../ws-handler-bridge.js';
 import { metricsRegistry } from '../metrics-bridge.js';
 import { deliveryAuthorization, deliveryAuthorizationArmed } from './delivery-authorization.js';
 import { transportDrained } from './ws-drain-observer.js';
-import { requestSendFailureDetail } from '../utils/request-outcome.js';
+import { registerRequest, requestSendFailureDetail, reserveRequestRef } from '../utils/request-outcome.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
 import { validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics } from '../utils/metrics.js';
 import { binaryOnly, codecDeclinesWire, codecDeclinesWireBatch, codecVersion, lateWireEnvelope, wireFrame } from './wire-envelope.js';
@@ -1211,7 +1211,8 @@ function requestSocket(facade, event, data, options, topic) {
 			'pending requests exceeded ' + MAX_PENDING_REQUESTS_PER_CONNECTION + ' on this connection'
 		));
 	}
-	const ref = counters.nextRequestRef++;
+	const ref = reserveRequestRef(pending, counters.nextRequestRef);
+	counters.nextRequestRef = ref + 1;
 	const timeoutMs = (options && options.timeoutMs) || DEFAULT_REQUEST_TIMEOUT_MS;
 	return new Promise((resolve, reject) => {
 		const timer = requestTimeouts.schedule(timeoutMs, () => {
@@ -1220,16 +1221,7 @@ function requestSocket(facade, event, data, options, topic) {
 		// Reply and close can run in another module copy. Cancel on the
 		// wheel that created the handle, even across that boundary.
 		const entry = { resolve, reject, timer, cancelTimer: requestTimeouts.cancel, status: 2, held: false };
-		pending.set(ref, entry);
-		let payload;
-		try {
-			payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
-		} catch (err) {
-			requestTimeouts.cancel(timer);
-			pending.delete(ref);
-			reject(err);
-			return;
-		}
+		const payload = registerRequest(pending, ref, entry, event, data);
 		// The send outcome is recorded so the close sweep can say which side
 		// of transmission the close landed on: 2 (DROPPED) means the frame
 		// never reached the transport even though the call returned. A throw

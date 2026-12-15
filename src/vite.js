@@ -24,7 +24,7 @@ import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } f
 import { applicationCloseReason } from './runtime/utils/close-frame.js';
 import { assertPublishTopic } from './runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
-import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
+import { registerRequest, requestSendFailureDetail, reserveRequestRef } from './runtime/utils/request-outcome.js';
 import { normalizePeerClose } from './runtime/handler/ws-close.js';
 import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './runtime/handler/socket-payload.js';
 import { observeWsDrain, transportDrained } from './runtime/handler/ws-drain-observer.js';
@@ -1239,7 +1239,8 @@ export default function uws(options = {}) {
 				' on this connection'
 			));
 		}
-		const ref = nextRequestRefV++;
+		const ref = reserveRequestRef(pending, nextRequestRefV);
+		nextRequestRefV = ref + 1;
 		const timeoutMs = (options && options.timeoutMs) || defaultRequestTimeoutMs;
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => {
@@ -1249,9 +1250,8 @@ export default function uws(options = {}) {
 			// not open, so only a 1 counts as handed to the transport - the
 			// close sweep reads this to say which side of transmission the
 			// close landed on.
-			const entry = { resolve, reject, timer, status: 2, held: false };
-			pending.set(ref, entry);
-			const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
+			const entry = { resolve, reject, timer, cancelTimer: clearTimeout, status: 2, held: false };
+			const payload = registerRequest(pending, ref, entry, event, data);
 			try { entry.status = deliveryAuthorization.send(wrapped, payload, false, false, topic, null, entry); }
 			catch {
 				closedWsAbortsV++;
@@ -4389,7 +4389,7 @@ export default function uws(options = {}) {
 								const entry = pending?.get(msg.ref);
 								if (entry) {
 									pending.delete(msg.ref);
-									clearTimeout(entry.timer);
+									(entry.cancelTimer ?? clearTimeout)(entry.timer);
 									if (typeof msg.error === 'string') entry.reject(new Error(msg.error));
 									else entry.resolve(msg.data);
 								}
@@ -4518,7 +4518,7 @@ export default function uws(options = {}) {
 					const pending = ud[WS_PENDING_REQUESTS];
 					if (pending && pending.size > 0) {
 						for (const entry of pending.values()) {
-							clearTimeout(entry.timer);
+							(entry.cancelTimer ?? clearTimeout)(entry.timer);
 							try {
 								entry.reject(new Error(adapterErrorMessage(
 									ADAPTER_ERROR_IDS.REQUEST_CLOSED,

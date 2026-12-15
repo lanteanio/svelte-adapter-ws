@@ -19,7 +19,7 @@ import { isClosePending, applicationCloseReason, closeFrameReason } from './runt
 import { guardSocketTopics, subscribeToCohort } from './runtime/utils/subscription-topics.js';
 import { createDeliveryAuthorization } from './runtime/utils/delivery-authorization.js';
 import { transportDrained } from './runtime/handler/ws-drain-observer.js';
-import { requestSendFailureDetail } from './runtime/utils/request-outcome.js';
+import { registerRequest, requestSendFailureDetail, reserveRequestRef } from './runtime/utils/request-outcome.js';
 import { LEAVE_CLOSE_CODE } from './runtime/utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply } from './runtime/handler/liveness.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
@@ -2559,15 +2559,15 @@ export async function createTestServer(input = {}) {
 				' on this connection'
 			));
 		}
-		const ref = nextRequestRefT++;
+		const ref = reserveRequestRef(pending, nextRequestRefT);
+		nextRequestRefT = ref + 1;
 		const timeoutMs = (options && options.timeoutMs) || 5000;
 		return new Promise((resolve, reject) => {
 			const timer = setTimer(() => {
 				if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
 			}, timeoutMs);
-			const entry = { resolve, reject, timer, status: 2, held: false };
-			pending.set(ref, entry);
-			const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
+			const entry = { resolve, reject, timer, cancelTimer: clearTimer, status: 2, held: false };
+			const payload = registerRequest(pending, ref, entry, event, data);
 			// A thrown send rejects immediately. A dropped request waits for its
 			// timeout. The delivery boundary updates the entry when a held request
 			// reaches the transport so close can report the correct outcome.
@@ -5445,7 +5445,7 @@ export async function createTestServer(input = {}) {
 							const entry = pending?.get(msg.ref);
 							if (entry) {
 								pending.delete(msg.ref);
-								clearTimer(entry.timer);
+								(entry.cancelTimer ?? clearTimer)(entry.timer);
 								if (typeof msg.error === 'string') entry.reject(new Error(msg.error));
 								else entry.resolve(msg.data);
 							}
@@ -5581,7 +5581,7 @@ export async function createTestServer(input = {}) {
 			const pending = ud[WS_PENDING_REQUESTS];
 			if (pending && pending.size > 0) {
 				for (const entry of pending.values()) {
-					clearTimer(entry.timer);
+					(entry.cancelTimer ?? clearTimer)(entry.timer);
 					try {
 						entry.reject(new Error(adapterErrorMessage(
 							ADAPTER_ERROR_IDS.REQUEST_CLOSED,

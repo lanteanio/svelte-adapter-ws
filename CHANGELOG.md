@@ -170,6 +170,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Separate copies of the adapter issuing requests on the same socket now
+  keep their replies distinct. If a payload cannot be serialized, the
+  failed request releases its timer without disturbing another request.
 - A negative zero in a cursor or Smooth stream now keeps its sign and
   no longer changes the signs of later positions. Smooth rejects command
   batches with extra bytes after the last command.
