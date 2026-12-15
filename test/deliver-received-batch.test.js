@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { expect, it, onTestFinished, vi } from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import { createTestServer } from '../src/testing.js';
 import realtime from '../src/vite.js';
 import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
@@ -22,10 +22,9 @@ async function open(surface) {
 		const runtime = await bootRuntime(payload);
 		onTestFinished(() => runtime.close());
 		const load = file => import(pathToFileURL(path.join(payload.dir, 'handler', file)).href);
-		const { wss } = await load('realtime.js');
 		return {
 			wsUrl: `ws://127.0.0.1:${runtime.port}/ws`, platform: runtime.handler.platform,
-			state: await load('state.js'), wss
+			state: await load('state.js')
 		};
 	}
 	if (surface === 'testing') {
@@ -64,44 +63,48 @@ async function subscribe(wsUrl, topics = ['room'], caps = ['batch']) {
 const surfaces = ['production', 'testing', 'development'];
 
 it.each(surfaces)('delivers an external batch atomically without local admission or sequencing on %s', async surface => {
-	const { wsUrl, platform, state, wss, relayed } = await open(surface);
+	const { wsUrl, platform, state, relayed } = await open(surface);
 	const client = await subscribe(wsUrl);
 	expect(platform.publish('room', 'seed', 0)).toBe(true);
 	expect(platform.publish('room', 'blocked', 0)).toBe(false);
 	expect(await client.waitFor(f => f?.event === 'seed', 3000)).not.toBeNull();
 	client.frames.length = 0;
-	const send = wss && vi.spyOn(wss.clients.values().next().value, 'send');
+	// Keep both batches above the text compression floor. Observe the frames
+	// at the receiving peer, including sends that bypass the raw ws method.
+	const large = 'a'.repeat(256);
+	const compressed = [];
+	if (state) client.ws.on('message', () => compressed.push(client.ws._receiver._compressed));
 	const local = state?.topicSeqs.get('room');
 	const count = state?.counters.publishCountWindow;
 	const first = { topic: 'room', event: 'bad', data: 1, options: { seq: 500 } };
 	for (const invalid of [{ topic: 1 }, { options: { seq: true } }, { options: { epoch: -1 } }, { data: 1n }]) {
 		expect(() => platform.deliverReceivedBatch([first, { ...first, ...invalid }])).toThrow();
 	}
-	const last = { topic: 'room', event: 'moved', data: 2, options: { seq: 32n, epoch: 7, jitterMs: 25 } };
+	const last = { topic: 'room', event: 'moved', data: large, options: { seq: 32n, epoch: 7, jitterMs: 25 } };
 	platform.deliverReceivedBatch([
 		{ ...first, coalesceKey: 'key', options: { compress: false } },
 		{ topic: 'room', event: 'plain', data: { toJSON() { last.topic = 'other'; return 1; } }, coalesceKey: 'key' },
 		last
 	], { compress: true });
 	platform.deliverReceivedBatch([
-		{ topic: 'room', event: 'a', data: 3, options: { seq: false } },
+		{ topic: 'room', event: 'a', data: large, options: { seq: false } },
 		{ topic: 'room', event: 'b', data: 4, options: { compress: false } }
 	], { compress: true });
 	if (state) {
 		expect(state.topicSeqs.get('room')).toBe(local);
 		expect(state.maxSeenSeq.get('room')).toBe(32);
 		expect(state.counters.publishCountWindow).toBe(count);
-		expect(send.mock.calls.map(([, options]) => options.compress)).toEqual([true, false]);
 	}
 	if (relayed) expect(relayed).toHaveLength(1);
 	expect(await client.waitFor(f => f?.events?.at(-1)?.event === 'b', 3000)).not.toBeNull();
+	if (state) expect(compressed).toEqual([true, false]);
 	expect(client.frames.map(JSON.parse)).toEqual([
 		{ type: 'batch', events: [
 			{ topic: 'room', event: 'plain', data: 1 },
-			{ topic: 'room', event: 'moved', data: 2, seq: 32, epoch: 7, j: 25 }
+			{ topic: 'room', event: 'moved', data: large, seq: 32, epoch: 7, j: 25 }
 		] },
 		{ type: 'batch', events: [
-			{ topic: 'room', event: 'a', data: 3 },
+			{ topic: 'room', event: 'a', data: large },
 			{ topic: 'room', event: 'b', data: 4 }
 		] }
 	]);
