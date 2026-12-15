@@ -126,7 +126,7 @@ import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400,
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
 import { invalidRequestTarget } from '../utils/request-target.js';
 import { discardResponseBody, readResponseBytes } from './response-body.js';
-import { openRequestSignal, closeRequestSignal, shouldCloseHttp } from './lifecycle.js';
+import { openRequestSignal, closeRequestSignal } from './lifecycle.js';
 import { discardRefusedBody, readBody } from './ssr.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from '../utils/hook-boundary.js';
@@ -1179,9 +1179,7 @@ function refuseUpgrade(socket, status, text, extraHeaders, closeConnection = fal
 	observeUpgradeOutcome(socket, 'rejected');
 	const line = STATUS_TEXT[status] || 'Error';
 	let head = `HTTP/1.1 ${status} ${line}\r\n`;
-	closeConnection ||= shouldCloseHttp();
-	if (status === 426) head += closeConnection ? 'Connection: Upgrade, close\r\n' : 'Connection: Upgrade\r\n';
-	else if (closeConnection) head += 'Connection: close\r\n';
+	if (closeConnection) head += 'Connection: close\r\n';
 	let hasType = false;
 	if (typeof extraHeaders === 'string') {
 		head += extraHeaders + '\r\n';
@@ -1328,7 +1326,7 @@ export async function handleUpgrade(req, socket, head) {
 		: webSocketHandshakeRefusal(readRawHandshake(req.rawHeaders));
 	if (handshakeRefusal !== null) {
 		noteUpgradeRejection(undefined, 'malformed_handshake', req);
-		if (handshakeRefusal === 426) refuseUpgrade(socket, 426, 'Upgrade Required', [['Upgrade', 'websocket'], ['Sec-WebSocket-Version', WEBSOCKET_VERSION]]);
+		if (handshakeRefusal === 426) refuseUpgrade(socket, 426, 'Upgrade Required', [['Upgrade', 'websocket'], ['Connection', 'Upgrade'], ['Sec-WebSocket-Version', WEBSOCKET_VERSION]]);
 		else refuseUpgrade(socket, 400, 'Bad Request');
 		return;
 	}

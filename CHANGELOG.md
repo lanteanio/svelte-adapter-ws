@@ -202,8 +202,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and includes the socket in shutdown with close code 1001. Return upgrade
   metadata as enumerable properties to keep it on the socket.
 - Static text files such as `.txt` now include a UTF-8 charset.
-- HTTP/1.1 responses that send their headers during graceful drain now
-  include `Connection: close` over both HTTP and HTTPS.
+- Ordinary HTTP/1.1 responses that send their headers during graceful drain
+  now include `Connection: close` over HTTP and HTTPS. A refused WebSocket
+  upgrade can still leave the connection open for one more HTTP request.
 - The dev dashboard caps live streams at 32 per server, skips updates for
   slow readers and releases a slot on disconnect. It checks browser
   `Sec-Fetch-Site` metadata on all dashboard routes.
