@@ -155,8 +155,9 @@ Rich payloads also use JSON. See [Cursor move binary twin](../PROTOCOL.md#68-cur
 
 With `cursor(topic, { canvas })`, subscribe to `handle.wireMismatch` to
 see the wire revisions when the worker cannot negotiate a connection.
-A missing or invalid welcome reports `serverRevision: null`. A compatible
-welcome or unmount clears the notice.
+A welcome with a missing or invalid wire revision reports
+`serverRevision: null`. If no welcome arrives, the worker proceeds after a
+short grace period. Admission or unmount clears the notice.
 
 ## Cursor expiry and roster renewal
 
