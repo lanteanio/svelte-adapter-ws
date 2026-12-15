@@ -300,6 +300,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This keeps work per edit independent of the number of roots.
 - Smooth channels hold commands until the current connection finishes syncing.
   Queued commands still predict immediately and replay on the new state.
+- Smooth channels rebuild their roster after reconnecting in a hidden tab.
+  Refocusing a tab that kept its synchronized socket preserves live entities.
 - Wire publishes honor sender exclusions during the replay-to-live handoff.
 
 ## [0.0.2-next.0] - 2026-12-12

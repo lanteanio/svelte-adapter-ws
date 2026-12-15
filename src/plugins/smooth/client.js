@@ -782,6 +782,7 @@ export function createSmoothChannel(options) {
 	// an ingress binding nor a reply from the previous socket establishes it.
 	let binding = 0;
 	let synced = false;
+	let hasSocketCatalog = false;
 	let syncInFlight = false;
 	let lastSyncAttemptMono = -Infinity;
 	// Whether the topic advertised lag compensation on its sync reply. Gates the
@@ -810,6 +811,7 @@ export function createSmoothChannel(options) {
 		}
 		synced = false;
 		const soft = mode === 'soft';
+		if (!soft) hasSocketCatalog = false;
 		syncInFlight = true;
 		lastSyncAttemptMono = monotonicNow();
 		const sendMono = lastSyncAttemptMono;
@@ -881,7 +883,7 @@ export function createSmoothChannel(options) {
 				// ingress binding if the first announce (sent on connect) raced ahead
 				// of that lazy load; a no-op once the binding is already live.
 				if (ingressHandle !== null && !ingressHandle.live()) ingressHandle.reannounce();
-				synced = current === binding;
+				if (current === binding) synced = hasSocketCatalog = true;
 			})
 			.catch(() => {
 				// A failed sync leaves the channel on its current basis. Retry
@@ -1029,17 +1031,16 @@ export function createSmoothChannel(options) {
 		frameCb(local, remote);
 	}
 
-	// The status store delivers the current value on subscribe, so a channel
-	// constructed on an already-open connection syncs immediately. An 'open' that
-	// followed 'suspended' is a socket-survived refocus - take the light resume
-	// path; any other 'open' (first connect, reconnect on a new socket) rebuilds.
+	// A replacement socket can open while hidden and report 'suspended'.
+	// Keep the roster on refocus only if this socket finished a sync.
 	const statusUnsub = status.subscribe((s) => {
 		const previous = prevStatus;
 		prevStatus = s;
 		binding++;
 		synced = false;
 		syncInFlight = false;
-		if (s === 'open') resync(previous === 'suspended' ? 'soft' : 'fresh');
+		if (s === 'open') resync(previous === 'suspended' && hasSocketCatalog ? 'soft' : 'fresh');
+		else if (s !== 'suspended') hasSocketCatalog = false;
 	});
 	const clockSyncUnsub = subscribeClockSync(smoother.clock);
 

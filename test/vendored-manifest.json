@@ -468,6 +468,26 @@
 			{
 				"lead": "Symbol.for('svelte-adapter-ws.smooth.freshness')",
 				"ours": "Symbol.for('svelte-adapter-uws.smooth.freshness')"
+			},
+			{
+				"lead": "let synced = false;",
+				"ours": "let synced = false;\n\tlet hasSocketCatalog = false;"
+			},
+			{
+				"lead": "const soft = mode === 'soft';",
+				"ours": "const soft = mode === 'soft';\n\t\tif (!soft) hasSocketCatalog = false;"
+			},
+			{
+				"lead": "synced = current === binding;",
+				"ours": "if (current === binding) synced = hasSocketCatalog = true;"
+			},
+			{
+				"lead": "// The status store delivers the current value on subscribe, so a channel\n\t// constructed on an already-open connection syncs immediately. An 'open' that\n\t// followed 'suspended' is a socket-survived refocus - take the light resume\n\t// path; any other 'open' (first connect, reconnect on a new socket) rebuilds.",
+				"ours": "// A replacement socket can open while hidden and report 'suspended'.\n\t// Keep the roster on refocus only if this socket finished a sync."
+			},
+			{
+				"lead": "if (s === 'open') resync(previous === 'suspended' ? 'soft' : 'fresh');",
+				"ours": "if (s === 'open') resync(previous === 'suspended' && hasSocketCatalog ? 'soft' : 'fresh');\n\t\telse if (s !== 'suspended') hasSocketCatalog = false;"
 			}
 		]
 	},

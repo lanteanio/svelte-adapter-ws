@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { connect } from '../src/client.js';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 import { connectRealClient } from './helpers/real-runtime.js';
 import { createTestServer } from '../src/testing.js';
 import { _resetIngressRegistry } from '../src/runtime/handler/ingress.js';
 import { buildBinaryFrame } from '../src/runtime/wire.js';
-import { createCommandBundler } from '../src/plugins/smooth/client.js';
+import { createCommandBundler, createSmoothChannel } from '../src/plugins/smooth/client.js';
 import { registerIngress, SMOOTH_COMMAND_V2_CAP, smoothCommandV2IngressCodec } from '../src/plugins/smooth/server.js';
 
 async function bootProduction() {
@@ -78,3 +79,80 @@ describe.each([
 		}
 	});
 });
+
+it.each([false, true])('rebuilds the roster after a hidden reconnect (interrupted sync %s)', async interrupted => {
+	const page = new EventTarget();
+	const hide = hidden => {
+		page.hidden = hidden;
+		page.dispatchEvent(new Event('visibilitychange'));
+	};
+	const peers = [];
+	const server = await createTestServer({ handler: {
+		open(ws) {
+			ws.subscribe('__smooth:room');
+			peers.push(ws);
+		}
+	} });
+	vi.stubGlobal('document', page);
+	let connection, channel, unsubscribe;
+	const events = [];
+	const pending = Promise.withResolvers();
+	let syncs = 0;
+	const mount = () => {
+		channel = createSmoothChannel({
+			mode: 'pull', initial: { x: 0, y: 0 }, apply: state => state,
+			transport: {
+				sendCommand() {},
+				async sync() {
+					const sequence = ++syncs;
+					const delayed = interrupted && sequence === 3;
+					if (delayed) await pending.promise;
+					const states = sequence === 1 || delayed ? [{ key: 'gone', state: { x: 1, y: 2 } }] : [];
+					return { topic: 'room', you: 'viewer-' + sequence, states };
+				}
+			}
+		});
+		channel.onEvent(event => events.push(event.id));
+	};
+	const publish = id => server.platform.publish('__smooth:room', 'event', { key: String(id), type: 'tick', id }, { seq: false });
+	try {
+		connection = connect({ url: server.wsUrl, reconnectInterval: 50 });
+		let status;
+		unsubscribe = connection.status.subscribe(value => { status = value; });
+		mount();
+		await expect.poll(() => channel.stats().remoteCount).toBe(1);
+		hide(true);
+		hide(false);
+		await expect.poll(() => channel.self).toBe('viewer-2');
+		expect(channel.stats().remoteCount).toBe(1);
+
+		hide(true);
+		peers[0].end(1012, 'restart');
+		await expect.poll(() => [peers.length, status]).toEqual([2, 'suspended']);
+		expect(syncs).toBe(2);
+		hide(false);
+		if (interrupted) {
+			await expect.poll(() => syncs).toBe(3);
+			hide(true);
+			hide(false);
+		}
+		await expect.poll(() => channel.self).toBe(interrupted ? 'viewer-4' : 'viewer-3');
+		pending.resolve();
+		publish(1);
+		await expect.poll(() => events).toEqual([1]);
+		expect(channel.stats().remoteCount).toBe(0);
+		channel.destroy();
+		mount();
+		await expect.poll(() => channel.self).toBe(interrupted ? 'viewer-5' : 'viewer-4');
+		publish(2);
+		await expect.poll(() => events).toEqual([1, 2]);
+		expect(syncs).toBe(interrupted ? 5 : 4);
+	} finally {
+		pending.resolve();
+		unsubscribe?.();
+		channel?.destroy();
+		connection?.close();
+		vi.unstubAllGlobals();
+		await server.close();
+	}
+}, 15000);
