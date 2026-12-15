@@ -237,7 +237,9 @@ Use `Cache-Control: no-transform` to keep the original bytes.
 
 Eligible dynamic bodies from 1 KiB to 64 KiB use fast synchronous gzip or
 Brotli compression. Larger bodies up to 1 MiB use the worker pool. Concurrent
-readers of the same public render share the result for each encoding.
+readers of the same public render share the result for each encoding. The
+adapter adds `Accept-Encoding` to `Vary` on compressed responses unless
+`Vary` already contains that token or `*`.
 
 Deferred response streams flush their first ready bytes without waiting for
 later producer work. Ready finite bodies retain length framing and compression.

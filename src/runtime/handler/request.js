@@ -355,6 +355,8 @@ function serveRequest(req, res) {
 	if (staticFile && !staticFile.hasPercentInName) {
 		const h = req.headers;
 		const checkDates = STATIC_LAST_MODIFIED && staticFile.lastModifiedMs !== undefined;
+		const range = /** @type {string} */ (h.range) || '';
+		const ifRange = range ? /** @type {string} */ (h['if-range']) || '' : '';
 		const ifUnmodifiedSince = checkDates ? /** @type {string} */ (h['if-unmodified-since']) || '' : '';
 		const ifModifiedSince = checkDates ? /** @type {string} */ (h['if-modified-since']) || '' : '';
 		const serve = () => serveStatic(
@@ -363,8 +365,8 @@ function serveRequest(req, res) {
 			/** @type {string} */ (h['accept-encoding']) || '',
 			/** @type {string} */ (h['if-none-match']) || '',
 			method === 'HEAD',
-			/** @type {string} */ (h['range']) || '',
-			/** @type {string} */ (h['if-range']) || '',
+			range,
+			ifRange,
 			/** @type {string} */ (h['if-match']) || '',
 			ifUnmodifiedSince,
 			ifModifiedSince
@@ -497,6 +499,8 @@ function serveRequest(req, res) {
 	if (isGetLike) {
 		const h = req.headers;
 		// The encoded-file fallback shares these reads with prerendered pages.
+		const range = /** @type {string} */ (h.range) || '';
+		const ifRange = range ? /** @type {string} */ (h['if-range']) || '' : '';
 		const ifUnmodifiedSince = STATIC_LAST_MODIFIED ? /** @type {string} */ (h['if-unmodified-since']) || '' : '';
 		const ifModifiedSince = STATIC_LAST_MODIFIED ? /** @type {string} */ (h['if-modified-since']) || '' : '';
 		const serve = () => tryPrerendered(
@@ -506,8 +510,8 @@ function serveRequest(req, res) {
 			/** @type {string} */ (h['accept-encoding']) || '',
 			/** @type {string} */ (h['if-none-match']) || '',
 			method === 'HEAD',
-			/** @type {string} */ (h['range']) || '',
-			/** @type {string} */ (h['if-range']) || '',
+			range,
+			ifRange,
 			/** @type {string} */ (h['if-match']) || '',
 			ifUnmodifiedSince,
 			ifModifiedSince
@@ -535,8 +539,8 @@ function serveRequest(req, res) {
 				/** @type {string} */ (h['accept-encoding']) || '',
 				/** @type {string} */ (h['if-none-match']) || '',
 				method === 'HEAD',
-				/** @type {string} */ (h['range']) || '',
-				/** @type {string} */ (h['if-range']) || '',
+				range,
+				ifRange,
 				/** @type {string} */ (h['if-match']) || '',
 				ifUnmodifiedSince,
 				ifModifiedSince

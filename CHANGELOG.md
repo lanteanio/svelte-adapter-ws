@@ -1975,7 +1975,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it into the build or serve it through a route.
 - SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
   use the worker pool. Concurrent readers of a public render share one
-  compression job per encoding.
+  compression job per encoding. Compressed responses preserve an existing
+  `Vary: *` or `Accept-Encoding` token without adding duplicates.
 
 - Under `vite dev`, while `ORIGIN` is unset and `allowedOrigins` is
   `'same-origin'`, WebSocket upgrades on the adapter's path and POSTs to the

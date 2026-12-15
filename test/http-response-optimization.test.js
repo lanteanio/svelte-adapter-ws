@@ -2,20 +2,28 @@ import { get } from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { rawConversation } from './helpers/raw-http.js';
 import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
 
-let payload, runtime, writeResponse;
+let payload, runtime, writeResponse, buildRequest;
 beforeAll(async () => {
 	payload = buildRuntime({
 		serverSource: `
+			export let signals;
 			export class Server {
 				async init() {}
 				async respond(request) {
 					const route = new URL(request.url).pathname;
 					if (route === '/') return new Response('ok');
+					if (route === '/abort') {
+						signals = [request.signal, new Request(request).signal];
+						await new Promise(resolve => request.signal.addEventListener('abort', resolve, { once: true }));
+						return new Response('closed');
+					}
 					const headers = { 'content-type': 'text/html' };
+					const vary = new URL(request.url).searchParams.get('vary');
+					if (vary !== null) headers.vary = vary;
 					if (route === '/shared') headers['cache-control'] = 'public';
 					const response = new Response(new ReadableStream({
 						start(controller) {
@@ -29,7 +37,7 @@ beforeAll(async () => {
 			}`
 	});
 	runtime = await bootRuntime(payload);
-	({ writeResponse } = await import(pathToFileURL(path.join(payload.dir, 'handler/ssr.js')).href));
+	({ writeResponse, buildRequest } = await import(pathToFileURL(path.join(payload.dir, 'handler/ssr.js')).href));
 });
 afterAll(async () => { await runtime?.close(); payload?.cleanup(); });
 
@@ -94,4 +102,53 @@ it('keeps the 64 KiB boundary synchronous', async () => {
 	const done = writeResponse(res, response, { aborted: false }, 'gzip', false, { response, body });
 	expect(gunzipSync(sent).equals(body)).toBe(true);
 	await done;
+});
+
+it.each([
+	['*', '*'], ['Origin, ACCEPT-encoding', 'Origin, ACCEPT-encoding'],
+	['', 'Accept-Encoding'], ['Accept', 'Accept, Accept-Encoding'],
+	['X-Accept-Encoding', 'X-Accept-Encoding, Accept-Encoding']
+])('preserves Vary tokens for %j on the wire', async (value, expected) => {
+	const result = await read('/private?vary=' + encodeURIComponent(value));
+	expect(result.headers['content-encoding']).toBe('gzip');
+	expect(result.headers.vary).toBe(expected);
+});
+
+it('normalizes shared headers once across identity, gzip and Brotli waiters', async () => {
+	const response = new Response(null, { headers: {
+		'content-type': 'text/html', vary: 'Accept', etag: '"shared"', connection: 'x-local', 'x-local': 'skip'
+	} });
+	const reads = vi.spyOn(response.headers, Symbol.iterator);
+	const shared = { response, body: Buffer.alloc(8192, 97) };
+	for (const coding of ['br', '', 'gzip', 'br', '']) {
+		const headers = new Map();
+		let sent;
+		const res = { writeHead() {}, setHeader(k, v) { headers.set(k, v); }, end(bytes) { sent = bytes; } };
+		await writeResponse(res, response, { aborted: false }, coding, false, shared);
+		expect(headers.get('content-encoding')).toBe(coding || undefined);
+		expect(headers.get('vary')).toBe(coding ? 'Accept, Accept-Encoding' : 'Accept');
+		expect(headers.get('etag')).toBe(coding ? 'W/"shared"' : '"shared"');
+		expect(headers.has('x-local')).toBe(false);
+		expect(Number(headers.get('content-length'))).toBe(sent.length);
+	}
+	expect(reads).toHaveBeenCalledOnce();
+});
+
+it('retains the native abort signal through a request clone', () => {
+	const controller = new AbortController();
+	const request = buildRequest({ method: 'GET', url: '/abort' }, runtime.origin, {}, { aborted: false, signal: controller.signal });
+	// Node may garbage collect the clone controller between turns.
+	const clone = request.clone();
+	expect(clone.signal.aborted).toBe(false);
+	controller.abort();
+	expect(clone.signal.aborted).toBe(true);
+});
+
+it('propagates a real disconnect through native Request copies', async () => {
+	const app = await import(pathToFileURL(path.join(payload.dir, 'server/index.js')).href);
+	const client = get(runtime.origin + '/abort');
+	client.on('error', () => {});
+	try { await expect.poll(() => app.signals?.map(signal => signal.aborted)).toEqual([false, false]); }
+	finally { client.destroy(); }
+	await expect.poll(() => app.signals.map(signal => signal.aborted)).toEqual([true, true]);
 });

@@ -98,7 +98,7 @@ export function reportLengthMismatch(target, requestId, declaredLength, observed
 }
 
 /**
- * @typedef {{ response: Pick<Response, 'status' | 'headers'>, body: Uint8Array, br?: Uint8Array | Promise<Uint8Array>, gzip?: Uint8Array | Promise<Uint8Array> }} SharedResponse
+ * @typedef {{ response: Pick<Response, 'status' | 'headers'>, headerTuples?: ReturnType<typeof extractResponseHeaders>, body: Uint8Array, br?: Uint8Array | Promise<Uint8Array>, gzip?: Uint8Array | Promise<Uint8Array> }} SharedResponse
  */
 
 /**
@@ -539,7 +539,7 @@ async function writeComplete(res, response, state, bytes, acceptEncoding, shared
 		body = await body;
 	}
 	if (state.aborted) return;
-	writeHeaders(res, response, state, body.byteLength, body === bytes ? '' : whole.encoding);
+	writeHeaders(res, response, state, body.byteLength, body === bytes ? '' : whole.encoding, shared);
 	res.end(body);
 	releaseTurnIfFull(res);
 }
@@ -703,7 +703,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		if (state.finishBody && !await state.finishBody()) return;
 		if (state.aborted) return;
 		if (preRead.byteLength === 0) {
-			writeHeaders(res, response, state, 0);
+			writeHeaders(res, response, state, 0, '', shared);
 			res.end();
 			releaseTurnIfFull(res);
 			return;
@@ -857,6 +857,66 @@ function cut(res, flushPrefix = false) {
 }
 
 /**
+ * Whether a Vary header value already names `Accept-Encoding` or `*`.
+ * @param {string} value
+ * @returns {boolean}
+ */
+export function varyIncludesAcceptEncoding(value) {
+	if (!value) return false;
+	const parts = value.split(',');
+	for (let i = 0; i < parts.length; i++) {
+		const token = parts[i].trim().toLowerCase();
+		if (token === 'accept-encoding' || token === '*') return true;
+	}
+	return false;
+}
+
+const NEEDS_HEADER_SPELLING = /[^\t\x20-\x7e]/;
+
+function extractResponseHeaders(response) {
+	/** @type {string[]} */
+	const flat = [];
+	const nativeHeaders = response.headers instanceof Headers;
+	let hasContentTypeOptions = false;
+	let hasSetCookie = false;
+	let varyIndex = -1;
+	let etagIndex = -1;
+	const nominated = responseConnectionHeaders(response.headers);
+	for (const [key, value] of response.headers) {
+		if (key === 'set-cookie') { hasSetCookie = true; continue; }
+		if (key === 'content-length' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
+		if (!nativeHeaders) validateHeaderName(key);
+		if (key === 'x-content-type-options') hasContentTypeOptions = true;
+		let out = value;
+		if (typeof out !== 'string' || NEEDS_HEADER_SPELLING.test(out)) {
+			out = typeof out === 'string' ? wireValue(out) : out;
+			validateHeaderValue(key, out);
+		}
+		if (key === 'vary') varyIndex = flat.length + 1;
+		if (key === 'etag') etagIndex = flat.length + 1;
+		flat.push(key, /** @type {string} */ (out));
+	}
+	/** @type {string[] | null} */
+	let cookiesOut = null;
+	if ((hasSetCookie || !nativeHeaders) && !nominated?.has('set-cookie')) {
+		const cookies = response.headers.getSetCookie();
+		if (cookies.length > 0) {
+			cookiesOut = [];
+			for (let i = 0; i < cookies.length; i++) {
+				let c = cookies[i];
+				if (typeof c !== 'string' || NEEDS_HEADER_SPELLING.test(c)) {
+					c = typeof c === 'string' ? wireValue(c) : c;
+					validateHeaderValue('set-cookie', c);
+				}
+				cookiesOut.push(/** @type {string} */ (c));
+			}
+		}
+	}
+	if (!hasContentTypeOptions) flat.push('x-content-type-options', 'nosniff');
+	return { flat, cookiesOut, varyIndex, etagIndex };
+}
+
+/**
  * Write the response headers, with the Content-Length this writer settled on
  * in place of any the Response declared.
  *
@@ -882,55 +942,31 @@ function cut(res, flushPrefix = false) {
  *   headers are staged
  * @param {number | null} length the Content-Length to write, or null for none
  * @param {string} [encoding] the content coding the body was sent with
+ * @param {SharedResponse | null} [shared]
  */
-const NEEDS_HEADER_SPELLING = /[^\t\x20-\x7e]/;
-
-function writeHeaders(res, response, state, length, encoding = '') {
-	/** @type {string[]} */
-	const flat = [];
-	const nativeHeaders = response.headers instanceof Headers;
-	let hasContentTypeOptions = false;
-	let hasSetCookie = false;
-	let varyIndex = -1;
-	const nominated = responseConnectionHeaders(response.headers);
-	for (const [key, value] of response.headers) {
-		if (key === 'set-cookie') { hasSetCookie = true; continue; }
-		if (key === 'content-length' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
-		if (!nativeHeaders) validateHeaderName(key);
-		if (key === 'x-content-type-options') hasContentTypeOptions = true;
-		let out = encoding && key === 'etag' ? weakenStrongEtag(value) : value;
-		if (typeof out !== 'string' || NEEDS_HEADER_SPELLING.test(out)) {
-			out = typeof out === 'string' ? wireValue(out) : out;
-			validateHeaderValue(key, out);
-		}
-		if (key === 'vary') varyIndex = flat.length + 1;
-		flat.push(key, /** @type {string} */ (out));
-	}
-	/** @type {string[] | null} */
-	let cookiesOut = null;
-	if ((hasSetCookie || !nativeHeaders) && !nominated?.has('set-cookie')) {
-		const cookies = response.headers.getSetCookie();
-		if (cookies.length > 0) {
-			cookiesOut = [];
-			for (let i = 0; i < cookies.length; i++) {
-				let c = cookies[i];
-				if (typeof c !== 'string' || NEEDS_HEADER_SPELLING.test(c)) {
-					c = typeof c === 'string' ? wireValue(c) : c;
-					validateHeaderValue('set-cookie', c);
-				}
-				cookiesOut.push(/** @type {string} */ (c));
+function writeHeaders(res, response, state, length, encoding = '', shared = null) {
+	// Normalize the application headers once. Waiters negotiate independently
+	// and reuse only the serialized fields for their selected representation.
+	const headers = shared ? shared.headerTuples ??= extractResponseHeaders(response) : extractResponseHeaders(response);
+	const { cookiesOut, varyIndex, etagIndex } = headers;
+	const key = encoding || 'identity';
+	let flat = shared && headers[key];
+	if (!flat) {
+		flat = shared ? headers.flat.slice() : headers.flat;
+		if (encoding) {
+			if (etagIndex !== -1) flat[etagIndex] = weakenStrongEtag(flat[etagIndex]);
+			flat.push('content-encoding', encoding);
+			if (varyIndex === -1) flat.push('vary', 'Accept-Encoding');
+			else if (!varyIncludesAcceptEncoding(flat[varyIndex])) {
+				flat[varyIndex] = flat[varyIndex] ? flat[varyIndex] + ', Accept-Encoding' : 'Accept-Encoding';
 			}
 		}
+		if (length !== null) flat.push('content-length', String(length));
+		if (shared) headers[key] = flat;
 	}
-	if (!hasContentTypeOptions) flat.push('x-content-type-options', 'nosniff');
-	if (encoding) {
-		flat.push('content-encoding', encoding);
-		if (varyIndex !== -1) flat[varyIndex] = flat[varyIndex] ? flat[varyIndex] + ', Accept-Encoding' : 'Accept-Encoding';
-		else flat.push('vary', 'Accept-Encoding');
-	}
-	if (length !== null) flat.push('content-length', String(length));
 	if (res instanceof ServerResponse) {
 		if (cookiesOut !== null) {
+			if (shared) flat = flat.slice();
 			for (let i = 0; i < cookiesOut.length; i++) flat.push('set-cookie', cookiesOut[i]);
 		}
 		state.responseStarted = true;
