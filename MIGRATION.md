@@ -124,6 +124,11 @@ Replace `'false'` with `false` in adapter options. Use a boolean or an
 integer from 0 to 2147483647 for `compression`. For `maxBackpressure`,
 use a positive integer up to 2147483647.
 
+If you enable compression, measure traffic with your actual messages.
+Text can now be compressed from 256 UTF-8 bytes and binary payloads from
+512 bytes. Smaller messages stay plain. The `compress: false` option still
+disables compression for a publication.
+
 If you imported option interfaces from 0.0.1, derive them from
 `WebSocketOptions` instead. This also works with the native adapter.
 
@@ -206,7 +211,18 @@ persisted document before deploying. An oversized document makes
 `acquire()` reject with `DOCUMENT_TOO_LARGE`. Set `maxDocumentBytes` to
 cover your documents and pending updates. For larger client edits, set
 `maxUpdateBytes` as well. Check `admitUpdate()` for `UPDATE_TOO_LARGE`
-and `DOCUMENT_TOO_LARGE`. See [CRDT byte budgets](./docs/plugins.md#crdt-byte-budgets).
+and `DOCUMENT_TOO_LARGE`.
+
+Check how many top-level shared types your documents use. The default
+`maxRootTypes` is 1024 per document, including pending updates. A document
+with 1025 named maps can fail to load with `ROOT_TYPES_LIMIT_EXCEEDED`
+even if it fits the byte budget. For example, set `maxRootTypes: 2048`
+on `createCrdtAuthority` before loading a document with 1500 roots.
+
+Client updates also default to at most 4096 structs and 256 concurrent
+inserts at one position. If `admitUpdate()` returns `UPDATE_TOO_COMPLEX`,
+split large edits or adjust `maxUpdateStructs` and `maxSamePositionInserts`.
+See [CRDT byte budgets](./docs/plugins.md#crdt-byte-budgets).
 
 Keep `debounceWait` and `debounceMaxWait` between 0 and 2147483647 ms.
 The same range applies to `flushTimeout` and the `timeout` option of

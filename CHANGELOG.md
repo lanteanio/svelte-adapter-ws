@@ -147,9 +147,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from `WebSocketOptions`. Plugin socket parameters use `WebSocket`.
   Remove boolean returns from `unsubscribe` hooks.
 - [CRDT authorities](./MIGRATION.md#check-crdt-limits-before-loading-stored-documents)
-  default to 1 MiB per document and at most 256 KiB per client update.
-  Size the limits for stored documents before deployment. Cap finite
-  timers at 2147483647 ms.
+  default to 1 MiB and 1024 root types per document. Client updates
+  default to at most 256 KiB, 4096 structs and 256 concurrent inserts at
+  the same position. Size the limits for stored documents before
+  deployment. Cap finite timers at 2147483647 ms.
 - Custom subscribe hooks no longer grant presence or cursor snapshots
   on their own. [Refresh browser clients](./MIGRATION.md#update-the-browser-bundle-before-switching-servers)
   and wait for confirmation of the base subscription.

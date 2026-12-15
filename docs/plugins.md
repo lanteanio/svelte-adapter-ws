@@ -431,6 +431,13 @@ updates default to the document limit and can set `maxClusterUpdateBytes`.
 `admitUpdate()` reports refusals without changing the document. Loading a
 persisted document over the limit rejects with `CrdtAuthorityError`. Set the
 limits for your largest persisted documents before upgrading.
+
+`maxRootTypes` separately limits the number of named top-level types in a
+document to 1024 by default. Pending updates count toward that limit.
+Both `acquire()` and `admitUpdate()` can report `ROOT_TYPES_LIMIT_EXCEEDED`.
+See [migration guidance](../MIGRATION.md#check-crdt-limits-before-loading-stored-documents)
+for the root and client update limits.
+
 Check `features.documentBudget` on the replica module when detecting support.
 `authority.documentBytes(topic)` reports retained and pending bytes for a loaded
 topic and returns `null` for an unloaded topic. An edit that arrives before
