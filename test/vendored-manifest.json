@@ -4834,6 +4834,10 @@
 		"file": "test/helpers/reset-modules.js",
 		"adaptations": [
 			{
+				"lead": "\t'adapter-uws.subscription-accounting-hook',",
+				"ours": "\t'adapter-uws.platform.replay-authority',\n\t'adapter-ws.replay-registry',\n\t'adapter-uws.subscription-accounting-hook',"
+			},
+			{
 				"lead": "svelte-adapter-ws.ingress-registry",
 				"ours": "svelte-adapter-uws.ingress-registry"
 			},

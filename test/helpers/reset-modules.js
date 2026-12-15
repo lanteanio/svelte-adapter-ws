@@ -6,6 +6,8 @@ import { vi } from 'vitest';
 // A test file owns a fresh application, so clear them only between files;
 // sharing and displacement checks within one file remain unchanged.
 for (const key of [
+	'adapter-uws.platform.replay-authority',
+	'adapter-ws.replay-registry',
 	'adapter-uws.subscription-accounting-hook',
 	'adapter-uws.settled-subscription-registries',
 	'adapter-uws.derived-topic-prefixes',

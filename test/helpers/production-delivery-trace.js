@@ -123,6 +123,10 @@ export async function buildProductionDeliveryTraceFactory(configs) {
 					load('handler/control-egress.js'), load('handler/wire-fanout.js'), load('handler/state.js'),
 					load('utils/ws-symbols.js'), load('runtime.js'), load('diagnostic.js'), load('utils/delivery-authorization.js')
 				]);
+			// These workers exercise the delivery path without starting a server.
+			// No lifecycle shutdown will release their import-time registration.
+			const { releaseAdvertisedReplayAuthority } = await load('utils/epoch.js');
+			releaseAdvertisedReplayAuthority(platformModule.platform);
 			runtimes.set(key(cfg), {
 				realtime, platformModule, gate: deliveryAuthorization, sendControl, wireModule, state, symbols, runtime, diagnostic, traceBacklogs
 			});
