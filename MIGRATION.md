@@ -74,8 +74,17 @@ is a directory symlink to `v3`, serve assets under `/v3/` or copy them
 into a real `latest` directory at build time. Keep assets inside the
 output directory.
 
-The adapter skips dynamic compression above 1 MiB. Check the bandwidth of
-large responses. For fixed content, use static files with `precompress: true`.
+Keep each build intact until its last worker exits. Files over 4 MiB and
+files that exceed the worker's 64 MiB cache budget stream from disk.
+Replacing or removing them in place can cause HTTP 500 responses.
+
+With `precompress` enabled, the adapter reserves `manual.zst` beside `manual`
+for content negotiation. To offer a standalone download, give it a name
+without a matching base file, such as `manual-download.zst`.
+
+The adapter skips dynamic compression above 1 MiB and sends deferred
+streams uncompressed. For fixed content, use static files with
+`precompress: true`.
 
 ### Deploy matching clients and servers together
 
@@ -212,6 +221,11 @@ The socket method `ws.unsubscribe(topic)` now returns `false` if the
 socket had no such subscription. If you only need the socket to leave the
 topic, call the method and ignore the result. Use `true` to count removals.
 
+If a null registry or snapshot kept a metrics route disabled, check your
+application settings before reading `platform.metrics` or calling
+`platform.metricsSnapshot()`. Either access creates the built-in registry
+when none is configured.
+
 Production `platform.request` deadlines of 500 ms or more round up to a
 250 ms timer tick. Allow up to one extra tick in an outer timeout. Vite
 and `createTestServer` still use individual timers for these requests.
@@ -265,6 +279,8 @@ follows the same two branches without `path`. See the
   code, use `String(code)` and update listeners to match. Pass data with a
   JSON representation. A function or symbol as the data argument throws
   a `TypeError`. Call the function first or send a string identifier.
+- When you have no publish callback, omit `onCommit` or set it to
+  `undefined`. A value of `null` or `false` now throws a `TypeError`.
 - In a custom wire codec, return a `Uint8Array` from `encode`. Convert byte
   arrays with `Uint8Array.from(bytes)` or return `null` for JSON fallback.
   A shared `publishWire` on a topic without subscribers can now return
@@ -375,8 +391,12 @@ every address in a short chain is trusted, it uses the transport address.
 
 Set `ORIGIN` to your public origin, including the scheme and any non-default
 port, when terminating TLS at a proxy. Restrict trusted proxy addresses
-before using forwarded headers. HTTP and HTTPS entries in `allowedOrigins`
-are normalized, but the incoming `Origin` must match the browser form.
+before using forwarded headers. If you use `PROTOCOL_HEADER`, send literal
+`http` or `https` in any letter case. A percent-encoded scheme now
+returns HTTP 400.
+
+HTTP and HTTPS entries in `allowedOrigins` are normalized, but the incoming
+`Origin` must match the browser form.
 For example, send `https://example.com` in place of `https://EXAMPLE.com:443/`.
 
 Use a same-origin URL for the authentication POST. With the default

@@ -88,8 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Built-in capability names are reused across sockets while each socket
   keeps its own capability set.
 - Idle WebSockets, drain checks, cursor broadcasts, presence grace periods,
-  throttles and debounces share timers. Server requests with timeouts of
-  500 ms or more expire on the next 250 ms tick at or after their deadline.
+  throttles and debounces share timers. In production, `platform.request`
+  timeouts of 500 ms or more expire on the first 250 ms tick at or after
+  their deadline.
 - WebSocket compression skips text below 256 UTF-8 bytes and binary messages
   below 512 bytes. Consecutive plain writes can share a socket flush even
   when the connection negotiated compression.
@@ -158,8 +159,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the same encoding a browser sends.
 - [Static paths](./MIGRATION.md#revalidate-static-files-by-content) use
   literal slashes and real directories. Replace encoded slash separators
-  and directory aliases in URLs. Dynamic bodies over 1 MiB go out without
-  adapter compression.
+  and directory aliases in URLs. The adapter streams large files from disk,
+  so keep each build intact until its workers exit. Precompression reserves
+  `.zst` files with a matching base file for content negotiation. Deferred
+  streams and dynamic bodies over 1 MiB go out without adapter compression.
 - Use booleans for the [WebSocket options](./MIGRATION.md#check-websocket-options-and-hooks)
   `sendPingsAutomatically` and `closeOnBackpressureLimit`. Numeric
   `compression` and `maxBackpressure` have a ceiling of 2147483647. Derive
@@ -184,9 +187,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [edit](./MIGRATION.md#update-typescript-code-that-wraps-connection-options).
 - [Publish calls](./MIGRATION.md#check-publish-calls-and-game-messages)
   require string topic and event names and reject functions or symbols
-  as JSON data. A shared `publishWire` can return `false` on an empty
-  topic. Return a `Uint8Array` or `null` from wire encoders. Omit a
-  game message's `id` or use a string or finite number in place of `null`.
+  as JSON data. Omit `onCommit` in place of `null` or `false`. A shared
+  `publishWire` can return `false` on an empty topic. Return a `Uint8Array`
+  or `null` from wire encoders. Omit a game message's `id` or use a string or
+  finite number in place of `null`.
 
 ### Fixed
 
@@ -262,14 +266,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The open-circuit error no longer prints the endpoint key.
 - Page requests and the authentication POST accept mixed-case HTTP and
   HTTPS schemes from a configured proxy header, just like WebSocket upgrades.
+  Send a literal scheme. Percent-encoded schemes now return HTTP 400.
 - `createTestServer` answers 400 and closes the connection for ambiguous
   request framing on a path no route serves, as the built server does.
 - A session attached by the `withHooks` helper of
   `svelte-adapter-uws-extensions` reaches the connection when the wrapped
   `upgrade` hook returns `upgradeResponse()`.
-- WebSocket compression applies to short text messages again. Each worker
-  reuses up to ten reset inflaters across connections with matching windows
-  and payload limits. Idle connections hold no compression streams.
+- Each worker reuses up to ten reset WebSocket inflaters across connections
+  with matching windows and payload limits. Idle connections hold no
+  compression streams.
 
 - Dynamic responses that set cookies can use gzip or Brotli again without
   sharing the response across requests. A malformed `Cache-Control` value
