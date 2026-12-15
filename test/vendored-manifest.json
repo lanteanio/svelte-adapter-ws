@@ -874,6 +874,42 @@
 			{
 				"lead": "\t\tif (!Array.isArray(saved) || value.length !== saved.length) return false;\n\t\tfor (let i = 0; i < value.length; i++) {",
 				"ours": "\t\tif (!Array.isArray(saved)) return false;\n\t\tconst length = value.length;\n\t\tlog.push(value, 'length', length);\n\t\tif (length !== saved.length) return false;\n\t\tfor (let i = 0; i < length; i++) {"
+			},
+			{
+				"lead": "\tconst buf = buffers.pop() ?? { keys: [], values: [], numbers: [], size: 0 };",
+				"ours": "\tconst buf = buffers.pop() ?? { keys: [], values: [], numbers: [], size: 0, writer: null };"
+			},
+			{
+				"lead": "/** @type {Array<{ keys: string[], values: any[], numbers: number[], size: number }>} */",
+				"ours": "/** @type {Array<{ keys: string[], values: any[], numbers: number[], size: number, writer: ByteWriter | null }>} */"
+			},
+			{
+				"lead": "\tif (buf) {",
+				"ours": "\tif (buf) {\n\t\tif (buf.writer) {\n\t\t\treleaseScratchWriter(buf.writer);\n\t\t\tbuf.writer = null;\n\t\t}"
+			},
+			{
+				"lead": "\t\t\t\t\tlw = acquireScratchWriter(64);",
+				"ours": "\t\t\t\t\t// An ACK consumes its literal bytes before clearFields returns\n\t\t\t\t\t// the writer. A second pass starts again after restoreLiterals.\n\t\t\t\t\tlw = ack ? (slot.buffer.writer ??= acquireScratchWriter(64)) : acquireScratchWriter(64);\n\t\t\t\t\tlw.len = 0;"
+			},
+			{
+				"lead": "\t\t\tlitBytes = lw.take();",
+				"ours": "\t\t\tlitBytes = ack ? lw._buf.subarray(0, lw.len) : lw.take();"
+			},
+			{
+				"lead": "\t\tif (lw !== undefined) releaseScratchWriter(lw);",
+				"ours": "\t\tif (!ack && lw !== undefined) releaseScratchWriter(lw);"
+			},
+			{
+				"lead": "\t\t\tw.bytes(/** @type {Uint8Array} */ (plan.litBytes).subarray(",
+				"ours": "\t\t\tconst bytes = /** @type {Uint8Array} */ (plan.litBytes);\n\t\t\tw.bytes(litEnd === litStart + 1 ? bytes : bytes.subarray("
+			},
+			{
+				"lead": "\t\t\t\t\t\t}\n\t\t\t\t\t} finally {\n\t\t\t\t\t\tif (reuse) {",
+				"ours": "\t\t\t\t\t\t}\n\t\t\t\t\t} finally {\n\t\t\t\t\t\tclearFields(plan);\n\t\t\t\t\t\tif (reuse) {"
+			},
+			{
+				"lead": "\t\t\t\t\t\tif (reuse) {\n\t\t\t\t\t\t\tnumBuf.length = 0;\n\t\t\t\t\t\t\tlitBuf.length = 0;\n\t\t\t\t\t\t\tremBuf.length = 0;\n\t\t\t\t\t\t\tclearFields(plan);\n\t\t\t\t\t\t\tdict._planning = false;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t} else if (s === null || typeof s !== 'object' || Array.isArray(s)) {",
+				"ours": "\t\t\t\t\t\tif (reuse) {\n\t\t\t\t\t\t\tnumBuf.length = 0;\n\t\t\t\t\t\t\tlitBuf.length = 0;\n\t\t\t\t\t\t\tremBuf.length = 0;\n\t\t\t\t\t\t\tdict._planning = false;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t} else if (s === null || typeof s !== 'object' || Array.isArray(s)) {"
 			}
 		]
 	},

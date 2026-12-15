@@ -127,6 +127,28 @@ it('isolates the ack baseline from in-place state mutations without leaking call
 	expect(decodeSmooth(second, dec, 1).data.state).toEqual({ hp: 10, items: ['a', 'b'] });
 });
 
+it('keeps acknowledgement literals through a nested write, JSON retry and later buffer reuse', () => {
+	const enc = new SmoothEncodeDict(() => 10), dec = new SmoothDecodeDict();
+	const send = (id, state) => encodeSmooth('ack', payload('ack', id, state), enc);
+	let inner, reads = 0;
+	const outer = send(2, { name: 'outside', info: { get x() {
+		reads++;
+		inner = send(1, { name: 'inside', keys: [1, 2] });
+		return 42;
+	} } });
+	const json = send(3, { name: 'retry', time: new Date(0) });
+	expect(send(4, { name: 'unused', data: { toJSON() { throw new Error('stop'); } } })).toBeNull();
+	const next = send(5, { name: 'outside', info: { x: 43 } });
+	expect(reads).toBe(1);
+	const receive = frame => decodeSmooth(frame, dec, 1).data.state;
+	expect(receive(inner)).toEqual({ name: 'inside', keys: [1, 2] });
+	expect(receive(outer)).toEqual({ name: 'outside', info: { x: 42 } });
+	expect(receive(json)).toEqual({ name: 'retry', time: '1970-01-01T00:00:00.000Z' });
+	expect(receive(next)).toEqual({ name: 'outside', info: { x: 43 } });
+	expect(enc._singlePlan.buffer).toBeNull();
+	expect(enc._singlePlan.litBytes).toBeNull();
+});
+
 it('counts value nodes separately for every cell frame and acknowledgement', () => {
 	const list = Array.from({ length: 1000 }, (_, i) => i);
 	const cell = { key: 'p', t: 10, data: { list } };

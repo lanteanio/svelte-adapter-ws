@@ -936,7 +936,7 @@ function sameFieldSlice(buf, start, len, b) {
  * @param {Record<string, any>} state
  */
 function captureFields(slot, state) {
-	const buf = buffers.pop() ?? { keys: [], values: [], numbers: [], size: 0 };
+	const buf = buffers.pop() ?? { keys: [], values: [], numbers: [], size: 0, writer: null };
 	slot.buffer = buf;
 	for (const name in state) {
 		if (!Object.hasOwn(state, name)) continue;
@@ -948,12 +948,16 @@ function captureFields(slot, state) {
 
 // A small pool shared by all connections keeps the scratch proportional
 // to one group in flight. No connection keeps a copy of each entity.
-/** @type {Array<{ keys: string[], values: any[], numbers: number[], size: number }>} */
+/** @type {Array<{ keys: string[], values: any[], numbers: number[], size: number, writer: ByteWriter | null }>} */
 const buffers = [];
 
 function clearFields(slot) {
 	const buf = slot.buffer;
 	if (buf) {
+		if (buf.writer) {
+			releaseScratchWriter(buf.writer);
+			buf.writer = null;
+		}
 		if (buf.size <= 256 && buffers.length < 128) {
 			for (let i = 0; i < buf.size; i++) {
 				buf.keys[i] = '';
@@ -1103,7 +1107,10 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 				numBuf.push(k);
 			} else {
 				if (lw === undefined) {
-					lw = acquireScratchWriter(64);
+					// An ACK consumes its literal bytes before clearFields returns
+					// the writer. A second pass starts again after restoreLiterals.
+					lw = ack ? (slot.buffer.writer ??= acquireScratchWriter(64)) : acquireScratchWriter(64);
+					lw.len = 0;
 					lw.valueNodes = valueNodes;
 					litOffsets = [0];
 				}
@@ -1120,11 +1127,11 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 			}
 		}
 		if (lw !== undefined) {
-			litBytes = lw.take();
+			litBytes = ack ? lw._buf.subarray(0, lw.len) : lw.take();
 			finalValueNodes = lw.valueNodes;
 		}
 	} finally {
-		if (lw !== undefined) releaseScratchWriter(lw);
+		if (!ack && lw !== undefined) releaseScratchWriter(lw);
 	}
 	slot.fieldCount = fields;
 	if (unmatched > 0) {
@@ -1222,7 +1229,8 @@ function writeDeltaFields(w, bw, dict, streams, lastNum, plan, numBuf, litBuf, r
 		w.varint(litEnd - litStart);
 		for (let i = litStart; i < litEnd; i++) {
 			dict.fields.writeKey(w, litBuf[i]);
-			w.bytes(/** @type {Uint8Array} */ (plan.litBytes).subarray(
+			const bytes = /** @type {Uint8Array} */ (plan.litBytes);
+			w.bytes(litEnd === litStart + 1 ? bytes : bytes.subarray(
 				/** @type {number[]} */ (plan.litOffsets)[i - litStart],
 				/** @type {number[]} */ (plan.litOffsets)[i - litStart + 1]
 			));
@@ -1732,11 +1740,11 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 							return w.take();
 						}
 					} finally {
+						clearFields(plan);
 						if (reuse) {
 							numBuf.length = 0;
 							litBuf.length = 0;
 							remBuf.length = 0;
-							clearFields(plan);
 							dict._planning = false;
 						}
 					}
