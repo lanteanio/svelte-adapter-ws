@@ -4209,7 +4209,7 @@ export async function createTestServer(input = {}) {
 		 */
 		metricsSnapshot() {
 			const active = ensureBuiltInMetricsT();
-			const samples = readMetricMirror(metricMirrorT);
+			const samples = readMetricMirror(metricMirrorT, active);
 			if (isBuiltInMetricsRegistry(active)) {
 				const custom = readBuiltInCustomSamples(active);
 				for (let i = 0; i < custom.length; i++) samples.push(custom[i]);

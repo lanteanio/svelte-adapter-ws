@@ -756,16 +756,18 @@ function observeHistogram(histogram, value) {
 }
 
 /**
- * A worker or test server's mirrored values, as a structured-clone-friendly
- * array. App metrics stay in the app's registry.
+ * The structured samples of a worker or test server. An instrument on
+ * the built-in registry shared with the application already holds
+ * both sources of writes, while an external registry stays opaque.
  *
  * @param {MetricMirror} [scope]
+ * @param {unknown} [registry]
  * @returns {Array<
  *   { name: string, labels: Record<string, string>, value: number } |
  *   { name: typeof METRIC_REGISTRATIONS_SAMPLE, families: string[] }
  * >}
  */
-export function readMetricMirror(scope = workerMetricMirror) {
+export function readMetricMirror(scope = workerMetricMirror, registry) {
 	const { mirror, registryWrapped } = scope;
 	const out = [];
 	if (registryWrapped) {
@@ -774,7 +776,20 @@ export function readMetricMirror(scope = workerMetricMirror) {
 			families: [...mirror.keys()].filter((name) => SIGNALS_BY_NAME.has(name)).sort()
 		});
 	}
-	for (const [name, series] of mirror) {
+	let sources = mirror;
+	const state = registry != null ? builtInRegistryStates().get(registry) : undefined;
+	if (state?.builtIn) {
+		for (const name of state.userRegistered) {
+			const signal = SIGNALS_BY_NAME.get(name);
+			if (!signal || signal.merged) continue;
+			const family = state.families.get(name);
+			if (family?.type !== signal.type) continue;
+			// Replace this family's mirror so adapter writes count only once.
+			if (sources === mirror) sources = new Map(mirror);
+			sources.set(name, family.series);
+		}
+	}
+	for (const [name, series] of sources) {
 		for (const entry of series.values()) {
 			if (entry.histogram !== undefined) {
 				out.push({

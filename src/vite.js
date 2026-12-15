@@ -1834,7 +1834,7 @@ export default function uws(options = {}) {
 		 */
 		metricsSnapshot() {
 			const active = ensureBuiltInMetricsV();
-			const samples = readMetricMirror();
+			const samples = readMetricMirror(undefined, active);
 			if (isBuiltInMetricsRegistry(active)) {
 				const custom = readBuiltInCustomSamples(active);
 				for (let i = 0; i < custom.length; i++) samples.push(custom[i]);

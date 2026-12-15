@@ -46,16 +46,15 @@ const MAX_TIMEOUT_MS = 10000;
 const DEFAULT_TIMEOUT_MS = 2000;
 
 /**
- * This worker's mirrored values for a collection request. Structured and
- * bounded by the manifest's own cardinality; contains only the adapter's own
- * metrics with their source-declared label vocabularies.
+ * This worker's structured samples for a collection request, including
+ * application instruments registered on the built-in registry.
  *
  * @returns {Array<{ name: string, labels: Record<string, string>, value: number }>}
  */
 export function collectLocalMetrics() {
 	try {
 		const active = (counters.activeMetricsRegistry ?? metricsRegistry) ?? counters.ensureBuiltInMetrics?.() ?? null;
-		const samples = readMetricMirror();
+		const samples = readMetricMirror(undefined, active);
 		if (active != null && isBuiltInMetricsRegistry(active)) {
 			const custom = readBuiltInCustomSamples(active);
 			for (let i = 0; i < custom.length; i++) samples.push(custom[i]);

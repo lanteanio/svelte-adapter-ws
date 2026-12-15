@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createMetricRegistry, readBuiltInCustomSamples } from '../src/runtime/utils/metrics.js';
 import { mergeSamples } from '../src/runtime/utils/metrics-merge.js';
 import { createMetricsCollections } from '../src/runtime/metrics-collector.js';
+import { createSmoothAuthority } from '../src/plugins/smooth/server.js';
 import { createTestServer } from '../src/testing.js';
 import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
@@ -13,6 +14,7 @@ describe('scraping built-in metrics', () => {
 			replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ allowedOrigins: '*' }) },
 			wsHandlerSource: `export function init({ platform }) {
 				platform.metrics.counter('app_boot_total', 'Completed starts').inc();
+				platform.metrics.counter('http_requests_total').inc({ method: 'get', outcome: 'client_error' }, 5);
 			}`,
 			serverSource: `export class Server {
 				async init() {}
@@ -33,7 +35,9 @@ describe('scraping built-in metrics', () => {
 			expect(response.headers.get('content-type')).toContain('text/plain');
 			const body = await response.text();
 			expect(body).toContain('app_boot_total 1\n');
-			expect(body).toContain('http_requests_total{method="get",outcome="client_error"} 1\n');
+			expect(body.split('\n').filter(line => line.startsWith('http_requests_total{method="get",outcome="client_error"}'))).toEqual([
+				'http_requests_total{method="get",outcome="client_error"} 6'
+			]);
 		} finally {
 			await runtime?.close();
 			payload.cleanup();
@@ -45,6 +49,7 @@ describe('scraping built-in metrics', () => {
 		const dev = await bootViteDev({
 			handler: { init(ctx) {
 				platform = ctx.platform;
+				platform.metrics.counter('http_requests_total').inc({ method: 'get', outcome: 'ok' }, 3);
 				platform.metrics.counter('app_boot_total', 'Completed starts').inc();
 			} },
 			app: async (_req, res) => res.end(await platform.metricsSnapshot())
@@ -52,7 +57,9 @@ describe('scraping built-in metrics', () => {
 		try {
 			await expect.poll(() => platform).toBeDefined();
 			const response = await fetch('http://127.0.0.1:' + dev.port + '/metrics');
-			expect(await response.text()).toContain('app_boot_total 1\n');
+			const text = await response.text();
+			expect(text).toContain('app_boot_total 1\n');
+			expect(text).toContain('http_requests_total{method="get",outcome="ok"} 3\n');
 		} finally {
 			await dev.close();
 		}
@@ -62,17 +69,30 @@ describe('scraping built-in metrics', () => {
 		const server = await createTestServer({});
 		try {
 			const registry = server.platform.metrics;
-			let counter;
-			try {
-				counter = registry.counter('http_requests_total', 'App requests', ['method', 'status']);
-			} catch (error) {
-				expect(error.message).toMatch(/reserved|conflict|already registered/i);
-				return;
-			}
+			const counter = registry.counter('http_requests_total', 'App requests', ['method', 'status']);
 			counter.inc({ method: 'GET', status: '200' }, 5);
 			const line = 'http_requests_total{method="GET",status="200"} 5\n';
 			expect(registry.serialize()).toContain(line);
 			expect(await server.platform.metricsSnapshot()).toContain(line);
+		} finally {
+			await server.close();
+		}
+	});
+
+	it('includes application and plugin writes on the same series once across repeated snapshots', async () => {
+		const server = await createTestServer({});
+		try {
+			const registry = server.platform.metrics;
+			const authority = createSmoothAuthority({ apply: (s, n) => s + n, queueCap: 1, metrics: registry });
+			authority.ensure('p', {}, 0);
+			authority.enqueue('p', [{ id: 1, cmd: 1 }, { id: 2, cmd: 2 }, { id: 3, cmd: 3 }]);
+			const counter = registry.counter('smooth_commands_evicted_total');
+			counter.inc({ queue: 'client' }, 5);
+			for (const text of [registry.serialize(), await server.platform.metricsSnapshot(), await server.platform.metricsSnapshot()]) {
+				expect(text.split('\n').filter(line => line.startsWith('smooth_commands_evicted_total{'))).toEqual([
+					'smooth_commands_evicted_total{queue="client"} 7'
+				]);
+			}
 		} finally {
 			await server.close();
 		}
