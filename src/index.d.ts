@@ -855,7 +855,7 @@ export interface AdapterOptions {
 	/** Output directory (default 'build'). */
 	out?: string;
 	/** Emit .br/.gz siblings for static assets (default true). */
-	precompress?: boolean;
+	precompress?: boolean | null | '' | 0;
 	/**
 	 * Environment variable prefix (default ''). The Vite plugin also uses this
 	 * prefix for its ORIGIN pin; with a prefix set, bare ORIGIN is ignored.
@@ -904,7 +904,7 @@ export interface AdapterOptions {
 	 */
 	tracing?: string;
 	/** Realtime lane: true, options object, or false/omitted for HTTP-only. */
-	websocket?: boolean | WebSocketOptions;
+	websocket?: boolean | WebSocketOptions | null | '' | 0;
 }
 
 export interface PressureSnapshot {

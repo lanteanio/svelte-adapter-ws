@@ -34,16 +34,15 @@ function copyTree(from, to, replace) {
 }
 
 /**
- * Run adapt() over a stub Builder and hand back the serialized WS_OPTIONS.
- * @param {Record<string, unknown>} websocket
- * @returns {Promise<Record<string, any>>}
+ * Run adapt() and return the values supplied to the runtime.
+ * @param {import('../src/index.js').AdapterOptions} options
  */
-async function adaptWebsocket(websocket) {
+async function adaptOptions(options) {
 	const appDir = mkdtempSync(path.join(buildDir, 'app-'));
 	/** @type {Record<string, string> | null} */
 	let replaceMap = null;
 	const log = Object.assign(() => {}, { minor() {}, info() {}, success() {}, warn() {}, error() {} });
-	await adapter({ out: path.join(appDir, 'build'), precompress: false, websocket }).adapt({
+	await adapter({ out: path.join(appDir, 'build'), ...options }).adapt({
 		log,
 		rimraf: (/** @type {string} */ p) => rmSync(p, { recursive: true, force: true }),
 		mkdirp: (/** @type {string} */ p) => mkdirSync(p, { recursive: true }),
@@ -74,7 +73,11 @@ async function adaptWebsocket(websocket) {
 			copyTree(from, to, opts.replace);
 		}
 	});
-	return JSON.parse(/** @type {Record<string, string>} */ (replaceMap).WS_OPTIONS);
+	return /** @type {Record<string, string>} */ (replaceMap);
+}
+
+async function adaptWebsocket(websocket) {
+	return JSON.parse((await adaptOptions({ websocket, precompress: false })).WS_OPTIONS);
 }
 
 afterAll(() => {
@@ -97,6 +100,12 @@ describe('adapter factory options', () => {
 		const on = await adaptWebsocket({});
 		expect(off).toEqual(on);
 		expect(off.adminPath).toBe('/__realtime');
+	});
+
+	it.each([null, '', 0, true])('emits the WebSocket and compression switches for %j', async value => {
+		const { WS_ENABLED, PRECOMPRESS } = await adaptOptions({ websocket: value, precompress: value });
+		expect(JSON.parse(WS_ENABLED)).toBe(value === true);
+		expect(Boolean(JSON.parse(PRECOMPRESS))).toBe(value === true);
 	});
 
 	it('validates warmup shapes', () => {

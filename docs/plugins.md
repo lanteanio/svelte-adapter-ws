@@ -153,6 +153,11 @@ connection. When moving in more rooms, the client can reuse a settled binding
 for a new room and sends JSON until the server confirms the replacement.
 Rich payloads also use JSON. See [Cursor move binary twin](../PROTOCOL.md#68-cursor-move-binary-twin-cursormove1).
 
+With `cursor(topic, { canvas })`, subscribe to `handle.wireMismatch` to
+see the wire revisions when the worker cannot negotiate a connection.
+A missing or invalid welcome reports `serverRevision: null`. A compatible
+welcome or unmount clears the notice.
+
 ## Cursor expiry and roster renewal
 
 `await cursors.attach(ws, topic, platform)` waits for topic authorization and

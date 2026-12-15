@@ -59,6 +59,7 @@ globalThis.Worker = /** @type {any} */ (MockWorker);
 globalThis.OffscreenCanvas = /** @type {any} */ (MockOffscreen);
 globalThis.window = /** @type {any} */ ({ location: { protocol: 'http:', host: 'localhost:5173' }, devicePixelRatio: 2 });
 globalThis.requestAnimationFrame = /** @type {any} */ ((cb) => setTimeout(cb, 0));
+globalThis.cancelAnimationFrame = clearTimeout;
 
 const clientModule = await import('../src/client.js');
 const cursorClient = await import('../src/plugins/cursor/client.js');

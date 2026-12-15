@@ -212,7 +212,7 @@
 		"test/static-path-index-real.test.js": "c1b49347",
 		"test/static-preconditions.test.js": "24b47d5e",
 		"test/static-weak-etag-real.test.js": "24b47d5e",
-		"src/plugins/cursor/client.d.ts": "7ceb53c7",
+		"src/plugins/cursor/client.d.ts": "c932568e",
 		"src/plugins/cursor/codec.js": "1d7f3ffe",
 		"src/plugins/cursor/cursor-worker.js": "e3eca66c",
 		"src/plugins/cursor/decode.d.ts": "b4f6d17",

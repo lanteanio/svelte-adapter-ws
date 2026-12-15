@@ -220,7 +220,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `retryDenied: ['INTERNAL_ERROR']`. Permission denials remain final.
   The retry queue stays bounded when subscription leases fill it.
 - The cursor worker follows the server's drain window, terminal refusals
-  and negotiated liveness settings.
+  and negotiated liveness settings. The canvas handle's `wireMismatch`
+  store is now available to TypeScript users.
+- TypeScript accepts `null`, `''` and `0` to disable `websocket` or `precompress`.
 
 - Replay keeps sequence numbers and generations consistent across nested
   writes, buffer restarts and failures during delivery.

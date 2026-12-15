@@ -13,6 +13,9 @@ Pass these options to `adapter({ ... })`. See [the types](../src/index.d.ts) for
 | Static files | `staticHeaders`, `staticCacheControl`, `staticDotfiles`, `staticLastModified` |
 | WebSockets | `websocket` accepts the options below. |
 
+Set `websocket` or `precompress` to `false`, `null`, `''` or `0` to turn it off.
+Omitting `precompress` keeps static asset compression on.
+
 | In `websocket` | Options |
 | --- | --- |
 | Routes | `handler`, `path`, `authPath`, `adminPath`, `adminAuthAcknowledged` |

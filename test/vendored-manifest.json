@@ -2943,6 +2943,10 @@
 		"file": "test/cursor-handle.test.js",
 		"adaptations": [
 			{
+				"lead": "globalThis.requestAnimationFrame = /** @type {any} */ ((cb) => setTimeout(cb, 0));",
+				"ours": "globalThis.requestAnimationFrame = /** @type {any} */ ((cb) => setTimeout(cb, 0));\nglobalThis.cancelAnimationFrame = clearTimeout;"
+			},
+			{
 				"lead": "beforeEach, vi } from 'vitest'",
 				"ours": "beforeEach, onTestFinished, vi } from 'vitest'"
 			},
