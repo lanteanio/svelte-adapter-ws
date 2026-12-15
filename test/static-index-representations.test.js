@@ -18,6 +18,8 @@ describe.each([true, false])('static index with precompression %s', precompress 
 				'client/site/_app/immutable/chunk.js': 'asset',
 				'client/site/assets/label.txt': text,
 				'client/site/assets/label.txt.gz': gzip,
+				'client/site/assets/label.txt.zst': text + 'larger',
+				'client/site/archive.zst': 'independent file',
 				'client/site/assets/label.txt.br/notes.txt': 'archive notes',
 				'client/site/archive.gz': gzip,
 				'client/site/group%2Fname.txt': 'literal separator',
@@ -40,6 +42,15 @@ describe.each([true, false])('static index with precompression %s', precompress 
 		expect(await (await get('label%20name.txt')).text()).toBe('space');
 		expect(await (await get('label%2520name.txt')).text()).toBe('literal escape');
 		expect((await get('_app/immutable/chunk.js')).headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+	});
+	it('keeps standalone .zst downloads and skips a sibling larger than the original', async () => {
+		const archive = await get('archive.zst');
+		expect(archive.headers.get('content-disposition')).toContain('attachment');
+		expect(await archive.text()).toBe('independent file');
+		const original = await get('assets/label.txt', 'zstd');
+		expect(original.headers.get('content-encoding')).toBeNull();
+		expect(await original.text()).toBe(text);
+		expect(await (await get('assets/label.txt.zst')).text()).toBe(precompress ? 'SSR:/site/assets/label.txt.zst' : text + 'larger');
 	});
 	it('loads companions and standalone archives under their real directory only', async () => {
 		expect(await (await get('alias/label.txt')).text()).toBe('SSR:/site/alias/label.txt');

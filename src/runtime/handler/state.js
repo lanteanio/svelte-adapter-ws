@@ -23,14 +23,19 @@ import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
  *   revalidationHeadersFlat: string[],
  *   brBuffer?: StaticBody,
  *   gzBuffer?: StaticBody,
+ *   zstBuffer?: StaticBody,
  *   brEtag?: string,
  *   gzEtag?: string,
+ *   zstEtag?: string,
  *   brHeaders?: [string, string][],
  *   gzHeaders?: [string, string][],
+ *   zstHeaders?: [string, string][],
  *   brHeadersFlat?: (string | number)[],
  *   gzHeadersFlat?: (string | number)[],
+ *   zstHeadersFlat?: (string | number)[],
  *   brRevalidationHeadersFlat?: string[],
- *   gzRevalidationHeadersFlat?: string[]
+ *   gzRevalidationHeadersFlat?: string[],
+ *   zstRevalidationHeadersFlat?: string[]
  * }} StaticEntry
  */
 

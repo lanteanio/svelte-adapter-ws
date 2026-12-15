@@ -1292,8 +1292,12 @@
 		"file": "src/runtime/utils/content-coding.js",
 		"adaptations": [
 			{
-				"lead": " * substring search and a delimiter check on each side - a few nanoseconds\n * over the substring test it replaces. Every other shape (a weight anywhere on brotli,\n * a capitalised spelling, no brotli at all) takes one allocation-free pass over\n * the header. Weights are kept in thousandths (the grammar allows at most three\n * decimals), a coding that is not listed is -1, the first listing of a coding\n * is the one that counts, and a weight that does not parse leaves the coding\n * at its default of 1.\n",
-				"ours": " * substring search and a delimiter check on each side. Every other shape (a\n * weight anywhere on brotli, a capitalised spelling, no brotli at all) takes\n * one allocation-free pass over the header. Weights are kept in thousandths\n * (the grammar allows at most three decimals), a coding that is not listed is\n * -1, the first listing of a coding is the one that counts, and a weight that\n * does not parse leaves the coding at its default of 1.\n"
+				"lead": " * This runs on every static hit and every single-chunk SSR response, and the\n * shape browsers send lists brotli with no weight. A coding listed without a\n * weight is acceptable at 1, the highest weight there is, and brotli wins a\n * tie, so finding `br` spelled that way settles the decision with one native\n * substring search and a delimiter check on each side - a few nanoseconds\n * over the substring test it replaces. Every other shape (a weight anywhere on brotli,\n * a capitalised spelling, no brotli at all) takes one allocation-free pass over\n * the header. Weights are kept in thousandths (the grammar allows at most three\n * decimals), a coding that is not listed is -1, the first listing of a coding\n * is the one that counts, and a weight that does not parse leaves the coding\n * at its default of 1.\n *\n",
+				"ours": " * A weightless top-priority coding wins immediately. Handle the common\n * browser list without zstd directly so adding a zstd sibling does not\n * send older clients through the full weighted parser.\n *\n"
+			},
+			{
+				"lead": "\tif (hasZstd) {\n\t\tif (listedWeightless(header, 'zstd')) return 'zstd';",
+				"ours": "\tif (hasZstd) {\n\t\tif (header === 'gzip, deflate, br, zstd') return 'zstd';\n\t\tif (hasBr && (header === 'br' || header === 'gzip, deflate, br')) return 'br';\n\t\tif (hasGz && (header === 'gzip' || header === 'gzip, deflate')) return 'gzip';\n\t\tif (listedWeightless(header, 'zstd')) return 'zstd';"
 			}
 		]
 	},
