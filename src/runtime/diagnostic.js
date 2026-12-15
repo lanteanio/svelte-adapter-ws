@@ -61,6 +61,17 @@ function consoleSafeDiagnostic(record) {
 		if (record.event === 'vite.handler.load-failed') errorId = ADAPTER_ERROR_IDS.VITE_LOAD;
 		else if (record.event === 'vite.handler.reload-failed') errorId = ADAPTER_ERROR_IDS.VITE_RELOAD;
 		else return record;
+		// Keep the full recovery guidance. The text line truncates each part.
+		const attributes = { errorId, error: null };
+		for (const key of ['problem', 'effect', 'recovery', 'action', 'willRetry', 'host', 'port']) {
+			try {
+				const value = record.attributes?.[key];
+				if (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') {
+					attributes[key] = value;
+				}
+			} catch { /* unreadable field */ }
+		}
+		return { ...record, dataClass: 'operational', attributes };
 	} else if (record.component === 'runtime.admin' && record.event === 'admin.handler-failed') {
 		errorId = ADAPTER_ERROR_IDS.ADMIN_HANDLER;
 	} else if (record.component === 'runtime.cluster' && record.event === 'cluster.worker-error') {

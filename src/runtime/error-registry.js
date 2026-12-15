@@ -176,7 +176,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		problemPrefix: 'Hot reloading of the WebSocket handler',
 		messagePrefix: '[lantean/diagnostic source=svelte-adapter-ws component=vite.websocket event=vite.handler.reload-failed severity=error] vite.handler.reload-failed: Hot reloading of the WebSocket handler',
 		cause: 'A development handler hot reload failed after an earlier handler had loaded.',
-		consequence: 'Existing WebSocket connections keep the previous handler, but new upgrades return HTTP 500 until recovery.',
+		consequence: 'New upgrades return HTTP 500 until recovery. A failed import leaves existing clients connected. If the replacement fails during init, clients may already have received close code 1012.',
 		automaticRecovery: 'Vite retries the handler when its module graph changes again.',
 		nextAction: 'Use a configured operational event sink for the module error, fix the import and save the handler or a dependency. Vite retries automatically.',
 		sources: Object.freeze(['src/vite.js']),
@@ -232,7 +232,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'An admin route handler threw or returned a rejected promise.',
 		consequence: 'That one admin request answered 500. Application traffic and WebSocket delivery are unaffected.',
 		automaticRecovery: 'None for the failed request; the next admin request runs the handler again.',
-		nextAction: 'Check the error in the configured operational event sink and fix the admin handler. Admin routes have their own access checks.',
+		nextAction: 'Check the error in the configured operational event sink and fix the admin handler. The application must enforce access checks in its admin handler.',
 		sources: Object.freeze(['src/runtime/handler/admin.js']),
 		anchor: 'adapter-err-admin-handler',
 		help: 'docs/errors.md#adapter-err-admin-handler'

@@ -260,7 +260,7 @@ using the shared log prefix.
 - **Code/event:** `vite.handler.reload-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=vite.websocket event=vite.handler.reload-failed severity=error] vite.handler.reload-failed: Hot reloading of the WebSocket handler`
 - **Cause:** A development handler hot reload failed after an earlier handler had loaded.
-- **Consequence:** Existing WebSocket connections keep the previous handler, but new upgrades return HTTP 500 until recovery.
+- **Consequence:** New upgrades return HTTP 500 until recovery. A failed import leaves existing clients connected. If the replacement fails during init, clients may already have received close code 1012.
 - **Automatic recovery:** Vite retries the handler when its module graph changes again.
 - **Next action:** Use a configured operational event sink for the module error, fix the import and save the handler or a dependency. Vite retries automatically.
 - **Operator shortlink:** `https://svti.me/ws-handler-load`
@@ -301,7 +301,7 @@ using the shared log prefix.
 - **Cause:** An admin route handler threw or returned a rejected promise.
 - **Consequence:** That one admin request answered 500. Application traffic and WebSocket delivery are unaffected.
 - **Automatic recovery:** None for the failed request; the next admin request runs the handler again.
-- **Next action:** Check the error in the configured operational event sink and fix the admin handler. Admin routes have their own access checks.
+- **Next action:** Check the error in the configured operational event sink and fix the admin handler. The application must enforce access checks in its admin handler.
 - **Runtime help:** `docs/errors.md#adapter-err-admin-handler`
 - **Runtime sources:** [src/runtime/handler/admin.js](../src/runtime/handler/admin.js)
 

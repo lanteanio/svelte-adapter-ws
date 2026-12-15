@@ -962,6 +962,10 @@
 			{
 				"lead": "\t\tsinkFailureFallback(record);",
 				"ours": "\t\tsinkFailureFallback(consoleRecord);"
+			},
+			{
+				"lead": "\t\telse return record;",
+				"ours": "\t\telse return record;\n\t\t// Keep the full recovery guidance. The text line truncates each part.\n\t\tconst attributes = { errorId, error: null };\n\t\tfor (const key of ['problem', 'effect', 'recovery', 'action', 'willRetry', 'host', 'port']) {\n\t\t\ttry {\n\t\t\t\tconst value = record.attributes?.[key];\n\t\t\t\tif (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') {\n\t\t\t\t\tattributes[key] = value;\n\t\t\t\t}\n\t\t\t} catch { /* unreadable field */ }\n\t\t}\n\t\treturn { ...record, dataClass: 'operational', attributes };"
 			}
 		]
 	},

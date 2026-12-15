@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
+import { parseDiagnostic, setOperationalEventSink } from '../src/runtime/diagnostic.js';
 import { createTestServer } from '../src/testing.js';
 import vite from '../src/vite.js';
 import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
@@ -60,7 +60,48 @@ it.each(['readable', 'throwing getters'])('does not disclose module failures wit
 	await vi.waitFor(() => expect(errors).toHaveBeenCalled());
 	expect(errors.mock.calls).toEqual([[expect.stringContaining('vite.handler.load-failed')]]);
 	expect(errors.mock.calls[0][0]).toContain('action:');
+	expect(parseDiagnostic(errors.mock.calls[0][0]).record.attributes).toMatchObject({
+		willRetry: true, host: null, port: null, errorId: 'ADAPTER-ERR-VITE-LOAD', error: null,
+		problem: expect.stringContaining('Initial loading'), action: expect.stringContaining('fix the import'),
+		recovery: expect.stringContaining('Vite retries'), effect: expect.stringContaining('until a handler loads.')
+	});
 	expect(errors.mock.calls[0][0]).not.toContain('private');
+});
+
+it.each(['import', 'init'])('keeps guidance after a failed %s even when the sink mutates and rejects', async phase => {
+	const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+	let loaded = false;
+	const dev = await development(async () => {
+		if (loaded) {
+			if (phase === 'import') throw new Error('private compiler details');
+			return { message() {}, async init() { throw new Error('private init details'); } };
+		}
+		loaded = true;
+		return { message() {} };
+	});
+	await vi.waitFor(() => expect(loaded).toBe(true));
+	const client = await connectRealClient(dev.wsUrl);
+	onTestFinished(() => client.close());
+	let received;
+	onTestFinished(setOperationalEventSink(async record => {
+		if (record.event !== 'vite.handler.reload-failed') return;
+		received = record.attributes.error.message;
+		record.attributes.willRetry = false;
+		record.attributes.effect = 'private mutation';
+		throw new Error('private rejection');
+	}));
+	const closed = phase === 'init' ? once(client.ws, 'close') : null;
+	dev.reload();
+	await vi.waitFor(() => expect(errors.mock.calls.some(([line]) => line.includes('vite.handler.reload-failed'))).toBe(true));
+	if (closed) expect((await closed)[0]).toBe(1012);
+	else expect(client.ws.readyState).toBe(client.ws.OPEN);
+	expect(received).toBe(phase === 'import' ? 'private compiler details' : 'private init details');
+	expect(JSON.stringify(errors.mock.calls)).not.toContain('private');
+	const reload = errors.mock.calls.map(([line]) => parseDiagnostic(line)?.record).find(r => r?.event === 'vite.handler.reload-failed');
+	expect(reload.attributes).toMatchObject({
+		willRetry: true, errorId: 'ADAPTER-ERR-VITE-RELOAD', error: null,
+		effect: expect.stringMatching(/HTTP 500 until recovery\..*1012\.$/)
+	});
 });
 
 async function checkTransportError(client, errors) {
