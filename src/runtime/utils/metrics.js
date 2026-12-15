@@ -84,6 +84,8 @@ function createPluginMetricWriter(scope) {
 function bindPluginMetrics(registry, scope) {
 	const state = pluginMetricsFor(registry);
 	const write = scope.writePluginMetric ??= createPluginMetricWriter(scope);
+	scope.pluginWriters?.delete(write);
+	scope.pluginWriters = state.writers;
 	state.writers.add(write);
 	for (const name of state.counters.keys()) write(name);
 }
@@ -117,7 +119,7 @@ function emitPluginMetric(state, name, labels, value) {
  * @typedef {Map<string, Map<string, MetricSeriesEntry>>} MetricFamilies
  */
 
-/** @typedef {{ mirror: MetricFamilies, registryWrapped: boolean, writePluginMetric: PluginMetricWriter | undefined, epoch: number }} MetricMirror */
+/** @typedef {{ mirror: MetricFamilies, registryWrapped: boolean, writePluginMetric: PluginMetricWriter | undefined, pluginWriters?: Set<PluginMetricWriter>, epoch: number }} MetricMirror */
 
 /** @returns {MetricMirror} */
 export function createMetricMirror() {
@@ -307,6 +309,7 @@ export function createMetricRegistry(options) {
 					else if (mode === 'inc') entry.value += amount;
 					else entry.value -= amount;
 				} else if (series.size < MAX_REGISTRY_SERIES_PER_FAMILY) {
+					if (key === '') family.unlabelledRemoved = false;
 					const initial = mode === 'set' ? amount : (mode === 'inc' ? amount : -amount);
 					series.set(key, { labels, value: initial });
 				}
@@ -317,10 +320,12 @@ export function createMetricRegistry(options) {
 				dec(labelsOrValue, value) { update(labelsOrValue, value, 'dec'); },
 				remove(labels) {
 					const key = labelKey(normalizeRegistryLabels(labels));
+					if (key === '') family.unlabelledRemoved = true;
 					series.delete(key);
 				}
 			};
-			families.set(name, { type: 'gauge', help: String(help ?? ''), labelNames: normLabelNames, series, instrument });
+			const family = { type: 'gauge', help: String(help ?? ''), labelNames: normLabelNames, series, instrument, unlabelledRemoved: false };
+			families.set(name, family);
 			noteRegistration(name);
 			return instrument;
 		},
@@ -802,8 +807,9 @@ export function readMetricMirror(scope = workerMetricMirror, registry) {
 		const family = registered?.has(name) ? state.families.get(name) : undefined;
 		for (const [key, entry] of series) {
 			const shared = family?.series.get(key);
-			// A gauge can also be absent because the application removed it.
-			if (!shared && family?.type === 'gauge' && family.series.size < MAX_REGISTRY_SERIES_PER_FAMILY) continue;
+			// Adapter gauges are unlabelled. A deliberate removal must
+			// remain absent even if other labels subsequently fill the family.
+			if (key === '' && family?.unlabelledRemoved) continue;
 			append(name, shared ?? entry);
 		}
 	}
@@ -831,6 +837,8 @@ export function readMetricMirror(scope = workerMetricMirror, registry) {
 export function resetMetricMirror() {
 	workerMetricMirror.mirror.clear();
 	workerMetricMirror.registryWrapped = false;
+	if (workerMetricMirror.writePluginMetric) workerMetricMirror.pluginWriters?.delete(workerMetricMirror.writePluginMetric);
+	workerMetricMirror.pluginWriters = undefined;
 	workerMetricMirror.writePluginMetric = undefined;
 	workerMetricMirror.epoch++;
 }
@@ -844,6 +852,7 @@ export function resetMetricMirror() {
 export function detachPluginMetricMirror(registry, scope) {
 	if (scope.writePluginMetric === undefined) return;
 	pluginMetricsFor(registry).writers.delete(scope.writePluginMetric);
+	scope.pluginWriters = undefined;
 	scope.writePluginMetric = undefined;
 }
 

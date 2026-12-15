@@ -1702,7 +1702,35 @@
 			},
 			{
 				"lead": "\tfor (const [name, series] of mirror) {\n\t\tfor (const entry of series.values()) {\n\t\t\tif (entry.histogram !== undefined) {\n\t\t\t\tout.push({\n\t\t\t\t\tname,\n\t\t\t\t\tlabels: entry.labels,\n\t\t\t\t\thistogram: {\n\t\t\t\t\t\tbuckets: entry.histogram.buckets.slice(),\n\t\t\t\t\t\tcounts: entry.histogram.counts.slice(),\n\t\t\t\t\t\tcount: entry.histogram.count,\n\t\t\t\t\t\tsum: entry.histogram.sum\n\t\t\t\t\t}\n\t\t\t\t});\n\t\t\t} else {\n\t\t\t\tout.push({ name, labels: entry.labels, value: entry.value });\n\t\t\t}\n\t\t}\n\t}\n",
-				"ours": "\t/** @param {string} name @param {MetricSeriesEntry} entry */\n\tfunction append(name, entry) {\n\t\tif (entry.histogram !== undefined) {\n\t\t\tout.push({\n\t\t\t\tname,\n\t\t\t\tlabels: entry.labels,\n\t\t\t\thistogram: {\n\t\t\t\t\tbuckets: entry.histogram.buckets.slice(),\n\t\t\t\t\tcounts: entry.histogram.counts.slice(),\n\t\t\t\t\tcount: entry.histogram.count,\n\t\t\t\t\tsum: entry.histogram.sum\n\t\t\t\t}\n\t\t\t});\n\t\t} else {\n\t\t\tout.push({ name, labels: entry.labels, value: entry.value });\n\t\t}\n\t}\n\n\tconst state = registry != null ? builtInRegistryStates().get(registry) : undefined;\n\tconst registered = state?.builtIn ? state.userRegistered : undefined;\n\t// Keep adapter series first. The registry already includes these writes\n\t// unless a full family refused a new series.\n\tfor (const [name, series] of mirror) {\n\t\tconst family = registered?.has(name) ? state.families.get(name) : undefined;\n\t\tfor (const [key, entry] of series) {\n\t\t\tconst shared = family?.series.get(key);\n\t\t\t// A gauge can also be absent because the application removed it.\n\t\t\tif (!shared && family?.type === 'gauge' && family.series.size < MAX_REGISTRY_SERIES_PER_FAMILY) continue;\n\t\t\tappend(name, shared ?? entry);\n\t\t}\n\t}\n\t// Include app-only labels after all mirrored series, once per label set.\n\tif (registered) {\n\t\tfor (const name of registered) {\n\t\t\tconst signal = SIGNALS_BY_NAME.get(name);\n\t\t\tif (!signal || signal.merged) continue;\n\t\t\tconst family = state.families.get(name);\n\t\t\tif (family?.type !== signal.type) continue;\n\t\t\tconst seen = mirror.get(name);\n\t\t\tlet remaining = MAX_REGISTRY_SERIES_PER_FAMILY - (seen?.size ?? 0);\n\t\t\tfor (const [key, entry] of family.series) {\n\t\t\t\tif (remaining <= 0) break;\n\t\t\t\tif (seen?.has(key)) continue;\n\t\t\t\tappend(name, entry);\n\t\t\t\tremaining--;\n\t\t\t}\n\t\t}\n\t}\n"
+				"ours": "\t/** @param {string} name @param {MetricSeriesEntry} entry */\n\tfunction append(name, entry) {\n\t\tif (entry.histogram !== undefined) {\n\t\t\tout.push({\n\t\t\t\tname,\n\t\t\t\tlabels: entry.labels,\n\t\t\t\thistogram: {\n\t\t\t\t\tbuckets: entry.histogram.buckets.slice(),\n\t\t\t\t\tcounts: entry.histogram.counts.slice(),\n\t\t\t\t\tcount: entry.histogram.count,\n\t\t\t\t\tsum: entry.histogram.sum\n\t\t\t\t}\n\t\t\t});\n\t\t} else {\n\t\t\tout.push({ name, labels: entry.labels, value: entry.value });\n\t\t}\n\t}\n\n\tconst state = registry != null ? builtInRegistryStates().get(registry) : undefined;\n\tconst registered = state?.builtIn ? state.userRegistered : undefined;\n\t// Keep adapter series first. The registry already includes these writes\n\t// unless a full family refused a new series.\n\tfor (const [name, series] of mirror) {\n\t\tconst family = registered?.has(name) ? state.families.get(name) : undefined;\n\t\tfor (const [key, entry] of series) {\n\t\t\tconst shared = family?.series.get(key);\n\t\t\t// Adapter gauges are unlabelled. A deliberate removal must\n\t\t\t// remain absent even if other labels subsequently fill the family.\n\t\t\tif (key === '' && family?.unlabelledRemoved) continue;\n\t\t\tappend(name, shared ?? entry);\n\t\t}\n\t}\n\t// Include app-only labels after all mirrored series, once per label set.\n\tif (registered) {\n\t\tfor (const name of registered) {\n\t\t\tconst signal = SIGNALS_BY_NAME.get(name);\n\t\t\tif (!signal || signal.merged) continue;\n\t\t\tconst family = state.families.get(name);\n\t\t\tif (family?.type !== signal.type) continue;\n\t\t\tconst seen = mirror.get(name);\n\t\t\tlet remaining = MAX_REGISTRY_SERIES_PER_FAMILY - (seen?.size ?? 0);\n\t\t\tfor (const [key, entry] of family.series) {\n\t\t\t\tif (remaining <= 0) break;\n\t\t\t\tif (seen?.has(key)) continue;\n\t\t\t\tappend(name, entry);\n\t\t\t\tremaining--;\n\t\t\t}\n\t\t}\n\t}\n"
+			},
+			{
+				"lead": "\tstate.writers.add(write);\n",
+				"ours": "\tscope.pluginWriters?.delete(write);\n\tscope.pluginWriters = state.writers;\n\tstate.writers.add(write);\n"
+			},
+			{
+				"lead": "/** @typedef {{ mirror: MetricFamilies, registryWrapped: boolean, writePluginMetric: PluginMetricWriter | undefined, epoch: number }} MetricMirror */\n",
+				"ours": "/** @typedef {{ mirror: MetricFamilies, registryWrapped: boolean, writePluginMetric: PluginMetricWriter | undefined, pluginWriters?: Set<PluginMetricWriter>, epoch: number }} MetricMirror */\n"
+			},
+			{
+				"lead": "\t\t\t\t\tconst initial = mode === 'set' ? amount : (mode === 'inc' ? amount : -amount);\n",
+				"ours": "\t\t\t\t\tif (key === '') family.unlabelledRemoved = false;\n\t\t\t\t\tconst initial = mode === 'set' ? amount : (mode === 'inc' ? amount : -amount);\n"
+			},
+			{
+				"lead": "\t\t\t\t\tconst key = labelKey(normalizeRegistryLabels(labels));\n",
+				"ours": "\t\t\t\t\tconst key = labelKey(normalizeRegistryLabels(labels));\n\t\t\t\t\tif (key === '') family.unlabelledRemoved = true;\n"
+			},
+			{
+				"lead": "\t\t\tfamilies.set(name, { type: 'gauge', help: String(help ?? ''), labelNames: normLabelNames, series, instrument });\n",
+				"ours": "\t\t\tconst family = { type: 'gauge', help: String(help ?? ''), labelNames: normLabelNames, series, instrument, unlabelledRemoved: false };\n\t\t\tfamilies.set(name, family);\n"
+			},
+			{
+				"lead": "\tworkerMetricMirror.writePluginMetric = undefined;\n",
+				"ours": "\tif (workerMetricMirror.writePluginMetric) workerMetricMirror.pluginWriters?.delete(workerMetricMirror.writePluginMetric);\n\tworkerMetricMirror.pluginWriters = undefined;\n\tworkerMetricMirror.writePluginMetric = undefined;\n"
+			},
+			{
+				"lead": "\tscope.writePluginMetric = undefined;\n",
+				"ours": "\tscope.pluginWriters = undefined;\n\tscope.writePluginMetric = undefined;\n"
 			}
 		]
 	},

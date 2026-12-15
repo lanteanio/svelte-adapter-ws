@@ -7,6 +7,13 @@ import { createTestServer } from '../src/testing.js';
 import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
 
+function evictCommand(metrics) {
+	const authority = createSmoothAuthority({ apply: (s, n) => s + n, queueCap: 1, metrics });
+	authority.ensure('p', {}, 0);
+	authority.enqueue('p', [{ id: 1, cmd: 1 }, { id: 2, cmd: 2 }]);
+	return authority;
+}
+
 describe('scraping built-in metrics', () => {
 	it('serves application and adapter samples from a real HTTP route', async () => {
 		const payload = buildRuntime({
@@ -78,7 +85,12 @@ describe('scraping built-in metrics', () => {
 			gauge.set(8);
 			expect(await server.platform.metricsSnapshot()).toContain('upgrade_deferred_depth 8\n');
 			gauge.remove();
-			expect(await server.platform.metricsSnapshot()).not.toContain('upgrade_deferred_depth ');
+			for (let i = 0; i < 4096; i++) gauge.set({ worker: String(i) }, 1);
+			gauge.set(9); // Refused at capacity, so the removed sample stays absent.
+			expect((await server.platform.metricsSnapshot()).includes('\nupgrade_deferred_depth ')).toBe(false);
+			gauge.remove({ worker: '0' });
+			gauge.set(9);
+			expect(await server.platform.metricsSnapshot()).toContain('upgrade_deferred_depth 9\n');
 		} finally {
 			await server.close();
 		}
@@ -88,9 +100,8 @@ describe('scraping built-in metrics', () => {
 		const server = await createTestServer({});
 		try {
 			const registry = server.platform.metrics;
-			const authority = createSmoothAuthority({ apply: (s, n) => s + n, queueCap: 1, metrics: registry });
-			authority.ensure('p', {}, 0);
-			authority.enqueue('p', [{ id: 1, cmd: 1 }, { id: 2, cmd: 2 }, { id: 3, cmd: 3 }]);
+			const authority = evictCommand(registry);
+			authority.enqueue('p', [{ id: 3, cmd: 3 }]);
 			const counter = registry.counter('smooth_commands_evicted_total');
 			counter.inc({ queue: 'client' }, 5);
 			for (const text of [registry.serialize(), await server.platform.metricsSnapshot(), await server.platform.metricsSnapshot()]) {
@@ -113,6 +124,36 @@ describe('scraping built-in metrics', () => {
 		} finally {
 			await server.close();
 		}
+	});
+
+	it('collects plugin writes only from the active registry', async () => {
+		const server = await createTestServer({});
+		const stale = server.platform.metrics;
+		const external = createMetricRegistry();
+		try {
+			server.platform.setMetrics(external);
+			evictCommand(stale);
+			expect(await server.platform.metricsSnapshot()).not.toContain('smooth_commands_evicted_total{');
+			evictCommand(external);
+			expect(await server.platform.metricsSnapshot()).toContain('smooth_commands_evicted_total{queue="client"} 1\n');
+		} finally {
+			await server.close();
+		}
+	});
+
+	it('keeps the final built-in sample after a detached plugin continues to emit', async () => {
+		const server = await createTestServer({});
+		const registry = server.platform.metrics;
+		let authority;
+		try {
+			authority = evictCommand(registry);
+			registry.counter('smooth_commands_evicted_total').inc({ queue: 'client' }, 5);
+		} finally {
+			await server.close();
+		}
+		authority.enqueue('p', [{ id: 3, cmd: 3 }, { id: 4, cmd: 4 }]);
+		expect(registry.serialize()).toContain('smooth_commands_evicted_total{queue="client"} 8\n');
+		expect(await server.platform.metricsSnapshot()).toContain('smooth_commands_evicted_total{queue="client"} 6\n');
 	});
 
 	it('keeps label sets distinct when values contain the key separator', async () => {
