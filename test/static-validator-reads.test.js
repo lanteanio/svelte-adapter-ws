@@ -19,14 +19,10 @@ vi.hoisted(() => {
 	vi.stubGlobal('HEALTH_CHECK_PATH', false);
 	vi.stubGlobal('READINESS_CHECK_PATH', false);
 });
-vi.mock('../src/runtime/handler/http-helpers.js', () => ({
-	ALLOWED_METHODS: new Set(['GET', 'HEAD']),
+vi.mock('../src/runtime/handler/http-helpers.js', async importOriginal => ({
+	...await importOriginal(),
 	servePipelined: (req, res, serve) => serve(req, res),
-	acceptsRequestLine: () => true,
-	missesHost: () => false,
-	onExchangeClosed: (_req, res, closed) => { res.closed = closed; },
-	scanRawFraming: () => null,
-	wireValue: value => value
+	onExchangeClosed: (_req, res, closed) => { res.closed = closed; }
 }));
 vi.mock('../src/runtime/handler/canonical-host.js', () => ({ canonicalRedirectEnabled: false }));
 vi.mock('../src/runtime/handler/admin.js', () => ({ adminMounted: false }));
@@ -55,7 +51,7 @@ function request(url, method, headers) {
 		end(body) { this.body = body; this.writableFinished = true; this.closed(); }
 	};
 	handleRequest({
-		method: method.toUpperCase(), url,
+		method: method.toUpperCase(), url, httpVersion: '1.1', rawHeaders: ['Host', 'localhost'],
 		headers: new Proxy(headers, {
 			get(target, key) {
 				if (key === 'if-modified-since' || key === 'if-unmodified-since') reads.push(key);

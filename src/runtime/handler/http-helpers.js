@@ -399,6 +399,57 @@ const TURN = Symbol('svelte-adapter-ws.turn');
 // response whose lifecycle is tracked through aheadFinished / onExchangeClosed.
 const INFLIGHT_HOLDER = Symbol.for('svelte-adapter-ws.inflightHolder');
 
+const PROBE_ON_CLOSE = Symbol('svelte-adapter-ws.probeOnClose');
+
+/**
+ * A queued response may never get a socket. Once assigned, the response
+ * itself reports close, so one listener can release both counters.
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ * @param {() => void} done
+ */
+export function finishProbe(req, res, done) {
+	if (res.writableFinished || res.closed || res.destroyed) done();
+	else if (res.socket == null) onExchangeClosed(req, res, done);
+	else {
+		/** @type {any} */ (res)[PROBE_ON_CLOSE] = done;
+		res.on('close', closeAssignedProbe);
+	}
+}
+
+/** @this {any} */
+function closeAssignedProbe() {
+	const done = this[PROBE_ON_CLOSE];
+	if (!done) return;
+	this[PROBE_ON_CLOSE] = null;
+	releaseInflight(this);
+	done();
+}
+
+/** @param {any} res */
+export function releaseInflight(res) {
+	const holder = res[INFLIGHT_HOLDER];
+	if (holder !== null && holder !== undefined) {
+		res[INFLIGHT_HOLDER] = null;
+		holder.inflightRequests--;
+	}
+}
+
+/** @this {import('node:http').ServerResponse} */
+function finishAssigned() {
+	releaseInflight(this);
+}
+
+/**
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ */
+export function releaseRefusal(req, res) {
+	if (/** @type {any} */ (res)[INFLIGHT_HOLDER] == null) return;
+	if (res.closed || res.destroyed) releaseInflight(res);
+	else onExchangeClosed(req, res, () => releaseInflight(res));
+}
+
 // What the native tier's cork holds before it hands the turn's writes to the
 // socket and corks nothing more of that turn. node's socket buffer reports
 // backpressure at the same size, so a write refused under the hold is the
@@ -536,18 +587,19 @@ function serveSynchronous(line, req, res, serve, inflight = null) {
 	try { serve(req, res); }
 	finally {
 		/** @type {any} */ (res)[TURN] = false;
-		if (res.writableFinished) {
-			if (inflight !== null) inflight.inflightRequests--;
-			releaseHttpReadIfFull(res);
-			if (line.ahead === res) line.ahead = /** @type {any} */ (res)._last ? FINISHED_CLOSING : FINISHED;
-		} else if (res.writableEnded) {
-			if (inflight !== null) finishInflight(inflight, req, res);
-			releaseHttpReadIfFull(res);
-			if (line.ahead === res) line.ahead = /** @type {any} */ (res)._last ? FINISHED_CLOSING : FINISHED;
-		} else {
-			if (inflight !== null) finishInflight(inflight, req, res);
-			handOut(line, res, null);
+		if (inflight !== null) {
+			if (res.writableFinished || res.closed || res.destroyed) inflight.inflightRequests--;
+			else if (/** @type {any} */ (res)[PROBE_ON_CLOSE]) {
+				// The probe already observes close. Release pressure at finish
+				// or, when the client disappears first, from that same observer.
+				/** @type {any} */ (res)[INFLIGHT_HOLDER] = inflight;
+				res.on('finish', finishAssigned);
+			} else finishInflight(inflight, req, res);
 		}
+		if (res.writableFinished || res.writableEnded) {
+			releaseHttpReadIfFull(res);
+			if (line.ahead === res) line.ahead = /** @type {any} */ (res)._last ? FINISHED_CLOSING : FINISHED;
+		} else handOut(line, res, null);
 	}
 }
 
@@ -606,11 +658,7 @@ export function releaseTurnIfFull(res) {
 function aheadFinished() {
 	const line = this[LINE];
 	if (line.ahead === this) line.ahead = this._last ? FINISHED_CLOSING : FINISHED;
-	const holder = this[INFLIGHT_HOLDER];
-	if (holder !== null && holder !== undefined) {
-		this[INFLIGHT_HOLDER] = null;
-		holder.inflightRequests--;
-	}
+	releaseInflight(this);
 }
 
 /**

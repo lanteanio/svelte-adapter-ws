@@ -71,6 +71,9 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 	};
 	const runHttp = (data) => {
 		if (heads.consumePlain(data)) return heads.runPlain(data);
+		return parseHttpRead(data);
+	};
+	const parseHttpRead = data => {
 		// Nothing can follow body bytes in their own read, so no later refusal
 		// has answers to replace and these reads need no hold.
 		if (heads.ownsBodyBytes(data.length)) {
@@ -233,7 +236,7 @@ function readIntoHandler(length, buffer) {
 		} else {
 			onData(chunk);
 		}
-		return !state.ended && (state.length < state.highWaterMark || state.length === 0);
+		return !state.ended && (state.length === 0 || state.length < state.highWaterMark);
 	}
 	return this.push(ownedRead(length, buffer));
 }

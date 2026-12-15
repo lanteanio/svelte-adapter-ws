@@ -9,7 +9,7 @@
 /* global READINESS_CHECK_PATH */
 import { staticCache, counters } from './state.js';
 import { serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets.js';
-import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, send400, send405, send500, sendRequestLine400, servePipelined, takesWebSocketRoute } from './http-helpers.js';
+import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, finishProbe, releaseInflight, releaseRefusal, send400, send405, send500, sendRequestLine400, servePipelined, takesWebSocketRoute } from './http-helpers.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from '../utils/request-headers.js';
 import { handleSSR } from './ssr.js';
 import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
@@ -26,20 +26,10 @@ import { addExactMount, entersExactMount, entersPlainMount } from './exact-mount
 const WINDOWS = process.platform === 'win32';
 const HEALTH_PATH_PLAIN = typeof HEALTH_CHECK_PATH === 'string' && HEALTH_CHECK_PATH.length > 0 && !HEALTH_CHECK_PATH.includes('?') && !invalidRequestTarget(HEALTH_CHECK_PATH, '');
 const READINESS_PATH_PLAIN = typeof READINESS_CHECK_PATH === 'string' && READINESS_CHECK_PATH.length > 0 && !READINESS_CHECK_PATH.includes('?') && !invalidRequestTarget(READINESS_CHECK_PATH, '');
-const INFLIGHT_HOLDER = Symbol.for('svelte-adapter-ws.inflightHolder');
 
 function onProbeClosed() {
 	counters.inFlightCount--;
 	requestDone();
-}
-
-/** @param {any} res */
-function releaseInflight(res) {
-	const holder = res[INFLIGHT_HOLDER];
-	if (holder !== null && holder !== undefined) {
-		res[INFLIGHT_HOLDER] = null;
-		holder.inflightRequests--;
-	}
 }
 
 /**
@@ -166,10 +156,7 @@ function serveRequest(req, res) {
 	// writes it before any handler runs, so it is neither counted in flight nor
 	// observed as a request. Every lane below answers HTTP/1.1 only.
 	if (!acceptsRequestLine(req)) {
-		if (/** @type {any} */ (res)[INFLIGHT_HOLDER] != null) {
-			if (res.closed || res.destroyed) releaseInflight(res);
-			else onExchangeClosed(req, res, () => releaseInflight(res));
-		}
+		releaseRefusal(req, res);
 		sendRequestLine400(res);
 		return;
 	}
@@ -178,16 +165,13 @@ function serveRequest(req, res) {
 	// still buffered in this read before writing the closing refusal.
 	const headerCheck = checkHostAndFraming(req);
 	if (headerCheck === 1) {
-		if (/** @type {any} */ (res)[INFLIGHT_HOLDER] != null) {
-			if (res.closed || res.destroyed) releaseInflight(res);
-			else onExchangeClosed(req, res, () => releaseInflight(res));
-		}
+		releaseRefusal(req, res);
 		sendHost400(req, res);
 		return;
 	}
 
 	counters.inFlightCount++;
-	let metricsHook = counters.httpRequestHook;
+	const metricsHook = counters.httpRequestHook;
 	if (metricsHook === null && (req.method === 'GET' || req.method === 'HEAD')) {
 		const rawUrl = req.url;
 		if (HEALTH_PATH_PLAIN && rawUrl === HEALTH_CHECK_PATH) {
@@ -195,15 +179,9 @@ function serveRequest(req, res) {
 				send400(res, true);
 			} else {
 				if (req.method === 'HEAD') res.setHeader('content-length', '2');
-				res.end('OK');
+				res.end('OK', 'latin1');
 			}
-			if (res.writableFinished || res.closed || res.destroyed) {
-				counters.inFlightCount--;
-				requestDone();
-			} else {
-				onExchangeClosed(req, res, onProbeClosed);
-			}
-			return;
+			return finishProbe(req, res, onProbeClosed);
 		}
 		if (READINESS_PATH_PLAIN && rawUrl === READINESS_CHECK_PATH) {
 			if (headerCheck === 2) {
@@ -212,17 +190,22 @@ function serveRequest(req, res) {
 				const lifecycle = lifecycleState();
 				res.statusCode = lifecycle === 'ready' ? 200 : 503;
 				if (req.method === 'HEAD') res.setHeader('content-length', String(lifecycle.length));
-				res.end(lifecycle);
+				res.end(lifecycle, 'latin1');
 			}
-			if (res.writableFinished || res.closed || res.destroyed) {
-				counters.inFlightCount--;
-				requestDone();
-			} else {
-				onExchangeClosed(req, res, onProbeClosed);
-			}
-			return;
+			return finishProbe(req, res, onProbeClosed);
 		}
 	}
+	serveApplication(req, res, headerCheck, metricsHook);
+}
+
+/**
+ * Leave the per-request callbacks and their shared state off the probe path.
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ * @param {number} headerCheck
+ * @param {typeof counters.httpRequestHook} metricsHook
+ */
+function serveApplication(req, res, headerCheck, metricsHook) {
 	// `responseStarted` flips once any byte of the real response has reached
 	// the wire, after which no error response can be sent; `closedByServer`
 	// marks an abort this runtime caused (a source that failed mid-body), so

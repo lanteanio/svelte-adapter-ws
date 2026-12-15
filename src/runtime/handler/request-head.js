@@ -10,7 +10,11 @@ const VERSION = Buffer.from(' HTTP/1.1\r\n');
 const LIMIT = 4096;
 const NO_BYTES = Buffer.alloc(0);
 const WAIT = 0;
-const TOKEN = new Uint8Array(128);
+const TOKEN = new Uint8Array(256);
+// Plain field values allow horizontal tab, space and visible ASCII.
+const FIELD_VALUE = new Uint8Array(256);
+FIELD_VALUE.fill(1, 32, 127);
+FIELD_VALUE[9] = 1;
 for (const byte of Buffer.from("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", 'latin1')) TOKEN[byte] = 1;
 const PLAIN_METHODS = ['HEAD', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS', 'TRACE'].map(name => Buffer.from(name + ' /'));
 const KEEP_ALIVE = Buffer.from('keep-alive');
@@ -88,11 +92,11 @@ function scanHead(data, start, length, body) {
 		if (at >= length) return 0;
 		if (data[at] === 13) return at + 1 < length && data[at + 1] === 10 ? at + 2 : 0;
 		const name = at;
-		while (at < length && data[at] < 128 && TOKEN[data[at]] === 1) at++;
+		while (at < length && TOKEN[data[at]] === 1) at++;
 		if (at === name || at === length || data[at] !== 58) return 0;
 		const nameEnd = at++;
 		const value = at;
-		while (at < length && (data[at] === 9 || data[at] >= 32 && data[at] < 127)) at++;
+		while (at < length && FIELD_VALUE[data[at]] === 1) at++;
 		if (at + 1 >= length || data[at] !== 13 || data[at + 1] !== 10) return 0;
 		const nameLength = nameEnd - name;
 		if (nameLength === 14 && namedAs(data, name, nameEnd, CONTENT_LENGTH)) {
@@ -387,7 +391,7 @@ export function createRequestHeadExecutor(parser, socket) {
 		 * @param {boolean} exclusive nothing the handler does can refill the buffer
 		 * @param {boolean} [allowPlainInPlace]
 		 */
-		takeRead(buffer, length, exclusive, allowPlainInPlace = false) {
+		takeRead(buffer, length, exclusive, allowPlainInPlace) {
 			prevalidatedChunk = null;
 			if (failed || stopped) return null;
 			if (mode === 'body' ? remaining >= length : mode === 'chunk-data' && remaining >= length + 2) {
@@ -412,7 +416,7 @@ export function createRequestHeadExecutor(parser, socket) {
 				}
 				return null;
 			}
-			if (allowPlainInPlace && length <= maxPlain && plainHeadCount(buffer, length) === 1) {
+			if (allowPlainInPlace && length <= maxPlain && length > 0 && scanHead(buffer, 0, length, false) === length) {
 				const view = buffer.subarray(0, length);
 				prevalidatedChunk = view;
 				return view;

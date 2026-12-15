@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
+import { rawConversation } from './helpers/raw-http.js';
 
 const COUNT = 32;
 const certs = fileURLToPath(new URL('./fixtures/tls/', import.meta.url));
@@ -90,6 +91,7 @@ describe.each([false, true])('queued exchange cleanup with TLS=%s', secure => {
 			expect(peakInFlight, 'the imported production accounting was active').toBeGreaterThan(1);
 			for (let i = 0; i < 100 && counters.inFlightCount !== 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
 			expect(counters.inFlightCount).toBe(0);
+			expect(counters.inflightRequests).toBe(0);
 			await new Promise(resolve => setImmediate(resolve));
 			expect(warnings).toEqual([]);
 		} finally {
@@ -98,6 +100,23 @@ describe.each([false, true])('queued exchange cleanup with TLS=%s', secure => {
 			for (const socket of sockets) socket.off('newListener', listenerAdded);
 		}
 	});
+	it('settles each probe once if a close listener re-enters the response', async () => {
+		let repeated = 0;
+		runtime.handler.server.once('request', (_req, res) => {
+			res.prependOnceListener('close', () => { repeated++; res.emit('close'); });
+		});
+		const line = 'GET /healthz HTTP/1.1\r\nHost: localhost\r\n';
+		const result = await rawConversation(runtime.port, [[0,
+			(line + '\r\n').repeat(2) + line + 'Connection: close\r\n\r\n'
+		]], { secure, wait: 2000 });
+		expect(result.error).toBeUndefined();
+		expect(result.closed).toBe(true);
+		expect(result.raw.match(/\r\n\r\nOK/g)).toHaveLength(3);
+		expect(repeated).toBe(1);
+		expect(counters.inflightRequests).toBe(0);
+		expect(counters.inFlightCount).toBe(0);
+	});
+
 	it('settles every socketless response when a deep pipeline disconnects', async () => {
 		const responses = [];
 		const observer = (req, res) => responses.push(res);
@@ -107,7 +126,7 @@ describe.each([false, true])('queued exchange cleanup with TLS=%s', secure => {
 		try {
 			await new Promise(resolve => socket.once(secure ? 'secureConnect' : 'connect', resolve));
 			const get = target => `GET ${target} HTTP/1.1\r\nHost: x\r\nCookie: s=1\r\n\r\n`;
-			socket.write(get('/api/bulk') + get('/api/tiny').repeat(30) + get('/api/slow'));
+			socket.write(get('/api/bulk') + (get('/api/tiny') + get('/healthz')).repeat(15) + get('/api/slow'));
 			socket.pause();
 			for (let i = 0; i < 100 && counters.inFlightCount < 5; i++) await new Promise(resolve => setTimeout(resolve, 5));
 			expect(counters.inFlightCount, 'several exchanges must actually be counted before disconnect').toBeGreaterThanOrEqual(5);
@@ -119,6 +138,7 @@ describe.each([false, true])('queued exchange cleanup with TLS=%s', secure => {
 		}
 		for (let i = 0; i < 100 && counters.inFlightCount !== 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
 		expect(counters.inFlightCount).toBe(0);
+		expect(counters.inflightRequests).toBe(0);
 		const started = Date.now();
 		expect(await runtime.handler.shutdown({ timeoutMs: 2000 })).toBe(true);
 		expect(Date.now() - started).toBeLessThan(1500);
