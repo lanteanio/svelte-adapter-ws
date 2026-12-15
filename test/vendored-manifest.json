@@ -3522,7 +3522,22 @@
 		]
 	},
 	{
-		"file": "test/helpers/global-setup.js"
+		"file": "test/helpers/global-setup.js",
+		"adaptations": [
+			{
+				"lead": " * by omitting it. Anything that never mentions the real-runtime helper needs no\n * build at all.",
+				"ours": " * by omitting it."
+			},
+			{
+				"lead": "\tif (!source.includes('real-runtime')) return [];\n",
+				"ours": ""
+			},
+			{
+				"lead": "([a-z]+)",
+				"ours": "([a-zA-Z]+)",
+				"all": true
+			}
+		]
 	},
 	{
 		"file": "test/helpers/handshake-vectors.js"
