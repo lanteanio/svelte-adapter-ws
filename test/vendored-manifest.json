@@ -3410,7 +3410,11 @@
 		"adaptations": [
 			{
 				"lead": "const viteCli = join(fixtureDir, 'node_modules', 'vite', 'bin', 'vite.js');",
-				"ours": "const fixtureViteCli = join(fixtureDir, 'node_modules', 'vite', 'bin', 'vite.js');\nconst viteCli = existsSync(fixtureViteCli) ? fixtureViteCli : join(repoRoot, 'node_modules', 'vite', 'bin', 'vite.js');"
+				"ours": "const fixtureViteCli = join(fixtureDir, 'node_modules', 'vite', 'bin', 'vite.js');\nconst viteCli = existsSync(fixtureViteCli) ? fixtureViteCli : join(repoRoot, 'node_modules', 'vite', 'bin', 'vite.js');\nconst viteCliDist = join(viteCli, '..', '..', 'dist', 'node', 'cli.js');\nconst viteBuildArgs = existsSync(viteCliDist) && readFileSync(viteCliDist, 'utf8').includes('--bypass-lock')\n\t? [viteCli, 'build', '--bypass-lock']\n\t: [viteCli, 'build'];"
+			},
+			{
+				"lead": "execFileSync(process.execPath, [viteCli, 'build'], {",
+				"ours": "execFileSync(process.execPath, viteBuildArgs, {"
 			}
 		]
 	},

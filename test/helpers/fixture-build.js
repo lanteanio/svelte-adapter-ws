@@ -24,6 +24,10 @@ const fixtureDir = fileURLToPath(new URL('../fixture', import.meta.url));
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 const fixtureViteCli = join(fixtureDir, 'node_modules', 'vite', 'bin', 'vite.js');
 const viteCli = existsSync(fixtureViteCli) ? fixtureViteCli : join(repoRoot, 'node_modules', 'vite', 'bin', 'vite.js');
+const viteCliDist = join(viteCli, '..', '..', 'dist', 'node', 'cli.js');
+const viteBuildArgs = existsSync(viteCliDist) && readFileSync(viteCliDist, 'utf8').includes('--bypass-lock')
+	? [viteCli, 'build', '--bypass-lock']
+	: [viteCli, 'build'];
 
 function digestTree(hash, dir, prefix) {
 	let entries;
@@ -225,7 +229,7 @@ export function buildFixtureOnce(variant = 'default') {
 		// goes; each variant owns its own, and the lock serializes them.
 		rmSync(join(fixtureDir, outDir), { recursive: true, force: true });
 		try {
-			execFileSync(process.execPath, [viteCli, 'build'], {
+			execFileSync(process.execPath, viteBuildArgs, {
 				cwd: fixtureDir,
 				stdio: 'pipe',
 				timeout: 180000,
