@@ -8,6 +8,7 @@ import { WS_CAPS } from '../src/runtime/utils/ws-symbols.js';
 
 async function exerciseProduction(run) {
 	const payload = buildRuntime({
+		native: true,
 		replace: {
 			WS_ENABLED: 'true',
 			WS_OPTIONS: JSON.stringify({ allowedOrigins: '*', upgradeRateLimit: 0 })
@@ -150,14 +151,16 @@ it('skips the options-body lookup for an unarmed direct wire publish', async () 
 			if (key === options) lookups++;
 			return get.call(this, key);
 		};
-		let published;
 		try {
-			published = platform.publishWire('room', 'direct', { visible: true }, codec, options);
+			expect(platform.publishWire('room', 'direct', { visible: true }, codec, options)).toBe(true);
+			expect(lookups).toBe(0);
+			// Prove the same counter sees a lookup once a policy is installed.
+			platform.authorizeDelivery(() => true);
+			expect(platform.publishWire('room', 'control', null, codec, options)).toBe(true);
+			expect(lookups).toBeGreaterThan(0);
 		} finally {
 			WeakMap.prototype.get = get;
 		}
-		expect(published).toBe(true);
-		expect(lookups).toBe(0);
 		const [frame] = await received;
 		expect(JSON.parse(frame.toString())).toEqual({ topic: 'room', event: 'direct', data: { visible: true } });
 	});
@@ -323,6 +326,7 @@ it.each(['an option getter', 'codec encoding'])('checks a binary publish when a 
 
 it('clears the worker policy flag after init fails and arms it after retry', async () => {
 	const payload = buildRuntime({
+		native: true,
 		replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ allowedOrigins: '*' }) },
 		wsHandlerSource: `
 			let attempt = 0;
