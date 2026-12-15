@@ -20,6 +20,7 @@
  */
 
 import { setTimer, clearTimer } from '../../runtime/runtime.js';
+import { esc } from '../../runtime/utils.js';
 
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
 
@@ -34,11 +35,11 @@ function flushOne(topics, topic) {
 	const state = topics.get(topic);
 	if (!state) return;
 	if (state.timer) clearTimer(state.timer);
-	if (state.pending) {
-		const p = state.pending;
-		p.platform.publish(topic, p.event, p.data, p.options);
-	}
+	state.timer = null;
+	const p = state.pending;
+	state.pending = null;
 	topics.delete(topic);
+	if (p) p.platform.publish(topic, p.event, p.data, p.options);
 }
 
 /**
@@ -46,14 +47,27 @@ function flushOne(topics, topic) {
  * @param {Map<string, any>} topics
  */
 function flushAll(topics) {
-	for (const [t, state] of topics) {
+	const entries = [...topics.entries()];
+	topics.clear();
+	let firstError;
+	let hasError = false;
+	for (let i = 0; i < entries.length; i++) {
+		const [t, state] = entries[i];
 		if (state.timer) clearTimer(state.timer);
-		if (state.pending) {
-			const p = state.pending;
+		state.timer = null;
+		const p = state.pending;
+		state.pending = null;
+		if (!p) continue;
+		try {
 			p.platform.publish(t, p.event, p.data, p.options);
+		} catch (err) {
+			if (!hasError) {
+				firstError = err;
+				hasError = true;
+			}
 		}
 	}
-	topics.clear();
+	if (hasError) throw firstError;
 }
 
 /**
@@ -146,6 +160,21 @@ function validateTopic(topic, maxTopicLength, name) {
 			`${name}: topic length ${topic.length} exceeds maxTopicLength ${maxTopicLength}`
 		);
 	}
+	esc(topic);
+}
+
+/**
+ * Validate a user-supplied event name at publish time using the same envelope
+ * name check as `platform.publish`.
+ *
+ * @param {unknown} event
+ * @param {string} name
+ */
+function validateEvent(event, name) {
+	if (typeof event !== 'string') {
+		throw new TypeError(`${name}: event must be a string`);
+	}
+	esc(event);
 }
 
 /**
@@ -163,14 +192,18 @@ function evictOldestIfAtCap(topics, maxTopics) {
 	const oldestKey = topics.keys().next().value;
 	if (oldestKey === undefined) return;
 	const state = topics.get(oldestKey);
+	topics.delete(oldestKey);
 	if (state) {
-		if (state.timer) clearTimer(state.timer);
+		if (state.timer) {
+			clearTimer(state.timer);
+			state.timer = null;
+		}
 		if (state.pending) {
 			const p = state.pending;
+			state.pending = null;
 			try { p.platform.publish(oldestKey, p.event, p.data, p.options); } catch {}
 		}
 	}
-	topics.delete(oldestKey);
 }
 
 /**
@@ -226,7 +259,7 @@ export function throttle(interval, options) {
 	const maxTopics = resolveMaxTopics(options, 'throttle');
 	const maxTopicLength = resolveMaxTopicLength(options, 'throttle');
 
-	/** @type {Map<string, { timer: any, pending: { platform: any, event: string, data: any, options?: any } | null }>} */
+	/** @type {Map<string, { timer: any, pending: { platform: any, event: string, data: any, options?: any } | null, sending: boolean }>} */
 	const topics = new Map();
 
 	return {
@@ -234,28 +267,61 @@ export function throttle(interval, options) {
 
 		publish(platform, topic, event, data, publishOptions) {
 			validateTopic(topic, maxTopicLength, 'throttle');
+			validateEvent(event, 'throttle');
 			let state = topics.get(topic);
-			if (!state) {
+			let isNew = !state;
+			if (isNew) {
 				evictOldestIfAtCap(topics, maxTopics);
-				state = { timer: null, pending: null };
-				topics.set(topic, state);
+				state = topics.get(topic);
+				if (state) {
+					isNew = false;
+				} else {
+					state = { timer: null, pending: null, sending: false };
+					topics.set(topic, state);
+				}
 			}
 
-			if (!state.timer) {
-				// Idle: send immediately (leading edge), start cooldown
-				platform.publish(topic, event, data, publishOptions);
-				state.pending = null;
-				state.timer = setTimer(function tick() {
-					if (state.pending) {
-						const p = state.pending;
-						state.pending = null;
-						p.platform.publish(topic, p.event, p.data, p.options);
-						state.timer = setTimer(tick, interval);
-					} else {
-						state.timer = null;
+			if (!state.timer && !state.sending) {
+				// Idle: send immediately (leading edge), start cooldown. Guard
+				// re-entrancy so a nested publish on the same topic queues into
+				// `state.pending` instead of double-firing or leaking a timer.
+				state.sending = true;
+				let threw = false;
+				try {
+					platform.publish(topic, event, data, publishOptions);
+				} catch (err) {
+					threw = true;
+					if (isNew && topics.get(topic) === state && !state.timer && !state.pending) {
 						topics.delete(topic);
 					}
-				}, interval);
+					throw err;
+				} finally {
+					state.sending = false;
+					if (topics.get(topic) === state && !state.timer && (!threw || state.pending)) {
+						state.timer = setTimer(function tick() {
+							if (topics.get(topic) !== state) return;
+							state.timer = null;
+							if (state.pending) {
+								const p = state.pending;
+								state.pending = null;
+								state.sending = true;
+								try {
+									p.platform.publish(topic, p.event, p.data, p.options);
+								} catch {
+									// Contain trailing timer publish failures so one bad update
+									// cannot terminate the process or wedge this topic's cooldown.
+								} finally {
+									state.sending = false;
+									if (topics.get(topic) === state && !state.timer) {
+										state.timer = setTimer(tick, interval);
+									}
+								}
+							} else {
+								topics.delete(topic);
+							}
+						}, interval);
+					}
+				}
 			} else {
 				// Cooling down: store latest value (overwrites previous)
 				state.pending = { platform, event, data, options: publishOptions };
@@ -320,24 +386,34 @@ export function debounce(interval, options) {
 
 		publish(platform, topic, event, data, publishOptions) {
 			validateTopic(topic, maxTopicLength, 'debounce');
+			validateEvent(event, 'debounce');
 			let state = topics.get(topic);
 			if (!state) {
 				evictOldestIfAtCap(topics, maxTopics);
-				state = { timer: null, pending: null };
-				topics.set(topic, state);
+				state = topics.get(topic);
+				if (!state) {
+					state = { timer: null, pending: null };
+					topics.set(topic, state);
+				}
 			}
 
 			// Always overwrite pending and restart timer
 			state.pending = { platform, event, data, options: publishOptions };
 			if (state.timer) clearTimer(state.timer);
 			state.timer = setTimer(() => {
+				if (topics.get(topic) !== state) return;
 				const p = state.pending;
-				if (p) {
-					p.platform.publish(topic, p.event, p.data, p.options);
-					state.pending = null;
-				}
+				state.pending = null;
 				state.timer = null;
 				topics.delete(topic);
+				if (p) {
+					try {
+						p.platform.publish(topic, p.event, p.data, p.options);
+					} catch {
+						// Contain timer publish failures so one bad deferred payload
+						// cannot terminate the process.
+					}
+				}
 			}, interval);
 		},
 

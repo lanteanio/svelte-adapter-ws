@@ -215,7 +215,7 @@ describe('trimmed bundles run', () => {
 		const listeners = { addEventListener() {}, removeEventListener() {} };
 		globalThis.window = { ...listeners, location: { protocol: 'http:', host: 'app.test', origin: 'http://app.test' } };
 		globalThis.document = { ...listeners, hidden: false };
-		const open = (sock) => { sock.readyState = 1; sock.onopen(); };
+		const open = (sock) => { sock.readyState = 1; sock.onopen(); sock.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' }); };
 		const frame = (sock, value) => sock.onmessage({ data: JSON.stringify(value) });
 		const binary = (sock, bytes) => sock.onmessage({ data: new Uint8Array(bytes).buffer });
 		const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -299,7 +299,7 @@ describe('trimmed bundles run', () => {
 			frame(sock, { type: 'batch', events: [{ topic: 'room', event: 'message', data: 'b', seq: 2, epoch: 17 }] });
 			// The binary game lane: a value-codec [event, data] payload on an announced id.
 			frame(sock, { type: 'wire-id', topic: 'room', id: 4 });
-			binary(sock, ${JSON.stringify(Array.from(buildBinaryGenerationFrame(0, 4, 3, 17, encodeValue(['message', 'c']))))});
+			binary(sock, ${JSON.stringify(Array.from(buildBinaryGenerationFrame(1, 4, 3, 17, encodeValue(['message', 'c']))))});
 			report({ events, subscribe: sock.sent.filter((m) => typeof m === 'string' && m.includes('"subscribe"')).map((m) => JSON.parse(m)) });
 		`);
 		expect(report.subscribe).toEqual([{ type: 'subscribe', topic: 'room', ref: 1 }]);

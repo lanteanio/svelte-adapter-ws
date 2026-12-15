@@ -1019,13 +1019,14 @@ export const subscribeAuth = {
 export const envelopePrefixCache = new Map();
 
 import { createCapCounts } from '../wire.js';
+import { KNOWN_CAPABILITIES } from '../utils/hello-caps.js';
 
 /**
  * Live per-capability connection counts, adjusted on hello and close, so the
  * binary publish path can skip the whole subscriber walk when nobody
  * advertises a capability.
  */
-export const capCounts = createCapCounts();
+export const capCounts = createCapCounts(KNOWN_CAPABILITIES);
 
 /**
  * Topics that have been published through a `shared: true` wire codec, mapped to

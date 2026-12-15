@@ -47,10 +47,6 @@
 			{
 				"lead": "when the binding is not currently live so the caller must use its own\n\t * fallback transport - a message is never silently lost.",
 				"ours": "when the binding is offline or the codec version is outside the\n\t * integer range 0..127. Use the fallback transport in either case."
-			},
-			{
-				"lead": "/** @deprecated Use `diagnosticReason`. This exact alias remains for the 0.6 compatibility window. */",
-				"ours": "/** @deprecated Use `diagnosticReason`. */"
 			}
 		]
 	},
@@ -406,8 +402,8 @@
 		"file": "src/plugins/smooth/client.js",
 		"adaptations": [
 			{
-				"lead": "// the render-visible half of a frame stall). `Symbol.for` so a duplicated module\n// instance (a bundler resolving the dep twice) still agrees on the one key.\nexport const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-ws.smooth.freshness');\n// Indexed by the numeric FRESH_* the smoother writes into the sample scratch.\nconst FRESHNESS_LABEL = ['live', 'coasting', 'stale'];\n",
-				"ours": "// the render-visible half of a frame stall). `Symbol.for` so a duplicated module\n// instance (a bundler resolving the dep twice) still agrees on the one key.\nexport const SMOOTH_FRESHNESS = Symbol.for('svelte-adapter-uws.smooth.freshness');\n// Indexed by the numeric FRESH_* the smoother writes into the sample scratch.\nconst FRESHNESS_LABEL = ['live', 'coasting', 'stale'];\n"
+				"lead": "Symbol.for('svelte-adapter-ws.smooth.freshness')",
+				"ours": "Symbol.for('svelte-adapter-uws.smooth.freshness')"
 			}
 		]
 	},
@@ -972,8 +968,12 @@
 				"ours": ""
 			},
 			{
-				"lead": "\tif (payload == null) {\n\t\tlet result = 1;",
-				"ours": "\tif (!isWireVersion(schemaVersion)) return sendJsonFrom(0);\n\tconst payload = io.wire.encode(io.event + '-batch', { updates }, io.state);\n\tif (payload == null) {\n\t\tlet result = 1;"
+				"lead": "/**\n * Encode and deliver one stateful codec batch to one subscriber.",
+				"ours": "function batchJsonEnvelope(io, index) {\n\treturn io.getEnvelope ? io.getEnvelope(index) : io.envelopes[index];\n}\n\nfunction batchJsonCache(io, index) {\n\treturn io.getCache ? io.getCache(index) : io.caches?.[index];\n}\n\nfunction buildStatefulEntryFrame(buildFrame, buildGenFrame, schemaVersion, frameVersion, epoch, id, seq, bytes) {\n\treturn epoch !== null && seq > 0\n\t\t? buildGenFrame(schemaVersion, id, seq, epoch, bytes)\n\t\t: buildFrame(frameVersion, id, seq, bytes);\n}\n\nfunction sendStatefulJsonEntry(io, index) {\n\treturn send(io, io.ws, batchJsonEnvelope(io, index), false, batchJsonCache(io, index));\n}\n\nfunction sendStatefulJsonFrom(io, ex, start) {\n\tlet result = 1;\n\tfor (let i = start; i < io.datas.length; i++) {\n\t\tif (ex !== null && ex[i] === io.ws) continue;\n\t\tresult = sendStatefulJsonEntry(io, i);\n\t\tif (result === SEND_THROWN) break;\n\t}\n\treturn result;\n}\n\n/**\n * Encode and deliver one stateful codec batch to one subscriber."
+			},
+			{
+				"lead": "\tconst jsonEnvAt = (i) => io.getEnvelope ? io.getEnvelope(i) : io.envelopes[i];\n\tconst jsonCacheAt = (i) => io.getCache ? io.getCache(i) : io.caches?.[i];\n\tconst buildEntryFrame = (id, seq, bytes) => (epoch !== null && seq > 0\n\t\t? buildGenFrame(schemaVersion, id, seq, epoch, bytes)\n\t\t: buildFrame(frameVersion, id, seq, bytes));\n\n\tconst sendJsonEntry = (i) => send(io, io.ws, jsonEnvAt(i), false, jsonCacheAt(i));\n\n\tconst sendJsonFrom = (start) => {\n\t\tlet result = 1;\n\t\tfor (let i = start; i < io.datas.length; i++) {\n\t\t\tif (ex !== null && ex[i] === io.ws) continue;\n\t\t\tresult = sendJsonEntry(i);\n\t\t\tif (result === SEND_THROWN) break;\n\t\t}\n\t\treturn result;\n\t};\n\n\tif (payload == null) {\n\t\tlet result = 1;\n\t\tfor (let i = 0; i < io.datas.length; i++) {\n\t\t\tif (ex !== null && ex[i] === io.ws) continue;\n\t\t\tconst entryPayload = io.wire.encode(io.event, io.datas[i], io.state);\n\t\t\tif (entryPayload == null) {\n\t\t\t\tresult = sendJsonEntry(i);\n\t\t\t\tcontinue;\n\t\t\t}\n\t\t\tif (!isUint8Array(entryPayload)) throw new TypeError('wire.encode must return Uint8Array or null');\n\t\t\tconst id = io.ensureId(io.ws, io.ud, io.topic);\n\t\t\tif (id === -1) {\n\t\t\t\tio.poison(io.ws, io.ud, io.wire.capability);\n\t\t\t\treturn sendJsonFrom(i);\n\t\t\t}\n\t\t\tresult = send(io, io.ws, buildEntryFrame(id, io.seqs[i], entryPayload), true);\n\t\t\tif (result === SEND_THROWN) return result;\n\t\t\tif (result === 2) {\n\t\t\t\tio.poison(io.ws, io.ud, io.wire.capability);\n\t\t\t\treturn sendJsonFrom(i + 1);\n\t\t\t}\n\t\t}\n\t\treturn result;\n\t}\n\n\tif (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');\n\tconst id = io.ensureId(io.ws, io.ud, io.topic);\n\tif (id === -1) {\n\t\tio.poison(io.ws, io.ud, io.wire.capability);\n\t\treturn sendJsonFrom(0);\n\t}\n\tconst result = send(io, io.ws, buildEntryFrame(id, io.seqs[lastIncluded], payload), true);",
+				"ours": "\tif (!isWireVersion(schemaVersion)) return sendStatefulJsonFrom(io, ex, 0);\n\tconst payload = io.wire.encode(io.event + '-batch', { updates }, io.state);\n\tif (payload == null) {\n\t\tlet result = 1;\n\t\tfor (let i = 0; i < io.datas.length; i++) {\n\t\t\tif (ex !== null && ex[i] === io.ws) continue;\n\t\t\tconst entryPayload = io.wire.encode(io.event, io.datas[i], io.state);\n\t\t\tif (entryPayload == null) {\n\t\t\t\tresult = sendStatefulJsonEntry(io, i);\n\t\t\t\tcontinue;\n\t\t\t}\n\t\t\tif (!isUint8Array(entryPayload)) throw new TypeError('wire.encode must return Uint8Array or null');\n\t\t\tconst id = io.ensureId(io.ws, io.ud, io.topic);\n\t\t\tif (id === -1) {\n\t\t\t\tio.poison(io.ws, io.ud, io.wire.capability);\n\t\t\t\treturn sendStatefulJsonFrom(io, ex, i);\n\t\t\t}\n\t\t\tresult = send(io, io.ws, buildStatefulEntryFrame(buildFrame, buildGenFrame, schemaVersion, frameVersion, epoch, id, io.seqs[i], entryPayload), true);\n\t\t\tif (result === SEND_THROWN) return result;\n\t\t\tif (result === 2) {\n\t\t\t\tio.poison(io.ws, io.ud, io.wire.capability);\n\t\t\t\treturn sendStatefulJsonFrom(io, ex, i + 1);\n\t\t\t}\n\t\t}\n\t\treturn result;\n\t}\n\n\tif (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');\n\tconst id = io.ensureId(io.ws, io.ud, io.topic);\n\tif (id === -1) {\n\t\tio.poison(io.ws, io.ud, io.wire.capability);\n\t\treturn sendStatefulJsonFrom(io, ex, 0);\n\t}\n\tconst result = send(io, io.ws, buildStatefulEntryFrame(buildFrame, buildGenFrame, schemaVersion, frameVersion, epoch, id, io.seqs[lastIncluded], payload), true);"
 			}
 		]
 	},
@@ -1345,25 +1345,7 @@
 		"file": "src/runtime/utils/unsubscribe-hook.js"
 	},
 	{
-		"file": "src/runtime/utils/upgrade-admission.js",
-		"adaptations": [
-			{
-				"lead": "import { monotonicNow, randomFloat, setImmediateTimer } from '../runtime.js';",
-				"ours": "import { reportDeferredUpgradeError, reportWaitingRoomRendererError } from './hook-failure-diagnostic.js';\nimport { monotonicNow, randomFloat, setImmediateTimer } from '../runtime.js';"
-			},
-			{
-				"lead": "import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';\n",
-				"ours": ""
-			},
-			{
-				"lead": "\t\t\ttry { entry.fn(); } catch (err) { console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.UPGRADE_DEFERRED), err); }",
-				"ours": "\t\t\ttry { entry.fn(); } catch (err) { reportDeferredUpgradeError(err); }"
-			},
-			{
-				"lead": "\t\t\t\t\t\tconsole.error(adapterConsoleLine(ADAPTER_ERROR_IDS.WAITING_ROOM_FALLBACK), error);",
-				"ours": "\t\t\t\t\t\treportWaitingRoomRendererError(error);"
-			}
-		]
+		"file": "src/runtime/utils/upgrade-admission.js"
 	},
 	{
 		"file": "src/runtime/utils/upgrade-headers.js",
@@ -1401,8 +1383,8 @@
 				"ours": "// enumerable symbols, so upgrade returns must discard old connection slots.\n//\n// The symbols use Symbol.for(...) so handler.js, vite.js, and testing.js\n// (and downstream consumers like svelte-adapter-uws-extensions/redis/registry)\n// all resolve to the SAME global symbol regardless of whether utils.js\n// was bundled into a build artifact or loaded from node_modules at runtime.\n// Plain `Symbol(description)` would create a new unique value per file\n"
 			},
 			{
-				"lead": "\tfor (const [topic, ref] of early) {\n\t\tif (isSettledSubscriptionRegistry(subs)) break;\n\t\tif (!subs.has(topic) || !deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) continue;\n\t\tunsubscribe(ws, topic);\n\t\tif (!isSettledSubscriptionRegistry(subs)) deny(topic, ref);\n\t}\n\tdelete subs[EARLY_WIRE];\n",
-				"ours": "\tfor (const [topic, ref] of early) {\n\t\tif (isSettledSubscriptionRegistry(subs)) break;\n\t\tif (!subs.has(topic)) { early.delete(topic); continue; }\n\t\tif (!deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) continue;\n\t\tearly.delete(topic);\n\t\tunsubscribe(ws, topic);\n\t\tif (!isSettledSubscriptionRegistry(subs)) deny(topic, ref);\n\t}\n\tif (early.size === 0 || !hasUserHook) delete subs[EARLY_WIRE];\n"
+				"lead": "export function recheckWireSubscriptions(ws, hasUserHook, unsubscribe, deny) {\n\tlet subs;\n\ttry { subs = ws.getUserData()[WS_SUBSCRIPTIONS]; } catch { return; }\n\tconst early = subs?.[EARLY_WIRE];\n\tif (!early) return;\n\tconst checkOne = (topic, ref) => {\n\t\tif (isSettledSubscriptionRegistry(subs)) return false;\n\t\tif (!subs.has(topic) || !deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) return true;\n\t\tunsubscribe(ws, topic);\n\t\tif (!isSettledSubscriptionRegistry(subs)) deny(topic, ref);\n\t\treturn true;\n\t};\n\tif (early.map !== null) {\n\t\tfor (const [topic, ref] of early.map) {\n\t\t\tif (!checkOne(topic, ref)) break;\n\t\t}\n\t} else {\n\t\tif (early.t0 !== undefined && !checkOne(early.t0, early.r0)) {\n\t\t\tsubs[EARLY_WIRE] = undefined;\n\t\t\treturn;\n\t\t}\n\t\tif (early.map !== null) {\n\t\t\tfor (const [topic, ref] of early.map) {\n\t\t\t\tif (!checkOne(topic, ref)) break;\n\t\t\t}\n\t\t} else if (early.t1 !== undefined) {\n\t\t\tcheckOne(early.t1, early.r1);\n\t\t}\n\t}\n\tsubs[EARLY_WIRE] = undefined;\n}",
+				"ours": "export function recheckWireSubscriptions(ws, hasUserHook, unsubscribe, deny) {\n\tlet subs;\n\ttry { subs = ws.getUserData()[WS_SUBSCRIPTIONS]; } catch { return; }\n\tconst early = subs?.[EARLY_WIRE];\n\tif (!early) return;\n\tconst checkOne = (topic, ref) => {\n\t\tif (isSettledSubscriptionRegistry(subs)) return false;\n\t\tif (!subs.has(topic)) return 'remove';\n\t\tif (!deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) return 'keep';\n\t\tunsubscribe(ws, topic);\n\t\tif (!isSettledSubscriptionRegistry(subs)) deny(topic, ref);\n\t\treturn 'remove';\n\t};\n\tif (early.map !== null) {\n\t\tfor (const [topic, ref] of early.map) {\n\t\t\tconst outcome = checkOne(topic, ref);\n\t\t\tif (outcome === false) break;\n\t\t\tif (outcome === 'remove') early.map.delete(topic);\n\t\t}\n\t} else {\n\t\tif (early.t0 !== undefined) {\n\t\t\tconst t0 = early.t0;\n\t\t\tconst outcome = checkOne(t0, early.r0);\n\t\t\tif (outcome === false) {\n\t\t\t\tsubs[EARLY_WIRE] = undefined;\n\t\t\t\treturn;\n\t\t\t}\n\t\t\tif (outcome === 'remove') {\n\t\t\t\tif (early.map !== null) early.map.delete(t0);\n\t\t\t\telse if (early.t0 === t0) { early.t0 = undefined; early.r0 = undefined; }\n\t\t\t}\n\t\t}\n\t\tif (early.map !== null) {\n\t\t\tfor (const [topic, ref] of early.map) {\n\t\t\t\tconst outcome = checkOne(topic, ref);\n\t\t\t\tif (outcome === false) break;\n\t\t\t\tif (outcome === 'remove') early.map.delete(topic);\n\t\t\t}\n\t\t} else if (early.t1 !== undefined) {\n\t\t\tconst t1 = early.t1;\n\t\t\tconst outcome = checkOne(t1, early.r1);\n\t\t\tif (outcome === 'remove') {\n\t\t\t\tif (early.map !== null) early.map.delete(t1);\n\t\t\t\telse if (early.t1 === t1) { early.t1 = undefined; early.r1 = undefined; }\n\t\t\t}\n\t\t}\n\t}\n\tconst empty = early.map !== null\n\t\t? early.map.size === 0\n\t\t: early.t0 === undefined && early.t1 === undefined;\n\tif (!hasUserHook || isSettledSubscriptionRegistry(subs) || empty) subs[EARLY_WIRE] = undefined;\n}"
 			}
 		]
 	},
@@ -1543,7 +1525,7 @@
 		"adaptations": [
 			{
 				"lead": "import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';\nimport { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';\nimport { isNativeError, isSet } from 'node:util/types';\nimport { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';\n",
-				"ours": "import { isSet } from 'node:util/types';\nimport { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';\n"
+				"ours": "import { kitAliases, resolveAliasedModule } from './module-option.js';\nimport { isSet } from 'node:util/types';\nimport { createUnaccountedSubscriptionRegistry, addLogicalSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';\n"
 			},
 			{
 				"lead": "import { validateHeaderValue } from 'node:http';\nimport { authRequestBody } from './vite-request-body.js';\nimport { normalizeBodyLimits, requestBodyLimit } from './runtime/utils/body-limits.js';\nimport { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';\nimport { bodylessCanClose, declaresBody } from './runtime/handler/http-helpers.js';\nimport { readResponseBytes, discardResponseBody } from './runtime/handler/response-body.js';\nimport { parseCookies, createCookies } from './runtime/cookies.js';\nimport { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';\nimport { createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, DEFAULT_GRANT } from './runtime/wire.js';\n",
@@ -1850,24 +1832,36 @@
 				"ours": "\t * @param {{ plugins?: Array<any> } | null | undefined} resolved\n\t * @returns {Promise<{ handler: string | null, metrics: string | null, path: string | null, authPath: string | null, bodyLimits: Array<any>, envPrefix: string, from: string | null, configName: string | null }>}\n\t */\n\tasync function adapterHandlerOption(root, resolved) {\n\t\tconst ownsConfiguration = adapter => adapter?.name === 'adapter-ws' ||\n\t\t\t(adapter != null && Object.hasOwn(adapter, 'websocketPath') && Object.hasOwn(adapter, 'websocketAuthPath'));\n"
 			},
 			{
-				"lead": "\t\t\t\tauthPath: adapter.websocketAuthPath ?? null,\n\t\t\t\tenvPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',\n\t\t\t\tbodyLimits: normalizeBodyLimits(adapter.bodyLimits),\n\t\t\t\tfrom: 'websocket.handler in SvelteKit config',\n",
-				"ours": "\t\t\t\tauthPath: adapter.websocketAuthPath ?? null,\n\t\t\t\tbodyLimits: adapter.bodyLimits ?? [],\n\t\t\t\tenvPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',\n\t\t\t\tfrom: 'websocket.handler in SvelteKit config',\n"
+				"lead": "\t\t\t\tauthPath: adapter.websocketAuthPath ?? null,\n\t\t\t\tenvPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',\n\t\t\t\tbodyLimits: normalizeBodyLimits(adapter.bodyLimits),\n\t\t\t\tfrom: 'websocket.handler in SvelteKit config',\n\t\t\t\tconfigName: 'SvelteKit config'\n",
+				"ours": "\t\t\t\tauthPath: adapter.websocketAuthPath ?? null,\n\t\t\t\tbodyLimits: adapter.bodyLimits ?? [],\n\t\t\t\tenvPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',\n\t\t\t\tfrom: 'websocket.handler in SvelteKit config',\n\t\t\t\tconfigName: 'SvelteKit config',\n\t\t\t\tkit: kitAliases(config.kit ?? config, !config.kit, root)\n"
 			},
 			{
 				"lead": "\t\t\t\tconst adapter = mod?.default?.kit?.adapter;\n\t\t\t\tif (!ownsConfiguration(adapter)) return { handler: null, metrics: null, path: null, authPath: null, envPrefix: '', bodyLimits: [], from: null, configName: null };\n\t\t\t\tconst handler = adapter.websocketHandler;\n",
-				"ours": "\t\t\t\tconst adapter = mod?.default?.kit?.adapter;\n\t\t\t\tif (!ownsConfiguration(adapter)) return { handler: null, metrics: null, path: null, authPath: null, bodyLimits: [], envPrefix: '', from: null, configName: null };\n\t\t\t\tconst handler = adapter.websocketHandler;\n"
+				"ours": "\t\t\t\tconst adapter = mod?.default?.kit?.adapter;\n\t\t\t\tif (!ownsConfiguration(adapter)) return { handler: null, metrics: null, path: null, authPath: null, bodyLimits: [], envPrefix: '', from: null, configName: null, kit: null };\n\t\t\t\tconst handler = adapter.websocketHandler;\n"
 			},
 			{
-				"lead": "\t\t\t\t\tauthPath: adapter.websocketAuthPath ?? null,\n\t\t\t\t\tenvPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',\n\t\t\t\t\tbodyLimits: normalizeBodyLimits(adapter.bodyLimits),\n\t\t\t\t\tfrom: `websocket.handler in ${name}`,\n",
-				"ours": "\t\t\t\t\tauthPath: adapter.websocketAuthPath ?? null,\n\t\t\t\t\tbodyLimits: adapter.bodyLimits ?? [],\n\t\t\t\tenvPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',\n\t\t\t\t\tfrom: `websocket.handler in ${name}`,\n"
+				"lead": "\t\t\t\t\tauthPath: adapter.websocketAuthPath ?? null,\n\t\t\t\t\tenvPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',\n\t\t\t\t\tbodyLimits: normalizeBodyLimits(adapter.bodyLimits),\n\t\t\t\t\tfrom: `websocket.handler in ${name}`,\n\t\t\t\t\tconfigName: name\n",
+				"ours": "\t\t\t\t\tauthPath: adapter.websocketAuthPath ?? null,\n\t\t\t\t\tbodyLimits: adapter.bodyLimits ?? [],\n\t\t\t\tenvPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',\n\t\t\t\t\tfrom: `websocket.handler in ${name}`,\n\t\t\t\t\tconfigName: name,\n\t\t\t\t\tkit: kitAliases(mod.default.kit, false)\n"
 			},
 			{
 				"lead": "\t\t\t} catch (cause) {\n\t\t\t\tthrow new Error(`[adapter-uws] Could not read ${name} to resolve adapter WebSocket configuration.`, { cause });\n\t\t\t}\n\t\t}\n\t\treturn { handler: null, metrics: null, path: null, authPath: null, envPrefix: '', bodyLimits: [], from: null, configName: null };\n\t}\n",
-				"ours": "\t\t\t} catch (cause) {\n\t\t\t\tthrow new Error(`[adapter-ws] Could not read ${name} to resolve adapter WebSocket configuration.`, { cause });\n\t\t\t}\n\t\t}\n\t\treturn { handler: null, metrics: null, path: null, authPath: null, bodyLimits: [], envPrefix: '', from: null, configName: null };\n\t}\n"
+				"ours": "\t\t\t} catch (cause) {\n\t\t\t\tthrow new Error(`[adapter-ws] Could not read ${name} to resolve adapter WebSocket configuration.`, { cause });\n\t\t\t}\n\t\t}\n\t\treturn { handler: null, metrics: null, path: null, authPath: null, bodyLimits: [], envPrefix: '', from: null, configName: null, kit: null };\n\t}\n\n\t// An adapter module option resolves through SvelteKit's aliases, else from\n\t// the working directory as the adapter's own fallback resolves it.\n\tfunction moduleOptionPath(specifier, kit) {\n\t\treturn resolveAliasedModule(specifier, kit) ?? path.resolve(specifier);\n\t}\n"
+			},
+			{
+				"lead": "\t * @returns {Promise<{ path: string, from: string } | null>}\n\t */\n\tasync function discoverHandler(root, resolved, preReadAdapterOption) {\n",
+				"ours": "\t * @returns {Promise<{ path: string, from: string, specifier?: string } | null>}\n\t */\n\tasync function discoverHandler(root, resolved, preReadAdapterOption) {\n"
+			},
+			{
+				"lead": "\t\tconst adapterPath = fromAdapter ? path.resolve(fromAdapter) : null;\n\n\t\tif (options.handler) {\n\t\t\tconst pluginPath = path.resolve(root, options.handler);\n",
+				"ours": "\t\tconst adapterPath = fromAdapter ? moduleOptionPath(fromAdapter, adapterOption.kit) : null;\n\n\t\tif (options.handler) {\n\t\t\tconst pluginPath = resolveAliasedModule(options.handler, adapterOption.kit) ?? path.resolve(root, options.handler);\n"
 			},
 			{
 				"lead": "\t\t\t\tthrow new Error(\n\t\t\t\t\t'[adapter-uws] the WebSocket handler is named twice, and the two disagree:\\n' +\n\t\t\t\t\t`  vite.config.js    uws({ handler: ${JSON.stringify(options.handler)} })\\n` +\n",
 				"ours": "\t\t\t\tthrow new Error(\n\t\t\t\t\t'[adapter-ws] the WebSocket handler is named twice, and the two disagree:\\n' +\n\t\t\t\t\t`  vite.config.js    uws({ handler: ${JSON.stringify(options.handler)} })\\n` +\n"
+			},
+			{
+				"lead": "\t\t\tassertHandlerExists(pluginPath, options.handler, 'uws({ handler }) in vite.config.js');\n\t\t\treturn { path: pluginPath, from: 'uws({ handler }) in vite.config.js' };\n\t\t}\n\n\t\tif (fromAdapter) {\n\t\t\tassertHandlerExists(adapterPath, fromAdapter, adapterOption.from ?? 'websocket.handler in SvelteKit config');\n\t\t\treturn { path: adapterPath, from: adapterOption.from ?? 'websocket.handler in SvelteKit config' };\n\t\t}\n",
+				"ours": "\t\t\tassertHandlerExists(pluginPath, options.handler, 'uws({ handler }) in vite.config.js');\n\t\t\treturn { path: pluginPath, from: 'uws({ handler }) in vite.config.js', specifier: options.handler };\n\t\t}\n\n\t\tif (fromAdapter) {\n\t\t\tassertHandlerExists(adapterPath, fromAdapter, adapterOption.from ?? 'websocket.handler in SvelteKit config');\n\t\t\treturn { path: adapterPath, from: adapterOption.from ?? 'websocket.handler in SvelteKit config', specifier: fromAdapter };\n\t\t}\n"
 			},
 			{
 				"lead": "\t\tthrow new Error(\n\t\t\t`[adapter-uws] WebSocket handler ${JSON.stringify(named)} (${where}) does not exist.\\n` +\n\t\t\t`  looked for: ${full}`\n",
@@ -1876,6 +1870,10 @@
 			{
 				"lead": "\t\t\t\t\tthrow new Error(\n\t\t\t\t\t\t`[adapter-uws] websocket.metrics names '${ssrMetrics.source}', which does not exist ` +\n\t\t\t\t\t\t`(resolved from the process working directory to ${ssrMetrics.path}; the option ` +\n",
 				"ours": "\t\t\t\t\tthrow new Error(\n\t\t\t\t\t\t`[adapter-ws] websocket.metrics names '${ssrMetrics.source}', which does not exist ` +\n\t\t\t\t\t\t`(resolved from the process working directory to ${ssrMetrics.path}; the option ` +\n"
+			},
+			{
+				"lead": "\t\t\t\t\tabsolute: ssrHandler.path,\n\t\t\t\t\tfrom: ssrHandler.from\n",
+				"ours": "\t\t\t\t\tabsolute: ssrHandler.path,\n\t\t\t\t\tconfigured: ssrHandler.specifier ?? null,\n\t\t\t\t\tfrom: ssrHandler.from\n"
 			},
 			{
 				"lead": "\n\t\t\t/** @type {typeof import('ws').WebSocketServer} */\n",
@@ -2199,7 +2197,7 @@
 			},
 			{
 				"lead": "\t * @param {string} root\n\t * @param {{ plugins?: Array<any> } | null | undefined} resolved\n\t * @returns {Promise<{ handler: string | null, metrics: string | null, path: string | null, authPath: string | null, bodyLimits: Array<any>, envPrefix: string, from: string | null, configName: string | null }>}\n\t */\n\tasync function adapterHandlerOption(root, resolved) {\n",
-				"ours": "\t * @param {string} root\n\t * @param {{ plugins?: Array<any> } | null | undefined} resolved\n\t * @returns {Promise<{ serverModules?: Record<string, string>, handler: string | null, metrics: string | null, path: string | null, authPath: string | null, bodyLimits: Array<any>, envPrefix: string, from: string | null, configName: string | null }>}\n\t */\n\tasync function adapterHandlerOption(root, resolved) {\n"
+				"ours": "\t * @param {string} root\n\t * @param {{ plugins?: Array<any> } | null | undefined} resolved\n\t * @returns {Promise<{ serverModules?: Record<string, string>, handler: string | null, metrics: string | null, path: string | null, authPath: string | null, bodyLimits: Array<any>, envPrefix: string, from: string | null, configName: string | null, kit: import('./module-option.js').KitAliases | null }>}\n\t */\n\tasync function adapterHandlerOption(root, resolved) {\n"
 			},
 			{
 				"lead": "\t\t\tconst metrics = adapter.websocketMetrics;\n\t\t\treturn {\n\t\t\t\thandler: typeof handler === 'string' && handler ? handler : null,\n\t\t\t\tmetrics: typeof metrics === 'string' && metrics ? metrics : null,\n",
@@ -2215,7 +2213,7 @@
 			},
 			{
 				"lead": "\t\t\t\tuseAdapterPaths(adapterOption);\n\t\t\t\tssrHandler = await discoverHandler(ssrRoot, resolved, adapterOption);\n\t\t\t\t// Resolved from the process cwd, NOT the Vite root, for the same\n\t\t\t\t// reason as the handler above: the adapter's esbuild fallback\n\t\t\t\t// resolves `websocket.metrics` with path.resolve() from cwd, and the\n\t\t\t\t// two sides must name the same file or the adapter's origin check\n\t\t\t\t// reports a mismatch for the module the plugin actually bundled.\n\t\t\t\tssrMetrics = adapterOption.metrics\n\t\t\t\t\t? {\n\t\t\t\t\t\tpath: path.resolve(adapterOption.metrics),\n\t\t\t\t\t\tsource: adapterOption.metrics,\n\t\t\t\t\t\tfrom: `websocket.metrics in ${adapterOption.configName ?? 'SvelteKit config'}`\n\t\t\t\t\t}\n\t\t\t\t\t: null;\n\t\t\t}\n\t\t},\n\t\tresolveId(id) {\n\t\t\tif (id === METRICS_REGISTRY_ENTRY_ID) return id;\n\t\t},\n\t\tload(id) {\n\t\t\tif (id !== METRICS_REGISTRY_ENTRY_ID || !ssrMetrics) return;\n\t\t\t// The same normalization the adapter's esbuild fallback generates:\n\t\t\t// accept `default`, `metrics`, or `registry` exports. Read through a\n\t\t\t// function so Rollup does not statically bind the export names the\n\t\t\t// user's module happens not to have and warn about each one.\n\t\t\treturn (\n\t\t\t\t`import * as m from ${JSON.stringify(ssrMetrics.path)};\\n` +\n\t\t\t\t'const pick = (ns) => ns.default ?? ns.metrics ?? ns.registry ?? null;\\n' +\n\t\t\t\t'export default pick(m);\\n'\n\t\t\t);\n\t\t},\n\t\tbuildStart() {\n",
-				"ours": "\t\t\t\tuseAdapterPaths(adapterOption);\n\t\t\t\tssrHandler = await discoverHandler(ssrRoot, resolved, adapterOption);\n\t\t\t\tssrModules.clear();\n\t\t\t\tfor (const [name, option] of Object.entries({ 'metrics-registry': 'websocket.metrics', ...serverModuleOptions })) {\n\t\t\t\t\tconst source = name === 'metrics-registry' ? adapterOption.metrics : adapterOption.serverModules?.[name];\n\t\t\t\t\tif (typeof source !== 'string' || !source) continue;\n\t\t\t\t\tconst absolute = path.resolve(source);\n\t\t\t\t\tconst from = `${option} in ${adapterOption.configName ?? 'SvelteKit config'}`;\n\t\t\t\t\tssrModules.set(`\\0adapter-uws:${name}-entry`, { name, source, absolute, from });\n\t\t\t\t}\n\t\t\t}\n\t\t},\n\t\tresolveId(id) {\n\t\t\tif (ssrModules.has(id)) return id;\n\t\t},\n\t\tload(id) {\n\t\t\tconst entry = ssrModules.get(id);\n\t\t\tif (entry) return serverModuleEntry(entry.name, entry.absolute);\n\t\t},\n\t\tbuildStart() {\n"
+				"ours": "\t\t\t\tuseAdapterPaths(adapterOption);\n\t\t\t\tssrHandler = await discoverHandler(ssrRoot, resolved, adapterOption);\n\t\t\t\tssrModules.clear();\n\t\t\t\tfor (const [name, option] of Object.entries({ 'metrics-registry': 'websocket.metrics', ...serverModuleOptions })) {\n\t\t\t\t\tconst source = name === 'metrics-registry' ? adapterOption.metrics : adapterOption.serverModules?.[name];\n\t\t\t\t\tif (typeof source !== 'string' || !source) continue;\n\t\t\t\t\tconst absolute = moduleOptionPath(source, adapterOption.kit);\n\t\t\t\t\tconst from = `${option} in ${adapterOption.configName ?? 'SvelteKit config'}`;\n\t\t\t\t\tssrModules.set(`\\0adapter-uws:${name}-entry`, { name, source, absolute, from });\n\t\t\t\t}\n\t\t\t}\n\t\t},\n\t\tresolveId(id) {\n\t\t\tif (ssrModules.has(id)) return id;\n\t\t},\n\t\tload(id) {\n\t\t\tconst entry = ssrModules.get(id);\n\t\t\tif (entry) return serverModuleEntry(entry.name, entry.absolute);\n\t\t},\n\t\tbuildStart() {\n"
 			},
 			{
 				"lead": "\t\t\t// into the ws-handler bundle.\n\t\t\tif (this.environment?.name && this.environment.name !== 'ssr') return;\n\t\t\t// The metrics registry rides the same mechanism, and sharing is the\n\t\t\t// POINT here rather than a nicety: emitted into the app's own Rollup\n\t\t\t// pass, the user's registry module dedupes into `chunks/` with every\n\t\t\t// route that imports it, so `platform.metrics` and an app-graph\n\t\t\t// import read ONE instance. The adapter's standalone esbuild fallback\n\t\t\t// instantiates the module a second time by construction.\n\t\t\tif (ssrMetrics) {\n\t\t\t\tif (!existsSync(ssrMetrics.path)) {\n\t\t\t\t\tthrow new Error(\n\t\t\t\t\t\t`[adapter-ws] websocket.metrics names '${ssrMetrics.source}', which does not exist ` +\n\t\t\t\t\t\t`(resolved from the process working directory to ${ssrMetrics.path}; the option ` +\n\t\t\t\t\t\t'must name the registry file exactly, including its extension).'\n\t\t\t\t\t);\n\t\t\t\t}\n\t\t\t\tthis.emitFile({\n\t\t\t\t\ttype: 'chunk',\n\t\t\t\t\tid: METRICS_REGISTRY_ENTRY_ID,\n\t\t\t\t\tfileName: 'metrics-registry.js'\n\t\t\t\t});\n\t\t\t\t// Record WHICH module was bundled, beside the chunk, for the same\n\t\t\t\t// reason as the handler record below: the adapter takes the emitted\n\t\t\t\t// file as it stands, so without a record a substitution would ship\n\t\t\t\t// silently - here as counters incrementing on a registry no scrape\n\t\t\t\t// route reads.\n\t\t\t\tthis.emitFile({\n\t\t\t\t\ttype: 'asset',\n\t\t\t\t\tfileName: 'metrics-registry.origin.json',\n\t\t\t\t\tsource: JSON.stringify({\n\t\t\t\t\t\tsource: ssrMetrics.source,\n\t\t\t\t\t\tabsolute: ssrMetrics.path,\n\t\t\t\t\t\tfrom: ssrMetrics.from\n\t\t\t\t\t}) + '\\n'\n\t\t\t\t});\n\t\t\t}\n",
@@ -2513,6 +2511,22 @@
 			{
 				"lead": "\t\t\t\t\t\t\t\t\tif (Object.keys(authorizedV.seqs).length > 0) {\n\t\t\t\t\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\t\t\t\t\t// Mirror production: await the user hook so\n\t\t\t\t\t\t\t\t\t\t\t// per-topic replay completes before the\n\t\t\t\t\t\t\t\t\t\t\t// `resumed` ack tells the client to switch\n\t\t\t\t\t\t\t\t\t\t\t// to live mode.\n\t\t\t\t\t\t\t\t\t\t\tawait userHandlers.resume(wrapped, {\n\t\t\t\t\t\t\t\t\t\t\t\tsessionId: msg.sessionId,\n\t\t\t\t\t\t\t\t\t\t\t\tlastSeenSeqs: authorizedV.seqs,\n\t\t\t\t\t\t\t\t\t\t\t\tlastSeenEpochs: authorizedV.epochs,\n\t\t\t\t\t\t\t\t\t\t\t\tplatform: resumePlatformV\n\t\t\t\t\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\t\t\t\t} catch (err) {\n\t\t\t\t\t\t\t\t\t\t\treportResumeHookError(err);\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t}",
 				"ours": "\t\t\t\t\t\t\t\t\tif (Object.keys(authorizedV.seqs).length > 0) {\n\t\t\t\t\t\t\t\t\t\tif (exceedsPendingResumeCap({ pending: resumeUdV[WS_PENDING_RESUMES] ?? 0, max: MAX_PENDING_RESUMES_PER_CONNECTION })) {\n\t\t\t\t\t\t\t\t\t\t\ttry { wrapped.end(1013, 'Too many concurrent resumes'); } catch { /* socket already gone */ }\n\t\t\t\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t\tresumeUdV[WS_PENDING_RESUMES] = (resumeUdV[WS_PENDING_RESUMES] ?? 0) + 1;\n\t\t\t\t\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\t\t\t\t\t// Mirror production: await the user hook so\n\t\t\t\t\t\t\t\t\t\t\t// per-topic replay completes before the\n\t\t\t\t\t\t\t\t\t\t\t// `resumed` ack tells the client to switch\n\t\t\t\t\t\t\t\t\t\t\t// to live mode.\n\t\t\t\t\t\t\t\t\t\t\tawait userHandlers.resume(wrapped, {\n\t\t\t\t\t\t\t\t\t\t\t\tsessionId: msg.sessionId,\n\t\t\t\t\t\t\t\t\t\t\t\tlastSeenSeqs: authorizedV.seqs,\n\t\t\t\t\t\t\t\t\t\t\t\tlastSeenEpochs: authorizedV.epochs,\n\t\t\t\t\t\t\t\t\t\t\t\tplatform: resumePlatformV\n\t\t\t\t\t\t\t\t\t\t\t});\n\t\t\t\t\t\t\t\t\t\t} catch (err) {\n\t\t\t\t\t\t\t\t\t\t\treportResumeHookError(err);\n\t\t\t\t\t\t\t\t\t\t} finally {\n\t\t\t\t\t\t\t\t\t\t\tconst prev = resumeUdV[WS_PENDING_RESUMES];\n\t\t\t\t\t\t\t\t\t\t\tresumeUdV[WS_PENDING_RESUMES] = typeof prev === 'number' && prev > 0 ? prev - 1 : 0;\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t\tif (ws.readyState !== 1) return;\n\t\t\t\t\t\t\t\t\t}"
+			},
+			{
+				"lead": "import { BATCH_HOIST_CAP, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';\n",
+				"ours": "import { BATCH_HOIST_CAP, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';\nimport { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';\nimport { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';\n"
+			},
+			{
+				"lead": "\t\t\t\t\tif (result === false) {\n\t\t\t\t\t\tconst close = await settleBody(true);\n\t\t\t\t\t\tif (close === null) return;\n\t\t\t\t\t\tres.statusCode = 401;\n\t\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\t\tcloseBehind(close);\n\t\t\t\t\t\tres.end('Unauthorized');\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n",
+				"ours": "\t\t\t\t\tif (result === false) {\n\t\t\t\t\t\tconst outCookies = cookies._serialize().map(wireValue);\n\t\t\t\t\t\tif (!overHttp2) {\n\t\t\t\t\t\t\tfor (const cookie of outCookies) validateHeaderValue('set-cookie', cookie);\n\t\t\t\t\t\t}\n\t\t\t\t\t\tconst close = await settleBody(true);\n\t\t\t\t\t\tif (close === null) return;\n\t\t\t\t\t\tres.statusCode = 401;\n\t\t\t\t\t\twriting = true;\n\t\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\t\tif (outCookies.length > 0) res.setHeader('set-cookie', outCookies);\n\t\t\t\t\t\tcloseBehind(close);\n\t\t\t\t\t\tres.end('Unauthorized');\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n"
+			},
+			{
+				"lead": "\t\t\t\tconst welcome = '{\"type\":\"welcome\",\"sessionId\":\"' + sessionId + '\",\"maxPayloadLength\":' + MAX_PAYLOAD_LENGTH_V + '}';\n",
+				"ours": "\t\t\t\tconst welcome = '{\"type\":\"welcome\",\"wireRevision\":' + WIRE_REVISION + ',\"sessionId\":\"' + sessionId + '\",\"maxPayloadLength\":' + MAX_PAYLOAD_LENGTH_V + '}';\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\tif (msg.type === 'hello' && Array.isArray(msg.caps)) {\n\t\t\t\t\t\t\t\tconst ud = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\tif (ud) {\n\t\t\t\t\t\t\t\t\tconst caps = new Set();\n\t\t\t\t\t\t\t\t\tfor (let i = 0; i < msg.caps.length; i++) {\n\t\t\t\t\t\t\t\t\t\tif (typeof msg.caps[i] === 'string') caps.add(msg.caps[i]);\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\tud[WS_CAPS] = caps;\n",
+				"ours": "\t\t\t\t\t\t\tif (msg.type === 'hello' && Array.isArray(msg.caps)) {\n\t\t\t\t\t\t\t\tif (incompatibleHello(msg)) {\n\t\t\t\t\t\t\t\t\ttry { wrapped.end(1008, 'Incompatible wire revision'); } catch { /* already closed */ }\n\t\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tconst ud = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\tif (ud) {\n\t\t\t\t\t\t\t\t\tif (!allowHelloFrame(ud, monotonicNow())) return;\n\t\t\t\t\t\t\t\t\tconst caps = filterHelloCaps(msg.caps, null, null, ud[WS_CAPS]);\n\t\t\t\t\t\t\t\t\tud[WS_CAPS] = caps;\n"
 			}
 		]
 	},
@@ -2820,8 +2834,8 @@
 		"file": "test/cursor-handle.test.js",
 		"adaptations": [
 			{
-				"lead": "beforeEach } from 'vitest'",
-				"ours": "beforeEach, onTestFinished } from 'vitest'"
+				"lead": "beforeEach, vi } from 'vitest'",
+				"ours": "beforeEach, onTestFinished, vi } from 'vitest'"
 			},
 			{
 				"lead": "const teardown = handle.mount();",
@@ -3768,6 +3782,10 @@
 	{
 		"file": "test/protocol-schema.test.js",
 		"adaptations": [
+			{
+				"lead": "\t\tconst welcome = { type: 'welcome', sessionId: 'x' };\n",
+				"ours": "\t\tconst welcome = { type: 'welcome', wireRevision: 1, sessionId: 'x' };\n"
+			},
 			{
 				"lead": "});\n\n// Anti-drift: frames the real server emits must conform to the published schema.\nconst uWS = hasUWS ? (await import('uWebSockets.js')).default : null;\nconst describeUWS = hasUWS ? describe : describe.skip;\n\nlet server;\n",
 				"ours": "});\n\n// Anti-drift: frames the real server emits must conform to the published schema.\nconst describeUWS = hasUWS ? describe : describe.skip;\n\nlet server;\n"
@@ -6195,28 +6213,28 @@
 		"file": "test/wire-id-batch-hello-ok.test.js",
 		"adaptations": [
 			{
-				"lead": "\t\t\t\thandler.forceCloseApp();\n",
-				"ours": ""
+				"lead": "\t\tud[WS_SUBSCRIPTIONS] = state.topicSubscribers.createRegistry();\n",
+				"ours": "\t\tud[WS_SUBSCRIPTIONS] = new Set();\n"
+			},
+			{
+				"lead": "\t\tstate.wsConnections.add(ws);\n\t\tstate.topicSubscribers.attach(ws, ud[WS_SUBSCRIPTIONS]);\n",
+				"ours": "\t\tstate.wsConnections.add(ws);\n"
+			},
+			{
+				"lead": "\t\tfor (const ws of createdSockets.splice(0)) {\n\t\t\tstate.wsConnections.delete(ws);\n\t\t\tstate.topicSubscribers.detach(ws);\n\t\t}\n",
+				"ours": "\t\tfor (const ws of createdSockets.splice(0)) {\n\t\t\tstate.wsConnections.delete(ws);\n\t\t}\n"
+			},
+			{
+				"lead": "\t\t\t\tstate.wsConnections.delete(ws);\n\t\t\t\tstate.topicSubscribers.detach(ws);\n",
+				"ours": "\t\t\t\tstate.wsConnections.delete(ws);\n"
+			},
+			{
+				"lead": "\t\t\t\ttry { await handler.shutdown(); } finally { handler.forceCloseApp(); }\n",
+				"ours": "\t\t\t\tawait handler.shutdown();\n"
 			},
 			{
 				"lead": "hoisted batches on real uWS",
 				"ours": "hoisted batches on the real ws server"
-			},
-			{
-				"lead": "import { createTestServer } from '../src/testing.js';",
-				"ours": "import { createTestServer } from '../src/testing.js';\nimport { SMOOTH_CAPABILITY, SMOOTH_COMMAND_CAPABILITY } from '../src/plugins/smooth/codec.js';\nimport { CELL_CAPABILITY } from '../src/plugins/smooth/cell-decode.js';"
-			},
-			{
-				"lead": "[7, 9], 'cellsnap.protocol:2'",
-				"ours": "[7, 9], CELL_CAPABILITY"
-			},
-			{
-				"lead": "cap: 'cellsnap.protocol:2'",
-				"ours": "cap: CELL_CAPABILITY"
-			},
-			{
-				"lead": "\t\tfor (const cap of [\n\t\t\t'cellsnap.protocol:1',\n\t\t\t'cellsnap.protocol:2',\n\t\t\t'smooth.protocol:2',\n\t\t\t'hello.ok:1',\n\t\t\t'wire.id.batch:1',\n\t\t\t'batch.hoist:1'\n\t\t]) {\n\t\t\texpect(protocolMd).toContain(`| \\`${cap}\\` |`);\n\t\t}\n\t\tfor (const kind of ['smooth.command:1', 'smooth.command:2', 'game:1', 'cursor.move:1', 'crdt.update:1']) {\n\t\t\texpect(protocolMd).toContain(`| \\`${kind}\\` |`);\n\t\t}",
-				"ours": "\t\tconst rows = new Set(Array.from(protocolMd.matchAll(/^\\|\\s*`([^`]+)`\\s*\\|/gm), match => match[1]));\n\t\tfor (const capability of [CELL_CAPABILITY, SMOOTH_CAPABILITY]) {\n\t\t\tconst prefix = capability.split(':')[0] + ':';\n\t\t\texpect([...rows].filter(row => row.startsWith(prefix))).toEqual([capability]);\n\t\t}\n\t\texpect([...rows].filter(row => row.startsWith('smooth.command:'))).toEqual([SMOOTH_COMMAND_CAPABILITY, 'smooth.command:2']);\n\t\tfor (const token of [HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, 'game:1', 'cursor.move:1', 'crdt.update:1']) {\n\t\t\texpect(rows.has(token), token).toBe(true);\n\t\t}"
 			}
 		]
 	},
@@ -6462,5 +6480,41 @@
 	},
 	{
 		"file": "test/smooth-ack-state.test.js"
+	},
+	{
+		"file": "test/client-lifecycle-cluster-metrics.test.js"
+	},
+	{
+		"file": "test/wire-smooth-v8-hardening.test.js"
+	},
+	{
+		"file": "test/crdt-dos-bounds.test.js",
+		"adaptations": [
+			{
+				"lead": "\n\tit('excludes historical prerelease logs from npm pack while preserving scripts/doctor.js for preflight', () => {\n\t\tconst pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));\n\t\texpect(pkg.files).toContain('!docs/prereleases.md');\n\t\texpect(pkg.files).toContain('!docs/early-prereleases.md');\n\t\texpect(pkg.files).toContain('scripts/doctor.js');\n\t\texpect(pkg.files).toContain('scripts/preflight.js');\n\t});\n",
+				"ours": "\n"
+			}
+		]
+	},
+	{
+		"file": "test/smooth-cell-events-lifecycle-packaging.test.js",
+		"adaptations": [
+			{
+				"lead": "const fnMatch = indexSrc.match(/async function resolveHostModule[\\s\\S]*?\\n\\t\\t\\t\\}/);",
+				"ours": "const fnMatch = indexSrc.match(/async function resolveHostModule[\\s\\S]*?\\n\\}/);"
+			}
+		]
+	},
+	{
+		"file": "src/runtime/utils/wire-revision.js"
+	},
+	{
+		"file": "src/runtime/utils/hello-caps.js"
+	},
+	{
+		"file": "src/runtime/utils/platform-clone.js"
+	},
+	{
+		"file": "test/runtime-plugin-hardening.test.js"
 	}
 ]

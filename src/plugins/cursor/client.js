@@ -1,13 +1,13 @@
 /** Cursor stores, movement and optional canvas rendering. */
 
 import { on, status } from '../../client.js';
-import { clientConnection } from '../../client-connection.js';
+import { clientConnection, followWireRevision } from '../../client-connection.js';
 import { monotonicNow, microtask } from '../../client-runtime.js';
 import { managedTopics } from '../../client-topics.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { clientWritable as writable } from '../../client-store.js';
 import {
-	TOPIC_PREFIX, advertiseTimeCap, cancelFrame, cursorStore, resolveViewportRect,
+	TOPIC_PREFIX, advertiseTimeCap, cancelFrame, cursorStore, releaseMovedTopic, resolveViewportRect,
 	scheduleFrame, selfChannels, selfReadable
 } from './cursor-store.js';
 
@@ -89,12 +89,12 @@ function resolveSmoothOptions(raw) {
  */
 
 /** Per-canvas worker host. @type {WeakMap<any, any> | null} */
-const canvasHosts = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
+const canvasHosts = /* @__PURE__ */ (() => typeof WeakMap !== 'undefined' ? new WeakMap() : null)();
 
 /** Terminates a host's worker once its canvas element is unreachable. */
-const workerReaper = typeof FinalizationRegistry !== 'undefined'
+const workerReaper = /* @__PURE__ */ (() => typeof FinalizationRegistry !== 'undefined'
 	? new FinalizationRegistry((worker) => { try { worker.terminate(); } catch { /* already gone */ } })
-	: null;
+	: null)();
 
 /**
  * Pack a display-config color into 0xRRGGBBAA. Accepts a packed 32-bit
@@ -189,6 +189,7 @@ function cursorOnCanvas(topic, options) {
 			configure: () => {},
 			destroy: () => {},
 			self: null,
+			wireMismatch: { subscribe: inertSelf.subscribe },
 			...(feedRate > 0 ? { feed: { subscribe: inert.subscribe } } : {}),
 			...(rendering === 'main' ? { store: { subscribe: inert.subscribe, self: { subscribe: inertSelf.subscribe } } } : {})
 		};
@@ -222,6 +223,7 @@ function cursorOnCanvas(topic, options) {
 	/** @type {Map<string, any>} latest roster (worker mode: pushed; fallback: derived) */
 	let roster = new Map();
 	const feedStore = feedRate > 0 ? writable(new Map()) : null;
+	const wireMismatch = writable(null);
 
 	// Worker-mode internals.
 	let initSent = false;
@@ -353,6 +355,12 @@ function cursorOnCanvas(topic, options) {
 
 	function workerSink(msg) {
 		if (msg === null || typeof msg !== 'object') return;
+		if (msg.type === 'wire-mismatch' && msg.topic === topic) {
+			const revision = msg.wireMismatch?.serverRevision ?? null;
+			wireMismatch.set(msg.wireMismatch);
+			if (host.activeSink === workerSink) followWireRevision(revision);
+			return;
+		}
 		if (msg.type === 'roster' && Array.isArray(msg.users)) {
 			roster = new Map(msg.users);
 			pushConfig();
@@ -436,8 +444,17 @@ function cursorOnCanvas(topic, options) {
 		pumpSig = '';
 	}
 
+	let pageHidden = false;
+	let pendingPageShow = false;
+	let lastMainStatus = '';
+	/** @type {(() => void) | null} */
+	let pageLifecycleCleanup = null;
+
 	function stopWorkerMount() {
 		stopPump();
+		if (pageLifecycleCleanup) { pageLifecycleCleanup(); pageLifecycleCleanup = null; }
+		pageHidden = false;
+		pendingPageShow = false;
 		unwatchMotionPreference();
 		unwatchSelf();
 		if (statusUnsub) { statusUnsub(); statusUnsub = null; }
@@ -449,20 +466,34 @@ function cursorOnCanvas(topic, options) {
 		initSent = false;
 		host.activeTopic = null;
 		host.activeSink = null;
+		wireMismatch.set(null);
+		releaseMovedTopic(topic);
 	}
 
 	function mountWorker() {
 		host.activeTopic = topic;
 		host.activeSink = workerSink;
-		// Init waits for the main connection's first 'open': by then the auth
-		// preflight has run (cookies are minted) and the endpoint is proven
-		// reachable, so the worker socket can dial the same URL cold.
-		let subscribing = true;
-		let initialError;
-		let initialFailed = false;
-		statusUnsub = status.subscribe((s) => {
-			if (s !== 'open') return;
+		pageHidden = false;
+		pendingPageShow = false;
+		const onPageHide = () => {
+			if (pageHidden) return;
+			pageHidden = true;
+			pendingPageShow = false;
+			stopPump();
+			if (host.worker && initSent) {
+				try { host.worker.postMessage({ type: 'pagehide' }); } catch { /* worker already failed */ }
+			}
+		};
+		const activateWorkerOnOpen = (sync) => {
 			try {
+				if (pendingPageShow) {
+					pendingPageShow = false;
+					if (host.worker && initSent) {
+						host.worker.postMessage({ type: 'pageshow' });
+						startPump();
+						return;
+					}
+				}
 				sendInit();
 				workerAckUnsub?.();
 				const connection = clientConnection.get();
@@ -472,7 +503,7 @@ function cursorOnCanvas(topic, options) {
 					}
 				}) ?? null;
 			} catch (error) {
-				if (subscribing) { initialFailed = true; initialError = error; }
+				if (sync) { initialFailed = true; initialError = error; }
 				else {
 					stopWorkerMount();
 					refCount = 0;
@@ -480,11 +511,49 @@ function cursorOnCanvas(topic, options) {
 					microtask(() => { throw error; });
 				}
 			}
+		};
+		const onPageRestore = () => {
+			if (!pageHidden) return;
+			pageHidden = false;
+			if (lastMainStatus === 'open') {
+				if (host.worker && initSent) {
+					try { host.worker.postMessage({ type: 'pageshow' }); } catch { /* worker already failed */ }
+					startPump();
+				} else if (!initSent) {
+					activateWorkerOnOpen(false);
+				}
+			} else {
+				pendingPageShow = true;
+			}
+		};
+		const onVisibilityChange = () => {
+			if (typeof document !== 'undefined' && !document.hidden) onPageRestore();
+		};
+		const win = typeof window !== 'undefined' ? window : null;
+		const doc = typeof document !== 'undefined' ? document : null;
+		win?.addEventListener?.('pagehide', onPageHide);
+		win?.addEventListener?.('pageshow', onPageRestore);
+		doc?.addEventListener?.('visibilitychange', onVisibilityChange);
+		pageLifecycleCleanup = () => {
+			win?.removeEventListener?.('pagehide', onPageHide);
+			win?.removeEventListener?.('pageshow', onPageRestore);
+			doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
+		};
+
+		// Init waits for the main connection's first 'open': by then the auth
+		// preflight has run (cookies are minted) and the endpoint is proven
+		// reachable, so the worker socket can dial the same URL cold.
+		let subscribing = true;
+		let initialError;
+		let initialFailed = false;
+		statusUnsub = status.subscribe((s) => {
+			lastMainStatus = s;
+			if (s !== 'open' || pageHidden) return;
+			activateWorkerOnOpen(subscribing);
 		});
 		subscribing = false;
 		if (initialFailed) {
-			statusUnsub();
-			statusUnsub = null;
+			stopWorkerMount();
 			throw initialError;
 		}
 		return function teardown() {
@@ -605,6 +674,7 @@ function cursorOnCanvas(topic, options) {
 	}
 
 	const handle = {
+		wireMismatch: { subscribe: wireMismatch.subscribe },
 		/**
 		 * Start rendering. Returns a teardown function, so the natural Svelte
 		 * binding is `$effect(() => cursor(topic, { canvas }).mount())`.

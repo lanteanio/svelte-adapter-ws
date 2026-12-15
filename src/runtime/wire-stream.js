@@ -47,7 +47,7 @@ function u32ToF32(bits) {
 
 /** Every codec drops the frame without reading the reason. */
 function invalidStream() {
-	return new RangeError('wire-stream: invalid or truncated number');
+	return new RangeError();
 }
 
 /** Trailing zero bits of a non-zero 32-bit word (0..31). */
@@ -55,22 +55,55 @@ function ctz32(x) {
 	return 31 - Math.clz32(x & -x);
 }
 
+const StreamSlot = /* @__PURE__ */ (() => {
+	class StreamSlot {
+		constructor() {
+			this.has = false; // a previous sample exists
+			this.prev = 0; // previous value
+			this.prevDelta = 0; // previous first-difference (the dod chain)
+			this.hasWindow = false; // a float64 XOR window is established
+			this.wLead = 0; // window leading-zero count
+			this.wLen = 64; // window meaningful-bit length
+			/** @type {'int' | 'f32' | 'f64' | null} */
+			this.mode = null; // Smooth number lane
+			this.prevF32Bits = 0; // previous finite f32 bit pattern (u32)
+			this.hasF32Window = false; // an f32 XOR window is established
+			this.f32Lead = 0; // f32 window leading-zero count (0..31)
+			this.f32Trail = 0; // f32 window trailing-zero count (0..31)
+		}
+	}
+	// Pre-transition double-valued fields once on the shared shape so writing
+	// floating-point values or high-bit u32 patterns never deprecates the map.
+	const warm = new StreamSlot();
+	warm.prev = 0.5;
+	warm.prevDelta = 0.5;
+	warm.prevF32Bits = 0xbf800000;
+	return StreamSlot;
+})();
+
 /** Fresh per-series temporal state. Reset on reconnect / on the series ending. */
 export function createStreamSlot() {
-	return {
-		has: false, // a previous sample exists
-		prev: 0, // previous value
-		prevDelta: 0, // previous first-difference (the dod chain)
-		hasWindow: false, // a float64 XOR window is established
-		wLead: 0, // window leading-zero count
-		wLen: 64, // window meaningful-bit length
-		/** @type {'int' | 'f32' | 'f64' | null} */
-		mode: null, // Smooth number lane
-		prevF32Bits: 0, // previous finite f32 bit pattern (u32)
-		hasF32Window: false, // an f32 XOR window is established
-		f32Lead: 0, // f32 window leading-zero count (0..31)
-		f32Trail: 0 // f32 window trailing-zero count (0..31)
-	};
+	return new StreamSlot();
+}
+
+/**
+ * Shallow-copy a stream slot onto the same monomorphic StreamSlot shape.
+ * @param {ReturnType<typeof createStreamSlot>} slot
+ */
+export function cloneStreamSlot(slot) {
+	const copy = new StreamSlot();
+	copy.has = slot.has;
+	copy.prev = slot.prev;
+	copy.prevDelta = slot.prevDelta;
+	copy.hasWindow = slot.hasWindow;
+	copy.wLead = slot.wLead;
+	copy.wLen = slot.wLen;
+	copy.mode = slot.mode;
+	copy.prevF32Bits = slot.prevF32Bits;
+	copy.hasF32Window = slot.hasF32Window;
+	copy.f32Lead = slot.f32Lead;
+	copy.f32Trail = slot.f32Trail;
+	return copy;
 }
 
 // Destructure the words before performing any user-observable read or write.
@@ -140,19 +173,7 @@ export function writeStreamValue(bw, slot, value) {
 				bw.writeBit(0);
 			} else {
 				bw.writeBit(1);
-				if (dod >= -64 && dod <= 63) {
-					bw.writeBit(0);
-					writeSigned(bw, dod, 7);
-				} else if (dod >= -256 && dod <= 255) {
-					bw.writeBits(0b10, 2);
-					writeSigned(bw, dod, 9);
-				} else if (dod >= -2048 && dod <= 2047) {
-					bw.writeBits(0b110, 3);
-					writeSigned(bw, dod, 12);
-				} else {
-					bw.writeBits(0b111, 3);
-					writeSigned(bw, dod, 32);
-				}
+				writeDodNonZero(bw, dod);
 			}
 			slot.prev = value;
 			slot.prevDelta = delta;
@@ -169,21 +190,7 @@ export function writeStreamValue(bw, slot, value) {
 		bw.writeBit(0); // identical to prev
 	} else {
 		bw.writeBit(1);
-		const lead = clz64(xhi, xlo);
-		const trail = ctz64(xhi, xlo);
-		const len = 64 - lead - trail;
-		if (slot.hasWindow && lead >= slot.wLead && lead + len <= slot.wLead + slot.wLen) {
-			bw.writeBit(0); // reuse the established window
-			writeSpan(bw, xhi, xlo, slot.wLead, slot.wLen);
-		} else {
-			bw.writeBit(1); // new window
-			bw.writeBits(lead, 6);
-			bw.writeBits(len - 1, 6);
-			writeSpan(bw, xhi, xlo, lead, len);
-			slot.hasWindow = true;
-			slot.wLead = lead;
-			slot.wLen = len;
-		}
+		writeF64XorNonZero(bw, slot, xhi, xlo);
 	}
 	slot.prev = value;
 	slot.prevDelta = 0;
@@ -209,13 +216,7 @@ export function readStreamValue(br, slot) {
 	}
 	if (br.readBit() === 0) {
 		// Int mode.
-		let dod = 0;
-		if (br.readBit() === 1) {
-			if (br.readBit() === 0) dod = readSigned(br, 7);
-			else if (br.readBit() === 0) dod = readSigned(br, 9);
-			else if (br.readBit() === 0) dod = readSigned(br, 12);
-			else dod = readSigned(br, 32);
-		}
+		const dod = br.readBit() === 0 ? 0 : readDodNonZero(br);
 		const delta = slot.prevDelta + dod;
 		const value = slot.prev + delta;
 		slot.prev = value;
@@ -586,30 +587,24 @@ export function writeSmoothValue(bw, slot, value) {
  */
 export function readSmoothValue(br, slot) {
 	if (!slot.has) {
-		if (br.readBit() === 0) {
-			const bits = br.readBits(32) >>> 0;
-			const value = u32ToF32(bits);
-			if (!Number.isFinite(value)) throw invalidStream();
-			slot.has = true;
-			slot.prev = value;
-			slot.prevDelta = 0;
-			slot.prevF32Bits = bits;
-			slot.hasWindow = false;
-			slot.hasF32Window = false;
-			slot.mode = Number.isSafeInteger(value) && !Object.is(value, -0) ? 'int' : 'f32';
-			return value;
+		const isF32 = br.readBit() === 0;
+		let value;
+		let f32Bits;
+		if (isF32) {
+			f32Bits = br.readBits(32) >>> 0;
+			value = u32ToF32(f32Bits);
+		} else {
+			value = wordsToF64(br.readBits(32), br.readBits(32));
+			f32Bits = Number.isFinite(Math.fround(value)) ? f32ToU32(value) : 0;
 		}
-		const hi = br.readBits(32);
-		const lo = br.readBits(32);
-		const value = wordsToF64(hi, lo);
 		if (!Number.isFinite(value)) throw invalidStream();
 		slot.has = true;
 		slot.prev = value;
 		slot.prevDelta = 0;
-		slot.prevF32Bits = Number.isFinite(Math.fround(value)) ? f32ToU32(value) : 0;
+		slot.prevF32Bits = f32Bits;
 		slot.hasWindow = false;
 		slot.hasF32Window = false;
-		slot.mode = Number.isSafeInteger(value) && !Object.is(value, -0) ? 'int' : 'f64';
+		slot.mode = Number.isSafeInteger(value) && !Object.is(value, -0) ? 'int' : (isF32 ? 'f32' : 'f64');
 		return value;
 	}
 

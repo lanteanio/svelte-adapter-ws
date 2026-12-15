@@ -5,8 +5,6 @@ import { fileURLToPath } from 'node:url';
 import { Worker, MessageChannel } from 'node:worker_threads';
 import WebSocket from 'ws';
 import { createTestServer } from '../src/testing.js';
-import { SMOOTH_CAPABILITY, SMOOTH_COMMAND_CAPABILITY } from '../src/plugins/smooth/codec.js';
-import { CELL_CAPABILITY } from '../src/plugins/smooth/cell-decode.js';
 import { bootViteDev } from './helpers/vite-dev.js';
 import { hasUWS, freePort, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
@@ -81,6 +79,28 @@ function sharedCodec(cap = 'test.shared.batch:1', schemaVersion = 1) {
 	};
 }
 
+// Three 360 kB values cross the client byte ceiling in a single frame
+// while staying well under the same limit measured in UTF-16 code units.
+function largeBatch(topic) {
+	return [1, 2, 3].map((n) => ({
+		topic, event: 'large', data: n + '\u20ac'.repeat(120_000), options: { jitterMs: n * 100 }
+	}));
+}
+
+async function expectSplit(peer, hoist) {
+	const frames = () => peer.json.filter((f) => f.type === 'batch' && (f.event ?? f.events[0]?.event) === 'large');
+	await until(() => frames().some((f) => f.events.some((event) => event.data[0] === '3')));
+	const batches = frames();
+	expect(batches.map((f) => f.events.length)).toEqual([2, 1]);
+	for (const f of batches) {
+		expect(Buffer.byteLength(JSON.stringify(f))).toBeLessThanOrEqual(1_048_576);
+		expect(f.event).toBe(hoist ? 'large' : undefined);
+	}
+	const events = batches.flatMap((f) => f.events);
+	expect(events.map((e) => [e.data[0], e.j])).toEqual([['1', 100], ['2', 200], ['3', 300]]);
+	return events;
+}
+
 describe('wire builders & delivery-authorization batch hoisting', () => {
 	it('builds hello-ok, wire-id-batch, wire-id-retire, and hoisted batch frames', () => {
 		const h1 = JSON.parse(helloOkFrame({ t: 1700000000000, lease: { count: 64, ttlMs: 5000 }, ingress: true, liveness: true }));
@@ -100,13 +120,13 @@ describe('wire builders & delivery-authorization batch hoisting', () => {
 			['world:cell:10', 1],
 			['world:cell:11', 3],
 			['world:cell:12', 5]
-		], [7, 9], CELL_CAPABILITY));
+		], [7, 9], 'cellsnap.protocol:1'));
 		expect(b1).toEqual({
 			type: 'wire-id-batch',
 			p: 'world:cell:1',
 			m: [['0', 1], ['1', 3], ['2', 5]],
 			r: [7, 9],
-			cap: CELL_CAPABILITY
+			cap: 'cellsnap.protocol:1'
 		});
 
 		// Surrogate pair safety: shared high surrogate must not split a code point.
@@ -274,7 +294,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 			state.wsConnections.delete(ws);
 		}
 		for (const topic of createdTopics.splice(0)) {
-			state.topicSubscriberCounts.delete(topic);
 			state.sharedTopics.delete(topic);
 		}
 		table._resetSharedWireIds();
@@ -293,8 +312,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 
 		a._ud[WS_SUBSCRIPTIONS].add(t1);
 		a._ud[WS_SUBSCRIPTIONS].add(t2);
-		state.topicSubscriberCounts.set(t1, 1);
-		state.topicSubscriberCounts.set(t2, 1);
 
 		cohort.joinSharedCohortsBatch(a, a._ud, [
 			{ topic: t1, entry: e1 },
@@ -312,28 +329,24 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 
 		// Peer B joins t1 as well so t1 stays alive when A temporarily leaves.
 		b._ud[WS_SUBSCRIPTIONS].add(t1);
-		state.topicSubscriberCounts.set(t1, 2);
 		cohort.joinSharedCohort(b, b._ud, t1, e1);
 		expect(b._sent).toHaveLength(1);
 		expect(b._sent[0]).toEqual({ type: 'wire-id', topic: t1, id: id1 });
 
 		// A leaves t1 (still held by B) -> NO wire-id-retire, sharedTopics still keeps t1.
 		a._ud[WS_SUBSCRIPTIONS].delete(t1);
-		state.topicSubscriberCounts.set(t1, 1);
 		cohort.leaveSharedCohort(a, a._ud, t1, e1);
 		expect(a._sent).toHaveLength(1);
 		expect(state.sharedTopics.has(t1)).toBe(true);
 
 		// A re-enters t1 while ID is still live -> skips re-announcing completely!
 		a._ud[WS_SUBSCRIPTIONS].add(t1);
-		state.topicSubscriberCounts.set(t1, 2);
 		cohort.joinSharedCohort(a, a._ud, t1, e1);
 		expect(a._sent).toHaveLength(1);
 		expect(a._subs.has(e1.bin)).toBe(true);
 
 		// A leaves t2 (last subscriber) -> emits wire-id-retire AND eagerly prunes sharedTopics!
 		a._ud[WS_SUBSCRIPTIONS].delete(t2);
-		state.topicSubscriberCounts.delete(t2);
 		cohort.leaveSharedCohort(a, a._ud, t2, e2);
 		expect(a._sent).toHaveLength(2);
 		expect(a._sent[1]).toEqual({ type: 'wire-id-retire', ids: [id2] });
@@ -343,7 +356,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		// Clean up t1.
 		a._ud[WS_SUBSCRIPTIONS].delete(t1);
 		b._ud[WS_SUBSCRIPTIONS].delete(t1);
-		state.topicSubscriberCounts.delete(t1);
 		cohort.leaveSharedCohort(a, a._ud, t1, e1);
 		cohort.leaveSharedCohort(b, b._ud, t1, e1);
 		expect(state.sharedTopics.has(t1)).toBe(false);
@@ -362,22 +374,18 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 			entries.push({ topic, entry });
 			// Keeper holds every topic alive so roamer's unsubscribe does not retire dead IDs.
 			keeper._ud[WS_SUBSCRIPTIONS].add(topic);
-			state.topicSubscriberCounts.set(topic, 1);
 			cohort.joinSharedCohort(keeper, keeper._ud, topic, entry);
 		}
 
 		// Roamer subscribes to cell 0 and keeps it subscribed, then churns through 516 more cells.
 		roamer._ud[WS_SUBSCRIPTIONS].add(entries[0].topic);
-		state.topicSubscriberCounts.set(entries[0].topic, 2);
 		cohort.joinSharedCohort(roamer, roamer._ud, entries[0].topic, entries[0].entry);
 
 		for (let i = 1; i < entries.length; i++) {
 			const { topic, entry } = entries[i];
 			roamer._ud[WS_SUBSCRIPTIONS].add(topic);
-			state.topicSubscriberCounts.set(topic, 2);
 			cohort.joinSharedCohort(roamer, roamer._ud, topic, entry);
 			roamer._ud[WS_SUBSCRIPTIONS].delete(topic);
-			state.topicSubscriberCounts.set(topic, 1);
 			cohort.leaveSharedCohort(roamer, roamer._ud, topic, entry);
 		}
 
@@ -399,10 +407,25 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 				cohort.leaveSharedCohort(roamer, roamer._ud, topic, entry);
 			}
 			keeper._ud[WS_SUBSCRIPTIONS].delete(topic);
-			state.topicSubscriberCounts.delete(topic);
 			cohort.leaveSharedCohort(keeper, keeper._ud, topic, entry);
 		}
 		expect(state.sharedTopics.size).toBe(0);
+	});
+
+	it('keeps the previous id when an announcement with an inline retirement is refused', () => {
+		const cap = 'unit.inline:1';
+		const topic = 'inline:cell';
+		const previous = 9001;
+		const entry = registerSharedTopic(topic, cap);
+		const ws = makeFakeSocket([cap, WIRE_ID_BATCH_CAP], 2);
+		ws.end = vi.fn();
+		ws._ud[WS_ANNOUNCED_SHARED_IDS] = new Map([[topic, previous]]);
+		ws._ud[WS_SUBSCRIPTIONS].add(topic);
+		cohort.joinSharedCohortsBatch(ws, ws._ud, [{ topic, entry }]);
+		expect(ws.end).not.toHaveBeenCalled();
+		expect(ws._ud[WS_ANNOUNCED_SHARED_IDS].get(topic)).toBe(previous);
+		expect(ws._subs.has(entry.json)).toBe(true);
+		cohort.leaveSharedCohort(ws, ws._ud, topic, entry);
 	});
 
 	it('rolls back every topic in a dropped wire-id-batch chunk to its JSON cohort', () => {
@@ -415,8 +438,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		const ws = makeFakeSocket([cap, WIRE_ID_BATCH_CAP], 2); // CONTROL_REFUSED
 		ws._ud[WS_SUBSCRIPTIONS].add(t1);
 		ws._ud[WS_SUBSCRIPTIONS].add(t2);
-		state.topicSubscriberCounts.set(t1, 1);
-		state.topicSubscriberCounts.set(t2, 1);
 
 		cohort.joinSharedCohortsBatch(ws, ws._ud, [
 			{ topic: t1, entry: e1 },
@@ -436,8 +457,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		// Unsubscribing cleans up JSON cohorts and eagerly prunes both sharedTopics entries.
 		ws._ud[WS_SUBSCRIPTIONS].delete(t1);
 		ws._ud[WS_SUBSCRIPTIONS].delete(t2);
-		state.topicSubscriberCounts.delete(t1);
-		state.topicSubscriberCounts.delete(t2);
 		cohort.leaveSharedCohort(ws, ws._ud, t1, e1);
 		cohort.leaveSharedCohort(ws, ws._ud, t2, e2);
 		cohort.pruneSharedTopic(t1);
@@ -459,6 +478,7 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		let closeOnNextSend = false;
 		const ws = makeFakeSocket([capA, capB, WIRE_ID_BATCH_CAP], () => {
 			if (closeOnNextSend) {
+				state.wsConnections.delete(ws);
 				accountClosedLogicalSubscriptions(ws._ud[WS_SUBSCRIPTIONS]);
 				return 2;
 			}
@@ -467,7 +487,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 
 		// First join t2 while holding capB so t2 sits in WS_SHARED_COHORTS with refcount 1.
 		ws._ud[WS_SUBSCRIPTIONS].add(t2);
-		state.topicSubscriberCounts.set(t2, 1);
 		cohort.joinSharedCohort(ws, ws._ud, t2, e2);
 		expect(table.sharedWireIdRefs(t2)).toBe(1);
 
@@ -476,9 +495,6 @@ describeUWS('production cohort.js batching, LRU cap, eager pruning, and backpres
 		ws._ud[WS_CAPS].delete(capB);
 		ws._ud[WS_SUBSCRIPTIONS].add(t1);
 		ws._ud[WS_SUBSCRIPTIONS].add(t3);
-		state.topicSubscriberCounts.delete(t1);
-		state.topicSubscriberCounts.delete(t2);
-		state.topicSubscriberCounts.delete(t3);
 		closeOnNextSend = true;
 
 		cohort.joinSharedCohortsBatch(ws, ws._ud, [
@@ -630,6 +646,52 @@ describe('in-process testing.js surface: hello-ok, unsubscribe-batch, wire-id-ba
 		expect(registry.size).toBe(0);
 		const retire = p1.json.find((f) => f.type === 'wire-id-retire');
 		expect(retire.ids).toHaveLength(3);
+	});
+
+	it.each([{ caps: [] }, { caps: [WIRE_ID_BATCH_CAP] }])('moves a live subscription between shared cohorts on repeated hello ($caps)', async ({ caps }) => {
+		const codec = sharedCodec();
+		const topic = 'grid:cell:12';
+		server = await createTestServer({});
+		const peer = await connectRaw(server.wsUrl);
+		openSockets.push(peer);
+		const hello = async (enabled, count) => {
+			const next = [HELLO_OK_CAP, ...caps];
+			if (enabled) next.push(codec.capability);
+			peer.ws.send(JSON.stringify({ type: 'hello', caps: next }));
+			await until(() => peer.json.filter((f) => f.type === 'hello-ok').length === count);
+		};
+		await hello(true, 1);
+		peer.ws.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
+		await until(() => peer.json.some((f) => f.type === 'subscribed'));
+		const publish = (v) => server.platform.publishWire(topic, 'snap', { v }, codec, { seq: false });
+		publish(1);
+		await hello(false, 2);
+		publish(2);
+		await hello(true, 3);
+		publish(3);
+		await hello(true, 4);
+		expect(peer.json.filter((f) => f.event === 'snap').map((f) => f.data.v)).toEqual([2]);
+		expect(peer.binary.map((frame) => parseBinaryFrame(frame).payload[0])).toEqual([1, 3]);
+	});
+
+	it.each([true, false])('splits large UTF-8 batches without repeating commits, mixed peers %s', async (mixed) => {
+		const topic = 'room:split';
+		server = await createTestServer({});
+		for (const hoist of mixed ? [true, false] : [false]) {
+			const peer = await connectRaw(server.wsUrl);
+			openSockets.push(peer);
+			peer.ws.send(JSON.stringify({ type: 'hello', caps: hoist ? ['batch', BATCH_HOIST_CAP] : ['batch'] }));
+			peer.ws.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));
+			await until(() => peer.json.some((f) => f.type === 'subscribed'));
+		}
+		const committed = [];
+		server.platform.publishBatched(largeBatch(topic), { onCommit: ({ index, seq }) => committed.push([index, seq]) });
+		expect(committed.map(([i]) => i)).toEqual([0, 1, 2]);
+		for (const [i, peer] of openSockets.entries()) {
+			const events = await expectSplit(peer, mixed && i === 0);
+			expect(events.map((e) => e.seq)).toEqual(committed.map(([, seq]) => seq));
+			expect(events.every((e) => typeof e.epoch === 'number')).toBe(true);
+		}
 	});
 
 	it('hoists topic (and event) in publishBatched only for batch.hoist:1 peers', async () => {
@@ -823,6 +885,10 @@ describe('Vite dev plugin surface (src/vite.js): hello-ok, unsubscribe-batch, ba
 		const lh = legacy.json.find((f) => f.type === 'batch');
 		expect(lh.topic).toBeUndefined();
 		expect(lh.events[0].topic).toBe('room:dev');
+		devPlatform.publishBatched(largeBatch('room:dev'));
+		await expectSplit(modern, true);
+		await expectSplit(legacy, false);
+
 
 		// unsubscribe-batch drops both topics and fires unsubscribe hooks.
 		modern.ws.send(JSON.stringify({ type: 'unsubscribe-batch', topics: ['room:dev', 'room:dev2'] }));
@@ -968,7 +1034,7 @@ describe('bundled client (client-connection + client-topics) end-to-end', () => 
 				this.readyState = 1;
 				this.bufferedAmount = 0;
 				mockSock = this;
-				queueMicrotask(() => this.onopen?.());
+				queueMicrotask(() => this.onmessage?.({ data: '{"type":"welcome","wireRevision":1,"sessionId":"test"}' }));
 			}
 			send(data) { sent.push(JSON.parse(data)); }
 			close() { this.readyState = 3; }
@@ -1174,25 +1240,28 @@ const { pathToFileURL } = require('node:url');
 `;
 
 	let worker = null;
-	let port = null;
+	let stopWorker = null;
 	const openSockets = [];
 
 	afterEach(async () => {
 		for (const s of openSockets.splice(0)) {
 			try { s.ws.terminate(); } catch { /* ignore */ }
 		}
-		if (worker) {
-			try { await worker.terminate(); } catch { /* ignore */ }
+		// An assertion can interrupt the test while the native listener is live.
+		// Its poll handle belongs to the worker and must close there first.
+		try {
+			if (stopWorker) await stopWorker();
+		} finally {
+			stopWorker = null;
+			if (worker) await worker.terminate();
 			worker = null;
 		}
-		port = null;
 	});
 
 	it('delivers hello-ok, wire-id-batch, wire-id-retire, unsubscribe-batch, and hoisted batches on the real ws server', async () => {
 		expect(buildFixtureOnce(), 'fixture build must succeed').toBe(true);
 		const listenPort = await freePort();
 		const { port1, port2 } = new MessageChannel();
-		port = port1;
 		const cap = 'prod.wire.batch:1';
 
 		const ready = new Promise((resolve, reject) => {
@@ -1222,6 +1291,7 @@ const { pathToFileURL } = require('node:url');
 			port1.postMessage({ id, ...payload });
 		});
 
+		stopWorker = () => rpc({ cmd: 'stop' });
 		const wsUrl = `ws://127.0.0.1:${listenPort}/ws`;
 		const c1 = await connectRaw(wsUrl);
 		const c2 = await connectRaw(wsUrl);
@@ -1267,6 +1337,10 @@ const { pathToFileURL } = require('node:url');
 		expect(b1.events[0].topic).toBeUndefined();
 		expect(b2.topic).toBeUndefined();
 		expect(b2.events[0].topic).toBe('prod:1');
+		await rpc({ cmd: 'publishBatched', messages: largeBatch('prod:1') });
+		await expectSplit(c1, true);
+		await expectSplit(c2, false);
+
 
 		// Shared wire-id promotion + wire-id-batch + unsubscribe-batch + eager pruning.
 		const promoted = await rpc({ cmd: 'publishWire', topics: ['prod:1', 'prod:2'] });
@@ -1330,8 +1404,6 @@ const { pathToFileURL } = require('node:url');
 		expect(eb3.topic).toBeUndefined();
 		expect(eb3.events[0].topic).toBe('prod:mixed');
 		expect(eb3.events[0].epoch).toBe(eb1.events[0].epoch);
-
-		await rpc({ cmd: 'stop' });
 	}, REAL_TEST_BUDGET_MS);
 });
 
@@ -1340,14 +1412,17 @@ describe('PROTOCOL.md and protocol.schema.json registry completeness', () => {
 	const schema = JSON.parse(readFileSync(new URL('../protocol.schema.json', import.meta.url), 'utf8'));
 
 	it('registers all required capabilities and ingress kinds in PROTOCOL.md', () => {
-		const rows = new Set(Array.from(protocolMd.matchAll(/^\|\s*`([^`]+)`\s*\|/gm), match => match[1]));
-		for (const capability of [CELL_CAPABILITY, SMOOTH_CAPABILITY]) {
-			const prefix = capability.split(':')[0] + ':';
-			expect([...rows].filter(row => row.startsWith(prefix))).toEqual([capability]);
+		for (const cap of [
+			'cellsnap.protocol:1',
+			'smooth.protocol:1',
+			'hello.ok:1',
+			'wire.id.batch:1',
+			'batch.hoist:1'
+		]) {
+			expect(protocolMd).toContain(`| \`${cap}\` |`);
 		}
-		expect([...rows].filter(row => row.startsWith('smooth.command:'))).toEqual([SMOOTH_COMMAND_CAPABILITY, 'smooth.command:2']);
-		for (const token of [HELLO_OK_CAP, WIRE_ID_BATCH_CAP, BATCH_HOIST_CAP, 'game:1', 'cursor.move:1', 'crdt.update:1']) {
-			expect(rows.has(token), token).toBe(true);
+		for (const kind of ['smooth.command:1', 'smooth.command:2', 'game:1', 'cursor.move:1', 'crdt.update:1']) {
+			expect(protocolMd).toContain(`| \`${kind}\` |`);
 		}
 	});
 

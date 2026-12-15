@@ -107,6 +107,34 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 	return delivered;
 }
 
+function batchJsonEnvelope(io, index) {
+	return io.getEnvelope ? io.getEnvelope(index) : io.envelopes[index];
+}
+
+function batchJsonCache(io, index) {
+	return io.getCache ? io.getCache(index) : io.caches?.[index];
+}
+
+function buildStatefulEntryFrame(buildFrame, buildGenFrame, schemaVersion, frameVersion, epoch, id, seq, bytes) {
+	return epoch !== null && seq > 0
+		? buildGenFrame(schemaVersion, id, seq, epoch, bytes)
+		: buildFrame(frameVersion, id, seq, bytes);
+}
+
+function sendStatefulJsonEntry(io, index) {
+	return send(io, io.ws, batchJsonEnvelope(io, index), false, batchJsonCache(io, index));
+}
+
+function sendStatefulJsonFrom(io, ex, start) {
+	let result = 1;
+	for (let i = start; i < io.datas.length; i++) {
+		if (ex !== null && ex[i] === io.ws) continue;
+		result = sendStatefulJsonEntry(io, i);
+		if (result === SEND_THROWN) break;
+	}
+	return result;
+}
+
 /**
  * Encode and deliver one stateful codec batch to one subscriber. This is the
  * production batch primitive; test helpers execute the same function.
@@ -168,25 +196,7 @@ export function deliverStatefulWireBatch(io) {
 		updates = io.datas;
 	}
 
-	const jsonEnvAt = (i) => io.getEnvelope ? io.getEnvelope(i) : io.envelopes[i];
-	const jsonCacheAt = (i) => io.getCache ? io.getCache(i) : io.caches?.[i];
-	const buildEntryFrame = (id, seq, bytes) => (epoch !== null && seq > 0
-		? buildGenFrame(schemaVersion, id, seq, epoch, bytes)
-		: buildFrame(frameVersion, id, seq, bytes));
-
-	const sendJsonEntry = (i) => send(io, io.ws, jsonEnvAt(i), false, jsonCacheAt(i));
-
-	const sendJsonFrom = (start) => {
-		let result = 1;
-		for (let i = start; i < io.datas.length; i++) {
-			if (ex !== null && ex[i] === io.ws) continue;
-			result = sendJsonEntry(i);
-			if (result === SEND_THROWN) break;
-		}
-		return result;
-	};
-
-	if (!isWireVersion(schemaVersion)) return sendJsonFrom(0);
+	if (!isWireVersion(schemaVersion)) return sendStatefulJsonFrom(io, ex, 0);
 	const payload = io.wire.encode(io.event + '-batch', { updates }, io.state);
 	if (payload == null) {
 		let result = 1;
@@ -194,20 +204,20 @@ export function deliverStatefulWireBatch(io) {
 			if (ex !== null && ex[i] === io.ws) continue;
 			const entryPayload = io.wire.encode(io.event, io.datas[i], io.state);
 			if (entryPayload == null) {
-				result = sendJsonEntry(i);
+				result = sendStatefulJsonEntry(io, i);
 				continue;
 			}
 			if (!isUint8Array(entryPayload)) throw new TypeError('wire.encode must return Uint8Array or null');
 			const id = io.ensureId(io.ws, io.ud, io.topic);
 			if (id === -1) {
 				io.poison(io.ws, io.ud, io.wire.capability);
-				return sendJsonFrom(i);
+				return sendStatefulJsonFrom(io, ex, i);
 			}
-			result = send(io, io.ws, buildEntryFrame(id, io.seqs[i], entryPayload), true);
+			result = send(io, io.ws, buildStatefulEntryFrame(buildFrame, buildGenFrame, schemaVersion, frameVersion, epoch, id, io.seqs[i], entryPayload), true);
 			if (result === SEND_THROWN) return result;
 			if (result === 2) {
 				io.poison(io.ws, io.ud, io.wire.capability);
-				return sendJsonFrom(i + 1);
+				return sendStatefulJsonFrom(io, ex, i + 1);
 			}
 		}
 		return result;
@@ -217,9 +227,9 @@ export function deliverStatefulWireBatch(io) {
 	const id = io.ensureId(io.ws, io.ud, io.topic);
 	if (id === -1) {
 		io.poison(io.ws, io.ud, io.wire.capability);
-		return sendJsonFrom(0);
+		return sendStatefulJsonFrom(io, ex, 0);
 	}
-	const result = send(io, io.ws, buildEntryFrame(id, io.seqs[lastIncluded], payload), true);
+	const result = send(io, io.ws, buildStatefulEntryFrame(buildFrame, buildGenFrame, schemaVersion, frameVersion, epoch, id, io.seqs[lastIncluded], payload), true);
 	if (result === 2) io.poison(io.ws, io.ud, io.wire.capability);
 	return result;
 }

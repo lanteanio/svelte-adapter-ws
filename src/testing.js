@@ -35,6 +35,9 @@ import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { binaryOnly, codecDeclinesWire, codecDeclinesWireBatch, codecVersion, lateWireEnvelope, wireFrame } from './runtime/handler/wire-envelope.js';
 import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from './runtime/replay-generation.js';
 import { buildBinaryGenerationFrame, isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, wireIdBatchFrame, BATCH_HOIST_CAP, HELLO_OK_CAP, helloOkFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
+import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
+import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
+import { clonePlatform } from './runtime/utils/platform-clone.js';
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './runtime/handler/relay-wire-encoding.js';
 import { batchEnvelopeFor } from './runtime/handler/batch-envelope.js';
 import { admitSharedTopic } from './runtime/handler/shared-topic-admission.js';
@@ -1819,7 +1822,7 @@ export async function createTestServer(input = {}) {
 	// Binary wire (0x03) capability accounting + topic-id assignment, mirroring
 	// production handler.js so the cap-gated binary publish path is exercised
 	// by createTestServer-based suites. Shared primitives live in ./src/runtime/wire.js.
-	const capCountsT = createCapCounts();
+	const capCountsT = createCapCounts(KNOWN_CAPABILITIES);
 	const poisonedCapCounts = new Map();
 	const hasPoisonedWireCapT = (capability) => poisonedCapCounts.has(capability);
 
@@ -3313,7 +3316,10 @@ export async function createTestServer(input = {}) {
 			const prefix = typeof wireOrPrefix === 'string' ? wireOrPrefix : undefined;
 			const wire = prefix === undefined ? wireOrPrefix : maybeWire;
 			registerSharedCodecPrefixes(sharedTopicPrefixesT, wire, prefix);
-			if (wire && typeof wire.capability === 'string') byCapabilityT.set(wire.capability, wire);
+			if (wire && typeof wire.capability === 'string') {
+				byCapabilityT.set(wire.capability, wire);
+				capCountsT.markKnown(wire.capability);
+			}
 		},
 		relayPublishWire(topic, event, data, capability, seq, compress, epoch = null) {
 			// Mirror of handler/platform.js relayPublishWire: re-derive the codec from
@@ -4722,10 +4728,9 @@ export async function createTestServer(input = {}) {
 			userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
 			// Promote the upgrade-time requestId into a per-connection platform
 			// clone and drop the carry slot, as the production handler does.
-			const wsPlatform = Object.create(platform);
 			const carriedRequestId = userData[CARRY_REQUEST_ID];
 			assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
-			wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
+			const wsPlatform = clonePlatform(platform, typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid());
 			userData[WS_PLATFORM] = wsPlatform;
 			delete userData[CARRY_REQUEST_ID];
 			// Attribution parity with the production handler: resolved once, before
@@ -4766,7 +4771,7 @@ export async function createTestServer(input = {}) {
 				};
 			}
 			wsConnections.add(ws);
-			const welcome = '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + maxPayloadLength + '}';
+			const welcome = '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + maxPayloadLength + '}';
 			sendControlT(ws, welcome);
 			if (wsConnections.has(ws) && handler.open) runOpenHook(handler, ws, openContext);
 			for (const resolve of connectionWaiters) resolve(undefined);
@@ -5080,11 +5085,13 @@ export async function createTestServer(input = {}) {
 							return;
 						}
 						if (msg.type === 'hello' && Array.isArray(msg.caps)) {
-							const caps = new Set();
-							for (let i = 0; i < msg.caps.length; i++) {
-								if (typeof msg.caps[i] === 'string') caps.add(msg.caps[i]);
+							if (incompatibleHello(msg)) {
+								try { ws.end(1008, 'Incompatible wire revision'); } catch { /* closing */ }
+								return;
 							}
 							const helloUd = ws.getUserData();
+							if (!allowHelloFrame(helloUd, monotonicNow())) return;
+							const caps = filterHelloCaps(msg.caps, capCountsT, (c) => byCapabilityT.has(c), helloUd[WS_CAPS]);
 							capCountsT.adjust(helloUd[WS_CAPS], caps);
 							if (caps.has(GAME_FANOUT_CAP)) gameFanoutSockets.add(ws);
 							else gameFanoutSockets.delete(ws);

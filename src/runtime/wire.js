@@ -96,12 +96,19 @@ export function resetBinaryFrameIO() {
  * exact-length copy safe to retain, share, or hand to `ws.send`.
  */
 export class ByteWriter {
-	constructor(initial = 64) {
+	/**
+	 * @param {number} [initial]
+	 * @param {boolean} [framed]
+	 */
+	constructor(initial = 64, framed = false) {
 		this._ab = new ArrayBuffer(initial);
 		this._buf = new Uint8Array(this._ab);
 		this._view = new DataView(this._ab);
 		this.len = 0;
 		this.valueNodes = 0;
+		/** @type {import('./wire-bits.js').BitWriter | null} */
+		this.bits = null;
+		this._framed = framed;
 	}
 
 	/** @param {number} need - additional bytes required */
@@ -129,13 +136,32 @@ export class ByteWriter {
 		if (!Number.isSafeInteger(value) || value < 0) {
 			throw new RangeError('wire: invalid varint value');
 		}
+		if (value <= 0x7f) {
+			this._ensure(1);
+			this._buf[this.len++] = value;
+			return;
+		}
+		this._ensure(8);
+		const buf = this._buf;
+		let at = this.len;
+		if (value <= 0x7fffffff) {
+			let v = value | 0;
+			while (v > 0x7f) {
+				buf[at++] = (v & 0x7f) | 0x80;
+				v >>>= 7;
+			}
+			buf[at++] = v;
+			this.len = at;
+			return;
+		}
 		// Math (not >>>) so values above 2^31 stay correct - `seq` can exceed
 		// 32 bits on a long-lived high-throughput topic.
 		while (value > 0x7f) {
-			this.u8((value & 0x7f) | 0x80);
+			buf[at++] = (value % 128) | 0x80;
 			value = Math.floor(value / 128);
 		}
-		this.u8(value & 0x7f);
+		buf[at++] = value;
+		this.len = at;
 	}
 
 	/** Write a big-endian float32. @param {number} n */
@@ -154,10 +180,27 @@ export class ByteWriter {
 
 	/** Write a length-prefixed (varint byte length) UTF-8 string. @param {string} s */
 	str(s) {
+		const n = s.length;
+		const start = this.len;
+		if (n <= 127) {
+			this._ensure(1 + n);
+			const buf = this._buf;
+			let at = start + 1;
+			let ascii = true;
+			for (let i = 0; i < n; i++) {
+				const c = s.charCodeAt(i);
+				if (c > 0x7f) { ascii = false; break; }
+				buf[at++] = c;
+			}
+			if (ascii) {
+				buf[start] = n;
+				this.len = at;
+				return;
+			}
+		}
+		this._ensure(5 + n * 3);
 		// UTF-8 needs at most three bytes per UTF-16 code unit. Short keys
 		// fit a one-byte length. Only wider lengths need to move the text.
-		const start = this.len;
-		this._ensure(5 + s.length * 3);
 		const { written } = ENC.encodeInto(s, this._buf.subarray(start + 1));
 		if (written > 127) {
 			this._buf.copyWithin(start + lengthOfVarint(written), start + 1, start + 1 + written);
@@ -172,9 +215,32 @@ export class ByteWriter {
 		this.len += bytes.length;
 	}
 
-	/** @returns {Uint8Array} exact-length copy of the written bytes */
+	/** @returns {Uint8Array} exact-length copy (or borrowed subarray when framed) */
 	take() {
-		return this._buf.slice(0, this.len);
+		return this._framed
+			? this._buf.subarray(FRAME_HEADROOM, this.len)
+			: this._buf.slice(0, this.len);
+	}
+
+	/** Frame IO hook for borrowed framed writers. @param {number} length */
+	allocate(length) {
+		return this._buf.subarray(this.len - length, this.len);
+	}
+
+	/** Frame IO hook verifying in-place payload framing. @param {Uint8Array} target @param {Uint8Array} source @param {number} offset */
+	copy(target, source, offset) {
+		if (source.buffer !== target.buffer || source.byteOffset !== target.byteOffset + offset) {
+			throw new Error('wire: expected an in-place frame payload');
+		}
+	}
+
+	/** Release a borrowed framed writer back to the synchronous send slot. */
+	release() {
+		if (!this._framed || this !== reusableWriter) return;
+		// An occasional large frame must not permanently raise the worker's
+		// resident scratch capacity.
+		if (this._buf.length > 65536 || (this.bits !== null && this.bits.bytes.length > 65536)) reusableWriter = undefined;
+		writerBusy = false;
 	}
 }
 
@@ -203,7 +269,7 @@ export class ByteReader {
 
 	/** @returns {number} */
 	u8() {
-		if (this.pos >= this._buf.length) throw new RangeError('wire: read past end');
+		if (this.pos >= this._buf.length) throw new RangeError();
 		return this._buf[this.pos++];
 	}
 
@@ -211,7 +277,7 @@ export class ByteReader {
 	varint() {
 		// Fast path: single-byte varint (the common case for lengths/counts).
 		const first = this._buf[this.pos];
-		if (first === undefined) throw new RangeError('wire: read past end');
+		if (first === undefined) throw new RangeError();
 		if (first < 0x80) { this.pos++; return first; }
 		let result = first & 0x7f;
 		let mul = 128;
@@ -223,23 +289,23 @@ export class ByteReader {
 		// can overflow to Infinity / NaN.
 		for (let byteIndex = 1; byteIndex < 8; byteIndex++) {
 			const b = this._buf[this.pos++];
-			if (b === undefined) throw new RangeError('wire: read past end');
+			if (b === undefined) throw new RangeError();
 			if ((b & 0x80) === 0) {
 				if (b === 0 || (byteIndex === 7 && b > 0x0f)) {
-					throw new RangeError('wire: invalid varint');
+					throw new RangeError();
 				}
 				return result + b * mul;
 			}
-			if (byteIndex === 7) throw new RangeError('wire: varint overflow');
+			if (byteIndex === 7) throw new RangeError();
 			result += (b & 0x7f) * mul;
 			mul *= 128;
 		}
-		throw new RangeError('wire: varint overflow');
+		throw new RangeError();
 	}
 
 	/** @returns {number} big-endian float32 */
 	f32() {
-		if (this.pos + 4 > this._buf.length) throw new RangeError('wire: read past end');
+		if (this.pos + 4 > this._buf.length) throw new RangeError();
 		const v = this._view.getFloat32(this.pos, false);
 		this.pos += 4;
 		return v;
@@ -247,7 +313,7 @@ export class ByteReader {
 
 	/** @returns {number} big-endian float64 */
 	f64() {
-		if (this.pos + 8 > this._buf.length) throw new RangeError('wire: read past end');
+		if (this.pos + 8 > this._buf.length) throw new RangeError();
 		const v = this._view.getFloat64(this.pos, false);
 		this.pos += 8;
 		return v;
@@ -255,7 +321,7 @@ export class ByteReader {
 
 	/** @param {number} len @returns {number} */
 	_takeRange(len) {
-		if (!Number.isSafeInteger(len) || len < 0 || len > this.remaining) throw new RangeError('wire: read past end');
+		if (!Number.isSafeInteger(len) || len < 0 || len > this.remaining) throw new RangeError();
 		const start = this.pos;
 		this.pos = start + len;
 		return start;
@@ -314,47 +380,62 @@ export const FRAME_ENCODER = /* @__PURE__ */ Symbol.for('svelte-adapter-uws.fram
 
 // Two fixed bytes, two safe-integer varints and an optional u32 epoch.
 const FRAME_HEADROOM = 2 + 8 + 8 + 5;
+/** @type {ByteWriter | undefined} */
 let reusableWriter;
 let writerBusy = false;
+/** @type {ByteWriter[]} */
+const scratchPool = [];
 
 /** Only the synchronous, single-recipient native send can borrow this buffer. */
 export function borrowFrameWriter() {
 	if (writerBusy || activeFrameIO !== FRAME_IO) return null;
-	reusableWriter ??= new FrameWriter(128);
+	reusableWriter ??= new ByteWriter(128, true);
 	writerBusy = true;
 	reusableWriter.len = FRAME_HEADROOM;
 	reusableWriter.valueNodes = 0;
 	return reusableWriter;
 }
 
-class FrameWriter extends ByteWriter {
-	// The codec returns a borrowed view. The frame builder then requests a
-	// larger view ending at the same byte, leaving room for its exact header.
-	take() {
-		return this._buf.subarray(FRAME_HEADROOM, this.len);
-	}
+/**
+ * Acquire a reusable non-framed ByteWriter for synchronous encoding paths.
+ * Safe under re-entrancy (a nested caller gets a separate writer) and always
+ * returns an owned copy from `take()`. Pair with `releaseScratchWriter` in a
+ * `finally` block.
+ * @param {number} [initial]
+ * @returns {ByteWriter}
+ */
+export function acquireScratchWriter(initial = 128) {
+	const w = scratchPool.length > 0 ? /** @type {ByteWriter} */ (scratchPool.pop()) : new ByteWriter(initial, false);
+	w.len = 0;
+	w.valueNodes = 0;
+	return w;
+}
 
-	allocate(length) {
-		return this._buf.subarray(this.len - length, this.len);
-	}
-
-	copy(target, source, offset) {
-		if (source.buffer !== target.buffer || source.byteOffset !== target.byteOffset + offset) {
-			throw new Error('wire: expected an in-place frame payload');
-		}
-	}
-
-	release() {
-		// An occasional large frame must not permanently raise the worker's
-		// resident scratch capacity.
-		if (this._buf.length > 65536 || this.bits?.bytes.length > 65536) reusableWriter = undefined;
-		writerBusy = false;
-	}
+/**
+ * Return a non-framed scratch ByteWriter to the bounded pool, discarding
+ * oversized backing buffers so a rare spike does not raise resident memory.
+ * @param {ByteWriter} w
+ */
+export function releaseScratchWriter(w) {
+	if (w._framed || scratchPool.length >= 2 || scratchPool[0] === w) return;
+	if (w._buf.length > 65536 || (w.bits !== null && w.bits.bytes.length > 65536)) return;
+	w.len = 0;
+	w.valueNodes = 0;
+	scratchPool.push(w);
 }
 
 function lengthOfVarint(value) {
 	if (!Number.isSafeInteger(value) || value < 0) throw new RangeError('wire: invalid varint value');
+	if (value <= 0x7f) return 1;
 	let length = 1;
+	if (value <= 0x7fffffff) {
+		let v = value | 0;
+		while (v > 0x7f) {
+			v >>>= 7;
+			length++;
+		}
+		return length;
+	}
 	while (value > 0x7f) {
 		value = Math.floor(value / 128);
 		length++;
@@ -363,11 +444,24 @@ function lengthOfVarint(value) {
 }
 
 function writeVarint(frame, at, value) {
+	if (value <= 0x7f) {
+		frame[at++] = value;
+		return at;
+	}
+	if (value <= 0x7fffffff) {
+		let v = value | 0;
+		while (v > 0x7f) {
+			frame[at++] = (v & 0x7f) | 0x80;
+			v >>>= 7;
+		}
+		frame[at++] = v;
+		return at;
+	}
 	while (value > 0x7f) {
-		frame[at++] = (value & 0x7f) | 0x80;
+		frame[at++] = (value % 128) | 0x80;
 		value = Math.floor(value / 128);
 	}
-	frame[at++] = value & 0x7f;
+	frame[at++] = value;
 	return at;
 }
 
@@ -605,24 +699,26 @@ export const WIRE_ID_BATCH_CHUNK_SIZE = 128;
  * @param {number} [maxEntries]
  * @returns {number[]}
  */
+const EMPTY_RETIRED_IDS = /* @__PURE__ */ Object.freeze([]);
+
 export function evictUnsubscribedTopicWireIds(ud, slotKey, subSlotKey, maxEntries = MAX_ANNOUNCED_WIRE_IDS) {
 	const byName = ud[slotKey]?.byName;
-	if (!byName || byName.size <= maxEntries) return [];
+	if (!byName || byName.size <= maxEntries) return EMPTY_RETIRED_IDS;
 	const subs = ud[subSlotKey];
-	/** @type {number[]} */
-	const retired = [];
+	/** @type {number[] | null} */
+	let retired = null;
 	for (const [topic, entry] of byName) {
 		if (byName.size <= maxEntries) break;
 		if (subs && subs.has(topic)) continue;
 		if (typeof entry === 'number') {
 			byName.delete(topic);
-			retired.push(entry);
+			(retired ??= []).push(entry);
 		} else if (entry && !entry.gameJson) {
 			byName.delete(topic);
-			if (typeof entry.id === 'number') retired.push(entry.id);
+			if (typeof entry.id === 'number') (retired ??= []).push(entry.id);
 		}
 	}
-	return retired;
+	return retired ?? EMPTY_RETIRED_IDS;
 }
 
 /**
@@ -765,13 +861,19 @@ export function hoistedBatchParts(eventEnvelopes, topic, event = null) {
  * Per-entry-point live capability accounting: how many connections have
  * advertised each capability token. Lets the binary publish path skip the
  * per-subscriber walk entirely when no connected client wants binary for a
- * codec (a JSON-only deployment pays nothing).
+ * codec (a JSON-only deployment pays nothing). Tracks unknown-capability
+ * cardinality so `hello.caps` filtering can bound untrusted capability keys
+ * without penalizing known or server-registered codecs.
  *
- * @returns {{ has(cap: string): boolean, count(cap: string): number, adjust(prev: Set<string>|null|undefined, next: Set<string>|null|undefined): void }}
+ * @param {ReadonlySet<string>} [knownCapabilities]
+ * @returns {{ has(cap: string): boolean, count(cap: string): number, readonly unknownSize: number, markKnown(cap: string): void, adjust(prev: Set<string>|null|undefined, next: Set<string>|null|undefined): void }}
  */
-export function createCapCounts() {
+export function createCapCounts(knownCapabilities) {
 	/** @type {Map<string, number>} */
 	const counts = new Map();
+	/** @type {Set<string>} */
+	const known = new Set(knownCapabilities || []);
+	let unknownCount = 0;
 	return {
 		has(cap) {
 			return (counts.get(cap) || 0) > 0;
@@ -779,16 +881,32 @@ export function createCapCounts() {
 		count(cap) {
 			return counts.get(cap) || 0;
 		},
+		get unknownSize() {
+			return unknownCount;
+		},
+		markKnown(cap) {
+			if (typeof cap !== 'string' || known.has(cap)) return;
+			known.add(cap);
+			if ((counts.get(cap) || 0) > 0 && unknownCount > 0) unknownCount--;
+		},
 		adjust(prev, next) {
 			if (prev) {
 				for (const c of prev) {
-					const n = (counts.get(c) || 0) - 1;
-					if (n > 0) counts.set(c, n);
-					else counts.delete(c);
+					const cur = counts.get(c) || 0;
+					if (cur <= 1) {
+						if (cur === 1 && !known.has(c) && unknownCount > 0) unknownCount--;
+						counts.delete(c);
+					} else {
+						counts.set(c, cur - 1);
+					}
 				}
 			}
 			if (next) {
-				for (const c of next) counts.set(c, (counts.get(c) || 0) + 1);
+				for (const c of next) {
+					const cur = counts.get(c) || 0;
+					if (cur === 0 && !known.has(c)) unknownCount++;
+					counts.set(c, cur + 1);
+				}
 			}
 		}
 	};

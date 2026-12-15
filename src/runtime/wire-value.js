@@ -98,7 +98,7 @@ export class CompactValueLimitError extends RangeError {}
  */
 function reserveReadCount(r, count, depth, minimumBytes) {
 	if (depth >= MAX_VALUE_DEPTH) throw new RangeError('wire-value: nesting limit exceeded');
-	if (!Number.isSafeInteger(count) || count > r.remaining / minimumBytes) {
+	if (!Number.isSafeInteger(count) || count > r.remaining || count * minimumBytes > r.remaining) {
 		throw new RangeError('wire-value: container count exceeds remaining input');
 	}
 	if (count > MAX_VALUE_NODES - r.valueNodes) throw new RangeError('wire-value: node limit exceeded');
@@ -390,11 +390,11 @@ function writeNode(w, v, depth, policy, capture, fields) {
 				continue;
 			}
 			kept++;
+			reserveChildren(w, 1, depth);
 			if (policy) policy.name(w, key);
 			else w.str(key);
 			writeNode(w, val, depth + 1, policy, capture);
 		}
-		reserveChildren(w, kept, depth);
 		if (kept !== keys.length) {
 			const end = w.len;
 			w.len = countAt;
@@ -515,4 +515,17 @@ export function encodeValue(v) {
  */
 export function decodeValue(bytes) {
 	return readValue(new ByteReader(bytes));
+}
+
+/**
+ * Decode a single value that must consume the entire byte buffer.
+ * Throws RangeError when unread trailing bytes remain.
+ * @param {Uint8Array} bytes
+ * @returns {any}
+ */
+export function decodeValueExact(bytes) {
+	const r = new ByteReader(bytes);
+	const v = readValue(r);
+	if (!r.done) throw new RangeError('wire-value: trailing bytes');
+	return v;
 }

@@ -17,7 +17,9 @@ it('isolates client modules and application registries between files in one VM w
 	const symbols = specifier(path.join(root, 'src/runtime/utils/ws-symbols.js'));
 	const vitestRoot = path.dirname(require.resolve('vitest/package.json'));
 	const vitest = specifier(path.join(vitestRoot, 'dist/index.js'));
-	const ws = specifier(path.join(path.dirname(require.resolve('ws/package.json')), 'wrapper.mjs'));
+	// Resolved through the package entry: ws 8.0.0, the floor of the declared
+	// peer range, does not export its manifest.
+	const ws = specifier(path.join(path.dirname(require.resolve('ws')), 'wrapper.mjs'));
 	try {
 		writeFileSync(path.join(directory, '01-mock.test.js'), `
 import { expect, it } from ${vitest};
@@ -25,15 +27,17 @@ import * as client from ${client};
 import { setRuntimeEnv } from ${runtime};
 import { setSubscriptionAccountingHook } from ${symbols};
 it('owns an open mock singleton and injected timers', () => {
+	let socket;
 	class Socket {
 		static CONNECTING = 0; static OPEN = 1;
-		constructor() { this.readyState = 1; }
+		constructor() { this.readyState = 1; socket = this; }
 		send() {}
 		close() { this.readyState = 3; }
 	}
 	globalThis.WebSocket = Socket;
 	setRuntimeEnv({ timers: { set: () => null, setInterval: () => null, setImmediate: () => null, clear() {}, clearInterval() {} } });
 	const connection = client.connect({ url: 'ws://mock.invalid/ws' });
+	socket.onmessage({ data: '{"type":"welcome","wireRevision":1,"sessionId":"mock"}' });
 	expect(connection.send({ kind: 'mock' })).toBe(true);
 	setSubscriptionAccountingHook(() => {});
 	globalThis[Symbol.for('adapter-uws.derived-topic-prefixes')].add('previous-file:');
@@ -90,7 +94,12 @@ export default {
 		...base.test,
 		projects: undefined,
 		globalSetup: [],
-		include: [${JSON.stringify(path.join(directory, '*.test.js').replaceAll('\\', '/'))}],
+		// The two files are found from their own directory. An absolute
+		// include is matched from the root instead, and when the temp
+		// directory is on another drive than the checkout the match comes
+		// back as a root-relative path that names no file.
+		dir: ${JSON.stringify(directory)},
+		include: ['*.test.js'],
 		exclude: [],
 		pool: base.test.projects.find(project => project.test.name === 'runtime').test.pool,
 		maxWorkers: 1,
@@ -101,7 +110,7 @@ export default {
 };
 `);
 		const result = await new Promise((resolve, reject) => {
-			const child = spawn(process.execPath, [path.join(vitestRoot, 'vitest.mjs'), 'run', '--config', config], { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+			const child = spawn(process.execPath, [path.join(vitestRoot, 'vitest.mjs'), 'run', '--config', config], { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, VITEST_MAX_WORKERS: '1' } });
 			let output = '';
 			const timeout = setTimeout(() => { child.kill(); reject(new Error('Client isolation child timed out: ' + output)); }, 45000);
 			child.stdout.on('data', bytes => { output += bytes; });

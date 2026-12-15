@@ -16,6 +16,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { attachCursorWorker } from '../src/plugins/cursor/cursor-worker.js';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
+import { WIRE_REVISION } from '../src/runtime/utils/wire-revision.js';
 import {
 	decodeCursor,
 	CursorDecodeDict,
@@ -256,7 +257,7 @@ describe('cursor render worker against a real server', () => {
 			if (isBinary) binary.push(new Uint8Array(data));
 			else { try { jsonEvents.push(JSON.parse(data.toString())); } catch { /* ignore */ } }
 		});
-		obs.send(JSON.stringify({ type: 'hello', caps: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME] }));
+		obs.send(JSON.stringify({ type: 'hello', wireRevision: WIRE_REVISION, caps: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME] }));
 		obs.send(JSON.stringify({ type: 'cursor-snapshot', topic: 'board' }));
 		await sleep(60);
 

@@ -274,12 +274,11 @@ function fanOutCohort(cohort, frame, binary, compress, logicalTopic = null) {
  * @param {boolean} compress
  * @returns {boolean} whether a live subscriber was reached, its send shed or not
  */
-function fanOut(topic, envelope, excludeWs, compress) {
+function fanOut(topic, envelope, excludeWs, compress, cache = null) {
 	const subscribers = subscribersOf(topic);
 	if (!subscribers) return false;
 	if (!deliveryAuthorizationArmed) {
 		let reached = false;
-		let cache = null;
 		const shared = { frame: null };
 		for (const rawWs of subscribers) {
 			if (rawWs.readyState !== OPEN) continue;
@@ -297,7 +296,7 @@ function fanOut(topic, envelope, excludeWs, compress) {
 		}
 		return reached;
 	}
-	return fanOutAuthorized(subscribers, envelope, excludeWs, compress);
+	return fanOutAuthorized(subscribers, envelope, excludeWs, compress, cache);
 }
 
 function fanOutTopic(subscribers, envelope, compress) {
@@ -323,11 +322,10 @@ function fanOutTopic(subscribers, envelope, compress) {
 	return fanOutAuthorized(subscribers, envelope, null, compress);
 }
 
-function fanOutAuthorized(subscribers, envelope, excludeWs, compress) {
+function fanOutAuthorized(subscribers, envelope, excludeWs, compress, cache = null) {
 	const operation = deliveryAuthorization.begin();
 	try {
 		let reached = false;
-		let cache = null;
 		for (const rawWs of subscribers) {
 			if (rawWs.readyState !== OPEN) continue;
 			const facade = wsWrappers.get(rawWs);
@@ -597,7 +595,9 @@ function publishAuthorized(topic, event, data, options, seqOption, epochOption, 
 			if (!admittedByBatch(options) &&
 				!admitPublishEgress(topic, egressTenant, 1, recipients)) return false;
 		}
-		const body = (preparedToken === PUBLISH_PREPARED ? preparedBody : undefined) ??
+		const hasPrepared = preparedToken === PUBLISH_PREPARED;
+		const authSnap = !hasPrepared ? deliveryAuthorization.snapshot(data) : null;
+		const body = (hasPrepared ? preparedBody : undefined) ??
 			(envelopePrefix(topic, event) + envelopeData(data));
 		const seq = stampSeqValue(seqOption, topicSeqs, topic, seqBound);
 		if (seq !== null) {
@@ -611,7 +611,7 @@ function publishAuthorized(topic, event, data, options, seqOption, epochOption, 
 		chargePublishEgress(topic, egressTenant, 1, recipients, envelope.length, chargeableBytes(envelope, recipients));
 		const compress = WS_COMPRESSION_ON && compressOption !== false;
 		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress, epoch);
-		const reached = fanOut(topic, envelope, null, compress);
+		const reached = fanOut(topic, envelope, null, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
 		counters.publishOutcomeHook?.(reached);
 		const relayed = !!(parentPort && relayOption !== false);
 		let result = reached;
@@ -1364,6 +1364,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 		// family does not see. It is also the one fan-out that charges a
 		// per-connection counter, on both adapters, for the reason a direct
 		// send does: it walks viewer by viewer and hands each its own frame.
+		const authSnap = prepared ? null : deliveryAuthorization.snapshot(data);
 		const captured = prepared ?? captureGamePublish(senderWs, topic, event, data, id);
 		const epoch = captured.epoch ?? readPublishEpoch(platform, topic, topicEpochValue);
 		counters.publishCountWindow++;
@@ -1375,7 +1376,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, env, false, epoch, senderWs);
 		const subscribers = subscribersOf(topic);
 		let delivered = 0;
-		const cache = deliveryAuthorization.cache();
+		const cache = deliveryAuthorization.cache(env, topic, event, authSnap);
 		// A room with only JSON readers already supplied its live targets while
 		// checking for a compact subscriber. Deferred publishes must walk fresh.
 		if (subscribers && captured.jsonTargets !== null) {
@@ -1496,7 +1497,9 @@ export const platform = {
 		}
 		const seq = resolveReceivedSeq(seqOption);
 		const epochOption = resolvePublishEpoch(options?.epoch);
-		const body = preparedBatchBody(options) ?? (envelopePrefix(topic, event) + envelopeData(data));
+		const preparedBody = preparedBatchBody(options);
+		const authSnap = preparedBody === undefined ? deliveryAuthorization.snapshot(data) : null;
+		const body = preparedBody ?? (envelopePrefix(topic, event) + envelopeData(data));
 		if (deliveryAuthorization.deciding) {
 			const captured = { seq: seqOption, compress: compressOption, jitterMs: jitterOption, wire: wireOption,
 				epoch: seq === null ? null : epochOption ?? readPublishEpoch(platform, topic, topicEpochValue) };
@@ -1518,7 +1521,7 @@ export const platform = {
 			fatal(envelope.length > 0, 'envelope.empty', null);
 			const compress = WS_COMPRESSION_ON && compressOption !== false;
 			if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress, epoch);
-			const reached = fanOut(topic, envelope, null, compress);
+			const reached = fanOut(topic, envelope, null, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
 			counters.publishOutcomeHook?.(reached);
 			if (wsDebug) {
 				console.log('[svelte-adapter-ws/runtime.websocket] deliverReceived topicRef=%s eventRef=%s bytes=%d delivered=%s',
@@ -2430,6 +2433,7 @@ export const platform = {
 			wire = wireOrPrefix;
 		}
 		_registerWireCodec(wire);
+		if (wire && typeof wire.capability === 'string') capCounts.markKnown(wire.capability);
 		registerSharedCodecPrefixes(sharedTopicPrefixes, wire, prefix);
 	},
 
@@ -2445,6 +2449,7 @@ export const platform = {
 	 */
 	sendTo(filter, topic, event, data, options) {
 		if (!checkSendFilter(filter, wsConnections)) return 0;
+		const authSnap = deliveryAuthorization.snapshot(data);
 		const envelope = envelopePrefix(topic, event) + envelopeData(data) + '}';
 		const operation = deliveryAuthorization.begin();
 		try {
@@ -2479,7 +2484,7 @@ export const platform = {
 				if (!admitPublishEgress(topic, egressTenant, 1, targets.length)) return 0;
 			}
 			let count = 0;
-			const cache = deliveryAuthorization.cache();
+			const cache = deliveryAuthorization.cache(envelope, topic, event, authSnap);
 			for (const facade of targets) {
 				let result;
 				try {

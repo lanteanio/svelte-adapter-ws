@@ -108,15 +108,56 @@ export function createMetricsCollections() {
 						sum: sample.histogram.sum
 					}
 				});
+			} else if (signal === undefined && sample.custom === true && sample.empty !== true &&
+				typeof sample.name === 'string' && /^[a-zA-Z_:][a-zA-Z0-9_:]*$/.test(sample.name)) {
+				const labels = {};
+				if (sample.labels !== null && typeof sample.labels === 'object') {
+					for (const [k, v] of Object.entries(sample.labels)) {
+						if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k)) labels[k] = String(v);
+					}
+				}
+				if (sample.type === 'counter') {
+					if (typeof sample.value !== 'number' || !Number.isFinite(sample.value)) continue;
+					out.push({
+						name: sample.name,
+						custom: true,
+						type: 'counter',
+						help: typeof sample.help === 'string' ? sample.help : '',
+						labels,
+						value: sample.value
+					});
+				} else if (sample.type === 'histogram' && sample.histogram !== null &&
+					typeof sample.histogram === 'object' && Array.isArray(sample.histogram.buckets) &&
+					Array.isArray(sample.histogram.counts) &&
+					sample.histogram.buckets.length === sample.histogram.counts.length &&
+					typeof sample.histogram.count === 'number' && Number.isFinite(sample.histogram.count) &&
+					typeof sample.histogram.sum === 'number' && Number.isFinite(sample.histogram.sum)) {
+					out.push({
+						name: sample.name,
+						custom: true,
+						type: 'histogram',
+						help: typeof sample.help === 'string' ? sample.help : '',
+						labels,
+						histogram: {
+							buckets: sample.histogram.buckets.slice(),
+							counts: sample.histogram.counts.slice(),
+							count: sample.histogram.count,
+							sum: sample.histogram.sum
+						}
+					});
+				}
 			}
 		}
 		return out;
 	};
 
-	/** @param {Record<string, string>} labels */
+	const LABEL_SEP = String.fromCharCode(0);
+	const MAX_RETIRED_SERIES = 4096;
+
+	/** @param {string} name @param {Record<string, string>} labels */
 	const keyOf = (name, labels) => {
 		const keys = Object.keys(labels).sort();
-		return name + '|' + keys.map((k) => k + '=' + labels[k]).join(',');
+		return name + LABEL_SEP + keys.map((k) => k + LABEL_SEP + labels[k]).join(LABEL_SEP);
 	};
 
 	return {
@@ -140,6 +181,7 @@ export function createMetricsCollections() {
 				// silently dropping out of the sum.
 				targets,
 				answeredThreads: new Set(),
+				missedThreads: new Set(),
 				expected: targets.size,
 				answered: 0,
 				pending: targets.size,
@@ -186,7 +228,7 @@ export function createMetricsCollections() {
 			// still reading green.
 			if (collectId !== open.collectId) return false;
 			if (!open.targets.has(threadId)) return false;
-			if (open.answeredThreads.has(threadId)) return false;
+			if (open.answeredThreads.has(threadId) || open.missedThreads.has(threadId)) return false;
 			open.answeredThreads.add(threadId);
 			open.answered++;
 			const reportSamples = Array.isArray(samples) ? samples : [];
@@ -210,33 +252,38 @@ export function createMetricsCollections() {
 		 * Idempotent: a second call for the same thread has nothing left to fold.
 		 */
 		retire(threadId) {
+			// A worker that dies inside the collection window has already been
+			// pushed into the open collection's reports (Node delivers its
+			// `message` before its `exit`). Withdraw its live report unconditionally
+			// (even when its report was empty and absent from lastByThread) so
+			// `open.answered` matches live reports and non-empty totals are carried
+			// exactly once below.
+			if (open !== null) {
+				const at = open.reports.findIndex((r) => r.worker === threadId);
+				if (at !== -1) {
+					open.reports.splice(at, 1);
+					if (open.answered > 0) open.answered--;
+				}
+			}
 			const samples = lastByThread.get(threadId);
 			if (samples === undefined) return;
 			lastByThread.delete(threadId);
-			// A worker that dies inside the collection window has already been
-			// pushed into the open collection's reports (Node delivers its
-			// `message` before its `exit`). Folding those same totals into the
-			// carried set while they are ALSO in the live reports counts them
-			// twice for this scrape and once for every scrape after - so the
-			// series would spike and then fall back, which is the counter
-			// decrease this whole mechanism exists to prevent. Its live report
-			// is withdrawn here so the value is carried exactly once.
-			if (open !== null) {
-				const at = open.reports.findIndex((r) => r.worker === threadId);
-				if (at !== -1) open.reports.splice(at, 1);
-			}
 			for (const sample of cumulativeSamplesOf(samples)) {
 				const key = keyOf(sample.name, sample.labels);
 				const existing = retired.get(key);
 				if (existing === undefined) {
-					retired.set(key, sample);
+					if (retired.size < MAX_RETIRED_SERIES) retired.set(key, sample);
 				} else if (sample.histogram !== undefined && existing.histogram !== undefined) {
-					for (let i = 0; i < existing.histogram.counts.length; i++) {
-						existing.histogram.counts[i] += sample.histogram.counts[i];
+					if (existing.histogram.buckets.length === sample.histogram.buckets.length &&
+						existing.histogram.counts.length === sample.histogram.counts.length &&
+						existing.histogram.buckets.every((b, i) => b === sample.histogram.buckets[i])) {
+						for (let i = 0; i < existing.histogram.counts.length; i++) {
+							existing.histogram.counts[i] += sample.histogram.counts[i];
+						}
+						existing.histogram.count += sample.histogram.count;
+						existing.histogram.sum += sample.histogram.sum;
 					}
-					existing.histogram.count += sample.histogram.count;
-					existing.histogram.sum += sample.histogram.sum;
-				} else {
+				} else if (typeof existing.value === 'number' && typeof sample.value === 'number') {
 					existing.value += sample.value;
 				}
 			}
@@ -275,8 +322,8 @@ export function createMetricsCollections() {
 			// be counted off a second time, or `pending` reaches zero early and the
 			// workers still owed are dropped from the document.
 			if (threadId !== undefined) {
-				if (!open.targets.has(threadId) || open.answeredThreads.has(threadId)) return false;
-				open.answeredThreads.add(threadId);
+				if (!open.targets.has(threadId) || open.answeredThreads.has(threadId) || open.missedThreads.has(threadId)) return false;
+				open.missedThreads.add(threadId);
 			}
 			open.pending--;
 			return open.pending <= 0;

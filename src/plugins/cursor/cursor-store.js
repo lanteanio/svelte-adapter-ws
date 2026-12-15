@@ -104,7 +104,7 @@ export function advertiseTimeCap() {
 }
 
 /** @type {Map<string, ReturnType<typeof cursorStore>>} */
-const cursorStores = new Map();
+const cursorStores = /* @__PURE__ */ new Map();
 
 /**
  * Per-topic self-identity capture. The server tells each connection which
@@ -123,13 +123,33 @@ const cursorStores = new Map();
  * identity.
  * @type {Map<string, { key: string | null, store: import('svelte/store').Writable<string | null>, refs: number, unsub: (() => void) | null }>}
  */
-export const selfChannels = new Map();
+export const selfChannels = /* @__PURE__ */ new Map();
+
+const MAX_REMEMBERED_SELF_KEYS = 64;
+/** @type {WeakMap<object, Map<string, string>>} */
+const rememberedSelfByConn = /* @__PURE__ */ new WeakMap();
+
+function selfCache(create) {
+	let conn = null;
+	try { conn = clientConnection.get(); } catch { return null; }
+	if (!conn?.status?.subscribe) return null;
+	let map = rememberedSelfByConn.get(conn);
+	if (!map && create) {
+		map = new Map();
+		rememberedSelfByConn.set(conn, map);
+		conn.status.subscribe((s) => { if (s !== 'open' && s !== 'suspended') map.clear(); });
+	}
+	return map ?? null;
+}
 
 /** Start (or share) the `you` capture for a topic. Pair with {@link releaseSelf}. */
 function acquireSelf(topic) {
 	let ch = selfChannels.get(topic);
 	if (!ch) {
-		ch = { key: null, store: writable(null), refs: 0, unsub: null };
+		const map = selfCache(false);
+		const initial = map?.get(topic) ?? null;
+		if (initial !== null) { map.delete(topic); map.set(topic, initial); }
+		ch = { key: initial, store: writable(initial), refs: 0, unsub: null };
 		selfChannels.set(topic, ch);
 	}
 	if (ch.refs++ === 0) {
@@ -137,9 +157,13 @@ function acquireSelf(topic) {
 			if (!event || event.event !== 'you' || event.data == null) return;
 			const key = event.data.key;
 			if (typeof key !== 'string' || key === ch.key) return;
-			// A reconnect mints a fresh connection key; last writer wins, so
-			// the identity follows the live connection.
 			ch.key = key;
+			const map = selfCache(true);
+			if (map) {
+				if (map.has(topic)) map.delete(topic);
+				else if (map.size >= MAX_REMEMBERED_SELF_KEYS) map.delete(map.keys().next().value);
+				map.set(topic, key);
+			}
 			ch.store.set(key);
 		});
 	}
@@ -160,7 +184,7 @@ function releaseSelf(topic) {
 /**
  * A readable over a topic's self identity: `null` until the server has
  * assigned this connection a roster key on the topic. Subscribing holds one
- * reference on the capture channel; unsubscribing releases it.
+ * reference on the capture channel; unsubscribing releases it idempotently.
  * @param {string} topic
  * @returns {import('svelte/store').Readable<string | null>}
  */
@@ -169,7 +193,10 @@ export function selfReadable(topic) {
 		subscribe(fn) {
 			const ch = acquireSelf(topic);
 			const unsub = ch.store.subscribe(fn);
+			let done = false;
 			return () => {
+				if (done) return;
+				done = true;
 				unsub();
 				releaseSelf(topic);
 			};
@@ -403,6 +430,7 @@ export function cursorStore(topic, options) {
 		if (!hasOtherStoreForTopic(topic, cacheKey)) {
 			viewportPending.delete(topic);
 			try { forgetReportedViewport(clientConnection.get(), topic); } catch { /* not connected */ }
+			releaseMovedTopic(topic);
 		}
 		state.rosterSeen.clear();
 		state.positionMap.clear();
@@ -460,19 +488,26 @@ export function cursorStore(topic, options) {
  * wins inside a single animation frame. Flushed on the next rAF tick.
  * @type {Map<string, any>}
  */
-const movePending = new Map();
+const movePending = /* @__PURE__ */ new Map();
 let moveScheduled = false;
 
 /**
- * Topics `move()` has pinned a self-identity capture for. The server answers
- * the first move on a topic with the once-per-connection `you` event, and in
- * canvas-worker mode nothing else on the main connection is listening - so
- * the capture must be live before the first frame leaves. One permanent
- * reference per moved-on topic; bounded by the topics this client actually
- * moves on.
+ * Topics `move()` has pinned a self-identity capture for. Bounded at
+ * `MAX_MOVED_TOPICS` and released when a cursor store or canvas mount for the
+ * topic unmounts, preventing unbounded listener growth across SPA navigation.
  * @type {Set<string>}
  */
-const movedTopics = new Set();
+const movedTopics = /* @__PURE__ */ new Set();
+const MAX_MOVED_TOPICS = 64;
+
+/**
+ * Release an idle `move()` self-capture pin when the topic's store or canvas
+ * unmounts. Safe to call even if `move()` was never invoked for `topic`.
+ * @param {string} topic
+ */
+export function releaseMovedTopic(topic) {
+	if (movedTopics.delete(topic)) releaseSelf(topic);
+}
 
 /**
  * Bounded per-connection binary ingress bindings for `move()`, keyed by the
@@ -486,7 +521,7 @@ const movedTopics = new Set();
  * replacement is acknowledged.
  * @type {WeakMap<object, Map<string, ReturnType<ReturnType<typeof withIngress>['bind']>>>}
  */
-const moveBindings = new WeakMap();
+const moveBindings = /* @__PURE__ */ new WeakMap();
 const MAX_MOVE_INGRESS_BINDINGS = 16;
 
 /** @param {unknown} topic */
@@ -572,8 +607,16 @@ export function cancelFrame(handle) {
 export function move(topic, data) {
 	if (typeof window === 'undefined') return;
 	if (!movedTopics.has(topic)) {
+		if (movedTopics.size >= MAX_MOVED_TOPICS) {
+			const oldest = movedTopics.values().next().value;
+			if (oldest !== undefined) releaseMovedTopic(oldest);
+		}
 		movedTopics.add(topic);
 		acquireSelf(topic);
+	} else {
+		// Refresh LRU recency for active topics.
+		movedTopics.delete(topic);
+		movedTopics.add(topic);
 	}
 	let queuedConn = null;
 	try { queuedConn = clientConnection.get(); } catch { /* not connected yet */ }
@@ -609,7 +652,7 @@ export function move(topic, data) {
  * queued it so closing and replacing the connection drops stale frames.
  * @type {Map<string, { conn: object | null, rect: { x: number, y: number, w: number, h: number, zoom: number } }>}
  */
-const viewportPending = new Map();
+const viewportPending = /* @__PURE__ */ new Map();
 let viewportScheduled = false;
 
 /**
@@ -620,7 +663,7 @@ let viewportScheduled = false;
  * connections while surviving socket reconnects on the same connection.
  * @type {WeakMap<object, Map<string, { x: number, y: number, w: number, h: number, zoom: number }>>}
  */
-const reportedViewports = new WeakMap();
+const reportedViewports = /* @__PURE__ */ new WeakMap();
 const MAX_REPORTED_VIEWPORTS = 256;
 
 function rememberReportedViewport(conn, topic, rect) {

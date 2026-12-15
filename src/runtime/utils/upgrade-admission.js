@@ -101,6 +101,21 @@ export function createUpgradeAdmission(opts) {
 		? Math.max(1, Math.floor(maxConcurrent * cursorFraction))
 		: 0;
 	let inFlight = 0;
+	let saturated = false;
+	let recoveries = 0;
+	/** @type {((inFlight: number, saturated: boolean, recoveries: number) => void) | null} */
+	let flightObserver = null;
+	function notifyFlight() {
+		if (flightObserver !== null) flightObserver(inFlight, saturated, recoveries);
+	}
+	function releaseFlight() {
+		inFlight--;
+		if (saturated) {
+			saturated = false;
+			recoveries++;
+		}
+		notifyFlight();
+	}
 	let cursorInFlight = 0;
 	let connectionPermits = 0;
 	let perTickCount = 0;
@@ -167,9 +182,22 @@ export function createUpgradeAdmission(opts) {
 		tryAcquire() {
 			if (maxConcurrent > 0 && inFlight >= maxConcurrent) return false;
 			inFlight++;
+			notifyFlight();
 			return true;
 		},
-		release() { inFlight--; },
+		release: releaseFlight,
+		// Count an episode only after a real over_capacity refusal. Simply
+		// filling the last slot (especially a sole slot) is normal traffic.
+		noteCapacityRejection() {
+			if (saturated || !maxConcurrent || inFlight < maxConcurrent) return;
+			saturated = true;
+			notifyFlight();
+		},
+		/** @param {(count: number, full: boolean, recovered: number) => void} observer */
+		setFlightObserver(observer) {
+			flightObserver = observer;
+			notifyFlight();
+		},
 		/**
 		 * Reserve one whole-lifetime connection permit. The reservation includes
 		 * the upgrade window, preventing concurrent handshakes from overshooting
@@ -205,6 +233,7 @@ export function createUpgradeAdmission(opts) {
 			if (cursorInFlight >= cursorMaxConcurrent) return false;
 			inFlight++;
 			cursorInFlight++;
+			notifyFlight();
 			return true;
 		},
 		/**
@@ -213,11 +242,12 @@ export function createUpgradeAdmission(opts) {
 		 * two in step so the cursor lane cannot leak across an aborted or
 		 * timed-out cursor upgrade.
 		 */
-		releaseCursorInFlight() { inFlight--; cursorInFlight--; },
+		releaseCursorInFlight() { cursorInFlight--; releaseFlight(); },
 		/** Live snapshot, primarily for tests / introspection. */
 		get inFlight() { return inFlight; },
 		/** Configured concurrent-upgrade ceiling (`0` when the gate is open). */
 		get maxConcurrent() { return maxConcurrent; },
+		get perTickBudget() { return perTickBudget; },
 		/** Configured reserved-or-live connection ceiling (`0` when disabled). */
 		get maxConnections() { return maxConnections; },
 		/** Effective finite deferred-callback ceiling (`0` when pacing is off). */
@@ -406,15 +436,12 @@ export function isCursorLaneUpgrade(secProtocol) {
 const ANNOUNCE_FLOOR_MS = 10000;
 
 /**
- * Compose the holding page's status line for a live waiting count.
+ * Compose the holding page's status line for a rolling poll-request count.
  *
- * The count is a rolling estimate of how many browsers are polling the holding
- * page right now. It is NOT a position and NOT a reservation: admission is a
- * concurrency gate that keeps no per-client identity, arrival order or hold, so
- * a waiting visitor can be overtaken by anyone and two tabs of one person count
- * twice. The wording therefore states a crowd size and nothing else, and a
- * count of zero - which is also what an unseeded first paint carries - renders
- * the neutral line instead of "0 people".
+ * Every request contributes, including repeated polls from one browser. No
+ * client identity, arrival order or reservation is kept. The count describes
+ * recent availability checks, not people or a position in a queue. Zero, also
+ * used by an unseeded first paint, renders the neutral line.
  *
  * The value is bucketed before it is shown. The underlying number is not
  * precise enough to justify single-unit churn, and the line is a live region:
@@ -429,7 +456,7 @@ const ANNOUNCE_FLOOR_MS = 10000;
  * script element early. The `'en'` locale is pinned for the same reason - the
  * page is `lang="en"` and the two sides must format an identical string.
  *
- * @param {number} waiting rolling count of browsers currently holding the page
+ * @param {number} waiting rolling count of recent poll requests
  * @returns {string}
  */
 export function waitingRoomStatusText(waiting) {
@@ -437,7 +464,7 @@ export function waitingRoomStatusText(waiting) {
 	if (!(n > 0)) return 'Waiting for a free slot.';
 	const rounded = n < 10 ? n : n < 100 ? Math.round(n / 10) * 10 : Math.round(n / 100) * 100;
 	const shown = new Intl.NumberFormat('en').format(rounded);
-	return 'About ' + shown + (rounded === 1 ? ' person is' : ' people are') + ' waiting for a free slot.';
+	return 'Waiting for a free slot. About ' + shown + ' recent availability ' + (rounded === 1 ? 'check.' : 'checks.');
 }
 
 /**
@@ -480,6 +507,7 @@ function waitingRoomHref(value) {
 }
 
 const WAITING_ROOM_OWNED_HEADERS = new Set([
+	'date',
 	'cache-control',
 	'connection',
 	'content-language',
@@ -504,7 +532,8 @@ export function createWaitingRoomRequest(req) {
 	const pathname = typeof req?.getUrl === 'function' ? String(req.getUrl() || '/') : '/';
 	const query = typeof req?.getQuery === 'function' ? String(req.getQuery() || '') : '';
 	const snapshot = Object.create(null);
-	if (typeof req?.forEach === 'function') collectRequestHeaders(req, snapshot);
+	if (typeof req?.forEach === 'function') collectRequestHeaders(/** @type {any} */ (req), snapshot);
+	/** @param {string} name */
 	const get = (name) => {
 		if (typeof name !== 'string' || !/^[a-z0-9-]+$/i.test(name)) return null;
 		const key = name.toLowerCase();
@@ -551,7 +580,7 @@ function applyWaitingRoomDocumentLanguage(body, lang, dir) {
  * @returns {{ body: string, lang: string, dir: 'ltr' | 'rtl' | 'auto', headers: Array<[string, string]>, varyAcceptLanguage: true }}
  */
 function normalizeWaitingRoomRendererResult(value, options = {}) {
-	if (!value || typeof value !== 'object' || typeof value.then === 'function') {
+	if (!value || typeof value !== 'object' || typeof /** @type {any} */ (value).then === 'function') {
 		throw new TypeError('waiting-room renderer must synchronously return { body, lang, dir, headers? }.');
 	}
 	const result = /** @type {Record<string, unknown>} */ (value);
@@ -577,6 +606,7 @@ function normalizeWaitingRoomRendererResult(value, options = {}) {
 	) {
 		throw new TypeError('waiting-room renderer result.headers must be a string record.');
 	}
+	/** @type {Array<[string, string]>} */
 	const headers = [];
 	for (const [rawName, rawValue] of Object.entries(result.headers || {})) {
 		const name = rawName.toLowerCase();
@@ -689,8 +719,8 @@ export function jitterRetryAfter(baseSeconds, spread) {
  * admit.
  *
  * The page states only what the gate actually observes: that new connections
- * cannot be opened, and (when the caller seeds one) a rolling estimate of how
- * many browsers are waiting. There is no queue position and no wait estimate,
+ * cannot be opened, and (when the caller seeds one) a rolling count of recent
+ * availability checks. There is no queue position and no wait estimate,
  * because nothing in the runtime orders waiting clients or measures the drain
  * rate. A caller that renders without a depth therefore gets an honest neutral
  * line rather than a fabricated zero.
@@ -893,8 +923,9 @@ export function buildWaitingRoomPage(ctx) {
  *
  * What the two estimate tokens actually carry, so an operator page does not
  * repeat a claim the runtime cannot back: `{{queueDepth}}` is a rolling count
- * of browsers polling the holding page - a crowd size, never a position in a
- * line - and `{{estimatedSeconds}}` is that count projected at a nominal one
+ * of poll requests, including repeated checks from one browser, never a count
+ * of unique visitors or a position in a line. `{{estimatedSeconds}}` projects
+ * that count at a nominal one
  * slot per second, never a measured wait. Both are kept for templates written
  * against them; the built-in page words the first honestly and shows no wait
  * estimate at all.
@@ -947,14 +978,14 @@ function waitingRoomTemplateValues(ctx) {
 export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 	const ua = upgradeAdmission;
 	const wr = ua && ua.waitingRoom;
-	if (!(ua && (ua.maxConcurrent > 0 || ua.maxConnections > 0 || ua.perTickBudget > 0) && wr !== false)) return null;
+	if (!(ua && ((ua.maxConcurrent ?? 0) > 0 || (ua.maxConnections ?? 0) > 0 || (ua.perTickBudget ?? 0) > 0) && wr !== false)) return null;
 
 	const cfg = (wr && typeof wr === 'object') ? wr : {};
 	const path = typeof cfg.path === 'string' ? cfg.path : '/__waiting-room';
 	const admitCheckPath = typeof cfg.admitCheckPath === 'string' ? cfg.admitCheckPath : '/__admit-check';
-	const pollIntervalMs = Number.isFinite(cfg.pollIntervalMs) && cfg.pollIntervalMs > 0
+	const pollIntervalMs = typeof cfg.pollIntervalMs === 'number' && Number.isFinite(cfg.pollIntervalMs) && cfg.pollIntervalMs > 0
 		? Math.floor(cfg.pollIntervalMs) : 2000;
-	const retryAfterSeconds = Number.isFinite(cfg.retryAfterSeconds) && cfg.retryAfterSeconds > 0
+	const retryAfterSeconds = typeof cfg.retryAfterSeconds === 'number' && Number.isFinite(cfg.retryAfterSeconds) && cfg.retryAfterSeconds > 0
 		? Math.floor(cfg.retryAfterSeconds) : Math.max(1, Math.round(pollIntervalMs / 1000));
 	// Trimmed at the boundary: a whitespace-only value must behave like an
 	// absent one, not render a dangling-dash title or an empty identity line.
@@ -971,7 +1002,7 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 	// cannot survive the build-time options serialization, so the documented
 	// option is a string.
 	const templateStr = typeof cfg.template === 'string' ? cfg.template : null;
-	const templateFn = typeof cfg.template === 'function' ? cfg.template : null;
+	const templateFn = typeof cfg.template === 'function' ? /** @type {(ctx: any) => string} */ (cfg.template) : null;
 	const compiledTemplate = templateStr !== null
 		? compileAccessibleWaitingRoomTemplate(templateStr)
 		: null;
@@ -988,9 +1019,11 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 	let rendererFailureReported = false;
 	// First-render document-validation memos: the parse5 accessibility walk
 	// runs once per surface, not per request.
+	/** @type {{ lang: string, dir: 'ltr' | 'rtl' | 'auto' } | null} */
 	let templateFnDocument = null;
 	let rendererDocumentValidated = false;
 
+	/** @param {number | undefined} queueDepth */
 	const renderContext = (queueDepth) => {
 		const normalizedDepth = Math.max(0, Math.floor(Number(queueDepth) || 0));
 		return {
@@ -1013,11 +1046,12 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 		: null;
 	assertAccessibleWaitingDocument(buildWaitingRoomPage(renderContext(0)), 'built-in waiting-room page');
 
+	/** @param {any} ctx @param {boolean} [varyAcceptLanguage] */
 	const builtInResponse = (ctx, varyAcceptLanguage = false) => ({
 		body: buildWaitingRoomPage(ctx),
 		lang: 'en',
 		dir: 'ltr',
-		headers: [],
+		headers: /** @type {Array<[string, string]>} */ ([]),
 		varyAcceptLanguage
 	});
 
@@ -1042,7 +1076,7 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 			return jitterRetryAfter(retryAfterSeconds, spread);
 		},
 		/**
-		 * The polling-browser count projected at a nominal one slot per second.
+		 * The poll-request count projected at a nominal one slot per second.
 		 * Nothing measures the real release rate, so this is a shape for a
 		 * template that asks for it - never an admission input, and never shown
 		 * by the built-in page, which does not claim a wait it cannot observe.
@@ -1063,7 +1097,7 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 		 * Called with no depth - which the refusal path does, having no counter
 		 * of its own to read - the built-in page opens on its neutral status
 		 * line and the first poll fills in the count. Nothing invents a zero
-		 * crowd for a visitor who was just refused.
+		 * visitor count for someone who was just refused.
 		 *
 		 * Request-less body render. With a localizing renderer configured this
 		 * DELIBERATELY yields the renderer's default locale (it is handed a
@@ -1089,7 +1123,7 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
 		 */
 		renderResponse(queueDepth, request) {
 			const ctx = renderContext(queueDepth);
-			if (compiledTemplate) {
+			if (compiledTemplate && templateDocument) {
 				return {
 					body: compiledTemplate(waitingRoomTemplateValues(ctx)),
 					lang: templateDocument.lang,
@@ -1147,7 +1181,8 @@ export function resolveWaitingRoom(upgradeAdmission, rendererModule = null) {
  * a periodic sampler that keeps reading after the last poll arrived: a window
  * nothing has rolled fades to zero instead of freezing at its final count.
  * Cheap by construction (two ints and a window marker, never per-client
- * state), so it cannot itself become a DoS vector.
+ * state). Repeated polls from one caller count separately; this display-only
+ * estimate never controls admission.
  *
  * @param {number} windowMs
  * @returns {{ record(t: number): void, depth(t: number): number }}

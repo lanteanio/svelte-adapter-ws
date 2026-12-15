@@ -1,3 +1,4 @@
+import { kitAliases, resolveAliasedModule } from './module-option.js';
 import { serverModuleEntry, serverModuleOptions } from './server-module.js';
 import { isNativeError, isSet } from 'node:util/types';
 import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
@@ -14,6 +15,8 @@ import { parseCookies, createCookies } from './runtime/cookies.js';
 import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelopes, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from './runtime/replay-generation.js';
 import { BATCH_HOIST_CAP, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, createLeaseState, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
+import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
+import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -2480,7 +2483,7 @@ export default function uws(options = {}) {
 	 *
 	 * @param {string} root
 	 * @param {{ plugins?: Array<any> } | null | undefined} resolved
-	 * @returns {Promise<{ serverModules?: Record<string, string>, handler: string | null, metrics: string | null, path: string | null, authPath: string | null, bodyLimits: Array<any>, envPrefix: string, from: string | null, configName: string | null }>}
+	 * @returns {Promise<{ serverModules?: Record<string, string>, handler: string | null, metrics: string | null, path: string | null, authPath: string | null, bodyLimits: Array<any>, envPrefix: string, from: string | null, configName: string | null, kit: import('./module-option.js').KitAliases | null }>}
 	 */
 	async function adapterHandlerOption(root, resolved) {
 		const ownsConfiguration = adapter => adapter?.name === 'adapter-ws' ||
@@ -2500,7 +2503,8 @@ export default function uws(options = {}) {
 				bodyLimits: adapter.bodyLimits ?? [],
 				envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
 				from: 'websocket.handler in SvelteKit config',
-				configName: 'SvelteKit config'
+				configName: 'SvelteKit config',
+				kit: kitAliases(config.kit ?? config, !config.kit, root)
 			};
 		}
 
@@ -2514,7 +2518,7 @@ export default function uws(options = {}) {
 				// API path above to avoid evaluating app config twice.
 				const mod = await import(pathToFileURL(full).href);
 				const adapter = mod?.default?.kit?.adapter;
-				if (!ownsConfiguration(adapter)) return { handler: null, metrics: null, path: null, authPath: null, bodyLimits: [], envPrefix: '', from: null, configName: null };
+				if (!ownsConfiguration(adapter)) return { handler: null, metrics: null, path: null, authPath: null, bodyLimits: [], envPrefix: '', from: null, configName: null, kit: null };
 				const handler = adapter.websocketHandler;
 				const metrics = adapter.websocketMetrics;
 				return {
@@ -2526,13 +2530,20 @@ export default function uws(options = {}) {
 					bodyLimits: adapter.bodyLimits ?? [],
 				envPrefix: typeof adapter.envPrefix === 'string' ? adapter.envPrefix : '',
 					from: `websocket.handler in ${name}`,
-					configName: name
+					configName: name,
+					kit: kitAliases(mod.default.kit, false)
 				};
 			} catch (cause) {
 				throw new Error(`[adapter-ws] Could not read ${name} to resolve adapter WebSocket configuration.`, { cause });
 			}
 		}
-		return { handler: null, metrics: null, path: null, authPath: null, bodyLimits: [], envPrefix: '', from: null, configName: null };
+		return { handler: null, metrics: null, path: null, authPath: null, bodyLimits: [], envPrefix: '', from: null, configName: null, kit: null };
+	}
+
+	// An adapter module option resolves through SvelteKit's aliases, else from
+	// the working directory as the adapter's own fallback resolves it.
+	function moduleOptionPath(specifier, kit) {
+		return resolveAliasedModule(specifier, kit) ?? path.resolve(specifier);
 	}
 
 	/**
@@ -2546,7 +2557,7 @@ export default function uws(options = {}) {
 	 *
 	 * @param {string} root
 	 * @param {{ plugins?: Array<any> } | null | undefined} resolved
-	 * @returns {Promise<{ path: string, from: string } | null>}
+	 * @returns {Promise<{ path: string, from: string, specifier?: string } | null>}
 	 */
 	async function discoverHandler(root, resolved, preReadAdapterOption) {
 		// `preReadAdapterOption` exists so the SSR-build path can read the adapter
@@ -2560,10 +2571,10 @@ export default function uws(options = {}) {
 		// `root` is the base only for the plugin-owned `uws({ handler })` option;
 		// applying it to the adapter option makes dev/build name a different file
 		// whenever an app uses an explicit Vite root.
-		const adapterPath = fromAdapter ? path.resolve(fromAdapter) : null;
+		const adapterPath = fromAdapter ? moduleOptionPath(fromAdapter, adapterOption.kit) : null;
 
 		if (options.handler) {
-			const pluginPath = path.resolve(root, options.handler);
+			const pluginPath = resolveAliasedModule(options.handler, adapterOption.kit) ?? path.resolve(root, options.handler);
 			const pathsAgree = adapterPath === pluginPath || (
 				process.platform === 'win32' &&
 				adapterPath?.toLowerCase() === pluginPath.toLowerCase()
@@ -2578,12 +2589,12 @@ export default function uws(options = {}) {
 				);
 			}
 			assertHandlerExists(pluginPath, options.handler, 'uws({ handler }) in vite.config.js');
-			return { path: pluginPath, from: 'uws({ handler }) in vite.config.js' };
+			return { path: pluginPath, from: 'uws({ handler }) in vite.config.js', specifier: options.handler };
 		}
 
 		if (fromAdapter) {
 			assertHandlerExists(adapterPath, fromAdapter, adapterOption.from ?? 'websocket.handler in SvelteKit config');
-			return { path: adapterPath, from: adapterOption.from ?? 'websocket.handler in SvelteKit config' };
+			return { path: adapterPath, from: adapterOption.from ?? 'websocket.handler in SvelteKit config', specifier: fromAdapter };
 		}
 
 		const candidates = ['src/hooks.ws.js', 'src/hooks.ws.ts', 'src/hooks.ws.mjs'];
@@ -2675,7 +2686,7 @@ export default function uws(options = {}) {
 				for (const [name, option] of Object.entries({ 'metrics-registry': 'websocket.metrics', ...serverModuleOptions })) {
 					const source = name === 'metrics-registry' ? adapterOption.metrics : adapterOption.serverModules?.[name];
 					if (typeof source !== 'string' || !source) continue;
-					const absolute = path.resolve(source);
+					const absolute = moduleOptionPath(source, adapterOption.kit);
 					const from = `${option} in ${adapterOption.configName ?? 'SvelteKit config'}`;
 					ssrModules.set(`\0adapter-uws:${name}-entry`, { name, source, absolute, from });
 				}
@@ -2746,6 +2757,7 @@ export default function uws(options = {}) {
 					// monorepo, or an explicit Vite `root` - comparing the
 					// relative form would report a mismatch for the same file.
 					absolute: ssrHandler.path,
+					configured: ssrHandler.specifier ?? null,
 					from: ssrHandler.from
 				}) + '\n'
 			});
@@ -3199,10 +3211,16 @@ export default function uws(options = {}) {
 					if (controller.signal.aborted || input?.refused || res.headersSent) { discardResponseBody(result); return; }
 
 					if (result === false) {
+						const outCookies = cookies._serialize().map(wireValue);
+						if (!overHttp2) {
+							for (const cookie of outCookies) validateHeaderValue('set-cookie', cookie);
+						}
 						const close = await settleBody(true);
 						if (close === null) return;
 						res.statusCode = 401;
+						writing = true;
 						res.setHeader('content-type', 'text/plain');
+						if (outCookies.length > 0) res.setHeader('set-cookie', outCookies);
 						closeBehind(close);
 						res.end('Unauthorized');
 						return;
@@ -3705,7 +3723,7 @@ export default function uws(options = {}) {
 				}
 				wsWrappers.set(ws, wrapped);
 
-				const welcome = '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH_V + '}';
+				const welcome = '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH_V + '}';
 				sendControlV(ws, welcome);
 
 				// Call user open handler
@@ -4004,12 +4022,14 @@ export default function uws(options = {}) {
 								return;
 							}
 							if (msg.type === 'hello' && Array.isArray(msg.caps)) {
+								if (incompatibleHello(msg)) {
+									try { wrapped.end(1008, 'Incompatible wire revision'); } catch { /* already closed */ }
+									return;
+								}
 								const ud = /** @type {any} */ (ws).__userData;
 								if (ud) {
-									const caps = new Set();
-									for (let i = 0; i < msg.caps.length; i++) {
-										if (typeof msg.caps[i] === 'string') caps.add(msg.caps[i]);
-									}
+									if (!allowHelloFrame(ud, monotonicNow())) return;
+									const caps = filterHelloCaps(msg.caps, null, null, ud[WS_CAPS]);
 									ud[WS_CAPS] = caps;
 									// Opt-in arm for internal flow control, mirroring
 									// the production handler. Only the first hello

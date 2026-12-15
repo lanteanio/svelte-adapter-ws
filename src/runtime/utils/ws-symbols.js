@@ -36,7 +36,7 @@ import { CLOSE_PENDING_SUBSCRIBE, isClosePending } from './close-frame.js';
 // eval, only inside function bodies, so the live bindings are resolved by the
 // time either can run. The alternative is the plugin subscribe lane keeping its
 // own copy of the cap decision, which is the divergence this seam exists to end.
-import { LogicalSubscriptionSet, isValidSubscriptionTopic } from './subscription-topics.js';
+import { ADD_VALIDATED_TOPIC, LogicalSubscriptionSet, isValidSubscriptionTopic } from './subscription-topics.js';
 import { isValidWireTopic } from './topic.js';
 import { deniesWireSubscribeLanding, exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './subscribe-policy.js';
 
@@ -729,8 +729,12 @@ const REGISTRY_STATES = Symbol.for('adapter-uws.subscription-registry-states');
 const REGISTRY_UNACCOUNTED = 1;
 const REGISTRY_SETTLED = 2;
 
+/** @type {WeakMap<Set<string>, number> | undefined} */
+let cachedRegistryStates;
+
 /** @returns {WeakMap<Set<string>, number>} */
 function subscriptionRegistryStates() {
+	if (cachedRegistryStates !== undefined) return cachedRegistryStates;
 	let states = /** @type {any} */ (globalThis)[REGISTRY_STATES];
 	if (!states) {
 		states = new WeakMap();
@@ -739,6 +743,7 @@ function subscriptionRegistryStates() {
 		// plus a late unsubscribe would charge the same membership twice.
 		defineSlot(globalThis, REGISTRY_STATES, states);
 	}
+	cachedRegistryStates = states;
 	return states;
 }
 
@@ -765,7 +770,7 @@ function attachSubscriptionRemovalListener(subscriptions, listener) {
 		stopped = true;
 		listeners.delete(entry);
 		if (!listeners.size && Object.hasOwn(subscriptions, REMOVAL_LISTENERS) && subscriptions[REMOVAL_LISTENERS] === listeners) {
-			delete subscriptions[REMOVAL_LISTENERS];
+			subscriptions[REMOVAL_LISTENERS] = undefined;
 		}
 	};
 }
@@ -816,19 +821,52 @@ export function observeSubscriptionRemovals(ws, listener) {
 // Shared by the application and runtime copies. Keep the request ref only for
 // memberships installed by a wire request before the first arming. A server
 // grant for an already held topic takes ownership of that membership.
-const EARLY_WIRE = Symbol.for('adapter-uws.early-wire-subscriptions');
+// Up to two simultaneous topics live inline in a single per-socket record to
+// avoid Map traffic on single-topic and roaming churn; a third promotes to Map.
+const EARLY_WIRE = /* @__PURE__ */ Symbol.for('adapter-uws.early-wire-subscriptions');
 
 export function addWireSubscription(subs, topic, ref, armed) {
-	if (subs.has(topic)) return;
-	if (!addLogicalSubscription(subs, topic) || armed) return;
-	(subs[EARLY_WIRE] ??= new Map()).set(topic, ref);
+	if (!addLogicalSubscription(subs, topic, true) || armed) return;
+	const early = subs[EARLY_WIRE];
+	if (early === undefined) {
+		subs[EARLY_WIRE] = { t0: topic, r0: ref, t1: undefined, r1: undefined, map: null };
+	} else if (early.map !== null) {
+		early.map.set(topic, ref);
+	} else if (early.t0 === topic) {
+		early.r0 = ref;
+	} else if (early.t1 === topic) {
+		early.r1 = ref;
+	} else if (early.t0 === undefined) {
+		early.t0 = topic;
+		early.r0 = ref;
+	} else if (early.t1 === undefined) {
+		early.t1 = topic;
+		early.r1 = ref;
+	} else {
+		const map = new Map();
+		map.set(early.t0, early.r0);
+		map.set(early.t1, early.r1);
+		map.set(topic, ref);
+		early.t0 = early.r0 = early.t1 = early.r1 = undefined;
+		early.map = map;
+	}
 }
 
 export function confirmServerGrant(subs, topic) {
-	subs[EARLY_WIRE]?.delete(topic);
+	const early = subs[EARLY_WIRE];
+	if (early === undefined) return;
+	if (early.map !== null) {
+		early.map.delete(topic);
+	} else if (early.t0 === topic) {
+		early.t0 = undefined;
+		early.r0 = undefined;
+	} else if (early.t1 === topic) {
+		early.t1 = undefined;
+		early.r1 = undefined;
+	}
 }
 
-// Consume the map once. Revocation runs ordinary unsubscribe bookkeeping,
+// Consume the record once. Revocation runs ordinary unsubscribe bookkeeping,
 // including observers, derived topics, write grants and pending operations.
 // Re-entrant grants remove their own pending entry before the loop reaches it.
 export function recheckWireSubscriptions(ws, hasUserHook, unsubscribe, deny) {
@@ -836,15 +874,52 @@ export function recheckWireSubscriptions(ws, hasUserHook, unsubscribe, deny) {
 	try { subs = ws.getUserData()[WS_SUBSCRIPTIONS]; } catch { return; }
 	const early = subs?.[EARLY_WIRE];
 	if (!early) return;
-	for (const [topic, ref] of early) {
-		if (isSettledSubscriptionRegistry(subs)) break;
-		if (!subs.has(topic)) { early.delete(topic); continue; }
-		if (!deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) continue;
-		early.delete(topic);
+	const checkOne = (topic, ref) => {
+		if (isSettledSubscriptionRegistry(subs)) return false;
+		if (!subs.has(topic)) return 'remove';
+		if (!deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) return 'keep';
 		unsubscribe(ws, topic);
 		if (!isSettledSubscriptionRegistry(subs)) deny(topic, ref);
+		return 'remove';
+	};
+	if (early.map !== null) {
+		for (const [topic, ref] of early.map) {
+			const outcome = checkOne(topic, ref);
+			if (outcome === false) break;
+			if (outcome === 'remove') early.map.delete(topic);
+		}
+	} else {
+		if (early.t0 !== undefined) {
+			const t0 = early.t0;
+			const outcome = checkOne(t0, early.r0);
+			if (outcome === false) {
+				subs[EARLY_WIRE] = undefined;
+				return;
+			}
+			if (outcome === 'remove') {
+				if (early.map !== null) early.map.delete(t0);
+				else if (early.t0 === t0) { early.t0 = undefined; early.r0 = undefined; }
+			}
+		}
+		if (early.map !== null) {
+			for (const [topic, ref] of early.map) {
+				const outcome = checkOne(topic, ref);
+				if (outcome === false) break;
+				if (outcome === 'remove') early.map.delete(topic);
+			}
+		} else if (early.t1 !== undefined) {
+			const t1 = early.t1;
+			const outcome = checkOne(t1, early.r1);
+			if (outcome === 'remove') {
+				if (early.map !== null) early.map.delete(t1);
+				else if (early.t1 === t1) { early.t1 = undefined; early.r1 = undefined; }
+			}
+		}
 	}
-	if (early.size === 0 || !hasUserHook) delete subs[EARLY_WIRE];
+	const empty = early.map !== null
+		? early.map.size === 0
+		: early.t0 === undefined && early.t1 === undefined;
+	if (!hasUserHook || isSettledSubscriptionRegistry(subs) || empty) subs[EARLY_WIRE] = undefined;
 }
 
 /**
@@ -854,11 +929,19 @@ export function recheckWireSubscriptions(ws, hasUserHook, unsubscribe, deny) {
  * the counter to describe.
  * @param {Set<string>} subscriptions
  * @param {string} topic
+ * @param {boolean} [validated]
  * @returns {boolean} true only when the Set grew
  */
-export function addLogicalSubscription(subscriptions, topic) {
-	if (subscriptions.has(topic)) return false;
-	subscriptions.add(topic);
+export function addLogicalSubscription(subscriptions, topic, validated = false) {
+	let added;
+	if (validated && typeof /** @type {any} */ (subscriptions)[ADD_VALIDATED_TOPIC] === 'function') {
+		added = /** @type {any} */ (subscriptions)[ADD_VALIDATED_TOPIC](topic);
+	} else {
+		const size = subscriptions.size;
+		subscriptions.add(topic);
+		added = subscriptions.size !== size;
+	}
+	if (!added) return false;
 	if (subscriptionRegistryStates().get(subscriptions) === undefined) {
 		accountSubscriptionDelta(1, topic, subscriptions.size > LEASE_SUB_CONTRIBUTION_CAP ? 1 : 0);
 	}
@@ -879,8 +962,8 @@ export function removeLogicalSubscription(subscriptions, topic) {
 	if (subscriptionRegistryStates().get(subscriptions) === undefined) {
 		accountSubscriptionDelta(-1, topic, subscriptions.size >= LEASE_SUB_CONTRIBUTION_CAP ? -1 : 0);
 	}
-	const listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
-	if (listeners instanceof Set && listeners.size) {
+	const listeners = /** @type {any} */ (subscriptions)[REMOVAL_LISTENERS];
+	if (listeners !== undefined && Object.hasOwn(subscriptions, REMOVAL_LISTENERS) && listeners instanceof Set && listeners.size) {
 		for (const listener of [...listeners]) {
 			if (!listeners.has(listener)) continue;
 			try { listener(topic); } catch { /* listener failure must not abort unsubscribe cleanup or siblings */ }
@@ -945,7 +1028,7 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 	}
 	const listeners = Object.hasOwn(subscriptions, REMOVAL_LISTENERS) ? subscriptions[REMOVAL_LISTENERS] : undefined;
 	if (listeners instanceof Set) {
-		delete subscriptions[REMOVAL_LISTENERS];
+		subscriptions[REMOVAL_LISTENERS] = undefined;
 		for (const listener of [...listeners]) {
 			if (!listeners.has(listener)) continue;
 			try { listener(null); } catch { /* listener failure must not abort close teardown or siblings */ }
@@ -1707,6 +1790,12 @@ export const WS_PLATFORM = Symbol.for('adapter-uws.ws.platform');
 export const WS_CAPS = Symbol.for('adapter-uws.ws.caps');
 
 /**
+ * Per-connection hello-frame rate/lifetime budget slot. Prevents repeated
+ * `hello` renegotiations from thrashing process-global `capCounts`.
+ */
+export const WS_HELLO_RATE = Symbol.for('adapter-uws.ws.hello-rate');
+
+/**
  * Per-connection binary wire-id allocation for `0x03` topic frames.
  * The slot has `byName`, `next`, and an optional `hasGameDrop` flag. Each
  * `byName` value is a numeric wire id or `{ id, gameJson: true, firstDrop }`
@@ -1854,7 +1943,8 @@ export const CONNECTION_SLOTS = Object.freeze([
 	WS_CONNECTION_PERMIT,
 	WS_INGRESS_BINDINGS,
 	WS_LEASE,
-	WS_CONTROL_BUDGET
+	WS_CONTROL_BUDGET,
+	WS_HELLO_RATE
 ]);
 
 const connectionSlotSet = new Set(CONNECTION_SLOTS);

@@ -11,6 +11,8 @@
  * The socket here is a deliberately minimal protocol client, not a port of
  * client.js:
  *
+ *   - A welcome naming another wire revision, or none, ends this socket. The
+ *     worker reports the mismatch to the page that owns it.
  *   - `hello` advertises cursor codecs and liveness. Without 'batch'
  *     the server never sends batch envelopes here, and without 'lease' flow
  *     control never activates - this socket's egress is a throttled viewport
@@ -53,6 +55,7 @@
 
 import { now, monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory } from '../../client-runtime.js';
 import { parseBinaryFrame } from '../../runtime/wire.js';
+import { parseWireWelcome, WIRE_REVISION } from '../../runtime/utils/wire-revision.js';
 import { decodeCursor, CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, CursorDecodeDict } from './codec.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { applyEvent, sweepExpired, sweepRoster } from './decode.js';
@@ -72,6 +75,8 @@ const TOPIC_PREFIX = '__cursor:';
 const RECONNECT_BASE_MS = 3000;
 const RECONNECT_MAX_MS = 300000;
 const PROBE_TIMEOUT_MS = 15000;
+const HANDSHAKE_TIMEOUT_MS = 15000;
+const WELCOME_GRACE_MS = 1000;
 const SERVER_TIMEOUT_MS = 150000;
 const VIEWPORT_WIRE_MIN_INTERVAL_MS = 100;
 const MAX_FRAME_BYTES = 1048576;
@@ -149,6 +154,8 @@ export function attachCursorWorker(scope) {
 	// - socket state -
 	/** @type {WebSocket | null} */
 	let ws = null;
+	let negotiated = false;
+	let reportedMismatch = false;
 	let attempt = 0;
 	let reconnectTimer = null;
 	let idleTimer = null;
@@ -341,9 +348,50 @@ export function attachCursorWorker(scope) {
 			return;
 		}
 		ws = sock;
+		negotiated = false;
 		sock.binaryType = 'arraybuffer';
+		idleTimer = setTimer(() => {
+			idleTimer = null;
+			if (phase !== 'running' || ws !== sock || negotiated) return;
+			closeSocket();
+			scheduleReconnect();
+		}, HANDSHAKE_TIMEOUT_MS);
+		function refuseWelcome(revision) {
+			if (ws !== sock) return;
+			const serverRevision = Number.isSafeInteger(revision) && revision > 0 ? revision : null;
+			closeSocket();
+			scheduleReconnect();
+			clearCursorState();
+			postRoster();
+			if (feedRate > 0) postFeed();
+			markDirty();
+			reportedMismatch = true;
+			scope.postMessage({ type: 'wire-mismatch', topic, wireMismatch: { clientRevision: WIRE_REVISION, serverRevision } });
+		}
 		sock.onopen = () => {
 			if (phase !== 'running' || ws !== sock) return;
+			clearIdle();
+			idleTimer = setTimer(admit, WELCOME_GRACE_MS);
+		};
+		// The adapter sends welcome first. Anything else comes from a custom
+		// server speaking the base JSON protocol. Steady-state decoding needs
+		// no revision check.
+		sock.onmessage = (ev) => {
+			if (ws !== sock) return;
+			const welcome = parseWireWelcome(ev.data);
+			if (welcome && welcome.wireRevision !== WIRE_REVISION) return refuseWelcome(welcome.wireRevision);
+			sock.onmessage = (event) => { if (ws === sock) handleWireMessage(event.data); };
+			admit();
+			if (!welcome && ws === sock) handleWireMessage(ev.data);
+		};
+		function admit() {
+			if (phase !== 'running' || ws !== sock || negotiated) return;
+			negotiated = true;
+			clearIdle();
+			if (reportedMismatch) {
+				reportedMismatch = false;
+				scope.postMessage({ type: 'wire-mismatch', topic, wireMismatch: null });
+			}
 			attempt = 0;
 			lastServerMessage = monotonicNow();
 			idleTimer = setTimer(checkIdle, idleMs);
@@ -353,6 +401,7 @@ export function attachCursorWorker(scope) {
 			// position stream pays off exactly on that high-cadence consumer.
 			sock.send(JSON.stringify({
 				type: 'hello',
+				wireRevision: WIRE_REVISION,
 				caps: smoother
 					? [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, 'liveness:1']
 					: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, 'liveness:1']
@@ -367,8 +416,7 @@ export function attachCursorWorker(scope) {
 			viewportWireSig = '';
 			viewportWireAt = 0;
 			sendViewportWire();
-		};
-		sock.onmessage = (ev) => { if (ws === sock) handleWireMessage(ev.data); };
+		}
 		sock.onclose = (ev) => {
 			if (ws !== sock) return;
 			ws = null;
@@ -378,7 +426,7 @@ export function attachCursorWorker(scope) {
 		sock.onerror = () => { /* onclose follows and owns recovery */ };
 	}
 
-	function closeSocket() {
+	function closeSocket(code) {
 		clearIdle();
 		const sock = ws;
 		ws = null;
@@ -386,12 +434,15 @@ export function attachCursorWorker(scope) {
 			sock.onopen = null;
 			sock.onmessage = null;
 			sock.onclose = null;
-			try { sock.close(); } catch { /* already closed */ }
+			try {
+				if (code !== undefined) sock.close(code);
+				else sock.close();
+			} catch { /* already closed */ }
 		}
 	}
 
 	function sendViewportWire() {
-		if (!rect || !ws || ws.readyState !== 1) return;
+		if (!rect || !negotiated || !ws || ws.readyState !== 1) return;
 		const sig = rect.x + ',' + rect.y + ',' + rect.w + ',' + rect.h + ',' + rect.zoom;
 		if (sig === viewportWireSig) return;
 		const wait = viewportWireAt + VIEWPORT_WIRE_MIN_INTERVAL_MS - now();
@@ -525,7 +576,7 @@ export function attachCursorWorker(scope) {
 		smoother?.reset();
 	}
 
-	function stopRuntime() {
+	function stopRuntime(closeCode) {
 		clearReconnect();
 		if (rosterTimer !== null) { clearIntervalTimer(rosterTimer); rosterTimer = null; }
 		if (sweepTimer !== null) { clearIntervalTimer(sweepTimer); sweepTimer = null; }
@@ -533,7 +584,7 @@ export function attachCursorWorker(scope) {
 		if (viewportWireTimer !== null) { clearTimer(viewportWireTimer); viewportWireTimer = null; }
 		cancelFrame(frameHandle);
 		frameHandle = null;
-		closeSocket();
+		closeSocket(closeCode);
 		attempt = 0;
 		viewportWireSig = '';
 		viewportWireAt = 0;
@@ -588,6 +639,7 @@ export function attachCursorWorker(scope) {
 		if (msg.type === 'init') {
 			const nextTopic = String(msg.topic);
 			if (phase === 'running') stopRuntime();
+			reportedMismatch = false;
 			if (msg.canvas) canvas = msg.canvas;
 			if (nextTopic !== topic) {
 				// Keys are per-topic; stale display config must not leak onto
@@ -684,6 +736,24 @@ export function attachCursorWorker(scope) {
 			reducedMotion = next;
 			if (smoother) smoother.reset();
 			markDirty();
+			return;
+		}
+
+		if (msg.type === 'pagehide') {
+			// Close the worker WebSocket cleanly for bfcache WITHOUT terminating
+			// the worker: transferControlToOffscreen() can only run once per canvas.
+			if (phase === 'running') {
+				stopRuntime(1000);
+				phase = 'pagehidden';
+			}
+			return;
+		}
+
+		if (msg.type === 'pageshow') {
+			if (phase === 'pagehidden') {
+				attempt = 0;
+				startRuntime();
+			}
 			return;
 		}
 

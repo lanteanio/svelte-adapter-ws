@@ -100,12 +100,16 @@ import { detachWireStates } from './wire-state.js';
 import { normalizePressureThresholds, setOsPressureSources, startPressureSampler } from './pressure.js';
 import { configureEgress } from './egress-budget.js';
 import { WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantSize } from '../wire.js';
+import { WIRE_REVISION, incompatibleHello } from '../utils/wire-revision.js';
+import { filterHelloCaps, allowHelloFrame } from '../utils/hello-caps.js';
+import { clonePlatform } from '../utils/platform-clone.js';
+import { getWireCodec } from './codec-registry.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
 import { accountClosedLogicalSubscriptions, addWireSubscription, isSettledSubscriptionRegistry, removeLogicalSubscription, setSubscriptionAccountingHook } from '../utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame } from './game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './cursor-ingress.js';
-import { registerSocket, unregisterSocket } from './topic-registry.js';
+import { markSocketClosing, registerSocket, unregisterSocket } from './topic-registry.js';
 import { wrapWebSocket } from './ws-facade.js';
 import { guardSocketTopics } from '../utils/subscription-topics.js';
 import { platform, resolveSharedTopicOnSubscribe, flushCoalescedFor, hasUserSubscribeHook, sendSubscribeDenied as sendDenied, runSubscribeHook, runUserSubscribeGate, ALLOW_NON_ASCII_TOPICS } from './platform.js';
@@ -1746,6 +1750,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	// The error listener attaches before anything can close the socket - a
 	// peer RST during setup must never become an uncaught emitter throw.
 	rawWs.on('error', (err) => {
+		if (rawWs.readyState !== 1) markSocketClosing(rawWs);
 		if (/** @type {any} */ (err)?.code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
 			console.error('[svelte-adapter-ws] connection error:', err);
 		}
@@ -1767,17 +1772,17 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		if (!permitRestored) return;
 	}
 	registerSocket(rawWs);
+	/** @type {any} */ (rawWs)._socket?.once('end', () => markSocketClosing(rawWs));
 	userData[WS_SUBSCRIPTIONS] = new Set();
 
 	// A platform slot already set on a fresh open is unrecoverable structural
 	// corruption: a re-entrant or duplicate open on the same handle. Continuing
 	// would overwrite live per-connection state, so escalate to the hard tier.
 	fatal(!userData[WS_PLATFORM], 'ws.platform-double-init', null);
-	const wsPlatform = Object.create(platform);
-	wsPlatform.requestId = requestId;
-	// The platform's traceContext getter falls back to this when no operation
-	// span is active, so message hooks parent onto the connection's context.
-	Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: connectionTraceContext });
+	// The platform's traceContext getter falls back to connectionTraceContext
+	// when no operation span is active, so message hooks parent onto the
+	// connection's context.
+	const wsPlatform = clonePlatform(platform, requestId, connectionTraceContext);
 	userData[WS_PLATFORM] = wsPlatform;
 
 	// The close this server started, if it did. uWS hands the close handler
@@ -1794,6 +1799,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	function finishClose(peerCode, peerReason) {
 		if (closed) return;
 		closed = true;
+		markSocketClosing(rawWs);
 		// The close frames and the TCP end are still in flight.
 		if (rawWs.readyState === 2) closingSockets.add(rawWs);
 		const { code, reason } = serverEnd ?? normalizePeerClose(peerCode, peerReason);
@@ -1865,7 +1871,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	});
 	onPeerClose(rawWs, finishClose);
 
-	sendControl(facade, '{"type":"welcome","sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH + '}');
+	sendControl(facade, '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH + '}');
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d session=%s', wsConnections.size, sessionId);
 
 	rawWs.on('message', (raw, isBinary) => {
@@ -1921,6 +1927,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 			if (closed) return;
 			const idleFor = monotonicNow() - lastActivity;
 			if (idleFor >= timeoutMs) {
+				markSocketClosing(rawWs);
 				rawWs.terminate();
 				return;
 			}
@@ -1943,7 +1950,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	// An admission hook can finish after the drain's connection sweep. Its
 	// accepted socket still receives the same closing handshake.
 	if (socketsDraining && !closed) {
-		try { deliveryAuthorization.end(facade, 1001, 'Server shutting down'); } catch { rawWs.terminate(); }
+		try { deliveryAuthorization.end(facade, 1001, 'Server shutting down'); } catch { markSocketClosing(rawWs); rawWs.terminate(); }
 	}
 }
 
@@ -2085,10 +2092,12 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				return handleSubscribeBatch(rawWs, facade, userData, msg);
 			}
 			if (msg.type === 'hello' && Array.isArray(msg.caps)) {
-				const caps = new Set();
-				for (let i = 0; i < msg.caps.length; i++) {
-					if (typeof msg.caps[i] === 'string') caps.add(msg.caps[i]);
+				if (incompatibleHello(msg)) {
+					try { facade.end(1008, 'Incompatible wire revision'); } catch { counters.closedWsAborts++; }
+					return;
 				}
+				if (!allowHelloFrame(userData, monotonicNow())) return;
+				const caps = filterHelloCaps(msg.caps, capCounts, (c) => getWireCodec(c) !== null, userData[WS_CAPS]);
 				// A re-sent hello REPLACES the cap set; the live per-capability
 				// counts follow the diff.
 				capCounts.adjust(userData[WS_CAPS], caps);
@@ -2996,7 +3005,17 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 
 			if (result === false) {
 				if (state.finishBody && !await state.finishBody()) return;
-				endText(res, 401, { 'content-type': 'text/plain' }, 'Unauthorized');
+				const outCookies = cookies._serialize();
+				if (outCookies.length > 0) {
+					/** @type {Array<[string, string | string[]]>} */
+					const outHeaders = [['content-type', 'text/plain'], ['set-cookie', outCookies], ['content-length', '12']];
+					stageHeaders(res, outHeaders);
+					res.writeHead(401);
+					res.end('Unauthorized');
+					releaseHttpReadIfFull(res);
+				} else {
+					endText(res, 401, { 'content-type': 'text/plain' }, 'Unauthorized');
+				}
 				return;
 			}
 

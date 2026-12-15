@@ -506,7 +506,10 @@ type FailureDiagnosticText = {
  * provider (`'url-provider'`, with `status` naming the provider outcome).
  */
 export type Failure =
-	| ({ kind: 'ws-close'; class: 'TERMINAL' | 'EXHAUSTED' | 'THROTTLE' | 'RETRY' | 'DRAIN'; code: number } & FailureDiagnosticText)
+	| ({ kind: 'ws-close'; class: 'TERMINAL' | 'EXHAUSTED' | 'THROTTLE' | 'RETRY' | 'DRAIN'; code: number;
+		/** The first welcome was incompatible. A missing or invalid revision is null. */
+		wireMismatch?: { clientRevision: number; serverRevision: number | null };
+	} & FailureDiagnosticText)
 	| ({ kind: 'auth-preflight'; class: 'AUTH' | 'THROTTLE'; status: number } & FailureDiagnosticText)
 	| ({ kind: 'url-provider'; class: 'TERMINAL' | 'RETRY'; status: 'refetch' | 'unavailable' | 'terminal' } & FailureDiagnosticText);
 
@@ -976,7 +979,8 @@ export interface IngressBinding {
 	 * backpressure also returns `true`; pass `{ volatile: false }` for reliable
 	 * ingress that must not be silently dropped under backpressure), or `false`
 	 * when the binding is offline or the codec version is outside the
-	 * integer range 0..127. Use the fallback transport in either case.
+	 * integer range 0..127. Use the fallback transport in either case. `schemaVersion` is
+	 * an integer from 0 through 127. A frame carries the low seven bits.
 	 */
 	send(schemaVersion: number, payload: Uint8Array, options?: { volatile?: boolean }): boolean;
 	/** Whether binary sends are currently accepted. */

@@ -8,10 +8,38 @@
 // keeps only what the importing code reaches.
 import { clientWritable as writable } from './client-store.js';
 import { parseBinaryFrame } from './runtime/wire.js';
-import { decodeValue } from './runtime/wire-value.js';
+import { parseWireWelcome, WIRE_REVISION } from './runtime/utils/wire-revision.js';
+import { decodeValueExact } from './runtime/wire-value.js';
 import { now, monotonicNow, randomFloat, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, UNAUTHORIZED_CLOSE_CODE, drainAdvisory } from './client-runtime.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 import { LEAVE_CLOSE_CODE, REVOCATION_CLOSE_CODE } from './runtime/utils/close-contract.js';
+
+const WIRE_RELOAD_INTERVAL_MS = 60000;
+
+/**
+ * Load the page again when the server speaks a newer wire. The tab records the
+ * time first, and a reload that still brings back this client is not repeated
+ * on its own. During a rolling deployment the reload can land on an old replica,
+ * which works until that replica goes away. After a connection to a matching
+ * server ('+') the tab may reload again, at most once a minute. The cursor
+ * worker shares this guard. Without tab storage the client only retries.
+ * @param {number | null} serverRevision
+ */
+export function followWireRevision(serverRevision) {
+	if (serverRevision === null || serverRevision < WIRE_REVISION) return;
+	try {
+		const key = 'svelte-adapter-ws.reload.' + WIRE_REVISION;
+		const last = sessionStorage.getItem(key);
+		if (serverRevision === WIRE_REVISION) {
+			if (last && !last.endsWith('+')) sessionStorage.setItem(key, last + '+');
+			return;
+		}
+		if (last && !(last.endsWith('+') && Math.abs(now() - parseInt(last, 10)) >= WIRE_RELOAD_INTERVAL_MS)) return;
+		const entry = String(now());
+		sessionStorage.setItem(key, entry);
+		if (sessionStorage.getItem(key) === entry) location.reload();
+	} catch { /* Storage or navigation is unavailable. Reconnection is already scheduled. */ }
+}
 
 const SOCKET_CONNECTING = 0;
 export const SOCKET_OPEN = 1;
@@ -328,22 +356,32 @@ export function readBinaryFrame(wireIds, data, debug, deliver, codecFrame) {
 		return;
 	}
 	if (entry.dropUnknownCap) return;
-	// Compact game fan-out (PROTOCOL.md 6.7): a 0x04 frame for a
-	// known topic with NO prefix codec is the game lane's egress
-	// twin - the client advertised game.fanout:1 and the server
-	// sends binary only for negotiated caps, so by elimination
-	// this is a value-codec [event, data, id?] relay. Decode it
-	// and dispatch the same event, data and optional id as JSON.
+	// Compact game fan-out (PROTOCOL.md 6.7): schemaVersion must be 1, and
+	// sequenced frames (seq > 0) must use 0x04 (epoch present); unsequenced
+	// frames (seq === 0) may use 0x03. Payload must be an exact value-codec
+	// [event, data] or [event, data, id] tuple.
+	if (parsed.schemaVersion !== 1 || (parsed.epoch === undefined && parsed.seq !== 0)) return;
 	let value;
-	try { value = decodeValue(parsed.payload); } catch { value = null; }
-	if (Array.isArray(value) && typeof value[0] === 'string') {
+	try { value = decodeValueExact(parsed.payload); } catch { value = null; }
+	if (Array.isArray(value) && (value.length === 2 || value.length === 3) && typeof value[0] === 'string' && value[0].length > 0) {
 		const out = { topic: entry.topic, event: value[0], data: value[1] };
-		if (value.length === 3) out.id = value[2];
+		if (value.length === 3) {
+			const id = value[2];
+			if (typeof id !== 'string' && !(typeof id === 'number' && Number.isFinite(id))) return;
+			out.id = id;
+		}
 		if (parsed.seq > 0) {
 			out.seq = parsed.seq;
-			if (typeof parsed.epoch === 'number') out.epoch = parsed.epoch;
+			out.epoch = parsed.epoch;
 		}
 		deliver(out);
+	}
+}
+
+function retireWireIds(wireIds, ids) {
+	for (let i = 0; i < ids.length; i++) {
+		const id = ids[i];
+		if (Number.isSafeInteger(id) && id >= 1) wireIds.delete(id);
 	}
 }
 
@@ -498,12 +536,7 @@ function createFrameState(debug) {
 				return true;
 			}
 			if (msg.type === 'wire-id-batch' && Array.isArray(msg.m)) {
-				if (Array.isArray(msg.r)) {
-					for (let i = 0; i < msg.r.length; i++) {
-						const id = msg.r[i];
-						if (Number.isSafeInteger(id) && id >= 1) frames.wireIds.delete(id);
-					}
-				}
+				if (Array.isArray(msg.r)) retireWireIds(frames.wireIds, msg.r);
 				const prefix = typeof msg.p === 'string' ? msg.p : '';
 				const cap = typeof msg.cap === 'string' && msg.cap.length > 0 ? msg.cap : undefined;
 				for (let i = 0; i < msg.m.length; i++) {
@@ -515,10 +548,7 @@ function createFrameState(debug) {
 				return true;
 			}
 			if (msg.type === 'wire-id-retire' && Array.isArray(msg.ids)) {
-				for (let i = 0; i < msg.ids.length; i++) {
-					const id = msg.ids[i];
-					if (Number.isSafeInteger(id) && id >= 1) frames.wireIds.delete(id);
-				}
+				retireWireIds(frames.wireIds, msg.ids);
 				return true;
 			}
 			return false;
@@ -600,6 +630,7 @@ function failureDiagnosticText(diagnosticReason) {
  * without this the client would sit in 'connecting' indefinitely.
  */
 export const ATTEMPT_TIMEOUT_MS = 15_000;
+const WELCOME_GRACE_MS = 1000;
 
 // close({ leave: true }) sends LEAVE_CLOSE_CODE: the user left on purpose,
 // which the server's close hook reports as ctx.leave so presence can drop the
@@ -724,6 +755,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	let livenessSupported = false;
 	let livenessIdleMs = LIVENESS_IDLE_MS;
 	let probeExtensions = 0;
+	let probeLateGraceUsed = false;
+	let probeSentMono = 0;
+	let throttledSilenceStamp = -1;
+	let throttledSilenceAtMono = 0;
 	/** @type {ReturnType<typeof setTimer> | null} */
 	let livenessTimer = null;
 	let livenessDueWall = 0;
@@ -735,6 +770,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// The page went into the back/forward cache: the socket was closed on
 	// pagehide and nothing reconnects until pageshow.
 	let pageSuspended = false;
+	// Whether the connection was already disconnected/retrying at pagehide.
+	let pageSuspendedRetry = false;
+	// Re-entrancy guard while doConnect() is synchronously emitting 'connecting'.
+	let connectStartingGen = -1;
 	// Wall deadline of the pending reconnect timer, so a wake can run an
 	// overdue retry that a throttled timer would have deferred.
 	let reconnectDueWall = 0;
@@ -836,6 +875,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	const failureStore = writable(null);
 	let lastCloseCode = 0;
 	let lastCloseReason = '';
+	/** @type {{ clientRevision: number, serverRevision: number | null } | undefined} */
+	let lastWireMismatch;
 
 	// Single onRequest handler. Server-initiated push-with-reply lands
 	// here: server sends { type: 'request', ref, event, data }, this
@@ -961,28 +1002,34 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function doConnect() {
 		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
 		if (!hasExplicitTarget && typeof window === 'undefined') return;
+		if (connectStartingGen === connectionGeneration) return;
 		if (ws && (ws.readyState === SOCKET_CONNECTING || ws.readyState === SOCKET_OPEN)) return;
 		if (authPreflight?.pending() || resolveInFlight) return;
 		const generation = ++connectionGeneration;
-		plane?.attempt();
-		if (ws) {
-			ws = null;
-			clearSocketAttemptTimer();
-			clearSubscriptionRetries();
-			statusStore.set('disconnected');
+		connectStartingGen = generation;
+		try {
+			plane?.attempt();
+			if (ws) {
+				ws = null;
+				clearSocketAttemptTimer();
+				clearSubscriptionRetries();
+				statusStore.set('disconnected');
+				if (!currentAttempt(generation)) return;
+			}
+			statusStore.set('connecting');
 			if (!currentAttempt(generation)) return;
-		}
-		statusStore.set('connecting');
-		if (!currentAttempt(generation)) return;
 
-		if (authPreflight) {
-			authPreflight.run(() => currentAttempt(generation), (payload, terminal, waitMs, throttle) => {
-				if (payload) failAttempt(generation, payload, terminal, waitMs, undefined, throttle);
-				else resolveAndOpen(generation);
-			});
-			return;
+			if (authPreflight) {
+				authPreflight.run(() => currentAttempt(generation), (payload, terminal, waitMs, throttle) => {
+					if (payload) failAttempt(generation, payload, terminal, waitMs, undefined, throttle);
+					else resolveAndOpen(generation);
+				});
+				return;
+			}
+			resolveAndOpen(generation);
+		} finally {
+			if (connectStartingGen === generation) connectStartingGen = -1;
 		}
-		resolveAndOpen(generation);
 	}
 
 	/**
@@ -1006,10 +1053,19 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// no resume, sends queued forever). Each handler acts only while its
 		// socket is still the current one.
 		const sock = ws;
+		// Keep every sender (including plugins) on a connecting socket until the
+		// first frame settles the wire. No revision branch on send or receive.
+		const opening = /** @type {any} */ ({
+			readyState: SOCKET_CONNECTING,
+			bufferedAmount: 0,
+			close: (code) => sock.close(code)
+		});
+		/** @type {{ clientRevision: number, serverRevision: number | null } | undefined} */
+		let wireMismatch;
 		// A silent or rejected handshake can leave the socket in CONNECTING.
 		// Settle the attempt ourselves if the transport has not done so.
 		function failHandshake() {
-			if (ws === sock && sock.readyState === SOCKET_CONNECTING) abandonSocket();
+			if (ws === opening) abandonSocket();
 		}
 		socketAttemptTimer = setTimer(failHandshake, ATTEMPT_TIMEOUT_MS);
 		// Read inbound binary frames as ArrayBuffer (default is Blob, which is
@@ -1023,8 +1079,14 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// fresh encoder dictionary on the new connection, so a stale client
 		// dictionary would resolve ids to the wrong keys.
 		frames?.wireIds.clear();
-		if (frames) frames.unsubscribeBatch = false;
+		if (frames) {
+			frames.unsubscribeBatch = false;
+			frames.leaseActive = false;
+			frames.lease = null;
+		}
 		plane?.reset();
+		resetThrottledSilence();
+		if (ws !== sock) return;
 		// Ingress ids are stable per binding, but the server reset its binding
 		// map with this fresh connection - clear support/bound so every binding
 		// re-announces once the new connection's `ingress-ok` arrives.
@@ -1039,23 +1101,39 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		serverCaps = null;
 		baseEpochMs = null;
 
-		ws.onopen = () => {
+		function acceptWelcome(msg) {
+			serverMaxPayloadLength = Number.isSafeInteger(msg.maxPayloadLength) && msg.maxPayloadLength >= 1
+				? msg.maxPayloadLength
+				: null;
+			if (Array.isArray(msg.caps)) {
+				/** @type {string[]} */
+				const parsedCaps = [];
+				for (let i = 0; i < msg.caps.length; i++) {
+					const token = msg.caps[i];
+					if (typeof token === 'string' && token.length > 0) parsedCaps.push(token);
+				}
+				serverCaps = Object.freeze(parsedCaps);
+			} else {
+				serverCaps = null;
+			}
+			storeSessionId(msg.sessionId);
+			log('welcome sessionId=%s', msg.sessionId);
+		}
+
+		function connected() {
 			if (ws !== sock) return;
 			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
 			resetBackoff();
 			lastCloseCode = 0;
 			lastCloseReason = '';
-			// A fresh connection supersedes any pending drain advisory from the old
-			// socket - clear it so a stale advisory cannot disperse a future reconnect.
+			lastWireMismatch = undefined;
+			// A fresh connection supersedes any pending drain advisory or navigation
+			// beforeunload mark from the old socket.
 			reconnectAdvisory = null;
+			lastBeforeUnloadMono = -Infinity;
 			lastServerMessage = now();
-			failureStore.set(null);
-			if (ws !== sock) return;
-			setStatusOpen();
-			if (ws !== sock) return;
-			if (debug) console.log('[ws] connected');
-
+			resetThrottledSilence();
 			// Advertise client capabilities. Server stores these on the
 			// connection's userData and uses them to gate opt-in wire features:
 			// 'batch' for publishBatched frames, plus any registered binary wire
@@ -1063,23 +1141,32 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			// advertises what it can decode; the wire format is the server's
 			// call. Old servers ignore the unknown frame type.
 			resendHello();
+			if (ws !== sock) return;
 
 			// Resubscribe every tracked topic, with recovery for the window
-			// the disconnect missed, ahead of anything queued below.
+			// the disconnect missed, ahead of status subscribers and queued sends.
 			plane?.open();
+			if (ws !== sock) return;
+
+			failureStore.set(null);
+			if (ws !== sock) return;
+			setStatusOpen();
+			if (ws !== sock) return;
+			log('connected');
 
 			// Flush queued messages. Each entry was already serialized by
 			// `serializeForSend` at enqueue time, so strings reach the wire
 			// as text frames and ArrayBuffer / ArrayBufferView entries reach
 			// the wire as binary frames - no per-flush type branching needed.
 			while (sendQueue.length > 0) {
+				if (ws !== sock || sock.readyState !== SOCKET_OPEN) return;
 				const msg = sendQueue.shift();
-				if (debug) console.log('[ws] flush ->', msg);
-				if (msg !== undefined) ws?.send(msg);
+				log('flush ->', msg);
+				if (msg !== undefined) sock.send(msg);
 			}
-		};
+		}
 
-		ws.onmessage = (rawEvent) => {
+		sock.onmessage = (rawEvent) => {
 			if (ws !== sock) return;
 			lastServerMessage = now();
 			try {
@@ -1093,7 +1180,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				// never fall through to JSON.parse.
 				if (rawEvent.data instanceof ArrayBuffer) {
 					if (rawEvent.data.byteLength > 1048576) {
-						if (debug) console.warn('[ws] binary frame too large, dropped:', rawEvent.data.byteLength, 'bytes');
+						warn('binary too large:', rawEvent.data.byteLength);
 						return;
 					}
 					if (clockSync !== null && clockSync.onBinary(rawEvent.data)) return;
@@ -1114,16 +1201,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				// one extra integer compare; the reported figure is real bytes.
 				if (typeof rawEvent.data === 'string') {
 					const units = rawEvent.data.length;
-					if (units > 1048576) {
-						if (debug) console.warn('[ws] message too large, dropped:', utf8ByteLength(rawEvent.data), 'bytes');
+					let bytes;
+					if (units > 1048576 || (units * 3 > 1048576 && (bytes = utf8ByteLength(rawEvent.data)) > 1048576)) {
+						if (debug) warn('message too large:', bytes ?? utf8ByteLength(rawEvent.data));
 						return;
-					}
-					if (units * 3 > 1048576) {
-						const bytes = utf8ByteLength(rawEvent.data);
-						if (bytes > 1048576) {
-							if (debug) console.warn('[ws] message too large, dropped:', bytes, 'bytes');
-							return;
-						}
 					}
 				}
 				const msg = JSON.parse(rawEvent.data);
@@ -1156,52 +1237,19 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					return;
 				}
 				if (msg.type === 'welcome' && typeof msg.sessionId === 'string') {
-					serverMaxPayloadLength = Number.isSafeInteger(msg.maxPayloadLength) && msg.maxPayloadLength >= 1
-						? msg.maxPayloadLength
-						: null;
-					if (Array.isArray(msg.caps)) {
-						/** @type {string[]} */
-						const parsedCaps = [];
-						for (let i = 0; i < msg.caps.length; i++) {
-							const token = msg.caps[i];
-							if (typeof token === 'string' && token.length > 0) parsedCaps.push(token);
-						}
-						serverCaps = Object.freeze(parsedCaps);
-					} else {
-						serverCaps = null;
-					}
-					storeSessionId(msg.sessionId);
-					if (debug) console.log('[ws] welcome sessionId=%s', msg.sessionId);
+					acceptWelcome(msg);
 					return;
 				}
 				if (msg.type === 'resumed') {
-					if (debug) console.log('[ws] resumed');
+					log('resumed');
 					return;
 				}
 				if (msg.type === 'hello-ok') {
 					if (typeof msg.t === 'number' && Number.isFinite(msg.t)) baseEpochMs = msg.t;
 					ingressNoSeq = msg.noSeq === true;
 					receiver?.control(msg);
-					if (msg.ingress === true) {
-						ingressOkSeen = true;
-						ingress?.available();
-						if (debug) console.log(formatDiagnostic({
-							source: 'svelte-adapter-ws',
-							component: 'client.ingress',
-							event: 'client.ingress.available',
-							severity: 'debug',
-							message: 'The server supports binary ingress.',
-							attributes: null
-						}));
-					}
-					if (msg.liveness === true) {
-						if (!livenessSupported) {
-							livenessSupported = true;
-							livenessIdleMs = LIVENESS_IDLE_MS + randomFloat() * LIVENESS_SPREAD_MS;
-							armLiveness(livenessIdleMs);
-						}
-						if (clockSync !== null) clockSync.onLiveness(msg);
-					}
+					if (msg.ingress === true) onIngressAvailable();
+					if (msg.liveness === true) enableLiveness(msg);
 					return;
 				}
 				if (receiver?.control(msg)) return;
@@ -1209,16 +1257,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					// Server speaks binary ingress. Announce every bound
 					// destination now; each is confirmed by an `ingress-bound`.
 					// Absorbed here; never reaches the app surface.
-					ingressOkSeen = true;
-					ingress?.available();
-					if (debug) console.log(formatDiagnostic({
-						source: 'svelte-adapter-ws',
-						component: 'client.ingress',
-						event: 'client.ingress.available',
-						severity: 'debug',
-						message: 'The server supports binary ingress.',
-						attributes: null
-					}));
+					onIngressAvailable();
 					return;
 				}
 				if (msg.type === 'ingress-refused' && typeof msg.id === 'number') {
@@ -1270,7 +1309,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				}
 				if (msg.type === 'request' && (typeof msg.ref === 'number' || typeof msg.ref === 'string') && typeof msg.event === 'string') {
 					if (!requestHandler) {
-						if (debug) console.warn('[ws] request received but no handler installed - dropping (server will time out)');
+						warn('no request handler');
 						return;
 					}
 					const ref = msg.ref;
@@ -1299,12 +1338,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					// The server answers liveness probes. Its first echo (sent right
 					// after hello) arms the idle check; later ones are probe answers,
 					// already counted by lastServerMessage above.
-					if (!livenessSupported) {
-						livenessSupported = true;
-						livenessIdleMs = LIVENESS_IDLE_MS + randomFloat() * LIVENESS_SPREAD_MS;
-						armLiveness(livenessIdleMs);
-					}
-					if (clockSync !== null) clockSync.onLiveness(msg);
+					enableLiveness(msg);
 					return;
 				}
 			} catch {
@@ -1312,22 +1346,19 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			}
 		};
 
-		ws.onclose = (event) => {
+		sock.onclose = (event) => {
 			// Replacing or pausing a socket already cleared its retry state. A
 			// late close must not clear retries belonging to the new socket.
-			if (ws !== sock) return;
+			if (ws !== sock && ws !== opening) return;
 			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
-			clearSubscriptionRetries();
-			clearLiveness();
-			serverMaxPayloadLength = null;
-			serverCaps = null;
-			baseEpochMs = null;
 			ws = null;
+			resetSocketState();
 			const generation = connectionGeneration;
-			if (debug) console.log('[ws] disconnected');
+			log('disconnected');
 			const code = lastCloseCode = event?.code || 0;
 			const reason = lastCloseReason = event?.reason || '';
+			lastWireMismatch = wireMismatch;
 			if (intentionallyClosed) {
 				// User-initiated termination is not a failure cause; clear
 				// any prior failure so the (status='failed', failure=null)
@@ -1336,6 +1367,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				statusStore.set('failed');
 				return;
 			}
+			if (terminalClosed) return;
 
 			const cls = (refreshOnUnauthorized && code === UNAUTHORIZED_CLOSE_CODE) ? 'RETRY' : classifyCloseCode(code);
 			if (cls === 'TERMINAL') {
@@ -1343,7 +1375,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				// Use ws.end(4401, reason) or ws.end(1008, reason) on the server when
 				// credentials are invalid or the connection is forbidden, to stop the
 				// retry loop; ws.close() sends no code and reads here as 1006.
-				if (debug) console.warn('[ws] connection permanently closed by server (code ' + code + ')');
+				warn('permanently closed (code ' + code + ')');
 				terminalClosed = true;
 				if (code === REVOCATION_CLOSE_CODE && REVOCATION_TOKEN.test(reason)) {
 					const revocation = { code, reason };
@@ -1386,15 +1418,112 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				backoffAttempt = Math.max(backoffAttempt, 5);
 				failureStore.set({ kind: 'ws-close', class: 'THROTTLE', code, ...failureDiagnosticText(reason) });
 			} else {
-				failureStore.set({ kind: 'ws-close', class: 'RETRY', code, ...failureDiagnosticText(reason) });
+				failureStore.set({ kind: 'ws-close', class: 'RETRY', code, ...failureDiagnosticText(reason), ...(wireMismatch && { wireMismatch }) });
 			}
 
 			if (!currentAttempt(generation)) return;
 			statusStore.set('disconnected');
-			if (currentAttempt(generation)) scheduleReconnect();
+			if (currentAttempt(generation)) {
+				const sinceBeforeUnload = monotonicNow() - lastBeforeUnloadMono;
+				if (code === 1001 && reason === '' && sinceBeforeUnload >= 0 && sinceBeforeUnload <= 1000) {
+					// Firefox drops open WebSockets with code 1001 right after beforeunload
+					// when a navigation starts (even one that ends as a file download).
+					// Reconnect quickly without advancing backoff so the app recovers if
+					// the page stays alive; normal backoff takes over if this attempt fails.
+					lastBeforeUnloadMono = -Infinity;
+					scheduleReconnect(50 + randomFloat() * 200);
+				} else {
+					scheduleReconnect();
+				}
+			}
 		};
 
-		ws.onerror = failHandshake;
+		sock.onerror = failHandshake;
+		opening.onclose = (event) => sock.onclose?.(event);
+		ws = opening;
+		const receive = sock.onmessage;
+		function admit() {
+			if (ws !== opening) return;
+			ws = sock;
+			connected();
+		}
+		// The adapter sends welcome first, so a server that stays silent or starts
+		// with something else is a custom one speaking the base JSON protocol.
+		sock.onopen = () => {
+			if (ws !== opening) return;
+			clearSocketAttemptTimer();
+			socketAttemptTimer = setTimer(admit, WELCOME_GRACE_MS);
+		};
+		sock.onmessage = (event) => {
+			if (ws !== opening && ws !== sock) return;
+			sock.onmessage = receive;
+			const welcome = parseWireWelcome(event.data);
+			if (!welcome) {
+				admit();
+				receive(event);
+				return;
+			}
+			const revision = welcome.wireRevision;
+			if (revision !== WIRE_REVISION) {
+				const serverRevision = Number.isSafeInteger(revision) && revision > 0 ? revision : null;
+				wireMismatch = { clientRevision: WIRE_REVISION, serverRevision };
+				abandonSocket('Incompatible wire revision');
+				if (generation === connectionGeneration && !intentionallyClosed) followWireRevision(serverRevision);
+				return;
+			}
+			acceptWelcome(welcome);
+			followWireRevision(revision);
+			admit();
+		};
+	}
+
+	function exhaustReconnect() {
+		terminalClosed = true;
+		permaClosedStore.set(true);
+		if (intentionallyClosed) return;
+		failureStore.set({
+			kind: 'ws-close',
+			class: 'EXHAUSTED',
+			code: lastCloseCode,
+			...(lastWireMismatch && { wireMismatch: lastWireMismatch }),
+			...failureDiagnosticText(lastCloseReason || 'max reconnect attempts exhausted')
+		});
+		if (intentionallyClosed) return;
+		statusStore.set('failed');
+	}
+
+	function attemptInFlight() {
+		return connectStartingGen === connectionGeneration || ws?.readyState === SOCKET_CONNECTING || Boolean(authPreflight?.pending() || resolveInFlight);
+	}
+
+	/**
+	 * Direct wake-triggered reconnect (`visibilitychange` / `online`). Respects
+	 * `maxReconnectAttempts`: skips when an attempt is already in flight,
+	 * exhausts when retries are disabled (`<= 0`) or spent, and otherwise
+	 * accelerates an already-reserved retry or consumes one attempt without
+	 * wiping the finite retry budget.
+	 */
+	function wakeReconnect() {
+		if (attemptInFlight()) return false;
+		const hadReserved = reconnectAttemptReserved;
+		if (maxReconnectAttempts <= 0 || (attempt >= maxReconnectAttempts && !hadReserved)) {
+			clearReconnect();
+			const old = ws;
+			ws = null;
+			if (old) {
+				resetSocketState();
+				try { old.close(); } catch { /* already closing */ }
+			}
+			exhaustReconnect();
+			return false;
+		}
+		if (!hadReserved) attempt++;
+		backoffAttempt = 0;
+		urlResolver?.reset();
+		clearReconnect();
+		reconnectAttemptReserved = true;
+		doConnect();
+		return true;
 	}
 
 	/**
@@ -1403,17 +1532,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	 * @param {number} [refetchDelayMs] an explicit bounded delay for a refetch retry
 	 */
 	function scheduleReconnect(overrideDelayMs, floorMs, refetchDelayMs) {
-		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended || reconnectTimer !== null) return;
+		if (paused() || reconnectTimer !== null) return;
 		if (attempt >= maxReconnectAttempts) {
-			terminalClosed = true;
-			permaClosedStore.set(true);
-			failureStore.set({
-				kind: 'ws-close',
-				class: 'EXHAUSTED',
-				code: lastCloseCode,
-				...failureDiagnosticText(lastCloseReason || 'max reconnect attempts exhausted')
-			});
-			statusStore.set('failed');
+			exhaustReconnect();
 			return;
 		}
 		let delay;
@@ -1474,15 +1595,15 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function send(data) {
 		const sock = ws;
 		if (sock && sock.readyState === SOCKET_OPEN) {
-			if (debug) console.log('[ws] send ->', data);
+			if (debug) log('send ->', data);
 			const serialized = serializeForSend(data);
 			// A caller's toJSON can pause or close the connection while serializing.
 			if (ws !== sock || sock.readyState !== SOCKET_OPEN) return false;
 			plane?.flush();
 			sock.send(serialized);
 			return true;
-		} else if (debug) {
-			console.warn('[ws] send dropped (not connected) - use sendQueued() to queue messages for reconnect:', data, '\n  See: https://svti.me/send-dropped');
+		} else {
+			warn('send dropped (not connected):', data, 'https://svti.me/send-dropped');
 		}
 		return false;
 	}
@@ -1519,7 +1640,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function sendQueued(data) {
 		const serialized = serializeForSend(data);
 		if (ws?.readyState === SOCKET_OPEN) {
-			if (debug) console.log('[ws] send ->', data);
+			if (debug) log('send ->', data);
 			plane?.flush();
 			ws.send(serialized);
 		} else {
@@ -1527,23 +1648,65 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				console.warn('[ws] queue full (' + MAX_QUEUE_SIZE + '), dropping oldest message\n  See: https://svti.me/client-queue');
 				sendQueue.shift();
 			}
-			if (debug) console.log('[ws] queued ->', data);
+			if (debug) log('queued ->', data);
 			sendQueue.push(serialized);
 		}
 	}
 
-	/** @type {(() => void) | null} */
-	let visibilityHandler = null;
-	/** @type {(() => void) | null} */
-	let offlineHandler = null;
-	/** @type {(() => void) | null} */
-	let onlineHandler = null;
-	/** @type {(() => void) | null} */
-	let pagehideHandler = null;
-	/** @type {(() => void) | null} */
-	let pageshowHandler = null;
-	/** @type {(() => void) | null} */
-	let lifecycleResumeHandler = null;
+	/** @type {Array<() => void>} */
+	const domCleanups = [];
+	let lastBeforeUnloadMono = -Infinity;
+
+	function log(m, ...a) { if (debug) console.log('[ws] ' + m, ...a); }
+	function warn(m, ...a) { if (debug) console.warn('[ws] ' + m, ...a); }
+
+	function paused() {
+		return intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended;
+	}
+
+	function resetSocketState() {
+		clearSubscriptionRetries();
+		clearLiveness();
+		resetThrottledSilence();
+		frames?.wireIds.clear();
+		if (frames) {
+			frames.unsubscribeBatch = false;
+			frames.leaseActive = false;
+			frames.lease = null;
+		}
+		plane?.reset();
+		serverMaxPayloadLength = null;
+		serverCaps = null;
+		baseEpochMs = null;
+	}
+
+	function onIngressAvailable() {
+		ingressOkSeen = true;
+		ingress?.available();
+		if (debug) console.log(formatDiagnostic({
+			source: 'svelte-adapter-ws',
+			component: 'client.ingress',
+			event: 'client.ingress.available',
+			severity: 'debug',
+			message: 'The server supports binary ingress.',
+			attributes: null
+		}));
+	}
+
+	function enableLiveness(msg) {
+		if (!livenessSupported) {
+			livenessSupported = true;
+			livenessIdleMs = LIVENESS_IDLE_MS + randomFloat() * LIVENESS_SPREAD_MS;
+			armLiveness(livenessIdleMs);
+		}
+		if (clockSync !== null) clockSync.onLiveness(msg);
+	}
+
+	/** @param {EventTarget} target @param {string} type @param {EventListener} fn */
+	function listen(target, type, fn) {
+		target.addEventListener(type, fn);
+		domCleanups.push(() => target.removeEventListener(type, fn));
+	}
 
 	// Drop the socket and every pending retry while the connection is held
 	// (simulated offline, or a page entering the back/forward cache). The old
@@ -1552,14 +1715,11 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function holdConnection(code) {
 		cancelAttempt();
 		clearReconnect(true);
-		clearSubscriptionRetries();
-		clearLiveness();
-		serverMaxPayloadLength = null;
-		serverCaps = null;
-		baseEpochMs = null;
 		reconnectAdvisory = null;
+		lastBeforeUnloadMono = -Infinity;
 		const sock = ws;
 		ws = null;
+		resetSocketState();
 		if (!intentionallyClosed && !terminalClosed) {
 			statusStore.set('disconnected');
 			if (!intentionallyClosed && !terminalClosed) failureStore.set(null);
@@ -1568,13 +1728,24 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	}
 
 	// The page left the back/forward cache: reconnect at once, with the resume
-	// offsets the hold kept.
+	// offsets the hold kept, unless reconnects are disabled or exhausted.
 	function restorePage() {
+		const wasRetrying = pageSuspendedRetry;
 		pageSuspended = false;
+		pageSuspendedRetry = false;
 		if (intentionallyClosed || terminalClosed || offlineSimulated) return;
-		if (debug) console.log('[ws] page restored, reconnecting');
+		log('page restored');
 		readSuspendGap();
-		resetBackoff();
+		if (maxReconnectAttempts <= 0 || (wasRetrying && attempt >= maxReconnectAttempts)) {
+			exhaustReconnect();
+			return;
+		}
+		if (wasRetrying) {
+			attempt++;
+			reconnectAttemptReserved = true;
+		}
+		backoffAttempt = 0;
+		urlResolver?.reset();
 		doConnect();
 		rearmAfterWake();
 	}
@@ -1591,6 +1762,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		offlineSimulated = false;
 		readSuspendGap();
 		lastActivityTickWall = now();
+		resetThrottledSilence();
 		doConnect();
 	}
 
@@ -1611,10 +1783,17 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		}
 	}
 
+	function resetThrottledSilence() {
+		throttledSilenceStamp = -1;
+		throttledSilenceAtMono = 0;
+	}
+
 	function clearLiveness() {
 		if (livenessTimer !== null) clearTimer(livenessTimer);
 		livenessTimer = null;
 		probeOutstanding = false;
+		probeLateGraceUsed = false;
+		probeSentMono = 0;
 		livenessSupported = false;
 		if (clockSync !== null) clockSync.onClose();
 	}
@@ -1627,10 +1806,12 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		livenessTimer = setTimer(livenessTick, ms);
 	}
 
-	function sendProbe() {
+	function sendProbe(isLateGrace = false) {
 		const sock = ws;
 		if (!sock || sock.readyState !== SOCKET_OPEN) return;
 		probeOutstanding = true;
+		probeLateGraceUsed = isLateGrace;
+		probeSentMono = monotonicNow();
 		messageStampAtProbe = lastServerMessage;
 		bufferedAtProbe = sock.bufferedAmount ?? 0;
 		probeExtensions = 0;
@@ -1641,20 +1822,23 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	function livenessTick() {
 		livenessTimer = null;
 		const late = now() - livenessDueWall > LIVENESS_LATE_MS;
-		if (!livenessSupported || ws?.readyState !== SOCKET_OPEN ||
-			intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) {
+		if (!livenessSupported || ws?.readyState !== SOCKET_OPEN || paused()) {
 			probeOutstanding = false;
+			probeLateGraceUsed = false;
 			return;
 		}
 		if (probeOutstanding) {
 			if (lastServerMessage !== messageStampAtProbe) {
 				probeOutstanding = false;
+				probeLateGraceUsed = false;
 			} else {
 				const buffered = ws.bufferedAmount ?? 0;
-				if (late) {
-					// Our own timers stalled, so the budget never really ran:
-					// ask again rather than condemn a socket we did not watch.
-					sendProbe();
+				if (late && (!probeLateGraceUsed || (monotonicNow() - probeSentMono) < LIVENESS_TIMEOUT_MS)) {
+					// Grant one grace probe when timers stalled (protects healthy
+					// sockets after laptop sleep wake). If a subsequent throttled
+					// tick still sees no inbound frame after LIVENESS_TIMEOUT_MS of
+					// awake monotonic time, fall through to drain/abandon.
+					sendProbe(true);
 					return;
 				}
 				if (buffered > 0 && (buffered < bufferedAtProbe || probeExtensions < LIVENESS_MAX_EXTENSIONS)) {
@@ -1667,8 +1851,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					armLiveness(LIVENESS_TIMEOUT_MS);
 					return;
 				}
-				if (debug) console.log('[ws] no answer to a liveness probe in', LIVENESS_TIMEOUT_MS, 'ms, reconnecting');
+				log('liveness timeout', LIVENESS_TIMEOUT_MS);
 				probeOutstanding = false;
+				probeLateGraceUsed = false;
 				abandonSocket('liveness timeout');
 				return;
 			}
@@ -1685,8 +1870,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// on cadence, and an open socket that has been quiet is probed at once
 	// instead of on whatever schedule the throttled timer kept.
 	function rearmAfterWake() {
-		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
+		if (paused()) return;
 		lastActivityTickWall = now();
+		resetThrottledSilence();
 		if (activityTimer !== null) {
 			clearIntervalTimer(activityTimer);
 			activityTimer = setIntervalTimer(activityTick, ACTIVITY_INTERVAL_MS);
@@ -1716,28 +1902,17 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		intentionallyClosed = true;
 		cancelAttempt();
 		clearReconnect();
-		clearSubscriptionRetries();
-		clearLiveness();
-		serverMaxPayloadLength = null;
-		serverCaps = null;
-		baseEpochMs = null;
 		permaClosedStore.set(true);
 		if (activityTimer) {
 			clearIntervalTimer(activityTimer);
 			activityTimer = null;
 		}
-		if (typeof document !== 'undefined') {
-			if (visibilityHandler) { document.removeEventListener('visibilitychange', visibilityHandler); visibilityHandler = null; }
-			if (lifecycleResumeHandler) { document.removeEventListener('resume', lifecycleResumeHandler); lifecycleResumeHandler = null; }
-		}
-		if (typeof window !== 'undefined') {
-			if (offlineHandler) { window.removeEventListener('offline', offlineHandler); offlineHandler = null; }
-			if (onlineHandler) { window.removeEventListener('online', onlineHandler); onlineHandler = null; }
-			if (pagehideHandler) { window.removeEventListener('pagehide', pagehideHandler); pagehideHandler = null; }
-			if (pageshowHandler) { window.removeEventListener('pageshow', pageshowHandler); pageshowHandler = null; }
-		}
+		for (let i = 0; i < domCleanups.length; i++) domCleanups[i]();
+		domCleanups.length = 0;
+		lastBeforeUnloadMono = -Infinity;
 		const sock = ws;
 		ws = null;
+		resetSocketState();
 		if (leave) {
 			try { sock?.close(LEAVE_CLOSE_CODE); } catch { /* already closing */ }
 		} else {
@@ -1755,7 +1930,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// unlocks their phone), reconnect immediately instead of waiting for the
 	// exponential backoff timer. Browsers often close WS connections during hide.
 	if (typeof document !== 'undefined') {
-		visibilityHandler = () => {
+		listen(document, 'visibilitychange', () => {
 			if (document.hidden) {
 				// Restart the suspend measurement at hide so only the hidden
 				// span - where a device sleep usually happens - counts at
@@ -1764,10 +1939,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				// detector tick could read it): act on it here, or the
 				// re-stamp would silently swallow it.
 				const gapAtHide = readSuspendGap();
-				if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
+				if (paused()) return;
 				if (ws?.readyState === SOCKET_OPEN) {
 					if (gapAtHide > SUSPEND_GAP_MS && now() - lastServerMessage > 5000) {
-						if (debug) console.log('[ws] suspend gap detected at hide, reconnecting');
+						log('suspend gap at hide');
 						attempt = backoffAttempt = 0;
 						abandonSocket('suspend gap');
 						return;
@@ -1795,7 +1970,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 					// path classifies RETRY and reconnects with a resume. A
 					// frame received in the last few seconds proves the socket
 					// survived the sleep, so that case is trusted as-is.
-					if (debug) console.log('[ws] suspend gap detected on resume, reconnecting');
+					log('suspend gap on resume');
 					attempt = backoffAttempt = 0;
 					abandonSocket('suspend gap');
 					return;
@@ -1805,17 +1980,13 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				rearmAfterWake();
 				return;
 			}
-			// Connection did not survive (or was never open) - force a reconnect.
-			resetBackoff();
-			clearReconnect();
-			doConnect();
-			rearmAfterWake();
-		};
-		document.addEventListener('visibilitychange', visibilityHandler);
+			// Connection did not survive (or was never open) - force a reconnect
+			// if the retry policy permits one.
+			if (wakeReconnect()) rearmAfterWake();
+		});
 		// Page Lifecycle: a frozen background page runs no timers at all, so
 		// the moment it is unfrozen is a wake like any other.
-		lifecycleResumeHandler = () => rearmAfterWake();
-		document.addEventListener('resume', lifecycleResumeHandler);
+		listen(document, 'resume', () => rearmAfterWake());
 	}
 
 	// Network connectivity: the browser fires `offline` / `online` on the window
@@ -1825,9 +1996,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// arm the offline queue or show an accurate status. Drive the status machine
 	// off these events so a drop is reflected at once and recovery is immediate.
 	if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-		offlineHandler = () => {
-			if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
-			if (debug) console.log('[ws] browser reported offline, dropping the socket');
+		listen(window, 'offline', () => {
+			if (paused()) return;
+			log('offline');
 			if (ws && (ws.readyState === SOCKET_OPEN || ws.readyState === SOCKET_CONNECTING)) {
 				// Report the drop now; onclose classifies RETRY and schedules the
 				// reconnect. The online handler skips the backoff on recovery.
@@ -1835,54 +2006,53 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			} else if (authPreflight?.pending() || resolveInFlight) {
 				cancelAttempt();
 				clearReconnect(true);
-				if (!intentionallyClosed && !terminalClosed && !offlineSimulated && !pageSuspended) {
+				if (!paused()) {
 					statusStore.set('disconnected');
-					if (!intentionallyClosed && !terminalClosed && !offlineSimulated && !pageSuspended) {
-						scheduleReconnect();
-					}
+					if (!paused()) scheduleReconnect();
 				}
 			} else {
 				// No live socket to close - surface the drop directly.
 				statusStore.set('disconnected');
 			}
-		};
-		onlineHandler = () => {
-			if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
+		});
+		listen(window, 'online', () => {
+			if (paused()) return;
 			// The socket survived the drop (rare): it may still be a dead path
 			// the browser has not noticed, so let the liveness probe decide.
 			if (ws?.readyState === SOCKET_OPEN) {
 				rearmAfterWake();
 				return;
 			}
-			if (debug) console.log('[ws] browser reported online, reconnecting now');
-			// Connectivity is back: skip the remaining backoff and reconnect now,
-			// mirroring the tab-visible recovery branch.
-			resetBackoff();
-			clearReconnect();
-			doConnect();
-		};
-		window.addEventListener('offline', offlineHandler);
-		window.addEventListener('online', onlineHandler);
+			log('online');
+			// Connectivity is back: skip the remaining backoff and reconnect now
+			// when the retry policy permits one.
+			wakeReconnect();
+		});
 
-		// Back/forward cache: a page that keeps an open socket is not eligible
-		// for it in every browser, and one that is cached keeps a socket the
-		// server will idle-drop while nothing runs. Close it on pagehide and
-		// reconnect - with the resume offsets intact, so the gap is replayed -
-		// when the page is shown again. A page that is really unloading never
-		// sees the pageshow, and closing it first costs nothing. The close is a
-		// normal one (1000): pagehide fires on every navigation, and the server
-		// must not count each of them as an abnormal drop.
-		pagehideHandler = () => {
+		// Back/forward cache: Chromium and WebKit keep the page in the
+		// back/forward cache when the socket closes on pagehide, and reconnect
+		// with resume offsets intact when the page is shown again. Firefox
+		// closes the socket itself with code 1001 and reloads the page on Back,
+		// so in-memory page state is lost there. The pagehide close is a normal
+		// one (1000) so navigation does not count as an abnormal drop.
+		listen(window, 'pagehide', () => {
 			if (intentionallyClosed || terminalClosed || pageSuspended) return;
-			if (debug) console.log('[ws] page hidden into the back/forward cache, closing the socket');
+			log('pagehide');
+			pageSuspendedRetry = reconnectTimer !== null
+				|| reconnectAttemptReserved
+				|| (!ws && !authPreflight?.pending() && !resolveInFlight)
+				|| (ws !== null && ws.readyState > SOCKET_OPEN);
 			pageSuspended = true;
 			holdConnection(1000);
-		};
-		pageshowHandler = () => {
+		});
+		listen(window, 'pageshow', () => {
 			if (pageSuspended) restorePage();
-		};
-		window.addEventListener('pagehide', pagehideHandler);
-		window.addEventListener('pageshow', pageshowHandler);
+		});
+		// Record navigation start without calling preventDefault() so Firefox's
+		// download-link 1001 close can reconnect quickly if the page stays open.
+		listen(window, 'beforeunload', () => {
+			lastBeforeUnloadMono = monotonicNow();
+		});
 	}
 
 	// Zombie connection detection: check every 30s whether the server has gone
@@ -1892,7 +2062,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// takes over. Against a server that answers liveness probes, the probe
 	// traffic keeps a healthy quiet socket far below this threshold.
 	function activityTick() {
-		if (intentionallyClosed || terminalClosed || offlineSimulated || pageSuspended) return;
+		if (paused()) return;
 		// The suspend check catches sleeps the visibility handler never
 		// sees (lid close on a visible tab, OS suspend without a hide):
 		// the first tick after wake reads the whole gap in one delta,
@@ -1900,19 +2070,43 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// the timeout. Read unconditionally so the reference stamps stay
 		// fresh even while disconnected.
 		const nowMs = now();
+		const monoMs = monotonicNow();
 		const suspendGap = readSuspendGap();
 		const silence = nowMs - lastServerMessage;
 		// If THIS tick fired much later than its interval, the browser
-		// throttled our timer (backgrounded tab): the "silence" is our own
-		// frozen loop, not a dead server. Suppress ONLY the pure-silence
-		// close in that case - a real OS sleep still reconnects via the
-		// suspend-gap branch (re-measured on the next on-cadence tick).
+		// throttled our timer (backgrounded tab). Grant one grace window so a
+		// healthy socket waking from sleep is not falsely dropped; if a
+		// subsequent throttled tick still sees no inbound frame after
+		// LIVENESS_TIMEOUT_MS of awake monotonic time, abandon the zombie socket.
 		const timerThrottled = (nowMs - lastActivityTickWall) > ACTIVITY_INTERVAL_MS * 1.5;
 		lastActivityTickWall = nowMs;
-		if (ws?.readyState === SOCKET_OPEN
-			&& ((silence > SERVER_TIMEOUT_MS && !timerThrottled) || (suspendGap > SUSPEND_GAP_MS && silence > 5000))) {
-			if (debug) console.log('[ws] server silent for', silence, 'ms (suspend gap', suspendGap, 'ms), reconnecting');
+		if (ws?.readyState !== SOCKET_OPEN) {
+			resetThrottledSilence();
+			return;
+		}
+		if (suspendGap > SUSPEND_GAP_MS && silence > 5000) {
+			resetThrottledSilence();
+			log('silent', silence, suspendGap);
 			abandonSocket('server silent');
+			return;
+		}
+		if (silence > SERVER_TIMEOUT_MS) {
+			if (!timerThrottled) {
+				resetThrottledSilence();
+				log('silent', silence, suspendGap);
+				abandonSocket('server silent');
+				return;
+			}
+			if (throttledSilenceStamp !== lastServerMessage) {
+				throttledSilenceStamp = lastServerMessage;
+				throttledSilenceAtMono = monoMs;
+			} else if (monoMs - throttledSilenceAtMono >= LIVENESS_TIMEOUT_MS) {
+				resetThrottledSilence();
+				log('silent', silence, suspendGap);
+				abandonSocket('server silent');
+			}
+		} else {
+			resetThrottledSilence();
 		}
 	}
 	if (typeof window !== 'undefined') {
@@ -1930,7 +2124,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	// connect - is covered by buildHelloCaps() reading the registry at open).
 	function resendHello() {
 		if (ws && ws.readyState === SOCKET_OPEN) {
-			ws.send(JSON.stringify({ type: 'hello', caps: helloCaps() }));
+			ws.send(JSON.stringify({ type: 'hello', wireRevision: WIRE_REVISION, caps: helloCaps() }));
 		}
 	}
 
