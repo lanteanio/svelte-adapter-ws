@@ -29,4 +29,12 @@ it('reports a changed simulation seed without rewriting it until an explicit upd
 	expect(restored.status, restored.stderr).toBe(0);
 	expect(restored.stdout).toContain('adapter-single: 40/40');
 	expect(restored.stdout).toContain('adapter-cluster: 40/40');
+	expect(restored.stdout).toContain('adapter-cluster: 40/40 faulted runs reproduced');
+
+	const clean = JSON.parse(readFileSync(file, 'utf8'));
+	clean.swarm.faultProfile = {};
+	writeFileSync(file, JSON.stringify(clean));
+	const noFaults = run();
+	expect(noFaults.status).toBe(1);
+	expect(noFaults.stderr).toContain('no effect on the cluster');
 }, 60000);

@@ -12,6 +12,25 @@ const gitCommit = resolveGitCommit();
 const directory = 'test/dst-goldens';
 const pending = [];
 
+// Preserve the clean relay fingerprints. Repeat their seeds with out-of-order
+// and duplicate deliveries on both links. A lost message requires recovery
+// before the final convergence check and is covered in sim-transport.test.js.
+async function checkFaultedCluster(swarm, clean) {
+	const seeds = clean.runs.map(run => run.seed);
+	const { duplicate, reorder, maxJitterMs } = swarm.faultProfile;
+	const faults = { duplicate, reorder, maxJitterMs };
+	const { runs } = await runSimSwarm({
+		seeds, gitCommit, faultMode: 'on', faultProfile: faults, checkRatio: 1,
+		base: { ...swarm.base, relayFaults: faults }
+	});
+	const failed = runs.filter(run => !run.ok || !run.reproduced);
+	if (failed.length) throw new Error('Failed cluster fault seeds: ' + failed.map(run => run.seed).join(', '));
+	if (runs.every((run, i) => run.fingerprint === clean.runs[i].fingerprint)) {
+		throw new Error('Fault injection had no effect on the cluster');
+	}
+	console.log(`adapter-cluster: ${runs.length}/${seeds.length} faulted runs reproduced`);
+}
+
 for (const name of ['adapter-single', 'adapter-cluster']) {
 	const file = `${directory}/${name}.golden.json`;
 	if (update) {
@@ -27,6 +46,7 @@ for (const name of ['adapter-single', 'adapter-cluster']) {
 		const result = await runSimSwarm({ ...swarm, startSeed: 1, count: 40, checkRatio: 1, gitCommit });
 		const { failed, determinismFailures, ok } = result.summary;
 		if (!ok) throw new Error(`${name}: ${failed} failures, ${determinismFailures} replay mismatches. No files updated.`);
+		if (cluster) await checkFaultedCluster(swarm, result);
 		pending.push({ file, corpus: buildSimGoldens(result, { gitCommit, recordedAt: new Date().toISOString(), swarm }) });
 		continue;
 	}
@@ -42,6 +62,7 @@ for (const name of ['adapter-single', 'adapter-cluster']) {
 		console.error('For intentional changes, run npm run sim:golden -- --update and review both files.');
 		process.exitCode = 1;
 	} else {
+		if (name === 'adapter-cluster') await checkFaultedCluster(corpus.swarm, result);
 		console.log(`${name}: ${report.counts.matched}/${seeds.length} fingerprints match`);
 	}
 }
