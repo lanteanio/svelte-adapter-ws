@@ -724,7 +724,7 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 });
 
 describe('request.signal Web Request integration', () => {
-	it('links native Request internal signal for clone().clone(), new Request(request) and proxied fetch', async () => {
+	it('links native Request internal signal for clone().clone(), new Request(request) and proxied fetch', async ({ onTestFinished }) => {
 		const slot = Symbol.for('request-signal-web-integration');
 		const httpMod = await import('node:http');
 		let upstreamReceived = false;
@@ -734,9 +734,17 @@ describe('request.signal Web Request integration', () => {
 			res.on('close', () => { if (!res.writableFinished) upstreamSawAbort = true; });
 		});
 		await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+		onTestFinished(async () => {
+			upstream.closeAllConnections();
+			await new Promise((resolve) => upstream.close(resolve));
+		});
 		const upstreamPort = /** @type {import('node:net').AddressInfo} */ (upstream.address()).port;
 		const prefix = 'SIGNAL_WEB_INT_';
 		process.env[prefix + 'ORIGIN'] = `http://127.0.0.1:${upstreamPort}`;
+		onTestFinished(() => {
+			delete process.env[prefix + 'ORIGIN'];
+			delete globalThis[slot];
+		});
 		const payload = buildRuntime({
 			replace: { ENV_PREFIX: JSON.stringify(prefix), WS_ENABLED: 'false', WARMUP_PATHS: '[]' },
 			serverSource: `
@@ -766,41 +774,35 @@ export class Server {
 	}
 }`
 		});
+		onTestFinished(payload.cleanup);
 		const runtime = await bootRuntime(payload);
-		try {
-			// Node 22 and 24 can collect a clone's abort controller between turns
-			// even when the Request is retained. Clone just before the runtime's
-			// response close listener propagates this socket's disconnect.
-			runtime.handler.server.once('request', (_req, res) => {
-				res.prependOnceListener('close', () => {
-					const state = globalThis[slot];
-					if (!state) return;
-					const signal = state.request.clone().clone().signal;
-					state.initiallyAborted = signal.aborted;
-					signal.addEventListener('abort', () => { state.doubleClonedAborted = true; }, { once: true });
-				});
+		onTestFinished(runtime.close);
+		// Node 22 and 24 can collect a clone's abort controller between turns
+		// even when the Request is retained. Clone just before the runtime's
+		// response close listener propagates this socket's disconnect.
+		runtime.handler.server.once('request', (_req, res) => {
+			res.prependOnceListener('close', () => {
+				const state = globalThis[slot];
+				if (!state) return;
+				const signal = state.request.clone().clone().signal;
+				state.initiallyAborted = signal.aborted;
+				signal.addEventListener('abort', () => { state.doubleClonedAborted = true; }, { once: true });
 			});
-			const socket = net.connect(runtime.port, '127.0.0.1');
-			socket.on('error', () => {});
-			socket.once('connect', () => socket.write('GET /proxy HTTP/1.1\r\nHost: localhost\r\n\r\n'));
-			await expect.poll(() => upstreamReceived).toBe(true);
-			const state = globalThis[slot];
-			expect(state.ownKeys).toEqual([]);
-			expect(state.sameAsProto).toBe(true);
-			expect(state.derived.signal.aborted).toBe(false);
-			socket.destroy();
-			await expect.poll(() => state.derivedAborted).toBe(true);
-			expect(state.initiallyAborted).toBe(false);
-			await expect.poll(() => state.doubleClonedAborted).toBe(true);
-			await expect.poll(() => state.fetchError).toBe('AbortError');
-			await expect.poll(() => upstreamSawAbort).toBe(true);
-		} finally {
-			delete process.env[prefix + 'ORIGIN'];
-			await runtime.close();
-			delete globalThis[slot];
-			payload.cleanup();
-			upstream.closeAllConnections();
-			await new Promise((resolve) => upstream.close(resolve));
-		}
+		});
+		const socket = net.connect(runtime.port, '127.0.0.1');
+		onTestFinished(() => { socket.destroy(); });
+		socket.on('error', () => {});
+		socket.once('connect', () => socket.write('GET /proxy HTTP/1.1\r\nHost: localhost\r\n\r\n'));
+		await expect.poll(() => upstreamReceived).toBe(true);
+		const state = globalThis[slot];
+		expect(state.ownKeys).toEqual([]);
+		expect(state.sameAsProto).toBe(true);
+		expect(state.derived.signal.aborted).toBe(false);
+		socket.destroy();
+		await expect.poll(() => state.derivedAborted).toBe(true);
+		expect(state.initiallyAborted).toBe(false);
+		await expect.poll(() => state.doubleClonedAborted).toBe(true);
+		await expect.poll(() => state.fetchError).toBe('AbortError');
+		await expect.poll(() => upstreamSawAbort).toBe(true);
 	});
 });
