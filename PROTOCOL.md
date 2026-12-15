@@ -205,7 +205,7 @@ text) is not rejected by this ceiling; it is bounded only by the transport limit
 ## 2. Connection lifecycle
 
 1. The client opens the WebSocket. The server immediately sends `welcome` with a
-   session id.
+   session id and the current `wireRevision` (a positive integer, currently 1).
 2. The client MAY send `hello` to advertise capabilities (section 5). A client
    that never sends `hello` gets the zero-feature JSON path - the
    backward-compatible default, always correct.
@@ -232,8 +232,8 @@ either direction.
 
 | Frame | Dir | Shape |
 |---|---|---|
-| `welcome` | s->c | `{"type":"welcome","sessionId":"<uuid>","maxPayloadLength"?:<int>,"caps"?:["<string>", ...]}` |
-| `hello` | c->s | `{"type":"hello","caps":["batch","lease", ...]}` |
+| `welcome` | s->c | `{"type":"welcome","wireRevision":1,"sessionId":"<uuid>","maxPayloadLength"?:<int>,"caps"?:["<string>", ...]}` |
+| `hello` | c->s | `{"type":"hello","wireRevision":1,"caps":["batch","lease", ...]}` |
 | `hello-ok` | s->c | `{"type":"hello-ok","t":<number>,"unsubscribeBatch"?:true,"lease"?:{"count":<int>,"ttlMs":<int>},"ingress"?:true,"liveness"?:true,"noSeq"?:true}` |
 | `lease-ok` | s->c | `{"type":"lease-ok"}` |
 
@@ -247,6 +247,19 @@ client's own inbound DoS guard (section 1.3). `hello` advertises the client's
 decodable capabilities (section 5); it is OPTIONAL. `lease-ok` confirms the
 server will honour credit-based flow control for a client that advertised
 `lease`.
+
+Both bundled peers send `wireRevision`. It changes when a frame format
+becomes incompatible. The bundled client disconnects if the first
+`welcome` omits the revision or gives a different one. See the
+[upgrade instructions](./MIGRATION.md#deploy-matching-clients-and-servers-together)
+before mixing releases.
+
+The server closes the connection with code 1008 if `hello` gives a
+different revision. It also rejects a revisionless `hello` that advertises
+`seq.epoch:1`, or advertises `lease` together with any of
+`presence.protocol:1`, `smooth.protocol:1` or `cellsnap.protocol:1`.
+Other clients may omit the revision in `hello`. A client that decodes
+binary frames SHOULD check the server's revision and send its own.
 
 When `hello.caps` includes `hello.ok:1`, the server coalesces its post-`hello`
 confirmations (`lease-ok`, the initial `lease` grant, `ingress-ok`, and the
