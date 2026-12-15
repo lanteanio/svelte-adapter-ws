@@ -217,6 +217,7 @@
 		"./src/dev-dashboard.js",
 		"./src/egress.js",
 		"./src/index.js",
+		"./src/module-option.js",
 		"./src/observability.js",
 		"./src/platform-contract.js",
 		"./src/platform-contract-validation.js",
@@ -252,7 +253,8 @@
 		"test:watch": "vitest",
 		"bench:slow-consumer": "node bench/slow-consumer.mjs",
 		"bench:cluster-relay": "node bench/cluster-relay-fanout.mjs",
-		"check:legacy-diagnostics": "node scripts/generate-legacy-diagnostics.js --check"
+		"check:legacy-diagnostics": "node scripts/generate-legacy-diagnostics.js --check",
+		"siblings": "node scripts/siblings.js"
 	},
 	"dependencies": {
 		"@rollup/plugin-commonjs": "^28.0.0",
@@ -265,7 +267,13 @@
 	},
 	"peerDependencies": {
 		"@sveltejs/kit": "^2.0.0 || ^3.0.0",
-		"svelte": "^4.0.0 || ^5.0.0"
+		"svelte": "^4.0.0 || ^5.0.0",
+		"vite": "^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0"
+	},
+	"peerDependenciesMeta": {
+		"vite": {
+			"optional": true
+		}
 	},
 	"engines": {
 		"node": ">=22.0.0"

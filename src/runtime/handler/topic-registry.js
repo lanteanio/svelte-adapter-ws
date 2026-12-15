@@ -10,14 +10,41 @@ const socketTopics = new Map();
 /** @type {Map<string, Set<import('ws').WebSocket>>} */
 const topicSockets = new Map();
 
+/** @type {Map<string, number>} */
+const topicOpenCounts = new Map();
+
+/** @type {Set<import('ws').WebSocket>} */
+const openSockets = new Set();
+
 /** Monotone counter bumped whenever topic membership changes. */
 export let topicRegistryVersion = 0;
 
 const OPEN = 1;
 
+/** @param {string} topic */
+function decrementOpenCount(topic) {
+	const next = (topicOpenCounts.get(topic) ?? 0) - 1;
+	if (next > 0) topicOpenCounts.set(topic, next);
+	else topicOpenCounts.delete(topic);
+}
+
 /** @param {import('ws').WebSocket} rawWs */
 export function registerSocket(rawWs) {
 	socketTopics.set(rawWs, new Set());
+	if (rawWs.readyState === OPEN) openSockets.add(rawWs);
+}
+
+/**
+ * Mark a socket as leaving OPEN (e.g. transitioning into CLOSING before the
+ * transport's `'close'` event fires `unregisterSocket`). Idempotent: a repeat
+ * call or later `unregisterSocket` never double-decrements topic counts.
+ * @param {import('ws').WebSocket} rawWs
+ */
+export function markSocketClosing(rawWs) {
+	if (!openSockets.delete(rawWs)) return;
+	const topics = socketTopics.get(rawWs);
+	if (!topics) return;
+	for (const topic of topics) decrementOpenCount(topic);
 }
 
 /**
@@ -28,10 +55,12 @@ export function registerSocket(rawWs) {
  */
 export function unregisterSocket(rawWs) {
 	const topics = socketTopics.get(rawWs) ?? new Set();
+	const wasOpen = openSockets.delete(rawWs);
 	for (const topic of topics) {
 		const set = topicSockets.get(topic);
 		if (set && set.delete(rawWs)) {
 			topicRegistryVersion++;
+			if (wasOpen) decrementOpenCount(topic);
 			if (set.size === 0) topicSockets.delete(topic);
 		}
 	}
@@ -47,6 +76,7 @@ export function unregisterSocket(rawWs) {
 export function subscribeSocket(rawWs, topic) {
 	const topics = socketTopics.get(rawWs);
 	if (!topics) return false;
+	if (rawWs.readyState !== OPEN) markSocketClosing(rawWs);
 	topics.add(topic);
 	let set = topicSockets.get(topic);
 	if (!set) {
@@ -55,7 +85,12 @@ export function subscribeSocket(rawWs, topic) {
 	}
 	const before = set.size;
 	set.add(rawWs);
-	if (set.size !== before) topicRegistryVersion++;
+	if (set.size !== before) {
+		topicRegistryVersion++;
+		if (openSockets.has(rawWs)) {
+			topicOpenCounts.set(topic, (topicOpenCounts.get(topic) ?? 0) + 1);
+		}
+	}
 	return true;
 }
 
@@ -70,6 +105,7 @@ export function unsubscribeSocket(rawWs, topic) {
 	const set = topicSockets.get(topic);
 	if (set && set.delete(rawWs)) {
 		topicRegistryVersion++;
+		if (openSockets.has(rawWs)) decrementOpenCount(topic);
 		if (set.size === 0) topicSockets.delete(topic);
 	}
 	return true;
@@ -93,16 +129,12 @@ export function socketTopicList(rawWs) {
 }
 
 /**
- * Live subscriber count for one topic (open sockets only).
+ * Live subscriber count for one topic (open sockets only), in O(1).
  * @param {string} topic
  * @returns {number}
  */
 export function numSubscribers(topic) {
-	const set = topicSockets.get(topic);
-	if (!set) return 0;
-	let n = 0;
-	for (const ws of set) if (ws.readyState === OPEN) n++;
-	return n;
+	return topicOpenCounts.get(topic) ?? 0;
 }
 
 /**

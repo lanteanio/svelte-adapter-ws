@@ -1,4 +1,5 @@
 import { clearTimeout, setTimeout } from 'node:timers';
+import { markSocketClosing } from './topic-registry.js';
 
 export const DEFAULT_CLOSE_DRAIN_TIMEOUT_MS = 5000;
 
@@ -43,6 +44,7 @@ export function closeDrainOptions(WebSocket, timeoutMs) {
 				super.close(code, reason);
 				const socket = /** @type {any} */ (this);
 				if (!wasOpen) return;
+				markSocketClosing(this);
 				if (socket._closeTimeout === undefined && socket._closeTimer) {
 					clearTimeout(socket._closeTimer); // determinism-allow: actual TCP transport
 					// ws clears this handle with the native timer API on TCP close.
@@ -51,6 +53,11 @@ export function closeDrainOptions(WebSocket, timeoutMs) {
 				}
 				// ws answers a peer's close frame through this method.
 				if (socket._closeFrameReceived) socket[PEER_CLOSE]?.(socket._closeCode, socket._closeMessage);
+			}
+
+			terminate() {
+				markSocketClosing(this);
+				super.terminate();
 			}
 		}
 	};

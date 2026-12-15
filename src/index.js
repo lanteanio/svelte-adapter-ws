@@ -2,14 +2,16 @@ import { serverModuleEntry, serverModuleOptions } from './server-module.js';
 import { randomUuid } from './runtime/runtime.js';
 import { normalizeBodyLimits } from './runtime/utils/body-limits.js';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { rollup } from 'rollup';
 import { nodeResolve } from '@rollup/plugin-node-resolve';
 import commonjs from '@rollup/plugin-commonjs';
 import json from '@rollup/plugin-json';
 import { normalizeStaticCacheControl, normalizeStaticHeaders, renderStaticEnv, serializeRuntimeLiteral } from './build-config.js';
 import { writeAndCloseRollupBundle, extraEntryImports, discoverExtraEntries } from './build-rollup-lifecycle.js';
+import { directoryOptionWarning, kitAliases, resolveAliasedModule } from './module-option.js';
 import { listExcludedDotPaths } from './static-scan.js';
 import {
 	assertWireSubscribeAuthorization,
@@ -32,22 +34,35 @@ import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS } from './runtime/handler/ws-close.js';
 const runtimeDir = fileURLToPath(new URL('./runtime', import.meta.url).href);
 
 /**
- * Import a build-time tool from the APP's dependency tree. A bare import
- * would resolve from this package's own location, which fails the moment the
- * adapter is npm-linked or file:-installed (the app's vite/esbuild are not
- * visible from there); resolving via the app's package.json covers both the
- * linked and the normally-installed shapes.
+ * Resolve a build-time host module (`esbuild` or `vite`) from the adapter
+ * graph first, then from the consumer project root so strict pnpm / Yarn
+ * PnP installs without hoisted devDependencies still resolve it cleanly.
  *
- * @param {string} name
+ * @param {string} specifier
+ * @param {string} rootDir
  */
-async function importFromApp(name) {
+async function resolveHostModule(specifier, rootDir) {
+	const escaped = specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const missingTarget = new RegExp(`(?:Cannot find (?:package|module) ['"]${escaped}['"]|tried to access ${escaped}\\b)`);
+	const matchesSpecifier = (err) => {
+		const missing = err?.code === 'ERR_MODULE_NOT_FOUND'
+			|| err?.code === 'MODULE_NOT_FOUND'
+			|| err?.pnpCode === 'UNDECLARED_DEPENDENCY';
+		return missing && typeof err?.message === 'string' && missingTarget.test(err.message);
+	};
 	try {
-		const { createRequire } = await import('node:module');
-		const { pathToFileURL } = await import('node:url');
-		const appRequire = createRequire(path.resolve('package.json'));
-		return await import(pathToFileURL(appRequire.resolve(name)).href);
-	} catch {
-		return import(name);
+		return await import(specifier);
+	} catch (error) {
+		if (!matchesSpecifier(error)) throw error;
+		let resolved;
+		try {
+			const hostRequire = createRequire(path.join(rootDir, 'package.json'));
+			resolved = hostRequire.resolve(specifier);
+		} catch (fallbackError) {
+			if (!matchesSpecifier(fallbackError)) throw fallbackError;
+			return null;
+		}
+		return await import(pathToFileURL(resolved).href);
 	}
 }
 
@@ -204,7 +219,7 @@ export function readMetricsOrigin(tmp) {
 
 /**
  * @param {string} file
- * @returns {{ source: string, absolute: string | null, from: string } | null}
+ * @returns {{ source: string, absolute: string | null, configured: string | null, from: string } | null}
  */
 function readEmittedOrigin(file) {
 	try {
@@ -218,6 +233,7 @@ function readEmittedOrigin(file) {
 			// report the same file as a mismatch in a monorepo or under an
 			// explicit Vite `root`.
 			absolute: typeof parsed.absolute === 'string' && parsed.absolute ? parsed.absolute : null,
+			configured: typeof parsed.configured === 'string' && parsed.configured ? parsed.configured : null,
 			from: typeof parsed.from === 'string' ? parsed.from : 'unknown'
 		};
 	} catch {
@@ -259,10 +275,11 @@ function samePath(a, b) {
  * config, a hand-written `ws-handler.js`, or a plugin from a different install.
  *
  * @param {string | null | undefined} handler - the adapter's `websocket.handler`
- * @param {{ source: string, absolute?: string | null, from: string } | null} origin - what the plugin recorded
+ * @param {{ source: string, absolute?: string | null, configured?: string | null, from: string } | null} origin - what the plugin recorded
  * @param {{ warn: (msg: string) => void }} log - builder.log
+ * @param {import('./module-option.js').KitAliases | null} [aliases] - the app's SvelteKit aliases the option may be written with
  */
-export function assertBundledHandlerMatches(handler, origin, log) {
+export function assertBundledHandlerMatches(handler, origin, log, aliases = null) {
 	if (!handler) return;
 
 	if (!origin) {
@@ -276,7 +293,8 @@ export function assertBundledHandlerMatches(handler, origin, log) {
 		return;
 	}
 
-	if (samePath(handler, origin.absolute ?? origin.source)) return;
+	if (origin.configured === handler) return;
+	if (samePath(resolveAliasedModule(handler, aliases) ?? handler, origin.absolute ?? origin.source)) return;
 
 	throw new Error(
 		`websocket.handler names a different module than the one that was built.\n` +
@@ -307,8 +325,9 @@ export function assertBundledHandlerMatches(handler, origin, log) {
  * @param {string | null | undefined} metrics - the adapter's `websocket.metrics`
  * @param {{ source: string, absolute?: string | null, from: string } | null} origin - what the plugin recorded
  * @param {{ warn: (msg: string) => void }} log - builder.log
+ * @param {import('./module-option.js').KitAliases | null} [aliases] - the app's SvelteKit aliases the option may be written with
  */
-export function assertBundledMetricsMatches(metrics, origin, log) {
+export function assertBundledMetricsMatches(metrics, origin, log, aliases = null) {
 	if (!metrics) return;
 
 	if (!origin) {
@@ -322,7 +341,8 @@ export function assertBundledMetricsMatches(metrics, origin, log) {
 		return;
 	}
 
-	if (samePath(metrics, origin.absolute ?? origin.source)) return;
+	if (origin.source === metrics) return;
+	if (samePath(resolveAliasedModule(metrics, aliases) ?? metrics, origin.absolute ?? origin.source)) return;
 
 	throw new Error(
 		`websocket.metrics names a different module than the one that was built.\n` +
@@ -361,33 +381,32 @@ export function renderRefusedDotfileWarning(refused) {
  * @param {import('@sveltejs/kit').Builder} builder
  * @param {string} entry - path to the user module to bundle
  * @param {string} outfile - destination in the build temp dir
+ * @param {import('./module-option.js').KitAliases} aliases
  */
-async function esbuildServerModule(builder, entry, outfile) {
-	const kitConfig = builder.config.paths ? builder.config : builder.config.kit;
-	let esbuild;
-	try {
-		esbuild = await importFromApp('esbuild');
-	} catch (error) {
-		const missing = error?.code === 'ERR_MODULE_NOT_FOUND' || error?.pnpCode === 'UNDECLARED_DEPENDENCY';
-		if (!missing || !/\besbuild\b/.test(error.message)) throw error;
+async function esbuildServerModule(builder, entry, outfile, aliases) {
+	const flatConfig = !!builder.config.paths;
+	const kitConfig = flatConfig ? builder.config : builder.config.kit;
+	const hostRoot = aliases.base || process.cwd();
+	const esbuild = await resolveHostModule('esbuild', hostRoot);
+	if (!esbuild) {
 		throw new Error(
-			"Bundling server modules without esbuild requires the Vite plugin. " +
-			"Add uws() from 'svelte-adapter-ws/vite' after the sveltekit plugin in your Vite config.",
-			{ cause: error }
+			'Bundling server modules without esbuild requires the Vite plugin. ' +
+			"Add ws() from 'svelte-adapter-ws/vite' after the sveltekit plugin in your Vite config."
 		);
 	}
-	const { loadEnv } = await importFromApp('vite');
-	const libDir = path.resolve(kitConfig.files?.lib || 'src/lib');
+	const viteMod = await resolveHostModule('vite', hostRoot);
 	const publicPrefix = kitConfig.env?.publicPrefix ?? 'PUBLIC_';
-	const allEnv = loadEnv('production', process.cwd(), '');
+	const allEnv = viteMod && typeof viteMod.loadEnv === 'function'
+		? viteMod.loadEnv('production', hostRoot, '')
+		: { ...process.env };
 	const version = kitConfig.version?.name ?? '';
 	/** @type {Record<string, string>} */
-	const aliasMap = { '$lib': libDir };
-	const kitAliases = kitConfig.alias;
-	if (kitAliases) {
-		for (const [key, value] of Object.entries(kitAliases)) {
-			if (!(key in aliasMap)) aliasMap[key] = path.resolve(value);
-		}
+	const aliasMap = aliases.lib ? { '$lib': path.resolve(aliases.base || process.cwd(), aliases.lib) } : {};
+	for (const [key, value] of Object.entries(kitConfig.alias ?? {})) {
+		const name = key.endsWith('/*') ? key.slice(0, -2) : key;
+		if (typeof value !== 'string' || name in aliasMap) continue;
+		const target = value.replaceAll('\\', '/');
+		aliasMap[name] = path.resolve(aliases.base || process.cwd(), target.endsWith('/*') ? target.slice(0, -2) : target);
 	}
 	await esbuild.build({
 		entryPoints: [path.resolve(entry)],
@@ -705,7 +724,10 @@ export default function (opts = {}) {
 		websocketMetrics: websocket?.metrics ?? null,
 
 		async adapt(builder) {
-			const kitConfig = builder.config.paths ? builder.config : builder.config.kit;
+			const flatConfig = !!builder.config.paths;
+			const kitConfig = flatConfig ? builder.config : builder.config.kit;
+			const aliases = kitAliases(kitConfig, flatConfig);
+			const moduleOptionPath = (specifier) => resolveAliasedModule(specifier, aliases) ?? path.resolve(specifier);
 			const tmp = builder.getBuildDirectory('adapter-ws');
 
 			builder.rimraf(out);
@@ -756,7 +778,7 @@ export default function (opts = {}) {
 					// that module in the log, so a substitution is visible in the
 					// build output instead of hiding behind "a handler was built".
 					const origin = readHandlerOrigin(tmp);
-					assertBundledHandlerMatches(websocket.handler, origin, builder.log);
+					assertBundledHandlerMatches(websocket.handler, origin, builder.log, aliases);
 					builder.log.minor(
 						origin
 							? `WebSocket handler: ${origin.source} (${origin.from}, built by Vite plugin)`
@@ -774,18 +796,21 @@ export default function (opts = {}) {
 						}
 					}
 					if (handlerFile) {
-						if (!existsSync(handlerFile) && (handlerFile.startsWith('./') || handlerFile.startsWith('../'))) {
+						const resolvedHandler = moduleOptionPath(handlerFile);
+						if (!existsSync(resolvedHandler) && (handlerFile.startsWith('./') || handlerFile.startsWith('../'))) {
 							throw new Error(
 								`[adapter-ws] WebSocket handler ${JSON.stringify(handlerFile)} does not exist.`
 							);
 						}
+						const handlerWarning = directoryOptionWarning('websocket.handler', resolvedHandler);
+						if (handlerWarning) builder.log.warn(handlerWarning);
 						// Bundle through esbuild to resolve SvelteKit aliases and TS.
-						await esbuildServerModule(builder, handlerFile, `${tmp}/ws-handler.js`);
+						await esbuildServerModule(builder, resolvedHandler, `${tmp}/ws-handler.js`, aliases);
 						builder.log.minor(`WebSocket handler: ${handlerFile} (esbuild fallback)`);
 						builder.log.warn(
-							'To share modules between hooks.ws and the server bundle, put uws() immediately ' +
+							'To share modules between hooks.ws and the server bundle, put ws() immediately ' +
 							'after the existing SvelteKit plugin in your Vite config. Add this import.\n' +
-							"  import uws from 'svelte-adapter-ws/vite';"
+							"  import ws from 'svelte-adapter-ws/vite';"
 						);
 					} else {
 						writeFileSync(`${tmp}/ws-handler.js`, DEFAULT_WS_HANDLER);
@@ -811,12 +836,15 @@ export default function (opts = {}) {
 				// entry and every route that imports it - one instance, and an app
 				// scrape route that reads the module directly sees the adapter's
 				// counters. Verify it bundled the module this config names.
-				assertBundledMetricsMatches(metricsPath, readMetricsOrigin(tmp), builder.log);
+				assertBundledMetricsMatches(metricsPath, readMetricsOrigin(tmp), builder.log, aliases);
 				builder.log.minor('Metrics registry: built by Vite plugin (one instance, shared with the app graph)');
 			} else if (metricsPath) {
+				const resolvedMetrics = moduleOptionPath(metricsPath);
+				const metricsWarning = directoryOptionWarning('websocket.metrics', resolvedMetrics);
+				if (metricsWarning) builder.log.warn(metricsWarning);
 				const metricsEntry = `${tmp}/metrics-entry-src.js`;
-				writeFileSync(metricsEntry, serverModuleEntry('metrics-registry', path.resolve(metricsPath)));
-				await esbuildServerModule(builder, metricsEntry, `${tmp}/metrics-registry.js`);
+				writeFileSync(metricsEntry, serverModuleEntry('metrics-registry', resolvedMetrics));
+				await esbuildServerModule(builder, metricsEntry, `${tmp}/metrics-registry.js`, aliases);
 				builder.log.minor(`Metrics registry: ${metricsPath}`);
 				// A standalone bundle is its own instance of the module. Adapter
 				// counters land on it; an app-graph import instantiates a second
@@ -845,7 +873,7 @@ export default function (opts = {}) {
 					writeFileSync(outfile, 'export default null;\n');
 					continue;
 				}
-				const file = path.resolve(source);
+				const file = moduleOptionPath(source);
 				if (existsSync(outfile)) {
 					const origin = readEmittedOrigin(`${tmp}/${name}.origin.json`);
 					if (!origin?.absolute || !samePath(file, origin.absolute)) {
@@ -855,7 +883,7 @@ export default function (opts = {}) {
 				} else {
 					const entry = `${tmp}/${name}-entry-src.js`;
 					writeFileSync(entry, serverModuleEntry(name, file));
-					await esbuildServerModule(builder, entry, outfile);
+					await esbuildServerModule(builder, entry, outfile, aliases);
 					builder.log.minor(`${option}: ${source}`);
 				}
 			}
@@ -917,7 +945,9 @@ export default function (opts = {}) {
 				input,
 				external: [
 					// dependencies could have deep exports, so we need a regex
-					...Object.keys(pkg.dependencies || {}).map((d) => new RegExp(`^${d}(\\/.*)?$`)),
+					...Object.keys(pkg.dependencies || {}).map((d) =>
+						d.length === 0 ? /(?!)/ : new RegExp(`^${d.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\/.*)?$`)
+					),
 					// the transport library stays external - it is this adapter's
 					// own runtime dependency and ships with it
 					/^ws$/
