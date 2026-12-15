@@ -219,7 +219,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An empty topic keeps the replay epoch it sent with `rehydrate` across
   reads, a refused publish and the first delivery. Reading an empty topic
   before its first publish now preserves the subscription epoch, so clients
-  can recover missed messages after reconnecting.
+  can recover missed messages after reconnecting. Separate plugin copies
+  now distinguish histories started during delivery. Shutting down a
+  server restores the previous running server's replay epoch source.
 
 - `publishGame` excludes dropped sends from its delivered count and omits the sender from recovery. Binary `sendWire` and `sendWireBatch` validate topic and event names before attaching a codec or encoding data.
 - Invalid TLS files now stop startup before the listener opens. The diagnostic names the configured path and environment variable without printing certificate or key data.

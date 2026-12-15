@@ -28,6 +28,7 @@
 import { workerData } from 'node:worker_threads';
 import { isProxy } from 'node:util/types';
 import { randomU32 } from '../../runtime/runtime.js';
+import { replayRegistry } from '../../runtime/utils/replay-registry.js';
 import { createReplayAuthority, explicitSeqValue, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
 import {
 	WS_SUBSCRIPTIONS,
@@ -48,8 +49,7 @@ const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
 /** @typedef {{ epoch: number, seq: number }} Delivery */
 /** @typedef {ReturnType<typeof createReplayAuthority>} Authority */
 
-// Custom platforms without a replay authority keep their delivery records here.
-const fallbackAuthority = /* @__PURE__ */ createReplayAuthority(null);
+const registry = /* @__PURE__ */ replayRegistry();
 
 /** @returns {Authority | null} */
 function globalAuthority() {
@@ -64,7 +64,7 @@ function authorityFor(platform, knownSync = false) {
 		const own = platform[WS_REPLAY_AUTHORITY];
 		if (own && typeof own.delivered === 'function') return own;
 		if ((knownSync || typeof platform[WS_SYNC_TOPIC_EPOCH] === 'function') && typeof platform.topicEpoch === 'function') {
-			return fallbackAuthority;
+			return registry.fallback ??= createReplayAuthority(null);
 		}
 	} catch { /* throwing platform accessor */ }
 	return null;
@@ -118,30 +118,28 @@ const abandonedBuffers = /* @__PURE__ */ new FinalizationRegistry((heldTopics) =
 // returning. Reserve the proposed cursor across that callback without
 // committing it on refusal. Only nested fan-out needs a stack allocation.
 /** @typedef {Delivery & { topic: string, authority: Authority | null, platform: any, previous: Reservation | null, superseded: boolean }} Reservation */
-/** @type {Reservation | null} */
-let inFlight = null;
 /** @param {TopicState} state @param {any} platform */
 function reserveDelivery(state, platform) {
 	// The outer ring already holds the in-flight number. A nested call
 	// can revisit this same ring, so it needs an independent stack link.
-	if (inFlight === null) {
+	if (registry.inFlight === null) {
 		state.platform = platform;
-		return inFlight = state;
+		return registry.inFlight = state;
 	}
-	return inFlight = {
+	return registry.inFlight = {
 		topic: state.topic,
 		epoch: state.epoch,
 		seq: state.seq,
 		authority: state.authority,
 		platform,
-		previous: inFlight,
+		previous: registry.inFlight,
 		superseded: false
 	};
 }
 
 /** @param {Reservation} current */
 function releaseDelivery(current) {
-	inFlight = current.previous;
+	registry.inFlight = current.previous;
 	current.previous = null;
 	current.platform = null;
 	if (current.superseded) current.superseded = false;
@@ -245,7 +243,7 @@ function platformTopicEpoch(platform, topic) {
  * @param {Authority | null} authority
  */
 function namesDeliveredSequence(topic, epoch, firstSeq, authority, platform = null) {
-	for (let pending = inFlight; pending !== null; pending = pending.previous) {
+	for (let pending = registry.inFlight; pending !== null; pending = pending.previous) {
 		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq && sameReservationScope(pending, authority, platform)) return true;
 	}
 	return authority !== null && authority.delivered(topic, epoch, firstSeq);
@@ -797,7 +795,7 @@ export function createReplay(options = {}) {
 						}
 						if (live.retired || reservation?.superseded || live.epoch !== epoch) return false;
 					}
-					supersedePending(inFlight, topic, epoch, live.authority ?? authority, platform);
+					supersedePending(registry.inFlight, topic, epoch, live.authority ?? authority, platform);
 				}
 				sync.call(platform, topic, epoch);
 				return true;
@@ -1029,8 +1027,7 @@ export function createReplay(options = {}) {
 	}
 
 	function notePublished(platform, state, seq, reservation) {
-		if (reservation.superseded) return;
-		if (reservation.previous !== null) {
+		if (!reservation.superseded && reservation.previous !== null) {
 			supersedePending(reservation.previous, state.topic, state.epoch, state.authority ?? authorityFor(platform), platform);
 		}
 		const skipLookup = resolvingEpochs.includes(state.topic);
@@ -1043,6 +1040,9 @@ export function createReplay(options = {}) {
 			releaseStateDelivery(state, platform);
 			return;
 		}
+		// A later writer owns the platform epoch, but the outer frame may
+		// also have reached a reader. Keep its record if synchronization fails.
+		if (reservation.superseded) return;
 		// Successful writes always have a ring. Synchronize directly without
 		// the vacant-token bookkeeping. The provider getter can still retire,
 		// replace or rotate the generation, so recheck it before calling.
@@ -1090,8 +1090,8 @@ export function createReplay(options = {}) {
 			typeof state.topic !== 'string' || typeof event !== 'string') return;
 		const previous = state.epoch;
 		if (vacant) {
+			rememberDelivery(state, state.seq, platform);
 			if (!reservation.superseded) {
-				rememberDelivery(state, state.seq, platform);
 				const nextEpoch = previous === vacantEpoch ? nextVacantEpoch(previous) : freshEpoch(previous);
 				state.epoch = nextEpoch;
 				syncPlatformEpoch(platform, state.topic, nextEpoch, undefined, reservation);
@@ -1101,7 +1101,7 @@ export function createReplay(options = {}) {
 		}
 		const oldAuthority = state.authority;
 		const oldDelivery = state.delivery;
-		if (!reservation.superseded) rememberDelivery(state, state.seq + 1, platform);
+		rememberDelivery(state, state.seq + 1, platform);
 		const capturedOld = state.delivery ?? oldDelivery;
 		const capturedAuthority = state.authority ?? oldAuthority;
 		state.epoch = freshEpoch(previous);
@@ -1138,7 +1138,7 @@ export function createReplay(options = {}) {
 			return committed(seq, result);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
-			if (!stillCurrent && !reservation.superseded) {
+			if (!stillCurrent) {
 				rememberDelivery(state, state.seq, platform);
 				releaseStateDelivery(state, platform);
 			}
@@ -1257,7 +1257,7 @@ export function createReplay(options = {}) {
 			notePublished(platform, state, next, reservation);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
-			if (!stillCurrent && !reservation.superseded) {
+			if (!stillCurrent) {
 				rememberDelivery(state, state.seq, platform);
 				releaseStateDelivery(state, platform);
 			}

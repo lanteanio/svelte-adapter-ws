@@ -1,3 +1,4 @@
+import { replayRegistry } from './replay-registry.js';
 import { hoistedBatchParts } from '../wire.js';
 import { now, randomU32, randomUuid } from '../runtime.js';
 
@@ -293,25 +294,28 @@ export const replayAuthority = /* @__PURE__ */ createReplayAuthority({
 	forget: forgetTopicEpoch
 });
 
-const _advertisedOwners = /* @__PURE__ */ new Set();
-
 /** Let a replay buffer that has not published yet read the platform's epochs. */
 export function advertiseReplayAuthority(owner = replayAuthority) {
-	_advertisedOwners.add(owner);
+	const { owners } = replayRegistry();
+	owners.delete(owner);
+	owners.set(owner, replayAuthority);
 	/** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] = replayAuthority;
 }
 
 /** Release a replay authority advertisement when a server closes. */
 export function releaseAdvertisedReplayAuthority(owner) {
-	_advertisedOwners.delete(owner);
-	if (_advertisedOwners.size === 0 && /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] === replayAuthority) {
-		delete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
-	}
+	const { owners } = replayRegistry();
+	const host = /** @type {any} */ (globalThis);
+	if (!owners.delete(owner) || host[WS_REPLAY_AUTHORITY] !== replayAuthority) return;
+	let latest;
+	for (const authority of owners.values()) latest = authority;
+	if (latest) host[WS_REPLAY_AUTHORITY] = latest;
+	else delete host[WS_REPLAY_AUTHORITY];
 }
 
 /** Clear the globally advertised authority (used by isolated simulated clusters). */
 export function clearAdvertisedReplayAuthority() {
-	_advertisedOwners.clear();
+	replayRegistry().owners.clear();
 	delete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
 }
 

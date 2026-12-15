@@ -380,6 +380,48 @@
 			{
 				"lead": "'shared-backend replay from svelte-adapter-ws-extensions, or run a ' +",
 				"ours": "'shared-backend replay from svelte-adapter-uws-extensions, or run a ' +"
+			},
+			{
+				"lead": "import { randomU32 } from '../../runtime/runtime.js';",
+				"ours": "import { randomU32 } from '../../runtime/runtime.js';\nimport { replayRegistry } from '../../runtime/utils/replay-registry.js';"
+			},
+			{
+				"lead": "// Custom platforms without a replay authority keep their delivery records here.\nconst fallbackAuthority = /* @__PURE__ */ createReplayAuthority(null);",
+				"ours": "const registry = /* @__PURE__ */ replayRegistry();"
+			},
+			{
+				"lead": "\t\t\treturn fallbackAuthority;",
+				"ours": "\t\t\treturn registry.fallback ??= createReplayAuthority(null);"
+			},
+			{
+				"lead": "/** @type {Reservation | null} */\nlet inFlight = null;\n",
+				"ours": ""
+			},
+			{
+				"lead": "inFlight",
+				"ours": "registry.inFlight",
+				"all": true
+			},
+			{
+				"lead": "\t\tif (reservation.superseded) return;\n\t\tif (reservation.previous !== null) {",
+				"ours": "\t\tif (!reservation.superseded && reservation.previous !== null) {"
+			},
+			{
+				"lead": "\t\t// Successful writes always have a ring.",
+				"ours": "\t\t// A later writer owns the platform epoch, but the outer frame may\n\t\t// also have reached a reader. Keep its record if synchronization fails.\n\t\tif (reservation.superseded) return;\n\t\t// Successful writes always have a ring."
+			},
+			{
+				"lead": "\t\tif (vacant) {\n\t\t\tif (!reservation.superseded) {\n\t\t\t\trememberDelivery(state, state.seq, platform);",
+				"ours": "\t\tif (vacant) {\n\t\t\trememberDelivery(state, state.seq, platform);\n\t\t\tif (!reservation.superseded) {"
+			},
+			{
+				"lead": "if (!reservation.superseded) rememberDelivery(state, state.seq + 1, platform);",
+				"ours": "rememberDelivery(state, state.seq + 1, platform);"
+			},
+			{
+				"lead": "if (!stillCurrent && !reservation.superseded) {",
+				"ours": "if (!stillCurrent) {",
+				"all": true
 			}
 		]
 	},
@@ -1229,7 +1271,29 @@
 		"file": "src/runtime/utils/egress-account.js"
 	},
 	{
-		"file": "src/runtime/utils/epoch.js"
+		"file": "src/runtime/utils/epoch.js",
+		"adaptations": [
+			{
+				"lead": "import { hoistedBatchParts } from '../wire.js';",
+				"ours": "import { replayRegistry } from './replay-registry.js';\nimport { hoistedBatchParts } from '../wire.js';"
+			},
+			{
+				"lead": "const _advertisedOwners = /* @__PURE__ */ new Set();\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t_advertisedOwners.add(owner);",
+				"ours": "\tconst { owners } = replayRegistry();\n\towners.delete(owner);\n\towners.set(owner, replayAuthority);"
+			},
+			{
+				"lead": "\t_advertisedOwners.delete(owner);\n\tif (_advertisedOwners.size === 0 && /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] === replayAuthority) {\n\t\tdelete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];\n\t}",
+				"ours": "\tconst { owners } = replayRegistry();\n\tconst host = /** @type {any} */ (globalThis);\n\tif (!owners.delete(owner) || host[WS_REPLAY_AUTHORITY] !== replayAuthority) return;\n\tlet latest;\n\tfor (const authority of owners.values()) latest = authority;\n\tif (latest) host[WS_REPLAY_AUTHORITY] = latest;\n\telse delete host[WS_REPLAY_AUTHORITY];"
+			},
+			{
+				"lead": "\t_advertisedOwners.clear();",
+				"ours": "\treplayRegistry().owners.clear();"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/fd-limit.js"
