@@ -28,6 +28,17 @@ export function init({ platform }) {
 }
 ```
 
+Use a prefix such as `app_` to avoid [adapter signal names](#signals).
+Writes to the same counter and label set contribute to a single total.
+A conflicting instrument type or histogram bucket layout can leave a
+local sample out of the cluster snapshot. Keep each histogram's
+`_bucket`, `_sum` and `_count` names free to avoid duplicate sample lines.
+
+The snapshot calculates `metrics_snapshot_workers_expected`,
+`metrics_snapshot_workers_reporting` and `metrics_snapshot_degraded` from
+the collection result. Application values registered under these names
+can appear in `serialize()` without changing the snapshot.
+
 ## Use an existing registry
 
 `platform.setMetrics(registry)` can replace the built-in registry until you register
