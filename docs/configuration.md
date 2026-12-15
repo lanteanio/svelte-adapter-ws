@@ -181,8 +181,8 @@ the signature of a close, unsubscribe or eviction path that stopped shedding.
 ## WebSocket methods
 
 The socket passed to a handler accepts strings, array buffers and views.
-You can save callbacks such as `const { send, getUserData } = ws` and call them
-without a receiver. They stay bound to the original connection. After close,
+You can save `const { send, getUserData } = ws` and call both functions without
+a receiver. They stay bound to the original connection. After close,
 `getUserData()` still returns the same object and `send()` throws.
 
 `ws.cork(fn)` returns the socket. `ws.ping(data)` sends up to 125 bytes and

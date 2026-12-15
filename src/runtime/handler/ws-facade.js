@@ -520,7 +520,8 @@ WsFacade.prototype.sendLastFragment = sendLastFragment;
 // methods it reads, keeping the facade shape independent of access order.
 class SocketCallbacks {
 	send; getUserData; getBufferedAmount; close; end; cork;
-	subscribe; unsubscribe; publish; isSubscribed; getTopics;
+	// The topic guards already bind subscribe and publish.
+	unsubscribe; isSubscribed; getTopics;
 	getRemoteAddress; getRemoteAddressAsText;
 }
 

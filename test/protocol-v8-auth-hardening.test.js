@@ -278,6 +278,7 @@ describe('protocol, delivery authorization, V8 hidden classes, and ws hardening'
 				const f2 = wrapWebSocket(mkRaw(), {}, opts);
 				guardSocketTopics(f1);
 				guardSocketTopics(f2);
+				if (f1._callbacks || f2._callbacks) process.exit(5);
 				f1.getUserData();
 				void f1.send;
 				f2.getBufferedAmount();
