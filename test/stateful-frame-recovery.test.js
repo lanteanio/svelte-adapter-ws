@@ -180,6 +180,11 @@ describe('single Smooth updates', () => {
 			expect(decodeSmooth(frame, dec)).toEqual({ event: 'update', data: { key, data }, t });
 			previous = data;
 		}
+		// Introducing z after x and y must consume both existing streams once.
+		previous = { tag: 'hello', x: 13, y: 23, z: 30 };
+		const extended = update(previous);
+		expect(extended[0]).toBe(OP_STATE_DELTA);
+		expect(decodeSmooth(extended, dec)).toEqual({ event: 'update', data: { key, data: previous }, t });
 		const remove = encodeSmooth('remove', { key }, enc);
 		expect(decodeSmooth(withExtraByte(remove), dec)).toBeNull();
 		expect(dec.baseline.get(key)).toEqual(previous);

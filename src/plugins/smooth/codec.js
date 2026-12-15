@@ -1952,27 +1952,27 @@ function buildDeltaBase(prev, litPairs, remFields) {
  * @param {string} key
  * @param {ReturnType<typeof readDeltaHead>} head
  * @param {import('../../runtime/wire-bits.js').BitReader | null} br
+ * @param {boolean} [fresh] One complete row with no existing numeric streams.
+ * @param {string} [evicted] Binding the same frame will retire on success.
  */
-function applyDeltaEntry(dict, key, head, br) {
+function applyDeltaEntry(dict, key, head, br, fresh = false, evicted) {
 	const maxKeys = dict.maxEntries ?? DEFAULT_MAX_ENTRIES;
 	const maxFields = dict.fields?.maxEntries ?? DEFAULT_MAX_ENTRIES;
 	const prev = dict.baseline.get(key);
-	if (prev === undefined && !(dict.baseline.size < maxKeys)) {
+	if (prev === undefined && !hasRoom(dict.baseline, maxKeys, evicted)) {
 		throw new RangeError();
 	}
-	if (!dict.lastNum.has(key) && !(dict.lastNum.size < maxKeys)) {
+	if (!dict.lastNum.has(key) && !hasRoom(dict.lastNum, maxKeys, evicted)) {
 		throw new RangeError();
 	}
-	let keySlots = dict.slots.get(key);
-	if (head.numFields.length > 0 && keySlots === undefined && !(dict.slots.size < maxKeys)) {
+	const oldSlots = dict.slots.get(key);
+	let keySlots = oldSlots;
+	if (head.numFields.length > 0 && keySlots === undefined && !hasRoom(dict.slots, maxKeys, evicted)) {
 		throw new RangeError();
 	}
 	const out = buildDeltaBase(prev, head.litPairs, head.remFields);
 	if (head.numFields.length > 0) {
-		if (keySlots === undefined) {
-			keySlots = new Map();
-			dict.slots.set(key, keySlots);
-		}
+		if (keySlots === undefined) keySlots = new Map();
 		for (let i = 0; i < head.numFields.length; i++) {
 			const f = head.numFields[i];
 			let slot = keySlots.get(f);
@@ -1986,7 +1986,13 @@ function applyDeltaEntry(dict, key, head, br) {
 			setDecodedField(out, f, readSmoothValue(br, slot));
 		}
 	}
+	if (fresh && !br.done) return null;
+	if (keySlots !== undefined && oldSlots === undefined) dict.slots.set(key, keySlots);
 	return commitDeltaEntry(dict, key, keySlots, head, out);
+}
+
+function hasRoom(map, limit, evicted) {
+	return map.size < limit || (evicted !== undefined && map.size - 1 < limit && map.has(evicted));
 }
 
 function commitDeltaEntry(dict, key, keySlots, head, out) {
@@ -2193,22 +2199,40 @@ function readXYPair(r) {
 	return { x, y };
 }
 
-// A single update to existing fields needs only the stream undo log.
-// Return undefined if the frame introduces a new baseline or stream.
-function readExistingDelta(br, dict, key, head) {
+// No existing streams means the whole map can stay private until frame
+// completion. Otherwise record only the streams this row advances.
+function readSingleDelta(br, dict, key, head, evicted) {
+	const slots = dict.slots.get(key);
+	if (!slots) return head ? applyDeltaEntry(dict, key, head, br, true, evicted) : null;
 	const prev = dict.baseline.get(key);
-	if (prev === undefined) return;
+	if (prev === undefined) return null;
 	const fields = head ? head.numFields : dict.lastNum.get(key);
 	if (!head && !fields?.length) return null;
-	const slots = dict.slots.get(key);
-	const list = [];
-	for (let i = 0; i < fields.length; i++) {
-		const slot = slots?.get(fields[i]);
-		if (slot === undefined) return;
-		list.push(slot);
-	}
 	const data = head ? buildDeltaBase(prev, head.litPairs, head.remFields) : { ...prev };
-	if (!readStreams(br, [{ list, fields, data }])) return null;
+	if (!fields.length) return br.done ? commitDeltaEntry(dict, key, slots, head, data) : null;
+	const undo = spareUndo ?? [];
+	spareUndo = undefined;
+	let used = 0;
+	try {
+		while (used < fields.length) {
+			const field = fields[used];
+			const slot = slots.get(field);
+			// A new field needs the staged dictionary path. Rewind any
+			// preceding fields before retrying with the complete stream.
+			if (slot === undefined) return;
+			undo[used] = cloneStreamSlot(slot, undo[used]);
+			used++;
+			setDecodedField(data, field, readSmoothValue(br, slot));
+		}
+		if (!br.done) return null;
+		used = 0;
+	} finally {
+		while (used) {
+			const i = --used;
+			cloneStreamSlot(undo[i], slots.get(fields[i]));
+		}
+		if (undo.length <= 1024) spareUndo = undo;
+	}
 	if (head) return commitDeltaEntry(dict, key, slots, head, data);
 	dict.baseline.set(key, data);
 	return data;
@@ -2251,14 +2275,15 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 					const head = same ? null : readDeltaHead(r, dict);
 					if (!same && !head) return null;
 					const br = new BitReader(r._buf, r.pos);
-					data = readExistingDelta(br, dict, key, head);
+					data = readSingleDelta(br, dict, key, head, evicted);
 					if (data === null) return null;
 					if (data === undefined) {
 						if (same) return null;
 						const staged = stageDict(dict);
 						if (evicted !== undefined) clearKeyState(staged, evicted);
-						data = applyDeltaEntry(staged, key, head, br);
-						if (!br.done) return null;
+						const stream = new BitReader(r._buf, r.pos);
+						data = applyDeltaEntry(staged, key, head, stream);
+						if (!stream.done) return null;
 						commitStage(staged);
 					}
 					if (head?.stagedFields) commitStagedKeys(dict.fields, head.stagedFields);
