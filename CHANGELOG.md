@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- An app without a `subscribe` hook or wire-subscribe authorization now
+  says once at start that any client can subscribe to any topic. The rules
+  for admission stay the same. Set `authorizeWireSubscribe: false` to
+  [declare that every topic is public](docs/configuration.md) and silence the notice.
 - When a request repeats a cookie name, the first value wins. The parser
   trims only ASCII spaces and tabs around names and values.
 - A `Response` returned from the `upgrade` hook now refuses the handshake and

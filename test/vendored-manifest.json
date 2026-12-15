@@ -2622,6 +2622,14 @@
 			{
 				"lead": "\t\t\t\t\t\t\tif (msg.type === 'hello' && Array.isArray(msg.caps)) {\n\t\t\t\t\t\t\t\tconst ud = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\tif (ud) {\n\t\t\t\t\t\t\t\t\tconst caps = new Set();\n\t\t\t\t\t\t\t\t\tfor (let i = 0; i < msg.caps.length; i++) {\n\t\t\t\t\t\t\t\t\t\tif (typeof msg.caps[i] === 'string') caps.add(msg.caps[i]);\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\tud[WS_CAPS] = caps;\n",
 				"ours": "\t\t\t\t\t\t\tif (msg.type === 'hello' && Array.isArray(msg.caps)) {\n\t\t\t\t\t\t\t\tif (incompatibleHello(msg)) {\n\t\t\t\t\t\t\t\t\ttry { wrapped.end(1008, 'Incompatible wire revision'); } catch { /* already closed */ }\n\t\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tconst ud = /** @type {any} */ (ws).__userData;\n\t\t\t\t\t\t\t\tif (ud) {\n\t\t\t\t\t\t\t\t\tif (!allowHelloFrame(ud, monotonicNow())) return;\n\t\t\t\t\t\t\t\t\tconst caps = filterHelloCaps(msg.caps, null, null, ud[WS_CAPS]);\n\t\t\t\t\t\t\t\t\tud[WS_CAPS] = caps;\n"
+			},
+			{
+				"lead": "import { emitOperationalDiagnostic, viteHandlerFailureDiagnostic, viteHandlerRecoveredDiagnostic }",
+				"ours": "import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';\nimport { emitOperationalDiagnostic, viteHandlerFailureDiagnostic, viteHandlerRecoveredDiagnostic }"
+			},
+			{
+				"lead": "\t\tinitFired = true;",
+				"ours": "\t\tnoticeOpenSubscribe({\n\t\t\thandlers: userHandlers,\n\t\t\tarmed: SUBSCRIBE_AUTHZ_V,\n\t\t\tstated: options.authorizeWireSubscribe !== undefined\n\t\t});\n\t\tinitFired = true;"
 			}
 		]
 	},
@@ -3424,6 +3432,10 @@
 			{
 				"lead": "export const FIXTURE_VARIANTS = {",
 				"ours": "export const FIXTURE_VARIANTS = {\n\tlatearm: { out: 'build-late-arm', handler: './src/hooks.ws.late-arm.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },"
+			},
+			{
+				"lead": "\tcapwire: {\n\t\tout: 'build-cap-wire',\n\t\thandler: './src/hooks.ws.grant.js',\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeRateLimit: 100",
+				"ours": "\tcapwire: {\n\t\tout: 'build-cap-wire',\n\t\thandler: './src/hooks.ws.grant.js',\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeRateLimit: 100,\n\t\t\tauthorizeWireSubscribe: false"
 			}
 		]
 	},
@@ -6638,5 +6650,21 @@
 	},
 	{
 		"file": "test/runtime-plugin-hardening.test.js"
+	},
+	{
+		"file": "src/runtime/utils/open-subscribe-notice.js"
+	},
+	{
+		"file": "test/open-subscribe-notice-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\texpect(await run('default', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'acceptor' })).toHaveLength(1);",
+				"ours": "\t\tif (process.platform === 'linux') {\n\t\t\texpect(await run('default', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'reuseport' })).toHaveLength(1);\n\t\t}"
+			},
+			{
+				"lead": "\t\t\tconst exited = new Promise((resolve) => child.once('exit', resolve));\n\t\t\tchild.kill('SIGKILL');\n\t\t\tawait exited;",
+				"ours": "\t\t\tif (child.exitCode === null && child.signalCode === null) {\n\t\t\t\tconst exited = new Promise((resolve) => child.once('exit', resolve));\n\t\t\t\tchild.kill('SIGKILL');\n\t\t\t\tawait exited;\n\t\t\t}"
+			}
+		]
 	}
 ]

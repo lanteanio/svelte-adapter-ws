@@ -22,6 +22,15 @@ Pass these options to `adapter({ ... })`. See [the types](../src/index.d.ts) for
 | Resources | `maxTopicSeqEntries`, `pressure`, `egress`, `protection`, `postureExport`, `consistencyAuditIntervalMs`, `resourceGrowthAuditIntervalMs` |
 | Monitoring and workers | `metrics`, `primaryInit`, `workers`, `stateHashIntervalMs` |
 
+By default any connected client may subscribe to any valid topic outside the
+`__` system namespace. Checking who connects in `upgrade` does not limit
+what that client may read. Without a `subscribe` or `subscribeBatch` hook
+of your own, wire-subscribe authorization or a prefix gate after `init`, the
+server [says so once at start](./errors.md#adapter-err-subscribe-open).
+Set `websocket.authorizeWireSubscribe: true` to require a server grant
+when no hook decides. Set it to `false` to state that every topic is public
+and silence the notice. Repeat the option on the Vite dev plugin.
+
 To compare worker state in a [Linux cluster](./deployment.md), set
 `websocket.stateHashIntervalMs` to a positive interval in milliseconds,
 such as `30000`. Workers report a hash of their topic sequence numbers.

@@ -47,6 +47,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	UPGRADE_HOOK: 'ADAPTER-ERR-UPGRADE-HOOK',
 	CONNECTION_SETUP: 'ADAPTER-ERR-CONNECTION-SETUP',
 	CONTROL_EGRESS_EXHAUSTED: 'ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED',
+	SUBSCRIBE_OPEN: 'ADAPTER-ERR-SUBSCRIBE-OPEN',
 	DELIVERY_AUTHORIZATION_DENIED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED',
 	DELIVERY_AUTHORIZATION_FAILED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED',
 	ATTRIBUTION_HOOK: 'ADAPTER-ERR-ATTRIBUTION',
@@ -762,6 +763,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/handler/control-egress.js']),
 		anchor: 'adapter-err-control-egress-exhausted',
 		help: 'docs/errors.md#adapter-err-control-egress-exhausted'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.SUBSCRIBE_OPEN,
+		code: null,
+		event: 'runtime.subscription.open',
+		component: 'runtime.subscription',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'Any client can subscribe to any topic, because nothing decides who may. Export a subscribe hook that checks the topic, or set websocket.authorizeWireSubscribe to true. Set it to false to state that every topic is public.',
+		messagePrefix: direct('runtime.subscription', 'runtime.subscription.open', 'warn', 'Any client can subscribe to any topic, because nothing decides who may. Export a subscribe hook that checks the topic, or set websocket.authorizeWireSubscribe to true. Set it to false to state that every topic is public.'),
+		cause: 'WebSockets are on, the handler exports no subscribe or subscribeBatch hook of its own, and authorizeWireSubscribe is neither set nor armed by the time init has finished. A plugin hook that only keeps its own records does not count as a decision.',
+		consequence: 'Every connected client can subscribe to every topic whose name it knows or guesses, except system topics starting with __. That includes topics the server joins a client to in its open hook, such as one per user: checking who connects in the upgrade hook does not limit what that client may read.',
+		automaticRecovery: 'None, and nothing is refused. The line is printed once per process after init; subscriptions are admitted as before.',
+		nextAction: 'Export a subscribe hook from the WebSocket handler that returns false for a topic the connection may not read, or set websocket.authorizeWireSubscribe to true (and repeat it on the uws() dev plugin) so clients can only join topics the server granted. When every topic is meant to be public, set it to false: that states the choice and the line is not printed.',
+		sources: Object.freeze(['src/runtime/utils/open-subscribe-notice.js']),
+		anchor: 'adapter-err-subscribe-open',
+		help: 'docs/errors.md#adapter-err-subscribe-open'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.DELIVERY_AUTHORIZATION_DENIED,

@@ -393,6 +393,8 @@ if (is_primary) {
 	const divergenceDiagnosticKey = runtimeRandomBytes(32);
 	// All workers and respawns of this primary share one public process id.
 	const processId = randomUuid();
+	// Set by the first worker that reports open subscriptions.
+	const openSubscribeNotice = new Int32Array(new SharedArrayBuffer(4));
 	/** @type {Map<string, { epoch: number, observedAt: number, expectedThreadIds: number[], minorityThreadIds: number[], reports: Map<number, any>, timer: any }>} */
 	const divergenceCollections = new Map();
 	/** @type {Map<string, any>} */
@@ -699,7 +701,8 @@ if (is_primary) {
 				// publish is refused by some siblings and relayed by others.
 				relayMaxFrameBytes: relay_frame_max_bytes,
 				divergenceDiagnosticKey,
-				processId
+				processId,
+				openSubscribeNotice
 			}
 		});
 		// lastHeartbeat starts at 0 - the worker is confirmed alive only after

@@ -65,6 +65,7 @@ import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce }
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
+import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
 import { emitOperationalDiagnostic, viteHandlerFailureDiagnostic, viteHandlerRecoveredDiagnostic } from './runtime/utils/operational-diagnostic.js';
 import { trace } from './runtime/tracing.js';
 import { emitOperationalEvent, diagnosticError } from './runtime/diagnostic.js';
@@ -2445,6 +2446,11 @@ export default function uws(options = {}) {
 			try { await userHandlers.init({ platform }); }
 			catch (error) { deliveryAuthorization.reset(); throw error; }
 		}
+		noticeOpenSubscribe({
+			handlers: userHandlers,
+			armed: SUBSCRIBE_AUTHZ_V,
+			stated: options.authorizeWireSubscribe !== undefined
+		});
 		initFired = true;
 	}
 

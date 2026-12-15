@@ -152,6 +152,8 @@ export function serializeWsOptions(websocket, adminPath) {
 		authorizeWireSubscribe: websocket?.authorizeWireSubscribe === 'strict'
 			? 'strict'
 			: websocket?.authorizeWireSubscribe === true,
+		// An explicit false declares that every topic is public.
+		wireSubscribeStated: websocket?.authorizeWireSubscribe !== undefined,
 		allowNonAsciiTopics: websocket?.allowNonAsciiTopics === true,
 		authPathRequireOrigin: websocket?.authPathRequireOrigin !== false,
 		compressCredentialedResponses: websocket?.compressCredentialedResponses === true,

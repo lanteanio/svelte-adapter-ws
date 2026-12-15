@@ -82,6 +82,7 @@ import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEp
 import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorDefinition, adapterErrorMessage } from '../error-registry.js';
 import { wsModule } from '../ws-handler-bridge.js';
+import { noticeOpenSubscribe } from '../utils/open-subscribe-notice.js';
 import {
 	capCounts, counters, decodeCache, divergenceDiagnostics, GAP_CONFIRM_MS,
 	lastPublishWarnAt, maxSeenSeq, originStreams, pressureSnapshot, topicSubscriberCounts, sharedTopics, staticCache, streamTracking,
@@ -3100,17 +3101,24 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 	return true;
 }
 
+let initFired = false;
 /**
  * Fire the app's init hook once, awaited, before readiness commits.
  * @param {any} workerData
+ * @param {Int32Array} [shared]
  */
-let initFired = false;
-export async function fireInitOnce(workerData = null) {
+export async function fireInitOnce(workerData = null, shared) {
 	if (initFired) return;
 	if (typeof wsModule.init === 'function') {
 		try { await wsModule.init({ platform, workerData }); }
 		catch (error) { deliveryAuthorization.reset(); throw error; }
 	}
+	noticeOpenSubscribe({
+		handlers: wsModule,
+		armed: subscribeAuth.enabled,
+		stated: wsOptions.wireSubscribeStated === true,
+		shared
+	});
 	initFired = true;
 }
 

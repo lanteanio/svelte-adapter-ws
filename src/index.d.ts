@@ -773,7 +773,16 @@ export interface WebSocketOptions {
 	resourceGrowthAuditIntervalMs?: number;
 	/** Allow wire-level subscribes to '__'-prefixed system topics (default false). */
 	allowSystemTopicSubscribe?: boolean;
-	/** Honor client subscribes only for server-granted topics; 'strict' ignores app hooks. */
+	/**
+	 * Honor client subscribes only for server-granted topics. Strict mode
+	 * ignores app hooks.
+	 *
+	 * Without this and without a `subscribe` hook every topic is open to every
+	 * client, and the server says so once at start. An explicit `false` states
+	 * that every topic is public and keeps it quiet.
+	 *
+	 * @default false
+	 */
 	authorizeWireSubscribe?: boolean | 'strict';
 	/** Allow non-ASCII wire topic names (default false). */
 	allowNonAsciiTopics?: boolean;

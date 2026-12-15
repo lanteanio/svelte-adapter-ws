@@ -621,7 +621,9 @@
 		"test/smooth-interpolate.test.js": "e9ab518b",
 		"test/cursor-worker-wire.test.js": "e9ab518b",
 		"test/runtime-plugin-hardening.test.js": "e9ab518b",
-		"test/waiting-room-template.test.js": "e9ab518b"
+		"test/waiting-room-template.test.js": "e9ab518b",
+		"src/runtime/utils/open-subscribe-notice.js": "c932568e",
+		"test/open-subscribe-notice-real.test.js": "c932568e"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -996,19 +998,31 @@
 			]
 		},
 		"src/runtime/error-registry.js": {
-			"rev": "4811c0d6",
+			"rev": "c932568e",
 			"ranges": [
+				[
+					72,
+					72,
+					72,
+					73
+				],
 				[
 					79,
 					79,
-					81,
-					82
+					82,
+					83
+				],
+				[
+					781,
+					781,
+					786,
+					803
 				],
 				[
 					1055,
 					1055,
-					1094,
-					1112
+					1113,
+					1131
 				]
 			]
 		},

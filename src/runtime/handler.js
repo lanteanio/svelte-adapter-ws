@@ -394,7 +394,7 @@ export async function start(host, port, opts = {}) {
 		// than a healthy one.
 		beforeReady: async () => {
 			tlsModule?.armTlsWatch();
-			if (realtime) await realtime.fireInitOnce(workerData?.app ?? null);
+			if (realtime) await realtime.fireInitOnce(workerData?.app ?? null, workerData?.openSubscribeNotice);
 		}
 	});
 }
