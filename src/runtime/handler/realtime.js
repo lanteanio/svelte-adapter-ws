@@ -75,7 +75,7 @@ import { createResourceGrowthAuditor, structuralResourceProbes } from '../leak-p
 import { waitingRoomRenderer } from '../waiting-room-renderer-bridge.js';
 import { parseCookies, createCookies } from '../cookies.js';
 import {
-	createLeaseState, leaseGrantFrame, leaseReportedSaturation,
+	leaseGrantFrame, leaseReportedSaturation,
 	controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT
 } from '../wire.js';
 import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, setIntervalTimer } from '../runtime.js';
@@ -103,7 +103,7 @@ import { normalizePressureThresholds, setOsPressureSources, startPressureSampler
 import { configureEgress } from './egress-budget.js';
 import { WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantSize } from '../wire.js';
 import { WIRE_REVISION, incompatibleHello } from '../utils/wire-revision.js';
-import { filterHelloCaps, allowHelloFrame } from '../utils/hello-caps.js';
+import { filterHelloCaps, allowHelloFrame, grantServerLease } from '../utils/hello-caps.js';
 import { clonePlatform } from '../utils/platform-clone.js';
 import { getWireCodec } from './codec-registry.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
@@ -2122,9 +2122,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 						heapRatio: counters.lastHeapUsedRatio,
 						subscriberRatio: wsConnections.size > 0 ? counters.totalSubscriptions / wsConnections.size : 0
 					});
-					const gate = createLeaseState({ requestCount: grantCount, ttlMs: DEFAULT_GRANT.ttlMs, now: monotonicNow });
-					gate.grant();
-					userData[WS_LEASE] = { gate, saturation: 0 };
+					userData[WS_LEASE] = grantServerLease(grantCount);
 					lease = { count: grantCount, ttlMs: DEFAULT_GRANT.ttlMs };
 				}
 				if (caps.has(HELLO_OK_CAP)) {
@@ -2179,13 +2177,13 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 			if (msg.type === 'request-n') {
 				const slot = userData[WS_LEASE];
 				if (slot) {
-					slot.saturation = leaseReportedSaturation(msg.queued);
+					slot.saturation = leaseReportedSaturation(msg.queued, slot.granted);
 					if (slot.saturation > counters.leaseSaturationPeak) counters.leaseSaturationPeak = slot.saturation;
 					const regrant = leaseGrantSize({
 						heapRatio: counters.lastHeapUsedRatio,
 						subscriberRatio: wsConnections.size > 0 ? counters.totalSubscriptions / wsConnections.size : 0
 					});
-					slot.gate.requestN(regrant, DEFAULT_GRANT.ttlMs);
+					grantServerLease(regrant, slot);
 					sendControl(facade, leaseGrantFrame(regrant, DEFAULT_GRANT.ttlMs));
 				}
 				return;

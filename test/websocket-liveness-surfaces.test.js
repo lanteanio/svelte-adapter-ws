@@ -55,6 +55,8 @@ describe.each([
 		};
 		try {
 			expect(JSON.parse((await welcome)[0].toString()).type).toBe('welcome');
+			const request = '{"type":"request-n","n":1,"queued":3}';
+			ws.send(request); // unnegotiated requests cannot create a lease
 			expect(JSON.parse(await exchange(PROBE))).toEqual({ received: PROBE });
 			const helloReplies = [];
 			let completeHello;
@@ -68,6 +70,9 @@ describe.each([
 			await hello;
 			ws.off('message', rememberReply);
 			expect(helloReplies).toEqual(['lease-ok', 'lease', 'ingress-ok', 'liveness']);
+			const grant = JSON.parse(await exchange(request));
+			expect(grant).toMatchObject({ type: 'lease', ttlMs: 10000 });
+			expect(grant.count).toBeGreaterThan(0);
 			expect(await exchange(PROBE)).toBe(PROBE);
 			expect(await exchange(APP_FRAME)).toBe(PROBE);
 			const other = '{"type":"application","value":1}';

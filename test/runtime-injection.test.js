@@ -1,10 +1,12 @@
+import { once } from 'node:events';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { createScheduler, createSeededRng } from '../src/runtime/sim-core.js';
 import { createChaosState, createTestServer } from '../src/testing.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
-import { WS_LEASE } from '../src/runtime/utils/ws-symbols.js';
+import { WS_CAPS, WS_LEASE } from '../src/runtime/utils/ws-symbols.js';
+import { createLeaseState } from '../src/runtime/wire.js';
 import { scheduleFrame, cancelFrame } from '../src/plugins/cursor/cursor-store.js';
 import * as client from '../src/client-runtime.js';
 import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
@@ -31,14 +33,60 @@ it('expires a negotiated lease on the injected monotonic clock', async () => {
 	onTestFinished(() => conn.close());
 	setRuntimeEnv({ clock: { monotonic: scheduler.now } });
 	onTestFinished(resetRuntimeEnv);
+	const user = server.wsConnections.values().next().value.getUserData();
+	expect(user[WS_LEASE]).toBeUndefined();
 	conn.send({ type: 'hello', caps: ['lease'] });
-	expect(await conn.waitFor(f => f?.type === 'lease-ok', 3000)).not.toBeNull();
-	const { gate } = server.wsConnections.values().next().value.getUserData()[WS_LEASE];
-	expect(gate.live()).toBe(true);
-	await scheduler.advanceTo(scheduler.now() + 9999);
-	expect(gate.tryAcquire()).toBe(true);
-	await scheduler.advanceTo(scheduler.now() + 1);
-	expect(gate.tryAcquire()).toBe(false);
+	const { parsed: first } = await conn.waitFor(f => f?.type === 'lease', 3000);
+	expect(first).toEqual({ type: 'lease', count: 256, ttlMs: 10000 });
+	const slot = user[WS_LEASE];
+	expect(slot).toEqual({ granted: 256, expiresAt: scheduler.now() + 10000, saturation: 0 });
+	const client = createLeaseState({ requestCount: first.count, ttlMs: first.ttlMs, now: scheduler.now });
+	client.grant();
+	await scheduler.advanceTo(slot.expiresAt - 1);
+	expect(client.tryAcquire()).toBe(true);
+	const deadline = slot.expiresAt;
+	const repeated = once(conn.ws, 'message');
+	conn.send({ type: 'hello', caps: ['lease', 'hello.ok:1'] });
+	const ack = JSON.parse((await repeated)[0]);
+	expect(ack.type).toBe('hello-ok');
+	expect(ack).not.toHaveProperty('lease');
+	expect(slot.expiresAt).toBe(deadline);
+	await scheduler.advanceTo(deadline);
+	expect(client.tryAcquire()).toBe(false);
+	expect(client.enqueue('delayed')).toBe(true);
+	const reply = once(conn.ws, 'message');
+	conn.send({ type: 'request-n', n: 1, queued: 1 });
+	const next = JSON.parse((await reply)[0]);
+	expect(next).toEqual({ type: 'lease', count: 256, ttlMs: 10000 });
+	expect(client.requestN(next.count, next.ttlMs)).toEqual(['delayed']);
+	expect(user[WS_LEASE]).toBe(slot);
+	expect(slot).toEqual({ granted: 256, expiresAt: deadline + 10000, saturation: 1 / 256 });
+});
+
+it('keeps mutable capability sets isolated across peers and repeated hello frames', async () => {
+	const server = await createTestServer({ handler: {} });
+	onTestFinished(() => server.close());
+	const hello = { type: 'hello', caps: ['batch', 'hello.ok:1', 'custom:1'] };
+	const peers = [];
+	for (let i = 0; i < 2; i++) {
+		const peer = await connectRealClient(server.wsUrl);
+		onTestFinished(() => peer.close());
+		peer.send(hello);
+		expect(await peer.waitFor(f => f?.type === 'hello-ok', 3000)).not.toBeNull();
+		peers.push(peer);
+	}
+	const [a, b] = [...server.wsConnections].map(ws => ws.getUserData());
+	const initial = a[WS_CAPS];
+	Set.prototype.delete.call(initial, 'batch');
+	initial.add('changed');
+	expect([...b[WS_CAPS]]).toEqual(hello.caps);
+	initial.delete('changed');
+	initial.add('batch');
+	const reply = once(peers[0].ws, 'message');
+	peers[0].send({ type: 'hello', caps: ['hello.ok:1'] });
+	expect(JSON.parse((await reply)[0]).type).toBe('hello-ok');
+	expect([...a[WS_CAPS]]).toEqual(['hello.ok:1']);
+	expect([...b[WS_CAPS]]).toEqual(hello.caps);
 });
 
 it('schedules and cancels virtual frames even when the browser provides native frames', async () => {

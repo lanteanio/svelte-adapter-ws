@@ -75,6 +75,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Connections that negotiate flow control retain a smaller lease record.
+  Built-in capability names are reused across sockets while each socket
+  keeps its own capability set.
 - Idle WebSockets, drain checks, cursor broadcasts, presence grace periods,
   throttles and debounces share timers. Server requests with timeouts of
   500 ms or more expire on the next 250 ms tick at or after their deadline.

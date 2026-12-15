@@ -1,4 +1,18 @@
 import { WS_HELLO_RATE } from './ws-symbols.js';
+import { monotonicNow } from '../runtime.js';
+import { DEFAULT_GRANT } from '../wire.js';
+
+/**
+ * The client alone consumes permits and queues work. The server remembers
+ * its last grant and the backlog reported on the next request.
+ * @param {number} granted
+ * @param {{ granted: number, expiresAt: number, saturation: number }} [slot]
+ */
+export function grantServerLease(granted, slot = { granted: 0, expiresAt: 0, saturation: 0 }) {
+	slot.granted = granted;
+	slot.expiresAt = monotonicNow() + DEFAULT_GRANT.ttlMs;
+	return slot;
+}
 
 /**
  * Built-in runtime and shipped-plugin capability tokens.
@@ -33,6 +47,10 @@ export const KNOWN_CAPABILITIES = new Set([
 	'wire.ingress:1',
 	'wire.noseq:1'
 ]);
+
+// Share only the built-in strings. Each socket still owns its mutable Set
+// and no peer-supplied capability can grow this table.
+const builtinTokens = new Map(Array.from(KNOWN_CAPABILITIES, cap => [cap, cap]));
 
 /** Max total capability tokens accepted per socket. */
 export const MAX_HELLO_CAPS = 64;
@@ -90,7 +108,7 @@ export function filterHelloCaps(rawCaps, capCounts, isRegisteredCodec, prevCaps)
 		const raw = rawCaps[i];
 		if (typeof raw !== 'string') continue;
 		if (KNOWN_CAPABILITIES.has(raw) || (hasReg && isRegisteredCodec(raw))) {
-			if (caps.size < MAX_HELLO_CAPS) caps.add(raw);
+			if (caps.size < MAX_HELLO_CAPS) caps.add(builtinTokens.get(raw) ?? raw);
 		} else if (unknownCandidates.size < MAX_UNKNOWN_CAPS_PER_SOCKET && isValidUnknownCap(raw)) {
 			unknownCandidates.add(raw);
 		}
