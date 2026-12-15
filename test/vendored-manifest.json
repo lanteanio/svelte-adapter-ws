@@ -2243,7 +2243,7 @@
 			},
 			{
 				"lead": "\t\tconst length = v.length;\n\t\treserveChildren(w, length, depth);",
-				"ours": "\t\tconst length = capture?.replay ? stateField(v, 'length', capture) : v.length;\n\t\treserveChildren(w, length, depth);"
+				"ours": "\t\tconst length = capture && !capture.lenient ? stateField(v, 'length', capture) : v.length;\n\t\treserveChildren(w, length, depth);"
 			}
 		]
 	},

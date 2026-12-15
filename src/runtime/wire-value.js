@@ -428,7 +428,7 @@ function writeNode(w, v, depth, policy, capture, fields) {
 		return;
 	}
 	if (Array.isArray(v)) {
-		const length = capture?.replay ? stateField(v, 'length', capture) : v.length;
+		const length = capture && !capture.lenient ? stateField(v, 'length', capture) : v.length;
 		reserveChildren(w, length, depth);
 		if (length <= INLINE_ARR_MAX) {
 			w.u8(INLINE_ARR_BASE | length);

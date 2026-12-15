@@ -53,18 +53,22 @@ it.each(['object', 'array'])('keeps each %s occurrence when a later ACK field ne
 	expect(ack(3, { a: make(1), b: make(3) })).toEqual({ a: make(1), b: make(3) });
 });
 
-it.each([false, true])('uses the original array length when an ACK getter resizes it, JSON fallback %s', json => {
-	for (const length of [1, 3]) {
+it.each(['first', 'seeded', 'changed', 'array'])('preserves the original array length when a getter resizes it during ACK encoding (%s)', mode => {
+	for (const length of [1, 3]) for (const json of [false, true]) {
 		const ack = acknowledgements();
-		ack(1, { info: [1, 2] });
+		if (mode === 'seeded') ack(1, { info: [1, 2] });
+		if (mode === 'changed') ack(1, { nested: { x: 1, info: [1, 2] } });
 		const info = [1, 2];
 		let reads = 0;
 		Object.defineProperty(info, 0, {
 			get() { info.length = length; return ++reads; }
 		});
-		const state = ack(2, json ? { info, date: new Date(0) } : { info });
-		expect(state.info).toEqual(length === 1 ? [1, null] : [1, 2]);
-		if (json) expect(state.date).toBe('1970-01-01T00:00:00.000Z');
+		const date = json ? new Date(0) : undefined;
+		const state = ack(2, mode === 'array' ? [info, date]
+			: mode === 'changed' ? { nested: { x: 2, info }, date } : { info, date });
+		const result = mode === 'array' ? state[0] : mode === 'changed' ? state.nested.info : state.info;
+		expect(result).toStrictEqual(length === 1 ? [1, null] : [1, 2]);
+		if (json) expect(mode === 'array' ? state[1] : state.date).toBe('1970-01-01T00:00:00.000Z');
 		expect(reads).toBe(1);
 		expect(ack(3, { info: [1, 3] })).toEqual({ info: [1, 3] });
 	}
