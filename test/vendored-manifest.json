@@ -236,7 +236,37 @@
 		"file": "src/plugins/cursor/client.js"
 	},
 	{
-		"file": "src/plugins/cursor/codec.js"
+		"file": "src/plugins/cursor/codec.js",
+		"adaptations": [
+			{
+				"lead": "y = readStreamValue(br, s.y);\n\t\t\t} else",
+				"ours": "y = readStreamValue(br, s.y);\n\t\t\t\tif (!br.done) return null;\n\t\t\t} else"
+			},
+			{
+				"lead": "\t\t\t\ty = r.f32();\n\t\t\t}",
+				"ours": "\t\t\t\ty = r.f32();\n\t\t\t\tif (!Number.isFinite(x) || !Number.isFinite(y) || !r.done) return null;\n\t\t\t}"
+			},
+			{
+				"lead": "\t\t\t\tconst out = { event: 'bulk', data: arr };",
+				"ours": "\t\t\t\tif (!br.done) return null;\n\t\t\t\tconst out = { event: 'bulk', data: arr };"
+			},
+			{
+				"lead": "\t\t\t\tarr.push({ key, data: { x, y } });\n\t\t\t}",
+				"ours": "\t\t\t\tif (!Number.isFinite(x) || !Number.isFinite(y)) return null;\n\t\t\t\tarr.push({ key, data: { x, y } });\n\t\t\t}\n\t\t\tif (!r.done) return null;"
+			},
+			{
+				"lead": "if (key === null) return null;\n\t\t\treturn { event: 'remove'",
+				"ours": "if (key === null || !r.done) return null;\n\t\t\treturn { event: 'remove'"
+			},
+			{
+				"lead": "\n\t\t\tconst user = JSON.parse(r.str());",
+				"ours": "\n\t\t\tconst raw = r.str();\n\t\t\tif (!r.done) return null;\n\t\t\tconst user = JSON.parse(raw);"
+			},
+			{
+				"lead": "\n\t\t\treturn { event: 'catalog', data: arr };",
+				"ours": "\n\t\t\tif (!r.done) return null;\n\t\t\treturn { event: 'catalog', data: arr };"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/cursor/cursor-worker.js",
@@ -561,7 +591,25 @@
 		"file": "src/plugins/smooth/clock.js"
 	},
 	{
-		"file": "src/plugins/smooth/codec.js"
+		"file": "src/plugins/smooth/codec.js",
+		"adaptations": [
+			{
+				"lead": "/**\n * True when a `BitReader` has consumed the entire buffer with zero trailing\n * bytes and zero non-zero padding bits in the final partial byte.\n * @param {import('../../runtime/wire-bits.js').BitReader} br\n */\nfunction isBitReaderExactEnd(br) {\n\tif (br._byte + (br._bit > 0 ? 1 : 0) !== br._buf.length) return false;\n\tif (br._bit > 0 && (br._buf[br._byte] & ((1 << (8 - br._bit)) - 1)) !== 0) return false;\n\treturn true;\n}\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "if (!isBitReaderExactEnd(br)) return false;",
+				"ours": "if (!br.done) return false;"
+			},
+			{
+				"lead": "if (anyBits && !isBitReaderExactEnd(br))",
+				"ours": "if (anyBits && !br.done)"
+			},
+			{
+				"lead": "if (br ? !isBitReaderExactEnd(br) : !r.done)",
+				"ours": "if (br ? !br.done : !r.done)"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/smooth/interpolate.js"
@@ -1629,7 +1677,13 @@
 		"file": "src/runtime/waiting-room-renderer-bridge.js"
 	},
 	{
-		"file": "src/runtime/wire-bits.js"
+		"file": "src/runtime/wire-bits.js",
+		"adaptations": [
+			{
+				"lead": "\t/** @returns {number} 0 or 1 */\n\treadBit() {",
+				"ours": "\t/** Only zero padding may remain in the final, partially read byte. */\n\tget done() {\n\t\tif (this._bit === 0) return this._byte === this._buf.length;\n\t\treturn this._byte + 1 === this._buf.length && (this._buf[this._byte] & ((1 << (8 - this._bit)) - 1)) === 0;\n\t}\n\n\t/** @returns {number} 0 or 1 */\n\treadBit() {"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/wire-stream.js",

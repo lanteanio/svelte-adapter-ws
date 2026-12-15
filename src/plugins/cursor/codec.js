@@ -649,9 +649,11 @@ function readCursorFrame(r, frame, stamped, streamed) {
 				const br = new BitReader(r.rest());
 				x = readStreamValue(br, s.x);
 				y = readStreamValue(br, s.y);
+				if (!br.done) return null;
 			} else {
 				x = r.f32();
 				y = r.f32();
+				if (!Number.isFinite(x) || !Number.isFinite(y) || !r.done) return null;
 			}
 			const out = { event: 'update', data: { key, data: { x, y } } };
 			if (t !== undefined) out.t = t;
@@ -678,6 +680,7 @@ function readCursorFrame(r, frame, stamped, streamed) {
 					const y = readStreamValue(br, s.y);
 					arr[i].data = { x, y };
 				}
+				if (!br.done) return null;
 				const out = { event: 'bulk', data: arr };
 				if (t !== undefined) out.t = t;
 				return out;
@@ -687,21 +690,25 @@ function readCursorFrame(r, frame, stamped, streamed) {
 				if (key === null) return null;
 				const x = r.f32();
 				const y = r.f32();
+				if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
 				arr.push({ key, data: { x, y } });
 			}
+			if (!r.done) return null;
 			const out = { event: 'bulk', data: arr };
 			if (t !== undefined) out.t = t;
 			return out;
 		}
 		case OP_REMOVE: {
 			const key = readKeyRef(r, frame);
-			if (key === null) return null;
+			if (key === null || !r.done) return null;
 			return { event: 'remove', data: { key } };
 		}
 		case OP_JOIN: {
 			const key = readKeyRef(r, frame);
 			if (key === null) return null;
-			const user = JSON.parse(r.str());
+			const raw = r.str();
+			if (!r.done) return null;
+			const user = JSON.parse(raw);
 			return { event: 'join', data: { key, user } };
 		}
 		case OP_CATALOG: {
@@ -716,6 +723,7 @@ function readCursorFrame(r, frame, stamped, streamed) {
 				const user = JSON.parse(r.str());
 				arr.push({ key, user });
 			}
+			if (!r.done) return null;
 			return { event: 'catalog', data: arr };
 		}
 		default:

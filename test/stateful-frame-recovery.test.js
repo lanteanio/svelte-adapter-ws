@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import {
+	CURSOR_SCHEMA_VERSION_DICT, CURSOR_SCHEMA_VERSION_TIME, CURSOR_SCHEMA_VERSION_STREAM,
+	CursorDecodeDict, CursorStreamEncodeDict, encodeCursor, decodeCursor
+} from '../src/plugins/cursor/codec.js';
+import { ByteWriter } from '../src/runtime/wire.js';
 import { BitReader, BitWriter } from '../src/runtime/wire-bits.js';
 import { createStreamSlot, readStreamValue, writeStreamValue } from '../src/runtime/wire-stream.js';
 
@@ -36,5 +41,71 @@ describe('v1 temporal samples', () => {
 		const next = new BitWriter();
 		writeStreamValue(next, enc, 2.5);
 		expect(readStreamValue(new BitReader(next.finish()), slot)).toBe(2.5);
+	});
+});
+
+function withExtraByte(frame) {
+	const extra = new Uint8Array(frame.length + 1);
+	extra.set(frame);
+	return extra;
+}
+
+describe('cursor frame completion', () => {
+	it.each([
+		['update', { key: 'a', data: { x: 1, y: 2 } }],
+		['bulk', [{ key: 'a', data: { x: 1, y: 2 } }]],
+		['join', { key: 'a', user: { name: 'A' } }],
+		['catalog', [{ key: 'a', user: { name: 'A' } }]],
+		['remove', { key: 'a' }]
+	])('requires the exact end of a raw %s', (event, data) => {
+		const frame = encodeCursor(event, data);
+		expect(decodeCursor(withExtraByte(frame))).toBeNull();
+		expect(decodeCursor(frame)).toEqual({ event, data });
+	});
+
+	it.each([NaN, Infinity, -Infinity])('discards %s before committing stamped or bulk keys', bad => {
+		const dict = new CursorDecodeDict();
+		for (const bulk of [false, true]) {
+			const w = new ByteWriter();
+			w.u8(bulk ? 2 : 1);
+			w.varint(bulk ? 1 : 100);
+			w.varint(0);
+			w.varint(0);
+			w.str('a');
+			w.f32(bulk ? 1 : bad);
+			w.f32(bulk ? bad : 1);
+			expect(decodeCursor(w.take(), dict, bulk ? CURSOR_SCHEMA_VERSION_DICT : CURSOR_SCHEMA_VERSION_TIME)).toBeNull();
+			expect(dict.byId.size).toBe(0);
+			expect(dict.lastT).toBe(-1);
+		}
+	});
+
+	it('preserves stream positions, keys and time until the last byte and padding are checked', () => {
+		let t = 1000;
+		const enc = new CursorStreamEncodeDict(() => (t += 16));
+		const dec = new CursorDecodeDict();
+		const read = bytes => decodeCursor(bytes, dec, CURSOR_SCHEMA_VERSION_STREAM);
+		for (let i = 0; i < 3; i++) {
+			const data = { key: 's1', data: { x: 10 + i, y: 20 + i } };
+			const frame = encodeCursor('update', data, enc);
+			if (i === 0) {
+				expect(read(withExtraByte(frame))).toBeNull();
+				expect(dec.byId.size).toBe(0);
+				expect(dec.slots.size).toBe(0);
+				expect(dec.lastT).toBe(-1);
+			}
+			if (i === 2) {
+				const dirty = frame.slice();
+				dirty[dirty.length - 1] |= 1;
+				expect(read(dirty)).toBeNull();
+				expect(dec.slots.get('s1').x.prev).toBe(11);
+				expect(dec.lastT).toBe(t - 16);
+			}
+			expect(read(frame)).toEqual({ event: 'update', data, t });
+		}
+		const empty = encodeCursor('bulk', [], enc);
+		expect(read(withExtraByte(empty))).toBeNull();
+		expect(dec.lastT).toBe(t - 16);
+		expect(read(empty)).toEqual({ event: 'bulk', data: [], t });
 	});
 });

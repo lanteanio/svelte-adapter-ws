@@ -1771,17 +1771,6 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 }
 
 /**
- * True when a `BitReader` has consumed the entire buffer with zero trailing
- * bytes and zero non-zero padding bits in the final partial byte.
- * @param {import('../../runtime/wire-bits.js').BitReader} br
- */
-function isBitReaderExactEnd(br) {
-	if (br._byte + (br._bit > 0 ? 1 : 0) !== br._buf.length) return false;
-	if (br._bit > 0 && (br._buf[br._byte] & ((1 << (8 - br._bit)) - 1)) !== 0) return false;
-	return true;
-}
-
-/**
  * Read one field-delta head (numeric field names, literal field/value pairs,
  * removed field names) off the byte-aligned section. Returns null on a keyref
  * desync. Shared by the single delta frame and the batch entries; the numeric
@@ -2136,7 +2125,7 @@ function readStreams(br, rows) {
 				setDecodedField(data, f, readSmoothValue(br, stream));
 			}
 		}
-		if (!isBitReaderExactEnd(br)) return false;
+		if (!br.done) return false;
 		used = 0;
 		return true;
 	} finally {
@@ -2326,7 +2315,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 					}
 					updates.push({ key, data });
 				}
-				if (anyBits && !isBitReaderExactEnd(br)) return null;
+				if (anyBits && !br.done) return null;
 
 				dict.lastT = t;
 				commitStagedKeys(dict, stagedKeys);
@@ -2398,7 +2387,7 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 						if (head === null) return null;
 						const br = head.numFields.length > 0 ? new BitReader(r._buf, r.pos) : null;
 						state = applyDeltaEntry(staged, '', head, br);
-						if (br ? !isBitReaderExactEnd(br) : !r.done) return null;
+						if (br ? !br.done : !r.done) return null;
 						commitStagedKeys(dict.fields, stagedFields);
 						commitStage(staged);
 					}
