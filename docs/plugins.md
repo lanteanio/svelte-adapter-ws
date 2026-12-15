@@ -349,7 +349,10 @@ client ingress.
 A shared topic keeps the capability it announced to subscribers. Publishing
 with a different shared capability sends JSON to everyone on that topic.
 When only binary readers subscribe, the first shared publish can skip JSON
-as soon as their topic ID announcements succeed.
+as soon as their topic ID announcements succeed. With `excludeWs`, the
+server checks the remaining subscribers for each update. A JSON reader
+on another topic or the excluded socket alone does not require a JSON
+copy of the update.
 
 Use JSON-compatible data even for binary codecs. A stateless publish can
 skip JSON when all readers accept binary, but the same value may need JSON

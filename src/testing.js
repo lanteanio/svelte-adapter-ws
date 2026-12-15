@@ -878,6 +878,7 @@ function createNodeApp(host, http) {
 			}
 			return reached;
 		},
+		subscribersOf(topic) { return topicSockets.get(topic); },
 		numSubscribers(topic) {
 			const set = topicSockets.get(topic);
 			if (!set) return 0;
@@ -1968,6 +1969,13 @@ export async function createTestServer(input = {}) {
 	const relayEncoding = createRelayWireEncoding(wsConnections, wireStatePoisonedT);
 	const jsonSubscribersT = (topic) => app.numSubscribers(topic + '\0json');
 	const emptyTopicT = (topic) => app.numSubscribers(topic) === 0;
+	const wireReaders = {
+		empty: emptyTopicT, prepare: prepareSharedTopicT, json: jsonSubscribersT,
+		connections: wsConnections, counts: capCountsT, poisoned: hasPoisonedWireCapT,
+		subscribers: topic => app.subscribersOf?.(topic) ?? wsConnections,
+		isPoisoned: wireStatePoisonedT,
+		socket: ws => !ws._raw || ws._raw.readyState === NODE_WS_OPEN ? ws : null
+	};
 	const reportSharedTopicsFullT = createSharedTopicsFullReporter({ monotonicNow });
 	// Per-server wire-id table (NOT the module singleton), so two test servers in one
 	// process never co-mingle shared ids or refcounts. Production uses one table per
@@ -2738,7 +2746,7 @@ export async function createTestServer(input = {}) {
 				const lazy = prepared ? capturedBody === null
 					: capturedBody == null && !relayed && resumeBuffersT.size === 0 && capable &&
 						(wire.state ? isRelay && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size
-							: binaryOnly(wire, payload, excludeWs !== null, topic, prepareSharedTopicT, emptyTopicT, jsonSubscribersT, wsConnections, capCountsT, hasPoisonedWireCapT));
+							: binaryOnly(wire, payload, excludeWs, topic, wireReaders));
 				const body = lazy ? null : capturedBody ?? (prefix + envelopeData(data));
 				const requestedEpoch = resolvePublishEpoch(options?.epoch);
 				// The coercion stays on the READ side, as production: it decides the
@@ -3091,8 +3099,7 @@ export async function createTestServer(input = {}) {
 						const version = codecVersion(wire);
 						const encoded = wire != null && isWireVersion(version) && (capCountsT.has(wire.capability) || excluded != null);
 						const payload = encoded ? encodeStatelessWirePayload(wire, event, statelessDatas[i]) : undefined;
-						const skip = canSkip && encoded && binaryOnly(wire, payload, Boolean(excluded),
-							topic, prepareSharedTopicT, emptyTopicT, jsonSubscribersT, wsConnections, capCountsT, hasPoisonedWireCapT, mayPromote);
+						const skip = canSkip && encoded && binaryOnly(wire, payload, excluded, topic, wireReaders, mayPromote);
 						prepared[i] = {
 							body: skip ? null : bodies ? bodies[i] : prefix + envelopeData(statelessDatas[i]),
 							encoded, version,

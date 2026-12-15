@@ -83,6 +83,12 @@ const RELAY_RECEIVE = Symbol('adapter-ws.relay-receive');
 const relayEncoding = createRelayWireEncoding(wsConnections, wireStatePoisoned);
 const jsonSubscribers = (topic) => numSubscribers(topic + '\0json');
 const emptyTopic = (topic) => subscribersOf(topic) === null;
+const wireReaders = {
+	empty: emptyTopic, prepare: prepareSharedTopic, json: jsonSubscribers,
+	connections: wsConnections, counts: capCounts, poisoned: hasPoisonedWireCap,
+	subscribers: subscribersOf, isPoisoned: wireStatePoisoned,
+	socket: raw => raw.readyState === OPEN ? wsWrappers.get(raw) : null
+};
 const sharedSubscribers = { numSubscribers };
 
 function promoteSharedTopic(topic, capability) {
@@ -739,7 +745,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	const lazy = prepared ? capturedBody === null
 		: capturedBody == null && !relayed && resumeBuffers.size === 0 && capable &&
 			(wire.state ? isRelay && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size
-				: binaryOnly(wire, payload, excludeWs !== null, topic, prepareSharedTopic, emptyTopic, jsonSubscribers, wsConnections, capCounts, hasPoisonedWireCap));
+				: binaryOnly(wire, payload, excludeWs, topic, wireReaders));
 	const body = lazy ? null : capturedBody ?? (prefix + envelopeData(data));
 	const requestedEpoch = resolvePublishEpoch(options?.epoch);
 	// A relayed frame carries the origin worker's stamp verbatim: the
@@ -2022,8 +2028,7 @@ export const platform = {
 					const version = codecVersion(wire);
 					const encoded = wire != null && isWireVersion(version) && (capCounts.has(wire.capability) || excluded != null);
 					const payload = encoded ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
-					const skip = canSkip && encoded && binaryOnly(wire, payload, Boolean(excluded),
-						topic, prepareSharedTopic, emptyTopic, jsonSubscribers, wsConnections, capCounts, hasPoisonedWireCap, mayPromote);
+					const skip = canSkip && encoded && binaryOnly(wire, payload, excluded, topic, wireReaders, mayPromote);
 					prepared[i] = {
 						body: skip ? null : bodies ? bodies[i] : prefix + envelopeData(datas[i]),
 						encoded, version,

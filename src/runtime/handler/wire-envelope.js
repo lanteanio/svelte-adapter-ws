@@ -1,19 +1,36 @@
+import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils/ws-symbols.js';
 import { completeSerializedEnvelope, envelopeData } from '../utils/epoch.js';
 import { WIRE_NO_SEQ_CAP, WIRE_FLAG_NO_SEQ, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 
 // The caller has validated the prefix, admission and sequence authority.
 // A null body is a decision, not an invitation to serialize after stamping.
-export function binaryOnly(wire, payload, excluding, topic, prepare, empty, jsonReaders, connections, counts, poisoned, mayPromote = true) {
-	if (payload == null || !counts.has(wire.capability)) return false;
-	if (empty(topic)) return true;
+export function binaryOnly(wire, payload, excludeWs, topic, readers, mayPromote = true) {
+	if (payload == null) return false;
+	const capability = wire.capability;
+	if (!readers.counts.has(capability)) return false;
+	if (readers.empty(topic)) return true;
+	let noJson = false;
 	if (wire.shared) {
-		// A promoted topic knows its JSON readers, also when the publish walks
-		// its connections to leave one out. Connections elsewhere do not matter.
-		const matches = prepare(topic, wire.capability, mayPromote && !excluding)?.capability === wire.capability;
-		if (matches) return jsonReaders(topic) === 0 && (!excluding || !poisoned(wire.capability));
-		if (!excluding) return false;
+		const entry = readers.prepare(topic, capability, mayPromote && !excludeWs);
+		noJson = entry?.capability === capability && readers.json(topic) === 0;
+		if (!excludeWs) return noJson;
 	}
-	return connections.size > 0 && !poisoned(wire.capability) && counts.count(wire.capability) >= connections.size;
+	if (!readers.poisoned(capability) && (noJson || readers.counts.count(capability) >= readers.connections.size)) return true;
+
+	// An exclusion bypasses shared fan-out and can remove the only JSON
+	// reader. Check the same recipients as the stateless delivery walk.
+	const subscribers = readers.subscribers(topic);
+	if (!subscribers) return true;
+	for (const peer of subscribers) {
+		if (peer === excludeWs) continue;
+		const ws = readers.socket(peer);
+		if (!ws || ws === excludeWs) continue;
+		let ud;
+		try { ud = ws.getUserData(); } catch { continue; }
+		if (!ud[WS_SUBSCRIPTIONS]?.has(topic)) continue;
+		if (!ud[WS_CAPS]?.has(capability) || readers.isPoisoned(ud, capability)) return false;
+	}
+	return true;
 }
 
 // A failed announcement or reentrant membership change can make a JSON

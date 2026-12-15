@@ -4,6 +4,8 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { startWireSurface, inRelayingWorker } from './helpers/wire-lanes.js';
+import { createCellWireCodec, CELL_CAPABILITY, decodeCell } from '../src/plugins/smooth/cell-codec.js';
+import { parseBinaryFrame } from '../src/runtime/wire.js';
 
 const capability = 'json.form:1';
 const encode = () => Uint8Array.of(7);
@@ -50,6 +52,31 @@ for (const surface of ['production', 'createTestServer']) {
 				reader.close();
 				await expect.poll(() => server.sockets().length).toBe(live - 1);
 				expect(count(topic, wire, batch)).toBe(0);
+			});
+
+			it('serializes only cell state when the first publish excludes the sender', async () => {
+				const topic = topicName();
+				const sender = await server.connect([topic], [CELL_CAPABILITY]);
+				const receiver = await server.connect([topic], [CELL_CAPABILITY]);
+				await server.connect(['elsewhere']);
+				const codec = createCellWireCodec();
+				const options = { excludeWs: sender.socket };
+				let outer = 0;
+				let inner = 0;
+				const state = { x: 7, y: 8, hp: 90 };
+				const data = { key: 'p', t: 12, data: { toJSON() { inner++; return state; } } };
+				Object.defineProperty(data, 'toJSON', { value() { outer++; return data; } });
+
+				if (batch) server.platform.publishWireBatch(topic, 'update', [{ data }, { data }], codec, options);
+				else server.platform.publishWire(topic, 'update', data, codec, options);
+				const entries = batch ? 2 : 1;
+				await expect.poll(() => receiver.binary.length).toBe(entries);
+				const frame = parseBinaryFrame(receiver.binary.at(-1));
+				expect(decodeCell(frame.payload, frame.schemaVersion)).toMatchObject({ event: 'update', data: { key: 'p', data: state } });
+				server.platform.send(sender.socket, 'control', 'barrier', null);
+				expect(await sender.waitFor(f => f?.event === 'barrier', 2000)).not.toBeNull();
+				expect(sender.binary).toHaveLength(0);
+				expect({ inner, outer }).toEqual({ inner: entries, outer: 0 });
 			});
 
 			it('is not built when a shared publish excludes its sender and every reader is binary', async () => {
@@ -99,6 +126,7 @@ for (const surface of ['production', 'createTestServer']) {
 				const topic = topicName();
 				await server.connect([topic], [capability]);
 				await server.connect([topic], [capability]);
+				await server.connect(['elsewhere']);
 				expect(count(topic, stateless, batch)).toBe(0);
 				await server.connect([topic]);
 				expect(count(topic, stateless, batch)).toBe(1);
@@ -127,6 +155,32 @@ for (const surface of ['production', 'createTestServer']) {
 				const frame = await json.waitFor((f) => f?.event === 'e', 2000);
 				expect(frame.parsed.seq).toBe(batch ? 3 : 2);
 			});
+		});
+
+		it('preflights only entries that reach the JSON reader, including per-entry overrides', async () => {
+			const topic = topicName();
+			const bin = await server.connect([topic], [capability]);
+			const json = await server.connect([topic]);
+			const options = { excludeWs: json.socket };
+			const calls = [];
+			const value = key => ({ toJSON() { calls.push(key); return key; } });
+			const send = data => server.platform.publishWireBatch(topic, 'e', [
+				{ data: value('binary') },
+				{ data, excludeWs: bin.socket }
+			], shared, options);
+
+			expect(() => send(1n)).toThrow(TypeError);
+			send(value('json'));
+			expect(await json.waitFor(f => f?.event === 'e', 2000)).toMatchObject({ parsed: { seq: 2, data: 'json' } });
+			await expect.poll(() => bin.binary.length).toBe(1);
+			expect(parseBinaryFrame(bin.binary[0]).seq).toBe(1);
+
+			// A shared publish creates the two cohorts. Excluding their only JSON
+			// reader still leaves a binary-only walk.
+			server.platform.publishWire(topic, 'e', value('both'), shared);
+			server.platform.publishWire(topic, 'e', value('only-bin'), shared, options);
+			await expect.poll(() => bin.binary.length).toBe(3);
+			expect(calls).toEqual(['json', 'both']);
 		});
 
 		it.runIf(surface === 'production')('is built once for a client that is resuming', async () => {
