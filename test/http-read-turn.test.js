@@ -62,7 +62,13 @@ describe.each([false, true])('HTTP read response ordering with TLS=%s', secure =
   expect(closed).toBe(true);
  });
  it('flushes a fully answered read before a later read is refused', async () => {
-  const { raw, closed } = await rawConversation(runtime.port, [[0, request('/sync') + request('/sync')], [40, request('/bad', '1.0')]], { secure, wait: 1000 });
+  // Two elapsed timers can put all three requests into one read. Wait
+  // for both response bodies so the refusal really is in a later read.
+  const { raw, closed, error } = await rawConversation(runtime.port, [[0, request('/sync') + request('/sync')]], {
+   secure, wait: 1000,
+   afterReply: data => data.split('\r\nsync').length === 3 ? request('/bad', '1.0') : undefined
+  });
+  expect(error).toBeUndefined();
   expect(raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 200', 'HTTP/1.1 200', 'HTTP/1.1 400']);
   expect(closed).toBe(true);
  });
