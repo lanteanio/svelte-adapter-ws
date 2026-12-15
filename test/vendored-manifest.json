@@ -2349,7 +2349,7 @@
 			},
 			{
 				"lead": "\treturn {\n\t\tname: 'svelte-adapter-ws',",
-				"ours": "\t// A factory that throws during validation never receives closeBundle.\n\tconst releaseWarning = warnUnknownPluginOptions(options);\n\treturn {\n\t\tname: 'svelte-adapter-ws',\n\t\tcloseBundle() {\n\t\t\treleaseWarning?.();\n\t\t},"
+				"ours": "\t// A factory that throws during validation never receives closeBundle.\n\tconst releaseWarning = warnUnknownPluginOptions(options);\n\treturn {\n\t\tname: 'svelte-adapter-ws',\n\t\t// Kit starts more config workers after each environment closes.\n\t\t// A shared build owns the warning until the whole app is built.\n\t\tcloseBundle(error) {\n\t\t\tconst config = this.environment?.config;\n\t\t\tif (error || config?.command !== 'build' || !config.builder?.sharedConfigBuild) releaseWarning?.();\n\t\t},\n\t\tbuildApp: {\n\t\t\torder: 'post',\n\t\t\thandler() { releaseWarning?.(); }\n\t\t},"
 			},
 			{
 				"lead": "import { isSet } from 'node:util/types';",
@@ -6192,6 +6192,18 @@
 	{
 		"file": "test/fixtures/kit3/packed-modules.mjs",
 		"adaptations": [
+			{
+				"lead": "plugin ? ', uws()' : ''",
+				"ours": "plugin ? ', uws({ timeotMs: \"private-option-value\" })' : ''"
+			},
+			{
+				"lead": "\t\tassert.equal(result.status, 0, output);",
+				"ours": "\t\tassert.equal(result.status, 0, output);\n\t\tassert.equal(output.match(/unknown uws\\(\\) plugin option/g)?.length, 1, output);\n\t\tassert.doesNotMatch(output, /timeotMs|private-option-value/);"
+			},
+			{
+				"lead": "Add uws\\(\\) from",
+				"ours": "Add ws\\(\\) from"
+			},
 			{
 				"lead": "\t// HTML parser private to it, as it is on a non-hoisted install.",
 				"ours": "\t// HTML parser and transport private to it, as it is on a non-hoisted install."

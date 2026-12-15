@@ -2648,8 +2648,15 @@ export default function uws(options = {}) {
 	const releaseWarning = warnUnknownPluginOptions(options);
 	return {
 		name: 'svelte-adapter-ws',
-		closeBundle() {
-			releaseWarning?.();
+		// Kit starts more config workers after each environment closes.
+		// A shared build owns the warning until the whole app is built.
+		closeBundle(error) {
+			const config = this.environment?.config;
+			if (error || config?.command !== 'build' || !config.builder?.sharedConfigBuild) releaseWarning?.();
+		},
+		buildApp: {
+			order: 'post',
+			handler() { releaseWarning?.(); }
 		},
 		config() {
 			return {
