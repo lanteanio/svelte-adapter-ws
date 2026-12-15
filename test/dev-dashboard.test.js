@@ -168,6 +168,7 @@ describe('the dev dashboard endpoint against the real plugin', () => {
 		expect(typeof snapshot.versions.adapter).toBe('string');
 		expect(snapshot.introspect.connections).toBe(0);
 		expect(res.body).toContain('"live":true');
+		expect(res.body).toContain('<title>ws dev dashboard</title>');
 	});
 
 	it('refuses a forged Host, a foreign Origin, and a non-loopback story, draining the body first', async () => {
@@ -202,6 +203,7 @@ describe('the dev dashboard endpoint against the real plugin', () => {
 		const { snapshot } = embeddedSnapshot(res.body);
 		expect(snapshot.seq).toBeGreaterThanOrEqual(1);
 		expect(res.body).toContain('"live":false');
+		expect(res.body).toContain('<title>ws diagnostic report</title>');
 		// Self-contained: no external stylesheet, script src, or image URL.
 		expect(res.body).not.toMatch(/<link|src=/);
 	});

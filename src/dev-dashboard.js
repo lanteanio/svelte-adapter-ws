@@ -308,7 +308,7 @@ export function renderAppShell(snapshot, options) {
 	return '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
 		+ '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
 		+ '<meta name="color-scheme" content="light dark">\n'
-		+ '<title>' + (live ? 'uws dev dashboard' : 'uws diagnostic report') + '</title>\n'
+		+ '<title>' + (live ? 'ws dev dashboard' : 'ws diagnostic report') + '</title>\n'
 		+ '<style>' + SHELL_CSS + '</style>\n'
 		+ '</head>\n<body>\n'
 		+ '<script type="application/json" id="uws-dash-snapshot">'
@@ -425,7 +425,7 @@ const SHELL_JS = String.raw`(function () {
 	function mountShell() {
 		var head = el('header');
 		var left = el('div');
-		left.appendChild(el('h1', null, config.live ? 'uws dev dashboard' : 'uws diagnostic report'));
+		left.appendChild(el('h1', null, document.title));
 		var versionsEl = el('div', 'meta');
 		left.appendChild(versionsEl);
 		head.appendChild(left);

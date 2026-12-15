@@ -85,6 +85,14 @@
 		"file": "src/dev-dashboard.js",
 		"adaptations": [
 			{
+				"lead": "(live ? 'uws dev dashboard' : 'uws diagnostic report')",
+				"ours": "(live ? 'ws dev dashboard' : 'ws diagnostic report')"
+			},
+			{
+				"lead": "el('h1', null, config.live ? 'uws dev dashboard' : 'uws diagnostic report')",
+				"ours": "el('h1', null, document.title)"
+			},
+			{
 				"lead": "Symbol.for('svelte-adapter-ws.dashboard-contributors')",
 				"ours": "Symbol.for('svelte-adapter-uws.dashboard-contributors')"
 			}
@@ -3327,7 +3335,17 @@
 		"file": "test/dev-batch-options.test.js"
 	},
 	{
-		"file": "test/dev-dashboard.test.js"
+		"file": "test/dev-dashboard.test.js",
+		"adaptations": [
+			{
+				"lead": "expect(res.body).toContain('\"live\":true');",
+				"ours": "expect(res.body).toContain('\"live\":true');\n\t\texpect(res.body).toContain('<title>ws dev dashboard</title>');"
+			},
+			{
+				"lead": "expect(res.body).toContain('\"live\":false');",
+				"ours": "expect(res.body).toContain('\"live\":false');\n\t\texpect(res.body).toContain('<title>ws diagnostic report</title>');"
+			}
+		]
 	},
 	{
 		"file": "test/diagnostic-format.test.js",
