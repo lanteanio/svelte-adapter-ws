@@ -113,9 +113,15 @@ binary traffic. See the [payload examples](./test-vectors/smooth-state.json).
 
 ### Check environment values
 
-Replace `true` and `false` with `1` and `0` for `PROXY_PROTOCOL`, `WS_DEBUG`,
-`SSL_WATCH` and `RESTART_ON_STATE_DIVERGENCE`. Remove empty assignments to
-use the defaults. Write `RECONNECT_DISPERSAL_MS` as a nonnegative integer
+Check what each flag did in 0.0.1 before setting it to `1` or `0`.
+Only `1` enabled `WS_DEBUG` and `RESTART_ON_STATE_DIVERGENCE`. Only `0`
+disabled `SSL_WATCH`. For example, `WS_DEBUG=true` left logging off and
+`SSL_WATCH=false` left certificate watching on. Set `PROXY_PROTOCOL=1`
+only when your proxy sends that protocol. It now enables support where
+0.0.1 refused to start.
+
+Remove empty assignments to use the defaults.
+Write `RECONNECT_DISPERSAL_MS` as a nonnegative integer
 in milliseconds, for example `5000`. Invalid settings now stop startup.
 Check the environment supplied by `primaryInit` as well.
 
@@ -232,6 +238,11 @@ inserts at one position. If `admitUpdate()` returns `UPDATE_TOO_COMPLEX`,
 split large edits or adjust `maxUpdateStructs` and `maxSamePositionInserts`.
 See [CRDT byte budgets](./docs/plugins.md#crdt-byte-budgets).
 
+For a client channel, set `reconcileIntervalMs` to a finite number from
+0 to 2147483647. Zero disables the periodic check. Omit the option for
+the 30000 ms default. Negative values, strings, `NaN` and `Infinity` now
+throw instead of falling back to the default.
+
 Keep `debounceWait` and `debounceMaxWait` between 0 and 2147483647 ms.
 The same range applies to `flushTimeout` and the `timeout` option of
 `persistNow()`. Larger finite values throw. Both flush settings also
@@ -266,6 +277,11 @@ fixed paths. A segment starting with `:` or `*` fails validation.
 If you store client addresses as keys, migrate IPv4-mapped IPv6 addresses
 such as `::ffff:127.0.0.1` to `127.0.0.1` and use the RFC 5952 short form
 for IPv6. Check rate limits and allowlists that compare address strings.
+
+If you set `TRUSTED_PROXIES` and use `X-Forwarded-For`, check chains
+shorter than `XFF_DEPTH`. The adapter now stops at the first unlisted
+address when walking from the trusted end, even on a short chain. If
+every address in a short chain is trusted, it uses the transport address.
 
 ### Check the production origin
 

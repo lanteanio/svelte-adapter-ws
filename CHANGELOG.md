@@ -1330,9 +1330,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   publication failure on one topic no longer stops presence diffs and
   heartbeats or the cursor flush for the other topics.
 
-- The CRDT channel caps a positive finite `reconcileIntervalMs` at 2147483647
-  ms, so a larger value no longer overflows the timer into a 1 ms reconcile
-  loop.
+- The CRDT channel rejects a `reconcileIntervalMs` above 2147483647 ms
+  before it can overflow the timer into a 1 ms reconcile loop. Negative,
+  nonnumeric and nonfinite values also throw.
 
 - A worker-rendered cursor canvas whose mount fails (a throwing worker
   constructor or canvas transfer) releases its mount reference, status
