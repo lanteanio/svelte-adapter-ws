@@ -83,7 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Liveness and readiness probes send `Cache-Control: no-store` on GET and
-  HEAD, including during shutdown. Their status codes and bodies are unchanged.
+  HEAD, including during shutdown. GET keeps its existing status and body.
 - Connections that negotiate flow control retain a smaller lease record.
   Built-in capability names are reused across sockets while each socket
   keeps its own capability set.
@@ -1844,8 +1844,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unhealthy instance. Both probes now answer HEAD with the GET status, the
   body's length and no body; `createTestServer` registers the same pair.
 - The runtime's probe answers no longer carry `content-type: text/plain`.
-  The length is their only header, as on the family's native tier and in
-  `createTestServer`.
+  Check the HTTP status when monitoring liveness or readiness.
 - **`bytes=-0` is answered 416, not with the whole body.** The range parser
   read a zero-length suffix as malformed, and a malformed Range is ignored, so
   a request for the last zero bytes got a 200 with everything. RFC 9110 14.2
