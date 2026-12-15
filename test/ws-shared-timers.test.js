@@ -96,14 +96,17 @@ it('shares idle and request timers across live connections and releases every ha
 		const { wsConnections } = await load('handler/state.js');
 		const { platform } = await load('handler/platform.js');
 		const { WS_PENDING_REQUESTS } = await load('utils/ws-symbols.js');
-		for (let i = 0; i < 16; i++) clients.push(new WebSocket('ws://127.0.0.1:' + runtime.port + '/ws'));
-		await Promise.all(clients.map(client => once(client, 'message')));
+		const url = 'ws://127.0.0.1:' + runtime.port + '/ws';
+		clients.push(new WebSocket(url));
+		await once(clients[0], 'message');
+		const [peer] = wsConnections;
+		for (let i = 1; i < 16; i++) clients.push(new WebSocket(url));
+		await Promise.all(clients.slice(1).map(client => once(client, 'message')));
 		expect(wsConnections.size).toBe(16);
 		expect(active.size).toBe(1);
 		const [idle] = active.keys();
 		expect(idle.hasRef()).toBe(false);
 
-		const [peer] = wsConnections;
 		const circular = {};
 		circular.self = circular;
 		await expect(platform.request(peer, 'bad', circular)).rejects.toThrow(TypeError);
@@ -124,10 +127,24 @@ it('shares idle and request timers across live connections and releases every ha
 		const copy = await import(pathToFileURL(join(payload.dir, 'handler/platform.js')).href + '?copy');
 		expect(await copy.platform.request(peer, 'echo', {})).toBe('ok');
 		expect(active.size).toBe(1);
+		// Earlier copies register native timer handles without a cancellation hook.
+		const older = peer.getUserData()[WS_PENDING_REQUESTS];
+		function register(ref) {
+			const { resolve, reject, promise } = Promise.withResolvers();
+			const timer = env.setTimer(() => reject(new Error('deadline fired')), 2000);
+			older.set(ref, { timer, resolve, reject, status: 1, held: false });
+			return promise;
+		}
+		const answered = register(1001);
+		clients[0].send(JSON.stringify({ type: 'reply', ref: 1001, data: 'answered' }));
+		expect(await answered).toBe('answered');
+		expect(active.size).toBe(1);
+		const unanswered = expect(register(1002)).rejects.toThrow(/closed/i);
 		const pending = Promise.allSettled([...wsConnections].map(ws => platform.request(ws, 'unanswered', {})));
-		expect(active.size).toBe(2);
+		expect(active.size).toBe(3);
 		for (const client of clients) client.close();
 		const results = await pending;
+		await unanswered;
 		expect(results).toHaveLength(16);
 		for (const result of results) expect(result.reason?.message).toMatch(/closed/i);
 		expect(active.size).toBe(0);

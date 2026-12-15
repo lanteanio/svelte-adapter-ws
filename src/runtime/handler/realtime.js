@@ -78,7 +78,7 @@ import {
 	leaseGrantFrame, leaseReportedSaturation,
 	controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT
 } from '../wire.js';
-import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, setIntervalTimer } from '../runtime.js';
+import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, clearTimer, setIntervalTimer } from '../runtime.js';
 import { createDeadlineQueue, createFixedDelayQueue } from '../utils/timing-wheel.js';
 import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorDefinition, adapterErrorMessage } from '../error-registry.js';
@@ -2150,7 +2150,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				const entry = pending?.get(msg.ref);
 				if (entry) {
 					pending.delete(msg.ref);
-					entry.cancelTimer(entry.timer);
+					(entry.cancelTimer ?? clearTimer)(entry.timer);
 					if (typeof msg.error === 'string') entry.reject(new Error(msg.error));
 					else entry.resolve(msg.data);
 				}
@@ -2783,7 +2783,7 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 	const pending = userData[WS_PENDING_REQUESTS];
 	if (pending && pending.size > 0) {
 		for (const entry of pending.values()) {
-			entry.cancelTimer(entry.timer);
+			(entry.cancelTimer ?? clearTimer)(entry.timer);
 			try {
 				entry.reject(new Error(adapterErrorMessage(
 					ADAPTER_ERROR_IDS.REQUEST_CLOSED,
