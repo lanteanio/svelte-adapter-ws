@@ -1,7 +1,9 @@
 import type { Adapter } from '@sveltejs/kit';
+import type { Attribution } from './connection.js';
 import type { TraceContext, TraceOperationOptions, TraceSpan } from './observability.js';
 import type { upgradeResponse } from './upgrade-response.js';
 
+export type { Attribution } from './connection.js';
 export type { ExternalBusEgressOptions } from './egress.js';
 
 type SocketPayload = string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView;
@@ -599,7 +601,7 @@ export interface WebSocketOptions {
 	 */
 	compression?: boolean | number;
 	/** Origin policy: 'same-origin' (default), '*', or an explicit list. */
-	allowedOrigins?: '*' | 'same-origin' | string[];
+	allowedOrigins?: 'same-origin' | '*' | string[];
 	/** Seconds the upgrade admission hook may run before 504 (default 10). */
 	upgradeTimeout?: number;
 	/** Upgrades admitted per IP per window; 0 disables (default 10). */
@@ -1978,20 +1980,6 @@ export interface Platform {
 		uuid(): string;
 		bytes(n: number): Uint8Array;
 	};
-}
-
-/**
- * Server-resolved connection attribution, returned by the handler module's
- * `attribution(user)` export and read back through the `./connection`
- * subpath's {@link import('./connection.js').attribution} helper.
- */
-export interface Attribution {
-	/** The tenant (organization, workspace) this connection belongs to. */
-	readonly tenantId?: string;
-	/** The principal (user, service identity) inside that tenant. */
-	readonly principalId?: string;
-	/** An application-defined entitlement label (a billing or quota class). */
-	readonly entitlement?: string;
 }
 
 /**

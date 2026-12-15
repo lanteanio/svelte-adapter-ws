@@ -53,20 +53,71 @@ function leadExports() {
 	return exports;
 }
 
-it('matches nested pressure and subscription declarations on the lead', async () => {
-	const ts = await import('typescript');
+// Compare complete declarations, including local option types and re-export
+// targets. Sort named members stably so overload precedence stays observable.
+function signatures(ts, file, source, native) {
+	const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
 	const printer = ts.createPrinter({ removeComments: true });
-	const members = (source, name) => {
-		const file = ts.createSourceFile('index.d.ts', source, ts.ScriptTarget.Latest, true);
-		const declaration = file.statements.find(node => ts.isInterfaceDeclaration(node) && node.name.text === name);
-		expect(declaration, name).toBeDefined();
-		return declaration.members.map(member => printer.printNode(ts.EmitHint.Unspecified, member, file)).sort();
+	const print = node => printer.printNode(ts.EmitHint.Unspecified, node, tree);
+	const root = file === 'src/index.d.ts';
+	const localOptions = new Map();
+	if (root && !native) for (const node of tree.statements) {
+		if (ts.isInterfaceDeclaration(node) && !node.modifiers && !node.heritageClauses && !node.typeParameters &&
+			['PressureThresholds', 'UpgradeAdmissionOptions', 'WaitingRoomOptions'].includes(node.name.text)) {
+			localOptions.set(node.name.text, node);
+		}
+	}
+	const expand = context => {
+		const visit = node => {
+			if (ts.isTypeReferenceNode(node) && !node.typeArguments && localOptions.has(node.typeName.text)) {
+				node = ts.factory.createTypeLiteralNode(localOptions.get(node.typeName.text).members);
+			}
+			return ts.visitEachChild(node, visit, context);
+		};
+		return node => ts.visitNode(node, visit);
 	};
-	const reference = readExportSources(['src/index.d.ts']).get('src/index.d.ts');
-	expect(reference).not.toBeNull();
-	const local = readFileSync(path.join(repoRoot, 'src/index.d.ts'), 'utf8');
-	for (const name of ['PressureSnapshot', 'TopicPublishRateEstimate', 'SubscribeContext']) {
-		expect(members(local, name), name).toEqual(members(reference, name));
+	const byName = (a, b) => (a.name?.getText(tree) ?? '').localeCompare(b.name?.getText(tree) ?? '');
+	const result = [];
+	for (let node of tree.statements) {
+		if (localOptions.get(node.name?.text) === node) continue;
+		if (root && ts.isInterfaceDeclaration(node)) {
+			if (node.name.text === 'WebSocketOptions' && localOptions.size) {
+				node = ts.transform(node, [expand]).transformed[0];
+			}
+			node = ts.factory.updateInterfaceDeclaration(node, node.modifiers, node.name, node.typeParameters,
+				node.heritageClauses, [...node.members].sort(byName));
+		}
+		let text = print(node);
+		if (root) {
+			// The native socket is imported. This package implements the public
+			// socket itself, exercised by the strict socket consumer fixture.
+			if (!native && text.startsWith('type SocketPayload = ')) continue;
+			if (native && text === "import type { WebSocket } from 'uWebSockets.js';") continue;
+			if (!native && text.startsWith('export interface WebSocket<UserData = unknown> {')) text = 'WebSocket';
+			if (native && text === "export type { WebSocket } from 'uWebSockets.js';") text = 'WebSocket';
+			text = text.replace("from './egress.d.ts'", "from './egress.js'");
+		} else if (native) {
+			if (file === 'src/testing.d.ts') text = text.replaceAll("import('uWebSockets.js').WebSocket", "WebSocket");
+			const socket = file.startsWith('src/plugins/') ? '../../index.js' : './index.js';
+			text = text.replace("from 'uWebSockets.js'", "from '" + socket + "'")
+				.replaceAll("import('uWebSockets.js').WebSocket", "import('" + socket + "').WebSocket");
+		}
+		result.push([ts.isFunctionDeclaration(node) ? node.name?.text ?? text : text, text]);
+	}
+	return result.sort(([a], [b]) => a.localeCompare(b)).map(([, text]) => text);
+}
+
+it('matches every public declaration and the relative types it references', async () => {
+	const ts = await import('typescript');
+	const files = new Set(Object.values(leadExports()).filter(c => c.types).map(c => normalizeRel(c.types)));
+	for (const file of files) {
+		const reference = readExportSources([file]).get(file);
+		expect(reference, missingLeadFile(file, revision)).not.toBeNull();
+		const local = readFileSync(path.join(repoRoot, file), 'utf8');
+		expect(signatures(ts, file, local, false), file).toEqual(signatures(ts, file, reference, true));
+		for (const { fileName } of ts.preProcessFile(reference).importedFiles) {
+			if (fileName.startsWith('.')) files.add(resolveFrom(file, fileName).replace(/\.js$/, '.d.ts'));
+		}
 	}
 });
 
@@ -171,21 +222,8 @@ describe('every declared subpath resolves', () => {
 	}
 });
 
-// The NAME half of the same promise. Matching subpaths that resolve is not
-// drop-in: an app moves back only if every name it imported from a subpath is
-// there under the same spelling. Both directions matter - a name the lead has
-// and this package does not is a hole an app falls into on the way here, and a
-// name only this package has is one it cannot carry back.
-//
-// Both sides are read the same way, so the comparison cannot be an artifact of
-// two different scanners: the runtime target is acorn-PARSED (a hand-rolled
-// scanner cannot tell a regex literal from division, and one regex containing a
-// quote swallows the rest of the file and reports zero exports), and the
-// declaration target is a comment-stripped text scan (acorn does not read
-// TypeScript, and a .d.ts carries no regex literals, so the hazard the parser
-// exists for is absent there). `export * from './x.js'` is followed
-// transitively on both sides; a bare specifier is a package boundary and its
-// names belong to that package.
+// Follow runtime star re-exports with a JavaScript parser, including files
+// with regular expressions and template literals.
 
 /** @param {string} rel */
 function normalizeRel(rel) {
@@ -244,67 +282,13 @@ function runtimeExportNames(src, label) {
 	return { names, follow };
 }
 
-/** @param {string} src */
-function stripComments(src) {
-	let out = '';
-	let i = 0;
-	while (i < src.length) {
-		if (src[i] === '/' && src[i + 1] === '/') {
-			while (i < src.length && src[i] !== '\n') i++;
-			continue;
-		}
-		if (src[i] === '/' && src[i + 1] === '*') {
-			i += 2;
-			while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
-			i += 2;
-			out += ' ';
-			continue;
-		}
-		out += src[i];
-		i++;
-	}
-	return out;
-}
-
-/**
- * Names a `.d.ts` declares or re-exports, plus the relative declarations it
- * re-exports wholesale.
- * @param {string} raw
- */
-function declaredNames(raw) {
-	const src = stripComments(raw);
-	/** @type {Set<string>} */
-	const names = new Set();
-	/** @type {string[]} */
-	const follow = [];
-	if (/(?:^|\n)\s*export\s+default\b/.test(src)) names.add('default');
-	const declared = /(?:^|\n)\s*export\s+(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function\s*\*?|const|let|var|class|type|interface|enum)\s+([A-Za-z_$][\w$]*)/g;
-	for (const m of src.matchAll(declared)) names.add(m[1]);
-	const list = /(?:^|\n)\s*export\s+(?:type\s+)?\{([\s\S]*?)\}/g;
-	for (const m of src.matchAll(list)) {
-		for (const part of m[1].split(',')) {
-			const name = part.trim().replace(/^type\s+/, '').split(/\s+as\s+/).pop()?.trim();
-			if (name && /^[A-Za-z_$][\w$]*$/.test(name)) names.add(name);
-		}
-	}
-	const star = /(?:^|\n)\s*export\s*\*\s+as\s+([A-Za-z_$][\w$]*)\s+from/g;
-	for (const m of src.matchAll(star)) names.add(m[1]);
-	const all = /(?:^|\n)\s*export\s*\*\s+from\s*['"]([^'"]+)['"]/g;
-	for (const m of src.matchAll(all)) follow.push(m[1]);
-	return { names, follow };
-}
-
 /**
  * Every name a target exposes, following relative `export * from` chains.
  *
  * @param {(files: string[]) => Map<string, string | null>} readBatch
  * @param {string} entry
- * @param {(src: string, label: string) => { names: Set<string>, follow: string[] }} scan
- * @param {(rel: string) => string} [mapFollow] - rewrite a followed specifier,
- *   so a declaration chain follows into declarations rather than into the
- *   runtime modules their specifiers are spelled after
  */
-function surfaceOf(readBatch, entry, scan, mapFollow = (rel) => rel) {
+function surfaceOf(readBatch, entry) {
 	/** @type {Set<string>} */
 	const names = new Set();
 	const seen = new Set();
@@ -320,12 +304,12 @@ function surfaceOf(readBatch, entry, scan, mapFollow = (rel) => rel) {
 			// A re-export chain that dead-ends is a broken surface, not an empty
 			// one; name the file rather than silently comparing fewer names.
 			expect(src, `cannot read ${file} to read its exports`).not.toBe(null);
-			const { names: found, follow } = scan(/** @type {string} */ (src), file);
+			const { names: found, follow } = runtimeExportNames(/** @type {string} */ (src), file);
 			for (const name of found) {
 				if (name !== 'default' || file === normalizeRel(entry)) names.add(name);
 			}
 			for (const spec of follow) {
-				if (spec.startsWith('.')) pending.push(mapFollow(resolveFrom(file, spec)));
+				if (spec.startsWith('.')) pending.push(resolveFrom(file, spec));
 			}
 		}
 	}
@@ -343,35 +327,15 @@ function readOursBatch(files) {
 	}));
 }
 
-describe('every subpath exposes exactly the names the lead exposes', () => {
+describe('runtime names match the lead on every subpath', () => {
 	const lead = leadExports();
 	for (const [subpath, condition] of Object.entries(ours)) {
 		if (subpath === './package.json') continue;
-		for (const [kind, scan] of /** @type {const} */ ([['default', runtimeExportNames], ['types', declaredNames]])) {
-			it(`${subpath} (${kind}) has the lead's name set`, () => {
-				// A declaration re-export names a declaration: tsc reads a
-				// wholesale re-export spelled './x.js' inside a .d.ts as ./x.d.ts.
-				// Following the .js spelling literally would scan the runtime
-				// module with the declaration scanner and drop every type in
-				// x.d.ts while still reporting a matching name set.
-				const mapFollow = kind === 'types'
-					? (/** @type {string} */ rel) =>
-						rel.endsWith('.d.ts') ? rel : rel.replace(/\.(?:js|ts)$/, '.d.ts')
-					: undefined;
-				const oursNames = surfaceOf(readOursBatch, condition[kind], scan, mapFollow);
-				const leadNames = surfaceOf(readExportSources, lead[subpath][kind], scan, mapFollow);
-				expect(
-					[...leadNames].filter((name) => !oursNames.has(name)).sort(),
-					`the lead exposes these on ${subpath} and this package does not; an app ` +
-					'that imports one cannot move here'
-				).toEqual([]);
-				expect(
-					[...oursNames].filter((name) => !leadNames.has(name)).sort(),
-					`these exist only here on ${subpath}; an app that imports one cannot move ` +
-					'back to the lead. Keep the code internal and propose the name on the lead instead'
-				).toEqual([]);
-			});
-		}
+		it(`${subpath} exposes the same runtime names`, () => {
+			const local = surfaceOf(readOursBatch, condition.default);
+			const reference = surfaceOf(readExportSources, lead[subpath].default);
+			expect([...local].sort()).toEqual([...reference].sort());
+		});
 	}
 });
 

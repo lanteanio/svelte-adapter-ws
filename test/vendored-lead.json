@@ -1,7 +1,7 @@
 {
 	"repo": "svelte-adapter-uws",
 	"rev": "ed86c50",
-	"exportsRevision": "c1b49347",
+	"exportsRevision": "c932568e",
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides.",
 	"fileRevisions": {
 		"test/http-request-lanes.test.js": "2170ba94",
