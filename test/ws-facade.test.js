@@ -245,10 +245,14 @@ describe('immediate publication writes', () => {
 		expect(publishShared(compressed.facade, 'same', false, true, publication)).toBe(1);
 		expect(compressed.raw.sent).toEqual(['same']);
 		const decorated = recipient();
+		const original = decorated.facade.send;
 		decorated.facade.send = vi.fn(() => 2);
 		expect(publishShared(decorated.facade, 'same', false, false, publication)).toBe(2);
 		expect(decorated.facade.send).toHaveBeenCalledExactlyOnceWith('same', false, false);
 		expect(publication.frame).toBeNull();
+		decorated.facade.send = original;
+		expect(publishShared(decorated.facade, 'same', false, false, publication)).toBe(1);
+		expect(publication.frame).toBe(decorated.raw.sent[0][0]);
 	});
 
 	it('charges only flushed bytes and respects a separate socket cork', async () => {
@@ -350,7 +354,7 @@ describe('immediate publication writes', () => {
 		expect(slow.raw.terminated).toBe(true);
 	});
 
-	it('uses prototype methods with no own method closures and corks encrypted TLS sockets', async () => {
+	it('retains a callback per peer and corks encrypted TLS sockets', async () => {
 		const rawA = fakeRawWs();
 		rawA.extensions = '';
 		Object.assign(rawA._socket, {
@@ -396,10 +400,12 @@ describe('immediate publication writes', () => {
 		expect(Object.hasOwn(facadeA, 'send')).toBe(false);
 		expect(Object.hasOwn(facadeA, 'close')).toBe(false);
 		expect(Object.hasOwn(facadeA, 'publish')).toBe(false);
-		expect(facadeA.send).toBe(facadeB.send);
+		const send = facadeA.send;
+		expect(facadeA.send).toBe(send);
+		expect(send).not.toBe(facadeB.send);
 
 		const payload = Buffer.alloc(12, 0x2a);
-		expect(facadeA.send(payload, true)).toBe(1);
+		expect(send(payload, true)).toBe(1);
 		expect(facadeB.send(payload, true)).toBe(1);
 		expect(rawA._socket.writableCorked).toBe(1);
 		expect(rawB._socket.writableCorked).toBe(1);

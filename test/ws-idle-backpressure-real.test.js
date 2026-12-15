@@ -87,17 +87,39 @@ describe('send results for clients that keep up', () => {
 			.toEqual({ buffered: Array.from({ length: 6 }, () => [0, 0, 0]), drains: [] });
 	});
 
-	it('returns SUCCESS for a send inside cork to an idle socket', async () => {
+	it('keeps saved subscription and address methods on the original peer', async () => {
+		const { subscribe, unsubscribe, isSubscribed, getTopics, getRemoteAddress, getRemoteAddressAsText } = handler.peers[1];
+		const { publish } = handler.peers[0];
+		expect(Array.from(new Uint8Array(getRemoteAddress()))).toEqual([127, 0, 0, 1]);
+		expect(new TextDecoder().decode(getRemoteAddressAsText())).toMatch(/127\.0\.0\.1$/);
+		expect(() => subscribe('')).toThrow('Invalid WebSocket subscription topic');
+		expect(() => publish('', 'unused')).toThrow('Invalid WebSocket publish topic');
+		expect(subscribe('saved')).toBe(true);
+		try {
+			expect(isSubscribed('saved')).toBe(true);
+			expect(getTopics()).toContain('saved');
+			const delivered = receive(clients[1], 1, text => text === 'private');
+			expect(publish('saved', 'private')).toBe(true);
+			await delivered;
+		} finally { unsubscribe('saved'); }
+		expect(isSubscribed('saved')).toBe(false);
+		expect(publish('saved', 'gone')).toBe(false);
+	});
+
+	it('preserves saved callbacks and returns SUCCESS inside cork on an idle socket', async () => {
 		const peer = handler.peers[1];
+		const { send, getUserData, getBufferedAmount, cork } = peer;
 		await settle();
 		const drainsBefore = handler.drains.length;
 		const delivered = receive(clients[1], 1, (text) => text === 'corked');
 		let status = -1;
 		let bufferedInside = -1;
-		peer.cork(() => {
-			status = peer.send('corked');
-			bufferedInside = peer.getBufferedAmount();
-		});
+		expect(getUserData()).toBe(peer.getUserData());
+		expect(getUserData()).not.toBe(handler.peers[0].getUserData());
+		expect(cork(() => {
+			status = send('corked');
+			bufferedInside = getBufferedAmount();
+		})).toBe(peer);
 		expect(status).toBe(SUCCESS);
 		expect(bufferedInside).toBe(0);
 		expect(peer.getBufferedAmount()).toBe(0);
@@ -231,14 +253,17 @@ describe('send results for clients that keep up', () => {
 		const peer = handler.peers[0];
 		const original = peer.send;
 		const seen = [];
+		let status;
 		peer.send = function (...args) {
 			seen.push(args);
-			return original.apply(this, args);
+			status = original(...args);
+			return status;
 		};
 		try {
 			const delivered = clients.map((client) => receive(client, 1, (text) => text.includes('"event":"decorated"')));
 			expect(runtime.handler.platform.publish('board', 'decorated', { id: 2 })).toBe(true);
 			expect(seen).toEqual([[expect.stringContaining('"event":"decorated"'), false, false]]);
+			expect(status).toBe(SUCCESS);
 			await Promise.all(delivered);
 		} finally {
 			peer.send = original;
@@ -252,19 +277,23 @@ describe('send results for clients that keep up', () => {
 			client.send(JSON.stringify({ type: 'subscribe', topic: 'board', ref: 1 }));
 			const [confirmation] = await once(client, 'message');
 			expect(JSON.parse(String(confirmation)).type).toBe('subscribed');
-			const peer = handler.peers.at(-1);
+			const { send, getUserData, getBufferedAmount, end, close } = handler.peers.at(-1);
+			const data = getUserData();
 			const received = [];
 			const closed = once(client, 'close');
 			client.on('message', (raw) => received.push(JSON.parse(String(raw)).event));
 			const platform = runtime.handler.platform;
 			expect(platform.publish('board', 'first', {})).toBe(true);
-			expect(peer.send('{"event":"direct"}')).toBe(SUCCESS);
+			expect(send('{"event":"direct"}')).toBe(SUCCESS);
 			expect(platform.publish('board', 'last', {})).toBe(true);
-			if (mode === 'graceful') peer.end(1000);
-			else peer.close();
+			if (mode === 'graceful') end(1000);
+			else close();
 			const [code] = await closed;
 			expect(code).toBe(mode === 'graceful' ? 1000 : 1006);
 			expect(received).toEqual(['first', 'direct', 'last']);
+			expect(getUserData()).toBe(data);
+			expect(getBufferedAmount).toThrow(/closed WebSocket/);
+			expect(() => send('late')).toThrow(/closed WebSocket/);
 		} finally {
 			client.terminate();
 		}

@@ -202,6 +202,7 @@ class WsFacade {
 		this._lastTextTurn = 0;
 		this._held = 0;
 		this._queued = false;
+		this._callbacks = null;
 	}
 
 	_flush() {
@@ -515,6 +516,29 @@ class WsFacade {
 WsFacade.prototype.sendFragment = sendFragment;
 WsFacade.prototype.sendLastFragment = sendLastFragment;
 
+// A handler can save a method and call it without a receiver. Bind only the
+// methods it reads, keeping the facade shape independent of access order.
+class SocketCallbacks {
+	send; getUserData; getBufferedAmount; close; end; cork;
+	subscribe; unsubscribe; publish; isSubscribed; getTopics;
+	getRemoteAddress; getRemoteAddressAsText;
+}
+
+for (const name of Object.keys(new SocketCallbacks())) {
+	const method = WsFacade.prototype[name];
+	Object.defineProperty(WsFacade.prototype, name, {
+		configurable: true,
+		get() {
+			if (this === WsFacade.prototype) return method;
+			const callbacks = this._callbacks ??= new SocketCallbacks();
+			return callbacks[name] ??= method.bind(this);
+		},
+		set(value) {
+			Object.defineProperty(this, name, { value, writable: true, configurable: true, enumerable: true });
+		}
+	});
+}
+
 /**
  * A publication is private to one synchronous fan-out of identical bytes.
  * @param {any} facade
@@ -524,7 +548,10 @@ WsFacade.prototype.sendLastFragment = sendLastFragment;
  * @param {{ frame: Buffer | null } | null} publication
  */
 export function publishShared(facade, message, binary, compress, publication) {
-	if (publication !== null && facade instanceof WsFacade && facade.send === WsFacade.prototype.send) {
+	// Shared delivery needs no bound callback. An installed decorator still
+	// receives the original three arguments until the handler restores send.
+	if (publication !== null && facade instanceof WsFacade &&
+		(!Object.hasOwn(facade, 'send') || (facade._callbacks?.send && facade.send === facade._callbacks.send))) {
 		return facade._write(message, binary, compress, publication);
 	}
 	return facade.send(message, binary, compress);

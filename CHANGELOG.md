@@ -358,7 +358,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Plugin sockets expose `getUserData()` and the full socket API. Sockets
   accept buffer views, return themselves from `cork`, expose the TCP peer
-  port and support pings and bounded fragmented messages.
+  port and support pings and bounded fragmented messages. Saved callbacks
+  such as `ws.send` stay bound to the original connection.
 
 - `platform.pressure.publishRateFor(topic)` returns a frozen
   `TopicPublishRateEstimate` for the last completed sample window.

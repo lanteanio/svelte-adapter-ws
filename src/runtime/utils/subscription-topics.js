@@ -106,7 +106,12 @@ function guardedSubscribe(topic) {
 	return rawSubscribeFor(this).call(this, topic);
 }
 
-const SUBSCRIBE = Object.freeze({ value: guardedSubscribe, writable: true, configurable: true, enumerable: false });
+// A handler may save the guarded method and call it without its socket.
+function installGuard(ws, name, method) {
+	Object.defineProperty(ws, name, {
+		value: method.bind(ws), writable: true, configurable: true, enumerable: false
+	});
+}
 
 /** Install the logical topic rule on a socket exposed to hooks. @param {any} ws */
 export function guardSocketSubscribe(ws) {
@@ -116,14 +121,14 @@ export function guardSocketSubscribe(ws) {
 		const own = ws.subscribe;
 		if (own === guardedSubscribe || typeof own !== 'function') return;
 		if (!transportSubscribe.has(ws)) transportSubscribe.set(ws, own);
-		Object.defineProperty(ws, 'subscribe', SUBSCRIBE);
+		installGuard(ws, 'subscribe', guardedSubscribe);
 		guardedSockets.add(ws);
 		return;
 	}
 	const proto = Object.getPrototypeOf(ws);
 	if (typeof proto?.subscribe !== 'function') return;
 	if (!transportSubscribe.has(proto)) transportSubscribe.set(proto, proto.subscribe);
-	Object.defineProperty(ws, 'subscribe', SUBSCRIBE);
+	installGuard(ws, 'subscribe', guardedSubscribe);
 	guardedSockets.add(ws);
 }
 
@@ -135,8 +140,6 @@ function guardedPublish(topic, message, isBinary, compress) {
 	return publish.call(this, topic, message, isBinary, compress);
 }
 
-const PUBLISH = Object.freeze({ value: guardedPublish, writable: true, configurable: true, enumerable: false });
-
 /** Install the topic rules on raw APIs exposed to hooks. @param {any} ws */
 export function guardSocketTopics(ws) {
 	guardSocketSubscribe(ws);
@@ -146,7 +149,7 @@ export function guardSocketTopics(ws) {
 	// Resolve an inherited transport method once per socket, outside the
 	// publish path. The captured function also marks this socket as guarded.
 	transportPublish.set(ws, publish);
-	Object.defineProperty(ws, 'publish', PUBLISH);
+	installGuard(ws, 'publish', guardedPublish);
 }
 
 /** The transport alone subscribes to private cohort names. @param {any} ws @param {string} topic */
