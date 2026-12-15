@@ -34,6 +34,31 @@ it('preserves each runtime copy\'s close intent and permits cross-copy cancellat
 	expect(vi.getTimerCount()).toBe(0);
 });
 
+it.each(['clearPendingClose', 'flushPendingClose'])('%s cancels an individual deadline from an earlier runtime', (action) => {
+	vi.useFakeTimers();
+	const pending = globalThis[Symbol.for('adapter-uws.ws.pending-closes')];
+	const state = globalThis[Symbol.for('adapter-uws.ws.pending-closes-state')];
+	const ended = [];
+	const ws = Object.create({
+		end(code, reason) { ended.push([code, reason]); },
+		getBufferedAmount: () => 0
+	});
+	const count = state.count;
+	const timer = setTimeout(() => ended.push('expired'), 100);
+	pending.set(ws, { timer, code: 1000, sent: 'bye', neededBytes: 7, maxBackpressure: 1024 });
+	state.count++;
+	try {
+		closes[action](ws);
+		expect(vi.getTimerCount()).toBe(0);
+		expect(pending.has(ws)).toBe(false);
+		expect(state.count).toBe(count);
+		expect(ended).toEqual(action === 'flushPendingClose' ? [[1000, 'bye']] : []);
+	} finally {
+		if (pending.delete(ws)) state.count--;
+		clearTimeout(timer);
+	}
+});
+
 it('uses one timer per cursor cadence and cancels all remaining deadlines on clear', () => {
 	vi.useFakeTimers();
 	const cursor = createCursor({ throttle: 20, topicThrottle: 0, minMove: 3 });

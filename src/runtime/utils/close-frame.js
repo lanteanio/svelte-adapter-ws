@@ -2,6 +2,7 @@ import { isUtf8 } from 'node:buffer';
 import { types } from 'node:util';
 import { noteRevocationReason } from './revocation-reason.js';
 import { createFixedDelayQueue } from './timing-wheel.js';
+import { clearTimer } from '../runtime.js';
 
 // What `ws.end(code, reason)` may put in a close frame, on every surface.
 //
@@ -449,11 +450,15 @@ export function clearPendingClose(ws) {
 	if (entry === undefined) return;
 	pendingCloses.delete(ws);
 	pendingClosesState.count--;
-	if (entry.queue !== null) {
+	if (entry.queue != null) {
 		const queue = entry.queue;
 		entry.queue = null;
 		queue.cancel(ws);
 		(entry.releaseQueue ?? releaseCloseDeadlineQueue)(entry.timeoutMs, queue);
+	} else if (entry.timer != null) {
+		// Earlier runtime copies scheduled an individual timer per close.
+		clearTimer(entry.timer);
+		entry.timer = null;
 	}
 }
 

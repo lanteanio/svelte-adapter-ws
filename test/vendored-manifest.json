@@ -1541,8 +1541,12 @@
 				"ours": "\t\ttimeoutMs,\n\t\treleaseQueue: releaseCloseDeadlineQueue,\n\t\tqueue\n"
 			},
 			{
-				"lead": "\t\treleaseCloseDeadlineQueue(entry.timeoutMs, queue);",
-				"ours": "\t\t(entry.releaseQueue ?? releaseCloseDeadlineQueue)(entry.timeoutMs, queue);"
+				"lead": "import { createFixedDelayQueue } from './timing-wheel.js';",
+				"ours": "import { createFixedDelayQueue } from './timing-wheel.js';\nimport { clearTimer } from '../runtime.js';"
+			},
+			{
+				"lead": "\tif (entry.queue !== null) {\n\t\tconst queue = entry.queue;\n\t\tentry.queue = null;\n\t\tqueue.cancel(ws);\n\t\treleaseCloseDeadlineQueue(entry.timeoutMs, queue);\n\t}",
+				"ours": "\tif (entry.queue != null) {\n\t\tconst queue = entry.queue;\n\t\tentry.queue = null;\n\t\tqueue.cancel(ws);\n\t\t(entry.releaseQueue ?? releaseCloseDeadlineQueue)(entry.timeoutMs, queue);\n\t} else if (entry.timer != null) {\n\t\t// Earlier runtime copies scheduled an individual timer per close.\n\t\tclearTimer(entry.timer);\n\t\tentry.timer = null;\n\t}"
 			}
 		]
 	},
