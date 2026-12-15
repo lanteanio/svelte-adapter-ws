@@ -160,7 +160,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'The initial development WebSocket handler or one of its imports failed to load.',
 		consequence: 'The Vite HTTP server stays active, but WebSocket upgrades return HTTP 500 until a handler loads.',
 		automaticRecovery: 'Vite retries the handler when its module graph changes again.',
-		nextAction: 'Fix the reported module error and save the handler or one of its dependencies; a dev-server restart is not required.',
+		nextAction: 'Use a configured operational event sink for the module error, fix the import and save the handler or a dependency. Vite retries automatically.',
 		sources: Object.freeze(['src/vite.js']),
 		anchor: 'adapter-err-vite-load',
 		help: 'docs/errors.md#adapter-err-vite-load',
@@ -178,7 +178,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'A development handler hot reload failed after an earlier handler had loaded.',
 		consequence: 'Existing WebSocket connections keep the previous handler, but new upgrades return HTTP 500 until recovery.',
 		automaticRecovery: 'Vite retries the handler when its module graph changes again.',
-		nextAction: 'Fix the reported module error and save the handler or one of its dependencies; a dev-server restart is not required.',
+		nextAction: 'Use a configured operational event sink for the module error, fix the import and save the handler or a dependency. Vite retries automatically.',
 		sources: Object.freeze(['src/vite.js']),
 		anchor: 'adapter-err-vite-reload',
 		help: 'docs/errors.md#adapter-err-vite-reload',
@@ -232,7 +232,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'An admin route handler threw or returned a rejected promise.',
 		consequence: 'That one admin request answered 500. Application traffic and WebSocket delivery are unaffected.',
 		automaticRecovery: 'None for the failed request; the next admin request runs the handler again.',
-		nextAction: 'Read the attached error attribute and fix the admin handler. Admin routes are separately gated, so this does not indicate a fault in the serving path.',
+		nextAction: 'Check the error in the configured operational event sink and fix the admin handler. Admin routes have their own access checks.',
 		sources: Object.freeze(['src/runtime/handler/admin.js']),
 		anchor: 'adapter-err-admin-handler',
 		help: 'docs/errors.md#adapter-err-admin-handler'
@@ -317,7 +317,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'A worker thread emitted an error event to the primary, which usually means it threw outside a request or failed during startup.',
 		consequence: 'That worker is unhealthy. Its connections are lost when it exits, and cluster capacity drops until it is replaced.',
 		automaticRecovery: "The supervisor replaces an exiting worker; the error itself is reported, not retried. Under a startup or import fault every replacement hits the same error, each attempt is charged against the slot's restart budget, and an exhausted slot takes the whole service down - the outcome ADAPTER-ERR-WORKER-RESTART-LIMIT documents from the other end.",
-		nextAction: 'Read the attached error attribute. A repeating worker error at startup usually means a configuration or import fault that every replacement will hit as well.',
+		nextAction: 'Check the error in the configured operational event sink. If every worker fails at startup, check imports and configuration before restarting.',
 		sources: Object.freeze(['src/runtime/index.js']),
 		anchor: 'adapter-err-cluster-worker-error',
 		help: 'docs/errors.md#adapter-err-cluster-worker-error'
@@ -419,7 +419,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'Rendering a configured warmup path through the SSR engine during boot threw. The warmup runs the app\'s own server hooks and load functions for that path, so the throw is almost always in application boot-path code (a load that assumes a real request header, a resource not ready at boot), not in the adapter.',
 		consequence: 'That path is not pre-warmed, so the first real request to it after readiness pays the cold-render cost the warmup exists to remove. Nothing else is affected: readiness still commits and every other configured path still warms.',
 		automaticRecovery: 'Yes. The first real request renders the path normally and warms it from then on; the warmup does not retry.',
-		nextAction: 'Read the attached error and the path it names. If the render depends on request context a warmup cannot supply, guard that code behind platform.isWarmupRequest, or drop the path from the warmup set. A warmup render that fails every boot means the path is not safely renderable without a real client.',
+		nextAction: 'Check the logged path and the error in the configured operational event sink. If the route needs a real request, guard that code with platform.isWarmupRequest or drop the path from the warmup set.',
 		sources: Object.freeze(['src/runtime/handler/warmup.js']),
 		anchor: 'adapter-err-warmup-render',
 		help: 'docs/errors.md#adapter-err-warmup-render'
@@ -640,7 +640,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'The application `authenticate` export threw or rejected while answering its HTTP POST endpoint, which the client posts to before opening its WebSocket.',
 		consequence: 'That POST is answered 500. This is an ordinary HTTP route rather than the upgrade path, so no upgrade is refused and established connections are untouched; a client that treats the failed POST as fatal never goes on to open its WebSocket.',
 		automaticRecovery: 'None for the failed request. The client may post again, which runs the hook again.',
-		nextAction: 'Read the attached error and requestId and fix the hook. Look at the authentication endpoint and its dependencies, not at the upgrade path: the two are separate routes and this event never comes from an upgrade.',
+		nextAction: 'Correlate the requestId with the error in the configured operational event sink. Check the authentication endpoint and its dependencies.',
 		sources: Object.freeze(['src/runtime/handler.js']),
 		anchor: 'adapter-err-authenticate',
 		help: 'docs/errors.md#adapter-err-authenticate'
@@ -674,7 +674,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'The SvelteKit server handler threw while rendering or handling a request.',
 		consequence: 'A failure before the response starts is answered with an error response. A response already streaming its body is aborted instead, so the client sees the truncation rather than a clean end that reads as a complete response. Other requests and WebSocket connections are unaffected.',
 		automaticRecovery: 'None for the failed request.',
-		nextAction: 'Read the attached error. This is application rendering code rather than adapter transport, so the fault is normally in a route, hook, or load function.',
+		nextAction: 'Use the requestId to locate the error in the configured operational event sink. Check the route, load function and server hooks.',
 		sources: Object.freeze(['src/runtime/handler/ssr.js']),
 		anchor: 'adapter-err-ssr',
 		help: 'docs/errors.md#adapter-err-ssr'
@@ -708,7 +708,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'The application upgrade hook threw while a client was being upgraded.',
 		consequence: 'That upgrade does not complete and the client cannot open its WebSocket.',
 		automaticRecovery: 'None. The client retries by reconnecting, which runs the hook again.',
-		nextAction: 'Read the attached error and fix the hook. Persistent failure presents to users as a connection that never establishes, while HTTP continues to work.',
+		nextAction: 'Check the requestId and the error in the configured operational event sink. Fix the upgrade hook. A persistent failure prevents new connections while HTTP continues to work.',
 		sources: Object.freeze(['src/runtime/handler.js']),
 		anchor: 'adapter-err-upgrade-hook',
 		help: 'docs/errors.md#adapter-err-upgrade-hook'
@@ -725,7 +725,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'An internal connection setup step threw after the WebSocket handshake completed and before the application open hook ran.',
 		consequence: 'The accepted connection is closed with code 1011. Its live-connection entry and admission permit are released. Application open and close hooks do not run for the failed setup; other connections remain available.',
 		automaticRecovery: 'The client can reconnect and repeat setup. The worker remains available to accept connections.',
-		nextAction: 'Read the attached error and requestId. Check custom instrumentation or changes to runtime built-ins, then reproduce the exception with the same adapter version. This event describes internal setup, not an exception thrown by the application open hook.',
+		nextAction: 'Check the requestId and error in the configured operational event sink. Inspect custom instrumentation and reproduce the setup failure with the same adapter version.',
 		sources: Object.freeze(['src/runtime/handler/realtime.js', 'src/testing.js', 'src/vite.js']),
 		anchor: 'adapter-err-connection-setup',
 		help: 'docs/errors.md#adapter-err-connection-setup'
@@ -1255,7 +1255,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'The graceful shutdown sequence itself threw. Every application-supplied input is contained behind its own entry (a throwing ws shutdown hook, a rejecting or wedged sveltekit:shutdown listener, an overrunning drain), so this line means the sequence\'s own machinery raised - an adapter defect, or an application-side patch of a global the sequence reads, such as an instrumentation layer\'s rewrap of process or EventEmitter internals throwing when the listener list is read.',
 		consequence: 'The orderly steps after the throw were skipped, so the shutdown was not clean; the process still exits rather than hanging.',
 		automaticRecovery: 'Not applicable.',
-		nextAction: 'Read the attached error. A stack through application instrumentation points at a broken global patch; anything else is adapter-owned and worth reporting with the attached error.',
+		nextAction: 'Check application instrumentation and reproduce with the same adapter version. Capture details in application code before reporting the failure. The console records only the shutdown error ID.',
 		sources: Object.freeze(['src/runtime/index.js']),
 		anchor: 'adapter-err-shutdown-failed',
 		help: 'docs/errors.md#adapter-err-shutdown-failed'
@@ -1580,7 +1580,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'Something emitted an operational diagnostic the runtime could not build a record from - a malformed event name, an unknown severity or data class, or a bad timestamp. A field that cannot be SERIALIZED is a different, quieter failure: the renderer absorbs it by printing the envelope with the attributes stripped, so the event still appears minus its attributes and no error line prints - the render path reports only its own total collapse (see ADAPTER-ERR-DIAGNOSTIC-RENDER-COLLAPSE).',
 		consequence: 'That diagnostic is DROPPED: it reaches neither the configured sink nor the log, so the failure it was reporting leaves no structured trace. Everything else keeps emitting normally.',
 		automaticRecovery: 'None for the dropped record. Telemetry deliberately never throws, so the emitting path continued as if it had been reported.',
-		nextAction: 'Read the event name printed with this line and fix the emitter. If it is application or plugin code calling the diagnostic surface, check the record against the documented shape.',
+		nextAction: 'Check the emitter against the documented event shape. The console omits malformed event fields and errors thrown while reading them.',
 		sources: Object.freeze(['src/runtime/diagnostic.js']),
 		anchor: 'adapter-err-diagnostic-record-shape',
 		help: 'docs/errors.md#adapter-err-diagnostic-record-shape'

@@ -249,7 +249,7 @@ using the shared log prefix.
 - **Cause:** The initial development WebSocket handler or one of its imports failed to load.
 - **Consequence:** The Vite HTTP server stays active, but WebSocket upgrades return HTTP 500 until a handler loads.
 - **Automatic recovery:** Vite retries the handler when its module graph changes again.
-- **Next action:** Fix the reported module error and save the handler or one of its dependencies; a dev-server restart is not required.
+- **Next action:** Use a configured operational event sink for the module error, fix the import and save the handler or a dependency. Vite retries automatically.
 - **Operator shortlink:** `https://svti.me/ws-handler-load`
 - **Runtime help:** `docs/errors.md#adapter-err-vite-load`
 - **Runtime sources:** [src/vite.js](../src/vite.js)
@@ -262,7 +262,7 @@ using the shared log prefix.
 - **Cause:** A development handler hot reload failed after an earlier handler had loaded.
 - **Consequence:** Existing WebSocket connections keep the previous handler, but new upgrades return HTTP 500 until recovery.
 - **Automatic recovery:** Vite retries the handler when its module graph changes again.
-- **Next action:** Fix the reported module error and save the handler or one of its dependencies; a dev-server restart is not required.
+- **Next action:** Use a configured operational event sink for the module error, fix the import and save the handler or a dependency. Vite retries automatically.
 - **Operator shortlink:** `https://svti.me/ws-handler-load`
 - **Runtime help:** `docs/errors.md#adapter-err-vite-reload`
 - **Runtime sources:** [src/vite.js](../src/vite.js)
@@ -301,7 +301,7 @@ using the shared log prefix.
 - **Cause:** An admin route handler threw or returned a rejected promise.
 - **Consequence:** That one admin request answered 500. Application traffic and WebSocket delivery are unaffected.
 - **Automatic recovery:** None for the failed request; the next admin request runs the handler again.
-- **Next action:** Read the attached error attribute and fix the admin handler. Admin routes are separately gated, so this does not indicate a fault in the serving path.
+- **Next action:** Check the error in the configured operational event sink and fix the admin handler. Admin routes have their own access checks.
 - **Runtime help:** `docs/errors.md#adapter-err-admin-handler`
 - **Runtime sources:** [src/runtime/handler/admin.js](../src/runtime/handler/admin.js)
 
@@ -361,7 +361,7 @@ using the shared log prefix.
 - **Cause:** A worker thread emitted an error event to the primary, which usually means it threw outside a request or failed during startup.
 - **Consequence:** That worker is unhealthy. Its connections are lost when it exits, and cluster capacity drops until it is replaced.
 - **Automatic recovery:** The supervisor replaces an exiting worker; the error itself is reported, not retried. Under a startup or import fault every replacement hits the same error, each attempt is charged against the slot's restart budget, and an exhausted slot takes the whole service down - the outcome ADAPTER-ERR-WORKER-RESTART-LIMIT documents from the other end.
-- **Next action:** Read the attached error attribute. A repeating worker error at startup usually means a configuration or import fault that every replacement will hit as well.
+- **Next action:** Check the error in the configured operational event sink. If every worker fails at startup, check imports and configuration before restarting.
 - **Runtime help:** `docs/errors.md#adapter-err-cluster-worker-error`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
 
@@ -433,7 +433,7 @@ using the shared log prefix.
 - **Cause:** Rendering a configured warmup path through the SSR engine during boot threw. The warmup runs the app's own server hooks and load functions for that path, so the throw is almost always in application boot-path code (a load that assumes a real request header, a resource not ready at boot), not in the adapter.
 - **Consequence:** That path is not pre-warmed, so the first real request to it after readiness pays the cold-render cost the warmup exists to remove. Nothing else is affected: readiness still commits and every other configured path still warms.
 - **Automatic recovery:** Yes. The first real request renders the path normally and warms it from then on; the warmup does not retry.
-- **Next action:** Read the attached error and the path it names. If the render depends on request context a warmup cannot supply, guard that code behind platform.isWarmupRequest, or drop the path from the warmup set. A warmup render that fails every boot means the path is not safely renderable without a real client.
+- **Next action:** Check the logged path and the error in the configured operational event sink. If the route needs a real request, guard that code with platform.isWarmupRequest or drop the path from the warmup set.
 - **Runtime help:** `docs/errors.md#adapter-err-warmup-render`
 - **Runtime sources:** [src/runtime/handler/warmup.js](../src/runtime/handler/warmup.js)
 
@@ -589,7 +589,7 @@ using the shared log prefix.
 - **Cause:** The application `authenticate` export threw or rejected while answering its HTTP POST endpoint, which the client posts to before opening its WebSocket.
 - **Consequence:** That POST is answered 500. This is an ordinary HTTP route rather than the upgrade path, so no upgrade is refused and established connections are untouched; a client that treats the failed POST as fatal never goes on to open its WebSocket.
 - **Automatic recovery:** None for the failed request. The client may post again, which runs the hook again.
-- **Next action:** Read the attached error and requestId and fix the hook. Look at the authentication endpoint and its dependencies, not at the upgrade path: the two are separate routes and this event never comes from an upgrade.
+- **Next action:** Correlate the requestId with the error in the configured operational event sink. Check the authentication endpoint and its dependencies.
 - **Runtime help:** `docs/errors.md#adapter-err-authenticate`
 - **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js)
 
@@ -613,7 +613,7 @@ using the shared log prefix.
 - **Cause:** The SvelteKit server handler threw while rendering or handling a request.
 - **Consequence:** A failure before the response starts is answered with an error response. A response already streaming its body is aborted instead, so the client sees the truncation rather than a clean end that reads as a complete response. Other requests and WebSocket connections are unaffected.
 - **Automatic recovery:** None for the failed request.
-- **Next action:** Read the attached error. This is application rendering code rather than adapter transport, so the fault is normally in a route, hook, or load function.
+- **Next action:** Use the requestId to locate the error in the configured operational event sink. Check the route, load function and server hooks.
 - **Runtime help:** `docs/errors.md#adapter-err-ssr`
 - **Runtime sources:** [src/runtime/handler/ssr.js](../src/runtime/handler/ssr.js)
 
@@ -637,7 +637,7 @@ using the shared log prefix.
 - **Cause:** The application upgrade hook threw while a client was being upgraded.
 - **Consequence:** That upgrade does not complete and the client cannot open its WebSocket.
 - **Automatic recovery:** None. The client retries by reconnecting, which runs the hook again.
-- **Next action:** Read the attached error and fix the hook. Persistent failure presents to users as a connection that never establishes, while HTTP continues to work.
+- **Next action:** Check the requestId and the error in the configured operational event sink. Fix the upgrade hook. A persistent failure prevents new connections while HTTP continues to work.
 - **Runtime help:** `docs/errors.md#adapter-err-upgrade-hook`
 - **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js)
 
@@ -649,7 +649,7 @@ using the shared log prefix.
 - **Cause:** An internal connection setup step threw after the WebSocket handshake completed and before the application open hook ran.
 - **Consequence:** The accepted connection is closed with code 1011. Its live-connection entry and admission permit are released. Application open and close hooks do not run for the failed setup; other connections remain available.
 - **Automatic recovery:** The client can reconnect and repeat setup. The worker remains available to accept connections.
-- **Next action:** Read the attached error and requestId. Check custom instrumentation or changes to runtime built-ins, then reproduce the exception with the same adapter version. This event describes internal setup, not an exception thrown by the application open hook.
+- **Next action:** Check the requestId and error in the configured operational event sink. Inspect custom instrumentation and reproduce the setup failure with the same adapter version.
 - **Runtime help:** `docs/errors.md#adapter-err-connection-setup`
 - **Runtime sources:** [src/runtime/handler/realtime.js](../src/runtime/handler/realtime.js), [src/testing.js](../src/testing.js), [src/vite.js](../src/vite.js)
 
@@ -1024,7 +1024,7 @@ using the shared log prefix.
 - **Cause:** The graceful shutdown sequence itself threw. Every application-supplied input is contained behind its own entry (a throwing ws shutdown hook, a rejecting or wedged sveltekit:shutdown listener, an overrunning drain), so this line means the sequence's own machinery raised - an adapter defect, or an application-side patch of a global the sequence reads, such as an instrumentation layer's rewrap of process or EventEmitter internals throwing when the listener list is read.
 - **Consequence:** The orderly steps after the throw were skipped, so the shutdown was not clean; the process still exits rather than hanging.
 - **Automatic recovery:** Not applicable.
-- **Next action:** Read the attached error. A stack through application instrumentation points at a broken global patch; anything else is adapter-owned and worth reporting with the attached error.
+- **Next action:** Check application instrumentation and reproduce with the same adapter version. Capture details in application code before reporting the failure. The console records only the shutdown error ID.
 - **Runtime help:** `docs/errors.md#adapter-err-shutdown-failed`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
 
@@ -1254,7 +1254,7 @@ using the shared log prefix.
 - **Cause:** Something emitted an operational diagnostic the runtime could not build a record from - a malformed event name, an unknown severity or data class, or a bad timestamp. A field that cannot be SERIALIZED is a different, quieter failure: the renderer absorbs it by printing the envelope with the attributes stripped, so the event still appears minus its attributes and no error line prints - the render path reports only its own total collapse (see ADAPTER-ERR-DIAGNOSTIC-RENDER-COLLAPSE).
 - **Consequence:** That diagnostic is DROPPED: it reaches neither the configured sink nor the log, so the failure it was reporting leaves no structured trace. Everything else keeps emitting normally.
 - **Automatic recovery:** None for the dropped record. Telemetry deliberately never throws, so the emitting path continued as if it had been reported.
-- **Next action:** Read the event name printed with this line and fix the emitter. If it is application or plugin code calling the diagnostic surface, check the record against the documented shape.
+- **Next action:** Check the emitter against the documented event shape. The console omits malformed event fields and errors thrown while reading them.
 - **Runtime help:** `docs/errors.md#adapter-err-diagnostic-record-shape`
 - **Runtime sources:** [src/runtime/diagnostic.js](../src/runtime/diagnostic.js)
 

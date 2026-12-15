@@ -22,12 +22,12 @@ export { DIAGNOSTIC_PREFIX, DIAGNOSTIC_SCHEMA_VERSION, createDiagnostic, formatD
 const OPERATIONAL_EVENT_SINK = Symbol.for('lantean.operational-event-sink.v1');
 const OPERATIONAL_EVENT_SINK_REGISTRY = Symbol.for('lantean.operational-event-sink-registry.v1');
 
-// The hook events selected below retain application error text for a configured
-// sink. The default console and sink-failure fallback for these events print
-// the stable error identity.
-function consoleSafeHookDiagnostic(record) {
+// Keep application errors in the configured sink. Snapshot the console fields
+// before the sink can change its attributes and then throw or reject.
+function consoleSafeDiagnostic(record) {
 	if (record.source !== 'svelte-adapter-ws') return record;
 	let errorId;
+	let field;
 	if (record.component === 'runtime.websocket') {
 		switch (record.event) {
 			case 'ws.message-hook.threw': errorId = ADAPTER_ERROR_IDS.MESSAGE_HOOK; break;
@@ -57,10 +57,38 @@ function consoleSafeHookDiagnostic(record) {
 		}
 	} else if (record.component === 'plugins.groups' && record.event === 'group.async-on-join.rejected') {
 		errorId = ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN;
+	} else if (record.component === 'vite.websocket') {
+		if (record.event === 'vite.handler.load-failed') errorId = ADAPTER_ERROR_IDS.VITE_LOAD;
+		else if (record.event === 'vite.handler.reload-failed') errorId = ADAPTER_ERROR_IDS.VITE_RELOAD;
+		else return record;
+	} else if (record.component === 'runtime.admin' && record.event === 'admin.handler-failed') {
+		errorId = ADAPTER_ERROR_IDS.ADMIN_HANDLER;
+	} else if (record.component === 'runtime.cluster' && record.event === 'cluster.worker-error') {
+		errorId = ADAPTER_ERROR_IDS.CLUSTER_WORKER_ERROR;
+	} else if (record.component === 'runtime.warmup' && record.event === 'runtime.warmup.render-failed') {
+		errorId = ADAPTER_ERROR_IDS.WARMUP_RENDER;
+		field = 'path';
+	} else if (record.event === record.component + '.failed') {
+		switch (record.component) {
+			case 'runtime.ssr': errorId = ADAPTER_ERROR_IDS.SSR; break;
+			case 'runtime.authenticate': errorId = ADAPTER_ERROR_IDS.AUTHENTICATE; break;
+			case 'runtime.websocket-upgrade': errorId = ADAPTER_ERROR_IDS.UPGRADE_HOOK; break;
+			case 'runtime.websocket-open': errorId = ADAPTER_ERROR_IDS.CONNECTION_SETUP; break;
+			default: return record;
+		}
+		field = 'requestId';
 	} else {
 		return record;
 	}
-	// Use the registry-owned id even if a failing sink changed the attributes.
+	if (field) {
+		try {
+			const value = record.attributes?.[field];
+			if (typeof value === 'string') {
+				const dataClass = field === 'requestId' ? 'pseudonymous' : record.dataClass;
+				return { ...record, dataClass, attributes: { errorId, [field]: value } };
+			}
+		} catch { /* a failed attribute read must not erase the event */ }
+	}
 	return { ...record, dataClass: 'operational', attributes: { errorId } };
 }
 
@@ -78,7 +106,7 @@ function defaultOperationalEventSink(record) {
 	// that actually produced it.
 	let line;
 	try {
-		line = formatDiagnostic(consoleSafeHookDiagnostic(record));
+		line = formatDiagnostic(record);
 	} catch {
 		// An unserializable attribute (BigInt, circular reference) must not
 		// erase the event: drop the attributes, keep the envelope.
@@ -261,18 +289,14 @@ export function emitOperationalEvent(input) {
 	let record;
 	try {
 		record = createDiagnostic({ ...input, occurredAt: input?.occurredAt ?? wallIso() });
-	} catch (err) {
+	} catch {
 		// Telemetry must never turn the failure it reports into a crash: many
 		// callers emit from inside a catch block on a timer or a request
 		// path, where a throw here would take the worker down. An invalid
 		// record shape is a programming error for tests to surface; at
 		// runtime the last honest act is a plain console line.
 		try {
-			console.error(
-				adapterConsoleLine(ADAPTER_ERROR_IDS.DIAGNOSTIC_RECORD_SHAPE),
-				/** @type {any} */ (err)?.message ?? err,
-				input?.event
-			);
+			console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.DIAGNOSTIC_RECORD_SHAPE));
 		} catch { /* console gone */ }
 		return null;
 	}
@@ -287,18 +311,19 @@ export function emitOperationalEvent(input) {
 	// and the fallback's retry drops attributes entirely, so nothing mutated in
 	// there can reach the collapse.
 	Object.freeze(record);
+	const consoleRecord = consoleSafeDiagnostic(record);
 	const sink = globalThis[OPERATIONAL_EVENT_SINK];
 	if (typeof sink !== 'function') {
-		defaultOperationalEventSink(record);
+		defaultOperationalEventSink(consoleRecord);
 		return record;
 	}
 	try {
 		const result = sink(record);
 		if (result && typeof result.then === 'function') {
-			Promise.resolve(result).catch(() => sinkFailureFallback(record));
+			Promise.resolve(result).catch(() => sinkFailureFallback(consoleRecord));
 		}
 	} catch {
-		sinkFailureFallback(record);
+		sinkFailureFallback(consoleRecord);
 	}
 	return record;
 }

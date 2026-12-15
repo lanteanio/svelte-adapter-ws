@@ -53,6 +53,7 @@ import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { createAttributionFailureReporter, installAttribution } from './runtime/utils/attribution.js';
 import { reportResumeHookError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';
+import { safeErrorCode } from './runtime/utils/console-error.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
 import { authRequestBody, refuseUnreadBody } from './vite-request-body.js';
@@ -3002,7 +3003,7 @@ export default function uws(options = {}) {
 							devMetricsRegistry = picked;
 						}
 					} catch (err) {
-						console.error('[adapter-ws] metrics module load error detail:', err);
+						console.error('[adapter-ws] metrics module load failed:', safeErrorCode(err));
 					}
 				}
 
@@ -3021,10 +3022,6 @@ export default function uws(options = {}) {
 						...viteDiagnosticEndpoint(server),
 						error: err
 					}));
-					// The structured record keeps a bounded name/code/message;
-					// the raw error is what carries the stack, Vite frame, and
-					// source location a developer needs to follow the action.
-					console.error('[adapter-ws] handler load error detail:', err);
 				}
 			})();
 
@@ -3724,8 +3721,9 @@ export default function uws(options = {}) {
 				// maxPayload is exceeded. Consume that expected boundary event so an
 				// oversized dev frame cannot become an uncaught process exception.
 				ws.on('error', (err) => {
-					if (err?.code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
-						console.error('[svelte-adapter-ws/runtime.websocket] dev connection error:', err);
+					const code = safeErrorCode(err);
+					if (code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
+						console.error('[svelte-adapter-ws/runtime.websocket] dev connection error:', code);
 					}
 				});
 
@@ -4633,9 +4631,6 @@ export default function uws(options = {}) {
 					...viteDiagnosticEndpoint(server),
 					error: err
 				}));
-				// The raw error carries the stack, Vite frame, and source
-				// location the structured record deliberately bounds away.
-				console.error(`[adapter-ws] handler ${phase} error detail:`, err);
 			});
 		}
 	};

@@ -6,7 +6,7 @@ import {
 	adapterErrorDefinition,
 	adapterErrorProblem
 } from '../error-registry.js';
-import { emitOperationalEvent, formatDiagnostic } from '../diagnostic.js';
+import { diagnosticError, emitOperationalEvent, formatDiagnostic } from '../diagnostic.js';
 
 const MAX_TEXT = 512;
 const LEVELS = new Set(TELEMETRY_LEVELS);
@@ -22,10 +22,11 @@ function bounded(value, fallback = 'unknown') {
 
 function errorFields(error) {
 	if (error == null) return null;
+	const { name, code, message } = diagnosticError(error);
 	return {
-		name: bounded(error.name, 'Error').slice(0, 80),
-		code: error.code == null ? null : bounded(error.code).slice(0, 80),
-		message: bounded(error.message ?? error)
+		name: bounded(name, 'Error'),
+		code: code == null ? null : bounded(code),
+		message: bounded(message)
 	};
 }
 
@@ -92,17 +93,13 @@ export function emitOperationalDiagnostic(input) {
 	let record;
 	try {
 		record = createOperationalDiagnostic(input);
-	} catch (err) {
+	} catch {
 		// The same last honest act as emitOperationalEvent's own guard: the
 		// composed emitters sit on failure paths, and a throw here - a broken
 		// injected clock included - would replace the failure being reported
 		// with a crash inside the telemetry itself.
 		try {
-			console.error(
-				adapterConsoleLine(ADAPTER_ERROR_IDS.DIAGNOSTIC_RECORD_SHAPE),
-				/** @type {any} */ (err)?.message ?? err,
-				input?.event
-			);
+			console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.DIAGNOSTIC_RECORD_SHAPE));
 		} catch { /* console gone */ }
 		return null;
 	}

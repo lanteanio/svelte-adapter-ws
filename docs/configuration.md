@@ -458,7 +458,7 @@ keeps using `ORIGIN`.
 | `WORKER_BOOT_TIMEOUT_MS` | `60000` | Boot deadline for a worker that stops acking liveness mid-init; `0` disables. |
 | `STATE_HASH_EPOCH_MS` | `0` | Time window in milliseconds for grouping worker hashes. With `0`, the primary uses twice `websocket.stateHashIntervalMs`. Set that option above zero to enable reports. |
 | `RESTART_ON_STATE_DIVERGENCE` | off | Set to `1` to restart minority workers after state divergence. Detection requires `websocket.stateHashIntervalMs` above zero. The same switch also restarts workers that report a relay gap, independently of hash reporting. |
-| `WS_DEBUG` | off | Set to `1` to enable structured WebSocket debug logging (open, close, subscribe, publish) |
+| `WS_DEBUG` | off | Set to `1` for WebSocket lifecycle and delivery logs. Session IDs, topics, events and wire capabilities use opaque references or counts. Compare references only within the same worker lifetime. |
 
 A second `SIGTERM` or `SIGINT` forces shutdown, including during
 initialization or the load-balancer delay. It aborts outstanding request

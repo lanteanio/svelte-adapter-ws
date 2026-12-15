@@ -81,6 +81,7 @@ import {
 import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, clearTimer, setIntervalTimer } from '../runtime.js';
 import { createDeadlineQueue, createFixedDelayQueue } from '../utils/timing-wheel.js';
 import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diagnostic.js';
+import { safeErrorCode } from '../utils/console-error.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorDefinition, adapterErrorMessage } from '../error-registry.js';
 import { wsModule } from '../ws-handler-bridge.js';
@@ -1764,8 +1765,9 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	// peer RST during setup must never become an uncaught emitter throw.
 	rawWs.on('error', (err) => {
 		if (rawWs.readyState !== 1) markSocketClosing(rawWs);
-		if (/** @type {any} */ (err)?.code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
-			console.error('[svelte-adapter-ws] connection error:', err);
+		const code = safeErrorCode(err);
+		if (code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
+			console.error('[svelte-adapter-ws] connection error:', code);
 		}
 	});
 	// Claim the adapter's slots as own properties before anything writes

@@ -688,11 +688,10 @@ describeUWS('graceful shutdown of the built server', () => {
 		expect(await whenExited(proc, 20000)).toBe(0);
 
 		// The documented line, findable by its invariant prefix, plus the stable
-		// ID tag an operator searches the reference by, plus the listener's own
-		// error so the log says WHICH cleanup was lost.
+		// ID tag, without any text supplied by the listener.
 		expect(output.text).toContain('a sveltekit:shutdown listener rejected');
 		expect(output.text).toContain('[ADAPTER-ERR-SHUTDOWN-LISTENER-REJECTED]');
-		expect(output.text).toContain('cleanup rejected on purpose');
+		expect(output.text).not.toContain('cleanup rejected on purpose');
 		// Containment is the other half: the listener registered AFTER the failing
 		// one still ran through its await and landed its final write.
 		expect(existsSync(marker), `the second listener was lost to the first one's rejection.\n--- server output ---\n${output.text}`).toBe(true);
@@ -715,7 +714,7 @@ describeUWS('graceful shutdown of the built server', () => {
 
 		expect(output.text).toContain('a sveltekit:shutdown listener threw');
 		expect(output.text).toContain('[ADAPTER-ERR-SHUTDOWN-LISTENER-THREW]');
-		expect(output.text).toContain('cleanup threw on purpose');
+		expect(output.text).not.toContain('cleanup threw on purpose');
 		expect(existsSync(marker), `the second listener was lost to the first one's throw.\n--- server output ---\n${output.text}`).toBe(true);
 		expect(readFileSync(marker, 'utf8')).toBe('survived:SIGTERM');
 		expect(output.text).toContain('Shutdown complete');

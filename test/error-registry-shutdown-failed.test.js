@@ -107,11 +107,10 @@ describeMaybe('ADAPTER-ERR-SHUTDOWN-FAILED against the built runtime', () => {
 			child.on('exit', (code) => { clearTimeout(timer); resolve({ code }); });
 		});
 
-		// The emission: the console entry's exact documented prefix, with the
-		// injected error attached so `nextAction`'s "read the attached error"
-		// has something to read.
+		// Operators can find the cause by ID without exposing the thrown value.
 		expect(out, 'the indexed line must reach the console').toContain(entry.messagePrefix);
-		expect(out).toContain('__SHUTDOWN_SEQUENCE_CRASH__');
+		expect(out).toContain(entry.id);
+		expect(out).not.toContain('__SHUTDOWN_SEQUENCE_CRASH__');
 
 		// The consequence, both halves: not clean, and an exit rather than a
 		// hang. The exit code is 0 - the process exits CLEANLY in the process
