@@ -5,7 +5,7 @@ import { rawConversation } from './helpers/raw-http.js';
 describe.each(['ready', 'draining'])('fixed probe framing while %s', lifecycle => {
  let payload, runtime;
  beforeAll(async () => {
-  payload = buildRuntime(); runtime = await bootRuntime(payload);
+  payload = buildRuntime({ native: true }); runtime = await bootRuntime(payload);
   if (lifecycle === 'draining') runtime.handler.beginDrain();
  });
  afterAll(async () => { await runtime?.close(); payload?.cleanup(); });
