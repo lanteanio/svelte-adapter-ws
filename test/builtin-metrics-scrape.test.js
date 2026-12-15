@@ -74,6 +74,11 @@ describe('scraping built-in metrics', () => {
 			const line = 'http_requests_total{method="GET",status="200"} 5\n';
 			expect(registry.serialize()).toContain(line);
 			expect(await server.platform.metricsSnapshot()).toContain(line);
+			const gauge = registry.gauge('upgrade_deferred_depth');
+			gauge.set(8);
+			expect(await server.platform.metricsSnapshot()).toContain('upgrade_deferred_depth 8\n');
+			gauge.remove();
+			expect(await server.platform.metricsSnapshot()).not.toContain('upgrade_deferred_depth ');
 		} finally {
 			await server.close();
 		}
@@ -93,6 +98,18 @@ describe('scraping built-in metrics', () => {
 					'smooth_commands_evicted_total{queue="client"} 7'
 				]);
 			}
+
+			// A full family must still leave room in the snapshot for a new
+			// adapter series, even if the registry could not store that series.
+			for (let i = 0; i <= 4096; i++) counter.inc({ queue: 'app' + i });
+			authority.inject('p', 1);
+			authority.inject('p', 2);
+			const snapshot = await server.platform.metricsSnapshot();
+			expect(snapshot).toContain('smooth_commands_evicted_total{queue="server"} 1\n');
+			expect(snapshot).toContain('smooth_commands_evicted_total{queue="client"} 7\n');
+			expect(snapshot).toContain('smooth_commands_evicted_total{queue="app0"} 1\n');
+			expect(snapshot).not.toContain('queue="app4096"');
+			expect(snapshot.split('\n').filter(line => line.startsWith('smooth_commands_evicted_total{')).length).toBeLessThanOrEqual(4096);
 		} finally {
 			await server.close();
 		}

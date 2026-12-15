@@ -776,34 +776,51 @@ export function readMetricMirror(scope = workerMetricMirror, registry) {
 			families: [...mirror.keys()].filter((name) => SIGNALS_BY_NAME.has(name)).sort()
 		});
 	}
-	let sources = mirror;
+	/** @param {string} name @param {MetricSeriesEntry} entry */
+	function append(name, entry) {
+		if (entry.histogram !== undefined) {
+			out.push({
+				name,
+				labels: entry.labels,
+				histogram: {
+					buckets: entry.histogram.buckets.slice(),
+					counts: entry.histogram.counts.slice(),
+					count: entry.histogram.count,
+					sum: entry.histogram.sum
+				}
+			});
+		} else {
+			out.push({ name, labels: entry.labels, value: entry.value });
+		}
+	}
+
 	const state = registry != null ? builtInRegistryStates().get(registry) : undefined;
-	if (state?.builtIn) {
-		for (const name of state.userRegistered) {
+	const registered = state?.builtIn ? state.userRegistered : undefined;
+	// Keep adapter series first. The registry already includes these writes
+	// unless a full family refused a new series.
+	for (const [name, series] of mirror) {
+		const family = registered?.has(name) ? state.families.get(name) : undefined;
+		for (const [key, entry] of series) {
+			const shared = family?.series.get(key);
+			// A gauge can also be absent because the application removed it.
+			if (!shared && family?.type === 'gauge' && family.series.size < MAX_REGISTRY_SERIES_PER_FAMILY) continue;
+			append(name, shared ?? entry);
+		}
+	}
+	// Include app-only labels after all mirrored series, once per label set.
+	if (registered) {
+		for (const name of registered) {
 			const signal = SIGNALS_BY_NAME.get(name);
 			if (!signal || signal.merged) continue;
 			const family = state.families.get(name);
 			if (family?.type !== signal.type) continue;
-			// Replace this family's mirror so adapter writes count only once.
-			if (sources === mirror) sources = new Map(mirror);
-			sources.set(name, family.series);
-		}
-	}
-	for (const [name, series] of sources) {
-		for (const entry of series.values()) {
-			if (entry.histogram !== undefined) {
-				out.push({
-					name,
-					labels: entry.labels,
-					histogram: {
-						buckets: entry.histogram.buckets.slice(),
-						counts: entry.histogram.counts.slice(),
-						count: entry.histogram.count,
-						sum: entry.histogram.sum
-					}
-				});
-			} else {
-				out.push({ name, labels: entry.labels, value: entry.value });
+			const seen = mirror.get(name);
+			let remaining = MAX_REGISTRY_SERIES_PER_FAMILY - (seen?.size ?? 0);
+			for (const [key, entry] of family.series) {
+				if (remaining <= 0) break;
+				if (seen?.has(key)) continue;
+				append(name, entry);
+				remaining--;
 			}
 		}
 	}
