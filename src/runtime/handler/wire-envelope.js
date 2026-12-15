@@ -48,10 +48,9 @@ export function lateWireEnvelope(prefix, data, seq, missed, epoch) {
 	};
 }
 
-// A missing schema version is written as zero.
+// A missing or null schema version is written as zero.
 export function codecVersion(wire) {
-	const version = wire?.schemaVersion;
-	return version === undefined ? 0 : version;
+	return wire?.schemaVersion ?? 0;
 }
 
 export function wireFrame(version, id, seq, payload, caps, epoch) {

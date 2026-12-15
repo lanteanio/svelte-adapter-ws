@@ -264,8 +264,8 @@ follows the same two branches without `path`. See the
   `false`.
 - If your codec used a `schemaVersion` from 128 to 255 in 0.0.1, choose an
   unused version from 0 to 127 and update both ends together. The high bit
-  now signals a frame without a sequence number. Omitting the server version
-  still selects zero. An out-of-range version makes the server send JSON,
+  now signals a frame without a sequence number. A missing or null server
+  version selects zero. An out-of-range version makes the server send JSON,
   which bypasses a binary-only decoder. On client ingress, `send` returns
   `false` so the caller can fall back.
 - Read the boolean from a publish call as "the topic had a subscriber or a

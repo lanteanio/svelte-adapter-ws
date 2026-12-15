@@ -47,9 +47,14 @@ for (const surface of ['production', 'testing']) {
 			return { client, binary };
 		}
 
-		it.each(['stateless', 'shared', 'stateful'])('defaults omitted %s schema versions to zero', async kind => {
-			const topic = 'unversioned-' + kind;
+		const defaults = ['stateless', 'shared', 'stateful'].flatMap(kind => [
+			[kind, 'omitted', {}],
+			[kind, 'null', { schemaVersion: null }]
+		]);
+		it.each(defaults)('defaults %s codecs with a %s version to zero', async (kind, version, fields) => {
+			const topic = 'unversioned-' + kind + '-' + version;
 			const wire = {
+				...fields,
 				capability: 'unversioned:1',
 				shared: kind === 'shared',
 				state: kind === 'stateful' ? { onAttach: () => ({}), onDetach() {} } : undefined,
