@@ -189,6 +189,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   batches with extra bytes after the last command.
 - When the server cannot read an upgrade hook's returned user data, it
   now sends HTTP 500 and frees the connection slot.
+- WebSocket handshakes can complete during drain. The server runs `open`
+  and includes the socket in shutdown with close code 1001. Return upgrade
+  metadata as enumerable properties to keep it on the socket.
+- Static text files such as `.txt` now include a UTF-8 charset.
 - HTTP/1.1 responses that send their headers during graceful drain now
   include `Connection: close` over both HTTP and HTTPS.
 - The dev dashboard caps live streams at 32 per server, skips updates for

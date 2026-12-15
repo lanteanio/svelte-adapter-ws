@@ -166,6 +166,15 @@ Replace `'false'` with `false` in adapter options. Use a boolean or an
 integer from 0 to 2147483647 for `compression`. For `maxBackpressure`,
 use a positive integer up to 2147483647.
 
+Return application data from `upgrade` as ordinary enumerable properties.
+Non-enumerable fields can disappear when the adapter copies the data,
+including a field named `__adapter_uws_connection_permit__`. Store custom
+metadata under your own key.
+
+An accepted WebSocket can reach `open` during shutdown and then close with
+code 1001. Remove a draining instance from rotation when readiness fails.
+Pair resources allocated in `open` with cleanup in `close`.
+
 If you enable compression, measure traffic with your actual messages.
 Text can now be compressed from 256 UTF-8 bytes and binary payloads from
 512 bytes. Smaller messages stay plain. The `compress: false` option still
@@ -324,6 +333,10 @@ Set `proxy_http_version 1.1;` in each nginx location that forwards to the
 adapter. In HAProxy, use HTTP/1.1 on the backend, including health checks.
 For example, use `http-check send meth GET uri /healthz ver HTTP/1.1 hdr Host example.com`
 with your own hostname and health path.
+
+Static text files can now include a UTF-8 charset, for example
+`text/plain; charset=utf-8`. If you only need to check the media type,
+compare the portion of `Content-Type` before the first semicolon.
 
 Use the URL spelling a browser sends for mounted paths. For example, use
 `/pr%C3%BCfung` for a probe path containing a u with an umlaut. Keep
