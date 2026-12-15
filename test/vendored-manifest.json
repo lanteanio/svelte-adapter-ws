@@ -608,6 +608,46 @@
 			{
 				"lead": "if (br ? !isBitReaderExactEnd(br) : !r.done)",
 				"ours": "if (br ? !br.done : !r.done)"
+			},
+			{
+				"lead": " * When `stagedFields` is supplied, `KEY-ASSIGN` bindings on `dict.fields` are\n * staged rather than mutating `dict.fields` immediately.\n",
+				"ours": " * Single updates allocate staging only at the first key assignment. A\n * batch shares its pending assignments across all of its entries.\n"
+			},
+			{
+				"lead": "\tconst readFieldKey = stagedFields !== undefined\n\t\t? () => readStagedKey(r, dict.fields, stagedFields)\n\t\t: () => dict.fields.readKey(r);\n",
+				"ours": "\tconst readFieldKey = () => {\n\t\tif (!stagedFields && (r._buf[r.pos] & 0x7f)) return dict.fields.readKey(r);\n\t\treturn readStagedKey(r, dict.fields, stagedFields ??= createStagedKeys());\n\t};\n"
+			},
+			{
+				"lead": "\treturn { numFields, litPairs, remFields };\n",
+				"ours": "\treturn { numFields, litPairs, remFields, stagedFields };\n"
+			},
+			{
+				"lead": "\t}\n\tif (keySlots !== undefined) {\n\t\tnumericOrders.delete(keySlots);\n",
+				"ours": "\t}\n\treturn commitDeltaEntry(dict, key, keySlots, head, out);\n}\n\nfunction commitDeltaEntry(dict, key, keySlots, head, out) {\n\tif (keySlots !== undefined) {\n\t\tnumericOrders.delete(keySlots);\n"
+			},
+			{
+				"lead": "function readXYPair(r, requireFinite) {\n\tconst x = r.f32();\n\tconst y = r.f32();\n\tif (requireFinite && (!Number.isFinite(x) || !Number.isFinite(y))) return null;\n\treturn { x, y };\n}\n",
+				"ours": "function readXYPair(r) {\n\tconst x = r.f32();\n\tconst y = r.f32();\n\tif (!Number.isFinite(x) || !Number.isFinite(y)) return null;\n\treturn { x, y };\n}\n\n// A single update to existing fields needs only the stream undo log.\n// Return undefined if the frame introduces a new baseline or stream.\nfunction readExistingDelta(br, dict, key, head) {\n\tconst prev = dict.baseline.get(key);\n\tif (prev === undefined) return;\n\tconst fields = head ? head.numFields : dict.lastNum.get(key);\n\tif (!head && !fields?.length) return null;\n\tconst slots = dict.slots.get(key);\n\tconst list = [];\n\tfor (let i = 0; i < fields.length; i++) {\n\t\tconst slot = slots?.get(fields[i]);\n\t\tif (slot === undefined) return;\n\t\tlist.push(slot);\n\t}\n\tconst data = head ? buildDeltaBase(prev, head.litPairs, head.remFields) : { ...prev };\n\tif (!readStreams(br, [{ list, fields, data }])) return null;\n\tif (head) return commitDeltaEntry(dict, key, slots, head, data);\n\tdict.baseline.set(key, data);\n\treturn data;\n}\n"
+			},
+			{
+				"lead": "\t\t\tcase OP_STATE: {\n\t\t\t\tconst t = readDeltaStamp(r, dict);\n\t\t\t\tconst key = dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n\t\t\t\tconst data = JSON.parse(r.str());\n\t\t\t\treturn { event: 'update', data: { key, data }, t };\n\t\t\t}\n\t\t\tcase OP_STATE_BINARY: {\n\t\t\t\tconst prevLastT = dict.lastT;\n\t\t\t\tconst t = readDeltaStamp(r, dict);\n\t\t\t\tdict.lastT = prevLastT;\n\t\t\t\tconst stagedKey = createStagedKeys();\n\t\t\t\tconst key = readStagedKey(r, dict, stagedKey);\n\t\t\t\tif (key === null) return null;\n\t\t\t\tconst data = readBinaryState(r, decodeBinary, true);\n\t\t\t\tif (data === INVALID) return null;\n\t\t\t\tdict.lastT = t;\n\t\t\t\tcommitStagedKeys(dict, stagedKey);\n\t\t\t\treturn { event: 'update', data: { key, data }, t };\n\t\t\t}\n\t\t\tcase OP_STATE_DELTA: {\n\t\t\t\tconst t = readDeltaStamp(r, dict);\n\t\t\t\tconst key = dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n\t\t\t\tconst head = readDeltaHead(r, dict);\n\t\t\t\tif (head === null) return null;\n\t\t\t\tconst br = head.numFields.length > 0 ? new BitReader(r._buf, r.pos) : null;\n\t\t\t\tconst out = applyDeltaEntry(dict, key, head, br);\n\t\t\t\treturn { event: 'update', data: { key, data: out }, t };\n\t\t\t}\n\t\t\tcase OP_STATE_DELTA_SAME: {\n\t\t\t\tconst t = readDeltaStamp(r, dict);\n\t\t\t\tconst key = dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n\t\t\t\tconst out = applySameEntry(dict, key, new BitReader(r._buf, r.pos));\n\t\t\t\tif (out === null) return null;\n\t\t\t\treturn { event: 'update', data: { key, data: out }, t };\n\t\t\t}\n",
+				"ours": "\t\t\tcase OP_STATE:\n\t\t\tcase OP_XY:\n\t\t\tcase OP_STATE_BINARY:\n\t\t\tcase OP_STATE_DELTA:\n\t\t\tcase OP_STATE_DELTA_SAME: {\n\t\t\t\tconst t = readDeltaStamp(r, { lastT: dict.lastT });\n\t\t\t\t// Only a zero keyref assigns an id. A nonzero low group makes\n\t\t\t\t// the common reference path read-only, even for long varints.\n\t\t\t\tlet evicted;\n\t\t\t\tconst stagedKey = (r._buf[r.pos] & 0x7f) ? null : createStagedKeys(k => { evicted = k; });\n\t\t\t\tconst key = stagedKey ? readStagedKey(r, dict, stagedKey) : dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n\t\t\t\tlet data;\n\t\t\t\tif (op === OP_STATE_BINARY) {\n\t\t\t\t\tdata = readBinaryState(r, decodeBinary, true);\n\t\t\t\t\tif (data === INVALID) return null;\n\t\t\t\t} else if (op === OP_XY) {\n\t\t\t\t\tdata = readXYPair(r);\n\t\t\t\t\tif (data === null || !r.done) return null;\n\t\t\t\t} else if (op === OP_STATE) {\n\t\t\t\t\tconst raw = r.str();\n\t\t\t\t\tif (!r.done) return null;\n\t\t\t\t\tdata = JSON.parse(raw);\n\t\t\t\t} else {\n\t\t\t\t\tconst same = op === OP_STATE_DELTA_SAME;\n\t\t\t\t\tconst head = same ? null : readDeltaHead(r, dict);\n\t\t\t\t\tif (!same && !head) return null;\n\t\t\t\t\tconst br = new BitReader(r._buf, r.pos);\n\t\t\t\t\tdata = readExistingDelta(br, dict, key, head);\n\t\t\t\t\tif (data === null) return null;\n\t\t\t\t\tif (data === undefined) {\n\t\t\t\t\t\tif (same) return null;\n\t\t\t\t\t\tconst staged = stageDict(dict);\n\t\t\t\t\t\tif (evicted !== undefined) clearKeyState(staged, evicted);\n\t\t\t\t\t\tdata = applyDeltaEntry(staged, key, head, br);\n\t\t\t\t\t\tif (!br.done) return null;\n\t\t\t\t\t\tcommitStage(staged);\n\t\t\t\t\t}\n\t\t\t\t\tif (head?.stagedFields) commitStagedKeys(dict.fields, head.stagedFields);\n\t\t\t\t}\n\t\t\t\tdict.lastT = t;\n\t\t\t\tif (stagedKey) commitStagedKeys(dict, stagedKey);\n\t\t\t\treturn { event: 'update', data: { key, data }, t };\n\t\t\t}\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\tconst out = readXYPair(r, true);\n",
+				"ours": "\t\t\t\t\t\tconst out = readXYPair(r);\n"
+			},
+			{
+				"lead": "\t\t\tcase OP_XY: {\n\t\t\t\tconst t = readDeltaStamp(r, dict);\n\t\t\t\tconst key = dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n\t\t\t\treturn { event: 'update', data: { key, data: readXYPair(r, false) }, t };\n\t\t\t}\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\t\t\tstate = readXYPair(r, true);\n",
+				"ours": "\t\t\t\t\tstate = readXYPair(r);\n"
+			},
+			{
+				"lead": "\t\t\tcase OP_REMOVE: {\n\t\t\t\tconst key = dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n",
+				"ours": "\t\t\tcase OP_REMOVE: {\n\t\t\t\tconst stagedKey = createStagedKeys();\n\t\t\t\tconst key = readStagedKey(r, dict, stagedKey);\n\t\t\t\tif (key === null || !r.done) return null;\n\t\t\t\tcommitStagedKeys(dict, stagedKey);\n"
 			}
 		]
 	},

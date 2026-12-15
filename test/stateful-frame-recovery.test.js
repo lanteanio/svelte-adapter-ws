@@ -3,6 +3,10 @@ import {
 	CURSOR_SCHEMA_VERSION_DICT, CURSOR_SCHEMA_VERSION_TIME, CURSOR_SCHEMA_VERSION_STREAM,
 	CursorDecodeDict, CursorStreamEncodeDict, encodeCursor, decodeCursor
 } from '../src/plugins/cursor/codec.js';
+import {
+	OP_STATE, OP_XY, OP_STATE_DELTA, OP_STATE_DELTA_SAME,
+	SmoothEncodeDict, SmoothDecodeDict, encodeSmooth, decodeSmooth
+} from '../src/plugins/smooth/codec.js';
 import { ByteWriter } from '../src/runtime/wire.js';
 import { BitReader, BitWriter } from '../src/runtime/wire-bits.js';
 import { createStreamSlot, readStreamValue, writeStreamValue } from '../src/runtime/wire-stream.js';
@@ -107,5 +111,96 @@ describe('cursor frame completion', () => {
 		expect(read(withExtraByte(empty))).toBeNull();
 		expect(dec.lastT).toBe(t - 16);
 		expect(read(empty)).toEqual({ event: 'bulk', data: [], t });
+	});
+});
+
+describe('single Smooth updates', () => {
+	it.each([
+		[OP_STATE, [1, 2, 3]],
+		[OP_XY, { x: 1.5, y: 2.5 }],
+		[OP_STATE_DELTA, { tag: 'hello' }]
+	])('retains the initial stamp and keys after a partial or extended update (opcode %i)', (op, data) => {
+		const dec = new SmoothDecodeDict();
+		const row = { key: 'a', data };
+		const frame = encodeSmooth('update', row, new SmoothEncodeDict(() => 200));
+		expect(frame[0]).toBe(op);
+		expect(decodeSmooth(withExtraByte(frame), dec)).toBeNull();
+		if (op === OP_STATE) {
+			const bad = frame.slice();
+			bad[bad.length - 1] = 0x78;
+			expect(decodeSmooth(bad, dec)).toBeNull();
+		}
+		expect(dec.lastT).toBe(-1);
+		expect(dec.byId.size).toBe(0);
+		expect(dec.fields.byId.size).toBe(0);
+		expect(dec.baseline.size).toBe(0);
+		expect(decodeSmooth(frame, dec)).toEqual({ event: 'update', data: row, t: 200 });
+	});
+
+	it.each([NaN, Infinity, -Infinity])('discards an XY pair containing %s', x => {
+		const dec = new SmoothDecodeDict();
+		const w = new ByteWriter();
+		w.u8(OP_XY);
+		w.varint(200);
+		w.varint(0);
+		w.varint(0);
+		w.str('a');
+		w.f32(x);
+		w.f32(1);
+		expect(decodeSmooth(w.take(), dec)).toBeNull();
+		expect(dec.byId.size).toBe(0);
+		expect(dec.lastT).toBe(-1);
+	});
+
+	it('can retry a delta, its repeat set and removal on the same connection', () => {
+		let t = 100;
+		const enc = new SmoothEncodeDict(() => (t += 16));
+		const dec = new SmoothDecodeDict();
+		const key = 'a';
+		let previous = { tag: 'hello' };
+		const update = data => encodeSmooth('update', { key, data }, enc);
+		expect(decodeSmooth(update(previous), dec)?.data).toEqual({ key, data: previous });
+		for (let i = 0; i < 3; i++) {
+			const data = { tag: 'hello', x: 10 + i, y: 20 + i };
+			const frame = update(data);
+			expect(frame[0]).toBe(i ? OP_STATE_DELTA_SAME : OP_STATE_DELTA);
+			const fields = [...dec.fields.byId];
+			expect(decodeSmooth(withExtraByte(frame), dec)).toBeNull();
+			expect(decodeSmooth(frame.subarray(0, -1), dec)).toBeNull();
+			if (i === 2) {
+				const dirty = frame.slice();
+				dirty[dirty.length - 1] |= 1;
+				expect(decodeSmooth(dirty, dec)).toBeNull();
+			}
+			expect(dec.lastT).toBe(t - 16);
+			expect([...dec.fields.byId]).toEqual(fields);
+			expect(dec.baseline.get(key)).toEqual(previous);
+			if (i) expect(dec.slots.get(key).get('x').prev).toBe(previous.x);
+			else expect(dec.slots.size).toBe(0);
+			expect(decodeSmooth(frame, dec)).toEqual({ event: 'update', data: { key, data }, t });
+			previous = data;
+		}
+		const remove = encodeSmooth('remove', { key }, enc);
+		expect(decodeSmooth(withExtraByte(remove), dec)).toBeNull();
+		expect(dec.baseline.get(key)).toEqual(previous);
+		expect(dec.slots.has(key)).toBe(true);
+		expect(dec.lastNum.has(key)).toBe(true);
+		expect(decodeSmooth(remove, dec)).toEqual({ event: 'remove', data: { key } });
+		expect(dec.baseline.has(key)).toBe(false);
+	});
+
+	it('evicts the oldest key only when the replacement frame completes', () => {
+		const enc = new SmoothEncodeDict(() => 100, 2);
+		const dec = new SmoothDecodeDict(2);
+		for (const [key, x] of [['a', 1], ['b', 2], ['c', 3]]) {
+			const row = { key, data: { x, tag: key } };
+			const frame = encodeSmooth('update', row, enc);
+			if (key === 'c') {
+				expect(decodeSmooth(frame.subarray(0, -1), dec)).toBeNull();
+				expect([...dec.baseline.keys()]).toEqual(['a', 'b']);
+			}
+			expect(decodeSmooth(frame, dec)?.data).toEqual(row);
+		}
+		expect([...dec.baseline.keys()]).toEqual(['b', 'c']);
 	});
 });

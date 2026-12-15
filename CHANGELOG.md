@@ -161,6 +161,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Simulations now control lease expiry, chaos sampling, warmup deadlines
   and browser frame scheduling. Run `npm run sim:golden` to check the
   saved fingerprints for the single-worker and cluster simulations.
+- Cursor and Smooth clients now discard incomplete updates, non-finite
+  coordinates and frames with unexpected trailing data before advancing
+  their decoding state. A rejected frame leaves the previous keys,
+  timestamps and positions available to the next update.
 - The 10-second upload timeout pauses while the server applies backpressure.
   After refusing a request based on its declared size, the server closes
   the connection if the remaining body exceeds 8 MiB or takes over 10 seconds.
