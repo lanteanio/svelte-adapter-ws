@@ -26,6 +26,8 @@ describe('createTrustedProxyMatcher', () => {
 		expect(ipv6.match('2001:db8::1')).toBe(true);
 		for (const ip of addresses) expect(ipv6.match(ip)).toBe(false);
 		expect(() => createTrustedProxyMatcher('::ffff:10.0.0.0/33')).toThrow(/prefix length/);
+		expect(() => createTrustedProxyMatcher('::ffff:0:0/64')).toThrow(/prefix length/);
+		expect(createTrustedProxyMatcher('::ffff:0:0/96').match('10.1.2.3')).toBe(true);
 	});
 
 	it('matches an exact IPv4 address', () => {

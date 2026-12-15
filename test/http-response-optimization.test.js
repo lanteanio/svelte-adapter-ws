@@ -35,7 +35,7 @@ beforeAll(async () => {
 						});
 						return response;
 					}
-					const headers = { 'content-type': 'text/html' };
+					const headers = { 'content-type': route === '/mixed' ? 'Text/HTML ; charset=utf-8' : 'text/html' };
 					const vary = new URL(request.url).searchParams.get('vary');
 					if (vary !== null) headers.vary = vary;
 					if (route === '/shared') headers['cache-control'] = 'public';
@@ -67,7 +67,7 @@ function read(route, encoding = 'gzip') {
 }
 
 it.each(codings)('retains length and %s compression on ready multi-chunk renders', async (coding, decode) => {
-	for (const route of ['/shared', '/private']) {
+	for (const route of ['/shared', '/private', '/mixed']) {
 		const result = await read(route, coding);
 		expect(result.status).toBe(200);
 		expect(result.headers['content-encoding']).toBe(coding);

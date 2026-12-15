@@ -195,27 +195,36 @@ describeUWS('TRUSTED_PROXIES gates forwarding headers on the /__realtime/* admin
 		expect(badDirectHost.status).toBe(400);
 	});
 
-	it('builds the admin Request URL from direct Host for untrusted peers and from proxy headers for listed peers', async () => {
-		for (const [peer, expected] of [['192.0.2.1', 'http://internal:3000'], ['127.0.0.1', 'https://public.example:8443']]) {
-			vi.stubEnv('TRUSTED_PROXIES', peer);
-			const payload = buildRuntime({
-				replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ adminPath: '/__realtime', adminAuthAcknowledged: true }) },
-				wsHandlerSource: 'export function admin(request) { return new Response(request.url); }'
+	it.each([
+		['192.0.2.1', 'http://internal:3000'],
+		['127.0.0.1', 'https://public.example:8443']
+	])('builds the admin Request URL with TRUSTED_PROXIES=%s', async (peer, expected) => {
+		const prefix = 'ADMIN_PROXY_TEST_';
+		const payload = buildRuntime({
+			replace: {
+				ENV_PREFIX: JSON.stringify(prefix),
+				WS_ENABLED: 'true',
+				WS_OPTIONS: JSON.stringify({ adminPath: '/__realtime', adminAuthAcknowledged: true })
+			},
+			wsHandlerSource: 'export function admin(request) { return new Response(request.url); }'
+		});
+		let running;
+		try {
+			vi.stubEnv(prefix + 'TRUSTED_PROXIES', peer);
+			vi.stubEnv(prefix + 'HOST_HEADER', 'x-forwarded-host');
+			vi.stubEnv(prefix + 'PROTOCOL_HEADER', 'x-forwarded-proto');
+			vi.stubEnv(prefix + 'PORT_HEADER', 'x-forwarded-port');
+			running = await bootRuntime(payload);
+			const reply = await requestWire(running.port, '/__realtime/probe', {
+				host: 'internal:3000',
+				headers: [['X-Forwarded-Host', 'public.example'], ['X-Forwarded-Proto', 'https'], ['X-Forwarded-Port', '8443']]
 			});
-			let running;
-			try {
-				running = await bootRuntime(payload);
-				const reply = await requestWire(running.port, '/__realtime/probe', {
-					host: 'internal:3000',
-					headers: [['X-Forwarded-Host', 'public.example'], ['X-Forwarded-Proto', 'https'], ['X-Forwarded-Port', '8443']]
-				});
-				expect(reply.status).toBe(200);
-				expect(reply.body).toBe(expected + '/__realtime/probe');
-			} finally {
-				vi.unstubAllEnvs();
-				await running?.close();
-				payload.cleanup();
-			}
+			expect(reply.status).toBe(200);
+			expect(reply.body).toBe(expected + '/__realtime/probe');
+		} finally {
+			vi.unstubAllEnvs();
+			await running?.close();
+			payload.cleanup();
 		}
 	});
 });

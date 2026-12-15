@@ -93,6 +93,8 @@ describeUWS('the configured proxy headers on the built runtime', () => {
 		for (const headers of [
 			['X-Forwarded-Port: 80/__realtime/introspect'],
 			['X-Forwarded-Port: 0x50'],
+			['X-Forwarded-Port: 65536'],
+			['X-Forwarded-Proto: %68ttps'],
 			['X-Forwarded-Proto: ftp'],
 			['X-Forwarded-Proto: %E0%A4%A']
 		]) {

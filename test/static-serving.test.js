@@ -172,6 +172,7 @@ describe('static serving', () => {
 		expect(res.status).toBe(200);
 		expect(res.headers.get('content-range')).toBeNull();
 		expect(res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+		expect(res.headers.get('accept-ranges')).toBeNull();
 		expect(await res.text()).toBe('export const immutable = true;');
 	});
 

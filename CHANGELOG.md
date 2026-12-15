@@ -169,6 +169,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   include `Connection: close` over both HTTP and HTTPS.
 - The dev dashboard and its saved diagnostic report now identify the WS
   adapter in both the page title and heading.
+- HTTP and WebSocket requests agree on forwarded protocols and the decimal
+  port range 0 to 65535. Hexadecimal IPv4-mapped proxy ranges below /96
+  are rejected at startup.
+- Immutable files served without ranges no longer advertise byte ranges.
+  Rendered responses match compressible media types regardless of case.
 - Publishing to a group role with no members once again leaves the payload
   untouched. Serialization errors still reach the caller for a populated role.
 - Read-only CRDT channels roll back unconfirmed edits without invalidating

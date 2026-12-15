@@ -139,7 +139,7 @@ export function isOriginAllowed(reqOrigin, headers, ctx) {
 			const requestPort = trustProxyHeaders && ctx.portHeader ? headers[ctx.portHeader] : undefined;
 			let expectedHost = requestHost;
 			if (requestPort) {
-				if (!PORT.test(requestPort)) return false;
+				if (!validPort(requestPort)) return false;
 				expectedHost = withPort(requestHost, requestPort);
 			}
 			expectedHost = expectedHost.toLowerCase();
@@ -278,8 +278,10 @@ export function describeUnsafeSameOriginConfig(input) {
  * @property {string} portHeader      - lowercased PORT_HEADER name, '' when unset
  */
 
-/** A port as RFC 3986 spells one. */
-const PORT = /^[0-9]+$/;
+/** @param {string} port */
+function validPort(port) {
+	return /^[0-9]+$/.test(port) && Number(port) <= 65535;
+}
 
 /**
  * A header value that cannot be part of the request's origin. Names the
@@ -311,18 +313,8 @@ export class OriginHeaderError extends Error {
  * @returns {string}
  */
 export function originFromHeaders(headers, source) {
-	const defaultProtocol = source.isTls ? 'https' : 'http';
-	let protocol = defaultProtocol;
-	if (source.protocolHeader) {
-		const claimed = headers[source.protocolHeader];
-		if (claimed) {
-			try {
-				protocol = decodeURIComponent(claimed).toLowerCase();
-			} catch {
-				throw new OriginHeaderError(source.protocolHeader, "'http' or 'https'");
-			}
-		}
-	}
+	const claimed = source.protocolHeader && headers[source.protocolHeader];
+	const protocol = claimed ? claimed.toLowerCase() : (source.isTls ? 'https' : 'http');
 	if (protocol !== 'http' && protocol !== 'https') {
 		throw new OriginHeaderError(source.protocolHeader, "'http' or 'https'");
 	}
@@ -335,7 +327,7 @@ export function originFromHeaders(headers, source) {
 
 	const port = source.portHeader ? headers[source.portHeader] : undefined;
 	if (!port) return `${protocol}://${host}`;
-	if (!PORT.test(port)) throw new OriginHeaderError(source.portHeader, 'a port number');
+	if (!validPort(port)) throw new OriginHeaderError(source.portHeader, 'a port number');
 	return `${protocol}://${withPort(host, port)}`;
 }
 
