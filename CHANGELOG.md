@@ -19,10 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is sent as the answer with its status, headers and body. It used to open the
   connection without any user data. A returned `Error` answers 500 as a thrown
   one does. Production, `vite dev` and `createTestServer` agree.
-- Arming client subscription authorization during startup now rechecks
-  subscriptions accepted while initialization was pending. Clients receive
-  the usual denial for a refused request with a reference. Server grants stay
-  in place.
+- Enabling client subscription authorization or switching it to strict mode
+  now rechecks existing client subscriptions, including those accepted
+  during startup. The adapter sends a denial for a refused request with a
+  reference. Server grants stay in place.
 - Forwarded ports with leading zeros are read as decimal. List allowed
   origins in browser form, with a lowercase scheme and host, no default
   port and no trailing slash. The Vite authentication endpoint checks
@@ -332,6 +332,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server from starting. A hook set to `null` or `false` is off. Decimal port
   strings in range, `null` and `''` still work with a warning. Bind errors
   include the requested address and port and keep the Node error as `cause`.
+  An empty host or a whole handler set to `false`, `''` or an array now
+  fails at startup.
 
 - Nested Smooth drains leave the active command and its random sequence
   with the calling tick, so each command is applied and acknowledged once.
@@ -347,6 +349,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This keeps work per edit independent of the number of roots.
 - Smooth channels hold commands until the current connection finishes syncing.
   Queued commands still predict immediately and replay on the new state.
+  A custom transport must return a catalog object to finish syncing.
+  A null or undefined result keeps up to 256 unsent commands queued.
 - Smooth channels rebuild their roster after reconnecting in a hidden tab.
   Refocusing a tab that kept its synchronized socket preserves live entities.
 - Wire publishes honor sender exclusions during the replay-to-live handoff.

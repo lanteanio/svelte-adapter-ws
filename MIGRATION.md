@@ -111,6 +111,11 @@ versions can drop updates or decode a position incorrectly. Replace every
 worker and browser bundle together, and reload open tabs before resuming
 binary traffic. See the [payload examples](./test-vectors/smooth-state.json).
 
+If you supply a custom Smooth transport, have `sync()` resolve to the
+current catalog object on success. A `null` or `undefined` result leaves
+commands queued while the client retries. Only the latest 256 unsent
+commands are retained.
+
 ### Check environment values
 
 Check what each flag did in 0.0.1 before setting it to `1` or `0`.
@@ -169,6 +174,17 @@ For handlers shared with `createTestServer`, use
 handler object. A value annotated as `WebSocketHandler` can require
 production capabilities the test server lacks. Read `requestId` from the
 connection context. Test `onPressure` and `onPublishRate` on a built server.
+
+For a conditional test handler, use `handler: enabled ? hooks : {}`.
+Passing `false`, `''` or an array as the whole handler now fails at
+startup. You can still disable an individual hook with `false` or `null`.
+Omit `host` to use the default address. An empty host string is invalid.
+
+If you enable or tighten wire subscription authorization after clients
+connect, the adapter rechecks their existing subscriptions. Grant any
+required topics before changing the policy. A `resume` hook runs only
+when there are eligible topics. Move work that must happen on every
+connection to `open`.
 
 ### Update TypeScript code that wraps connection options
 
