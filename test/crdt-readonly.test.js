@@ -164,6 +164,26 @@ it.each([
 	expect(uploads).toHaveLength(1);
 });
 
+it.each(['set', 'delete'])('retains the draft when a snapshot omits the basis of a %s', async operation => {
+	const map = channel.map();
+	map.set('draft', 3);
+	const remote = doc.getMap('root');
+	remote.set('base', 1);
+	const before = Y.encodeStateVector(doc);
+	if (operation === 'delete') remote.delete('base');
+	else remote.set('next', 2);
+	await reply(false, { diff: Y.encodeStateAsUpdate(doc, before), sv: undefined });
+	expect(channel.synced).toBe(false);
+	expect(channel.degraded).toBe(true);
+	expect(map.toJSON()).toEqual({ draft: 3 });
+
+	channel.resync();
+	await reply(false, { sv: undefined });
+	expect(channel.synced).toBe(true);
+	expect(map.toJSON()).toEqual(operation === 'delete' ? {} : { base: 1, next: 2 });
+	expect(uploads).toHaveLength(0);
+});
+
 it('only replaces the mounted document and permits an omitted vector on a complete snapshot', async () => {
 	const map = channel.map();
 	await reply(true);
