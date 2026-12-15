@@ -293,6 +293,102 @@
 			{
 				"lead": "\n\t\t\treturn { event: 'catalog', data: arr };",
 				"ours": "\n\t\t\tif (!r.done) return null;\n\t\t\treturn { event: 'catalog', data: arr };"
+			},
+			{
+				"lead": "/**\n * True when `d` is exactly a `{ x, y }` pair of finite numbers that survive\n * the float32 wire format - the only shape the binary position encoding is\n * lossless-enough for. Extra fields or non-numeric coords fall back to JSON\n * so no data is silently lost, and a magnitude past float32 range (which\n * would narrow to Infinity on the wire) falls back the same way.\n * @param {any} d\n */\nfunction isXY(d) {\n\tif (d === null || typeof d !== 'object') return false;\n\tif (typeof d.x !== 'number' || !Number.isFinite(Math.fround(d.x))) return false;\n\tif (typeof d.y !== 'number' || !Number.isFinite(Math.fround(d.y))) return false;\n\t// Reject anything carrying fields beyond x/y so they are not dropped.",
+				"ours": "// Snapshot all application properties before writing a stamp or key. A\n// getter can throw or change its result between validation and encoding.\n// Extra fields and coordinates outside float32 range fall back to JSON.\n/** @param {any} entry */\nfunction readPosition(entry) {\n\tconst key = entry?.key;\n\tif (typeof key !== 'string') return null;\n\tconst d = entry.data;\n\tif (d === null || typeof d !== 'object') return null;\n\tconst x0 = d.x, y0 = d.y;\n\tif (typeof x0 !== 'number' || typeof y0 !== 'number') return null;\n\tconst x = Math.fround(x0), y = Math.fround(y0);\n\tif (!Number.isFinite(x) || !Number.isFinite(y)) return null;"
+			},
+			{
+				"lead": "\t\tif (k !== 'x' && k !== 'y') return false;",
+				"ours": "\t\tif (k !== 'x' && k !== 'y') return null;"
+			},
+			{
+				"lead": "\treturn true;",
+				"ours": "\treturn { x, y, key };\n}\n\n/** @param {any} entry */\nfunction readRosterEntry(entry) {\n\tif (entry?.renew === true) return null;\n\tconst key = entry?.key;\n\tif (typeof key !== 'string') return null;\n\tconst user = JSON.stringify(entry.user ?? null);\n\treturn user === undefined ? null : { key, user };"
+			},
+			{
+				"lead": "\t\t\t\tif (!data || typeof data.key !== 'string' || !isXY(data.data)) return null;",
+				"ours": "\t\t\t\tconst point = readPosition(data);\n\t\t\t\tif (!point) return null;"
+			},
+			{
+				"lead": "\t\t\t\tif (stamped) writeStamp(w, dict);\n\t\t\t\twriteKeyRef(w, data.key, dict);",
+				"ours": "\t\t\t\tif (stamped) writeStamp(w, dict);\n\t\t\t\twriteKeyRef(w, point.key, dict);"
+			},
+			{
+				"lead": "\t\t\t\t\tconst s = slotsFor(dict, data.key);",
+				"ours": "\t\t\t\t\tconst s = slotsFor(dict, point.key);"
+			},
+			{
+				"lead": "\t\t\t\t\twriteStreamValue(bw, s.x, Math.fround(data.data.x));\n\t\t\t\t\twriteStreamValue(bw, s.y, Math.fround(data.data.y));",
+				"ours": "\t\t\t\t\twriteStreamValue(bw, s.x, point.x);\n\t\t\t\t\twriteStreamValue(bw, s.y, point.y);"
+			},
+			{
+				"lead": "\t\t\t\t\tw.f32(data.data.x);\n\t\t\t\t\tw.f32(data.data.y);",
+				"ours": "\t\t\t\t\tw.f32(point.x);\n\t\t\t\t\tw.f32(point.y);"
+			},
+			{
+				"lead": "\t\t\t\tif (!Array.isArray(data) || data.length > CURSOR_COLLECTION_MAX) return null;\n\t\t\t\t// Validate every entry before interning any key: a frame that\n\t\t\t\t// returns null falls back to JSON and must leave the dict untouched.\n\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\tconst e = data[i];\n\t\t\t\t\tif (!e || typeof e.key !== 'string' || !isXY(e.data)) return null;",
+				"ours": "\t\t\t\tif (!Array.isArray(data)) return null;\n\t\t\t\tconst count = data.length;\n\t\t\t\tif (count > CURSOR_COLLECTION_MAX) return null;\n\t\t\t\tconst points = new Array(count);\n\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\tconst point = readPosition(data[i]);\n\t\t\t\t\tif (!point) return null;\n\t\t\t\t\tpoints[i] = point;"
+			},
+			{
+				"lead": "\t\t\t\tif (streamed && !(data.length <= dict.maxEntries)) {",
+				"ours": "\t\t\t\tif (streamed && !(count <= dict.maxEntries)) {"
+			},
+			{
+				"lead": "\t\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\t\tdistinct.add(data[i].key);",
+				"ours": "\t\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\t\tdistinct.add(points[i].key);"
+			},
+			{
+				"lead": "\t\t\t\tif (stamped) writeStamp(w, dict);\n\t\t\t\tw.varint(data.length);",
+				"ours": "\t\t\t\tif (stamped) writeStamp(w, dict);\n\t\t\t\tw.varint(count);"
+			},
+			{
+				"lead": "\t\t\t\t\tfor (let i = 0; i < data.length; i++) writeKeyRef(w, data[i].key, dict);",
+				"ours": "\t\t\t\t\tfor (let i = 0; i < count; i++) writeKeyRef(w, points[i].key, dict);"
+			},
+			{
+				"lead": "\t\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\t\tconst e = data[i];",
+				"ours": "\t\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\t\tconst e = points[i];"
+			},
+			{
+				"lead": "\t\t\t\t\t\twriteStreamValue(bw, s.x, Math.fround(e.data.x));\n\t\t\t\t\t\twriteStreamValue(bw, s.y, Math.fround(e.data.y));",
+				"ours": "\t\t\t\t\t\twriteStreamValue(bw, s.x, e.x);\n\t\t\t\t\t\twriteStreamValue(bw, s.y, e.y);"
+			},
+			{
+				"lead": "\t\t\t\t}\n\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\tconst e = data[i];",
+				"ours": "\t\t\t\t}\n\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\tconst e = points[i];"
+			},
+			{
+				"lead": "\t\t\t\t\tw.f32(e.data.x);\n\t\t\t\t\tw.f32(e.data.y);",
+				"ours": "\t\t\t\t\tw.f32(e.x);\n\t\t\t\t\tw.f32(e.y);"
+			},
+			{
+				"lead": "\t\t\tcase 'remove': {\n\t\t\t\tif (!data || typeof data.key !== 'string') return null;",
+				"ours": "\t\t\tcase 'remove': {\n\t\t\t\tconst key = data?.key;\n\t\t\t\tif (typeof key !== 'string') return null;"
+			},
+			{
+				"lead": "\t\t\t\tw.u8(OP_REMOVE);\n\t\t\t\twriteKeyRef(w, data.key, dict);",
+				"ours": "\t\t\t\tw.u8(OP_REMOVE);\n\t\t\t\twriteKeyRef(w, key, dict);"
+			},
+			{
+				"lead": "\t\t\t\tif (streamed) dict.slots.delete(data.key);",
+				"ours": "\t\t\t\tif (streamed) dict.slots.delete(key);"
+			},
+			{
+				"lead": "\t\t\t\t// Roster leases are additive JSON fields outside the binary schema.\n\t\t\t\tif (data?.renew === true) return null;\n\t\t\t\tif (!data || typeof data.key !== 'string') return null;\n\t\t\t\t// Serialize before interning the key so a non-serializable `user`\n\t\t\t\t// returns null without having mutated the dict.\n\t\t\t\tconst userJson = JSON.stringify(data.user ?? null);",
+				"ours": "\t\t\t\tconst entry = readRosterEntry(data);\n\t\t\t\tif (!entry) return null;"
+			},
+			{
+				"lead": "\t\t\t\twriteKeyRef(w, data.key, dict);\n\t\t\t\tw.str(userJson);",
+				"ours": "\t\t\t\twriteKeyRef(w, entry.key, dict);\n\t\t\t\tw.str(entry.user);"
+			},
+			{
+				"lead": "\t\t\t\tif (!Array.isArray(data) || data.length > CURSOR_COLLECTION_MAX) return null;\n\t\t\t\tif (data.some(entry => entry?.renew === true)) return null;\n\t\t\t\t// Validate + pre-serialize every entry before interning any key,\n\t\t\t\t// for the same dict-stays-untouched-on-fallback reason as bulk.\n\t\t\t\tconst userJsons = [];\n\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\tconst e = data[i];\n\t\t\t\t\tif (!e || typeof e.key !== 'string') return null;\n\t\t\t\t\tuserJsons.push(JSON.stringify(e.user ?? null));",
+				"ours": "\t\t\t\tif (!Array.isArray(data)) return null;\n\t\t\t\tconst count = data.length;\n\t\t\t\tif (count > CURSOR_COLLECTION_MAX) return null;\n\t\t\t\tconst entries = new Array(count);\n\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\tconst entry = readRosterEntry(data[i]);\n\t\t\t\t\tif (!entry) return null;\n\t\t\t\t\tentries[i] = entry;"
+			},
+			{
+				"lead": "\t\t\t\tw.varint(data.length);\n\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\twriteKeyRef(w, data[i].key, dict);\n\t\t\t\t\tw.str(userJsons[i]);",
+				"ours": "\t\t\t\tw.varint(count);\n\t\t\t\tfor (const entry of entries) {\n\t\t\t\t\twriteKeyRef(w, entry.key, dict);\n\t\t\t\t\tw.str(entry.user);"
 			}
 		]
 	},

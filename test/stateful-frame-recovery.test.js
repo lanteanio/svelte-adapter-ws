@@ -63,6 +63,41 @@ it('accepts a complete command batch and rejects bytes beyond the last command',
 });
 
 describe('cursor frame completion', () => {
+	it.each(['update', 'bulk'])('reads a %s position once before advancing the stream', event => {
+		let t = 0;
+		const enc = new CursorStreamEncodeDict(() => ++t);
+		const dec = new CursorDecodeDict();
+		const send = data => {
+			const entry = { key: 'p', data };
+			const payload = encodeCursor(event, event === 'update' ? entry : [entry], enc);
+			const frame = decodeCursor(payload, dec, CURSOR_SCHEMA_VERSION_STREAM);
+			return event === 'update' ? frame?.data : frame?.data[0];
+		};
+		let reads = 0;
+		expect(send({ get x() { return ++reads > 2 ? Infinity : 10; }, y: 1 })).toEqual({ key: 'p', data: { x: 10, y: 1 } });
+		expect(reads).toBe(1);
+		expect(send({ x: 11, y: 2 })).toEqual({ key: 'p', data: { x: 11, y: 2 } });
+	});
+
+	it.each(['join', 'catalog'])('leaves the dictionary unchanged after a non-JSON %s user', event => {
+		const enc = new CursorStreamEncodeDict(() => 1);
+		const dec = new CursorDecodeDict();
+		const entry = { key: 'p', user: { toJSON() {} } };
+		expect(encodeCursor(event, event === 'join' ? entry : [entry], enc)).toBeNull();
+		const next = { key: 'p', data: { x: 1, y: 2 } };
+		expect(decodeCursor(encodeCursor('update', next, enc), dec, CURSOR_SCHEMA_VERSION_STREAM)?.data).toEqual(next);
+	});
+
+	it.each(['remove', 'join', 'catalog'])('keeps the original %s key across property reads', event => {
+		const enc = new CursorStreamEncodeDict(() => 1);
+		const dec = new CursorDecodeDict();
+		let reads = 0;
+		const entry = { get key() { return ++reads === 1 ? 'p' : 'different'; }, user: null };
+		const payload = encodeCursor(event, event === 'catalog' ? [entry] : entry, enc);
+		const frame = decodeCursor(payload, dec, CURSOR_SCHEMA_VERSION_STREAM);
+		expect((event === 'catalog' ? frame?.data[0] : frame?.data)?.key).toBe('p');
+	});
+
 	it('keeps negative zero and the sign of later positions on one stream', () => {
 		let time = 0;
 		const enc = new CursorStreamEncodeDict(() => ++time);

@@ -241,23 +241,32 @@ const OP_REMOVE = 3;
 const OP_JOIN = 4;
 const OP_CATALOG = 5;
 
-/**
- * True when `d` is exactly a `{ x, y }` pair of finite numbers that survive
- * the float32 wire format - the only shape the binary position encoding is
- * lossless-enough for. Extra fields or non-numeric coords fall back to JSON
- * so no data is silently lost, and a magnitude past float32 range (which
- * would narrow to Infinity on the wire) falls back the same way.
- * @param {any} d
- */
-function isXY(d) {
-	if (d === null || typeof d !== 'object') return false;
-	if (typeof d.x !== 'number' || !Number.isFinite(Math.fround(d.x))) return false;
-	if (typeof d.y !== 'number' || !Number.isFinite(Math.fround(d.y))) return false;
-	// Reject anything carrying fields beyond x/y so they are not dropped.
+// Snapshot all application properties before writing a stamp or key. A
+// getter can throw or change its result between validation and encoding.
+// Extra fields and coordinates outside float32 range fall back to JSON.
+/** @param {any} entry */
+function readPosition(entry) {
+	const key = entry?.key;
+	if (typeof key !== 'string') return null;
+	const d = entry.data;
+	if (d === null || typeof d !== 'object') return null;
+	const x0 = d.x, y0 = d.y;
+	if (typeof x0 !== 'number' || typeof y0 !== 'number') return null;
+	const x = Math.fround(x0), y = Math.fround(y0);
+	if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
 	for (const k in d) {
-		if (k !== 'x' && k !== 'y') return false;
+		if (k !== 'x' && k !== 'y') return null;
 	}
-	return true;
+	return { x, y, key };
+}
+
+/** @param {any} entry */
+function readRosterEntry(entry) {
+	if (entry?.renew === true) return null;
+	const key = entry?.key;
+	if (typeof key !== 'string') return null;
+	const user = JSON.stringify(entry.user ?? null);
+	return user === undefined ? null : { key, user };
 }
 
 /**
@@ -457,103 +466,102 @@ export function encodeCursorInto(event, data, state, scratch) {
 		if (dict) dict.beginFrame();
 		switch (event) {
 			case 'update': {
-				if (!data || typeof data.key !== 'string' || !isXY(data.data)) return null;
+				const point = readPosition(data);
+				if (!point) return null;
 				if (streamed && !(dict.maxEntries >= 1)) return null;
 				// A legacy update carries the full 16-byte roster key and two floats.
 				w.u8(OP_UPDATE);
 				if (stamped) writeStamp(w, dict);
-				writeKeyRef(w, data.key, dict);
+				writeKeyRef(w, point.key, dict);
 				if (streamed) {
 					// The streamed value is the float32-narrowed position, so the
 					// decoded value is exactly what the f32 wire would deliver.
-					const s = slotsFor(dict, data.key);
+					const s = slotsFor(dict, point.key);
 					const bw = bitWriterFor(w);
-					writeStreamValue(bw, s.x, Math.fround(data.data.x));
-					writeStreamValue(bw, s.y, Math.fround(data.data.y));
+					writeStreamValue(bw, s.x, point.x);
+					writeStreamValue(bw, s.y, point.y);
 					bw.appendTo(w);
 				} else {
-					w.f32(data.data.x);
-					w.f32(data.data.y);
+					w.f32(point.x);
+					w.f32(point.y);
 				}
 				return w.take();
 			}
 			case 'bulk': {
-				if (!Array.isArray(data) || data.length > CURSOR_COLLECTION_MAX) return null;
-				// Validate every entry before interning any key: a frame that
-				// returns null falls back to JSON and must leave the dict untouched.
-				for (let i = 0; i < data.length; i++) {
-					const e = data[i];
-					if (!e || typeof e.key !== 'string' || !isXY(e.data)) return null;
+				if (!Array.isArray(data)) return null;
+				const count = data.length;
+				if (count > CURSOR_COLLECTION_MAX) return null;
+				const points = new Array(count);
+				for (let i = 0; i < count; i++) {
+					const point = readPosition(data[i]);
+					if (!point) return null;
+					points[i] = point;
 				}
-				if (streamed && !(data.length <= dict.maxEntries)) {
+				if (streamed && !(count <= dict.maxEntries)) {
 					const distinct = new Set();
-					for (let i = 0; i < data.length; i++) {
-						distinct.add(data[i].key);
+					for (let i = 0; i < count; i++) {
+						distinct.add(points[i].key);
 						if (!(distinct.size <= dict.maxEntries)) return null;
 					}
 				}
 				w.u8(OP_BULK);
 				if (stamped) writeStamp(w, dict);
-				w.varint(data.length);
+				w.varint(count);
 				if (streamed) {
 					// Byte-aligned keyrefs first, then every position in entry order
 					// as one trailing bit block.
-					for (let i = 0; i < data.length; i++) writeKeyRef(w, data[i].key, dict);
+					for (let i = 0; i < count; i++) writeKeyRef(w, points[i].key, dict);
 					const bw = bitWriterFor(w);
-					for (let i = 0; i < data.length; i++) {
-						const e = data[i];
+					for (let i = 0; i < count; i++) {
+						const e = points[i];
 						const s = slotsFor(dict, e.key);
-						writeStreamValue(bw, s.x, Math.fround(e.data.x));
-						writeStreamValue(bw, s.y, Math.fround(e.data.y));
+						writeStreamValue(bw, s.x, e.x);
+						writeStreamValue(bw, s.y, e.y);
 					}
 					bw.appendTo(w);
 					return w.take();
 				}
-				for (let i = 0; i < data.length; i++) {
-					const e = data[i];
+				for (let i = 0; i < count; i++) {
+					const e = points[i];
 					writeKeyRef(w, e.key, dict);
-					w.f32(e.data.x);
-					w.f32(e.data.y);
+					w.f32(e.x);
+					w.f32(e.y);
 				}
 				return w.take();
 			}
 			case 'remove': {
-				if (!data || typeof data.key !== 'string') return null;
+				const key = data?.key;
+				if (typeof key !== 'string') return null;
 				w.u8(OP_REMOVE);
-				writeKeyRef(w, data.key, dict);
+				writeKeyRef(w, key, dict);
 				// A departed cursor leaves the value-stream chain: a re-appearing
 				// key starts a fresh stream. Both ends clear from this same frame.
-				if (streamed) dict.slots.delete(data.key);
+				if (streamed) dict.slots.delete(key);
 				return w.take();
 			}
 			case 'join': {
-				// Roster leases are additive JSON fields outside the binary schema.
-				if (data?.renew === true) return null;
-				if (!data || typeof data.key !== 'string') return null;
-				// Serialize before interning the key so a non-serializable `user`
-				// returns null without having mutated the dict.
-				const userJson = JSON.stringify(data.user ?? null);
+				const entry = readRosterEntry(data);
+				if (!entry) return null;
 				w.u8(OP_JOIN);
-				writeKeyRef(w, data.key, dict);
-				w.str(userJson);
+				writeKeyRef(w, entry.key, dict);
+				w.str(entry.user);
 				return w.take();
 			}
 			case 'catalog': {
-				if (!Array.isArray(data) || data.length > CURSOR_COLLECTION_MAX) return null;
-				if (data.some(entry => entry?.renew === true)) return null;
-				// Validate + pre-serialize every entry before interning any key,
-				// for the same dict-stays-untouched-on-fallback reason as bulk.
-				const userJsons = [];
-				for (let i = 0; i < data.length; i++) {
-					const e = data[i];
-					if (!e || typeof e.key !== 'string') return null;
-					userJsons.push(JSON.stringify(e.user ?? null));
+				if (!Array.isArray(data)) return null;
+				const count = data.length;
+				if (count > CURSOR_COLLECTION_MAX) return null;
+				const entries = new Array(count);
+				for (let i = 0; i < count; i++) {
+					const entry = readRosterEntry(data[i]);
+					if (!entry) return null;
+					entries[i] = entry;
 				}
 				w.u8(OP_CATALOG);
-				w.varint(data.length);
-				for (let i = 0; i < data.length; i++) {
-					writeKeyRef(w, data[i].key, dict);
-					w.str(userJsons[i]);
+				w.varint(count);
+				for (const entry of entries) {
+					writeKeyRef(w, entry.key, dict);
+					w.str(entry.user);
 				}
 				return w.take();
 			}
