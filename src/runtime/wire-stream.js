@@ -164,7 +164,8 @@ export function writeStreamValue(bw, slot, value) {
 	// Int path when both ends are SAFE integers (so the delta arithmetic is
 	// exact) and the double-difference lands in the escape range; otherwise the
 	// XOR path (also exact - it round-trips the raw bits).
-	if (Number.isSafeInteger(value) && Number.isSafeInteger(slot.prev)) {
+	// Integer deltas lose the sign of -0, changing the next XOR baseline.
+	if (Number.isSafeInteger(value) && !Object.is(value, -0) && Number.isSafeInteger(slot.prev)) {
 		const delta = value - slot.prev;
 		const dod = delta - slot.prevDelta;
 		if (dod >= -DOD_MAX && dod < DOD_MAX) {

@@ -630,6 +630,10 @@
 		"file": "src/plugins/smooth/codec.js",
 		"adaptations": [
 			{
+				"lead": "out.push({ id, cmd });\n\t\t}\n\t\treturn out;",
+				"ours": "out.push({ id, cmd });\n\t\t}\n\t\treturn r.done ? out : null;"
+			},
+			{
 				"lead": "/**\n * True when a `BitReader` has consumed the entire buffer with zero trailing\n * bytes and zero non-zero padding bits in the final partial byte.\n * @param {import('../../runtime/wire-bits.js').BitReader} br\n */\nfunction isBitReaderExactEnd(br) {\n\tif (br._byte + (br._bit > 0 ? 1 : 0) !== br._buf.length) return false;\n\tif (br._bit > 0 && (br._buf[br._byte] & ((1 << (8 - br._bit)) - 1)) !== 0) return false;\n\treturn true;\n}\n\n",
 				"ours": ""
 			},
@@ -1948,6 +1952,10 @@
 	{
 		"file": "src/runtime/wire-stream.js",
 		"adaptations": [
+			{
+				"lead": "if (Number.isSafeInteger(value) && Number.isSafeInteger(slot.prev)) {",
+				"ours": "// Integer deltas lose the sign of -0, changing the next XOR baseline.\n\tif (Number.isSafeInteger(value) && !Object.is(value, -0) && Number.isSafeInteger(slot.prev)) {"
+			},
 			{
 				"lead": "\t\tconst value = wordsToF64(hi, lo);\n\t\tslot.has = true;\n",
 				"ours": "\t\tconst value = wordsToF64(hi, lo);\n\t\tif (!Number.isFinite(value)) throw invalidStream();\n\t\tslot.has = true;\n"

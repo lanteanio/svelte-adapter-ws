@@ -5,7 +5,8 @@ import {
 } from '../src/plugins/cursor/codec.js';
 import {
 	OP_STATE, OP_XY, OP_STATE_DELTA, OP_STATE_DELTA_SAME,
-	SmoothEncodeDict, SmoothDecodeDict, encodeSmooth, decodeSmooth
+	SmoothEncodeDict, SmoothDecodeDict, encodeSmooth, decodeSmooth,
+	encodeSmoothCommandBatch, decodeSmoothCommandBatch
 } from '../src/plugins/smooth/codec.js';
 import { ByteWriter } from '../src/runtime/wire.js';
 import { BitReader, BitWriter } from '../src/runtime/wire-bits.js';
@@ -54,7 +55,25 @@ function withExtraByte(frame) {
 	return extra;
 }
 
+it('accepts a complete command batch and rejects bytes beyond the last command', () => {
+	const batch = [{ id: 2, cmd: 'left' }, { id: 4, cmd: 'right' }];
+	const payload = encodeSmoothCommandBatch(batch);
+	expect(decodeSmoothCommandBatch(withExtraByte(payload))).toBeNull();
+	expect(decodeSmoothCommandBatch(payload)).toEqual(batch);
+});
+
 describe('cursor frame completion', () => {
+	it('keeps negative zero and the sign of later positions on one stream', () => {
+		let time = 0;
+		const enc = new CursorStreamEncodeDict(() => ++time);
+		const dec = new CursorDecodeDict();
+		for (const x of [1, -0, 0.5, -0.5, 2, -0, 0, 1]) {
+			const payload = encodeCursor('update', { key: 'p', data: { x, y: 1 } }, enc);
+			const frame = decodeCursor(payload, dec, CURSOR_SCHEMA_VERSION_STREAM);
+			expect(frame.data.data.x).toBe(x);
+		}
+	});
+
 	it.each([
 		['update', { key: 'a', data: { x: 1, y: 2 } }],
 		['bulk', [{ key: 'a', data: { x: 1, y: 2 } }]],

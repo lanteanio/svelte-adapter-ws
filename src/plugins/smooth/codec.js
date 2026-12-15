@@ -261,7 +261,7 @@ export function decodeSmoothCommandBatch(payload, schemaVersion = SMOOTH_COMMAND
 			prev = id;
 			out.push({ id, cmd });
 		}
-		return out;
+		return r.done ? out : null;
 	} catch {
 		return null;
 	}
