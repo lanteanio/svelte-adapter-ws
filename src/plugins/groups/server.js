@@ -327,6 +327,12 @@ export function createGroup(name, options = {}) {
 				return;
 			}
 
+			const targets = [];
+			for (const [ws, entry] of members) {
+				if (entry.role === role) targets.push(ws);
+			}
+			if (targets.length === 0) return;
+
 			// Filtered by role: validate frame names & payload serialization once up
 			// front (so serialization or platform errors propagate rather than being
 			// swallowed), then isolate per-socket send failures so one closed or
@@ -343,10 +349,6 @@ export function createGroup(name, options = {}) {
 			const payload = data !== null && typeof data === 'object'
 				? JSON.parse(serializedData)
 				: data;
-			const targets = [];
-			for (const [ws, entry] of members) {
-				if (entry.role === role) targets.push(ws);
-			}
 			for (let i = 0; i < targets.length; i++) {
 				if (closed) break;
 				const ws = targets[i];

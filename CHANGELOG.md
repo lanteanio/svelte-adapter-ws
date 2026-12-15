@@ -148,6 +148,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Publishing to a group role with no members once again leaves the payload
+  untouched. Serialization errors still reach the caller for a populated role.
 - The 10-second upload timeout pauses while the server applies backpressure.
   After refusing a request based on its declared size, the server closes
   the connection if the remaining body exceeds 8 MiB or takes over 10 seconds.
