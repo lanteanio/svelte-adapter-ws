@@ -1514,7 +1514,8 @@ export async function handleUpgrade(req, socket, head) {
 	// started around the upgrade hook below refines it to the hook's own.
 	let connectionTraceContext = wsTraceParent;
 
-	let userData = {};
+	/** @type {Record<string | symbol, any>} */
+	let merged = {};
 	if (wsModule.upgrade) {
 		// The admission hook is awaited under the upgrade deadline: an
 		// admission source that hangs must answer 504, not park the socket.
@@ -1612,6 +1613,7 @@ export async function handleUpgrade(req, socket, head) {
 				releaseInFlight();
 				return;
 			}
+			let userData;
 			if (isUpgradeResponse(result)) {
 				userData = /** @type {any} */ (result).userData || {};
 				const responseHeaders = snapshotUpgradeHeaders(/** @type {any} */ (result).headers);
@@ -1621,6 +1623,9 @@ export async function handleUpgrade(req, socket, head) {
 			} else {
 				userData = result || {};
 			}
+			// Reading application properties can throw. Finish the snapshot
+			// under the hook's error handling before scheduling acceptance.
+			merged = copyUpgradeUserData(userData);
 		} catch (err) {
 			if (timer) clearTimeout(timer); // determinism-allow: pairs with the admission deadline above
 			if (!timedOut) {
@@ -1654,7 +1659,6 @@ export async function handleUpgrade(req, socket, head) {
 		// Between admission and a paced execution the client may have hung up.
 		if (socket.destroyed) { observeUpgradeOutcome(socket, 'aborted'); releaseInFlight(); return; }
 		try {
-			const merged = copyUpgradeUserData(userData);
 			if (!merged.remoteAddress) merged.remoteAddress = clientIp;
 			// The whole-lifetime permit rides the handshake on userData and is
 			// promoted to its symbol slot at open, so close - and only close -

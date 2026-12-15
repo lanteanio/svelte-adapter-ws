@@ -43,13 +43,13 @@ const BASE_WS_OPTS = {
 	unsafeSameOriginWithoutHostPin: false
 };
 
-async function bootWithAdmission(upgradeAdmission, extraWsOpts = {}) {
+async function bootWithAdmission(upgradeAdmission, extraWsOpts = {}, wsHandlerSource = '') {
 	const payload = buildRuntime({
 		replace: {
 			WS_ENABLED: JSON.stringify(true),
 			WS_OPTIONS: JSON.stringify({ ...BASE_WS_OPTS, ...extraWsOpts, upgradeAdmission })
 		},
-		wsHandlerSource: '// no handler\n'
+		wsHandlerSource
 	});
 	const rt = await bootRuntime(payload);
 	return { ...rt, cleanup: async () => { await rt.close(); payload.cleanup(); } };
@@ -90,6 +90,27 @@ function healthyHandshake(port, headers) {
 }
 
 describe('a handshake that never becomes a connection returns its permit', () => {
+	it('reports invalid hook results and failed user data copies before releasing admission', async () => {
+		const rt = await bootWithAdmission({ maxConnections: 1 }, {}, `
+			let calls = 0;
+			export function upgrade() {
+				if (++calls === 1) return true;
+				if (calls === 2) return { get label() { throw Error('unavailable'); } };
+				return { label: 'ready' };
+			}
+		`);
+		try {
+			await rt.handler.platform.metricsSnapshot();
+			for (let i = 0; i < 2; i++) {
+				expect(await healthyHandshake(rt.port)).toEqual({ opened: false, status: 500 });
+			}
+			expect((await healthyHandshake(rt.port)).opened).toBe(true);
+			expect(await rt.handler.platform.metricsSnapshot()).toContain('upgrade_rejected_total{reason="hook_error"} 2');
+		} finally {
+			await rt.cleanup();
+		}
+	});
+
 	it('survives handshakes the ws library answers itself, which call nothing and throw nothing', async () => {
 		const rt = await bootWithAdmission({ maxConnections: 2 });
 		try {
