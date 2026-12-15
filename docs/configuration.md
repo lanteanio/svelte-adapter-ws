@@ -97,6 +97,13 @@ own path options. The `uws()` dev plugin applies it to its `path` and
 escapes; since the dashboard answers every path beneath it, neither endpoint
 may sit at or under it.
 
+The dev dashboard is loopback-only. When a browser sends `Sec-Fetch-Site`,
+the dashboard accepts `same-origin` and `none` (direct navigation). Each Vite
+server allows 32 open dashboard event streams. Further requests to
+`<dashboard.path>/events` receive HTTP 503 until a stream closes. The page,
+snapshot and report remain available. A slow stream skips updates while its
+output drains and resumes with a fresh snapshot.
+
 Vite reads `websocket.path` and `websocket.authPath` from the adapter,
 including through a wrapper adapter. If the `uws()` plugin also names either
 path, the values must agree. An unreadable fallback SvelteKit configuration

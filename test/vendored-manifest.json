@@ -95,6 +95,18 @@
 			{
 				"lead": "Symbol.for('svelte-adapter-ws.dashboard-contributors')",
 				"ours": "Symbol.for('svelte-adapter-uws.dashboard-contributors')"
+			},
+			{
+				"lead": " * without a socket. Loopback-only, defended on three layers:",
+				"ours": " * without a socket. Requests must come from this machine."
+			},
+			{
+				"lead": " *   non-loopback origin of this machine.\n *\n * @param {{ remoteAddress?: string | null, host?: string | null, origin?: string | null }} input",
+				"ours": " *   non-loopback origin of this machine.\n * - Sec-Fetch-Site, when sent, must indicate a direct navigation or a\n *   same-origin request.\n *\n * @param {{ remoteAddress?: string | null, host?: string | null, origin?: string | null, secFetchSite?: string | null }} input"
+			},
+			{
+				"lead": "\tif (typeof input.origin === 'string' && input.origin.length > 0) {",
+				"ours": "\tif (input.secFetchSite) {\n\t\tconst site = input.secFetchSite.trim().toLowerCase();\n\t\tif (site !== 'same-origin' && site !== 'none') {\n\t\t\treturn { allowed: false, reason: 'fetch metadata is not same-origin' };\n\t\t}\n\t}\n\tif (typeof input.origin === 'string' && input.origin.length > 0) {"
 			}
 		]
 	},
@@ -2988,6 +3000,34 @@
 			{
 				"lead": "\t/**\n\t * The registry the adapter's `websocket.metrics` module exports, loaded in\n\t * dev through the same resolver the SSR build uses so the object an app\n\t * reaches in `vite dev` is the object its build will bundle. Null when the\n\t * option is unset, which is production's answer too.\n\t * @type {any}\n\t */\n\tlet devMetricsRegistry = null;\n",
 				"ours": "\t/** @type {any} */\n\tlet devMetricsRegistry = null;\n\t/** @type {any} */\n\tlet devBuiltInMetrics = null;\n\tfunction ensureBuiltInMetricsV() {\n\t\tif (devMetricsRegistry != null) return devMetricsRegistry;\n\t\tdevMetricsRegistry = createMetricRegistry({ builtIn: true });\n\t\tdevBuiltInMetrics = devMetricsRegistry;\n\t\treturn devMetricsRegistry;\n\t}\n"
+			},
+			{
+				"lead": "\t\t\t\tif (req.method !== 'GET' || !url.startsWith(wsPath) || new URL(url, 'http://localhost').pathname !== wsPath ||\n\t\t\t\t\t!isWebSocketUpgradeAttempt(readRawHandshake(req.rawHeaders))) {\n",
+				"ours": "\t\t\t\tif (req.method !== 'GET' || !url.startsWith(wsPath)) {\n\t\t\t\t\tnext();\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tlet pathname;\n\t\t\t\ttry {\n\t\t\t\t\tpathname = new URL(url, 'http://localhost').pathname;\n\t\t\t\t} catch {\n\t\t\t\t\tnext();\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif (pathname !== wsPath || !isWebSocketUpgradeAttempt(readRawHandshake(req.rawHeaders))) {\n"
+			},
+			{
+				"lead": "\t\t\t\t/** @type {Set<import('node:http').ServerResponse>} */\n\t\t\t\tconst dashboardStreams = new Set();",
+				"ours": "\t\t\t\tconst MAX_DASHBOARD_STREAMS = 32;\n\t\t\t\t/** @type {Map<import('node:http').ServerResponse, (frame: string) => void>} */\n\t\t\t\tconst dashboardStreams = new Map();\n\t\t\t\tconst broadcastSnapshot = () => {\n\t\t\t\t\tconst frame = 'data: ' + JSON.stringify(dashboardSnapshot()) + '\\n\\n';\n\t\t\t\t\tfor (const send of dashboardStreams.values()) send(frame);\n\t\t\t\t};"
+			},
+			{
+				"lead": "\t\t\t\t\tfor (const stream of dashboardStreams) {\n\t\t\t\t\t\ttry { stream.end(); }",
+				"ours": "\t\t\t\t\tfor (const stream of dashboardStreams.keys()) {\n\t\t\t\t\t\ttry { stream.end(); }"
+			},
+			{
+				"lead": "\t\t\t\t\t\torigin: dashboardHeaders['origin'] ?? null",
+				"ours": "\t\t\t\t\t\torigin: dashboardHeaders['origin'] ?? null,\n\t\t\t\t\t\tsecFetchSite: dashboardHeaders['sec-fetch-site']"
+			},
+			{
+				"lead": "\t\t\t\t\tif (subPath === '/events') {",
+				"ours": "\t\t\t\t\tif (subPath === '/events') {\n\t\t\t\t\t\tif (dashboardStreams.size >= MAX_DASHBOARD_STREAMS) {\n\t\t\t\t\t\t\trefuse(503, 'Service Unavailable: too many dashboard event streams');\n\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t}"
+			},
+			{
+				"lead": "\t\t\t\t\t\tres.write('retry: 2000\\n\\n');\n\t\t\t\t\t\tres.write('data: ' + JSON.stringify(dashboardSnapshot()) + '\\n\\n');\n\t\t\t\t\t\tdashboardStreams.add(res);\n\t\t\t\t\t\tif (dashboardTimer === null) {\n\t\t\t\t\t\t\tdashboardTimer = setInterval(() => {\n\t\t\t\t\t\t\t\tif (dashboardStreams.size === 0) {\n\t\t\t\t\t\t\t\t\tstopDashboardTimer();\n\t\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tconst frame = 'data: ' + JSON.stringify(dashboardSnapshot()) + '\\n\\n';\n\t\t\t\t\t\t\t\tfor (const stream of dashboardStreams) {\n\t\t\t\t\t\t\t\t\t// A destroyed response never throws synchronously on\n\t\t\t\t\t\t\t\t\t// write (the error is async), so drop it explicitly\n\t\t\t\t\t\t\t\t\t// rather than waiting on its close handler.\n\t\t\t\t\t\t\t\t\tif (stream.destroyed) { dashboardStreams.delete(stream); continue; }\n\t\t\t\t\t\t\t\t\ttry { stream.write(frame); } catch { dashboardStreams.delete(stream); }\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t}, 1000);\n",
+				"ours": "\t\t\t\t\t\tconst release = () => {\n\t\t\t\t\t\t\tdashboardStreams.delete(res);\n\t\t\t\t\t\t\tif (dashboardStreams.size === 0) stopDashboardTimer();\n\t\t\t\t\t\t};\n\t\t\t\t\t\tlet paused = false;\n\t\t\t\t\t\t/** @param {string} frame */\n\t\t\t\t\t\tconst send = (frame) => {\n\t\t\t\t\t\t\tif (res.destroyed || res.writableEnded) return release();\n\t\t\t\t\t\t\tif (paused || res.writableNeedDrain) return;\n\t\t\t\t\t\t\ttry {\n\t\t\t\t\t\t\t\tif (!res.write(frame)) {\n\t\t\t\t\t\t\t\t\tpaused = true;\n\t\t\t\t\t\t\t\t\tres.once('drain', () => { paused = false; });\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t} catch {\n\t\t\t\t\t\t\t\trelease();\n\t\t\t\t\t\t\t\tres.destroy();\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t};\n\t\t\t\t\t\tres.once('close', release);\n\t\t\t\t\t\tres.once('error', release);\n\t\t\t\t\t\tdashboardStreams.set(res, send);\n\t\t\t\t\t\tsend('retry: 2000\\n\\ndata: ' + JSON.stringify(dashboardSnapshot()) + '\\n\\n');\n\t\t\t\t\t\tif (dashboardTimer === null && dashboardStreams.size > 0) {\n\t\t\t\t\t\t\tdashboardTimer = setInterval(broadcastSnapshot, 1000);\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\treq.on('close', () => {\n\t\t\t\t\t\t\tdashboardStreams.delete(res);\n\t\t\t\t\t\t\tif (dashboardStreams.size === 0) stopDashboardTimer();\n\t\t\t\t\t\t});\n",
+				"ours": ""
 			}
 		]
 	},

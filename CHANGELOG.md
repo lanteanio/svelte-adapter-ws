@@ -167,6 +167,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - HTTP/1.1 responses that send their headers during graceful drain now
   include `Connection: close` over both HTTP and HTTPS.
+- The dev dashboard caps live streams at 32 per server, skips updates for
+  slow readers and releases a slot on disconnect. It checks browser
+  `Sec-Fetch-Site` metadata on all dashboard routes.
+- With the WebSocket endpoint at `/`, an unparseable request target now
+  falls through to Vite without a URL parsing exception.
 - The dev dashboard and its saved diagnostic report now identify the WS
   adapter in both the page title and heading.
 - HTTP and WebSocket requests agree on forwarded protocols and the decimal
