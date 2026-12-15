@@ -99,14 +99,17 @@ function listFlags(value) {
 }
 
 /**
- * A response can set credentials even when its request carried none.
- * Respect the application's no-transform directive on every response.
+ * Set-Cookie prevents sharing a render. Compression still follows the
+ * request credentials and the response's no-transform directive.
  * @param {Headers} headers
  */
 export function responseMayBeCompressed(headers) {
-	if (headers.has('set-cookie')) return false;
 	const value = headers.get('cache-control');
-	return value === null || (listFlags(value) & (NO_TRANSFORM | MALFORMED)) === 0;
+	if (value === null) return true;
+	const flags = listFlags(value);
+	if ((flags & NO_TRANSFORM) !== 0) return false;
+	// The members behind a quoting mistake are unread, so look for the word.
+	return (flags & MALFORMED) === 0 || !/no-transform/i.test(value);
 }
 
 /**

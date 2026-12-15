@@ -6169,8 +6169,12 @@
 				"ours": "await writeResponse(rec.res, response, { aborted: false }, encoding, false, shared);"
 			},
 			{
-				"lead": "expect(headerOf(rec, name)).toBe(value);",
-				"ours": "expect(headerOf(rec, name)).toEqual(name === 'set-cookie' ? [value] : value);"
+				"lead": "expect(headerOf(rec, 'set-cookie')).toBe('locale=en');",
+				"ours": "expect(headerOf(rec, 'set-cookie')).toEqual(['locale=en']);"
+			},
+			{
+				"lead": "expect(headerOf(rec, 'set-cookie')).toBe(extra['set-cookie']);",
+				"ours": "expect(headerOf(rec, 'set-cookie')).toEqual(extra['set-cookie'] ? ['locale=en'] : undefined);"
 			}
 		]
 	},

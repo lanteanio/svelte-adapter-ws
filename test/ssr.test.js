@@ -70,10 +70,11 @@ describe('SSR dispatch', () => {
 		expect(res.headers.get('x-request-id')).toBe('boom-1');
 	});
 
-	it('writes multiple set-cookie headers intact', async () => {
-		const res = await req('/api/cookie');
+	it.each(['gzip', 'br'])('preserves both cookies on a %s response', async (coding) => {
+		const res = await req('/api/cookie', { headers: { 'accept-encoding': coding } });
 		expect(res.headers.getSetCookie()).toEqual(['a=1; Path=/', 'b=2; Path=/']);
-		await res.arrayBuffer();
+		expect(res.headers.get('content-encoding')).toBe(coding);
+		expect(await res.text()).toBe('<html>' + 'c'.repeat(4096) + '</html>');
 	});
 });
 
