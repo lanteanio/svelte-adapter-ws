@@ -147,7 +147,7 @@
 		"test/batch-sequence-mirror-parity.test.js": "45ba6f1",
 		"test/dev-batch-landing-order.test.js": "45ba6f1",
 		"test/dev-batch-options.test.js": "45ba6f1",
-		"test/harness-metrics-surface.test.js": "45ba6f1",
+		"test/harness-metrics-surface.test.js": "c932568e",
 		"test/vite-max-payload.test.js": "45ba6f1",
 		"test/vite-upgrade-headers.test.js": "00321c65",
 		"test/vite.test.js": "45ba6f1",
@@ -283,7 +283,7 @@
 		"src/plugins/crdt/replica.d.ts": "40207d96",
 		"test/crdt-replica.test.js": "ead3b9d0",
 		"test/crdt-replica-pending-fuzz.test.js": "e9ab518b",
-		"src/runtime/utils/metrics.js": "58b5fde8ecd9",
+		"src/runtime/utils/metrics.js": "c932568e",
 		"src/observability.generated.d.ts": "c932568e",
 		"test/replay-subscribe-race-real.test.js": "417af1abb1f4",
 		"src/runtime/utils/delivery-authorization.js": "b08679b2",
@@ -310,7 +310,7 @@
 		"src/runtime/handler/ingress.js": "7ceb53c7",
 		"src/runtime/handler/cursor-ingress.js": "6261cd10f46d",
 		"test/cursor-move-ingress.test.js": "e9ab518b",
-		"src/runtime/handler/metrics-snapshot.js": "5937a8e0dd44",
+		"src/runtime/handler/metrics-snapshot.js": "c932568e",
 		"test/fixture/src/runtime-metrics-store.js": "5937a8e0dd44",
 		"test/fixture/src/hooks.ws.runtime-metrics.js": "58b5fde8ecd9",
 		"test/fixture/src/routes/runtime-metrics/+server.js": "5937a8e0dd44",
@@ -628,7 +628,9 @@
 		"test/runtime-plugin-hardening.test.js": "e9ab518b",
 		"test/waiting-room-template.test.js": "e9ab518b",
 		"src/runtime/utils/open-subscribe-notice.js": "c932568e",
-		"test/open-subscribe-notice-real.test.js": "c932568e"
+		"test/open-subscribe-notice-real.test.js": "c932568e",
+		"src/runtime/utils/metrics-merge.js": "c932568e",
+		"test/builtin-metrics-registry.test.js": "c932568e"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -1053,17 +1055,6 @@
 				]
 			]
 		},
-		"src/runtime/utils/metrics.js": {
-			"rev": "06579e5e",
-			"ranges": [
-				[
-					414,
-					414,
-					625,
-					658
-				]
-			]
-		},
 		"test/admission-metrics.test.js": {
 			"rev": "c932568e",
 			"ranges": [
@@ -1078,6 +1069,23 @@
 					114,
 					114,
 					192
+				]
+			]
+		},
+		"src/runtime/platform-contract-data.js": {
+			"rev": "c932568e",
+			"ranges": [
+				[
+					24,
+					25,
+					25,
+					26
+				],
+				[
+					84,
+					85,
+					86,
+					87
 				]
 			]
 		}

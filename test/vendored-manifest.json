@@ -1601,6 +1601,14 @@
 			{
 				"lead": "Symbol.for('svelte-adapter-ws.plugin-metrics')",
 				"ours": "Symbol.for('svelte-adapter-uws.plugin-metrics')"
+			},
+			{
+				"lead": "Symbol.for('svelte-adapter-ws.builtin-metric-registries')",
+				"ours": "Symbol.for('svelte-adapter-uws.builtin-metric-registries')"
+			},
+			{
+				"lead": "Symbol.for('svelte-adapter-ws.raw-metric-instruments')",
+				"ours": "Symbol.for('svelte-adapter-uws.raw-metric-instruments')"
 			}
 		]
 	},
@@ -1933,7 +1941,7 @@
 			},
 			{
 				"lead": "import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';\nimport { assertStampableSeq, completeSerializedGameEnvelope, envelopeData } from './runtime/utils/epoch.js';\nimport { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';\nimport { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';\nimport { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, admittedByBatch } from './runtime/utils/egress-account.js';\nimport { readMetricMirror } from './runtime/utils/metrics.js';\nimport { mergeSamples } from './runtime/utils/metrics-merge.js';\n",
-				"ours": "import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';\nimport { assertStampableSeq, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveReceivedSeq, WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';\nimport { drainCoalesced } from './runtime/utils/backpressure.js';\nimport { MAX_COALESCED_KEYS_PER_CONNECTION } from './runtime/utils/caps.js';\nimport { snapshotBatchOptions } from './runtime/utils/publish-options.js';\nimport { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';\nimport { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';\nimport { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';\nimport { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metrics.js';\nimport { mergeSamples } from './runtime/utils/metrics-merge.js';\n"
+				"ours": "import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';\nimport { assertStampableSeq, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveReceivedSeq, WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';\nimport { drainCoalesced } from './runtime/utils/backpressure.js';\nimport { MAX_COALESCED_KEYS_PER_CONNECTION } from './runtime/utils/caps.js';\nimport { snapshotBatchOptions } from './runtime/utils/publish-options.js';\nimport { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';\nimport { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';\nimport { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';\nimport { readMetricMirror, validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, readBuiltInCustomSamples } from './runtime/utils/metrics.js';\nimport { mergeSamples } from './runtime/utils/metrics-merge.js';\n"
 			},
 			{
 				"lead": "import { installAttribution } from './runtime/utils/attribution.js';\nimport { snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';\nimport { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';\n",
@@ -2144,8 +2152,8 @@
 				"ours": "\t\t\t\ttopPublishers: []\n\t\t\t}, 'publishRateFor', NO_SAMPLER_PUBLISH_RATE);\n\t\t},\n"
 			},
 			{
-				"lead": "\t\t\treturn devMetricsRegistry;\n\t\t},\n",
-				"ours": "\t\t\treturn devMetricsRegistry;\n\t\t},\n\t\tsetMetrics(registry) {\n\t\t\tvalidateMetricsRegistry(registry);\n\t\t\tif (devMetricsRegistry === registry) return;\n\t\t\tif (devMetricsRegistry != null) throw new Error('Metrics registry is already configured');\n\t\t\tdevMetricsRegistry = registry;\n\t\t},\n"
+				"lead": "\t\tget metrics() {\n\t\t\t// The app's own registry, loaded from the adapter's\n\t\t\t// `websocket.metrics` through Vite's resolver - the same module the\n\t\t\t// SSR build bundles, picked by the same `default` / `metrics` /\n\t\t\t// `registry` rule. Null when the option is unset, which is exactly\n\t\t\t// what production answers then.\n\t\t\t//\n\t\t\t// It used to be null unconditionally, on the reasoning that dev has\n\t\t\t// no build step and therefore no registry. The path is a build-time\n\t\t\t// OPTION, not a build-time artifact: dev already resolves the\n\t\t\t// handler the same way, and an app that cannot reach its registry\n\t\t\t// under `vite dev` cannot develop the scrape route that reads it.\n\t\t\treturn devMetricsRegistry;\n\t\t},\n\t\t/**\n\t\t * Mirrors the production `metricsSnapshot()`, including its shape when\n\t\t * there is nothing to report.\n\t\t *\n\t\t * Null when no `websocket.metrics` module is configured - production's\n\t\t * answer for the same case. With one configured, a real single-worker\n\t\t * document, merged from the adapter's mirror exactly as the\n\t\t * `createTestServer` harness does it.\n\t\t *\n\t\t * The snapshot covers the ADAPTER's own metrics and never an app's, on\n\t\t * every surface - the documented law, and one the merge enforces\n\t\t * structurally: `mergeSamples` renders only names the signal manifest\n\t\t * declares and drops every other sample, so no wrapping choice here\n\t\t * could put an app series into this document. The loaded registry is\n\t\t * still deliberately NOT wrapped with `mirrorRegistry`: the wrap exists\n\t\t * to mirror the ADAPTER's own registrations for cluster collection, dev\n\t\t * registers none (its ceilings enforce live and report through events\n\t\t * instead), and wrapping would spend a mirror write per app emit buying\n\t\t * nothing the merge could ever render. So the dev document is the valid\n\t\t * single-worker frame with no adapter series in it. A scrape route can\n\t\t * be developed against that; a null could only be handled around. An\n\t\t * app's own series live on `platform.metrics`, where the documented\n\t\t * route reads them.\n\t\t *\n\t\t * @returns {Promise<string | null>}\n\t\t */\n\t\tmetricsSnapshot() {\n\t\t\tif (devMetricsRegistry == null) return Promise.resolve(null);\n\t\t\treturn Promise.resolve(mergeSamples(\n\t\t\t\t[{ worker: 0, samples: readMetricMirror() }],\n\t\t\t\t{ expected: 1, degraded: false }\n\t\t\t));\n\t\t},\n",
+				"ours": "\t\tget metrics() {\n\t\t\t// The configured/attached registry, or a lazily created built-in\n\t\t\t// registry so `platform.metrics` is never null on any surface.\n\t\t\treturn ensureBuiltInMetricsV();\n\t\t},\n\t\tsetMetrics(registry) {\n\t\t\tvalidateMetricsRegistry(registry);\n\t\t\tif (devMetricsRegistry === registry) return;\n\t\t\tif (devMetricsRegistry != null && devMetricsRegistry !== devBuiltInMetrics) {\n\t\t\t\tthrow new Error('Metrics registry is already configured');\n\t\t\t}\n\t\t\tif (devBuiltInMetrics != null && hasBuiltInUserMetrics(devBuiltInMetrics)) {\n\t\t\t\tthrow new Error(\n\t\t\t\t\t'Cannot replace the built-in metrics registry after metrics were registered on platform.metrics. ' +\n\t\t\t\t\t'Call platform.setMetrics(registry) before registering instruments on platform.metrics, or configure websocket.metrics.'\n\t\t\t\t);\n\t\t\t}\n\t\t\tdevMetricsRegistry = registry;\n\t\t\tdevBuiltInMetrics = null;\n\t\t},\n\t\t/**\n\t\t * Mirrors the production `metricsSnapshot()`, including custom\n\t\t * instruments registered on the built-in registry.\n\t\t *\n\t\t * @returns {Promise<string>}\n\t\t */\n\t\tmetricsSnapshot() {\n\t\t\tconst active = ensureBuiltInMetricsV();\n\t\t\tconst samples = readMetricMirror();\n\t\t\tif (isBuiltInMetricsRegistry(active)) {\n\t\t\t\tconst custom = readBuiltInCustomSamples(active);\n\t\t\t\tfor (let i = 0; i < custom.length; i++) samples.push(custom[i]);\n\t\t\t}\n\t\t\treturn Promise.resolve(mergeSamples(\n\t\t\t\t[{ worker: 0, samples }],\n\t\t\t\t{ expected: 1, degraded: false }\n\t\t\t));\n\t\t},\n"
 			},
 			{
 				"lead": "\t\t\tif (!(subs instanceof Set)) return 'INVALID_TOPIC';\n\t\t\tif (subs.has(topic) && !membershipUnconfirmed(ud, topic)) return null;\n",
@@ -2939,6 +2947,10 @@
 			{
 				"lead": "ttlMs: DEFAULT_GRANT.ttlMs });",
 				"ours": "ttlMs: DEFAULT_GRANT.ttlMs, now: monotonicNow });"
+			},
+			{
+				"lead": "\t/**\n\t * The registry the adapter's `websocket.metrics` module exports, loaded in\n\t * dev through the same resolver the SSR build uses so the object an app\n\t * reaches in `vite dev` is the object its build will bundle. Null when the\n\t * option is unset, which is production's answer too.\n\t * @type {any}\n\t */\n\tlet devMetricsRegistry = null;\n",
+				"ours": "\t/** @type {any} */\n\tlet devMetricsRegistry = null;\n\t/** @type {any} */\n\tlet devBuiltInMetrics = null;\n\tfunction ensureBuiltInMetricsV() {\n\t\tif (devMetricsRegistry != null) return devMetricsRegistry;\n\t\tdevMetricsRegistry = createMetricRegistry({ builtIn: true });\n\t\tdevBuiltInMetrics = devMetricsRegistry;\n\t\treturn devMetricsRegistry;\n\t}\n"
 			}
 		]
 	},
@@ -7026,5 +7038,8 @@
 				"ours": "\t\t\tif (child.exitCode === null && child.signalCode === null) {\n\t\t\t\tconst exited = new Promise((resolve) => child.once('exit', resolve));\n\t\t\t\tchild.kill('SIGKILL');\n\t\t\t\tawait exited;\n\t\t\t}"
 			}
 		]
+	},
+	{
+		"file": "test/builtin-metrics-registry.test.js"
 	}
 ]

@@ -27,7 +27,8 @@ import {
 import { declareSingleValuedProxyHeaders } from './utils/request-headers.js';
 import { cacheDir, clientDir, prerenderedDir, paceStaticTlsWrites, _t_static } from './handler/static-assets.js';
 import { staticCache, counters } from './handler/state.js';
-import { beginMetricRegistration, containMetricInstrument, mirrorRegistry } from './utils/metrics.js';
+import { beginMetricRegistration, containMetricInstrument, mirrorRegistry, createMetricRegistry, isBuiltInMetricsRegistry, replayBuiltInAdapterMetrics, withAdapterMetricsRegistration } from './utils/metrics.js';
+import { metricsRegistry } from './metrics-bridge.js';
 import { wireAssertionMetrics } from './utils/assertions.js';
 import { HTTP_DURATION_BUCKETS } from './transport-metrics.js';
 import { handleRequest as dispatchRequest, installRealtimeRoutes } from './handler/request.js';
@@ -294,30 +295,37 @@ counters.relayFrameRefusedHook = null;
 counters.egressRefusedHook = null;
 counters.egressEvictedHook = null;
 counters.setMetricsHandler = (registry) => {
+	const prevActive = counters.activeMetricsRegistry;
 	const mirrorTx = beginMetricRegistration(registry);
 	let mHttpRequests;
 	let hHttpDuration;
+	let METRICS;
 	try {
-		const METRICS = mirrorRegistry(registry, false);
+		METRICS = mirrorRegistry(registry, false);
 		if (METRICS == null) {
 			mirrorTx.rollback();
 			return;
 		}
-		mHttpRequests = containMetricInstrument(METRICS?.counter(
-			'http_requests_total', 'Completed HTTP requests by bounded method and outcome', ['method', 'outcome']
-		));
-		hHttpDuration = containMetricInstrument(METRICS?.histogram?.(
-			'http_request_duration_seconds', 'HTTP request completion duration in seconds', {
-				labelNames: ['method', 'outcome'],
-				buckets: [...HTTP_DURATION_BUCKETS]
-			}
-		));
-		wireAssertionMetrics(METRICS);
+		withAdapterMetricsRegistration(registry, () => {
+			mHttpRequests = containMetricInstrument(METRICS?.counter(
+				'http_requests_total', 'Completed HTTP requests by bounded method and outcome', ['method', 'outcome']
+			));
+			hHttpDuration = containMetricInstrument(METRICS?.histogram?.(
+				'http_request_duration_seconds', 'HTTP request completion duration in seconds', {
+					labelNames: ['method', 'outcome'],
+					buckets: [...HTTP_DURATION_BUCKETS]
+				}
+			));
+			wireAssertionMetrics(METRICS);
+		});
 	} catch (err) {
 		mirrorTx.rollback();
 		throw err;
 	}
 	mirrorTx.commit();
+	if (prevActive != null && isBuiltInMetricsRegistry(prevActive) && prevActive !== registry) {
+		replayBuiltInAdapterMetrics(prevActive, METRICS);
+	}
 	counters.httpRequestHook = mHttpRequests === undefined && hHttpDuration === undefined
 		? null
 		: (method, status, aborted, seconds) => {
@@ -326,6 +334,15 @@ counters.setMetricsHandler = (registry) => {
 			hHttpDuration?.observe(labels, seconds);
 		};
 	counters.activeMetricsRegistry = registry;
+};
+// Resolve the binder at first use, after the WebSocket module has installed
+// its combined binder on builds with realtime routes.
+counters.ensureBuiltInMetrics = () => {
+	const existing = counters.activeMetricsRegistry ?? metricsRegistry;
+	if (existing != null) return existing;
+	const builtIn = createMetricRegistry({ builtIn: true });
+	counters.setMetricsHandler(builtIn);
+	return counters.activeMetricsRegistry ?? builtIn;
 };
 
 /** @type {typeof import('./handler/realtime.js') | null} */

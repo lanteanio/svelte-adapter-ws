@@ -322,7 +322,9 @@ export interface WebSocketOptions {
 	adminAuthAcknowledged?: boolean;
 	/**
 	 * Prometheus-style registry for admission and posture observability.
-	 * Off by default; when set, the adapter registers and emits:
+	 * Without a configured registry, the first read of `platform.metrics`
+	 * or call to `platform.metricsSnapshot()` creates the built-in registry.
+	 * The adapter registers and emits the following instruments.
 	 *
 	 * - `http_requests_total{method,outcome}` - completed HTTP requests
 	 *   (counter), with a bounded verb and success/client-error/server-error/
@@ -497,7 +499,7 @@ export interface WebSocketOptions {
 	 *
 	 * With metrics enabled, transport completion wrappers read a monotonic
 	 * timer and emit bounded-label counters/histograms; gauges ride the existing
-	 * pressure sampler. With the option unset the original handlers are
+	 * pressure sampler. Until a registry is active the original handlers are
 	 * registered unchanged and the publish sites make only a null-hook check:
 	 * no timer, label, request closure, WeakMap entry, or recipient walk. A registry built with
 	 * `createMetrics({ prefix: 'app_' })` prefixes its own `serialize()` output;
@@ -1920,7 +1922,11 @@ export interface Platform {
 	): { seq: number | null; delivered: number };
 	readonly pressure: PressureSnapshot;
 	readonly protection: 'normal' | 'elevated' | 'siege';
-	readonly metrics: MetricsRegistry | null;
+	/**
+	 * The configured registry or the built-in registry created on first use.
+	 * Register application instruments here before serving the first scrape.
+	 */
+	readonly metrics: MetricsRegistry;
 	/**
 	 * Attach a live `MetricsRegistry` to this worker at runtime, typically inside
 	 * your `hooks.ws` `init({ platform })` hook.
@@ -1935,10 +1941,10 @@ export interface Platform {
 	 * registry immediately, and any pre-attach upgrade counts recorded during the
 	 * boot window are replayed onto it.
 	 *
-	 * Idempotent when called again with the exact same registry reference; throws
-	 * `TypeError` if `registry` does not implement `counter` and `gauge`, and
-	 * throws `Error` if a different registry is already configured (either via
-	 * `WebSocketOptions.metrics` or an earlier `platform.setMetrics()` call).
+	 * Reattaching the same registry is safe. You can replace the built-in
+	 * registry until you register an application instrument on it. Replacing
+	 * it after that, or replacing a configured registry, throws. A registry
+	 * without `counter` and `gauge` factories raises a `TypeError`.
 	 * Worker-local: call it from each worker's `init` hook in clustered mode.
 	 *
 	 * @example
@@ -1952,7 +1958,12 @@ export interface Platform {
 	 * ```
 	 */
 	setMetrics(registry: MetricsRegistry): void;
-	metricsSnapshot(options?: { timeoutMs?: number }): Promise<string | null>;
+	/**
+	 * Prometheus text merged across workers. Includes application instruments
+	 * on the built-in registry. For an external registry only adapter samples
+	 * are merged. This call creates the built-in registry if needed.
+	 */
+	metricsSnapshot(options?: { timeoutMs?: number }): Promise<string>;
 	onPressure(cb: (snapshot: PressureSnapshot) => void): () => void;
 	onPublishRate(cb: (events: TopicPublishRate[]) => void): () => void;
 	topic(topic: string): TopicHelper;

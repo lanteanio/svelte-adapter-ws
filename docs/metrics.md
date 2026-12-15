@@ -2,6 +2,40 @@
 
 [Overview](../README.md) | [Reference](../README.md#documentation)
 
+The adapter creates a registry on the first read of `platform.metrics` or
+call to `platform.metricsSnapshot()`. Without a configured registry or a
+first read, no instruments are bound. A scrape route can use the built-in
+registry without installing another package.
+
+```js
+// src/routes/metrics/+server.js
+/** @param {{ platform: import('svelte-adapter-ws').Platform }} event */
+export async function GET({ platform }) {
+	return new Response(await platform.metricsSnapshot(), {
+		headers: { 'content-type': 'text/plain; version=0.0.4' }
+	});
+}
+```
+
+The built-in registry supports counters, gauges and histograms. Their
+samples are included in the cluster snapshot. Use a short, fixed set of
+label values and keep user identifiers out of metrics.
+
+```js
+// src/hooks.ws.js
+export function init({ platform }) {
+	platform.metrics.counter('app_boot_total', 'Completed starts').inc();
+}
+```
+
+## Use an existing registry
+
+`platform.setMetrics(registry)` can replace the built-in registry until you register
+an application instrument on it. The adapter replays its counters on
+attachment. Registering an application instrument first makes replacement
+throw so its samples cannot silently disappear. With an external registry,
+the cluster snapshot contains only the metrics the adapter records.
+
 `websocket.metrics` is a **module path**, not a live object - adapter options
 are serialized into the build, so a registry constructed in
 your adapter configuration could never reach the production runtime. Point it at a
@@ -44,14 +78,14 @@ idempotent. Attaching a different registry to the same worker throws. Call
 `setMetrics` in each worker's `init` when running in a cluster. Applications
 with WebSockets disabled can call it from their server code.
 
-The adapter serves no scrape route of its own - write an ordinary one:
+For a single worker, you can serve the registry's own output when it provides `serialize()`.
 
 ```js
 // src/routes/metrics/+server.js
 /** @param {{ platform: import('svelte-adapter-ws').Platform }} event */
 export function GET({ platform }) {
 	const registry = platform.metrics;
-	if (!registry?.serialize) return new Response('Metrics unavailable', { status: 503 });
+	if (!registry.serialize) return new Response('Metrics unavailable', { status: 503 });
 	return new Response(registry.serialize(), {
 		headers: { 'content-type': 'text/plain; version=0.0.4' }
 	});
@@ -164,7 +198,7 @@ The [signal manifest](../src/runtime/observability-manifest.js) declares scope, 
 ## Cluster snapshots
 
 `await platform.metricsSnapshot()` is the cluster-wide read. It is built from
-the values the adapter wrote rather than from rendered text, so it needs no
+the adapter samples and any built-in application instruments. It needs no
 `serialize()` and stays on canonical unprefixed manifest names however the
 registry renders its own output. Under `CLUSTER_WORKERS` the primary collects
 every worker and merges.

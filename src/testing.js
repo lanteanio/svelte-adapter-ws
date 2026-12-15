@@ -31,7 +31,7 @@ import { countHttpRequest, ALLOW_HEADER, FORBIDDEN_METHODS, upgradeTurn, endOpen
 import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, WS_REQUEST_ID_KEY, CARRY_REQUEST_ID, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_ANNOUNCED_SHARED_IDS, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
-import { registerAdmissionMetrics } from './runtime/utils/metrics.js';
+import { createMetricMirror, detachPluginMetricMirror, registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, withAdapterMetricsRegistration, readBuiltInCustomSamples, replayBuiltInAdapterMetrics } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { binaryOnly, codecDeclinesWire, codecDeclinesWireBatch, codecVersion, lateWireEnvelope, wireFrame } from './runtime/handler/wire-envelope.js';
 import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from './runtime/replay-generation.js';
@@ -1276,7 +1276,9 @@ export async function createTestServer(input = {}) {
 	// registry directly - the same thing the production handler does. Supports
 	// both upfront `createTestServer({ metrics })` and runtime attachment via
 	// `platform.setMetrics(registry)` (including replaying pre-attach counters).
+	const metricMirrorT = createMetricMirror();
 	let activeMetricsT = null;
+	let builtInMetricsT = null;
 	const preAttachUpgradeAdmittedT = createPreAttachCounter();
 	const preAttachUpgradeRejectedT = createPreAttachCounter();
 	const preAttachUpgradeDeferredRejectedT = createPreAttachCounter();
@@ -1295,7 +1297,9 @@ export async function createTestServer(input = {}) {
 	let gUpgradeDeferredOldestAgeT;
 
 	function bindMetricsT(registry) {
+		const prevActive = activeMetricsT;
 		let attachAdmissionMetrics;
+		let METRICS_T = null;
 		const prev = {
 			mUpgradeAdmittedT,
 			mUpgradeRejectedT,
@@ -1307,48 +1311,50 @@ export async function createTestServer(input = {}) {
 			gUpgradeDeferredDepthT,
 			gUpgradeDeferredOldestAgeT
 		};
-		const mirrorTx = beginMetricRegistration(registry);
+		const mirrorTx = beginMetricRegistration(registry, metricMirrorT);
 		try {
-			const METRICS_T = mirrorRegistry(registry, false);
+			METRICS_T = mirrorRegistry(registry, false, metricMirrorT);
 			if (METRICS_T == null) {
 				mirrorTx.rollback();
 				return;
 			}
-			mUpgradeAdmittedT = containMetricInstrument(METRICS_T?.counter('upgrade_admitted_total', 'WebSocket upgrades accepted'));
-			attachAdmissionMetrics = registerAdmissionMetrics(METRICS_T, admission);
-			mUpgradeRejectedT = containMetricInstrument(METRICS_T?.counter('upgrade_rejected_total', 'WebSocket upgrades rejected before open', ['reason']));
-			mUpgradeDeferredRejectedT = containMetricInstrument(METRICS_T?.counter(
-				'upgrade_deferred_rejected_total',
-				'Upgrade callbacks shed because the bounded deferral queue was full'
-			));
-			mMessageAdmissionRejectedT = containMetricInstrument(METRICS_T?.counter(
-				'ws_message_admission_rejected_total',
-				'Application WebSocket messages shed by established-message admission',
-				['reason', 'scope']
-			));
-			mEgressRefusedT = containMetricInstrument(METRICS_T?.counter(
-				'egress_refused_total',
-				'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them',
-				['scope']
-			));
-			mEgressEvictedT = containMetricInstrument(METRICS_T?.counter(
-				'egress_window_evicted_total',
-				'Live usage windows evicted at the ledger cap; each one stops enforcing its ceiling for the rest of its window',
-				['scope']
-			));
-			gConnectionHeadroomT = admission.maxConnections > 0
-				? containMetricInstrument(METRICS_T?.gauge(
-					'ws_connection_headroom',
-					'Remaining reserved-or-live WebSocket connection permits'
-				))
-				: undefined;
-			gUpgradeDeferredDepthT = containMetricInstrument(METRICS_T?.gauge(
-				'upgrade_deferred_depth', 'Upgrade callbacks waiting in the bounded pacing queue'
-			));
-			gUpgradeDeferredOldestAgeT = containMetricInstrument(METRICS_T?.gauge(
-				'upgrade_deferred_oldest_age_seconds',
-				'Age of the oldest callback in the bounded upgrade pacing queue'
-			));
+			withAdapterMetricsRegistration(registry, () => {
+				mUpgradeAdmittedT = containMetricInstrument(METRICS_T?.counter('upgrade_admitted_total', 'WebSocket upgrades accepted'));
+				attachAdmissionMetrics = registerAdmissionMetrics(METRICS_T, admission);
+				mUpgradeRejectedT = containMetricInstrument(METRICS_T?.counter('upgrade_rejected_total', 'WebSocket upgrades rejected before open', ['reason']));
+				mUpgradeDeferredRejectedT = containMetricInstrument(METRICS_T?.counter(
+					'upgrade_deferred_rejected_total',
+					'Upgrade callbacks shed because the bounded deferral queue was full'
+				));
+				mMessageAdmissionRejectedT = containMetricInstrument(METRICS_T?.counter(
+					'ws_message_admission_rejected_total',
+					'Application WebSocket messages shed by established-message admission',
+					['reason', 'scope']
+				));
+				mEgressRefusedT = containMetricInstrument(METRICS_T?.counter(
+					'egress_refused_total',
+					'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them',
+					['scope']
+				));
+				mEgressEvictedT = containMetricInstrument(METRICS_T?.counter(
+					'egress_window_evicted_total',
+					'Live usage windows evicted at the ledger cap; each one stops enforcing its ceiling for the rest of its window',
+					['scope']
+				));
+				gConnectionHeadroomT = admission.maxConnections > 0
+					? containMetricInstrument(METRICS_T?.gauge(
+						'ws_connection_headroom',
+						'Remaining reserved-or-live WebSocket connection permits'
+					))
+					: undefined;
+				gUpgradeDeferredDepthT = containMetricInstrument(METRICS_T?.gauge(
+					'upgrade_deferred_depth', 'Upgrade callbacks waiting in the bounded pacing queue'
+				));
+				gUpgradeDeferredOldestAgeT = containMetricInstrument(METRICS_T?.gauge(
+					'upgrade_deferred_oldest_age_seconds',
+					'Age of the oldest callback in the bounded upgrade pacing queue'
+				));
+			});
 		} catch (err) {
 			mUpgradeAdmittedT = prev.mUpgradeAdmittedT;
 			mUpgradeRejectedT = prev.mUpgradeRejectedT;
@@ -1369,7 +1375,11 @@ export async function createTestServer(input = {}) {
 		preAttachMessageAdmissionRejectedT.flush(mMessageAdmissionRejectedT);
 		preAttachEgressRefusedT.flush(mEgressRefusedT);
 		preAttachEgressEvictedT.flush(mEgressEvictedT);
-		attachAdmissionMetrics();
+		const replacingBuiltIn = prevActive != null && isBuiltInMetricsRegistry(prevActive) && prevActive !== registry;
+		if (replacingBuiltIn) {
+			replayBuiltInAdapterMetrics(prevActive, METRICS_T, registry);
+		}
+		attachAdmissionMetrics(replacingBuiltIn);
 		gConnectionHeadroomT?.set(admission.connectionHeadroom);
 		if (gUpgradeDeferredDepthT !== undefined || gUpgradeDeferredOldestAgeT !== undefined) {
 			admission.setDeferredObserver((depth, oldestAgeMs) => {
@@ -1378,6 +1388,17 @@ export async function createTestServer(input = {}) {
 			});
 		}
 		activeMetricsT = registry;
+	}
+
+	function ensureBuiltInMetricsT() {
+		if (activeMetricsT != null) return activeMetricsT;
+		if (lifecycleT === 'closed') {
+			return builtInMetricsT ?? (builtInMetricsT = createMetricRegistry({ builtIn: true }));
+		}
+		const reg = createMetricRegistry({ builtIn: true });
+		builtInMetricsT = reg;
+		bindMetricsT(reg);
+		return activeMetricsT ?? reg;
 	}
 
 	// Graduated protection posture, mirroring the production handler. Absent or
@@ -4153,53 +4174,48 @@ export async function createTestServer(input = {}) {
 		get protection() {
 			return postureLevelT();
 		},
-		/**
-		 * The metrics registry this server was handed, or `null`. Mirrors the
-		 * production getter, which returns the registry the build resolved.
-		 *
-		 * The harness always accepted a registry as an INPUT and registered its
-		 * own instruments against it; what it did not do was hand it back. So an
-		 * app route doing the documented thing - a `/metrics` endpoint reading
-		 * `platform.metrics` - found the member absent here and had to be tested
-		 * against a different surface than the one it runs on, which is the one
-		 * place that route cannot be exercised.
-		 */
 		get metrics() {
-			return activeMetricsT ?? null;
+			return ensureBuiltInMetricsT();
 		},
 		/**
 		 * Attach a live metrics registry at runtime, mirroring the production
 		 * platform's `setMetrics(registry)`. Replays any pre-attach admission
 		 * counters recorded before attachment. Idempotent for the same registry;
-		 * throws if a different registry is already configured.
+		 * replaces an untouched built-in registry; throws if a different
+		 * configured registry is already active or if custom metrics were
+		 * already registered on the built-in registry.
 		 * @param {any} registry
 		 */
 		setMetrics(registry) {
 			validateMetricsRegistry(registry);
 			if (activeMetricsT === registry) return;
-			if (activeMetricsT != null) throw new Error('Metrics registry is already configured');
+			if (activeMetricsT != null && !isBuiltInMetricsRegistry(activeMetricsT)) {
+				throw new Error('Metrics registry is already configured');
+			}
+			if (lifecycleT === 'closed') throw new Error('Test server is closed');
+			if (activeMetricsT != null && hasBuiltInUserMetrics(activeMetricsT)) {
+				throw new Error(
+					'Cannot replace the built-in metrics registry after metrics were registered on platform.metrics. ' +
+					'Call platform.setMetrics(registry) before registering instruments on platform.metrics, or pass { metrics } to createTestServer().'
+				);
+			}
 			bindMetricsT(registry);
 		},
 		/**
 		 * The merged metrics document, as production's single-process path
-		 * produces it.
+		 * produces it. Uses the built-in registry lazily when none was supplied.
 		 *
-		 * There are no worker threads to collect from here, so this is always
-		 * the local report - which is exactly what production answers when it
-		 * runs single-process, so the SHAPE a route parses does not depend on
-		 * the deployment mode. `null` when no registry was supplied, the same
-		 * answer production gives when `metrics` is unset.
-		 *
-		 * Built from the mirror rather than by asking the caller's registry to
-		 * serialize: a registry is only required to accept instrument calls, and
-		 * the documented shape does not oblige it to render anything back.
-		 *
-		 * @returns {Promise<string | null>}
+		 * @returns {Promise<string>}
 		 */
 		metricsSnapshot() {
-			if (activeMetricsT == null) return Promise.resolve(null);
+			const active = ensureBuiltInMetricsT();
+			const samples = readMetricMirror(metricMirrorT);
+			if (isBuiltInMetricsRegistry(active)) {
+				const custom = readBuiltInCustomSamples(active);
+				for (let i = 0; i < custom.length; i++) samples.push(custom[i]);
+			}
 			return Promise.resolve(mergeSamples(
-				[{ worker: 0, samples: readMetricMirror() }],
+				[{ worker: 0, samples }],
 				{ expected: 1, degraded: false }
 			));
 		},
@@ -5989,6 +6005,7 @@ export async function createTestServer(input = {}) {
 				});
 			} catch (err) {
 				lifecycleT = 'closed';
+				detachPluginMetricMirror(activeMetricsT, metricMirrorT);
 				releaseAdvertisedReplayAuthority(platform);
 				relayEncoding.dispose();
 				try { uWS.us_listen_socket_close(listenSocket); } catch {}
@@ -6116,6 +6133,7 @@ export async function createTestServer(input = {}) {
 						await new Promise((r) => setTimer(r, 5));
 					}
 					wsConnections.clear();
+					detachPluginMetricMirror(activeMetricsT, metricMirrorT);
 					releaseAdvertisedReplayAuthority(platform);
 					uWS.us_listen_socket_close(listenSocket);
 					// Accepting stops HERE, not when readiness flipped: the window

@@ -48,7 +48,7 @@ import { deliveryAuthorization, deliveryAuthorizationArmed } from './delivery-au
 import { transportDrained } from './ws-drain-observer.js';
 import { requestSendFailureDetail } from '../utils/request-outcome.js';
 import { metricsSnapshot } from './metrics-snapshot.js';
-import { validateMetricsRegistry } from '../utils/metrics.js';
+import { validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics } from '../utils/metrics.js';
 import { binaryOnly, codecDeclinesWire, codecDeclinesWireBatch, codecVersion, lateWireEnvelope, wireFrame } from './wire-envelope.js';
 import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from '../replay-generation.js';
 import { isClosePending } from '../utils/close-frame.js';
@@ -2742,12 +2742,20 @@ export const platform = {
 	},
 
 	/**
-	 * The registry the build resolved from `websocket.metrics`, or null when
-	 * the option is unset. The operator's own object, not the mirroring
-	 * wrapper the runtime registers through, so an app's scrape route reads
-	 * exactly what it configured.
+	 * The active metrics registry: either the registry configured via
+	 * `websocket.metrics` / `platform.setMetrics()`, or the adapter's lazily
+	 * created built-in Prometheus registry. The adapter populates it with
+	 * admission/posture instruments; expose its Prometheus-text output from a
+	 * scrape route, e.g. `new Response(platform.metrics.serialize())`.
 	 */
-	get metrics() { return counters.activeMetricsRegistry ?? metricsRegistry; },
+	get metrics() {
+		const active = counters.activeMetricsRegistry ?? metricsRegistry;
+		if (active != null) return active;
+		if (counters.ensureBuiltInMetrics !== null) return counters.ensureBuiltInMetrics();
+		const builtIn = createMetricRegistry({ builtIn: true });
+		counters.activeMetricsRegistry = builtIn;
+		return builtIn;
+	},
 
 	/**
 	 * Attach a live metrics registry at runtime (typically inside `init({ platform })`)
@@ -2756,8 +2764,10 @@ export const platform = {
 	 * application's single shared registry without setting `websocket.metrics` or
 	 * bundling a duplicate copy of the metrics module.
 	 *
-	 * Idempotent when called again with the same registry reference; throws if a
-	 * different registry is already configured (statically or via an earlier call).
+	 * Idempotent when called again with the same registry reference; replaces an
+	 * untouched built-in registry; throws if a different configured registry is
+	 * already active or if custom metrics were already registered on the built-in
+	 * registry.
 	 *
 	 * @param {any} registry
 	 */
@@ -2765,7 +2775,17 @@ export const platform = {
 		validateMetricsRegistry(registry);
 		const current = counters.activeMetricsRegistry ?? metricsRegistry;
 		if (current === registry) return;
-		if (current != null) throw new Error('Metrics registry is already configured');
+		if (current != null) {
+			if (!isBuiltInMetricsRegistry(current)) {
+				throw new Error('Metrics registry is already configured');
+			}
+			if (hasBuiltInUserMetrics(current)) {
+				throw new Error(
+					'Cannot replace the built-in metrics registry after metrics were registered on platform.metrics. ' +
+					'Call platform.setMetrics(registry) before registering instruments on platform.metrics, or configure websocket.metrics.'
+				);
+			}
+		}
 		if (counters.setMetricsHandler !== null) {
 			counters.setMetricsHandler(registry);
 		}
@@ -2773,11 +2793,9 @@ export const platform = {
 	},
 
 	/**
-	 * The merged cluster metrics document as Prometheus text, or null when no
-	 * registry is configured. Single-process deployments take the same merge
-	 * minus the round trip, so the shape a scrape route parses does not depend
-	 * on the deployment mode.
+	 * Merge adapter samples and any custom instruments on the built-in registry.
 	 * @param {{ timeoutMs?: number }} [options]
+	 * @returns {Promise<string>}
 	 */
 	metricsSnapshot(options) { return metricsSnapshot(options); },
 

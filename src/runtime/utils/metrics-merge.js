@@ -28,16 +28,15 @@
 // adapter's own declared names, bounded by the manifest's cardinality, and
 // contain only source-declared label vocabularies.
 
-import { SIGNALS, SIGNALS_BY_NAME } from '../observability-manifest.js';
+import { SIGNALS_BY_NAME } from '../observability-manifest.js';
 import { METRIC_REGISTRATIONS_SAMPLE } from './metrics.js';
+import { NATIVE_METRIC_PROFILE, createMetricProfile } from '../metric-profile.js';
 
 // A required counter is complete once its factory registered: no mirrored
 // value means a truthful zero-event family. A required gauge needs a numeric
 // sample as well; registration alone cannot invent the connection count or
 // heap ratio of a worker whose first sampler tick has not completed.
-const REQUIRED_WORKER_SIGNALS = SIGNALS.filter((signal) =>
-	signal.merged !== true && signal.optional !== true && signal.scope === 'worker'
-);
+const REQUIRED_WORKER_SIGNALS = NATIVE_METRIC_PROFILE.requiredWorkerSignals;
 
 // Label sets are the one sample field whose size the sender controls, and the
 // document's own size follows from how many distinct series get seated. These
@@ -68,6 +67,16 @@ const MAX_REGISTERED_FAMILIES = 1024;
 // cannot be rendered safely - the sample is refused rather than letting a
 // delivered key inject bytes into the document.
 const LABEL_KEY_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const CUSTOM_METRIC_NAME_RE = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/;
+const MAX_CUSTOM_METRIC_NAME_LENGTH = 128;
+const MAX_CUSTOM_HELP_LENGTH = 512;
+
+/** @param {unknown} text */
+function escapeHelp(text) {
+	const str = String(text ?? '');
+	const bounded = str.length > MAX_CUSTOM_HELP_LENGTH ? str.slice(0, MAX_CUSTOM_HELP_LENGTH) : str;
+	return bounded.replace(/\\/g, '\\\\').replace(/\n/g, '\\n');
+}
 
 /**
  * The sample's label set if it is within bounds, `{}` when absent, or `null`
@@ -130,7 +139,7 @@ function registeredFamilies(report) {
  *
  * @param {{ samples?: any[] }} report
  */
-function reportIsComplete(report) {
+function reportIsComplete(report, required = REQUIRED_WORKER_SIGNALS) {
 	if (!Array.isArray(report?.samples) || report.samples.length === 0) return false;
 	const registered = registeredFamilies(report);
 	if (registered === null) return false;
@@ -141,7 +150,7 @@ function reportIsComplete(report) {
 			sampled.add(sample.name);
 		}
 	}
-	return REQUIRED_WORKER_SIGNALS.every((signal) =>
+	return required.every((signal) =>
 		registered.has(signal.name) && (signal.type === 'counter' || sampled.has(signal.name))
 	);
 }
@@ -160,9 +169,12 @@ export function formatValue(value) {
 	return String(value);
 }
 
+const LABEL_SEP = String.fromCharCode(0);
+
 /**
  * Stable, sorted key for a label set, so the same labels emitted in a
- * different order are one series rather than two.
+ * different order are one series rather than two. Uses NUL so arbitrary
+ * custom label values containing `,` or `=` can never collide.
  *
  * @param {Record<string, string>} labels
  * @returns {string}
@@ -170,7 +182,7 @@ export function formatValue(value) {
 function seriesKey(labels) {
 	const keys = Object.keys(labels).sort();
 	if (keys.length === 0) return '';
-	return keys.map((k) => k + '=' + labels[k]).join(',');
+	return keys.map((k) => k + LABEL_SEP + labels[k]).join(LABEL_SEP);
 }
 
 /**
@@ -233,13 +245,20 @@ function combine(values, law) {
  * than guessed at - the merge never invents an aggregation law.
  *
  * @param {Array<{ worker: string | number, samples: any[] }>} reports
- * @param {{ expected: number, reporting?: number, degraded?: boolean }} context
+ * @param {{ expected: number, reporting?: number, degraded?: boolean, metricSources?: readonly string[], droppedFrameCoverage?: 'all-deliveries' | 'direct-sends' | 'unavailable' }} context
  *   The CONFIGURED worker count, how many answered IPC, and whether the
  *   collection completed at all. The rendered reporting count discounts an
  *   answered worker whose required factories/gauge samples are incomplete.
  * @returns {string} Prometheus exposition text.
  */
 export function mergeSamples(reports, context) {
+	if (context.metricSources === undefined && context.droppedFrameCoverage !== undefined) {
+		throw new TypeError('Drop coverage requires an explicit metric source inventory');
+	}
+	const profile = context.metricSources === undefined ? NATIVE_METRIC_PROFILE
+		: createMetricProfile({ sources: context.metricSources, droppedFrameCoverage: context.droppedFrameCoverage });
+	const applicable = profile === NATIVE_METRIC_PROFILE ? SIGNALS_BY_NAME
+		: new Map(profile.signals.map(signal => [signal.name, signal]));
 	// name -> seriesKey -> { labels, values }
 	/** @type {Map<string, Map<string, { labels: Record<string, string>, values: number[] }>>} */
 	const collected = new Map();
@@ -248,7 +267,15 @@ export function mergeSamples(reports, context) {
 	 *   values: Array<{ buckets: number[], counts: number[], count: number, sum: number }>
 	 * }>>} */
 	const histogramCollected = new Map();
-	// Distinct series seated across BOTH maps; new series beyond the cap are
+	/** @type {Map<string, {
+	 *   type: 'counter' | 'gauge' | 'histogram',
+	 *   help: string,
+	 *   buckets: number[] | null,
+	 *   series: Map<string, { labels: Record<string, string>, values: any[] }>,
+	 *   hasEmpty: boolean
+	 * }>} */
+	const customCollected = new Map();
+	// Distinct series seated across ALL maps; new series beyond the cap are
 	// dropped while existing series keep merging, so the document stays
 	// bounded whatever a delivery contains.
 	let seatedSeries = 0;
@@ -257,8 +284,85 @@ export function mergeSamples(reports, context) {
 		if (report === null || report === undefined || !Array.isArray(report.samples)) continue;
 		for (const sample of report.samples) {
 			if (sample === null || typeof sample !== 'object') continue;
-			const signal = SIGNALS_BY_NAME.get(sample.name);
-			if (signal === undefined) continue;
+			const signal = applicable.get(sample.name);
+			if (signal === undefined) {
+				if (sample.custom !== true || typeof sample.name !== 'string' ||
+					sample.name.length === 0 || sample.name.length > MAX_CUSTOM_METRIC_NAME_LENGTH ||
+					!CUSTOM_METRIC_NAME_RE.test(sample.name) || SIGNALS_BY_NAME.has(sample.name)) {
+					continue;
+				}
+				const cType = sample.type;
+				if (cType !== 'counter' && cType !== 'gauge' && cType !== 'histogram') continue;
+				const labels = boundedLabels(sample.labels);
+				if (labels === null) continue;
+				let family = customCollected.get(sample.name);
+				if (family === undefined) {
+					if (customCollected.size >= MAX_REGISTERED_FAMILIES) continue;
+					family = {
+						type: cType,
+						help: typeof sample.help === 'string' ? sample.help : '',
+						buckets: null,
+						series: new Map(),
+						hasEmpty: false
+					};
+					customCollected.set(sample.name, family);
+				} else if (family.type !== cType) {
+					continue;
+				}
+				if (sample.empty === true) {
+					family.hasEmpty = true;
+					continue;
+				}
+				if (cType === 'histogram') {
+					const histogram = sample.histogram;
+					if (histogram === null || typeof histogram !== 'object' ||
+						!Array.isArray(histogram.buckets) || !Array.isArray(histogram.counts) ||
+						histogram.buckets.length === 0 || histogram.buckets.length > 64 ||
+						histogram.counts.length !== histogram.buckets.length ||
+						!histogram.buckets.every((bound, index) =>
+							typeof bound === 'number' && Number.isFinite(bound) &&
+							(index === 0 || bound > histogram.buckets[index - 1])) ||
+						!histogram.counts.every((value, index) =>
+							Number.isInteger(value) && value >= 0 &&
+							(index === 0 || value >= histogram.counts[index - 1])) ||
+						!Number.isInteger(histogram.count) || histogram.count < 0 ||
+						histogram.counts.some((value) => value > histogram.count) ||
+						!Number.isFinite(histogram.sum)) continue;
+					if (family.buckets === null) {
+						family.buckets = histogram.buckets.slice();
+					} else if (family.buckets.length !== histogram.buckets.length ||
+						!family.buckets.every((bound, index) => bound === histogram.buckets[index])) {
+						continue;
+					}
+					const key = seriesKey(labels);
+					const existing = family.series.get(key);
+					const val = {
+						buckets: histogram.buckets,
+						counts: histogram.counts,
+						count: histogram.count,
+						sum: histogram.sum
+					};
+					if (existing === undefined) {
+						if (seatedSeries >= MAX_DOCUMENT_SERIES) continue;
+						seatedSeries++;
+						family.series.set(key, { labels, values: [val] });
+					} else {
+						existing.values.push(val);
+					}
+					continue;
+				}
+				const value = typeof sample.value === 'number' ? sample.value : NaN;
+				const key = seriesKey(labels);
+				const existing = family.series.get(key);
+				if (existing === undefined) {
+					if (seatedSeries >= MAX_DOCUMENT_SERIES) continue;
+					seatedSeries++;
+					family.series.set(key, { labels, values: [value] });
+				} else {
+					existing.values.push(value);
+				}
+				continue;
+			}
 			const labels = boundedLabels(sample.labels);
 			if (labels === null) continue;
 			if (signal.type === 'histogram') {
@@ -317,7 +421,7 @@ export function mergeSamples(reports, context) {
 	const currentWorkerReports = reports.filter((report) =>
 		report !== null && typeof report === 'object' && typeof report.worker === 'number'
 	);
-	const completeCurrentWorkers = currentWorkerReports.filter(reportIsComplete).length;
+	const completeCurrentWorkers = currentWorkerReports.filter(report => reportIsComplete(report, profile.requiredWorkerSignals)).length;
 	const reporting = Math.max(0, answered - (currentWorkerReports.length - completeCurrentWorkers));
 	const currentRegistrations = currentWorkerReports.map(registeredFamilies);
 	// Registration is enough to prove a counter that has never been incremented
@@ -330,8 +434,12 @@ export function mergeSamples(reports, context) {
 		currentRegistrations.every((families) => families !== null);
 
 	const out = [];
+	if (profile !== NATIVE_METRIC_PROFILE) {
+		out.push('# metric_sources ' + profile.sources.join(','));
+		out.push('# ws_dropped_coverage ' + profile.droppedFrameCoverage);
+	}
 	// Manifest order, so two scrapes are diffable and the document is stable.
-	for (const signal of SIGNALS) {
+	for (const signal of profile.signals) {
 		if (signal.merged === true) continue;
 		// A DEGRADED document is one worker's view of an N-worker cluster, so its
 		// counters are a fraction of the cluster's. Emitting them would publish a
@@ -390,9 +498,35 @@ export function mergeSamples(reports, context) {
 		}
 	}
 
+	// Custom application families registered on the built-in registry.
+	for (const name of [...customCollected.keys()].sort()) {
+		const family = /** @type {NonNullable<ReturnType<typeof customCollected.get>>} */ (customCollected.get(name));
+		if (context.degraded === true && (family.type === 'counter' || family.type === 'histogram')) continue;
+		if (family.series.size === 0 && !family.hasEmpty) continue;
+		out.push(`# HELP ${name} ${escapeHelp(family.help)}`);
+		out.push(`# TYPE ${name} ${family.type}`);
+		if (family.type === 'histogram') {
+			if (family.buckets === null) continue;
+			for (const key of [...family.series.keys()].sort()) {
+				const entry = family.series.get(key);
+				const counts = family.buckets.map((_bound, index) =>
+					entry.values.reduce((total, value) => total + value.counts[index], 0)
+				);
+				const count = entry.values.reduce((total, value) => total + value.count, 0);
+				const sum = entry.values.reduce((total, value) => total + value.sum, 0);
+				renderHistogram(out, name, entry.labels, family.buckets, counts, count, sum);
+			}
+			continue;
+		}
+		for (const key of [...family.series.keys()].sort()) {
+			const entry = family.series.get(key);
+			out.push(`${name}${renderLabels(entry.labels)} ${formatValue(combine(entry.values, 'sum'))}`);
+		}
+	}
+
 	// The merge's own completeness, always present. A scrape that reached fewer
 	// workers than it asked must not read as a real drop in every summed series.
-	for (const signal of SIGNALS) {
+	for (const signal of profile.signals) {
 		if (signal.merged !== true) continue;
 		let value;
 		if (signal.name === 'metrics_snapshot_workers_expected') value = context.expected;

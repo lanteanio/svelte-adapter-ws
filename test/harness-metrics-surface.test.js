@@ -44,12 +44,20 @@ describe('the harness exposes the metrics members a route reads', () => {
 		expect(registry.created.length, 'the harness registers its own instruments').toBeGreaterThan(0);
 	});
 
-	it('answers null for metrics when none was supplied, as production does', async () => {
+	it('lazily creates a built-in registry and includes its custom metrics in metricsSnapshot()', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		server = await createTestServer({ handler: {} });
 		const platform = server.platform ?? server.app?.platform ?? null;
-		expect(platform.metrics).toBeNull();
-		await expect(platform.metricsSnapshot()).resolves.toBeNull();
+		expect(platform.metrics).toBeTruthy();
+		expect(typeof platform.metrics.counter).toBe('function');
+		expect(typeof platform.metrics.serialize).toBe('function');
+		const orders = platform.metrics.counter('harness_orders_total', 'Orders processed', ['region']);
+		orders.inc({ region: 'eu' }, 3);
+		expect(platform.metrics.serialize()).toContain('harness_orders_total{region="eu"} 3');
+		const snap = await platform.metricsSnapshot();
+		expect(typeof snap).toBe('string');
+		expect(snap).toContain('harness_orders_total{region="eu"} 3');
+		expect(snap).toContain('upgrade_deferred_depth');
 	});
 
 	it('produces a merged snapshot document, not the registry own rendering', async () => {
@@ -192,10 +200,9 @@ describe('the dev plugin exposes the same metrics members', () => {
 	});
 
 	it('answers the adapter-only snapshot document, with the app series kept out', async () => {
-		// The dev document reads from the adapter's metric mirror, which other
-		// suites in this worker have legitimately written through the harness's
-		// wrapped registrations. Clear it so this case pins DEV's own truth: in
-		// a real `vite dev` process nothing ever wraps, so the mirror is empty.
+		// The dev document reads from the worker mirror. Clear other worker
+		// registrations so this case pins the empty mirror of a real Vite dev
+		// process. createTestServer has a separate mirror.
 		const { resetMetricMirror } = await import('../src/runtime/utils/metrics.js');
 		resetMetricMirror();
 
@@ -227,7 +234,7 @@ describe('the dev plugin exposes the same metrics members', () => {
 		expect(platform.metrics).toBe(named);
 	});
 
-	it('answers null for both when no metrics module is named', async () => {
+	it('lazily provides a built-in registry and snapshot when no metrics module is named', async () => {
 		const { createServer } = await import('node:http');
 		const mod = await import('../src/vite.js');
 		const plugin = mod.default({ allowedOrigins: '*', handler: '/virtual-ws-handler' });
@@ -243,7 +250,12 @@ describe('the dev plugin exposes the same metrics members', () => {
 		await new Promise((r) => setTimeout(r, 80));
 		const platform = captured.platform;
 		expect(platform, 'the init hook must have been handed a platform').toBeTruthy();
-		expect(platform.metrics, 'production answers null when the option is unset; dev must agree').toBeNull();
-		await expect(platform.metricsSnapshot()).resolves.toBeNull();
+		expect(platform.metrics, 'dev provides the built-in registry when unset').toBeTruthy();
+		platform.metrics.counter('dev_custom_total', 'Custom dev counter').inc();
+		expect(platform.metrics.serialize()).toContain('dev_custom_total 1');
+		const body = await platform.metricsSnapshot();
+		expect(typeof body).toBe('string');
+		expect(body).toContain('dev_custom_total 1');
+		expect(body).toContain('metrics_snapshot_workers_expected 1');
 	});
 });

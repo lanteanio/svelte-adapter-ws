@@ -13,7 +13,7 @@ import { existsSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { validateMetricsRegistry, createPreAttachCounter, readMetricMirror, resetMetricMirror } from '../src/runtime/utils/metrics.js';
+import { validateMetricsRegistry, createPreAttachCounter } from '../src/runtime/utils/metrics.js';
 import { createTestServer } from '../src/testing.js';
 import { createInMemoryApp, createInMemoryUwsHelpers, createScheduler, createFaultEngine, createSeededRng } from '../src/sim.js';
 import uws from '../src/vite.js';
@@ -272,15 +272,14 @@ describe('createTestServer platform.setMetrics(registry)', () => {
 			protection: 'siege',
 			upgradeAdmission: { maxConnections: 1 }
 		});
-		expect(server.platform.metrics).toBeNull();
-		expect(await server.platform.metricsSnapshot()).toBeNull();
-
-		// Trigger a pre-attach refusal while no registry is attached yet.
+		// A snapshot creates the built-in registry without claiming it for the app.
+		expect(await server.platform.metricsSnapshot()).toContain('metrics_snapshot_workers_expected 1');
+		expect(server.platform.metrics.serialize()).toContain('upgrade_deferred_depth');
 		const preRefused = app.connect({ headers: {} });
 		expect(preRefused.state).toBe('rejected');
 		expect(preRefused.rejection?.status).toContain('503');
 
-		// Attach at runtime: replays the pre-attach refusal and wires snapshot.
+		// Replace the built-in registry and replay its refusal once.
 		server.platform.setMetrics(registry);
 		expect(server.platform.metrics).toBe(registry);
 		expect(registry.get('upgrade_rejected_total', { reason: 'siege' })).toBe(1);
@@ -328,7 +327,6 @@ describe('createTestServer platform.setMetrics(registry)', () => {
 	});
 
 	it('rolls back atomically when a registry throws mid-registration, keeping pre-attach counts retryable', async () => {
-		resetMetricMirror();
 		const scheduler = createScheduler();
 		const app = createInMemoryApp({ scheduler, faultEngine: createFaultEngine({ rng: createSeededRng(4) }) });
 		server = await createTestServer({
@@ -354,8 +352,6 @@ describe('createTestServer platform.setMetrics(registry)', () => {
 		};
 
 		expect(() => server.platform.setMetrics(broken)).toThrow(/boom on/);
-		expect(server.platform.metrics).toBeNull();
-		expect(readMetricMirror()).toEqual([]);
 
 		// A second pre-attach refusal still lands in the intact pre-attach buffer.
 		const preRefused2 = app.connect({ headers: {} });
@@ -376,7 +372,7 @@ describe('Vite dev platform.setMetrics(registry)', () => {
 		const registry = makeLabelRegistry();
 		const other = makeLabelRegistry();
 
-		expect(dev.metrics).toBeNull();
+		expect(dev.metrics.serialize()).toBeTypeOf('string');
 		dev.setMetrics(registry);
 		expect(dev.metrics).toBe(registry);
 		expect(() => dev.setMetrics(registry)).not.toThrow();
@@ -403,7 +399,7 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 
 		expect(handlerMod.realtime).not.toBeNull();
 		// Before init(), no registry is attached yet.
-		expect(platform.metrics).toBeNull();
+		expect(metricsUtil.readMetricMirror()).toEqual([]);
 
 		await new Promise((resolve) => handlerMod.server.listen(0, '127.0.0.1', resolve));
 		const port = /** @type {net.AddressInfo} */ (handlerMod.server.address()).port;
@@ -415,8 +411,8 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 			expect(preOrigin.state.status).toBe('403 Forbidden');
 
 			// 1b. Atomic rollback: a registry that throws during instrument registration
-			//     (including the final assertion counter) leaves platform.metrics null,
-			//     rolls back mirror registrations, and preserves the buffered pre-attach count.
+			//     (including the final assertion counter) rolls back mirror registrations
+			//     and preserves the buffered pre-attach count.
 			let brokenCounterCalls = 0;
 			const brokenRegistry = {
 				counter(name) {
@@ -429,7 +425,6 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 			};
 			expect(() => platform.setMetrics(brokenRegistry)).toThrow(/boom on final counter/);
 			expect(brokenCounterCalls).toBeGreaterThan(5);
-			expect(platform.metrics).toBeNull();
 			expect(metricsUtil.readMetricMirror()).toEqual([]);
 
 			// 2. Run handler init({ platform }) (mirroring production boot).
@@ -542,7 +537,7 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 		const metricsUtil = await import(pathToFileURL(path.join(builtDir, 'utils/metrics.js')).href);
 
 		expect(handlerMod.realtime).toBeNull();
-		expect(platform.metrics).toBeNull();
+		expect(metricsUtil.readMetricMirror()).toEqual([]);
 
 		// Throwing registry rolls back cleanly in HTTP-only mode too.
 		const broken = {
@@ -554,7 +549,6 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 			histogram() { return { observe() {} }; }
 		};
 		expect(() => platform.setMetrics(broken)).toThrow(/http boom/);
-		expect(platform.metrics).toBeNull();
 		expect(metricsUtil.readMetricMirror()).toEqual([]);
 
 		// Healthy registry attaches only HTTP RED + assertion families (no WS series).

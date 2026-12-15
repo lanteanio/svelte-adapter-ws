@@ -128,10 +128,15 @@ export const counters = {
 	 */
 	httpRequestHook: null,
 	/**
-	 * Active metrics registry (from static `websocket.metrics` or runtime `platform.setMetrics`).
+	 * The active registry, built in or provided by the application.
 	 * @type {any}
 	 */
 	activeMetricsRegistry: null,
+	/**
+	 * The first registry read or snapshot binds the worker instruments.
+	 * @type {(() => any) | null}
+	 */
+	ensureBuiltInMetrics: null,
 	/**
 	 * Late-binding callback wired by handler.js / realtime.js so `platform.setMetrics(registry)`
 	 * can attach all adapter instruments onto an app-owned registry at runtime.

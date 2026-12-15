@@ -36,7 +36,7 @@ import {
 } from '../utils/subscribe-policy.js';
 import { isValidWireTopic } from '../utils/topic.js';
 import { assert, fatal, wireAssertionMetrics } from '../utils/assertions.js';
-import { beginMetricRegistration, containMetricInstrument, createPreAttachCounter, mirrorRegistry, registerAdmissionMetrics } from '../utils/metrics.js';
+import { beginMetricRegistration, containMetricInstrument, createPreAttachCounter, mirrorRegistry, registerAdmissionMetrics, isBuiltInMetricsRegistry, replayBuiltInAdapterMetrics, withAdapterMetricsRegistration } from '../utils/metrics.js';
 import { metricsRegistry } from '../metrics-bridge.js';
 import {
 	createTransportMetricHooks, HTTP_DURATION_BUCKETS, UPGRADE_DURATION_BUCKETS,
@@ -487,10 +487,8 @@ function httpOutcome(status) {
 }
 
 // - Registry observability ---------------------------------------------------
-// Opt-in via either the static `websocket.metrics` module path OR runtime
-// registration via `platform.setMetrics(registry)` (typically called inside
-// `init({ platform })` so the application's single shared registry receives
-// adapter counters without bundling a second copy).
+// An application's registry can be bound at startup or through setMetrics().
+// Without one the first access binds the built-in registry here too.
 //
 // Registrations go through a MIRRORING wrapper: every value the runtime writes
 // is recorded under the adapter's own declared name, which is what
@@ -541,6 +539,8 @@ let mResourceGrowth;
  * @param {any} [preMirrored]
  */
 function bindMetricsRegistry(registry, preMirrored) {
+	const prevActive = counters.activeMetricsRegistry;
+	const replacingBuiltIn = prevActive != null && isBuiltInMetricsRegistry(prevActive) && prevActive !== registry;
 	const prev = {
 		mUpgradeAdmitted,
 		mUpgradeRejected,
@@ -741,7 +741,7 @@ function bindMetricsRegistry(registry, preMirrored) {
 		mRelayFrameOversized = containMetricInstrument(METRICS?.counter(
 			'relay_frame_oversized_total', 'Relay frames refused at the reassembly ceiling; the sending worker relay stream was stopped', []
 		));
-		if (RESOURCE_GROWTH_AUDIT_INTERVAL_MS > 0 && mResourceGrowth === undefined) {
+		if (RESOURCE_GROWTH_AUDIT_INTERVAL_MS > 0 && (mResourceGrowth === undefined || replacingBuiltIn)) {
 			mResourceGrowth = containMetricInstrument(METRICS?.counter(
 				'framework_resource_growth_suspected_total',
 				'Sustained resource-growth suspicions raised by the optional auditor',
@@ -760,7 +760,8 @@ function bindMetricsRegistry(registry, preMirrored) {
 		preAttachUpgradeRejected.flush(mUpgradeRejected);
 		preAttachUpgradeDeferredRejected.flush(mUpgradeDeferredRejected);
 		preAttachUpgradeRateEvicted.flush(mUpgradeRateEvicted);
-		attachAdmissionMetrics();
+		if (replacingBuiltIn) replayBuiltInAdapterMetrics(prevActive, METRICS, registry);
+		attachAdmissionMetrics(replacingBuiltIn);
 		if (gUpgradeDeferredDepth !== undefined || gUpgradeDeferredOldestAge !== undefined) {
 			admission.setDeferredObserver((depth, oldestAgeMs) => {
 				gUpgradeDeferredDepth?.set(depth);
@@ -852,9 +853,9 @@ function bindMetricsRegistry(registry, preMirrored) {
 }
 
 if (initialMirroredMetrics != null) {
-	bindMetricsRegistry(metricsRegistry, initialMirroredMetrics);
+	withAdapterMetricsRegistration(metricsRegistry, () => bindMetricsRegistry(metricsRegistry, initialMirroredMetrics));
 }
-counters.setMetricsHandler = (registry) => bindMetricsRegistry(registry);
+counters.setMetricsHandler = (registry) => withAdapterMetricsRegistration(registry, () => bindMetricsRegistry(registry));
 
 if (parentPort) {
 	parentPort.on('message', (msg) => {

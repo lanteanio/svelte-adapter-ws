@@ -51,10 +51,7 @@ import { diagnosticError } from '../diagnostic.js';
 // and "registered, zero incidents" are indistinguishable during worker boot.
 export const METRIC_REGISTRATIONS_SAMPLE = '__adapter_metrics_registrations__';
 
-let registryWrapped = false;
 /** @typedef {(name: string, labels?: Record<string, string>, value?: number) => boolean} PluginMetricWriter */
-/** @type {PluginMetricWriter | undefined} */
-let writePluginMetric;
 
 function pluginMetricsFor(registry) {
 	const key = Symbol.for('svelte-adapter-uws.plugin-metrics');
@@ -68,22 +65,25 @@ function pluginMetricsFor(registry) {
 	return state;
 }
 
-function createPluginMetricWriter() {
+/** @param {MetricMirror} scope */
+function createPluginMetricWriter(scope) {
+	const { mirror } = scope;
 	/** @type {PluginMetricWriter} */
 	const write = (name, labels, value) => {
-		if (write !== writePluginMetric) return false;
+		if (write !== scope.writePluginMetric) return false;
 		if (SIGNALS_BY_NAME.has(name)) {
 			if (!mirror.has(name)) mirror.set(name, new Map());
-			if (value !== undefined) record(name, labels, value, false);
+			if (value !== undefined) record(mirror, name, labels, value, false);
 		}
 		return true;
 	};
 	return write;
 }
 
-function bindPluginMetrics(registry) {
+/** @param {any} registry @param {MetricMirror} scope */
+function bindPluginMetrics(registry, scope) {
 	const state = pluginMetricsFor(registry);
-	const write = writePluginMetric ??= createPluginMetricWriter();
+	const write = scope.writePluginMetric ??= createPluginMetricWriter(scope);
 	state.writers.add(write);
 	for (const name of state.counters.keys()) write(name);
 }
@@ -95,15 +95,503 @@ function emitPluginMetric(state, name, labels, value) {
 }
 
 /**
- * name -> labelKey -> counter/gauge value or cumulative histogram state
- *
- * @type {Map<string, Map<string, {
+ * @typedef {{
+ *   buckets: number[],
+ *   counts: number[],
+ *   count: number,
+ *   sum: number
+ * }} MirrorHistogram
+ */
+
+/**
+ * @typedef {{
  *   labels: Record<string, string>,
  *   value?: number,
- *   histogram?: { buckets: number[], counts: number[], count: number, sum: number }
- * }>>}
+ *   histogram?: MirrorHistogram
+ * }} MetricSeriesEntry
  */
-const mirror = new Map();
+
+/**
+ * name -> labelKey -> counter/gauge value or cumulative histogram state
+ *
+ * @typedef {Map<string, Map<string, MetricSeriesEntry>>} MetricFamilies
+ */
+
+/** @typedef {{ mirror: MetricFamilies, registryWrapped: boolean, writePluginMetric: PluginMetricWriter | undefined, epoch: number }} MetricMirror */
+
+/** @returns {MetricMirror} */
+export function createMetricMirror() {
+	return { mirror: new Map(), registryWrapped: false, writePluginMetric: undefined, epoch: 0 };
+}
+
+const workerMetricMirror = /* @__PURE__ */ createMetricMirror();
+const RAW_INSTRUMENTS = /* @__PURE__ */ Symbol.for('svelte-adapter-uws.raw-metric-instruments');
+const BUILTIN_REGISTRY_KEY = /* @__PURE__ */ Symbol.for('svelte-adapter-uws.builtin-metric-registries');
+function builtInRegistryStates() {
+	return (/** @type {any} */ (globalThis)[BUILTIN_REGISTRY_KEY] ??= new WeakMap());
+}
+const METRIC_NAME_RE = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/;
+const METRIC_LABEL_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const DEFAULT_HISTOGRAM_BUCKETS = /* @__PURE__ */ Object.freeze([0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]);
+const MAX_REGISTRY_SERIES_PER_FAMILY = 4096;
+
+/** @param {number} value */
+function formatRegistryValue(value) {
+	if (Number.isNaN(value)) return 'NaN';
+	if (value === Infinity) return '+Inf';
+	if (value === -Infinity) return '-Inf';
+	return String(value);
+}
+
+/** @param {unknown} value */
+function escapeRegistryHelp(value) {
+	return String(value ?? '').replace(/\\/g, '\\\\').replace(/\n/g, '\\n');
+}
+
+/** @param {Record<string, string>} labels */
+function renderRegistryLabels(labels) {
+	const keys = Object.keys(labels).sort();
+	if (keys.length === 0) return '';
+	const parts = new Array(keys.length);
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i];
+		const v = String(labels[k]).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
+		parts[i] = `${k}="${v}"`;
+	}
+	return `{${parts.join(',')}}`;
+}
+
+/**
+ * Copy a caller-supplied label record into a flat string-valued record,
+ * ignoring invalid keys or non-primitive values.
+ * @param {unknown} raw
+ * @returns {Record<string, string>}
+ */
+function normalizeRegistryLabels(raw) {
+	if (raw == null || typeof raw !== 'object') return {};
+	/** @type {Record<string, string>} */
+	const out = {};
+	const keys = Object.keys(raw);
+	for (let i = 0; i < keys.length; i++) {
+		const k = keys[i];
+		if (!METRIC_LABEL_NAME_RE.test(k)) continue;
+		const v = /** @type {Record<string, unknown>} */ (raw)[k];
+		const t = typeof v;
+		if (t === 'string' || t === 'number' || t === 'boolean') out[k] = String(v);
+	}
+	return out;
+}
+
+/**
+ * Create an in-memory Prometheus-compatible metrics registry. Used lazily as
+ * the adapter's built-in registry when the app configures neither
+ * `websocket.metrics` nor `platform.setMetrics(registry)`.
+ *
+ * @param {{ builtIn?: boolean }} [options]
+ */
+export function createMetricRegistry(options) {
+	const builtIn = options?.builtIn === true;
+	/** @type {Map<string, any>} */
+	const families = new Map();
+	const state = {
+		builtIn,
+		inAdapterBind: false,
+		/** @type {Set<string>} */
+		userRegistered: new Set(),
+		/** @type {Set<string>} */
+		customNames: new Set(),
+		families
+	};
+
+	/** @param {string} name */
+	function assertMetricName(name) {
+		if (typeof name !== 'string' || name.length === 0 || name.length > 128 || !METRIC_NAME_RE.test(name)) {
+			throw new TypeError(`Invalid metric name: ${String(name)}`);
+		}
+	}
+
+	/** @param {unknown} labelNames */
+	function normalizeLabelNames(labelNames) {
+		if (!Array.isArray(labelNames)) return [];
+		/** @type {string[]} */
+		const out = [];
+		for (let i = 0; i < labelNames.length; i++) {
+			const name = labelNames[i];
+			if (typeof name === 'string' && METRIC_LABEL_NAME_RE.test(name)) out.push(name);
+		}
+		return out;
+	}
+
+	/** @param {string} name */
+	function noteRegistration(name) {
+		if (!state.inAdapterBind) {
+			state.userRegistered.add(name);
+			if (!SIGNALS_BY_NAME.has(name)) state.customNames.add(name);
+		}
+	}
+
+	const registry = {
+		counter(name, help = '', labelNames = []) {
+			assertMetricName(name);
+			const existing = families.get(name);
+			if (existing !== undefined) {
+				if (existing.type !== 'counter') {
+					throw new Error(`Metric "${name}" is already registered as ${existing.type}`);
+				}
+				noteRegistration(name);
+				return existing.instrument;
+			}
+			/** @type {Map<string, { labels: Record<string, string>, value: number }>} */
+			const series = new Map();
+			const normLabelNames = normalizeLabelNames(labelNames);
+			const instrument = {
+				inc(labelsOrValue, value) {
+					let rawLabels;
+					let delta;
+					if (typeof labelsOrValue === 'number' && value === undefined) {
+						rawLabels = undefined;
+						delta = labelsOrValue;
+					} else {
+						rawLabels = labelsOrValue;
+						delta = value === undefined ? 1 : value;
+					}
+					if (typeof delta !== 'number' || !Number.isFinite(delta) || delta < 0) return;
+					const labels = normalizeRegistryLabels(rawLabels);
+					const key = labelKey(labels);
+					const entry = series.get(key);
+					if (entry !== undefined) {
+						entry.value += delta;
+					} else if (series.size < MAX_REGISTRY_SERIES_PER_FAMILY) {
+						series.set(key, { labels, value: delta });
+					}
+				}
+			};
+			families.set(name, { type: 'counter', help: String(help ?? ''), labelNames: normLabelNames, series, instrument });
+			noteRegistration(name);
+			return instrument;
+		},
+
+		gauge(name, help = '', labelNames = []) {
+			assertMetricName(name);
+			const existing = families.get(name);
+			if (existing !== undefined) {
+				if (existing.type !== 'gauge') {
+					throw new Error(`Metric "${name}" is already registered as ${existing.type}`);
+				}
+				noteRegistration(name);
+				return existing.instrument;
+			}
+			/** @type {Map<string, { labels: Record<string, string>, value: number }>} */
+			const series = new Map();
+			const normLabelNames = normalizeLabelNames(labelNames);
+			const update = (labelsOrValue, value, mode) => {
+				let rawLabels;
+				let amount;
+				if (typeof labelsOrValue === 'number' && value === undefined) {
+					rawLabels = undefined;
+					amount = labelsOrValue;
+				} else if (mode === 'set') {
+					rawLabels = labelsOrValue;
+					amount = value;
+				} else {
+					rawLabels = labelsOrValue;
+					amount = value === undefined ? 1 : value;
+				}
+				if (typeof amount !== 'number') return;
+				if (mode !== 'set' && !Number.isFinite(amount)) return;
+				const labels = normalizeRegistryLabels(rawLabels);
+				const key = labelKey(labels);
+				const entry = series.get(key);
+				if (entry !== undefined) {
+					if (mode === 'set') entry.value = amount;
+					else if (mode === 'inc') entry.value += amount;
+					else entry.value -= amount;
+				} else if (series.size < MAX_REGISTRY_SERIES_PER_FAMILY) {
+					const initial = mode === 'set' ? amount : (mode === 'inc' ? amount : -amount);
+					series.set(key, { labels, value: initial });
+				}
+			};
+			const instrument = {
+				set(labelsOrValue, value) { update(labelsOrValue, value, 'set'); },
+				inc(labelsOrValue, value) { update(labelsOrValue, value, 'inc'); },
+				dec(labelsOrValue, value) { update(labelsOrValue, value, 'dec'); },
+				remove(labels) {
+					const key = labelKey(normalizeRegistryLabels(labels));
+					series.delete(key);
+				}
+			};
+			families.set(name, { type: 'gauge', help: String(help ?? ''), labelNames: normLabelNames, series, instrument });
+			noteRegistration(name);
+			return instrument;
+		},
+
+		histogram(name, help = '', options = {}) {
+			assertMetricName(name);
+			const existing = families.get(name);
+			if (existing !== undefined) {
+				if (existing.type !== 'histogram') {
+					throw new Error(`Metric "${name}" is already registered as ${existing.type}`);
+				}
+				noteRegistration(name);
+				return existing.instrument;
+			}
+			const normLabelNames = Array.isArray(options)
+				? normalizeLabelNames(options)
+				: normalizeLabelNames(options?.labelNames);
+			const rawBuckets = !Array.isArray(options) && Array.isArray(options?.buckets) && options.buckets.length > 0
+				? options.buckets
+				: DEFAULT_HISTOGRAM_BUCKETS;
+			const sortedBuckets = [...new Set(rawBuckets.filter((b) => typeof b === 'number' && Number.isFinite(b)))].sort((a, b) => a - b);
+			const buckets = sortedBuckets.length > 0 ? sortedBuckets : [...DEFAULT_HISTOGRAM_BUCKETS];
+			/** @type {Map<string, { labels: Record<string, string>, histogram: MirrorHistogram }>} */
+			const series = new Map();
+			const instrument = {
+				observe(labelsOrValue, value) {
+					let rawLabels;
+					let observed;
+					if (typeof labelsOrValue === 'number' && value === undefined) {
+						rawLabels = undefined;
+						observed = labelsOrValue;
+					} else {
+						rawLabels = labelsOrValue;
+						observed = value;
+					}
+					if (typeof observed !== 'number' || !Number.isFinite(observed)) return;
+					const labels = normalizeRegistryLabels(rawLabels);
+					const key = labelKey(labels);
+					let entry = series.get(key);
+					if (entry === undefined) {
+						if (series.size >= MAX_REGISTRY_SERIES_PER_FAMILY) return;
+						entry = {
+							labels,
+							histogram: {
+								buckets: buckets.slice(),
+								counts: new Array(buckets.length).fill(0),
+								count: 0,
+								sum: 0
+							}
+						};
+						series.set(key, entry);
+					}
+					observeHistogram(entry.histogram, observed);
+				}
+			};
+			families.set(name, { type: 'histogram', help: String(help ?? ''), labelNames: normLabelNames, buckets, series, instrument });
+			noteRegistration(name);
+			return instrument;
+		},
+
+		serialize() {
+			/** @type {string[]} */
+			const out = [];
+			for (const [name, family] of families) {
+				out.push(`# HELP ${name} ${escapeRegistryHelp(family.help)}`);
+				out.push(`# TYPE ${name} ${family.type}`);
+				if (family.type === 'histogram') {
+					if (family.series.size === 0) {
+						if (family.labelNames.length === 0) {
+							for (let i = 0; i < family.buckets.length; i++) {
+								out.push(`${name}_bucket{le="${formatRegistryValue(family.buckets[i])}"} 0`);
+							}
+							out.push(`${name}_bucket{le="+Inf"} 0`);
+							out.push(`${name}_sum 0`);
+							out.push(`${name}_count 0`);
+						}
+						continue;
+					}
+					const entries = [...family.series.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+					for (let e = 0; e < entries.length; e++) {
+						const { labels, histogram } = entries[e][1];
+						for (let i = 0; i < histogram.buckets.length; i++) {
+							out.push(`${name}_bucket${renderRegistryLabels({ ...labels, le: formatRegistryValue(histogram.buckets[i]) })} ${formatRegistryValue(histogram.counts[i])}`);
+						}
+						out.push(`${name}_bucket${renderRegistryLabels({ ...labels, le: '+Inf' })} ${formatRegistryValue(histogram.count)}`);
+						out.push(`${name}_sum${renderRegistryLabels(labels)} ${formatRegistryValue(histogram.sum)}`);
+						out.push(`${name}_count${renderRegistryLabels(labels)} ${formatRegistryValue(histogram.count)}`);
+					}
+					continue;
+				}
+				if (family.series.size === 0) {
+					if (family.type === 'counter' && family.labelNames.length === 0) {
+						out.push(`${name} 0`);
+					}
+					continue;
+				}
+				const entries = [...family.series.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+				for (let e = 0; e < entries.length; e++) {
+					const { labels, value } = entries[e][1];
+					out.push(`${name}${renderRegistryLabels(labels)} ${formatRegistryValue(value)}`);
+				}
+			}
+			return out.length > 0 ? out.join('\n') + '\n' : '';
+		}
+	};
+
+	builtInRegistryStates().set(registry, state);
+	return registry;
+}
+
+/** @param {unknown} registry */
+export function isBuiltInMetricsRegistry(registry) {
+	return registry != null && builtInRegistryStates().get(/** @type {any} */ (registry))?.builtIn === true;
+}
+
+/** @param {unknown} registry */
+export function hasBuiltInUserMetrics(registry) {
+	return registry != null && (builtInRegistryStates().get(/** @type {any} */ (registry))?.userRegistered.size ?? 0) > 0;
+}
+
+/**
+ * Mark instrument registrations performed during `fn()` as adapter-owned on a
+ * built-in registry so custom application registrations are distinguished cleanly.
+ * @template T
+ * @param {any} registry
+ * @param {() => T} fn
+ * @returns {T}
+ */
+export function withAdapterMetricsRegistration(registry, fn) {
+	const state = registry != null ? builtInRegistryStates().get(registry) : undefined;
+	if (state === undefined) return fn();
+	const prev = state.inAdapterBind;
+	state.inAdapterBind = true;
+	try {
+		return fn();
+	} finally {
+		state.inAdapterBind = prev;
+	}
+}
+
+/**
+ * Read custom application families registered on the built-in registry as
+ * structured-clone-friendly samples for `metricsSnapshot()`.
+ * @param {any} registry
+ */
+export function readBuiltInCustomSamples(registry) {
+	const state = registry != null ? builtInRegistryStates().get(registry) : undefined;
+	if (state === undefined || !state.builtIn || state.customNames.size === 0) return [];
+	const out = [];
+	for (const name of state.customNames) {
+		if (SIGNALS_BY_NAME.has(name)) continue;
+		const family = state.families.get(name);
+		if (family === undefined) continue;
+		if (family.type === 'histogram') {
+			if (family.series.size === 0) {
+				if (family.labelNames.length === 0) {
+					out.push({
+						name,
+						custom: true,
+						type: 'histogram',
+						help: family.help,
+						labels: {},
+						histogram: {
+							buckets: family.buckets.slice(),
+							counts: new Array(family.buckets.length).fill(0),
+							count: 0,
+							sum: 0
+						}
+					});
+				} else {
+					out.push({ name, custom: true, type: 'histogram', help: family.help, labels: {}, empty: true });
+				}
+				continue;
+			}
+			for (const entry of family.series.values()) {
+				out.push({
+					name,
+					custom: true,
+					type: 'histogram',
+					help: family.help,
+					labels: { ...entry.labels },
+					histogram: {
+						buckets: entry.histogram.buckets.slice(),
+						counts: entry.histogram.counts.slice(),
+						count: entry.histogram.count,
+						sum: entry.histogram.sum
+					}
+				});
+			}
+			continue;
+		}
+		if (family.series.size === 0) {
+			if (family.type === 'counter' && family.labelNames.length === 0) {
+				out.push({ name, custom: true, type: 'counter', help: family.help, labels: {}, value: 0 });
+			} else {
+				out.push({ name, custom: true, type: family.type, help: family.help, labels: {}, empty: true });
+			}
+			continue;
+		}
+		for (const entry of family.series.values()) {
+			out.push({
+				name,
+				custom: true,
+				type: family.type,
+				help: family.help,
+				labels: { ...entry.labels },
+				value: entry.value
+			});
+		}
+	}
+	return out;
+}
+
+/**
+ * Replay adapter counter totals accumulated on a lazily created built-in
+ * registry directly onto the raw instruments registered on a replacement user
+ * registry (without double-counting in the adapter mirror).
+ * @param {any} builtIn
+ * @param {any} mirroredTarget
+ */
+export function replayBuiltInAdapterMetrics(builtIn, mirroredTarget, targetRegistry = null) {
+	const state = builtIn != null ? builtInRegistryStates().get(builtIn) : undefined;
+	const rawMap = mirroredTarget?.[RAW_INSTRUMENTS];
+	if (state === undefined || !state.builtIn || !(rawMap instanceof Map)) return;
+	const targetState = targetRegistry != null ? builtInRegistryStates().get(targetRegistry) : undefined;
+	for (const [name, family] of state.families) {
+		if (!SIGNALS_BY_NAME.has(name)) continue;
+		if (family.type === 'counter') {
+			const target = rawMap.get(name);
+			if (target === undefined || target.kind !== 'counter' || typeof target.instrument?.inc !== 'function') continue;
+			for (const entry of family.series.values()) {
+				if (entry.value > 0) {
+					try {
+						target.instrument.inc({ ...entry.labels }, entry.value);
+					} catch { /* contained, matching containMetricInstrument */ }
+				}
+			}
+		} else if (family.type === 'histogram' && targetState !== undefined) {
+			const targetFamily = targetState.families.get(name);
+			if (targetFamily === undefined || targetFamily.type !== 'histogram') continue;
+			const bucketsMatch = Array.isArray(targetFamily.buckets) &&
+				Array.isArray(family.buckets) &&
+				targetFamily.buckets.length === family.buckets.length &&
+				targetFamily.buckets.every((b, i) => b === family.buckets[i]);
+			if (!bucketsMatch) continue;
+			for (const [key, entry] of family.series) {
+				if (entry.histogram.count <= 0) continue;
+				const dst = targetFamily.series.get(key);
+				if (dst === undefined) {
+					if (targetFamily.series.size >= MAX_REGISTRY_SERIES_PER_FAMILY) continue;
+					targetFamily.series.set(key, {
+						labels: { ...entry.labels },
+						histogram: {
+							buckets: entry.histogram.buckets.slice(),
+							counts: entry.histogram.counts.slice(),
+							count: entry.histogram.count,
+							sum: entry.histogram.sum
+						}
+					});
+				} else if (dst.histogram.buckets.length === entry.histogram.buckets.length &&
+					dst.histogram.buckets.every((b, i) => b === entry.histogram.buckets[i])) {
+					for (let i = 0; i < dst.histogram.counts.length; i++) {
+						dst.histogram.counts[i] += entry.histogram.counts[i];
+					}
+					dst.histogram.count += entry.histogram.count;
+					dst.histogram.sum += entry.histogram.sum;
+				}
+			}
+		}
+	}
+}
 
 // Separator for the label-set key below. A label VALUE is arbitrary text, so a
 // printable separator can be forged: `{a: 'x,b', c: 'y'}` and
@@ -115,6 +603,44 @@ const mirror = new Map();
 // cannot be reviewed.
 const LABEL_SEP = String.fromCharCode(0);
 
+/** @type {WeakMap<object, string>} */
+const frozenLabelKeys = /* @__PURE__ */ new WeakMap();
+
+/**
+ * True only when `labels` is a frozen plain or null-prototype object whose own
+ * keys are exclusively enumerable string data properties holding string,
+ * number, or boolean values. Called only on cold cache misses so mutable
+ * objects, accessors, non-primitive values (whose `.toString()` may be
+ * stateful), symbol keys, and non-standard prototypes are never cached.
+ *
+ * @param {unknown} labels
+ * @returns {boolean}
+ */
+function isImmutableLabelObject(labels) {
+	if (labels === null || typeof labels !== 'object' || !Object.isFrozen(labels)) return false;
+	const proto = Object.getPrototypeOf(labels);
+	if (proto !== Object.prototype && proto !== null) return false;
+	const keys = Reflect.ownKeys(labels);
+	for (let i = 0; i < keys.length; i++) {
+		const key = keys[i];
+		if (typeof key !== 'string') return false;
+		const desc = Object.getOwnPropertyDescriptor(labels, key);
+		if (
+			desc === undefined ||
+			!desc.enumerable ||
+			desc.get !== undefined ||
+			desc.set !== undefined ||
+			desc.writable !== false ||
+			desc.configurable !== false
+		) {
+			return false;
+		}
+		const type = typeof desc.value;
+		if (type !== 'string' && type !== 'number' && type !== 'boolean') return false;
+	}
+	return true;
+}
+
 /**
  * Stable key for a label set. Sorted, so two emits that pass the same labels
  * in a different order are one series rather than two.
@@ -124,43 +650,76 @@ const LABEL_SEP = String.fromCharCode(0);
  */
 function labelKey(labels) {
 	if (labels === undefined || labels === null) return '';
-	const keys = Object.keys(labels).sort();
-	if (keys.length === 0) return '';
-	let out = '';
-	for (const k of keys) out += k + LABEL_SEP + String(labels[k]) + LABEL_SEP;
+	const isObject = typeof labels === 'object';
+	let frozen = false;
+	if (isObject) {
+		const cached = frozenLabelKeys.get(labels);
+		if (cached !== undefined) return cached;
+		frozen = Object.isFrozen(labels);
+	}
+	const keys = Object.keys(labels);
+	const len = keys.length;
+	let out;
+	if (len === 0) {
+		out = '';
+	} else if (len === 1) {
+		const k0 = keys[0];
+		out = k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP;
+	} else if (len === 2) {
+		const k0 = keys[0];
+		const k1 = keys[1];
+		out = k0 < k1
+			? k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP + k1 + LABEL_SEP + String(labels[k1]) + LABEL_SEP
+			: k1 + LABEL_SEP + String(labels[k1]) + LABEL_SEP + k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP;
+	} else {
+		keys.sort();
+		out = '';
+		for (let i = 0; i < len; i++) {
+			const k = keys[i];
+			out += k + LABEL_SEP + String(labels[k]) + LABEL_SEP;
+		}
+	}
+	if (frozen && isImmutableLabelObject(labels)) {
+		frozenLabelKeys.set(labels, out);
+	}
 	return out;
 }
 
 /**
+ * @param {MetricFamilies} mirror
  * @param {string} name
  * @param {Record<string, string> | undefined} labels
  * @param {number} delta
  * @param {boolean} absolute Replace rather than accumulate (a gauge set).
+ * @returns {MetricSeriesEntry}
  */
-function record(name, labels, delta, absolute) {
+function record(mirror, name, labels, delta, absolute) {
 	let series = mirror.get(name);
 	if (series === undefined) mirror.set(name, (series = new Map()));
 	const key = labelKey(labels);
-	const existing = series.get(key);
+	let existing = series.get(key);
 	if (existing === undefined) {
-		series.set(key, { labels: labels === undefined || labels === null ? {} : { ...labels }, value: delta });
+		existing = { labels: labels === undefined || labels === null ? {} : { ...labels }, value: delta };
+		series.set(key, existing);
 	} else {
 		existing.value = absolute ? delta : existing.value + delta;
 	}
+	return existing;
 }
 
 /**
- * Mirror one histogram observation as cumulative finite buckets plus count and
- * sum. The explicit bucket list is copied once per label set; later observes
- * mutate only numeric slots.
+ * Resolve or initialize one histogram series entry as cumulative finite buckets
+ * plus count and sum. The explicit bucket list is copied once per label set;
+ * later observes mutate only numeric slots.
  *
+ * @param {MetricFamilies} mirror
  * @param {string} name
  * @param {Record<string, string> | undefined} labels
- * @param {number} value
  * @param {readonly number[]} buckets
+ * @returns {MetricSeriesEntry | undefined}
  */
-function recordHistogram(name, labels, value, buckets) {
-	if (!Number.isFinite(value) || !Array.isArray(buckets) || buckets.length === 0) return;
+function resolveHistogram(mirror, name, labels, buckets) {
+	if (!Array.isArray(buckets) || buckets.length === 0) return undefined;
 	let series = mirror.get(name);
 	if (series === undefined) mirror.set(name, (series = new Map()));
 	const key = labelKey(labels);
@@ -177,25 +736,37 @@ function recordHistogram(name, labels, value, buckets) {
 		};
 		series.set(key, entry);
 	}
-	const histogram = entry.histogram;
-	for (let i = 0; i < histogram.buckets.length; i++) {
-		if (value <= histogram.buckets[i]) histogram.counts[i]++;
+	return entry;
+}
+
+/**
+ * Record one finite observation into an existing histogram series state.
+ *
+ * @param {MirrorHistogram} histogram
+ * @param {number} value
+ */
+function observeHistogram(histogram, value) {
+	const buckets = histogram.buckets;
+	const counts = histogram.counts;
+	for (let i = 0; i < buckets.length; i++) {
+		if (value <= buckets[i]) counts[i]++;
 	}
 	histogram.count++;
 	histogram.sum += value;
 }
 
 /**
- * This worker's mirrored values, as a structured-clone-friendly array. Only
- * the adapter's own metrics are here; an app's metrics live on its registry
- * and are never collected across the thread boundary.
+ * A worker or test server's mirrored values, as a structured-clone-friendly
+ * array. App metrics stay in the app's registry.
  *
+ * @param {MetricMirror} [scope]
  * @returns {Array<
  *   { name: string, labels: Record<string, string>, value: number } |
  *   { name: typeof METRIC_REGISTRATIONS_SAMPLE, families: string[] }
  * >}
  */
-export function readMetricMirror() {
+export function readMetricMirror(scope = workerMetricMirror) {
+	const { mirror, registryWrapped } = scope;
 	const out = [];
 	if (registryWrapped) {
 		out.push({
@@ -224,11 +795,24 @@ export function readMetricMirror() {
 	return out;
 }
 
-/** Drop every mirrored value. For tests and for a harness that rebuilds a server. */
+/** Drop the default worker mirror. For tests that rebuild a worker. */
 export function resetMetricMirror() {
-	mirror.clear();
-	registryWrapped = false;
-	writePluginMetric = undefined;
+	workerMetricMirror.mirror.clear();
+	workerMetricMirror.registryWrapped = false;
+	workerMetricMirror.writePluginMetric = undefined;
+	workerMetricMirror.epoch++;
+}
+
+/**
+ * Stop mirroring plugin writes into a closed test server. Keep its final
+ * sample readable and leave the application's registry itself live.
+ * @param {any} registry
+ * @param {MetricMirror} scope
+ */
+export function detachPluginMetricMirror(registry, scope) {
+	if (scope.writePluginMetric === undefined) return;
+	pluginMetricsFor(registry).writers.delete(scope.writePluginMetric);
+	scope.writePluginMetric = undefined;
 }
 
 /**
@@ -263,20 +847,22 @@ export function pluginMetricRegistry(registry) {
  * any partially registered families and enable plugin mirroring only on commit.
  *
  * @param {any} [registry]
+ * @param {MetricMirror} [scope]
  * @returns {{ commit(): void, rollback(): void }}
  */
-export function beginMetricRegistration(registry) {
-	const prevWrapped = registryWrapped;
+export function beginMetricRegistration(registry, scope = workerMetricMirror) {
+	const { mirror, registryWrapped: prevWrapped } = scope;
 	const existingKeys = new Set(mirror.keys());
 	return {
 		commit() {
-			bindPluginMetrics(registry);
+			bindPluginMetrics(registry, scope);
 		},
 		rollback() {
-			registryWrapped = prevWrapped;
+			scope.registryWrapped = prevWrapped;
 			for (const key of mirror.keys()) {
 				if (!existingKeys.has(key)) mirror.delete(key);
 			}
+			scope.epoch++;
 		}
 	};
 }
@@ -295,9 +881,10 @@ export function beginMetricRegistration(registry) {
  *
  * @param {any} registry
  * @param {boolean} [attachPlugins] False during a binding transaction.
+ * @param {MetricMirror} [scope]
  * @returns {any}
  */
-export function mirrorRegistry(registry, attachPlugins = true) {
+export function mirrorRegistry(registry, attachPlugins = true, scope = workerMetricMirror) {
 	if (registry == null) return registry;
 	// A non-object cannot carry factories. Return null rather than the value:
 	// optional chaining short-circuits only on nullish, so handing back a string
@@ -313,7 +900,10 @@ export function mirrorRegistry(registry, attachPlugins = true) {
 			typeof registry + '. Metrics are disabled.'));
 		return null;
 	}
-	registryWrapped = true;
+	scope.registryWrapped = true;
+	const { mirror } = scope;
+	/** @type {Map<string, { kind: string, instrument: any }>} */
+	const rawInstruments = new Map();
 	/**
 	 * @param {string} kind
 	 * @param {(name: string, instrument: any, args: any[]) => any} shape
@@ -322,6 +912,7 @@ export function mirrorRegistry(registry, attachPlugins = true) {
 		const name = args[0];
 		const instrument = typeof registry[kind] === 'function' ? registry[kind](...args) : undefined;
 		if (typeof name !== 'string') return instrument;
+		if (instrument != null) rawInstruments.set(name, { kind, instrument });
 		// Registration is data in its own right for a zero-valued counter. Keep
 		// an empty family map even before the first emit so the collection can
 		// distinguish that healthy zero from a worker still part-way through boot.
@@ -337,51 +928,141 @@ export function mirrorRegistry(registry, attachPlugins = true) {
 	// that caused it. This object is used for REGISTRATION only; `platform.metrics`
 	// still exposes the operator's own registry untouched.
 	/** @type {any} */
-	const wrapped = {};
-	wrapped.counter = factory('counter', (name, instrument) => ({
-		inc(/** @type {any} */ labels, /** @type {any} */ value) {
-			record(name, labels, typeof value === 'number' ? value : 1, false);
-			instrument?.inc(labels, value);
-		}
-	}));
-	wrapped.gauge = factory('gauge', (name, instrument) => ({
-		set(/** @type {any} */ value) {
-			if (typeof value === 'number') record(name, undefined, value, true);
-			instrument?.set(value);
-		},
-		remove() {
-			mirror.get(name)?.clear();
-			instrument?.remove?.();
-		},
-		// Optional sources must be able to retract a previous sample. A legacy
-		// registry can expose only readings whose availability is permanent;
-		// the worker mirror supports removal independently of that registry.
-		setOptional(/** @type {number | null} */ value, /** @type {boolean} */ permanent) {
-			if (value === null) {
-				mirror.get(name)?.clear();
-				instrument?.remove?.();
-				return;
+	const wrapped = { [RAW_INSTRUMENTS]: rawInstruments };
+	wrapped.counter = factory('counter', (name, instrument) => {
+		/** @type {WeakMap<object, MetricSeriesEntry>} */
+		let entryCache = new WeakMap();
+		/** @type {MetricSeriesEntry | undefined} */
+		let unlabelled;
+		let cacheEpoch = scope.epoch;
+		return {
+			inc(/** @type {any} */ labels, /** @type {any} */ value) {
+				const delta = typeof value === 'number' ? value : 1;
+				if (cacheEpoch !== scope.epoch) {
+					entryCache = new WeakMap();
+					unlabelled = undefined;
+					cacheEpoch = scope.epoch;
+				}
+				if (labels === undefined || labels === null) {
+					if (unlabelled !== undefined) {
+						unlabelled.value += delta;
+					} else {
+						unlabelled = record(mirror, name, labels, delta, false);
+					}
+				} else if (typeof labels === 'object') {
+					const cached = entryCache.get(labels);
+					if (cached !== undefined) {
+						cached.value += delta;
+					} else {
+						const entry = record(mirror, name, labels, delta, false);
+						if (frozenLabelKeys.has(labels)) entryCache.set(labels, entry);
+					}
+				} else {
+					record(mirror, name, labels, delta, false);
+				}
+				instrument?.inc(labels, value);
 			}
-			record(name, undefined, value, true);
-			if (permanent || typeof instrument?.remove === 'function') instrument?.set(value);
-		}
-	}));
+		};
+	});
+	wrapped.gauge = factory('gauge', (name, instrument) => {
+		/** @type {MetricSeriesEntry | undefined} */
+		let unlabelled;
+		let cacheEpoch = scope.epoch;
+		return {
+			set(/** @type {any} */ value) {
+				if (typeof value === 'number') {
+					if (cacheEpoch !== scope.epoch) {
+						unlabelled = undefined;
+						cacheEpoch = scope.epoch;
+					}
+					if (unlabelled !== undefined) {
+						unlabelled.value = value;
+					} else {
+						unlabelled = record(mirror, name, undefined, value, true);
+					}
+				}
+				instrument?.set(value);
+			},
+			remove() {
+				const series = mirror.get(name);
+				if (series !== undefined && series.size > 0) {
+					series.clear();
+					scope.epoch++;
+				}
+				unlabelled = undefined;
+				instrument?.remove?.();
+			},
+			// Optional sources must be able to retract a previous sample. A legacy
+			// registry can expose only readings whose availability is permanent;
+			// the worker mirror supports removal independently of that registry.
+			setOptional(/** @type {number | null} */ value, /** @type {boolean} */ permanent) {
+				if (value === null) {
+					const series = mirror.get(name);
+					if (series !== undefined && series.size > 0) {
+						series.clear();
+						scope.epoch++;
+					}
+					unlabelled = undefined;
+					instrument?.remove?.();
+					return;
+				}
+				if (cacheEpoch !== scope.epoch) {
+					unlabelled = undefined;
+					cacheEpoch = scope.epoch;
+				}
+				if (unlabelled !== undefined) {
+					unlabelled.value = value;
+				} else {
+					unlabelled = record(mirror, name, undefined, value, true);
+				}
+				if (permanent || typeof instrument?.remove === 'function') instrument?.set(value);
+			}
+		};
+	});
 	if (typeof registry.histogram === 'function') {
 		wrapped.histogram = factory('histogram', (name, instrument, args) => {
 			const buckets = Array.isArray(args[2]?.buckets) ? args[2].buckets : null;
+			/** @type {WeakMap<object, MetricSeriesEntry>} */
+			let entryCache = new WeakMap();
+			/** @type {MetricSeriesEntry | undefined} */
+			let unlabelled;
+			let cacheEpoch = scope.epoch;
 			return {
 				observe(/** @type {any} */ labels, /** @type {any} */ value) {
 					const observedValue = typeof labels === 'number' && value === undefined ? labels : value;
 					const observedLabels = typeof labels === 'number' && value === undefined ? undefined : labels;
-					if (typeof observedValue === 'number' && buckets !== null) {
-						recordHistogram(name, observedLabels, observedValue, buckets);
+					if (buckets !== null && buckets.length > 0 && Number.isFinite(observedValue)) {
+						if (cacheEpoch !== scope.epoch) {
+							entryCache = new WeakMap();
+							unlabelled = undefined;
+							cacheEpoch = scope.epoch;
+						}
+						let entry;
+						if (observedLabels === undefined || observedLabels === null) {
+							entry = unlabelled;
+							if (entry === undefined) {
+								entry = resolveHistogram(mirror, name, observedLabels, buckets);
+								unlabelled = entry;
+							}
+						} else if (typeof observedLabels === 'object') {
+							entry = entryCache.get(observedLabels);
+							if (entry === undefined) {
+								entry = resolveHistogram(mirror, name, observedLabels, buckets);
+								if (entry !== undefined && frozenLabelKeys.has(observedLabels)) {
+									entryCache.set(observedLabels, entry);
+								}
+							}
+						} else {
+							entry = resolveHistogram(mirror, name, observedLabels, buckets);
+						}
+						if (entry?.histogram !== undefined) observeHistogram(entry.histogram, observedValue);
 					}
 					instrument?.observe(labels, value);
 				}
 			};
 		});
 	}
-	if (attachPlugins) bindPluginMetrics(registry);
+	if (attachPlugins) bindPluginMetrics(registry, scope);
 	return wrapped;
 }
 
@@ -424,16 +1105,21 @@ export function registerAdmissionMetrics(registry, admission) {
 	const budget = containMetricInstrument(registry.gauge('upgrade_per_tick_budget', 'Configured upgrade handoffs per tick (zero disables pacing)'));
 	const saturated = containMetricInstrument(registry.gauge('upgrade_admission_saturated', 'Workers awaiting a free upgrade slot after an over-capacity refusal'));
 	const recoveries = containMetricInstrument(registry.counter('upgrade_admission_recoveries_total', 'Concurrent upgrade capacity recoveries after a refusal'));
-	return () => {
+	return (rebind = false) => {
 		limit?.set(admission.maxConcurrent);
 		budget?.set(admission.perTickBudget);
 		let lastFull;
-		let lastTotal = 0;
+		/** @type {number | undefined} */
+		let lastTotal = rebind ? undefined : 0;
 		admission.setFlightObserver((value, full, total) => {
 			count?.set(value);
 			if (lastFull !== full) {
 				lastFull = full;
 				saturated?.set(full ? 1 : 0);
+			}
+			if (lastTotal === undefined) {
+				lastTotal = total;
+				return;
 			}
 			if (total !== lastTotal) {
 				const delta = total - lastTotal;

@@ -48,7 +48,7 @@ import { batchEnvelopeFor, prepareReceivedBatch } from './runtime/handler/batch-
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
-import { readMetricMirror, validateMetricsRegistry } from './runtime/utils/metrics.js';
+import { readMetricMirror, validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, readBuiltInCustomSamples } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { createAttributionFailureReporter, installAttribution } from './runtime/utils/attribution.js';
@@ -1807,55 +1807,40 @@ export default function uws(options = {}) {
 			return 'normal';
 		},
 		get metrics() {
-			// The app's own registry, loaded from the adapter's
-			// `websocket.metrics` through Vite's resolver - the same module the
-			// SSR build bundles, picked by the same `default` / `metrics` /
-			// `registry` rule. Null when the option is unset, which is exactly
-			// what production answers then.
-			//
-			// It used to be null unconditionally, on the reasoning that dev has
-			// no build step and therefore no registry. The path is a build-time
-			// OPTION, not a build-time artifact: dev already resolves the
-			// handler the same way, and an app that cannot reach its registry
-			// under `vite dev` cannot develop the scrape route that reads it.
-			return devMetricsRegistry;
+			// The configured/attached registry, or a lazily created built-in
+			// registry so `platform.metrics` is never null on any surface.
+			return ensureBuiltInMetricsV();
 		},
 		setMetrics(registry) {
 			validateMetricsRegistry(registry);
 			if (devMetricsRegistry === registry) return;
-			if (devMetricsRegistry != null) throw new Error('Metrics registry is already configured');
+			if (devMetricsRegistry != null && devMetricsRegistry !== devBuiltInMetrics) {
+				throw new Error('Metrics registry is already configured');
+			}
+			if (devBuiltInMetrics != null && hasBuiltInUserMetrics(devBuiltInMetrics)) {
+				throw new Error(
+					'Cannot replace the built-in metrics registry after metrics were registered on platform.metrics. ' +
+					'Call platform.setMetrics(registry) before registering instruments on platform.metrics, or configure websocket.metrics.'
+				);
+			}
 			devMetricsRegistry = registry;
+			devBuiltInMetrics = null;
 		},
 		/**
-		 * Mirrors the production `metricsSnapshot()`, including its shape when
-		 * there is nothing to report.
+		 * Mirrors the production `metricsSnapshot()`, including custom
+		 * instruments registered on the built-in registry.
 		 *
-		 * Null when no `websocket.metrics` module is configured - production's
-		 * answer for the same case. With one configured, a real single-worker
-		 * document, merged from the adapter's mirror exactly as the
-		 * `createTestServer` harness does it.
-		 *
-		 * The snapshot covers the ADAPTER's own metrics and never an app's, on
-		 * every surface - the documented law, and one the merge enforces
-		 * structurally: `mergeSamples` renders only names the signal manifest
-		 * declares and drops every other sample, so no wrapping choice here
-		 * could put an app series into this document. The loaded registry is
-		 * still deliberately NOT wrapped with `mirrorRegistry`: the wrap exists
-		 * to mirror the ADAPTER's own registrations for cluster collection, dev
-		 * registers none (its ceilings enforce live and report through events
-		 * instead), and wrapping would spend a mirror write per app emit buying
-		 * nothing the merge could ever render. So the dev document is the valid
-		 * single-worker frame with no adapter series in it. A scrape route can
-		 * be developed against that; a null could only be handled around. An
-		 * app's own series live on `platform.metrics`, where the documented
-		 * route reads them.
-		 *
-		 * @returns {Promise<string | null>}
+		 * @returns {Promise<string>}
 		 */
 		metricsSnapshot() {
-			if (devMetricsRegistry == null) return Promise.resolve(null);
+			const active = ensureBuiltInMetricsV();
+			const samples = readMetricMirror();
+			if (isBuiltInMetricsRegistry(active)) {
+				const custom = readBuiltInCustomSamples(active);
+				for (let i = 0; i < custom.length; i++) samples.push(custom[i]);
+			}
 			return Promise.resolve(mergeSamples(
-				[{ worker: 0, samples: readMetricMirror() }],
+				[{ worker: 0, samples }],
 				{ expected: 1, degraded: false }
 			));
 		},
@@ -2225,14 +2210,16 @@ export default function uws(options = {}) {
 
 	/** @type {string | null} Resolved absolute path of the WS handler file */
 	let resolvedHandlerPath = null;
-	/**
-	 * The registry the adapter's `websocket.metrics` module exports, loaded in
-	 * dev through the same resolver the SSR build uses so the object an app
-	 * reaches in `vite dev` is the object its build will bundle. Null when the
-	 * option is unset, which is production's answer too.
-	 * @type {any}
-	 */
+	/** @type {any} */
 	let devMetricsRegistry = null;
+	/** @type {any} */
+	let devBuiltInMetrics = null;
+	function ensureBuiltInMetricsV() {
+		if (devMetricsRegistry != null) return devMetricsRegistry;
+		devMetricsRegistry = createMetricRegistry({ builtIn: true });
+		devBuiltInMetrics = devMetricsRegistry;
+		return devMetricsRegistry;
+	}
 
 	/** True when a handler file was found but failed to load - reject upgrades */
 	let handlerFailed = false;
