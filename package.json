@@ -296,7 +296,6 @@
 		"esbuild": "^0.28.2",
 		"markdown-it": "^15.0.0",
 		"publint": "^0.3.22",
-		"svelte-adapter-ws": "file:.",
 		"typescript": "^6.0.3",
 		"vitest": "^4.0.18",
 		"yaml": "^2.9.0"
