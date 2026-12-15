@@ -1,21 +1,49 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { expect, it } from 'vitest';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+it('keeps prereleases off latest and stable releases off next', () => {
+	const { version, publishConfig } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+	const tag = publishConfig?.tag ?? 'latest';
+	if (version.split('+', 1)[0].includes('-')) {
+		expect(tag).toMatch(/^\S+$/);
+		expect(tag).not.toBe('latest');
+	} else {
+		expect(tag).not.toBe('next');
+	}
+});
 
-describe('prerelease publishConfig and upgrade-refusal _http_server fallback', () => {
-	it('pins publishConfig.tag to next on prerelease package.json', () => {
-		const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
-		expect(pkg.version).toContain('-next.');
-		expect(pkg.publishConfig).toEqual({ access: 'public', tag: 'next' });
-	});
+it('ends a refused upgrade cleanly when Node cannot restore the HTTP parser', () => {
+	// Isolate the missing internal module from the test runner and other HTTP servers.
+	const reply = execFileSync(process.execPath, ['--input-type=module', '-e', String.raw`
+		import assert from 'node:assert/strict';
+		import { once } from 'node:events';
+		import { createServer } from 'node:http';
+		import Module from 'node:module';
+		import { connect } from 'node:net';
 
-	it('guards internal _http_server require with a safe socket.end fallback in upgrade-refusal.js', () => {
-		const src = readFileSync(path.join(root, 'src/runtime/handler/upgrade-refusal.js'), 'utf8');
-		expect(src).toMatch(/try\s*\{[\s\S]*?_http_server[\s\S]*?\}\s*catch/);
-		expect(src).toContain("typeof _connectionListener !== 'function'");
-		expect(src).toContain('socket.end(');
-	});
+		const load = Module._load;
+		Module._load = function (name) {
+			if (name === '_http_server') throw new Error('HTTP parser unavailable');
+			return load.apply(this, arguments);
+		};
+		const { prepareUpgradeRefusal, finishUpgradeRefusal } = await import('./src/runtime/handler/upgrade-refusal.js');
+		Module._load = load;
+
+		const server = createServer();
+		server.once('upgrade', (req, socket, head) => {
+			prepareUpgradeRefusal(socket, head, () => socket.destroy());
+			finishUpgradeRefusal(socket, 'HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n', false);
+			// A write followed by a failed parser reinstall can deliver the same bytes.
+			assert.equal(socket.writableEnded, true);
+		});
+		server.listen(0, '127.0.0.1');
+		await once(server, 'listening');
+		const client = connect(server.address().port, '127.0.0.1');
+		client.write('GET /ws HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+		client.pipe(process.stdout);
+		await once(client, 'end');
+		server.close();
+	`], { cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 10000 });
+	expect(reply).toBe('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
 });
