@@ -63,10 +63,13 @@ it('expires a negotiated lease on the injected monotonic clock', async () => {
 	expect(slot).toEqual({ granted: 256, expiresAt: deadline + 10000, saturation: 1 / 256 });
 });
 
-it('keeps mutable capability sets isolated across peers and repeated hello frames', async () => {
+it.each([
+	['built-in', ['batch', 'hello.ok:1']],
+	['mixed', ['batch', 'hello.ok:1', 'custom:1']]
+])('keeps %s capabilities isolated across peers and repeated hello frames', async (_, caps) => {
 	const server = await createTestServer({ handler: {} });
 	onTestFinished(() => server.close());
-	const hello = { type: 'hello', caps: ['batch', 'hello.ok:1', 'custom:1'] };
+	const hello = { type: 'hello', caps };
 	const peers = [];
 	for (let i = 0; i < 2; i++) {
 		const peer = await connectRealClient(server.wsUrl);
