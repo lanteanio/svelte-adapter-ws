@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- When a request repeats a cookie name, the first value wins. The parser
+  trims only ASCII spaces and tabs around names and values.
 - A `Response` returned from the `upgrade` hook now refuses the handshake and
   is sent as the answer with its status, headers and body. It used to open the
   connection without any user data. A returned `Error` answers 500 as a thrown
@@ -139,6 +141,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The 10-second upload timeout pauses while the server applies backpressure.
+  After refusing a request based on its declared size, the server closes
+  the connection if the remaining body exceeds 8 MiB or takes over 10 seconds.
+  The PROXY v2 timeout now starts when the connection opens, and ordinary
+  HTTP requests split across reads keep their initial bytes.
+- `publishBatched` splits JSON batches at event boundaries to keep each
+  batch frame within 1 MiB. An event that fits only without the wrapper
+  travels on its own. Binary frame builders reject invalid varints.
+  A connection with 256 session resume hooks still running closes with
+  code 1013 if it requests another resume.
 - WebSocket, subscribe, resume, recover, posture and deferred-upgrade hook
   failures report bounded details through the operational sink as `application`
   data while default console output prints only the stable error ID. Trace
