@@ -111,6 +111,7 @@ function tlsGet(port, reqPath, servername) {
 			host: '127.0.0.1',
 			port,
 			path: reqPath,
+			headers: { connection: 'keep-alive' },
 			rejectUnauthorized: false,
 			// Fresh socket per probe: a kept-alive or session-resumed socket
 			// would keep answering with the pre-renewal certificate.
@@ -125,6 +126,7 @@ function tlsGet(port, reqPath, servername) {
 			res.on('data', (c) => chunks.push(c));
 			res.on('end', () => resolve({
 				status: res.statusCode,
+				connection: res.headers.connection,
 				body: Buffer.concat(chunks).toString(),
 				peerCert
 			}));
@@ -155,6 +157,11 @@ describe('native TLS', () => {
 			ws.once('open', () => resolve('open'));
 		});
 		expect(failure).toMatch(/404|Unexpected server response/);
+		expect(res.connection).toBe('keep-alive');
+		rt.handler.beginDrain();
+		const draining = await tlsGet(rt.port, '/readyz');
+		expect(draining.status).toBe(503);
+		expect(draining.connection).toBe('close');
 	});
 
 	it('upgrades a realtime WebSocket over TLS end to end', async () => {

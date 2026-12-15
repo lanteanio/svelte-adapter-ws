@@ -155,6 +155,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- HTTP/1.1 responses that send their headers during graceful drain now
+  include `Connection: close` over both HTTP and HTTPS.
 - Publishing to a group role with no members once again leaves the payload
   untouched. Serialization errors still reach the caller for a populated role.
 - Read-only CRDT channels roll back unconfirmed edits without invalidating

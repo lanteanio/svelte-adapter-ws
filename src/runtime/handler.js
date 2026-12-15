@@ -227,9 +227,26 @@ function handleRequest(req, res) {
 	dispatchRequest(req, res, counters);
 }
 
+// A response that started before shutdown can commit its headers during
+// drain. Let Node finish the body and retire the connection at that point.
+class DrainResponse extends http.ServerResponse {
+	/**
+	 * @param {number} status
+	 * @param {string | import('node:http').OutgoingHttpHeaders | import('node:http').OutgoingHttpHeader[]} [message]
+	 * @param {import('node:http').OutgoingHttpHeaders | import('node:http').OutgoingHttpHeader[]} [headers]
+	 */
+	writeHead(status, message, headers) {
+		const state = lifecycleState();
+		if (state === 'draining' || state === 'closed') this.shouldKeepAlive = false;
+		return typeof message === 'string' || message === undefined
+			? super.writeHead(status, message, headers)
+			: super.writeHead(status, message);
+	}
+}
+
 export const server = tlsModule
-	? tlsModule.createTlsServer(handleRequest, shouldUpgradeCallback)
-	: http.createServer({ shouldUpgradeCallback, requireHostHeader: false }, handleRequest);
+	? tlsModule.createTlsServer(handleRequest, shouldUpgradeCallback, DrainResponse)
+	: http.createServer({ ServerResponse: DrainResponse, shouldUpgradeCallback, requireHostHeader: false }, handleRequest);
 // The same routing on a node that ignores the option, before 22.21 and 24.9.
 applyShouldUpgradeCallback(server, shouldUpgradeCallback);
 installHttpReads(server, proxy_protocol, WS_ENABLED);

@@ -213,14 +213,15 @@ describe('graceful shutdown', () => {
 		const ownPayload = buildRuntime();
 		const own = await bootRuntime(ownPayload);
 		try {
+			const accepted = new Promise((resolve) => own.handler.server.once('request', resolve));
 			const slow = fetch(own.origin + '/api/slow');
-			// Give the request a moment to be accepted before draining.
-			await new Promise((r) => setTimeout(r, 50));
+			await accepted;
 			const closed = own.handler.shutdown({ timeoutMs: 5000 });
 			const res = await slow;
 			expect(res.status).toBe(200);
 			expect(await res.text()).toBe('slow-done');
 			await closed;
+			expect(res.headers.get('connection')).toBe('close');
 			expect(own.handler.lifecycleState()).toBe('closed');
 			await expect(fetch(own.origin + '/healthz')).rejects.toThrow();
 		} finally {
@@ -374,16 +375,25 @@ export class Server {
 		}
 	});
 
-	it('reports draining on the readiness probe the moment drain begins', async () => {
-		const ownPayload = buildRuntime();
+	it('reports readiness and retires HTTP/1.1 connections during drain', async () => {
+		const ownPayload = buildRuntime({ files: { 'client/logo.txt': 'plain' } });
 		const own = await bootRuntime(ownPayload);
 		try {
+			const healthy = await fetch(own.origin + '/healthz');
+			expect(await healthy.text()).toBe('OK');
+			expect(healthy.headers.get('connection')).toBe('keep-alive');
+
 			own.handler.beginDrain();
-			const res = await fetch(own.origin + '/readyz');
-			expect(res.status).toBe(503);
-			expect(await res.text()).toBe('draining');
-			await own.handler.shutdown({ timeoutMs: 1000 });
+			for (const [path, status, body] of /** @type {const} */ ([
+				['/readyz', 503, 'draining'], ['/healthz', 200, 'OK'], ['/logo.txt', 200, 'plain']
+			])) {
+				const res = await fetch(own.origin + path);
+				expect(res.status).toBe(status);
+				expect(await res.text()).toBe(body);
+				expect.soft(res.headers.get('connection'), path).toBe('close');
+			}
 		} finally {
+			await own.close();
 			ownPayload.cleanup();
 		}
 	});

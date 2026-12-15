@@ -14,6 +14,11 @@ out compute workers that boot the app without a socket, crashed workers
 respawn into their slot under a backoff budget, and one SIGTERM drains the
 whole fleet through the ordinary readiness-flip/hook/drain sequence.
 
+When drain starts, readiness returns 503 and liveness stays available.
+HTTP/1.1 responses that send their headers during drain include
+`Connection: close`. This lets clients finish reading the response and
+send their next request to a different worker.
+
 The cluster is Linux-only because it relies on SO_REUSEPORT accept
 distribution, which is a Linux kernel behavior; anywhere else the boot
 refuses loudly. The dev loop does not need it - a single process is the

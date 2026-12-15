@@ -49,9 +49,10 @@ function readTlsContextOptions(options) {
  *
  * @param {import('node:http').RequestListener} handleRequest
  * @param {(req: import('node:http').IncomingMessage) => boolean} shouldUpgradeCallback
+ * @param {typeof import('node:http').ServerResponse} ServerResponse
  * @returns {import('node:https').Server}
  */
-export function createTlsServer(handleRequest, shouldUpgradeCallback) {
+export function createTlsServer(handleRequest, shouldUpgradeCallback, ServerResponse) {
 
 	// SNI contexts live in a Map consulted by ONE SNICallback: node's own
 	// addContext appends to a list whose FIRST regex match wins, so a
@@ -64,6 +65,7 @@ export function createTlsServer(handleRequest, shouldUpgradeCallback) {
 
 	const server = https.createServer({
 		...baseOptions,
+		ServerResponse,
 		honorCipherOrder: false,
 		shouldUpgradeCallback,
 		// The listener refuses a request without a Host itself, in its turn.
