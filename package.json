@@ -240,6 +240,7 @@
 		"drill:respawner": "node scripts/drill-respawner.js",
 		"check": "npm run check:source-encoding && npm run check:errors && npm run check:source-reachability && npm run check:declarations",
 		"check:determinism": "node scripts/check-determinism.js",
+		"sim:golden": "node scripts/sim-golden.js",
 		"check:errors": "node scripts/render-error-docs.js --check",
 		"check:platform-contract": "node scripts/generate-platform-contract.js --check",
 		"check:types": "node scripts/check-types.js",

@@ -36,6 +36,15 @@ Use `createTestServer<{ userId: string }>()` to type the data returned by
 The test server has no pressure sampler. Use `TEST_PLATFORM_CONTRACT`
 when [validating its platform](./platform-contract.md).
 
+## Simulation fingerprints
+
+Run `npm run sim:golden` from the repository to replay the committed
+single-worker and three-worker seeds. The cluster run requires convergence
+after the relay drains, so it runs without injected drops. For an intentional
+change, run `npm run sim:golden -- --update` and review the two JSON files
+under `test/dst-goldens`. The update replays every seed before writing either
+file.
+
 ## Delivery queue simulation
 
 `svelte-adapter-ws/sim` exposes the deterministic delivery queue model
