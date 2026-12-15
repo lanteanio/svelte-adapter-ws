@@ -136,6 +136,13 @@ retained entry, directly or through the optional batch default.
 
 ## Sending messages
 
+For `seq: false` or `null`, an external bus may suppress same-process echoes
+with `platform.processId` when `onCommit` reports `relayed: true`. If the relay
+refuses a write, skip only the publishing worker. The two transports can
+deliver events in different orders. For ordered streams, assign sequence
+numbers externally, disable the worker relay with `relay: false`, and deliver
+the bus messages locally on each receiving worker.
+
 The built server, Vite dev server and `createTestServer` check the same
 arguments before sending.
 

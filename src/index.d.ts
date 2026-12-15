@@ -1778,26 +1778,30 @@ export interface Platform {
 	 * simulated process one id derived from the seed, respawns included, and the
 	 * dev server has one.
 	 *
-	 * It is not a secret and is safe to put on the wire. The intended use is an
-	 * external fan-out (a Redis or Postgres bus) that lets the built-in cluster
-	 * relay reach this process's workers: stamp outgoing messages with it and
-	 * drop incoming ones that carry this process's id, which the relay already
-	 * delivered.
+	 * For unsequenced publishes (`seq: false` or `null`), send to an external
+	 * bus from `onCommit`. The callback never runs on egress refusal. Only
+	 * suppress same-process echoes when `relayed` is true. Otherwise the
+	 * bus must still reach other workers in this process.
 	 *
-	 * In a multi-worker runtime, only `{ seq: false }` (or `null`) publishes can
-	 * use the built-in cluster relay with `platform.processId` filtering, so pass
-	 * `{ seq: false, relay: false }` when delivering remote bus messages locally.
-	 * Ordered streams with an externally allocated numeric `seq` must instead fan
-	 * out through the external source and publish with `{ seq, relay: false }` on
-	 * every worker, without the built-in relay.
+	 * The worker relay and external bus have no shared ordering. For ordered
+	 * streams, use the external authority's sequence with `relay: false` and
+	 * fan out through the bus alone. Deliver incoming events locally with
+	 * `deliverReceived` or `deliverReceivedBatch`.
 	 *
 	 * @example
 	 * ```js
-	 * bus.publish(channel, JSON.stringify({ origin: platform.processId, topic, event, data }));
+	 * const sender = platform.random.uuid(); // once per worker
 	 * bus.on('message', (raw) => {
 	 *   const msg = JSON.parse(raw);
-	 *   if (msg.origin === platform.processId) return; // already relayed here
-	 *   platform.publish(msg.topic, msg.event, msg.data, { seq: false, relay: false });
+	 *   if (msg.sender === sender || msg.origin === platform.processId) return;
+	 *   platform.deliverReceived(msg.topic, msg.event, msg.data, { seq: false });
+	 * });
+	 * platform.publish(topic, event, data, {
+	 *   seq: false,
+	 *   onCommit({ relayed }) {
+	 *     const origin = relayed ? platform.processId : null;
+	 *     bus.publish(channel, JSON.stringify({ sender, origin, topic, event, data }));
+	 *   }
 	 * });
 	 * ```
 	 */
