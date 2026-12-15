@@ -1071,23 +1071,6 @@
 					192
 				]
 			]
-		},
-		"src/runtime/platform-contract-data.js": {
-			"rev": "c932568e",
-			"ranges": [
-				[
-					24,
-					25,
-					25,
-					26
-				],
-				[
-					84,
-					85,
-					86,
-					87
-				]
-			]
 		}
 	}
 }
