@@ -12,7 +12,7 @@
 // gate (so platform.checkSubscribe runs it), and handler.message routes the
 // snapshot / join / leave / move frames to the plugins.
 
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, onTestFinished, vi } from 'vitest';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { createPresence } from '../src/plugins/presence/server.js';
 
@@ -33,7 +33,12 @@ async function connect(url) {
 		frames,
 		send: (obj) => ws.send(JSON.stringify(obj)),
 		clear: () => { frames.length = 0; },
-		has: (substr) => frames.some((f) => f.includes(substr))
+		waitForFrame: (topic, event, matches = () => true) => vi.waitFor(() => {
+			expect(frames.some((raw) => {
+				const frame = JSON.parse(raw);
+				return frame.topic === topic && frame.event === event && matches(frame.data);
+			})).toBe(true);
+		})
 	};
 }
 
@@ -52,6 +57,7 @@ describe('cursor + presence tap channels over a real server', () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const presence = createPresence({ key: 'id', select: (ud) => ({ id: ud.id, name: ud.name }) });
 		const cursor = createCursor({ throttle: 0, topicThrottle: 0, select: (ud) => ({ id: ud.id, name: ud.name }) });
+		onTestFinished(() => { presence.clear(); cursor.clear(); });
 		clients = [];
 
 		server = await createTestServer({
@@ -102,6 +108,13 @@ describe('cursor + presence tap channels over a real server', () => {
 		c.clear();
 	}
 
+	async function cursorSnapshot(c, topic) {
+		c.send({ type: 'cursor-snapshot', topic });
+		await vi.waitFor(() => expect(c.frames.map(raw => JSON.parse(raw))).toMatchObject(
+			['time', 'you', 'catalog', 'bulk'].map(event => ({ topic: '__cursor:' + topic, event }))
+		));
+	}
+
 	describe('presence', () => {
 		it('a co-resident sync-observer keeps receiving roster diffs after the participant role leaves', async () => {
 			await startServer();
@@ -111,23 +124,21 @@ describe('cursor + presence tap channels over a real server', () => {
 			await subscribeBase(alice, 'board');
 			alice.send({ type: 'presence-join', topic: 'board' });     // participant
 			alice.send({ type: 'presence-snapshot', topic: 'board' }); // observer
-			await wait(60);
+			await alice.waitForFrame('__presence:board', 'state', data => data.alice?.id === 'alice');
 
 			bob.send({ type: 'presence-join', topic: 'board' });
-			await wait(60);
-			expect(alice.has('bob')).toBe(true); // observer saw bob join
+			await alice.waitForFrame('__presence:board', 'diff', data => data.joins.bob?.id === 'bob');
 
 			// Alice drops her PARTICIPANT role but stays an observer.
 			alice.clear();
 			alice.send({ type: 'presence-leave', topic: 'board' });
-			await wait(60);
+			await alice.waitForFrame('__presence:board', 'diff', data => data.leaves.alice?.id === 'alice');
 
 			// Bob leaves -> the leave diff must still reach alice (the observer).
 			// Pre-fix, alice's participant leave evicted her from __presence:board,
 			// so she never saw bob's leave and her roster froze.
 			bob.send({ type: 'presence-leave', topic: 'board' });
-			await wait(80);
-			expect(alice.has('bob')).toBe(true); // bob's leave reached the observer
+			await alice.waitForFrame('__presence:board', 'diff', data => data.leaves.bob?.id === 'bob');
 		});
 
 		it('a presence-snapshot for a topic the client cannot subscribe to delivers nothing', async () => {
@@ -149,8 +160,7 @@ describe('cursor + presence tap channels over a real server', () => {
 			// A confirmed member of the allowed topic receives its snapshot.
 			await subscribeBase(attacker, 'public');
 			attacker.send({ type: 'presence-snapshot', topic: 'public' });
-			await wait(60);
-			expect(attacker.frames.length).toBeGreaterThan(0);
+			await attacker.waitForFrame('__presence:public', 'state');
 		});
 	});
 
@@ -166,14 +176,11 @@ describe('cursor + presence tap channels over a real server', () => {
 			// silent no-op. A move requires a prior authorized snapshot (the move
 			// path keeps its isSubscribed gate), so b snapshots before it moves.
 			await Promise.all([subscribeBase(a, 'room'), subscribeBase(b, 'room')]);
-			a.send({ type: 'cursor-snapshot', topic: 'room' });
-			b.send({ type: 'cursor-snapshot', topic: 'room' });
-			await wait(60);
+			await Promise.all([cursorSnapshot(a, 'room'), cursorSnapshot(b, 'room')]);
 
 			a.clear();
 			b.send({ type: 'cursor', topic: 'room', data: { x: 7, y: 9 } });
-			await wait(80);
-			expect(a.frames.length).toBeGreaterThan(0); // a received b's cursor over the wire
+			await a.waitForFrame('__cursor:room', 'update', ({ data }) => data.x === 7 && data.y === 9);
 		});
 
 		it('a cursor-snapshot for a topic the client cannot subscribe to delivers nothing', async () => {
@@ -193,9 +200,7 @@ describe('cursor + presence tap channels over a real server', () => {
 
 			// A confirmed member of the allowed topic receives its snapshot.
 			await subscribeBase(attacker, 'public');
-			attacker.send({ type: 'cursor-snapshot', topic: 'public' });
-			await wait(60);
-			expect(attacker.frames.length).toBeGreaterThan(0);
+			await cursorSnapshot(attacker, 'public');
 		});
 	});
 });
