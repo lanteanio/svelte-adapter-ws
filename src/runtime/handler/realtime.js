@@ -1754,6 +1754,25 @@ export async function handleUpgrade(req, socket, head) {
  */
 const failedOpenConnections = new WeakSet();
 
+/** @this {import('ws').WebSocket} @param {Error} err */
+function onConnectionError(err) {
+	if (this.readyState !== 1) markSocketClosing(this);
+	const code = safeErrorCode(err);
+	if (code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
+		console.error('[svelte-adapter-ws] connection error:', code);
+	}
+}
+
+/** @param {number} byteLength */
+function onDrop(byteLength) {
+	counters.droppedFrames++;
+	counters.droppedBytes += byteLength;
+	recordBackpressureDrop(counters, { byteLength });
+}
+
+/** @param {import('ws').WebSocket} peer */
+function peerFacadeOf(peer) { return wsWrappers.get(peer); }
+
 /**
  * @param {import('ws').WebSocket} rawWs
  * @param {any} userData
@@ -1762,13 +1781,7 @@ const failedOpenConnections = new WeakSet();
 function openConnection(rawWs, userData, requestId, connectionTraceContext = null) {
 	// The error listener attaches before anything can close the socket - a
 	// peer RST during setup must never become an uncaught emitter throw.
-	rawWs.on('error', (err) => {
-		if (rawWs.readyState !== 1) markSocketClosing(rawWs);
-		const code = safeErrorCode(err);
-		if (code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
-			console.error('[svelte-adapter-ws] connection error:', code);
-		}
-	});
+	rawWs.on('error', onConnectionError);
 	// Claim the adapter's slots as own properties before anything writes
 	// one. userData is whatever the app's upgrade hook returned, and a plain
 	// assignment onto it is a [[Set]] that an accessor on the key can swallow
@@ -1837,17 +1850,13 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		onEnded: () => {
 			finishClose(serverEnd ? serverEnd.code : 0, serverEnd ? serverEnd.reason : Buffer.alloc(0));
 		},
-		onDrop: (byteLength) => {
-			counters.droppedFrames++;
-			counters.droppedBytes += byteLength;
-			recordBackpressureDrop(counters, { byteLength });
-		},
+		onDrop,
 		onDrain: (f) => {
 			if (!deliveryAuthorization.drain(f)) return;
 			flushCoalescedFor(f);
 			if (wsModule.drain) runDrainHook(wsModule, f, { platform: userData[WS_PLATFORM] });
 		},
-		peerFacadeOf: (peer) => wsWrappers.get(peer)
+		peerFacadeOf
 	});
 	guardSocketTopics(facade);
 
