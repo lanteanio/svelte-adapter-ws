@@ -16,6 +16,7 @@ import { applicationCloseReason } from '../utils/close-frame.js';
 import { observeWsDrain } from './ws-drain-observer.js';
 import { deflateInline, INLINE_DEFLATE_INPUT } from './ws-deflate.js';
 import { isUint8Array } from 'node:util/types';
+import { shouldCompressFrame } from '../utils/ws-compress.js';
 import { microtask } from '../runtime.js';
 
 const OPEN = 1;
@@ -155,6 +156,12 @@ const SEND_TEXT_NO_COMPRESS = Object.freeze({ binary: false, compress: false });
 const SEND_BINARY_COMPRESS = Object.freeze({ binary: true, compress: true });
 const SEND_BINARY_NO_COMPRESS = Object.freeze({ binary: true, compress: false });
 
+function sendOptions(binary, compressionEnabled, compress) {
+	if (!compressionEnabled) return binary ? SEND_BINARY : SEND_TEXT;
+	if (binary) return compress === true ? SEND_BINARY_COMPRESS : SEND_BINARY_NO_COMPRESS;
+	return compress === true ? SEND_TEXT_COMPRESS : SEND_TEXT_NO_COMPRESS;
+}
+
 /** @returns {never} */
 function throwClosed() {
 	throw new Error(CLOSED_MESSAGE);
@@ -251,14 +258,20 @@ class WsFacade {
 		const senderReady = sender?._state === 0 && sender._firstFragment &&
 			(!sender._queue || sender._queue.length === 0) &&
 			socket?.writable && typeof sender.sendFrame === 'function';
-		const plain = !opts.compressionEnabled && rawWs.extensions === '' && senderReady;
-		// A direct text send and the first text publication of a turn have
-		// nothing to wait for, and most turns carry only one. Keep their path
-		// free of the batching bookkeeping.
-		if (plain && !isBinary && this._held === 0 && (publication === null || this._lastTextTurn !== textTurn)) {
+		if (opts.compressionEnabled && compress === true) {
+			compress = publication === null ? shouldCompressFrame(true, message, isBinary)
+				: (publication.compressible ??= shouldCompressFrame(true, message, isBinary));
+		}
+		// Plain messages can bypass an idle deflater. A queued send or an
+		// unfinished fragment must stay with ws to preserve frame ordering.
+		const plain = senderReady && (opts.compressionEnabled
+			? !compress && (rawWs.extensions === 'permessage-deflate' || rawWs.extensions === '')
+			: rawWs.extensions === '');
+		// Write the first text frame immediately. A second starts a burst.
+		if (plain && !isBinary && this._held === 0 && this._lastTextTurn !== textTurn) {
 			const buffered = rawWs.bufferedAmount;
 			if (buffered < opts.maxBackpressure) {
-				if (publication !== null && buffered === 0 && this._limit !== 0) {
+				if (buffered === 0 && this._limit !== 0) {
 					this._lastTextTurn = textTurn;
 					if (!turnScheduled) {
 						turnScheduled = true;
@@ -283,7 +296,7 @@ class WsFacade {
 			ext.params?.server_no_context_takeover === true &&
 			!ext._deflate && !ext._options?.zlibDeflateOptions;
 		const batch = this._limit !== 0 && (
-			(plain && (publication !== null || (isBinary && isUint8Array(message) && message.byteLength < this._limit))) ||
+			(plain && (publication !== null || !isBinary || (isUint8Array(message) && message.byteLength < this._limit))) ||
 			sharedDeflate
 		);
 		if (this._held && (!batch || socket.writableCorked !== 1 || rawWs.bufferedAmount !== this._held)) this._flush();
@@ -323,13 +336,7 @@ class WsFacade {
 			}
 		} else {
 			const payload = typeof message === 'string' ? message : socketPayload(message);
-			if (opts.compressionEnabled) {
-				rawWs.send(payload, isBinary
-					? (compress === true ? SEND_BINARY_COMPRESS : SEND_BINARY_NO_COMPRESS)
-					: (compress === true ? SEND_TEXT_COMPRESS : SEND_TEXT_NO_COMPRESS), this._checkDrain);
-			} else {
-				rawWs.send(payload, isBinary ? SEND_BINARY : SEND_TEXT, this._checkDrain);
-			}
+			rawWs.send(payload, sendOptions(isBinary, opts.compressionEnabled, compress), this._checkDrain);
 		}
 		if (rawWs.bufferedAmount > 0) {
 			this._drain.noteWritePressure();
@@ -421,7 +428,8 @@ class WsFacade {
 				if (peerFacade) peerFacade.send(message, isBinary, compress);
 				else {
 					const payload = typeof message === 'string' ? message : socketPayload(message);
-					peer.send(payload, isBinary ? SEND_BINARY : SEND_TEXT);
+					const enabled = this._opts.compressionEnabled;
+					peer.send(payload, sendOptions(isBinary, enabled, shouldCompressFrame(enabled && compress === true, payload, isBinary)));
 				}
 				reached = true;
 			} catch { /* peer closed mid-walk */ }

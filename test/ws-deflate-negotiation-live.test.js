@@ -174,14 +174,79 @@ describe('permessage-deflate negotiation on the built runtime', () => {
 	});
 });
 
-it('compresses small text messages when compression is requested', async () => {
+it('echoes a short compressed request as plain text', async () => {
 	const text = 'a short text message'.repeat(4);
 	const { frame } = /** @type {any} */ (await exchange('permessage-deflate', text));
 	expect(frame.opcode).toBe(1);
-	expect(frame.rsv1).toBe(true);
-	expect(zlib.inflateRawSync(Buffer.concat([frame.payload, TAIL]), {
-		finishFlush: zlib.constants.Z_SYNC_FLUSH
-	}).toString()).toBe(text);
+	expect(frame.rsv1).toBe(false);
+	expect(frame.payload.toString()).toBe(text);
+});
+
+it.each(['direct', 'published'])('uses exact byte floors for %s writes on a negotiated connection', async mode => {
+	const { client, peer } = await connect();
+	try {
+		const { wsWrappers } = await import(pathToFileURL(join(payload.dir, 'handler/state.js')).href);
+		const { publishShared } = await import(pathToFileURL(join(payload.dir, 'handler/ws-facade.js')).href);
+		const socket = wsWrappers.get(peer);
+		const chunks = [];
+		client._socket.on('data', chunk => chunks.push(chunk));
+		const cases = [
+			['a'.repeat(255), false, true, false],
+			['a'.repeat(256), false, true, true],
+			['\u20ac'.repeat(85), false, true, false],
+			['\u20ac'.repeat(85) + 'b', false, true, true],
+			['\u{1f600}'.repeat(64), false, true, true],
+			[Buffer.alloc(38, 65), true, true, false],
+			[Buffer.alloc(600, 66).subarray(89), true, true, false],
+			[Buffer.alloc(600, 67).subarray(88), true, true, true],
+			['B'.repeat(512), true, true, true],
+			[Buffer.alloc(256, 68), false, true, true],
+			['n'.repeat(1024), false, false, false],
+			[Buffer.alloc(1024, 69), true, false, false],
+			['L'.repeat(24 * 1024), false, true, true],
+			['after', false, true, false],
+			[Buffer.alloc(512, 70), true, true, true]
+		];
+		const received = receive(client, cases.length);
+		for (const [body, binary, compress] of cases) {
+			const code = mode === 'direct' ? socket.send(body, binary, compress)
+				: publishShared(socket, body, binary, compress, { frame: null });
+			expect([0, 1]).toContain(code);
+		}
+		expect(await received).toEqual(cases.map(([body]) => body.toString()));
+		let bytes = Buffer.concat(chunks);
+		for (const [, binary, , compressed] of cases) {
+			const frame = readFrame(bytes);
+			expect(frame.opcode).toBe(binary ? 2 : 1);
+			expect(frame.rsv1).toBe(compressed);
+			bytes = bytes.subarray(frame.size);
+		}
+		expect(bytes.length).toBe(0);
+	} finally { client.terminate(); }
+});
+
+it('corks only the plain burst until the microtask and flushes before close', async () => {
+	const { client, peer } = await connect();
+	try {
+		const { wsWrappers } = await import(pathToFileURL(join(payload.dir, 'handler/state.js')).href);
+		const socket = wsWrappers.get(peer);
+		const received = receive(client, 6);
+		const codes = [];
+		for (let i = 0; i < 3; i++) codes.push(socket.send('t' + i, false, true));
+		const textCork = peer._socket.writableCorked;
+		const buffered = socket.getBufferedAmount();
+		await Promise.resolve();
+		const afterTurn = peer._socket.writableCorked;
+		for (let i = 0; i < 3; i++) codes.push(socket.send(Buffer.from('b' + i), true, true));
+		const binaryCork = peer._socket.writableCorked;
+		const closed = once(client, 'close');
+		socket.end(1000, 'done');
+		expect(await received).toEqual(['t0', 't1', 't2', 'b0', 'b1', 'b2']);
+		expect((await closed)[0]).toBe(1000);
+		expect(codes).toEqual([1, 1, 1, 1, 1, 1]);
+		expect(buffered).toBe(0);
+		expect([textCork, afterTurn, binaryCork]).toEqual([1, 0, 1]);
+	} finally { client.terminate(); }
 });
 
 /** Connect a ws client and return it with the server's side of the socket. */

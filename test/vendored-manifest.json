@@ -1745,6 +1745,19 @@
 		]
 	},
 	{
+		"file": "src/runtime/utils/ws-compress.js",
+		"adaptations": [
+			{
+				"lead": "[MIN_COMPRESS_TEXT_BYTES / 3 .. MIN_COMPRESS_TEXT_BYTES - 1]",
+				"ours": "[floor / 3 .. floor - 1]"
+			},
+			{
+				"lead": "\tif (isBinary || typeof payload !== 'string') {\n\t\treturn binaryByteLength(payload) >= MIN_COMPRESS_BINARY_BYTES;\n\t}\n\tconst len = payload.length;\n\tif (len >= MIN_COMPRESS_TEXT_BYTES) return true;\n\tif (len * 3 < MIN_COMPRESS_TEXT_BYTES) return false;\n\treturn Buffer.byteLength(payload, 'utf8') >= MIN_COMPRESS_TEXT_BYTES;\n",
+				"ours": "\t// Fragments arrive as bytes even when their final opcode is text.\n\tconst floor = isBinary ? MIN_COMPRESS_BINARY_BYTES : MIN_COMPRESS_TEXT_BYTES;\n\tif (typeof payload !== 'string') return binaryByteLength(payload) >= floor;\n\tconst len = payload.length;\n\tif (len >= floor) return true;\n\tif (len * 3 < floor) return false;\n\treturn Buffer.byteLength(payload, 'utf8') >= floor;\n"
+			}
+		]
+	},
+	{
 		"file": "src/runtime/utils/ws-handshake.js"
 	},
 	{

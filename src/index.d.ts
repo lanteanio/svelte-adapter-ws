@@ -587,7 +587,8 @@ export interface WebSocketOptions {
 	 * unchanged: a non-zero constant reads as on, `uWS.DISABLED` (`0`) as off.
 	 * Both directions negotiate no context takeover. After each complete
 	 * message, the server closes the stream or returns it reset to a
-	 * bounded pool shared by the worker. Small messages are eligible too.
+	 * bounded pool shared by the worker. Text messages below 256 UTF-8 bytes
+	 * and binary messages below 512 bytes always go out uncompressed.
 	 *
 	 * Compression is applied per frame, not blanket: text frames (`publish` /
 	 * `send`) compress by default, binary codec frames (`publishWire` /

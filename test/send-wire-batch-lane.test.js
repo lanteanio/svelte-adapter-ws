@@ -402,15 +402,19 @@ describe('sendWireBatch', () => {
 		}
 	});
 
-	it('hands the compress option to the transport, and sends plain without it', () => {
+	it('uses compression only for large opted-in binary messages', () => {
 		const conn = connect([CAP]);
 		try {
 			platform.sendWireBatch(conn.facade, TOPIC, 'update', [{ data: 1 }], statefulCodec(), { compress: true });
-			platform.sendWireBatch(conn.facade, TOPIC, 'update', [{ data: 2 }], statefulCodec());
+			const large = [{ data: 'x'.repeat(512) }];
+			platform.sendWireBatch(conn.facade, TOPIC, 'update', large, statefulCodec(), { compress: true });
+			platform.sendWireBatch(conn.facade, TOPIC, 'update', large, statefulCodec());
 			const frames = conn.frames();
-			expect(frames).toHaveLength(2);
-			expect(frames[0].opts).toEqual({ binary: true, compress: true });
-			expect(frames[1].opts).toEqual({ binary: true, compress: false });
+			expect(frames.map(f => f.opts)).toEqual([
+				{ binary: true, compress: false },
+				{ binary: true, compress: true },
+				{ binary: true, compress: false }
+			]);
 		} finally {
 			conn.leave();
 		}
@@ -427,7 +431,7 @@ describe('sendWireBatch', () => {
 				`{"topic":"${TOPIC}","event":"update","data":1}`,
 				`{"topic":"${TOPIC}","event":"update","data":2}`
 			]);
-			expect(frames.every((f) => f.opts.compress === true)).toBe(true);
+			expect(frames.every((f) => f.opts.compress === false)).toBe(true);
 		} finally {
 			conn.leave();
 		}
@@ -631,14 +635,16 @@ describe('sendWireBatch', () => {
 			ud[symbols.WS_STATS] = stats.createConnStats(0);
 			// The mixed codec: batch declined, entry 0 to its envelope, entry 1
 			// encoded - which announces the wire id on the way to its frame.
+			const first = 'a'.repeat(256);
+			const second = 'b'.repeat(512);
 			const codec = statefulCodec();
 			const perEntry = codec.encode;
 			codec.encode = (event, data) => {
 				if (event.endsWith('-batch')) return null;
-				return data === 1 ? null : perEntry(event, data);
+				return data === first ? null : perEntry(event, data);
 			};
-			expect(platform.sendWireBatch(conn.facade, TOPIC, 'update', [{ data: 1 }, { data: 2 }], codec, { compress: true })).toBe(1);
-			const envelope = `{"topic":"${TOPIC}","event":"update","data":1}`;
+			expect(platform.sendWireBatch(conn.facade, TOPIC, 'update', [{ data: first }, { data: second }], codec, { compress: true })).toBe(1);
+			const envelope = `{"topic":"${TOPIC}","event":"update","data":"${first}"}`;
 			expect(conn.sent.map((f) => (f.text !== undefined ? 'text' : 'binary'))).toEqual(['text', 'text', 'binary']);
 			expect(conn.sent[0].text).toBe(envelope);
 			expect(conn.announces()).toHaveLength(1);

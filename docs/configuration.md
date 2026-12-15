@@ -204,6 +204,12 @@ without network traffic and reports port zero.
 `ws.isSubscribed(topic)` and `ws.unsubscribe(topic)` accept a string or its
 UTF-8 bytes. For a typed array or DataView, only the visible range is used.
 
+With WebSocket `compression` enabled, eligible text messages need at least
+256 UTF-8 bytes and binary messages need at least 512 bytes. The size
+includes the event envelope or binary protocol header. An explicit
+`compress: false` always sends the original bytes. Plain messages sent
+together can share a socket write even when the client negotiated compression.
+
 Use `sendFirstFragment`, `sendFragment` and `sendLastFragment` for one
 message. The adapter buffers the parts up to the backpressure limit and
 sends them together on the final call. Binary and compression flags come

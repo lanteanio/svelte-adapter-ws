@@ -242,6 +242,7 @@ describe('immediate publication writes', () => {
 			expect(raw.sent).toEqual(['same']);
 		}
 		const compressed = recipient({ compressionEnabled: true });
+		compressed.raw.extensions = 'another-extension';
 		expect(publishShared(compressed.facade, 'same', false, true, publication)).toBe(1);
 		expect(compressed.raw.sent).toEqual(['same']);
 		const decorated = recipient();
