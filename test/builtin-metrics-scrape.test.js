@@ -72,7 +72,7 @@ describe('scraping built-in metrics', () => {
 		}
 	});
 
-	it('never silently drops an accepted write under an adapter name', async () => {
+	it('retains compatible application counters and gauges under adapter names', async () => {
 		const server = await createTestServer({});
 		try {
 			const registry = server.platform.metrics;
