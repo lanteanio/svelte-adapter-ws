@@ -349,4 +349,135 @@ describe('immediate publication writes', () => {
 		expect(publishShared(slow.facade, 'same', false, false, publication)).toBe(2);
 		expect(slow.raw.terminated).toBe(true);
 	});
+
+	it('uses prototype methods with no own method closures and corks encrypted TLS sockets', async () => {
+		const rawA = fakeRawWs();
+		rawA.extensions = '';
+		Object.assign(rawA._socket, {
+			encrypted: true,
+			writable: true,
+			writableHighWaterMark: 1024,
+			writableCorked: 0,
+			cork() { this.writableCorked++; },
+			uncork() { this.writableCorked--; }
+		});
+		rawA._sender = {
+			_state: 0, _firstFragment: true, _queue: [],
+			sendFrame([frame], done) {
+				rawA.sent.push(frame);
+				rawA.bufferedAmount += frame.length;
+				rawA._cb = done;
+			}
+		};
+		const rawB = fakeRawWs();
+		rawB.extensions = '';
+		Object.assign(rawB._socket, {
+			encrypted: true,
+			writable: true,
+			writableHighWaterMark: 1024,
+			writableCorked: 0,
+			cork() { this.writableCorked++; },
+			uncork() { this.writableCorked--; }
+		});
+		rawB._sender = {
+			_state: 0, _firstFragment: true, _queue: [],
+			sendFrame([frame], done) {
+				rawB.sent.push(frame);
+				rawB.bufferedAmount += frame.length;
+				rawB._cb = done;
+			}
+		};
+		const facadeA = facadeFor(rawA, { maxBackpressure: 256 });
+		const facadeB = facadeFor(rawB, { maxBackpressure: 256 });
+		unregisterSocket(rawA);
+		unregisterSocket(rawB);
+
+		expect(Object.getPrototypeOf(facadeA)).toBe(Object.getPrototypeOf(facadeB));
+		expect(Object.hasOwn(facadeA, 'send')).toBe(false);
+		expect(Object.hasOwn(facadeA, 'close')).toBe(false);
+		expect(Object.hasOwn(facadeA, 'publish')).toBe(false);
+		expect(facadeA.send).toBe(facadeB.send);
+
+		const payload = Buffer.alloc(12, 0x2a);
+		expect(facadeA.send(payload, true)).toBe(1);
+		expect(facadeB.send(payload, true)).toBe(1);
+		expect(rawA._socket.writableCorked).toBe(1);
+		expect(rawB._socket.writableCorked).toBe(1);
+		await Promise.resolve();
+		expect(rawA._socket.writableCorked).toBe(0);
+		expect(rawB._socket.writableCorked).toBe(0);
+	});
+
+	it('deflates once per windowBits on shared compressed fan-out and respects threshold and takeover', async () => {
+		const { inflateRawSync, constants } = await import('node:zlib');
+		function compressedRecipient(bits = 15, { threshold = 1024, noTakeover = true, customOpts = false } = {}) {
+			const { raw, facade } = recipient({ compressionEnabled: true, maxBackpressure: 65536 });
+			raw.extensions = 'permessage-deflate';
+			raw._sender._queue = [];
+			raw._extensions = {
+				'permessage-deflate': {
+					_isServer: true,
+					_threshold: threshold,
+					_deflate: null,
+					_options: customOpts ? { zlibDeflateOptions: { level: 1 } } : {},
+					params: {
+						server_no_context_takeover: noTakeover,
+						server_max_window_bits: bits
+					}
+				}
+			};
+			return { raw, facade };
+		}
+
+		// >= threshold: deflates once per windowBits, sets RSV1 (0x40), shares exact Buffer across peers
+		const text = JSON.stringify({ topic: 'room', event: 'tick', data: 'abcdefghij'.repeat(160) });
+		const pub = { frame: null };
+		const p1 = compressedRecipient(15);
+		const p2 = compressedRecipient(15);
+		const p3 = compressedRecipient(12);
+		expect(publishShared(p1.facade, text, false, true, pub)).toBe(1);
+		expect(publishShared(p2.facade, text, false, true, pub)).toBe(1);
+		expect(publishShared(p3.facade, text, false, true, pub)).toBe(1);
+
+		const f1 = p1.raw.sent[0][0];
+		const f2 = p2.raw.sent[0][0];
+		const f3 = p3.raw.sent[0][0];
+		expect(f1).toBe(f2); // exact shared compressed Buffer for same windowBits
+		expect(f1[0]).toBe(0xc1); // FIN | RSV1 | text opcode
+		expect(f3[0]).toBe(0xc1);
+
+		function decodeRsv1Text(frame) {
+			const lenByte = frame[1] & 0x7f;
+			const offset = lenByte < 126 ? 2 : lenByte === 126 ? 4 : 10;
+			const body = frame.subarray(offset);
+			return inflateRawSync(Buffer.concat([body, Buffer.from([0x00, 0x00, 0xff, 0xff])]), {
+				finishFlush: constants.Z_SYNC_FLUSH
+			}).toString('utf8');
+		}
+		expect(decodeRsv1Text(f1)).toBe(text);
+		expect(decodeRsv1Text(f3)).toBe(text);
+
+		// < threshold: shared uncompressed frame (RSV1 = 0)
+		const smallPub = { frame: null };
+		const s1 = compressedRecipient(15, { threshold: 1024 });
+		const s2 = compressedRecipient(15, { threshold: 1024 });
+		expect(publishShared(s1.facade, 'tiny', false, true, smallPub)).toBe(1);
+		expect(publishShared(s2.facade, 'tiny', false, true, smallPub)).toBe(1);
+		expect(s1.raw.sent[0][0]).toBe(s2.raw.sent[0][0]);
+		expect(s1.raw.sent[0][0][0]).toBe(0x81); // FIN | text (no RSV1)
+
+		// context takeover enabled, custom zlibDeflateOptions, or > 16 KiB: falls back to rawWs.send
+		const takeoverPeer = compressedRecipient(15, { noTakeover: false });
+		expect(publishShared(takeoverPeer.facade, text, false, true, { frame: null })).toBe(1);
+		expect(takeoverPeer.raw.sent).toEqual([text]);
+
+		const customPeer = compressedRecipient(15, { customOpts: true });
+		expect(publishShared(customPeer.facade, text, false, true, { frame: null })).toBe(1);
+		expect(customPeer.raw.sent).toEqual([text]);
+
+		const huge = 'x'.repeat(20_000);
+		const hugePeer = compressedRecipient(15);
+		expect(publishShared(hugePeer.facade, huge, false, true, { frame: null })).toBe(1);
+		expect(hugePeer.raw.sent).toEqual([huge]);
+	});
 });

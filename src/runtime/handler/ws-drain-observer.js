@@ -4,7 +4,7 @@ const OPEN = 1;
 const DRAIN_CHECK_MS = 25;
 
 /** Observe pressure until the write queue empties, including callback-less pong writes. */
-export function observeWsDrain(raw, onDrain) {
+export function observeWsDrain(raw, onDrain, arg) {
 	let timer = null;
 	let pressured = false;
 	let watching = false;
@@ -25,7 +25,7 @@ export function observeWsDrain(raw, onDrain) {
 			return;
 		}
 		cancel();
-		onDrain();
+		onDrain(arg);
 	}
 	function amount() {
 		const buffered = raw.bufferedAmount || 0;

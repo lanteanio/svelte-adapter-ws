@@ -1,5 +1,5 @@
 import zlib from 'node:zlib';
-import { AsyncResource } from 'node:async_hooks';
+import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import { microtask, setImmediateTimer } from '../runtime.js';
 
 // ws rejects an entire upgrade when one extension parameter is unsupported.
@@ -66,7 +66,7 @@ function borrowDeflater(bits) {
 // inflating a short message does. Keep one reset deflater per window and one
 // reset inflater per worker for the event loop; larger messages still run on
 // the thread pool.
-const INLINE_DEFLATE_INPUT = 16 * 1024;
+export const INLINE_DEFLATE_INPUT = 16 * 1024;
 /** @type {Map<number, { stream: any, handle: any, close: () => void }>} */
 const inlineDeflaters = new Map();
 
@@ -89,7 +89,7 @@ function createInlineDeflater(bits) {
  * @param {number} bits
  * @param {Buffer} input
  */
-function deflateInline(bits, input) {
+export function deflateInline(bits, input) {
 	let entry = inlineDeflaters.get(bits);
 	let output = null;
 	try {
@@ -153,10 +153,9 @@ function shareDeflaters(extension, socket) {
 				}
 			}
 		}
-		const call = new AsyncResource('WebSocketDeflate', { requireManualDestroy: true });
+		const deliver = AsyncLocalStorage.snapshot();
 		compress.call(extension, data, fin, (error, bytes) => {
-			try { call.runInAsyncScope(done, undefined, error, bytes); }
-			finally { call.emitDestroy(); }
+			deliver(done, error, bytes);
 		});
 	};
 
@@ -327,11 +326,10 @@ function shareInflaters(extension) {
 				}
 				inlineInput = size;
 			}
-			const call = new AsyncResource('WebSocketInflate', { requireManualDestroy: true });
+			const deliver = AsyncLocalStorage.snapshot();
 			decompress.call(extension, data, true, (error, bytes) => {
 				if (!error && bytes.length <= INLINE_OUTPUT) inlineInput = Math.max(inlineInput, size + 1);
-				try { call.runInAsyncScope(done, undefined, error, bytes); }
-				finally { call.emitDestroy(); }
+				deliver(done, error, bytes);
 			});
 			return;
 		}
@@ -358,11 +356,10 @@ function shareInflaters(extension) {
 			}
 			inlineInput = size;
 		}
-		const call = new AsyncResource('WebSocketInflate', { requireManualDestroy: true });
+		const deliver = AsyncLocalStorage.snapshot();
 		decompress.call(extension, parts.length === 1 ? parts[0] : Buffer.concat(parts), true, (error, bytes) => {
 			if (!error && bytes.length <= INLINE_OUTPUT) inlineInput = Math.max(inlineInput, size + 1);
-			try { call.runInAsyncScope(done, undefined, error, bytes); }
-			finally { call.emitDestroy(); }
+			deliver(done, error, bytes);
 		});
 	};
 
