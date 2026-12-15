@@ -81,6 +81,7 @@ import {
 import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, clearTimer, setIntervalTimer } from '../runtime.js';
 import { createDeadlineQueue, createFixedDelayQueue } from '../utils/timing-wheel.js';
 import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diagnostic.js';
+import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorDefinition, adapterErrorMessage } from '../error-registry.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { noticeOpenSubscribe } from '../utils/open-subscribe-notice.js';
@@ -1882,7 +1883,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	onPeerClose(rawWs, finishClose);
 
 	sendControl(facade, '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH + '}');
-	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d session=%s', wsConnections.size, sessionId);
+	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d sessionRef=%s', wsConnections.size, privateValueMetadata(sessionId, 'session').ref);
 
 	rawWs.on('message', (raw, isBinary) => {
 		if (closed) return;
@@ -2083,7 +2084,8 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 						event: 'runtime.subscription.removed',
 						severity: 'debug',
 						message: 'A client topic subscription was removed.',
-						attributes: { topic }
+						dataClass: 'pseudonymous',
+						attributes: { topicRef: privateValueMetadata(topic, 'topic').ref }
 					}));
 					releaseDerivedSubscriptions(facade, topic);
 					runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: userData[WS_PLATFORM] });
@@ -2144,7 +2146,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				}
 				if (caps.has(WIRE_INGRESS_CAP)) sendControl(facade, ingressOkFrame());
 				if (caps.has(LIVENESS_CAP)) sendControl(facade, LIVENESS_FRAME);
-				if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] hello caps=%o', [...caps]);
+				if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] hello capabilities=%d', caps.size);
 				return;
 			}
 			if (msg.type === 'liveness' && isLivenessProbe(buf, userData[WS_CAPS])) {
@@ -2176,7 +2178,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				} else if (bound === null) {
 					sendControl(facade, ingressRefusedFrame(msg.id));
 				} else if (wsDebug) {
-					console.log('[svelte-adapter-ws/runtime.websocket] ingress-bind for unregistered kind=%s (kept on JSON fallback)', msg.kind);
+					console.log('[svelte-adapter-ws/runtime.websocket] ingress-bind for unregistered kindRef=%s (kept on JSON fallback)', privateValueMetadata(msg.kind, 'kind').ref);
 				}
 				return;
 			}
@@ -2422,7 +2424,8 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 		event: 'runtime.subscription.accepted',
 		severity: 'debug',
 		message: 'A client topic subscription was installed.',
-		attributes: { topic: msg.topic }
+		dataClass: 'pseudonymous',
+		attributes: { topicRef: privateValueMetadata(msg.topic, 'topic').ref }
 	}));
 	sendSubscribed(facade, msg.topic, ref);
 }
@@ -2767,7 +2770,7 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 	}
 	if (!wsConnections.has(facade) || isClosePending(facade) || isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS])) return;
 	sendControl(facade, resumedFrame(msg.ref));
-	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] resume sessionId=%s', msg.sessionId);
+	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] resume sessionRef=%s', privateValueMetadata(msg.sessionId, 'session').ref);
 }
 
 /**

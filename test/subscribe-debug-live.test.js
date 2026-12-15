@@ -36,13 +36,17 @@ for (const enabled of [false, true]) {
 				expect(lines[0]).toContain('A client topic subscription was installed.');
 				expect(lines[1]).toContain('runtime.subscription.removed');
 				expect(lines[1]).toContain('A client topic subscription was removed.');
+				const refs = [];
 				for (const line of lines) {
-					expect(line).toContain('debug-topic');
+					expect(line).not.toContain('debug-topic');
 					expect(line).toContain(' component=runtime.subscription ');
 					expect(line).toContain(' severity=debug]');
 					const record = JSON.parse(line.slice(line.indexOf('{')));
 					expect(record).toMatchObject({ source: 'svelte-adapter-ws', component: 'runtime.subscription', severity: 'debug', level: 'debug' });
+					refs.push(record.attributes.topicRef);
 				}
+				expect(refs[0]).toMatch(/^topic:/);
+				expect(refs[1]).toBe(refs[0]);
 			}
 			const frames = [];
 			ws.on('message', data => frames.push(JSON.parse(data.toString())));

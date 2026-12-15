@@ -7,6 +7,9 @@ import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 
 const handler = `
 export function subscribe() { return true; }
+export function resume(ws, { sessionId, platform }) {
+ platform.send(ws, 'probe', 'resume-seen', sessionId);
+}
 export function message(ws, { data, platform }) {
  const message = JSON.parse(typeof data === 'string' ? data : new TextDecoder().decode(data));
  if (message.type === 'actions') {
@@ -54,28 +57,40 @@ for (const enabled of [false, true]) it(`carries all lifecycle and publish debug
   ws.send(JSON.stringify({ type: 'hello', caps: ['debug:wire', 'batch', 'wire.ingress:1'] }));
   ws.send(JSON.stringify({ type: 'subscribe', topic: 'debug-topic', ref: 1 }));
   await receive(frame => frame.type === 'subscribed');
-  ws.send(JSON.stringify({ type: 'resume', sessionId: welcome.sessionId, lastSeenSeqs: {} }));
-  await receive(frame => frame.type === 'resumed');
+  expect(welcome.sessionId).toBeTruthy();
+  const supplied = 'private-resume-id';
+  for (const sessionId of [welcome.sessionId, supplied]) {
+   ws.send(JSON.stringify({ type: 'resume', sessionId, lastSeenSeqs: { 'debug-topic': 1 } }));
+   expect((await receive(frame => frame.event === 'resume-seen')).data).toBe(sessionId);
+   await receive(frame => frame.type === 'resumed');
+  }
   ws.send(JSON.stringify({ type: 'ingress-bind', id: 1, kind: 'unknown-debug', target: 'debug-topic' }));
   ws.send(JSON.stringify({ type: 'actions' }));
   await receive(frame => frame.event === 'done');
   const closed = once(ws, 'close'); ws.close(1000); await closed;
   await vi.waitFor(() => expect(log.mock.calls.some(call => call[0] === '[svelte-adapter-ws/runtime.websocket] close code=%d connections=%d')).toBe(enabled));
   const calls = log.mock.calls.filter(call => typeof call[0] === 'string' && call[0].startsWith('[svelte-adapter-ws/runtime.websocket]'));
+  const allLogs = JSON.stringify(log.mock.calls);
+  for (const raw of [welcome.sessionId, supplied, 'debug:wire', 'unknown-debug', 'debug-topic']) {
+   expect(allLogs).not.toContain(raw);
+  }
   if (!enabled) { expect(calls).toEqual([]); return; }
-  expect(calls).toHaveLength(8);
   const named = prefix => calls.find(call => call[0].startsWith(prefix));
-  expect(named('[svelte-adapter-ws/runtime.websocket] open')).toEqual(['[svelte-adapter-ws/runtime.websocket] open connections=%d session=%s', 1, welcome.sessionId]);
-  expect(named('[svelte-adapter-ws/runtime.websocket] hello')).toEqual(['[svelte-adapter-ws/runtime.websocket] hello caps=%o', ['batch', 'wire.ingress:1', 'debug:wire']]);
-  expect(named('[svelte-adapter-ws/runtime.websocket] resume')).toEqual(['[svelte-adapter-ws/runtime.websocket] resume sessionId=%s', welcome.sessionId]);
-  expect(named('[svelte-adapter-ws/runtime.websocket] ingress-bind')).toEqual(['[svelte-adapter-ws/runtime.websocket] ingress-bind for unregistered kind=%s (kept on JSON fallback)', 'unknown-debug']);
+  const opened = named('[svelte-adapter-ws/runtime.websocket] open');
+  expect(opened).toEqual(['[svelte-adapter-ws/runtime.websocket] open connections=%d sessionRef=%s', 1, expect.stringMatching(/^session:/)]);
+  expect(named('[svelte-adapter-ws/runtime.websocket] hello')).toEqual(['[svelte-adapter-ws/runtime.websocket] hello capabilities=%d', 3]);
+  const resumed = calls.filter(call => call[0].startsWith('[svelte-adapter-ws/runtime.websocket] resume'));
+  expect(resumed.map(call => call[1])).toEqual([opened[2], expect.stringMatching(/^session:/)]);
+  expect(resumed[1][1]).not.toBe(opened[2]);
+  expect(named('[svelte-adapter-ws/runtime.websocket] ingress-bind')).toEqual(['[svelte-adapter-ws/runtime.websocket] ingress-bind for unregistered kindRef=%s (kept on JSON fallback)', expect.stringMatching(/^kind:/)]);
   expect(named('[svelte-adapter-ws/runtime.websocket] close')).toEqual(['[svelte-adapter-ws/runtime.websocket] close code=%d connections=%d', 1000, 0]);
   const publish = named('[svelte-adapter-ws/runtime.websocket] publish ');
   expect(publish).toEqual(['[svelte-adapter-ws/runtime.websocket] publish topicRef=%s eventRef=%s bytes=%d delivered=%s', expect.stringMatching(/^topic:/), expect.stringMatching(/^event:/), expect.any(Number), true]);
   expect(publish[3]).toBeGreaterThan(0);
   expect(named('[svelte-adapter-ws/runtime.websocket] publishWire')).toEqual(['[svelte-adapter-ws/runtime.websocket] publishWire topicRef=%s eventRef=%s payloadBytes=%d', publish[1], expect.stringMatching(/^event:/), 3]);
   expect(named('[svelte-adapter-ws/runtime.websocket] publishBatched')).toEqual(['[svelte-adapter-ws/runtime.websocket] publishBatched events=%d single-topic=%s fanoutTopicRef=%s delivered=%s', 2, true, publish[1], true]);
-  expect(JSON.stringify(calls.filter(call => call[0].startsWith('[svelte-adapter-ws/runtime.websocket] publish')))).not.toContain('debug-topic');
+  const subscribed = log.mock.calls.find(([line]) => String(line).includes('runtime.subscription.accepted'))[0];
+  expect(JSON.parse(subscribed.slice(subscribed.indexOf('{'))).attributes.topicRef).toBe(publish[1]);
  } finally {
   ws?.terminate(); await runtime?.close(); payload.cleanup(); log.mockRestore();
   if (previous === undefined) delete process.env.WS_DEBUG; else process.env.WS_DEBUG = previous;
