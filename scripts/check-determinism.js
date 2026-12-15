@@ -86,20 +86,24 @@ const FUNCTIONS = new Set([
 	'clearImmediate', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame'
 ]);
 
-const NATIVE_MODULE = /^(?:node:)?(?:crypto|timers(?:\/promises)?|perf_hooks)$/;
+const NATIVE_MODULE = /^(?:node:)?(?:crypto|timers(?:\/promises)?|perf_hooks|process)$/;
 const GLOBALS = new Set(['global', 'globalThis', 'window', 'self']);
 
 // Follow statically named namespaces through imports and local declarations.
 // An ordinary parameter or local binding shadows the corresponding global.
 function propertyOwner(owner, key) {
 	if (GLOBALS.has(owner)) return key;
+	if (key === 'webcrypto' && (owner === 'crypto' || owner === 'node:crypto')) return 'crypto';
+	if (key === 'default' && NATIVE_MODULE.test(owner)) return owner;
 	if (key === 'performance' && (owner === 'perf_hooks' || owner === 'node:perf_hooks')) return key;
 }
 
 function namespace(node, scope) {
 	if (node?.type === 'Identifier') return scope.has(node.name) ? scope.get(node.name) : node.name;
 	if (node?.type === 'MemberExpression') return propertyOwner(namespace(node.object, scope), memberName(node));
-	if (node?.type === 'CallExpression' && node.callee.name === 'require') {
+	if (node?.type === 'AwaitExpression') return namespace(node.argument, scope);
+	if (node?.type === 'ImportExpression' && NATIVE_MODULE.test(node.source.value)) return node.source.value;
+	if (node?.type === 'CallExpression' && node.callee.name === 'require' && !scope.has('require')) {
 		const name = node.arguments[0]?.value;
 		if (NATIVE_MODULE.test(name)) return name;
 	}
@@ -136,7 +140,9 @@ export function scanSource(rel, text) {
 		const runtime = source.startsWith('.') && ALLOW_FILES.has(posix.join(posix.dirname(rel), source));
 		for (const { local, imported } of node.specifiers) {
 			if (runtime) imports.set(local.name, undefined);
-			else if (FUNCTIONS.has(imported?.name)) bindings.set(local.name, imported.name);
+			else if ((source === 'process' || source === 'node:process') && MEMBERS.has('process.' + imported?.name)) {
+				bindings.set(local.name, 'process.' + imported.name);
+			} else if (FUNCTIONS.has(imported?.name)) bindings.set(local.name, imported.name);
 			else if (NATIVE_MODULE.test(source)) imports.set(local.name, imported ? propertyOwner(source, imported.name) : source);
 		}
 	}
@@ -150,7 +156,8 @@ export function scanSource(rel, text) {
 	}
 	function member(node, owner, name = owner) {
 		const key = memberName(node);
-		if (MEMBERS.has(owner + '.' + key) ||
+		const target = owner === 'node:process' ? 'process' : owner;
+		if (MEMBERS.has(target + '.' + key) ||
 			(FUNCTIONS.has(key) && (GLOBALS.has(owner) || owner === 'crypto' || NATIVE_MODULE.test(owner)))) {
 			report(node, name + '.' + key);
 		}

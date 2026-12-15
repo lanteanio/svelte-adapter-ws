@@ -96,6 +96,26 @@ it('follows Node and browser globals and performance hook aliases', () => {
 	expect(scanSource('src/example.cjs', cjs).map(f => f.primitive)).toEqual(['perf.now']);
 });
 
+it('checks statically imported process clocks, Web Crypto and deferred timer modules', () => {
+	const source = [
+		'import { hrtime as time, nextTick as tick } from "node:process";',
+		'import proc from "process";',
+		'import { webcrypto as rng } from "node:crypto";',
+		'const timers = await import("node:timers");',
+		'const { webcrypto: web } = await import("crypto");',
+		'time.bigint(); tick(run); proc.hrtime();',
+		'rng.getRandomValues(bytes); web.randomUUID();',
+		'timers.setTimeout(run, 10); (await import("timers/promises")).setImmediate();',
+		'function schedule(time, rng, timers) { time.bigint(); rng.randomUUID(); timers.setTimeout(run); }',
+		'const local = await import("./timers.js"); local.setInterval(run);'
+	].join('\n');
+	expect(scanSource('src/example.js', source).map(f => [f.line, f.primitive])).toEqual([
+		[6, 'process.hrtime'], [6, 'process.nextTick'], [6, 'proc.hrtime'],
+		[7, 'rng.getRandomValues'], [7, 'web.randomUUID'],
+		[8, 'timers.setTimeout'], [8, 'timers/promises.setImmediate']
+	]);
+});
+
 it('allows a renamed injected scheduler while reporting native timers on the same line', () => {
 	const source = `
 		import { setTimer as setTimeout } from './runtime.js';
