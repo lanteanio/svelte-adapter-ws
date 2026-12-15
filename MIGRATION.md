@@ -224,7 +224,8 @@ topic, call the method and ignore the result. Use `true` to count removals.
 If a null registry or snapshot kept a metrics route disabled, check your
 application settings before reading `platform.metrics` or calling
 `platform.metricsSnapshot()`. Either access creates the built-in registry
-when none is configured.
+when none is configured. Use an application prefix such as `app_` for
+custom metrics. The built-in registry reserves [adapter signal names](./docs/metrics.md#signals).
 
 Production `platform.request` deadlines of 500 ms or more round up to a
 250 ms timer tick. Allow up to one extra tick in an outer timeout. Vite

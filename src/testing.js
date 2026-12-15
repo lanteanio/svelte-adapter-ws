@@ -1392,14 +1392,6 @@ export async function createTestServer(input = {}) {
 		activeMetricsT = registry;
 	}
 
-	let finalMirrorT;
-	function detachMetricsT() {
-		detachPluginMetricMirror(activeMetricsT, metricMirrorT);
-		// Freeze shared adapter samples. The app can keep using its own
-		// registry and plugins beyond this test server's lifetime.
-		finalMirrorT = readMetricMirror(metricMirrorT, activeMetricsT);
-	}
-
 	function ensureBuiltInMetricsT() {
 		if (activeMetricsT != null) return activeMetricsT;
 		if (lifecycleT === 'closed') {
@@ -4219,7 +4211,7 @@ export async function createTestServer(input = {}) {
 		 */
 		metricsSnapshot() {
 			const active = ensureBuiltInMetricsT();
-			const samples = finalMirrorT?.slice() ?? readMetricMirror(metricMirrorT, active);
+			const samples = readMetricMirror(metricMirrorT);
 			if (isBuiltInMetricsRegistry(active)) {
 				const custom = readBuiltInCustomSamples(active);
 				for (let i = 0; i < custom.length; i++) samples.push(custom[i]);
@@ -6013,7 +6005,7 @@ export async function createTestServer(input = {}) {
 				});
 			} catch (err) {
 				lifecycleT = 'closed';
-				detachMetricsT();
+				detachPluginMetricMirror(activeMetricsT, metricMirrorT);
 				releaseAdvertisedReplayAuthority(platform);
 				relayEncoding.dispose();
 				try { uWS.us_listen_socket_close(listenSocket); } catch {}
@@ -6141,7 +6133,7 @@ export async function createTestServer(input = {}) {
 						await new Promise((r) => setTimer(r, 5));
 					}
 					wsConnections.clear();
-					detachMetricsT();
+					detachPluginMetricMirror(activeMetricsT, metricMirrorT);
 					releaseAdvertisedReplayAuthority(platform);
 					uWS.us_listen_socket_close(listenSocket);
 					// Accepting stops HERE, not when readiness flipped: the window

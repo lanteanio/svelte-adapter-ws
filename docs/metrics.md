@@ -28,24 +28,25 @@ export function init({ platform }) {
 }
 ```
 
-Use a prefix such as `app_` to avoid [adapter signal names](#signals).
-Writes to the same counter and label set contribute to a single total.
-A conflicting instrument type or histogram bucket layout can leave a
-local sample out of the cluster snapshot. Keep each histogram's
-`_bucket`, `_sum` and `_count` names free to avoid duplicate sample lines.
+The built-in registry reserves [adapter signal names](#signals), including
+plugin counters and the three `metrics_snapshot_*` gauges. Registering
+an application instrument under a reserved name throws. Use a prefix
+such as `app_` and keep each histogram's `_bucket`, `_sum` and `_count`
+names free to avoid duplicate sample lines.
 
-The snapshot calculates `metrics_snapshot_workers_expected`,
-`metrics_snapshot_workers_reporting` and `metrics_snapshot_degraded` from
-the collection result. Application values registered under these names
-can appear in `serialize()` without changing the snapshot.
+The registry stores up to 4096 label sets per instrument. A merged
+snapshot has a separate budget of 4096 series across all instruments.
+Keep label values bounded so the snapshot has room for every series.
 
 ## Use an existing registry
 
-`platform.setMetrics(registry)` can replace the built-in registry until you register
-an application instrument on it. The adapter replays its counters on
-attachment. Registering an application instrument first makes replacement
-throw so its samples cannot silently disappear. With an external registry,
-the cluster snapshot contains only the metrics the adapter records.
+Call `platform.setMetrics(registry)` before registering application
+instruments or passing `platform.metrics` to a Smooth authority. The
+adapter replays its counters on attachment. Replacing the built-in
+registry after an application or plugin has registered instruments throws
+to protect their samples. A supplied registry controls its own names.
+With an external registry, the cluster snapshot contains only the metrics
+the adapter records.
 
 `websocket.metrics` is a **module path**, not a live object - adapter options
 are serialized into the build, so a registry constructed in

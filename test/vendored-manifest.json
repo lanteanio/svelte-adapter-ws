@@ -1319,10 +1319,6 @@
 			{
 				"lead": " * This worker's mirrored values for a collection request. Structured and\n * bounded by the manifest's own cardinality; contains only the adapter's own\n * metrics with their source-declared label vocabularies.\n",
 				"ours": " * This worker's structured samples for a collection request, including\n * application instruments registered on the built-in registry.\n"
-			},
-			{
-				"lead": "const samples = readMetricMirror();",
-				"ours": "const samples = readMetricMirror(undefined, active);"
 			}
 		]
 	},
@@ -1622,8 +1618,8 @@
 				"ours": "import { SIGNALS_BY_NAME } from './observability-manifest.js';\nimport { labelKey } from './utils/metrics.js';\n"
 			},
 			{
-				"lead": "\tconst keyOf = (name, labels) => {\n\t\tconst keys = Object.keys(labels).sort();\n\t\treturn name + LABEL_SEP + keys.map((k) => k + LABEL_SEP + labels[k]).join(LABEL_SEP);\n\t};\n",
-				"ours": "\tconst keyOf = (name, labels) => name + LABEL_SEP + labelKey(labels);\n"
+				"lead": "\tconst keyOf = (name, labels) => {\n\t\tconst keys = Object.keys(labels).sort();\n\t\tlet out = name.length + ':' + name + '|';\n\t\tfor (let i = 0; i < keys.length; i++) {\n\t\t\tconst k = keys[i];\n\t\t\tconst v = String(labels[k]);\n\t\t\tout += k.length + ':' + k + '=' + v.length + ':' + v + ',';\n\t\t}\n\t\treturn out;\n\t};",
+				"ours": "\tconst keyOf = (name, labels) => name.length + ':' + name + '|' + labelKey(labels);"
 			}
 		]
 	},
@@ -1882,7 +1878,7 @@
 				"ours": "import { METRIC_REGISTRATIONS_SAMPLE, labelKey as seriesKey }"
 			},
 			{
-				"lead": "const LABEL_SEP = String.fromCharCode(0);\n\n/**\n * Stable, sorted key for a label set, so the same labels emitted in a\n * different order are one series rather than two. Uses NUL so arbitrary\n * custom label values containing `,` or `=` can never collide.\n *\n * @param {Record<string, string>} labels\n * @returns {string}\n */\nfunction seriesKey(labels) {\n\tconst keys = Object.keys(labels).sort();\n\tif (keys.length === 0) return '';\n\treturn keys.map((k) => k + LABEL_SEP + labels[k]).join(LABEL_SEP);\n}\n\n",
+				"lead": "/**\n * Stable, sorted, length-prefixed key for a label set, so the same labels\n * emitted in a different order are one series rather than two, and arbitrary\n * label values (including commas, equals, and NUL bytes) never collide.\n *\n * @param {Record<string, string>} labels\n * @returns {string}\n */\nfunction seriesKey(labels) {\n\tconst keys = Object.keys(labels).sort();\n\tif (keys.length === 0) return '';\n\tlet out = '';\n\tfor (let i = 0; i < keys.length; i++) {\n\t\tconst k = keys[i];\n\t\tconst v = String(labels[k]);\n\t\tout += k.length + ':' + k + '=' + v.length + ':' + v + ',';\n\t}\n\treturn out;\n}\n\n",
 				"ours": ""
 			}
 		]
@@ -1903,36 +1899,8 @@
 				"ours": "Symbol.for('svelte-adapter-uws.raw-metric-instruments')"
 			},
 			{
-				"lead": "// Separator for the label-set key below. A label VALUE is arbitrary text, so a\n// printable separator can be forged: `{a: 'x,b', c: 'y'}` and\n// `{a: 'x', 'b,c': 'y'}` would key alike and two distinct series would silently\n// merge into one wrong number. NUL cannot occur in a label a caller can supply.\n//\n// Built from a char code rather than embedded literally: a raw NUL byte in the\n// source makes the whole file binary to git, and a file that cannot be diffed\n// cannot be reviewed.\nconst LABEL_SEP = String.fromCharCode(0);\n",
-				"ours": "// Label names are non-empty identifiers. Double NUL in arbitrary values\n// so an unpaired NUL always ends a value, even beside an empty string.\nconst LABEL_SEP = String.fromCharCode(0);\n\n/** @param {unknown} raw */\nfunction labelValue(raw) {\n\tconst value = String(raw);\n\treturn value.includes(LABEL_SEP) ? value.replaceAll(LABEL_SEP, LABEL_SEP + LABEL_SEP) : value;\n}\n"
-			},
-			{
 				"lead": "function labelKey(labels) {\n",
 				"ours": "export function labelKey(labels) {\n"
-			},
-			{
-				"lead": "\t\tout = k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP;\n",
-				"ours": "\t\tout = k0 + LABEL_SEP + labelValue(labels[k0]) + LABEL_SEP;\n"
-			},
-			{
-				"lead": "\t\t\t? k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP + k1 + LABEL_SEP + String(labels[k1]) + LABEL_SEP\n\t\t\t: k1 + LABEL_SEP + String(labels[k1]) + LABEL_SEP + k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP;\n",
-				"ours": "\t\t\t? k0 + LABEL_SEP + labelValue(labels[k0]) + LABEL_SEP + k1 + LABEL_SEP + labelValue(labels[k1]) + LABEL_SEP\n\t\t\t: k1 + LABEL_SEP + labelValue(labels[k1]) + LABEL_SEP + k0 + LABEL_SEP + labelValue(labels[k0]) + LABEL_SEP;\n"
-			},
-			{
-				"lead": "\t\t\tout += k + LABEL_SEP + String(labels[k]) + LABEL_SEP;\n",
-				"ours": "\t\t\tout += k + LABEL_SEP + labelValue(labels[k]) + LABEL_SEP;\n"
-			},
-			{
-				"lead": " * A worker or test server's mirrored values, as a structured-clone-friendly\n * array. App metrics stay in the app's registry.\n *\n * @param {MetricMirror} [scope]\n",
-				"ours": " * The structured samples of a worker or test server. An instrument on\n * the built-in registry shared with the application already holds\n * both sources of writes, while an external registry stays opaque.\n *\n * @param {MetricMirror} [scope]\n * @param {unknown} [registry]\n"
-			},
-			{
-				"lead": "export function readMetricMirror(scope = workerMetricMirror) {",
-				"ours": "export function readMetricMirror(scope = workerMetricMirror, registry) {"
-			},
-			{
-				"lead": "\tfor (const [name, series] of mirror) {\n\t\tfor (const entry of series.values()) {\n\t\t\tif (entry.histogram !== undefined) {\n\t\t\t\tout.push({\n\t\t\t\t\tname,\n\t\t\t\t\tlabels: entry.labels,\n\t\t\t\t\thistogram: {\n\t\t\t\t\t\tbuckets: entry.histogram.buckets.slice(),\n\t\t\t\t\t\tcounts: entry.histogram.counts.slice(),\n\t\t\t\t\t\tcount: entry.histogram.count,\n\t\t\t\t\t\tsum: entry.histogram.sum\n\t\t\t\t\t}\n\t\t\t\t});\n\t\t\t} else {\n\t\t\t\tout.push({ name, labels: entry.labels, value: entry.value });\n\t\t\t}\n\t\t}\n\t}\n",
-				"ours": "\t/** @param {string} name @param {MetricSeriesEntry} entry */\n\tfunction append(name, entry) {\n\t\tif (entry.histogram !== undefined) {\n\t\t\tout.push({\n\t\t\t\tname,\n\t\t\t\tlabels: entry.labels,\n\t\t\t\thistogram: {\n\t\t\t\t\tbuckets: entry.histogram.buckets.slice(),\n\t\t\t\t\tcounts: entry.histogram.counts.slice(),\n\t\t\t\t\tcount: entry.histogram.count,\n\t\t\t\t\tsum: entry.histogram.sum\n\t\t\t\t}\n\t\t\t});\n\t\t} else {\n\t\t\tout.push({ name, labels: entry.labels, value: entry.value });\n\t\t}\n\t}\n\n\tconst state = registry != null ? builtInRegistryStates().get(registry) : undefined;\n\tconst registered = state?.builtIn ? state.userRegistered : undefined;\n\t// Keep adapter series first. The registry already includes these writes\n\t// unless a full family refused a new series.\n\tfor (const [name, series] of mirror) {\n\t\tconst family = registered?.has(name) ? state.families.get(name) : undefined;\n\t\tfor (const [key, entry] of series) {\n\t\t\tconst shared = family?.series.get(key);\n\t\t\t// Adapter gauges are unlabelled. A deliberate removal must\n\t\t\t// remain absent even if other labels subsequently fill the family.\n\t\t\tif (key === '' && family?.unlabelledRemoved) continue;\n\t\t\tappend(name, shared ?? entry);\n\t\t}\n\t}\n\t// Include app-only labels after all mirrored series, once per label set.\n\tif (registered) {\n\t\tfor (const name of registered) {\n\t\t\tconst signal = SIGNALS_BY_NAME.get(name);\n\t\t\tif (!signal || signal.merged) continue;\n\t\t\tconst family = state.families.get(name);\n\t\t\tif (family?.type !== signal.type) continue;\n\t\t\tconst seen = mirror.get(name);\n\t\t\tlet remaining = MAX_REGISTRY_SERIES_PER_FAMILY - (seen?.size ?? 0);\n\t\t\tfor (const [key, entry] of family.series) {\n\t\t\t\tif (remaining <= 0) break;\n\t\t\t\tif (seen?.has(key)) continue;\n\t\t\t\tappend(name, entry);\n\t\t\t\tremaining--;\n\t\t\t}\n\t\t}\n\t}\n"
 			},
 			{
 				"lead": "\tstate.writers.add(write);\n",
@@ -1941,18 +1909,6 @@
 			{
 				"lead": "/** @typedef {{ mirror: MetricFamilies, registryWrapped: boolean, writePluginMetric: PluginMetricWriter | undefined, epoch: number }} MetricMirror */\n",
 				"ours": "/** @typedef {{ mirror: MetricFamilies, registryWrapped: boolean, writePluginMetric: PluginMetricWriter | undefined, pluginWriters?: Set<PluginMetricWriter>, epoch: number }} MetricMirror */\n"
-			},
-			{
-				"lead": "\t\t\t\t\tconst initial = mode === 'set' ? amount : (mode === 'inc' ? amount : -amount);\n",
-				"ours": "\t\t\t\t\tif (key === '') family.unlabelledRemoved = false;\n\t\t\t\t\tconst initial = mode === 'set' ? amount : (mode === 'inc' ? amount : -amount);\n"
-			},
-			{
-				"lead": "\t\t\t\t\tconst key = labelKey(normalizeRegistryLabels(labels));\n",
-				"ours": "\t\t\t\t\tconst key = labelKey(normalizeRegistryLabels(labels));\n\t\t\t\t\tif (key === '') family.unlabelledRemoved = true;\n"
-			},
-			{
-				"lead": "\t\t\tfamilies.set(name, { type: 'gauge', help: String(help ?? ''), labelNames: normLabelNames, series, instrument });\n",
-				"ours": "\t\t\tconst family = { type: 'gauge', help: String(help ?? ''), labelNames: normLabelNames, series, instrument, unlabelledRemoved: false };\n\t\t\tfamilies.set(name, family);\n"
 			},
 			{
 				"lead": "\tworkerMetricMirror.writePluginMetric = undefined;\n",
@@ -2374,7 +2330,7 @@
 			},
 			{
 				"lead": "import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';\nimport { assertStampableSeq, completeSerializedGameEnvelope, envelopeData } from './runtime/utils/epoch.js';\nimport { createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';\nimport { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';\nimport { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, admittedByBatch } from './runtime/utils/egress-account.js';\nimport { readMetricMirror } from './runtime/utils/metrics.js';\nimport { mergeSamples } from './runtime/utils/metrics-merge.js';\n",
-				"ours": "import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';\nimport { assertStampableSeq, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveReceivedSeq, WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';\nimport { drainCoalesced } from './runtime/utils/backpressure.js';\nimport { MAX_COALESCED_KEYS_PER_CONNECTION } from './runtime/utils/caps.js';\nimport { snapshotBatchOptions } from './runtime/utils/publish-options.js';\nimport { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';\nimport { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';\nimport { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';\nimport { readMetricMirror, validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, readBuiltInCustomSamples } from './runtime/utils/metrics.js';\nimport { mergeSamples } from './runtime/utils/metrics-merge.js';\n"
+				"ours": "import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';\nimport { assertStampableSeq, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveReceivedSeq, WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';\nimport { drainCoalesced } from './runtime/utils/backpressure.js';\nimport { MAX_COALESCED_KEYS_PER_CONNECTION } from './runtime/utils/caps.js';\nimport { snapshotBatchOptions } from './runtime/utils/publish-options.js';\nimport { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';\nimport { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';\nimport { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';\nimport { readMetricMirror, createMetricMirror, beginMetricRegistration, detachPluginMetricMirror, validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, readBuiltInCustomSamples } from './runtime/utils/metrics.js';\nimport { mergeSamples } from './runtime/utils/metrics-merge.js';\n"
 			},
 			{
 				"lead": "import { installAttribution } from './runtime/utils/attribution.js';\nimport { snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';\nimport { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';\n",
@@ -2586,7 +2542,7 @@
 			},
 			{
 				"lead": "\t\tget metrics() {\n\t\t\t// The app's own registry, loaded from the adapter's\n\t\t\t// `websocket.metrics` through Vite's resolver - the same module the\n\t\t\t// SSR build bundles, picked by the same `default` / `metrics` /\n\t\t\t// `registry` rule. Null when the option is unset, which is exactly\n\t\t\t// what production answers then.\n\t\t\t//\n\t\t\t// It used to be null unconditionally, on the reasoning that dev has\n\t\t\t// no build step and therefore no registry. The path is a build-time\n\t\t\t// OPTION, not a build-time artifact: dev already resolves the\n\t\t\t// handler the same way, and an app that cannot reach its registry\n\t\t\t// under `vite dev` cannot develop the scrape route that reads it.\n\t\t\treturn devMetricsRegistry;\n\t\t},\n\t\t/**\n\t\t * Mirrors the production `metricsSnapshot()`, including its shape when\n\t\t * there is nothing to report.\n\t\t *\n\t\t * Null when no `websocket.metrics` module is configured - production's\n\t\t * answer for the same case. With one configured, a real single-worker\n\t\t * document, merged from the adapter's mirror exactly as the\n\t\t * `createTestServer` harness does it.\n\t\t *\n\t\t * The snapshot covers the ADAPTER's own metrics and never an app's, on\n\t\t * every surface - the documented law, and one the merge enforces\n\t\t * structurally: `mergeSamples` renders only names the signal manifest\n\t\t * declares and drops every other sample, so no wrapping choice here\n\t\t * could put an app series into this document. The loaded registry is\n\t\t * still deliberately NOT wrapped with `mirrorRegistry`: the wrap exists\n\t\t * to mirror the ADAPTER's own registrations for cluster collection, dev\n\t\t * registers none (its ceilings enforce live and report through events\n\t\t * instead), and wrapping would spend a mirror write per app emit buying\n\t\t * nothing the merge could ever render. So the dev document is the valid\n\t\t * single-worker frame with no adapter series in it. A scrape route can\n\t\t * be developed against that; a null could only be handled around. An\n\t\t * app's own series live on `platform.metrics`, where the documented\n\t\t * route reads them.\n\t\t *\n\t\t * @returns {Promise<string | null>}\n\t\t */\n\t\tmetricsSnapshot() {\n\t\t\tif (devMetricsRegistry == null) return Promise.resolve(null);\n\t\t\treturn Promise.resolve(mergeSamples(\n\t\t\t\t[{ worker: 0, samples: readMetricMirror() }],\n\t\t\t\t{ expected: 1, degraded: false }\n\t\t\t));\n\t\t},\n",
-				"ours": "\t\tget metrics() {\n\t\t\t// The configured/attached registry, or a lazily created built-in\n\t\t\t// registry so `platform.metrics` is never null on any surface.\n\t\t\treturn ensureBuiltInMetricsV();\n\t\t},\n\t\tsetMetrics(registry) {\n\t\t\tvalidateMetricsRegistry(registry);\n\t\t\tif (devMetricsRegistry === registry) return;\n\t\t\tif (devMetricsRegistry != null && devMetricsRegistry !== devBuiltInMetrics) {\n\t\t\t\tthrow new Error('Metrics registry is already configured');\n\t\t\t}\n\t\t\tif (devBuiltInMetrics != null && hasBuiltInUserMetrics(devBuiltInMetrics)) {\n\t\t\t\tthrow new Error(\n\t\t\t\t\t'Cannot replace the built-in metrics registry after metrics were registered on platform.metrics. ' +\n\t\t\t\t\t'Call platform.setMetrics(registry) before registering instruments on platform.metrics, or configure websocket.metrics.'\n\t\t\t\t);\n\t\t\t}\n\t\t\tdevMetricsRegistry = registry;\n\t\t\tdevBuiltInMetrics = null;\n\t\t},\n\t\t/**\n\t\t * Mirrors the production `metricsSnapshot()`, including custom\n\t\t * instruments registered on the built-in registry.\n\t\t *\n\t\t * @returns {Promise<string>}\n\t\t */\n\t\tmetricsSnapshot() {\n\t\t\tconst active = ensureBuiltInMetricsV();\n\t\t\tconst samples = readMetricMirror(undefined, active);\n\t\t\tif (isBuiltInMetricsRegistry(active)) {\n\t\t\t\tconst custom = readBuiltInCustomSamples(active);\n\t\t\t\tfor (let i = 0; i < custom.length; i++) samples.push(custom[i]);\n\t\t\t}\n\t\t\treturn Promise.resolve(mergeSamples(\n\t\t\t\t[{ worker: 0, samples }],\n\t\t\t\t{ expected: 1, degraded: false }\n\t\t\t));\n\t\t},\n"
+				"ours": "\t\tget metrics() {\n\t\t\t// The configured/attached registry, or a lazily created built-in\n\t\t\t// registry so `platform.metrics` is never null on any surface.\n\t\t\treturn ensureBuiltInMetricsV();\n\t\t},\n\t\tsetMetrics(registry) {\n\t\t\tvalidateMetricsRegistry(registry);\n\t\t\tif (devMetricsRegistry === registry) return;\n\t\t\tif (devMetricsRegistry != null && devMetricsRegistry !== devBuiltInMetrics) {\n\t\t\t\tthrow new Error('Metrics registry is already configured');\n\t\t\t}\n\t\t\tif (devBuiltInMetrics != null && hasBuiltInUserMetrics(devBuiltInMetrics)) {\n\t\t\t\tthrow new Error(\n\t\t\t\t\t'Cannot replace the built-in metrics registry after metrics were registered on platform.metrics. ' +\n\t\t\t\t\t'Call platform.setMetrics(registry) before registering instruments on platform.metrics, or configure websocket.metrics.'\n\t\t\t\t);\n\t\t\t}\n\t\t\tbindDevMetrics(registry);\n\t\t\tdevBuiltInMetrics = null;\n\t\t},\n\t\t/**\n\t\t * Mirrors the production `metricsSnapshot()`, including custom\n\t\t * instruments registered on the built-in registry.\n\t\t *\n\t\t * @returns {Promise<string>}\n\t\t */\n\t\tmetricsSnapshot() {\n\t\t\tconst active = ensureBuiltInMetricsV();\n\t\t\tconst samples = readMetricMirror(devMetricMirror);\n\t\t\tif (isBuiltInMetricsRegistry(active)) {\n\t\t\t\tconst custom = readBuiltInCustomSamples(active);\n\t\t\t\tfor (let i = 0; i < custom.length; i++) samples.push(custom[i]);\n\t\t\t}\n\t\t\treturn Promise.resolve(mergeSamples(\n\t\t\t\t[{ worker: 0, samples }],\n\t\t\t\t{ expected: 1, degraded: false }\n\t\t\t));\n\t\t},\n"
 			},
 			{
 				"lead": "\t\t\tif (!(subs instanceof Set)) return 'INVALID_TOPIC';\n\t\t\tif (subs.has(topic) && !membershipUnconfirmed(ud, topic)) return null;\n",
@@ -2753,8 +2709,8 @@
 				"ours": "\t\t\t\t\t// source location a developer needs to follow the action.\n\t\t\t\t\tconsole.error('[adapter-ws] handler load error detail:', err);\n\t\t\t\t}\n"
 			},
 			{
-				"lead": "\t\t\t// own close pipeline.\n\t\t\tserver.httpServer?.once('close', () => { fireShutdownOnceV(); });\n\n",
-				"ours": "\t\t\t// own close pipeline.\n\t\t\tserver.httpServer?.once('close', () => {\n\t\t\t\treleaseAdvertisedReplayAuthority(platform);\n\t\t\t\trequestServer.off?.('request', countRequest);\n\t\t\t\tvoid handlerReady.catch(() => {}).then(fireShutdownOnceV);\n\t\t\t});\n\n"
+				"lead": "\t\t\t// Fire the user's `shutdown` hook when the vite dev server closes\n\t\t\t// (Ctrl-C, restart, programmatic close). Awaited inside vite's\n\t\t\t// own close pipeline.\n\t\t\tserver.httpServer?.once('close', () => { fireShutdownOnceV(); });\n\n",
+				"ours": "\t\t\t// Stop collecting at HTTP close, even if shutdown is still pending.\n\t\t\tserver.httpServer?.once('close', () => {\n\t\t\t\treleaseAdvertisedReplayAuthority(platform);\n\t\t\t\trequestServer.off?.('request', countRequest);\n\t\t\t\tmetricsClosed = true;\n\t\t\t\tif (devMetricMirror) detachPluginMetricMirror(devMetricsRegistry, devMetricMirror);\n\t\t\t\tvoid handlerReady.catch(() => {}).then(fireShutdownOnceV);\n\t\t\t});\n\n"
 			},
 			{
 				"lead": "\t\t\t\t// (`https://pinned.examplehttp//host`).\n\t\t\t\t// A refusal before the body is read closes a connection that still\n\t\t\t\t// has one coming, as production's does, so node does not read and\n\t\t\t\t// discard that body to reach a next request. Over HTTP/2 the\n\t\t\t\t// answer ends the stream.\n\t\t\t\tconst closeBehindRefusal = () => {\n\t\t\t\t\tif (req.httpVersionMajor < 2 && declaresBody(/** @type {Record<string, string>} */ (req.headers))) res.setHeader('connection', 'close');\n\t\t\t\t};\n\t\t\t\tconst authTarget = req.originalUrl || req.url || '';\n\t\t\t\tif (invalidRequestTarget(authTarget, undefined) || authTarget[0] !== '/') {\n\t\t\t\t\tres.statusCode = 400;\n\t\t\t\t\tres.setHeader('content-type', 'text/plain');\n\t\t\t\t\tcloseBehindRefusal();\n\t\t\t\t\tres.end('Bad Request');\n\t\t\t\t\treturn;\n",
@@ -3383,7 +3339,7 @@
 			},
 			{
 				"lead": "\t/**\n\t * The registry the adapter's `websocket.metrics` module exports, loaded in\n\t * dev through the same resolver the SSR build uses so the object an app\n\t * reaches in `vite dev` is the object its build will bundle. Null when the\n\t * option is unset, which is production's answer too.\n\t * @type {any}\n\t */\n\tlet devMetricsRegistry = null;\n",
-				"ours": "\t/** @type {any} */\n\tlet devMetricsRegistry = null;\n\t/** @type {any} */\n\tlet devBuiltInMetrics = null;\n\tfunction ensureBuiltInMetricsV() {\n\t\tif (devMetricsRegistry != null) return devMetricsRegistry;\n\t\tdevMetricsRegistry = createMetricRegistry({ builtIn: true });\n\t\tdevBuiltInMetrics = devMetricsRegistry;\n\t\treturn devMetricsRegistry;\n\t}\n"
+				"ours": "\t/** @type {any} */\n\tlet devMetricsRegistry = null;\n\t/** @type {any} */\n\tlet devBuiltInMetrics = null;\n\t/** @type {ReturnType<typeof createMetricMirror> | undefined} */\n\tlet devMetricMirror;\n\tlet metricsClosed = false;\n\n\t/** @param {any} registry */\n\tfunction bindDevMetrics(registry) {\n\t\tdevMetricMirror ??= createMetricMirror();\n\t\tif (!metricsClosed) beginMetricRegistration(registry, devMetricMirror).commit();\n\t\tdevMetricsRegistry = registry;\n\t}\n\n\tfunction ensureBuiltInMetricsV() {\n\t\tif (devMetricsRegistry != null) return devMetricsRegistry;\n\t\tdevBuiltInMetrics = createMetricRegistry({ builtIn: true });\n\t\tbindDevMetrics(devBuiltInMetrics);\n\t\treturn devBuiltInMetrics;\n\t}\n"
 			},
 			{
 				"lead": "\t\t\t\tif (req.method !== 'GET' || !url.startsWith(wsPath) || new URL(url, 'http://localhost').pathname !== wsPath ||\n\t\t\t\t\t!isWebSocketUpgradeAttempt(readRawHandshake(req.rawHeaders))) {\n",
@@ -3468,6 +3424,10 @@
 			{
 				"lead": "\t\t\t\t}));\n\t\t\t\t// The raw error carries the stack, Vite frame, and source\n\t\t\t\t// location the structured record deliberately bounds away.\n\t\t\t\tconsole.error(`[adapter-ws] handler ${phase} error detail:`, err);",
 				"ours": "\t\t\t\t}));"
+			},
+			{
+				"lead": "} else {\n\t\t\t\t\t\t\tdevMetricsRegistry = picked;",
+				"ours": "} else if (picked != null) {\n\t\t\t\t\t\t\tbindDevMetrics(picked);"
 			}
 		]
 	},

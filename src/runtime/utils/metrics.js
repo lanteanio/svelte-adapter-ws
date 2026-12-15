@@ -210,6 +210,9 @@ export function createMetricRegistry(options) {
 		if (typeof name !== 'string' || name.length === 0 || name.length > 128 || !METRIC_NAME_RE.test(name)) {
 			throw new TypeError(`Invalid metric name: ${String(name)}`);
 		}
+		if (state.builtIn && !state.inAdapterBind && SIGNALS_BY_NAME.has(name)) {
+			throw new Error(`Metric "${name}" is reserved by svelte-adapter-ws on the built-in registry`);
+		}
 	}
 
 	/** @param {unknown} labelNames */
@@ -309,7 +312,6 @@ export function createMetricRegistry(options) {
 					else if (mode === 'inc') entry.value += amount;
 					else entry.value -= amount;
 				} else if (series.size < MAX_REGISTRY_SERIES_PER_FAMILY) {
-					if (key === '') family.unlabelledRemoved = false;
 					const initial = mode === 'set' ? amount : (mode === 'inc' ? amount : -amount);
 					series.set(key, { labels, value: initial });
 				}
@@ -320,12 +322,10 @@ export function createMetricRegistry(options) {
 				dec(labelsOrValue, value) { update(labelsOrValue, value, 'dec'); },
 				remove(labels) {
 					const key = labelKey(normalizeRegistryLabels(labels));
-					if (key === '') family.unlabelledRemoved = true;
 					series.delete(key);
 				}
 			};
-			const family = { type: 'gauge', help: String(help ?? ''), labelNames: normLabelNames, series, instrument, unlabelledRemoved: false };
-			families.set(name, family);
+			families.set(name, { type: 'gauge', help: String(help ?? ''), labelNames: normLabelNames, series, instrument });
 			noteRegistration(name);
 			return instrument;
 		},
@@ -598,15 +598,10 @@ export function replayBuiltInAdapterMetrics(builtIn, mirroredTarget, targetRegis
 	}
 }
 
-// Label names are non-empty identifiers. Double NUL in arbitrary values
-// so an unpaired NUL always ends a value, even beside an empty string.
-const LABEL_SEP = String.fromCharCode(0);
-
-/** @param {unknown} raw */
-function labelValue(raw) {
-	const value = String(raw);
-	return value.includes(LABEL_SEP) ? value.replaceAll(LABEL_SEP, LABEL_SEP + LABEL_SEP) : value;
-}
+// Length-prefixed encoding for label-set keys (`<klen>:<k>=<vlen>:<v>,`).
+// Label values are arbitrary strings (including commas, equals, and NUL bytes),
+// so any bare delimiter can collide across distinct label pairs. Length-prefixing
+// every key and value is unambiguous for all strings with zero escaping overhead.
 
 /** @type {WeakMap<object, string>} */
 const frozenLabelKeys = /* @__PURE__ */ new WeakMap();
@@ -669,19 +664,27 @@ export function labelKey(labels) {
 		out = '';
 	} else if (len === 1) {
 		const k0 = keys[0];
-		out = k0 + LABEL_SEP + labelValue(labels[k0]) + LABEL_SEP;
+		const v0 = String(labels[k0]);
+		out = k0.length + ':' + k0 + '=' + v0.length + ':' + v0 + ',';
 	} else if (len === 2) {
 		const k0 = keys[0];
 		const k1 = keys[1];
-		out = k0 < k1
-			? k0 + LABEL_SEP + labelValue(labels[k0]) + LABEL_SEP + k1 + LABEL_SEP + labelValue(labels[k1]) + LABEL_SEP
-			: k1 + LABEL_SEP + labelValue(labels[k1]) + LABEL_SEP + k0 + LABEL_SEP + labelValue(labels[k0]) + LABEL_SEP;
+		if (k0 < k1) {
+			const v0 = String(labels[k0]);
+			const v1 = String(labels[k1]);
+			out = k0.length + ':' + k0 + '=' + v0.length + ':' + v0 + ',' + k1.length + ':' + k1 + '=' + v1.length + ':' + v1 + ',';
+		} else {
+			const v1 = String(labels[k1]);
+			const v0 = String(labels[k0]);
+			out = k1.length + ':' + k1 + '=' + v1.length + ':' + v1 + ',' + k0.length + ':' + k0 + '=' + v0.length + ':' + v0 + ',';
+		}
 	} else {
 		keys.sort();
 		out = '';
 		for (let i = 0; i < len; i++) {
 			const k = keys[i];
-			out += k + LABEL_SEP + labelValue(labels[k]) + LABEL_SEP;
+			const v = String(labels[k]);
+			out += k.length + ':' + k + '=' + v.length + ':' + v + ',';
 		}
 	}
 	if (frozen && isImmutableLabelObject(labels)) {
@@ -761,18 +764,16 @@ function observeHistogram(histogram, value) {
 }
 
 /**
- * The structured samples of a worker or test server. An instrument on
- * the built-in registry shared with the application already holds
- * both sources of writes, while an external registry stays opaque.
+ * A worker or test server's mirrored values, as a structured-clone-friendly
+ * array. App metrics stay in the app's registry.
  *
  * @param {MetricMirror} [scope]
- * @param {unknown} [registry]
  * @returns {Array<
  *   { name: string, labels: Record<string, string>, value: number } |
  *   { name: typeof METRIC_REGISTRATIONS_SAMPLE, families: string[] }
  * >}
  */
-export function readMetricMirror(scope = workerMetricMirror, registry) {
+export function readMetricMirror(scope = workerMetricMirror) {
 	const { mirror, registryWrapped } = scope;
 	const out = [];
 	if (registryWrapped) {
@@ -781,52 +782,21 @@ export function readMetricMirror(scope = workerMetricMirror, registry) {
 			families: [...mirror.keys()].filter((name) => SIGNALS_BY_NAME.has(name)).sort()
 		});
 	}
-	/** @param {string} name @param {MetricSeriesEntry} entry */
-	function append(name, entry) {
-		if (entry.histogram !== undefined) {
-			out.push({
-				name,
-				labels: entry.labels,
-				histogram: {
-					buckets: entry.histogram.buckets.slice(),
-					counts: entry.histogram.counts.slice(),
-					count: entry.histogram.count,
-					sum: entry.histogram.sum
-				}
-			});
-		} else {
-			out.push({ name, labels: entry.labels, value: entry.value });
-		}
-	}
-
-	const state = registry != null ? builtInRegistryStates().get(registry) : undefined;
-	const registered = state?.builtIn ? state.userRegistered : undefined;
-	// Keep adapter series first. The registry already includes these writes
-	// unless a full family refused a new series.
 	for (const [name, series] of mirror) {
-		const family = registered?.has(name) ? state.families.get(name) : undefined;
-		for (const [key, entry] of series) {
-			const shared = family?.series.get(key);
-			// Adapter gauges are unlabelled. A deliberate removal must
-			// remain absent even if other labels subsequently fill the family.
-			if (key === '' && family?.unlabelledRemoved) continue;
-			append(name, shared ?? entry);
-		}
-	}
-	// Include app-only labels after all mirrored series, once per label set.
-	if (registered) {
-		for (const name of registered) {
-			const signal = SIGNALS_BY_NAME.get(name);
-			if (!signal || signal.merged) continue;
-			const family = state.families.get(name);
-			if (family?.type !== signal.type) continue;
-			const seen = mirror.get(name);
-			let remaining = MAX_REGISTRY_SERIES_PER_FAMILY - (seen?.size ?? 0);
-			for (const [key, entry] of family.series) {
-				if (remaining <= 0) break;
-				if (seen?.has(key)) continue;
-				append(name, entry);
-				remaining--;
+		for (const entry of series.values()) {
+			if (entry.histogram !== undefined) {
+				out.push({
+					name,
+					labels: entry.labels,
+					histogram: {
+						buckets: entry.histogram.buckets.slice(),
+						counts: entry.histogram.counts.slice(),
+						count: entry.histogram.count,
+						sum: entry.histogram.sum
+					}
+				});
+			} else {
+				out.push({ name, labels: entry.labels, value: entry.value });
 			}
 		}
 	}
@@ -868,7 +838,16 @@ export function pluginMetricRegistry(registry) {
 	return state.registry ??= {
 		counter(name, help, labelNames) {
 			if (state.counters.has(name)) return state.counters.get(name);
-			const instrument = containMetricInstrument(registry.counter(name, help, labelNames));
+			const isManifestSignal = SIGNALS_BY_NAME.has(name);
+			const instrument = containMetricInstrument(
+				isManifestSignal
+					? withAdapterMetricsRegistration(registry, () => registry.counter(name, help, labelNames))
+					: registry.counter(name, help, labelNames)
+			);
+			if (isManifestSignal) {
+				const builtInState = builtInRegistryStates().get(registry);
+				if (builtInState !== undefined) builtInState.userRegistered.add(name);
+			}
 			const counter = {
 				inc(labels, value) {
 					emitPluginMetric(state, name, labels, typeof value === 'number' ? value : 1);

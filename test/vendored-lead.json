@@ -284,7 +284,7 @@
 		"src/plugins/crdt/replica.d.ts": "40207d96",
 		"test/crdt-replica.test.js": "ead3b9d0",
 		"test/crdt-replica-pending-fuzz.test.js": "e9ab518b",
-		"src/runtime/utils/metrics.js": "c932568e",
+		"src/runtime/utils/metrics.js": "d0aa6507",
 		"src/observability.generated.d.ts": "c932568e",
 		"test/replay-subscribe-race-real.test.js": "417af1abb1f4",
 		"src/runtime/utils/delivery-authorization.js": "b08679b2",
@@ -609,7 +609,7 @@
 		"test/smooth-ack-state.test.js": "396091fe",
 		"test/smooth-wire-batch.test.js": "396091fe",
 		"src/dev-dashboard.js": "3b9757b7",
-		"src/runtime/metrics-collector.js": "868fa840",
+		"src/runtime/metrics-collector.js": "d0aa6507",
 		"src/plugins/smooth/interpolate.js": "a13ec6ee",
 		"src/runtime/utils/upgrade-admission.js": "545501d0",
 		"test/client-lifecycle-cluster-metrics.test.js": "868fa840",
@@ -630,8 +630,8 @@
 		"test/waiting-room-template.test.js": "e9ab518b",
 		"src/runtime/utils/open-subscribe-notice.js": "c932568e",
 		"test/open-subscribe-notice-real.test.js": "c932568e",
-		"src/runtime/utils/metrics-merge.js": "c932568e",
-		"test/builtin-metrics-registry.test.js": "c932568e"
+		"src/runtime/utils/metrics-merge.js": "d0aa6507",
+		"test/builtin-metrics-registry.test.js": "d0aa6507"
 	},
 	"fileSections": {
 		"src/vite.js": {

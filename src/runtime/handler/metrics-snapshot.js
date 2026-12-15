@@ -54,7 +54,7 @@ const DEFAULT_TIMEOUT_MS = 2000;
 export function collectLocalMetrics() {
 	try {
 		const active = (counters.activeMetricsRegistry ?? metricsRegistry) ?? counters.ensureBuiltInMetrics?.() ?? null;
-		const samples = readMetricMirror(undefined, active);
+		const samples = readMetricMirror();
 		if (active != null && isBuiltInMetricsRegistry(active)) {
 			const custom = readBuiltInCustomSamples(active);
 			for (let i = 0; i < custom.length; i++) samples.push(custom[i]);

@@ -48,7 +48,7 @@ import { batchEnvelopeFor, prepareReceivedBatch } from './runtime/handler/batch-
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
-import { readMetricMirror, validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, readBuiltInCustomSamples } from './runtime/utils/metrics.js';
+import { readMetricMirror, createMetricMirror, beginMetricRegistration, detachPluginMetricMirror, validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, readBuiltInCustomSamples } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { createAttributionFailureReporter, installAttribution } from './runtime/utils/attribution.js';
@@ -1824,7 +1824,7 @@ export default function uws(options = {}) {
 					'Call platform.setMetrics(registry) before registering instruments on platform.metrics, or configure websocket.metrics.'
 				);
 			}
-			devMetricsRegistry = registry;
+			bindDevMetrics(registry);
 			devBuiltInMetrics = null;
 		},
 		/**
@@ -1835,7 +1835,7 @@ export default function uws(options = {}) {
 		 */
 		metricsSnapshot() {
 			const active = ensureBuiltInMetricsV();
-			const samples = readMetricMirror(undefined, active);
+			const samples = readMetricMirror(devMetricMirror);
 			if (isBuiltInMetricsRegistry(active)) {
 				const custom = readBuiltInCustomSamples(active);
 				for (let i = 0; i < custom.length; i++) samples.push(custom[i]);
@@ -2215,11 +2215,22 @@ export default function uws(options = {}) {
 	let devMetricsRegistry = null;
 	/** @type {any} */
 	let devBuiltInMetrics = null;
+	/** @type {ReturnType<typeof createMetricMirror> | undefined} */
+	let devMetricMirror;
+	let metricsClosed = false;
+
+	/** @param {any} registry */
+	function bindDevMetrics(registry) {
+		devMetricMirror ??= createMetricMirror();
+		if (!metricsClosed) beginMetricRegistration(registry, devMetricMirror).commit();
+		devMetricsRegistry = registry;
+	}
+
 	function ensureBuiltInMetricsV() {
 		if (devMetricsRegistry != null) return devMetricsRegistry;
-		devMetricsRegistry = createMetricRegistry({ builtIn: true });
-		devBuiltInMetrics = devMetricsRegistry;
-		return devMetricsRegistry;
+		devBuiltInMetrics = createMetricRegistry({ builtIn: true });
+		bindDevMetrics(devBuiltInMetrics);
+		return devBuiltInMetrics;
 	}
 
 	/** True when a handler file was found but failed to load - reject upgrades */
@@ -2999,8 +3010,8 @@ export default function uws(options = {}) {
 								ADAPTER_ERROR_IDS.METRICS_MODULE_SHAPE,
 								` got ${typeof picked} from ${JSON.stringify(adapterOption.metrics)}`
 							));
-						} else {
-							devMetricsRegistry = picked;
+						} else if (picked != null) {
+							bindDevMetrics(picked);
 						}
 					} catch (err) {
 						console.error('[adapter-ws] metrics module load failed:', safeErrorCode(err));
@@ -3032,12 +3043,12 @@ export default function uws(options = {}) {
 				if (!handlerFailed) await fireInitOnceV();
 			});
 
-			// Fire the user's `shutdown` hook when the vite dev server closes
-			// (Ctrl-C, restart, programmatic close). Awaited inside vite's
-			// own close pipeline.
+			// Stop collecting at HTTP close, even if shutdown is still pending.
 			server.httpServer?.once('close', () => {
 				releaseAdvertisedReplayAuthority(platform);
 				requestServer.off?.('request', countRequest);
+				metricsClosed = true;
+				if (devMetricMirror) detachPluginMetricMirror(devMetricsRegistry, devMetricMirror);
 				void handlerReady.catch(() => {}).then(fireShutdownOnceV);
 			});
 

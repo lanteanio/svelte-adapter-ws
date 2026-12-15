@@ -49,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `platform.metrics` and `platform.metricsSnapshot()` now create a
   [built-in registry](docs/metrics.md) on first use. Register custom metrics
   without configuration or attach your own registry before registering
-  application instruments. A snapshot always returns Prometheus text.
+  application instruments. The built-in registry reserves adapter signal
+  names. A snapshot always returns Prometheus text.
 - [Admission metrics](docs/metrics.md) report live upgrades, limits and
   saturation. `upgrade_admission_recoveries_total` counts one recovery
   when a handshake slot opens after one or more refusals.

@@ -21,11 +21,16 @@ describe('scraping built-in metrics', () => {
 			replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ allowedOrigins: '*' }) },
 			wsHandlerSource: `export function init({ platform }) {
 				platform.metrics.counter('app_boot_total', 'Completed starts').inc();
-				platform.metrics.counter('http_requests_total').inc({ method: 'get', outcome: 'client_error' }, 5);
+				platform.metrics.counter('app_requests_total').inc({ method: 'get', outcome: 'client_error' }, 5);
 			}`,
 			serverSource: `export class Server {
 				async init() {}
 				async respond(request, { platform }) {
+					if (new URL(request.url).pathname === '/reserved') {
+						try { platform.metrics.counter('http_requests_total'); }
+						catch (error) { return new Response(error.message); }
+						return new Response('accepted');
+					}
 					if (new URL(request.url).pathname !== '/metrics') return new Response(null, { status: 404 });
 					return new Response(await platform.metricsSnapshot(), {
 						headers: { 'content-type': 'text/plain; version=0.0.4' }
@@ -36,14 +41,20 @@ describe('scraping built-in metrics', () => {
 		let runtime;
 		try {
 			runtime = await bootRuntime(payload);
+			// A source plugin writes to a registry from the built runtime.
+			evictCommand(runtime.handler.platform.metrics);
+			const refusal = await fetch(runtime.origin + '/reserved');
+			expect(await refusal.text()).toContain('http_requests_total" is reserved by svelte-adapter-ws');
 			expect((await fetch(runtime.origin + '/missing')).status).toBe(404);
 			const response = await fetch(runtime.origin + '/metrics');
 			expect(response.status).toBe(200);
 			expect(response.headers.get('content-type')).toContain('text/plain');
 			const body = await response.text();
 			expect(body).toContain('app_boot_total 1\n');
+			expect(body).toContain('smooth_commands_evicted_total{queue="client"} 1\n');
+			expect(body).toContain('app_requests_total{method="get",outcome="client_error"} 5\n');
 			expect(body.split('\n').filter(line => line.startsWith('http_requests_total{method="get",outcome="client_error"}'))).toEqual([
-				'http_requests_total{method="get",outcome="client_error"} 6'
+				'http_requests_total{method="get",outcome="client_error"} 1'
 			]);
 		} finally {
 			await runtime?.close();
@@ -56,7 +67,8 @@ describe('scraping built-in metrics', () => {
 		const dev = await bootViteDev({
 			handler: { init(ctx) {
 				platform = ctx.platform;
-				platform.metrics.counter('http_requests_total').inc({ method: 'get', outcome: 'ok' }, 3);
+				platform.metrics.counter('app_requests_total').inc({ method: 'get', outcome: 'ok' }, 3);
+				evictCommand(platform.metrics);
 				platform.metrics.counter('app_boot_total', 'Completed starts').inc();
 			} },
 			app: async (_req, res) => res.end(await platform.metricsSnapshot())
@@ -66,61 +78,108 @@ describe('scraping built-in metrics', () => {
 			const response = await fetch('http://127.0.0.1:' + dev.port + '/metrics');
 			const text = await response.text();
 			expect(text).toContain('app_boot_total 1\n');
-			expect(text).toContain('http_requests_total{method="get",outcome="ok"} 3\n');
+			expect(text).toContain('app_requests_total{method="get",outcome="ok"} 3\n');
+			const sample = 'smooth_commands_evicted_total{queue="client"} 1\n';
+			expect(platform.metrics.serialize()).toContain(sample);
+			expect(text).toContain(sample);
+			expect(() => platform.metrics.counter('http_requests_total')).toThrow(/reserved/);
 		} finally {
 			await dev.close();
 		}
 	});
 
-	it('retains compatible application counters and gauges under adapter names', async () => {
+	it('stops collecting from replaced and closed Vite registries', async () => {
+		const external = createMetricRegistry();
+		const closing = Promise.withResolvers();
+		const release = Promise.withResolvers();
+		let platform;
+		const dev = await bootViteDev({
+			handler: {
+				init(ctx) {
+					const stale = ctx.platform.metrics;
+					ctx.platform.setMetrics(external);
+					evictCommand(stale);
+					platform = ctx.platform;
+				},
+				shutdown() {
+					closing.resolve();
+					return release.promise;
+				}
+			}
+		});
+		const sample = 'smooth_commands_evicted_total{queue="client"}';
+		let stopped;
+		try {
+			await expect.poll(() => platform).toBeDefined();
+			expect(await platform.metricsSnapshot()).not.toContain(sample);
+			const authority = evictCommand(external);
+			expect(await platform.metricsSnapshot()).toContain(sample + ' 1\n');
+			stopped = dev.close();
+			await closing.promise;
+			authority.enqueue('p', [{ id: 3, cmd: 3 }]);
+			expect(external.serialize()).toContain(sample + ' 2\n');
+			expect(await platform.metricsSnapshot()).toContain(sample + ' 1\n');
+		} finally {
+			release.resolve();
+			await (stopped ?? dev.close());
+		}
+	});
+
+	it('keeps application samples separate and respects removal at capacity', async () => {
 		const server = await createTestServer({});
 		try {
 			const registry = server.platform.metrics;
-			const counter = registry.counter('http_requests_total', 'App requests', ['method', 'status']);
+			expect(() => registry.gauge('metrics_snapshot_workers_reporting')).toThrow(/reserved/);
+			const counter = registry.counter('app_requests_total', 'App requests', ['method', 'status']);
 			counter.inc({ method: 'GET', status: '200' }, 5);
-			const line = 'http_requests_total{method="GET",status="200"} 5\n';
+			const line = 'app_requests_total{method="GET",status="200"} 5\n';
 			expect(registry.serialize()).toContain(line);
 			expect(await server.platform.metricsSnapshot()).toContain(line);
-			const gauge = registry.gauge('upgrade_deferred_depth');
+			const gauge = registry.gauge('app_waiting');
 			gauge.set(8);
-			expect(await server.platform.metricsSnapshot()).toContain('upgrade_deferred_depth 8\n');
+			expect(await server.platform.metricsSnapshot()).toContain('app_waiting 8\n');
 			gauge.remove();
 			for (let i = 0; i < 4096; i++) gauge.set({ worker: String(i) }, 1);
 			gauge.set(9); // Refused at capacity, so the removed sample stays absent.
-			expect((await server.platform.metricsSnapshot()).includes('\nupgrade_deferred_depth ')).toBe(false);
+			expect(registry.serialize()).not.toContain('\napp_waiting ');
 			gauge.remove({ worker: '0' });
 			gauge.set(9);
-			expect(await server.platform.metricsSnapshot()).toContain('upgrade_deferred_depth 9\n');
+			expect(registry.serialize()).toContain('app_waiting 9\n');
+
+			// A snapshot shares its series budget across all families.
+			for (let i = 1; i < 32; i++) gauge.remove({ worker: String(i) });
+			expect(await server.platform.metricsSnapshot()).toContain('app_waiting 9\n');
 		} finally {
 			await server.close();
 		}
 	});
 
-	it('includes application and plugin writes on the same series once across repeated snapshots', async () => {
+	it('reserves plugin counters and counts each eviction once across repeated snapshots', async () => {
 		const server = await createTestServer({});
 		try {
 			const registry = server.platform.metrics;
 			const authority = evictCommand(registry);
 			authority.enqueue('p', [{ id: 3, cmd: 3 }]);
-			const counter = registry.counter('smooth_commands_evicted_total');
-			counter.inc({ queue: 'client' }, 5);
+			expect(() => registry.counter('smooth_commands_evicted_total')).toThrow(/reserved/);
 			for (const text of [registry.serialize(), await server.platform.metricsSnapshot(), await server.platform.metricsSnapshot()]) {
 				expect(text.split('\n').filter(line => line.startsWith('smooth_commands_evicted_total{'))).toEqual([
-					'smooth_commands_evicted_total{queue="client"} 7'
+					'smooth_commands_evicted_total{queue="client"} 2'
 				]);
 			}
 
-			// A full family must still leave room in the snapshot for a new
-			// adapter series, even if the registry could not store that series.
+			const counter = registry.counter('app_evictions_total');
 			for (let i = 0; i <= 4096; i++) counter.inc({ queue: 'app' + i });
 			authority.inject('p', 1);
 			authority.inject('p', 2);
 			const snapshot = await server.platform.metricsSnapshot();
 			expect(snapshot).toContain('smooth_commands_evicted_total{queue="server"} 1\n');
-			expect(snapshot).toContain('smooth_commands_evicted_total{queue="client"} 7\n');
-			expect(snapshot).toContain('smooth_commands_evicted_total{queue="app0"} 1\n');
+			expect(snapshot).toContain('smooth_commands_evicted_total{queue="client"} 2\n');
+			expect(snapshot).toContain('app_evictions_total{queue="app0"} 1\n');
 			expect(snapshot).not.toContain('queue="app4096"');
-			expect(snapshot.split('\n').filter(line => line.startsWith('smooth_commands_evicted_total{')).length).toBeLessThanOrEqual(4096);
+			expect(registry.serialize().split('\n').filter(line => line.startsWith('app_evictions_total{'))).toHaveLength(4096);
+			expect(snapshot).not.toContain('queue="app4095"');
+			counter.inc({ queue: 'app0' }, 4);
+			expect(await server.platform.metricsSnapshot()).toContain('app_evictions_total{queue="app0"} 5\n');
 		} finally {
 			await server.close();
 		}
@@ -147,13 +206,12 @@ describe('scraping built-in metrics', () => {
 		let authority;
 		try {
 			authority = evictCommand(registry);
-			registry.counter('smooth_commands_evicted_total').inc({ queue: 'client' }, 5);
 		} finally {
 			await server.close();
 		}
 		authority.enqueue('p', [{ id: 3, cmd: 3 }, { id: 4, cmd: 4 }]);
-		expect(registry.serialize()).toContain('smooth_commands_evicted_total{queue="client"} 8\n');
-		expect(await server.platform.metricsSnapshot()).toContain('smooth_commands_evicted_total{queue="client"} 6\n');
+		expect(registry.serialize()).toContain('smooth_commands_evicted_total{queue="client"} 3\n');
+		expect(await server.platform.metricsSnapshot()).toContain('smooth_commands_evicted_total{queue="client"} 1\n');
 	});
 
 	it('keeps label sets distinct when values contain the key separator', async () => {

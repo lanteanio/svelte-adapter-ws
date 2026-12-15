@@ -152,11 +152,10 @@ export function createMetricsCollections() {
 		return out;
 	};
 
-	const LABEL_SEP = String.fromCharCode(0);
 	const MAX_RETIRED_SERIES = 4096;
 
 	/** @param {string} name @param {Record<string, string>} labels */
-	const keyOf = (name, labels) => name + LABEL_SEP + labelKey(labels);
+	const keyOf = (name, labels) => name.length + ':' + name + '|' + labelKey(labels);
 
 	return {
 		/**
