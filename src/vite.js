@@ -112,12 +112,12 @@ function warnUnknownPluginOptions(options) {
 	const slot = 'svelte-adapter-ws.vite.unknownOptions';
 	const id = createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex');
 	const active = getEnvironmentData(slot) ?? new Map();
-	// After a bundle closes only its spawned workers inherit the warning.
+	// Once a shared configuration resolves, only its workers inherit the warning.
 	// The next builder on this thread can start even if buildApp failed.
-	if (active.has(id) && active.get(id).closedBy !== threadId) return null;
+	if (active.has(id) && active.get(id).configuredBy !== threadId) return null;
 	// A factory called outside Vite might never receive closeBundle.
 	if (active.size >= 128) active.delete(active.keys().next().value);
-	const owner = { closedBy: null };
+	const owner = { configuredBy: null };
 	active.set(id, owner);
 	setEnvironmentData(slot, active);
 	console.warn(
@@ -128,7 +128,7 @@ function warnUnknownPluginOptions(options) {
 	);
 	return (shared = false) => {
 		if (active.get(id) !== owner) return;
-		if (shared) owner.closedBy = threadId;
+		if (shared) owner.configuredBy = threadId;
 		else active.delete(id);
 	};
 }
@@ -2651,13 +2651,13 @@ export default function uws(options = {}) {
 
 	// A factory that throws during validation never receives closeBundle.
 	const releaseWarning = warnUnknownPluginOptions(options);
+	let sharedBuild = false;
 	return {
 		name: 'svelte-adapter-ws',
 		// Kit starts more config workers after each environment closes.
 		// A shared build owns the warning until the whole app is built.
 		closeBundle(error) {
-			const config = this?.environment?.config;
-			releaseWarning?.(!error && config?.command === 'build' && config.builder?.sharedConfigBuild);
+			if (error || !sharedBuild) releaseWarning?.();
 		},
 		buildApp: {
 			order: 'post',
@@ -2683,6 +2683,8 @@ export default function uws(options = {}) {
 			};
 		},
 		async configResolved(resolved) {
+			sharedBuild = resolved.command === 'build' && resolved.builder?.sharedConfigBuild;
+			if (sharedBuild) releaseWarning?.(true);
 			// Capture the handler path once the resolved Vite config is
 			// available. SvelteKit runs Vite 7's environment API with
 			// separate `client` and `ssr` environments; `env.isSsrBuild`
