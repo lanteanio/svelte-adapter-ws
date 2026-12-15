@@ -11,10 +11,12 @@ Omit `host` for the default listener. An empty string would leave the
 advertised HTTP and WebSocket URLs without a host, so the server rejects it.
 
 Use an integer `port` from 0 to 65535. The default `0` lets the system choose
-a free port. Other numbers are wrapped into that range with a warning, and a
-non-empty string or `null` rejects startup. A bind failure names the requested
-endpoint and preserves the Node error in `error.cause`. For an occupied port,
-check `error.cause.code === 'EADDRINUSE'`.
+a free port. The server warns when it wraps other numbers into that range,
+accepts a decimal string in range from an environment variable or treats
+`null` or `''` as `0`. Other strings reject startup.
+
+A bind failure names the requested endpoint and preserves the Node error in
+`error.cause`. For an occupied port, check `error.cause.code === 'EADDRINUSE'`.
 
 The server warns about unknown options and handler names, suggesting
 corrections such as `upgradeAdmission.maxConcurrent` for

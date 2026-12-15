@@ -27,18 +27,29 @@ describe('the harness listen seam answers from the token it is handed', () => {
 		}
 	});
 
-	it('binds an explicit loopback address and advertises that address', async () => {
-		const server = await createTestServer({ host: '127.0.0.1' });
+	it.each([0, '0', null])('serves loopback clients with port %j', async port => {
+		const server = await createTestServer({ host: '127.0.0.1', port });
 		let peer;
 		try {
 			expect(server.url).toBe(`http://127.0.0.1:${server.port}`);
 			expect(server.wsUrl).toBe(`ws://127.0.0.1:${server.port}/ws`);
 			peer = await connectRealClient(server.wsUrl);
-			expect(peer.ws.readyState).toBe(1);
+			expect(await peer.waitFor(frame => frame?.type === 'welcome', 2000)).not.toBeNull();
 		} finally {
 			peer?.close();
 			await server.close();
 		}
+	});
+
+	it('uses the requested decimal port even when occupied', async () => {
+		const host = '127.0.0.1';
+		const server = await createTestServer({ host });
+		try {
+			const start = createTestServer({ host, port: ' 0' + server.port + ' ' });
+			await expect(start.then(bound => bound.close())).rejects.toMatchObject({
+				cause: { code: 'EADDRINUSE', port: server.port }
+			});
+		} finally { await server.close(); }
 	});
 
 	it('gives two concurrent servers their own bound ports', async () => {

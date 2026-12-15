@@ -261,9 +261,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `createTestServer` warns about unknown options and misspelled hook names
   and suggests the closest match. It also reports bad hooks, out-of-range
   numeric ports and unused production settings without preventing a test
-  server from starting. A hook set to `null` or `false` is off. `port` must
-  be a number. Bind errors include the requested address and port and keep
-  the Node error as `cause`.
+  server from starting. A hook set to `null` or `false` is off. Decimal port
+  strings in range, `null` and `''` still work with a warning. Bind errors
+  include the requested address and port and keep the Node error as `cause`.
 
 - Nested Smooth drains leave the active command and its random sequence
   with the calling tick, so each command is applied and acknowledged once.
