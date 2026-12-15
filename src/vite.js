@@ -4100,7 +4100,7 @@ export default function uws(options = {}) {
 									// path byte-identical.
 									let lease;
 									if (caps.has('lease') && !ud[WS_LEASE]) {
-										const gate = createLeaseState({ requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs });
+										const gate = createLeaseState({ requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs, now: monotonicNow });
 										gate.grant();
 										ud[WS_LEASE] = { gate, saturation: 0 };
 										lease = { count: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs };

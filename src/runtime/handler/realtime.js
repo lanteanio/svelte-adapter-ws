@@ -2118,7 +2118,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 						heapRatio: counters.lastHeapUsedRatio,
 						subscriberRatio: wsConnections.size > 0 ? counters.totalSubscriptions / wsConnections.size : 0
 					});
-					const gate = createLeaseState({ requestCount: grantCount, ttlMs: DEFAULT_GRANT.ttlMs });
+					const gate = createLeaseState({ requestCount: grantCount, ttlMs: DEFAULT_GRANT.ttlMs, now: monotonicNow });
 					gate.grant();
 					userData[WS_LEASE] = { gate, saturation: 0 };
 					lease = { count: grantCount, ttlMs: DEFAULT_GRANT.ttlMs };

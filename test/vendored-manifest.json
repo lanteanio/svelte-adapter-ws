@@ -39,7 +39,13 @@
 		"file": "src/build-rollup-lifecycle.js"
 	},
 	{
-		"file": "src/client-runtime.js"
+		"file": "src/client-runtime.js",
+		"adaptations": [
+			{
+				"lead": "export const effectiveTimeZone = () => current.tz;\n",
+				"ours": "export const effectiveTimeZone = () => current.tz;\n\n// Native frames stay on the display clock. An injected timer owns its\n// handle even if the caller restores the default runtime before cancelling.\nexport function scheduleFrame(cb) {\n\tconst timers = current.timers;\n\tif (timers.set === defaultEnv.timers.set && typeof requestAnimationFrame === 'function') {\n\t\treturn requestAnimationFrame(cb);\n\t}\n\tconst handle = timers.set(cb, 16);\n\treturn () => timers.clear(handle);\n}\n\nexport function cancelFrame(handle) {\n\tif (handle == null) return;\n\tif (typeof handle === 'function') handle();\n\telse if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle);\n\telse defaultEnv.timers.clear(handle);\n}\n"
+			}
+		]
 	},
 	{
 		"file": "src/client.d.ts",
@@ -191,7 +197,17 @@
 		"file": "src/plugins/cursor/codec.js"
 	},
 	{
-		"file": "src/plugins/cursor/cursor-worker.js"
+		"file": "src/plugins/cursor/cursor-worker.js",
+		"adaptations": [
+			{
+				"lead": "import { now, monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory } from '../../client-runtime.js';",
+				"ours": "import { now, monotonicNow, setTimer, clearTimer, setIntervalTimer, clearIntervalTimer, randomFloat, nextReconnectDelay, dispersedReconnectDelay, classifyCloseCode, drainAdvisory, scheduleFrame, cancelFrame } from '../../client-runtime.js';"
+			},
+			{
+				"lead": "// requestAnimationFrame resolved at call time (worker scopes expose it when\n// an OffscreenCanvas is in play; a test harness substitutes it; otherwise a\n// 16ms timer approximates the cadence through the runtime seam).\nfunction scheduleFrame(cb) {\n\tif (typeof requestAnimationFrame !== 'undefined') return requestAnimationFrame(cb);\n\treturn setTimer(cb, 16);\n}\nfunction cancelFrame(handle) {\n\tif (handle == null) return;\n\tif (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(handle);\n\telse clearTimer(handle);\n}\n\n",
+				"ours": ""
+			}
+		]
 	},
 	{
 		"file": "src/plugins/cursor/decode.d.ts"
@@ -488,6 +504,14 @@
 			{
 				"lead": "if (s === 'open') resync(previous === 'suspended' ? 'soft' : 'fresh');",
 				"ours": "if (s === 'open') resync(previous === 'suspended' && hasSocketCatalog ? 'soft' : 'fresh');\n\t\telse if (s !== 'suspended') hasSocketCatalog = false;"
+			},
+			{
+				"lead": "import { monotonicNow, now, setTimer, clearTimer } from '../../client-runtime.js';",
+				"ours": "import { monotonicNow, now, setTimer, clearTimer, scheduleFrame, cancelFrame } from '../../client-runtime.js';"
+			},
+			{
+				"lead": "// Resolve `requestAnimationFrame` at call time so a polyfill installed after\n// this module imports (or a test harness substitution) is honored.\nfunction scheduleFrame(cb) {\n\tif (typeof requestAnimationFrame !== 'undefined') return requestAnimationFrame(cb);\n\treturn setTimer(cb, 16);\n}\n\nfunction cancelFrame(handle) {\n\tif (handle == null) return;\n\tif (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(handle);\n\telse clearTimer(handle);\n}\n\n",
+				"ours": ""
 			}
 		]
 	},
@@ -1032,6 +1056,22 @@
 			{
 				"lead": "\t\t\t\tevent: 'runtime.warmup.render-failed',\n\t\t\t\tseverity: 'warn',\n\t\t\t\tdataClass: 'pseudonymous',",
 				"ours": "\t\t\t\tevent: 'runtime.warmup.render-failed',\n\t\t\t\tseverity: 'warn',\n\t\t\t\tdataClass: 'application',"
+			},
+			{
+				"lead": "import { monotonicNow, setTimer, clearTimer }",
+				"ours": "import { getRuntimeEnv, monotonicNow, setTimer, clearTimer }"
+			},
+			{
+				"lead": "for (const p of paths) {\n\t\ttry {",
+				"ours": "for (const p of paths) {\n\t\tconst { timers } = getRuntimeEnv();\n\t\tlet timeout;\n\t\ttry {"
+			},
+			{
+				"lead": "\t\t\tconst request = new Request(base + p, {\n\t\t\t\tmethod: 'GET',\n\t\t\t\tsignal: AbortSignal.timeout(WARMUP_RENDER_BUDGET_MS)\n\t\t\t});",
+				"ours": "\t\t\tconst controller = new AbortController();\n\t\t\ttimeout = timers.set(() => {\n\t\t\t\tcontroller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));\n\t\t\t}, WARMUP_RENDER_BUDGET_MS);\n\t\t\ttimeout?.unref?.();\n\t\t\tconst request = new Request(base + p, { method: 'GET', signal: controller.signal });"
+			},
+			{
+				"lead": "\t\t}\n\t}\n\treturn warmed;",
+				"ours": "\t\t} finally {\n\t\t\tif (timeout !== undefined) timers.clear(timeout);\n\t\t}\n\t}\n\treturn warmed;"
 			}
 		]
 	},
@@ -1271,7 +1311,21 @@
 		]
 	},
 	{
-		"file": "src/runtime/utils/chaos.js"
+		"file": "src/runtime/utils/chaos.js",
+		"adaptations": [
+			{
+				"lead": "/** Cap on the jitter window",
+				"ours": "import { randomFloat } from '../runtime.js';\n\n/** Cap on the jitter window"
+			},
+			{
+				"lead": "(default `Math.random`).",
+				"ours": "(default: the current runtime RNG)."
+			},
+			{
+				"lead": "const random = (opts && opts.random) || Math.random;",
+				"ours": "const random = (opts && opts.random) || randomFloat;"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/close-contract.js"
@@ -1555,6 +1609,10 @@
 			{
 				"lead": "Symbol.for('svelte-adapter-ws.frame-encoder.v1')",
 				"ours": "Symbol.for('svelte-adapter-uws.frame-encoder.v1')"
+			},
+			{
+				"lead": "\t\t: Date.now);",
+				"ours": "\t\t: Date.now); // determinism-allow: standalone fallback on hosts without a performance clock"
 			}
 		]
 	},
@@ -2666,6 +2724,10 @@
 			{
 				"lead": "\t\tinitFired = true;",
 				"ours": "\t\tnoticeOpenSubscribe({\n\t\t\thandlers: userHandlers,\n\t\t\tarmed: SUBSCRIBE_AUTHZ_V,\n\t\t\tstated: options.authorizeWireSubscribe !== undefined\n\t\t});\n\t\tinitFired = true;"
+			},
+			{
+				"lead": "ttlMs: DEFAULT_GRANT.ttlMs });",
+				"ours": "ttlMs: DEFAULT_GRANT.ttlMs, now: monotonicNow });"
 			}
 		]
 	},
@@ -6140,7 +6202,17 @@
 		]
 	},
 	{
-		"file": "src/plugins/cursor/cursor-store.js"
+		"file": "src/plugins/cursor/cursor-store.js",
+		"adaptations": [
+			{
+				"lead": "import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';",
+				"ours": "import { monotonicNow, setIntervalTimer, clearIntervalTimer, microtask, scheduleFrame, cancelFrame } from '../../client-runtime.js';"
+			},
+			{
+				"lead": "// Resolve `requestAnimationFrame` at call time so a polyfill installed\n// after this module imports (or a test harness substitution) is honored.\nexport function scheduleFrame(cb) {\n\tif (typeof requestAnimationFrame !== 'undefined') return requestAnimationFrame(cb);\n\treturn setTimer(cb, 16);\n}\n\nexport function cancelFrame(handle) {\n\tif (handle == null) return;\n\tif (typeof cancelAnimationFrame !== 'undefined') cancelAnimationFrame(handle);\n\telse clearTimer(handle);\n}\n\n",
+				"ours": "export { scheduleFrame, cancelFrame };\n\n"
+			}
+		]
 	},
 	{
 		"file": "src/client-core.d.ts"

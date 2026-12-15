@@ -20,7 +20,7 @@
 
 import { server } from '../_init.js';
 import { origin } from './config.js';
-import { monotonicNow, setTimer, clearTimer } from '../runtime.js';
+import { getRuntimeEnv, monotonicNow, setTimer, clearTimer } from '../runtime.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { isDedupBufferable } from './ssr-dedup.js';
 import { tagWarmupRequest } from './warmup-registry.js';
@@ -58,15 +58,19 @@ export async function warmSSR(paths, platform) {
 	const base = origin || 'http://localhost';
 	let warmed = 0;
 	for (const p of paths) {
+		const { timers } = getRuntimeEnv();
+		let timeout;
 		try {
 			// Abort a render that outlasts its budget: an app load awaiting a
 			// resource not up at boot must not hold readiness. SvelteKit honors
 			// the request signal, so an aborted render rejects here and is
 			// contained by the catch.
-			const request = new Request(base + p, {
-				method: 'GET',
-				signal: AbortSignal.timeout(WARMUP_RENDER_BUDGET_MS)
-			});
+			const controller = new AbortController();
+			timeout = timers.set(() => {
+				controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+			}, WARMUP_RENDER_BUDGET_MS);
+			timeout?.unref?.();
+			const request = new Request(base + p, { method: 'GET', signal: controller.signal });
 			tagWarmupRequest(request);
 			const response = await server.respond(request, {
 				platform,
@@ -93,6 +97,8 @@ export async function warmSSR(paths, platform) {
 				message: 'A boot warmup render failed; readiness proceeds without it.',
 				attributes: { path: p, error: diagnosticError(err) }
 			});
+		} finally {
+			if (timeout !== undefined) timers.clear(timeout);
 		}
 	}
 	return warmed;

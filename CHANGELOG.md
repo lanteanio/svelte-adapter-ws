@@ -156,6 +156,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Publishing to a group role with no members once again leaves the payload
   untouched. Serialization errors still reach the caller for a populated role.
+- Simulations now control lease expiry, chaos sampling, warmup deadlines
+  and browser frame scheduling. Run `npm run sim:golden` to check the
+  saved fingerprints for the single-worker and cluster simulations.
 - The 10-second upload timeout pauses while the server applies backpressure.
   After refusing a request based on its declared size, the server closes
   the connection if the remaining body exceeds 8 MiB or takes over 10 seconds.

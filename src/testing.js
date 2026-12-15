@@ -5138,7 +5138,7 @@ export async function createTestServer(input = {}) {
 							// production sizes it from live worker posture.
 							let lease;
 							if (caps.has('lease') && !helloUd[WS_LEASE]) {
-								const window = createLeaseState({ requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs });
+								const window = createLeaseState({ requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs, now: monotonicNow });
 								window.grant();
 								helloUd[WS_LEASE] = { gate: window, saturation: 0 };
 								lease = { count: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs };

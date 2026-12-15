@@ -71,6 +71,24 @@ export const clearIntervalTimer = (h) => current.timers.clearInterval(h);
 export const microtask = (cb) => current.timers.queueMicrotask(cb);
 export const effectiveTimeZone = () => current.tz;
 
+// Native frames stay on the display clock. An injected timer owns its
+// handle even if the caller restores the default runtime before cancelling.
+export function scheduleFrame(cb) {
+	const timers = current.timers;
+	if (timers.set === defaultEnv.timers.set && typeof requestAnimationFrame === 'function') {
+		return requestAnimationFrame(cb);
+	}
+	const handle = timers.set(cb, 16);
+	return () => timers.clear(handle);
+}
+
+export function cancelFrame(handle) {
+	if (handle == null) return;
+	if (typeof handle === 'function') handle();
+	else if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle);
+	else defaultEnv.timers.clear(handle);
+}
+
 export const UNAUTHORIZED_CLOSE_CODE = 4401;
 
 /**
