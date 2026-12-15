@@ -19,6 +19,7 @@
 // consistent than collecting twice.
 
 import { SIGNALS_BY_NAME } from './observability-manifest.js';
+import { labelKey } from './utils/metrics.js';
 
 /**
  * @typedef {object} Collection
@@ -155,10 +156,7 @@ export function createMetricsCollections() {
 	const MAX_RETIRED_SERIES = 4096;
 
 	/** @param {string} name @param {Record<string, string>} labels */
-	const keyOf = (name, labels) => {
-		const keys = Object.keys(labels).sort();
-		return name + LABEL_SEP + keys.map((k) => k + LABEL_SEP + labels[k]).join(LABEL_SEP);
-	};
+	const keyOf = (name, labels) => name + LABEL_SEP + labelKey(labels);
 
 	return {
 		/**

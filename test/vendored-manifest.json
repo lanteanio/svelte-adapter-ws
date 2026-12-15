@@ -1375,7 +1375,17 @@
 		"file": "src/runtime/metrics-bridge.js"
 	},
 	{
-		"file": "src/runtime/metrics-collector.js"
+		"file": "src/runtime/metrics-collector.js",
+		"adaptations": [
+			{
+				"lead": "import { SIGNALS_BY_NAME } from './observability-manifest.js';\n",
+				"ours": "import { SIGNALS_BY_NAME } from './observability-manifest.js';\nimport { labelKey } from './utils/metrics.js';\n"
+			},
+			{
+				"lead": "\tconst keyOf = (name, labels) => {\n\t\tconst keys = Object.keys(labels).sort();\n\t\treturn name + LABEL_SEP + keys.map((k) => k + LABEL_SEP + labels[k]).join(LABEL_SEP);\n\t};\n",
+				"ours": "\tconst keyOf = (name, labels) => name + LABEL_SEP + labelKey(labels);\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/observability-manifest.js",
@@ -1625,7 +1635,17 @@
 		"file": "src/runtime/utils/message-admission.js"
 	},
 	{
-		"file": "src/runtime/utils/metrics-merge.js"
+		"file": "src/runtime/utils/metrics-merge.js",
+		"adaptations": [
+			{
+				"lead": "import { METRIC_REGISTRATIONS_SAMPLE }",
+				"ours": "import { METRIC_REGISTRATIONS_SAMPLE, labelKey as seriesKey }"
+			},
+			{
+				"lead": "const LABEL_SEP = String.fromCharCode(0);\n\n/**\n * Stable, sorted key for a label set, so the same labels emitted in a\n * different order are one series rather than two. Uses NUL so arbitrary\n * custom label values containing `,` or `=` can never collide.\n *\n * @param {Record<string, string>} labels\n * @returns {string}\n */\nfunction seriesKey(labels) {\n\tconst keys = Object.keys(labels).sort();\n\tif (keys.length === 0) return '';\n\treturn keys.map((k) => k + LABEL_SEP + labels[k]).join(LABEL_SEP);\n}\n\n",
+				"ours": ""
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/metrics.js",
@@ -1641,6 +1661,26 @@
 			{
 				"lead": "Symbol.for('svelte-adapter-ws.raw-metric-instruments')",
 				"ours": "Symbol.for('svelte-adapter-uws.raw-metric-instruments')"
+			},
+			{
+				"lead": "// Separator for the label-set key below. A label VALUE is arbitrary text, so a\n// printable separator can be forged: `{a: 'x,b', c: 'y'}` and\n// `{a: 'x', 'b,c': 'y'}` would key alike and two distinct series would silently\n// merge into one wrong number. NUL cannot occur in a label a caller can supply.\n//\n// Built from a char code rather than embedded literally: a raw NUL byte in the\n// source makes the whole file binary to git, and a file that cannot be diffed\n// cannot be reviewed.\nconst LABEL_SEP = String.fromCharCode(0);\n",
+				"ours": "// Label names are non-empty identifiers. Double NUL in arbitrary values\n// so an unpaired NUL always ends a value, even beside an empty string.\nconst LABEL_SEP = String.fromCharCode(0);\n\n/** @param {unknown} raw */\nfunction labelValue(raw) {\n\tconst value = String(raw);\n\treturn value.includes(LABEL_SEP) ? value.replaceAll(LABEL_SEP, LABEL_SEP + LABEL_SEP) : value;\n}\n"
+			},
+			{
+				"lead": "function labelKey(labels) {\n",
+				"ours": "export function labelKey(labels) {\n"
+			},
+			{
+				"lead": "\t\tout = k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP;\n",
+				"ours": "\t\tout = k0 + LABEL_SEP + labelValue(labels[k0]) + LABEL_SEP;\n"
+			},
+			{
+				"lead": "\t\t\t? k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP + k1 + LABEL_SEP + String(labels[k1]) + LABEL_SEP\n\t\t\t: k1 + LABEL_SEP + String(labels[k1]) + LABEL_SEP + k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP;\n",
+				"ours": "\t\t\t? k0 + LABEL_SEP + labelValue(labels[k0]) + LABEL_SEP + k1 + LABEL_SEP + labelValue(labels[k1]) + LABEL_SEP\n\t\t\t: k1 + LABEL_SEP + labelValue(labels[k1]) + LABEL_SEP + k0 + LABEL_SEP + labelValue(labels[k0]) + LABEL_SEP;\n"
+			},
+			{
+				"lead": "\t\t\tout += k + LABEL_SEP + String(labels[k]) + LABEL_SEP;\n",
+				"ours": "\t\t\tout += k + LABEL_SEP + labelValue(labels[k]) + LABEL_SEP;\n"
 			}
 		]
 	},

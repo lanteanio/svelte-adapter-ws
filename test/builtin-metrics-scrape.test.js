@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { createMetricRegistry, readBuiltInCustomSamples } from '../src/runtime/utils/metrics.js';
+import { mergeSamples } from '../src/runtime/utils/metrics-merge.js';
+import { createMetricsCollections } from '../src/runtime/metrics-collector.js';
 import { createTestServer } from '../src/testing.js';
 import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
@@ -86,6 +89,21 @@ describe('scraping built-in metrics', () => {
 				expect(text).toContain('app_events_total{a="x\0b\0y",b="z"} 3\n');
 				expect(text).toContain('app_events_total{a="x",b="y\0b\0z"} 7\n');
 			}
+
+			const collector = createMetricsCollections();
+			collector.begin('scrape', 1, [1]);
+			collector.note(1, 1, readBuiltInCustomSamples(registry));
+			collector.retire(1);
+			collector.take();
+			const next = createMetricRegistry({ builtIn: true });
+			next.counter('app_events_total', 'Events', ['a', 'b']).inc({ b: 'z', a: 'x\0b\0y' }, 5);
+			const merged = mergeSamples([
+				collector.retiredReport(), { worker: 2, samples: readBuiltInCustomSamples(next) }
+			], { expected: 1, reporting: 1 });
+			expect(merged.split('\n').filter(line => line.startsWith('app_events_total{')).sort()).toEqual([
+				'app_events_total{a="x\0b\0y",b="z"} 8',
+				'app_events_total{a="x",b="y\0b\0z"} 7'
+			]);
 		} finally {
 			await server.close();
 		}

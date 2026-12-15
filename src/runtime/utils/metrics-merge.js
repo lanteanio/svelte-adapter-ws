@@ -29,7 +29,7 @@
 // contain only source-declared label vocabularies.
 
 import { SIGNALS_BY_NAME } from '../observability-manifest.js';
-import { METRIC_REGISTRATIONS_SAMPLE } from './metrics.js';
+import { METRIC_REGISTRATIONS_SAMPLE, labelKey as seriesKey } from './metrics.js';
 import { NATIVE_METRIC_PROFILE, createMetricProfile } from '../metric-profile.js';
 
 // A required counter is complete once its factory registered: no mirrored
@@ -167,22 +167,6 @@ export function formatValue(value) {
 	if (value === Infinity) return '+Inf';
 	if (value === -Infinity) return '-Inf';
 	return String(value);
-}
-
-const LABEL_SEP = String.fromCharCode(0);
-
-/**
- * Stable, sorted key for a label set, so the same labels emitted in a
- * different order are one series rather than two. Uses NUL so arbitrary
- * custom label values containing `,` or `=` can never collide.
- *
- * @param {Record<string, string>} labels
- * @returns {string}
- */
-function seriesKey(labels) {
-	const keys = Object.keys(labels).sort();
-	if (keys.length === 0) return '';
-	return keys.map((k) => k + LABEL_SEP + labels[k]).join(LABEL_SEP);
 }
 
 /**

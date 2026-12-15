@@ -593,15 +593,15 @@ export function replayBuiltInAdapterMetrics(builtIn, mirroredTarget, targetRegis
 	}
 }
 
-// Separator for the label-set key below. A label VALUE is arbitrary text, so a
-// printable separator can be forged: `{a: 'x,b', c: 'y'}` and
-// `{a: 'x', 'b,c': 'y'}` would key alike and two distinct series would silently
-// merge into one wrong number. NUL cannot occur in a label a caller can supply.
-//
-// Built from a char code rather than embedded literally: a raw NUL byte in the
-// source makes the whole file binary to git, and a file that cannot be diffed
-// cannot be reviewed.
+// Label names are non-empty identifiers. Double NUL in arbitrary values
+// so an unpaired NUL always ends a value, even beside an empty string.
 const LABEL_SEP = String.fromCharCode(0);
+
+/** @param {unknown} raw */
+function labelValue(raw) {
+	const value = String(raw);
+	return value.includes(LABEL_SEP) ? value.replaceAll(LABEL_SEP, LABEL_SEP + LABEL_SEP) : value;
+}
 
 /** @type {WeakMap<object, string>} */
 const frozenLabelKeys = /* @__PURE__ */ new WeakMap();
@@ -648,7 +648,7 @@ function isImmutableLabelObject(labels) {
  * @param {Record<string, string> | undefined} labels
  * @returns {string}
  */
-function labelKey(labels) {
+export function labelKey(labels) {
 	if (labels === undefined || labels === null) return '';
 	const isObject = typeof labels === 'object';
 	let frozen = false;
@@ -664,19 +664,19 @@ function labelKey(labels) {
 		out = '';
 	} else if (len === 1) {
 		const k0 = keys[0];
-		out = k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP;
+		out = k0 + LABEL_SEP + labelValue(labels[k0]) + LABEL_SEP;
 	} else if (len === 2) {
 		const k0 = keys[0];
 		const k1 = keys[1];
 		out = k0 < k1
-			? k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP + k1 + LABEL_SEP + String(labels[k1]) + LABEL_SEP
-			: k1 + LABEL_SEP + String(labels[k1]) + LABEL_SEP + k0 + LABEL_SEP + String(labels[k0]) + LABEL_SEP;
+			? k0 + LABEL_SEP + labelValue(labels[k0]) + LABEL_SEP + k1 + LABEL_SEP + labelValue(labels[k1]) + LABEL_SEP
+			: k1 + LABEL_SEP + labelValue(labels[k1]) + LABEL_SEP + k0 + LABEL_SEP + labelValue(labels[k0]) + LABEL_SEP;
 	} else {
 		keys.sort();
 		out = '';
 		for (let i = 0; i < len; i++) {
 			const k = keys[i];
-			out += k + LABEL_SEP + String(labels[k]) + LABEL_SEP;
+			out += k + LABEL_SEP + labelValue(labels[k]) + LABEL_SEP;
 		}
 	}
 	if (frozen && isImmutableLabelObject(labels)) {
