@@ -18,8 +18,10 @@ async function reconnect(seed) {
 		message(ws, { data }) {
 			received.push(JSON.parse(Buffer.from(data).toString()));
 		},
-		resume(ws, { lastSeenSeqs, platform }) {
-			for (const [topic, since] of Object.entries(lastSeenSeqs)) replay.replay(ws, topic, since, platform);
+		resume(ws, { lastSeenSeqs, lastSeenEpochs, platform }) {
+			for (const [topic, since] of Object.entries(lastSeenSeqs)) {
+				replay.replay(ws, topic, since, platform, undefined, lastSeenEpochs?.[topic]);
+			}
 		}
 	} });
 	const delays = [];
