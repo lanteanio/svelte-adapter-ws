@@ -2,6 +2,14 @@
 
 ## From 0.0.1
 
+### Import the adapter from the package root
+
+Keep `import adapter from 'svelte-adapter-ws'`. The package root no longer
+exports build helpers such as `serializeWsOptions` at runtime. Pass the
+options to the factory, for example `adapter({ websocket: options })`.
+If you called a helper outside the build, move that logic into your own
+code. The adapter has no public replacement for direct serialization.
+
 ### Configure one TLS certificate and key
 
 Before restarting the server, replace comma-separated `SSL_CERT` and
@@ -93,8 +101,23 @@ The client only saves recovery offsets that arrive with their generation.
 If a saved offset lacks a generation, load a fresh application snapshot
 after reconnecting.
 
+Keep one `createReplay()` buffer for the lifetime of each topic. When tests
+replace a server and discard its history, call `replay.clear()` after the
+last publisher stops and before a new client subscribes. A new buffer on the
+same runtime can change the generation between subscription and the first
+publish. A reconnecting client can then miss the first gap. Run independent
+servers that reuse topic names in separate workers or processes.
+
 Binary presence now carries field changes with joins and leaves. An older
 client can advertise `presence.protocol:1` and still ignore the entire update.
+
+After calling `connection.close()`, call `connect(options)` explicitly
+to start a new connection. Subscribing to another store leaves an
+intentionally closed connection closed.
+
+Cursor broadcasts send up to 64 movers per topic per tick by default.
+Later ticks send the latest deferred positions. If you require all movers
+in one tick, set `createCursor({ maxMovers: Infinity })`.
 
 Refresh cursor and presence clients too. A custom `subscribe` hook alone
 no longer grants a viewer access to snapshots. Subscribe to the base
@@ -168,6 +191,14 @@ user data type as the hook, for example `WebSocket<UserData>`.
 In `unsubscribe`, return nothing or a promise that resolves to nothing.
 For example, write `unsubscribe(ws, topic) { memberships.delete(topic); }`
 so the return value of `Set.delete` stays inside the hook.
+
+The socket method `ws.unsubscribe(topic)` now returns `false` if the
+socket had no such subscription. If you only need the socket to leave the
+topic, call the method and ignore the result. Use `true` to count removals.
+
+Production `platform.request` deadlines of 500 ms or more round up to a
+250 ms timer tick. Allow up to one extra tick in an outer timeout. Vite
+and `createTestServer` still use individual timers for these requests.
 
 For handlers shared with `createTestServer`, use
 `satisfies TestWebSocketHandler` from `svelte-adapter-ws/testing` on the
@@ -263,6 +294,16 @@ Keep `debounceWait` and `debounceMaxWait` between 0 and 2147483647 ms.
 The same range applies to `flushTimeout` and the `timeout` option of
 `persistNow()`. Larger finite values throw. Both flush settings also
 accept `Infinity` if the caller can wait indefinitely.
+
+### Preserve the source of archived logs
+
+When importing old logs, use the service or deployment name to identify
+the adapter. The shared `parseDiagnostic` reader attributes bare `[ws]`,
+`[tls]`, `[primary]`, `[pressure]`, `[worker 3]` and `[group lobby]`
+prefixes to `svelte-adapter-uws`. It returns `null` for the older
+`[adapter-ws/assert]`, `[adapter-ws/fatal]`, `[adapter-ws/devAssert]`,
+`[adapter-ws/testing]` and `[adapter-ws/relay-gap]` forms. Keep those
+lines when parsing fails. Use the structured `source` field for new logs.
 
 ### Check rate limiter administration
 

@@ -86,12 +86,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when the connection negotiated compression.
 - Concurrent requests that share a public render also share its compressed
   copy, so a traffic spike compresses each page once per encoding.
+- The shared diagnostic reader changes attribution for some bare prefixes
+  and no longer parses the old `[adapter-ws/...]` forms. See
+  [archived logs](MIGRATION.md#preserve-the-source-of-archived-logs).
 - Lock, queue and channel error messages no longer contain keys, topic or
   event names, or a validator's own message. Read `err.code` and `err.key`
   on lock and queue errors.
 - HTTP/1.0 requests and WebSocket handshakes receive 400 Bad Request.
   Configure proxies and health checks for [HTTP/1.1](MIGRATION.md#check-requests-and-stored-addresses).
-
+  Use a path starting with `/` and exactly one Host header. Invalid request
+  lines and missing or duplicate Host headers can fail before request
+  metrics run. Node can reject oversized headers with 431. The error body
+  depends on which parser rejected the request.
+- After an explicit client close, call `connect(options)` to start another
+  connection. Reading a store no longer reopens the socket.
+- When replacing an in-memory replay buffer on the same runtime, clear the
+  retired buffer before accepting new subscriptions. Otherwise clients can
+  miss messages after their first reconnect.
 - Numbered topic messages include their replay generation even before a
   capability handshake. Unnumbered messages still omit the generation.
 
