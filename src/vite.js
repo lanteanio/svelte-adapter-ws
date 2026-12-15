@@ -44,6 +44,7 @@ import { assertStampableSeq, completeSerializedEnvelope, finishGameEnvelope, env
 import { CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced } from './runtime/utils/backpressure.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION } from './runtime/utils/caps.js';
 import { hasSendMethod, checkSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
+import { batchEnvelopeFor, prepareReceivedBatch } from './runtime/handler/batch-envelope.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
@@ -1405,6 +1406,39 @@ export default function uws(options = {}) {
 		}
 	}
 
+	function deliverReceivedEventsV(events) {
+		const operation = deliveryAuthorization.begin();
+		try {
+			if (resumeBuffersV.size) for (const entry of events) captureResumeFrameV(entry.topic, entry.env);
+			const firstTopic = events[0].topic;
+			const sameTopic = events.every(entry => entry.topic === firstTopic);
+			let allSeeAll = true;
+			if (!sameTopic) {
+				const batchTopics = [...new Set(events.map(entry => entry.topic))];
+				for (const [ws, topics] of subscriptions) {
+					if (ws.readyState !== 1 || !batchTopics.some(t => topics.has(t))) continue;
+					if (!batchTopics.every(t => topics.has(t))) { allSeeAll = false; break; }
+				}
+			}
+			const envelopeFor = batchEnvelopeFor(events, sameTopic, () => deliveryAuthorization.cache());
+			const caches = events.map(() => deliveryAuthorization.cache());
+			for (const [ws, topics] of subscriptions) {
+				if (ws.readyState !== 1 || topics.size === 0 || (allSeeAll && !topics.has(firstTopic))) continue;
+				const caps = ws.__userData?.[WS_CAPS];
+				if (allSeeAll && caps?.has('batch')) {
+					const batch = envelopeFor(caps);
+					for (let i = 0; i < batch.frames.length; i++) deliverApplicationV(ws, batch.frames[i], batch.caches[i]);
+				} else {
+					for (let i = 0; i < events.length; i++) {
+						if (topics.has(events[i].topic)) deliverApplicationV(ws, events[i].env, caches[i]);
+					}
+				}
+			}
+		} finally {
+			deliveryAuthorization.finish(operation);
+		}
+	}
+
 	const http = { inflightRequests: 0 };
 	const platform = {
 		[WS_REPLAY_AUTHORITY]: replayAuthority,
@@ -1418,6 +1452,12 @@ export default function uws(options = {}) {
 		},
 		publish,
 		deliverReceived,
+		deliverReceivedBatch(messages, options) {
+			const events = prepareReceivedBatch(this, messages, options);
+			if (!events) return;
+			if (deliveryAuthorization.deciding) deliveryAuthorization.deferOperation(() => deliverReceivedEventsV(events));
+			else deliverReceivedEventsV(events);
+		},
 		publishBatched,
 		// Binary wire (publishWire/sendWire) is a production transport
 		// optimization. Dev mode delegates to the JSON publish/send: a

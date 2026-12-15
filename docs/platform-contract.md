@@ -124,6 +124,16 @@ local egress admission and egress charge, never re-relays, and never draws the
 local sequence counter. It preserves explicit external `seq`, optional binary `wire`
 codecs, resume-buffer capture, and `authorizeDelivery`. Use `jitterMs` for plain received publishes without a wire codec.
 
+For JSON messages received together, use
+`platform.deliverReceivedBatch(messages, { compress: true })`. The same
+local-only rules apply. Each entry supplies `topic`, `event`, optional
+`data` and optional `options` with `seq`, `epoch`, `jitterMs` and
+`compress`. Entries sharing a `coalesceKey` keep only the last instance.
+The adapter validates and serializes the retained entries before delivery.
+Clients with the `batch` capability can receive a shared frame when they
+subscribe to every included topic. Compression requires opt-in from every
+retained entry, directly or through the optional batch default.
+
 ## Sending messages
 
 The built server, Vite dev server and `createTestServer` check the same

@@ -1344,6 +1344,26 @@ export interface Platform {
 		};
 	}): boolean;
 	/**
+	 * Deliver an external batch locally without relaying, charging egress, or
+	 * drawing sequence numbers. Shared frames compress only if every retained
+	 * entry opts in, either directly or through the batch default.
+	 */
+	deliverReceivedBatch(messages: Array<{
+		topic: string;
+		event: string;
+		data?: unknown;
+		coalesceKey?: string;
+		options?: {
+			seq?: number | bigint | false | null;
+			/** Optional explicit uint32 replay generation token for sequenced deliveries. */
+			epoch?: number | null;
+			jitterMs?: number;
+			compress?: boolean;
+		};
+	}>, options?: {
+		compress?: boolean;
+	}): void;
+	/**
 	 * Publish via a plugin-declared binary wire codec. Subscribers that
 	 * advertised `wire.capability` in their `hello` frame receive a compact
 	 * binary topic frame; everyone else receives the identical JSON envelope

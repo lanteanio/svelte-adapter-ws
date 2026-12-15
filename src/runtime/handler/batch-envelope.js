@@ -1,4 +1,7 @@
-import { wrapBatchEnvelopes } from '../utils/epoch.js';
+import { completeEnvelope, resolveReceivedSeq, topicEpochValue, wrapBatchEnvelopes } from '../utils/epoch.js';
+import { readPublishEpoch, resolvePublishEpoch } from '../replay-generation.js';
+import { collapseByCoalesceKey } from '../utils/backpressure.js';
+import { esc } from '../utils/topic.js';
 import { BATCH_HOIST_CAP } from '../wire.js';
 
 // Compute each representation at most once per operation. Authorization
@@ -24,4 +27,45 @@ export function batchEnvelopeFor(events, sameTopic, createCache) {
 			: wrapBatchEnvelopes(slice);
 		return cached[index] = { frames, caches: frames.map(() => createCache()) };
 	};
+}
+
+function receivedPrefix(topic, event) {
+	return '{"topic":' + esc(topic) + ',"event":' + esc(event) + ',"data":';
+}
+
+// Build the entire batch before advancing watermarks, capturing resume frames
+// or delivering anything. A serializer can edit the caller's array, and a
+// policy can defer delivery until after the caller has reused those objects.
+export function prepareReceivedBatch(platform, messages, options, prefix = receivedPrefix) {
+	if (!Array.isArray(messages) || messages.length === 0) return;
+	const compress = options?.compress === true;
+	const entries = new Array(messages.length);
+	for (let i = 0; i < entries.length; i++) {
+		const message = messages[i];
+		const topic = message?.topic;
+		const event = message?.event;
+		if (typeof message !== 'object' || typeof topic !== 'string' || typeof event !== 'string') {
+			throw new TypeError('Topic/event names must be strings.');
+		}
+		entries[i] = { topic, event, coalesceKey: message.coalesceKey, message };
+	}
+	const events = collapseByCoalesceKey(entries);
+	for (let i = 0; i < events.length; i++) {
+		const { topic, event, message } = events[i];
+		const opts = message.options;
+		const seq = resolveReceivedSeq(opts?.seq);
+		const epoch = resolvePublishEpoch(opts?.epoch);
+		const override = opts?.compress;
+		events[i] = {
+			topic, event, seq, data: message.data, env: '',
+			epoch: seq === null ? null : epoch ?? readPublishEpoch(platform, topic, topicEpochValue),
+			compress: override === undefined ? compress : override === true,
+			jitterMs: opts?.jitterMs
+		};
+	}
+	for (const entry of events) {
+		entry.env = completeEnvelope(prefix(entry.topic, entry.event), entry.data, entry.seq, entry.jitterMs, entry.epoch);
+		entry.data = null;
+	}
+	return events;
 }

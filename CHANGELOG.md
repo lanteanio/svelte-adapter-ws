@@ -42,6 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Admission metrics](docs/metrics.md) report live upgrades, limits and
   saturation. `upgrade_admission_recoveries_total` counts one recovery
   when a handshake slot opens after one or more refusals.
+- `platform.deliverReceivedBatch(messages, options?)` delivers external JSON
+  events to local subscribers with their original sequence numbers. It skips
+  local egress accounting and never relays the messages again.
 - Browser clients mark complete `__realtime.gap` notices with
   `sourceGap: true`, also on `channel().on(event)`. Reload the affected view
   on that mark. See [source gaps](docs/source-gaps.md).

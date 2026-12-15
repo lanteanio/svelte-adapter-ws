@@ -40,7 +40,7 @@ import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.
 import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { clonePlatform } from './runtime/utils/platform-clone.js';
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './runtime/handler/relay-wire-encoding.js';
-import { batchEnvelopeFor } from './runtime/handler/batch-envelope.js';
+import { batchEnvelopeFor, prepareReceivedBatch } from './runtime/handler/batch-envelope.js';
 import { admitSharedTopic } from './runtime/handler/shared-topic-admission.js';
 import { MAX_SHARED_TOPICS, sharedTopicAvailable, createSharedTopicsFullReporter, createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
 import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
@@ -2650,6 +2650,14 @@ export async function createTestServer(input = {}) {
 				deliveryAuthorization.finish(operation);
 			}
 		},
+		deliverReceivedBatch(messages, options) {
+			const events = prepareReceivedBatch(this, messages, options);
+			if (!events) return;
+			const frame = { kind: 'publishBatched', events };
+			if (deliveryAuthorization.deciding) deliveryAuthorization.deferOperation(() => builtinRelayReceive.call(platform, frame));
+			else builtinRelayReceive.call(platform, frame);
+		},
+
 		deliverReceived(topic, event, data, options) {
 			const operation = deliveryAuthorization.begin();
 			try {
@@ -4394,6 +4402,7 @@ export async function createTestServer(input = {}) {
 	const builtinBatch = platform.batch;
 	const builtinPublishBatched = platform.publishBatched;
 	const builtinDeliverReceived = platform.deliverReceived;
+	const builtinRelayReceive = platform.__relayReceive;
 	let nextRequestRefT = 1;
 
 	app.ws(wsPath, {

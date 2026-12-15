@@ -57,7 +57,7 @@ import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, hasReti
 import { envelopePrefix } from './envelope-cache.js';
 import { createSharedTopicEntry, registerSharedCodecPrefixes, matchSharedTopicPrefix, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './relay-wire-encoding.js';
-import { batchEnvelopeFor } from './batch-envelope.js';
+import { batchEnvelopeFor, prepareReceivedBatch } from './batch-envelope.js';
 import { admitSharedTopic } from './shared-topic-admission.js';
 import { MAX_SHARED_TOPICS, sharedCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
 import { seqBound } from './seq-bound.js';
@@ -1451,6 +1451,30 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 	}
 }
 
+function deliverReceivedEvents(events) {
+	const operation = deliveryAuthorization.begin();
+	try {
+		const first = events[0].topic;
+		const topics = events.every(e => e.topic === first) ? null : new Set(events.map(e => e.topic));
+		for (const { topic, seq, epoch, env, compress } of events) {
+			if (seq !== null) recordSeen(maxSeenSeq, topic, seq, seqBound);
+			if (resumeBuffers.size) captureResumeFrame(topic, seq, env, WS_COMPRESSION_ON && compress, epoch);
+		}
+		if (batchFastPathEligible(first, topics)) {
+			const compress = WS_COMPRESSION_ON && events.every(e => e.compress);
+			const reached = deliverBatchedEnvelopes(events, first, topics, compress);
+			counters.publishOutcomeHook?.(reached);
+		} else {
+			for (const entry of events) {
+				const reached = fanOut(entry.topic, entry.env, null, WS_COMPRESSION_ON && entry.compress);
+				counters.publishOutcomeHook?.(reached);
+			}
+		}
+	} finally {
+		deliveryAuthorization.finish(operation);
+	}
+}
+
 export const platform = {
 	[WS_REPLAY_AUTHORITY]: replayAuthority,
 	authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
@@ -1540,6 +1564,13 @@ export const platform = {
 		} finally {
 			deliveryAuthorization.finish(operation);
 		}
+	},
+
+	deliverReceivedBatch(messages, options) {
+		const events = prepareReceivedBatch(this, messages, options, envelopePrefix);
+		if (!events) return;
+		if (deliveryAuthorization.deciding) deliveryAuthorization.deferOperation(() => deliverReceivedEvents(events));
+		else deliverReceivedEvents(events);
 	},
 
 	/**
