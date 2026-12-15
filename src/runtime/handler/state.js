@@ -7,9 +7,12 @@ import { processMonotonicNow } from '../runtime.js';
 import { MAX_RELAY_STREAMS } from '../utils/relay-streams.js';
 import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
 
+/** @typedef {{ filePath: string, byteLength: number, ino: number, dev: number, mtimeMs: number }} DiskBody */
+/** @typedef {Buffer | DiskBody} StaticBody */
+
 /**
  * @typedef {{
- *   buffer: Buffer,
+ *   buffer: StaticBody,
  *   contentType: string,
  *   hasPercentInName?: boolean,
  *   etag: string,
@@ -18,8 +21,8 @@ import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
  *   headers: [string, string][],
  *   headersFlat: (string | number)[],
  *   revalidationHeadersFlat: string[],
- *   brBuffer?: Buffer,
- *   gzBuffer?: Buffer,
+ *   brBuffer?: StaticBody,
+ *   gzBuffer?: StaticBody,
  *   brEtag?: string,
  *   gzEtag?: string,
  *   brHeaders?: [string, string][],
@@ -31,7 +34,7 @@ import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
  * }} StaticEntry
  */
 
-/** In-memory static file cache, keyed by exact URL pathname. @type {Map<string, StaticEntry>} */
+/** Static file index, keyed by exact URL pathname. @type {Map<string, StaticEntry>} */
 export const staticCache = new Map();
 
 /**

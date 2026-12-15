@@ -17,7 +17,7 @@ import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, t
 import { platform } from './platform.js';
 import { clonePlatform } from '../utils/platform-clone.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, PublicKeys } from './ssr-dedup.js';
-import { inOwnTurn, releaseTurnIfFull } from './http-helpers.js';
+import { inOwnTurn, markOutputPending, releaseTurnIfFull } from './http-helpers.js';
 import { httpReadHeld, markShortHttpStatus } from './read-turn.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
 import { extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
@@ -533,7 +533,11 @@ function compressWhole(response, body, acceptEncoding, shared) {
 
 async function writeComplete(res, response, state, bytes, acceptEncoding, shared) {
 	const whole = compressWhole(response, bytes, acceptEncoding, shared);
-	const body = isPromise(whole.body) ? await whole.body : whole.body;
+	let body = whole.body;
+	if (isPromise(body)) {
+		markOutputPending(res);
+		body = await body;
+	}
 	if (state.aborted) return;
 	writeHeaders(res, response, state, body.byteLength, body === bytes ? '' : whole.encoding);
 	res.end(body);

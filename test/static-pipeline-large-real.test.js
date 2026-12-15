@@ -50,6 +50,7 @@ describe.each([false, true])('large static answers in a pipeline with TLS=%s', (
 			files: {
 				'client/small.txt': small,
 				'client/large.txt': large,
+				'client/disk.txt': large + large,
 				'prerendered/large.html': large
 			}
 		});
@@ -65,6 +66,7 @@ describe.each([false, true])('large static answers in a pipeline with TLS=%s', (
 		['large then small', request('/large.txt') + request('/small.txt'), [[200, large], [200, small]]],
 		['small then large then small', request('/small.txt') + request('/large.txt') + request('/small.txt'), [[200, small], [200, large], [200, small]]],
 		['two large', request('/large.txt').repeat(2), [[200, large], [200, large]]],
+		['disk range then small', request('/disk.txt', 'Range: bytes=0-262143\r\n') + request('/small.txt'), [[206, large.slice(0, 262144)], [200, small]]],
 		['large range then small', request('/large.txt', 'Range: bytes=3-\r\n') + request('/small.txt'), [[206, large.slice(3)], [200, small]]],
 		['large prerendered page then small', request('/large') + request('/small.txt'), [[200, large], [200, small]]]
 	])('serves %s', async (_name, input, expected) => {

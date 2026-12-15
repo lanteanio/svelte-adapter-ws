@@ -18,7 +18,7 @@ import { revalidationHeaders } from '../utils/revalidation-headers.js';
 import { monotonicNow, now } from '../runtime.js';
 import { staticLastModifiedTime } from './static-last-modified.js';
 import { staticCache, prerenderedDirStyle, decodeCache } from './state.js';
-import { send400, wireValue } from './http-helpers.js';
+import { markOutputPending, send400, wireValue } from './http-helpers.js';
 import { releaseHttpReadIfFull } from './read-turn.js';
 
 // File extensions that browsers cannot render inline. Serving these with
@@ -359,9 +359,9 @@ const STATIC_BACKPRESSURE_THRESHOLD = 1024 * 1024;
 /** @type {WeakSet<ArrayBufferLike>} */
 const pacedBodies = new WeakSet();
 
-/** @param {Buffer | undefined} buffer */
+/** @param {import('./state.js').StaticBody | undefined} buffer */
 function paceLargeBody(buffer) {
-	if (buffer !== undefined && buffer.byteLength > STATIC_BACKPRESSURE_THRESHOLD) pacedBodies.add(buffer.buffer);
+	if (Buffer.isBuffer(buffer) && buffer.byteLength > STATIC_BACKPRESSURE_THRESHOLD) pacedBodies.add(buffer.buffer);
 }
 
 /** @param {unknown} chunk */
@@ -450,6 +450,36 @@ export function paceStaticTlsWrites(server) {
 	server.on('secureConnection', paceSocketWrites);
 }
 
+const MAX_STATIC_MEMORY_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_STATIC_MEMORY_TOTAL_BYTES = 64 * 1024 * 1024;
+const DISK_CHUNK = 64 * 1024;
+
+// Count a representation only once even when several clean paths point at it.
+export function staticMemoryBytes() {
+	let used = 0;
+	for (const entry of new Set(staticCache.values())) {
+		for (const body of [entry.buffer, entry.brBuffer, entry.gzBuffer]) {
+			if (Buffer.isBuffer(body)) used += body.byteLength;
+		}
+	}
+	return used;
+}
+
+/** @param {import('./state.js').StaticBody} body */
+function staticDigest(body) {
+	const hash = createHash('sha256');
+	if (Buffer.isBuffer(body)) return hash.update(body).digest('base64url');
+	const scratch = Buffer.allocUnsafe(DISK_CHUNK);
+	const fd = fs.openSync(body.filePath, 'r');
+	try {
+		for (;;) {
+			const n = fs.readSync(fd, scratch, 0, scratch.length, null);
+			if (n === 0) return hash.digest('base64url');
+			hash.update(n === scratch.length ? scratch : scratch.subarray(0, n));
+		}
+	} finally { fs.closeSync(fd); }
+}
+
 /**
  * Load a directory into the static cache.
  * @param {string} dir
@@ -461,8 +491,21 @@ export function paceStaticTlsWrites(server) {
  *   overridden.
  * @param {{ pattern: string, cacheControl: string }[] | null} [staticCacheControl]
  *   prevalidated path-specific cache policies, resolved once per file.
+ * @param {{ maxFileBytes?: number, maxTotalBytes?: number } | null} [memoryLimits]
  */
-export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, staticCacheControl = null) {
+export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, staticCacheControl = null, memoryLimits = null) {
+	const maxFile = memoryLimits?.maxFileBytes ?? MAX_STATIC_MEMORY_FILE_BYTES;
+	const maxTotal = memoryLimits?.maxTotalBytes ?? MAX_STATIC_MEMORY_TOTAL_BYTES;
+	let used = staticMemoryBytes();
+	function indexBody(filePath, stat) {
+		if (maxFile && stat.size <= maxFile && used + stat.size <= maxTotal) {
+			const bytes = fs.readFileSync(filePath);
+			used += bytes.byteLength;
+			return bytes;
+		}
+		return { filePath, byteLength: stat.size, ino: stat.ino, dev: stat.dev, mtimeMs: stat.mtimeMs };
+	}
+
 	// The directory walker starts below base; appPath still includes it.
 	const immutablePrefix = `${appPath.slice(base.length)}/immutable/`;
 	walk(dir, (relPath, absPath, rootReal, resolvedPath, stat) => {
@@ -471,7 +514,9 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 
 		const urlPath = `${urlPrefix}/${relPath}`;
 		const contentType = mimeLookup(relPath);
-		const buffer = fs.readFileSync(resolvedPath);
+		removeCleanAlias(urlPath);
+		if (staticCache.delete(urlPath)) used = staticMemoryBytes();
+		const buffer = indexBody(resolvedPath, stat);
 
 		/** @type {[string, string][]} */
 		const headers = [
@@ -487,7 +532,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		} else {
 			// Hash the indexed bytes once. Encoders can produce different bytes
 			// for equivalent content, so each coding keeps its own weak tag.
-			etag = 'W/"' + createHash('sha256').update(buffer).digest('base64url') + '"';
+			etag = 'W/"' + staticDigest(buffer) + '"';
 			const configuredCacheControl = resolveStaticCacheControl(relPath, staticCacheControl);
 			// Future and pre-1900 file times cannot supply an HTTP date.
 			if (STATIC_LAST_MODIFIED) lastModifiedMs = staticLastModifiedTime(stat.mtimeMs, now());
@@ -527,12 +572,12 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 			const brPath = resolveConfinedFile(absPath + '.br', rootReal);
 			const gzPath = resolveConfinedFile(absPath + '.gz', rootReal);
 			if (brPath !== null) {
-				const brBuf = fs.readFileSync(brPath);
-				if (brBuf.byteLength < buffer.byteLength) entry.brBuffer = brBuf;
+				const stat = fs.statSync(brPath);
+				if (stat.size < buffer.byteLength) entry.brBuffer = indexBody(brPath, stat);
 			}
 			if (gzPath !== null) {
-				const gzBuf = fs.readFileSync(gzPath);
-				if (gzBuf.byteLength < buffer.byteLength) entry.gzBuffer = gzBuf;
+				const stat = fs.statSync(gzPath);
+				if (stat.size < buffer.byteLength) entry.gzBuffer = indexBody(gzPath, stat);
 			}
 			// Bake each available coding's validator and headers now, beside the
 			// buffer they belong to: serving a coded response then costs the same
@@ -555,7 +600,6 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		paceLargeBody(entry.brBuffer);
 		paceLargeBody(entry.gzBuffer);
 
-		removeCleanAlias(urlPath);
 		staticCache.set(urlPath, entry);
 		// Also under its composed form, as SvelteKit's Node adapter keys its
 		// files: a name written decomposed, as some macOS tools write it, is found
@@ -761,6 +805,50 @@ export function staticPreconditions(entry, repEtag, ifMatch, ifUnmodifiedSince, 
 	return 0;
 }
 
+// Hand the first slice to Node in the request turn so a later pipelined
+// request cannot overtake the response. The ReadStream owns the descriptor
+// from then on and follows the socket's backpressure.
+/** @param {import('./state.js').DiskBody} body */
+function streamDiskStatic(res, status, headers, body, start, end) {
+	let fd;
+	try {
+		fd = fs.openSync(body.filePath, 'r');
+		const stat = fs.fstatSync(fd);
+		// Never send a replacement file under the old representation's headers.
+		if (!stat.isFile() || stat.dev !== body.dev || stat.ino !== body.ino ||
+			stat.size !== body.byteLength || stat.mtimeMs !== body.mtimeMs) {
+			throw new Error('Static file changed since indexing');
+		}
+		const size = end - start + 1;
+		const first = Buffer.allocUnsafe(Math.min(size, DISK_CHUNK));
+		const n = fs.readSync(fd, first, 0, first.length, start);
+		if (n !== first.length) throw new Error('Short static file read');
+		res.writeHead(status, headers);
+		if (n === size) {
+			res.end(first);
+		} else {
+			markOutputPending(res);
+			const tail = fs.createReadStream(body.filePath, { fd, start: start + n, end, highWaterMark: 256 * 1024 });
+			fd = undefined;
+			res.once('close', () => tail.destroy());
+			tail.on('error', () => res.destroy());
+			tail.once('end', () => {
+				if (tail.bytesRead === size - n) res.end();
+				else res.destroy();
+			});
+			const send = () => tail.pipe(res, { end: false });
+			if (res.write(first)) send();
+			else res.once('drain', send);
+		}
+	} catch {
+		if (res.headersSent) res.destroy();
+		else res.writeHead(500, { 'content-length': '0' }).end();
+	} finally {
+		if (fd !== undefined) fs.closeSync(fd);
+	}
+	releaseHttpReadIfFull(res);
+}
+
 /**
  * @param {import('node:http').ServerResponse} res
  * @param {import('./state.js').StaticEntry} entry
@@ -795,13 +883,13 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 		headers = /** @type {[string, string][]} */ (entry.brHeaders);
 		headersFlat = /** @type {(string | number)[]} */ (entry.brHeadersFlat);
 		revalidation = /** @type {string[]} */ (entry.brRevalidationHeadersFlat);
-		body = /** @type {Buffer} */ (entry.brBuffer);
+		body = /** @type {import('./state.js').StaticBody} */ (entry.brBuffer);
 		repEtag = /** @type {string} */ (entry.brEtag);
 	} else if (encoding === 'gzip') {
 		headers = /** @type {[string, string][]} */ (entry.gzHeaders);
 		headersFlat = /** @type {(string | number)[]} */ (entry.gzHeadersFlat);
 		revalidation = /** @type {string[]} */ (entry.gzRevalidationHeadersFlat);
-		body = /** @type {Buffer} */ (entry.gzBuffer);
+		body = /** @type {import('./state.js').StaticBody} */ (entry.gzBuffer);
 		repEtag = /** @type {string} */ (entry.gzEtag);
 	}
 
@@ -861,7 +949,6 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 		// validator and, for a coded one, its content-encoding, so the client can
 		// see which octet sequence these offsets belong to.
 		const { start, end } = range;
-		const slice = body.subarray(start, end + 1);
 		/** @type {(string | number)[]} */
 		const flat = [
 			'content-type', entry.contentType,
@@ -871,12 +958,13 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 			flat.push(headers[i][0], headers[i][1]);
 		}
 		// Last, as in flattenHeaders.
-		flat.push('content-length', slice.byteLength);
+		flat.push('content-length', end - start + 1);
+		if (!headOnly && !Buffer.isBuffer(body)) return streamDiskStatic(res, 206, flat, body, start, end);
 		res.writeHead(206, flat);
 		// node drops the body of a HEAD reply on its own; not handing it the
 		// slice keeps the HEAD answer from depending on that.
 		if (headOnly) res.end();
-		else res.end(slice);
+		else res.end(body.subarray(start, end + 1));
 		releaseHttpReadIfFull(res);
 		return;
 	}
@@ -885,6 +973,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 	// writeHead, no per-request allocation, and the validator written here is
 	// that representation's own. Node adds the Date header itself (cached
 	// per-second internally).
+	if (!headOnly && !Buffer.isBuffer(body)) return streamDiskStatic(res, 200, headersFlat, body, 0, body.byteLength - 1);
 	res.writeHead(200, headersFlat);
 	if (headOnly) {
 		res.end();

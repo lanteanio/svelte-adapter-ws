@@ -83,9 +83,11 @@ describe('TLS writes of large cached static bodies are paced', () => {
 		fs.writeFileSync(path.join(dir, 'slice.bin'), randomBytes(SLICE));
 		fs.writeFileSync(path.join(dir, 'large.bin.br'), brotliCompressSync(bytes));
 		fs.writeFileSync(path.join(dir, 'large.bin.gz'), gzipSync(bytes));
-		assets.cacheDir(dir, '/tls-pacing', false);
+		// Keep five slices resident to exercise the cached writer separately from disk streaming.
+		assets.cacheDir(dir, '/tls-pacing', false, null, null, { maxFileBytes: SIZE });
 		const entry = staticCache.get('/tls-pacing/large.bin');
 		body = entry.buffer;
+		expect(Buffer.isBuffer(body)).toBe(true);
 		compressed = [entry.brBuffer, entry.gzBuffer];
 		for (const encoded of compressed) expect(encoded?.byteLength).toBeGreaterThan(SLICE);
 		small = staticCache.get('/tls-pacing/slice.bin').buffer;

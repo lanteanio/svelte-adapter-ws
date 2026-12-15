@@ -1,0 +1,82 @@
+import { get } from 'node:http';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
+
+let payload, runtime, files, staticCache, cacheDir, staticMemoryBytes;
+const plain = Buffer.from('public file '.repeat(24000));
+const br = brotliCompressSync(plain);
+const gzip = gzipSync(plain);
+
+beforeAll(async () => {
+	payload = buildRuntime({ files: {
+		'client/large.bin': Buffer.alloc(4 * 1024 * 1024 + 1, 42),
+		'assets/page.txt': plain,
+		'assets/page.txt.br': br,
+		'assets/page.txt.gz': gzip,
+		'assets/empty.txt': '',
+		'assets/change.txt': 'original',
+		'budget/small.txt': '12345678'
+	} });
+	runtime = await bootRuntime(payload);
+	const load = file => import(pathToFileURL(join(payload.dir, 'handler', file)).href);
+	({ staticCache } = await load('state.js'));
+	({ cacheDir, staticMemoryBytes } = await load('static-assets.js'));
+	files = join(payload.dir, 'assets');
+	cacheDir(files, '/disk', false, null, null, { maxFileBytes: 0 });
+});
+
+afterAll(async () => { await runtime?.close(); payload?.cleanup(); });
+
+function read(route, headers = {}, method = 'GET') {
+	return new Promise((resolve, reject) => {
+		get(runtime.origin + route, { headers, method }, res => {
+			const chunks = [];
+			res.on('data', chunk => chunks.push(chunk));
+			res.on('error', reject);
+			res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+		}).on('error', reject);
+	});
+}
+
+it('bounds resident bytes and reclaims an overwritten entry before testing the budget', async () => {
+	expect(staticMemoryBytes()).toBe(0);
+	const options = { maxTotalBytes: 8 };
+	const dir = join(payload.dir, 'budget');
+	for (const prefix of ['/cached', '/cached', '/overflow']) cacheDir(dir, prefix, false, null, null, options);
+	expect(staticMemoryBytes()).toBe(8);
+	expect(Buffer.isBuffer(staticCache.get('/cached/small.txt').buffer)).toBe(true);
+	expect(Buffer.isBuffer(staticCache.get('/overflow/small.txt').buffer)).toBe(false);
+	expect((await read('/overflow/small.txt')).body.toString()).toBe('12345678');
+	const large = await read('/large.bin');
+	expect(large.body.equals(Buffer.alloc(4 * 1024 * 1024 + 1, 42))).toBe(true);
+});
+
+it.each([['identity', plain], ['br', br], ['gzip', gzip]])('serves %s bytes, validators and ranges from disk', async (coding, bytes) => {
+	const headers = { 'accept-encoding': coding };
+	const full = await read('/disk/page.txt', headers);
+	expect(full.status).toBe(200);
+	expect(full.body.equals(bytes)).toBe(true);
+	expect(full.headers['content-encoding'] ?? 'identity').toBe(coding);
+	const partial = await read('/disk/page.txt', { ...headers, range: 'bytes=3-' });
+	expect(partial.status).toBe(206);
+	expect(partial.headers['content-range']).toBe(`bytes 3-${bytes.length - 1}/${bytes.length}`);
+	expect(partial.body.equals(bytes.subarray(3))).toBe(true);
+	const head = await read('/disk/page.txt', headers, 'HEAD');
+	expect(head.body.length).toBe(0);
+	expect(Number(head.headers['content-length'])).toBe(bytes.length);
+	expect((await read('/disk/page.txt', { ...headers, 'if-none-match': full.headers.etag })).status).toBe(304);
+	expect((await read('/disk/page.txt', { ...headers, range: 'bytes=' + bytes.length + '-' })).status).toBe(416);
+});
+
+it('ends an empty file and refuses changed bytes under an old validator', async () => {
+	const empty = await read('/disk/empty.txt');
+	expect(empty.status).toBe(200);
+	expect(empty.body.length).toBe(0);
+	writeFileSync(join(files, 'change.txt'), 'replacement');
+	expect((await read('/disk/change.txt')).status).toBe(500);
+	expect((await read('/disk/page.txt')).body.equals(plain)).toBe(true);
+});

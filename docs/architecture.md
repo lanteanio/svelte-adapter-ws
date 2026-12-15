@@ -65,7 +65,7 @@ root and respect the dotfile policy, including links for precompressed
 files. The index visits each directory once under its real path. A link
 from `latest` to `v3` leaves `v3` as the public directory.
 
-The in-memory static cache negotiates precompressed representations by
+The static index negotiates precompressed representations by
 the weights in `Accept-Encoding` (RFC 9110 12.5.3). Each coding of a
 mutable file has its own weak ETag. Single byte ranges use the selected
 representation's coordinates. An unsatisfiable range, including the

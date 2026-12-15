@@ -362,6 +362,11 @@ trust behavior. This feature is disabled by default.
 
 ## Static file revalidation
 
+Each worker caches up to 64 MiB of static and prerendered bytes. Files over
+4 MiB and representations that exceed the remaining budget stream from disk.
+Keep the deployed files in place for the lifetime of the worker. Restart
+the worker to index a new build.
+
 The adapter hashes mutable static and prerendered files once when it indexes
 them. A timestamp change alone keeps the weak ETag stable. Editing the bytes
 changes the tag even if the size and file time stay the same. Identity,

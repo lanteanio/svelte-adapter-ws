@@ -3,6 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, expect, it } from 'vitest';
+import { rawConversation } from './helpers/raw-http.js';
 import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
 
 let payload, runtime, writeResponse;
@@ -49,6 +50,17 @@ it.each(['/shared', '/private'])('retains length and compression on ready multi-
 	expect(result.headers['content-encoding']).toBe('gzip');
 	expect(Number(result.headers['content-length'])).toBe(result.body.length);
 	expect(gunzipSync(result.body).toString()).toBe('body'.repeat(8192 * 4));
+});
+
+it('finishes an offloaded encoding before the next pipelined request', async () => {
+	const input = 'GET /private HTTP/1.1\r\nHost: localhost\r\nAccept-Encoding: gzip\r\n\r\n' +
+		'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n';
+	const { raw } = await rawConversation(runtime.port, [[0, input]], { wait: 3000 });
+	const start = raw.indexOf('\r\n\r\n') + 4;
+	expect(raw.slice(0, start)).toMatch(/content-encoding: gzip/i);
+	const end = start + Number(/content-length: (\d+)/i.exec(raw)?.[1]);
+	expect(gunzipSync(Buffer.from(raw.slice(start, end), 'latin1')).toString()).toBe('body'.repeat(8192 * 4));
+	expect(raw.slice(end)).toMatch(/^HTTP\/1\.1 200 [\s\S]*\r\n\r\nOK$/);
 });
 
 it('rejects invalid status text before sending the body', async () => {

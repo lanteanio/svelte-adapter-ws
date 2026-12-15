@@ -375,6 +375,13 @@ export function missesHost(req) {
 // and on each response handed out, the line it belongs to.
 const LINE = Symbol('svelte-adapter-ws.pipeline');
 
+// The application has supplied a complete answer. Only a file transfer or
+// compression job remains, so the next request can wait for output to finish.
+const OUTPUT_PENDING = Symbol('svelte-adapter-ws.output-pending');
+export function markOutputPending(res) {
+	res[OUTPUT_PENDING] = true;
+}
+
 // On a socket whose forbidden method is answered once its head has ended:
 // the reader of the bytes node's parser reports after it gave up.
 const PENDING_HEAD = Symbol('svelte-adapter-ws.pending-head');
@@ -628,6 +635,11 @@ function nextInLine(socket, line) {
 		return;
 	}
 	if (ahead !== null && !ahead.writableEnded) {
+		if (ahead[OUTPUT_PENDING]) {
+			line.scheduled = true;
+			ahead.once('finish', () => nextInLine(socket, line));
+			return;
+		}
 		line.waiting.length = 0;
 		if (next.req === null) socket.destroy();
 		else closeBehindWaitingAnswer(next.req);

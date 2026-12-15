@@ -1963,6 +1963,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocating containers and reject overflowing integers. Game and smooth
   messages that exceed the compact encoding budget keep their JSON fallback.
 
+- Each worker keeps at most 64 MiB of static file contents in memory. Files
+  over 4 MiB and overflow assets stream from the indexed build directory.
+
 - Static files and their `.br` and `.gz` companions stay inside the client
   or prerendered output directory. Either root can itself be a link. Inside
   it, the index skips broken links, links to excluded dot paths and links
