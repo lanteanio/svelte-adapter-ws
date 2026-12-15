@@ -1565,10 +1565,6 @@
 				"ours": "import type { WebSocket } from './index.js';\n"
 			},
 			{
-				"lead": "\t * live `upgrade_inflight`, `upgrade_max_concurrent`,\n\t * `upgrade_per_tick_budget`, `upgrade_admission_saturated`,\n\t * `upgrade_admission_recoveries_total` and the pacing-queue trio\n\t * `upgrade_deferred_depth`,\n",
-				"ours": "\t * pacing-queue trio `upgrade_deferred_depth`,\n"
-			},
-			{
 				"lead": "\t * real uWS socket AND reported by `platform.maxPayloadLength` from the\n",
 				"ours": "\t * real ws receiver AND reported by `platform.maxPayloadLength` from the\n"
 			},

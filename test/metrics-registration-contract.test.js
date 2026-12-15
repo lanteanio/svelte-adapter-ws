@@ -38,6 +38,7 @@ const FILES = [
 	'src/runtime/handler/realtime.js',
 	'src/testing.js',
 	'src/runtime/utils/assertions.js',
+	'src/runtime/utils/metrics.js',
 	'src/plugins/smooth/server.js'
 ];
 

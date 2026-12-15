@@ -36,7 +36,7 @@ import {
 } from '../utils/subscribe-policy.js';
 import { isValidWireTopic } from '../utils/topic.js';
 import { assert, fatal, wireAssertionMetrics } from '../utils/assertions.js';
-import { beginMetricRegistration, containMetricInstrument, createPreAttachCounter, mirrorRegistry } from '../utils/metrics.js';
+import { beginMetricRegistration, containMetricInstrument, createPreAttachCounter, mirrorRegistry, registerAdmissionMetrics } from '../utils/metrics.js';
 import { metricsRegistry } from '../metrics-bridge.js';
 import {
 	createTransportMetricHooks, HTTP_DURATION_BUCKETS, UPGRADE_DURATION_BUCKETS,
@@ -582,9 +582,7 @@ function bindMetricsRegistry(registry, preMirrored) {
 		const gPostureState = containMetricInstrument(METRICS?.gauge(
 			'protection_posture_state', 'Current protection posture (0 normal, 1 elevated, 2 siege)'
 		));
-		const gUpgradeInflight = containMetricInstrument(METRICS?.gauge(
-			'upgrade_inflight', 'Upgrades currently between admission and open'
-		));
+		const attachAdmissionMetrics = registerAdmissionMetrics(METRICS, admission);
 		const gUpgradeDeferredDepth = containMetricInstrument(METRICS?.gauge(
 			'upgrade_deferred_depth', 'Upgrade callbacks waiting in the bounded pacing queue'
 		));
@@ -757,6 +755,7 @@ function bindMetricsRegistry(registry, preMirrored) {
 		preAttachUpgradeRejected.flush(mUpgradeRejected);
 		preAttachUpgradeDeferredRejected.flush(mUpgradeDeferredRejected);
 		preAttachUpgradeRateEvicted.flush(mUpgradeRateEvicted);
+		attachAdmissionMetrics();
 		if (gUpgradeDeferredDepth !== undefined || gUpgradeDeferredOldestAge !== undefined) {
 			admission.setDeferredObserver((depth, oldestAgeMs) => {
 				gUpgradeDeferredDepth?.set(depth);
@@ -792,7 +791,6 @@ function bindMetricsRegistry(registry, preMirrored) {
 		counters.metricsSampleHook = (telemetry) => {
 			const lvl = postureLevel();
 			gPostureState?.set(lvl === 'siege' ? 2 : lvl === 'elevated' ? 1 : 0);
-			gUpgradeInflight?.set(admission.inFlight);
 			gUpgradeDeferredDepth?.set(admission.deferredDepth);
 			gUpgradeDeferredOldestAge?.set(admission.deferredOldestAgeMs / 1000);
 			gQueueDepth?.set(queueDepthProbe !== null ? queueDepthProbe() : 0);
@@ -1364,6 +1362,7 @@ export async function handleUpgrade(req, socket, head) {
 		// Count the over-capacity reject (and only this one) so the posture's
 		// rolling reject rate reflects true gate pressure.
 		if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
+		if (!isCursor) admission.noteCapacityRejection();
 		noteUpgradeRejection(undefined, isCursor ? 'cursor_lane' : 'over_capacity', req);
 		serveUpgradeRefusal();
 		return;

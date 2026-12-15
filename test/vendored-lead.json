@@ -281,7 +281,7 @@
 		"test/crdt-replica.test.js": "ead3b9d0",
 		"test/crdt-replica-pending-fuzz.test.js": "e9ab518b",
 		"src/runtime/utils/metrics.js": "58b5fde8ecd9",
-		"src/observability.generated.d.ts": "0de56868a1fe",
+		"src/observability.generated.d.ts": "c932568e",
 		"test/replay-subscribe-race-real.test.js": "417af1abb1f4",
 		"src/runtime/utils/delivery-authorization.js": "b08679b2",
 		"src/runtime/leak-lane-rules.js": "3319615c0700",
@@ -451,7 +451,7 @@
 		"test/relay-codec-failure-real.test.js": "779fca70",
 		"test/fixture/src/hooks.ws.relay-codec-failure.js": "779fca70",
 		"src/observability.js": "ccc25307",
-		"src/runtime/metric-profile.js": "ccc25307",
+		"src/runtime/metric-profile.js": "c932568e",
 		"src/plugins/revocation/server.js": "ccc25307",
 		"src/plugins/cursor/store.js": "ccc25307",
 		"src/plugins/cursor/store.d.ts": "ccc25307",
@@ -1034,6 +1034,45 @@
 					74,
 					81,
 					85
+				]
+			]
+		},
+		"src/runtime/observability-manifest.js": {
+			"rev": "c932568e",
+			"ranges": [
+				[
+					202,
+					202,
+					202,
+					206
+				]
+			]
+		},
+		"src/runtime/utils/metrics.js": {
+			"rev": "06579e5e",
+			"ranges": [
+				[
+					414,
+					414,
+					625,
+					658
+				]
+			]
+		},
+		"test/admission-metrics.test.js": {
+			"rev": "c932568e",
+			"ranges": [
+				[
+					6,
+					7,
+					6,
+					7
+				],
+				[
+					114,
+					114,
+					114,
+					192
 				]
 			]
 		}
