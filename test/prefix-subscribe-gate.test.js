@@ -28,7 +28,7 @@
 //      subscribe, subscribe-batch, recover-on-subscribe, standalone resume,
 //      authorizeWireSubscribe).
 
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -65,27 +65,17 @@ const SRC_DIR = path.join(ROOT, 'src');
 const GATE_REGISTRY_SYMBOL = Symbol.for('adapter-uws.prefix-subscribe-gates');
 const PLUGIN_PREFIX_SYMBOL = Symbol.for('adapter-uws.plugin-owned-topic-prefixes');
 
-const MODULE_GRAPH = [
-	'subscriptions.js',
-	'runtime/runtime.js',
-	'runtime/utils/ws-symbols.js',
-	'runtime/utils/caps.js',
-	'runtime/utils/close-contract.js',
-	'runtime/utils/close-frame.js',
-	'runtime/utils/revocation-reason.js',
-	'runtime/utils/subscribe-policy.js',
-	'runtime/utils/subscription-topics.js',
-	'runtime/utils/topic.js'
-];
-
 async function loadDuplicatedSubscriptionsCopy() {
 	const dir = mkdtempSync(path.join(tmpdir(), 'adapter-ws-gate-copy-'));
-	for (const file of MODULE_GRAPH) {
-		mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
-		copyFileSync(path.join(SRC_DIR, file), path.join(dir, file));
+	const dispose = () => rmSync(dir, { recursive: true, force: true });
+	try {
+		cpSync(SRC_DIR, dir, { recursive: true });
+		const copy = await import(pathToFileURL(path.join(dir, 'subscriptions.js')).href);
+		return { copy, dispose };
+	} catch (error) {
+		dispose();
+		throw error;
 	}
-	const copy = await import(pathToFileURL(path.join(dir, 'subscriptions.js')).href);
-	return { copy, dispose: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 function clearTestGates() {
