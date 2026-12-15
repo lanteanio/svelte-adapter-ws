@@ -69,9 +69,10 @@ describe('cursor + presence tap channels over a real server', () => {
 				},
 				// Authorization gate. Used by wire-subscribes AND by
 				// platform.checkSubscribe (which the snapshot handshakes call), so
-				// the topic 'private' is unreachable via either path.
-				subscribe(_ws, topic) {
-					return topic === 'private' ? 'FORBIDDEN' : null;
+				// only the two publishers can subscribe to 'private'.
+				subscribe(ws, topic) {
+					const { id } = ws.getUserData();
+					return topic === 'private' && id !== 'member' && id !== 'mover' ? 'FORBIDDEN' : null;
 				},
 				message(ws, { data, platform }) {
 					let m;
@@ -105,6 +106,9 @@ describe('cursor + presence tap channels over a real server', () => {
 			const frame = JSON.parse(raw);
 			return frame.type === 'subscribed' && frame.topic === topic && frame.ref === 1;
 		})).toBe(true));
+		// A delayed tap frame cannot disappear with the subscription reply.
+		expect(c.frames.map(raw => JSON.parse(raw)).filter(frame => frame.type !== 'welcome'))
+			.toMatchObject([{ type: 'subscribed', topic, ref: 1 }]);
 		c.clear();
 	}
 
@@ -122,9 +126,11 @@ describe('cursor + presence tap channels over a real server', () => {
 			const bob = await client('bob');     // participant of 'board'
 
 			await subscribeBase(alice, 'board');
-			alice.send({ type: 'presence-join', topic: 'board' });     // participant
-			alice.send({ type: 'presence-snapshot', topic: 'board' }); // observer
-			await alice.waitForFrame('__presence:board', 'state', data => data.alice?.id === 'alice');
+			for (const type of ['presence-join', 'presence-snapshot']) {
+				alice.clear();
+				alice.send({ type, topic: 'board' });
+				await alice.waitForFrame('__presence:board', 'state', data => data.alice?.id === 'alice');
+			}
 
 			bob.send({ type: 'presence-join', topic: 'board' });
 			await alice.waitForFrame('__presence:board', 'diff', data => data.joins.bob?.id === 'bob');
@@ -153,14 +159,16 @@ describe('cursor + presence tap channels over a real server', () => {
 			expect(attacker.frames).toHaveLength(0); // no roster state
 
 			// And a real participant on 'private' does not reach the attacker.
+			await subscribeBase(member, 'private');
 			member.send({ type: 'presence-join', topic: 'private' });
-			await wait(60);
+			await member.waitForFrame('__presence:private', 'diff', data => data.joins.member?.id === 'member');
 			expect(attacker.frames).toHaveLength(0);
 
 			// A confirmed member of the allowed topic receives its snapshot.
 			await subscribeBase(attacker, 'public');
 			attacker.send({ type: 'presence-snapshot', topic: 'public' });
 			await attacker.waitForFrame('__presence:public', 'state');
+			expect(attacker.frames).toHaveLength(1);
 		});
 	});
 
@@ -194,8 +202,10 @@ describe('cursor + presence tap channels over a real server', () => {
 			expect(attacker.frames).toHaveLength(0); // no catalog / positions
 
 			// A real mover on 'private' does not reach the attacker either.
+			await subscribeBase(mover, 'private');
+			await cursorSnapshot(mover, 'private');
 			mover.send({ type: 'cursor', topic: 'private', data: { x: 1, y: 1 } });
-			await wait(60);
+			await mover.waitForFrame('__cursor:private', 'update', ({ data }) => data.x === 1 && data.y === 1);
 			expect(attacker.frames).toHaveLength(0);
 
 			// A confirmed member of the allowed topic receives its snapshot.
