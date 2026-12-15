@@ -28,7 +28,8 @@ import {
 	completeSerializedEnvelope, finishGameEnvelope, envelopeData, createHlc, stampSeqValue,
 	resolveEntrySeq, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits,
 	resolveSendSeq, resolveReceivedSeq, assertStampableSeq, prepareBatchPublications, captureDeferredBodies, deferredBodies,
-	overrideTopicEpoch, topicEpochValue, mintTopicEpoch
+	overrideTopicEpoch, topicEpochValue, mintTopicEpoch,
+	WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority
 } from '../utils/epoch.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array, isNativeError } from 'node:util/types';
@@ -1445,6 +1446,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 }
 
 export const platform = {
+	[WS_REPLAY_AUTHORITY]: replayAuthority,
 	authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
 	// The observer lane's deny-unwind (authorizeDerivedSubscribe) runs the
 	// app's unsubscribe hook through this slot - the shared primitive has no
@@ -3097,12 +3099,10 @@ export const platform = {
 	 * old offsets everywhere identically. The subscribe ack and every resume
 	 * compare pick the new value up through `topicEpoch` above.
 	 *
-	 * @param {string} name
-	 * @returns {number} the minted epoch, as topicEpoch(name) now answers
+	 * @param {string} topic
+	 * @returns {number} the minted epoch, as topicEpoch(topic) now answers
 	 */
-	bumpTopicEpoch(name) {
-		return mintTopicEpoch(name);
-	},
+	bumpTopicEpoch: mintTopicEpoch,
 
 	now,
 	monotonic: monotonicNow,
@@ -3114,6 +3114,7 @@ export const platform = {
 	},
 	hlc: createHlc()
 };
+advertiseReplayAuthority(platform);
 
 // Captured at platform construction so internal delegation, relay, and
 // deliverReceived invoke the built-in methods directly, never a

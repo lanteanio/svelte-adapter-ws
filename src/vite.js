@@ -40,7 +40,7 @@ import {
 	DEFAULT_MAX_PAYLOAD_LENGTH
 } from './config-guards.js';
 import { assertBatchSequenceAuthority, assertBatchEntrySequenceAuthority, assertClusterSequenceAuthorityValues } from './runtime/handler/cluster-sequence-policy.js';
-import { assertStampableSeq, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveReceivedSeq } from './runtime/utils/epoch.js';
+import { assertStampableSeq, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, settleBatchCommits, resolveReceivedSeq, WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced } from './runtime/utils/backpressure.js';
 import { MAX_COALESCED_KEYS_PER_CONNECTION } from './runtime/utils/caps.js';
 import { hasSendMethod, checkSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
@@ -1402,6 +1402,7 @@ export default function uws(options = {}) {
 
 	const http = { inflightRequests: 0 };
 	const platform = {
+		[WS_REPLAY_AUTHORITY]: replayAuthority,
 		authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
 		// The observer lane's deny-unwind (authorizeDerivedSubscribe) runs the
 		// app's unsubscribe hook through this slot - the shared primitive has
@@ -2929,6 +2930,7 @@ export default function uws(options = {}) {
 			const bodyLimit = parse_as_bytes(bodyLimitSetting);
 			if (!Number.isFinite(bodyLimit)) throw new Error(`Invalid ${adapterOption.envPrefix}BODY_SIZE_LIMIT: '${bodyLimitSetting}'`);
 			const resolvedHandler = await discoverHandler(root, server.config, adapterOption);
+			advertiseReplayAuthority(platform);
 
 			// Kit 3 serves routes through the runnable SSR environment. Its legacy
 			// ssrLoadModule graph is separate, so using it would duplicate shared state.
@@ -2998,6 +3000,7 @@ export default function uws(options = {}) {
 			// (Ctrl-C, restart, programmatic close). Awaited inside vite's
 			// own close pipeline.
 			server.httpServer?.once('close', () => {
+				releaseAdvertisedReplayAuthority(platform);
 				requestServer.off?.('request', countRequest);
 				void handlerReady.catch(() => {}).then(fireShutdownOnceV);
 			});

@@ -12,6 +12,7 @@ import { monotonicNow, setTimer, clearTimer } from '../runtime.js';
 import { counters, requestSignals } from './state.js';
 import { is_tls } from './config.js';
 import { runWarmup } from './warmup.js';
+import { advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from '../utils/epoch.js';
 import { platform } from './platform.js';
 import { runAppShutdownHook } from './app-shutdown-hook.js';
 import { onExchangeClosed } from './http-helpers.js';
@@ -181,6 +182,7 @@ export async function start(server, host, port, opts = {}) {
 		setLifecycleState('starting');
 		shutdownPromise = null;
 	}
+	advertiseReplayAuthority(platform);
 	const doListen = opts.listen !== false;
 	const t0 = monotonicNow();
 	if (doListen) {
@@ -295,6 +297,7 @@ async function performShutdown(opts) {
 	counters.consistencyAuditor = null;
 	counters.resourceGrowthAuditor?.stop();
 	counters.resourceGrowthAuditor = null;
+	releaseAdvertisedReplayAuthority(platform);
 	const server = httpServer;
 	if (!server) {
 		// A boot that never listened still removes its socket file.

@@ -59,9 +59,10 @@ import { createReplay } from ${replayUrl};
 const replay = createReplay({ size: 2 });
 let ready = false;
 export function subscribe() { return true; }
-export function open(_ws, ctx) {
+export function open(ws, ctx) {
 	if (!ready) {
 		ready = true;
+		ctx.platform.send(ws, 'news', 'snapshot', replay.read('news', 0));
 		replay.publish(ctx.platform, 'news', 'item', 'one');
 		replay.publish(ctx.platform, 'news', 'item', 'two');
 		replay.publish(ctx.platform, 'news', 'item', 'three');
@@ -88,6 +89,8 @@ export function message(ws, { data, platform }) {
 		const ack = await client.waitFor((f) => f.type === 'subscribed' && f.ref === 1, 'subscribed ack');
 		const currentEpoch = ack.epoch;
 		expect(Number.isInteger(currentEpoch)).toBe(true);
+		const snapshot = await client.waitFor((f) => f.event === 'snapshot', 'empty topic snapshot');
+		expect(snapshot.data).toMatchObject({ seq: 0, epoch: currentEpoch, events: [] });
 		const staleEpoch = (currentEpoch + 1) >>> 0;
 
 		client.ws.send(JSON.stringify({ cmd: 'replay', topic: 'news', since: 2, epoch: staleEpoch }));

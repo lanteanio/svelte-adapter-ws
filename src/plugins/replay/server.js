@@ -28,7 +28,7 @@
 import { workerData } from 'node:worker_threads';
 import { isProxy } from 'node:util/types';
 import { randomU32 } from '../../runtime/runtime.js';
-import { explicitSeqValue } from '../../runtime/utils/epoch.js';
+import { createReplayAuthority, explicitSeqValue, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
 import {
 	WS_SUBSCRIPTIONS,
 	WS_SYNC_TOPIC_EPOCH,
@@ -45,80 +45,177 @@ import { readPluginOptions } from '../_shared/options.js';
 /** The keys createReplay reads; anything else draws one unknown-key warning. */
 const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
 
-// Recent sequence bounds are exact. Once a topic leaves this fixed queue,
-// the platform may still advertise its original generation. Remember every
-// displaced (topic, epoch) in a non-expiring Bloom filter. A collision costs
-// a cold rehydrate. Dropping a bit could instead join unrelated histories.
-// The filter uses 256 KiB per process, allocated on the first displacement.
-const MAX_DELIVERED_TOPICS = 4096;
 /** @typedef {{ epoch: number, seq: number }} Delivery */
-/** @type {Map<string, Delivery>} */
-const deliveredSeqs = new Map();
-/** @type {string[]} */
-const deliveryKeys = [];
-let deliveryHead = 0;
-/** @type {Uint32Array | undefined} */
-let displaced;
-let displacementCount = 0;
+/** @typedef {ReturnType<typeof createReplayAuthority>} Authority */
+
+// Custom platforms without a replay authority keep their delivery records here.
+const fallbackAuthority = /* @__PURE__ */ createReplayAuthority(null);
+
+/** @returns {Authority | null} */
+function globalAuthority() {
+	const advertised = /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
+	return advertised && typeof advertised.delivered === 'function' ? advertised : null;
+}
+
+/** @param {any} platform @param {boolean} [knownSync] @returns {Authority | null} */
+function authorityFor(platform, knownSync = false) {
+	if (platform == null) return null;
+	try {
+		const own = platform[WS_REPLAY_AUTHORITY];
+		if (own && typeof own.delivered === 'function') return own;
+		if ((knownSync || typeof platform[WS_SYNC_TOPIC_EPOCH] === 'function') && typeof platform.topicEpoch === 'function') {
+			return fallbackAuthority;
+		}
+	} catch { /* throwing platform accessor */ }
+	return null;
+}
+
+/**
+ * The epoch `authority` currently advertises for `topic`. Built-in authorities
+ * answer from their own source without consulting a foreign or partial platform;
+ * custom platforms without a source fail closed to `failClosedEpoch` when the
+ * platform cannot be queried.
+ * @param {Authority} authority
+ * @param {string} topic
+ * @param {any} platform
+ * @param {number | undefined} [failClosedEpoch]
+ * @returns {number | undefined}
+ */
+function answeredFor(authority, topic, platform, failClosedEpoch = undefined) {
+	if (typeof authority.topicEpoch === 'function') {
+		try {
+			const epoch = authority.topicEpoch(topic);
+			if (Number.isInteger(epoch) && epoch >= 0 && epoch <= 0xffffffff) return epoch;
+		} catch { /* fall back to failClosedEpoch */ }
+		return failClosedEpoch;
+	}
+	if (platform != null && authorityFor(platform) === authority) {
+		const epoch = platformTopicEpoch(platform, topic);
+		if (epoch !== undefined) return epoch;
+	}
+	return failClosedEpoch;
+}
+
+/**
+ * Release the platform epochs of rings belonging to a replay buffer that was
+ * garbage-collected without calling `clear()`.
+ * @type {FinalizationRegistry<Map<string, TopicState>>}
+ */
+const abandonedBuffers = /* @__PURE__ */ new FinalizationRegistry((heldTopics) => {
+	try {
+		for (const [topic, state] of heldTopics) {
+			const delivery = state.delivery;
+			if (delivery === null || state.authority === null) continue;
+			state.delivery = null;
+			try { state.authority.abandon(topic, delivery, state.epoch); } catch { /* best effort */ }
+		}
+	} finally {
+		heldTopics.clear();
+	}
+});
 
 // A synchronous platform callback can start a replacement buffer before
 // returning. Reserve the proposed cursor across that callback without
 // committing it on refusal. Only nested fan-out needs a stack allocation.
-/** @typedef {Delivery & { topic: string, previous: Reservation | null, superseded: boolean }} Reservation */
+/** @typedef {Delivery & { topic: string, authority: Authority | null, platform: any, previous: Reservation | null, superseded: boolean }} Reservation */
 /** @type {Reservation | null} */
 let inFlight = null;
-/** @param {TopicState} state */
-function reserveDelivery(state) {
+/** @param {TopicState} state @param {any} platform */
+function reserveDelivery(state, platform) {
 	// The outer ring already holds the in-flight number. A nested call
 	// can revisit this same ring, so it needs an independent stack link.
-	if (inFlight === null) return inFlight = state;
-	return inFlight = { topic: state.topic, epoch: state.epoch, seq: state.seq, previous: inFlight, superseded: false };
+	if (inFlight === null) {
+		state.platform = platform;
+		return inFlight = state;
+	}
+	return inFlight = {
+		topic: state.topic,
+		epoch: state.epoch,
+		seq: state.seq,
+		authority: state.authority,
+		platform,
+		previous: inFlight,
+		superseded: false
+	};
 }
 
 /** @param {Reservation} current */
 function releaseDelivery(current) {
 	inFlight = current.previous;
+	current.previous = null;
+	current.platform = null;
 	if (current.superseded) current.superseded = false;
 }
 
-/** @param {string} topic @param {number} epoch @param {boolean} add */
-function displacedGeneration(topic, epoch, add) {
-	if (typeof topic !== 'string') return false;
-	if (add) displacementCount++;
-	const bits = displaced ??= new Uint32Array(65536);
-	let hash = 0x811c9dc5 ^ epoch;
-	for (let i = 0; i < topic.length; i++) hash = Math.imul(hash ^ topic.charCodeAt(i), 0x01000193);
-	const stride = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b) | 1;
-	for (let i = 0; i < 4; i++, hash = (hash + stride) | 0) {
-		const index = (hash >>> 5) & 0xffff;
-		const mask = 1 << (hash & 31);
-		if (add) bits[index] |= mask;
-		else if (!(bits[index] & mask)) return false;
-	}
-	return true;
+/**
+ * Whether an in-flight reservation shares an epoch scope with `(authority, platform)`.
+ * Built-in servers each own a distinct authority; custom platforms using the
+ * shared fallback authority coordinate within that fallback authority, and
+ * plain platforms without an authority coordinate only by object identity.
+ * @param {Reservation} pending
+ * @param {Authority | null} authority
+ * @param {any} platform
+ */
+function sameReservationScope(pending, authority, platform) {
+	if (authority !== null && pending.authority === authority) return true;
+	return platform != null && pending.platform === platform;
 }
 
-/** @param {string} topic @param {number} epoch @param {number} seq */
-function noteDelivered(topic, epoch, seq) {
-	const last = deliveredSeqs.get(topic);
-	if (last !== undefined) {
-		if (last.epoch === epoch) {
-			if (seq > last.seq) last.seq = seq;
-			return last;
+/**
+ * A nested send or rotation has taken over this topic. An outer send
+ * finishing later must not restore its older generation.
+ * @param {Reservation | null} pending @param {string} topic @param {number} epoch @param {Authority | null} authority @param {any} platform
+ */
+function supersedePending(pending, topic, epoch, authority, platform) {
+	for (; pending !== null; pending = pending.previous) {
+		if (pending.topic === topic && pending.epoch !== epoch && sameReservationScope(pending, authority, platform)) {
+			pending.superseded = true;
 		}
-		displacedGeneration(topic, last.epoch, true);
-	} else if (deliveryKeys.length < MAX_DELIVERED_TOPICS) {
-		deliveryKeys.push(topic);
-	} else {
-		const oldest = deliveryKeys[deliveryHead];
-		displacedGeneration(oldest, deliveredSeqs.get(oldest).epoch, true);
-		deliveredSeqs.delete(oldest);
-		deliveryKeys[deliveryHead] = topic;
-		deliveryHead = (deliveryHead + 1) % MAX_DELIVERED_TOPICS;
 	}
-	const record = { epoch, seq };
-	deliveredSeqs.set(topic, record);
-	return record;
+}
+
+/**
+ * Keep a compact sequence record without retaining the ring or its payload.
+ * @param {TopicState} state @param {number} seq @param {any} [platform] @param {boolean} [skipLookup]
+ */
+function rememberDelivery(state, seq, platform, skipLookup = false) {
+	const authority = state.authority;
+	if (authority === null) return;
+	const epoch = state.epoch;
+	const current = state.delivery;
+	if (current !== null && current.active && current.epoch === epoch) {
+		if (seq > current.seq) current.seq = seq;
+		return;
+	}
+	const keepEnded = skipLookup && typeof authority.topicEpoch !== 'function';
+	const answered = !keepEnded && authority.deliveries.has(state.topic)
+		? answeredFor(authority, state.topic, platform)
+		: undefined;
+	// A re-entrant platform.topicEpoch getter can record, rotate or retire this ring.
+	if (state.epoch !== epoch || state.authority !== authority) return;
+	const after = state.delivery;
+	if (after !== null && after.active && after.epoch === epoch) {
+		if (seq > after.seq) after.seq = seq;
+		return;
+	}
+	const recorded = authority.record(state.topic, epoch, seq, answered, keepEnded);
+	if (state.retired) {
+		authority.release(state.topic, recorded, answeredFor(authority, state.topic, platform, recorded.epoch));
+		return;
+	}
+	state.delivery = recorded;
+}
+
+/**
+ * Release a ring's delivery record once the ring has retired or moved authority.
+ * @param {TopicState} state @param {any} [platform]
+ */
+function releaseStateDelivery(state, platform) {
+	const delivery = state.delivery;
+	const authority = state.authority;
+	if (delivery === null || authority === null) return;
+	state.delivery = null;
+	authority.release(state.topic, delivery, answeredFor(authority, state.topic, platform, delivery.epoch));
 }
 
 /**
@@ -129,10 +226,14 @@ function noteDelivered(topic, epoch, seq) {
  * @returns {number | undefined}
  */
 function platformTopicEpoch(platform, topic) {
-	if (platform == null || typeof platform[WS_SYNC_TOPIC_EPOCH] !== 'function' || typeof platform.topicEpoch !== 'function') return undefined;
-	let epoch;
-	try { epoch = platform.topicEpoch(topic); } catch { return undefined; }
-	return Number.isInteger(epoch) && epoch >= 0 && epoch <= 0xffffffff ? epoch : undefined;
+	if (platform == null) return undefined;
+	try {
+		if (typeof platform[WS_SYNC_TOPIC_EPOCH] !== 'function' || typeof platform.topicEpoch !== 'function') return undefined;
+		const epoch = platform.topicEpoch(topic);
+		return Number.isInteger(epoch) && epoch >= 0 && epoch <= 0xffffffff ? epoch : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /**
@@ -141,15 +242,13 @@ function platformTopicEpoch(platform, topic) {
  * @param {string} topic
  * @param {number} epoch
  * @param {number} firstSeq
- * @param {boolean} [checkDisplaced]
+ * @param {Authority | null} authority
  */
-function namesDeliveredSequence(topic, epoch, firstSeq, checkDisplaced = true) {
+function namesDeliveredSequence(topic, epoch, firstSeq, authority, platform = null) {
 	for (let pending = inFlight; pending !== null; pending = pending.previous) {
-		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq) return true;
+		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq && sameReservationScope(pending, authority, platform)) return true;
 	}
-	const last = deliveredSeqs.get(topic);
-	if (last !== undefined && last.epoch === epoch && last.seq >= firstSeq) return true;
-	return checkDisplaced && displaced !== undefined && displacedGeneration(topic, epoch, false);
+	return authority !== null && authority.delivered(topic, epoch, firstSeq);
 }
 
 const TOPIC_PREFIX = '__replay:';
@@ -383,7 +482,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 // Counter topics retain the original ring layout. Only a caller-numbered
 // generation owns this floor, including when its value is zero.
 const CALLER_FLOOR = Symbol('replay.caller-floor');
-/** @typedef {ReplayRing & Reservation & { retired: boolean, delivery: Delivery | null, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
+/** @typedef {ReplayRing & Reservation & { retired: boolean, authority: Authority | null, delivery: import('../../runtime/utils/epoch.js').ReplayDelivery | null, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
 
 /**
  * @typedef {Object} ReplayRead
@@ -493,7 +592,7 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  * @example
  * ```js
  * // src/hooks.ws.js
- * import { replay } from '$lib/server/replay';
+ * import { replay } from '#lib/server/replay.js';
  *
  * // Authorizes each replay request (waiting for any in-flight subscribe on the
  * // same topic to settle) and replies with `__replay:{topic}` `denied` on refusal.
@@ -503,7 +602,7 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  * @example
  * ```js
  * // +page.server.js
- * import { replay } from '$lib/server/replay';
+ * import { replay } from '#lib/server/replay.js';
  *
  * export async function load({ platform }) {
  *   const messages = await db.getRecentMessages();
@@ -514,7 +613,7 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  * @example
  * ```js
  * // +page.server.js (form action that publishes)
- * import { replay } from '$lib/server/replay';
+ * import { replay } from '#lib/server/replay.js';
  *
  * export const actions = {
  *   send: async ({ request, platform }) => {
@@ -571,22 +670,15 @@ export function createReplay(options = {}) {
 	 */
 	const topics = new Map();
 
-	// Generation tokens. A topic without state uses its observed platform epoch or
-	// falls back to `vacantEpoch`. The first publish inherits that choice,
-	// so a cursor read while the topic was empty (seq 0) still matches
-	// once the first message lands. Every
-	// time a topic's state is dropped its sequence restarts, so the vacant
-	// token advances: the dropped topic, now vacant, no longer matches any
-	// cursor taken from it. The advance also moves every other vacant topic,
-	// which only turns their seq-0 cursors into a gap; a false gap costs a
-	// reload, a missed one serves a foreign history. Tokens are a counter from
-	// a counter passed through a permutation keyed per instance: the counter
-	// never repeats within an instance (short of 2^32 restarts), the keyed
-	// permutation keeps two tokens from revealing how many topics restarted
-	// between them, and two instances, such as a process and its restart,
-	// share a token only by a 2^-32 chance. Keys and start come from the
-	// runtime RNG, so a seeded harness reproduces them.
+	// When a topic has no ring in this buffer, every reader, replay() and the
+	// first publish resolve the platform's own epoch (explicit, last used, or
+	// the process-advertised authority) so subscribe acks, reads and the first
+	// numbered frame agree on one value. A buffer without a coordinating
+	// platform - or one whose platform epoch was already numbered by another
+	// live ring - falls back to its own keyed Feistel counter token. Keys and
+	// start come from the runtime RNG, so a seeded harness reproduces them.
 	const roundKeys = [randomU32(), randomU32(), randomU32(), randomU32()];
+	abandonedBuffers.register(roundKeys, topics);
 	let restarts = randomU32();
 	/**
 	 * Four-round Feistel permutation of a 32-bit counter: a bijection, so
@@ -606,48 +698,57 @@ export function createReplay(options = {}) {
 		return ((l << 16) | r) >>> 0;
 	}
 	let vacantEpoch = token(restarts);
-	/** @type {number | undefined} Displacement count when this token was first shared. */
-	let vacantSharedAt;
-	/** @type {Map<string, number | null>} A platform epoch or null for the buffer's own vacant token. */
-	const observedVacantTopics = new Map();
-
-	function noteVacantObserved(topic, epoch) {
-		observedVacantTopics.set(topic, epoch);
-		if (observedVacantTopics.size > 4096) observedVacantTopics.delete(observedVacantTopics.keys().next().value);
-	}
 
 	// A provider may publish through this same buffer while looking up an
 	// epoch. A nested first write uses our vacant token without calling back.
-	const resolvingEpochs = new Set();
-	function vacantTopicEpoch(topic, platform = null, firstSeq = 1, remember = true) {
-		let epoch = observedVacantTopics.get(topic);
-		if (epoch === undefined && platform != null && !resolvingEpochs.has(topic)) {
-			resolvingEpochs.add(topic);
-			try {
-				epoch = platformTopicEpoch(platform, topic);
-			} finally {
-				resolvingEpochs.delete(topic);
+	const resolvingEpochs = [];
+
+	/**
+	 * Resolve the epoch and authority for a topic with no ring in this buffer.
+	 * @param {string} topic
+	 * @param {any} [platform]
+	 * @param {number} [firstSeq]
+	 * @returns {{ epoch: number, authority: Authority | null }}
+	 */
+	function resolveVacant(topic, platform = null, firstSeq = 1) {
+		/** @type {Authority | null} */
+		let authority;
+		/** @type {number | undefined} */
+		let epoch;
+		const source = platform ?? lastPlatform;
+		if (source != null) {
+			authority = authorityFor(source);
+			if (!resolvingEpochs.includes(topic)) {
+				resolvingEpochs.push(topic);
+				try {
+					epoch = platformTopicEpoch(source, topic);
+				} finally {
+					resolvingEpochs.pop();
+				}
+				const nested = topics.get(topic);
+				if (nested) return { epoch: nested.epoch, authority: nested.authority };
 			}
-			const nested = topics.get(topic);
-			if (nested) return nested.epoch;
-			if (observedVacantTopics.has(topic)) epoch = observedVacantTopics.get(topic);
+		} else {
+			authority = globalAuthority();
+			if (authority !== null && typeof authority.topicEpoch === 'function') {
+				try {
+					const value = authority.topicEpoch(topic);
+					if (Number.isInteger(value) && value >= 0 && value <= 0xffffffff) epoch = value;
+				} catch { /* fall back to local token */ }
+			}
 		}
-		epoch ??= null;
-		// Replay and reset can advertise our own token on the platform.
-		// Another buffer may then have numbered it, just as it could have
-		// numbered a platform token. Recheck both before starting a ring.
-		if (epoch !== null && epoch !== vacantEpoch && namesDeliveredSequence(topic, epoch, firstSeq)) epoch = null;
-		if (epoch === null || epoch === vacantEpoch) {
-			// A fresh token cannot have been displaced before it was issued.
-			// Even a full filter must not reject it on every cold read.
-			if ((epoch !== null || vacantSharedAt !== undefined) &&
-				namesDeliveredSequence(topic, vacantEpoch, firstSeq, vacantSharedAt !== displacementCount)) {
+		if (epoch !== undefined && namesDeliveredSequence(topic, epoch, firstSeq, authority, source)) {
+			epoch = undefined;
+		}
+		if (epoch === undefined) {
+			// Recheck our own vacant token too: replay() can advertise it to
+			// another buffer, which may have numbered this topic under it.
+			if (namesDeliveredSequence(topic, vacantEpoch, firstSeq, authority, source)) {
 				nextVacantEpoch(vacantEpoch);
 			}
-			epoch = null;
+			return { epoch: vacantEpoch, authority };
 		}
-		if (remember) noteVacantObserved(topic, epoch);
-		return epoch ?? vacantEpoch;
+		return { epoch, authority };
 	}
 
 	function freshEpoch(avoid) {
@@ -660,9 +761,7 @@ export function createReplay(options = {}) {
 	}
 
 	function nextVacantEpoch(avoid) {
-		observedVacantTopics.clear();
 		vacantEpoch = freshEpoch(avoid);
-		vacantSharedAt = undefined;
 		return vacantEpoch;
 	}
 
@@ -678,27 +777,63 @@ export function createReplay(options = {}) {
 			const sync = platform?.[WS_SYNC_TOPIC_EPOCH];
 			// A provider getter can replace the topic or rotate its epoch.
 			const live = state ?? topics.get(topic);
-			if (reservation?.superseded || (live && (live.retired || live.epoch !== epoch))) return;
+			if (reservation?.superseded || (live && (live.retired || live.epoch !== epoch))) return false;
 			if (typeof sync === 'function') {
-				// Mark sharing before the callback. A provider can publish through
-				// another buffer while synchronizing, or throw after doing so.
-				if (!live && epoch === vacantEpoch) vacantSharedAt ??= displacementCount;
+				if (live) {
+					const skipLookup = resolvingEpochs.includes(topic);
+					rememberDelivery(live, live.seq, platform, skipLookup);
+					if (live.retired || reservation?.superseded || live.epoch !== epoch) return false;
+					const authority = authorityFor(platform, true);
+					if (authority !== null && authority !== live.authority) {
+						const keepEnded = skipLookup && typeof authority.topicEpoch !== 'function';
+						const answered = !keepEnded && authority.deliveries.has(topic) ? answeredFor(authority, topic, platform) : undefined;
+						if (live.retired || reservation?.superseded || live.epoch !== epoch) return false;
+						const oldAuthority = live.authority;
+						const oldDelivery = live.delivery;
+						live.authority = authority;
+						live.delivery = authority.record(topic, epoch, live.seq, answered, keepEnded);
+						if (oldDelivery !== null && oldAuthority !== null) {
+							oldAuthority.release(topic, oldDelivery, answeredFor(oldAuthority, topic, platform, oldDelivery.epoch));
+						}
+						if (live.retired || reservation?.superseded || live.epoch !== epoch) return false;
+					}
+					supersedePending(inFlight, topic, epoch, live.authority ?? authority, platform);
+				}
 				sync.call(platform, topic, epoch);
+				return true;
 			}
 		} catch { /* best effort */ }
+		return false;
 	}
 
 	// A bump callback can itself publish the first row of the next generation.
-	function resetPlatformEpoch(platform, topic) {
-		if (topics.has(topic)) return;
-		try { platform?.bumpTopicEpoch?.(topic); } catch { /* the replay epoch still moved */ }
-		if (!topics.has(topic)) syncPlatformEpoch(platform, topic, vacantEpoch);
+	function resetPlatformEpoch(platform, topic, state) {
+		if (!topics.has(topic)) {
+			const current = platformTopicEpoch(platform, topic);
+			if (current === undefined || current === state.epoch) {
+				try {
+					const bump = platform?.bumpTopicEpoch;
+					if (typeof bump === 'function') bump.call(platform, topic);
+				} catch { /* fall through to sync fallback */ }
+				// If the platform has no bumpTopicEpoch, or its bump threw or did
+				// not move topicEpoch off the retired generation, advance it via
+				// the sync slot so cold subscribers and replacement buffers stop
+				// observing the retired value.
+				if (!topics.has(topic) && current !== undefined && platformTopicEpoch(platform, topic) === state.epoch) {
+					try {
+						const sync = platform?.[WS_SYNC_TOPIC_EPOCH];
+						if (typeof sync === 'function') sync.call(platform, topic, vacantEpoch);
+					} catch { /* the replay epoch still moved */ }
+				}
+			}
+		}
+		releaseStateDelivery(state, platform);
 	}
 
 	function restarted(state, platform) {
 		state.retired = true;
 		nextVacantEpoch(state.epoch);
-		resetPlatformEpoch(platform, state.topic);
+		resetPlatformEpoch(platform, state.topic, state);
 	}
 
 	/** @type {TopicState | null} */
@@ -895,20 +1030,19 @@ export function createReplay(options = {}) {
 
 	function notePublished(platform, state, seq, reservation) {
 		if (reservation.superseded) return;
-		for (let pending = reservation.previous; pending !== null; pending = pending.previous) {
-			if (pending.topic === state.topic && pending.epoch !== state.epoch) {
-				pending.superseded = true;
-				displacedGeneration(pending.topic, pending.epoch, true);
-			}
+		if (reservation.previous !== null) {
+			supersedePending(reservation.previous, state.topic, state.epoch, state.authority ?? authorityFor(platform), platform);
 		}
-		// A clear or eviction during fan-out already retired this generation.
-		// Do not reinstall its epoch over the one a nested publish delivered.
-		if (state.retired) return;
-		// Keep only the small shared record, never the ring or its payloads.
-		// Once displaced its entire generation is already fenced.
-		const last = state.delivery;
-		if (last === null || last.epoch !== state.epoch) state.delivery = noteDelivered(state.topic, state.epoch, seq);
-		else if (seq > last.seq) last.seq = seq;
+		const skipLookup = resolvingEpochs.includes(state.topic);
+		// A clear during fan-out cannot retract the frame. Record the
+		// delivery and release it right away if the ring already retired,
+		// so a platform that moved off the epoch keeps no stale record
+		// while one that stayed on it still fences the delivered seq.
+		rememberDelivery(state, seq, platform, skipLookup);
+		if (state.retired) {
+			releaseStateDelivery(state, platform);
+			return;
+		}
 		// Successful writes always have a ring. Synchronize directly without
 		// the vacant-token bookkeeping. The provider getter can still retire,
 		// replace or rotate the generation, so recheck it before calling.
@@ -916,6 +1050,20 @@ export function createReplay(options = {}) {
 		try {
 			const sync = platform[WS_SYNC_TOPIC_EPOCH];
 			if (typeof sync === 'function' && !state.retired && !reservation.superseded && epoch === state.epoch) {
+				const authority = authorityFor(platform, true);
+				if (authority !== null && authority !== state.authority) {
+					const keepEnded = skipLookup && typeof authority.topicEpoch !== 'function';
+					const answered = !keepEnded && authority.deliveries.has(state.topic) ? answeredFor(authority, state.topic, platform) : undefined;
+					if (state.retired || reservation.superseded || epoch !== state.epoch) return;
+					const oldAuthority = state.authority;
+					const oldDelivery = state.delivery;
+					state.authority = authority;
+					state.delivery = authority.record(state.topic, epoch, seq, answered, keepEnded);
+					if (oldDelivery !== null && oldAuthority !== null) {
+						oldAuthority.release(state.topic, oldDelivery, answeredFor(oldAuthority, state.topic, platform, oldDelivery.epoch));
+					}
+					if (state.retired || reservation.superseded || epoch !== state.epoch) return;
+				}
 				sync.call(platform, state.topic, epoch);
 			}
 		} catch { /* best effort */ }
@@ -941,15 +1089,27 @@ export function createReplay(options = {}) {
 		if (state[CALLER_FLOOR] !== undefined ||
 			typeof state.topic !== 'string' || typeof event !== 'string') return;
 		const previous = state.epoch;
-		// Even a first send can throw after reaching a peer. If the
-		// provider cannot sync the rotation it still advertises this
-		// token to other buffers, so fence it before rotating.
-		displacedGeneration(state.topic, previous, true);
-		state.epoch = vacant && previous === vacantEpoch
-			? nextVacantEpoch(previous)
-			: freshEpoch(previous);
-		if (vacant) noteVacantObserved(state.topic, state.epoch);
-		if (!reservation.superseded) syncPlatformEpoch(platform, state.topic, state.epoch, vacant ? undefined : state, reservation);
+		if (vacant) {
+			if (!reservation.superseded) {
+				rememberDelivery(state, state.seq, platform);
+				const nextEpoch = previous === vacantEpoch ? nextVacantEpoch(previous) : freshEpoch(previous);
+				state.epoch = nextEpoch;
+				syncPlatformEpoch(platform, state.topic, nextEpoch, undefined, reservation);
+			}
+			releaseStateDelivery(state, platform);
+			return;
+		}
+		const oldAuthority = state.authority;
+		const oldDelivery = state.delivery;
+		if (!reservation.superseded) rememberDelivery(state, state.seq + 1, platform);
+		const capturedOld = state.delivery ?? oldDelivery;
+		const capturedAuthority = state.authority ?? oldAuthority;
+		state.epoch = freshEpoch(previous);
+		state.delivery = null;
+		if (!reservation.superseded) syncPlatformEpoch(platform, state.topic, state.epoch, state, reservation);
+		if (capturedOld !== null && capturedAuthority !== null) {
+			capturedAuthority.release(state.topic, capturedOld, answeredFor(capturedAuthority, state.topic, platform, capturedOld.epoch));
+		}
 	}
 
 	/**
@@ -964,26 +1124,33 @@ export function createReplay(options = {}) {
 	 * @param {unknown} data
 	 * @param {TopicState} state
 	 * @param {number} seq
-	 * @param {boolean} wasObservedVacant
 	 * @returns {ReplayPublishOutcome}
 	 */
-	function publishNew(platform, publishFn, topic, event, data, state, seq, wasObservedVacant) {
+	function publishNew(platform, publishFn, topic, event, data, state, seq) {
 		const outermost = firstPending === noPending;
 		const marked = outermost || (firstPending !== topic && !nestedPending?.has(topic));
 		if (outermost) firstPending = topic;
 		else if (marked) (nestedPending ??= new Set()).add(topic);
-		const reservation = reserveDelivery(state);
+		const reservation = reserveDelivery(state, platform);
 		try {
 			const result = publishFn.call(platform, topic, event, data, { seq, epoch: state.epoch });
 			notePublished(platform, state, seq, reservation);
 			return committed(seq, result);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
+			if (!stillCurrent && !reservation.superseded) {
+				rememberDelivery(state, state.seq, platform);
+				releaseStateDelivery(state, platform);
+			}
 			if (stillCurrent && state.seq === seq) {
 				topics.delete(topic);
 				unlinkTopic(state);
-				if (wasObservedVacant) noteVacantObserved(topic, state.epoch === vacantEpoch ? null : state.epoch);
-				invalidateUncertainCursor(platform, state, event, true, reservation);
+				try {
+					invalidateUncertainCursor(platform, state, event, true, reservation);
+				} finally {
+					state.retired = true;
+				}
+				if (state.delivery !== null) releaseStateDelivery(state, platform);
 			}
 			return fanoutError(seq, stillCurrent && state.seq !== seq && state.buf[0].seq === seq, err);
 		} finally {
@@ -1033,21 +1200,20 @@ export function createReplay(options = {}) {
 			} catch (error) {
 				return { outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error };
 			}
-			const initialEpoch = vacantTopicEpoch(topic, platform, firstSeq, false);
+			const { epoch: initialEpoch, authority } = resolveVacant(topic, platform, firstSeq);
 			state = topics.get(topic);
 			if (state === undefined) {
 				buf[0] = { seq: firstSeq, topic, event, data: snapshot };
-				state = { topic, retired: false, previous: null, superseded: false, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
+				state = { topic, retired: false, previous: null, superseded: false, authority, platform: null, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 				try {
 					topics.set(topic, state);
 				} catch (error) {
 					return { outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error };
 				}
-				const wasObservedVacant = observedVacantTopics.delete(topic);
 				lastPlatform = platform;
 				appendTopic(state);
-				return publishNew(platform, publishFn, topic, event, data, state, firstSeq, wasObservedVacant);
+				return publishNew(platform, publishFn, topic, event, data, state, firstSeq);
 			}
 		}
 		if (state !== checked || state.seq !== checkedSeq) prevFloor = floorForPublish(state, seq);
@@ -1077,7 +1243,7 @@ export function createReplay(options = {}) {
 			overwritten.event = event;
 			overwritten.data = snapshot;
 		}
-		const reservation = reserveDelivery(state);
+		const reservation = reserveDelivery(state, platform);
 		let result;
 		try {
 			// Stamp the buffer's own authoritative seq onto the broadcast frame
@@ -1091,6 +1257,10 @@ export function createReplay(options = {}) {
 			notePublished(platform, state, next, reservation);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
+			if (!stillCurrent && !reservation.superseded) {
+				rememberDelivery(state, state.seq, platform);
+				releaseStateDelivery(state, platform);
+			}
 			if (stillCurrent && state.seq === next) {
 				if (overwritten === undefined) state.buf[slot] = overwritten;
 				else {
@@ -1126,12 +1296,12 @@ export function createReplay(options = {}) {
 		currentEpoch(topic) {
 			touchTopic(topic);
 			const state = topics.get(topic);
-			return state ? state.epoch : vacantTopicEpoch(topic);
+			return state ? state.epoch : resolveVacant(topic).epoch;
 		},
 
 		cachedEpoch(topic) {
 			const state = topics.get(topic);
-			return state ? state.epoch : vacantTopicEpoch(topic);
+			return state ? state.epoch : resolveVacant(topic).epoch;
 		},
 
 		since(topic, since, epoch) {
@@ -1152,8 +1322,8 @@ export function createReplay(options = {}) {
 			// numbered topic honours a given epoch too, unlike read(): the caller
 			// asked for that generation, and a stale one costs a reload, never a
 			// wrong run.
-			const current = state ? state.epoch : vacantTopicEpoch(topic);
-			if (epoch !== undefined && epoch !== null && epoch !== current) return null;
+			const current = state ? state.epoch : resolveVacant(topic).epoch;
+			if (epoch != null && epoch !== current) return null;
 			if (!state) return [];
 			return readSince(state, since);
 		},
@@ -1162,7 +1332,7 @@ export function createReplay(options = {}) {
 			touchTopic(topic);
 			const state = topics.get(topic);
 			const seq = state ? state.seq : 0;
-			const current = state ? state.epoch : vacantTopicEpoch(topic);
+			const current = state ? state.epoch : resolveVacant(topic).epoch;
 			// Every early answer is incomplete: a malformed cursor, one from
 			// another generation, or one past the counter cannot be continued,
 			// and the caller recovers from the source of truth instead.
@@ -1174,7 +1344,7 @@ export function createReplay(options = {}) {
 			if (state !== undefined && state[CALLER_FLOOR] !== undefined) {
 				return { events: readSince(state, sinceSeq), seq, epoch: current, complete: sinceSeq >= state[CALLER_FLOOR] };
 			}
-			if (epoch !== undefined && epoch !== null && epoch !== current) return { events: [], seq, epoch: current, complete: false };
+			if (epoch != null && epoch !== current) return { events: [], seq, epoch: current, complete: false };
 			const events = state ? readSince(state, sinceSeq) : [];
 			// A cursor without a generation cannot prove which sequence it was
 			// read in, so its run is never complete. With one, the run is
@@ -1193,10 +1363,17 @@ export function createReplay(options = {}) {
 				return;
 			}
 			touchTopic(topic);
+			if (authorityFor(platform) !== null) {
+				lastPlatform = platform;
+			}
 			const state = topics.get(topic);
-			const effectiveEpoch = state ? state.epoch : vacantTopicEpoch(topic, platform);
-			syncPlatformEpoch(platform, topic, effectiveEpoch, state);
-			if (epoch !== undefined && epoch !== null && epoch !== effectiveEpoch) {
+			const effectiveEpoch = state ? state.epoch : resolveVacant(topic, platform).epoch;
+			const synced = syncPlatformEpoch(platform, topic, effectiveEpoch, state);
+			// Once our local vacant token has been advertised onto the platform,
+			// rotate our private fallback token so another buffer consuming and
+			// retiring that platform epoch cannot let us reissue it later.
+			if (!state && synced && effectiveEpoch === vacantEpoch) nextVacantEpoch(vacantEpoch);
+			if (epoch != null && epoch !== effectiveEpoch) {
 				// The client's cursor belongs to a sequence that restarted since
 				// it was read. Replaying the new sequence from that offset would
 				// splice a foreign history onto its view, so report the gap.
@@ -1265,9 +1442,9 @@ export function createReplay(options = {}) {
 		clear() {
 			const dropped = [];
 			const droppedEpochs = new Set();
-			for (const [topic, state] of topics) {
+			for (const [, state] of topics) {
 				state.retired = true;
-				dropped.push(topic);
+				dropped.push(state);
 				droppedEpochs.add(state.epoch);
 			}
 			topics.clear();
@@ -1275,7 +1452,7 @@ export function createReplay(options = {}) {
 			newest = null;
 			if (dropped.length === 0) return;
 			nextVacantEpoch(droppedEpochs);
-			for (const topic of dropped) resetPlatformEpoch(lastPlatform, topic);
+			for (const state of dropped) resetPlatformEpoch(lastPlatform, state.topic, state);
 		},
 
 		clearTopic(topic) {

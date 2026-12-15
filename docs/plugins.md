@@ -77,7 +77,10 @@ event with the current epoch. The store emits `truncated` once so you can
 reload the topic. A trimmed history in the same generation still ends
 with `truncated: true`. On an empty topic, the epoch sent with `rehydrate`
 stays current across reads and a refused publish so the first stored event
-can be replayed with that cursor.
+can be replayed with that cursor. Reading the topic before its first
+publish uses the same epoch as the subscription acknowledgement. A client
+that subscribed while the topic was empty can resume from later messages
+in that generation.
 
 `replay.publish(platform, topic, event, data, { seq })` can use the sequence
 number assigned by your source. The first publish selects how the topic is

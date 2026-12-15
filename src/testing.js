@@ -1,6 +1,6 @@
 import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './runtime/handler/socket-payload.js';
 import { isSet, isUint8Array, isNativeError } from 'node:util/types';
-import { createHlc, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveReceivedSeq, stampSeqValue } from './runtime/utils/epoch.js';
+import { createHlc, completeSerializedEnvelope, finishGameEnvelope, envelopeData, prepareBatchPublications, captureDeferredBodies, deferredBodies, readCommitHook, readBatchCommitHook, runBatchEntryCommits, throwCommitErrors, reportBatchCommits, settleBatchCommits, resolveReceivedSeq, stampSeqValue, WS_REPLAY_AUTHORITY, replayAuthority, advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from './runtime/utils/epoch.js';
 import { hasSendMethod, checkSendFilter, snapshotBatchEntries, snapshotBatchOptions } from './runtime/utils/publish-options.js';
 import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
 import { activeTraceContext, trace } from './runtime/tracing.js';
@@ -2546,6 +2546,7 @@ export async function createTestServer(input = {}) {
 
 	let testHlc;
 	const platform = {
+		[WS_REPLAY_AUTHORITY]: replayAuthority,
 		now,
 		monotonic: monotonicNow,
 		random: { float: randomFloat, u32: randomU32, uuid: randomUuid, bytes: randomBytes },
@@ -5951,6 +5952,7 @@ export async function createTestServer(input = {}) {
 			// single-process mode which has no primary thread.
 			try {
 				boundPort = uWS.us_socket_local_port(listenSocket);
+				advertiseReplayAuthority(platform);
 				if (metrics != null) bindMetricsT(metrics);
 				if (typeof init === 'function') {
 					const testWorkerData = typeof primaryInit === 'function'
@@ -5960,6 +5962,7 @@ export async function createTestServer(input = {}) {
 				}
 			} catch (err) {
 				lifecycleT = 'closed';
+				releaseAdvertisedReplayAuthority(platform);
 				relayEncoding.dispose();
 				try { uWS.us_listen_socket_close(listenSocket); } catch {}
 				return reject(err);
@@ -6086,6 +6089,7 @@ export async function createTestServer(input = {}) {
 						await new Promise((r) => setTimer(r, 5));
 					}
 					wsConnections.clear();
+					releaseAdvertisedReplayAuthority(platform);
 					uWS.us_listen_socket_close(listenSocket);
 					// Accepting stops HERE, not when readiness flipped: the window
 					// between the two is what the drain delay exists for, and
