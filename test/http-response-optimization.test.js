@@ -21,6 +21,16 @@ beforeAll(async () => {
 						await new Promise(resolve => request.signal.addEventListener('abort', resolve, { once: true }));
 						return new Response('closed');
 					}
+					if (route === '/late') {
+						const response = new Response('A'.repeat(320 * 1024), {
+							headers: { 'content-type': 'text/plain', 'x-phase': 'ready' }
+						});
+						setImmediate(() => {
+							response.headers.set('content-encoding', 'gzip');
+							response.headers.set('x-phase', 'late');
+						});
+						return response;
+					}
 					const headers = { 'content-type': 'text/html' };
 					const vary = new URL(request.url).searchParams.get('vary');
 					if (vary !== null) headers.vary = vary;
@@ -58,6 +68,13 @@ it.each(['/shared', '/private'])('retains length and compression on ready multi-
 	expect(result.headers['content-encoding']).toBe('gzip');
 	expect(Number(result.headers['content-length'])).toBe(result.body.length);
 	expect(gunzipSync(result.body).toString()).toBe('body'.repeat(8192 * 4));
+});
+
+it('sends the headers used for negotiation while private compression is pending', async () => {
+	const result = await read('/late');
+	expect(result.headers['content-encoding']).toBe('gzip');
+	expect(result.headers['x-phase']).toBe('ready');
+	expect(gunzipSync(result.body).toString()).toBe('A'.repeat(320 * 1024));
 });
 
 it('finishes an offloaded encoding before the next pipelined request', async () => {

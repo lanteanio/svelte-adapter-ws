@@ -531,10 +531,17 @@ function compressWhole(response, body, acceptEncoding, shared) {
 	return { body: compressed, encoding: chosen };
 }
 
+/** @param {Response} response */
+function snapshotResponse(response) {
+	return { status: response.status, headers: new Headers(response.headers) };
+}
+
 async function writeComplete(res, response, state, bytes, acceptEncoding, shared) {
 	const whole = compressWhole(response, bytes, acceptEncoding, shared);
 	let body = whole.body;
 	if (isPromise(body)) {
+		// The application can still mutate its Response while zlib runs.
+		if (!shared) response = snapshotResponse(response);
 		markOutputPending(res);
 		body = await body;
 	}
@@ -937,7 +944,7 @@ function extractResponseHeaders(response) {
  * failure of the render: its event, and the 500 carrying the request id.
  *
  * @param {import('node:http').ServerResponse} res
- * @param {Response} response
+ * @param {Pick<Response, 'status' | 'headers'>} response
  * @param {{ responseStarted?: boolean }} state marked started once the
  *   headers are staged
  * @param {number | null} length the Content-Length to write, or null for none
@@ -1279,7 +1286,7 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 					// Snapshot metadata before any asynchronous compression. Later
 					// changes to the application's headers must not reach waiters.
 					const shared = shareable && !state.signal?.aborted
-						? { response: { status: response.status, headers: new Headers(response.headers) }, body: read.bytes }
+						? { response: snapshotResponse(response), body: read.bytes }
 						: null;
 					settle(shared);
 					release();
