@@ -1489,11 +1489,32 @@
 		"file": "src/runtime/utils/close-contract.js"
 	},
 	{
+		"file": "src/runtime/utils/timing-wheel.js",
+		"adaptations": [
+			{
+				"lead": "while (entries.size > 0) {\n\t\t\t\tconst first = entries.entries().next().value;\n\t\t\t\tconst key = first[0];\n\t\t\t\tconst item = first[1];",
+				"ours": "// Keep one iterator. Starting at the head for every deletion\n\t\t\t// repeatedly rescans tombstones during a burst of expirations.\n\t\t\tfor (const [key, item] of entries) {"
+			}
+		]
+	},
+	{
 		"file": "src/runtime/utils/close-frame.js",
 		"adaptations": [
 			{
 				"lead": "/** Shared UTF-8 decoder",
 				"ours": "/** Validate the bytes first. A peer close never triggers the application advisory. */\nexport function applicationCloseReason(code, reason) {\n\tconst sent = closeFrameReason(code, reason);\n\tnoteRevocationReason(code, sent);\n\treturn sent;\n}\n\n/** Shared UTF-8 decoder"
+			},
+			{
+				"lead": "const CLOSE_DEADLINE_QUEUES_SLOT = Symbol.for('adapter-uws.ws.close-deadline-queues');\n/** @type {Map<number, ReturnType<typeof createFixedDelayQueue>>} */\nconst closeDeadlineQueues = /** @type {Map<number, ReturnType<typeof createFixedDelayQueue>>} */ (\n\t/** @type {any} */ (globalThis)[CLOSE_DEADLINE_QUEUES_SLOT] ??= new Map()\n);",
+				"ours": "// The deadline callback sets this module's synchronous close intent. Keep\n// its queue local even when a second runtime copy can cancel pending closes.\n/** @type {Map<number, ReturnType<typeof createFixedDelayQueue>>} */\nconst closeDeadlineQueues = new Map();"
+			},
+			{
+				"lead": "\t\ttimeoutMs,\n\t\tqueue\n",
+				"ours": "\t\ttimeoutMs,\n\t\treleaseQueue: releaseCloseDeadlineQueue,\n\t\tqueue\n"
+			},
+			{
+				"lead": "\t\treleaseCloseDeadlineQueue(entry.timeoutMs, queue);",
+				"ours": "\t\t(entry.releaseQueue ?? releaseCloseDeadlineQueue)(entry.timeoutMs, queue);"
 			}
 		]
 	},
@@ -4823,6 +4844,9 @@
 				"ours": "\t\t\t// The hand-written entry was never charged, so releasing it at the close\n\t\t\t// drives the counter below zero, and that soft assertion throws in a test\n\t\t\t// run out of the transport close event. Undo it first.\n\t\t\tfor (const ws of state.wsConnections) ws.getUserData()[SUBSCRIPTIONS]?.delete('__probe:raw');\n\t\t\tclient.close();\n\t\t}\n"
 			}
 		]
+	},
+	{
+		"file": "test/timing-wheel.test.js"
 	},
 	{
 		"file": "test/throttle.test.js"
