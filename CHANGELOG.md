@@ -156,6 +156,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Publishing to a group role with no members once again leaves the payload
   untouched. Serialization errors still reach the caller for a populated role.
+- Read-only CRDT channels roll back unconfirmed edits without invalidating
+  existing map, array and text handles or their observers.
 - Simulations now control lease expiry, chaos sampling, warmup deadlines
   and browser frame scheduling. Run `npm run sim:golden` to check the
   saved fingerprints for the single-worker and cluster simulations.
