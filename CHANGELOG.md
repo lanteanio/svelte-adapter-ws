@@ -151,9 +151,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default to at most 256 KiB, 4096 structs and 256 concurrent inserts at
   the same position. Size the limits for stored documents before
   deployment. Cap finite timers at 2147483647 ms.
-- Custom subscribe hooks no longer grant presence or cursor snapshots
-  on their own. [Refresh browser clients](./MIGRATION.md#update-the-browser-bundle-before-switching-servers)
-  and wait for confirmation of the base subscription.
+- [Deploy matching clients and servers](./MIGRATION.md#deploy-matching-clients-and-servers-together).
+  The current browser client requires a wire revision in the server welcome.
+  Custom subscribe hooks no longer grant presence or cursor snapshots
+  on their own. Wait for confirmation of the base subscription.
 - [Rate limiter administration](./MIGRATION.md#check-rate-limiter-administration)
   checks keys, tenant IDs and argument counts. Replace `Infinity` and
   `null` ban durations with positive finite milliseconds or omit the duration.

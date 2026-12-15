@@ -69,24 +69,32 @@ output directory.
 The adapter skips dynamic compression above 1 MiB. Check the bandwidth of
 large responses. For fixed content, use static files with `precompress: true`.
 
-### Update the browser bundle before switching servers
+### Deploy matching clients and servers together
 
-Roll out the updated browser client first if an earlier prerelease is still in
-use. A replay cursor from a previous server generation now receives a
+Keep each browser bundle and its workers connected to servers from the
+same release. A new client disconnects when a 0.0.1 server sends a welcome
+without `wireRevision`. An older client advertising presence, Smooth or
+CellSnap alongside leases can also be refused by a new server. Changing
+the presence encoding alone cannot resolve a revision mismatch.
+
+For a staged rollout, keep separate endpoints for the two releases and
+route each bundle to its matching endpoint. Otherwise, pause connections
+during the switch. Reload open tabs and replace cached workers before
+retiring the old endpoint.
+
+A replay cursor from a previous server generation now receives a
 `rehydrate` reply. An older client can keep waiting for `end` and miss live
-messages. Reload open tabs to pick up the new client.
+messages.
 
 Numbered topic messages now carry a generation on every connection.
 JSON messages include `epoch` alongside `seq`. Numbered binary messages use
 `0x04`. Update custom decoders before enabling these messages on the server.
 The client only saves recovery offsets that arrive with their generation.
-While an older server still sends unpaired offsets, reload the application
-snapshot after reconnecting.
+If a saved offset lacks a generation, load a fresh application snapshot
+after reconnecting.
 
 Binary presence now carries field changes with joins and leaves. An older
 client can advertise `presence.protocol:1` and still ignore the entire update.
-Keep `createPresence({ binary: false })` on the server until those clients have
-reloaded, then enable binary delivery again.
 
 Refresh cursor and presence clients too. A custom `subscribe` hook alone
 no longer grants a viewer access to snapshots. Subscribe to the base
