@@ -74,3 +74,35 @@ it('allows explicit date inputs and local schedulers without hiding a native ref
 		[4, 'new Date'], [4, 'Date'], [4, 'new Date'], [5, 'Date.now'], [5, 'setTimeout']
 	]);
 });
+
+it('follows Node and browser globals and performance hook aliases', () => {
+	const source = [
+		'import { performance as clock } from "node:perf_hooks";',
+		'import * as hooks from "perf_hooks";',
+		'export const native = globalThis, wall = Date;',
+		'global.setTimeout(run); native.cancelAnimationFrame(handle);',
+		'const read = clock.now, other = hooks.performance.now;',
+		'const { now: stamp } = wall;',
+		'const { Math: { random: pick } } = globalThis;',
+		'function render(clock, global) { clock.now(); global.setTimeout(render); }',
+		'new global.Date(); new wall(0); wall();'
+	].join('\n');
+	expect(scanSource('src/example.js', source).map(f => [f.line, f.primitive])).toEqual([
+		[4, 'global.setTimeout'], [4, 'native.cancelAnimationFrame'],
+		[5, 'clock.now'], [5, 'performance.now'], [6, 'wall.now'], [7, 'Math.random'],
+		[9, 'new Date'], [9, 'Date']
+	]);
+	const cjs = 'const { performance: perf } = require("node:perf_hooks"); perf.now();';
+	expect(scanSource('src/example.cjs', cjs).map(f => f.primitive)).toEqual(['perf.now']);
+});
+
+it('allows a renamed injected scheduler while reporting native timers on the same line', () => {
+	const source = `
+		import { setTimer as setTimeout } from './runtime.js';
+		import { cancelFrame as cancelAnimationFrame } from '../client-runtime.js';
+		import { setTimeout as nativeWait } from 'timers/promises';
+		setTimeout(work, 1); cancelAnimationFrame(id); nativeWait(2); globalThis.clearTimeout(id);
+	`;
+	expect(scanSource('src/runtime/example.js', source).map(f => f.primitive))
+		.toEqual(['setTimeout', 'globalThis.clearTimeout']);
+});
