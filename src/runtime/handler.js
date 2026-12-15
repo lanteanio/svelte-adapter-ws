@@ -32,7 +32,7 @@ import { metricsRegistry } from './metrics-bridge.js';
 import { wireAssertionMetrics } from './utils/assertions.js';
 import { HTTP_DURATION_BUCKETS } from './transport-metrics.js';
 import { handleRequest as dispatchRequest, installRealtimeRoutes } from './handler/request.js';
-import { start as lifecycleStart, shutdown as lifecycleShutdown, drain as drainRequests, closeConnections, whenAborted, beginDrain, lifecycleState, isDraining, abortInFlightRequests } from './handler/lifecycle.js';
+import { start as lifecycleStart, shutdown as lifecycleShutdown, drain as drainRequests, closeConnections, whenAborted, beginDrain, lifecycleState, isDraining, shouldCloseHttp, abortInFlightRequests } from './handler/lifecycle.js';
 import { platform } from './handler/platform.js';
 import { stopPressureSampler } from './handler/pressure.js';
 import { reconnect_dispersal_ms, ADMIN_PATH } from './handler/config.js';
@@ -237,8 +237,23 @@ class DrainResponse extends http.ServerResponse {
 	 * @param {import('node:http').OutgoingHttpHeaders | import('node:http').OutgoingHttpHeader[]} [headers]
 	 */
 	writeHead(status, message, headers) {
-		const state = lifecycleState();
-		if (state === 'draining' || state === 'closed') this.shouldKeepAlive = false;
+		if (shouldCloseHttp()) {
+			this.shouldKeepAlive = false;
+			if (this.hasHeader('connection')) this.setHeader('connection', 'close');
+			// Static responses can carry an explicit Connection field. Node
+			// prefers it over shouldKeepAlive. Keep the cached array intact.
+			const flat = Array.isArray(message) ? message : headers;
+			if (Array.isArray(flat)) {
+				for (let i = 0; i < flat.length; i += 2) {
+					if (String(flat[i]).toLowerCase() !== 'connection') continue;
+					const copy = flat.slice();
+					copy[i + 1] = 'close';
+					if (Array.isArray(message)) message = copy;
+					else headers = copy;
+					break;
+				}
+			}
+		}
 		return typeof message === 'string' || message === undefined
 			? super.writeHead(status, message, headers)
 			: super.writeHead(status, message);

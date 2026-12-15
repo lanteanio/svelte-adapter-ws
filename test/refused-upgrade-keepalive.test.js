@@ -94,6 +94,28 @@ for (const { name, build } of UPGRADE_OPTION_MODES) {
 			expect(raw).toContain('426 Upgrade Required');
 			expect(raw).toContain('200 OK');
 		});
+		it('retires refused upgrades during drain without serving the queued request', async () => {
+			const own = buildRuntime({
+				replace: {
+					ENV_PREFIX: JSON.stringify(prefix), WS_ENABLED: 'true',
+					WS_OPTIONS: JSON.stringify({ allowedOrigins: '*', upgradeRateLimit: 0 })
+				},
+				wsHandlerSource: 'export function upgrade() { return false; }'
+			});
+			const draining = await build(() => bootRuntime(own));
+			try {
+				draining.handler.beginDrain();
+				for (const version of [12, 13]) {
+					const raw = await exchange(draining.port, secure, { version, pipeline: true });
+					expect(raw.match(/^HTTP\/1\.1 \d+/gm)).toEqual([version === 12 ? 'HTTP/1.1 426' : 'HTTP/1.1 401']);
+					expect(raw.match(/^connection: .+/gim)).toEqual([version === 12 ? 'Connection: Upgrade, close' : 'Connection: close']);
+					expect(raw).not.toContain('200 OK');
+				}
+			} finally {
+				await draining.close();
+				own.cleanup();
+			}
+		});
 		it('closes an ambiguous framing refusal before reading another request', async () => {
 			const raw = await exchange(server.port, secure, { pipeline: true, extraHeaders: ['Transfer-Encoding: gzip'] });
 			expect(raw).toContain('400 Bad Request');

@@ -32,6 +32,11 @@ export function lifecycleState() {
 	return lifecycle_state;
 }
 
+// Startup can answer "not ready" without retiring the HTTP connection.
+export function shouldCloseHttp() {
+	return lifecycle_state === 'draining' || lifecycle_state === 'closed';
+}
+
 /** @returns {boolean} */
 export function isDraining() {
 	return lifecycle_state !== 'ready';

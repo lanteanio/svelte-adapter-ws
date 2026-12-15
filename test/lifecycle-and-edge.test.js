@@ -1,4 +1,7 @@
 import net from 'node:net';
+import http from 'node:http';
+import { once } from 'node:events';
+import { createHash } from 'node:crypto';
 import WebSocket from 'ws';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
@@ -226,6 +229,65 @@ describe('graceful shutdown', () => {
 			await expect(fetch(own.origin + '/healthz')).rejects.toThrow();
 		} finally {
 			ownPayload.cleanup();
+		}
+	});
+
+	it('finishes a disk download even when the reader pauses at the headers', async () => {
+		const bytes = Buffer.alloc(12 * 1024 * 1024 + 7, 0x43);
+		bytes[bytes.length - 1] = 0xff;
+		const payload = buildRuntime({
+			files: { 'client/file.bin': bytes },
+			replace: { STATIC_HEADERS: JSON.stringify({ connection: 'keep-alive' }) }
+		});
+		const own = await bootRuntime(payload);
+		own.handler.beginDrain();
+		const accepted = once(own.handler.server, 'request');
+		const client = http.get(own.origin + '/file.bin');
+		try {
+			const response = once(client, 'response');
+			const [, outgoing] = await accepted;
+			const [incoming] = await response;
+			expect(incoming.statusCode).toBe(200);
+			expect.soft(incoming.headers.connection).toBe('close');
+			expect(outgoing.writableFinished).toBe(false);
+			const closed = own.handler.shutdown({ timeoutMs: 5000 });
+			await new Promise(resolve => setImmediate(resolve));
+			const hash = createHash('sha256');
+			for await (const chunk of incoming) hash.update(chunk);
+			expect(hash.digest('hex')).toBe(createHash('sha256').update(bytes).digest('hex'));
+			expect(await closed).toBe(true);
+		} finally {
+			client.destroy();
+			await own.close();
+			payload.cleanup();
+		}
+	});
+
+	it('waits for the end of a chunked upload ignored by the route', async () => {
+		const payload = buildRuntime();
+		const own = await bootRuntime(payload);
+		const accepted = once(own.handler.server, 'request');
+		const client = http.request(own.origin + '/api/big', { method: 'POST' });
+		try {
+			const response = once(client, 'response');
+			client.write('start');
+			const [request, outgoing] = await accepted;
+			expect(request.headers['transfer-encoding']).toBe('chunked');
+			const closed = own.handler.shutdown({ timeoutMs: 5000 });
+			await new Promise(resolve => setImmediate(resolve));
+			expect(outgoing.headersSent).toBe(false);
+			client.end('tail');
+			const [incoming] = await response;
+			expect(incoming.statusCode).toBe(200);
+			expect(incoming.headers.connection).toBe('close');
+			let body = '';
+			for await (const chunk of incoming) body += chunk;
+			expect(body).toBe('<html>' + 'x'.repeat(8192) + '</html>');
+			expect(await closed).toBe(true);
+		} finally {
+			client.destroy();
+			await own.close();
+			payload.cleanup();
 		}
 	});
 
