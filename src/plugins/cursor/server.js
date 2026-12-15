@@ -536,6 +536,21 @@ export function createCursor(options = {}) {
 	 * @type {Map<string, Map<string, { user: any, data: any, lastBroadcast: number, timer: any, memberships: Set<string>, lastSentPos?: { x: number, y: number }, settleTimer?: any }>>}
 	 */
 	const topics = new Map();
+	// Publishing can synchronously publish a newer position. Give a nested
+	// update the right baseline and only undo a failed send if it is still
+	// current. A custom extractor may reuse its coordinate object.
+	function broadcastPosition(entry, topic, key, platform, pos) {
+		const previous = entry.lastSentPos;
+		const sent = options.position ? { x: pos.x, y: pos.y } : pos;
+		entry.lastSentPos = sent;
+		try {
+			broadcast(topic, key, entry.data, platform);
+		} catch (error) {
+			if (entry.lastSentPos === sent) entry.lastSentPos = previous;
+			throw error;
+		}
+	}
+
 	const settleQueue = minMove > 0
 		? createFixedDelayQueue(settleMs, (entry, meta) => {
 			const e = meta.topicMap.get(meta.key);
@@ -545,8 +560,7 @@ export function createCursor(options = {}) {
 			if (p && (!e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
 				e.lastBroadcast = monotonicNow();
 				try {
-					broadcast(meta.topic, meta.key, e.data, meta.platform);
-					e.lastSentPos = p;
+					broadcastPosition(e, meta.topic, meta.key, meta.platform, p);
 				} catch { /* A failed ephemeral frame must not terminate the process. */ }
 			}
 		})
@@ -561,8 +575,8 @@ export function createCursor(options = {}) {
 		// failed one.
 		const p = minMove > 0 ? finitePosition(e.data) : null;
 		try {
-			broadcast(meta.topic, meta.key, e.data, meta.platform);
-			if (p) e.lastSentPos = p;
+			if (p) broadcastPosition(e, meta.topic, meta.key, meta.platform, p);
+			else broadcast(meta.topic, meta.key, e.data, meta.platform);
 		} catch { /* A failed ephemeral frame must not terminate the process. */ }
 	});
 
@@ -1479,8 +1493,8 @@ export function createCursor(options = {}) {
 					entry.timer = null;
 				}
 				entry.lastBroadcast = now;
-				broadcast(topic, state.key, data, platform);
-				if (pos) entry.lastSentPos = pos;
+				if (pos) broadcastPosition(entry, topic, state.key, platform, pos);
+				else broadcast(topic, state.key, data, platform);
 				return;
 			}
 

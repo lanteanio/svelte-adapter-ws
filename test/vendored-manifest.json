@@ -355,6 +355,22 @@
 			{
 				"lead": "\t\t[FRAME_ENCODER]: { encode: encodeCursor, write: encodeCursorInto },\n",
 				"ours": ""
+			},
+			{
+				"lead": "\tconst settleQueue = minMove > 0",
+				"ours": "\t// Publishing can synchronously publish a newer position. Give a nested\n\t// update the right baseline and only undo a failed send if it is still\n\t// current. A custom extractor may reuse its coordinate object.\n\tfunction broadcastPosition(entry, topic, key, platform, pos) {\n\t\tconst previous = entry.lastSentPos;\n\t\tconst sent = options.position ? { x: pos.x, y: pos.y } : pos;\n\t\tentry.lastSentPos = sent;\n\t\ttry {\n\t\t\tbroadcast(topic, key, entry.data, platform);\n\t\t} catch (error) {\n\t\t\tif (entry.lastSentPos === sent) entry.lastSentPos = previous;\n\t\t\tthrow error;\n\t\t}\n\t}\n\n\tconst settleQueue = minMove > 0"
+			},
+			{
+				"lead": "\t\t\t\t\tbroadcast(meta.topic, meta.key, e.data, meta.platform);\n\t\t\t\t\te.lastSentPos = p;",
+				"ours": "\t\t\t\t\tbroadcastPosition(e, meta.topic, meta.key, meta.platform, p);"
+			},
+			{
+				"lead": "\t\t\tbroadcast(meta.topic, meta.key, e.data, meta.platform);\n\t\t\tif (p) e.lastSentPos = p;",
+				"ours": "\t\t\tif (p) broadcastPosition(e, meta.topic, meta.key, meta.platform, p);\n\t\t\telse broadcast(meta.topic, meta.key, e.data, meta.platform);"
+			},
+			{
+				"lead": "\t\t\t\tbroadcast(topic, state.key, data, platform);\n\t\t\t\tif (pos) entry.lastSentPos = pos;",
+				"ours": "\t\t\t\tif (pos) broadcastPosition(entry, topic, state.key, platform, pos);\n\t\t\t\telse broadcast(topic, state.key, data, platform);"
 			}
 		]
 	},

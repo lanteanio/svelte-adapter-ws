@@ -64,3 +64,70 @@ it('continues reading the monotonic clock when only the scheduler is instrumente
 	monotonicNow();
 	expect(clock).toHaveBeenCalled();
 });
+
+it.each([
+	['leading', 0, 0],
+	['leading repeat', 0, 0],
+	['settled', 1, 16],
+	['trailing', 10, 20]
+])('respects a nested cursor update during a %s broadcast', (phase, outer, wait) => {
+	vi.useFakeTimers();
+	const cursor = createCursor({ throttle: phase === 'trailing' ? 20 : 0, topicThrottle: 0, minMove: 3, binary: false });
+	const ws = mockWs({ id: 'mover' });
+	const seen = [];
+	let nested = false;
+	const move = x => cursor.update(ws, 'board', { x, y: 0 }, platform);
+	const platform = {
+		...mockPlatform(),
+		publish(_topic, event, frame) {
+			if (event !== 'update') return;
+			seen.push(frame.data.x);
+			if (!nested && frame.data.x === outer) {
+				nested = true;
+				move(10);
+			}
+		}
+	};
+	move(0);
+	if (wait) move(outer);
+	vi.advanceTimersByTime(wait);
+	if (phase === 'leading repeat' || phase === 'settled') move(10);
+	vi.advanceTimersByTime(40);
+	move(0);
+	vi.advanceTimersByTime(40);
+	expect(seen).toEqual(phase === 'settled' ? [0, 1, 10, 0] : [0, 10, 0]);
+	expect(cursor.list('board')[0].data.x).toBe(0);
+	cursor.clear();
+});
+
+it('rolls back a failed cursor publication without undoing a nested success', () => {
+	vi.useFakeTimers();
+	const scratch = {};
+	const cursor = createCursor({
+		throttle: 0, topicThrottle: 0, minMove: 3, binary: false,
+		position: data => Object.assign(scratch, data)
+	});
+	const ws = mockWs({ id: 'mover' });
+	const seen = [];
+	const move = x => cursor.update(ws, 'board', { x, y: 0 }, platform);
+	const platform = {
+		...mockPlatform(),
+		publish(_topic, event, frame) {
+			if (event !== 'update') return;
+			const x = frame.data.x;
+			if (x === 5 || x === 20) {
+				if (x === 20) move(10);
+				throw new Error('publish failed');
+			}
+			seen.push(x);
+		}
+	};
+	move(0);
+	expect(() => move(5)).toThrow('publish failed');
+	move(0);
+	expect(() => move(20)).toThrow('publish failed');
+	move(10);
+	vi.advanceTimersByTime(40);
+	expect(seen).toEqual([0, 10]);
+	cursor.clear();
+});
