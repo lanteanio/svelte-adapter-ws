@@ -96,29 +96,40 @@ function parse(raw, methods) {
  * @param {() => import('node:net').Socket} connect
  * @param {Array<[number, string]>} writes latin1
  * @param {string[]} methods one per answer expected
+ * @param {Array<[number, string]>} [afterReply] writes delayed from the first response
  * @returns {Promise<Conversation>}
  */
-function converse(connect, writes, methods) {
-	return new Promise((resolve) => {
+function converse(connect, writes, methods, afterReply = []) {
+	return new Promise((resolve, reject) => {
 		const socket = connect();
 		let raw = '';
 		let done = false;
-		const finish = (/** @type {boolean} */ closed) => {
+		/** @type {ReturnType<typeof setTimeout>[]} */
+		const pending = [];
+		const schedule = (/** @type {Array<[number, string]>} */ chunks) => {
+			for (const [at, text] of chunks) {
+				pending.push(setTimeout(() => {
+					if (!socket.destroyed && socket.writable) socket.write(Buffer.from(text, 'latin1'));
+				}, at));
+			}
+		};
+		const finish = (/** @type {boolean} */ closed, /** @type {Error | undefined} */ error = undefined) => {
 			if (done) return;
 			done = true;
 			clearTimeout(timer);
+			for (const handle of pending) clearTimeout(handle);
 			socket.destroy();
-			resolve({ ...parse(raw, methods), closed });
+			if (error) reject(error);
+			else resolve({ ...parse(raw, methods), closed });
 		};
 		const timer = setTimeout(() => finish(false), 2000);
-		socket.once(socket instanceof tls.TLSSocket ? 'secureConnect' : 'connect', () => {
-			for (const [at, text] of writes) {
-				setTimeout(() => { if (!socket.destroyed && socket.writable) socket.write(Buffer.from(text, 'latin1')); }, at);
-			}
-		});
+		socket.once(socket instanceof tls.TLSSocket ? 'secureConnect' : 'connect', () => schedule(writes));
+		// After a stalled loop a timer started on connect can write into a
+		// closing socket before the client reads the refusal, resetting TCP.
+		if (afterReply.length) socket.once('data', () => schedule(afterReply));
 		socket.on('data', (chunk) => { raw += chunk.toString('latin1'); });
 		socket.on('end', () => finish(true));
-		socket.on('error', () => finish(true));
+		socket.on('error', error => finish(false, error));
 	});
 }
 
@@ -209,7 +220,7 @@ const tcp = (port) => () => net.connect(port, '127.0.0.1');
  * @param {string} request
  * @param {string} [method]
  */
-const refusal = (connect, request, method = 'GET') => converse(connect, [[0, request], [150, AFTER]], [method, 'GET']);
+const refusal = (connect, request, method = 'GET') => converse(connect, [[0, request]], [method, 'GET'], [[150, AFTER]]);
 
 describe('the built runtime', () => {
 	/** @type {any} */ let open;
@@ -235,7 +246,7 @@ describe('the built runtime', () => {
 	});
 
 	it('refuses a line as soon as its bytes cannot become an HTTP/1.1 one', async () => {
-		expectRequestLine400(await converse(tcp(open.rt.port), [[0, 'TRACK / HTTP/1.0'], [150, '\r\n\r\n'], [300, AFTER]], ['GET', 'GET']), 'TRACK in HTTP/1.0, its line unended');
+		expectRequestLine400(await converse(tcp(open.rt.port), [[0, 'TRACK / HTTP/1.0']], ['GET', 'GET'], [[150, '\r\n\r\n'], [300, AFTER]]), 'TRACK in HTTP/1.0, its line unended');
 		// The same bytes in HTTP/1.1 can still become a line it reads: the
 		// method's own answer, whichever case the method came in, and however
 		// early the parser gave up on it.
@@ -424,9 +435,8 @@ describe('the built runtime', () => {
 
 	it('answers an HTTP/1.1 request ahead of it first once that one has its answer', async () => {
 		const conversation = await converse(tcp(open.rt.port), [
-			[0, 'GET /api/tiny HTTP/1.1\r\nHost: x\r\n\r\n'],
-			[150, 'GET /healthz HTTP/1.0\r\n\r\n']
-		], ['GET', 'GET']);
+			[0, 'GET /api/tiny HTTP/1.1\r\nHost: x\r\n\r\n']
+		], ['GET', 'GET'], [[150, 'GET /healthz HTTP/1.0\r\n\r\n']]);
 		expect(conversation.answers.map((a) => a.statusLine)).toEqual(['HTTP/1.1 200 OK', 'HTTP/1.1 400 Bad Request']);
 		expect(conversation.answers[0].body).toBe('ok');
 		expect(conversation.closed).toBe(true);
