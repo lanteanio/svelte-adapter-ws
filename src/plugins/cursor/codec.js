@@ -359,14 +359,20 @@ class CursorDecodeFrame {
 	constructor(dict) {
 		this.dict = dict;
 		this.lastT = dict.lastT;
-		/** @type {Map<number, string>} */
-		this.byId = new Map();
+		/** @type {Map<number, string> | null} */
+		this.assignments = null;
 		/** @type {Array<number | string>} */
 		this.list = [];
 		this.addedCount = 0;
 		this.slotCount = dict.slots?.size ?? 0;
 		/** @type {Map<string, ReturnType<typeof slotsFor> | null> | null} */
 		this.streams = null;
+		/** @type {ReturnType<typeof slotsFor> | null} */
+		this.single = null;
+	}
+
+	get byId() {
+		return this.assignments ??= new Map();
 	}
 
 	/** @param {string} key */
@@ -378,10 +384,9 @@ class CursorDecodeFrame {
 		this.slotCount--;
 	}
 
-	/** @param {string} key */
-	stream(key) {
-		const streams = this.streams ??= new Map();
-		const staged = streams.get(key);
+	/** @param {string} key @param {boolean} [single] */
+	stream(key, single = false) {
+		const staged = this.streams?.get(key);
 		if (staged) return staged;
 		const prev = staged === null ? undefined : this.dict.slots.get(key);
 		if (!prev && this.slotCount++ >= (this.dict.maxEntries ?? DEFAULT_MAX_ENTRIES)) {
@@ -390,7 +395,8 @@ class CursorDecodeFrame {
 		const pair = prev
 			? { x: cloneStreamSlot(prev.x), y: cloneStreamSlot(prev.y) }
 			: { x: createStreamSlot(), y: createStreamSlot() };
-		streams.set(key, pair);
+		if (single) this.single = pair;
+		else (this.streams ??= new Map()).set(key, pair);
 		return pair;
 	}
 
@@ -407,7 +413,17 @@ class CursorDecodeFrame {
 
 /** @param {ByteReader} r @param {CursorDecodeFrame | null} frame @returns {string | null} */
 function readKeyRef(r, frame) {
-	return frame ? readStagedKey(r, frame.dict, frame) : r.str();
+	if (!frame) return r.str();
+	// A one-byte reference cannot assign a key. Once a frame stages a
+	// binding, later references must see it before the live dictionary.
+	if (frame.assignments === null) {
+		const ref = r._buf[r.pos];
+		if (ref >= 2 && ref < 128) {
+			r.pos++;
+			return frame.dict.byId.get(ref - 2) ?? null;
+		}
+	}
+	return readStagedKey(r, frame.dict, frame);
 }
 
 // The delta-coded stamp discipline (absolute first, non-negative deltas in
@@ -628,6 +644,7 @@ export function decodeCursor(payload, state, schemaVersion = CURSOR_SCHEMA_VERSI
 		const result = readCursorFrame(new ByteReader(payload), frame, stamped, streamed);
 		if (frame && result) {
 			frame.commit();
+			if (frame.single) dict.slots.set(result.data.key, frame.single);
 			if (streamed && result.event === 'remove') dict.slots.delete(result.data.key);
 		}
 		return result;
@@ -653,8 +670,8 @@ function readCursorFrame(r, frame, stamped, streamed) {
 			let x;
 			let y;
 			if (streamed) {
-				const s = frame.stream(key);
-				const br = new BitReader(r.rest());
+				const s = frame.stream(key, true);
+				const br = new BitReader(r._buf, r.pos);
 				x = readStreamValue(br, s.x);
 				y = readStreamValue(br, s.y);
 				if (!br.done) return null;
@@ -681,7 +698,7 @@ function readCursorFrame(r, frame, stamped, streamed) {
 					if (key === null) return null;
 					arr.push({ key, data: null });
 				}
-				const br = new BitReader(r.rest());
+				const br = new BitReader(r._buf, r.pos);
 				for (let i = 0; i < count; i++) {
 					const s = frame.stream(arr[i].key);
 					const x = readStreamValue(br, s.x);

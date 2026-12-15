@@ -8,7 +8,7 @@ import {
 	SmoothEncodeDict, SmoothDecodeDict, encodeSmooth, decodeSmooth,
 	encodeSmoothCommandBatch, decodeSmoothCommandBatch
 } from '../src/plugins/smooth/codec.js';
-import { ByteWriter } from '../src/runtime/wire.js';
+import { ByteReader, ByteWriter } from '../src/runtime/wire.js';
 import { BitReader, BitWriter } from '../src/runtime/wire-bits.js';
 import { createStreamSlot, readStreamValue, writeStreamValue } from '../src/runtime/wire-stream.js';
 
@@ -60,6 +60,57 @@ it('accepts a complete command batch and rejects bytes beyond the last command',
 	const payload = encodeSmoothCommandBatch(batch);
 	expect(decodeSmoothCommandBatch(withExtraByte(payload))).toBeNull();
 	expect(decodeSmoothCommandBatch(payload)).toEqual(batch);
+});
+
+it.each([128, 129])('reads floats inside an offset slice of %i bytes', length => {
+	const bytes = new Uint8Array(length + 7).fill(255);
+	const view = new DataView(bytes.buffer);
+	view.setFloat32(4, -1.25);
+	view.setFloat64(8, 1 / 3);
+	view.setUint32(16, 0x80000000);
+	view.setUint32(20, 0x7f800000);
+	view.setUint32(24, 0x7fc00000);
+	const r = new ByteReader(bytes.subarray(3, length + 3));
+	expect(r.u8()).toBe(255);
+	expect(r.f32()).toBe(-1.25);
+	expect(r.f64()).toBe(1 / 3);
+	expect(r.f32()).toBe(-0);
+	expect(r.f32()).toBe(Infinity);
+	expect(r.f32()).toBeNaN();
+	expect(r.remaining).toBe(length - 25);
+	r.pos = length - 3;
+	expect(() => r.f32()).toThrow(RangeError);
+	expect(r.remaining).toBe(3);
+	expect(() => r.f64()).toThrow(RangeError);
+	expect(r.remaining).toBe(3);
+});
+
+it('rejects a detached buffer before decoding a frame', () => {
+	const detached = new Uint8Array(8);
+	structuredClone(detached.buffer, { transfer: [detached.buffer] });
+	expect(() => new ByteReader(detached)).toThrow(TypeError);
+});
+
+it('keeps the previous cursor stream until a staged replacement and its references finish', () => {
+	let tick = 0;
+	const encoder = new CursorStreamEncodeDict(() => ++tick, 1);
+	const decoder = new CursorDecodeDict(1);
+	const read = bytes => decodeCursor(bytes, decoder, CURSOR_SCHEMA_VERSION_STREAM);
+	const point = (key, x) => ({ key, data: { x, y: -2 } });
+	const first = encodeCursor('update', point('a', 1), encoder);
+	expect(read(first)?.data.key).toBe('a');
+	const replacement = encodeCursor('bulk', [point('b', 8), point('b', 9)], encoder);
+	expect(read(replacement.subarray(0, -1))).toBeNull();
+	expect(decoder.byId.get(0)).toBe('a');
+	expect(decoder.slots.get('a').x.prev).toBe(1);
+	const padded = new Uint8Array(replacement.length + 7).fill(255);
+	padded.set(replacement, 3);
+	expect(read(padded.subarray(3, -4))?.data).toEqual([point('b', 8), point('b', 9)]);
+	expect(decoder.slots.has('a')).toBe(false);
+	const next = encodeCursor('update', point('b', 10), encoder);
+	expect(read(withExtraByte(next))).toBeNull();
+	expect(decoder.slots.get('b').x.prev).toBe(9);
+	expect(read(next)?.data).toEqual(point('b', 10));
 });
 
 describe('cursor frame completion', () => {

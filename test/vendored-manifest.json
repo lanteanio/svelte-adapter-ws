@@ -389,6 +389,38 @@
 			{
 				"lead": "\t\t\t\tw.varint(data.length);\n\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\twriteKeyRef(w, data[i].key, dict);\n\t\t\t\t\tw.str(userJsons[i]);",
 				"ours": "\t\t\t\tw.varint(count);\n\t\t\t\tfor (const entry of entries) {\n\t\t\t\t\twriteKeyRef(w, entry.key, dict);\n\t\t\t\t\tw.str(entry.user);"
+			},
+			{
+				"lead": "\t\t/** @type {Map<number, string>} */\n\t\tthis.byId = new Map();",
+				"ours": "\t\t/** @type {Map<number, string> | null} */\n\t\tthis.assignments = null;"
+			},
+			{
+				"lead": "\t\tthis.streams = null;",
+				"ours": "\t\tthis.streams = null;\n\t\t/** @type {ReturnType<typeof slotsFor> | null} */\n\t\tthis.single = null;\n\t}\n\n\tget byId() {\n\t\treturn this.assignments ??= new Map();"
+			},
+			{
+				"lead": "\t/** @param {string} key */\n\tstream(key) {\n\t\tconst streams = this.streams ??= new Map();\n\t\tconst staged = streams.get(key);",
+				"ours": "\t/** @param {string} key @param {boolean} [single] */\n\tstream(key, single = false) {\n\t\tconst staged = this.streams?.get(key);"
+			},
+			{
+				"lead": "\t\tstreams.set(key, pair);",
+				"ours": "\t\tif (single) this.single = pair;\n\t\telse (this.streams ??= new Map()).set(key, pair);"
+			},
+			{
+				"lead": "\treturn frame ? readStagedKey(r, frame.dict, frame) : r.str();",
+				"ours": "\tif (!frame) return r.str();\n\t// A one-byte reference cannot assign a key. Once a frame stages a\n\t// binding, later references must see it before the live dictionary.\n\tif (frame.assignments === null) {\n\t\tconst ref = r._buf[r.pos];\n\t\tif (ref >= 2 && ref < 128) {\n\t\t\tr.pos++;\n\t\t\treturn frame.dict.byId.get(ref - 2) ?? null;\n\t\t}\n\t}\n\treturn readStagedKey(r, frame.dict, frame);"
+			},
+			{
+				"lead": "\t\t\tframe.commit();",
+				"ours": "\t\t\tframe.commit();\n\t\t\tif (frame.single) dict.slots.set(result.data.key, frame.single);"
+			},
+			{
+				"lead": "\t\t\t\tconst s = frame.stream(key);\n\t\t\t\tconst br = new BitReader(r.rest());",
+				"ours": "\t\t\t\tconst s = frame.stream(key, true);\n\t\t\t\tconst br = new BitReader(r._buf, r.pos);"
+			},
+			{
+				"lead": "\t\t\t\tconst br = new BitReader(r.rest());",
+				"ours": "\t\t\t\tconst br = new BitReader(r._buf, r.pos);"
 			}
 		]
 	},
@@ -2203,6 +2235,22 @@
 			{
 				"lead": "\t\t: Date.now);",
 				"ours": "\t\t: Date.now); // determinism-allow: standalone fallback on hosts without a performance clock"
+			},
+			{
+				"lead": "}\n\n/**\n * Sequential reader over a byte payload (typically a zero-copy subarray of an",
+				"ours": "}\n\n// Scratch for synchronous IEEE-754 reads. No frame or caller-owned\n// buffer is retained between reads.\nconst rawFloat = /* @__PURE__ */ new DataView(new ArrayBuffer(8));\n\n/** @param {Uint8Array} b @param {number} i */\nfunction readWord(b, i) {\n\treturn (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];\n}\n\n/**\n * Sequential reader over a byte payload (typically a zero-copy subarray of an"
+			},
+			{
+				"lead": "\t\tthis._view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);",
+				"ours": "\t\t// A view pays for itself on bulk reads. A detached buffer still\n\t\t// reaches the constructor and fails before we can read any bytes.\n\t\tthis._view = buf instanceof Uint8Array && buf.byteLength > 0 && buf.byteLength <= 128\n\t\t\t? null : new DataView(buf.buffer, buf.byteOffset, buf.byteLength);"
+			},
+			{
+				"lead": "\t\tif (this.pos + 4 > this._buf.length) throw new RangeError();\n\t\tconst v = this._view.getFloat32(this.pos, false);\n\t\tthis.pos += 4;\n\t\treturn v;",
+				"ours": "\t\tconst b = this._buf;\n\t\tconst i = this.pos;\n\t\tif (i + 4 > b.length) throw new RangeError();\n\t\tthis.pos = i + 4;\n\t\tif (this._view) return this._view.getFloat32(i);\n\t\trawFloat.setUint32(0, readWord(b, i));\n\t\treturn rawFloat.getFloat32(0);"
+			},
+			{
+				"lead": "\t\tif (this.pos + 8 > this._buf.length) throw new RangeError();\n\t\tconst v = this._view.getFloat64(this.pos, false);\n\t\tthis.pos += 8;\n\t\treturn v;",
+				"ours": "\t\tconst b = this._buf;\n\t\tconst i = this.pos;\n\t\tif (i + 8 > b.length) throw new RangeError();\n\t\tthis.pos = i + 8;\n\t\tif (this._view) return this._view.getFloat64(i);\n\t\trawFloat.setUint32(0, readWord(b, i));\n\t\trawFloat.setUint32(4, readWord(b, i + 4));\n\t\treturn rawFloat.getFloat64(0);"
 			}
 		]
 	},

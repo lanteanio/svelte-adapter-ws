@@ -244,6 +244,15 @@ export class ByteWriter {
 	}
 }
 
+// Scratch for synchronous IEEE-754 reads. No frame or caller-owned
+// buffer is retained between reads.
+const rawFloat = /* @__PURE__ */ new DataView(new ArrayBuffer(8));
+
+/** @param {Uint8Array} b @param {number} i */
+function readWord(b, i) {
+	return (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
+}
+
 /**
  * Sequential reader over a byte payload (typically a zero-copy subarray of an
  * inbound frame). Symmetric to {@link ByteWriter}. A read past the end throws
@@ -253,7 +262,10 @@ export class ByteReader {
 	/** @param {Uint8Array} buf */
 	constructor(buf) {
 		this._buf = buf;
-		this._view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+		// A view pays for itself on bulk reads. A detached buffer still
+		// reaches the constructor and fails before we can read any bytes.
+		this._view = buf instanceof Uint8Array && buf.byteLength > 0 && buf.byteLength <= 128
+			? null : new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
 		this.pos = 0;
 		// Slots reserved by the compact JSON-value decoder across this frame.
 		this.valueNodes = 0;
@@ -305,18 +317,25 @@ export class ByteReader {
 
 	/** @returns {number} big-endian float32 */
 	f32() {
-		if (this.pos + 4 > this._buf.length) throw new RangeError();
-		const v = this._view.getFloat32(this.pos, false);
-		this.pos += 4;
-		return v;
+		const b = this._buf;
+		const i = this.pos;
+		if (i + 4 > b.length) throw new RangeError();
+		this.pos = i + 4;
+		if (this._view) return this._view.getFloat32(i);
+		rawFloat.setUint32(0, readWord(b, i));
+		return rawFloat.getFloat32(0);
 	}
 
 	/** @returns {number} big-endian float64 */
 	f64() {
-		if (this.pos + 8 > this._buf.length) throw new RangeError();
-		const v = this._view.getFloat64(this.pos, false);
-		this.pos += 8;
-		return v;
+		const b = this._buf;
+		const i = this.pos;
+		if (i + 8 > b.length) throw new RangeError();
+		this.pos = i + 8;
+		if (this._view) return this._view.getFloat64(i);
+		rawFloat.setUint32(0, readWord(b, i));
+		rawFloat.setUint32(4, readWord(b, i + 4));
+		return rawFloat.getFloat64(0);
 	}
 
 	/** @param {number} len @returns {number} */
