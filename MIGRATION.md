@@ -262,6 +262,12 @@ follows the same two branches without `path`. See the
   arrays with `Uint8Array.from(bytes)` or return `null` for JSON fallback.
   A shared `publishWire` on a topic without subscribers can now return
   `false`.
+- If your codec used a `schemaVersion` from 128 to 255 in 0.0.1, choose an
+  unused version from 0 to 127 and update both ends together. The high bit
+  now signals a frame without a sequence number. Omitting the server version
+  still selects zero. An out-of-range version makes the server send JSON,
+  which bypasses a binary-only decoder. On client ingress, `send` returns
+  `false` so the caller can fall back.
 - Read the boolean from a publish call as "the topic had a subscriber or a
   relay took the message". It is now `true` when every subscriber was past
   its backpressure limit, where 0.0.1 answered `false`. `publishWire` with
