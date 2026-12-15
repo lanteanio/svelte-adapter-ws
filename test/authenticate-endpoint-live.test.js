@@ -118,6 +118,7 @@ const post = (port, extra, { host = `127.0.0.1:${port}`, body = '', target = '/_
  */
 async function boot(wsOptions, env = {}, files = undefined) {
 	const payload = buildRuntime({
+		native: true,
 		replace: {
 			WS_ENABLED: JSON.stringify(true),
 			WS_OPTIONS: JSON.stringify({ ...WS_OPTS, ...wsOptions })

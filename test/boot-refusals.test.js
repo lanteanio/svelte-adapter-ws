@@ -16,7 +16,7 @@ afterEach(() => {
  */
 function bootWith(prefix, env) {
 	for (const [k, v] of Object.entries(env)) process.env[prefix + k] = v;
-	const payload = buildRuntime({ replace: { ENV_PREFIX: JSON.stringify(prefix) } });
+	const payload = buildRuntime({ native: true, replace: { ENV_PREFIX: JSON.stringify(prefix) } });
 	cleanups.push(() => {
 		for (const k of Object.keys(env)) delete process.env[prefix + k];
 		payload.cleanup();
@@ -49,7 +49,7 @@ describe('boot-time refusals', () => {
 
 	it('accepts every var in the family env surface under a prefix', async () => {
 		// Values chosen inert: no TLS pair, no cluster trigger, no proxy refusal.
-		const payload = buildRuntime({ replace: { ENV_PREFIX: JSON.stringify('SAW_B9_') } });
+		const payload = buildRuntime({ native: true, replace: { ENV_PREFIX: JSON.stringify('SAW_B9_') } });
 		process.env.SAW_B9_ORIGIN = 'https://example.com';
 		process.env.SAW_B9_XFF_DEPTH = '2';
 		process.env.SAW_B9_ADDRESS_HEADER = 'x-forwarded-for';

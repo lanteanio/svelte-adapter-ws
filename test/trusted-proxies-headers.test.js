@@ -201,6 +201,7 @@ describeUWS('TRUSTED_PROXIES gates forwarding headers on the /__realtime/* admin
 	])('builds the admin Request URL with TRUSTED_PROXIES=%s', async (peer, expected) => {
 		const prefix = 'ADMIN_PROXY_TEST_';
 		const payload = buildRuntime({
+			native: true,
 			replace: {
 				ENV_PREFIX: JSON.stringify(prefix),
 				WS_ENABLED: 'true',

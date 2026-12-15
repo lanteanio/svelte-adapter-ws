@@ -467,7 +467,7 @@ describe('proxy address resolution', () => {
 		// header claim must be ignored.
 		process.env.SAW_P1_ADDRESS_HEADER = 'x-forwarded-for';
 		process.env.SAW_P1_TRUSTED_PROXIES = '10.0.0.0/8';
-		const untrustedPayload = buildRuntime({ replace: { ENV_PREFIX: JSON.stringify('SAW_P1_') } });
+		const untrustedPayload = buildRuntime({ native: true, replace: { ENV_PREFIX: JSON.stringify('SAW_P1_') } });
 		const untrusted = await bootRuntime(untrustedPayload);
 		try {
 			const res = await fetch(untrusted.origin + '/api/echo', {
@@ -484,7 +484,7 @@ describe('proxy address resolution', () => {
 		// Trusted peer: loopback allowed, the claimed address resolves.
 		process.env.SAW_P2_ADDRESS_HEADER = 'x-forwarded-for';
 		process.env.SAW_P2_TRUSTED_PROXIES = '127.0.0.1';
-		const trustedPayload = buildRuntime({ replace: { ENV_PREFIX: JSON.stringify('SAW_P2_') } });
+		const trustedPayload = buildRuntime({ native: true, replace: { ENV_PREFIX: JSON.stringify('SAW_P2_') } });
 		const trusted = await bootRuntime(trustedPayload);
 		try {
 			const res = await fetch(trusted.origin + '/api/echo', {
