@@ -71,6 +71,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Idle WebSockets, drain checks, cursor broadcasts, presence grace periods,
+  throttles and debounces share timers. Server requests with timeouts of
+  500 ms or more expire on the next 250 ms tick at or after their deadline.
 - Concurrent requests that share a public render also share its compressed
   copy, so a traffic spike compresses each page once per encoding.
 - Lock, queue and channel error messages no longer contain keys, topic or

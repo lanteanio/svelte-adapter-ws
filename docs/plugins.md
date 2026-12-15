@@ -131,6 +131,11 @@ application calls to `ws.send` and `ws.publish` use the transport directly.
 Raw `ws.publish` validates its topic before sending. The optional
 `maxPendingBytes` and `timeoutMs` settings bound queued bytes and decision time.
 
+In production, `platform.request` and `platform.requestTopic` share a timer for
+timeouts of 500 ms or longer. These requests expire at the first 250 ms
+tick on or after the deadline. Shorter timeouts retain individual timers.
+Replies and disconnects cancel pending deadlines immediately.
+
 ## Resume authorization
 
 The standalone `resume` frame installs no subscriptions. A truthy `subscribe`

@@ -78,7 +78,8 @@ import {
 	createLeaseState, leaseGrantFrame, leaseReportedSaturation,
 	controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT
 } from '../wire.js';
-import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, setIntervalTimer, clearTimer } from '../runtime.js';
+import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, setIntervalTimer } from '../runtime.js';
+import { createDeadlineQueue, createFixedDelayQueue } from '../utils/timing-wheel.js';
 import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorDefinition, adapterErrorMessage } from '../error-registry.js';
 import { wsModule } from '../ws-handler-bridge.js';
@@ -144,6 +145,10 @@ const MAX_BACKPRESSURE = wsOptions.maxBackpressure ?? 1024 * 1024;
 const CLOSE_ON_BACKPRESSURE_LIMIT = wsOptions.closeOnBackpressureLimit === true;
 const CLOSE_DRAIN_TIMEOUT_MS = wsOptions.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS;
 const IDLE_TIMEOUT_S = wsOptions.idleTimeout ?? 120;
+// Most checks are half an idle interval apart. A pong can shift the next
+// midpoint by just one round trip, so keep those shorter waits exact.
+const idleChecks = createFixedDelayQueue(Math.ceil(IDLE_TIMEOUT_S * 500), (_socket, check) => check(), { unref: true });
+const shiftedChecks = createDeadlineQueue((_socket, check) => check(), { unref: true });
 const SEND_PINGS = wsOptions.sendPingsAutomatically !== false;
 const COMPRESSION = wsOptions.compression ?? false;
 const ALLOWED_ORIGINS = canonicalizeAllowedOrigins(wsOptions.allowedOrigins ?? 'same-origin');
@@ -1792,8 +1797,6 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	// separately so drainSockets() still waits for queued close frames to flush.
 	/** @type {{ code: number, reason: Buffer } | null} */
 	let serverEnd = null;
-	/** @type {any} */
-	let idleTimer = null;
 	let closed = false;
 	/** @param {number} peerCode @param {Buffer} peerReason */
 	function finishClose(peerCode, peerReason) {
@@ -1803,7 +1806,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		// The close frames and the TCP end are still in flight.
 		if (rawWs.readyState === 2) closingSockets.add(rawWs);
 		const { code, reason } = serverEnd ?? normalizePeerClose(peerCode, peerReason);
-		if (idleTimer !== null) { clearTimer(idleTimer); idleTimer = null; }
+		if (!idleChecks.cancel(rawWs)) shiftedChecks.cancel(rawWs);
 		if (failedOpenConnections.delete(rawWs)) return;
 		// 1000 (normal) and 1001 (going away) are the two codes a peer sends
 		// deliberately; everything else - including the 1006 a dropped TCP
@@ -1917,11 +1920,11 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		let probedActivity = null;
 		/** @param {number} delay */
 		function arm(delay) {
-			idleTimer = setTimer(checkIdle, Math.ceil(delay));
-			idleTimer?.unref?.();
+			if (closed) return;
+			if (delay === halfMs) idleChecks.schedule(rawWs, checkIdle);
+			else shiftedChecks.schedule(rawWs, Math.ceil(delay), checkIdle);
 		}
 		function checkIdle() {
-			idleTimer = null;
 			// A callback-less write (ping, pong, close) may have drained.
 			/** @type {any} */ (facade)._checkDrain?.();
 			if (closed) return;
@@ -2148,7 +2151,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				const entry = pending?.get(msg.ref);
 				if (entry) {
 					pending.delete(msg.ref);
-					clearTimer(entry.timer);
+					entry.cancelTimer(entry.timer);
 					if (typeof msg.error === 'string') entry.reject(new Error(msg.error));
 					else entry.resolve(msg.data);
 				}
@@ -2781,7 +2784,7 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 	const pending = userData[WS_PENDING_REQUESTS];
 	if (pending && pending.size > 0) {
 		for (const entry of pending.values()) {
-			clearTimer(entry.timer);
+			entry.cancelTimer(entry.timer);
 			try {
 				entry.reject(new Error(adapterErrorMessage(
 					ADAPTER_ERROR_IDS.REQUEST_CLOSED,

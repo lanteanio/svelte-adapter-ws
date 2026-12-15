@@ -2,28 +2,48 @@ import { clearTimer, setTimer } from '../runtime.js';
 
 const OPEN = 1;
 const DRAIN_CHECK_MS = 25;
+const waiting = new Set();
+let timer = null;
+
+function arm() {
+	if (timer !== null || !waiting.size) return;
+	timer = setTimer(sweep, DRAIN_CHECK_MS);
+	timer?.unref?.();
+}
+
+function sweep() {
+	timer = null;
+	// A callback can cancel a peer, re-enlist itself or throw. Finish the
+	// current group and restore the timer before surfacing a failure.
+	let failed = false;
+	let failure;
+	for (const check of [...waiting]) {
+		try { check(); }
+		catch (err) {
+			if (!failed) failure = err;
+			failed = true;
+		}
+	}
+	arm();
+	if (failed) throw failure;
+}
 
 /** Observe pressure until the write queue empties, including callback-less pong writes. */
 export function observeWsDrain(raw, onDrain, arg) {
-	let timer = null;
 	let pressured = false;
 	let watching = false;
 	function cancel() {
-		if (timer !== null) clearTimer(timer);
-		timer = null;
+		if (watching && waiting.delete(check) && !waiting.size && timer !== null) {
+			clearTimer(timer);
+			timer = null;
+		}
 		pressured = false;
 		watching = false;
 	}
 	function check() {
 		if (!pressured) return;
 		if (raw.readyState !== OPEN) { cancel(); return; }
-		if (raw.bufferedAmount > 0) {
-			if (watching && timer === null) {
-				timer = setTimer(() => { timer = null; check(); }, DRAIN_CHECK_MS);
-				timer?.unref?.();
-			}
-			return;
-		}
+		if (raw.bufferedAmount > 0) return;
 		cancel();
 		onDrain(arg);
 	}
@@ -33,6 +53,11 @@ export function observeWsDrain(raw, onDrain, arg) {
 			pressured = true;
 			watching = true;
 			check();
+			if (watching) {
+				waiting.add(check);
+				try { arm(); }
+				catch (err) { cancel(); throw err; }
+			}
 		}
 		return buffered;
 	}

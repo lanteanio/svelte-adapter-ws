@@ -35,7 +35,8 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { isUint8Array, isNativeError } from 'node:util/types';
 import { collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced } from '../utils/backpressure.js';
 import { readAssertionCounts, assert, fatal } from '../utils/assertions.js';
-import { now, monotonicNow, processMonotonicNow, randomFloat, randomU32, randomUuid, randomBytes, setTimer, clearTimer } from '../runtime.js';
+import { now, monotonicNow, processMonotonicNow, randomFloat, randomU32, randomUuid, randomBytes, setTimer } from '../runtime.js';
+import { createCoarseTimingWheel } from '../utils/timing-wheel.js';
 import { trace, resolveTraceContext } from '../tracing.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorMessage } from '../error-registry.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
@@ -146,6 +147,7 @@ function logWirePublish(topic, event, payloadBytes) {
 const OPEN = 1;
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
+const requestTimeouts = createCoarseTimingWheel({ tickMs: 250, slots: 256, exactThresholdMs: 500 });
 
 let sendToAsyncWarned = false;
 
@@ -1212,12 +1214,22 @@ function requestSocket(facade, event, data, options, topic) {
 	const ref = counters.nextRequestRef++;
 	const timeoutMs = (options && options.timeoutMs) || DEFAULT_REQUEST_TIMEOUT_MS;
 	return new Promise((resolve, reject) => {
-		const timer = setTimer(() => {
+		const timer = requestTimeouts.schedule(timeoutMs, () => {
 			if (pending.delete(ref)) reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_TIMEOUT)));
-		}, timeoutMs);
-		const entry = { resolve, reject, timer, status: 2, held: false };
+		});
+		// Reply and close can run in another module copy. Cancel on the
+		// wheel that created the handle, even across that boundary.
+		const entry = { resolve, reject, timer, cancelTimer: requestTimeouts.cancel, status: 2, held: false };
 		pending.set(ref, entry);
-		const payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
+		let payload;
+		try {
+			payload = JSON.stringify({ type: 'request', ref, event, data: data ?? null });
+		} catch (err) {
+			requestTimeouts.cancel(timer);
+			pending.delete(ref);
+			reject(err);
+			return;
+		}
 		// The send outcome is recorded so the close sweep can say which side
 		// of transmission the close landed on: 2 (DROPPED) means the frame
 		// never reached the transport even though the call returned. A throw
@@ -1227,7 +1239,7 @@ function requestSocket(facade, event, data, options, topic) {
 			entry.status = deliveryAuthorization.send(facade, payload, false, false, topic, null, entry);
 		} catch {
 			counters.closedWsAborts++;
-			clearTimer(timer);
+			requestTimeouts.cancel(timer);
 			pending.delete(ref);
 			reject(new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.REQUEST_CLOSED, requestSendFailureDetail(facade))));
 			return;
