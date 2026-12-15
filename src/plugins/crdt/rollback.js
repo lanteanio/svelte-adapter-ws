@@ -35,10 +35,12 @@ function correction(before, after) {
  * @param {Set<{ type: any, cb: Function }>} observers
  */
 export function restoreSnapshot(doc, diff, sv, observers) {
-	if (diff === null) return false;
+	// Yjs encodes an empty document as [0, 0]. No bytes means the
+	// authority could not supply a snapshot.
+	if (!diff?.length) return false;
 	const staged = new Y.Doc({ gc: doc.gc });
 	try {
-		if (diff.length) Y.applyUpdate(staged, diff);
+		Y.applyUpdate(staged, diff);
 		if (sv?.length) {
 			for (const [id, clock] of Y.decodeStateVector(sv)) {
 				if (Y.getState(staged.store, id) < clock) return false;

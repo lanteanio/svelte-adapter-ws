@@ -437,7 +437,15 @@ export function createCrdtChannel(options) {
 				// the mount on destroy().
 				if (hasReply) everSynced = true;
 				if (gen !== syncGen) return; // a stale epoch's reply: discard
-				if (!hasReply) {
+				// Never replace offline edits from a reply that cannot identify
+				// this document. Later exchanges may omit the already bound topic.
+				const topic = typeof reply?.topic === 'string' && reply.topic.length > 0
+					? CRDT_TOPIC_PREFIX + reply.topic : null;
+				const wrongTopic = wireTopic === null ? topic === null : reply?.topic != null && topic !== wireTopic;
+				const record = reply?.access;
+				const invalidAccess = record != null && (typeof record !== 'object' || Array.isArray(record)
+					|| [record.read, record.write, record.comment].some(v => v !== undefined && typeof v !== 'boolean'));
+				if (!hasReply || wrongTopic || invalidAccess) {
 					setDegraded(true);
 					scheduleRetry();
 					return;
@@ -461,10 +469,8 @@ export function createCrdtChannel(options) {
 						|| access.comment !== next.comment;
 					access = next;
 				}
-				if (wireTopic === null && typeof reply.topic === 'string' && reply.topic.length > 0) {
-					// The first successful sync names the wire topic; the taps
-					// bind once and survive reconnects (stores are name-keyed).
-					wireTopic = CRDT_TOPIC_PREFIX + reply.topic;
+				if (wireTopic === null) {
+					wireTopic = topic;
 					bindTap();
 					if (destroyed) return;
 				}
@@ -477,7 +483,8 @@ export function createCrdtChannel(options) {
 						if (lastStatus === 'open') resync();
 						return;
 					}
-					if (!restoreSnapshot(doc, toBytes(reply.diff), toBytes(reply.sv), observers)) {
+					const vector = toBytes(reply.sv);
+					if ((reply.sv != null && !vector?.length) || !restoreSnapshot(doc, toBytes(reply.diff), vector, observers)) {
 						if (!degraded) setDegraded(true);
 						else if (accessChanged || wasSynced) notifyState();
 						scheduleRetry();
@@ -503,13 +510,6 @@ export function createCrdtChannel(options) {
 						if (buffered[i].topic === wireTopic) applyRemote(buffered[i].bytes);
 					}
 					if (destroyed) return;
-				}
-				if (wireTopic === null) {
-					// A reply that never named the topic cannot receive frames:
-					// the exchange is incomplete, not synced. Keep recovering.
-					setDegraded(true);
-					scheduleRetry();
-					return;
 				}
 				// Upload exactly what the server lacks (the offline flush). A
 				// read-only mount skips it: the server would reject the bytes.

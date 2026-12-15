@@ -138,6 +138,50 @@ it('restores an offline deletion on downgrade, retries a corrupt snapshot and re
 	expect(doc.getMap('root').toJSON()).toEqual({ accepted: 1, live: 2, after: 3 });
 });
 
+it.each([
+	['an unnamed document', { topic: undefined }],
+	['a missing snapshot', { diff: null }],
+	['an unavailable snapshot', { diff: [], sv: [] }],
+	['a malformed vector', { sv: [256] }],
+	['a malformed access record', { access: [] }],
+	['a non-boolean write flag', { access: { read: true, write: 0 } }]
+])('retains offline edits after a read-only reply with %s, then syncs when writable', async (_, fields) => {
+	const map = channel.map();
+	map.set('draft', 3);
+	const changes = [];
+	map.onChange(keys => changes.push([...keys]));
+	await reply(false, fields);
+	expect(channel.synced).toBe(false);
+	expect(channel.degraded).toBe(true);
+	expect(map.get('draft')).toBe(3);
+	expect(changes).toEqual([]);
+	expect(uploads).toHaveLength(0);
+
+	channel.resync();
+	await reply(true);
+	expect(channel.synced).toBe(true);
+	expect(doc.getMap('root').get('draft')).toBe(3);
+	expect(uploads).toHaveLength(1);
+});
+
+it('only replaces the mounted document and permits an omitted vector on a complete snapshot', async () => {
+	const map = channel.map();
+	await reply(true);
+	acceptWrites = false;
+	map.set('draft', 1);
+	channel.resync();
+	await reply(false);
+	await reply(false, { topic: 'different' });
+	expect(channel.degraded).toBe(true);
+	expect(map.has('draft')).toBe(true);
+
+	doc.getMap('root').set('accepted', 2);
+	channel.resync();
+	await reply(false, { topic: undefined, sv: undefined });
+	expect(channel.synced).toBe(true);
+	expect(map.toJSON()).toEqual({ accepted: 2 });
+});
+
 it('keeps offline edits if access is restored before the replacement snapshot arrives', async () => {
 	doc.getMap('root').set('base', 1);
 	await reply(true);
