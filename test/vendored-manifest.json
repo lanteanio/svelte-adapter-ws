@@ -5874,6 +5874,9 @@
 		"file": "test/shared-wire-id.test.js"
 	},
 	{
+		"file": "src/runtime/handler/response-read.js"
+	},
+	{
 		"file": "src/runtime/handler/response-body.js"
 	},
 	{

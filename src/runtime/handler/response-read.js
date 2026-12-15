@@ -1,4 +1,5 @@
 import { clearImmediateTimer, setImmediateTimer } from '../runtime.js';
+import { responseChunkBytes } from './response-body.js';
 
 /**
  * @typedef {{ spent: boolean, turn?: Promise<void>, timer?: any }} ReadAllowance
@@ -14,7 +15,8 @@ export function releaseReadAllowance(allowance) {
 
 /**
  * Preserve ready finite bodies without holding output on a later I/O read.
- * The microtask fast path covers an already-fulfilled read. Later settlement
+ * The microtask fast path covers a read that settles within two microtasks,
+ * which every ready string, bytes or start-enqueued body does. Later settlement
  * races one shared check-phase deadline for the whole buffered prefix, so a
  * chain of ready transforms can finish in this turn without renewing it.
  * The pending read is handed to the streaming owner exactly once.
@@ -31,6 +33,10 @@ export async function readReady(reader, allowance) {
 	pending.then(value => { result = value; settled = true; }, error => { failure = error; failed = true; settled = true; });
 	try {
 		await Promise.resolve();
+		// A ready Fetch body (a string or bytes Response) settles its next read
+		// one microtask later; waiting for it keeps the deadline timer to reads
+		// that are actually pending.
+		if (!settled) await Promise.resolve();
 		if (!settled && !allowance?.spent) {
 			if (!allowance) { allowance = { spent: false }; owned = true; }
 			const budget = allowance;
@@ -48,4 +54,85 @@ export async function readReady(reader, allowance) {
 	} finally {
 		if (owned) releaseReadAllowance(allowance);
 	}
+}
+
+// Chunks below this size are copied together, so a body written in many small
+// pieces costs its bytes and not one object for each piece.
+const SMALL_CHUNK = 1024;
+const BLOCK_SIZE = 16384;
+
+/** Chunks read ahead of the response, in order. */
+class ReadyChunks {
+	constructor() {
+		/** @type {Uint8Array[]} */
+		this.parts = [];
+		/** @type {Buffer | null} */
+		this.block = null;
+		this.from = 0;
+		this.to = 0;
+	}
+
+	/** @param {Uint8Array} bytes */
+	add(bytes) {
+		const size = bytes.byteLength;
+		if (size === 0) return;
+		if (size >= SMALL_CHUNK) {
+			this.seal();
+			this.parts.push(bytes);
+			return;
+		}
+		if (this.block === null || this.to + size > BLOCK_SIZE) {
+			this.seal();
+			this.block = Buffer.allocUnsafeSlow(BLOCK_SIZE);
+			this.from = this.to = 0;
+		}
+		this.block.set(bytes, this.to);
+		this.to += size;
+	}
+
+	seal() {
+		if (this.block !== null && this.to > this.from) this.parts.push(this.block.subarray(this.from, this.to));
+		this.from = this.to;
+	}
+}
+
+/**
+ * Read on from the first two chunks of a body while the next one is ready.
+ * The reads share one allowance, so the whole prefix waits at most one check
+ * phase, and it stops once it holds more than `limit` bytes. The abort path
+ * cancels the reader, which ends a pending read here as well.
+ *
+ * @param {ReadableStreamDefaultReader<unknown>} reader
+ * @param {Uint8Array} first
+ * @param {Uint8Array} second
+ * @param {number} limit
+ * @param {ReadAllowance} allowance
+ * @param {{ aborted: boolean }} state
+ * @returns {Promise<{ done: boolean, parts: Uint8Array[], total: number, pending: Promise<ReadableStreamReadResult<unknown>> | null }>}
+ *   done: the parts are the whole body; otherwise `pending` is the read under
+ *   way, or null when the limit ended the phase
+ */
+export async function readReadyChunks(reader, first, second, limit, allowance, state) {
+	const chunks = new ReadyChunks();
+	chunks.add(first);
+	chunks.add(second);
+	let total = first.byteLength + second.byteLength;
+	let done = false;
+	let pending = null;
+	let emptyReads = 0;
+	while (total <= limit && !state.aborted) {
+		const next = await readReady(reader, allowance);
+		if (next.pending) { pending = next.pending; break; }
+		if (next.done) { done = true; break; }
+		const bytes = responseChunkBytes(next.value);
+		if (bytes.byteLength === 0) {
+			if (++emptyReads > 1024) break;
+			continue;
+		}
+		emptyReads = 0;
+		total += bytes.byteLength;
+		chunks.add(bytes);
+	}
+	chunks.seal();
+	return { done, parts: chunks.parts, total, pending };
 }

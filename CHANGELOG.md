@@ -1970,9 +1970,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   path, so a directory alias such as `latest -> v3` serves only under `v3`.
   Update URLs that used an alias. To publish content outside the root, copy
   it into the build or serve it through a route.
-- SSR compresses an eligible single-chunk dynamic body only up to 1 MiB, so
-  the synchronous gzip or brotli work for one response stays bounded; a
-  larger body goes out uncompressed.
+- SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
+  use the worker pool. Concurrent readers of a public render share one
+  compression job per encoding.
 
 - Under `vite dev`, while `ORIGIN` is unset and `allowedOrigins` is
   `'same-origin'`, WebSocket upgrades on the adapter's path and POSTs to the

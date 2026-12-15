@@ -235,6 +235,10 @@ skip compression unless explicitly enabled. A response with `Set-Cookie`
 can still be compressed, but only the original caller receives it.
 Use `Cache-Control: no-transform` to keep the original bytes.
 
+Eligible dynamic bodies from 1 KiB to 64 KiB use fast synchronous gzip or
+Brotli compression. Larger bodies up to 1 MiB use the worker pool. Concurrent
+readers of the same public render share the result for each encoding.
+
 Deferred response streams flush their first ready bytes without waiting for
 later producer work. Ready finite bodies retain length framing and compression.
 Streams waiting for later data preserve a valid declared length or use
