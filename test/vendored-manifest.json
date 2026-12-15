@@ -1632,7 +1632,33 @@
 		"file": "src/runtime/wire-bits.js"
 	},
 	{
-		"file": "src/runtime/wire-stream.js"
+		"file": "src/runtime/wire-stream.js",
+		"adaptations": [
+			{
+				"lead": "\t\tconst value = wordsToF64(hi, lo);\n\t\tslot.has = true;\n",
+				"ours": "\t\tconst value = wordsToF64(hi, lo);\n\t\tif (!Number.isFinite(value)) throw invalidStream();\n\t\tslot.has = true;\n"
+			},
+			{
+				"lead": "\t\t// Int mode.\n",
+				"ours": "\t\t// Int mode.\n\t\tif (!Number.isSafeInteger(slot.prev)) throw invalidStream();\n"
+			},
+			{
+				"lead": "\t\tconst dod = br.readBit() === 0 ? 0 : readDodNonZero(br);\n\t\tconst delta = slot.prevDelta + dod;\n\t\tconst value = slot.prev + delta;\n",
+				"ours": "\t\tconst dod = br.readBit() === 0 ? 0 : readDodNonZero(br);\n\t\tconst delta = slot.prevDelta + dod;\n\t\tconst value = slot.prev + delta;\n\t\tif (!Number.isSafeInteger(delta) || !Number.isSafeInteger(value)) throw invalidStream();\n"
+			},
+			{
+				"lead": "\tconst { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);\n\tif (br.readBit() === 0) {\n\t\tvalue = slot.prev; // identical to prev\n\t} else {\n",
+				"ours": "\tif (br.readBit() === 0) {\n\t\tvalue = slot.prev; // identical to prev\n\t\tif (!Number.isFinite(value)) throw invalidStream();\n\t} else {\n\t\tconst { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);\n"
+			},
+			{
+				"lead": "\t\tif (br.readBit() === 0) {\n\t\t\tlead = slot.wLead;\n",
+				"ours": "\t\tconst newWindow = br.readBit() !== 0;\n\t\tif (!newWindow) {\n\t\t\tif (!slot.hasWindow) throw invalidStream();\n\t\t\tlead = slot.wLead;\n"
+			},
+			{
+				"lead": "\t\t\tslot.hasWindow = true;\n\t\t\tslot.wLead = lead;\n\t\t\tslot.wLen = len;\n\t\t}\n\t\tconst x = readSpan(br, lead, len);\n\t\tvalue = wordsToF64((x.hi ^ prevHi) >>> 0, (x.lo ^ prevLo) >>> 0);\n",
+				"ours": "\t\t\tif (lead + len > 64) throw invalidStream();\n\t\t}\n\t\tconst x = readSpan(br, lead, len);\n\t\tvalue = wordsToF64((x.hi ^ prevHi) >>> 0, (x.lo ^ prevLo) >>> 0);\n\t\tif (!Number.isFinite(value)) throw invalidStream();\n\t\tif (newWindow) {\n\t\t\tslot.hasWindow = true;\n\t\t\tslot.wLead = lead;\n\t\t\tslot.wLen = len;\n\t\t}\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/wire-value.js"

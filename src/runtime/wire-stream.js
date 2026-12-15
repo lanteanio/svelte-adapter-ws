@@ -208,6 +208,7 @@ export function readStreamValue(br, slot) {
 		const hi = br.readBits(32);
 		const lo = br.readBits(32);
 		const value = wordsToF64(hi, lo);
+		if (!Number.isFinite(value)) throw invalidStream();
 		slot.has = true;
 		slot.prev = value;
 		slot.prevDelta = 0;
@@ -216,33 +217,42 @@ export function readStreamValue(br, slot) {
 	}
 	if (br.readBit() === 0) {
 		// Int mode.
+		if (!Number.isSafeInteger(slot.prev)) throw invalidStream();
 		const dod = br.readBit() === 0 ? 0 : readDodNonZero(br);
 		const delta = slot.prevDelta + dod;
 		const value = slot.prev + delta;
+		if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(value)) throw invalidStream();
 		slot.prev = value;
 		slot.prevDelta = delta;
 		return value;
 	}
 	// Float mode.
 	let value;
-	const { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);
 	if (br.readBit() === 0) {
 		value = slot.prev; // identical to prev
+		if (!Number.isFinite(value)) throw invalidStream();
 	} else {
+		const { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);
 		let lead;
 		let len;
-		if (br.readBit() === 0) {
+		const newWindow = br.readBit() !== 0;
+		if (!newWindow) {
+			if (!slot.hasWindow) throw invalidStream();
 			lead = slot.wLead;
 			len = slot.wLen;
 		} else {
 			lead = br.readBits(6);
 			len = br.readBits(6) + 1;
+			if (lead + len > 64) throw invalidStream();
+		}
+		const x = readSpan(br, lead, len);
+		value = wordsToF64((x.hi ^ prevHi) >>> 0, (x.lo ^ prevLo) >>> 0);
+		if (!Number.isFinite(value)) throw invalidStream();
+		if (newWindow) {
 			slot.hasWindow = true;
 			slot.wLead = lead;
 			slot.wLen = len;
 		}
-		const x = readSpan(br, lead, len);
-		value = wordsToF64((x.hi ^ prevHi) >>> 0, (x.lo ^ prevLo) >>> 0);
 	}
 	slot.prev = value;
 	slot.prevDelta = 0;
