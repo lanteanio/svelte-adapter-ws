@@ -160,7 +160,8 @@ export function stateNeedsJSON(value) {
  */
 export function readStateItem(value, key) {
 	if (value === null || (typeof value !== 'object' && typeof value !== 'function') || isBytes(value) || !stateNeedsJSON(value)) return value;
-	if (typeof value.toJSON === 'function') value = value.toJSON(key);
+	const toJSON = value.toJSON;
+	if (typeof toJSON === 'function') value = Reflect.apply(toJSON, value, [key]);
 	if (value === null || typeof value !== 'object' || !stateNeedsJSON(value)) return value;
 	const tag = Object.prototype.toString.call(value);
 	return tag === '[object Number]' ? Number(value) : tag === '[object String]' ? String(value)
@@ -175,7 +176,7 @@ function isBytes(v) {
 /**
  * An entity update sets `lenient`. It sends BigInt as null and a Uint8Array
  * as bytes. Without it a state has exactly the value JSON would deliver.
- * @typedef {{ lenient?: boolean, log?: any[] }} StateReads `log` holds an object, key and value for every field that was read. */
+ * @typedef {{ lenient?: boolean, log?: any[], replay?: { log: any[], index: number, end: number, reads?: ReturnType<typeof buildReadReplay> } }} StateReads `log` holds an object, key and value for every field that was read. */
 
 /**
  * Keep the envelope property name visible to an application's toJSON.
@@ -240,10 +241,78 @@ function writeRoot(w, v, policy, capture, fields) {
 // accessor can answer differently when the serializer asks it again.
 /** @param {any} obj @param {string | number} key @param {StateReads} [capture] */
 function stateField(obj, key, capture) {
+	const replay = capture?.replay;
+	if (replay) {
+		const { log, index, end } = replay;
+		// Usually the writer visits the same fields in the same order as
+		// the comparison. Only index the remaining reads if the order changes.
+		if (index < end) {
+			if (log[index] === obj && log[index + 1] === key) {
+				replay.index += 3;
+				if (replay.index === end) capture.replay = undefined;
+				const item = log[index + 2];
+				return capture.lenient ? readStateItem(item, String(key)) : item;
+			}
+			replay.reads = buildReadReplay(log, index, end);
+			replay.index = end;
+		}
+		const entry = replay.reads?.get(obj);
+		if (entry !== undefined) {
+			const name = String(key);
+			const saved = entry.get(name);
+			if (saved !== undefined && saved.index < saved.items.length) {
+				const item = saved.items[saved.index++];
+				return capture.lenient ? readStateItem(item, name) : item;
+			}
+		}
+	}
 	const item = obj[key];
 	if (!capture) return item;
 	(capture.log ??= []).push(obj, key, item);
 	return capture.lenient ? readStateItem(item, String(key)) : item;
+}
+
+/**
+ * Index previously captured `(obj, key, value)` triples for single-pass replay
+ * inside `writeStateValue` so nested getters read during comparison are not
+ * evaluated a second time during encoding.
+ *
+ * @param {any[]} log
+ * @param {number} start
+ * @param {number} end
+ * @returns {Map<object, Map<string, { index: number, items: any[] }>>}
+ */
+function buildReadReplay(log, start, end) {
+	/** @type {Map<object, Map<string, { index: number, items: any[] }>>} */
+	const reads = new Map();
+	for (let i = start; i < end; i += 3) {
+		const obj = log[i];
+		const name = String(log[i + 1]);
+		let entry = reads.get(obj);
+		if (entry === undefined) {
+			entry = new Map();
+			reads.set(obj, entry);
+		}
+		const saved = entry.get(name);
+		if (saved !== undefined) saved.items.push(log[i + 2]);
+		else entry.set(name, { index: 0, items: [log[i + 2]] });
+	}
+	return reads;
+}
+
+/**
+ * Check whether `key` is defined by a getter on `obj` or its prototype chain.
+ * @param {any} obj
+ * @param {string | number} key
+ */
+function hasGetter(obj, key) {
+	let cur = obj;
+	while (cur !== null && cur !== undefined && cur !== Object.prototype) {
+		const desc = Object.getOwnPropertyDescriptor(cur, key);
+		if (desc !== undefined) return typeof desc.get === 'function';
+		cur = Object.getPrototypeOf(cur);
+	}
+	return false;
 }
 
 /**
@@ -257,7 +326,8 @@ function replayAccessors(log) {
 	const reads = new WeakMap();
 	for (let i = 0; i < log.length; i += 3) {
 		const obj = log[i];
-		if (!Object.getOwnPropertyDescriptor(obj, log[i + 1])?.get) continue;
+		// JSON fixes the length before invoking any element getters.
+		if (!(log[i + 1] === 'length' && Array.isArray(obj)) && !hasGetter(obj, log[i + 1])) continue;
 		let entry = reads.get(obj);
 		if (!entry) {
 			const values = new Map();
@@ -358,7 +428,7 @@ function writeNode(w, v, depth, policy, capture, fields) {
 		return;
 	}
 	if (Array.isArray(v)) {
-		const length = v.length;
+		const length = capture?.replay ? stateField(v, 'length', capture) : v.length;
 		reserveChildren(w, length, depth);
 		if (length <= INLINE_ARR_MAX) {
 			w.u8(INLINE_ARR_BASE | length);

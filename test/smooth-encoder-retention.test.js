@@ -8,6 +8,79 @@ function payload(event, id, state) {
 	return event === 'ack' ? { id, t: 10 * id, state } : event === 'update' ? row : { updates: [row] };
 }
 
+function acknowledgements() {
+	const enc = new SmoothEncodeDict(() => 10), dec = new SmoothDecodeDict();
+	return (id, state) => {
+		const frame = encodeSmooth('ack', payload('ack', id, state), enc);
+		expect(frame).toBeInstanceOf(Uint8Array);
+		return decodeSmooth(frame, dec, 1).data.state;
+	};
+}
+
+it('reads nested ACK getters in the current key order', () => {
+	const ack = acknowledgements();
+	expect(ack(1, { info: { a: 1, b: 2 } })).toEqual({ info: { a: 1, b: 2 } });
+	let reads = 0;
+	const info = { get b() { return ++reads; }, get a() { return ++reads; } };
+	expect(ack(2, { info })).toEqual({ info: { b: 1, a: 2 } });
+	expect(reads).toBe(2);
+});
+
+it('keeps the first ACK read when a proxy changes its key order during encoding', () => {
+	const ack = acknowledgements();
+	ack(1, { info: { x: 0, y: 0 } });
+	let reads = 0;
+	const info = new Proxy({ get x() { return ++reads; }, get y() { return ++reads; } }, {
+		ownKeys: () => reads ? ['y', 'x'] : ['x', 'y']
+	});
+	expect(ack(2, { info })).toEqual({ info: { x: 1, y: 2 } });
+	expect(reads).toBe(2);
+});
+
+it.each(['object', 'array'])('keeps each %s occurrence when a later ACK field needs JSON', kind => {
+	const ack = acknowledgements();
+	const make = n => kind === 'array' ? [n] : { hp: n };
+	expect(ack(1, { a: make(1), b: make(1) })).toEqual({ a: make(1), b: make(1) });
+	let reads = 0;
+	const live = Object.defineProperty(make(0), kind === 'array' ? 0 : 'hp', {
+		enumerable: true, get() { return ++reads; }
+	});
+	// The first occurrence matches the baseline. The next one changes.
+	expect(ack(2, { a: live, b: live, date: new Date(0) })).toEqual({
+		a: make(1), b: make(2), date: '1970-01-01T00:00:00.000Z'
+	});
+	expect(reads).toBe(2);
+	expect(ack(3, { a: make(1), b: make(3) })).toEqual({ a: make(1), b: make(3) });
+});
+
+it.each([false, true])('uses the original array length when an ACK getter resizes it, JSON fallback %s', json => {
+	for (const length of [1, 3]) {
+		const ack = acknowledgements();
+		ack(1, { info: [1, 2] });
+		const info = [1, 2];
+		let reads = 0;
+		Object.defineProperty(info, 0, {
+			get() { info.length = length; return ++reads; }
+		});
+		const state = ack(2, json ? { info, date: new Date(0) } : { info });
+		expect(state.info).toEqual(length === 1 ? [1, null] : [1, 2]);
+		if (json) expect(state.date).toBe('1970-01-01T00:00:00.000Z');
+		expect(reads).toBe(1);
+		expect(ack(3, { info: [1, 3] })).toEqual({ info: [1, 3] });
+	}
+});
+
+it('calls a captured serializer with its receiver even when it shadows call', () => {
+	let reads = 0;
+	function serialize(key) { return this.name + '/' + key; }
+	serialize.call = null;
+	const field = { name: 'player', get toJSON() { reads++; return serialize; } };
+	const frame = encodeSmooth('update', payload('update', 1, { field }), new SmoothEncodeDict(() => 10));
+	expect(frame).toBeInstanceOf(Uint8Array);
+	expect(decodeSmooth(frame, new SmoothDecodeDict(), 1).data.data).toEqual({ field: 'player/field' });
+	expect(reads).toBe(1);
+});
+
 /** Size of the scratch buffer an encode starts with. */
 function scratchBytes(encode) {
 	let first;

@@ -91,7 +91,7 @@
 		"src/plugins/webhooks/server.js": "846cdab3",
 		"src/plugins/webhooks/server.d.ts": "7e7216dc",
 		"test/plugin-options-remaining.test.js": "06579e5e",
-		"src/plugins/smooth/cell-codec.js": "1d7f3ffe",
+		"src/plugins/smooth/cell-codec.js": "d0aa6507",
 		"src/plugins/smooth/coordinates.js": "1d7f3ffe",
 		"src/plugins/cursor/client.js": "868fa840",
 		"test/cursor-handle.test.js": "e9ab518b",
@@ -333,7 +333,7 @@
 		"test/client-bundles.test.js": "e9ab518b",
 		"src/runtime/wire-value.js": "1d7f3ffe",
 		"src/runtime/keydict.js": "1d7f3ffe",
-		"src/plugins/smooth/codec.js": "1d7f3ffe",
+		"src/plugins/smooth/codec.js": "d0aa6507",
 		"test/smooth-codec.test.js": "f919670f",
 		"test/wire-value.test.js": "8d26c40e",
 		"test/wire-codec.test.js": "7ceb53c7",
@@ -553,7 +553,7 @@
 		"test/webhooks-delivery.test.js": "74990b8d",
 		"test/webhooks-destination.test.js": "74990b8d",
 		"test/webhooks.test.js": "74990b8d",
-		"test/smooth-cell-codec.test.js": "396091fe",
+		"test/smooth-cell-codec.test.js": "d0aa6507",
 		"test-vectors/smooth-state.json": "86c62ec3",
 		"test/static-validator-reads.test.js": "37843227",
 		"src/plugins/crdt/server.d.ts": "d7498475",
@@ -603,7 +603,7 @@
 		"test/late-subscription-arming.test.js": "fac2a0ac",
 		"test/wire-subscribe-authz.test.js": "fac2a0ac",
 		"test/smooth-field-capacity.test.js": "396091fe",
-		"test/smooth-key-access.test.js": "396091fe",
+		"test/smooth-key-access.test.js": "d0aa6507",
 		"test/smooth-reentrant-codec.test.js": "396091fe",
 		"src/plugins/smooth/state-reader.js": "396091fe",
 		"test/smooth-ack-state.test.js": "396091fe",
@@ -1070,6 +1070,23 @@
 					114,
 					114,
 					192
+				]
+			]
+		},
+		"src/runtime/wire-value.js": {
+			"rev": "d0aa6507",
+			"ranges": [
+				[
+					161,
+					181,
+					167,
+					188
+				],
+				[
+					242,
+					261,
+					262,
+					333
 				]
 			]
 		}

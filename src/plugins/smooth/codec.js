@@ -896,6 +896,7 @@ function createPlanSlot() {
 		state: /** @type {any} */ (null),
 		buffer: /** @type {typeof buffers[number] | null} */ (null),
 		log: undefined,
+		replay: undefined,
 		lenient: false,
 		x: 0,
 		y: 0,
@@ -980,35 +981,43 @@ function capturedJSON(slot, key = 'state') {
  * Compare an application value with the copy the owner received. Anything
  * this cannot prove equal is sent again, including values that serialize
  * themselves. The copy comes from the decoder and only holds plain data.
+ * Every nested property or element read is appended to `log` so a later binary
+ * encode or JSON fallback replays the exact value without invoking getters twice.
  * @param {any} value
  * @param {any} saved
+ * @param {any[]} log
  * @returns {boolean}
  */
-function matchesSent(value, saved) {
+function matchesSent(value, saved, log) {
 	if (value === saved) return true;
 	if (value === null || saved === null || typeof value !== 'object' || typeof saved !== 'object' || stateNeedsJSON(value)) return false;
 	if (Array.isArray(value)) {
-		if (!Array.isArray(saved) || value.length !== saved.length) return false;
-		for (let i = 0; i < value.length; i++) if (!matchesSent(value[i], saved[i])) return false;
+		if (!Array.isArray(saved)) return false;
+		const length = value.length;
+		log.push(value, 'length', length);
+		if (length !== saved.length) return false;
+		for (let i = 0; i < length; i++) {
+			const item = value[i];
+			log.push(value, i, item);
+			if (!matchesSent(item, saved[i], log)) return false;
+		}
 		return true;
 	}
 	if (Array.isArray(saved)) return false;
+	// Use the sender's current enumeration order. Getters can share state
+	// even when all the same names occurred in the previous update.
 	let count = 0;
-	for (const k in saved) {
-		if (!matchesSent(value[k], saved[k]) || (k === '__proto__' && !Object.hasOwn(value, k))) return false;
-		count++;
-	}
 	const keys = Object.keys(value);
-	const proto = Object.getPrototypeOf(value);
-	if (keys.length === count && (proto === Object.prototype || proto === null)) return true;
-	// Any further field must be one that JSON leaves out.
 	for (let i = 0; i < keys.length; i++) {
 		const k = keys[i];
 		const item = value[k];
-		if (Object.hasOwn(saved, k)) count--;
-		else if (isKeptValue(item) || (typeof item === 'function' && 'toJSON' in item)) return false;
+		log.push(value, k, item);
+		if (Object.hasOwn(saved, k)) {
+			if (!matchesSent(item, saved[k], log)) return false;
+			count++;
+		} else if (isKeptValue(item) || (typeof item === 'function' && 'toJSON' in item)) return false;
 	}
-	return count === 0;
+	return count === Object.keys(saved).length;
 }
 
 /**
@@ -1054,13 +1063,27 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 			}
 			fields++;
 			const stream = streams?.get(k);
+			let replay;
 			if (stream !== undefined) {
 				unmatched--;
 				if (v === stream.prev) continue;
 			} else if (ack) {
 				if (sent.has(k)) {
 					unmatched--;
-					if (matchesSent(v, sent.get(k))) continue;
+					const baselineVal = sent.get(k);
+					if (v === baselineVal) continue;
+					if (v !== null && typeof v === 'object' && baselineVal !== null && typeof baselineVal === 'object') {
+						const log = (slot.log ??= []);
+						const start = log.length;
+						if (matchesSent(v, baselineVal, log)) {
+							// This occurrence uses the saved data, including on a JSON retry.
+							// Its reads cannot belong to another reference to the same object.
+							values[i] = baselineVal;
+							log.length = start;
+							continue;
+						}
+						if (log.length > start) replay = { log, index: start, end: log.length };
+					}
 				}
 			} else if (prev !== undefined) {
 				// A getter on an old row may no longer be readable. Send its
@@ -1087,7 +1110,12 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 				litBuf.push(k);
 				const item = ack ? v : readStateItem(v, k);
 				if (!isKeptValue(item)) throw new StateRequiresJSON('smooth: field requires JSON');
-				writeStateValue(lw, item, slot);
+				slot.replay = replay;
+				try {
+					writeStateValue(lw, item, slot);
+				} finally {
+					slot.replay = undefined;
+				}
 				litOffsets.push(lw.len);
 			}
 		}

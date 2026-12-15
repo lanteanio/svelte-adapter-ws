@@ -708,7 +708,13 @@
 		"file": "src/plugins/session/server.js"
 	},
 	{
-		"file": "src/plugins/smooth/cell-codec.js"
+		"file": "src/plugins/smooth/cell-codec.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\t// Read each property and its length once so accessor-backed lists\n\t\t\t// cannot be evaluated twice or silently diverge from `totalCount`.",
+				"ours": "\t\t\t// Capture each list once. Check its length again after writing\n\t\t\t// the entries in case a getter changed it."
+			}
+		]
 	},
 	{
 		"file": "src/plugins/smooth/coordinates.js"
@@ -844,6 +850,30 @@
 			{
 				"lead": "\t\t\tcase OP_REMOVE: {\n\t\t\t\tconst key = dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n",
 				"ours": "\t\t\tcase OP_REMOVE: {\n\t\t\t\tconst stagedKey = createStagedKeys();\n\t\t\t\tconst key = readStagedKey(r, dict, stagedKey);\n\t\t\t\tif (key === null || !r.done) return null;\n\t\t\t\tcommitStagedKeys(dict, stagedKey);\n"
+			},
+			{
+				"lead": ", stringifyState, buildReadReplay }",
+				"ours": ", stringifyState }"
+			},
+			{
+				"lead": "\t\t\t/** @type {any[] | null} */\n\t\t\tlet matchLog = null;",
+				"ours": "\t\t\tlet replay;"
+			},
+			{
+				"lead": "\t\t\t\t\tmatchLog = [];\n\t\t\t\t\tconst baselineVal = sent.get(k);\n\t\t\t\t\tlet matched = false;\n\t\t\t\t\ttry {\n\t\t\t\t\t\tmatched = matchesSent(v, baselineVal, matchLog);\n\t\t\t\t\t} finally {\n\t\t\t\t\t\tif (matchLog.length > 0) {\n\t\t\t\t\t\t\tconst log = (slot.log ??= []);\n\t\t\t\t\t\t\tfor (let m = 0; m < matchLog.length; m++) log.push(matchLog[m]);\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t\tif (matched) {\n\t\t\t\t\t\t// Replace live object with plain baseline data so a re-entrant\n\t\t\t\t\t\t// second pass does not re-evaluate already-matched nested getters.\n\t\t\t\t\t\tif (matchLog.length > 0) values[i] = baselineVal;\n\t\t\t\t\t\tcontinue;\n\t\t\t\t\t}",
+				"ours": "\t\t\t\t\tconst baselineVal = sent.get(k);\n\t\t\t\t\tif (v === baselineVal) continue;\n\t\t\t\t\tif (v !== null && typeof v === 'object' && baselineVal !== null && typeof baselineVal === 'object') {\n\t\t\t\t\t\tconst log = (slot.log ??= []);\n\t\t\t\t\t\tconst start = log.length;\n\t\t\t\t\t\tif (matchesSent(v, baselineVal, log)) {\n\t\t\t\t\t\t\t// This occurrence uses the saved data, including on a JSON retry.\n\t\t\t\t\t\t\t// Its reads cannot belong to another reference to the same object.\n\t\t\t\t\t\t\tvalues[i] = baselineVal;\n\t\t\t\t\t\t\tlog.length = start;\n\t\t\t\t\t\t\tcontinue;\n\t\t\t\t\t\t}\n\t\t\t\t\t\tif (log.length > start) replay = { log, index: start, end: log.length };\n\t\t\t\t\t}"
+			},
+			{
+				"lead": "\t\t\t\tif (matchLog !== null && matchLog.length > 0) slot.replay = buildReadReplay(matchLog);",
+				"ours": "\t\t\t\tslot.replay = replay;"
+			},
+			{
+				"lead": "\tlet count = 0;\n\tfor (const k in saved) {\n\t\tif (!Object.prototype.propertyIsEnumerable.call(value, k)) return false;\n\t\tconst item = value[k];\n\t\tlog.push(value, k, item);\n\t\tif (!matchesSent(item, saved[k], log)) return false;\n\t\tcount++;\n\t}\n\tconst keys = Object.keys(value);\n\tconst proto = Object.getPrototypeOf(value);\n\tif (keys.length === count && (proto === Object.prototype || proto === null)) return true;\n\t// Any further field must be one that JSON leaves out.\n\tfor (let i = 0; i < keys.length; i++) {\n\t\tconst k = keys[i];\n\t\tif (Object.hasOwn(saved, k)) {\n\t\t\tcount--;\n\t\t\tcontinue;\n\t\t}\n\t\tconst item = value[k];\n\t\tlog.push(value, k, item);\n\t\tif (isKeptValue(item) || (typeof item === 'function' && 'toJSON' in item)) return false;\n\t}\n\treturn count === 0;",
+				"ours": "\t// Use the sender's current enumeration order. Getters can share state\n\t// even when all the same names occurred in the previous update.\n\tlet count = 0;\n\tconst keys = Object.keys(value);\n\tfor (let i = 0; i < keys.length; i++) {\n\t\tconst k = keys[i];\n\t\tconst item = value[k];\n\t\tlog.push(value, k, item);\n\t\tif (Object.hasOwn(saved, k)) {\n\t\t\tif (!matchesSent(item, saved[k], log)) return false;\n\t\t\tcount++;\n\t\t} else if (isKeptValue(item) || (typeof item === 'function' && 'toJSON' in item)) return false;\n\t}\n\treturn count === Object.keys(saved).length;"
+			},
+			{
+				"lead": "\t\tif (!Array.isArray(saved) || value.length !== saved.length) return false;\n\t\tfor (let i = 0; i < value.length; i++) {",
+				"ours": "\t\tif (!Array.isArray(saved)) return false;\n\t\tconst length = value.length;\n\t\tlog.push(value, 'length', length);\n\t\tif (length !== saved.length) return false;\n\t\tfor (let i = 0; i < length; i++) {"
 			}
 		]
 	},
@@ -2185,7 +2215,37 @@
 		]
 	},
 	{
-		"file": "src/runtime/wire-value.js"
+		"file": "src/runtime/wire-value.js",
+		"adaptations": [
+			{
+				"lead": "if (typeof toJSON === 'function') value = toJSON.call(value, key);",
+				"ours": "if (typeof toJSON === 'function') value = Reflect.apply(toJSON, value, [key]);"
+			},
+			{
+				"lead": "replay?: Map<object, Map<string, { index: number, items: any[] }>>",
+				"ours": "replay?: { log: any[], index: number, end: number, reads?: ReturnType<typeof buildReadReplay> }"
+			},
+			{
+				"lead": "\tif (capture?.replay) {\n\t\tconst entry = capture.replay.get(obj);",
+				"ours": "\tconst replay = capture?.replay;\n\tif (replay) {\n\t\tconst { log, index, end } = replay;\n\t\t// Usually the writer visits the same fields in the same order as\n\t\t// the comparison. Only index the remaining reads if the order changes.\n\t\tif (index < end) {\n\t\t\tif (log[index] === obj && log[index + 1] === key) {\n\t\t\t\treplay.index += 3;\n\t\t\t\tif (replay.index === end) capture.replay = undefined;\n\t\t\t\tconst item = log[index + 2];\n\t\t\t\treturn capture.lenient ? readStateItem(item, String(key)) : item;\n\t\t\t}\n\t\t\treplay.reads = buildReadReplay(log, index, end);\n\t\t\treplay.index = end;\n\t\t}\n\t\tconst entry = replay.reads?.get(obj);"
+			},
+			{
+				"lead": " * @param {any[]} log\n * @returns {Map<object, Map<string, { index: number, items: any[] }>>}\n */\nexport function buildReadReplay(log) {",
+				"ours": " * @param {any[]} log\n * @param {number} start\n * @param {number} end\n * @returns {Map<object, Map<string, { index: number, items: any[] }>>}\n */\nfunction buildReadReplay(log, start, end) {"
+			},
+			{
+				"lead": "\tconst reads = new Map();\n\tfor (let i = 0; i < log.length; i += 3) {\n\t\tconst obj = log[i];",
+				"ours": "\tconst reads = new Map();\n\tfor (let i = start; i < end; i += 3) {\n\t\tconst obj = log[i];"
+			},
+			{
+				"lead": "\t\tif (!hasGetter(obj, log[i + 1])) continue;",
+				"ours": "\t\t// JSON fixes the length before invoking any element getters.\n\t\tif (!(log[i + 1] === 'length' && Array.isArray(obj)) && !hasGetter(obj, log[i + 1])) continue;"
+			},
+			{
+				"lead": "\t\tconst length = v.length;\n\t\treserveChildren(w, length, depth);",
+				"ours": "\t\tconst length = capture?.replay ? stateField(v, 'length', capture) : v.length;\n\t\treserveChildren(w, length, depth);"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/wire.js",

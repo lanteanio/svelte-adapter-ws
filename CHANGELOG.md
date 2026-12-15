@@ -201,6 +201,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A negative zero in a cursor or Smooth stream now keeps its sign and
   no longer changes the signs of later positions. Smooth rejects command
   batches with extra bytes after the last command.
+- Smooth acknowledgements keep the first value read from a nested getter
+  when encoding a change or falling back to JSON. Cell batches reject a
+  list whose length changes while the encoder writes its entries.
 - When the server cannot read an upgrade hook's returned user data, it
   now sends HTTP 500 and frees the connection slot.
 - WebSocket handshakes can complete during drain. The server runs `open`
