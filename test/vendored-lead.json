@@ -534,7 +534,7 @@
 		"src/plugins/crdt/decode.js": "d7498475",
 		"src/plugins/crdt/client.js": "18b72a47",
 		"test/dst-goldens/adapter-cluster.golden.json": "e9ab518b",
-		"src/runtime/env.js": "af9ffdb0",
+		"src/runtime/env.js": "2619f434",
 		"test/replay-outcome.test.js": "c1b49347",
 		"test/replay-outcome-types.test.js": "c1b49347",
 		"test/replay-buffer-restart-epoch.test.js": "aeeb44c9",

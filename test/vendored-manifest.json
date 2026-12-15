@@ -1005,7 +1005,21 @@
 		"file": "src/runtime/divergence-diagnostics.js"
 	},
 	{
-		"file": "src/runtime/env.js"
+		"file": "src/runtime/env.js",
+		"adaptations": [
+			{
+				"lead": "in 0.6.0-next.99. ",
+				"ours": "in 0.0.1. "
+			},
+			{
+				"lead": "Number.isFinite(reconnectDispersalMs)",
+				"ours": "Number.isSafeInteger(reconnectDispersalMs)"
+			},
+			{
+				"lead": "in milliseconds. ` +\n\t\t\t'Use 5000 or leave it empty to keep the 0.6.0-next.99 fallback.'",
+				"ours": "in milliseconds up to ${Number.MAX_SAFE_INTEGER}. ` +\n\t\t\t'Use 5000 or leave it empty to keep the 0.0.1 fallback.'"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/handler/ssr-dedup.js"

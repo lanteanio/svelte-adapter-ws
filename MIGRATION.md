@@ -148,16 +148,23 @@ disabled `SSL_WATCH`. For example, `WS_DEBUG=true` left logging off and
 only when your proxy sends that protocol. It now enables support where
 0.0.1 refused to start.
 
-Remove empty assignments to use the defaults.
-Write `RECONNECT_DISPERSAL_MS` as a nonnegative integer
-in milliseconds, for example `5000`. Invalid settings now stop startup.
-Check the environment supplied by `primaryInit` as well.
+For these four flags, an empty value keeps the default. So does `true`
+for `SSL_WATCH` and `false` for the other three. Replace any other words
+with `0` or `1` before restarting. Check values set by `primaryInit` too.
+
+An empty `RECONNECT_DISPERSAL_MS` keeps the 5000 ms default. A decimal
+prefix still counts, so `12ms` selects 12 ms. Startup fails if the value
+has no decimal prefix or the parsed number falls outside 0 to
+9007199254740991. Use a whole number of milliseconds such as `5000`.
 
 If you set `TRUSTED_PROXIES`, list the IP addresses or CIDR ranges of your
-proxies. A value containing only commas or spaces stops startup. Leaving
-the setting unset trusts every direct peer for configured forwarding
-headers. Set the adapter's `envPrefix` to a string or omit it to use the
-empty prefix. Passing `null` fails the build.
+proxies. A value containing only commas or spaces stops startup.
+A hexadecimal IPv4-mapped CIDR with a prefix below `/96` now fails.
+Check the intended network and write its IPv4 range directly. For example,
+`10.0.0.0/8` and `::ffff:a00:0/104` both work. Leaving the setting unset trusts
+every direct peer for configured forwarding headers. Set the adapter's
+`envPrefix` to a string or omit it to use the empty prefix. Passing `null`
+fails the build.
 
 ### Check WebSocket options and hooks
 

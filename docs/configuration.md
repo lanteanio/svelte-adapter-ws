@@ -422,11 +422,15 @@ assets keep their long-lived cache policy without validators.
 Set `envPrefix` to a string to prefix runtime variables. It defaults to an
 empty string.
 
-Set `PROXY_PROTOCOL`, `WS_DEBUG`, `RESTART_ON_STATE_DIVERGENCE` and
-`SSL_WATCH` to exactly `0` or `1`, or leave them unset. Set
-`RECONNECT_DISPERSAL_MS` to decimal digits from `0` to `9007199254740991`.
-An empty or invalid value stops startup even if the feature is inactive.
-The cluster primary checks the settings again after `primaryInit`.
+Use `0` or `1` for `PROXY_PROTOCOL`, `WS_DEBUG`, `RESTART_ON_STATE_DIVERGENCE`
+and `SSL_WATCH`. The first three also accept `false` and the last accepts
+`true` to keep their defaults. Other flag values stop startup.
+
+Set `RECONNECT_DISPERSAL_MS` to a whole number of milliseconds. The server
+reads the leading decimal integer, so `12ms` means 12. A missing number or
+a result outside `0` to `9007199254740991` stops startup. Unset or empty
+values for any of these five settings select their defaults. The cluster
+primary checks the settings again after `primaryInit`.
 
 The Vite plugin reads the same prefix from the adapter configuration. For
 `envPrefix: 'MY_APP_'`, set `MY_APP_ORIGIN` to pin the dev authentication
