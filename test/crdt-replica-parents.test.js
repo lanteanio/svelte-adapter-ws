@@ -104,7 +104,7 @@ describe('container lookups', () => {
 		seed.transact(() => {
 			for (let i = 0; i < roots; i++) seed.getArray('list-' + i).insert(0, [0, 1]);
 		});
-		const authority = await authorityWith(Y.encodeStateAsUpdate(seed));
+		const authority = await authorityWith(Y.encodeStateAsUpdate(seed), { maxSamePositionInserts: 1024 });
 		// Between the two elements of the root that was created last.
 		const anchored = { left: 2 * (roots - 1), right: 2 * (roots - 1) + 1 };
 		const named = { root: 'list-' + (roots - 1) };

@@ -478,7 +478,7 @@ it('stamps all numbered frames across successive shared publications', async () 
 					const client = connect();
 					clients.push({ client, binary });
 					await client.open();
-					if (caps.length) client.send({ type: 'hello', caps });
+					if (caps.length) client.send({ type: 'hello', wireRevision: 1, caps });
 					client.send({ type: 'subscribe', topic, ref: 1 });
 					await client.next(f => f.json?.type === 'subscribed' && f.json.topic === topic);
 				}
@@ -511,7 +511,7 @@ it('stamps shared JSON writes and explicit binary sends without negotiation', as
 			const client = connect();
 			clients.push({ client });
 			await client.open();
-			client.send({ type: 'hello', caps: [CAP, 'wire.noseq:1', ...(modern ? ['seq.epoch:1'] : [])] });
+			client.send({ type: 'hello', wireRevision: 1, caps: [CAP, 'wire.noseq:1', ...(modern ? ['seq.epoch:1'] : [])] });
 			client.send({ type: 'subscribe', topic, ref: 1 });
 			await client.next(f => f.json?.type === 'subscribed' && f.json.topic === topic);
 		}

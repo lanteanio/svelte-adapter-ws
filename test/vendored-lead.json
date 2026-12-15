@@ -279,7 +279,7 @@
 		"src/plugins/crdt/replica.js": "40207d96",
 		"src/plugins/crdt/replica.d.ts": "40207d96",
 		"test/crdt-replica.test.js": "ead3b9d0",
-		"test/crdt-replica-pending-fuzz.test.js": "884f6c41",
+		"test/crdt-replica-pending-fuzz.test.js": "e9ab518b",
 		"src/runtime/utils/metrics.js": "58b5fde8ecd9",
 		"src/observability.generated.d.ts": "0de56868a1fe",
 		"test/replay-subscribe-race-real.test.js": "417af1abb1f4",
@@ -619,7 +619,8 @@
 		"test/presence-heartbeat-recovery.test.js": "e9ab518b",
 		"test/smooth-interpolate.test.js": "e9ab518b",
 		"test/cursor-worker-wire.test.js": "e9ab518b",
-		"test/runtime-plugin-hardening.test.js": "e9ab518b"
+		"test/runtime-plugin-hardening.test.js": "e9ab518b",
+		"test/waiting-room-template.test.js": "e9ab518b"
 	},
 	"fileSections": {
 		"src/vite.js": {
