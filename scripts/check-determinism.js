@@ -86,8 +86,23 @@ const FUNCTIONS = new Set([
 	'clearImmediate', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame'
 ]);
 
+const NATIVE_MODULE = /^(?:node:)?(?:crypto|timers(?:\/promises)?)$/;
+
+function nativeModule(node) {
+	if (node?.type !== 'CallExpression' || node.callee.name !== 'require') return;
+	const name = node.arguments[0]?.value;
+	if (NATIVE_MODULE.test(name)) return name;
+}
+
+function bind(scope, id, init) {
+	if (id.type === 'Identifier') scope.set(id.name, !!nativeModule(init));
+	if (id.type === 'AssignmentPattern') bind(scope, id.left, id.right);
+	if (id.type === 'ObjectPattern') for (const prop of id.properties) bind(scope, prop.value ?? prop.argument);
+}
+
 function memberName(node) {
-	return node.computed ? node.property.value : node.property.name;
+	const key = node.property ?? node.key;
+	return node.computed ? key.value : key.name ?? key.value;
 }
 
 export function scanSource(rel, text) {
@@ -107,34 +122,62 @@ export function scanSource(rel, text) {
 		for (const { local, imported } of node.specifiers) {
 			if (runtime && imported?.name === 'randomBytes') bindings.delete(local.name);
 			else if (FUNCTIONS.has(imported?.name)) bindings.set(local.name, imported.name);
-			else if (!imported && /^(?:node:)?(?:crypto|timers(?:\/promises)?)$/.test(node.source.value)) globals.add(local.name);
+			else if (!imported && NATIVE_MODULE.test(node.source.value)) globals.add(local.name);
 		}
 	}
 	const lines = text.split(/\r?\n/);
 	const findings = [];
-	function visit(node, parent) {
-		if (node.type === 'ImportDeclaration') return;
-		if (node.type === 'ChainExpression') return visit(node.expression, parent);
+	function report(node, primitive) {
 		const line = node.loc.start.line;
-		let primitive;
-		if (node.type === 'MemberExpression') {
-			const object = node.object.type === 'MemberExpression' ? memberName(node.object) : node.object.name;
-			const key = memberName(node);
-			const path = object + '.' + key;
-			if (MEMBERS.has(path)) primitive = path;
-			else if (FUNCTIONS.has(key) && globals.has(object)) primitive = path;
+		if (primitive && !allowed.has(line)) {
+			findings.push({ rel, line, primitive, snippet: lines[line - 1].trimStart().slice(0, 80) });
+		}
+	}
+	function member(node, source, scope) {
+		const module = nativeModule(source);
+		const object = module ?? (source?.type === 'MemberExpression' ? memberName(source) : source?.name);
+		const key = memberName(node);
+		const path = object + '.' + key;
+		if (scope.get(object) === false && source?.type === 'Identifier') return;
+		if (MEMBERS.has(path) || (FUNCTIONS.has(key) && (module || globals.has(object) || scope.get(object)))) {
+			report(node, path);
+		}
+	}
+	function visit(node, parent, scope = new Map()) {
+		if (node.type === 'ImportDeclaration') return;
+		if (node.type === 'ChainExpression') return visit(node.expression, parent, scope);
+		// Record ordinary local bindings as well as native CommonJS namespaces.
+		if (node.params || node.type === 'Program' || node.type === 'BlockStatement') {
+			scope = new Map(scope);
+			for (const param of node.params ?? []) bind(scope, param);
+			if (Array.isArray(node.body)) for (const statement of node.body) {
+				for (const { id, init } of statement.declarations ?? []) bind(scope, id, init);
+				if (statement.type === 'FunctionDeclaration') bind(scope, statement.id);
+			}
+		}
+		if (node.type === 'ObjectPattern') {
+			for (const prop of node.properties) {
+				if (prop.type === 'RestElement') continue;
+				member(prop, parent.init ?? parent.right, scope);
+				if (prop.computed) visit(prop.key, prop, scope);
+				if (prop.value.type !== 'Identifier') visit(prop.value, prop, scope);
+			}
+			return;
+		}
+		if (node.type === 'MemberExpression' && parent.operator !== 'typeof') {
+			member(node, node.object, scope);
 		} else if (node.type === 'Identifier') {
 			if (!parent.computed && (parent.property === node || parent.key === node)) return;
-			primitive = bindings.get(node.name);
-			if (node.name === 'Date' && parent.callee === node) primitive = parent.type === 'NewExpression' ? 'new Date' : 'Date';
-		}
-		if (primitive && !allowed.has(line) && parent.operator !== 'typeof') {
-			findings.push({ rel, line, primitive, snippet: lines[line - 1].trimStart().slice(0, 80) });
+			if (scope.has(node.name) || parent.operator === 'typeof') return;
+			if (node.name === 'Date' && parent.callee === node) {
+				if (parent.type === 'CallExpression') report(node, 'Date');
+				else if (parent.arguments.every(arg => arg.type === 'SpreadElement')) report(node, 'new Date');
+			} else report(node, bindings.get(node.name));
 		}
 		for (const child of Object.values(node)) {
 			if (Array.isArray(child)) {
-				for (const item of child) if (item?.type) visit(item, node);
-			} else if (child?.type) visit(child, node);
+				for (const item of child) if (item?.type) visit(item, node, scope);
+			} else if (child?.type) visit(child, node, scope);
 		}
 	}
 	visit(tree);

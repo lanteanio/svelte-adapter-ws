@@ -42,3 +42,35 @@ it('distinguishes code from text, capability probes and intentional native bound
 	].join('\n');
 	expect(scanSource('src/example.cjs', source).map(f => f.line)).toEqual([3, 4, 5, 7]);
 });
+
+it('finds destructured native reads, including renamed properties and timer modules', () => {
+	const source = [
+		'const { now: clock } = Date, { random: pick } = Math;',
+		'const { setTimeout: delay } = globalThis;',
+		'let clear; ({ ["clearTimeout"]: clear } = window);',
+		'const timers = require("node:timers");',
+		'const { setImmediate: soon } = timers;',
+		'const { randomUUID: id } = require("crypto");',
+		'const { setInterval } = globalThis;',
+		'const { now: injected } = runtime;',
+		'timers.clearInterval(handle); require("node:timers/promises").setTimeout(1);'
+	].join('\n');
+	expect(scanSource('src/example.cjs', source).map(f => [f.line, f.primitive])).toEqual([
+		[1, 'Date.now'], [1, 'Math.random'], [2, 'globalThis.setTimeout'],
+		[3, 'window.clearTimeout'], [5, 'timers.setImmediate'], [6, 'crypto.randomUUID'],
+		[7, 'globalThis.setInterval'], [9, 'timers.clearInterval'], [9, 'node:timers/promises.setTimeout']
+	]);
+});
+
+it('allows explicit date inputs and local schedulers without hiding a native reference', () => {
+	const source = [
+		'new Date(0); new Date("1970-01-01"); new Date(stamp);',
+		'function schedule(setTimeout) { setTimeout(run); }',
+		'{ const setTimeout = injected; setTimeout(run, 10); }',
+		'new Date(); Date(0); new Date(...args);',
+		'new Date(Date.now()); setTimeout(run);'
+	].join('\n');
+	expect(scanSource('src/example.js', source).map(f => [f.line, f.primitive])).toEqual([
+		[4, 'new Date'], [4, 'Date'], [4, 'new Date'], [5, 'Date.now'], [5, 'setTimeout']
+	]);
+});
