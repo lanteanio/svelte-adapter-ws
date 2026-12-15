@@ -106,6 +106,10 @@ jobs:
         with:
           node-version: '22.x'
           check-latest: true
+      - name: Install npm
+        run: npm install --global npm@11.8.0 --no-audit --no-fund
+      - name: Install project dependencies
+        run: npm ci --no-audit --no-fund
       # The ratchet: every clock/rng/timer read under src/ goes through the
       # runtime seam, or this fails naming the raw call site. It runs from the
       # first commit so the rule is never retrofitted onto a grown tree.

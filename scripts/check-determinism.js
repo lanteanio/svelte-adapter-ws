@@ -1,60 +1,16 @@
 #!/usr/bin/env node
-/**
- * Guard that framework source reads the clock, RNG and timers through the
- * injectable runtime module (runtime.js) rather than the raw native primitives.
- * Routing every nondeterministic primitive through one swappable module is what
- * lets a seeded harness replay behavior exactly; a raw call left anywhere is a
- * silent hole that makes a replay diverge.
- *
- * Dependency-free (no eslint); CI runs it as `npm run check:determinism` in
- * the unit job.
- *
- * Known evasion holes, accepted for a dependency-free line scanner (closing
- * them means an import-graph-aware lint): an aliased import
- * (`import { randomBytes as rb }`) escapes the name patterns; a reference
- * that is not called on the same line (`const f = Date.now`, or a call split
- * across lines) escapes the trailing-paren match; ALLOW_FILES matches by
- * basename, so ANY file named runtime.js or client-runtime.js is exempt
- * wherever it lives; lines that LOOK like comments are skipped textually, so
- * a multi-line template-literal line starting with `//` or `*` is invisible;
- * and the determinism-allow marker is honored anywhere on a line, string
- * content included. The scan is a ratchet against honest drift, not a
- * sandbox against adversarial code - review still owns intent.
- *
- * Modes:
- *   - default: WARN. Prints a per-file summary of raw call sites and exits 0, so
- *     the guard can land before every call site is routed through the module.
- *   - a framework source file under src/ must be clean: a raw call in it FAILS
- *     (exit 1). Enforcement is a subtree prefix (see ENFORCE_EXCEPT), so a
- *     relocated or newly added module is covered automatically - a ratchet that
- *     cannot regress.
- *   - `--strict`: treat every finding as an error (the end state, once the whole
- *     surface is migrated).
- *   - `--verbose`: list every finding, not just per-file counts.
- *
- * A single line may opt out with a trailing `// determinism-allow: <reason>`
- * comment (for the genuinely cosmetic init-time log timers and the like).
- *
- * @module scripts/check-determinism
- */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, resolve, join, relative, basename } from 'node:path';
+// Framework clocks, entropy and scheduling must pass through the injectable
+// runtime. Other files warn unless --strict is set. Use --verbose to see the
+// individual warnings. Only a trailing // determinism-allow: <reason> comment
+// on the same line exempts an intentional native boundary.
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, resolve, join, relative, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'acorn';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const strict = process.argv.includes('--strict');
-const verbose = process.argv.includes('--verbose');
+const ALLOW_FILES = new Set(['src/runtime/runtime.js', 'src/client-runtime.js']);
 
-// The only files permitted to touch the native primitives: the runtime module
-// is the single binding point. Matched by basename so the per-repo path (src/runtime/
-// vs shared/) does not matter.
-const ALLOW_FILES = new Set(['runtime.js', 'client-runtime.js']);
-
-// Enforcement is a subtree prefix: every framework source file under src/ must
-// stay clean (the runtime module in ALLOW_FILES is exempt by basename, and so
-// is any dev-only file in ENFORCE_EXCEPT). The ratchet is structural - a
-// relocated or newly added module under src/ is enforced automatically, with no
-// per-file list to maintain.
 const ENFORCE_EXCEPT = new Set([
 	// The Vite dev plugin builds the dev-server platform, which is never replayed
 	// by the deterministic harness, so its init-time timers and per-request UUIDs
@@ -91,37 +47,8 @@ function isUnderSrc(rel) {
 	return rel === 'src' || rel.startsWith('src/');
 }
 
-// Ordered most-specific-first so a dotted form wins over the bare form on the
-// same line (we report one primitive per line).
-const PATTERNS = [
-	['Date.now', /\bDate\s*\.\s*now\s*\(/],
-	['new Date', /\bnew\s+Date\b/],
-	['performance.now', /\bperformance\s*\.\s*now\s*\(/],
-	['Math.random', /\bMath\s*\.\s*random\s*\(/],
-	['crypto.randomUUID', /\bcrypto\s*\.\s*randomUUID\s*\(/],
-	['crypto.randomBytes', /\bcrypto\s*\.\s*randomBytes\s*\(/],
-	['crypto.randomInt', /\bcrypto\s*\.\s*randomInt\s*\(/],
-	['getRandomValues', /\bgetRandomValues\s*\(/],
-	['randomUUID', /\brandomUUID\s*\(/],
-	['randomBytes', /\brandomBytes\s*\(/],
-	['randomInt', /\brandomInt\s*\(/],
-	['setTimeout', /\bsetTimeout\s*\(/],
-	['setInterval', /\bsetInterval\s*\(/],
-	['setImmediate', /\bsetImmediate\s*\(/],
-	['clearTimeout', /\bclearTimeout\s*\(/],
-	['clearInterval', /\bclearInterval\s*\(/],
-	['queueMicrotask', /\bqueueMicrotask\s*\(/],
-	['process.hrtime', /\bprocess\s*\.\s*hrtime\b/],
-	['process.nextTick', /\bprocess\s*\.\s*nextTick\s*\(/],
-	// The served runtime targets Bun, so Bun's own clock/timer spellings are
-	// part of the raw surface, not an exotic case.
-	['Bun.sleepSync', /\bBun\s*\.\s*sleepSync\s*\(/],
-	['Bun.sleep', /\bBun\s*\.\s*sleep\s*\(/],
-	['Bun.nanoseconds', /\bBun\s*\.\s*nanoseconds\s*\(/]
-];
-
 function shouldSkipPath(rel) {
-	if (ALLOW_FILES.has(basename(rel))) return true;
+	if (ALLOW_FILES.has(rel)) return true;
 	if (isUnderSrc(rel)) return false;
 	if (SKIP_SUFFIX.some((suf) => rel.endsWith(suf))) return true;
 	return rel.split('/').some((s) => SKIP_SEGMENTS.has(s));
@@ -147,57 +74,112 @@ function walk(dir, out) {
 	}
 }
 
-function scanFile(rel) {
-	const findings = [];
-	const text = readFileSync(join(root, rel), 'utf8');
-	const lines = text.split(/\r?\n/);
-	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i];
-		const trimmed = line.trimStart();
-		if (trimmed.startsWith('//') || trimmed.startsWith('*')) continue; // comment line
-		if (/\/\/\s*determinism-allow:/.test(line)) continue; // explicit opt-out
-		for (const [name, re] of PATTERNS) {
-			if (re.test(line)) {
-				findings.push({ rel, line: i + 1, primitive: name, snippet: trimmed.slice(0, 80) });
-				break; // one primitive per line keeps the report readable
-			}
+// Value references count even when another line or module makes the call.
+// A runtime import only exempts that binding, never another read on its line.
+const MEMBERS = new Set([
+	'Date.now', 'performance.now', 'Math.random', 'AbortSignal.timeout',
+	'process.hrtime', 'process.nextTick', 'Bun.sleepSync', 'Bun.sleep', 'Bun.nanoseconds'
+]);
+const FUNCTIONS = new Set([
+	'getRandomValues', 'randomUUID', 'randomBytes', 'randomInt',
+	'setTimeout', 'setInterval', 'setImmediate', 'clearTimeout', 'clearInterval',
+	'clearImmediate', 'queueMicrotask', 'requestAnimationFrame', 'cancelAnimationFrame'
+]);
+
+function memberName(node) {
+	return node.computed ? node.property.value : node.property.name;
+}
+
+export function scanSource(rel, text) {
+	if (ALLOW_FILES.has(rel)) return [];
+	const allowed = new Set();
+	const tree = parse(text, {
+		ecmaVersion: 'latest', sourceType: rel.endsWith('.cjs') ? 'commonjs' : 'module', locations: true,
+		onComment(block, comment, _start, _end, loc) {
+			if (!block && /^\s*determinism-allow:\s*\S/.test(comment)) allowed.add(loc.line);
+		}
+	});
+	const bindings = new Map([...FUNCTIONS].map(name => [name, name]));
+	const globals = new Set(['globalThis', 'window', 'self', 'crypto']);
+	for (const node of tree.body) {
+		if (node.type !== 'ImportDeclaration') continue;
+		const runtime = node.source.value.startsWith('.') && posix.join(posix.dirname(rel), node.source.value) === 'src/runtime/runtime.js';
+		for (const { local, imported } of node.specifiers) {
+			if (runtime && imported?.name === 'randomBytes') bindings.delete(local.name);
+			else if (FUNCTIONS.has(imported?.name)) bindings.set(local.name, imported.name);
+			else if (!imported && /^(?:node:)?(?:crypto|timers(?:\/promises)?)$/.test(node.source.value)) globals.add(local.name);
 		}
 	}
+	const lines = text.split(/\r?\n/);
+	const findings = [];
+	function visit(node, parent) {
+		if (node.type === 'ImportDeclaration') return;
+		if (node.type === 'ChainExpression') return visit(node.expression, parent);
+		const line = node.loc.start.line;
+		let primitive;
+		if (node.type === 'MemberExpression') {
+			const object = node.object.type === 'MemberExpression' ? memberName(node.object) : node.object.name;
+			const key = memberName(node);
+			const path = object + '.' + key;
+			if (MEMBERS.has(path)) primitive = path;
+			else if (FUNCTIONS.has(key) && globals.has(object)) primitive = path;
+		} else if (node.type === 'Identifier') {
+			if (!parent.computed && (parent.property === node || parent.key === node)) return;
+			primitive = bindings.get(node.name);
+			if (node.name === 'Date' && parent.callee === node) primitive = parent.type === 'NewExpression' ? 'new Date' : 'Date';
+		}
+		if (primitive && !allowed.has(line) && parent.operator !== 'typeof') {
+			findings.push({ rel, line, primitive, snippet: lines[line - 1].trimStart().slice(0, 80) });
+		}
+		for (const child of Object.values(node)) {
+			if (Array.isArray(child)) {
+				for (const item of child) if (item?.type) visit(item, node);
+			} else if (child?.type) visit(child, node);
+		}
+	}
+	visit(tree);
 	return findings;
 }
 
-const files = [];
-walk(root, files);
-files.sort();
+function main() {
+	const strict = process.argv.includes('--strict');
+	const verbose = process.argv.includes('--verbose');
+	const files = [];
+	walk(root, files);
+	files.sort();
 
-const all = [];
-for (const rel of files) all.push(...scanFile(rel));
+	const all = [];
+	for (const rel of files) all.push(...scanSource(rel, readFileSync(join(root, rel), 'utf8')));
 
-const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-console.log(`check-determinism: ${pkg.name}@${pkg.version}`);
-console.log(`  ${files.length} framework source file(s) scanned, ${all.length} raw native-primitive call site(s) found.`);
+	const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+	console.log(`check-determinism: ${pkg.name}@${pkg.version}`);
+	console.log(`  ${files.length} framework source file(s) scanned, ${all.length} raw native-primitive reference(s) found.`);
 
-const errors = all.filter((f) => strict || isEnforced(f.rel));
-const warnings = all.filter((f) => !errors.includes(f));
+	const errors = all.filter((f) => strict || isEnforced(f.rel));
+	const warnings = all.filter((f) => !errors.includes(f));
 
-// Per-file summary so CI output stays bounded; --verbose lists each site.
-const byFile = new Map();
-for (const f of warnings) byFile.set(f.rel, (byFile.get(f.rel) || 0) + 1);
-if (byFile.size) {
-	console.log(`  warn (route these through runtime.js as their area is migrated):`);
-	for (const [rel, n] of [...byFile.entries()].sort()) {
-		console.log(`    ~ ${rel}: ${n}`);
-		if (verbose) for (const f of warnings.filter((w) => w.rel === rel)) {
-			console.log(`        ${f.line}: ${f.primitive}  ${f.snippet}`);
+	// Per-file summary so CI output stays bounded; --verbose lists each site.
+	const byFile = new Map();
+	for (const f of warnings) byFile.set(f.rel, (byFile.get(f.rel) || 0) + 1);
+	if (byFile.size) {
+		console.log(`  warn (route these through runtime.js as their area is migrated):`);
+		for (const [rel, n] of [...byFile.entries()].sort()) {
+			console.log(`    ~ ${rel}: ${n}`);
+			if (verbose) for (const f of warnings.filter((w) => w.rel === rel)) {
+				console.log(`        ${f.line}: ${f.primitive}  ${f.snippet}`);
+			}
 		}
 	}
+
+	if (errors.length) {
+		console.error(`\ncheck-determinism FAILED (${errors.length} enforced violation(s)):`);
+		for (const f of errors) console.error(`  x ${f.rel}:${f.line}  ${f.primitive}  ${f.snippet}`);
+		console.error(`  Route these through runtime.js, or annotate the line with "// determinism-allow: <reason>".`);
+		process.exitCode = 1;
+		return;
+	}
+
+	console.log(`  OK - no enforced violations${strict ? '' : ' (warn mode)'}.`);
 }
 
-if (errors.length) {
-	console.error(`\ncheck-determinism FAILED (${errors.length} enforced violation(s)):`);
-	for (const f of errors) console.error(`  x ${f.rel}:${f.line}  ${f.primitive}  ${f.snippet}`);
-	console.error(`  Route these through runtime.js, or annotate the line with "// determinism-allow: <reason>".`);
-	process.exit(1);
-}
-
-console.log(`  OK - no enforced violations${strict ? '' : ' (warn mode)'}.`);
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)))) main();
