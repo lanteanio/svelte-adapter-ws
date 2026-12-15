@@ -146,10 +146,11 @@ const MAX_PAYLOAD_LENGTH = wsOptions.maxPayloadLength ?? 1024 * 1024;
 const MAX_BACKPRESSURE = wsOptions.maxBackpressure ?? 1024 * 1024;
 const CLOSE_ON_BACKPRESSURE_LIMIT = wsOptions.closeOnBackpressureLimit === true;
 const CLOSE_DRAIN_TIMEOUT_MS = wsOptions.closeDrainTimeoutMs ?? DEFAULT_CLOSE_DRAIN_TIMEOUT_MS;
-const IDLE_TIMEOUT_S = wsOptions.idleTimeout ?? 120;
+const IDLE_TIMEOUT_MS = (wsOptions.idleTimeout ?? 120) * 1000;
+const IDLE_MIDPOINT_MS = IDLE_TIMEOUT_MS / 2;
 // Most checks are half an idle interval apart. A pong can shift the next
 // midpoint by just one round trip, so keep those shorter waits exact.
-const idleChecks = createFixedDelayQueue(Math.ceil(IDLE_TIMEOUT_S * 500), (_socket, check) => check(), { unref: true });
+const idleChecks = createFixedDelayQueue(Math.ceil(IDLE_MIDPOINT_MS), (_socket, check) => check(), { unref: true });
 const shiftedChecks = createDeadlineQueue((_socket, check) => check(), { unref: true });
 const SEND_PINGS = wsOptions.sendPingsAutomatically !== false;
 const COMPRESSION = wsOptions.compression ?? false;
@@ -1814,7 +1815,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		// The close frames and the TCP end are still in flight.
 		if (rawWs.readyState === 2) closingSockets.add(rawWs);
 		const { code, reason } = serverEnd ?? normalizePeerClose(peerCode, peerReason);
-		if (!idleChecks.cancel(rawWs)) shiftedChecks.cancel(rawWs);
+		if (IDLE_TIMEOUT_MS > 0 && !idleChecks.cancel(rawWs)) shiftedChecks.cancel(rawWs);
 		if (failedOpenConnections.delete(rawWs)) return;
 		// 1000 (normal) and 1001 (going away) are the two codes a peer sends
 		// deliberately; everything else - including the 1006 a dropped TCP
@@ -1922,37 +1923,31 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 
 	// Armed after the close listener: a setup throw before this point leaves
 	// no timer behind, and any later end reaches close, which clears it.
-	if (IDLE_TIMEOUT_S > 0 && !closed) {
-		const timeoutMs = IDLE_TIMEOUT_S * 1000;
-		const halfMs = timeoutMs / 2;
+	if (IDLE_TIMEOUT_MS > 0 && !closed) {
 		let probedActivity = null;
-		/** @param {number} delay */
-		function arm(delay) {
-			if (closed) return;
-			if (delay === halfMs) idleChecks.schedule(rawWs, checkIdle);
-			else shiftedChecks.schedule(rawWs, Math.ceil(delay), checkIdle);
-		}
-		function checkIdle() {
+		idleChecks.schedule(rawWs, function checkIdle() {
 			// A callback-less write (ping, pong, close) may have drained.
 			/** @type {any} */ (facade)._checkDrain?.();
 			if (closed) return;
 			const idleFor = monotonicNow() - lastActivity;
-			if (idleFor >= timeoutMs) {
+			if (idleFor >= IDLE_TIMEOUT_MS) {
 				markSocketClosing(rawWs);
 				rawWs.terminate();
 				return;
 			}
-			if (SEND_PINGS && idleFor >= halfMs && probedActivity !== lastActivity && rawWs.readyState === OPEN) {
+			if (SEND_PINGS && idleFor >= IDLE_MIDPOINT_MS && probedActivity !== lastActivity && rawWs.readyState === OPEN) {
 				probedActivity = lastActivity;
 				try { rawWs.ping(); } catch { /* closing */ }
 			}
+			if (closed) return;
 			// A timer can wake just before the midpoint, especially when a
 			// pong moved it by one round trip. Waiting a full half-interval
 			// again could miss the ping and terminate a responsive peer.
-			const next = SEND_PINGS && idleFor < halfMs ? halfMs : timeoutMs;
-			arm(Math.min(halfMs, next - idleFor));
-		}
-		arm(halfMs);
+			const next = SEND_PINGS && idleFor < IDLE_MIDPOINT_MS ? IDLE_MIDPOINT_MS : IDLE_TIMEOUT_MS;
+			const delay = Math.min(IDLE_MIDPOINT_MS, next - idleFor);
+			if (delay === IDLE_MIDPOINT_MS) idleChecks.schedule(rawWs, checkIdle);
+			else shiftedChecks.schedule(rawWs, Math.ceil(delay), checkIdle);
+		});
 	}
 
 	// The app open hook runs LAST, with every listener armed: a throw or a
