@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
+import { getEnvironmentData, setEnvironmentData, threadId } from 'node:worker_threads';
 import { describeValue } from './runtime/utils/option-values.js';
 import { validateHeaderValue } from 'node:http';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
@@ -112,10 +112,12 @@ function warnUnknownPluginOptions(options) {
 	const slot = 'svelte-adapter-ws.vite.unknownOptions';
 	const id = createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex');
 	const active = getEnvironmentData(slot) ?? new Map();
-	if (active.has(id)) return null;
+	// After a bundle closes only its spawned workers inherit the warning.
+	// The next builder on this thread can start even if buildApp failed.
+	if (active.has(id) && active.get(id).closedBy !== threadId) return null;
 	// A factory called outside Vite might never receive closeBundle.
 	if (active.size >= 128) active.delete(active.keys().next().value);
-	const owner = {};
+	const owner = { closedBy: null };
 	active.set(id, owner);
 	setEnvironmentData(slot, active);
 	console.warn(
@@ -124,8 +126,10 @@ function warnUnknownPluginOptions(options) {
 		'UWSPluginOptions in vite.d.ts. Note the dev plugin takes these FLAT, not under ' +
 		'a `websocket` key as svelte.config.js does.'
 	);
-	return () => {
-		if (active.get(id) === owner) active.delete(id);
+	return (shared = false) => {
+		if (active.get(id) !== owner) return;
+		if (shared) owner.closedBy = threadId;
+		else active.delete(id);
 	};
 }
 
@@ -2652,8 +2656,8 @@ export default function uws(options = {}) {
 		// Kit starts more config workers after each environment closes.
 		// A shared build owns the warning until the whole app is built.
 		closeBundle(error) {
-			const config = this.environment?.config;
-			if (error || config?.command !== 'build' || !config.builder?.sharedConfigBuild) releaseWarning?.();
+			const config = this?.environment?.config;
+			releaseWarning?.(!error && config?.command === 'build' && config.builder?.sharedConfigBuild);
 		},
 		buildApp: {
 			order: 'post',
