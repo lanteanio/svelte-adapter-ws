@@ -3402,7 +3402,7 @@ export default function uws(options = {}) {
 				const dashboardStreams = new Map();
 				const broadcastSnapshot = () => {
 					const frame = 'data: ' + JSON.stringify(dashboardSnapshot()) + '\n\n';
-					for (const send of dashboardStreams.values()) send(frame);
+					for (const writeEvent of dashboardStreams.values()) writeEvent(frame);
 				};
 				/** @type {ReturnType<typeof setInterval> | null} */
 				let dashboardTimer = null;
@@ -3503,7 +3503,7 @@ export default function uws(options = {}) {
 						};
 						let paused = false;
 						/** @param {string} frame */
-						const send = (frame) => {
+						const writeEvent = (frame) => {
 							if (res.destroyed || res.writableEnded) return release();
 							if (paused || res.writableNeedDrain) return;
 							try {
@@ -3518,8 +3518,8 @@ export default function uws(options = {}) {
 						};
 						res.once('close', release);
 						res.once('error', release);
-						dashboardStreams.set(res, send);
-						send('retry: 2000\n\ndata: ' + JSON.stringify(dashboardSnapshot()) + '\n\n');
+						dashboardStreams.set(res, writeEvent);
+						writeEvent('retry: 2000\n\ndata: ' + JSON.stringify(dashboardSnapshot()) + '\n\n');
 						if (dashboardTimer === null && dashboardStreams.size > 0) {
 							dashboardTimer = setInterval(broadcastSnapshot, 1000);
 							// A watched dashboard must never hold the dev process open.
