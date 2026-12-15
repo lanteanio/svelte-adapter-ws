@@ -237,9 +237,9 @@ handler object. A value annotated as `WebSocketHandler` can require
 production capabilities the test server lacks. Read `requestId` from the
 connection context. Test `onPressure` and `onPublishRate` on a built server.
 
-For a conditional test handler, use `handler: enabled ? hooks : {}`.
-Passing `false`, `''` or an array as the whole handler now fails at
-startup. You can still disable an individual hook with `false` or `null`.
+Use `handler: enabled ? hooks : {}` to avoid the handler warning.
+Passing `false`, `0`, `''` or an array warns. A `null` handler is invalid.
+You can still disable an individual hook with `false` or `null`.
 Omit `host` to use the default address. An empty host string is invalid.
 
 If you enable or tighten wire subscription authorization after clients

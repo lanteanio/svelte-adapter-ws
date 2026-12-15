@@ -1274,8 +1274,12 @@
 		"file": "test/testing-startup-options.test.js",
 		"adaptations": [
 			{
-				"lead": "import { hasUWS } from './helpers/real-runtime.js';\n",
-				"ours": ""
+				"lead": "import { connectRealClient, hasUWS } from './helpers/real-runtime.js';",
+				"ours": "import { connectRealClient } from './helpers/real-runtime.js';"
+			},
+			{
+				"lead": "it.runIf(hasUWS).each(",
+				"ours": "it.each("
 			},
 			{
 				"lead": "allowedOrigins: '*', sendPingsAutomatically: false, workers: { compute: 1 },",

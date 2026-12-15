@@ -10,6 +10,10 @@ For a loopback listener, use `createTestServer({ host: '127.0.0.1' })`.
 Omit `host` for the default listener. An empty string would leave the
 advertised HTTP and WebSocket URLs without a host, so the server rejects it.
 
+Omit `handler` or pass `{}` when you have no hooks. In JavaScript,
+`handler: enabled && hooks` starts with a warning when disabled. Passing
+`0`, `''` or an array also warns. Passing `null` rejects startup.
+
 Use an integer `port` from 0 to 65535. The default `0` lets the system choose
 a free port. The server warns when it wraps other numbers into that range,
 accepts a decimal string in range from an environment variable or treats

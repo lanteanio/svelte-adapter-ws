@@ -369,8 +369,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server from starting. A hook set to `null` or `false` is off. Decimal port
   strings in range, `null` and `''` still work with a warning. Bind errors
   include the requested address and port and keep the Node error as `cause`.
-  An empty host or a whole handler set to `false`, `''` or an array now
-  fails at startup.
+  A conditional `handler: enabled && hooks` still starts with a warning
+  when disabled. A `null` handler is invalid.
 
 - Nested Smooth drains leave the active command and its random sequence
   with the calling tick, so each command is applied and acknowledged once.
