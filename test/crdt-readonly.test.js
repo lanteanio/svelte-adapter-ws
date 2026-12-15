@@ -184,6 +184,24 @@ it.each(['set', 'delete'])('retains the draft when a snapshot omits the basis of
 	expect(uploads).toHaveLength(0);
 });
 
+it('accepts a server snapshot with a matching vector and heals its pending updates', async () => {
+	const map = channel.map();
+	map.set('draft', 3);
+	const writer = new Y.Doc();
+	const updates = [];
+	writer.on('update', update => updates.push(update));
+	writer.getMap('root').set('base', 1);
+	writer.getMap('root').set('next', 2);
+	writer.destroy();
+	Y.applyUpdate(doc, updates[1]);
+	await reply(false);
+	expect(channel.synced).toBe(true);
+	expect(map.has('draft')).toBe(false);
+	await pushUpdate(updates[0]);
+	expect(map.toJSON()).toEqual({ base: 1, next: 2 });
+	expect(uploads).toHaveLength(0);
+});
+
 it('only replaces the mounted document and permits an omitted vector on a complete snapshot', async () => {
 	const map = channel.map();
 	await reply(true);

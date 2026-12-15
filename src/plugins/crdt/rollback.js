@@ -41,8 +41,9 @@ export function restoreSnapshot(doc, diff, sv, observers) {
 	const staged = new Y.Doc({ gc: doc.gc });
 	try {
 		Y.applyUpdate(staged, diff);
-		// Yjs queues updates that depend on missing history without throwing.
-		if (staged.store.pendingStructs || staged.store.pendingDs) return false;
+		// Yjs queues missing dependencies without throwing. A complete server
+		// snapshot may retain them too. Require its vector to verify that case.
+		if (!sv?.length && (staged.store.pendingStructs || staged.store.pendingDs)) return false;
 		if (sv?.length) {
 			for (const [id, clock] of Y.decodeStateVector(sv)) {
 				if (Y.getState(staged.store, id) < clock) return false;
