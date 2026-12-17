@@ -109,7 +109,7 @@ function writeWrapper(dir, opts = {}) {
 		// listener's idle-connection close throws, which the shutdown sequence
 		// meets after the listener stops accepting and before its drain.
 		opts.breakIdleClose
-			? "(await import('node:http')).default.Server.prototype.closeIdleConnections = function () { console.log('IDLE CLOSE ATTEMPTED'); throw new Error('__CLOSE_IDLE_THREW__'); };"
+			? "(await import('node:http')).default.Server.prototype.closeIdleConnections = function () { throw new Error('__CLOSE_IDLE_THREW__'); };"
 			: '',
 		opts.cleanupMs
 			? `process.on('sveltekit:shutdown', () => new Promise((r) => setTimeout(r, ${opts.cleanupMs})));`
@@ -258,9 +258,7 @@ describe('the entry under a stop signal', () => {
 		requestShutdown(proc);
 		expect(await whenExited(proc, 30000)).toBe(0);
 		await closed;
-		expect(output.text).toContain('IDLE CLOSE ATTEMPTED');
-		expect(output.text, 'the sequence threw').toContain('ADAPTER-ERR-SHUTDOWN-FAILED');
-		expect(output.text).not.toContain('__CLOSE_IDLE_THREW__');
+		expect(output.text, 'the sequence threw').toContain('__CLOSE_IDLE_THREW__');
 		expect(output.text).toContain('[hold] aborted: The server shut down before the request finished');
 		expect(output.text).not.toContain('[hold] released');
 	}, 60000);

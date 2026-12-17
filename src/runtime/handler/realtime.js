@@ -81,7 +81,6 @@ import {
 import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, clearTimer, setIntervalTimer } from '../runtime.js';
 import { createDeadlineQueue, createFixedDelayQueue } from '../utils/timing-wheel.js';
 import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diagnostic.js';
-import { safeErrorCode } from '../utils/console-error.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorDefinition, adapterErrorMessage } from '../error-registry.js';
 import { wsModule } from '../ws-handler-bridge.js';
@@ -1757,9 +1756,8 @@ const failedOpenConnections = new WeakSet();
 /** @this {import('ws').WebSocket} @param {Error} err */
 function onConnectionError(err) {
 	if (this.readyState !== 1) markSocketClosing(this);
-	const code = safeErrorCode(err);
-	if (code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
-		console.error('[svelte-adapter-ws] connection error:', code);
+	if (/** @type {any} */ (err)?.code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
+		console.error('[svelte-adapter-ws] connection error:', err);
 	}
 }
 

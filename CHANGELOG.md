@@ -9,13 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- WebSocket debug logs use opaque references for sessions and subscriptions.
-  Workers can report a relay gap without exposing the topic or crashing.
-- The console keeps diagnostic IDs for failed renders, warmup, admin handlers,
-  worker errors, authentication, connection setup and Vite handler imports.
-  Use a configured operational event sink for bounded application errors.
-  Treat that data as private. Transport logs keep known error codes and
-  shutdown logs omit thrown values.
 - An app without a `subscribe` hook or wire-subscribe authorization now
   says once at start that any client can subscribe to any topic. The rules
   for admission stay the same. Set `authorizeWireSubscribe: false` to

@@ -57,7 +57,6 @@ import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFra
 import { createConnectionPermitCarrier } from './runtime/utils/connection-permit.js';
 import { createAttributionFailureReporter, installAttribution } from './runtime/utils/attribution.js';
 import { reportResumeHookError, reportResumeHookReadError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';
-import { safeErrorCode } from './runtime/utils/console-error.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
@@ -705,9 +704,8 @@ function createNodeApp(host, http) {
 		// peer RST must never become an uncaught emitter throw. Oversize-frame
 		// closes are the receiver cap doing its job, not an error to log.
 		rawWs.on('error', (err) => {
-			const code = safeErrorCode(err);
-			if (code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
-				console.error('[svelte-adapter-ws/runtime.testing] connection error:', code);
+			if (err?.code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
+				console.error('[svelte-adapter-ws/runtime.testing] connection error:', err);
 			}
 		});
 		let closed = false;
@@ -812,7 +810,7 @@ function createNodeApp(host, http) {
 				if (typeof behavior.upgrade === 'function') behavior.upgrade(res, req, {});
 				else res.upgrade({}, '', '', '', {});
 			} catch (err) {
-				console.error('[svelte-adapter-ws/runtime.testing] upgrade dispatch threw:', safeErrorCode(err));
+				console.error('[svelte-adapter-ws/runtime.testing] upgrade dispatch threw:', err);
 				res.end('Internal Server Error');
 			}
 		};

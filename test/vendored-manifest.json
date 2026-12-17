@@ -1014,56 +1014,8 @@
 		"file": "src/runtime/diagnostic.js",
 		"adaptations": [
 			{
-				"lead": "\t} catch (err) {\n\t\t// Telemetry must never",
-				"ours": "\t} catch {\n\t\t// Telemetry must never"
-			},
-			{
-				"lead": "\t\t\tconsole.error(\n\t\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.DIAGNOSTIC_RECORD_SHAPE),\n\t\t\t\t/** @type {any} */ (err)?.message ?? err,\n\t\t\t\tinput?.event\n\t\t\t);",
-				"ours": "\t\t\tconsole.error(adapterConsoleLine(ADAPTER_ERROR_IDS.DIAGNOSTIC_RECORD_SHAPE));"
-			},
-			{
 				"lead": "const LEGACY_PREFIXES = new Map([\n\t['svelte-adapter-bunserve', ['svelte-adapter-bunserve', 'runtime.adapter', 'diagnostic.legacy', 'warn']],\n\t['adapter-bunserve', ['svelte-adapter-bunserve', 'runtime.adapter', 'diagnostic.legacy', 'warn']],\n\t['svelte-adapter-ws', ['svelte-adapter-ws', 'runtime.adapter', 'diagnostic.legacy', 'warn']],\n\t['adapter-ws', ['svelte-adapter-ws', 'runtime.adapter', 'diagnostic.legacy', 'warn']],\n\t['svelte-adapter-ws',['svelte-adapter-ws', 'runtime.adapter', 'diagnostic.legacy', 'warn']],\n\t['adapter-uws', ['svelte-adapter-ws', 'runtime.adapter', 'diagnostic.legacy', 'warn']],\n\t['adapter-uws/assert', ['svelte-adapter-ws', 'runtime.assertion', 'invariant.violated', 'warn']],\n\t['adapter-uws/fatal', ['svelte-adapter-ws', 'runtime.assertion', 'invariant.violated', 'fatal']],\n\t['adapter-uws/devAssert', ['svelte-adapter-ws', 'runtime.assertion', 'invariant.violated', 'error']],\n\t['adapter-uws/testing', ['svelte-adapter-ws', 'runtime.testing', 'diagnostic.legacy', 'warn']],\n\t['adapter-uws/relay-gap', ['svelte-adapter-ws', 'runtime.relay-gap', 'diagnostic.legacy', 'error']],\n\t['ws', ['svelte-adapter-ws', 'runtime.websocket', 'diagnostic.legacy', 'warn']],\n\t['tls', ['svelte-adapter-ws', 'runtime.tls', 'diagnostic.legacy', 'warn']],\n\t['primary', ['svelte-adapter-ws', 'runtime.primary', 'diagnostic.legacy', 'warn']],\n\t['pressure', ['svelte-adapter-ws', 'runtime.pressure', 'diagnostic.legacy', 'warn']],\n\t['extensions', ['svelte-adapter-ws-extensions', 'runtime.extensions', 'diagnostic.legacy', 'warn']],\n\t['extensions/assert', ['svelte-adapter-ws-extensions', 'runtime.assertion', 'invariant.violated', 'warn']],\n\t['extensions/fatal', ['svelte-adapter-ws-extensions', 'runtime.assertion', 'invariant.violated', 'fatal']],\n\t['extensions/devAssert', ['svelte-adapter-ws-extensions', 'runtime.assertion', 'invariant.violated', 'error']],\n\t['redis', ['svelte-adapter-ws-extensions', 'runtime.redis', 'diagnostic.legacy', 'warn']],\n\t['redis replay', ['svelte-adapter-ws-extensions', 'runtime.redis.replay', 'diagnostic.legacy', 'warn']],\n\t['redis stream replay', ['svelte-adapter-ws-extensions', 'runtime.redis.stream-replay', 'diagnostic.legacy', 'warn']],\n\t['postgres', ['svelte-adapter-ws-extensions', 'runtime.postgres', 'diagnostic.legacy', 'warn']],\n\t['postgres replay', ['svelte-adapter-ws-extensions', 'runtime.postgres.replay', 'diagnostic.legacy', 'warn']],\n\t['postgres tasks', ['svelte-adapter-ws-extensions', 'runtime.postgres.tasks', 'diagnostic.legacy', 'warn']],\n\t['publish-rate', ['svelte-adapter-ws-extensions', 'runtime.redis.publish-rate', 'diagnostic.legacy', 'warn']],\n\t['svelte-realtime', ['svelte-realtime', 'runtime.realtime', 'diagnostic.legacy', 'warn']],\n\t['realtime/assert', ['svelte-realtime', 'runtime.assertion', 'invariant.violated', 'warn']],\n\t['realtime/fatal', ['svelte-realtime', 'runtime.assertion', 'invariant.violated', 'fatal']]\n]);\n\n// Prefix families tried in order when no exact prefix matches. `{n}` in the\n// component is the pattern's capture group n, and the result must be a\n// dot-name. These lines take the caller's default severity.\nconst LEGACY_FAMILY_EVENT = 'diagnostic.legacy';\nconst LEGACY_PREFIX_FAMILIES = [\n\t[/^svelte-adapter-ws\\/(.+)$/, 'svelte-adapter-ws', '{1}'],\n\t[/^svelte-adapter-bunserve\\/(.+)$/, 'svelte-adapter-bunserve', '{1}'],\n\t[/^svelte-adapter-ws\\/(.+)$/, 'svelte-adapter-ws', '{1}'],\n\t[/^worker \\d+$/, 'svelte-adapter-ws', 'runtime.worker'],\n\t[/^group .+$/, 'svelte-adapter-ws', 'plugins.groups'],\n\t[/^(redis|postgres)\\/([a-z0-9._-]+)$/, 'svelte-adapter-ws-extensions', 'runtime.{1}.{2}']\n];\n\n/**\n * The legacy prefixes parseDiagnostic attributes during the compatibility\n * window, as plain data. docs/legacy-diagnostic-prefixes.v1.json is generated\n * from it, so another package can compare its own table with this one.\n */\nexport function legacyDiagnosticPrefixes() {\n\treturn {\n\t\tschemaVersion: 1,\n\t\tprefixes: [...LEGACY_PREFIXES].map(([prefix, [source, component, event, severity]]) => ({\n\t\t\tprefix, source, component, event, severity\n\t\t})),\n\t\tfamilies: LEGACY_PREFIX_FAMILIES.map(([pattern, source, component]) => ({\n\t\t\tpattern: pattern.source, source, component, event: LEGACY_FAMILY_EVENT, severity: null\n\t\t}))\n\t};\n}\n\n/** @param {string} prefix @param {string} defaultSeverity */\nfunction legacyFamilyFields(prefix, defaultSeverity) {\n\tfor (const [pattern, source, template] of LEGACY_PREFIX_FAMILIES) {\n\t\tconst match = pattern.exec(prefix);\n\t\tif (match === null) continue;\n\t\tconst component = template.replace(/\\{(\\d)\\}/g, (_, group) => match[Number(group)]);\n\t\tif (isDiagnosticDotName(component)) return [source, component, LEGACY_FAMILY_EVENT, defaultSeverity];\n\t}\n\treturn undefined;\n}\n\n",
 				"ours": "const LEGACY_PREFIXES = new Map([\n\t['svelte-adapter-bunserve', ['svelte-adapter-bunserve', 'runtime.adapter', 'diagnostic.legacy', 'warn']],\n\t['adapter-bunserve', ['svelte-adapter-bunserve', 'runtime.adapter', 'diagnostic.legacy', 'warn']],\n\t['svelte-adapter-ws', ['svelte-adapter-ws', 'runtime.adapter', 'diagnostic.legacy', 'warn']],\n\t['adapter-ws', ['svelte-adapter-ws', 'runtime.adapter', 'diagnostic.legacy', 'warn']],\n\t['svelte-adapter-uws',['svelte-adapter-uws', 'runtime.adapter', 'diagnostic.legacy', 'warn']],\n\t['adapter-uws', ['svelte-adapter-uws', 'runtime.adapter', 'diagnostic.legacy', 'warn']],\n\t['adapter-uws/assert', ['svelte-adapter-uws', 'runtime.assertion', 'invariant.violated', 'warn']],\n\t['adapter-uws/fatal', ['svelte-adapter-uws', 'runtime.assertion', 'invariant.violated', 'fatal']],\n\t['adapter-uws/devAssert', ['svelte-adapter-uws', 'runtime.assertion', 'invariant.violated', 'error']],\n\t['adapter-uws/testing', ['svelte-adapter-uws', 'runtime.testing', 'diagnostic.legacy', 'warn']],\n\t['adapter-uws/relay-gap', ['svelte-adapter-uws', 'runtime.relay-gap', 'diagnostic.legacy', 'error']],\n\t['ws', ['svelte-adapter-uws', 'runtime.websocket', 'diagnostic.legacy', 'warn']],\n\t['tls', ['svelte-adapter-uws', 'runtime.tls', 'diagnostic.legacy', 'warn']],\n\t['primary', ['svelte-adapter-uws', 'runtime.primary', 'diagnostic.legacy', 'warn']],\n\t['pressure', ['svelte-adapter-uws', 'runtime.pressure', 'diagnostic.legacy', 'warn']],\n\t['extensions', ['svelte-adapter-uws-extensions', 'runtime.extensions', 'diagnostic.legacy', 'warn']],\n\t['extensions/assert', ['svelte-adapter-uws-extensions', 'runtime.assertion', 'invariant.violated', 'warn']],\n\t['extensions/fatal', ['svelte-adapter-uws-extensions', 'runtime.assertion', 'invariant.violated', 'fatal']],\n\t['extensions/devAssert', ['svelte-adapter-uws-extensions', 'runtime.assertion', 'invariant.violated', 'error']],\n\t['redis', ['svelte-adapter-uws-extensions', 'runtime.redis', 'diagnostic.legacy', 'warn']],\n\t['redis replay', ['svelte-adapter-uws-extensions', 'runtime.redis.replay', 'diagnostic.legacy', 'warn']],\n\t['redis stream replay', ['svelte-adapter-uws-extensions', 'runtime.redis.stream-replay', 'diagnostic.legacy', 'warn']],\n\t['postgres', ['svelte-adapter-uws-extensions', 'runtime.postgres', 'diagnostic.legacy', 'warn']],\n\t['postgres replay', ['svelte-adapter-uws-extensions', 'runtime.postgres.replay', 'diagnostic.legacy', 'warn']],\n\t['postgres tasks', ['svelte-adapter-uws-extensions', 'runtime.postgres.tasks', 'diagnostic.legacy', 'warn']],\n\t['publish-rate', ['svelte-adapter-uws-extensions', 'runtime.redis.publish-rate', 'diagnostic.legacy', 'warn']],\n\t['svelte-realtime', ['svelte-realtime', 'runtime.realtime', 'diagnostic.legacy', 'warn']],\n\t['realtime/assert', ['svelte-realtime', 'runtime.assertion', 'invariant.violated', 'warn']],\n\t['realtime/fatal', ['svelte-realtime', 'runtime.assertion', 'invariant.violated', 'fatal']]\n]);\n\n// Prefix families tried in order when no exact prefix matches. `{n}` in the\n// component is the pattern's capture group n, and the result must be a\n// dot-name. These lines take the caller's default severity.\nconst LEGACY_FAMILY_EVENT = 'diagnostic.legacy';\nconst LEGACY_PREFIX_FAMILIES = [\n\t[/^svelte-adapter-uws\\/(.+)$$/, 'svelte-adapter-uws', '{1}'],\n\t[/^svelte-adapter-bunserve\\/(.+)$$/, 'svelte-adapter-bunserve', '{1}'],\n\t[/^svelte-adapter-ws\\/(.+)$$/, 'svelte-adapter-ws', '{1}'],\n\t[/^worker \\d+$$/, 'svelte-adapter-uws', 'runtime.worker'],\n\t[/^group .+$$/, 'svelte-adapter-uws', 'plugins.groups'],\n\t[/^(redis|postgres)\\/([a-z0-9._-]+)$$/, 'svelte-adapter-uws-extensions', 'runtime.{1}.{2}']\n];\n\n/**\n * The legacy prefixes parseDiagnostic attributes during the compatibility\n * window, as plain data. docs/legacy-diagnostic-prefixes.v1.json is generated\n * from it, so another package can compare its own table with this one.\n */\nexport function legacyDiagnosticPrefixes() {\n\treturn {\n\t\tschemaVersion: 1,\n\t\tprefixes: [...LEGACY_PREFIXES].map(([prefix, [source, component, event, severity]]) => ({\n\t\t\tprefix, source, component, event, severity\n\t\t})),\n\t\tfamilies: LEGACY_PREFIX_FAMILIES.map(([pattern, source, component]) => ({\n\t\t\tpattern: pattern.source, source, component, event: LEGACY_FAMILY_EVENT, severity: null\n\t\t}))\n\t};\n}\n\n/** @param {string} prefix @param {string} defaultSeverity */\nfunction legacyFamilyFields(prefix, defaultSeverity) {\n\tfor (const [pattern, source, template] of LEGACY_PREFIX_FAMILIES) {\n\t\tconst match = pattern.exec(prefix);\n\t\tif (match === null) continue;\n\t\tconst component = template.replace(/\\{(\\d)\\}/g, (_, group) => match[Number(group)]);\n\t\tif (isDiagnosticDotName(component)) return [source, component, LEGACY_FAMILY_EVENT, defaultSeverity];\n\t}\n\treturn undefined;\n}\n\n"
-			},
-			{
-				"lead": "// The hook events selected below retain application error text for a configured\n// sink. The default console and sink-failure fallback for these events print\n// the stable error identity.\nfunction consoleSafeHookDiagnostic(record) {",
-				"ours": "// Keep application errors in the configured sink. Snapshot the console fields\n// before the sink can change its attributes and then throw or reject.\nfunction consoleSafeDiagnostic(record) {"
-			},
-			{
-				"lead": "\tlet errorId;",
-				"ours": "\tlet errorId;\n\tlet field;"
-			},
-			{
-				"lead": "\t\terrorId = ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN;",
-				"ours": "\t\terrorId = ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN;\n\t} else if (record.component === 'vite.websocket') {\n\t\tif (record.event === 'vite.handler.load-failed') errorId = ADAPTER_ERROR_IDS.VITE_LOAD;\n\t\telse if (record.event === 'vite.handler.reload-failed') errorId = ADAPTER_ERROR_IDS.VITE_RELOAD;\n\t\telse return record;\n\t} else if (record.component === 'runtime.admin' && record.event === 'admin.handler-failed') {\n\t\terrorId = ADAPTER_ERROR_IDS.ADMIN_HANDLER;\n\t} else if (record.component === 'runtime.cluster' && record.event === 'cluster.worker-error') {\n\t\terrorId = ADAPTER_ERROR_IDS.CLUSTER_WORKER_ERROR;\n\t} else if (record.component === 'runtime.warmup' && record.event === 'runtime.warmup.render-failed') {\n\t\terrorId = ADAPTER_ERROR_IDS.WARMUP_RENDER;\n\t\tfield = 'path';\n\t} else if (record.event === record.component + '.failed') {\n\t\tswitch (record.component) {\n\t\t\tcase 'runtime.ssr': errorId = ADAPTER_ERROR_IDS.SSR; break;\n\t\t\tcase 'runtime.authenticate': errorId = ADAPTER_ERROR_IDS.AUTHENTICATE; break;\n\t\t\tcase 'runtime.websocket-upgrade': errorId = ADAPTER_ERROR_IDS.UPGRADE_HOOK; break;\n\t\t\tcase 'runtime.websocket-open': errorId = ADAPTER_ERROR_IDS.CONNECTION_SETUP; break;\n\t\t\tdefault: return record;\n\t\t}\n\t\tfield = 'requestId';"
-			},
-			{
-				"lead": "\t// Use the registry-owned id even if a failing sink changed the attributes.",
-				"ours": "\tif (field) {\n\t\ttry {\n\t\t\tconst value = record.attributes?.[field];\n\t\t\tif (typeof value === 'string') {\n\t\t\t\tconst dataClass = field === 'requestId' ? 'pseudonymous' : record.dataClass;\n\t\t\t\treturn { ...record, dataClass, attributes: { errorId, [field]: value } };\n\t\t\t}\n\t\t} catch { /* a failed attribute read must not erase the event */ }\n\t}"
-			},
-			{
-				"lead": "\t\tline = formatDiagnostic(consoleSafeHookDiagnostic(record));",
-				"ours": "\t\tline = formatDiagnostic(record);"
-			},
-			{
-				"lead": "\tObject.freeze(record);",
-				"ours": "\tObject.freeze(record);\n\tconst consoleRecord = consoleSafeDiagnostic(record);"
-			},
-			{
-				"lead": "\t\tdefaultOperationalEventSink(record);",
-				"ours": "\t\tdefaultOperationalEventSink(consoleRecord);"
-			},
-			{
-				"lead": "\t\t\tPromise.resolve(result).catch(() => sinkFailureFallback(record));",
-				"ours": "\t\t\tPromise.resolve(result).catch(() => sinkFailureFallback(consoleRecord));"
-			},
-			{
-				"lead": "\t\tsinkFailureFallback(record);",
-				"ours": "\t\tsinkFailureFallback(consoleRecord);"
-			},
-			{
-				"lead": "\t\telse return record;",
-				"ours": "\t\telse return record;\n\t\t// Keep the full recovery guidance. The text line truncates each part.\n\t\tconst attributes = { errorId, error: null };\n\t\tfor (const key of ['problem', 'effect', 'recovery', 'action', 'willRetry', 'host', 'port']) {\n\t\t\ttry {\n\t\t\t\tconst value = record.attributes?.[key];\n\t\t\t\tif (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') {\n\t\t\t\t\tattributes[key] = value;\n\t\t\t\t}\n\t\t\t} catch { /* unreadable field */ }\n\t\t}\n\t\treturn { ...record, dataClass: 'operational', attributes };"
 			}
 		]
 	},
@@ -1619,30 +1571,6 @@
 			{
 				"lead": "game ? gameAnnouncementReceipt(ud, topic, id) : null",
 				"ours": "gameAnnouncementReceipt(ud, topic, id)"
-			},
-			{
-				"lead": "import { wsDebug } from './config.js';",
-				"ours": "import { wsDebug } from './config.js';\nimport { safeErrorCode } from '../utils/console-error.js';\nimport { privateValueMetadata } from '../utils/observability-privacy.js';"
-			},
-			{
-				"lead": "const poisonedCapCounts = new Map();\n\n/**",
-				"ours": "const poisonedCapCounts = new Map();\n\n/** @param {'onAttach'|'onDetach'} hook @param {string} capability @param {unknown} error */\nfunction reportWireFailure(hook, capability, error) {\n\tconsole.error(`[svelte-adapter-ws/runtime.websocket] wire.state.${hook} threw capabilityRef=%s code=%s`,\n\t\tprivateValueMetadata(capability, 'capability').ref, safeErrorCode(error));\n}\n\n/**"
-			},
-			{
-				"lead": "\t\t\tif (wsDebug) console.error('[svelte-adapter-ws/runtime.websocket] wire.state.onAttach threw for', wire.capability, err);",
-				"ours": "\t\t\tif (wsDebug) reportWireFailure('onAttach', wire.capability, err);"
-			},
-			{
-				"lead": "\t\ttry { detach(ws, prevState); } catch (err) {\n\t\t\tif (wsDebug) console.error('[svelte-adapter-ws/runtime.websocket] wire.state.onDetach threw', err);",
-				"ours": "\t\ttry { detach(ws, prevState); } catch (err) {\n\t\t\tif (wsDebug) reportWireFailure('onDetach', capability, err);"
-			},
-			{
-				"lead": "\tif (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] wire degraded to JSON for %s (frame dropped by backpressure)', capability);",
-				"ours": "\tif (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] wire degraded to JSON for capabilityRef=%s (frame dropped by backpressure)',\n\t\tprivateValueMetadata(capability, 'capability').ref);"
-			},
-			{
-				"lead": "\t\t\t\tif (wsDebug) console.error('[svelte-adapter-ws/runtime.websocket] wire.state.onDetach threw', err);",
-				"ours": "\t\t\t\tif (wsDebug) reportWireFailure('onDetach', capability, err);"
 			}
 		]
 	},
@@ -2006,26 +1934,6 @@
 			{
 				"lead": "new Error('uWebSockets.js returned no listen socket')",
 				"ours": "new Error('The transport returned no listen socket')"
-			},
-			{
-				"lead": "import { emitOperationalEvent, formatDiagnostic } from '../diagnostic.js';",
-				"ours": "import { diagnosticError, emitOperationalEvent, formatDiagnostic } from '../diagnostic.js';"
-			},
-			{
-				"lead": "\tif (error == null) return null;",
-				"ours": "\tif (error == null) return null;\n\tconst { name, code, message } = diagnosticError(error);"
-			},
-			{
-				"lead": "\t\tname: bounded(error.name, 'Error').slice(0, 80),\n\t\tcode: error.code == null ? null : bounded(error.code).slice(0, 80),\n\t\tmessage: bounded(error.message ?? error)",
-				"ours": "\t\tname: bounded(name, 'Error'),\n\t\tcode: code == null ? null : bounded(code),\n\t\tmessage: bounded(message)"
-			},
-			{
-				"lead": "\t} catch (err) {",
-				"ours": "\t} catch {"
-			},
-			{
-				"lead": "\t\t\tconsole.error(\n\t\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.DIAGNOSTIC_RECORD_SHAPE),\n\t\t\t\t/** @type {any} */ (err)?.message ?? err,\n\t\t\t\tinput?.event\n\t\t\t);",
-				"ours": "\t\t\tconsole.error(adapterConsoleLine(ADAPTER_ERROR_IDS.DIAGNOSTIC_RECORD_SHAPE));"
 			}
 		]
 	},
@@ -3502,26 +3410,6 @@
 				"ours": "for (const entry of pending.values()) {\n\t\t\t\t\t\t\t(entry.cancelTimer ?? clearTimeout)(entry.timer);"
 			},
 			{
-				"lead": "import { reportResumeHookError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';",
-				"ours": "import { reportResumeHookError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';\nimport { safeErrorCode } from './runtime/utils/console-error.js';"
-			},
-			{
-				"lead": "\t\t\t\t\t\tconsole.error('[adapter-ws] metrics module load error detail:', err);",
-				"ours": "\t\t\t\t\t\tconsole.error('[adapter-ws] metrics module load failed:', safeErrorCode(err));"
-			},
-			{
-				"lead": "\t\t\t\t\t}));\n\t\t\t\t\t// The structured record keeps a bounded name/code/message;\n\t\t\t\t\t// the raw error is what carries the stack, Vite frame, and\n\t\t\t\t\t// source location a developer needs to follow the action.\n\t\t\t\t\tconsole.error('[adapter-ws] handler load error detail:', err);",
-				"ours": "\t\t\t\t\t}));"
-			},
-			{
-				"lead": "\t\t\t\t\tif (err?.code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {\n\t\t\t\t\t\tconsole.error('[svelte-adapter-ws/runtime.websocket] dev connection error:', err);",
-				"ours": "\t\t\t\t\tconst code = safeErrorCode(err);\n\t\t\t\t\tif (code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {\n\t\t\t\t\t\tconsole.error('[svelte-adapter-ws/runtime.websocket] dev connection error:', code);"
-			},
-			{
-				"lead": "\t\t\t\t}));\n\t\t\t\t// The raw error carries the stack, Vite frame, and source\n\t\t\t\t// location the structured record deliberately bounds away.\n\t\t\t\tconsole.error(`[adapter-ws] handler ${phase} error detail:`, err);",
-				"ours": "\t\t\t\t}));"
-			},
-			{
 				"lead": "} else {\n\t\t\t\t\t\t\tdevMetricsRegistry = picked;",
 				"ours": "} else if (picked != null) {\n\t\t\t\t\t\t\tbindDevMetrics(picked);"
 			}
@@ -4098,14 +3986,6 @@
 			{
 				"lead": "\t\tcreateRequire(import.meta.url).resolve('uWebSockets.js');\n\t\treturn true;",
 				"ours": "\t\treturn true;"
-			},
-			{
-				"lead": "\t\t// The emission: the console entry's exact documented prefix, with the\n\t\t// injected error attached so `nextAction`'s \"read the attached error\"\n\t\t// has something to read.",
-				"ours": "\t\t// Operators can find the cause by ID without exposing the thrown value."
-			},
-			{
-				"lead": "\t\texpect(out).toContain('__SHUTDOWN_SEQUENCE_CRASH__');",
-				"ours": "\t\texpect(out).toContain(entry.id);\n\t\texpect(out).not.toContain('__SHUTDOWN_SEQUENCE_CRASH__');"
 			}
 		]
 	},
@@ -4740,18 +4620,6 @@
 			{
 				"lead": "\t\tconst entry = join(copyRoot, 'entry.mjs');\n",
 				"ours": "\t\tconst entry = join(dir, 'entry.mjs');\n"
-			},
-			{
-				"lead": "\t\t// ID tag an operator searches the reference by, plus the listener's own\n\t\t// error so the log says WHICH cleanup was lost.",
-				"ours": "\t\t// ID tag, without any text supplied by the listener."
-			},
-			{
-				"lead": "\t\texpect(output.text).toContain('cleanup rejected on purpose');",
-				"ours": "\t\texpect(output.text).not.toContain('cleanup rejected on purpose');"
-			},
-			{
-				"lead": "\t\texpect(output.text).toContain('cleanup threw on purpose');",
-				"ours": "\t\texpect(output.text).not.toContain('cleanup threw on purpose');"
 			}
 		]
 	},

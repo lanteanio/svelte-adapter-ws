@@ -2,18 +2,10 @@ import { WS_TOPIC_IDS, WS_WIRE_STATE } from '../utils.js';
 import { gameAnnouncementReceipt } from './game-ingress.js';
 import { allocWireId, retireWireId, wireIdAnnounce } from '../wire.js';
 import { wsDebug } from './config.js';
-import { safeErrorCode } from '../utils/console-error.js';
-import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { sendControl, CONTROL_DELIVERED } from './control-egress.js';
 
 /** Live count of poisoned connections per capability on this worker. @type {Map<string, number>} */
 const poisonedCapCounts = new Map();
-
-/** @param {'onAttach'|'onDetach'} hook @param {string} capability @param {unknown} error */
-function reportWireFailure(hook, capability, error) {
-	console.error(`[svelte-adapter-ws/runtime.websocket] wire.state.${hook} threw capabilityRef=%s code=%s`,
-		privateValueMetadata(capability, 'capability').ref, safeErrorCode(error));
-}
 
 /**
  * True when at least one live connection on this worker has been poisoned for
@@ -89,7 +81,7 @@ export function ensureWireState(ws, ud, wire) {
 		try {
 			state = wire.state.onAttach(ws);
 		} catch (err) {
-			if (wsDebug) reportWireFailure('onAttach', wire.capability, err);
+			if (wsDebug) console.error('[svelte-adapter-ws/runtime.websocket] wire.state.onAttach threw for', wire.capability, err);
 			state = null;
 		}
 		if (ud[WS_WIRE_STATE] !== m || m.get(wire.capability)?.poisoned === true) return null;
@@ -154,11 +146,10 @@ export function poisonWireState(ws, ud, capability) {
 	poisonedCapCounts.set(capability, (poisonedCapCounts.get(capability) || 0) + 1);
 	if (detach !== null) {
 		try { detach(ws, prevState); } catch (err) {
-			if (wsDebug) reportWireFailure('onDetach', capability, err);
+			if (wsDebug) console.error('[svelte-adapter-ws/runtime.websocket] wire.state.onDetach threw', err);
 		}
 	}
-	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] wire degraded to JSON for capabilityRef=%s (frame dropped by backpressure)',
-		privateValueMetadata(capability, 'capability').ref);
+	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] wire degraded to JSON for %s (frame dropped by backpressure)', capability);
 }
 
 /**
@@ -181,7 +172,7 @@ export function detachWireStates(ws, ud) {
 		}
 		if (entry && typeof entry.detach === 'function') {
 			try { entry.detach(ws, entry.state); } catch (err) {
-				if (wsDebug) reportWireFailure('onDetach', capability, err);
+				if (wsDebug) console.error('[svelte-adapter-ws/runtime.websocket] wire.state.onDetach threw', err);
 			}
 		}
 	}

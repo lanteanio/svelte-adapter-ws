@@ -1398,16 +1398,16 @@ if (is_primary) {
 			try {
 				const result = listener.call(process, reason, { reason, signal, deadline });
 				if (result && typeof (/** @type {any} */ (result).then) === 'function') {
-					pending.push(Promise.resolve(result).catch(() => {
+					pending.push(Promise.resolve(result).catch((err) => {
 						// The worker tag trails the invariant text so the line stays
 						// findable by its documented prefix on every thread.
 						console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.SHUTDOWN_LISTENER_REJECTED,
-							prefix ? ' ' + prefix.trim() : ''));
+							prefix ? ' ' + prefix.trim() : ''), err);
 					}));
 				}
-			} catch {
+			} catch (err) {
 				console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.SHUTDOWN_LISTENER_THREW,
-					prefix ? ' ' + prefix.trim() : ''));
+					prefix ? ' ' + prefix.trim() : ''), err);
 			}
 		}
 		if (pending.length === 0) return true;
@@ -1590,12 +1590,12 @@ if (is_primary) {
 				console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.SHUTDOWN_LISTENERS_UNSETTLED,
 					`${budget_ms}ms)${prefix ? ' ' + prefix.trim() : ''}; exiting anyway - their cleanup did NOT finish.`));
 			}
-		} catch {
+		} catch (err) {
 			// Nothing above is allowed to refuse the shutdown, and this path is
 			// invoked unawaited from the signal handler - an escaping rejection would
 			// surface as an unhandled rejection instead of an exit.
 			console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.SHUTDOWN_FAILED,
-				prefix ? ' ' + prefix.trim() : ''));
+				prefix ? ' ' + prefix.trim() : ''), err);
 		} finally {
 			clearTimeout(budget_timer); // determinism-allow: pairs with the shutdown budget above
 			// The last line an operator sees, and the one that says whether anything
@@ -1622,8 +1622,8 @@ if (is_primary) {
 		// A throw out of the sequence's own machinery must still end the
 		// process: an unhandled rejection here would leave a half-drained
 		// server running with readiness already flipped.
-		performShutdown(signal, handler).catch(() => {
-			console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.SHUTDOWN_FAILED));
+		performShutdown(signal, handler).catch((err) => {
+			console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.SHUTDOWN_FAILED), err);
 			process.exit(1);
 		});
 	}
