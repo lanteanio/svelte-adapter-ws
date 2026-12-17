@@ -388,6 +388,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Smooth channel on a `cells: true` topic now delivers discrete events
   published on its cell topics to `onEvent`. The new `cellEvents` property
   is `true`, so a wrapper that delivered them itself can stop doing so.
+- A client that held a flow-control lease no longer stops sending
+  subscribes after it reconnects to a server without one. The lease, its
+  queue and the degraded signal reset with every new socket.
 
 ## [0.0.2-next.0] - 2026-12-12
 
