@@ -406,6 +406,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   back/forward cache or the browser reports it is online or visible again:
   the connection fails with `EXHAUSTED` instead of opening a second socket
   on the same URL. These events no longer reset a finite retry count either.
+- A background tab whose timers the browser throttles now drops a dead
+  socket and reconnects. A late liveness check sends one more probe and
+  the silence check waits one more interval, where both used to postpone
+  the decision for as long as the tab stayed in the background.
 
 ## [0.0.2-next.0] - 2026-12-12
 
