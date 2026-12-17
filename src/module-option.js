@@ -107,5 +107,5 @@ export function directoryOptionWarning(option, file) {
 	if (manifest?.exports === undefined && manifest?.module === undefined) return null;
 	return option + ' names the directory ' + file + ', whose package.json has "exports" or "module". ' +
 		'Without the Vite plugin it is bundled as esbuild resolves it, which can be another file than the one the routes import. ' +
-		"Add ws() from 'svelte-adapter-ws/vite' to the Vite config, or name the file.";
+		"Add uws() from 'svelte-adapter-ws/vite' to the Vite config, or name the file.";
 }

@@ -525,7 +525,7 @@ export interface WebSocketOptions {
 	 * `platform.metrics`.
 	 *
 	 * **One instance, with the Vite plugin - or attach at runtime.** With the
-	 * adapter's Vite plugin in `vite.config.js` (`import ws from 'svelte-adapter-ws/vite'` - the
+	 * adapter's Vite plugin in `vite.config.js` (`import uws from 'svelte-adapter-ws/vite'` - the
 	 * standard setup, it also provides dev WebSockets), the registry is bundled
 	 * into the app's own server graph and deduplicated with every route that
 	 * imports it, so `platform.metrics` and a direct

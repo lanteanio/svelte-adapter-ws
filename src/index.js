@@ -394,7 +394,7 @@ async function esbuildServerModule(builder, entry, outfile, aliases) {
 	if (!esbuild) {
 		throw new Error(
 			'Bundling server modules without esbuild requires the Vite plugin. ' +
-			"Add ws() from 'svelte-adapter-ws/vite' after the sveltekit plugin in your Vite config."
+			"Add uws() from 'svelte-adapter-ws/vite' after the sveltekit plugin in your Vite config."
 		);
 	}
 	const viteMod = await resolveHostModule('vite', hostRoot);
@@ -839,9 +839,9 @@ export default function (opts = {}) {
 						await esbuildServerModule(builder, resolvedHandler, `${tmp}/ws-handler.js`, aliases);
 						builder.log.minor(`WebSocket handler: ${handlerFile} (esbuild fallback)`);
 						builder.log.warn(
-							'To share modules between hooks.ws and the server bundle, put ws() immediately ' +
+							'To share modules between hooks.ws and the server bundle, put uws() immediately ' +
 							'after the existing SvelteKit plugin in your Vite config. Add this import.\n' +
-							"  import ws from 'svelte-adapter-ws/vite';"
+							"  import uws from 'svelte-adapter-ws/vite';"
 						);
 					} else {
 						writeFileSync(`${tmp}/ws-handler.js`, DEFAULT_WS_HANDLER);
@@ -887,7 +887,7 @@ export default function (opts = {}) {
 					'websocket.metrics was bundled standalone: the adapter writes its counters ' +
 					`to this copy of '${metricsPath}', and any app module importing it ` +
 					'instantiates and reads a second copy. Read the populated registry via ' +
-					"platform.metrics, or add the adapter's Vite plugin (import ws from " +
+					"platform.metrics, or add the adapter's Vite plugin (import uws from " +
 					"'svelte-adapter-ws/vite') so the registry is bundled into the app graph " +
 					'as one shared instance.'
 				);
@@ -1206,8 +1206,8 @@ export default function (opts = {}) {
 					// helpful proxy that throws only when actually used
 					const msg =
 						'WebSocket platform not available in dev. Add the Vite plugin to your vite.config.js:\n\n' +
-						"  import ws from 'svelte-adapter-ws/vite';\n" +
-						'  export default { plugins: [sveltekit(), ws()] };';
+						"  import uws from 'svelte-adapter-ws/vite';\n" +
+						'  export default { plugins: [sveltekit(), uws()] };';
 					return new Proxy(/** @type {any} */ ({}), {
 						get(_, prop) {
 							if (typeof prop === 'symbol' || prop === 'then') return undefined;

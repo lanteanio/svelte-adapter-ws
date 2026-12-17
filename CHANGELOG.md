@@ -437,6 +437,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drop for one scrape, which Prometheus reads as a reset. A worker that
   answers and then exits during a scrape is no longer counted in
   `metrics_snapshot_workers_reporting`.
+- `websocket.handler` and `websocket.metrics` accept SvelteKit aliases such as
+  `$lib/server/ws.js` and `kit.alias` entries. A build with an aliased handler
+  used to fail the bundled-handler check.
 
 ## [0.0.2-next.0] - 2026-12-12
 
