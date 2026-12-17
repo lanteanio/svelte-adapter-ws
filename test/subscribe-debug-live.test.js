@@ -42,7 +42,7 @@ for (const enabled of [false, true]) {
 					expect(line).toContain(' component=runtime.subscription ');
 					expect(line).toContain(' severity=debug]');
 					const record = JSON.parse(line.slice(line.indexOf('{')));
-					expect(record).toMatchObject({ source: 'svelte-adapter-ws', component: 'runtime.subscription', severity: 'debug', level: 'debug' });
+					expect(record).toMatchObject({ source: 'svelte-adapter-ws', component: 'runtime.subscription', severity: 'debug', level: 'debug', dataClass: 'operational' });
 					refs.push(record.attributes.topicRef);
 				}
 				expect(refs[0]).toMatch(/^topic:/);

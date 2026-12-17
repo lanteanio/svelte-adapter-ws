@@ -1891,7 +1891,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	onPeerClose(rawWs, finishClose);
 
 	sendControl(facade, '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH + '}');
-	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d sessionRef=%s', wsConnections.size, privateValueMetadata(sessionId, 'session').ref);
+	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d session=%s', wsConnections.size, sessionId);
 
 	rawWs.on('message', (raw, isBinary) => {
 		if (closed) return;
@@ -2086,7 +2086,6 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 						event: 'runtime.subscription.removed',
 						severity: 'debug',
 						message: 'A client topic subscription was removed.',
-						dataClass: 'pseudonymous',
 						attributes: { topicRef: privateValueMetadata(topic, 'topic').ref }
 					}));
 					releaseDerivedSubscriptions(facade, topic);
@@ -2148,7 +2147,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				}
 				if (caps.has(WIRE_INGRESS_CAP)) sendControl(facade, ingressOkFrame());
 				if (caps.has(LIVENESS_CAP)) sendControl(facade, LIVENESS_FRAME);
-				if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] hello capabilities=%d', caps.size);
+				if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] hello caps=%o', [...caps]);
 				return;
 			}
 			if (msg.type === 'liveness' && isLivenessProbe(buf, userData[WS_CAPS])) {
@@ -2180,7 +2179,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				} else if (bound === null) {
 					sendControl(facade, ingressRefusedFrame(msg.id));
 				} else if (wsDebug) {
-					console.log('[svelte-adapter-ws/runtime.websocket] ingress-bind for unregistered kindRef=%s (kept on JSON fallback)', privateValueMetadata(msg.kind, 'kind').ref);
+					console.log('[svelte-adapter-ws/runtime.websocket] ingress-bind for unregistered kind=%s (kept on JSON fallback)', msg.kind);
 				}
 				return;
 			}
@@ -2426,7 +2425,6 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 		event: 'runtime.subscription.accepted',
 		severity: 'debug',
 		message: 'A client topic subscription was installed.',
-		dataClass: 'pseudonymous',
 		attributes: { topicRef: privateValueMetadata(msg.topic, 'topic').ref }
 	}));
 	sendSubscribed(facade, msg.topic, ref);
@@ -2772,7 +2770,7 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 	}
 	if (!wsConnections.has(facade) || isClosePending(facade) || isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS])) return;
 	sendControl(facade, resumedFrame(msg.ref));
-	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] resume sessionRef=%s', privateValueMetadata(msg.sessionId, 'session').ref);
+	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] resume sessionId=%s', msg.sessionId);
 }
 
 /**

@@ -204,6 +204,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of once per subscriber, and TLS connections batch their frames like plain
   ones. Compression keeps the caller's async context without creating a
   resource per message.
+- With `WS_DEBUG=1`, the subscription diagnostics carry a `topicRef`
+  reference in place of the topic name, like the publish debug lines.
 
 ### Fixed
 
