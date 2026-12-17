@@ -524,7 +524,8 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		/** @type {[string, string][]} */
 		const headers = [
 			['x-content-type-options', 'nosniff'],
-			['vary', VARY_ON]
+			['vary', VARY_ON],
+			['accept-ranges', 'bytes']
 		];
 		let etag = '';
 		let lastModifiedMs;
@@ -532,7 +533,6 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		if (immutable && relPath.startsWith(immutablePrefix)) {
 			headers.push(['cache-control', 'public, max-age=31536000, immutable']);
 		} else {
-			headers.push(['accept-ranges', 'bytes']);
 			// Hash the indexed bytes once. Encoders can produce different bytes
 			// for equivalent content, so each coding keeps its own weak tag.
 			etag = 'W/"' + staticDigest(buffer) + '"';

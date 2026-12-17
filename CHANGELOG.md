@@ -216,8 +216,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HTTP and WebSocket requests agree on forwarded protocols and the decimal
   port range 0 to 65535. Hexadecimal IPv4-mapped proxy ranges below /96
   are rejected at startup.
-- Immutable files served without ranges no longer advertise byte ranges.
-  Rendered responses match compressible media types regardless of case.
+- Rendered responses match compressible media types regardless of case.
 - Simulations now control lease expiry, chaos sampling, warmup deadlines
   and browser frame scheduling. Run `npm run sim:golden` to check the
   saved fingerprints for the single-worker and cluster simulations.
