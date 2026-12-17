@@ -421,6 +421,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retried. Unmounting a topic's cursor store or canvas releases the
   identity capture `move()` holds for it, and `move()` holds at most 64,
   so moving through many rooms no longer accumulates listeners.
+- A cluster worker that exits before it can be asked for its metrics keeps
+  its last counter and histogram totals in the scrape. Its counters used to
+  drop for one scrape, which Prometheus reads as a reset. A worker that
+  answers and then exits during a scrape is no longer counted in
+  `metrics_snapshot_workers_reporting`.
 
 ## [0.0.2-next.0] - 2026-12-12
 
