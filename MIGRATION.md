@@ -241,8 +241,9 @@ Use `handler: enabled ? hooks : {}` to avoid the handler warning.
 Passing `false`, `0`, `''` or an array warns. A `null` handler is invalid.
 You can still disable an individual hook with `false` or `null`.
 Omit `host` to use the default address. An empty host string is invalid.
-`createTestServer` rejects a string or `null` `port`. Convert a port from the
-environment with `Number(process.env.TEST_PORT)`, or omit `port`.
+`createTestServer` refuses a `port` that is a non-empty string or `null`.
+Convert a port from the environment with `Number(process.env.TEST_PORT)`, or
+omit `port`.
 
 If you enable or tighten wire subscription authorization after clients
 connect, the adapter rechecks their existing subscriptions. Grant any
