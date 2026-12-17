@@ -410,6 +410,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   socket and reconnects. A late liveness check sends one more probe and
   the silence check waits one more interval, where both used to postpone
   the decision for as long as the tab stayed in the background.
+- With more than 1,000 buckets, the rate limiter now sweeps expired buckets at
+  most once per `interval` (between 1 s and 60 s) instead of on every
+  `consume()`, which walked the whole map each time. At `maxBuckets` it
+  sweeps at most once per second before evicting a live bucket.
 
 ## [0.0.2-next.0] - 2026-12-12
 
