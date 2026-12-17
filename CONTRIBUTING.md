@@ -1,9 +1,8 @@
 # Running the tests
 
 Use npm 11.8.0 with a current patch of Node 22, 24 or 26. The oldest Node
-version tested in CI is 22.23.4. Some Node 22 builds bundle npm 10, which
-can fail when resolving the adapter's local self-dependency without a
-lockfile. To match CI, run `npm install -g npm@11.8.0`.
+version tested in CI is 22.23.4. Some Node 22 builds bundle npm 10; to
+match CI, run `npm install -g npm@11.8.0`.
 
 Clone the `dev` branch of the lead adapter alongside this repository with
 full history. Parity tests read commits named in `test/vendored-lead.json`
