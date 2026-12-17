@@ -1055,26 +1055,7 @@
 		]
 	},
 	{
-		"file": "src/runtime/utils/subscription-topics.js",
-		"adaptations": [
-			{
-				"lead": "const SUBSCRIBE = Object.freeze({ value: guardedSubscribe, writable: true, configurable: true, enumerable: false });",
-				"ours": "// A handler may save the guarded method and call it without its socket.\nfunction installGuard(ws, name, method) {\n\tObject.defineProperty(ws, name, {\n\t\tvalue: method.bind(ws), writable: true, configurable: true, enumerable: false\n\t});\n}"
-			},
-			{
-				"lead": "Object.defineProperty(ws, 'subscribe', SUBSCRIBE);",
-				"ours": "installGuard(ws, 'subscribe', guardedSubscribe);",
-				"all": true
-			},
-			{
-				"lead": "const PUBLISH = Object.freeze({ value: guardedPublish, writable: true, configurable: true, enumerable: false });\n\n",
-				"ours": ""
-			},
-			{
-				"lead": "Object.defineProperty(ws, 'publish', PUBLISH);",
-				"ours": "installGuard(ws, 'publish', guardedPublish);"
-			}
-		]
+		"file": "src/runtime/utils/subscription-topics.js"
 	},
 	{
 		"file": "src/runtime/utils/tls-policy.js"

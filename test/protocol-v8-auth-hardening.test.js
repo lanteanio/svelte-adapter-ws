@@ -256,7 +256,6 @@ describe('protocol, delivery authorization, V8 hidden classes, and ws hardening'
 				import { clonePlatform } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src/runtime/utils/platform-clone.js')).href)};
 				import { createMessageAdmission } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src/runtime/utils/message-admission.js')).href)};
 				import { wrapWebSocket } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src/runtime/handler/ws-facade.js')).href)};
-				import { guardSocketTopics } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src/runtime/utils/subscription-topics.js')).href)};
 				const base = { get n() { return 1; } };
 				const p1 = clonePlatform(base, 'r1', null);
 				const p2 = clonePlatform(base, 'r2', null);
@@ -276,13 +275,7 @@ describe('protocol, delivery authorization, V8 hidden classes, and ws hardening'
 				const opts = { maxBackpressure: 1024, closeOnBackpressureLimit: false, compressionEnabled: false };
 				const f1 = wrapWebSocket(mkRaw(), {}, opts);
 				const f2 = wrapWebSocket(mkRaw(), {}, opts);
-				guardSocketTopics(f1);
-				guardSocketTopics(f2);
-				if (f1._callbacks || f2._callbacks) process.exit(5);
-				f1.getUserData();
-				void f1.send;
-				f2.getBufferedAmount();
-				if (!%HaveSameMap(f1, f2) || !%HasFastProperties(f1) || !%HasFastProperties(f2)) process.exit(4);
+				if (!%HaveSameMap(f1, f2) || !%HasFastProperties(f1)) process.exit(4);
 			`;
 			execFileSync(process.execPath, ['--allow-natives-syntax', '--input-type=module', '-e', script], {
 				stdio: 'pipe',

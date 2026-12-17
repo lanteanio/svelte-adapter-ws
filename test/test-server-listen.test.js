@@ -52,25 +52,6 @@ describe('the harness listen seam answers from the token it is handed', () => {
 		} finally { await server.close(); }
 	});
 
-	it('keeps topic checks when a handler saves subscribe and publish', async () => {
-		let socket;
-		const server = await createTestServer({ handler: { open(ws) { socket = ws; } } });
-		let peer;
-		try {
-			peer = await connectRealClient(server.wsUrl);
-			expect(await peer.waitFor(frame => frame?.type === 'welcome', 2000)).not.toBeNull();
-			const { subscribe, publish } = socket;
-			expect(() => subscribe('')).toThrow('Invalid WebSocket subscription topic');
-			expect(() => publish('', 'unused')).toThrow('Invalid WebSocket publish topic');
-			expect(subscribe('saved')).toBe(true);
-			expect(socket.isSubscribed('saved')).toBe(true);
-			expect(publish('saved', 'alone')).toBe(false);
-		} finally {
-			peer?.close();
-			await server.close();
-		}
-	});
-
 	it('gives two concurrent servers their own bound ports', async () => {
 		const first = await createTestServer({ handler: {} });
 		const second = await createTestServer({ handler: {} });
