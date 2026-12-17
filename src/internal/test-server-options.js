@@ -57,9 +57,7 @@ export function readTestServerOptions(input) {
 	const warnings = [];
 	if (!Number.isInteger(port) || port < 0 || port > 65535) {
 		const problem = 'createTestServer port must be an integer from 0 to 65535, got ' + describeValue(port, { min: 0, max: 65535 });
-		// The Node harness also accepts decimal ports from the environment and null for port 0.
-		const decimal = typeof port === 'string' && /^\s*\d+\s*$/.test(port) && Number(port) <= 65535;
-		if (typeof port !== 'number' && port !== '' && port !== null && !decimal) throw new RangeError(problem);
+		if (typeof port !== 'number' && port !== '') throw new RangeError(problem);
 		// The native listener converts numeric ports to an unsigned short.
 		port = Number(port) & 0xffff;
 		warnings.push(problem + '. Listening on ' + (port || 'an available port'));

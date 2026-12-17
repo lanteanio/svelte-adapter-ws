@@ -15,9 +15,9 @@ Omit `handler` or pass `{}` when you have no hooks. In JavaScript,
 `0`, `''` or an array also warns. Passing `null` rejects startup.
 
 Use an integer `port` from 0 to 65535. The default `0` lets the system choose
-a free port. The server warns when it wraps other numbers into that range,
-accepts a decimal string in range from an environment variable or treats
-`null` or `''` as `0`. Other strings reject startup.
+a free port. Other numbers are wrapped into that range with a warning. A
+non-empty string or `null` rejects startup, so convert a port read from the
+environment first, for example `Number(process.env.TEST_PORT)`.
 
 A bind failure names the requested endpoint and preserves the Node error in
 `error.cause`. For an occupied port, check `error.cause.code === 'EADDRINUSE'`.

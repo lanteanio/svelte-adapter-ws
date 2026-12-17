@@ -27,8 +27,8 @@ describe('the harness listen seam answers from the token it is handed', () => {
 		}
 	});
 
-	it.each([0, '0', null])('serves loopback clients with port %j', async port => {
-		const server = await createTestServer({ host: '127.0.0.1', port });
+	it('binds an explicit loopback address and serves its clients', async () => {
+		const server = await createTestServer({ host: '127.0.0.1' });
 		let peer;
 		try {
 			expect(server.url).toBe(`http://127.0.0.1:${server.port}`);
@@ -41,11 +41,11 @@ describe('the harness listen seam answers from the token it is handed', () => {
 		}
 	});
 
-	it('uses the requested decimal port even when occupied', async () => {
+	it('keeps EADDRINUSE and the requested port as the cause of an occupied bind', async () => {
 		const host = '127.0.0.1';
 		const server = await createTestServer({ host });
 		try {
-			const start = createTestServer({ host, port: ' 0' + server.port + ' ' });
+			const start = createTestServer({ host, port: server.port });
 			await expect(start.then(bound => bound.close())).rejects.toMatchObject({
 				cause: { code: 'EADDRINUSE', port: server.port }
 			});

@@ -76,6 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `createTestServer` requires a numeric `port`. 0.0.1 passed a decimal
+  string such as `process.env.TEST_PORT` or `null` to the listener; both
+  now reject startup. Pass `Number(process.env.TEST_PORT)`, or omit `port`
+  to let the system choose a free port.
 - Connections that negotiate flow control retain a smaller lease record.
   Built-in capability names are reused across sockets while each socket
   keeps its own capability set.
@@ -351,9 +355,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `createTestServer` warns about unknown options and misspelled hook names
   and suggests the closest match. It also reports bad hooks, out-of-range
   numeric ports and unused production settings without preventing a test
-  server from starting. A hook set to `null` or `false` is off. Decimal port
-  strings in range, `null` and `''` still work with a warning. Bind errors
-  include the requested address and port and keep the Node error as `cause`.
+  server from starting. A hook set to `null` or `false` is off. `port` must
+  be a number. Bind errors include the requested address and port and keep
+  the Node error as `cause`.
   A conditional `handler: enabled && hooks` still starts with a warning
   when disabled. A `null` handler is invalid.
 

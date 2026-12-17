@@ -111,13 +111,7 @@
 		]
 	},
 	{
-		"file": "src/internal/test-server-options.js",
-		"adaptations": [
-			{
-				"lead": "if (typeof port !== 'number' && port !== '') throw new RangeError(problem);",
-				"ours": "// The Node harness also accepts decimal ports from the environment and null for port 0.\n\t\tconst decimal = typeof port === 'string' && /^\\s*\\d+\\s*$/.test(port) && Number(port) <= 65535;\n\t\tif (typeof port !== 'number' && port !== '' && port !== null && !decimal) throw new RangeError(problem);"
-			}
-		]
+		"file": "src/internal/test-server-options.js"
 	},
 	{
 		"file": "src/observability.d.ts"
@@ -1179,14 +1173,6 @@
 			{
 				"lead": "cause: expect.objectContaining({ code: 'LISTEN_FAILED', message: expect.stringContaining('listen socket') })",
 				"ours": "cause: expect.objectContaining({ code: 'EADDRINUSE', address: host, port })"
-			},
-			{
-				"lead": "['abc', '8080', null]",
-				"ours": "['abc', '-1', '70000', '8080.5', '1e2', '0x10', ' ']"
-			},
-			{
-				"lead": "['', -1, 70000, 45872.5, NaN, Infinity]",
-				"ours": "['', null, '0', '8080', ' 65535 ', -1, 70000, 45872.5, NaN, Infinity]"
 			}
 		]
 	},
