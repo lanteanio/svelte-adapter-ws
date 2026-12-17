@@ -128,13 +128,15 @@ it.each([['gzip', gunzipSync], ['br', brotliDecompressSync]])('shares a pending 
 	expect(decode(sent[0]).equals(body)).toBe(true);
 });
 
-it('keeps the 64 KiB boundary synchronous', async () => {
+it.each(codings)('keeps the 64 KiB boundary synchronous for %s', async (coding, decode) => {
 	const body = Buffer.alloc(65536, 97);
 	const response = new Response(body, { headers: { 'content-type': 'text/plain' } });
 	let sent;
 	const res = { writeHead() {}, setHeader() {}, end(bytes) { sent = bytes; } };
-	const done = writeResponse(res, response, { aborted: false }, 'gzip', false, { response, body });
-	expect(gunzipSync(sent).equals(body)).toBe(true);
+	const shared = { response, body };
+	const done = writeResponse(res, response, { aborted: false }, coding, false, shared);
+	expect(shared[coding]).toBe(sent);
+	expect(decode(sent).equals(body)).toBe(true);
 	await done;
 });
 
