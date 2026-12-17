@@ -536,17 +536,7 @@
 		]
 	},
 	{
-		"file": "src/plugins/groups/server.js",
-		"adaptations": [
-			{
-				"lead": "\t\t\tconst targets = [];\n\t\t\tfor (const [ws, entry] of members) {\n\t\t\t\tif (entry.role === role) targets.push(ws);\n\t\t\t}\n",
-				"ours": ""
-			},
-			{
-				"lead": "\t\t\t// Filtered by role: validate frame names & payload serialization once up",
-				"ours": "\t\t\tconst targets = [];\n\t\t\tfor (const [ws, entry] of members) {\n\t\t\t\tif (entry.role === role) targets.push(ws);\n\t\t\t}\n\t\t\tif (targets.length === 0) return;\n\n\t\t\t// Filtered by role: validate frame names & payload serialization once up"
-			}
-		]
+		"file": "src/plugins/groups/server.js"
 	},
 	{
 		"file": "src/plugins/lock/server.d.ts"
