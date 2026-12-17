@@ -206,6 +206,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resource per message.
 - With `WS_DEBUG=1`, the subscription diagnostics carry a `topicRef`
   reference in place of the topic name, like the publish debug lines.
+- Empty values for `PROXY_PROTOCOL`, `WS_DEBUG`, `SSL_WATCH`,
+  `RESTART_ON_STATE_DIVERGENCE` and `RECONNECT_DISPERSAL_MS` keep their
+  defaults. Flag words that match the default and decimal delays such as
+  `12ms` still work. Other words and invalid delays stop startup. See the
+  [upgrade guide](./MIGRATION.md#check-environment-values) before restarting.
 
 ### Fixed
 
@@ -804,12 +809,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Publishing across topics reuses JSON prefixes by event and topic. The
   cache holds up to 4096 pairs. At capacity, new pairs stay uncached until
   the next 60-second maintenance sweep frees half the entries.
-
-- Empty values for `PROXY_PROTOCOL`, `WS_DEBUG`, `SSL_WATCH`,
-  `RESTART_ON_STATE_DIVERGENCE` and `RECONNECT_DISPERSAL_MS` keep their
-  defaults. Flag words that match the default and decimal delays such as
-  `12ms` still work. Other words and invalid delays stop startup. See the
-  [upgrade guide](./MIGRATION.md#check-environment-values) before restarting.
 
 - Uncompressed topic broadcasts prepare one complete WebSocket frame for
   subscribers receiving identical bytes. On idle TCP sockets, small shared
