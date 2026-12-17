@@ -222,6 +222,20 @@ Use `err.code === 'WEBHOOK_CIRCUIT_OPEN'` to handle an open circuit across
 package versions. Separate copies of the breaker that share the error brand
 also recognize each other's errors with `instanceof WebhookCircuitOpenError`.
 
+## Webhook URL checks
+
+`deliverWebhook` checks the URL as written, so userinfo that URL parsing
+would drop (`https://@host/`, `https://a.com\@host/`) is refused, on the
+first request and on every redirect `Location`. On a NAT64 network, pass the
+prefix your translator uses as `nat64Prefix` in the delivery config, for
+example `nat64Prefix: '64:ff9b::/96'`. It applies to the URL, to every
+resolved address and to every redirect. An IPv6 literal inside that prefix is
+checked as the IPv4 address it embeds. Declare the exact prefix: a prefix of
+the wrong length decodes the wrong bits and can let a private address
+through. The response is closed as soon as its status line arrives, so a
+receiver that sends its body slowly holds no socket after the delivery has
+settled.
+
 ## Binary state and spatial cells
 
 Use the same adapter version on the server and client, and deploy all workers

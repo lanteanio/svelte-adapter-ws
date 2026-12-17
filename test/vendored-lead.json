@@ -613,6 +613,7 @@
 		"src/plugins/smooth/interpolate.js": "a13ec6ee",
 		"src/runtime/utils/upgrade-admission.js": "545501d0",
 		"test/client-lifecycle-cluster-metrics.test.js": "77ce3a01",
+		"test/webhooks-redirect-gate.test.js": "8781b4e4",
 		"test/wire-smooth-v8-hardening.test.js": "a13ec6ee",
 		"test/crdt-dos-bounds.test.js": "e9ab518b",
 		"test/smooth-cell-events-lifecycle-packaging.test.js": "e9ab518b",

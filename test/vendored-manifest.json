@@ -7507,5 +7507,8 @@
 	},
 	{
 		"file": "test/builtin-metrics-registry.test.js"
+	},
+	{
+		"file": "test/webhooks-redirect-gate.test.js"
 	}
 ]

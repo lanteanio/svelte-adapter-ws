@@ -36,6 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and URLs with embedded credentials. Use `createPinnedLookup` for checked DNS
   results and `validateRedirectHop` before following redirects. See
   [outbound requests](docs/safe-url.md).
+- `deliverWebhook` closes the response as soon as its status line arrives.
+  It used to drain the unused body in the background after the delivery had
+  settled, so a receiver that trickled its body kept sockets open beyond any
+  concurrency limit of the caller.
+- `deliverWebhook` accepts `nat64Prefix` and applies it to the URL, every
+  resolved address and every redirect hop. Raw empty or backslash userinfo in
+  the URL or in a redirect `Location` is refused before URL parsing drops it.
 
 ### Added
 
