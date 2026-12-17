@@ -402,6 +402,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installs resolve the types of `svelte-adapter-ws/vite`. Without the Vite
   plugin the build loads `esbuild` and `vite` from the application and uses
   `process.env` when `vite` is not installed.
+- `maxReconnectAttempts: 0` now also holds when a page returns from the
+  back/forward cache or the browser reports it is online or visible again:
+  the connection fails with `EXHAUSTED` instead of opening a second socket
+  on the same URL. These events no longer reset a finite retry count either.
 
 ## [0.0.2-next.0] - 2026-12-12
 
