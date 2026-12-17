@@ -99,8 +99,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WebSocket compression skips text below 256 UTF-8 bytes and binary messages
   below 512 bytes. Consecutive plain writes can share a socket flush even
   when the connection negotiated compression.
-- Concurrent requests that share a public render also share its compressed
-  copy, so a traffic spike compresses each page once per encoding.
 - The shared diagnostic reader changes attribution for some bare prefixes
   and no longer parses the old `[adapter-ws/...]` forms. See
   [archived logs](MIGRATION.md#preserve-the-source-of-archived-logs).
