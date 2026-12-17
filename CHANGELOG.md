@@ -193,6 +193,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `publishWire` can return `false` on an empty topic. Return a `Uint8Array`
   or `null` from wire encoders. Omit a game message's `id` or use a string or
   finite number in place of `null`.
+- WebSocket fan-out compresses a shared message once per window size instead
+  of once per subscriber, and TLS connections batch their frames like plain
+  ones. Compression keeps the caller's async context without creating a
+  resource per message.
 
 ### Fixed
 
