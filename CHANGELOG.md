@@ -385,6 +385,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Smooth channels rebuild their roster after reconnecting in a hidden tab.
   Refocusing a tab that kept its synchronized socket preserves live entities.
 - Wire publishes honor sender exclusions during the replay-to-live handoff.
+- A Smooth channel on a `cells: true` topic now delivers discrete events
+  published on its cell topics to `onEvent`. The new `cellEvents` property
+  is `true`, so a wrapper that delivered them itself can stop doing so.
 
 ## [0.0.2-next.0] - 2026-12-12
 
