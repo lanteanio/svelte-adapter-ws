@@ -76,6 +76,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Each worker keeps at most 64 MiB of static file contents in memory. Files
+  over 4 MiB and overflow assets stream from the indexed build directory.
+- SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
+  use the worker pool. Concurrent readers of a public render share one
+  compression job per encoding. Compressed responses preserve an existing
+  `Vary: *` or `Accept-Encoding` token without adding duplicates.
 - `createTestServer` requires a numeric `port`. 0.0.1 passed a decimal
   string such as `process.env.TEST_PORT` or `null` to the listener; both
   now reject startup. Pass `Number(process.env.TEST_PORT)`, or omit `port`
@@ -2056,9 +2062,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocating containers and reject overflowing integers. Game and smooth
   messages that exceed the compact encoding budget keep their JSON fallback.
 
-- Each worker keeps at most 64 MiB of static file contents in memory. Files
-  over 4 MiB and overflow assets stream from the indexed build directory.
-
 - Static files and their `.br` and `.gz` companions stay inside the client
   or prerendered output directory. Either root can itself be a link. Inside
   it, the index skips broken links, links to excluded dot paths and links
@@ -2066,10 +2069,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   path, so a directory alias such as `latest -> v3` serves only under `v3`.
   Update URLs that used an alias. To publish content outside the root, copy
   it into the build or serve it through a route.
-- SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
-  use the worker pool. Concurrent readers of a public render share one
-  compression job per encoding. Compressed responses preserve an existing
-  `Vary: *` or `Accept-Encoding` token without adding duplicates.
+- SSR compresses an eligible single-chunk dynamic body only up to 1 MiB, so
+  the synchronous gzip or brotli work for one response stays bounded; a
+  larger body goes out uncompressed.
 
 - Under `vite dev`, while `ORIGIN` is unset and `allowedOrigins` is
   `'same-origin'`, WebSocket upgrades on the adapter's path and POSTs to the
