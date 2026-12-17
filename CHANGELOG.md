@@ -391,6 +391,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client that held a flow-control lease no longer stops sending
   subscribes after it reconnects to a server without one. The lease, its
   queue and the degraded signal reset with every new socket.
+- A throttled topic keeps its cadence after a trailing publish throws, and
+  `flush()` sends the remaining topics before it rethrows the first error.
+  Cancelling a topic from inside its own publish leaves no cooldown timer.
+- After `lock.clear()`, a holder that started before the clear no longer
+  releases the key held by a later caller, so callers that arrive afterwards
+  still wait their turn. A waiter that times out leaves the queue at once and
+  frees its place under `maxWaitersPerKey`.
 
 ## [0.0.2-next.0] - 2026-12-12
 
