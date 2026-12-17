@@ -82,9 +82,9 @@ process becomes ready before continuing.
 Use HTTP/1.1 GET or HEAD. The default liveness route `/healthz` returns
 200 with `OK` even during a drain. The readiness route `/readyz` returns
 200 with `ready` once the server accepts traffic and 503 with the current
-state otherwise. Both routes send `Cache-Control: no-store`. HEAD carries
-the same length as GET and no body. Use readiness to decide when to route
-traffic and liveness to decide whether to restart the process.
+state otherwise. HEAD carries the same length as GET and no body. Use
+readiness to decide when to route traffic and liveness to decide whether to
+restart the process.
 
 ## Graceful shutdown
 

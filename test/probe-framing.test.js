@@ -10,7 +10,7 @@ describe.each(['ready', 'draining'])('fixed probe framing while %s', lifecycle =
  });
  afterAll(async () => { await runtime?.close(); payload?.cleanup(); });
  const routes = ['/healthz', '/readyz', '/healthz?check=1', '/readyz?check=1'];
- it.each(routes.flatMap(route => [['GET', route], ['HEAD', route]]))('%s %s keeps its length and prevents caching', async (method, route) => {
+ it.each(routes.flatMap(route => [['GET', route], ['HEAD', route]]))('%s %s retains its fixed body length', async (method, route) => {
   const live = route.startsWith('/healthz');
   const body = live ? 'OK' : lifecycle;
   const status = live || lifecycle === 'ready' ? 200 : 503;
@@ -24,8 +24,7 @@ describe.each(['ready', 'draining'])('fixed probe framing while %s', lifecycle =
   const head = raw.slice(0, boundary);
   expect(head).toMatch(new RegExp('^HTTP/1.1 ' + status + ' '));
   expect(head).toMatch(new RegExp('\\r\\ncontent-length: ' + body.length + '(?:\\r\\n|$)', 'i'));
-  expect(head).not.toMatch(/\r\n(?:transfer-encoding|content-type):/i);
-  expect(head.match(/^cache-control: .+$/gim)?.map(h => h.toLowerCase())).toEqual(['cache-control: no-store']);
+  expect(head).not.toMatch(/\r\n(?:transfer-encoding|content-type|cache-control):/i);
   const payload = method === 'GET' ? body : '';
   const rest = raw.slice(boundary + 4);
   if (lifecycle === 'draining') {

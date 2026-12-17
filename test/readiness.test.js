@@ -19,12 +19,10 @@ describe('liveness / readiness probes', () => {
 
 		const ready = await fetch(`${server.url}/readyz`);
 		expect(ready.status).toBe(200);
-		expect(ready.headers.get('cache-control')).toBe('no-store');
 		expect(await ready.text()).toBe('ready');
 
 		const live = await fetch(`${server.url}/healthz`);
 		expect(live.status).toBe(200);
-		expect(live.headers.get('cache-control')).toBe('no-store');
 		expect(await live.text()).toBe('OK');
 	});
 
@@ -37,20 +35,17 @@ describe('liveness / readiness probes', () => {
 
 		const ready = await fetch(`${server.url}/readyz`, { method: 'HEAD' });
 		expect(ready.status).toBe(200);
-		expect(ready.headers.get('cache-control')).toBe('no-store');
 		expect(ready.headers.get('content-length')).toBe('5');
 		expect(await ready.text()).toBe('');
 
 		const live = await fetch(`${server.url}/healthz`, { method: 'HEAD' });
 		expect(live.status).toBe(200);
-		expect(live.headers.get('cache-control')).toBe('no-store');
 		expect(live.headers.get('content-length')).toBe('2');
 		expect(await live.text()).toBe('');
 
 		server.platform.__setDraining(true);
 		const draining = await fetch(`${server.url}/readyz`, { method: 'HEAD' });
 		expect(draining.status).toBe(503);
-		expect(draining.headers.get('cache-control')).toBe('no-store');
 		expect(draining.headers.get('content-length')).toBe(String('draining'.length));
 		expect(await draining.text()).toBe('');
 		expect((await fetch(`${server.url}/healthz`, { method: 'HEAD' })).status).toBe(200);
@@ -65,14 +60,12 @@ describe('liveness / readiness probes', () => {
 
 		const ready = await fetch(`${server.url}/readyz`);
 		expect(ready.status).toBe(503);
-		expect(ready.headers.get('cache-control')).toBe('no-store');
 		expect(await ready.text()).toBe('draining');
 
 		// Liveness MUST stay 200 during the drain - else a liveness probe would
 		// restart the pod mid-shutdown.
 		const live = await fetch(`${server.url}/healthz`);
 		expect(live.status).toBe(200);
-		expect(live.headers.get('cache-control')).toBe('no-store');
 
 		server.platform.__setDraining(false); // recovers (not a real lifecycle, just the seam)
 		expect((await fetch(`${server.url}/readyz`)).status).toBe(200);

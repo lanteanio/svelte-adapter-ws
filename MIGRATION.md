@@ -365,9 +365,9 @@ For example, use `http-check send meth GET uri /healthz ver HTTP/1.1 hdr Host ex
 with your own hostname and health path.
 
 Check the status of `/healthz` and `/readyz` without requiring
-`Content-Type: text/plain`. Both probes omit that header and send
-`Cache-Control: no-store`. HEAD returns the GET status and content length
-with no body. Use GET if your monitor inspects the response text.
+`Content-Type: text/plain`. Both probes omit that header. HEAD returns the
+GET status and content length with no body. Use GET if your monitor
+inspects the response text.
 
 Static text files can now include a UTF-8 charset, for example
 `text/plain; charset=utf-8`. If you only need to check the media type,
