@@ -35,6 +35,18 @@ beforeAll(async () => {
 						});
 						return response;
 					}
+					if (route === '/after-body') {
+						const render = globalThis.__afterBody = (globalThis.__afterBody ?? 0) + 1;
+						await new Promise(resolve => setTimeout(resolve, 100));
+						const response = new Response(new ReadableStream({
+							pull(controller) {
+								controller.enqueue(new TextEncoder().encode('C'.repeat(300 * 1024)));
+								controller.close();
+								setTimeout(() => response.headers.append('set-cookie', 'late=' + render), 0);
+							}
+						}, { highWaterMark: 0 }), { headers: { 'content-type': 'text/plain', 'cache-control': 'public', 'x-render': String(render) } });
+						return response;
+					}
 					const headers = { 'content-type': route === '/mixed' ? 'Text/HTML ; charset=utf-8' : 'text/html' };
 					const vary = new URL(request.url).searchParams.get('vary');
 					if (vary !== null) headers.vary = vary;
@@ -177,4 +189,15 @@ it('propagates a real disconnect through native Request copies', async () => {
 	try { await expect.poll(() => app.signals?.map(signal => signal.aborted)).toEqual([false, false]); }
 	finally { client.destroy(); }
 	await expect.poll(() => app.signals.map(signal => signal.aborted)).toEqual([true, true]);
+});
+
+it('hands waiters the headers a public render had when its body ended', async () => {
+	await read('/after-body');
+	await new Promise(resolve => setTimeout(resolve, 20));
+	const results = await Promise.all([0, 1, 2, 3].map(() => read('/after-body')));
+	expect(new Set(results.map(result => result.headers['x-render'])).size).toBe(1);
+	for (const result of results) {
+		expect(result.headers['set-cookie']).toBeUndefined();
+		expect(gunzipSync(result.body).toString()).toBe('C'.repeat(300 * 1024));
+	}
 });

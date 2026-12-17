@@ -1,5 +1,6 @@
 import { get } from 'node:http';
-import { writeFileSync } from 'node:fs';
+import fs, { writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as zlib from 'node:zlib';
@@ -104,4 +105,29 @@ it('ends an empty file and refuses changed bytes under an old validator', async 
 	writeFileSync(join(files, 'change.txt'), 'replacement');
 	expect((await read('/disk/change.txt')).status).toBe(500);
 	expect((await read('/disk/page.txt')).body.equals(plain)).toBe(true);
+});
+
+it('closes the file when the client leaves during a disk transfer', async () => {
+	const open = new Set();
+	const { openSync, closeSync, close } = fs;
+	fs.openSync = (file, ...rest) => {
+		const fd = openSync(file, ...rest);
+		if (String(file).startsWith(payload.dir)) open.add(fd);
+		return fd;
+	};
+	fs.closeSync = fd => { open.delete(fd); return closeSync(fd); };
+	fs.close = (fd, ...rest) => { open.delete(fd); return close(fd, ...rest); };
+	try {
+		let held = 0;
+		await new Promise(resolve => {
+			const socket = connect(runtime.port, '127.0.0.1', () => socket.write('GET /large.bin HTTP/1.1\r\nHost: localhost\r\n\r\n'));
+			socket.once('data', () => { held = open.size; socket.destroy(); });
+			socket.on('error', () => {});
+			socket.on('close', resolve);
+		});
+		expect(held).toBe(1);
+		await expect.poll(() => open.size).toBe(0);
+	} finally {
+		Object.assign(fs, { openSync, closeSync, close });
+	}
 });
