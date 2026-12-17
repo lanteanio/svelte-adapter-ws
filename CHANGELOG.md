@@ -398,6 +398,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   releases the key held by a later caller, so callers that arrive afterwards
   still wait their turn. A waiter that times out leaves the queue at once and
   frees its place under `maxWaitersPerKey`.
+- `vite` is an optional peer dependency, so strict pnpm and Yarn Plug'n'Play
+  installs resolve the types of `svelte-adapter-ws/vite`. Without the Vite
+  plugin the build loads `esbuild` and `vite` from the application and uses
+  `process.env` when `vite` is not installed.
 
 ## [0.0.2-next.0] - 2026-12-12
 
