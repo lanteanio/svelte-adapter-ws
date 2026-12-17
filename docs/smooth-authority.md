@@ -1,6 +1,6 @@
 # Smooth authority delivery
 
-**Decision:** Use the authority drain result to deliver committed updates,
+Use the authority drain result to deliver committed updates,
 acknowledgements and one-shot events. Each tick belongs to the application;
 [command pacing](./plugins.md#smooth-command-pacing) describes the per-entity
 command budget.

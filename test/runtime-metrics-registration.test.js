@@ -361,7 +361,7 @@ describe('createTestServer platform.setMetrics(registry)', () => {
 		const preRefused2 = app.connect({ headers: {} });
 		expect(preRefused2.state).toBe('rejected');
 
-		// Retrying with a healthy registry succeeds and replays BOTH pre-attach refusals.
+		// Retrying with a healthy registry succeeds and replays both pre-attach refusals.
 		const healthy = makeLabelRegistry();
 		server.platform.setMetrics(healthy);
 		expect(server.platform.metrics).toBe(healthy);
@@ -495,7 +495,7 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 
 			// 7. Deferred overflow (503 deferred_overflow): firstInTick enters admit()
 			//    and consumes perTickBudget=1 in this tick (wss declines !readable and
-			//    releases its permits immediately); overflow arrives in the SAME tick
+			//    releases its permits immediately); overflow arrives in the same tick
 			//    while maxDeferred=0 and hits deferred_overflow.
 			const firstInTick = makeDirectUpgrade({ origin: 'http://allowed.test', ip: '198.51.100.6' });
 			await handlerMod.realtime.handleUpgrade(firstInTick.req, firstInTick.socket, Buffer.alloc(0));
@@ -506,7 +506,7 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 			expect(sharedRegistry.get('upgrade_deferred_rejected_total')).toBe(1);
 
 			// 8. Query the app's own SvelteKit route importing runtime-metrics-store.js:
-			//    - Module-level boot side effect ran EXACTLY ONCE.
+			//    - Module-level boot side effect ran exactly once.
 			//    - platform.metrics === app-graph runtimeMetrics (single shared instance).
 			//    - All 403/429/503 refusal reasons + app probe + metricsSnapshot() agree.
 			const finalRes = await kitServer.respond(
@@ -557,7 +557,7 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 		expect(platform.metrics).toBeNull();
 		expect(metricsUtil.readMetricMirror()).toEqual([]);
 
-		// Healthy registry attaches ONLY HTTP RED + assertion families (no WS series).
+		// Healthy registry attaches only HTTP RED + assertion families (no WS series).
 		const registeredNames = [];
 		const baseReg = makeLabelRegistry();
 		const httpRegistry = {

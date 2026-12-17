@@ -96,7 +96,7 @@ evicted and its high-water number carried forward, so a re-published topic
 always resumes above what any forgotten topic reached - a counter may skip
 numbers, it never repeats one. `0` disables the bound.
 
-`websocket.upgradeAdmission` gates NEW handshakes; an open connection is never
+`websocket.upgradeAdmission` gates new handshakes; an open connection is never
 touched. `maxConcurrent` caps upgrades in flight, `maxConnections` caps
 reserved-plus-live sockets with a permit held until close, `perTickBudget`
 paces how many handshakes complete per event-loop tick behind a finite
@@ -124,13 +124,13 @@ the adapter is configured.
 Protocol control frames - `welcome`, subscribe acks and denials, `lease-ok`,
 the flow-control window grants, protocol errors - are charged against no
 egress budget: those budgets meter application-data fan-out, and charging
-control frames to them would let an exhausted tenant budget refuse the very
-grant frames that pace a client down. They carry their own ceiling instead,
+control frames to them would let an exhausted tenant budget refuse the
+grant frames that slow a client down. They carry their own ceiling instead,
 because the channel amplifies: a client names a topic in a few bytes and is
 answered with a whole frame. The worst legal shape, an 8 KB
 `subscribe-batch` that fills the 256-topic cap and pads the rest with empty
 entries, each answered with its own denial, comes back as roughly 175 KB
-across 2,466 frames, twenty-one times what it cost to ask, and an amplifier
+across 2,466 frames, about 21 times the request size, and an amplifier
 reaches the ceiling from about 20 KB/s of sustained inbound. Each connection
 may be sent 4 MiB of control frames per 10-second window, after which it is
 closed with `4429`, the throttle code the bundled client already reconnects
@@ -142,7 +142,7 @@ Application `send` and `publish` traffic is never charged here. See
 
 `websocket.protection` (default `'normal'`) is the graduated protection
 posture over the 1 Hz pressure signal, and it governs only the admission of
-NEW upgrades - an open connection is never touched at any level. `'auto'`
+new upgrades - an open connection is never touched at any level. `'auto'`
 escalates fast and relaxes slow: `normal -> elevated` after sustained
 `pressure.active`, `elevated -> siege` once over-capacity upgrade rejects run
 at twice the gate's admit rate, and each step down needs a longer quiet dwell.
@@ -270,8 +270,8 @@ those readings on the caller's behalf. So while the route is mounted, an app
 route inside the prefix is unreachable by the encoded spellings as well as the
 resolved ones. That is worth knowing if the reservation is part of a security
 boundary: a fronting proxy's ACL written against the literal `/__realtime` sees
-none of these spellings, so the guarantee rests on the adapter refusing them
-rather than on the proxy. Without an `admin` export there is no mount and no
+none of these spellings, so the adapter refuses them and the proxy does
+not. Without an `admin` export there is no mount and no
 reservation, and the prefix is an ordinary path your own routes can serve. One
 spelling stays inside the prefix on every reading and is passed through: an
 encoded separator, as in `/__realtime/..%2freflect`, reaches your `admin()`
@@ -391,7 +391,7 @@ keeps using `ORIGIN`.
 | `ADDRESS_HEADER` / `XFF_DEPTH` | - / `1` | Client IP resolution behind proxies. |
 | `TRUSTED_PROXIES` | - | CIDR allowlist for the socket peer, PROXY v2 source, and intermediate X-Forwarded-For hops. A nonempty list naming no proxies stops startup. CIDR prefixes require decimal digits. |
 | `BODY_SIZE_LIMIT` | `512K` | Request body cap (413 above it). Adapter [`bodyLimits` rules](#request-body-limits) can lower the cap by path and method. |
-| `SHUTDOWN_TIMEOUT` | `30` | Seconds for the WHOLE teardown sequence - app shutdown hooks, the WebSocket drain, then the HTTP in-flight drain share this one budget; `0` removes it (live WebSockets still drain within 30s - a socket never ends on its own), so a hook that never settles holds the process until a second stop signal or the supervisor forces it to exit. A request still open when it runs out has its `request.signal` aborted before it is dropped. |
+| `SHUTDOWN_TIMEOUT` | `30` | Seconds for the whole teardown sequence - app shutdown hooks, the WebSocket drain, then the HTTP in-flight drain share this one budget; `0` removes it (live WebSockets still drain within 30s - a socket never ends on its own), so a hook that never settles holds the process until a second stop signal or the supervisor forces it to exit. A request still open when it runs out has its `request.signal` aborted before it is dropped. |
 | `SHUTDOWN_DELAY_MS` | `0` | Readiness-flip lead time for balancers that poll. |
 | `RECONNECT_DISPERSAL_MS` | `5000` | Reconnect-advisory window at drain; `0` disables the advisory. |
 | `PROXY_PROTOCOL` | off | `1` accepts a single PROXY v2 preamble at connection start. Unlisted peers keep their socket address. When disabled, send ordinary HTTP without a preamble. |
@@ -400,7 +400,7 @@ keeps using `ORIGIN`.
 | `SSL_SNI_HOSTS` | - | Flat comma-separated SNI host override for the certificate's hot-reload; defaults to SAN DNS names, then subject CN. |
 | `SSL_WATCH` / `SSL_RELOAD_DEBOUNCE_MS` | `1` / `500` | Certificate hot-reload watch. |
 | `CLUSTER_WORKERS` | - | In-process cluster: worker-thread count or `auto` (Linux, see [deployment](./deployment.md)). |
-| `CLUSTER_MODE` | `reuseport` | The one mode this runtime has; `acceptor` refuses with the reason. |
+| `CLUSTER_MODE` | `reuseport` | The only supported mode; `acceptor` is refused with the reason. |
 | `CLUSTER_RELAY_RING_KB` | `256` | Shared-memory relay ring per direction per worker; `0` = postMessage only. |
 | `CLUSTER_RELAY_MAX_PENDING_KB` / `_MAX_PENDING_MS` | `4096` / `5000` | Per-peer relay spill ceilings; a worker past them is quarantined and replaced. |
 | `CLUSTER_RELAY_MAX_FRAME_KB` | pending KB | Sender-side ceiling on one relayed envelope; `0` disables. |
@@ -413,6 +413,6 @@ A second `SIGTERM` or `SIGINT` forces shutdown, including during
 initialization or the load-balancer delay. It aborts outstanding request
 signals, bypasses unfinished hooks and cleanup, and exits with status 1. In a
 cluster, workers first abort their own requests; a worker that cannot respond
-reaches the existing five-second `SIGKILL` fallback. The first signal retains
+is killed with `SIGKILL` after five seconds. The first signal retains
 the normal graceful shutdown behavior. Invalid cluster configurations refuse
 the boot (see [deployment](./deployment.md)).

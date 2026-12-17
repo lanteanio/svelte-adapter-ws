@@ -2756,9 +2756,8 @@ export async function createTestServer(input = {}) {
 				// carries envelope-only. The relay fires once per publish regardless of
 				// sender exclusion: the excluded socket only exists on this instance.
 				const relayCap = (!declined && onPublishT && byCapabilityT.has(wire.capability)) ? wire.capability : undefined;
-				// `!isRelay` carries this on its own now: the marker forces the
-				// decision off, so the relay set site no longer passes
-				// `relay: false` beside it and a received frame cannot go onward.
+				// `!isRelay` alone keeps a received frame from going onward: the
+				// marker forces the relay decision off.
 				const emitRelayT = () => {
 					if (relayed) {
 						onPublishT({
@@ -3159,9 +3158,9 @@ export async function createTestServer(input = {}) {
 					// table: number and bigint are the explicit authority, true is
 					// the counter, false and null are no-seq, undefined inherits the
 					// shared batch options, and anything else refuses the batch
-					// while it is still whole. A mirror that restates the table is
-					// how the harness starts answering a call differently from the
-					// production surface it exists to stand in for.
+					// while it is still whole. A restated copy of the table could
+					// let the harness answer a call differently from the production
+					// surface it stands in for.
 					const resolved = resolveEntrySeq(entry.seq, i);
 					if (resolved !== undefined) {
 						if (typeof resolved === 'number') {
@@ -3695,7 +3694,7 @@ export async function createTestServer(input = {}) {
 			if (denial !== null) {
 				// The hook denied, but it may have installed tracked membership
 				// (a plugin join) before deciding, and a revocation may have tombstoned
-				// this attempt mid-await. Settling blindly here left that membership
+				// this attempt mid-await. Settling blindly here would leave that membership
 				// standing: the held branch below defers to a sibling attempt still in
 				// flight, so when that sibling's hook denies too, every attempt leaves
 				// through this exit and nothing remains to judge the membership.
@@ -4904,7 +4903,7 @@ export async function createTestServer(input = {}) {
 							if (denial !== null) {
 								// The hook denied, but it may have installed tracked membership
 								// (a plugin join) before deciding, and a revocation may have tombstoned
-								// this attempt mid-await. Settling blindly here left that membership
+								// this attempt mid-await. Settling blindly here would leave that membership
 								// standing: the held branch below defers to a sibling attempt still in
 								// flight, so when that sibling's hook denies too, every attempt leaves
 								// through this exit and nothing remains to judge the membership.
@@ -5319,7 +5318,7 @@ export async function createTestServer(input = {}) {
 									if (denial !== null) {
 										// The hook denied, but it may have installed tracked membership
 										// (a plugin join) before deciding, and a revocation may have tombstoned
-										// this attempt mid-await. Settling blindly here left that membership
+										// this attempt mid-await. Settling blindly here would leave that membership
 										// standing: the held branch below defers to a sibling attempt still in
 										// flight, so when that sibling's hook denies too, every attempt leaves
 										// through this exit and nothing remains to judge the membership.
@@ -5419,9 +5418,9 @@ export async function createTestServer(input = {}) {
 								: undefined;
 							// Mirror production: the keys are authorized synchronously
 							// before the hook sees them, and each refused key is told.
-							// This is a published test double, and a double that hands
-							// the app's replay backend topics production refuses passes
-							// exactly the case it exists to catch.
+							// This is a published test double: handing the app's replay
+							// backend topics that production refuses would hide that bug
+							// from the app's own tests.
 							if (handler.resume) {
 								const resumeUdT = ws.getUserData();
 								const resumePlatformT = resumeUdT[WS_PLATFORM];

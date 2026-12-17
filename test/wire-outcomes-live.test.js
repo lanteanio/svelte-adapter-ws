@@ -1,5 +1,6 @@
 // What each publish lane returns, for every way a frame can miss its readers.
-// An application reads these values, so they are the family's answers:
+// An application reads these values, so every adapter in the family must
+// return the same ones:
 // `publish` and every lane that takes its path say whether the topic had a
 // subscriber, a lane that commits an encoded frame says so whoever was there.
 

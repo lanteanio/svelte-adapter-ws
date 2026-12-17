@@ -415,8 +415,8 @@ function chargeableBytes(envelope, recipients) {
  * against the pooled weight of the topics it owns here - asking per topic
  * against a window nothing has charged yet would let a batch spanning N topics
  * of one tenant pass N times against the same allowance. One refusal refuses
- * the whole batch: a batch that delivered a prefix and refused the tail would
- * be the mid-batch shedding this budget forbids.
+ * the whole batch, so this budget never delivers a prefix and refuses the
+ * tail.
  *
  * `sharedRecipients` is the recipient count every entry shares (the all-see-all
  * fast path dispatches on one topic); pass null to read each topic's own count.
@@ -655,8 +655,8 @@ function publishAuthorized(topic, event, data, options, seqOption, epochOption, 
  *   never a property key, so no accessor or proxy trap is ever asked for
  *   it. A value that is not the token leaves the call on the ordinary
  *   origin path. Code that has replaced this method on the platform object
- *   sees it when the relay dispatches, which is a caller that already owns
- *   the lane it would be forging.
+ *   sees it when the relay dispatches, but such code already controls the
+ *   relay path it could forge.
  * @param {number | null} [relaySeq] INTERNAL. The origin worker's stamped
  *   seq, carried verbatim. Read only when the token matches.
  * @returns {boolean}
@@ -669,7 +669,7 @@ function publishWire(topic, event, data, wire, options, relayToken, relaySeq) {
 	const excludeOption = options != null ? options.excludeWs : undefined;
 	// The relay marker is an ARGUMENT, not a key on the options object, and
 	// it is compared by identity against a token this module never hands
-	// out. A marker read as a property is unspellable but not unforgeable:
+	// out. A marker read as a property could still be forged:
 	// a caller does not have to name the key, only to pass an object that
 	// answers for every key - `new Proxy({}, { get: () => null })`, or a
 	// getter on a prototype - and it would then take the arm that skips the
@@ -786,8 +786,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	// along so the receiver re-gates by its own compressor. Exclusion
 	// stays local: the excluded socket cannot be on another worker.
 	// The marker forces the decision off by itself, so a relayed frame
-	// cannot be relayed onward whatever else the options say. Two settings
-	// that have to agree are one that can be forgotten.
+	// cannot be relayed onward whatever else the options say.
 	const relayCap = relayed && !declined && wire && typeof wire.capability === 'string' && getWireCodec(wire.capability)
 		? wire.capability
 		: undefined;
@@ -877,7 +876,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 			// The binary cohort exists only if a capable client joined it (its
 			// announce succeeded); otherwise this shared topic currently has
 			// only JSON subscribers and skips the binary fan-out entirely.
-			// ONE OUTCOME PER COHORT FAN-OUT, so a publish that reaches this
+			// There is one outcome per cohort fan-out, so a publish that reaches this
 			// split reports one for each cohort it publishes to. The two
 			// fan-outs below are not symmetric about that: the binary one runs
 			// only while some connection holds the binary cohort, the JSON one
@@ -1086,8 +1085,8 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 			if (id === -1) {
 				// Dropped wire-id announce (see the shared branch above). The
 				// encode already advanced this connection's codec state for a
-				// frame that will never be sent, which is exactly the desync
-				// poisoning exists for.
+				// frame that will never be sent, and poisoning handles that
+				// desync.
 				poisonWireState(facade, ud, wire.capability);
 				if (sendFallback(facade, caps)) delivered = true;
 				continue;
@@ -1120,13 +1119,13 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
  * Send one envelope to one connection, optionally carrying an explicit
  * replay `seq`.
  *
- * The seq is a REPLAY AUTHORITY'S value - the channel a resume hook gap-fills
+ * The seq is a replay authority's value - the channel a resume hook gap-fills
  * history through - so it is stamped and nothing else happens: no counter
- * advance, no max-seen record, no resume capture. That invariant is
- * load-bearing rather than incidental, because gap-fill replays history that
- * is ALREADY accounted, and a second accounting would move the very
- * watermarks the replay is reconstructing. Number and bigint only; `false`,
- * `null` and absent mean no seq and emit today's frame byte-identically.
+ * advance, no max-seen record, no resume capture. This matters because
+ * gap-fill replays history that is already accounted, and a second
+ * accounting would move the watermarks the replay is reconstructing. Number
+ * and bigint only; `false`, `null` and absent mean no seq and emit the same
+ * bytes as a send without one.
  * `true` throws instead of drawing the in-memory counter, because this lane
  * has none to draw.
  *
@@ -1609,8 +1608,8 @@ export const platform = {
 			}
 			if (!batchFastPathEligible(firstTopic, batchTopics)) {
 				// The batch is atomic on this path too: admitting per event would
-				// deliver a prefix and refuse the tail, which is the mid-batch
-				// shedding the budget forbids. Each topic carries its own
+				// deliver a prefix and refuse the tail, and the budget never
+				// sheds mid-batch. Each topic carries its own
 				// recipient count here (the paths differ only in dispatch), and a
 				// tenant decides once on everything it owns in the batch.
 				if (egressGate.armed && !admitBatchEgress(messages, null)) return;
@@ -1880,8 +1879,8 @@ export const platform = {
 				poisonWireState(ws, ud, wire.capability);
 				return sendDirectJson(ws, ud, topic, event, data, seq, compress, epoch, operation ? preparedBatchBody(options) : undefined);
 			}
-			// The frame slot carries 0 for "no seq", which is the wire's own
-			// spelling for absent - not a stamped zero.
+			// The frame slot carries 0 for "no seq": on the wire 0 means
+			// absent, not a stamped zero.
 			const frame = wireFrame(schemaVersion, id, seq ?? 0, payload, caps, epoch);
 			let result;
 			try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; return 2; }
@@ -1958,7 +1957,7 @@ export const platform = {
 					excludes[i] = entry.excludeWs;
 				if (excludes[i]) mayPromote = false;
 					// The entry lane speaks the same table as the options lane -
-					// resolveEntrySeq is the ONE spelling of it for every surface:
+					// every surface resolves it through resolveEntrySeq:
 					// number and bigint are the explicit authority, true is the
 					// counter, false and null are no-seq - each an OVERRIDE of the
 					// shared options for this entry - undefined inherits, and
@@ -1983,9 +1982,9 @@ export const platform = {
 				}
 				// One admission for the whole batch, before the first entry goes
 				// out. Delegating per entry would let each admit on its own and
-				// deliver a prefix of the batch under a ceiling, which is both the
-				// mid-batch shedding this budget forbids and a partial delivery
-				// reported to the caller as success. Recipients are read once here
+				// deliver a prefix of the batch under a ceiling, which the budget
+				// forbids, and report that partial delivery to the caller as
+				// success. Recipients are read once here
 				// for the decision; each delegated entry still CHARGES itself, so
 				// the ledger sees one logical publish per entry either way.
 				let admitOpts = opts;
@@ -2081,15 +2080,15 @@ export const platform = {
 				excludes[i] = entry.excludeWs;
 				if (excludes[i] != null) anyExclude = true;
 				// The entry lane speaks the same table as the options lane, and
-				// resolveEntrySeq is the ONE spelling of it for every surface:
+				// every surface resolves it through resolveEntrySeq:
 				// number and bigint are the explicit authority, true is the
 				// counter, false and null are no-seq - each an OVERRIDE of the
 				// shared options for this entry - undefined inherits, and anything
 				// else refuses the whole batch HERE, in the pre-pass, before the
 				// egress ceiling has answered and before a single entry is stamped.
-				// Hand-rolling the number arm here is what let an over-range value
-				// through this pass and into the stamping loop, where the throw
-				// landed after earlier entries had already been stamped.
+				// A hand-rolled number check here would let an over-range value
+				// through this pass into the stamping loop, where it would throw
+				// after earlier entries had already been stamped.
 				const resolved = resolveEntrySeq(entry.seq, i);
 				if (resolved !== undefined) {
 					if (typeof resolved === 'number') {
@@ -2156,8 +2155,8 @@ export const platform = {
 			let highestSeq = null;
 			for (let i = 0; i < count; i++) {
 				// An explicit entry seq is authoritative for its entry; every other
-				// entry draws from the batch options, so `{ seq: false }` - the one
-				// spelling a clustered batch may carry - really stamps nothing
+				// entry draws from the batch options, so `{ seq: false }` - the only
+				// form a clustered batch may carry - really stamps nothing
 				// instead of quietly advancing the per-worker counter it renounced
 				// and relaying the forked number cluster-wide.
 				// A resolved entry seq overrides the shared options for this entry:
@@ -2408,7 +2407,7 @@ export const platform = {
 			const id = ensureWireId(ws, ud, topic);
 			if (id === -1) {
 				// Dropped wire-id announce; the batch encode already advanced this
-				// connection's dictionaries - the desync poisoning exists for.
+				// connection's dictionaries, and poisoning handles that desync.
 				poisonWireState(ws, ud, wire.capability);
 				return sendJsonFrom(0, datas);
 			}
@@ -3442,8 +3441,8 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 			envelopeLen: typeof envelope === 'string' ? envelope.length : null
 		});
 		// Production fatal defers the exit past this frame, so without this return
-		// the dying frame would still hand the garbage to every local subscriber -
-		// the one outcome the escalation exists to prevent.
+		// the dying frame would still hand the garbage to every local subscriber,
+		// which the escalation must prevent.
 		if (typeof topic !== 'string' || typeof envelope !== 'string' || envelope.length === 0) return;
 		// The carried seq advances this worker's observed watermark whether or
 		// not it has a local subscriber, so every worker that receives the frame

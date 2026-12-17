@@ -5,7 +5,7 @@ wrappers and consumers that activate against an adapter platform. Pass the
 adapter's contract explicitly; a platform object's method presence does not
 identify its adapter.
 
-- `PLATFORM_MEMBERS` remains the frozen inventory of all public ws `Platform`
+- `PLATFORM_MEMBERS` is the frozen inventory of all public ws `Platform`
   names, including inherited and contextual members. `PlatformMember` is its
   TypeScript name union. Symbol-keyed internals and plugin additions are outside
   that inventory.

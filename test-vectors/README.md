@@ -35,7 +35,7 @@ test's own models of section 15's rules instead.
   recipient replacement + old callback). Replayed against both the independent
   bounded reference model (`createDeliveryQueueModel`) and the real
   implementation via `runDeliveryConformanceTrace` in `svelte-adapter-ws/sim`,
-  and reusable across `ws`, `bunserve`, and `svelte-adapter-uws-cpp` followers.
+  and reusable by any adapter that implements the same delivery contract.
 - **`webtransport-stream.json`** - the section-15 reliable-stream CONNECT
   declarations and a byte-exact eight-record transcript: welcome, hello,
   binary `0x04`, an ambiguous pair, an empty text message, and a draining

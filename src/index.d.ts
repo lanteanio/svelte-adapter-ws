@@ -1335,7 +1335,7 @@ export interface Platform {
 	 * binary topic frame; everyone else receives the identical JSON envelope
 	 * `publish()` would have sent. App authors never call this - it is the
 	 * plugin-author surface for a high-throughput topic family (the cursor
-	 * plugin is the first beneficiary, gated by `cursor.protocol:2`).
+	 * plugin uses it, gated by `cursor.protocol:2`).
 	 *
 	 * Zero-cost when no connected client wants binary: this takes the same
 	 * single JSON fan-out as `publish()`. The codec's `encode` may
@@ -1460,14 +1460,13 @@ export interface Platform {
 	 * counter, entries carry the authority, and `relay: false` proves the
 	 * multi-origin built-in relay is not also fanning out). `true`, `false`
 	 * and `null` act per entry as overrides of the shared options; an entry
-	 * without a `seq` draws from those options as before. Every explicit
+	 * without a `seq` draws from those options. Every explicit
 	 * per-entry seq is validated before anything is stamped or delivered: an
-	 * invalid one refuses the WHOLE batch, so a mid-batch refusal cannot leave
+	 * invalid one refuses the whole batch, so a mid-batch refusal cannot leave
 	 * earlier entries already fanned out. That refusal names the offending
-	 * entry's position, since one bad value takes the whole call down with it. A batch-level numeric `options.seq` stays refused outright
-	 * - on every topology, and whatever the entries array holds, including
-	 * one entry or none, so that contract never changes shape with the data:
-	 * one number cannot be the one-seq-per-entry this method publishes.
+	 * entry's position. A batch-level numeric `options.seq` is always refused,
+	 * on every topology and for any number of entries, including one or none,
+	 * because this method stamps one seq per entry.
 	 * Degradation is per connection: a codec that declines the batch falls back
 	 * to per-entry encodes, a per-entry decline to that entry's JSON envelope,
 	 * and a dropped frame or announce poisons the capability to JSON until

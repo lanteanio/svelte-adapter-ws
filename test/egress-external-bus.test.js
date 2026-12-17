@@ -2,18 +2,18 @@
 // (`svelte-adapter-ws/egress`), and the deliver-as-received seam
 // (`platform.deliverReceived`).
 //
-// Proves:
+// Covers:
 // 1. Public `svelte-adapter-ws/egress` entry point exports the ledger, option
 //    normalizer, strict validators, byte-pricing helpers, and defaults (off by
 //    default, accepts both `tenantOf` and bus-shaped `egressTenantOf`, accepts
 //    both raw EgressOptions and normalized options).
 // 2. `platform.deliverReceived` across all 3 surfaces (built production runtime
 //    in a real Node worker_threads Worker, createTestServer, and Vite dev):
-//    - NEVER charges local egress ceilings and NEVER refuses even when local
+//    - never charges local egress ceilings and never refuses even when local
 //      topic and tenant ceilings are 100% exhausted (while local `publish` IS
 //      still charged and refused).
-//    - NEVER re-relays to sibling workers (0 parentPort frames).
-//    - NEVER bumps publishCountWindow or draws topicSeqs; monotonically updates
+//    - never re-relays to sibling workers (0 parentPort frames).
+//    - never bumps publishCountWindow or draws topicSeqs; monotonically updates
 //      maxSeenSeq for explicit external seqs.
 //    - Preserves explicit external `seq` (number & bigint), `jitterMs`,
 //      optional binary `wire` codec delivery + JSON fallback, and
@@ -101,7 +101,7 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 		expect(account.tenantEnabled).toBe(true);
 		expect(account.bytesEnabled).toBe(true);
 
-		// Helper pricing exports work cleanly.
+		// Helper pricing exports work.
 		const env = '{"topic":"t1:a","event":"e","data":"ok"}';
 		expect(envelopeWireBytes(env, 2, true)).toBe(Buffer.byteLength(env) * 2);
 		expect(binaryFrameChargeBytes(10, 1)).toBeGreaterThan(10);
@@ -128,7 +128,7 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 		expect(account.admit('acme:r3', tenant, 1, 1)).toBe(false);
 		expect(refusals.at(-1).scope).toBe('tenant');
 
-		// Advancing past windowMs rotates the window cleanly.
+		// Advancing past windowMs rotates the window.
 		nowMs += 1000;
 		expect(account.admit('acme:r1', tenant, 1, 1)).toBe(true);
 		expect(normalizeEgressOptions(rawOptions).bytesEnabled).toBe(true);
@@ -301,8 +301,8 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 				(topic) => topic.split(':')[0]
 			);
 
-			// 1. Fresh topic: call deliverReceived 5 times -> NEVER charges egress,
-			//    so a subsequent local publish STILL has its full 1-message budget!
+			// 1. Fresh topic: call deliverReceived 5 times -> never charges egress,
+			//    so a subsequent local publish still has its full 1-message budget.
 			const beforePublishCount = state.counters.publishCountWindow;
 			const resumeBuf = { frames: [], overflow: false };
 			state.resumeBuffers.set('t1:fresh', new Set([resumeBuf]));
@@ -315,16 +315,16 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 			const freshTopicSeq = state.topicSeqs.get('t1:fresh') ?? null;
 			const freshMaxSeen = state.maxSeenSeq.get('t1:fresh') ?? null;
 
-			// Now local publish on t1:fresh STILL commits once (observed via onCommit),
-			// and the 2nd local publish is refused by the 1-message ceiling!
+			// Now local publish on t1:fresh still commits once (observed via onCommit),
+			// and the 2nd local publish is refused by the 1-message ceiling.
 			const localCommits = [];
 			platform.publish('t1:fresh', 'local', { n: 1 }, { seq: false, relay: false, onCommit: (c) => localCommits.push({ n: 1, ...c }) });
 			platform.publish('t1:fresh', 'local', { n: 2 }, { seq: false, relay: false, onCommit: (c) => localCommits.push({ n: 2, ...c }) });
 			const localFirst = localCommits.some((c) => c.n === 1);
 			const localSecond = localCommits.some((c) => c.n === 2);
 
-			// 2. Even with topic + tenant ceilings 100% exhausted, deliverReceived STILL
-			//    delivers binary wire frames + JSON fallback with explicit seq!
+			// 2. Even with topic + tenant ceilings 100% exhausted, deliverReceived still
+			//    delivers binary wire frames + JSON fallback with explicit seq.
 			const codec = {
 				capability: 'ext.wire:1',
 				schemaVersion: 2,
@@ -398,7 +398,7 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 			};
 		`);
 
-		// ZERO relay messages ever crossed parentPort!
+		// No relay messages crossed parentPort.
 		expect(relayMessages).toEqual([]);
 
 		// publishCountWindow and topicSeqs untouched by deliverReceived; maxSeenSeq advanced to 105.
@@ -406,17 +406,17 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 		expect(result.freshTopicSeq).toBeNull();
 		expect(result.freshMaxSeen).toBe(105);
 
-		// resumeBuffers captured all 5 frames with explicit seq and jitterMs (wire key "j")!
+		// resumeBuffers captured all 5 frames with explicit seq and jitterMs (wire key "j").
 		expect(result.resumeCaptured).toHaveLength(5);
 		expect(JSON.parse(result.resumeCaptured[0].envelope)).toEqual({
 			topic: 't1:fresh', event: 'sync', data: { i: 1 }, seq: 101, epoch: expect.any(Number), j: 250
 		});
 
-		// Local egress still had its full 1-message allowance, then refused the 2nd local publish!
+		// Local egress still had its full 1-message allowance, then refused the 2nd local publish.
 		expect(result.localFirst).toBe(true);
 		expect(result.localSecond).toBe(false);
 
-		// Even after ceiling exhaustion, deliverReceived delivered binary to wsBin and JSON to wsJson!
+		// Even after ceiling exhaustion, deliverReceived delivered binary to wsBin and JSON to wsJson.
 		expect(result.deliveredWire).toBe(true);
 		expect(result.deliveredSecond).toBe(true);
 		expect(result.deniedChecks).toEqual([['t1:fresh', true]]);
@@ -438,7 +438,7 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 			topic: 't1:fresh', event: 'after', data: { v: 88 }, seq: 201, epoch: firstBin.epoch
 		});
 
-		// Every invalid input rejected!
+		// Every invalid input is rejected.
 		for (const entry of result.rejected) {
 			expect(entry.threw, entry.name).toBe(true);
 		}
@@ -464,21 +464,21 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 				return origDeliverReceived.call(platform, topic, event, data, options);
 			};
 
-			// Socket subscribed ONLY to 'other-room' so capCounts has every codec capability,
+			// Socket subscribed only to 'other-room' so capCounts has every codec capability,
 			// forcing publishWire onto its stateful / shared / stateless branches while
-			// 'empty-room' has 0 local subscribers!
+			// 'empty-room' has 0 local subscribers.
 			const wsOther = makeSocket(['other-room'], [statelessCodec.capability, statefulCodec.capability, sharedCodec.capability]);
 			const wsTarget = makeSocket(['live-room'], [statelessCodec.capability]);
 			attachSocket(wsOther);
 			attachSocket(wsTarget);
 
-			// 1. 0 local subscribers on 'empty-room' -> deliverReceived returns false across all wire branches!
+			// 1. 0 local subscribers on 'empty-room' -> deliverReceived returns false across all wire branches.
 			const zeroJson = origDeliverReceived.call(platform, 'empty-room', 'ev', { v: 1 }, { seq: 1 });
 			const zeroStateless = origDeliverReceived.call(platform, 'empty-room', 'ev', { v: 2 }, { seq: 2, wire: statelessCodec });
 			const zeroStateful = origDeliverReceived.call(platform, 'empty-room', 'ev', { v: 3 }, { seq: 3, wire: statefulCodec });
 			const zeroShared = origDeliverReceived.call(platform, 'empty-room', 'ev', { v: 4 }, { seq: 4, wire: sharedCodec });
 
-			// 2. Direct deliverReceived({ seq: 5, wire }) with live subscriber -> bypasses wrapped publishWire!
+			// 2. Direct deliverReceived({ seq: 5, wire }) with live subscriber -> bypasses wrapped publishWire.
 			let immediateSerializations = 0;
 			const immediateValue = { v: 5, toJSON() { immediateSerializations++; return { v: this.v }; } };
 			const liveDirect = origDeliverReceived.call(platform, 'live-room', 'tick', immediateValue, { seq: 5, wire: statelessCodec });
@@ -570,7 +570,7 @@ describe('public svelte-adapter-ws/egress entry point', () => {
 		p.publish('r-test', 'local', 1, { onCommit: (c) => committed.push(c) });
 		p.publish('r-test', 'local', 2, { onCommit: (c) => committed.push(c) });
 		// 1st local publish admitted (and draws seq 1 since deliverReceived never touched topicSeqs);
-		// 2nd local publish refused by ceiling!
+		// 2nd local publish refused by ceiling.
 		expect(committed).toEqual([{ relayed: false, seq: 1 }]);
 
 		// Validation matches production.

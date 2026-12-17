@@ -414,15 +414,14 @@ describe('cluster sequence authority policy', () => {
 		expect(relayClose, 'relayPublishWire has no closing brace').toBeGreaterThan(relayStart);
 		const relaySet = source.slice(relayStart + 'export '.length, relayClose + 2);
 		expectStatement(relaySet, 'builtinPublishWire.call(platform, topic, event, data, codec, { compress, epoch }, RELAY_RECEIVE, seq);', 'the relay set site hands the marker and the seq as arguments');
-		// The coercion is on the READ side now, and it is the whole of what
+		// The coercion happens on the read side, and it alone
 		// keeps a non-number off the wire: a relayed frame legitimately
 		// arrives with no seq, and the envelope must carry null rather than
 		// whatever the relay path was handed.
 		expect(wire).toContain("? (typeof relaySeq === 'number' ? relaySeq : null)");
-		// And it no longer sets the relay flag beside the marker: two settings
-		// that have to agree are one that can be forgotten. Comment lines are
-		// stripped first, because this pin is about the CODE and the sentence
-		// explaining the change naturally quotes the spelling it removed.
+		// The relay set site must not pass `relay: false` beside the marker.
+		// Comment lines are stripped first, because this pin is about the code
+		// and a comment may quote that spelling.
 		const relayEnd = relaySet.indexOf('\n}');
 		expect(relayEnd, 'relayPublishWire has no closing brace, so this slice would widen')
 			.toBeGreaterThan(0);

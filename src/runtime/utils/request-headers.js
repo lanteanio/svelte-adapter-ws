@@ -165,7 +165,7 @@ export function firstHeaderValue(rawHeaders, name) {
  * These are the headers a reverse proxy writes about the connection it
  * accepted: one scheme, one external host, one external port, one client
  * address. A join does not produce a longer version of any of those, it
- * produces a value of the wrong SHAPE - and the shape is load-bearing here,
+ * produces a value of the wrong shape - and the shape matters here,
  * because the runtime parses each of them: the origin parser rejects a
  * protocol that is not exactly "http" or "https", and the client-IP
  * resolver's non-chain branch takes the value verbatim and, over its length

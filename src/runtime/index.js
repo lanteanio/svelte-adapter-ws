@@ -1455,8 +1455,8 @@ if (is_primary) {
 	 *
 	 * A pipe accepts writes asynchronously, so exiting in the same turn as the
 	 * final console line can drop it - and that line is the one saying whether
-	 * the shutdown was clean, which is exactly what a supervisor's log capture
-	 * is reading. Both streams, because the NOT-clean line and every indexed
+	 * the shutdown was clean, which is the line a supervisor's log capture
+	 * reads. Both streams, because the NOT-clean line and every indexed
 	 * error go to stderr. Bounded, because a stream that never drains (a closed
 	 * reader) must not be able to hold the exit open either.
 	 *

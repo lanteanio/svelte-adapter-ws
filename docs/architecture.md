@@ -12,7 +12,7 @@ facts report. The adapter is built against what these libraries were measured
 to do, not against what their documentation says. Run it with `npm run probe`
 after any Node or `ws` upgrade and review the diff.
 
-What the first run established, and what each fact costs:
+What the probe establishes, and what each fact means for the adapter:
 
 - `send()` returns nothing and never throws, on an open or a closed socket.
   The uWS-shaped tri-state return has to be synthesized by the facade from
@@ -32,7 +32,7 @@ What the first run established, and what each fact costs:
   admission before completing the upgrade works; destroying the socket
   mid-upgrade refuses the client cleanly.
 - `http.close()` does not call back while a WebSocket is open, and live
-  sockets keep working after it. A managed drain is required equipment.
+  sockets keep working after it. The adapter drains them itself.
 - `server.listen({ reusePort: true })` is `ENOTSUP` on Windows, which is
   why the in-process cluster requires Linux and refuses everywhere else
   instead of booting workers whose binds fail.
@@ -113,9 +113,10 @@ uncompressed body. It verifies the final byte against the end of the stream
 and closes the connection if the body and declared length disagree. Without
 a declared length, a body read whole carries its measured length and a
 deferred stream uses chunked framing. HEAD, 204 and 304 responses follow
-the bodyless rules in RFC 9110 section 8.6. Health and readiness probes
-answering GET and HEAD, readiness-gated SSR warmup, `ADDRESS_HEADER`/`TRUSTED_PROXIES` client-IP
-resolution and a managed drain of in-flight requests are in. Each SSR
+the bodyless rules in RFC 9110 section 8.6. The server also answers
+health and readiness probes over GET and HEAD, gates SSR warmup on readiness,
+resolves the client IP through `ADDRESS_HEADER`/`TRUSTED_PROXIES` and drains
+in-flight requests on shutdown. Each SSR
 and admin request's `request.signal` aborts when its client disconnects
 before the request body has arrived in full - always, for a request
 without one - as under SvelteKit's Node adapter, and, with a reason
@@ -160,8 +161,8 @@ the endpoint without an `Origin` header. The endpoint rejects requests
 marked `Sec-Fetch-Site: cross-site` under every origin policy.
 App hooks fire through the same lifecycle as the lead adapter (init
 before readiness, shutdown inside the drain budget). Every `websocket.*`
-option the ecosystem declares ships here. The per-connection caps are the
-ecosystem's: 1,000,000 for the large retained-state maps, 65,536 for
+option the lead adapter declares is supported here, with the same
+per-connection caps: 1,000,000 for the large retained-state maps, 65,536 for
 subscriptions per connection (a landed subscription is a topic-registry
 entry as well as a Set entry, so one connection must not be able to hold
 hundreds of megabytes the connection ceiling cannot see), and the small
@@ -247,11 +248,10 @@ monotonic topic sequence, and the refusal says so at the publish site.
 
 The platform-surface parity site reads both
 adapters' platform object literals by AST and fails when a key the lead
-carries is missing here - and it fails loudly when the lead checkout is
-absent, because a gate that skips is not a gate (`UWS_SRC` names the
-checkout). The wire revision is pinned byte-identical against the lead's
+carries is missing here - and it fails instead of skipping when the lead
+checkout is absent (`UWS_SRC` names the checkout). The wire revision is pinned byte-identical against the lead's
 `protocol.schema.json`, and the frame layout against the ecosystem
-conformance vector. The deterministic golden trace runs the REAL built
+conformance vector. The deterministic golden trace runs the built
 runtime platform under a seeded seam and a virtual clock over scripted
 connections and pins every emitted frame - JSON envelopes, batch frames,
 wire-id announces, 0x03 bytes, seq continuity across lanes - against a

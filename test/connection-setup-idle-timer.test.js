@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 
 // A connection whose setup throws after the upgrade must not leave its idle
-// timer running. Each failure point sits where the old arming order had
-// already started the timer but no close listener existed to clear it.
+// timer running. Each failure point is one where arming the timer before
+// setup would leave it running with no close listener to clear it.
 beforeAll(() => { expect(buildFixtureOnce('setupfailure')).toBe(true); }, 400000);
 it.each(['message', 'close'])('leaves no idle timer after a setup failure registering %s', failPoint => {
 	const env = { ...process.env };

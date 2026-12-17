@@ -11,9 +11,9 @@
 // and `adapterErrorProblem` throws on a null prefix, so the registry-built
 // diagnostic could not be constructed at all.
 //
-// The end-to-end case below is the load-bearing one. A source-text pin over the
-// emit site would pass while the runtime printed something else entirely, which
-// is exactly how this survived: nothing here asserted what an operator sees.
+// The end-to-end case below is the one that counts. A source-text pin over the
+// emit site would pass while the runtime printed something else entirely, so
+// this file asserts what an operator sees.
 
 import { spawn } from 'node:child_process';
 import net from 'node:net';

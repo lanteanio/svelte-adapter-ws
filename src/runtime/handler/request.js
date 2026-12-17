@@ -1,5 +1,5 @@
 // The main request handler: the routing spine every HTTP exchange walks.
-// Order is load-bearing and mirrors the family contract:
+// The order matters and mirrors the family contract:
 //   HTTP version -> health/readiness -> static fast path -> platform hardening
 //   -> method gate -> prerendered lookup -> header policy -> SSR catch-all.
 

@@ -52,7 +52,7 @@ describe('O(1) CLOSING-aware numSubscribers in topic-registry', () => {
 			s1.readyState = 2;
 			markSocketClosing(s1);
 			expect(numSubscribers(topic)).toBe(1);
-			// Subscribers set still retains s1 until unregisterSocket, matching prior semantics.
+			// The subscriber set keeps s1 until unregisterSocket runs.
 			expect(subscribersOf(topic)?.has(s1)).toBe(true);
 
 			// Repeated markSocketClosing and subsequent unregisterSocket must not double-decrement.

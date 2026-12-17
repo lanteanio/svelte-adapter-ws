@@ -436,7 +436,7 @@ export class RingReader {
 	/**
 	 * Park until the producer advances the write position past the value the
 	 * empty verdict was computed from. As in the writer's flush wait, the
-	 * carried value is load-bearing: a producer advance (and its one notify)
+	 * carried value matters: a producer advance (and its one notify)
 	 * landing between the empty check and this registration fails the
 	 * waitAsync compare and retries via microtask, instead of sleeping on the
 	 * post-advance value with bytes already in the ring.

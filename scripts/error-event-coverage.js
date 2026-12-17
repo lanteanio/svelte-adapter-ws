@@ -195,7 +195,7 @@ export function validateErrorRegistry(entries) {
 		}
 		if (entry.help !== 'docs/errors.md#' + entry.anchor) errors.push(label + ': help route does not match anchor');
 		// `link` is displayed by the runtime itself (the See: suffix on adapter
-		// error messages), so its characters are load-bearing operator output:
+		// error messages), so its characters are operator-facing output:
 		// only the registered shortlink domain is acceptable.
 		if (entry.link !== undefined && entry.link !== null &&
 			(typeof entry.link !== 'string' || !/^https:\/\/svti\.me\/[a-z0-9-]+$/.test(entry.link))) {

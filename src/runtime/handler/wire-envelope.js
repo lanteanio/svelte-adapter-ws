@@ -31,7 +31,7 @@ export function lateWireEnvelope(prefix, data, seq, missed, epoch) {
 	};
 }
 
-// The original binary header wrote a missing version as zero.
+// A missing schema version is written as zero.
 export function codecVersion(wire) {
 	const version = wire?.schemaVersion;
 	return version === undefined ? 0 : version;

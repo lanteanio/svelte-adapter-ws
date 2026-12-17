@@ -171,8 +171,8 @@ describe('the app shutdown hook runs under the budget', () => {
 
 	it('stops waiting on a hook that never settles, and says the flush did not finish', async () => {
 		process.env.WS_SHUTDOWN_HANG = '1';
-		// The load-bearing assertion is that this AWAIT RETURNS AT ALL. Before the
-		// budget existed, a hook like this held the close path for the life of the
+		// The key assertion is that this await returns at all. Without the
+		// budget, a hook like this would hold the close path for the life of the
 		// process, so the failure mode is a hang rather than a wrong value.
 		const errors = await runUnderBudget(50);
 		const line = errors.find((e) => e.includes(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_UNSETTLED));

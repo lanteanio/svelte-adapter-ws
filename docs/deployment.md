@@ -7,17 +7,17 @@ One process serves one core well. On a multi-core Linux host, set
 cluster: a primary thread supervises one worker thread per slot, every io
 worker binds the shared port itself with SO_REUSEPORT so the kernel
 distributes accepts (no acceptor bottleneck, no single point of failure), and
-publishes fan out across workers over shared-memory relay rings. Same env,
-same options, same behavior as the native-tier adapter: `websocket.primaryInit`
+publishes fan out across workers over shared-memory relay rings. It reads the
+same environment and options and behaves as the native-tier adapter does: `websocket.primaryInit`
 seeds shared memory once in the primary, `websocket.workers.compute` carves
 out compute workers that boot the app without a socket, crashed workers
 respawn into their slot under a backoff budget, and one SIGTERM drains the
 whole fleet through the ordinary readiness-flip/hook/drain sequence.
 
-The cluster is Linux-only because it stands on SO_REUSEPORT accept
+The cluster is Linux-only because it relies on SO_REUSEPORT accept
 distribution, which is a Linux kernel behavior; anywhere else the boot
 refuses loudly. The dev loop does not need it - a single process is the
-default and serves development fine - and multi-HOST scale-out is unchanged:
+default and serves development fine - and scaling out across hosts is unaffected:
 one instance per host (or per core, where the cluster is not in play) under
 the platform process manager behind a load balancer, with
 [svelte-adapter-uws-extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions)

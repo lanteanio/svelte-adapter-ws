@@ -202,10 +202,10 @@ also recognize each other's errors with `instanceof WebhookCircuitOpenError`.
 
 ## Binary state and spatial cells
 
-Use the same adapter prerelease on the server and client. Smooth and CellSnap
-use their existing schema 1 capabilities. Update all workers and browser
-assets together when moving from an earlier prerelease. Older versions can
-decode a position incorrectly even when the capability name matches.
+Use the same adapter version on the server and client, and deploy all workers
+and browser assets together. Smooth and CellSnap keep schema 1 as their
+capability version, so a client from another version can decode a position
+incorrectly even when the capability name matches.
 
 - Pass `encodeBinary(state)` to `createSmoothWireCodec` or
   `createCellWireCodec` and `decodeBinary(bytes)` to `createSmoothChannel`
@@ -263,14 +263,13 @@ allow bounded catch-up. Keep the authoritative tick cadence bounded. Trusted
 server `inject()` commands remain unpaced, and `queueCap` still drops the oldest
 commands on overflow.
 
-Existing applications need no migration when the option is omitted: draining
-all queued client commands, including synchronous enqueue from `apply`, stays
-the default. Bounded drains own their prefix while callbacks enqueue more work.
+Without the option, `drain()` applies all queued client commands, including
+those `apply` enqueues synchronously. Bounded drains own their prefix while callbacks enqueue more work.
 If `apply` throws before state commit, the whole prefix is restored ahead of
 the waiting tail and the normal queue cap is reapplied; callback side effects
 remain the caller's responsibility. Higher-level consumers must forward the
 same setting to each authoritative owner, including cluster relay owners. The
-option requires no wire-format or dependency change.
+option does not change the wire format.
 
 ## Smooth command bundling
 

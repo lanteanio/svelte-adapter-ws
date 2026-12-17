@@ -439,9 +439,9 @@ function mockWorker() {
 // A watched directory that is removed or replaced (or, on Linux, moved) is a
 // dead watch, and no platform reports it through `error`: inotify drops
 // the watch with the inode and says nothing more, and a Windows directory
-// handle narrates its own deletion at ~100k events a second for as long as
+// handle reports its own deletion at ~100k events a second for as long as
 // the process runs. What every platform does deliver is an event that names
-// the watched directory ITSELF (inotify as its basename, Windows as its full
+// the watched directory itself (inotify as its basename, Windows as its full
 // path) rather than an entry inside it. These cases drive that spelling
 // through the injected seams and pin what the watcher decides from the
 // directory's identity; the two real-filesystem cases below them prove the
@@ -769,9 +769,9 @@ describe('createCertWatcher native directory pin', () => {
 // A watched directory that is removed or replaced (or, on Linux, moved) is a
 // dead watch, and no platform reports it through `error`: inotify drops
 // the watch with the inode and says nothing more, and a Windows directory
-// handle narrates its own deletion at ~100k events a second for as long as
+// handle reports its own deletion at ~100k events a second for as long as
 // the process runs. What every platform does deliver is an event that names
-// the watched directory ITSELF (inotify as its basename, Windows as its full
+// the watched directory itself (inotify as its basename, Windows as its full
 // path) rather than an entry inside it. These cases drive that spelling
 // through the injected seams and pin what the watcher decides from the
 // directory's identity; the two real-filesystem cases below them prove the

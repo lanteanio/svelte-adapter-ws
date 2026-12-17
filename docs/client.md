@@ -29,7 +29,7 @@ retaining its server generation; an explicit rehydrate adopts the announced
 generation. Both standalone truncation and a truncated replay end follow this
 rule. While an automatic recovery is unanswered, live delivery continues but
 its sequence progress is held until the matching acknowledgement, so a dropped
-socket retries from the last safe offset. Applications need no source change.
+socket retries from the last safe offset.
 The `onReplay` store reports standalone or inline truncation once per outstanding
 request, keeps separate replay requests correlated, stays fail-closed on a server
 `denied` reply without entering live mode, and retries once with a fresh request ID

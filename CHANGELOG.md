@@ -328,8 +328,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Smooth channels share clock samples with the active connection and
   stop receiving samples when the channel is destroyed.
 
-- Restored deferred delivery receipts on drops and continued draining after a
-  refused frame when the transport remains writable. Deferred batch and wire
+- Deferred delivery receipts are restored on drops, and draining continues
+  after a refused frame when the transport remains writable. Deferred batch and wire
   sends serialize their values again if the policy is removed before replay.
 
 - Compact values now encode small integers, short strings and short arrays
@@ -816,7 +816,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   private Symbol, as on the family's native tier, and an application's own
   upgrade userData property of the old request-id name reaches its hooks
   unchanged instead of being overwritten and deleted. `WS_REQUEST_ID_KEY` from
-  `svelte-adapter-ws/testing` is still exported and marked deprecated: no slot uses it, and the id is read from
+  `svelte-adapter-ws/testing` is still exported and marked deprecated: the adapter no longer reads that key, and the id is read from
   `userData[WS_PLATFORM].requestId`.
 - **The flow-control window narrows along a ramp as memory fills, not in one
   step.** Past a `heap_used_ratio` of 0.7 a flow-controlled connection's
@@ -1130,11 +1130,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   multi-connection leaves no longer overwrite or delete members on another
   worker.
 
-- Presence keeps anonymous keys distinct across `clear()` and escapes the
-  generated-key prefix on caller-selected identities.
-- A wire subscribe to a presence tap channel `__presence:<topic>` now returns
-  the observer decision. A denied check refuses the subscription with its
-  reason. Names that cannot frame a snapshot topic return `INVALID_TOPIC`.
 - Outside production, an application close with code `4403` and an
   unregistered reason warns once without printing the reason.
 - Presence `maxTopics` eviction removes every evicted participant's `wsTopics`
@@ -1354,7 +1349,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   codec's baseline binary encoding instead of JSON, as under `createTestServer`.
 
 - A worker that re-encodes a relayed `publishWire` for its own binary-capable
-  subscribers contains a codec that throws or returns something other than a
+  subscribers contains the failure of a codec that throws or returns something other than a
   `Uint8Array`, `null` or `undefined`. The connections the codec failed for
   receive the frame's JSON envelope, and the failure no longer escapes into
   the relay receive, so the worker and both relay transports keep running. A

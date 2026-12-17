@@ -32,7 +32,7 @@ afterEach(async () => { await server?.close(); server = null; });
 /**
  * A subscriber that advertises the batch capability.
  *
- * The capability is load-bearing rather than incidental: publishBatched picks
+ * The capability matters: publishBatched picks
  * its lane from the SUBSCRIBERS, and degrades to a per-event publish loop if
  * any interested connection cannot decode a shared frame. A client that
  * advertises nothing therefore exercises the slow lane, and the stamping loop

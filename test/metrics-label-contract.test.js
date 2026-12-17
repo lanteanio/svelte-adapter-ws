@@ -394,9 +394,9 @@ describe('metrics label contract', () => {
 
 describe('every enum label VALUE emitted is declared in the manifest', () => {
 	// The case above pins label KEYS. A key can be declared while the VALUE
-	// carried on it is not: `upgrade_rejected_total{reason}` shipped with
-	// `deferred_overflow` emitted from two surfaces and absent from the
-	// manifest's enum, and nothing noticed - a label-name comparison passes.
+	// carried on it is not: `upgrade_rejected_total{reason}` can carry
+	// `deferred_overflow` from two surfaces while the manifest's enum lacks
+	// it, and a label-name comparison still passes.
 	//
 	// It costs more than tidiness: everything generated from the manifest treats
 	// an undeclared value as one that cannot occur, so the alert and dashboard

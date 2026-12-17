@@ -41,4 +41,4 @@ export async function redirectTarget(url, location) {
 
 Pass the options to `https.request(url, options)` or `http.request(url, options)` as appropriate. For a redirect, pass the previous URL and the response's Location header to `redirectTarget`, then call `requestOptions` for the resulting URL. Limit the number of redirects in your application.
 
-The default policy rejects embedded credentials, local and platform destinations, and HTTPS redirects to HTTP. Existing applications should check their outbound URLs when upgrading. See [the declarations](../src/safe-url.d.ts) for the options and result types.
+The default policy rejects embedded credentials, local and platform destinations, and HTTPS redirects to HTTP. See [the declarations](../src/safe-url.d.ts) for the options and result types.
