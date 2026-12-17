@@ -417,11 +417,6 @@ before the binding is ready or when the binary send is declined. The
 optional `canSendBinaryUpdate(byteLength)` can also select that path.
 See section 6.5 of the [wire protocol](../PROTOCOL.md).
 
-Edits made before sync appear locally right away. If the server grants
-write access, the channel uploads them together. If it returns
-`write: false`, the channel restores the server snapshot and notifies
-existing `onChange` listeners. Disable editing while `readOnly` is true.
-
 ## CRDT byte budgets
 
 `createCrdtAuthority()` bounds each topic's retained and pending state with

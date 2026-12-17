@@ -37,14 +37,15 @@
  *     every silent drop converges without waiting for a reconnect.
  *
  * Read-only mounts: when the access record says `write: false`, the facet
- * mutators throw. A full snapshot rolls back unconfirmed edits in place,
- * retaining the same facets and observers across an access downgrade.
+ * mutators throw. A CRDT cannot "reconcile away" local-only edits (nothing
+ * deletes them), so silently accepting writes that the server will reject
+ * would fork the local view forever; failing fast plus the surfaced
+ * `readOnly` flag (so the UI disables inputs) is the honest contract.
  *
  * @module svelte-adapter-ws/plugins/crdt/channel
  */
 
 import * as Y from 'yjs';
-import { restoreSnapshot } from './rollback.js';
 import { on, status, bindIngress } from '../../client.js';
 import { randomU32, setTimer, clearTimer } from '../../client-runtime.js';
 import { onCrdtFrame, CRDT_TOPIC_PREFIX } from './client.js';
@@ -194,11 +195,6 @@ export function createCrdtChannel(options) {
 	let destroyed = false;
 	let synced = false;
 	let everSynced = false;
-	// State vectors cannot confirm deletions. After any local write a later
-	// downgrade needs one authoritative snapshot, even after an upload.
-	let localWrites = false;
-	const observers = new Set();
-	const needsSnapshot = () => localWrites && access !== null && !access.write;
 	let degraded = false;
 	/** Dispatched transport.sync calls that have not settled yet. */
 	let inFlightSyncs = 0;
@@ -278,7 +274,6 @@ export function createCrdtChannel(options) {
 	// queue.
 	function onDocUpdate(update, origin) {
 		if (destroyed || origin === REMOTE_ORIGIN) return;
-		localWrites = true;
 		if (!synced) return;
 		sendUpstream(update);
 	}
@@ -286,12 +281,6 @@ export function createCrdtChannel(options) {
 
 	/** Apply remote bytes; a malformed update drops without corrupting the doc. */
 	function applyRemote(u8) {
-		// Hold live frames racing the replacement snapshot on both transports.
-		if (wireTopic !== null && needsSnapshot()) {
-			if (presyncBuffer.length >= PRESYNC_BUFFER_CAP) presyncBuffer.shift();
-			presyncBuffer.push({ topic: wireTopic, bytes: new Uint8Array(u8) });
-			return;
-		}
 		if (u8.length === 0) return; // an empty diff carries nothing
 		try {
 			Y.applyUpdate(doc, u8, REMOTE_ORIGIN);
@@ -395,10 +384,9 @@ export function createCrdtChannel(options) {
 		if (syncInFlightGen === syncGen) return;
 		const gen = syncGen;
 		syncInFlightGen = gen;
-		const snapshot = wireTopic === null || needsSnapshot();
 		let sv;
 		try {
-			sv = snapshot ? [0] : Array.from(Y.encodeStateVector(doc));
+			sv = Array.from(Y.encodeStateVector(doc));
 		} catch {
 			sv = [];
 		}
@@ -437,18 +425,17 @@ export function createCrdtChannel(options) {
 				// the mount on destroy().
 				if (hasReply) everSynced = true;
 				if (gen !== syncGen) return; // a stale epoch's reply: discard
-				// Never replace offline edits from a reply that cannot identify
-				// this document. Later exchanges may omit the already bound topic.
-				const topic = typeof reply?.topic === 'string' && reply.topic.length > 0
-					? CRDT_TOPIC_PREFIX + reply.topic : null;
-				const wrongTopic = wireTopic === null ? topic === null : reply?.topic != null && topic !== wireTopic;
-				const record = reply?.access;
-				const invalidAccess = record != null && (typeof record !== 'object' || Array.isArray(record)
-					|| [record.read, record.write, record.comment].some(v => v !== undefined && typeof v !== 'boolean'));
-				if (!hasReply || wrongTopic || invalidAccess) {
+				if (!hasReply) {
 					setDegraded(true);
 					scheduleRetry();
 					return;
+				}
+				if (wireTopic === null && typeof reply.topic === 'string' && reply.topic.length > 0) {
+					// The first successful sync names the wire topic; the taps
+					// bind once and survive reconnects (stores are name-keyed).
+					wireTopic = CRDT_TOPIC_PREFIX + reply.topic;
+					bindTap();
+					if (destroyed) return;
 				}
 				// The server re-runs the guard on every sync (a mid-session
 				// downgrade takes effect through this reply), and the background
@@ -469,31 +456,7 @@ export function createCrdtChannel(options) {
 						|| access.comment !== next.comment;
 					access = next;
 				}
-				if (wireTopic === null) {
-					wireTopic = topic;
-					bindTap();
-					if (destroyed) return;
-				}
-				if (needsSnapshot()) {
-					const wasSynced = synced;
-					synced = false;
-					if (!snapshot) {
-						// This diff omits known structs, including ones deleted locally.
-						if (accessChanged || wasSynced) notifyState();
-						if (lastStatus === 'open') resync();
-						return;
-					}
-					const vector = toBytes(reply.sv);
-					if ((reply.sv != null && !vector?.length) || !restoreSnapshot(doc, toBytes(reply.diff), vector, observers)) {
-						if (!degraded) setDegraded(true);
-						else if (accessChanged || wasSynced) notifyState();
-						scheduleRetry();
-						return;
-					}
-					localWrites = false;
-					if (destroyed || gen !== syncGen) return;
-					checkPending();
-				} else if (reply.diff !== undefined && reply.diff !== null) {
+				if (reply.diff !== undefined && reply.diff !== null) {
 					const diff = toBytes(reply.diff);
 					if (diff !== null) {
 						applyRemote(diff);
@@ -510,6 +473,13 @@ export function createCrdtChannel(options) {
 						if (buffered[i].topic === wireTopic) applyRemote(buffered[i].bytes);
 					}
 					if (destroyed) return;
+				}
+				if (wireTopic === null) {
+					// A reply that never named the topic cannot receive frames:
+					// the exchange is incomplete, not synced. Keep recovering.
+					setDegraded(true);
+					scheduleRetry();
+					return;
 				}
 				// Upload exactly what the server lacks (the offline flush). A
 				// read-only mount skips it: the server would reject the bytes.
@@ -652,14 +622,8 @@ export function createCrdtChannel(options) {
 				try { payload = translate(event); } catch { return; }
 				try { cb(payload); } catch { /* one bad consumer must not break the apply */ }
 			};
-			if (destroyed) return () => {};
-			const listener = { type, cb, observer };
-			observers.add(listener);
 			type.observe(observer);
-			return () => {
-				if (!observers.delete(listener)) return;
-				try { type.unobserve(observer); } catch { /* destroyed doc */ }
-			};
+			return () => { try { type.unobserve(observer); } catch { /* destroyed doc */ } };
 		};
 	}
 
@@ -876,8 +840,6 @@ export function createCrdtChannel(options) {
 			}
 			presyncBuffer = [];
 			stateCb = null;
-			for (const { type, observer } of observers) type.unobserve(observer);
-			observers.clear();
 			doc.off('update', onDocUpdate);
 			try { doc.destroy(); } catch { /* ignore */ }
 		}

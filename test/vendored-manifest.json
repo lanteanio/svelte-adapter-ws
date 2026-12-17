@@ -160,57 +160,7 @@
 		"file": "src/plugins/crdt/channel.d.ts"
 	},
 	{
-		"file": "src/plugins/crdt/channel.js",
-		"adaptations": [
-			{
-				"lead": " * mutators throw. A CRDT cannot \"reconcile away\" local-only edits (nothing\n * deletes them), so silently accepting writes that the server will reject\n * would fork the local view forever; failing fast plus the surfaced\n * `readOnly` flag (so the UI disables inputs) is the honest contract.",
-				"ours": " * mutators throw. A full snapshot rolls back unconfirmed edits in place,\n * retaining the same facets and observers across an access downgrade."
-			},
-			{
-				"lead": "import * as Y from 'yjs';",
-				"ours": "import * as Y from 'yjs';\nimport { restoreSnapshot } from './rollback.js';"
-			},
-			{
-				"lead": "\tlet everSynced = false;",
-				"ours": "\tlet everSynced = false;\n\t// State vectors cannot confirm deletions. After any local write a later\n\t// downgrade needs one authoritative snapshot, even after an upload.\n\tlet localWrites = false;\n\tconst observers = new Set();\n\tconst needsSnapshot = () => localWrites && access !== null && !access.write;"
-			},
-			{
-				"lead": "\t\tif (!synced) return;\n\t\tsendUpstream(update);",
-				"ours": "\t\tlocalWrites = true;\n\t\tif (!synced) return;\n\t\tsendUpstream(update);"
-			},
-			{
-				"lead": "\tfunction applyRemote(u8) {",
-				"ours": "\tfunction applyRemote(u8) {\n\t\t// Hold live frames racing the replacement snapshot on both transports.\n\t\tif (wireTopic !== null && needsSnapshot()) {\n\t\t\tif (presyncBuffer.length >= PRESYNC_BUFFER_CAP) presyncBuffer.shift();\n\t\t\tpresyncBuffer.push({ topic: wireTopic, bytes: new Uint8Array(u8) });\n\t\t\treturn;\n\t\t}"
-			},
-			{
-				"lead": "\t\tlet sv;\n\t\ttry {\n\t\t\tsv = Array.from(Y.encodeStateVector(doc));",
-				"ours": "\t\tconst snapshot = wireTopic === null || needsSnapshot();\n\t\tlet sv;\n\t\ttry {\n\t\t\tsv = snapshot ? [0] : Array.from(Y.encodeStateVector(doc));"
-			},
-			{
-				"lead": "\t\t\t\tif (!hasReply) {",
-				"ours": "\t\t\t\t// Never replace offline edits from a reply that cannot identify\n\t\t\t\t// this document. Later exchanges may omit the already bound topic.\n\t\t\t\tconst topic = typeof reply?.topic === 'string' && reply.topic.length > 0\n\t\t\t\t\t? CRDT_TOPIC_PREFIX + reply.topic : null;\n\t\t\t\tconst wrongTopic = wireTopic === null ? topic === null : reply?.topic != null && topic !== wireTopic;\n\t\t\t\tconst record = reply?.access;\n\t\t\t\tconst invalidAccess = record != null && (typeof record !== 'object' || Array.isArray(record)\n\t\t\t\t\t|| [record.read, record.write, record.comment].some(v => v !== undefined && typeof v !== 'boolean'));\n\t\t\t\tif (!hasReply || wrongTopic || invalidAccess) {"
-			},
-			{
-				"lead": "\t\t\t\tif (wireTopic === null && typeof reply.topic === 'string' && reply.topic.length > 0) {\n\t\t\t\t\t// The first successful sync names the wire topic; the taps\n\t\t\t\t\t// bind once and survive reconnects (stores are name-keyed).\n\t\t\t\t\twireTopic = CRDT_TOPIC_PREFIX + reply.topic;\n\t\t\t\t\tbindTap();\n\t\t\t\t\tif (destroyed) return;\n\t\t\t\t}\n",
-				"ours": ""
-			},
-			{
-				"lead": "\t\t\t\tif (reply.diff !== undefined && reply.diff !== null) {",
-				"ours": "\t\t\t\tif (wireTopic === null) {\n\t\t\t\t\twireTopic = topic;\n\t\t\t\t\tbindTap();\n\t\t\t\t\tif (destroyed) return;\n\t\t\t\t}\n\t\t\t\tif (needsSnapshot()) {\n\t\t\t\t\tconst wasSynced = synced;\n\t\t\t\t\tsynced = false;\n\t\t\t\t\tif (!snapshot) {\n\t\t\t\t\t\t// This diff omits known structs, including ones deleted locally.\n\t\t\t\t\t\tif (accessChanged || wasSynced) notifyState();\n\t\t\t\t\t\tif (lastStatus === 'open') resync();\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t\tconst vector = toBytes(reply.sv);\n\t\t\t\t\tif ((reply.sv != null && !vector?.length) || !restoreSnapshot(doc, toBytes(reply.diff), vector, observers)) {\n\t\t\t\t\t\tif (!degraded) setDegraded(true);\n\t\t\t\t\t\telse if (accessChanged || wasSynced) notifyState();\n\t\t\t\t\t\tscheduleRetry();\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t\tlocalWrites = false;\n\t\t\t\t\tif (destroyed || gen !== syncGen) return;\n\t\t\t\t\tcheckPending();\n\t\t\t\t} else if (reply.diff !== undefined && reply.diff !== null) {"
-			},
-			{
-				"lead": "\t\t\t\tif (wireTopic === null) {\n\t\t\t\t\t// A reply that never named the topic cannot receive frames:\n\t\t\t\t\t// the exchange is incomplete, not synced. Keep recovering.\n\t\t\t\t\tsetDegraded(true);\n\t\t\t\t\tscheduleRetry();\n\t\t\t\t\treturn;\n\t\t\t\t}\n",
-				"ours": ""
-			},
-			{
-				"lead": "\t\t\ttype.observe(observer);\n\t\t\treturn () => { try { type.unobserve(observer); } catch { /* destroyed doc */ } };",
-				"ours": "\t\t\tif (destroyed) return () => {};\n\t\t\tconst listener = { type, cb, observer };\n\t\t\tobservers.add(listener);\n\t\t\ttype.observe(observer);\n\t\t\treturn () => {\n\t\t\t\tif (!observers.delete(listener)) return;\n\t\t\t\ttry { type.unobserve(observer); } catch { /* destroyed doc */ }\n\t\t\t};"
-			},
-			{
-				"lead": "\t\t\tstateCb = null;\n\t\t\tdoc.off",
-				"ours": "\t\t\tstateCb = null;\n\t\t\tfor (const { type, observer } of observers) type.unobserve(observer);\n\t\t\tobservers.clear();\n\t\t\tdoc.off"
-			}
-		]
+		"file": "src/plugins/crdt/channel.js"
 	},
 	{
 		"file": "src/plugins/crdt/client.d.ts"

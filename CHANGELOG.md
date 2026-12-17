@@ -218,8 +218,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are rejected at startup.
 - Immutable files served without ranges no longer advertise byte ranges.
   Rendered responses match compressible media types regardless of case.
-- Read-only CRDT channels roll back unconfirmed edits without invalidating
-  existing map, array and text handles or their observers.
 - Simulations now control lease expiry, chaos sampling, warmup deadlines
   and browser frame scheduling. Run `npm run sim:golden` to check the
   saved fingerprints for the single-worker and cluster simulations.
