@@ -414,6 +414,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   most once per `interval` (between 1 s and 60 s) instead of on every
   `consume()`, which walked the whole map each time. At `maxBuckets` it
   sweeps at most once per second before evicting a live bucket.
+- A page with a cursor canvas can enter the back/forward cache. On
+  `pagehide` the cursor worker closes its socket with code 1000 and keeps
+  its canvas; after `pageshow` it reconnects once the main connection is
+  open. A worker socket still opening after 15 seconds is closed and
+  retried. Unmounting a topic's cursor store or canvas releases the
+  identity capture `move()` holds for it, and `move()` holds at most 64,
+  so moving through many rooms no longer accumulates listeners.
 
 ## [0.0.2-next.0] - 2026-12-12
 
