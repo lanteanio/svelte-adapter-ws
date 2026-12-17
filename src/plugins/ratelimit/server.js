@@ -509,7 +509,7 @@ export function createRateLimit(options) {
 	// call, and the stamped object is frozen - so the answer is immutable for
 	// the connection's life and is cached per ws after the first read. The
 	// cache is what keeps the no-attribution consume path within the bench
-	// budget: in the lead uWS adapter getUserData() is a native call, and paying it per consume
+	// budget: in the uWS adapter getUserData() is a native call, and paying it per consume
 	// regressed the hot primitive double-digit percent; a WeakMap hit does
 	// not. A connection with no slot (unattributed, a non-adapter socket, a
 	// closed native handle) caches null and stays in the single-tenant key

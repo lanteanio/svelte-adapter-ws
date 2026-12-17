@@ -560,7 +560,7 @@
 		"adaptations": [
 			{
 				"lead": "\t// budget: getUserData() is a native uWS call, and paying it per consume",
-				"ours": "\t// budget: in the lead uWS adapter getUserData() is a native call, and paying it per consume"
+				"ours": "\t// budget: in the uWS adapter getUserData() is a native call, and paying it per consume"
 			}
 		]
 	},
