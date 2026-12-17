@@ -5,7 +5,6 @@
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides.",
 	"fileRevisions": {
 		"src/runtime/utils/ws-compress.js": "12596fe8",
-		"test/http-request-lanes.test.js": "2170ba94",
 		"src/runtime/utils/content-coding.js": "2170ba94",
 		"test/content-coding.test.js": "2170ba94",
 		"src/adapter.js": "d5d54d60",

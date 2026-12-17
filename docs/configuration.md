@@ -256,15 +256,10 @@ skip compression unless explicitly enabled. A response with `Set-Cookie`
 can still be compressed, but only the original caller receives it.
 Use `Cache-Control: no-transform` to keep the original bytes.
 
-Eligible dynamic bodies from 1 KiB to 64 KiB use synchronous compression.
-Larger bodies up to 1 MiB use the worker pool. With equal weights in
-`Accept-Encoding`, Zstandard (level 3) takes precedence over Brotli and
-gzip when Node provides both Zstandard APIs. Older Node versions continue
-to negotiate Brotli and gzip. On Node 22 and 24, compressing a small
-response with Zstandard can take longer than with Brotli.
-
-Concurrent readers of the same public render share the result for each
-encoding. The adapter adds `Accept-Encoding` to `Vary` on compressed responses unless
+Eligible dynamic bodies from 1 KiB to 64 KiB use fast synchronous gzip or
+Brotli compression. Larger bodies up to 1 MiB use the worker pool. Concurrent
+readers of the same public render share the result for each encoding. The
+adapter adds `Accept-Encoding` to `Vary` on compressed responses unless
 `Vary` already contains that token or `*`.
 
 Deferred response streams flush their first ready bytes without waiting for

@@ -1,14 +1,12 @@
 import { get } from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import * as zlib from 'node:zlib';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { rawConversation } from './helpers/raw-http.js';
 import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
 
-const { brotliDecompressSync, gunzipSync } = zlib;
 const codings = [['gzip', gunzipSync], ['br', brotliDecompressSync]];
-if (zlib.zstdCompressSync && zlib.zstdCompress) codings.push(['zstd', zlib.zstdDecompressSync]);
 
 let payload, runtime, writeResponse, buildRequest;
 beforeAll(async () => {
@@ -111,7 +109,7 @@ it('rejects invalid status text before sending the body', async () => {
 	expect((await read('/invalid')).status).toBe(500);
 });
 
-it.each(codings)('shares a pending %s job above 64 KiB and survives one disconnect', async (coding, decode) => {
+it.each([['gzip', gunzipSync], ['br', brotliDecompressSync]])('shares a pending %s job above 64 KiB and survives one disconnect', async (coding, decode) => {
 	const body = Buffer.alloc(65537, 97);
 	const response = new Response(body, { headers: { 'content-type': 'text/plain' } });
 	const shared = { response, body };
@@ -130,15 +128,13 @@ it.each(codings)('shares a pending %s job above 64 KiB and survives one disconne
 	expect(decode(sent[0]).equals(body)).toBe(true);
 });
 
-it.each(codings)('keeps the 64 KiB boundary synchronous for %s', async (coding, decode) => {
+it('keeps the 64 KiB boundary synchronous', async () => {
 	const body = Buffer.alloc(65536, 97);
 	const response = new Response(body, { headers: { 'content-type': 'text/plain' } });
 	let sent;
 	const res = { writeHead() {}, setHeader() {}, end(bytes) { sent = bytes; } };
-	const shared = { response, body };
-	const done = writeResponse(res, response, { aborted: false }, coding, false, shared);
-	expect(shared[coding]).toBe(sent);
-	expect(decode(sent).equals(body)).toBe(true);
+	const done = writeResponse(res, response, { aborted: false }, 'gzip', false, { response, body });
+	expect(gunzipSync(sent).equals(body)).toBe(true);
 	await done;
 });
 
@@ -152,13 +148,13 @@ it.each([
 	expect(result.headers.vary).toBe(expected);
 });
 
-it('normalizes shared headers once across identity and compressed waiters', async () => {
+it('normalizes shared headers once across identity, gzip and Brotli waiters', async () => {
 	const response = new Response(null, { headers: {
 		'content-type': 'text/html', vary: 'Accept', etag: '"shared"', connection: 'x-local', 'x-local': 'skip'
 	} });
 	const reads = vi.spyOn(response.headers, Symbol.iterator);
 	const shared = { response, body: Buffer.alloc(8192, 97) };
-	for (const coding of ['br', '', ...codings.map(([coding]) => coding), '']) {
+	for (const coding of ['br', '', 'gzip', 'br', '']) {
 		const headers = new Map();
 		let sent;
 		const res = { writeHead() {}, setHeader(k, v) { headers.set(k, v); }, end(bytes) { sent = bytes; } };

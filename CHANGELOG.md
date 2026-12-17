@@ -59,8 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   local egress accounting and never relays the messages again.
 - Precompressed static and prerendered files can use Zstandard (`zstd`) with
   their own validators and byte ranges. Builds generate smaller `.zst` siblings
-  automatically when Node provides the codec. Eligible server-rendered
-  responses also support Zstandard and share compression across readers.
+  automatically when Node provides the codec.
 - Browser clients mark complete `__realtime.gap` notices with
   `sourceGap: true`, also on `channel().on(event)`. Reload the affected view
   on that mark. See [source gaps](docs/source-gaps.md).

@@ -4465,15 +4465,6 @@
 			{
 				"lead": "//     route with a non-ASCII name redirected with raw UTF-8 bytes in the header;\n",
 				"ours": "//     route with a non-ASCII name redirected with a raw Latin-1 byte in the\n//     header, or threw;\n"
-			},
-			{
-				"lead": "'/big-asset.txt'",
-				"ours": "'/prerendered/caf%C3%A9'",
-				"all": true
-			},
-			{
-				"lead": "startRealRuntime({ variant: 'requestlanes' })",
-				"ours": "startRealRuntime()"
 			}
 		]
 	},
