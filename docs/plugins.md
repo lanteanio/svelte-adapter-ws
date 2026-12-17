@@ -166,6 +166,10 @@ A welcome with a missing or invalid wire revision reports
 `serverRevision: null`. If no welcome arrives, the worker proceeds after a
 short grace period. Admission or unmount clears the notice.
 
+The cursor decoder accepts only complete frames with finite coordinates.
+Streamed positions preserve signed zero. A dropped frame leaves the last
+accepted timestamp, key bindings and position history in place.
+
 ## Cursor expiry and roster renewal
 
 `await cursors.attach(ws, topic, platform)` waits for topic authorization and
@@ -224,6 +228,10 @@ Use the same adapter version on the server and client, and deploy all workers
 and browser assets together. Smooth and CellSnap keep schema 1 as their
 capability version, so a client from another version can decode a position
 incorrectly even when the capability name matches.
+
+Smooth applies a binary update only after reading the complete frame. A
+truncated value, a nonfinite coordinate, extra bytes or nonzero padding
+leave the previous state and field dictionaries unchanged.
 
 - Pass `encodeBinary(state)` to `createSmoothWireCodec` or
   `createCellWireCodec` and `decodeBinary(bytes)` to `createSmoothChannel`

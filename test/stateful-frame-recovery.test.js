@@ -27,6 +27,7 @@ describe('v1 temporal samples', () => {
 
 	it.each([
 		['window reuse before assignment', 1.5, [[0b110, 3]]],
+		['window reuse before assignment with a full payload', 1.5, [[0b110, 3], [0, 32], [1, 32]]],
 		['window beyond the word', 1.5, [[0b111, 3], [63, 6], [63, 6], [0, 32], [0, 32]]],
 		['XOR result is NaN', 1.5, [[0b111, 3], [1, 6], [0, 6], [1, 1]]],
 		['short window payload', 1.5, [[0b111, 3], [2, 6], [29, 6], [5, 3]]],
@@ -299,6 +300,31 @@ describe('single Smooth updates', () => {
 		expect(dec.baseline.has(key)).toBe(false);
 	});
 
+	it('rejects extra bytes when a delta adds a numeric field to existing streams', () => {
+		let t = 100;
+		const enc = new SmoothEncodeDict(() => (t += 16));
+		const dec = new SmoothDecodeDict();
+		const key = 'a';
+		const update = data => encodeSmooth('update', { key, data }, enc);
+		for (const data of [{ tag: 'k', x: 1, y: 2 }, { tag: 'k', x: 2, y: 3 }]) {
+			expect(decodeSmooth(update(data), dec)?.data).toEqual({ key, data });
+		}
+		const data = { tag: 'k', x: 3, y: 4, z: 5 };
+		const frame = update(data);
+		expect(frame[0]).toBe(OP_STATE_DELTA);
+		const view = () => ({
+			lastT: dec.lastT, fields: [...dec.fields.byId], baseline: dec.baseline.get(key),
+			streams: [...dec.slots.get(key).keys()], x: dec.slots.get(key).get('x').prev
+		});
+		const before = view();
+		expect(decodeSmooth(withExtraByte(frame), dec)).toBeNull();
+		const dirty = frame.slice();
+		dirty[dirty.length - 1] |= 1;
+		expect(decodeSmooth(dirty, dec)).toBeNull();
+		expect(view()).toEqual(before);
+		expect(decodeSmooth(frame, dec)).toEqual({ event: 'update', data: { key, data }, t });
+	});
+
 	it('evicts the oldest key only when the replacement frame completes', () => {
 		const enc = new SmoothEncodeDict(() => 100, 2);
 		const dec = new SmoothDecodeDict(2);
@@ -312,5 +338,30 @@ describe('single Smooth updates', () => {
 			expect(decodeSmooth(frame, dec)?.data).toEqual(row);
 		}
 		expect([...dec.baseline.keys()]).toEqual(['b', 'c']);
+	});
+});
+
+describe('stream value encoding', () => {
+	it('falls back to the float encoding for an integer difference that is not exact', () => {
+		const values = [1, -0, -0, 0.125, -0, 0, -1, Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER];
+		const bw = new BitWriter();
+		const enc = createStreamSlot();
+		for (const value of values) writeStreamValue(bw, enc, value);
+		const br = new BitReader(bw.finish());
+		const dec = createStreamSlot();
+		expect(values.map(() => readStreamValue(br, dec))).toEqual(values);
+		const slot = Object.assign(createStreamSlot(), { has: true, prev: -1, prevDelta: Number.MAX_SAFE_INTEGER });
+		const w = new BitWriter();
+		writeStreamValue(w, slot, Number.MAX_SAFE_INTEGER);
+		expect(new BitReader(w.finish()).readBit()).toBe(1);
+		expect(slot.prevDelta).toBe(0);
+	});
+
+	it('refuses a nonfinite value without advancing the slot', () => {
+		for (const value of [Infinity, -Infinity, NaN]) {
+			const slot = createStreamSlot();
+			expect(() => writeStreamValue(new BitWriter(), slot, value)).toThrow(RangeError);
+			expect(slot).toEqual(createStreamSlot());
+		}
 	});
 });

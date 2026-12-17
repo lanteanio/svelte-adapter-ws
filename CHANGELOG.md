@@ -202,6 +202,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A negative zero in a cursor or Smooth stream now keeps its sign and
   no longer changes the signs of later positions. Smooth rejects command
   batches with extra bytes after the last command.
+- Streamed positions refuse a nonfinite value when encoding, and an integer
+  difference too large to represent exactly uses the exact float encoding.
 - Smooth acknowledgements keep the first value read from a nested getter
   when encoding a change or falling back to JSON. Cell batches reject a
   list whose length changes while the encoder writes its entries.

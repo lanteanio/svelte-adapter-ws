@@ -2040,6 +2040,14 @@
 		"file": "src/runtime/wire-stream.js",
 		"adaptations": [
 			{
+				"lead": "export function writeStreamValue(bw, slot, value) {\n\tif (!slot.has) {",
+				"ours": "export function writeStreamValue(bw, slot, value) {\n\tif (!Number.isFinite(value)) throw invalidStream();\n\tif (!slot.has) {"
+			},
+			{
+				"lead": "\t\tif (dod >= -DOD_MAX && dod < DOD_MAX) {",
+				"ours": "\t\tif (Number.isSafeInteger(delta) && Number.isSafeInteger(dod) && dod >= -DOD_MAX && dod < DOD_MAX) {"
+			},
+			{
 				"lead": "if (Number.isSafeInteger(value) && Number.isSafeInteger(slot.prev)) {",
 				"ours": "// Integer deltas lose the sign of -0, changing the next XOR baseline.\n\tif (Number.isSafeInteger(value) && !Object.is(value, -0) && Number.isSafeInteger(slot.prev)) {"
 			},

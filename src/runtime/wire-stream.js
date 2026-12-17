@@ -151,6 +151,7 @@ const DOD_MAX = 2147483648;
  *   to a literal path).
  */
 export function writeStreamValue(bw, slot, value) {
+	if (!Number.isFinite(value)) throw invalidStream();
 	if (!slot.has) {
 		const { hi, lo } = f64ToWords(value, pair);
 		bw.writeBits(hi, 32);
@@ -168,7 +169,7 @@ export function writeStreamValue(bw, slot, value) {
 	if (Number.isSafeInteger(value) && !Object.is(value, -0) && Number.isSafeInteger(slot.prev)) {
 		const delta = value - slot.prev;
 		const dod = delta - slot.prevDelta;
-		if (dod >= -DOD_MAX && dod < DOD_MAX) {
+		if (Number.isSafeInteger(delta) && Number.isSafeInteger(dod) && dod >= -DOD_MAX && dod < DOD_MAX) {
 			bw.writeBit(0); // int mode
 			if (dod === 0) {
 				bw.writeBit(0);
