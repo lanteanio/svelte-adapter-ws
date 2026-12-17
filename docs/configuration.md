@@ -390,15 +390,10 @@ Each worker caches up to 64 MiB of static and prerendered bytes. Files over
 Keep the deployed files in place for the lifetime of the worker. Restart
 the worker to index a new build.
 
-With `precompress` enabled, builds on Node versions with Zstandard support
-write a `.zst` sibling for a precompressed asset when the encoded file is
-smaller. Existing siblings are preserved. For equal `Accept-Encoding`
-weights, the server prefers Zstandard, then Brotli, then gzip.
-
 The adapter hashes mutable static and prerendered files once when it indexes
 them. A timestamp change alone keeps the weak ETag stable. Editing the bytes
 changes the tag even if the size and file time stay the same. Identity,
-Zstandard, Brotli and gzip have distinct tags. Send the tag for the selected encoding
+Brotli and gzip have distinct tags. Send the tag for the selected encoding
 in `If-None-Match` to revalidate it. A weak tag in `If-Range` results in the
 full response. An unconditional byte range still works.
 

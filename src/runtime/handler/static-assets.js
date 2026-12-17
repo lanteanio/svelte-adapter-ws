@@ -25,7 +25,7 @@ import { releaseHttpReadIfFull } from './read-turn.js';
 // Content-Disposition: attachment prompts a download dialog instead of
 // showing a blank or error page.
 const DOWNLOAD_EXTENSIONS = new Set([
-	'.zip', '.tar', '.tgz', '.gz', '.br', '.zst', '.bz2', '.xz', '.7z', '.rar',
+	'.zip', '.tar', '.tgz', '.gz', '.br', '.bz2', '.xz', '.7z', '.rar',
 	'.exe', '.msi', '.dmg', '.pkg', '.deb', '.rpm', '.apk', '.ipa',
 	'.iso', '.img', '.bin'
 ]);
@@ -228,7 +228,7 @@ function walk(rootDir, fn) {
  * inside the closing quote. Immutable assets carry no validator at all.
  *
  * @param {string} baseEtag - the identity ETag, '' for immutable assets
- * @param {'zstd' | 'br' | 'gzip'} encoding
+ * @param {'br' | 'gzip'} encoding
  * @returns {string}
  */
 function representationEtag(baseEtag, encoding) {
@@ -247,7 +247,7 @@ function representationEtag(baseEtag, encoding) {
  *
  * @param {[string, string][]} base - identity tuples, already merged with staticHeaders
  * @param {string} variantEtag - this coding's validator, '' for immutable assets
- * @param {'zstd' | 'br' | 'gzip'} encoding
+ * @param {'br' | 'gzip'} encoding
  * @returns {[string, string][]}
  */
 function variantHeaders(base, variantEtag, encoding) {
@@ -453,13 +453,12 @@ export function paceStaticTlsWrites(server) {
 const MAX_STATIC_MEMORY_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_STATIC_MEMORY_TOTAL_BYTES = 64 * 1024 * 1024;
 const DISK_CHUNK = 64 * 1024;
-const STATIC_CODINGS = /** @type {const} */ ([['br', 'br'], ['gz', 'gzip'], ['zst', 'zstd']]);
 
 // Count a representation only once even when several clean paths point at it.
 export function staticMemoryBytes() {
 	let used = 0;
 	for (const entry of new Set(staticCache.values())) {
-		for (const body of [entry.buffer, entry.brBuffer, entry.gzBuffer, entry.zstBuffer]) {
+		for (const body of [entry.buffer, entry.brBuffer, entry.gzBuffer]) {
 			if (Buffer.isBuffer(body)) used += body.byteLength;
 		}
 	}
@@ -510,10 +509,8 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 	// The directory walker starts below base; appPath still includes it.
 	const immutablePrefix = `${appPath.slice(base.length)}/immutable/`;
 	walk(dir, (relPath, absPath, rootReal, resolvedPath, stat) => {
-		if (PRECOMPRESS && (
-			((relPath.endsWith('.br') || relPath.endsWith('.gz')) && resolveConfinedFile(absPath.slice(0, -3), rootReal) !== null) ||
-			(relPath.endsWith('.zst') && resolveConfinedFile(absPath.slice(0, -4), rootReal) !== null)
-		)) return;
+		if (PRECOMPRESS && (relPath.endsWith('.br') || relPath.endsWith('.gz')) &&
+			resolveConfinedFile(absPath.slice(0, -3), rootReal) !== null) return;
 
 		const urlPath = `${urlPrefix}/${relPath}`;
 		const contentType = mimeLookup(relPath);
@@ -571,26 +568,37 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 			revalidationHeadersFlat: flattenRevalidation(merged)
 		};
 
-		paceLargeBody(buffer);
 		if (PRECOMPRESS) {
-			// Precompute each coding's headers and validator beside the body.
-			// Only startup constructs property names, serving reads fixed fields.
-			for (const [suffix, coding] of STATIC_CODINGS) {
-				const file = resolveConfinedFile(absPath + '.' + suffix, rootReal);
-				if (file === null) continue;
-				const stat = fs.statSync(file);
-				if (stat.size >= buffer.byteLength) continue;
-				const body = indexBody(file, stat);
-				const tag = representationEtag(etag, coding);
-				const headers = variantHeaders(merged, tag, coding);
-				entry[`${suffix}Buffer`] = body;
-				entry[`${suffix}Etag`] = tag;
-				entry[`${suffix}Headers`] = headers;
-				entry[`${suffix}HeadersFlat`] = flattenHeaders(headers, contentType, body.byteLength);
-				entry[`${suffix}RevalidationHeadersFlat`] = flattenRevalidation(headers);
-				paceLargeBody(body);
+			const brPath = resolveConfinedFile(absPath + '.br', rootReal);
+			const gzPath = resolveConfinedFile(absPath + '.gz', rootReal);
+			if (brPath !== null) {
+				const stat = fs.statSync(brPath);
+				if (stat.size < buffer.byteLength) entry.brBuffer = indexBody(brPath, stat);
+			}
+			if (gzPath !== null) {
+				const stat = fs.statSync(gzPath);
+				if (stat.size < buffer.byteLength) entry.gzBuffer = indexBody(gzPath, stat);
+			}
+			// Bake each available coding's validator and headers now, beside the
+			// buffer they belong to: serving a coded response then costs the same
+			// single writeHead identity costs, and a conditional request compares
+			// against a string that already exists.
+			if (entry.brBuffer) {
+				entry.brEtag = representationEtag(etag, 'br');
+				entry.brHeaders = variantHeaders(entry.headers, entry.brEtag, 'br');
+				entry.brHeadersFlat = flattenHeaders(entry.brHeaders, contentType, entry.brBuffer.byteLength);
+				entry.brRevalidationHeadersFlat = flattenRevalidation(entry.brHeaders);
+			}
+			if (entry.gzBuffer) {
+				entry.gzEtag = representationEtag(etag, 'gzip');
+				entry.gzHeaders = variantHeaders(entry.headers, entry.gzEtag, 'gzip');
+				entry.gzHeadersFlat = flattenHeaders(entry.gzHeaders, contentType, entry.gzBuffer.byteLength);
+				entry.gzRevalidationHeadersFlat = flattenRevalidation(entry.gzHeaders);
 			}
 		}
+		paceLargeBody(entry.buffer);
+		paceLargeBody(entry.brBuffer);
+		paceLargeBody(entry.gzBuffer);
 
 		staticCache.set(urlPath, entry);
 		// Also under its composed form, as SvelteKit's Node adapter keys its
@@ -727,7 +735,7 @@ function weakEtagListHas(header, tag) {
  * a validator later in the chain.
  *
  * If-Match compares against ANY validator the lane issued for this asset
- * (identity, zstd, br, gzip): the client may hold whichever representation an
+ * (identity, br, gzip): the client may hold whichever representation an
  * earlier negotiation gave it, and which one this request would select is a
  * property of today's Accept-Encoding, not of what the client holds.
  * If-None-Match weakly compares the SELECTED representation's validator: a
@@ -782,8 +790,7 @@ export function staticPreconditions(entry, repEtag, ifMatch, ifUnmodifiedSince, 
 	if (ifMatch !== '') {
 		const held = etagListHas(ifMatch, entry.etag) ||
 			(entry.brEtag !== undefined && etagListHas(ifMatch, entry.brEtag)) ||
-			(entry.gzEtag !== undefined && etagListHas(ifMatch, entry.gzEtag)) ||
-			(entry.zstEtag !== undefined && etagListHas(ifMatch, entry.zstEtag));
+			(entry.gzEtag !== undefined && etagListHas(ifMatch, entry.gzEtag));
 		if (!held) return 412;
 	} else if (ifUnmodifiedSince !== '' && entry.lastModifiedMs !== undefined) {
 		const t = ifUnmodifiedSince === entry.lastModified ? entry.lastModifiedMs : parseHttpDate(ifUnmodifiedSince);
@@ -871,14 +878,8 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 	let revalidation = entry.revalidationHeadersFlat;
 	let body = entry.buffer;
 	let repEtag = entry.etag;
-	const encoding = negotiateEncoding(acceptEncoding, entry.brBuffer !== undefined, entry.gzBuffer !== undefined, entry.zstBuffer !== undefined);
-	if (encoding === 'zstd') {
-		headers = /** @type {[string, string][]} */ (entry.zstHeaders);
-		headersFlat = /** @type {(string | number)[]} */ (entry.zstHeadersFlat);
-		revalidation = /** @type {string[]} */ (entry.zstRevalidationHeadersFlat);
-		body = /** @type {import('./state.js').StaticBody} */ (entry.zstBuffer);
-		repEtag = /** @type {string} */ (entry.zstEtag);
-	} else if (encoding === 'br') {
+	const encoding = negotiateEncoding(acceptEncoding, entry.brBuffer !== undefined, entry.gzBuffer !== undefined);
+	if (encoding === 'br') {
 		headers = /** @type {[string, string][]} */ (entry.brHeaders);
 		headersFlat = /** @type {(string | number)[]} */ (entry.brHeadersFlat);
 		revalidation = /** @type {string[]} */ (entry.brRevalidationHeadersFlat);

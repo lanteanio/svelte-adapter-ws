@@ -57,9 +57,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `platform.deliverReceivedBatch(messages, options?)` delivers external JSON
   events to local subscribers with their original sequence numbers. It skips
   local egress accounting and never relays the messages again.
-- Precompressed static and prerendered files can use Zstandard (`zstd`) with
-  their own validators and byte ranges. Builds generate smaller `.zst` siblings
-  automatically when Node provides the codec.
 - Browser clients mark complete `__realtime.gap` notices with
   `sourceGap: true`, also on `channel().on(event)`. Reload the affected view
   on that mark. See [source gaps](docs/source-gaps.md).
@@ -168,9 +165,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Static paths](./MIGRATION.md#revalidate-static-files-by-content) use
   literal slashes and real directories. Replace encoded slash separators
   and directory aliases in URLs. The adapter streams large files from disk,
-  so keep each build intact until its workers exit. Precompression reserves
-  `.zst` files with a matching base file for content negotiation. Deferred
-  streams and dynamic bodies over 1 MiB go out without adapter compression.
+  so keep each build intact until its workers exit. Deferred streams and
+  dynamic bodies over 1 MiB go out without adapter compression.
 - Use booleans for the [WebSocket options](./MIGRATION.md#check-websocket-options-and-hooks)
   `sendPingsAutomatically` and `closeOnBackpressureLimit`. Numeric
   `compression` and `maxBackpressure` have a ceiling of 2147483647. Derive

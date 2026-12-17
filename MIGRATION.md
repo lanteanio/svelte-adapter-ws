@@ -78,10 +78,6 @@ Keep each build intact until its last worker exits. Files over 4 MiB and
 files that exceed the worker's 64 MiB cache budget stream from disk.
 Replacing or removing them in place can cause HTTP 500 responses.
 
-With `precompress` enabled, the adapter reserves `manual.zst` beside `manual`
-for content negotiation. To offer a standalone download, give it a name
-without a matching base file, such as `manual-download.zst`.
-
 The adapter skips dynamic compression above 1 MiB and sends deferred
 streams uncompressed. For fixed content, use static files with
 `precompress: true`.

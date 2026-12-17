@@ -1,8 +1,7 @@
 import { serverModuleEntry, serverModuleOptions } from './server-module.js';
 import { randomUuid } from './runtime/runtime.js';
 import { normalizeBodyLimits } from './runtime/utils/body-limits.js';
-import { existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
-import * as zlib from 'node:zlib';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -747,34 +746,6 @@ export default function (opts = {}) {
 					builder.compress(`${out}/client`),
 					builder.compress(`${out}/prerendered`)
 				]);
-				if (typeof zlib.zstdCompressSync === 'function') {
-					const zstdOpts = zlib.constants.ZSTD_c_compressionLevel !== undefined
-						? { params: { [zlib.constants.ZSTD_c_compressionLevel]: 15 } }
-						: undefined;
-					const compressZstdDir = (dir) => {
-						let entries;
-						try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-						for (const entry of entries) {
-							const full = path.join(dir, entry.name);
-							if (entry.isDirectory()) {
-								compressZstdDir(full);
-								continue;
-							}
-							if (!entry.isFile() || entry.name.endsWith('.br') || entry.name.endsWith('.gz') || entry.name.endsWith('.zst')) continue;
-							// Mirror SvelteKit's compressibility selection: write `.zst` beside
-							// assets that builder.compress() already deemed worth compressing.
-							if (!existsSync(full + '.br') && !existsSync(full + '.gz')) continue;
-							if (lstatSync(full + '.zst', { throwIfNoEntry: false })) continue;
-							const raw = readFileSync(full);
-							const compressed = zlib.zstdCompressSync(raw, zstdOpts);
-							if (compressed.byteLength < raw.byteLength) {
-								writeFileSync(full + '.zst', compressed, { flag: 'wx' });
-							}
-						}
-					};
-					compressZstdDir(`${out}/client`);
-					compressZstdDir(`${out}/prerendered`);
-				}
 			}
 
 			builder.log.minor('Building server');

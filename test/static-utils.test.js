@@ -125,8 +125,6 @@ describe('listExcludedDotPaths', () => {
 		writeFileSync(path.join(dir, '.well-known', '.hidden'), 'no');
 		writeFileSync(path.join(dir, 'app.css'), 'ok');
 		writeFileSync(path.join(dir, 'app.css.br'), 'compressed sibling');
-		writeFileSync(path.join(dir, '.env.zst'), 'compressed sibling');
-		writeFileSync(path.join(dir, '.archive.zst'), 'standalone');
 
 		const refused = listExcludedDotPaths(dir);
 		expect(refused).toContain('.env');
@@ -136,9 +134,6 @@ describe('listExcludedDotPaths', () => {
 		expect(refused.some((p) => p.startsWith('.git/') && p !== '.git/')).toBe(false);
 		expect(refused).not.toContain('app.css');
 		expect(refused).not.toContain('app.css.br');
-		expect(refused).not.toContain('.env.zst');
-		expect(refused).toContain('.archive.zst');
-		expect(listExcludedDotPaths(dir, false)).toContain('.env.zst');
 	});
 });
 

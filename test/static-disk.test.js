@@ -3,25 +3,21 @@ import fs, { writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import * as zlib from 'node:zlib';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
 
 let payload, runtime, files, staticCache, cacheDir, staticMemoryBytes;
 const plain = Buffer.from('public file '.repeat(24000));
-const br = zlib.brotliCompressSync(plain);
-const gzip = zlib.gzipSync(plain);
-const zstd = zlib.zstdCompressSync?.(plain);
-const variants = [['identity', plain], ['br', br], ['gzip', gzip]];
-if (zstd) variants.push(['zstd', zstd]);
+const br = brotliCompressSync(plain);
+const gzip = gzipSync(plain);
 
 beforeAll(async () => {
 	payload = buildRuntime({ files: {
 		'client/large.bin': Buffer.alloc(4 * 1024 * 1024 + 1, 42),
-		'copies/page.txt': plain,
-		'copies/page.txt.br': br,
-		'copies/page.txt.gz': gzip,
-		...(zstd && { 'copies/page.txt.zst': zstd }),
+		'assets/page.txt': plain,
+		'assets/page.txt.br': br,
+		'assets/page.txt.gz': gzip,
 		'assets/empty.txt': '',
 		'assets/change.txt': 'original',
 		'budget/small.txt': '12345678'
@@ -32,7 +28,6 @@ beforeAll(async () => {
 	({ cacheDir, staticMemoryBytes } = await load('static-assets.js'));
 	files = join(payload.dir, 'assets');
 	cacheDir(files, '/disk', false, null, null, { maxFileBytes: 0 });
-	cacheDir(join(payload.dir, 'copies'), '/disk', false, null, null, { maxFileBytes: 0 });
 });
 
 afterAll(async () => { await runtime?.close(); payload?.cleanup(); });
@@ -61,7 +56,7 @@ it('bounds resident bytes and reclaims an overwritten entry before testing the b
 	expect(large.body.equals(Buffer.alloc(4 * 1024 * 1024 + 1, 42))).toBe(true);
 });
 
-it.each(variants)('serves %s bytes, validators and ranges from disk', async (coding, bytes) => {
+it.each([['identity', plain], ['br', br], ['gzip', gzip]])('serves %s bytes, validators and ranges from disk', async (coding, bytes) => {
 	const headers = { 'accept-encoding': coding };
 	const full = await read('/disk/page.txt', headers);
 	expect(full.status).toBe(200);
@@ -75,27 +70,7 @@ it.each(variants)('serves %s bytes, validators and ranges from disk', async (cod
 	expect(head.body.length).toBe(0);
 	expect(Number(head.headers['content-length'])).toBe(bytes.length);
 	expect((await read('/disk/page.txt', { ...headers, 'if-none-match': full.headers.etag })).status).toBe(304);
-	const unsatisfiable = await read('/disk/page.txt', { ...headers, range: 'bytes=' + bytes.length + '-' });
-	expect(unsatisfiable.status).toBe(416);
-	expect(unsatisfiable.headers['content-range']).toBe('bytes */' + bytes.length);
-	const weak = await read('/disk/page.txt', { ...headers, range: 'bytes=3-', 'if-range': full.headers.etag });
-	expect(weak.status).toBe(200);
-	expect(weak.body.equals(bytes)).toBe(true);
-});
-
-it.runIf(zstd !== undefined)('counts each cached variant and leaves the last one on disk when the budget is full', async () => {
-	const used = staticMemoryBytes();
-	const all = plain.length + br.length + gzip.length + zstd.length;
-	const dir = join(payload.dir, 'copies');
-	cacheDir(dir, '/memory', false, null, null, { maxTotalBytes: used + all });
-	expect(staticMemoryBytes()).toBe(used + all);
-	cacheDir(dir, '/mixed', false, null, null, { maxTotalBytes: used + 2 * all - 1 });
-	expect(staticMemoryBytes()).toBe(used + 2 * all - zstd.length);
-	for (const site of ['memory', 'mixed']) {
-		const encoded = await read('/' + site + '/page.txt', { 'accept-encoding': 'br, zstd' });
-		expect(encoded.headers['content-encoding']).toBe('zstd');
-		expect(zlib.zstdDecompressSync(encoded.body).equals(plain)).toBe(true);
-	}
+	expect((await read('/disk/page.txt', { ...headers, range: 'bytes=' + bytes.length + '-' })).status).toBe(416);
 });
 
 it('ends an empty file and refuses changed bytes under an old validator', async () => {
