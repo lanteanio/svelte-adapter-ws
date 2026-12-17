@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { getEnvironmentData, setEnvironmentData, threadId } from 'node:worker_threads';
+import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
 import { describeValue } from './runtime/utils/option-values.js';
 import { validateHeaderValue } from 'node:http';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
@@ -115,12 +115,10 @@ function warnUnknownPluginOptions(options) {
 	const slot = 'svelte-adapter-ws.vite.unknownOptions';
 	const id = createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex');
 	const active = getEnvironmentData(slot) ?? new Map();
-	// Once a shared configuration resolves, only its workers inherit the warning.
-	// The next builder on this thread can start even if buildApp failed.
-	if (active.has(id) && active.get(id).configuredBy !== threadId) return null;
+	if (active.has(id)) return null;
 	// A factory called outside Vite might never receive closeBundle.
 	if (active.size >= 128) active.delete(active.keys().next().value);
-	const owner = { configuredBy: null };
+	const owner = {};
 	active.set(id, owner);
 	setEnvironmentData(slot, active);
 	console.warn(
@@ -129,10 +127,8 @@ function warnUnknownPluginOptions(options) {
 		'UWSPluginOptions in vite.d.ts. Note the dev plugin takes these FLAT, not under ' +
 		'a `websocket` key as svelte.config.js does.'
 	);
-	return (shared = false) => {
-		if (active.get(id) !== owner) return;
-		if (shared) owner.configuredBy = threadId;
-		else active.delete(id);
+	return () => {
+		if (active.get(id) === owner) active.delete(id);
 	};
 }
 
@@ -2696,17 +2692,10 @@ export default function uws(options = {}) {
 
 	// A factory that throws during validation never receives closeBundle.
 	const releaseWarning = warnUnknownPluginOptions(options);
-	let sharedBuild = false;
 	return {
 		name: 'svelte-adapter-ws',
-		// Kit starts more config workers after each environment closes.
-		// A shared build owns the warning until the whole app is built.
-		closeBundle(error) {
-			if (error || !sharedBuild) releaseWarning?.();
-		},
-		buildApp: {
-			order: 'post',
-			handler() { releaseWarning?.(); }
+		closeBundle() {
+			releaseWarning?.();
 		},
 		config() {
 			return {
@@ -2728,8 +2717,6 @@ export default function uws(options = {}) {
 			};
 		},
 		async configResolved(resolved) {
-			sharedBuild = resolved.command === 'build' && resolved.builder?.sharedConfigBuild;
-			if (sharedBuild) releaseWarning?.(true);
 			// Capture the handler path once the resolved Vite config is
 			// available. SvelteKit runs Vite 7's environment API with
 			// separate `client` and `ssr` environments; `env.isSsrBuild`

@@ -334,8 +334,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and an invalid `sendTo` filter with no peers returns zero. Each method
   warns once about an invalid argument.
 - The Vite plugin warns once per build for the same set of unrecognized
-  options, including across SvelteKit prerender workers. It keeps option
-  names and values out of the warning.
+  options and keeps their names and values out of the warning.
 - `publishWire` and `publishWireBatch` skip the JSON copy of a cell update
   when excluding the sender leaves only binary recipients, even on the
   first publish with JSON readers on other topics.

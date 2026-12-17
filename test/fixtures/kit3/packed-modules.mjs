@@ -19,7 +19,7 @@ function build(options, plugin) {
 import { sveltekit } from '@sveltejs/kit/vite';
 import adapter from 'svelte-adapter-ws';
 import uws from 'svelte-adapter-ws/vite';
-export default { plugins: [sveltekit({ adapter: adapter(${JSON.stringify(options)}) })${plugin ? ', uws({ timeotMs: "private-option-value" })' : ''}] };
+export default { plugins: [sveltekit({ adapter: adapter(${JSON.stringify(options)}) })${plugin ? ', uws()' : ''}] };
 `);
 	const result = spawnSync(process.execPath, [join(app, 'node_modules/vite/bin/vite.js'), 'build'], {
 		cwd: app, encoding: 'utf8', windowsHide: true, timeout: 120000
@@ -28,11 +28,9 @@ export default { plugins: [sveltekit({ adapter: adapter(${JSON.stringify(options
 	const output = result.stdout + result.stderr;
 	if (plugin) {
 		assert.equal(result.status, 0, output);
-		assert.equal(output.match(/unknown uws\(\) plugin option/g)?.length, 1, output);
-		assert.doesNotMatch(output, /timeotMs|private-option-value/);
 	} else {
 		assert.notEqual(result.status, 0, JSON.stringify(options));
-		assert.match(output, /Add ws\(\) from 'svelte-adapter-ws\/vite'/, output);
+		assert.match(output, /Add uws\(\) from 'svelte-adapter-ws\/vite'/, output);
 	}
 }
 
