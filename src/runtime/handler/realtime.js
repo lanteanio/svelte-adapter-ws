@@ -2841,11 +2841,13 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 	// subscription-ledger mismatch that no membership explains. Removal owes
 	// nothing to the steps below, so it goes where nothing can skip it.
 	wsConnections.delete(facade);
+	// Removal observers run in the accounting below and can publish. The live
+	// capability counts must not include this connection by then.
+	capCounts.adjust(userData[WS_CAPS], null);
+	userData[WS_CAPS] = undefined;
 	releaseConnectionPermitFor(userData);
 	accountClosedLogicalSubscriptions(subs);
 	if (userData[WS_LEASE]) userData[WS_LEASE] = undefined;
-	capCounts.adjust(userData[WS_CAPS], null);
-	userData[WS_CAPS] = undefined;
 	detachWireStates(facade, userData);
 	userData[WS_TOPIC_IDS] = undefined;
 	// Release each shared-topic wire-id reference this connection held so

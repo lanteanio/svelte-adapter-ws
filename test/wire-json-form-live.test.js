@@ -3,6 +3,7 @@
 // Counted through toJSON, so a second serialization shows as well.
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { observeSubscriptionRemovals } from '../src/subscriptions.js';
 import { startWireSurface, inRelayingWorker } from './helpers/wire-lanes.js';
 
 const capability = 'json.form:1';
@@ -117,6 +118,23 @@ for (const surface of ['production', 'createTestServer']) {
 				expect(publish(2)).toBe(true);
 				const { parsed } = await reader.waitFor((f) => f?.event === 'e' && f.data === 2, 2000);
 				expect(parsed.seq).toBe(batch ? 4 : 2);
+			});
+
+			it.each([['shared', shared], ['per-connection', stateless]])('refuses a value without a JSON form while the binary reader leaves a JSON reader behind, %s', async (name, wire) => {
+				const topic = topicName();
+				const leaving = await server.connect([topic], [capability]);
+				await server.connect([topic]);
+				const outcome = Promise.withResolvers();
+				observeSubscriptionRemovals(leaving.socket, (removed) => {
+					if (removed !== null) return;
+					try {
+						if (batch) server.platform.publishWireBatch(topic, 'e', [{ data: 1n }], wire);
+						else server.platform.publishWire(topic, 'e', 1n, wire);
+						outcome.resolve('sent');
+					} catch (error) { outcome.resolve(error); }
+				});
+				leaving.close();
+				expect(await outcome.promise).toBeInstanceOf(TypeError);
 			});
 
 			it('is built once for a shared topic with a JSON reader, whatever came first', async () => {

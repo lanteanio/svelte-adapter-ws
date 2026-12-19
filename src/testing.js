@@ -5615,14 +5615,15 @@ export async function createTestServer(input = {}) {
 				// those connections; the finally cleanup still runs.
 				if (ud[WS_SESSION_ID] !== undefined && handler.close !== false) runCloseHook(handler, ws, ctx);
 			} finally {
+				wsConnections.delete(ws);
+				gameFanoutSockets.delete(ws);
+				capCountsT.adjust(ud[WS_CAPS], null);
 				accountClosedLogicalSubscriptions(subs);
 				if (ud[WS_CONNECTION_PERMIT]) {
 					ud[WS_CONNECTION_PERMIT] = undefined;
 					admission.releaseConnection();
 					gConnectionHeadroomT?.set(admission.connectionHeadroom);
 				}
-				capCountsT.adjust(ud[WS_CAPS], null);
-				gameFanoutSockets.delete(ws);
 				detachWireStatesT(ws, ud);
 				ud[WS_TOPIC_IDS] = undefined;
 				const sc = ud[WS_SHARED_COHORTS];
@@ -5634,7 +5635,6 @@ export async function createTestServer(input = {}) {
 				ud[WS_ANNOUNCED_SHARED_IDS]?.clear();
 				ud[WS_ANNOUNCED_SHARED_IDS] = undefined;
 				if (ud[WS_LEASE]) ud[WS_LEASE] = undefined;
-				wsConnections.delete(ws);
 			}
 		}
 	});

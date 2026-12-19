@@ -275,6 +275,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `instanceof WebhookCircuitOpenError` recognizes errors from separately
   loaded copies of the webhook breaker. The error code remains
   `WEBHOOK_CIRCUIT_OPEN`.
+- A subscription removal observer that publishes while its connection closes
+  no longer skips JSON readers when the value has no JSON form. The publish
+  throws, as it does at any other time.
 - SvelteKit 3 builds without the Vite plugin resolve an aliased WebSocket
   handler from the Vite root and read its `.env` files there, also when that
   is not the working directory.
