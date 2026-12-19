@@ -3396,12 +3396,9 @@ export default function uws(options = {}) {
 					}
 				});
 				const MAX_DASHBOARD_STREAMS = 32;
-				/** @type {Map<import('node:http').ServerResponse, (frame: string) => void>} */
-				const dashboardStreams = new Map();
-				const broadcastSnapshot = () => {
-					const frame = 'data: ' + JSON.stringify(dashboardSnapshot()) + '\n\n';
-					for (const writeEvent of dashboardStreams.values()) writeEvent(frame);
-				};
+				/** @typedef {{ res: import('node:http').ServerResponse, blocked: boolean }} DashboardStream */
+				/** @type {Set<DashboardStream>} */
+				const dashboardStreams = new Set();
 				/** @type {ReturnType<typeof setInterval> | null} */
 				let dashboardTimer = null;
 				const stopDashboardTimer = () => {
@@ -3410,9 +3407,41 @@ export default function uws(options = {}) {
 						dashboardTimer = null;
 					}
 				};
+				/** @param {DashboardStream} stream */
+				const releaseDashboardStream = (stream) => {
+					dashboardStreams.delete(stream);
+					if (dashboardStreams.size === 0) stopDashboardTimer();
+				};
+				/** @param {DashboardStream} stream @param {string} frame */
+				const writeDashboardFrame = (stream, frame) => {
+					const { res } = stream;
+					try {
+						if (!res.write(frame)) {
+							stream.blocked = true;
+							res.once('drain', () => { stream.blocked = false; });
+						}
+					} catch {
+						releaseDashboardStream(stream);
+						res.destroy();
+					}
+				};
+				const dashboardFrame = () => 'data: ' + JSON.stringify(dashboardSnapshot()) + '\n\n';
+				const broadcastDashboard = () => {
+					// Share one fresh snapshot among writable streams. A slow
+					// observer skips updates until it drains, without a backlog.
+					let frame;
+					for (const stream of dashboardStreams) {
+						const { res } = stream;
+						if (res.destroyed || res.writableEnded) releaseDashboardStream(stream);
+						else if (!stream.blocked && !res.writableNeedDrain) {
+							frame ??= dashboardFrame();
+							writeDashboardFrame(stream, frame);
+						}
+					}
+				};
 				server.httpServer?.once('close', () => {
-					for (const stream of dashboardStreams.keys()) {
-						try { stream.end(); } catch { /* already gone */ }
+					for (const { res } of dashboardStreams) {
+						try { res.end(); } catch { /* already gone */ }
 					}
 					dashboardStreams.clear();
 					stopDashboardTimer();
@@ -3489,37 +3518,21 @@ export default function uws(options = {}) {
 					}
 					if (subPath === '/events') {
 						if (dashboardStreams.size >= MAX_DASHBOARD_STREAMS) {
-							refuse(503, 'Service Unavailable: too many dashboard event streams');
+							refuse(503, 'Too many open dashboard event streams');
 							return;
 						}
 						res.statusCode = 200;
 						res.setHeader('content-type', 'text/event-stream');
 						res.setHeader('cache-control', 'no-store');
-						const release = () => {
-							dashboardStreams.delete(res);
-							if (dashboardStreams.size === 0) stopDashboardTimer();
-						};
-						let paused = false;
-						/** @param {string} frame */
-						const writeEvent = (frame) => {
-							if (res.destroyed || res.writableEnded) return release();
-							if (paused || res.writableNeedDrain) return;
-							try {
-								if (!res.write(frame)) {
-									paused = true;
-									res.once('drain', () => { paused = false; });
-								}
-							} catch {
-								release();
-								res.destroy();
-							}
-						};
+						// The incoming request can finish long before its event stream.
+						const stream = { res, blocked: false };
+						const release = () => releaseDashboardStream(stream);
 						res.once('close', release);
 						res.once('error', release);
-						dashboardStreams.set(res, writeEvent);
-						writeEvent('retry: 2000\n\ndata: ' + JSON.stringify(dashboardSnapshot()) + '\n\n');
+						dashboardStreams.add(stream);
+						writeDashboardFrame(stream, 'retry: 2000\n\n' + dashboardFrame());
 						if (dashboardTimer === null && dashboardStreams.size > 0) {
-							dashboardTimer = setInterval(broadcastSnapshot, 1000);
+							dashboardTimer = setInterval(broadcastDashboard, 1000);
 							// A watched dashboard must never hold the dev process open.
 							if (typeof dashboardTimer.unref === 'function') dashboardTimer.unref();
 						}

@@ -98,7 +98,7 @@ export function acceptSnapshot(lastSeq, nextSeq) {
 
 /**
  * The dashboard's request gate, pure over its inputs so it is testable
- * without a socket. Requests must come from this machine.
+ * without a socket. The dashboard is local to this machine.
  *
  * - the SOCKET must be loopback: the dev server may be bound wide (`--host`),
  *   and diagnostics for every connection on the machine must not be readable
@@ -113,8 +113,8 @@ export function acceptSnapshot(lastSeq, nextSeq) {
  * - the ORIGIN header, when the browser sends one, must itself be a loopback
  *   origin, closing cross-site fetches from pages that already run on a
  *   non-loopback origin of this machine.
- * - Sec-Fetch-Site, when sent, must indicate a direct navigation or a
- *   same-origin request.
+ * - Sec-Fetch-Site, when provided, identifies direct navigation or a
+ *   request from the dashboard's own origin.
  *
  * @param {{ remoteAddress?: string | null, host?: string | null, origin?: string | null, secFetchSite?: string | null }} input
  * @returns {{ allowed: true } | { allowed: false, reason: string }}
