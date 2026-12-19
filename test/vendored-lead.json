@@ -625,7 +625,7 @@
 		"test/presence-heartbeat-recovery.test.js": "e9ab518b",
 		"test/smooth-interpolate.test.js": "e9ab518b",
 		"test/cursor-worker-wire.test.js": "e9ab518b",
-		"test/runtime-plugin-hardening.test.js": "e9ab518b",
+		"test/runtime-plugin-hardening.test.js": "1c1f2211",
 		"test/waiting-room-template.test.js": "e9ab518b",
 		"src/runtime/utils/open-subscribe-notice.js": "c932568e",
 		"test/open-subscribe-notice-real.test.js": "c932568e",

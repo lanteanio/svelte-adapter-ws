@@ -5098,7 +5098,21 @@
 		"file": "test/smooth-events.test.js"
 	},
 	{
-		"file": "test/smooth-interpolate.test.js"
+		"file": "test/smooth-interpolate.test.js",
+		"adaptations": [
+			{
+				"lead": "\t * render loop painting: the loop paints on inbound frames, and a real\n\t * deployment has them arriving continuously.\n\t */\n\tasync function renderedXs(extra) {\n",
+				"ours": "\t * render loop painting: the loop paints on inbound frames, and a real\n\t * deployment has them arriving continuously. The clock is faked: on a real\n\t * one, a stalled event loop makes the channel extrapolate past x 300.\n\t */\n\tasync function renderedXs(extra) {\n\t\tvi.useFakeTimers();\n\t\tsetRuntimeEnv({ clock: { now: () => Date.now(), monotonic: () => Date.now() } });\n\t\ttry {\n\t\t\treturn await driveRendered(extra);\n\t\t} finally {\n\t\t\tresetRuntimeEnv();\n\t\t\tvi.useRealTimers();\n\t\t}\n\t}\n\n\tasync function driveRendered(extra) {\n"
+			},
+			{
+				"lead": "\t\tawait settle(30);\n\t\tconst xs = [];",
+				"ours": "\t\tawait vi.advanceTimersByTimeAsync(30);\n\t\tconst xs = [];"
+			},
+			{
+				"lead": "\t\t\t\tawait settle(10);\n\t\t\t\temit('filler', 0);",
+				"ours": "\t\t\t\tawait vi.advanceTimersByTimeAsync(10);\n\t\t\t\temit('filler', 0);"
+			}
+		]
 	},
 	{
 		"file": "test/smooth-local-motion.test.js"

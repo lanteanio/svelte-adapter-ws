@@ -37,16 +37,28 @@ describe('runtime and plugin hardening', () => {
 	describe('ratelimit cleanup throttling', () => {
 		it('throttles cleanup above 1,000 active buckets and avoids O(N^2) stalls', () => {
 			let nowMs = 10_000;
-			setRuntimeEnv({ clock: { now: () => nowMs, monotonic: () => nowMs, wallEpoch: () => nowMs } });
-			const rl = createRateLimit({ points: 100, interval: 50 });
+			// A sweep reads the exact clock once; an unbanned consume never does.
+			let sweeps = 0;
+			setRuntimeEnv({ clock: { now: () => nowMs, monotonic: () => nowMs, wallEpoch: () => { sweeps++; return nowMs; } } });
 
-			for (let i = 0; i < 2000; i++) rl.consume(mockWs('ip-' + i));
-			// Advance 200ms (> interval 50ms, < 1000ms floor): cleanup must stay throttled.
+			// Unexpired buckets: without the cooldown every consume walks all of them.
+			const live = createRateLimit({ points: 100, interval: 60_000 });
+			for (let i = 0; i < 2000; i++) live.consume(mockWs('ip-' + i));
 			nowMs += 200;
-			const start = performance.now();
+			sweeps = 0;
+			for (let i = 0; i < 4000; i++) live.consume(mockWs('hot-' + (i % 50)));
+			expect(sweeps).toBe(0);
+			nowMs += 60_000;
+			live.consume(mockWs('hot-0'));
+			expect(sweeps).toBe(1);
+
+			// Advance 200ms (> interval 50ms, < 1000ms floor): cleanup must stay throttled.
+			const rl = createRateLimit({ points: 100, interval: 50 });
+			for (let i = 0; i < 2000; i++) rl.consume(mockWs('ip-' + i));
+			nowMs += 200;
+			sweeps = 0;
 			for (let i = 0; i < 4000; i++) rl.consume(mockWs('hot-' + (i % 50)));
-			const elapsed = performance.now() - start;
-			expect(elapsed).toBeLessThan(250);
+			expect(sweeps).toBe(0);
 		});
 
 		it('runs throttled cap-pressure sweep between 1,000ms and cleanupInterval before evictOne in consume() and ban()', () => {
@@ -210,38 +222,66 @@ describe('runtime and plugin hardening', () => {
 	});
 
 	describe('throttle trailing tick throw and re-entrant cancel safety', () => {
-		it('survives throwing trailing publish and leaves no cooldown timer after re-entrant cancel', async () => {
-			const calls = [];
-			let shouldCancel = false;
-			const lim = throttle(40);
-			const platform = {
-				publish(_topic, _event, data) {
-					calls.push(data);
-					if (data === 'boom') throw new Error('bad payload');
-					if (shouldCancel) {
-						shouldCancel = false;
+		// Fake timers: a late first tick restarts the cooldown from the real send,
+		// so wall-clock waits fail whenever the event loop stalls.
+		it('survives throwing trailing publish and leaves no cooldown timer after re-entrant cancel', () => {
+			vi.useFakeTimers();
+			try {
+				const calls = [];
+				let shouldCancel = false;
+				const lim = throttle(40);
+				const platform = {
+					publish(_topic, _event, data) {
+						calls.push(data);
+						if (data === 'boom') throw new Error('bad payload');
+						if (shouldCancel) {
+							shouldCancel = false;
+							lim.cancel('t');
+						}
+					}
+				};
+				lim.publish(platform, 't', 'e', 'lead');
+				lim.publish(platform, 't', 'e', 'boom');
+				vi.advanceTimersByTime(110);
+				expect(calls).toEqual(['lead', 'boom']);
+				expect(vi.getTimerCount()).toBe(0);
+
+				// Subsequent publish after trailing failure still works cleanly.
+				lim.publish(platform, 't', 'e', 'after');
+				shouldCancel = true;
+				lim.publish(platform, 't', 'e', 'cancel-me');
+				// The trailing 'cancel-me' tick re-entrantly cancels 't' and must not re-arm it.
+				vi.advanceTimersByTime(60);
+				expect(calls).toEqual(['lead', 'boom', 'after', 'cancel-me']);
+				expect(vi.getTimerCount()).toBe(0);
+
+				lim.publish(platform, 't', 'e', 'immediate-leading');
+				expect(calls).toEqual(['lead', 'boom', 'after', 'cancel-me', 'immediate-leading']);
+				lim.cancel();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('arms no cooldown when the leading publish cancels its own topic', () => {
+			vi.useFakeTimers();
+			try {
+				const calls = [];
+				const lim = throttle(40);
+				const platform = {
+					publish(_topic, _event, data) {
+						calls.push(data);
 						lim.cancel('t');
 					}
-				}
-			};
-			lim.publish(platform, 't', 'e', 'lead');
-			lim.publish(platform, 't', 'e', 'boom');
-			await new Promise((r) => setTimeout(r, 110));
-			expect(calls).toEqual(['lead', 'boom']);
-
-			// Subsequent publish after trailing failure still works cleanly.
-			lim.publish(platform, 't', 'e', 'after');
-			shouldCancel = true;
-			lim.publish(platform, 't', 'e', 'cancel-me');
-			// Wait for the trailing 'cancel-me' tick (40ms) to fire and re-entrantly cancel('t').
-			await new Promise((r) => setTimeout(r, 60));
-			expect(calls).toEqual(['lead', 'boom', 'after', 'cancel-me']);
-
-			// If re-entrant cancel('t') leaked a cooldown timer on the cancelled state,
-			// publishing immediately here would defer instead of firing on the leading edge.
-			lim.publish(platform, 't', 'e', 'immediate-leading');
-			expect(calls).toEqual(['lead', 'boom', 'after', 'cancel-me', 'immediate-leading']);
-			lim.cancel();
+				};
+				lim.publish(platform, 't', 'e', 1);
+				expect(vi.getTimerCount()).toBe(0);
+				lim.publish(platform, 't', 'e', 2);
+				expect(calls).toEqual([1, 2]);
+				expect(vi.getTimerCount()).toBe(0);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('flushAll publishes remaining topics when one throws and rethrows first error', () => {
