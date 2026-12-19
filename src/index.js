@@ -41,7 +41,7 @@ const runtimeDir = fileURLToPath(new URL('./runtime', import.meta.url).href);
  * @param {string} specifier
  * @param {string} rootDir
  */
-async function resolveHostModule(specifier, rootDir) {
+export async function resolveHostModule(specifier, rootDir) {
 	const escaped = specifier.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	const missingTarget = new RegExp(`(?:Cannot find (?:package|module) ['"]${escaped}['"]|tried to access ${escaped}\\b)`);
 	const matchesSpecifier = (err) => {
