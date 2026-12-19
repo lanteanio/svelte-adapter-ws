@@ -230,8 +230,8 @@ and `createTestServer` still use individual timers for these requests.
 For handlers shared with `createTestServer`, use
 `satisfies TestWebSocketHandler` from `svelte-adapter-ws/testing` on the
 handler object. A value annotated as `WebSocketHandler` can require
-production capabilities the test server lacks. Read `requestId` from the
-connection context. Test `onPressure` and `onPublishRate` on a built server.
+production capabilities the test server lacks. Read
+`platform.requestId` in the hook. Test `onPressure` and `onPublishRate` on a built server.
 
 Use `handler: enabled ? hooks : {}` to avoid the handler warning.
 Passing `false`, `0`, `''` or an array warns. A `null` handler is invalid.
