@@ -137,6 +137,24 @@ for (const surface of ['production', 'createTestServer']) {
 				expect(await outcome.promise).toBeInstanceOf(TypeError);
 			});
 
+			it.each([['shared', shared], ['per-connection', stateless]])('sends a value without a JSON form while one of two binary readers leaves, %s', async (name, wire) => {
+				const topic = topicName();
+				const leaving = await server.connect([topic], [capability]);
+				const reader = await server.connect([topic], [capability]);
+				const outcome = Promise.withResolvers();
+				observeSubscriptionRemovals(leaving.socket, (removed) => {
+					if (removed !== null) return;
+					try {
+						outcome.resolve([1n, 2n].map((data) => batch
+							? server.platform.publishWireBatch(topic, 'e', [{ data }], wire)
+							: server.platform.publishWire(topic, 'e', data, wire)));
+					} catch (error) { outcome.resolve(error); }
+				});
+				leaving.close();
+				expect(await outcome.promise).toEqual([true, true]);
+				await expect.poll(() => reader.binary.length).toBe(2);
+			});
+
 			it('is built once for a shared topic with a JSON reader, whatever came first', async () => {
 				const topic = topicName();
 				await server.connect([topic], [capability]);
