@@ -16,7 +16,7 @@ import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic,
 import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from './runtime/replay-generation.js';
 import { BATCH_HOIST_CAP, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
-import { filterHelloCaps, allowHelloFrame, grantServerLease } from './runtime/utils/hello-caps.js';
+import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
@@ -4121,7 +4121,7 @@ export default function uws(options = {}) {
 									// path byte-identical.
 									let lease;
 									if (caps.has('lease') && !ud[WS_LEASE]) {
-										ud[WS_LEASE] = grantServerLease(DEFAULT_GRANT.requestCount);
+										ud[WS_LEASE] = { granted: DEFAULT_GRANT.requestCount, saturation: 0 };
 										lease = { count: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs };
 									}
 									if (caps.has(HELLO_OK_CAP)) {
@@ -4469,9 +4469,7 @@ export default function uws(options = {}) {
 								const ud = /** @type {any} */ (ws).__userData;
 								const slot = ud && ud[WS_LEASE];
 								if (slot) {
-									// The client alone queues work and reports its backlog.
 									slot.saturation = leaseReportedSaturation(msg.queued, slot.granted);
-									grantServerLease(DEFAULT_GRANT.requestCount, slot);
 									sendControlV(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs));
 								}
 								return;

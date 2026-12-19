@@ -104,7 +104,7 @@ import { normalizePressureThresholds, setOsPressureSources, startPressureSampler
 import { configureEgress } from './egress-budget.js';
 import { WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantSize } from '../wire.js';
 import { WIRE_REVISION, incompatibleHello } from '../utils/wire-revision.js';
-import { filterHelloCaps, allowHelloFrame, grantServerLease } from '../utils/hello-caps.js';
+import { filterHelloCaps, allowHelloFrame } from '../utils/hello-caps.js';
 import { clonePlatform } from '../utils/platform-clone.js';
 import { getWireCodec } from './codec-registry.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
@@ -2131,7 +2131,9 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 						heapRatio: counters.lastHeapUsedRatio,
 						subscriberRatio: wsConnections.size > 0 ? counters.totalSubscriptions / wsConnections.size : 0
 					});
-					userData[WS_LEASE] = grantServerLease(grantCount);
+					// Only the client queues sends or checks the deadline. The
+					// server needs the last grant for backlog reporting.
+					userData[WS_LEASE] = { granted: grantCount, saturation: 0 };
 					lease = { count: grantCount, ttlMs: DEFAULT_GRANT.ttlMs };
 				}
 				if (caps.has(HELLO_OK_CAP)) {
@@ -2192,7 +2194,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 						heapRatio: counters.lastHeapUsedRatio,
 						subscriberRatio: wsConnections.size > 0 ? counters.totalSubscriptions / wsConnections.size : 0
 					});
-					grantServerLease(regrant, slot);
+					slot.granted = regrant;
 					sendControl(facade, leaseGrantFrame(regrant, DEFAULT_GRANT.ttlMs));
 				}
 				return;

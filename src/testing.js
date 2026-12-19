@@ -37,7 +37,7 @@ import { binaryOnly, codecDeclinesWire, codecDeclinesWireBatch, codecVersion, la
 import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from './runtime/replay-generation.js';
 import { buildBinaryGenerationFrame, isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, wireIdBatchFrame, BATCH_HOIST_CAP, HELLO_OK_CAP, helloOkFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
-import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame, grantServerLease } from './runtime/utils/hello-caps.js';
+import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { clonePlatform } from './runtime/utils/platform-clone.js';
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './runtime/handler/relay-wire-encoding.js';
 import { batchEnvelopeFor, prepareReceivedBatch } from './runtime/handler/batch-envelope.js';
@@ -5147,7 +5147,7 @@ export async function createTestServer(input = {}) {
 							// production sizes it from live worker posture.
 							let lease;
 							if (caps.has('lease') && !helloUd[WS_LEASE]) {
-								helloUd[WS_LEASE] = grantServerLease(DEFAULT_GRANT.requestCount);
+								helloUd[WS_LEASE] = { granted: DEFAULT_GRANT.requestCount, saturation: 0 };
 								lease = { count: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs };
 							}
 							if (caps.has(HELLO_OK_CAP)) {
@@ -5501,9 +5501,7 @@ export async function createTestServer(input = {}) {
 						if (msg.type === 'request-n') {
 							const slot = ws.getUserData()[WS_LEASE];
 							if (slot) {
-								// The client alone queues work and reports its backlog.
 								slot.saturation = leaseReportedSaturation(msg.queued, slot.granted);
-								grantServerLease(DEFAULT_GRANT.requestCount, slot);
 								sendControlT(ws, leaseGrantFrame(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs));
 							}
 							return;

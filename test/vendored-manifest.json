@@ -1988,10 +1988,6 @@
 			{
 				"lead": "export function recheckWireSubscriptions(ws, hasUserHook, unsubscribe, deny) {\n\tlet subs;\n\ttry { subs = ws.getUserData()[WS_SUBSCRIPTIONS]; } catch { return; }\n\tconst early = subs?.[EARLY_WIRE];\n\tif (!early) return;\n\tconst checkOne = (topic, ref) => {\n\t\tif (isSettledSubscriptionRegistry(subs)) return false;\n\t\tif (!subs.has(topic) || !deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) return true;\n\t\tunsubscribe(ws, topic);\n\t\tif (!isSettledSubscriptionRegistry(subs)) deny(topic, ref);\n\t\treturn true;\n\t};\n\tif (early.map !== null) {\n\t\tfor (const [topic, ref] of early.map) {\n\t\t\tif (!checkOne(topic, ref)) break;\n\t\t}\n\t} else {\n\t\tif (early.t0 !== undefined && !checkOne(early.t0, early.r0)) {\n\t\t\tsubs[EARLY_WIRE] = undefined;\n\t\t\treturn;\n\t\t}\n\t\tif (early.map !== null) {\n\t\t\tfor (const [topic, ref] of early.map) {\n\t\t\t\tif (!checkOne(topic, ref)) break;\n\t\t\t}\n\t\t} else if (early.t1 !== undefined) {\n\t\t\tcheckOne(early.t1, early.r1);\n\t\t}\n\t}\n\tsubs[EARLY_WIRE] = undefined;\n}",
 				"ours": "export function recheckWireSubscriptions(ws, hasUserHook, unsubscribe, deny) {\n\tlet subs;\n\ttry { subs = ws.getUserData()[WS_SUBSCRIPTIONS]; } catch { return; }\n\tconst early = subs?.[EARLY_WIRE];\n\tif (!early) return;\n\tconst checkOne = (topic, ref) => {\n\t\tif (isSettledSubscriptionRegistry(subs)) return false;\n\t\tif (!subs.has(topic)) return 'remove';\n\t\tif (!deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) return 'keep';\n\t\tunsubscribe(ws, topic);\n\t\tif (!isSettledSubscriptionRegistry(subs)) deny(topic, ref);\n\t\treturn 'remove';\n\t};\n\tif (early.map !== null) {\n\t\tfor (const [topic, ref] of early.map) {\n\t\t\tconst outcome = checkOne(topic, ref);\n\t\t\tif (outcome === false) break;\n\t\t\tif (outcome === 'remove') early.map.delete(topic);\n\t\t}\n\t} else {\n\t\tif (early.t0 !== undefined) {\n\t\t\tconst t0 = early.t0;\n\t\t\tconst outcome = checkOne(t0, early.r0);\n\t\t\tif (outcome === false) {\n\t\t\t\tsubs[EARLY_WIRE] = undefined;\n\t\t\t\treturn;\n\t\t\t}\n\t\t\tif (outcome === 'remove') {\n\t\t\t\tif (early.map !== null) early.map.delete(t0);\n\t\t\t\telse if (early.t0 === t0) { early.t0 = undefined; early.r0 = undefined; }\n\t\t\t}\n\t\t}\n\t\tif (early.map !== null) {\n\t\t\tfor (const [topic, ref] of early.map) {\n\t\t\t\tconst outcome = checkOne(topic, ref);\n\t\t\t\tif (outcome === false) break;\n\t\t\t\tif (outcome === 'remove') early.map.delete(topic);\n\t\t\t}\n\t\t} else if (early.t1 !== undefined) {\n\t\t\tconst t1 = early.t1;\n\t\t\tconst outcome = checkOne(t1, early.r1);\n\t\t\tif (outcome === 'remove') {\n\t\t\t\tif (early.map !== null) early.map.delete(t1);\n\t\t\t\telse if (early.t1 === t1) { early.t1 = undefined; early.r1 = undefined; }\n\t\t\t}\n\t\t}\n\t}\n\tconst empty = early.map !== null\n\t\t? early.map.size === 0\n\t\t: early.t0 === undefined && early.t1 === undefined;\n\tif (!hasUserHook || isSettledSubscriptionRegistry(subs) || empty) subs[EARLY_WIRE] = undefined;\n}"
-			},
-			{
-				"lead": " * `{ gate, saturation }`. `gate` is the state machine from\n * `createLeaseState`; `saturation` is the connection's latest 0..1 reading -",
-				"ours": " * `granted` is the window size and `expiresAt` its monotonic deadline.\n * `saturation` is the connection's latest 0..1 reading -"
 			}
 		]
 	},
@@ -3274,24 +3270,20 @@
 				"ours": "leaseGrantFrame,"
 			},
 			{
-				"lead": "filterHelloCaps, allowHelloFrame }",
-				"ours": "filterHelloCaps, allowHelloFrame, grantServerLease }"
-			},
-			{
 				"lead": "\t\t\t\t\t\t\t\t\t\tconst gate = createLeaseState({ requestCount: DEFAULT_GRANT.requestCount, ttlMs: DEFAULT_GRANT.ttlMs, now: monotonicNow });\n\t\t\t\t\t\t\t\t\t\tgate.grant();\n\t\t\t\t\t\t\t\t\t\tud[WS_LEASE] = { gate, saturation: 0 };",
-				"ours": "\t\t\t\t\t\t\t\t\t\tud[WS_LEASE] = grantServerLease(DEFAULT_GRANT.requestCount);"
+				"ours": "\t\t\t\t\t\t\t\t\t\tud[WS_LEASE] = { granted: DEFAULT_GRANT.requestCount, saturation: 0 };"
 			},
 			{
 				"lead": "slot.saturation = leaseReportedSaturation(msg.queued);",
 				"ours": "slot.saturation = leaseReportedSaturation(msg.queued, slot.granted);"
 			},
 			{
-				"lead": "slot.gate.requestN(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs);",
-				"ours": "grantServerLease(DEFAULT_GRANT.requestCount, slot);"
+				"lead": "\t\t\t\t\t\t\t\t\tslot.gate.requestN(DEFAULT_GRANT.requestCount, DEFAULT_GRANT.ttlMs);\n",
+				"ours": ""
 			},
 			{
-				"lead": "\t\t\t\t\t\t\t\t\t// The frame's reported backlog is the saturation reading\n\t\t\t\t\t\t\t\t\t// (mirror of the production handler): the mirror gate\n\t\t\t\t\t\t\t\t\t// never consumes a permit, so reading it here would\n\t\t\t\t\t\t\t\t\t// always say 0.",
-				"ours": "\t\t\t\t\t\t\t\t\t// The client alone queues work and reports its backlog."
+				"lead": "\t\t\t\t\t\t\t\t\t// The frame's reported backlog is the saturation reading\n\t\t\t\t\t\t\t\t\t// (mirror of the production handler): the mirror gate\n\t\t\t\t\t\t\t\t\t// never consumes a permit, so reading it here would\n\t\t\t\t\t\t\t\t\t// always say 0.\n",
+				"ours": ""
 			},
 			{
 				"lead": "const ref = nextRequestRefV++;",
@@ -7429,21 +7421,7 @@
 		"file": "src/runtime/utils/wire-revision.js"
 	},
 	{
-		"file": "src/runtime/utils/hello-caps.js",
-		"adaptations": [
-			{
-				"lead": "import { WS_HELLO_RATE } from './ws-symbols.js';",
-				"ours": "import { WS_HELLO_RATE } from './ws-symbols.js';\nimport { monotonicNow } from '../runtime.js';\nimport { DEFAULT_GRANT } from '../wire.js';\n\n/**\n * The client alone consumes permits and queues work. The server remembers\n * its last grant and the backlog reported on the next request.\n * @param {number} granted\n * @param {{ granted: number, expiresAt: number, saturation: number }} [slot]\n */\nexport function grantServerLease(granted, slot = { granted: 0, expiresAt: 0, saturation: 0 }) {\n\tslot.granted = granted;\n\tslot.expiresAt = monotonicNow() + DEFAULT_GRANT.ttlMs;\n\treturn slot;\n}"
-			},
-			{
-				"lead": "/** Max total capability tokens accepted per socket. */",
-				"ours": "// Share only the built-in strings. Each socket still owns its mutable Set\n// and no peer-supplied capability can grow this table.\nconst builtinTokens = new Map(Array.from(KNOWN_CAPABILITIES, cap => [cap, cap]));\n\n/** Max total capability tokens accepted per socket. */"
-			},
-			{
-				"lead": "if (caps.size < MAX_HELLO_CAPS) caps.add(raw);",
-				"ours": "if (caps.size < MAX_HELLO_CAPS) caps.add(builtinTokens.get(raw) ?? raw);"
-			}
-		]
+		"file": "src/runtime/utils/hello-caps.js"
 	},
 	{
 		"file": "src/runtime/utils/platform-clone.js"
@@ -7472,5 +7450,18 @@
 	},
 	{
 		"file": "test/webhooks-redirect-gate.test.js"
+	},
+	{
+		"file": "test/lease-flow.test.js",
+		"adaptations": [
+			{
+				"lead": "let uWS;\ntry {\n\tuWS = (await import('uWebSockets.js')).default;\n} catch {\n\tuWS = null;\n}\nconst describeUWS = uWS ? describe : describe.skip;\nconst { createTestServer } = uWS ? await import('../src/testing.js') : {};\n",
+				"ours": "const { createTestServer } = await import('../src/testing.js');\n"
+			},
+			{
+				"lead": "describeUWS('send gate over the wire', () => {\n",
+				"ours": "describe('send gate over the wire', () => {\n"
+			}
+		]
 	}
 ]

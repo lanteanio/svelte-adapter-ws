@@ -120,7 +120,7 @@
 		"test/dropped-send-stats-real.test.js": "cb3e451",
 		"test/fixture/src/hooks.ws.topic-stats.js": "ae6a8cd",
 		"test/topic-broadcast-stats-real.test.js": "45ba6f1",
-		"src/runtime/utils/ws-symbols.js": "6c2c9b21",
+		"src/runtime/utils/ws-symbols.js": "85684ac7",
 		"test/subscription-accounting.test.js": "9efd11a",
 		"test/fixture/src/hooks.ws.auth-abort.js": "4a70bca",
 		"test/fixture/src/hooks.ws.attribution.js": "74990b8d",
@@ -616,7 +616,7 @@
 		"test/crdt-dos-bounds.test.js": "e9ab518b",
 		"test/smooth-cell-events-lifecycle-packaging.test.js": "e9ab518b",
 		"src/runtime/utils/wire-revision.js": "e9ab518b",
-		"src/runtime/utils/hello-caps.js": "846cdab3",
+		"src/runtime/utils/hello-caps.js": "85684ac7",
 		"src/runtime/utils/platform-clone.js": "6c2c9b21",
 		"test/client-binary.test.js": "e9ab518b",
 		"test/client-offline.test.js": "e9ab518b",
@@ -630,7 +630,8 @@
 		"src/runtime/utils/open-subscribe-notice.js": "c932568e",
 		"test/open-subscribe-notice-real.test.js": "c932568e",
 		"src/runtime/utils/metrics-merge.js": "d0aa6507",
-		"test/builtin-metrics-registry.test.js": "d0aa6507"
+		"test/builtin-metrics-registry.test.js": "d0aa6507",
+		"test/lease-flow.test.js": "85684ac7"
 	},
 	"fileSections": {
 		"src/vite.js": {

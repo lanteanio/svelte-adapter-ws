@@ -39,18 +39,19 @@ it('expires a negotiated lease on the injected monotonic clock', async () => {
 	const { parsed: first } = await conn.waitFor(f => f?.type === 'lease', 3000);
 	expect(first).toEqual({ type: 'lease', count: 256, ttlMs: 10000 });
 	const slot = user[WS_LEASE];
-	expect(slot).toEqual({ granted: 256, expiresAt: scheduler.now() + 10000, saturation: 0 });
+	expect(slot).toEqual({ granted: 256, saturation: 0 });
 	const client = createLeaseState({ requestCount: first.count, ttlMs: first.ttlMs, now: scheduler.now });
 	client.grant();
-	await scheduler.advanceTo(slot.expiresAt - 1);
+	const deadline = client.expiresAt();
+	expect(deadline).toBe(scheduler.now() + 10000);
+	await scheduler.advanceTo(deadline - 1);
 	expect(client.tryAcquire()).toBe(true);
-	const deadline = slot.expiresAt;
 	const repeated = once(conn.ws, 'message');
 	conn.send({ type: 'hello', caps: ['lease', 'hello.ok:1'] });
 	const ack = JSON.parse((await repeated)[0]);
 	expect(ack.type).toBe('hello-ok');
 	expect(ack).not.toHaveProperty('lease');
-	expect(slot.expiresAt).toBe(deadline);
+	expect(user[WS_LEASE]).toBe(slot);
 	await scheduler.advanceTo(deadline);
 	expect(client.tryAcquire()).toBe(false);
 	expect(client.enqueue('delayed')).toBe(true);
@@ -60,7 +61,7 @@ it('expires a negotiated lease on the injected monotonic clock', async () => {
 	expect(next).toEqual({ type: 'lease', count: 256, ttlMs: 10000 });
 	expect(client.requestN(next.count, next.ttlMs)).toEqual(['delayed']);
 	expect(user[WS_LEASE]).toBe(slot);
-	expect(slot).toEqual({ granted: 256, expiresAt: deadline + 10000, saturation: 1 / 256 });
+	expect(slot).toEqual({ granted: 256, saturation: 1 / 256 });
 });
 
 it.each([
