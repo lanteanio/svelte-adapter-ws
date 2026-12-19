@@ -54,6 +54,7 @@ globalThis.cancelAnimationFrame = clearTimeout;
 
 const clientModule = await import('../src/client.js');
 const cursorClient = await import('../src/plugins/cursor/client.js');
+const { selfChannels } = await import('../src/plugins/cursor/cursor-store.js');
 
 const flush = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
@@ -119,5 +120,15 @@ describe('cursor worker page lifecycle forwarding', () => {
 			conn.close();
 			vi.unstubAllGlobals();
 		}
+	});
+
+	it('releases the identity capture of move() when the canvas unmounts', async () => {
+		const topic = freshTopic();
+		const stop = cursorClient.cursor(topic, { canvas: makeCanvas(), rendering: 'worker' }).mount();
+		await flush();
+		cursorClient.move(topic, { x: 1, y: 2 });
+		expect(selfChannels.has(topic)).toBe(true);
+		stop();
+		expect(selfChannels.has(topic)).toBe(false);
 	});
 });
