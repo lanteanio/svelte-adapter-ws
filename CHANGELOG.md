@@ -235,8 +235,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The dev dashboard and its saved diagnostic report now identify the WS
   adapter in both the page title and heading.
 - HTTP and WebSocket requests agree on forwarded protocols and the decimal
-  port range 0 to 65535. Hexadecimal IPv4-mapped proxy ranges below /96
-  are rejected at startup.
+  port range 0 to 65535, which the warning for a refused port names. A
+  percent-encoded scheme such as `%68ttps` now answers 400 on rendered
+  pages. Hexadecimal IPv4-mapped proxy ranges below /96 are rejected at
+  startup.
 - Rendered responses match compressible media types regardless of case.
 - Simulations now control lease expiry, chaos sampling, warmup deadlines
   and browser frame scheduling. Run `npm run sim:golden` to check the

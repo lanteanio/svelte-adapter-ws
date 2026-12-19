@@ -1844,20 +1844,12 @@
 		"file": "src/runtime/utils/origin.js",
 		"adaptations": [
 			{
-				"lead": "if (!PORT.test(requestPort)) return false;",
-				"ours": "if (!validPort(requestPort)) return false;"
+				"lead": "import { ADAPTER_ERROR_IDS, adapterErrorMessage } from '../error-registry.js';\n",
+				"ours": ""
 			},
 			{
-				"lead": "/** A port as RFC 3986 spells one. */\nconst PORT = /^[0-9]+$/;",
-				"ours": "/** @param {string} port */\nfunction validPort(port) {\n\treturn /^[0-9]+$/.test(port) && Number(port) <= 65535;\n}"
-			},
-			{
-				"lead": "\tconst defaultProtocol = source.isTls ? 'https' : 'http';\n\tlet protocol = defaultProtocol;\n\tif (source.protocolHeader) {\n\t\tconst claimed = headers[source.protocolHeader];\n\t\tif (claimed) {\n\t\t\ttry {\n\t\t\t\tprotocol = decodeURIComponent(claimed).toLowerCase();\n\t\t\t} catch {\n\t\t\t\tthrow new OriginHeaderError(source.protocolHeader, \"'http' or 'https'\");\n\t\t\t}\n\t\t}\n\t}",
-				"ours": "\tconst claimed = source.protocolHeader && headers[source.protocolHeader];\n\tconst protocol = claimed ? claimed.toLowerCase() : (source.isTls ? 'https' : 'http');"
-			},
-			{
-				"lead": "if (!PORT.test(port)) throw new OriginHeaderError",
-				"ours": "if (!validPort(port)) throw new OriginHeaderError"
+				"lead": "\treturn adapterErrorMessage(ADAPTER_ERROR_IDS.ORIGIN_HOST_PIN,\n\t\t`${p}ORIGIN env unset,",
+				"ours": "\treturn (\n\t\t\"WebSocket upgrade is configured with allowedOrigins: 'same-origin' but \" +\n\t\t`no host pin is in place: ${p}ORIGIN env unset,"
 			}
 		]
 	},
@@ -1938,13 +1930,7 @@
 		"file": "src/runtime/utils/topic.js"
 	},
 	{
-		"file": "src/runtime/utils/trusted-proxies.js",
-		"adaptations": [
-			{
-				"lead": "\t\t\tif (dotted && bits > 32 && bits < 96) {\n\t\t\t\tthrow new Error(`${setting} entry \"${entry}\" has an invalid mapped prefix length (0-32 or 96-128)`);\n\t\t\t}\n\t\t\tconst legacyDotted = dotted && bits <= 32;\n\t\t\tif (bits >= 96 || legacyDotted) {\n\t\t\t\tconst v4Bits = legacyDotted ? bits : bits - 96;\n\t\t\t\tconst mask = v4Bits === 0 ? 0 : (~0 << (32 - v4Bits)) >>> 0;\n\t\t\t\tipv4.push({ mask, net: (parsed.v4 & mask) >>> 0 });\n\t\t\t} else {\n\t\t\t\tconst v6 = (0xffffn << 32n) | BigInt(parsed.v4);\n\t\t\t\tconst shift = BigInt(128 - bits);\n\t\t\t\tipv6.push({ shift, net: v6 >> shift });\n\t\t\t}",
-				"ours": "\t\t\tconst legacyDotted = dotted && bits <= 32;\n\t\t\tif (bits < 96 && !legacyDotted) {\n\t\t\t\tconst valid = dotted ? '0-32 or 96-128' : '96-128';\n\t\t\t\tthrow new Error(`${setting} entry \"${entry}\" has an invalid mapped prefix length (${valid})`);\n\t\t\t}\n\t\t\tconst v4Bits = legacyDotted ? bits : bits - 96;\n\t\t\tconst mask = v4Bits === 0 ? 0 : (~0 << (32 - v4Bits)) >>> 0;\n\t\t\tipv4.push({ mask, net: (parsed.v4 & mask) >>> 0 });"
-			}
-		]
+		"file": "src/runtime/utils/trusted-proxies.js"
 	},
 	{
 		"file": "src/runtime/utils/unsubscribe-hook.js"
@@ -6974,10 +6960,6 @@
 		"file": "test/trusted-proxies.test.js",
 		"adaptations": [
 			{
-				"lead": "expect(() => createTrustedProxyMatcher('::ffff:10.0.0.0/33')).toThrow(/prefix length/);",
-				"ours": "expect(() => createTrustedProxyMatcher('::ffff:10.0.0.0/33')).toThrow(/prefix length/);\n\t\texpect(() => createTrustedProxyMatcher('::ffff:0:0/64')).toThrow(/prefix length/);\n\t\texpect(createTrustedProxyMatcher('::ffff:0:0/96').match('10.1.2.3')).toBe(true);"
-			},
-			{
 				"lead": "\n// - PROXY protocol v2 (live binary behavior) ---------------------------------\n// Locks the two facts resolveTransportAddress depends on: uWS parses a PP2\n// preamble natively (getProxiedRemoteAddressAsText returns the claimed source\n// address), and returns an empty string when no preamble was sent.\n\ndescribe('uWS PROXY protocol v2 parsing (live)', () => {\n\tit('matches an actual IPv4 loopback peer on a dual-stack listener', async () => {\n\t\tconst uWS = (await import('uWebSockets.js')).default;\n\t\tlet peer;\n\t\tconst app = uWS.App().get('/', (res) => {\n\t\t\tpeer = new TextDecoder().decode(res.getRemoteAddressAsText());\n\t\t\tres.end('ok', true);\n\t\t});\n\t\tconst token = await new Promise((resolve) => app.listen('::', 0, resolve));\n\t\texpect(token).toBeTruthy();\n\t\ttry {\n\t\t\tconst response = await fetch('http://127.0.0.1:' + uWS.us_socket_local_port(token));\n\t\t\texpect(await response.text()).toBe('ok');\n\t\t\texpect(peer).toContain(':');\n\t\t\texpect(createTrustedProxyMatcher('127.0.0.1').match(peer)).toBe(true);\n\t\t\texpect(createTrustedProxyMatcher('127.0.0.0/8').match(peer)).toBe(true);\n\t\t\texpect(createTrustedProxyMatcher('192.0.2.0/24').match(peer)).toBe(false);\n\t\t} finally {\n\t\t\tuWS.us_listen_socket_close(token);\n\t\t}\n\t});\n\n\tit('reports the PP2 source address, and empty without a preamble', async () => {\n\t\tconst uWS = (await import('uWebSockets.js')).default;\n\t\tconst net = await import('node:net');\n\t\tconst td = new TextDecoder();\n\n\t\t/** @type {{ direct: string, proxied: string }[]} */\n\t\tconst seen = [];\n\t\tconst app = uWS.App().get('/*', (res) => {\n\t\t\tseen.push({\n\t\t\t\tdirect: td.decode(res.getRemoteAddressAsText()),\n\t\t\t\tproxied: td.decode(res.getProxiedRemoteAddressAsText())\n\t\t\t});\n\t\t\tres.end('ok');\n\t\t});\n\n\t\tconst token = await new Promise((resolve) => app.listen('127.0.0.1', 0, resolve));\n\t\texpect(token).toBeTruthy();\n\t\tconst port = uWS.us_socket_local_port(token);\n\n\t\tconst pp2 = (() => {\n\t\t\tconst sig = Buffer.from([0x0d, 0x0a, 0x0d, 0x0a, 0x00, 0x0d, 0x0a, 0x51, 0x55, 0x49, 0x54, 0x0a]);\n\t\t\tconst meta = Buffer.from([0x21, 0x11, 0x00, 0x0c]); // v2 PROXY, AF_INET/STREAM, len 12\n\t\t\tconst addrs = Buffer.alloc(12);\n\t\t\t'203.0.113.99'.split('.').forEach((o, i) => addrs.writeUInt8(Number(o), i));\n\t\t\t'127.0.0.1'.split('.').forEach((o, i) => addrs.writeUInt8(Number(o), 4 + i));\n\t\t\taddrs.writeUInt16BE(51234, 8);\n\t\t\taddrs.writeUInt16BE(port, 10);\n\t\t\treturn Buffer.concat([sig, meta, addrs]);\n\t\t})();\n\n\t\tconst request = (prefix) => new Promise((resolve, reject) => {\n\t\t\tconst sock = net.connect(port, '127.0.0.1', () => {\n\t\t\t\tif (prefix) sock.write(prefix);\n\t\t\t\tsock.write('GET / HTTP/1.1\\r\\nHost: x\\r\\nConnection: close\\r\\n\\r\\n');\n\t\t\t});\n\t\t\tsock.on('data', () => {});\n\t\t\tsock.on('end', resolve);\n\t\t\tsock.on('error', reject);\n\t\t\tsock.setTimeout(5000, () => { sock.destroy(); reject(new Error('timeout')); });\n\t\t});\n\n\t\ttry {\n\t\t\tawait request(null);\n\t\t\tawait request(pp2);\n\t\t} finally {\n\t\t\tuWS.us_listen_socket_close(token);\n\t\t}\n\n\t\texpect(seen).toHaveLength(2);\n\t\texpect(seen[0].proxied).toBe('');\n\t\texpect(seen[1].direct === '127.0.0.1' || seen[1].direct === '::ffff:127.0.0.1').toBe(true);\n\t\texpect(seen[1].proxied).toBe('203.0.113.99');\n\t});\n});\n",
 				"ours": ""
 			}
@@ -6987,13 +6969,7 @@
 		"file": "test/ws-auth-origin.test.js"
 	},
 	{
-		"file": "test/origin-port-proxy-real.test.js",
-		"adaptations": [
-			{
-				"lead": "['http', 'example.com', '8080'], ['https', 'example.com', '4433'],",
-				"ours": "['http', 'example.com', '8080'], ['https', 'example.com', '4433'],\n\t\t['HTTPS', 'example.com', '000'], ['http', 'example.com', '065535'],"
-			}
-		]
+		"file": "test/origin-port-proxy-real.test.js"
 	},
 	{
 		"file": "test/trusted-proxies-headers.test.js",
