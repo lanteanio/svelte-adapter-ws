@@ -275,6 +275,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `instanceof WebhookCircuitOpenError` recognizes errors from separately
   loaded copies of the webhook breaker. The error code remains
   `WEBHOOK_CIRCUIT_OPEN`.
+- SvelteKit 3 builds without the Vite plugin resolve an aliased WebSocket
+  handler from the Vite root and read its `.env` files there, also when that
+  is not the working directory.
 - A webhook receiver that answers `101 Switching Protocols` now fails the
   attempt. The delivery used to wait forever and kept its place in the
   caller's concurrency limit.

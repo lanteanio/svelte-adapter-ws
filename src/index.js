@@ -701,8 +701,19 @@ export default function (opts = {}) {
 		'primary-init': websocket?.primaryInit
 	};
 
+	// SvelteKit 3 resolves alias targets from the Vite root, which its builder
+	// does not expose. The plugin the adapter contributes records it.
+	let viteRoot = null;
+
 	return {
 		name: 'adapter-ws',
+
+		// SvelteKit 3 places adapter plugins in the app's Vite configuration;
+		// SvelteKit 2 ignores this.
+		vite: {
+			plugins: [{ name: 'adapter-ws:root', configResolved(config) { viteRoot = config.root; } }]
+		},
+
 		serverModules,
 		bodyLimits,
 
@@ -728,7 +739,7 @@ export default function (opts = {}) {
 		async adapt(builder) {
 			const flatConfig = !!builder.config.paths;
 			const kitConfig = flatConfig ? builder.config : builder.config.kit;
-			const aliases = kitAliases(kitConfig, flatConfig);
+			const aliases = kitAliases(kitConfig, flatConfig, viteRoot ?? undefined);
 			const moduleOptionPath = (specifier) => resolveAliasedModule(specifier, aliases) ?? path.resolve(specifier);
 			const tmp = builder.getBuildDirectory('adapter-ws');
 

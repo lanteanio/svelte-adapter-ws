@@ -92,7 +92,7 @@ function makeKit3Builder() {
 			paths: { base: '' },
 			env: { dir: appDir },
 			files: { assets: path.join(appDir, 'static') },
-			alias: {},
+			alias: { $hooks: 'hooks' },
 			version: { name: 'kit3' }
 		},
 		writeClient(/** @type {string} */ dest) {
@@ -140,7 +140,11 @@ beforeAll(async () => {
 	}));
 	// Each user module records, at module scope, whether SvelteKit had already
 	// initialized when it evaluated.
-	writeFileSync(path.join(appDir, 'socket.js'), [
+	// The handler is named by an alias, which SvelteKit 3 resolves from the Vite
+	// root. Here that is web/, not the working directory.
+	const viteRoot = path.join(appDir, 'web');
+	mkdirSync(path.join(viteRoot, 'hooks'), { recursive: true });
+	writeFileSync(path.join(viteRoot, 'hooks', 'socket.js'), [
 		'const seen = globalThis.__kit3InitEnv;',
 		'globalThis.__kit3HandlerSaw = seen ?? null;',
 		'export function open() {}',
@@ -165,11 +169,12 @@ beforeAll(async () => {
 		const instance = adapter({
 			out,
 			websocket: {
-				handler: './socket.js',
+				handler: '$hooks/socket.js',
 				metrics: './metrics.js',
 				upgradeAdmission: { waitingRoom: { renderer: './renderer.js' } }
 			}
 		});
+		for (const plugin of instance.vite.plugins) plugin.configResolved({ root: viteRoot });
 		await instance.adapt(makeKit3Builder());
 	} finally {
 		process.chdir(originalCwd);
