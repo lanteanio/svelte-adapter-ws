@@ -922,7 +922,13 @@
 		"file": "src/plugins/webhooks/server.d.ts"
 	},
 	{
-		"file": "src/plugins/webhooks/server.js"
+		"file": "src/plugins/webhooks/server.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\tif (!decided) { decided = true; reject(err); }\n\t\t});\n\t\treq.end(body);",
+				"ours": "\t\t\tif (!decided) { decided = true; reject(err); }\n\t\t});\n\t\t// node closes a protocol upgrade nobody listens for without an 'error'.\n\t\treq.on('close', () => {\n\t\t\tclearDeadline();\n\t\t\tif (!decided) { decided = true; reject(new Error('outbound webhook: connection closed without a response')); }\n\t\t});\n\t\treq.end(body);"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/audit-snapshot.js"

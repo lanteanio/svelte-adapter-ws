@@ -275,6 +275,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `instanceof WebhookCircuitOpenError` recognizes errors from separately
   loaded copies of the webhook breaker. The error code remains
   `WEBHOOK_CIRCUIT_OPEN`.
+- A webhook receiver that answers `101 Switching Protocols` now fails the
+  attempt. The delivery used to wait forever and kept its place in the
+  caller's concurrency limit.
 - A webhook delivery that ends before its first request gives its half-open
   probe back, so the circuit breaker can try the endpoint again. `guard()`
   returns that release function. Custom breakers may still return nothing.

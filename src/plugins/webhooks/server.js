@@ -594,6 +594,11 @@ function httpDeliver(url, lookup, headers, body, timeoutMs) {
 			clearDeadline();
 			if (!decided) { decided = true; reject(err); }
 		});
+		// node closes a protocol upgrade nobody listens for without an 'error'.
+		req.on('close', () => {
+			clearDeadline();
+			if (!decided) { decided = true; reject(new Error('outbound webhook: connection closed without a response')); }
+		});
 		req.end(body);
 	});
 }
