@@ -375,8 +375,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   opening a listener. Omit `host` to use the default address.
 - `createTestServer` warns about unknown options and misspelled hook names
   and suggests the closest match. It also reports bad hooks, out-of-range
-  numeric ports and unused production settings without preventing a test
-  server from starting. A hook set to `null` or `false` is off. Bind errors
+  numeric ports, options that are not an object and unused production
+  settings without preventing a test server from starting. A hook set to `null` or `false` is off. Bind errors
   include the requested address and port and keep the Node error as `cause`.
   A conditional `handler: enabled && hooks` still starts with a warning
   when disabled. A `null` handler is invalid.

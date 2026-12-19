@@ -1144,7 +1144,8 @@
 			},
 			{
 				"lead": "it.runIf(hasUWS).each(",
-				"ours": "it.each("
+				"ours": "it.each(",
+				"all": true
 			},
 			{
 				"lead": "allowedOrigins: '*', sendPingsAutomatically: false, workers: { compute: 1 },",

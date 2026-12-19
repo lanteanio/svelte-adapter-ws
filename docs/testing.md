@@ -12,7 +12,8 @@ advertised HTTP and WebSocket URLs without a host, so the server rejects it.
 
 Omit `handler` or pass `{}` when you have no hooks. In JavaScript,
 `handler: enabled && hooks` starts with a warning when disabled. Passing
-`0`, `''` or an array also warns. Passing `null` rejects startup.
+`0`, `''` or an array also warns. Passing `null` rejects startup. The same
+rules apply to the options themselves, as in `createTestServer(enabled && options)`.
 
 Use an integer `port` from 0 to 65535. The default `0` lets the system choose
 a free port. Other numbers are wrapped into that range with a warning. A
