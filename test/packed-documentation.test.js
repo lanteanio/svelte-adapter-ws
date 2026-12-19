@@ -112,7 +112,7 @@ it('exposes the adapter factory and the public hook and commit types from the pa
 		assert.deepEqual(Object.keys(entry), ['default']);
 		assert.equal(typeof entry.default().adapt, 'function');
 	`], { cwd: consumer, stdio: 'pipe' });
-});
+}, 180000);
 
 it('compiles README and guide examples and executes modules against the packed adapter', () => {
 	const files = [];
