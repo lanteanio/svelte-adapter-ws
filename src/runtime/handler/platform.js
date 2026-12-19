@@ -60,11 +60,11 @@ import { createSharedTopicEntry, registerSharedCodecPrefixes, matchSharedTopicPr
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './relay-wire-encoding.js';
 import { batchEnvelopeFor, prepareReceivedBatch } from './batch-envelope.js';
 import { admitSharedTopic } from './shared-topic-admission.js';
-import { MAX_SHARED_TOPICS, sharedCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
+import { MAX_SHARED_TOPICS, sharedCohortRefs, sharedJsonCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
 import { seqBound } from './seq-bound.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, hasPoisonedWireCap } from './wire-state.js';
-import { deliverStatelessWireFanout, deliverStatefulWireBatch, encodeStatelessWirePayload } from './wire-fanout.js';
+import { createWireWalkJsonCheck, deliverStatelessWireFanout, deliverStatefulWireBatch, encodeStatelessWirePayload } from './wire-fanout.js';
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
 import { batchRelay, batchRelayCoalesced, relayBatched } from './relay.js';
 import {
@@ -83,7 +83,14 @@ import {
 const RELAY_RECEIVE = Symbol('adapter-ws.relay-receive');
 const relayEncoding = createRelayWireEncoding(wsConnections, wireStatePoisoned);
 const jsonSubscribers = (topic) => numSubscribers(topic + '\0json');
-const emptyTopic = (topic) => subscribersOf(topic) === null;
+const emptyTopic = (topic) => numSubscribers(topic) === 0;
+const wireReaders = {
+	prepare: prepareSharedTopic, empty: emptyTopic, json: jsonSubscribers,
+	walkNeedsJson: createWireWalkJsonCheck({
+		connections: wsConnections, members: (topic) => new OpenSubscribers(topic), capCounts, sharedTopics,
+		jsonRefs: sharedJsonCohortRefs, hasPoisoned: hasPoisonedWireCap, isPoisoned: wireStatePoisoned
+	})
+};
 const sharedSubscribers = { numSubscribers };
 
 function promoteSharedTopic(topic, capability) {
@@ -100,6 +107,21 @@ function promoteSharedTopic(topic, capability) {
 		joinSharedCohort(ws, ud, topic, entry);
 	}
 	return entry;
+}
+
+// The open sockets of one topic, as the delivery walk visits them. A
+// generator in its place costs about twice as much per socket.
+class OpenSubscribers {
+	constructor(topic) { this.raw = (subscribersOf(topic) ?? []).values(); }
+	[Symbol.iterator]() { return this; }
+	next() {
+		for (;;) {
+			const step = this.raw.next();
+			if (step.done) return step;
+			const ws = step.value.readyState === OPEN ? wsWrappers.get(step.value) : undefined;
+			if (ws) return { done: false, value: ws };
+		}
+	}
 }
 
 function prepareSharedTopic(topic, capability, mayPromote = true) {
@@ -739,9 +761,9 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	const capturedBody = prepared ? prepared.body :
 		deliveryAuthorizationArmed || isRelay ? preparedBatchBody(options) : undefined;
 	const lazy = prepared ? capturedBody === null
-		: capturedBody == null && !relayed && resumeBuffers.size === 0 && capable &&
-			(wire.state ? isRelay && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size
-				: binaryOnly(wire, payload, excludeWs !== null, topic, prepareSharedTopic, emptyTopic, jsonSubscribers, wsConnections, capCounts, hasPoisonedWireCap));
+		: capturedBody == null && !relayed && resumeBuffers.size === 0 &&
+			(wire?.state ? capable && isRelay && !hasPoisonedWireCap(wire.capability) && capCounts.count(wire.capability) >= wsConnections.size
+				: binaryOnly(wire, payload, excludeWs, topic, wireReaders));
 	const body = lazy ? null : capturedBody ?? (prefix + envelopeData(data));
 	const requestedEpoch = resolvePublishEpoch(options?.epoch);
 	// A relayed frame carries the origin worker's stamp verbatim: the
@@ -797,7 +819,9 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	const relayData = relayCap !== undefined ? data : undefined;
 	// A global decline uses the same JSON envelope on every worker.
 	// A local absence of capable peers still allows binary on the relay.
-	if (declined || !wire || typeof wire.capability !== 'string' || !capCounts.has(wire.capability)) {
+	// An excluding publish that skipped the JSON form takes the walk below.
+	if (declined || !wire || typeof wire.capability !== 'string' ||
+		(!capCounts.has(wire.capability) && (excludeWs === null || envelope !== null))) {
 		if (envelope === null && (envelope = fallback(numSubscribers(topic))) === null) {
 			counters.publishOutcomeHook?.(false);
 			if (!prepared && missed.count) relayEncoding.unsent(wire.capability, topic, missed.count);
@@ -2057,8 +2081,7 @@ export const platform = {
 					const version = codecVersion(wire);
 					const encoded = wire != null && isWireVersion(version) && (capCounts.has(wire.capability) || excluded != null);
 					const payload = encoded ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
-					const skip = canSkip && encoded && binaryOnly(wire, payload, Boolean(excluded),
-						topic, prepareSharedTopic, emptyTopic, jsonSubscribers, wsConnections, capCounts, hasPoisonedWireCap, mayPromote);
+					const skip = canSkip && encoded && binaryOnly(wire, payload, excluded, topic, wireReaders, mayPromote);
 					prepared[i] = {
 						body: skip ? null : bodies ? bodies[i] : prefix + envelopeData(datas[i]),
 						encoded, version,

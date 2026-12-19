@@ -3,17 +3,14 @@ import { WIRE_NO_SEQ_CAP, WIRE_FLAG_NO_SEQ, buildBinaryFrame, buildBinaryGenerat
 
 // The caller has validated the prefix, admission and sequence authority.
 // A null body is a decision, not an invitation to serialize after stamping.
-export function binaryOnly(wire, payload, excluding, topic, prepare, empty, jsonReaders, connections, counts, poisoned, mayPromote = true) {
-	if (payload == null || !counts.has(wire.capability)) return false;
-	if (empty(topic)) return true;
-	if (wire.shared) {
-		// A promoted topic knows its JSON readers, also when the publish walks
-		// its connections to leave one out. Connections elsewhere do not matter.
-		const matches = prepare(topic, wire.capability, mayPromote && !excluding)?.capability === wire.capability;
-		if (matches) return jsonReaders(topic) === 0 && (!excluding || !poisoned(wire.capability));
-		if (!excluding) return false;
+export function binaryOnly(wire, payload, excludeWs, topic, readers, mayPromote = true) {
+	if (payload == null) return false;
+	if (wire.shared && !excludeWs) {
+		const entry = readers.prepare(topic, wire.capability, mayPromote);
+		if (entry !== undefined) return entry.capability === wire.capability && readers.json(topic) === 0;
+		return readers.empty(topic);
 	}
-	return connections.size > 0 && !poisoned(wire.capability) && counts.count(wire.capability) >= connections.size;
+	return readers.empty(topic) || !readers.walkNeedsJson(topic, wire, excludeWs);
 }
 
 // A failed announcement or reentrant membership change can make a JSON

@@ -43,7 +43,7 @@ import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } f
 import { batchEnvelopeFor, prepareReceivedBatch } from './runtime/handler/batch-envelope.js';
 import { admitSharedTopic } from './runtime/handler/shared-topic-admission.js';
 import { MAX_SHARED_TOPICS, sharedTopicAvailable, createSharedTopicsFullReporter, createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
-import { deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
+import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from './runtime/utils/upgrade-headers.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';
 import { carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook, deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked, deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame, exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, deniesUngrantedObserve } from './runtime/utils/subscribe-policy.js';
@@ -1994,6 +1994,13 @@ export async function createTestServer(input = {}) {
 	const relayEncoding = createRelayWireEncoding(wsConnections, wireStatePoisonedT);
 	const jsonSubscribersT = (topic) => app.numSubscribers(topic + '\0json');
 	const emptyTopicT = (topic) => app.numSubscribers(topic) === 0;
+	const wireReadersT = {
+		prepare: prepareSharedTopicT, empty: emptyTopicT, json: jsonSubscribersT,
+		walkNeedsJson: createWireWalkJsonCheck({
+			connections: wsConnections, members: () => wsConnections, capCounts: capCountsT, sharedTopics: sharedTopicsT,
+			jsonRefs: (topic) => sharedWireIds.jsonRefs(topic), hasPoisoned: hasPoisonedWireCapT, isPoisoned: wireStatePoisonedT
+		})
+	};
 	const reportSharedTopicsFullT = createSharedTopicsFullReporter({ monotonicNow });
 	// Per-server wire-id table (NOT the module singleton), so two test servers in one
 	// process never co-mingle shared ids or refcounts. Production uses one table per
@@ -2770,9 +2777,9 @@ export async function createTestServer(input = {}) {
 					: prepared?.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
 				const capturedBody = prepared ? prepared.body : preparedBatchBody(options);
 				const lazy = prepared ? capturedBody === null
-					: capturedBody == null && !relayed && resumeBuffersT.size === 0 && capable &&
-						(wire.state ? isRelay && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size
-							: binaryOnly(wire, payload, excludeWs !== null, topic, prepareSharedTopicT, emptyTopicT, jsonSubscribersT, wsConnections, capCountsT, hasPoisonedWireCapT));
+					: capturedBody == null && !relayed && resumeBuffersT.size === 0 &&
+						(wire?.state ? capable && isRelay && !hasPoisonedWireCapT(wire.capability) && capCountsT.count(wire.capability) >= wsConnections.size
+							: binaryOnly(wire, payload, excludeWs, topic, wireReadersT));
 				const body = lazy ? null : capturedBody ?? (prefix + envelopeData(data));
 				const requestedEpoch = resolvePublishEpoch(options?.epoch);
 				// The coercion stays on the READ side, as production: it decides the
@@ -3125,8 +3132,7 @@ export async function createTestServer(input = {}) {
 						const version = codecVersion(wire);
 						const encoded = wire != null && isWireVersion(version) && (capCountsT.has(wire.capability) || excluded != null);
 						const payload = encoded ? encodeStatelessWirePayload(wire, event, statelessDatas[i]) : undefined;
-						const skip = canSkip && encoded && binaryOnly(wire, payload, Boolean(excluded),
-							topic, prepareSharedTopicT, emptyTopicT, jsonSubscribersT, wsConnections, capCountsT, hasPoisonedWireCapT, mayPromote);
+						const skip = canSkip && encoded && binaryOnly(wire, payload, excluded, topic, wireReadersT, mayPromote);
 						prepared[i] = {
 							body: skip ? null : bodies ? bodies[i] : prefix + envelopeData(statelessDatas[i]),
 							encoded, version,

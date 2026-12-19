@@ -97,6 +97,197 @@ for (const surface of ['production', 'testing']) {
 			}
 		});
 
+		it.each([false, true])('skips outer JSON on unwatched shared topics and after the last subscriber leaves, batch %s', async (batch) => {
+			const codec = createCellWireCodec();
+			const emptyTopic = 'cell-empty-' + ++serial;
+			const leavingTopic = 'cell-leave-' + ++serial;
+			const bin = await connect([leavingTopic], [CELL_CAPABILITY]);
+			const unrelated = await connect([emptyTopic + '-other']);
+			const makeCounted = () => {
+				let outer = 0;
+				const data = { key: 'p', t: 4, data: { x: 1, y: 2 } };
+				Object.defineProperty(data, 'toJSON', { value() { outer++; return data; } });
+				return { data, count: () => outer };
+			};
+			try {
+				// Never-subscribed shared topic: two consecutive publishes stay at 0 outer serializations.
+				for (let round = 0; round < 2; round++) {
+					const probe = makeCounted();
+					if (batch) {
+						expect(platform.publishWireBatch(emptyTopic, 'update', [{ data: probe.data }, { data: probe.data }], codec)).toBe(false);
+					} else {
+						expect(platform.publishWire(emptyTopic, 'update', probe.data, codec)).toBe(false);
+					}
+					expect(probe.count()).toBe(0);
+				}
+
+				// Promote leavingTopic, unsubscribe the sole subscriber (keeping bin connected), and publish again.
+				expect(platform.publishWire(leavingTopic, 'update', { key: 'warm', t: 1, data: { x: 0, y: 0 } }, codec)).toBe(true);
+				await barrier(bin);
+				expect(bin.binaryFrames).toHaveLength(1);
+				bin.client.send({ type: 'unsubscribe', topic: leavingTopic });
+				await expect.poll(() => {
+					const subs = bin.socket.getUserData()[WS_SUBSCRIPTIONS];
+					return !subs || !subs.has(leavingTopic);
+				}, { timeout: 2000 }).toBe(true);
+
+				const afterLeave = makeCounted();
+				if (batch) {
+					expect(platform.publishWireBatch(leavingTopic, 'update', [{ data: afterLeave.data }, { data: afterLeave.data }], codec)).toBe(false);
+				} else {
+					expect(platform.publishWire(leavingTopic, 'update', afterLeave.data, codec)).toBe(false);
+				}
+				expect(afterLeave.count()).toBe(0);
+			} finally {
+				bin.client.close();
+				unrelated.client.close();
+				await expect.poll(() => connections.size).toBe(0);
+			}
+		});
+
+		it.each([false, true])('skips outer JSON for excludeWs on a promoted binary-only shared topic despite unrelated JSON connections, batch %s', async (batch) => {
+			const codec = createCellWireCodec();
+			const topic = 'cell-exclude-' + ++serial;
+			const b1 = await connect([topic], [CELL_CAPABILITY]);
+			const b2 = await connect([topic], [CELL_CAPABILITY]);
+			const unrelatedJson = await connect([topic + '-unrelated'], []);
+			try {
+				// Promote the shared topic to binary-only cohorts.
+				platform.publishWire(topic, 'update', { key: 'seed', t: 1, data: { x: 0, y: 0 } }, codec);
+				await barrier(b1);
+				await barrier(b2);
+				expect(b1.binaryFrames).toHaveLength(1);
+				expect(b2.binaryFrames).toHaveLength(1);
+
+				let outer = 0;
+				const data = { key: 'p1', t: 2, data: { x: 5, y: 6, hp: 80 } };
+				Object.defineProperty(data, 'toJSON', { value() { outer++; return data; } });
+				if (batch) {
+					platform.publishWireBatch(topic, 'update', [
+						{ data, excludeWs: b1.socket },
+						{ data, excludeWs: b1.socket }
+					], codec);
+					platform.publishWireBatch(topic, 'update', [{ data }], codec, { excludeWs: b1.socket });
+				} else {
+					platform.publishWire(topic, 'update', data, codec, { excludeWs: b1.socket });
+				}
+				expect(outer).toBe(0);
+				await barrier(b1);
+				await barrier(b2);
+				expect(b1.binaryFrames).toHaveLength(1);
+				expect(b2.binaryFrames).toHaveLength(batch ? 4 : 2);
+
+				// Once a JSON reader subscribes to THIS topic, excludeWs falls back to serializing.
+				const jsonMember = await connect([topic], []);
+				try {
+					let mixedOuter = 0;
+					const mixedData = { key: 'p2', t: 3, data: { x: 7, y: 8, hp: 70 } };
+					Object.defineProperty(mixedData, 'toJSON', { value() { mixedOuter++; return mixedData; } });
+					if (batch) {
+						platform.publishWireBatch(topic, 'update', [{ data: mixedData, excludeWs: b1.socket }], codec);
+					} else {
+						platform.publishWire(topic, 'update', mixedData, codec, { excludeWs: b1.socket });
+					}
+					expect(mixedOuter).toBe(1);
+					expect(await jsonMember.client.waitFor((f) => f?.topic === topic && f.data?.key === 'p2', 2000)).not.toBeNull();
+				} finally {
+					jsonMember.client.close();
+					await expect.poll(() => connections.has(jsonMember.socket)).toBe(false);
+				}
+			} finally {
+				b1.client.close();
+				b2.client.close();
+				unrelatedJson.client.close();
+				await expect.poll(() => connections.size).toBe(0);
+			}
+		});
+
+		it.each(['cold', 'promoted'])('checks only remaining shared cell readers when excluding a sender on a %s topic', async (mode) => {
+			const codec = createCellWireCodec();
+			const topic = 'cell-sender-' + ++serial;
+			const reader = await connect([topic], [CELL_CAPABILITY]);
+			const sender = await connect([topic], mode === 'cold' ? [CELL_CAPABILITY] : []);
+			const other = await connect([topic + '-other']);
+			try {
+				if (mode === 'promoted') {
+					platform.publishWire(topic, 'update', { key: 'seed', t: 1, data: { x: 0, y: 0 } }, codec);
+					expect(await sender.client.waitFor(f => f?.data?.key === 'seed', 2000)).not.toBeNull();
+				}
+				const single = trackedUpdate('one', { x: 3, y: 4, hp: 80 }, 2);
+				const pair = trackedUpdate('two', { x: 5, y: 6, hp: 75 }, 3);
+				platform.publishWire(topic, 'update', single.payload, codec, { excludeWs: sender.socket });
+				platform.publishWireBatch(topic, 'update', [
+					{ data: pair.payload, excludeWs: null },
+					{ data: pair.payload, excludeWs: sender.socket }
+				], codec, { excludeWs: sender.socket });
+				await barrier(reader);
+				await barrier(sender);
+				const keys = reader.binaryFrames.map(f => decodeCell(f.payload, f.schemaVersion).data.key);
+				expect(keys).toEqual(mode === 'cold' ? ['one', 'two', 'two'] : ['seed', 'one', 'two', 'two']);
+				expect(sender.binaryFrames).toHaveLength(0);
+				expect(await sender.client.waitFor(f => f?.topic === topic && f.event === 'update' && f.data.key !== 'seed', 0)).toBeNull();
+				expect([single.counts(), pair.counts()]).toEqual([{ outer: 0, inner: 1 }, { outer: 0, inner: 2 }]);
+			} finally {
+				reader.client.close();
+				sender.client.close();
+				other.client.close();
+				await expect.poll(() => connections.size).toBe(0);
+			}
+		});
+
+		it.each(['cold', 'promoted'])('preflights a remaining JSON reader after an exclusion override on a %s topic', async (mode) => {
+			const topic = 'fallback-sender-' + ++serial;
+			const codec = { shared: true, capability: 'fallback:1', schemaVersion: 1, encode: () => Uint8Array.of(7) };
+			const bin = await connect([topic], [codec.capability]);
+			const json = await connect([topic]);
+			try {
+				if (mode === 'promoted') platform.publishWire(topic, 'tick', 1, codec);
+				expect(() => platform.publishWire(topic, 'tick', 2n, codec, { excludeWs: bin.socket })).toThrow(TypeError);
+				expect(() => platform.publishWireBatch(topic, 'tick', [
+					{ data: 2 },
+					{ data: 3n, excludeWs: bin.socket }
+				], codec, { excludeWs: json.socket })).toThrow(TypeError);
+				platform.publishWire(topic, 'tick', 4, codec, { excludeWs: bin.socket });
+				expect(await json.client.waitFor(f => f?.topic === topic && f.data === 4, 2000))
+					.toMatchObject({ parsed: { seq: mode === 'cold' ? 1 : 2 } });
+				await barrier(bin);
+				expect(bin.binaryFrames).toHaveLength(mode === 'cold' ? 0 : 1);
+			} finally {
+				bin.client.close();
+				json.client.close();
+				await expect.poll(() => connections.size).toBe(0);
+			}
+		});
+
+		it('requires JSON after a dropped per-socket wire id unless that reader is excluded', async () => {
+			const topic = 'fallback-degraded-' + ++serial;
+			const codec = { shared: true, capability: 'fallback:1', schemaVersion: 1, encode: () => Uint8Array.of(7) };
+			const bin = await connect([topic], [codec.capability]);
+			const peer = await connect([topic], [codec.capability]);
+			const send = peer.socket.send;
+			try {
+				platform.publishWire(topic, 'tick', 1, codec);
+				await barrier(peer);
+				peer.socket.send = function (payload, binary, compress) {
+					if (!binary && typeof payload === 'string' && payload.includes('"type":"wire-id"')) return 2;
+					return send.call(this, payload, binary, compress);
+				};
+				platform.publishWire(topic, 'tick', 2, codec, { excludeWs: bin.socket });
+				peer.socket.send = send;
+				expect(await peer.client.waitFor(f => f?.topic === topic && f.data === 2, 2000))
+					.toMatchObject({ parsed: { seq: 2 } });
+				expect(() => platform.publishWire(topic, 'tick', 3n, codec, { excludeWs: bin.socket })).toThrow(TypeError);
+				platform.publishWire(topic, 'tick', 4n, codec, { excludeWs: peer.socket });
+				await barrier(bin);
+				expect(bin.binaryFrames.map(f => f.seq)).toEqual([1, 3]);
+			} finally {
+				peer.socket.send = send;
+				bin.client.close();
+				peer.client.close();
+				await expect.poll(() => connections.size).toBe(0);
+			}
+		});
+
 		it.each(['mixed', 'refused'])('preflights the first shared fallback with %s readers', async (mode) => {
 			const topic = 'fallback-first-' + ++serial;
 			const codec = { shared: true, capability: 'fallback:1', schemaVersion: 1, encode: () => Uint8Array.of(7) };
@@ -794,6 +985,14 @@ suite('lazy stateless envelope under chaos and egress ceilings (testing)', () =>
 				const wsB = epochSockets[0];
 				closeInEpoch = true;
 				expect(() => s2.platform.publishWire('val-walk', 'ok', { n: 5 }, alwaysBinWalk, { excludeWs: wsB })).not.toThrow();
+
+				// 0 subscribers with excludeWs and no capable clients skips JSON serialization cleanly.
+				let zeroCapJsonCalls = 0;
+				const zeroCapPayload = { n: 6 };
+				Object.defineProperty(zeroCapPayload, 'toJSON', { value() { zeroCapJsonCalls++; return { n: 6 }; } });
+				const unadvertisedCodec = { capability: 'test.unadvertised-exclude:1', schemaVersion: 1, encode: () => Uint8Array.of(9) };
+				expect(s2.platform.publishWire('empty-exclude-topic', 'ok', zeroCapPayload, unadvertisedCodec, { excludeWs: wsB })).toBe(false);
+				expect(zeroCapJsonCalls).toBe(0);
 				pB.client.close();
 				pC.client.close();
 				pA.client.close();

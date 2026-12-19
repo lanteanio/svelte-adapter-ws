@@ -394,6 +394,14 @@ with a different shared capability sends JSON to everyone on that topic.
 When only binary readers subscribe, the first shared publish can skip JSON
 as soon as their topic ID announcements succeed.
 
+With `excludeWs`, a shared stateless publish checks the remaining
+subscribers to that topic. If all can read the encoded value and neither
+relay nor resume needs it, the adapter skips the JSON envelope even on the
+first send. `publishWireBatch` applies each entry's exclusion before
+deciding which values need JSON. If only some entries exclude a socket on a
+new shared topic, the adapter checks the others for a valid JSON form before
+sending any entry.
+
 Use JSON-compatible data even for binary codecs. A stateless publish can
 skip JSON when all readers accept binary, but the same value may need JSON
 when a reader joins or a relay or resume buffer is active. Stateful codecs

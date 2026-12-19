@@ -240,7 +240,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pages. Hexadecimal IPv4-mapped proxy ranges below /96 are rejected at
   startup.
 - Rendered responses match compressible media types regardless of case.
-- Simulations now control lease expiry, chaos sampling, warmup deadlines
+- Simulations now control chaos sampling, warmup deadlines
   and browser frame scheduling. Run `npm run sim:golden` to check the
   saved fingerprints for the single-worker and cluster simulations.
 - Cursor and Smooth clients now discard incomplete updates, non-finite
@@ -317,8 +317,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `websocket.egress` byte ceilings count the replay generation of numbered
   JSON messages on every publish method.
 
-- A binary publish to a topic without subscribers, and a shared publish that
-  excludes its sender among binary readers, no longer serialize JSON.
+- A binary publish to a topic without subscribers no longer serializes JSON.
+
+- With `excludeWs`, shared stateless publishes now skip the JSON envelope
+  when the sender is the only JSON reader or all JSON readers subscribe to
+  other topics. This also applies to individual entries in `publishWireBatch`.
 
 - Clients can opt into three retries after temporary subscription hook failures
   with `retryDenied: ['INTERNAL_ERROR']`. Permission denials remain final.

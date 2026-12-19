@@ -447,7 +447,7 @@
 		"test/publish-rate-for-real.test.js": "734db15d",
 		"test/fixture/src/platform-contract-hooks.js": "734db15d",
 		"test/wire-stateful-lazy-envelope.test.js": "81686e58",
-		"test/stateless-lazy-envelope-real.test.js": "c1b49347",
+		"test/stateless-lazy-envelope-real.test.js": "673a8860",
 		"test/shared-fanout-real.test.js": "fdc54aca",
 		"test/relay-codec-failure-real.test.js": "779fca70",
 		"test/fixture/src/hooks.ws.relay-codec-failure.js": "779fca70",
@@ -1087,6 +1087,17 @@
 					261,
 					262,
 					333
+				]
+			]
+		},
+		"src/runtime/handler/wire-fanout.js": {
+			"rev": "673a8860",
+			"ranges": [
+				[
+					24,
+					24,
+					65,
+					99
 				]
 			]
 		}

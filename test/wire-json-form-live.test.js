@@ -52,6 +52,21 @@ for (const surface of ['production', 'createTestServer']) {
 				expect(count(topic, wire, batch)).toBe(0);
 			});
 
+			it.each([['shared', shared], ['per-connection', stateless]])('is not built for an empty topic when an excluding publish meets no binary client, %s', async (name, wire) => {
+				const sender = await server.connect(['elsewhere']);
+				expect(count(topicName(), wire, batch, { excludeWs: sender.socket })).toBe(0);
+			});
+
+			it.each([['shared', shared], ['per-connection', stateless]])('is built once for the JSON readers an excluding publish leaves, %s', async (name, wire) => {
+				const topic = topicName();
+				const sender = await server.connect([topic]);
+				const reader = await server.connect([topic]);
+				expect(count(topic, wire, batch, { excludeWs: sender.socket })).toBe(1);
+				const events = (client) => client.frames.filter((raw) => raw.includes('"event":"e"'));
+				await expect.poll(() => events(reader).length).toBe(batch ? 2 : 1);
+				expect(events(sender)).toHaveLength(0);
+			});
+
 			it('is not built when a shared publish excludes its sender and every reader is binary', async () => {
 				const topic = topicName();
 				const sender = await server.connect([topic], [capability]);
@@ -85,6 +100,25 @@ for (const surface of ['production', 'createTestServer']) {
 				expect(() => publish(1n)).toThrow(TypeError);
 			});
 
+			it('refuses a value without a JSON form while a JSON reader remains beside the excluded sender', async () => {
+				const topic = topicName();
+				const sender = await server.connect([topic]);
+				const reader = await server.connect([topic]);
+				await server.connect([topic], [capability]);
+				expect(count(topic, shared, batch)).toBe(1);
+				const publish = (data) => batch
+					? server.platform.publishWireBatch(topic, 'e', [{ data: 1 }, { data }], shared, { excludeWs: sender.socket })
+					: server.platform.publishWire(topic, 'e', data, shared, { excludeWs: sender.socket });
+				expect(() => publish(1n)).toThrow(TypeError);
+				// A closing sender keeps its memberships until the transport ends.
+				sender.socket.close();
+				expect(server.sockets()).toContain(sender.socket);
+				expect(() => publish(1n)).toThrow(TypeError);
+				expect(publish(2)).toBe(true);
+				const { parsed } = await reader.waitFor((f) => f?.event === 'e' && f.data === 2, 2000);
+				expect(parsed.seq).toBe(batch ? 4 : 2);
+			});
+
 			it('is built once for a shared topic with a JSON reader, whatever came first', async () => {
 				const topic = topicName();
 				await server.connect([topic], [capability]);
@@ -95,13 +129,15 @@ for (const surface of ['production', 'createTestServer']) {
 				await expect.poll(() => json.frames.filter((raw) => raw.includes('"event":"e"')).length).toBe(batch ? 6 : 3);
 			});
 
-			it('follows the connections of a per-connection codec', async () => {
+			it('follows every connection of the server for a per-connection codec', async () => {
 				const topic = topicName();
-				await server.connect([topic], [capability]);
+				const sender = await server.connect([topic], [capability]);
 				await server.connect([topic], [capability]);
 				expect(count(topic, stateless, batch)).toBe(0);
-				await server.connect([topic]);
+				expect(count(topic, stateless, batch, { excludeWs: sender.socket })).toBe(0);
+				await server.connect(['elsewhere']);
 				expect(count(topic, stateless, batch)).toBe(1);
+				expect(count(topic, stateless, batch, { excludeWs: sender.socket })).toBe(1);
 			});
 
 			it('is built once for a stateful codec, which may decline any connection after the stamp', async () => {
