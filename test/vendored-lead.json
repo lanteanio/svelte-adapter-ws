@@ -255,7 +255,7 @@
 		"src/plugins/_shared/error-brand.js": "e4ff8c50",
 		"src/plugins/cursor/render/index.js": "7d77f790",
 		"src/plugins/groups/server.js": "846cdab3",
-		"src/plugins/ratelimit/server.js": "7e7216dc",
+		"src/plugins/ratelimit/server.js": "d2e4d03f",
 		"src/plugins/ratelimit/server.d.ts": "fe699125d57c",
 		"test/ratelimit.test.js": "fe699125d57c",
 		"src/plugins/replay/server.js": "aeeb44c9",
