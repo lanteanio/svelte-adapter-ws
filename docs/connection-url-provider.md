@@ -55,9 +55,9 @@ connect({
 
 Each invocation receives:
 
-- `attempt` (`number`): zero-based attempt counter (`0` on the initial connect
-  and after a successful open, `pageshow`, `visibilitychange`, or `online`
-  reset; `1`, `2`, ... on consecutive retries).
+- `attempt` (`number`) starts at `0` and resets on successful open.
+  Consecutive retries use `1`, `2`, and so on. Browser wake events keep the
+  remaining retry budget.
 - `signal` (`AbortSignal`): aborted whenever the attempt is canceled by
   `close()`, `simulateOffline()`, `pagehide`, browser `offline`, or the
   15-second per-attempt timeout. Forward `signal` to `fetch()`.

@@ -6,9 +6,8 @@ import type { REVOCATION_CLOSE_CODE, RevocationReason } from './connection.js';
  */
 export interface ResolveUrlContext {
 	/**
-	 * Zero-based attempt counter for the current connection sequence (`0` on the
-	 * initial connect and after a successful open or wake/online reset, then `1`,
-	 * `2`, ... on subsequent retries).
+	 * Starts at `0` and resets on a successful open. Retries increment it.
+	 * Browser wake events preserve the current retry count.
 	 */
 	readonly attempt: number;
 	/**
