@@ -228,6 +228,20 @@ function handleRequest(req, res) {
 	dispatchRequest(req, res, counters);
 }
 
+/**
+ * The fields of a writeHead call without Connection, in the form they were
+ * given. The caller's object or cached array stays as it is.
+ *
+ * @param {import('node:http').OutgoingHttpHeaders | import('node:http').OutgoingHttpHeader[] | undefined} fields
+ */
+function withoutConnection(fields) {
+	if (!fields) return fields;
+	const kept = (name) => String(name).toLowerCase() !== 'connection';
+	if (!Array.isArray(fields)) return Object.fromEntries(Object.entries(fields).filter(([name]) => kept(name)));
+	if (Array.isArray(fields[0])) return fields.filter(([name]) => kept(name));
+	return fields.filter((_, i) => kept(fields[i - i % 2]));
+}
+
 // A response that started before shutdown can commit its headers during
 // drain. Let Node finish the body and retire the connection at that point.
 class DrainResponse extends http.ServerResponse {
@@ -239,24 +253,17 @@ class DrainResponse extends http.ServerResponse {
 	writeHead(status, message, headers) {
 		if (shouldCloseHttp()) {
 			this.shouldKeepAlive = false;
+			// Node writes `Connection: close` itself unless a field names the
+			// connection, as a static header or the 426 on the WebSocket path
+			// can. Such a field wins over shouldKeepAlive.
 			if (this.hasHeader('connection')) this.setHeader('connection', 'close');
-			// Static responses can carry an explicit Connection field. Node
-			// prefers it over shouldKeepAlive. Keep the cached array intact.
-			const flat = Array.isArray(message) ? message : headers;
-			if (Array.isArray(flat)) {
-				for (let i = 0; i < flat.length; i += 2) {
-					if (String(flat[i]).toLowerCase() !== 'connection') continue;
-					const copy = flat.slice();
-					copy[i + 1] = 'close';
-					if (Array.isArray(message)) message = copy;
-					else headers = copy;
-					break;
-				}
+			if (typeof message !== 'string') {
+				headers ??= message;
+				message = undefined;
 			}
+			headers = withoutConnection(headers);
 		}
-		return typeof message === 'string' || message === undefined
-			? super.writeHead(status, message, headers)
-			: super.writeHead(status, message);
+		return super.writeHead(status, message, headers);
 	}
 }
 

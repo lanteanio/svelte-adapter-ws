@@ -129,6 +129,19 @@ function parseRaw(raw) {
 	};
 }
 
+/**
+ * The status of every response in a raw exchange, and every Connection field.
+ * A status line follows the previous body without a line break.
+ *
+ * @param {string} raw
+ */
+function wireSummary(raw) {
+	return {
+		statuses: [...raw.matchAll(/HTTP\/1\.1 (\d+)/g)].map((match) => Number(match[1])),
+		connection: [...raw.matchAll(/^connection: (.+)\r$/gim)].map((match) => match[1])
+	};
+}
+
 describe('edge policy', () => {
 	it('refuses a duplicated Host header with 400', async () => {
 		const response = await rawRequest(
@@ -456,6 +469,102 @@ export class Server {
 			}
 		} finally {
 			await own.close();
+			ownPayload.cleanup();
+		}
+	});
+
+	it('closes the connection behind an upgrade hint written during drain', async () => {
+		const ownPayload = buildRuntime({
+			replace: {
+				WS_ENABLED: 'true',
+				WS_OPTIONS: JSON.stringify({ allowedOrigins: '*', upgradeAdmission: { maxConcurrent: 1 } })
+			}
+		});
+		const own = await bootRuntime(ownPayload);
+		const exchange = async () => wireSummary(await rawRequest(
+			own.port,
+			'GET /ws HTTP/1.1\r\nHost: localhost\r\n\r\n' +
+			'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'
+		));
+		try {
+			expect(await exchange()).toEqual({ statuses: [426, 200], connection: ['Upgrade', 'close'] });
+			own.handler.beginDrain();
+			expect(await exchange()).toEqual({ statuses: [426], connection: ['close'] });
+		} finally {
+			await own.close();
+			ownPayload.cleanup();
+		}
+	});
+
+	it('writes one Connection: close for every form writeHead takes its fields in', async () => {
+		const ownPayload = buildRuntime();
+		const own = await bootRuntime(ownPayload);
+		const object = { 'X-Kept': 'a', Connection: 'keep-alive', connection: 'Upgrade' };
+		const flat = ['X-Kept', 'a', 'Connection', 'keep-alive', 'connection', 'Upgrade'];
+		const pairs = [['X-Kept', 'a'], ['Connection', 'keep-alive'], ['connection', 'Upgrade']];
+		const staged = (/** @type {http.ServerResponse} */ res) => res.setHeader('Connection', ['keep-alive', 'Upgrade']);
+		/** @type {Array<[string, (res: http.ServerResponse) => unknown]>} */
+		const forms = [
+			['an object', (res) => res.writeHead(200, object)],
+			['a flat array', (res) => res.writeHead(200, flat)],
+			['an array of pairs', (res) => res.writeHead(200, pairs)],
+			['a message and an object', (res) => res.writeHead(200, 'Fine', object)],
+			['a message and a flat array', (res) => res.writeHead(200, 'Fine', flat)],
+			['a message and an array of pairs', (res) => res.writeHead(200, 'Fine', pairs)],
+			['no message and an object', (res) => res.writeHead(200, undefined, object)],
+			['staged fields', (res) => { staged(res); res.setHeader('X-Kept', 'a'); res.writeHead(200); }],
+			['staged fields and an object', (res) => { staged(res); res.writeHead(200, object); }],
+			['staged fields and a flat array', (res) => { staged(res); res.writeHead(200, flat); }],
+			['staged fields and no writeHead', (res) => { staged(res); res.setHeader('X-Kept', 'a'); }]
+		];
+		const { server } = own.handler;
+		const listeners = server.listeners('request');
+		server.removeAllListeners('request');
+		server.on('request', (/** @type {http.IncomingMessage} */ req, /** @type {http.ServerResponse} */ res) => {
+			forms[Number(req.url?.slice(1))][1](res);
+			res.end('first');
+		});
+		try {
+			own.handler.beginDrain();
+			await Promise.all(forms.map(async ([form], i) => {
+				const raw = await rawRequest(own.port, `GET /${i} HTTP/1.1\r\nHost: localhost\r\n\r\n`.repeat(2));
+				expect.soft(wireSummary(raw), form).toEqual({ statuses: [200], connection: ['close'] });
+				expect.soft(raw, form).toMatch(/\r\nX-Kept: a\r\n/);
+				expect.soft(raw.split('\r\n')[0], form).toBe(form.startsWith('a message') ? 'HTTP/1.1 200 Fine' : 'HTTP/1.1 200 OK');
+			}));
+			// The writer's own fields are not edited.
+			expect(object).toEqual({ 'X-Kept': 'a', Connection: 'keep-alive', connection: 'Upgrade' });
+			expect(flat).toEqual(['X-Kept', 'a', 'Connection', 'keep-alive', 'connection', 'Upgrade']);
+			expect(pairs).toEqual([['X-Kept', 'a'], ['Connection', 'keep-alive'], ['connection', 'Upgrade']]);
+		} finally {
+			server.removeAllListeners('request');
+			for (const listener of listeners) server.on('request', listener);
+			await own.close();
+			ownPayload.cleanup();
+		}
+	});
+
+	it('keeps HTTP/1.1 connections reusable while the server is still starting', async () => {
+		const ownPayload = buildRuntime({ replace: { WARMUP_PATHS: JSON.stringify(['/api/share']) } });
+		const gate = Promise.withResolvers();
+		globalThis.__renderGate = gate.promise;
+		const handler = await ownPayload.importRuntime();
+		const started = handler.start('127.0.0.1', 0);
+		try {
+			await expect.poll(() => handler.server.listening).toBe(true);
+			const raw = await rawRequest(
+				handler.server.address().port,
+				'GET /readyz HTTP/1.1\r\nHost: localhost\r\n\r\n' +
+				'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'
+			);
+			expect(handler.lifecycleState()).toBe('starting');
+			expect(wireSummary(raw)).toEqual({ statuses: [503, 200], connection: ['keep-alive', 'close'] });
+			expect(raw).toContain('\r\n\r\nstartingHTTP/1.1 200 OK\r\n');
+		} finally {
+			gate.resolve();
+			delete globalThis.__renderGate;
+			await started;
+			await handler.shutdown({ timeoutMs: 1000 });
 			ownPayload.cleanup();
 		}
 	});
