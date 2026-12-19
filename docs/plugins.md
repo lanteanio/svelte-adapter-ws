@@ -228,7 +228,8 @@ also recognize each other's errors with `instanceof WebhookCircuitOpenError`.
 would drop (`https://@host/`, `https://a.com\@host/`) is refused, on the
 first request and on every redirect `Location`. On a NAT64 network, pass the
 prefix your translator uses as `nat64Prefix` in the delivery config, for
-example `nat64Prefix: '64:ff9b::/96'`. It applies to the URL, to every
+example `nat64Prefix: '2001:db8:64::/96'`. The well-known `64:ff9b::/96`
+needs no setting. The option applies to the URL, to every
 resolved address and to every redirect. An IPv6 literal inside that prefix is
 checked as the IPv4 address it embeds. Declare the exact prefix: a prefix of
 the wrong length decodes the wrong bits and can let a private address
