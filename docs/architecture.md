@@ -196,6 +196,15 @@ The frame layout is pinned against the ecosystem conformance vector
 (`test-vectors/binary.json`), varints decoded with division so shared ids
 above 2^32 survive. Seq values ride both representations from one stamp.
 
+Within one publish, sockets with matching wire ids and sequence layouts
+can reuse the complete WebSocket frame for a shared payload. This includes
+compact game events and codecs whose connection state is absent. JSON
+readers and filtered `sendTo` recipients share their own frame. For batch
+fallbacks the cache follows the original entry, so excluding one reader
+from an entry cannot shift later messages. Each socket still checks its
+own pressure and flushes its queued writes in order. Connection-specific
+encodings, delivery policies and custom send methods keep their own paths.
+
 ## Pressure
 
 The 1 Hz sampler behind `platform.pressure` mutates

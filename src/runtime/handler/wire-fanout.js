@@ -1,14 +1,15 @@
 import { deliveryAuthorization, deliveryAuthorizationArmed } from './delivery-authorization.js';
 import { isUint8Array } from 'node:util/types';
 import { codecVersion } from './wire-envelope.js';
+import { publishShared } from './ws-facade.js';
 import { isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 import { WS_CAPS, WS_SUBSCRIPTIONS } from '../utils.js';
 
 const SEND_THROWN = 3;
 
-function send(io, ws, value, binary, cache = io.cache) {
+function send(io, ws, value, binary, cache = io.cache, publication = null) {
 	if (io.send) return io.send(ws, value, binary, io.topic, cache);
-	try { return deliveryAuthorizationArmed ? deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache) : ws.send(value, binary, io.compress); }
+	try { return deliveryAuthorizationArmed ? deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache) : publishShared(ws, value, binary, io.compress, publication); }
 	catch {
 		if (io.counters) io.counters.closedWsAborts++;
 		return SEND_THROWN;
@@ -89,8 +90,9 @@ export function createWireWalkJsonCheck({ connections, members, capCounts, share
  * }} io
  */
 export function deliverStatelessWireFanout(wire, payload, io) {
-	/** @type {Map<number, Uint8Array>} */
+	/** @type {Map<number, { payload: Uint8Array, frame: Buffer | null }>} */
 	const frames = new Map();
+	const json = { frame: null };
 	const version = io.version ?? codecVersion(wire);
 	const buildFrame = io.buildFrame || buildBinaryFrame;
 	const buildGenFrame = io.buildGenerationFrame || buildBinaryGenerationFrame;
@@ -110,7 +112,7 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 				envelope = io.getEnvelope();
 				if (envelope == null) continue;
 			}
-			if (send(io, ws, envelope, false, io.cache) !== SEND_THROWN) delivered = true;
+			if (send(io, ws, envelope, false, io.cache, json) !== SEND_THROWN) delivered = true;
 			continue;
 		}
 
@@ -121,7 +123,7 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 				envelope = io.getEnvelope();
 				if (envelope == null) continue;
 			}
-			if (send(io, ws, envelope, false, io.cache) !== SEND_THROWN) delivered = true;
+			if (send(io, ws, envelope, false, io.cache, json) !== SEND_THROWN) delivered = true;
 			continue;
 		}
 
@@ -131,12 +133,13 @@ export function deliverStatelessWireFanout(wire, payload, io) {
 		const key = noSeq ? -id : id;
 		let frame = frames.get(key);
 		if (!frame) {
-			frame = epoch !== null
+			const bytes = epoch !== null
 				? buildGenFrame(version, id, io.seq, epoch, payload)
 				: buildFrame(noSeq ? version | WIRE_FLAG_NO_SEQ : version, id, io.seq, payload);
+			frame = { payload: bytes, frame: null };
 			frames.set(key, frame);
 		}
-		if (send(io, ws, frame, true) !== SEND_THROWN) delivered = true;
+		if (send(io, ws, frame.payload, true, io.cache, frame) !== SEND_THROWN) delivered = true;
 	}
 	return delivered;
 }
@@ -156,7 +159,9 @@ function buildStatefulEntryFrame(buildFrame, buildGenFrame, schemaVersion, frame
 }
 
 function sendStatefulJsonEntry(io, index) {
-	return send(io, io.ws, batchJsonEnvelope(io, index), false, batchJsonCache(io, index));
+	const original = io.indices?.[index] ?? index;
+	const publication = io.publications ? io.publications[original] ??= { frame: null } : null;
+	return send(io, io.ws, batchJsonEnvelope(io, index), false, batchJsonCache(io, index), publication);
 }
 
 function sendStatefulJsonFrom(io, ex, start) {
@@ -180,6 +185,8 @@ function sendStatefulJsonFrom(io, ex, start) {
  *   envelopes?: string[] | null,
  *   getEnvelope?: (index: number) => string,
  *   getCache?: (index: number) => (object | null),
+ *   publications?: {frame: Buffer | null}[],
+ *   indices?: number[] | null,
  *   seqs: number[],
  *   epoch?: number | null,
  *   excludes?: unknown[] | null,

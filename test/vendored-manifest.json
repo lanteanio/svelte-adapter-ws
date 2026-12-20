@@ -1406,7 +1406,7 @@
 		"adaptations": [
 			{
 				"lead": "import { isUint8Array } from 'node:util/types';",
-				"ours": "import { isUint8Array } from 'node:util/types';\nimport { codecVersion } from './wire-envelope.js';"
+				"ours": "import { isUint8Array } from 'node:util/types';\nimport { codecVersion } from './wire-envelope.js';\nimport { publishShared } from './ws-facade.js';"
 			},
 			{
 				"lead": "import { deliveryAuthorization }",
@@ -1414,7 +1414,7 @@
 			},
 			{
 				"lead": "try { return deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache); }",
-				"ours": "try { return deliveryAuthorizationArmed ? deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache) : ws.send(value, binary, io.compress); }"
+				"ours": "try { return deliveryAuthorizationArmed ? deliveryAuthorization.send(ws, value, binary, io.compress, io.topic, cache) : publishShared(ws, value, binary, io.compress, publication); }"
 			},
 			{
 				"lead": "WIRE_FLAG_NO_SEQ,",
@@ -1426,7 +1426,7 @@
 			},
 			{
 				"lead": "const frames = new Map();",
-				"ours": "const frames = new Map();\n\tconst version = io.version ?? codecVersion(wire);"
+				"ours": "const frames = new Map();\n\tconst json = { frame: null };\n\tconst version = io.version ?? codecVersion(wire);"
 			},
 			{
 				"lead": "buildGenFrame(wire.schemaVersion,",
@@ -1446,11 +1446,40 @@
 			},
 			{
 				"lead": "/**\n * Encode and deliver one stateful codec batch to one subscriber.",
-				"ours": "function batchJsonEnvelope(io, index) {\n\treturn io.getEnvelope ? io.getEnvelope(index) : io.envelopes[index];\n}\n\nfunction batchJsonCache(io, index) {\n\treturn io.getCache ? io.getCache(index) : io.caches?.[index];\n}\n\nfunction buildStatefulEntryFrame(buildFrame, buildGenFrame, schemaVersion, frameVersion, epoch, id, seq, bytes) {\n\treturn epoch !== null && seq > 0\n\t\t? buildGenFrame(schemaVersion, id, seq, epoch, bytes)\n\t\t: buildFrame(frameVersion, id, seq, bytes);\n}\n\nfunction sendStatefulJsonEntry(io, index) {\n\treturn send(io, io.ws, batchJsonEnvelope(io, index), false, batchJsonCache(io, index));\n}\n\nfunction sendStatefulJsonFrom(io, ex, start) {\n\tlet result = 1;\n\tfor (let i = start; i < io.datas.length; i++) {\n\t\tif (ex !== null && ex[i] === io.ws) continue;\n\t\tresult = sendStatefulJsonEntry(io, i);\n\t\tif (result === SEND_THROWN) break;\n\t}\n\treturn result;\n}\n\n/**\n * Encode and deliver one stateful codec batch to one subscriber."
+				"ours": "function batchJsonEnvelope(io, index) {\n\treturn io.getEnvelope ? io.getEnvelope(index) : io.envelopes[index];\n}\n\nfunction batchJsonCache(io, index) {\n\treturn io.getCache ? io.getCache(index) : io.caches?.[index];\n}\n\nfunction buildStatefulEntryFrame(buildFrame, buildGenFrame, schemaVersion, frameVersion, epoch, id, seq, bytes) {\n\treturn epoch !== null && seq > 0\n\t\t? buildGenFrame(schemaVersion, id, seq, epoch, bytes)\n\t\t: buildFrame(frameVersion, id, seq, bytes);\n}\n\nfunction sendStatefulJsonEntry(io, index) {\n\tconst original = io.indices?.[index] ?? index;\n\tconst publication = io.publications ? io.publications[original] ??= { frame: null } : null;\n\treturn send(io, io.ws, batchJsonEnvelope(io, index), false, batchJsonCache(io, index), publication);\n}\n\nfunction sendStatefulJsonFrom(io, ex, start) {\n\tlet result = 1;\n\tfor (let i = start; i < io.datas.length; i++) {\n\t\tif (ex !== null && ex[i] === io.ws) continue;\n\t\tresult = sendStatefulJsonEntry(io, i);\n\t\tif (result === SEND_THROWN) break;\n\t}\n\treturn result;\n}\n\n/**\n * Encode and deliver one stateful codec batch to one subscriber."
 			},
 			{
 				"lead": "\tconst jsonEnvAt = (i) => io.getEnvelope ? io.getEnvelope(i) : io.envelopes[i];\n\tconst jsonCacheAt = (i) => io.getCache ? io.getCache(i) : io.caches?.[i];\n\tconst buildEntryFrame = (id, seq, bytes) => (epoch !== null && seq > 0\n\t\t? buildGenFrame(schemaVersion, id, seq, epoch, bytes)\n\t\t: buildFrame(frameVersion, id, seq, bytes));\n\n\tconst sendJsonEntry = (i) => send(io, io.ws, jsonEnvAt(i), false, jsonCacheAt(i));\n\n\tconst sendJsonFrom = (start) => {\n\t\tlet result = 1;\n\t\tfor (let i = start; i < io.datas.length; i++) {\n\t\t\tif (ex !== null && ex[i] === io.ws) continue;\n\t\t\tresult = sendJsonEntry(i);\n\t\t\tif (result === SEND_THROWN) break;\n\t\t}\n\t\treturn result;\n\t};\n\n\tif (payload == null) {\n\t\tlet result = 1;\n\t\tfor (let i = 0; i < io.datas.length; i++) {\n\t\t\tif (ex !== null && ex[i] === io.ws) continue;\n\t\t\tconst entryPayload = io.wire.encode(io.event, io.datas[i], io.state);\n\t\t\tif (entryPayload == null) {\n\t\t\t\tresult = sendJsonEntry(i);\n\t\t\t\tcontinue;\n\t\t\t}\n\t\t\tif (!isUint8Array(entryPayload)) throw new TypeError('wire.encode must return Uint8Array or null');\n\t\t\tconst id = io.ensureId(io.ws, io.ud, io.topic);\n\t\t\tif (id === -1) {\n\t\t\t\tio.poison(io.ws, io.ud, io.wire.capability);\n\t\t\t\treturn sendJsonFrom(i);\n\t\t\t}\n\t\t\tresult = send(io, io.ws, buildEntryFrame(id, io.seqs[i], entryPayload), true);\n\t\t\tif (result === SEND_THROWN) return result;\n\t\t\tif (result === 2) {\n\t\t\t\tio.poison(io.ws, io.ud, io.wire.capability);\n\t\t\t\treturn sendJsonFrom(i + 1);\n\t\t\t}\n\t\t}\n\t\treturn result;\n\t}\n\n\tif (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');\n\tconst id = io.ensureId(io.ws, io.ud, io.topic);\n\tif (id === -1) {\n\t\tio.poison(io.ws, io.ud, io.wire.capability);\n\t\treturn sendJsonFrom(0);\n\t}\n\tconst result = send(io, io.ws, buildEntryFrame(id, io.seqs[lastIncluded], payload), true);",
 				"ours": "\tif (!isWireVersion(schemaVersion)) return sendStatefulJsonFrom(io, ex, 0);\n\tconst payload = io.wire.encode(io.event + '-batch', { updates }, io.state);\n\tif (payload == null) {\n\t\tlet result = 1;\n\t\tfor (let i = 0; i < io.datas.length; i++) {\n\t\t\tif (ex !== null && ex[i] === io.ws) continue;\n\t\t\tconst entryPayload = io.wire.encode(io.event, io.datas[i], io.state);\n\t\t\tif (entryPayload == null) {\n\t\t\t\tresult = sendStatefulJsonEntry(io, i);\n\t\t\t\tcontinue;\n\t\t\t}\n\t\t\tif (!isUint8Array(entryPayload)) throw new TypeError('wire.encode must return Uint8Array or null');\n\t\t\tconst id = io.ensureId(io.ws, io.ud, io.topic);\n\t\t\tif (id === -1) {\n\t\t\t\tio.poison(io.ws, io.ud, io.wire.capability);\n\t\t\t\treturn sendStatefulJsonFrom(io, ex, i);\n\t\t\t}\n\t\t\tresult = send(io, io.ws, buildStatefulEntryFrame(buildFrame, buildGenFrame, schemaVersion, frameVersion, epoch, id, io.seqs[i], entryPayload), true);\n\t\t\tif (result === SEND_THROWN) return result;\n\t\t\tif (result === 2) {\n\t\t\t\tio.poison(io.ws, io.ud, io.wire.capability);\n\t\t\t\treturn sendStatefulJsonFrom(io, ex, i + 1);\n\t\t\t}\n\t\t}\n\t\treturn result;\n\t}\n\n\tif (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');\n\tconst id = io.ensureId(io.ws, io.ud, io.topic);\n\tif (id === -1) {\n\t\tio.poison(io.ws, io.ud, io.wire.capability);\n\t\treturn sendStatefulJsonFrom(io, ex, 0);\n\t}\n\tconst result = send(io, io.ws, buildStatefulEntryFrame(buildFrame, buildGenFrame, schemaVersion, frameVersion, epoch, id, io.seqs[lastIncluded], payload), true);"
+			},
+			{
+				"lead": "cache = io.cache) {",
+				"ours": "cache = io.cache, publication = null) {"
+			},
+			{
+				"lead": "Map<number, Uint8Array>",
+				"ours": "Map<number, { payload: Uint8Array, frame: Buffer | null }>"
+			},
+			{
+				"lead": "send(io, ws, envelope, false, io.cache)",
+				"ours": "send(io, ws, envelope, false, io.cache, json)",
+				"all": true
+			},
+			{
+				"lead": "frame = epoch !== null",
+				"ours": "const bytes = epoch !== null"
+			},
+			{
+				"lead": "frames.set(key, frame);",
+				"ours": "frame = { payload: bytes, frame: null };\n\t\t\tframes.set(key, frame);"
+			},
+			{
+				"lead": "send(io, ws, frame, true)",
+				"ours": "send(io, ws, frame.payload, true, io.cache, frame)"
+			},
+			{
+				"lead": " *   getCache?: (index: number) => (object | null),",
+				"ours": " *   getCache?: (index: number) => (object | null),\n *   publications?: {frame: Buffer | null}[],\n *   indices?: number[] | null,"
 			}
 		]
 	},

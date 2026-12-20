@@ -92,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Earlier releases passed a decimal string such as `process.env.TEST_PORT`,
   or `null`, to the listener. Pass `Number(process.env.TEST_PORT)`, or omit
   `port` to let the system choose a free port.
+- Wire and game broadcasts, JSON batch fallbacks and `sendTo` can reuse
+  the complete WebSocket frame for recipients receiving identical bytes.
+  Each socket keeps its own delivery order and backpressure limits.
 - Connections that negotiate flow control retain a smaller lease record.
   Built-in capability names are reused across sockets while each socket
   keeps its own capability set.

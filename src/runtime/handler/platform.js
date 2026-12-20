@@ -405,11 +405,15 @@ function sendDirectJson(ws, ud, topic, event, data, seq, compress, epoch, body =
  * @param {string | Uint8Array} value
  * @param {boolean} binary
  * @param {boolean} compress
+ * @param {{ frame: Buffer | null }} publication
+ * @param {string | null} [topic]
+ * @param {object | null} [cache]
  * @returns {boolean}
  */
-function walkSend(facade, value, binary, compress, topic = null, cache = null) {
+function walkSend(facade, value, binary, compress, publication, topic = null, cache = null) {
 	try {
-		deliveryAuthorization.send(facade, value, binary, compress, topic, cache);
+		if (deliveryAuthorizationArmed) deliveryAuthorization.send(facade, value, binary, compress, topic, cache);
+		else publishShared(facade, value, binary, compress, publication);
 		return true;
 	} catch {
 		counters.closedWsAborts++;
@@ -1039,12 +1043,13 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 		let sharedEncoded = false;
 		const relayReport = isRelay ? { failure: null, connections: 0 } : null;
 		let envelopeCache = null;
+		const json = { frame: null };
 		const sendFallback = (facade, caps) => {
 			const value = envelope ?? fallback();
-			return value !== null && walkSend(facade, value, false, compress, null,
+			return value !== null && walkSend(facade, value, false, compress, json, null,
 				envelopeCache ??= deliveryAuthorization.cache());
 		};
-		/** @type {Map<number, Uint8Array> | null} */
+		/** @type {Map<number, { payload: Uint8Array, frame: Buffer | null }> | null} */
 		let sharedFrameById = null;
 		for (const rawWs of subscribers) {
 			if (rawWs.readyState !== 1) continue;
@@ -1093,11 +1098,14 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 				const noSeq = seqOnWire === 0 && caps.has(WIRE_NO_SEQ_CAP);
 				const key = noSeq ? -id : id;
 				let frame = sharedFrameById.get(key);
-				if (!frame) { frame = wireFrame(version, id, seqOnWire, sharedPayload, caps, epoch); sharedFrameById.set(key, frame); }
+				if (!frame) {
+					frame = { payload: wireFrame(version, id, seqOnWire, sharedPayload, caps, epoch), frame: null };
+					sharedFrameById.set(key, frame);
+				}
 				// A dropped shared frame needs no poisoning: the payload was
 				// encoded against no per-connection state, so the client's
 				// decoder stays in sync and the next frame is independent.
-				if (walkSend(facade, frame, true, compress, topic)) delivered = true;
+				if (walkSend(facade, frame.payload, true, compress, frame, topic)) delivered = true;
 				continue;
 			}
 			// Per-connection encode against this connection's state, stamped
@@ -1411,13 +1419,16 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 		const subscribers = subscribersOf(topic);
 		let delivered = 0;
 		const cache = deliveryAuthorization.cache(env, topic, event, authSnap);
+		const json = { frame: null };
 		// A room with only JSON readers already supplied its live targets while
 		// checking for a compact subscriber. Deferred publishes must walk fresh.
 		if (subscribers && captured.jsonTargets !== null) {
 			for (const { raw, ws, ud } of captured.jsonTargets) {
 				if (raw.readyState !== OPEN || !subscribers.has(raw)) continue;
 				try {
-					const result = deliveryAuthorization.send(ws, env, false, false, null, cache);
+					const result = deliveryAuthorizationArmed
+						? deliveryAuthorization.send(ws, env, false, false, null, cache)
+						: publishShared(ws, env, false, false, json);
 					if (result !== 2) { bumpOut(ud, env); delivered++; }
 				} catch { counters.closedWsAborts++; }
 			}
@@ -1427,9 +1438,9 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 		/** @type {Uint8Array | null} */
 		const fanoutPayload = captured.payload;
 		let firstFrameId = -1;
-		/** @type {Uint8Array | null} */
+		/** @type {{ payload: Uint8Array, frame: Buffer | null } | null} */
 		let firstFrame = null;
-		/** @type {Map<number, Uint8Array> | null} */
+		/** @type {Map<number, NonNullable<typeof firstFrame>> | null} */
 		let framesById = null;
 		if (subscribers) {
 			for (const rawWs of subscribers) {
@@ -1442,11 +1453,11 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 					if (fanoutPayload !== null && caps?.has(GAME_FANOUT_CAP) && !wireStatePoisoned(ud, GAME_FANOUT_CAP) && !gameRoomUsesJson(ud, topic)) {
 						const wid = ensureWireId(facade, ud, topic);
 						if (wid !== -1) {
-							const key = wid;
+							const key = seqOnWire === 0 && caps.has(WIRE_NO_SEQ_CAP) ? -wid : wid;
 							let frame;
 							if (firstFrame === null) {
 								firstFrameId = key;
-								firstFrame = wireFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, fanoutPayload, caps, epoch);
+								firstFrame = { payload: wireFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, fanoutPayload, caps, epoch), frame: null };
 								frame = firstFrame;
 							} else if (key === firstFrameId) {
 								frame = firstFrame;
@@ -1454,19 +1465,23 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 								framesById ??= new Map();
 								frame = framesById.get(key);
 								if (frame === undefined) {
-									frame = wireFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, fanoutPayload, caps, epoch);
+									frame = { payload: wireFrame(GAME_FANOUT_SCHEMA_VERSION, wid, seqOnWire, fanoutPayload, caps, epoch), frame: null };
 									framesById.set(key, frame);
 								}
 							}
 							const receipt = deliveryAuthorization.armed ? gameDeliveryReceipt(ud, topic, seqOnWire, env) : null;
-							const result = deliveryAuthorization.send(facade, frame, true, false, topic, null, receipt);
+							const result = deliveryAuthorizationArmed
+								? deliveryAuthorization.send(facade, frame.payload, true, false, topic, null, receipt)
+								: publishShared(facade, frame.payload, true, false, frame);
 							if (result === 2) markGameRoomJson(ud, topic, seqOnWire);
-							else { bumpOut(ud, frame); delivered++; }
+							else { bumpOut(ud, frame.payload); delivered++; }
 							continue;
 						}
 						markGameRoomJson(ud, topic, seqOnWire);
 					}
-					const result = deliveryAuthorization.send(facade, env, false, false, null, cache);
+					const result = deliveryAuthorizationArmed
+						? deliveryAuthorization.send(facade, env, false, false, null, cache)
+						: publishShared(facade, env, false, false, json);
 					if (result !== 2) { bumpOut(ud, env); delivered++; }
 				} catch {
 					counters.closedWsAborts++;
@@ -2293,6 +2308,9 @@ export const platform = {
 				return true;
 			}
 			const capable = capCounts.has(wire?.capability);
+			// A filtered batch has different local indices on different sockets.
+			// Share JSON by original entry only, including a codec's fallback.
+			const publications = [];
 			const caches = deliveryAuthorization.armed
 				? envelopes.map(() => deliveryAuthorization.cache())
 				: null;
@@ -2329,7 +2347,8 @@ export const platform = {
 				if (!capable || !caps || !caps.has(wire.capability) || wireStatePoisoned(ud, wire.capability)) {
 					try {
 						for (let i = 0; i < connEnvelopes.length; i++) {
-							deliveryAuthorization.send(facade, connEnvelopes[i], false, compress, null, connCaches?.[i]);
+							if (deliveryAuthorizationArmed) deliveryAuthorization.send(facade, connEnvelopes[i], false, compress, null, connCaches?.[i]);
+							else publishShared(facade, connEnvelopes[i], false, compress, publications[idx?.[i] ?? i] ??= { frame: null });
 						}
 					} catch { counters.closedWsAborts++; }
 					continue;
@@ -2341,6 +2360,8 @@ export const platform = {
 					event,
 					datas: connDatas,
 					envelopes: connEnvelopes,
+					publications,
+					indices: idx,
 					seqs: connSeqs,
 					state: state ?? {},
 					ws: facade,
@@ -2550,12 +2571,13 @@ export const platform = {
 			}
 			let count = 0;
 			const cache = deliveryAuthorization.cache(envelope, topic, event, authSnap);
+			const publication = { frame: null };
 			for (const facade of targets) {
 				let result;
 				try {
 					result = deliveryAuthorizationArmed
 						? deliveryAuthorization.send(facade, envelope, false, compress, null, cache)
-						: /** @type {any} */ (facade).send(envelope, false, compress);
+						: publishShared(facade, envelope, false, compress, publication);
 				} catch { counters.closedWsAborts++; continue; }
 				if (statsEnabled && result !== 2) bumpOut(/** @type {any} */ (facade).getUserData(), envelope);
 				count++;
