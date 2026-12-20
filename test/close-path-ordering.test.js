@@ -19,14 +19,12 @@ it('removes a closed socket from the live set before releasing its resources', a
 	onTestFinished(() => runtime.close());
 	const load = file => import(pathToFileURL(join(payload.dir, file)).href);
 	const { capCounts, wsConnections } = await load('handler/state.js');
-	const { WS_CONNECTION_PERMIT, observeSubscriptionRemovals } = await load('utils/ws-symbols.js');
+	const { observeSubscriptionRemovals } = await load('utils/ws-symbols.js');
 	const client = new WebSocket('ws://127.0.0.1:' + runtime.port + '/ws');
 	onTestFinished(() => client.terminate());
 	await once(client, 'open');
 	expect(wsConnections.size).toBe(1);
 	const [peer] = wsConnections;
-	const data = peer.getUserData();
-	expect(data[WS_CONNECTION_PERMIT]).toBe(true);
 	const capability = 'position:1';
 	client.send(JSON.stringify({ type: 'hello', caps: [capability] }));
 	await expect.poll(() => capCounts.count(capability)).toBe(1);
@@ -53,15 +51,14 @@ it('removes a closed socket from the live set before releasing its resources', a
 	observeSubscriptionRemovals(peer, topic => {
 		if (topic === null) releases.push(['subscriptions', wsConnections.has(peer)]);
 	});
-	let permit = data[WS_CONNECTION_PERMIT];
-	Object.defineProperty(data, WS_CONNECTION_PERMIT, {
-		configurable: true,
-		get() { return permit; },
-		set(next) {
-			if (!next) releases.push(['permit', wsConnections.has(peer)]);
-			permit = next;
-		}
-	});
+	// The runtime maps each accepted socket to its private permit, which is
+	// true when only the worker limit is set.
+	const remove = WeakMap.prototype.delete;
+	onTestFinished(() => { WeakMap.prototype.delete = remove; });
+	WeakMap.prototype.delete = function (key) {
+		if (key instanceof WebSocket && this.get(key) === true) releases.push(['permit', wsConnections.has(peer)]);
+		return remove.call(this, key);
+	};
 	client.close();
 	await once(client, 'close');
 	await expect.poll(() => releases.length).toBe(4);
