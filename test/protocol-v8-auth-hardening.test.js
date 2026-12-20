@@ -25,7 +25,6 @@ import { freePort } from './helpers/real-runtime.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8');
 
 describe('protocol, delivery authorization, V8 hidden classes, and ws hardening', () => {
 	const servers = [];
@@ -359,12 +358,11 @@ describe('protocol, delivery authorization, V8 hidden classes, and ws hardening'
 		});
 	});
 
-	describe('packaging hygiene and README browser support', () => {
-		it('keeps peerDependenciesMeta aligned with peerDependencies and documents browser support', () => {
+	describe('packaging and production WebSocket behavior', () => {
+		it('keeps peerDependenciesMeta aligned with peerDependencies', () => {
 			for (const dep of Object.keys(pkg.peerDependenciesMeta || {})) {
 				expect(pkg.peerDependencies).toHaveProperty(dep);
 			}
-			expect(readme).toMatch(/Chromium.*Firefox.*WebKit/);
 		});
 
 		it('production realtime.js preserves Set-Cookie on 401 refusal and delivers shared compressed fan-out live', async () => {

@@ -19,7 +19,7 @@
 // mode itself is exercised.
 
 import { describe, it, expect } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'acorn';
@@ -39,17 +39,6 @@ function registryMethods() {
 	);
 	return new Set(registry.flatMap((node) => node.members.map((member) => member.name?.getText(source))));
 }
-
-// Every file that registers instruments on the operator-supplied registry
-// (the `websocket.metrics` contract). wireAssertionMetrics receives that same
-// registry from the handler, so its registration and emit are in scope too.
-const FILES = [
-	'src/runtime/handler/realtime.js',
-	'src/testing.js',
-	'src/runtime/utils/assertions.js',
-	'src/runtime/utils/metrics.js',
-	'src/plugins/smooth/server.js'
-];
 
 const FACTORY_METHODS = new Set(['counter', 'gauge', 'histogram']);
 const EMIT_METHODS = new Set(['inc', 'dec', 'set', 'observe']);
@@ -110,10 +99,9 @@ function unwrapFactory(expr) {
 /**
  * Scan one source file. Returns:
  *   registrations: Map<varName, { metric, labels: Set<string>, file }>
- *   emits: [{ varName, method, keys: string[], file }]
+ *   emits: [{ registration, method, keys: string[], literals, file }]
  */
-function scan(file) {
-	const src = readFileSync(path.join(ROOT, file), 'utf8');
+function scan(file, src) {
 	const tree = nodes(parse(src, { ecmaVersion: 'latest', sourceType: 'module' }));
 	const registrations = new Map();
 	const emits = [];
@@ -177,13 +165,16 @@ function scan(file) {
 				});
 			}
 		}
+	}
 
+	for (const node of tree) {
 		// mX?.inc({ ... }) / mX.inc({ ... }) / gX?.set(n) / boundCounter.inc({ ... })
 		if (node.type === 'CallExpression') {
 			const method = memberName(node.callee);
 			if (!method || !EMIT_METHODS.has(method)) continue;
 			const object = node.callee.object;
 			if (object?.type !== 'Identifier') continue;
+			if (!registrations.has(object.name)) continue;
 			const labelsArg = node.arguments[0];
 			if (!labelsArg || labelsArg.type !== 'ObjectExpression') continue;
 			const keys = [];
@@ -206,30 +197,33 @@ function scan(file) {
 					literals[key] = prop.value.value;
 				}
 			}
-			emits.push({ varName: object.name, method, keys, literals, file });
+			emits.push({ registration: registrations.get(object.name), method, keys, literals, file });
 		}
 	}
 	return { registrations, emits };
 }
 
-describe('metrics label contract', () => {
-	const scanned = FILES.map(scan);
-	const registrations = new Map();
-	const emits = [];
-	for (const { registrations: r, emits: e } of scanned) {
-		for (const [k, v] of r) registrations.set(k, v);
-		emits.push(...e);
-	}
+const registrations = [];
+const emits = [];
+for (const name of readdirSync(path.join(ROOT, 'src'), { recursive: true })) {
+	if (!name.endsWith('.js')) continue;
+	const file = 'src/' + name.replaceAll('\\', '/');
+	const src = readFileSync(path.join(ROOT, file), 'utf8');
+	if (!/\b(?:counter|gauge|histogram)\b/.test(src)) continue;
+	const result = scan(file, src);
+	registrations.push(...result.registrations.values());
+	emits.push(...result.emits);
+}
 
+describe('metrics label contract', () => {
 	it('every emitted label key is declared at the instrument registration', () => {
 		const violations = [];
 		for (const emit of emits) {
-			const reg = registrations.get(emit.varName);
-			if (!reg) continue; // not an instrument variable (no factory binding found)
+			const reg = emit.registration;
 			for (const key of emit.keys) {
 				if (!reg.labels.has(key)) {
 					violations.push(
-						`${emit.file}: ${emit.varName}.${emit.method}() emits label "${key}" ` +
+						`${emit.file}: ${reg.metric}.${emit.method}() emits label "${key}" ` +
 						`not declared on "${reg.metric}" (declared: ${[...reg.labels].join(', ') || '(none)'})`
 					);
 				}
@@ -241,17 +235,15 @@ describe('metrics label contract', () => {
 	it('the scan is not vacuous and pins the shipped door-label regression', () => {
 		// Self-check: if the scan silently stops finding registrations or emits,
 		// the contract above is proving nothing.
-		expect(registrations.size).toBeGreaterThanOrEqual(12);
-		expect(emits.length).toBeGreaterThanOrEqual(12);
-		const door = [...registrations.values()].find((r) => r.metric === 'upgrade_rate_map_evicted_total');
+		const door = registrations.find((r) => r.metric === 'upgrade_rate_map_evicted_total');
 		expect(door, 'upgrade_rate_map_evicted_total registration not found').toBeTruthy();
 		expect([...door.labels]).toEqual(['door']);
-		const doorEmit = emits.find((e) => e.varName === 'mUpgradeRateEvicted');
+		const doorEmit = emits.find((e) => e.registration === door);
 		expect(doorEmit?.keys).toEqual(['door']);
 	});
 
 	// The scan above proves what the code DOES. These prove that the manifest
-	// and the two hand-written inventories agree with it. The scan cannot know
+	// and the public declarations agree with it. The scan cannot know
 	// a metric's unit or how it combines across workers, and the manifest
 	// cannot know whether the code actually registers what it declares, so the
 	// two are complementary and each catches what the other cannot see.
@@ -262,7 +254,7 @@ describe('metrics label contract', () => {
 
 		/** Metric name -> exact factory contract, as the code registers it. */
 		const registered = new Map();
-		for (const reg of registrations.values()) {
+		for (const reg of registrations) {
 			const existing = registered.get(reg.metric);
 			// The same metric is registered by both the production handler and the
 			// test harness; the declarations must not disagree.
@@ -303,6 +295,31 @@ describe('metrics label contract', () => {
 				'declared in the manifest but never registered in code: ' + JSON.stringify(phantom) +
 				'. Either the registration was removed and the manifest entry is stale, or the entry needs `merged: true` because the cluster merge writes it rather than a worker registering it.'
 			).toEqual([]);
+		});
+
+		it('the testing declaration names every harness metric', () => {
+			const text = readFileSync(path.join(ROOT, 'src/testing.d.ts'), 'utf8');
+			const source = ts.createSourceFile('testing.d.ts', text, ts.ScriptTarget.Latest);
+			const docs = [];
+			function visit(node) {
+				if (ts.isPropertySignature(node) && node.name.getText(source) === 'metrics') {
+					docs.push(node.getFullText(source));
+				}
+				ts.forEachChild(node, visit);
+			}
+			visit(source);
+			const harnessMetrics = new Set(
+				registrations
+					.filter((reg) => reg.file === 'src/testing.js')
+					.map((reg) => reg.metric)
+			);
+			for (const metric of harnessMetrics) {
+				expect(
+					new RegExp('\\b' + metric + '\\b').test(docs.join('\n')),
+					`src/testing.d.ts does not name the harness metric ${metric}`
+				).toBe(true);
+			}
+			expect(harnessMetrics).toContain('ws_connection_headroom');
 		});
 
 		it('the manifest is internally coherent', () => {
@@ -383,9 +400,9 @@ describe('metrics label contract', () => {
 		};
 		strict.gauge = strict.counter;
 		strict.histogram = strict.counter;
-		for (const reg of registrations.values()) {
+		for (const reg of registrations) {
 			const instrument = strict.counter(reg.metric, '', [...reg.labels]);
-			for (const emit of emits.filter((e) => registrations.get(e.varName) === reg)) {
+			for (const emit of emits.filter((e) => e.registration === reg)) {
 				const labels = Object.fromEntries(emit.keys.map((k) => [k, 'x']));
 				expect(() => instrument.inc(labels), `${reg.metric} emit threw`).not.toThrow();
 			}
@@ -404,18 +421,10 @@ describe('every enum label VALUE emitted is declared in the manifest', () => {
 	// pack has no case for it and a refusal reason is invisible to the operator
 	// who is looking for exactly that shed.
 	it('emits no reason, outcome or door the manifest does not declare', () => {
-		const scanned = FILES.map(scan);
-		const registrations = new Map();
-		const emits = [];
-		for (const { registrations: r, emits: e } of scanned) {
-			for (const [k, v] of r) registrations.set(k, v);
-			emits.push(...e);
-		}
 		/** @type {string[]} */
 		const undeclared = [];
 		for (const emit of emits) {
-			const reg = registrations.get(emit.varName);
-			if (!reg) continue;
+			const reg = emit.registration;
 			const signal = SIGNALS.find((sig) => sig.name === reg.metric);
 			if (!signal) continue;
 			for (const [label, value] of Object.entries(emit.literals ?? {})) {

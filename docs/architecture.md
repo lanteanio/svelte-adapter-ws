@@ -7,10 +7,9 @@
 `probe/ws-api-facts.mjs` empirically verifies every
 `node:http` and `ws` behavior the adapter design relies on - send results and
 backpressure signals, closed-socket behavior, the upgrade flow, payload
-limits, compression, shutdown drain, listen options - and writes a committed
-facts report. The adapter is built against what these libraries were measured
-to do, not against what their documentation says. Run it with `npm run probe`
-after any Node or `ws` upgrade and review the diff.
+limits, compression, shutdown drain and listen options. Run `npm run probe`
+before and after upgrading Node or `ws`. Save a copy of the local report at
+`probe/ws-api-facts.report.md` before the second run overwrites it.
 
 What the probe establishes, and what each fact means for the adapter:
 

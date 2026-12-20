@@ -12,7 +12,9 @@ If you already have it elsewhere, set `UWS_SRC` to its absolute path.
 The metrics examples use the Prometheus module from the extensions repository.
 Clone it beside the lead checkout or set `UWS_EXTENSIONS_SRC` to its absolute
 path. The tests need only its `package.json` and `src/` directory. No separate
-install is needed for either checkout.
+install is needed for either checkout. To match CI exactly, check out the
+extensions commit listed under `extensions-oracle` in the
+[CI workflow](.github/workflows/ci.yml).
 
 From the root of this checkout, install the project and SvelteKit fixture
 from their committed lockfiles, just as CI does. Then run the checks and suite.
@@ -20,7 +22,6 @@ from their committed lockfiles, just as CI does. Then run the checks and suite.
 ```sh
 git clone --branch dev https://github.com/lanteanio/svelte-adapter-uws.git ../svelte-adapter-uws
 git clone https://github.com/lanteanio/svelte-adapter-uws-extensions.git ../svelte-adapter-uws-extensions
-git -C ../svelte-adapter-uws-extensions checkout 96ba5b9c4ac340c5d25d433d0d3b7591683c9443
 npm ci
 npm ci --prefix test/fixture
 npm run check

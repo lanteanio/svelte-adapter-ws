@@ -88,19 +88,19 @@ function literalSpecifier(node) {
 }
 
 /**
- * Every relative specifier `text` imports, in source order, with the line it
+ * Every literal specifier `text` imports, in source order, with the line it
  * sits on. Reads the parsed module: import and export declarations, dynamic
  * `import()` and `require()` with a literal argument.
  *
  * @param {string} text
  * @returns {{ specifier: string, line: number }[]}
  */
-export function relativeImports(text) {
+export function moduleImports(text) {
 	const ast = acorn.parse(text, { ecmaVersion: 'latest', sourceType: 'module', allowHashBang: true, locations: true });
 	const found = [];
 	const take = (node, source) => {
 		const specifier = literalSpecifier(source);
-		if (specifier !== null && specifier.startsWith('.')) found.push({ specifier, line: node.loc.start.line });
+		if (specifier !== null) found.push({ specifier, line: node.loc.start.line });
 	};
 	const walk = (node) => {
 		if (!node || typeof node.type !== 'string') return;
@@ -130,6 +130,11 @@ export function relativeImports(text) {
 	};
 	walk(ast);
 	return found;
+}
+
+/** @param {string} text */
+export function relativeImports(text) {
+	return moduleImports(text).filter(({ specifier }) => specifier.startsWith('.'));
 }
 
 /**
