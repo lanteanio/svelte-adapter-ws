@@ -1905,6 +1905,10 @@
 			{
 				"lead": "new Error('uWebSockets.js returned no listen socket')",
 				"ours": "new Error('The transport returned no listen socket')"
+			},
+			{
+				"lead": "export function viteHandlerFailureDiagnostic({ phase, source, host, port, error }) {\n\tif (phase !== 'load' && phase !== 'reload') throw new TypeError('Vite handler failure phase is invalid');\n\tconst initial = phase === 'load';\n\tconst definition = adapterErrorDefinition(initial ? ADAPTER_ERROR_IDS.VITE_LOAD : ADAPTER_ERROR_IDS.VITE_RELOAD);\n\treturn {\n\t\tlevel: 'error',\n\t\tevent: definition.event,\n\t\tcomponent: definition.component,\n\t\tproblem: adapterErrorProblem(definition.id, `${source ? ` (${source})` : ''} failed.`),\n\t\teffect: definition.consequence,\n\t\trecovery: definition.automaticRecovery,\n\t\taction: definition.nextAction,\n\t\twillRetry: true,\n\t\thost,\n\t\tport,\n\t\terror\n\t};\n}\n\n",
+				"ours": "export function viteHandlerFailureDiagnostic({ phase, source, host, port, error, missing = false }) {\n\tif (phase !== 'load' && phase !== 'reload') throw new TypeError('Vite handler failure phase is invalid');\n\tconst initial = phase === 'load';\n\tconst definition = adapterErrorDefinition(initial ? ADAPTER_ERROR_IDS.VITE_LOAD : ADAPTER_ERROR_IDS.VITE_RELOAD);\n\treturn {\n\t\tlevel: 'error',\n\t\tevent: definition.event,\n\t\tcomponent: definition.component,\n\t\tproblem: adapterErrorProblem(definition.id, `${source ? ` (${source})` : ''} failed.`),\n\t\t// A configured handler file that does not exist has nothing to fix in it.\n\t\teffect: missing\n\t\t\t? 'WebSocket upgrades and authentication return HTTP 500 and subscription checks fail closed until the configured handler file exists.'\n\t\t\t: definition.consequence,\n\t\trecovery: definition.automaticRecovery,\n\t\taction: missing\n\t\t\t? 'Create the configured handler file, or remove the handler option to run without one; a dev-server restart is not required.'\n\t\t\t: definition.nextAction,\n\t\twillRetry: true,\n\t\thost,\n\t\tport,\n\t\terror\n\t};\n}\n\n"
 			}
 		]
 	},
@@ -3386,6 +3390,71 @@
 			{
 				"lead": "} catch (err) { reportRecoverHookError(err); }\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tconst fanout = deliveryAuthorization.begin();",
 				"ours": "} catch (err) { reportRecoverHookError(err); }\n\t\t\t\t\t\t\t\t\t\tif (stopClosedBatch()) {\n\t\t\t\t\t\t\t\t\t\t\tif (_batchCap) discardResumeCaptureV(_batchCap);\n\t\t\t\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\t}\n\t\t\t\t\t\t\t\tconst fanout = deliveryAuthorization.begin();"
+			},
+			{
+				"lead": "import { kitAliases, resolveAliasedModule } from './module-option.js';",
+				"ours": "import { kitAliases, resolveAliasedModule } from './module-option.js';\nimport { snapshotHandlerFiles, watchHandlerFiles } from './vite-handler-watch.js';"
+			},
+			{
+				"lead": "\t\tconst candidates = ['src/hooks.ws.js', 'src/hooks.ws.ts', 'src/hooks.ws.mjs'];\n\t\tfor (const candidate of candidates) {",
+				"ours": "\t\treturn discoverCandidate(root);\n\t}\n\n\tconst handlerCandidates = ['src/hooks.ws.js', 'src/hooks.ws.ts', 'src/hooks.ws.mjs'];\n\tfunction discoverCandidate(root) {\n\t\tfor (const candidate of handlerCandidates) {"
+			},
+			{
+				"lead": "\t\t\t\tresolvedHandlerPath = resolvedHandler.path;\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\tconst resolvedHandler = await discoverHandler(root, server.config, adapterOption);",
+				"ours": "\t\t\tconst resolvedHandler = await discoverHandler(root, server.config, adapterOption);\n\t\t\tresolvedHandlerPath = resolvedHandler?.path ?? null;"
+			},
+			{
+				"lead": "\t\t\t// Stop collecting at HTTP close, even if shutdown is still pending.",
+				"ours": "\t\t\t// handleHotUpdate sees edits only. Re-run discovery when a candidate\n\t\t\t// appears or disappears, including a rename or a change in precedence.\n\t\t\t// An explicitly named file never falls back to another handler.\n\t\t\tconst configured = resolvedHandler?.specifier ? resolvedHandler.path : null;\n\t\t\tconst files = configured ? [configured] : handlerCandidates.map(name => path.resolve(root, name));\n\t\t\tconst snapshots = snapshotHandlerFiles(files);\n\t\t\tconst candidates = new Set(snapshots.keys());\n\t\t\tconst key = file => process.platform === 'win32' ? file.toLowerCase() : file;\n\t\t\tconst watcherFile = file => key(path.resolve(server.config.server?.watch?.cwd ?? '', file));\n\t\t\tconst changed = file => {\n\t\t\t\tif (!candidates.has(watcherFile(file))) return;\n\t\t\t\tconst next = configured\n\t\t\t\t\t? existsSync(configured) ? configured : null\n\t\t\t\t\t: discoverCandidate(root)?.path ?? null;\n\t\t\t\tif (next === resolvedHandlerPath) return;\n\t\t\t\tresolvedHandlerPath = next;\n\t\t\t\treloadHandler(server, next, configured);\n\t\t\t};\n\t\t\t// An atomic replacement can appear as one edit, even if a\n\t\t\t// fallback took over while the original file was absent.\n\t\t\tconst edited = file => {\n\t\t\t\tif (!resolvedHandlerPath || key(resolvedHandlerPath) !== watcherFile(file)) changed(file);\n\t\t\t\telse if (server.config.server?.hmr === false) reloadHandler(server, resolvedHandlerPath, configured);\n\t\t\t};\n\t\t\t// The initial directory scan can miss a save even after ready.\n\t\t\tconst handlerWatch = server.config.server?.watch === null\n\t\t\t\t? null : watchHandlerFiles(server.watcher, snapshots);\n\t\t\tserver.watcher?.on('add', changed);\n\t\t\tserver.watcher?.on('unlink', changed);\n\t\t\tserver.watcher?.on('change', edited);\n\t\t\thandlerWatch?.activate();\n\n\t\t\t// Stop collecting at HTTP close, even if shutdown is still pending."
+			},
+			{
+				"lead": "server.httpServer?.once('close', () => {\n\t\t\t\treleaseAdvertisedReplayAuthority(platform);",
+				"ours": "server.httpServer?.once('close', () => {\n\t\t\t\thandlerWatch?.close();\n\t\t\t\tserver.watcher?.off('add', changed);\n\t\t\t\tserver.watcher?.off('unlink', changed);\n\t\t\t\tserver.watcher?.off('change', edited);\n\t\t\t\treleaseAdvertisedReplayAuthority(platform);"
+			},
+			{
+				"lead": "let handlerReady;",
+				"ours": "let handlerReady;\n\tconst missingHandler = { subscribe: () => 'INTERNAL_ERROR' };\n\n\t// An update can arrive while a previous import or shutdown is pending.\n\tasync function awaitHandler() {\n\t\tlet ready;\n\t\tdo { ready = handlerReady; await ready; } while (ready !== handlerReady);\n\t}"
+			},
+			{
+				"lead": "await handlerReady;",
+				"ours": "await awaitHandler();",
+				"all": true
+			},
+			{
+				"lead": "if (typeof userHandlers.authenticate !== 'function') { next(); return; }",
+				"ours": "if (userHandlers === missingHandler) {\n\t\t\t\t\trefuseBeforeBody(500, 'WebSocket handler failed to load', { 'content-type': 'text/plain' });\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif (typeof userHandlers.authenticate !== 'function') { next(); return; }"
+			},
+			{
+				"lead": "if (userHandlers.upgrade) {",
+				"ours": "const upgradeHandlers = userHandlers;\n\t\t\t\t\tif (upgradeHandlers.upgrade) {"
+			},
+			{
+				"lead": "userHandlers.upgrade({",
+				"ours": "upgradeHandlers.upgrade({"
+			},
+			{
+				"lead": "wss.handleUpgrade(req, socket, head, (ws) => {",
+				"ours": "// An async hook cannot authorize a connection for its replacement.\n\t\t\t\t\tawait awaitHandler();\n\t\t\t\t\tif (socket.destroyed) return;\n\t\t\t\t\tif (handlerFailed || upgradeHandlers !== userHandlers) {\n\t\t\t\t\t\tsocket.end('HTTP/1.1 503 Service Unavailable\\r\\nConnection: close\\r\\n\\r\\nWebSocket handler reloading');\n\t\t\t\t\t\treturn;\n\t\t\t\t\t}\n\t\t\t\t\twss.handleUpgrade(req, socket, head, (ws) => {"
+			},
+			{
+				"lead": "\t\thandleHotUpdate({ server }) {\n\t\t\tif (!resolvedHandlerPath) return;\n\t\t\t// Vite invalidates a module and all its importers when a file changes.\n\t\t\t// Re-load the handler on every HMR update - ssrLoadModule returns the\n\t\t\t// cached module instantly when nothing was invalidated, so this is cheap.\n\t\t\t// We compare function references to detect actual changes.\n\t\t\thandlerReady = handlerReady.catch(() => { handlerFailed = true; }).then(() => loadDevModule(resolvedHandlerPath)).then(async (mod) => {\n",
+				"ours": "\t\thandleHotUpdate({ server }) {\n\t\t\tif (resolvedHandlerPath) reloadHandler(server, resolvedHandlerPath);\n\t\t}\n\t};\n\n\tasync function retireHandlers() {\n\t\t// Close existing connections so they reconnect with the new handler.\n\t\t// 1012 = \"Service Restart\" - clients with auto-reconnect will reconnect.\n\t\tfor (const ws of connections) {\n\t\t\tconst wrapped = wsWrappers.get(ws);\n\t\t\tif (wrapped) wrapped.end(1012, 'Handler reloaded');\n\t\t\telse endDevSocket(ws, 1012, 'Handler reloaded');\n\t\t}\n\t\tawait fireShutdownOnceV();\n\t\tdeliveryAuthorization.reset();\n\t\tuserHandlers = {};\n\t\treportAttributionFailureV.reset();\n\t}\n\n\tfunction reloadHandler(server, handlerPath, configured) {\n\t\tconst rediscovered = configured !== undefined;\n\t\tconst missing = !handlerPath && !!configured;\n\t\thandlerReady = handlerReady.catch(() => { handlerFailed = true; }).then(async () => {\n\t\t\ttry {\n\t\t\t\tif (!handlerPath) {\n\t\t\t\t\tawait retireHandlers();\n\t\t\t\t\tif (missing) {\n\t\t\t\t\t\tuserHandlers = missingHandler;\n\t\t\t\t\t\tthrow new Error('Configured WebSocket handler does not exist: ' + configured);\n\t\t\t\t\t}\n\t\t\t\t\thandlerFailed = false;\n\t\t\t\t\thandlerEverLoaded = false;\n\t\t\t\t\treturn;\n\t\t\t\t}\n\t\t\t\tif (rediscovered) {\n\t\t\t\t\t// When HMR is off, deleting a file detaches its dependencies\n\t\t\t\t\t// but leaves the evaluated SSR module at the same path.\n\t\t\t\t\tconst graph = server.environments?.ssr?.moduleGraph ?? server.moduleGraph;\n\t\t\t\t\tgraph.onFileChange(handlerPath.replaceAll(path.sep, '/'));\n\t\t\t\t}\n\t\t\t\tconst mod = await loadDevModule(handlerPath);\n"
+			},
+			{
+				"lead": "if (mod.init !== userHandlers.init ||",
+				"ours": "if (rediscovered || mod.init !== userHandlers.init ||"
+			},
+			{
+				"lead": "\t\t\t\t\t// Close existing connections so they reconnect with the new handler.\n\t\t\t\t\t// 1012 = \"Service Restart\" - clients with auto-reconnect will reconnect.\n\t\t\t\t\tfor (const ws of connections) {\n\t\t\t\t\t\tconst wrapped = wsWrappers.get(ws);\n\t\t\t\t\t\tif (wrapped) wrapped.end(1012, 'Handler reloaded');\n\t\t\t\t\t\telse endDevSocket(ws, 1012, 'Handler reloaded');\n\t\t\t\t\t}\n\t\t\t\t\tawait fireShutdownOnceV();\n\t\t\t\t\tdeliveryAuthorization.reset();\n\t\t\t\t\tuserHandlers = next;\n\t\t\t\t\treportAttributionFailureV.reset();\n",
+				"ours": "\t\t\t\t\tawait retireHandlers();\n\t\t\t\t\tuserHandlers = next;\n"
+			},
+			{
+				"lead": "\t\t\t}).catch((err) => {\n\t\t\t\thandlerFailed = true;\n\t\t\t\tconst phase = handlerEverLoaded ? 'reload' : 'load';\n\t\t\t\temitOperationalDiagnostic(viteHandlerFailureDiagnostic({\n\t\t\t\t\tphase,\n\t\t\t\t\tsource: path.relative(server.config.root, resolvedHandlerPath).replaceAll(path.sep, '/') || path.basename(resolvedHandlerPath),\n\t\t\t\t\t...viteDiagnosticEndpoint(server),\n\t\t\t\t\terror: err\n\t\t\t\t}));\n\t\t\t\t// The raw error carries the stack, Vite frame, and source\n\t\t\t\t// location the structured record deliberately bounds away.\n\t\t\t\tconsole.error(`[adapter-ws] handler ${phase} error detail:`, err);\n\t\t\t});\n\t\t}\n\t};",
+				"ours": "\t\t\t} catch (err) {\n\t\t\t\tconst failed = handlerPath ?? configured ?? server.config.root;\n\t\t\t\thandlerFailed = true;\n\t\t\t\tconst phase = handlerEverLoaded ? 'reload' : 'load';\n\t\t\t\temitOperationalDiagnostic(viteHandlerFailureDiagnostic({\n\t\t\t\t\tphase, missing,\n\t\t\t\t\tsource: path.relative(server.config.root, failed).replaceAll(path.sep, '/') || path.basename(failed),\n\t\t\t\t\t...viteDiagnosticEndpoint(server),\n\t\t\t\t\terror: err\n\t\t\t\t}));\n\t\t\t\t// The raw error carries the stack, Vite frame, and source\n\t\t\t\t// location the structured record deliberately bounds away.\n\t\t\t\tconsole.error(`[adapter-ws] handler ${phase} error detail:`, err);\n\t\t\t}\n\t\t});\n\t}"
 			}
 		]
 	},
@@ -7587,6 +7656,15 @@
 			{
 				"lead": "describeUWS('send gate over the wire', () => {\n",
 				"ours": "describe('send gate over the wire', () => {\n"
+			}
+		]
+	},
+	{
+		"file": "src/vite-handler-watch.js",
+		"adaptations": [
+			{
+				"lead": "clearImmediate(pending);",
+				"ours": "clearImmediate(pending); // determinism-allow: release the native development watcher callback."
 			}
 		]
 	}

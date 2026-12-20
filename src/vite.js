@@ -1,4 +1,5 @@
 import { kitAliases, resolveAliasedModule } from './module-option.js';
+import { snapshotHandlerFiles, watchHandlerFiles } from './vite-handler-watch.js';
 import { serverModuleEntry, serverModuleOptions } from './server-module.js';
 import { isNativeError, isSet } from 'node:util/types';
 import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
@@ -2199,6 +2200,13 @@ export default function uws(options = {}) {
 
 	/** @type {Promise<void>} */
 	let handlerReady;
+	const missingHandler = { subscribe: () => 'INTERNAL_ERROR' };
+
+	// An update can arrive while a previous import or shutdown is pending.
+	async function awaitHandler() {
+		let ready;
+		do { ready = handlerReady; await ready; } while (ready !== handlerReady);
+	}
 
 	/** @type {import('vite').ViteDevServer | null} */
 	let viteServer = null;
@@ -2642,8 +2650,12 @@ export default function uws(options = {}) {
 			return { path: adapterPath, from: adapterOption.from ?? 'websocket.handler in SvelteKit config', specifier: fromAdapter };
 		}
 
-		const candidates = ['src/hooks.ws.js', 'src/hooks.ws.ts', 'src/hooks.ws.mjs'];
-		for (const candidate of candidates) {
+		return discoverCandidate(root);
+	}
+
+	const handlerCandidates = ['src/hooks.ws.js', 'src/hooks.ws.ts', 'src/hooks.ws.mjs'];
+	function discoverCandidate(root) {
+		for (const candidate of handlerCandidates) {
 			const full = path.resolve(root, candidate);
 			if (existsSync(full)) return { path: full, from: `auto-discovered ${candidate}` };
 		}
@@ -2878,7 +2890,7 @@ export default function uws(options = {}) {
 				if (!invalid && req.method !== 'OPTIONS') return next();
 				if (!invalid) {
 					req.on('error', ignoreRequestError);
-					await handlerReady;
+					await awaitHandler();
 					if (req.aborted || res.destroyed) return;
 					if (typeof userHandlers.authenticate !== 'function') return next();
 				}
@@ -2967,6 +2979,7 @@ export default function uws(options = {}) {
 			const bodyLimit = parse_as_bytes(bodyLimitSetting);
 			if (!Number.isFinite(bodyLimit)) throw new Error(`Invalid ${adapterOption.envPrefix}BODY_SIZE_LIMIT: '${bodyLimitSetting}'`);
 			const resolvedHandler = await discoverHandler(root, server.config, adapterOption);
+			resolvedHandlerPath = resolvedHandler?.path ?? null;
 			advertiseReplayAuthority(platform);
 
 			// Kit 3 serves routes through the runnable SSR environment. Its legacy
@@ -3005,7 +3018,6 @@ export default function uws(options = {}) {
 				}
 
 				if (!resolvedHandler) return;
-				resolvedHandlerPath = resolvedHandler.path;
 				try {
 					const mod = await loadDevModule(resolvedHandler.path);
 					handlerFailed = false;
@@ -3033,8 +3045,44 @@ export default function uws(options = {}) {
 				if (!handlerFailed) await fireInitOnceV();
 			});
 
+			// handleHotUpdate sees edits only. Re-run discovery when a candidate
+			// appears or disappears, including a rename or a change in precedence.
+			// An explicitly named file never falls back to another handler.
+			const configured = resolvedHandler?.specifier ? resolvedHandler.path : null;
+			const files = configured ? [configured] : handlerCandidates.map(name => path.resolve(root, name));
+			const snapshots = snapshotHandlerFiles(files);
+			const candidates = new Set(snapshots.keys());
+			const key = file => process.platform === 'win32' ? file.toLowerCase() : file;
+			const watcherFile = file => key(path.resolve(server.config.server?.watch?.cwd ?? '', file));
+			const changed = file => {
+				if (!candidates.has(watcherFile(file))) return;
+				const next = configured
+					? existsSync(configured) ? configured : null
+					: discoverCandidate(root)?.path ?? null;
+				if (next === resolvedHandlerPath) return;
+				resolvedHandlerPath = next;
+				reloadHandler(server, next, configured);
+			};
+			// An atomic replacement can appear as one edit, even if a
+			// fallback took over while the original file was absent.
+			const edited = file => {
+				if (!resolvedHandlerPath || key(resolvedHandlerPath) !== watcherFile(file)) changed(file);
+				else if (server.config.server?.hmr === false) reloadHandler(server, resolvedHandlerPath, configured);
+			};
+			// The initial directory scan can miss a save even after ready.
+			const handlerWatch = server.config.server?.watch === null
+				? null : watchHandlerFiles(server.watcher, snapshots);
+			server.watcher?.on('add', changed);
+			server.watcher?.on('unlink', changed);
+			server.watcher?.on('change', edited);
+			handlerWatch?.activate();
+
 			// Stop collecting at HTTP close, even if shutdown is still pending.
 			server.httpServer?.once('close', () => {
+				handlerWatch?.close();
+				server.watcher?.off('add', changed);
+				server.watcher?.off('unlink', changed);
+				server.watcher?.off('change', edited);
 				releaseAdvertisedReplayAuthority(platform);
 				requestServer.off?.('request', countRequest);
 				metricsClosed = true;
@@ -3106,8 +3154,12 @@ export default function uws(options = {}) {
 				// and hands every other spelling to the application.
 				if (targetPath(authTarget) !== wsAuthPath) { next(); return; }
 				req.on('error', ignoreRequestError);
-				await handlerReady;
+				await awaitHandler();
 				if (req.aborted || res.destroyed) return;
+				if (userHandlers === missingHandler) {
+					refuseBeforeBody(500, 'WebSocket handler failed to load', { 'content-type': 'text/plain' });
+					return;
+				}
 				if (typeof userHandlers.authenticate !== 'function') { next(); return; }
 				if (req.method !== 'POST') {
 					refuseBeforeBody(405, 'Method Not Allowed', { allow: 'POST', 'content-type': 'text/plain' });
@@ -3579,7 +3631,7 @@ export default function uws(options = {}) {
 					// that window used to observe an empty userHandlers object and get 403,
 					// even though the same request is accepted once the hook has loaded (and
 					// by production, whose handler is static before it begins listening).
-					await handlerReady;
+					await awaitHandler();
 					if (socket.destroyed) return;
 
 					// Mirror production: enforce allowedOrigins on the dev WSS
@@ -3634,10 +3686,11 @@ export default function uws(options = {}) {
 					}
 					const wsRequestId = resolveRequestId(upgradeHeaders['x-request-id']) || randomUUID();
 
-					if (userHandlers.upgrade) {
+					const upgradeHandlers = userHandlers;
+					if (upgradeHandlers.upgrade) {
 						try {
 							const result = await Promise.resolve(
-								userHandlers.upgrade({
+								upgradeHandlers.upgrade({
 									headers: upgradeHeaders,
 									cookies: parseCookies(upgradeHeaders['cookie']),
 									url: target,
@@ -3710,6 +3763,13 @@ export default function uws(options = {}) {
 						}
 					}
 
+					// An async hook cannot authorize a connection for its replacement.
+					await awaitHandler();
+					if (socket.destroyed) return;
+					if (handlerFailed || upgradeHandlers !== userHandlers) {
+						socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\nWebSocket handler reloading');
+						return;
+					}
 					wss.handleUpgrade(req, socket, head, (ws) => {
 						// Ensure remoteAddress is always present in userData, matching
 						// what the production handler injects. Plugins like ratelimit
@@ -4524,7 +4584,7 @@ export default function uws(options = {}) {
 					// Delegate to user handler. `msg` is the JSON-parsed envelope
 					// when the prefix matched + parsed to an object + no control
 					// type matched; otherwise undefined.
-					await handlerReady;
+					await awaitHandler();
 					await runAdmittedMessageHook(messageAdmission, getMountedMessageHook(wrapped), wrapped, { data: buf, isBinary: !!isBinary, msg, platform: wrapped.getUserData()[WS_PLATFORM] }, rejectApplicationMessageV);
 				};
 				ws.on('message', (raw, isBinary) => {
@@ -4592,16 +4652,50 @@ export default function uws(options = {}) {
 			}
 		},
 		handleHotUpdate({ server }) {
-			if (!resolvedHandlerPath) return;
-			// Vite invalidates a module and all its importers when a file changes.
-			// Re-load the handler on every HMR update - ssrLoadModule returns the
-			// cached module instantly when nothing was invalidated, so this is cheap.
-			// We compare function references to detect actual changes.
-			handlerReady = handlerReady.catch(() => { handlerFailed = true; }).then(() => loadDevModule(resolvedHandlerPath)).then(async (mod) => {
+			if (resolvedHandlerPath) reloadHandler(server, resolvedHandlerPath);
+		}
+	};
+
+	async function retireHandlers() {
+		// Close existing connections so they reconnect with the new handler.
+		// 1012 = "Service Restart" - clients with auto-reconnect will reconnect.
+		for (const ws of connections) {
+			const wrapped = wsWrappers.get(ws);
+			if (wrapped) wrapped.end(1012, 'Handler reloaded');
+			else endDevSocket(ws, 1012, 'Handler reloaded');
+		}
+		await fireShutdownOnceV();
+		deliveryAuthorization.reset();
+		userHandlers = {};
+		reportAttributionFailureV.reset();
+	}
+
+	function reloadHandler(server, handlerPath, configured) {
+		const rediscovered = configured !== undefined;
+		const missing = !handlerPath && !!configured;
+		handlerReady = handlerReady.catch(() => { handlerFailed = true; }).then(async () => {
+			try {
+				if (!handlerPath) {
+					await retireHandlers();
+					if (missing) {
+						userHandlers = missingHandler;
+						throw new Error('Configured WebSocket handler does not exist: ' + configured);
+					}
+					handlerFailed = false;
+					handlerEverLoaded = false;
+					return;
+				}
+				if (rediscovered) {
+					// When HMR is off, deleting a file detaches its dependencies
+					// but leaves the evaluated SSR module at the same path.
+					const graph = server.environments?.ssr?.moduleGraph ?? server.moduleGraph;
+					graph.onFileChange(handlerPath.replaceAll(path.sep, '/'));
+				}
+				const mod = await loadDevModule(handlerPath);
 				const recovered = handlerFailed;
 				handlerFailed = false;
 				let connectionsRestarted = false;
-				if (mod.init !== userHandlers.init ||
+				if (rediscovered || mod.init !== userHandlers.init ||
 					mod.shutdown !== userHandlers.shutdown ||
 					mod.upgrade !== userHandlers.upgrade ||
 					mod.open !== userHandlers.open ||
@@ -4621,17 +4715,8 @@ export default function uws(options = {}) {
 					mod.egressTenantOf !== userHandlers.egressTenantOf) {
 					const next = readHandlers(mod);
 					connectionsRestarted = connections.size > 0;
-					// Close existing connections so they reconnect with the new handler.
-					// 1012 = "Service Restart" - clients with auto-reconnect will reconnect.
-					for (const ws of connections) {
-						const wrapped = wsWrappers.get(ws);
-						if (wrapped) wrapped.end(1012, 'Handler reloaded');
-						else endDevSocket(ws, 1012, 'Handler reloaded');
-					}
-					await fireShutdownOnceV();
-					deliveryAuthorization.reset();
+					await retireHandlers();
 					userHandlers = next;
-					reportAttributionFailureV.reset();
 					handlerEverLoaded = true;
 					await fireInitOnceV();
 					console.log('[adapter-ws] WebSocket handler reloaded, existing connections closed');
@@ -4651,21 +4736,22 @@ export default function uws(options = {}) {
 						connectionsRestarted
 					}));
 				}
-			}).catch((err) => {
+			} catch (err) {
+				const failed = handlerPath ?? configured ?? server.config.root;
 				handlerFailed = true;
 				const phase = handlerEverLoaded ? 'reload' : 'load';
 				emitOperationalDiagnostic(viteHandlerFailureDiagnostic({
-					phase,
-					source: path.relative(server.config.root, resolvedHandlerPath).replaceAll(path.sep, '/') || path.basename(resolvedHandlerPath),
+					phase, missing,
+					source: path.relative(server.config.root, failed).replaceAll(path.sep, '/') || path.basename(failed),
 					...viteDiagnosticEndpoint(server),
 					error: err
 				}));
 				// The raw error carries the stack, Vite frame, and source
 				// location the structured record deliberately bounds away.
 				console.error(`[adapter-ws] handler ${phase} error detail:`, err);
-			});
-		}
-	};
+			}
+		});
+	}
 }
 
 /** @deprecated Use `uws()` instead. */

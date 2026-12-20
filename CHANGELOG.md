@@ -257,6 +257,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The export check now detects added, removed and changed socket methods.
 - [Windows test runs](CONTRIBUTING.md) default to at most three workers to
   limit contention when starting servers.
+- Vite now loads a newly created `src/hooks.ws` file, picks the next
+  candidate when you delete one, and serves new code when you recreate
+  it. Removing an explicitly configured file refuses upgrades and
+  authentication until the file returns.
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the
   failed request releases its timer without disturbing another request.
