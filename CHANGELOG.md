@@ -371,6 +371,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `instanceof WebhookCircuitOpenError` recognizes errors from separately
   loaded copies of the webhook breaker. The error code remains
   `WEBHOOK_CIRCUIT_OPEN`.
+- `createTestServer` skips closing sockets in `publishWire` and
+  `publishWireBatch`. A failed topic ID announcement to a closing socket
+  could make the next binary publish require JSON.
 - A subscription removal observer that publishes while its connection closes
   no longer skips JSON readers when the value has no JSON form. The publish
   throws, as it does at any other time.

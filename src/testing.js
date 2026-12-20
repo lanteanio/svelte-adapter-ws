@@ -2000,10 +2000,22 @@ export async function createTestServer(input = {}) {
 	const relayEncoding = createRelayWireEncoding(wsConnections, wireStatePoisonedT);
 	const jsonSubscribersT = (topic) => app.numSubscribers(topic + '\0json');
 	const emptyTopicT = (topic) => app.numSubscribers(topic) === 0;
+	// A closing socket keeps its subscriptions until close dispatch. Do not
+	// attach an encoder or try to announce an id on that socket. A failed
+	// announcement would force subsequent binary publishes to prepare JSON.
+	const openWireConnections = {
+		*[Symbol.iterator]() {
+			for (const ws of wsConnections) {
+				// A simulated transport may have no Node socket.
+				const raw = ws._raw;
+				if (!raw || raw.readyState === NODE_WS_OPEN) yield ws;
+			}
+		}
+	};
 	const wireReadersT = {
 		prepare: prepareSharedTopicT, empty: emptyTopicT, json: jsonSubscribersT,
 		walkNeedsJson: createWireWalkJsonCheck({
-			connections: wsConnections, members: () => wsConnections, capCounts: capCountsT, sharedTopics: sharedTopicsT,
+			connections: wsConnections, members: () => openWireConnections, capCounts: capCountsT, sharedTopics: sharedTopicsT,
 			jsonRefs: (topic) => sharedWireIds.jsonRefs(topic), hasPoisoned: hasPoisonedWireCapT, isPoisoned: wireStatePoisonedT
 		})
 	};
@@ -2067,7 +2079,7 @@ export async function createTestServer(input = {}) {
 	function promoteSharedTopicT(topic, capability) {
 		const entry = createSharedTopicEntryT(topic, capability);
 		sharedTopicsT.set(topic, entry);
-		for (const ws of wsConnections) {
+		for (const ws of openWireConnections) {
 			let ud;
 			try { ud = ws.getUserData(); } catch { continue; }
 			const subs = ud[WS_SUBSCRIPTIONS];
@@ -2357,12 +2369,13 @@ export async function createTestServer(input = {}) {
 	const resumeBuffersT = new Map();
 	const MAX_RESUME_BUFFERED_FRAMES_T = 4096;
 	function publishJsonFanoutT(topic, frame, useWireSender = false, excludeWs = null) {
+		const targets = useWireSender ? openWireConnections : wsConnections;
 		if (excludeWs === null && chaos.scenario === null) {
-			return deliveryAuthorization.publish(app, wsConnections, topic, frame, false, false);
+			return deliveryAuthorization.publish(app, targets, topic, frame, false, false);
 		}
 		const cache = deliveryAuthorization.cache();
 		let delivered = false;
-		for (const ws of wsConnections) {
+		for (const ws of targets) {
 			if (ws === excludeWs || isClosePending(ws)) continue;
 			try {
 				if (!ws.isSubscribed(topic)) continue;
@@ -2881,7 +2894,7 @@ export async function createTestServer(input = {}) {
 					/** @type {Map<number, Uint8Array>} */
 					const sharedFrameById = new Map();
 					let delivered = false;
-					for (const ws of wsConnections) {
+					for (const ws of openWireConnections) {
 						if (ws === excludeWs) continue;
 						let ud;
 						try { ud = ws.getUserData(); } catch { continue; }
@@ -2978,7 +2991,7 @@ export async function createTestServer(input = {}) {
 					// skipping the excluded socket. Mirrors handler.js.
 					const delivered = deliverStatelessWireFanout(wire, payload, {
 						version,
-						topic, envelope: env, getEnvelope: fallback, epoch, seq: seqOnWire, excludeWs, connections: wsConnections,
+						topic, envelope: env, getEnvelope: fallback, epoch, seq: seqOnWire, excludeWs, connections: openWireConnections,
 						ensureId: ensureWireIdT, isPoisoned: wireStatePoisonedT,
 						poison: poisonWireStateT, send: sendWireFanoutT, cache: deliveryAuthorization.cache()
 					});
@@ -3013,13 +3026,13 @@ export async function createTestServer(input = {}) {
 							: buildBinaryFrame(cohortNoSeq ? version | WIRE_FLAG_NO_SEQ : version, id, seqOnWire, payload);
 					let delivered = false;
 					if (chaos.scenario === null) {
-						const binRes = frame ? deliveryAuthorization.publish(app, wsConnections, bin, frame, true, false, topic) : false;
-						const jsonRes = env !== null && deliveryAuthorization.publish(app, wsConnections, json, env, false, false);
+						const binRes = frame ? deliveryAuthorization.publish(app, openWireConnections, bin, frame, true, false, topic) : false;
+						const jsonRes = env !== null && deliveryAuthorization.publish(app, openWireConnections, json, env, false, false);
 						delivered = binRes || jsonRes;
 					} else {
 						// Chaos cannot intercept the app's fan-out, so degrade to a
 						// per-recipient walk through the chaos chokepoint, like every other path.
-						for (const ws of wsConnections) {
+						for (const ws of openWireConnections) {
 							if (frame && ws.isSubscribed(bin)) { sendWireFanoutT(ws, frame, true, topic); delivered = true; }
 							else if (env !== null && ws.isSubscribed(json)) { sendWireFanoutT(ws, env, false, topic, envelopeCache ??= deliveryAuthorization.cache()); delivered = true; }
 						}
@@ -3041,7 +3054,7 @@ export async function createTestServer(input = {}) {
 				}
 				const delivered = deliverStatelessWireFanout(wire, payload, {
 					version,
-					topic, envelope: env, getEnvelope: fallback, epoch, seq: seqOnWire, excludeWs, connections: wsConnections,
+					topic, envelope: env, getEnvelope: fallback, epoch, seq: seqOnWire, excludeWs, connections: openWireConnections,
 					ensureId: ensureWireIdT, isPoisoned: wireStatePoisonedT,
 					poison: poisonWireStateT, send: sendWireFanoutT, cache: deliveryAuthorization.cache()
 				});
@@ -3333,7 +3346,7 @@ export async function createTestServer(input = {}) {
 						return true;
 					}
 					let delivered = false;
-					for (const ws of wsConnections) {
+					for (const ws of openWireConnections) {
 						if (!ws.isSubscribed(topic)) continue;
 						sendJsonT(ws, envs);
 						delivered = true;
@@ -3342,7 +3355,7 @@ export async function createTestServer(input = {}) {
 					return delivered;
 				}
 				let delivered = false;
-				for (const ws of wsConnections) {
+				for (const ws of openWireConnections) {
 					let ud;
 					try { ud = ws.getUserData(); } catch { continue; }
 					const subs = ud[WS_SUBSCRIPTIONS];

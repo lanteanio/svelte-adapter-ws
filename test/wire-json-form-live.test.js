@@ -120,6 +120,53 @@ for (const surface of ['production', 'createTestServer']) {
 				expect(parsed.seq).toBe(batch ? 4 : 2);
 			});
 
+			it.each([
+				['binary', false, false],
+				['binary', true, false],
+				['binary', true, true],
+				['JSON', true, false],
+				['JSON', true, true]
+			])('skips a closing %s reader before encoding or announcing an id (shared %s, exclude %s)', async (leavingKind, cohort, exclude) => {
+				const wire = cohort ? shared : stateless;
+				const topic = topicName();
+				const leaving = await server.connect([topic], leavingKind === 'binary' ? [capability] : []);
+				const reader = await server.connect([topic], [capability]);
+				const sender = exclude ? await server.connect([topic], [capability]) : null;
+				const options = sender ? { excludeWs: sender.socket } : undefined;
+				const { platform } = server;
+				const aborted = platform.closedWsAborts;
+				// The transport is closing, but its subscription and negotiated
+				// capabilities remain until close dispatch.
+				leaving.socket.close();
+				expect(server.sockets().includes(leaving.socket)).toBe(true);
+				for (const data of [1n, 2n]) {
+					// Trying to announce a new id on the closing socket would
+					// degrade it to JSON and make the second value fail.
+					expect(batch
+						? platform.publishWireBatch(topic, 'e', [{ data }], wire, options)
+						: platform.publishWire(topic, 'e', data, wire, options)).toBe(true);
+				}
+				expect(platform.closedWsAborts).toBe(aborted);
+				await expect.poll(() => reader.binary.length).toBe(2);
+				if (sender) expect(sender.binary).toHaveLength(0);
+			});
+
+			it.each(['binary', 'JSON'])('does not attach state or send a fallback to a closing %s reader', async kind => {
+				const topic = topicName();
+				const leaving = await server.connect([topic], kind === 'binary' ? [capability] : []);
+				const reader = await server.connect([topic], [capability]);
+				const attached = [];
+				const wire = { ...stateless, state: { onAttach(ws) { attached.push(ws === reader.socket); return {}; } } };
+				const { platform } = server;
+				const aborted = platform.closedWsAborts;
+				leaving.socket.close();
+				if (batch) platform.publishWireBatch(topic, 'e', [{ data: 1 }], wire);
+				else platform.publishWire(topic, 'e', 1, wire);
+				expect(attached).toEqual([true]);
+				expect(platform.closedWsAborts).toBe(aborted);
+				await expect.poll(() => reader.binary.length).toBe(1);
+			});
+
 			it.each([['shared', shared], ['per-connection', stateless]])('refuses a value without a JSON form while the binary reader leaves a JSON reader behind, %s', async (name, wire) => {
 				const topic = topicName();
 				const leaving = await server.connect([topic], [capability]);
@@ -137,9 +184,14 @@ for (const surface of ['production', 'createTestServer']) {
 				expect(await outcome.promise).toBeInstanceOf(TypeError);
 			});
 
-			it.each([['shared', shared], ['per-connection', stateless]])('sends a value without a JSON form while one of two binary readers leaves, %s', async (name, wire) => {
+			it.each([
+				['shared', 'binary', shared],
+				['shared', 'JSON', shared],
+				['per-connection', 'binary', stateless],
+				['per-connection', 'JSON', stateless]
+			])('sends a %s value without a JSON form when a removal observer sees a %s reader leave', async (name, kind, wire) => {
 				const topic = topicName();
-				const leaving = await server.connect([topic], [capability]);
+				const leaving = await server.connect([topic], kind === 'binary' ? [capability] : []);
 				const reader = await server.connect([topic], [capability]);
 				const outcome = Promise.withResolvers();
 				observeSubscriptionRemovals(leaving.socket, (removed) => {

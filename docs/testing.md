@@ -18,6 +18,12 @@ Omit `handler` or pass `{}` when you have no hooks. In JavaScript,
 `0`, `''` or an array also warns. Passing `null` rejects startup. The same
 rules apply to the options themselves, as in `createTestServer(enabled && options)`.
 
+When a WebSocket starts closing, `publishWire` and `publishWireBatch`
+skip it during delivery even if its subscriptions are still visible.
+A closing socket cannot receive a topic ID or start a new encoder. Keep
+values JSON-compatible when a reader, relay or resume buffer may need
+the [JSON form](./plugins.md#binary-delivery-and-egress).
+
 Use an integer `port` from 0 to 65535. The default `0` lets the system choose
 a free port. Other numbers are wrapped into that range with a warning. A
 non-empty string or `null` rejects startup, so convert a port read from the
