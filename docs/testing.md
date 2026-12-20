@@ -23,6 +23,13 @@ a free port. Other numbers are wrapped into that range with a warning. A
 non-empty string or `null` rejects startup, so convert a port read from the
 environment first, for example `Number(process.env.TEST_PORT)`.
 
+If a [mounted path](./configuration.md#configuration) is invalid,
+`createTestServer` reports the option, the reason and the type or length
+of the value. Conflicts name both options. Check those options in your
+configuration because the message omits the paths. The test server
+listens on `wsPath` and only warns about invalid forwarded `path` or
+`authPath` settings.
+
 A bind failure names the requested endpoint and preserves the Node error in
 `error.cause`. For an occupied port, check `error.cause.code === 'EADDRINUSE'`.
 

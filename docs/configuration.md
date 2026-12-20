@@ -83,9 +83,10 @@ than `/a b`, and a literal `%` as `%25`; a raw character clients encode, an
 escape in lowercase hex, an escape of a character clients send as it is
 (`%70`, `%2F`), a `%` that starts no escape, a tab, line feed or carriage
 return (which the URL parser drops, so no spelling can carry one), a `.` or
-`..` segment or a `\` fails the build with an error naming the option and the
-spelling to use. A segment may not start with `:` or `*`, which the router
-reads as a parameter and a wildcard; inside a segment both are plain
+`..` segment or a `\` fails the build. The error names the option and explains
+the rule without printing the supplied or corrected path. A segment may
+not start with `:` or `*`, which the router reads as a parameter and a
+wildcard. Inside a segment both are plain
 characters (`/v1/items:get`). `websocket.adminPath` takes no escapes at all,
 because the guard that keeps encoded spellings out of the admin prefix reads
 ASCII escapes only: spell it with letters, digits and

@@ -314,8 +314,8 @@ describe('adapter factory options', () => {
 		await expect(adaptWebsocket({ adminPath: '/' }))
 			.rejects.toThrow(/websocket\.adminPath cannot be '\/' or empty/);
 		await expect(adaptWebsocket({ adminPath: '/ws' }))
-			.rejects.toThrow(/websocket\.adminPath \('\/ws'\) must differ from websocket\.path/);
+			.rejects.toThrow(/websocket\.adminPath must differ from websocket\.path/);
 		await expect(adaptWebsocket({ adminPath: '/__ws/auth' }))
-			.rejects.toThrow(/must differ from websocket\.path \('\/ws'\) and websocket\.authPath/);
+			.rejects.toThrow(/must differ from websocket\.path and websocket\.authPath/);
 	}, 60000);
 });

@@ -445,6 +445,7 @@
 		"test/egress-account.test.js": "c1b49347",
 		"test/wire-noseq-negotiation.test.js": "7ceb53c7",
 		"src/runtime/utils/option-values.js": "c35bb743",
+		"src/runtime/utils/mount-path.js": "c35bb743",
 		"src/runtime/utils/pressure.js": "734db15d",
 		"test/publish-rate-for-real.test.js": "734db15d",
 		"test/fixture/src/platform-contract-hooks.js": "734db15d",

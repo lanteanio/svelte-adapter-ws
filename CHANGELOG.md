@@ -252,6 +252,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   through the operational event sink.
 - The build, Vite plugin and test server now reject idle timeouts outside
   the supported range. Use 0 to disable the timer or 8 to 960 whole seconds.
+- Invalid mount paths and overlapping routes now produce diagnostics
+  that name the options and explain the rule without printing the paths.
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the
   failed request releases its timer without disturbing another request.

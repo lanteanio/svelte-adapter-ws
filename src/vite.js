@@ -267,7 +267,7 @@ export default function uws(options = {}) {
 		const endpoint = (name, configured, fallback) => {
 			const own = options[name];
 			if (own != null && configured != null && own !== configured) {
-				throw new Error(`[adapter-ws] uws({ ${name}: ${JSON.stringify(own)} }) disagrees with websocket.${name}: ${JSON.stringify(configured)}. Name it once on the adapter to use the same path in development and production.`);
+				throw new Error(`[adapter-ws] uws({ ${name} }) disagrees with websocket.${name}. Name it once on the adapter to use the same path in development and production.`);
 			}
 			const value = own ?? configured ?? fallback;
 			if (typeof value !== 'string' || !value.startsWith('/')) {

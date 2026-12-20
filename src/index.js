@@ -29,6 +29,7 @@ export { KNOWN_NESTED_WEBSOCKET_OPTION_KEYS } from './websocket-option-keys.js';
 import { normalizeMessageAdmission } from './runtime/utils/message-admission.js';
 import { compileAccessibleWaitingRoomTemplate } from './runtime/utils/waiting-room-template.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
+import { describeValue } from './runtime/utils/option-values.js';
 import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS } from './runtime/handler/ws-close.js';
 
 const runtimeDir = fileURLToPath(new URL('./runtime', import.meta.url).href);
@@ -503,13 +504,13 @@ export default function (opts = {}) {
 			throw new Error(
 				`readinessCheckPath must be an absolute path string starting with '/' ` +
 				`(e.g. '/readyz'), or false to disable the readiness route - ` +
-				`got ${JSON.stringify(readinessCheckPath)}.`
+				`got ${describeValue(readinessCheckPath)}.`
 			);
 		}
 		assertMountPath('readinessCheckPath', readinessCheckPath);
 		if (healthCheckPath !== false && readinessCheckPath === healthCheckPath) {
 			throw new Error(
-				`readinessCheckPath ('${readinessCheckPath}') must differ from healthCheckPath ('${healthCheckPath}') - ` +
+				`readinessCheckPath must differ from healthCheckPath - ` +
 				`liveness and readiness are distinct probes (a readiness 503 during drain must not trip a liveness restart).`
 			);
 		}
@@ -596,21 +597,15 @@ export default function (opts = {}) {
 	// Every path the adapter mounts, checked when the config is read so a
 	// misspelled mount fails `vite dev` and the build alike, before any bundling.
 	const wsPath = websocket?.path ?? '/ws';
-	if (wsPath[0] !== '/') {
-		throw new Error(
-			`websocket.path must start with '/' - got '${wsPath}'. Use '/${wsPath}' instead.`
-		);
+	if (typeof wsPath !== 'string' || wsPath[0] !== '/') {
+		throw new Error(`websocket.path must start with '/' and be a path string - got ${describeValue(wsPath)}.`);
 	}
 	const wsAuthPath = websocket?.authPath ?? '/__ws/auth';
-	if (wsAuthPath[0] !== '/') {
-		throw new Error(
-			`websocket.authPath must start with '/' - got '${wsAuthPath}'. Use '/${wsAuthPath}' instead.`
-		);
+	if (typeof wsAuthPath !== 'string' || wsAuthPath[0] !== '/') {
+		throw new Error(`websocket.authPath must start with '/' and be a path string - got ${describeValue(wsAuthPath)}.`);
 	}
 	if (wsAuthPath === wsPath) {
-		throw new Error(
-			`websocket.authPath ('${wsAuthPath}') must differ from websocket.path ('${wsPath}').`
-		);
+		throw new Error('websocket.authPath must differ from websocket.path.');
 	}
 	// Admin / observability route prefix. The adapter auto-mounts the WS
 	// handler's `admin(request)` export here (before the SSR catch-all)
@@ -626,7 +621,7 @@ export default function (opts = {}) {
 			throw new Error(
 				`websocket.adminPath must be an absolute path string starting with '/' ` +
 				`(e.g. '/__realtime'), or false to disable the auto-mounted admin route - ` +
-				`got ${JSON.stringify(adminPath)}.`
+				`got ${describeValue(adminPath)}.`
 			);
 		}
 		adminPath = adminPath.replace(/\/+$/, '');
@@ -636,9 +631,7 @@ export default function (opts = {}) {
 			);
 		}
 		if (adminPath === wsPath || adminPath === wsAuthPath) {
-			throw new Error(
-				`websocket.adminPath ('${adminPath}') must differ from websocket.path ('${wsPath}') and websocket.authPath ('${wsAuthPath}').`
-			);
+			throw new Error('websocket.adminPath must differ from websocket.path and websocket.authPath.');
 		}
 	}
 	if (websocket?.metrics != null && typeof websocket.metrics !== 'string') {

@@ -1890,6 +1890,9 @@
 		"file": "src/runtime/utils/mime.js"
 	},
 	{
+		"file": "src/runtime/utils/mount-path.js"
+	},
+	{
 		"file": "src/runtime/utils/observability-privacy.js"
 	},
 	{
@@ -2321,7 +2324,7 @@
 			},
 			{
 				"lead": "\t\t\tif (own != null && configured != null && own !== configured) {\n\t\t\t\tthrow new Error(`[adapter-uws] uws({ ${name}: ${JSON.stringify(own)} }) disagrees with websocket.${name}: ${JSON.stringify(configured)}. Name it once on the adapter to use the same path in development and production.`);\n\t\t\t}\n",
-				"ours": "\t\t\tif (own != null && configured != null && own !== configured) {\n\t\t\t\tthrow new Error(`[adapter-ws] uws({ ${name}: ${JSON.stringify(own)} }) disagrees with websocket.${name}: ${JSON.stringify(configured)}. Name it once on the adapter to use the same path in development and production.`);\n\t\t\t}\n"
+				"ours": "\t\t\tif (own != null && configured != null && own !== configured) {\n\t\t\t\tthrow new Error(`[adapter-ws] uws({ ${name} }) disagrees with websocket.${name}. Name it once on the adapter to use the same path in development and production.`);\n\t\t\t}\n"
 			},
 			{
 				"lead": "\tconst runGameApplicationWorkV = (wrapped, context) => {\n\t\tconst msg = context.msg;\n\t\tconst gud = wrapped.getUserData();\n\t\tconst grantTopic = gud?.[WS_PUBLISH_GRANT];\n\t\tif (!grantTopic || typeof msg.event !== 'string') {\n\t\t\tconst reason = grantTopic ? 'INVALID' : 'FORBIDDEN';\n\t\t\tconst denied = msg.id === undefined\n\t\t\t\t? JSON.stringify({ type: 'game-denied', reason })\n\t\t\t\t: JSON.stringify({ type: 'game-denied', reason, id: msg.id });\n\t\t\t// A denial the client's frame bought: charged to the control budget\n\t\t\t// through the wrapper-aware sender, as on the binary lane.\n\t\t\tsendControlWrappedV(wrapped, denied);\n\t\t\treturn;\n\t\t}\n\t\tcontext.platform.publishGame(wrapped, grantTopic, msg.event, msg.data, msg.id);\n\t};\n",
