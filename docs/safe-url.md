@@ -42,3 +42,27 @@ export async function redirectTarget(url, location) {
 Pass the options to `https.request(url, options)` or `http.request(url, options)` as appropriate. For a redirect, pass the previous URL and the response's Location header to `redirectTarget`, then call `requestOptions` for the resulting URL. Limit the number of redirects in your application.
 
 The default policy rejects embedded credentials, local and platform destinations, and HTTPS redirects to HTTP. See [the declarations](../src/safe-url.d.ts) for the options and result types.
+
+## Networks with NAT64
+
+Pass `nat64Prefix` to `isSafeUrl`, `checkUrl`, `checkUrlResolved`,
+`classifyAddress` and `isAddressSafe` when your network uses NAT64.
+Use the exact IPv6 prefix and length configured on your translator.
+Keep this setting in trusted deployment configuration.
+
+A network-specific prefix outside `64:ff9b::/32` looks like ordinary
+IPv6 to these checks. They need the prefix to find the embedded IPv4
+destination. Inside that range, the default checks try all six supported
+lengths and may reject public destinations. An exact prefix selects the
+correct reading. Guessing a shorter or longer length can let a private
+destination through.
+
+For example, on a network that uses `2a01:4f8:1::/96`, the address below
+embeds `10.0.0.1`.
+
+```js
+import { isSafeUrl } from 'svelte-adapter-ws/safe-url';
+
+const network = { nat64Prefix: '2a01:4f8:1::/96' };
+isSafeUrl('https://[2a01:4f8:1::a00:1]/', network); // false
+```

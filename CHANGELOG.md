@@ -72,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server without a per-worker connection ceiling warns once at startup.
 - Use `wakeJitterMs` to spread browser wake reconnects over up to 500 ms.
   The default is immediate.
+- The outbound request guide shows how to configure the translator prefix
+  for NAT64 address and URL checks.
 - `platform.metrics` and `platform.metricsSnapshot()` now create a
   [built-in registry](docs/metrics.md) on first use. Register custom metrics
   without configuration or attach your own registry before registering
