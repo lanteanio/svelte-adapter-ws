@@ -92,9 +92,9 @@
  * @module svelte-adapter-ws/plugins/cursor/codec
  */
 
-import { ByteWriter, ByteReader, acquireScratchWriter, releaseScratchWriter } from '../../runtime/wire.js';
+import { ByteWriter, ByteReader, acquireScratchWriter, releaseScratchWriter, writeXYPair } from '../../runtime/wire.js';
 import { bitWriterFor, BitReader } from '../../runtime/wire-bits.js';
-import { createStreamSlot, cloneStreamSlot, writeStreamValue, readStreamValue } from '../../runtime/wire-stream.js';
+import { createStreamSlot, cloneStreamSlot, writeStreamValue, readStreamValue, readXYPair } from '../../runtime/wire-stream.js';
 import {
 	KeyEncodeDict,
 	KeyDecodeDict,
@@ -241,11 +241,19 @@ const OP_REMOVE = 3;
 const OP_JOIN = 4;
 const OP_CATALOG = 5;
 
+// A single update reads every getter before filling the pair, then copies
+// both numbers to locals before the clock or a nested encode can run.
+const position = /* @__PURE__ */ new Float32Array(2);
+
+// Bulk encodes borrow exclusive storage. Never retain keys or more than 8 KiB.
+/** @type {Float32Array | null} */
+let sparePoints = null;
+
 // Snapshot all application properties before writing a stamp or key. A
 // getter can throw or change its result between validation and encoding.
 // Extra fields and coordinates outside float32 range fall back to JSON.
-/** @param {any} entry */
-function readPosition(entry) {
+/** @param {any} entry @param {Float32Array} xy @param {number} at */
+function readPosition(entry, xy, at) {
 	const key = entry?.key;
 	if (typeof key !== 'string') return null;
 	const d = entry.data;
@@ -257,7 +265,9 @@ function readPosition(entry) {
 	for (const k in d) {
 		if (k !== 'x' && k !== 'y') return null;
 	}
-	return { x, y, key };
+	xy[at] = x;
+	xy[at + 1] = y;
+	return key;
 }
 
 /** @param {any} entry */
@@ -360,19 +370,13 @@ class CursorDecodeFrame {
 		this.dict = dict;
 		this.lastT = dict.lastT;
 		/** @type {Map<number, string> | null} */
-		this.assignments = null;
+		this.byId = null;
 		/** @type {Array<number | string>} */
 		this.list = [];
 		this.addedCount = 0;
 		this.slotCount = dict.slots?.size ?? 0;
 		/** @type {Map<string, ReturnType<typeof slotsFor> | null> | null} */
 		this.streams = null;
-		/** @type {ReturnType<typeof slotsFor> | null} */
-		this.single = null;
-	}
-
-	get byId() {
-		return this.assignments ??= new Map();
 	}
 
 	/** @param {string} key */
@@ -384,9 +388,10 @@ class CursorDecodeFrame {
 		this.slotCount--;
 	}
 
-	/** @param {string} key @param {boolean} [single] */
-	stream(key, single = false) {
-		const staged = this.streams?.get(key);
+	/** @param {string} key */
+	stream(key) {
+		const streams = this.streams ??= new Map();
+		const staged = streams.get(key);
 		if (staged) return staged;
 		const prev = staged === null ? undefined : this.dict.slots.get(key);
 		if (!prev && this.slotCount++ >= (this.dict.maxEntries ?? DEFAULT_MAX_ENTRIES)) {
@@ -395,8 +400,7 @@ class CursorDecodeFrame {
 		const pair = prev
 			? { x: cloneStreamSlot(prev.x), y: cloneStreamSlot(prev.y) }
 			: { x: createStreamSlot(), y: createStreamSlot() };
-		if (single) this.single = pair;
-		else (this.streams ??= new Map()).set(key, pair);
+		streams.set(key, pair);
 		return pair;
 	}
 
@@ -413,17 +417,7 @@ class CursorDecodeFrame {
 
 /** @param {ByteReader} r @param {CursorDecodeFrame | null} frame @returns {string | null} */
 function readKeyRef(r, frame) {
-	if (!frame) return r.str();
-	// A one-byte reference cannot assign a key. Once a frame stages a
-	// binding, later references must see it before the live dictionary.
-	if (frame.assignments === null) {
-		const ref = r._buf[r.pos];
-		if (ref >= 2 && ref < 128) {
-			r.pos++;
-			return frame.dict.byId.get(ref - 2) ?? null;
-		}
-	}
-	return readStagedKey(r, frame.dict, frame);
+	return frame ? readStagedKey(r, frame.dict, frame) : r.str();
 }
 
 // The delta-coded stamp discipline (absolute first, non-negative deltas in
@@ -476,30 +470,31 @@ export function encodeCursorInto(event, data, state, scratch) {
 	const streamed = sv === CURSOR_SCHEMA_VERSION_STREAM;
 	const ownedScratch = scratch == null;
 	const w = ownedScratch ? acquireScratchWriter(64) : scratch;
+	let points = null;
 	try {
 		// Advance the per-frame clock before any key is interned so eviction can
 		// distinguish ids assigned this frame from older ones.
 		if (dict) dict.beginFrame();
 		switch (event) {
 			case 'update': {
-				const point = readPosition(data);
-				if (!point) return null;
+				const key = readPosition(data, position, 0);
+				if (key === null) return null;
+				const x = position[0], y = position[1];
 				if (streamed && !(dict.maxEntries >= 1)) return null;
 				// A legacy update carries the full 16-byte roster key and two floats.
 				w.u8(OP_UPDATE);
 				if (stamped) writeStamp(w, dict);
-				writeKeyRef(w, point.key, dict);
+				writeKeyRef(w, key, dict);
 				if (streamed) {
 					// The streamed value is the float32-narrowed position, so the
 					// decoded value is exactly what the f32 wire would deliver.
-					const s = slotsFor(dict, point.key);
+					const s = slotsFor(dict, key);
 					const bw = bitWriterFor(w);
-					writeStreamValue(bw, s.x, point.x);
-					writeStreamValue(bw, s.y, point.y);
+					writeStreamValue(bw, s.x, x);
+					writeStreamValue(bw, s.y, y);
 					bw.appendTo(w);
 				} else {
-					w.f32(point.x);
-					w.f32(point.y);
+					writeXYPair(w, x, y);
 				}
 				return w.take();
 			}
@@ -507,16 +502,19 @@ export function encodeCursorInto(event, data, state, scratch) {
 				if (!Array.isArray(data)) return null;
 				const count = data.length;
 				if (count > CURSOR_COLLECTION_MAX) return null;
-				const points = new Array(count);
+				const keys = new Array(count);
+				const xy = sparePoints && sparePoints.length >= count * 2 ? sparePoints : new Float32Array(count * 2);
+				sparePoints = null;
+				points = xy;
 				for (let i = 0; i < count; i++) {
-					const point = readPosition(data[i]);
-					if (!point) return null;
-					points[i] = point;
+					const key = readPosition(data[i], xy, i * 2);
+					if (key === null) return null;
+					keys[i] = key;
 				}
 				if (streamed && !(count <= dict.maxEntries)) {
 					const distinct = new Set();
 					for (let i = 0; i < count; i++) {
-						distinct.add(points[i].key);
+						distinct.add(keys[i]);
 						if (!(distinct.size <= dict.maxEntries)) return null;
 					}
 				}
@@ -524,24 +522,22 @@ export function encodeCursorInto(event, data, state, scratch) {
 				if (stamped) writeStamp(w, dict);
 				w.varint(count);
 				if (streamed) {
-					// Byte-aligned keyrefs first, then every position in entry order
-					// as one trailing bit block.
-					for (let i = 0; i < count; i++) writeKeyRef(w, points[i].key, dict);
+					// Each key pins its id for the frame. Buffer the positions
+					// separately so they still follow all the key references.
 					const bw = bitWriterFor(w);
 					for (let i = 0; i < count; i++) {
-						const e = points[i];
-						const s = slotsFor(dict, e.key);
-						writeStreamValue(bw, s.x, e.x);
-						writeStreamValue(bw, s.y, e.y);
+						const key = keys[i];
+						writeKeyRef(w, key, dict);
+						const s = slotsFor(dict, key);
+						writeStreamValue(bw, s.x, xy[i * 2]);
+						writeStreamValue(bw, s.y, xy[i * 2 + 1]);
 					}
 					bw.appendTo(w);
 					return w.take();
 				}
 				for (let i = 0; i < count; i++) {
-					const e = points[i];
-					writeKeyRef(w, e.key, dict);
-					w.f32(e.x);
-					w.f32(e.y);
+					writeKeyRef(w, keys[i], dict);
+					writeXYPair(w, xy[i * 2], xy[i * 2 + 1]);
 				}
 				return w.take();
 			}
@@ -589,6 +585,7 @@ export function encodeCursorInto(event, data, state, scratch) {
 		// falls back to JSON for this frame rather than throwing into publish.
 		return null;
 	} finally {
+		if (points && points.length <= 2048) sparePoints = points;
 		if (ownedScratch) releaseScratchWriter(w);
 	}
 }
@@ -644,7 +641,6 @@ export function decodeCursor(payload, state, schemaVersion = CURSOR_SCHEMA_VERSI
 		const result = readCursorFrame(new ByteReader(payload), frame, stamped, streamed);
 		if (frame && result) {
 			frame.commit();
-			if (frame.single) dict.slots.set(result.data.key, frame.single);
 			if (streamed && result.event === 'remove') dict.slots.delete(result.data.key);
 		}
 		return result;
@@ -664,48 +660,38 @@ function readCursorFrame(r, frame, stamped, streamed) {
 	const op = r.u8();
 	switch (op) {
 		case OP_UPDATE: {
-			const t = stamped ? readStamp(r, frame) : undefined;
+			const t = stamped ? (frame.lastT = readStamp(r, frame.lastT)) : undefined;
 			const key = readKeyRef(r, frame);
 			if (key === null) return null;
-			let x;
-			let y;
+			let data;
 			if (streamed) {
-				const s = frame.stream(key, true);
+				const s = frame.stream(key);
 				const br = new BitReader(r._buf, r.pos);
-				x = readStreamValue(br, s.x);
-				y = readStreamValue(br, s.y);
+				data = { x: readStreamValue(br, s.x), y: readStreamValue(br, s.y) };
 				if (!br.done) return null;
 			} else {
-				x = r.f32();
-				y = r.f32();
-				if (!Number.isFinite(x) || !Number.isFinite(y) || !r.done) return null;
+				data = readXYPair(r);
+				if (!data || !r.done) return null;
 			}
-			const out = { event: 'update', data: { key, data: { x, y } } };
+			const out = { event: 'update', data: { key, data } };
 			if (t !== undefined) out.t = t;
 			return out;
 		}
 		case OP_BULK: {
-			const t = stamped ? readStamp(r, frame) : undefined;
+			const t = stamped ? (frame.lastT = readStamp(r, frame.lastT)) : undefined;
 			// Minimum per-entry bytes: 1-byte keyref + 8 bytes (two f32s) on
 			// raw frames, or 1-byte keyref + 4 bits (two minimal stream codes)
 			// on streamed frames (1.5 bytes per entry across the trailing bits).
 			const count = readBoundedCount(r, streamed ? 1.5 : 9);
 			if (count === null) return null;
-			const arr = [];
+			const arr = new Array(count);
 			if (streamed) {
 				for (let i = 0; i < count; i++) {
 					const key = readKeyRef(r, frame);
 					if (key === null) return null;
-					arr.push({ key, data: null });
+					arr[i] = { key, data: null };
 				}
-				const br = new BitReader(r._buf, r.pos);
-				for (let i = 0; i < count; i++) {
-					const s = frame.stream(arr[i].key);
-					const x = readStreamValue(br, s.x);
-					const y = readStreamValue(br, s.y);
-					arr[i].data = { x, y };
-				}
-				if (!br.done) return null;
+				if (!readPositions(new BitReader(r._buf, r.pos), frame, arr)) return null;
 				const out = { event: 'bulk', data: arr };
 				if (t !== undefined) out.t = t;
 				return out;
@@ -713,10 +699,9 @@ function readCursorFrame(r, frame, stamped, streamed) {
 			for (let i = 0; i < count; i++) {
 				const key = readKeyRef(r, frame);
 				if (key === null) return null;
-				const x = r.f32();
-				const y = r.f32();
-				if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-				arr.push({ key, data: { x, y } });
+				const data = readXYPair(r);
+				if (!data) return null;
+				arr[i] = { key, data };
 			}
 			if (!r.done) return null;
 			const out = { event: 'bulk', data: arr };
@@ -753,5 +738,51 @@ function readCursorFrame(r, frame, stamped, streamed) {
 		}
 		default:
 			return null;
+	}
+}
+
+// Keep at most 1024 numeric snapshots, never the keys or their live slots.
+// A nested read borrows its own array.
+let spareStreams;
+
+/**
+ * Save a prefix of known streams in order. From the first new or evicted
+ * key, or when the log fills, stream() stages the rest of the frame.
+ * @param {BitReader} br
+ * @param {CursorDecodeFrame} frame
+ * @param {{ key: string, data: any }[]} rows
+ */
+function readPositions(br, frame, rows) {
+	const slots = frame.dict.slots;
+	const undo = spareStreams ?? [];
+	spareStreams = undefined;
+	let used = 0;
+	try {
+		for (let i = 0; i < rows.length; i++) {
+			const key = rows[i].key;
+			let pair = used < 1024 && !frame.streams && slots.get(key);
+			if (pair) {
+				undo[used] = cloneStreamSlot(pair.x, undo[used]);
+				undo[used + 1] = cloneStreamSlot(pair.y, undo[used + 1]);
+				used += 2;
+			} else {
+				pair = frame.stream(key);
+			}
+			const x = readStreamValue(br, pair.x);
+			const y = readStreamValue(br, pair.y);
+			rows[i].data = { x, y };
+		}
+		if (!br.done) return false;
+		used = 0;
+		return true;
+	} finally {
+		// Restore repeated keys from their last occurrence to their first.
+		while (used) {
+			used -= 2;
+			const pair = slots.get(rows[used / 2].key);
+			cloneStreamSlot(undo[used], pair.x);
+			cloneStreamSlot(undo[used + 1], pair.y);
+		}
+		spareStreams = undo;
 	}
 }

@@ -244,13 +244,15 @@ export class ByteWriter {
 	}
 }
 
-// Scratch for synchronous IEEE-754 reads. No frame or caller-owned
-// buffer is retained between reads.
-const rawFloat = /* @__PURE__ */ new DataView(new ArrayBuffer(8));
-
-/** @param {Uint8Array} b @param {number} i */
-function readWord(b, i) {
-	return (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
+/**
+ * Write two big-endian float32 coordinates with one capacity check.
+ * @param {ByteWriter} w @param {number} x @param {number} y
+ */
+export function writeXYPair(w, x, y) {
+	w._ensure(8);
+	w._view.setFloat32(w.len, x);
+	w._view.setFloat32(w.len + 4, y);
+	w.len += 8;
 }
 
 /**
@@ -262,13 +264,13 @@ export class ByteReader {
 	/** @param {Uint8Array} buf */
 	constructor(buf) {
 		this._buf = buf;
-		// A view pays for itself on bulk reads. A detached buffer still
-		// reaches the constructor and fails before we can read any bytes.
-		this._view = buf instanceof Uint8Array && buf.byteLength > 0 && buf.byteLength <= 128
-			? null : new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+		// Creating the view now rejects detached buffers even before the first read.
+		this._floats = buf.byteLength ? null : new DataView(buf.buffer, buf.byteOffset, 0);
 		this.pos = 0;
 		// Slots reserved by the compact JSON-value decoder across this frame.
 		this.valueNodes = 0;
+		/** @type {string[][] | null} */
+		this._shapes = null;
 	}
 
 	get remaining() {
@@ -291,6 +293,11 @@ export class ByteReader {
 		const first = this._buf[this.pos];
 		if (first === undefined) throw new RangeError();
 		if (first < 0x80) { this.pos++; return first; }
+		return this._longVarint(first);
+	}
+
+	/** @param {number} first first byte with the continuation bit set */
+	_longVarint(first) {
 		let result = first & 0x7f;
 		let mul = 128;
 		this.pos++;
@@ -315,27 +322,25 @@ export class ByteReader {
 		throw new RangeError();
 	}
 
+	// Most frames carry only bytes, varints and a separate numeric bit stream.
+	// Limit the view to the payload so float reads also check its bounds.
+	get _view() {
+		const buf = this._buf;
+		return this._floats ??= new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+	}
+
 	/** @returns {number} big-endian float32 */
 	f32() {
-		const b = this._buf;
-		const i = this.pos;
-		if (i + 4 > b.length) throw new RangeError();
-		this.pos = i + 4;
-		if (this._view) return this._view.getFloat32(i);
-		rawFloat.setUint32(0, readWord(b, i));
-		return rawFloat.getFloat32(0);
+		const v = this._view.getFloat32(this.pos);
+		this.pos += 4;
+		return v;
 	}
 
 	/** @returns {number} big-endian float64 */
 	f64() {
-		const b = this._buf;
-		const i = this.pos;
-		if (i + 8 > b.length) throw new RangeError();
-		this.pos = i + 8;
-		if (this._view) return this._view.getFloat64(i);
-		rawFloat.setUint32(0, readWord(b, i));
-		rawFloat.setUint32(4, readWord(b, i + 4));
-		return rawFloat.getFloat64(0);
+		const v = this._view.getFloat64(this.pos);
+		this.pos += 8;
+		return v;
 	}
 
 	/** @param {number} len @returns {number} */
@@ -357,7 +362,14 @@ export class ByteReader {
 		// field names. Decode the whole slice if any byte has its high bit set.
 		if (len <= 12) {
 			let key = '';
-			for (let i = start; i < start + len; i++) {
+			let i = start;
+			const buf = this._buf;
+			for (; i + 4 <= start + len; i += 4) {
+				const a = buf[i], b = buf[i + 1], c = buf[i + 2], d = buf[i + 3];
+				if ((a | b | c | d) >= 128) break;
+				key += String.fromCharCode(a, b, c, d);
+			}
+			for (; i < start + len; i++) {
 				const byte = this._buf[i];
 				if (byte >= 128) return DEC.decode(this._buf.subarray(start, start + len));
 				key += String.fromCharCode(byte);

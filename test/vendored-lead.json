@@ -191,7 +191,7 @@
 		"test/helpers/wire-codec-payload-runner.js": "67789a4a",
 		"src/runtime/utils/epoch.js": "dc92c2d4",
 		"test/publish-serialization-real.test.js": "7ceb53c7",
-		"src/runtime/wire.js": "a13ec6ee",
+		"src/runtime/wire.js": "d8365630",
 		"src/runtime/handler/wire-state.js": "7ceb53c7",
 		"src/runtime/handler/control-egress.js": "4c734f15065f",
 		"test/wire-id-retirement-real.test.js": "7ceb53c7",
@@ -216,7 +216,7 @@
 		"test/static-path-index-real.test.js": "c1b49347",
 		"test/static-preconditions.test.js": "24b47d5e",
 		"src/plugins/cursor/client.d.ts": "13101003",
-		"src/plugins/cursor/codec.js": "1d7f3ffe",
+		"src/plugins/cursor/codec.js": "d8365630",
 		"src/plugins/cursor/cursor-worker.js": "13101003",
 		"src/plugins/cursor/decode.d.ts": "b4f6d17",
 		"src/plugins/cursor/decode.js": "7ceb53c7",
@@ -330,12 +330,12 @@
 		"src/runtime/sim-cluster.js": "7ceb53c7",
 		"src/runtime/handler/liveness.js": "7ceb53c7",
 		"test/client-bundles.test.js": "e9ab518b",
-		"src/runtime/wire-value.js": "1d7f3ffe",
-		"src/runtime/keydict.js": "1d7f3ffe",
-		"src/plugins/smooth/codec.js": "d0aa6507",
-		"test/smooth-codec.test.js": "f919670f",
-		"test/wire-value.test.js": "8d26c40e",
-		"test/wire-codec.test.js": "7ceb53c7",
+		"src/runtime/wire-value.js": "d8365630",
+		"src/runtime/keydict.js": "d8365630",
+		"src/plugins/smooth/codec.js": "d8365630",
+		"test/smooth-codec.test.js": "d8365630",
+		"test/wire-value.test.js": "d8365630",
+		"test/wire-codec.test.js": "d8365630",
 		"test/game-fanout.test.js": "c1b49347",
 		"src/plugins/groups/client.js": "b244f9a6",
 		"test/replay-caller-seq.test.js": "c1b49347",
@@ -542,13 +542,13 @@
 		"src/runtime/handler/envelope-cache.js": "82cb6bc5",
 		"test/envelope-cache.test.js": "d9607d22",
 		"src/plugins/smooth/cell-decode.js": "1d7f3ffe",
-		"src/runtime/wire-bits.js": "396091fe",
-		"src/runtime/wire-stream.js": "1d7f3ffe",
+		"src/runtime/wire-bits.js": "d8365630",
+		"src/runtime/wire-stream.js": "d8365630",
 		"test/smooth-codec-plan-delta.test.js": "396091fe",
 		"test/smooth-binary-binding.test.js": "86c62ec3",
 		"test/smooth-state-codec.test.js": "e9ab518b",
 		"test/cellsnap-state-codec.test.js": "396091fe",
-		"test/wire-stream.test.js": "396091fe",
+		"test/wire-stream.test.js": "d8365630",
 		"test/webhooks-controls.test.js": "e4ff8c50",
 		"test/webhooks-delivery.test.js": "74990b8d",
 		"test/webhooks-destination.test.js": "74990b8d",
@@ -655,20 +655,10 @@
 		"test/client-admission.test.js": "b244f9a6",
 		"test/client-serialized.test.js": "b244f9a6",
 		"test/static-etag-real.test.js": "39a3c9cf",
-		"src/runtime/utils/byte-range.js": "39a3c9cf"
+		"src/runtime/utils/byte-range.js": "39a3c9cf",
+		"test/codec-frame-completion.test.js": "d8365630"
 	},
 	"fileSections": {
-		"src/runtime/wire-stream.js": {
-			"rev": "6072077e",
-			"ranges": [
-				[
-					353,
-					377,
-					345,
-					369
-				]
-			]
-		},
 		"src/vite.js": {
 			"rev": "77737b74",
 			"unindent": [
@@ -996,17 +986,6 @@
 				]
 			]
 		},
-		"test/wire-codec.test.js": {
-			"rev": "86c62ec3",
-			"ranges": [
-				[
-					37,
-					37,
-					65,
-					89
-				]
-			]
-		},
 		"test/wire-stateful-lazy-envelope.test.js": {
 			"rev": "8d26c40e",
 			"ranges": [
@@ -1159,23 +1138,6 @@
 					114,
 					114,
 					192
-				]
-			]
-		},
-		"src/runtime/wire-value.js": {
-			"rev": "d0aa6507",
-			"ranges": [
-				[
-					161,
-					181,
-					167,
-					188
-				],
-				[
-					242,
-					261,
-					262,
-					333
 				]
 			]
 		},

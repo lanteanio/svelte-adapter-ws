@@ -291,165 +291,7 @@
 		"file": "src/plugins/cursor/client.js"
 	},
 	{
-		"file": "src/plugins/cursor/codec.js",
-		"adaptations": [
-			{
-				"lead": "y = readStreamValue(br, s.y);\n\t\t\t} else",
-				"ours": "y = readStreamValue(br, s.y);\n\t\t\t\tif (!br.done) return null;\n\t\t\t} else"
-			},
-			{
-				"lead": "\t\t\t\ty = r.f32();\n\t\t\t}",
-				"ours": "\t\t\t\ty = r.f32();\n\t\t\t\tif (!Number.isFinite(x) || !Number.isFinite(y) || !r.done) return null;\n\t\t\t}"
-			},
-			{
-				"lead": "\t\t\t\tconst out = { event: 'bulk', data: arr };",
-				"ours": "\t\t\t\tif (!br.done) return null;\n\t\t\t\tconst out = { event: 'bulk', data: arr };"
-			},
-			{
-				"lead": "\t\t\t\tarr.push({ key, data: { x, y } });\n\t\t\t}",
-				"ours": "\t\t\t\tif (!Number.isFinite(x) || !Number.isFinite(y)) return null;\n\t\t\t\tarr.push({ key, data: { x, y } });\n\t\t\t}\n\t\t\tif (!r.done) return null;"
-			},
-			{
-				"lead": "if (key === null) return null;\n\t\t\treturn { event: 'remove'",
-				"ours": "if (key === null || !r.done) return null;\n\t\t\treturn { event: 'remove'"
-			},
-			{
-				"lead": "\n\t\t\tconst user = JSON.parse(r.str());",
-				"ours": "\n\t\t\tconst raw = r.str();\n\t\t\tif (!r.done) return null;\n\t\t\tconst user = JSON.parse(raw);"
-			},
-			{
-				"lead": "\n\t\t\treturn { event: 'catalog', data: arr };",
-				"ours": "\n\t\t\tif (!r.done) return null;\n\t\t\treturn { event: 'catalog', data: arr };"
-			},
-			{
-				"lead": "/**\n * True when `d` is exactly a `{ x, y }` pair of finite numbers that survive\n * the float32 wire format - the only shape the binary position encoding is\n * lossless-enough for. Extra fields or non-numeric coords fall back to JSON\n * so no data is silently lost, and a magnitude past float32 range (which\n * would narrow to Infinity on the wire) falls back the same way.\n * @param {any} d\n */\nfunction isXY(d) {\n\tif (d === null || typeof d !== 'object') return false;\n\tif (typeof d.x !== 'number' || !Number.isFinite(Math.fround(d.x))) return false;\n\tif (typeof d.y !== 'number' || !Number.isFinite(Math.fround(d.y))) return false;\n\t// Reject anything carrying fields beyond x/y so they are not dropped.",
-				"ours": "// Snapshot all application properties before writing a stamp or key. A\n// getter can throw or change its result between validation and encoding.\n// Extra fields and coordinates outside float32 range fall back to JSON.\n/** @param {any} entry */\nfunction readPosition(entry) {\n\tconst key = entry?.key;\n\tif (typeof key !== 'string') return null;\n\tconst d = entry.data;\n\tif (d === null || typeof d !== 'object') return null;\n\tconst x0 = d.x, y0 = d.y;\n\tif (typeof x0 !== 'number' || typeof y0 !== 'number') return null;\n\tconst x = Math.fround(x0), y = Math.fround(y0);\n\tif (!Number.isFinite(x) || !Number.isFinite(y)) return null;"
-			},
-			{
-				"lead": "\t\tif (k !== 'x' && k !== 'y') return false;",
-				"ours": "\t\tif (k !== 'x' && k !== 'y') return null;"
-			},
-			{
-				"lead": "\treturn true;",
-				"ours": "\treturn { x, y, key };\n}\n\n/** @param {any} entry */\nfunction readRosterEntry(entry) {\n\tif (entry?.renew === true) return null;\n\tconst key = entry?.key;\n\tif (typeof key !== 'string') return null;\n\tconst user = JSON.stringify(entry.user ?? null);\n\treturn user === undefined ? null : { key, user };"
-			},
-			{
-				"lead": "\t\t\t\tif (!data || typeof data.key !== 'string' || !isXY(data.data)) return null;",
-				"ours": "\t\t\t\tconst point = readPosition(data);\n\t\t\t\tif (!point) return null;"
-			},
-			{
-				"lead": "\t\t\t\tif (stamped) writeStamp(w, dict);\n\t\t\t\twriteKeyRef(w, data.key, dict);",
-				"ours": "\t\t\t\tif (stamped) writeStamp(w, dict);\n\t\t\t\twriteKeyRef(w, point.key, dict);"
-			},
-			{
-				"lead": "\t\t\t\t\tconst s = slotsFor(dict, data.key);",
-				"ours": "\t\t\t\t\tconst s = slotsFor(dict, point.key);"
-			},
-			{
-				"lead": "\t\t\t\t\twriteStreamValue(bw, s.x, Math.fround(data.data.x));\n\t\t\t\t\twriteStreamValue(bw, s.y, Math.fround(data.data.y));",
-				"ours": "\t\t\t\t\twriteStreamValue(bw, s.x, point.x);\n\t\t\t\t\twriteStreamValue(bw, s.y, point.y);"
-			},
-			{
-				"lead": "\t\t\t\t\tw.f32(data.data.x);\n\t\t\t\t\tw.f32(data.data.y);",
-				"ours": "\t\t\t\t\tw.f32(point.x);\n\t\t\t\t\tw.f32(point.y);"
-			},
-			{
-				"lead": "\t\t\t\tif (!Array.isArray(data) || data.length > CURSOR_COLLECTION_MAX) return null;\n\t\t\t\t// Validate every entry before interning any key: a frame that\n\t\t\t\t// returns null falls back to JSON and must leave the dict untouched.\n\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\tconst e = data[i];\n\t\t\t\t\tif (!e || typeof e.key !== 'string' || !isXY(e.data)) return null;",
-				"ours": "\t\t\t\tif (!Array.isArray(data)) return null;\n\t\t\t\tconst count = data.length;\n\t\t\t\tif (count > CURSOR_COLLECTION_MAX) return null;\n\t\t\t\tconst points = new Array(count);\n\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\tconst point = readPosition(data[i]);\n\t\t\t\t\tif (!point) return null;\n\t\t\t\t\tpoints[i] = point;"
-			},
-			{
-				"lead": "\t\t\t\tif (streamed && !(data.length <= dict.maxEntries)) {",
-				"ours": "\t\t\t\tif (streamed && !(count <= dict.maxEntries)) {"
-			},
-			{
-				"lead": "\t\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\t\tdistinct.add(data[i].key);",
-				"ours": "\t\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\t\tdistinct.add(points[i].key);"
-			},
-			{
-				"lead": "\t\t\t\tif (stamped) writeStamp(w, dict);\n\t\t\t\tw.varint(data.length);",
-				"ours": "\t\t\t\tif (stamped) writeStamp(w, dict);\n\t\t\t\tw.varint(count);"
-			},
-			{
-				"lead": "\t\t\t\t\tfor (let i = 0; i < data.length; i++) writeKeyRef(w, data[i].key, dict);",
-				"ours": "\t\t\t\t\tfor (let i = 0; i < count; i++) writeKeyRef(w, points[i].key, dict);"
-			},
-			{
-				"lead": "\t\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\t\tconst e = data[i];",
-				"ours": "\t\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\t\tconst e = points[i];"
-			},
-			{
-				"lead": "\t\t\t\t\t\twriteStreamValue(bw, s.x, Math.fround(e.data.x));\n\t\t\t\t\t\twriteStreamValue(bw, s.y, Math.fround(e.data.y));",
-				"ours": "\t\t\t\t\t\twriteStreamValue(bw, s.x, e.x);\n\t\t\t\t\t\twriteStreamValue(bw, s.y, e.y);"
-			},
-			{
-				"lead": "\t\t\t\t}\n\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\tconst e = data[i];",
-				"ours": "\t\t\t\t}\n\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\tconst e = points[i];"
-			},
-			{
-				"lead": "\t\t\t\t\tw.f32(e.data.x);\n\t\t\t\t\tw.f32(e.data.y);",
-				"ours": "\t\t\t\t\tw.f32(e.x);\n\t\t\t\t\tw.f32(e.y);"
-			},
-			{
-				"lead": "\t\t\tcase 'remove': {\n\t\t\t\tif (!data || typeof data.key !== 'string') return null;",
-				"ours": "\t\t\tcase 'remove': {\n\t\t\t\tconst key = data?.key;\n\t\t\t\tif (typeof key !== 'string') return null;"
-			},
-			{
-				"lead": "\t\t\t\tw.u8(OP_REMOVE);\n\t\t\t\twriteKeyRef(w, data.key, dict);",
-				"ours": "\t\t\t\tw.u8(OP_REMOVE);\n\t\t\t\twriteKeyRef(w, key, dict);"
-			},
-			{
-				"lead": "\t\t\t\tif (streamed) dict.slots.delete(data.key);",
-				"ours": "\t\t\t\tif (streamed) dict.slots.delete(key);"
-			},
-			{
-				"lead": "\t\t\t\t// Roster leases are additive JSON fields outside the binary schema.\n\t\t\t\tif (data?.renew === true) return null;\n\t\t\t\tif (!data || typeof data.key !== 'string') return null;\n\t\t\t\t// Serialize before interning the key so a non-serializable `user`\n\t\t\t\t// returns null without having mutated the dict.\n\t\t\t\tconst userJson = JSON.stringify(data.user ?? null);",
-				"ours": "\t\t\t\tconst entry = readRosterEntry(data);\n\t\t\t\tif (!entry) return null;"
-			},
-			{
-				"lead": "\t\t\t\twriteKeyRef(w, data.key, dict);\n\t\t\t\tw.str(userJson);",
-				"ours": "\t\t\t\twriteKeyRef(w, entry.key, dict);\n\t\t\t\tw.str(entry.user);"
-			},
-			{
-				"lead": "\t\t\t\tif (!Array.isArray(data) || data.length > CURSOR_COLLECTION_MAX) return null;\n\t\t\t\tif (data.some(entry => entry?.renew === true)) return null;\n\t\t\t\t// Validate + pre-serialize every entry before interning any key,\n\t\t\t\t// for the same dict-stays-untouched-on-fallback reason as bulk.\n\t\t\t\tconst userJsons = [];\n\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\tconst e = data[i];\n\t\t\t\t\tif (!e || typeof e.key !== 'string') return null;\n\t\t\t\t\tuserJsons.push(JSON.stringify(e.user ?? null));",
-				"ours": "\t\t\t\tif (!Array.isArray(data)) return null;\n\t\t\t\tconst count = data.length;\n\t\t\t\tif (count > CURSOR_COLLECTION_MAX) return null;\n\t\t\t\tconst entries = new Array(count);\n\t\t\t\tfor (let i = 0; i < count; i++) {\n\t\t\t\t\tconst entry = readRosterEntry(data[i]);\n\t\t\t\t\tif (!entry) return null;\n\t\t\t\t\tentries[i] = entry;"
-			},
-			{
-				"lead": "\t\t\t\tw.varint(data.length);\n\t\t\t\tfor (let i = 0; i < data.length; i++) {\n\t\t\t\t\twriteKeyRef(w, data[i].key, dict);\n\t\t\t\t\tw.str(userJsons[i]);",
-				"ours": "\t\t\t\tw.varint(count);\n\t\t\t\tfor (const entry of entries) {\n\t\t\t\t\twriteKeyRef(w, entry.key, dict);\n\t\t\t\t\tw.str(entry.user);"
-			},
-			{
-				"lead": "\t\t/** @type {Map<number, string>} */\n\t\tthis.byId = new Map();",
-				"ours": "\t\t/** @type {Map<number, string> | null} */\n\t\tthis.assignments = null;"
-			},
-			{
-				"lead": "\t\tthis.streams = null;",
-				"ours": "\t\tthis.streams = null;\n\t\t/** @type {ReturnType<typeof slotsFor> | null} */\n\t\tthis.single = null;\n\t}\n\n\tget byId() {\n\t\treturn this.assignments ??= new Map();"
-			},
-			{
-				"lead": "\t/** @param {string} key */\n\tstream(key) {\n\t\tconst streams = this.streams ??= new Map();\n\t\tconst staged = streams.get(key);",
-				"ours": "\t/** @param {string} key @param {boolean} [single] */\n\tstream(key, single = false) {\n\t\tconst staged = this.streams?.get(key);"
-			},
-			{
-				"lead": "\t\tstreams.set(key, pair);",
-				"ours": "\t\tif (single) this.single = pair;\n\t\telse (this.streams ??= new Map()).set(key, pair);"
-			},
-			{
-				"lead": "\treturn frame ? readStagedKey(r, frame.dict, frame) : r.str();",
-				"ours": "\tif (!frame) return r.str();\n\t// A one-byte reference cannot assign a key. Once a frame stages a\n\t// binding, later references must see it before the live dictionary.\n\tif (frame.assignments === null) {\n\t\tconst ref = r._buf[r.pos];\n\t\tif (ref >= 2 && ref < 128) {\n\t\t\tr.pos++;\n\t\t\treturn frame.dict.byId.get(ref - 2) ?? null;\n\t\t}\n\t}\n\treturn readStagedKey(r, frame.dict, frame);"
-			},
-			{
-				"lead": "\t\t\tframe.commit();",
-				"ours": "\t\t\tframe.commit();\n\t\t\tif (frame.single) dict.slots.set(result.data.key, frame.single);"
-			},
-			{
-				"lead": "\t\t\t\tconst s = frame.stream(key);\n\t\t\t\tconst br = new BitReader(r.rest());",
-				"ours": "\t\t\t\tconst s = frame.stream(key, true);\n\t\t\t\tconst br = new BitReader(r._buf, r.pos);"
-			},
-			{
-				"lead": "\t\t\t\tconst br = new BitReader(r.rest());",
-				"ours": "\t\t\t\tconst br = new BitReader(r._buf, r.pos);"
-			}
-		]
+		"file": "src/plugins/cursor/codec.js"
 	},
 	{
 		"file": "src/plugins/cursor/cursor-worker.js",
@@ -795,86 +637,6 @@
 			{
 				"lead": "if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX || count > r.remaining / 2) return null;",
 				"ours": "if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX || count * 2 > r.remaining) return null;"
-			},
-			{
-				"lead": "out.push({ id, cmd });\n\t\t}\n\t\treturn out;",
-				"ours": "out.push({ id, cmd });\n\t\t}\n\t\treturn r.done ? out : null;"
-			},
-			{
-				"lead": "/**\n * True when a `BitReader` has consumed the entire buffer with zero trailing\n * bytes and zero non-zero padding bits in the final partial byte.\n * @param {import('../../runtime/wire-bits.js').BitReader} br\n */\nfunction isBitReaderExactEnd(br) {\n\tif (br._byte + (br._bit > 0 ? 1 : 0) !== br._buf.length) return false;\n\tif (br._bit > 0 && (br._buf[br._byte] & ((1 << (8 - br._bit)) - 1)) !== 0) return false;\n\treturn true;\n}\n\n",
-				"ours": ""
-			},
-			{
-				"lead": "if (!isBitReaderExactEnd(br)) return false;",
-				"ours": "if (!br.done) return false;"
-			},
-			{
-				"lead": "if (anyBits && !isBitReaderExactEnd(br))",
-				"ours": "if (anyBits && !br.done)"
-			},
-			{
-				"lead": "if (br ? !isBitReaderExactEnd(br) : !r.done)",
-				"ours": "if (br ? !br.done : !r.done)"
-			},
-			{
-				"lead": " * When `stagedFields` is supplied, `KEY-ASSIGN` bindings on `dict.fields` are\n * staged rather than mutating `dict.fields` immediately.\n",
-				"ours": " * Single updates allocate staging only at the first key assignment. A\n * batch shares its pending assignments across all of its entries.\n"
-			},
-			{
-				"lead": "\tconst readFieldKey = stagedFields !== undefined\n\t\t? () => readStagedKey(r, dict.fields, stagedFields)\n\t\t: () => dict.fields.readKey(r);\n",
-				"ours": "\tconst readFieldKey = () => {\n\t\tif (!stagedFields && (r._buf[r.pos] & 0x7f)) return dict.fields.readKey(r);\n\t\treturn readStagedKey(r, dict.fields, stagedFields ??= createStagedKeys());\n\t};\n"
-			},
-			{
-				"lead": "\treturn { numFields, litPairs, remFields };\n",
-				"ours": "\treturn { numFields, litPairs, remFields, stagedFields };\n"
-			},
-			{
-				"lead": " * @param {import('../../runtime/wire-bits.js').BitReader | null} br\n */\nfunction applyDeltaEntry(dict, key, head, br) {\n",
-				"ours": " * @param {import('../../runtime/wire-bits.js').BitReader | null} br\n * @param {boolean} [fresh] One complete row with no existing numeric streams.\n * @param {string} [evicted] Binding the same frame will retire on success.\n */\nfunction applyDeltaEntry(dict, key, head, br, fresh = false, evicted) {\n"
-			},
-			{
-				"lead": "\tif (prev === undefined && !(dict.baseline.size < maxKeys)) {\n",
-				"ours": "\tif (prev === undefined && !hasRoom(dict.baseline, maxKeys, evicted)) {\n"
-			},
-			{
-				"lead": "\tif (!dict.lastNum.has(key) && !(dict.lastNum.size < maxKeys)) {\n",
-				"ours": "\tif (!dict.lastNum.has(key) && !hasRoom(dict.lastNum, maxKeys, evicted)) {\n"
-			},
-			{
-				"lead": "\tlet keySlots = dict.slots.get(key);\n\tif (head.numFields.length > 0 && keySlots === undefined && !(dict.slots.size < maxKeys)) {\n",
-				"ours": "\tconst oldSlots = dict.slots.get(key);\n\tlet keySlots = oldSlots;\n\tif (head.numFields.length > 0 && keySlots === undefined && !hasRoom(dict.slots, maxKeys, evicted)) {\n"
-			},
-			{
-				"lead": "\t\tif (keySlots === undefined) {\n\t\t\tkeySlots = new Map();\n\t\t\tdict.slots.set(key, keySlots);\n\t\t}\n",
-				"ours": "\t\tif (keySlots === undefined) keySlots = new Map();\n"
-			},
-			{
-				"lead": "\t}\n\tif (keySlots !== undefined) {\n\t\tnumericOrders.delete(keySlots);\n",
-				"ours": "\t}\n\tif (fresh && !br.done) return null;\n\tif (keySlots !== undefined && oldSlots === undefined) dict.slots.set(key, keySlots);\n\treturn commitDeltaEntry(dict, key, keySlots, head, out);\n}\n\nfunction hasRoom(map, limit, evicted) {\n\treturn map.size < limit || (evicted !== undefined && map.size - 1 < limit && map.has(evicted));\n}\n\nfunction commitDeltaEntry(dict, key, keySlots, head, out) {\n\tif (keySlots !== undefined) {\n\t\tnumericOrders.delete(keySlots);\n"
-			},
-			{
-				"lead": "function readXYPair(r, requireFinite) {\n\tconst x = r.f32();\n\tconst y = r.f32();\n\tif (requireFinite && (!Number.isFinite(x) || !Number.isFinite(y))) return null;\n\treturn { x, y };\n}\n",
-				"ours": "function readXYPair(r) {\n\tconst x = r.f32();\n\tconst y = r.f32();\n\tif (!Number.isFinite(x) || !Number.isFinite(y)) return null;\n\treturn { x, y };\n}\n\n// No existing streams means the whole map can stay private until frame\n// completion. Otherwise record only the streams this row advances.\nfunction readSingleDelta(br, dict, key, head, evicted) {\n\tconst slots = dict.slots.get(key);\n\tif (!slots) return head ? applyDeltaEntry(dict, key, head, br, true, evicted) : null;\n\tconst prev = dict.baseline.get(key);\n\tif (prev === undefined) return null;\n\tconst fields = head ? head.numFields : dict.lastNum.get(key);\n\tif (!head && !fields?.length) return null;\n\tconst data = head ? buildDeltaBase(prev, head.litPairs, head.remFields) : { ...prev };\n\tif (!fields.length) return br.done ? commitDeltaEntry(dict, key, slots, head, data) : null;\n\tconst undo = spareUndo ?? [];\n\tspareUndo = undefined;\n\tlet used = 0;\n\ttry {\n\t\twhile (used < fields.length) {\n\t\t\tconst field = fields[used];\n\t\t\tconst slot = slots.get(field);\n\t\t\t// A new field needs the staged dictionary path. Rewind any\n\t\t\t// preceding fields before retrying with the complete stream.\n\t\t\tif (slot === undefined) return;\n\t\t\tundo[used] = cloneStreamSlot(slot, undo[used]);\n\t\t\tused++;\n\t\t\tsetDecodedField(data, field, readSmoothValue(br, slot));\n\t\t}\n\t\tif (!br.done) return null;\n\t\tused = 0;\n\t} finally {\n\t\twhile (used) {\n\t\t\tconst i = --used;\n\t\t\tcloneStreamSlot(undo[i], slots.get(fields[i]));\n\t\t}\n\t\tif (undo.length <= 1024) spareUndo = undo;\n\t}\n\tif (head) return commitDeltaEntry(dict, key, slots, head, data);\n\tdict.baseline.set(key, data);\n\treturn data;\n}\n"
-			},
-			{
-				"lead": "\t\t\tcase OP_STATE: {\n\t\t\t\tconst t = readDeltaStamp(r, dict);\n\t\t\t\tconst key = dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n\t\t\t\tconst data = JSON.parse(r.str());\n\t\t\t\treturn { event: 'update', data: { key, data }, t };\n\t\t\t}\n\t\t\tcase OP_STATE_BINARY: {\n\t\t\t\tconst prevLastT = dict.lastT;\n\t\t\t\tconst t = readDeltaStamp(r, dict);\n\t\t\t\tdict.lastT = prevLastT;\n\t\t\t\tconst stagedKey = createStagedKeys();\n\t\t\t\tconst key = readStagedKey(r, dict, stagedKey);\n\t\t\t\tif (key === null) return null;\n\t\t\t\tconst data = readBinaryState(r, decodeBinary, true);\n\t\t\t\tif (data === INVALID) return null;\n\t\t\t\tdict.lastT = t;\n\t\t\t\tcommitStagedKeys(dict, stagedKey);\n\t\t\t\treturn { event: 'update', data: { key, data }, t };\n\t\t\t}\n\t\t\tcase OP_STATE_DELTA: {\n\t\t\t\tconst t = readDeltaStamp(r, dict);\n\t\t\t\tconst key = dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n\t\t\t\tconst head = readDeltaHead(r, dict);\n\t\t\t\tif (head === null) return null;\n\t\t\t\tconst br = head.numFields.length > 0 ? new BitReader(r._buf, r.pos) : null;\n\t\t\t\tconst out = applyDeltaEntry(dict, key, head, br);\n\t\t\t\treturn { event: 'update', data: { key, data: out }, t };\n\t\t\t}\n\t\t\tcase OP_STATE_DELTA_SAME: {\n\t\t\t\tconst t = readDeltaStamp(r, dict);\n\t\t\t\tconst key = dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n\t\t\t\tconst out = applySameEntry(dict, key, new BitReader(r._buf, r.pos));\n\t\t\t\tif (out === null) return null;\n\t\t\t\treturn { event: 'update', data: { key, data: out }, t };\n\t\t\t}\n",
-				"ours": "\t\t\tcase OP_STATE:\n\t\t\tcase OP_XY:\n\t\t\tcase OP_STATE_BINARY:\n\t\t\tcase OP_STATE_DELTA:\n\t\t\tcase OP_STATE_DELTA_SAME: {\n\t\t\t\tconst t = readDeltaStamp(r, { lastT: dict.lastT });\n\t\t\t\t// Only a zero keyref assigns an id. A nonzero low group makes\n\t\t\t\t// the common reference path read-only, even for long varints.\n\t\t\t\tlet evicted;\n\t\t\t\tconst stagedKey = (r._buf[r.pos] & 0x7f) ? null : createStagedKeys(k => { evicted = k; });\n\t\t\t\tconst key = stagedKey ? readStagedKey(r, dict, stagedKey) : dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n\t\t\t\tlet data;\n\t\t\t\tif (op === OP_STATE_BINARY) {\n\t\t\t\t\tdata = readBinaryState(r, decodeBinary, true);\n\t\t\t\t\tif (data === INVALID) return null;\n\t\t\t\t} else if (op === OP_XY) {\n\t\t\t\t\tdata = readXYPair(r);\n\t\t\t\t\tif (data === null || !r.done) return null;\n\t\t\t\t} else if (op === OP_STATE) {\n\t\t\t\t\tconst raw = r.str();\n\t\t\t\t\tif (!r.done) return null;\n\t\t\t\t\tdata = JSON.parse(raw);\n\t\t\t\t} else {\n\t\t\t\t\tconst same = op === OP_STATE_DELTA_SAME;\n\t\t\t\t\tconst head = same ? null : readDeltaHead(r, dict);\n\t\t\t\t\tif (!same && !head) return null;\n\t\t\t\t\tconst br = new BitReader(r._buf, r.pos);\n\t\t\t\t\tdata = readSingleDelta(br, dict, key, head, evicted);\n\t\t\t\t\tif (data === null) return null;\n\t\t\t\t\tif (data === undefined) {\n\t\t\t\t\t\tif (same) return null;\n\t\t\t\t\t\tconst staged = stageDict(dict);\n\t\t\t\t\t\tif (evicted !== undefined) clearKeyState(staged, evicted);\n\t\t\t\t\t\tconst stream = new BitReader(r._buf, r.pos);\n\t\t\t\t\t\tdata = applyDeltaEntry(staged, key, head, stream);\n\t\t\t\t\t\tif (!stream.done) return null;\n\t\t\t\t\t\tcommitStage(staged);\n\t\t\t\t\t}\n\t\t\t\t\tif (head?.stagedFields) commitStagedKeys(dict.fields, head.stagedFields);\n\t\t\t\t}\n\t\t\t\tdict.lastT = t;\n\t\t\t\tif (stagedKey) commitStagedKeys(dict, stagedKey);\n\t\t\t\treturn { event: 'update', data: { key, data }, t };\n\t\t\t}\n"
-			},
-			{
-				"lead": "\t\t\t\t\t\tconst out = readXYPair(r, true);\n",
-				"ours": "\t\t\t\t\t\tconst out = readXYPair(r);\n"
-			},
-			{
-				"lead": "\t\t\tcase OP_XY: {\n\t\t\t\tconst t = readDeltaStamp(r, dict);\n\t\t\t\tconst key = dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n\t\t\t\treturn { event: 'update', data: { key, data: readXYPair(r, false) }, t };\n\t\t\t}\n",
-				"ours": ""
-			},
-			{
-				"lead": "\t\t\t\t\tstate = readXYPair(r, true);\n",
-				"ours": "\t\t\t\t\tstate = readXYPair(r);\n"
-			},
-			{
-				"lead": "\t\t\tcase OP_REMOVE: {\n\t\t\t\tconst key = dict.readKey(r);\n\t\t\t\tif (key === null) return null;\n",
-				"ours": "\t\t\tcase OP_REMOVE: {\n\t\t\t\tconst stagedKey = createStagedKeys();\n\t\t\t\tconst key = readStagedKey(r, dict, stagedKey);\n\t\t\t\tif (key === null || !r.done) return null;\n\t\t\t\tcommitStagedKeys(dict, stagedKey);\n"
 			},
 			{
 				"lead": ", stringifyState, buildReadReplay }",
@@ -2143,13 +1905,7 @@
 		"file": "src/runtime/waiting-room-renderer-bridge.js"
 	},
 	{
-		"file": "src/runtime/wire-bits.js",
-		"adaptations": [
-			{
-				"lead": "\t/** @returns {number} 0 or 1 */\n\treadBit() {",
-				"ours": "\t/** Only zero padding may remain in the final, partially read byte. */\n\tget done() {\n\t\tif (this._bit === 0) return this._byte === this._buf.length;\n\t\treturn this._byte + 1 === this._buf.length && (this._buf[this._byte] & ((1 << (8 - this._bit)) - 1)) === 0;\n\t}\n\n\t/** @returns {number} 0 or 1 */\n\treadBit() {"
-			}
-		]
+		"file": "src/runtime/wire-bits.js"
 	},
 	{
 		"file": "src/runtime/wire-stream.js",
@@ -2165,42 +1921,6 @@
 			{
 				"lead": "\tconst cur = f64ToWords(value);\n\tconst pv = f64ToWords(slot.prev);\n\tconst xhi = (cur.hi ^ pv.hi) >>> 0;\n\tconst xlo = (cur.lo ^ pv.lo) >>> 0;",
 				"ours": "\tconst { hi, lo } = f64ToWords(value, pair);\n\tconst { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);\n\tconst xhi = (hi ^ prevHi) >>> 0;\n\tconst xlo = (lo ^ prevLo) >>> 0;"
-			},
-			{
-				"lead": "export function writeStreamValue(bw, slot, value) {\n\tif (!slot.has) {",
-				"ours": "export function writeStreamValue(bw, slot, value) {\n\tif (!Number.isFinite(value)) throw invalidStream();\n\tif (!slot.has) {"
-			},
-			{
-				"lead": "\t\tif (dod >= -DOD_MAX && dod < DOD_MAX) {",
-				"ours": "\t\tif (Number.isSafeInteger(delta) && Number.isSafeInteger(dod) && dod >= -DOD_MAX && dod < DOD_MAX) {"
-			},
-			{
-				"lead": "if (Number.isSafeInteger(value) && Number.isSafeInteger(slot.prev)) {",
-				"ours": "// Integer deltas lose the sign of -0, changing the next XOR baseline.\n\tif (Number.isSafeInteger(value) && !Object.is(value, -0) && Number.isSafeInteger(slot.prev)) {"
-			},
-			{
-				"lead": "\t\tconst value = wordsToF64(hi, lo);\n\t\tslot.has = true;\n",
-				"ours": "\t\tconst value = wordsToF64(hi, lo);\n\t\tif (!Number.isFinite(value)) throw invalidStream();\n\t\tslot.has = true;\n"
-			},
-			{
-				"lead": "\t\t// Int mode.\n",
-				"ours": "\t\t// Int mode.\n\t\tif (!Number.isSafeInteger(slot.prev)) throw invalidStream();\n"
-			},
-			{
-				"lead": "\t\tconst dod = br.readBit() === 0 ? 0 : readDodNonZero(br);\n\t\tconst delta = slot.prevDelta + dod;\n\t\tconst value = slot.prev + delta;\n",
-				"ours": "\t\tconst dod = br.readBit() === 0 ? 0 : readDodNonZero(br);\n\t\tconst delta = slot.prevDelta + dod;\n\t\tconst value = slot.prev + delta;\n\t\tif (!Number.isSafeInteger(delta) || !Number.isSafeInteger(value)) throw invalidStream();\n"
-			},
-			{
-				"lead": "\tconst { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);\n\tif (br.readBit() === 0) {\n\t\tvalue = slot.prev; // identical to prev\n\t} else {\n",
-				"ours": "\tif (br.readBit() === 0) {\n\t\tvalue = slot.prev; // identical to prev\n\t\tif (!Number.isFinite(value)) throw invalidStream();\n\t} else {\n\t\tconst { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);\n"
-			},
-			{
-				"lead": "\t\tif (br.readBit() === 0) {\n\t\t\tlead = slot.wLead;\n",
-				"ours": "\t\tconst newWindow = br.readBit() !== 0;\n\t\tif (!newWindow) {\n\t\t\tif (!slot.hasWindow) throw invalidStream();\n\t\t\tlead = slot.wLead;\n"
-			},
-			{
-				"lead": "\t\t\tslot.hasWindow = true;\n\t\t\tslot.wLead = lead;\n\t\t\tslot.wLen = len;\n\t\t}\n\t\tconst x = readSpan(br, lead, len);\n\t\tvalue = wordsToF64((x.hi ^ prevHi) >>> 0, (x.lo ^ prevLo) >>> 0);\n",
-				"ours": "\t\t\tif (lead + len > 64) throw invalidStream();\n\t\t}\n\t\tconst x = readSpan(br, lead, len);\n\t\tvalue = wordsToF64((x.hi ^ prevHi) >>> 0, (x.lo ^ prevLo) >>> 0);\n\t\tif (!Number.isFinite(value)) throw invalidStream();\n\t\tif (newWindow) {\n\t\t\tslot.hasWindow = true;\n\t\t\tslot.wLead = lead;\n\t\t\tslot.wLen = len;\n\t\t}\n"
 			}
 		]
 	},
@@ -2257,20 +1977,8 @@
 				"ours": "\t\t: Date.now); // determinism-allow: standalone fallback on hosts without a performance clock"
 			},
 			{
-				"lead": "}\n\n/**\n * Sequential reader over a byte payload (typically a zero-copy subarray of an",
-				"ours": "}\n\n// Scratch for synchronous IEEE-754 reads. No frame or caller-owned\n// buffer is retained between reads.\nconst rawFloat = /* @__PURE__ */ new DataView(new ArrayBuffer(8));\n\n/** @param {Uint8Array} b @param {number} i */\nfunction readWord(b, i) {\n\treturn (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];\n}\n\n/**\n * Sequential reader over a byte payload (typically a zero-copy subarray of an"
-			},
-			{
-				"lead": "\t\tthis._view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);",
-				"ours": "\t\t// A view pays for itself on bulk reads. A detached buffer still\n\t\t// reaches the constructor and fails before we can read any bytes.\n\t\tthis._view = buf instanceof Uint8Array && buf.byteLength > 0 && buf.byteLength <= 128\n\t\t\t? null : new DataView(buf.buffer, buf.byteOffset, buf.byteLength);"
-			},
-			{
-				"lead": "\t\tif (this.pos + 4 > this._buf.length) throw new RangeError();\n\t\tconst v = this._view.getFloat32(this.pos, false);\n\t\tthis.pos += 4;\n\t\treturn v;",
-				"ours": "\t\tconst b = this._buf;\n\t\tconst i = this.pos;\n\t\tif (i + 4 > b.length) throw new RangeError();\n\t\tthis.pos = i + 4;\n\t\tif (this._view) return this._view.getFloat32(i);\n\t\trawFloat.setUint32(0, readWord(b, i));\n\t\treturn rawFloat.getFloat32(0);"
-			},
-			{
-				"lead": "\t\tif (this.pos + 8 > this._buf.length) throw new RangeError();\n\t\tconst v = this._view.getFloat64(this.pos, false);\n\t\tthis.pos += 8;\n\t\treturn v;",
-				"ours": "\t\tconst b = this._buf;\n\t\tconst i = this.pos;\n\t\tif (i + 8 > b.length) throw new RangeError();\n\t\tthis.pos = i + 8;\n\t\tif (this._view) return this._view.getFloat64(i);\n\t\trawFloat.setUint32(0, readWord(b, i));\n\t\trawFloat.setUint32(4, readWord(b, i + 4));\n\t\treturn rawFloat.getFloat64(0);"
+				"lead": "\t\tthis._floats = null;",
+				"ours": "\t\t// Creating the view now rejects detached buffers even before the first read.\n\t\tthis._floats = buf.byteLength ? null : new DataView(buf.buffer, buf.byteOffset, 0);"
 			}
 		]
 	},
@@ -4003,6 +3711,9 @@
 		"file": "test/coalesced-reentrant-child.test.js"
 	},
 	{
+		"file": "test/codec-frame-completion.test.js"
+	},
+	{
 		"file": "test/codec-relay.test.js",
 		"adaptations": [
 			{
@@ -5561,13 +5272,7 @@
 		"file": "test/smooth-clock.test.js"
 	},
 	{
-		"file": "test/smooth-codec.test.js",
-		"adaptations": [
-			{
-				"lead": "import { createStreamSlot, writeStreamValue }",
-				"ours": "import { createStreamSlot, writeSmoothValue as writeStreamValue }"
-			}
-		]
+		"file": "test/smooth-codec.test.js"
 	},
 	{
 		"file": "test/smooth-cursor-worker.test.js"

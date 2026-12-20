@@ -1185,7 +1185,9 @@ semantics:
 | `0x0A..0x3F` | reserved | - | Unassigned; decoders MUST reject with a decode error |
 | `0x40..0x5F` | `INLINE_STR` | `[utf8]` (`tag & 0x1f` bytes) | UTF-8 string of `0..31` UTF-8 bytes |
 | `0x60..0x6F` | `INLINE_ARR` | `[value...]` (`tag & 0x0f` items) | Array of `0..15` nested `wire-value` elements |
-| `0x70..0x7F` | reserved | - | Unassigned; decoders MUST reject with a decode error |
+| `0x70` | `TAG_SHAPE_DEF` | `[count:varint][key:str]...[value...]` | Register the ordered keys under the next shape id (`0..255`) before reading the values |
+| `0x71` | `TAG_SHAPE_REF` | `[shapeId:varint][value...]` | Read one value for each key of a previously defined shape |
+| `0x72..0x7F` | reserved | - | Unassigned. Decoders MUST reject with a decode error |
 | `0x80..0xFF` | `INLINE_INT` | none | Signed integer `tag - 0xA0` (`-32..95`; `0x80` = `-32`, `0xA0` = `0`, `0xFF` = `95`) |
 
 Encoder selection rules:
@@ -1209,8 +1211,14 @@ Encoder selection rules:
   followed by the encoded elements; longer arrays encode as `TAG_ARRAY` followed
   by `[count:varint]` and the encoded elements.
 - **Objects** - plain objects omit own-enumerable keys whose value is
-  `undefined`, a function, or a symbol (matching `JSON.stringify`), then emit
+  `undefined`, a function, or a symbol (matching `JSON.stringify`). By default they emit
   `TAG_OBJECT`, `[keptCount:varint]`, and each `[key:str][value]` pair.
+- **Repeated object keys** - when both peers support shape interning, the
+  compact codec can encode a value with `{ shapeIntern: true }`. The first
+  nonempty object with a given ordered list of keys defines its shape and
+  later objects with those keys refer to its id. Empty objects and new
+  shapes beyond the first 256 use `TAG_OBJECT`. Each top-level value starts
+  with an empty shape table, even when several values share a frame.
 
 Decoder requirements and resource bounds:
 
@@ -1218,17 +1226,20 @@ Decoder requirements and resource bounds:
   (`INLINE_INT`, `INLINE_STR`, `INLINE_ARR`) and the long-form tags (`TAG_INT`,
   `TAG_STRING`, `TAG_ARRAY`) for every value, regardless of magnitude or length.
 - **Unassigned tags and non-finite floats** - decoders MUST reject any byte in
-  `0x0A..0x3F` or `0x70..0x7F`, any `TAG_INT` varint exceeding `2^53 - 1`, and
+  `0x0A..0x3F` or `0x72..0x7F`, any `TAG_SHAPE_DEF` past 256 shapes per value,
+  any `TAG_SHAPE_REF` with an undefined id, any `TAG_INT` varint exceeding `2^53 - 1`, and
   any `TAG_F32` or `TAG_FLOAT` payload decoding to `NaN` or `+/-Infinity`.
 - **Container and byte-slice bounds** - decoders MUST enforce at most **64**
   nested containers, at most **65,536** value nodes across a frame (counting
   roots, containers, and element/property values; object keys are raw `str`
   primitives outside the node count), and at most **1,048,576** bytes (`1 MiB`)
   for any single `TAG_BYTES` slice. Before allocating a container (`TAG_ARRAY`,
-  `INLINE_ARR`, or `TAG_OBJECT`), the decoder MUST verify that the nesting depth
-  is below 64, that `count` fits in the remaining frame bytes (at least 1 byte
-  per array element and 2 bytes per object pair), and that `count` fits in the
-  remaining per-frame node budget. Before copying a `TAG_BYTES` slice, the
+  `INLINE_ARR`, `TAG_OBJECT`, `TAG_SHAPE_DEF`, or `TAG_SHAPE_REF`), the decoder
+  MUST verify that the nesting depth is below 64 and that `count` fits in
+  both the remaining frame bytes and the remaining per-frame node budget.
+  Each array element or value under a shape reference needs at least 1 byte.
+  Each explicit key and value pair needs at least 2 bytes.
+  Before copying a `TAG_BYTES` slice, the
   decoder MUST verify that `len <= 1048576` and `len` does not exceed the
   remaining frame bytes, and MUST return an owned copy so decoded values do not
   pin the incoming frame buffer.

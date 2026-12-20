@@ -74,6 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The default is immediate.
 - The outbound request guide shows how to configure the translator prefix
   for NAT64 address and URL checks.
+- The [compact value codec](PROTOCOL.md#631-generic-compact-value-codec-wire-value-normative)
+  can reuse repeated lists of object keys within one value. Shape interning
+  is opt-in. The default encoding stays compatible with existing readers.
 - `platform.metrics` and `platform.metricsSnapshot()` now create a
   [built-in registry](docs/metrics.md) on first use. Register custom metrics
   without configuration or attach your own registry before registering
@@ -137,6 +140,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The [cluster relay](docs/deployment.md) carries each wire value once in its
   envelope, wakes waiting peers once per group of frames and reassembles
   large frames in one buffer across ring refills.
+- Cursor batches reuse coordinate storage. Cursor and Smooth decoders
+  restore earlier positions when a group ends with an incomplete update.
 - Smooth updates and acknowledgements reuse the two words of each
   double-precision value while encoding and decoding. The wire bytes
   stay the same.

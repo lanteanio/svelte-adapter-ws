@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	ByteWriter,
+	borrowFrameWriter,
 	ByteReader,
 	buildBinaryFrame,
 	buildBinaryGenerationFrame,
@@ -24,6 +25,49 @@ import {
 	CURSOR_CAPABILITY,
 	CURSOR_SCHEMA_VERSION
 } from '../src/plugins/cursor/codec.js';
+
+describe('short text reads', () => {
+	it('keeps the entire UTF-8 field across four-byte groups and stops at its boundary', () => {
+		const encoder = new TextEncoder();
+		for (let length = 0; length <= 13; length++) {
+			for (const suffix of ['', '\u00e9', '\u6c34', '\u{1f642}']) {
+				const text = 'K'.repeat(length) + suffix + '!';
+				const bytes = encoder.encode(text);
+				const reader = new ByteReader(Uint8Array.of(7, bytes.length, ...bytes, 31).subarray(1));
+				expect(reader.str()).toBe(text);
+				expect(reader.u8()).toBe(31);
+				expect(reader.done).toBe(true);
+			}
+		}
+	});
+});
+
+describe('in-place frame assembly', () => {
+	it('prepends every header layout without overwriting borrowed bytes during reentry', () => {
+		const max = Number.MAX_SAFE_INTEGER;
+		for (const [schema, topic, seq, epoch] of [
+			[1, 2, 0], [1 | WIRE_FLAG_NO_SEQ, 2, 0], [1, max, max], [1, max, max, 0xffffffff]
+		]) {
+			const writer = borrowFrameWriter();
+			try {
+				writer.str('x'.repeat(256));
+				const payload = writer.take();
+				const frame = epoch === undefined
+					? buildBinaryFrame(schema, topic, seq, payload, writer)
+					: buildBinaryGenerationFrame(schema, topic, seq, epoch, payload, writer);
+				expect(frame.buffer).toBe(payload.buffer);
+				expect(borrowFrameWriter()).toBeNull();
+				const parsed = parseBinaryFrame(frame);
+				expect(parsed.topicId).toBe(topic);
+				expect(parsed.seq).toBe(seq);
+				expect(parsed.epoch).toBe(epoch);
+				expect(new ByteReader(parsed.payload).str()).toBe('x'.repeat(256));
+			} finally {
+				writer.release();
+			}
+		}
+	});
+});
 
 describe('ByteWriter / ByteReader', () => {
 	it('round-trips unsigned varints across byte boundaries', () => {
@@ -69,6 +113,20 @@ describe('ByteWriter / ByteReader', () => {
 		expect(r.str()).toBe('a1b2c3d4e5f6a7b8:42');
 		expect(r.str()).toBe('');
 		expect(r.str()).toBe('unicode éñ☃');
+	});
+
+	it.each(['f32', 'f64'])('bounds %s reads to the payload and advances only on success', type => {
+		const w = new ByteWriter();
+		w.u8(0xff);
+		w[type](123.5);
+		w[type](-2.25);
+		const bytes = w.take();
+		const r = new ByteReader(bytes.subarray(1, -1));
+		expect(r[type]()).toBe(123.5);
+		const pos = r.pos;
+		expect(() => r[type]()).toThrow(RangeError);
+		expect(r.pos).toBe(pos);
+		expect(r.u8()).toBe(bytes[1 + pos]);
 	});
 
 	it('throws RangeError on read past end', () => {

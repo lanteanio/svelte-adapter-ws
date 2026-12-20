@@ -185,13 +185,13 @@ export class BitReader {
 
 	/** Only zero padding may remain in the final, partially read byte. */
 	get done() {
-		if (this._bit === 0) return this._byte === this._buf.length;
+		if (!this._bit) return this._byte === this._buf.length;
 		return this._byte + 1 === this._buf.length && (this._buf[this._byte] & ((1 << (8 - this._bit)) - 1)) === 0;
 	}
 
 	/** @returns {number} 0 or 1 */
 	readBit() {
-		if (this._byte >= this._buf.length) throw new RangeError('wire-bits: read past end');
+		if (this._byte >= this._buf.length) throw new RangeError();
 		const b = (this._buf[this._byte] >>> (7 - this._bit)) & 1;
 		if (++this._bit === 8) {
 			this._bit = 0;
@@ -210,7 +210,7 @@ export class BitReader {
 		let at = this._byte;
 		const first = 8 - this._bit;
 		const end = this._bit + count;
-		if (end > (buf.length - at) * 8) throw new RangeError('wire-bits: read past end');
+		if (end > (buf.length - at) * 8) throw new RangeError();
 		this._byte = at + (end >>> 3);
 		this._bit = end & 7;
 		if (count <= first) return (buf[at] >>> (first - count)) & ((1 << count) - 1);

@@ -1,10 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { ByteWriter } from '../src/runtime/wire.js';
+import { ByteWriter, borrowFrameWriter } from '../src/runtime/wire.js';
 import { BitWriter } from '../src/runtime/wire-bits.js';
 import { createStreamSlot, writeSmoothValue as writeStreamValue } from '../src/runtime/wire-stream.js';
 import { DEFAULT_MAX_ENTRIES } from '../src/runtime/keydict.js';
 import {
 	encodeSmooth,
+	encodeSmoothInto,
 	decodeSmooth,
 	encodeSmoothCommandBatch,
 	decodeSmoothCommandBatch,
@@ -23,6 +24,37 @@ function scriptedTime(values) {
 	let i = 0;
 	return () => values[Math.min(i++, values.length - 1)];
 }
+
+it('ignores extra arguments to the public smooth encoder', () => {
+	const data = { key: 'p', data: { x: 10, y: 20 } };
+	const codec = createSmoothWireCodec();
+	const enc = new SmoothEncodeDict(() => 1234);
+	const expected = encodeSmooth('update', data, new SmoothEncodeDict(() => 1234));
+	expect(expected).toBeInstanceOf(Uint8Array);
+	expect(codec.encode('update', data, enc, SMOOTH_SCHEMA_VERSION)).toEqual(expected);
+});
+
+it('can reuse byte and bit buffers without changing smooth deltas or retained codec outputs', () => {
+	const normal = new SmoothEncodeDict(() => 1234);
+	const borrowed = new SmoothEncodeDict(() => 1234);
+	const frames = [];
+	const copies = [];
+	for (let index = 0; index < 20; index++) {
+		const data = { key: 'p', data: { x: index / 3, y: index, label: 'p' } };
+		const owned = encodeSmooth('update', data, normal);
+		frames.push(owned);
+		copies.push(owned.slice());
+		const scratch = borrowFrameWriter();
+		try {
+			const view = encodeSmoothInto('update', data, borrowed, scratch);
+			expect(view).toEqual(owned);
+			expect(view.buffer).toBe(scratch.take().buffer);
+		} finally {
+			scratch.release();
+		}
+	}
+	expect(frames).toEqual(copies);
+});
 
 describe('smooth wire constants', () => {
 	it('pins the negotiated capability, topic prefix, and schema version', () => {
@@ -247,6 +279,13 @@ describe('decodeSmooth malformed input', () => {
 		// Same desync on a remove frame.
 		const removeFrame = encodeSmooth('remove', { key: 'a' }, enc);
 		expect(decodeSmooth(removeFrame, new SmoothDecodeDict())).toBe(null);
+	});
+
+	it('drops a command carrying a non-finite f64 literal', () => {
+		// One command with id 1. Only the float exponent differs.
+		const command = (high) => Uint8Array.of(1, 1, 4, high, 0xf0, 0, 0, 0, 0, 0, 0);
+		expect(decodeSmoothCommandBatch(command(0x3f))).toEqual([{ id: 1, cmd: 1 }]);
+		expect(decodeSmoothCommandBatch(command(0x7f))).toBe(null);
 	});
 
 	it('drops overflowing varints in command ids, acks, stamps, and delta counts', () => {

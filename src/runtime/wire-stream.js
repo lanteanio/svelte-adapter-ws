@@ -45,6 +45,24 @@ function u32ToF32(bits) {
 	return f32Words.f32[0];
 }
 
+// Read big-endian coordinate pairs without allocating a DataView per frame.
+// The word conversion shares the float stream's scalar scratch space.
+function coordinate(buf, i) {
+	return u32ToF32((buf[i] << 24) | (buf[i + 1] << 16) | (buf[i + 2] << 8) | buf[i + 3]);
+}
+
+/** @param {import('./wire.js').ByteReader} r */
+export function readXYPair(r) {
+	const buf = r._buf;
+	const i = r.pos;
+	if (i + 8 > buf.length) return null;
+	const x = coordinate(buf, i);
+	const y = coordinate(buf, i + 4);
+	r.pos = i + 8;
+	if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+	return { x, y };
+}
+
 /** Every codec drops the frame without reading the reason. */
 function invalidStream() {
 	return new RangeError();
@@ -89,9 +107,9 @@ export function createStreamSlot() {
 /**
  * Shallow-copy a stream slot onto the same monomorphic StreamSlot shape.
  * @param {ReturnType<typeof createStreamSlot>} slot
+ * @param {ReturnType<typeof createStreamSlot>} [copy] reusable destination
  */
-export function cloneStreamSlot(slot) {
-	const copy = new StreamSlot();
+export function cloneStreamSlot(slot, copy = new StreamSlot()) {
 	copy.has = slot.has;
 	copy.prev = slot.prev;
 	copy.prevDelta = slot.prevDelta;
@@ -168,7 +186,7 @@ export function writeStreamValue(bw, slot, value) {
 	// Int path when both ends are SAFE integers (so the delta arithmetic is
 	// exact) and the double-difference lands in the escape range; otherwise the
 	// XOR path (also exact - it round-trips the raw bits).
-	// Integer deltas lose the sign of -0, changing the next XOR baseline.
+	// Addition loses the sign of -0, which would change the next XOR baseline.
 	if (Number.isSafeInteger(value) && !Object.is(value, -0) && Number.isSafeInteger(slot.prev)) {
 		const delta = value - slot.prev;
 		const dod = delta - slot.prevDelta;
@@ -210,58 +228,20 @@ export function writeStreamValue(bw, slot, value) {
  */
 export function readStreamValue(br, slot) {
 	if (!slot.has) {
-		const hi = br.readBits(32);
-		const lo = br.readBits(32);
-		const value = wordsToF64(hi, lo);
+		const value = wordsToF64(br.readBits(32), br.readBits(32));
 		if (!Number.isFinite(value)) throw invalidStream();
 		slot.has = true;
 		slot.prev = value;
-		slot.prevDelta = 0;
 		slot.hasWindow = false;
-		return value;
+	} else if (br.readBit() === 0) {
+		return applyIntegerDelta(slot, br.readBit() === 0 ? 0 : readDodNonZero(br));
+	} else if (br.readBit()) {
+		return readFloatDelta(br, slot);
+	} else if (!Number.isFinite(slot.prev)) {
+		throw invalidStream();
 	}
-	if (br.readBit() === 0) {
-		// Int mode.
-		if (!Number.isSafeInteger(slot.prev)) throw invalidStream();
-		const dod = br.readBit() === 0 ? 0 : readDodNonZero(br);
-		const delta = slot.prevDelta + dod;
-		const value = slot.prev + delta;
-		if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(value)) throw invalidStream();
-		slot.prev = value;
-		slot.prevDelta = delta;
-		return value;
-	}
-	// Float mode.
-	let value;
-	if (br.readBit() === 0) {
-		value = slot.prev; // identical to prev
-		if (!Number.isFinite(value)) throw invalidStream();
-	} else {
-		const { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);
-		let lead;
-		let len;
-		const newWindow = br.readBit() !== 0;
-		if (!newWindow) {
-			if (!slot.hasWindow) throw invalidStream();
-			lead = slot.wLead;
-			len = slot.wLen;
-		} else {
-			lead = br.readBits(6);
-			len = br.readBits(6) + 1;
-			if (lead + len > 64) throw invalidStream();
-		}
-		const x = readSpan(br, lead, len);
-		value = wordsToF64((x.hi ^ prevHi) >>> 0, (x.lo ^ prevLo) >>> 0);
-		if (!Number.isFinite(value)) throw invalidStream();
-		if (newWindow) {
-			slot.hasWindow = true;
-			slot.wLead = lead;
-			slot.wLen = len;
-		}
-	}
-	slot.prev = value;
 	slot.prevDelta = 0;
-	return value;
+	return slot.prev;
 }
 
 /** Write a non-zero signed delta-of-delta using the 7/9/12/32-bit buckets. */
@@ -364,7 +344,7 @@ function writeF64XorNonZero(bw, slot, xhi, xlo) {
 }
 
 /** Read a non-zero 64-bit Gorilla XOR payload and reconstruct the next finite float64. */
-function readF64XorNonZero(br, slot) {
+function readFloatDelta(br, slot) {
 	const { hi, lo } = f64ToWords(slot.prev, pair);
 	let lead;
 	let len;
@@ -389,13 +369,18 @@ function readF64XorNonZero(br, slot) {
 	}
 	slot.prev = value;
 	slot.prevDelta = 0;
+	return value;
+}
+
+function readF64XorNonZero(br, slot) {
+	const value = readFloatDelta(br, slot);
 	if (Number.isFinite(Math.fround(value))) slot.prevF32Bits = f32ToU32(value);
 	slot.mode = 'f64';
 	return value;
 }
 
-/** Apply a decoded integer delta-of-delta on the Smooth stream and advance the slot. */
-function applyIntDod(slot, dod) {
+/** Both stream formats use the same safe integer delta-of-delta arithmetic. */
+function applyIntegerDelta(slot, dod) {
 	if (!Number.isSafeInteger(slot.prev)) {
 		throw invalidStream();
 	}
@@ -406,6 +391,11 @@ function applyIntDod(slot, dod) {
 	}
 	slot.prev = value;
 	slot.prevDelta = delta;
+	return value;
+}
+
+function applyIntDod(slot, dod) {
+	const value = applyIntegerDelta(slot, dod);
 	slot.prevF32Bits = f32ToU32(value);
 	slot.mode = 'int';
 	return value;
