@@ -138,7 +138,9 @@ the adapter is configured.
 `maxKeys` and `evictionSample` sizing the ledger. A refused publish returns
 `false` (batches refuse atomically), stamps no sequence, and is counted in
 `platform.pressure.egress`. Tenants resolve through the WebSocket handler's
-`egressTenantOf(topic)` export.
+`egressTenantOf(topic)` export. Excluding a socket reduces the delivery count
+only while it is a live subscriber. A close hook can still read the departing
+socket's subscriptions, but the socket no longer counts as a recipient.
 
 Protocol control frames - `welcome`, subscribe acks and denials, `lease-ok`,
 the flow-control window grants, protocol errors - are charged against no

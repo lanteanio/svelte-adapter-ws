@@ -58,7 +58,7 @@ import { createConnectionPermitCarrier } from './runtime/utils/connection-permit
 import { createAttributionFailureReporter, installAttribution } from './runtime/utils/attribution.js';
 import { reportResumeHookError, reportResumeHookReadError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
-import { normalizeEgressOptions, createEgressAccount, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
+import { normalizeEgressOptions, createEgressAccount, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import {
 	assertWireSubscribeAuthorization,
@@ -879,6 +879,9 @@ function createNodeApp(host, http) {
 				try { w.send(message, isBinary, false); reached = true; } catch { /* closed mid-walk */ }
 			}
 			return reached;
+		},
+		countedSubscriber(ws, topic) {
+			return topicSockets.get(topic)?.has(ws) && ws._raw.readyState === NODE_WS_OPEN;
 		},
 		numSubscribers(topic) {
 			const set = topicSockets.get(topic);
@@ -2464,7 +2467,7 @@ export async function createTestServer(input = {}) {
 			// topic resolver), and a refusal stamps and delivers nothing - as
 			// production.
 			let recipients = app.numSubscribers(topic);
-			if (excludedRecipient(senderWs, topic)) recipients--;
+			if (app.countedSubscriber(senderWs, topic)) recipients--;
 			let egressTenant = null;
 			if (egressAccountT.enabled) {
 				if (egressAccountT.tenantEnabled) {
@@ -2757,7 +2760,7 @@ export async function createTestServer(input = {}) {
 				if (!isRelay) {
 					recipients = app.numSubscribers(topic);
 					const excludeOpt = excludeOption || null;
-					if (excludeOpt !== null && excludedRecipient(excludeOpt, topic)) recipients--;
+					if (excludeOpt !== null && app.countedSubscriber(excludeOpt, topic)) recipients--;
 					if (egressAccountT.enabled) {
 						egressTenant = egressTenantForT(topic);
 						// An entry whose batch already decided for the whole call
@@ -3112,10 +3115,10 @@ export async function createTestServer(input = {}) {
 						if (batchRecipients > 0) {
 							const shared = opts != null && opts.excludeWs !== undefined && opts.excludeWs !== null
 								? opts.excludeWs : null;
-							const sharedHolds = shared !== null && excludedRecipient(shared, topic);
+							const sharedHolds = shared !== null && app.countedSubscriber(shared, topic);
 							for (let i = 0; i < count; i++) {
 								const own = statelessExcludes[i];
-								if (own != null) { if (excludedRecipient(own, topic)) deliveries--; }
+								if (own != null) { if (app.countedSubscriber(own, topic)) deliveries--; }
 								else if (sharedHolds) deliveries--;
 							}
 						}
@@ -3227,7 +3230,7 @@ export async function createTestServer(input = {}) {
 				if (anyExclude) {
 					exDeduct = new Array(count).fill(0);
 					for (let i = 0; i < count; i++) {
-						if (excludes !== null && excludes[i] !== undefined && excludedRecipient(excludes[i], topic)) {
+						if (excludes !== null && excludes[i] !== undefined && app.countedSubscriber(excludes[i], topic)) {
 							exDeduct[i] = 1;
 							deliveries--;
 						}

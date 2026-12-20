@@ -47,6 +47,39 @@ async function start(app, handler, relay) {
 	return server.platform;
 }
 
+it('charges a simulated reader once whether the excluded sender is open or closing', async () => {
+	const app = createInMemoryApp({ scheduler, faultEngine });
+	const wire = { capability: 'egress-test', schemaVersion: 1, encode: () => null };
+	let sender;
+	const server = await createTestServer({
+		__app: app, __uws: createInMemoryUwsHelpers(app),
+		egress: { windowMs: 60000, topic: { deliveries: 1 } },
+		handler: {
+			open(ws) { sender ??= ws; },
+			close(ws) { if (ws === sender) publish('leaving'); }
+		}
+	});
+	servers.push(server);
+	function publish(topic) {
+		for (const value of [1, 2]) server.platform.publishWire(topic, 'update', value, wire, { excludeWs: sender });
+	}
+	const first = app.connect();
+	await advance();
+	const reader = app.connect();
+	await advance();
+	for (const client of [first, reader]) {
+		for (const topic of ['active', 'leaving']) client.send({ type: 'subscribe', topic });
+	}
+	await advance();
+	publish('active');
+	await advance();
+	expect(updates(first)).toEqual([]);
+	expect(updates(reader)).toEqual([1]);
+	first.close();
+	await advance();
+	expect(updates(reader)).toEqual([1, 1]);
+});
+
 it('coalesces while the simulated link is full and stops draining on disconnect', async () => {
 	let peer, drain;
 	const app = createInMemoryApp({ scheduler, faultEngine });

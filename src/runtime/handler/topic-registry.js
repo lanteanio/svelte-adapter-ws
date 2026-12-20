@@ -129,6 +129,16 @@ export function socketTopicList(rawWs) {
 }
 
 /**
+ * An exclusion discounts only a socket still included in numSubscribers.
+ * The close hook can still read its topics after the open count has fallen.
+ * @param {import('ws').WebSocket} rawWs
+ * @param {string} topic
+ */
+export function countedSubscriber(rawWs, topic) {
+	return openSockets.has(rawWs) && socketHolds(rawWs, topic);
+}
+
+/**
  * Live subscriber count for one topic (open sockets only), in O(1).
  * @param {string} topic
  * @returns {number}

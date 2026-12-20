@@ -62,7 +62,7 @@ import { batchEnvelopeFor, prepareReceivedBatch } from './batch-envelope.js';
 import { admitSharedTopic } from './shared-topic-admission.js';
 import { MAX_SHARED_TOPICS, sharedCohortRefs, sharedJsonCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
 import { seqBound } from './seq-bound.js';
-import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, excludedRecipient, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
+import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, hasPoisonedWireCap } from './wire-state.js';
 import { createWireWalkJsonCheck, deliverStatelessWireFanout, deliverStatefulWireBatch, encodeStatelessWirePayload } from './wire-fanout.js';
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
@@ -148,7 +148,7 @@ const PUBLISH_PREPARED = Symbol();
 const WIRE_BATCH_PREPARED = Symbol();
 import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameCompact, prepareGamePublish, assertGameLaneClusterSafe, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt } from './game-ingress.js';
 import { publishShared } from './ws-facade.js';
-import { allSockets, numSubscribers, socketHolds, subscribersOf, topicRegistryVersion } from './topic-registry.js';
+import { allSockets, countedSubscriber, numSubscribers, socketHolds, subscribersOf, topicRegistryVersion } from './topic-registry.js';
 import { WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS, wsDebug } from './config.js';
 import { bumpOut, statsEnabled } from './conn-stats.js';
 import { isWarmupRequest } from './warmup-registry.js';
@@ -161,6 +161,12 @@ function logWirePublish(topic, event, payloadBytes) {
 }
 
 const OPEN = 1;
+
+// Fan-out accepts either the raw socket or its facade.
+function excludedRecipient(ws, topic) {
+	const raw = ws?._raw;
+	return countedSubscriber(raw && wsWrappers.get(raw) === ws ? raw : ws, topic);
+}
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
 const requestTimeouts = createCoarseTimingWheel({ tickMs: 250, slots: 256, exactThresholdMs: 500 });

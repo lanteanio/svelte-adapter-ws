@@ -368,6 +368,9 @@ export function createInMemoryApp(opts) {
 			}
 			return delivered;
 		},
+		countedSubscriber(ws, topic) {
+			return connections.has(ws) && ws._topics.has(topic);
+		},
 		numSubscribers(topic) {
 			let n = 0;
 			for (const ws of connections) if (ws._topics.has(topic)) n++;
