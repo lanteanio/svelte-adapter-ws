@@ -67,6 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WebSocket admission can limit pending and open connections per address and
   set a deadline for the first data message. Both default to disabled. A
   server without a per-worker connection ceiling warns once at startup.
+- Use `wakeJitterMs` to spread browser wake reconnects over up to 500 ms.
+  The default is immediate.
 - `platform.metrics` and `platform.metricsSnapshot()` now create a
   [built-in registry](docs/metrics.md) on first use. Register custom metrics
   without configuration or attach your own registry before registering
@@ -307,6 +309,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both the main and cursor sockets. Late incompatible cursor welcomes
   preserve retry backoff. A matching cursor welcome restores the tab's
   ability to [reload after the cooldown](./docs/client.md#wire-revisions).
+- A frozen page releases its connection and asks the cursor worker to
+  pause its socket. Restoring the page keeps subscriptions, replay offsets
+  and remaining retries. The first idle check after reconnect no longer
+  counts sleep during backoff against the new socket.
+- Repeating a store unsubscribe call leaves other readers subscribed.
+  Request replies stay on the original connection. A disconnect during
+  a queue flush preserves unsent messages in order, and oversized stream
+  records no longer block the queue.
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the
   failed request releases its timer without disturbing another request.

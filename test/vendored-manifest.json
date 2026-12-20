@@ -53,10 +53,6 @@
 			{
 				"lead": "when the binding is not currently live so the caller must use its own\n\t * fallback transport - a message is never silently lost.",
 				"ours": "when the binding is offline or the codec version is outside the\n\t * integer range 0..127. Use the fallback transport in either case."
-			},
-			{
-				"lead": "Zero-based attempt counter for the current connection sequence (`0` on the\n\t * initial connect and after a successful open or wake/online reset, then `1`,\n\t * `2`, ... on subsequent retries).",
-				"ours": "Starts at `0` and resets on a successful open. Retries increment it.\n\t * Browser wake events preserve the current retry count."
 			}
 		]
 	},
@@ -8095,5 +8091,11 @@
 	},
 	{
 		"file": "test/relay-ring.test.js"
+	},
+	{
+		"file": "test/client-admission.test.js"
+	},
+	{
+		"file": "test/client-serialized.test.js"
 	}
 ]

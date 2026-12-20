@@ -5,8 +5,8 @@
 Use `on(topic)` from `svelte-adapter-ws/client` to subscribe to a topic in a Svelte component. See the [complete example](../README.md#connect-the-page). For direct access to the connection, call `connect()`.
 Its `send(data)` method returns `true` when the frame is handed to the current
 open socket, or `false` when disconnected or paused. This reports local
-admission; serialization and transport exceptions propagate. A self-initiated
-socket close reports `disconnected` before its closing handshake finishes.
+admission; serialization and transport exceptions propagate. Calling `close()`
+sets `status` to `failed` and `failure` to `null`.
 
 `connection.sendSerialized(text): boolean` sends a complete JSON message that
 you have already encoded, without parsing or serializing it again. It returns
@@ -107,3 +107,30 @@ Another reload requires both a matching welcome since the last reload
 and at least one minute since that reload. Silence and data events do
 not confirm a match. Without usable session storage the client retries
 without reloading. See [deployment guidance](../MIGRATION.md#deploy-matching-clients-and-servers-together).
+
+## Page suspension and reconnects
+
+On `freeze` or `pagehide` the client closes its WebSocket with code 1000,
+closes any active WebTransport session and pauses retries. It tells the
+cursor worker to close its dedicated socket too. A browser that has already
+frozen the worker can delay that close until the worker runs again.
+
+The first `resume`, `pageshow` or return to visibility restores the connection
+with its subscriptions, replay offsets and remaining retries. The cursor worker
+waits until the main connection is open. If the device slept while the socket
+was disconnected, the next idle check measures silence on the new connection.
+
+By default, the client reconnects immediately on restore, when the page
+becomes visible or when the network returns. Use
+`connect({ wakeJitterMs: 250 })` to spread reconnects over a random delay of
+up to 250 ms. The limit is 500 ms. Overlapping wake events share one deadline.
+Initial connections and ordinary retry backoff keep their usual timing.
+
+`sendQueued(data)` holds up to 1,000 pending messages in memory and drops
+the oldest on overflow. If a disconnect interrupts a flush, the first refused
+message stays ahead of later sends. The client skips oversized stream records
+and never replays accepted frames from this queue. A request can reply only
+on the socket where it arrived.
+
+Each store subscription releases its own reader once. Repeating an
+unsubscribe call leaves the other readers subscribed.

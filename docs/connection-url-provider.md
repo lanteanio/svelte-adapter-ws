@@ -59,7 +59,7 @@ Each invocation receives:
   Consecutive retries use `1`, `2`, and so on. Browser wake events keep the
   remaining retry budget.
 - `signal` (`AbortSignal`): aborted whenever the attempt is canceled by
-  `close()`, `simulateOffline()`, `pagehide`, browser `offline`, or the
+  `close()`, `simulateOffline()`, `pagehide`, `freeze`, browser `offline`, or the
   15-second per-attempt timeout. Forward `signal` to `fetch()`.
 - `lastCloseCode` (`number`): the most recent WebSocket close code, or `0`
   before any close since the last open.
@@ -103,8 +103,8 @@ Each invocation receives:
 
 ## Lifecycle and cancellation guarantees
 
-- Calling `close()`, `simulateOffline()`, or entering back/forward cache
-  (`pagehide`) aborts `ctx.signal` immediately and invalidates the active
+- Calling `close()` or `simulateOffline()`, freezing the page (`freeze`)
+  or entering the back/forward cache (`pagehide`) aborts `ctx.signal` immediately and invalidates the active
   attempt generation. A late resolution from a canceled or timed-out attempt
   never opens a second WebSocket or mutates `status`, `failure`, or retry
   timers.
