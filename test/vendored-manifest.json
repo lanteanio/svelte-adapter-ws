@@ -634,6 +634,10 @@
 				"lead": "if (!stillCurrent && !reservation.superseded) {",
 				"ours": "if (!stillCurrent) {",
 				"all": true
+			},
+			{
+				"lead": "const standaloneAuthority = /* @__PURE__ */ createReplayAuthority(null, true);",
+				"ours": "const standaloneAuthority = registry.standalone ??= createReplayAuthority(null, true);"
 			}
 		]
 	},
@@ -2384,7 +2388,7 @@
 			},
 			{
 				"lead": "\t\t\t// refusals stay out - dev is one process.\n\t\t\tassertStampableSeq(options != null ? options.seq : undefined);\n\t\t\t// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):\n\t\t\t// carry the window so each client rolls its own dispatch delay.\n\t\t\tconst jitterMs = (options && typeof options.jitterMs === 'number' && options.jitterMs > 0) ? options.jitterMs : null;\n\t\t\tconst envelope = '{\"topic\":' + esc(topic) + ',\"event\":' + esc(event) + ',\"data\":' + (dataJson !== undefined ? dataJson : envelopeData(data)) + (jitterMs == null ? '}' : ',\"j\":' + jitterMs + '}');\n\t\t\t// Dev-live egress enforcement, one charge point (the wire and batch\n",
-				"ours": "\t\t\t// refusals stay out - dev is one process.\n\t\t\tassertStampableSeq(seq);\n\t\t\t// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):\n\t\t\t// carry the window so each client rolls its own dispatch delay.\n\t\t\tconst body = preparedBody ?? preparedBatchBody(options) ?? messageBodyV(topic, event, data);\n\t\t\tif (deliveryAuthorization.deciding) {\n\t\t\t\tconst captured = { seq, jitterMs, onCommit };\n\t\t\t\tif (admittedByBatch(options)) markAdmitted(captured);\n\t\t\t\trememberPreparedBody(captured, body);\n\t\t\t\tdeliveryAuthorization.deferOperation(() => deliver(topic, event, data, captured, excludeWs));\n\t\t\t\treturn countEgressRecipientsV(topic, excludeWs) > 0;\n\t\t\t}\n\t\t\tconst envelope = completeSerializedEnvelope(body, null, jitterMs);\n\t\t\t// Dev-live egress enforcement, one charge point (the wire and batch\n"
+				"ours": "\t\t\t// refusals stay out - dev is one process.\n\t\t\tassertStampableSeq(seq);\n\t\t\tif (epoch !== null) replayAuthority.forward?.(topic, event, data, seq, epoch, platform);\n\t\t\t// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):\n\t\t\t// carry the window so each client rolls its own dispatch delay.\n\t\t\tconst body = preparedBody ?? preparedBatchBody(options) ?? messageBodyV(topic, event, data);\n\t\t\tif (deliveryAuthorization.deciding) {\n\t\t\t\tconst captured = { seq, jitterMs, onCommit };\n\t\t\t\tif (admittedByBatch(options)) markAdmitted(captured);\n\t\t\t\trememberPreparedBody(captured, body);\n\t\t\t\tdeliveryAuthorization.deferOperation(() => deliver(topic, event, data, captured, excludeWs));\n\t\t\t\treturn countEgressRecipientsV(topic, excludeWs) > 0;\n\t\t\t}\n\t\t\tconst envelope = completeSerializedEnvelope(body, null, jitterMs);\n\t\t\t// Dev-live egress enforcement, one charge point (the wire and batch\n"
 			},
 			{
 				"lead": "\t\t\tif (resumeBuffersV.size > 0) captureResumeFrameV(topic, envelope);\n\t\t\tlet sent = false;\n\t\t\tconst envelopeCache = deliveryAuthorization.cache();\n\t\t\tfor (const [ws, topics] of subscriptions) {\n\t\t\t\tif (excludeWs !== null && (ws === excludeWs || wsWrappers.get(ws) === excludeWs)) continue;\n\t\t\t\tif (topics.has(topic) && ws.readyState === 1) {\n\t\t\t\t\tsendAuthorizedV(wsWrappers.get(ws) || ws, envelope, false, false, null, envelopeCache);\n\t\t\t\t\tsent = true;\n\t\t\t\t}\n\t\t\t}\n\n\t\t\treturn sent;\n\n\t\t} finally {\n",
@@ -5676,6 +5680,9 @@
 	},
 	{
 		"file": "test/throttle.test.js"
+	},
+	{
+		"file": "test/topic-epoch.test.js"
 	},
 	{
 		"file": "test/topic-epoch-bump.test.js",

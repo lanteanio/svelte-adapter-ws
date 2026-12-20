@@ -395,10 +395,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes, buffer restarts and failures during delivery.
 
 - An empty topic keeps the replay epoch it sent with `rehydrate` across
-  reads, a refused publish and the first delivery. Reading an empty topic
-  before its first publish now preserves the subscription epoch, so clients
-  can recover missed messages after reconnecting. Separate plugin copies
-  now distinguish histories started during delivery. Shutting down a
+  reads, a refused publish and the first delivery. A sequence-zero cursor
+  taken before startup or between runs in the same worker survives the
+  first publish, including through a forwarding wrapper. Separate plugin
+  copies distinguish replacement histories even after a standalone
+  publisher clears its buffer or fails during delivery. Shutting down a
   server restores the previous running server's replay epoch source.
 
 - `publishGame` excludes dropped sends from its delivered count and omits the sender from recovery. Binary `sendWire` and `sendWireBatch` validate topic and event names before attaching a codec or encoding data.

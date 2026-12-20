@@ -531,7 +531,9 @@ function publish(topic, event, data, options, preparedToken = null, preparedBody
 	let onCommit;
 	if (options != null) {
 		seqOption = options.seq;
-		epochOption = resolvePublishEpoch(options.epoch);
+		const proposedEpoch = resolvePublishEpoch(options.epoch);
+		epochOption = proposedEpoch === null ? null
+			: replayAuthority.forward?.(topic, event, data, seqOption, proposedEpoch, platform) ?? proposedEpoch;
 		relayOption = options.relay;
 		compressOption = options.compress;
 		jitterOption = options.jitterMs;

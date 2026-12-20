@@ -188,7 +188,7 @@
 		"src/runtime/handler/wire-fanout.js": "e87ed1d6",
 		"test/wire-codec-payload.test.js": "1eeadb5",
 		"test/helpers/wire-codec-payload-runner.js": "67789a4a",
-		"src/runtime/utils/epoch.js": "aeeb44c9",
+		"src/runtime/utils/epoch.js": "dc92c2d4",
 		"test/publish-serialization-real.test.js": "7ceb53c7",
 		"src/runtime/wire.js": "a13ec6ee",
 		"src/runtime/handler/wire-state.js": "7ceb53c7",
@@ -260,7 +260,7 @@
 		"src/plugins/ratelimit/server.js": "d2e4d03f",
 		"src/plugins/ratelimit/server.d.ts": "fe699125d57c",
 		"test/ratelimit.test.js": "fe699125d57c",
-		"src/plugins/replay/server.js": "aeeb44c9",
+		"src/plugins/replay/server.js": "dc92c2d4",
 		"src/plugins/replay/server.d.ts": "c1b49347",
 		"test/replay.test.js": "c1b49347",
 		"src/plugins/cursor/viewport-grid.js": "fe699125d57c",
@@ -386,7 +386,7 @@
 		"src/runtime/utils/message-admission.js": "9b6eeb46",
 		"test/message-work-boundary.test.js": "b83c6892",
 		"test/resume-grant-gate-real.test.js": "70a7ef5b534c",
-		"test/replay-epoch-real.test.js": "3df55988372c",
+		"test/replay-epoch-real.test.js": "dc92c2d4",
 		"test/close-contract.test.js": "7ceb53c7",
 		"test/close-backpressure-real.test.js": "4c734f15065f",
 		"test/fixture/src/hooks.ws.close-backpressure.js": "4c734f15065f",
@@ -536,7 +536,7 @@
 		"src/runtime/env.js": "2619f434",
 		"test/replay-outcome.test.js": "c1b49347",
 		"test/replay-outcome-types.test.js": "c1b49347",
-		"test/replay-buffer-restart-epoch.test.js": "aeeb44c9",
+		"test/replay-buffer-restart-epoch.test.js": "dc92c2d4",
 		"test/replay-authorize.test.js": "6c2c9b21",
 		"src/runtime/handler/envelope-cache.js": "82cb6bc5",
 		"test/envelope-cache.test.js": "d9607d22",
@@ -637,7 +637,8 @@
 		"test/fixture/src/hooks.ws.tracing.js": "603695f5",
 		"src/runtime/tracing-bridge.js": "97f73db2",
 		"src/runtime/handler/trace-parent.js": "97f73db2",
-		"src/vite-handler-watch.js": "3dd29393"
+		"src/vite-handler-watch.js": "3dd29393",
+		"test/topic-epoch.test.js": "dc92c2d4"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -1172,6 +1173,17 @@
 					153,
 					145,
 					162
+				]
+			]
+		},
+		"src/runtime/utils/epoch.js": {
+			"rev": "aeeb44c9",
+			"ranges": [
+				[
+					1108,
+					1168,
+					1040,
+					1088
 				]
 			]
 		}

@@ -5,5 +5,5 @@ const key = /* @__PURE__ */ Symbol.for('adapter-ws.replay-registry');
 
 export function replayRegistry() {
 	const host = /** @type {any} */ (globalThis);
-	return host[key] ??= { owners: new Map(), inFlight: null, fallback: null };
+	return host[key] ??= { owners: new Map(), inFlight: null, fallback: null, standalone: null };
 }

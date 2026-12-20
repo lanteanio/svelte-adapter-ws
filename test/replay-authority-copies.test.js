@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTestServer } from '../src/testing.js';
 import { createReplay } from '../src/plugins/replay/server.js';
@@ -42,6 +43,32 @@ describe('replay across independently loaded modules', () => {
 		first.clear();
 		second.clear();
 		expect(server.platform[WS_REPLAY_AUTHORITY].deliveries.has('news')).toBe(false);
+	});
+
+	it.each(['retained', 'cleared', 'failed'])('rejects a cursor from a %s standalone delivery in another copy', async mode => {
+		const server = await start();
+		const topic = 'external-' + mode;
+		const bus = new EventEmitter();
+		const received = [];
+		bus.on(topic, row => {
+			received.push(row);
+			if (mode === 'failed' && received.length === 1) throw new Error('partial delivery');
+		});
+		const publisher = {
+			publish(name, event, data, options) { return bus.emit(name, { event, data, ...options }); }
+		};
+		const first = createReplay();
+		const old = first.read(topic, 0).epoch;
+		expect(first.publish(publisher, topic, 'row', 1).outcome).toBe(mode === 'failed' ? 'indeterminate' : 'committed');
+		if (mode === 'cleared') first.clear();
+		const next = replacement();
+		const fresh = next.read(topic, 0).epoch;
+		next.publish(publisher, topic, 'row', 2);
+		next.publish(publisher, topic, 'row', 3);
+		expect(received.map(row => [row.data, row.seq, row.epoch])).toEqual([[1, 1, old], [2, 1, fresh], [3, 2, fresh]]);
+		expect(next.read(topic, 1, old)).toMatchObject({ complete: false, events: [] });
+		expect(next.read(topic, 0, fresh)).toMatchObject({ complete: true, events: [{ data: 2 }, { data: 3 }] });
+		expect(server.platform.topicEpoch(topic)).toBe(old);
 	});
 
 	it('keeps same-numbered topics on separate runtimes independent and restores the active runtime', async () => {

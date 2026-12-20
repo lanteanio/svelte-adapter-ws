@@ -816,6 +816,7 @@ export default function uws(options = {}) {
 			// instead of delivering here and throwing there. The cluster-topology
 			// refusals stay out - dev is one process.
 			assertStampableSeq(seq);
+			if (epoch !== null) replayAuthority.forward?.(topic, event, data, seq, epoch, platform);
 			// Mirror the production `{ jitterMs }` de-herd window stamp (platform.publish):
 			// carry the window so each client rolls its own dispatch delay.
 			const body = preparedBody ?? preparedBatchBody(options) ?? messageBodyV(topic, event, data);

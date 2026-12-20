@@ -2651,7 +2651,9 @@ export async function createTestServer(input = {}) {
 				const compressOption = options != null ? options.compress : undefined;
 				const jitterOption = options != null ? options.jitterMs : undefined;
 				const onCommit = readCommitHook(options, 'publish');
-				const epochOption = resolvePublishEpoch(options?.epoch);
+				const proposedEpoch = resolvePublishEpoch(options?.epoch);
+				const epochOption = proposedEpoch === null ? null
+					: replayAuthority.forward?.(topic, event, data, seqOption, proposedEpoch, platform) ?? proposedEpoch;
 				// The seq VALUE first, so a refusal does not depend on whether a
 				// budget happens to be armed - as production. An app validating
 				// against this harness must meet the same TypeError it will meet

@@ -86,6 +86,22 @@ in that generation. If several servers run in one process, an unbound
 buffer reads the epoch of the most recently started server still running.
 After a publish, the buffer uses the platform it last published through.
 
+You can take a sequence-zero cursor before server startup or between runs
+in the same worker. Share one replay buffer between the load function and
+publisher. If several buffers read the same empty topic before startup,
+the first one to return an epoch takes precedence. Calling `since()` only
+checks an existing cursor. The worker remembers up to 4,096 distinct
+pending topics. On a fresh worker, topics read through a single buffer
+can all use its initial epoch without consuming individual override slots.
+
+A wrapper that exposes only `publish` should forward the original topic,
+event, data, sequence and epoch to the built-in platform in the same call.
+It can copy the options to add settings such as `compress: false`.
+Keep each cursor with its publisher. A standalone publisher has its own
+history, and clearing that history leaves the live worker's epoch alone.
+Replacing a numbered history invalidates its old cursors even across
+independently loaded copies of the plugin.
+
 `replay.publish(platform, topic, event, data, { seq })` can use the sequence
 number assigned by your source. The first publish selects how the topic is
 numbered for the generation, and caller-supplied sequence numbers must
