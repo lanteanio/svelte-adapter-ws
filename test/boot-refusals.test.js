@@ -25,8 +25,25 @@ function bootWith(prefix, env) {
 }
 
 describe('boot-time refusals', () => {
-	it('refuses a partial TLS config', async () => {
-		await expect(bootWith('SAW_B2_', { SSL_CERT: '/certs/fullchain.pem' })).rejects.toThrow(/Incomplete TLS config/);
+	it.each(['SSL_CERT', 'SSL_KEY'])('identifies a partial TLS config with only %s', async (key) => {
+		const boot = bootWith('SAW_B2_', { [key]: '/private/path.pem' });
+		await expect(boot).rejects.toThrow('[ADAPTER-ERR-TLS-INCOMPLETE]');
+		await expect(boot).rejects.toThrow('Incomplete TLS config: both SAW_B2_SSL_CERT and SAW_B2_SSL_KEY must be set.');
+		await expect(boot).rejects.toThrow('SAW_B2_SSL_CERT: ' + (key === 'SSL_CERT' ? 'set' : 'missing'));
+		await expect(boot).rejects.toThrow('SAW_B2_SSL_KEY: ' + (key === 'SSL_KEY' ? 'set' : 'missing'));
+		await expect(boot).rejects.not.toThrow('/private/path.pem');
+	});
+
+	it('identifies a missing host pin and names the configured variables', async () => {
+		const payload = buildRuntime({
+			native: true,
+			replace: { ENV_PREFIX: JSON.stringify('SAW_PIN_'), WS_ENABLED: 'true', WS_OPTIONS: '{}' }
+		});
+		cleanups.push(() => payload.cleanup());
+		const boot = payload.importRuntime();
+		await expect(boot).rejects.toThrow('[ADAPTER-ERR-ORIGIN-HOST-PIN]');
+		await expect(boot).rejects.toThrow('no host pin is in place: SAW_PIN_ORIGIN env unset, SAW_PIN_HOST_HEADER env unset');
+		await expect(boot).rejects.toThrow('SAW_PIN_SSL_CERT + SAW_PIN_SSL_KEY for native TLS');
 	});
 
 	it('refuses an invalid XFF_DEPTH', async () => {

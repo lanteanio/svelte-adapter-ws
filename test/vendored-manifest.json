@@ -1985,17 +1985,7 @@
 		]
 	},
 	{
-		"file": "src/runtime/utils/origin.js",
-		"adaptations": [
-			{
-				"lead": "import { ADAPTER_ERROR_IDS, adapterErrorMessage } from '../error-registry.js';\n",
-				"ours": ""
-			},
-			{
-				"lead": "\treturn adapterErrorMessage(ADAPTER_ERROR_IDS.ORIGIN_HOST_PIN,\n\t\t`${p}ORIGIN env unset,",
-				"ours": "\treturn (\n\t\t\"WebSocket upgrade is configured with allowedOrigins: 'same-origin' but \" +\n\t\t`no host pin is in place: ${p}ORIGIN env unset,"
-			}
-		]
+		"file": "src/runtime/utils/origin.js"
 	},
 	{
 		"file": "src/runtime/utils/os-pressure.js"

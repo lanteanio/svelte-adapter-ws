@@ -173,6 +173,7 @@ const _unsafeOriginErr = describeUnsafeSameOriginConfig({
 	hasHostHeader: !!host_header,
 	isTls: is_tls,
 	hasUpgradeHook: !!wsModule.upgrade,
+	envPrefix: ENV_PREFIX,
 	optOut: wsOptions.unsafeSameOriginWithoutHostPin === true
 });
 if (_unsafeOriginErr) throw new Error(_unsafeOriginErr);

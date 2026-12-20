@@ -19,7 +19,7 @@ import path from 'node:path';
 import { isMainThread, threadId, workerData } from 'node:worker_threads';
 import { env } from './env.js';
 import { monotonicNow, wallEpoch, setTimer, clearTimer } from './runtime.js';
-import { ADAPTER_ERROR_IDS, adapterConsoleLine } from './error-registry.js';
+import { ADAPTER_ERROR_IDS, adapterConsoleLine, adapterErrorMessage } from './error-registry.js';
 import { base } from 'MANIFEST';
 import {
 	ssl_cert, ssl_key, is_tls, origin, xff_depth, body_size_limit,
@@ -153,11 +153,11 @@ async function runShutdown(opts) {
 // - Configuration validation -------------------------------------------------
 
 if ((ssl_cert || ssl_key) && !is_tls) {
-	throw new Error(
-		'Incomplete TLS config: both SSL_CERT and SSL_KEY must be set.\n' +
-		`  SSL_CERT: ${ssl_cert ? 'set' : 'missing'}\n` +
-		`  SSL_KEY: ${ssl_key ? 'set' : 'missing'}`
-	);
+	throw new Error(adapterErrorMessage(ADAPTER_ERROR_IDS.TLS_INCOMPLETE,
+		`${ENV_PREFIX}SSL_CERT and ${ENV_PREFIX}SSL_KEY must be set.\n` +
+		`  ${ENV_PREFIX}SSL_CERT: ${ssl_cert ? 'set' : 'missing'}\n` +
+		`  ${ENV_PREFIX}SSL_KEY: ${ssl_key ? 'set' : 'missing'}`
+	));
 }
 
 if (isNaN(xff_depth) || xff_depth < 1) {

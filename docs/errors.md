@@ -65,6 +65,8 @@ see their error references.
 | [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode) | `cluster.config.invalid-mode` | `[svelte-adapter-ws] Invalid CLUSTER_MODE: '` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-PORT](#adapter-err-cluster-config-port) | `cluster.config.ephemeral-port` | `[svelte-adapter-ws] PORT=0 cannot be combined with CLUSTER_WORKERS (each worker would bind its own kernel-assigned port, so the workers do not share one: ` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT](#adapter-err-cluster-config-reuseport) | `cluster.config.reuseport-unsupported` | `[svelte-adapter-ws] CLUSTER_WORKERS requires Linux (SO_REUSEPORT accept distribution is not available on ` |
+| [ADAPTER-ERR-TLS-INCOMPLETE](#adapter-err-tls-incomplete) | `tls.config.incomplete` | `Incomplete TLS config: both ` |
+| [ADAPTER-ERR-ORIGIN-HOST-PIN](#adapter-err-origin-host-pin) | `origin.host-pin.missing` | `WebSocket upgrade is configured with allowedOrigins: 'same-origin' but no host pin is in place: ` |
 | [ADAPTER-ERR-PLATFORM-ARGUMENT](#adapter-err-platform-argument) | `platform.argument.invalid` | `[svelte-adapter-ws] Invalid platform argument. ` |
 | [ADAPTER-ERR-TLS-FILES](#adapter-err-tls-files) | `tls.config.invalid-files` | `[svelte-adapter-ws] Invalid TLS files: ` |
 | [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy) | `tls.config.invalid-cipher-policy` | `[svelte-adapter-ws] Invalid TLS cipher policy: ` |
@@ -181,6 +183,11 @@ Indexed events:
 - `ws.posture-observer.threw` - [ADAPTER-ERR-POSTURE-OBSERVER](#adapter-err-posture-observer)
 - `ws.upgrade.deferred-failed` - [ADAPTER-ERR-UPGRADE-DEFERRED](#adapter-err-upgrade-deferred)
 - `ws.waiting-room.renderer-failed` - [ADAPTER-ERR-WAITING-ROOM-FALLBACK](#adapter-err-waiting-room-fallback)
+
+Startup exceptions by event name
+
+- `tls.config.incomplete` - [ADAPTER-ERR-TLS-INCOMPLETE](#adapter-err-tls-incomplete)
+- `origin.host-pin.missing` - [ADAPTER-ERR-ORIGIN-HOST-PIN](#adapter-err-origin-host-pin)
 
 Indexed console lines (no diagnostic event; the searchable key is the printed prefix and
 the stable ID tag on the line):
@@ -911,6 +918,32 @@ using the shared log prefix.
 - **Operator shortlink:** `https://svti.me/adapter-platform`
 - **Runtime help:** `docs/errors.md#adapter-err-platform-argument`
 - **Runtime sources:** [src/runtime/utils/publish-options.js](../src/runtime/utils/publish-options.js)
+
+<a id="adapter-err-tls-incomplete"></a>
+## `ADAPTER-ERR-TLS-INCOMPLETE`
+
+- **Code/event:** `tls.config.incomplete`
+- **Message prefix:** `Incomplete TLS config: both `
+- **Cause:** Only one of SSL_CERT and SSL_KEY is set.
+- **Consequence:** The server exits before opening its listener.
+- **Automatic recovery:** None. Startup stops until the configuration changes.
+- **Next action:** Set both variables to the paths of a matching certificate and private key, or unset both when a proxy handles TLS.
+- **Operator shortlink:** `https://svti.me/adapter-deploy`
+- **Runtime help:** `docs/errors.md#adapter-err-tls-incomplete`
+- **Runtime sources:** [src/runtime/handler.js](../src/runtime/handler.js)
+
+<a id="adapter-err-origin-host-pin"></a>
+## `ADAPTER-ERR-ORIGIN-HOST-PIN`
+
+- **Code/event:** `origin.host-pin.missing`
+- **Message prefix:** `WebSocket upgrade is configured with allowedOrigins: 'same-origin' but no host pin is in place: `
+- **Cause:** The WebSocket endpoint uses the same-origin policy without a configured public host, native TLS, or an upgrade hook.
+- **Consequence:** The server exits before opening its listener.
+- **Automatic recovery:** None. Startup stops until the configuration changes.
+- **Next action:** Set ORIGIN to the public origin of the application, including its scheme and any non-default port. Restart the server.
+- **Operator shortlink:** `https://svti.me/adapter-trouble`
+- **Runtime help:** `docs/errors.md#adapter-err-origin-host-pin`
+- **Runtime sources:** [src/runtime/utils/origin.js](../src/runtime/utils/origin.js)
 
 <a id="adapter-err-tls-files"></a>
 ## `ADAPTER-ERR-TLS-FILES`
