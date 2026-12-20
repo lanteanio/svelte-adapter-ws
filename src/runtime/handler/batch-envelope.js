@@ -4,6 +4,17 @@ import { collapseByCoalesceKey } from '../utils/backpressure.js';
 import { esc } from '../utils/topic.js';
 import { BATCH_HOIST_CAP } from '../wire.js';
 
+// Capture the destinations and data references before any serializer runs.
+// Use these same records for admission, sequence assignment and callbacks.
+export function snapshotBatchedEvents(messages) {
+	const entries = new Array(messages.length);
+	for (let i = 0; i < entries.length; i++) {
+		const { topic, event, data } = messages[i];
+		entries[i] = { topic, event, data, env: '', seq: null, epoch: null };
+	}
+	return entries;
+}
+
 // Compute each representation at most once per operation. Authorization
 // caches belong to exact payloads, including the two forms of topic hoist.
 // Every representation is split at the 1 MiB wire budget so no batch frame
@@ -11,7 +22,20 @@ import { BATCH_HOIST_CAP } from '../wire.js';
 export function batchEnvelopeFor(events, sameTopic, createCache) {
 	const cached = [];
 	const first = events[0];
-	return (caps) => {
+	return (caps, topics = null) => {
+		// A serializer or another recipient's policy can change membership
+		// after admission. Reuse the stamped envelopes for a partial audience.
+		if (topics !== null) {
+			let matches = 0;
+			if (sameTopic) matches = topics.has(first.topic) ? events.length : 0;
+			else for (const entry of events) if (topics.has(entry.topic)) matches++;
+			if (matches === 0) return null;
+			if (matches !== events.length || !caps?.has('batch')) {
+				const frames = [];
+				for (const entry of events) if (topics.has(entry.topic)) frames.push(entry.env);
+				return { frames, caches: frames.map(() => createCache()) };
+			}
+		}
 		const hoist = sameTopic && caps?.has(BATCH_HOIST_CAP);
 		const index = hoist ? 1 : 0;
 		if (cached[index]) return cached[index];

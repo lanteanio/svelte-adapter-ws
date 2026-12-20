@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WebSocket compression keeps at most ten adapter-owned async zlib operations
   even when another `ws` client in the process chose a larger concurrency limit.
 - Publish delivery ceilings now charge the actual number of live recipients.
-- The test server now matches production delivery rules for grouped events.
+- The runtime and test server check the audience of grouped events at delivery.
 - An app without a `subscribe` hook or wire-subscribe authorization now
   says once at start that any client can subscribe to any topic. The rules
   for admission stay the same. Set `authorizeWireSubscribe: false` to

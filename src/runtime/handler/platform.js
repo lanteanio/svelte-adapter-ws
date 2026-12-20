@@ -58,7 +58,7 @@ import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, hasReti
 import { envelopePrefix } from './envelope-cache.js';
 import { createSharedTopicEntry, registerSharedCodecPrefixes, matchSharedTopicPrefix, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './relay-wire-encoding.js';
-import { batchEnvelopeFor, prepareReceivedBatch } from './batch-envelope.js';
+import { batchEnvelopeFor, prepareReceivedBatch, snapshotBatchedEvents } from './batch-envelope.js';
 import { admitSharedTopic } from './shared-topic-admission.js';
 import { MAX_SHARED_TOPICS, sharedCohortRefs, sharedJsonCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, getSharedWireId, sharedWireIdRefs } from './shared-wire-id.js';
 import { seqBound } from './seq-bound.js';
@@ -1312,37 +1312,31 @@ function batchFastPathEligible(firstTopic, batchTopics) {
 }
 
 /**
- * Deliver a batch of pre-built per-event envelopes to this worker's local
- * subscribers as ONE shared batch frame each. The caller has already decided
- * the fast path is eligible (batchFastPathEligible), so every receiving
- * connection advertised the batch capability and holds every batch topic;
- * this is the one walk the local fast path and the cross-worker receive path
- * share, so the two cannot drift in what a subscriber sees.
+ * Share a frame while all recipients still hold every topic. Serialization
+ * and delivery policies can change membership after the initial check.
+ * In that case select the stamped events for each remaining recipient.
  *
  * @param {Array<{ topic: string, env: string }>} events
  * @param {string} firstTopic
  * @param {Set<string> | null} batchTopics - the distinct topics when the batch spans more than one, else null
  * @param {boolean} compress
+ * @param {number} [version] Membership version at admission.
  * @returns {boolean} whether the walk reached a live subscriber
  */
-function deliverBatchedEnvelopes(events, firstTopic, batchTopics, compress) {
+function deliverBatchedEnvelopes(events, firstTopic, batchTopics, compress, version = topicRegistryVersion) {
 	const envelopeFor = batchEnvelopeFor(events, batchTopics === null, () => deliveryAuthorization.cache());
 	let reached = false;
 	for (const [rawWs, topics] of allSockets()) {
 		if (rawWs.readyState !== OPEN) continue;
-		let receives = false;
-		if (batchTopics === null) {
-			receives = topics.has(firstTopic);
-		} else {
-			for (const t of batchTopics) {
-				if (topics.has(t)) { receives = true; break; }
-			}
-		}
-		if (!receives) continue;
+		const changed = version !== topicRegistryVersion;
+		if (!changed && !topics.has(firstTopic)) continue;
 		const facade = wsWrappers.get(rawWs);
 		if (!facade) continue;
 		try {
-			const { frames, caches } = envelopeFor(facade.getUserData()[WS_CAPS]);
+			const caps = facade.getUserData()[WS_CAPS];
+			const delivery = envelopeFor(caps, changed || !caps?.has('batch') ? topics : null);
+			if (!delivery) continue;
+			const { frames, caches } = delivery;
 			for (let i = 0; i < frames.length; i++) {
 				deliveryAuthorization.send(facade, frames[i], false, compress, null, caches[i]);
 			}
@@ -1676,26 +1670,28 @@ export const platform = {
 		}
 		const operation = deliveryAuthorization.begin();
 		try {
-			const firstTopic = messages[0].topic;
+			const events = snapshotBatchedEvents(messages);
+			const firstTopic = events[0].topic;
 			const bodies = operation ? deferredBodies(messages) : undefined;
 			let allSameTopic = true;
-			for (let i = 1; i < messages.length; i++) {
-				if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
+			for (let i = 1; i < events.length; i++) {
+				if (events[i].topic !== firstTopic) { allSameTopic = false; break; }
 			}
 			/** @type {Set<string> | null} */
 			let batchTopics = null;
 			if (!allSameTopic) {
 				batchTopics = new Set();
-				for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
+				for (let i = 0; i < events.length; i++) batchTopics.add(events[i].topic);
 			}
+			const version = topicRegistryVersion;
 			if (!batchFastPathEligible(firstTopic, batchTopics)) {
 				// The batch is atomic on this path too: admitting per event would
 				// deliver a prefix and refuse the tail, and the budget never
 				// sheds mid-batch. Each topic carries its own
 				// recipient count here (the paths differ only in dispatch), and a
 				// tenant decides once on everything it owns in the batch.
-				if (egressGate.armed && !admitBatchEgress(messages, null)) return;
-				const prepared = prepareBatchPublications(messages, (topic, event, data) => envelopePrefix(topic, event) + envelopeData(data), operation);
+				if (egressGate.armed && !admitBatchEgress(events, null)) return;
+				const prepared = prepareBatchPublications(bodies ? messages : events, (topic, event, data) => envelopePrefix(topic, event) + envelopeData(data), operation);
 				/** @type {unknown[] | null} */
 				let commitErrors = null;
 				// Slow-path fallback: per-event publish() so small / disjoint batch
@@ -1735,26 +1731,19 @@ export const platform = {
 			// topic in the batch; a mixed-topic batch admits each distinct topic's
 			// own share and pools each tenant's, and one refusal refuses the whole
 			// batch (its atomicity contract).
-			const recipients = numSubscribers(messages[0].topic);
+			const recipients = numSubscribers(events[0].topic);
 			const gateArmed = egressGate.armed;
 			let egressTenant = null;
 			if (gateArmed) {
 				if (allSameTopic) {
 					egressTenant = resolvePublishTenant(firstTopic);
-					if (!admitPublishEgress(firstTopic, egressTenant, messages.length, messages.length * recipients)) return;
-				} else if (!admitBatchEgress(messages, recipients)) return;
+					if (!admitPublishEgress(firstTopic, egressTenant, events.length, events.length * recipients)) return;
+				} else if (!admitBatchEgress(events, recipients)) return;
 			}
-			// Fast path: build per-event envelopes (each stamped with its topic's
-			// seq) and a shared batch frame for cap-able subscribers.
-			/** @type {Array<{ topic: string, env: string, seq: number | null }>} */
-			const events = new Array(messages.length);
-			// A later serialization failure refuses the whole shared frame. Prepare
-			// every body before any entry advances its topic's sequence or seen mark.
-			for (let i = 0; i < messages.length; i++) {
-				const m = messages[i];
-				const topic = m.topic;
-				const event = m.event;
-				events[i] = { topic, event, env: bodies ? bodies[i] : envelopePrefix(topic, event) + envelopeData(m.data), seq: null };
+			// Serialize the entire frame before advancing any sequence.
+			for (let i = 0; i < events.length; i++) {
+				const entry = events[i];
+				entry.env = bodies ? bodies[i] : envelopePrefix(entry.topic, entry.event) + envelopeData(entry.data);
 			}
 			for (let i = 0; i < events.length; i++) {
 				const entry = events[i];
@@ -1788,7 +1777,7 @@ export const platform = {
 			if (parentPort) {
 				/** @type {Array<import('./relay.js').RelayBatchedEntry>} */
 				const relayed = [];
-				for (let i = 0; i < messages.length; i++) {
+				for (let i = 0; i < events.length; i++) {
 					if (msgRelays[i] !== false) {
 						relayed.push({ topic: events[i].topic, env: events[i].env, seq: events[i].seq, epoch: events[i].epoch });
 					}
@@ -1798,7 +1787,7 @@ export const platform = {
 			if (resumeBuffers.size > 0) {
 				for (let i = 0; i < events.length; i++) captureResumeFrame(events[i].topic, events[i].seq, events[i].env, compressOptIn, events[i].epoch);
 			}
-			const reached = deliverBatchedEnvelopes(events, firstTopic, batchTopics, compressOptIn);
+			const reached = deliverBatchedEnvelopes(events, firstTopic, batchTopics, compressOptIn, version);
 			// One outcome for the whole fast-path batch: the shared frame is one
 			// fan-out, and the family counts fan-outs, not the logical publishes
 			// inside them (the slow path above reports one per event through
@@ -1819,16 +1808,15 @@ export const platform = {
 						perCommit,
 						onCommit,
 						perCommit !== undefined ? { relayed: entryRelayed, seq } : undefined,
-						onCommit !== undefined ? { index: i, topic: events[i].topic, event: messages[i].event, data: messages[i].data, relayed: entryRelayed, seq } : undefined,
+						onCommit !== undefined ? { index: i, topic: events[i].topic, event: events[i].event, data: events[i].data, relayed: entryRelayed, seq } : undefined,
 						commitErrors
 					);
 				}
 			}
 			if (wsDebug) {
-				const fanoutTopic = allSameTopic ? firstTopic : messages[0].topic;
 				console.log('[svelte-adapter-ws/runtime.websocket] publishBatched events=%d single-topic=%s fanoutTopicRef=%s delivered=%s',
 					events.length, allSameTopic,
-					fanoutTopic === null ? 'mixed' : privateValueMetadata(fanoutTopic, 'topic').ref, reached);
+					firstTopic === null ? 'mixed' : privateValueMetadata(firstTopic, 'topic').ref, reached);
 			}
 			throwCommitErrors(commitErrors);
 		} finally {

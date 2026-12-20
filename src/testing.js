@@ -40,7 +40,7 @@ import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.
 import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
 import { clonePlatform } from './runtime/utils/platform-clone.js';
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './runtime/handler/relay-wire-encoding.js';
-import { batchEnvelopeFor, prepareReceivedBatch } from './runtime/handler/batch-envelope.js';
+import { batchEnvelopeFor, prepareReceivedBatch, snapshotBatchedEvents } from './runtime/handler/batch-envelope.js';
 import { admitSharedTopic } from './runtime/handler/shared-topic-admission.js';
 import { MAX_SHARED_TOPICS, sharedTopicAvailable, createSharedTopicsFullReporter, createSharedWireIdTable } from './runtime/handler/shared-wire-id.js';
 import { createWireWalkJsonCheck, deliverStatefulWireBatch, deliverStatelessWireFanout, encodeStatelessWirePayload } from './runtime/handler/wire-fanout.js';
@@ -2031,20 +2031,23 @@ export async function createTestServer(input = {}) {
 
 	function deliverBatchT(events, allSameTopic) {
 		const envelopeFor = batchEnvelopeFor(events, allSameTopic, () => deliveryAuthorization.cache());
-		const firstTopic = events[0].topic;
-		// Everyone who touches one topic has passed the all-topics check.
-		if (chaos.scenario !== null || (allSameTopic && capCountsT.has(BATCH_HOIST_CAP))) {
-			for (const ws of wsConnections) {
-				const ud = ws.getUserData();
-				if (isClosePending(ws) || !ws.isSubscribed(firstTopic)) continue;
-				const { frames, caches } = envelopeFor(ud[WS_CAPS]);
-				for (let i = 0; i < frames.length; i++) {
-					sendOutboundT(ws, frames[i], false, 'message', caches[i]);
-				}
+		// Native publication carries the routing topic through the simulator.
+		// Serialization may have changed the audience since admission.
+		if (!deliveryAuthorization.armed && chaos.scenario === null && !(allSameTopic && capCountsT.has(BATCH_HOIST_CAP))) {
+			if (!canShareBatchT(events, allSameTopic)) {
+				for (const entry of events) publishJsonFanoutT(entry.topic, entry.env);
+				return;
 			}
-		} else {
-			for (const frame of envelopeFor(null).frames) {
-				deliveryAuthorization.publish(app, wsConnections, firstTopic, frame, false, false);
+			for (const frame of envelopeFor(null).frames) app.publish(events[0].topic, frame, false, false);
+			return;
+		}
+		for (const ws of wsConnections) {
+			if (isClosePending(ws) || (ws._raw && ws._raw.readyState !== NODE_WS_OPEN)) continue;
+			const delivery = envelopeFor(ws.getUserData()[WS_CAPS], ws._topics);
+			if (!delivery) continue;
+			const { frames, caches } = delivery;
+			for (let i = 0; i < frames.length; i++) {
+				sendOutboundT(ws, frames[i], false, 'message', caches[i]);
 			}
 		}
 	}
@@ -3987,18 +3990,19 @@ export async function createTestServer(input = {}) {
 					deliveryAuthorization.deferOperation(() => builtinPublishBatched.call(platform, captured, capturedOptions));
 					return;
 				}
-				const firstTopic = messages[0].topic;
+				const events = snapshotBatchedEvents(messages);
+				const firstTopic = events[0].topic;
 				const bodies = deferredBodies(messages);
 				let allSameTopic = true;
-				for (let i = 1; i < messages.length; i++) {
-					if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
+				for (let i = 1; i < events.length; i++) {
+					if (events[i].topic !== firstTopic) { allSameTopic = false; break; }
 				}
-				if (!canShareBatchT(messages, allSameTopic)) {
+				if (!canShareBatchT(events, allSameTopic)) {
 					// Slow-path fallback: per-event publish(), but the batch is
 					// atomic here too - admitting per event would deliver a prefix
 					// and refuse the tail. Each event still charges itself.
-					if (egressAccountT.enabled && !admitBatchEgressT(messages, null)) return;
-					const prepared = prepareBatchPublications(messages, envelopeBody);
+					if (egressAccountT.enabled && !admitBatchEgressT(events, null)) return;
+					const prepared = prepareBatchPublications(bodies ? messages : events, envelopeBody);
 					/** @type {unknown[] | null} */
 					let commitErrors = null;
 					for (let i = 0; i < prepared.length; i++) {
@@ -4027,21 +4031,19 @@ export async function createTestServer(input = {}) {
 				// Egress admission for the whole fast-path batch before anything is
 				// stamped, as production: in all-see-all the dispatch topic's
 				// native count is the recipient set for every batch topic.
-				const recipients = app.numSubscribers(messages[0].topic);
+				const recipients = app.numSubscribers(events[0].topic);
 				const gateArmed = egressAccountT.enabled;
 				let egressTenant = null;
 				if (gateArmed) {
 					if (allSameTopic) {
 						egressTenant = egressTenantForT(firstTopic);
-						if (!egressAccountT.admit(firstTopic, egressTenant, messages.length, messages.length * recipients)) return;
-					} else if (!admitBatchEgressT(messages, recipients)) return;
+						if (!egressAccountT.admit(firstTopic, egressTenant, events.length, events.length * recipients)) return;
+					} else if (!admitBatchEgressT(events, recipients)) return;
 				}
-				const events = new Array(messages.length);
-				for (let i = 0; i < messages.length; i++) {
-					const m = messages[i];
-					const topic = m.topic;
-					const event = m.event;
-					events[i] = { topic, event, env: bodies ? bodies[i] : envelopeBody(topic, event, m.data), seq: null };
+				// Serialize the entire frame before advancing any sequence.
+				for (let i = 0; i < events.length; i++) {
+					const entry = events[i];
+					entry.env = bodies ? bodies[i] : envelopeBody(entry.topic, entry.event, entry.data);
 				}
 				for (let i = 0; i < events.length; i++) {
 					const entry = events[i];
@@ -4089,7 +4091,7 @@ export async function createTestServer(input = {}) {
 						perCommit,
 						onCommit,
 						perCommit !== undefined ? { relayed: entryRelayed, seq } : undefined,
-						onCommit !== undefined ? { index: i, topic: events[i].topic, event: messages[i].event, data: messages[i].data, relayed: entryRelayed, seq } : undefined,
+						onCommit !== undefined ? { index: i, topic: events[i].topic, event: events[i].event, data: events[i].data, relayed: entryRelayed, seq } : undefined,
 						commitErrors
 					);
 				}
