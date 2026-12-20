@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { WebSocket } from 'ws';
 import { expect, it, onTestFinished } from 'vitest';
@@ -77,3 +78,51 @@ it.each([1, 9])('keeps sending cursor updates across a failed tick with maxMover
 	await expect.poll(positions).toEqual([...expected, 4]);
 	expect(attempts).toBe(1);
 });
+
+// A separate process ensures an exception escaping a real timer fails the test.
+it.each([['trailing', 20], ['settle', 1]])('recovers after a failed cursor %s timer', (_timer, x) => {
+	const output = execFileSync(process.execPath, ['--input-type=module', '-e', `
+		import { once } from 'node:events';
+		import { setTimeout as delay } from 'node:timers/promises';
+		import assert from 'node:assert/strict';
+		import { WebSocket } from 'ws';
+		import { createTestServer } from './src/testing.js';
+		import { createCursor } from './src/plugins/cursor/server.js';
+
+		let peer;
+		const server = await createTestServer({
+			authorizeWireSubscribe: false,
+			handler: { open(ws) { peer = ws; ws.subscribe('__cursor:room'); } }
+		});
+		const cursor = createCursor({ throttle: 100, topicThrottle: 0, minMove: 5, binary: false, position: p => p });
+		const client = new WebSocket(server.wsUrl);
+		const moves = [];
+		client.on('message', data => {
+			const frame = JSON.parse(data.toString());
+			if (frame.event === 'update') moves.push(frame.data.data.x);
+		});
+		try {
+			await once(client, 'open');
+			await delay(110);
+			const move = data => cursor.update(peer, 'room', data, server.platform);
+			const x = Number(process.argv[1]);
+			const pending = { x, y: x };
+			let reads = 0;
+			move({ x: 0, y: 0 });
+			move(pending);
+			Object.defineProperty(pending, 'x', { get() { reads++; throw new Error('position unavailable'); } });
+			for (let i = 0; i < 200 && !reads; i++) await delay(10);
+			assert.equal(reads, 1);
+			move({ x, y: x });
+			for (let i = 0; i < 200 && moves.length < 2; i++) await delay(10);
+			assert.deepEqual(moves, [0, x]);
+			assert.equal(reads, 1);
+			console.log('delivered');
+		} finally {
+			cursor.clear();
+			client.terminate();
+			await server.close();
+		}
+	`, String(x)], { cwd: new URL('../', import.meta.url), encoding: 'utf8', timeout: 10000 });
+	expect(output.trim()).toBe('delivered');
+}, 15000);

@@ -556,13 +556,13 @@ export function createCursor(options = {}) {
 			const e = meta.topicMap.get(meta.key);
 			if (e !== entry) return;
 			e.settleTimer = null;
-			const p = finitePosition(e.data);
-			if (p && (!e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
-				e.lastBroadcast = monotonicNow();
-				try {
+			try {
+				const p = finitePosition(e.data);
+				if (p && (!e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {
+					e.lastBroadcast = monotonicNow();
 					broadcastPosition(e, meta.topic, meta.key, meta.platform, p);
-				} catch { /* A failed ephemeral frame must not terminate the process. */ }
-			}
+				}
+			} catch { /* A failed ephemeral frame must not terminate the process. */ }
 		})
 		: null;
 	const trailingQueue = createDeadlineQueue((entry, meta) => {
@@ -573,8 +573,8 @@ export function createCursor(options = {}) {
 		// Record the position actually broadcast (the latest stored
 		// data, which may be newer than this call's), never a dropped or
 		// failed one.
-		const p = minMove > 0 ? finitePosition(e.data) : null;
 		try {
+			const p = minMove > 0 ? finitePosition(e.data) : null;
 			if (p) broadcastPosition(e, meta.topic, meta.key, meta.platform, p);
 			else broadcast(meta.topic, meta.key, e.data, meta.platform);
 		} catch { /* A failed ephemeral frame must not terminate the process. */ }

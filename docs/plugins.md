@@ -154,6 +154,9 @@ If `platform.publish()` throws on a timer or when the limiter evicts a topic, th
 
 ## Cursor moves
 
+Cursor updates are best effort. If a scheduled update fails, the tracker
+drops that frame and keeps processing newer positions for the same cursor.
+
 `move(topic, { x, y })` uses compact binary ingress when the server accepts
 a `cursor.move:1` binding for the topic. A move with two finite own enumerable
 coordinates and no additional properties uses a 16-byte float64 payload,

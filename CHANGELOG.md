@@ -209,6 +209,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Cursor updates continue after a scheduled move fails.
 - Throttle and debounce now report failed deferred publishes once per update
   through the operational event sink.
 - Separate copies of the adapter issuing requests on the same socket now
