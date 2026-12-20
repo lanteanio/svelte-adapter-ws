@@ -24,6 +24,13 @@ and a fresh authentication preflight, then restores subscriptions and queued
 sends in FIFO order. Both methods are idempotent and inert during SSR without a
 URL. Permanent close, server refusal and exhausted retries remain terminal.
 
+When a browser restores a page from its back/forward cache, the client can
+reconnect with the page's subscriptions intact. Firefox can reload the page
+instead if a WebSocket was open when navigation began, even if the client
+closes it on `pagehide`. A reload starts the app again and loses in-memory
+state. Check `event.persisted` in a `pageshow` listener to detect a cache
+restore.
+
 Replay truncation, gaps and denial clear the saved sequence offset while
 retaining its server generation; an explicit rehydrate adopts the announced
 generation. Both standalone truncation and a truncated replay end follow this
