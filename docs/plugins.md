@@ -209,8 +209,12 @@ Rich payloads also use JSON. See [Cursor move binary twin](../PROTOCOL.md#68-cur
 With `cursor(topic, { canvas })`, subscribe to `handle.wireMismatch` to
 see the wire revisions when the worker cannot negotiate a connection.
 A welcome with a missing or invalid wire revision reports
-`serverRevision: null`. If no welcome arrives, the worker proceeds after a
-short grace period. Admission or unmount clears the notice.
+`serverRevision: null`. The worker admits a silent server after one second.
+Admission or unmount clears the notice. If the first frame then arrives with
+an incompatible revision, the worker closes the socket and keeps its retry
+backoff. A matching welcome, even a late one, lets the tab reload again
+[after the cooldown](./client.md#wire-revisions). An old canvas mount
+cannot clear a newer mount's notice or trigger a reload.
 
 The cursor decoder accepts only complete frames with finite coordinates.
 Streamed positions preserve signed zero. A dropped frame leaves the last

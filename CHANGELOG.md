@@ -303,6 +303,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   across matching recipients, including compressed messages. A subscription
   change during serialization or another send keeps the remaining events
   on their own topics.
+- A `welcome` with an extra `topic` still gets a wire revision check on
+  both the main and cursor sockets. Late incompatible cursor welcomes
+  preserve retry backoff. A matching cursor welcome restores the tab's
+  ability to [reload after the cooldown](./docs/client.md#wire-revisions).
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the
   failed request releases its timer without disturbing another request.

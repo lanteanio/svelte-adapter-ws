@@ -258,13 +258,7 @@
 		]
 	},
 	{
-		"file": "src/plugins/cursor/client.d.ts",
-		"adaptations": [
-			{
-				"lead": "\t * Incompatible wire on the dedicated cursor socket. A missing or\n\t * malformed welcome reports a null server revision. Clears on a\n\t * compatible welcome or unmount. Main-thread rendering uses the main\n\t * connection's failure store and leaves this readable at null.",
-				"ours": "\t * Incompatible wire on the dedicated cursor socket. A welcome with a\n\t * missing or invalid wire revision reports a null server revision.\n\t * Admission or unmount clears the notice. Main-thread rendering uses\n\t * the main connection's failure store and leaves this readable at null."
-			}
-		]
+		"file": "src/plugins/cursor/client.d.ts"
 	},
 	{
 		"file": "src/plugins/cursor/client.js"

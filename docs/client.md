@@ -92,3 +92,18 @@ is larger. Smaller downloads always fit.
 To print the measurements from the installed toolchain, set
 `CLIENT_BUNDLE_REPORT=1` and run
 `npm test -- test/client-bundles.test.js --reporter=verbose`.
+
+## Wire revisions
+
+The main and dedicated cursor sockets check the server's first frame.
+A `welcome` with a session ID and an extra `topic` still needs a matching
+`wireRevision`. A frame with both `topic` and `event` is a data event.
+A custom server may start with a data event or stay silent for one second.
+In either case the client opens the connection using the base JSON protocol.
+
+When a server reports a newer revision, the tab records the attempt in
+session storage before reloading. All connections share that record.
+Another reload requires both a matching welcome since the last reload
+and at least one minute since that reload. Silence and data events do
+not confirm a match. Without usable session storage the client retries
+without reloading. See [deployment guidance](../MIGRATION.md#deploy-matching-clients-and-servers-together).
