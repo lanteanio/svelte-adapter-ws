@@ -28,7 +28,7 @@ const WINDOWS = process.platform === 'win32';
 const HEALTH_PATH_PLAIN = typeof HEALTH_CHECK_PATH === 'string' && HEALTH_CHECK_PATH.length > 0 && !HEALTH_CHECK_PATH.includes('?') && !invalidRequestTarget(HEALTH_CHECK_PATH, '');
 const READINESS_PATH_PLAIN = typeof READINESS_CHECK_PATH === 'string' && READINESS_CHECK_PATH.length > 0 && !READINESS_CHECK_PATH.includes('?') && !invalidRequestTarget(READINESS_CHECK_PATH, '');
 
-function onProbeClosed() {
+function finishRequest() {
 	counters.inFlightCount--;
 	requestDone();
 }
@@ -182,7 +182,7 @@ function serveRequest(req, res) {
 				if (req.method === 'HEAD') res.setHeader('content-length', '2');
 				res.end('OK', 'latin1');
 			}
-			return finishProbe(req, res, onProbeClosed);
+			return finishProbe(req, res, finishRequest);
 		}
 		if (READINESS_PATH_PLAIN && rawUrl === READINESS_CHECK_PATH) {
 			if (headerCheck === 2) {
@@ -193,7 +193,7 @@ function serveRequest(req, res) {
 				if (req.method === 'HEAD') res.setHeader('content-length', String(lifecycle.length));
 				res.end(lifecycle, 'latin1');
 			}
-			return finishProbe(req, res, onProbeClosed);
+			return finishProbe(req, res, finishRequest);
 		}
 	}
 	serveApplication(req, res, headerCheck, metricsHook);
@@ -222,10 +222,13 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 	// Null unless a metrics registry is configured, which keeps the
 	// zero-config path at one property read and no clock call.
 	const startedAt = metricsHook === null ? 0 : monotonicNow();
-	// The exchange's end - a finished response, a torn-down one, or a
-	// connection gone under a response node never gave a socket - is the
-	// single accounting point, settled once. An end before the response
-	// finished is a client abort.
+	// A request normally holds the drain until its exchange closes. SSR also
+	// holds it until rendering settles, even if the client disconnects first.
+	// Admin handlers give up their hold as soon as the route accepts them.
+	let holds = 1;
+	function releaseDrain() {
+		if (holds > 0 && --holds === 0) finishRequest();
+	}
 	onExchangeClosed(req, res, () => {
 		if (!res.writableFinished) {
 			state.aborted = true;
@@ -233,8 +236,7 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 			if (!state.bodyReceived) signalController?.abort();
 		}
 		releaseInflight(res);
-		counters.inFlightCount--;
-		requestDone();
+		releaseDrain();
 		if (metricsHook !== null) {
 			metricsHook(req.method || '', res.statusCode, state.aborted, (monotonicNow() - startedAt) / 1000);
 		}
@@ -323,7 +325,10 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 		// nested under the admin prefix reaches the admin handler; uWS routes the
 		// same way, because a method-scoped route does not claim the other
 		// methods either.
-		if (realtimeRoutes.tryAdminRoute !== null && realtimeRoutes.tryAdminRoute(req, res, pathname, state)) return;
+		if (realtimeRoutes.tryAdminRoute !== null && realtimeRoutes.tryAdminRoute(req, res, pathname, state)) {
+			releaseDrain();
+			return;
+		}
 	}
 
 	if (canonicalRedirectEnabled && tryCanonicalHostRedirect(res, req, pathname, query, method)) return;
@@ -564,7 +569,11 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 	// handleSSR contains its own error handling; this catch covers only a
 	// throw from that handling itself, which must never become an unhandled
 	// rejection that kills the process.
+	holds++;
 	handleSSR(req, res, headers, effective, state, direct).catch(() => {
 		try { send500(res); } catch { /* exchange already gone */ }
-	}).finally(() => closeRequestSignal(signalController));
+	}).finally(() => {
+		closeRequestSignal(signalController);
+		releaseDrain();
+	});
 }

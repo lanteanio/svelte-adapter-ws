@@ -120,8 +120,10 @@ step for event streams. The separate sharing limit stays at 512 KiB. HEAD, 204 a
 the bodyless rules in RFC 9110 section 8.6. The server also answers
 health and readiness probes over GET and HEAD, gates SSR warmup on readiness,
 resolves the client IP through `ADDRESS_HEADER`/`TRUSTED_PROXIES` and drains
-in-flight requests on shutdown. Each SSR
-and admin request's `request.signal` aborts when its client disconnects
+in-flight requests on shutdown. The drain waits for SSR handlers even after a
+client disconnects, up to the configured shutdown deadline. Admin requests
+do not prolong the drain. The server closes their connections once other
+work has finished. Each SSR and admin request's `request.signal` aborts when its client disconnects
 before the request body has arrived in full - always, for a request
 without one - as under SvelteKit's Node adapter, and, with a reason
 naming the shutdown, when the shutdown budget runs out and the request is

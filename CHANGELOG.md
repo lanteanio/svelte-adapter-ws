@@ -330,6 +330,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   identity ETags for resumable downloads and weak tags for compressed bytes.
 - SSR can send up to 1 MiB of ready chunks with a measured length on all
   request paths, including POST and authenticated requests.
+- Shutdown waits for SSR handlers after a disconnect, within the shutdown
+  budget. An unfinished admin request no longer delays shutdown.
 
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the

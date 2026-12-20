@@ -75,7 +75,7 @@ export function beginDrain() {
 const drainResolvers = [];
 
 /**
- * Resolve once no HTTP exchange is in flight. Immediate when none is; the
+ * Resolve once the last non-admin exchange and SSR handler finish. Immediate when none is; the
  * caller races it against the shutdown budget, so a request that never
  * finishes cannot hold the close path.
  * @returns {Promise<void>}
@@ -103,7 +103,7 @@ export function whenAborted(signal) {
 }
 
 /**
- * Called by the request handler on every completed exchange. Resolves every
+ * Called when a request releases its last drain hold. Resolves every
  * pending in-flight drain once the last accepted request finishes.
  */
 export function requestDone() {
