@@ -55,7 +55,8 @@ import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discar
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { createSlidingWindowLimiter } from '../utils/rate-limiter.js';
 import { addressScope } from '../utils/address.js';
-import { activeTraceContext, extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { activeTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { incomingTraceContext } from './trace-parent.js';
 import { resolveRequestId } from '../utils/request-id.js';
 import {
 	containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork, messageOverloadedFrame
@@ -1106,19 +1107,25 @@ wss.on('headers', (headers, req) => {
  *
  * @param {Record<string, string> | null | undefined} headers the collected
  *   header set; `null` opens the span with no parent, and `undefined` reads
- *   the trace context off `req` for a refusal written before any collection
+ *   the trace context off the request before header collection
  * @param {string} reason
- * @param {import('node:http').IncomingMessage} [req]
+ * @param {import('node:http').IncomingMessage | boolean} [peer] the request or the resolved peer trust decision
  */
-function noteUpgradeRejection(headers, reason, req) {
+function noteUpgradeRejection(headers, reason, peer) {
 	mUpgradeRejected?.inc({ reason });
 	if (!tracingEnabled) return;
+	let parent = null;
+	if (typeof peer === 'boolean') {
+		parent = incomingTraceContext(headers, peer);
+	} else if (peer) {
+		parent = incomingTraceContext({
+			traceparent: headerValue(peer, 'traceparent'),
+			tracestate: headerValue(peer, 'tracestate')
+		}, peer.socket);
+	}
 	traceOperation('adapter.websocket.admission', {
 		kind: 'server',
-		parent: headers === null ? null : extractTraceContext(headers ?? {
-			traceparent: req ? headerValue(req, 'traceparent') : '',
-			tracestate: req ? headerValue(req, 'tracestate') : ''
-		}),
+		parent,
 		attributes: {
 			'network.protocol.name': 'websocket',
 			'admission.outcome': 'rejected',
@@ -1399,7 +1406,7 @@ export async function handleUpgrade(req, socket, head) {
 	/** @param {Record<string, string>} collected the handshake's header set */
 	function rejectDeferredOverflow(collected) {
 		if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
-		noteUpgradeRejection(collected, 'deferred_overflow');
+		noteUpgradeRejection(collected, 'deferred_overflow', directPeerTrusted);
 		mUpgradeDeferredRejected?.inc();
 		releaseInFlight();
 		serveUpgradeRefusal();
@@ -1446,10 +1453,10 @@ export async function handleUpgrade(req, socket, head) {
 		releaseInFlight();
 		return;
 	}
-	const wsTraceParent = extractTraceContext(headers);
 
 	const direct = req.socket?.remoteAddress || '';
 	const effective = resolveTransportAddress(req.socket, direct);
+	const directPeerTrusted = isTrustedProxyPeer(direct, effective);
 	const clientIp = resolveClientIp(effective, headers, direct);
 
 	if (upgradeRateLimiter.exceeded(clientIp, now())) {
@@ -1457,7 +1464,7 @@ export async function handleUpgrade(req, socket, head) {
 		// over-capacity one, so an attack-driven 429 storm can never escalate
 		// the protection posture toward siege.
 		if (counters.activePosture !== null) counters.activePosture.recordRateLimitReject();
-		noteUpgradeRejection(headers, 'ip_rate_limit');
+		noteUpgradeRejection(headers, 'ip_rate_limit', directPeerTrusted);
 		refuseUpgrade(socket, 429, 'Too Many Requests');
 		// Proxy-collapse advisory: this rejection was keyed on a
 		// loopback/private address while no ADDRESS_HEADER is configured,
@@ -1491,7 +1498,7 @@ export async function handleUpgrade(req, socket, head) {
 	}
 
 	if (!isOriginAllowed(headers['origin'], headers, {
-		directPeerTrusted: isTrustedProxyPeer(direct, effective),
+		directPeerTrusted,
 		allowedOrigins: ALLOWED_ORIGINS,
 		pinnedOrigin,
 		// The proxy headers the deployment trusts: without them the check
@@ -1504,7 +1511,7 @@ export async function handleUpgrade(req, socket, head) {
 		isTls: is_tls,
 		hasUpgradeHook: !!wsModule.upgrade
 	})) {
-		noteUpgradeRejection(headers, 'bad_origin');
+		noteUpgradeRejection(headers, 'bad_origin', directPeerTrusted);
 		refuseUpgrade(socket, 403, 'Origin not allowed');
 		releaseInFlight();
 		return;
@@ -1514,6 +1521,7 @@ export async function handleUpgrade(req, socket, head) {
 
 	// The connection inherits the upgrade request's trace context; a span
 	// started around the upgrade hook below refines it to the hook's own.
+	const wsTraceParent = tracingEnabled ? incomingTraceContext(headers, directPeerTrusted) : null;
 	let connectionTraceContext = wsTraceParent;
 
 	/** @type {Record<string | symbol, any>} */
@@ -1582,7 +1590,7 @@ export async function handleUpgrade(req, socket, head) {
 			}
 			if (timer) clearTimeout(timer); // determinism-allow: pairs with the admission deadline above
 			if (outcome === TIMEOUT) {
-				noteUpgradeRejection(headers, 'auth_timeout');
+				noteUpgradeRejection(headers, 'auth_timeout', directPeerTrusted);
 				refuseUpgrade(socket, 504, 'Upgrade timed out');
 				releaseInFlight();
 				return;
@@ -1602,7 +1610,7 @@ export async function handleUpgrade(req, socket, head) {
 					releaseInFlight();
 					return;
 				}
-				noteUpgradeRejection(headers, 'auth_rejected');
+				noteUpgradeRejection(headers, 'auth_rejected', directPeerTrusted);
 				observeUpgradeOutcome(socket, 'rejected');
 				writeUpgradeRefusal(socket, outcome.answer);
 				releaseInFlight();
@@ -1610,7 +1618,7 @@ export async function handleUpgrade(req, socket, head) {
 			}
 			const result = outcome.value;
 			if (result === false) {
-				noteUpgradeRejection(headers, 'auth_rejected');
+				noteUpgradeRejection(headers, 'auth_rejected', directPeerTrusted);
 				refuseUpgrade(socket, 401, 'Unauthorized');
 				releaseInFlight();
 				return;
@@ -1640,7 +1648,7 @@ export async function handleUpgrade(req, socket, head) {
 					message: 'The WebSocket upgrade hook failed.',
 					attributes: { requestId: wsRequestId, error: diagnosticError(err) }
 				});
-				noteUpgradeRejection(headers, 'hook_error');
+				noteUpgradeRejection(headers, 'hook_error', directPeerTrusted);
 				refuseUpgrade(socket, 500, 'Internal Server Error', 'X-Request-ID: ' + wsRequestId);
 			}
 			releaseInFlight();
@@ -1742,7 +1750,17 @@ export async function handleUpgrade(req, socket, head) {
 	// Bounded deferral: the per-tick budget paces how many handshakes complete
 	// in one turn, and the queue behind it is finite. A full queue sheds rather
 	// than growing without bound.
-	if (admission.admit(acceptUpgrade) === null) rejectDeferredOverflow(headers);
+	const accept = tracingEnabled && !wsModule.upgrade
+		? () => traceOperation('adapter.websocket.upgrade', {
+			kind: 'server',
+			parent: wsTraceParent,
+			attributes: { 'network.protocol.name': 'websocket' }
+		}, () => {
+			connectionTraceContext = activeTraceContext() ?? wsTraceParent;
+			acceptUpgrade();
+		})
+		: acceptUpgrade;
+	if (admission.admit(accept) === null) rejectDeferredOverflow(headers);
 }
 
 /**
@@ -3120,7 +3138,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 		});
 	const result = tracingEnabled ? traceOperation('adapter.http.websocket-authenticate', {
 		kind: 'server',
-		parent: extractTraceContext(headers),
+		parent: incomingTraceContext(headers, directPeerTrusted),
 		attributes: {
 			'http.request.method': 'POST',
 			'network.protocol.name': 'http'

@@ -25,11 +25,20 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 	? '\\\\.\\pipe\\svelte-adapter-ws-fixture-posture'
 	: join(tmpdir(), 'svelte-adapter-ws-fixture-posture.sock');
 
+const traced = {
+	handler: './src/hooks.ws.tracing.js',
+	tracing: './src/tracing.hookcrash.js',
+	websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+};
+
 export const FIXTURE_VARIANTS = {
 	latearm: { out: 'build-late-arm', handler: './src/hooks.ws.late-arm.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
 	resumewire: { out: 'build-resume-wire', handler: './src/hooks.ws.resume-wire.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
 	controlboundary: { out: 'build-control-boundary', handler: './src/hooks.ws.control-boundary.js', websocket: { allowedOrigins: '*' } },
 	relaycodecfailure: { out: 'build-relay-codec-failure', handler: './src/hooks.ws.relay-codec-failure.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
+	traceplain: { ...traced, tracing: undefined, out: 'build-trace-plain' },
+	traceproxy: { ...traced, out: 'build-trace-proxy', trustTraceparent: 'proxy' },
+	tracenever: { ...traced, out: 'build-trace-never', trustTraceparent: 'never' },
 	publishjitter: { out: 'build-publish-jitter', handler: './src/hooks.ws.publish-jitter.js', websocket: { allowedOrigins: '*' } },
 	batchcommit: {
 		out: 'build-batch-commit',

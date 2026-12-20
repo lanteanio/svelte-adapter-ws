@@ -11,6 +11,7 @@
 /* global WARMUP_PATHS */
 /* global WS_ENABLED */
 import './_init.js';
+export { trace } from './tracing.js';
 import { applyShouldUpgradeCallback, answerExpectations, refuseUnparsedForbiddenMethods, resumeAfterDeclinedUpgrade, takesWebSocketRoute } from './handler/http-helpers.js';
 import http from 'node:http';
 import { installHttpReads } from './handler/proxy-protocol.js';

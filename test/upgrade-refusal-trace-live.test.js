@@ -45,6 +45,7 @@ export default {
 const WS_HANDLER = `
 export function message() {}
 export async function upgrade({ headers }) {
+	if (headers['x-refuse']) return false;
 	if (headers['x-park']) await new Promise(() => {});
 	return {};
 }
@@ -99,10 +100,12 @@ async function spansDuring(fn) {
 	return refusals().slice(before);
 }
 
-/** @param {Record<string, unknown>} wsOptions */
-async function boot(wsOptions) {
+/** @param {Record<string, unknown>} wsOptions @param {'always' | 'proxy' | 'never'} [policy] */
+async function boot(wsOptions, policy) {
 	const payload = buildRuntime({
+		trustTraceparent: policy,
 		replace: {
+			...(policy && { ENV_PREFIX: JSON.stringify('TRACE_TEST_') }),
 			WS_ENABLED: JSON.stringify(true),
 			WS_OPTIONS: JSON.stringify({ ...WS_OPTS, ...wsOptions })
 		},
@@ -176,4 +179,36 @@ describe('a handshake refused before its headers are collected keeps its trace c
 		});
 		expectParentedRefusal(spans, 'connection_capacity');
 	});
+});
+
+it.each([
+	['never', '127.0.0.1', null],
+	['proxy', undefined, null],
+	['proxy', '192.0.2.1', null],
+	['proxy', '127.0.0.1', { traceparent: TRACEPARENT }]
+])('uses %s trust with proxy list %s for early and late refusals', async (policy, proxies, expected) => {
+	const previous = process.env.TRACE_TEST_TRUSTED_PROXIES;
+	if (proxies) process.env.TRACE_TEST_TRUSTED_PROXIES = proxies;
+	else delete process.env.TRACE_TEST_TRUSTED_PROXIES;
+	let built;
+	try {
+		built = await boot({}, policy);
+		for (const [header, code, reason] of [
+			['Transfer-Encoding: gzip, chunked', '400', 'ambiguous_framing'],
+			['x-refuse: 1', '401', 'auth_rejected']
+		]) {
+			const spans = await spansDuring(async () => {
+				const { status } = await handshake(built.rt.port, ['traceparent: ' + TRACEPARENT, header]);
+				expect(status).toContain(code);
+			});
+			expect(spans).toHaveLength(1);
+			expect(spans[0].attributes['admission.reason']).toBe(reason);
+			expect(spans[0].parent).toEqual(expected);
+		}
+	} finally {
+		if (previous === undefined) delete process.env.TRACE_TEST_TRUSTED_PROXIES;
+		else process.env.TRACE_TEST_TRUSTED_PROXIES = previous;
+		await built?.rt.close();
+		built?.payload.cleanup();
+	}
 });

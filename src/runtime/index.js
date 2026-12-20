@@ -19,7 +19,7 @@ import { ADAPTER_ERROR_IDS, adapterConsoleLine } from './error-registry.js';
 import { monotonicNow, wallEpoch, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, randomUuid, randomBytes as runtimeRandomBytes } from './runtime.js';
 import { createStateHashDetector } from './state-hash-detector.js';
 import { buildDivergenceDiagnostic, DIVERGENCE_DIAGNOSTIC_LIMIT, DIVERGENCE_TOPIC_LIMIT } from './divergence-diagnostics.js';
-import { createRelayRingBuffer, RingWriter, RingReader, decodeRelayFrame } from './relay-ring.js';
+import { createRelayRingBuffer, RingWriter, RingReader, decodeRelayFrame, MAX_RELAY_TRACE_BYTES } from './relay-ring.js';
 import { createRelaySpillQuarantine, attributeRelayIncident, relayEligible, relayRingEligible } from './relay-spill-policy.js';
 import { createRestartSupervisor } from './restart-supervisor.js';
 import { createMetricsCollections } from './metrics-collector.js';
@@ -760,7 +760,7 @@ if (is_primary) {
 				// envelope it was measured from. This bounds unbounded growth
 				// rather than fitting tightly - a frame this far past it means
 				// a peer not applying the ceiling, or a corrupt stream.
-				maxFrameBytes: relay_frame_max_bytes > 0 ? relay_frame_max_bytes * 4 : Infinity,
+				maxFrameBytes: relay_frame_max_bytes > 0 ? relay_frame_max_bytes * 4 + MAX_RELAY_TRACE_BYTES : Infinity,
 				onOversized: (event) => {
 					emitOperationalEvent({
 						source: 'svelte-adapter-ws',
@@ -866,10 +866,11 @@ if (is_primary) {
 				// in their relayPublish handler. The stamped seq and the
 				// sender's origin/ordinal/birth ride along as frame metadata
 				// for the receive side.
-				for (const { topic, envelope, compress, seq, epoch, capability, event, data, origin, ord, birth, generation, coalesced, key, json } of msg.messages) {
+				for (const { topic, envelope, compress, seq, epoch, capability, event, data, origin, ord, birth, generation, coalesced, key, json, traceContext } of msg.messages) {
 					const relay = coalesced === true
 						? { type: 'publish-coalesced', topic, event, key, json }
 						: { type: 'publish', topic, envelope, compress, seq, epoch, capability, event, data, origin, ord, birth, generation };
+					if (traceContext) relay.traceContext = traceContext;
 					for (const [w, m] of workers) {
 						if (w !== worker && relayEligible(m)) {
 							try { w.postMessage(relay); } catch { /* Keep forwarding to the other workers. */ }
@@ -1772,12 +1773,6 @@ if (is_primary) {
 		function dispatchControl(msg) {
 			if (msg.type === 'shutdown') {
 				dispatchShutdown('shutdown', handler);
-			} else if (msg.type === 'publish') {
-				handler.relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth, msg.generation, msg.epoch);
-			} else if (msg.type === 'publish-batched') {
-				handler.relayPublishBatched(msg.events, msg.compress);
-			} else if (msg.type === 'publish-coalesced') {
-				handler.relayPublishCoalesced(msg.topic, msg.event, msg.key, msg.json);
 			} else if (msg.type === 'tls-reload') {
 				// Primary detected a renewed cert on disk and broadcast a
 				// reload. Swap this worker's secure context in place
@@ -1785,6 +1780,28 @@ if (is_primary) {
 				// No-op unless TLS + SSL_WATCH, so an opted-out worker
 				// ignores it.
 				handler.reloadTls();
+			} else {
+				receiveRelay(msg);
+			}
+		}
+
+		const { trace } = handler;
+		function receiveRelay(msg) {
+			// A detached publish also clears the context inherited by the reader.
+			if (trace.enabled || msg.traceContext || trace.current()) {
+				trace.withContext(msg.traceContext, () => deliverRelay(msg));
+			} else {
+				deliverRelay(msg);
+			}
+		}
+
+		function deliverRelay(msg) {
+			if (msg.type === 'publish') {
+				handler.relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth, msg.generation, msg.epoch);
+			} else if (msg.type === 'publish-batched') {
+				handler.relayPublishBatched(msg.events, msg.compress);
+			} else if (msg.type === 'publish-coalesced') {
+				handler.relayPublishCoalesced(msg.topic, msg.event, msg.key, msg.json);
 			}
 		}
 		parentPort.on('message', (msg) => {
@@ -1922,14 +1939,7 @@ if (is_primary) {
 			}));
 			relayReader = new RingReader(workerData.relayRing.down, (frame) => {
 				const msg = decodeRelayFrame(frame);
-				if (msg === null) return;
-				if (msg.type === 'publish') {
-					handler.relayPublish(msg.topic, msg.envelope, msg.compress, msg.seq, msg.capability, msg.event, msg.data, msg.origin, msg.ord, msg.birth, msg.generation, msg.epoch);
-				} else if (msg.type === 'publish-batched') {
-					handler.relayPublishBatched(msg.events, msg.compress);
-				} else if (msg.type === 'publish-coalesced') {
-					handler.relayPublishCoalesced(msg.topic, msg.event, msg.key, msg.json);
-				}
+				if (msg !== null) receiveRelay(msg);
 			});
 			relayReader.start();
 		}

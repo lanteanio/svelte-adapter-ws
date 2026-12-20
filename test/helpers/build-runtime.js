@@ -238,6 +238,7 @@ export class Server {
  *   replace?: Partial<Record<string, string>>,
  *   serverSource?: string,
  *   manifestSource?: string,
+ *   trustTraceparent?: 'always' | 'proxy' | 'never',
  *   metricsRegistrySource?: string,
  *   waitingRoomRendererSource?: string,
  *   files?: Record<string, string | Buffer>,
@@ -257,7 +258,6 @@ export function buildRuntime(options = {}) {
 		KIT_NODE: './server/kit-node.js',
 		WS_HANDLER: './server/ws-handler.js',
 		METRICS_REGISTRY: './server/metrics-registry.js',
-		TRACING_PROVIDER: './tracing-provider.js',
 		WAITING_ROOM_RENDERER: './server/waiting-room-renderer.js',
 		ENV_PREFIX: JSON.stringify(''),
 		PRECOMPRESS: JSON.stringify(true),
@@ -290,6 +290,10 @@ export function buildRuntime(options = {}) {
 	);
 	writeFileSync(path.join(dir, 'trace-context.js'), readFileSync(path.join(repoRoot, 'src', 'trace-context.js'), 'utf8'));
 	writeFileSync(path.join(dir, 'tracing-provider.js'), 'export default null;\n');
+	writeFileSync(path.join(dir, 'tracing-bridge.js'),
+		"export { default as tracingProvider } from './tracing-provider.js';\n" +
+		`export const trustTraceparent = ${JSON.stringify(options.trustTraceparent ?? 'always')};\n`
+	);
 
 	mkdirSync(path.join(dir, 'server'), { recursive: true });
 	writeFileSync(path.join(dir, 'server', 'index.js'), options.serverSource ?? FIXTURE_SERVER);

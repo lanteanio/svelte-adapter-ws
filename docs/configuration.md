@@ -8,7 +8,7 @@ Pass these options to `adapter({ ... })`. See [the types](../src/index.d.ts) for
 
 | Adapter setting | Options |
 | --- | --- |
-| Build and startup | `out`, `precompress`, `envPrefix`, `warmup`, `tracing` |
+| Build and startup | `out`, `precompress`, `envPrefix`, `warmup`, `tracing`, `trustTraceparent` |
 | HTTP | `healthCheckPath`, `readinessCheckPath`, [`bodyLimits`](#request-body-limits) |
 | Static files | `staticHeaders`, `staticCacheControl`, `staticDotfiles`, `staticLastModified` |
 | WebSockets | `websocket` accepts the options below. |
@@ -354,14 +354,31 @@ building those modules requires esbuild in the app.
 
 ## Tracing
 
-Tracing is opt-in and vendor-neutral: point `tracing` at a server module whose
-default (or named `tracing`/`provider`) export implements
-`startSpan(name, options)` - an OpenTelemetry adapter fits in a dozen lines.
-With a provider configured, the runtime opens spans for SSR, static and
-prerendered serving, WebSocket upgrades and per-message hooks, propagates W3C
-`traceparent`/`tracestate` from the request into the connection, and exposes
-the active context as `platform.trace` / `platform.traceContext`. Without the
-option the tracing paths cost one boolean test.
+Set `tracing` to a server module whose default export or named `tracing` or
+`provider` export implements `startSpan(name, options)`. The built server opens
+spans for HTTP requests, WebSocket upgrades and messages. Read the active
+context with `platform.trace.current()` or `platform.traceContext`.
+
+The top-level `trustTraceparent` option controls automatic use of W3C
+`traceparent` and `tracestate` headers on HTTP requests and WebSocket upgrades.
+
+- `'always'` (default) accepts valid context from any client. This keeps browser
+  traces connected. Any client can choose the trace ID and set the sampled flag,
+  which can force a parent-based sampler to record the request.
+- `'proxy'` accepts context only when `TRUSTED_PROXIES` is configured and the
+  connection passes the same peer checks as forwarded headers. On a public
+  endpoint, list only your proxy addresses and configure the proxy to strip or
+  replace untrusted trace headers. A proxy that simply forwards client headers
+  still lets the client choose the trace ID and sampling flag.
+- `'never'` starts independent traces. Applications can still read the headers
+  and use `platform.trace.extract()` explicitly.
+
+Each WebSocket message starts a new root span. Its provider options contain
+`parent: null` and, when available, the upgrade context in `links` as a
+one-element array. Map that context to a span link in your tracer. Child
+operations inherit the message span. Cluster relays carry each publish's
+context to the receiving worker, even when several publishes share a flush.
+An explicit context travels without a provider too.
 
 Use `platform.trace.withContext(null, fn)` for carrier-less background work.
 It clears inherited context, including the connection fallback, for the callback

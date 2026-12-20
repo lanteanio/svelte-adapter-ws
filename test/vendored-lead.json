@@ -173,12 +173,12 @@
 		"scripts/generate-platform-contract.js": "ccc25307",
 		"test/platform-contract.test.js": "71debb5",
 		"test/fixture/src/hooks.ws.platform-contract.js": "734db15d",
-		"src/runtime/tracing.js": "74990b8d",
+		"src/runtime/tracing.js": "97f73db2",
 		"src/observability.d.ts": "ae287f9f",
 		"test/vite-grant-conjunct.test.js": "fac2a0ac",
-		"test/tracing.test.js": "74990b8d",
+		"test/tracing.test.js": "97f73db2",
 		"test/tracing-platform.test.js": "1a74816",
-		"test/tracing-build-real.test.js": "1a74816",
+		"test/tracing-build-real.test.js": "97f73db2",
 		"src/runtime/runtime.js": "c932568e",
 		"src/runtime/sim-core.js": "3319615c0700",
 		"src/sim.d.ts": "ba608442ed4a",
@@ -592,7 +592,7 @@
 		"test/subscriptions-entry-real.test.js": "619f0de1",
 		"test/open-message-attestation-real.test.js": "043162da",
 		"test/fixture/src/hooks.ws.open-message-attestation.js": "c1b49347",
-		"test/fixture/src/tracing.hookcrash.js": "74990b8d",
+		"test/fixture/src/tracing.hookcrash.js": "97f73db2",
 		"test/pressure-inflight.test.js": "c1b49347",
 		"test/queue.test.js": "74990b8d",
 		"test/pressure-sampled-at.test.js": "c1b49347",
@@ -632,7 +632,10 @@
 		"test/open-subscribe-notice-real.test.js": "c932568e",
 		"src/runtime/utils/metrics-merge.js": "d0aa6507",
 		"test/builtin-metrics-registry.test.js": "d0aa6507",
-		"test/lease-flow.test.js": "85684ac7"
+		"test/lease-flow.test.js": "85684ac7",
+		"test/fixture/src/hooks.ws.tracing.js": "97f73db2",
+		"src/runtime/tracing-bridge.js": "97f73db2",
+		"src/runtime/handler/trace-parent.js": "97f73db2"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -979,13 +982,19 @@
 			]
 		},
 		"test/fixture/variants.js": {
-			"rev": "24b47d5e",
+			"rev": "97f73db2",
 			"ranges": [
+				[
+					28,
+					29,
+					30,
+					40
+				],
 				[
 					457,
 					457,
-					869,
-					870
+					890,
+					891
 				]
 			]
 		},
@@ -1111,6 +1120,39 @@
 					24,
 					65,
 					99
+				]
+			]
+		},
+		"test/fixture/svelte.config.js": {
+			"rev": "97f73db2",
+			"ranges": [
+				[
+					36,
+					36,
+					37,
+					38
+				]
+			]
+		},
+		"src/runtime/utils/hook-boundary.js": {
+			"rev": "97f73db2",
+			"ranges": [
+				[
+					55,
+					56,
+					93,
+					95
+				]
+			]
+		},
+		"src/observability.d.ts": {
+			"rev": "97f73db2",
+			"ranges": [
+				[
+					139,
+					153,
+					145,
+					162
 				]
 			]
 		}

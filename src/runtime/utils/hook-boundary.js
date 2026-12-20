@@ -52,7 +52,8 @@ export async function runMessageHook(hook, ws, context) {
 	if (!tracingEnabled) return invokeMessageHook(hook, ws, context, null);
 	await traceOperation('adapter.websocket.message', {
 		kind: 'server',
-		parent: context?.platform?.traceContext,
+		parent: null,
+		link: context?.platform?.connectionTraceContext,
 		attributes: { 'network.protocol.name': 'websocket' }
 	}, async (span) => {
 		await invokeMessageHook(hook, ws, context, span);

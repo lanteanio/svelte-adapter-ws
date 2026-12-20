@@ -55,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `trustTraceparent` controls which incoming trace headers the built server
+  accepts. The default `'always'` keeps browser traces connected. See
+  [tracing](./docs/configuration.md#tracing) for `'proxy'` and `'never'`.
 - `platform.metrics` and `platform.metricsSnapshot()` now create a
   [built-in registry](docs/metrics.md) on first use. Register custom metrics
   without configuration or attach your own registry before registering
@@ -99,6 +102,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   download, including shared chunks. Smooth includes its cell decoder.
 - The Smooth decoder checks the minimum size of an update batch with integer
   arithmetic, even when the frame has an odd number of bytes left.
+- Each WebSocket message starts a root span linked to its upgrade.
+  Cluster workers preserve the context of each publish across both relay
+  transports, including explicitly detached publishes.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files
   over 4 MiB and overflow assets stream from the indexed build directory.
 - SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB

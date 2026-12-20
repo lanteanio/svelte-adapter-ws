@@ -12,7 +12,8 @@ import { serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets
 import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, finishProbe, releaseInflight, releaseRefusal, send400, send405, send500, sendRequestLine400, servePipelined, takesWebSocketRoute } from './http-helpers.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from '../utils/request-headers.js';
 import { handleSSR } from './ssr.js';
-import { extractTraceContext, traceOperation, tracingEnabled } from '../tracing.js';
+import { traceOperation, tracingEnabled } from '../tracing.js';
+import { incomingTraceContext } from './trace-parent.js';
 import { lifecycleState, requestDone, openRequestSignal, closeRequestSignal } from './lifecycle.js';
 import { monotonicNow } from '../runtime.js';
 import { ADMIN_PATH, resolveTransportAddress } from './config.js';
@@ -357,10 +358,7 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 		if (tracingEnabled) {
 			traceOperation('adapter.http.static', {
 				kind: 'server',
-				parent: extractTraceContext({
-					traceparent: /** @type {string} */ (h['traceparent']),
-					tracestate: /** @type {string} */ (h['tracestate'])
-				}),
+				parent: incomingTraceContext(h, req.socket),
 				attributes: { 'http.request.method': method, 'http.route.type': 'static' }
 			}, serve);
 		} else {
@@ -502,10 +500,7 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 		const served = tracingEnabled
 			? traceOperation('adapter.http.prerendered', {
 				kind: 'server',
-				parent: extractTraceContext({
-					traceparent: /** @type {string} */ (h['traceparent']),
-					tracestate: /** @type {string} */ (h['tracestate'])
-				}),
+				parent: incomingTraceContext(h, req.socket),
 				attributes: { 'http.request.method': method, 'http.route.type': 'prerendered' }
 			}, serve)
 			: serve();
@@ -531,10 +526,7 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 			if (tracingEnabled) {
 				traceOperation('adapter.http.static', {
 					kind: 'server',
-					parent: extractTraceContext({
-						traceparent: /** @type {string} */ (h['traceparent']),
-						tracestate: /** @type {string} */ (h['tracestate'])
-					}),
+					parent: incomingTraceContext(h, req.socket),
 					attributes: { 'http.request.method': method, 'http.route.type': 'static' }
 				}, serveEncoded);
 			} else {

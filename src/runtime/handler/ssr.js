@@ -20,7 +20,8 @@ import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, 
 import { inOwnTurn, markOutputPending, releaseTurnIfFull } from './http-helpers.js';
 import { httpReadHeld, markShortHttpStatus } from './read-turn.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
-import { extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { incomingTraceContext } from './trace-parent.js';
 
 /* global ENV_PREFIX */
 /* global WS_OPTIONS */
@@ -1050,21 +1051,22 @@ function waitForDrain(res) {
  * @param {string} [directAddress] - direct socket peer; decides ADDRESS_HEADER trust
  */
 export function handleSSR(req, res, headers, remoteAddress, state, directAddress = remoteAddress) {
+	const directPeerTrusted = (tracingEnabled || !origin) && isTrustedProxyPeer(directAddress, remoteAddress);
 	if (!tracingEnabled) {
-		return handleSSRTraced(req, res, headers, remoteAddress, state, directAddress, null);
+		return handleSSRTraced(req, res, headers, remoteAddress, state, directAddress, directPeerTrusted, null);
 	}
 	return traceOperation('adapter.http.ssr', {
 		kind: 'server',
-		parent: extractTraceContext(headers),
+		parent: incomingTraceContext(headers, directPeerTrusted),
 		attributes: {
 			'http.request.method': req.method,
 			'network.protocol.name': 'http'
 		}
-	}, (span) => handleSSRTraced(req, res, headers, remoteAddress, state, directAddress, span));
+	}, (span) => handleSSRTraced(req, res, headers, remoteAddress, state, directAddress, directPeerTrusted, span));
 }
 
 /** @param {unknown} span the active tracing span, or null without a provider */
-async function handleSSRTraced(req, res, headers, remoteAddress, state, directAddress, span) {
+async function handleSSRTraced(req, res, headers, remoteAddress, state, directAddress, directPeerTrusted, span) {
 	const requestId = resolveRequestId(headers['x-request-id']) || randomUuid();
 	state.requestId = requestId;
 	try {
@@ -1073,7 +1075,7 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 		// the admin and auth lanes refuse it.
 		let base_origin;
 		try {
-			base_origin = origin || get_origin(headers, isTrustedProxyPeer(directAddress, remoteAddress));
+			base_origin = origin || get_origin(headers, directPeerTrusted);
 		} catch {
 			send400(res);
 			return;

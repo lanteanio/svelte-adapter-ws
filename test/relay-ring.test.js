@@ -14,6 +14,7 @@ import {
 	RingReader,
 	encodePublishFrame,
 	encodePublishBatchedFrame,
+	encodePublishCoalescedFrame,
 	decodeRelayFrame
 } from '../src/runtime/relay-ring.js';
 
@@ -27,6 +28,30 @@ async function until(predicate, ms = 2000) {
 }
 
 describe('relay frame codec', () => {
+	it('keeps a full trace separate from payload bytes in each frame type', () => {
+		const traceContext = {
+			traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
+			tracestate: 'a=' + 'x'.repeat(256) + ',b=' + 'y'.repeat(251)
+		};
+		const carrier = traceContext.traceparent + traceContext.tracestate;
+		const data = 'z'.repeat(65300);
+		const envelope = JSON.stringify({ data });
+		for (const encode of [
+			trace => encodePublishFrame('t', envelope, true, 9, 'v1', 'e', data, 3, 5, 100, 2, 4, trace),
+			trace => encodePublishBatchedFrame([{ topic: 't', env: envelope }], false, trace),
+			trace => encodePublishCoalescedFrame('t', 'e', 'k', envelope, trace)
+		]) {
+			const plain = encode();
+			const frame = encode(carrier);
+			expect(frame.length).toBe(plain.length + 567);
+			expect(new DataView(frame.buffer, frame.byteOffset).getUint32(0, true)).toBe(frame.length - 4);
+			expect(Buffer.from(frame.subarray(4, plain.length)).equals(plain.subarray(4))).toBe(true);
+			expect(decodeRelayFrame(plain)).not.toHaveProperty('traceContext');
+			expect(decodeRelayFrame(frame)).toEqual({ ...decodeRelayFrame(plain), traceContext });
+			expect(decodeRelayFrame(encode(carrier + 'x'))).not.toHaveProperty('traceContext');
+		}
+	});
+
 	it.each([0, 0xffffffff])('keeps replay epoch %i distinct from the stream generation', (epoch) => {
 		const frame = encodePublishFrame('feed', '{}', false, 5, 'cap', 'tick', 3, 11, 12, 13, 14, epoch);
 		expect(frame[5] & 0xc0).toBe(0xc0);

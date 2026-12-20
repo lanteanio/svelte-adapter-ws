@@ -2,6 +2,7 @@ import { parentPort, threadId } from 'node:worker_threads';
 import { clearImmediateTimer, setImmediateTimer } from '../runtime.js';
 import { createRelayOrdinalStreams } from '../utils/relay-streams.js';
 import { counters, streamTracking } from './state.js';
+import { activeTraceContext, normalizeTraceContext } from '../tracing.js';
 import { encodePublishFrame, encodePublishBatchedFrame, encodePublishCoalescedFrame } from '../relay-ring.js';
 
 /**
@@ -56,7 +57,7 @@ function nextRelayOrdinal(topic) {
  * One queued relay message. A coalesced entry (`coalesced: true`) carries the
  * caller's key and the value's JSON instead of an envelope; the primary
  * forwards it as `publish-coalesced` and it takes no stream ordinal.
- * @typedef {{topic: string, envelope?: string, compress?: boolean, seq?: number | null, epoch?: number | null, capability?: string, event?: string, data?: any, origin?: number, ord?: number, birth?: number, generation?: number, coalesced?: true, key?: string, json?: string}} RelayQueued
+ * @typedef {{topic: string, envelope?: string, compress?: boolean, seq?: number | null, epoch?: number | null, capability?: string, event?: string, data?: any, origin?: number, ord?: number, birth?: number, generation?: number, coalesced?: true, key?: string, json?: string, traceContext?: ReturnType<typeof activeTraceContext>}} RelayQueued
  */
 
 /** @type {Array<RelayQueued> | null} */
@@ -197,8 +198,16 @@ export function batchRelay(topic, envelope, compress, seq, capability, event, da
 	return queueRelay({ topic, envelope, compress, seq, epoch, capability, event, data }, commit);
 }
 
+/** @param {ReturnType<typeof activeTraceContext> | undefined} context */
+function traceCarrier(context) {
+	return context ? context.traceparent + (context.tracestate ?? '') : '';
+}
+
 /** @param {RelayQueued} message @param {boolean} commit */
 function queueRelay(message, commit) {
+	// Each publish can have its own context even within a shared flush.
+	const context = activeTraceContext();
+	if (context) message.traceContext = normalizeTraceContext(context);
 	if (ringWriter !== null && (ringWriterClosed || ringWriter.closed)) return false;
 	if (commit) {
 		if (relayTimer !== null) clearImmediateTimer(relayTimer);
@@ -276,9 +285,10 @@ function flushRelayBatch(commit) {
 		for (const m of admitted) {
 			let frame;
 			try {
+				const carrier = traceCarrier(m.traceContext);
 				frame = m.coalesced === true
-					? encodePublishCoalescedFrame(m.topic, /** @type {string} */ (m.event), /** @type {string} */ (m.key), /** @type {string} */ (m.json))
-					: encodePublishFrame(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation, m.epoch);
+					? encodePublishCoalescedFrame(m.topic, /** @type {string} */ (m.event), /** @type {string} */ (m.key), /** @type {string} */ (m.json), carrier)
+					: encodePublishFrame(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation, m.epoch, carrier);
 			} catch {
 				// Unreachable by construction (`data` produced the JSON
 				// envelope, so it stringifies) - but a defensive fallback
@@ -403,32 +413,32 @@ export function relayBatched(events, compress) {
 			events[i].generation = stream.generation;
 		}
 	}
+	const traceContext = normalizeTraceContext(activeTraceContext());
 	if (ringWriter !== null) {
+		const carrier = traceCarrier(traceContext);
 		let frame;
 		try {
-			frame = encodePublishBatchedFrame(events, compress);
+			frame = encodePublishBatchedFrame(events, compress, carrier);
 		} catch {
-			if (parentPort === null) return false;
-			try {
-				parentPort.postMessage({ type: 'publish-batched', events, compress });
-				streamBatch?.commit();
-				return true;
-			} catch {
+			frame = null; // Fall back to the structured-clone path below.
+		}
+		if (frame !== null) {
+			const payloadBytes = frame.byteLength - 4 - carrier.length;
+			if (maxRelayEnvelopeBytes !== Infinity && payloadBytes > maxRelayEnvelopeBytes * 4) {
+				refuseRelayFrame('batched', events.length > 0 ? events[0].topic : '', payloadBytes, maxRelayEnvelopeBytes * 4);
 				return false;
 			}
+			if (ringWriter.write(frame) === false) return false;
+			streamBatch?.commit();
+			ringWriter.notify();
+			return true;
 		}
-		if (maxRelayEnvelopeBytes !== Infinity && frame.byteLength - 4 > maxRelayEnvelopeBytes * 4) {
-			refuseRelayFrame('batched', events.length > 0 ? events[0].topic : '', frame.byteLength - 4, maxRelayEnvelopeBytes * 4);
-			return false;
-		}
-		if (ringWriter.write(frame) === false) return false;
-		streamBatch?.commit();
-		ringWriter.notify();
-		return true;
 	}
 	if (parentPort === null) return false;
 	try {
-		parentPort.postMessage({ type: 'publish-batched', events, compress });
+		const message = { type: 'publish-batched', events, compress };
+		if (traceContext) message.traceContext = traceContext;
+		parentPort.postMessage(message);
 		streamBatch?.commit();
 		return true;
 	} catch {

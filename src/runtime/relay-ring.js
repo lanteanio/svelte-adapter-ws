@@ -482,6 +482,27 @@ export class RingReader {
 const KIND_PUBLISH = 1;
 const KIND_PUBLISH_BATCHED = 2;
 const KIND_PUBLISH_COALESCED = 3;
+const TRACEPARENT_BYTES = 55;
+export const MAX_RELAY_TRACE_BYTES = TRACEPARENT_BYTES + 512;
+
+// Payload fields carry their own lengths. Reserve the optional ASCII carrier
+// in the original allocation so a traced publish never copies the payload.
+function allocateFrame(length, carrier) {
+	const out = new Uint8Array(4 + length + carrier.length);
+	if (carrier) textEncoder.encodeInto(carrier, out.subarray(4 + length));
+	return out;
+}
+
+/** @param {Uint8Array} frame @param {number} offset @param {Record<string, any>} message */
+function readRelayTrace(frame, offset, message) {
+	const bytes = frame.byteLength - offset;
+	if (bytes >= TRACEPARENT_BYTES && bytes <= MAX_RELAY_TRACE_BYTES) {
+		const carrier = textDecoder.decode(frame.subarray(offset));
+		const traceparent = carrier.slice(0, TRACEPARENT_BYTES);
+		message.traceContext = bytes === TRACEPARENT_BYTES ? { traceparent } : { traceparent, tracestate: carrier.slice(TRACEPARENT_BYTES) };
+	}
+	return message;
+}
 
 /**
  * Encode one relayed publish. Field semantics identical to the postMessage
@@ -490,7 +511,7 @@ const KIND_PUBLISH_COALESCED = 3;
  * string); a value that cannot stringify makes this THROW, and the caller
  * falls back to the structured-clone path for that message.
  */
-export function encodePublishFrame(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, epoch) {
+export function encodePublishFrame(topic, envelope, compress, seq, capability, event, data, origin, ord, birth, generation, epoch, carrier = '') {
 	const topicB = textEncoder.encode(topic);
 	const envB = textEncoder.encode(envelope);
 	const hasSeq = typeof seq === 'number';
@@ -509,9 +530,9 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
 	if (hasOrigin) len += 4 + 8 + 8;
 	if (hasGeneration) len += 8;
 	if (hasEpoch) len += 4;
-	const out = new Uint8Array(4 + len);
+	const out = allocateFrame(len, carrier);
 	const dv = new DataView(out.buffer);
-	dv.setUint32(0, len, true);
+	dv.setUint32(0, out.length - 4, true);
 	out[4] = KIND_PUBLISH;
 	out[5] =
 		(compress ? 1 : 0) |
@@ -545,12 +566,12 @@ export function encodePublishFrame(topic, envelope, compress, seq, capability, e
  * Encode one wire-level batched relay (`platform.publishBatched`). Throws if
  * `events` cannot stringify; the caller falls back to structured clone.
  */
-export function encodePublishBatchedFrame(events, compress) {
+export function encodePublishBatchedFrame(events, compress, carrier = '') {
 	const eventsB = textEncoder.encode(JSON.stringify(events));
 	const len = 1 + 1 + 4 + eventsB.length;
-	const out = new Uint8Array(4 + len);
+	const out = allocateFrame(len, carrier);
 	const dv = new DataView(out.buffer);
-	dv.setUint32(0, len, true);
+	dv.setUint32(0, out.length - 4, true);
 	out[4] = KIND_PUBLISH_BATCHED;
 	out[5] = compress ? 1 : 0;
 	dv.setUint32(6, eventsB.length, true);
@@ -565,16 +586,17 @@ export function encodePublishBatchedFrame(events, compress) {
  * @param {string} event
  * @param {string} key  the caller's coalesce key, '' when none
  * @param {string} json
+ * @param {string} [carrier] optional W3C context
  */
-export function encodePublishCoalescedFrame(topic, event, key, json) {
+export function encodePublishCoalescedFrame(topic, event, key, json, carrier = '') {
 	const topicB = textEncoder.encode(topic);
 	const eventB = textEncoder.encode(event);
 	const keyB = textEncoder.encode(key);
 	const dataB = textEncoder.encode(json);
 	const len = 1 + 1 + 2 + topicB.length + 2 + eventB.length + 4 + keyB.length + 4 + dataB.length;
-	const out = new Uint8Array(4 + len);
+	const out = allocateFrame(len, carrier);
 	const dv = new DataView(out.buffer);
-	dv.setUint32(0, len, true);
+	dv.setUint32(0, out.length - 4, true);
 	out[4] = KIND_PUBLISH_COALESCED;
 	out[5] = 0;
 	let o = 6;
@@ -633,7 +655,7 @@ export function decodeRelayFrame(frame) {
 		if (flags & 64) { generation = dv.getFloat64(o, true); o += 8; }
 		let epoch;
 		if (flags & 128) { epoch = dv.getUint32(o, true); o += 4; }
-		return {
+		return readRelayTrace(frame, o, {
 			type: 'publish',
 			topic,
 			envelope,
@@ -647,12 +669,12 @@ export function decodeRelayFrame(frame) {
 			birth,
 			generation,
 			epoch
-		};
+		});
 	}
 	if (kind === KIND_PUBLISH_BATCHED) {
 		const n = dv.getUint32(6, true);
 		const events = JSON.parse(textDecoder.decode(frame.subarray(10, 10 + n)));
-		return { type: 'publish-batched', events, compress: (frame[5] & 1) !== 0 };
+		return readRelayTrace(frame, 10 + n, { type: 'publish-batched', events, compress: (frame[5] & 1) !== 0 });
 	}
 	if (kind === KIND_PUBLISH_COALESCED) {
 		let o = 6;
@@ -664,7 +686,7 @@ export function decodeRelayFrame(frame) {
 		const key = textDecoder.decode(frame.subarray(o, o + keyLen)); o += keyLen;
 		const jsonLen = dv.getUint32(o, true); o += 4;
 		const json = textDecoder.decode(frame.subarray(o, o + jsonLen));
-		return { type: 'publish-coalesced', topic, event, key, json };
+		return readRelayTrace(frame, o + jsonLen, { type: 'publish-coalesced', topic, event, key, json });
 	}
 	return null;
 }

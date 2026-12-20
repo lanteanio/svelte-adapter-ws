@@ -176,7 +176,7 @@ export function serializeWsOptions(websocket, adminPath) {
  */
 export const KNOWN_ADAPTER_OPTION_KEYS = new Set([
 	'out', 'precompress', 'envPrefix', 'healthCheckPath', 'readinessCheckPath',
-	'tracing', 'staticHeaders', 'staticCacheControl', 'staticDotfiles', 'staticLastModified', 'websocket',
+	'tracing', 'trustTraceparent', 'staticHeaders', 'staticCacheControl', 'staticDotfiles', 'staticLastModified', 'websocket',
 	'warmup', 'bodyLimits'
 ]);
 
@@ -485,6 +485,10 @@ export default function (opts = {}) {
 		);
 	}
 	const tracingPath = typeof tracingOption === 'string' ? tracingOption.trim() : null;
+	const { trustTraceparent = 'always' } = opts;
+	if (!['always', 'proxy', 'never'].includes(trustTraceparent)) {
+		throw new Error("trustTraceparent must be 'always', 'proxy' or 'never'.");
+	}
 
 	// `false` disables the liveness route, and so do `null` and `''`, which the
 	// runtime has always read as no route at all.
@@ -1075,7 +1079,6 @@ export default function (opts = {}) {
 					KIT_NODE: './server/kit-node.js',
 					WS_HANDLER: './server/ws-handler.js',
 					METRICS_REGISTRY: './server/metrics-registry.js',
-					TRACING_PROVIDER: './tracing-provider.js',
 					WAITING_ROOM_RENDERER: './server/waiting-room-renderer.js',
 					ENV_PREFIX: serializeRuntimeLiteral(envPrefix),
 					PRECOMPRESS: serializeRuntimeLiteral(precompress),
@@ -1122,6 +1125,10 @@ export default function (opts = {}) {
 			);
 			// Keep the runtime bridge independent of the application's output layout.
 			writeFileSync(out + '/tracing-provider.js', "export { default } from './server/tracing-provider.js';\n");
+			writeFileSync(out + '/tracing-bridge.js',
+				"export { default as tracingProvider } from './tracing-provider.js';\n" +
+				`export const trustTraceparent = ${JSON.stringify(trustTraceparent)};\n`
+			);
 			// The copied runtime lives in the app, but only the adapter declares
 			// parse5. Anchor the generated import there, including on strict
 			// installs where transitive dependencies are not hoisted. A deployed

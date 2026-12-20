@@ -20,7 +20,8 @@ import { buildRequest, discardRefusedBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './lifecycle.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { wsModule } from '../ws-handler-bridge.js';
-import { extractTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { incomingTraceContext } from './trace-parent.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 
 // Substituted by the adapter's build step; a free identifier until then.
@@ -224,9 +225,10 @@ export function tryAdminRoute(req, res, pathname, state) {
 	// malformed Host (or PROTOCOL/PORT header), which a client can trivially
 	// trigger, so it MUST be guarded. A usable origin is the client's
 	// responsibility, so this is a 400.
+	const directPeerTrusted = (tracingEnabled || !origin) && trustsOriginHeaders(req.socket);
 	let baseOrigin;
 	try {
-		baseOrigin = origin || get_origin(headers, trustsOriginHeaders(req.socket));
+		baseOrigin = origin || get_origin(headers, directPeerTrusted);
 	} catch {
 		sendAdminError(res, 400, 'bad request');
 		return true;
@@ -274,7 +276,7 @@ export function tryAdminRoute(req, res, pathname, state) {
 	const controller = openRequestSignal(res, state);
 	const result = tracingEnabled ? traceOperation('adapter.http.admin', {
 		kind: 'server',
-		parent: extractTraceContext(headers),
+		parent: incomingTraceContext(headers, directPeerTrusted),
 		attributes: { 'http.request.method': method, 'http.route.type': 'admin' }
 	}, (span) => bridgeAdminRequest(req, res, baseOrigin, headers, state, span))
 		: bridgeAdminRequest(req, res, baseOrigin, headers, state, null);
