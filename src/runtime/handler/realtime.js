@@ -1822,9 +1822,8 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	// corruption: a re-entrant or duplicate open on the same handle. Continuing
 	// would overwrite live per-connection state, so escalate to the hard tier.
 	fatal(!userData[WS_PLATFORM], 'ws.platform-double-init', null);
-	// The platform's traceContext getter falls back to connectionTraceContext
-	// when no operation span is active, so message hooks parent onto the
-	// connection's context.
+	// Outside an explicit trace boundary the platform falls back to the
+	// connection context. Each message starts a new root linked to it.
 	const wsPlatform = clonePlatform(platform, requestId, connectionTraceContext);
 	userData[WS_PLATFORM] = wsPlatform;
 
