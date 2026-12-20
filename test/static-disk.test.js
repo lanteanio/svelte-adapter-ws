@@ -73,9 +73,9 @@ it.each([['identity', plain], ['br', br], ['gzip', gzip]])('serves %s bytes, val
 	const unsatisfiable = await read('/disk/page.txt', { ...headers, range: 'bytes=' + bytes.length + '-' });
 	expect(unsatisfiable.status).toBe(416);
 	expect(unsatisfiable.headers['content-range']).toBe('bytes */' + bytes.length);
-	const weak = await read('/disk/page.txt', { ...headers, range: 'bytes=3-', 'if-range': full.headers.etag });
-	expect(weak.status).toBe(200);
-	expect(weak.body.equals(bytes)).toBe(true);
+	const resumed = await read('/disk/page.txt', { ...headers, range: 'bytes=3-', 'if-range': full.headers.etag });
+	expect(resumed.status).toBe(coding === 'identity' ? 206 : 200);
+	expect(resumed.body.equals(coding === 'identity' ? bytes.subarray(3) : bytes)).toBe(true);
 });
 
 it('ends an empty file and refuses changed bytes under an old validator', async () => {

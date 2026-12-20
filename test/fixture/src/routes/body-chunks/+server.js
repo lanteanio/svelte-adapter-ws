@@ -9,6 +9,21 @@ export async function GET({ url }) {
 	if (shape === 'stats') return Response.json({ cancelled, finished, renders });
 	renders++;
 	if (url.searchParams.has('defer')) await new Promise(resolve => setTimeout(resolve, 30));
+	if (shape === 'ready') {
+		// `count` chunks of `size` bytes, each there when it is read; then the
+		// end, a refused value (`end=bad`) or nothing more (`end=open`).
+		const count = Number(url.searchParams.get('count'));
+		const size = Number(url.searchParams.get('size'));
+		let sent = 0;
+		return new Response(new ReadableStream({
+			pull(controller) {
+				if (sent < count) controller.enqueue(new Uint8Array(size).fill(97 + sent++ % 26));
+				else if (url.searchParams.get('end') === 'bad') controller.enqueue(42);
+				else if (url.searchParams.get('end') !== 'open') controller.close();
+			},
+			cancel() { cancelled++; }
+		}), { headers: { 'content-type': url.searchParams.get('type') ?? 'text/plain' } });
+	}
 	if (shape === 'large') {
 		finished = false;
 		let sent = 0;

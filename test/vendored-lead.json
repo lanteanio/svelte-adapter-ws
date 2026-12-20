@@ -215,7 +215,6 @@
 		"test/attribution-dev.test.js": "74990b8d",
 		"test/static-path-index-real.test.js": "c1b49347",
 		"test/static-preconditions.test.js": "24b47d5e",
-		"test/static-weak-etag-real.test.js": "24b47d5e",
 		"src/plugins/cursor/client.d.ts": "13101003",
 		"src/plugins/cursor/codec.js": "1d7f3ffe",
 		"src/plugins/cursor/cursor-worker.js": "13101003",
@@ -655,7 +654,8 @@
 		"test/relay-ring-overhaul.test.js": "d8365630",
 		"test/relay-ring.test.js": "d8365630",
 		"test/client-admission.test.js": "b244f9a6",
-		"test/client-serialized.test.js": "b244f9a6"
+		"test/client-serialized.test.js": "b244f9a6",
+		"test/static-etag-real.test.js": "d8365630"
 	},
 	"fileSections": {
 		"src/runtime/wire-stream.js": {

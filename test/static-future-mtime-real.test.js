@@ -62,7 +62,7 @@ describeUWS('future static modification times', () => {
 			expect(res.headers['last-modified']).toBeUndefined();
 			const suffix = coding === 'identity' ? '' : coding === 'br' ? '-br' : '-gzip';
 			const copy = await request(server.port, method, 'identity', null, null, null, '/future-mtime/past.txt');
-			expect(res.headers.etag).toBe(copy.headers.etag.slice(0, -1) + suffix + '"');
+			expect(res.headers.etag).toBe((suffix ? 'W/' : '') + copy.headers.etag.slice(0, -1) + suffix + '"');
 			const decoded = coding === 'br' ? zlib.brotliDecompressSync : coding === 'gzip' ? zlib.gunzipSync : (b) => b;
 			expect(method === 'HEAD' ? res.body.length : decoded(res.body).toString()).toBe(method === 'HEAD' ? 0 : CONTENT);
 			const conditional = await request(server.port, method, coding, new Date(stat.mtimeMs).toUTCString());

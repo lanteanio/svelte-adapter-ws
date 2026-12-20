@@ -325,6 +325,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Request replies stay on the original connection. A disconnect during
   a queue flush preserves unsent messages in order. A queued stream record
   at the size limit no longer ends the connection that should carry it.
+- Immutable assets now support single byte ranges. Mutable files use strong
+  identity ETags for resumable downloads and weak tags for compressed bytes.
+- SSR can send up to 1 MiB of ready chunks with a measured length on all
+  request paths, including POST and authenticated requests.
+
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the
   failed request releases its timer without disturbing another request.

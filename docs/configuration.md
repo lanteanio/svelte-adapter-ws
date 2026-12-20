@@ -470,11 +470,13 @@ Keep the deployed files in place for the lifetime of the worker. Restart
 the worker to index a new build.
 
 The adapter hashes mutable static and prerendered files once when it indexes
-them. A timestamp change alone keeps the weak ETag stable. Editing the bytes
+them. A timestamp change alone keeps the ETag stable. Editing the bytes
 changes the tag even if the size and file time stay the same. Identity,
-Brotli and gzip have distinct tags. Send the tag for the selected encoding
+Brotli and gzip have distinct tags. Identity uses a strong digest that
+allows a matching `If-Range` to resume. Compressed tags stay weak. Send the tag for the selected encoding
 in `If-None-Match` to revalidate it. A weak tag in `If-Range` results in the
-full response. An unconditional byte range still works.
+full response. A single unconditional byte range also works on immutable
+files. These have no ETag, so they return the entire file for `If-Range`.
 
 By default, `staticLastModified` is `false`. GET and HEAD omit `Last-Modified`
 and ignore `If-Modified-Since` and `If-Unmodified-Since`. Set

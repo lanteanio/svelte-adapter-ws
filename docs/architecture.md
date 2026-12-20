@@ -65,18 +65,19 @@ files. The index visits each directory once under its real path. A link
 from `latest` to `v3` leaves `v3` as the public directory.
 
 The static index negotiates precompressed representations by
-the weights in `Accept-Encoding` (RFC 9110 12.5.3). Each coding of a
-mutable file has its own weak ETag. Single byte ranges use the selected
-representation's coordinates. An unsatisfiable range, including the
-zero-length suffix `bytes=-0`, returns 416 with that representation's
-length.
+the weights in `Accept-Encoding` (RFC 9110 12.5.3). Mutable files use a strong ETag for
+identity bytes and distinct weak tags for Brotli and gzip. Single byte ranges
+use the selected representation's coordinates, including on immutable assets.
+An unsatisfiable range, including the zero-length suffix `bytes=-0`, returns
+416 with that representation's length for a mutable file. Immutable files
+have no validator and return the full representation in this case.
 
 The cache checks `If-Match`, `If-None-Match` and `If-Range`. With
 `staticLastModified: true`, files with a usable modification time also
 honor `If-Unmodified-Since` and `If-Modified-Since`.
 `If-None-Match` uses weak comparison, so the selected tag matches with
 or without its `W/` prefix, including in a list. `If-Match` accepts a
-complete tag issued for any coding and requires the prefix. `If-Range` needs
+complete tag issued for any coding and the older weak identity tag. `If-Range` needs
 a strong match, so sending a weak tag returns the whole representation.
 
 A 304 repeats the representation's 200 headers, including configured
@@ -113,7 +114,9 @@ identity headers keep their last line). SSR preserves a valid application-declar
 uncompressed body. It verifies the final byte against the end of the stream
 and closes the connection if the body and declared length disagree. Without
 a declared length, a body read whole carries its measured length and a
-deferred stream uses chunked framing. HEAD, 204 and 304 responses follow
+deferred stream uses chunked framing. For any request, the writer can read
+up to 1 MiB of immediately available chunks as one body. It skips this
+step for event streams. The separate sharing limit stays at 512 KiB. HEAD, 204 and 304 responses follow
 the bodyless rules in RFC 9110 section 8.6. The server also answers
 health and readiness probes over GET and HEAD, gates SSR warmup on readiness,
 resolves the client IP through `ADDRESS_HEADER`/`TRUSTED_PROXIES` and drains

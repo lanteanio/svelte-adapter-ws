@@ -49,7 +49,7 @@ describeUWS('static date validators on the wire', () => {
 		const response = await request(server.port, 'GET', { 'If-Modified-Since': 'Sun, 01 Jan 2099 00:00:00 GMT' }, '/date-validation/future.txt');
 		expect(response.status).toBe(200);
 		expect(response.headers['last-modified']).toBeUndefined();
-		expect(response.headers.etag).toMatch(/^W\//);
+		expect(response.headers.etag).toMatch(/^"[\w-]{43}"$/);
 		expect(response.body).toBe(CONTENT);
 	});
 	for (const method of ['GET', 'HEAD']) {

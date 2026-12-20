@@ -64,7 +64,7 @@ describe('static serving', () => {
 		expect(res.headers.get('vary')).toBe('Accept-Encoding');
 		expect(res.headers.get('accept-ranges')).toBe('bytes');
 		expect(res.headers.get('cache-control')).toBe('no-cache');
-		expect(res.headers.get('etag')).toBe('W/"' + createHash('sha256').update(IDENTITY).digest('base64url') + '"');
+		expect(res.headers.get('etag')).toBe('"' + createHash('sha256').update(IDENTITY).digest('base64url') + '"');
 		expect(res.headers.get('content-length')).toBe(String(Buffer.byteLength(IDENTITY)));
 	});
 
@@ -167,13 +167,13 @@ describe('static serving', () => {
 		expect(await res.text()).toBe(IDENTITY);
 	});
 
-	it('never serves ranges from immutable (validator-less) assets', async () => {
+	it('serves ranges from immutable assets without a validator', async () => {
 		const res = await get('/_app/immutable/chunk-abc.js', { 'accept-encoding': 'identity', range: 'bytes=0-4' });
-		expect(res.status).toBe(200);
-		expect(res.headers.get('content-range')).toBeNull();
+		expect(res.status).toBe(206);
+		expect(res.headers.get('content-range')).toBe('bytes 0-4/30');
 		expect(res.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
 		expect(res.headers.get('accept-ranges')).toBe('bytes');
-		expect(await res.text()).toBe('export const immutable = true;');
+		expect(await res.text()).toBe('expor');
 	});
 
 	it('answers HEAD with headers and no body', async () => {

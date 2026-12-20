@@ -652,9 +652,8 @@ async function writeDeclaredBody(res, response, state, reader, declared, firstBy
  *   body never does
  * @param {SharedResponse | null} [shared] complete GET render owned by the dedup entry
  * @param {Uint8Array | null} [completeBytes] bytes already read from the application stream
- * @param {boolean} [readAhead] preserve length framing on ready, unshared GET bodies
  */
-export async function writeResponse(res, response, state, acceptEncoding, headOnly = false, shared = null, completeBytes = null, readAhead = false) {
+export async function writeResponse(res, response, state, acceptEncoding, headOnly = false, shared = null, completeBytes = null) {
 	assertResponseStatus(response.status);
 	completeBytes ??= shared?.body ?? null;
 	if (state.aborted) {
@@ -740,15 +739,16 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 			return;
 		}
 		let firstBytes = responseChunkBytes(first.value);
+		const readAhead = (declared === null || declared <= MAX_DYNAMIC_COMPRESS_BYTES) &&
+			!/^text\/event-stream/i.test(response.headers.get('content-type') ?? '');
 		const allowance = readAhead ? { spent: false } : undefined;
 		let second;
 		try {
 			second = await readReady(reader, allowance);
-			// Keep length framing on ready multi-chunk GETs without opening a
-			// second stream for a private answer. Retain the exact pending read.
+			// Keep length framing for complete bodies and retain the exact pending read for streams.
 			if (allowance && !state.aborted && !second.done && !second.pending) {
 				const ahead = await readReadyChunks(reader, firstBytes, responseChunkBytes(second.value),
-					MAX_SSR_DEDUP_BODY, allowance, state);
+					MAX_DYNAMIC_COMPRESS_BYTES, allowance, state);
 				if (ahead.done) second = { done: true };
 				else if (ahead.pending) second = { pending: ahead.pending };
 				else second = { value: ahead.parts.pop() ?? new Uint8Array() };
@@ -1257,7 +1257,7 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 					note(false);
 					settle(null);
 					release();
-					await writeResponse(res, response, state, respAcceptEncoding, headOnly, null, null, bufferable);
+					await writeResponse(res, response, state, respAcceptEncoding, headOnly);
 					return;
 				}
 				if (!holds) {

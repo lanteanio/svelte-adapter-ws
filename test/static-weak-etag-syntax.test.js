@@ -3,7 +3,7 @@
 // reads quoted members only: a member that is not a quoted tag, or a quoted
 // tag followed by anything but a comma, ends the walk without a match, so a
 // malformed list cannot resynchronize onto a later copy of the tag. Drives the
-// built runtime's staticPreconditions; test/static-weak-etag-real.test.js
+// built runtime's staticPreconditions; test/static-etag-real.test.js
 // covers the wire.
 
 import { beforeAll, describe, expect, it } from 'vitest';
