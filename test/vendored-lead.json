@@ -655,7 +655,8 @@
 		"test/relay-ring.test.js": "d8365630",
 		"test/client-admission.test.js": "b244f9a6",
 		"test/client-serialized.test.js": "b244f9a6",
-		"test/static-etag-real.test.js": "d8365630"
+		"test/static-etag-real.test.js": "10efdfec",
+		"src/runtime/utils/byte-range.js": "10efdfec"
 	},
 	"fileSections": {
 		"src/runtime/wire-stream.js": {

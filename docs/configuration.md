@@ -477,6 +477,12 @@ allows a matching `If-Range` to resume. Compressed tags stay weak. Send the tag 
 in `If-None-Match` to revalidate it. A weak tag in `If-Range` results in the
 full response. A single unconditional byte range also works on immutable
 files. These have no ETag, so they return the entire file for `If-Range`.
+The `bytes` unit is case insensitive. An end beyond the file selects through
+the final byte. A suffix longer than the file selects the entire file as a
+partial response. This also applies to very long decimal values. A start past
+the last byte or a zero-length suffix returns 416 on files with a validator
+and the full response on immutable files. Unknown units, malformed ranges
+and requests for multiple ranges also return the full response.
 
 By default, `staticLastModified` is `false`. GET and HEAD omit `Last-Modified`
 and ignore `If-Modified-Since` and `If-Unmodified-Since`. Set

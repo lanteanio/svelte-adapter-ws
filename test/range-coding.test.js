@@ -21,6 +21,7 @@ beforeAll(async () => {
 	payload = buildRuntime({
 		files: {
 			'client/logo.svg': IDENTITY,
+			'client/_app/immutable/logo.svg': IDENTITY,
 			'client/logo.svg.br': BR,
 			'client/logo.svg.gz': GZ,
 			'client/empty.txt': '',
@@ -60,6 +61,44 @@ function raw(reqPath, headers = {}, method = 'GET') {
 		);
 		req.on('error', reject);
 		req.end();
+	});
+}
+
+for (const path of ['/logo.svg', '/_app/immutable/logo.svg']) {
+	it('serves mixed-case and arbitrarily long decimal ranges for ' + path, async () => {
+		const huge = '9'.repeat(310);
+		const bytes = Buffer.from(IDENTITY);
+		const full = await raw(path);
+		const tag = full.headers.etag;
+		expect(Boolean(tag)).toBe(path === '/logo.svg');
+		for (const [range, start, end] of [
+			['ByTeS=10-19', 10, 19],
+			['BYTES=-3', bytes.length - 3, bytes.length - 1],
+			['bytes=3-' + huge, 3, bytes.length - 1],
+			['Bytes=-' + huge, 0, bytes.length - 1]
+		]) {
+			const res = await raw(path, { range });
+			expect(res.status, range).toBe(206);
+			expect(res.headers['content-range']).toBe(`bytes ${start}-${end}/${bytes.length}`);
+			expect(res.body).toEqual(bytes.subarray(start, end + 1));
+		}
+		for (const range of ['unknown=10-19', 'bytes=3-' + huge + 'x', 'BYTES=1-2,4-5', 'Bytes=4-2']) {
+			const res = await raw(path, { range });
+			expect(res.status, range).toBe(200);
+			expect(res.headers['content-range']).toBeUndefined();
+			expect(res.body).toEqual(bytes);
+		}
+		const past = await raw(path, { range: 'ByTeS=' + huge + '-' });
+		expect(past.status).toBe(tag ? 416 : 200);
+		expect(past.headers['content-range']).toBe(tag ? 'bytes */' + bytes.length : undefined);
+		expect(past.body).toEqual(tag ? Buffer.alloc(0) : bytes);
+		const strong = tag ?? '"absent"';
+		for (const validator of [strong, 'W/' + strong, '"stale"']) {
+			const res = await raw(path, { range: 'ByTeS=10-19', 'if-range': validator });
+			const partial = validator === tag;
+			expect(res.status).toBe(partial ? 206 : 200);
+			expect(res.body).toEqual(partial ? bytes.subarray(10, 20) : bytes);
+		}
 	});
 }
 
