@@ -27,7 +27,7 @@ WebSocket/WSS is the permanent default and complete transport for the
 JavaScript adapter; no capability of this protocol requires sections 14 or 15
 to be available. The [bundled client](./docs/client-webtransport.md) can opt into
 the section 15 binding with a WebTransport endpoint. The JavaScript server
-uses WebSocket/WSS. Native runtimes can implement the two bindings independently.
+uses WebSocket/WSS. An adapter can implement either binding independently.
 
 The reference implementation is [src/client.js](./src/client.js) with
 [src/client-connection.js](./src/client-connection.js) and
@@ -620,7 +620,7 @@ qualify for that grace window.
 | 1012 | Service restart |
 | 1014 | Bad gateway |
 
-The client's `4410` never qualifies. The native runtime also holds the
+The client's `4410` never qualifies. The server also holds the
 entry when it sends try again later to recover an
 incomplete resume or an unreported relay gap. Its close hook marks that case
 with `recovery: true`. A close reason from the peer carries no such authority. Every

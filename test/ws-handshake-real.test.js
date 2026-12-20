@@ -1,10 +1,10 @@
 // A WebSocket handshake no one could complete is refused before any capacity,
-// origin or application decision, with the answers the native runtime gives:
+// origin or application decision, with the answers the production runtime gives:
 // 400 for a malformed handshake, 426 naming version 13 for a version this
 // server does not speak. A plain GET to the path is not a handshake and goes
 // on to the application.
 //
-// The cases are the native runtime's own raw-socket set, driven over TCP
+// The cases are the production runtime's own raw-socket set, driven over TCP
 // against each surface, because the interesting ones - a repeated line, a key
 // with its unused bits set - are exactly what an HTTP client library refuses
 // to send.
@@ -131,7 +131,7 @@ describe('the handshake rule', () => {
 		expect(webSocketHandshakeRefusal(read(replaced('Upgrade', 'WEBSOCKET')))).toBeNull();
 		expect(webSocketHandshakeRefusal(read(replaced('Connection', 'keep-alive,\tUPGRADE ')))).toBeNull();
 		// A Kelvin sign lowers to `k` under Unicode case mapping, and a vertical
-		// tab is whitespace to String#trim; neither is to the native runtime.
+		// tab is whitespace to String#trim; neither is to the production runtime.
 		const kelvin = 'websoc\u212Aet';
 		expect(kelvin.toLowerCase()).toBe('websocket');
 		expect(webSocketHandshakeRefusal(read(replaced('Upgrade', kelvin)))).toBe(400);
@@ -317,7 +317,7 @@ describeUWS('the handshake is judged before capacity', () => {
 	}
 
 	it('answers a malformed handshake 400 under siege, where a complete one is shed 503', async () => {
-		// The native runtime validates first, so a junk handshake is never
+		// The production runtime validates first, so a junk handshake is never
 		// answered as load, and never counted toward keeping the posture raised.
 		const { createTestServer } = await import('../src/testing.js');
 		const metrics = recordingRegistry();

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- Clarified which protocol bindings and close behavior apply to the server.
+  The delivery test vectors are reusable by any compatible adapter.
+
 ### Security
 
 - WebSocket compression keeps at most ten adapter-owned async zlib operations

@@ -8,12 +8,12 @@
 // first value of each - and asks the rule of that, ahead of every capacity
 // answer.
 //
-// The rule is the native runtime's, line for line, so an app sees the same
+// The rule is the production runtime's, line for line, so an app sees the same
 // status from both: 400 for a request that is not a handshake anyone could
 // complete, and 426 with `Sec-WebSocket-Version: 13` for one asking for a
 // version this server does not speak, which is the answer RFC 6455 4.4 gives
 // the client to retry with. Letter case is folded and whitespace trimmed in
-// ASCII only, as the native runtime does.
+// ASCII only, as the production runtime does.
 
 /**
  * A Sec-WebSocket-Key is the base64 of exactly 16 octets: 22 significant

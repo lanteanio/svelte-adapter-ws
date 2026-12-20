@@ -869,6 +869,10 @@
 			{
 				"lead": " * Build the stateless cell-snapshot wire codec - the stateless twin of the smooth\n * codec used for spatial cell-topic interest. `shared: true` (no per-connection\n * state), so a cell topic fans out natively to its subscribers. Encodes\n * interpolated entity snapshots or batches so every subscriber's frame is\n * byte-identical. `binary: false` returns null.\n",
 				"ours": " * Build the stateless cell-snapshot wire codec - the stateless twin of the smooth\n * codec used for spatial cell-topic interest. `shared: true` (no per-connection\n * state), so a cell topic shares its payload across subscribers. Encodes\n * interpolated entity snapshots or batches so every subscriber's frame is\n * byte-identical. `binary: false` returns null.\n"
+			},
+			{
+				"lead": "to the native ",
+				"ours": "to the production "
 			}
 		]
 	},
@@ -1697,7 +1701,13 @@
 		]
 	},
 	{
-		"file": "src/runtime/utils/close-contract.js"
+		"file": "src/runtime/utils/close-contract.js",
+		"adaptations": [
+			{
+				"lead": "The native ",
+				"ours": "The server "
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/timing-wheel.js",
@@ -1999,7 +2009,14 @@
 		"file": "src/runtime/utils/ws-compress.js"
 	},
 	{
-		"file": "src/runtime/utils/ws-handshake.js"
+		"file": "src/runtime/utils/ws-handshake.js",
+		"adaptations": [
+			{
+				"lead": "the native ",
+				"ours": "the production ",
+				"all": true
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/ws-symbols.js",
@@ -3371,6 +3388,10 @@
 			{
 				"lead": " * Create a mock WebSocket that mimics the uWS / vite wrapper API.",
 				"ours": " * Create a mock WebSocket that mimics the ws facade / vite wrapper API."
+			},
+			{
+				"lead": "Restore the native ",
+				"ours": "Restore the default "
 			}
 		]
 	},
@@ -4339,6 +4360,10 @@
 				"lead": "([a-z]+)",
 				"ours": "([a-zA-Z]+)",
 				"all": true
+			},
+			{
+				"lead": "Without the native ",
+				"ours": "Without the server "
 			}
 		]
 	},
@@ -5605,7 +5630,18 @@
 		]
 	},
 	{
-		"file": "test/ws-handshake-real.test.js"
+		"file": "test/ws-handshake-real.test.js",
+		"adaptations": [
+			{
+				"lead": "the native ",
+				"ours": "the production ",
+				"all": true
+			},
+			{
+				"lead": "The native ",
+				"ours": "The production "
+			}
+		]
 	},
 	{
 		"file": "test/surface-policy-parity.test.js",
@@ -6782,6 +6818,10 @@
 				"lead": "e.event === 'pressure.sample-failed'",
 				"ours": "e.event === 'pressure.sample-failed' && e.attributes.phase === 'memory'",
 				"all": true
+			},
+			{
+				"lead": "always calls the native ",
+				"ours": "always calls the Node.js "
 			}
 		]
 	},

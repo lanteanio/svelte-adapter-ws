@@ -69,7 +69,7 @@ function buildGroup(names) {
 }
 
 export default async function setup() {
-	// Without the native runtime every suite that needs a build is skipped, so
+	// Without the server runtime every suite that needs a build is skipped, so
 	// building would be pure cost. `real-runtime.js` already turns absence into a
 	// hard failure under CI / REQUIRE_UWS, so this is only the local convenience
 	// case.

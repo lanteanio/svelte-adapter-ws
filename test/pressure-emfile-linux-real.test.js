@@ -29,7 +29,7 @@ const { setOperationalEventSink } = await load('diagnostic.js');
 const { processResourceProbes } = await load('leak-probes.js');
 
 // Pure pass-through observer around the real native process.memoryUsage:
-// always calls the native implementation and rethrows real kernel errors so
+// always calls the Node.js implementation and rethrows real kernel errors so
 // assertions prove actual EMFILE throws during exhaustion and actual native
 // successes after recovery rather than faked outcomes.
 const nativeMemoryUsage = process.memoryUsage.bind(process);

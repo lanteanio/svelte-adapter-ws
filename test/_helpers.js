@@ -25,7 +25,7 @@ export function installFakeRuntimeClock() {
 	setRuntimeEnv({ clock: { now: () => Date.now(), monotonic: () => Date.now() } });
 }
 
-/** Restore the native runtime clock. Pair with {@link installFakeRuntimeClock}. */
+/** Restore the default runtime clock. Pair with {@link installFakeRuntimeClock}. */
 export function releaseRuntimeClock() {
 	resetRuntimeEnv();
 }
