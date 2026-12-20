@@ -82,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The Docs link in the README now opens the setup guide for svelte-adapter-ws.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files
   over 4 MiB and overflow assets stream from the indexed build directory.
 - SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
