@@ -198,6 +198,8 @@ export function createCrdtChannel(options) {
 	// State vectors do not acknowledge deletes. Even after an upload, a
 	// later downgrade needs one full exchange to confirm local edits.
 	let localWrites = false;
+	// A subsequent grant cannot acknowledge edits rejected by an earlier sync.
+	let correctionOwed = false;
 	let degraded = false;
 	/** Dispatched transport.sync calls that have not settled yet. */
 	let inFlightSyncs = 0;
@@ -214,7 +216,7 @@ export function createCrdtChannel(options) {
 	let lastStatus = '';
 	/** @type {{ read: boolean, write: boolean, comment: boolean } | null} */
 	let access = null;
-	const replacing = () => localWrites && access?.write === false;
+	const replacing = () => correctionOwed || (localWrites && access?.write === false);
 	/** The resolved wire topic, learned from the first sync reply. */
 	let wireTopic = null;
 	/** @type {(() => void) | null} */
@@ -276,6 +278,11 @@ export function createCrdtChannel(options) {
 	function onDocUpdate(update, origin) {
 		if (destroyed || origin === REMOTE_ORIGIN) return;
 		localWrites = true;
+		// Nested Yjs handles can change the document outside a facet setter.
+		if (access?.write === false) {
+			correctionOwed = true;
+			return;
+		}
 		if (!synced) return;
 		sendUpstream(update);
 	}
@@ -451,6 +458,7 @@ export function createCrdtChannel(options) {
 				// revocation - so an access CHANGE must always reach the state
 				// callback, even on an otherwise-silent healthy reconcile, or the
 				// UI keeps inputs enabled while the mutators throw.
+				const previousAccess = access;
 				let accessChanged = false;
 				if (record != null) {
 					const next = {
@@ -475,18 +483,26 @@ export function createCrdtChannel(options) {
 					const changed = synced || accessChanged;
 					synced = false;
 					if (!snapshot) {
+						// A grant must not expose a writable draft about to be replaced.
+						if (correctionOwed && previousAccess?.write === false) access = previousAccess;
+						correctionOwed = true;
 						// A delta omits structs already present in the local vector.
 						if (changed) notifyState();
 						if (lastStatus === 'open') resync();
 						return;
 					}
+					// Observers may write during a correction. Only clear the old draft.
+					const pending = correctionOwed;
+					correctionOwed = localWrites = false;
 					if ((reply.sv != null && !vector) || !restoreSnapshot(doc, diff, vector, facets)) {
+						localWrites = true;
+						correctionOwed = pending;
+						if (pending) access = previousAccess;
 						if (degraded && changed) notifyState();
 						setDegraded(true);
 						scheduleRetry();
 						return;
 					}
-					localWrites = false;
 					if (destroyed || gen !== syncGen) return;
 					checkPending();
 				} else if (diff !== null) {

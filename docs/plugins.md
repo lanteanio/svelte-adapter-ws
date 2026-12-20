@@ -482,7 +482,9 @@ If a delta cannot settle those edits, the channel requests a complete
 snapshot with the empty Yjs state vector (`[0]`). On a valid reply the
 mounted document shows the server's state again. Existing facets and
 observers stay connected. A missing or invalid correction leaves the
-mount unsynced and the channel retries. Check `readOnly` before editing.
+mount unsynced and the channel retries. Edits through nested handles
+while read-only stay local and are discarded before a new grant takes
+effect. Check `readOnly` before editing.
 
 ## CRDT byte budgets
 

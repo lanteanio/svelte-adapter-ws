@@ -155,6 +155,38 @@
 			{
 				"lead": "Re-run the sync exchange now (also runs on every 'open').",
 				"ours": "Re-run now. Initial open, reconnect and recovery-driven refocus also sync."
+			},
+			{
+				"lead": "\tlet localWrites = false;\n\tlet degraded = false;\n",
+				"ours": "\tlet localWrites = false;\n\t// A subsequent grant cannot acknowledge edits rejected by an earlier sync.\n\tlet correctionOwed = false;\n\tlet degraded = false;\n"
+			},
+			{
+				"lead": "\tconst replacing = () => localWrites && access?.write === false;\n",
+				"ours": "\tconst replacing = () => correctionOwed || (localWrites && access?.write === false);\n"
+			},
+			{
+				"lead": "\t\tlocalWrites = true;\n\t\tif (!synced) return;\n",
+				"ours": "\t\tlocalWrites = true;\n\t\t// Nested Yjs handles can change the document outside a facet setter.\n\t\tif (access?.write === false) {\n\t\t\tcorrectionOwed = true;\n\t\t\treturn;\n\t\t}\n\t\tif (!synced) return;\n"
+			},
+			{
+				"lead": "\t\t\t\t// UI keeps inputs enabled while the mutators throw.\n\t\t\t\tlet accessChanged = false;\n",
+				"ours": "\t\t\t\t// UI keeps inputs enabled while the mutators throw.\n\t\t\t\tconst previousAccess = access;\n\t\t\t\tlet accessChanged = false;\n"
+			},
+			{
+				"lead": "\t\t\t\t\tif (!snapshot) {\n\t\t\t\t\t\t// A delta omits structs already present in the local vector.\n",
+				"ours": "\t\t\t\t\tif (!snapshot) {\n\t\t\t\t\t\t// A grant must not expose a writable draft about to be replaced.\n\t\t\t\t\t\tif (correctionOwed && previousAccess?.write === false) access = previousAccess;\n\t\t\t\t\t\tcorrectionOwed = true;\n\t\t\t\t\t\t// A delta omits structs already present in the local vector.\n"
+			},
+			{
+				"lead": "\t\t\t\t\t}\n\t\t\t\t\tif ((reply.sv != null && !vector) || !restoreSnapshot(doc, diff, vector, facets)) {\n",
+				"ours": "\t\t\t\t\t}\n\t\t\t\t\t// Observers may write during a correction. Only clear the old draft.\n\t\t\t\t\tconst pending = correctionOwed;\n\t\t\t\t\tcorrectionOwed = localWrites = false;\n\t\t\t\t\tif ((reply.sv != null && !vector) || !restoreSnapshot(doc, diff, vector, facets)) {\n"
+			},
+			{
+				"lead": "\t\t\t\t\tif ((reply.sv != null && !vector) || !restoreSnapshot(doc, diff, vector, facets)) {\n\t\t\t\t\t\tif (degraded && changed) notifyState();\n",
+				"ours": "\t\t\t\t\tif ((reply.sv != null && !vector) || !restoreSnapshot(doc, diff, vector, facets)) {\n\t\t\t\t\t\tlocalWrites = true;\n\t\t\t\t\t\tcorrectionOwed = pending;\n\t\t\t\t\t\tif (pending) access = previousAccess;\n\t\t\t\t\t\tif (degraded && changed) notifyState();\n"
+			},
+			{
+				"lead": "\t\t\t\t\tlocalWrites = false;\n",
+				"ours": ""
 			}
 		]
 	},
