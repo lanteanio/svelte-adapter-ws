@@ -22,14 +22,14 @@
 // downstream of that is production code either way.
 
 import { spawn } from 'node:child_process';
-import { readFileSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createServer } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildRuntime } from './helpers/build-runtime.js';
-import { expectStatement, expectStatementBlockCount } from './helpers/source-pins.js';
+import { Worker } from 'node:worker_threads';
 
 /** @type {Array<() => void>} */
 const cleanups = [];
@@ -193,7 +193,7 @@ async function waitFor(output, needle, ms = 10000) {
 function whenExited(proc, ms) {
 	return new Promise((resolve) => {
 		const timer = setTimeout(() => resolve(null), ms);
-		proc.on('exit', (code, signal) => {
+		proc.once('close', (code, signal) => {
 			clearTimeout(timer);
 			resolve(code === null && signal ? `killed:${signal}` : (code ?? 0));
 		});
@@ -257,7 +257,6 @@ describe('the entry under a stop signal', () => {
 
 		requestShutdown(proc);
 		expect(await whenExited(proc, 30000)).toBe(0);
-		await closed;
 		expect(output.text, 'the sequence threw').toContain('__CLOSE_IDLE_THREW__');
 		expect(output.text).toContain('[hold] aborted: The server shut down before the request finished');
 		expect(output.text).not.toContain('[hold] released');
@@ -407,66 +406,123 @@ export class Server {
 	}, 60000);
 });
 
-// The cluster primary and its workers run only under CLUSTER_WORKERS, which
-// needs Linux, so what they install is pinned from source here.
-const entrySource = readFileSync(fileURLToPath(new URL('../src/runtime/index.js', import.meta.url)), 'utf8').replace(/\r\n/g, '\n');
+describe.runIf(process.platform === 'linux')('cluster process exits', () => {
+	it.each([false, true])('forces a second signal with a held request (blocked worker: %s)', async (blocked) => {
+		const payload = buildRuntime({
+			native: true,
+			serverSource: `
+				import { workerData } from 'node:worker_threads';
+				export class Server {
+					async init() {}
+					async respond(request) {
+						if (new URL(request.url).pathname !== '/hold') return new Response('ok');
+						process.stdout.write('holding on ' + workerData.totalWorkers + ' workers\\n');
+						if (${blocked}) setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000));
+						return new Promise(() => {});
+					}
+				}
+			`
+		});
+		linkPackages(payload);
+		const port = await freePort();
+		const { proc, output, ready } = startEntry(writeWrapper(payload.dir), {
+			CLUSTER_WORKERS: '2', PORT: String(port), SHUTDOWN_DELAY_MS: '30000'
+		}, text => text.includes('Ready for traffic'));
+		const exit = whenExited(proc, 30000);
+		expect(await ready, output.text).toBe(true);
+		const held = holdRequest(port, '/hold');
+		await waitFor(output, 'holding on 2 workers');
+		requestShutdown(proc);
+		await waitFor(output, 'Primary received SIGTERM');
+		requestShutdown(proc, 'SIGINT');
+		expect(await exit, output.text).toBe(blocked ? 'killed:SIGKILL' : 1);
+		expect(await held).toBe('reset');
+		if (blocked) expect(output.text).toContain('[ADAPTER-ERR-WORKER-EXIT-SIGKILL]');
+		else expect(output.text).not.toContain('restarting in');
+	}, 45000);
 
-describe('a cluster primary under a second stop signal', () => {
-	const source = entrySource;
+	it.each([1, 2])('exhausts the restart budget with %i configured workers', async count => {
+		const payload = buildRuntime({
+			native: true,
+			replace: { WORKERS_CONFIG: JSON.stringify({ compute: count - 1 }) },
+			// Run the actual supervisor through its whole budget without
+			// waiting for the exponential backoff between failed boots.
+			primaryInitSource: `
+				import { setRuntimeEnv } from '../runtime.js';
+				export default function init() {
+					setRuntimeEnv({ timers: { set: (callback, ms, ...args) => setTimeout(callback, 1, ...args) } }, { force: true });
+				}
+			`,
+			serverSource: `
+				import { workerData } from 'node:worker_threads';
+				if (workerData.role === 'io') process.exit(1);
+				export class Server {
+					async init() {}
+					async respond() { return new Response('ok'); }
+				}
+			`
+		});
+		linkPackages(payload);
+		const { proc, output } = startEntry(writeWrapper(payload.dir), {
+			CLUSTER_WORKERS: String(count), PORT: String(await freePort())
+		}, () => false);
+		const exit = await whenExited(proc, 60000);
+		expect(output.text).toContain('[ADAPTER-ERR-WORKER-RESTART-LIMIT]');
+		expect(exit, output.text).toBe(count === 1 ? 1 : 'killed:SIGKILL');
+	}, 70000);
+});
 
-	it('hands every stop signal after boot to graceful_shutdown, which forces a second one', () => {
-		const opening = '\tconst onPrimarySignal = (reason) => {\n';
-		const start = source.indexOf(opening);
-		expect(start, 'the primary has no signal handler').toBeGreaterThan(-1);
-		const end = source.indexOf('\n\t};\n', start);
-		expect(end, 'the handler has no end').toBeGreaterThan(start);
-		const code = source.slice(start + opening.length, end).split('\n')
-			.map((line) => line.trim()).filter((line) => line !== '' && !line.startsWith('//'));
-		expect(code.slice(0, 2)).toEqual([
-			'if (primary_booted) { graceful_shutdown(reason); return; }',
-			'if (boot_signal) { force_shutdown(); return; }'
-		]);
-		const guard = source.indexOf('\tasync function graceful_shutdown(reason) {\n\t\tif (shutting_down) { force_shutdown(); return; }\n\t\tshutting_down = true;\n');
-		expect(guard, 'graceful_shutdown forces a shutdown already running').toBeGreaterThan(-1);
+it.runIf(process.platform === 'linux').each(['fatal', 'uncaught', 'handled'])('handles in-flight worker requests on %s errors', async mode => {
+	const payload = buildRuntime({
+		native: true,
+		serverSource: `
+			import { workerData } from 'node:worker_threads';
+			import { fatal } from '../utils/assertions.js';
+			export class Server {
+				async init() {}
+				async respond(request) {
+					if (new URL(request.url).pathname !== '/hold') return new Response('ok');
+					request.signal.addEventListener('abort', () => Atomics.store(workerData.aborted, 0, 1));
+					return new Promise(resolve => {
+						if (workerData.mode === 'handled') {
+							process.once('uncaughtException', () => resolve(new Response('handled')));
+						}
+						setImmediate(() => {
+							if (workerData.mode === 'fatal') fatal(false, 'worker.exit');
+							else throw new Error('uncaught in worker');
+						});
+					});
+				}
+			}
+		`
 	});
-
-	it('stops respawns, asks every worker to exit 1, and exits 1 once the fleet is gone', () => {
-		const opening = '\tfunction force_shutdown() {\n';
-		const start = source.indexOf(opening);
-		expect(start, 'the primary has no forced shutdown').toBeGreaterThan(-1);
-		const end = source.indexOf('\n\t}\n', start);
-		expect(end, 'the forced shutdown has no end').toBeGreaterThan(start);
-		const body = source.slice(start, end + 3);
-		for (const statement of ['shutdown_exit_code = 1;', 'shutting_down = true;', 'restartSupervisor.stopAll();', 'closePostureExport();',
-			'for (const [worker] of workers) requestWorkerExit(worker, 1);', 'if (workers.size === 0) process.exit(1);']) {
-			expectStatement(body, statement, 'the forced shutdown runs ' + statement);
+	linkPackages(payload);
+	const port = await freePort();
+	const env = { ...process.env, HOST: '127.0.0.1', PORT: String(port), NODE_ENV: 'production' };
+	delete env.VITEST;
+	const aborted = new Int32Array(new SharedArrayBuffer(4));
+	const worker = new Worker(path.join(payload.dir, 'index.js'), {
+		env, workerData: { role: 'io', totalWorkers: 2, mode, aborted }
+	});
+	try {
+		const errors = [];
+		worker.on('error', error => errors.push(error.message));
+		const exit = new Promise(resolve => worker.once('exit', resolve));
+		const ready = new Promise(resolve => worker.on('message', msg => {
+			if (msg.type === 'ready') resolve('ready');
+		}));
+		expect(await Promise.race([ready, exit]), errors.join('\n')).toBe('ready');
+		const response = await holdRequest(port, '/hold');
+		if (mode === 'handled') {
+			expect(response).toBe('handled');
+			expect(Atomics.load(aborted, 0)).toBe(0);
+		} else {
+			expect(await exit).toBe(mode === 'fatal' ? 78 : 1);
+			expect(response).toBe('reset');
+			expect(errors).toEqual(mode === 'fatal' ? [] : ['uncaught in worker']);
+			expect(Atomics.load(aborted, 0)).toBe(1);
 		}
-		expectStatement(source, 'process.exit(shutdown_exit_code);', 'the last worker exit carries the shutdown exit code');
-	});
-});
-
-describe('a worker that fatal() or an uncaught exception ends', () => {
-	const source = entrySource;
-
-	it('aborts what is still in flight before fatal() exits', () => {
-		const start = source.indexOf('\t\tsetFatalSink({\n');
-		expect(start, 'the worker installs no fatal sink').toBeGreaterThan(-1);
-		const close = '\n\t\t});';
-		const end = source.indexOf(close, start);
-		expect(end, 'the sink has no end').toBeGreaterThan(start);
-		expectStatementBlockCount(source.slice(start, end + close.length), ['abortInFlightRequests();', 'process.exit(code);'], 1,
-			'the sink aborts the requests in flight, then exits');
-	});
-
-	it('aborts what is still in flight on an uncaught exception no application handler keeps', () => {
-		const opening = "\t\tprocess.on('uncaughtExceptionMonitor', () => {\n";
-		const start = source.indexOf(opening);
-		expect(start, 'the worker watches no uncaught exception').toBeGreaterThan(-1);
-		const close = '\n\t\t});';
-		const end = source.indexOf(close, start);
-		expect(end, 'the monitor has no end').toBeGreaterThan(start);
-		expectStatement(source.slice(start, end + close.length),
-			"if (process.listenerCount('uncaughtException') === 0) abortInFlightRequests();",
-			'the monitor aborts the requests in flight when nothing keeps the worker');
-	});
-});
+	} finally {
+		await worker.terminate();
+	}
+}, 30000);
