@@ -381,6 +381,26 @@ follows the same two branches without `path`. See the
   An explicit `null`, boolean, object or array gets a `game-denied` reply
   with reason `INVALID`.
 
+### Binary game messages
+
+For `game:1` and `game.fanout:1`, set the low seven bits of the schema byte
+to `1`. Encode exactly one tuple, either `[event, data]` or `[event, data, id]`.
+Use a string or finite number for the optional ID. Remove padding and extra
+tuple elements before sending.
+
+- Send `game:1` inputs with tag `0x03` and sequence zero. After negotiating
+  `wire.noseq:1` and receiving `noSeq: true` in `hello-ok`, you can omit the
+  zero and write `0x81` as the schema byte.
+- Use tag `0x04` with a positive sequence and an epoch for sequenced
+  `game.fanout:1` deliveries. The bundled client also accepts unsequenced
+  `0x03` deliveries. Send the zero sequence explicitly unless the client
+  advertised `wire.noseq:1`.
+
+The server drops unsupported versions, truncated payloads and payloads
+with trailing bytes without replying. A decoded tuple of the wrong length
+gets `game-denied` with reason `INVALID` for a sender with a publish grant
+or `FORBIDDEN` without one. The bundled client ignores malformed deliveries.
+
 ### Check CRDT limits before loading stored documents
 
 `createCrdtAuthority` defaults to 1 MiB per document and the smaller of

@@ -109,6 +109,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Cluster workers preserve the context of each publish across both relay
   transports, including explicitly detached publishes. Policy-deferred
   operations keep their registration context, including explicit detachment.
+- Custom peers sending `game:1` or `game.fanout:1` frames must use schema
+  version 1 and encode exactly `[event, data]` or `[event, data, id]`.
+  [Remove extra fields and trailing bytes](./MIGRATION.md#binary-game-messages)
+  before upgrading.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files
   over 4 MiB and overflow assets stream from the indexed build directory.
 - SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
