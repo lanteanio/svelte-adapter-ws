@@ -382,7 +382,7 @@ export interface WebSocketOptions {
 	 * - `ws_connection_headroom` - remaining reserved-or-live connection
 	 *   permits (gauge). Registered only when `maxConnections` is enabled
 	 *   and updated on each permit acquire/release.
-	 * - `waiting_room_queue_depth` - clients polling the waiting room
+	 * - `waiting_room_queue_depth` - recent waiting-room poll requests, including repeats
 	 *   (gauge, sampled; `0` when the room is off).
 	 * - `protection_posture_state` - `0` normal / `1` elevated / `2` siege
 	 *   (gauge, sampled).
@@ -486,8 +486,10 @@ export interface WebSocketOptions {
 	 *   the reporting worker at quarantine (gauge). Measured from the peer's
 	 *   last drain progress, so it reads "stopped draining", not "behind".
 	 * - `relay_frame_refused_total{lane}` - publishes refused by the sender-side
-	 *   relay frame ceiling; local subscribers still received them (counter).
-	 *   `lane` is `publish` or `batched`.
+	 *   relay frame ceiling or the fixed 65535-byte UTF-8 name limit (counter).
+	 *   `publish` and `batched` retain local delivery; `coalesced` performs no
+	 *   local delivery and refused values reach no sibling workers. `lane` is
+	 *   `publish`, `batched`, or `coalesced`.
 	 * - `relay_frame_oversized_total` - relay frames the primary refused to
 	 *   reassemble at the reader ceiling, attributed once to a surviving
 	 *   worker's registry (counter).

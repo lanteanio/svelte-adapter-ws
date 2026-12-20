@@ -209,7 +209,7 @@ const SIGNAL_DEFINITIONS = [
 	{ name: 'upgrade_deferred_oldest_age_seconds', type: 'gauge', labels: [], unit: 'seconds', scope: 'worker', aggregate: 'max', help: 'Age of the oldest callback in the bounded upgrade pacing queue' },
 	{ name: 'upgrade_deferred_rejected_total', type: 'counter', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Upgrade callbacks shed because the bounded deferral queue was full' },
 	{ name: 'ws_connection_headroom', type: 'gauge', labels: [], unit: null, scope: 'worker', aggregate: 'sum', optional: true, help: 'Remaining reserved-or-live WebSocket connection permits' },
-	{ name: 'waiting_room_queue_depth', type: 'gauge', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Clients currently polling the waiting room' },
+	{ name: 'waiting_room_queue_depth', type: 'gauge', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Recent waiting-room poll requests, including repeated polls' },
 
 	// - Protection posture ------------------------------------------------
 	{ name: 'protection_posture_transitions_total', type: 'counter', labels: ['from', 'to'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Protection posture level changes' },
@@ -287,7 +287,7 @@ const SIGNAL_DEFINITIONS = [
 	// counted on the worker that refused to send; oversized is a primary-side
 	// incident attributed once to a surviving worker registry, like the
 	// quarantines.
-	{ name: 'relay_frame_refused_total', type: 'counter', labels: ['lane'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Publishes refused by the sender-side relay frame ceiling; local subscribers still received them' },
+	{ name: 'relay_frame_refused_total', type: 'counter', labels: ['lane'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Publishes refused by the sender-side relay frame ceiling or the fixed 65535-byte UTF-8 name limit; publish/batched lanes retain local delivery, coalesced performs none and refused values reach no sibling workers' },
 	{ name: 'relay_frame_oversized_total', type: 'counter', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Relay frames refused at the reassembly ceiling; the sending worker relay stream was stopped' },
 
 	// - Framework invariants ----------------------------------------------
@@ -366,7 +366,7 @@ const LABEL_DOMAINS = Object.freeze({
 		reason: Object.freeze({ kind: 'enum', dataClass: 'operational', values: Object.freeze(['bytes', 'age']) })
 	}),
 	relay_frame_refused_total: Object.freeze({
-		lane: Object.freeze({ kind: 'enum', dataClass: 'operational', values: Object.freeze(['publish', 'batched']) })
+		lane: Object.freeze({ kind: 'enum', dataClass: 'operational', values: Object.freeze(['publish', 'batched', 'coalesced']) })
 	}),
 	egress_refused_total: Object.freeze({
 		scope: Object.freeze({ kind: 'enum', dataClass: 'operational', values: Object.freeze(['topic', 'tenant']) })

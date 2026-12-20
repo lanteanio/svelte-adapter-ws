@@ -151,7 +151,7 @@ export function setRelayFrameCeiling(bytes, onRefused) {
 }
 
 /**
- * A refusal is never silent: the publish reached local subscribers, the cluster did not.
+ * Report refusals on every lane. The coalesced lane has no local delivery.
  * @param {'publish' | 'batched' | 'coalesced'} lane
  * @param {string} topic
  * @param {number} bytes
@@ -238,8 +238,7 @@ function flushRelayBatch(commit) {
 	relayBatch = null;
 	if (!batch) return false;
 	// Frame admission, decided once for the whole relay and ABOVE the lane
-	// split so both lanes inherit it. A refused message still reached this
-	// worker's own subscribers. Only admitted frames enter an outbound
+	// split so both lanes inherit it. Only admitted frames enter an outbound
 	// ordinal stream. The fast path checks lengths without allocating. Only
 	// a message in the undecidable band needs a byte count.
 	let admitted = batch;

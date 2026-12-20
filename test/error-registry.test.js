@@ -46,6 +46,12 @@ describe('error catalog', () => {
 			.map(entry => entry.id);
 		expect(sharedOrder.length).toBeGreaterThan(0);
 		expect(ADAPTER_ERROR_REGISTRY.map(entry => entry.id)).toEqual(sharedOrder);
+		const refusal = entry => entry.id === ADAPTER_ERROR_IDS.RELAY_FRAME_REFUSED;
+		const reference = lead.ADAPTER_ERROR_REGISTRY.find(refusal);
+		expect(ADAPTER_ERROR_REGISTRY.find(refusal)).toEqual({
+			...reference,
+			messagePrefix: reference.messagePrefix.replace('svelte-adapter-uws', 'svelte-adapter-ws')
+		});
 	});
 
 	it('links the cluster configuration error to operator guidance', () => {

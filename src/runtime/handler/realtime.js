@@ -609,7 +609,7 @@ function bindMetricsRegistry(registry, preMirrored) {
 			))
 			: undefined;
 		const gQueueDepth = containMetricInstrument(METRICS?.gauge(
-			'waiting_room_queue_depth', 'Clients currently polling the waiting room'
+			'waiting_room_queue_depth', 'Recent waiting-room poll requests, including repeated polls'
 		));
 		// Outbound-backpressure telemetry, sampled from the 1 Hz pressure snapshot.
 		const gBackpressureMaxBytes = containMetricInstrument(METRICS?.gauge(
@@ -737,7 +737,7 @@ function bindMetricsRegistry(registry, preMirrored) {
 			'relay_spill_pending_age_seconds', 'Worst oldest-pending age observed at relay spill quarantine', []
 		));
 		const mRelayFrameRefused = containMetricInstrument(METRICS?.counter(
-			'relay_frame_refused_total', 'Publishes refused by the sender-side relay frame ceiling; local subscribers still received them', ['lane']
+			'relay_frame_refused_total', 'Publishes refused by the sender-side relay frame ceiling or the fixed 65535-byte UTF-8 name limit; publish/batched lanes retain local delivery, coalesced performs none and refused values reach no sibling workers', ['lane']
 		));
 		const mEgressRefused = containMetricInstrument(METRICS?.counter(
 			'egress_refused_total', 'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them', ['scope']

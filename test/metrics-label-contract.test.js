@@ -24,6 +24,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'acorn';
 import ts from 'typescript';
+import { createPollCounter } from '../src/runtime/utils/upgrade-admission.js';
 import {
 	SIGNALS,
 	validateObservabilityContract
@@ -268,6 +269,23 @@ describe('metrics label contract', () => {
 		}
 		const manifest = new Map(SIGNALS.map((s) => [s.name, s]));
 		const fromRegistry = SIGNALS.filter((s) => s.merged !== true).map((s) => s.name);
+
+		it('describes repeated waiting-room polls as requests', () => {
+			const polls = createPollCounter(1000);
+			polls.record(0);
+			polls.record(1);
+			expect(polls.depth(2)).toBe(2);
+			expect(registered.get('waiting_room_queue_depth').help).toBe(
+				'Recent waiting-room poll requests, including repeated polls'
+			);
+		});
+
+		it('declares every refusal lane and explains when delivery is local', () => {
+			const signal = manifest.get('relay_frame_refused_total');
+			expect(signal.labelDomains.lane.values).toEqual(['publish', 'batched', 'coalesced']);
+			expect(signal.help).toContain('65535-byte UTF-8 name limit');
+			expect(signal.help).toContain('publish/batched lanes retain local delivery, coalesced performs none');
+		});
 
 		it('every registered metric exactly matches manifest factory type, labels, and help', () => {
 			const undeclared = [...registered.keys()].filter((n) => !manifest.has(n)).sort();
