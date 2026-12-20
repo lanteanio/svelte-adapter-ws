@@ -213,6 +213,15 @@ function get(reqPath) {
 	return fetch(`http://127.0.0.1:${port}${reqPath}`);
 }
 
+it('allows optional platform reads while prerendering and previewing without a live plugin', () => {
+	const emulator = adapter({ websocket: true }).emulate();
+	for (const prerender of [false, true, 'auto']) {
+		const platform = emulator.platform({ config: {}, prerender });
+		expect(platform?.requestId).toBeUndefined();
+		expect(platform).toBeUndefined();
+	}
+});
+
 it('gives each emulated Kit request its own request ID and the dev platform', () => {
 	const saved = globalThis.__uws_dev_platform;
 	const shared = { workerId: 2 };

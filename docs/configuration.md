@@ -357,6 +357,12 @@ and `primaryInit` with the app. Each gets a separate entry so starting the
 cluster primary does not load the WebSocket handler. Without the plugin,
 building those modules requires esbuild in the app.
 
+SvelteKit can run server hooks during prerendering and preview. In these
+modes, and in development without the plugin, `event.platform` is undefined.
+Read optional fields with `event.platform?.requestId`. For operations that
+need the WebSocket server, run `vite dev` with the plugin or start the
+built server with `node build`.
+
 ## Tracing
 
 Set `tracing` to a server module whose default export or named `tracing` or

@@ -264,6 +264,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   candidate when you delete one, and serves new code when you recreate
   it. Removing an explicitly configured file refuses upgrades and
   authentication until the file returns.
+- A hook can read `event.platform?.requestId` during prerendering and
+  preview, including [builds without the Vite plugin](docs/configuration.md#building-server-modules).
+  When no development server provides a platform, the adapter returns
+  `undefined` instead of throwing on property access.
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the
   failed request releases its timer without disturbing another request.
