@@ -14,12 +14,17 @@ Early version. We recommend [svelte-adapter-uws](https://www.npmjs.com/package/s
 
 ## Quick start
 
+Moving from `@sveltejs/adapter-node`? [Replace adapter-node](./MIGRATION.md#replace-adapter-node)
+to serve HTTP only, then add WebSockets when you need them.
+
+**SvelteKit 2** can use the published release. Run this in your app.
+
 ```sh
-npm install svelte-adapter-ws
+npm install svelte-adapter-ws@0.0.1
 ```
 
-Run this in your SvelteKit app. Version 0.0.1 supports SvelteKit 2 only.
-For **SvelteKit 3**, use [a compatible release or a local build](#requirements).
+**SvelteKit 3** needs [a compatible build](#requirements).
+The published 0.0.1 package supports SvelteKit 2 only.
 
 ### Configure Vite
 
@@ -149,11 +154,9 @@ Use Node 22 or later. SvelteKit 3 requires Node 22.17 or newer. Check the
 production dependencies. The built server loads [ws](https://github.com/websockets/ws)
 at runtime. The browser client works in current Chromium, Firefox and WebKit browsers.
 
-For SvelteKit 3, choose a release whose `@sveltejs/kit` peer range includes
-3.x. For a prerelease tagged `next`, run `npm install svelte-adapter-ws@next`.
-If your registry has no compatible release, run `npm pack` in the adapter
-checkout. In your app, run `npm install` followed by the path to the resulting
-`.tgz` file.
+For SvelteKit 3, check that the package's `@sveltejs/kit` peer range includes
+3.x. To install this checkout, run `npm pack` at its root. In your app,
+run `npm install` followed by the path to the resulting `.tgz` file.
 
 ## Upgrading
 

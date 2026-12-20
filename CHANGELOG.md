@@ -82,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The [migration guide](./MIGRATION.md#replace-adapter-node) shows how to replace adapter-node for HTTP and when to use a local build for SvelteKit 3.
 - The Docs link in the README now opens the setup guide for svelte-adapter-ws.
 - The README now recommends svelte-adapter-uws for production until svelte-adapter-ws reaches 0.6.0.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files

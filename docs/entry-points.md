@@ -1,6 +1,6 @@
 # Public entry points
 
-[Overview](../README.md) | [Reference](../README.md#documentation)
+[Overview](../README.md) | [Replace adapter-node](../MIGRATION.md#replace-adapter-node) | [Reference](../README.md#documentation)
 
 Each package name links to the declarations in this release. The last column opens the shared guide in svelte-adapter-uws. Replace the package prefix in those examples with `svelte-adapter-ws` and check the local declaration before using features from a newer release. Use the [local configuration](./configuration.md) for transport options.
 

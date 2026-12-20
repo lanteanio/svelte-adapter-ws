@@ -114,6 +114,38 @@ it('exposes the adapter factory and the public hook and commit types from the pa
 	`], { cwd: consumer, stdio: 'pipe' });
 }, 180000);
 
+it('links both package introductions to runnable HTTP adapter examples', () => {
+	const section = 'replace-adapter-node';
+	for (const file of ['README.md', 'docs/entry-points.md']) {
+		const tokens = markdown.parse(readFileSync(join(installed, file), 'utf8'), {});
+		const destinations = tokens.flatMap(token => token.children ?? [])
+			.filter(child => child.type === 'link_open')
+			.map(child => child.attrGet('href'));
+		expect(destinations).toContain((file === 'README.md' ? './' : '../') + 'MIGRATION.md#' + section);
+	}
+	const doc = readFileSync(join(installed, 'MIGRATION.md'), 'utf8');
+	const tokens = markdown.parse(doc, {});
+	const start = tokens.findIndex((token, i) => token.type === 'heading_open' &&
+		tokens[i + 1].content.toLowerCase().replaceAll(' ', '-') === section);
+	expect(start).toBeGreaterThan(-1);
+	const examples = [];
+	for (const token of tokens.slice(start + 1)) {
+		if (token.type === 'heading_open' && token.tag === 'h2') break;
+		if (token.type === 'fence' && token.info === 'js') examples.push(token.content);
+	}
+	expect(examples).toHaveLength(2);
+	for (const [index, code] of examples.entries()) {
+		const file = 'http-' + index + '.mjs';
+		writeFileSync(join(consumer, file), code);
+		execFileSync(process.execPath, ['--input-type=module', '-e', `
+			import assert from 'node:assert/strict';
+			import config from './${file}';
+			if (${index} === 0) assert.equal(typeof config.kit.adapter.adapt, 'function');
+			else assert.ok(config.plugins.length > 0);
+		`], { cwd: consumer, stdio: 'pipe' });
+	}
+});
+
 it('compiles README and guide examples and executes modules against the packed adapter', () => {
 	const files = [];
 	const modules = [];

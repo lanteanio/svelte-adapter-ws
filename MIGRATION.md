@@ -1,5 +1,70 @@
 # Upgrading svelte-adapter-ws
 
+## Replace adapter-node
+
+You can serve a SvelteKit app over HTTP with `svelte-adapter-ws` and add
+WebSockets later. This adapter is an early version. We recommend
+[svelte-adapter-uws](https://www.npmjs.com/package/svelte-adapter-uws)
+for production until svelte-adapter-ws reaches 0.6.0.
+
+### Choose the package for your SvelteKit version
+
+- **SvelteKit 2** can use the published package. Run
+  `npm install svelte-adapter-ws@0.0.1` in the app.
+- **SvelteKit 3** needs a build whose `@sveltejs/kit` peer range includes
+  3.x. The published 0.0.1 release only accepts 2.x. To use this source
+  checkout, run `npm pack` at its root. In the app, run `npm install`
+  with the path to the printed `.tgz` file. Keep the adapter in production
+  dependencies.
+
+### Serve HTTP only
+
+Keep your routes, load functions, form actions and endpoints. In an app
+that uses `adapter()`, change the import and keep the rest of the app
+configuration.
+
+```diff
+-import adapter from '@sveltejs/adapter-node';
++import adapter from 'svelte-adapter-ws';
+```
+
+This swap assumes the standard Node server. If you embed the old handler
+in a custom server, review that integration separately. Check options from
+the previous adapter against [the configuration guide](./docs/configuration.md).
+
+For **SvelteKit 2** with separate configuration files, leave the
+`sveltekit()` call in Vite unchanged and edit `svelte.config.js`.
+
+```js
+// svelte.config.js
+import adapter from 'svelte-adapter-ws';
+
+export default { kit: { adapter: adapter() } };
+```
+
+For **SvelteKit 3** or **SvelteKit 2** with consolidated configuration,
+set the adapter in `vite.config.js`. SvelteKit 3 rejects a separate
+`svelte.config.js`.
+
+```js
+// vite.config.js
+import { sveltekit } from '@sveltejs/kit/vite';
+import adapter from 'svelte-adapter-ws';
+
+export default { plugins: [sveltekit({ adapter: adapter() })] };
+```
+
+Run `npm run build` and start the server with `node build`. Open
+`http://localhost:3000` to check your app. Once the new build works,
+remove the old package with `npm uninstall @sveltejs/adapter-node`.
+
+### Add WebSockets when needed
+
+Set the adapter's `websocket` option, add `uws()` from
+`svelte-adapter-ws/vite` alongside `sveltekit(...)`, and create
+`src/hooks.ws.js`. The [WebSocket example](./README.md#configure-vite)
+shows both configurations and a browser round trip.
+
 ## From 0.0.1
 
 ### Import the adapter from the package root
