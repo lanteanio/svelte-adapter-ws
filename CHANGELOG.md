@@ -255,6 +255,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Invalid mount paths and overlapping routes now produce diagnostics
   that name the options and explain the rule without printing the paths.
 - The export check now detects added, removed and changed socket methods.
+- [Windows test runs](CONTRIBUTING.md) default to at most three workers to
+  limit contention when starting servers. Framing checks now read the
+  rejection counts for each server separately.
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the
   failed request releases its timer without disturbing another request.

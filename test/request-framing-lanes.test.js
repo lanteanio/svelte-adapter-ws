@@ -6,6 +6,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import net from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createMetricRegistry } from '../src/runtime/utils/metrics.js';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 
 const WS_OPTS = {
@@ -32,35 +33,19 @@ const WS_OPTS = {
 	upgradeAdmission: { maxConcurrent: 10, waitingRoom: { admitCheckPath: '/__admit-check' } }
 };
 
-// Counts every counter series in a table the test reads back: the registry
-// module is evaluated in this process, so the table is shared.
-const REGISTRY_SRC = `
-const table = globalThis.__framingCounts ??= new Map();
-const noop = { inc() {}, set() {}, observe() {} };
-export default {
-	counter(name) {
-		return {
-			inc(labels) {
-				const key = name + ' ' + JSON.stringify(labels ?? {});
-				table.set(key, (table.get(key) || 0) + 1);
-			}
-		};
-	},
-	gauge() { return noop; },
-	histogram() { return noop; },
-	serialize() { return ''; }
-};
-`;
-
 const WS_HANDLER = `
 export function message() {}
 export function authenticate() { return {}; }
 export function admin() { return new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } }); }
 `;
 
-/** @param {string} reason */
-const rejected = (reason) => /** @type {Map<string, number>} */ (globalThis.__framingCounts)
-	?.get('upgrade_rejected_total ' + JSON.stringify({ reason })) || 0;
+// Requests from a timed-out case can finish during the next one. Keep
+// each listener's upgrade counters separate.
+function rejected(server, reason) {
+	const prefix = `upgrade_rejected_total{reason="${reason}"} `;
+	const sample = server.platform.metrics.serialize().split('\n').find(line => line.startsWith(prefix));
+	return sample ? Number(sample.slice(prefix.length)) : 0;
+}
 
 /**
  * One request, the connection left open from this side: what came back and
@@ -159,10 +144,14 @@ async function boot(wsOptions) {
 			WS_OPTIONS: JSON.stringify({ ...WS_OPTS, ...wsOptions })
 		},
 		wsHandlerSource: WS_HANDLER,
-		metricsRegistrySource: REGISTRY_SRC,
+		metricsRegistrySource: `
+			import { createMetricRegistry } from '../utils/metrics.js';
+			export default createMetricRegistry();
+		`,
 		files: { 'client/asset.txt': 'asset', 'prerendered/about.html': '<p>about</p>' }
 	});
-	return { payload, rt: await bootRuntime(payload) };
+	const rt = await bootRuntime(payload);
+	return { payload, rt, platform: rt.handler.platform };
 }
 
 /** @type {any} */ let open;
@@ -273,14 +262,16 @@ describe('a repeated non-framing header is refused and keeps its connection', ()
 
 describe('the handshake answers the framing question first, under its own reason', () => {
 	it('ahead of the siege short-circuit', async () => {
-		const before = { framing: rejected('ambiguous_framing'), siege: rejected('siege') };
+		const before = { framing: rejected(sieged, 'ambiguous_framing'), siege: rejected(sieged, 'siege') };
+		const openBefore = rejected(open, 'ambiguous_framing');
 		const plain = await probe(sieged.rt.port, HANDSHAKE);
 		expect(plain.status, 'siege refuses every new upgrade').toBe('503');
 		const framed = await probe(sieged.rt.port, [...HANDSHAKE, LIST], CHUNKED_AA);
 		expect(framed.status, 'framing is answered before the posture').toBe('400');
 		expect(framed.closedByServer).toBe(true);
-		expect(rejected('ambiguous_framing') - before.framing).toBe(1);
-		expect(rejected('siege') - before.siege).toBe(1);
+		expect(rejected(sieged, 'ambiguous_framing') - before.framing).toBe(1);
+		expect(rejected(sieged, 'siege') - before.siege).toBe(1);
+		expect(rejected(open, 'ambiguous_framing')).toBe(openBefore);
 	});
 
 	it('names an empty Transfer-Encoding as framing, not as a duplicate', async () => {
@@ -288,11 +279,11 @@ describe('the handshake answers the framing question first, under its own reason
 			[['Transfer-Encoding:'], ''],
 			[['Transfer-Encoding:', 'Content-Length: 5'], 'hello']
 		]) {
-			const before = { framing: rejected('ambiguous_framing'), duplicate: rejected('duplicate_header') };
+			const before = { framing: rejected(open, 'ambiguous_framing'), duplicate: rejected(open, 'duplicate_header') };
 			const answer = await probe(open.rt.port, [...HANDSHAKE, ...framing], body);
 			expectRefusedAndClosed(answer);
-			expect(rejected('ambiguous_framing') - before.framing).toBe(Number(delivered.has(body)));
-			expect(rejected('duplicate_header') - before.duplicate).toBe(0);
+			expect(rejected(open, 'ambiguous_framing') - before.framing).toBe(Number(delivered.has(body)));
+			expect(rejected(open, 'duplicate_header') - before.duplicate).toBe(0);
 		}
 	});
 
@@ -301,18 +292,18 @@ describe('the handshake answers the framing question first, under its own reason
 			[['Transfer-Encoding:'], ''],
 			[['Transfer-Encoding:', 'Content-Length: 5'], 'hello']
 		]) {
-			const beforeSiege = { framing: rejected('ambiguous_framing'), siege: rejected('siege') };
+			const beforeSiege = { framing: rejected(sieged, 'ambiguous_framing'), siege: rejected(sieged, 'siege') };
 			const siegedAnswer = await probe(sieged.rt.port, [...HANDSHAKE, ...framing], body);
 			expectRefusedAndClosed(siegedAnswer);
-			expect(rejected('ambiguous_framing') - beforeSiege.framing).toBe(Number(delivered.has(body)));
-			expect(rejected('siege') - beforeSiege.siege).toBe(0);
+			expect(rejected(sieged, 'ambiguous_framing') - beforeSiege.framing).toBe(Number(delivered.has(body)));
+			expect(rejected(sieged, 'siege') - beforeSiege.siege).toBe(0);
 
-			const beforeMalformed = { framing: rejected('ambiguous_framing'), malformed: rejected('malformed_handshake') };
+			const beforeMalformed = { framing: rejected(open, 'ambiguous_framing'), malformed: rejected(open, 'malformed_handshake') };
 			const badVersion = [...HANDSHAKE.slice(0, 4), 'Sec-WebSocket-Version: 99', ...framing];
 			const malformedAnswer = await probe(open.rt.port, badVersion, body);
 			expectRefusedAndClosed(malformedAnswer);
-			expect(rejected('ambiguous_framing') - beforeMalformed.framing).toBe(Number(delivered.has(body)));
-			expect(rejected('malformed_handshake') - beforeMalformed.malformed).toBe(0);
+			expect(rejected(open, 'ambiguous_framing') - beforeMalformed.framing).toBe(Number(delivered.has(body)));
+			expect(rejected(open, 'malformed_handshake') - beforeMalformed.malformed).toBe(0);
 		}
 	});
 
@@ -353,11 +344,11 @@ describe('the handshake answers the framing question first, under its own reason
 				[['Transfer-Encoding:'], ''],
 				[['Transfer-Encoding:', 'Content-Length: 5'], 'hello']
 			]) {
-				const before = { framing: rejected('ambiguous_framing'), cap: rejected('connection_capacity') };
+				const before = { framing: rejected(capped, 'ambiguous_framing'), cap: rejected(capped, 'connection_capacity') };
 				const answer = await probe(capped.rt.port, [...HANDSHAKE, ...framing], body);
 				expectRefusedAndClosed(answer);
-				expect(rejected('ambiguous_framing') - before.framing).toBe(Number(delivered.has(body)));
-				expect(rejected('connection_capacity') - before.cap).toBe(0);
+				expect(rejected(capped, 'ambiguous_framing') - before.framing).toBe(Number(delivered.has(body)));
+				expect(rejected(capped, 'connection_capacity') - before.cap).toBe(0);
 			}
 		} finally {
 			held?.terminate();
@@ -367,28 +358,17 @@ describe('the handshake answers the framing question first, under its own reason
 	});
 
 	it('names a repeated identity header as a duplicate', async () => {
-		const before = { framing: rejected('ambiguous_framing'), duplicate: rejected('duplicate_header') };
+		const before = { framing: rejected(open, 'ambiguous_framing'), duplicate: rejected(open, 'duplicate_header') };
 		const answer = await probe(open.rt.port, [...HANDSHAKE, 'Authorization: Bearer one', 'Authorization: Bearer two']);
 		expect(answer.status).toBe('400');
-		expect(rejected('duplicate_header') - before.duplicate).toBe(1);
-		expect(rejected('ambiguous_framing') - before.framing).toBe(0);
+		expect(rejected(open, 'duplicate_header') - before.duplicate).toBe(1);
+		expect(rejected(open, 'ambiguous_framing') - before.framing).toBe(0);
 	});
 });
 
 describe('createTestServer mirrors the refusals', () => {
 	/** @type {any} */ let mirror;
 	/** @type {any} */ let siegedMirror;
-	const counts = new Map();
-	const metrics = {
-		/** @param {string} name */
-		counter(name) {
-			return { inc(labels) { const k = name + ' ' + JSON.stringify(labels ?? {}); counts.set(k, (counts.get(k) || 0) + 1); } };
-		},
-		gauge() { return { set() {} }; },
-		histogram() { return { observe() {} }; }
-	};
-	/** @param {string} reason */
-	const mirrored = (reason) => counts.get('upgrade_rejected_total ' + JSON.stringify({ reason })) || 0;
 
 	beforeAll(async () => {
 		const { createTestServer } = await import('../src/testing.js');
@@ -396,8 +376,8 @@ describe('createTestServer mirrors the refusals', () => {
 			upgrade: () => ({}),
 			admin: () => new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } })
 		};
-		mirror = await createTestServer({ metrics, handler });
-		siegedMirror = await createTestServer({ metrics, handler, protection: 'siege', upgradeAdmission: { maxConcurrent: 50 } });
+		mirror = await createTestServer({ metrics: createMetricRegistry(), handler });
+		siegedMirror = await createTestServer({ metrics: createMetricRegistry(), handler, protection: 'siege', upgradeAdmission: { maxConcurrent: 50 } });
 	});
 
 	afterAll(async () => {
@@ -446,19 +426,19 @@ describe('createTestServer mirrors the refusals', () => {
 	});
 
 	it('answers the handshake framing question ahead of siege, under its own reason', async () => {
-		const before = { framing: mirrored('ambiguous_framing'), siege: mirrored('siege') };
+		const before = { framing: rejected(siegedMirror, 'ambiguous_framing'), siege: rejected(siegedMirror, 'siege') };
 		expect((await probe(siegedMirror.port, HANDSHAKE)).status).toBe('503');
 		const framed = await probe(siegedMirror.port, [...HANDSHAKE, LIST], CHUNKED_AA);
 		expect(framed.status).toBe('400');
-		expect(mirrored('ambiguous_framing') - before.framing).toBe(1);
-		expect(mirrored('siege') - before.siege).toBe(1);
+		expect(rejected(siegedMirror, 'ambiguous_framing') - before.framing).toBe(1);
+		expect(rejected(siegedMirror, 'siege') - before.siege).toBe(1);
 	});
 
 	it('names an empty Transfer-Encoding on the handshake as framing across open, siege, and full-gate postures', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const { WebSocket } = await import('ws');
 		const cappedMirror = await createTestServer({
-			metrics,
+			metrics: createMetricRegistry(),
 			handler: { upgrade: () => ({}) },
 			upgradeAdmission: { maxConcurrent: 10, maxConnections: 1 }
 		});
@@ -472,23 +452,23 @@ describe('createTestServer mirrors the refusals', () => {
 				[['Transfer-Encoding:'], ''],
 				[['Transfer-Encoding:', 'Content-Length: 5'], 'hello']
 			]) {
-				const before = { framing: mirrored('ambiguous_framing'), duplicate: mirrored('duplicate_header') };
+				const before = { framing: rejected(mirror, 'ambiguous_framing'), duplicate: rejected(mirror, 'duplicate_header') };
 				const mirrorAnswer = await probe(mirror.port, [...HANDSHAKE, ...framing], body);
 				expectRefusedAndClosed(mirrorAnswer);
-				expect(mirrored('ambiguous_framing') - before.framing).toBe(Number(delivered.has(body)));
-				expect(mirrored('duplicate_header') - before.duplicate).toBe(0);
+				expect(rejected(mirror, 'ambiguous_framing') - before.framing).toBe(Number(delivered.has(body)));
+				expect(rejected(mirror, 'duplicate_header') - before.duplicate).toBe(0);
 
-				const beforeSiege = { framing: mirrored('ambiguous_framing'), siege: mirrored('siege') };
+				const beforeSiege = { framing: rejected(siegedMirror, 'ambiguous_framing'), siege: rejected(siegedMirror, 'siege') };
 				const siegedMirrorAnswer = await probe(siegedMirror.port, [...HANDSHAKE, ...framing], body);
 				expectRefusedAndClosed(siegedMirrorAnswer);
-				expect(mirrored('ambiguous_framing') - beforeSiege.framing).toBe(Number(delivered.has(body)));
-				expect(mirrored('siege') - beforeSiege.siege).toBe(0);
+				expect(rejected(siegedMirror, 'ambiguous_framing') - beforeSiege.framing).toBe(Number(delivered.has(body)));
+				expect(rejected(siegedMirror, 'siege') - beforeSiege.siege).toBe(0);
 
-				const beforeCap = { framing: mirrored('ambiguous_framing'), cap: mirrored('connection_capacity') };
+				const beforeCap = { framing: rejected(cappedMirror, 'ambiguous_framing'), cap: rejected(cappedMirror, 'connection_capacity') };
 				const cappedMirrorAnswer = await probe(cappedMirror.port, [...HANDSHAKE, ...framing], body);
 				expectRefusedAndClosed(cappedMirrorAnswer);
-				expect(mirrored('ambiguous_framing') - beforeCap.framing).toBe(Number(delivered.has(body)));
-				expect(mirrored('connection_capacity') - beforeCap.cap).toBe(0);
+				expect(rejected(cappedMirror, 'ambiguous_framing') - beforeCap.framing).toBe(Number(delivered.has(body)));
+				expect(rejected(cappedMirror, 'connection_capacity') - beforeCap.cap).toBe(0);
 			}
 		} finally {
 			held?.terminate();

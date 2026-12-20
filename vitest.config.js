@@ -210,7 +210,19 @@ function evictTempRuntimes() {
 }
 
 export default defineConfig({
-	plugins: [evictTempRuntimes()],
+	plugins: [
+		evictTempRuntimes(),
+		{
+			name: 'windows-test-workers',
+			config(config) {
+				// Parallel copies and imports of server builds can exhaust the
+				// test deadlines on Windows. Set the default only on the root.
+				// A project-level maxWorkers would override the CLI flag.
+				if (process.platform !== 'win32' || config.test?.name || config.test?.maxWorkers != null) return;
+				return { test: { maxWorkers: Math.max(1, Math.min(3, availableParallelism() - 1)) } };
+			}
+		}
+	],
 	// Dependency discovery and pre-bundling buy nothing here: modules load
 	// through Node's own resolver.
 	optimizeDeps: {
@@ -237,7 +249,7 @@ export default defineConfig({
 		// and its default derives from host totalmem which overshoots inside a
 		// cgroup or on Node 24/26.
 		vmMemoryLimit: '512Mb',
-		// Build the fixture variants once, serially, before any worker starts.
+		// Build up to three fixture variants at a time before any test starts.
 		// Without this every suite that needs a build races the others for one
 		// on-disk lock, and the losers sleep-poll through somebody else's
 		// `vite build` - which on a loaded machine becomes a failure that only

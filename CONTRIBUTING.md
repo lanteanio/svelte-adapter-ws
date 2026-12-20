@@ -28,10 +28,17 @@ npm run check
 npm test
 ```
 
-The first `npm test` builds about 80 small SvelteKit applications, three at
+The first `npm test` builds about 80 small SvelteKit applications, up to three at
 a time, and prints nothing until they are done. That takes several minutes
 on a fast machine. Later runs reuse every build whose sources are unchanged.
 `npm test -- test/<file>` builds only what that file needs.
+
+On Windows, `npm test` defaults to three test workers. With three available
+logical processors it uses two workers, and with one or two it uses one.
+Each worker can build and start several servers. Running too many at once
+can exhaust the time allowed for setup and requests.
+Use `npm test -- --maxWorkers=2` to choose a different count. This controls
+the test workers only. Fixture builds run before the tests.
 
 When changing dependencies, run `npm install` in the affected package and
 commit the updated lockfile with its manifest. The fixture links the local
