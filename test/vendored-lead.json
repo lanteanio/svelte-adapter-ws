@@ -29,7 +29,7 @@
 		"test/upgrade-user-data-real.test.js": "e398600",
 		"test/fixture/src/hooks.ws.recover-ref.js": "5c06511",
 		"test/fixture/src/hooks.ws.subscription-state.js": "5c06511",
-		"test/recover-ref-batch-real.test.js": "45ba6f1",
+		"test/recover-ref-batch-real.test.js": "b627304060f069f0358912a4cb3067e54c1655af",
 		"test/recover-hook-diagnostic.test.js": "74990b8d",
 		"test/subscription-authority-real.test.js": "70a7ef5b534c",
 		"test/static-date-header-real.test.js": "7106fe8",

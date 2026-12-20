@@ -4940,7 +4940,13 @@ export async function createTestServer(input = {}) {
 								return;
 							}
 							const pendingToken = beginPendingSubscribe(pendingUd, msg.topic, subs.has(msg.topic));
+							const stopClosedSubscribe = () => {
+								if (wsConnections.has(ws) && !isClosePending(ws) && !isSettledSubscriptionRegistry(subs)) return false;
+								settlePendingSubscribe(pendingUd, msg.topic, pendingToken);
+								return true;
+							};
 							const denial = await runUserSubscribeGateT(ws, msg.topic, 'wire');
+							if (stopClosedSubscribe()) return;
 							if (denial !== null) {
 								// The hook denied, but it may have installed tracked membership
 								// (a plugin join) before deciding, and a revocation may have tombstoned
@@ -5026,6 +5032,10 @@ export async function createTestServer(input = {}) {
 								try {
 									_covered = await handler.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: { [msg.topic]: _recover.offset }, lastSeenEpochs: _rEpochs, platform: ws.getUserData()[WS_PLATFORM] });
 								} catch (err) { reportRecoverHookError(err); }
+								if (stopClosedSubscribe()) {
+									if (_cap) discardResumeCaptureT(_cap);
+									return;
+								}
 								if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: SUBSCRIBE_AUTHZ_T, hasUserHook: hasUserSubscribeHookT() && !SUBSCRIBE_AUTHZ_STRICT_T, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(pendingUd, msg.topic, pendingToken), topic: msg.topic })) {
 									if (settleDeniedSubscribe(pendingUd, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 										unwindRevokedMembership(ws, msg.topic);
@@ -5260,10 +5270,12 @@ export async function createTestServer(input = {}) {
 										? { denial: null, topic: t }
 										: runPrefixSubscribeGate(ws, t, 'wire-batch', reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS_T)))
 								: null;
-							if (prefixGateResults !== null && isSubscriptionSettled(ws)) {
+							const stopClosedBatch = (checkSocket = false) => {
+								if (wsConnections.has(ws) && !isClosePending(ws) && !isSettledSubscriptionRegistry(batchUd[WS_SUBSCRIPTIONS]) && (!checkSocket || !isSubscriptionSettled(ws))) return false;
 								for (let i = 0; i < valid.length; i++) settlePendingSubscribe(batchUd, valid[i], batchTokens[i], false);
-								return;
-							}
+								return true;
+							};
+							if (prefixGateResults !== null && stopClosedBatch(true)) return;
 							// Keep the hook's mutable input separate from the landing
 							// queue whose topics/tokens still have to settle.
 							const hookTopics = [];
@@ -5281,12 +5293,14 @@ export async function createTestServer(input = {}) {
 							const batchDenials = hookTopics.length > 0
 								? await runSubscribeBatchHookT(ws, hookTopics, hookWireTopics)
 								: null;
+							if (stopClosedBatch()) return;
 							const perTopicDenials = batchDenials === null && handler.subscribe
 								? await Promise.all(valid.map((t, i) =>
 									(authzDeniedT !== null && authzDeniedT[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 										? null
 										: runSubscribeHookT(ws, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)))
 								: null;
+							if (perTopicDenials !== null && stopClosedBatch()) return;
 							const udSubs = ws.getUserData()[WS_SUBSCRIPTIONS];
 							assert(udSubs instanceof Set, 'subs.shape-batch', null);
 							// Resume-on-subscribe (mirror, batch): gap-fill every recover-tagged topic
@@ -5338,6 +5352,10 @@ export async function createTestServer(input = {}) {
 									try {
 										_batchCovered = await handler.resume(ws, { sessionId: ws.getUserData()[WS_SESSION_ID], lastSeenSeqs: _recoverSeqs, lastSeenEpochs: _recoverEpochs || undefined, platform: ws.getUserData()[WS_PLATFORM] });
 									} catch (err) { reportRecoverHookError(err); }
+									if (stopClosedBatch()) {
+										if (_batchCap) discardResumeCaptureT(_batchCap);
+										return;
+									}
 								}
 							}
 							let pendingCohortJoins = null;

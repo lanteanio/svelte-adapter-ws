@@ -219,6 +219,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Closing a client while a subscribe, batch subscribe or resume hook is pending
+  now stops later recovery, subscription and acknowledgement work in production,
+  `vite dev` and `createTestServer`.
 - Cursor updates continue after a scheduled move fails.
 - Throttle and debounce now report failed deferred publishes once per update
   through the operational event sink.

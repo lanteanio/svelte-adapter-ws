@@ -2280,7 +2280,13 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	// Enrol before the await so a revocation landing while the hook is parked
 	// can see this subscribe and cancel it.
 	const pendingToken = beginPendingSubscribe(userData, msg.topic, subs.has(msg.topic));
+	const stopClosedSubscribe = () => {
+		if (wsConnections.has(facade) && !isClosePending(facade) && !isSettledSubscriptionRegistry(subs)) return false;
+		settlePendingSubscribe(userData, msg.topic, pendingToken);
+		return true;
+	};
 	const denial = await runUserSubscribeGate(facade, msg.topic, 'wire');
+	if (stopClosedSubscribe()) return;
 	if (denial !== null) {
 		if (settleDeniedSubscribe(userData, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 			unwindRevokedMembership(facade, msg.topic);
@@ -2357,6 +2363,10 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 			});
 		} catch (err) {
 			reportRecoverHookError(err);
+		}
+		if (stopClosedSubscribe()) {
+			if (capture) discardResumeCapture(capture);
+			return;
 		}
 		if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(userData, msg.topic, pendingToken), topic: msg.topic })) {
 			discardResumeCapture(capture);
@@ -2499,6 +2509,11 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	}
 	// Enrol every topic in the batch before any prefix gate or hook awaits.
 	const batchTokens = valid.map((t) => beginPendingSubscribe(userData, t, _authzSubs instanceof Set && _authzSubs.has(t)));
+	const stopClosedBatch = (checkSocket = false) => {
+		if (wsConnections.has(facade) && !isClosePending(facade) && !isSettledSubscriptionRegistry(_authzSubs) && (!checkSocket || !isSubscriptionSettled(facade))) return false;
+		for (let i = 0; i < valid.length; i++) settlePendingSubscribe(userData, valid[i], batchTokens[i], false);
+		return true;
+	};
 	// A topic the grant gate already denied must not reach the prefix gate or hook.
 	const prefixGateResults = hasAnyPrefixSubscribeGate()
 		? await Promise.all(valid.map((t, i) =>
@@ -2506,10 +2521,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 				? { denial: null, topic: t }
 				: runPrefixSubscribeGate(facade, t, 'wire-batch', reportSubscribeHookError, ALLOW_NON_ASCII_TOPICS)))
 		: null;
-	if (prefixGateResults !== null && isSubscriptionSettled(facade)) {
-		for (let i = 0; i < valid.length; i++) settlePendingSubscribe(userData, valid[i], batchTokens[i], false);
-		return;
-	}
+	if (prefixGateResults !== null && stopClosedBatch(true)) return;
 	const hookTopics = [];
 	const hookWireTopics = prefixGateResults === null ? undefined : [];
 	for (let i = 0; i < valid.length; i++) {
@@ -2554,6 +2566,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 				? Promise.resolve(null)
 				: runSubscribeHook(facade, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)));
 	}
+	if (stopClosedBatch()) return;
 
 	const udSubs = userData[WS_SUBSCRIPTIONS];
 	assert(udSubs instanceof Set, 'subs.shape-batch', null);
@@ -2630,6 +2643,10 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 				});
 			} catch (err) {
 				reportRecoverHookError(err);
+			}
+			if (stopClosedBatch()) {
+				if (batchCapture) discardResumeCapture(batchCapture);
+				return;
 			}
 		}
 	}

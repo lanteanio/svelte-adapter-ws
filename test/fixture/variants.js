@@ -173,6 +173,11 @@ export const FIXTURE_VARIANTS = {
 		handler: './src/hooks.ws.recover-ref.js',
 		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
 	},
+	disconnectrecovery: {
+		out: 'build-disconnect-recovery',
+		handler: './src/hooks.ws.disconnect-recovery.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
 	subscriptionstate: {
 		out: 'build-subscription-state',
 		handler: './src/hooks.ws.subscription-state.js',
