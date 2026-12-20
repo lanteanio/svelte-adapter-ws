@@ -20,12 +20,15 @@ function acknowledgements() {
 it.each(['ack', 'update', 'update-batch'])('does not revisit an old getter when comparing or removing a field in %s', event => {
 	const enc = new SmoothEncodeDict(() => 10), dec = new SmoothDecodeDict();
 	function exchange(id, state) {
-		const data = decodeSmooth(encodeSmooth(event, payload(event, id, state), enc), dec).data;
+		const bytes = encodeSmooth(event, payload(event, id, state), enc);
+		// An update must resend even a matching literal from a previous getter.
+		if (id === 2 && event !== 'ack') expect(Buffer.from(bytes).includes('first')).toBe(true);
+		const data = decodeSmooth(bytes, dec).data;
 		return event === 'ack' ? data.state : event === 'update' ? data.data : data.updates[0].data;
 	}
-	let expired = false;
+	let reads = 0;
 	function current(value) {
-		if (expired) throw Error('expired row');
+		if (++reads > 3) throw Error('expired row');
 		return value;
 	}
 	expect(exchange(1, {
@@ -33,9 +36,9 @@ it.each(['ack', 'update', 'update-batch'])('does not revisit an old getter when 
 		get score() { return current(Math.PI); },
 		get extra() { return current('removed'); }
 	})).toEqual({ label: 'first', score: Math.PI, extra: 'removed' });
-	expired = true;
-	expect(exchange(2, { label: 'next', score: Math.PI })).toEqual({ label: 'next', score: Math.PI });
+	expect(exchange(2, { label: 'first', score: Math.PI })).toEqual({ label: 'first', score: Math.PI });
 	expect(exchange(3, { score: Math.E })).toEqual({ score: Math.E });
+	expect(reads).toBe(3);
 });
 
 it('reads nested ACK getters in the current key order', () => {
