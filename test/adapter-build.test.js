@@ -8,7 +8,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { builtinModules } from 'node:module';
@@ -251,23 +251,35 @@ describe('adapter build output', () => {
 		expect(await response.text()).toBe('fallback-ok');
 	});
 
-	it('loads the HTML parser and ws after deploying the build with just runtime dependencies', () => {
+	it('loads standalone runtime dependencies even below an older adapter install', () => {
 		const dir = mkdtempSync(path.join(tmpdir(), 'ws-deployed-'));
 		try {
-			const parser = path.join(dir, 'node_modules', 'parse5');
-			mkdirSync(parser, { recursive: true });
-			writeFileSync(path.join(parser, 'package.json'), '{"type":"module","exports":"./index.js"}');
-			writeFileSync(path.join(parser, 'index.js'), 'export function parse() { return "deployed"; }');
-			copyFileSync(path.join(out, 'utils/html-parser.js'), path.join(dir, 'parser.mjs'));
-			const transport = path.join(dir, 'node_modules', 'ws');
-			mkdirSync(transport, { recursive: true });
-			writeFileSync(path.join(transport, 'index.js'), 'module.exports = { WebSocket: "client", WebSocketServer: "server" };');
-			copyFileSync(path.join(out, 'handler/ws-transport.js'), path.join(dir, 'transport.mjs'));
-			const result = execFileSync(process.execPath, ['--input-type=module', '--eval',
-				"import { parse } from './parser.mjs'; import { WebSocket, WebSocketServer } from './transport.mjs';" +
-				"process.stdout.write([parse(), WebSocket, WebSocketServer].join('/'));"
-			], { cwd: dir, encoding: 'utf8' });
-			expect(result).toBe('deployed/client/server');
+			const app = path.join(dir, 'app');
+			const modules = path.join(app, 'node_modules');
+			mkdirSync(modules, { recursive: true });
+			for (const name of ['parse5', 'ws']) {
+				symlinkSync(realpathSync(path.join(repoRoot, 'node_modules', name)), path.join(modules, name), 'junction');
+			}
+			copyFileSync(path.join(out, 'utils/html-parser.js'), path.join(app, 'parser.mjs'));
+			copyFileSync(path.join(out, 'handler/ws-transport.js'), path.join(app, 'transport.mjs'));
+			const load = () => execFileSync(process.execPath, ['--input-type=module', '--eval', `
+				import assert from 'node:assert/strict';
+				import { parse } from './parser.mjs';
+				import { WebSocket, WebSocketServer } from './transport.mjs';
+				assert.equal(parse('<p>ok</p>').nodeName, '#document');
+				assert.equal(WebSocket.OPEN, 1);
+				new WebSocketServer({ noServer: true }).close();
+			`], { cwd: app, stdio: 'pipe' });
+			load();
+
+			// Version 0.0.1 exports the adapter but not its package.json.
+			const parent = path.join(dir, 'node_modules', 'svelte-adapter-ws');
+			mkdirSync(parent, { recursive: true });
+			writeFileSync(path.join(parent, 'package.json'), '{"exports":{".":"./src/index.js"}}');
+			load();
+
+			writeFileSync(path.join(parent, 'package.json'), '{');
+			expect(load).toThrow(/ERR_INVALID_PACKAGE_CONFIG/);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

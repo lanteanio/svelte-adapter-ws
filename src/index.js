@@ -1171,7 +1171,7 @@ export default function (opts = {}) {
 				"import { pathToFileURL } from 'node:url';\n" +
 				"let adapter;\n" +
 				"try { adapter = createRequire(import.meta.resolve('svelte-adapter-ws/package.json')); }\n" +
-				"catch (error) { if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; }\n" +
+				"catch (error) { if (error.code !== 'ERR_MODULE_NOT_FOUND' && error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error; }\n" +
 				"export const { parse } = await import(adapter ? pathToFileURL(adapter.resolve('parse5')).href : 'parse5');\n"
 			);
 

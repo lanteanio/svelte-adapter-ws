@@ -154,7 +154,9 @@ replace the demo origins. Verify credentials in `upgrade` and
 Use Node 22 or later. SvelteKit 3 requires Node 22.17 or newer. Check the
 [tested versions](./docs/compatibility.md) for your app. Keep the adapter in
 production dependencies. The built server loads [ws](https://github.com/websockets/ws)
-at runtime. The browser client works in current Chromium, Firefox and WebKit browsers.
+and `parse5` at runtime. If you deploy only the build directory, install both
+packages alongside it using the versions in [package.json](./package.json).
+The browser client works in current Chromium, Firefox and WebKit browsers.
 
 For SvelteKit 3, check that the package's `@sveltejs/kit` peer range includes
 3.x. To install this checkout, run `npm pack` at its root. In your app,
