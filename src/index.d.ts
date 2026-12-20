@@ -1796,30 +1796,38 @@ export interface Platform {
 	 * simulated process one id derived from the seed, respawns included, and the
 	 * dev server has one.
 	 *
-	 * For unsequenced publishes (`seq: false` or `null`), send to an external
-	 * bus from `onCommit`. The callback never runs on egress refusal. Only
-	 * suppress same-process echoes when `relayed` is true. Otherwise the
-	 * bus must still reach other workers in this process.
+	 * It is not a secret and is safe to put on the wire. The intended use is an
+	 * external fan-out (a Redis or Postgres bus) that lets the built-in cluster
+	 * relay reach this process's workers: stamp outgoing messages with it and
+	 * drop incoming ones that carry this process's id, which the relay already
+	 * delivered.
 	 *
-	 * The worker relay and external bus have no shared ordering. For ordered
-	 * streams, use the external authority's sequence with `relay: false` and
-	 * fan out through the bus alone. Deliver incoming events locally with
-	 * `deliverReceived` or `deliverReceivedBatch`.
+	 * In a multi-worker runtime, stamping `platform.processId` to drop local
+	 * echoes is safe only for `{ seq: false }` (or `null`) publishes. Ordered
+	 * streams with a positive authoritative `seq` require `{ seq, relay: false }`
+	 * and external fan-out without the built-in relay. `onCommit` does not run
+	 * when local egress refuses a publish, and nothing orders the built-in
+	 * worker relay against an external bus, so an echo-dropping bus must forward
+	 * only from `onCommit` (or deliver every remote frame through
+	 * `platform.deliverReceived()` / `platform.deliverReceivedBatch()`).
 	 *
 	 * @example
 	 * ```js
-	 * const sender = platform.random.uuid(); // once per worker
-	 * bus.on('message', (raw) => {
-	 *   const msg = JSON.parse(raw);
-	 *   if (msg.sender === sender || msg.origin === platform.processId) return;
-	 *   platform.deliverReceived(msg.topic, msg.event, msg.data, { seq: false });
-	 * });
+	 * import { threadId } from 'node:worker_threads';
+	 *
+	 * // Safe only for { seq: false } publishes forwarded from onCommit:
 	 * platform.publish(topic, event, data, {
 	 *   seq: false,
 	 *   onCommit({ relayed }) {
-	 *     const origin = relayed ? platform.processId : null;
-	 *     bus.publish(channel, JSON.stringify({ sender, origin, topic, event, data }));
+	 *     bus.publish(channel, JSON.stringify({ origin: platform.processId, thread: threadId, relayed, topic, event, data }));
 	 *   }
+	 * });
+	 * bus.on('message', (raw) => {
+	 *   const msg = JSON.parse(raw);
+	 *   // Skip our own publish, and one the built-in relay already brought here.
+	 *   // `relayed` is false with one worker or a refused relay.
+	 *   if (msg.origin === platform.processId && (msg.thread === threadId || msg.relayed)) return;
+	 *   platform.deliverReceived(msg.topic, msg.event, msg.data, { seq: false });
 	 * });
 	 * ```
 	 */

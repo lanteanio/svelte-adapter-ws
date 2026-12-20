@@ -116,6 +116,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   download, including shared chunks. Smooth includes its cell decoder.
 - The Smooth decoder checks the minimum size of an update batch with integer
   arithmetic, even when the frame has an odd number of bytes left.
+- Public declarations now describe how to suppress external bus echoes
+  with `processId` and when a cursor socket clears `wireMismatch`.
 - Without a tracing provider, WebSocket hooks now start with a null trace
   context. See the [migration guide](./MIGRATION.md#check-websocket-trace-context)
   for automatic and manual header extraction.

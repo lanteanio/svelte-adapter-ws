@@ -372,6 +372,20 @@ function readOursBatch(files) {
 	}));
 }
 
+it('documents processId with the same relay and external bus rules as the runtime contract', () => {
+	const file = 'src/index.d.ts';
+	const local = readFileSync(path.join(repoRoot, file), 'utf8');
+	const reference = readExportSources([file]).get(file);
+	expect(reference, missingLeadFile(file, revision)).toBeTruthy();
+	const comment = (source) => {
+		const end = source.indexOf('readonly processId:');
+		const start = source.lastIndexOf('/**', end);
+		expect(start).toBeGreaterThan(-1);
+		return source.slice(start, end).replaceAll('\r\n', '\n');
+	};
+	expect(comment(local)).toBe(comment(reference).replaceAll('svelte-adapter-uws', 'svelte-adapter-ws'));
+});
+
 describe('runtime names match the lead on every subpath', () => {
 	const lead = leadExports();
 	for (const [subpath, condition] of Object.entries(ours)) {
