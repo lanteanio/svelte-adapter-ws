@@ -53,6 +53,34 @@ function leadExports() {
 	return exports;
 }
 
+// The root re-exports a native interface. The reference checkout needs no
+// install, so keep the public socket declaration for its pinned dependency
+// here. The facade names RecognizedString as SocketPayload, takes string
+// topics for subscribe and publish and defaults UserData to unknown.
+const socketDeclaration = `
+type SocketPayload = string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView;
+export interface WebSocket<UserData = unknown> {
+	send(message: SocketPayload, isBinary?: boolean, compress?: boolean): number;
+	getBufferedAmount(): number;
+	end(code?: number, message?: SocketPayload): void;
+	close(): void;
+	ping(message?: SocketPayload): number;
+	subscribe(topic: string): boolean;
+	unsubscribe(topic: SocketPayload): boolean;
+	isSubscribed(topic: SocketPayload): boolean;
+	getTopics(): string[];
+	publish(topic: string, message: SocketPayload, isBinary?: boolean, compress?: boolean): boolean;
+	cork(fn: () => void): WebSocket<UserData>;
+	getRemoteAddress(): ArrayBuffer;
+	getRemoteAddressAsText(): ArrayBuffer;
+	getRemotePort(): number;
+	getUserData(): UserData;
+	sendFirstFragment(message: SocketPayload, isBinary?: boolean, compress?: boolean): number;
+	sendFragment(message: SocketPayload, compress?: boolean): number;
+	sendLastFragment(message: SocketPayload, compress?: boolean): number;
+}
+`;
+
 // Compare complete declarations, including local option types and re-export
 // targets. Sort named members stably so overload precedence stays observable.
 function signatures(ts, file, source, native) {
@@ -89,12 +117,16 @@ function signatures(ts, file, source, native) {
 		}
 		let text = print(node);
 		if (root) {
-			// The native socket is imported. This package implements the public
-			// socket itself, exercised by the strict socket consumer fixture.
-			if (!native && text.startsWith('type SocketPayload = ')) continue;
 			if (native && text === "import type { WebSocket } from 'uWebSockets.js';") continue;
-			if (!native && text.startsWith('export interface WebSocket<UserData = unknown> {')) text = 'WebSocket';
-			if (native && text === "export type { WebSocket } from 'uWebSockets.js';") text = 'WebSocket';
+			if (native && text === "export type { WebSocket } from 'uWebSockets.js';") {
+				expect(JSON.parse(leadPkg).optionalDependencies['uWebSockets.js']).toBe(
+					'https://github.com/uNetworking/uWebSockets.js/archive/refs/tags/v20.72.0.tar.gz'
+				);
+				for (const signature of signatures(ts, file, socketDeclaration, false)) {
+					result.push([signature, signature]);
+				}
+				continue;
+			}
 			text = text.replace("from './egress.d.ts'", "from './egress.js'");
 		} else if (native) {
 			if (file === 'src/testing.d.ts') text = text.replaceAll("import('uWebSockets.js').WebSocket", "WebSocket");
@@ -106,6 +138,19 @@ function signatures(ts, file, source, native) {
 	}
 	return result.sort(([a], [b]) => a.localeCompare(b)).map(([, text]) => text);
 }
+
+it('detects socket member additions, omissions and signature changes', async () => {
+	const ts = await import('typescript');
+	const file = 'src/index.d.ts';
+	const local = readFileSync(path.join(repoRoot, file), 'utf8');
+	const expected = signatures(ts, file, local, false);
+	const method = 'getRemotePort(): number;';
+	for (const change of ['', method + ' extra(): string;', 'getRemotePort(): string;', method + ' getRemotePort(index: number): number;']) {
+		const altered = local.replace(method, change);
+		expect(altered).not.toBe(local);
+		expect(signatures(ts, file, altered, false)).not.toEqual(expected);
+	}
+});
 
 it('matches every public declaration and the relative types it references', async () => {
 	const ts = await import('typescript');

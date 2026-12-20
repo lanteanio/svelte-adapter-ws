@@ -256,6 +256,12 @@ monotonic topic sequence, and the refusal says so at the publish site.
 
 ## Runtime parity
 
+The export check compares the socket declaration in both directions,
+including payloads and overloads. The reference adapter re-exports the
+native socket. When its native dependency changes, check the declarations
+in `test/export-parity.test.js` against that version before updating the
+pin. The comparison works without installing the native package.
+
 The platform-surface parity site reads both
 adapters' platform object literals by AST and fails when a key the lead
 carries is missing here - and it fails instead of skipping when the lead
