@@ -609,6 +609,7 @@ export function assertSharedOptionValues(bag, surfaceFor) {
 			'A zero close-drain timeout leaves no window for a backpressured socket to flush its ' +
 			'close frame. Raise the timeout (default 5000 ms) instead.'
 	});
+	assertIdleTimeout(bag?.idleTimeout, surfaceFor('idleTimeout'));
 	// The observability timers are read as `value > 0` at runtime, and every
 	// comparison against a non-number is false - so a misshaped interval does
 	// not fall back to its default, it silently disables the auditor or
@@ -716,4 +717,15 @@ export function describeUnknownOptionKeys(bag, known, fallbackSuggestion, format
 		const label = formatKey(key);
 		return suggestion === null ? label : `${label} (did you mean '${suggestion}'?)`;
 	});
+}
+
+/** Validate the seconds accepted by native WebSocket route registration.
+ * @param {number | null | undefined} value
+ * @param {string} surface
+ */
+export function assertIdleTimeout(value, surface) {
+	if (value == null || value === 0) return;
+	if (!Number.isInteger(value) || value < 8 || value > 960) {
+		throw new RangeError(surface + ' must be a number: 0 to disable the idle timeout, or whole seconds from 8 through 960 inclusive.');
+	}
 }

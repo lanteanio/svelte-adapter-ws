@@ -6,6 +6,9 @@
 with `404 File Not Found`. A GET includes an HTML body. Without an
 admission limit, a plain GET to the WebSocket path uses the same answer.
 
+For idle connection tests, set `idleTimeout` to 8 through 960 whole seconds
+or 0 to disable it. The default is 120 seconds.
+
 For a loopback listener, use `createTestServer({ host: '127.0.0.1' })`.
 Omit `host` for the default listener. An empty string would leave the
 advertised HTTP and WebSocket URLs without a host, so the server rejects it.

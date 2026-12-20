@@ -67,17 +67,7 @@
 		"file": "src/client.js"
 	},
 	{
-		"file": "src/config-guards.js",
-		"adaptations": [
-			{
-				"lead": "\tassertIdleTimeout(bag?.idleTimeout, surfaceFor('idleTimeout'));\n",
-				"ours": ""
-			},
-			{
-				"lead": "\n/** Validate the seconds accepted by native WebSocket route registration.\n * @param {number | null | undefined} value\n * @param {string} surface\n */\nexport function assertIdleTimeout(value, surface) {\n\tif (value == null || value === 0) return;\n\tif (!Number.isInteger(value) || value < 8 || value > 960) {\n\t\tthrow new RangeError(surface + ' must be a number: 0 to disable the idle timeout, or whole seconds from 8 through 960 inclusive.');\n\t}\n}\n",
-				"ours": ""
-			}
-		]
+		"file": "src/config-guards.js"
 	},
 	{
 		"file": "src/connection.d.ts"
@@ -1174,10 +1164,6 @@
 				"lead": "it.runIf(hasUWS).each(",
 				"ours": "it.each(",
 				"all": true
-			},
-			{
-				"lead": "allowedOrigins: '*', sendPingsAutomatically: false, workers: { compute: 1 },",
-				"ours": "allowedOrigins: '*', idleTimeout: 1, sendPingsAutomatically: false, workers: { compute: 1 },"
 			},
 			{
 				"lead": "const App = vi.fn(() => { throw new Error('native app created'); });",

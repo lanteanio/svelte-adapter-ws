@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { connectRealClient } from './helpers/real-runtime.js';
 import { serializeWsOptions } from '../src/index.js';
 import { createTestServer } from '../src/testing.js';
 import uws from '../src/vite.js';
@@ -33,11 +34,26 @@ it.each(['sendPingsAutomatically', 'closeOnBackpressureLimit'])('reports %s with
 	expect(toJSON).not.toHaveBeenCalled();
 });
 
-// The ws timer has no native route registration range restriction.
-it.each([1, 7, 961])('preserves an existing ws idle timeout of %i seconds', async (idleTimeout) => {
-	expect(serializeWsOptions({ idleTimeout }, false).idleTimeout).toBe(idleTimeout);
-	const server = await createTestServer({ idleTimeout });
-	await server.close();
+it.each([1, 2, 3, 4, 5, 6, 7, 8.5, 961])('refuses idleTimeout %s on every surface', async idleTimeout => {
+	const options = { idleTimeout };
+	const range = /idleTimeout.*8 through 960/;
+	await expect(createTestServer(options).then(server => server.close())).rejects.toThrow(range);
+	expect(() => uws(options)).toThrow(range);
+	expect(() => serializeWsOptions(options, false)).toThrow(/idleTimeout/);
+});
+
+it.each([0, 8, 960, undefined])('accepts idleTimeout %s on every surface', async idleTimeout => {
+	const options = { idleTimeout };
+	expect(serializeWsOptions(options, false).idleTimeout).toBe(idleTimeout ?? 120);
+	expect(() => uws(options)).not.toThrow();
+	const server = await createTestServer(options);
+	try {
+		const client = await connectRealClient(server.wsUrl);
+		try {
+			client.send({ type: 'subscribe', topic: 'idle', ref: 1 });
+			expect(await client.waitFor(frame => frame?.type === 'subscribed' && frame.ref === 1)).toBeTruthy();
+		} finally { client.close(); }
+	} finally { await server.close(); }
 });
 
 describe.each(['maxBackpressure', 'compression'])('%s transport limits', (option) => {

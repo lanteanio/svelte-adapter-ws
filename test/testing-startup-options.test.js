@@ -60,7 +60,7 @@ describe('createTestServer startup', () => {
 		const server = await simulated({
 			port: 65535, host: '127.0.0.1', path: '/prod', wsPath: '/test',
 			healthCheckPath: '/live', readinessCheckPath: '/ready', reconnectDispersalMs: 0,
-			allowedOrigins: '*', idleTimeout: 1, sendPingsAutomatically: false, workers: { compute: 1 },
+			allowedOrigins: '*', sendPingsAutomatically: false, workers: { compute: 1 },
 			upgradeAdmission: { maxConnections: 1, waitingRoom: false },
 			primaryInit: () => 'worker', handler: { init, admin() {}, open: undefined, attribution: null, egressTenantOf: null },
 			__processId: 'test', __onPublish() {}

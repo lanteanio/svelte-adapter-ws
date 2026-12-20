@@ -49,6 +49,10 @@ the same option. Vite dev validates the value but uses the `ws` transport's
 `closeOnBackpressureLimit`. Numeric `compression` and `maxBackpressure`
 values must be integers no larger than 2147483647. Only compression accepts zero.
 
+Set `websocket.idleTimeout` to a whole number of seconds from 8 through
+960, or to 0 to disable the idle timeout. The default is 120 seconds.
+The build, Vite plugin and test server all validate this range.
+
 Plugin factories warn about unknown option names and suggest the closest
 recognized key in development and production SSR. Production browser
 bundles keep the warning and omit the spelling suggestions.
