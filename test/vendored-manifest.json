@@ -7545,6 +7545,22 @@
 			{
 				"lead": "\tbuild({ websocket: true }, false);",
 				"ours": "\tconst runtime = await load('handler');\n\ttry {\n\t\tawait runtime.start('127.0.0.1', 0);\n\t\tassert.ok(runtime.server.listening);\n\t} finally {\n\t\tawait runtime.shutdown({ timeoutMs: 2000 });\n\t}\n\n\tbuild({ websocket: true }, false);"
+			},
+			{
+				"lead": "import { runNpm } from '../../helpers/run-npm.js';",
+				"ours": "import { assertPluginHint, checkPluginHints } from './plugin-hints.mjs';\nimport { runNpm } from '../../helpers/run-npm.js';"
+			},
+			{
+				"lead": "function build(options, plugin) {",
+				"ours": "const missingEsbuild = /Bundling server modules without esbuild/;\n\nfunction build(options, plugin, expectedError = plugin ? null : missingEsbuild) {"
+			},
+			{
+				"lead": "\tif (plugin) {\n\t\tassert.equal(result.status, 0, output);\n\t} else {\n\t\tassert.notEqual(result.status, 0, JSON.stringify(options));\n\t\tassert.match(output, /Add uws\\(\\) from 'svelte-adapter-ws\\/vite'/, output);\n\t}\n}",
+				"ours": "\tif (!expectedError) {\n\t\tassert.equal(result.status, 0, output);\n\t} else {\n\t\tassert.notEqual(result.status, 0, JSON.stringify(options));\n\t\tassert.match(output, expectedError, output);\n\t\tif (expectedError === missingEsbuild) assertPluginHint(output);\n\t}\n\treturn output;\n}"
+			},
+			{
+				"lead": "\tconsole.log('Packed Kit 3 build: all five server modules work with uws() and explain its absence without esbuild');",
+				"ours": "\tawait checkPluginHints({ root, app, links, hooks, metrics, build });\n\tconsole.log('Packed Kit 3 build: all five server modules work with uws() and explain its absence without esbuild');"
 			}
 		]
 	},

@@ -351,11 +351,27 @@ appearing; it changes nothing about routing or authorization.
 
 ## Building server modules
 
-Register `uws()` from `svelte-adapter-ws/vite` after `sveltekit()` in your Vite
-config. The plugin builds handlers, metrics, tracing, the waiting-room renderer
+Add `uws()` after `sveltekit(...)` in your Vite config. Keep your existing
+adapter options. A minimal SvelteKit 3 setup looks like this.
+
+```ts
+// vite.config.ts
+import adapter from 'svelte-adapter-ws';
+import { sveltekit } from '@sveltejs/kit/vite';
+import uws from 'svelte-adapter-ws/vite';
+
+export default { plugins: [sveltekit({ adapter: adapter({ websocket: true }) }), uws()] };
+```
+
+If your SvelteKit 2 project configures the adapter in `svelte.config.js`,
+keep `sveltekit()` without arguments.
+
+The plugin builds handlers, metrics, tracing, the waiting-room renderer
 and `primaryInit` with the app. Each gets a separate entry so starting the
 cluster primary does not load the WebSocket handler. Without the plugin,
-building those modules requires esbuild in the app.
+building those modules requires esbuild in the app. SvelteKit 3 virtual
+imports such as `$app/env/private` still require the plugin. If the build
+names one of these imports, add `uws()` and rebuild.
 
 The Vite plugin resolves SvelteKit aliases in `websocket.handler` and
 `websocket.metrics` during development and builds. The esbuild fallback
@@ -366,11 +382,11 @@ since Vite and esbuild may choose different files. The plugin shares the
 metrics registry with routes that import it. The standalone esbuild
 bundle has its own copy, available through `platform.metrics`.
 
-SvelteKit can run server hooks during prerendering and preview. In these
-modes, and in development without the plugin, `event.platform` is undefined.
-Read optional fields with `event.platform?.requestId`. For operations that
-need the WebSocket server, run `vite dev` with the plugin or start the
-built server with `node build`.
+During prerendering and preview, hooks can read optional fields with
+`event.platform?.requestId`. In `vite dev`, if WebSockets are configured
+without the plugin, accessing a platform property shows the setup above.
+For live WebSocket connections, run `vite dev` with the plugin or start
+the built server with `node build`.
 
 ## Tracing
 

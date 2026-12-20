@@ -267,6 +267,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Vite development now resolves SvelteKit aliases in `websocket.metrics`
   just as [production builds](docs/configuration.md#building-server-modules)
   do. A configured registry could previously fail to load in development.
+- A SvelteKit 3 server module that imports from `$app/env` without the
+  Vite plugin now reports the module, import and required `uws()` plugin.
+  Setup hints show the [full Vite configuration](docs/configuration.md#building-server-modules).
 - A hook can read `event.platform?.requestId` during prerendering and
   preview, including [builds without the Vite plugin](docs/configuration.md#building-server-modules).
   When no development server provides a platform, the adapter returns

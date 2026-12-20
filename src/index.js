@@ -67,6 +67,14 @@ export async function resolveHostModule(specifier, rootDir) {
 	}
 }
 
+const VITE_WS_CONFIG_HINT =
+	'Keep your adapter options and add uws() after sveltekit(...) in vite.config.ts. For a minimal WebSocket setup, use this configuration.\n' +
+	"  import adapter from 'svelte-adapter-ws';\n" +
+	"  import { sveltekit } from '@sveltejs/kit/vite';\n" +
+	"  import uws from 'svelte-adapter-ws/vite';\n" +
+	'  export default { plugins: [sveltekit({ adapter: adapter({ websocket: true }) }), uws()] };\n' +
+	'For a SvelteKit 2 project with adapter options in svelte.config.js, keep sveltekit() without arguments.';
+
 // Empty default WebSocket handler - subscribe/unsubscribe is handled by the
 // runtime for ALL messages regardless of user handler.
 const DEFAULT_WS_HANDLER = '// Built-in: subscribe/unsubscribe handled by the runtime\n';
@@ -393,8 +401,7 @@ async function esbuildServerModule(builder, entry, outfile, aliases) {
 	const esbuild = await resolveHostModule('esbuild', hostRoot);
 	if (!esbuild) {
 		throw new Error(
-			'Bundling server modules without esbuild requires the Vite plugin. ' +
-			"Add uws() from 'svelte-adapter-ws/vite' after the sveltekit plugin in your Vite config."
+			'Bundling server modules without esbuild requires the Vite plugin.\n' + VITE_WS_CONFIG_HINT
 		);
 	}
 	const viteMod = await resolveHostModule('vite', hostRoot);
@@ -422,10 +429,16 @@ async function esbuildServerModule(builder, entry, outfile, aliases) {
 		plugins: [{
 			name: 'sveltekit-virtual-modules',
 			setup(build) {
-				build.onResolve({ filter: /^\$(env|app)\// }, (args) => ({
-					path: args.path,
-					namespace: 'sveltekit'
-				}));
+				build.onResolve({ filter: /^\$(env|app)\// }, (args) => {
+					if (flatConfig) {
+						throw new Error(
+							'SvelteKit 3 virtual imports in server modules require the Vite plugin. ' +
+							"Add uws() from 'svelte-adapter-ws/vite' after sveltekit(...) in vite.config.ts.\n" +
+							`${path.relative(hostRoot, args.importer)} imports ${args.path}.`
+						);
+					}
+					return { path: args.path, namespace: 'sveltekit' };
+				});
 				build.onLoad({ filter: /.*/, namespace: 'sveltekit' }, (args) => {
 					if (args.path === '$app/environment') {
 						return { contents: `export const dev = false;\nexport const building = false;\nexport const version = ${JSON.stringify(version)};` };
@@ -702,13 +715,40 @@ export default function (opts = {}) {
 	// does not expose. The plugin the adapter contributes records it.
 	let viteRoot = null;
 
+	// Whether Vite runs a dev server, from its own resolved configuration. Only
+	// SvelteKit 3 installs the plugin below; null leaves the question to the
+	// tracker.
+	/** @type {boolean | null} */
+	let devServer = null;
+
+	// SvelteKit 2 installs a fresh feature tracker before its dev server calls
+	// emulate(), and none for preview or prerendering. Compare by identity
+	// because preview can follow a dev server in the same process.
+	let previousDevTracker = globalThis.__SVELTEKIT_TRACK__;
+
 	return {
 		name: 'adapter-ws',
 
 		// SvelteKit 3 places adapter plugins in the app's Vite configuration;
-		// SvelteKit 2 ignores this.
+		// SvelteKit 2 ignores this. Vite passes `isPreview` on ConfigEnv in
+		// `config()` (not on ResolvedConfig in `configResolved()`), so capture
+		// the mode there and reinforce it in `configurePreviewServer()`.
 		vite: {
-			plugins: [{ name: 'adapter-ws:root', configResolved(config) { viteRoot = config.root; } }]
+			plugins: [{
+				name: 'adapter-ws:root',
+				config(_userConfig, env) {
+					devServer = env?.command === 'serve' && env?.isPreview !== true;
+				},
+				configResolved(config) {
+					viteRoot = config.root;
+					if (devServer === null) {
+						devServer = config.command === 'serve' && config.isPreview !== true;
+					}
+				},
+				configurePreviewServer() {
+					devServer = false;
+				}
+			}]
 		},
 
 		serverModules,
@@ -818,9 +858,8 @@ export default function (opts = {}) {
 						await esbuildServerModule(builder, resolvedHandler, `${tmp}/ws-handler.js`, aliases);
 						builder.log.minor(`WebSocket handler: ${handlerFile} (esbuild fallback)`);
 						builder.log.warn(
-							'To share modules between hooks.ws and the server bundle, put uws() immediately ' +
-							'after the existing SvelteKit plugin in your Vite config. Add this import.\n' +
-							"  import uws from 'svelte-adapter-ws/vite';"
+							'Add the Vite plugin to share modules between hooks.ws and the server bundle.\n' +
+							VITE_WS_CONFIG_HINT
 						);
 					} else {
 						writeFileSync(`${tmp}/ws-handler.js`, DEFAULT_WS_HANDLER);
@@ -1168,13 +1207,28 @@ export default function (opts = {}) {
 		},
 
 		emulate() {
+			const tracker = globalThis.__SVELTEKIT_TRACK__;
+			const dev = devServer ?? (typeof tracker === 'function' && tracker !== previousDevTracker);
+			previousDevTracker = tracker;
 			return {
 				platform() {
-					// Kit also calls this while prerendering and in preview. An
-					// absent platform lets hooks use event.platform?.requestId
-					// in all three modes without requiring a live dev server.
-					if (!globalThis.__uws_dev_platform) return undefined;
+					if (!globalThis.__uws_dev_platform) {
+						// No plugin. SvelteKit also asks while prerendering and in
+						// preview, where a hook's `event.platform?.requestId` must
+						// not fail the build: the hint is for the dev server alone,
+						// and when the mode is unclear it stays away.
+						if (!websocket || !dev) return undefined;
+						const msg = 'WebSocket platform not available in dev. Add the Vite plugin.\n' + VITE_WS_CONFIG_HINT;
+						return new Proxy(/** @type {any} */ ({}), {
+							get(_, prop) {
+								if (typeof prop === 'symbol' || prop === 'then') return undefined;
+								throw new Error(msg);
+							}
+						});
+					}
 
+					// The plugin's platform, in preview as well: it has no
+					// connections there, but a route that publishes keeps working.
 					// Kit does not pass request headers here, so only the built
 					// server can honour X-Request-ID on HTTP requests.
 					const clone = Object.create(globalThis.__uws_dev_platform);

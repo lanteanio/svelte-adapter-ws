@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { assertPluginHint, checkPluginHints } from './plugin-hints.mjs';
 import { runNpm } from '../../helpers/run-npm.js';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
@@ -14,7 +15,9 @@ const app = mkdtempSync(join(tmpdir(), 'kit3-uws-modules-'));
 const installed = join(app, 'node_modules', 'svelte-adapter-ws');
 const links = [];
 
-function build(options, plugin) {
+const missingEsbuild = /Bundling server modules without esbuild/;
+
+function build(options, plugin, expectedError = plugin ? null : missingEsbuild) {
 	writeFileSync(join(app, 'vite.config.js'), `
 import { sveltekit } from '@sveltejs/kit/vite';
 import adapter from 'svelte-adapter-ws';
@@ -26,12 +29,14 @@ export default { plugins: [sveltekit({ adapter: adapter(${JSON.stringify(options
 	});
 	assert.ifError(result.error);
 	const output = result.stdout + result.stderr;
-	if (plugin) {
+	if (!expectedError) {
 		assert.equal(result.status, 0, output);
 	} else {
 		assert.notEqual(result.status, 0, JSON.stringify(options));
-		assert.match(output, /Add uws\(\) from 'svelte-adapter-ws\/vite'/, output);
+		assert.match(output, expectedError, output);
+		if (expectedError === missingEsbuild) assertPluginHint(output);
 	}
+	return output;
 }
 
 try {
@@ -92,6 +97,7 @@ try {
 	for (const options of [{ tracing }, { websocket: { metrics } }, { websocket: { primaryInit } }, { websocket: { upgradeAdmission } }]) {
 		build(options, false);
 	}
+	await checkPluginHints({ root, app, links, hooks, metrics, build });
 	console.log('Packed Kit 3 build: all five server modules work with uws() and explain its absence without esbuild');
 } finally {
 	for (const link of links) unlinkSync(link);
