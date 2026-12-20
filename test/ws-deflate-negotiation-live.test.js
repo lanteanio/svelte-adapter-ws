@@ -1,7 +1,8 @@
 import net from 'node:net';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { WebSocket } from 'ws';
 import zlib from 'node:zlib';
@@ -199,8 +200,9 @@ it.each(['direct', 'published'])('uses exact byte floors for %s writes on a nego
 			[Buffer.alloc(38, 65), true, true, false],
 			[Buffer.alloc(600, 66).subarray(89), true, true, false],
 			[Buffer.alloc(600, 67).subarray(88), true, true, true],
-			['B'.repeat(512), true, true, true],
-			[Buffer.alloc(256, 68), false, true, true],
+			['B'.repeat(512), true, true, false],
+			[Buffer.alloc(256, 68), false, true, false],
+			[Buffer.alloc(512, 71), false, true, true],
 			['n'.repeat(1024), false, false, false],
 			[Buffer.alloc(1024, 69), true, false, false],
 			['L'.repeat(24 * 1024), false, true, true],
@@ -297,6 +299,12 @@ async function watchInflaters(run) {
 	try { return await run(created, open); }
 	finally { create.mockRestore(); }
 }
+
+it('keeps the async zlib cap when another ws consumer chooses a larger one', () => {
+	const helper = fileURLToPath(new URL('./helpers/ws-deflate-limit-child.mjs', import.meta.url));
+	const output = execFileSync(process.execPath, [helper], { encoding: 'utf8', timeout: 30000 });
+	expect(output).toContain('DEFLATE_LIMIT_OK');
+});
 
 it('bounds inflaters while every connection stays open after compressed messages', async () => {
 	const peers = await Promise.all(Array.from({ length: 40 }, () => connect()));

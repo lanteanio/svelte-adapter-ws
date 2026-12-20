@@ -35,6 +35,29 @@ const MAX_IDLE = 10;
 const idle = [];
 const context = new AsyncResource('WebSocketDeflatePool', { requireManualDestroy: true });
 
+// ws uses the first extension's concurrency limit for every consumer in the
+// process. Keep the adapter's own bound even when another client chose a larger one.
+let active = 0;
+const pending = [];
+
+function startLimited(run) {
+	active++;
+	let released = false;
+	const release = () => {
+		if (released) return;
+		released = true;
+		active--;
+		const next = pending.shift();
+		if (next) startLimited(next);
+	};
+	try { run(release); } catch (error) { release(); throw error; }
+}
+
+function runLimited(run) {
+	if (active === MAX_IDLE) pending.push(run);
+	else startLimited(run);
+}
+
 /**
  * @param {number} bits
  */
@@ -154,8 +177,11 @@ function shareDeflaters(extension, socket) {
 			}
 		}
 		const deliver = AsyncLocalStorage.snapshot();
-		compress.call(extension, data, fin, (error, bytes) => {
-			deliver(done, error, bytes);
+		runLimited((release) => {
+			compress.call(extension, data, fin, (error, bytes) => {
+				release();
+				deliver(done, error, bytes);
+			});
 		});
 	};
 
@@ -327,9 +353,12 @@ function shareInflaters(extension) {
 				inlineInput = size;
 			}
 			const deliver = AsyncLocalStorage.snapshot();
-			decompress.call(extension, data, true, (error, bytes) => {
-				if (!error && bytes.length <= INLINE_OUTPUT) inlineInput = Math.max(inlineInput, size + 1);
-				deliver(done, error, bytes);
+			runLimited((release) => {
+				decompress.call(extension, data, true, (error, bytes) => {
+					if (!error && bytes.length <= INLINE_OUTPUT) inlineInput = Math.max(inlineInput, size + 1);
+					release();
+					deliver(done, error, bytes);
+				});
 			});
 			return;
 		}
@@ -357,9 +386,12 @@ function shareInflaters(extension) {
 			inlineInput = size;
 		}
 		const deliver = AsyncLocalStorage.snapshot();
-		decompress.call(extension, parts.length === 1 ? parts[0] : Buffer.concat(parts), true, (error, bytes) => {
-			if (!error && bytes.length <= INLINE_OUTPUT) inlineInput = Math.max(inlineInput, size + 1);
-			deliver(done, error, bytes);
+		runLimited((release) => {
+			decompress.call(extension, parts.length === 1 ? parts[0] : Buffer.concat(parts), true, (error, bytes) => {
+				if (!error && bytes.length <= INLINE_OUTPUT) inlineInput = Math.max(inlineInput, size + 1);
+				release();
+				deliver(done, error, bytes);
+			});
 		});
 	};
 

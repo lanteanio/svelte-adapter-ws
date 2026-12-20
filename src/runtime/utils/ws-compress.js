@@ -27,7 +27,7 @@ function binaryByteLength(payload) {
  * Decide whether a WebSocket frame should enable permessage-deflate.
  *
  * O(1) length checks avoid UTF-8 byte counting outside the narrow
- * `[floor / 3 .. floor - 1]` band where
+ * `[MIN_COMPRESS_TEXT_BYTES / 3 .. MIN_COMPRESS_TEXT_BYTES - 1]` band where
  * multi-byte characters could push a short UTF-16 string over the floor.
  *
  * @param {boolean} enabled
@@ -37,11 +37,11 @@ function binaryByteLength(payload) {
  */
 export function shouldCompressFrame(enabled, payload, isBinary) {
 	if (!enabled) return false;
-	// Fragments arrive as bytes even when their final opcode is text.
-	const floor = isBinary ? MIN_COMPRESS_BINARY_BYTES : MIN_COMPRESS_TEXT_BYTES;
-	if (typeof payload !== 'string') return binaryByteLength(payload) >= floor;
+	if (isBinary || typeof payload !== 'string') {
+		return binaryByteLength(payload) >= MIN_COMPRESS_BINARY_BYTES;
+	}
 	const len = payload.length;
-	if (len >= floor) return true;
-	if (len * 3 < floor) return false;
-	return Buffer.byteLength(payload, 'utf8') >= floor;
+	if (len >= MIN_COMPRESS_TEXT_BYTES) return true;
+	if (len * 3 < MIN_COMPRESS_TEXT_BYTES) return false;
+	return Buffer.byteLength(payload, 'utf8') >= MIN_COMPRESS_TEXT_BYTES;
 }
