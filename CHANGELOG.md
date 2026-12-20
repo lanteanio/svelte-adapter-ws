@@ -284,7 +284,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   When no development server provides a platform, the adapter returns
   `undefined` instead of throwing on property access.
 - The waiting-room gauge now describes repeated polls. Relay refusal metrics
-  list all three lanes. The warning no longer claims local delivery for
+  count coalesced values separately. The warning no longer claims local delivery for
   coalesced values.
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the

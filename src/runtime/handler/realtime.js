@@ -783,7 +783,7 @@ function bindMetricsRegistry(registry, preMirrored) {
 		gFdSoftLimit?.set(FD_SOFT_LIMIT);
 		counters.relayFrameRefusedHook = mRelayFrameRefused === undefined
 			? null
-			: (lane) => mRelayFrameRefused?.inc({ lane: lane === 'batched' ? 'batched' : 'publish' });
+			: (lane) => mRelayFrameRefused?.inc({ lane: lane === 'batched' || lane === 'coalesced' ? lane : 'publish' });
 		counters.egressRefusedHook = mEgressRefused === undefined
 			? null
 			: (scope) => mEgressRefused?.inc({ scope: scope === 'tenant' ? 'tenant' : 'topic' });

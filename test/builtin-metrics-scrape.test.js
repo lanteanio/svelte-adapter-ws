@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createMetricRegistry, readBuiltInCustomSamples } from '../src/runtime/utils/metrics.js';
 import { mergeSamples } from '../src/runtime/utils/metrics-merge.js';
@@ -41,6 +43,12 @@ describe('scraping built-in metrics', () => {
 		let runtime;
 		try {
 			runtime = await bootRuntime(payload);
+			const relay = await import(pathToFileURL(resolve(payload.dir, 'handler/relay.js')).href);
+			relay.setRelayFrameCeiling(1024);
+			const oversized = 'x'.repeat(1025);
+			relay.batchRelay('room', oversized, false, null, undefined, undefined, undefined, true);
+			relay.batchRelayCoalesced('room', 'event', 'key', oversized, true);
+			relay.relayBatched([{ topic: 'room', env: oversized, seq: null }], false);
 			// A source plugin writes to a registry from the built runtime.
 			evictCommand(runtime.handler.platform.metrics);
 			const refusal = await fetch(runtime.origin + '/reserved');
@@ -50,6 +58,9 @@ describe('scraping built-in metrics', () => {
 			expect(response.status).toBe(200);
 			expect(response.headers.get('content-type')).toContain('text/plain');
 			const body = await response.text();
+			for (const lane of ['publish', 'batched', 'coalesced']) {
+				expect(body).toContain('relay_frame_refused_total{lane="' + lane + '"} 1\n');
+			}
 			expect(body).toContain('app_boot_total 1\n');
 			expect(body).toContain('smooth_commands_evicted_total{queue="client"} 1\n');
 			expect(body).toContain('app_requests_total{method="get",outcome="client_error"} 5\n');
