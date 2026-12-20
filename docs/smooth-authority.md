@@ -20,6 +20,12 @@ nested data, return a new object for each changed level. For example, use
 the existing array can hide the change from other viewers. The owner's
 acknowledgement always carries the current values.
 
+An update can resend a field backed by a getter. The encoder reads the
+current field without calling the getter on the previous state. Updates,
+batches and acknowledgements preserve full-precision numbers on the
+float64 stream. The codec reuses two 32-bit words internally and copies
+their values before another read or write can reuse them.
+
 **Required action:** Deliver the committed result once, including a partial
 result returned with a callback failure, before applying the application's
 failure policy. Owner acknowledgements use `sendWire`; updates and events use

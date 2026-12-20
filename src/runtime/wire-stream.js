@@ -125,7 +125,10 @@ function readSpan(br, start, len) {
 	const stop = Math.min(end, 32);
 	const hi = start < 32 ? br.readBits(stop - start) << (32 - stop) : 0;
 	const lo = end > 32 ? br.readBits(end - Math.max(start, 32)) << (64 - end) : 0;
-	return { hi: hi >>> 0, lo: lo >>> 0 };
+	// A reader can run another stream. Publish both words after its last read.
+	pair.hi = hi >>> 0;
+	pair.lo = lo >>> 0;
+	return pair;
 }
 
 /** Write `value` as a two's-complement field of `bits` bits (MSB first). */
@@ -362,7 +365,7 @@ function writeF64XorNonZero(bw, slot, xhi, xlo) {
 
 /** Read a non-zero 64-bit Gorilla XOR payload and reconstruct the next finite float64. */
 function readF64XorNonZero(br, slot) {
-	const pv = f64ToWords(slot.prev);
+	const { hi, lo } = f64ToWords(slot.prev, pair);
 	let lead;
 	let len;
 	let newWindow = false;
@@ -377,7 +380,7 @@ function readF64XorNonZero(br, slot) {
 		newWindow = true;
 	}
 	const x = readSpan(br, lead, len);
-	const value = wordsToF64((x.hi ^ pv.hi) >>> 0, (x.lo ^ pv.lo) >>> 0);
+	const value = wordsToF64((x.hi ^ hi) >>> 0, (x.lo ^ lo) >>> 0);
 	if (!Number.isFinite(value)) throw invalidStream();
 	if (newWindow) {
 		slot.hasWindow = true;
@@ -474,10 +477,10 @@ export function writeSmoothValue(bw, slot, value) {
 			slot.mode = Number.isSafeInteger(value) && !isNegZero ? 'int' : 'f32';
 			return;
 		}
-		const w0 = f64ToWords(value);
+		const { hi, lo } = f64ToWords(value, pair);
 		bw.writeBit(1);
-		bw.writeBits(w0.hi, 32);
-		bw.writeBits(w0.lo, 32);
+		bw.writeBits(hi, 32);
+		bw.writeBits(lo, 32);
 		slot.has = true;
 		slot.prev = value;
 		slot.prevDelta = 0;
@@ -561,10 +564,10 @@ export function writeSmoothValue(bw, slot, value) {
 	}
 
 	// Full-precision f64 fallback.
-	const cur = f64ToWords(value);
-	const pv = f64ToWords(slot.prev);
-	const xhi = (cur.hi ^ pv.hi) >>> 0;
-	const xlo = (cur.lo ^ pv.lo) >>> 0;
+	const { hi, lo } = f64ToWords(value, pair);
+	const { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);
+	const xhi = (hi ^ prevHi) >>> 0;
+	const xlo = (lo ^ prevLo) >>> 0;
 	if (curMode === 'f64') {
 		if (xhi === 0 && xlo === 0) {
 			bw.writeBit(0);

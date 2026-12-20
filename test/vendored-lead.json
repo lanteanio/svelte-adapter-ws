@@ -666,6 +666,17 @@
 		"test/client-serialized.test.js": "b244f9a6"
 	},
 	"fileSections": {
+		"src/runtime/wire-stream.js": {
+			"rev": "6072077e",
+			"ranges": [
+				[
+					353,
+					377,
+					345,
+					369
+				]
+			]
+		},
 		"src/vite.js": {
 			"rev": "77737b74",
 			"unindent": [

@@ -2159,6 +2159,18 @@
 		"file": "src/runtime/wire-stream.js",
 		"adaptations": [
 			{
+				"lead": "\treturn { hi: hi >>> 0, lo: lo >>> 0 };",
+				"ours": "\t// A reader can run another stream. Publish both words after its last read.\n\tpair.hi = hi >>> 0;\n\tpair.lo = lo >>> 0;\n\treturn pair;"
+			},
+			{
+				"lead": "\t\tconst w0 = f64ToWords(value);\n\t\tbw.writeBit(1);\n\t\tbw.writeBits(w0.hi, 32);\n\t\tbw.writeBits(w0.lo, 32);",
+				"ours": "\t\tconst { hi, lo } = f64ToWords(value, pair);\n\t\tbw.writeBit(1);\n\t\tbw.writeBits(hi, 32);\n\t\tbw.writeBits(lo, 32);"
+			},
+			{
+				"lead": "\tconst cur = f64ToWords(value);\n\tconst pv = f64ToWords(slot.prev);\n\tconst xhi = (cur.hi ^ pv.hi) >>> 0;\n\tconst xlo = (cur.lo ^ pv.lo) >>> 0;",
+				"ours": "\tconst { hi, lo } = f64ToWords(value, pair);\n\tconst { hi: prevHi, lo: prevLo } = f64ToWords(slot.prev, pair);\n\tconst xhi = (hi ^ prevHi) >>> 0;\n\tconst xlo = (lo ^ prevLo) >>> 0;"
+			},
+			{
 				"lead": "export function writeStreamValue(bw, slot, value) {\n\tif (!slot.has) {",
 				"ours": "export function writeStreamValue(bw, slot, value) {\n\tif (!Number.isFinite(value)) throw invalidStream();\n\tif (!slot.has) {"
 			},

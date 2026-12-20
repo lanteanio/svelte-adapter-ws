@@ -132,6 +132,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   large frames in one buffer across ring refills.
 - [Client documentation](docs/client.md) explains when Back or Forward can
   reload the page in Firefox and how to detect a cache restore.
+- Smooth updates and acknowledgements reuse the two words of each
+  double-precision value while encoding and decoding. The wire bytes
+  stay the same.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files
   over 4 MiB and overflow assets stream from the indexed build directory.
 - SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
