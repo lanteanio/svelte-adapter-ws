@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { parseExpressionAt } from 'acorn';
 import { expect, it } from 'vitest';
 
 it('keeps prereleases off latest and stable releases off next', () => {
@@ -12,27 +11,6 @@ it('keeps prereleases off latest and stable releases off next', () => {
 	} else {
 		expect(tag).not.toBe('next');
 	}
-});
-
-it('matches each dependency name literally when externalizing the server bundle', () => {
-	// Evaluate the mapper the build hands to rollup, as written in the source.
-	const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
-	const call = 'Object.keys(pkg.dependencies || {}).map(';
-	const at = src.indexOf(call);
-	expect(at).toBeGreaterThan(-1);
-	const node = parseExpressionAt(src, at + call.length, { ecmaVersion: 'latest', sourceType: 'module' });
-	const toPattern = new Function('return (' + src.slice(node.start, node.end) + ')')();
-	const external = (name, id) => toPattern(name).test(id);
-	expect(external('lodash.merge', 'lodash.merge')).toBe(true);
-	expect(external('lodash.merge', 'lodash.merge/fp')).toBe(true);
-	expect(external('lodash.merge', 'lodashXmerge')).toBe(false);
-	expect(external('a+b', 'aab')).toBe(false);
-	expect(external('a(b', 'a(b/sub')).toBe(true);
-	expect(external('@scope/pkg', '@scope/pkg/sub')).toBe(true);
-	expect(external('@scope/pkg', '@scope/pkg2')).toBe(false);
-	// An empty key would otherwise externalize every absolute import.
-	expect(external('', '/srv/app/server.js')).toBe(false);
-	expect(external('', '')).toBe(false);
 });
 
 it('ends a refused upgrade cleanly when Node cannot restore the HTTP parser', () => {

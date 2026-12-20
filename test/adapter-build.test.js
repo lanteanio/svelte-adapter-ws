@@ -296,9 +296,12 @@ describe('adapter build output', () => {
 		// that exists - Rollup rewrote `#` - and loading them in that order runs
 		// every entry once, sorted the same way on every filesystem.
 		const index = readFileSync(path.join(out, 'index.js'), 'utf8');
-		const specifiers = [...index.matchAll(/^import ("[^"\n]*");$/gm)].map((m) => JSON.parse(m[1]));
+		const { body } = parse(index, { ecmaVersion: 'latest', sourceType: 'module' });
+		const specifiers = body.slice(0, EXTRA_ENTRIES.length).map(node => {
+			expect(node.type).toBe('ImportDeclaration');
+			return node.source.value;
+		});
 		expect(specifiers).toHaveLength(EXTRA_ENTRIES.length);
-		expect(index.startsWith('import ' + JSON.stringify(specifiers[0]) + ';\n'), 'the imports open the file').toBe(true);
 		for (const specifier of specifiers) {
 			expect(existsSync(path.join(out, specifier)), specifier).toBe(true);
 		}
@@ -311,6 +314,43 @@ describe('adapter build output', () => {
 		const source = readFileSync(path.join(out, 'handler.js'), 'utf8');
 		expect(source).not.toMatch(/from 'MANIFEST'|from 'SERVER'|from 'KIT_NODE'|from 'WS_HANDLER'/);
 	});
+
+	it('keeps only literal dependency names and their subpaths external', async () => {
+		const dir = path.join(appDir, 'external');
+		const runtime = ['lodash.merge', 'lodash.merge/fp', 'a+b', 'a(b/sub', '@scope/pkg', '@scope/pkg/sub'];
+		const bundled = ['lodashXmerge', 'aab', '@scope/pkg2'];
+		for (const name of bundled) {
+			const root = path.join(dir, 'node_modules', name);
+			mkdirSync(root, { recursive: true });
+			writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name, type: 'module', main: './index.js' }));
+			writeFileSync(path.join(root, 'index.js'), 'export default ' + JSON.stringify(name));
+		}
+		writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+			type: 'module',
+			dependencies: { 'lodash.merge': '*', 'a+b': '*', 'a(b': '*', '@scope/pkg': '*', '': '*' }
+		}));
+		const builder = makeBuilder();
+		builder.getBuildDirectory = name => path.join(dir, '.svelte-kit', name);
+		builder.writeServer = dest => {
+			mkdirSync(dest, { recursive: true });
+			const exports = [...runtime, ...bundled].map((name, i) =>
+				`export { default as item${i} } from ${JSON.stringify(name)};`
+			);
+			writeFileSync(path.join(dest, 'index.js'), SERVER_SRC + exports.join('\n'));
+			return [];
+		};
+		const target = path.join(dir, 'build');
+		try {
+			process.chdir(dir);
+			await adapter({ out: target }).adapt(builder);
+		} finally {
+			process.chdir(originalCwd);
+		}
+		const output = readFileSync(path.join(target, 'server/index.js'), 'utf8');
+		const ast = parse(output, { ecmaVersion: 'latest', sourceType: 'module' });
+		const bare = ast.body.filter(node => node.source).map(node => node.source.value);
+		expect(bare.sort()).toEqual(runtime.sort());
+	}, 60000);
 
 	it('bundles every devDependency: only ws and node builtins stay bare', () => {
 		const allowed = new Set(['ws', ...builtinModules]);
