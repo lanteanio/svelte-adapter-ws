@@ -8092,5 +8092,14 @@
 	},
 	{
 		"file": "test/builtin-metrics-init-real.test.js"
+	},
+	{
+		"file": "src/runtime/relay-ring.js"
+	},
+	{
+		"file": "test/relay-ring-overhaul.test.js"
+	},
+	{
+		"file": "test/relay-ring.test.js"
 	}
 ]

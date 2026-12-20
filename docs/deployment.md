@@ -14,6 +14,17 @@ out compute workers that boot the app without a socket, crashed workers
 respawn into their slot under a backoff budget, and one SIGTERM drains the
 whole fleet through the ordinary readiness-flip/hook/drain sequence.
 
+The shared-memory relay sends each wire publish value once in its JSON
+envelope. Each receiving worker reads the value from that envelope for
+its own codecs. The primary forwards complete frames in order to each
+peer and wakes a waiting peer once per group. Active readers keep draining.
+
+A frame can span several ring refills. The reader checks the declared length
+before allocating one buffer for the frame. Size the ring for bursts with
+`CLUSTER_RELAY_RING_KB` and set the largest relayed envelope separately
+with `CLUSTER_RELAY_MAX_FRAME_KB`. Setting the ring size to zero selects
+`postMessage`. The envelope limit applies on both paths.
+
 When drain starts, readiness returns 503 and liveness stays available.
 HTTP/1.1 responses that send their headers during drain include
 `Connection: close`. This lets clients finish reading the response and

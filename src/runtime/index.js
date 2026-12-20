@@ -97,10 +97,8 @@ const relay_ring_kb = parseIntEnv('CLUSTER_RELAY_RING_KB', env('CLUSTER_RELAY_RI
 // A receiving worker that stops draining its ring must not turn the primary
 // into an unbounded spill buffer. These finite per-peer ceilings quarantine
 // that worker through the normal clean-exit/restart supervisor. The byte
-// ceiling counts the spilled frames' own bytes (a spilled view can pin its
-// drain-batch buffer until the tail flushes, so momentary residency can
-// exceed the count - bounded by one ring-sized batch per peer); age catches
-// a small spill that otherwise sits forever.
+// ceiling counts the queued bytes. The writer copies each spill so it can
+// reuse the drain buffer. Age catches a small spill that never drains.
 const relay_pending_max_bytes = parseIntEnv(
 	'CLUSTER_RELAY_MAX_PENDING_KB', env('CLUSTER_RELAY_MAX_PENDING_KB', '4096'), 1
 ) * 1024;
@@ -738,22 +736,19 @@ if (is_primary) {
 				maxPendingAgeMs: relay_pending_max_ms,
 				onOverflow: quarantineRelaySpill
 			});
-			// Forward each inbound frame VERBATIM to every other worker's ring -
-			// the primary never parses relay traffic, it moves bytes. Ring
-			// activity also proves the worker alive (the same reasoning as the
-			// any-postMessage-advances-the-heartbeat rule: a worker saturating
-			// the relay is busy, not dead).
-			meta.ringReader = new RingReader(relay_ring.up, (frame) => {
-				meta.lastHeartbeat = monotonicNow();
+			// Wake peers after each validated run, even if a busy publisher
+			// keeps refilling the inbound ring before it can drain to empty.
+			meta.ringReader = new RingReader(relay_ring.up, (frames) => {
 				for (const [w, m] of workers) {
 					if (w !== worker && m.ringWriter !== null && relayRingEligible(m)) {
-						const accepted = m.ringWriter.write(frame);
-						if (accepted) {
-							m.ringWriter.notify();
-						}
+						if (m.ringWriter.writeFrames(frames)) m.ringWriter.flushNotify();
 					}
 				}
 			}, {
+				batchFrames: true,
+				onDrainStart: () => {
+					meta.lastHeartbeat = monotonicNow();
+				},
 				// Generous headroom over the sender's ENVELOPE ceiling: a frame
 				// also carries the topic, the event, the raw payload and the
 				// stream stamps, so it is legitimately a multiple of the

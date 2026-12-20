@@ -125,6 +125,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [CRDT authorities](docs/plugins.md) reuse exact duplicate updates up to
   256 KiB. Client and cluster checks stay separate, including for small
   updates that were previously shared between sources.
+- The [cluster relay](docs/deployment.md) carries each wire value once in its
+  envelope, wakes waiting peers once per group of frames and reassembles
+  large frames in one buffer across ring refills.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files
   over 4 MiB and overflow assets stream from the indexed build directory.
 - SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB

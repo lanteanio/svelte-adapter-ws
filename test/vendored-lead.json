@@ -657,7 +657,10 @@
 		"test/fixture/src/ws-wild/metrics.js": "05f8045c",
 		"test/ws-handler-alias.test.js": "ff6f0806",
 		"src/plugins/crdt/rollback.js": "752310da",
-		"test/builtin-metrics-init-real.test.js": "9d132ecb"
+		"test/builtin-metrics-init-real.test.js": "9d132ecb",
+		"src/runtime/relay-ring.js": "d8365630",
+		"test/relay-ring-overhaul.test.js": "d8365630",
+		"test/relay-ring.test.js": "d8365630"
 	},
 	"fileSections": {
 		"src/vite.js": {

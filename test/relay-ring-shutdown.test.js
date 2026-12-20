@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { beforeAll, expect, it, vi } from 'vitest';
-import { createRelayRingBuffer, decodeRelayFrame, RingReader, RingWriter } from '../src/runtime/relay-ring.js';
+import { READ_IDX, createRelayRingBuffer, decodeRelayFrame, RingReader, RingWriter } from '../src/runtime/relay-ring.js';
 import { buildRuntime } from './helpers/build-runtime.js';
 
 /** @type {ReturnType<typeof buildRuntime>} */
@@ -99,7 +99,7 @@ it.each([['shutdown', 0], ['terminate', 17], ['fatal', 78]])(
 				if (msg.type !== 'relay-attached') return;
 				// No reader drains this ring. Only RingWriter.close() wakes a
 				// waiter parked at the read position (READ_IDX in relay-ring.js).
-				wake = Atomics.waitAsync(new Int32Array(up), 8, 0, 5000).value;
+				wake = Atomics.waitAsync(new Int32Array(up), READ_IDX, 0, 5000).value;
 				worker.postMessage({ type, code });
 			});
 			const [exit] = await once(worker, 'exit', { signal: AbortSignal.timeout(10000) });

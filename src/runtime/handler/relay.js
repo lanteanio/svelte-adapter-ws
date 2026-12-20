@@ -3,7 +3,8 @@ import { clearImmediateTimer, setImmediateTimer } from '../runtime.js';
 import { createRelayOrdinalStreams } from '../utils/relay-streams.js';
 import { counters, streamTracking } from './state.js';
 import { activeTraceContext, normalizeTraceContext } from '../tracing.js';
-import { encodePublishFrame, encodePublishBatchedFrame, encodePublishCoalescedFrame } from '../relay-ring.js';
+import { envelopePrefix } from './envelope-cache.js';
+import { appendRelayTrace, encodePublishFrameScratch, encodePublishBatchedFrameScratch, encodePublishCoalescedFrameScratch } from '../relay-ring.js';
 
 /**
  * Per-topic outbound relay streams: what this worker has handed to the relay.
@@ -198,11 +199,6 @@ export function batchRelay(topic, envelope, compress, seq, capability, event, da
 	return queueRelay({ topic, envelope, compress, seq, epoch, capability, event, data }, commit);
 }
 
-/** @param {ReturnType<typeof activeTraceContext> | undefined} context */
-function traceCarrier(context) {
-	return context ? context.traceparent + (context.tracestate ?? '') : '';
-}
-
 /** @param {RelayQueued} message @param {boolean} commit */
 function queueRelay(message, commit) {
 	// Each publish can have its own context even within a shared flush.
@@ -284,10 +280,18 @@ function flushRelayBatch(commit) {
 		for (const m of admitted) {
 			let frame;
 			try {
-				const carrier = traceCarrier(m.traceContext);
-				frame = m.coalesced === true
-					? encodePublishCoalescedFrame(m.topic, /** @type {string} */ (m.event), /** @type {string} */ (m.key), /** @type {string} */ (m.json), carrier)
-					: encodePublishFrame(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation, m.epoch, carrier);
+				if (m.coalesced === true) {
+					frame = encodePublishCoalescedFrameScratch(m.topic, /** @type {string} */ (m.event), /** @type {string} */ (m.key), /** @type {string} */ (m.json));
+				} else {
+					let dataInEnvelope = false;
+					if (m.data !== undefined && typeof m.event === 'string' && typeof m.topic === 'string' && typeof m.envelope === 'string') {
+						// A full prefix cache still yields a canonical envelope. Rebuild
+						// its prefix on a miss so the queued value is never serialized twice.
+						dataInEnvelope = m.envelope.startsWith(envelopePrefix(m.topic, m.event));
+					}
+					frame = encodePublishFrameScratch(m.topic, m.envelope, m.compress, m.seq, m.capability, m.event, m.data, m.origin, m.ord, m.birth, m.generation, m.epoch, dataInEnvelope);
+				}
+				if (m.traceContext) frame = appendRelayTrace(frame, m.traceContext);
 			} catch {
 				// Unreachable by construction (`data` produced the JSON
 				// envelope, so it stringifies) - but a defensive fallback
@@ -414,19 +418,19 @@ export function relayBatched(events, compress) {
 	}
 	const traceContext = normalizeTraceContext(activeTraceContext());
 	if (ringWriter !== null) {
-		const carrier = traceCarrier(traceContext);
 		let frame;
 		try {
-			frame = encodePublishBatchedFrame(events, compress, carrier);
+			frame = encodePublishBatchedFrameScratch(events, compress);
 		} catch {
 			frame = null; // Fall back to the structured-clone path below.
 		}
 		if (frame !== null) {
-			const payloadBytes = frame.byteLength - 4 - carrier.length;
+			const payloadBytes = frame.byteLength - 4;
 			if (maxRelayEnvelopeBytes !== Infinity && payloadBytes > maxRelayEnvelopeBytes * 4) {
 				refuseRelayFrame('batched', events.length > 0 ? events[0].topic : '', payloadBytes, maxRelayEnvelopeBytes * 4);
 				return false;
 			}
+			if (traceContext) frame = appendRelayTrace(frame, traceContext);
 			if (ringWriter.write(frame) === false) return false;
 			streamBatch?.commit();
 			ringWriter.notify();
