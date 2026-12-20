@@ -1055,7 +1055,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		// Keep every sender (including plugins) on a connecting socket until the
 		// first frame settles the wire. No revision branch on send or receive.
 		const opening = /** @type {any} */ ({
-			readyState: SOCKET_CONNECTING,
+			get readyState() { return sock.readyState > SOCKET_OPEN ? sock.readyState : SOCKET_CONNECTING; },
 			bufferedAmount: 0,
 			close: (code) => sock.close(code)
 		});
@@ -1419,20 +1419,23 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 		opening.onclose = (event) => sock.onclose?.(event);
 		ws = opening;
 		const receive = sock.onmessage;
+		// A silent peer can still send an incompatible first frame after admission.
+		const priorAttempt = attempt;
+		const priorBackoff = backoffAttempt;
 		function admit() {
-			if (ws !== opening) return;
+			if (ws !== opening || sock.readyState !== SOCKET_OPEN) return;
 			ws = sock;
 			connected();
 		}
 		// The adapter sends welcome first, so a server that stays silent or starts
 		// with something else is a custom one speaking the base JSON protocol.
 		sock.onopen = () => {
-			if (ws !== opening) return;
+			if (ws !== opening || sock.readyState !== SOCKET_OPEN) return;
 			clearSocketAttemptTimer();
 			socketAttemptTimer = setTimer(admit, WELCOME_GRACE_MS);
 		};
 		sock.onmessage = (event) => {
-			if (ws !== opening && ws !== sock) return;
+			if ((ws !== opening && ws !== sock) || sock.readyState !== SOCKET_OPEN) return;
 			sock.onmessage = receive;
 			const welcome = parseWireWelcome(event.data);
 			if (!welcome) {
@@ -1442,6 +1445,10 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			}
 			const revision = welcome.wireRevision;
 			if (revision !== WIRE_REVISION) {
+				if (ws === sock) {
+					attempt = priorAttempt;
+					backoffAttempt = priorBackoff;
+				}
 				const serverRevision = Number.isSafeInteger(revision) && revision > 0 ? revision : null;
 				wireMismatch = { clientRevision: WIRE_REVISION, serverRevision };
 				abandonSocket('Incompatible wire revision');

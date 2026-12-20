@@ -57,7 +57,22 @@
 		]
 	},
 	{
-		"file": "src/client-connection.js"
+		"file": "src/client-connection.js",
+		"adaptations": [
+			{
+				"lead": "readyState: SOCKET_CONNECTING,",
+				"ours": "get readyState() { return sock.readyState > SOCKET_OPEN ? sock.readyState : SOCKET_CONNECTING; },"
+			},
+			{
+				"lead": "if (ws !== opening) return;",
+				"ours": "if (ws !== opening || sock.readyState !== SOCKET_OPEN) return;",
+				"all": true
+			},
+			{
+				"lead": "if (ws !== opening && ws !== sock) return;",
+				"ours": "if ((ws !== opening && ws !== sock) || sock.readyState !== SOCKET_OPEN) return;"
+			}
+		]
 	},
 	{
 		"file": "src/client.js"

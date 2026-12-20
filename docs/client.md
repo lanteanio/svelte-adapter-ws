@@ -8,6 +8,12 @@ open socket, or `false` when disconnected or paused. This reports local
 admission; serialization and transport exceptions propagate. Calling `close()`
 sets `status` to `failed` and `failure` to `null`.
 
+If the network drops while the client waits for a welcome, the browser's
+`online` event can start a retry while the old socket is still closing.
+Queued messages wait for the new connection. An incompatible first welcome
+still counts against `maxReconnectAttempts` and preserves the retry backoff
+even when it arrives after the one-second grace period.
+
 `connection.sendSerialized(text): boolean` sends a complete JSON message that
 you have already encoded, without parsing or serializing it again. It returns
 `true` after the open WebSocket accepts the text and `false` when the socket is
