@@ -279,7 +279,10 @@ describe('adapter build output', () => {
 			load();
 
 			writeFileSync(path.join(parent, 'package.json'), '{');
-			expect(load).toThrow(/ERR_INVALID_PACKAGE_CONFIG/);
+			for (const file of ['parser.mjs', 'transport.mjs']) {
+				expect(() => execFileSync(process.execPath, [file], { cwd: app, stdio: 'pipe' }))
+					.toThrow(/ERR_INVALID_PACKAGE_CONFIG/);
+			}
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
