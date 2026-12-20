@@ -212,7 +212,29 @@
 		"file": "src/plugins/crdt/replica.d.ts"
 	},
 	{
-		"file": "src/plugins/crdt/replica.js"
+		"file": "src/plugins/crdt/replica.js",
+		"adaptations": [
+			{
+				"lead": "\t *   lastNoop: Uint8Array | null,\n",
+				"ours": "\t *   lastNoop: { source: string, bytes: Uint8Array } | null,\n"
+			},
+			{
+				"lead": "\t\t\trec.lastNoop = new Uint8Array(bytes);\n",
+				"ours": "\t\t\trec.lastNoop = { source, bytes: new Uint8Array(bytes) };\n"
+			},
+			{
+				"lead": "\t\tif (u8.length <= MAX_CACHED_NOOP_BYTES) return rec.lastNoop !== null && sameBytes(rec.lastNoop, u8);\n",
+				"ours": "\t\tif (u8.length <= MAX_CACHED_NOOP_BYTES) return rec.lastNoop?.source === source && sameBytes(rec.lastNoop.bytes, u8);\n"
+			},
+			{
+				"lead": "\t\tif (topics.get(topic) === rec) topics.delete(topic);\n\t\tforgetLargeRepeats(rec);\n",
+				"ours": "\t\tif (topics.get(topic) === rec) topics.delete(topic);\n\t\trec.lastNoop = null;\n\t\tforgetLargeRepeats(rec);\n"
+			},
+			{
+				"lead": "\t\t\t\trec.cachedEncoded = null;\n\t\t\t\tabortInFlight(topic, rec, reason);\n",
+				"ours": "\t\t\t\trec.cachedEncoded = null;\n\t\t\t\trec.lastNoop = null;\n\t\t\t\tabortInFlight(topic, rec, reason);\n"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/crdt/server.d.ts",
