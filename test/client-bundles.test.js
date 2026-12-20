@@ -106,9 +106,9 @@ const BROTLI_BYTES = {
 	'plugins/presence/client': 13205,
 	'plugins/replay/client': 12979,
 	'plugins/crdt/client': 7193,
-	'plugins/crdt/channel': 38122,
-	'plugins/cursor/client': 21655,
-	'plugins/smooth/client': 31425
+	'plugins/crdt/channel': 38112,
+	'plugins/cursor/client': 21554,
+	'plugins/smooth/client': 31267
 };
 
 describe('browser client tree shaking', () => {

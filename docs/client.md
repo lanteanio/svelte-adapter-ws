@@ -77,9 +77,9 @@ show the latter build. Plugin rows use the full subpath export.
 | `plugins/presence/client` | 13,154 | 40,087 | 13,205 | 13,470 | Track membership and expire stale entries |
 | `plugins/replay/client` | 12,941 | 39,430 | 12,979 | 13,239 | Recover missed events from a sequence offset |
 | `plugins/crdt/client` | 7,193 | 22,110 | 7,193 | 7,449 | Receive binary document frames |
-| `plugins/crdt/channel` | 38,123 | 130,659 | 38,122 | 38,885 | Synchronize a local Yjs document |
-| `plugins/cursor/client` | 21,554 | 65,372 | 21,655 | 22,089 | Subscribe to cursor updates and start the renderer on demand |
-| `plugins/smooth/client` | 31,267 | 98,039 | 31,425 | 32,054 | Predict, interpolate and decode cell updates immediately |
+| `plugins/crdt/channel` | 38,123 | 130,653 | 38,112 | 38,875 | Synchronize a local Yjs document |
+| `plugins/cursor/client` | 21,554 | 65,115 | 21,554 | 21,986 | Subscribe to cursor updates and start the renderer on demand |
+| `plugins/smooth/client` | 31,267 | 97,568 | 31,267 | 31,893 | Predict, interpolate and decode cell updates immediately |
 
 These are minified browser ES modules built with esbuild 0.28.2, with
 Svelte supplied by the application. Node 24.13.1 compressed each file
