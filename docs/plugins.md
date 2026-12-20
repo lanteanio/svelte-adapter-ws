@@ -475,6 +475,15 @@ before the binding is ready or when the binary send is declined. The
 optional `canSendBinaryUpdate(byteLength)` can also select that path.
 See section 6.5 of the [wire protocol](../PROTOCOL.md).
 
+## Read-only CRDT mounts
+
+A server that withdraws write access may have rejected offline edits.
+If a delta cannot settle those edits, the channel requests a complete
+snapshot with the empty Yjs state vector (`[0]`). On a valid reply the
+mounted document shows the server's state again. Existing facets and
+observers stay connected. A missing or invalid correction leaves the
+mount unsynced and the channel retries. Check `readOnly` before editing.
+
 ## CRDT byte budgets
 
 `createCrdtAuthority()` bounds each topic's retained and pending state with

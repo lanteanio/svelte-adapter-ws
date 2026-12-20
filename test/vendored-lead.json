@@ -76,9 +76,9 @@
 		"src/plugins/cursor/server.js": "c932568e",
 		"src/plugins/cursor/server.d.ts": "3c50d223",
 		"test/plugin-topic-validation.test.js": "6aaabe685122",
-		"src/plugins/crdt/channel.js": "868fa840",
-		"src/plugins/crdt/channel.d.ts": "d7498475",
-		"test/crdt-channel.test.js": "e9ab518b",
+		"src/plugins/crdt/channel.js": "752310da",
+		"src/plugins/crdt/channel.d.ts": "752310da",
+		"test/crdt-channel.test.js": "752310da",
 		"src/plugins/crdt/codec.js": "d7498475",
 		"src/plugins/dedup/server.js": "2fbfc56a",
 		"src/plugins/lock/server.js": "846cdab3",
@@ -582,7 +582,7 @@
 		"test/error-registry-subscribe-batch.test.js": "74990b8d",
 		"test/error-registry-unsubscribe-hook.test.js": "74990b8d",
 		"test/error-registry-resume-divergence.test.js": "74990b8d",
-		"test/crdt-channel-real.test.js": "c1b49347",
+		"test/crdt-channel-real.test.js": "752310da",
 		"test/channels.test.js": "74990b8d",
 		"src/shutdown.js": "c1b49347",
 		"src/shutdown.d.ts": "c1b49347",
@@ -646,7 +646,8 @@
 		"test/fixture/src/ws-alias/metrics.js": "05f8045c",
 		"test/fixture/src/ws-wild/handler.js": "05f8045c",
 		"test/fixture/src/ws-wild/metrics.js": "05f8045c",
-		"test/ws-handler-alias.test.js": "ff6f0806"
+		"test/ws-handler-alias.test.js": "ff6f0806",
+		"src/plugins/crdt/rollback.js": "752310da"
 	},
 	"fileSections": {
 		"src/vite.js": {

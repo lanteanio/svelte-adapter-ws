@@ -159,6 +159,9 @@
 		]
 	},
 	{
+		"file": "src/plugins/crdt/rollback.js"
+	},
+	{
 		"file": "src/plugins/crdt/client.d.ts"
 	},
 	{
