@@ -297,17 +297,20 @@ describe('metrics label contract', () => {
 			).toEqual([]);
 		});
 
-		it('the testing declaration names every harness metric', () => {
+		it('the testing declaration names every harness metric and distinguishes event-driven headroom', () => {
 			const text = readFileSync(path.join(ROOT, 'src/testing.d.ts'), 'utf8');
 			const source = ts.createSourceFile('testing.d.ts', text, ts.ScriptTarget.Latest);
-			const docs = [];
-			function visit(node) {
-				if (ts.isPropertySignature(node) && node.name.getText(source) === 'metrics') {
-					docs.push(node.getFullText(source));
-				}
-				ts.forEachChild(node, visit);
-			}
-			visit(source);
+			const interfaces = source.statements.filter((node) =>
+				ts.isInterfaceDeclaration(node) && node.name.text === 'TestServerOptions'
+			);
+			expect(interfaces).toHaveLength(1);
+			const declaration = interfaces[0].members.find((member) =>
+				ts.isPropertySignature(member) && member.name.getText(source) === 'metrics'
+			);
+			expect(declaration, 'TestServerOptions.metrics was not found').toBeTruthy();
+			expect(declaration.questionToken, 'TestServerOptions.metrics must stay optional').toBeTruthy();
+			expect(declaration.type?.getText(source)).toBe('MetricsRegistry');
+			const docs = declaration.getFullText(source);
 			const harnessMetrics = new Set(
 				registrations
 					.filter((reg) => reg.file === 'src/testing.js')
@@ -315,11 +318,13 @@ describe('metrics label contract', () => {
 			);
 			for (const metric of harnessMetrics) {
 				expect(
-					new RegExp('\\b' + metric + '\\b').test(docs.join('\n')),
+					new RegExp('\\b' + metric + '\\b').test(docs),
 					`src/testing.d.ts does not name the harness metric ${metric}`
 				).toBe(true);
 			}
 			expect(harnessMetrics).toContain('ws_connection_headroom');
+			expect(docs).toMatch(/event-driven `ws_connection_headroom` gauge/);
+			expect(docs).toMatch(/pressure-sampled gauges[\s\S]*production-only/);
 		});
 
 		it('the manifest is internally coherent', () => {

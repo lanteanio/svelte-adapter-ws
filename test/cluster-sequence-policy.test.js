@@ -182,7 +182,7 @@ describe('cluster sequence authority policy', () => {
 		}
 	});
 
-	it('checks caller sequences before any commit and never relays a received frame again', async () => {
+	it('checks caller sequences before admission and any commit, and never relays a received frame again', async () => {
 		const payload = buildRuntime({
 			native: true,
 			replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify({ allowedOrigins: '*', upgradeRateLimit: 0 }) },

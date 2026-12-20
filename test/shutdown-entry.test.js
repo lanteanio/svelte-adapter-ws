@@ -21,9 +21,10 @@
 // downstream of that is production code either way.
 
 import { spawn } from 'node:child_process';
-import { rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -188,6 +189,12 @@ async function waitFor(output, needle, ms = 10000) {
 	expect(output.text, 'never printed: ' + needle).toContain(needle);
 }
 
+async function waitForPath(file, present, ms = 10000) {
+	const t0 = Date.now();
+	while (existsSync(file) !== present && Date.now() - t0 < ms) await sleep(25);
+	expect(existsSync(file), `unexpected socket state: ${file}`).toBe(present);
+}
+
 function whenExited(proc, ms) {
 	return new Promise((resolve) => {
 		const timer = setTimeout(() => resolve(null), ms);
@@ -246,7 +253,6 @@ describe('the entry under a stop signal', () => {
 		const port = await freePort();
 		const { proc, output, ready } = startEntry(entry, { PORT: String(port), SHUTDOWN_TIMEOUT: '10' }, (text) => text.includes('Ready for traffic'));
 		expect(await ready, 'the entry never came up: ' + output.text).toBe(true);
-		const closed = new Promise((resolve) => proc.once('close', resolve));
 
 		http.get({ host: '127.0.0.1', port, path: '/api/hold?ms=20000' }).on('error', () => { /* dropped by the exit */ });
 		const t0 = Date.now();
@@ -405,9 +411,57 @@ export class Server {
 });
 
 describe.runIf(process.platform === 'linux')('cluster process exits', () => {
-	it('kills the process when a worker cannot act on a second stop signal', async () => {
+	it('forces a second signal while boot is latched, even after the fleet is empty', async () => {
 		const payload = buildRuntime({
 			native: true,
+			primaryInitSource: `
+				import { setRuntimeEnv } from '../runtime.js';
+				export default function init() {
+					setRuntimeEnv({ timers: { set: (callback, ms, ...args) => setTimeout(callback, 30000, ...args) } }, { force: true });
+				}
+			`,
+			serverSource: `
+				process.exit(0);
+				export class Server {
+					async init() {}
+					async respond() { return new Response('ok'); }
+				}
+			`
+		});
+		// Hold only the copied payload immediately after spawn. The signal
+		// handlers, supervisor and forced shutdown under test stay production code.
+		const indexPath = path.join(payload.dir, 'index.js');
+		const indexSource = readFileSync(indexPath, 'utf8');
+		const anchor = '\tfleet_spawned = true;';
+		expect(indexSource).toContain(anchor);
+		writeFileSync(indexPath, indexSource.replace(anchor,
+			anchor + "\n\tconsole.log('BOOT FLEET SPAWNED');\n\tawait new Promise(() => {});"));
+		linkPackages(payload);
+		const { proc, output, ready } = startEntry(writeWrapper(payload.dir), {
+			CLUSTER_WORKERS: '1', PORT: String(await freePort())
+		}, text => text.includes('BOOT FLEET SPAWNED'));
+		expect(await ready, output.text).toBe(true);
+		// The only worker has really left and its delayed respawn has not fired,
+		// so the forced path must exit directly instead of awaiting a last exit.
+		await waitFor(output, 'exited with code 0');
+		requestShutdown(proc);
+		await waitFor(output, 'Primary received SIGTERM during boot');
+		const exited = whenExited(proc, 10000);
+		requestShutdown(proc, 'SIGINT');
+		expect(await exited, output.text).toBe(1);
+		expect(output.text).not.toContain('before any worker was spawned');
+		expect(output.text).not.toContain('Ready for traffic');
+	}, 45000);
+
+	it('kills the process when a worker cannot act on a second stop signal and closes the forced export', async () => {
+		const exportPath = path.join(tmpdir(), `saw-posture-${process.pid}-${Math.random().toString(36).slice(2)}.sock`);
+		cleanups.push(() => { try { unlinkSync(exportPath); } catch { /* already closed */ } });
+		const payload = buildRuntime({
+			native: true,
+			replace: {
+				WS_ENABLED: 'true',
+				WS_OPTIONS: JSON.stringify({ allowedOrigins: '*', upgradeRateLimit: 0, postureExport: exportPath })
+			},
 			serverSource: `
 				import { workerData } from 'node:worker_threads';
 				export class Server {
@@ -428,11 +482,16 @@ describe.runIf(process.platform === 'linux')('cluster process exits', () => {
 		}, text => text.includes('Ready for traffic'));
 		const exit = whenExited(proc, 30000);
 		expect(await ready, output.text).toBe(true);
+		await waitForPath(exportPath, true);
 		const held = holdRequest(port, '/hold');
 		await waitFor(output, 'holding on 2 workers');
 		requestShutdown(proc);
-		await waitFor(output, 'Primary received SIGTERM');
+		await waitFor(output, 'Waiting 30000ms for load balancer drain');
+		expect(existsSync(exportPath), 'the delayed graceful path keeps its export').toBe(true);
 		requestShutdown(proc, 'SIGINT');
+		// Process death alone would close clients but leave this filesystem path
+		// behind. Removal observes closePostureExport() on the forced path itself.
+		await waitForPath(exportPath, false);
 		expect(await exit, output.text).toBe('killed:SIGKILL');
 		expect(await held).toBe('reset');
 		expect(output.text).toContain('[ADAPTER-ERR-WORKER-EXIT-SIGKILL]');

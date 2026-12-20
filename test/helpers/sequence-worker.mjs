@@ -7,6 +7,7 @@ const load = name => import(new URL(name, workerData.runtime).href);
 const runtime = await load('handler/platform.js');
 const { platform, relayPublishWire } = runtime;
 const { topicSeqs, maxSeenSeq } = await load('handler/state.js');
+const { configureEgress } = await load('handler/egress-budget.js');
 const { registerWireCodec } = await load('handler/codec-registry.js');
 const policy = await load('handler/cluster-sequence-policy.js');
 const { BATCH_ENTRY_SEQUENCE_ERROR, BATCH_SEQUENCE_ERROR, CLUSTER_SEQUENCE_ERROR } = policy;
@@ -88,6 +89,22 @@ for (const codec of codecs) {
 		['seq', 'relay', 'compress', 'excludeWs'], false, [7, 8]);
 }
 
+// An invalid value is a programming error even when an armed budget would
+// otherwise answer false before the stamp. Both origin lanes throw before the
+// exhausted account can admit or refuse the call.
+for (const call of [publish, send]) {
+	configureEgress({ windowMs: 60000, topic: { messages: 1 } }, null);
+	commits.length = 0;
+	assert.equal(call({ seq: false, relay: false, onCommit }), false);
+	assert.deepEqual(commits, [null]);
+	assert.equal(call({ seq: false, relay: false, onCommit }), false);
+	assert.deepEqual(commits, [null]);
+	assert.throws(() => call({ seq: 1541815603606036481n, relay: false, onCommit }), /exceeds the wire/i);
+	assert.deepEqual(commits, [null]);
+}
+configureEgress(undefined, null);
+commits.length = 0;
+
 // Exercise the receiving worker's production encoder with a subscribed peer.
 // The parent also sees any accidental publish back to the cluster.
 registerWireCodec(wire);
@@ -103,6 +120,32 @@ try {
 		const { value: [data] } = await messages.next();
 		if (JSON.parse(data).type === 'subscribed') break;
 	}
+
+	// Delivery authorization defers nested publishes until the outer fan-out
+	// finishes. Validation still belongs to the synchronous call, before that
+	// queue can capture an invalid sequence on either origin lane.
+	const deferred = [];
+	platform.authorizeDelivery((_ws, delivery) => {
+		if (delivery.topic !== topic || delivery.event !== 'validate-before-defer') return true;
+		for (const [lane, call] of [['publish', publish], ['publishWire', send]]) {
+			try {
+				call({ seq: 1541815603606036481n, relay: false, onCommit });
+				deferred.push({ lane, error: null });
+			} catch (error) {
+				deferred.push({ lane, error });
+			}
+		}
+		return true;
+	});
+	commits.length = 0;
+	assert.equal(platform.publish(topic, 'validate-before-defer', 0, { seq: false, relay: false }), true);
+	assert.deepEqual(deferred.map(entry => entry.lane), ['publish', 'publishWire']);
+	for (const { error } of deferred) {
+		assert.equal(error?.name, 'TypeError');
+		assert.match(error?.message, /exceeds the wire/i);
+	}
+	assert.deepEqual(commits, []);
+
 	for (const seq of [41, undefined, '42']) {
 		assert.equal(relayPublishWire(topic, event, 3, wire.capability, seq, false), true);
 		for (;;) {

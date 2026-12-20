@@ -30,8 +30,26 @@ describe('ADAPTER-ERR-WORKER-EXIT-SIGKILL', () => {
 		expect(line).toContain('[ADAPTER-ERR-WORKER-EXIT-SIGKILL]');
 	});
 
-	it('identifies the exhausted restart budget and the expiry of a worker exit request', () => {
-		expect(entryFor(ADAPTER_ERROR_IDS.WORKER_EXIT_SIGKILL).event).toBe('cluster.worker-exit-sigkill');
-		expect(entryFor(ADAPTER_ERROR_IDS.WORKER_RESTART_LIMIT).id).toBe('ADAPTER-ERR-WORKER-RESTART-LIMIT');
+	it('describes process death, not a per-worker replacement', () => {
+		// Written in the per-worker form ("the supervisor replaces it"), the
+		// entry would promise a recovery the mechanism cannot deliver.
+		const entry = entryFor(ADAPTER_ERROR_IDS.WORKER_EXIT_SIGKILL);
+		expect(entry.event).toBe('cluster.worker-exit-sigkill');
+		expect(entry.cause).toContain('WHOLE PROCESS');
+		expect(entry.consequence).toMatch(/Every worker dies/);
+		expect(entry.automaticRecovery).toMatch(/^None inside the process/);
+		expect(entry.automaticRecovery).not.toMatch(/supervisor replaces/);
+		// The one exit request that prints no reason line of its own is the
+		// shutdown budget expiring; the nextAction must keep naming it or the
+		// operator hunts for a line that was never printed.
+		expect(entry.nextAction).toContain('shutdown budget');
+	});
+
+	it('is what the quarantine and restart-limit entries hand off to', () => {
+		const quarantine = entryFor(ADAPTER_ERROR_IDS.RELAY_SPILL_QUARANTINE);
+		expect(quarantine.automaticRecovery).toContain('ADAPTER-ERR-WORKER-EXIT-SIGKILL');
+		expect(quarantine.automaticRecovery).toMatch(/killing the whole process/);
+		const limit = entryFor(ADAPTER_ERROR_IDS.WORKER_RESTART_LIMIT);
+		expect(limit.consequence).toMatch(/hard-killing if other workers are still alive/);
 	});
 });
