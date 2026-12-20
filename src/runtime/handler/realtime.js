@@ -66,7 +66,6 @@ import {
 	createWaitingRoomRequest, sendWaitingRoomPage, buildAccessibleCapacityRefusalPage,
 	jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter
 } from '../utils/upgrade-admission.js';
-import { createConnectionPermitCarrier } from '../utils/connection-permit.js';
 import { createPosture } from '../utils/pressure.js';
 import { startPostureExport } from '../utils/posture-export.js';
 import { hasMultipleWorkers } from './cluster-sequence-policy.js';
@@ -439,7 +438,6 @@ const messageAdmission = createMessageAdmission(wsOptions.messageAdmission);
 const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
 const { tryAcquireAddress, firstMessage } = admission;
 const needsConnectionPermit = admission.maxConnections > 0 || tryAcquireAddress !== null;
-const connectionPermitCarrier = createConnectionPermitCarrier();
 const reportAttributionFailure = createAttributionFailureReporter();
 const ADMISSION_PER_TICK_BUDGET = wsOptions.upgradeAdmission?.perTickBudget ?? 0;
 // Whether any ceiling can reject. Read where the gate's bookkeeping would
@@ -1390,9 +1388,8 @@ export async function handleUpgrade(req, socket, head) {
 	let inFlightReleased = false;
 	/** @type {boolean | string} */
 	let connectionPermitHeld = false;
-	let connectionPermitTransferred = false;
 	function releaseConnectionPermit() {
-		if (!connectionPermitHeld || connectionPermitTransferred) return;
+		if (!connectionPermitHeld) return;
 		admission.releaseConnection(connectionPermitHeld);
 		connectionPermitHeld = false;
 		gConnectionHeadroom?.set(admission.connectionHeadroom);
@@ -1679,39 +1676,25 @@ export async function handleUpgrade(req, socket, head) {
 		if (socket.destroyed) { observeUpgradeOutcome(socket, 'aborted'); releaseInFlight(); return; }
 		try {
 			if (!merged.remoteAddress) merged.remoteAddress = clientIp;
-			// The whole-lifetime permit rides the handshake on userData and is
-			// promoted to its symbol slot at open, so close - and only close -
-			// hands it back. Rolled back here if the handshake itself throws,
-			// or the ceiling would shrink by one for the process's lifetime.
-			let carrier = null;
-			// Decorating `merged` is safe to do up front - it is unreachable
-			// unless the accept lands - but the TRANSFER is only real once ws
-			// has actually handed us a socket. `handleUpgrade` has a third
-			// outcome besides accept and throw: it answers the peer itself and
-			// returns, calling nothing, for a non-GET, a rejected
-			// shouldHandle, an unparseable subprotocol, a bad
-			// permessage-deflate offer, or a socket that stopped being
-			// readable. (A malformed key or version never gets this far: the
-			// handshake rule above refuses it first.) Marking the transfer
-			// before the call meant every one of those took a permit that
-			// nothing could ever hand back - two unauthenticated packets each,
-			// until the ceiling was gone and the process needed a restart. The
-			// lead cannot reach this: its accept primitive either opens or
-			// throws.
-			if (connectionPermitHeld) carrier = connectionPermitCarrier.install(merged, connectionPermitHeld);
 			try {
 				forgetUpgradeRefusal(socket);
 				if (COMPRESSION) normalizeDeflateOffer(req.headers);
 				wss.handleUpgrade(req, socket, head, (ws) => {
-					// ws owns the socket's error handling from here on.
+					// A peer reset during setup must have an error listener,
+					// including when setup itself fails before open.
+					ws.on('error', onConnectionError);
 					socket.removeListener('error', onSocketError);
 					socket.resume();
-					// The accept landed, so the permit now belongs to the
-					// connection and close is what returns it.
-					if (connectionPermitHeld) connectionPermitTransferred = true;
 					mUpgradeAdmitted?.inc();
 					observeUpgradeOutcome(socket, 'admitted');
 					try {
+						// Only the accept callback transfers the permit to close.
+						// Declare own slots first so inherited setters cannot take it.
+						declareConnectionSlots(merged);
+						if (connectionPermitHeld) {
+							merged[WS_CONNECTION_PERMIT] = connectionPermitHeld;
+							connectionPermitHeld = false;
+						}
 						if (COMPRESSION) releaseIdleCompression(ws);
 						openConnection(ws, merged, wsRequestId, connectionTraceContext);
 					} catch (err) {
@@ -1739,11 +1722,6 @@ export async function handleUpgrade(req, socket, head) {
 					}
 				});
 			} catch (error) {
-				if (connectionPermitTransferred) {
-					connectionPermitTransferred = false;
-					connectionPermitCarrier.rollback(merged, carrier);
-				}
-				releaseConnectionPermit();
 				observeUpgradeOutcome(socket, 'error');
 				throw error;
 			}
@@ -1804,22 +1782,8 @@ function peerFacadeOf(peer) { return wsWrappers.get(peer); }
  * @param {string} requestId
  */
 function openConnection(rawWs, userData, requestId, connectionTraceContext = null) {
-	// The error listener attaches before anything can close the socket - a
-	// peer RST during setup must never become an uncaught emitter throw.
-	rawWs.on('error', onConnectionError);
-	// Claim the adapter's slots as own properties before anything writes
-	// one. userData is whatever the app's upgrade hook returned, and a plain
-	// assignment onto it is a [[Set]] that an accessor on the key can swallow
-	// whole - leaving the slot unwritten while every falsy guard downstream
-	// keeps re-running its initialization. Declared once here, the later
-	// assignments find an own property and never look at the chain again.
-	declareConnectionSlots(userData);
-	// Promote the handshake carrier to the symbol slot close reads. A carrier
-	// that cannot be found is unrecoverable: the permit would be held with
-	// nothing left to hand it back. fatal() ends the worker; the return keeps
-	// the rest of this frame from running the app's open hook first.
 	if (needsConnectionPermit) {
-		const permitRestored = connectionPermitCarrier.restore(userData);
+		const permitRestored = Boolean(userData[WS_CONNECTION_PERMIT]);
 		fatal(permitRestored, 'ws.connection-permit-carrier', null);
 		if (!permitRestored) return;
 	}
@@ -3046,8 +3010,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 	}
 
 	const authRequestId = resolveRequestId(headers['x-request-id']) || randomUuid();
-	const authPlatform = Object.create(platform);
-	authPlatform.requestId = authRequestId;
+	const authPlatform = clonePlatform(platform, authRequestId);
 	const event = {
 		request,
 		headers,

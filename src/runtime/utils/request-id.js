@@ -1,21 +1,10 @@
 /**
- * The string key the request id used to cross the upgrade on. Nothing is
- * stamped on it any more - the id rides {@link CARRY_REQUEST_ID} and lives on
- * `userData[WS_PLATFORM].requestId` from `open` on - and it stays exported so
- * an import of it still resolves.
+ * Kept for existing imports. The request id reaches open through the
+ * upgrade callback and lives on the connection's platform.
  */
 export const WS_REQUEST_ID_KEY = '__adapter_uws_request_id__';
 
-/**
- * Keys a per-connection value is carried under from the upgrade to `open`.
- *
- * A carrier that copies the upgrade userData onto the object `open` receives
- * with plain assignments - as the native tier's `res.upgrade()` does, string
- * and Symbol keys alike - hands a carried string key to any accessor for it on
- * Object.prototype, and the far side never sees the value. A Symbol created
- * here has no name any other code can reach, so no such accessor can exist;
- * `open` promotes each value and deletes the slot before any hook runs.
- */
+/** Legacy upgrade keys. New connections never add these to user data. */
 export const CARRY_REQUEST_ID = Symbol('adapter-uws.carry.request-id');
 export const CARRY_TRACE_CONTEXT = Symbol('adapter-uws.carry.trace-context');
 

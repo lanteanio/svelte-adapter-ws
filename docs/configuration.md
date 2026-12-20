@@ -144,7 +144,13 @@ limited to 2147483647 ms.
 paces how many handshakes complete per event-loop tick behind a finite
 `maxDeferred` queue, and `cursorLane.fraction` reserves part of the concurrent
 ceiling for the cursor-only lane so a flood of cursor reconnects cannot starve
-the main lane. At worker capacity the response depends on the request: a
+the main lane. A refused handshake returns its reservations immediately. A
+successful one transfers them to the connection, even if an asynchronous
+`upgrade` hook deferred the handshake. The adapter passes the request ID
+and reservations separately from the object the hook returns. The test server
+and its in-memory simulator hold the same reservations until close.
+
+At worker capacity the response depends on the request: a
 browser navigation to the WebSocket path (or to `waitingRoom.path`, default
 `/__waiting-room`) gets a self-polling holding page that reloads when a slot
 frees, polling `waitingRoom.admitCheckPath` (default `/__admit-check`), while

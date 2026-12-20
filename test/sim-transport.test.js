@@ -80,6 +80,19 @@ it('charges a simulated reader once whether the excluded sender is open or closi
 	expect(updates(reader)).toEqual([1, 1]);
 });
 
+it('holds a simulated connection permit until close', async () => {
+	const app = createInMemoryApp({ scheduler, faultEngine });
+	servers.push(await createTestServer({
+		__app: app, __uws: createInMemoryUwsHelpers(app),
+		upgradeAdmission: { maxConnections: 1 }
+	}));
+	const first = app.connect();
+	expect(first.state).toBe('open');
+	expect(app.connect().rejection?.status).toMatch(/^503/);
+	first.close();
+	expect(app.connect().state).toBe('open');
+});
+
 it('coalesces while the simulated link is full and stops draining on disconnect', async () => {
 	let peer, drain;
 	const app = createInMemoryApp({ scheduler, faultEngine });

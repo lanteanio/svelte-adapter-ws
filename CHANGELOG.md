@@ -140,6 +140,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Smooth updates and acknowledgements reuse the two words of each
   double-precision value while encoding and decoding. The wire bytes
   stay the same.
+- WebSocket handshakes pass connection permits and request IDs separately
+  from application data. This avoids switching small user data objects to
+  dictionary mode in V8 when a connection limit is set.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files
   over 4 MiB and overflow assets stream from the indexed build directory.
 - SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
@@ -337,6 +340,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A standalone server can load its own `ws` and `parse5` dependencies when a
   parent directory contains svelte-adapter-ws 0.0.1.
 - Startup errors for an incomplete TLS pair or a missing same-origin host pin now include a stable error identifier and use the configured environment prefix.
+- Simulated WebSocket connections now hold a `maxConnections` slot until
+  close. They used to release it at open and again at close.
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the
   failed request releases its timer without disturbing another request.

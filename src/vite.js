@@ -11,10 +11,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
 import { describeValue } from './runtime/utils/option-values.js';
 import { validateHeaderValue } from 'node:http';
+import { clonePlatform } from './runtime/utils/platform-clone.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { NO_SAMPLER_PUBLISH_RATE } from './runtime/utils/pressure.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
-import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelopes, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, CARRY_REQUEST_ID, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { parse_as_bytes, parse_origin, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, completeEnvelope, wrapBatchEnvelopes, collapseByCoalesceKey, nextTopicSeq, stampSeq, resolveEntrySeq, resolveSendSeq, throwInvalidSeq, createHlc, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, isAuthOriginAccepted, isOriginAllowed, assert, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_CAPS, WS_ATTRIBUTION, WS_LEASE, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from './runtime/replay-generation.js';
 import { BATCH_HOIST_CAP, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
@@ -3299,8 +3300,7 @@ export default function uws(options = {}) {
 				const cookies = createCookies(headers['cookie'], request.url);
 				const clientIp = req.socket?.remoteAddress || '';
 				const authRequestId = resolveRequestId(headers['x-request-id']) || randomUUID();
-				const authPlatform = Object.create(platform);
-				authPlatform.requestId = authRequestId;
+				const authPlatform = clonePlatform(platform, authRequestId);
 				const event = {
 					request,
 					headers,
@@ -3783,9 +3783,8 @@ export default function uws(options = {}) {
 							|| req.socket?.remoteAddress
 							|| '';
 						const merged = { remoteAddress, .../** @type {any} */ (userData) };
-						merged[CARRY_REQUEST_ID] = wsRequestId;
 						/** @type {any} */ (ws).__userData = merged;
-						wss.emit('connection', ws, req);
+						wss.emit('connection', ws, req, wsRequestId);
 					});
 				} catch {
 					// No rejection may escape the HTTP server's event callback.
@@ -3793,7 +3792,7 @@ export default function uws(options = {}) {
 				}
 			});
 
-			wss.on('connection', (ws) => {
+			wss.on('connection', (ws, _req, carriedRequestId) => {
 				// Late frames and close hooks still belong to the accepting instance.
 				const { handlers: userHandlers, platform } = platformEpoch;
 				connections.add(ws);
@@ -3813,9 +3812,8 @@ export default function uws(options = {}) {
 				// so an accessor on the prototype chain cannot swallow the write.
 				declareConnectionSlots(userData);
 				userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
-				// Promote the upgrade-time requestId into a per-connection
-				// platform clone (parity with the production handler).
-				const wsPlatform = Object.create(platform);
+				assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
+				const wsPlatform = clonePlatform(platform, typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid());
 				wsPlatform[WS_RELEASE_MEMBERSHIP] = (_wrapped, ud, topic) => {
 					if (ws.readyState !== 1) return null;
 					subscriptions.get(ws)?.delete(topic);
@@ -3823,11 +3821,7 @@ export default function uws(options = {}) {
 				};
 				wsPlatform[WS_CURSOR_MOVE_DISPATCH] = (wrappedWs, msg, connPlatform) =>
 					dispatchCursorMoveToMessageHook(getMountedMessageHook(wrappedWs), wrappedWs, msg, connPlatform);
-				const carriedRequestId = userData[CARRY_REQUEST_ID];
-				assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
-				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
 				userData[WS_PLATFORM] = wsPlatform;
-				delete userData[CARRY_REQUEST_ID];
 				// Attribution parity with the production handler: resolved once,
 				// before the app open hook, fail-closed. Dev must refuse exactly the
 				// resolver production refuses, or the failure ships unseen.
