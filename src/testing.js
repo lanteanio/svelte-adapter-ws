@@ -2010,9 +2010,25 @@ export async function createTestServer(input = {}) {
 	// worker (one server per worker), which the module default models.
 	const sharedWireIds = createSharedWireIdTable();
 
-	// Cohort membership for shared binary fan-out (mirror of handler/cohort.js). The
-	// in-memory app models `topic\0bin` / `topic\0json` as distinct exact-string
-	// topics, and models no backpressure, so the announce always lands (no demote).
+	// Both the simulator and the WebSocket server publish to the socket's
+	// actual topics. The application subscription registry omits direct joins.
+	function canShareBatchT(entries, allSameTopic) {
+		const first = entries[0].topic;
+		const topics = allSameTopic ? null : new Set();
+		if (topics) for (const entry of entries) topics.add(entry.topic);
+		for (const ws of wsConnections) {
+			if (isClosePending(ws) || (ws._raw && ws._raw.readyState !== NODE_WS_OPEN)) continue;
+			const member = ws.isSubscribed(first);
+			if (topics) {
+				for (const topic of topics) {
+					if (ws.isSubscribed(topic) !== member) return false;
+				}
+			}
+			if (member && !ws.getUserData()[WS_CAPS]?.has('batch')) return false;
+		}
+		return true;
+	}
+
 	function deliverBatchT(events, allSameTopic) {
 		const envelopeFor = batchEnvelopeFor(events, allSameTopic, () => deliveryAuthorization.cache());
 		const firstTopic = events[0].topic;
@@ -2020,7 +2036,7 @@ export async function createTestServer(input = {}) {
 		if (chaos.scenario !== null || (allSameTopic && capCountsT.has(BATCH_HOIST_CAP))) {
 			for (const ws of wsConnections) {
 				const ud = ws.getUserData();
-				if (!ud[WS_SUBSCRIPTIONS]?.has(firstTopic)) continue;
+				if (isClosePending(ws) || !ws.isSubscribed(firstTopic)) continue;
 				const { frames, caches } = envelopeFor(ud[WS_CAPS]);
 				for (let i = 0; i < frames.length; i++) {
 					sendOutboundT(ws, frames[i], false, 'message', caches[i]);
@@ -2033,6 +2049,9 @@ export async function createTestServer(input = {}) {
 		}
 	}
 
+	// Cohort membership for shared binary fan-out (mirror of handler/cohort.js). The
+	// in-memory app models `topic\0bin` / `topic\0json` as distinct exact-string
+	// topics, and models no backpressure, so the announce always lands (no demote).
 	function cohortTopicsT(topic) {
 		return { bin: topic + '\0bin', json: topic + '\0json' };
 	}
@@ -3974,33 +3993,7 @@ export async function createTestServer(input = {}) {
 				for (let i = 1; i < messages.length; i++) {
 					if (messages[i].topic !== firstTopic) { allSameTopic = false; break; }
 				}
-				let allSeeAll = true;
-				let everyoneCapable = true;
-				let batchTopics = null;
-				if (!allSameTopic) {
-					batchTopics = new Set();
-					for (let i = 0; i < messages.length; i++) batchTopics.add(messages[i].topic);
-				}
-				for (const ws of wsConnections) {
-					const ud = ws.getUserData();
-					const subs = ud[WS_SUBSCRIPTIONS];
-					if (!subs || subs.size === 0) continue;
-					let touchesAny = false;
-					if (allSameTopic) {
-						touchesAny = subs.has(firstTopic);
-					} else {
-						let touchesAll = true;
-						for (const t of batchTopics) {
-							if (subs.has(t)) touchesAny = true;
-							else touchesAll = false;
-						}
-						if (touchesAny && !touchesAll) { allSeeAll = false; break; }
-					}
-					if (!touchesAny) continue;
-					const caps = ud[WS_CAPS];
-					if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
-				}
-				if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
+				if (!canShareBatchT(messages, allSameTopic)) {
 					// Slow-path fallback: per-event publish(), but the batch is
 					// atomic here too - admitting per event would deliver a prefix
 					// and refuse the tail. Each event still charges itself.
@@ -4323,7 +4316,7 @@ export async function createTestServer(input = {}) {
 		 * re-publishes the pre-built envelope(s) via the app's fan-out with NO
 		 * re-stamp and NO re-relay (it never re-enters platform.publish, so the
 		 * cross-worker delivery cannot loop). The publishBatched path re-runs the
-		 * allSeeAll / everyoneCapable detection against THIS server's own
+		 * membership and capability checks against this server's own
 		 * subscriber + capability set, so a worker with a different cap profile can
 		 * take the slow path even when the originator took the fast path. The in-memory
 		 * app models no compressor, so a carried `compress` intent is intentionally a
@@ -4358,34 +4351,7 @@ export async function createTestServer(input = {}) {
 					for (let i = 1; i < events.length; i++) {
 						if (events[i].topic !== firstTopic) { allSameTopic = false; break; }
 					}
-					let allSeeAll = true;
-					let everyoneCapable = true;
-					let batchTopics = null;
-					if (!allSameTopic) {
-						batchTopics = new Set();
-						for (let i = 0; i < events.length; i++) batchTopics.add(events[i].topic);
-					}
-					for (const ws of wsConnections) {
-						let ud;
-						try { ud = ws.getUserData(); } catch { continue; }
-						const subs = ud[WS_SUBSCRIPTIONS];
-						if (!subs || subs.size === 0) continue;
-						let touchesAny = false;
-						if (allSameTopic) {
-							touchesAny = subs.has(firstTopic);
-						} else {
-							let touchesAll = true;
-							for (const t of batchTopics) {
-								if (subs.has(t)) touchesAny = true;
-								else touchesAll = false;
-							}
-							if (touchesAny && !touchesAll) { allSeeAll = false; break; }
-						}
-						if (!touchesAny) continue;
-						const caps = ud[WS_CAPS];
-						if (!caps || !caps.has('batch')) { everyoneCapable = false; break; }
-					}
-					if ((!allSameTopic && !allSeeAll) || !everyoneCapable) {
+					if (!canShareBatchT(events, allSameTopic)) {
 						if (resumeBuffersT.size > 0) for (let i = 0; i < events.length; i++) captureResumeFrameT(events[i].topic, events[i].seq, events[i].env);
 						for (let i = 0; i < events.length; i++) publishJsonFanoutT(events[i].topic, events[i].env);
 						return;

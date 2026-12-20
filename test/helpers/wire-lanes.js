@@ -36,6 +36,10 @@ export async function startWireSurface(surface, { egress } = {}) {
 		platform,
 		state,
 		sockets,
+		receiveBatch(frame) {
+			if (surface === 'production') runtime.handler.relayPublishBatched(frame.events, frame.compress);
+			else platform.__relayReceive(frame);
+		},
 		async connect(topics, caps = []) {
 			const before = new Set(sockets());
 			const client = await connectRealClient(url);

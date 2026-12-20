@@ -41,6 +41,10 @@ Use `createTestServer<{ userId: string }>()` to type the data returned by
 The test server has no pressure sampler. Use `TEST_PLATFORM_CONTRACT`
 when [validating its platform](./platform-contract.md).
 
+The test server uses the same topic memberships and negotiated formats as
+the production server when delivering `publishBatched()` events. This applies
+to both local messages and messages forwarded by the simulator.
+
 ## Simulation fingerprints
 
 Run `npm run sim:golden` from the repository to replay the committed
