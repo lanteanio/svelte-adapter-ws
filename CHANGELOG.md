@@ -340,6 +340,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A standalone server can load its own `ws` and `parse5` dependencies when a
   parent directory contains svelte-adapter-ws 0.0.1.
 - Startup errors for an incomplete TLS pair or a missing same-origin host pin now include a stable error identifier and use the configured environment prefix.
+- Failed WebSocket setup releases both worker and address reservations even
+  when the attribution resolver freezes its input. Vite and the test server
+  close a failed socket without calling the application open or close hook.
+  The simulator preserves that close when it happens during the handshake.
 - HTTP requests and WebSocket upgrades no longer add a read-only trace
   property to the shared platform. Each socket keeps its own trace context.
 - Simulated WebSocket connections now hold a `maxConnections` slot until

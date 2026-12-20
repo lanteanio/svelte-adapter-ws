@@ -4,7 +4,7 @@ import { expect, it } from 'vitest';
 
 const probe = fileURLToPath(new URL('./helpers/connection-shapes.js', import.meta.url));
 
-it.each(['production', 'createTestServer', 'vite'])('keeps fast connection data on %s with and without an upgrade hook', (surface) => {
+it.each(['production', 'createTestServer', 'vite'])('recovers failed setup and keeps fast connection data on %s', (surface) => {
 	const output = execFileSync(process.execPath, ['--allow-natives-syntax', probe, surface], {
 		encoding: 'utf8',
 		stdio: 'pipe',

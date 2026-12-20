@@ -150,6 +150,10 @@ successful one transfers them to the connection, even if an asynchronous
 and reservations separately from the object the hook returns. The test server
 and its in-memory simulator hold the same reservations until close.
 
+If setup throws after the handshake, the server closes that socket with
+code `1011` and returns its reservations. An attribution refusal uses code
+`1008`. Neither case calls the application open or close hook.
+
 At worker capacity the response depends on the request: a
 browser navigation to the WebSocket path (or to `waitingRoom.path`, default
 `/__waiting-room`) gets a self-polling holding page that reloads when a slot

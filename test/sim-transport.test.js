@@ -93,6 +93,52 @@ it('holds a simulated connection permit until close', async () => {
 	expect(app.connect().state).toBe('open');
 });
 
+it('keeps an immediate setup close final and releases only that permit', async () => {
+	const app = createInMemoryApp({ scheduler, faultEngine });
+	const server = await createTestServer({
+		__app: app, __uws: createInMemoryUwsHelpers(app),
+		upgradeAdmission: { maxConnections: 2 }
+	});
+	servers.push(server);
+	const first = app.connect();
+	Object.defineProperty(server.platform, 'requestId', { value: 'fixed', configurable: true });
+	const failed = app.connect();
+	delete server.platform.requestId;
+	expect(failed.closeInfo).toEqual({ code: 1011, reason: 'Connection setup failed' });
+	expect(failed.state).toBe('closed');
+	expect(failed.send({ type: 'ping' })).toBe(false);
+	expect(first.state).toBe('open');
+	expect(app.connect().state).toBe('open');
+	expect(app.connect().rejection?.status).toMatch(/^503/);
+});
+
+it('delivers an attribution refusal even if the resolver freezes its input', async () => {
+	const app = createInMemoryApp({ scheduler, faultEngine });
+	const server = await createTestServer({
+		__app: app, __uws: createInMemoryUwsHelpers(app),
+		upgradeAdmission: { maxConnections: 1 },
+		handler: {
+			upgrade({ requestId }) { return { requestId }; },
+			attribution(data) {
+				if (data.requestId === 'refuse') {
+					Object.freeze(data);
+					throw new Error('refused');
+				}
+				return null;
+			}
+		}
+	});
+	servers.push(server);
+	const refused = app.connect({ headers: { 'x-request-id': 'refuse' } });
+	await advance();
+	expect(refused.closeInfo).toEqual({ code: 1008, reason: 'Attribution failed' });
+	expect(refused.state).toBe('closed');
+	const next = app.connect();
+	await advance();
+	expect(next.state).toBe('open');
+	expect(server.platform.connections).toBe(1);
+});
+
 it('coalesces while the simulated link is full and stops draining on disconnect', async () => {
 	let peer, drain;
 	const app = createInMemoryApp({ scheduler, faultEngine });

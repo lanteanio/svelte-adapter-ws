@@ -28,7 +28,7 @@ import { invalidRequestTarget, invalidHost } from './runtime/utils/request-targe
 import { discardResponseBody, readResponseBytes } from './runtime/handler/response-body.js';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from './runtime/utils/response-headers.js';
 import { countHttpRequest, ALLOW_HEADER, FORBIDDEN_METHODS, upgradeTurn, endOpenTurns, applyShouldUpgradeCallback, missesHost, sendHost400, answerExpectations, refuseUnparsedForbiddenMethods, bodylessLength, resumeAfterDeclinedUpgrade, send400, sendRequestLine400, servePipelined, acceptsRequestLine, stageHeaders, assertWritableStatus, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './runtime/handler/http-helpers.js';
-import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, WS_REQUEST_ID_KEY, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_CONNECTION_PERMIT, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_ANNOUNCED_SHARED_IDS, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
+import { stampSeq, resolveEntrySeq, resolveSendSeq, assertStampableSeq, processEpoch, WS_SYNC_TOPIC_EPOCH, overrideTopicEpoch, topicEpochValue, mintTopicEpoch, completeEnvelope, wrapBatchEnvelope, collapseByCoalesceKey, CoalescedQueue, drainCoalesced, drainCoalescedEntry, supersededCoalesced, esc, isValidWireTopic, createScopedTopic, createTopicHelperCache, resolveRequestId, WS_REQUEST_ID_KEY, createChaosState, createUpgradeAdmission, negotiateRejection, buildAccessibleCapacityRefusalPage, isCursorLaneUpgrade, resolveWaitingRoom, createWaitingRoomRequest, sendWaitingRoomPage, jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter, containMetricInstrument, mirrorRegistry, beginMetricRegistration, readMetricMirror, validateMetricsRegistry, createPreAttachCounter, applyCapacityReason, createPosture, readAssertionCounts, assert, fatal, WS_SUBSCRIPTIONS, WS_PUBLISH_GRANT, WS_COALESCED, WS_SESSION_ID, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_STATS, WS_PLATFORM, WS_CAPS, WS_ATTRIBUTION, WS_TOPIC_IDS, WS_WIRE_STATE, WS_LEASE, WS_ANNOUNCED_SHARED_IDS, WS_SHARED_COHORTS, WS_CONTROL_BUDGET, declareConnectionSlots, copyUpgradeUserData, MAX_SUBSCRIPTIONS_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION, MAX_COALESCED_KEYS_PER_CONNECTION, TOPIC_SEQS_WARN_THRESHOLD, PUBLISH_WARN_DEDUP_MAX } from './runtime/utils.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { createSeqBound } from './runtime/utils/seq-bound.js';
 import { createMetricMirror, detachPluginMetricMirror, registerAdmissionMetrics, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, withAdapterMetricsRegistration, readBuiltInCustomSamples, replayBuiltInAdapterMetrics, assertMetricsReady, replaceBuiltInMetrics } from './runtime/utils/metrics.js';
@@ -262,8 +262,6 @@ function createNodeApp(host, http) {
 	const routes = new Map();
 	/** @type {Array<{ method: string, prefix: string, handler: (res: any, req: any) => void }>} */
 	const wildcards = [];
-	/** @type {Set<any>} live server-side wrappers */
-	const wrappers = new Set();
 	/** @type {Set<import('ws').WebSocket>} sockets finishing their TCP close handshake after ws.end() */
 	const closingSockets = new Set();
 	/** @type {Map<string, Set<any>>} topic -> subscribed wrappers */
@@ -303,7 +301,6 @@ function createNodeApp(host, http) {
 					if (set) { set.delete(wrapper); if (set.size === 0) topicSockets.delete(t); }
 				}
 				topics.clear();
-				wrappers.delete(wrapper);
 			},
 			getUserData() {
 				// Survives the close, as the family's socket does: the userData
@@ -722,7 +719,6 @@ function createNodeApp(host, http) {
 		const wrapper = wrapServerSocket(rawWs, userData, () => {
 			finishClose(0, Buffer.alloc(0));
 		});
-		wrappers.add(wrapper);
 
 		// Idle reaping: the `ws` transport has no built-in idle timeout, so a
 		// timer plus ping/pong stands in, exactly as the production runtime
@@ -892,8 +888,8 @@ function createNodeApp(host, http) {
 					closingCount() { return closingSockets.size; },
 					close() {
 						httpServer.closeIdleConnections?.();
-						for (const w of [...wrappers]) { try { w.close(); } catch { /* already gone */ } }
-						for (const raw of [...closingSockets]) { try { raw.terminate(); } catch { /* already gone */ } }
+						// ws already tracks every accepted socket until its TCP close.
+						for (const raw of wss?.clients ?? []) { try { raw.terminate(); } catch { /* already gone */ } }
 						closingSockets.clear();
 						httpServer.close();
 						httpServer.closeAllConnections?.();
@@ -1098,7 +1094,7 @@ export async function createTestServer(input = {}) {
 	// perTickBudget is the only enabled admission control.
 	const admission = createUpgradeAdmission(upgradeAdmission);
 	const { tryAcquireAddress, firstMessage } = admission;
-	const needsConnectionPermit = admission.maxConnections > 0 || tryAcquireAddress !== null;
+	const connectionPermits = admission.maxConnections > 0 || tryAcquireAddress !== null ? new WeakMap() : null;
 	// Both transports call open synchronously inside a successful upgrade.
 	// Keep the request id and permit off application data until that call.
 	let pendingUpgrade = null;
@@ -1557,6 +1553,7 @@ export async function createTestServer(input = {}) {
 
 	/** @type {Set<any>} live server-side socket handles */
 	const wsConnections = new Set();
+	const failedOpenConnections = new WeakSet();
 	const gameFanoutSockets = new Set();
 	// Client sockets registered via track(): close() terminates and JOINS
 	// them before the listen socket goes away, so no client-side dial or
@@ -4739,40 +4736,60 @@ export async function createTestServer(input = {}) {
 		},
 
 		open(ws) {
-			guardSocketTopics(ws);
-			const userData = ws.getUserData();
-			// Same reason as the production handler: claim the slots as own
-			// properties before anything writes one, so an accessor on the
-			// prototype chain cannot swallow the write.
-			declareConnectionSlots(userData);
-			if (needsConnectionPermit) {
+			if (connectionPermits) {
 				const permitRestored = Boolean(pendingUpgrade?.permit);
-				if (permitRestored) userData[WS_CONNECTION_PERMIT] = pendingUpgrade.permit;
 				fatal(permitRestored, 'ws.connection-permit-carrier', null);
 				if (!permitRestored) return;
 			}
-			userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
 			const carriedRequestId = pendingUpgrade?.requestId;
-			pendingUpgrade = null;
 			assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
-			const wsPlatform = Object.create(platform);
-			wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
-			Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: null });
-			userData[WS_PLATFORM] = wsPlatform;
-			// Attribution parity with the production handler: resolved once, before
-			// the app open hook, fail-closed. A test server that admitted what
-			// production refuses would certify a resolver production closes on.
-			try {
-				installAttribution(handler.attribution === false ? null : handler.attribution, userData);
-			} catch (err) {
-				reportAttributionFailureT(wsPlatform.requestId, err);
-				try { ws.end(1008, 'Attribution failed'); } catch { /* native side already gone */ }
-				return;
-			}
 			let openContext;
 			try {
+				guardSocketTopics(ws);
+				const userData = ws.getUserData();
+				// Same reason as the production handler: claim the slots as own
+				// properties before anything writes one, so an accessor on the
+				// prototype chain cannot swallow the write.
+				declareConnectionSlots(userData);
+				userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
+				const wsPlatform = Object.create(platform);
+				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
+				Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: null });
+				userData[WS_PLATFORM] = wsPlatform;
+				// Attribution parity with the production handler: resolved once, before
+				// the app open hook, fail-closed. A test server that admitted what
+				// production refuses would certify a resolver production closes on.
+				try {
+					installAttribution(handler.attribution === false ? null : handler.attribution, userData);
+				} catch (err) {
+					failedOpenConnections.add(ws);
+					reportAttributionFailureT(wsPlatform.requestId, err);
+					try { ws.end(1008, 'Attribution failed'); } catch { /* native side already gone */ }
+					return;
+				}
 				openContext = createOpenContext(handler, userData[WS_PLATFORM], ws);
+				const sessionId = randomUuid();
+				userData[WS_SESSION_ID] = sessionId;
+				if (closeHookRegisteredT) {
+					userData[WS_STATS] = {
+						openedAt: monotonicNow(),
+						messagesIn: 0,
+						messagesOut: 0,
+						bytesIn: 0,
+						bytesOut: 0
+					};
+				}
+				wsConnections.add(ws);
+				const welcome = '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + maxPayloadLength + '}';
+				sendControlT(ws, welcome);
+				// Until setup succeeds the handshake owns the permit. A refusal
+				// or exception still releases it in the upgrade finally block.
+				if (!wsConnections.has(ws)) return;
+				if (connectionPermits) connectionPermits.set(ws, pendingUpgrade.permit);
+				pendingUpgrade = null;
 			} catch (err) {
+				failedOpenConnections.add(ws);
+				wsConnections.delete(ws);
 				emitOperationalEvent({
 					source: 'svelte-adapter-ws',
 					component: 'runtime.websocket-open',
@@ -4780,27 +4797,13 @@ export async function createTestServer(input = {}) {
 					severity: 'error',
 					dataClass: 'application',
 					message: 'Connection setup failed after the upgrade completed.',
-					attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
+					attributes: { requestId: carriedRequestId, error: diagnosticError(err) }
 				});
 				try { ws.end(1011, 'Connection setup failed'); } catch { /* already closed */ }
 				return;
 			}
-			const sessionId = randomUuid();
-			userData[WS_SESSION_ID] = sessionId;
-			if (closeHookRegisteredT) {
-				userData[WS_STATS] = {
-					openedAt: monotonicNow(),
-					messagesIn: 0,
-					messagesOut: 0,
-					bytesIn: 0,
-					bytesOut: 0
-				};
-			}
-			wsConnections.add(ws);
 			firstMessage?.schedule(ws, null);
-			const welcome = '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + maxPayloadLength + '}';
-			sendControlT(ws, welcome);
-			if (wsConnections.has(ws) && handler.open) runOpenHook(handler, ws, openContext);
+			if (handler.open) runOpenHook(handler, ws, openContext);
 			for (const resolve of connectionWaiters) resolve(undefined);
 			connectionWaiters = [];
 		},
@@ -5570,6 +5573,8 @@ export async function createTestServer(input = {}) {
 		},
 
 		close(ws, code, message) {
+			// Even the private slots may be missing on a failed open.
+			if (failedOpenConnections.delete(ws)) return;
 			firstMessage?.cancel(ws);
 			const recovery = deliveryAuthorization.isRecoveryClose(ws) ? { recovery: true } : undefined;
 			deliveryAuthorization.closed(ws);
@@ -5629,9 +5634,9 @@ export async function createTestServer(input = {}) {
 				gameFanoutSockets.delete(ws);
 				capCountsT.adjust(ud[WS_CAPS], null);
 				accountClosedLogicalSubscriptions(subs);
-				const permit = ud[WS_CONNECTION_PERMIT];
+				const permit = connectionPermits?.get(ws);
 				if (permit) {
-					ud[WS_CONNECTION_PERMIT] = undefined;
+					connectionPermits.delete(ws);
 					admission.releaseConnection(permit);
 					gConnectionHeadroomT?.set(admission.connectionHeadroom);
 				}

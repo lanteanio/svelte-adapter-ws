@@ -298,8 +298,11 @@ export function createInMemoryApp(opts) {
 
 		const req = makeReq(headers, wsPath, connectOpts.query || '');
 		const res = makeRes(headers, (result) => {
-			if (result.ok) { serverWs = result.ws; openState = 'open'; }
-			else { openState = 'rejected'; rejection = { status: result.status, body: result.body }; }
+			if (result.ok) {
+				serverWs = result.ws;
+				// Setup can close synchronously before upgrade returns.
+				if (openState !== 'closed') openState = 'open';
+			} else { openState = 'rejected'; rejection = { status: result.status, body: result.body }; }
 		}, clientSide);
 
 		// Run the registered upgrade hook. With no user upgrade hook + no admission

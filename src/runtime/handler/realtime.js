@@ -16,7 +16,7 @@ import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, 
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
 import {
-	WS_ATTRIBUTION, WS_CAPS, WS_CONNECTION_PERMIT, WS_LEASE, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_PLATFORM,
+	WS_ATTRIBUTION, WS_CAPS, WS_LEASE, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_PLATFORM,
 	WS_PUBLISH_GRANT, WS_SESSION_ID, WS_ANNOUNCED_SHARED_IDS, WS_TOPIC_IDS, WS_SHARED_COHORTS, WS_STATS, WS_SUBSCRIPTIONS,
 	beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe,
 	settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership,
@@ -436,7 +436,9 @@ const messageAdmission = createMessageAdmission(wsOptions.messageAdmission);
 // one comparison per upgrade and nothing else.
 const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
 const { tryAcquireAddress, firstMessage } = admission;
-const needsConnectionPermit = admission.maxConnections > 0 || tryAcquireAddress !== null;
+// An attribution resolver can freeze its input, even on a refusal. Keep
+// ownership private so releasing capacity never needs to mutate user data.
+const connectionPermits = admission.maxConnections > 0 || tryAcquireAddress !== null ? new WeakMap() : null;
 const reportAttributionFailure = createAttributionFailureReporter();
 const ADMISSION_PER_TICK_BUDGET = wsOptions.upgradeAdmission?.perTickBudget ?? 0;
 // Whether any ceiling can reject. Read where the gate's bookkeeping would
@@ -1002,12 +1004,12 @@ if (POSTURE_EXPORT !== undefined && POSTURE_EXPORT !== false) {
  * close, an attribution refusal at open, a failure between the handshake and
  * full registration - or the live ceiling shrinks by one until restart.
  *
- * @param {any} userData
+ * @param {import('ws').WebSocket} rawWs
  */
-function releaseConnectionPermitFor(userData) {
-	const permit = userData[WS_CONNECTION_PERMIT];
+function releaseConnectionPermitFor(rawWs) {
+	const permit = connectionPermits?.get(rawWs);
 	if (!permit) return;
-	userData[WS_CONNECTION_PERMIT] = undefined;
+	connectionPermits.delete(rawWs);
 	admission.releaseConnection(permit);
 	gConnectionHeadroom?.set(admission.connectionHeadroom);
 }
@@ -1688,10 +1690,9 @@ export async function handleUpgrade(req, socket, head) {
 					observeUpgradeOutcome(socket, 'admitted');
 					try {
 						// Only the accept callback transfers the permit to close.
-						// Declare own slots first so inherited setters cannot take it.
 						declareConnectionSlots(merged);
 						if (connectionPermitHeld) {
-							merged[WS_CONNECTION_PERMIT] = connectionPermitHeld;
+							connectionPermits.set(ws, connectionPermitHeld);
 							connectionPermitHeld = false;
 						}
 						if (COMPRESSION) releaseIdleCompression(ws);
@@ -1716,7 +1717,7 @@ export async function handleUpgrade(req, socket, head) {
 						unregisterSocket(ws);
 						wsWrappers.delete(ws);
 						if (facade) wsConnections.delete(facade);
-						releaseConnectionPermitFor(merged);
+						releaseConnectionPermitFor(ws);
 						try { ws.close(1011, 'Connection setup failed'); } catch { /* already gone */ }
 					}
 				});
@@ -1781,8 +1782,8 @@ function peerFacadeOf(peer) { return wsWrappers.get(peer); }
  * @param {string} requestId
  */
 function openConnection(rawWs, userData, requestId, connectionTraceContext = null) {
-	if (needsConnectionPermit) {
-		const permitRestored = Boolean(userData[WS_CONNECTION_PERMIT]);
+	if (connectionPermits) {
+		const permitRestored = connectionPermits.has(rawWs);
 		fatal(permitRestored, 'ws.connection-permit-carrier', null);
 		if (!permitRestored) return;
 	}
@@ -1856,7 +1857,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	} catch (err) {
 		reportAttributionFailure(requestId, err);
 		unregisterSocket(rawWs);
-		releaseConnectionPermitFor(userData);
+		releaseConnectionPermitFor(rawWs);
 		try { rawWs.close(1008, 'Attribution failed'); } catch { /* already gone */ }
 		return;
 	}
@@ -2855,8 +2856,8 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 	// Removal observers run in the accounting below and can publish. The live
 	// capability counts must not include this connection by then.
 	capCounts.adjust(userData[WS_CAPS], null);
+	releaseConnectionPermitFor(rawWs);
 	userData[WS_CAPS] = undefined;
-	releaseConnectionPermitFor(userData);
 	accountClosedLogicalSubscriptions(subs);
 	if (userData[WS_LEASE]) userData[WS_LEASE] = undefined;
 	detachWireStates(facade, userData);

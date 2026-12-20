@@ -12,8 +12,14 @@ const sameMap = new Function('a', 'b', 'return %HaveSameMap(a, b)');
 
 const traceparent = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
 
-function upgrade({ requestId }) {
-	return { id: requestId, __adapter_uws_connection_permit__: 'app' };
+function upgrade({ requestId, headers }) {
+	return { id: requestId, freeze: headers['x-freeze'], __adapter_uws_connection_permit__: 'app' };
+}
+
+function attribution(data) {
+	if (data.freeze) Object.freeze(data);
+	if (data.freeze === 'refuse') throw new Error('refused');
+	return null;
 }
 
 function authenticate({ platform }) {
@@ -29,16 +35,11 @@ function close() {
 	globalThis.recordClose();
 }
 
-async function start(surface, mode) {
-	const upgradeAdmission = { maxConnections: 3 };
-	const handler = { open, close, message() {} };
-	if (mode) handler.upgrade = mode === 'async' ? async ctx => upgrade(ctx) : upgrade;
+async function start(surface, handler, source, traced = false, upgradeAdmission = { maxConnections: 3 }) {
 	if (surface === 'createTestServer') {
 		const { createTestServer } = await import('../../src/testing.js');
 		return createTestServer({ upgradeAdmission, handler });
 	}
-	const source = 'export ' + authenticate + '\nexport ' + open + '\nexport ' + close + '\nexport function message() {}\n'
-		+ (mode ? 'export ' + (mode === 'async' ? 'async ' : '') + upgrade : '');
 	if (surface === 'production') {
 		const options = { allowedOrigins: '*', upgradeRateLimit: 0, upgradeAdmission };
 		const payload = buildRuntime({
@@ -52,7 +53,7 @@ async function start(surface, mode) {
 				}
 			}`,
 			wsHandlerSource: source,
-			files: mode === 'async' ? {
+			files: traced ? {
 				'tracing-provider.js': readFileSync(new URL('../fixture/src/tracing.hookcrash.js', import.meta.url))
 			} : {}
 		});
@@ -99,7 +100,58 @@ async function request(server, route, id) {
 	return platform;
 }
 
+// Run setup failures in this isolated child. The fixture injects each throw
+// at the real allocation while an unrelated connection holds a permit.
+async function checkSetupRecovery(surface) {
+	const fixture = new URL('../fixture/src/hooks.ws.setup-failure.js', import.meta.url);
+	const server = await start(surface, await import(fixture.href), readFileSync(fixture, 'utf8'));
+	const peers = [];
+	async function healthy() {
+		const peer = new WebSocket(server.wsUrl);
+		peers.push(peer);
+		const frames = [];
+		peer.on('message', data => frames.push(JSON.parse(data)));
+		await once(peer, 'open');
+		while (frames.length < 2) await once(peer, 'message', { signal: AbortSignal.timeout(5000) });
+		assert.equal(frames[0].type, 'welcome');
+		assert.deepEqual(frames[1].data, { opens: peers.length, closes: 0, connections: peers.length });
+	}
+	try {
+		await healthy();
+		for (const failure of ['fixed-id', 'early', 'platform', 'registration']) {
+			if (failure === 'fixed-id') Object.defineProperty(server.platform, 'requestId', { value: 'fixed', configurable: true });
+			const bad = new WebSocket(server.wsUrl, { headers: { 'x-setup-failure': failure } });
+			try {
+				const [, [code, reason]] = await Promise.all([
+					once(bad, 'open'), once(bad, 'close', { signal: AbortSignal.timeout(5000) })
+				]);
+				assert.equal(code, 1011, failure);
+				assert.equal(String(reason), 'Connection setup failed');
+				assert.equal(server.platform.connections, 1, failure);
+				assert.equal(peers[0].readyState, WebSocket.OPEN);
+			} finally {
+				if (failure === 'fixed-id') delete server.platform.requestId;
+				bad.terminate();
+			}
+		}
+		await healthy();
+		await healthy();
+		if (surface !== 'vite') {
+			const overflow = new WebSocket(server.wsUrl);
+			try {
+				await assert.rejects(once(overflow, 'open'), /503/);
+			} finally {
+				overflow.terminate();
+			}
+		}
+	} finally {
+		for (const peer of peers) peer.terminate();
+		await server.close();
+	}
+}
+
 const surface = process.argv[2];
+await checkSetupRecovery(surface);
 let checked = 0;
 for (const mode of [null, 'sync', 'async']) {
 	const records = [];
@@ -109,15 +161,33 @@ for (const mode of [null, 'sync', 'async']) {
 		records.push({ socket, data, platform, fast: fast(data) });
 	};
 	globalThis.recordClose = closed.resolve;
-	const server = await start(surface, mode);
+	const handler = { open, close, attribution, message() {} };
+	if (mode) handler.upgrade = mode === 'async' ? async ctx => upgrade(ctx) : upgrade;
+	const source = 'export ' + authenticate + '\nexport ' + attribution + '\nexport ' + open + '\nexport ' + close + '\nexport function message() {}\n'
+		+ (mode ? 'export ' + (mode === 'async' ? 'async ' : '') + upgrade : '');
+	// Exercise worker-only, address-only and combined limits. Frozen refusals
+	// and normal closes must restore every reservation before the next dial.
+	const limits = mode === 'sync' ? { maxConnectionsPerIp: 3 }
+		: mode === 'async' ? { maxConnections: 3, maxConnectionsPerIp: 3 } : undefined;
+	const server = await start(surface, handler, source, mode === 'async', limits);
 	const clients = [];
 	try {
 		const ssr = surface === 'production' ? await request(server, '/probe', 'render') : null;
 		const auth = surface !== 'createTestServer' ? await request(server, '/__ws/auth', 'auth') : null;
+		if (mode) {
+			// A resolver can freeze its input before refusing or returning.
+			// Rollback must not need a writable property on the frozen object.
+			for (const [freeze, expected] of [['refuse', 1008], ['return', 1011]]) {
+				const bad = new WebSocket(server.wsUrl, { headers: { 'x-freeze': freeze } });
+				const [code] = await once(bad, 'close', { signal: AbortSignal.timeout(5000) });
+				assert.equal(code, expected, freeze);
+				assert.equal(server.platform.connections, 0);
+			}
+		}
 		for (let i = 0; i < 4; i++) {
 			if (i === 3 && surface !== 'vite') {
 				const refused = new WebSocket(server.wsUrl);
-				await assert.rejects(once(refused, 'open'), /503/);
+				await assert.rejects(once(refused, 'open'), mode === 'sync' ? /429/ : /503/);
 				clients[0].close();
 				await closed.promise;
 			}
@@ -144,6 +214,7 @@ for (const mode of [null, 'sync', 'async']) {
 				assert.equal(data.id, id);
 				assert.equal(data.__adapter_uws_connection_permit__, 'app');
 			}
+			assert.equal(data[Symbol.for('adapter-uws.ws.connection-permit')], undefined);
 			assert.ok(atOpen, surface + ' slow userData at open (upgrade=' + mode + ')');
 			assert.ok(sameMap(data, records[0].data), 'one userData shape for equal application fields');
 			assert.ok(sameMap(platform, records[0].platform), 'one platform shape per server');

@@ -3795,8 +3795,6 @@ export default function uws(options = {}) {
 			wss.on('connection', (ws, _req, carriedRequestId) => {
 				// Late frames and close hooks still belong to the accepting instance.
 				const { handlers: userHandlers, platform } = platformEpoch;
-				connections.add(ws);
-				subscriptions.set(ws, new Set());
 				// `ws` emits a connection-level error before closing with 1009 when
 				// maxPayload is exceeded. Consume that expected boundary event so an
 				// oversized dev frame cannot become an uncaught process exception.
@@ -3807,52 +3805,65 @@ export default function uws(options = {}) {
 				});
 
 				const userData = /** @type {any} */ (ws).__userData || {};
-				// Same decision as the production handler and the test harness:
-				// claim the slots as own properties before anything writes one,
-				// so an accessor on the prototype chain cannot swallow the write.
-				declareConnectionSlots(userData);
-				userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
 				assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
-				const wsPlatform = Object.create(platform);
-				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
-				Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: null });
-				wsPlatform[WS_RELEASE_MEMBERSHIP] = (_wrapped, ud, topic) => {
-					if (ws.readyState !== 1) return null;
-					subscriptions.get(ws)?.delete(topic);
-					return removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
-				};
-				wsPlatform[WS_CURSOR_MOVE_DISPATCH] = (wrappedWs, msg, connPlatform) =>
-					dispatchCursorMoveToMessageHook(getMountedMessageHook(wrappedWs), wrappedWs, msg, connPlatform);
-				userData[WS_PLATFORM] = wsPlatform;
-				// Attribution parity with the production handler: resolved once,
-				// before the app open hook, fail-closed. Dev must refuse exactly the
-				// resolver production refuses, or the failure ships unseen.
+				/** @type {ReturnType<typeof wrapWebSocket>} */
+				let wrapped;
+				let openContext;
+				// Setup precedes the close listener. Undo partial registration
+				// here so a failed socket never reaches either application hook.
 				try {
-					installAttribution(userHandlers.attribution, userData);
+					connections.add(ws);
+					subscriptions.set(ws, new Set());
+					// Same decision as the production handler and the test harness:
+					// claim the slots as own properties before anything writes one,
+					// so an accessor on the prototype chain cannot swallow the write.
+					declareConnectionSlots(userData);
+					userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
+					const wsPlatform = Object.create(platform);
+					wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
+					Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: null });
+					wsPlatform[WS_RELEASE_MEMBERSHIP] = (_wrapped, ud, topic) => {
+						if (ws.readyState !== 1) return null;
+						subscriptions.get(ws)?.delete(topic);
+						return removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
+					};
+					wsPlatform[WS_CURSOR_MOVE_DISPATCH] = (wrappedWs, msg, connPlatform) =>
+						dispatchCursorMoveToMessageHook(getMountedMessageHook(wrappedWs), wrappedWs, msg, connPlatform);
+					userData[WS_PLATFORM] = wsPlatform;
+					// Attribution parity with the production handler: resolved once,
+					// before the app open hook, fail-closed. Dev must refuse exactly the
+					// resolver production refuses, or the failure ships unseen.
+					try {
+						installAttribution(userHandlers.attribution, userData);
+					} catch (err) {
+						reportAttributionFailureV(wsPlatform.requestId, err);
+						// The dev close listener is registered further down, so this early
+						// exit must undo the connection-tracking inserts itself; the app
+						// close hook stays silent, matching an open hook that never ran.
+						connections.delete(ws);
+						subscriptions.delete(ws);
+						try { endDevSocket(ws, 1008, 'Attribution failed'); } catch { /* socket already gone */ }
+						return;
+					}
+					const sessionId = randomUUID();
+					userData[WS_SESSION_ID] = sessionId;
+					userData[WS_STATS] = {
+						openedAt: Date.now(),
+						messagesIn: 0,
+						messagesOut: 0,
+						bytesIn: 0,
+						bytesOut: 0
+					};
+					wrapped = wrapWebSocket(ws, userData);
+					wsWrappers.set(ws, wrapped);
+					subscriptionOwners.set(wrapped, userHandlers);
+					openContext = createOpenContext(userHandlers, userData[WS_PLATFORM], wrapped);
+					const welcome = '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH_V + '}';
+					sendControlV(ws, welcome);
 				} catch (err) {
-					reportAttributionFailureV(wsPlatform.requestId, err);
-					// The dev close listener is registered further down, so this early
-					// exit must undo the connection-tracking inserts itself; the app
-					// close hook stays silent, matching an open hook that never ran.
 					connections.delete(ws);
 					subscriptions.delete(ws);
-					try { endDevSocket(ws, 1008, 'Attribution failed'); } catch { /* socket already gone */ }
-					return;
-				}
-				const sessionId = randomUUID();
-				userData[WS_SESSION_ID] = sessionId;
-				userData[WS_STATS] = {
-					openedAt: Date.now(),
-					messagesIn: 0,
-					messagesOut: 0,
-					bytesIn: 0,
-					bytesOut: 0
-				};
-				const wrapped = wrapWebSocket(ws, userData);
-				let openContext;
-				try {
-					openContext = createOpenContext(userHandlers, userData[WS_PLATFORM], wrapped);
-				} catch (err) {
+					wsWrappers.delete(ws);
 					emitOperationalEvent({
 						source: 'svelte-adapter-ws',
 						component: 'runtime.websocket-open',
@@ -3860,18 +3871,11 @@ export default function uws(options = {}) {
 						severity: 'error',
 						dataClass: 'application',
 						message: 'Connection setup failed after the upgrade completed.',
-						attributes: { requestId: wsPlatform.requestId, error: diagnosticError(err) }
+						attributes: { requestId: carriedRequestId, error: diagnosticError(err) }
 					});
-					connections.delete(ws);
-					subscriptions.delete(ws);
 					try { endDevSocket(ws, 1011, 'Connection setup failed'); } catch { /* already closed */ }
 					return;
 				}
-				wsWrappers.set(ws, wrapped);
-				subscriptionOwners.set(wrapped, userHandlers);
-
-				const welcome = '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH_V + '}';
-				sendControlV(ws, welcome);
 
 				// Call user open handler
 				if (userHandlers.open) runOpenHook(userHandlers, wrapped, openContext);
