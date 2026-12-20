@@ -132,9 +132,10 @@ describe('SvelteKit 3 development server', () => {
 		const ws = { getUserData: () => data };
 		const ready = Promise.withResolvers();
 		const check = () => platform.checkSubscribe(ws, topic, { requireGrant: true });
+		let replacement;
 		const subscribe = vi.fn(() => false);
 		dev.viteServer.environments.ssr.runner.import = async () => ({
-			init() { ready.resolve(); }, message() {}, subscribe
+			init(ctx) { replacement = ctx.platform; ready.resolve(); }, message() {}, subscribe
 		});
 		const gate = vi.fn(async () => {
 			await ready.promise;
@@ -147,8 +148,11 @@ describe('SvelteKit 3 development server', () => {
 			dev.plugin.handleHotUpdate({ server: dev.viteServer });
 			expect(await pending).toBeNull();
 			expect(subscribe).not.toHaveBeenCalled();
-			expect(await check()).toBe('FORBIDDEN');
-			expect(subscribe).toHaveBeenCalledWith(ws, topic, { platform, wireTopic: topic, authorizationOnly: true });
+			expect(await check()).toBe('INTERNAL_ERROR');
+			expect(subscribe).not.toHaveBeenCalled();
+			data[WS_PLATFORM] = replacement;
+			expect(await replacement.checkSubscribe(ws, topic, { requireGrant: true })).toBe('FORBIDDEN');
+			expect(subscribe).toHaveBeenCalledWith(ws, topic, { platform: replacement, wireTopic: topic, authorizationOnly: true });
 		} finally {
 			globalThis[Symbol.for('adapter-uws.prefix-subscribe-gates')].delete('@reload/');
 		}

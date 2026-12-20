@@ -261,10 +261,10 @@ describe('vite plugin', () => {
 				.map((m) => m[1]);
 			expect(installed.length, 'the installed-export extraction must not read empty').toBeGreaterThan(10);
 
-			// Scoped to handleHotUpdate's own body: the same comparison written
+			// Scope the comparison to reloadHandler. The same check written
 			// in any other function would satisfy a whole-file scan while the
 			// reload decision still never saw it.
-			const hotBody = carve('handleHotUpdate', 'handleHotUpdate({ server })', '\n\t\t}');
+			const hotBody = carve('reloadHandler', 'function reloadHandler(server, handlerPath, configured)', '\n\t}');
 			const compared = new Set(
 				[...hotBody.matchAll(/mod\.(\w+) !== userHandlers\.\1/g)].map((m) => m[1])
 			);

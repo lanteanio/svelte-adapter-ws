@@ -77,6 +77,113 @@ function probe(value = '1') {
 const expectStatus = status => expect.poll(() => probe(), { timeout: 5000 }).toBe(status);
 
 describe.each([false, true])('Vite handler discovery with SSR runner %s', runner => {
+	it('keeps module evaluation, init, connection and shutdown on the same owner across shared exports', async () => {
+		await start(runner);
+		const original = globalThis.__uws_dev_platform;
+		const record = [];
+		const shared = Symbol.for('ws.test.shared');
+		Object.defineProperty(original, shared, { value: record });
+		Object.defineProperty(original, 'unread', { get() { throw Error('getter ran during reload'); } });
+		writeFileSync(join(root, 'src/shared.js'), `
+			const context = globalThis[Symbol.for('svelte-adapter-uws.dev-lifecycle-context')];
+			function record(platform, phase) {
+				const owner = context?.ownerOf(platform);
+				platform[Symbol.for('ws.test.shared')].push({
+					phase, owner, current: context?.currentOwner(platform), scoped: context?.scopedOwner(),
+					platform, marker: platform.marker, connections: platform.connections,
+					publish: platform.publish
+				});
+			}
+			export async function init({ platform }) {
+				await Promise.resolve();
+				record(platform, 'init');
+				platform.marker = 'ready';
+				platform.publish = () => 'wrapped';
+			}
+			export async function shutdown({ platform }) {
+				await Promise.resolve();
+				record(platform, 'shutdown');
+				platform.marker = 'retired';
+			}
+			export function open(ws, { platform }) { record(platform, 'open'); }
+		`);
+		const edit = id => writeFileSync(join(root, 'src/hooks.ws.js'), `
+			export { init, shutdown, open } from './shared.js';
+			const context = globalThis[Symbol.for('svelte-adapter-uws.dev-lifecycle-context')];
+			globalThis.__uws_dev_platform[Symbol.for('ws.test.shared')].push({
+				phase: 'edit ${id}', scoped: context?.scopedOwner()
+			});
+		`);
+		edit(1);
+		const calls = phase => record.filter(call => call.phase === phase);
+		await expect.poll(() => calls('init').length).toBe(1);
+		const first = globalThis.__uws_dev_platform;
+		const firstMetrics = first.metrics;
+		const peer = new WebSocket(url);
+		try {
+			await once(peer, 'open');
+			const closed = once(peer, 'close');
+			edit(2);
+			await expect.poll(() => calls('init').length, { timeout: 5000 }).toBe(2);
+			expect((await closed)[0]).toBe(1012);
+		} finally { peer.terminate(); }
+		const second = globalThis.__uws_dev_platform;
+		expect(second).not.toBe(first);
+		expect(first.marker).toBe('retired');
+		expect(second.marker).toBe('ready');
+		expect(second.processId).toBe(first.processId);
+		expect(second.metrics).not.toBe(firstMetrics);
+		expect(calls('init')[1].publish).not.toBe(first.publish);
+		expect(calls('init')[1].connections).toBe(0);
+		expect(calls('shutdown')[0].connections).toBe(0);
+		expect(second[shared]).toBe(record);
+		expect(Object.getOwnPropertyDescriptor(second, 'unread').get).toBe(Object.getOwnPropertyDescriptor(first, 'unread').get);
+		expect(calls('init').map(call => call.marker)).toEqual([undefined, undefined]);
+		expect(calls('init')[0].platform).toBe(first);
+		expect(calls('init')[1].platform).toBe(second);
+		expect(calls('shutdown')[0].platform).toBe(first);
+		expect(calls('open')[0].owner).toBe(calls('init')[0].owner);
+		for (const call of [...calls('init'), ...calls('shutdown')]) {
+			expect(call.scoped).toBeDefined();
+			expect(call.owner).toBe(call.scoped);
+			expect(call.current).toBe(call.scoped);
+		}
+		const [a, b] = calls('init');
+		expect(a.owner).toBe(calls('edit 1')[0].scoped);
+		expect(b.owner).toBe(calls('edit 2')[0].scoped);
+		expect(b.owner.id).toBeGreaterThan(a.owner.id);
+		expect(() => first.authorizeWireSubscribe()).toThrow(/retired/);
+		expect(() => first.authorizeDelivery(() => true)).toThrow(/retired/);
+		expect(() => first.setMetrics({})).toThrow(/retired/);
+		await server.close();
+		server = undefined;
+		await expect.poll(() => calls('shutdown').length).toBe(2);
+		expect(calls('shutdown')[1].owner).toBe(b.owner);
+		expect(calls('shutdown')[1].platform).toBe(second);
+	}, 20000);
+
+	it('cleans up a rejected init before an edit can reuse its platform', async () => {
+		await start(runner);
+		const log = [];
+		globalThis.__uws_dev_platform.attempts = log;
+		writeFileSync(join(root, 'src/hooks.ws.js'), `
+			export async function init({ platform }) {
+				platform.attempts.push(platform);
+				platform.stale = true;
+				throw Error('invalid initialization');
+			}
+			export function shutdown({ platform }) { platform.attempts.push(platform); }
+		`);
+		await expectStatus(500);
+		expect(log).toHaveLength(2);
+		expect(log[0]).toBe(log[1]);
+		write('hooks.ws.js', 409);
+		await expectStatus(409);
+		expect(globalThis.__uws_dev_platform).not.toBe(log[0]);
+		expect(globalThis.__uws_dev_platform.stale).toBeUndefined();
+		expect(log).toHaveLength(2);
+	}, 20000);
+
 	it('activates a new file, retires its connections and imports new code at the same path', async () => {
 		await start(runner);
 		expect(await probe()).toBe(101);

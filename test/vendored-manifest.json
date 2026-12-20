@@ -3455,6 +3455,222 @@
 			{
 				"lead": "\t\t\t}).catch((err) => {\n\t\t\t\thandlerFailed = true;\n\t\t\t\tconst phase = handlerEverLoaded ? 'reload' : 'load';\n\t\t\t\temitOperationalDiagnostic(viteHandlerFailureDiagnostic({\n\t\t\t\t\tphase,\n\t\t\t\t\tsource: path.relative(server.config.root, resolvedHandlerPath).replaceAll(path.sep, '/') || path.basename(resolvedHandlerPath),\n\t\t\t\t\t...viteDiagnosticEndpoint(server),\n\t\t\t\t\terror: err\n\t\t\t\t}));\n\t\t\t\t// The raw error carries the stack, Vite frame, and source\n\t\t\t\t// location the structured record deliberately bounds away.\n\t\t\t\tconsole.error(`[adapter-ws] handler ${phase} error detail:`, err);\n\t\t\t});\n\t\t}\n\t};",
 				"ours": "\t\t\t} catch (err) {\n\t\t\t\tconst failed = handlerPath ?? configured ?? server.config.root;\n\t\t\t\thandlerFailed = true;\n\t\t\t\tconst phase = handlerEverLoaded ? 'reload' : 'load';\n\t\t\t\temitOperationalDiagnostic(viteHandlerFailureDiagnostic({\n\t\t\t\t\tphase, missing,\n\t\t\t\t\tsource: path.relative(server.config.root, failed).replaceAll(path.sep, '/') || path.basename(failed),\n\t\t\t\t\t...viteDiagnosticEndpoint(server),\n\t\t\t\t\terror: err\n\t\t\t\t}));\n\t\t\t\t// The raw error carries the stack, Vite frame, and source\n\t\t\t\t// location the structured record deliberately bounds away.\n\t\t\t\tconsole.error(`[adapter-ws] handler ${phase} error detail:`, err);\n\t\t\t}\n\t\t});\n\t}"
+			},
+			{
+				"lead": "\t\t\t\t\t// reports as a reload failure - loud, not silent.\n\t\t\t\t\tawait fireInitOnceV();\n",
+				"ours": "\t\t\t\t\t// reports as a reload failure - loud, not silent.\n\t\t\t\t\tawait fireInitOnceV(owner);\n"
+			},
+			{
+				"lead": "\t\t\t\t\tawait fireInitOnceV();\n",
+				"ours": "\t\t\t\t\tawait fireInitOnceV(owner);\n"
+			},
+			{
+				"lead": "\t\t\t\t\tuserHandlers = next;\n",
+				"ours": "\t\t\t\t\tuserHandlers = next;\n\t\t\t\t\tloadedModule = mod;\n"
+			},
+			{
+				"lead": "\t\t\t\tif (rediscovered || mod.init !== userHandlers.init ||\n",
+				"ours": "\t\t\t\t// A new module can register cleanup even when it re-exports\n\t\t\t\t// every hook from the same dependency.\n\t\t\t\tif (rediscovered || mod !== loadedModule || mod.init !== userHandlers.init ||\n"
+			},
+			{
+				"lead": "\t\t\t\tconst mod = await loadDevModule(handlerPath);\n",
+				"ours": "\t\t\t\tconst owner = devLifecycle.createOwner();\n\t\t\t\tconst mod = await devLifecycle.run(owner, () => loadDevModule(handlerPath));\n"
+			},
+			{
+				"lead": "\t\t\t\t\thandlerEverLoaded = false;\n",
+				"ours": "\t\t\t\t\thandlerEverLoaded = false;\n\t\t\t\t\tplatformEpoch.handlers = userHandlers;\n"
+			},
+			{
+				"lead": "\tfunction reloadHandler(server, handlerPath, configured) {\n",
+				"ours": "\tfunction reloadHandler(server, handlerPath, configured) {\n\t\tif (metricsClosed) return;\n"
+			},
+			{
+				"lead": "\t\tawait fireShutdownOnceV();\n",
+				"ours": "\t\tawait fireShutdownOnceV();\n\t\tdetachMetrics(platformEpoch);\n\t\tplatformEpoch.handlers = missingHandler;\n\t\tplatformEpoch = createPlatformEpoch(platformBuiltins, metricsClosed ? null : platformEpoch);\n\t\tplatformEpoch.handlers = missingHandler;\n\t\tif (globalThis.__uws_dev_platform === platform) globalThis.__uws_dev_platform = platformEpoch.platform;\n\t\tplatform = platformEpoch.platform;\n\t\tif (configuredMetrics && !metricsClosed) bindDevMetrics(platformEpoch, configuredMetrics);\n\t\tSUBSCRIBE_AUTHZ_V = options.authorizeWireSubscribe === true || options.authorizeWireSubscribe === 'strict';\n\t\tSUBSCRIBE_AUTHZ_STRICT_V = options.authorizeWireSubscribe === 'strict';\n\t\tloadedModule = null;\n"
+			},
+			{
+				"lead": "\t\tfor (const ws of connections) {\n\t\t\tconst wrapped = wsWrappers.get(ws);\n\t\t\tif (wrapped) wrapped.end(1012, 'Handler reloaded');\n\t\t\telse endDevSocket(ws, 1012, 'Handler reloaded');\n",
+				"ours": "\t\t// Old sockets must leave the registry before the next init installs\n\t\t// authorization or checks whether any clients have already connected.\n\t\tif (connections.size) {\n\t\t\tconst closed = Promise.all([...connections].map(ws => new Promise(resolve => {\n\t\t\t\tws.once('close', resolve);\n\t\t\t\tconst wrapped = wsWrappers.get(ws);\n\t\t\t\tif (wrapped) wrapped.end(1012, 'Handler reloaded');\n\t\t\t\telse endDevSocket(ws, 1012, 'Handler reloaded');\n\t\t\t})));\n\t\t\tconst deadline = setTimeout(() => {\n\t\t\t\tfor (const ws of connections) ws.terminate();\n\t\t\t}, 5000);\n\t\t\tdeadline.unref?.();\n\t\t\ttry { await closed; }\n\t\t\tfinally { clearTimeout(deadline); }\n"
+			},
+			{
+				"lead": "\t\t\t\t\trunCloseHook(connectionHandlers, wrapped, ctx);\n",
+				"ours": "\t\t\t\t\trunCloseHook(userHandlers, wrapped, ctx);\n"
+			},
+			{
+				"lead": "\t\t\t\tconst connectionHandlers = userHandlers;\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\t\twsWrappers.set(ws, wrapped);\n",
+				"ours": "\t\t\t\twsWrappers.set(ws, wrapped);\n\t\t\t\tsubscriptionOwners.set(wrapped, userHandlers);\n"
+			},
+			{
+				"lead": "\t\t\twss.on('connection', (ws) => {\n",
+				"ours": "\t\t\twss.on('connection', (ws) => {\n\t\t\t\t// Late frames and close hooks still belong to the accepting instance.\n\t\t\t\tconst { handlers: userHandlers, platform } = platformEpoch;\n"
+			},
+			{
+				"lead": "\t\t\t\tif (devMetricMirror) detachPluginMetricMirror(devMetricsRegistry, devMetricMirror);\n\t\t\t\tvoid handlerReady.catch(() => {}).then(fireShutdownOnceV);\n",
+				"ours": "\t\t\t\tdetachMetrics(platformEpoch);\n\t\t\t\tvoid handlerReady.catch(() => {}).then(retireHandlers);\n"
+			},
+			{
+				"lead": "\t\t\t\treleaseAdvertisedReplayAuthority(platform);\n",
+				"ours": "\t\t\t\treleaseAdvertisedReplayAuthority(server);\n"
+			},
+			{
+				"lead": "\t\t\t})();\n\n\t\t\t// Fire the user's `init` hook once the handler module has loaded.\n\t\t\t// Awaited so a throwing init surfaces during dev startup rather\n\t\t\t// than on first connect. Skipped if the handler failed to load.\n\t\t\thandlerReady = handlerReady.then(async () => {\n\t\t\t\tif (!handlerFailed) await fireInitOnceV();\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\t\t\tuserHandlers = readHandlers(mod);\n\t\t\t\t\thandlerEverLoaded = true;\n",
+				"ours": "\t\t\t\t\tuserHandlers = readHandlers(mod);\n\t\t\t\t\thandlerEverLoaded = true;\n\t\t\t\t\tawait fireInitOnceV(owner);\n"
+			},
+			{
+				"lead": "\t\t\t\t\tuserHandlers = readHandlers(mod);\n",
+				"ours": "\t\t\t\t\tuserHandlers = readHandlers(mod);\n\t\t\t\t\tloadedModule = mod;\n"
+			},
+			{
+				"lead": "\t\t\t\tif (!resolvedHandler) return;\n",
+				"ours": "\t\t\t\tif (!resolvedHandler) return fireInitOnceV(owner);\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\tbindDevMetrics(picked);\n",
+				"ours": "\t\t\t\t\t\t\tconfiguredMetrics = picked;\n\t\t\t\t\t\t\tbindDevMetrics(platformEpoch, picked);\n"
+			},
+			{
+				"lead": "\t\t\thandlerReady = (async () => {\n",
+				"ours": "\t\t\tconst owner = devLifecycle.createOwner();\n\t\t\thandlerReady = devLifecycle.run(owner, async () => {\n"
+			},
+			{
+				"lead": "\t\t\tadvertiseReplayAuthority(platform);\n",
+				"ours": "\t\t\tadvertiseReplayAuthority(server);\n"
+			},
+			{
+				"lead": "\t\t\t\tawait userHandlers.shutdown({ platform });\n",
+				"ours": "\t\t\t\tawait devLifecycle.run(platformEpoch.owner, () => userHandlers.shutdown({ platform }));\n"
+			},
+			{
+				"lead": "\t/**\n\t * Fire the user's `shutdown` hook on dev server teardown. Throws are\n\t * logged-and-ignored (we cannot refuse to shut down).\n\t */\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\tinitFired = true;\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\t// Latch only on COMPLETION. Latching before the await would burn\n\t\t\t// the once-guard when init throws, so a later recovery would\n\t\t\t// report \"no operator action is required\" while the user's init\n\t\t\t// never ran.\n\t\t\ttry { await userHandlers.init({ platform }); }\n\t\t\tcatch (error) { deliveryAuthorization.reset(); throw error; }\n",
+				"ours": "\t\t\ttry {\n\t\t\t\tawait devLifecycle.run(owner, () => platformEpoch.init(() => userHandlers.init({ platform })));\n\t\t\t} catch (error) {\n\t\t\t\tawait retireHandlers();\n\t\t\t\tthrow error;\n\t\t\t}\n"
+			},
+			{
+				"lead": "\t\tif (initFired) return;\n",
+				"ours": "\t\tif (initFired) return;\n\t\tinitFired = true;\n\t\tplatformEpoch.owner = loadedModule ? owner : null;\n\t\tplatformEpoch.handlers = userHandlers;\n"
+			},
+			{
+				"lead": "\tasync function fireInitOnceV() {\n",
+				"ours": "\tasync function fireInitOnceV(owner) {\n"
+			},
+			{
+				"lead": "\t/**\n\t * Fire the user's `init` hook once per loaded handler. Awaited\n\t * so a slow async init does not race with incoming connections (the\n\t * dev WSS is attached to vite's HTTP server, so connections are\n\t * handled in the same process; for app-level \"capture platform\"\n\t * patterns the await is enough to guarantee init runs first).\n\t *\n\t * Throws are re-thrown to surface boot failures loudly. Mirrors\n\t * production `handler.js` semantics.\n\t */\n",
+				"ours": "\t// Evaluate the replacement before retiring the live hooks. Its imports\n\t// already own their cleanup, even when evaluation fails before init.\n"
+			},
+			{
+				"lead": "\tfunction ensureBuiltInMetricsV() {\n\t\tif (devMetricsRegistry != null) return devMetricsRegistry;\n\t\tdevBuiltInMetrics = createMetricRegistry({ builtIn: true });\n\t\tbindDevMetrics(devBuiltInMetrics);\n\t\treturn devBuiltInMetrics;\n",
+				"ours": "\tfunction ensureBuiltInMetricsV(epoch) {\n\t\tif (epoch.metrics == null) {\n\t\t\tepoch.builtIn = createMetricRegistry({ builtIn: true });\n\t\t\tbindDevMetrics(epoch, epoch.builtIn);\n\t\t}\n\t\treturn epoch.metrics;\n\t}\n\n\tfunction detachMetrics(epoch) {\n\t\tif (epoch.mirror) detachPluginMetricMirror(epoch.metrics, epoch.mirror);\n"
+			},
+			{
+				"lead": "\t/** @param {any} registry */\n\tfunction bindDevMetrics(registry) {\n\t\tdevMetricMirror ??= createMetricMirror();\n\t\tif (!metricsClosed) beginMetricRegistration(registry, devMetricMirror).commit();\n\t\tdevMetricsRegistry = registry;\n",
+				"ours": "\tfunction bindDevMetrics(epoch, registry) {\n\t\tepoch.mirror ??= createMetricMirror();\n\t\tif (!metricsClosed && epoch === platformEpoch) beginMetricRegistration(registry, epoch.mirror).commit();\n\t\tepoch.metrics = registry;\n"
+			},
+			{
+				"lead": "\t/** @type {any} */\n\tlet devMetricsRegistry = null;\n\t/** @type {any} */\n\tlet devBuiltInMetrics = null;\n\t/** @type {ReturnType<typeof createMetricMirror> | undefined} */\n\tlet devMetricMirror;\n",
+				"ours": "\tlet configuredMetrics = null;\n"
+			},
+			{
+				"lead": "\tconst missingHandler = { subscribe: () => 'INTERNAL_ERROR' };\n",
+				"ours": "\tlet loadedModule;\n"
+			},
+			{
+				"lead": "\t};\n\tconst builtinPublishWireBatchV = platform.publishWireBatch;\n\tconst builtinBatchV = platform.batch;\n",
+				"ours": "\t});\n\tlet platformEpoch = createPlatformEpoch(platformBuiltins);\n\tplatformEpoch.handlers = userHandlers;\n\tlet platform = platformEpoch.platform;\n"
+			},
+			{
+				"lead": "\t\t\tif (!_topicHelperCache) _topicHelperCache = createTopicHelperCache(publish);\n\t\t\treturn _topicHelperCache(name);\n",
+				"ours": "\t\t\tepoch.topics ??= createTopicHelperCache(publish);\n\t\t\treturn epoch.topics(name);\n"
+			},
+			{
+				"lead": "\t\t\tremoveLogicalSubscription(subs, topic);\n\t\t\trunUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });\n",
+				"ours": "\t\t\tremoveLogicalSubscription(subs, topic);\n\t\t\trunUnsubscribeHook(subscriptionOwner(ws, epoch).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });\n"
+			},
+			{
+				"lead": "\t\tauthorizeWireSubscribe(mode = 'legacy') {\n",
+				"ours": "\t\tauthorizeWireSubscribe(mode = 'legacy') {\n\t\t\trequireCurrent(epoch);\n"
+			},
+			{
+				"lead": "\t\t\tconst handlers = userHandlers;\n",
+				"ours": "\t\t\tconst handlers = subscriptionOwner(ws, epoch);\n"
+			},
+			{
+				"lead": "\t\t\t\tif (heldVerdict === 'deny-unwind') {\n\t\t\t\t\tunwindRevokedMembership(ws, topic);\n\t\t\t\t\trunUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });\n",
+				"ours": "\t\t\t\tif (heldVerdict === 'deny-unwind') {\n\t\t\t\t\tunwindRevokedMembership(ws, topic);\n\t\t\t\t\trunUnsubscribeHook(subscriptionOwner(ws, epoch).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });\n"
+			},
+			{
+				"lead": "\t\t\t\t\trunUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });\n",
+				"ours": "\t\t\t\t\trunUnsubscribeHook(subscriptionOwner(ws, epoch).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });\n"
+			},
+			{
+				"lead": "\t\t\tconst denial = await runUserSubscribeGateV(ws, topic, userHandlers, 'platform');\n",
+				"ours": "\t\t\tconst denial = await runUserSubscribeGateV(ws, topic, subscriptionOwner(ws, epoch), 'platform');\n"
+			},
+			{
+				"lead": "\t\t\tconst active = ensureBuiltInMetricsV();\n\t\t\tconst samples = readMetricMirror(devMetricMirror);\n",
+				"ours": "\t\t\tconst active = ensureBuiltInMetricsV(epoch);\n\t\t\tconst samples = readMetricMirror(epoch.mirror);\n"
+			},
+			{
+				"lead": "\t\t\tbindDevMetrics(registry);\n\t\t\tdevBuiltInMetrics = null;\n",
+				"ours": "\t\t\tbindDevMetrics(epoch, registry);\n\t\t\tepoch.builtIn = null;\n"
+			},
+			{
+				"lead": "\t\t\tif (devBuiltInMetrics != null && hasBuiltInUserMetrics(devBuiltInMetrics)) {\n",
+				"ours": "\t\t\tif (epoch.builtIn != null && hasBuiltInUserMetrics(epoch.builtIn)) {\n"
+			},
+			{
+				"lead": "\t\t\tif (devMetricsRegistry === registry) return;\n\t\t\tif (devMetricsRegistry != null && devMetricsRegistry !== devBuiltInMetrics) {\n",
+				"ours": "\t\t\tif (epoch.metrics === registry) return;\n\t\t\tif (epoch.metrics != null && epoch.metrics !== epoch.builtIn) {\n"
+			},
+			{
+				"lead": "\t\tsetMetrics(registry) {\n",
+				"ours": "\t\tsetMetrics(registry) {\n\t\t\trequireCurrent(epoch);\n"
+			},
+			{
+				"lead": "\t\t\treturn ensureBuiltInMetricsV();\n",
+				"ours": "\t\t\treturn ensureBuiltInMetricsV(epoch);\n"
+			},
+			{
+				"lead": "\t\t\t\t\tdeliveryAuthorization.deferOperation(() => builtinBatchV.call(platform, captured, { onCommit }));\n",
+				"ours": "\t\t\t\t\tdeliveryAuthorization.deferOperation(() => epoch.batch.call(epoch.platform, captured, { onCommit }));\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\tbuiltinPublishWireBatchV.call(platform, topic, event, captured, _wire, capturedOptions));\n",
+				"ours": "\t\t\t\t\t\tepoch.publishWireBatch.call(epoch.platform, topic, event, captured, _wire, capturedOptions));\n"
+			},
+			{
+				"lead": "\t\t\trunUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });\n",
+				"ours": "\t\t\trunUnsubscribeHook(subscriptionOwner(ws, epoch).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });\n"
+			},
+			{
+				"lead": "\t\tauthorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },\n",
+				"ours": "\t\tauthorizeDelivery(callback, options) {\n\t\t\trequireCurrent(epoch);\n\t\t\tdeliveryAuthorization.configure(callback, options);\n\t\t},\n"
+			},
+			{
+				"lead": "\tconst platform = {\n",
+				"ours": "\tconst missingHandler = { subscribe: () => 'INTERNAL_ERROR' };\n\tconst subscriptionOwners = new WeakMap();\n\tconst subscriptionOwner = (ws, epoch) => subscriptionOwners.get(ws) ?? epoch.handlers;\n\tfunction requireCurrent(epoch) {\n\t\tif (epoch !== platformEpoch || metricsClosed) throw new Error('The development handler platform has retired');\n\t}\n\tconst platformBuiltins = epoch => ({\n"
+			},
+			{
+				"lead": "\t// Per-dev-server LRU cache of scoped topic helpers, bound to this closure's\n\t// publish on first platform.topic() call (see createTopicHelperCache).\n\t/** @type {((name: string) => ReturnType<typeof createScopedTopic>) | null} */\n\tlet _topicHelperCache = null;\n",
+				"ours": ""
+			},
+			{
+				"lead": "import { kitAliases, resolveAliasedModule } from './module-option.js';\n",
+				"ours": "import { kitAliases, resolveAliasedModule } from './module-option.js';\nimport { createPlatformEpoch, devLifecycle } from './vite-lifecycle.js';\n"
 			}
 		]
 	},
@@ -5604,6 +5820,14 @@
 			{
 				"lead": "\t\t\tconst compared = new Set(\n\t\t\t\t[...hotBody.matchAll(/mod\\.(\\w+) !== userHandlers\\.\\1/g)].map((m) => m[1])\n\t\t\t);\n\t\t\texpect(compared.size, 'the comparison-list extraction must not read empty').toBeGreaterThan(5);\n\t\t\t// init and shutdown are deliberately outside the comparison: they\n\t\t\t// fire once per process, so reinstalling them mid-session would\n\t\t\t// not re-run them.\n\t\t\tconst lifecycleOnly = new Set(['init', 'shutdown']);\n\t\t\tconst uncompared = installed.filter((key) => !compared.has(key) && !lifecycleOnly.has(key));\n\t\t\texpect(uncompared).toEqual([]);\n\t\t});\n\t});\n\n",
 				"ours": "\t\t\tconst compared = new Set(\n\t\t\t\t[...hotBody.matchAll(/mod\\.(\\w+) !== userHandlers\\.\\1/g)].map((m) => m[1])\n\t\t\t);\n\t\t\texpect(compared.size, 'the comparison-list extraction must not read empty').toBeGreaterThan(5);\n\t\t\tconst uncompared = installed.filter((key) => !compared.has(key));\n\t\t\texpect(uncompared).toEqual([]);\n\t\t});\n\t});\n\n"
+			},
+			{
+				"lead": "\t\t\tconst hotBody = carve('handleHotUpdate', 'handleHotUpdate({ server })', '\\n\\t\\t}');\n",
+				"ours": "\t\t\tconst hotBody = carve('reloadHandler', 'function reloadHandler(server, handlerPath, configured)', '\\n\\t}');\n"
+			},
+			{
+				"lead": "\t\t\t// Scoped to handleHotUpdate's own body: the same comparison written\n",
+				"ours": "\t\t\t// Scope the comparison to reloadHandler. The same check written\n"
 			}
 		]
 	},

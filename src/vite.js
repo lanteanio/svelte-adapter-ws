@@ -1,4 +1,5 @@
 import { kitAliases, resolveAliasedModule } from './module-option.js';
+import { createPlatformEpoch, devLifecycle } from './vite-lifecycle.js';
 import { snapshotHandlerFiles, watchHandlerFiles } from './vite-handler-watch.js';
 import { serverModuleEntry, serverModuleOptions } from './server-module.js';
 import { isNativeError, isSet } from 'node:util/types';
@@ -1275,10 +1276,6 @@ export default function uws(options = {}) {
 	// silently-undefined properties become "Cannot read properties of
 	// undefined (reading 'bind')" on the first message. Missing surface in
 	// dev defeats the dev/prod parity contract.
-	// Per-dev-server LRU cache of scoped topic helpers, bound to this closure's
-	// publish on first platform.topic() call (see createTopicHelperCache).
-	/** @type {((name: string) => ReturnType<typeof createScopedTopic>) | null} */
-	let _topicHelperCache = null;
 	// --- Resume-cutover live-frame barrier (dev twin of handler/resume-buffer.js) ---
 	// Dev mode stamps no per-topic seq on ordinary publishes, so this holds the live
 	// frames a topic misses during an async resume await and flushes them on cutover
@@ -1437,15 +1434,24 @@ export default function uws(options = {}) {
 	}
 
 	const http = { inflightRequests: 0 };
-	const platform = {
+	const missingHandler = { subscribe: () => 'INTERNAL_ERROR' };
+	const subscriptionOwners = new WeakMap();
+	const subscriptionOwner = (ws, epoch) => subscriptionOwners.get(ws) ?? epoch.handlers;
+	function requireCurrent(epoch) {
+		if (epoch !== platformEpoch || metricsClosed) throw new Error('The development handler platform has retired');
+	}
+	const platformBuiltins = epoch => ({
 		[WS_REPLAY_AUTHORITY]: replayAuthority,
-		authorizeDelivery(callback, options) { deliveryAuthorization.configure(callback, options); },
+		authorizeDelivery(callback, options) {
+			requireCurrent(epoch);
+			deliveryAuthorization.configure(callback, options);
+		},
 		// The observer lane's deny-unwind (authorizeDerivedSubscribe) runs the
 		// app's unsubscribe hook through this slot - the shared primitive has
 		// no reference to this server's hook container. See
 		// WS_REVOKED_UNSUBSCRIBE.
 		[WS_REVOKED_UNSUBSCRIBE](ws, topic, ud) {
-			runUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+			runUnsubscribeHook(subscriptionOwner(ws, epoch).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 		},
 		publish,
 		deliverReceived,
@@ -1512,7 +1518,7 @@ export default function uws(options = {}) {
 					captureDeferredBodies(captured, ({ data }) => messageBodyV(topic, event, data));
 					const capturedOptions = onCommit === undefined ? opts : { ...opts, onCommit };
 					deliveryAuthorization.deferOperation(() =>
-						builtinPublishWireBatchV.call(platform, topic, event, captured, _wire, capturedOptions));
+						epoch.publishWireBatch.call(epoch.platform, topic, event, captured, _wire, capturedOptions));
 					return countEgressRecipientsV(topic, opts?.excludeWs ?? null) > 0;
 				}
 				const bodies = deferredBodies(entries);
@@ -1632,7 +1638,7 @@ export default function uws(options = {}) {
 				if (deliveryAuthorization.deciding) {
 					const captured = entries.map(({ topic, event, message, options }) => ({ topic, event, data: message.data, options }));
 					captureDeferredBodies(captured, ({ topic, event, data }) => messageBodyV(topic, event, data));
-					deliveryAuthorization.deferOperation(() => builtinBatchV.call(platform, captured, { onCommit }));
+					deliveryAuthorization.deferOperation(() => epoch.batch.call(epoch.platform, captured, { onCommit }));
 					return captured.map(({ topic }) => countEgressRecipientsV(topic, null) > 0);
 				}
 				const bodies = deferredBodies(messages);
@@ -1806,22 +1812,23 @@ export default function uws(options = {}) {
 		get metrics() {
 			// The configured/attached registry, or a lazily created built-in
 			// registry so `platform.metrics` is never null on any surface.
-			return ensureBuiltInMetricsV();
+			return ensureBuiltInMetricsV(epoch);
 		},
 		setMetrics(registry) {
+			requireCurrent(epoch);
 			validateMetricsRegistry(registry);
-			if (devMetricsRegistry === registry) return;
-			if (devMetricsRegistry != null && devMetricsRegistry !== devBuiltInMetrics) {
+			if (epoch.metrics === registry) return;
+			if (epoch.metrics != null && epoch.metrics !== epoch.builtIn) {
 				throw new Error('Metrics registry is already configured');
 			}
-			if (devBuiltInMetrics != null && hasBuiltInUserMetrics(devBuiltInMetrics)) {
+			if (epoch.builtIn != null && hasBuiltInUserMetrics(epoch.builtIn)) {
 				throw new Error(
 					'Cannot replace the built-in metrics registry after metrics were registered on platform.metrics. ' +
 					'Call platform.setMetrics(registry) before registering instruments on platform.metrics, or configure websocket.metrics.'
 				);
 			}
-			bindDevMetrics(registry);
-			devBuiltInMetrics = null;
+			bindDevMetrics(epoch, registry);
+			epoch.builtIn = null;
 		},
 		/**
 		 * Mirrors the production `metricsSnapshot()`, including custom
@@ -1830,8 +1837,8 @@ export default function uws(options = {}) {
 		 * @returns {Promise<string>}
 		 */
 		metricsSnapshot() {
-			const active = ensureBuiltInMetricsV();
-			const samples = readMetricMirror(devMetricMirror);
+			const active = ensureBuiltInMetricsV(epoch);
+			const samples = readMetricMirror(epoch.mirror);
 			if (isBuiltInMetricsRegistry(active)) {
 				const custom = readBuiltInCustomSamples(active);
 				for (let i = 0; i < custom.length; i++) samples.push(custom[i]);
@@ -1870,7 +1877,7 @@ export default function uws(options = {}) {
 			// kick racing a server-side join must cancel it, not install the
 			// grant a moment after `unsubscribe` answered "nothing to revoke".
 			const tokenS = beginPendingSubscribe(ud, topic, subs.has(topic));
-			const denial = await runUserSubscribeGateV(ws, topic, userHandlers, 'platform');
+			const denial = await runUserSubscribeGateV(ws, topic, subscriptionOwner(ws, epoch), 'platform');
 			// A closed socket is a counted abort on the programmatic path.
 			if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
 				settlePendingSubscribe(ud, topic, tokenS);
@@ -1886,7 +1893,7 @@ export default function uws(options = {}) {
 				// through this exit and nothing remains to judge the membership.
 				if (settleDeniedSubscribe(ud, topic, tokenS, subs.has(topic)) === 'deny-unwind') {
 					unwindRevokedMembership(ws, topic);
-					runUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+					runUnsubscribeHook(subscriptionOwner(ws, epoch).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 				}
 				return denial;
 			}
@@ -1903,7 +1910,7 @@ export default function uws(options = {}) {
 				}
 				if (heldVerdict === 'deny-unwind') {
 					unwindRevokedMembership(ws, topic);
-					runUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+					runUnsubscribeHook(subscriptionOwner(ws, epoch).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 				}
 				return 'FORBIDDEN';
 			}
@@ -1918,7 +1925,7 @@ export default function uws(options = {}) {
 		// `opts`, not `options`: the plugin-wide `options` is in scope here, and
 		// shadowing it invites a future config read from the caller's object.
 		async checkSubscribe(ws, topic, opts) {
-			const handlers = userHandlers;
+			const handlers = subscriptionOwner(ws, epoch);
 			// Pure gate: consult the user's hook chain without subscribing.
 			// Same precedence as production (subscribeBatch first, falls
 			// back to subscribe). No state mutation, no cap check.
@@ -1959,6 +1966,7 @@ export default function uws(options = {}) {
 			return null;
 		},
 		authorizeWireSubscribe(mode = 'legacy') {
+			requireCurrent(epoch);
 			// Mirror production: arm wire-subscribe authorization at runtime.
 			if (mode !== 'legacy' && mode !== 'strict') {
 				throw new TypeError("authorizeWireSubscribe mode must be 'legacy' or 'strict'");
@@ -2014,7 +2022,7 @@ export default function uws(options = {}) {
 			if (!(subs instanceof Set) || !subs.has(topic)) return cancelledPendingV;
 			ws.unsubscribe(topic);
 			removeLogicalSubscription(subs, topic);
-			runUnsubscribeHook(userHandlers.unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
+			runUnsubscribeHook(subscriptionOwner(ws, epoch).unsubscribe, ws, topic, { platform: ud[WS_PLATFORM] });
 			return true;
 		},
 		// Client-publish authorization (the `game` lane), mirroring the
@@ -2155,8 +2163,8 @@ export default function uws(options = {}) {
 			} catch { return 0; }
 		},
 		topic(name) {
-			if (!_topicHelperCache) _topicHelperCache = createTopicHelperCache(publish);
-			return _topicHelperCache(name);
+			epoch.topics ??= createTopicHelperCache(publish);
+			return epoch.topics(name);
 		},
 		/**
 		 * Current generation of a topic's seq space, mirroring production.
@@ -2191,16 +2199,17 @@ export default function uws(options = {}) {
 		// Causal stamp, mirroring production. Only read when an event needs a
 		// causal stamp, so the per-publish hot path is untouched in dev too.
 		hlc: devHlc
-	};
-	const builtinPublishWireBatchV = platform.publishWireBatch;
-	const builtinBatchV = platform.batch;
+	});
+	let platformEpoch = createPlatformEpoch(platformBuiltins);
+	platformEpoch.handlers = userHandlers;
+	let platform = platformEpoch.platform;
 
 	// Expose platform globally so hooks/load functions can access it in dev
 	globalThis.__uws_dev_platform = platform;
 
 	/** @type {Promise<void>} */
 	let handlerReady;
-	const missingHandler = { subscribe: () => 'INTERNAL_ERROR' };
+	let loadedModule;
 
 	// An update can arrive while a previous import or shutdown is pending.
 	async function awaitHandler() {
@@ -2214,26 +2223,25 @@ export default function uws(options = {}) {
 
 	/** @type {string | null} Resolved absolute path of the WS handler file */
 	let resolvedHandlerPath = null;
-	/** @type {any} */
-	let devMetricsRegistry = null;
-	/** @type {any} */
-	let devBuiltInMetrics = null;
-	/** @type {ReturnType<typeof createMetricMirror> | undefined} */
-	let devMetricMirror;
+	let configuredMetrics = null;
 	let metricsClosed = false;
 
-	/** @param {any} registry */
-	function bindDevMetrics(registry) {
-		devMetricMirror ??= createMetricMirror();
-		if (!metricsClosed) beginMetricRegistration(registry, devMetricMirror).commit();
-		devMetricsRegistry = registry;
+	function bindDevMetrics(epoch, registry) {
+		epoch.mirror ??= createMetricMirror();
+		if (!metricsClosed && epoch === platformEpoch) beginMetricRegistration(registry, epoch.mirror).commit();
+		epoch.metrics = registry;
 	}
 
-	function ensureBuiltInMetricsV() {
-		if (devMetricsRegistry != null) return devMetricsRegistry;
-		devBuiltInMetrics = createMetricRegistry({ builtIn: true });
-		bindDevMetrics(devBuiltInMetrics);
-		return devBuiltInMetrics;
+	function ensureBuiltInMetricsV(epoch) {
+		if (epoch.metrics == null) {
+			epoch.builtIn = createMetricRegistry({ builtIn: true });
+			bindDevMetrics(epoch, epoch.builtIn);
+		}
+		return epoch.metrics;
+	}
+
+	function detachMetrics(epoch) {
+		if (epoch.mirror) detachPluginMetricMirror(epoch.metrics, epoch.mirror);
 	}
 
 	/** True when a handler file was found but failed to load - reject upgrades */
@@ -2467,45 +2475,35 @@ export default function uws(options = {}) {
 		};
 	}
 
-	/**
-	 * Fire the user's `init` hook once per loaded handler. Awaited
-	 * so a slow async init does not race with incoming connections (the
-	 * dev WSS is attached to vite's HTTP server, so connections are
-	 * handled in the same process; for app-level "capture platform"
-	 * patterns the await is enough to guarantee init runs first).
-	 *
-	 * Throws are re-thrown to surface boot failures loudly. Mirrors
-	 * production `handler.js` semantics.
-	 */
+	// Evaluate the replacement before retiring the live hooks. Its imports
+	// already own their cleanup, even when evaluation fails before init.
 	let initFired = false;
-	async function fireInitOnceV() {
+	async function fireInitOnceV(owner) {
 		if (initFired) return;
+		initFired = true;
+		platformEpoch.owner = loadedModule ? owner : null;
+		platformEpoch.handlers = userHandlers;
 		if (typeof userHandlers.init === 'function') {
-			// Latch only on COMPLETION. Latching before the await would burn
-			// the once-guard when init throws, so a later recovery would
-			// report "no operator action is required" while the user's init
-			// never ran.
-			try { await userHandlers.init({ platform }); }
-			catch (error) { deliveryAuthorization.reset(); throw error; }
+			try {
+				await devLifecycle.run(owner, () => platformEpoch.init(() => userHandlers.init({ platform })));
+			} catch (error) {
+				await retireHandlers();
+				throw error;
+			}
 		}
 		noticeOpenSubscribe({
 			handlers: userHandlers,
 			armed: SUBSCRIBE_AUTHZ_V,
 			stated: options.authorizeWireSubscribe !== undefined
 		});
-		initFired = true;
 	}
 
-	/**
-	 * Fire the user's `shutdown` hook on dev server teardown. Throws are
-	 * logged-and-ignored (we cannot refuse to shut down).
-	 */
 	async function fireShutdownOnceV() {
 		if (!initFired) return;
 		initFired = false;
 		if (typeof userHandlers.shutdown === 'function') {
 			try {
-				await userHandlers.shutdown({ platform });
+				await devLifecycle.run(platformEpoch.owner, () => userHandlers.shutdown({ platform }));
 			} catch (err) {
 				reportShutdownHookError(err);
 			}
@@ -2980,7 +2978,7 @@ export default function uws(options = {}) {
 			if (!Number.isFinite(bodyLimit)) throw new Error(`Invalid ${adapterOption.envPrefix}BODY_SIZE_LIMIT: '${bodyLimitSetting}'`);
 			const resolvedHandler = await discoverHandler(root, server.config, adapterOption);
 			resolvedHandlerPath = resolvedHandler?.path ?? null;
-			advertiseReplayAuthority(platform);
+			advertiseReplayAuthority(server);
 
 			// Kit 3 serves routes through the runnable SSR environment. Its legacy
 			// ssrLoadModule graph is separate, so using it would duplicate shared state.
@@ -2993,7 +2991,8 @@ export default function uws(options = {}) {
 				return useEnvironmentRunner ? server.environments.ssr.runner.import(id) : server.ssrLoadModule(id);
 			};
 
-			handlerReady = (async () => {
+			const owner = devLifecycle.createOwner();
+			handlerReady = devLifecycle.run(owner, async () => {
 				// The metrics registry, on the same mechanism as the handler and for
 				// the same reason: an option named on the adapter must mean the same
 				// thing in dev as it does in the build. Failures here are contained -
@@ -3010,19 +3009,22 @@ export default function uws(options = {}) {
 								` got ${typeof picked} from ${JSON.stringify(adapterOption.metrics)}`
 							));
 						} else if (picked != null) {
-							bindDevMetrics(picked);
+							configuredMetrics = picked;
+							bindDevMetrics(platformEpoch, picked);
 						}
 					} catch (err) {
 						console.error('[adapter-ws] metrics module load error detail:', err);
 					}
 				}
 
-				if (!resolvedHandler) return;
+				if (!resolvedHandler) return fireInitOnceV(owner);
 				try {
 					const mod = await loadDevModule(resolvedHandler.path);
 					handlerFailed = false;
 					userHandlers = readHandlers(mod);
+					loadedModule = mod;
 					handlerEverLoaded = true;
+					await fireInitOnceV(owner);
 				} catch (err) {
 					handlerFailed = true;
 					emitOperationalDiagnostic(viteHandlerFailureDiagnostic({
@@ -3036,13 +3038,6 @@ export default function uws(options = {}) {
 					// source location a developer needs to follow the action.
 					console.error('[adapter-ws] handler load error detail:', err);
 				}
-			})();
-
-			// Fire the user's `init` hook once the handler module has loaded.
-			// Awaited so a throwing init surfaces during dev startup rather
-			// than on first connect. Skipped if the handler failed to load.
-			handlerReady = handlerReady.then(async () => {
-				if (!handlerFailed) await fireInitOnceV();
 			});
 
 			// handleHotUpdate sees edits only. Re-run discovery when a candidate
@@ -3083,11 +3078,11 @@ export default function uws(options = {}) {
 				server.watcher?.off('add', changed);
 				server.watcher?.off('unlink', changed);
 				server.watcher?.off('change', edited);
-				releaseAdvertisedReplayAuthority(platform);
+				releaseAdvertisedReplayAuthority(server);
 				requestServer.off?.('request', countRequest);
 				metricsClosed = true;
-				if (devMetricMirror) detachPluginMetricMirror(devMetricsRegistry, devMetricMirror);
-				void handlerReady.catch(() => {}).then(fireShutdownOnceV);
+				detachMetrics(platformEpoch);
+				void handlerReady.catch(() => {}).then(retireHandlers);
 			});
 
 			// Mirror production: an attempted upgrade that arrives as a plain
@@ -3789,6 +3784,8 @@ export default function uws(options = {}) {
 			});
 
 			wss.on('connection', (ws) => {
+				// Late frames and close hooks still belong to the accepting instance.
+				const { handlers: userHandlers, platform } = platformEpoch;
 				connections.add(ws);
 				subscriptions.set(ws, new Set());
 				// `ws` emits a connection-level error before closing with 1009 when
@@ -3865,6 +3862,7 @@ export default function uws(options = {}) {
 					return;
 				}
 				wsWrappers.set(ws, wrapped);
+				subscriptionOwners.set(wrapped, userHandlers);
 
 				const welcome = '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH_V + '}';
 				sendControlV(ws, welcome);
@@ -4591,7 +4589,6 @@ export default function uws(options = {}) {
 					dispatchMessage(raw, isBinary).catch(error => containMessageWorkFailure(wrapped, error));
 				});
 
-				const connectionHandlers = userHandlers;
 				ws.on('close', (code, reason) => {
 					if (!locallyClosing.has(ws)) ({ code, reason } = normalizePeerClose(code, reason));
 					deliveryAuthorization.closed(wrapped);
@@ -4637,7 +4634,7 @@ export default function uws(options = {}) {
 							bytesOut: stats.bytesOut
 						}
 						: { code, message: reasonAB, leave, ...recovery, platform: closePlatform, subscriptions: subs };
-					runCloseHook(connectionHandlers, wrapped, ctx);
+					runCloseHook(userHandlers, wrapped, ctx);
 					accountClosedLogicalSubscriptions(subs);
 					if (ud[WS_LEASE]) ud[WS_LEASE] = undefined;
 					connections.delete(ws);
@@ -4659,18 +4656,40 @@ export default function uws(options = {}) {
 	async function retireHandlers() {
 		// Close existing connections so they reconnect with the new handler.
 		// 1012 = "Service Restart" - clients with auto-reconnect will reconnect.
-		for (const ws of connections) {
-			const wrapped = wsWrappers.get(ws);
-			if (wrapped) wrapped.end(1012, 'Handler reloaded');
-			else endDevSocket(ws, 1012, 'Handler reloaded');
+		// Old sockets must leave the registry before the next init installs
+		// authorization or checks whether any clients have already connected.
+		if (connections.size) {
+			const closed = Promise.all([...connections].map(ws => new Promise(resolve => {
+				ws.once('close', resolve);
+				const wrapped = wsWrappers.get(ws);
+				if (wrapped) wrapped.end(1012, 'Handler reloaded');
+				else endDevSocket(ws, 1012, 'Handler reloaded');
+			})));
+			const deadline = setTimeout(() => {
+				for (const ws of connections) ws.terminate();
+			}, 5000);
+			deadline.unref?.();
+			try { await closed; }
+			finally { clearTimeout(deadline); }
 		}
 		await fireShutdownOnceV();
+		detachMetrics(platformEpoch);
+		platformEpoch.handlers = missingHandler;
+		platformEpoch = createPlatformEpoch(platformBuiltins, metricsClosed ? null : platformEpoch);
+		platformEpoch.handlers = missingHandler;
+		if (globalThis.__uws_dev_platform === platform) globalThis.__uws_dev_platform = platformEpoch.platform;
+		platform = platformEpoch.platform;
+		if (configuredMetrics && !metricsClosed) bindDevMetrics(platformEpoch, configuredMetrics);
+		SUBSCRIBE_AUTHZ_V = options.authorizeWireSubscribe === true || options.authorizeWireSubscribe === 'strict';
+		SUBSCRIBE_AUTHZ_STRICT_V = options.authorizeWireSubscribe === 'strict';
+		loadedModule = null;
 		deliveryAuthorization.reset();
 		userHandlers = {};
 		reportAttributionFailureV.reset();
 	}
 
 	function reloadHandler(server, handlerPath, configured) {
+		if (metricsClosed) return;
 		const rediscovered = configured !== undefined;
 		const missing = !handlerPath && !!configured;
 		handlerReady = handlerReady.catch(() => { handlerFailed = true; }).then(async () => {
@@ -4683,6 +4702,7 @@ export default function uws(options = {}) {
 					}
 					handlerFailed = false;
 					handlerEverLoaded = false;
+					platformEpoch.handlers = userHandlers;
 					return;
 				}
 				if (rediscovered) {
@@ -4691,11 +4711,14 @@ export default function uws(options = {}) {
 					const graph = server.environments?.ssr?.moduleGraph ?? server.moduleGraph;
 					graph.onFileChange(handlerPath.replaceAll(path.sep, '/'));
 				}
-				const mod = await loadDevModule(handlerPath);
+				const owner = devLifecycle.createOwner();
+				const mod = await devLifecycle.run(owner, () => loadDevModule(handlerPath));
 				const recovered = handlerFailed;
 				handlerFailed = false;
 				let connectionsRestarted = false;
-				if (rediscovered || mod.init !== userHandlers.init ||
+				// A new module can register cleanup even when it re-exports
+				// every hook from the same dependency.
+				if (rediscovered || mod !== loadedModule || mod.init !== userHandlers.init ||
 					mod.shutdown !== userHandlers.shutdown ||
 					mod.upgrade !== userHandlers.upgrade ||
 					mod.open !== userHandlers.open ||
@@ -4717,8 +4740,9 @@ export default function uws(options = {}) {
 					connectionsRestarted = connections.size > 0;
 					await retireHandlers();
 					userHandlers = next;
+					loadedModule = mod;
 					handlerEverLoaded = true;
-					await fireInitOnceV();
+					await fireInitOnceV(owner);
 					console.log('[adapter-ws] WebSocket handler reloaded, existing connections closed');
 				}
 				handlerEverLoaded = true;
@@ -4730,7 +4754,7 @@ export default function uws(options = {}) {
 					// ever fires it. fireInitOnceV is a no-op after a normal
 					// startup; a throwing init falls into the catch below and
 					// reports as a reload failure - loud, not silent.
-					await fireInitOnceV();
+					await fireInitOnceV(owner);
 					emitOperationalDiagnostic(viteHandlerRecoveredDiagnostic({
 						...viteDiagnosticEndpoint(server),
 						connectionsRestarted
