@@ -19,7 +19,7 @@ it('removes a closed socket from the live set before releasing its resources', a
 	onTestFinished(() => runtime.close());
 	const load = file => import(pathToFileURL(join(payload.dir, file)).href);
 	const { capCounts, wsConnections } = await load('handler/state.js');
-	const { WS_CONNECTION_PERMIT, WS_WIRE_STATE, observeSubscriptionRemovals } = await load('utils/ws-symbols.js');
+	const { WS_CONNECTION_PERMIT, observeSubscriptionRemovals } = await load('utils/ws-symbols.js');
 	const client = new WebSocket('ws://127.0.0.1:' + runtime.port + '/ws');
 	onTestFinished(() => client.terminate());
 	await once(client, 'open');
@@ -27,12 +27,24 @@ it('removes a closed socket from the live set before releasing its resources', a
 	const [peer] = wsConnections;
 	const data = peer.getUserData();
 	expect(data[WS_CONNECTION_PERMIT]).toBe(true);
-	client.send(JSON.stringify({ type: 'hello', caps: ['batch'] }));
-	await expect.poll(() => capCounts.count('batch')).toBe(1);
+	const capability = 'position:1';
+	client.send(JSON.stringify({ type: 'hello', caps: [capability] }));
+	await expect.poll(() => capCounts.count(capability)).toBe(1);
 
 	// Observe the actual releases on this one connection. Checking
 	// the final size alone cannot distinguish a removal that came too late.
 	const releases = [];
+	const attached = [];
+	runtime.handler.platform.publishWire('room', 'position', 1, {
+		capability, schemaVersion: 1, encode: () => Uint8Array.of(1),
+		state: {
+			onAttach(ws) { attached.push(ws); return {}; },
+			onDetach() { releases.push(['wire', wsConnections.has(peer)]); }
+		}
+	});
+	expect(attached).toHaveLength(1);
+	expect(attached[0]).toBe(peer);
+	expect(releases).toEqual([]);
 	const adjust = capCounts.adjust;
 	capCounts.adjust = (prev, next) => {
 		if (next == null) releases.push(['caps', wsConnections.has(peer)]);
@@ -41,24 +53,22 @@ it('removes a closed socket from the live set before releasing its resources', a
 	observeSubscriptionRemovals(peer, topic => {
 		if (topic === null) releases.push(['subscriptions', wsConnections.has(peer)]);
 	});
-	for (const key of [WS_WIRE_STATE, WS_CONNECTION_PERMIT]) {
-		let value = data[key];
-		Object.defineProperty(data, key, {
-			configurable: true,
-			get() { return value; },
-			set(next) {
-				if (next == null) releases.push([key, wsConnections.has(peer)]);
-				value = next;
-			}
-		});
-	}
+	let permit = data[WS_CONNECTION_PERMIT];
+	Object.defineProperty(data, WS_CONNECTION_PERMIT, {
+		configurable: true,
+		get() { return permit; },
+		set(next) {
+			if (!next) releases.push(['permit', wsConnections.has(peer)]);
+			permit = next;
+		}
+	});
 	client.close();
 	await once(client, 'close');
 	await expect.poll(() => releases.length).toBe(4);
-	expect(capCounts.count('batch')).toBe(0);
+	expect(capCounts.count(capability)).toBe(0);
 	expect(releases).toContainEqual(['caps', false]);
 	expect(releases).toContainEqual(['subscriptions', false]);
-	expect(releases).toContainEqual([WS_WIRE_STATE, false]);
-	expect(releases).toContainEqual([WS_CONNECTION_PERMIT, false]);
+	expect(releases).toContainEqual(['wire', false]);
+	expect(releases).toContainEqual(['permit', false]);
 	expect(wsConnections.size).toBe(0);
 });

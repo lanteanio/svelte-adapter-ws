@@ -297,11 +297,11 @@ describe('adapter build output', () => {
 		// every entry once, sorted the same way on every filesystem.
 		const index = readFileSync(path.join(out, 'index.js'), 'utf8');
 		const { body } = parse(index, { ecmaVersion: 'latest', sourceType: 'module' });
-		const specifiers = body.slice(0, EXTRA_ENTRIES.length).map(node => {
-			expect(node.type).toBe('ImportDeclaration');
-			return node.source.value;
-		});
-		expect(specifiers).toHaveLength(EXTRA_ENTRIES.length);
+		const entries = body.filter(node => node.type === 'ImportDeclaration' && node.specifiers.length === 0
+			&& node.source.value.startsWith('./server/'));
+		expect(entries).toHaveLength(EXTRA_ENTRIES.length);
+		expect(body.slice(0, entries.length)).toEqual(entries);
+		const specifiers = entries.map(node => node.source.value);
 		for (const specifier of specifiers) {
 			expect(existsSync(path.join(out, specifier)), specifier).toBe(true);
 		}
