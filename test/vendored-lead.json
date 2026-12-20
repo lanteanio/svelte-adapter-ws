@@ -1,15 +1,7 @@
 {
 	"repo": "svelte-adapter-uws",
 	"rev": "ed86c50",
-	"exportsRevision": "c932568e",
-	"declarationRevisions": {
-		"src/index.d.ts": "97f73db2",
-		"src/observability.d.ts": "97f73db2",
-		"src/testing.d.ts": "6df72db3",
-		"src/plugins/cursor/server.d.ts": "d8365630",
-		"src/plugins/presence/server.d.ts": "d8365630",
-		"src/client.d.ts": "b244f9a6"
-	},
+	"exportsRevision": "d8365630",
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides.",
 	"fileRevisions": {
 		"test/cluster-relay-attach-gate.test.js": "45ba04fd",
