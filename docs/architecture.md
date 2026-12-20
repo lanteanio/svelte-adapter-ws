@@ -144,13 +144,21 @@ backpressure ceiling and throws on closed sockets exactly where the
 sibling packages' liveness sweeps expect it; the JS topic registry with a
 per-topic reverse index so a publish walks subscribers, not connections;
 and the full `platform` surface - publish (seq-stamped per topic),
-publishBatched with the shared batch frame when every interested
-subscriber can decode it, send, sendTo, sendCoalesced with the drain pump,
+publishBatched with a shared frame when every topic has the same open
+subscribers and each can decode it, send, sendTo, sendCoalesced with the drain pump,
 request/requestTopic over reply frames,
 subscribe/checkSubscribe/unsubscribe with the shared authorization-policy
 predicates and pending-subscribe revocation machinery, the game lane
 (grantPublish/publishGame), adviseReconnect, hlc, and the extensions-facing
-symbol slots under the ecosystem's shared `Symbol.for` keys. Control frames:
+symbol slots under the ecosystem's shared `Symbol.for` keys.
+
+The origin and receiving workers check batch membership through the topic
+index. A change during serialization triggers another check before delivery.
+With no delivery policy, identical frames can share bytes. Compression without
+context takeover shares a result per negotiated window. Queued frames still
+use each socket's own send queue and backpressure limit.
+
+Control frames:
 welcome, hello/caps with the lease grant, subscribe and subscribe-batch
 with resume-on-subscribe gap-fill barriers (closing mid-await settles pending
 subscribe tokens without granting and discards active capture buffers across

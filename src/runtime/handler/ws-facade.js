@@ -14,7 +14,7 @@ import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayl
 import { subscribeSocket, unsubscribeSocket, markSocketClosing, socketHolds, socketTopicList, subscribersOf } from './topic-registry.js';
 import { applicationCloseReason } from '../utils/close-frame.js';
 import { observeWsDrain } from './ws-drain-observer.js';
-import { deflateInline, INLINE_DEFLATE_INPUT } from './ws-deflate.js';
+import { deflateInline, INLINE_DEFLATE_INPUT, sharedDeflateInput } from './ws-deflate.js';
 import { isUint8Array } from 'node:util/types';
 import { shouldCompressFrame } from '../utils/ws-compress.js';
 import { microtask } from '../runtime.js';
@@ -264,7 +264,7 @@ class WsFacade {
 		// Plain messages can bypass an idle deflater. A queued send or an
 		// unfinished fragment must stay with ws to preserve frame ordering.
 		const plain = senderReady && (opts.compressionEnabled
-			? !compress && (rawWs.extensions === 'permessage-deflate' || rawWs.extensions === '')
+			? rawWs.extensions === '' || (!compress && rawWs.extensions === 'permessage-deflate')
 			: rawWs.extensions === '');
 		// Write the first text frame immediately. A second starts a burst.
 		if (plain && !isBinary && this._held === 0 && this._lastTextTurn !== textTurn) {
@@ -288,7 +288,7 @@ class WsFacade {
 				return 0;
 			}
 		}
-		const ext = !plain && opts.compressionEnabled && publication !== null && compress === true && senderReady
+		const ext = !plain && opts.compressionEnabled && publication !== null && compress === true
 			? /** @type {any} */ (rawWs)._extensions?.['permessage-deflate']
 			: null;
 		const sharedDeflate = ext != null && ext._isServer === true &&
@@ -296,7 +296,7 @@ class WsFacade {
 			!ext._deflate && !ext._options?.zlibDeflateOptions;
 		const batch = this._limit !== 0 && (
 			(plain && (publication !== null || !isBinary || (isUint8Array(message) && message.byteLength < this._limit))) ||
-			sharedDeflate
+			(sharedDeflate && senderReady)
 		);
 		if (this._held && (!batch || socket.writableCorked !== 1 || rawWs.bufferedAmount !== this._held)) this._flush();
 		const bufferedBefore = this._held ? 0 : rawWs.bufferedAmount;
@@ -324,18 +324,21 @@ class WsFacade {
 				if (publication !== null) publication.frame = frame;
 			}
 			if (this._submit(sender, frame, batch && bufferedBefore === 0)) return 1;
-		} else if (sharedDeflate) {
-			const frame = sharedDeflateFrame(publication, message, isBinary, ext);
-			if (frame !== null) {
+		} else {
+			const frame = sharedDeflate && sender?._firstFragment
+				? sharedDeflateFrame(publication, message, isBinary, ext)
+				: null;
+			if (frame !== null && senderReady) {
 				if (this._submit(sender, frame, batch && bufferedBefore === 0)) return 1;
 			} else {
 				if (this._held) this._flush();
-				const payload = typeof message === 'string' ? message : socketPayload(message);
-				rawWs.send(payload, isBinary ? SEND_BINARY_COMPRESS : SEND_TEXT_COMPRESS, this._checkDrain);
+				const payload = sharedDeflate && sender?._firstFragment && typeof ext._compress === 'function' &&
+					!isBinary && typeof message === 'string' &&
+					(frame === null || (frame[0] & 0x40) !== 0)
+					? sharedDeflateInput(publication, message, ext.params.server_max_window_bits ?? 15, frame)
+					: typeof message === 'string' ? message : socketPayload(message);
+				rawWs.send(payload, sendOptions(isBinary, opts.compressionEnabled, compress), this._checkDrain);
 			}
-		} else {
-			const payload = typeof message === 'string' ? message : socketPayload(message);
-			rawWs.send(payload, sendOptions(isBinary, opts.compressionEnabled, compress), this._checkDrain);
 		}
 		if (rawWs.bufferedAmount > 0) {
 			this._drain.noteWritePressure();

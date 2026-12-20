@@ -567,10 +567,7 @@ function publishValidated(topic, event, data, options, seqOption, epochOption, r
 	}
 	const subVersion = topicRegistryVersion;
 	let subscribers = subscribersOf(topic);
-	let recipients = 0;
-	if (subscribers !== null) {
-		for (const rawWs of subscribers) if (rawWs.readyState === OPEN) recipients++;
-	}
+	const recipients = numSubscribers(topic);
 	let egressTenant = null;
 	if (egressGate.armed) {
 		egressTenant = resolvePublishTenant(topic);
@@ -1288,27 +1285,34 @@ function requestSocket(facade, event, data, options, topic) {
  * @returns {boolean}
  */
 function batchFastPathEligible(firstTopic, batchTopics) {
-	for (const [rawWs, topics] of allSockets()) {
-		if (rawWs.readyState !== OPEN || topics.size === 0) continue;
-		let touchesAny = false;
-		if (batchTopics === null) {
-			touchesAny = topics.has(firstTopic);
-		} else {
-			let touchesAll = true;
-			for (const t of batchTopics) {
-				if (topics.has(t)) touchesAny = true;
-				else touchesAll = false;
-			}
-			if (touchesAny && !touchesAll) return false;
+	const first = subscribersOf(firstTopic);
+	let count = 0;
+	if (first) {
+		for (const rawWs of first) {
+			if (rawWs.readyState !== OPEN) continue;
+			count++;
+			const facade = wsWrappers.get(rawWs);
+			if (!facade) continue;
+			const caps = /** @type {any} */ (facade).getUserData()[WS_CAPS];
+			if (!caps?.has('batch')) return false;
 		}
-		if (!touchesAny) continue;
-		// A socket is registered and wrapped in one synchronous block, so one
-		// without a facade is not a live connection; the walk that delivers
-		// skips it, and so does this.
-		const facade = wsWrappers.get(rawWs);
-		if (!facade) continue;
-		const caps = /** @type {any} */ (facade).getUserData()[WS_CAPS];
-		if (!caps || !caps.has('batch')) return false;
+	}
+	// Every other topic must have the same open members, including when
+	// the first is empty. A count alone cannot detect disjoint rooms.
+	if (batchTopics) {
+		for (const topic of batchTopics) {
+			if (topic === firstTopic) continue;
+			let remaining = count;
+			const others = subscribersOf(topic);
+			if (others) {
+				for (const rawWs of others) {
+					if (rawWs.readyState !== OPEN) continue;
+					if (!first?.has(rawWs)) return false;
+					remaining--;
+				}
+			}
+			if (remaining !== 0) return false;
+		}
 	}
 	return true;
 }
@@ -1326,21 +1330,33 @@ function batchFastPathEligible(firstTopic, batchTopics) {
  * @returns {boolean} whether the walk reached a live subscriber
  */
 function deliverBatchedEnvelopes(events, firstTopic, batchTopics, compress, version = topicRegistryVersion) {
-	const envelopeFor = batchEnvelopeFor(events, batchTopics === null, () => deliveryAuthorization.cache());
+	// Walk a copy. A send can take a later recipient off just one topic, or
+	// off and on again, and neither may lose or repeat an event. A serializer
+	// can also have moved sockets between the rooms before this walk.
+	const recipients = new Set(subscribersOf(firstTopic));
+	if (batchTopics !== null && version !== topicRegistryVersion) {
+		for (const topic of batchTopics) for (const rawWs of subscribersOf(topic) ?? []) recipients.add(rawWs);
+	}
+	const envelopeFor = batchEnvelopeFor(events, batchTopics === null,
+		() => ({ frame: null, authorization: deliveryAuthorization.cache() }));
+	const topicsBySocket = allSockets();
 	let reached = false;
-	for (const [rawWs, topics] of allSockets()) {
+	for (const rawWs of recipients) {
 		if (rawWs.readyState !== OPEN) continue;
-		const changed = version !== topicRegistryVersion;
-		if (!changed && !topics.has(firstTopic)) continue;
 		const facade = wsWrappers.get(rawWs);
 		if (!facade) continue;
 		try {
 			const caps = facade.getUserData()[WS_CAPS];
-			const delivery = envelopeFor(caps, changed || !caps?.has('batch') ? topics : null);
+			const topics = topicsBySocket.get(rawWs);
+			if (!topics) continue;
+			const partial = version !== topicRegistryVersion || !caps?.has('batch');
+			const delivery = envelopeFor(caps, partial ? topics : null);
 			if (!delivery) continue;
 			const { frames, caches } = delivery;
 			for (let i = 0; i < frames.length; i++) {
-				deliveryAuthorization.send(facade, frames[i], false, compress, null, caches[i]);
+				deliveryAuthorizationArmed
+					? deliveryAuthorization.send(facade, frames[i], false, compress, null, caches[i].authorization)
+					: publishShared(facade, frames[i], false, compress, caches[i]);
 			}
 			reached = true;
 		} catch {

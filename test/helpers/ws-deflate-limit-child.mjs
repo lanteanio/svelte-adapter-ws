@@ -83,6 +83,17 @@ try {
 	await Promise.all(received);
 	assert.ok(peakDeflaters > 1, 'the asynchronous deflater path ran concurrently');
 	assert.ok(peakDeflaters <= 10, `async deflater peak ${peakDeflaters} exceeds ten pooled streams`);
+
+	// A publish shares its compressed bytes between sockets. Each of these
+	// goes to one reader, so forty compressions want to start at once.
+	const { platform } = server.handler;
+	const { wsConnections } = await import(pathToFileURL(join(payload.dir, 'handler/state.js')).href);
+	index = 0;
+	for (const socket of wsConnections) socket.subscribe('room-' + index++);
+	const published = clients.map(client => once(client, 'message'));
+	for (let i = 0; i < clients.length; i++) platform.publish('room-' + i, 'e', large + i, { compress: true });
+	await Promise.all(published);
+	assert.ok(peakDeflaters <= 10, `published deflater peak ${peakDeflaters} exceeds ten pooled streams`);
 	console.log(`DEFLATE_LIMIT_OK inflatePeak=${inflaterPeak} deflatePeak=${peakDeflaters} messages=${clients.length}`);
 } finally {
 	for (const client of clients) client.terminate();

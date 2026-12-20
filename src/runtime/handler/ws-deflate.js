@@ -149,6 +149,34 @@ export function deflateInline(bits, input) {
 	return output;
 }
 
+// An immutable input buffer is private to one publication. A queued sender
+// may reach it after another socket has already finished compressing it.
+// Let ws own each socket's queue, ordering and backpressure throughout.
+const sharedInputs = new WeakMap();
+
+/**
+ * @param {any} publication
+ * @param {string} message
+ * @param {number} bits
+ * @param {Buffer | null} frame - the completed inline frame, if available
+ */
+export function sharedDeflateInput(publication, message, bits, frame) {
+	let input = publication.input;
+	if (!input) {
+		publication.input = input = publication.buf ?? Buffer.from(message);
+		sharedInputs.set(input, new Map());
+	}
+	if (frame) {
+		const windows = sharedInputs.get(input);
+		if (!windows.has(bits)) {
+			// The sender needs the compressed body without the unmasked header.
+			const offset = frame[1] < 126 ? 2 : frame[1] === 126 ? 4 : 10;
+			windows.set(bits, Promise.resolve(frame.subarray(offset)));
+		}
+	}
+	return input;
+}
+
 /**
  * @param {any} extension
  * @param {import('ws').WebSocket} socket
@@ -161,6 +189,27 @@ function shareDeflaters(extension, socket) {
 	// outside the request and deliver each result in the caller's context.
 	extension.compress = (data, fin, done) => {
 		if (fin && !extension._deflate) {
+			const windows = Buffer.isBuffer(data) && sharedInputs.get(data);
+			if (windows) {
+				let result = windows.get(bits);
+				if (!result) {
+					result = new Promise((resolve, reject) => {
+						runLimited((release) => {
+							compress.call(extension, data, true, (error, bytes) => {
+								release();
+								if (error) reject(error);
+								else resolve(bytes);
+							});
+						});
+					});
+					windows.set(bits, result);
+				}
+				result.then(bytes => done(null, bytes), error => {
+					socket.terminate();
+					done(error);
+				});
+				return;
+			}
 			const buf = Buffer.isBuffer(data)
 				? data
 				: typeof data === 'string'
