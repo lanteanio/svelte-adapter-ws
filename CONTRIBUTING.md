@@ -43,6 +43,10 @@ and declaration checks used in CI. To check the lead checkout first, run
 When a pinned commit is missing from the lead checkout, the failing test
 names the file and its commit. Run `git fetch origin dev` in that checkout.
 
+When changing server diagnostics, run
+`npm test -- test/log-prefix-ownership.test.js` to check that log prefixes
+identify this adapter.
+
 Use `npm run test:peers -- kit3` for a clean consumer build and WebSocket
 round trip. Run `npm run probe` after changing Node or ws to measure transport
 behavior. See [architecture](./docs/architecture.md) for the probe results
