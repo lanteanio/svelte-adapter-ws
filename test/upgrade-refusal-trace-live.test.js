@@ -6,8 +6,9 @@
 // opened as a root.
 
 import net from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
+import { connectRealClient } from './helpers/real-runtime.js';
 
 const WS_OPTS = {
 	maxPayloadLength: 64 * 1024,
@@ -212,3 +213,40 @@ it.each([
 		built?.payload.cleanup();
 	}
 });
+
+it('leaves upgrade, open and message contexts empty without a provider and supports explicit extraction', async () => {
+	const payload = buildRuntime({
+		native: true,
+		replace: { WS_ENABLED: 'true', WS_OPTIONS: JSON.stringify(WS_OPTS) },
+		wsHandlerSource: `
+			export function upgrade({ headers, traceContext }) {
+				return { upgrade: traceContext, traceparent: headers.traceparent };
+			}
+			export function open(ws, { platform }) {
+				ws.getUserData().opened = platform.traceContext;
+			}
+			export function message(ws, { platform }) {
+				const { upgrade, opened, traceparent } = ws.getUserData();
+				const explicit = platform.trace.extract({ traceparent });
+				ws.send(JSON.stringify({
+					type: 'contexts', upgrade, opened, message: platform.traceContext,
+					explicit: platform.trace.withContext(explicit, () => platform.traceContext),
+					restored: platform.traceContext
+				}));
+			}
+		`
+	});
+	onTestFinished(() => payload.cleanup());
+	const server = await bootRuntime(payload);
+	onTestFinished(() => server.close());
+	const client = await connectRealClient(server.origin.replace('http:', 'ws:') + '/ws', {
+		headers: { traceparent: TRACEPARENT }
+	});
+	onTestFinished(() => client.close());
+	client.send({ type: 'probe' });
+	const answer = await client.waitFor(frame => frame?.type === 'contexts', 3000);
+	expect(answer?.parsed).toEqual({
+		type: 'contexts', upgrade: null, opened: null, message: null,
+		explicit: { traceparent: TRACEPARENT }, restored: null
+	});
+}, 30000);

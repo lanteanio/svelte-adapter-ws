@@ -359,6 +359,12 @@ Set `tracing` to a server module whose default export or named `tracing` or
 spans for HTTP requests, WebSocket upgrades and messages. Read the active
 context with `platform.trace.current()` or `platform.traceContext`.
 
+Without a provider the server leaves incoming headers alone. The WebSocket
+`upgrade` hook receives `traceContext: null`, and `platform.traceContext` in
+`open` and `message` starts out null. To use a header explicitly, apply your
+own trust checks before calling `platform.trace.extract(headers)`. Activate
+the result for one operation with `platform.trace.withContext(context, fn)`.
+
 The top-level `trustTraceparent` option controls automatic use of W3C
 `traceparent` and `tracestate` headers on HTTP requests and WebSocket upgrades.
 

@@ -75,6 +75,20 @@ options to the factory, for example `adapter({ websocket: options })`.
 If you called a helper outside the build, move that logic into your own
 code. The adapter has no public replacement for direct serialization.
 
+### Check WebSocket trace context
+
+The server used to copy an incoming `traceparent` into WebSocket hooks even
+when tracing was disabled. Without a provider, `upgrade` now receives
+`traceContext: null` and the initial `platform.traceContext` in `open` and
+`message` is null. To keep automatic extraction, configure
+[tracing](./docs/configuration.md#tracing) and choose a `trustTraceparent`
+policy. For manual propagation, validate the sender before using
+`platform.trace.extract(headers)` and `platform.trace.withContext(context, fn)`.
+
+If you supply a provider, start a new root when `parent` is null. For each
+WebSocket message, use `options.links` to associate that root with the
+upgrade span when available.
+
 ### Configure one TLS certificate and key
 
 Before restarting the server, replace comma-separated `SSL_CERT` and
