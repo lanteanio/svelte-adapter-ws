@@ -97,6 +97,8 @@ can all use its initial epoch without consuming individual override slots.
 A wrapper that exposes only `publish` should forward the original topic,
 event, data, sequence and epoch to the built-in platform in the same call.
 It can copy the options to add settings such as `compress: false`.
+When several servers are running, pass the target platform directly.
+A publish-only wrapper can miss the subscription epoch of an older server.
 Keep each cursor with its publisher. A standalone publisher has its own
 history, and clearing that history leaves the live worker's epoch alone.
 Replacing a numbered history invalidates its old cursors even across
