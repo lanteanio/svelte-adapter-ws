@@ -502,6 +502,14 @@ Both `acquire()` and `admitUpdate()` can report `ROOT_TYPES_LIMIT_EXCEEDED`.
 See [migration guidance](../MIGRATION.md#check-crdt-limits-before-loading-stored-documents)
 for the root and client update limits.
 
+An authority remembers an update only after proving it redundant. Only
+identical bytes from the same source (client or cluster) for the same
+loaded document can reuse that result. Each document keeps one repeat of
+up to 256 bytes. Larger repeats share eight slots across the authority,
+with a limit of 256 KiB each and 1 MiB in total. The least recently used
+entries leave first. Unloading a document releases its entries. Raising the
+update limit does not raise these memory bounds.
+
 Check `features.documentBudget` on the replica module when detecting support.
 `authority.documentBytes(topic)` reports retained and pending bytes for a loaded
 topic and returns `null` for an unloaded topic. An edit that arrives before

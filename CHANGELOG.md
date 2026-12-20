@@ -113,6 +113,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   version 1 and encode exactly `[event, data]` or `[event, data, id]`.
   [Remove extra fields and trailing bytes](./MIGRATION.md#binary-game-messages)
   before upgrading.
+- [CRDT authorities](docs/plugins.md) reuse exact duplicate updates up to
+  256 KiB. Client and cluster checks stay separate, including for small
+  updates that were previously shared between sources.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files
   over 4 MiB and overflow assets stream from the indexed build directory.
 - SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
