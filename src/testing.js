@@ -38,7 +38,6 @@ import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenera
 import { buildBinaryGenerationFrame, isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame, WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, MAX_ANNOUNCED_WIRE_IDS, WIRE_ID_BATCH_CHUNK_SIZE, wireIdBatchFrame, BATCH_HOIST_CAP, HELLO_OK_CAP, helloOkFrame, allocWireId, retireWireId, wireIdAnnounce, createCapCounts, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { KNOWN_CAPABILITIES, filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
-import { clonePlatform } from './runtime/utils/platform-clone.js';
 import { RELAY_CODEC_FAILED, encodeRelayWirePayload, createRelayWireEncoding } from './runtime/handler/relay-wire-encoding.js';
 import { batchEnvelopeFor, prepareReceivedBatch, snapshotBatchedEvents } from './runtime/handler/batch-envelope.js';
 import { admitSharedTopic } from './runtime/handler/shared-topic-admission.js';
@@ -4756,7 +4755,9 @@ export async function createTestServer(input = {}) {
 			const carriedRequestId = pendingUpgrade?.requestId;
 			pendingUpgrade = null;
 			assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
-			const wsPlatform = clonePlatform(platform, typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid());
+			const wsPlatform = Object.create(platform);
+			wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
+			Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: null });
 			userData[WS_PLATFORM] = wsPlatform;
 			// Attribution parity with the production handler: resolved once, before
 			// the app open hook, fail-closed. A test server that admitted what

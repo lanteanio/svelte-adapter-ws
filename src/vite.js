@@ -11,7 +11,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
 import { describeValue } from './runtime/utils/option-values.js';
 import { validateHeaderValue } from 'node:http';
-import { clonePlatform } from './runtime/utils/platform-clone.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
 import { NO_SAMPLER_PUBLISH_RATE } from './runtime/utils/pressure.js';
 import { parseCookies, createCookies } from './runtime/cookies.js';
@@ -3300,7 +3299,8 @@ export default function uws(options = {}) {
 				const cookies = createCookies(headers['cookie'], request.url);
 				const clientIp = req.socket?.remoteAddress || '';
 				const authRequestId = resolveRequestId(headers['x-request-id']) || randomUUID();
-				const authPlatform = clonePlatform(platform, authRequestId);
+				const authPlatform = Object.create(platform);
+				authPlatform.requestId = authRequestId;
 				const event = {
 					request,
 					headers,
@@ -3813,7 +3813,9 @@ export default function uws(options = {}) {
 				declareConnectionSlots(userData);
 				userData[WS_SUBSCRIPTIONS] = createUnaccountedSubscriptionRegistry();
 				assert(typeof carriedRequestId === 'string', 'ws.request-id-carry', null);
-				const wsPlatform = clonePlatform(platform, typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid());
+				const wsPlatform = Object.create(platform);
+				wsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();
+				Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: null });
 				wsPlatform[WS_RELEASE_MEMBERSHIP] = (_wrapped, ud, topic) => {
 					if (ws.readyState !== 1) return null;
 					subscriptions.get(ws)?.delete(topic);

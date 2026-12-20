@@ -105,7 +105,6 @@ import { configureEgress } from './egress-budget.js';
 import { WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantSize } from '../wire.js';
 import { WIRE_REVISION, incompatibleHello } from '../utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from '../utils/hello-caps.js';
-import { clonePlatform } from '../utils/platform-clone.js';
 import { getWireCodec } from './codec-registry.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
 import { accountClosedLogicalSubscriptions, addWireSubscription, isSettledSubscriptionRegistry, removeLogicalSubscription, setSubscriptionAccountingHook } from '../utils/ws-symbols.js';
@@ -1797,7 +1796,9 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	fatal(!userData[WS_PLATFORM], 'ws.platform-double-init', null);
 	// Outside an explicit trace boundary the platform falls back to the
 	// connection context. Each message starts a new root linked to it.
-	const wsPlatform = clonePlatform(platform, requestId, connectionTraceContext);
+	const wsPlatform = Object.create(platform);
+	wsPlatform.requestId = requestId;
+	Object.defineProperty(wsPlatform, 'connectionTraceContext', { value: connectionTraceContext });
 	userData[WS_PLATFORM] = wsPlatform;
 
 	// The close this server started, if it did. uWS hands the close handler
@@ -3010,7 +3011,8 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 	}
 
 	const authRequestId = resolveRequestId(headers['x-request-id']) || randomUuid();
-	const authPlatform = clonePlatform(platform, authRequestId);
+	const authPlatform = Object.create(platform);
+	authPlatform.requestId = authRequestId;
 	const event = {
 		request,
 		headers,

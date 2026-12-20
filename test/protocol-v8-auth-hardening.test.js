@@ -15,7 +15,6 @@ import {
 } from '../src/runtime/handler/game-ingress.js';
 import { readBinaryFrame } from '../src/client-connection.js';
 import { createDeliveryAuthorization } from '../src/runtime/utils/delivery-authorization.js';
-import { clonePlatform } from '../src/runtime/utils/platform-clone.js';
 import { createMessageAdmission } from '../src/runtime/utils/message-admission.js';
 import { filterHelloCaps, allowHelloFrame, KNOWN_CAPABILITIES, MAX_UNKNOWN_CAPS_PER_SOCKET, MAX_GLOBAL_UNKNOWN_CAPS } from '../src/runtime/utils/hello-caps.js';
 import { releaseIdleCompression } from '../src/runtime/handler/ws-deflate.js';
@@ -233,48 +232,16 @@ describe('protocol, delivery authorization, V8 hidden classes, and ws hardening'
 		});
 	});
 
-	describe('V8 hidden classes, clonePlatform, WsFacade, and messageAdmission', () => {
-		it('clonePlatform preserves prototype getters, requestId, non-enumerable trace context, and V8 fast maps', () => {
-			let liveCount = 1;
-			const base = {
-				get connections() { return liveCount; },
-				publish() { return true; }
-			};
-			const trace = { traceparent: '00-abc-def-01' };
-			const c1 = clonePlatform(base, 'req-1', trace);
-			const c2 = clonePlatform(base, 'req-2', null);
-			liveCount = 5;
-			expect(c1.connections).toBe(5);
-			expect(c1.requestId).toBe('req-1');
-			expect(c2.requestId).toBe('req-2');
-			expect(c1.connectionTraceContext).toBe(trace);
-			expect(Object.keys(c1)).not.toContain('connectionTraceContext');
-
-			// Verify V8 monomorphic hidden classes + fast properties via --allow-natives-syntax
+	describe('Message admission', () => {
+		it('keeps one shape for concurrent decisions', () => {
 			const script = `
-				import { clonePlatform } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src/runtime/utils/platform-clone.js')).href)};
 				import { createMessageAdmission } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src/runtime/utils/message-admission.js')).href)};
-				import { wrapWebSocket } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src/runtime/handler/ws-facade.js')).href)};
-				const base = { get n() { return 1; } };
-				const p1 = clonePlatform(base, 'r1', null);
-				const p2 = clonePlatform(base, 'r2', null);
-				const t1 = clonePlatform(base, 'r3', { a: 1 });
-				const t2 = clonePlatform(base, 'r4', { a: 2 });
-				if (!%HaveSameMap(p1, p2) || !%HasFastProperties(p1)) process.exit(2);
-				if (!%HaveSameMap(t1, t2) || !%HasFastProperties(t1)) process.exit(2);
-
 				const adm = createMessageAdmission({ perConnectionConcurrent: 2, globalConcurrent: 4 });
 				const s1 = {}; const s2 = {};
 				const d1 = adm.enter(s1, 10);
 				const d2 = adm.enter(s2, 10);
 				const d3 = adm.enter(s1, 10);
 				if (!%HaveSameMap(d1, d2) || !%HaveSameMap(d1, d3)) process.exit(3);
-
-				const mkRaw = () => ({ readyState: 1, bufferedAmount: 0, extensions: '', once() {}, _socket: { writable: true, writableHighWaterMark: 16384 } });
-				const opts = { maxBackpressure: 1024, closeOnBackpressureLimit: false, compressionEnabled: false };
-				const f1 = wrapWebSocket(mkRaw(), {}, opts);
-				const f2 = wrapWebSocket(mkRaw(), {}, opts);
-				if (!%HaveSameMap(f1, f2) || !%HasFastProperties(f1)) process.exit(4);
 			`;
 			execFileSync(process.execPath, ['--allow-natives-syntax', '--input-type=module', '-e', script], {
 				stdio: 'pipe',

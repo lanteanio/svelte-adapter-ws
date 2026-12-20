@@ -10,5 +10,5 @@ it.each(['production', 'createTestServer', 'vite'])('keeps fast connection data 
 		stdio: 'pipe',
 		timeout: 60000
 	});
-	expect(output).toContain('8 connections checked');
+	expect(output).toContain('12 connections checked');
 }, 65000);

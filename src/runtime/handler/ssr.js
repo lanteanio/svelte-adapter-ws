@@ -15,7 +15,6 @@ import { canonicalizeAddress } from '../utils/address.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, trusted_proxies, resolveClientIp } from './config.js';
 import { platform } from './platform.js';
-import { clonePlatform } from '../utils/platform-clone.js';
 import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, responseMayBeCompressed, responseMayBeShared, PublicKeys } from './ssr-dedup.js';
 import { inOwnTurn, markOutputPending, releaseTurnIfFull } from './http-helpers.js';
 import { httpReadHeld, markShortHttpStatus } from './read-turn.js';
@@ -1127,11 +1126,9 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 			}
 			: () => canonicalizeAddress(remoteAddress);
 
-		// Per-request platform: same surface as the shared platform plus a unique
-		// requestId for structured logging. Object.create keeps live getters and
-		// sibling-installed keys intact via the prototype chain - a flat spread
-		// would freeze them to their snapshot value at clone time.
-		const requestPlatform = clonePlatform(platform, requestId);
+		// Inherit live getters while keeping the id local to this request.
+		const requestPlatform = Object.create(platform);
+		requestPlatform.requestId = requestId;
 
 		const method = request.method;
 		const headOnly = method === 'HEAD';

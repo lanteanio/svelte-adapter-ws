@@ -446,6 +446,11 @@ operations inherit the message span. Cluster relays carry each publish's
 context to the receiving worker, even when several publishes share a flush.
 An explicit context travels without a provider too.
 
+Each SSR request, authentication hook call and WebSocket connection gets its
+own platform object and request ID. Getters such as `platform.connections` stay
+live. A socket keeps its upgrade trace on its own platform, leaving the shared
+platform and other requests untouched.
+
 Use `platform.trace.withContext(null, fn)` for carrier-less background work.
 It clears inherited context, including the connection fallback, for the callback
 and its async descendants. A valid context activates that parent instead.

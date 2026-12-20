@@ -340,6 +340,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A standalone server can load its own `ws` and `parse5` dependencies when a
   parent directory contains svelte-adapter-ws 0.0.1.
 - Startup errors for an incomplete TLS pair or a missing same-origin host pin now include a stable error identifier and use the configured environment prefix.
+- HTTP requests and WebSocket upgrades no longer add a read-only trace
+  property to the shared platform. Each socket keeps its own trace context.
 - Simulated WebSocket connections now hold a `maxConnections` slot until
   close. They used to release it at open and again at close.
 - Separate copies of the adapter issuing requests on the same socket now
