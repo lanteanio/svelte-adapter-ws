@@ -48,6 +48,7 @@ export const ADAPTER_ERROR_IDS = Object.freeze({
 	CONNECTION_SETUP: 'ADAPTER-ERR-CONNECTION-SETUP',
 	CONTROL_EGRESS_EXHAUSTED: 'ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED',
 	SUBSCRIBE_OPEN: 'ADAPTER-ERR-SUBSCRIBE-OPEN',
+	CONNECTION_UNBOUNDED: 'ADAPTER-ERR-CONNECTION-UNBOUNDED',
 	DELIVERY_AUTHORIZATION_DENIED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED',
 	DELIVERY_AUTHORIZATION_FAILED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED',
 	ATTRIBUTION_HOOK: 'ADAPTER-ERR-ATTRIBUTION',
@@ -781,6 +782,23 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		sources: Object.freeze(['src/runtime/utils/open-subscribe-notice.js']),
 		anchor: 'adapter-err-subscribe-open',
 		help: 'docs/errors.md#adapter-err-subscribe-open'
+	}),
+	Object.freeze({
+		id: ADAPTER_ERROR_IDS.CONNECTION_UNBOUNDED,
+		code: null,
+		event: 'runtime.connection.unbounded',
+		component: 'runtime.connection',
+		severity: 'warn',
+		emission: 'direct',
+		problemPrefix: 'WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.',
+		messagePrefix: direct('runtime.connection', 'runtime.connection.unbounded', 'warn', 'WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.'),
+		cause: 'WebSockets are enabled and maxConnections is zero or absent.',
+		consequence: 'The worker has no overall ceiling on pending upgrades and open sockets. Other configured limits still apply.',
+		automaticRecovery: 'The server continues to accept connections. The warning appears once at startup.',
+		nextAction: 'Set websocket.upgradeAdmission.maxConnections to a positive integer that fits the file descriptor and memory budget of one worker. Budget at least maxConnections times maxBackpressure for queued writes, plus application state and socket buffers.',
+		sources: Object.freeze(['src/runtime/handler/realtime.js']),
+		anchor: 'adapter-err-connection-unbounded',
+		help: 'docs/errors.md#adapter-err-connection-unbounded'
 	}),
 	Object.freeze({
 		id: ADAPTER_ERROR_IDS.DELIVERY_AUTHORIZATION_DENIED,

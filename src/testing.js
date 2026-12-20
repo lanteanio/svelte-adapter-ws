@@ -1107,6 +1107,8 @@ export async function createTestServer(input = {}) {
 	// the actual `res.upgrade()` call. The pacing queue is finite even when
 	// perTickBudget is the only enabled admission control.
 	const admission = createUpgradeAdmission(upgradeAdmission);
+	const { tryAcquireAddress, firstMessage } = admission;
+	const needsConnectionPermit = admission.maxConnections > 0 || tryAcquireAddress !== null;
 	const connectionPermitCarrier = createConnectionPermitCarrier();
 	const reportAttributionFailureT = createAttributionFailureReporter({ monotonicNow });
 	const ADMISSION_PER_TICK_BUDGET = upgradeAdmission?.perTickBudget || 0;
@@ -4491,12 +4493,13 @@ export async function createTestServer(input = {}) {
 				return;
 			}
 			let inFlightReleased = false;
+			/** @type {boolean | string} */
 			let connectionPermitHeld = false;
 			let connectionPermitTransferred = false;
 			function releaseConnectionPermit() {
 				if (!connectionPermitHeld || connectionPermitTransferred) return;
+				admission.releaseConnection(connectionPermitHeld);
 				connectionPermitHeld = false;
-				admission.releaseConnection();
 				gConnectionHeadroomT?.set(admission.connectionHeadroom);
 			}
 			function releaseInFlight() {
@@ -4556,7 +4559,7 @@ export async function createTestServer(input = {}) {
 				// answers some handshakes itself and opens nothing, and a
 				// permit marked transferred on those is one nothing can ever
 				// hand back.
-				if (connectionPermitHeld) carrier = connectionPermitCarrier.install(userData);
+				if (connectionPermitHeld) carrier = connectionPermitCarrier.install(userData, connectionPermitHeld);
 				try {
 					res.upgrade(userData, secKey, secProtocol, secExtensions, context, () => {
 						if (connectionPermitHeld) connectionPermitTransferred = true;
@@ -4573,6 +4576,22 @@ export async function createTestServer(input = {}) {
 			const query = req.getQuery();
 			const url = query ? req.getUrl() + '?' + query : req.getUrl();
 			const clientIp = canonicalizeAddress(new TextDecoder().decode(res.getRemoteAddressAsText()));
+
+			if (tryAcquireAddress !== null) {
+				const key = tryAcquireAddress(clientIp);
+				if (key === null) {
+					activePostureT?.recordRateLimitReject();
+					mUpgradeRejectedT?.inc({ reason: 'ip_rate_limit' });
+					releaseInFlight();
+					res.cork(() => {
+						res.writeStatus('429 Too Many Requests');
+						res.writeHeader('content-type', 'text/plain');
+						res.end('Too many upgrade requests');
+					});
+					return;
+				}
+				connectionPermitHeld = key;
+			}
 
 			const wsRequestId = resolveRequestId(headers['x-request-id']) || randomUuid();
 
@@ -4730,7 +4749,7 @@ export async function createTestServer(input = {}) {
 			// properties before anything writes one, so an accessor on the
 			// prototype chain cannot swallow the write.
 			declareConnectionSlots(userData);
-			if (admission.maxConnections > 0) {
+			if (needsConnectionPermit) {
 				const permitRestored = connectionPermitCarrier.restore(userData);
 				fatal(permitRestored, 'ws.connection-permit-carrier', null);
 				if (!permitRestored) return;
@@ -4781,6 +4800,7 @@ export async function createTestServer(input = {}) {
 				};
 			}
 			wsConnections.add(ws);
+			firstMessage?.schedule(ws, null);
 			const welcome = '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + maxPayloadLength + '}';
 			sendControlT(ws, welcome);
 			if (wsConnections.has(ws) && handler.open) runOpenHook(handler, ws, openContext);
@@ -4789,6 +4809,7 @@ export async function createTestServer(input = {}) {
 		},
 
 		async message(ws, raw, isBinary) {
+			if (firstMessage?.size) firstMessage.cancel(ws);
 			// The in-memory transport delivers an ArrayBuffer. Use the same byte
 			// view and UTF-8 conversion for control frames as a live socket.
 			const message = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
@@ -5552,6 +5573,7 @@ export async function createTestServer(input = {}) {
 		},
 
 		close(ws, code, message) {
+			firstMessage?.cancel(ws);
 			const recovery = deliveryAuthorization.isRecoveryClose(ws) ? { recovery: true } : undefined;
 			deliveryAuthorization.closed(ws);
 			const ud = ws.getUserData() || {};
@@ -5610,9 +5632,10 @@ export async function createTestServer(input = {}) {
 				gameFanoutSockets.delete(ws);
 				capCountsT.adjust(ud[WS_CAPS], null);
 				accountClosedLogicalSubscriptions(subs);
-				if (ud[WS_CONNECTION_PERMIT]) {
+				const permit = ud[WS_CONNECTION_PERMIT];
+				if (permit) {
 					ud[WS_CONNECTION_PERMIT] = undefined;
-					admission.releaseConnection();
+					admission.releaseConnection(permit);
 					gConnectionHeadroomT?.set(admission.connectionHeadroom);
 				}
 				detachWireStatesT(ws, ud);

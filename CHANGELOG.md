@@ -58,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `trustTraceparent` controls which incoming trace headers the built server
   accepts. The default `'always'` keeps browser traces connected. See
   [tracing](./docs/configuration.md#tracing) for `'proxy'` and `'never'`.
+- WebSocket admission can limit pending and open connections per address and
+  set a deadline for the first data message. Both default to disabled. A
+  server without a per-worker connection ceiling warns once at startup.
 - `platform.metrics` and `platform.metricsSnapshot()` now create a
   [built-in registry](docs/metrics.md) on first use. Register custom metrics
   without configuration or attach your own registry before registering

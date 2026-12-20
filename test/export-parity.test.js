@@ -21,7 +21,7 @@ import { hasLeadCheckout, LEAD, missingLeadFile, readLeadAtPin, repoRoot, uwsRoo
 
 const ours = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).exports;
 
-// The complete export map and every transitively reached source file come
+// The complete export map and every transitively reached runtime source come
 // from one revision. A source comparison can carry individual sections, but
 // those substitutions must never remove a public name from the contract.
 const revision = LEAD.exportsRevision;
@@ -156,8 +156,11 @@ it('matches every public declaration and the relative types it references', asyn
 	const ts = await import('typescript');
 	const files = new Set(Object.values(leadExports()).filter(c => c.types).map(c => normalizeRel(c.types)));
 	for (const file of files) {
-		const reference = readExportSources([file]).get(file);
-		expect(reference, missingLeadFile(file, revision)).not.toBeNull();
+		// An independently updated declaration is checked in full against
+		// the same upstream revision as the corresponding feature.
+		const pin = LEAD.declarationRevisions?.[file] ?? revision;
+		const reference = (pin === revision ? readExportSources([file]) : readLeadAtPin([file], pin)).get(file);
+		expect(reference, missingLeadFile(file, pin)).not.toBeNull();
 		const local = readFileSync(path.join(repoRoot, file), 'utf8');
 		expect(signatures(ts, file, local, false), file).toEqual(signatures(ts, file, reference, true));
 		for (const { fileName } of ts.preProcessFile(reference).importedFiles) {

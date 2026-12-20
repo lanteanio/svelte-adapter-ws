@@ -1828,7 +1828,25 @@
 		]
 	},
 	{
-		"file": "src/runtime/utils/connection-permit.js"
+		"file": "src/runtime/utils/connection-permit.js",
+		"adaptations": [
+			{
+				"lead": "\t\tinstall(userData) {\n",
+				"ours": "\t\tinstall(userData, permit = true) {\n"
+			},
+			{
+				"lead": "\t\t\tconst marker = Object.freeze({ identity });\n",
+				"ours": "\t\t\tconst marker = Object.freeze({ identity, permit });\n"
+			},
+			{
+				"lead": "\t\t\tif (Object.getOwnPropertyDescriptor(userData, carry)?.value?.identity !== identity) return false;\n",
+				"ours": "\t\t\tconst marker = Object.getOwnPropertyDescriptor(userData, carry)?.value;\n\t\t\tif (marker?.identity !== identity) return false;\n"
+			},
+			{
+				"lead": "\t\t\tuserData[WS_CONNECTION_PERMIT] = true;\n",
+				"ours": "\t\t\tuserData[WS_CONNECTION_PERMIT] = marker.permit;\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/content-coding.js",
@@ -4635,6 +4653,10 @@
 			{
 				"lead": "\tcapwire: {\n\t\tout: 'build-cap-wire',\n\t\thandler: './src/hooks.ws.grant.js',\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeRateLimit: 100",
 				"ours": "\tcapwire: {\n\t\tout: 'build-cap-wire',\n\t\thandler: './src/hooks.ws.grant.js',\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeRateLimit: 100,\n\t\t\tauthorizeWireSubscribe: false"
+			},
+			{
+				"lead": "\n\t// The opted-out fallback: the same tiny gate with waitingRoom: false, so\n",
+				"ours": "\n\taddresscapacity: {\n\t\tout: 'build-address-capacity',\n\t\thandler: null,\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeRateLimit: 0,\n\t\t\tupgradeAdmission: { maxConnections: 2, maxConnectionsPerIp: 1, firstMessageTimeoutMs: 1000 }\n\t\t}\n\t},\n\n\t// The opted-out fallback: the same tiny gate with waitingRoom: false, so\n"
 			}
 		]
 	},
@@ -7945,6 +7967,26 @@
 			{
 				"lead": "\t\t\tconst exited = new Promise((resolve) => child.once('exit', resolve));\n\t\t\tchild.kill('SIGKILL');\n\t\t\tawait exited;",
 				"ours": "\t\t\tif (child.exitCode === null && child.signalCode === null) {\n\t\t\t\tconst exited = new Promise((resolve) => child.once('exit', resolve));\n\t\t\t\tchild.kill('SIGKILL');\n\t\t\t\tawait exited;\n\t\t\t}"
+			},
+			{
+				"lead": "\t\t\treturn output.split('\\n').filter((line) => line.includes('event=' + EVENT));\n",
+				"ours": "\t\t\tconst lines = output.split('\\n');\n\t\t\treturn {\n\t\t\t\topen: lines.filter(line => line.includes('event=' + EVENT)),\n\t\t\t\tunbounded: lines.filter(line => line.includes('event=runtime.connection.unbounded'))\n\t\t\t};\n"
+			},
+			{
+				"lead": "\t\texpect(single).toHaveLength(1);\n\t\texpect(single[0]).toContain('Export a subscribe hook');\n\t\texpect(single[0]).toContain('websocket.authorizeWireSubscribe');\n",
+				"ours": "\t\texpect(single.open).toHaveLength(1);\n\t\texpect(single.open[0]).toContain('Export a subscribe hook');\n\t\texpect(single.open[0]).toContain('websocket.authorizeWireSubscribe');\n\t\texpect(single.unbounded).toHaveLength(1);\n\t\texpect(single.unbounded[0]).toContain('websocket.upgradeAdmission.maxConnections');\n"
+			},
+			{
+				"lead": "\t\t\texpect(await run('default', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'reuseport' })).toHaveLength(1);\n",
+				"ours": "\t\t\tconst cluster = await run('default', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'reuseport' });\n\t\t\texpect(cluster.open).toHaveLength(1);\n\t\t\texpect(cluster.unbounded).toHaveLength(1);\n"
+			},
+			{
+				"lead": "\n\tit.each([['a subscribe hook', 'pagecache'], ['armed authorization', 'grant'], ['a stated false', 'capwire']])(\n",
+				"ours": "\n\tit('omits the capacity notice when the worker has a live connection ceiling', async () => {\n\t\texpect((await run('addresscapacity')).unbounded).toEqual([]);\n\t}, 400000);\n\n\tit.each([['a subscribe hook', 'pagecache'], ['armed authorization', 'grant'], ['a stated false', 'capwire']])(\n"
+			},
+			{
+				"lead": "\t\t\texpect(await run(variant)).toEqual([]);\n",
+				"ours": "\t\t\texpect((await run(variant)).open).toEqual([]);\n"
 			}
 		]
 	},

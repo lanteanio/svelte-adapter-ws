@@ -16,11 +16,11 @@ export function createConnectionPermitCarrier() {
 	const carry = Symbol('adapter-uws.carry.connection-permit');
 
 	return Object.freeze({
-		install(userData) {
+		install(userData, permit = true) {
 			if (userData === null || (typeof userData !== 'object' && typeof userData !== 'function')) {
 				throw new TypeError('WebSocket upgrade userData must be an object.');
 			}
-			const marker = Object.freeze({ identity });
+			const marker = Object.freeze({ identity, permit });
 			// Enumerable, or the copy leaves it behind.
 			Object.defineProperty(userData, carry, {
 				value: marker,
@@ -32,9 +32,10 @@ export function createConnectionPermitCarrier() {
 		},
 
 		restore(userData) {
-			if (Object.getOwnPropertyDescriptor(userData, carry)?.value?.identity !== identity) return false;
+			const marker = Object.getOwnPropertyDescriptor(userData, carry)?.value;
+			if (marker?.identity !== identity) return false;
 			delete userData[carry];
-			userData[WS_CONNECTION_PERMIT] = true;
+			userData[WS_CONNECTION_PERMIT] = marker.permit;
 			return true;
 		},
 

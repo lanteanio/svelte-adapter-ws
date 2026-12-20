@@ -53,7 +53,7 @@ import { reportRecoverHookError } from '../utils/recover-hook-diagnostic.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders } from '../utils/upgrade-headers.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './upgrade-refusal.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
-import { createSlidingWindowLimiter } from '../utils/rate-limiter.js';
+import { createSlidingWindowLimiter, MAX_RATE_KEY_LEN } from '../utils/rate-limiter.js';
 import { addressScope } from '../utils/address.js';
 import { activeTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 import { incomingTraceContext } from './trace-parent.js';
@@ -436,6 +436,8 @@ const messageAdmission = createMessageAdmission(wsOptions.messageAdmission);
 // pacing queue. Every ceiling is off by default, so a zero-config build pays
 // one comparison per upgrade and nothing else.
 const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
+const { tryAcquireAddress, firstMessage } = admission;
+const needsConnectionPermit = admission.maxConnections > 0 || tryAcquireAddress !== null;
 const connectionPermitCarrier = createConnectionPermitCarrier();
 const reportAttributionFailure = createAttributionFailureReporter();
 const ADMISSION_PER_TICK_BUDGET = wsOptions.upgradeAdmission?.perTickBudget ?? 0;
@@ -443,6 +445,8 @@ const ADMISSION_PER_TICK_BUDGET = wsOptions.upgradeAdmission?.perTickBudget ?? 0
 // otherwise cost an unconfigured deployment something it can never use.
 const ADMISSION_ARMED =
 	admission.maxConcurrent > 0 || admission.maxConnections > 0 || ADMISSION_PER_TICK_BUDGET > 0;
+// Address limits return 429 independently of the worker waiting room.
+const WATCH_RESERVATIONS = ADMISSION_ARMED || tryAcquireAddress !== null;
 // Content-negotiated rejection for over-capacity upgrades: resolved once (or
 // null when off), and null keeps the bare 503. On by default whenever the gate
 // can reject; the only escape is `waitingRoom: false`.
@@ -1003,9 +1007,10 @@ if (POSTURE_EXPORT !== undefined && POSTURE_EXPORT !== false) {
  * @param {any} userData
  */
 function releaseConnectionPermitFor(userData) {
-	if (!userData[WS_CONNECTION_PERMIT]) return;
+	const permit = userData[WS_CONNECTION_PERMIT];
+	if (!permit) return;
 	userData[WS_CONNECTION_PERMIT] = undefined;
-	admission.releaseConnection();
+	admission.releaseConnection(permit);
 	gConnectionHeadroom?.set(admission.connectionHeadroom);
 }
 
@@ -1014,7 +1019,6 @@ function releaseConnectionPermitFor(userData) {
 // 10k tracked identities, 16-entry eviction sample, 128-char keys.
 const MAX_RATE_ENTRIES = 10000;
 const RATE_MAP_EVICTION_SAMPLE = 16;
-const MAX_RATE_KEY_LEN = 128;
 const upgradeRateLimiter = createSlidingWindowLimiter({
 	maxPerWindow: wsOptions.upgradeRateLimit ?? 10,
 	windowMs: (wsOptions.upgradeRateLimitWindow ?? 10) * 1000,
@@ -1383,12 +1387,13 @@ export async function handleUpgrade(req, socket, head) {
 		return;
 	}
 	let inFlightReleased = false;
+	/** @type {boolean | string} */
 	let connectionPermitHeld = false;
 	let connectionPermitTransferred = false;
 	function releaseConnectionPermit() {
 		if (!connectionPermitHeld || connectionPermitTransferred) return;
+		admission.releaseConnection(connectionPermitHeld);
 		connectionPermitHeld = false;
-		admission.releaseConnection();
 		gConnectionHeadroom?.set(admission.connectionHeadroom);
 	}
 	function releaseInFlight() {
@@ -1401,7 +1406,7 @@ export async function handleUpgrade(req, socket, head) {
 		// Nothing is left for the abandoned-handshake listener to hand back;
 		// drop it so an accepted connection does not retain the whole upgrade
 		// closure - request, header bag and handshake head - for its lifetime.
-		if (ADMISSION_ARMED) socket.removeListener('close', releaseInFlight);
+		if (WATCH_RESERVATIONS) socket.removeListener('close', releaseInFlight);
 	}
 	/** @param {Record<string, string>} collected the handshake's header set */
 	function rejectDeferredOverflow(collected) {
@@ -1424,15 +1429,9 @@ export async function handleUpgrade(req, socket, head) {
 	connectionPermitHeld = admission.maxConnections > 0;
 	gConnectionHeadroom?.set(admission.connectionHeadroom);
 
-	// Returns the reservations early when the socket is DESTROYED while the
-	// admission hook is parked - the error path above does that, and so does a
-	// peer RST. It does not catch an ordinary hang-up: node hands over an
-	// upgrade socket with its parser detached and nothing reading it, so a FIN
-	// produces no 'end' and therefore no 'close', and that slot is instead
-	// returned by the release below once the hook settles. Bounded either way
-	// by the upgrade deadline, never held past it. Only a gate with a ceiling
-	// has anything to return, so an unconfigured deployment installs nothing.
-	if (ADMISSION_ARMED) socket.on('close', releaseInFlight);
+	// Reclaim capacity on disconnect, even while an upgrade hook or
+	// deferred handshake is still pending.
+	if (WATCH_RESERVATIONS) socket.on('close', releaseInFlight);
 
 	// Full header policy: repeated singletons refuse the handshake the same
 	// way they refuse a request.
@@ -1459,7 +1458,9 @@ export async function handleUpgrade(req, socket, head) {
 	const directPeerTrusted = isTrustedProxyPeer(direct, effective);
 	const clientIp = resolveClientIp(effective, headers, direct);
 
-	if (upgradeRateLimiter.exceeded(clientIp, now())) {
+	const overRate = upgradeRateLimiter.exceeded(clientIp, now());
+	const addressPermit = !overRate && tryAcquireAddress !== null ? tryAcquireAddress(clientIp) : null;
+	if (overRate || (tryAcquireAddress !== null && addressPermit === null)) {
 		// Per-IP rate-limit reject. Reported on its own counter, never the
 		// over-capacity one, so an attack-driven 429 storm can never escalate
 		// the protection posture toward siege.
@@ -1474,7 +1475,7 @@ export async function handleUpgrade(req, socket, head) {
 		// 429 on /ws under trivial traffic" symptom that is otherwise hard
 		// to attribute. A directly internet-facing server sees real public
 		// client IPs here and never trips this.
-		if (!warnedRateLimitProxyCollapse && !address_header) {
+		if (overRate && !warnedRateLimitProxyCollapse && !address_header) {
 			const scope = addressScope(clientIp);
 			if (scope === 'loopback' || scope === 'private') {
 				warnedRateLimitProxyCollapse = true;
@@ -1496,6 +1497,8 @@ export async function handleUpgrade(req, socket, head) {
 		releaseInFlight();
 		return;
 	}
+
+	if (addressPermit !== null) connectionPermitHeld = addressPermit;
 
 	if (!isOriginAllowed(headers['origin'], headers, {
 		directPeerTrusted,
@@ -1552,7 +1555,12 @@ export async function handleUpgrade(req, socket, head) {
 				: callUpgradeHook());
 			/** @type {{ cancelResponse?: (() => void) | null }} */
 			const refusalRead = {};
-			const cancelRefusal = () => refusalRead.cancelResponse?.();
+			const cancelRefusal = () => {
+				refusalRead.cancelResponse?.();
+				// watchPendingUpgrade resumes the detached socket. A FIN can
+				// leave it half open indefinitely while the hook is parked.
+				if (WATCH_RESERVATIONS && socket.readableEnded && !socket.destroyed) socket.destroy();
+			};
 			socket.once('close', cancelRefusal);
 			socket.once('end', cancelRefusal);
 			const resolveUpgrade = async () => {
@@ -1689,7 +1697,7 @@ export async function handleUpgrade(req, socket, head) {
 			// until the ceiling was gone and the process needed a restart. The
 			// lead cannot reach this: its accept primitive either opens or
 			// throws.
-			if (connectionPermitHeld) carrier = connectionPermitCarrier.install(merged);
+			if (connectionPermitHeld) carrier = connectionPermitCarrier.install(merged, connectionPermitHeld);
 			try {
 				forgetUpgradeRefusal(socket);
 				if (COMPRESSION) normalizeDeflateOffer(req.headers);
@@ -1809,7 +1817,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	// that cannot be found is unrecoverable: the permit would be held with
 	// nothing left to hand it back. fatal() ends the worker; the return keeps
 	// the rest of this frame from running the app's open hook first.
-	if (admission.maxConnections > 0) {
+	if (needsConnectionPermit) {
 		const permitRestored = connectionPermitCarrier.restore(userData);
 		fatal(permitRestored, 'ws.connection-permit-carrier', null);
 		if (!permitRestored) return;
@@ -1839,6 +1847,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	function finishClose(peerCode, peerReason) {
 		if (closed) return;
 		closed = true;
+		firstMessage?.cancel(facade);
 		markSocketClosing(rawWs);
 		// The close frames and the TCP end are still in flight.
 		if (rawWs.readyState === 2) closingSockets.add(rawWs);
@@ -1912,6 +1921,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 
 	rawWs.on('message', (raw, isBinary) => {
 		if (closed) return;
+		if (firstMessage?.size) firstMessage.cancel(facade);
 		// The message handler's own turn, on the native tier: every open HTTP
 		// turn is over.
 		endOpenTurns();
@@ -1947,6 +1957,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 
 	// Armed after the close listener: a setup throw before this point leaves
 	// no timer behind, and any later end reaches close, which clears it.
+	if (!closed) firstMessage?.schedule(facade, null);
 	if (IDLE_TIMEOUT_MS > 0 && !closed) {
 		let probedActivity = null;
 		idleChecks.schedule(rawWs, function checkIdle() {
@@ -3167,6 +3178,18 @@ export async function fireInitOnce(workerData = null, shared) {
 		stated: wsOptions.wireSubscribeStated === true,
 		shared
 	});
+	if (!(admission.maxConnections > 0) &&
+		(!shared || Atomics.compareExchange(shared, 1, 0, 1) === 0)) {
+		emitOperationalEvent({
+			source: 'svelte-adapter-ws',
+			component: 'runtime.connection',
+			event: 'runtime.connection.unbounded',
+			severity: 'warn',
+			dataClass: 'operational',
+			message: 'WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.',
+			attributes: {}
+		});
+	}
 	initFired = true;
 }
 

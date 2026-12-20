@@ -48,6 +48,9 @@ the same option. Vite dev validates the value but uses the `ws` transport's
 30-second close timeout. Use booleans for `sendPingsAutomatically` and
 `closeOnBackpressureLimit`. Numeric `compression` and `maxBackpressure`
 values must be integers no larger than 2147483647. Only compression accepts zero.
+A slow reader can keep almost the entire `maxBackpressure` allowance
+(default 1 MiB) queued while continuing to send frames. Account for that
+memory on every socket, even with `closeOnBackpressureLimit` enabled.
 
 Set `websocket.idleTimeout` to a whole number of seconds from 8 through
 960, or to 0 to disable the idle timeout. The default is 120 seconds.
@@ -120,13 +123,26 @@ evicted and its high-water number carried forward, so a re-published topic
 always resumes above what any forgotten topic reached - a counter may skip
 numbers, it never repeats one. `0` disables the bound.
 
-`websocket.upgradeAdmission` gates new handshakes; an open connection is never
-touched. `maxConcurrent` caps upgrades in flight, `maxConnections` caps
-reserved-plus-live sockets with a permit held until close, `perTickBudget`
+Each worker applies `websocket.upgradeAdmission` independently.
+`maxConnections` counts pending upgrades and open sockets until close.
+Allow at least `maxConnections * maxBackpressure` for queued writes
+(about 10 GiB for 10,000 sockets at the default), plus application state
+and socket buffers. An unset or zero ceiling emits one startup warning.
+
+`maxConnectionsPerIp` counts the same reservations by the address used
+for `upgradeRateLimit`. Further requests for that address receive HTTP 429.
+Configure trusted proxies before depending on forwarded addresses.
+`firstMessageTimeoutMs` closes a silent connection with code 1008 unless
+a text or binary message arrives in time. Pings and pongs leave the timer
+running. Leave it disabled for receive-only clients. Both settings default
+to zero (disabled) and accept non-negative safe integers. The timeout is
+limited to 2147483647 ms.
+
+`maxConcurrent` caps upgrades in flight. `perTickBudget`
 paces how many handshakes complete per event-loop tick behind a finite
 `maxDeferred` queue, and `cursorLane.fraction` reserves part of the concurrent
 ceiling for the cursor-only lane so a flood of cursor reconnects cannot starve
-the main lane. Whenever a ceiling is set the refusal is content-negotiated: a
+the main lane. At worker capacity the response depends on the request. a
 browser navigation to the WebSocket path (or to `waitingRoom.path`, default
 `/__waiting-room`) gets a self-polling holding page that reloads when a slot
 frees, polling `waitingRoom.admitCheckPath` (default `/__admit-check`), while

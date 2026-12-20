@@ -268,6 +268,10 @@ interface UpgradeAdmissionOptions {
 	maxConcurrent?: number;
 	/** Ceiling on reserved upgrades plus live connections, held until close. 0 or omitted disables. */
 	maxConnections?: number;
+	/** Pending and live connections per address on each worker. Over the limit returns 429. Default 0 disables. */
+	maxConnectionsPerIp?: number;
+	/** Milliseconds to the first data message before a 1008 close. Default 0 disables for receive-only clients. */
+	firstMessageTimeoutMs?: number;
 	/** Ceiling on handshakes completed per event-loop tick; the overflow defers. 0 or omitted disables. */
 	perTickBudget?: number;
 	/** Ceiling on callbacks waiting behind perTickBudget (default 1024 while pacing is on). */

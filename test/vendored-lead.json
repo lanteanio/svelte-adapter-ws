@@ -2,6 +2,10 @@
 	"repo": "svelte-adapter-uws",
 	"rev": "ed86c50",
 	"exportsRevision": "c932568e",
+	"declarationRevisions": {
+		"src/index.d.ts": "6df72db3",
+		"src/testing.d.ts": "6df72db3"
+	},
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides.",
 	"fileRevisions": {
 		"test/cluster-relay-attach-gate.test.js": "45ba04fd",
@@ -10,7 +14,7 @@
 		"src/index.d.ts": "d5d54d60",
 		"test/upgrade-response-exports.test.js": "d5d54d60",
 		"protocol.schema.json": "e9ab518b",
-		"src/testing.d.ts": "c1b49347",
+		"src/testing.d.ts": "6df72db3",
 		"src/runtime/utils/tls-policy.js": "c1b49347",
 		"test/tls-policy.test.js": "6463e803",
 		"test/tls-policy-compat.test.js": "6463e803",
@@ -122,7 +126,7 @@
 		"test/dropped-send-stats-real.test.js": "cb3e451",
 		"test/fixture/src/hooks.ws.topic-stats.js": "ae6a8cd",
 		"test/topic-broadcast-stats-real.test.js": "45ba6f1",
-		"src/runtime/utils/ws-symbols.js": "85684ac7",
+		"src/runtime/utils/ws-symbols.js": "6df72db3",
 		"test/subscription-accounting.test.js": "9efd11a",
 		"test/fixture/src/hooks.ws.auth-abort.js": "4a70bca",
 		"test/fixture/src/hooks.ws.attribution.js": "74990b8d",
@@ -407,7 +411,7 @@
 		"src/build-config.js": "48f74cf782cb",
 		"src/runtime/utils/address.js": "ccc25307",
 		"src/runtime/utils/attribution.js": "74990b8d",
-		"src/runtime/utils/rate-limiter.js": "ccc25307",
+		"src/runtime/utils/rate-limiter.js": "6df72db3",
 		"src/runtime/utils/trusted-proxies.js": "0c7b7c1d",
 		"test/ip-normalization-security.test.js": "a47dea676df1",
 		"src/runtime/utils/origin.js": "0c7b7c1d",
@@ -426,7 +430,7 @@
 		"src/runtime/utils/body-limits.js": "ae208b3c",
 		"src/runtime/utils/response-headers.js": "961fd5eb",
 		"test/body-limits.test.js": "ae208b3c",
-		"src/config-guards.js": "d3b896cb",
+		"src/config-guards.js": "6df72db3",
 		"test/testing-platform-types.test.js": "c1b49347",
 		"src/platform-contract-validation.js": "ccc25307",
 		"src/platform-contract-validation.d.ts": "ccc25307",
@@ -564,7 +568,7 @@
 		"test/presence-client.test.js": "e9ab518b",
 		"test/presence-codec.test.js": "396091fe",
 		"src/internal/test-server-options.js": "c02445e4",
-		"src/websocket-option-keys.js": "d3b896cb",
+		"src/websocket-option-keys.js": "6df72db3",
 		"test/testing-startup-options.test.js": "c02445e4",
 		"src/safe-url.js": "c1b49347",
 		"src/safe-url.d.ts": "c1b49347",
@@ -611,7 +615,7 @@
 		"test/dev-dashboard.test.js": "0c7b7c1d",
 		"src/runtime/metrics-collector.js": "d0aa6507",
 		"src/plugins/smooth/interpolate.js": "a13ec6ee",
-		"src/runtime/utils/upgrade-admission.js": "545501d0",
+		"src/runtime/utils/upgrade-admission.js": "6df72db3",
 		"test/client-lifecycle-cluster-metrics.test.js": "77ce3a01",
 		"test/webhooks-redirect-gate.test.js": "8781b4e4",
 		"test/wire-smooth-v8-hardening.test.js": "c80266a1",
@@ -1040,43 +1044,43 @@
 			]
 		},
 		"src/runtime/error-registry.js": {
-			"rev": "1e21183d",
+			"rev": "6df72db3",
 			"ranges": [
 				[
 					72,
 					72,
 					72,
-					73
+					74
 				],
 				[
 					79,
 					79,
-					82,
-					83
+					83,
+					84
 				],
 				[
 					118,
 					119,
-					123,
-					125
+					124,
+					126
 				],
 				[
 					781,
 					781,
-					787,
-					804
+					788,
+					822
 				],
 				[
 					1055,
 					1055,
-					1114,
-					1132
+					1132,
+					1150
 				],
 				[
 					1736,
 					1737,
-					1830,
-					1848
+					1848,
+					1866
 				]
 			]
 		},
