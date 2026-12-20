@@ -3376,6 +3376,10 @@
 				"ours": "} else if (picked != null) {\n\t\t\t\t\t\t\tbindDevMetrics(picked);"
 			},
 			{
+				"lead": "\t\t\t\tconst metricsPath = moduleOptionPath(adapterOption.metrics, adapterOption.kit);",
+				"ours": "\t\t\t\t\tconst metricsPath = moduleOptionPath(adapterOption.metrics, adapterOption.kit);"
+			},
+			{
 				"lead": "const pendingTokenV = beginPendingSubscribe(pendingUdV, msg.topic, subs.has(msg.topic));\n\t\t\t\t\t\t\t\tconst denial = await runUserSubscribeGateV(wrapped, msg.topic, userHandlers, 'wire');",
 				"ours": "const pendingTokenV = beginPendingSubscribe(pendingUdV, msg.topic, subs.has(msg.topic));\n\t\t\t\t\t\t\t\tconst stopClosedSubscribe = () => {\n\t\t\t\t\t\t\t\t\tif (ws.readyState === 1 && !isSettledSubscriptionRegistry(subs)) return false;\n\t\t\t\t\t\t\t\t\tsettlePendingSubscribe(pendingUdV, msg.topic, pendingTokenV);\n\t\t\t\t\t\t\t\t\treturn true;\n\t\t\t\t\t\t\t\t};\n\t\t\t\t\t\t\t\tconst denial = await runUserSubscribeGateV(wrapped, msg.topic, userHandlers, 'wire');\n\t\t\t\t\t\t\t\tif (stopClosedSubscribe()) return;"
 			},
@@ -4582,7 +4586,7 @@
 		"adaptations": [
 			{
 				"lead": "\tplugins: [sveltekit(directConfig), ...(variant.vitePlugin === false ? [] : [uws()])]",
-				"ours": "\tplugins: [\n\t\tsveltekit(directConfig),\n\t\t...(variant.vitePlugin === false ? [] : [uws()]),\n\t\tname === 'envprefix' && {\n\t\t\tname: 'fixture-origin-dependencies',\n\t\t\tenforce: 'post',\n\t\t\tconfigEnvironment(_name, config, { command }) {\n\t\t\t\tif (command !== 'serve') return;\n\t\t\t\t// Kit adds explicit optimizer entries even with discovery disabled.\n\t\t\t\t// This fixture only exercises HTTP auth and WebSocket upgrades.\n\t\t\t\tconst optimizeDeps = config.optimizeDeps ??= {};\n\t\t\t\toptimizeDeps.noDiscovery = true;\n\t\t\t\toptimizeDeps.include = [];\n\t\t\t}\n\t\t}\n\t]"
+				"ours": "\tplugins: [\n\t\tsveltekit(directConfig),\n\t\t...(variant.vitePlugin === false ? [] : [uws()]),\n\t\t(name === 'envprefix' || name === 'aliaslib' || name === 'aliaswild') && {\n\t\t\tname: 'fixture-server-dependencies',\n\t\t\tenforce: 'post',\n\t\t\tconfigEnvironment(_name, config, { command }) {\n\t\t\t\tif (command !== 'serve') return;\n\t\t\t\t// Kit adds explicit optimizer entries even with discovery disabled.\n\t\t\t\t// This fixture only exercises HTTP auth and WebSocket upgrades.\n\t\t\t\tconst optimizeDeps = config.optimizeDeps ??= {};\n\t\t\t\toptimizeDeps.noDiscovery = true;\n\t\t\t\toptimizeDeps.include = [];\n\t\t\t}\n\t\t}\n\t]"
 			}
 		]
 	},
@@ -7896,6 +7900,52 @@
 			{
 				"lead": "clearImmediate(pending);",
 				"ours": "clearImmediate(pending); // determinism-allow: release the native development watcher callback."
+			}
+		]
+	},
+	{
+		"file": "test/fixture/src/hooks.prerender.js"
+	},
+	{
+		"file": "test/fixture/src/lib/server/metrics-alias-lib.js"
+	},
+	{
+		"file": "test/fixture/src/lib/server/ws-alias-lib.js"
+	},
+	{
+		"file": "test/fixture/src/ws-alias/handler.js"
+	},
+	{
+		"file": "test/fixture/src/ws-alias/metrics.js"
+	},
+	{
+		"file": "test/fixture/src/ws-wild/handler.js"
+	},
+	{
+		"file": "test/fixture/src/ws-wild/metrics.js"
+	},
+	{
+		"file": "test/ws-handler-alias.test.js",
+		"adaptations": [
+			{
+				"lead": "import { tmpdir } from 'node:os';",
+				"ours": "import { spawnSync } from 'node:child_process';\nimport { tmpdir } from 'node:os';"
+			},
+			{
+				"lead": "while (running.length) await running.pop().stop();",
+				"ours": "while (running.length) await running.pop().stop();\n\t\tdelete globalThis.__uwsAliasMetrics;"
+			},
+			{
+				"lead": "\t\t\texpect(opened?.parsed).toEqual({ type: 'alias-handler', handler, metrics });",
+				"ours": "\t\t\texpect(opened?.parsed).toEqual({ type: 'alias-handler', handler, metrics });\n\t\t\t// A route import sees the registry populated by the plugin. The\n\t\t\t// standalone fallback has its own copy of the same module.\n\t\t\tconst direct = await fetch(runtime.httpUrl + '/metrics-direct?bump=1');\n\t\t\texpect(direct.status).toBe(200);\n\t\t\texpect(await direct.text()).toMatch(/^app_graph_probe_total 1$/m);\n\t\t\tconst active = await fetch(runtime.httpUrl + '/metrics');\n\t\t\texpect(active.status).toBe(200);\n\t\t\tconst scrape = await active.text();\n\t\t\texpect(scrape).toMatch(/^upgrade_admitted_total 1$/m);\n\t\t\tif (_path === 'Vite plugin') expect(scrape).toMatch(/^app_graph_probe_total 1$/m);\n\t\t\telse expect(scrape).not.toContain('app_graph_probe_total');"
+			},
+			{
+				"lead": "describeBuild('the esbuild fallback with a package-like directory option', () => {\n\tit('warns for the handler and for the metrics option', async () => {\n\t\tconst { default: adapter } = await import('../src/index.js');\n\t\tconst dir = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'uws-adapt-dir-')));\n\t\ttry {\n\t\t\tfor (const [name, manifest] of [['ws', { exports: { '.': { node: './node.js', default: './index.js' } } }], ['metrics', { module: './esm.js' }]]) {\n\t\t\t\tmkdirSync(path.join(dir, name));\n\t\t\t\twriteFileSync(path.join(dir, name, 'package.json'), JSON.stringify(manifest));\n\t\t\t\twriteFileSync(path.join(dir, name, 'index.js'), name === 'ws' ? 'export function open() {}\\n' : 'export default {};\\n');\n\t\t\t}\n\t\t\tconst warnings = [];\n\t\t\tconst log = { minor() {}, info() {}, success() {}, error() {}, warn: (message) => warnings.push(String(message)) };\n\t\t\tconst builder = {\n\t\t\t\tconfig: { kit: { paths: { base: '' }, files: { lib: 'src/lib' }, alias: { $wsdir: path.join(dir, 'ws'), $metricsdir: path.join(dir, 'metrics') } } },\n\t\t\t\tlog,\n\t\t\t\tgetBuildDirectory: (name) => path.join(dir, '.svelte-kit', name),\n\t\t\t\trimraf: (target) => rmSync(target, { recursive: true, force: true }),\n\t\t\t\tmkdirp: (target) => mkdirSync(target, { recursive: true }),\n\t\t\t\twriteClient() { return []; },\n\t\t\t\twritePrerendered() { return []; },\n\t\t\t\twriteServer() {},\n\t\t\t\tgenerateManifest: () => '{}',\n\t\t\t\tgetAppPath: () => '_app',\n\t\t\t\tprerendered: { paths: [] },\n\t\t\t\troutes: []\n\t\t\t};\n\t\t\tconst instance = adapter({ out: path.join(dir, 'build'), precompress: false, websocket: { handler: '$wsdir', metrics: '$metricsdir' } });\n\t\t\t// The server bundle this mock builder never wrote fails a later step;\n\t\t\t// both options have been bundled, and warned about, by then.\n\t\t\tawait instance.adapt(builder).catch(() => {});\n\t\t\texpect(warnings.filter(message => message.startsWith('websocket.handler names the directory'))).toHaveLength(1);\n\t\t\texpect(warnings.filter(message => message.startsWith('websocket.metrics names the directory'))).toHaveLength(1);\n\t\t} finally {\n\t\t\trmSync(dir, { recursive: true, force: true });\n\t\t}\n\t}, 60000);\n});\n",
+				"ours": "describeBuild('the esbuild fallback with a package-like directory option', () => {\n\tit('warns once for each directory option in a successful Kit build', () => {\n\t\tconst dir = mkdtempSync(path.join(fixtureDir, '.alias-'));\n\t\ttry {\n\t\t\tconst write = (file, source) => writeFileSync(path.join(dir, file), source);\n\t\t\tmkdirSync(path.join(dir, 'src', 'routes'), { recursive: true });\n\t\t\twrite('package.json', '{\"type\":\"module\",\"private\":true}');\n\t\t\twrite('src/app.html', readFileSync(path.join(fixtureDir, 'src/app.html')));\n\t\t\twrite('src/routes/+server.js', 'export function GET() { return new Response(\"ok\"); }');\n\t\t\twrite('vite.config.js', `\n\t\t\t\timport { sveltekit } from '@sveltejs/kit/vite';\n\t\t\t\texport default { plugins: [sveltekit()] };\n\t\t\t`);\n\t\t\twrite('svelte.config.js', `\n\t\t\t\timport adapter from 'svelte-adapter-ws';\n\t\t\t\texport default { kit: {\n\t\t\t\t\talias: { $wsdir: 'ws', $metricsdir: 'metrics' },\n\t\t\t\t\tadapter: adapter({ websocket: { handler: '$wsdir', metrics: '$metricsdir' } })\n\t\t\t\t} };\n\t\t\t`);\n\t\t\tmkdirSync(path.join(dir, 'ws'));\n\t\t\twrite('ws/package.json', '{\"exports\":\"./index.js\"}');\n\t\t\twrite('ws/index.js', \"export { open } from '../../src/ws-alias/handler.js';\");\n\t\t\tmkdirSync(path.join(dir, 'metrics'));\n\t\t\twrite('metrics/package.json', '{\"module\":\"./index.js\"}');\n\t\t\twrite('metrics/index.js', \"export { default } from '../../src/ws-alias/metrics.js';\");\n\n\t\t\tconst vite = path.join(fixtureDir, 'node_modules/vite/bin/vite.js');\n\t\t\tconst result = spawnSync(process.execPath, [vite, 'build'], {\n\t\t\t\tcwd: dir, encoding: 'utf8', windowsHide: true, timeout: ALIASED_BUILD_BUDGET_MS\n\t\t\t});\n\t\t\tconst output = result.stdout + result.stderr;\n\t\t\texpect(result.status, output).toBe(0);\n\t\t\texpect(output.match(/websocket\\.handler names the directory/g)).toHaveLength(1);\n\t\t\texpect(output.match(/websocket\\.metrics names the directory/g)).toHaveLength(1);\n\t\t} finally {\n\t\t\trmSync(dir, { recursive: true, force: true });\n\t\t}\n\t}, ALIASED_BUILD_BUDGET_MS);\n});\n"
+			},
+			{
+				"lead": "\t\tconst runtime = await startRealRuntime({ variant });",
+				"ours": "\t\tif (_path === 'Vite plugin') {\n\t\t\tconst dev = spawnSync(process.execPath, ['alias-dev.js', handler, metrics], {\n\t\t\t\tcwd: fixtureDir, encoding: 'utf8', windowsHide: true, timeout: REAL_BOOT_BUDGET_MS,\n\t\t\t\tenv: { ...process.env, FIXTURE_VARIANT: variant, FIXTURE_TEST_BUILD: '1' }\n\t\t\t});\n\t\t\texpect(dev.status, dev.stdout + dev.stderr).toBe(0);\n\t\t}\n\t\tconst runtime = await startRealRuntime({ variant });"
 			}
 		]
 	}

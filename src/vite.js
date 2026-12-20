@@ -3001,7 +3001,7 @@ export default function uws(options = {}) {
 				// a broken metrics module must not stop a dev server from serving -
 				// and reported through the same indexed line the build path uses.
 				if (adapterOption.metrics) {
-					const metricsPath = path.resolve(adapterOption.metrics);
+					const metricsPath = moduleOptionPath(adapterOption.metrics, adapterOption.kit);
 					try {
 						const ns = await loadDevModule(metricsPath);
 						const picked = ns.default ?? ns.metrics ?? ns.registry ?? null;

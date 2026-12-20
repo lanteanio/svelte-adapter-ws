@@ -264,6 +264,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   candidate when you delete one, and serves new code when you recreate
   it. Removing an explicitly configured file refuses upgrades and
   authentication until the file returns.
+- Vite development now resolves SvelteKit aliases in `websocket.metrics`
+  just as [production builds](docs/configuration.md#building-server-modules)
+  do. A configured registry could previously fail to load in development.
 - A hook can read `event.platform?.requestId` during prerendering and
   preview, including [builds without the Vite plugin](docs/configuration.md#building-server-modules).
   When no development server provides a platform, the adapter returns

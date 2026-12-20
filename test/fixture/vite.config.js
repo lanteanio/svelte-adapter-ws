@@ -50,8 +50,8 @@ export default defineConfig({
 	plugins: [
 		sveltekit(directConfig),
 		...(variant.vitePlugin === false ? [] : [uws()]),
-		name === 'envprefix' && {
-			name: 'fixture-origin-dependencies',
+		(name === 'envprefix' || name === 'aliaslib' || name === 'aliaswild') && {
+			name: 'fixture-server-dependencies',
 			enforce: 'post',
 			configEnvironment(_name, config, { command }) {
 				if (command !== 'serve') return;

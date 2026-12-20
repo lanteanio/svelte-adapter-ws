@@ -357,6 +357,15 @@ and `primaryInit` with the app. Each gets a separate entry so starting the
 cluster primary does not load the WebSocket handler. Without the plugin,
 building those modules requires esbuild in the app.
 
+The Vite plugin resolves SvelteKit aliases in `websocket.handler` and
+`websocket.metrics` during development and builds. The esbuild fallback
+resolves them too. In SvelteKit 2, for example, use
+`handler: '$lib/server/socket.js'` or define a plain or wildcard alias in
+`kit.alias`. Use a file path for directories with package entry points,
+since Vite and esbuild may choose different files. The plugin shares the
+metrics registry with routes that import it. The standalone esbuild
+bundle has its own copy, available through `platform.metrics`.
+
 SvelteKit can run server hooks during prerendering and preview. In these
 modes, and in development without the plugin, `event.platform` is undefined.
 Read optional fields with `event.platform?.requestId`. For operations that
