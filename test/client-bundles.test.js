@@ -1,8 +1,8 @@
 // The browser client ships inside every application bundle that imports it,
 // so what a bundler keeps from it is part of its contract. These tests bundle
 // the package the way an application's production build does - minified ESM
-// for the browser, tree-shaken, `svelte` left to the application - and pin
-// two things:
+// for the browser, tree-shaken, `svelte` left to the application - and check
+// the compressed size of each entry alongside two properties:
 //
 //   1. that an entry which never opens a connection carries none of it, one
 //      which never touches a topic carries none of the topic plane, and no
@@ -20,6 +20,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { brotliCompressSync } from 'node:zlib';
 import { parse } from 'acorn';
 import { build } from 'esbuild';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -32,8 +33,9 @@ const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
 /**
  * Minify an application entry for the browser with Svelte external.
  * @param {string} contents
+ * @param {boolean} [splitting]
  */
-async function bundleForBrowser(contents) {
+async function bundleForBrowser(contents, splitting = false) {
 	const result = await build({
 		stdin: { contents, resolveDir: root, loader: 'js' },
 		bundle: true,
@@ -44,18 +46,38 @@ async function bundleForBrowser(contents) {
 		external: ['svelte', 'svelte/*'],
 		write: false,
 		metafile: true,
-		outfile: 'entry.js',
+		...(splitting ? { splitting, outdir: 'split' } : { outfile: 'entry.js' }),
 		absWorkingDir: root,
 		logLevel: 'silent'
 	});
-	const output = Object.values(result.metafile.outputs)[0];
+	const outputs = result.metafile.outputs;
+	const entry = Object.keys(outputs).find(file => outputs[file].entryPoint === '<stdin>');
+	if (!entry) throw new Error('Missing browser entry');
+	// Shared chunks can be reached from both the entry and the lazy renderer.
+	// Follow every static import once and compress each download separately.
+	const eager = new Set([entry]);
+	for (const file of eager) {
+		for (const dependency of outputs[file].imports) {
+			if (!dependency.external && dependency.kind === 'import-statement') eager.add(dependency.path);
+		}
+	}
+	const files = result.outputFiles.filter(file => eager.has(path.relative(root, file.path).replaceAll('\\', '/')));
+	if (files.length !== eager.size) throw new Error('Missing eager browser output');
 	/** @type {Record<string, number>} */
 	const modules = {};
-	for (const [file, { bytesInOutput }] of Object.entries(output.inputs)) {
-		if (bytesInOutput > 0) modules[file.replaceAll('\\', '/')] = bytesInOutput;
+	const lazy = new Set();
+	for (const [chunk, output] of Object.entries(outputs)) {
+		for (const [file, { bytesInOutput }] of Object.entries(output.inputs)) {
+			if (!bytesInOutput) continue;
+			const name = file.replaceAll('\\', '/');
+			if (eager.has(chunk)) modules[name] = bytesInOutput;
+			else lazy.add(name);
+		}
 	}
 	return {
 		text: result.outputFiles[0].text,
+		files,
+		lazy,
 		modules
 	};
 }
@@ -63,6 +85,7 @@ async function bundleForBrowser(contents) {
 const ENTRIES = {
 	status: "import { status } from 'svelte-adapter-ws/client'; globalThis.keep = [status];",
 	connect: "import { connect } from 'svelte-adapter-ws/client'; globalThis.keep = [connect];",
+	connectCore: "import { connectCore } from 'svelte-adapter-ws/client'; globalThis.keep = [connectCore];",
 	on: "import { on } from 'svelte-adapter-ws/client'; globalThis.keep = [on];",
 	crud: "import { crud } from 'svelte-adapter-ws/client'; globalThis.keep = [crud];",
 	// svelte-realtime's shape: a namespace import whose members are read statically.
@@ -70,14 +93,48 @@ const ENTRIES = {
 	full: "export * from 'svelte-adapter-ws/client';"
 };
 
+// Measured independently with the locked esbuild and Node's default Brotli
+// quality. See docs/client.md for the imports and their download costs.
+const BROTLI_BYTES = {
+	status: 6463,
+	connect: 13666,
+	connectCore: 7979,
+	on: 12196,
+	crud: 12823,
+	'namespace connect + status': 13840,
+	full: 16106,
+	'plugins/presence/client': 13205,
+	'plugins/replay/client': 12979,
+	'plugins/crdt/client': 7193,
+	'plugins/crdt/channel': 38122,
+	'plugins/cursor/client': 21655,
+	'plugins/smooth/client': 31425
+};
+
 describe('browser client tree shaking', () => {
-	it('leaves the server observability manifest and formatter out of every entry', async () => {
-		for (const [name, contents] of Object.entries(ENTRIES)) {
-			const { modules } = await bundleForBrowser(contents);
-			for (const file of Object.keys(modules)) {
-				expect(file, name).not.toMatch(/runtime\/(observability-manifest|diagnostic-format|transport-metrics)\.js$/);
+	it.each(Object.entries(BROTLI_BYTES))('bounds eager Brotli bytes and excludes server diagnostics for %s', async (name, measured) => {
+		const contents = ENTRIES[name] ?? `export * from 'svelte-adapter-ws/${name}';`;
+		const cursor = name === 'plugins/cursor/client';
+		const { files, modules, lazy } = await bundleForBrowser(contents, cursor);
+		const bytes = files.reduce((total, file) => total + brotliCompressSync(file.contents).length, 0);
+		const limit = measured + Math.max(256, Math.ceil(measured * 0.02));
+		if (process.env.CLIENT_BUNDLE_REPORT === '1') {
+			const raw = files.reduce((total, file) => total + file.contents.length, 0);
+			console.log(`${name} ${raw} raw / ${bytes} Brotli / ${limit} limit`);
+		}
+		expect(bytes, `${name} Brotli bytes`).toBeLessThanOrEqual(limit);
+		for (const file of [...Object.keys(modules), ...lazy]) {
+			expect(file, name).not.toMatch(/runtime\/(observability-manifest|diagnostic-format|transport-metrics)\.js$/);
+		}
+		if (cursor) {
+			expect(Object.keys(modules)).toContain('src/plugins/cursor/codec.js');
+			for (const file of ['src/plugins/cursor/canvas-fallback.js', 'src/plugins/cursor/render/webgl2.js',
+				'src/plugins/smooth/clock.js', 'src/plugins/smooth/interpolate.js']) {
+				expect(Object.keys(modules)).not.toContain(file);
+				expect(lazy).toContain(file);
 			}
 		}
+		if (name === 'plugins/smooth/client') expect(Object.keys(modules)).toContain('src/plugins/smooth/cell-decode.js');
 	});
 
 	it('keeps the connection out of an entry that never opens one', async () => {

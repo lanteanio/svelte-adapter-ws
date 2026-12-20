@@ -51,3 +51,43 @@ fresh WebSocket URL on each attempt. Set `refreshOnUnauthorized` to retry a
 `4401` close with fresh credentials. A `4403` revocation stays terminal. See
 [Connection URL providers](./connection-url-provider.md) for the provider
 contract and single-use ticket examples.
+
+## Browser download sizes
+
+Import only the helpers you need. For example, `connectCore` opens a
+connection for requests and sends without subscribing to topics. Import
+`connect` for the full connection API. Importing the client solely for its
+side effects emits no JavaScript.
+
+The table measures independent browser entries in bytes. Shared code means
+the rows do not add up to the size of an application. The comparison uses
+the same imports before and after the connection retry, cursor welcome,
+float stream and Smooth observer changes. The minified and Brotli columns
+show the latter build. Plugin rows use the full subpath export.
+
+| Import | Earlier Brotli | Minified | Brotli | Limit | Included behavior |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `status` | 6,429 | 17,738 | 6,463 | 6,719 | Observe connection status and retries |
+| `connect` | 13,632 | 41,394 | 13,666 | 13,940 | Open a connection with topic subscriptions |
+| `connectCore` | 7,903 | 22,142 | 7,979 | 8,235 | Open a connection for requests and sends |
+| `on` | 12,169 | 37,011 | 12,196 | 12,452 | Subscribe to a topic and receive events |
+| `crud` | 12,776 | 38,767 | 12,823 | 13,080 | Apply create, update and delete events to a collection |
+| Namespace `connect` and `status` | 13,781 | 41,791 | 13,840 | 14,117 | Open and observe a connection through two named members |
+| Full client | 16,078 | 48,652 | 16,106 | 16,429 | All client exports, including ingress writers |
+| `plugins/presence/client` | 13,154 | 40,087 | 13,205 | 13,470 | Track membership and expire stale entries |
+| `plugins/replay/client` | 12,941 | 39,430 | 12,979 | 13,239 | Recover missed events from a sequence offset |
+| `plugins/crdt/client` | 7,193 | 22,110 | 7,193 | 7,449 | Receive binary document frames |
+| `plugins/crdt/channel` | 38,123 | 130,659 | 38,122 | 38,885 | Synchronize a local Yjs document |
+| `plugins/cursor/client` | 21,554 | 65,372 | 21,655 | 22,089 | Subscribe to cursor updates and start the renderer on demand |
+| `plugins/smooth/client` | 31,267 | 98,039 | 31,425 | 32,054 | Predict, interpolate and decode cell updates immediately |
+
+These are minified browser ES modules built with esbuild 0.28.2, with
+Svelte supplied by the application. Node 24.13.1 compressed each file
+separately using Brotli 1.2.0 at default quality. The cursor measurement
+includes all statically imported chunks and excludes the lazy canvas
+renderer. Each entry can grow by 256 bytes or 2% rounded up, whichever
+is larger. Smaller downloads always fit.
+
+To print the measurements from the installed toolchain, set
+`CLIENT_BUNDLE_REPORT=1` and run
+`npm test -- test/client-bundles.test.js --reporter=verbose`.

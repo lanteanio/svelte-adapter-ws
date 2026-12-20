@@ -88,6 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The test suite discovers Vite server tests and metrics registrations
   from the project files. Server log checks ignore comments and browser
   client entries. The API probe writes a local report.
+- Browser builds now check [compressed download limits](docs/client.md#browser-download-sizes)
+  for 13 client and plugin imports. The cursor limit covers the initial
+  download, including shared chunks. Smooth includes its cell decoder.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files
   over 4 MiB and overflow assets stream from the indexed build directory.
 - SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
