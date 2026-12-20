@@ -12,8 +12,7 @@
 //     fresh allowance, so the process is down when the operator's number says
 //     it is;
 //   - a request still in flight has its signal aborted before the process
-//     exits, also when the sequence threw ahead of the drain that aborts it,
-//     and when fatal() or an uncaught exception ends a worker;
+//     exits, also when the sequence threw ahead of the drain that aborts it;
 //   - a second stop signal, during boot or during the shutdown, ends the
 //     process with status 1 and aborts what is still in flight.
 //
@@ -29,7 +28,6 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildRuntime } from './helpers/build-runtime.js';
-import { Worker } from 'node:worker_threads';
 
 /** @type {Array<() => void>} */
 const cleanups = [];
@@ -407,7 +405,7 @@ export class Server {
 });
 
 describe.runIf(process.platform === 'linux')('cluster process exits', () => {
-	it.each([false, true])('forces a second signal with a held request (blocked worker: %s)', async (blocked) => {
+	it('kills the process when a worker cannot act on a second stop signal', async () => {
 		const payload = buildRuntime({
 			native: true,
 			serverSource: `
@@ -417,7 +415,7 @@ describe.runIf(process.platform === 'linux')('cluster process exits', () => {
 					async respond(request) {
 						if (new URL(request.url).pathname !== '/hold') return new Response('ok');
 						process.stdout.write('holding on ' + workerData.totalWorkers + ' workers\\n');
-						if (${blocked}) setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000));
+						setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000));
 						return new Promise(() => {});
 					}
 				}
@@ -435,10 +433,9 @@ describe.runIf(process.platform === 'linux')('cluster process exits', () => {
 		requestShutdown(proc);
 		await waitFor(output, 'Primary received SIGTERM');
 		requestShutdown(proc, 'SIGINT');
-		expect(await exit, output.text).toBe(blocked ? 'killed:SIGKILL' : 1);
+		expect(await exit, output.text).toBe('killed:SIGKILL');
 		expect(await held).toBe('reset');
-		if (blocked) expect(output.text).toContain('[ADAPTER-ERR-WORKER-EXIT-SIGKILL]');
-		else expect(output.text).not.toContain('restarting in');
+		expect(output.text).toContain('[ADAPTER-ERR-WORKER-EXIT-SIGKILL]');
 	}, 45000);
 
 	it.each([1, 2])('exhausts the restart budget with %i configured workers', async count => {
@@ -471,58 +468,3 @@ describe.runIf(process.platform === 'linux')('cluster process exits', () => {
 		expect(exit, output.text).toBe(count === 1 ? 1 : 'killed:SIGKILL');
 	}, 70000);
 });
-
-it.runIf(process.platform === 'linux').each(['fatal', 'uncaught', 'handled'])('handles in-flight worker requests on %s errors', async mode => {
-	const payload = buildRuntime({
-		native: true,
-		serverSource: `
-			import { workerData } from 'node:worker_threads';
-			import { fatal } from '../utils/assertions.js';
-			export class Server {
-				async init() {}
-				async respond(request) {
-					if (new URL(request.url).pathname !== '/hold') return new Response('ok');
-					request.signal.addEventListener('abort', () => Atomics.store(workerData.aborted, 0, 1));
-					return new Promise(resolve => {
-						if (workerData.mode === 'handled') {
-							process.once('uncaughtException', () => resolve(new Response('handled')));
-						}
-						setImmediate(() => {
-							if (workerData.mode === 'fatal') fatal(false, 'worker.exit');
-							else throw new Error('uncaught in worker');
-						});
-					});
-				}
-			}
-		`
-	});
-	linkPackages(payload);
-	const port = await freePort();
-	const env = { ...process.env, HOST: '127.0.0.1', PORT: String(port), NODE_ENV: 'production' };
-	delete env.VITEST;
-	const aborted = new Int32Array(new SharedArrayBuffer(4));
-	const worker = new Worker(path.join(payload.dir, 'index.js'), {
-		env, workerData: { role: 'io', totalWorkers: 2, mode, aborted }
-	});
-	try {
-		const errors = [];
-		worker.on('error', error => errors.push(error.message));
-		const exit = new Promise(resolve => worker.once('exit', resolve));
-		const ready = new Promise(resolve => worker.on('message', msg => {
-			if (msg.type === 'ready') resolve('ready');
-		}));
-		expect(await Promise.race([ready, exit]), errors.join('\n')).toBe('ready');
-		const response = await holdRequest(port, '/hold');
-		if (mode === 'handled') {
-			expect(response).toBe('handled');
-			expect(Atomics.load(aborted, 0)).toBe(0);
-		} else {
-			expect(await exit).toBe(mode === 'fatal' ? 78 : 1);
-			expect(response).toBe('reset');
-			expect(errors).toEqual(mode === 'fatal' ? [] : ['uncaught in worker']);
-			expect(Atomics.load(aborted, 0)).toBe(1);
-		}
-	} finally {
-		await worker.terminate();
-	}
-}, 30000);

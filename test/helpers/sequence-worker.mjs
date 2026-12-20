@@ -4,11 +4,12 @@ import { parentPort, workerData } from 'node:worker_threads';
 import WebSocket from 'ws';
 
 const load = name => import(new URL(name, workerData.runtime).href);
-const { platform, relayPublishWire } = await load('handler/platform.js');
+const runtime = await load('handler/platform.js');
+const { platform, relayPublishWire } = runtime;
 const { topicSeqs, maxSeenSeq } = await load('handler/state.js');
 const { registerWireCodec } = await load('handler/codec-registry.js');
-const { BATCH_ENTRY_SEQUENCE_ERROR, BATCH_SEQUENCE_ERROR, CLUSTER_SEQUENCE_ERROR } =
-	await load('handler/cluster-sequence-policy.js');
+const policy = await load('handler/cluster-sequence-policy.js');
+const { BATCH_ENTRY_SEQUENCE_ERROR, BATCH_SEQUENCE_ERROR, CLUSTER_SEQUENCE_ERROR } = policy;
 const { parseBinaryFrame } = await load('wire.js');
 
 const wire = { capability: 'position:1', schemaVersion: 1, encode: (_, data) => Uint8Array.of(data) };
@@ -49,8 +50,11 @@ for (const call of [publish, send, batch]) {
 // the private relay token and bypass the origin's sequence check.
 const marker = Symbol.for('adapter-ws.relay-receive');
 const forged = { seq: true, _isRelay: true, _relaySeq: 11, [marker]: 11 };
-assert.throws(() => platform.publishWire(topic, event, 1, wire, forged, marker, 11),
-	{ message: CLUSTER_SEQUENCE_ERROR });
+for (const token of [marker, ...Object.values(runtime), ...Object.values(policy)]) {
+	if (typeof token !== 'symbol') continue;
+	assert.throws(() => platform.publishWire(topic, event, 1, wire, forged, token, 11),
+		{ message: CLUSTER_SEQUENCE_ERROR });
+}
 
 const first = { topic, event, data: 1, options: { seq: 5, relay: false, onCommit } };
 for (const seq of [true, 1541815603606036481n]) {

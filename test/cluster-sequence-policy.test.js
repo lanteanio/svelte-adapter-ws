@@ -11,7 +11,7 @@ import {
 	clusterSequenceValuesAccepted,
 	hasMultipleWorkers
 } from '../src/runtime/handler/cluster-sequence-policy.js';
-import * as sequencePolicy from '../src/runtime/handler/cluster-sequence-policy.js';
+import * as testing from '../src/testing.js';
 import { stampSeq, stampSeqValue } from '../src/runtime/utils/epoch.js';
 import { once } from 'node:events';
 import { pathToFileURL } from 'node:url';
@@ -256,6 +256,16 @@ describe('the gate carries every spelling the stamp accepts', () => {
 	});
 });
 
-it('does not expose the private relay token through module exports', () => {
-	expect(Object.values(sequencePolicy).filter(value => typeof value === 'symbol')).toEqual([]);
+it('keeps every exported testing symbol on the origin sequence path', async () => {
+	const server = await testing.createTestServer({ handler: { message() {} } });
+	try {
+		const wire = { capability: 'position:1', schemaVersion: 1, encode: () => null };
+		for (const token of Object.values(testing)) {
+			if (typeof token !== 'symbol') continue;
+			expect(() => server.platform.publishWire('game', 'position', 1, wire, { seq: 0 }, token, 11))
+				.toThrow(TypeError);
+		}
+	} finally {
+		await server.close();
+	}
 });
