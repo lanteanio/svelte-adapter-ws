@@ -209,6 +209,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Throttle and debounce now report failed deferred publishes once per update
+  through the operational event sink.
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the
   failed request releases its timer without disturbing another request.

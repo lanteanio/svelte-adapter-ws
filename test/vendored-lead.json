@@ -83,7 +83,8 @@
 		"src/plugins/lock/server.js": "846cdab3",
 		"src/plugins/queue/server.js": "74990b8d",
 		"src/plugins/session/server.js": "2fbfc56a",
-		"src/plugins/throttle/server.js": "c932568e",
+		"src/plugins/throttle/server.js": "1e21183d",
+		"test/throttle-timer-survival.test.js": "1e21183d",
 		"src/plugins/webhooks/controls.js": "e4ff8c50",
 		"src/plugins/webhooks/server.js": "846cdab3",
 		"src/plugins/webhooks/server.d.ts": "7e7216dc",
@@ -1005,7 +1006,7 @@
 			]
 		},
 		"src/runtime/error-registry.js": {
-			"rev": "c932568e",
+			"rev": "1e21183d",
 			"ranges": [
 				[
 					72,
@@ -1020,16 +1021,28 @@
 					83
 				],
 				[
+					118,
+					119,
+					123,
+					125
+				],
+				[
 					781,
 					781,
-					786,
-					803
+					787,
+					804
 				],
 				[
 					1055,
 					1055,
-					1113,
-					1131
+					1114,
+					1132
+				],
+				[
+					1736,
+					1737,
+					1830,
+					1848
 				]
 			]
 		},

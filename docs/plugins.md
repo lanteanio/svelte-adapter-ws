@@ -148,6 +148,10 @@ subscribe with a `ref` and no `recover` field. That subscribe uses the offset
 after authorization, before live delivery. A subscription cap refusal keeps
 the offset for the retry. See [the resume protocol](../PROTOCOL.md#35-resume).
 
+## Throttle and debounce
+
+If `platform.publish()` throws on a timer or when the limiter evicts a topic, the limiter reports [`throttle.publish-failed`](./errors.md#adapter-err-throttle-publish) once through the operational event sink. An immediate publish or explicit `flush()` throws back to the caller.
+
 ## Cursor moves
 
 `move(topic, { x, y })` uses compact binary ingress when the server accepts

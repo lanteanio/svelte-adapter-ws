@@ -2573,10 +2573,10 @@ export const platform = {
 	 * @param {{ key?: string, topic: string, event: string, data?: unknown }} message
 	 */
 	sendCoalesced(ws, { key, topic, event, data }) {
+		const prefix = envelopePrefix(topic, event);
 		let userData;
 		try { userData = ws.getUserData(); }
 		catch { counters.closedWsAborts++; return; }
-		const prefix = envelopePrefix(topic, event);
 		let pending = userData[WS_COALESCED];
 		if (!pending) {
 			pending = new CoalescedQueue();
@@ -3339,7 +3339,7 @@ export function flushCoalescedFor(ws, callerEntry, callerUserData, callerKey) {
 		setTimer(() => {
 			coalescedContinuations.delete(pending);
 			if (!wsConnections.has(ws)) { pending.clear(); return; }
-			flushCoalescedFor(ws);
+			try { flushCoalescedFor(ws); } catch { pending.clear(); }
 		}, 0);
 	}
 	if (callerError !== null) throw callerError;
