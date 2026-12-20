@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
 import { createUpgradeAdmission, resolveWaitingRoom } from '../src/runtime/utils.js';
 import { resetRuntimeEnv, setRuntimeEnv } from '../src/runtime/runtime.js';
 
@@ -150,17 +149,29 @@ describe('bounded upgrade deferral', () => {
 		expect(resolveWaitingRoom(undefined, () => ({}))).toBeNull();
 	});
 
-	it('uses no front-removing array operation in the queue implementation', () => {
-		const source = readFileSync(new URL('../src/runtime/utils/upgrade-admission.js', import.meta.url), 'utf8');
-		// Both anchors are asserted because the assertion below is a NEGATIVE
-		// one, and an empty slice satisfies it without reading anything. Rename
-		// the opening anchor and indexOf returns -1, which slice reads as
-		// one-before-the-end: the carve collapses to nothing and the pin passes
-		// while checking no code at all.
-		const start = source.indexOf('export function createUpgradeAdmission');
-		expect(start, 'createUpgradeAdmission must stay findable by name').toBeGreaterThan(-1);
-		const end = source.indexOf('\nexport ', start + 1);
-		expect(end, 'the closing anchor moved, so this carve no longer spans the queue').toBeGreaterThan(start);
-		expect(source.slice(start, end)).not.toContain('.shift(');
+	it('drains a full queue without shifting the remaining entries', () => {
+		const runtime = controlledRuntime();
+		const admission = createUpgradeAdmission({ perTickBudget: 32, maxDeferred: 1024 });
+		const served = [];
+		for (let i = 0; i < 1056; i++) admission.admit(() => served.push(i));
+		expect(admission.deferredDepth).toBe(1024);
+		// Count work done by front removal, including the remaining items
+		// moved by each call. The scheduler itself shifts one timer at a time.
+		const shift = Array.prototype.shift;
+		let moved = 0;
+		Array.prototype.shift = function () {
+			moved += Math.max(0, this.length - 1);
+			return shift.call(this);
+		};
+		try {
+			for (let i = 0; i < 32; i++) runtime.runImmediate();
+		} finally {
+			Array.prototype.shift = shift;
+		}
+		expect(moved).toBe(0);
+		expect(served).toEqual(Array.from({ length: 1056 }, (_, index) => index));
+		expect(admission.deferredDepth).toBe(0);
+		runtime.runImmediate(); // Replenish the final tick budget.
+		expect(runtime.scheduled).toBe(0);
 	});
 });

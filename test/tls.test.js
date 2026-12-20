@@ -8,13 +8,12 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 
 const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'tls');
-const tlsSource = readFileSync(new URL('../src/runtime/handler/tls.js', import.meta.url), 'utf8');
 
 // CN-only renewal coverage generates a legacy certificate with openssl.
 function findOpenssl() {
@@ -79,7 +78,7 @@ async function bootTls(prefix, envVars) {
 		for (const k of Object.keys(envVars)) delete process.env[prefix + k];
 		payload.cleanup();
 	});
-	return rt;
+	return { ...rt, dir: payload.dir };
 }
 
 /**
@@ -556,18 +555,42 @@ describe('native TLS', () => {
 		expect(handler.tlsReloadState().generation).toBe(1);
 	});
 
-	it('disarms the expiry sentinel with the watchers when the server closes', () => {
-		// A degraded process that kept its hourly expiry line going after its
-		// server was gone would be reporting on a certificate it no longer
-		// serves. Pinned at the source: the sentinel is module state with no
-		// readable surface, and what is being held is that the watcher's close
-		// handler reaches the one call that drops it, and that the call drops it.
-		const arm = tlsSource.slice(tlsSource.indexOf('function armHotReload('));
-		const closeHandler = arm.slice(arm.indexOf("server.once('close'"), arm.indexOf('\n\t});', arm.indexOf("server.once('close'")));
-		expect(closeHandler, 'the close handler no longer stops the reload path').toContain('stopTlsReload();');
-		const stateSource = readFileSync(new URL('../src/runtime/handler/tls-state.js', import.meta.url), 'utf8');
-		const stop = stateSource.slice(stateSource.indexOf('export function stopTlsReload()'));
-		expect(stop.slice(0, stop.indexOf('\n}')), 'stopTlsReload no longer disarms the sentinel').toContain('disarmTlsExpirySentinel();');
+	it('disarms the expiry sentinel with the watchers when the server closes', async () => {
+		const dir = mkdtempSync(path.join(tmpdir(), 'saw-tls-close-'));
+		const cert = path.join(dir, 'live.crt');
+		copyFileSync(path.join(fixtures, 'localhost.crt'), cert);
+		const rt = await bootTls('SAW_CLOSE_', {
+			SSL_CERT: cert,
+			SSL_KEY: path.join(fixtures, 'localhost.key')
+		});
+		cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+		const runtime = await import(pathToFileURL(path.join(rt.dir, 'runtime.js')).href);
+		const live = new Set();
+		runtime.setRuntimeEnv({ timers: {
+			setInterval(...args) {
+				const timer = setInterval(...args);
+				live.add(timer);
+				return timer;
+			},
+			clearInterval(timer) {
+				live.delete(timer);
+				clearInterval(timer);
+			}
+		} }, { force: true });
+		try {
+			// A mismatched key leaves the old certificate in service and
+			// starts hourly expiry reports until renewal or shutdown.
+			copyFileSync(path.join(fixtures, 'sni.crt'), cert);
+			rt.handler.reloadTls();
+			expect(rt.handler.tlsReloadState().degraded).not.toBeNull();
+			expect(live.size).toBe(1);
+			await rt.close();
+			expect(rt.handler.tlsReloadState().watching).toBe(false);
+			expect(live.size).toBe(0);
+		} finally {
+			for (const timer of live) clearInterval(timer);
+			runtime.resetRuntimeEnv();
+		}
 	});
 
 });
