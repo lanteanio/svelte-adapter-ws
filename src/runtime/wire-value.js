@@ -211,7 +211,12 @@ export function stringifyState(key, value, capture) {
  * @param {WriteValueOptions} [options]
  */
 export function writeValue(w, v, options) {
-	writeRoot(w, v, undefined, undefined, undefined, options?.shapeIntern ? new Map() : null);
+	writeRoot(w, v, undefined, undefined, undefined, options?.shapeIntern ? new ShapeTable() : null);
+}
+
+/** @param {ByteWriter} w @param {any} v */
+export function writePlainValue(w, v) {
+	writeRoot(w, v);
 }
 
 /** A valid state needs its enclosing JSON key or escaping rules. */
@@ -248,7 +253,7 @@ export function writeStateValue(w, v, capture, fields) {
  * @param {typeof statePolicy} [policy]
  * @param {StateReads} [capture]
  * @param {{keys: string[], values: any[]}} [fields]
- * @param {Map<string, number> | null} [shapes]
+ * @param {ShapeTable | null} [shapes]
  */
 function writeRoot(w, v, policy, capture, fields, shapes = null) {
 	if (w.valueNodes >= MAX_VALUE_NODES) throw new CompactValueLimitError('wire-value: node limit exceeded');
@@ -404,7 +409,7 @@ export function writeStateName(w, name) {
  * @param {ByteWriter} w
  * @param {string} s
  */
-function writeStringValue(w, s) {
+export function writeStringValue(w, s) {
 	if (writeAscii(w, s, INLINE_STR_BASE, INLINE_STR_MAX)) return;
 	const len = s.length;
 	// Every UTF-16 code unit encodes to at least 1 UTF-8 byte, so strings longer
@@ -430,7 +435,7 @@ function writeStringValue(w, s) {
 	}
 }
 
-/** @param {ByteWriter} w @param {any} v @param {number} depth @param {typeof statePolicy} [policy] @param {StateReads} [capture] @param {{keys: string[], values: any[]}} [fields] @param {Map<string, number> | null} [shapes] */
+/** @param {ByteWriter} w @param {any} v @param {number} depth @param {typeof statePolicy} [policy] @param {StateReads} [capture] @param {{keys: string[], values: any[]}} [fields] @param {ShapeTable | null} [shapes] */
 function writeNode(w, v, depth, policy, capture, fields, shapes) {
 	// null / undefined and anything JSON drops-to-null at a value position.
 	if (v === null || v === undefined) { w.u8(TAG_NULL); return; }
@@ -489,63 +494,7 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 		// only if some fields were omitted, as in JSON.stringify.
 		reserveChildren(w, 0, depth);
 		const keys = fields ? fields.keys : Object.keys(v);
-		if (shapes !== null && shapes !== undefined) {
-			/** @type {string[]} */
-			const keptKeys = [];
-			/** @type {any[]} */
-			const keptVals = [];
-			for (let i = 0; i < keys.length; i++) {
-				const key = keys[i];
-				const val = fields ? fields.values[i] : policy ? policy.field(v, key, capture) : v[key];
-				const vt = typeof val;
-				if (val === undefined || vt === 'symbol') continue;
-				if (vt === 'function') {
-					if (policy) policy.check(val, vt, capture);
-					continue;
-				}
-				if (keptKeys.length >= MAX_VALUE_NODES - w.valueNodes) {
-					throw new CompactValueLimitError('wire-value: node limit exceeded');
-				}
-				keptKeys.push(key);
-				keptVals.push(val);
-			}
-			const n = keptKeys.length;
-			reserveChildren(w, n, depth);
-			if (n === 0) {
-				w.u8(TAG_OBJECT);
-				w.u8(0);
-				return;
-			}
-			let sig = '';
-			for (let i = 0; i < n; i++) {
-				const k = keptKeys[i];
-				sig += k.length + ':' + k + ',';
-			}
-			const existing = shapes.get(sig);
-			if (existing !== undefined) {
-				w.u8(TAG_SHAPE_REF);
-				w.varint(existing);
-				for (let i = 0; i < n; i++) writeNode(w, keptVals[i], depth + 1, policy, capture, undefined, shapes);
-			} else if (shapes.size < MAX_SHAPES) {
-				shapes.set(sig, shapes.size);
-				w.u8(TAG_SHAPE_DEF);
-				w.varint(n);
-				for (let i = 0; i < n; i++) {
-					if (policy) policy.name(w, keptKeys[i]);
-					else w.str(keptKeys[i]);
-				}
-				for (let i = 0; i < n; i++) writeNode(w, keptVals[i], depth + 1, policy, capture, undefined, shapes);
-			} else {
-				w.u8(TAG_OBJECT);
-				w.varint(n);
-				for (let i = 0; i < n; i++) {
-					if (policy) policy.name(w, keptKeys[i]);
-					else w.str(keptKeys[i]);
-					writeNode(w, keptVals[i], depth + 1, policy, capture, undefined, shapes);
-				}
-			}
-			return;
-		}
+		if (shapes) return shapes.write(w, v, depth, keys);
 		w.u8(TAG_OBJECT);
 		const countAt = w.len;
 		w.varint(keys.length);
@@ -581,6 +530,63 @@ function writeNode(w, v, depth, policy, capture, fields, shapes) {
 	w.u8(TAG_NULL);
 }
 
+/**
+ * Only writeValue with shapeIntern enabled needs an encoder table.
+ * Plain command writers can omit this code and still decode every shape.
+ * @extends {Map<string, number>}
+ */
+class ShapeTable extends Map {
+	/** @param {ByteWriter} w @param {any} v @param {number} depth @param {string[]} keys */
+	write(w, v, depth, keys) {
+		/** @type {string[]} */
+		const keptKeys = [];
+		/** @type {any[]} */
+		const keptVals = [];
+		for (let i = 0; i < keys.length; i++) {
+			const key = keys[i];
+			const val = v[key];
+			const vt = typeof val;
+			if (val === undefined || vt === 'symbol' || vt === 'function') continue;
+			if (keptKeys.length >= MAX_VALUE_NODES - w.valueNodes) {
+				throw new CompactValueLimitError('wire-value: node limit exceeded');
+			}
+			keptKeys.push(key);
+			keptVals.push(val);
+		}
+		const n = keptKeys.length;
+		reserveChildren(w, n, depth);
+		if (n === 0) {
+			w.u8(TAG_OBJECT);
+			w.u8(0);
+			return;
+		}
+		let sig = '';
+		for (let i = 0; i < n; i++) {
+			const k = keptKeys[i];
+			sig += k.length + ':' + k + ',';
+		}
+		const existing = this.get(sig);
+		if (existing !== undefined) {
+			w.u8(TAG_SHAPE_REF);
+			w.varint(existing);
+		} else if (this.size < MAX_SHAPES) {
+			this.set(sig, this.size);
+			w.u8(TAG_SHAPE_DEF);
+			w.varint(n);
+			for (let i = 0; i < n; i++) w.str(keptKeys[i]);
+		} else {
+			w.u8(TAG_OBJECT);
+			w.varint(n);
+			for (let i = 0; i < n; i++) {
+				w.str(keptKeys[i]);
+				writeNode(w, keptVals[i], depth + 1, undefined, undefined, undefined, this);
+			}
+			return;
+		}
+		for (let i = 0; i < n; i++) writeNode(w, keptVals[i], depth + 1, undefined, undefined, undefined, this);
+	}
+}
+
 /** @param {ByteWriter} w @param {number} count @param {number} depth */
 function reserveChildren(w, count, depth) {
 	if (depth >= MAX_VALUE_DEPTH) throw new CompactValueLimitError('wire-value: nesting limit exceeded');
@@ -594,15 +600,104 @@ function reserveChildren(w, count, depth) {
  * @returns {any}
  */
 export function readValue(r) {
+	return readRoot(r, readNode);
+}
+
+/** @param {ByteReader} r @param {typeof readNode} read */
+function readRoot(r, read) {
 	if (r.valueNodes >= MAX_VALUE_NODES) throw new RangeError('wire-value: node limit exceeded');
 	r.valueNodes++;
 	const prevShapes = r._shapes;
 	r._shapes = null;
 	try {
-		return readNode(r, 0);
+		return read(r, 0);
 	} finally {
 		r._shapes = prevShapes;
 	}
+}
+
+/** @param {ByteReader} r */
+export function readCellValue(r) {
+	return readRoot(r, readCellRoot);
+}
+
+// For repeated wide states, spread a blank object with the expected keys.
+// The sixteen slots hold short property names and null placeholders only.
+/** @type {({ keys: string[], template: Record<string, null> | null, skip: number } | undefined)[]} */
+const templates = [];
+
+// Keep separate spread sites for different layouts. After several different
+// source shapes at one site, V8 switches to a much slower generic copy.
+/** @param {Record<string, null>} template @param {number} at */
+function cloneTemplate(template, at) {
+	switch (at & 3) {
+		case 0: return { ...template };
+		case 1: return { ...template };
+		case 2: return { ...template };
+		default: return { ...template };
+	}
+}
+
+// Cached names are ASCII with a single-byte length. Only advance once the
+// entire name matches. The ordinary reader handles other names and truncation.
+/** @param {ByteReader} r @param {string} name */
+function expectedName(r, name) {
+	const buf = r._buf;
+	const start = r.pos;
+	if (buf[start] !== name.length) return r.str();
+	for (let i = 0; i < name.length; i++) {
+		if (name.charCodeAt(i) !== buf[start + i + 1]) return r.str();
+	}
+	r.pos = start + name.length + 1;
+	return name;
+}
+
+/** @param {ByteReader} r */
+function readCellRoot(r) {
+	const n = r._buf[r.pos + 1];
+	if (r._buf[r.pos] !== TAG_OBJECT || !(n >= 16 && n <= 96)) return readNode(r, 0);
+	// Use the width and start of the first name as a hint only. Avoid
+	// repeatedly building and discarding templates for changing records.
+	const at = (n ^ (n >>> 4) ^ r._buf[r.pos + 2] ^ r._buf[r.pos + 3]) & 15;
+	const prior = templates[at];
+	if (prior?.skip) {
+		if (--prior.skip === 0) templates[at] = undefined;
+		return readNode(r, 0);
+	}
+	r.pos += 2;
+	reserveReadCount(r, n, 0, 2);
+	let hint = prior?.keys.length === n ? prior : undefined;
+	/** @type {Record<string, any>} */
+	const out = hint?.template ? cloneTemplate(hint.template, at) : {};
+	for (let i = 0; i < n; i++) {
+		const key = hint ? expectedName(r, hint.keys[i]) : r.str();
+		if (hint && key !== hint.keys[i]) {
+			hint.skip = 32;
+			// Template keys are unique. Preserve the decoded prefix and
+			// resume normal insertion order from the first mismatch.
+			if (hint.template) for (let j = i; j < n; j++) delete out[hint.keys[j]];
+			hint = undefined;
+		}
+		let value;
+		if (r._buf[r.pos] === TAG_INT) {
+			r.pos++;
+			value = readInteger(r);
+		} else {
+			value = readNode(r, 1);
+		}
+		if (key === '__proto__') Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+		else out[key] = value;
+	}
+	if (hint) {
+		hint.template ??= Object.fromEntries(hint.keys.map(k => [k, null]));
+	} else if (prior) {
+		prior.skip = 32;
+	} else {
+		const keys = Object.keys(out);
+		const usable = keys.length === n && keys.every(k => k.length <= 16 && !/[^\x00-\x7f]/.test(k));
+		templates[at] = { keys: usable ? keys : [], template: null, skip: usable ? 0 : 32 };
+	}
+	return out;
 }
 
 /**
@@ -685,6 +780,15 @@ function readShapeValues(r, keys, depth) {
 	return out;
 }
 
+/** @param {ByteReader} r */
+function readInteger(r) {
+	const u = r.varint();
+	if (!Number.isSafeInteger(u)) throw new RangeError('wire-value: integer varint overflow');
+	// Only the low 32 bits survive a bitwise operation.
+	if (u <= 0xffffffff) return (u >>> 1) ^ -(u & 1);
+	return u % 2 === 0 ? u / 2 : -(u + 1) / 2;
+}
+
 /** @param {ByteReader} r @param {number} depth @param {number} tag */
 function readOtherNode(r, depth, tag) {
 	if (tag >= INLINE_STR_BASE) {
@@ -698,12 +802,7 @@ function readOtherNode(r, depth, tag) {
 		case TAG_NULL: return null;
 		case TAG_FALSE: return false;
 		case TAG_TRUE: return true;
-		case TAG_INT: {
-			const u = r.varint();
-			if (!Number.isSafeInteger(u)) throw new RangeError('wire-value: integer varint overflow');
-			// un-zigzag: even -> +u/2, odd -> -(u+1)/2. Integer math throughout.
-			return (u % 2 === 0) ? u / 2 : -(u + 1) / 2;
-		}
+		case TAG_INT: return readInteger(r);
 		case TAG_STRING: return r.str();
 		case TAG_ARRAY:
 			if (depth >= MAX_VALUE_DEPTH) throw new RangeError('wire-value: nesting limit exceeded');

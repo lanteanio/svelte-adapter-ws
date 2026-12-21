@@ -580,3 +580,26 @@ catch-up commands neither establish nor evict that history, and full sync,
 reset and prediction overflow clear it. A snap clears the correction and render
 sweep while preserving unacknowledged command replay. `snapSpeedPerSec: 0`
 disables the speed check; the separate `snapGapMs` rule still applies.
+
+## Smooth wire decoding and acknowledgements
+
+CellSnap decodes each record independently. For repeated layouts with
+16 to 96 fields, the decoder can reuse a blank object template. It checks
+every field name against the incoming bytes and returns a fresh object.
+Only short ASCII names and empty slots are cached. Changing layouts fall
+back to ordinary decoding without a reset or another snapshot.
+
+Grouped Smooth updates can change labels and numeric fields together. For
+known entities the decoder reuses active numeric streams and waits for the
+entire group before retiring a field. An incomplete group leaves the
+previous state intact. Between consecutive groups of the same size, a
+repeated numeric update reuses the stream lookup for its row. Changing
+the entity or field list makes the decoder resolve it again.
+
+Cursor and Smooth append up to 16 bytes of packed numbers directly to
+the frame without creating a temporary byte view. The final byte still
+uses zeroes for any unused bits.
+
+An owner acknowledgement with one changed text field writes that field
+directly into the outgoing frame. The encoder remembers a detached value,
+so a short label sliced from a larger string can outlive its source.

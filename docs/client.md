@@ -58,6 +58,11 @@ fresh WebSocket URL on each attempt. Set `refreshOnUnauthorized` to retry a
 [Connection URL providers](./connection-url-provider.md) for the provider
 contract and single-use ticket examples.
 
+Calling `connect({ debug: true })` includes console reports for overload,
+revocation, binary ingress, permanent closure and dropped sends. A page
+that imports only the status store omits those reports and the unused
+clock helpers. The connection still reports status changes to the store.
+
 ## Browser download sizes
 
 Import only the helpers you need. For example, `connectCore` opens a
@@ -67,26 +72,25 @@ side effects emits no JavaScript.
 
 The table measures independent browser entries in bytes. Shared code means
 the rows do not add up to the size of an application. The comparison uses
-the same imports before and after the connection retry, cursor welcome,
-float stream, Smooth observer and read-only document changes. The minified
-and Brotli columns show the latter build. Plugin rows use the full subpath
-export.
+the same imports before and after the timing helper, implicit diagnostic,
+Smooth decoding and CellSnap template changes. The minified and Brotli
+columns show the current build. Plugin rows use the full subpath export.
 
 | Import | Earlier Brotli | Minified | Brotli | Limit | Included behavior |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `status` | 6,429 | 17,738 | 6,463 | 6,719 | Observe connection status and retries |
-| `connect` | 13,632 | 41,394 | 13,666 | 13,940 | Open a connection with topic subscriptions |
-| `connectCore` | 7,903 | 22,142 | 7,979 | 8,235 | Open a connection for requests and sends |
-| `on` | 12,169 | 37,011 | 12,196 | 12,452 | Subscribe to a topic and receive events |
-| `crud` | 12,776 | 38,767 | 12,823 | 13,080 | Apply create, update and delete events to a collection |
-| Namespace `connect` and `status` | 13,781 | 41,791 | 13,840 | 14,117 | Open and observe a connection through two named members |
-| Full client | 16,078 | 48,652 | 16,106 | 16,429 | All client exports, including ingress writers |
-| `plugins/presence/client` | 13,154 | 40,087 | 13,205 | 13,470 | Track membership and expire stale entries |
-| `plugins/replay/client` | 12,941 | 39,430 | 12,979 | 13,239 | Recover missed events from a sequence offset |
-| `plugins/crdt/client` | 7,193 | 22,110 | 7,193 | 7,449 | Receive binary document frames |
-| `plugins/crdt/channel` | 38,123 | 132,544 | 38,831 | 39,608 | Synchronize a local Yjs document |
-| `plugins/cursor/client` | 21,554 | 65,115 | 21,554 | 21,986 | Subscribe to cursor updates and start the renderer on demand |
-| `plugins/smooth/client` | 31,267 | 97,568 | 31,267 | 31,893 | Predict, interpolate and decode cell updates immediately |
+| `status` | 6,429 | 16,510 | 6,202 | 6,458 | Observe connection status and retries |
+| `connect` | 13,632 | 41,249 | 13,656 | 13,930 | Open a connection with topic subscriptions |
+| `connectCore` | 7,903 | 21,757 | 7,852 | 8,108 | Open a connection for requests and sends |
+| `on` | 12,169 | 36,021 | 12,024 | 12,280 | Subscribe to a topic and receive events |
+| `crud` | 12,776 | 37,775 | 12,602 | 12,858 | Apply create, update and delete events to a collection |
+| Namespace `connect` and `status` | 13,781 | 41,646 | 13,830 | 14,107 | Open and observe a connection through two named members |
+| Full client | 16,078 | 48,506 | 16,128 | 16,451 | All client exports, including ingress writers |
+| `plugins/presence/client` | 13,154 | 39,095 | 13,001 | 13,262 | Track membership and expire stale entries |
+| `plugins/replay/client` | 12,941 | 38,438 | 12,785 | 13,041 | Recover missed events from a sequence offset |
+| `plugins/crdt/client` | 7,193 | 21,870 | 7,151 | 7,407 | Receive binary document frames |
+| `plugins/crdt/channel` | 38,112 | 129,826 | 37,949 | 38,708 | Synchronize a local Yjs document |
+| `plugins/cursor/client` | 21,554 | 64,743 | 21,480 | 21,910 | Subscribe to cursor updates and start the renderer on demand |
+| `plugins/smooth/client` | 31,271 | 98,665 | 31,777 | 32,413 | Predict, interpolate and decode cell updates immediately |
 
 These are minified browser ES modules built with esbuild 0.28.2, with
 Svelte supplied by the application. Node 24.13.1 compressed each file

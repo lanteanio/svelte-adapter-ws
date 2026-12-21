@@ -64,7 +64,7 @@
 		"test/fixture/src/routes/response-framing/+server.js": "9a6a5d3",
 		"src/client.js": "b244f9a6",
 		"src/client.d.ts": "b244f9a6",
-		"src/client-connection.js": "b244f9a6",
+		"src/client-connection.js": "e288aa79",
 		"test/client-managed-authority.test.js": "e9ab518b",
 		"test/client-throttle-budget.test.js": "e9ab518b",
 		"test/surface-policy-parity.test.js": "70a7ef5b534c",
@@ -292,7 +292,7 @@
 		"test/delivery-authorization-conformance.test.js": "9674bcd9faf7",
 		"src/client-topics.js": "b244f9a6",
 		"src/client-store.js": "b244f9a6",
-		"src/client-runtime.js": "c1b49347",
+		"src/client-runtime.js": "7f585a09",
 		"src/client-diagnostic.js": "7ceb53c7",
 		"src/connection.js": "904cf056e382",
 		"src/connection.d.ts": "904cf056e382",
@@ -330,7 +330,7 @@
 		"src/runtime/sim-cluster.js": "7ceb53c7",
 		"src/runtime/handler/liveness.js": "7ceb53c7",
 		"test/client-bundles.test.js": "e9ab518b",
-		"src/runtime/wire-value.js": "d8365630",
+		"src/runtime/wire-value.js": "af087af8",
 		"src/runtime/keydict.js": "d8365630",
 		"src/plugins/smooth/codec.js": "d8365630",
 		"test/smooth-codec.test.js": "d8365630",
@@ -467,7 +467,7 @@
 		"test/identity-revocation-types.test.js": "ccc25307",
 		"src/plugins/cursor/cursor-store.js": "b244f9a6",
 		"src/client-core.d.ts": "7ceb53c7",
-		"src/client-core.js": "c1b49347",
+		"src/client-core.js": "e288aa79",
 		"src/client-connect-options.js": "c1b49347",
 		"package.json": "ccc25307",
 		"test-vectors/binary.json": "10906680",
@@ -541,19 +541,19 @@
 		"test/replay-authorize.test.js": "6c2c9b21",
 		"src/runtime/handler/envelope-cache.js": "82cb6bc5",
 		"test/envelope-cache.test.js": "d9607d22",
-		"src/plugins/smooth/cell-decode.js": "1d7f3ffe",
-		"src/runtime/wire-bits.js": "d8365630",
+		"src/plugins/smooth/cell-decode.js": "d3ef8cca",
+		"src/runtime/wire-bits.js": "85667c6c",
 		"src/runtime/wire-stream.js": "d8365630",
 		"test/smooth-codec-plan-delta.test.js": "396091fe",
 		"test/smooth-binary-binding.test.js": "86c62ec3",
-		"test/smooth-state-codec.test.js": "e9ab518b",
+		"test/smooth-state-codec.test.js": "cffd8c4b",
 		"test/cellsnap-state-codec.test.js": "396091fe",
-		"test/wire-stream.test.js": "d8365630",
+		"test/wire-stream.test.js": "85667c6c",
 		"test/webhooks-controls.test.js": "e4ff8c50",
 		"test/webhooks-delivery.test.js": "74990b8d",
 		"test/webhooks-destination.test.js": "74990b8d",
 		"test/webhooks.test.js": "74990b8d",
-		"test/smooth-cell-codec.test.js": "d0aa6507",
+		"test/smooth-cell-codec.test.js": "d3ef8cca",
 		"test-vectors/smooth-state.json": "86c62ec3",
 		"test/static-validator-reads.test.js": "37843227",
 		"src/plugins/crdt/server.d.ts": "d7498475",
@@ -615,7 +615,7 @@
 		"src/runtime/utils/upgrade-admission.js": "6df72db3",
 		"test/client-lifecycle-cluster-metrics.test.js": "77ce3a01",
 		"test/webhooks-redirect-gate.test.js": "8781b4e4",
-		"test/wire-smooth-v8-hardening.test.js": "c80266a1",
+		"test/wire-smooth-v8-hardening.test.js": "d3ef8cca",
 		"test/crdt-dos-bounds.test.js": "d0aa6507",
 		"test/smooth-cell-events-lifecycle-packaging.test.js": "e9ab518b",
 		"src/runtime/utils/wire-revision.js": "13101003",
@@ -1322,16 +1322,27 @@
 			"rev": "13101003",
 			"ranges": [
 				[
-					1422,
-					1422,
+					1457,
+					1457,
 					1457,
 					1460
 				],
 				[
-					1445,
-					1445,
+					1480,
+					1480,
 					1483,
 					1487
+				]
+			]
+		},
+		"src/plugins/smooth/codec.js": {
+			"rev": "8aa45d2b",
+			"ranges": [
+				[
+					1797,
+					2384,
+					1884,
+					2481
 				]
 			]
 		}

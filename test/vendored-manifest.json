@@ -42,8 +42,8 @@
 		"file": "src/client-runtime.js",
 		"adaptations": [
 			{
-				"lead": "export const effectiveTimeZone = () => current.tz;\n",
-				"ours": "export const effectiveTimeZone = () => current.tz;\n\n// Native frames stay on the display clock. An injected timer owns its\n// handle even if the caller restores the default runtime before cancelling.\nexport function scheduleFrame(cb) {\n\tconst timers = current.timers;\n\tif (timers.set === defaultEnv.timers.set && typeof requestAnimationFrame === 'function') {\n\t\treturn requestAnimationFrame(cb);\n\t}\n\tconst handle = timers.set(cb, 16);\n\treturn () => timers.clear(handle);\n}\n\nexport function cancelFrame(handle) {\n\tif (handle == null) return;\n\tif (typeof handle === 'function') handle();\n\telse if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle);\n\telse defaultEnv.timers.clear(handle);\n}\n"
+				"lead": "export const effectiveTimeZone = () => current?.tz;\n",
+				"ours": "export const effectiveTimeZone = () => current?.tz;\n\n// Native frames stay on the display clock. An injected timer owns its\n// handle even if the caller restores the default runtime before cancelling.\nexport function scheduleFrame(cb) {\n\tconst active = timers;\n\tif (!active || active.set === defaultEnv.timers.set) {\n\t\tif (typeof requestAnimationFrame === 'function') return requestAnimationFrame(cb);\n\t\tif (!active) return setTimeout(cb, 16);\n\t}\n\tconst handle = active.set(cb, 16);\n\treturn () => active.clear(handle);\n}\n\nexport function cancelFrame(handle) {\n\tif (handle == null) return;\n\tif (typeof handle === 'function') handle();\n\telse if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(handle);\n\telse clearTimeout(handle);\n}\n"
 			}
 		]
 	},
@@ -641,10 +641,6 @@
 		"file": "src/plugins/smooth/codec.js",
 		"adaptations": [
 			{
-				"lead": "if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX || count > r.remaining / 2) return null;",
-				"ours": "if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX || count * 2 > r.remaining) return null;"
-			},
-			{
 				"lead": ", stringifyState, buildReadReplay }",
 				"ours": ", stringifyState }"
 			},
@@ -703,6 +699,58 @@
 			{
 				"lead": "\t\t\t\t\t\tif (reuse) {\n\t\t\t\t\t\t\tnumBuf.length = 0;\n\t\t\t\t\t\t\tlitBuf.length = 0;\n\t\t\t\t\t\t\tremBuf.length = 0;\n\t\t\t\t\t\t\tclearFields(plan);\n\t\t\t\t\t\t\tdict._planning = false;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t} else if (s === null || typeof s !== 'object' || Array.isArray(s)) {",
 				"ours": "\t\t\t\t\t\tif (reuse) {\n\t\t\t\t\t\t\tnumBuf.length = 0;\n\t\t\t\t\t\t\tlitBuf.length = 0;\n\t\t\t\t\t\t\tremBuf.length = 0;\n\t\t\t\t\t\t\tdict._planning = false;\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t} else if (s === null || typeof s !== 'object' || Array.isArray(s)) {"
+			},
+			{
+				"lead": "\tif (buf) {",
+				"ours": "\tif (buf) {\n\t\tif (buf.writer) {\n\t\t\treleaseScratchWriter(buf.writer);\n\t\t\tbuf.writer = null;\n\t\t}"
+			},
+			{
+				"lead": "import { CompactValueLimitError, StateRequiresJSON, writeValue, writeStateValue, readValue, stateNeedsJSON, readStateItem, stringifyState } from '../../runtime/wire-value.js';",
+				"ours": "import { CompactValueLimitError, StateRequiresJSON, writePlainValue, writeStateValue, writeStringValue, readValue, stateNeedsJSON, readStateItem, stringifyState } from '../../runtime/wire-value.js';"
+			},
+			{
+				"lead": "\t\t\tconst c = kept[i];\n\t\t\tw.varint(c.id - prev);\n\t\t\tprev = c.id;\n\t\t\twriteValue(w, c.cmd);",
+				"ours": "\t\t\tconst c = kept[i];\n\t\t\tw.varint(c.id - prev);\n\t\t\tprev = c.id;\n\t\t\twritePlainValue(w, c.cmd);"
+			},
+			{
+				"lead": "\t\t\tconst id = entry.id;\n\t\t\tw.varint(i === 0 && useAbsolute ? id : id - prev);\n\t\t\tprev = id;\n\t\t\twriteValue(w, 'input' in entry ? entry.input : entry.cmd);",
+				"ours": "\t\t\tconst id = entry.id;\n\t\t\tw.varint(i === 0 && useAbsolute ? id : id - prev);\n\t\t\tprev = id;\n\t\t\twritePlainValue(w, 'input' in entry ? entry.input : entry.cmd);"
+			},
+			{
+				"lead": "\t\tif (flags & CMD_ACTION_FLAG_ANGLE) w.f32(/** @type {number} */ (opts.angle));\n\t\tif (flags & CMD_ACTION_FLAG_DATA) writeValue(w, opts.data);",
+				"ours": "\t\tif (flags & CMD_ACTION_FLAG_ANGLE) w.f32(/** @type {number} */ (opts.angle));\n\t\tif (flags & CMD_ACTION_FLAG_DATA) writePlainValue(w, opts.data);"
+			},
+			{
+				"lead": "\t\t// The acknowledged state is a stream with a single entry of its own.\n\t\tthis.ack = { maxEntries: 1, fields: this.fields, baseline: new Map(), slots: new Map(), lastNum: new Map() };\n\t\tthis.onEvict = (evictedKey) => {\n\t\t\tthis.baseline.delete(evictedKey);",
+				"ours": "\t\t// The acknowledged state is a stream with a single entry of its own.\n\t\tthis.ack = { maxEntries: 1, fields: this.fields, baseline: new Map(), slots: new Map(), lastNum: new Map() };\n\t\tthis.onEvict = (evictedKey) => {\n\t\t\tknownRows.delete(this);\n\t\t\tthis.baseline.delete(evictedKey);"
+			},
+			{
+				"lead": "\t\tremStart: 0,\n\t\tremEnd: 0,\n\t\tlitBytes: /** @type {Uint8Array | null} */ (null),\n\t\tlitOffsets: /** @type {number[] | null} */ (null),",
+				"ours": "\t\tremStart: 0,\n\t\tremEnd: 0,\n\t\tlitBytes: /** @type {Uint8Array | null} */ (null),\n\t\tlitText: /** @type {string | undefined} */ (undefined),\n\t\tlitOffsets: /** @type {number[] | null} */ (null),"
+			},
+			{
+				"lead": "\tslot.log = undefined;\n\tslot.litBytes = null;\n\tslot.litOffsets = null;",
+				"ours": "\tslot.log = undefined;\n\tslot.litBytes = null;\n\tslot.litText = undefined;\n\tslot.litOffsets = null;"
+			},
+			{
+				"lead": "\tlet lw;\n\tlet litOffsets;\n\tlet litBytes = null;\n\tlet finalValueNodes = valueNodes;",
+				"ours": "\tlet lw;\n\tlet litOffsets;\n\tlet litBytes = null;\n\tlet litText;\n\tlet finalValueNodes = valueNodes;"
+			},
+			{
+				"lead": "\t\t\t} else {\n\t\t\t\tif (lw === undefined) {\n\t\t\t\t\t// An ACK consumes its literal bytes before clearFields returns\n\t\t\t\t\t// the writer. A second pass starts again after restoreLiterals.\n\t\t\t\t\tlw = ack ? (slot.buffer.writer ??= acquireScratchWriter(64)) : acquireScratchWriter(64);\n\t\t\t\t\tlw.len = 0;\n\t\t\t\t\tlw.valueNodes = valueNodes;\n\t\t\t\t\tlitOffsets = [0];\n\t\t\t\t}",
+				"ours": "\t\t\t} else {\n\t\t\t\t// One changing ACK label can go directly into the frame.\n\t\t\t\t// Validate before committing any dictionary assignments.\n\t\t\t\tif (ack && lw === undefined && litText === undefined && typeof v === 'string' && v.isWellFormed()) {\n\t\t\t\t\tlitBuf.push(k);\n\t\t\t\t\tlitText = v;\n\t\t\t\t\tcontinue;\n\t\t\t\t}\n\t\t\t\tif (lw === undefined) {\n\t\t\t\t\t// An ACK consumes its literal bytes before clearFields returns\n\t\t\t\t\t// the writer. A second pass starts again after restoreLiterals.\n\t\t\t\t\tlw = ack ? (slot.buffer.writer ??= acquireScratchWriter(64)) : acquireScratchWriter(64);\n\t\t\t\t\tlw.len = 0;\n\t\t\t\t\tlw.valueNodes = valueNodes;\n\t\t\t\t\tlitOffsets = [0];\n\t\t\t\t\tif (litText !== undefined) {\n\t\t\t\t\t\twriteStateValue(lw, litText);\n\t\t\t\t\t\tlitOffsets.push(lw.len);\n\t\t\t\t\t\tlitText = undefined;\n\t\t\t\t\t}\n\t\t\t\t}"
+			},
+			{
+				"lead": "\tslot.remStart = remStart;\n\tslot.remEnd = remBuf.length;\n\tslot.litBytes = litBytes;\n\tslot.litOffsets = litOffsets ?? null;\n\tslot.valueNodes = finalValueNodes;",
+				"ours": "\tslot.remStart = remStart;\n\tslot.remEnd = remBuf.length;\n\tslot.litBytes = litBytes;\n\tslot.litText = litText;\n\tslot.litOffsets = litOffsets ?? null;\n\tslot.valueNodes = finalValueNodes;"
+			},
+			{
+				"lead": "\t\tw.varint(litEnd - litStart);\n\t\tfor (let i = litStart; i < litEnd; i++) {\n\t\t\tdict.fields.writeKey(w, litBuf[i]);\n\t\t\tconst bytes = /** @type {Uint8Array} */ (plan.litBytes);\n\t\t\tw.bytes(litEnd === litStart + 1 ? bytes : bytes.subarray(\n\t\t\t\t/** @type {number[]} */ (plan.litOffsets)[i - litStart],\n\t\t\t\t/** @type {number[]} */ (plan.litOffsets)[i - litStart + 1]\n\t\t\t));\n\t\t}",
+				"ours": "\t\tw.varint(litEnd - litStart);\n\t\tfor (let i = litStart; i < litEnd; i++) {\n\t\t\tdict.fields.writeKey(w, litBuf[i]);\n\t\t\tif (plan.litText !== undefined) {\n\t\t\t\tconst start = w.len;\n\t\t\t\twriteStringValue(w, plan.litText);\n\t\t\t\t// Read back the wire copy. A short slice of a large application\n\t\t\t\t// string must not pin its backing store in the ACK baseline.\n\t\t\t\tplan.litBytes = w._buf.subarray(start, w.len);\n\t\t\t\tcontinue;\n\t\t\t}\n\t\t\tconst bytes = /** @type {Uint8Array} */ (plan.litBytes);\n\t\t\tw.bytes(litEnd === litStart + 1 ? bytes : bytes.subarray(\n\t\t\t\t/** @type {number[]} */ (plan.litOffsets)[i - litStart],\n\t\t\t\t/** @type {number[]} */ (plan.litOffsets)[i - litStart + 1]\n\t\t\t));\n\t\t}"
+			},
+			{
+				"lead": "\tif (buf) {\n\t\tif (buf.writer) {\n\t\t\treleaseScratchWriter(buf.writer);\n\t\t\tbuf.writer = null;\n\t\t}\n",
+				"ours": "\tif (buf) {\n"
 			}
 		]
 	},
@@ -1934,32 +1982,96 @@
 		"file": "src/runtime/wire-value.js",
 		"adaptations": [
 			{
-				"lead": "if (typeof toJSON === 'function') value = toJSON.call(value, key);",
-				"ours": "if (typeof toJSON === 'function') value = Reflect.apply(toJSON, value, [key]);"
+				"lead": "// JSON must not call a second toJSON on the object a serializer returned.\nclass Serialized {\n\t/** @param {any} value */\n\tconstructor(value) { this.value = value; }\n\ttoJSON() { return this.value; }\n}\n\n",
+				"ours": ""
 			},
 			{
-				"lead": "replay?: Map<object, Map<string, { index: number, items: any[] }>>",
-				"ours": "replay?: { log: any[], index: number, end: number, reads?: ReturnType<typeof buildReadReplay> }"
+				"lead": " * @param {any[]} values\n * @param {number} index\n * @param {{original?: any[]}} [row] Keep the application references for later deltas.\n",
+				"ours": ""
 			},
 			{
-				"lead": "\tif (capture?.replay) {\n\t\tconst entry = capture.replay.get(obj);",
-				"ours": "\tconst replay = capture?.replay;\n\tif (replay) {\n\t\tconst { log, index, end } = replay;\n\t\t// Usually the writer visits the same fields in the same order as\n\t\t// the comparison. Only index the remaining reads if the order changes.\n\t\tif (index < end) {\n\t\t\tif (log[index] === obj && log[index + 1] === key) {\n\t\t\t\treplay.index += 3;\n\t\t\t\tif (replay.index === end) capture.replay = undefined;\n\t\t\t\tconst item = log[index + 2];\n\t\t\t\treturn capture.lenient ? readStateItem(item, String(key)) : item;\n\t\t\t}\n\t\t\treplay.reads = buildReadReplay(log, index, end);\n\t\t\treplay.index = end;\n\t\t}\n\t\tconst entry = replay.reads?.get(obj);"
+				"lead": "export function readStateItem(value, key, values, index, row) {\n",
+				"ours": "export function readStateItem(value, key) {\n"
 			},
 			{
-				"lead": " * @param {any[]} log\n * @returns {Map<object, Map<string, { index: number, items: any[] }>>}\n */\nexport function buildReadReplay(log) {",
-				"ours": " * @param {any[]} log\n * @param {number} start\n * @param {number} end\n * @returns {Map<object, Map<string, { index: number, items: any[] }>>}\n */\nfunction buildReadReplay(log, start, end) {"
+				"lead": "\tif (typeof toJSON === 'function') value = toJSON.call(value, key);\n\tif (value !== null && typeof value === 'object' && stateNeedsJSON(value)) {\n\t\tconst tag = Object.prototype.toString.call(value);\n\t\tif (tag === '[object Number]') value = Number(value);\n\t\telse if (tag === '[object String]') value = String(value);\n\t\telse if (tag === '[object Boolean]' || tag === '[object BigInt]') value = value.valueOf();\n\t}\n\t// A serializer's answer is final. In particular JSON omits a returned\n\t// function even if that function has its own serializer.\n\tif (row) row.original ??= values.slice();\n\tvalues[index] = value !== null && typeof value === 'object' ? new Serialized(value)\n\t\t: typeof value === 'function' ? undefined : value;\n\treturn value;\n",
+				"ours": "\tif (typeof toJSON === 'function') value = Reflect.apply(toJSON, value, [key]);\n\tif (value === null || typeof value !== 'object' || !stateNeedsJSON(value)) return value;\n\tconst tag = Object.prototype.toString.call(value);\n\treturn tag === '[object Number]' ? Number(value) : tag === '[object String]' ? String(value)\n\t\t: tag === '[object Boolean]' || tag === '[object BigInt]' ? value.valueOf() : value;\n"
 			},
 			{
-				"lead": "\tconst reads = new Map();\n\tfor (let i = 0; i < log.length; i += 3) {\n\t\tconst obj = log[i];",
-				"ours": "\tconst reads = new Map();\n\tfor (let i = start; i < end; i += 3) {\n\t\tconst obj = log[i];"
+				"lead": " * @typedef {{ lenient?: boolean, log?: any[] }} StateReads Container, shape and values per occurrence. */\n",
+				"ours": " * @typedef {{ lenient?: boolean, log?: any[], replay?: { log: any[], index: number, end: number, reads?: ReturnType<typeof buildReadReplay> } }} StateReads `log` holds an object, key and value for every field that was read. */\n"
 			},
 			{
-				"lead": "\t\tif (!hasGetter(obj, log[i + 1])) continue;",
-				"ours": "\t\t// JSON fixes the length before invoking any element getters.\n\t\tif (!(log[i + 1] === 'length' && Array.isArray(obj)) && !hasGetter(obj, log[i + 1])) continue;"
+				"lead": " * @param {string[]} [keys] Original enumeration order, including proxy keys.\n",
+				"ours": ""
 			},
 			{
-				"lead": "\t\tconst length = v.length;\n\t\treserveChildren(w, length, depth);",
-				"ours": "\t\tconst length = capture && !capture.lenient ? stateField(v, 'length', capture) : v.length;\n\t\treserveChildren(w, length, depth);"
+				"lead": "export function stringifyState(key, value, capture, keys) {\n\tif (capture?.log) value = replayContainers(value, capture.log, keys);\n\telse if (keys) value = new Proxy(value, { ownKeys: () => keys });\n\tconst wrapped = JSON.stringify({ [key]: value }, capture?.lenient\n\t\t? (_, item) => typeof item === 'bigint' ? null : item\n\t\t: undefined);\n",
+				"ours": "export function stringifyState(key, value, capture) {\n\tconst reads = capture?.log && replayAccessors(capture.log);\n\tconst lenient = capture?.lenient;\n\tconst wrapped = JSON.stringify({ [key]: value }, (reads || lenient) && ((_, item) =>\n\t\tlenient && typeof item === 'bigint' ? null : reads?.get(item)?.view ?? item));\n"
+			},
+			{
+				"lead": "\tcontainer: recordContainer,\n\tlength: array => Math.max(0, Math.trunc(+array.length) || 0),\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t// Write short labels and counters with their names, without another recursive call.\n\tname(w, key, val = undefined) {\n\t\twriteStateName(w, key);\n\t\tif (typeof val === 'string') return writeAscii(w, val, INLINE_STR_BASE, INLINE_STR_MAX);\n\t\tif (Number.isInteger(val) && val >= INLINE_INT_MIN && val <= INLINE_INT_MAX) {\n\t\t\tw.u8(INLINE_INT_BIAS + val);\n\t\t\treturn true;\n\t\t}\n\t\treturn false;\n\t},\n",
+				"ours": "\tname: writeStateName,\n"
+			},
+			{
+				"lead": "/** Keep the shape and the prefix already read. A later field may require JSON.\n * @param {any} obj\n * @param {number | string[]} shape\n * @param {StateReads} [capture]\n",
+				"ours": "// Remember what was read. A later sibling may still need JSON, and an\n// accessor can answer differently when the serializer asks it again.\n/** @param {any} obj @param {string | number} key @param {StateReads} [capture] */\nfunction stateField(obj, key, capture) {\n\tconst replay = capture?.replay;\n\tif (replay) {\n\t\tconst { log, index, end } = replay;\n\t\t// Usually the writer visits the same fields in the same order as\n\t\t// the comparison. Only index the remaining reads if the order changes.\n\t\tif (index < end) {\n\t\t\tif (log[index] === obj && log[index + 1] === key) {\n\t\t\t\treplay.index += 3;\n\t\t\t\tif (replay.index === end) capture.replay = undefined;\n\t\t\t\tconst item = log[index + 2];\n\t\t\t\treturn capture.lenient ? readStateItem(item, String(key)) : item;\n\t\t\t}\n\t\t\treplay.reads = buildReadReplay(log, index, end);\n\t\t\treplay.index = end;\n\t\t}\n\t\tconst entry = replay.reads?.get(obj);\n\t\tif (entry !== undefined) {\n\t\t\tconst name = String(key);\n\t\t\tconst saved = entry.get(name);\n\t\t\tif (saved !== undefined && saved.index < saved.items.length) {\n\t\t\t\tconst item = saved.items[saved.index++];\n\t\t\t\treturn capture.lenient ? readStateItem(item, name) : item;\n\t\t\t}\n\t\t}\n\t}\n\tconst item = obj[key];\n\tif (!capture) return item;\n\t(capture.log ??= []).push(obj, key, item);\n\treturn capture.lenient ? readStateItem(item, String(key)) : item;\n}\n\n/**\n * Index previously captured `(obj, key, value)` triples for single-pass replay\n * inside `writeStateValue` so nested getters read during comparison are not\n * evaluated a second time during encoding.\n *\n * @param {any[]} log\n * @param {number} start\n * @param {number} end\n * @returns {Map<object, Map<string, { index: number, items: any[] }>>}\n"
+			},
+			{
+				"lead": "function recordContainer(obj, shape, capture) {\n\tif (!capture) return;\n\t/** @type {any[]} */\n\t// A proxy can report a length larger than the compact value limit.\n\tconst values = new Array(typeof shape === 'number' ? Math.min(shape, 256) : shape.length);\n\t(capture.log ??= []).push(obj, shape, values);\n\treturn values;\n",
+				"ours": "function buildReadReplay(log, start, end) {\n\t/** @type {Map<object, Map<string, { index: number, items: any[] }>>} */\n\tconst reads = new Map();\n\tfor (let i = start; i < end; i += 3) {\n\t\tconst obj = log[i];\n\t\tconst name = String(log[i + 1]);\n\t\tlet entry = reads.get(obj);\n\t\tif (entry === undefined) {\n\t\t\tentry = new Map();\n\t\t\treads.set(obj, entry);\n\t\t}\n\t\tconst saved = entry.get(name);\n\t\tif (saved !== undefined) saved.items.push(log[i + 2]);\n\t\telse entry.set(name, { index: 0, items: [log[i + 2]] });\n\t}\n\treturn reads;\n"
+			},
+			{
+				"lead": "/** @param {any} obj @param {string | number} key @param {StateReads | undefined} capture @param {any[] | undefined} values @param {number} index */\nfunction stateField(obj, key, capture, values, index) {\n\tconst item = obj[key];\n\tif (!values) return item;\n\tvalues[index] = item;\n\treturn capture?.lenient ? readStateItem(item, String(key), values, index) : item;\n",
+				"ours": "/**\n * Check whether `key` is defined by a getter on `obj` or its prototype chain.\n * @param {any} obj\n * @param {string | number} key\n */\nfunction hasGetter(obj, key) {\n\tlet cur = obj;\n\twhile (cur !== null && cur !== undefined && cur !== Object.prototype) {\n\t\tconst desc = Object.getOwnPropertyDescriptor(cur, key);\n\t\tif (desc !== undefined) return typeof desc.get === 'function';\n\t\tcur = Object.getPrototypeOf(cur);\n\t}\n\treturn false;\n"
+			},
+			{
+				"lead": " * Replay the recorded prefix in depth-first order. Reading through a fresh\n * view keeps late additions (even a new toJSON) out of JSON.stringify.\n * Unread siblings still run with their original receiver. Repeated references\n * consume separate entries, in the same order as the compact writer.\n * @param {any} root\n",
+				"ours": " * Give the serializer the recorded answer of every accessor. JSON.stringify\n * visits proxies in the original property order. Leave unread fields live,\n * including any later getters that depend on this.\n"
+			},
+			{
+				"lead": " * @param {string[]} [keys]\n",
+				"ours": ""
+			},
+			{
+				"lead": "function replayContainers(root, log, keys) {\n\tlet at = 0;\n\t/** @param {any} item */\n\tfunction restore(item) {\n\t\tif (item instanceof Serialized) return new Serialized(restore(item.value));\n\t\tif (at === log.length || item !== log[at]) return item;\n\t\tconst shape = log[at + 1];\n\t\tconst values = log[at + 2];\n\t\tat += 3;\n\t\tif (typeof shape === 'number') {\n\t\t\treturn new Proxy([], {\n\t\t\t\tget(_, key) {\n\t\t\t\t\tif (key === 'length') return shape;\n\t\t\t\t\tif (typeof key !== 'string' || key === 'toJSON') return undefined;\n\t\t\t\t\tconst i = Number(key);\n\t\t\t\t\treturn Object.hasOwn(values, i) ? restore(values[i]) : item[key];\n",
+				"ours": "function replayAccessors(log) {\n\t/** @type {WeakMap<object, { view: any, values: Map<string, { index: number, items: any[] }> }>} */\n\tconst reads = new WeakMap();\n\tfor (let i = 0; i < log.length; i += 3) {\n\t\tconst obj = log[i];\n\t\t// JSON fixes the length before invoking any element getters.\n\t\tif (!(log[i + 1] === 'length' && Array.isArray(obj)) && !hasGetter(obj, log[i + 1])) continue;\n\t\tlet entry = reads.get(obj);\n\t\tif (!entry) {\n\t\t\tconst values = new Map();\n\t\t\tconst view = new Proxy(obj, {\n\t\t\t\tget(target, name) {\n\t\t\t\t\tconst saved = values.get(name);\n\t\t\t\t\treturn saved && saved.index < saved.items.length ? saved.items[saved.index++] : target[name];\n"
+			},
+			{
+				"lead": "\t\t\t\t}\n\t\t\t});\n\t\t}\n",
+				"ours": "\t\t\t\t}\n\t\t\t});\n\t\t\treads.set(obj, entry = { view, values });\n\t\t}\n"
+			},
+			{
+				"lead": "\t\treturn objectView(item, shape, values);\n\t}\n\t/** @param {any} obj @param {string[]} keys @param {any[]} [values] */\n\tfunction objectView(obj, keys, values) {\n\t\tconst view = Object.create(null);\n\t\tfor (let i = 0; i < keys.length; i++) {\n\t\t\tconst key = keys[i];\n\t\t\tObject.defineProperty(view, key, {\n\t\t\t\tenumerable: true,\n\t\t\t\tget: () => !values ? restore(obj[key]) : Object.hasOwn(values, i) ? restore(values[i]) : obj[key]\n\t\t\t});\n\t\t}\n\t\t// Plain objects sort integer keys. Proxies may have supplied them in\n\t\t// a different order, which must also be the order of the saved reads.\n\t\treturn new Proxy(view, { ownKeys: () => keys });\n",
+				"ours": "\t\t// A repeated reference is a separate occurrence in a JSON document.\n\t\tconst name = String(log[i + 1]);\n\t\tconst saved = entry.values.get(name);\n\t\tif (saved) saved.items.push(log[i + 2]);\n\t\telse entry.values.set(name, { index: 0, items: [log[i + 2]] });\n"
+			},
+			{
+				"lead": "\t// The outer object may already have been captured by the field encoder.\n\treturn keys ? objectView(root, keys) : restore(root);\n",
+				"ours": "\treturn reads;\n"
+			},
+			{
+				"lead": "\t\tconst length = policy ? policy.length(v) : v.length;\n\t\tconst values = policy?.container(v, length, capture);\n",
+				"ours": "\t\tconst length = capture && !capture.lenient ? stateField(v, 'length', capture) : v.length;\n"
+			},
+			{
+				"lead": "\t\tfor (let i = 0; i < length; i++) writeNode(w, policy ? policy.field(v, i, capture, values, i) : v[i], depth + 1, policy, capture, undefined, shapes);\n",
+				"ours": "\t\tfor (let i = 0; i < length; i++) writeNode(w, policy ? policy.field(v, i, capture) : v[i], depth + 1, policy, capture, undefined, shapes);\n"
+			},
+			{
+				"lead": "\t\tconst values = fields ? undefined : policy?.container(v, keys, capture);\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\tlet val;\n\t\t\tif (fields) val = fields.values[i];\n\t\t\telse if (values && !capture?.lenient) val = values[i] = v[key];\n\t\t\telse val = policy ? policy.field(v, key, capture, values, i) : v[key];\n",
+				"ours": "\t\t\tconst val = fields ? fields.values[i] : policy ? policy.field(v, key, capture) : v[key];\n"
+			},
+			{
+				"lead": "\t\t\tif (policy) {\n\t\t\t\tif (policy.name(w, key, val)) continue;\n\t\t\t} else w.str(key);\n",
+				"ours": "\t\t\tif (policy) policy.name(w, key);\n\t\t\telse w.str(key);\n"
 			}
 		]
 	},
@@ -5290,7 +5402,13 @@
 		"file": "test/smooth-clock.test.js"
 	},
 	{
-		"file": "test/smooth-codec.test.js"
+		"file": "test/smooth-codec.test.js",
+		"adaptations": [
+			{
+				"lead": "describe('encodeSmooth / decodeSmooth round trips', () => {\n\tit('falls back before advancing any dictionary when a batch exceeds the compact value budget', () => {",
+				"ours": "describe('encodeSmooth / decodeSmooth round trips', () => {\n\tit('writes a single changed ACK label directly and detaches its baseline from the writer', () => {\n\t\tclass MeasuredWriter extends ByteWriter {\n\t\t\tcopied = 0;\n\t\t\tbytes(data) {\n\t\t\t\tthis.copied += data.byteLength;\n\t\t\t\tsuper.bytes(data);\n\t\t\t}\n\t\t}\n\t\tconst enc = new SmoothEncodeDict(() => 1);\n\t\tconst dec = new SmoothDecodeDict();\n\t\tlet id = 0;\n\t\tfor (const state of [\n\t\t\t{ tag: '' }, { tag: 'x'.repeat(256) }, { tag: '\\u2603' }, { tag: '\\u2603' },\n\t\t\t{ tag: 'a', mode: 'playing' }, { tag: 'b', mode: 'playing' }, { tag: '\\ud800' }, { tag: 'c' }\n\t\t]) {\n\t\t\tconst writer = new MeasuredWriter(2);\n\t\t\tconst data = { id: ++id, t: id, state };\n\t\t\tconst frame = encodeSmoothInto('ack', data, enc, writer);\n\t\t\twriter._buf.fill(0);\n\t\t\texpect(decodeSmooth(frame, dec).data).toEqual(data);\n\t\t\tif (id <= 4) expect(writer.copied).toBe(0);\n\t\t}\n\t});\n\n\tit('falls back before advancing any dictionary when a batch exceeds the compact value budget', () => {"
+			}
+		]
 	},
 	{
 		"file": "test/smooth-cursor-worker.test.js"
@@ -7692,7 +7810,13 @@
 		"file": "test/client-lifecycle-cluster-metrics.test.js"
 	},
 	{
-		"file": "test/wire-smooth-v8-hardening.test.js"
+		"file": "test/wire-smooth-v8-hardening.test.js",
+		"adaptations": [
+			{
+				"lead": "\n\t\t\tconst batchDict = new SmoothDecodeDict();\n\t\t\tbatchDict.byId.set(0, 'a');\n\t\t\tbatchDict.byId.set(1, 'b');\n\t\t\tconst batch = decodeSmooth(Uint8Array.of(7, 9, 2, 4, 2, 4, 3), batchDict);\n\t\t\tif (!batch || %HasHoleyElements(batch.data.updates)) process.exit(10);\n",
+				"ours": ""
+			}
+		]
 	},
 	{
 		"file": "test/crdt-dos-bounds.test.js",

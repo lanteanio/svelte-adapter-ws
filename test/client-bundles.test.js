@@ -96,19 +96,19 @@ const ENTRIES = {
 // Measured independently with the locked esbuild and Node's default Brotli
 // quality. See docs/client.md for the imports and their download costs.
 const BROTLI_BYTES = {
-	status: 6463,
-	connect: 13666,
-	connectCore: 7979,
-	on: 12196,
-	crud: 12823,
-	'namespace connect + status': 13840,
-	full: 16106,
-	'plugins/presence/client': 13205,
-	'plugins/replay/client': 12979,
-	'plugins/crdt/client': 7193,
-	'plugins/crdt/channel': 38831,
-	'plugins/cursor/client': 21554,
-	'plugins/smooth/client': 31267
+	status: 6202,
+	connect: 13656,
+	connectCore: 7852,
+	on: 12024,
+	crud: 12602,
+	'namespace connect + status': 13830,
+	full: 16128,
+	'plugins/presence/client': 13001,
+	'plugins/replay/client': 12785,
+	'plugins/crdt/client': 7151,
+	'plugins/crdt/channel': 37949,
+	'plugins/cursor/client': 21480,
+	'plugins/smooth/client': 31777
 };
 
 describe('browser client tree shaking', () => {
@@ -170,6 +170,20 @@ describe('browser client tree shaking', () => {
 			expect(Object.keys(bundle.modules), name).not.toContain('src/client-ingress.js');
 			expect(bundle.text, name).not.toContain('ingress-bind');
 		}
+	});
+
+	it('keeps auth, ingress writers and unused clocks out of a status-only bundle', async () => {
+		const bundle = await bundleForBrowser(ENTRIES.status);
+		expect(Object.keys(bundle.modules)).not.toContain('src/client-ingress.js');
+		expect(bundle.text).not.toContain('auth-preflight');
+		expect(bundle.text).not.toContain('wallEpoch');
+		expect(bundle.text).not.toContain('setImmediate');
+	});
+
+	it('keeps the optional shape encoder out of Smooth', async () => {
+		const bundle = await bundleForBrowser("export * from 'svelte-adapter-ws/plugins/smooth/client';");
+		expect(bundle.text).not.toContain('shapeIntern');
+		expect(bundle.text).not.toContain('ShapeTable');
 	});
 
 	it('leaves resolveUrl and auth preflight out of entries that never import connect', async () => {
@@ -318,9 +332,46 @@ describe('trimmed bundles run', () => {
 			report({ seen, caps: hello(sock), url: sock.url });
 		`);
 		expect(text).not.toContain('subscribe-batch');
+		expect(text).not.toContain('client.message.overloaded');
+		expect(text).not.toContain('client.connection.revoked');
+		expect(text).not.toContain('client.ingress.available');
+		expect(text).not.toContain('permanently closed (code');
+		expect(text).not.toContain('svti.me/send-dropped');
 		expect(report.caps).toEqual(CAPS);
 		expect(report.url).toBe('ws://app.test/ws');
 		expect(report.seen).toEqual(['connecting', 'open', 'failed']);
+	});
+
+	it('keeps diagnostic events when an application connects with debugging enabled', async () => {
+		const { report } = await run('debug-client', `
+			import { connect } from 'svelte-adapter-ws/client';
+			const events = [];
+			const { log, warn } = console;
+			console.log = console.warn = (line, ...args) => {
+				if (line.startsWith('[lantean/diagnostic ')) {
+					const record = JSON.parse(line.slice(line.indexOf('{')));
+					events.push([record.event, record.attributes]);
+				} else if (line.startsWith('[ws] permanently closed') || line.startsWith('[ws] send dropped')) {
+					events.push([line, ...args]);
+				}
+			};
+			const connection = connect({ debug: true });
+			const socket = sockets[0];
+			open(socket);
+			frame(socket, { type: 'ingress-ok' });
+			frame(socket, { type: 'message-overloaded', scope: 'connection', reason: 'queue_full', retryAfterMs: 200 });
+			socket.onclose({ code: 4403, reason: 'removed' });
+			connection.send('after close');
+			Object.assign(console, { log, warn });
+			report(events);
+		`);
+		expect(report).toEqual([
+			['client.ingress.available', null],
+			['client.message.overloaded', { scope: 'connection', reason: 'queue_full', retryAfterMs: 200 }],
+			['[ws] permanently closed (code 4403)'],
+			['client.connection.revoked', { code: 4403, reason: 'removed' }],
+			['[ws] send dropped (not connected):', 'after close', 'https://svti.me/send-dropped']
+		]);
 	});
 
 	it('decodes frames for a sink codec registered next to status, with nothing else imported', async () => {

@@ -118,6 +118,82 @@ it('keeps a short integer stop on the moving set, then drops a resting field', (
 	expect(payloads[3][0]).toBe(OP_STATE_DELTA);
 });
 
+it('reuses stream lookups only while numeric groups repeat the same entities', () => {
+	class StreamMaps extends Map {
+		reads = 0;
+		get(key) {
+			this.reads++;
+			return super.get(key);
+		}
+	}
+	const enc = new SmoothEncodeDict(() => 1, 4);
+	const dec = new SmoothDecodeDict(4);
+	dec.slots = new StreamMaps();
+	let n = 0;
+	const group = (keys, retry = false) => {
+		n++;
+		const updates = keys.map((key, i) => ({ key, data: { x: n + i, y: n * 2 + i, hp: 100 - n } }));
+		const bytes = encodeSmooth('update-batch', { updates }, enc);
+		dec.slots.reads = 0;
+		if (retry) {
+			expect(decodeSmooth(bytes.slice(0, -1), dec)).toBeNull();
+			expect(decodeSmooth(Uint8Array.of(...bytes, 1), dec)).toBeNull();
+		}
+		expect(decodeSmooth(bytes, dec)?.data).toEqual({ updates });
+		return dec.slots.reads;
+	};
+	const keys = ['a', 'b', 'c', 'd'];
+	group(keys);
+	group(keys);
+	expect(group(keys)).toBe(0);
+	expect(group(keys.toReversed())).toBeGreaterThan(0);
+	group(['a', 'b', 'd', 'c'], true);
+	group(keys);
+	group(keys);
+	expect(group(keys)).toBe(0);
+	const replacement = { key: 'other', data: { x: 8, y: 1, hp: 98 } };
+	expect(decodeSmooth(encodeSmooth('update', replacement, enc), dec)?.data).toEqual(replacement);
+	group(['other', 'b', 'c', 'd'], true);
+	group(keys, true);
+});
+
+it('reuses live streams across mixed groups and retires fields only after the last bit', () => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	for (let tick = 0; tick < 6; tick++) {
+		const updates = ['first', 'last'].map(key => ({
+			key,
+			data: { x: tick, tag: key + tick, hp: tick % 2 ? 'paused' : tick, ...(tick % 2 ? {} : { n: tick }) }
+		}));
+		const bytes = encodeSmooth('update-batch', { updates }, enc);
+		const stream = dec.slots.get('first')?.get('x');
+		if (tick) {
+			const snapshot = () => structuredClone([dec.slots, dec.lastNum, dec.baseline]);
+			const before = snapshot();
+			for (const bad of [bytes.slice(0, -1), Uint8Array.of(...bytes, 1)]) {
+				expect(decodeSmooth(bad, dec)).toBeNull();
+				expect(snapshot()).toEqual(before);
+			}
+		}
+		expect(decodeSmooth(bytes, dec)?.data.updates).toEqual(updates);
+		if (tick) expect(dec.slots.get('first').get('x')).toBe(stream);
+		expect([...dec.slots.get('last').keys()]).toEqual(tick % 2 ? ['x'] : ['x', 'hp', 'n']);
+	}
+});
+
+it('counts literal nodes once when a later row requires the general group decoder', () => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	for (const next of [false, true]) {
+		const updates = [
+			{ key: 'p', data: { x: Number(next), items: Array(next ? 33400 : 1).fill(1) } },
+			next ? { key: 'q', remove: true } : { key: 'q', data: { n: 1 } }
+		];
+		const bytes = encodeSmooth('update-batch', { updates }, enc);
+		expect(decodeSmooth(bytes, dec)?.data.updates).toEqual(updates);
+	}
+});
+
 it('restores every stream when a numeric group ends early or has trailing data', () => {
 	const enc = new SmoothEncodeDict(() => 1);
 	const dec = new SmoothDecodeDict();
