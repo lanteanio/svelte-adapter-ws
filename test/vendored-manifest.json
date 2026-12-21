@@ -1985,6 +1985,18 @@
 			{
 				"lead": "\t\tthis._floats = null;",
 				"ours": "\t\t// Creating the view now rejects detached buffers even before the first read.\n\t\tthis._floats = buf.byteLength ? null : new DataView(buf.buffer, buf.byteOffset, 0);"
+			},
+			{
+				"lead": "/**\n * Sequential reader over a byte payload",
+				"ours": "// A view of the payload pays for itself on bulk reads only. Short frames\n// go through this scratch, which retains no caller-owned buffer.\nconst SHORT_READ = 128;\nconst rawFloat = /* @__PURE__ */ new DataView(new ArrayBuffer(8));\n\n/** @param {Uint8Array} buf @param {number} at @param {4 | 8} size */\nfunction shortFloat(buf, at, size) {\n\tif (at + size > buf.length) throw new RangeError();\n\trawFloat.setUint32(0, readWord(buf, at));\n\tif (size === 8) rawFloat.setUint32(4, readWord(buf, at + 4));\n\treturn rawFloat;\n}\n\n/** @param {Uint8Array} b @param {number} i */\nfunction readWord(b, i) {\n\treturn (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];\n}\n\n/**\n * Sequential reader over a byte payload"
+			},
+			{
+				"lead": "\t\tconst v = this._view.getFloat32(this.pos);\n\t\tthis.pos += 4;\n",
+				"ours": "\t\tconst i = this.pos;\n\t\tconst v = this._buf.length > SHORT_READ ? this._view.getFloat32(i) : shortFloat(this._buf, i, 4).getFloat32(0);\n\t\tthis.pos = i + 4;\n"
+			},
+			{
+				"lead": "\t\tconst v = this._view.getFloat64(this.pos);\n\t\tthis.pos += 8;\n",
+				"ours": "\t\tconst i = this.pos;\n\t\tconst v = this._buf.length > SHORT_READ ? this._view.getFloat64(i) : shortFloat(this._buf, i, 8).getFloat64(0);\n\t\tthis.pos = i + 8;\n"
 			}
 		]
 	},

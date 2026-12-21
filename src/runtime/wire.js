@@ -255,6 +255,24 @@ export function writeXYPair(w, x, y) {
 	w.len += 8;
 }
 
+// A view of the payload pays for itself on bulk reads only. Short frames
+// go through this scratch, which retains no caller-owned buffer.
+const SHORT_READ = 128;
+const rawFloat = /* @__PURE__ */ new DataView(new ArrayBuffer(8));
+
+/** @param {Uint8Array} buf @param {number} at @param {4 | 8} size */
+function shortFloat(buf, at, size) {
+	if (at + size > buf.length) throw new RangeError();
+	rawFloat.setUint32(0, readWord(buf, at));
+	if (size === 8) rawFloat.setUint32(4, readWord(buf, at + 4));
+	return rawFloat;
+}
+
+/** @param {Uint8Array} b @param {number} i */
+function readWord(b, i) {
+	return (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
+}
+
 /**
  * Sequential reader over a byte payload (typically a zero-copy subarray of an
  * inbound frame). Symmetric to {@link ByteWriter}. A read past the end throws
@@ -331,15 +349,17 @@ export class ByteReader {
 
 	/** @returns {number} big-endian float32 */
 	f32() {
-		const v = this._view.getFloat32(this.pos);
-		this.pos += 4;
+		const i = this.pos;
+		const v = this._buf.length > SHORT_READ ? this._view.getFloat32(i) : shortFloat(this._buf, i, 4).getFloat32(0);
+		this.pos = i + 4;
 		return v;
 	}
 
 	/** @returns {number} big-endian float64 */
 	f64() {
-		const v = this._view.getFloat64(this.pos);
-		this.pos += 8;
+		const i = this.pos;
+		const v = this._buf.length > SHORT_READ ? this._view.getFloat64(i) : shortFloat(this._buf, i, 8).getFloat64(0);
+		this.pos = i + 8;
 		return v;
 	}
 
