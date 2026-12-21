@@ -698,6 +698,10 @@
 		"file": "src/plugins/smooth/codec.js",
 		"adaptations": [
 			{
+				"lead": "if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX || count > r.remaining / 2) return null;",
+				"ours": "if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX || count * 2 > r.remaining) return null;"
+			},
+			{
 				"lead": "out.push({ id, cmd });\n\t\t}\n\t\treturn out;",
 				"ours": "out.push({ id, cmd });\n\t\t}\n\t\treturn r.done ? out : null;"
 			},

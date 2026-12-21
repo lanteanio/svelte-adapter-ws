@@ -332,7 +332,7 @@
 		"test/client-bundles.test.js": "e9ab518b",
 		"src/runtime/wire-value.js": "1d7f3ffe",
 		"src/runtime/keydict.js": "1d7f3ffe",
-		"src/plugins/smooth/codec.js": "c80266a1",
+		"src/plugins/smooth/codec.js": "d0aa6507",
 		"test/smooth-codec.test.js": "f919670f",
 		"test/wire-value.test.js": "8d26c40e",
 		"test/wire-codec.test.js": "7ceb53c7",
