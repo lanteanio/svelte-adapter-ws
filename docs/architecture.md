@@ -105,7 +105,7 @@ decoded characters to the lookup. The first anonymous SSR GETs render
 independently. Concurrent requests can share a render only if the server
 sent a public response for the same URL and Accept header in the preceding
 30 seconds. The new response must also be public and fit the sharing cap.
-SSR compresses eligible single-chunk bodies from 1 KiB to 1 MiB, weakens strong
+SSR compresses eligible bodies read whole from 1 KiB to 1 MiB, weakens strong
 ETags on the coded representation, and skips credentialed responses by default
 for BREACH protection. It applies a
 default `x-content-type-options: nosniff` fill, and the ecosystem

@@ -1,4 +1,6 @@
 import { Agent, request } from 'node:http';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { gunzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
@@ -104,6 +106,33 @@ function read(url, options = {}, onFirst) {
 		expect(response.headers['transfer-encoding']).toBe('chunked');
 		req.destroy();
 		await expect.poll(async () => JSON.parse(await stats()).cancelled).toBe(before + 1);
+	});
+	it('lets go of the prefix of an open stream once it is written', async () => {
+		setFlagsFromString('--expose-gc');
+		const gc = runInNewContext('gc');
+		const held = async () => {
+			for (let i = 0; i < 3; i++) { gc(); await new Promise(resolve => setTimeout(resolve, 20)); }
+			return process.memoryUsage().arrayBuffers;
+		};
+		const size = 16 * 65000;
+		const before = await held();
+		/** @type {import('node:http').ClientRequest[]} */
+		const open = [];
+		try {
+			for (let i = 0; i < 20; i++) {
+				await new Promise((resolve, reject) => {
+					let got = 0;
+					const req = request(server.httpUrl + '/body-chunks?shape=ready&count=16&size=65000&end=open', { method: 'POST' }, res => {
+						res.on('data', chunk => { if ((got += chunk.length) === size) resolve(undefined); });
+						res.on('error', () => {});
+					});
+					req.on('error', reject);
+					req.end();
+					open.push(req);
+				});
+			}
+			expect((await held() - before) / open.length).toBeLessThan(size / 2);
+		} finally { for (const req of open) req.destroy(); }
 	});
 	it('counts UTF-8 string bytes toward the sharing cap and streams the full body', async () => {
 		let observed;

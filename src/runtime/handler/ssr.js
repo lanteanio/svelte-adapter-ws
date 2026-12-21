@@ -754,6 +754,8 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 				else second = { value: ahead.parts.pop() ?? new Uint8Array() };
 				firstBytes = ahead.parts.length === 1 ? ahead.parts[0] : Buffer.concat(ahead.parts);
 				if (ahead.done && firstBytes.byteLength !== ahead.total) throw new TypeError('Detached response chunk');
+				// A slow client must not hold the chunks next to their joined copy.
+				ahead.parts.length = 0;
 			}
 		} finally {
 			if (allowance) releaseReadAllowance(allowance);
@@ -778,7 +780,9 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		// hold ends and a full buffer is the socket's, which is waited on.
 		writeHeaders(res, response, state, null);
 		streaming = true;
-		if (firstBytes !== null) res.write(firstBytes);
+		res.write(firstBytes);
+		// The stream can stay open for hours after its prefix went out.
+		firstBytes = null;
 		if (secondBytes !== null) res.write(secondBytes);
 		releaseTurnIfFull(res);
 		let pending = second.pending;
