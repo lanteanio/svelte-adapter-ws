@@ -87,6 +87,15 @@ describe.each(['production', 'createTestServer'])('%s topic delivery', (surface)
 			receiver.receiveBatch(received);
 		}
 
+		it('ignores a socket that disconnected before publication', async () => {
+			const departing = await server.connect(topics, caps);
+			const remaining = await server.connect(topics, caps);
+			departing.close();
+			await expect.poll(() => server.sockets().includes(departing.socket)).toBe(false);
+			publish(events);
+			expect(await deliveries(remaining)).toMatchObject([{ type: 'batch', events }]);
+		});
+
 		it('delivers each event only to its own subscribers', async () => {
 			const peers = [];
 			for (const topic of topics) {
