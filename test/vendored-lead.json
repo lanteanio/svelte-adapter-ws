@@ -152,7 +152,7 @@
 		"test/batch-sequence-mirror-parity.test.js": "45ba6f1",
 		"test/dev-batch-landing-order.test.js": "45ba6f1",
 		"test/dev-batch-options.test.js": "45ba6f1",
-		"test/harness-metrics-surface.test.js": "c932568e",
+		"test/harness-metrics-surface.test.js": "baef805e",
 		"test/vite-max-payload.test.js": "45ba6f1",
 		"test/vite-upgrade-headers.test.js": "00321c65",
 		"test/vite.test.js": "45ba6f1",
@@ -288,7 +288,7 @@
 		"src/plugins/crdt/replica.d.ts": "40207d96",
 		"test/crdt-replica.test.js": "ead3b9d0",
 		"test/crdt-replica-pending-fuzz.test.js": "e9ab518b",
-		"src/runtime/utils/metrics.js": "d0aa6507",
+		"src/runtime/utils/metrics.js": "baef805e",
 		"src/observability.generated.d.ts": "c932568e",
 		"test/replay-subscribe-race-real.test.js": "417af1abb1f4",
 		"src/runtime/utils/delivery-authorization.js": "b08679b2",
@@ -637,7 +637,7 @@
 		"src/runtime/utils/open-subscribe-notice.js": "c932568e",
 		"test/open-subscribe-notice-real.test.js": "c932568e",
 		"src/runtime/utils/metrics-merge.js": "d0aa6507",
-		"test/builtin-metrics-registry.test.js": "d0aa6507",
+		"test/builtin-metrics-registry.test.js": "baef805e",
 		"test/lease-flow.test.js": "85684ac7",
 		"test/fixture/src/hooks.ws.tracing.js": "603695f5",
 		"src/runtime/tracing-bridge.js": "97f73db2",
@@ -652,7 +652,8 @@
 		"test/fixture/src/ws-wild/handler.js": "05f8045c",
 		"test/fixture/src/ws-wild/metrics.js": "05f8045c",
 		"test/ws-handler-alias.test.js": "ff6f0806",
-		"src/plugins/crdt/rollback.js": "752310da"
+		"src/plugins/crdt/rollback.js": "752310da",
+		"test/builtin-metrics-init-real.test.js": "baef805e"
 	},
 	"fileSections": {
 		"src/vite.js": {

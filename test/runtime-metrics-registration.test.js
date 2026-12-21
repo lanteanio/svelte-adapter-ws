@@ -13,7 +13,8 @@ import { existsSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { validateMetricsRegistry, createPreAttachCounter } from '../src/runtime/utils/metrics.js';
+import { validateMetricsRegistry, createMetricRegistry, createPreAttachCounter, hasBuiltInUserMetrics } from '../src/runtime/utils/metrics.js';
+import { SIGNALS } from '../src/runtime/observability-manifest.js';
 import { createTestServer } from '../src/testing.js';
 import { createInMemoryApp, createInMemoryUwsHelpers, createScheduler, createFaultEngine, createSeededRng } from '../src/sim.js';
 import uws from '../src/vite.js';
@@ -23,6 +24,24 @@ import { hasUWS } from './helpers/real-runtime.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const describeUWS = hasUWS ? describe : describe.skip;
+
+function expectReplacedRegistry(held) {
+	for (const method of ['counter', 'gauge', 'histogram']) {
+		expect(() => held[method]('late_' + method)).toThrow(/read platform\.metrics again/i);
+	}
+}
+
+function expectReentrantBindRefused(platform, duringBind) {
+	const target = createMetricRegistry();
+	const registry = {
+		...target,
+		counter(...args) {
+			duringBind();
+			return target.counter(...args);
+		}
+	};
+	expect(() => platform.setMetrics(registry)).toThrow(/read platform\.metrics again/i);
+}
 
 function makeLabelRegistry() {
 	const series = new Map();
@@ -251,6 +270,21 @@ describe('metrics registration helpers', () => {
 		buf.flush({ inc(labels, value) { recorded.push({ labels, value }); } });
 		expect(recorded).toHaveLength(64);
 	});
+
+	it('reserves _bucket, _count and _sum for every manifest histogram on the built-in registry', () => {
+		const builtIn = createMetricRegistry({ builtIn: true });
+		const histograms = SIGNALS.filter((s) => s.type === 'histogram');
+		expect(histograms.length).toBeGreaterThanOrEqual(4);
+		for (const signal of histograms) {
+			for (const suffix of ['_bucket', '_count', '_sum']) {
+				const sampleName = signal.name + suffix;
+				for (const method of ['counter', 'gauge', 'histogram']) {
+					expect(() => builtIn[method](sampleName), `${method}(${sampleName})`).toThrow(/reserved/);
+				}
+			}
+		}
+		expect(hasBuiltInUserMetrics(builtIn)).toBe(false);
+	});
 });
 
 describe('createTestServer platform.setMetrics(registry)', () => {
@@ -273,15 +307,19 @@ describe('createTestServer platform.setMetrics(registry)', () => {
 			upgradeAdmission: { maxConnections: 1 }
 		});
 		// A snapshot creates the built-in registry without claiming it for the app.
+		const held = server.platform.metrics;
 		expect(await server.platform.metricsSnapshot()).toContain('metrics_snapshot_workers_expected 1');
-		expect(server.platform.metrics.serialize()).toContain('upgrade_deferred_depth');
+		expect(held.serialize()).toContain('upgrade_deferred_depth');
 		const preRefused = app.connect({ headers: {} });
 		expect(preRefused.state).toBe('rejected');
 		expect(preRefused.rejection?.status).toContain('503');
 
 		// Replace the built-in registry and replay its refusal once.
+		expectReentrantBindRefused(server.platform, () => held.counter('during_bind_total').inc());
+		expect(server.platform.metrics).toBe(held);
 		server.platform.setMetrics(registry);
 		expect(server.platform.metrics).toBe(registry);
+		expectReplacedRegistry(held);
 		expect(registry.get('upgrade_rejected_total', { reason: 'siege' })).toBe(1);
 
 		// Idempotent for the exact same registry reference (no double-replay).
@@ -372,9 +410,11 @@ describe('Vite dev platform.setMetrics(registry)', () => {
 		const registry = makeLabelRegistry();
 		const other = makeLabelRegistry();
 
-		expect(dev.metrics.serialize()).toBeTypeOf('string');
+		const held = dev.metrics;
+		expect(held.serialize()).toBeTypeOf('string');
 		dev.setMetrics(registry);
 		expect(dev.metrics).toBe(registry);
+		expectReplacedRegistry(held);
 		expect(() => dev.setMetrics(registry)).not.toThrow();
 		expect(() => dev.setMetrics(other)).toThrow(/already configured/);
 		expect(() => dev.setMetrics(/** @type {any} */ (null))).toThrow(TypeError);
@@ -399,6 +439,10 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 
 		expect(handlerMod.realtime).not.toBeNull();
 		// Before init(), no registry is attached yet.
+		expect(metricsUtil.readMetricMirror()).toEqual([]);
+		expectReentrantBindRefused(platform, () => platform.metrics.counter('first_bind_total').inc());
+		expectReentrantBindRefused(platform, () => platform.metricsSnapshot());
+		expectReentrantBindRefused(platform, () => platform.setMetrics(createMetricRegistry()));
 		expect(metricsUtil.readMetricMirror()).toEqual([]);
 
 		await new Promise((resolve) => handlerMod.server.listen(0, '127.0.0.1', resolve));
@@ -428,7 +472,11 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 			expect(metricsUtil.readMetricMirror()).toEqual([]);
 
 			// 2. Run handler init({ platform }) (mirroring production boot).
+			const heldRegistry = platform.metrics;
+			expectReentrantBindRefused(platform, () => heldRegistry.counter('during_bind_total').inc());
+			expect(platform.metrics).toBe(heldRegistry);
 			await wsModule.init({ platform, workerData: null });
+			expectReplacedRegistry(heldRegistry);
 
 			// Verify setOsPressureSources is exported and safely updates the OS sampler on runtime attach.
 			expect(typeof pressureMod.setOsPressureSources).toBe('function');

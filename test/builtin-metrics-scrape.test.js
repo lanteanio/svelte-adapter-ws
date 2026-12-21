@@ -109,7 +109,7 @@ describe('scraping built-in metrics', () => {
 				init(ctx) {
 					const stale = ctx.platform.metrics;
 					ctx.platform.setMetrics(external);
-					evictCommand(stale);
+					expect(() => evictCommand(stale)).toThrow(/read platform\.metrics again/i);
 					platform = ctx.platform;
 				},
 				shutdown() {
@@ -202,7 +202,7 @@ describe('scraping built-in metrics', () => {
 		const external = createMetricRegistry();
 		try {
 			server.platform.setMetrics(external);
-			evictCommand(stale);
+			expect(() => evictCommand(stale)).toThrow(/read platform\.metrics again/i);
 			expect(await server.platform.metricsSnapshot()).not.toContain('smooth_commands_evicted_total{');
 			evictCommand(external);
 			expect(await server.platform.metricsSnapshot()).toContain('smooth_commands_evicted_total{queue="client"} 1\n');

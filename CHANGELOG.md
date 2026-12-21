@@ -253,6 +253,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A read-only CRDT mount now restores the server snapshot after a rejected
   optimistic edit, including nested values and deletions. A later write
   grant cannot upload edits made while the mount was read-only.
+- After a registry replacement, the old built-in registry refuses new
+  counters, gauges and histograms. Read `platform.metrics` again to register
+  them on the active registry. The built-in registry also reserves the
+  `_bucket`, `_count` and `_sum` sample names of adapter histograms.
 - Closing a client while a subscribe, batch subscribe or resume hook is pending
   now stops later recovery, subscription and acknowledgement work in production,
   `vite dev` and `createTestServer`.

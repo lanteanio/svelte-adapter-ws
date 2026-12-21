@@ -50,7 +50,7 @@ import { batchEnvelopeFor, prepareReceivedBatch } from './runtime/handler/batch-
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createByteBudget, controlFrameBytes, MAX_CONTROL_EGRESS_BYTES, CONTROL_EGRESS_WINDOW_MS, CONTROL_FLOOD_CLOSE_CODE } from './runtime/utils/byte-budget.js';
 import { normalizeEgressOptions, createEgressAccount, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
-import { readMetricMirror, createMetricMirror, beginMetricRegistration, detachPluginMetricMirror, validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, readBuiltInCustomSamples } from './runtime/utils/metrics.js';
+import { readMetricMirror, createMetricMirror, beginMetricRegistration, detachPluginMetricMirror, validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry, hasBuiltInUserMetrics, readBuiltInCustomSamples, assertMetricsReady, replaceBuiltInMetrics } from './runtime/utils/metrics.js';
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { createAttributionFailureReporter, installAttribution } from './runtime/utils/attribution.js';
@@ -1818,18 +1818,7 @@ export default function uws(options = {}) {
 		setMetrics(registry) {
 			requireCurrent(epoch);
 			validateMetricsRegistry(registry);
-			if (epoch.metrics === registry) return;
-			if (epoch.metrics != null && epoch.metrics !== epoch.builtIn) {
-				throw new Error('Metrics registry is already configured');
-			}
-			if (epoch.builtIn != null && hasBuiltInUserMetrics(epoch.builtIn)) {
-				throw new Error(
-					'Cannot replace the built-in metrics registry after metrics were registered on platform.metrics. ' +
-					'Call platform.setMetrics(registry) before registering instruments on platform.metrics, or configure websocket.metrics.'
-				);
-			}
-			bindDevMetrics(epoch, registry);
-			epoch.builtIn = null;
+			attachDevMetrics(epoch, registry);
 		},
 		/**
 		 * Mirrors the production `metricsSnapshot()`, including custom
@@ -2234,8 +2223,27 @@ export default function uws(options = {}) {
 		epoch.metrics = registry;
 	}
 
+	/** @param {any} epoch @param {any} registry */
+	function attachDevMetrics(epoch, registry) {
+		if (epoch.metrics === registry) return;
+		if (epoch.metrics != null && epoch.metrics !== epoch.builtIn) {
+			throw new Error('Metrics registry is already configured');
+		}
+		if (epoch.builtIn != null && hasBuiltInUserMetrics(epoch.builtIn)) {
+			throw new Error(
+				'Cannot replace the built-in metrics registry after metrics were registered on platform.metrics. ' +
+				'Call platform.setMetrics(registry) before registering instruments on platform.metrics, or configure websocket.metrics.'
+			);
+		}
+		replaceBuiltInMetrics(epoch, epoch.builtIn, () => {
+			bindDevMetrics(epoch, registry);
+			epoch.builtIn = null;
+		});
+	}
+
 	function ensureBuiltInMetricsV(epoch) {
 		if (epoch.metrics == null) {
+			assertMetricsReady(epoch);
 			epoch.builtIn = createMetricRegistry({ builtIn: true });
 			bindDevMetrics(epoch, epoch.builtIn);
 		}
@@ -3011,8 +3019,8 @@ export default function uws(options = {}) {
 								` got ${typeof picked} from ${JSON.stringify(adapterOption.metrics)}`
 							));
 						} else if (picked != null) {
+							attachDevMetrics(platformEpoch, picked);
 							configuredMetrics = picked;
-							bindDevMetrics(platformEpoch, picked);
 						}
 					} catch (err) {
 						console.error('[adapter-ws] metrics module load error detail:', err);

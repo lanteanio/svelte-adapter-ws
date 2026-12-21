@@ -136,6 +136,15 @@ const METRIC_NAME_RE = /^[a-zA-Z_:][a-zA-Z0-9_:]*$/;
 const METRIC_LABEL_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const DEFAULT_HISTOGRAM_BUCKETS = /* @__PURE__ */ Object.freeze([0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10]);
 const MAX_REGISTRY_SERIES_PER_FAMILY = 4096;
+const BUILTIN_REPLACED = 'The built-in metrics registry is no longer accepting registrations. Read platform.metrics again after setup.';
+const bindingMetrics = /* @__PURE__ */ new WeakSet();
+
+/** @param {string} name */
+function isAdapterMetricName(name) {
+	if (SIGNALS_BY_NAME.has(name)) return true;
+	const suffix = /_(?:bucket|count|sum)$/.exec(name);
+	return suffix !== null && SIGNALS_BY_NAME.get(name.slice(0, suffix.index))?.type === 'histogram';
+}
 
 /** @param {number} value */
 function formatRegistryValue(value) {
@@ -197,6 +206,7 @@ export function createMetricRegistry(options) {
 	const families = new Map();
 	const state = {
 		builtIn,
+		replaced: false,
 		inAdapterBind: false,
 		/** @type {Set<string>} */
 		userRegistered: new Set(),
@@ -207,10 +217,11 @@ export function createMetricRegistry(options) {
 
 	/** @param {string} name */
 	function assertMetricName(name) {
+		if (state.replaced) throw new Error(BUILTIN_REPLACED);
 		if (typeof name !== 'string' || name.length === 0 || name.length > 128 || !METRIC_NAME_RE.test(name)) {
 			throw new TypeError(`Invalid metric name: ${String(name)}`);
 		}
-		if (state.builtIn && !state.inAdapterBind && SIGNALS_BY_NAME.has(name)) {
+		if (state.builtIn && !state.inAdapterBind && isAdapterMetricName(name)) {
 			throw new Error(`Metric "${name}" is reserved by svelte-adapter-ws on the built-in registry`);
 		}
 	}
@@ -227,8 +238,11 @@ export function createMetricRegistry(options) {
 		return out;
 	}
 
-	/** @param {string} name */
-	function noteRegistration(name) {
+	/** @param {string} name @param {any} [family] */
+	function noteRegistration(name, family) {
+		// Reading labels, help or buckets can replace the registry.
+		if (state.replaced) throw new Error(BUILTIN_REPLACED);
+		if (family) families.set(name, family);
 		if (!state.inAdapterBind) {
 			state.userRegistered.add(name);
 			if (!SIGNALS_BY_NAME.has(name)) state.customNames.add(name);
@@ -271,8 +285,7 @@ export function createMetricRegistry(options) {
 					}
 				}
 			};
-			families.set(name, { type: 'counter', help: String(help ?? ''), labelNames: normLabelNames, series, instrument });
-			noteRegistration(name);
+			noteRegistration(name, { type: 'counter', help: String(help ?? ''), labelNames: normLabelNames, series, instrument });
 			return instrument;
 		},
 
@@ -325,8 +338,7 @@ export function createMetricRegistry(options) {
 					series.delete(key);
 				}
 			};
-			families.set(name, { type: 'gauge', help: String(help ?? ''), labelNames: normLabelNames, series, instrument });
-			noteRegistration(name);
+			noteRegistration(name, { type: 'gauge', help: String(help ?? ''), labelNames: normLabelNames, series, instrument });
 			return instrument;
 		},
 
@@ -381,8 +393,7 @@ export function createMetricRegistry(options) {
 					observeHistogram(entry.histogram, observed);
 				}
 			};
-			families.set(name, { type: 'histogram', help: String(help ?? ''), labelNames: normLabelNames, buckets, series, instrument });
-			noteRegistration(name);
+			noteRegistration(name, { type: 'histogram', help: String(help ?? ''), labelNames: normLabelNames, buckets, series, instrument });
 			return instrument;
 		},
 
@@ -439,6 +450,34 @@ export function createMetricRegistry(options) {
 /** @param {unknown} registry */
 export function isBuiltInMetricsRegistry(registry) {
 	return registry != null && builtInRegistryStates().get(/** @type {any} */ (registry))?.builtIn === true;
+}
+
+/** @param {object} owner */
+export function assertMetricsReady(owner) {
+	if (bindingMetrics.has(owner)) throw new Error('Metrics registration is in progress. Read platform.metrics again after setup.');
+}
+
+/**
+ * A registry factory can call back into the platform or a held built-in.
+ * Block lazy activation and registrations until binding has settled.
+ * @param {object} owner
+ * @param {any} registry
+ * @param {() => void} bind
+ */
+export function replaceBuiltInMetrics(owner, registry, bind) {
+	assertMetricsReady(owner);
+	const state = registry != null ? builtInRegistryStates().get(registry) : undefined;
+	if (state?.replaced) throw new Error(BUILTIN_REPLACED);
+	bindingMetrics.add(owner);
+	if (state?.builtIn) state.replaced = true;
+	try {
+		bind();
+	} catch (error) {
+		if (state?.builtIn) state.replaced = false;
+		throw error;
+	} finally {
+		bindingMetrics.delete(owner);
+	}
 }
 
 /** @param {unknown} registry */
@@ -555,11 +594,11 @@ export function replayBuiltInAdapterMetrics(builtIn, mirroredTarget, targetRegis
 		if (!SIGNALS_BY_NAME.has(name)) continue;
 		if (family.type === 'counter') {
 			const target = rawMap.get(name);
-			if (target === undefined || target.kind !== 'counter' || typeof target.instrument?.inc !== 'function') continue;
+			if (target?.kind !== 'counter') continue;
 			for (const entry of family.series.values()) {
 				if (entry.value > 0) {
 					try {
-						target.instrument.inc({ ...entry.labels }, entry.value);
+						target.instrument.inc?.({ ...entry.labels }, entry.value);
 					} catch { /* contained, matching containMetricInstrument */ }
 				}
 			}
