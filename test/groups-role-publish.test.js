@@ -15,3 +15,21 @@ it('validates a role publish before looking for members of that role', () => {
 	expect(() => group.publish(platform, 'chat', { a: 1n }, 'admin')).toThrow(TypeError);
 	expect(() => group.publish(platform, 'chat', { a: 1 }, 'admin')).not.toThrow();
 });
+
+it('continues a role publish after a recipient send fails', () => {
+	const group = createGroup('lobby');
+	const platform = mockPlatform();
+	const first = mockWs();
+	const second = mockWs();
+	group.join(first, platform, 'admin');
+	group.join(second, platform, 'admin');
+	platform.reset();
+	const send = platform.send;
+	platform.send = (ws, ...args) => {
+		if (ws === first) throw new Error('socket closed');
+		return send(ws, ...args);
+	};
+	expect(() => group.publish(platform, 'chat', { text: 'hello' }, 'admin')).not.toThrow();
+	expect(platform.sent.map(entry => entry.ws)).toEqual([second]);
+	expect(platform.sent[0].data).toEqual({ text: 'hello' });
+});
