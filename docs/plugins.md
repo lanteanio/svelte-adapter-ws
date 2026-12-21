@@ -81,6 +81,10 @@ the queue is full. Set `snapshotRateLimit: false` to disable both limits or
 `true` for the defaults. Direct server calls to `presence.sync()` and
 `cursor.snapshot()` bypass the limits.
 
+A `presence-snapshot` request names the base topic in 1 to 256 UTF-16 code
+units. Longer or malformed names and names starting with `__` are ignored
+before they use a token or a queue slot.
+
 ## Replay hooks and caller sequence numbers
 
 Export `const { message } = replay.hooks` from `src/hooks.ws.js` when replay

@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   remounts share one fresh snapshot after the topic cooldown. Configure
   [`snapshotRateLimit`](docs/plugins.md#presence-and-cursor-snapshots) on
   either plugin to adjust or disable the limits.
+- Presence now ignores snapshot requests for topics over 256 UTF-16 code
+  units before they can use a burst token or stay in memory.
 - An app without a `subscribe` hook or wire-subscribe authorization now
   says once at start that any client can subscribe to any topic. The rules
   for admission stay the same. Set `authorizeWireSubscribe: false` to
