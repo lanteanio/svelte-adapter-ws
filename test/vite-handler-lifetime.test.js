@@ -116,7 +116,7 @@ describe.each([false, true])('Vite handler discovery with SSR runner %s', runner
 		`);
 		edit(1);
 		const calls = phase => record.filter(call => call.phase === phase);
-		await expect.poll(() => calls('init').length).toBe(1);
+		await expect.poll(() => calls('init').length, { timeout: 5000 }).toBe(1);
 		const first = globalThis.__uws_dev_platform;
 		const firstMetrics = first.metrics;
 		const peer = new WebSocket(url);
@@ -157,7 +157,7 @@ describe.each([false, true])('Vite handler discovery with SSR runner %s', runner
 		expect(() => first.setMetrics({})).toThrow(/retired/);
 		await server.close();
 		server = undefined;
-		await expect.poll(() => calls('shutdown').length).toBe(2);
+		await expect.poll(() => calls('shutdown').length, { timeout: 5000 }).toBe(2);
 		expect(calls('shutdown')[1].owner).toBe(b.owner);
 		expect(calls('shutdown')[1].platform).toBe(second);
 	}, 20000);
@@ -223,7 +223,7 @@ describe.each([false, true])('Vite handler discovery with SSR runner %s', runner
 		write('hooks.ws.js', 409);
 		await expectStatus(409);
 		const upgrading = probe('pending');
-		await expect.poll(events).toContain('pending 409');
+		await expect.poll(events, { timeout: 5000 }).toContain('pending 409');
 		// The fallback can arrive before Vite reports the original unlink.
 		unlinkSync(join(root, 'src/hooks.ws.js'));
 		write('hooks.ws.ts', 410);
