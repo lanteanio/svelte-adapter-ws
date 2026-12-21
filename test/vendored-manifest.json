@@ -3486,7 +3486,7 @@
 			},
 			{
 				"lead": "\t\tawait fireShutdownOnceV();\n",
-				"ours": "\t\tawait fireShutdownOnceV();\n\t\tdetachMetrics(platformEpoch);\n\t\tplatformEpoch.handlers = missingHandler;\n\t\tplatformEpoch = createPlatformEpoch(platformBuiltins, metricsClosed ? null : platformEpoch);\n\t\tplatformEpoch.handlers = missingHandler;\n\t\tif (globalThis.__uws_dev_platform === platform) globalThis.__uws_dev_platform = platformEpoch.platform;\n\t\tplatform = platformEpoch.platform;\n\t\tif (configuredMetrics && !metricsClosed) bindDevMetrics(platformEpoch, configuredMetrics);\n\t\tSUBSCRIBE_AUTHZ_V = options.authorizeWireSubscribe === true || options.authorizeWireSubscribe === 'strict';\n\t\tSUBSCRIBE_AUTHZ_STRICT_V = options.authorizeWireSubscribe === 'strict';\n\t\tloadedModule = null;\n"
+				"ours": "\t\tawait fireShutdownOnceV();\n\t\tdetachMetrics(platformEpoch);\n\t\tplatformEpoch.handlers = missingHandler;\n\t\tplatformEpoch = openEpoch(metricsClosed ? null : platformEpoch);\n\t\tplatformEpoch.handlers = missingHandler;\n\t\tif (globalThis.__uws_dev_platform === platform) globalThis.__uws_dev_platform = platformEpoch.platform;\n\t\tplatform = platformEpoch.platform;\n\t\tif (configuredMetrics && !metricsClosed) bindDevMetrics(platformEpoch, configuredMetrics);\n\t\tSUBSCRIBE_AUTHZ_V = options.authorizeWireSubscribe === true || options.authorizeWireSubscribe === 'strict';\n\t\tSUBSCRIBE_AUTHZ_STRICT_V = options.authorizeWireSubscribe === 'strict';\n\t\tloadedModule = null;\n"
 			},
 			{
 				"lead": "\t\tfor (const ws of connections) {\n\t\t\tconst wrapped = wsWrappers.get(ws);\n\t\t\tif (wrapped) wrapped.end(1012, 'Handler reloaded');\n\t\t\telse endDevSocket(ws, 1012, 'Handler reloaded');\n",
@@ -3590,7 +3590,7 @@
 			},
 			{
 				"lead": "\t};\n\tconst builtinPublishWireBatchV = platform.publishWireBatch;\n\tconst builtinBatchV = platform.batch;\n",
-				"ours": "\t});\n\tlet platformEpoch = createPlatformEpoch(platformBuiltins);\n\tplatformEpoch.handlers = userHandlers;\n\tlet platform = platformEpoch.platform;\n"
+				"ours": "\t}; return platform; };\n\tconst openEpoch = previous => createPlatformEpoch(epoch => platformBuiltins(epoch), previous);\n\tlet platformEpoch = openEpoch();\n\tplatformEpoch.handlers = userHandlers;\n\tlet platform = platformEpoch.platform;\n"
 			},
 			{
 				"lead": "\t\t\tif (!_topicHelperCache) _topicHelperCache = createTopicHelperCache(publish);\n\t\t\treturn _topicHelperCache(name);\n",
@@ -3662,7 +3662,7 @@
 			},
 			{
 				"lead": "\tconst platform = {\n",
-				"ours": "\tconst missingHandler = { subscribe: () => 'INTERNAL_ERROR' };\n\tconst subscriptionOwners = new WeakMap();\n\tconst subscriptionOwner = (ws, epoch) => subscriptionOwners.get(ws) ?? epoch.handlers;\n\tfunction requireCurrent(epoch) {\n\t\tif (epoch !== platformEpoch || metricsClosed) throw new Error('The development handler platform has retired');\n\t}\n\tconst platformBuiltins = epoch => ({\n"
+				"ours": "\tconst missingHandler = { subscribe: () => 'INTERNAL_ERROR' };\n\tconst subscriptionOwners = new WeakMap();\n\tconst subscriptionOwner = (ws, epoch) => subscriptionOwners.get(ws) ?? epoch.handlers;\n\tfunction requireCurrent(epoch) {\n\t\tif (epoch !== platformEpoch || metricsClosed) throw new Error('The development handler platform has retired');\n\t}\n\tconst platformBuiltins = epoch => { const platform = {\n"
 			},
 			{
 				"lead": "\t// Per-dev-server LRU cache of scoped topic helpers, bound to this closure's\n\t// publish on first platform.topic() call (see createTopicHelperCache).\n\t/** @type {((name: string) => ReturnType<typeof createScopedTopic>) | null} */\n\tlet _topicHelperCache = null;\n",

@@ -1440,7 +1440,7 @@ export default function uws(options = {}) {
 	function requireCurrent(epoch) {
 		if (epoch !== platformEpoch || metricsClosed) throw new Error('The development handler platform has retired');
 	}
-	const platformBuiltins = epoch => ({
+	const platformBuiltins = epoch => { const platform = {
 		[WS_REPLAY_AUTHORITY]: replayAuthority,
 		authorizeDelivery(callback, options) {
 			requireCurrent(epoch);
@@ -2199,8 +2199,9 @@ export default function uws(options = {}) {
 		// Causal stamp, mirroring production. Only read when an event needs a
 		// causal stamp, so the per-publish hot path is untouched in dev too.
 		hlc: devHlc
-	});
-	let platformEpoch = createPlatformEpoch(platformBuiltins);
+	}; return platform; };
+	const openEpoch = previous => createPlatformEpoch(epoch => platformBuiltins(epoch), previous);
+	let platformEpoch = openEpoch();
 	platformEpoch.handlers = userHandlers;
 	let platform = platformEpoch.platform;
 
@@ -4675,7 +4676,7 @@ export default function uws(options = {}) {
 		await fireShutdownOnceV();
 		detachMetrics(platformEpoch);
 		platformEpoch.handlers = missingHandler;
-		platformEpoch = createPlatformEpoch(platformBuiltins, metricsClosed ? null : platformEpoch);
+		platformEpoch = openEpoch(metricsClosed ? null : platformEpoch);
 		platformEpoch.handlers = missingHandler;
 		if (globalThis.__uws_dev_platform === platform) globalThis.__uws_dev_platform = platformEpoch.platform;
 		platform = platformEpoch.platform;

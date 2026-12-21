@@ -231,6 +231,7 @@
 		"./src/upgrade-response.js",
 		"./src/server-module.js",
 		"./src/vite-dev-host.js",
+		"./src/vite-lifecycle.js",
 		"./src/vite-request-body.js",
 		"./src/vite.js",
 		"./src/websocket-option-keys.js"
