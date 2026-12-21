@@ -633,7 +633,7 @@
 		"src/runtime/utils/metrics-merge.js": "d0aa6507",
 		"test/builtin-metrics-registry.test.js": "d0aa6507",
 		"test/lease-flow.test.js": "85684ac7",
-		"test/fixture/src/hooks.ws.tracing.js": "97f73db2",
+		"test/fixture/src/hooks.ws.tracing.js": "603695f5",
 		"src/runtime/tracing-bridge.js": "97f73db2",
 		"src/runtime/handler/trace-parent.js": "97f73db2"
 	},

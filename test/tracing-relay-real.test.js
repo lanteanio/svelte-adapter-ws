@@ -45,7 +45,7 @@ it.runIf(process.platform === 'linux').each([
 		const first = { traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01', tracestate: 'app=west' };
 		const second = { traceparent: '00-78166b3993464b47b8e4b730bf619f4c-9a9be04ce5c8224a-00' };
 		a.send({ type: 'publish-traced', contexts: [first, second] });
-		for (const event of ['single', 'latest', 'detached', 'group']) {
+		for (const event of ['single', 'latest', 'detached', 'group', 'trigger', 'deferred-single', 'deferred-latest']) {
 			const delivered = await b.waitFor(f => f?.event === event && f.topic === 'traced', 5000);
 			expect(delivered, event + '\n' + output).not.toBeNull();
 			expect(delivered.raw).not.toContain('traceparent');
@@ -53,8 +53,11 @@ it.runIf(process.platform === 'linux').each([
 		}
 		b.send({ type: 'observed' });
 		const observed = await b.waitFor(f => f?.event === 'observed', 5000);
-		expect(observed.parsed.data).toHaveLength(4);
-		expect(Object.fromEntries(observed.parsed.data)).toEqual({ single: first, latest: second, detached: null, group: first });
+		expect(observed.parsed.data).toHaveLength(7);
+		expect(Object.fromEntries(observed.parsed.data)).toEqual({
+			single: first, latest: second, detached: null, group: first, trigger: first,
+			'deferred-single': second, 'deferred-latest': null
+		});
 	} finally {
 		for (const client of clients) client.close();
 		child.kill('SIGKILL');
