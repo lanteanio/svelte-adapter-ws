@@ -1145,6 +1145,23 @@
 				]
 			]
 		},
+		"src/runtime/utils/delivery-authorization.js": {
+			"rev": "603695f5",
+			"ranges": [
+				[
+					6,
+					7,
+					8,
+					10
+				],
+				[
+					749,
+					764,
+					767,
+					783
+				]
+			]
+		},
 		"src/observability.d.ts": {
 			"rev": "97f73db2",
 			"ranges": [
