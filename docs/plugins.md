@@ -64,6 +64,23 @@ the `upgrade()` hook and stashed on the socket via `ws.getUserData()`. Your
 `message()` handler reads that identity, decides whether the action is allowed,
 and only then invokes the plugin.
 
+## Presence and cursor snapshots
+
+Route client snapshot requests through each plugin's `hooks.message`. By
+default, `createPresence` and `createCursor` each allow a burst of 240
+requests per socket and refill 40 per second. A reconnect to 100 rooms can
+load all of them at once. For the same topic, requests within 250 ms share
+one pending refresh. The plugin checks authorization again before sending
+the latest state.
+
+Set `snapshotRateLimit: { cooldownMs: 250, burst: 240, refillPerSec: 40 }`
+on either plugin to adjust any of these defaults. A zero cooldown keeps
+the socket budget. Each socket can queue twice the burst in distinct topics,
+with a minimum of 512 and a maximum of 4096. New topics are dropped while
+the queue is full. Set `snapshotRateLimit: false` to disable both limits or
+`true` for the defaults. Direct server calls to `presence.sync()` and
+`cursor.snapshot()` bypass the limits.
+
 ## Replay hooks and caller sequence numbers
 
 Export `const { message } = replay.hooks` from `src/hooks.ws.js` when replay

@@ -111,6 +111,9 @@
 		"file": "src/plugins/_shared/sensitive.js"
 	},
 	{
+		"file": "src/plugins/_shared/snapshot-rate-limit.js"
+	},
+	{
 		"file": "src/plugins/_shared/value-kind.js"
 	},
 	{
@@ -4104,6 +4107,9 @@
 		"file": "test/cursor-max-age-real.test.js"
 	},
 	{
+		"file": "test/snapshot-rate-limit.test.js"
+	},
+	{
 		"file": "test/cursor-presence-tap-wire.test.js",
 		"adaptations": [
 			{
@@ -4127,8 +4133,8 @@
 				"ours": "\t\twaitForFrame: (topic, event, matches = () => true) => vi.waitFor(() => {\n\t\t\texpect(frames.some((raw) => {\n\t\t\t\tconst frame = JSON.parse(raw);\n\t\t\t\treturn frame.topic === topic && frame.event === event && matches(frame.data);\n\t\t\t})).toBe(true);\n\t\t})"
 			},
 			{
-				"lead": "\t\tconst cursor = createCursor({ throttle: 0, topicThrottle: 0, select: (ud) => ({ id: ud.id, name: ud.name }) });",
-				"ours": "\t\tconst cursor = createCursor({ throttle: 0, topicThrottle: 0, select: (ud) => ({ id: ud.id, name: ud.name }) });\n\t\tonTestFinished(() => { presence.clear(); cursor.clear(); });"
+				"lead": "\t\tconst cursor = createCursor({ ...options, throttle: 0, topicThrottle: 0 });",
+				"ours": "\t\tconst cursor = createCursor({ ...options, throttle: 0, topicThrottle: 0 });\n\t\tonTestFinished(() => { presence.clear(); cursor.clear(); });"
 			},
 			{
 				"lead": "\t\t\t\t// the topic 'private' is unreachable via either path.\n\t\t\t\tsubscribe(_ws, topic) {\n\t\t\t\t\treturn topic === 'private' ? 'FORBIDDEN' : null;",
@@ -4137,6 +4143,10 @@
 			{
 				"lead": "\t\t})).toBe(true));",
 				"ours": "\t\t})).toBe(true));\n\t\t// A delayed tap frame cannot disappear with the subscription reply.\n\t\texpect(c.frames.map(raw => JSON.parse(raw)).filter(frame => frame.type !== 'welcome'))\n\t\t\t.toMatchObject([{ type: 'subscribed', topic, ref: 1 }]);"
+			},
+			{
+				"lead": "\t\trequestBoth(c, 'room');\n\t\tc.send({ type: 'unsubscribe', topic: 'room' });",
+				"ours": "\t\texpect(snapshots(c, 'state')).toHaveLength(1);\n\t\tc.clear();\n\t\trequestBoth(c, 'room');\n\t\tc.send({ type: 'unsubscribe', topic: 'room' });"
 			},
 			{
 				"lead": "\n\tdescribe('presence', () => {",
