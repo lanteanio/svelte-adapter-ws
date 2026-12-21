@@ -264,9 +264,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them on the active registry. The built-in registry also reserves the
   `_bucket`, `_count` and `_sum` sample names of adapter histograms.
 - Closing a client while a subscribe, batch subscribe or resume hook is pending
-  now settles the pending subscribe enrolments without granting, discards active
-  resume capture buffers, and stops later recovery, subscription and
-  acknowledgement work in production, `vite dev` and `createTestServer`.
+  now stops later recovery, subscription and acknowledgement work in production,
+  `vite dev` and `createTestServer`.
 - Cursor updates continue after a scheduled move fails.
 - Throttle and debounce now report failed deferred publishes once per update
   through the operational event sink.
