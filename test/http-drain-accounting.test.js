@@ -1,4 +1,6 @@
 import { expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setImmediate } from 'node:timers/promises';
@@ -67,3 +69,24 @@ it('still applies the shutdown deadline to a disconnected render', () =>
 		await closed;
 		expect(await rt.handler.shutdown({ timeoutMs: 100 })).toBe(false);
 	}));
+
+it('keeps an otherwise idle process running until the deadline', () => {
+	const payload = buildRuntime({ native: true });
+	try {
+		const script = join(payload.dir, 'idle.mjs');
+		writeFileSync(script, `
+			import { connect } from 'node:net';
+			const entered = Promise.withResolvers();
+			globalThis.__renderGate = { then() { entered.resolve(); } };
+			const { start, shutdown, server } = await import('./handler.js');
+			await start('127.0.0.1', 0);
+			const client = connect(server.address().port, '127.0.0.1', () => client.write('GET /api/share HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n'));
+			await entered.promise;
+			client.destroy();
+			console.log('clean: ' + await shutdown({ timeoutMs: 200 }));
+		`);
+		const { status, stdout } = spawnSync(process.execPath, [script], { encoding: 'utf8', timeout: 20000 });
+		expect(stdout).toContain('clean: false');
+		expect(status).toBe(0);
+	} finally { payload.cleanup(); }
+});

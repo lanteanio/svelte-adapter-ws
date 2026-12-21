@@ -96,8 +96,9 @@ async function runShutdown(opts) {
 	let ownTimer = null;
 	if (signal === null && budgetMs > 0) {
 		const expiry = new AbortController();
+		// Not unref'd: a disconnected render holds no handle, and without this
+		// timer the process would exit before the shutdown finishes.
 		ownTimer = setTimer(() => expiry.abort(), budgetMs);
-		if (typeof ownTimer?.unref === 'function') ownTimer.unref();
 		signal = expiry.signal;
 		if (deadline === null) deadline = wallEpoch() + budgetMs;
 	}
