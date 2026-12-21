@@ -143,10 +143,30 @@
 		"file": "src/plugins/channels/server.js"
 	},
 	{
-		"file": "src/plugins/crdt/channel.d.ts"
+		"file": "src/plugins/crdt/channel.d.ts",
+		"adaptations": [
+			{
+				"lead": "state-vector exchange on every connection open.",
+				"ours": "state-vector exchange on initial open, reconnect and when recovery is needed.\n * A healthy suspended -> open refocus does not repeat the exchange."
+			},
+			{
+				"lead": "Re-run the sync exchange now (also runs on every connection open).",
+				"ours": "Re-run now. Initial open, reconnect and recovery-driven refocus also sync."
+			}
+		]
 	},
 	{
-		"file": "src/plugins/crdt/channel.js"
+		"file": "src/plugins/crdt/channel.js",
+		"adaptations": [
+			{
+				"lead": " *   - On every connection 'open' (first connect and every reconnect) the\n *     channel syncs: it sends its state vector, applies the server's diff,\n *     and uploads `encodeStateAsUpdate(localDoc, serverStateVector)` - so the\n *     local replica IS the offline queue and a two-hour offline session\n *     reconnects with one bounded blob, no frame bookkeeping.",
+				"ours": " *   - On initial open and every reconnect the channel syncs: it sends its state\n *     vector, applies the server's diff, and uploads\n *     `encodeStateAsUpdate(localDoc, serverStateVector)` - so the local replica\n *     IS the offline queue and a two-hour offline session reconnects with one\n *     bounded blob, no frame bookkeeping. A healthy suspended -> open refocus\n *     skips that exchange; degraded or causally pending state still heals there."
+			},
+			{
+				"lead": "Re-run the sync exchange now (also runs on every 'open').",
+				"ours": "Re-run now. Initial open, reconnect and recovery-driven refocus also sync."
+			}
+		]
 	},
 	{
 		"file": "src/plugins/crdt/client.d.ts"
