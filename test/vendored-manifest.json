@@ -291,7 +291,13 @@
 		"file": "src/plugins/cursor/client.js"
 	},
 	{
-		"file": "src/plugins/cursor/codec.js"
+		"file": "src/plugins/cursor/codec.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\t\tconst s = frame.stream(key);\n\t\t\t\tconst br = new BitReader(r._buf, r.pos);\n\t\t\t\tdata = { x: readStreamValue(br, s.x), y: readStreamValue(br, s.y) };\n\t\t\t\tif (!br.done) return null;\n",
+				"ours": "\t\t\t\t// Rewind the live streams on failure instead of staging a copy.\n\t\t\t\tconst row = { key, data: null };\n\t\t\t\tif (!readPositions(new BitReader(r._buf, r.pos), frame, [row])) return null;\n\t\t\t\tdata = row.data;\n"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/cursor/cursor-worker.js",
