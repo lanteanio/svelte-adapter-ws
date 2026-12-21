@@ -59,6 +59,9 @@ export class Server {
 	async respond(request) {
 		const p = new URL(request.url).pathname;
 		const text = { 'content-type': 'text/plain' };
+		// The writer does not read ahead of an event stream, so its first chunks
+		// go out before the next one is seen.
+		const live = { 'content-type': 'text/event-stream' };
 		if (p === '/empty-stream') {
 			return new Response(new ReadableStream({ start(c) { c.close(); } }), { headers: text });
 		}
@@ -202,13 +205,13 @@ export class Server {
 			}), { headers: text });
 		}
 		if (p === '/string-stream-big') {
-			// Past the dedup sharing cap in string chunks: the leader has to
-			// count them to stop holding the body.
+			// Past the dedup sharing cap and the read-ahead limit in string
+			// chunks: both have to count them to stop holding the body.
 			const piece = 'x'.repeat(16 * 1024);
 			let sent = 0;
 			return new Response(new ReadableStream({
 				pull(c) {
-					if (sent === 40) { c.close(); return; }
+					if (sent === 80) { c.close(); return; }
 					sent += 1;
 					c.enqueue(piece);
 				}
@@ -295,7 +298,7 @@ export class Server {
 					else c.enqueue(42);
 				},
 				cancel() { globalThis.__fafRefuseCancelled = true; }
-			}), { headers: text });
+			}), { headers: live });
 		}
 		if (p === '/tick-fail-third') {
 			// A node stream's shape: each chunk arrives through process.nextTick,
@@ -312,7 +315,7 @@ export class Server {
 						r(undefined);
 					}));
 				}
-			}), { headers: text });
+			}), { headers: live });
 		}
 		if (p === '/big-third-refuse-fourth') {
 			// The third chunk fills the socket's buffer past its mark while the
@@ -328,7 +331,7 @@ export class Server {
 					else c.enqueue(42);
 				},
 				cancel() { globalThis.__fafRefuseCancelled = true; }
-			}), { headers: text });
+			}), { headers: live });
 		}
 		if (p.startsWith('/refuse-third-after/')) {
 			// A first chunk of the named size, then part2, then a value that is
@@ -344,7 +347,7 @@ export class Server {
 					else c.enqueue(42);
 				},
 				cancel() { globalThis.__fafRefuseCancelled = true; }
-			}), { headers: text });
+			}), { headers: live });
 		}
 		if (p.startsWith('/refuse-second-after/')) {
 			// A first chunk of the named size, then a value that is no chunk, in
@@ -369,7 +372,7 @@ export class Server {
 					else if (pulls === 2) { const until = Date.now() + 3; while (Date.now() < until) { /* the turn outlasts the timer */ } c.enqueue(enc.encode('part2|')); }
 					else return due.then(() => c.error(new Error('source failed')));
 				}
-			}), { headers: text });
+			}), { headers: live });
 		}
 		if (p === '/endless-sync') {
 			// A source that always has the next 64 KB ready, 200 MB of it.
@@ -405,7 +408,7 @@ export class Server {
 					else c.enqueue(42);
 				},
 				cancel() { globalThis.__fafRefuseCancelled = true; }
-			}), { headers: text });
+			}), { headers: live });
 		}
 		if (p === '/undefined-then-refused-late') {
 			return new Response(new ReadableStream({
@@ -432,7 +435,7 @@ export class Server {
 					c.enqueue(enc.encode('u3'));
 					c.close();
 				}
-			}), { headers: text });
+			}), { headers: live });
 		}
 		if (p === '/sab-single') {
 			const shared = new SharedArrayBuffer(3);
@@ -1042,8 +1045,7 @@ describe('SSR response framing', () => {
 	});
 
 	it('writes the bytes a view spans and a multi-byte string as UTF-8', async () => {
-		// Two chunks at once, so the writer streams them.
-		expect(readChunked(await pipeline(open.rt.port, [['GET /view-chunk HTTP/1.1', 'Cookie: s=1'], OK]), '200')).toBe('CDEFGHIJ');
+		expectLengthFramed(await pipeline(open.rt.port, [['GET /view-chunk HTTP/1.1', 'Cookie: s=1'], OK]), { status: '200', body: 'CDEFGHIJ' });
 		expectLengthFramed(await pipeline(open.rt.port, [['GET /multibyte-chunk HTTP/1.1', 'Cookie: s=1'], OK]), {
 			status: '200',
 			body: 'h\u00e9llo \u20ac\u{1F600}'
@@ -1534,7 +1536,7 @@ describe('the request-dedup leader reads a body the way the writer does', () => 
 
 	it('counts string chunks toward its sharing cap and streams the rest', async () => {
 		const body = readChunked(await pipeline(open.rt.port, [['GET /string-stream-big HTTP/1.1'], OK]), '200');
-		expect(body.length).toBe(40 * 16 * 1024);
+		expect(body.length).toBe(80 * 16 * 1024);
 		expect(body.replaceAll('x', '')).toBe('');
 	});
 
