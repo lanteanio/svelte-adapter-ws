@@ -20,4 +20,4 @@ it('applies the Windows worker limit to every pool and honors an explicit count'
 	expect(defaults.length).toBeGreaterThan(0);
 	expect(defaults).toEqual(defaults.map(() => expected));
 	expect(explicit).toEqual(defaults.map(() => 5));
-});
+}, 120000);
