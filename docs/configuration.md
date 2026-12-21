@@ -132,6 +132,8 @@ and socket buffers. An unset or zero ceiling emits one startup warning.
 `maxConnectionsPerIp` counts the same reservations by the address used
 for `upgradeRateLimit`. Further requests for that address receive HTTP 429.
 Configure trusted proxies before depending on forwarded addresses.
+Leave room for clients behind one NAT, several tabs per user and separate
+cursor sockets. IPv6 clients in one /64 share a limit.
 `firstMessageTimeoutMs` closes a silent connection with code 1008 unless
 a text or binary message arrives in time. Pings and pongs leave the timer
 running. Leave it disabled for receive-only clients. Both settings default
