@@ -152,7 +152,9 @@ predicates and pending-subscribe revocation machinery, the game lane
 (grantPublish/publishGame), adviseReconnect, hlc, and the extensions-facing
 symbol slots under the ecosystem's shared `Symbol.for` keys. Control frames:
 welcome, hello/caps with the lease grant, subscribe and subscribe-batch
-with resume-on-subscribe gap-fill barriers, unsubscribe, resume, reply,
+with resume-on-subscribe gap-fill barriers (closing mid-await settles pending
+subscribe tokens without granting and discards active capture buffers across
+production, dev and the test server), unsubscribe, resume, reply,
 request-n, game, and the oversized-control-frame refusal. The
 `authenticate` preflight endpoint has CSRF defense and rate limiting.
 `connect({ auth: true })` sends `x-requested-with: XMLHttpRequest` before

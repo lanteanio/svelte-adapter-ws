@@ -1273,10 +1273,14 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// does; the dev lane keeps that refusal in its shared landing branch.
 	const ENROLMENT = [
 		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 2 },
-		// Each surface also settles a denial when strict policy arms during awaited resume,
-		// and settles batch pending tokens early when a socket closes mid-await in a prefix gate.
-		// Each programmatic lane also settles its token when authorization loses the socket.
-		{ fn: 'settlePendingSubscribe', production: 9, testing: 9, dev: 9, shared: 1 },
+		// Each surface settles pending tokens across three enrollers (10 calls total):
+		// - single wire subscribe: disconnect recovery exit (stopClosedSubscribe),
+		//   cap refusal, post-resume landing denial (plus pre-resume landing in dev),
+		//   and landing grant;
+		// - batch wire subscribe: disconnect recovery exit (stopClosedBatch),
+		//   cap refusal, and landing grant (cap and grant share settleV in dev);
+		// - programmatic platform.subscribe: closed-socket abort, cap refusal, and grant.
+		{ fn: 'settlePendingSubscribe', production: 10, testing: 10, dev: 10, shared: 1 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
 		{ fn: 'settleDeniedSubscribe', production: 6, testing: 6, dev: 6, shared: 1 },
 		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 1 }
@@ -1313,6 +1317,703 @@ describe('every socket surface routes its subscribe decisions through the shared
 			});
 		}
 	}
+});
+
+const SYMBOLS_REALPATH = realpathSync(pathOf('src/runtime/utils/ws-symbols.js'));
+const FORBIDDEN_CLOSED_SETTLE_CALLS = new Set([
+	'settleHeldSubscribe',
+	'settleDeniedSubscribe',
+	'unwindRevokedMembership'
+]);
+
+/** Verify every beginPendingSubscribe call seeds held state from WS_SUBSCRIPTIONS.has(...). */
+function enrollerHeldSeedOffenders(nodes, file = '<inline>') {
+	const offenders = [];
+	const locals = localBindings(nodes);
+	const isSymbolsFile = file === 'src/runtime/utils/ws-symbols.js';
+	if (!isSymbolsFile && locals.has('beginPendingSubscribe')) {
+		offenders.push(`${file}: shadows beginPendingSubscribe locally`);
+	}
+	if (file !== '<inline>' && !isSymbolsFile) {
+		let imported = false;
+		for (const { node } of nodes) {
+			if (node.type !== 'ImportDeclaration') continue;
+			if (resolvedImport(file, node.source?.value) !== SYMBOLS_REALPATH) continue;
+			for (const spec of node.specifiers ?? []) {
+				if (spec.type === 'ImportSpecifier' && spec.imported?.name === 'beginPendingSubscribe') {
+					if (spec.local?.name !== 'beginPendingSubscribe') {
+						offenders.push(`${file}:${spec.loc.start.line} aliases beginPendingSubscribe`);
+					} else {
+						imported = true;
+					}
+				}
+			}
+		}
+		if (!imported) offenders.push(`${file}: does not import beginPendingSubscribe from ws-symbols.js`);
+	}
+
+	for (const { node, ancestors } of nodes) {
+		if (node.type !== 'CallExpression' || node.callee?.type !== 'Identifier') continue;
+		if (node.callee.name !== 'beginPendingSubscribe') continue;
+		if (node.arguments.length < 3) {
+			offenders.push(`${file}:${node.loc.start.line} omits held-state seed`);
+			continue;
+		}
+		const owner = nearestFunction(ancestors);
+		let seed = node.arguments[2];
+		if (seed.type === 'Identifier') {
+			const resolved = lexicalBindingInitializer(nodes, seed.name, owner, seed.start);
+			if (resolved !== null) seed = resolved;
+		}
+		const conjuncts = splitAndConjuncts(seed);
+		const hasDisjunction = conjuncts.some((c) => c.type === 'LogicalExpression' && c.operator === '||');
+		const positiveHas = !hasDisjunction &&
+			!conjunctsHaveTautologyOrContradiction(conjuncts) &&
+			conjuncts.some((c) => {
+				const expr = c.type === 'ChainExpression' ? c.expression : c;
+				if (expr?.type !== 'CallExpression' || expr.callee?.type !== 'MemberExpression') return false;
+				if (propertyName(expr.callee) !== 'has' || expr.arguments.length !== 1) return false;
+				const root = exactSubscriptionRoot(expr.callee.object, nodes, owner);
+				const topic = expr.arguments[0];
+				const topicShaped = topic?.type === 'Identifier' ||
+					(topic?.type === 'MemberExpression' && propertyName(topic) === 'topic');
+				return root !== null && topicShaped;
+			});
+		if (!positiveHas) {
+			offenders.push(`${file}:${node.loc.start.line} held-state seed does not positively derive from WS_SUBSCRIPTIONS.has(...)`);
+		}
+	}
+	return offenders;
+}
+
+/** True when `root` or any node under it matches `predicate`. */
+function subtreeHas(nodes, root, predicate) {
+	return nodes.some((entry) => (entry.node === root || entry.ancestors.includes(root)) && predicate(entry));
+}
+
+/** Split a top-level `&&` chain into conjuncts. */
+function splitAndConjuncts(expr) {
+	if (!expr) return [];
+	if (expr.type === 'LogicalExpression' && expr.operator === '&&') {
+		return [...splitAndConjuncts(expr.left), ...splitAndConjuncts(expr.right)];
+	}
+	return [expr];
+}
+
+/** True when `expr` is `!fnName(...)`. */
+function isNegatedCall(expr, fnName) {
+	return expr?.type === 'UnaryExpression' &&
+		expr.operator === '!' &&
+		expr.argument?.type === 'CallExpression' &&
+		expr.argument.callee?.type === 'Identifier' &&
+		expr.argument.callee.name === fnName;
+}
+
+/** True when `expr` is `fnName(...)`. */
+function isDirectCall(expr, fnName) {
+	return expr?.type === 'CallExpression' &&
+		expr.callee?.type === 'Identifier' &&
+		expr.callee.name === fnName;
+}
+
+/** Reject constant booleans/falsies or contradictory `x && !x` inside conjuncts. */
+function conjunctsHaveTautologyOrContradiction(conjuncts) {
+	const plain = new Set();
+	const negated = new Set();
+	for (const c of conjuncts) {
+		if (c.type === 'Literal' && (typeof c.value === 'boolean' || c.value === 0 || c.value === null || c.value === '')) {
+			return true;
+		}
+		if (c.type === 'Identifier') {
+			if (c.name === 'undefined') return true;
+			plain.add(c.name);
+		} else if (c.type === 'UnaryExpression' && c.operator === '!' && c.argument?.type === 'Identifier') {
+			negated.add(c.argument.name);
+		}
+	}
+	return [...negated].some((name) => plain.has(name));
+}
+
+/** Match `if (helper(...))` or `if (cond && helper(...))` without negation or contradiction. */
+function matchPositiveExitTest(test, helperName) {
+	if (isDirectCall(test, helperName)) {
+		return { call: test, unconditional: true };
+	}
+	const conjuncts = splitAndConjuncts(test);
+	if (conjuncts.length === 0 || conjunctsHaveTautologyOrContradiction(conjuncts)) return null;
+	if (conjuncts.some((c) => c.type === 'LogicalExpression' && c.operator === '||')) return null;
+	const calls = conjuncts.filter((c) => isDirectCall(c, helperName));
+	if (calls.length !== 1) return null;
+	return { call: calls[0], unconditional: false };
+}
+
+/** True only when `consequent` unconditionally ends with a direct ReturnStatement. */
+function hasDirectTerminatingReturn(consequent) {
+	if (!consequent) return false;
+	if (consequent.type === 'ReturnStatement') return true;
+	if (consequent.type === 'BlockStatement' && consequent.body.length > 0) {
+		return consequent.body[consequent.body.length - 1].type === 'ReturnStatement';
+	}
+	return false;
+}
+
+/** True when `consequent` is a BlockStatement calling `discardResumeCapture*` before returning. */
+function hasDirectCaptureDiscard(consequent) {
+	if (consequent?.type !== 'BlockStatement' || consequent.body.length < 2) return false;
+	if (consequent.body[consequent.body.length - 1].type !== 'ReturnStatement') return false;
+	const isDiscardStmt = (stmt) =>
+		stmt?.type === 'ExpressionStatement' &&
+		stmt.expression?.type === 'CallExpression' &&
+		stmt.expression.callee?.type === 'Identifier' &&
+		stmt.expression.callee.name.startsWith('discardResumeCapture');
+	for (let i = 0; i < consequent.body.length - 1; i++) {
+		const stmt = consequent.body[i];
+		if (isDiscardStmt(stmt)) return true;
+		if (stmt.type === 'IfStatement' && stmt.test?.type === 'Identifier' && stmt.test.name !== 'undefined' && !stmt.alternate) {
+			if (isDiscardStmt(stmt.consequent)) return true;
+			if (stmt.consequent?.type === 'BlockStatement' && stmt.consequent.body.some(isDiscardStmt)) return true;
+		}
+	}
+	return false;
+}
+
+/** Verify a `settlePendingSubscribe` CallExpression settles without granting. */
+function isNonGrantingSettleCall(expr, requireExplicitFalse) {
+	if (!isDirectCall(expr, 'settlePendingSubscribe')) return false;
+	const args = expr.arguments;
+	if (requireExplicitFalse) {
+		return args.length === 4 && args[3].type === 'Literal' && args[3].value === false;
+	}
+	return args.length === 3 || (args.length === 4 && args[3].type === 'Literal' && args[3].value === false);
+}
+
+/** Verify a `for (let i = 0; i < valid.length; i++) settlePendingSubscribe(..., false)` loop. */
+function isBatchSettleForLoop(stmt) {
+	if (stmt?.type !== 'ForStatement') return false;
+	// Init must declare a loop index starting at 0.
+	if (stmt.init?.type !== 'VariableDeclaration' || stmt.init.declarations.length !== 1) return false;
+	const initDecl = stmt.init.declarations[0];
+	if (initDecl.id?.type !== 'Identifier' || initDecl.init?.type !== 'Literal' || initDecl.init.value !== 0) return false;
+	const idxName = initDecl.id.name;
+	// Test must compare `i < <collection>.length`, never `i < 0`.
+	if (stmt.test?.type !== 'BinaryExpression' || stmt.test.operator !== '<') return false;
+	if (stmt.test.left?.type !== 'Identifier' || stmt.test.left.name !== idxName) return false;
+	if (stmt.test.right?.type !== 'MemberExpression' || propertyName(stmt.test.right) !== 'length') return false;
+	// Update must increment `i`.
+	const upd = stmt.update;
+	const increments = (upd?.type === 'UpdateExpression' && upd.operator === '++' && upd.argument?.type === 'Identifier' && upd.argument.name === idxName) ||
+		(upd?.type === 'AssignmentExpression' && upd.operator === '+=' && upd.left?.type === 'Identifier' && upd.left.name === idxName && upd.right?.type === 'Literal' && upd.right.value === 1);
+	if (!increments) return false;
+	// Body must directly invoke non-granting settlePendingSubscribe(..., false).
+	let bodyStmt = stmt.body;
+	if (bodyStmt?.type === 'BlockStatement') {
+		if (bodyStmt.body.length !== 1) return false;
+		bodyStmt = bodyStmt.body[0];
+	}
+	return bodyStmt?.type === 'ExpressionStatement' && isNonGrantingSettleCall(bodyStmt.expression, true);
+}
+
+/** Verify `symbolsNames` are imported unaliased from ws-symbols.js and never shadowed locally. */
+function checkSymbolsImports(nodes, file, symbolsNames, offenders) {
+	const locals = localBindings(nodes);
+	for (const name of symbolsNames) {
+		if (locals.has(name)) offenders.push(`${file}: shadows ${name} locally`);
+	}
+	if (file === '<inline>') return;
+	const imported = new Set();
+	for (const { node } of nodes) {
+		if (node.type !== 'ImportDeclaration') continue;
+		if (resolvedImport(file, node.source?.value) !== SYMBOLS_REALPATH) continue;
+		for (const spec of node.specifiers ?? []) {
+			if (spec.type !== 'ImportSpecifier' || !symbolsNames.includes(spec.imported?.name)) continue;
+			if (spec.local?.name !== spec.imported.name) {
+				offenders.push(`${file}:${spec.loc.start.line} aliases ${spec.imported.name}`);
+			} else {
+				imported.add(spec.imported.name);
+			}
+		}
+	}
+	for (const name of symbolsNames) {
+		if (!imported.has(name)) offenders.push(`${file}: does not import ${name} from ws-symbols.js`);
+	}
+}
+
+/**
+ * Verify a surface's single and batch disconnect recovery exits:
+ * - stopClosedSubscribe and stopClosedBatch are const helpers that check a
+ *   positive live-socket `&&` guard (with `!isSettledSubscriptionRegistry`, and
+ *   `!isSubscriptionSettled` for batch) BEFORE directly settling pending tokens
+ *   without granting and returning `true`;
+ * - single wire subscribe invokes stopClosedSubscribe directly after its
+ *   subscribe gate (before denial handling) and directly after its resume
+ *   try/catch (discarding capture before returning, before landing);
+ * - batch wire subscribe invokes stopClosedBatch(true) directly after its
+ *   prefix gate (before subscribe hooks), stopClosedBatch() directly after its
+ *   subscribeBatch and per-topic subscribe awaits (outside branch-local blocks,
+ *   before resume), and directly after its resume try/catch (discarding capture
+ *   before returning, before landing).
+ */
+function disconnectRecoveryExitOffenders(nodes, file = '<inline>') {
+	const offenders = [];
+	checkSymbolsImports(
+		nodes,
+		file,
+		['settlePendingSubscribe', 'isSettledSubscriptionRegistry', 'isSubscriptionSettled'],
+		offenders
+	);
+
+	/** @param {'stopClosedSubscribe' | 'stopClosedBatch'} name */
+	function checkHelper(name) {
+		const isBatch = name === 'stopClosedBatch';
+		const decls = [];
+		for (const entry of nodes) {
+			const { node, ancestors } = entry;
+			if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.id.name === name && FUNCTION_TYPES.has(node.init?.type)) {
+				const decl = ancestors[0];
+				decls.push({ entry, fn: node.init, line: node.loc.start.line, isConst: decl?.type === 'VariableDeclaration' && decl.kind === 'const' });
+			} else if (node.type === 'FunctionDeclaration' && node.id?.name === name) {
+				decls.push({ entry, fn: node, line: node.loc.start.line, isConst: false });
+			}
+		}
+		if (decls.length !== 1) {
+			offenders.push(`${file}: expected 1 ${name} helper, found ${decls.length}`);
+			return;
+		}
+		const { entry: declEntry, fn, line, isConst } = decls[0];
+		if (!isConst) {
+			offenders.push(`${file}:${line} ${name} must be a const binding`);
+		}
+		if (fn.body?.type !== 'BlockStatement') {
+			offenders.push(`${file}:${line} ${name} must have a block body`);
+			return;
+		}
+		const stmts = fn.body.body;
+		const bodyEntries = nodes.filter((e) => nearestFunction(e.ancestors) === fn);
+
+		// 1. Direct live-socket guard returning literal false, with negated closed checks and no `||` tautology.
+		const guardIdx = stmts.findIndex((stmt) => {
+			if (stmt.type !== 'IfStatement' || stmt.alternate) return false;
+			if (!(stmt.consequent?.type === 'ReturnStatement' && stmt.consequent.argument?.type === 'Literal' && stmt.consequent.argument.value === false)) {
+				return false;
+			}
+			const conjuncts = splitAndConjuncts(stmt.test);
+			if (conjuncts.length === 0 || conjunctsHaveTautologyOrContradiction(conjuncts)) return false;
+			const isBatchSocketCheck = (c) =>
+				c.type === 'LogicalExpression' &&
+				c.operator === '||' &&
+				c.left?.type === 'UnaryExpression' &&
+				c.left.operator === '!' &&
+				c.left.argument?.type === 'Identifier' &&
+				isNegatedCall(c.right, 'isSubscriptionSettled');
+			// Reject any top-level `||` tautology except batch's `(!checkSocket || !isSubscriptionSettled(...))`.
+			if (conjuncts.some((c) => c.type === 'LogicalExpression' && c.operator === '||' && !(isBatch && isBatchSocketCheck(c)))) {
+				return false;
+			}
+			const checksRegistry = conjuncts.some((c) => isNegatedCall(c, 'isSettledSubscriptionRegistry'));
+			if (!checksRegistry) return false;
+			return !isBatch || conjuncts.some(isBatchSocketCheck);
+		});
+		if (guardIdx === -1) {
+			offenders.push(`${file}:${line} ${name} missing direct live-socket return-false guard`);
+		}
+
+		// 2. Direct non-granting settle strictly AFTER the live guard.
+		const settleIdx = stmts.findIndex((stmt, idx) => {
+			if (idx <= guardIdx) return false;
+			if (!isBatch) {
+				return stmt.type === 'ExpressionStatement' && isNonGrantingSettleCall(stmt.expression, false);
+			}
+			if (isBatchSettleForLoop(stmt)) return true;
+			// Allow a single `if (batchTokens !== null) { for (...) settlePendingSubscribe(..., false); }` null guard.
+			if (stmt.type === 'IfStatement' && !stmt.alternate &&
+				stmt.test?.type === 'BinaryExpression' && (stmt.test.operator === '!==' || stmt.test.operator === '!=') &&
+				stmt.test.left?.type === 'Identifier' && stmt.test.right?.type === 'Literal' && stmt.test.right.value === null) {
+				const inner = stmt.consequent?.type === 'BlockStatement' && stmt.consequent.body.length === 1
+					? stmt.consequent.body[0]
+					: stmt.consequent;
+				return isBatchSettleForLoop(inner);
+			}
+			return false;
+		});
+		if (settleIdx === -1) {
+			offenders.push(`${file}:${line} ${name} missing direct non-granting settlePendingSubscribe after live guard`);
+		}
+
+		// Ensure no extra or dead settle calls and no forbidden live-membership cleanup in the helper.
+		const allSettles = bodyEntries.filter(({ node }) => isDirectCall(node, 'settlePendingSubscribe'));
+		if (allSettles.length !== 1) {
+			offenders.push(`${file}:${line} ${name} expected 1 settlePendingSubscribe call, found ${allSettles.length}`);
+		}
+		const forbidden = bodyEntries.filter(({ node }) =>
+			node.type === 'CallExpression' && node.callee?.type === 'Identifier' && FORBIDDEN_CLOSED_SETTLE_CALLS.has(node.callee.name));
+		if (forbidden.length > 0) {
+			offenders.push(`${file}:${line} ${name} calls forbidden live-membership cleanup on closed socket`);
+		}
+
+		// 3. Exact 3-statement helper shape: [live-socket guard, non-granting settle, return true].
+		const lastStmt = stmts[stmts.length - 1];
+		if (!(guardIdx === 0 && settleIdx === 1 && stmts.length === 3 && lastStmt?.type === 'ReturnStatement' && lastStmt.argument?.type === 'Literal' && lastStmt.argument.value === true)) {
+			offenders.push(`${file}:${line} ${name} must consist of [live-socket guard, non-granting settle, return true]`);
+		}
+
+		// 4. Direct-statement exit placement in the lane's lexical block.
+		const scopeBlock = declEntry.ancestors.find((a) => a.type === 'BlockStatement');
+		const ownerFn = nearestFunction(declEntry.ancestors);
+		if (!scopeBlock) {
+			offenders.push(`${file}:${line} ${name} has no enclosing block`);
+			return;
+		}
+		const scopeEntries = nodes.filter((e) => e.ancestors.includes(scopeBlock) && nearestFunction(e.ancestors) === ownerFn);
+
+		/** Direct-statement exits in a BlockStatement. */
+		function directExitsOf(block) {
+			const out = [];
+			for (const stmt of block.body) {
+				if (stmt.type !== 'IfStatement' || stmt.alternate) continue;
+				const matched = matchPositiveExitTest(stmt.test, name);
+				if (!matched) continue;
+				if (!hasDirectTerminatingReturn(stmt.consequent)) continue;
+				out.push({
+					stmt,
+					call: matched.call,
+					unconditional: matched.unconditional,
+					discardsCapture: hasDirectCaptureDiscard(stmt.consequent)
+				});
+			}
+			return out;
+		}
+
+		const directExits = directExitsOf(scopeBlock);
+		const awaits = scopeEntries.filter(({ node }) => node.type === 'AwaitExpression');
+		const resumeEntry = awaits.find(({ node }) => subtreeHas(nodes, node.argument, ({ node: n }) =>
+			n.type === 'CallExpression' &&
+			n.callee?.type === 'MemberExpression' &&
+			n.callee.property?.type === 'Identifier' &&
+			n.callee.property.name === 'resume'));
+		if (!resumeEntry) {
+			offenders.push(`${file}:${line} ${name} lane missing awaited resume hook`);
+		} else {
+			// Locate the block containing the resume try/catch (not inside the try or catch body).
+			const tryAncestor = resumeEntry.ancestors.find((a) => a.type === 'TryStatement');
+			const resumeAnchor = tryAncestor ?? resumeEntry.node;
+			const resumeAnchorEntry = nodes.find((e) => e.node === resumeAnchor);
+			const resumeBlock = resumeAnchorEntry?.ancestors.find((a) => a.type === 'BlockStatement');
+			const resumeExits = resumeBlock ? directExitsOf(resumeBlock) : [];
+			// Must come strictly after the resume try/catch and before any subscribe() or landing grant settle.
+			const firstLanding = scopeEntries.find(({ node }) =>
+				(node.start > resumeAnchor.end) && (
+					(node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && propertyName(node.callee) === 'subscribe') ||
+					(isDirectCall(node, 'settlePendingSubscribe') && node.arguments[3]?.type === 'Literal' && node.arguments[3].value === true)
+				));
+			const postResume = resumeExits.some((ex) =>
+				ex.stmt.start > resumeAnchor.end &&
+				(!firstLanding || ex.stmt.end < firstLanding.node.start) &&
+				ex.discardsCapture);
+			if (!postResume) {
+				offenders.push(`${file}:${line} ${name} missing direct post-resume early return that discards capture before landing`);
+			}
+		}
+
+		if (!isBatch) {
+			const gateEntry = awaits.find(({ node }) => subtreeHas(nodes, node.argument, ({ node: n }) =>
+				n.type === 'CallExpression' &&
+				n.callee?.type === 'Identifier' &&
+				n.callee.name.startsWith('runUserSubscribeGate')));
+			if (!gateEntry) {
+				offenders.push(`${file}:${line} ${name} lane missing awaited subscribe gate`);
+			} else {
+				const denialStmt = scopeBlock.body.find((s) =>
+					s.start > gateEntry.node.end &&
+					s.type === 'IfStatement' &&
+					subtreeHas(nodes, s.test, ({ node: n }) => n.type === 'Identifier' && n.name === 'denial'));
+				const upper = denialStmt?.start ?? resumeEntry?.node.start ?? Infinity;
+				const postGate = directExits.some((ex) =>
+					ex.unconditional &&
+					ex.stmt.start > gateEntry.node.end &&
+					ex.stmt.end < upper);
+				if (!postGate) {
+					offenders.push(`${file}:${line} ${name} missing direct post-subscribe-gate early return before denial handling`);
+				}
+			}
+		} else {
+			const prefixEntry = awaits.find(({ node }) => subtreeHas(nodes, node.argument, ({ node: n }) =>
+				n.type === 'CallExpression' &&
+				n.callee?.type === 'Identifier' &&
+				n.callee.name === 'runPrefixSubscribeGate'));
+			const batchHookEntry = awaits.find(({ node }) => subtreeHas(nodes, node.argument, ({ node: n }) =>
+				n.type === 'CallExpression' && (
+					(n.callee?.type === 'MemberExpression' && n.callee.property?.type === 'Identifier' && n.callee.property.name === 'subscribeBatch') ||
+					(n.callee?.type === 'Identifier' && n.callee.name.startsWith('runSubscribeBatchHook'))
+				)));
+			const perTopicEntry = awaits.find(({ node }) => subtreeHas(nodes, node.argument, ({ node: n }) =>
+				n.type === 'CallExpression' &&
+				n.callee?.type === 'Identifier' &&
+				n.callee.name.startsWith('runSubscribeHook')));
+
+			if (!prefixEntry) {
+				offenders.push(`${file}:${line} ${name} lane missing awaited prefix gate`);
+			} else {
+				const hookUpper = Math.min(batchHookEntry?.node.start ?? Infinity, perTopicEntry?.node.start ?? Infinity);
+				const postPrefix = directExits.some((ex) =>
+					ex.stmt.start > prefixEntry.node.end &&
+					ex.stmt.end < hookUpper &&
+					ex.call.arguments[0]?.type === 'Literal' &&
+					ex.call.arguments[0].value === true);
+				if (!postPrefix) {
+					offenders.push(`${file}:${line} ${name} missing direct stopClosedBatch(true) exit between prefix gate and subscribe hooks`);
+				}
+			}
+
+			if (!batchHookEntry || !perTopicEntry) {
+				offenders.push(`${file}:${line} ${name} lane missing subscribe/subscribeBatch hook awaits`);
+			} else {
+				const resumeStart = resumeEntry?.node.start ?? Infinity;
+				const batchTopStmt = scopeBlock.body.find((s) => s.start <= batchHookEntry.node.start && s.end >= batchHookEntry.node.end);
+				const perTopicTopStmt = scopeBlock.body.find((s) => s.start <= perTopicEntry.node.start && s.end >= perTopicEntry.node.end);
+				const sameCombinedBranch = batchTopStmt !== undefined && batchTopStmt === perTopicTopStmt;
+				const batchUpper = sameCombinedBranch ? resumeStart : Math.min(perTopicTopStmt?.start ?? Infinity, resumeStart);
+				const afterBatch = directExits.some((ex) =>
+					ex.unconditional &&
+					ex.stmt.start > batchHookEntry.node.end &&
+					ex.stmt.end < batchUpper);
+				const afterPerTopic = directExits.some((ex) =>
+					ex.stmt.start > perTopicEntry.node.end &&
+					ex.stmt.end < resumeStart);
+				if (!afterBatch) {
+					offenders.push(`${file}:${line} ${name} missing direct unconditional exit after subscribeBatch await`);
+				}
+				if (!afterPerTopic) {
+					offenders.push(`${file}:${line} ${name} missing direct exit after per-topic subscribe await`);
+				}
+			}
+		}
+	}
+
+	checkHelper('stopClosedSubscribe');
+	checkHelper('stopClosedBatch');
+	return offenders;
+}
+
+/** Verify the programmatic platform.subscribe closed-socket abort exit on a surface. */
+function programmaticClosedAbortOffenders(nodes, file = '<inline>') {
+	const offenders = [];
+	checkSymbolsImports(
+		nodes,
+		file,
+		['settlePendingSubscribe', 'isSettledSubscriptionRegistry', 'isSubscriptionSettled'],
+		offenders
+	);
+	const gateEntries = nodes.filter(({ node }) =>
+		node.type === 'AwaitExpression' &&
+		node.argument?.type === 'CallExpression' &&
+		node.argument.callee?.type === 'Identifier' &&
+		node.argument.callee.name.startsWith('runUserSubscribeGate') &&
+		node.argument.arguments.some((a) => a.type === 'Literal' && a.value === 'platform'));
+	if (gateEntries.length !== 1) {
+		offenders.push(`${file}: expected 1 programmatic platform.subscribe gate await, found ${gateEntries.length}`);
+		return offenders;
+	}
+	const gateEntry = gateEntries[0];
+	const scopeBlock = gateEntry.ancestors.find((a) => a.type === 'BlockStatement');
+	if (!scopeBlock) {
+		offenders.push(`${file}:${gateEntry.node.loc.start.line} programmatic gate await has no enclosing block`);
+		return offenders;
+	}
+	const denialStmt = scopeBlock.body.find((s) =>
+		s.start > gateEntry.node.end &&
+		s.type === 'IfStatement' &&
+		s.test?.type === 'BinaryExpression' &&
+		s.test.operator === '!==' &&
+		s.test.left?.type === 'Identifier' &&
+		s.test.left.name === 'denial');
+	const upper = denialStmt?.start ?? Infinity;
+	/** Split a top-level `||` chain into disjuncts. */
+	const splitOrDisjuncts = (expr) => (expr?.type === 'LogicalExpression' && expr.operator === '||'
+		? [...splitOrDisjuncts(expr.left), ...splitOrDisjuncts(expr.right)]
+		: expr ? [expr] : []);
+	const closedAbort = scopeBlock.body.find((stmt) => {
+		if (stmt.type !== 'IfStatement' || stmt.alternate) return false;
+		if (!(stmt.start > gateEntry.node.end && stmt.end < upper)) return false;
+		const disjuncts = splitOrDisjuncts(stmt.test);
+		if (disjuncts.length === 0) return false;
+		if (disjuncts.some((d) => conjunctsHaveTautologyOrContradiction(splitAndConjuncts(d)))) return false;
+		const checksRegistry = disjuncts.some((d) => isDirectCall(d, 'isSettledSubscriptionRegistry'));
+		if (!checksRegistry) return false;
+		if (stmt.consequent?.type !== 'BlockStatement') return false;
+		if (!hasDirectTerminatingReturn(stmt.consequent)) return false;
+		const settleIdx = stmt.consequent.body.findIndex((s) =>
+			s.type === 'ExpressionStatement' && isNonGrantingSettleCall(s.expression, false));
+		if (settleIdx === -1) return false;
+		return !stmt.consequent.body.slice(0, settleIdx).some((s) =>
+			s.type === 'ReturnStatement' || s.type === 'ThrowStatement');
+	});
+	if (!closedAbort) {
+		offenders.push(`${file}:${gateEntry.node.loc.start.line} programmatic platform.subscribe missing direct closed-socket non-granting settle exit before denial handling`);
+	}
+	return offenders;
+}
+
+describe('every socket surface settles pending subscriptions on disconnect recovery exits', () => {
+	const wireSurfaces = [
+		{ label: 'production', file: 'src/runtime/handler/realtime.js' },
+		{ label: 'the in-process test server', file: 'src/testing.js' },
+		{ label: 'the dev plugin', file: 'src/vite.js' }
+	];
+	const programmaticSurfaces = [
+		{ label: 'production', file: 'src/runtime/handler/platform.js' },
+		{ label: 'the in-process test server', file: 'src/testing.js' },
+		{ label: 'the dev plugin', file: 'src/vite.js' }
+	];
+
+	for (const { label, files } of [
+		...SURFACES,
+		{ label: 'the shared enrolment primitive', files: ['src/runtime/utils/ws-symbols.js'] }
+	]) {
+		it(`${label} seeds held membership at every beginPendingSubscribe call`, () => {
+			const offenders = files.flatMap((file) => enrollerHeldSeedOffenders(ast(file).nodes, file));
+			expect(
+				offenders,
+				`${label} must derive its held seed from WS_SUBSCRIPTIONS.has(...) when opening a pending subscribe: ${offenders.join('; ')}`
+			).toEqual([]);
+		});
+	}
+
+	for (const { label, file } of wireSurfaces) {
+		it(`${label} guards every post-await disconnect exit in single and batch subscribe`, () => {
+			const offenders = disconnectRecoveryExitOffenders(ast(file).nodes, file);
+			expect(
+				offenders,
+				`${label} disconnect recovery exits failed parity: ${offenders.join('; ')}`
+			).toEqual([]);
+		});
+	}
+
+	for (const { label, file } of programmaticSurfaces) {
+		it(`${label} settles programmatic platform.subscribe on closed-socket abort`, () => {
+			const offenders = programmaticClosedAbortOffenders(ast(file).nodes, file);
+			expect(
+				offenders,
+				`${label} programmatic closed-socket abort exit failed parity: ${offenders.join('; ')}`
+			).toEqual([]);
+		});
+	}
+
+	it('the disconnect recovery exit checker rejects bypasses, reordered settles, dead loops, and missing exits', () => {
+		for (const [snippet, label] of [
+			[`function enrol(ud, topic) { return beginPendingSubscribe(ud, topic); }`, 'omitted held seed'],
+			[`function enrol(ud, topic) { return beginPendingSubscribe(ud, topic, false); }`, 'hardcoded false seed'],
+			[`function enrol(ud, topic) { return beginPendingSubscribe(ud, topic, true); }`, 'hardcoded true seed'],
+			[`function enrol(ud, topic) { const subs = ud[WS_SUBSCRIPTIONS]; return beginPendingSubscribe(ud, topic, false && subs.has(topic)); }`, 'false-gated has seed'],
+			[`function enrol(ud, topic) { const subs = ud[WS_SUBSCRIPTIONS]; return beginPendingSubscribe(ud, topic, !subs.has(topic)); }`, 'negated has seed'],
+			[`function enrol(ud, topic) { const fake = { has() { return true; } }; return beginPendingSubscribe(ud, topic, fake.has(topic)); }`, 'non-slot fake has seed']
+		]) {
+			expect(enrollerHeldSeedOffenders(nodesWithAncestors(snippet)), `must reject ${label}`).not.toEqual([]);
+		}
+		expect(enrollerHeldSeedOffenders(nodesWithAncestors(`
+			function enrol(ud, topic) { const subs = ud[WS_SUBSCRIPTIONS]; return beginPendingSubscribe(ud, topic, subs.has(topic)); }
+		`))).toEqual([]);
+
+		const valid = `
+			async function lanes(ws, ud, subs, valid, topic, token, tokens, type) {
+				if (type === 'subscribe') {
+					const stopClosedSubscribe = () => {
+						if (!isSettledSubscriptionRegistry(subs)) return false;
+						settlePendingSubscribe(ud, topic, token);
+						return true;
+					};
+					const denial = await runUserSubscribeGate(ws, topic);
+					if (stopClosedSubscribe()) return;
+					if (denial !== null) return;
+					if (wantsRecover) {
+						try {
+							await hooks.resume(ws);
+						} catch {}
+						if (stopClosedSubscribe()) {
+							if (cap) discardResumeCapture(cap);
+							return;
+						}
+					}
+					if (!settlePendingSubscribe(ud, topic, token, true)) return;
+				}
+				if (type === 'subscribe-batch') {
+					const stopClosedBatch = (checkSocket = false) => {
+						if (!isSettledSubscriptionRegistry(subs) && (!checkSocket || !isSubscriptionSettled(ws))) return false;
+						for (let i = 0; i < valid.length; i++) settlePendingSubscribe(ud, valid[i], tokens[i], false);
+						return true;
+					};
+					await Promise.all(valid.map((t) => runPrefixSubscribeGate(ws, t)));
+					if (prefixGateResults !== null && stopClosedBatch(true)) return;
+					const batchDenials = await runSubscribeBatchHook(ws, valid);
+					if (stopClosedBatch()) return;
+					const perTopicDenials = await Promise.all(valid.map((t) => runSubscribeHook(ws, t)));
+					if (perTopicDenials !== null && stopClosedBatch()) return;
+					if (recoverSeqs) {
+						try {
+							await hooks.resume(ws);
+						} catch {}
+						if (stopClosedBatch()) {
+							if (batchCap) discardResumeCapture(batchCap);
+							return;
+						}
+					}
+					if (!settlePendingSubscribe(ud, topic, token, true)) return;
+				}
+			}
+		`;
+		expect(disconnectRecoveryExitOffenders(nodesWithAncestors(valid))).toEqual([]);
+
+		for (const [mutated, label] of [
+			[valid.replace('settlePendingSubscribe(ud, topic, token);', ''), 'omitted single settle'],
+			[valid.replace('settlePendingSubscribe(ud, topic, token);', 'settlePendingSubscribe(ud, topic, token, true);'), 'granting single settle'],
+			[valid.replace('settlePendingSubscribe(ud, topic, token);', 'if (0) settlePendingSubscribe(ud, topic, token);'), 'falsy-guarded single settle'],
+			[valid.replace('if (!isSettledSubscriptionRegistry(subs)) return false;\n\t\t\t\t\t\tsettlePendingSubscribe(ud, topic, token);', 'settlePendingSubscribe(ud, topic, token);\n\t\t\t\t\t\tif (!isSettledSubscriptionRegistry(subs)) return false;'), 'settle before live guard'],
+			[valid.replace('if (!isSettledSubscriptionRegistry(subs)) return false;', 'if (!isSettledSubscriptionRegistry(subs) || true) return false;'), 'tautology live guard'],
+			[valid.replace('if (!isSettledSubscriptionRegistry(subs)) return false;', 'if (isSettledSubscriptionRegistry(subs)) return false;'), 'inverted live guard'],
+			[valid.replace('const stopClosedSubscribe = () => {', 'let stopClosedSubscribe = () => {'), 'mutable helper binding'],
+			[valid.replace('if (stopClosedSubscribe()) return;', 'if (!stopClosedSubscribe()) return;'), 'inverted exit test'],
+			[valid.replace('if (stopClosedSubscribe()) return;', 'if (stopClosedSubscribe()) { if (denial) return; }'), 'conditional return in exit'],
+			[valid.replace('if (stopClosedSubscribe()) return;\n\t\t\t\t\tif (denial !== null) return;', 'if (denial !== null) { if (stopClosedSubscribe()) return; return; }'), 'post-gate exit trapped in denial branch'],
+			[valid.replace('if (cap) discardResumeCapture(cap);', ''), 'missing capture discard'],
+			[valid.replace('} catch {}\n\t\t\t\t\t\tif (stopClosedSubscribe()) {\n\t\t\t\t\t\t\tif (cap) discardResumeCapture(cap);\n\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t}', '} catch {\n\t\t\t\t\t\t\tif (stopClosedSubscribe()) {\n\t\t\t\t\t\t\t\tif (cap) discardResumeCapture(cap);\n\t\t\t\t\t\t\t\treturn;\n\t\t\t\t\t\t\t}\n\t\t\t\t\t\t}'), 'post-resume exit trapped in catch'],
+			[valid.replace('for (let i = 0; i < valid.length; i++)', 'for (let i = 0; i < 0; i++)'), 'zero-iteration batch loop'],
+			[valid.replace('settlePendingSubscribe(ud, valid[i], tokens[i], false);', 'settlePendingSubscribe(ud, valid[i], tokens[i], true);'), 'granting batch settle'],
+			[valid.replace('if (prefixGateResults !== null && stopClosedBatch(true)) return;', '').replace('if (stopClosedBatch()) {\n\t\t\t\t\t\t\tif (batchCap)', 'if (stopClosedBatch(true)) {\n\t\t\t\t\t\t\tif (batchCap)'), 'prefix exit dropped with true arg moved to resume'],
+			[valid.replace('if (stopClosedBatch()) return;', ''), 'dropped subscribeBatch exit'],
+			[valid.replace('if (stopClosedBatch()) return;\n\t\t\t\t\tconst perTopicDenials = await Promise.all(valid.map((t) => runSubscribeHook(ws, t)));\n\t\t\t\t\tif (perTopicDenials !== null && stopClosedBatch()) return;', 'const perTopicDenials = await Promise.all(valid.map((t) => runSubscribeHook(ws, t)));\n\t\t\t\t\tif (perTopicDenials !== null) { if (stopClosedBatch()) return; }'), 'subscribeBatch exit nested under perTopicDenials'],
+			[valid.replace('if (!isSettledSubscriptionRegistry(subs)) return false;', 'return false; if (!isSettledSubscriptionRegistry(subs)) return false;'), 'early return before live guard'],
+			[valid.replace('settlePendingSubscribe(ud, topic, token);', 'return true; settlePendingSubscribe(ud, topic, token);'), 'early return before settle'],
+			[valid.replace('if (cap) discardResumeCapture(cap);', 'if (undefined) discardResumeCapture(cap);'), 'undefined-guarded capture discard'],
+			[valid.replace('if (perTopicDenials !== null && stopClosedBatch()) return;', ''), 'dropped per-topic subscribe exit']
+		]) {
+			expect(
+				disconnectRecoveryExitOffenders(nodesWithAncestors(mutated)),
+				`checker must reject ${label}`
+			).not.toEqual([]);
+		}
+
+		const validProg = `
+			async function sub(ws, ud, subs, topic, token) {
+				const denial = await runUserSubscribeGate(ws, topic, 'platform');
+				if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
+					settlePendingSubscribe(ud, topic, token);
+					return null;
+				}
+				if (denial !== null) return denial;
+			}
+		`;
+		expect(programmaticClosedAbortOffenders(nodesWithAncestors(validProg))).toEqual([]);
+		for (const [mutated, label] of [
+			[validProg.replace('settlePendingSubscribe(ud, topic, token);', 'settlePendingSubscribe(ud, topic, token, true);'), 'programmatic granting settle'],
+			[validProg.replace('settlePendingSubscribe(ud, topic, token);', 'if (false) settlePendingSubscribe(ud, topic, token);'), 'programmatic dead settle'],
+			[validProg.replace('if (isSettledSubscriptionRegistry(subs) ||', 'if (false && (isSettledSubscriptionRegistry(subs) ||').replace('isSubscriptionSettled(ws)))', 'isSubscriptionSettled(ws))))'), 'programmatic false-gated test'],
+			[validProg.replace('settlePendingSubscribe(ud, topic, token);', 'return null; settlePendingSubscribe(ud, topic, token);'), 'programmatic early return before settle']
+		]) {
+			expect(
+				programmaticClosedAbortOffenders(nodesWithAncestors(mutated)),
+				`programmatic checker must reject ${label}`
+			).not.toEqual([]);
+		}
+	});
 });
 
 describe('every observer lane revalidates its grant after the async hook', () => {
