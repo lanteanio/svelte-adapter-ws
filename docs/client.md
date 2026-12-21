@@ -62,8 +62,9 @@ side effects emits no JavaScript.
 The table measures independent browser entries in bytes. Shared code means
 the rows do not add up to the size of an application. The comparison uses
 the same imports before and after the connection retry, cursor welcome,
-float stream and Smooth observer changes. The minified and Brotli columns
-show the latter build. Plugin rows use the full subpath export.
+float stream, Smooth observer and read-only document changes. The minified
+and Brotli columns show the latter build. Plugin rows use the full subpath
+export.
 
 | Import | Earlier Brotli | Minified | Brotli | Limit | Included behavior |
 | --- | ---: | ---: | ---: | ---: | --- |
@@ -77,7 +78,7 @@ show the latter build. Plugin rows use the full subpath export.
 | `plugins/presence/client` | 13,154 | 40,087 | 13,205 | 13,470 | Track membership and expire stale entries |
 | `plugins/replay/client` | 12,941 | 39,430 | 12,979 | 13,239 | Recover missed events from a sequence offset |
 | `plugins/crdt/client` | 7,193 | 22,110 | 7,193 | 7,449 | Receive binary document frames |
-| `plugins/crdt/channel` | 38,123 | 130,653 | 38,112 | 38,875 | Synchronize a local Yjs document |
+| `plugins/crdt/channel` | 38,123 | 132,544 | 38,831 | 39,608 | Synchronize a local Yjs document |
 | `plugins/cursor/client` | 21,554 | 65,115 | 21,554 | 21,986 | Subscribe to cursor updates and start the renderer on demand |
 | `plugins/smooth/client` | 31,267 | 97,568 | 31,267 | 31,893 | Predict, interpolate and decode cell updates immediately |
 

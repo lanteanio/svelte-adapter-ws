@@ -106,7 +106,7 @@ const BROTLI_BYTES = {
 	'plugins/presence/client': 13205,
 	'plugins/replay/client': 12979,
 	'plugins/crdt/client': 7193,
-	'plugins/crdt/channel': 38112,
+	'plugins/crdt/channel': 38831,
 	'plugins/cursor/client': 21554,
 	'plugins/smooth/client': 31267
 };
