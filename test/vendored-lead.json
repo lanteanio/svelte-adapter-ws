@@ -223,9 +223,9 @@
 		"test/static-path-index-real.test.js": "c1b49347",
 		"test/static-preconditions.test.js": "24b47d5e",
 		"test/static-weak-etag-real.test.js": "24b47d5e",
-		"src/plugins/cursor/client.d.ts": "ec92e0c6",
+		"src/plugins/cursor/client.d.ts": "13101003",
 		"src/plugins/cursor/codec.js": "1d7f3ffe",
-		"src/plugins/cursor/cursor-worker.js": "ec92e0c6",
+		"src/plugins/cursor/cursor-worker.js": "13101003",
 		"src/plugins/cursor/decode.d.ts": "b4f6d17",
 		"src/plugins/cursor/decode.js": "7ceb53c7",
 		"src/plugins/cursor/roster.d.ts": "b4f6d17",
@@ -286,7 +286,7 @@
 		"test/presence-cluster-real.test.js": "1e7e7a7a1f68",
 		"test/cursor-viewport-client.test.js": "e9ab518b",
 		"test/cursor-viewport-real.test.js": "bcc16be0c861",
-		"test/cursor-worker.test.js": "ec92e0c6",
+		"test/cursor-worker.test.js": "13101003",
 		"src/plugins/crdt/replica.js": "40207d96",
 		"src/plugins/crdt/replica.d.ts": "40207d96",
 		"test/crdt-replica.test.js": "ead3b9d0",
@@ -626,7 +626,7 @@
 		"test/wire-smooth-v8-hardening.test.js": "c80266a1",
 		"test/crdt-dos-bounds.test.js": "e9ab518b",
 		"test/smooth-cell-events-lifecycle-packaging.test.js": "e9ab518b",
-		"src/runtime/utils/wire-revision.js": "ec92e0c6",
+		"src/runtime/utils/wire-revision.js": "13101003",
 		"src/runtime/utils/hello-caps.js": "85684ac7",
 		"src/runtime/utils/platform-clone.js": "6c2c9b21",
 		"test/client-binary.test.js": "e9ab518b",
@@ -635,7 +635,7 @@
 		"test/client-suspend.test.js": "e9ab518b",
 		"test/presence-heartbeat-recovery.test.js": "e9ab518b",
 		"test/smooth-interpolate.test.js": "e9ab518b",
-		"test/cursor-worker-wire.test.js": "ec92e0c6",
+		"test/cursor-worker-wire.test.js": "ada125d5",
 		"test/runtime-plugin-hardening.test.js": "1c1f2211",
 		"test/waiting-room-template.test.js": "e9ab518b",
 		"src/runtime/utils/open-subscribe-notice.js": "c932568e",
@@ -1311,7 +1311,7 @@
 			]
 		},
 		"src/plugins/cursor/client.js": {
-			"rev": "ec92e0c6",
+			"rev": "13101003",
 			"ranges": [
 				[
 					200,
@@ -1340,7 +1340,7 @@
 			]
 		},
 		"test/cursor-handle.test.js": {
-			"rev": "ec92e0c6",
+			"rev": "13101003",
 			"ranges": [
 				[
 					121,
