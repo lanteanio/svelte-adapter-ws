@@ -7810,13 +7810,7 @@
 		"file": "test/client-lifecycle-cluster-metrics.test.js"
 	},
 	{
-		"file": "test/wire-smooth-v8-hardening.test.js",
-		"adaptations": [
-			{
-				"lead": "\n\t\t\tconst batchDict = new SmoothDecodeDict();\n\t\t\tbatchDict.byId.set(0, 'a');\n\t\t\tbatchDict.byId.set(1, 'b');\n\t\t\tconst batch = decodeSmooth(Uint8Array.of(7, 9, 2, 4, 2, 4, 3), batchDict);\n\t\t\tif (!batch || %HasHoleyElements(batch.data.updates)) process.exit(10);\n",
-				"ours": ""
-			}
-		]
+		"file": "test/wire-smooth-v8-hardening.test.js"
 	},
 	{
 		"file": "test/crdt-dos-bounds.test.js",

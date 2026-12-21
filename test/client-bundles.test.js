@@ -342,8 +342,8 @@ describe('trimmed bundles run', () => {
 		expect(report.seen).toEqual(['connecting', 'open', 'failed']);
 	});
 
-	it('keeps diagnostic events when an application connects with debugging enabled', async () => {
-		const { report } = await run('debug-client', `
+	it.each([true, false])('reports diagnostic events only when an application enables debugging (%s)', async debug => {
+		const { report } = await run('debug-client-' + debug, `
 			import { connect } from 'svelte-adapter-ws/client';
 			const events = [];
 			const { log, warn } = console;
@@ -355,7 +355,7 @@ describe('trimmed bundles run', () => {
 					events.push([line, ...args]);
 				}
 			};
-			const connection = connect({ debug: true });
+			const connection = connect({ debug: ${debug} });
 			const socket = sockets[0];
 			open(socket);
 			frame(socket, { type: 'ingress-ok' });
@@ -365,7 +365,7 @@ describe('trimmed bundles run', () => {
 			Object.assign(console, { log, warn });
 			report(events);
 		`);
-		expect(report).toEqual([
+		expect(report).toEqual(!debug ? [] : [
 			['client.ingress.available', null],
 			['client.message.overloaded', { scope: 'connection', reason: 'queue_full', retryAfterMs: 200 }],
 			['[ws] permanently closed (code 4403)'],

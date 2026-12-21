@@ -615,7 +615,7 @@
 		"src/runtime/utils/upgrade-admission.js": "6df72db3",
 		"test/client-lifecycle-cluster-metrics.test.js": "77ce3a01",
 		"test/webhooks-redirect-gate.test.js": "8781b4e4",
-		"test/wire-smooth-v8-hardening.test.js": "d3ef8cca",
+		"test/wire-smooth-v8-hardening.test.js": "af087af8",
 		"test/crdt-dos-bounds.test.js": "d0aa6507",
 		"test/smooth-cell-events-lifecycle-packaging.test.js": "e9ab518b",
 		"src/runtime/utils/wire-revision.js": "13101003",
