@@ -46,7 +46,9 @@ The default policy rejects embedded credentials, local and platform destinations
 ## Networks with NAT64
 
 Pass `nat64Prefix` to `isSafeUrl`, `checkUrl`, `checkUrlResolved`,
-`classifyAddress` and `isAddressSafe` when your network uses NAT64.
+`validateRedirectHop`, `classifyAddress` and `isAddressSafe` when your
+network uses NAT64. In the example above, add it to `policy` and to the
+options of `createPinnedLookup`, which checks the addresses again.
 Use the exact IPv6 prefix and length configured on your translator.
 Keep this setting in trusted deployment configuration.
 
