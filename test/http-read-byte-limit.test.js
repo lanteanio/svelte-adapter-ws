@@ -14,7 +14,9 @@ const serverSource = `export class Server {
   if (mode === 'custom') Object.assign(headers, {
    date: 'Mon, 01 Jan 2001 00:00:00 GMT', uwebsockets: 'custom', connection: 'custom'
   });
-  if (mode === 'stream') return new Response(new ReadableStream({ start(controller) {
+  // An event stream is always chunked. Ready chunks of other types go out with their length.
+  if (mode === 'stream') headers['content-type'] = 'text/event-stream';
+  if (mode === 'stream' || mode === 'ready') return new Response(new ReadableStream({ start(controller) {
    controller.enqueue(new TextEncoder().encode('w'.repeat(Math.ceil(count / 2))));
    controller.enqueue(new TextEncoder().encode('w'.repeat(Math.floor(count / 2))));
    controller.close();
@@ -31,7 +33,8 @@ const cases = [
  ['fixed', 16218, false, false], ['fixed', 16219, true, false],
  ['fixed', 16055, false, true], ['fixed', 16056, true, true],
  ['custom', 16197, false, false], ['custom', 16198, true, false],
- ['stream', 16192, false, false], ['stream', 16193, true, false]
+ ['stream', 16199, false, false], ['stream', 16200, true, false],
+ ['ready', 16218, false, false], ['ready', 16219, true, false]
 ];
 
 for (const secure of [false, true]) describe(`HTTP read byte limit over ${secure ? 'TLS' : 'TCP'}`, () => {
