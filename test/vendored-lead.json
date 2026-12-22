@@ -74,7 +74,7 @@
 		"test/presence-key.test.js": "5638d38",
 		"src/plugins/_shared/topic.js": "f86401c",
 		"src/plugins/_shared/snapshot-rate-limit.js": "d8365630",
-		"src/plugins/cursor/server.js": "fb17eedd",
+		"src/plugins/cursor/server.js": "2ce1a5fb",
 		"src/plugins/cursor/server.d.ts": "d8365630",
 		"test/plugin-topic-validation.test.js": "6aaabe685122",
 		"src/plugins/crdt/channel.js": "752310da",

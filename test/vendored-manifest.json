@@ -425,14 +425,6 @@
 			{
 				"lead": "\t\t[FRAME_ENCODER]: { encode: encodeCursor, write: encodeCursorInto },\n",
 				"ours": ""
-			},
-			{
-				"lead": "\t\t\tconst p = finitePosition(e.data);\n\t\t\tif (p && (!e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {\n\t\t\t\te.lastBroadcast = monotonicNow();\n\t\t\t\ttry { broadcastPosition(e, meta.topic, meta.key, meta.platform, p); }\n\t\t\t\tcatch { /* A failed ephemeral frame must not terminate the process. */ }\n\t\t\t}",
-				"ours": "\t\t\ttry {\n\t\t\t\tconst p = finitePosition(e.data);\n\t\t\t\tif (p && (!e.lastSentPos || p.x !== e.lastSentPos.x || p.y !== e.lastSentPos.y)) {\n\t\t\t\t\te.lastBroadcast = monotonicNow();\n\t\t\t\t\tbroadcastPosition(e, meta.topic, meta.key, meta.platform, p);\n\t\t\t\t}\n\t\t\t} catch { /* A failed ephemeral frame must not terminate the process. */ }"
-			},
-			{
-				"lead": "\t\tconst p = minMove > 0 ? finitePosition(e.data) : null;\n\t\ttry { broadcastPosition(e, meta.topic, meta.key, meta.platform, p); }\n\t\tcatch { /* A failed ephemeral frame must not terminate the process. */ }",
-				"ours": "\t\ttry {\n\t\t\tconst p = minMove > 0 ? finitePosition(e.data) : null;\n\t\t\tbroadcastPosition(e, meta.topic, meta.key, meta.platform, p);\n\t\t} catch { /* A failed ephemeral frame must not terminate the process. */ }"
 			}
 		]
 	},
