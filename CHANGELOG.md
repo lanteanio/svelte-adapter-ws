@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Clarified which protocol bindings and close behavior apply to the server.
   The delivery test vectors are reusable by any compatible adapter.
+- The [client guide](./docs/client.md#page-suspension-and-reconnects) explains
+  when Back or Forward can reload the page in Firefox and how to detect a
+  cache restore.
 
 ### Security
 
@@ -130,8 +133,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The [cluster relay](docs/deployment.md) carries each wire value once in its
   envelope, wakes waiting peers once per group of frames and reassembles
   large frames in one buffer across ring refills.
-- [Client documentation](docs/client.md) explains when Back or Forward can
-  reload the page in Firefox and how to detect a cache restore.
 - Smooth updates and acknowledgements reuse the two words of each
   double-precision value while encoding and decoding. The wire bytes
   stay the same.
