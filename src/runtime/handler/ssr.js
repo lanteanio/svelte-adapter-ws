@@ -569,15 +569,13 @@ function declaredBodyLength(response) {
  * truncated response must see a failed exchange even when it received most of
  * the declared body before the application produced the excess.
  */
-async function writeDeclaredBody(res, response, state, reader, declared, firstBytes, second) {
+async function writeDeclaredBody(res, response, state, next, declared, bytes) {
 	let observed = 0;
 	let wrotePrefix = false;
 	let tail;
 	let complete = false;
 	writeHeaders(res, response, state, declared);
 	try {
-		let bytes = firstBytes;
-		firstBytes = null;
 		for (;;) {
 			if (state.aborted) return;
 			const before = observed;
@@ -605,11 +603,10 @@ async function writeDeclaredBody(res, response, state, reader, declared, firstBy
 			if (bytes.byteLength && observed === declared) tail = bytes[bytes.byteLength - 1];
 			// The next read can take hours, do not keep what is already written.
 			bytes = null;
-			const next = second ? (second.pending ? await second.pending : second) : await reader.read();
-			second = null;
+			const read = await next();
 			if (state.aborted) return;
-			if (next.done) break;
-			bytes = responseChunkBytes(next.value);
+			if (read.done) break;
+			bytes = responseChunkBytes(read.value);
 		}
 		if (observed !== declared) {
 			reportLengthMismatch(res.req.url, state.requestId, declared, observed, 'short');
@@ -706,7 +703,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 	if (preRead !== null) {
 		const declared = declaredBodyLength(response);
 		if (declared !== null && preRead.byteLength !== declared) {
-			await writeDeclaredBody(res, response, state, null, declared, preRead, { done: true });
+			await writeDeclaredBody(res, response, state, () => ({ done: true }), declared, preRead);
 			return;
 		}
 		if (state.finishBody && !await state.finishBody()) return;
@@ -724,13 +721,24 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 	state.cancelResponse = cancel;
 	let streaming = false;
 	let streamDone = false;
+	// Chunks read past the first, in the order they go out, then the read under way.
+	/** @type {Uint8Array[]} */
+	let ready = [];
+	/** @type {Promise<ReadableStreamReadResult<unknown>> | null} */
+	let pending = null;
+	const next = () => {
+		if (ready.length) return { done: false, value: ready.shift() };
+		const read = pending ?? reader.read();
+		pending = null;
+		return read;
+	};
 	try {
 		const declared = declaredBodyLength(response);
 		const first = await reader.read();
 		if (state.aborted) return;
 		if (first.done) {
 			if (declared !== null && declared !== 0) {
-				await writeDeclaredBody(res, response, state, reader, declared, new Uint8Array(), first);
+				await writeDeclaredBody(res, response, state, next, declared, new Uint8Array());
 				return;
 			}
 			if (state.finishBody && !await state.finishBody()) return;
@@ -744,33 +752,38 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		const readAhead = (declared === null || declared <= MAX_DYNAMIC_COMPRESS_BYTES) &&
 			!/^text\/event-stream/i.test(response.headers.get('content-type') ?? '');
 		const allowance = readAhead ? { spent: false } : undefined;
-		let second;
+		let complete;
 		try {
-			second = await readReady(reader, allowance);
-			// Keep length framing for complete bodies and retain the exact pending read for streams.
-			if (allowance && !state.aborted && !second.done && !second.pending) {
-				const ahead = await readReadyChunks(reader, firstBytes, responseChunkBytes(second.value),
-					MAX_DYNAMIC_COMPRESS_BYTES, allowance, state);
-				if (ahead.done) second = { done: true };
-				else if (ahead.pending) second = { pending: ahead.pending };
-				else second = { value: ahead.parts.pop() ?? new Uint8Array() };
-				firstBytes = ahead.parts.length === 1 ? ahead.parts[0] : Buffer.concat(ahead.parts);
-				if (ahead.done && firstBytes.byteLength !== ahead.total) throw new TypeError('Detached response chunk');
-				// A slow client must not hold the chunks next to their joined copy.
-				ahead.parts.length = 0;
+			const second = await readReady(reader, allowance);
+			complete = second.done;
+			pending = second.pending ?? null;
+			if (!state.aborted && !complete && pending === null) {
+				ready = [responseChunkBytes(second.value)];
+				if (allowance) {
+					const ahead = await readReadyChunks(reader, firstBytes, ready[0], MAX_DYNAMIC_COMPRESS_BYTES, allowance, state);
+					complete = ahead.done;
+					pending = ahead.pending;
+					// Only a complete body is joined. A stream writes its chunks one
+					// by one and drops each, so a slow client does not hold them.
+					ready = ahead.parts;
+					if (complete) {
+						firstBytes = ready.length === 1 ? ready[0] : Buffer.concat(ready);
+						if (firstBytes.byteLength !== ahead.total) throw new TypeError('Detached response chunk');
+						ready.length = 0;
+					} else firstBytes = ready.shift() ?? new Uint8Array();
+				}
 			}
 		} finally {
 			if (allowance) releaseReadAllowance(allowance);
 		}
 		if (state.aborted) return;
-		if (declared !== null && (!second.done || firstBytes.byteLength !== declared)) {
-			const written = writeDeclaredBody(res, response, state, reader, declared, firstBytes, second);
+		if (declared !== null && (!complete || firstBytes.byteLength !== declared)) {
+			const written = writeDeclaredBody(res, response, state, next, declared, firstBytes);
 			firstBytes = null;
 			await written;
 			return;
 		}
-		const secondBytes = second.done || second.pending ? null : responseChunkBytes(second.value);
-		if (second.done) {
+		if (complete) {
 			if (state.finishBody && !await state.finishBody()) return;
 			if (state.aborted) return;
 			return writeComplete(res, response, state, firstBytes, acceptEncoding, shared);
@@ -787,13 +800,10 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		res.write(firstBytes);
 		// The stream can stay open for hours after its prefix went out.
 		firstBytes = null;
-		if (secondBytes !== null) res.write(secondBytes);
+		if (ready.length) res.write(ready.shift());
 		releaseTurnIfFull(res);
-		let pending = second.pending;
 		for (;;) {
-			const next = pending || reader.read();
-			pending = null;
-			const read = await next;
+			const read = await next();
 			if (read.done) { streamDone = true; break; }
 			if (state.aborted) break;
 			const value = responseChunkBytes(read.value);
