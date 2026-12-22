@@ -77,6 +77,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `deliverWebhook` accepts `nat64Prefix` and applies it to the URL, every
   resolved address and every redirect hop. Raw empty or backslash userinfo in
   the URL or in a redirect `Location` is refused before URL parsing drops it.
+- The CRDT authority checks the order of an item's anchors by walking only the
+  list between them. A longer document no longer makes the check slower. A
+  client update with anchors too far apart is refused with
+  `UPDATE_TOO_COMPLEX`. See [CRDT byte budgets](docs/plugins.md#crdt-byte-budgets).
 
 ### Added
 

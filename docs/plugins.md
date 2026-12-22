@@ -538,6 +538,14 @@ set, the replica checks every root it names before applying it.
 See [migration guidance](../MIGRATION.md#check-crdt-limits-before-loading-stored-documents)
 for the root and client update limits.
 
+Before it applies an update, the authority checks that the anchors of each
+item are in order. The check walks the list between the two anchors. One
+walk may take 64 steps per `maxSamePositionInserts`, 16,384 by default, and
+all walks of one update together four times that. The search for concurrent
+inserts has its own budget of 64 steps per `maxSamePositionInserts`. A client
+update that needs more is refused with `UPDATE_TOO_COMPLEX`. The length of
+the document does not matter to the check.
+
 An authority remembers an update only after proving it redundant. Only
 identical bytes from the same source (client or cluster) for the same
 loaded document can reuse that result. Each document keeps one repeat of

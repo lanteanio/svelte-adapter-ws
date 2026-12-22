@@ -280,7 +280,7 @@
 		"test/cursor-viewport-client.test.js": "e9ab518b",
 		"test/cursor-viewport-real.test.js": "bcc16be0c861",
 		"test/cursor-worker.test.js": "13101003",
-		"src/plugins/crdt/replica.js": "d0aa6507",
+		"src/plugins/crdt/replica.js": "ea85252a",
 		"src/plugins/crdt/replica.d.ts": "40207d96",
 		"test/crdt-replica.test.js": "ead3b9d0",
 		"test/crdt-replica-pending-fuzz.test.js": "e9ab518b",
@@ -666,7 +666,9 @@
 		"test/e2e/build-fixture.js": "462deb8c",
 		"test/fixture/src/routes/upload-digest/+server.js": "184f2efc",
 		"docs/proxies.md": "7d38563b",
-		"test/ratelimit-sweep-cooldown.test.js": "06efe866"
+		"test/ratelimit-sweep-cooldown.test.js": "06efe866",
+		"test/crdt-replica-complexity.test.js": "ea85252a",
+		"test/crdt-replica-security.test.js": "a69819a5"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -1230,61 +1232,91 @@
 			]
 		},
 		"src/plugins/crdt/replica.js": {
-			"rev": "2741f5f4",
+			"rev": "a69819a5",
 			"ranges": [
 				[
-					118,
-					118,
-					118,
-					122
+					410,
+					413,
+					401,
+					402
 				],
 				[
-					2572,
-					2572,
-					2691,
-					2736
+					423,
+					425,
+					415,
+					416
 				],
 				[
-					2874,
-					2874,
-					3030,
-					3031
+					435,
+					437,
+					427,
+					428
 				],
 				[
-					3324,
-					3328,
-					3494,
-					3495
+					473,
+					476,
+					462,
+					464
 				],
 				[
-					3355,
-					3356,
-					3538,
-					3539
+					480,
+					483,
+					468,
+					470
 				],
 				[
-					3432,
-					3433,
-					3615,
-					3616
+					494,
+					496,
+					481,
+					482
 				],
 				[
-					3471,
-					3472,
-					3654,
-					3655
+					500,
+					503,
+					486,
+					488
 				],
 				[
-					3564,
-					3565,
-					3747,
-					3748
+					597,
+					606,
+					582,
+					583
 				],
 				[
-					3844,
-					3844,
-					4035,
-					4036
+					680,
+					824,
+					657,
+					659
+				],
+				[
+					1365,
+					1369,
+					1263,
+					1264
+				],
+				[
+					1565,
+					1571,
+					1434,
+					1436
+				],
+				[
+					1577,
+					1579,
+					1439,
+					1440
+				],
+				[
+					3161,
+					3162,
+					2976,
+					2977
+				],
+				[
+					3523,
+					3524,
+					3332,
+					3333
 				]
 			]
 		},

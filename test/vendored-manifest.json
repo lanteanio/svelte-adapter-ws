@@ -236,6 +236,46 @@
 		"file": "src/plugins/crdt/replica.js",
 		"adaptations": [
 			{
+				"lead": " * @param {Set<string> | null} [knownRoots]\n * @param {ScannedStruct[] | null} [structSink]\n",
+				"ours": " * @param {Set<string> | null} [knownRoots]\n"
+			},
+			{
+				"lead": "function scanUpdateV1(u8, limits, doc = null, knownRoots = null, structSink = null) {",
+				"ours": "function scanUpdateV1(u8, limits, doc = null, knownRoots = null) {"
+			},
+			{
+				"lead": "\t\t\tconst infoPos = state.pos;\n\t\t\tconst startClock = clock;\n",
+				"ours": "\t\t\tconst startClock = clock;\n"
+			},
+			{
+				"lead": " * @param {boolean} [sameAnchorRewritten]\n * @returns {{\n",
+				"ours": " * @returns {{\n"
+			},
+			{
+				"lead": "function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null, sameAnchorRewritten = false) {",
+				"ours": "function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null) {"
+			},
+			{
+				"lead": "\t// A same-anchor item left in a rewritten frame has a GC struct as its\n\t// origin unit, which Yjs integrates as a GC struct; the checks below see it.\n\tif (scan.sameAnchor && !sameAnchorRewritten) return SAME_ANCHOR_ANALYSIS;\n\t// Every walk along",
+				"ours": "\t// Every walk along"
+			},
+			{
+				"lead": "\t\t\t\t\tlet loadAnalysis = analyzeUpdate(bytes, rec.doc, loadLimits, rec.knownRootTypes);\n\t\t\t\t\tif (loadAnalysis.sameAnchor) {\n\t\t\t\t\t\t// A snapshot stored before admission rewrote this shape loads\n\t\t\t\t\t\t// the way a live update carrying it is admitted.\n\t\t\t\t\t\tconst rewritten = rewriteSameAnchorItems(bytes, rec.doc);\n\t\t\t\t\t\tif (rewritten !== null) {\n\t\t\t\t\t\t\tbytes = rewritten;\n\t\t\t\t\t\t\tloadAnalysis = analyzeUpdate(bytes, rec.doc, loadLimits, rec.knownRootTypes, true);\n\t\t\t\t\t\t}\n\t\t\t\t\t}\n\t\t\t\t\tif (!loadAnalysis.valid) {\n",
+				"ours": "\t\t\t\t\tconst loadAnalysis = analyzeUpdate(bytes, rec.doc, loadLimits, rec.knownRootTypes);\n\t\t\t\t\tif (!loadAnalysis.valid) {\n"
+			},
+			{
+				"lead": "\t\tlet analysis = analyzeUpdate(u8, rec.doc, limits, rec.knownRootTypes);\n\t\tif (analysis.sameAnchor) {\n\t\t\t// From here on the rewritten frame is the update: it is analyzed,\n\t\t\t// applied, stored and fanned out, and it keys the duplicate caches.\n\t\t\tconst rewritten = rewriteSameAnchorItems(u8, rec.doc);\n\t\t\tif (rewritten === null) {\n\t\t\t\treturn { ok: false, applied: false, bytes: null, code: 'MALFORMED_UPDATE', documentBytes: reportedBytes };\n\t\t\t}\n\t\t\tu8 = rewritten;\n\t\t\tif (isKnownDuplicate(rec, source, u8)) {\n\t\t\t\treturn { ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes: reportedBytes };\n\t\t\t}\n\t\t\tanalysis = analyzeUpdate(u8, rec.doc, limits, rec.knownRootTypes, true);\n\t\t}\n\t\tif (!analysis.valid) {\n",
+				"ours": "\t\tconst analysis = analyzeUpdate(u8, rec.doc, limits, rec.knownRootTypes);\n\t\tif (!analysis.valid) {\n"
+			},
+			{
+				"lead": "\tfunction unload(topic, rec) {\n\t\tforgetLargeRepeats(rec);\n",
+				"ours": "\tfunction unload(topic, rec) {\n"
+			},
+			{
+				"lead": "\t\tif (topics.get(topic) === rec) topics.delete(topic);\n\t\ttry { rec.doc.destroy(); }",
+				"ours": "\t\tif (topics.get(topic) === rec) topics.delete(topic);\n\t\trec.lastNoop = null;\n\t\tforgetLargeRepeats(rec);\n\t\ttry { rec.doc.destroy(); }"
+			},
+			{
 				"lead": "\t *   lastNoop: Uint8Array | null,\n",
 				"ours": "\t *   lastNoop: { source: string, bytes: Uint8Array } | null,\n"
 			},
@@ -248,16 +288,8 @@
 				"ours": "\t\tif (u8.length <= MAX_CACHED_NOOP_BYTES) return rec.lastNoop?.source === source && sameBytes(rec.lastNoop.bytes, u8);\n"
 			},
 			{
-				"lead": "\t\tif (topics.get(topic) === rec) topics.delete(topic);\n\t\tforgetLargeRepeats(rec);\n",
-				"ours": "\t\tif (topics.get(topic) === rec) topics.delete(topic);\n\t\trec.lastNoop = null;\n\t\tforgetLargeRepeats(rec);\n"
-			},
-			{
 				"lead": "\t\t\t\trec.cachedEncoded = null;\n\t\t\t\tabortInFlight(topic, rec, reason);\n",
 				"ours": "\t\t\t\trec.cachedEncoded = null;\n\t\t\t\trec.lastNoop = null;\n\t\t\t\tabortInFlight(topic, rec, reason);\n"
-			},
-			{
-				"lead": "\t\t\t\tswitch (tag) {\n\t\t\t\t\tcase 1: { // ContentDeleted",
-				"ours": "\t\t\t\tconst startClock = clock;\n\t\t\t\tswitch (tag) {\n\t\t\t\t\tcase 1: { // ContentDeleted"
 			},
 			{
 				"lead": "\t\t\t\t\thasUncoveredStruct = true;\n\t\t\t\t\tlet rootName = null;\n\t\t\t\t\tif (nameSlice !== null && (trackRoots || checkSlotCap)) {",
@@ -266,6 +298,22 @@
 			{
 				"lead": "\t\t\t\t\tif (checkSlotCap) {\n\t\t\t\t\t\tlet slotKey;",
 				"ours": "\t\t\t\t\tif (countSlot) {\n\t\t\t\t\t\tlet slotKey;"
+			},
+			{
+				"lead": " * One admission's budget for walks along integrated lists: the anchor-order\n * checks and the conflict windows share `limit` (the frame's conflict-step\n * budget). Anchor-order answers are kept per (from, to) pair while the\n * admission is analyzed, which never changes the document, so a run of\n * items sharing the same integrated anchors walks their span once.\n",
+				"ours": " * One admission's budget for the anchor-order walks along integrated lists.\n * A single walk takes at most `limit` steps, all of them together four times\n * that. The conflict windows are counted apart, since text typed into a long\n * span walks it for the anchors as well. Anchor-order answers are kept per\n * (from, to) pair while the admission is analyzed, which never changes the\n * document, so a run of items sharing the same integrated anchors walks\n * their span once.\n"
+			},
+			{
+				"lead": "\tlet found = false;\n\tfor (let cur = from.right; cur !== null; cur = cur.right) {\n\t\tif (++walk.steps > walk.limit) {\n",
+				"ours": "\tlet found = false;\n\tlet span = 0;\n\tfor (let cur = from.right; cur !== null; cur = cur.right) {\n\t\tif (++walk.steps > walk.limit * 4 || ++span > walk.limit) {\n"
+			},
+			{
+				"lead": "\t// Every walk along an integrated list during this admission draws on one\n\t// conflict-step budget, so the cost of a frame never depends on how long\n\t// the lists it anchors into are.\n\tconst walk = createListWalk(checkSamePos ? maxSamePos * 64 : Infinity);\n",
+				"ours": "\t// Every walk along an integrated list during this admission is limited, so\n\t// the cost of a frame never depends on how long its lists are.\n\tconst stepLimit = checkSamePos ? maxSamePos * 64 : Infinity;\n\tconst walk = createListWalk(stepLimit);\n\tlet conflictSteps = 0;\n"
+			},
+			{
+				"lead": "\t\tif (charged || ++walk.steps <= walk.limit) return true;\n\t\tcomplexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: walk.limit, actual: walk.steps };\n",
+				"ours": "\t\tif (charged || ++conflictSteps <= stepLimit) return true;\n\t\tcomplexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: stepLimit, actual: conflictSteps };\n"
 			}
 		]
 	},
@@ -8020,5 +8068,11 @@
 				"ours": "See [environment variables](./configuration.md#environment-variables)."
 			}
 		]
+	},
+	{
+		"file": "test/crdt-replica-complexity.test.js"
+	},
+	{
+		"file": "test/crdt-replica-security.test.js"
 	}
 ]

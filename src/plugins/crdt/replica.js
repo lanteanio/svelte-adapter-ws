@@ -395,6 +395,11 @@ function scanContentDocOpts(u8, state) {
 }
 
 /**
+ * Per-source admission ceilings, fixed for an authority's lifetime.
+ * @typedef {{ maxRootTypes?: number, maxSamePositionInserts?: number, maxUpdateStructs?: number }} AdmissionLimits
+ */
+
+/**
  * Strictly validate Yjs v1 wire framing before calling Y.decodeUpdate:
  * - bounded safe varints (rejects NaN / overflow / truncation)
  * - unique client IDs across struct sections and numberOfStructs > 0
@@ -404,13 +409,9 @@ function scanContentDocOpts(u8, state) {
  * - optional O(frame) enforcement of maxUpdateStructs, maxRootTypes, and
  *   per-frame same-position concurrent inserts before Yjs decodes structs
  * @param {Uint8Array} u8
- * @param {{
- *   doc?: Y.Doc | null,
- *   knownRoots?: Set<string> | null,
- *   maxRootTypes?: number,
- *   maxSamePositionInserts?: number,
- *   maxUpdateStructs?: number
- * }} [limits]
+ * @param {AdmissionLimits | undefined} limits
+ * @param {Y.Doc | null} [doc]
+ * @param {Set<string> | null} [knownRoots]
  * @returns {{
  *   ok: boolean,
  *   refusalCode?: 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX',
@@ -419,15 +420,14 @@ function scanContentDocOpts(u8, state) {
  *   newRoots?: Set<string> | null
  * }}
  */
-function scanUpdateV1(u8, limits = undefined) {
+function scanUpdateV1(u8, limits, doc = null, knownRoots = null) {
 	const state = { pos: 0 };
 	const numClients = readStrictVarUint(u8, state);
 	if (numClients < 0 || numClients > u8.length - state.pos) return { ok: false };
-	const knownRoots = limits?.knownRoots ?? null;
 	const maxRootTypes = limits?.maxRootTypes ?? Infinity;
 	const maxSamePositionInserts = limits?.maxSamePositionInserts ?? Infinity;
 	const maxUpdateStructs = limits?.maxUpdateStructs ?? Infinity;
-	const docStore = limits?.doc ? limits.doc.store : null;
+	const docStore = doc ? doc.store : null;
 	const trackRoots = knownRoots !== null;
 	const checkRootCap = Number.isFinite(maxRootTypes);
 	const checkSlotCap = Number.isFinite(maxSamePositionInserts);
@@ -457,6 +457,7 @@ function scanUpdateV1(u8, limits = undefined) {
 		const baseClock = docStore ? Y.getState(docStore, client) : 0;
 		for (let i = 0; i < numberOfStructs; i++) {
 			if (state.pos >= u8.length) return { ok: false };
+			const startClock = clock;
 			const info = u8[state.pos++];
 			const tag = info & 31;
 			if (tag === 0) {
@@ -515,7 +516,6 @@ function scanUpdateV1(u8, limits = undefined) {
 						state.pos += subLen;
 					}
 				}
-				const startClock = clock;
 				switch (tag) {
 					case 1: { // ContentDeleted
 						const len = readStrictVarUint(u8, state);
@@ -780,104 +780,71 @@ function getDocItem(doc, id) {
 }
 
 /**
- * Lazily build or retrieve a rank map (`Y.Item -> list index`) for the linked
- * list containing `item`, cached on `rankCacheHolder.parentRankCache` until
- * `rec.doc` mutates.
- * @param {Y.Item} item
- * @param {{ parentRankCache: { seq: Map<any, Map<Y.Item, number>>, keyed: Map<any, Map<string, Map<Y.Item, number>>> } | null } | null} rankCacheHolder
- * @returns {Map<Y.Item, number>}
+ * One admission's budget for the anchor-order walks along integrated lists.
+ * A single walk takes at most `limit` steps, all of them together four times
+ * that. The conflict windows are counted apart, since text typed into a long
+ * span walks it for the anchors as well. Anchor-order answers are kept per
+ * (from, to) pair while the admission is analyzed, which never changes the
+ * document, so a run of items sharing the same integrated anchors walks
+ * their span once.
+ * `walkedFrom` / `walkedTo` name the span the last fresh walk charged.
+ * @typedef {{
+ *   steps: number,
+ *   limit: number,
+ *   exceeded: boolean,
+ *   between: Map<Y.Item, Map<Y.Item, boolean>> | null,
+ *   reach: Map<Y.Item, Map<Y.Item, boolean>> | null,
+ *   walkedFrom: Y.Item | null,
+ *   walkedTo: Y.Item | null
+ * }} ListWalk
  */
-function getDocListRankMap(item, rankCacheHolder) {
-	const parent = item.parent;
-	const sub = item.parentSub;
-	let cache = rankCacheHolder ? rankCacheHolder.parentRankCache : null;
-	if (cache !== null) {
-		if (sub === null) {
-			const hit = cache.seq.get(parent);
-			if (hit !== undefined) return hit;
-		} else {
-			const bySub = cache.keyed.get(parent);
-			const hit = bySub !== undefined ? bySub.get(sub) : undefined;
-			if (hit !== undefined) return hit;
-		}
-	}
-	let head = null;
-	if (parent instanceof Y.AbstractType) {
-		head = sub === null ? parent._start : (parent._map.get(sub) ?? null);
-	}
-	if (head === null) head = item;
-	while (head.left !== null) head = head.left;
-	/** @type {Map<Y.Item, number>} */
-	const ranks = new Map();
-	let idx = 0;
-	for (let cur = head; cur !== null; cur = cur.right) {
-		ranks.set(cur, idx++);
-	}
-	if (rankCacheHolder !== null) {
-		if (cache === null) {
-			cache = { seq: new Map(), keyed: new Map() };
-			rankCacheHolder.parentRankCache = cache;
-		}
-		if (sub === null) {
-			cache.seq.set(parent, ranks);
-		} else {
-			let bySub = cache.keyed.get(parent);
-			if (bySub === undefined) {
-				bySub = new Map();
-				cache.keyed.set(parent, bySub);
-			}
-			bySub.set(sub, ranks);
-		}
-	}
-	return ranks;
+
+/** @param {number} limit @returns {ListWalk} */
+function createListWalk(limit) {
+	return { steps: 0, limit, exceeded: false, between: null, reach: null, walkedFrom: null, walkedTo: null };
 }
 
 /**
- * Retrieve an already-populated rank map for `item`'s list without building it.
- * @param {Y.Item} item
- * @param {{ parentRankCache: { seq: Map<any, Map<Y.Item, number>>, keyed: Map<any, Map<string, Map<Y.Item, number>>> } | null } | null} rankCacheHolder
- * @returns {Map<Y.Item, number> | undefined}
- */
-function peekDocListRankMap(item, rankCacheHolder) {
-	const cache = rankCacheHolder ? rankCacheHolder.parentRankCache : null;
-	if (cache === null) return undefined;
-	if (item.parentSub === null) return cache.seq.get(item.parent);
-	return cache.keyed.get(item.parent)?.get(item.parentSub);
-}
-
-/**
- * Return true iff `aItem` lies strictly left of `bItem` in the same integrated
- * linked list. Uses an O(1) cached rank lookup when present, otherwise a
- * bounded bidirectional walk before lazily indexing the list once.
- * @param {Y.Item} aItem
- * @param {Y.Item} bItem
- * @param {{ parentRankCache: { seq: Map<any, Map<Y.Item, number>>, keyed: Map<any, Map<string, Map<Y.Item, number>>> } | null } | null} rankCacheHolder
+ * Whether `to` lies strictly right of `from` in their integrated list with
+ * neither `avoidA` nor `avoidB` strictly between them. Walks right from
+ * `from`, charging every item it visits to `walk`; once the walk passes its
+ * limit the answer is false and `walk.exceeded` is set.
+ * @param {Y.Item} from
+ * @param {Y.Item} to
+ * @param {Y.Item | null} avoidA
+ * @param {Y.Item | null} avoidB
+ * @param {ListWalk} walk
+ * @param {'between' | 'reach'} memoName answers for one fixed choice of
+ *   `avoidA` / `avoidB` per (from, to) pair
  * @returns {boolean}
  */
-function isDocItemLeftOf(aItem, bItem, rankCacheHolder) {
-	if (aItem === bItem) return false;
-	if (aItem.right === bItem || bItem.left === aItem) return true;
-	if (aItem.left === bItem || bItem.right === aItem) return false;
-	const cached = peekDocListRankMap(bItem, rankCacheHolder);
-	if (cached !== undefined) {
-		const rA = cached.get(aItem);
-		const rB = cached.get(bItem);
-		return rA !== undefined && rB !== undefined && rA < rB;
+function walksRightTo(from, to, avoidA, avoidB, walk, memoName) {
+	let memo = walk[memoName];
+	let byTo = memo?.get(from);
+	const known = byTo?.get(to);
+	if (known !== undefined) return known;
+	let found = false;
+	let span = 0;
+	for (let cur = from.right; cur !== null; cur = cur.right) {
+		if (++walk.steps > walk.limit * 4 || ++span > walk.limit) {
+			walk.exceeded = true;
+			return false;
+		}
+		if (cur === to) {
+			found = true;
+			break;
+		}
+		if (cur === avoidA || cur === avoidB) break;
 	}
-	let leftCur = bItem.left;
-	let rightCur = bItem.right;
-	for (let step = 0; step < 64; step++) {
-		if (leftCur === aItem) return true;
-		if (rightCur === aItem) return false;
-		if (leftCur === null) return false;
-		if (rightCur === null) break;
-		leftCur = leftCur.left;
-		rightCur = rightCur.right;
+	if (memo === null) memo = walk[memoName] = new Map();
+	if (byTo === undefined) {
+		byTo = new Map();
+		memo.set(from, byTo);
 	}
-	const ranks = getDocListRankMap(bItem, rankCacheHolder);
-	const rA = ranks.get(aItem);
-	const rB = ranks.get(bItem);
-	return rA !== undefined && rB !== undefined && rA < rB;
+	byTo.set(to, found);
+	walk.walkedFrom = from;
+	walk.walkedTo = to;
+	return found;
 }
 
 /**
@@ -906,15 +873,18 @@ function isTypeOrAncestorDeleted(type) {
  * - Distinct items require `rightClock === rItem.id.clock`, `lItem` strictly
  *   left of `rItem`, and neither `rItem.origin` nor `lItem.rightOrigin`
  *   lying strictly between them (nor `rItem.origin` inside `lItem` past `leftClock`).
+ * The ordering walk covers only the span between the anchors, the same span
+ * Yjs scans for concurrent inserts, and is charged to `walk`; without a walk
+ * the answer is false whenever the anchors are not adjacent.
  * @param {Y.Doc} doc
  * @param {Y.Item | null} lItem
  * @param {number} leftClock
  * @param {Y.Item | null} rItem
  * @param {number} rightClock
- * @param {{ parentRankCache: { seq: Map<any, Map<Y.Item, number>>, keyed: Map<any, Map<string, Map<Y.Item, number>>> } | null } | null} [rankCacheHolder]
+ * @param {ListWalk | null} walk
  * @returns {boolean}
  */
-function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock, rankCacheHolder = null) {
+function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock, walk) {
 	if (lItem === null && rItem === null) return true;
 	if (lItem === null) {
 		return rightClock === rItem.id.clock && rItem.origin === null;
@@ -931,10 +901,15 @@ function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock, rankCac
 	if (rightClock !== rItem.id.clock) {
 		return false;
 	}
-	const roItem = rItem.origin ? getDocItem(doc, rItem.origin) : null;
-	if (roItem === lItem && rItem.origin.clock > leftClock) return false;
+	// rItem's origin inside lItem past leftClock would be skipped. A clock
+	// range test, so adjacent anchors cost no struct lookup.
+	const ro = rItem.origin;
+	if (ro !== null && ro.client === lItem.id.client && ro.clock > leftClock && ro.clock < lItem.id.clock + lItem.length) {
+		return false;
+	}
 	if (lItem.right === rItem) return true;
-	if (lItem.right === null || rItem.left === null) return false;
+	if (lItem.right === null || rItem.left === null || walk === null) return false;
+	const roItem = ro !== null ? getDocItem(doc, ro) : null;
 	const lrItem = lItem.rightOrigin ? getDocItem(doc, lItem.rightOrigin) : null;
 	if (
 		(roItem !== null && roItem.right === rItem && roItem !== lItem) ||
@@ -942,43 +917,8 @@ function isValidDocYataAnchors(doc, lItem, leftClock, rItem, rightClock, rankCac
 	) {
 		return false;
 	}
-	const cached = peekDocListRankMap(lItem, rankCacheHolder);
-	if (cached !== undefined) {
-		const rL = cached.get(lItem);
-		const rR = cached.get(rItem);
-		if (rL === undefined || rR === undefined || rL >= rR) return false;
-		if (roItem !== null) {
-			const rRo = cached.get(roItem);
-			if (rRo !== undefined && rL < rRo && rRo < rR) return false;
-		}
-		if (lrItem !== null) {
-			const rLr = cached.get(lrItem);
-			if (rLr !== undefined && rL < rLr && rLr < rR) return false;
-		}
-		return true;
-	}
-	let cur = lItem.right;
-	let steps = 0;
-	while (cur !== null && cur !== rItem && steps < 64) {
-		if (cur === roItem || cur === lrItem) return false;
-		cur = cur.right;
-		steps++;
-	}
-	if (cur === rItem) return true;
-	if (cur === null) return false;
-	const ranks = getDocListRankMap(lItem, rankCacheHolder);
-	const rL = ranks.get(lItem);
-	const rR = ranks.get(rItem);
-	if (rL === undefined || rR === undefined || rL >= rR) return false;
-	if (roItem !== null) {
-		const rRo = ranks.get(roItem);
-		if (rRo !== undefined && rL < rRo && rRo < rR) return false;
-	}
-	if (lrItem !== null) {
-		const rLr = ranks.get(lrItem);
-		if (rLr !== undefined && rL < rLr && rLr < rR) return false;
-	}
-	return true;
+	// roItem and lrItem follow from the pair, so one answer serves the pair.
+	return walksRightTo(lItem, rItem, roItem, lrItem, walk, 'between');
 }
 
 /**
@@ -1355,11 +1295,12 @@ function countCascadeItems(type, limit) {
 }
 
 /**
- * Find the integrated anchor item and its shared list without splitting it.
+ * Find the integrated item holding the anchor unit read at `state.pos`,
+ * without splitting it, and leave the unit's clock in `state.clock`.
  * @param {Uint8Array} u8
- * @param {{ pos: number }} state
+ * @param {{ pos: number, clock: number }} state
  * @param {Y.Doc} doc
- * @returns {{ item: Y.Item, clock: number, parent: Y.AbstractType } | null}
+ * @returns {Y.Item | null} an item of an unkeyed list, or null
  */
 function readTextAnchor(u8, state, doc) {
 	const client = readStrictVarUint(u8, state);
@@ -1370,9 +1311,23 @@ function readTextAnchor(u8, state, doc) {
 	const last = items[items.length - 1];
 	if (clock >= last.id.clock + last.length) return null;
 	const item = items[Y.findIndexSS(items, clock)];
-	return item instanceof Y.Item && item.parentSub === null && item.parent instanceof Y.AbstractType
-		? { item, clock, parent: item.parent }
-		: null;
+	if (!(item instanceof Y.Item) || item.parentSub !== null || !(item.parent instanceof Y.AbstractType)) return null;
+	state.clock = clock;
+	return item;
+}
+
+/** Frozen text-insert analyses by minimum growth, built on first use. */
+const TEXT_INSERT_ANALYSES = /** @type {Array<typeof TEXT_INSERT_ANALYSIS>} */ ([]);
+
+/** @param {number} minGrowthBytes */
+function textInsertAnalysis(minGrowthBytes) {
+	if (minGrowthBytes > 64) return { ...TEXT_INSERT_ANALYSIS, minGrowthBytes };
+	let analysis = TEXT_INSERT_ANALYSES[minGrowthBytes];
+	if (analysis === undefined) {
+		analysis = Object.freeze({ ...TEXT_INSERT_ANALYSIS, minGrowthBytes });
+		TEXT_INSERT_ANALYSES[minGrowthBytes] = analysis;
+	}
+	return analysis;
 }
 
 /**
@@ -1383,36 +1338,44 @@ function readTextAnchor(u8, state, doc) {
  * run instead.
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
+ * @param {boolean} checkConflict
  * @returns {number}
  */
-function isAnchoredTextInsert(u8, doc, rankCacheHolder = null, checkConflict = false) {
+function isAnchoredTextInsert(u8, doc, checkConflict) {
 	// Exactly one client section and one struct, with no pending retry work.
 	if (u8[0] !== 1 || u8[1] !== 1 || doc.store.pendingStructs || doc.store.pendingDs) return 0;
-	const state = { pos: 2 };
+	const state = { pos: 2, clock: -1 };
 	const client = readStrictVarUint(u8, state);
 	const clock = readStrictVarUint(u8, state);
 	if (client < 0 || clock < 0 || clock !== Y.getState(doc.store, client)) return 0;
 	const info = u8[state.pos++];
 	// ContentString, no keyed parent and at least one inherited anchor.
 	if ((info & 63) !== 4 || (info & 192) === 0) return 0;
-	const hasLeft = (info & 128) !== 0;
-	const left = hasLeft ? readTextAnchor(u8, state, doc) : null;
-	if (hasLeft && left === null) return 0;
-	const hasRight = (info & 64) !== 0;
-	const right = hasRight ? readTextAnchor(u8, state, doc) : null;
-	if (hasRight && (right === null || (hasLeft && left.parent !== right.parent))) return 0;
+	let lItem = null;
+	let lClock = -1;
+	if ((info & 128) !== 0) {
+		lItem = readTextAnchor(u8, state, doc);
+		if (lItem === null) return 0;
+		lClock = state.clock;
+	}
+	let rItem = null;
+	let rClock = -1;
+	if ((info & 64) !== 0) {
+		rItem = readTextAnchor(u8, state, doc);
+		if (rItem === null || (lItem !== null && lItem.parent !== rItem.parent)) return 0;
+		rClock = state.clock;
+	}
 	if (checkConflict) {
-		const adjacent = hasLeft
-			? ((hasRight && left.item === right.item && left.clock + 1 === right.clock) ||
-				(left.clock === left.item.id.clock + left.item.length - 1 && left.item.right === (hasRight ? right.item : null)))
-			: (right.clock === right.item.id.clock && right.item.left === null);
+		const adjacent = lItem !== null
+			? ((lItem === rItem && lClock + 1 === rClock) ||
+				(lClock === lItem.id.clock + lItem.length - 1 && lItem.right === rItem))
+			: (rClock === rItem.id.clock && rItem.left === null);
 		if (!adjacent) return 0;
 	}
-	const parent = left ? left.parent : right.parent;
+	const parent = lItem !== null ? lItem.parent : rItem.parent;
 	if (isTypeOrAncestorDeleted(parent)) return 0;
-	if (!isValidDocYataAnchors(doc, left ? left.item : null, left ? left.clock : -1, right ? right.item : null, right ? right.clock : -1, rankCacheHolder)) {
-		return 0;
-	}
+	// Anchors that need a walk to verify go through the general path.
+	if (!isValidDocYataAnchors(doc, lItem, lClock, rItem, rClock, null)) return 0;
 	const length = readStrictVarUint(u8, state);
 	const end = state.pos + length;
 	// The UTF-16 clock advance cannot exceed the valid UTF-8 byte length.
@@ -1420,11 +1383,14 @@ function isAnchoredTextInsert(u8, doc, rankCacheHolder = null, checkConflict = f
 	if (length <= 0 || !Number.isSafeInteger(clock + length) || end !== u8.length - 1 || u8[end] !== 0) return 0;
 	const validUtf8 = length === 1 ? u8[state.pos] < 128 : isUtf8(u8.subarray(state.pos, end));
 	if (!validUtf8) return 0;
-	const rightId = right ? { client: right.item.id.client, clock: right.clock } : null;
-	const canMerge = clock > 0 && hasLeft &&
-		left.item.id.client === client && left.clock === clock - 1 &&
-		left.item.content instanceof Y.ContentString && !left.item.deleted &&
-		sameId(left.item.rightOrigin, rightId);
+	let canMerge = false;
+	if (clock > 0 && lItem !== null && lItem.id.client === client && lClock === clock - 1 &&
+		lItem.content instanceof Y.ContentString && !lItem.deleted) {
+		const lro = lItem.rightOrigin;
+		canMerge = rItem === null
+			? lro === null
+			: lro !== null && lro.client === rItem.id.client && lro.clock === rClock;
+	}
 	return (clock === 0 ? 2 + varUintLen(client) : 0) + (canMerge ? 0 : 2) + length;
 }
 
@@ -1443,6 +1409,8 @@ function isAnchoredTextInsert(u8, doc, rankCacheHolder = null, checkConflict = f
  *
  * @param {Uint8Array} u8
  * @param {Y.Doc} doc
+ * @param {AdmissionLimits} [limits]
+ * @param {Set<string> | null} [knownRoots] root names the document already holds
  * @returns {{
  *   valid: boolean,
  *   noop: boolean,
@@ -1456,22 +1424,25 @@ function isAnchoredTextInsert(u8, doc, rankCacheHolder = null, checkConflict = f
  *   numDeleteRanges: number
  * }}
  */
-function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
+function analyzeUpdate(u8, doc, limits = undefined, knownRoots = null) {
 	// Canonical empty Yjs v1 update (`numClients = 0, numDsClients = 0`).
 	if (u8.length === 2 && u8[0] === 0 && u8[1] === 0) return EMPTY_UPDATE_ANALYSIS;
 	const maxSamePos = limits?.maxSamePositionInserts ?? Infinity;
 	const checkSamePos = Number.isFinite(maxSamePos);
-	const textMinGrowth = isAnchoredTextInsert(u8, doc, rankCacheHolder, checkSamePos);
-	if (textMinGrowth > 0) {
-		return textMinGrowth === 1 ? TEXT_INSERT_ANALYSIS : { ...TEXT_INSERT_ANALYSIS, minGrowthBytes: textMinGrowth };
-	}
-	const scan = scanUpdateV1(u8, limits ? { ...limits, doc } : undefined);
+	const textMinGrowth = isAnchoredTextInsert(u8, doc, checkSamePos);
+	if (textMinGrowth > 0) return textInsertAnalysis(textMinGrowth);
+	const scan = scanUpdateV1(u8, limits, doc, knownRoots);
 	if (!scan.ok) {
 		if (scan.refusalCode) {
 			return { ...INVALID_UPDATE_ANALYSIS, refusalCode: scan.refusalCode, limit: scan.limit, actual: scan.actual };
 		}
 		return INVALID_UPDATE_ANALYSIS;
 	}
+	// Every walk along an integrated list during this admission is limited, so
+	// the cost of a frame never depends on how long its lists are.
+	const stepLimit = checkSamePos ? maxSamePos * 64 : Infinity;
+	const walk = createListWalk(stepLimit);
+	let conflictSteps = 0;
 	let decoded;
 	try {
 		decoded = Y.decodeUpdate(u8);
@@ -1545,10 +1516,18 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 	/** @type {Map<any, number> | null} */
 	let parentIds = null;
 	let nextParentId = 1;
-	let frameConflictSteps = 0;
-	const maxConflictSteps = checkSamePos ? maxSamePos * 64 : Infinity;
 	/** @type {{ code: 'UPDATE_TOO_COMPLEX', limit: number, actual: number } | null} */
 	let complexityRefusal = null;
+	/**
+	 * Charge one step of a conflict-window walk. A window that repeats the
+	 * span this item's anchor check just walked was charged by that walk.
+	 * @param {boolean} charged
+	 */
+	function conflictStep(charged) {
+		if (charged || ++conflictSteps <= stepLimit) return true;
+		complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: stepLimit, actual: conflictSteps };
+		return false;
+	}
 
 	/** @param {string | Y.AbstractType} parentKey */
 	function anchorParentTag(parentKey) {
@@ -1623,7 +1602,8 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 	/**
 	 * Check YATA anchor ordering & non-skipping invariants across `doc.store`
 	 * and `addedMap` for one live integrating Item, using O(1) cached doc
-	 * endpoints on virtual entries.
+	 * endpoints on virtual entries. A false answer with `walk.exceeded` set
+	 * means the frame ran out of walk budget, not that the anchors are wrong.
 	 * @param {{ client: number, clock: number } | null} leftId
 	 * @param {{ client: number, clock: number } | null} rightId
 	 * @param {typeof virtualAdded} addedMap
@@ -1642,7 +1622,7 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 				leftId ? leftId.clock : -1,
 				R ? R.docItem : null,
 				rightId ? rightId.clock : -1,
-				rankCacheHolder
+				walk
 			);
 		}
 		if (L === null && R !== null) {
@@ -1657,7 +1637,7 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 		if (L.docItem === null && R.docItem !== null) {
 			const lDoc = L.leftDoc;
 			if (lDoc !== null) {
-				if (!isValidDocYataAnchors(doc, lDoc.item, lDoc.clock, R.docItem, rightId.clock, rankCacheHolder)) {
+				if (!isValidDocYataAnchors(doc, lDoc.item, lDoc.clock, R.docItem, rightId.clock, walk)) {
 					return false;
 				}
 			} else if (rightId.clock !== R.docItem.id.clock) {
@@ -1665,22 +1645,22 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 			}
 			const lRightDoc = L.rightDoc;
 			if (lRightDoc !== null && !(lRightDoc.item === R.docItem && lRightDoc.clock >= rightId.clock)) {
-				// L's own right anchor must not lie strictly left of R.
+				// L's own right anchor must lie right of R, never left of it.
 				if (lRightDoc.item === R.docItem) return false;
-				if (isDocItemLeftOf(lRightDoc.item, R.docItem, rankCacheHolder)) return false;
+				if (!walksRightTo(R.docItem, lRightDoc.item, null, null, walk, 'reach')) return false;
 			}
 			return true;
 		}
 		if (L.docItem !== null && R.docItem === null) {
 			const rDoc = R.rightDoc;
-			if (rDoc !== null && !isValidDocYataAnchors(doc, L.docItem, leftId.clock, rDoc.item, rDoc.clock, rankCacheHolder)) {
+			if (rDoc !== null && !isValidDocYataAnchors(doc, L.docItem, leftId.clock, rDoc.item, rDoc.clock, walk)) {
 				return false;
 			}
 			const rLeftDoc = R.leftDoc;
 			if (rLeftDoc !== null && !(rLeftDoc.item === L.docItem && rLeftDoc.clock <= leftId.clock)) {
-				// R's own left anchor must not lie strictly right of L.
+				// R's own left anchor must lie left of L, never right of it.
 				if (rLeftDoc.item === L.docItem) return false;
-				if (!isDocItemLeftOf(rLeftDoc.item, L.docItem, rankCacheHolder)) return false;
+				if (!walksRightTo(rLeftDoc.item, L.docItem, null, null, walk, 'reach')) return false;
 			}
 			return true;
 		}
@@ -1689,7 +1669,7 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 		const rDoc = R.rightDoc;
 		if (lDoc !== null && rDoc !== null) {
 			if (lDoc.item === rDoc.item) return lDoc.clock < rDoc.clock;
-			return isValidDocYataAnchors(doc, lDoc.item, lDoc.clock, rDoc.item, rDoc.clock, rankCacheHolder);
+			return isValidDocYataAnchors(doc, lDoc.item, lDoc.clock, rDoc.item, rDoc.clock, walk);
 		}
 		return true;
 	}
@@ -1886,7 +1866,12 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 							}
 							const effOrigin = offset > 0 ? { client, clock: localClock - 1 } : stackHead.origin;
 							if (res.resolvedParent !== null) {
+								walk.walkedFrom = null;
+								walk.walkedTo = null;
 								if (!vCheckYataAnchors(effOrigin, stackHead.rightOrigin, addedMap)) {
+									if (walk.exceeded) {
+										complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: walk.limit, actual: walk.steps };
+									}
 									return { ok: false, restByClient };
 								}
 								if (checkSamePos) {
@@ -1919,6 +1904,7 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 											}
 											const sub = res.resolvedParent.parentSub;
 											const originKey = pTag + subTag + '|' + oTag;
+											const spanCharged = oDoc !== null && walk.walkedFrom === oDoc && walk.walkedTo === rDoc;
 											if (sub === null) {
 												const isAdjacent = oDoc !== null
 													? ((rDoc === oDoc && rClock === effOrigin.clock + 1) ||
@@ -1939,10 +1925,7 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 														let cur = oDoc !== null ? oDoc.right : liveType._start;
 														let sameOrigin = 0;
 														while (cur !== null && cur !== rDoc) {
-															if (++frameConflictSteps > maxConflictSteps) {
-																complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxConflictSteps, actual: frameConflictSteps };
-																return { ok: false, restByClient };
-															}
+															if (!conflictStep(spanCharged)) return { ok: false, restByClient };
 															if (sameId(cur.origin, effOrigin)) {
 																sameOrigin++;
 																if (sameOrigin + nonAdjCount > maxSamePos) {
@@ -1977,19 +1960,13 @@ function analyzeUpdate(u8, doc, rankCacheHolder = null, limits = undefined) {
 														} else {
 															cur = mapTail;
 															while (cur.left !== null) {
-																if (++frameConflictSteps > maxConflictSteps) {
-																	complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxConflictSteps, actual: frameConflictSteps };
-																	return { ok: false, restByClient };
-																}
+																if (!conflictStep(false)) return { ok: false, restByClient };
 																cur = cur.left;
 															}
 														}
 														let sameOrigin = 0;
 														while (cur !== null && cur !== rDoc) {
-															if (++frameConflictSteps > maxConflictSteps) {
-																complexityRefusal = { code: 'UPDATE_TOO_COMPLEX', limit: maxConflictSteps, actual: frameConflictSteps };
-																return { ok: false, restByClient };
-															}
+															if (!conflictStep(spanCharged)) return { ok: false, restByClient };
 															if (sameId(cur.origin, effOrigin)) {
 																sameOrigin++;
 																if (sameOrigin + nonAdjCount > maxSamePos) {
@@ -2556,7 +2533,6 @@ export function createCrdtAuthority(options = {}) {
 	 *   pendingBaseExact: boolean,
 	 *   pendingChargeBytes: number,
 	 *   cachedEncoded: Uint8Array | null,
-	 *   parentRankCache: { seq: Map<any, Map<Y.Item, number>>, keyed: Map<any, Map<string, Map<Y.Item, number>>> } | null,
 	 *   knownRootTypes: Set<string>,
 	 *   refs: number,
 	 *   loading: Promise<void> | null,
@@ -2575,6 +2551,10 @@ export function createCrdtAuthority(options = {}) {
 	 */
 	/** @type {Map<string, TopicRecord>} */
 	const topics = new Map();
+	/** @type {AdmissionLimits} */
+	const clientLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts, maxUpdateStructs });
+	/** @type {AdmissionLimits} */
+	const clusterLimits = Object.freeze({ maxRootTypes, maxSamePositionInserts: Infinity, maxUpdateStructs: Infinity });
 	let destroyed = false;
 
 	// Each document keeps its small repeat. Larger repeats share a few slots
@@ -2918,7 +2898,6 @@ export function createCrdtAuthority(options = {}) {
 	function unload(topic, rec) {
 		clearSchedule(rec);
 		rec.cachedEncoded = null;
-		rec.parentRankCache = null;
 		// Nothing is normally in flight here (a clean unload follows a settled
 		// store), but an erasure can land on top of live I/O: whatever it was
 		// reading or writing is about to be irrelevant, so cancel it.
@@ -2962,7 +2941,6 @@ export function createCrdtAuthority(options = {}) {
 			pendingBaseExact: false,
 			pendingChargeBytes: 0,
 			cachedEncoded: null,
-			parentRankCache: null,
 			knownRootTypes: new Set(),
 			refs: 0,
 			loading: null,
@@ -3023,10 +3001,8 @@ export function createCrdtAuthority(options = {}) {
 							'crdt: persist.load returned malformed CRDT bytes'
 						);
 					}
-					const loadAnalysis = analyzeUpdate(bytes, rec.doc, rec, {
-						knownRoots: rec.knownRootTypes,
-						maxRootTypes
-					});
+					const loadLimits = { maxRootTypes };
+					const loadAnalysis = analyzeUpdate(bytes, rec.doc, loadLimits, rec.knownRootTypes);
 					if (!loadAnalysis.valid) {
 						if (loadAnalysis.refusalCode === 'ROOT_TYPES_LIMIT_EXCEEDED') {
 							throw new CrdtAuthorityError(
@@ -3332,7 +3308,6 @@ export function createCrdtAuthority(options = {}) {
 			for (const name of newRoots) rec.knownRootTypes.add(name);
 		}
 		rec.cachedEncoded = null;
-		rec.parentRankCache = null;
 		rec.dirty = true;
 		rec.updatesSinceStore++;
 		if (rec.updatesSinceStore >= snapshotEvery) {
@@ -3383,12 +3358,8 @@ export function createCrdtAuthority(options = {}) {
 		// rejects count bombs, malformed framing, hostile ContentDoc opts, and
 		// mid-apply integration traps, and detects guaranteed no-ops in
 		// O(u8.length) without cloning or encoding rec.doc.
-		const analysis = analyzeUpdate(u8, rec.doc, rec, {
-			knownRoots: rec.knownRootTypes,
-			maxRootTypes,
-			maxSamePositionInserts: source === 'client' ? maxSamePositionInserts : Infinity,
-			maxUpdateStructs: source === 'client' ? maxUpdateStructs : Infinity
-		});
+		const limits = source === 'client' ? clientLimits : clusterLimits;
+		const analysis = analyzeUpdate(u8, rec.doc, limits, rec.knownRootTypes);
 		if (!analysis.valid) {
 			if (analysis.refusalCode) {
 				return {
@@ -3893,7 +3864,6 @@ export function createCrdtAuthority(options = {}) {
 		destroy() {
 			if (destroyed) return;
 			destroyed = true;
-			forgetLargeRepeats(null);
 			const reason = new Error('crdt: authority destroyed');
 			for (const [topic, rec] of topics) {
 				clearSchedule(rec);
@@ -3903,6 +3873,7 @@ export function createCrdtAuthority(options = {}) {
 				try { rec.doc.destroy(); } catch { /* ignore */ }
 			}
 			topics.clear();
+			forgetLargeRepeats(null);
 		}
 	};
 }
