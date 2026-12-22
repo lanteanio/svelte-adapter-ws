@@ -54,6 +54,21 @@ export function serializeRuntimeLiteral(value) {
  */
 
 /**
+ * Whether `value` is a plain object of any realm: its prototype is null or a
+ * root prototype. The entries of a `Map`, `Headers` or class instance are not
+ * reliably own enumerable keys, so reading one as a record could drop its
+ * headers silently.
+ *
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isPlainObject(value) {
+	if (typeof value !== 'object' || value === null) return false;
+	const proto = Object.getPrototypeOf(value);
+	return proto === null || Object.getPrototypeOf(proto) === null;
+}
+
+/**
  * Validate and normalize the top-level `staticHeaders` adapter option. Throws
  * on a misshaped value (so the misconfig fails the build loudly) and strips
  * reserved transfer/caching headers the static handler manages itself.
@@ -63,9 +78,10 @@ export function serializeRuntimeLiteral(value) {
  */
 export function normalizeStaticHeaders(input) {
 	if (input == null) return { headers: null, dropped: [] };
-	if (typeof input !== 'object' || Array.isArray(input)) {
+	if (!isPlainObject(input)) {
 		throw new Error(
-			"adapter option `staticHeaders` must be an object of string header values, " +
+			"adapter option `staticHeaders` must be a plain object of string header values " +
+			"(Object.fromEntries() converts a Map or Headers), " +
 			"e.g. { 'x-frame-options': 'DENY', 'referrer-policy': 'strict-origin-when-cross-origin' }."
 		);
 	}
@@ -115,7 +131,7 @@ export function normalizeStaticHeaders(input) {
 		}
 		const key = rawKey.toLowerCase();
 		if (RESERVED_STATIC_HEADER_KEYS.has(key)) {
-			dropped.push(key);
+			if (!dropped.includes(key)) dropped.push(key);
 			continue;
 		}
 		headers[key] = value;

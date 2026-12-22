@@ -887,7 +887,18 @@ export interface AdapterOptions {
 
 	/** Per-route ceilings for request body bytes. Matching rules narrow BODY_SIZE_LIMIT. */
 	bodyLimits?: BodyLimitRule[];
-	/** Extra response headers for static/prerendered assets (reserved keys stripped). */
+	/**
+	 * Extra response headers for static and prerendered assets. Pass a plain
+	 * object of string values (not a `Map`, `Headers` or array); keys are
+	 * case-insensitive.
+	 *
+	 * The handler's own transfer / caching / range headers cannot be
+	 * overridden (`content-type`, `content-encoding`, `content-range`,
+	 * `content-length`, `transfer-encoding`, `date`, `etag`,
+	 * `last-modified`, `cache-control`, `vary`, `accept-ranges`); supplying
+	 * one logs a build warning and is ignored. Use `staticCacheControl` for
+	 * path-specific cache policies.
+	 */
 	staticHeaders?: Record<string, string>;
 	/** Path-scoped Cache-Control rules for static assets. */
 	staticCacheControl?: StaticCacheControlRule[];

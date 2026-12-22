@@ -8116,5 +8116,33 @@
 	},
 	{
 		"file": "test/fixture/src/routes/ssr-share/+server.js"
+	},
+	{
+		"file": "test/static-headers.test.js",
+		"adaptations": [
+			{
+				"lead": "import { tmpdir } from 'node:os';\nimport path from 'node:path';\n",
+				"ours": "import path from 'node:path';\nimport { fileURLToPath } from 'node:url';\n"
+			},
+			{
+				"lead": "import { normalizeStaticCacheControl, normalizeStaticHeaders } from '../src/build-config.js';\n",
+				"ours": "import { normalizeStaticCacheControl, normalizeStaticHeaders, serializeRuntimeLiteral } from '../src/build-config.js';\n"
+			},
+			{
+				"lead": "\t\texpect(adapter({ staticHeaders: nullProto }).name).toBe('adapter-uws');\n\t\texpect(adapter({ staticHeaders: { 'X-Frame-Options': 'DENY' } }).name).toBe('adapter-uws');\n",
+				"ours": "\t\texpect(adapter({ staticHeaders: nullProto }).name).toBe('adapter-ws');\n\t\texpect(adapter({ staticHeaders: { 'X-Frame-Options': 'DENY' } }).name).toBe('adapter-ws');\n"
+			},
+			{
+				"lead": "\t\tconst root = mkdtempSync(path.join(tmpdir(), 'uws-static-headers-'));\n",
+				"ours": "\t\t// Inside the repo, because the build resolves @sveltejs/kit from here.\n\t\tconst root = mkdtempSync(fileURLToPath(new URL('.tmp-adapt-headers-', import.meta.url)));\n"
+			},
+			{
+				"lead": "\tconst injected = new Function('staticHeadersResult', 'return (' + expression + ');')({ headers });\n",
+				"ours": "\tconst injected = new Function('staticHeadersResult', 'serializeRuntimeLiteral', 'return (' + expression + ');')({ headers }, serializeRuntimeLiteral);\n"
+			}
+		]
+	},
+	{
+		"file": "test/static-dotfiles-optin.test.js"
 	}
 ]

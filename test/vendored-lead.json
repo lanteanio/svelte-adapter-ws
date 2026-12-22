@@ -406,7 +406,7 @@
 		"test/ssr-dedup-bufferable.test.js": "e1cbc6a5",
 		"src/upgrade-response.js": "69864a53e891",
 		"test/fixture/src/hooks.ws.crlf.js": "00321c65",
-		"src/build-config.js": "48f74cf782cb",
+		"src/build-config.js": "cbf3e102",
 		"src/runtime/utils/address.js": "ccc25307",
 		"src/runtime/utils/attribution.js": "74990b8d",
 		"src/runtime/utils/rate-limiter.js": "6df72db3",
@@ -670,7 +670,10 @@
 		"test/crdt-replica-complexity.test.js": "3e3a5c80",
 		"test/crdt-replica-security.test.js": "dbe47e90",
 		"test/ssr-sharing-real.test.js": "e1cbc6a5",
-		"test/fixture/src/routes/ssr-share/+server.js": "e1cbc6a5"
+		"test/fixture/src/routes/ssr-share/+server.js": "e1cbc6a5",
+		"test/static-headers.test.js": "cbf3e102",
+		"test/static-dotfiles-optin.test.js": "cbf3e102",
+		"src/runtime/utils/static-headers.js": "cbf3e102"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -1012,7 +1015,7 @@
 			]
 		},
 		"test/fixture/variants.js": {
-			"rev": "97f73db2",
+			"rev": "cbf3e102",
 			"ranges": [
 				[
 					28,
@@ -1030,7 +1033,7 @@
 					457,
 					457,
 					890,
-					891
+					892
 				]
 			]
 		},

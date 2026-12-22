@@ -351,6 +351,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   grant cannot upload edits made while the mount was read-only.
 - Writing one map key of a shared document again and again, as dragging a card
   does, no longer copies the document on the server from the tenth write on.
+- A `Transfer-Encoding` in `staticHeaders` no longer reaches static responses.
+  It went out next to `Content-Length`, and clients such as `fetch` refused
+  the reply. The build now logs a warning and ignores it.
+- The build refuses a `Map`, `Headers`, `Set` or class instance as
+  [`staticHeaders`](docs/configuration.md#static-response-headers). It used
+  to accept a `Map` or `Headers` and serve none of its headers. Convert one
+  with `Object.fromEntries()`.
 - After a registry replacement, the old built-in registry refuses new
   counters, gauges and histograms. Read `platform.metrics` again to register
   them on the active registry. The built-in registry also reserves the

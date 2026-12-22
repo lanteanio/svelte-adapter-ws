@@ -10,7 +10,7 @@ Pass these options to `adapter({ ... })`. See [the types](../src/index.d.ts) for
 | --- | --- |
 | Build and startup | `out`, `precompress`, `envPrefix`, `warmup`, `tracing`, `trustTraceparent` |
 | HTTP | `healthCheckPath`, `readinessCheckPath`, [`bodyLimits`](#request-body-limits) |
-| Static files | `staticHeaders`, `staticCacheControl`, `staticDotfiles`, `staticLastModified` |
+| Static files | [`staticHeaders`](#static-response-headers), `staticCacheControl`, `staticDotfiles`, `staticLastModified` |
 | WebSockets | `websocket` accepts the options below. |
 
 Set `websocket` or `precompress` to `false`, `null`, `''` or `0` to turn it off.
@@ -541,6 +541,33 @@ cannot be an alias. Raw paths and queries and the request method are preserved.
 Mounted health and readiness probes remain available. Unlisted hosts serve
 normally; configured proxy host, port and protocol headers keep their existing
 trust behavior. This feature is disabled by default.
+
+## Static response headers
+
+SvelteKit's `handle` hook does not run for static and prerendered files.
+Set their extra response headers with `staticHeaders`:
+
+```js
+import adapter from 'svelte-adapter-ws';
+
+adapter({
+  staticHeaders: {
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'strict-origin-when-cross-origin'
+  }
+});
+```
+
+Pass a plain object with case-insensitive keys and string values. A `Map`,
+`Headers`, `Set`, array or class instance fails the build.
+`Object.fromEntries()` converts a `Map` or `Headers`. An invalid header name
+and a value with a control character fail the build as well.
+
+The static handler manages `content-type`, `content-encoding`,
+`content-range`, `content-length`, `transfer-encoding`, `date`, `etag`,
+`last-modified`, `cache-control`, `vary` and `accept-ranges` itself.
+Setting one of these logs a build warning and has no effect. Use
+`staticCacheControl` for cache policies per path.
 
 ## Static file revalidation
 
