@@ -542,8 +542,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   input still works with a warning. A missing socket returns `2` (DROPPED),
   and an invalid `sendTo` filter with no peers returns zero. Each method
   warns once about an invalid argument.
-- The Vite plugin warns once per build for the same set of unrecognized
-  options and keeps their names and values out of the warning.
+- A set of unrecognized `uws()` options is reported once per process, also when
+  a SvelteKit build evaluates the Vite config several times. The warning keeps
+  their names and values out.
 - Smooth cell updates and removals now resolve numeric identities in the same
   order over JSON and binary. The first removal after sync clears that row.
 - Compact CellSnap updates and Smooth acknowledgements preserve dates, boxed

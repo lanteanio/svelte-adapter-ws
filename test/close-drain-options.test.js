@@ -20,21 +20,19 @@ it.each([0, -1, 0.5, 400.5, '400', NaN, Infinity, 0x80000000])(
 
 it('validates close drain values in dev even though the transport owns the deadline', () => {
 	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-	let plugin;
 	try {
 		for (const closeDrainTimeoutMs of [0, -1, 0.5, '400', NaN, Infinity, 0x80000000]) {
 			expect(() => realtime({ closeDrainTimeoutMs })).toThrow('closeDrainTimeoutMs');
 		}
 		expect(warn).not.toHaveBeenCalled();
-		plugin = realtime({ closeDrainTimeoutMs: 400 });
-		realtime({ closeDrainTimeoutMs: 801 }).closeBundle();
+		realtime({ closeDrainTimeoutMs: 400 });
+		realtime({ closeDrainTimeoutMs: 801 });
 		expect(warn).toHaveBeenCalledTimes(1);
 		const message = warn.mock.calls[0][0];
 		expect(message).toContain('not recognized by the dev plugin and ignored');
 		expect(message).toContain('UWSPluginOptions');
 		expect(message).not.toMatch(/closeDrainTimeoutMs|400|801/);
 	} finally {
-		plugin?.closeBundle();
 		warn.mockRestore();
 	}
 });

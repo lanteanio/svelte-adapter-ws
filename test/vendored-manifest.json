@@ -3026,7 +3026,7 @@
 			},
 			{
 				"lead": "function viteDiagnosticEndpoint(server) {",
-				"ours": "// Kit evaluates the config again for the client and in newly spawned\n// analysis and prerender workers. They inherit Node's environment data.\n// Share only a fingerprint. Different typos can have identical labels.\n/** @param {import('./vite.d.ts').UWSPluginOptions} options */\nfunction warnUnknownPluginOptions(options) {\n\t/** @type {string[]} */\n\tconst keys = [];\n\tconst labels = describeUnknownOptionKeys(options, KNOWN_PLUGIN_OPTION_KEYS, undefined, key => {\n\t\tkeys.push(key);\n\t\treturn describeValue(key);\n\t});\n\tif (!keys.length) return null;\n\tconst slot = 'svelte-adapter-ws.vite.unknownOptions';\n\tconst id = createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex');\n\tconst active = getEnvironmentData(slot) ?? new Map();\n\tif (active.has(id)) return null;\n\t// A factory called outside Vite might never receive closeBundle.\n\tif (active.size >= 128) active.delete(active.keys().next().value);\n\tconst owner = {};\n\tactive.set(id, owner);\n\tsetEnvironmentData(slot, active);\n\tconsole.warn(\n\t\t`[adapter-ws] unknown uws() plugin option(s): ${labels.join(', ')} - ` +\n\t\t'not recognized by the dev plugin and ignored. Check the spelling against ' +\n\t\t'UWSPluginOptions in vite.d.ts. Note the dev plugin takes these FLAT, not under ' +\n\t\t'a `websocket` key as svelte.config.js does.'\n\t);\n\treturn () => {\n\t\tif (active.get(id) === owner) active.delete(id);\n\t};\n}\n\nfunction viteDiagnosticEndpoint(server) {"
+				"ours": "// One Kit build evaluates the config several times, also in the analysis and\n// prerender workers, which inherit Node's environment data. So each set of\n// typos is reported once per process. Share only a fingerprint. Different\n// typos can have identical labels.\n/** @param {import('./vite.d.ts').UWSPluginOptions} options */\nfunction warnUnknownPluginOptions(options) {\n\t/** @type {string[]} */\n\tconst keys = [];\n\tconst labels = describeUnknownOptionKeys(options, KNOWN_PLUGIN_OPTION_KEYS, undefined, key => {\n\t\tkeys.push(key);\n\t\treturn describeValue(key);\n\t});\n\tif (!keys.length) return;\n\tconst slot = 'svelte-adapter-ws.vite.unknownOptions';\n\tconst id = createHash('sha256').update(JSON.stringify(keys.sort())).digest('hex');\n\tconst reported = getEnvironmentData(slot) ?? new Set();\n\tif (reported.has(id)) return;\n\tsetEnvironmentData(slot, reported.add(id));\n\tconsole.warn(\n\t\t`[adapter-ws] unknown uws() plugin option(s): ${labels.join(', ')} - ` +\n\t\t'not recognized by the dev plugin and ignored. Check the spelling against ' +\n\t\t'UWSPluginOptions in vite.d.ts. Note the dev plugin takes these FLAT, not under ' +\n\t\t'a `websocket` key as svelte.config.js does.'\n\t);\n}\n\nfunction viteDiagnosticEndpoint(server) {"
 			},
 			{
 				"lead": "\tconst unknownPluginKeys = describeUnknownOptionKeys(options, KNOWN_PLUGIN_OPTION_KEYS);\n\tif (unknownPluginKeys.length) {\n\t\tconsole.warn(\n\t\t\t`[adapter-ws] unknown uws() plugin option(s): ${unknownPluginKeys.join(', ')} - ` +\n\t\t\t'not recognized by the dev plugin and ignored. Check the spelling against ' +\n\t\t\t'UWSPluginOptions in vite.d.ts. Note the dev plugin takes these FLAT, not under ' +\n\t\t\t'a `websocket` key as svelte.config.js does.'\n\t\t);\n\t}\n",
@@ -3034,7 +3034,7 @@
 			},
 			{
 				"lead": "\treturn {\n\t\tname: 'svelte-adapter-ws',",
-				"ours": "\t// A factory that throws during validation never receives closeBundle.\n\tconst releaseWarning = warnUnknownPluginOptions(options);\n\treturn {\n\t\tname: 'svelte-adapter-ws',\n\t\tcloseBundle() {\n\t\t\treleaseWarning?.();\n\t\t},"
+				"ours": "\t// After validation: options that are refused have not been reported.\n\twarnUnknownPluginOptions(options);\n\treturn {\n\t\tname: 'svelte-adapter-ws',"
 			},
 			{
 				"lead": "import { isSet } from 'node:util/types';",
@@ -6489,7 +6489,17 @@
 		"file": "test/platform-arguments-real.test.js"
 	},
 	{
-		"file": "test/vite-option-warnings.test.js"
+		"file": "test/vite-option-warnings.test.js",
+		"adaptations": [
+			{
+				"lead": "uws({ timeotMs: 1, unexpectedSetting: true }).closeBundle();",
+				"ours": "uws({ timeotMs: 1, unexpectedSetting: true }).closeBundle?.();"
+			},
+			{
+				"lead": "uws({ unexpectedSetting: false, timeotMs: 2 }).closeBundle();",
+				"ours": "uws({ unexpectedSetting: false, timeotMs: 2 }).closeBundle?.();"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/relay-streams.js"

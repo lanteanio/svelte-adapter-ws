@@ -320,7 +320,7 @@
 		"src/runtime/utils/egress-account.js": "c1b49347",
 		"src/runtime/utils/publish-options.js": "4811c0d6",
 		"test/platform-arguments-real.test.js": "4811c0d6",
-		"test/vite-option-warnings.test.js": "60e17ddb",
+		"test/vite-option-warnings.test.js": "105857d5",
 		"src/runtime/utils/relay-streams.js": "87b246665334",
 		"test/helpers/in-memory-vite-client.js": "3df55988372c",
 		"test/egress-ceilings.test.js": "7ceb53c7",
