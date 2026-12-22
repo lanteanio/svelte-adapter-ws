@@ -347,7 +347,8 @@ export function createInMemoryApp(opts) {
 			},
 			/** Client-initiated close: fire the server close handler. */
 			close(code = 1000, reason = '') {
-				if (serverWs && openState === 'open') serverWs[PEER_CLOSE](code, reason);
+				if (openState === 'connecting') res.markAborted();
+				else if (serverWs && openState === 'open') serverWs[PEER_CLOSE](code, reason);
 				openState = 'closed';
 			},
 			get serverWs() { return serverWs; }

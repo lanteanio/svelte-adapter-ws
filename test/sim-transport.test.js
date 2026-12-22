@@ -112,6 +112,25 @@ it('keeps an immediate setup close final and releases only that permit', async (
 	expect(app.connect().rejection?.status).toMatch(/^503/);
 });
 
+it('cancels a pending upgrade when the client closes before acceptance', async () => {
+	const app = createInMemoryApp({ scheduler, faultEngine });
+	const server = await createTestServer({
+		__app: app, __uws: createInMemoryUwsHelpers(app),
+		upgradeAdmission: { maxConnections: 1 },
+		handler: { async upgrade() { return {}; } }
+	});
+	servers.push(server);
+	const cancelled = app.connect();
+	cancelled.close();
+	await advance();
+	expect(cancelled.state).toBe('closed');
+	expect(cancelled.serverWs).toBeNull();
+	const next = app.connect();
+	await advance();
+	expect(next.state).toBe('open');
+	expect(server.platform.connections).toBe(1);
+});
+
 it('delivers an attribution refusal even if the resolver freezes its input', async () => {
 	const app = createInMemoryApp({ scheduler, faultEngine });
 	const server = await createTestServer({

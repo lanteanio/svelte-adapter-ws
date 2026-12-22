@@ -348,6 +348,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   property to the shared platform. Each socket keeps its own trace context.
 - Simulated WebSocket connections now hold a `maxConnections` slot until
   close. They used to release it at open and again at close.
+- Closing a simulated client while its upgrade is pending now cancels the
+  upgrade. The server used to open a socket that kept its connection slot.
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the
   failed request releases its timer without disturbing another request.
