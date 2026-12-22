@@ -616,6 +616,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   most once per `interval` (between 1 s and 60 s) instead of on every
   `consume()`, which walked the whole map each time. At `maxBuckets` it
   sweeps at most once per second before evicting a live bucket.
+- `ratelimit.ban()` on a key the limiter has not seen, or has forgotten, no
+  longer blocks it beyond the ban until a full `interval` has passed. A window
+  that is still running keeps its points and refill time.
 - A page with a cursor canvas can enter the back/forward cache. On
   `pagehide` the cursor worker closes its socket with code 1000 and keeps
   its canvas; after `pageshow` it reconnects once the main connection is

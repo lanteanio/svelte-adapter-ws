@@ -191,6 +191,12 @@ the offset for the retry. See [the resume protocol](../PROTOCOL.md#35-resume).
 
 If `platform.publish()` throws on a timer or when the limiter evicts a topic, the limiter reports [`throttle.publish-failed`](./errors.md#adapter-err-throttle-publish) once through the operational event sink. An immediate publish or explicit `flush()` throws back to the caller.
 
+## Rate limiter bans
+
+`limiter.ban(key, duration?)` leaves the window alone: afterwards a running
+window keeps its points and refill time, and any other key starts a fresh one.
+`limiter.unban(key)` does not touch the window either.
+
 ## Cursor moves
 
 Cursor updates are best effort. If a scheduled update fails, the tracker
