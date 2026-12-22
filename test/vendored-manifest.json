@@ -85,6 +85,9 @@
 		"file": "src/config-guards.js"
 	},
 	{
+		"file": "test/config-guards.test.js"
+	},
+	{
 		"file": "src/connection.d.ts"
 	},
 	{
@@ -3593,6 +3596,14 @@
 			{
 				"lead": "\t\treplaceBuiltInMetrics(devMetricsOwner, devBuiltInMetrics, () => {\n",
 				"ours": "\t\treplaceBuiltInMetrics(epoch, epoch.builtIn, () => {\n"
+			},
+			{
+				"lead": "import {\n\tassertWireSubscribeAuthorization,\n",
+				"ours": "import {\n\tassertOptionBoolean,\n\tassertWireSubscribeAuthorization,\n"
+			},
+			{
+				"lead": "\tassertWireSubscribeAuthorization(options, 'authorizeWireSubscribe', 'the uws() dev plugin option authorizeWireSubscribe');\n",
+				"ours": "\tassertWireSubscribeAuthorization(options, 'authorizeWireSubscribe', 'the uws() dev plugin option authorizeWireSubscribe');\n\tassertOptionBoolean(options?.devSkipOriginCheck, 'the uws() dev plugin option devSkipOriginCheck',\n\t\t'This flag switches off the development Origin and Host checks.');\n"
 			}
 		]
 	},

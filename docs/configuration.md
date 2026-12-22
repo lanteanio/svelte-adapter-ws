@@ -47,6 +47,14 @@ Set `websocket.authorizeWireSubscribe: true` to require a server grant
 when no hook decides. Set it to `false` to state that every topic is public
 and silence the notice. Repeat the option on the Vite dev plugin.
 
+`allowSystemTopicSubscribe`, `allowNonAsciiTopics`, `authPathRequireOrigin`,
+`compressCredentialedResponses`, `unsafeSameOriginWithoutHostPin` and
+`adminAuthAcknowledged` accept only `true` or `false` (or `undefined` for the
+default). Convert environment variable strings to booleans before passing them.
+The same holds for `devSkipOriginCheck` on the `uws()` Vite plugin. In
+development it skips Vite's host policy for WebSocket upgrades and
+authentication requests, and the origin check on WebSocket upgrades.
+
 To compare worker state in a [Linux cluster](./deployment.md), set
 `websocket.stateHashIntervalMs` to a positive interval in milliseconds,
 such as `30000`. Workers report a hash of their topic sequence numbers.

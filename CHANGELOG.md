@@ -311,6 +311,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `websocket` instead of turning them on. Every other value keeps its
   meaning: `null`, `''` and `0` are off, `1` and `"true"` are on. Refusals of
   adapter options describe the rejected value without printing it.
+- `uws({ devSkipOriginCheck: 'false' })` now fails at startup. Any value other
+  than `true` or `false` was read by truthiness, so this string switched the
+  development Origin and Host checks off.
+- WebSocket option validation requires booleans for `allowSystemTopicSubscribe`,
+  `allowNonAsciiTopics`, `authPathRequireOrigin`,
+  `compressCredentialedResponses`, `unsafeSameOriginWithoutHostPin` and
+  `adminAuthAcknowledged` across the build, the `uws()` Vite plugin and
+  `createTestServer`. A string such as `'true'` was ignored without a message;
+  convert environment variables to booleans first.
 - A read-only CRDT mount now restores the server snapshot after a rejected
   optimistic edit, including nested values and deletions. A later write
   grant cannot upload edits made while the mount was read-only.

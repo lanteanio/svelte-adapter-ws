@@ -319,10 +319,10 @@ describe('adapter factory options', () => {
 		// so the stripped value is what mounts and what the checks judge.
 		expect((await adaptWebsocket({ adminPath: '/x/' })).adminPath).toBe('/x');
 		expect((await adaptWebsocket({ adminPath: '/x///' })).adminPath).toBe('/x');
-		// The acknowledgement flag is a strict boolean: a truthy string leaves
-		// the boot warning armed rather than silencing it by coercion.
+		// The acknowledgement flag is a strict boolean: a truthy string is
+		// refused rather than silencing the boot warning by coercion.
 		expect((await adaptWebsocket({ adminAuthAcknowledged: true })).adminAuthAcknowledged).toBe(true);
-		expect((await adaptWebsocket({ adminAuthAcknowledged: 'yes' })).adminAuthAcknowledged).toBe(false);
+		await expect(adaptWebsocket({ adminAuthAcknowledged: 'yes' })).rejects.toThrow(/adminAuthAcknowledged must be true or false/);
 
 		await expect(adaptWebsocket({ adminPath: 5 }))
 			.rejects.toThrow(/websocket\.adminPath must be an absolute path string starting with '\/'/);
