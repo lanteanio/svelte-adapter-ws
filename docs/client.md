@@ -72,25 +72,26 @@ side effects emits no JavaScript.
 
 The table measures independent browser entries in bytes. Shared code means
 the rows do not add up to the size of an application. The comparison uses
-the same imports before and after the timing helper, implicit diagnostic,
-Smooth decoding and CellSnap template changes. The minified and Brotli
-columns show the current build. Plugin rows use the full subpath export.
+the same imports before and after the complete-frame codec, implicit
+diagnostic, Smooth decoding and CellSnap template changes. The minified
+and Brotli columns show the current build. Plugin rows use the full
+subpath export.
 
 | Import | Earlier Brotli | Minified | Brotli | Limit | Included behavior |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `status` | 6,429 | 16,510 | 6,202 | 6,458 | Observe connection status and retries |
-| `connect` | 13,632 | 41,249 | 13,656 | 13,930 | Open a connection with topic subscriptions |
-| `connectCore` | 7,903 | 21,757 | 7,852 | 8,108 | Open a connection for requests and sends |
-| `on` | 12,169 | 36,021 | 12,024 | 12,280 | Subscribe to a topic and receive events |
-| `crud` | 12,776 | 37,775 | 12,602 | 12,858 | Apply create, update and delete events to a collection |
-| Namespace `connect` and `status` | 13,781 | 41,646 | 13,830 | 14,107 | Open and observe a connection through two named members |
-| Full client | 16,078 | 48,506 | 16,128 | 16,451 | All client exports, including ingress writers |
-| `plugins/presence/client` | 13,154 | 39,095 | 13,001 | 13,262 | Track membership and expire stale entries |
-| `plugins/replay/client` | 12,941 | 38,438 | 12,785 | 13,041 | Recover missed events from a sequence offset |
-| `plugins/crdt/client` | 7,193 | 21,870 | 7,151 | 7,407 | Receive binary document frames |
-| `plugins/crdt/channel` | 38,112 | 129,826 | 37,949 | 38,708 | Synchronize a local Yjs document |
-| `plugins/cursor/client` | 21,554 | 64,743 | 21,480 | 21,910 | Subscribe to cursor updates and start the renderer on demand |
-| `plugins/smooth/client` | 31,271 | 98,665 | 31,777 | 32,413 | Predict, interpolate and decode cell updates immediately |
+| `status` | 6,616 | 16,635 | 6,394 | 6,650 | Observe connection status and retries |
+| `connect` | 13,704 | 41,870 | 14,022 | 14,303 | Open a connection with topic subscriptions |
+| `connectCore` | 8,134 | 21,888 | 8,098 | 8,354 | Open a connection for requests and sends |
+| `on` | 12,257 | 36,634 | 12,369 | 12,625 | Subscribe to a topic and receive events |
+| `crud` | 12,840 | 38,355 | 12,980 | 13,240 | Apply create, update and delete events to a collection |
+| Namespace `connect` and `status` | 13,880 | 42,269 | 14,202 | 14,487 | Open and observe a connection through two named members |
+| Full client | 16,093 | 49,085 | 16,396 | 16,724 | All client exports, including ingress writers |
+| `plugins/presence/client` | 13,257 | 39,709 | 13,339 | 13,606 | Track membership and expire stale entries |
+| `plugins/replay/client` | 13,040 | 39,039 | 13,166 | 13,430 | Recover missed events from a sequence offset |
+| `plugins/crdt/client` | 7,103 | 22,366 | 7,329 | 7,585 | Receive binary document frames |
+| `plugins/crdt/channel` | 38,918 | 132,345 | 39,050 | 39,831 | Synchronize a local Yjs document |
+| `plugins/cursor/client` | 21,696 | 65,397 | 21,934 | 22,373 | Subscribe to cursor updates and start the renderer on demand |
+| `plugins/smooth/client` | 31,360 | 97,792 | 31,941 | 32,580 | Predict, interpolate and decode cell updates immediately |
 
 These are minified browser ES modules built with esbuild 0.28.2, with
 Svelte supplied by the application. Node 24.13.1 compressed each file

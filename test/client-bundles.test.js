@@ -96,19 +96,19 @@ const ENTRIES = {
 // Measured independently with the locked esbuild and Node's default Brotli
 // quality. See docs/client.md for the imports and their download costs.
 const BROTLI_BYTES = {
-	status: 6202,
-	connect: 13656,
-	connectCore: 7852,
-	on: 12024,
-	crud: 12602,
-	'namespace connect + status': 13830,
-	full: 16128,
-	'plugins/presence/client': 13001,
-	'plugins/replay/client': 12785,
-	'plugins/crdt/client': 7151,
-	'plugins/crdt/channel': 37949,
-	'plugins/cursor/client': 21480,
-	'plugins/smooth/client': 31777
+	status: 6394,
+	connect: 14022,
+	connectCore: 8098,
+	on: 12369,
+	crud: 12980,
+	'namespace connect + status': 14202,
+	full: 16396,
+	'plugins/presence/client': 13339,
+	'plugins/replay/client': 13166,
+	'plugins/crdt/client': 7329,
+	'plugins/crdt/channel': 39050,
+	'plugins/cursor/client': 21934,
+	'plugins/smooth/client': 31941
 };
 
 describe('browser client tree shaking', () => {
