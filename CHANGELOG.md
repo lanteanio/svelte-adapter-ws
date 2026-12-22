@@ -307,6 +307,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Text such as `"false"` now fails validation for `precompress` and
+  `websocket` instead of turning them on. Every other value keeps its
+  meaning: `null`, `''` and `0` are off, `1` and `"true"` are on. Refusals of
+  adapter options describe the rejected value without printing it.
 - A read-only CRDT mount now restores the server snapshot after a rejected
   optimistic edit, including nested values and deletions. A later write
   grant cannot upload edits made while the mount was read-only.

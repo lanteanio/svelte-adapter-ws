@@ -470,6 +470,17 @@ function assertSeparateOutput(directory, root) {
 }
 
 /**
+ * Whether a switch holds text that does not say "on". A switch is otherwise
+ * read by its truthiness, which is right for an empty variable or a
+ * conditional `null` but would turn the feature on for 'false'.
+ *
+ * @param {unknown} value
+ */
+function unclearSwitch(value) {
+	return typeof value === 'string' && value !== '' && !/^\s*(?:true|1|yes|on)\s*$/i.test(value);
+}
+
+/**
  * One directory can have several paths that share no text, such as `C:\app`,
  * `\\localhost\C$\app` and a mapped drive. Its file id is the same under all
  * of them.
@@ -521,7 +532,7 @@ function resolveOutputDirectory(root, directory) {
 
 /** @type {import('./index.js').default} */
 export default function (opts = {}) {
-	const { out: output = 'build', precompress = true, envPrefix = '', healthCheckPath = '/healthz', readinessCheckPath = '/readyz' } = opts;
+	const { out: output = 'build', precompress: compress = true, envPrefix = '', healthCheckPath = '/healthz', readinessCheckPath = '/readyz' } = opts;
 	const directory = outputDirectory(output);
 	if (typeof envPrefix !== 'string') throw new TypeError('envPrefix must be a string.');
 
@@ -543,13 +554,13 @@ export default function (opts = {}) {
 		if (!warmupOption.paths.every((p) => typeof p === 'string' && p[0] === '/')) {
 			throw new Error(
 				`warmup.paths must be an array of absolute pathname strings starting with '/' ` +
-				`(e.g. ['/', '/dashboard']), got ${JSON.stringify(warmupOption.paths)}.`
+				`(e.g. ['/', '/dashboard']). The array contains an entry that is not an absolute pathname string.`
 			);
 		}
 		warmupPaths = warmupOption.paths.slice();
 	} else {
 		throw new Error(
-			`warmup must be true, false, or an object like { paths: ['/'] }, got ${JSON.stringify(warmupOption)}.`
+			`warmup must be true, false, or an object like { paths: ['/'] }, got ${describeValue(warmupOption)}.`
 		);
 	}
 
@@ -591,11 +602,22 @@ export default function (opts = {}) {
 		}
 	}
 
-	// Normalize websocket config: true -> {}, false/undefined -> null
-	const websocket =
-		opts.websocket === true
-			? {}
-			: opts.websocket || null;
+	if (unclearSwitch(compress)) {
+		throw new Error(
+			`precompress must be a boolean - got ${describeValue(compress)}. ` +
+			'Convert an environment setting explicitly, e.g. process.env.PRECOMPRESS === "true".'
+		);
+	}
+	const precompress = Boolean(compress);
+
+	const ws = opts.websocket;
+	if (unclearSwitch(ws)) {
+		throw new Error(
+			`websocket must be a boolean or an options object - got ${describeValue(ws)}. ` +
+			'Convert an environment setting explicitly, e.g. process.env.WEBSOCKET === "true".'
+		);
+	}
+	const websocket = !ws ? null : typeof ws === 'object' || typeof ws === 'function' ? /** @type {any} */ (ws) : {};
 
 	// Validate `staticHeaders` eagerly so a misshaped value fails before any
 	// build work. The reserved-key warning needs builder.log, so it is emitted
@@ -609,14 +631,8 @@ export default function (opts = {}) {
 	const staticLastModified = opts.staticLastModified ?? false;
 
 	if (opts.staticDotfiles !== undefined && typeof opts.staticDotfiles !== 'boolean') {
-		// JSON.stringify throws on a BigInt and erases functions and Symbols;
-		// String() throws on a null-prototype object. The tag form renders any
-		// object, String() everything else.
-		const shown = typeof opts.staticDotfiles === 'object' && opts.staticDotfiles !== null
-			? Object.prototype.toString.call(opts.staticDotfiles)
-			: String(opts.staticDotfiles);
 		throw new Error(
-			`staticDotfiles must be a boolean - got ${shown} (${typeof opts.staticDotfiles}). ` +
+			`staticDotfiles must be a boolean - got ${describeValue(opts.staticDotfiles)}. ` +
 			'The default (false) refuses every dot-segment static path, except that a ' +
 			'top-level .well-known/ keeps serving its own non-dot files; true indexes ' +
 			'and serves them all.'
@@ -645,7 +661,7 @@ export default function (opts = {}) {
 		if (waitingRoomRenderer != null && typeof waitingRoomRenderer !== 'string') {
 			throw new Error(
 				`websocket.upgradeAdmission.waitingRoom.renderer must be a module path string ` +
-				`(e.g. './src/lib/server/waiting-room.js') - got ${JSON.stringify(waitingRoomRenderer)}.`
+				`(e.g. './src/lib/server/waiting-room.js') - got ${describeValue(waitingRoomRenderer)}.`
 			);
 		}
 		if (typeof waitingRoomRenderer === 'string' && waitingRoomRenderer.trim() === '') {
@@ -664,7 +680,7 @@ export default function (opts = {}) {
 		if (websocket.handler != null && typeof websocket.handler !== 'string') {
 			throw new Error(
 				`websocket.handler must be a path string (e.g. './src/lib/server/ws.js') - ` +
-				`got ${JSON.stringify(websocket.handler)}.`
+				`got ${describeValue(websocket.handler)}.`
 			);
 		}
 	}

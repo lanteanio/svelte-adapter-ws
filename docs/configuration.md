@@ -14,7 +14,10 @@ Pass these options to `adapter({ ... })`. See [the types](../src/index.d.ts) for
 | WebSockets | `websocket` accepts the options below. |
 
 Set `websocket` or `precompress` to `false`, `null`, `''` or `0` to turn it off.
-Omitting `precompress` keeps static asset compression on.
+Omitting `precompress` keeps static asset compression on. The strings `"true"`,
+`"1"`, `"yes"` and `"on"` also turn either one on, in any case. Other text, such
+as `"false"`, is refused. For an environment switch, use an explicit comparison
+such as `websocket: process.env.WEBSOCKET === 'true'`.
 
 Choose a dedicated output directory for `out`, such as `build` (the default) or
 `dist/server`. The adapter removes its previous contents before writing the

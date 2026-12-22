@@ -260,6 +260,23 @@ describe('adapter factory options', () => {
 		expect(() => adapter({ staticCacheControl: {} })).toThrow(/staticCacheControl/);
 	});
 
+	it('refuses websocket and precompress text that does not say on, without repeating it', () => {
+		for (const [option, message] of [
+			['websocket', /^websocket must be a boolean or an options object/],
+			['precompress', /^precompress must be a boolean/]
+		]) {
+			for (const value of ['false', '0', 'off', 'no', ' ', 'zq-secret']) {
+				let error;
+				try { adapter({ [option]: value }); } catch (e) { error = e; }
+				expect(error?.message, `${option}: '${value}'`).toMatch(message);
+				expect(error.message).not.toContain('zq-secret');
+			}
+			for (const value of [undefined, null, false, 0, '', true, 1, 'true', ' TRUE ', '1', 'yes', 'On']) {
+				expect(() => adapter({ [option]: value }), `${option}: ${JSON.stringify(value)}`).not.toThrow();
+			}
+		}
+	});
+
 	it('names unknown top-level keys without refusing them', () => {
 		expect(unknownAdapterOptionKeys({ out: 'build', typoOption: 1 })).toEqual(['typoOption']);
 		expect(unknownAdapterOptionKeys({})).toEqual([]);
