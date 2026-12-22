@@ -454,4 +454,96 @@ describe('CRDT authority root-type and same-position insert DoS bounds', () => {
 		}
 	});
 
+	it('bounds deterministic sync and save work within configured caps and keeps 256-root duplicate admission clean', async () => {
+		const savedSnapshots = [];
+		const auth = createCrdtAuthority({
+			maxRootTypes: 256,
+			maxSamePositionInserts: 32,
+			maxUpdateBytes: 256 * 1024,
+			maxDocumentBytes: 512 * 1024,
+			persist: {
+				load: async () => null,
+				store: async (_docId, bytes) => { savedSnapshots.push(bytes.byteLength); }
+			}
+		});
+		await auth.acquire('bounded');
+		try {
+			// Build a 256-root document with one insert per root (at the configured maxRootTypes cap).
+			const doc = new Y.Doc();
+			doc.clientID = 77;
+			for (let i = 0; i < 256; i++) {
+				doc.getText('r_' + i).insert(0, 'v');
+			}
+			const fullUpdate = Y.encodeStateAsUpdate(doc);
+			doc.destroy();
+
+			const first = auth.admitUpdate('bounded', fullUpdate);
+			expect(first).toMatchObject({ ok: true, applied: true });
+
+			// Repeated duplicate admission across all 256 roots must classify as DUPLICATE without re-applying.
+			for (let k = 0; k < 5; k++) {
+				const dup = auth.admitUpdate('bounded', fullUpdate);
+				expect(dup).toMatchObject({ ok: true, applied: false, code: 'DUPLICATE' });
+			}
+
+			// Deterministic counting bound on sync (state vector + diff) and save (snapshot):
+			// Every encoded root + item stays strictly bounded by the admitted root/struct count.
+			const sv = auth.stateVector('bounded');
+			const diff = auth.diff('bounded', new Uint8Array([0]));
+			const decoded = new Y.Doc();
+			Y.applyUpdate(decoded, diff);
+			expect(decoded.share.size).toBe(256);
+			let syncedStructs = 0;
+			for (const structs of decoded.store.clients.values()) syncedStructs += structs.length;
+			expect(syncedStructs).toBeLessThanOrEqual(256);
+			expect(sv.byteLength).toBeLessThan(64);
+			decoded.destroy();
+
+			await auth.persistNow('bounded');
+			expect(savedSnapshots.length).toBe(1);
+			expect(savedSnapshots[0]).toBeLessThanOrEqual(fullUpdate.byteLength + 64);
+		} finally {
+			auth.destroy();
+		}
+	});
+
+	it('blocks covered-struct root-type injection combined with an uncovered struct', async () => {
+		const auth = createCrdtAuthority({ maxRootTypes: 4 });
+		await auth.acquire('hybrid');
+		try {
+			// Advance client 1 to clock 6 on 1 benign root.
+			const seed = new Y.Doc();
+			seed.clientID = 1;
+			seed.getText('ok').insert(0, 'abcdef');
+			expect(auth.admitUpdate('hybrid', Y.encodeStateAsUpdate(seed))).toMatchObject({ ok: true, applied: true });
+			seed.destroy();
+
+			// Craft an update where client 1 has 6 covered structs (clock 0..5) naming 6 distinct
+			// brand-new roots PLUS 1 uncovered struct (clock 6) so the frame is NOT a pure no-op.
+			const crafted = new Y.Doc();
+			crafted.clientID = 1;
+			for (let i = 0; i < 6; i++) {
+				crafted.getText('evil_' + i).insert(0, 'x');
+			}
+			crafted.getText('ok').insert(0, 'z');
+			const hybridUpdate = Y.encodeStateAsUpdate(crafted);
+			crafted.destroy();
+
+			const refused = auth.admitUpdate('hybrid', hybridUpdate);
+			expect(refused).toMatchObject({
+				ok: false,
+				applied: false,
+				code: 'ROOT_TYPES_LIMIT_EXCEEDED',
+				limit: 4
+			});
+			// Replica must still hold only the single original root.
+			const checkDoc = new Y.Doc();
+			Y.applyUpdate(checkDoc, auth.diff('hybrid', new Uint8Array([0])));
+			expect(checkDoc.share.size).toBe(1);
+			checkDoc.destroy();
+		} finally {
+			auth.destroy();
+		}
+	});
+
 });

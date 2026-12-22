@@ -524,6 +524,9 @@ limits for your largest persisted documents before upgrading.
 `maxRootTypes` separately limits the number of named top-level types in a
 document to 1024 by default. Pending updates count toward that limit.
 Both `acquire()` and `admitUpdate()` can report `ROOT_TYPES_LIMIT_EXCEEDED`.
+Within the frame limits, an update that repeats only integrated inserts and
+has no delete set returns `DUPLICATE`. If it includes new edits or a delete
+set, the replica checks every root it names before applying it.
 See [migration guidance](../MIGRATION.md#check-crdt-limits-before-loading-stored-documents)
 for the root and client update limits.
 

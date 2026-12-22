@@ -251,6 +251,18 @@
 			{
 				"lead": "\t\t\t\trec.cachedEncoded = null;\n\t\t\t\tabortInFlight(topic, rec, reason);\n",
 				"ours": "\t\t\t\trec.cachedEncoded = null;\n\t\t\t\trec.lastNoop = null;\n\t\t\t\tabortInFlight(topic, rec, reason);\n"
+			},
+			{
+				"lead": "\t\t\t\tswitch (tag) {\n\t\t\t\t\tcase 1: { // ContentDeleted",
+				"ours": "\t\t\t\tconst startClock = clock;\n\t\t\t\tswitch (tag) {\n\t\t\t\t\tcase 1: { // ContentDeleted"
+			},
+			{
+				"lead": "\t\t\t\t\thasUncoveredStruct = true;\n\t\t\t\t\tlet rootName = null;\n\t\t\t\t\tif (nameSlice !== null && (trackRoots || checkSlotCap)) {",
+				"ours": "\t\t\t\t\thasUncoveredStruct = true;\n\t\t\t\t\t// The position check counts a partly stored item where its new\n\t\t\t\t\t// part goes, which is not the position encoded here.\n\t\t\t\t\tconst countSlot = checkSlotCap && startClock >= baseClock;\n\t\t\t\t\tlet rootName = null;\n\t\t\t\t\tif (nameSlice !== null && (trackRoots || countSlot)) {"
+			},
+			{
+				"lead": "\t\t\t\t\tif (checkSlotCap) {\n\t\t\t\t\t\tlet slotKey;",
+				"ours": "\t\t\t\t\tif (countSlot) {\n\t\t\t\t\t\tlet slotKey;"
 			}
 		]
 	},

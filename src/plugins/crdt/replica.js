@@ -434,6 +434,9 @@ function scanUpdateV1(u8, limits = undefined) {
 	const checkStructCap = Number.isFinite(maxUpdateStructs);
 	/** @type {Set<string> | null} */
 	let newRoots = null;
+	/** @type {Uint8Array[] | null} */
+	let deferredCoveredRoots = null;
+	let hasUncoveredStruct = false;
 	/** @type {Map<string, number> | null} */
 	let slotCounts = null;
 	let totalStructs = 0;
@@ -460,11 +463,13 @@ function scanUpdateV1(u8, limits = undefined) {
 				const len = readStrictVarUint(u8, state);
 				if (len <= 0 || !Number.isSafeInteger(clock + len)) return { ok: false };
 				clock += len;
+				if (baseClock === 0 || clock > baseClock) hasUncoveredStruct = true;
 			} else if (tag === 10) {
 				if (info !== 10) return { ok: false };
 				const len = readStrictVarUint(u8, state);
 				if (len <= 0 || !Number.isSafeInteger(clock + len)) return { ok: false };
 				clock += len;
+				if (baseClock === 0 || clock > baseClock) hasUncoveredStruct = true;
 			} else if (tag >= 1 && tag <= 9) {
 				const hasOrigin = (info & 128) !== 0;
 				const hasRightOrigin = (info & 64) !== 0;
@@ -482,32 +487,21 @@ function scanUpdateV1(u8, limits = undefined) {
 					rClock = readStrictVarUint(u8, state);
 					if (rClient < 0 || rClock < 0) return { ok: false };
 				}
-				let rootName = null;
+				/** @type {Uint8Array | null} */
+				let nameSlice = null;
 				let parentClient = -1;
 				let parentClock = -1;
-				let parentSub = null;
+				/** @type {Uint8Array | null} */
+				let subSlice = null;
 				if (!hasOrigin && !hasRightOrigin) {
 					const parentInfo = readStrictVarUint(u8, state);
 					if (parentInfo !== 0 && parentInfo !== 1) return { ok: false };
 					if (parentInfo === 1) {
 						const nameLen = readStrictVarUint(u8, state);
 						if (nameLen < 0 || state.pos + nameLen > u8.length) return { ok: false };
-						const nameSlice = u8.subarray(state.pos, state.pos + nameLen);
+						nameSlice = u8.subarray(state.pos, state.pos + nameLen);
 						if (!isUtf8(nameSlice)) return { ok: false };
-						if (trackRoots || checkSlotCap) {
-							rootName = UTF8_DECODER.decode(nameSlice);
-						}
 						state.pos += nameLen;
-						if (trackRoots && rootName !== null && !knownRoots.has(rootName)) {
-							if (newRoots === null) newRoots = new Set();
-							if (!newRoots.has(rootName)) {
-								newRoots.add(rootName);
-								const totalRoots = knownRoots.size + newRoots.size;
-								if (checkRootCap && totalRoots > maxRootTypes) {
-									return { ok: false, refusalCode: 'ROOT_TYPES_LIMIT_EXCEEDED', limit: maxRootTypes, actual: totalRoots };
-								}
-							}
-						}
 					} else {
 						parentClient = readStrictVarUint(u8, state);
 						parentClock = readStrictVarUint(u8, state);
@@ -516,29 +510,12 @@ function scanUpdateV1(u8, limits = undefined) {
 					if ((info & 32) !== 0) {
 						const subLen = readStrictVarUint(u8, state);
 						if (subLen < 0 || state.pos + subLen > u8.length) return { ok: false };
-						const subSlice = u8.subarray(state.pos, state.pos + subLen);
+						subSlice = u8.subarray(state.pos, state.pos + subLen);
 						if (!isUtf8(subSlice)) return { ok: false };
-						if (checkSlotCap) {
-							parentSub = UTF8_DECODER.decode(subSlice);
-						}
 						state.pos += subLen;
 					}
 				}
-				if (checkSlotCap && tag >= 1 && (baseClock === 0 || clock >= baseClock)) {
-					let slotKey;
-					if (hasOrigin || hasRightOrigin) {
-						slotKey = (hasOrigin ? oClient + ':' + oClock : '') + '>' + (hasRightOrigin ? rClient + ':' + rClock : '');
-					} else {
-						const pKey = rootName !== null ? 'r:' + rootName : 'i:' + parentClient + ':' + parentClock;
-						slotKey = parentSub !== null ? pKey + '\0' + parentSub : pKey;
-					}
-					if (slotCounts === null) slotCounts = new Map();
-					const nextCount = (slotCounts.get(slotKey) ?? 0) + 1;
-					if (nextCount > maxSamePositionInserts) {
-						return { ok: false, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxSamePositionInserts, actual: nextCount };
-					}
-					slotCounts.set(slotKey, nextCount);
-				}
+				const startClock = clock;
 				switch (tag) {
 					case 1: { // ContentDeleted
 						const len = readStrictVarUint(u8, state);
@@ -602,6 +579,50 @@ function scanUpdateV1(u8, limits = undefined) {
 						clock += 1;
 						break;
 				}
+				// Covered duplicate structs skip eager UTF-8 decoding and slot counting.
+				// Because Yjs `readClientsStructRefs` calls `doc.get(rootName)` before
+				// checking `localClock`, defer covered root slices and enforce `maxRootTypes`
+				// below whenever the update has any uncovered struct or delete entry that
+				// could cause `Y.applyUpdate` to run.
+				if (baseClock === 0 || clock > baseClock) {
+					hasUncoveredStruct = true;
+					// The position check counts a partly stored item where its new
+					// part goes, which is not the position encoded here.
+					const countSlot = checkSlotCap && startClock >= baseClock;
+					let rootName = null;
+					if (nameSlice !== null && (trackRoots || countSlot)) {
+						rootName = UTF8_DECODER.decode(nameSlice);
+						if (trackRoots && !knownRoots.has(rootName)) {
+							if (newRoots === null) newRoots = new Set();
+							if (!newRoots.has(rootName)) {
+								newRoots.add(rootName);
+								const totalRoots = knownRoots.size + newRoots.size;
+								if (checkRootCap && totalRoots > maxRootTypes) {
+									return { ok: false, refusalCode: 'ROOT_TYPES_LIMIT_EXCEEDED', limit: maxRootTypes, actual: totalRoots };
+								}
+							}
+						}
+					}
+					if (countSlot) {
+						let slotKey;
+						if (hasOrigin || hasRightOrigin) {
+							slotKey = (hasOrigin ? oClient + ':' + oClock : '') + '>' + (hasRightOrigin ? rClient + ':' + rClock : '');
+						} else {
+							const pKey = rootName !== null ? 'r:' + rootName : 'i:' + parentClient + ':' + parentClock;
+							const parentSub = subSlice !== null ? UTF8_DECODER.decode(subSlice) : null;
+							slotKey = parentSub !== null ? pKey + '\0' + parentSub : pKey;
+						}
+						if (slotCounts === null) slotCounts = new Map();
+						const nextCount = (slotCounts.get(slotKey) ?? 0) + 1;
+						if (nextCount > maxSamePositionInserts) {
+							return { ok: false, refusalCode: 'UPDATE_TOO_COMPLEX', limit: maxSamePositionInserts, actual: nextCount };
+						}
+						slotCounts.set(slotKey, nextCount);
+					}
+				} else if (nameSlice !== null && trackRoots) {
+					if (deferredCoveredRoots === null) deferredCoveredRoots = [];
+					deferredCoveredRoots.push(nameSlice);
+				}
 			} else {
 				return { ok: false };
 			}
@@ -626,6 +647,21 @@ function scanUpdateV1(u8, limits = undefined) {
 		}
 	}
 	if (state.pos !== u8.length) return { ok: false };
+	if (deferredCoveredRoots !== null && (hasUncoveredStruct || numDsClients > 0)) {
+		for (let i = 0; i < deferredCoveredRoots.length; i++) {
+			const rootName = UTF8_DECODER.decode(deferredCoveredRoots[i]);
+			if (!knownRoots.has(rootName)) {
+				if (newRoots === null) newRoots = new Set();
+				if (!newRoots.has(rootName)) {
+					newRoots.add(rootName);
+					const totalRoots = knownRoots.size + newRoots.size;
+					if (checkRootCap && totalRoots > maxRootTypes) {
+						return { ok: false, refusalCode: 'ROOT_TYPES_LIMIT_EXCEEDED', limit: maxRootTypes, actual: totalRoots };
+					}
+				}
+			}
+		}
+	}
 	return { ok: true, newRoots };
 }
 

@@ -143,6 +143,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - WebSocket handshakes pass connection permits and request IDs separately
   from application data. This avoids switching small user data objects to
   dictionary mode in V8 when a connection limit is set.
+- The CRDT update scanner avoids decoding root names twice for duplicate
+  inserts without a delete set. Updates with new edits or deletions still
+  check every root.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files
   over 4 MiB and overflow assets stream from the indexed build directory.
 - SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
