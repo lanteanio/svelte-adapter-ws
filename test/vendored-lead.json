@@ -639,7 +639,7 @@
 		"src/runtime/tracing-bridge.js": "97f73db2",
 		"src/runtime/handler/trace-parent.js": "97f73db2",
 		"src/vite-handler-watch.js": "3dd29393",
-		"test/topic-epoch.test.js": "dc92c2d4",
+		"test/topic-epoch.test.js": "0f882924",
 		"test/fixture/src/hooks.prerender.js": "b4e9830a",
 		"test/fixture/src/lib/server/metrics-alias-lib.js": "05f8045c",
 		"test/fixture/src/lib/server/ws-alias-lib.js": "05f8045c",
