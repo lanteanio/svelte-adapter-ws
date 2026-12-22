@@ -398,7 +398,7 @@
 		"test/primary-relay-generation-real.test.js": "d7b0026af04b",
 		"test/message-admission-lanes.test.js": "b83c6892",
 		"src/runtime/utils/topic.js": "e1b2c191",
-		"test/cursor-presence-tap-wire.test.js": "626b6448",
+		"test/cursor-presence-tap-wire.test.js": "70636d5d",
 		"test/snapshot-rate-limit.test.js": "d8365630",
 		"test/request-topic.test.js": "575d6ed686c2",
 		"src/runtime/handler/ssr-dedup.js": "1ca08fd4",
@@ -628,7 +628,7 @@
 		"test/presence-heartbeat-recovery.test.js": "e9ab518b",
 		"test/smooth-interpolate.test.js": "e9ab518b",
 		"test/cursor-worker-wire.test.js": "ada125d5",
-		"test/runtime-plugin-hardening.test.js": "1c1f2211",
+		"test/runtime-plugin-hardening.test.js": "06efe866",
 		"test/waiting-room-template.test.js": "e9ab518b",
 		"src/runtime/utils/open-subscribe-notice.js": "c932568e",
 		"test/open-subscribe-notice-real.test.js": "c932568e",
@@ -1350,17 +1350,6 @@
 					2384,
 					1884,
 					2481
-				]
-			]
-		},
-		"test/runtime-plugin-hardening.test.js": {
-			"rev": "06efe866",
-			"ranges": [
-				[
-					96,
-					121,
-					96,
-					131
 				]
 			]
 		}

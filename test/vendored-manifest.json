@@ -3941,92 +3941,16 @@
 		"file": "test/cursor-presence-tap-wire.test.js",
 		"adaptations": [
 			{
-				"lead": "// Real-wire integration tests for the cursor + presence tap channels.\n//\n// Unlike the mock-ws unit suites, these run a REAL uWebSockets.js server\n// (createTestServer) with REAL `ws` clients, so they exercise the actual\n// ws.subscribe / platform.publish delivery path - the thing a mock cannot\n// model and the reason the cursor \"silent no-op\" and presence \"dual-role\n",
-				"ours": "// Real-wire integration tests for the cursor + presence tap channels.\n//\n// Unlike the mock-ws unit suites, these run a REAL node:http + ws server\n// (createTestServer) with REAL `ws` clients, so they exercise the actual\n// ws.subscribe / platform.publish delivery path - the thing a mock cannot\n// model and the reason the cursor \"silent no-op\" and presence \"dual-role\n"
+				"lead": "these run a REAL uWebSockets.js server",
+				"ours": "these run a REAL node:http + ws server"
 			},
 			{
-				"lead": "import { createCursor } from '../src/plugins/cursor/server.js';\nimport { createPresence } from '../src/plugins/presence/server.js';\n\nlet uWS;\ntry {\n\tuWS = (await import('uWebSockets.js')).default;\n} catch {\n\tuWS = null;\n}\nconst describeUWS = uWS ? describe : describe.skip;\n\nconst wait = (ms) => new Promise((r) => setTimeout(r, ms));\n\n",
-				"ours": "import { createCursor } from '../src/plugins/cursor/server.js';\nimport { createPresence } from '../src/plugins/presence/server.js';\n\n\nconst wait = (ms) => new Promise((r) => setTimeout(r, ms));\n\n"
+				"lead": "let uWS;\ntry {\n\tuWS = (await import('uWebSockets.js')).default;\n} catch {\n\tuWS = null;\n}\nconst describeUWS = uWS ? describe : describe.skip;\n\n",
+				"ours": ""
 			},
 			{
-				"lead": "\t};\n}\n\ndescribeUWS('cursor + presence tap channels over a real uWS server', () => {\n\tlet server;\n\tlet clients;\n\n",
-				"ours": "\t};\n}\n\ndescribe('cursor + presence tap channels over a real server', () => {\n\tlet server;\n\tlet clients;\n\n"
-			},
-			{
-				"lead": "import { describe, it, expect, afterEach, vi } from 'vitest';",
-				"ours": "import { describe, it, expect, afterEach, onTestFinished, vi } from 'vitest';"
-			},
-			{
-				"lead": "\t\thas: (substr) => frames.some((f) => f.includes(substr))",
-				"ours": "\t\twaitForFrame: (topic, event, matches = () => true) => vi.waitFor(() => {\n\t\t\texpect(frames.some((raw) => {\n\t\t\t\tconst frame = JSON.parse(raw);\n\t\t\t\treturn frame.topic === topic && frame.event === event && matches(frame.data);\n\t\t\t})).toBe(true);\n\t\t})"
-			},
-			{
-				"lead": "\t\tconst cursor = createCursor({ ...options, throttle: 0, topicThrottle: 0 });",
-				"ours": "\t\tconst cursor = createCursor({ ...options, throttle: 0, topicThrottle: 0 });\n\t\tonTestFinished(() => { presence.clear(); cursor.clear(); });"
-			},
-			{
-				"lead": "\t\t\t\t// the topic 'private' is unreachable via either path.\n\t\t\t\tsubscribe(_ws, topic) {\n\t\t\t\t\treturn topic === 'private' ? 'FORBIDDEN' : null;",
-				"ours": "\t\t\t\t// only the two publishers can subscribe to 'private'.\n\t\t\t\tsubscribe(ws, topic) {\n\t\t\t\t\tconst { id } = ws.getUserData();\n\t\t\t\t\treturn topic === 'private' && id !== 'member' && id !== 'mover' ? 'FORBIDDEN' : null;"
-			},
-			{
-				"lead": "\t\t})).toBe(true));",
-				"ours": "\t\t})).toBe(true));\n\t\t// A delayed tap frame cannot disappear with the subscription reply.\n\t\texpect(c.frames.map(raw => JSON.parse(raw)).filter(frame => frame.type !== 'welcome'))\n\t\t\t.toMatchObject([{ type: 'subscribed', topic, ref: 1 }]);"
-			},
-			{
-				"lead": "\t\trequestBoth(c, 'room');\n\t\tc.send({ type: 'unsubscribe', topic: 'room' });",
-				"ours": "\t\texpect(snapshots(c, 'state')).toHaveLength(1);\n\t\tc.clear();\n\t\trequestBoth(c, 'room');\n\t\tc.send({ type: 'unsubscribe', topic: 'room' });"
-			},
-			{
-				"lead": "\n\tdescribe('presence', () => {",
-				"ours": "\n\tasync function cursorSnapshot(c, topic) {\n\t\tc.send({ type: 'cursor-snapshot', topic });\n\t\tawait vi.waitFor(() => expect(c.frames.map(raw => JSON.parse(raw))).toMatchObject(\n\t\t\t['time', 'you', 'catalog', 'bulk'].map(event => ({ topic: '__cursor:' + topic, event }))\n\t\t));\n\t}\n\n\tdescribe('presence', () => {"
-			},
-			{
-				"lead": "\t\t\talice.send({ type: 'presence-join', topic: 'board' });     // participant\n\t\t\talice.send({ type: 'presence-snapshot', topic: 'board' }); // observer\n\t\t\tawait wait(60);",
-				"ours": "\t\t\tfor (const type of ['presence-join', 'presence-snapshot']) {\n\t\t\t\talice.clear();\n\t\t\t\talice.send({ type, topic: 'board' });\n\t\t\t\tawait alice.waitForFrame('__presence:board', 'state', data => data.alice?.id === 'alice');\n\t\t\t}"
-			},
-			{
-				"lead": "\t\t\tawait wait(60);\n\t\t\texpect(alice.has('bob')).toBe(true); // observer saw bob join",
-				"ours": "\t\t\tawait alice.waitForFrame('__presence:board', 'diff', data => data.joins.bob?.id === 'bob');"
-			},
-			{
-				"lead": "\t\t\talice.send({ type: 'presence-leave', topic: 'board' });\n\t\t\tawait wait(60);",
-				"ours": "\t\t\talice.send({ type: 'presence-leave', topic: 'board' });\n\t\t\tawait alice.waitForFrame('__presence:board', 'diff', data => data.leaves.alice?.id === 'alice');"
-			},
-			{
-				"lead": "\t\t\tawait wait(80);\n\t\t\texpect(alice.has('bob')).toBe(true); // bob's leave reached the observer",
-				"ours": "\t\t\tawait alice.waitForFrame('__presence:board', 'diff', data => data.leaves.bob?.id === 'bob');"
-			},
-			{
-				"lead": "\t\t\t// And a real participant on 'private' does not reach the attacker.",
-				"ours": "\t\t\t// And a real participant on 'private' does not reach the attacker.\n\t\t\tawait subscribeBase(member, 'private');"
-			},
-			{
-				"lead": "\t\t\tmember.send({ type: 'presence-join', topic: 'private' });\n\t\t\tawait wait(60);",
-				"ours": "\t\t\tmember.send({ type: 'presence-join', topic: 'private' });\n\t\t\tawait member.waitForFrame('__presence:private', 'diff', data => data.joins.member?.id === 'member');"
-			},
-			{
-				"lead": "\t\t\tattacker.send({ type: 'presence-snapshot', topic: 'public' });\n\t\t\tawait wait(60);\n\t\t\texpect(attacker.frames.length).toBeGreaterThan(0);",
-				"ours": "\t\t\tattacker.send({ type: 'presence-snapshot', topic: 'public' });\n\t\t\tawait attacker.waitForFrame('__presence:public', 'state');\n\t\t\texpect(attacker.frames).toHaveLength(1);"
-			},
-			{
-				"lead": "\t\t\ta.send({ type: 'cursor-snapshot', topic: 'room' });\n\t\t\tb.send({ type: 'cursor-snapshot', topic: 'room' });\n\t\t\tawait wait(60);",
-				"ours": "\t\t\tawait Promise.all([cursorSnapshot(a, 'room'), cursorSnapshot(b, 'room')]);"
-			},
-			{
-				"lead": "\t\t\tawait wait(80);\n\t\t\texpect(a.frames.length).toBeGreaterThan(0); // a received b's cursor over the wire",
-				"ours": "\t\t\tawait a.waitForFrame('__cursor:room', 'update', ({ data }) => data.x === 7 && data.y === 9);"
-			},
-			{
-				"lead": "\t\t\t// A real mover on 'private' does not reach the attacker either.",
-				"ours": "\t\t\t// A real mover on 'private' does not reach the attacker either.\n\t\t\tawait subscribeBase(mover, 'private');\n\t\t\tawait cursorSnapshot(mover, 'private');"
-			},
-			{
-				"lead": "\t\t\tmover.send({ type: 'cursor', topic: 'private', data: { x: 1, y: 1 } });\n\t\t\tawait wait(60);",
-				"ours": "\t\t\tmover.send({ type: 'cursor', topic: 'private', data: { x: 1, y: 1 } });\n\t\t\tawait mover.waitForFrame('__cursor:private', 'update', ({ data }) => data.x === 1 && data.y === 1);"
-			},
-			{
-				"lead": "\t\t\tattacker.send({ type: 'cursor-snapshot', topic: 'public' });\n\t\t\tawait wait(60);\n\t\t\texpect(attacker.frames.length).toBeGreaterThan(0);",
-				"ours": "\t\t\tawait cursorSnapshot(attacker, 'public');"
+				"lead": "describeUWS('cursor + presence tap channels over a real uWS server', () => {\n",
+				"ours": "describe('cursor + presence tap channels over a real server', () => {\n"
 			}
 		]
 	},
