@@ -83,6 +83,15 @@ function decodeUnmaskedTextFrames(buf) {
 	return frames;
 }
 
+// node:http removes only spaces and tabs from the start of a header value, so
+// each padded name here arrives as the client sent it.
+const lookAlikes = ['\u00a0', '\u2000', '\u3000'].flatMap(pad => [
+	[pad + '__Host-sid=evil; __Host-sid=real; other=keep', 'real', pad],
+	['other=keep; __Host-sid=real\r\nCookie: ' + pad + '__Host-sid=evil', 'real', pad],
+	[pad + '__Host-sid=evil\r\nCookie: __Host-sid=real; other=keep', 'real', pad],
+	[pad + '__Host-sid=evil; other=keep', undefined, pad]
+]);
+
 function rawUpgradeChoice(port, cookieHeader, cookieName, encoding = 'utf8') {
 	return new Promise((resolve, reject) => {
 		let bytes = Buffer.alloc(0);
@@ -316,6 +325,27 @@ for (const surface of ['built', 'vite']) {
 				expect(enQuadBag['\u2000__Host-sid'], 'leading U+2000').toBe('padded-only');
 			}
 		});
+		it('never reads a look-alike that opens the Cookie header as __Host-sid', async () => {
+			const encoding = surface === 'built' ? 'utf8' : 'latin1';
+			for (const [cookie, sid, pad] of lookAlikes) {
+				// Fetch headers refuse code points above 0xFF, so SSR and authenticate answer 400.
+				const wide = pad > '\u00ff';
+				if (surface === 'vite' && wide) continue;
+				const bag = { other: 'keep', [pad + '__Host-sid']: 'evil', ...(sid && { '__Host-sid': sid }) };
+				if (surface === 'built' && sid) {
+					const route = await rawHttp(server.port, 'GET', '/cookie-choice?name=__Host-sid', ['Cookie: ' + cookie]);
+					expect([route.status, route.body], cookie).toEqual(wide ? [400, 'Bad Request'] : [200, sid]);
+				}
+				const auth = await rawHttp(server.port, 'POST', '/__ws/auth', [
+					'X-Requested-With: XMLHttpRequest',
+					'X-Cookie-Case: read-all',
+					'Cookie: ' + cookie
+				], encoding);
+				if (wide) expect(auth.status, cookie).toBe(400);
+				else expect(JSON.parse(auth.body), cookie).toEqual(bag);
+				expect(await rawUpgradeChoice(server.port, cookie, '*', encoding), cookie).toEqual(bag);
+			}
+		});
 		it.each(invalid)('refuses %s before it reaches response headers', async mode => {
 			const answer = await request(server.port, mode);
 			expect(answer.status).toBe(500);
@@ -354,6 +384,13 @@ for (const surface of ['built', 'vite']) {
 	it('does not alias U+00A0 or U+2000 prefixed cookie names onto __Host-sid during upgrade', async () => {
 		expect(await rawUpgradeChoice(testServer.port, 'other=1; \u00a0__Host-sid=evil; __Host-sid=real', '__Host-sid', 'utf8')).toBe('real');
 		expect(await rawUpgradeChoice(testServer.port, 'other=1; \u2000__Host-sid=evil; __Host-sid=real', '__Host-sid', 'utf8')).toBe('real');
+	});
+
+	it('never reads a look-alike that opens the Cookie header as __Host-sid', async () => {
+		for (const [cookie, sid, pad] of lookAlikes) {
+			expect(await rawUpgradeChoice(testServer.port, cookie, '*'), cookie)
+				.toEqual({ other: 'keep', [pad + '__Host-sid']: 'evil', ...(sid && { '__Host-sid': sid }) });
+		}
 	});
 
 	it('trims ASCII space and tab but keeps lone U+00A0 and U+2000 padded names untrimmed during upgrade', async () => {

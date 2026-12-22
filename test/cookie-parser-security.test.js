@@ -30,6 +30,10 @@ describe('cookie parser security parity', () => {
 		}
 	});
 
+	it('decodes percent-encoded values and leaves broken encoding as sent', () => {
+		expect(parseCookies('name=hello%20world; bad=%ZZ; plain=a+b')).toEqual({ name: 'hello world', bad: '%ZZ', plain: 'a+b' });
+	});
+
 	it('does not allow leading non-ASCII whitespace to shadow an authentic cookie even when first', () => {
 		const nbsp = '\u00a0';
 		const jar = createCookies(`${nbsp}__Host-token=evil; __Host-token=good`, REQUEST_URL);

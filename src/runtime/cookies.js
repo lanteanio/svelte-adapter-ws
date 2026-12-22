@@ -64,6 +64,10 @@ export function parseCookies(cookieHeader) {
 			// Strip RFC 6265 optional quotes (matches `cookie` 0.6.x and 0.7.x)
 			const unquoted = value.length >= 2 && value[0] === '"' && value[value.length - 1] === '"'
 				? value.slice(1, -1) : value;
+			if (!unquoted.includes('%')) {
+				cookies[name] = unquoted;
+				continue;
+			}
 			try {
 				cookies[name] = decodeURIComponent(unquoted);
 			} catch {
