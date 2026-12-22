@@ -152,7 +152,9 @@ and its in-memory simulator hold the same reservations until close.
 
 If setup throws after the handshake, the server closes that socket with
 code `1011` and returns its reservations. An attribution refusal uses code
-`1008`. Neither case calls the application open or close hook.
+`1008`. Neither case calls the application open or close hook. The server
+keeps session state on the connection's user data, so freezing that object
+in the resolver closes the socket the same way.
 
 At worker capacity the response depends on the request: a
 browser navigation to the WebSocket path (or to `waitingRoom.path`, default

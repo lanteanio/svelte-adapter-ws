@@ -142,6 +142,30 @@ it('keeps the transport timeout in dev when a peer withholds its close echo', as
 	}
 }, 15_000);
 
+it('drops a refused peer that withholds its close echo when the harness shuts down', async () => {
+	const server = await createTestServer({ handler: { attribution() { throw new Error('refused'); } } });
+	const { host, port, hostname } = new URL(server.wsUrl);
+	const socket = connect(Number(port), hostname);
+	try {
+		const ended = once(socket, 'end', { signal: AbortSignal.timeout(4000) });
+		socket.write([
+			'GET /ws HTTP/1.1',
+			`Host: ${host}`,
+			'Connection: Upgrade',
+			'Upgrade: websocket',
+			'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+			'Sec-WebSocket-Version: 13',
+			'',
+			''
+		].join('\r\n'));
+		await once(socket, 'data');
+		await server.close();
+		await ended;
+	} finally {
+		socket.destroy();
+	}
+});
+
 it.each([false, true])('honors the harness backpressure policy (terminate: %s)', async (closeOnBackpressureLimit) => {
 	const report = Promise.withResolvers();
 	const server = await createTestServer({
