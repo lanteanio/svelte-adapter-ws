@@ -445,7 +445,9 @@ describe('upgrade waiting room on createTestServer', () => {
 					waitingRoom: {
 						renderer: (context) => {
 							const page = renderer(context);
-							return { ...page, body: page.body.replace('Localized', 'Queue \uDC00\uDC00') };
+							// parse5 8.1.0 still throws on the pair inside a name.
+							const body = page.body.replace('Localized', 'Queue \uDC00\uDC00').replace('<main', '<main data-\uDC00\uDC00');
+							return { ...page, body };
 						}
 					}
 				}
