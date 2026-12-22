@@ -657,7 +657,12 @@
 		"test/client-serialized.test.js": "b244f9a6",
 		"test/static-etag-real.test.js": "39a3c9cf",
 		"src/runtime/utils/byte-range.js": "39a3c9cf",
-		"test/codec-frame-completion.test.js": "d8365630"
+		"test/codec-frame-completion.test.js": "d8365630",
+		"test/proxies/run.js": "7d38563b",
+		"test/proxies/visitor.js": "f00d4ea6",
+		"test/e2e/build-fixture.js": "462deb8c",
+		"test/fixture/src/routes/upload-digest/+server.js": "184f2efc",
+		"docs/proxies.md": "7d38563b"
 	},
 	"fileSections": {
 		"src/vite.js": {

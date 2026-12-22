@@ -54,6 +54,11 @@ When changing server diagnostics, run
 `npm test -- test/log-prefix-ownership.test.js` to check that log prefixes
 identify this adapter.
 
+Run `npm run test:proxies` after changing `docs/proxies.md` or how requests are
+read. It needs Docker, puts nginx, Caddy, Apache, HAProxy and Traefik in front
+of the built fixture and checks each one from the outside. Add `-- nginx` to
+run only the proxies whose name starts so.
+
 Use `npm run test:peers -- kit3` for a clean consumer build and WebSocket
 round trip. Run `npm run probe` after changing Node or ws to measure transport
 behavior. See [architecture](./docs/architecture.md) for the probe results

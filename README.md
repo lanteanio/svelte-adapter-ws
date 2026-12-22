@@ -144,6 +144,7 @@ replace the demo origins. Verify credentials in `upgrade` and
 - [Client stores](./docs/client.md) subscribe to live data and track connection state.
 - [Plugins](./docs/plugins.md) add presence, replay, CRDT documents and Smooth prediction.
 - [Deployment](./docs/deployment.md) covers proxies, TLS and clustering.
+- [Reverse proxies](./docs/proxies.md) has tested configurations for nginx, Caddy, Apache, HAProxy and Traefik.
 - [Metrics](./docs/metrics.md) and [diagnostics](./docs/errors.md) help you operate the server.
 - [Testing](./docs/testing.md) runs handlers and simulates delivery.
 - [Public entry points](./docs/entry-points.md) link to types and shared guides.

@@ -7977,5 +7977,44 @@
 	},
 	{
 		"file": "test/client-serialized.test.js"
+	},
+	{
+		"file": "test/proxies/run.js",
+		"adaptations": [
+			{
+				"lead": "path.join(tmpdir(), 'uws-proxies-')",
+				"ours": "path.join(tmpdir(), 'ws-proxies-')"
+			}
+		]
+	},
+	{
+		"file": "test/proxies/visitor.js"
+	},
+	{
+		"file": "test/e2e/build-fixture.js"
+	},
+	{
+		"file": "test/fixture/src/routes/upload-digest/+server.js"
+	},
+	{
+		"file": "docs/proxies.md",
+		"adaptations": [
+			{
+				"lead": "[Package overview](../README.md) | [Environment variables](./environment.md)",
+				"ours": "[Package overview](../README.md) | [Environment variables](./configuration.md#environment-variables)"
+			},
+			{
+				"lead": "server's ping, which comes after about two minutes with the default\n[`idleTimeout`](./adapter-options.md#websocket-options) of 120 seconds. A proxy\nthat gives up after 60 seconds closes it first, so the blocks allow more time.",
+				"ours": "server's ping, which comes after half the [`idleTimeout`](./configuration.md),\nso after one minute by default. A proxy that gives up after 60 seconds can close\nit first, so the blocks allow more time."
+			},
+			{
+				"lead": "HAProxy's bare `option httpchk` defaults to HTTP/1.0, which uWebSockets.js\n20.72 refuses with `400`.",
+				"ours": "HAProxy's bare `option httpchk` defaults to HTTP/1.0, which the app refuses\nwith `400`."
+			},
+			{
+				"lead": "See [environment variables](./environment.md).",
+				"ours": "See [environment variables](./configuration.md#environment-variables)."
+			}
+		]
 	}
 ]

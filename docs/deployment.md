@@ -47,7 +47,8 @@ a target in absolute form or a tab or another byte below SP in the method or
 the target gets `400` and a closed connection (a DEL there gets a `400` and
 the connection stays open), as on the native tier, so nginx before 1.29.7,
 which proxies with HTTP/1.0 by default, needs `proxy_http_version 1.1;` on
-every location that proxies to it, and a load balancer's health check has to
+every location that proxies to it (the [proxy guide](./proxies.md) has complete
+configurations and the start command), and a load balancer's health check has to
 probe a path in HTTP/1.1. Pipelined
 requests are answered while each response is written before the next request
 on the connection is parsed, which the native tier does once the request

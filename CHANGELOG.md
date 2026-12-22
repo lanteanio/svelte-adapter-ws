@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- The [proxy guide](./docs/proxies.md) has complete configurations for nginx,
+  Caddy, Apache, HAProxy and Traefik. `npm run test:proxies` checks them.
 - Clarified which protocol bindings and close behavior apply to the server.
   The delivery test vectors are reusable by any compatible adapter.
 - The [client guide](./docs/client.md#page-suspension-and-reconnects) explains
