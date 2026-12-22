@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { decodeCell, encodeCell } from '../src/plugins/smooth/cell-codec.js';
 import { decodeSmoothCommandBatch, encodeSmoothCommandBatch } from '../src/plugins/smooth/codec.js';
+import { ByteReader } from '../src/runtime/wire.js';
 import { decodeValue, encodeValue } from '../src/runtime/wire-value.js';
 
 it('decodes the floats of a short frame without creating a view of it', () => {
@@ -27,4 +28,11 @@ it('decodes the floats of a short frame without creating a view of it', () => {
 	} finally {
 		globalThis.DataView = Native;
 	}
+});
+
+it('refuses a detached payload before the first read', () => {
+	const bytes = new Uint8Array(8);
+	structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
+	expect(() => new ByteReader(bytes)).toThrow(TypeError);
+	expect(new ByteReader(new Uint8Array()).done).toBe(true);
 });
