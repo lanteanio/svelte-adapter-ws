@@ -123,7 +123,7 @@
 		"test/dropped-send-stats-real.test.js": "cb3e451",
 		"test/fixture/src/hooks.ws.topic-stats.js": "ae6a8cd",
 		"test/topic-broadcast-stats-real.test.js": "45ba6f1",
-		"src/runtime/utils/ws-symbols.js": "6df72db3",
+		"src/runtime/utils/ws-symbols.js": "3996b90a",
 		"test/subscription-accounting.test.js": "9efd11a",
 		"test/fixture/src/hooks.ws.auth-abort.js": "4a70bca",
 		"test/fixture/src/hooks.ws.attribution.js": "74990b8d",
