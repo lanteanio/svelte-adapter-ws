@@ -487,7 +487,7 @@ export function weakenStrongEtag(value) {
 }
 
 /**
- * Pick the coding a single-chunk body is sent with, or '' to send it as is:
+ * Pick the coding a body read whole is sent with, or '' to send it as is:
  * compressible types past the size floor, when the client negotiated a coding
  * and the app set none, and only when the coded body is actually smaller.
  *
