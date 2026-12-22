@@ -343,6 +343,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A read-only CRDT mount now restores the server snapshot after a rejected
   optimistic edit, including nested values and deletions. A later write
   grant cannot upload edits made while the mount was read-only.
+- Writing one map key of a shared document again and again, as dragging a card
+  does, no longer copies the document on the server from the tenth write on.
 - After a registry replacement, the old built-in registry refuses new
   counters, gauges and histograms. Read `platform.metrics` again to register
   them on the active registry. The built-in registry also reserves the
