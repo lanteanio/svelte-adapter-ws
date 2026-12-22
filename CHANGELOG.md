@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- `parse5` 8.1.1 or newer is now required
+  ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
+  Older versions throw on two low surrogates in a row, and a custom
+  waiting-room page with such text was replaced by the default page.
 - WebSocket compression keeps at most ten adapter-owned async zlib operations
   even when another `ws` client in the process chose a larger concurrency limit.
 - Publish delivery ceilings now charge the actual number of live recipients.

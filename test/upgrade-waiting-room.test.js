@@ -437,6 +437,27 @@ describe('upgrade waiting room on createTestServer', () => {
 			expect(body).not.toContain('lang="stale"');
 		});
 
+		it('serves a page that contains two low surrogates in a row', async () => {
+			const { createTestServer } = await import('../src/testing.js');
+			server = await createTestServer({
+				upgradeAdmission: {
+					maxConcurrent: 1,
+					waitingRoom: {
+						renderer: (context) => {
+							const page = renderer(context);
+							return { ...page, body: page.body.replace('Localized', 'Queue \uDC00\uDC00') };
+						}
+					}
+				}
+			});
+
+			for (let request = 0; request < 2; request++) {
+				const response = await fetch(server.url + '/__waiting-room', { headers: { 'accept-language': 'en' } });
+				expect(response.status).toBe(200);
+				expect(await response.text()).toContain('Queue \uFFFD\uFFFD en');
+			}
+		});
+
 		it('does not render localized HTML for a real WebSocket handshake', async () => {
 			const { createTestServer } = await import('../src/testing.js');
 			const held = makeHeldGate();
