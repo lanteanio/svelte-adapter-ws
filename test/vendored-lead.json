@@ -257,7 +257,7 @@
 		"src/plugins/_shared/error-brand.js": "e4ff8c50",
 		"src/plugins/cursor/render/index.js": "7d77f790",
 		"src/plugins/groups/server.js": "846cdab3",
-		"src/plugins/ratelimit/server.js": "2591aedd",
+		"src/plugins/ratelimit/server.js": "06efe866",
 		"src/plugins/ratelimit/server.d.ts": "2591aedd",
 		"test/ratelimit.test.js": "2591aedd",
 		"src/plugins/replay/server.js": "dc92c2d4",
@@ -662,7 +662,8 @@
 		"test/proxies/visitor.js": "f00d4ea6",
 		"test/e2e/build-fixture.js": "462deb8c",
 		"test/fixture/src/routes/upload-digest/+server.js": "184f2efc",
-		"docs/proxies.md": "7d38563b"
+		"docs/proxies.md": "7d38563b",
+		"test/ratelimit-sweep-cooldown.test.js": "06efe866"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -1349,6 +1350,17 @@
 					2384,
 					1884,
 					2481
+				]
+			]
+		},
+		"test/runtime-plugin-hardening.test.js": {
+			"rev": "06efe866",
+			"ranges": [
+				[
+					96,
+					121,
+					96,
+					131
 				]
 			]
 		}

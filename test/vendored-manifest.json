@@ -5079,6 +5079,9 @@
 		"file": "test/ratelimit.test.js"
 	},
 	{
+		"file": "test/ratelimit-sweep-cooldown.test.js"
+	},
+	{
 		"file": "test/readiness.test.js",
 		"adaptations": [
 			{

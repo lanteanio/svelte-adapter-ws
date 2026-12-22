@@ -619,6 +619,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ratelimit.ban()` on a key the limiter has not seen, or has forgotten, no
   longer blocks it beyond the ban until a full `interval` has passed. A window
   that is still running keeps its points and refill time.
+- The rate limiter's expired-bucket sweep cooldown now runs on the monotonic
+  clock, so backward wall-clock steps do not reset the cooldown or trigger a
+  full-map sweep on every `consume()`.
 - A page with a cursor canvas can enter the back/forward cache. On
   `pagehide` the cursor worker closes its socket with code 1000 and keeps
   its canvas; after `pageshow` it reconnects once the main connection is
