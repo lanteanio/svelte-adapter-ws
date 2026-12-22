@@ -402,8 +402,8 @@
 		"test/cursor-presence-tap-wire.test.js": "70636d5d",
 		"test/snapshot-rate-limit.test.js": "d8365630",
 		"test/request-topic.test.js": "575d6ed686c2",
-		"src/runtime/handler/ssr-dedup.js": "1ca08fd4",
-		"test/ssr-dedup-bufferable.test.js": "74990b8d",
+		"src/runtime/handler/ssr-dedup.js": "850fa13d",
+		"test/ssr-dedup-bufferable.test.js": "e1cbc6a5",
 		"src/upgrade-response.js": "69864a53e891",
 		"test/fixture/src/hooks.ws.crlf.js": "00321c65",
 		"src/build-config.js": "48f74cf782cb",
@@ -668,7 +668,9 @@
 		"docs/proxies.md": "7d38563b",
 		"test/ratelimit-sweep-cooldown.test.js": "06efe866",
 		"test/crdt-replica-complexity.test.js": "3e3a5c80",
-		"test/crdt-replica-security.test.js": "dbe47e90"
+		"test/crdt-replica-security.test.js": "dbe47e90",
+		"test/ssr-sharing-real.test.js": "e1cbc6a5",
+		"test/fixture/src/routes/ssr-share/+server.js": "e1cbc6a5"
 	},
 	"fileSections": {
 		"src/vite.js": {

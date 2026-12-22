@@ -345,6 +345,33 @@ When [proxying a decoded fetch response](proxy-responses.md), drop stale
 `Content-Length` and `Content-Encoding` headers. A length mismatch closes
 the connection and reports [`ADAPTER-ERR-SSR-LENGTH`](errors.md#adapter-err-ssr-length).
 
+### Sharing one render
+
+Concurrent `GET` requests without credentials for the same page can share
+one render if the response declares itself public. A response is public when
+`Cache-Control` includes `public` or a positive `s-maxage` without `private`,
+`no-store` or `no-cache`. Without an explicit caching policy each request
+renders for itself, because even a request without cookies may depend on
+credentials, client address or server state.
+
+Every `s-maxage` must be a positive whole number, unquoted and with no
+whitespace around `=`. One that is zero, missing, quoted or otherwise invalid
+prevents sharing, even alongside `public` or a valid `s-maxage` in the same or
+another `Cache-Control` header. A quoting mistake anywhere in the header
+prevents it as well.
+
+For a page that is identical for all visitors, call
+`setHeaders({ 'cache-control': 'public, max-age=0' })` in its `load`.
+Concurrent requests can then share the render, while browsers and CDNs must
+revalidate before reuse. Set `s-maxage=0` to turn off both reuse in shared
+caches and render sharing.
+
+Builds made with `0.0.2-next.0` or earlier ignore the value and share a
+response with `s-maxage=0`. To tell the two apart, import
+`handler/ssr-dedup.js` from the build: current builds export
+`SSR_SHARING_CONTRACT` (`{ version: 2, sMaxAgeZeroDeclines: true }`), older
+ones do not.
+
 ## Admin route
 
 When your WebSocket handler exports an `admin(request)` function -

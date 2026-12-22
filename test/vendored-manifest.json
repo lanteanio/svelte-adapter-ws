@@ -8088,5 +8088,33 @@
 				"ours": "\tit('refuses one also when its dependency comes later in the same frame', async () => {\n\t\t// A:1-2 overlaps the integrated A:1 and names B:0, sent after it, as origin.\n\t\tconst A = 12; const B = 11;\n\t\tconst frames = [\n\t\t\tanyFrame([[A, 0, [{ any: [1, 2] }]]]),\n\t\t\tanyFrame([[A, 1, [{ any: [2, 3], o: [B, 0] }]], [B, 0, [{ any: [9], o: [A, 0] }]]]),\n\t\t\t// Without the clock the document holds already.\n\t\t\tanyFrame([[B, 0, [{ any: [9], o: [A, 0] }]], [A, 2, [{ any: [3], o: [A, 1] }]]])\n\t\t];\n\t\texpect(await verifyEquivalenceSequence(frames.map(toHex))).toEqual(['applied', 'MALFORMED_UPDATE', 'applied']);\n\t});\n});\n"
 			}
 		]
+	},
+	{
+		"file": "test/ssr-sharing-real.test.js",
+		"adaptations": [
+			{
+				"lead": "import { execFile } from 'node:child_process';\nimport { request } from 'node:http';\nimport { fileURLToPath } from 'node:url';\nimport { promisify } from 'node:util';\n",
+				"ours": "import { request } from 'node:http';\n"
+			},
+			{
+				"lead": "\tit('retains one complete buffer across 65 blocked identity writers until they drain', async () => {\n\t\tconst fixture = fileURLToPath(new URL('../bench/ssr-waiter-memory.mjs', import.meta.url));\n\t\tconst { stdout } = await promisify(execFile)(process.execPath, ['--expose-gc', fixture], { timeout: 30000 });\n\t\tconst sample = JSON.parse(stdout.split('\\n').find(line => line.startsWith('{\"waiters\":')));\n\t\texpect(sample).toMatchObject({ waiters: 64, pending: 65, unique: 1, verified: 64, bytes: 524288 });\n\t\t// Allow runner and GC variation, while keeping the bound independent\n\t\t// of a 512 KiB allocation for every blocked waiter.\n\t\texpect(sample.arrayBufferDelta).toBeLessThan(4 * sample.bytes);\n\t}, 35000);\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\tconst parkedPool = runtimeState.statePool.length;\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\texpect(runtimeState.statePool.length).toBe(parkedPool + waiterCount);\n\t\texpect(runtimeState.statePool.every((s) => s.body === null && s.signal === null && s.cancelResponse === null)).toBe(true);\n",
+				"ours": ""
+			},
+			{
+				"lead": "get('/body-chunks?shape=pieces', ",
+				"ours": "get('/body-chunks?shape=ready&count=4&size=1024', "
+			}
+		]
+	},
+	{
+		"file": "test/fixture/src/routes/ssr-share/+server.js"
 	}
 ]

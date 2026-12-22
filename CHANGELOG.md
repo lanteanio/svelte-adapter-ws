@@ -83,6 +83,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `UPDATE_TOO_COMPLEX`. See [CRDT byte budgets](docs/plugins.md#crdt-byte-budgets).
 - Certain small crafted CRDT updates could keep a worker busy for seconds or
   use up its memory. The authority now handles them in milliseconds.
+- SSR no longer hands one visitor's render to another when the response sets
+  `s-maxage=0`. [Render sharing](docs/configuration.md#sharing-one-render)
+  requires a positive unquoted whole number in every `s-maxage` and treats a
+  zero, missing, quoted or invalid value as private, even next to `public`.
+  Builds export `SSR_SHARING_CONTRACT` from `handler/ssr-dedup.js`.
 
 ### Added
 

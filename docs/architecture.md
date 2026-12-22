@@ -103,8 +103,9 @@ it: a request target is ASCII (RFC 9112 3.2) and no `node:http` option,
 the insecure parser included, admits one, where the native tier hands the
 decoded characters to the lookup. The first anonymous SSR GETs render
 independently. Concurrent requests can share a render only if the server
-sent a public response for the same URL and Accept header in the preceding
-30 seconds. The new response must also be public and fit the sharing cap.
+sent a [public response](configuration.md#sharing-one-render) for the same
+URL and Accept header in the preceding 30 seconds. The new response must
+also be public and fit the sharing cap.
 SSR compresses eligible bodies read whole from 1 KiB to 1 MiB, weakens strong
 ETags on the coded representation, and skips credentialed responses by default
 for BREACH protection. It applies a
