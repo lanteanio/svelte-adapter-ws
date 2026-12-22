@@ -5648,6 +5648,9 @@
 		"file": "test/throttle-timer-survival.test.js"
 	},
 	{
+		"file": "test/timing-wheel.test.js"
+	},
+	{
 		"file": "test/throttle.test.js"
 	},
 	{

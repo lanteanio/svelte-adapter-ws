@@ -488,6 +488,7 @@
 		"test/revocation-reason.test.js": "7ceb53c7",
 		"test/connection.test.js": "7ceb53c7",
 		"src/runtime/utils/timing-wheel.js": "c932568e",
+		"test/timing-wheel.test.js": "e20d7631",
 		"src/runtime/utils/close-frame.js": "c932568e",
 		"test/game-event-name-real.test.js": "c1b49347",
 		"test/fixture/src/lib/server/game-serialization-check.js": "7ceb53c7",
