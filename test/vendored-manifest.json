@@ -751,6 +751,14 @@
 			{
 				"lead": "\tif (buf) {\n\t\tif (buf.writer) {\n\t\t\treleaseScratchWriter(buf.writer);\n\t\t\tbuf.writer = null;\n\t\t}\n",
 				"ours": "\tif (buf) {\n"
+			},
+			{
+				"lead": "\t\tthis.lastT = -1;\n\t\t// Decode-side twin of ACK delta state.\n",
+				"ours": "\t\tthis.lastT = -1;\n\t\t// Groups left for the general decoder, and how many follow a next miss.\n\t\tthis.generalLeft = 0;\n\t\tthis.generalWait = 0;\n\t\t// Decode-side twin of ACK delta state.\n"
+			},
+			{
+				"lead": "\t\t\t\tconst start = r.pos;\n\t\t\t\tconst known = readKnownBatch(r, dict, count);\n\t\t\t\tif (known === null) return null;\n\t\t\t\tif (known !== undefined) {\n\t\t\t\t\tdict.lastT = t;\n\t\t\t\t\treturn { event: 'update-batch', data: { updates: known }, t };\n\t\t\t\t}\n\t\t\t\t// A general frame may follow already parsed literal values.\n\t\t\t\tr.pos = start;\n\t\t\t\tr.valueNodes = 0;\n",
+				"ours": "\t\t\t\tif (dict.generalLeft > 0) dict.generalLeft--;\n\t\t\t\telse {\n\t\t\t\t\tconst start = r.pos;\n\t\t\t\t\tconst known = readKnownBatch(r, dict, count);\n\t\t\t\t\tif (known === null) return null;\n\t\t\t\t\tif (known !== undefined) {\n\t\t\t\t\t\tdict.generalWait = 0;\n\t\t\t\t\t\tdict.lastT = t;\n\t\t\t\t\t\treturn { event: 'update-batch', data: { updates: known }, t };\n\t\t\t\t\t}\n\t\t\t\t\t// A general frame may follow already parsed literal values.\n\t\t\t\t\tr.pos = start;\n\t\t\t\t\tr.valueNodes = 0;\n\t\t\t\t\t// This group is read twice. When that happens again and again,\n\t\t\t\t\t// send the next 1, 3, 7 and at most 15 groups there directly.\n\t\t\t\t\tdict.generalLeft = dict.generalWait;\n\t\t\t\t\tdict.generalWait = Math.min(dict.generalWait * 2 + 1, 15);\n\t\t\t\t}\n"
 			}
 		]
 	},

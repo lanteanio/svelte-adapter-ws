@@ -838,6 +838,9 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 		super(cap);
 		this.schemaVersion = SMOOTH_SCHEMA_VERSION;
 		this.lastT = -1;
+		// Groups left for the general decoder, and how many follow a next miss.
+		this.generalLeft = 0;
+		this.generalWait = 0;
 		// Decode-side twin of ACK delta state.
 		this.lastAckId = -1;
 		/** @type {number | null} */
@@ -2289,16 +2292,24 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 				const t = readDeltaStamp(r, dict.lastT);
 				const count = r.varint();
 				if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX || count * 2 > r.remaining) return null;
-				const start = r.pos;
-				const known = readKnownBatch(r, dict, count);
-				if (known === null) return null;
-				if (known !== undefined) {
-					dict.lastT = t;
-					return { event: 'update-batch', data: { updates: known }, t };
+				if (dict.generalLeft > 0) dict.generalLeft--;
+				else {
+					const start = r.pos;
+					const known = readKnownBatch(r, dict, count);
+					if (known === null) return null;
+					if (known !== undefined) {
+						dict.generalWait = 0;
+						dict.lastT = t;
+						return { event: 'update-batch', data: { updates: known }, t };
+					}
+					// A general frame may follow already parsed literal values.
+					r.pos = start;
+					r.valueNodes = 0;
+					// This group is read twice. When that happens again and again,
+					// send the next 1, 3, 7 and at most 15 groups there directly.
+					dict.generalLeft = dict.generalWait;
+					dict.generalWait = Math.min(dict.generalWait * 2 + 1, 15);
 				}
-				// A general frame may follow already parsed literal values.
-				r.pos = start;
-				r.valueNodes = 0;
 				let staged;
 				const remove = key => clearKeyState(staged ??= stageDict(dict), key);
 				const stagedKeys = createStagedKeys(remove);
