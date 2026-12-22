@@ -289,6 +289,9 @@ with `String.prototype.trim()`: on its HTTP routes a name padded with U+00A0 is
 trimmed. To apply the strict trimming there too, override `cookie` to `^0.7.2`
 in your app's `package.json` or upgrade to SvelteKit 3.
 
+Do not store a `Partitioned` and an unpartitioned cookie under the same name.
+The browser sends both, and their order decides which one is read.
+
 SvelteKit 3 routes using `cookie` 2.x preserve surrounding double quotes in a
 cookie value. The WebSocket hooks remove those quotes.
 
