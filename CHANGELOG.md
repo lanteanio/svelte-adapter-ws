@@ -337,7 +337,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A standalone server can load its own `ws` and `parse5` dependencies when a
   parent directory contains svelte-adapter-ws 0.0.1.
 - Startup errors for an incomplete TLS pair or a missing same-origin host pin now include a stable error identifier and use the configured environment prefix.
-
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the
   failed request releases its timer without disturbing another request.
