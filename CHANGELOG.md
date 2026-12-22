@@ -190,6 +190,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The CRDT update scanner avoids decoding root names twice for duplicate
   inserts without a delete set. Updates with new edits or deletions still
   check every root.
+- The CRDT authority reads an update that only deletes directly instead of
+  decoding it through Yjs first, as long as no edits wait for a predecessor.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files
   over 4 MiB and overflow assets stream from the indexed build directory.
 - SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB

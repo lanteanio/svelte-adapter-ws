@@ -280,7 +280,7 @@
 		"test/cursor-viewport-client.test.js": "e9ab518b",
 		"test/cursor-viewport-real.test.js": "bcc16be0c861",
 		"test/cursor-worker.test.js": "13101003",
-		"src/plugins/crdt/replica.js": "ea85252a",
+		"src/plugins/crdt/replica.js": "d8365630",
 		"src/plugins/crdt/replica.d.ts": "40207d96",
 		"test/crdt-replica.test.js": "ead3b9d0",
 		"test/crdt-replica-pending-fuzz.test.js": "e9ab518b",
@@ -667,8 +667,8 @@
 		"test/fixture/src/routes/upload-digest/+server.js": "184f2efc",
 		"docs/proxies.md": "7d38563b",
 		"test/ratelimit-sweep-cooldown.test.js": "06efe866",
-		"test/crdt-replica-complexity.test.js": "ea85252a",
-		"test/crdt-replica-security.test.js": "a69819a5"
+		"test/crdt-replica-complexity.test.js": "d8365630",
+		"test/crdt-replica-security.test.js": "4059a6d3"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -1295,26 +1295,26 @@
 					1264
 				],
 				[
-					1565,
-					1571,
+					1690,
+					1696,
 					1434,
 					1436
 				],
 				[
-					1577,
-					1579,
+					1702,
+					1704,
 					1439,
 					1440
 				],
 				[
-					3161,
-					3162,
+					3234,
+					3235,
 					2976,
 					2977
 				],
 				[
-					3523,
-					3524,
+					3596,
+					3597,
 					3332,
 					3333
 				]
@@ -1385,6 +1385,23 @@
 					2384,
 					1884,
 					2481
+				]
+			]
+		},
+		"test/crdt-replica-security.test.js": {
+			"rev": "a69819a5",
+			"ranges": [
+				[
+					795,
+					803,
+					5,
+					6
+				],
+				[
+					836,
+					1015,
+					5,
+					6
 				]
 			]
 		}

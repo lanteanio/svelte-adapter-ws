@@ -300,6 +300,10 @@
 				"ours": "\t\t\t\t\tif (countSlot) {\n\t\t\t\t\t\tlet slotKey;"
 			},
 			{
+				"lead": "\t\t\t\t\t\t// Yjs waits on the dependency even for a struct that overlaps\n\t\t\t\t\t\t// clocks it already holds. Found later in this frame, both\n\t\t\t\t\t\t// integrate it alike; parked, the struct is refused below,\n\t\t\t\t\t\t// because mergeUpdates drops its covered prefix and diff()\n\t\t\t\t\t\t// would no longer match incremental subscribers.\n\t\t\t\t\t\tstack.push(stackHead);\n",
+				"ours": "\t\t\t\t\t\t// An already-covered or partially-overlapping struct cannot\n\t\t\t\t\t\t// legitimately wait on an unapplied dependency: Yjs parks it on\n\t\t\t\t\t\t// incremental subscribers while mergeUpdates drops the covered\n\t\t\t\t\t\t// prefix and integrates any tail or interacts differently with\n\t\t\t\t\t\t// subsequent deletes, diverging from diff().\n\t\t\t\t\t\tif (offset > 0) return { ok: false, restByClient };\n\t\t\t\t\t\tstack.push(stackHead);\n"
+			},
+			{
 				"lead": " * One admission's budget for walks along integrated lists: the anchor-order\n * checks and the conflict windows share `limit` (the frame's conflict-step\n * budget). Anchor-order answers are kept per (from, to) pair while the\n * admission is analyzed, which never changes the document, so a run of\n * items sharing the same integrated anchors walks their span once.\n",
 				"ours": " * One admission's budget for the anchor-order walks along integrated lists.\n * A single walk takes at most `limit` steps, all of them together four times\n * that. The conflict windows are counted apart, since text typed into a long\n * span walks it for the anchors as well. Anchor-order answers are kept per\n * (from, to) pair while the admission is analyzed, which never changes the\n * document, so a run of items sharing the same integrated anchors walks\n * their span once.\n"
 			},
@@ -8073,6 +8077,12 @@
 		"file": "test/crdt-replica-complexity.test.js"
 	},
 	{
-		"file": "test/crdt-replica-security.test.js"
+		"file": "test/crdt-replica-security.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('admits one whose dependency comes later in the same frame and stays equal to diff()', async () => {\n\t\t// Yjs takes the higher client first: A:1-2 overlaps the integrated A:1\n\t\t// and names B:0, sent after it, as origin. Yjs integrates B:0, then\n\t\t// skips A:1 and appends A:2 after it, exactly as the dry run does.\n\t\tconst A = 12; const B = 11;\n\t\tconst frames = [\n\t\t\tanyFrame([[A, 0, [{ any: [1, 2] }]]]),\n\t\t\tanyFrame([[A, 1, [{ any: [2, 3], o: [B, 0] }]], [B, 0, [{ any: [9], o: [A, 0] }]]])\n\t\t];\n\t\texpect(await verifyEquivalenceSequence(frames.map(toHex))).toEqual(['applied', 'applied']);\n\t\tconst auth = createCrdtAuthority();\n\t\tawait auth.acquire('t');\n\t\ttry {\n\t\t\tfor (const f of frames) expect(auth.admitUpdate('t', f).applied).toBe(true);\n\t\t\tconst replica = new Y.Doc();\n\t\t\tY.applyUpdate(replica, auth.diff('t'));\n\t\t\texpect(replica.store.pendingStructs).toBeNull();\n\t\t\texpect(replica.getArray('arr').toJSON()).toEqual([1, 9, 2, 3]);\n\t\t\treplica.destroy();\n\t\t} finally {\n\t\t\tauth.destroy();\n\t\t}\n\t});\n});\n",
+				"ours": "\tit('refuses one also when its dependency comes later in the same frame', async () => {\n\t\t// A:1-2 overlaps the integrated A:1 and names B:0, sent after it, as origin.\n\t\tconst A = 12; const B = 11;\n\t\tconst frames = [\n\t\t\tanyFrame([[A, 0, [{ any: [1, 2] }]]]),\n\t\t\tanyFrame([[A, 1, [{ any: [2, 3], o: [B, 0] }]], [B, 0, [{ any: [9], o: [A, 0] }]]]),\n\t\t\t// Without the clock the document holds already.\n\t\t\tanyFrame([[B, 0, [{ any: [9], o: [A, 0] }]], [A, 2, [{ any: [3], o: [A, 1] }]]])\n\t\t];\n\t\texpect(await verifyEquivalenceSequence(frames.map(toHex))).toEqual(['applied', 'MALFORMED_UPDATE', 'applied']);\n\t});\n});\n"
+			}
+		]
 	}
 ]

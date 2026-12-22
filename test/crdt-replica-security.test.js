@@ -791,4 +791,75 @@ describe('CRDT authority subscriber-vs-diff equivalence', () => {
 			base.destroy();
 		}
 	});
+
+	it('drops the mark in front of bold text that another editor deleted, as every viewer does', async () => {
+		const auth = createCrdtAuthority();
+		await auth.acquire('t');
+		const editors = [1, 2].map((clientID) => Object.assign(new Y.Doc(), { clientID }));
+		const viewer = new Y.Doc();
+		const text = (doc) => doc.getMap('m').get('text');
+		editors[0].getMap('m').set('text', new Y.Text('some bold words'));
+		const start = Y.encodeStateAsUpdate(editors[0]);
+		Y.applyUpdate(editors[1], start);
+		Y.applyUpdate(viewer, auth.admitUpdate('t', start).bytes);
+		for (const editor of editors) {
+			const before = Y.encodeStateVector(editor);
+			if (editor === editors[0]) text(editor).format(5, 4, { bold: true });
+			else text(editor).delete(5, 4);
+			Y.applyUpdate(viewer, auth.admitUpdate('t', Y.encodeStateAsUpdate(editor, before)).bytes);
+		}
+		const stored = new Y.Doc();
+		Y.applyUpdate(stored, auth.diff('t'));
+		for (const doc of [viewer, stored]) expect(rawType(text(doc)).list.filter((c) => c.fmt)).toEqual([{ fmt: ['bold', null] }]);
+		for (const doc of [...editors, viewer, stored]) doc.destroy();
+		auth.destroy();
+	});
+});
+
+/**
+ * Encode client sections of ContentAny items as one Yjs v1 update. Each entry
+ * of `items` is `{ any, o?, r?, parent? }` with `o` / `r` as `[client, clock]`,
+ * `{ gc: length }` or `{ skip: length }`.
+ * @param {Array<[number, number, any[]]>} sections
+ */
+function anyFrame(sections) {
+	const e = enc.createEncoder();
+	enc.writeVarUint(e, sections.length);
+	for (const [client, clock, items] of sections) {
+		enc.writeVarUint(e, items.length);
+		enc.writeVarUint(e, client);
+		enc.writeVarUint(e, clock);
+		for (const it of items) {
+			if (it.gc || it.skip) {
+				enc.writeUint8(e, it.gc ? 0 : 10);
+				enc.writeVarUint(e, it.gc || it.skip);
+				continue;
+			}
+			enc.writeUint8(e, 8 | (it.o ? 128 : 0) | (it.r ? 64 : 0));
+			if (it.o) { enc.writeVarUint(e, it.o[0]); enc.writeVarUint(e, it.o[1]); }
+			if (it.r) { enc.writeVarUint(e, it.r[0]); enc.writeVarUint(e, it.r[1]); }
+			if (!it.o && !it.r) { enc.writeVarUint(e, 1); enc.writeVarString(e, it.parent ?? 'arr'); }
+			enc.writeVarUint(e, it.any.length);
+			for (const v of it.any) enc.writeAny(e, v);
+		}
+	}
+	enc.writeVarUint(e, 0);
+	return enc.toUint8Array(e);
+}
+
+/** @param {Uint8Array} bytes */
+const toHex = (bytes) => Buffer.from(bytes).toString('hex');
+
+describe('CRDT authority covered structs that wait on a dependency', () => {
+	it('refuses one also when its dependency comes later in the same frame', async () => {
+		// A:1-2 overlaps the integrated A:1 and names B:0, sent after it, as origin.
+		const A = 12; const B = 11;
+		const frames = [
+			anyFrame([[A, 0, [{ any: [1, 2] }]]]),
+			anyFrame([[A, 1, [{ any: [2, 3], o: [B, 0] }]], [B, 0, [{ any: [9], o: [A, 0] }]]]),
+			// Without the clock the document holds already.
+			anyFrame([[B, 0, [{ any: [9], o: [A, 0] }]], [A, 2, [{ any: [3], o: [A, 1] }]]])
+		];
+		expect(await verifyEquivalenceSequence(frames.map(toHex))).toEqual(['applied', 'MALFORMED_UPDATE', 'applied']);
+	});
 });
