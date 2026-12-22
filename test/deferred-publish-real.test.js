@@ -79,6 +79,79 @@ it.each([1, 9])('keeps sending cursor updates across a failed tick with maxMover
 	expect(attempts).toBe(1);
 });
 
+/** Every position the client received, from single and bulk frames. */
+function sentPositions(frames) {
+	return frames.flatMap(f => f.event === 'update' ? [f.data] : f.event === 'bulk' ? f.data : [])
+		.map(mover => mover.data.x).sort((x, y) => x - y);
+}
+
+// update() serializes the data once to check its size, so the hooks are added after it.
+it.each([1, 9])('delivers an update made while a tick is serialized, with maxMovers %i', async maxMovers => {
+	const { platform, peers: [a, b], frames } = await listen(['__cursor:room'], 2);
+	const cursor = createCursor({ throttle: 0, topicThrottle: 15, binary: false, maxMovers });
+	onTestFinished(() => cursor.clear());
+	for (const [ws, x] of [[a, 1], [b, 2]]) {
+		const data = { x };
+		cursor.update(ws, 'room', data, platform);
+		data.toJSON = () => {
+			delete data.toJSON;
+			cursor.update(ws, 'room', { x: x + 10 }, platform);
+			return { x };
+		};
+	}
+	await expect.poll(() => sentPositions(frames)).toEqual([1, 2, 11, 12]);
+	// With maxMovers 1 the last mover is alone in its tick.
+	const last = { x: 3 };
+	cursor.update(a, 'room', last, platform);
+	last.toJSON = () => {
+		delete last.toJSON;
+		cursor.update(a, 'room', { x: 13 }, platform);
+		return { x: 3 };
+	};
+	await expect.poll(() => sentPositions(frames)).toEqual([1, 2, 3, 11, 12, 13]);
+	expect(cursor.stats().dirtyTopicsCurrent).toBe(0);
+});
+
+it.each([1, 9])('sends a position again after its tick failed, with maxMovers %i', async maxMovers => {
+	const { platform, peers: [a, b], frames } = await listen(['__cursor:room'], 2);
+	const cursor = createCursor({ throttle: 0, topicThrottle: 15, minMove: 5, binary: false, maxMovers });
+	onTestFinished(() => cursor.clear());
+	const move = (ws, x) => {
+		const data = { x, y: 0 };
+		cursor.update(ws, 'room', data, platform);
+		return data;
+	};
+	move(a, 0);
+	move(b, 100);
+	await expect.poll(() => sentPositions(frames)).toEqual([0, 100]);
+	let failures = 0;
+	const failing = move(a, 10);
+	failing.toJSON = () => { failures++; throw new Error('not serializable'); };
+	move(b, 110);
+	await expect.poll(() => failures).toBe(1);
+	move(a, 10);
+	move(b, 110);
+	await expect.poll(() => sentPositions(frames)).toEqual([0, 10, 100, 110]);
+	expect(failures).toBe(1);
+});
+
+it('sends the place a mover stopped at after the tick that carried it failed', async () => {
+	const { platform, peers: [ws], frames } = await listen(['__cursor:room']);
+	const cursor = createCursor({ throttle: 0, topicThrottle: 15, minMove: 5, binary: false });
+	onTestFinished(() => cursor.clear());
+	cursor.update(ws, 'room', { x: 0, y: 0 }, platform);
+	await expect.poll(() => sentPositions(frames)).toEqual([0]);
+	let failures = 0;
+	const failing = { x: 10, y: 0 };
+	cursor.update(ws, 'room', failing, platform);
+	failing.toJSON = () => { failures++; throw new Error('not serializable'); };
+	// Within minMove of the queued position, so only the settle timer is left to send it.
+	cursor.update(ws, 'room', { x: 10, y: 0 }, platform);
+	expect(cursor.stats().jitterDropped).toBe(1);
+	await expect.poll(() => sentPositions(frames)).toEqual([0, 10]);
+	expect(failures).toBe(1);
+});
+
 // A separate process ensures an exception escaping a real timer fails the test.
 it.each([['trailing', 20], ['settle', 1]])('recovers after a failed cursor %s timer', (_timer, x) => {
 	const output = execFileSync(process.execPath, ['--input-type=module', '-e', `

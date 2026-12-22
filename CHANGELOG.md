@@ -313,6 +313,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now stops later recovery, subscription and acknowledgement work in production,
   `vite dev` and `createTestServer`.
 - Cursor updates continue after a scheduled move fails.
+- Cursor updates made while another cursor frame is being published are no
+  longer dropped by `topicThrottle`, and `minMove` compares with the newest
+  position that was sent, also when a send fails.
 - Throttle and debounce now report failed deferred publishes once per update
   through the operational event sink.
 - The build, Vite plugin and test server now reject idle timeouts outside

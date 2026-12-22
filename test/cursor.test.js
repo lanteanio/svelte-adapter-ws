@@ -2447,4 +2447,329 @@ describe('cursor plugin - jitter filter (minMove)', () => {
 		// ...but list() reflects the latest stored data immediately (SSR / late-joiner snapshot).
 		expect(c.list('board')[0].data).toEqual({ x: 2, y: 0 });
 	});
+
+	it.each([
+		['leading', 0, [0, 10, 0]],
+		['settled', 1, [0, 1, 10, 0]]
+	])('filters against the position a nested update sent during a %s broadcast', (_kind, outer, expected) => {
+		const c = createCursor({ throttle: 0, topicThrottle: 0, minMove: 3, binary: false });
+		const ws = mockWs({ id: 'mover' });
+		const seen = [];
+		const move = (x) => c.update(ws, 'board', { x, y: 0 }, p);
+		const p = {
+			...mockPlatform(),
+			publish(_topic, event, frame) {
+				if (event !== 'update') return;
+				seen.push(frame.data.x);
+				if (frame.data.x === outer && seen.length < 3) move(10);
+			}
+		};
+		move(0);
+		if (outer) move(outer);
+		vi.advanceTimersByTime(60);
+		move(10);
+		vi.advanceTimersByTime(60);
+		move(0);
+		vi.advanceTimersByTime(60);
+		expect(seen).toEqual(expected);
+		c.clear();
+	});
+
+	it('takes the position of a failed send back, but not one a nested update sent', () => {
+		const shared = {};
+		const c = createCursor({ throttle: 0, topicThrottle: 0, minMove: 3, binary: false, position: (data) => Object.assign(shared, data) });
+		const ws = mockWs({ id: 'mover' });
+		const seen = [];
+		const move = (x) => c.update(ws, 'board', { x, y: 0 }, p);
+		const p = {
+			...mockPlatform(),
+			publish(_topic, event, frame) {
+				if (event !== 'update') return;
+				const x = frame.data.x;
+				if (x === 20) move(10);
+				if (x === 5 || x === 20) throw new Error('publish failed');
+				seen.push(x);
+			}
+		};
+		move(0);
+		expect(() => move(5)).toThrow('publish failed');
+		move(0); // still where the last delivered frame was
+		expect(() => move(20)).toThrow('publish failed');
+		move(10); // delivered from inside the failed send
+		vi.advanceTimersByTime(40);
+		expect(seen).toEqual([0, 10]);
+		c.clear();
+	});
+
+	it.each([Infinity, 1])('sends a position again after its tick failed (maxMovers: %s)', (maxMovers) => {
+		const c = createCursor({ throttle: 0, topicThrottle: 16, minMove: 3, maxMovers, binary: false });
+		const movers = [mockWs({ id: 'a' }), mockWs({ id: 'b' })];
+		const seen = [];
+		let fail = false;
+		const p = {
+			...mockPlatform(),
+			publish(_topic, event, frame) {
+				if (fail) throw new Error('publish failed');
+				if (event === 'update') seen.push(frame.data.x);
+				if (event === 'bulk') seen.push(...frame.map((mover) => mover.data.x));
+			}
+		};
+		const move = (x) => { movers.forEach((ws, i) => c.update(ws, 'board', { x: x + i, y: 0 }, p)); vi.advanceTimersByTime(40); };
+		move(0);
+		fail = true;
+		move(50);
+		fail = false;
+		seen.length = 0;
+		move(50);
+		expect(seen.sort()).toEqual([50, 51]);
+		c.clear();
+	});
+
+	it('keeps an update made while a tick publishes, on one timer', () => {
+		const c = createCursor({ throttle: 0, topicThrottle: 16, binary: false });
+		const ws = mockWs({ id: 'mover' });
+		const other = mockWs({ id: 'other' });
+		const seen = [];
+		const p = {
+			...mockPlatform(),
+			publish(topic, event, frame) {
+				if (event !== 'update') return;
+				seen.push(topic.slice('__cursor:'.length) + frame.data.x);
+				if (frame.data.x === 0) c.update(ws, 'board', { x: 10, y: 0 }, p);
+			}
+		};
+		c.update(other, 'later', { x: 1, y: 0 }, p);
+		vi.advanceTimersByTime(40);
+		const idle = vi.getTimerCount();
+		c.update(ws, 'board', { x: 0, y: 0 }, p);
+		c.update(other, 'later', { x: 2, y: 0 }, p);
+		vi.advanceTimersByTime(0);
+		expect(seen).toEqual(['later1', 'board0', 'later2']);
+		expect(vi.getTimerCount()).toBe(idle + 1);
+		vi.advanceTimersByTime(16);
+		expect(seen).toEqual(['later1', 'board0', 'later2', 'board10']);
+		expect(vi.getTimerCount()).toBe(idle);
+		c.clear();
+	});
+
+	it.each([false, true])('leaves no timer behind when a publish clears the tracker (then updates: %s)', (updates) => {
+		const c = createCursor({ throttle: 0, topicThrottle: 16, maxMovers: 1, binary: false });
+		const ws = mockWs({ id: 'a' });
+		let cleared = false;
+		const p = {
+			...mockPlatform(),
+			publish(_topic, event) {
+				if (event !== 'update' || cleared) return;
+				cleared = true;
+				c.clear();
+				if (updates) c.update(ws, 'board', { x: 5, y: 0 }, p);
+			}
+		};
+		c.update(ws, 'board', { x: 0, y: 0 }, p);
+		c.update(mockWs({ id: 'b' }), 'board', { x: 10, y: 0 }, p);
+		vi.advanceTimersByTime(0);
+		expect(cleared).toBe(true);
+		expect(vi.getTimerCount()).toBe(updates ? 1 : 0);
+		c.clear();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+});
+
+describe('cursor roster renewal slicing', () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('spreads large room counts across bounded ticks within ROSTER_INTERVAL without dropping or starving any room', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const c = createCursor({ throttle: 0, topicThrottle: 0, binary: false });
+		const roomCount = 1000;
+		const renewedPerTick = [];
+		let tickRenewed = new Set();
+		const p = {
+			send() {},
+			publish(topic, event) {
+				if (event === 'roster') tickRenewed.add(topic);
+			}
+		};
+		for (let i = 0; i < roomCount; i++) {
+			c.update(mockWs({ id: 'u-' + i }), 'room:' + i, { x: i, y: 0 }, p);
+		}
+
+		// Trigger initial renewal at ROSTER_INTERVAL (30,000 ms), then step tick-by-tick across one full sweep.
+		const seen = new Set();
+		let sweepStart = null;
+		for (let step = 0; step < 50 && seen.size < roomCount; step++) {
+			tickRenewed = new Set();
+			vi.advanceTimersToNextTimer();
+			if (sweepStart === null) sweepStart = Date.now();
+			renewedPerTick.push(tickRenewed.size);
+			for (const topic of tickRenewed) seen.add(topic);
+		}
+		const sweepEnd = Date.now();
+
+		expect(sweepStart).toBe(30_000);
+		expect(sweepEnd - sweepStart).toBeLessThanOrEqual(30_000);
+		expect(renewedPerTick.length).toBeGreaterThan(1);
+		expect(Math.max(...renewedPerTick)).toBeLessThanOrEqual(256);
+		expect(seen.size).toBe(roomCount);
+
+		// A second full sweep starts 30,000 ms after the first and completes within ROSTER_INTERVAL.
+		const secondSweep = new Set();
+		let secondStart = null;
+		for (let step = 0; step < 50 && secondSweep.size < roomCount; step++) {
+			tickRenewed = new Set();
+			vi.advanceTimersToNextTimer();
+			if (secondStart === null) secondStart = Date.now();
+			for (const topic of tickRenewed) secondSweep.add(topic);
+		}
+		expect(secondStart).toBe(sweepStart + 30_000);
+		expect(Date.now() - secondStart).toBeLessThanOrEqual(30_000);
+		expect(secondSweep.size).toBe(roomCount);
+		c.clear();
+	});
+
+	it('paces dense room frames, skips a member that leaves between frames, and keeps the next renewal due', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const c = createCursor({
+			throttle: 0, topicThrottle: 0, binary: false,
+			select: ({ id }) => ({ id })
+		});
+		const confirmations = [];
+		const p = {
+			send() {},
+			publish(topic, event, users) {
+				if (event === 'roster') confirmations.push({ topic, time: Date.now(), users: users.map(({ user }) => user.id) });
+			}
+		};
+		const members = Array.from({ length: 130 }, (_, id) => mockWs({ id: String(id) }));
+		for (const ws of members) c.update(ws, 'dense', { x: 1, y: 2 }, p);
+		c.update(mockWs({ id: 'small' }), 'small', { x: 1, y: 2 }, p);
+
+		vi.advanceTimersByTime(30_000);
+		expect(confirmations.map(({ time, users }) => [time, users.length])).toEqual([[30_000, 64]]);
+		c.remove(members[64], p);
+		vi.advanceTimersByTime(30);
+		expect(confirmations.map(({ topic, time, users }) => [topic, time, users.length])).toEqual([
+			['__cursor:dense', 30_000, 64],
+			['__cursor:dense', 30_010, 64],
+			['__cursor:dense', 30_020, 1],
+			['__cursor:small', 30_030, 1]
+		]);
+		const expected = members.map((_, id) => String(id)).filter((id) => id !== '64');
+		expect(confirmations.slice(0, 3).flatMap(({ users }) => users)).toEqual(expected);
+
+		confirmations.length = 0;
+		vi.advanceTimersByTime(30_000);
+		expect(confirmations[0].time).toBe(60_000);
+		expect(confirmations.slice(0, 3).flatMap(({ users }) => users)).toEqual(expected);
+		c.clear();
+		vi.advanceTimersByTime(90_000);
+		expect(confirmations).toHaveLength(4);
+	});
+
+	it('renews remaining rooms 30 s after the first slice when shrinking past the slice threshold mid-sweep', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const c = createCursor({ throttle: 0, topicThrottle: 0, binary: false });
+		let tickRenewed = new Set();
+		const p = {
+			send() {},
+			publish(topic, event) {
+				if (event === 'roster') tickRenewed.add(topic);
+			}
+		};
+		const sockets = [];
+		for (let i = 0; i < 600; i++) {
+			const ws = mockWs({ id: 'm-' + i });
+			sockets.push(ws);
+			c.update(ws, 'mid:' + i, { x: 1, y: 2 }, p);
+		}
+
+		// The first slice at t = 30,000 renews mid:0..255; slice delay for 3 slices is 10,000 ms.
+		tickRenewed = new Set();
+		vi.advanceTimersToNextTimer();
+		expect(Date.now()).toBe(30_000);
+		expect(tickRenewed.size).toBe(256);
+
+		// Shrink room count to 256 (at or below the slice threshold) mid-sweep.
+		for (let i = 256; i < 600; i++) c.remove(sockets[i], p);
+
+		// Remaining two slices at t = 40,000 and t = 50,000 skip the deleted rooms.
+		tickRenewed = new Set();
+		vi.advanceTimersToNextTimer();
+		expect(Date.now()).toBe(40_000);
+		expect(tickRenewed.size).toBe(0);
+
+		tickRenewed = new Set();
+		vi.advanceTimersToNextTimer();
+		expect(Date.now()).toBe(50_000);
+		expect(tickRenewed.size).toBe(0);
+
+		// Next renewal must run at t = 60,000 (30 s after the first slice), not t = 80,000.
+		tickRenewed = new Set();
+		vi.advanceTimersToNextTimer();
+		expect(Date.now()).toBe(60_000);
+		expect(tickRenewed.size).toBe(256);
+
+		c.clear();
+		tickRenewed = new Set();
+		vi.advanceTimersByTime(60_000);
+		expect(tickRenewed.size).toBe(0);
+	});
+
+	it('handles re-entrant clear() synchronously from platform.publish during a sliced renewal', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const c = createCursor({ throttle: 0, topicThrottle: 0, binary: false });
+		let rosterCalls = 0;
+		const p = {
+			send() {},
+			publish(_topic, event) {
+				if (event === 'roster') {
+					rosterCalls++;
+					if (rosterCalls === 5) c.clear();
+				}
+			}
+		};
+		for (let i = 0; i < 600; i++) {
+			c.update(mockWs({ id: 'rc-' + i }), 'clear-room:' + i, { x: 1, y: 2 }, p);
+		}
+
+		expect(() => vi.advanceTimersToNextTimer()).not.toThrow();
+		expect(rosterCalls).toBe(5);
+		vi.advanceTimersByTime(60_000);
+		expect(rosterCalls).toBe(5);
+	});
+
+	it('handles synchronous removal of the last room from platform.publish during a sliced renewal', () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(0);
+		const c = createCursor({ throttle: 0, topicThrottle: 0, binary: false });
+		const sockets = [];
+		let rosterCalls = 0;
+		const p = {
+			send() {},
+			publish(_topic, event) {
+				if (event === 'roster') {
+					rosterCalls++;
+					if (rosterCalls === 1) {
+						for (const ws of sockets) c.remove(ws, p);
+					}
+				}
+			}
+		};
+		for (let i = 0; i < 600; i++) {
+			const ws = mockWs({ id: 'rr-' + i });
+			sockets.push(ws);
+			c.update(ws, 'rem-room:' + i, { x: 1, y: 2 }, p);
+		}
+
+		expect(() => vi.advanceTimersToNextTimer()).not.toThrow();
+		expect(rosterCalls).toBe(1);
+		vi.advanceTimersByTime(60_000);
+		expect(rosterCalls).toBe(1);
+	});
 });

@@ -201,6 +201,8 @@ window keeps its points and refill time, and any other key starts a fresh one.
 
 Cursor updates are best effort. If a scheduled update fails, the tracker
 drops that frame and keeps processing newer positions for the same cursor.
+A dropped frame does not count for `minMove`, so the same position can go out
+again.
 
 `move(topic, { x, y })` uses compact binary ingress when the server accepts
 a `cursor.move:1` binding for the topic. A move with two finite own enumerable
