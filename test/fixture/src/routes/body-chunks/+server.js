@@ -12,6 +12,7 @@ export async function GET({ url }) {
 	if (shape === 'ready') {
 		// `count` chunks of `size` bytes, each there when it is read; then the
 		// end, a refused value (`end=bad`) or nothing more (`end=open`).
+		// `length` declares the body's size.
 		const count = Number(url.searchParams.get('count'));
 		const size = Number(url.searchParams.get('size'));
 		let sent = 0;
@@ -22,7 +23,10 @@ export async function GET({ url }) {
 				else if (url.searchParams.get('end') !== 'open') controller.close();
 			},
 			cancel() { cancelled++; }
-		}), { headers: { 'content-type': url.searchParams.get('type') ?? 'text/plain' } });
+		}), { headers: {
+			'content-type': url.searchParams.get('type') ?? 'text/plain',
+			...(url.searchParams.has('length') ? { 'content-length': url.searchParams.get('length') } : {})
+		} });
 	}
 	if (shape === 'large') {
 		finished = false;

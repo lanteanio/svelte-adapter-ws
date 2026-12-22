@@ -107,7 +107,7 @@ function read(url, options = {}, onFirst) {
 		req.destroy();
 		await expect.poll(async () => JSON.parse(await stats()).cancelled).toBe(before + 1);
 	});
-	it('lets go of the prefix of an open stream once it is written', async () => {
+	it.each([['chunked', ''], ['declared', '&length=1048576']])('lets go of the prefix of an open %s stream once it is written', async (_, length) => {
 		setFlagsFromString('--expose-gc');
 		const gc = runInNewContext('gc');
 		const held = async () => {
@@ -122,7 +122,7 @@ function read(url, options = {}, onFirst) {
 			for (let i = 0; i < 20; i++) {
 				await new Promise((resolve, reject) => {
 					let got = 0;
-					const req = request(server.httpUrl + '/body-chunks?shape=ready&count=16&size=65000&end=open', { method: 'POST' }, res => {
+					const req = request(server.httpUrl + '/body-chunks?shape=ready&count=16&size=65000&end=open' + length, { method: 'POST' }, res => {
 						res.on('data', chunk => { if ((got += chunk.length) === size) resolve(undefined); });
 						res.on('error', () => {});
 					});

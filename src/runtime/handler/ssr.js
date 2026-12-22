@@ -577,14 +577,14 @@ async function writeDeclaredBody(res, response, state, reader, declared, firstBy
 	writeHeaders(res, response, state, declared);
 	try {
 		let bytes = firstBytes;
+		firstBytes = null;
 		for (;;) {
 			if (state.aborted) return;
 			const before = observed;
 			observed += bytes.byteLength;
 			const room = Math.max(0, declared - 1 - before);
-			const prefix = bytes.byteLength <= room ? bytes : bytes.subarray(0, room);
-			if (prefix.byteLength) {
-				const accepted = res.write(prefix);
+			if (room > 0 && bytes.byteLength) {
+				const accepted = res.write(bytes.byteLength <= room ? bytes : bytes.subarray(0, room));
 				wrotePrefix = true;
 				releaseTurnIfFull(res);
 				if (!accepted && !(await waitForDrain(res))) {
@@ -603,6 +603,8 @@ async function writeDeclaredBody(res, response, state, reader, declared, firstBy
 				return;
 			}
 			if (bytes.byteLength && observed === declared) tail = bytes[bytes.byteLength - 1];
+			// The next read can take hours, do not keep what is already written.
+			bytes = null;
 			const next = second ? (second.pending ? await second.pending : second) : await reader.read();
 			second = null;
 			if (state.aborted) return;
@@ -762,7 +764,9 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		}
 		if (state.aborted) return;
 		if (declared !== null && (!second.done || firstBytes.byteLength !== declared)) {
-			await writeDeclaredBody(res, response, state, reader, declared, firstBytes, second);
+			const written = writeDeclaredBody(res, response, state, reader, declared, firstBytes, second);
+			firstBytes = null;
+			await written;
 			return;
 		}
 		const secondBytes = second.done || second.pending ? null : responseChunkBytes(second.value);
