@@ -3,8 +3,8 @@ import { expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { createCrdtAuthority } from '../src/plugins/crdt/replica.js';
 
-// Reading a root or a text payload takes a view of the input. A byte-for-byte
-// cache hit returns before that scan. Keep both the scanner and Yjs live.
+// Reading a root or a text payload outside ASCII takes a view of the input. A
+// byte-for-byte cache hit returns before that scan. Keep both the scanner and Yjs live.
 class Update extends Uint8Array {
 	reads = 0;
 	subarray(...range) {
@@ -119,7 +119,7 @@ it('reuses parked edits without losing them when their predecessors arrive', asy
 		text.insert(0, 'gap');
 		const first = Y.encodeStateAsUpdate(doc);
 		const vector = Y.encodeStateVector(doc);
-		text.insert(3, 'x'.repeat(400));
+		text.insert(3, '\u00e9' + 'x'.repeat(400));
 		const parked = Y.encodeStateAsUpdate(doc, vector);
 		doc.destroy();
 		return { first, parked, id };
@@ -133,7 +133,7 @@ it('reuses parked edits without losing them when their predecessors arrive', asy
 		for (const { parked } of edits) expect(scanned(authority, 'doc', parked)).toBe(false);
 		for (const { first } of edits) expect(authority.admitUpdate('doc', first).applied).toBe(true);
 		Y.applyUpdate(replica, authority.diff('doc'));
-		for (const { id } of edits) expect(replica.getText('t' + id).toString()).toBe('gap' + 'x'.repeat(400));
+		for (const { id } of edits) expect(replica.getText('t' + id).toString()).toBe('gap\u00e9' + 'x'.repeat(400));
 	} finally {
 		authority.destroy();
 		replica.destroy();

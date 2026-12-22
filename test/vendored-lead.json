@@ -280,7 +280,7 @@
 		"test/cursor-viewport-client.test.js": "e9ab518b",
 		"test/cursor-viewport-real.test.js": "bcc16be0c861",
 		"test/cursor-worker.test.js": "13101003",
-		"src/plugins/crdt/replica.js": "d8365630",
+		"src/plugins/crdt/replica.js": "f1e787c9",
 		"src/plugins/crdt/replica.d.ts": "40207d96",
 		"test/crdt-replica.test.js": "ead3b9d0",
 		"test/crdt-replica-pending-fuzz.test.js": "e9ab518b",
@@ -667,7 +667,7 @@
 		"test/fixture/src/routes/upload-digest/+server.js": "184f2efc",
 		"docs/proxies.md": "7d38563b",
 		"test/ratelimit-sweep-cooldown.test.js": "06efe866",
-		"test/crdt-replica-complexity.test.js": "d8365630",
+		"test/crdt-replica-complexity.test.js": "f1e787c9",
 		"test/crdt-replica-security.test.js": "4059a6d3"
 	},
 	"fileSections": {
@@ -1277,44 +1277,44 @@
 					488
 				],
 				[
-					597,
-					606,
+					599,
+					608,
 					582,
 					583
 				],
 				[
-					680,
-					824,
+					682,
+					826,
 					657,
 					659
 				],
 				[
-					1365,
-					1369,
+					1394,
+					1398,
 					1263,
 					1264
 				],
 				[
-					1690,
-					1696,
+					1719,
+					1725,
 					1434,
 					1436
 				],
 				[
-					1702,
-					1704,
+					1731,
+					1733,
 					1439,
 					1440
 				],
 				[
-					3234,
-					3235,
+					3265,
+					3266,
 					2976,
 					2977
 				],
 				[
-					3596,
-					3597,
+					3627,
+					3628,
 					3332,
 					3333
 				]

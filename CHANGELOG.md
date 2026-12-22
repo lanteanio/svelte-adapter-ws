@@ -81,6 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list between them. A longer document no longer makes the check slower. A
   client update with anchors too far apart is refused with
   `UPDATE_TOO_COMPLEX`. See [CRDT byte budgets](docs/plugins.md#crdt-byte-budgets).
+- Certain small crafted CRDT updates could keep a worker busy for seconds. The
+  authority now handles them in milliseconds.
 
 ### Added
 
