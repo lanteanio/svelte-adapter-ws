@@ -321,8 +321,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counts sleep during backoff against the new socket.
 - Repeating a store unsubscribe call leaves other readers subscribed.
   Request replies stay on the original connection. A disconnect during
-  a queue flush preserves unsent messages in order, and oversized stream
-  records no longer block the queue.
+  a queue flush preserves unsent messages in order. A queued stream record
+  at the size limit no longer ends the connection that should carry it.
 - Separate copies of the adapter issuing requests on the same socket now
   keep their replies distinct. If a payload cannot be serialized, the
   failed request releases its timer without disturbing another request.
