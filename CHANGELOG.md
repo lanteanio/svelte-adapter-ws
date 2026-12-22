@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
   Older versions throw on two low surrogates in a row, and a custom
   waiting-room page with such text was replaced by the default page.
+- `adapter({ out })` refuses an empty path, the project and working
+  directories and their parents before it clears any output. That holds for
+  another path to the same directory too, such as `\\localhost\C$\app` or a
+  mapped drive. A build with `out: '.'` or `out: '../app'` could delete the
+  project. See [output directory](docs/configuration.md).
 - WebSocket compression keeps at most ten adapter-owned async zlib operations
   even when another `ws` client in the process chose a larger concurrency limit.
 - Publish delivery ceilings now charge the actual number of live recipients.

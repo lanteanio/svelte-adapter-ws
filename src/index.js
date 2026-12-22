@@ -1,7 +1,7 @@
 import { serverModuleEntry, serverModuleOptions } from './server-module.js';
 import { randomUuid } from './runtime/runtime.js';
 import { normalizeBodyLimits } from './runtime/utils/body-limits.js';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, statSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -458,9 +458,71 @@ async function esbuildServerModule(builder, entry, outfile, aliases) {
 	});
 }
 
+const OUTPUT_HELP = "out must be a non-empty path to a dedicated directory (e.g. 'build'), separate from the project root and its parents.";
+
+/** @param {string} directory @param {string} root */
+function assertSeparateOutput(directory, root) {
+	if (directory === path.parse(directory).root) throw new Error(OUTPUT_HELP);
+	const relative = path.relative(directory, root);
+	if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
+		throw new Error(OUTPUT_HELP);
+	}
+}
+
+/**
+ * One directory can have several paths that share no text, such as `C:\app`,
+ * `\\localhost\C$\app` and a mapped drive. Its file id is the same under all
+ * of them.
+ * @param {string} directory
+ * @param {string} root
+ */
+function assertDifferentDirectory(directory, root) {
+	const { dev, ino } = statSync(directory, { bigint: true });
+	// Some network file systems report 0 for every file.
+	if (ino === 0n) return;
+	for (let at = root; ; at = path.dirname(at)) {
+		let info;
+		// A parent that may be passed through but not read is not compared.
+		try { info = statSync(at, { bigint: true }); } catch {}
+		if (info?.ino === ino && info.dev === dev) throw new Error(OUTPUT_HELP);
+		if (at === path.dirname(at)) return;
+	}
+}
+
+/** @param {unknown} value */
+function outputDirectory(value) {
+	if (typeof value !== 'string' || !value.trim() || value.includes('\0')) throw new Error(OUTPUT_HELP);
+	assertSeparateOutput(path.resolve(value), process.cwd());
+	return value;
+}
+
+/**
+ * Relative output follows the process working directory, even if Vite was
+ * started from a workspace root. An existing directory is removed first, so
+ * its real path must not hold the project either, however it was spelled or
+ * linked. A link in its place is only unlinked, which leaves its target alone.
+ * @param {string} root
+ * @param {string} directory
+ */
+function resolveOutputDirectory(root, directory) {
+	const out = path.resolve(directory);
+	assertSeparateOutput(out, root);
+	const entry = lstatSync(out, { throwIfNoEntry: false });
+	if (entry && !entry.isSymbolicLink()) {
+		// The native call also gives the case a directory really has.
+		const target = realpathSync.native(out);
+		for (const used of [realpathSync.native(process.cwd()), realpathSync.native(root)]) {
+			assertSeparateOutput(target, used);
+			assertDifferentDirectory(out, used);
+		}
+	}
+	return out;
+}
+
 /** @type {import('./index.js').default} */
 export default function (opts = {}) {
-	const { out = 'build', precompress = true, envPrefix = '', healthCheckPath = '/healthz', readinessCheckPath = '/readyz' } = opts;
+	const { out: output = 'build', precompress = true, envPrefix = '', healthCheckPath = '/healthz', readinessCheckPath = '/readyz' } = opts;
+	const directory = outputDirectory(output);
 	if (typeof envPrefix !== 'string') throw new TypeError('envPrefix must be a string.');
 
 	// Readiness-gated boot warmup: render the configured paths once during the
@@ -780,6 +842,7 @@ export default function (opts = {}) {
 			const moduleOptionPath = (specifier) => resolveAliasedModule(specifier, aliases) ?? path.resolve(specifier);
 			const tmp = builder.getBuildDirectory('adapter-ws');
 
+			const out = resolveOutputDirectory(viteRoot ?? process.cwd(), directory);
 			builder.rimraf(out);
 			builder.rimraf(tmp);
 			builder.mkdirp(tmp);

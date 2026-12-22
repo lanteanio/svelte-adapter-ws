@@ -863,7 +863,11 @@ export interface BodyLimitRule {
 }
 
 export interface AdapterOptions {
-	/** Output directory (default 'build'). */
+	/**
+	 * Dedicated output directory, relative to the working directory or absolute.
+	 * The build removes its previous contents. Never target a project root or its parents.
+	 * @default 'build'
+	 */
 	out?: string;
 	/** Emit .br/.gz siblings for static assets (default true). */
 	precompress?: boolean | null | '' | 0;

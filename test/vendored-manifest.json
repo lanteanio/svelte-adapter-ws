@@ -4431,6 +4431,10 @@
 			{
 				"lead": "\n\t// The opted-out fallback: the same tiny gate with waitingRoom: false, so\n",
 				"ours": "\n\taddresscapacity: {\n\t\tout: 'build-address-capacity',\n\t\thandler: null,\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeRateLimit: 0,\n\t\t\tupgradeAdmission: { maxConnections: 2, maxConnectionsPerIp: 1, firstMessageTimeoutMs: 1000 }\n\t\t}\n\t},\n\n\t// The opted-out fallback: the same tiny gate with waitingRoom: false, so\n"
+			},
+			{
+				"lead": "\t\t\t\tmaxConnections: 2,\n\t\t\t\twaitingRoom: false\n\t\t\t}\n\t\t}\n\t},\n",
+				"ours": "\t\t\t\tmaxConnections: 2,\n\t\t\t\twaitingRoom: false\n\t\t\t}\n\t\t}\n\t},\n\n\tswitchnull: { out: 'build-switch-null', websocket: null, precompress: ' TRUE ' },\n\tswitchempty: { out: 'build-switch-empty', websocket: '', precompress: null },\n\tswitchzero: { out: 'build-switch-zero', websocket: 0, precompress: '' },\n\tswitchon: { out: 'build-switch-on', websocket: ' On ', precompress: 0 },\n"
 			}
 		]
 	},
@@ -7876,6 +7880,15 @@
 			{
 				"lead": "\t\tconst runtime = await startRealRuntime({ variant });",
 				"ours": "\t\tif (_path === 'Vite plugin') {\n\t\t\tconst dev = spawnSync(process.execPath, ['alias-dev.js', handler, metrics], {\n\t\t\t\tcwd: fixtureDir, encoding: 'utf8', windowsHide: true, timeout: REAL_BOOT_BUDGET_MS,\n\t\t\t\tenv: { ...process.env, FIXTURE_VARIANT: variant, FIXTURE_TEST_BUILD: '1' }\n\t\t\t});\n\t\t\texpect(dev.status, dev.stdout + dev.stderr).toBe(0);\n\t\t}\n\t\tconst runtime = await startRealRuntime({ variant });"
+			}
+		]
+	},
+	{
+		"file": "test/adapter-output.test.js",
+		"adaptations": [
+			{
+				"lead": "'/client/big-asset.txt'",
+				"ours": "'/client/test.txt'"
 			}
 		]
 	},

@@ -648,6 +648,7 @@
 		"test/fixture/src/ws-wild/handler.js": "05f8045c",
 		"test/fixture/src/ws-wild/metrics.js": "05f8045c",
 		"test/ws-handler-alias.test.js": "ff6f0806",
+		"test/adapter-output.test.js": "c79f6444",
 		"src/plugins/crdt/rollback.js": "752310da",
 		"test/builtin-metrics-init-real.test.js": "9d132ecb",
 		"src/runtime/relay-ring.js": "d8365630",
