@@ -1,5 +1,13 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildRuntime } from './helpers/build-runtime.js';
+import { describeUnsafeSameOriginConfig } from '../src/runtime/utils/origin.js';
+
+/** The remedies both startup messages offer, in the order they name them. */
+const remedies = (p) => [
+	p + 'ORIGIN=https://example.com (behind a TLS proxy, with ' + p + 'ADDRESS_HEADER=x-forwarded-for and ' + p + 'TRUSTED_PROXIES=<proxy-ip>)',
+	p + 'SSL_CERT + ' + p + 'SSL_KEY for native TLS (no proxy needed)',
+	p + 'PROTOCOL_HEADER=x-forwarded-proto + ' + p + 'HOST_HEADER=x-forwarded-host (only for apps serving several host names behind a proxy that refuses every other host name; see docs/proxies.md)'
+];
 
 /** @type {Array<() => void>} */
 const cleanups = [];
@@ -43,7 +51,25 @@ describe('boot-time refusals', () => {
 		const boot = payload.importRuntime();
 		await expect(boot).rejects.toThrow('[ADAPTER-ERR-ORIGIN-HOST-PIN]');
 		await expect(boot).rejects.toThrow('no host pin is in place: SAW_PIN_ORIGIN env unset, SAW_PIN_HOST_HEADER env unset');
-		await expect(boot).rejects.toThrow('SAW_PIN_SSL_CERT + SAW_PIN_SSL_KEY for native TLS');
+		await expect(boot).rejects.toThrow(remedies('SAW_PIN_').map((line) => '  - ' + line).join('\n'));
+	});
+
+	it('recommends ORIGIN first in the host pin refusal without a prefix', () => {
+		const message = describeUnsafeSameOriginConfig({
+			allowedOrigins: 'same-origin', hasOriginEnv: false, hasHostHeader: false,
+			isTls: false, hasUpgradeHook: false, optOut: false
+		});
+		expect(message).toContain(remedies('').map((line) => '  - ' + line).join('\n'));
+	});
+
+	it.each(['', 'SAW_WARN_'])('recommends ORIGIN first in the startup warning under prefix %j', async (prefix) => {
+		for (const key of ['ORIGIN', 'HOST_HEADER', 'PROTOCOL_HEADER', 'SSL_CERT', 'SSL_KEY']) vi.stubEnv(prefix + key, undefined);
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		cleanups.push(() => { warn.mockRestore(); vi.unstubAllEnvs(); });
+		await bootWith(prefix, {});
+		const message = warn.mock.calls.map(([line]) => String(line)).find((line) => line.includes('For production'));
+		expect(message).toContain('No ' + prefix + 'ORIGIN, ' + prefix + 'HOST_HEADER, or ' + prefix + 'PROTOCOL_HEADER configured.');
+		expect(message).toContain('configure one of:\n' + remedies(prefix).map((line) => '  ' + line).join('\n'));
 	});
 
 	it('refuses an invalid XFF_DEPTH', async () => {

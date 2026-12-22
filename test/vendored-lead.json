@@ -411,7 +411,7 @@
 		"src/runtime/utils/rate-limiter.js": "6df72db3",
 		"src/runtime/utils/trusted-proxies.js": "0c7b7c1d",
 		"test/ip-normalization-security.test.js": "a47dea676df1",
-		"src/runtime/utils/origin.js": "0c7b7c1d",
+		"src/runtime/utils/origin.js": "f393816e",
 		"test/origin-port-proxy-real.test.js": "1b17bf0d",
 		"test/origin-hardening.test.js": "c1b49347",
 		"test/groups.test.js": "74990b8d",

@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
   Older versions throw on two low surrogates in a row, and a custom
   waiting-room page with such text was replaced by the default page.
+- The startup same-origin refusal and the no-`ORIGIN` startup warning now
+  recommend `ORIGIN` with `ADDRESS_HEADER` and `TRUSTED_PROXIES` behind a TLS
+  proxy, and note that `HOST_HEADER` is only for apps serving several host
+  names behind a proxy that refuses every other host name. The warning also
+  applies `envPrefix` to the settings it names.
 - `adapter({ out })` refuses an empty path, the project and working
   directories and their parents before it clears any output. That holds for
   another path to the same directory too, such as `\\localhost\C$\app` or a
