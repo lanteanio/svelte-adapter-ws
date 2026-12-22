@@ -1,5 +1,7 @@
 export function authenticate({ headers, cookies }) {
 	const mode = headers['x-cookie-case'] || 'valid';
+	if (mode === 'read') return new Response(cookies.get(headers['x-cookie-name'] || 'sample_choice'));
+	if (mode === 'read-all') return new Response(JSON.stringify(cookies.getAll()), { headers: { 'content-type': 'application/json' } });
 	const surrogate = mode.endsWith('low') ? '\udc00' : '\ud800';
 	let name = 'safe', value = 'ok';
 	const options = { path: '/' };
@@ -21,4 +23,13 @@ export function authenticate({ headers, cookies }) {
 	if (mode === 'paired') { value = '\ud83d\ude42'; options.encode = false; }
 	cookies.set(name, value, options);
 	return new Response('cookie');
+}
+
+export function upgrade({ headers, cookies }) {
+	const name = headers['x-cookie-name'] || 'sample_choice';
+	return { choice: name === '*' ? { ...cookies } : cookies[name] };
+}
+
+export function open(ws, { platform }) {
+	platform.send(ws, 'cookie-probe', 'choice', ws.getUserData().choice);
 }

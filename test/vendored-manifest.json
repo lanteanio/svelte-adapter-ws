@@ -6254,6 +6254,9 @@
 		"file": "test/fixture/src/hooks.ws.cookie-safety.js"
 	},
 	{
+		"file": "test/fixture/src/routes/cookie-choice/+server.js"
+	},
+	{
 		"file": "test/upgrade-required-real.test.js"
 	},
 	{

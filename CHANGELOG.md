@@ -141,6 +141,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ingress, permanent closure and dropped sends) that only explicit
   `connect({ debug: true })` or `connectCore({ debug: true })` connections
   can enable.
+- [WebSocket cookies](docs/configuration.md#websocket-cookies) are documented:
+  `upgrade` and `authenticate` trim only ASCII spaces and horizontal tabs from
+  names and values regardless of the SvelteKit or `cookie` version an
+  application resolves. SvelteKit 2 apps using `cookie` 0.6.x can override it to
+  `^0.7.2` for the same behavior on HTTP routes.
 - The [migration guide](./MIGRATION.md#replace-adapter-node) shows how to replace adapter-node for HTTP and when to use a local build for SvelteKit 3.
 - The Docs link in the README now opens the setup guide for svelte-adapter-ws.
 - The README now recommends svelte-adapter-uws for production until svelte-adapter-ws reaches 0.6.0.

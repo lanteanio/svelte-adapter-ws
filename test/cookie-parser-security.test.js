@@ -21,6 +21,15 @@ describe('cookie parser security parity', () => {
 		expect(parsed.spaced).toBe('val');
 	});
 
+	it('keeps a lone name padded with non-ASCII whitespace apart from the unpadded name', () => {
+		for (const ws of ['\u000b', '\u000c', '\u00a0', '\u1680', '\u2000', '\u202f', '\u3000', '\ufeff']) {
+			for (const name of [ws + 'session', 'session' + ws, ws + 'session' + ws]) {
+				expect(Object.entries(parseCookies(' \t ' + name + ' \t = \t padded \t '))).toEqual([[name, 'padded']]);
+				expect(createCookies(name + '=padded', REQUEST_URL).getAll()).toEqual({ [name]: 'padded' });
+			}
+		}
+	});
+
 	it('does not allow leading non-ASCII whitespace to shadow an authentic cookie even when first', () => {
 		const nbsp = '\u00a0';
 		const jar = createCookies(`${nbsp}__Host-token=evil; __Host-token=good`, REQUEST_URL);

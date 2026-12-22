@@ -277,6 +277,21 @@ sends them together on the final call. Binary and compression flags come
 from the first part. Starting another message discards any unfinished one.
 A return value of `2` means the message was dropped.
 
+## WebSocket cookies
+
+The cookies of `upgrade` and `authenticate` take the first value of a repeated
+name. Only ASCII spaces (`0x20`) and horizontal tabs (`0x09`) are trimmed from
+names and values, regardless of which SvelteKit or `cookie` version the
+application resolves. Other whitespace such as U+00A0 stays part of the name,
+so a padded name never stands in for an unpadded one such as a `__Host-`
+session cookie. SvelteKit 2 resolves `cookie` `^0.6.0` by default, which trims
+with `String.prototype.trim()`: on its HTTP routes a name padded with U+00A0 is
+trimmed. To apply the strict trimming there too, override `cookie` to `^0.7.2`
+in your app's `package.json` or upgrade to SvelteKit 3.
+
+SvelteKit 3 routes using `cookie` 2.x preserve surrounding double quotes in a
+cookie value. The WebSocket hooks remove those quotes.
+
 ## Request body limits
 
 Use `bodyLimits` to lower [`BODY_SIZE_LIMIT`](#environment-variables) for
