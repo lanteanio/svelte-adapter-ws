@@ -280,7 +280,7 @@
 		"test/cursor-viewport-client.test.js": "e9ab518b",
 		"test/cursor-viewport-real.test.js": "bcc16be0c861",
 		"test/cursor-worker.test.js": "13101003",
-		"src/plugins/crdt/replica.js": "f7806a77",
+		"src/plugins/crdt/replica.js": "dbe47e90",
 		"src/plugins/crdt/replica.d.ts": "40207d96",
 		"test/crdt-replica.test.js": "ead3b9d0",
 		"test/crdt-replica-pending-fuzz.test.js": "e9ab518b",
@@ -667,8 +667,8 @@
 		"test/fixture/src/routes/upload-digest/+server.js": "184f2efc",
 		"docs/proxies.md": "7d38563b",
 		"test/ratelimit-sweep-cooldown.test.js": "06efe866",
-		"test/crdt-replica-complexity.test.js": "f7806a77",
-		"test/crdt-replica-security.test.js": "4059a6d3"
+		"test/crdt-replica-complexity.test.js": "3e3a5c80",
+		"test/crdt-replica-security.test.js": "dbe47e90"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -1235,86 +1235,86 @@
 			"rev": "a69819a5",
 			"ranges": [
 				[
-					410,
-					413,
+					456,
+					459,
 					401,
 					402
 				],
 				[
-					423,
-					425,
+					469,
+					471,
 					415,
 					416
 				],
 				[
-					435,
-					437,
+					481,
+					483,
 					427,
 					428
 				],
 				[
-					473,
-					476,
+					519,
+					522,
 					462,
 					464
 				],
 				[
-					480,
-					483,
+					526,
+					529,
 					468,
 					470
 				],
 				[
-					494,
-					496,
+					540,
+					542,
 					481,
 					482
 				],
 				[
-					500,
-					503,
+					546,
+					549,
 					486,
 					488
 				],
 				[
-					599,
-					608,
+					645,
+					654,
 					582,
 					583
 				],
 				[
-					682,
-					826,
+					728,
+					872,
 					657,
 					659
 				],
 				[
-					1394,
-					1398,
+					1440,
+					1444,
 					1263,
 					1264
 				],
 				[
-					1719,
-					1725,
+					1765,
+					1771,
 					1434,
 					1436
 				],
 				[
-					1731,
-					1733,
+					1777,
+					1779,
 					1439,
 					1440
 				],
 				[
-					3257,
-					3258,
+					3303,
+					3304,
 					2976,
 					2977
 				],
 				[
-					3619,
-					3620,
+					3658,
+					3659,
 					3332,
 					3333
 				]
@@ -1392,14 +1392,14 @@
 			"rev": "a69819a5",
 			"ranges": [
 				[
-					795,
-					803,
+					818,
+					826,
 					5,
 					6
 				],
 				[
-					836,
-					1015,
+					859,
+					1038,
 					5,
 					6
 				]

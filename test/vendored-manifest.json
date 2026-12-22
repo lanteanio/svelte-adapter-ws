@@ -304,6 +304,10 @@
 				"ours": "\t\t\t\t\t\t// An already-covered or partially-overlapping struct cannot\n\t\t\t\t\t\t// legitimately wait on an unapplied dependency: Yjs parks it on\n\t\t\t\t\t\t// incremental subscribers while mergeUpdates drops the covered\n\t\t\t\t\t\t// prefix and integrates any tail or interacts differently with\n\t\t\t\t\t\t// subsequent deletes, diverging from diff().\n\t\t\t\t\t\tif (offset > 0) return { ok: false, restByClient };\n\t\t\t\t\t\tstack.push(stackHead);\n"
 			},
 			{
+				"lead": " * Yjs collects an event at every ancestor of each changed container. A\n * deeply nested edit can take gigabytes. The server has no type observers.\n",
+				"ours": " * Yjs builds change events for type observers. The server has none, so\n * clear the changes before it starts.\n"
+			},
+			{
 				"lead": " * One admission's budget for walks along integrated lists: the anchor-order\n * checks and the conflict windows share `limit` (the frame's conflict-step\n * budget). Anchor-order answers are kept per (from, to) pair while the\n * admission is analyzed, which never changes the document, so a run of\n * items sharing the same integrated anchors walks their span once.\n",
 				"ours": " * One admission's budget for the anchor-order walks along integrated lists.\n * A single walk takes at most `limit` steps, all of them together four times\n * that. The conflict windows are counted apart, since text typed into a long\n * span walks it for the anchors as well. Anchor-order answers are kept per\n * (from, to) pair while the admission is analyzed, which never changes the\n * document, so a run of items sharing the same integrated anchors walks\n * their span once.\n"
 			},

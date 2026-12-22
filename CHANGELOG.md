@@ -81,8 +81,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list between them. A longer document no longer makes the check slower. A
   client update with anchors too far apart is refused with
   `UPDATE_TOO_COMPLEX`. See [CRDT byte budgets](docs/plugins.md#crdt-byte-budgets).
-- Certain small crafted CRDT updates could keep a worker busy for seconds. The
-  authority now handles them in milliseconds.
+- Certain small crafted CRDT updates could keep a worker busy for seconds or
+  use up its memory. The authority now handles them in milliseconds.
 
 ### Added
 
@@ -194,6 +194,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   check every root.
 - The CRDT authority reads an update that only deletes directly instead of
   decoding it through Yjs first, as long as no edits wait for a predecessor.
+- The CRDT authority recognizes typing without a second scan of writer clocks.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files
   over 4 MiB and overflow assets stream from the indexed build directory.
 - SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
