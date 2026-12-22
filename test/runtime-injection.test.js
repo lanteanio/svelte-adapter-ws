@@ -115,8 +115,11 @@ it('retained client helpers follow each override and return to native timers', a
 	expect(now()).toBe(81);
 	expect(client.getRuntimeEnv().rng.float).toBe(native.rng.float);
 	await expect(new Promise(resolve => setTimer(resolve, 0, 'native'))).resolves.toBe('native');
+	client.setRuntimeEnv(active);
 	client.resetRuntimeEnv();
 	expect(client.getRuntimeEnv()).toBe(native);
+	clearTimer(setTimer(() => {}, 5));
+	expect(calls).toEqual([5, 'tick', 42]);
 	const before = Date.now();
 	const wall = now();
 	expect(wall).toBeGreaterThanOrEqual(before);

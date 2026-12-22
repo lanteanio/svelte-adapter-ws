@@ -21,3 +21,16 @@ it('looks up the streams again when an entity returns between two groups', () =>
 		group(5), group(6)
 	]) expect(decodeSmooth(encodeSmooth(event, data, encoder), decoder)).toMatchObject({ event, data });
 });
+
+it('reads the current streams after a group that adds or removes an entity', () => {
+	const encoder = new SmoothEncodeDict(() => 1), decoder = new SmoothDecodeDict();
+	const group = (x, extra = []) => {
+		const updates = [...['a', 'b'].map(key => ({ key, data: { x, hp: 100 - x } })), ...extra];
+		expect(decodeSmooth(encodeSmooth('update-batch', { updates }, encoder), decoder)?.data).toEqual({ updates });
+	};
+	for (const x of [1, 3, 6]) group(x);
+	group(10, [{ key: 'c', data: { x: 1 } }]);
+	for (const x of [15, 21]) group(x);
+	group(28, [{ key: 'c', remove: true }]);
+	for (const x of [36, 45]) group(x);
+});
