@@ -6065,8 +6065,12 @@
 		"file": "test/vite-config-fallback.test.js",
 		"adaptations": [
 			{
-				"lead": "}\n\ndescribe('adapter configuration fallback', () => {\n\tit('loads handler, metrics and origin prefix from the config without a plugin API', async () => {\n\t\tconst scratch = resolve('test-results');\n\t\tmkdirSync(scratch, { recursive: true });\n",
-				"ours": "}\n\ndescribe('adapter configuration fallback', () => {\n\tit('refuses unreadable configuration instead of dropping its restrictions', async () => {\n\t\tconst scratch = resolve('test-results');\n\t\tmkdirSync(scratch, { recursive: true });\n\t\tconfigRoot = mkdtempSync(join(scratch, 'vite-fallback-'));\n\t\twriteFileSync(join(configRoot, 'svelte.config.mjs'), \"throw new Error('Configuration unavailable');\\n\");\n\t\thttpServer = createServer();\n\t\tawait expect(uws().configureServer({\n\t\t\thttpServer,\n\t\t\tmiddlewares: { stack: [], use() {} },\n\t\t\tconfig: { root: configRoot, server: {}, plugins: [], logger: { warn() {}, info() {}, error() {} } }\n\t\t})).rejects.toThrow('Could not read svelte.config.mjs to resolve adapter WebSocket configuration');\n\t});\n\n\tit('loads handler, metrics and origin prefix from the config without a plugin API', async () => {\n\t\tconst scratch = resolve('test-results');\n\t\tmkdirSync(scratch, { recursive: true });\n"
+				"lead": "const root = mkdtempSync(join(tmpdir(), 'uws-fallback-env-'));",
+				"ours": "// The server bundle includes @sveltejs/kit/node, found by walking up.\n\t\tconst root = mkdtempSync(resolve('test', '.tmp-adapt-env-'));"
+			},
+			{
+				"lead": "import { tmpdir } from 'node:os';\n",
+				"ours": ""
 			}
 		]
 	},

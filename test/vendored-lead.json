@@ -43,7 +43,7 @@
 		"test/connection-setup-real.test.js": "4aca50aab470f8a6718863da2339bb19992a4d90",
 		"test/helpers/setup-failure-child.mjs": "4aca50aab470f8a6718863da2339bb19992a4d90",
 		"test/fixture/src/hooks.ws.setup-failure.js": "00cda606",
-		"test/vite-config-fallback.test.js": "45ba6f1",
+		"test/vite-config-fallback.test.js": "7015aad6",
 		"test/lifecycle-readiness.test.js": "c1b49347",
 		"src/plugins/smooth/client.js": "3b9757b7",
 		"src/plugins/smooth/client.d.ts": "3b9757b7",

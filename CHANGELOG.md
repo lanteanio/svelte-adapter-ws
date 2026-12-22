@@ -307,6 +307,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Server modules bundled without the Vite plugin read `$env/static/*` from
+  `kit.env.dir`. They always used the working directory.
 - Text such as `"false"` now fails validation for `precompress` and
   `websocket` instead of turning them on. Every other value keeps its
   meaning: `null`, `''` and `0` are off, `1` and `"true"` are on. Refusals of

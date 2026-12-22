@@ -406,8 +406,10 @@ async function esbuildServerModule(builder, entry, outfile, aliases) {
 	}
 	const viteMod = await resolveHostModule('vite', hostRoot);
 	const publicPrefix = kitConfig.env?.publicPrefix ?? 'PUBLIC_';
+	// Like SvelteKit, resolve env.dir from the working directory.
+	const envDir = path.resolve(kitConfig.env?.dir ?? '');
 	const allEnv = viteMod && typeof viteMod.loadEnv === 'function'
-		? viteMod.loadEnv('production', hostRoot, '')
+		? viteMod.loadEnv('production', envDir, '')
 		: { ...process.env };
 	const version = kitConfig.version?.name ?? '';
 	/** @type {Record<string, string>} */

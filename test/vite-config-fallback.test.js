@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 import adapter from '../src/index.js';
 import uws from '../src/vite.js';
+import { hasUWS } from './helpers/real-runtime.js';
 
 let httpServer;
 let configRoot;
@@ -18,6 +20,78 @@ afterEach(async () => {
 	if (configRoot) rmSync(configRoot, { recursive: true, force: true });
 	configRoot = null;
 	vi.unstubAllEnvs();
+});
+
+describe('SvelteKit platform emulation', () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it('allows optional reads during prerender and preview without a plugin', () => {
+		vi.stubGlobal('__uws_dev_platform', undefined);
+		const emulator = adapter({ websocket: true }).emulate();
+		for (const prerender of [false, true, 'auto']) {
+			const platform = emulator.platform({ config: {}, prerender });
+			expect(platform?.requestId).toBeUndefined();
+			expect(platform).toBeUndefined();
+		}
+	});
+
+	it('diagnoses a missing plugin only for a freshly started Kit dev server', async () => {
+		vi.stubGlobal('__uws_dev_platform', undefined);
+		const app = adapter({ websocket: true });
+		vi.stubGlobal('__SVELTEKIT_TRACK__', () => {});
+		const dev = app.emulate();
+		const details = { config: {}, prerender: false };
+		const platform = await dev.platform(details);
+		expect(() => platform?.requestId).toThrow('WebSocket platform not available in dev. Add the Vite plugin.');
+		expect(() => dev.platform({ ...details, prerender: true }).publish).toThrow('uws()');
+		// A later preview in this process still sees the tracker dev left behind.
+		expect(app.emulate().platform(details)).toBeUndefined();
+		expect(adapter({ websocket: true }).emulate().platform(details)).toBeUndefined();
+		vi.stubGlobal('__SVELTEKIT_TRACK__', () => {});
+		expect(() => app.emulate().platform(details).publish).toThrow('uws()');
+	});
+
+	it('takes the mode from Vite ConfigEnv where SvelteKit installs the adapter plugin', () => {
+		vi.stubGlobal('__uws_dev_platform', undefined);
+		const details = { config: {}, prerender: false };
+		for (const [env, hint] of [
+			[{ command: 'serve', isPreview: false }, true],
+			[{ command: 'serve', isPreview: true }, false],
+			[{ command: 'build', isPreview: false }, false]
+		]) {
+			const app = adapter({ websocket: true });
+			const plugin = app.vite.plugins[0];
+			plugin.config({}, env);
+			// Real Vite ResolvedConfig does not carry `isPreview`.
+			plugin.configResolved({ root: process.cwd(), command: env.command });
+			vi.stubGlobal('__SVELTEKIT_TRACK__', hint ? undefined : () => {});
+			const platform = app.emulate().platform(details);
+			if (hint) expect(() => platform.publish).toThrow('uws()');
+			else expect(platform).toBeUndefined();
+		}
+	});
+
+	it('hands out the platform of the plugin and gives each request its own id', () => {
+		const dev = { publish: vi.fn() };
+		vi.stubGlobal('__uws_dev_platform', dev);
+		// Preview evaluates the plugin too and installs no tracker.
+		const emulator = adapter({ websocket: true }).emulate();
+		const a = emulator.platform({ config: {}, prerender: false });
+		const b = emulator.platform({ config: {}, prerender: false });
+		expect(a.publish).toBe(dev.publish);
+		expect(a.requestId).toBeTruthy();
+		expect(b.requestId).toBeTruthy();
+		expect(b.requestId).not.toBe(a.requestId);
+		expect(dev).not.toHaveProperty('requestId');
+	});
+
+	it('returns undefined in dev without throwing when websockets are disabled', () => {
+		vi.stubGlobal('__uws_dev_platform', undefined);
+		const app = adapter({ websocket: false });
+		app.vite.plugins[0].config({}, { command: 'serve', isPreview: false });
+		vi.stubGlobal('__SVELTEKIT_TRACK__', () => {});
+		expect(app.emulate().platform({ config: {}, prerender: false })).toBeUndefined();
+	});
 });
 
 function connect(port, origin) {
@@ -88,7 +162,9 @@ describe('adapter configuration fallback', () => {
 		expect(await connect(port, 'https://configured.example')).toEqual({
 			status: 101, message: { handler: 'configured', metrics: 'configured registry' }
 		});
-		expect(loaded).toEqual([metrics, handler]);
+		// Vite keys module files with forward slashes on Windows.
+		const viteId = (file) => process.platform === 'win32' ? file.replaceAll('\\', '/') : file;
+		expect(loaded).toEqual([viteId(metrics), viteId(handler)]);
 	});
 
 	it.each([null, false, true, 1, [], {}, () => 'APP_'])('rejects non-string envPrefix %#', envPrefix => {
@@ -98,4 +174,355 @@ describe('adapter configuration fallback', () => {
 	it.each([undefined, '', 'APP_'])('accepts string prefixes and the default %#', envPrefix => {
 		expect(adapter({ envPrefix }).envPrefix).toBe(envPrefix ?? '');
 	});
+});
+
+const adapterEntryUrl = new URL('../src/adapter.js', import.meta.url).href;
+const vitePluginEntryUrl = new URL('../src/vite.js', import.meta.url).href;
+describe.runIf(hasUWS)('$env/static in server modules bundled without the Vite plugin', () => {
+	it('comes from kit.env.dir', async () => {
+		// The server bundle includes @sveltejs/kit/node, found by walking up.
+		const root = mkdtempSync(resolve('test', '.tmp-adapt-env-'));
+		const cwd = process.cwd();
+		try {
+			mkdirSync(join(root, 'config/env'), { recursive: true });
+			writeFileSync(join(root, '.env.production'), 'FALLBACK_ENV_SOURCE=working directory\n');
+			writeFileSync(join(root, 'config/env/.env.production'), 'FALLBACK_ENV_SOURCE=env directory\n');
+			writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+			writeFileSync(join(root, 'hooks.ws.js'), "export { FALLBACK_ENV_SOURCE as source } from '$env/static/private';\n");
+			const instance = adapter({ out: join(root, 'build'), precompress: false, websocket: { handler: join(root, 'hooks.ws.js') } });
+			// Start esbuild's service here: it holds its directory open on Windows.
+			await (await import('esbuild')).transform('');
+			process.chdir(root);
+			await instance.adapt({
+				config: { kit: { paths: { base: '' }, env: { dir: 'config/env' } } },
+				log: { minor() {}, warn() {} },
+				getBuildDirectory: name => join(root, '.svelte-kit', name),
+				rimraf: target => rmSync(target, { recursive: true, force: true }),
+				mkdirp: target => mkdirSync(target, { recursive: true }),
+				writeClient() {},
+				writePrerendered() {},
+				writeServer(dir) { writeFileSync(join(dir, 'index.js'), 'export class Server {}'); },
+				generateManifest: () => '{}',
+				getAppPath: () => '_app',
+				prerendered: { paths: [] },
+				routes: [],
+				copy: (from, to) => cpSync(from, to, { recursive: true })
+			});
+			process.chdir(cwd);
+			const built = await import(pathToFileURL(join(root, 'build/server/ws-handler.js')).href);
+			expect(built.source).toBe('env directory');
+		} finally {
+			process.chdir(cwd);
+			rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+		}
+	}, 60000);
+});
+
+const kit3Dir = resolve('test/fixtures/kit3');
+const kit3ViteCli = join(kit3Dir, 'node_modules/vite/bin/vite.js');
+const kit2Dir = resolve('test/fixture');
+const kit2ViteCli = join(kit2Dir, 'node_modules/vite/bin/vite.js');
+
+/**
+ * Stop a spawned Vite child process and wait until its stdio handles close,
+ * escalating to SIGKILL if graceful termination stalls.
+ * @param {import('node:child_process').ChildProcess} proc
+ */
+function stopProc(proc) {
+	return new Promise((done) => {
+		if (proc.exitCode !== null || proc.signalCode !== null) {
+			if (proc.stdout?.destroyed && proc.stderr?.destroyed) return done();
+		}
+		let finished = false;
+		const finish = () => {
+			if (finished) return;
+			finished = true;
+			clearTimeout(killTimer);
+			done();
+		};
+		proc.once('close', finish);
+		const killTimer = setTimeout(() => {
+			try { proc.kill('SIGKILL'); } catch {}
+		}, 5_000);
+		killTimer.unref();
+		try { proc.kill(); } catch { finish(); }
+	});
+}
+
+/**
+ * Start `vite dev` or `vite preview` as a child process with the target
+ * project's own Vite binary and resolve once it prints its bound
+ * `127.0.0.1:<port>` URL.
+ * @param {string} viteCli
+ * @param {'dev' | 'preview'} command
+ * @param {string} cwd
+ */
+function startViteServer(viteCli, command, cwd) {
+	return new Promise((resolveStart, rejectStart) => {
+		const proc = spawn(process.execPath, [viteCli, command, '--host', '127.0.0.1', '--port', '0', '--strictPort=false'], {
+			cwd,
+			stdio: ['ignore', 'pipe', 'pipe']
+		});
+		let cleanOut = '';
+		let settled = false;
+		/** @type {Set<() => void>} */
+		const listeners = new Set();
+		const notify = () => {
+			for (const fn of [...listeners]) fn();
+		};
+		const timer = setTimeout(() => {
+			if (!settled) {
+				settled = true;
+				stopProc(proc).finally(() => rejectStart(new Error(`vite ${command} timed out:\n${cleanOut}`)));
+			}
+		}, 30_000);
+		const waitForOutput = (offset, needle, timeoutMs = 5_000) => new Promise((resolveWait) => {
+			if (cleanOut.slice(offset).includes(needle)) return resolveWait(cleanOut.slice(offset));
+			const check = () => {
+				if (cleanOut.slice(offset).includes(needle)) {
+					clearTimeout(waitTimer);
+					listeners.delete(check);
+					resolveWait(cleanOut.slice(offset));
+				}
+			};
+			const waitTimer = setTimeout(() => {
+				listeners.delete(check);
+				resolveWait(cleanOut.slice(offset));
+			}, timeoutMs);
+			listeners.add(check);
+		});
+		const onChunk = (chunk) => {
+			cleanOut += chunk.toString().replace(/\x1b\[[0-9;]*m/g, '');
+			notify();
+			const m = cleanOut.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+			if (m && !settled) {
+				settled = true;
+				clearTimeout(timer);
+				resolveStart({
+					url: m[0],
+					outputOffset: () => cleanOut.length,
+					waitForOutput,
+					close: () => stopProc(proc)
+				});
+			}
+		};
+		proc.stdout.on('data', onChunk);
+		proc.stderr.on('data', onChunk);
+		proc.once('error', (error) => {
+			if (!settled) {
+				settled = true;
+				clearTimeout(timer);
+				rejectStart(error);
+			}
+		});
+		proc.once('close', (code) => {
+			notify();
+			if (!settled) {
+				settled = true;
+				clearTimeout(timer);
+				rejectStart(new Error(`vite ${command} exited ${code}:\n${cleanOut}`));
+			}
+		});
+	});
+}
+
+/**
+ * Write minimal prerendered and dynamic routes that read `event.platform?.requestId`.
+ * @param {string} appDir
+ * @param {{ publish?: boolean }} [options]
+ */
+function writePlatformProbeRoutes(appDir, options = {}) {
+	mkdirSync(join(appDir, 'src', 'routes', 'dynamic'), { recursive: true });
+	writeFileSync(join(appDir, 'package.json'), JSON.stringify({ type: 'module' }));
+	writeFileSync(
+		join(appDir, 'src', 'app.html'),
+		'<!doctype html><html><head>%sveltekit.head%</head><body>%sveltekit.body%</body></html>\n'
+	);
+	writeFileSync(
+		join(appDir, 'src', 'hooks.server.js'),
+		'export async function handle({ event, resolve }) {\n' +
+		'\tevent.locals.rid = event.platform?.requestId ?? "none";\n' +
+		(options.publish ? '\tevent.platform?.publish("probe", "ping", { ok: true });\n' : '') +
+		'\treturn resolve(event);\n' +
+		'}\n'
+	);
+	writeFileSync(join(appDir, 'src', 'routes', '+page.js'), 'export const prerender = true;\n');
+	writeFileSync(
+		join(appDir, 'src', 'routes', '+page.server.js'),
+		'export function load({ locals }) { return { rid: locals.rid }; }\n'
+	);
+	writeFileSync(
+		join(appDir, 'src', 'routes', '+page.svelte'),
+		'<script>let { data } = $props();</script><p id="rid">{data.rid}</p>\n'
+	);
+	writeFileSync(
+		join(appDir, 'src', 'routes', 'dynamic', '+page.server.js'),
+		'export function load({ locals }) { return { rid: locals.rid }; }\n'
+	);
+	writeFileSync(
+		join(appDir, 'src', 'routes', 'dynamic', '+page.svelte'),
+		'<script>let { data } = $props();</script><p id="dyn">{data.rid}</p>\n'
+	);
+}
+
+describe.skipIf(!existsSync(kit3ViteCli))('real SvelteKit 3 prerender, preview and dev platform emulation', () => {
+	it('builds and prerenders a Kit 3 page reading event.platform?.requestId without uws(), and serves it in vite preview', async () => {
+		const appDir = mkdtempSync(join(kit3Dir, '.tmp-prerender-'));
+		/** @type {{ url: string, outputOffset: () => number, waitForOutput: (offset: number, needle: string, timeoutMs?: number) => Promise<string>, close: () => Promise<void> } | null} */
+		let previewServer = null;
+		try {
+			writePlatformProbeRoutes(appDir);
+			// Import the checkout's adapter directly rather than the package copy
+			// created by `npm ci --install-links` inside test/fixtures/kit3.
+			writeFileSync(
+				join(appDir, 'vite.config.js'),
+				`import { sveltekit } from '@sveltejs/kit/vite';\n` +
+				`import adapter from ${JSON.stringify(adapterEntryUrl)};\n` +
+				`export default { plugins: [sveltekit({ adapter: adapter({ out: 'build', websocket: true }) })] };\n`
+			);
+
+			execFileSync(process.execPath, [kit3ViteCli, 'build'], {
+				cwd: appDir,
+				stdio: 'pipe',
+				timeout: 120_000
+			});
+
+			const prerenderedHtml = join(appDir, 'build', 'prerendered', 'index.html');
+			expect(existsSync(prerenderedHtml)).toBe(true);
+			expect(readFileSync(prerenderedHtml, 'utf8')).toContain('<p id="rid">none</p>');
+
+			previewServer = await startViteServer(kit3ViteCli, 'preview', appDir);
+			const dynRes = await fetch(`${previewServer.url}/dynamic`);
+			expect(dynRes.status).toBe(200);
+			expect(await dynRes.text()).toContain('<p id="dyn">none</p>');
+		} finally {
+			if (previewServer) await previewServer.close();
+			rmSync(appDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		}
+	}, 180_000);
+
+	it('still diagnoses a missing Vite plugin during real Kit 3 vite dev without uws()', async () => {
+		const appDir = mkdtempSync(join(kit3Dir, '.tmp-dev-missing-'));
+		/** @type {{ url: string, outputOffset: () => number, waitForOutput: (offset: number, needle: string, timeoutMs?: number) => Promise<string>, close: () => Promise<void> } | null} */
+		let devServer = null;
+		try {
+			writePlatformProbeRoutes(appDir);
+			writeFileSync(
+				join(appDir, 'vite.config.js'),
+				`import { sveltekit } from '@sveltejs/kit/vite';\n` +
+				`import adapter from ${JSON.stringify(adapterEntryUrl)};\n` +
+				`export default { plugins: [sveltekit({ adapter: adapter({ out: 'build', websocket: true }) })] };\n`
+			);
+
+			devServer = await startViteServer(kit3ViteCli, 'dev', appDir);
+			for (const route of ['/dynamic', '/']) {
+				const offset = devServer.outputOffset();
+				const res = await fetch(`${devServer.url}${route}`);
+				const body = await res.text();
+				expect(res.status).toBe(500);
+				const logs = await devServer.waitForOutput(offset, 'WebSocket platform not available in dev. Add the Vite plugin.');
+				expect(body + '\n' + logs).toContain('WebSocket platform not available in dev. Add the Vite plugin.');
+				expect(body + '\n' + logs).toContain('uws()');
+			}
+		} finally {
+			if (devServer) await devServer.close();
+			rmSync(appDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		}
+	}, 180_000);
+
+	it('provides per-request ids and publishable platform in Kit 3 prerender and preview with uws()', async () => {
+		const appDir = mkdtempSync(join(kit3Dir, '.tmp-preview-uws-'));
+		/** @type {{ url: string, outputOffset: () => number, waitForOutput: (offset: number, needle: string, timeoutMs?: number) => Promise<string>, close: () => Promise<void> } | null} */
+		let previewServer = null;
+		try {
+			writePlatformProbeRoutes(appDir, { publish: true });
+			writeFileSync(
+				join(appDir, 'vite.config.js'),
+				`import { sveltekit } from '@sveltejs/kit/vite';\n` +
+				`import adapter from ${JSON.stringify(adapterEntryUrl)};\n` +
+				`import uws from ${JSON.stringify(vitePluginEntryUrl)};\n` +
+				`export default { plugins: [sveltekit({ adapter: adapter({ out: 'build', websocket: true }) }), uws()] };\n`
+			);
+
+			execFileSync(process.execPath, [kit3ViteCli, 'build'], {
+				cwd: appDir,
+				stdio: 'pipe',
+				timeout: 120_000
+			});
+
+			const prerenderedHtml = join(appDir, 'build', 'prerendered', 'index.html');
+			expect(existsSync(prerenderedHtml)).toBe(true);
+			const prerenderMatch = readFileSync(prerenderedHtml, 'utf8').match(/<p id="rid">([^<]+)<\/p>/);
+			expect(prerenderMatch?.[1]).toMatch(/^[0-9a-f-]{36}$/i);
+
+			previewServer = await startViteServer(kit3ViteCli, 'preview', appDir);
+			const first = await fetch(`${previewServer.url}/dynamic`);
+			const second = await fetch(`${previewServer.url}/dynamic`);
+			expect(first.status).toBe(200);
+			expect(second.status).toBe(200);
+			const idA = (await first.text()).match(/<p id="dyn">([^<]+)<\/p>/)?.[1];
+			const idB = (await second.text()).match(/<p id="dyn">([^<]+)<\/p>/)?.[1];
+			expect(idA).toMatch(/^[0-9a-f-]{36}$/i);
+			expect(idB).toMatch(/^[0-9a-f-]{36}$/i);
+			expect(idA).not.toBe(idB);
+		} finally {
+			if (previewServer) await previewServer.close();
+			rmSync(appDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		}
+	}, 180_000);
+});
+
+describe.skipIf(!existsSync(kit2ViteCli))('real SvelteKit 2 prerender, preview and dev without the Vite plugin', () => {
+	it('builds, prerenders, previews, and still diagnoses vite dev without uws() on Kit 2', async () => {
+		const appDir = mkdtempSync(join(kit2Dir, '.tmp-prerender-'));
+		/** @type {{ url: string, outputOffset: () => number, waitForOutput: (offset: number, needle: string, timeoutMs?: number) => Promise<string>, close: () => Promise<void> } | null} */
+		let previewServer = null;
+		/** @type {{ url: string, outputOffset: () => number, waitForOutput: (offset: number, needle: string, timeoutMs?: number) => Promise<string>, close: () => Promise<void> } | null} */
+		let devServer = null;
+		try {
+			writePlatformProbeRoutes(appDir);
+			writeFileSync(
+				join(appDir, 'svelte.config.js'),
+				`import adapter from ${JSON.stringify(adapterEntryUrl)};\n` +
+				`export default { kit: { adapter: adapter({ out: 'build', websocket: true }) } };\n`
+			);
+			writeFileSync(
+				join(appDir, 'vite.config.js'),
+				`import { sveltekit } from '@sveltejs/kit/vite';\n` +
+				`export default { plugins: [sveltekit()] };\n`
+			);
+
+			execFileSync(process.execPath, [kit2ViteCli, 'build'], {
+				cwd: appDir,
+				stdio: 'pipe',
+				timeout: 120_000
+			});
+
+			const prerenderedHtml = join(appDir, 'build', 'prerendered', 'index.html');
+			expect(existsSync(prerenderedHtml)).toBe(true);
+			expect(readFileSync(prerenderedHtml, 'utf8')).toContain('<p id="rid">none</p>');
+
+			previewServer = await startViteServer(kit2ViteCli, 'preview', appDir);
+			const dynRes = await fetch(`${previewServer.url}/dynamic`);
+			expect(dynRes.status).toBe(200);
+			expect(await dynRes.text()).toContain('<p id="dyn">none</p>');
+			await previewServer.close();
+			previewServer = null;
+
+			devServer = await startViteServer(kit2ViteCli, 'dev', appDir);
+			for (const route of ['/dynamic', '/']) {
+				const offset = devServer.outputOffset();
+				const devRes = await fetch(`${devServer.url}${route}`);
+				const devBody = await devRes.text();
+				expect(devRes.status).toBe(500);
+				const logs = await devServer.waitForOutput(offset, 'WebSocket platform not available in dev. Add the Vite plugin.');
+				expect(devBody + '\n' + logs).toContain('WebSocket platform not available in dev. Add the Vite plugin.');
+				expect(devBody + '\n' + logs).toContain('uws()');
+			}
+		} finally {
+			if (previewServer) await previewServer.close();
+			if (devServer) await devServer.close();
+			rmSync(appDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+		}
+	}, 180_000);
 });
