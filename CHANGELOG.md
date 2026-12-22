@@ -116,8 +116,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cursor and Smooth append short sequences of packed numbers (up to 16
   bytes) directly to the frame without allocating a temporary byte view.
 - Smooth reuses active numeric streams across grouped updates that also
-  change literal fields, leaves previous values and field types intact on
-  a truncated group, and reuses row stream lookups across consecutive
+  change literal fields, and reuses row stream lookups across consecutive
   repeated numeric groups. Each update still returns its own state object.
   Owner acknowledgements with one changed text field write directly into
   the outgoing frame while keeping a detached baseline value.
@@ -125,8 +124,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   store connections omit five debug notices (overload, revocation, binary
   ingress, permanent closure and dropped sends) that only explicit
   `connect({ debug: true })` or `connectCore({ debug: true })` connections
-  can enable. Compressed browser bundle limits reflect the new sizes across
-  all 13 entries.
+  can enable.
 - The [migration guide](./MIGRATION.md#replace-adapter-node) shows how to replace adapter-node for HTTP and when to use a local build for SvelteKit 3.
 - The Docs link in the README now opens the setup guide for svelte-adapter-ws.
 - The README now recommends svelte-adapter-uws for production until svelte-adapter-ws reaches 0.6.0.
@@ -157,8 +155,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The [cluster relay](docs/deployment.md) carries each wire value once in its
   envelope, wakes waiting peers once per group of frames and reassembles
   large frames in one buffer across ring refills.
-- Cursor batches reuse coordinate storage. Cursor and Smooth decoders
-  restore earlier positions when a group ends with an incomplete update.
+- Cursor batches reuse coordinate storage.
 - Smooth updates and acknowledgements reuse the two words of each
   double-precision value while encoding and decoding. The wire bytes
   stay the same.
