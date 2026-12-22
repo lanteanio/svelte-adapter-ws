@@ -71,6 +71,10 @@
 			{
 				"lead": "if (ws !== opening && ws !== sock) return;",
 				"ours": "if ((ws !== opening && ws !== sock) || sock.readyState !== SOCKET_OPEN) return;"
+			},
+			{
+				"lead": "\t\t\tws = null;\n\t\t\tresetSocketState();\n\t\t\tif (paused()) return;\n",
+				"ours": "\t\t\tws = null;\n\t\t\tclearSocketAttemptTimer();\n\t\t\tresetSocketState();\n\t\t\tif (paused()) return;\n"
 			}
 		]
 	},
