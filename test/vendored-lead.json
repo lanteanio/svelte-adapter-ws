@@ -336,7 +336,7 @@
 		"test/smooth-codec.test.js": "d8365630",
 		"test/wire-value.test.js": "d8365630",
 		"test/wire-codec.test.js": "d8365630",
-		"test/game-fanout.test.js": "c1b49347",
+		"test/game-fanout.test.js": "1ffb805a",
 		"src/plugins/groups/client.js": "b244f9a6",
 		"test/replay-caller-seq.test.js": "c1b49347",
 		"test/plugin-taps-built-real.test.js": "b4f6d176",
