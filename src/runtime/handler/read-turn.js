@@ -171,13 +171,14 @@ export function endParserRefusal(socket, raw) {
 		finish();
 		return;
 	}
-	if (state.holding) {
-		state.holding = false;
-		activeReadHolds--;
-	}
 	state.terminal = true;
 	// Bypass only the pending corked responses. Node owns their callbacks and
 	// discards them when the terminal refusal has drained and the socket ends.
+	// The stream does not know this write, so the hold stays until the socket
+	// closes: an uncork from a turn that ends meanwhile would start a second
+	// transport write beside it, and TLS aborts the process on two at once.
+	if (socket.closed) clearHttpRead(socket);
+	else socket.once('close', () => clearHttpRead(socket));
 	const writeRefusal = () => {
 		if (socket.destroyed) return;
 		const writable = socket._writableState;
