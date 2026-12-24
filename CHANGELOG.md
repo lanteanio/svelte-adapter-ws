@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   On Node 22 and 24 it ended the server process. The lookup now calls back after
   it has returned, as `dns.lookup` does, so code that calls it directly has to
   wait for the callback.
+- A `nat64Prefix` that cannot be read, such as one without its length or with
+  quotes around it, now refuses every URL and address with `invalid-nat64-prefix`
+  in `svelte-adapter-ws/safe-url` and in webhook delivery. It was ignored, so a
+  typing error in a prefix of your own network let the metadata address and
+  private addresses behind that prefix through. White space around the value is
+  ignored, and a blank value still means that the option is not set.
 - `parse5` 8.1.1 or newer is now required
   ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
   Older versions throw on two low surrogates in a row, and a custom

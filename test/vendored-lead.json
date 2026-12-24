@@ -2,7 +2,10 @@
 	"repo": "svelte-adapter-uws",
 	"rev": "ed86c50",
 	"exportsRevision": "d8365630",
-	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides.",
+	"declarationRevisions": {
+		"src/safe-url.d.ts": "069d5016"
+	},
+	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides, except for a declaration file in declarationRevisions, which it reads as a whole at the commit given there.",
 	"fileRevisions": {
 		"test/cluster-relay-attach-gate.test.js": "45ba04fd",
 		"src/runtime/utils/ws-compress.js": "12596fe8",
@@ -570,9 +573,9 @@
 		"src/internal/test-server-options.js": "c02445e4",
 		"src/websocket-option-keys.js": "6df72db3",
 		"test/testing-startup-options.test.js": "c02445e4",
-		"src/safe-url.js": "80cba8ed",
-		"src/safe-url.d.ts": "80cba8ed",
-		"test/safe-url.test.js": "80cba8ed",
+		"src/safe-url.js": "069d5016",
+		"src/safe-url.d.ts": "069d5016",
+		"test/safe-url.test.js": "069d5016",
 		"test/smooth-command-v2.test.js": "c1b49347",
 		"test/publishwire-resume-real.test.js": "c1b49347",
 		"test/public-value-types.test.js": "b244f9a6",
@@ -617,7 +620,7 @@
 		"src/plugins/smooth/interpolate.js": "a13ec6ee",
 		"src/runtime/utils/upgrade-admission.js": "6df72db3",
 		"test/client-lifecycle-cluster-metrics.test.js": "77ce3a01",
-		"test/webhooks-redirect-gate.test.js": "8781b4e4",
+		"test/webhooks-redirect-gate.test.js": "069d5016",
 		"test/wire-smooth-v8-hardening.test.js": "af087af8",
 		"test/crdt-dos-bounds.test.js": "d0aa6507",
 		"test/smooth-cell-events-lifecycle-packaging.test.js": "e9ab518b",
