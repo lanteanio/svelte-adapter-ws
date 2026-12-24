@@ -49,7 +49,7 @@
  *   re-checked against every IPv4 rule, so `::ffff:169.254.169.254` cannot
  *   smuggle the metadata IP past an IPv4-only check
  * - IPv4-embedding transition mechanisms, unwrapped and re-checked the same
- *   way: NAT64 across the whole of `64:ff9b::/32`, read at all six prefix
+ *   way: NAT64 across all of `64:ff9b::/32`, read at all six prefix
  *   lengths RFC 6052 section 2.2 defines, since the address text does not
  *   record which one produced it; 6to4 `2002::/16`; and ISATAP (RFC 5214),
  *   which has no prefix of its own and is recognised by its `0000:5efe` /
@@ -289,7 +289,7 @@ function parseDottedQuadV6Tail(tail) {
  * IPv4 rules, so a private or metadata IPv4 cannot be smuggled through an IPv6
  * host. The IPv4-embedding transition mechanisms get the same treatment:
  *
- * - NAT64 across the whole of `64:ff9b::/32`, the span holding the well-known
+ * - NAT64 across all of `64:ff9b::/32`, the span holding the well-known
  *   `64:ff9b::/96` (RFC 6052) and the local-use `64:ff9b:1::/48` (RFC 8215).
  *   The address text does not record which prefix length produced it, so the
  *   embedded IPv4 is read at all six lengths RFC 6052 section 2.2 defines and
@@ -1323,6 +1323,8 @@ export async function checkUrlResolved(url, options) {
  * `(hostname, cb)`, `(hostname, family, cb)`, and `(hostname, options, cb)`
  * with both single-address returns and `{ all: true }` (used by Node's
  * Happy Eyeballs `autoSelectFamily`).
+ * Like `dns.lookup`, it never calls back before it has returned, neither with
+ * an address nor with a refusal.
  *
  * Throws `TypeError` eagerly if `addresses` is empty, contains a non-IP entry,
  * or (unless `options.allowPrivate` is `true`) contains any address in a
@@ -1402,6 +1404,15 @@ export function createPinnedLookup(addresses, options) {
 		if (typeof cb !== 'function') {
 			throw new TypeError('createPinnedLookup: callback must be a function');
 		}
+		// `dns.lookup` never calls back before it has returned, and node:net
+		// counts on that. A connect that the kernel refuses at once (no route, no
+		// address of that family) would otherwise destroy the socket inside its
+		// constructor, before node:tls and node:http listen to it: its 'error'
+		// event then has no listener and ends the process.
+		const answer = cb;
+		cb = (err, address, family) => {
+			queueMicrotask(() => answer(err, address, family)); // determinism-allow: a microtask has the same order in every run
+		};
 
 		if (boundHostname !== null) {
 			const requested = normalizeLookupHostname(hostname);
