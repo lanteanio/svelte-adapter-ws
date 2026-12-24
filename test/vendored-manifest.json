@@ -1774,7 +1774,17 @@
 		"file": "src/runtime/utils/hook-boundary.js"
 	},
 	{
-		"file": "src/runtime/utils/hook-failure-diagnostic.js"
+		"file": "src/runtime/utils/hook-failure-diagnostic.js",
+		"adaptations": [
+			{
+				"lead": "import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';\n",
+				"ours": "import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';\nimport { monotonicNow } from '../runtime.js';\n"
+			},
+			{
+				"lead": "\t\t\tattributes: { errorId: SUBSCRIBE_BATCH_RESULT.id, error: diagnosticError(error) }\n\t\t});\n\t} catch { /* reporting cannot interrupt subscribe denial */ }\n}\n\n",
+				"ours": "\t\t\tattributes: { errorId: SUBSCRIBE_BATCH_RESULT.id, error: diagnosticError(error) }\n\t\t});\n\t} catch { /* reporting cannot interrupt subscribe denial */ }\n}\n\nconst UPGRADE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.UPGRADE_HOOK);\n\n/** @type {WeakMap<Function, number>} */\nconst emptyUpgradeReportedAt = new WeakMap();\n\n/**\n * Report an upgrade hook that answered with nothing: `null`, `undefined`, `0`,\n * `NaN` or `''`, bare or as the user data of `upgradeResponse()`. The upgrade\n * was refused with 401. Any client can repeat the request behind it, so each\n * hook gets one line a minute.\n *\n * @param {Function} hook\n * @param {unknown} answer one of the empty answers; they carry no application data\n */\nexport function reportEmptyUpgradeAnswer(hook, answer) {\n\ttry {\n\t\tconst now = monotonicNow();\n\t\tif (now - (emptyUpgradeReportedAt.get(hook) ?? -Infinity) < 60_000) return;\n\t\temptyUpgradeReportedAt.set(hook, now);\n\t\tconst kind = answer === null ? 'null'\n\t\t\t: answer === undefined ? 'undefined'\n\t\t\t: answer === '' ? 'an empty string'\n\t\t\t: 'the number ' + answer;\n\t\temitOperationalEvent({\n\t\t\tsource: 'svelte-adapter-ws',\n\t\t\tcomponent: UPGRADE_HOOK.component,\n\t\t\tevent: UPGRADE_HOOK.event,\n\t\t\tseverity: UPGRADE_HOOK.severity,\n\t\t\tdataClass: 'operational',\n\t\t\tmessage: UPGRADE_HOOK.problemPrefix + ' It returned ' + kind + ', which names no user, so the connection was refused with 401. '\n\t\t\t\t+ 'Return an object to accept, {} for a visitor without user data, and false to refuse.',\n\t\t\tattributes: { errorId: UPGRADE_HOOK.id }\n\t\t});\n\t} catch { /* reporting cannot interrupt the refusal */ }\n}\n\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/location-target.js",
@@ -3658,6 +3668,22 @@
 			{
 				"lead": "\tassertWireSubscribeAuthorization(options, 'authorizeWireSubscribe', 'the uws() dev plugin option authorizeWireSubscribe');\n",
 				"ours": "\tassertWireSubscribeAuthorization(options, 'authorizeWireSubscribe', 'the uws() dev plugin option authorizeWireSubscribe');\n\tassertOptionBoolean(options?.devSkipOriginCheck, 'the uws() dev plugin option devSkipOriginCheck',\n\t\t'This flag switches off the development Origin and Host checks.');\n"
+			},
+			{
+				"lead": "import { reportResumeHookError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';\n",
+				"ours": "import { reportEmptyUpgradeAnswer, reportResumeHookError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\tif (result === false) {\n",
+				"ours": "\t\t\t\t\t\t\tconst wrapped = isUpgradeResponse(result);\n\t\t\t\t\t\t\tuserData = wrapped ? result.userData : result;\n\t\t\t\t\t\t\t// Only an object accepts, as in production; see realtime.js.\n\t\t\t\t\t\t\tif (!userData) {\n\t\t\t\t\t\t\t\tif (userData !== false) reportEmptyUpgradeAnswer(upgradeHandlers.upgrade, userData);\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\tif (isUpgradeResponse(result)) {\n\t\t\t\t\t\t\t\tuserData = result.userData || {};\n",
+				"ours": "\t\t\t\t\t\t\tif (wrapped) {\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t} else {\n\t\t\t\t\t\t\t\tuserData = result || {};\n",
+				"ours": ""
 			}
 		]
 	},
@@ -4500,6 +4526,10 @@
 			{
 				"lead": "\t\t\t\tmaxConnections: 2,\n\t\t\t\twaitingRoom: false\n\t\t\t}\n\t\t}\n\t},\n",
 				"ours": "\t\t\t\tmaxConnections: 2,\n\t\t\t\twaitingRoom: false\n\t\t\t}\n\t\t}\n\t},\n\n\tswitchnull: { out: 'build-switch-null', websocket: null, precompress: ' TRUE ' },\n\tswitchempty: { out: 'build-switch-empty', websocket: '', precompress: null },\n\tswitchzero: { out: 'build-switch-zero', websocket: 0, precompress: '' },\n\tswitchon: { out: 'build-switch-on', websocket: ' On ', precompress: 0 },\n"
+			},
+			{
+				"lead": "export const FIXTURE_VARIANTS = {\n",
+				"ours": "export const FIXTURE_VARIANTS = {\n\tupgradeanswers: { out: 'build-upgrade-answers', handler: './src/hooks.ws.upgrade-answers.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 1000 } },\n"
 			}
 		]
 	},
@@ -5674,6 +5704,10 @@
 			{
 				"lead": "let uWS;\ntry {\n\tuWS = (await import('uWebSockets.js')).default;\n} catch {\n\tuWS = null;\n}\nconst describeUWS = uWS ? describe : describe.skip;\n",
 				"ours": "// createTestServer runs on node:http here, so every case runs.\nconst describeUWS = describe;\n"
+			},
+			{
+				"lead": "\t\tfor (answer of [undefined, null, {}, new User(), [1], new Map(), { status: 401, body: null }, 0, '']) {\n\t\t\texpect((await readHandshake(server.port)).status).toBe('101');\n\t\t}\n",
+				"ours": "\t\tfor (answer of [{}, new User(), [1], new Map(), { status: 401, body: null }]) {\n\t\t\texpect((await readHandshake(server.port)).status).toBe('101');\n\t\t}\n\t\tfor (answer of [undefined, null, 0, '']) {\n\t\t\texpect((await readHandshake(server.port)).status).toBe('401');\n\t\t}\n"
 			}
 		]
 	},

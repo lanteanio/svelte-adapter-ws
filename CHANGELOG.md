@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **BREAKING** An `upgrade` hook that answers `null`, `undefined`, `0`, `NaN` or
+  `''`, or returns nothing, now refuses the connection with `401`, also when the
+  value is the user data of `upgradeResponse()`. These are the answers of a
+  session lookup that found nobody, and they used to open the connection. Return
+  `{}` to accept a visitor without user data. The server logs the type of such
+  an answer, at most once a minute. See the
+  [migration guide](./MIGRATION.md#check-what-your-upgrade-hook-returns).
 - With `SSL_CERT` and `SSL_KEY` set, one client could stop the whole server
   process, every cluster worker included. Version 0.0.1 is not affected.
 - `parse5` 8.1.1 or newer is now required

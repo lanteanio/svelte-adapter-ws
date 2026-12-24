@@ -250,6 +250,35 @@ every direct peer for configured forwarding headers. Set the adapter's
 `envPrefix` to a string or omit it to use the empty prefix. Passing `null`
 fails the build.
 
+### Check what your upgrade hook returns
+
+`upgrade` accepts a connection when it returns an object and refuses it with
+`401` when it returns `false`. 0.0.1 also accepted `null`, `undefined`, `0`,
+`NaN` and `''`, which is what a session lookup answers when it finds nobody:
+`sessions.get(id)`, `rows[0]`, `session?.user`, or `lookup(id) || false` with
+an async `lookup`. These are now refused with `401`, also as the user data of
+`upgradeResponse()`.
+
+Two kinds of hook need an edit:
+
+```js
+// Guests are welcome: say so.
+export async function upgrade({ cookies }) {
+  return (await getUser(cookies.session_id)) ?? {};
+}
+
+// The hook only turns visitors away: end with an object.
+export function upgrade({ headers }) {
+  if (maintenance) return false;
+  return {};
+}
+```
+
+The server logs [`ADAPTER-ERR-UPGRADE-HOOK`](./docs/errors.md#adapter-err-upgrade-hook)
+with the type of such an answer, at most once a minute for each hook.
+`subscribe` keeps its rule, because it answers a question about one topic:
+there `null` and `undefined` allow.
+
 ### Check WebSocket options and hooks
 
 Use booleans for `sendPingsAutomatically` and `closeOnBackpressureLimit`.

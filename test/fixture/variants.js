@@ -32,6 +32,7 @@ const traced = {
 };
 
 export const FIXTURE_VARIANTS = {
+	upgradeanswers: { out: 'build-upgrade-answers', handler: './src/hooks.ws.upgrade-answers.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 1000 } },
 	latearm: { out: 'build-late-arm', handler: './src/hooks.ws.late-arm.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
 	resumewire: { out: 'build-resume-wire', handler: './src/hooks.ws.resume-wire.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
 	controlboundary: { out: 'build-control-boundary', handler: './src/hooks.ws.control-boundary.js', websocket: { allowedOrigins: '*' } },

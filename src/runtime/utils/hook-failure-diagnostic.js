@@ -1,5 +1,6 @@
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';
+import { monotonicNow } from '../runtime.js';
 
 const SHUTDOWN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.WS_SHUTDOWN_HOOK_THREW);
 const DEFERRED_UPGRADE = adapterErrorDefinition(ADAPTER_ERROR_IDS.UPGRADE_DEFERRED);
@@ -115,6 +116,42 @@ export function reportSubscribeBatchResultError(error) {
 			attributes: { errorId: SUBSCRIBE_BATCH_RESULT.id, error: diagnosticError(error) }
 		});
 	} catch { /* reporting cannot interrupt subscribe denial */ }
+}
+
+const UPGRADE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.UPGRADE_HOOK);
+
+/** @type {WeakMap<Function, number>} */
+const emptyUpgradeReportedAt = new WeakMap();
+
+/**
+ * Report an upgrade hook that answered with nothing: `null`, `undefined`, `0`,
+ * `NaN` or `''`, bare or as the user data of `upgradeResponse()`. The upgrade
+ * was refused with 401. Any client can repeat the request behind it, so each
+ * hook gets one line a minute.
+ *
+ * @param {Function} hook
+ * @param {unknown} answer one of the empty answers; they carry no application data
+ */
+export function reportEmptyUpgradeAnswer(hook, answer) {
+	try {
+		const now = monotonicNow();
+		if (now - (emptyUpgradeReportedAt.get(hook) ?? -Infinity) < 60_000) return;
+		emptyUpgradeReportedAt.set(hook, now);
+		const kind = answer === null ? 'null'
+			: answer === undefined ? 'undefined'
+			: answer === '' ? 'an empty string'
+			: 'the number ' + answer;
+		emitOperationalEvent({
+			source: 'svelte-adapter-ws',
+			component: UPGRADE_HOOK.component,
+			event: UPGRADE_HOOK.event,
+			severity: UPGRADE_HOOK.severity,
+			dataClass: 'operational',
+			message: UPGRADE_HOOK.problemPrefix + ' It returned ' + kind + ', which names no user, so the connection was refused with 401. '
+				+ 'Return an object to accept, {} for a visitor without user data, and false to refuse.',
+			attributes: { errorId: UPGRADE_HOOK.id }
+		});
+	} catch { /* reporting cannot interrupt the refusal */ }
 }
 
 /** @param {unknown} error */

@@ -54,7 +54,7 @@ import { createResumeEgress } from './runtime/handler/resume-egress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './runtime/handler/cursor-ingress.js';
 import { containMessageWorkFailure, createMessageAdmission, messageOverloadedFrame, runAdmittedMessageHook, runAdmittedMessageWork } from './runtime/utils/message-admission.js';
 import { createAttributionFailureReporter, installAttribution } from './runtime/utils/attribution.js';
-import { reportResumeHookError, reportResumeHookReadError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';
+import { reportEmptyUpgradeAnswer, reportResumeHookError, reportResumeHookReadError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { normalizeEgressOptions, createEgressAccount, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './runtime/utils/egress-account.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
@@ -4639,7 +4639,11 @@ export async function createTestServer(input = {}) {
 							releaseInFlight();
 						});
 					}
-					if (result === false) {
+					const wrapped = isUpgradeResponse(result);
+					let userData = wrapped ? result.userData : result;
+					// Only an object accepts, as in production; see realtime.js.
+					if (!userData) {
+						if (userData !== false) reportEmptyUpgradeAnswer(handler.upgrade, userData);
 						mUpgradeRejectedT?.inc({ reason: 'auth_rejected' });
 						res.cork(() => {
 							res.writeStatus('401 Unauthorized');
@@ -4649,10 +4653,8 @@ export async function createTestServer(input = {}) {
 						releaseInFlight();
 						return;
 					}
-					let userData;
 					let responseHeaders = null;
-					if (isUpgradeResponse(result)) {
-						userData = result.userData || {};
+					if (wrapped) {
 						responseHeaders = result.headers;
 						// Same shared guard as the production runtime, with the same
 						// consequence: throwing here takes the hook-error path below
@@ -4671,8 +4673,6 @@ export async function createTestServer(input = {}) {
 						// Same one-shot Cloudflare advisory production gives, so an app
 						// developing against this server is not told a different story.
 						if (responseHeaders) warnSetCookieOnUpgradeOnce(responseHeaders);
-					} else {
-						userData = result || {};
 					}
 					userData = copyUpgradeUserData(userData);
 					if (!userData.remoteAddress) userData.remoteAddress = clientIp;

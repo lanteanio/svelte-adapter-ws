@@ -48,7 +48,7 @@ import { PRESSURE_REASON_CODES } from '../observability-manifest.js';
 import { parentPort, threadId, workerData } from 'node:worker_threads';
 import { isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig } from '../utils/origin.js';
 import { createAttributionFailureReporter, installAttribution } from '../utils/attribution.js';
-import { reportResumeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from '../utils/hook-failure-diagnostic.js';
+import { reportEmptyUpgradeAnswer, reportResumeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from '../utils/hook-failure-diagnostic.js';
 import { reportRecoverHookError } from '../utils/recover-hook-diagnostic.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders } from '../utils/upgrade-headers.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './upgrade-refusal.js';
@@ -1624,21 +1624,22 @@ export async function handleUpgrade(req, socket, head) {
 				return;
 			}
 			const result = outcome.value;
-			if (result === false) {
+			const wrapped = isUpgradeResponse(result);
+			const userData = wrapped ? /** @type {any} */ (result).userData : result;
+			// Only an object accepts. `false` refuses, and so does the answer of a
+			// lookup that found nobody: null, undefined, 0, NaN or ''.
+			if (!userData) {
+				if (userData !== false) reportEmptyUpgradeAnswer(wsModule.upgrade, userData);
 				noteUpgradeRejection(headers, 'auth_rejected', directPeerTrusted);
 				refuseUpgrade(socket, 401, 'Unauthorized');
 				releaseInFlight();
 				return;
 			}
-			let userData;
-			if (isUpgradeResponse(result)) {
-				userData = /** @type {any} */ (result).userData || {};
+			if (wrapped) {
 				const responseHeaders = snapshotUpgradeHeaders(/** @type {any} */ (result).headers);
 				if (responseHeaders && Object.keys(responseHeaders).length > 0) {
 					upgradeExtraHeaders.set(req, responseHeaders);
 				}
-			} else {
-				userData = result || {};
 			}
 			// Reading application properties can throw. Finish the snapshot
 			// under the hook's error handling before scheduling acceptance.

@@ -55,7 +55,7 @@ import { readMetricMirror, createMetricMirror, beginMetricRegistration, detachPl
 import { mergeSamples } from './runtime/utils/metrics-merge.js';
 import { privateValueMetadata } from './runtime/utils/observability-privacy.js';
 import { createAttributionFailureReporter, installAttribution } from './runtime/utils/attribution.js';
-import { reportResumeHookError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';
+import { reportEmptyUpgradeAnswer, reportResumeHookError, reportShutdownHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from './runtime/utils/hook-failure-diagnostic.js';
 import { reportRecoverHookError } from './runtime/utils/recover-hook-diagnostic.js';
 import { canonicalizeAddress } from './runtime/utils/address.js';
 import { authRequestBody, refuseUnreadBody } from './vite-request-body.js';
@@ -3718,13 +3718,16 @@ export default function uws(options = {}) {
 								else if (!socket.destroyed) socket.destroy();
 								return;
 							}
-							if (result === false) {
+							const wrapped = isUpgradeResponse(result);
+							userData = wrapped ? result.userData : result;
+							// Only an object accepts, as in production; see realtime.js.
+							if (!userData) {
+								if (userData !== false) reportEmptyUpgradeAnswer(upgradeHandlers.upgrade, userData);
 								socket.write('HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\n\r\nUnauthorized');
 								socket.destroy();
 								return;
 							}
-							if (isUpgradeResponse(result)) {
-								userData = result.userData || {};
+							if (wrapped) {
 								// Validated exactly as production validates it, so a malformed
 								// header name or value throws here rather than reaching the
 								// handshake - an app cannot verify a broken upgrade in dev and
@@ -3738,8 +3741,6 @@ export default function uws(options = {}) {
 									warnSetCookieOnUpgradeOnce(responseHeaders);
 									pendingUpgradeHeaders.set(req, responseHeaders);
 								}
-							} else {
-								userData = result || {};
 							}
 							userData = copyUpgradeUserData(userData);
 						} catch (err) {
