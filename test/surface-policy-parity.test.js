@@ -1256,9 +1256,10 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// exact count forces every added or removed call site through this table.
 	// The held-at-landing branches settle through settleHeldSubscribe - the
 	// plain settle cannot read the membership's provenance there - and the
-	// hook-DENIAL exits settle through settleDeniedSubscribe, which answers
+	// hook-DENIAL and post-hook capacity exits settle through settleDeniedSubscribe, which answers
 	// whether a membership the denied attempt installed mid-window must be
-	// unwound. All three spellings are pinned, because a lane that reverts to
+	// unwound. A landing without membership settles through landPendingSubscribe,
+	// which runs the unsubscribe hook again for a revoked attempt. All spellings are pinned, because a lane that reverts to
 	// the plain settle at either branch loses its provenance reading silently
 	// and stays green otherwise.
 	//
@@ -1266,23 +1267,21 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// observer authorization and pending tap installation each begin a token.
 	// Both use closeEnrolment to settle and read denial provenance. trackedUnsubscribe
 	// tombstones there. The per-surface rows cannot see it, so it is counted
-	// where it lives.
+	// where it lives. The derived lane also records the tap it is asked for, so
+	// an unsubscribe of the tap cancels it. That one settles plainly: whoever
+	// holds the tap meanwhile got it from another attempt.
 	// Each single wire lane also settles three held/recover refusals: the
 	// held authority check, cancelled recovery, and the post-resume recheck.
 	// The test server final gate now settles without granting, as production
 	// does; the dev lane keeps that refusal in its shared landing branch.
 	const ENROLMENT = [
-		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 2 },
-		// Each surface settles pending tokens across three enrollers (10 calls total):
-		// - single wire subscribe: disconnect recovery exit (stopClosedSubscribe),
-		//   cap refusal, post-resume landing denial (plus pre-resume landing in dev),
-		//   and landing grant;
-		// - batch wire subscribe: disconnect recovery exit (stopClosedBatch),
-		//   cap refusal, and landing grant (cap and grant share settleV in dev);
-		// - programmatic platform.subscribe: closed-socket abort, cap refusal, and grant.
-		{ fn: 'settlePendingSubscribe', production: 10, testing: 10, dev: 10, shared: 1 },
+		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 3 },
+		// Each surface settles pending tokens in the closed-socket exits of its three
+		// enrollers: stopClosedSubscribe, stopClosedBatch and platform.subscribe.
+		{ fn: 'settlePendingSubscribe', production: 3, testing: 3, dev: 3, shared: 3 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
-		{ fn: 'settleDeniedSubscribe', production: 6, testing: 6, dev: 6, shared: 1 },
+		{ fn: 'settleDeniedSubscribe', production: 9, testing: 9, dev: 8, shared: 2 },
+		{ fn: 'landPendingSubscribe', production: 3, testing: 3, dev: 4, shared: 0 },
 		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 1 }
 	];
 	const KEY = {

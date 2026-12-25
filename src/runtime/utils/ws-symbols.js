@@ -171,7 +171,7 @@ export function beginPendingSubscribe(ud, topic, held = false) {
 	if (!pending) pending = ud[WS_PENDING_SUBSCRIBES] = new Map();
 	let entry = pending.get(topic);
 	if (!entry) {
-		entry = { epoch: 0, inflight: 0, granted: held === true };
+		entry = { epoch: 0, inflight: 0, granted: held === true, unwind: false };
 		pending.set(topic, entry);
 	}
 	entry.inflight++;
@@ -349,14 +349,15 @@ export function settleHeldSubscribe(ud, topic, token) {
  * @param {any} ud - the connection's userData
  * @param {string} topic
  * @param {number} token - the value {@link beginPendingSubscribe} returned
- * @param {boolean} held - whether the connection currently holds the topic;
- * `false` short-circuits to 'deny' (nothing exists to unwind)
+ * @param {boolean} held - whether something may have to be undone: the
+ * connection holds the topic, or the hook admitted it and may have set up state
  * @returns {'deny' | 'deny-unwind'}
- *   'deny' - answer the denial and leave membership alone: either nothing is
- *   held, live authority backs the membership, or another attempt is still in
+ *   'deny' - answer the denial and undo nothing: either there is nothing to
+ *   undo, live authority backs the topic, or another attempt is still in
  *   flight to judge it.
- *   'deny-unwind' - the membership is held, this is the last attempt to leave,
- *   and no live authority backs it; unwind before answering the denial.
+ *   'deny-unwind' - this is the last attempt to leave, no live authority backs
+ *   the topic, and this attempt or an earlier one that deferred to it left
+ *   something behind; unwind before answering the denial.
  */
 export function settleDeniedSubscribe(ud, topic, token, held) {
 	const pending = ud[WS_PENDING_SUBSCRIBES];
@@ -367,8 +368,30 @@ export function settleDeniedSubscribe(ud, topic, token, held) {
 	if (--entry.inflight <= 0) pending.delete(topic);
 	ud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;
 	if (entry.inflight <= 0) flushPendingSubscribeWaiters(entry);
-	if (!held || granted || !last) return 'deny';
-	return 'deny-unwind';
+	if (held) entry.unwind = true;
+	return granted || !last || !entry.unwind ? 'deny' : 'deny-unwind';
+}
+
+/**
+ * Settle an attempt the hook admitted, on a topic the connection does not hold.
+ * Answers whether the membership may be installed.
+ *
+ * When the topic was unsubscribed while the hook ran, the hook can have set up
+ * its state (a plugin join) after the unsubscribe hook. That hook then runs here
+ * once more.
+ *
+ * @param {any} ws
+ * @param {any} ud - the connection's userData
+ * @param {string} topic
+ * @param {number} token - the value {@link beginPendingSubscribe} returned
+ * @param {boolean} [allowed] - the adapter's own verdict on the topic
+ * @returns {boolean}
+ */
+export function landPendingSubscribe(ws, ud, topic, token, allowed = true) {
+	const revoked = isPendingSubscribeCancelled(ud, topic, token);
+	if (allowed && !revoked) return settlePendingSubscribe(ud, topic, token, true);
+	if (settleDeniedSubscribe(ud, topic, token, revoked) === 'deny-unwind') ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+	return false;
 }
 
 /**
@@ -393,6 +416,9 @@ export function settleDeniedSubscribe(ud, topic, token, held) {
  * @param {string} topic
  */
 export function unwindRevokedMembership(ws, topic) {
+	// Only hook state was left behind. The connection's observer taps and its
+	// publish grant for the topic, if any, do not come from the refused attempt.
+	if (!ws.getUserData()[WS_SUBSCRIPTIONS]?.has(topic)) return;
 	releaseDerivedSubscriptions(ws, topic);
 	trackedUnsubscribe(ws, topic);
 }
@@ -487,9 +513,11 @@ export const WS_REVOKED_UNSUBSCRIBE = Symbol.for('adapter-uws.platform.revoked-u
  * pass `platform.checkSubscribe` with `requireGrant`): a completed allow for
  * a held topic marks its membership as live authority for sibling landings,
  * which is only sound when the allow really is the app's decision.
+ * @param {string} [tap] - the derived topic, when an unsubscribe of it alone has
+ * to cancel the attempt too; a caller inside {@link pendingSubscribe} has that
  * @returns {Promise<boolean>} true when the caller may install its tap
  */
-export async function authorizeDerivedSubscribe(ws, topic, authorize) {
+export async function authorizeDerivedSubscribe(ws, topic, authorize, tap) {
 	let ud;
 	try { ud = ws.getUserData(); } catch { return false; }
 	const subs = ud[WS_SUBSCRIPTIONS];
@@ -503,13 +531,16 @@ export async function authorizeDerivedSubscribe(ws, topic, authorize) {
 	// other refusal on this path returns false too.
 	if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return false;
 	const token = beginPendingSubscribe(ud, topic, subs instanceof Set && subs.has(topic));
+	const tapToken = tap === undefined ? 0 : beginPendingSubscribe(ud, tap, subs instanceof Set && subs.has(tap));
 	let denied = true;
 	try {
 		denied = Boolean(await authorize());
 	} catch {
 		denied = true;
 	}
-	return closeEnrolment(ws, ud, topic, token, !denied, false);
+	// Settled without a verdict on a tap that is held: it is not this attempt's.
+	const wanted = tap === undefined || settlePendingSubscribe(ud, tap, tapToken);
+	return closeEnrolment(ws, ud, topic, token, !denied, false) && wanted;
 }
 
 /**
@@ -1243,6 +1274,16 @@ export function releaseSubscription(ws, topic) {
 		if (releaseMembership(ws, ud, prefix + topic)) removed = true;
 	}
 	return removed;
+}
+
+/**
+ * Take the tap from a former member. Unlike {@link trackedUnsubscribe} it is no
+ * revocation: a subscribe of the client's own that still waits can land.
+ * @param {any} ws
+ * @param {string} tap
+ */
+export function releaseMemberTap(ws, tap) {
+	try { releaseMembership(ws, ws.getUserData(), tap); } catch { /* socket closed */ }
 }
 
 /** @param {any} ws @param {any} ud @param {string} topic */

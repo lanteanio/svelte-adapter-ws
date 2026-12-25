@@ -15,13 +15,14 @@ import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function evictionHandler(createPresence, { maxTopics = 2, grace = 0 } = {}) {
+function evictionHandler(createPresence, { maxTopics = 2, grace = 0, snapshotRateLimit } = {}) {
 	const presence = createPresence({
 		key: 'id',
 		heartbeat: 0,
 		topicThrottle: 0,
 		maxTopics,
 		grace,
+		snapshotRateLimit,
 		select: (ud) => ({ id: ud.id, name: ud.name })
 	});
 	const auditWatchers = new Set();
@@ -286,6 +287,21 @@ for (const surface of surfaces) {
 				count: 1,
 				members: [{ id: 'alice', name: 'Alice' }]
 			});
+		}, 30_000);
+
+		it('still answers a snapshot that a member waits for when its topic is evicted', async () => {
+			server = await surface.start({ snapshotRateLimit: { burst: 1, refillPerSec: 0.5 } });
+			const alice = await connect('alice');
+			await subscribe(alice, 't1');
+			// The first one takes the only token, so the second waits two seconds.
+			alice.send({ type: 'presence-snapshot', topic: 'elsewhere' });
+			alice.send({ type: 'presence-snapshot', topic: 't1' });
+			expect((await roster(alice, 't1')).count).toBe(1);
+			const before = stateFrames(alice, 't1').length;
+			for (const topic of ['t2', 't3']) await subscribe(await connect('in-' + topic), topic);
+			expect((await roster(alice, 't1')).count).toBe(0);
+			expect(stateFrames(alice, 't1')).toHaveLength(before);
+			await vi.waitFor(() => expect(stateFrames(alice, 't1')).toHaveLength(before + 1), { timeout: 6000 });
 		}, 30_000);
 
 		it('does not let an evicted connection remove a fresh member with the same key on leave or close', async () => {

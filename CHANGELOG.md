@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   svelte-adapter-uws-extensions, or pass `perWorker: true` for a cache in front of
   a store that all workers share. See the
   [migration guide](./MIGRATION.md#keep-sessions-in-one-place).
+- A user removed from a room with `platform.unsubscribe` no longer returns to its
+  presence list and channel when an async `subscribe` hook was still checking a
+  subscribe of theirs and joined them afterwards. The same goes for a user who
+  leaves meanwhile and for a room refused with `RATE_LIMITED`. The `unsubscribe`
+  hook runs once more for such a topic.
 - With `SSL_CERT` and `SSL_KEY` set, one client could stop the whole server
   process, every cluster worker included. Version 0.0.1 is not affected.
 - `parse5` 8.1.1 or newer is now required
