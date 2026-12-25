@@ -69,7 +69,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client can no longer keep the server busy by leaving and joining a large
   presence room in turn. `snapshotRateLimit` now also paces the joins of
   `presence.hooks.subscribe`: a second join of a topic within 250 ms
-  [waits for that time](./docs/plugins.md#presence-and-cursor-snapshots).
+  [waits for that time](./docs/plugins.md#presence-and-cursor-snapshots), and the
+  fields that are set for it meanwhile wait with it.
 - `snapshotRateLimit` also covers wire subscribes to `__presence:*` and
   `__cursor:*`, which used to get a snapshot each time. Unsubscribing a topic
   drops its waiting request at once, and a refused request does not hold back
@@ -772,6 +773,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `websocket.handler` and `websocket.metrics` accept SvelteKit aliases such as
   `$lib/server/ws.js` and `kit.alias` entries. A build with an aliased handler
   used to fail the bundled-handler check.
+- A transient presence field such as `typing` that is set in the same moment as a join
+  reaches the other members. They did not hear of it before its next change.
 
 ## [0.0.2-next.0] - 2026-12-12
 

@@ -2117,7 +2117,7 @@ describe('presence plugin - field-level update + transient', () => {
 		expect(lastDiff().updates).toEqual({ '1': { typing: true, selection: { start: 1, end: 5 } } });
 	});
 
-	it('collapses an update into a same-tick join (one join diff, transient excluded, no updates)', () => {
+	it('sends a transient field set in the tick of the join as an update of the same diff', () => {
 		const ws = mockWs({ id: '1', name: 'Alice' });
 		presence.join(ws, 'room', platform);
 		presence.update(ws, 'room', { typing: true }, platform); // same tick as the join
@@ -2125,7 +2125,7 @@ describe('presence plugin - field-level update + transient', () => {
 
 		const diff = lastDiff();
 		expect(diff.joins).toEqual({ '1': { id: '1', name: 'Alice' } }); // no typing in the join
-		expect(diff.updates).toBeUndefined();
+		expect(diff.updates).toEqual({ '1': { typing: true } });
 	});
 
 	it('drops an update that collapses with a same-tick leave', () => {

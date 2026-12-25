@@ -129,7 +129,29 @@
 		"file": "src/plugins/_shared/sensitive.js"
 	},
 	{
-		"file": "src/plugins/_shared/snapshot-rate-limit.js"
+		"file": "src/plugins/_shared/snapshot-rate-limit.js",
+		"adaptations": [
+			{
+				"lead": "\t\tfor (const [topic, resolve] of bucket.waiting) {\n",
+				"ours": "\t\tfor (const [topic, { resolve }] of bucket.waiting) {\n"
+			},
+			{
+				"lead": "\t\tfor (const resolve of bucket.waiting.values()) resolve('FORBIDDEN');\n",
+				"ours": "\t\tfor (const { resolve } of bucket.waiting.values()) resolve('FORBIDDEN');\n"
+			},
+			{
+				"lead": "\t\tconst resolve = bucket?.waiting?.get(topic);\n\t\tif (!resolve) return;\n\t\tif (bucket.waiting.size === 1) return cancel(bucket);\n\t\tbucket.waiting.delete(topic);\n\t\tresolve('FORBIDDEN');\n",
+				"ours": "\t\tconst turn = bucket?.waiting?.get(topic);\n\t\tif (!turn) return;\n\t\tif (bucket.waiting.size === 1) return cancel(bucket);\n\t\tbucket.waiting.delete(topic);\n\t\tturn.resolve('FORBIDDEN');\n"
+			},
+			{
+				"lead": "\t\t\t\tprevious('RATE_LIMITED');\n\t\t\t\treturn new Promise(resolve => bucket.waiting.set(topic, resolve));\n",
+				"ours": "\t\t\t\tprevious.resolve('RATE_LIMITED');\n\t\t\t\treturn new Promise(resolve => { previous.resolve = resolve; });\n"
+			},
+			{
+				"lead": "\t\t\t\twaiting.set(topic, resolve);\n\t\t\t\tschedule(bucket, now, wait);\n\t\t\t});\n\t\t},\n",
+				"ours": "\t\t\t\twaiting.set(topic, { resolve });\n\t\t\t\tschedule(bucket, now, wait);\n\t\t\t});\n\t\t},\n\t\t/**\n\t\t * The turn that is waited for on one topic, or undefined. A newer request\n\t\t * takes it over with whatever the caller has noted on it.\n\t\t * @returns {Record<string, any> | undefined}\n\t\t */\n\t\twaiting(ws, topic) {\n\t\t\treturn sockets.get(ws)?.waiting?.get(topic);\n\t\t},\n"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/_shared/value-kind.js"
@@ -543,6 +565,10 @@
 				"lead": "'uWebSockets.js'",
 				"ours": "'../../index.js'",
 				"all": true
+			},
+			{
+				"lead": "\t * it and every observer sees one change. A connection that is not present on\n\t * the topic is a silent no-op, and an update where no field changed is a\n\t * no-op.\n",
+				"ours": "\t * it and every observer sees one change. An update where no field changed is a\n\t * no-op, and so is one for a connection that is not present on the topic. While\n\t * a repeated join of the subscribe hook waits, its fields wait with it.\n"
 			}
 		]
 	},
@@ -624,6 +650,50 @@
 			{
 				"lead": "\t\t\t\t// platform.unsubscribe takes the tap of a member whose subscribe\n\t\t\t\t// has not landed yet, and this plugin is not told.\n\t\t\t\ttry { if (typeof ws.isSubscribed !== 'function' || ws.isSubscribed(TOPIC_PREFIX + topic)) return; }\n\t\t\t\tcatch { return; }\n\t\t\t\topenMemberTap(ws, topic, connTopics, platform);\n",
 				"ours": "\t\t\t\tif (!holdsMemberTap(ws, topic)) openMemberTap(ws, topic, connTopics, platform);\n"
+			},
+			{
+				"lead": " *   it. A connection that is not present on the topic is a silent no-op. Fields\n",
+				"ours": " *   it. A connection that is not present on the topic is a silent no-op, but\n *   while a repeated join of the subscribe hook waits, its fields wait with it. Fields\n"
+			},
+			{
+				"lead": "\t}\n\tif (typeof topicThrottle !== 'number' || !Number.isFinite(topicThrottle) || topicThrottle < 0) {\n",
+				"ours": "\t}\n\t// What arrives for a waiting join goes through update() as one object once it\n\t// lands. Its JSON is one byte longer than the count of its fields.\n\tconst maxEarlyFieldsBytes = Math.min(maxFieldsBytes - 1, maxTotalFieldsBytes);\n\tif (typeof topicThrottle !== 'number' || !Number.isFinite(topicThrottle) || topicThrottle < 0) {\n"
+			},
+			{
+				"lead": "\t}\n\n\t/**\n",
+				"ours": "\t}\n\n\t/**\n\t * The transient fields a member holds, or null.\n\t * @param {{ fields: Record<string, any> | null }} entry\n\t * @returns {Record<string, any> | null}\n\t */\n\tfunction transientData(entry) {\n\t\tlet out = null;\n\t\tif (entry.fields) for (const k of transientFields) {\n\t\t\tif (k in entry.fields) (out ??= Object.create(null))[k] = entry.fields[k];\n\t\t}\n\t\treturn out;\n\t}\n\n\t/**\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\tif (live) joins[key] = publicData(live);\n",
+				"ours": "\t\t\t\t\t\tif (live) {\n\t\t\t\t\t\t\tjoins[key] = publicData(live);\n\t\t\t\t\t\t\t// A client applies `joins` before `updates`.\n\t\t\t\t\t\t\tconst transient = transientData(live);\n\t\t\t\t\t\t\tif (transient) (updates ??= Object.create(null))[key] = transient;\n\t\t\t\t\t\t}\n"
+			},
+			{
+				"lead": "\t\tif (typeof wait === 'string') return;\n",
+				"ours": "\t\tif (typeof wait === 'string') return;\n\t\tconst turn = joins.waiting(ws, JOIN_REQUEST + topic);\n"
+			},
+			{
+				"lead": "\t\t\tif (refused === null && !lost) tracker.join(ws, topic, platform);\n\t\t}).catch(reportSubscribeHookError);\n\t}\n\n",
+				"ours": "\t\t\tif (refused !== null || lost) return;\n\t\t\ttracker.join(ws, topic, platform);\n\t\t\tapplyEarlyFields(ws, topic, turn, platform);\n\t\t}).catch(reportSubscribeHookError);\n\t}\n\n\t/**\n\t * Hand the fields that arrived while a join waited to the member it became.\n\t * @param {any} ws\n\t * @param {string} topic\n\t * @param {Record<string, any> | undefined} turn - the turn that the join waited for\n\t * @param {import('../../index.js').Platform} platform\n\t */\n\tfunction applyEarlyFields(ws, topic, turn, platform) {\n\t\tconst early = turn?.early;\n\t\tif (!early) return;\n\t\tturn.early = undefined;\n\t\ttracker.update(ws, topic, early.fields, platform);\n\t}\n\n"
+			},
+			{
+				"lead": "\t\t\topenMemberTap(ws, topic, connTopics, platform);\n",
+				"ours": "\t\t\topenMemberTap(ws, topic, connTopics, platform);\n\t\t\t// Server code can join while the client's own join still waits.\n\t\t\tapplyEarlyFields(ws, topic, joins?.waiting(ws, JOIN_REQUEST + topic), platform);\n"
+			},
+			{
+				"lead": "\t\t\tconst connTopics = wsTopics.get(ws);\n\t\t\tconst connEntry = connTopics && connTopics.get(topic);\n\t\t\tif (!connEntry) return;\n\t\t\tconst users = topicPresence.get(topic);\n\t\t\tconst entry = users && users.get(connEntry.key);\n",
+				"ours": "\t\t\t// While a join of the client's waits for its turn, the turn collects them.\n\t\t\tconst connTopics = wsTopics.get(ws);\n\t\t\tconst connEntry = connTopics && connTopics.get(topic);\n\t\t\tconst turn = connEntry ? undefined : joins?.waiting(ws, JOIN_REQUEST + topic);\n\t\t\tconst users = topicPresence.get(topic);\n\t\t\tconst entry = turn ? (turn.early ??= { fields: null, fieldsBytes: 0 }) : connEntry && users && users.get(connEntry.key);\n"
+			},
+			{
+				"lead": "\t\t\tif (entry.fieldsBytes + deltaBytes > maxTotalFieldsBytes) return;\n\t\t\tfor (const k of Object.keys(changed)) entry.fields[k] = changed[k];\n\t\t\tentry.fieldsBytes += deltaBytes;\n\t\t\tbufferUpdate(topic, connEntry.key, changed, platform);\n",
+				"ours": "\t\t\tif (entry.fieldsBytes + deltaBytes > (turn ? maxEarlyFieldsBytes : maxTotalFieldsBytes)) return;\n\t\t\tfor (const k of Object.keys(changed)) entry.fields[k] = changed[k];\n\t\t\tentry.fieldsBytes += deltaBytes;\n\t\t\tif (connEntry) bufferUpdate(topic, connEntry.key, changed, platform);\n"
+			},
+			{
+				"lead": "\t *   join   -> { op: 'join' }            - flush reads the live `publicData`\n",
+				"ours": "\t *   join   -> { op: 'join' }            - flush reads the live `publicData`,\n\t *                                          and puts transient fields in `updates`\n"
+			},
+			{
+				"lead": "\t *   - pending join   -> drop (the join roster already carries the durable\n\t *     fields via `publicData`; a transient change is correctly excluded)\n",
+				"ours": "\t *   - pending join   -> drop (the flush reads the live entry anyway)\n"
 			}
 		]
 	},
@@ -4607,7 +4677,13 @@
 		"file": "test/fixture/src/hooks.ws.parkmany.js"
 	},
 	{
-		"file": "test/fixture/src/hooks.ws.presence.js"
+		"file": "test/fixture/src/hooks.ws.presence.js",
+		"adaptations": [
+			{
+				"lead": "\t}\n",
+				"ours": "\t}\n\t// Server code that lets the visitor in and says something about them.\n\tif (env && env.type === 'let-in') {\n\t\tplatform.subscribe(ws, env.topic).then(() => presence.update(ws, env.topic, env.fields, platform));\n\t}\n"
+			}
+		]
 	},
 	{
 		"file": "test/fixture/src/hooks.ws.presence-cluster.js"
@@ -5310,7 +5386,17 @@
 		]
 	},
 	{
-		"file": "test/presence.test.js"
+		"file": "test/presence.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('collapses an update into a same-tick join (one join diff, transient excluded, no updates)', () => {\n",
+				"ours": "\tit('sends a transient field set in the tick of the join as an update of the same diff', () => {\n"
+			},
+			{
+				"lead": "\t\texpect(diff.updates).toBeUndefined();\n",
+				"ours": "\t\texpect(diff.updates).toEqual({ '1': { typing: true } });\n"
+			}
+		]
 	},
 	{
 		"file": "test/protection-posture-unit.test.js",

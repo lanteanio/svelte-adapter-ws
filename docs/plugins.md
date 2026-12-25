@@ -94,8 +94,9 @@ have a budget of their own with the same settings, and its burst is at least
 `maxTopicsPerConnection` (100), so a page or a reconnect joins all its topics
 at once. A client that leaves a topic and joins it again within 250 ms joins
 when that time is over: its subscription works at once, but the roster arrives
-and other members see it up to 250 ms later. When it leaves before that, nobody
-hears of the second join. A direct `presence.join()` is not paced, so a
+and other members see it up to 250 ms later. Fields that `presence.update` sets in
+that time appear with the join, as many as one update may hold (`maxFieldsBytes`).
+When it leaves before that, nobody hears of the second join. A direct `presence.join()` is not paced, so a
 `subscribe` hook of your own should call `presence.hooks.subscribe(ws, topic, ctx)`
 instead.
 
