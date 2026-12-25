@@ -3,7 +3,7 @@
 	"rev": "ed86c50",
 	"exportsRevision": "d8365630",
 	"declarationRevisions": {
-		"src/plugins/groups/server.d.ts": "30448ef5"
+		"src/plugins/groups/server.d.ts": "6074d521"
 	},
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides, except for a declaration file in declarationRevisions, which it reads as a whole at the commit given there.",
 	"fileRevisions": {
@@ -1712,19 +1712,31 @@
 			]
 		},
 		"src/plugins/groups/server.d.ts": {
-			"rev": "30448ef5",
+			"rev": "6074d521",
 			"ranges": [
+				[
+					25,
+					26,
+					25,
+					28
+				],
+				[
+					26,
+					26,
+					12,
+					13
+				],
 				[
 					108,
 					109,
-					118,
-					121
+					120,
+					123
 				],
 				[
 					118,
 					119,
-					130,
-					131
+					132,
+					133
 				]
 			]
 		},

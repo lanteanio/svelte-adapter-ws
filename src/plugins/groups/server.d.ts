@@ -22,7 +22,10 @@ export interface GroupOptions {
 	 */
 	onJoin?: (ws: WebSocket<any>, role: GroupRole) => GroupRole | false | void;
 
-	/** Called after a member leaves. */
+	/**
+	 * Called after a member leaves, not for a visitor whom `onJoin` let in but
+	 * who never became one.
+	 */
 	onLeave?: (ws: WebSocket<any>, role: GroupRole) => void;
 
 	/** Called when a join is rejected because the group is full. */
