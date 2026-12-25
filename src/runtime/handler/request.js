@@ -211,9 +211,9 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 	// the wire, after which no error response can be sent; `closedByServer`
 	// marks an abort this runtime caused (a source that failed mid-body), so
 	// the failure is still reported where a client-initiated abort stays silent.
-	/** @type {{ aborted: boolean, responseStarted: boolean, closedByServer: boolean, bodyReceived: boolean, signal: AbortSignal | null, cancelResponse: (() => void) | null }} */
+	/** @type {{ aborted: boolean, responseStarted: boolean, closedByServer: boolean, bodyReceived: boolean, signal: import('../utils/request-signal.js').RequestAbort | null, cancelResponse: (() => void) | null }} */
 	const state = { aborted: false, responseStarted: false, closedByServer: false, bodyReceived: false, signal: null, cancelResponse: null };
-	/** @type {AbortController | null} */
+	/** @type {import('../utils/request-signal.js').RequestAbort | null} */
 	let signalController = null;
 	// The RED observation rides the SAME terminal hook as the in-flight
 	// accounting, so probes, realtime routes, static assets and SSR are all

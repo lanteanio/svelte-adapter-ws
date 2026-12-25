@@ -1033,6 +1033,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   completes never sees it, and neither does one whose client leaves after its
   body arrived, so a form action that has its data finishes what it started.
   `createTestServer`'s admin lane aborts it on a disconnect too.
+  It is the signal that a `Request` makes for itself, so a request does not
+  follow a second one.
 
 - **Server entries a Vite plugin adds to the build are bundled and run at
   startup.** A `__`-prefixed `.js` entry in the server build, such as the

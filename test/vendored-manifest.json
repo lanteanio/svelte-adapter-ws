@@ -1896,6 +1896,9 @@
 		"file": "src/runtime/utils/rate-limiter.js"
 	},
 	{
+		"file": "src/runtime/utils/request-signal.js"
+	},
+	{
 		"file": "src/runtime/utils/request-id.js",
 		"adaptations": [
 			{
@@ -5197,6 +5200,18 @@
 				"ours": "\tit('uses the nearest unlisted hop in a short chain written by a trusted proxy', () => {\n\t\tconst { headers } = collect([['x-forwarded-for', '203.0.113.7']]);\n\t\tconst resolve = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 2, matcher });\n\t\texpect(resolve('10.0.0.1', headers, '10.0.0.1')).toBe('203.0.113.7');"
 			}
 		]
+	},
+	{
+		"file": "test/helpers/request-signal-cases.mjs"
+	},
+	{
+		"file": "test/request-signal-own-controller.test.js"
+	},
+	{
+		"file": "test/helpers/free-port.js"
+	},
+	{
+		"file": "test/auth-request-signal-real.test.js"
 	},
 	{
 		"file": "test/request-signal-real.test.js"

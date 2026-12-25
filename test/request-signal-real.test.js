@@ -1,7 +1,6 @@
 // `request.signal` on the built runtime aborts when the client goes away before
-// its request body has arrived in full - always, for a request without one -
-// which is when SvelteKit's own Node adapter aborts it, and when shutdown stops
-// waiting for the request. A request whose response completes never sees it.
+// its request body has arrived in full - always, for GET and HEAD -
+// and when shutdown stops waiting for the request. A request whose response completes never sees it.
 //
 // The runtime runs in this process, so the fixture routes record what their
 // signal did on globalThis, including a count of handlers that have begun
@@ -10,6 +9,10 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import net from 'node:net';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+import { freePort } from './helpers/free-port.js';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -33,6 +36,13 @@ function openRequest(port, head, body = '') {
 const get = (path) => `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\n`;
 const post = (path, length) => `POST ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/octet-stream\r\nContent-Length: ${length}\r\n`;
 
+const forms = [
+	['request.signal', '/slow-hold?ms=1500'],
+	['the signal of its clone', '/slow-hold?ms=1500&as=clone'],
+	['the signal of a Request built from it', '/slow-hold?ms=1500&as=copy'],
+	['the request a route forwards with fetch', '/slow-hold?ms=1500&as=fetch']
+];
+
 describeUWS('request.signal on an SSR route', () => {
 	let server;
 	let state;
@@ -47,10 +57,10 @@ describeUWS('request.signal on an SSR route', () => {
 	}, 400000);
 	afterAll(async () => { await server?.stop(); });
 
-	it('aborts when the client goes away mid-request', async () => {
+	it.each(forms)('aborts %s when the client goes away mid-request', async (_, target) => {
 		const before = aborts().length;
 		const began = started();
-		const socket = openRequest(server.port, get('/slow-hold?ms=1500'));
+		const socket = openRequest(server.port, get(target).replace('127.0.0.1', '127.0.0.1:' + server.port));
 		await until(() => started() === began + 1, 'the handler to watch its signal');
 		socket.destroy();
 		await until(() => aborts().length === before + 1, 'the signal to abort');
@@ -68,7 +78,7 @@ describeUWS('request.signal on an SSR route', () => {
 		expect(aborts().length).toBe(before);
 	});
 
-	it('does not abort a request whose body arrived in full, as the Node adapter does not', async () => {
+	it('lets a form action finish on disconnect once its body arrived in full', async () => {
 		const before = aborts().length;
 		const began = started();
 		const socket = openRequest(server.port, post('/slow-hold?ms=400', 3), 'abc');
@@ -101,6 +111,43 @@ describeUWS('request.signal on an SSR route', () => {
 		} finally {
 			socket.destroy();
 		}
+	});
+});
+
+// The suites above run in the `vm` context of the test runner. A server does
+// not, and its Request constructor lets the runtime keep the controller.
+describeUWS('request.signal on a server in its own process', () => {
+	let server;
+	let port;
+	let output = '';
+
+	beforeAll(async () => {
+		port = await freePort();
+		server = spawn(process.execPath, ['index.js'], {
+			cwd: fileURLToPath(new URL('./fixture/build/', import.meta.url)),
+			env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), ORIGIN: `http://127.0.0.1:${port}` },
+			stdio: ['ignore', 'pipe', 'pipe']
+		});
+		for (const stream of [server.stdout, server.stderr]) stream.on('data', (chunk) => { output += chunk; });
+		await until(() => /ready for traffic/i.test(output), 'the server to start', 30000);
+	}, 60000);
+	afterAll(async () => {
+		if (server.exitCode !== null) return;
+		const exited = once(server, 'exit');
+		server.kill('SIGKILL');
+		await exited;
+	});
+
+	it.each(forms)('aborts %s when the client goes away, and leaves other requests alone', async (_, target) => {
+		output = '';
+		const count = (text) => output.split(text).length - 1;
+		const staying = fetch(`http://127.0.0.1:${port}/slow-hold?ms=1501`);
+		const socket = openRequest(port, get(target).replace('127.0.0.1', '127.0.0.1:' + port));
+		await until(() => count('holding the response') === 2, 'both handlers to hold');
+		socket.destroy();
+		await until(() => count('signal aborted') > 0, 'the signal to abort');
+		expect((await staying).status).toBe(200);
+		expect(count('signal aborted')).toBe(1);
 	});
 });
 

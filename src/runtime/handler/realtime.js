@@ -128,6 +128,7 @@ import { openRequestSignal, closeRequestSignal } from './lifecycle.js';
 import { discardRefusedBody, readBody } from './ssr.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from '../utils/hook-boundary.js';
+import { buildRequest } from '../utils/request-signal.js';
 
 const OPEN = 1;
 deliveryAuthorization.setIdleHandler(flushCoalescedFor);
@@ -2895,7 +2896,7 @@ export const AUTH_ENDPOINT = typeof wsModule.authenticate === 'function' ? WS_AU
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
  * @param {string} pathname
- * @param {{ aborted: boolean, signal?: AbortSignal | null, cancelResponse?: (() => void) | null, finishBody?: (() => Promise<boolean>) | null }} state the request edge's own abort flag
+ * @param {{ aborted: boolean, signal?: import('../utils/request-signal.js').RequestAbort | null, cancelResponse?: (() => void) | null, finishBody?: (() => Promise<boolean>) | null }} state the request edge's own abort flag
  * @returns {boolean}
  */
 export function tryAuthenticateRoute(req, res, pathname, state) {
@@ -2996,14 +2997,13 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 	let cookies;
 	const controller = openRequestSignal(res, state, true);
 	try {
-		request = new Request(baseOrigin + url, {
+		request = buildRequest(baseOrigin + url, {
 			method: 'POST',
 			headers,
 			body,
-			signal: controller.signal,
 			// @ts-expect-error node accepts half-duplex request bodies
 			duplex: 'half'
-		});
+		}, controller);
 		cookies = createCookies(headers['cookie'], request.url);
 	} catch {
 		closeRequestSignal(controller);

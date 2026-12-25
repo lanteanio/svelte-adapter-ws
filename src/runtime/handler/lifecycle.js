@@ -16,6 +16,7 @@ import { advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from '../u
 import { platform } from './platform.js';
 import { runAppShutdownHook } from './app-shutdown-hook.js';
 import { onExchangeClosed } from './http-helpers.js';
+import { RequestAbort } from '../utils/request-signal.js';
 
 // Re-exported here as well as from handler.js: the reload record is read
 // against a built runtime through whichever of the two a caller reached for.
@@ -113,8 +114,8 @@ export function requestDone() {
 }
 
 /**
- * The AbortController an SSR or admin request's `request.signal` comes from,
- * registered while the request is in flight. It aborts when the client goes
+ * What ends an SSR or admin request's `request.signal`, registered while the
+ * request is in flight. It aborts when the client goes
  * away before its request body has arrived in full - always, for a request
  * without one - which is when SvelteKit's own Node adapter aborts it, and
  * when shutdown stops waiting for the request. An application that awaits
@@ -125,14 +126,14 @@ export function requestDone() {
  * `state.bodyReceived` records.
  *
  * @param {import('node:http').ServerResponse} res
- * @param {{ bodyReceived?: boolean, signal?: AbortSignal | null }} state
+ * @param {{ bodyReceived?: boolean, signal?: RequestAbort | null }} state
  * @param {boolean} [abortAfterBody] whether a disconnect also aborts after the request body completed
- * @returns {AbortController}
+ * @returns {RequestAbort}
  */
 export function openRequestSignal(res, state, abortAfterBody = false, attachClose = true) {
-	const controller = new AbortController();
+	const controller = new RequestAbort();
 	requestSignals.add(controller);
-	state.signal = controller.signal;
+	state.signal = controller;
 	if (attachClose) {
 		onExchangeClosed(res.req, res, () => {
 			if (!res.writableFinished && (abortAfterBody || !state.bodyReceived)) controller.abort();

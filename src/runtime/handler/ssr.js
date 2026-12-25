@@ -1,3 +1,4 @@
+import { buildRequest as newRequest } from '../utils/request-signal.js';
 import { ServerResponse, validateHeaderName, validateHeaderValue } from 'node:http';
 import { promisify } from 'node:util';
 import { isPromise } from 'node:util/types';
@@ -428,7 +429,7 @@ export function discardRefusedBody(req) {
  * @param {import('node:http').IncomingMessage} req
  * @param {string} baseOrigin
  * @param {Record<string, string>} headers - the collected lowercase headers
- * @param {{ aborted: boolean, bodyReceived?: boolean, signal?: AbortSignal | null }} state -
+ * @param {{ aborted: boolean, bodyReceived?: boolean, signal?: import('../utils/request-signal.js').RequestAbort | null }} state -
  *   `signal` becomes the Request's own
  * @param {import('node:http').ServerResponse} [res]
  * @returns {Request | null} null when the declared length already exceeds the limit
@@ -445,14 +446,13 @@ export function buildRequest(req, baseOrigin, headers, state, res) {
 		}
 		body = readBody(req, limit, state, res);
 	}
-	return new Request(baseOrigin + req.url, {
+	return newRequest(baseOrigin + req.url, {
 		method,
 		headers,
 		body,
-		signal: state.signal ?? undefined,
 		// @ts-expect-error
 		duplex: 'half'
-	});
+	}, state.signal);
 }
 
 /**
