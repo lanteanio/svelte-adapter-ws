@@ -354,7 +354,7 @@
 		"test/cursor-movers-real.test.js": "fb5ba2b7",
 		"test/fixture/src/hooks.ws.cursor-movers.js": "3df55988372c",
 		"test/presence-grace-real.test.js": "1dac98f6",
-		"test/helpers/gated-room-orders.js": "3d8389f5",
+		"test/helpers/gated-room-orders.js": "ff6181bc",
 		"test/fixture/src/hooks.ws.presence-grace.js": "3d8389f5",
 		"test/presence-grace.test.js": "3df55988372c",
 		"test/presence-tap-subscribe-real.test.js": "bcc16be0c861",
