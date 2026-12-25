@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an answer, at most once a minute. See the
   [migration guide](./MIGRATION.md#check-what-your-upgrade-hook-returns).
 - **BREAKING** `createSession` from `svelte-adapter-ws/plugins/session` now throws
-  at startup when `CLUSTER_WORKERS` has several workers serve requests. Each of
+  when `CLUSTER_WORKERS` has several workers serve requests. Each of
   them kept its own sessions, so a sign-out removed the session on one worker and
   the old token went on working on the others. Use `createDistributedSession` from
   svelte-adapter-uws-extensions, or pass `perWorker: true` for a cache in front of
@@ -46,10 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ignored, and a blank value still means that the option is not set.
 - A user removed from a room with `platform.unsubscribe` no longer returns to its
   presence list and channel when an async `subscribe` hook was still checking a
-  subscribe of theirs and joined them afterwards. The same goes for a user who
+  subscribe of theirs and joined them afterwards, and gets none of the cursors that
+  the hook attaches afterwards. The same goes for a user who
   leaves meanwhile and for a room refused with `RATE_LIMITED`. It holds as well when
   the hook refuses or throws after the join, and while more subscribes of theirs are
   waiting for an answer. The `unsubscribe` hook runs once more for such a topic.
+  Cursors that other server code attaches after the removal stay.
 - A presence member keeps receiving joins and leaves when its own subscribe to
   `__presence:{topic}` is refused, and gets them back with its next subscribe after
   `platform.unsubscribe` took a waiting one away. It stayed listed without them. A page
@@ -69,7 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client can no longer keep the server busy by leaving and joining a large
   presence room in turn. `snapshotRateLimit` now also paces the joins of
   `presence.hooks.subscribe`: a second join of a topic within 250 ms
-  [waits for that time](./docs/plugins.md#presence-and-cursor-snapshots).
+  [waits for that time](./docs/plugins.md#presence-and-cursor-snapshots), and the
+  fields that are set for it meanwhile wait with it.
 - `snapshotRateLimit` also covers wire subscribes to `__presence:*` and
   `__cursor:*`, which used to get a snapshot each time. Unsubscribing a topic
   drops its waiting request at once, and a refused request does not hold back
@@ -163,6 +166,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `pendingSubscribe(ws, topic, land, { inHook, runsHook })` has two options for plugins
+  with a function that an application may call in its `subscribe` hook, like
+  `cursors.attach`. See [plugins](./docs/plugins.md).
 - `trustTraceparent` controls which incoming trace headers the built server
   accepts. The default `'always'` keeps browser traces connected. See
   [tracing](./docs/configuration.md#tracing) for `'proxy'` and `'never'`.
@@ -403,6 +409,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A room revoked at the moment its presence or cursor snapshot request was allowed no
+  longer leaves the presence channel open, nor sends the cursor list.
+- `denials` and the browser console no longer report the refusal of a subscribe that
+  the page released before the answer came. A visitor who left a room and came back
+  while the first request still waited was shown an error, although they got in.
 - A `subscribe` hook may call `cursors.attach()` for the topic it is deciding.
   `attach` runs that hook to check the topic, so the hook ran itself about 2,000
   times for one subscribe, filled the log and refused the topic with
@@ -772,6 +783,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `websocket.handler` and `websocket.metrics` accept SvelteKit aliases such as
   `$lib/server/ws.js` and `kit.alias` entries. A build with an aliased handler
   used to fail the bundled-handler check.
+- A transient presence field such as `typing` that is set in the same moment as a join
+  reaches the other members. They did not hear of it before its next change.
 
 ## [0.0.2-next.0] - 2026-12-12
 

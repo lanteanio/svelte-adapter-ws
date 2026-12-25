@@ -17,7 +17,13 @@ after an admitted loader or setup fails, see
 
 Use `pendingSubscribe(ws, topic, land)` when a plugin authorizes and installs
 its own membership. The adapter tracks the attempt while `land` runs and can
-cancel it if the socket closes or the topic is withdrawn. Use
+cancel it if the socket closes or the topic is withdrawn. A function that
+applications may call in their `subscribe` hook, for the topic the hook decides,
+passes `{ inHook: true }` as the fourth argument: nothing is opened once that
+subscribe has been taken back, and the answer is `withdrawn`. When `land` asks the
+hook with `platform.checkSubscribe(ws, topic)`, pass `runsHook: true`: if the topic
+is taken away meanwhile, the `unsubscribe` hook then undoes what the `subscribe`
+hook has set up. Use
 `registerPluginOwnedPrefix()` for a plugin namespace and `markSideEffectHooks()`
 for hooks that observe or install plugin membership. This lets the adapter
 continue to enforce server grants for ordinary application topics.
@@ -71,8 +77,9 @@ default, `createPresence` and `createCursor` each allow a burst of 240
 requests per socket and refill 40 per second. A reconnect to 100 rooms can
 load all of them at once. For the same topic, requests within 250 ms share
 one pending refresh. The plugin checks authorization again before sending
-the latest state. A refused request, such as one that arrives before its topic
-is granted, spends from the burst but starts no wait.
+the latest state. The last cursor move that a client sends for a topic while
+its request waits counts once it is let in. A refused request, such as one that
+arrives before its topic is granted, spends from the burst but starts no wait.
 
 A wire subscribe to `__presence:<topic>` or `__cursor:<topic>` counts as a
 request too. One that has to wait also holds back the answers for the other
@@ -94,8 +101,9 @@ have a budget of their own with the same settings, and its burst is at least
 `maxTopicsPerConnection` (100), so a page or a reconnect joins all its topics
 at once. A client that leaves a topic and joins it again within 250 ms joins
 when that time is over: its subscription works at once, but the roster arrives
-and other members see it up to 250 ms later. When it leaves before that, nobody
-hears of the second join. A direct `presence.join()` is not paced, so a
+and other members see it up to 250 ms later. Fields that `presence.update` sets in
+that time appear with the join, as many as one update may hold (`maxFieldsBytes`).
+When it leaves before that, nobody hears of the second join. A direct `presence.join()` is not paced, so a
 `subscribe` hook of your own should call `presence.hooks.subscribe(ws, topic, ctx)`
 instead.
 
@@ -288,6 +296,10 @@ A `subscribe` hook may call `attach` for the topic it is deciding: the hook
 then runs once for the subscribe and once for the check.
 Both runs have to give the same answer, so count against a one-time limit
 before you call `attach`.
+When the connection leaves the topic or is taken out of it while the hook runs,
+the subscribe is refused and its `attach` does nothing. An `attach` from other
+code stands for itself: take a player out of a room with `platform.unsubscribe`,
+attach the connection again, and it watches the room's cursors.
 `cursors.detach(ws, topic)` cancels a pending attach. The `maxMovers`
 option defaults to 64 per topic per tick. Excess movers retain their latest
 position for a later tick and are counted in `stats().moversDeferred`.

@@ -19,7 +19,7 @@ import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenera
 import { BATCH_HOIST_CAP, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
-import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { followHook, hookRuns, isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
@@ -2300,7 +2300,10 @@ export default function uws(options = {}) {
 	async function runSubscribeHookV(wrapped, topic, handlers = userHandlers, wireTopic = topic, authorizationOnly) {
 		if (!handlers.subscribe) return null;
 		try {
-			const result = await handlers.subscribe(wrapped, topic, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
+			const ctx = { platform: wrapped.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly };
+			const result = await (hookRuns.storage === null || authorizationOnly
+				? handlers.subscribe(wrapped, topic, ctx)
+				: followHook(handlers, handlers.subscribe, wrapped, topic, ctx));
 			if (result === false) return 'FORBIDDEN';
 			if (typeof result === 'string') return result;
 			return null;
@@ -2322,7 +2325,10 @@ export default function uws(options = {}) {
 		if (!handlers.subscribeBatch) return null;
 		let result;
 		try {
-			result = await handlers.subscribeBatch(wrapped, topics, { platform: wrapped.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly });
+			const ctx = { platform: wrapped.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly };
+			result = await (hookRuns.storage === null || authorizationOnly
+				? handlers.subscribeBatch(wrapped, topics, ctx)
+				: followHook(handlers, handlers.subscribeBatch, wrapped, topics, ctx));
 		} catch (err) {
 			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */

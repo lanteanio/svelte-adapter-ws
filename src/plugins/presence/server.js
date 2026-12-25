@@ -173,7 +173,8 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   field-level delta: only fields whose value changed are merged into the user
  *   and broadcast in the next `diff` under `updates[key]`. The update applies to
  *   the user (per dedup key), so any of a multi-tab user's connections may call
- *   it. A connection that is not present on the topic is a silent no-op. Fields
+ *   it. A connection that is not present on the topic is a silent no-op, but
+ *   while a repeated join of the subscribe hook waits, its fields wait with it. Fields
  *   named in the `transient` option are broadcast live but excluded from the
  *   snapshot. Server-reserved field names (identity / credential-shaped; see the
  *   `clientUpdateFields` option) are stripped, and the whole update is dropped
@@ -506,6 +507,9 @@ export function createPresence(options = {}) {
 	if (!Number.isInteger(maxTotalFieldsBytes) || maxTotalFieldsBytes < 1) {
 		throw new Error('presence: maxTotalFieldsBytes must be a positive integer');
 	}
+	// What arrives for a waiting join goes through update() as one object once it
+	// lands. Its JSON is one byte longer than the count of its fields.
+	const maxEarlyFieldsBytes = Math.min(maxFieldsBytes - 1, maxTotalFieldsBytes);
 	if (typeof topicThrottle !== 'number' || !Number.isFinite(topicThrottle) || topicThrottle < 0) {
 		throw new Error('presence: topicThrottle must be a non-negative number');
 	}
@@ -672,6 +676,19 @@ export function createPresence(options = {}) {
 	}
 
 	/**
+	 * The transient fields a member holds, or null.
+	 * @param {{ fields: Record<string, any> | null }} entry
+	 * @returns {Record<string, any> | null}
+	 */
+	function transientData(entry) {
+		let out = null;
+		if (entry.fields) for (const k of transientFields) {
+			if (k in entry.fields) (out ??= Object.create(null))[k] = entry.fields[k];
+		}
+		return out;
+	}
+
+	/**
 	 * Broadcast a presence wire event. Routes through the binary `publishWire`
 	 * path when a codec is configured AND the platform supports it (production /
 	 * dev / test-server); otherwise falls back to the JSON `publish` - so the
@@ -832,7 +849,8 @@ export function createPresence(options = {}) {
 	 * 0.5.6 cursor always-tick rewrite locked in.
 	 *
 	 * Per-key entry shape by op (latest net change per key per flush):
-	 *   join   -> { op: 'join' }            - flush reads the live `publicData`
+	 *   join   -> { op: 'join' }            - flush reads the live `publicData`,
+	 *                                          and puts transient fields in `updates`
 	 *   leave  -> { op: 'leave', data }     - entry is gone by flush, so the
 	 *                                          leave roster value is snapshotted
 	 *   update -> { op: 'update', changed } - accumulated changed dynamic fields
@@ -873,8 +891,7 @@ export function createPresence(options = {}) {
 	 * Buffer a field-level update for the next flush, collapsing against any
 	 * op already pending for the key:
 	 *   - pending leave  -> drop (the user left this flush; the update is moot)
-	 *   - pending join   -> drop (the join roster already carries the durable
-	 *     fields via `publicData`; a transient change is correctly excluded)
+	 *   - pending join   -> drop (the flush reads the live entry anyway)
 	 *   - pending update -> accumulate the changed fields
 	 * @param {string} topic
 	 * @param {string} key
@@ -924,7 +941,12 @@ export function createPresence(options = {}) {
 						// durable fields; the user is still present (a leave would have
 						// superseded the join).
 						const live = users && users.get(key);
-						if (live) joins[key] = publicData(live);
+						if (live) {
+							joins[key] = publicData(live);
+							// A client applies `joins` before `updates`.
+							const transient = transientData(live);
+							if (transient) (updates ??= Object.create(null))[key] = transient;
+						}
 					} else if (e.op === 'leave') {
 						leaves[key] = /** @type {Record<string, any>} */ (e.data);
 					} else {
@@ -1342,6 +1364,7 @@ export function createPresence(options = {}) {
 		const wait = joins === null ? null : joins.request(ws, JOIN_REQUEST + topic);
 		if (wait === null) return tracker.join(ws, topic, platform);
 		if (typeof wait === 'string') return;
+		const turn = joins.waiting(ws, JOIN_REQUEST + topic);
 		let lost = false;
 		const stop = observeSubscriptionRemovals(ws, (removed) => {
 			if (removed !== wireTopic) return;
@@ -1350,8 +1373,24 @@ export function createPresence(options = {}) {
 		});
 		wait.then((refused) => {
 			stop?.();
-			if (refused === null && !lost) tracker.join(ws, topic, platform);
+			if (refused !== null || lost) return;
+			tracker.join(ws, topic, platform);
+			applyEarlyFields(ws, topic, turn, platform);
 		}).catch(reportSubscribeHookError);
+	}
+
+	/**
+	 * Hand the fields that arrived while a join waited to the member it became.
+	 * @param {any} ws
+	 * @param {string} topic
+	 * @param {Record<string, any> | undefined} turn - the turn that the join waited for
+	 * @param {import('../../index.js').Platform} platform
+	 */
+	function applyEarlyFields(ws, topic, turn, platform) {
+		const early = turn?.early;
+		if (!early) return;
+		turn.early = undefined;
+		tracker.update(ws, topic, early.fields, platform);
 	}
 
 	/**
@@ -1385,32 +1424,34 @@ export function createPresence(options = {}) {
 			passed = limited;
 			reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });
 			return reason;
-		}, presenceTopic);
+		}, { tap: presenceTopic, inHook: !limited, install: () => {
+			// Record the observer interest BEFORE subscribing so leaveTopic knows
+			// the socket still wants the channel even after its participant role
+			// (if any) leaves.
+			let observed = syncObservers.get(ws);
+			if (!observed) {
+				observed = new Set();
+				syncObservers.set(ws, observed);
+				// The interest ends with the tap, by whatever path the tap goes. A
+				// record left behind would keep a later leave from releasing the tap.
+				observed.stop = observeSubscriptionRemovals(ws, removed => {
+					if (removed?.startsWith(TOPIC_PREFIX)) forgetObserver(ws, removed.slice(TOPIC_PREFIX.length));
+				});
+			}
+			observed.add(topic);
+			if (!trackedSubscribe(ws, presenceTopic)) {
+				forgetObserver(ws, topic);
+				// Closed, or at the per-connection subscription cap.
+				reason = 'RATE_LIMITED';
+				return false;
+			}
+			emitTo(ws, presenceTopic, 'state', snapshotState(topicPresence.get(topic)), platform);
+			return true;
+		} });
 		if (!allowed && passed) snapshots?.unserved(ws, topic);
 		// A refusal without a reason of its own (pending-attempt budget, a
 		// revocation while the check was parked, a closed socket) is FORBIDDEN.
 		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
-		const users = topicPresence.get(topic);
-		// Record the observer interest BEFORE subscribing so leaveTopic knows
-		// the socket still wants the channel even after its participant role
-		// (if any) leaves.
-		let observed = syncObservers.get(ws);
-		if (!observed) {
-			observed = new Set();
-			syncObservers.set(ws, observed);
-			// The interest ends with the tap, by whatever path the tap goes. A
-			// record left behind would keep a later leave from releasing the tap.
-			observed.stop = observeSubscriptionRemovals(ws, removed => {
-				if (removed?.startsWith(TOPIC_PREFIX)) forgetObserver(ws, removed.slice(TOPIC_PREFIX.length));
-			});
-		}
-		observed.add(topic);
-		if (!trackedSubscribe(ws, presenceTopic)) {
-			forgetObserver(ws, topic);
-			// Closed, or at the per-connection subscription cap.
-			return 'RATE_LIMITED';
-		}
-		emitTo(ws, presenceTopic, 'state', snapshotState(users), platform);
 		return null;
 	}
 
@@ -1547,6 +1588,8 @@ export function createPresence(options = {}) {
 			}
 
 			openMemberTap(ws, topic, connTopics, platform);
+			// Server code can join while the client's own join still waits.
+			applyEarlyFields(ws, topic, joins?.waiting(ws, JOIN_REQUEST + topic), platform);
 		},
 
 		leave(ws, platform) {
@@ -1591,11 +1634,12 @@ export function createPresence(options = {}) {
 			// mid-await) is a silent no-op - presence is best-effort. The update
 			// applies to the user (per dedup key), so any of a multi-tab user's
 			// connections can set the field and every observer sees one change.
+			// While a join of the client's waits for its turn, the turn collects them.
 			const connTopics = wsTopics.get(ws);
 			const connEntry = connTopics && connTopics.get(topic);
-			if (!connEntry) return;
+			const turn = connEntry ? undefined : joins?.waiting(ws, JOIN_REQUEST + topic);
 			const users = topicPresence.get(topic);
-			const entry = users && users.get(connEntry.key);
+			const entry = turn ? (turn.early ??= { fields: null, fieldsBytes: 0 }) : connEntry && users && users.get(connEntry.key);
 			if (!entry) return;
 			// Reject an oversized or unserializable fields blob silently,
 			// before any filtering or change detection. Presence is best-effort
@@ -1675,10 +1719,10 @@ export function createPresence(options = {}) {
 			// Over the cumulative budget the WHOLE update is dropped (no
 			// partial merge), so a client cannot sneak state in field-by-field
 			// and the stored fields never exceed the budget.
-			if (entry.fieldsBytes + deltaBytes > maxTotalFieldsBytes) return;
+			if (entry.fieldsBytes + deltaBytes > (turn ? maxEarlyFieldsBytes : maxTotalFieldsBytes)) return;
 			for (const k of Object.keys(changed)) entry.fields[k] = changed[k];
 			entry.fieldsBytes += deltaBytes;
-			bufferUpdate(topic, connEntry.key, changed, platform);
+			if (connEntry) bufferUpdate(topic, connEntry.key, changed, platform);
 		},
 
 		list(topic) {

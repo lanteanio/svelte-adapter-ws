@@ -164,7 +164,18 @@ it('matches every public declaration and the relative types it references', asyn
 		const reference = readExportSources([file]).get(file);
 		expect(reference, missingLeadFile(file, LEAD.exportsFileRevisions?.[file] ?? revision)).not.toBeNull();
 		const local = readFileSync(path.join(repoRoot, file), 'utf8');
-		expect(signatures(ts, file, local, false), file).toEqual(signatures(ts, file, reference, true));
+		const expected = signatures(ts, file, reference, true);
+		// Single declarations of the file that were carried from a later commit.
+		const { rev, names = [] } = LEAD.exportsDeclarations?.[file] ?? {};
+		const later = names.length > 0 ? signatures(ts, file, readLeadAtPin([file], rev).get(file), true) : [];
+		for (const name of names) {
+			const declares = text => new RegExp('^export (?:function|interface|type|class|const) ' + name + '\\b').test(text);
+			const at = expected.findIndex(declares), taken = later.find(declares);
+			expect([at >= 0, taken !== undefined], name + ' in ' + file).toEqual([true, true]);
+			expect(taken, name + ' has not changed since, so its entry is stale').not.toBe(expected[at]);
+			expected[at] = taken;
+		}
+		expect(signatures(ts, file, local, false), file).toEqual(expected);
 		for (const { fileName } of ts.preProcessFile(reference).importedFiles) {
 			if (fileName.startsWith('.')) files.add(resolveFrom(file, fileName).replace(/\.js$/, '.d.ts'));
 		}
