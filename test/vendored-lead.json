@@ -682,10 +682,11 @@
 		"test/attribution-real.test.js": "a2c62a2f",
 		"test/presence-join-pacing.test.js": "091c6683",
 		"test/presence-join-pacing-real.test.js": "091c6683",
-		"test/groups-pacing.test.js": "30448ef5",
+		"test/groups-pacing.test.js": "27e54116",
 		"src/runtime/utils/subscribe-loop-notice.js": "eb93474e",
 		"test/subscribe-hook-loop-real.test.js": "eb93474e",
-		"test/fixture/src/hooks.ws.parkmany.js": "eb93474e"
+		"test/fixture/src/hooks.ws.parkmany.js": "eb93474e",
+		"test/gone-visitor-real.test.js": "27e54116"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -1652,7 +1653,7 @@
 			]
 		},
 		"src/plugins/groups/server.js": {
-			"rev": "30448ef5",
+			"rev": "27e54116",
 			"ranges": [
 				[
 					32,
@@ -1679,22 +1680,34 @@
 					210
 				],
 				[
+					211,
+					211,
+					233,
+					236
+				],
+				[
+					288,
+					295,
+					322,
+					331
+				],
+				[
 					310,
 					310,
-					341,
-					342
+					346,
+					347
 				],
 				[
 					397,
 					397,
-					429,
-					430
+					434,
+					435
 				],
 				[
 					414,
 					417,
-					447,
-					453
+					452,
+					458
 				]
 			]
 		},

@@ -475,6 +475,14 @@
 			{
 				"lead": "\t\t\t\tconst wait = turns.request(ws, name);\n",
 				"ours": "\t\t\t\t// Nothing is sent to a page that is a member already.\n\t\t\t\tif (members.has(ws)) return;\n\t\t\t\tconst wait = turns.request(ws, name);\n"
+			},
+			{
+				"lead": "if (!trackedSubscribe(ws, internalTopic, platform)) {",
+				"ours": "if (!trackedSubscribe(ws, internalTopic)) {"
+			},
+			{
+				"lead": "import { trackedSubscribe, trackedUnsubscribe,",
+				"ours": "import { trackedSubscribe, trackedUnsubscribe, isSubscriptionSettled,"
 			}
 		]
 	},
@@ -8242,5 +8250,8 @@
 	},
 	{
 		"file": "test/subscribe-hook-loop-real.test.js"
+	},
+	{
+		"file": "test/gone-visitor-real.test.js"
 	}
 ]

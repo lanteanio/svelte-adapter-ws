@@ -354,6 +354,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The members of a group no longer keep an entry for a visitor who left while the
+  `subscribe` hook still waited, or whose connection may hold no further topic.
 - Server modules bundled without the Vite plugin read `$env/static/*` from
   `kit.env.dir`. They always used the working directory.
 - Text such as `"false"` now fails validation for `precompress` and
