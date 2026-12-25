@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `__cursor:*`, which used to get a snapshot each time. Unsubscribing a topic
   drops its waiting request at once, and a refused request does not hold back
   the next one.
+- A `subscribe` hook that calls `platform.checkSubscribe` for the topic it is
+  deciding no longer runs itself until the server is out of memory. The call
+  answers `RATE_LIMITED` once 4096 are waiting on one connection, and the server
+  [names the cause once](./docs/errors.md#adapter-err-subscribe-hook-loop), also
+  for a hook that calls `platform.subscribe`.
 - A client can no longer keep a group busy by joining and leaving it in turn. A
   page that subscribes to a group again within 250 ms of its last join gets the
   answer when that time is over. A `subscribe` hook that calls

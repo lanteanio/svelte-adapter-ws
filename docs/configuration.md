@@ -47,6 +47,12 @@ Set `websocket.authorizeWireSubscribe: true` to require a server grant
 when no hook decides. Set it to `false` to state that every topic is public
 and silence the notice. Repeat the option on the Vite dev plugin.
 
+Decide in the hook itself. `platform.subscribe` and `platform.checkSubscribe`
+ask the hook, so calling one for the topic the hook is deciding runs the hook
+again, 4096 times for one request. The last call then answers `RATE_LIMITED`,
+and the server [says so once](./errors.md#adapter-err-subscribe-hook-loop).
+Calling them for another topic is fine unless the rule for that topic asks back.
+
 `allowSystemTopicSubscribe`, `allowNonAsciiTopics`, `authPathRequireOrigin`,
 `compressCredentialedResponses`, `unsafeSameOriginWithoutHostPin` and
 `adminAuthAcknowledged` accept only `true` or `false` (or `undefined` for the

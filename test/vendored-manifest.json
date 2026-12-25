@@ -3684,6 +3684,22 @@
 			{
 				"lead": "\tassertWireSubscribeAuthorization(options, 'authorizeWireSubscribe', 'the uws() dev plugin option authorizeWireSubscribe');\n",
 				"ours": "\tassertWireSubscribeAuthorization(options, 'authorizeWireSubscribe', 'the uws() dev plugin option authorizeWireSubscribe');\n\tassertOptionBoolean(options?.devSkipOriginCheck, 'the uws() dev plugin option devSkipOriginCheck',\n\t\t'This flag switches off the development Origin and Host checks.');\n"
+			},
+			{
+				"lead": "\t\t\tif (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';\n",
+				"ours": "\t\t\tif (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {\n\t\t\t\tnoticeSubscribeLoop();\n\t\t\t\treturn 'RATE_LIMITED';\n\t\t\t}\n"
+			},
+			{
+				"lead": "\t\t\tconst denial = await runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check');\n\t\t\tif (denial !== null) return denial;\n\t\t\tif (requireGrant) {\n",
+				"ours": "\t\t\tconst counted = beginSubscribeCheck(ws);\n\t\t\tif (counted === null) {\n\t\t\t\tnoticeSubscribeLoop();\n\t\t\t\treturn 'RATE_LIMITED';\n\t\t\t}\n\t\t\tlet denial;\n\t\t\ttry { denial = await runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check'); }\n\t\t\tfinally { endSubscribeCheck(counted); }\n\t\t\tif (denial !== null) return denial;\n\t\t\tif (requireGrant) {\n"
+			},
+			{
+				"lead": "import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';\n",
+				"ours": "import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';\nimport { noticeSubscribeLoop } from './runtime/utils/subscribe-loop-notice.js';\n"
+			},
+			{
+				"lead": " pendingSubscribeTotal, settlePendingSubscribe",
+				"ours": " pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe"
 			}
 		]
 	},
@@ -8220,5 +8236,11 @@
 				"ours": "it('sends a member that repeats its subscribe nothing', () => {\n\tconst { enter, lists } = setup();\n\tconst ws = mockWs();\n\tfor (let i = 0; i < 50; i++) expect(enter(ws)).toBeUndefined();\n\texpect(lists(ws)).toBe(1);\n});\n\n"
 			}
 		]
+	},
+	{
+		"file": "src/runtime/utils/subscribe-loop-notice.js"
+	},
+	{
+		"file": "test/subscribe-hook-loop-real.test.js"
 	}
 ]

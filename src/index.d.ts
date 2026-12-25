@@ -1939,6 +1939,7 @@ export interface Platform {
 	 * With `requireGrant`, confirmed membership is required when wire authorization
 	 * is armed, a prefix gate matches, or an exported hook lacks the observer opt-in.
 	 * The adapter checks membership again when the hook settles.
+	 * Past 4096 unanswered calls on one connection it resolves to `'RATE_LIMITED'`.
 	 */
 	checkSubscribe(
 		ws: WebSocket<unknown>,

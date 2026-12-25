@@ -45,6 +45,13 @@ describe('error catalog', () => {
 			.filter(entry => entry.id !== lead.ADAPTER_ERROR_IDS.NATIVE_LOAD)
 			.map(entry => entry.id);
 		expect(sharedOrder.length).toBeGreaterThan(0);
+		// Carried from a later lead commit than the rest of the file.
+		const later = readLeadAtPin(['src/runtime/error-registry.js'], 'eb93474e').get('src/runtime/error-registry.js');
+		const { ADAPTER_ERROR_REGISTRY: laterEntries } = await import('data:text/javascript;base64,' + Buffer.from(later).toString('base64'));
+		const loop = entry => entry.id === ADAPTER_ERROR_IDS.SUBSCRIBE_HOOK_LOOP;
+		const added = laterEntries.find(loop);
+		expect(ADAPTER_ERROR_REGISTRY.find(loop)).toEqual({ ...added, messagePrefix: added.messagePrefix.replace('svelte-adapter-uws', 'svelte-adapter-ws') });
+		sharedOrder.splice(sharedOrder.indexOf(ADAPTER_ERROR_IDS.SUBSCRIBE_OPEN) + 1, 0, added.id);
 		expect(ADAPTER_ERROR_REGISTRY.map(entry => entry.id)).toEqual(sharedOrder);
 		const refusal = entry => entry.id === ADAPTER_ERROR_IDS.RELAY_FRAME_REFUSED;
 		const reference = lead.ADAPTER_ERROR_REGISTRY.find(refusal);
