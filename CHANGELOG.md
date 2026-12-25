@@ -409,6 +409,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A room revoked at the moment its presence or cursor snapshot request was allowed no
+  longer leaves the presence channel open, nor sends the cursor list.
 - `denials` and the browser console no longer report the refusal of a subscribe that
   the page released before the answer came. A visitor who left a room and came back
   while the first request still waited was shown an error, although they got in.

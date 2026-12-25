@@ -632,10 +632,12 @@ export const WS_REVOKED_UNSUBSCRIBE = Symbol.for('adapter-uws.platform.revoked-u
  * @param {boolean} [options.runsHook] - see {@link pendingSubscribe}
  * @param {string} [options.tap] - the derived topic, when an unsubscribe of it alone has
  * to cancel the attempt too; a caller inside {@link pendingSubscribe} has that
+ * @param {() => boolean} [options.install] - installs the tap in the step that confirms
+ * the grant, so no revocation can fall in between; answers whether it could
  * @param {boolean} [options.inHook] - with `tap`, see {@link pendingSubscribe}
- * @returns {Promise<boolean>} true when the caller may install its tap
+ * @returns {Promise<boolean>} true when the caller may install its tap, or `install` did
  */
-export async function authorizeDerivedSubscribe(ws, topic, authorize, { runsHook, tap, inHook } = {}) {
+export async function authorizeDerivedSubscribe(ws, topic, authorize, { runsHook, tap, install, inHook } = {}) {
 	let ud;
 	try { ud = ws.getUserData(); } catch { return false; }
 	const subs = ud[WS_SUBSCRIPTIONS];
@@ -663,6 +665,7 @@ export async function authorizeDerivedSubscribe(ws, topic, authorize, { runsHook
 	// Settled without a verdict on a tap that is held: it is not this attempt's.
 	const wanted = tap === undefined || settlePendingSubscribe(ud, tap, tapToken);
 	if (!closeEnrolment(ws, ud, topic, token, !denied, false) || !wanted || openingRevoked(opening)) return false;
+	if (install !== undefined && !install()) return false;
 	if (tap !== undefined && opening === null) keepTap(ud, tap);
 	return true;
 }

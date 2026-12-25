@@ -1185,8 +1185,8 @@ export function createCursor(options = {}) {
 	}
 
 	/**
-	 * Authorize `topic` and subscribe the socket to its tap channel. Resolves
-	 * to null once the socket holds `__cursor:{topic}`, or in the hook of a
+	 * Authorize `topic`, subscribe the socket to its tap channel and send the
+	 * snapshot. Resolves to null once the socket holds `__cursor:{topic}`, or in the hook of a
 	 * subscribe that has been withdrawn, which gets nothing. Otherwise to the
 	 * refusal: the check's denial reason (FORBIDDEN when it gives none or the
 	 * Platform cannot check), RATE_LIMITED at the subscription cap, or
@@ -1231,7 +1231,11 @@ export function createCursor(options = {}) {
 			// (uWS fans those out itself) but silently miss every binary
 			// publishWire frame, whose per-subscriber walk reads the
 			// connection's subscription registry rather than asking uWS.
-			if (install()) return true;
+			// The snapshot goes out in the same step, before a revocation can land.
+			if (install()) {
+				sendSnapshot(ws, topic, platform);
+				return true;
+			}
 			refusedInstall = true;
 			return false;
 		}, { inHook: !limited });
@@ -1296,9 +1300,7 @@ export function createCursor(options = {}) {
 		if (invalidTopicReason(topic) !== null) return 'INVALID_TOPIC';
 		const room = /** @type {string} */ (topic);
 		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, limited);
-		if (refused !== null) return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
-		sendSnapshot(ws, room, platform);
-		return null;
+		return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
 	}
 
 	/** The data of the last move that a connection made in a room, if its cursor is there. */
@@ -1627,7 +1629,6 @@ export function createCursor(options = {}) {
 			}
 			if (refused === 'WS_CLOSED') throw new WsClosedError('cursor.attach', topic);
 			if (refused !== null) throw new SubscribeDeniedError('cursor.attach', topic, refused);
-			sendSnapshot(ws, topic, platform);
 		},
 
 		detach(ws, topic) {

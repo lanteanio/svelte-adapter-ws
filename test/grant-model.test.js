@@ -304,10 +304,10 @@ describe('grant-model wiring - source guards', () => {
 			'passed = limited;',
 			'reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });',
 			'return reason;',
-			'}, { tap: presenceTopic, inHook: !limited });',
-			'if (!allowed && passed) snapshots?.unserved(ws, topic);',
-			"if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';"
+			'}, { tap: presenceTopic, inHook: !limited, install: () => {'
 		];
+		expectStatement(presenceSrc, 'if (!allowed && passed) snapshots?.unserved(ws, topic);', 'presence gives back the allowance of a refused request');
+		expectStatement(presenceSrc, "if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';", 'presence acts on the answer');
 		expectStatementBlock(presenceSrc, presenceTap, 'presence asks for the stricter gate and acts on its answer');
 		// Cursor shares one admission between the observer lane and the trusted
 		// attach, so the grant requirement is the argument: only the observer
@@ -321,7 +321,7 @@ describe('grant-model wiring - source guards', () => {
 			'return reason;',
 			'}, { runsHook: check === undefined });',
 			'if (!authorized || cancelled()) return false;',
-			'if (install()) return true;'
+			'if (install()) {'
 		];
 		expectStatementBlock(cursorSrc, cursorTap, 'cursor installs only after authorization while the pending tap is live');
 		expectStatement(cursorSrc, 'if ((allowed && live) || withdrawn) return null;', 'only a live allowed enrollment succeeds, or one that nobody waits for');

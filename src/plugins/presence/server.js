@@ -1424,32 +1424,34 @@ export function createPresence(options = {}) {
 			passed = limited;
 			reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });
 			return reason;
-		}, { tap: presenceTopic, inHook: !limited });
+		}, { tap: presenceTopic, inHook: !limited, install: () => {
+			// Record the observer interest BEFORE subscribing so leaveTopic knows
+			// the socket still wants the channel even after its participant role
+			// (if any) leaves.
+			let observed = syncObservers.get(ws);
+			if (!observed) {
+				observed = new Set();
+				syncObservers.set(ws, observed);
+				// The interest ends with the tap, by whatever path the tap goes. A
+				// record left behind would keep a later leave from releasing the tap.
+				observed.stop = observeSubscriptionRemovals(ws, removed => {
+					if (removed?.startsWith(TOPIC_PREFIX)) forgetObserver(ws, removed.slice(TOPIC_PREFIX.length));
+				});
+			}
+			observed.add(topic);
+			if (!trackedSubscribe(ws, presenceTopic)) {
+				forgetObserver(ws, topic);
+				// Closed, or at the per-connection subscription cap.
+				reason = 'RATE_LIMITED';
+				return false;
+			}
+			emitTo(ws, presenceTopic, 'state', snapshotState(topicPresence.get(topic)), platform);
+			return true;
+		} });
 		if (!allowed && passed) snapshots?.unserved(ws, topic);
 		// A refusal without a reason of its own (pending-attempt budget, a
 		// revocation while the check was parked, a closed socket) is FORBIDDEN.
 		if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';
-		const users = topicPresence.get(topic);
-		// Record the observer interest BEFORE subscribing so leaveTopic knows
-		// the socket still wants the channel even after its participant role
-		// (if any) leaves.
-		let observed = syncObservers.get(ws);
-		if (!observed) {
-			observed = new Set();
-			syncObservers.set(ws, observed);
-			// The interest ends with the tap, by whatever path the tap goes. A
-			// record left behind would keep a later leave from releasing the tap.
-			observed.stop = observeSubscriptionRemovals(ws, removed => {
-				if (removed?.startsWith(TOPIC_PREFIX)) forgetObserver(ws, removed.slice(TOPIC_PREFIX.length));
-			});
-		}
-		observed.add(topic);
-		if (!trackedSubscribe(ws, presenceTopic)) {
-			forgetObserver(ws, topic);
-			// Closed, or at the per-connection subscription cap.
-			return 'RATE_LIMITED';
-		}
-		emitTo(ws, presenceTopic, 'state', snapshotState(users), platform);
 		return null;
 	}
 
