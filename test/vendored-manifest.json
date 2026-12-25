@@ -2485,6 +2485,10 @@
 			{
 				"lead": "\tif (!closeEnrolment(ws, ud, topic, token, !denied, false) || !wanted || openingRevoked(opening)) return false;\n",
 				"ours": "\tif (!closeEnrolment(ws, ud, topic, token, !denied, false) || !wanted || openingRevoked(opening)) return false;\n\tif (install !== undefined && !install()) return false;\n"
+			},
+			{
+				"lead": "\t\t\t// the undo takes the tap again if none of them is admitted.\n\t\t\tconst entry = pending.get(topic);\n\t\t\tif (entry === undefined || entry.followed || !entry.hooks) continue;\n",
+				"ours": "\t\t\t// the undo takes the tap again if none of them is admitted. Once the topic is\n\t\t\t// granted, the tap does not depend on any of them.\n\t\t\tconst entry = pending.get(topic);\n\t\t\tif (entry === undefined || entry.followed || !entry.hooks || entry.granted) continue;\n"
 			}
 		]
 	},
