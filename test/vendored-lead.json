@@ -683,9 +683,9 @@
 		"test/presence-join-pacing.test.js": "091c6683",
 		"test/presence-join-pacing-real.test.js": "091c6683",
 		"test/groups-pacing.test.js": "27e54116",
-		"src/runtime/utils/subscribe-loop-notice.js": "eb93474e",
-		"test/subscribe-hook-loop-real.test.js": "eb93474e",
-		"test/fixture/src/hooks.ws.parkmany.js": "eb93474e",
+		"src/runtime/utils/subscribe-loop-notice.js": "4714fc95",
+		"test/subscribe-hook-loop-real.test.js": "4714fc95",
+		"test/fixture/src/hooks.ws.parkmany.js": "4714fc95",
 		"test/gone-visitor-real.test.js": "27e54116"
 	},
 	"fileSections": {
@@ -1482,49 +1482,49 @@
 			]
 		},
 		"src/runtime/utils/ws-symbols.js": {
-			"rev": "eb93474e",
+			"rev": "4714fc95",
 			"ranges": [
 				[
 					80,
 					80,
 					83,
-					92
+					95
 				],
 				[
 					111,
 					111,
-					123,
-					144
+					126,
+					155
 				],
 				[
 					597,
 					597,
-					748,
-					750
+					759,
+					761
 				],
 				[
 					600,
 					600,
-					753,
-					768
+					764,
+					779
 				],
 				[
 					1757,
 					1757,
-					2114,
-					2121
+					2125,
+					2132
 				],
 				[
 					1900,
 					1900,
-					2266,
-					2268
+					2277,
+					2279
 				],
 				[
 					1904,
 					1904,
-					2272,
-					2273
+					2283,
+					2284
 				]
 			]
 		},

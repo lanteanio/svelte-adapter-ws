@@ -3756,12 +3756,15 @@ export async function createTestServer(input = {}) {
 			// In-flight authorization is bounded before the hook await, the same
 			// bound production applies: pending attempts are live hook work the
 			// landed cap cannot see.
-			if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {
+			const counted = beginSubscribeCheck(ws, pendingSubscribeTotal(ud));
+			if (counted === null) {
 				noticeSubscribeLoop();
 				return 'RATE_LIMITED';
 			}
 			const token = beginPendingSubscribe(ud, topic, subs.has(topic));
-			const denial = await runUserSubscribeGateT(ws, topic, 'platform');
+			let denial;
+			try { denial = await runUserSubscribeGateT(ws, topic, 'platform'); }
+			finally { endSubscribeCheck(counted); }
 			// A closed socket is a counted abort on the programmatic path.
 			if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
 				settlePendingSubscribe(ud, topic, token);

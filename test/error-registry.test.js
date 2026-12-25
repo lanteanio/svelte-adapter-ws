@@ -46,7 +46,7 @@ describe('error catalog', () => {
 			.map(entry => entry.id);
 		expect(sharedOrder.length).toBeGreaterThan(0);
 		// Carried from a later lead commit than the rest of the file.
-		const later = readLeadAtPin(['src/runtime/error-registry.js'], 'eb93474e').get('src/runtime/error-registry.js');
+		const later = readLeadAtPin(['src/runtime/error-registry.js'], '4714fc95').get('src/runtime/error-registry.js');
 		const { ADAPTER_ERROR_REGISTRY: laterEntries } = await import('data:text/javascript;base64,' + Buffer.from(later).toString('base64'));
 		const loop = entry => entry.id === ADAPTER_ERROR_IDS.SUBSCRIBE_HOOK_LOOP;
 		const added = laterEntries.find(loop);

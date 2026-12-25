@@ -1814,7 +1814,9 @@ function programmaticClosedAbortOffenders(nodes, file = '<inline>') {
 		return offenders;
 	}
 	const gateEntry = gateEntries[0];
-	const scopeBlock = gateEntry.ancestors.find((a) => a.type === 'BlockStatement');
+	// The gate runs in a try block, so that its count is given back.
+	const scopeBlock = gateEntry.ancestors.find((a) => a.type === 'BlockStatement' &&
+		!gateEntry.ancestors.some((t) => t.type === 'TryStatement' && t.block === a));
 	if (!scopeBlock) {
 		offenders.push(`${file}:${gateEntry.node.loc.start.line} programmatic gate await has no enclosing block`);
 		return offenders;

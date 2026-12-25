@@ -35,7 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the next one.
 - A `subscribe` hook that calls `platform.checkSubscribe` for the topic it is
   deciding no longer runs itself until the server is out of memory. The call
-  answers `RATE_LIMITED` once 4096 are waiting on one connection, and the server
+  answers `RATE_LIMITED` once 4096 are waiting on one connection, until all of
+  them have answered. The server
   [names the cause once](./docs/errors.md#adapter-err-subscribe-hook-loop), also
   for a hook that calls `platform.subscribe`.
 - A client can no longer keep a group busy by joining and leaving it in turn. A

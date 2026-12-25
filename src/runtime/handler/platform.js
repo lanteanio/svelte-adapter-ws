@@ -18,10 +18,10 @@ import {
 } from '../utils/ws-symbols.js';
 import {
 	MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION,
-	MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION
+	MAX_SUBSCRIPTIONS_PER_CONNECTION
 } from '../utils/caps.js';
 import {
-	deniesUngrantedObserve, exceedsPendingSubscribeCap, exceedsSubscriptionCap
+	deniesUngrantedObserve, exceedsSubscriptionCap
 } from '../utils/subscribe-policy.js';
 import { isValidWireTopic, createTopicHelperCache } from '../utils/topic.js';
 import {
@@ -2902,7 +2902,8 @@ export const platform = {
 			return null;
 		}
 		if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return 'RATE_LIMITED';
-		if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) {
+		const counted = beginSubscribeCheck(facade, pendingSubscribeTotal(ud));
+		if (counted === null) {
 			noticeSubscribeLoop();
 			return 'RATE_LIMITED';
 		}
@@ -2911,7 +2912,9 @@ export const platform = {
 		// in the pending set and the landing below discards the grant instead
 		// of subscribing.
 		const pendingToken = beginPendingSubscribe(ud, topic, held);
-		const denial = await runUserSubscribeGate(facade, topic, 'platform');
+		let denial;
+		try { denial = await runUserSubscribeGate(facade, topic, 'platform'); }
+		finally { endSubscribeCheck(counted); }
 		// A closed socket is a counted abort on the programmatic path.
 		if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(facade))) {
 			settlePendingSubscribe(ud, topic, pendingToken);

@@ -49,9 +49,10 @@ and silence the notice. Repeat the option on the Vite dev plugin.
 
 Decide in the hook itself. `platform.subscribe` and `platform.checkSubscribe`
 ask the hook, so calling one for the topic the hook is deciding runs the hook
-again, 4096 times for one request. The last call then answers `RATE_LIMITED`,
-and the server [says so once](./errors.md#adapter-err-subscribe-hook-loop).
-Calling them for another topic is fine unless the rule for that topic asks back.
+again, thousands of times for one request. Once 4096 of these calls wait on one
+connection, its further ones answer `RATE_LIMITED` until all have answered, and
+the server [says so once](./errors.md#adapter-err-subscribe-hook-loop). Calling
+them for another topic is fine unless the rule for that topic asks back.
 
 `allowSystemTopicSubscribe`, `allowNonAsciiTopics`, `authPathRequireOrigin`,
 `compressCredentialedResponses`, `unsafeSameOriginWithoutHostPin` and
