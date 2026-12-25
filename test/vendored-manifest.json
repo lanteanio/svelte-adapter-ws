@@ -2489,6 +2489,22 @@
 			{
 				"lead": "\t\t\t// the undo takes the tap again if none of them is admitted.\n\t\t\tconst entry = pending.get(topic);\n\t\t\tif (entry === undefined || entry.followed || !entry.hooks) continue;\n",
 				"ours": "\t\t\t// the undo takes the tap again if none of them is admitted. Once the topic is\n\t\t\t// granted, the tap does not depend on any of them.\n\t\t\tconst entry = pending.get(topic);\n\t\t\tif (entry === undefined || entry.followed || !entry.hooks || entry.granted) continue;\n"
+			},
+			{
+				"lead": "\t\t\tundo: -1, older: 0,\n",
+				"ours": "\t\t\tundo: -1, older: 0, extended: false,\n"
+			},
+			{
+				"lead": "\t\tObject.assign(entry, { hooks: 0, newest: 0, revoked: 0, seen: entry.epoch, undo: -1, older: 0, followed: true, taps: null });\n",
+				"ours": "\t\tObject.assign(entry, { hooks: 0, newest: 0, revoked: 0, seen: entry.epoch, undo: -1, older: 0, extended: false, followed: true, taps: null });\n"
+			},
+			{
+				"lead": " * and then all of it belongs to that one. Attempts that begin later do not count, or a\n * client that keeps sending could put the unwind off forever. They are revoked with it\n * instead, so that none is admitted without what its hook has set up. The bundled\n * client has no such attempt, because it unsubscribes in between.\n",
+				"ours": " * and then all of it belongs to that one. When none was, it waits once more, for the\n * attempts that began meanwhile. Later ones do not count, or a client that keeps\n * sending could put the unwind off forever. They are revoked with it instead, so that\n * none is admitted without what its hook has set up. An attempt that is revoked in\n * between starts this again: the unsubscribe hook has run then, so only what came after\n * it is left.\n"
+			},
+			{
+				"lead": "\t}\n\tif (entry.undo < 0 || entry.older > 0) return 'deny';\n",
+				"ours": "\t\tentry.extended = false;\n\t}\n\tif (entry.undo < 0 || entry.older > 0) return 'deny';\n\tif (entry.hooks > 0 && !entry.extended) {\n\t\t// None of them was admitted. One that began meanwhile may be, so wait once more.\n\t\tentry.extended = true;\n\t\tentry.undo = entry.newest;\n\t\tentry.older = entry.hooks;\n\t\treturn 'deny';\n\t}\n"
 			}
 		]
 	},
