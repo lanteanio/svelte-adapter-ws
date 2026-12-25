@@ -96,6 +96,15 @@ A `presence-snapshot` request names the base topic in 1 to 256 UTF-16 code
 units. Longer or malformed names and names starting with `__` are ignored
 before they use a token or a queue slot.
 
+## Repeated group joins
+
+A page that subscribes to a group again within 250 ms of its last join gets the
+answer and the member list when that time is over, and nobody hears of the join
+when it unsubscribes first. The first subscribe is never held back, and neither
+is a direct `group.join()`. A `subscribe` hook of your own that calls
+`group.hooks.subscribe(ws, topic, ctx)` has to return its result, which can be a
+promise.
+
 ## Replay hooks and caller sequence numbers
 
 Export `const { message } = replay.hooks` from `src/hooks.ws.js` when replay

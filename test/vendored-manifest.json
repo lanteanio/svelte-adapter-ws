@@ -466,7 +466,17 @@
 		]
 	},
 	{
-		"file": "src/plugins/groups/server.js"
+		"file": "src/plugins/groups/server.js",
+		"adaptations": [
+			{
+				"lead": "\t\tif (grp.join(ws, subscribeHookPlatform(ws, platform, internalTopic))) return;\n",
+				"ours": "\t\tif (grp.join(ws, platform)) return;\n"
+			},
+			{
+				"lead": "\t\t\t\tconst wait = turns.request(ws, name);\n",
+				"ours": "\t\t\t\t// Nothing is sent to a page that is a member already.\n\t\t\t\tif (members.has(ws)) return;\n\t\t\t\tconst wait = turns.request(ws, name);\n"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/lock/server.d.ts"
@@ -8181,5 +8191,14 @@
 	},
 	{
 		"file": "test/presence-join-pacing-real.test.js"
+	},
+	{
+		"file": "test/groups-pacing.test.js",
+		"adaptations": [
+			{
+				"lead": "it('answers a member that repeats its subscribe with the latest list once per cooldown', async () => {\n\tconst { platform, enter, lists } = setup();\n\tconst ws = mockWs(), answers = [];\n\texpect(enter(ws)).toBeUndefined();\n\texpect(lists(ws)).toBe(1);\n\tfor (let ms = 1; ms <= 1000; ms++) {\n\t\tPromise.resolve(enter(ws)).then((answer) => answers.push(answer));\n\t\tif (ms === 5) enter(mockWs());\n\t\tawait clock.advanceTo(ms);\n\t}\n\texpect(lists(ws)).toBe(5);\n\texpect(platform.sent.filter((frame) => frame.ws === ws).at(-1).data).toHaveLength(2);\n\t// It never stops being a member, so no answer is a refusal.\n\texpect(answers.length).toBeGreaterThan(990);\n\texpect(new Set(answers)).toEqual(new Set([undefined]));\n\texpect(clock.uncaught).toEqual([]);\n});\n\n",
+				"ours": "it('sends a member that repeats its subscribe nothing', () => {\n\tconst { enter, lists } = setup();\n\tconst ws = mockWs();\n\tfor (let i = 0; i < 50; i++) expect(enter(ws)).toBeUndefined();\n\texpect(lists(ws)).toBe(1);\n});\n\n"
+			}
+		]
 	}
 ]

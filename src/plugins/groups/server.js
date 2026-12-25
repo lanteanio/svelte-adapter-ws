@@ -29,6 +29,7 @@ import { ADAPTER_ERROR_IDS } from '../../runtime/error-registry.js';
 import { privateValueMetadata } from '../../runtime/utils/observability-privacy.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { readPluginOptions } from '../_shared/options.js';
+import { createSnapshotRateLimit } from '../_shared/snapshot-rate-limit.js';
 
 /** The keys createGroup reads; anything else draws one unknown-key warning. */
 const GROUP_OPTION_KEYS = new Set(['maxMembers', 'meta', 'onJoin', 'onLeave', 'onFull', 'onClose']);
@@ -183,6 +184,10 @@ export function createGroup(name, options = {}) {
 	let metadata = meta ? { ...meta } : {};
 	let closed = false;
 
+	// A subscribe is answered with the whole member list, and a join and a leave
+	// go to every member. A page that repeats them waits its turn.
+	const turns = createSnapshotRateLimit('group');
+
 	/** Build a members list for broadcasting. */
 	function membersList() {
 		const list = [];
@@ -190,6 +195,13 @@ export function createGroup(name, options = {}) {
 			list.push({ role: entry.role });
 		}
 		return list;
+	}
+
+	/** Answer a page's subscribe: `undefined` for a member, `false` when refused. */
+	function admit(ws, platform) {
+		if (grp.join(ws, platform)) return;
+		turns.unserved(ws, name);
+		return false;
 	}
 
 	/** @type {Group} */
@@ -307,6 +319,7 @@ export function createGroup(name, options = {}) {
 		},
 
 		leave(ws, platform) {
+			turns.cancel(ws, name);
 			const entry = members.get(ws);
 			if (!entry) return;
 
@@ -394,6 +407,7 @@ export function createGroup(name, options = {}) {
 			}
 
 			members.clear();
+			turns.clear();
 			if (onClose) onClose();
 		},
 
@@ -411,9 +425,14 @@ export function createGroup(name, options = {}) {
 		// is not marked, and the gate steps aside as documented.
 		hooks: markSideEffectHooks({
 			subscribe(ws, topic, { platform }) {
-				if (topic === internalTopic) {
-					return grp.join(ws, platform) ? undefined : false;
-				}
+				if (topic !== internalTopic) return;
+				// Nothing is sent to a page that is a member already.
+				if (members.has(ws)) return;
+				const wait = turns.request(ws, name);
+				if (wait === null) return admit(ws, platform);
+				// A member whose request was replaced or dropped is still a member.
+				const decide = (refused) => refused === null ? admit(ws, platform) : members.has(ws) ? undefined : refused;
+				return typeof wait === 'string' ? decide(wait) : wait.then(decide);
 			},
 			unsubscribe(ws, topic, { platform }) {
 				if (topic === internalTopic) {

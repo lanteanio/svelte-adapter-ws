@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   presence room in turn. `snapshotRateLimit` now also paces the joins of
   `presence.hooks.subscribe`: a second join of a topic within 250 ms
   [waits for that time](./docs/plugins.md#presence-and-cursor-snapshots).
+- A client can no longer keep a group busy by joining and leaving it in turn. A
+  page that subscribes to a group again within 250 ms of its last join gets the
+  answer when that time is over. A `subscribe` hook that calls
+  `group.hooks.subscribe` has to return its result, which can now be a promise.
 - `parse5` 8.1.1 or newer is now required
   ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
   Older versions throw on two low surrogates in a row, and a custom

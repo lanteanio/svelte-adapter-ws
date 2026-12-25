@@ -2,7 +2,10 @@
 	"repo": "svelte-adapter-uws",
 	"rev": "ed86c50",
 	"exportsRevision": "d8365630",
-	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides.",
+	"declarationRevisions": {
+		"src/plugins/groups/server.d.ts": "30448ef5"
+	},
+	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides, except for a declaration file in declarationRevisions, which it reads as a whole at the commit given there.",
 	"fileRevisions": {
 		"test/cluster-relay-attach-gate.test.js": "45ba04fd",
 		"src/runtime/utils/ws-compress.js": "12596fe8",
@@ -73,7 +76,7 @@
 		"test/presence-unicode-key.test.js": "396091fe",
 		"test/presence-key.test.js": "5638d38",
 		"src/plugins/_shared/topic.js": "f86401c",
-		"src/plugins/_shared/snapshot-rate-limit.js": "091c6683",
+		"src/plugins/_shared/snapshot-rate-limit.js": "30448ef5",
 		"src/plugins/cursor/server.js": "2ce1a5fb",
 		"src/plugins/cursor/server.d.ts": "d8365630",
 		"test/plugin-topic-validation.test.js": "6aaabe685122",
@@ -678,7 +681,8 @@
 		"test/fixtures/client-bucket-keys.json": "a2c62a2f",
 		"test/attribution-real.test.js": "a2c62a2f",
 		"test/presence-join-pacing.test.js": "091c6683",
-		"test/presence-join-pacing-real.test.js": "091c6683"
+		"test/presence-join-pacing-real.test.js": "091c6683",
+		"test/groups-pacing.test.js": "30448ef5"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -1593,6 +1597,70 @@
 					427,
 					438,
 					440
+				]
+			]
+		},
+		"src/plugins/groups/server.js": {
+			"rev": "30448ef5",
+			"ranges": [
+				[
+					32,
+					32,
+					33,
+					34
+				],
+				[
+					186,
+					186,
+					188,
+					192
+				],
+				[
+					195,
+					195,
+					201,
+					203
+				],
+				[
+					195,
+					195,
+					205,
+					210
+				],
+				[
+					310,
+					310,
+					341,
+					342
+				],
+				[
+					397,
+					397,
+					429,
+					430
+				],
+				[
+					414,
+					417,
+					447,
+					453
+				]
+			]
+		},
+		"src/plugins/groups/server.d.ts": {
+			"rev": "30448ef5",
+			"ranges": [
+				[
+					108,
+					109,
+					118,
+					121
+				],
+				[
+					118,
+					119,
+					130,
+					131
 				]
 			]
 		}
