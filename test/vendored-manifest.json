@@ -400,6 +400,10 @@
 				"lead": "'uWebSockets.js'",
 				"ours": "'../../index.js'",
 				"all": true
+			},
+			{
+				"lead": "\t * The hooks verify that the sender is subscribed to `__cursor:{topic}`\n\t * before processing. For private topics, gate access in your `subscribe`\n\t * hook by blocking `__cursor:{topic}` subscriptions from unauthorized\n\t * clients - the message hook will then reject their cursor messages.\n",
+				"ours": "\t * The hooks take `cursor` and `cursor-viewport` messages only from a\n\t * connection that holds `__cursor:{topic}`. It is given after a check of\n\t * the base topic, so decide access to a private topic there, in your\n\t * `subscribe` hook. A snapshot request does not ask that hook about\n\t * `__cursor:{topic}`, so refusing that name alone keeps nobody out.\n"
 			}
 		]
 	},
