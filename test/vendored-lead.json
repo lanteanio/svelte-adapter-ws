@@ -351,7 +351,7 @@
 		"test/replay-caller-seq.test.js": "c1b49347",
 		"test/plugin-taps-built-real.test.js": "b4f6d176",
 		"test/fixture/src/hooks.ws.plugin-taps.js": "bcc16be0c861",
-		"test/cursor-movers-real.test.js": "3df55988372c",
+		"test/cursor-movers-real.test.js": "fb5ba2b7",
 		"test/fixture/src/hooks.ws.cursor-movers.js": "3df55988372c",
 		"test/presence-grace-real.test.js": "3d8389f5",
 		"test/helpers/gated-room-orders.js": "3d8389f5",
