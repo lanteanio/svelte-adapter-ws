@@ -8136,5 +8136,14 @@
 	},
 	{
 		"file": "test/static-dotfiles-optin.test.js"
+	},
+	{
+		"file": "test/ratelimit-address-prefix.test.js"
+	},
+	{
+		"file": "test/fixtures/client-bucket-keys.json"
+	},
+	{
+		"file": "test/attribution-real.test.js"
 	}
 ]

@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The rate limit plugin with `keyBy: 'ip'` counts a visitor with IPv6 by the /64
+  network (a 6to4 address by its /48), as the built-in limits do. It counted
+  every address, and one line or server has 2^64 of them. An office behind one
+  /64 now shares a budget. See
+  [IPv6 visitors](./docs/plugins.md#ipv6-visitors) for limits that need another
+  key.
 - `parse5` 8.1.1 or newer is now required
   ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
   Older versions throw on two low surrogates in a row, and a custom

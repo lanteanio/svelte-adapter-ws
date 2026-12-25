@@ -126,7 +126,7 @@
 		"src/runtime/utils/ws-symbols.js": "3996b90a",
 		"test/subscription-accounting.test.js": "9efd11a",
 		"test/fixture/src/hooks.ws.auth-abort.js": "4a70bca",
-		"test/fixture/src/hooks.ws.attribution.js": "74990b8d",
+		"test/fixture/src/hooks.ws.attribution.js": "a2c62a2f",
 		"test/fixture/src/body-cancel-probe.js": "bd56f8d",
 		"test/fixture/src/hooks.ws.body-safety.js": "bd56f8d",
 		"test/fixture/src/routes/cancel-body/+server.js": "bd56f8d",
@@ -213,7 +213,7 @@
 		"test/admin-prefix-entry-real.test.js": "2694deb",
 		"test/attribution.test.js": "74990b8d",
 		"test/attribution-testing.test.js": "74990b8d",
-		"test/attribution-dev.test.js": "74990b8d",
+		"test/attribution-dev.test.js": "a2c62a2f",
 		"test/static-path-index-real.test.js": "c1b49347",
 		"test/static-preconditions.test.js": "24b47d5e",
 		"src/plugins/cursor/client.d.ts": "13101003",
@@ -409,7 +409,7 @@
 		"src/build-config.js": "cbf3e102",
 		"src/runtime/utils/address.js": "ccc25307",
 		"src/runtime/utils/attribution.js": "74990b8d",
-		"src/runtime/utils/rate-limiter.js": "6df72db3",
+		"src/runtime/utils/rate-limiter.js": "a2c62a2f",
 		"src/runtime/utils/trusted-proxies.js": "0c7b7c1d",
 		"test/ip-normalization-security.test.js": "a47dea676df1",
 		"src/runtime/utils/origin.js": "f393816e",
@@ -673,7 +673,10 @@
 		"test/fixture/src/routes/ssr-share/+server.js": "e1cbc6a5",
 		"test/static-headers.test.js": "cbf3e102",
 		"test/static-dotfiles-optin.test.js": "cbf3e102",
-		"src/runtime/utils/static-headers.js": "cbf3e102"
+		"src/runtime/utils/static-headers.js": "cbf3e102",
+		"test/ratelimit-address-prefix.test.js": "a2c62a2f",
+		"test/fixtures/client-bucket-keys.json": "a2c62a2f",
+		"test/attribution-real.test.js": "a2c62a2f"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -1407,6 +1410,81 @@
 					1038,
 					5,
 					6
+				]
+			]
+		},
+		"src/plugins/ratelimit/server.js": {
+			"rev": "a2c62a2f",
+			"ranges": [
+				[
+					39,
+					40,
+					41,
+					42
+				],
+				[
+					40,
+					40,
+					43,
+					44
+				],
+				[
+					88,
+					88,
+					92,
+					113
+				],
+				[
+					147,
+					148,
+					173,
+					175
+				],
+				[
+					404,
+					405,
+					431,
+					432
+				],
+				[
+					433,
+					434,
+					460,
+					461
+				],
+				[
+					488,
+					489,
+					515,
+					518
+				]
+			]
+		},
+		"src/plugins/ratelimit/server.d.ts": {
+			"rev": "a2c62a2f",
+			"ranges": [
+				[
+					33,
+					34,
+					32,
+					36
+				]
+			]
+		},
+		"src/runtime/utils/ws-symbols.js": {
+			"rev": "a2c62a2f",
+			"ranges": [
+				[
+					1757,
+					1757,
+					2087,
+					2094
+				],
+				[
+					1904,
+					1904,
+					2244,
+					2245
 				]
 			]
 		}
