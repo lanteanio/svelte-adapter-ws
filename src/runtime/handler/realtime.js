@@ -1456,6 +1456,30 @@ export async function handleUpgrade(req, socket, head) {
 	const directPeerTrusted = isTrustedProxyPeer(direct, effective);
 	const clientIp = resolveClientIp(effective, headers, direct);
 
+	// The origin stands before the limit per address, as at the authenticate
+	// door: a page of another site cannot choose its Origin, and its refused
+	// attempts must not spend the limit of everybody behind its visitor's
+	// address.
+	if (!isOriginAllowed(headers['origin'], headers, {
+		directPeerTrusted,
+		allowedOrigins: ALLOWED_ORIGINS,
+		pinnedOrigin,
+		// The proxy headers the deployment trusts: without them the check
+		// falls back to the client-controlled Host and the direct scheme,
+		// which behind a TLS-terminating proxy 403s every real browser and
+		// behind no proxy compares two attacker-controlled headers.
+		hostHeader: host_header,
+		protocolHeader: protocol_header,
+		portHeader: port_header,
+		isTls: is_tls,
+		hasUpgradeHook: !!wsModule.upgrade
+	})) {
+		noteUpgradeRejection(headers, 'bad_origin', directPeerTrusted);
+		refuseUpgrade(socket, 403, 'Origin not allowed');
+		releaseInFlight();
+		return;
+	}
+
 	const overRate = upgradeRateLimiter.exceeded(clientIp, now());
 	const addressPermit = !overRate && tryAcquireAddress !== null ? tryAcquireAddress(clientIp) : null;
 	if (overRate || (tryAcquireAddress !== null && addressPermit === null)) {
@@ -1497,26 +1521,6 @@ export async function handleUpgrade(req, socket, head) {
 	}
 
 	if (addressPermit !== null) connectionPermitHeld = addressPermit;
-
-	if (!isOriginAllowed(headers['origin'], headers, {
-		directPeerTrusted,
-		allowedOrigins: ALLOWED_ORIGINS,
-		pinnedOrigin,
-		// The proxy headers the deployment trusts: without them the check
-		// falls back to the client-controlled Host and the direct scheme,
-		// which behind a TLS-terminating proxy 403s every real browser and
-		// behind no proxy compares two attacker-controlled headers.
-		hostHeader: host_header,
-		protocolHeader: protocol_header,
-		portHeader: port_header,
-		isTls: is_tls,
-		hasUpgradeHook: !!wsModule.upgrade
-	})) {
-		noteUpgradeRejection(headers, 'bad_origin', directPeerTrusted);
-		refuseUpgrade(socket, 403, 'Origin not allowed');
-		releaseInFlight();
-		return;
-	}
 
 	const wsRequestId = resolveRequestId(headers['x-request-id']) || randomUuid();
 

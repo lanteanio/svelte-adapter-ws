@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on, such as one connection with many topics, or while a single client kept
   trying again, it went on answering `503` to everybody with places free. See
   [protection](./docs/configuration.md).
+- A page of another site can no longer use up the `upgradeRateLimit` of its
+  visitor's address. A WebSocket upgrade that is refused for its `Origin` gets
+  `403` and does not count. It used to, so your own page then got `429` for the
+  visitor and for everybody else behind that address.
 - **BREAKING** An `upgrade` hook that answers `null`, `undefined`, `0`, `NaN` or
   `''`, or returns nothing, now refuses the connection with `401`, also when the
   value is the user data of `upgradeResponse()`. These are the answers of a

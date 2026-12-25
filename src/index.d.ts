@@ -355,8 +355,8 @@ export interface WebSocketOptions {
 	 *   case), a Connection that lists `upgrade`, exactly one key that is the
 	 *   base64 of 16 octets, or with a repeated version line or a query
 	 *   outside visible ASCII or carrying a `#`; 426 with
-	 *   `Sec-WebSocket-Version: 13` for any version but 13. Then `ip_rate_limit`,
-	 *   `bad_origin`, `deferred_overflow`, `auth_timeout`, `auth_rejected`,
+	 *   `Sec-WebSocket-Version: 13` for any version but 13. Then `bad_origin`,
+	 *   `ip_rate_limit`, `deferred_overflow`, `auth_timeout`, `auth_rejected`,
 	 *   `hook_error`. One more reason, `auth_rate_limit`, is emitted on the `connect({ auth: true })`
 	 *   preflight POST rather than on an upgrade - it shares this counter
 	 *   because it refuses the same client at the door in front of the
@@ -611,7 +611,7 @@ export interface WebSocketOptions {
 	allowedOrigins?: 'same-origin' | '*' | string[];
 	/** Seconds the upgrade admission hook may run before 504 (default 10). */
 	upgradeTimeout?: number;
-	/** Upgrades admitted per IP per window; 0 disables (default 10). */
+	/** Upgrades admitted per IP per window; 0 disables (default 10). One refused for its `Origin` does not count. */
 	upgradeRateLimit?: number;
 	/** Upgrade limiter window in seconds (default 10). */
 	upgradeRateLimitWindow?: number;
