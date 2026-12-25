@@ -59,6 +59,11 @@ lengths and may reject public destinations. An exact prefix selects the
 correct reading. Guessing a shorter or longer length can let a private
 destination through.
 
+A value that cannot be read, such as one without its length or with quotes
+around it, refuses every URL and address with `invalid-nat64-prefix` until
+you correct it, except in mode `off`. White space around the value is ignored,
+and a blank value means that the option is not set.
+
 For example, on a network that uses `2a01:4f8:1::/96`, the address below
 embeds `10.0.0.1`.
 

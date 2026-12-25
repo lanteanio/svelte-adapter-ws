@@ -49,7 +49,7 @@
  *   re-checked against every IPv4 rule, so `::ffff:169.254.169.254` cannot
  *   smuggle the metadata IP past an IPv4-only check
  * - IPv4-embedding transition mechanisms, unwrapped and re-checked the same
- *   way: NAT64 across the whole of `64:ff9b::/32`, read at all six prefix
+ *   way: NAT64 across all of `64:ff9b::/32`, read at all six prefix
  *   lengths RFC 6052 section 2.2 defines, since the address text does not
  *   record which one produced it; 6to4 `2002::/16`; and ISATAP (RFC 5214),
  *   which has no prefix of its own and is recognised by its `0000:5efe` /
@@ -289,7 +289,7 @@ function parseDottedQuadV6Tail(tail) {
  * IPv4 rules, so a private or metadata IPv4 cannot be smuggled through an IPv6
  * host. The IPv4-embedding transition mechanisms get the same treatment:
  *
- * - NAT64 across the whole of `64:ff9b::/32`, the span holding the well-known
+ * - NAT64 across all of `64:ff9b::/32`, the span holding the well-known
  *   `64:ff9b::/96` (RFC 6052) and the local-use `64:ff9b:1::/48` (RFC 8215).
  *   The address text does not record which prefix length produced it, so the
  *   embedded IPv4 is read at all six lengths RFC 6052 section 2.2 defines and
@@ -535,12 +535,16 @@ const NAT64_PREFIX_LENGTHS = [32, 40, 48, 56, 64, 96];
 
 /**
  * Parse a declared NAT64 prefix (`'64:ff9b::/96'`, `'64:ff9b:1:a::/96'`) into
- * the groups and length the classifier needs, or `null` when the option is
- * absent or unusable.
+ * the groups and length the classifier needs. `undefined`, `null` and a blank
+ * string mean the option is not set and return `null`; white space around a
+ * value is ignored, because the value usually comes from an environment file.
  *
- * An UNPARSEABLE value returns `null`, which falls back to reading every length
- * - the safe direction, so a malformed string costs over-blocking rather than
- * under-blocking.
+ * An UNREADABLE value returns `INVALID_NAT64_PREFIX`, and the callers then
+ * refuse every destination they would have let through. Ignoring it would be
+ * the safe direction only inside `64:ff9b::/32`, where every length is read
+ * anyway. For a prefix of the network's own nothing is read without the
+ * declaration, so a typing error would open exactly the range the option was
+ * set to close.
  *
  * A PARSEABLE BUT WRONG value is a different matter and cannot be defended
  * against from the address text alone: it is a trusted statement of fact about
@@ -550,22 +554,28 @@ const NAT64_PREFIX_LENGTHS = [32, 40, 48, 56, 64, 96];
  * suffix is not proof that the declaration is correct. The caller must declare
  * the exact prefix in use.
  *
- * @param {string | undefined} spec
- * @returns {{ groups: number[], len: number } | null}
+ * @param {unknown} spec
+ * @returns {{ groups: number[], len: number } | typeof INVALID_NAT64_PREFIX | null}
  */
 function parseNat64Prefix(spec) {
-	if (typeof spec !== 'string') return null;
+	if (spec === undefined || spec === null) return null;
+	if (typeof spec !== 'string') return INVALID_NAT64_PREFIX;
+	spec = spec.trim();
+	if (spec === '') return null;
 	const slash = spec.lastIndexOf('/');
-	if (slash === -1) return null;
+	if (slash === -1) return INVALID_NAT64_PREFIX;
 	// RFC 6052 section 2.2 permits exactly these six lengths, and the text must
 	// BE one of them: `Number()` would also accept '0x30', ' 48', '+48' and
 	// '96.0', which is a looser contract than the six-length gate advertises.
-	if (!/^(?:32|40|48|56|64|96)$/.test(spec.slice(slash + 1))) return null;
+	if (!/^(?:32|40|48|56|64|96)$/.test(spec.slice(slash + 1))) return INVALID_NAT64_PREFIX;
 	const len = Number(spec.slice(slash + 1));
 	const groups = parseIpv6(spec.slice(0, slash).replace(/^\[|\]$/g, ''));
-	if (groups === null) return null;
+	if (groups === null) return INVALID_NAT64_PREFIX;
 	return { groups, len };
 }
+
+/** What `parseNat64Prefix` answers for a value it cannot read. */
+const INVALID_NAT64_PREFIX = 'invalid-nat64-prefix';
 
 /**
  * Read the IPv4 embedded at ONE RFC 6052 prefix length.
@@ -947,8 +957,11 @@ function extractAddressString(item) {
  *   recoverable from the address text, and trying every length would restore the
  *   over-block this option exists to remove. A non-zero suffix proves some
  *   mismatches and is refused, but a clean suffix does not prove the declaration
- *   correct. Only an UNPARSEABLE value is safe by default - that one is ignored
- *   and every length is read.
+ *   correct.
+ *
+ *   A value that cannot be read refuses every destination that would have
+ *   passed, with `invalid-nat64-prefix`. White space around the value is
+ *   ignored; `undefined`, `null` and a blank string mean the option is not set.
  */
 
 /**
@@ -957,11 +970,12 @@ function extractAddressString(item) {
  * `checkUrlResolved` / `validateRedirectHop`, `not-allowlisted` only in
  * `allowlist` mode, `not-an-ip` only from `classifyAddress`, `invalid-mode`
  * when `options.mode` is not one of `'strict' | 'allowlist' | 'off'`,
+ * `invalid-nat64-prefix` when `options.nat64Prefix` cannot be read,
  * `userinfo` when a URL carries embedded credentials or an empty `@`
  * authority prefix, and `protocol-downgrade` when `validateRedirectHop`
  * refuses an `https:` to `http:` redirect.
  *
- * @typedef {('loopback' | 'rfc1918' | 'link-local' | 'metadata' | 'ula' | 'unspecified' | 'cgnat' | 'benchmark' | 'multicast' | 'reserved' | 'unresolved-host' | 'not-allowlisted' | 'bad-scheme' | 'parse-error' | 'not-an-ip' | 'invalid-mode' | 'userinfo' | 'protocol-downgrade')} SafeUrlReason
+ * @typedef {('loopback' | 'rfc1918' | 'link-local' | 'metadata' | 'ula' | 'unspecified' | 'cgnat' | 'benchmark' | 'multicast' | 'reserved' | 'unresolved-host' | 'not-allowlisted' | 'bad-scheme' | 'parse-error' | 'not-an-ip' | 'invalid-mode' | 'invalid-nat64-prefix' | 'userinfo' | 'protocol-downgrade')} SafeUrlReason
  */
 
 /**
@@ -1041,10 +1055,14 @@ function checkUrlWithMode(url, options, mode) {
 
 	if (mode === 'off') return { safe: true };
 
-	const classified = classifyHost(parsed.hostname, parseNat64Prefix(options && options.nat64Prefix));
+	const nat64 = parseNat64Prefix(options && options.nat64Prefix);
+	const classified = classifyHost(parsed.hostname, nat64 === INVALID_NAT64_PREFIX ? null : nat64);
 	if (classified && 'reason' in classified) {
 		return { safe: false, reason: /** @type {any} */ (classified.reason) };
 	}
+	// The range check ran without the declaration and found nothing. With a
+	// declaration that cannot be read, that is no answer.
+	if (nat64 === INVALID_NAT64_PREFIX) return { safe: false, reason: INVALID_NAT64_PREFIX };
 
 	// Reject embedded userinfo (`user:pass@host`, `@host`, `:@host`, and
 	// backslash-userinfo `example.com\@127.0.0.1`) in strict and allowlist
@@ -1142,14 +1160,17 @@ export function classifyAddress(ip, options) {
 	// which distinguishes IPv6 by the surrounding brackets; a bracketed value and
 	// every IPv4 encoding pass through unchanged.
 	const host = ip.indexOf(':') !== -1 && ip[0] !== '[' ? '[' + ip + ']' : ip;
-	const classified = classifyHost(host, parseNat64Prefix(options && options.nat64Prefix));
+	const nat64 = parseNat64Prefix(options && options.nat64Prefix);
+	const classified = classifyHost(host, nat64 === INVALID_NAT64_PREFIX ? null : nat64);
 	if (classified === null) {
 		// Confirm the un-normalised input actually parses as a bare IP literal
 		// (so e.g. a trailing-dot numeric like `8.8.8.8.` cannot pass as a bare
 		// IP literal).
 		const bare = host[0] === '[' ? host.slice(1, -1) : host;
 		if (bare.length === 0) return 'not-an-ip';
-		return (parseIpv4(bare) !== null || parseIpv6(bare) !== null) ? null : 'not-an-ip';
+		if (parseIpv4(bare) === null && parseIpv6(bare) === null) return 'not-an-ip';
+		// A public address, as far as it can be told without the declaration.
+		return nat64 === INVALID_NAT64_PREFIX ? INVALID_NAT64_PREFIX : null;
 	}
 	if ('reason' in classified) return /** @type {SafeUrlReason} */ (classified.reason);
 	// classifyHost returned a DNS name: the input was not an IP literal at all.
@@ -1202,7 +1223,7 @@ async function checkUrlResolvedWithMode(url, options, mode) {
 	// Re-derive the host. The literal check passed, so the URL parses and
 	// the scheme is http(s).
 	const parsed = new URL(url);
-	const nat64 = parseNat64Prefix(options && options.nat64Prefix);
+	const nat64 = /** @type {{ groups: number[], len: number } | null} */ (parseNat64Prefix(options && options.nat64Prefix));
 	const classified = classifyHost(parsed.hostname, nat64);
 	if (classified && 'reason' in classified) {
 		return { safe: false, reason: /** @type {any} */ (classified.reason) };
@@ -1323,6 +1344,8 @@ export async function checkUrlResolved(url, options) {
  * `(hostname, cb)`, `(hostname, family, cb)`, and `(hostname, options, cb)`
  * with both single-address returns and `{ all: true }` (used by Node's
  * Happy Eyeballs `autoSelectFamily`).
+ * Like `dns.lookup`, it never calls back before it has returned, neither with
+ * an address nor with a refusal.
  *
  * Throws `TypeError` eagerly if `addresses` is empty, contains a non-IP entry,
  * or (unless `options.allowPrivate` is `true`) contains any address in a
@@ -1402,6 +1425,15 @@ export function createPinnedLookup(addresses, options) {
 		if (typeof cb !== 'function') {
 			throw new TypeError('createPinnedLookup: callback must be a function');
 		}
+		// `dns.lookup` never calls back before it has returned, and node:net
+		// counts on that. A connect that the kernel refuses at once (no route, no
+		// address of that family) would otherwise destroy the socket inside its
+		// constructor, before node:tls and node:http listen to it: its 'error'
+		// event then has no listener and ends the process.
+		const answer = cb;
+		cb = (err, address, family) => {
+			queueMicrotask(() => answer(err, address, family)); // determinism-allow: a microtask has the same order in every run
+		};
 
 		if (boundHostname !== null) {
 			const requested = normalizeLookupHostname(hostname);
