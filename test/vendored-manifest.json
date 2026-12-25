@@ -53,6 +53,14 @@
 			{
 				"lead": "when the binding is not currently live so the caller must use its own\n\t * fallback transport - a message is never silently lost.",
 				"ours": "when the binding is offline or the codec version is outside the\n\t * integer range 0..127. Use the fallback transport in either case."
+			},
+			{
+				"lead": "\t * errors and six for rate limits. Every denial still reaches `denials`.\n",
+				"ours": "\t * errors and six for rate limits. Every one of these denials still reaches\n\t * `denials`.\n"
+			},
+			{
+				"lead": " * above, or any custom string the server hook returned.\n *\n * @example\n",
+				"ours": " * above, or any custom string the server hook returned.\n *\n * The denial of a subscribe that the page released before the answer came is\n * left out, so nobody is shown an error for leaving a room and coming back at\n * once.\n *\n * @example\n"
 			}
 		]
 	},
@@ -7190,7 +7198,25 @@
 		"file": "test/delivery-authorization-conformance.test.js"
 	},
 	{
-		"file": "src/client-topics.js"
+		"file": "src/client-topics.js",
+		"adaptations": [
+			{
+				"lead": "\tconst subscribeRefs = new Map();\n",
+				"ours": "\tconst subscribeRefs = new Map();\n\t// Subscribes the page released before their answer came, as `ref topic`.\n\t// That answer is no news to anybody: the page has left the topic, or has\n\t// asked again under another ref.\n\t/** @type {Set<string>} */\n\tconst releasedRefs = new Set();\n"
+			},
+			{
+				"lead": "\t\tsubscribeRefs.clear();\n",
+				"ours": "\t\tsubscribeRefs.clear();\n\t\treleasedRefs.clear();\n"
+			},
+			{
+				"lead": "\t\tpendingRecoveries.delete(topic);\n",
+				"ours": "\t\tpendingRecoveries.delete(topic);\n\t\tif (subscribeRefs.has(topic)) releasedRefs.add(subscribeRefs.get(topic) + ' ' + topic);\n"
+			},
+			{
+				"lead": "\t\t\t}\n\t\t\tif (msg.type === 'subscribed' && typeof msg.topic === 'string') {\n",
+				"ours": "\t\t\t}\n\t\t\tif ((msg.type === 'subscribed' || msg.type === 'subscribe-denied') && releasedRefs.delete(msg.ref + ' ' + msg.topic)) return true;\n\t\t\tif (msg.type === 'subscribed' && typeof msg.topic === 'string') {\n"
+			}
+		]
 	},
 	{
 		"file": "src/client-store.js"
