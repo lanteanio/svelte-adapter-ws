@@ -4052,6 +4052,9 @@
 		"file": "test/cursor-you.test.js"
 	},
 	{
+		"file": "test/cursor-attach-in-hook.test.js"
+	},
+	{
 		"file": "test/cursor-attach-real.test.js"
 	},
 	{

@@ -232,7 +232,10 @@ accepted timestamp, key bindings and position history in place.
 
 `await cursors.attach(ws, topic, platform)` waits for topic authorization and
 throws `SubscribeDeniedError` on denial or `WsClosedError` when the socket
-closes. `cursors.detach(ws, topic)` cancels a pending attach. The `maxMovers`
+closes.
+A `subscribe` hook may call `attach` for the topic it is deciding: the hook
+then runs once for the subscribe and once for the check.
+`cursors.detach(ws, topic)` cancels a pending attach. The `maxMovers`
 option defaults to 64 per topic per tick. Excess movers retain their latest
 position for a later tick and are counted in `stats().moversDeferred`.
 Set `maxMovers: Infinity` to lift the tick limit. When system-topic

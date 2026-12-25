@@ -342,6 +342,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `subscribe` hook may call `cursors.attach()` for the topic it is deciding.
+  `attach` runs that hook to check the topic, so the hook ran itself about 2,000
+  times for one subscribe, filled the log and refused the topic with
+  `INTERNAL_ERROR`. It now runs once for the subscribe and once for the check.
 - Server modules bundled without the Vite plugin read `$env/static/*` from
   `kit.env.dir`. They always used the working directory.
 - Text such as `"false"` now fails validation for `precompress` and
