@@ -1177,7 +1177,7 @@ export function createCursor(options = {}) {
 	 * @param {string} topic
 	 * @param {any} platform
 	 * @param {{ requireGrant: true } | undefined} check
-	 * @param {Promise<boolean>} [wait]
+	 * @param {Promise<string | null> | null} [wait]
 	 * @returns {Promise<string | null>}
 	 */
 	async function admitTap(ws, topic, platform, check, wait) {
@@ -1192,7 +1192,7 @@ export function createCursor(options = {}) {
 		// releases a tap it already installed.
 		const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {
 			const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {
-				if (wait && (!await wait || cancelled())) return 'RATE_LIMITED';
+				if (wait && (await wait !== null || cancelled())) return 'RATE_LIMITED';
 				reason = await platform.checkSubscribe(ws, topic, check);
 				return reason;
 			});
@@ -1266,8 +1266,8 @@ export function createCursor(options = {}) {
 	async function observe(ws, topic, platform, limited = false) {
 		if (invalidTopicReason(topic) !== null) return 'INVALID_TOPIC';
 		const room = /** @type {string} */ (topic);
-		const wait = limited ? snapshots?.request(ws, room) : undefined;
-		if (wait === false) return 'RATE_LIMITED';
+		const wait = limited && snapshots ? snapshots.request(ws, room) : null;
+		if (typeof wait === 'string') return wait;
 		const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, wait);
 		if (refused !== null) return refused === 'WS_CLOSED' ? 'FORBIDDEN' : refused;
 		sendSnapshot(ws, room, platform);

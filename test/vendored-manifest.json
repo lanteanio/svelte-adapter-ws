@@ -425,6 +425,18 @@
 			{
 				"lead": "\t\t[FRAME_ENCODER]: { encode: encodeCursor, write: encodeCursorInto },\n",
 				"ours": ""
+			},
+			{
+				"lead": "\t\tconst wait = limited ? snapshots?.request(ws, room) : undefined;\n\t\tif (wait === false) return 'RATE_LIMITED';\n",
+				"ours": "\t\tconst wait = limited && snapshots ? snapshots.request(ws, room) : null;\n\t\tif (typeof wait === 'string') return wait;\n"
+			},
+			{
+				"lead": "\t * @param {Promise<boolean>} [wait]\n",
+				"ours": "\t * @param {Promise<string | null> | null} [wait]\n"
+			},
+			{
+				"lead": "\t\t\t\tif (wait && (!await wait || cancelled())) return 'RATE_LIMITED';\n",
+				"ours": "\t\t\t\tif (wait && (await wait !== null || cancelled())) return 'RATE_LIMITED';\n"
 			}
 		]
 	},
@@ -510,6 +522,18 @@
 			{
 				"lead": "\t\t\t\t\t\t// `maxAge` sweep between heartbeats can re-add it from the\n\t\t\t\t\t\t// heartbeat alone, without waiting for a diff /\n\t\t\t\t\t\t// state to reconcile. Matches the Redis-backed\n\t\t\t\t\t\t// variant in svelte-adapter-ws-extensions.\n\t\t\t\t\t\t/** @type {Record<string, any>} */\n\t\t\t\t\t\tconst dataMap = Object.create(null); // attacker-controlled keys - see flushDiffs\n\t\t\t\t\t\tfor (const [userKey, entry] of users) dataMap[userKey] = publicData(entry);\n",
 				"ours": "\t\t\t\t\t\t// `maxAge` sweep between heartbeats can re-add it from the\n\t\t\t\t\t\t// heartbeat alone, without waiting for a diff /\n\t\t\t\t\t\t// state to reconcile. Matches the Redis-backed\n\t\t\t\t\t\t// variant in svelte-adapter-uws-extensions.\n\t\t\t\t\t\t/** @type {Record<string, any>} */\n\t\t\t\t\t\tconst dataMap = Object.create(null); // attacker-controlled keys - see flushDiffs\n\t\t\t\t\t\tfor (const [userKey, entry] of users) dataMap[userKey] = publicData(entry);\n"
+			},
+			{
+				"lead": "import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix,",
+				"ours": "import { trackedSubscribe, trackedUnsubscribe, observeSubscriptionRemovals, registerDerivedTopicPrefix,"
+			},
+			{
+				"lead": "\t\tconst wait = limited ? snapshots?.request(ws, topic) : undefined;\n\t\tif (wait === false) return 'RATE_LIMITED';\n",
+				"ours": "\t\tconst wait = limited && snapshots ? snapshots.request(ws, topic) : null;\n\t\tif (typeof wait === 'string') return wait;\n"
+			},
+			{
+				"lead": "\t\t\tif (wait && !await wait) return 'RATE_LIMITED';\n",
+				"ours": "\t\t\tif (wait && await wait !== null) return 'RATE_LIMITED';\n"
 			}
 		]
 	},
@@ -8145,5 +8169,17 @@
 	},
 	{
 		"file": "test/attribution-real.test.js"
+	},
+	{
+		"file": "test/presence-join-pacing.test.js",
+		"adaptations": [
+			{
+				"lead": "it('paces the roster of a member that keeps dropping its tap', async () => {\n\tconst { enter, rosters } = setup();\n\tconst ws = mockWs({ id: 'a' });\n\tfor (let i = 0; i < 50; i++) {\n\t\tenter(ws);\n\t\tws.unsubscribe('__presence:room');\n\t}\n\texpect(rosters(ws)).toBe(1);\n\tawait clock.advanceTo(250);\n\texpect(rosters(ws)).toBe(2);\n});\n\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/presence-join-pacing-real.test.js"
 	}
 ]

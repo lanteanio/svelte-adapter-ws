@@ -81,6 +81,17 @@ the queue is full. Set `snapshotRateLimit: false` to disable both limits or
 `true` for the defaults. Direct server calls to `presence.sync()` and
 `cursor.snapshot()` bypass the limits.
 
+Every join sends the whole roster to the client and tells every member, so
+`snapshotRateLimit` also paces the joins of `presence.hooks.subscribe`. They
+have a budget of their own with the same settings, and its burst is at least
+`maxTopicsPerConnection` (100), so a page or a reconnect joins all its topics
+at once. A client that leaves a topic and joins it again within 250 ms joins
+when that time is over: its subscription works at once, but the roster arrives
+and other members see it up to 250 ms later. When it leaves before that, nobody
+hears of the second join. A direct `presence.join()` is not paced, so a
+`subscribe` hook of your own should call `presence.hooks.subscribe(ws, topic, ctx)`
+instead.
+
 A `presence-snapshot` request names the base topic in 1 to 256 UTF-16 code
 units. Longer or malformed names and names starting with `__` are ignored
 before they use a token or a queue slot.

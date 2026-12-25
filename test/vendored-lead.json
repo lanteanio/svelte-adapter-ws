@@ -73,7 +73,7 @@
 		"test/presence-unicode-key.test.js": "396091fe",
 		"test/presence-key.test.js": "5638d38",
 		"src/plugins/_shared/topic.js": "f86401c",
-		"src/plugins/_shared/snapshot-rate-limit.js": "d8365630",
+		"src/plugins/_shared/snapshot-rate-limit.js": "091c6683",
 		"src/plugins/cursor/server.js": "2ce1a5fb",
 		"src/plugins/cursor/server.d.ts": "d8365630",
 		"test/plugin-topic-validation.test.js": "6aaabe685122",
@@ -400,7 +400,7 @@
 		"test/message-admission-lanes.test.js": "b83c6892",
 		"src/runtime/utils/topic.js": "e1b2c191",
 		"test/cursor-presence-tap-wire.test.js": "70636d5d",
-		"test/snapshot-rate-limit.test.js": "d8365630",
+		"test/snapshot-rate-limit.test.js": "091c6683",
 		"test/request-topic.test.js": "575d6ed686c2",
 		"src/runtime/handler/ssr-dedup.js": "850fa13d",
 		"test/ssr-dedup-bufferable.test.js": "e1cbc6a5",
@@ -676,7 +676,9 @@
 		"src/runtime/utils/static-headers.js": "cbf3e102",
 		"test/ratelimit-address-prefix.test.js": "a2c62a2f",
 		"test/fixtures/client-bucket-keys.json": "a2c62a2f",
-		"test/attribution-real.test.js": "a2c62a2f"
+		"test/attribution-real.test.js": "a2c62a2f",
+		"test/presence-join-pacing.test.js": "091c6683",
+		"test/presence-join-pacing-real.test.js": "091c6683"
 	},
 	"fileSections": {
 		"src/vite.js": {
@@ -1472,8 +1474,26 @@
 			]
 		},
 		"src/runtime/utils/ws-symbols.js": {
-			"rev": "a2c62a2f",
+			"rev": "091c6683",
 			"ranges": [
+				[
+					80,
+					80,
+					83,
+					86
+				],
+				[
+					597,
+					597,
+					721,
+					723
+				],
+				[
+					600,
+					600,
+					726,
+					741
+				],
 				[
 					1757,
 					1757,
@@ -1481,10 +1501,98 @@
 					2094
 				],
 				[
+					1900,
+					1900,
+					2239,
+					2240
+				],
+				[
 					1904,
 					1904,
 					2244,
 					2245
+				]
+			]
+		},
+		"src/plugins/presence/server.js": {
+			"rev": "091c6683",
+			"ranges": [
+				[
+					32,
+					32,
+					32,
+					35
+				],
+				[
+					48,
+					48,
+					53,
+					54
+				],
+				[
+					61,
+					62,
+					67,
+					68
+				],
+				[
+					471,
+					471,
+					512,
+					516
+				],
+				[
+					1237,
+					1237,
+					1335,
+					1336
+				],
+				[
+					1265,
+					1265,
+					1394,
+					1438
+				],
+				[
+					1624,
+					1624,
+					1808,
+					1809
+				],
+				[
+					1667,
+					1668,
+					1852,
+					1853
+				],
+				[
+					1674,
+					1675,
+					1859,
+					1860
+				],
+				[
+					1678,
+					1678,
+					1864,
+					1865
+				]
+			]
+		},
+		"src/plugins/presence/server.d.ts": {
+			"rev": "091c6683",
+			"ranges": [
+				[
+					9,
+					9,
+					9,
+					13
+				],
+				[
+					426,
+					427,
+					438,
+					440
 				]
 			]
 		}

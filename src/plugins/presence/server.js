@@ -29,6 +29,9 @@
 
 const TOPIC_PREFIX = '__presence:';
 
+/** Tells a waiting join from a waiting snapshot of the same topic. */
+const JOIN_REQUEST = 'join:';
+
 // The roster tap is a DERIVED subscription: it is deliberately kept alive
 // across a participant leave (so a co-resident observer's roster does not
 // freeze) and released only on socket close. Declaring the prefix is what makes
@@ -41,10 +44,11 @@ import { assertSafeTopic } from '../_shared/topic.js';
 import { encodePresence, PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION } from './codec.js';
 import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../../runtime/runtime.js';
 import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
-import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';
+import { trackedSubscribe, trackedUnsubscribe, observeSubscriptionRemovals, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
 import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
 import { mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
+import { reportSubscribeHookError } from '../../runtime/utils/hook-failure-diagnostic.js';
 import { createSnapshotRateLimit, SNAPSHOT_RATE_LIMIT_KEYS } from '../_shared/snapshot-rate-limit.js';
 
 export { PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION };
@@ -58,7 +62,7 @@ const PRESENCE_OPTION_KEYS = new Set([
 
 /**
  * @typedef {Object} PresenceOptions
- * @property {boolean | { cooldownMs?: number, burst?: number, refillPerSec?: number }} [snapshotRateLimit] - Limits client snapshot requests on each socket.
+ * @property {boolean | { cooldownMs?: number, burst?: number, refillPerSec?: number }} [snapshotRateLimit] - Limits client snapshot requests and joins on each socket.
  * @property {string} [key='id'] - Field in the selected data that uniquely identifies a user.
  *   Used for multi-tab dedup: if two connections share the same key value, they count as one
  *   presence entry. If the field is missing from the data, each connection is tracked separately.
@@ -468,6 +472,10 @@ export function createPresence(options = {}) {
 	if (!Number.isInteger(maxTopicsPerConnection) || maxTopicsPerConnection < 1) {
 		throw new Error('presence: maxTopicsPerConnection must be a positive integer');
 	}
+	// Joins of the subscribe hook have a budget of their own, so a page that joins
+	// its rooms still gets the snapshots of its stores. It holds every room that a
+	// connection may join, so a reconnect never waits.
+	const joins = createSnapshotRateLimit('presence', options.snapshotRateLimit, JOIN_REQUEST, maxTopicsPerConnection);
 
 	// update() ingress bounds. The per-frame byte cap mirrors the cursor
 	// plugin's maxDataBytes (same default, same drop-don't-throw behavior):
@@ -1234,6 +1242,7 @@ export function createPresence(options = {}) {
 	 */
 	function leaveAll(ws, platform, graceful) {
 		snapshots?.close(ws);
+		joins?.close(ws);
 		capturePlatform(platform);
 		if (evictingJoins.length > 0) {
 			for (let i = 0; i < evictingJoins.length; i++) {
@@ -1263,6 +1272,50 @@ export function createPresence(options = {}) {
 	}
 
 	/**
+	 * Whether a member still holds the tap of its topic. platform.unsubscribe
+	 * takes the tap of a member whose subscribe has not landed yet, and this
+	 * plugin is not told. A closed socket counts as holding it.
+	 * @param {any} ws
+	 * @param {string} topic
+	 * @returns {boolean}
+	 */
+	function holdsMemberTap(ws, topic) {
+		try { return typeof ws.isSubscribed !== 'function' || ws.isSubscribed(TOPIC_PREFIX + topic); }
+		catch { return true; }
+	}
+
+	/**
+	 * Join for a client's subscribe. Each join sends the whole roster and each
+	 * change of membership goes to every member, so a client that leaves and joins
+	 * in turn waits its cooldown out. Leaving the topic, losing it or closing the
+	 * socket cancels the wait, and then nobody hears of that join.
+	 * @param {any} ws
+	 * @param {string} topic
+	 * @param {import('../../index.js').Platform} platform
+	 * @param {string} [wireTopic] - the name the connection holds the topic under
+	 */
+	function joinFromClient(ws, topic, platform, wireTopic = topic) {
+		assertSafeTopic(topic);
+		if (topic.startsWith('__')) return;
+		const connTopics = wsTopics.get(ws);
+		// These joins do nothing, so they cost nothing.
+		if (connTopics && (connTopics.has(topic) ? holdsMemberTap(ws, topic) : connTopics.size >= maxTopicsPerConnection)) return;
+		const wait = joins === null ? null : joins.request(ws, JOIN_REQUEST + topic);
+		if (wait === null) return tracker.join(ws, topic, platform);
+		if (typeof wait === 'string') return;
+		let lost = false;
+		const stop = observeSubscriptionRemovals(ws, (removed) => {
+			if (removed !== wireTopic) return;
+			lost = true;
+			joins.cancel(ws, JOIN_REQUEST + topic);
+		});
+		wait.then((refused) => {
+			stop?.();
+			if (refused === null && !lost) tracker.join(ws, topic, platform);
+		}).catch(reportSubscribeHookError);
+	}
+
+	/**
 	 * Install the observer tap for `topic` and send its snapshot. Resolves to
 	 * null once the socket holds `__presence:{topic}`, or to the reason it was
 	 * refused, so the wire subscribe hook can deny the tap with it.
@@ -1285,10 +1338,10 @@ export function createPresence(options = {}) {
 		// while this await is parked must cancel the tap, not be undone by it.
 		if (!platform || typeof platform.checkSubscribe !== 'function') return 'FORBIDDEN';
 		let reason = null;
-		const wait = limited ? snapshots?.request(ws, topic) : undefined;
-		if (wait === false) return 'RATE_LIMITED';
+		const wait = limited && snapshots ? snapshots.request(ws, topic) : null;
+		if (typeof wait === 'string') return wait;
 		const allowed = await authorizeDerivedSubscribe(ws, topic, async () => {
-			if (wait && !await wait) return 'RATE_LIMITED';
+			if (wait && await wait !== null) return 'RATE_LIMITED';
 			reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });
 			return reason;
 		});
@@ -1621,6 +1674,7 @@ export function createPresence(options = {}) {
 
 		clear() {
 			snapshots?.clear();
+			joins?.clear();
 			clearEpoch++;
 			if (heartbeatTimer) {
 				clearIntervalTimer(heartbeatTimer);
@@ -1664,17 +1718,18 @@ export function createPresence(options = {}) {
 		// function is not marked, and the gate steps aside as documented, because
 		// that wrapper is app code which may decide.
 		hooks: markSideEffectHooks({
-			subscribe(ws, topic, { platform, authorizationOnly }) {
+			subscribe(ws, topic, { platform, authorizationOnly, wireTopic }) {
 				if (authorizationOnly) return;
 				// A wire subscribe to the tap channel itself is reachable when
 				// system topics are wire-subscribable. Deny it with the observer
 				// decision, so a refused check cannot leave the native
 				// subscription to `__presence:{topic}` standing after this hook.
 				if (topic.startsWith(TOPIC_PREFIX)) return observe(ws, topic.slice(TOPIC_PREFIX.length), platform);
-				tracker.join(ws, topic, platform);
+				joinFromClient(ws, topic, platform, wireTopic);
 			},
 			unsubscribe(ws, topic, { platform }) {
 				if (topic.startsWith('__')) return;
+				joins?.cancel(ws, JOIN_REQUEST + topic);
 				const connTopics = wsTopics.get(ws);
 				if (connTopics) leaveTopic(ws, topic, connTopics, platform);
 			},

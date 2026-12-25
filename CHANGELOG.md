@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   /64 now shares a budget. See
   [IPv6 visitors](./docs/plugins.md#ipv6-visitors) for limits that need another
   key.
+- A client can no longer keep the server busy by leaving and joining a large
+  presence room in turn. `snapshotRateLimit` now also paces the joins of
+  `presence.hooks.subscribe`: a second join of a topic within 250 ms
+  [waits for that time](./docs/plugins.md#presence-and-cursor-snapshots).
 - `parse5` 8.1.1 or newer is now required
   ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
   Older versions throw on two low surrogates in a row, and a custom
