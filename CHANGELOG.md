@@ -53,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   proxy, and note that `HOST_HEADER` is only for apps serving several host
   names behind a proxy that refuses every other host name. The warning also
   applies `envPrefix` to the settings it names.
+- On Node before 22.23.2, 24.18.1 and 26.5.1, a request with a very large number
+  of header fields could be misread together with the next one on its connection,
+  which behind a proxy can be another client's. It now gets 400 and its connection
+  closes. Update Node as well: those releases drop header fields past the 1,000th.
 - `adapter({ out })` refuses an empty path, the project and working
   directories and their parents before it clears any output. That holds for
   another path to the same directory too, such as `\\localhost\C$\app` or a
