@@ -202,7 +202,7 @@ async function runSubscribeHook(facade, topic, wireTopic = topic, authorizationO
 		const ctx = { platform: facade.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly };
 		const result = await (hookRuns.storage === null || authorizationOnly
 			? wsModule.subscribe(facade, topic, ctx)
-			: followHook(facade, [topic], [wireTopic], () => wsModule.subscribe(facade, topic, ctx)));
+			: followHook(wsModule, wsModule.subscribe, facade, topic, ctx));
 		if (result === false) return 'FORBIDDEN';
 		if (typeof result === 'string') return result;
 		return null;
@@ -241,7 +241,7 @@ async function runUserSubscribeGate(facade, topic, lane = 'wire') {
 			const ctx = { platform: facade.getUserData()[WS_PLATFORM], wireTopics: hookTopic === topic ? undefined : [topic], authorizationOnly };
 			result = await (hookRuns.storage === null || authorizationOnly
 				? wsModule.subscribeBatch(facade, [hookTopic], ctx)
-				: followHook(facade, [hookTopic], [topic], () => wsModule.subscribeBatch(facade, [hookTopic], ctx)));
+				: followHook(wsModule, wsModule.subscribeBatch, facade, [hookTopic], ctx));
 		} catch (err) {
 			reportSubscribeBatchHookError(err);
 			return 'INTERNAL_ERROR';

@@ -2539,7 +2539,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 			const ctx = { platform: userData[WS_PLATFORM], wireTopics: hookWireTopics };
 			const result = await (hookRuns.storage === null
 				? wsModule.subscribeBatch(facade, hookTopics, ctx)
-				: followHook(facade, hookTopics, hookWireTopics ?? hookTopics, () => wsModule.subscribeBatch(facade, hookTopics, ctx)));
+				: followHook(wsModule, wsModule.subscribeBatch, facade, hookTopics, ctx));
 			batchDenials = Object.create(null);
 			if (result && typeof result === 'object') {
 				try {

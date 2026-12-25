@@ -1432,7 +1432,7 @@ export async function createTestServer(input = {}) {
 			const ctx = { platform: ws.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly };
 			const result = await (hookRuns.storage === null || authorizationOnly
 				? handler.subscribe(ws, topic, ctx)
-				: followHook(ws, [topic], [wireTopic], () => handler.subscribe(ws, topic, ctx)));
+				: followHook(handler, handler.subscribe, ws, topic, ctx));
 			if (result === false) return 'FORBIDDEN';
 			if (typeof result === 'string') return result;
 			return null;
@@ -1449,7 +1449,7 @@ export async function createTestServer(input = {}) {
 			const ctx = { platform: ws.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly };
 			result = await (hookRuns.storage === null || authorizationOnly
 				? handler.subscribeBatch(ws, topics, ctx)
-				: followHook(ws, topics, wireTopics ?? topics, () => handler.subscribeBatch(ws, topics, ctx)));
+				: followHook(handler, handler.subscribeBatch, ws, topics, ctx));
 		} catch (err) {
 			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */

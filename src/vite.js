@@ -2303,7 +2303,7 @@ export default function uws(options = {}) {
 			const ctx = { platform: wrapped.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly };
 			const result = await (hookRuns.storage === null || authorizationOnly
 				? handlers.subscribe(wrapped, topic, ctx)
-				: followHook(wrapped, [topic], [wireTopic], () => handlers.subscribe(wrapped, topic, ctx)));
+				: followHook(handlers, handlers.subscribe, wrapped, topic, ctx));
 			if (result === false) return 'FORBIDDEN';
 			if (typeof result === 'string') return result;
 			return null;
@@ -2328,7 +2328,7 @@ export default function uws(options = {}) {
 			const ctx = { platform: wrapped.getUserData()[WS_PLATFORM], wireTopics, authorizationOnly };
 			result = await (hookRuns.storage === null || authorizationOnly
 				? handlers.subscribeBatch(wrapped, topics, ctx)
-				: followHook(wrapped, topics, wireTopics ?? topics, () => handlers.subscribeBatch(wrapped, topics, ctx)));
+				: followHook(handlers, handlers.subscribeBatch, wrapped, topics, ctx));
 		} catch (err) {
 			reportSubscribeBatchHookError(err);
 			/** @type {Record<string, string>} */
