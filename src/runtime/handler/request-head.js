@@ -232,8 +232,11 @@ export function createRequestHeadExecutor(parser, socket) {
 	let trailerBytes = 0;
 	const originalIncoming = parser.onIncoming;
 	let incomingWrapped = true;
+	/** The request node reported for the head handed to it last, see execute. */
+	let reported = null;
 	const onIncoming = function(req, keepAlive) {
 		if (current) {
+			reported = req;
 			// llhttp has parsed Connection, including every token in repeated fields.
 			closing = !keepAlive;
 			if (!currentAscii) decodeRequestHeaders(req);
@@ -453,6 +456,7 @@ export function createRequestHeadExecutor(parser, socket) {
 			let at = 0;
 			while (at < data.length) {
 				let part, consumed;
+				let head = false;
 				if (mode === 'body' || mode === 'chunk-data') {
 					consumed = typeof remaining === 'bigint'
 						? Number(remaining < BigInt(data.length - at) ? remaining : BigInt(data.length - at))
@@ -504,6 +508,8 @@ export function createRequestHeadExecutor(parser, socket) {
 						const length = end + 4;
 						if (length > LIMIT) { refuse(431); return data.length; }
 						current = line;
+						head = true;
+						reported = null;
 						consumed = length - prefix;
 						part = available.subarray(line.start, length);
 						currentAscii = isAscii(part);
@@ -527,6 +533,16 @@ export function createRequestHeadExecutor(parser, socket) {
 				at += consumed;
 				if (parser.incoming?.upgrade) return at;
 				if (socket.destroyed || stopped) return data.length;
+				// node's parser has the last word on where this request ends. It
+				// has ended a request without a body by now, and reports none for
+				// bytes it took as content. The fields can say otherwise: node
+				// before 22.23.2, 24.18.1 and 26.5.1 leaves those past the 1000th
+				// out of req.headers, a Content-Length among them. Reading on
+				// would take content for the next request line.
+				if (head && (reported === null || reported.complete !== (mode === 'head'))) {
+					refuse(400);
+					return data.length;
+				}
 			}
 			return at;
 		}
