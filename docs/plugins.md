@@ -235,6 +235,8 @@ throws `SubscribeDeniedError` on denial or `WsClosedError` when the socket
 closes.
 A `subscribe` hook may call `attach` for the topic it is deciding: the hook
 then runs once for the subscribe and once for the check.
+Both runs have to give the same answer, so count against a one-time limit
+before you call `attach`.
 `cursors.detach(ws, topic)` cancels a pending attach. The `maxMovers`
 option defaults to 64 per topic per tick. Excess movers retain their latest
 position for a later tick and are counted in `stats().moversDeferred`.

@@ -570,7 +570,8 @@ The static handler manages `content-type`, `content-encoding`,
 `content-range`, `content-length`, `transfer-encoding`, `date`, `etag`,
 `last-modified`, `cache-control`, `vary` and `accept-ranges` itself.
 Setting one of these logs a build warning and has no effect. Use
-`staticCacheControl` for cache policies per path.
+`staticCacheControl` for cache policies per path. A configured `trailer` is
+left out of the answers.
 
 ## Static file revalidation
 
