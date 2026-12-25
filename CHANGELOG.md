@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `{}` to accept a visitor without user data. The server logs the type of such
   an answer, at most once a minute. See the
   [migration guide](./MIGRATION.md#check-what-your-upgrade-hook-returns).
+- **BREAKING** `createSession` from `svelte-adapter-ws/plugins/session` now throws
+  at startup when `CLUSTER_WORKERS` has several workers serve requests. Each of
+  them kept its own sessions, so a sign-out removed the session on one worker and
+  the old token went on working on the others. Use `createDistributedSession` from
+  svelte-adapter-uws-extensions, or pass `perWorker: true` for a cache in front of
+  a store that all workers share. See the
+  [migration guide](./MIGRATION.md#keep-sessions-in-one-place).
 - With `SSL_CERT` and `SSL_KEY` set, one client could stop the whole server
   process, every cluster worker included. Version 0.0.1 is not affected.
 - `parse5` 8.1.1 or newer is now required

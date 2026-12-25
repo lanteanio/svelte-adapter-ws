@@ -614,10 +614,34 @@
 		]
 	},
 	{
-		"file": "src/plugins/session/server.d.ts"
+		"file": "src/plugins/session/server.d.ts",
+		"adaptations": [
+			{
+				"lead": "\tmaxEntries?: number;\n",
+				"ours": "\tmaxEntries?: number;\n\n\t/**\n\t * Keep one store in each worker when `CLUSTER_WORKERS` has several of\n\t * them serve requests. Without it `createSession` throws there, because\n\t * a sign-in is unknown to the other workers and `delete` leaves the\n\t * session alive on them. Set it only for a cache in front of a store\n\t * that all workers share, and expect a deleted session to stay on the\n\t * other workers until its `ttl` runs out unused. Default `false`.\n\t */\n\tperWorker?: boolean;\n"
+			}
+		]
 	},
 	{
-		"file": "src/plugins/session/server.js"
+		"file": "src/plugins/session/server.js",
+		"adaptations": [
+			{
+				"lead": "\nimport { now } from '../../runtime/runtime.js';\n",
+				"ours": "\nimport { workerData } from 'node:worker_threads';\nimport { now } from '../../runtime/runtime.js';\n"
+			},
+			{
+				"lead": "const OPTION_KEYS = new Set(['ttl', 'maxEntries']);\n",
+				"ours": "const OPTION_KEYS = new Set(['ttl', 'maxEntries', 'perWorker']);\n"
+			},
+			{
+				"lead": " *   you genuinely have more than 10K concurrent sessions.\n",
+				"ours": " *   you genuinely have more than 10K concurrent sessions.\n * @property {boolean} [perWorker=false] - Keep one store in each worker of a\n *   multi-worker runtime instead of refusing to start there. A sign-in and a\n *   `delete` then reach only the worker that runs them, so use it only as a\n *   cache in front of a store that all workers share.\n"
+			},
+			{
+				"lead": "\tconst { ttl, maxEntries = 10000 } = options;\n",
+				"ours": "\tconst { ttl, maxEntries = 10000, perWorker = false } = options;\n\tif (typeof perWorker !== 'boolean') {\n\t\tthrow new Error('session: perWorker must be a boolean');\n\t}\n\t// The entries live in this worker's memory. When several workers serve\n\t// requests, a sign-in is unknown to the other ones, and delete() leaves the\n\t// session alive on every worker that has seen it, where each get() extends\n\t// it. Refusing at creation turns a sign-out that does not hold into a\n\t// startup error with the fix in hand. Compute workers serve no requests.\n\tif (!perWorker && Number.isInteger(workerData?.ioWorkers) && workerData.ioWorkers > 1) {\n\t\tthrow new Error(\n\t\t\t'session: the in-memory session store is per-worker, so in a multi-worker ' +\n\t\t\t'runtime a sign-in is unknown to the other workers and delete() leaves the ' +\n\t\t\t'session alive on them. Use createDistributedSession from ' +\n\t\t\t'svelte-adapter-uws-extensions, or run a single worker. To keep one store in ' +\n\t\t\t'each worker as a cache in front of a store they share, pass perWorker: true.'\n\t\t);\n\t}\n"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/smooth/cell-codec.js",

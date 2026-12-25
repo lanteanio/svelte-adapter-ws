@@ -279,6 +279,18 @@ with the type of such an answer, at most once a minute for each hook.
 `subscribe` keeps its rule, because it answers a question about one topic:
 there `null` and `undefined` allow.
 
+### Keep sessions in one place
+
+`createSession` from `svelte-adapter-ws/plugins/session` throws at startup when
+`CLUSTER_WORKERS` has several workers serve requests. Each of them kept its own
+sessions, so a sign-in was unknown to the others, and a sign-out left the old
+token working on every other worker that had seen it. Use
+`createDistributedSession` from `svelte-adapter-uws-extensions`, or run a single
+worker. If the plugin is only a cache in front of a store that all workers
+share, pass `createSession({ ttl, perWorker: true })`; a deleted session then
+stays in the other workers' caches until its `ttl` runs out unused, so check the
+shared store where a sign-out has to hold at once.
+
 ### Check WebSocket options and hooks
 
 Use booleans for `sendPingsAutomatically` and `closeOnBackpressureLimit`.
