@@ -71,7 +71,13 @@ default, `createPresence` and `createCursor` each allow a burst of 240
 requests per socket and refill 40 per second. A reconnect to 100 rooms can
 load all of them at once. For the same topic, requests within 250 ms share
 one pending refresh. The plugin checks authorization again before sending
-the latest state.
+the latest state. A refused request, such as one that arrives before its topic
+is granted, spends from the burst but starts no wait.
+
+A wire subscribe to `__presence:<topic>` or `__cursor:<topic>` counts as a
+request too. One that has to wait also holds back the answers for the other
+topics of its `subscribe-batch`. Unsubscribing the topic or its tap drops the
+waiting request at once.
 
 Set `snapshotRateLimit: { cooldownMs: 250, burst: 240, refillPerSec: 40 }`
 on either plugin to adjust any of these defaults. A zero cooldown keeps
@@ -79,11 +85,32 @@ the socket budget. Each socket can queue twice the burst in distinct topics,
 with a minimum of 512 and a maximum of 4096. New topics are dropped while
 the queue is full. Set `snapshotRateLimit: false` to disable both limits or
 `true` for the defaults. Direct server calls to `presence.sync()` and
-`cursor.snapshot()` bypass the limits.
+`cursor.snapshot()` bypass the limits, so do not answer a client's snapshot
+frame with them.
+
+Every join sends the whole roster to the client and tells every member, so
+`snapshotRateLimit` also paces the joins of `presence.hooks.subscribe`. They
+have a budget of their own with the same settings, and its burst is at least
+`maxTopicsPerConnection` (100), so a page or a reconnect joins all its topics
+at once. A client that leaves a topic and joins it again within 250 ms joins
+when that time is over: its subscription works at once, but the roster arrives
+and other members see it up to 250 ms later. When it leaves before that, nobody
+hears of the second join. A direct `presence.join()` is not paced, so a
+`subscribe` hook of your own should call `presence.hooks.subscribe(ws, topic, ctx)`
+instead.
 
 A `presence-snapshot` request names the base topic in 1 to 256 UTF-16 code
 units. Longer or malformed names and names starting with `__` are ignored
 before they use a token or a queue slot.
+
+## Repeated group joins
+
+A page that subscribes to a group again within 250 ms of its last join gets the
+answer and the member list when that time is over, and nobody hears of the join
+when it unsubscribes first. The first subscribe is never held back, and neither
+is a direct `group.join()`. A `subscribe` hook of your own that calls
+`group.hooks.subscribe(ws, topic, ctx)` has to return its result, which can be a
+promise.
 
 ## Replay hooks and caller sequence numbers
 
@@ -196,6 +223,30 @@ If `platform.publish()` throws on a timer or when the limiter evicts a topic, th
 `limiter.ban(key, duration?)` leaves the window alone: afterwards a running
 window keeps its points and refill time, and any other key starts a fresh one.
 `limiter.unban(key)` does not touch the window either.
+
+### IPv6 visitors
+
+With `keyBy: 'ip'` a visitor with IPv6 is counted by network, as in the
+adapter's built-in limits: a global address by its /64, a 6to4 address by its
+/48. One home line, phone or server holds all of those addresses, so a limit per
+address would hold nobody back. IPv4, IPv4-mapped, NAT64, Teredo and link-local
+addresses keep a budget each. `reset`, `ban` and `unban` apply the same rule, so
+`ban(address)` bans the network.
+
+- **Many people in one network.** An office or campus often has one /64 and then
+  shares a budget and a ban, as it does behind one IPv4 address. Count signed-in
+  users by their id, or go back to single addresses on a network you trust with
+  `keyBy: (ws) => ws.getUserData().remoteAddress`.
+- **One person with many networks.** Some providers hand a customer a /56 or a
+  /48, which the address does not show. Give a login a limit per account as well.
+- **Keys you build yourself.** The result of a `keyBy` function is used as it is,
+  and so is text around an address such as `'login:' + address`: an IPv6 visitor
+  gets a new budget with every address. Use a separate limiter with
+  `keyBy: 'ip'` instead.
+- **Explicit keys that are not addresses.** On a limiter with `keyBy: 'ip'`, a key
+  that reads like an IPv6 address is cut as well, for example `feed::42` or
+  `aa:bb:cc:dd:ee:ff:00:11`. Pass a `keyBy` function to a limiter that counts
+  such keys.
 
 ## Cursor moves
 

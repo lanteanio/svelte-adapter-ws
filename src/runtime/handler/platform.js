@@ -11,17 +11,17 @@ import { hasSendMethod, checkSendFilter, snapshotBatchSlots } from '../utils/pub
 import {
 	WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM,
 	WS_SYNC_TOPIC_EPOCH, WS_TOPIC_IDS, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SESSION_ID, WS_SUBSCRIPTIONS,
-	beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe,
+	beginPendingSubscribe, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe,
 	settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, releaseDerivedSubscriptions,
 	addLogicalSubscription, confirmServerGrant, recheckWireSubscriptions, removeLogicalSubscription, isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate
 } from '../utils/ws-symbols.js';
 import {
 	MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION,
-	MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION
+	MAX_SUBSCRIPTIONS_PER_CONNECTION
 } from '../utils/caps.js';
 import {
-	deniesUngrantedObserve, exceedsPendingSubscribeCap, exceedsSubscriptionCap
+	deniesUngrantedObserve, exceedsSubscriptionCap
 } from '../utils/subscribe-policy.js';
 import { isValidWireTopic, createTopicHelperCache } from '../utils/topic.js';
 import {
@@ -52,6 +52,7 @@ import { validateMetricsRegistry, createMetricRegistry, isBuiltInMetricsRegistry
 import { binaryOnly, codecDeclinesWire, codecDeclinesWireBatch, codecVersion, lateWireEnvelope, wireFrame } from './wire-envelope.js';
 import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenerationEpoch } from '../replay-generation.js';
 import { isClosePending } from '../utils/close-frame.js';
+import { noticeSubscribeLoop } from '../utils/subscribe-loop-notice.js';
 import { sendControl } from './control-egress.js';
 import { WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, buildBinaryGenerationFrame, isWireVersion, WIRE_FLAG_NO_SEQ, WIRE_NO_SEQ_CAP, buildBinaryFrame } from '../wire.js';
 import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, hasRetiredRelaySequence, maxSeenSeq, originStreams, pressureListeners, pressureSnapshot, publishRateListeners, recordOriginStream, recordSeen, recordStampedSeen, relayAttach, resumeBuffers, sharedTopics, sharedTopicPrefixes, topicSubscriberCounts, streamTracking, subscribeAuth, topicSeqs, wsConnections, wsWrappers } from './state.js';
@@ -2901,13 +2902,19 @@ export const platform = {
 			return null;
 		}
 		if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return 'RATE_LIMITED';
-		if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
+		const counted = beginSubscribeCheck(facade, pendingSubscribeTotal(ud));
+		if (counted === null) {
+			noticeSubscribeLoop();
+			return 'RATE_LIMITED';
+		}
 		// Track the in-flight subscribe so a revocation landing during the
 		// hook await can cancel it: platform.unsubscribe tombstones the topic
 		// in the pending set and the landing below discards the grant instead
 		// of subscribing.
 		const pendingToken = beginPendingSubscribe(ud, topic, held);
-		const denial = await runUserSubscribeGate(facade, topic, 'platform');
+		let denial;
+		try { denial = await runUserSubscribeGate(facade, topic, 'platform'); }
+		finally { endSubscribeCheck(counted); }
 		// A closed socket is a counted abort on the programmatic path.
 		if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(facade))) {
 			settlePendingSubscribe(ud, topic, pendingToken);
@@ -2981,7 +2988,14 @@ export const platform = {
 				return 'FORBIDDEN';
 			}
 		}
-		const denial = await runUserSubscribeGate(facade, topic, requireGrant ? 'observer' : 'check');
+		const counted = beginSubscribeCheck(facade);
+		if (counted === null) {
+			noticeSubscribeLoop();
+			return 'RATE_LIMITED';
+		}
+		let denial;
+		try { denial = await runUserSubscribeGate(facade, topic, requireGrant ? 'observer' : 'check'); }
+		finally { endSubscribeCheck(counted); }
 		if (denial !== null) return denial;
 		if (requireGrant) {
 			// Re-read after the async hook: a grant revoked inside that await

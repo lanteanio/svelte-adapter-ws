@@ -19,7 +19,7 @@ import { readPublishEpoch, resolvePublishEpoch, resolveSendEpoch, isReplayGenera
 import { BATCH_HOIST_CAP, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantFrame, leaseReportedSaturation, controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT } from './runtime/wire.js';
 import { WIRE_REVISION, incompatibleHello } from './runtime/utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from './runtime/utils/hello-caps.js';
-import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
+import { isAuthorizationHook, requiresObserverMembership, isSubscriptionSettled, isSettledSubscriptionRegistry, releaseDerivedSubscriptions, beginPendingSubscribe, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe, settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership, tombstonePendingSubscribe, isPendingSubscribeCancelled, hasAnyPrefixSubscribeGate, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, WS_REVOKED_UNSUBSCRIBE, WS_RELEASE_MEMBERSHIP } from './runtime/utils/ws-symbols.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
 import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from './runtime/utils/resume-authorization.js';
 import { createOpenContext, getMountedMessageHook, runOpenHook, runCloseHook } from './runtime/utils/hook-boundary.js';
@@ -70,6 +70,7 @@ import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discar
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from './runtime/utils/ws-handshake.js';
 import { invalidRequestTarget, invalidHost } from './runtime/utils/request-target.js';
 import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';
+import { noticeSubscribeLoop } from './runtime/utils/subscribe-loop-notice.js';
 import { emitOperationalDiagnostic, viteHandlerFailureDiagnostic, viteHandlerRecoveredDiagnostic } from './runtime/utils/operational-diagnostic.js';
 import { trace } from './runtime/tracing.js';
 import { emitOperationalEvent, diagnosticError } from './runtime/diagnostic.js';
@@ -1859,12 +1860,18 @@ export default function uws(options = {}) {
 			// In-flight authorization is bounded before the hook await, the same
 			// bound production applies: pending attempts are live hook work the
 			// landed cap cannot see.
-			if (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';
+			const counted = beginSubscribeCheck(ws, pendingSubscribeTotal(ud));
+			if (counted === null) {
+				noticeSubscribeLoop();
+				return 'RATE_LIMITED';
+			}
 			// Enrolled, like the wire lanes and like production: a server-side
 			// kick racing a server-side join must cancel it, not install the
 			// grant a moment after `unsubscribe` answered "nothing to revoke".
 			const tokenS = beginPendingSubscribe(ud, topic, subs.has(topic));
-			const denial = await runUserSubscribeGateV(ws, topic, subscriptionOwner(ws, epoch), 'platform');
+			let denial;
+			try { denial = await runUserSubscribeGateV(ws, topic, subscriptionOwner(ws, epoch), 'platform'); }
+			finally { endSubscribeCheck(counted); }
 			// A closed socket is a counted abort on the programmatic path.
 			if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(ws))) {
 				settlePendingSubscribe(ud, topic, tokenS);
@@ -1945,7 +1952,14 @@ export default function uws(options = {}) {
 					return 'FORBIDDEN';
 				}
 			}
-			const denial = await runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check');
+			const counted = beginSubscribeCheck(ws);
+			if (counted === null) {
+				noticeSubscribeLoop();
+				return 'RATE_LIMITED';
+			}
+			let denial;
+			try { denial = await runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check'); }
+			finally { endSubscribeCheck(counted); }
 			if (denial !== null) return denial;
 			if (requireGrant) {
 				// Re-read after the async hook: a grant revoked inside that await must

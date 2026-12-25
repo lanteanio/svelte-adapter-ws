@@ -60,6 +60,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   topic only and then installs the cursor channel.
 - With `SSL_CERT` and `SSL_KEY` set, one client could stop the whole server
   process, every cluster worker included. Version 0.0.1 is not affected.
+- The rate limit plugin with `keyBy: 'ip'` counts a visitor with IPv6 by the /64
+  network (a 6to4 address by its /48), as the built-in limits do. It counted
+  every address, and one line or server has 2^64 of them. An office behind one
+  /64 now shares a budget. See
+  [IPv6 visitors](./docs/plugins.md#ipv6-visitors) for limits that need another
+  key.
+- A client can no longer keep the server busy by leaving and joining a large
+  presence room in turn. `snapshotRateLimit` now also paces the joins of
+  `presence.hooks.subscribe`: a second join of a topic within 250 ms
+  [waits for that time](./docs/plugins.md#presence-and-cursor-snapshots).
+- `snapshotRateLimit` also covers wire subscribes to `__presence:*` and
+  `__cursor:*`, which used to get a snapshot each time. Unsubscribing a topic
+  drops its waiting request at once, and a refused request does not hold back
+  the next one.
+- A `subscribe` hook that calls `platform.checkSubscribe` for the topic it is
+  deciding no longer runs itself until the server is out of memory. The call
+  answers `RATE_LIMITED` once 4096 are waiting on one connection, until all of
+  them have answered. The server
+  [names the cause once](./docs/errors.md#adapter-err-subscribe-hook-loop), also
+  for a hook that calls `platform.subscribe`.
+- A client can no longer keep a group busy by joining and leaving it in turn. A
+  page that subscribes to a group again within 250 ms of its last join gets the
+  answer when that time is over. A `subscribe` hook that calls
+  `group.hooks.subscribe` has to return its result, which can now be a promise.
 - `parse5` 8.1.1 or newer is now required
   ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
   Older versions throw on two low surrogates in a row, and a custom
@@ -383,6 +407,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `attach` runs that hook to check the topic, so the hook ran itself about 2,000
   times for one subscribe, filled the log and refused the topic with
   `INTERNAL_ERROR`. It now runs once for the subscribe and once for the check.
+- The members of a group no longer keep an entry for a visitor who left while the
+  `subscribe` hook still waited, or whose connection may hold no further topic.
 - Server modules bundled without the Vite plugin read `$env/static/*` from
   `kit.env.dir`. They always used the working directory.
 - Text such as `"false"` now fails validation for `precompress` and

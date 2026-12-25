@@ -48,6 +48,7 @@ see their error references.
 | [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced) | `runtime.subscription-accounting.sink-displaced` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription-accounting event=runtime.subscription-accounting.sink-displaced severity=warn] A second adapter runtime in this worker took over the subscription accounting sink. One subscription total is now frozen and the other is charged releases it never matched.` |
 | [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted) | `control-egress.exhausted` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.control-egress event=control-egress.exhausted severity=warn] A connection exhausted its control-frame egress budget and was closed.` |
 | [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open) | `runtime.subscription.open` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic, because nothing decides who may. Export a subscribe hook that checks the topic, or set websocket.authorizeWireSubscribe to true. Set it to false to state that every topic is public.` |
+| [ADAPTER-ERR-SUBSCRIBE-HOOK-LOOP](#adapter-err-subscribe-hook-loop) | `runtime.subscription.hook-loop` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription event=runtime.subscription.hook-loop severity=warn] A connection has 4096 subscribe checks running at once, so further ones are refused with RATE_LIMITED until all of them have answered. A subscribe or subscribeBatch hook that calls platform.subscribe or platform.checkSubscribe for the topic it is deciding runs itself again. Return the decision from the hook instead.` |
 | [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded) | `runtime.connection.unbounded` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.connection event=runtime.connection.unbounded severity=warn] WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied) | `delivery-authorization.denied` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.delivery-authorization event=delivery-authorization.denied severity=warn] The delivery policy refused a frame and its connection is closed; closeCode is 1013, or null when it was already closed.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed) | `delivery-authorization.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.delivery-authorization event=delivery-authorization.failed severity=error] The delivery policy could not decide a frame and its connection is closed; closeCode is 1011, or null when it was already closed.` |
@@ -156,6 +157,7 @@ Indexed events:
 - `runtime.subscription-accounting.sink-displaced` - [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced)
 - `control-egress.exhausted` - [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted)
 - `runtime.subscription.open` - [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open)
+- `runtime.subscription.hook-loop` - [ADAPTER-ERR-SUBSCRIBE-HOOK-LOOP](#adapter-err-subscribe-hook-loop)
 - `runtime.connection.unbounded` - [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded)
 - `delivery-authorization.denied` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied)
 - `delivery-authorization.failed` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed)
@@ -699,6 +701,18 @@ using the shared log prefix.
 - **Next action:** Export a subscribe hook from the WebSocket handler that returns false for a topic the connection may not read, or set websocket.authorizeWireSubscribe to true (and repeat it on the uws() dev plugin) so clients can only join topics the server granted. When every topic is meant to be public, set it to false: that states the choice and the line is not printed.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-open`
 - **Runtime sources:** [src/runtime/utils/open-subscribe-notice.js](../src/runtime/utils/open-subscribe-notice.js)
+
+<a id="adapter-err-subscribe-hook-loop"></a>
+## `ADAPTER-ERR-SUBSCRIBE-HOOK-LOOP`
+
+- **Code/event:** `runtime.subscription.hook-loop`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription event=runtime.subscription.hook-loop severity=warn] A connection has 4096 subscribe checks running at once, so further ones are refused with RATE_LIMITED until all of them have answered. A subscribe or subscribeBatch hook that calls platform.subscribe or platform.checkSubscribe for the topic it is deciding runs itself again. Return the decision from the hook instead.`
+- **Cause:** Both calls ask the application's hook, so a hook that makes one for its own topic, or for a topic whose rule asks back, starts another run of itself before it answers. A server that starts thousands of such calls on one connection against a slow hook reaches the same limit.
+- **Consequence:** One request of a client runs the hook thousands of times. Once 4096 calls of a connection wait for their hook, its further ones return RATE_LIMITED until all of them have answered, which refuses the topic if the hook passes that answer on.
+- **Automatic recovery:** The runs end by themselves and other connections keep their own count. The line is printed once per worker; the loop runs again with the next request for the topic.
+- **Next action:** Decide in the hook itself: return false or a reason to refuse, and nothing to allow, which also subscribes the connection. Share a rule between topics as a plain function that the hook calls. Calling platform.subscribe for another topic is fine as long as that topic's rule does not ask back.
+- **Runtime help:** `docs/errors.md#adapter-err-subscribe-hook-loop`
+- **Runtime sources:** [src/runtime/utils/subscribe-loop-notice.js](../src/runtime/utils/subscribe-loop-notice.js)
 
 <a id="adapter-err-connection-unbounded"></a>
 ## `ADAPTER-ERR-CONNECTION-UNBOUNDED`

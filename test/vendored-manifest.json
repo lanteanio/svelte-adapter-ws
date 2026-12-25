@@ -429,6 +429,30 @@
 			{
 				"lead": "\t\t[FRAME_ENCODER]: { encode: encodeCursor, write: encodeCursorInto },\n",
 				"ours": ""
+			},
+			{
+				"lead": "\t\tlet refusedInstall = false;\n\t\t// The tap's own",
+				"ours": "\t\tlet refusedInstall = false;\n\t\tlet passed = false;\n\t\t// The tap's own"
+			},
+			{
+				"lead": "\t\t\t\tif (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;\n",
+				"ours": "\t\t\t\tif (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;\n\t\t\t\tpassed = limited;\n"
+			},
+			{
+				"lead": "\t\tif (allowed && live) return null;\n",
+				"ours": "\t\tif (allowed && live) return null;\n\t\tif (passed) snapshots?.unserved(ws, topic);\n"
+			},
+			{
+				"lead": "\nimport { ROSTER_INTERVAL } from './roster.js';\n",
+				"ours": "\nimport { AsyncLocalStorage } from 'node:async_hooks';\nimport { ROSTER_INTERVAL } from './roster.js';\n"
+			},
+			{
+				"lead": "\n/** Wire-protocol event names. */\n",
+				"ours": "\n/**\n * The attach() calls whose check is around the running code. attach() asks the\n * application's subscribe hook, and a hook that calls attach() for the topic it\n * is deciding would be asked again by its own call until the stack is full. A\n * list of the pairs being checked would not do: an attach() from another\n * message would find its pair there and report success before the answer.\n * `refused` is undefined until the check has answered.\n * @type {AsyncLocalStorage<{ ws: any, topic: string, outer: any, refused: string | null | undefined }>}\n */\nconst attachChecks = new AsyncLocalStorage();\n\n/** The attach() for this connection and topic whose check led to the running code. */\nfunction askingAttach(ws, topic) {\n\tlet attach = attachChecks.getStore();\n\twhile (attach && (attach.ws !== ws || attach.topic !== topic)) attach = attach.outer;\n\treturn attach;\n}\n\n/** Whether the connection receives the topic's cursors. */\nfunction holdsTap(ws, topic) {\n\ttry { return ws.isSubscribed(TOPIC_PREFIX + topic); }\n\tcatch { return false; /* closed */ }\n}\n\n/** Wire-protocol event names. */\n"
+			},
+			{
+				"lead": "\t\t\t// Trusted server path: the ordinary check, as platform.subscribe runs\n\t\t\t// it, rather than the observer lane's grant requirement.\n\t\t\tconst refused = await admitTap(ws, topic, platform, undefined);\n",
+				"ours": "\t\t\tconst asking = askingAttach(ws, topic);\n\t\t\t// Called from the hook that is deciding the topic: the attach that\n\t\t\t// asked it grants the tap once it has answered.\n\t\t\tif (asking && asking.refused === undefined) return;\n\t\t\t// A hook that did not wait for its attach gets here after its answer.\n\t\t\t// Asking it again would never end, so the answer counts for this call.\n\t\t\tlet refused = asking ? asking.refused : null;\n\t\t\tif (refused === null && !(asking && holdsTap(ws, topic))) {\n\t\t\t\tconst attach = { ws, topic, outer: attachChecks.getStore(), refused: undefined };\n\t\t\t\trefused = 'FORBIDDEN';\n\t\t\t\ttry {\n\t\t\t\t\t// Trusted server path: the ordinary check, as platform.subscribe\n\t\t\t\t\t// runs it, rather than the observer lane's grant requirement.\n\t\t\t\t\trefused = await attachChecks.run(attach, () => admitTap(ws, topic, platform, undefined));\n\t\t\t\t} finally {\n\t\t\t\t\tattach.refused = refused;\n\t\t\t\t}\n\t\t\t}\n"
 			}
 		]
 	},
@@ -458,7 +482,25 @@
 		]
 	},
 	{
-		"file": "src/plugins/groups/server.js"
+		"file": "src/plugins/groups/server.js",
+		"adaptations": [
+			{
+				"lead": "\t\tif (grp.join(ws, subscribeHookPlatform(ws, platform, internalTopic))) return;\n",
+				"ours": "\t\tif (grp.join(ws, platform)) return;\n"
+			},
+			{
+				"lead": "\t\t\t\tconst wait = turns.request(ws, name);\n",
+				"ours": "\t\t\t\t// Nothing is sent to a page that is a member already.\n\t\t\t\tif (members.has(ws)) return;\n\t\t\t\tconst wait = turns.request(ws, name);\n"
+			},
+			{
+				"lead": "if (!trackedSubscribe(ws, internalTopic, platform)) {",
+				"ours": "if (!trackedSubscribe(ws, internalTopic)) {"
+			},
+			{
+				"lead": "import { trackedSubscribe, trackedUnsubscribe,",
+				"ours": "import { trackedSubscribe, trackedUnsubscribe, isSubscriptionSettled,"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/lock/server.d.ts"
@@ -570,6 +612,18 @@
 			{
 				"lead": "\t\t\t// Subscribe this ws to the presence channel (server-side, idempotent,\n\t\t\t// registry-tracked so the binary publishWire walk delivers to it).\n\t\t\t// `platform.send` is closed-ws-safe on the adapter side; the direct\n\t\t\t// socket access is not - trackedSubscribe guards it.\n\t\t\t//\n\t\t\t// On failure (closed socket, or the connection is at its\n\t\t\t// subscription cap) roll the join back rather than returning\n\t\t\t// half-done: the roster entry and the join diff are already\n\t\t\t// staged above, so bailing here would leave the user visible to\n\t\t\t// every peer on a channel they will never receive.\n\t\t\tif (!trackedSubscribe(ws, presenceTopic)) {\n\t\t\t\tleaveTopic(ws, topic, connTopics, platform);\n\t\t\t\treturn;\n\t\t\t}\n\n\t\t\t// Send the full current snapshot to this connection. The joining\n\t\t\t// user sees the complete state (including themselves) immediately;\n\t\t\t// any pending diff fan-out reaches them too but is idempotent on\n\t\t\t// the client (joins[key] = data is a no-op if already set).\n\t\t\temitTo(ws, presenceTopic, 'state', snapshotState(users), platform);\n",
 				"ours": "\t\t\topenMemberTap(ws, topic, connTopics, platform);\n"
+			},
+			{
+				"lead": "\t}\n\n\t/**\n\t * Whether a member still holds the tap of its topic. platform.unsubscribe\n",
+				"ours": "\t}\n\n\t/**\n\t * Subscribe a member to the presence channel of its topic and send it the roster.\n\t * @param {any} ws\n\t * @param {string} topic\n\t * @param {Map<string, any>} connTopics\n\t * @param {import('../../index.js').Platform} platform\n\t */\n\tfunction openMemberTap(ws, topic, connTopics, platform) {\n\t\t// Subscribe this ws to the presence channel (server-side, idempotent,\n\t\t// registry-tracked so the binary publishWire walk delivers to it).\n\t\t// `platform.send` is closed-ws-safe on the adapter side; the direct\n\t\t// socket access is not - the tracked subscribe guards it.\n\t\t//\n\t\t// On failure (closed socket, or the connection is at its\n\t\t// subscription cap) roll the join back rather than returning\n\t\t// half-done: the roster entry and the join diff are staged already,\n\t\t// so bailing here would leave the user visible to every peer on a\n\t\t// channel they will never receive.\n\t\tif (!subscribeMemberTap(ws, TOPIC_PREFIX + topic)) {\n\t\t\tleaveTopic(ws, topic, connTopics, platform);\n\t\t\treturn;\n\t\t}\n\n\t\t// Send the full current snapshot to this connection. The joining\n\t\t// user sees the complete state (including themselves) immediately;\n\t\t// any pending diff fan-out reaches them too but is idempotent on\n\t\t// the client (joins[key] = data is a no-op if already set).\n\t\temitTo(ws, TOPIC_PREFIX + topic, 'state', snapshotState(topicPresence.get(topic)), platform);\n\t}\n\n\t/**\n\t * Whether a member still holds the tap of its topic. platform.unsubscribe\n"
+			},
+			{
+				"lead": "\t}\n\n\t/**\n\t * Subscribe a member to the presence channel of its topic and send it the roster.\n\t * @param {any} ws\n\t * @param {string} topic\n\t * @param {Map<string, any>} connTopics\n\t * @param {import('../../index.js').Platform} platform\n\t */\n\tfunction openMemberTap(ws, topic, connTopics, platform) {\n\t\t// Subscribe this ws to the presence channel (server-side, idempotent,\n\t\t// registry-tracked so the binary publishWire walk delivers to it).\n\t\t// `platform.send` is closed-ws-safe on the adapter side; the direct\n\t\t// socket access is not - the tracked subscribe guards it.\n\t\t//\n\t\t// On failure (closed socket, or the connection is at its\n\t\t// subscription cap) roll the join back rather than returning\n\t\t// half-done: the roster entry and the join diff are staged already,\n\t\t// so bailing here would leave the user visible to every peer on a\n\t\t// channel they will never receive.\n\t\tif (!subscribeMemberTap(ws, TOPIC_PREFIX + topic)) {\n\t\t\tleaveTopic(ws, topic, connTopics, platform);\n\t\t\treturn;\n\t\t}\n\n\t\t// Send the full current snapshot to this connection. The joining\n\t\t// user sees the complete state (including themselves) immediately;\n\t\t// any pending diff fan-out reaches them too but is idempotent on\n\t\t// the client (joins[key] = data is a no-op if already set).\n\t\temitTo(ws, TOPIC_PREFIX + topic, 'state', snapshotState(topicPresence.get(topic)), platform);\n\t}\n\n\t/**\n\t * Install the observer tap for `topic` and send its snapshot. Resolves to\n",
+				"ours": "\t}\n\n\t/**\n\t * Install the observer tap for `topic` and send its snapshot. Resolves to\n"
+			},
+			{
+				"lead": "\t\t\t\t// platform.unsubscribe takes the tap of a member whose subscribe\n\t\t\t\t// has not landed yet, and this plugin is not told.\n\t\t\t\ttry { if (typeof ws.isSubscribed !== 'function' || ws.isSubscribed(TOPIC_PREFIX + topic)) return; }\n\t\t\t\tcatch { return; }\n\t\t\t\topenMemberTap(ws, topic, connTopics, platform);\n",
+				"ours": "\t\t\t\tif (!holdsMemberTap(ws, topic)) openMemberTap(ws, topic, connTopics, platform);\n"
 			}
 		]
 	},
@@ -3888,6 +3942,26 @@
 			{
 				"lead": "\t\t\t\t\t\t\t\t\t\t\t// Refused for capacity after the hook admitted it, or unsubscribed while\n\t\t\t\t\t\t\t\t\t\t\t// the hook ran: no membership, but state the hook may have set up.\n\t\t\t\t\t\t\t\t\t\t\tconst capped = !held && _capDenied !== null && _capDenied[topic] === denial;\n\t\t\t\t\t\t\t\t\t\t\tif (settleDeniedV(held || capped || (batchTokensV !== null && isPendingSubscribeCancelled(batchUdV, topic, batchTokensV[i]))) === 'deny-unwind') {\n",
 				"ours": "\t\t\t\t\t\t\t\t\t\t\t// Refused for capacity after the hook admitted it: no membership,\n\t\t\t\t\t\t\t\t\t\t\t// but state the hook may have set up.\n\t\t\t\t\t\t\t\t\t\t\tconst capped = !held && _capDenied !== null && _capDenied[topic] === denial;\n\t\t\t\t\t\t\t\t\t\t\tif (settleDeniedV(held || capped) === 'deny-unwind') {\n"
+			},
+			{
+				"lead": "\t\t\tif (exceedsPendingSubscribeCap({ pending: pendingSubscribeTotal(ud), max: MAX_PENDING_SUBSCRIBES_PER_CONNECTION })) return 'RATE_LIMITED';\n",
+				"ours": "\t\t\tconst counted = beginSubscribeCheck(ws, pendingSubscribeTotal(ud));\n\t\t\tif (counted === null) {\n\t\t\t\tnoticeSubscribeLoop();\n\t\t\t\treturn 'RATE_LIMITED';\n\t\t\t}\n"
+			},
+			{
+				"lead": "\t\t\tconst denial = await runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check');\n\t\t\tif (denial !== null) return denial;\n\t\t\tif (requireGrant) {\n",
+				"ours": "\t\t\tconst counted = beginSubscribeCheck(ws);\n\t\t\tif (counted === null) {\n\t\t\t\tnoticeSubscribeLoop();\n\t\t\t\treturn 'RATE_LIMITED';\n\t\t\t}\n\t\t\tlet denial;\n\t\t\ttry { denial = await runUserSubscribeGateV(ws, topic, handlers, requireGrant ? 'observer' : 'check'); }\n\t\t\tfinally { endSubscribeCheck(counted); }\n\t\t\tif (denial !== null) return denial;\n\t\t\tif (requireGrant) {\n"
+			},
+			{
+				"lead": "import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';\n",
+				"ours": "import { noticeOpenSubscribe } from './runtime/utils/open-subscribe-notice.js';\nimport { noticeSubscribeLoop } from './runtime/utils/subscribe-loop-notice.js';\n"
+			},
+			{
+				"lead": " pendingSubscribeTotal, settlePendingSubscribe",
+				"ours": " pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe"
+			},
+			{
+				"lead": "\t\t\tconst denial = await runUserSubscribeGateV(ws, topic, subscriptionOwner(ws, epoch), 'platform');\n",
+				"ours": "\t\t\tlet denial;\n\t\t\ttry { denial = await runUserSubscribeGateV(ws, topic, subscriptionOwner(ws, epoch), 'platform'); }\n\t\t\tfinally { endSubscribeCheck(counted); }\n"
 			}
 		]
 	},
@@ -4246,6 +4320,14 @@
 			{
 				"lead": "describeUWS('cursor + presence tap channels over a real uWS server', () => {\n",
 				"ours": "describe('cursor + presence tap channels over a real server', () => {\n"
+			},
+			{
+				"lead": "\t});\n\n\tit('combines quick remounts",
+				"ours": "\t}, 20_000);\n\n\tit('serves the first snapshot at once when an earlier request came before the grant', async () => {\n\t\t// Nothing that waits for this cooldown arrives within the test.\n\t\tawait startServer({ cooldownMs: 60_000 });\n\t\tconst c = await client('viewer');\n\t\trequestBoth(c, 'room');\n\t\tawait subscribeBase(c, 'room');\n\t\trequestBoth(c, 'room');\n\t\tawait vi.waitFor(() => {\n\t\t\texpect(snapshots(c, 'state')).toHaveLength(1);\n\t\t\texpect(snapshots(c, 'bulk')).toHaveLength(1);\n\t\t}, WAIT_OPTS);\n\t\tfor (let i = 0; i < 3; i++) {\n\t\t\trequestBoth(c, 'room');\n\t\t\tawait c.sync();\n\t\t}\n\t\texpect(snapshots(c, 'state')).toHaveLength(1);\n\t\texpect(snapshots(c, 'bulk')).toHaveLength(1);\n\t});\n\n\tit.each([\n\t\t['closes', ({ c }) => c.ws.close()],\n\t\t['is removed by the app', ({ presence, cursor, ws }) => { presence.leave(ws, server.platform); cursor.remove(ws, server.platform); }],\n\t\t['is there when both plugins are cleared', ({ presence, cursor }) => { presence.clear(); cursor.clear(); }]\n\t])('sends nothing for a waiting request when its socket %s', async (_, end) => {\n\t\tconst { presence, cursor, sockets } = await startServer({ cooldownMs: 300 });\n\t\tconst c = await client('viewer');\n\t\tconst witness = await client('witness');\n\t\tawait subscribeBase(c, 'room');\n\t\tawait subscribeBase(witness, 'room');\n\t\trequestBoth(c, 'room');\n\t\tawait vi.waitFor(() => {\n\t\t\texpect(snapshots(c, 'state')).toHaveLength(1);\n\t\t\texpect(snapshots(c, 'bulk')).toHaveLength(1);\n\t\t}, WAIT_OPTS);\n\t\tconst checked = [];\n\t\tconst platform = Object.create(server.platform, {\n\t\t\tcheckSubscribe: { value: (ws, ...rest) => { checked.push(ws); return server.platform.checkSubscribe(ws, ...rest); } }\n\t\t});\n\t\tfor (const [plugin, type] of [[presence, 'presence-snapshot'], [cursor, 'cursor-snapshot']]) {\n\t\t\tplugin.hooks.message(sockets[0], { data: Buffer.from(JSON.stringify({ type, topic: 'room' })), platform });\n\t\t}\n\t\tend({ c, presence, cursor, ws: sockets[0] });\n\t\tif (c.ws.readyState === c.ws.OPEN) await c.sync();\n\t\telse await vi.waitFor(() => expect(c.ws.readyState).toBe(c.ws.CLOSED), WAIT_OPTS);\n\t\t// The witness asks later, so its second answer comes after the first deadline.\n\t\tfor (const count of [1, 2]) {\n\t\t\trequestBoth(witness, 'room');\n\t\t\tawait vi.waitFor(() => {\n\t\t\t\texpect(snapshots(witness, 'state')).toHaveLength(count);\n\t\t\t\texpect(snapshots(witness, 'bulk')).toHaveLength(count);\n\t\t\t}, WAIT_OPTS);\n\t\t}\n\t\texpect(checked).toEqual([]);\n\t\texpect(snapshots(c, 'state')).toHaveLength(1);\n\t\texpect(snapshots(c, 'bulk')).toHaveLength(1);\n\t});\n\n\tit('combines quick remounts"
+			},
+			{
+				"lead": "\t\t// A waiting cursor request holds the room and the tap, presence the room.\n\t\tconst cancels = [\n\t\t\t['cursor-snapshot', 2, () => c.send({ type: 'unsubscribe', topic: 'room' })],\n\t\t\t['presence-snapshot', 1, () => c.send({ type: 'unsubscribe', topic: 'room' })],\n\t\t\t['cursor-snapshot', 2, () => server.platform.unsubscribe(sockets[0], 'room')],\n\t\t\t['presence-snapshot', 1, () => server.platform.unsubscribe(sockets[0], 'room')],\n\t\t\t['cursor-snapshot', 2, () => cursor.detach(sockets[0], 'room')],\n\t\t\t['cursor-snapshot', 2, () => c.send({ type: 'unsubscribe', topic: '__cursor:room' })],\n\t\t\t['presence-snapshot', 1, () => c.send({ type: 'unsubscribe', topic: '__presence:room' })]\n\t\t];\n\t\tfor (const [type, enrolled, cancel] of cancels) {\n\t\t\tawait hold('kept');\n\t\t\tawait hold('room');\n\t\t\tc.send({ type, topic: 'kept' });\n\t\t\tc.send({ type, topic: 'room' });\n\t\t\tawait vi.waitFor(() => expect(waiting()).toBe(2 * enrolled), WAIT_OPTS);\n\t\t\tcancel();\n\t\t\tawait vi.waitFor(() => expect(waiting()).toBe(enrolled), WAIT_OPTS);\n",
+				"ours": "\t\t// A waiting request holds the room and its tap.\n\t\tconst cancels = [\n\t\t\t['cursor-snapshot', () => c.send({ type: 'unsubscribe', topic: 'room' })],\n\t\t\t['presence-snapshot', () => c.send({ type: 'unsubscribe', topic: 'room' })],\n\t\t\t['cursor-snapshot', () => server.platform.unsubscribe(sockets[0], 'room')],\n\t\t\t['presence-snapshot', () => server.platform.unsubscribe(sockets[0], 'room')],\n\t\t\t['cursor-snapshot', () => cursor.detach(sockets[0], 'room')],\n\t\t\t['cursor-snapshot', () => c.send({ type: 'unsubscribe', topic: '__cursor:room' })],\n\t\t\t['presence-snapshot', () => c.send({ type: 'unsubscribe', topic: '__presence:room' })]\n\t\t];\n\t\tfor (const [type, cancel] of cancels) {\n\t\t\tawait hold('kept');\n\t\t\tawait hold('room');\n\t\t\tfor (const topic of ['kept', 'room']) c.send({ type, topic });\n\t\t\tawait vi.waitFor(() => expect(waiting()).toBe(4), WAIT_OPTS);\n\t\t\tcancel();\n\t\t\tawait vi.waitFor(() => expect(waiting()).toBe(2), WAIT_OPTS);\n"
 			}
 		]
 	},
@@ -4788,6 +4870,22 @@
 			{
 				"lead": "\t\t\t'});',\n",
 				"ours": "\t\t\t'}, presenceTopic);',\n"
+			},
+			{
+				"lead": "\t\t\t\"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;\",\n\t\t\t'reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }",
+				"ours": "\t\t\t\"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;\",\n\t\t\t'passed = limited;',\n\t\t\t'reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }"
+			},
+			{
+				"lead": "\t\t\t\"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;\",\n\t\t\t'reason = await platform.checkSubscribe(ws, topic, check",
+				"ours": "\t\t\t\"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;\",\n\t\t\t'passed = limited;',\n\t\t\t'reason = await platform.checkSubscribe(ws, topic, check"
+			},
+			{
+				"lead": "\t\t\t'}, presenceTopic);',\n",
+				"ours": "\t\t\t'}, presenceTopic);',\n\t\t\t'if (!allowed && passed) snapshots?.unserved(ws, topic);',\n"
+			},
+			{
+				"lead": "\t\texpectStatement(cursorSrc, 'const refused = await admitTap(ws, topic, platform, undefined);', 'attach runs the ordinary server check');\n",
+				"ours": "\t\texpectStatement(cursorSrc, 'refused = await attachChecks.run(attach, () => admitTap(ws, topic, platform, undefined));', 'attach runs the ordinary server check');\n"
 			}
 		]
 	},
@@ -6241,6 +6339,10 @@
 			{
 				"lead": "\t\t{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 2 },\n\t\t// Each surface settles pending tokens across three enrollers (10 calls total):\n\t\t// - single wire subscribe: disconnect recovery exit (stopClosedSubscribe),\n\t\t//   cap refusal, post-resume landing denial (plus pre-resume landing in dev),\n\t\t//   and landing grant;\n\t\t// - batch wire subscribe: disconnect recovery exit (stopClosedBatch),\n\t\t//   cap refusal, and landing grant (cap and grant share settleV in dev);\n\t\t// - programmatic platform.subscribe: closed-socket abort, cap refusal, and grant.\n\t\t{ fn: 'settlePendingSubscribe', production: 10, testing: 10, dev: 10, shared: 1 },\n\t\t{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },\n\t\t{ fn: 'settleDeniedSubscribe', production: 6, testing: 6, dev: 6, shared: 1 },\n",
 				"ours": "\t\t{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 3 },\n\t\t// Each surface settles pending tokens in the closed-socket exits of its three\n\t\t// enrollers: stopClosedSubscribe, stopClosedBatch and platform.subscribe.\n\t\t{ fn: 'settlePendingSubscribe', production: 3, testing: 3, dev: 3, shared: 3 },\n\t\t{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },\n\t\t{ fn: 'settleDeniedSubscribe', production: 9, testing: 9, dev: 8, shared: 2 },\n\t\t{ fn: 'landPendingSubscribe', production: 3, testing: 3, dev: 4, shared: 0 },\n"
+			},
+			{
+				"lead": "\tconst scopeBlock = gateEntry.ancestors.find((a) => a.type === 'BlockStatement');\n\tif (!scopeBlock) {\n\t\toffenders.push(`${file}:${gateEntry.node.loc.start.line} programmatic gate await",
+				"ours": "\t// The gate runs in a try block, so that its count is given back.\n\tconst scopeBlock = gateEntry.ancestors.find((a) => a.type === 'BlockStatement' &&\n\t\t!gateEntry.ancestors.some((t) => t.type === 'TryStatement' && t.block === a));\n\tif (!scopeBlock) {\n\t\toffenders.push(`$${file}:$${gateEntry.node.loc.start.line} programmatic gate await"
 			}
 		]
 	},
@@ -6927,7 +7029,13 @@
 		"file": "test/replay-caller-seq.test.js"
 	},
 	{
-		"file": "test/plugin-taps-built-real.test.js"
+		"file": "test/plugin-taps-built-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tfor (const ref of ['a', 'b', 'c']) client.send({ type: 'subscribe', topic, ref });\n",
+				"ours": "\t\t// One read delivers several frames before a check can finish here.\n\t\tclient.send({ type: 'subscribe', topic, ref: 'a' });\n\t\tawait client.waitFor(frame => frame?.ref === 'a', 3000);\n\t\tfor (const ref of ['b', 'c']) client.send({ type: 'subscribe', topic, ref });\n"
+			}
+		]
 	},
 	{
 		"file": "test/fixture/src/hooks.ws.plugin-taps.js",
@@ -8477,5 +8585,50 @@
 	},
 	{
 		"file": "test/static-dotfiles-optin.test.js"
+	},
+	{
+		"file": "test/ratelimit-address-prefix.test.js"
+	},
+	{
+		"file": "test/fixtures/client-bucket-keys.json"
+	},
+	{
+		"file": "test/attribution-real.test.js"
+	},
+	{
+		"file": "test/presence-join-pacing.test.js",
+		"adaptations": [
+			{
+				"lead": "it('paces the roster of a member that keeps dropping its tap', async () => {\n\tconst { enter, rosters } = setup();\n\tconst ws = mockWs({ id: 'a' });\n\tfor (let i = 0; i < 50; i++) {\n\t\tenter(ws);\n\t\tws.unsubscribe('__presence:room');\n\t}\n\texpect(rosters(ws)).toBe(1);\n\tawait clock.advanceTo(250);\n\texpect(rosters(ws)).toBe(2);\n});\n\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/presence-join-pacing-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\tfor (let ref = 1; ref <= 200; ref++) {\n",
+				"ours": "\t\t\t// One read delivers several frames here, so let the first join land.\n\t\t\tclient.send({ type: 'subscribe', topic: 'pace', ref: 0 });\n\t\t\texpect(await client.waitFor((frame) => frame?.type === 'subscribed' && frame.ref === 0, 5000)).not.toBeNull();\n\t\t\tclient.send({ type: 'unsubscribe', topic: 'pace' });\n\t\t\tfor (let ref = 1; ref <= 200; ref++) {\n"
+			}
+		]
+	},
+	{
+		"file": "test/groups-pacing.test.js",
+		"adaptations": [
+			{
+				"lead": "it('answers a member that repeats its subscribe with the latest list once per cooldown', async () => {\n\tconst { platform, enter, lists } = setup();\n\tconst ws = mockWs(), answers = [];\n\texpect(enter(ws)).toBeUndefined();\n\texpect(lists(ws)).toBe(1);\n\tfor (let ms = 1; ms <= 1000; ms++) {\n\t\tPromise.resolve(enter(ws)).then((answer) => answers.push(answer));\n\t\tif (ms === 5) enter(mockWs());\n\t\tawait clock.advanceTo(ms);\n\t}\n\texpect(lists(ws)).toBe(5);\n\texpect(platform.sent.filter((frame) => frame.ws === ws).at(-1).data).toHaveLength(2);\n\t// It never stops being a member, so no answer is a refusal.\n\texpect(answers.length).toBeGreaterThan(990);\n\texpect(new Set(answers)).toEqual(new Set([undefined]));\n\texpect(clock.uncaught).toEqual([]);\n});\n\n",
+				"ours": "it('sends a member that repeats its subscribe nothing', () => {\n\tconst { enter, lists } = setup();\n\tconst ws = mockWs();\n\tfor (let i = 0; i < 50; i++) expect(enter(ws)).toBeUndefined();\n\texpect(lists(ws)).toBe(1);\n});\n\n"
+			}
+		]
+	},
+	{
+		"file": "src/runtime/utils/subscribe-loop-notice.js"
+	},
+	{
+		"file": "test/subscribe-hook-loop-real.test.js"
+	},
+	{
+		"file": "test/gone-visitor-real.test.js"
 	}
 ]

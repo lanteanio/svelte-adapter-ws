@@ -23,12 +23,13 @@
  * @module svelte-adapter-ws/plugins/groups
  */
 
-import { trackedSubscribe, trackedUnsubscribe, markSideEffectHooks, registerPluginOwnedPrefix, esc, envelopeData } from '../../runtime/utils.js';
+import { trackedSubscribe, trackedUnsubscribe, isSubscriptionSettled, markSideEffectHooks, registerPluginOwnedPrefix, esc, envelopeData } from '../../runtime/utils.js';
 import { emitOperationalEvent, diagnosticError } from '../../runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../../runtime/error-registry.js';
 import { privateValueMetadata } from '../../runtime/utils/observability-privacy.js';
 import { describeKind } from '../_shared/value-kind.js';
 import { readPluginOptions } from '../_shared/options.js';
+import { createSnapshotRateLimit } from '../_shared/snapshot-rate-limit.js';
 
 /** The keys createGroup reads; anything else draws one unknown-key warning. */
 const GROUP_OPTION_KEYS = new Set(['maxMembers', 'meta', 'onJoin', 'onLeave', 'onFull', 'onClose']);
@@ -183,6 +184,10 @@ export function createGroup(name, options = {}) {
 	let metadata = meta ? { ...meta } : {};
 	let closed = false;
 
+	// A subscribe is answered with the whole member list, and a join and a leave
+	// go to every member. A page that repeats them waits its turn.
+	const turns = createSnapshotRateLimit('group');
+
 	/** Build a members list for broadcasting. */
 	function membersList() {
 		const list = [];
@@ -190,6 +195,13 @@ export function createGroup(name, options = {}) {
 			list.push({ role: entry.role });
 		}
 		return list;
+	}
+
+	/** Answer a page's subscribe: `undefined` for a member, `false` when refused. */
+	function admit(ws, platform) {
+		if (grp.join(ws, platform)) return;
+		turns.unserved(ws, name);
+		return false;
 	}
 
 	/** @type {Group} */
@@ -208,6 +220,9 @@ export function createGroup(name, options = {}) {
 			if (!VALID_ROLES.has(role)) {
 				throw new Error(`group: invalid role (${describeKind(role)})`);
 			}
+			// Callers often wait before they join. Whoever left meanwhile never came:
+			// no policy decides about them and nobody hears of them.
+			if (isSubscriptionSettled(ws)) return false;
 
 			if (members.size >= maxMembers) {
 				if (onFull) onFull(ws, role);
@@ -285,13 +300,15 @@ export function createGroup(name, options = {}) {
 
 			if (closed || members.get(ws) !== memberEntry) return false;
 
-			// Callers reach `join` after their own async auth chain; the
-			// socket may have closed in the meantime. Roll back the
-			// member entry instead of letting uWS's "Invalid access"
-			// crash the worker. Tracked: membership joins the subscription
-			// registry so a future binary wire path delivers to members.
+			// Tracked: membership joins the subscription registry so a future
+			// binary wire path delivers to members. It is refused at the topic
+			// limit of a connection, or when the socket closed during the
+			// publish. The others heard of the join, so they hear of its end.
 			if (!trackedSubscribe(ws, internalTopic)) {
-				if (members.get(ws) === memberEntry) members.delete(ws);
+				if (members.get(ws) === memberEntry) {
+					members.delete(ws);
+					platform.publish(internalTopic, 'leave', { role, count: members.size }, { seq: false });
+				}
 				return false;
 			}
 
@@ -307,6 +324,7 @@ export function createGroup(name, options = {}) {
 		},
 
 		leave(ws, platform) {
+			turns.cancel(ws, name);
 			const entry = members.get(ws);
 			if (!entry) return;
 
@@ -394,6 +412,7 @@ export function createGroup(name, options = {}) {
 			}
 
 			members.clear();
+			turns.clear();
 			if (onClose) onClose();
 		},
 
@@ -411,9 +430,14 @@ export function createGroup(name, options = {}) {
 		// is not marked, and the gate steps aside as documented.
 		hooks: markSideEffectHooks({
 			subscribe(ws, topic, { platform }) {
-				if (topic === internalTopic) {
-					return grp.join(ws, platform) ? undefined : false;
-				}
+				if (topic !== internalTopic) return;
+				// Nothing is sent to a page that is a member already.
+				if (members.has(ws)) return;
+				const wait = turns.request(ws, name);
+				if (wait === null) return admit(ws, platform);
+				// A member whose request was replaced or dropped is still a member.
+				const decide = (refused) => refused === null ? admit(ws, platform) : members.has(ws) ? undefined : refused;
+				return typeof wait === 'string' ? decide(wait) : wait.then(decide);
 			},
 			unsubscribe(ws, topic, { platform }) {
 				if (topic === internalTopic) {

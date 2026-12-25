@@ -4,7 +4,8 @@
 	"exportsRevision": "d8365630",
 	"exportsFileRevisions": {
 		"src/plugins/session/server.d.ts": "293afe50",
-		"src/safe-url.d.ts": "069d5016"
+		"src/safe-url.d.ts": "069d5016",
+		"src/plugins/groups/server.d.ts": "6074d521"
 	},
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides; exportsFileRevisions names the declarations that were carried from a later commit.",
 	"fileRevisions": {
@@ -78,7 +79,7 @@
 		"test/presence-unicode-key.test.js": "396091fe",
 		"test/presence-key.test.js": "5638d38",
 		"src/plugins/_shared/topic.js": "f86401c",
-		"src/plugins/_shared/snapshot-rate-limit.js": "d8365630",
+		"src/plugins/_shared/snapshot-rate-limit.js": "30448ef5",
 		"src/plugins/cursor/server.js": "2ce1a5fb",
 		"src/plugins/cursor/server.d.ts": "d8365630",
 		"test/plugin-topic-validation.test.js": "6aaabe685122",
@@ -131,7 +132,7 @@
 		"src/runtime/utils/ws-symbols.js": "3996b90a",
 		"test/subscription-accounting.test.js": "9efd11a",
 		"test/fixture/src/hooks.ws.auth-abort.js": "4a70bca",
-		"test/fixture/src/hooks.ws.attribution.js": "74990b8d",
+		"test/fixture/src/hooks.ws.attribution.js": "a2c62a2f",
 		"test/fixture/src/body-cancel-probe.js": "bd56f8d",
 		"test/fixture/src/hooks.ws.body-safety.js": "bd56f8d",
 		"test/fixture/src/routes/cancel-body/+server.js": "bd56f8d",
@@ -218,7 +219,7 @@
 		"test/admin-prefix-entry-real.test.js": "2694deb",
 		"test/attribution.test.js": "74990b8d",
 		"test/attribution-testing.test.js": "74990b8d",
-		"test/attribution-dev.test.js": "74990b8d",
+		"test/attribution-dev.test.js": "a2c62a2f",
 		"test/static-path-index-real.test.js": "c1b49347",
 		"test/static-preconditions.test.js": "24b47d5e",
 		"src/plugins/cursor/client.d.ts": "13101003",
@@ -405,7 +406,7 @@
 		"test/message-admission-lanes.test.js": "b83c6892",
 		"src/runtime/utils/topic.js": "e1b2c191",
 		"test/cursor-presence-tap-wire.test.js": "70636d5d",
-		"test/snapshot-rate-limit.test.js": "d8365630",
+		"test/snapshot-rate-limit.test.js": "091c6683",
 		"test/request-topic.test.js": "575d6ed686c2",
 		"src/runtime/handler/ssr-dedup.js": "850fa13d",
 		"test/ssr-dedup-bufferable.test.js": "e1cbc6a5",
@@ -414,7 +415,7 @@
 		"src/build-config.js": "cbf3e102",
 		"src/runtime/utils/address.js": "ccc25307",
 		"src/runtime/utils/attribution.js": "74990b8d",
-		"src/runtime/utils/rate-limiter.js": "6df72db3",
+		"src/runtime/utils/rate-limiter.js": "a2c62a2f",
 		"src/runtime/utils/trusted-proxies.js": "0c7b7c1d",
 		"test/ip-normalization-security.test.js": "a47dea676df1",
 		"src/runtime/utils/origin.js": "f393816e",
@@ -678,7 +679,17 @@
 		"test/fixture/src/routes/ssr-share/+server.js": "e1cbc6a5",
 		"test/static-headers.test.js": "cbf3e102",
 		"test/static-dotfiles-optin.test.js": "cbf3e102",
-		"src/runtime/utils/static-headers.js": "cbf3e102"
+		"src/runtime/utils/static-headers.js": "cbf3e102",
+		"test/ratelimit-address-prefix.test.js": "a2c62a2f",
+		"test/fixtures/client-bucket-keys.json": "a2c62a2f",
+		"test/attribution-real.test.js": "a2c62a2f",
+		"test/presence-join-pacing.test.js": "091c6683",
+		"test/presence-join-pacing-real.test.js": "091c6683",
+		"test/groups-pacing.test.js": "27e54116",
+		"src/runtime/utils/subscribe-loop-notice.js": "4714fc95",
+		"test/subscribe-hook-loop-real.test.js": "4714fc95",
+		"test/fixture/src/hooks.ws.parkmany.js": "4714fc95",
+		"test/gone-visitor-real.test.js": "27e54116"
 	},
 	"fileSections": {
 		"test/grant-model.test.js": {
@@ -1446,6 +1457,473 @@
 					1038,
 					5,
 					6
+				]
+			]
+		},
+		"src/plugins/ratelimit/server.js": {
+			"rev": "a2c62a2f",
+			"ranges": [
+				[
+					39,
+					40,
+					41,
+					42
+				],
+				[
+					40,
+					40,
+					43,
+					44
+				],
+				[
+					88,
+					88,
+					92,
+					113
+				],
+				[
+					147,
+					148,
+					173,
+					175
+				],
+				[
+					404,
+					405,
+					431,
+					432
+				],
+				[
+					433,
+					434,
+					460,
+					461
+				],
+				[
+					488,
+					489,
+					515,
+					518
+				]
+			]
+		},
+		"src/plugins/ratelimit/server.d.ts": {
+			"rev": "a2c62a2f",
+			"ranges": [
+				[
+					33,
+					34,
+					32,
+					36
+				]
+			]
+		},
+		"src/runtime/utils/ws-symbols.js": {
+			"rev": "4714fc95",
+			"ranges": [
+				[
+					80,
+					80,
+					83,
+					95
+				],
+				[
+					111,
+					111,
+					126,
+					155
+				],
+				[
+					597,
+					597,
+					759,
+					761
+				],
+				[
+					600,
+					600,
+					764,
+					779
+				],
+				[
+					1757,
+					1757,
+					2125,
+					2132
+				],
+				[
+					1900,
+					1900,
+					2277,
+					2279
+				],
+				[
+					1904,
+					1904,
+					2283,
+					2284
+				]
+			]
+		},
+		"src/plugins/presence/server.js": {
+			"rev": "30448ef5",
+			"ranges": [
+				[
+					32,
+					32,
+					32,
+					35
+				],
+				[
+					48,
+					48,
+					53,
+					54
+				],
+				[
+					61,
+					62,
+					67,
+					68
+				],
+				[
+					471,
+					471,
+					512,
+					516
+				],
+				[
+					1237,
+					1237,
+					1335,
+					1336
+				],
+				[
+					1265,
+					1265,
+					1394,
+					1438
+				],
+				[
+					1288,
+					1290,
+					1463,
+					1464
+				],
+				[
+					1291,
+					1292,
+					1465,
+					1467
+				],
+				[
+					1295,
+					1295,
+					1494,
+					1495
+				],
+				[
+					1624,
+					1624,
+					1808,
+					1809
+				],
+				[
+					1667,
+					1668,
+					1852,
+					1853
+				],
+				[
+					1673,
+					1675,
+					1858,
+					1860
+				],
+				[
+					1677,
+					1677,
+					1862,
+					1863
+				],
+				[
+					1678,
+					1678,
+					1864,
+					1865
+				]
+			]
+		},
+		"src/plugins/presence/server.d.ts": {
+			"rev": "30448ef5",
+			"ranges": [
+				[
+					9,
+					9,
+					9,
+					13
+				],
+				[
+					328,
+					328,
+					338,
+					341
+				],
+				[
+					330,
+					335,
+					343,
+					347
+				],
+				[
+					426,
+					429,
+					438,
+					442
+				],
+				[
+					430,
+					433,
+					443,
+					446
+				]
+			]
+		},
+		"src/plugins/groups/server.js": {
+			"rev": "27e54116",
+			"ranges": [
+				[
+					32,
+					32,
+					33,
+					34
+				],
+				[
+					186,
+					186,
+					188,
+					192
+				],
+				[
+					195,
+					195,
+					201,
+					203
+				],
+				[
+					195,
+					195,
+					205,
+					210
+				],
+				[
+					211,
+					211,
+					233,
+					236
+				],
+				[
+					288,
+					295,
+					322,
+					331
+				],
+				[
+					310,
+					310,
+					346,
+					347
+				],
+				[
+					397,
+					397,
+					434,
+					435
+				],
+				[
+					414,
+					417,
+					452,
+					458
+				]
+			]
+		},
+		"src/plugins/groups/server.d.ts": {
+			"rev": "6074d521",
+			"ranges": [
+				[
+					25,
+					26,
+					25,
+					28
+				],
+				[
+					26,
+					26,
+					12,
+					13
+				],
+				[
+					108,
+					109,
+					120,
+					123
+				],
+				[
+					118,
+					119,
+					132,
+					133
+				]
+			]
+		},
+		"src/plugins/cursor/server.js": {
+			"rev": "11b4b665",
+			"ranges": [
+				[
+					1181,
+					1182,
+					1188,
+					1189
+				],
+				[
+					1184,
+					1185,
+					1191,
+					1192
+				],
+				[
+					1196,
+					1197,
+					1203,
+					1204
+				],
+				[
+					1270,
+					1273,
+					1277,
+					1278
+				],
+				[
+					1727,
+					1728,
+					1733,
+					1734
+				]
+			]
+		},
+		"test/grant-model.test.js": {
+			"rev": "11b4b665",
+			"ranges": [
+				[
+					303,
+					304,
+					303,
+					304
+				],
+				[
+					316,
+					317,
+					303,
+					304
+				],
+				[
+					328,
+					329,
+					328,
+					329
+				]
+			]
+		},
+		"test/plugin-taps-built-real.test.js": {
+			"rev": "11b4b665",
+			"ranges": [
+				[
+					68,
+					68,
+					68,
+					79
+				]
+			]
+		},
+		"test/presence-tap-subscribe-real.test.js": {
+			"rev": "11b4b665",
+			"ranges": [
+				[
+					14,
+					16,
+					14,
+					16
+				],
+				[
+					118,
+					118,
+					118,
+					132
+				]
+			]
+		},
+		"src/plugins/cursor/server.d.ts": {
+			"rev": "30448ef5",
+			"ranges": [
+				[
+					470,
+					472,
+					482,
+					485
+				]
+			]
+		},
+		"test/cursor-presence-tap-wire.test.js": {
+			"rev": "11b4b665",
+			"ranges": [
+				[
+					18,
+					18,
+					18,
+					19
+				],
+				[
+					75,
+					76,
+					76,
+					77
+				],
+				[
+					86,
+					86,
+					87,
+					88
+				],
+				[
+					96,
+					97,
+					98,
+					103
+				],
+				[
+					115,
+					115,
+					121,
+					122
+				],
+				[
+					202,
+					202,
+					209,
+					212
+				],
+				[
+					211,
+					211,
+					221,
+					226
+				],
+				[
+					217,
+					217,
+					232,
+					334
 				]
 			]
 		}

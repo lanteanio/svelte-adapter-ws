@@ -2,7 +2,7 @@
 // client address: the WebSocket upgrade and the auth preflight endpoint.
 //
 // One definition rather than one per door. The upgrade limiter accumulated
-// several decisions that are not obvious and are individually load-bearing -
+// several decisions that are not obvious and all needed -
 // evict rather than refuse at the entry cap, sample rather than scan, bound the
 // key length as well as the entry count - and a second door written by hand
 // would have reproduced the shape while missing at least one of them.
@@ -21,9 +21,9 @@ export const MAX_RATE_KEY_LEN = 128;
  * from every major hosting provider and from most residential ISPs - so keying
  * on the /128 lets one ordinary attacker source every request from a fresh
  * address, never share a bucket with itself, and drive the door at full server
- * speed while the limiter records one request per identity. nginx, HAProxy and
- * Cloudflare all key IPv6 on /64 for this reason. 6to4 is the exception:
- * `2002:V4ADDR::/48` gives one site the whole /48, so it is keyed on /48.
+ * speed while the limiter records one request per identity. 6to4 is the
+ * exception: `2002:V4ADDR::/48` gives one site the whole /48, so it is keyed on
+ * /48.
  *
  * IPv4 keeps its full canonical dotted-quad address (unwrapping every
  * IPv4-mapped IPv6 spelling - dotted quad, compressed hex, uWS expanded hex,
@@ -66,6 +66,18 @@ export function rateLimitKey(clientIp, maxKeyLen) {
 	const bounded = clientIp.length > maxKeyLen ? clientIp.slice(0, maxKeyLen) : clientIp;
 	const key = foldToPrefix(bounded);
 	return key.length > maxKeyLen ? key.slice(0, maxKeyLen) : key;
+}
+
+/**
+ * The bucket one client address counts in for a limiter that also accepts other
+ * keys: the rule of {@link rateLimitKey}, except that a value too long to be an
+ * address is returned whole instead of cut.
+ *
+ * @param {string} value
+ * @returns {string}
+ */
+export function clientBucketKey(value) {
+	return value.length > MAX_RATE_KEY_LEN ? value : foldToPrefix(value);
 }
 
 /**
