@@ -14,7 +14,7 @@ import {
 	beginPendingSubscribe, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe,
 	settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, releaseDerivedSubscriptions,
-	addLogicalSubscription, confirmServerGrant, recheckWireSubscriptions, removeLogicalSubscription, isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate
+	addLogicalSubscription, confirmServerGrant, recheckWireSubscriptions, removeLogicalSubscription, isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, followHook, hookRuns
 } from '../utils/ws-symbols.js';
 import {
 	MAX_COALESCED_KEYS_PER_CONNECTION, MAX_PENDING_REQUESTS_PER_CONNECTION,
@@ -199,7 +199,10 @@ function sendSubscribeDenied(facade, topic, ref, reason) {
 async function runSubscribeHook(facade, topic, wireTopic = topic, authorizationOnly) {
 	if (!wsModule.subscribe) return null;
 	try {
-		const result = await wsModule.subscribe(facade, topic, { platform: facade.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly });
+		const ctx = { platform: facade.getUserData()[WS_PLATFORM], wireTopic, authorizationOnly };
+		const result = await (hookRuns.storage === null || authorizationOnly
+			? wsModule.subscribe(facade, topic, ctx)
+			: followHook(facade, [topic], [wireTopic], () => wsModule.subscribe(facade, topic, ctx)));
 		if (result === false) return 'FORBIDDEN';
 		if (typeof result === 'string') return result;
 		return null;
@@ -235,7 +238,10 @@ async function runUserSubscribeGate(facade, topic, lane = 'wire') {
 	if (wsModule.subscribeBatch) {
 		let result;
 		try {
-			result = await wsModule.subscribeBatch(facade, [hookTopic], { platform: facade.getUserData()[WS_PLATFORM], wireTopics: hookTopic === topic ? undefined : [topic], authorizationOnly });
+			const ctx = { platform: facade.getUserData()[WS_PLATFORM], wireTopics: hookTopic === topic ? undefined : [topic], authorizationOnly };
+			result = await (hookRuns.storage === null || authorizationOnly
+				? wsModule.subscribeBatch(facade, [hookTopic], ctx)
+				: followHook(facade, [hookTopic], [topic], () => wsModule.subscribeBatch(facade, [hookTopic], ctx)));
 		} catch (err) {
 			reportSubscribeBatchHookError(err);
 			return 'INTERNAL_ERROR';

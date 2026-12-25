@@ -46,10 +46,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ignored, and a blank value still means that the option is not set.
 - A user removed from a room with `platform.unsubscribe` no longer returns to its
   presence list and channel when an async `subscribe` hook was still checking a
-  subscribe of theirs and joined them afterwards. The same goes for a user who
+  subscribe of theirs and joined them afterwards, and gets none of the cursors that
+  the hook attaches afterwards. The same goes for a user who
   leaves meanwhile and for a room refused with `RATE_LIMITED`. It holds as well when
   the hook refuses or throws after the join, and while more subscribes of theirs are
   waiting for an answer. The `unsubscribe` hook runs once more for such a topic.
+  Cursors that other server code attaches after the removal stay.
 - A presence member keeps receiving joins and leaves when its own subscribe to
   `__presence:{topic}` is refused, and gets them back with its next subscribe after
   `platform.unsubscribe` took a waiting one away. It stayed listed without them. A page
@@ -164,6 +166,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `pendingSubscribe(ws, topic, land, { inHook, runsHook })` has two options for plugins
+  with a function that an application may call in its `subscribe` hook, like
+  `cursors.attach`. See [plugins](./docs/plugins.md).
 - `trustTraceparent` controls which incoming trace headers the built server
   accepts. The default `'always'` keeps browser traces connected. See
   [tracing](./docs/configuration.md#tracing) for `'proxy'` and `'never'`.

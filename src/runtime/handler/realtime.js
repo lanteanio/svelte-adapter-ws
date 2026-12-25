@@ -22,7 +22,7 @@ import {
 	settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, isPendingSubscribeCancelled,
 	releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, isSubscriptionSettled,
-	declareConnectionSlots, copyUpgradeUserData
+	declareConnectionSlots, copyUpgradeUserData, followHook, hookRuns
 } from '../utils/ws-symbols.js';
 import { MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../utils/caps.js';
 import { LEAVE_CLOSE_CODE } from '../utils/close-contract.js';
@@ -2536,7 +2536,10 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	let perTopicDenials = null;
 	if (wsModule.subscribeBatch && hookTopics.length > 0) {
 		try {
-			const result = await wsModule.subscribeBatch(facade, hookTopics, { platform: userData[WS_PLATFORM], wireTopics: hookWireTopics });
+			const ctx = { platform: userData[WS_PLATFORM], wireTopics: hookWireTopics };
+			const result = await (hookRuns.storage === null
+				? wsModule.subscribeBatch(facade, hookTopics, ctx)
+				: followHook(facade, hookTopics, hookWireTopics ?? hookTopics, () => wsModule.subscribeBatch(facade, hookTopics, ctx)));
 			batchDenials = Object.create(null);
 			if (result && typeof result === 'object') {
 				try {

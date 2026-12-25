@@ -1424,7 +1424,7 @@ export function createPresence(options = {}) {
 			passed = limited;
 			reason = await platform.checkSubscribe(ws, topic, { requireGrant: true });
 			return reason;
-		}, presenceTopic);
+		}, { tap: presenceTopic, inHook: !limited });
 		if (!allowed && passed) snapshots?.unserved(ws, topic);
 		// A refusal without a reason of its own (pending-attempt budget, a
 		// revocation while the check was parked, a closed socket) is FORBIDDEN.

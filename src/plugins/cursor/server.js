@@ -1186,7 +1186,8 @@ export function createCursor(options = {}) {
 
 	/**
 	 * Authorize `topic` and subscribe the socket to its tap channel. Resolves
-	 * to null once the socket holds `__cursor:{topic}`, otherwise to the
+	 * to null once the socket holds `__cursor:{topic}`, or in the hook of a
+	 * subscribe that has been withdrawn, which gets nothing. Otherwise to the
 	 * refusal: the check's denial reason (FORBIDDEN when it gives none or the
 	 * Platform cannot check), RATE_LIMITED at the subscription cap, or
 	 * WS_CLOSED when the socket is gone. Authorization runs first, so a
@@ -1216,13 +1217,13 @@ export function createCursor(options = {}) {
 		// (trackedUnsubscribe of the tap) or a revocation of the base topic at
 		// any point before the lane closes cancels the attach, and the lane
 		// releases a tap it already installed.
-		const { allowed, live } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {
+		const { allowed, live, withdrawn } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {
 			const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {
 				if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;
 				passed = limited;
 				reason = await platform.checkSubscribe(ws, topic, check);
 				return reason;
-			});
+			}, { runsHook: check === undefined });
 			// A detach, or a revocation of the base topic, since the lane
 			// opened: nothing is installed.
 			if (!authorized || cancelled()) return false;
@@ -1233,8 +1234,8 @@ export function createCursor(options = {}) {
 			if (install()) return true;
 			refusedInstall = true;
 			return false;
-		});
-		if (allowed && live) return null;
+		}, { inHook: !limited });
+		if ((allowed && live) || withdrawn) return null;
 		if (passed) snapshots?.unserved(ws, topic);
 		const closed = () => {
 			if (typeof ws.getBufferedAmount !== 'function') return false;
