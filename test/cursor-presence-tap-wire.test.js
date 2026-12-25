@@ -15,6 +15,7 @@
 import { describe, it, expect, afterEach, onTestFinished, vi } from 'vitest';
 import { createCursor } from '../src/plugins/cursor/server.js';
 import { createPresence } from '../src/plugins/presence/server.js';
+import { WS_PENDING_SUBSCRIBES_TOTAL } from '../src/runtime/utils.js';
 
 const WAIT_OPTS = { timeout: 3500, interval: 10 };
 
@@ -64,7 +65,7 @@ describe('cursor + presence tap channels over a real server', () => {
 		server = null;
 	});
 
-	async function startServer(snapshotRateLimit, { allowNonAsciiTopics = false } = {}) {
+	async function startServer(snapshotRateLimit, { allowNonAsciiTopics = false, wireTaps = false, authorize } = {}) {
 		const { createTestServer } = await import('../src/testing.js');
 		const options = { snapshotRateLimit, select: (ud) => ({ id: ud.id, name: ud.name }) };
 		const presence = createPresence(options);
@@ -75,6 +76,7 @@ describe('cursor + presence tap channels over a real server', () => {
 
 		server = await createTestServer({
 			allowNonAsciiTopics,
+			allowSystemTopicSubscribe: wireTaps,
 			handler: {
 				// Identity per connection from the ?id= query.
 				upgrade({ url }) {
@@ -85,7 +87,11 @@ describe('cursor + presence tap channels over a real server', () => {
 				// Authorization gate. Used by wire-subscribes AND by
 				// platform.checkSubscribe (which the snapshot handshakes call), so
 				// only the two publishers can subscribe to 'private'.
-				subscribe(ws, topic) {
+				subscribe(ws, topic, ctx) {
+					if (wireTaps && topic.startsWith('__')) {
+						return (topic.startsWith('__cursor:') ? cursor : presence).hooks.subscribe(ws, topic, ctx);
+					}
+					if (authorize) return authorize(topic);
 					const { id } = ws.getUserData();
 					return topic === 'private' && id !== 'member' && id !== 'mover' ? 'FORBIDDEN' : null;
 				},
@@ -104,6 +110,7 @@ describe('cursor + presence tap channels over a real server', () => {
 						return;
 					}
 				},
+				unsubscribe(ws, topic, ctx) { presence.hooks.unsubscribe(ws, topic, ctx); },
 				close(ws, { platform }) {
 					presence.leave(ws, platform);
 					cursor.hooks.close(ws, { platform });
@@ -162,6 +169,63 @@ describe('cursor + presence tap channels over a real server', () => {
 			}, WAIT_OPTS);
 			c.ws.close();
 		}
+	}, 20_000);
+
+	it('serves the first snapshot at once when an earlier request came before the grant', async () => {
+		// Nothing that waits for this cooldown arrives within the test.
+		await startServer({ cooldownMs: 60_000 });
+		const c = await client('viewer');
+		requestBoth(c, 'room');
+		await subscribeBase(c, 'room');
+		requestBoth(c, 'room');
+		await vi.waitFor(() => {
+			expect(snapshots(c, 'state')).toHaveLength(1);
+			expect(snapshots(c, 'bulk')).toHaveLength(1);
+		}, WAIT_OPTS);
+		for (let i = 0; i < 3; i++) {
+			requestBoth(c, 'room');
+			await c.sync();
+		}
+		expect(snapshots(c, 'state')).toHaveLength(1);
+		expect(snapshots(c, 'bulk')).toHaveLength(1);
+	});
+
+	it.each([
+		['closes', ({ c }) => c.ws.close()],
+		['is removed by the app', ({ presence, cursor, ws }) => { presence.leave(ws, server.platform); cursor.remove(ws, server.platform); }],
+		['is there when both plugins are cleared', ({ presence, cursor }) => { presence.clear(); cursor.clear(); }]
+	])('sends nothing for a waiting request when its socket %s', async (_, end) => {
+		const { presence, cursor, sockets } = await startServer({ cooldownMs: 300 });
+		const c = await client('viewer');
+		const witness = await client('witness');
+		await subscribeBase(c, 'room');
+		await subscribeBase(witness, 'room');
+		requestBoth(c, 'room');
+		await vi.waitFor(() => {
+			expect(snapshots(c, 'state')).toHaveLength(1);
+			expect(snapshots(c, 'bulk')).toHaveLength(1);
+		}, WAIT_OPTS);
+		const checked = [];
+		const platform = Object.create(server.platform, {
+			checkSubscribe: { value: (ws, ...rest) => { checked.push(ws); return server.platform.checkSubscribe(ws, ...rest); } }
+		});
+		for (const [plugin, type] of [[presence, 'presence-snapshot'], [cursor, 'cursor-snapshot']]) {
+			plugin.hooks.message(sockets[0], { data: Buffer.from(JSON.stringify({ type, topic: 'room' })), platform });
+		}
+		end({ c, presence, cursor, ws: sockets[0] });
+		if (c.ws.readyState === c.ws.OPEN) await c.sync();
+		else await vi.waitFor(() => expect(c.ws.readyState).toBe(c.ws.CLOSED), WAIT_OPTS);
+		// The witness asks later, so its second answer comes after the first deadline.
+		for (const count of [1, 2]) {
+			requestBoth(witness, 'room');
+			await vi.waitFor(() => {
+				expect(snapshots(witness, 'state')).toHaveLength(count);
+				expect(snapshots(witness, 'bulk')).toHaveLength(count);
+			}, WAIT_OPTS);
+		}
+		expect(checked).toEqual([]);
+		expect(snapshots(c, 'state')).toHaveLength(1);
+		expect(snapshots(c, 'bulk')).toHaveLength(1);
 	});
 
 	it('combines quick remounts into a fresh snapshot of each tap', async () => {
@@ -191,6 +255,9 @@ describe('cursor + presence tap channels over a real server', () => {
 	it('serves a new subscription after cancelling a queued refresh for the old one', async () => {
 		await startServer({ cooldownMs: 800 });
 		const c = await client('viewer');
+		const member = await client('member');
+		await subscribeBase(member, 'room');
+		await cursorSnapshot(member, 'room');
 		await subscribeBase(c, 'room');
 		requestBoth(c, 'room');
 		await vi.waitFor(() => {
@@ -200,12 +267,119 @@ describe('cursor + presence tap channels over a real server', () => {
 		c.clear();
 		requestBoth(c, 'room');
 		c.send({ type: 'unsubscribe', topic: 'room' });
+		await c.sync();
+		c.clear();
+		member.send({ type: 'presence-join', topic: 'room' });
+		member.send({ type: 'cursor', topic: 'room', data: { x: 12, y: 8 } });
+		await member.sync();
 		await subscribeBase(c, 'room');
 		requestBoth(c, 'room');
 		await vi.waitFor(() => {
 			expect(snapshots(c, 'state')).toHaveLength(1);
 			expect(snapshots(c, 'bulk')).toHaveLength(1);
 		}, WAIT_OPTS);
+		expect(snapshots(c, 'state')[0].data).toHaveProperty('member');
+		expect(snapshots(c, 'bulk')[0].data).toMatchObject([{ data: { x: 12, y: 8 } }]);
+	});
+
+	const taps = [['__presence:', 'state'], ['__cursor:', 'bulk']];
+	const answer = (c, ref) => vi.waitFor(() => {
+		const frame = c.frames.map(raw => JSON.parse(raw)).find(row => row.ref === ref);
+		expect(frame).toBeDefined();
+		return frame.reason ?? frame.type;
+	}, WAIT_OPTS);
+
+	it('answers a repeated wire subscribe to a tap once its cooldown is over', async () => {
+		await startServer({ cooldownMs: 300 }, { wireTaps: true });
+		const c = await client('viewer');
+		await subscribeBase(c, 'room');
+		for (const [prefix, event] of taps) {
+			const topic = prefix + 'room';
+			for (const ref of [1, 2, 3]) c.send({ type: 'subscribe', topic, ref: prefix + ref });
+			expect(await answer(c, prefix + 1)).toBe('subscribed');
+			// The newer request took the place of the one that was waiting.
+			expect(await answer(c, prefix + 2)).toBe('RATE_LIMITED');
+			expect(snapshots(c, event)).toHaveLength(1);
+			expect(await answer(c, prefix + 3)).toBe('subscribed');
+			expect(snapshots(c, event)).toHaveLength(2);
+			c.send({ type: 'subscribe', topic: prefix + 'private', ref: prefix + 4 });
+			expect(await answer(c, prefix + 4)).toBe('FORBIDDEN');
+		}
+	});
+
+	it('drops a waiting snapshot when its room or its tap is unsubscribed', async () => {
+		// One token and no second one within the test: a request for `room` waits
+		// until something cancels it.
+		const { cursor, presence, sockets } = await startServer({ cooldownMs: 0, burst: 1, refillPerSec: 0.001 }, { wireTaps: true });
+		const c = await client('viewer');
+		const hold = topic => server.platform.subscribe(sockets[0], topic);
+		await hold('other');
+		requestBoth(c, 'other');
+		await vi.waitFor(() => {
+			for (const [, event] of taps) expect(snapshots(c, event)).toHaveLength(1);
+		}, WAIT_OPTS);
+		const waiting = () => sockets[0].getUserData()[WS_PENDING_SUBSCRIBES_TOTAL];
+		// A waiting cursor request holds the room and the tap, presence the room.
+		const cancels = [
+			['cursor-snapshot', 2, () => c.send({ type: 'unsubscribe', topic: 'room' })],
+			['presence-snapshot', 1, () => c.send({ type: 'unsubscribe', topic: 'room' })],
+			['cursor-snapshot', 2, () => server.platform.unsubscribe(sockets[0], 'room')],
+			['presence-snapshot', 1, () => server.platform.unsubscribe(sockets[0], 'room')],
+			['cursor-snapshot', 2, () => cursor.detach(sockets[0], 'room')],
+			['cursor-snapshot', 2, () => c.send({ type: 'unsubscribe', topic: '__cursor:room' })],
+			['presence-snapshot', 1, () => c.send({ type: 'unsubscribe', topic: '__presence:room' })]
+		];
+		for (const [type, enrolled, cancel] of cancels) {
+			await hold('kept');
+			await hold('room');
+			c.send({ type, topic: 'kept' });
+			c.send({ type, topic: 'room' });
+			await vi.waitFor(() => expect(waiting()).toBe(2 * enrolled), WAIT_OPTS);
+			cancel();
+			await vi.waitFor(() => expect(waiting()).toBe(enrolled), WAIT_OPTS);
+			// The other room is still waiting; end it for the next round.
+			server.platform.unsubscribe(sockets[0], 'kept');
+			await vi.waitFor(() => expect(waiting()).toBe(0), WAIT_OPTS);
+		}
+		for (const [prefix] of taps) {
+			await hold('room');
+			c.send({ type: 'subscribe', topic: prefix + 'room', ref: prefix });
+			await vi.waitFor(() => expect(waiting()).toBeGreaterThan(0), WAIT_OPTS);
+			c.send({ type: 'unsubscribe', topic: 'room' });
+			expect(await answer(c, prefix)).toBe('FORBIDDEN');
+			expect(sockets[0].isSubscribed(prefix + 'room')).toBe(false);
+		}
+		// Calls from the server do not wait.
+		await hold('room');
+		await presence.sync(sockets[0], 'room', server.platform);
+		await cursor.snapshot(sockets[0], 'room', server.platform);
+		await c.sync();
+		for (const [, event] of taps) expect(snapshots(c, event)).toHaveLength(2);
+	});
+
+	it('keeps a joined socket on the roster tap while its own snapshot is decided', async () => {
+		const gates = [];
+		let decide = () => null;
+		const { presence, sockets } = await startServer({ cooldownMs: 0 }, { authorize: () => decide() });
+		const c = await client('viewer');
+		await subscribeBase(c, 'room');
+		decide = () => new Promise(resolve => gates.push(resolve));
+		const ask = async () => {
+			c.send({ type: 'presence-snapshot', topic: 'room' });
+			await vi.waitFor(() => expect(gates).toHaveLength(1), WAIT_OPTS);
+			return gates.pop();
+		};
+		const refuse = await ask();
+		presence.join(sockets[0], 'room', server.platform);
+		refuse('FORBIDDEN');
+		await c.sync();
+		expect(sockets[0].isSubscribed('__presence:room'), 'refused after the join').toBe(true);
+		const allow = await ask();
+		presence.hooks.unsubscribe(sockets[0], 'room', { platform: server.platform });
+		c.clear();
+		allow(null);
+		await vi.waitFor(() => expect(snapshots(c, 'state')).toHaveLength(1), WAIT_OPTS);
+		expect(sockets[0].isSubscribed('__presence:room'), 'allowed after the leave').toBe(true);
 	});
 
 	it('shares the burst across topics but leaves another socket and server calls independent', async () => {

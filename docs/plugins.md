@@ -71,7 +71,13 @@ default, `createPresence` and `createCursor` each allow a burst of 240
 requests per socket and refill 40 per second. A reconnect to 100 rooms can
 load all of them at once. For the same topic, requests within 250 ms share
 one pending refresh. The plugin checks authorization again before sending
-the latest state.
+the latest state. A refused request, such as one that arrives before its topic
+is granted, spends from the burst but starts no wait.
+
+A wire subscribe to `__presence:<topic>` or `__cursor:<topic>` counts as a
+request too. One that has to wait also holds back the answers for the other
+topics of its `subscribe-batch`. Unsubscribing the topic or its tap drops the
+waiting request at once.
 
 Set `snapshotRateLimit: { cooldownMs: 250, burst: 240, refillPerSec: 40 }`
 on either plugin to adjust any of these defaults. A zero cooldown keeps
@@ -79,7 +85,8 @@ the socket budget. Each socket can queue twice the burst in distinct topics,
 with a minimum of 512 and a maximum of 4096. New topics are dropped while
 the queue is full. Set `snapshotRateLimit: false` to disable both limits or
 `true` for the defaults. Direct server calls to `presence.sync()` and
-`cursor.snapshot()` bypass the limits.
+`cursor.snapshot()` bypass the limits, so do not answer a client's snapshot
+frame with them.
 
 Every join sends the whole roster to the client and tells every member, so
 `snapshotRateLimit` also paces the joins of `presence.hooks.subscribe`. They

@@ -427,16 +427,16 @@
 				"ours": ""
 			},
 			{
-				"lead": "\t\tconst wait = limited ? snapshots?.request(ws, room) : undefined;\n\t\tif (wait === false) return 'RATE_LIMITED';\n",
-				"ours": "\t\tconst wait = limited && snapshots ? snapshots.request(ws, room) : null;\n\t\tif (typeof wait === 'string') return wait;\n"
+				"lead": "\t\tlet refusedInstall = false;\n\t\t// The tap's own",
+				"ours": "\t\tlet refusedInstall = false;\n\t\tlet passed = false;\n\t\t// The tap's own"
 			},
 			{
-				"lead": "\t * @param {Promise<boolean>} [wait]\n",
-				"ours": "\t * @param {Promise<string | null> | null} [wait]\n"
+				"lead": "\t\t\t\tif (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;\n",
+				"ours": "\t\t\t\tif (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;\n\t\t\t\tpassed = limited;\n"
 			},
 			{
-				"lead": "\t\t\t\tif (wait && (!await wait || cancelled())) return 'RATE_LIMITED';\n",
-				"ours": "\t\t\t\tif (wait && (await wait !== null || cancelled())) return 'RATE_LIMITED';\n"
+				"lead": "\t\tif (allowed && live) return null;\n",
+				"ours": "\t\tif (allowed && live) return null;\n\t\tif (passed) snapshots?.unserved(ws, topic);\n"
 			}
 		]
 	},
@@ -536,14 +536,6 @@
 			{
 				"lead": "import { trackedSubscribe, trackedUnsubscribe, registerDerivedTopicPrefix,",
 				"ours": "import { trackedSubscribe, trackedUnsubscribe, observeSubscriptionRemovals, registerDerivedTopicPrefix,"
-			},
-			{
-				"lead": "\t\tconst wait = limited ? snapshots?.request(ws, topic) : undefined;\n\t\tif (wait === false) return 'RATE_LIMITED';\n",
-				"ours": "\t\tconst wait = limited && snapshots ? snapshots.request(ws, topic) : null;\n\t\tif (typeof wait === 'string') return wait;\n"
-			},
-			{
-				"lead": "\t\t\tif (wait && !await wait) return 'RATE_LIMITED';\n",
-				"ours": "\t\t\tif (wait && await wait !== null) return 'RATE_LIMITED';\n"
 			}
 		]
 	},
@@ -4050,6 +4042,10 @@
 			{
 				"lead": "describeUWS('cursor + presence tap channels over a real uWS server', () => {\n",
 				"ours": "describe('cursor + presence tap channels over a real server', () => {\n"
+			},
+			{
+				"lead": "\t});\n\n\tit('combines quick remounts",
+				"ours": "\t}, 20_000);\n\n\tit('serves the first snapshot at once when an earlier request came before the grant', async () => {\n\t\t// Nothing that waits for this cooldown arrives within the test.\n\t\tawait startServer({ cooldownMs: 60_000 });\n\t\tconst c = await client('viewer');\n\t\trequestBoth(c, 'room');\n\t\tawait subscribeBase(c, 'room');\n\t\trequestBoth(c, 'room');\n\t\tawait vi.waitFor(() => {\n\t\t\texpect(snapshots(c, 'state')).toHaveLength(1);\n\t\t\texpect(snapshots(c, 'bulk')).toHaveLength(1);\n\t\t}, WAIT_OPTS);\n\t\tfor (let i = 0; i < 3; i++) {\n\t\t\trequestBoth(c, 'room');\n\t\t\tawait c.sync();\n\t\t}\n\t\texpect(snapshots(c, 'state')).toHaveLength(1);\n\t\texpect(snapshots(c, 'bulk')).toHaveLength(1);\n\t});\n\n\tit.each([\n\t\t['closes', ({ c }) => c.ws.close()],\n\t\t['is removed by the app', ({ presence, cursor, ws }) => { presence.leave(ws, server.platform); cursor.remove(ws, server.platform); }],\n\t\t['is there when both plugins are cleared', ({ presence, cursor }) => { presence.clear(); cursor.clear(); }]\n\t])('sends nothing for a waiting request when its socket %s', async (_, end) => {\n\t\tconst { presence, cursor, sockets } = await startServer({ cooldownMs: 300 });\n\t\tconst c = await client('viewer');\n\t\tconst witness = await client('witness');\n\t\tawait subscribeBase(c, 'room');\n\t\tawait subscribeBase(witness, 'room');\n\t\trequestBoth(c, 'room');\n\t\tawait vi.waitFor(() => {\n\t\t\texpect(snapshots(c, 'state')).toHaveLength(1);\n\t\t\texpect(snapshots(c, 'bulk')).toHaveLength(1);\n\t\t}, WAIT_OPTS);\n\t\tconst checked = [];\n\t\tconst platform = Object.create(server.platform, {\n\t\t\tcheckSubscribe: { value: (ws, ...rest) => { checked.push(ws); return server.platform.checkSubscribe(ws, ...rest); } }\n\t\t});\n\t\tfor (const [plugin, type] of [[presence, 'presence-snapshot'], [cursor, 'cursor-snapshot']]) {\n\t\t\tplugin.hooks.message(sockets[0], { data: Buffer.from(JSON.stringify({ type, topic: 'room' })), platform });\n\t\t}\n\t\tend({ c, presence, cursor, ws: sockets[0] });\n\t\tif (c.ws.readyState === c.ws.OPEN) await c.sync();\n\t\telse await vi.waitFor(() => expect(c.ws.readyState).toBe(c.ws.CLOSED), WAIT_OPTS);\n\t\t// The witness asks later, so its second answer comes after the first deadline.\n\t\tfor (const count of [1, 2]) {\n\t\t\trequestBoth(witness, 'room');\n\t\t\tawait vi.waitFor(() => {\n\t\t\t\texpect(snapshots(witness, 'state')).toHaveLength(count);\n\t\t\t\texpect(snapshots(witness, 'bulk')).toHaveLength(count);\n\t\t\t}, WAIT_OPTS);\n\t\t}\n\t\texpect(checked).toEqual([]);\n\t\texpect(snapshots(c, 'state')).toHaveLength(1);\n\t\texpect(snapshots(c, 'bulk')).toHaveLength(1);\n\t});\n\n\tit('combines quick remounts"
 			}
 		]
 	},
@@ -4573,6 +4569,18 @@
 			{
 				"lead": "\t});\n\n\tit('the wire subscribe landing checks the revocation tombstone before ws.subscribe', () => {\n\t\texpectStatement(handlerSrc, 'const pendingToken = beginPendingSubscribe(pendingUd, msg.topic, subs.has(msg.topic));', 'the wire subscribe opens the in-flight record');\n\t\texpect(handlerSrc).toContain('if (!settlePendingSubscribe(pendingUd, msg.topic, pendingToken, true)) {');\n\t\t// Both landings: the subscribe lane and the recover lane each read the\n\t\t// provenance, and neutralizing either one alone has to fail this.\n\t\texpectStatement(handlerSrc, 'const heldVerdict = settleHeldSubscribe(pendingUd, msg.topic, pendingToken);', 'the wire subscribe landing reads the membership provenance');\n\t\texpectStatement(handlerSrc, 'const heldVerdictR = settleHeldSubscribe(pendingUd, msg.topic, pendingToken);', 'the recover landing reads the membership provenance');\n\t});\n\n\tit('checkSubscribe passes requireGrant only from the observer lanes', () => {\n",
 				"ours": "\t});\n\n\tit('the wire subscribe landing checks the revocation tombstone before ws.subscribe', () => {\n\t\texpectStatement(handlerSrc, 'const pendingToken = beginPendingSubscribe(userData, msg.topic, subs.has(msg.topic));', 'the wire subscribe opens the in-flight record');\n\t\texpect(handlerSrc).toContain('if (!settlePendingSubscribe(userData, msg.topic, pendingToken, true)) {');\n\t\t// Both landings: the subscribe lane and the recover lane each read the\n\t\t// provenance, and neutralizing either one alone has to fail this.\n\t\texpectStatement(handlerSrc, 'const heldVerdict = settleHeldSubscribe(userData, msg.topic, pendingToken);', 'the wire subscribe landing reads the membership provenance');\n\t\texpectStatement(handlerSrc, 'const heldVerdictR = settleHeldSubscribe(userData, msg.topic, pendingToken);', 'the recover landing reads the membership provenance');\n\t});\n\n\tit('checkSubscribe passes requireGrant only from the observer lanes', () => {\n"
+			},
+			{
+				"lead": "\t\t\t\"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;\",\n\t\t\t'reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }",
+				"ours": "\t\t\t\"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;\",\n\t\t\t'passed = limited;',\n\t\t\t'reason = await platform.checkSubscribe(ws, topic, { requireGrant: true }"
+			},
+			{
+				"lead": "\t\t\t\"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;\",\n\t\t\t'reason = await platform.checkSubscribe(ws, topic, check",
+				"ours": "\t\t\t\"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;\",\n\t\t\t'passed = limited;',\n\t\t\t'reason = await platform.checkSubscribe(ws, topic, check"
+			},
+			{
+				"lead": "\t\t\t'});',\n\t\t\t\"if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';\"\n",
+				"ours": "\t\t\t'});',\n\t\t\t'if (!allowed && passed) snapshots?.unserved(ws, topic);',\n\t\t\t\"if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';\"\n"
 			}
 		]
 	},
@@ -6678,7 +6686,13 @@
 		"file": "test/replay-caller-seq.test.js"
 	},
 	{
-		"file": "test/plugin-taps-built-real.test.js"
+		"file": "test/plugin-taps-built-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tfor (const ref of ['a', 'b', 'c']) client.send({ type: 'subscribe', topic, ref });\n",
+				"ours": "\t\t// One read delivers several frames before a check can finish here.\n\t\tclient.send({ type: 'subscribe', topic, ref: 'a' });\n\t\tawait client.waitFor(frame => frame?.ref === 'a', 3000);\n\t\tfor (const ref of ['b', 'c']) client.send({ type: 'subscribe', topic, ref });\n"
+			}
+		]
 	},
 	{
 		"file": "test/fixture/src/hooks.ws.plugin-taps.js"
@@ -8190,7 +8204,13 @@
 		]
 	},
 	{
-		"file": "test/presence-join-pacing-real.test.js"
+		"file": "test/presence-join-pacing-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\tfor (let ref = 1; ref <= 200; ref++) {\n",
+				"ours": "\t\t\t// One read delivers several frames here, so let the first join land.\n\t\t\tclient.send({ type: 'subscribe', topic: 'pace', ref: 0 });\n\t\t\texpect(await client.waitFor((frame) => frame?.type === 'subscribed' && frame.ref === 0, 5000)).not.toBeNull();\n\t\t\tclient.send({ type: 'unsubscribe', topic: 'pace' });\n\t\t\tfor (let ref = 1; ref <= 200; ref++) {\n"
+			}
+		]
 	},
 	{
 		"file": "test/groups-pacing.test.js",

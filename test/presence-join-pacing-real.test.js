@@ -59,6 +59,10 @@ for (const [name, start] of Object.entries(surfaces)) {
 
 			const client = await connect('turner');
 			const started = performance.now();
+			// One read delivers several frames here, so let the first join land.
+			client.send({ type: 'subscribe', topic: 'pace', ref: 0 });
+			expect(await client.waitFor((frame) => frame?.type === 'subscribed' && frame.ref === 0, 5000)).not.toBeNull();
+			client.send({ type: 'unsubscribe', topic: 'pace' });
 			for (let ref = 1; ref <= 200; ref++) {
 				client.send({ type: 'subscribe', topic: 'pace', ref });
 				client.send({ type: 'unsubscribe', topic: 'pace' });

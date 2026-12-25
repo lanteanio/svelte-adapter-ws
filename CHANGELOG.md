@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   presence room in turn. `snapshotRateLimit` now also paces the joins of
   `presence.hooks.subscribe`: a second join of a topic within 250 ms
   [waits for that time](./docs/plugins.md#presence-and-cursor-snapshots).
+- `snapshotRateLimit` also covers wire subscribes to `__presence:*` and
+  `__cursor:*`, which used to get a snapshot each time. Unsubscribing a topic
+  drops its waiting request at once, and a refused request does not hold back
+  the next one.
 - A client can no longer keep a group busy by joining and leaving it in turn. A
   page that subscribes to a group again within 250 ms of its last join gets the
   answer when that time is over. A `subscribe` hook that calls

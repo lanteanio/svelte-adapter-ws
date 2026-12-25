@@ -329,13 +329,15 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 * application authorization hook or armed wire authorization, grant the
 	 * base topic before requesting the snapshot.
 	 *
+	 * This server call runs immediately. Route client `presence-snapshot`
+	 * requests through `hooks.message` to apply `snapshotRateLimit`.
+	 *
 	 * @example
 	 * ```js
-	 * export function message(ws, { data, platform }) {
-	 *   const msg = JSON.parse(Buffer.from(data).toString());
-	 *   if (msg.type === 'observe-presence') {
-	 *     presence.sync(ws, msg.topic, platform);
-	 *   }
+	 * export async function open(ws, { platform }) {
+	 *   if (!ws.getUserData().admin) return;
+	 *   await platform.subscribe(ws, 'lobby');
+	 *   presence.sync(ws, 'lobby', platform);
 	 * }
 	 * ```
 	 */
@@ -429,12 +431,12 @@ export interface PresenceTracker<Selected extends Record<string, any> = Record<s
 	 *
 	 * `subscribe` handles both regular topics (calls `join`, later when the client
 	 * joined the topic within the cooldown of `snapshotRateLimit`) and `__presence:*`
-	 * topics (installs the same observer tap as `sync`, so the client gets the
-	 * current snapshot immediately). For a `__presence:*` topic it resolves to
+	 * topics (installs the same observer tap as `sync` and sends the current
+	 * snapshot, under `snapshotRateLimit`). For a `__presence:*` topic it resolves to
 	 * `null` once the tap is installed, `'INVALID_TOPIC'` for a name that cannot
-	 * frame a snapshot topic, or the observer authorization's denial reason
-	 * (`'FORBIDDEN'` when the check gives none), so a wire subscribe to the tap
-	 * channel is refused exactly when `sync` would install nothing.
+	 * frame a snapshot topic, `'RATE_LIMITED'` when a newer request replaced one
+	 * waiting under `snapshotRateLimit`, or the observer authorization's denial reason
+	 * (`'FORBIDDEN'` when the check gives none).
 	 * `unsubscribe` removes the user from a single topic's presence when the
 	 * client unsubscribes without disconnecting.
 	 * `message` handles the client's `{type:'presence-snapshot', topic}` reconnect
