@@ -550,6 +550,26 @@
 			{
 				"lead": "\t\tif (!observed) { observed = new Set(); syncObservers.set(ws, observed); }\n\t\tobserved.add(topic);\n\t\tif (!trackedSubscribe(ws, presenceTopic)) {\n\t\t\tobserved.delete(topic);\n\t\t\tif (observed.size === 0) syncObservers.delete(ws);\n",
 				"ours": "\t\tif (!observed) {\n\t\t\tobserved = new Set();\n\t\t\tsyncObservers.set(ws, observed);\n\t\t\t// The interest ends with the tap, by whatever path the tap goes. A\n\t\t\t// record left behind would keep a later leave from releasing the tap.\n\t\t\tobserved.stop = observeSubscriptionRemovals(ws, removed => {\n\t\t\t\tif (removed?.startsWith(TOPIC_PREFIX)) forgetObserver(ws, removed.slice(TOPIC_PREFIX.length));\n\t\t\t});\n\t\t}\n\t\tobserved.add(topic);\n\t\tif (!trackedSubscribe(ws, presenceTopic)) {\n\t\t\tforgetObserver(ws, topic);\n"
+			},
+			{
+				"lead": "import { trackedSubscribe, trackedUnsubscribe, releaseMemberTap, observeSubscriptionRemovals, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';\n",
+				"ours": "import { trackedSubscribe, trackedUnsubscribe, subscribeMemberTap, releaseMemberTap, observeSubscriptionRemovals, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';\n"
+			},
+			{
+				"lead": "\t}\n\n\t/**\n\t * Install the observer tap for `topic` and send its snapshot. Resolves to\n",
+				"ours": "\t}\n\n\t/**\n\t * Subscribe a member to the presence channel of its topic and send it the roster.\n\t * @param {any} ws\n\t * @param {string} topic\n\t * @param {Map<string, any>} connTopics\n\t * @param {import('../../index.js').Platform} platform\n\t */\n\tfunction openMemberTap(ws, topic, connTopics, platform) {\n\t\t// Subscribe this ws to the presence channel (server-side, idempotent,\n\t\t// registry-tracked so the binary publishWire walk delivers to it).\n\t\t// `platform.send` is closed-ws-safe on the adapter side; the direct\n\t\t// socket access is not - the tracked subscribe guards it.\n\t\t//\n\t\t// On failure (closed socket, or the connection is at its\n\t\t// subscription cap) roll the join back rather than returning\n\t\t// half-done: the roster entry and the join diff are staged already,\n\t\t// so bailing here would leave the user visible to every peer on a\n\t\t// channel they will never receive.\n\t\tif (!subscribeMemberTap(ws, TOPIC_PREFIX + topic)) {\n\t\t\tleaveTopic(ws, topic, connTopics, platform);\n\t\t\treturn;\n\t\t}\n\n\t\t// Send the full current snapshot to this connection. The joining\n\t\t// user sees the complete state (including themselves) immediately;\n\t\t// any pending diff fan-out reaches them too but is idempotent on\n\t\t// the client (joins[key] = data is a no-op if already set).\n\t\temitTo(ws, TOPIC_PREFIX + topic, 'state', snapshotState(topicPresence.get(topic)), platform);\n\t}\n\n\t/**\n\t * Install the observer tap for `topic` and send its snapshot. Resolves to\n"
+			},
+			{
+				"lead": "\t\t\tif (connTopics && connTopics.has(topic)) return;\n",
+				"ours": "\t\t\tif (connTopics && connTopics.has(topic)) {\n\t\t\t\t// platform.unsubscribe takes the tap of a member whose subscribe\n\t\t\t\t// has not landed yet, and this plugin is not told.\n\t\t\t\ttry { if (typeof ws.isSubscribed !== 'function' || ws.isSubscribed(TOPIC_PREFIX + topic)) return; }\n\t\t\t\tcatch { return; }\n\t\t\t\topenMemberTap(ws, topic, connTopics, platform);\n\t\t\t\treturn;\n\t\t\t}\n"
+			},
+			{
+				"lead": "\t\t\tconst presenceTopic = TOPIC_PREFIX + topic;\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\t// Subscribe this ws to the presence channel (server-side, idempotent,\n\t\t\t// registry-tracked so the binary publishWire walk delivers to it).\n\t\t\t// `platform.send` is closed-ws-safe on the adapter side; the direct\n\t\t\t// socket access is not - trackedSubscribe guards it.\n\t\t\t//\n\t\t\t// On failure (closed socket, or the connection is at its\n\t\t\t// subscription cap) roll the join back rather than returning\n\t\t\t// half-done: the roster entry and the join diff are already\n\t\t\t// staged above, so bailing here would leave the user visible to\n\t\t\t// every peer on a channel they will never receive.\n\t\t\tif (!trackedSubscribe(ws, presenceTopic)) {\n\t\t\t\tleaveTopic(ws, topic, connTopics, platform);\n\t\t\t\treturn;\n\t\t\t}\n\n\t\t\t// Send the full current snapshot to this connection. The joining\n\t\t\t// user sees the complete state (including themselves) immediately;\n\t\t\t// any pending diff fan-out reaches them too but is idempotent on\n\t\t\t// the client (joins[key] = data is a no-op if already set).\n\t\t\temitTo(ws, presenceTopic, 'state', snapshotState(users), platform);\n",
+				"ours": "\t\t\topenMemberTap(ws, topic, connTopics, platform);\n"
 			}
 		]
 	},
@@ -2105,6 +2125,46 @@
 			{
 				"lead": "\n/** @param {any} ws @param {any} ud @param {string} topic */\n",
 				"ours": "\n/**\n * Take the tap from a former member. Unlike {@link trackedUnsubscribe} it is no\n * revocation: a subscribe of the client's own that still waits can land.\n * @param {any} ws\n * @param {string} tap\n */\nexport function releaseMemberTap(ws, tap) {\n\ttry { releaseMembership(ws, ws.getUserData(), tap); } catch { /* socket closed */ }\n}\n\n/** @param {any} ws @param {any} ud @param {string} topic */\n"
+			},
+			{
+				"lead": "\t\tentry = { epoch: 0, inflight: 0, granted: held === true, unwind: false };\n",
+				"ours": "\t\tentry = { epoch: 0, inflight: 0, granted: held === true, unwind: false, older: 0, observers: 0 };\n"
+			},
+			{
+				"lead": "\tconst last = entry.inflight <= 1;\n",
+				"ours": "\tconst last = entry.inflight - (entry.observers ?? 0) <= 1;\n"
+			},
+			{
+				"lead": " * connection holds the topic, or the hook admitted it and may have set up state\n * @returns {'deny' | 'deny-unwind'}\n *   'deny' - answer the denial and undo nothing: either there is nothing to\n *   undo, live authority backs the topic, or another attempt is still in\n *   flight to judge it.\n *   'deny-unwind' - this is the last attempt to leave, no live authority backs\n *   the topic, and this attempt or an earlier one that deferred to it left\n *   something behind; unwind before answering the denial.\n */\nexport function settleDeniedSubscribe(ud, topic, token, held) {\n",
+				"ours": " * connection holds the topic, or the hook admitted it and may have set up state.\n * An attempt that was revoked meanwhile always counts, whatever its hook answered\n * @param {'hook' | 'caller' | 'observer'} [by] - who refused: the app's subscribe\n * hook, the caller of {@link pendingSubscribe}, which cleans up after itself, or\n * the check of a derived topic, which says nothing about this one\n * @returns {'deny' | 'deny-unwind'}\n *   'deny' - answer the denial and undo nothing: either there is nothing to\n *   undo, live authority backs the topic, or another attempt is\n *   still in flight to judge it.\n *   'deny-unwind' - no live authority backs the topic and an attempt left\n *   something behind; unwind before answering the denial. It is due when the last\n *   attempt leaves. A client that keeps sending always has another in flight, so\n *   it is also due once as many attempts were refused as were waiting when it was\n *   left behind. One of those may be admitted and keep what its hook set up.\n */\nexport function settleDeniedSubscribe(ud, topic, token, held, by = 'hook') {\n"
+			},
+			{
+				"lead": "\tconst last = entry.inflight <= 1;\n\tif (--entry.inflight <= 0) pending.delete(topic);\n\tud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;\n\tif (entry.inflight <= 0) flushPendingSubscribeWaiters(entry);\n\tif (held) entry.unwind = true;\n\treturn granted || !last || !entry.unwind ? 'deny' : 'deny-unwind';\n",
+				"ours": "\tconst others = entry.inflight - (entry.observers ?? 0) - 1;\n\tif (--entry.inflight <= 0) pending.delete(topic);\n\tud[WS_PENDING_SUBSCRIBES_TOTAL] = (ud[WS_PENDING_SUBSCRIBES_TOTAL] ?? 1) - 1;\n\tif (entry.inflight <= 0) flushPendingSubscribeWaiters(entry);\n\tconst revoked = by === 'hook' && entry.epoch !== token;\n\tlet due = others <= 0;\n\tif (revoked || (held && !entry.unwind)) {\n\t\tentry.unwind = true;\n\t\tentry.older = others;\n\t} else if (entry.unwind && by !== 'observer' && --entry.older <= 0) due = true;\n\tif (granted || !entry.unwind || !due) return 'deny';\n\tentry.unwind = false;\n\treturn 'deny-unwind';\n"
+			},
+			{
+				"lead": "\tconst revoked = isPendingSubscribeCancelled(ud, topic, token);\n\tif (allowed && !revoked) return settlePendingSubscribe(ud, topic, token, true);\n\tif (settleDeniedSubscribe(ud, topic, token, revoked) === 'deny-unwind') ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);\n",
+				"ours": "\tif (allowed && !isPendingSubscribeCancelled(ud, topic, token)) return settlePendingSubscribe(ud, topic, token, true);\n\tif (settleDeniedSubscribe(ud, topic, token, false) === 'deny-unwind') ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);\n"
+			},
+			{
+				"lead": "\tconst token = beginPendingSubscribe(ud, topic, subs instanceof Set && subs.has(topic));\n",
+				"ours": "\tconst token = beginPendingSubscribe(ud, topic, subs instanceof Set && subs.has(topic));\n\t// The app answers for the derived topic here: a denial undoes nothing an\n\t// attempt on the topic itself left, and no such attempt waits for this one.\n\tconst entry = ud[WS_PENDING_SUBSCRIBES].get(topic);\n\tentry.observers = (entry.observers ?? 0) + 1;\n"
+			},
+			{
+				"lead": "\treturn closeEnrolment(ws, ud, topic, token, !denied, false) && wanted;\n",
+				"ours": "\tentry.observers--;\n\treturn closeEnrolment(ws, ud, topic, token, !denied, false, 'observer') && wanted;\n"
+			},
+			{
+				"lead": " * @returns {boolean}\n */\nfunction closeEnrolment(ws, ud, topic, token, allowed, granted) {\n",
+				"ours": " * @param {'caller' | 'observer'} [by] - see {@link settleDeniedSubscribe}\n * @returns {boolean}\n */\nfunction closeEnrolment(ws, ud, topic, token, allowed, granted, by = 'caller') {\n"
+			},
+			{
+				"lead": "\t\t\tif (settleDeniedSubscribe(ud, topic, token, subs instanceof Set && subs.has(topic)) === 'deny-unwind') {\n",
+				"ours": "\t\t\tif (settleDeniedSubscribe(ud, topic, token, subs instanceof Set && subs.has(topic), by) === 'deny-unwind') {\n"
+			},
+			{
+				"lead": "}\n\n/**\n * Take the tap from a former member. Unlike {@link trackedUnsubscribe} it is no\n",
+				"ours": "}\n\n/**\n * Subscribe a member of a plugin to its tap. The client may have a subscribe of\n * its own for the tap waiting for a hook: when that is refused, the member keeps\n * the tap. Undo it with {@link releaseMemberTap}.\n * @param {any} ws\n * @param {string} tap\n * @returns {boolean}\n */\nexport function subscribeMemberTap(ws, tap) {\n\tif (!trackedSubscribe(ws, tap)) return false;\n\tconst waiting = ws.getUserData()[WS_PENDING_SUBSCRIBES]?.get(tap);\n\tif (waiting) waiting.granted = true;\n\treturn true;\n}\n\n/**\n * Take the tap from a former member. Unlike {@link trackedUnsubscribe} it is no\n"
 			}
 		]
 	},
@@ -3824,6 +3884,10 @@
 			{
 				"lead": "\t\t\t\t\t\t\t\t\t\tif (!settleV(true)) {\n",
 				"ours": "\t\t\t\t\t\t\t\t\t\tif (batchTokensV !== null && !landPendingSubscribe(wrapped, batchUdV, topic, batchTokensV[i])) {\n"
+			},
+			{
+				"lead": "\t\t\t\t\t\t\t\t\t\t\t// Refused for capacity after the hook admitted it, or unsubscribed while\n\t\t\t\t\t\t\t\t\t\t\t// the hook ran: no membership, but state the hook may have set up.\n\t\t\t\t\t\t\t\t\t\t\tconst capped = !held && _capDenied !== null && _capDenied[topic] === denial;\n\t\t\t\t\t\t\t\t\t\t\tif (settleDeniedV(held || capped || (batchTokensV !== null && isPendingSubscribeCancelled(batchUdV, topic, batchTokensV[i]))) === 'deny-unwind') {\n",
+				"ours": "\t\t\t\t\t\t\t\t\t\t\t// Refused for capacity after the hook admitted it: no membership,\n\t\t\t\t\t\t\t\t\t\t\t// but state the hook may have set up.\n\t\t\t\t\t\t\t\t\t\t\tconst capped = !held && _capDenied !== null && _capDenied[topic] === denial;\n\t\t\t\t\t\t\t\t\t\t\tif (settleDeniedV(held || capped) === 'deny-unwind') {\n"
 			}
 		]
 	},
@@ -5801,7 +5865,13 @@
 		"file": "test/steadystate.test.js"
 	},
 	{
-		"file": "test/subscribe-pending-cap.test.js"
+		"file": "test/subscribe-pending-cap.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\texpect(settleDeniedSubscribe(ud, 'z', t3, false)).toBe('deny');\n",
+				"ours": "\t\t// Its hook may have set something up before it refused.\n\t\texpect(settleDeniedSubscribe(ud, 'z', t3, false)).toBe('deny-unwind');\n"
+			}
+		]
 	},
 	{
 		"file": "test/subscribe-policy.test.js"
@@ -6874,6 +6944,10 @@
 			{
 				"lead": "\tcursor.hooks.message(ws, ctx);\n",
 				"ours": "\tif (!cursor.hooks.message(ws, ctx)) presence.hooks.message(ws, ctx);\n"
+			},
+			{
+				"lead": "\tif (request.type === 'release') holds.get(request.topic)(request.answer);\n",
+				"ours": "\tif (request.type === 'release') holds.get(request.topic)(request.answer);\n\tif (request.type === 'server-unsubscribe') ctx.platform.unsubscribe(ws, request.topic);\n\tif (request.type === 'read-roster') reply('roster', { members: presence.count(request.topic), held: ws.isSubscribed(request.topic), tap: ws.isSubscribed('__presence:' + request.topic) });\n"
 			}
 		]
 	},
@@ -6889,6 +6963,14 @@
 			{
 				"lead": "\t\t}, 30_000);\n\t});\n",
 				"ours": "\t\t}, 30_000);\n\n\t\tit.each([\n\t\t\t['subscribe', 1, ['full-a']],\n\t\t\t['subscribe-batch', 2, ['full-a', 'full-b']],\n\t\t\t['server-subscribe', 1, ['full-a']]\n\t\t])('takes a member back whose room the adapter refused for capacity (%s)', async (lane, slots, topics) => {\n\t\t\tconst p = await peer('full-' + lane, []);\n\t\t\tp.send({ type: 'hold', count: 65_536 - slots });\n\t\t\texpect(await p.waitFor((f) => f?.event === 'held', 15_000)).not.toBeNull();\n\t\t\tp.send(lane === 'subscribe-batch' ? { type: lane, topics, ref: 1 } : { type: lane, topic: topics[0], ref: 1 });\n\t\t\tconst expected = [];\n\t\t\tfor (const topic of topics) {\n\t\t\t\tconst answer = await p.waitFor((f) => (f?.type?.startsWith('subscribe') && f.topic === topic) || f?.event === 'server-subscribed', 3000);\n\t\t\t\tconst refused = (answer?.parsed.reason ?? answer?.parsed.data) === 'RATE_LIMITED';\n\t\t\t\texpected.push({ members: refused ? 0 : 1, tap: !refused });\n\t\t\t}\n\t\t\t// Taking the first one back makes room for the second one of a batch.\n\t\t\texpect(expected.map((room) => room.members)).toEqual([0, 1].slice(0, topics.length));\n\t\t\tp.send({ type: 'roster', topics });\n\t\t\texpect((await p.waitFor((f) => f?.event === 'roster', 3000))?.parsed.data).toEqual(expected);\n\t\t}, 30_000);\n\n\t\tconst single = { type: 'subscribe', topic: 'gated-room' };\n\t\tit.each([\n\t\t\t['subscribe', [single], [true], false],\n\t\t\t['subscribe with recover', [{ ...single, recover: { offset: 0 } }], [true], false],\n\t\t\t['subscribe-batch', [{ type: 'subscribe-batch', topics: ['gated-room'] }], [true], false],\n\t\t\t['server-subscribe', [{ type: 'server-subscribe', topic: 'gated-room' }], [true], false],\n\t\t\t['a second subscribe the hook refuses', [single, single], [true, false], false],\n\t\t\t['a second batch the hook refuses', [single, { type: 'subscribe-batch', topics: ['gated-room'] }], [true, false], false],\n\t\t\t['a second subscribe the hook admits', [single, single], [true, true], true]\n\t\t])('settles a member who unsubscribed while the hook was still checking (%s)', async (_, [first, second], admits, stays) => {\n\t\t\tconst p = await peer('gated', []);\n\t\t\tconst checking = async (n) => expect(await p.waitFor((f) => f?.event === 'checking' && f.data === n, 3000)).not.toBeNull();\n\t\t\tp.send({ ...first, ref: 1 });\n\t\t\tawait checking(0);\n\t\t\tp.send({ type: 'unsubscribe', topic: 'gated-room' });\n\t\t\tif (second) {\n\t\t\t\tp.send({ ...second, ref: 2 });\n\t\t\t\tawait checking(1);\n\t\t\t}\n\t\t\tfor (const admit of admits) p.send({ type: 'gate', admit });\n\t\t\tconst answered = (ref) => p.waitFor((f) => f?.event === 'server-subscribed' || (f?.type?.startsWith('subscribe') && f.ref === ref), 3000);\n\t\t\tconst revoked = (await answered(1))?.parsed;\n\t\t\texpect(revoked?.reason ?? revoked?.data).toBe('FORBIDDEN');\n\t\t\tif (second) expect((await answered(2))?.parsed.type).toBe(stays ? 'subscribed' : 'subscribe-denied');\n\t\t\tp.send({ type: 'roster', topics: ['gated-room'] });\n\t\t\texpect((await p.waitFor((f) => f?.event === 'roster', 3000))?.parsed.data).toEqual([{ members: stays ? 1 : 0, tap: stays }]);\n\t\t}, 30_000);\n\t});\n"
+			},
+			{
+				"lead": "import { variantOut } from './fixture/variants.js';\n",
+				"ours": "import { variantOut } from './fixture/variants.js';\nimport { runGatedOrder } from './helpers/gated-room-orders.js';\n"
+			},
+			{
+				"lead": "\t\t}, 30_000);\n\t});\n",
+				"ours": "\t\t}, 30_000);\n\n\t\tconst standing = async (p, topic, id) => {\n\t\t\tp.send({ type: 'standing', topic, id });\n\t\t\treturn (await p.waitFor((f) => f?.event === 'standing' && f.data.id === id, 3000))?.parsed.data;\n\t\t};\n\t\tit.each(['refuse', 'throw'])('takes a removed member back whose hook joins and then answers with a %s', async (after) => {\n\t\t\tconst topic = 'gated-' + after;\n\t\t\tconst p = await peer(topic, []);\n\t\t\tp.send({ type: 'subscribe', topic, ref: 1 });\n\t\t\texpect(await standing(p, topic, 'asked')).toMatchObject({ waiting: 1 });\n\t\t\tp.send({ type: 'remove', topic });\n\t\t\tp.send({ type: 'gate', admit: true, after });\n\t\t\texpect((await p.waitFor((f) => f?.type === 'subscribe-denied' && f.ref === 1, 3000))?.parsed.reason).toBe(after === 'throw' ? 'INTERNAL_ERROR' : 'FORBIDDEN');\n\t\t\texpect(await standing(p, topic, 'end')).toMatchObject({ waiting: 0, member: false, room: false, tap: false });\n\t\t}, 30_000);\n\n\t\tit.each(['subscribe', 'subscribe-batch'])('takes a removed member back who always has another %s waiting in the hook', async (type) => {\n\t\t\tconst topic = 'gated-flood-' + type;\n\t\t\tconst p = await peer(topic, []);\n\t\t\tconst ask = async (waiting) => {\n\t\t\t\tp.send(type === 'subscribe' ? { type, topic, ref: 1 } : { type, topics: [topic], ref: 1 });\n\t\t\t\texpect(await standing(p, topic, 'asked ' + waiting)).toMatchObject({ waiting });\n\t\t\t\tp.frames.length = 0;\n\t\t\t};\n\t\t\tfor (let n = 1; n <= 3; n++) await ask(n);\n\t\t\tp.send({ type: 'remove', topic });\n\t\t\texpect(await standing(p, topic, 'removed')).toMatchObject({ waiting: 3 });\n\t\t\tfor (let n = 4; n <= 6; n++) await ask(n);\n\t\t\t// The hooks that ran during the removal join afterwards, one of them refuses.\n\t\t\tp.send({ type: 'gate', admit: true });\n\t\t\tp.send({ type: 'gate', admit: true, after: 'refuse' });\n\t\t\tp.send({ type: 'gate', admit: true });\n\t\t\texpect(await standing(p, topic, 'joined')).toMatchObject({ waiting: 3, member: true, room: false });\n\t\t\tfor (let n = 0; n < 3; n++) {\n\t\t\t\tawait ask(4);\n\t\t\t\tp.send({ type: 'gate', admit: false });\n\t\t\t}\n\t\t\texpect(await standing(p, topic, 'refused')).toMatchObject({ waiting: 3, member: false, room: false, tap: false });\n\t\t\tfor (let n = 0; n < 3; n++) p.send({ type: 'gate', admit: false });\n\t\t\texpect(await standing(p, topic, 'end')).toMatchObject({ waiting: 0, member: false, room: false, tap: false });\n\t\t}, 30_000);\n\n\t\tit('keeps the presence list and the room together in every order', async () => {\n\t\t\tconst p = await peer('gated-orders', []);\n\t\t\tfor (let seed = 1; seed <= 40; seed++) {\n\t\t\t\tconst { order, standing } = await runGatedOrder(p, seed);\n\t\t\t\texpect(standing, `seed ${seed}: ${order}`).toEqual({ member: standing.room, room: standing.room, tap: standing.room, waiting: 0 });\n\t\t\t}\n\t\t}, 60_000);\n\t});\n"
 			}
 		]
 	},
@@ -6906,6 +6988,14 @@
 			{
 				"lead": "\t}\n",
 				"ours": "\t}\n\t// Hold topics until the connection has only a few subscription slots left.\n\tif (env?.type === 'hold') {\n\t\tfor (let i = 0; i < env.count; i++) trackedSubscribe(ws, 'held-' + i);\n\t\tctx.platform.send(ws, 'audit', 'held', null);\n\t\treturn;\n\t}\n\tif (env?.type === 'gate') {\n\t\tgate.shift()?.(env.admit);\n\t\treturn;\n\t}\n\tif (env?.type === 'server-subscribe') {\n\t\tctx.platform.subscribe(ws, env.topic).then((denied) => ctx.platform.send(ws, 'audit', 'server-subscribed', denied));\n\t\treturn;\n\t}\n\tif (env?.type === 'roster') {\n\t\tctx.platform.send(ws, 'audit', 'roster', env.topics.map((topic) => ({\n\t\t\tmembers: presence.count(topic), tap: ws.isSubscribed('__presence:' + topic)\n\t\t})));\n\t\treturn;\n\t}\n"
+			},
+			{
+				"lead": "// which says whether the oldest waiting check admits. Only then does it join,\n// like an app hook that asks a database first.\n/** @type {((admit: boolean) => void)[]} */\nconst gate = [];\nexport function subscribe(ws, topic, ctx) {\n\tif (!topic.startsWith('gated-')) return presence.hooks.subscribe(ws, topic, ctx);\n\tctx.platform.send(ws, 'audit', 'checking', gate.length);\n\treturn new Promise((resolve) => gate.push(resolve)).then((admit) => admit && presence.hooks.subscribe(ws, topic, ctx));\n",
+				"ours": "// which says whether a waiting check admits, the oldest one by default. Only then\n// does it join, like an app hook that asks a database first. With `after` the hook\n// refuses or throws once it has joined, and after a `gate-order` message with\n// `early` it joins before it checks.\n/** @type {((answer: { admit: boolean, after?: 'refuse' | 'throw' }) => void)[]} */\nconst gate = [];\nlet early = false;\nexport async function subscribe(ws, topic, ctx) {\n\tif (!topic.startsWith('gated-')) return presence.hooks.subscribe(ws, topic, ctx);\n\tctx.platform.send(ws, 'audit', 'checking', gate.length);\n\tconst joined = early ? presence.hooks.subscribe(ws, topic, ctx) : null;\n\tconst { admit, after } = await new Promise((resolve) => gate.push(resolve));\n\tif (!admit) return false;\n\tconst answer = await (joined ?? presence.hooks.subscribe(ws, topic, ctx));\n\tif (after === 'throw') throw new Error('refused after the join');\n\treturn after === 'refuse' ? false : answer;\n"
+			},
+			{
+				"lead": "\t\tgate.shift()?.(env.admit);\n",
+				"ours": "\t\tgate.splice(env.at ?? 0, 1)[0]?.(env);\n\t\treturn;\n\t}\n\tif (env?.type === 'gate-order') {\n\t\tearly = env.early;\n\t\treturn;\n\t}\n\tif (env?.type === 'remove') {\n\t\tctx.platform.unsubscribe(ws, env.topic);\n\t\treturn;\n\t}\n\tif (env?.type === 'standing') {\n\t\t// The hooks that were let go finish first.\n\t\tsetTimeout(() => ctx.platform.send(ws, 'audit', 'standing', {\n\t\t\tid: env.id, early, waiting: gate.length, member: presence.count(env.topic) > 0,\n\t\t\troom: ws.isSubscribed(env.topic), tap: ws.isSubscribed('__presence:' + env.topic)\n\t\t}), 2);\n"
 			}
 		]
 	},

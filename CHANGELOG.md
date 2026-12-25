@@ -36,8 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A user removed from a room with `platform.unsubscribe` no longer returns to its
   presence list and channel when an async `subscribe` hook was still checking a
   subscribe of theirs and joined them afterwards. The same goes for a user who
-  leaves meanwhile and for a room refused with `RATE_LIMITED`. The `unsubscribe`
-  hook runs once more for such a topic.
+  leaves meanwhile and for a room refused with `RATE_LIMITED`. It holds as well when
+  the hook refuses or throws after the join, and while more subscribes of theirs are
+  waiting for an answer. The `unsubscribe` hook runs once more for such a topic.
+- A presence member keeps receiving joins and leaves when its own subscribe to
+  `__presence:{topic}` is refused, and gets them back with its next subscribe after
+  `platform.unsubscribe` took a waiting one away. It stayed listed without them. A page
+  that is let into that channel just after it left presence is no longer refused.
 - To keep strangers out of a private topic's cursors, refuse the topic itself in
   your `subscribe` hook. The type comment of the cursor plugin advised refusing
   `__cursor:{topic}`, which keeps nobody out: the server asks the hook about the

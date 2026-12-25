@@ -2662,10 +2662,10 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 					: (perTopicDenials !== null ? perTopicDenials[i] : null))
 				?? (recoverSeqs !== null && capDenied !== null ? (capDenied[topic] ?? null) : null);
 			if (denial !== null) {
-				// Refused for capacity after the hook admitted it, or unsubscribed while
-				// the hook ran: no membership, but state the hook may have set up.
+				// Refused for capacity after the hook admitted it: no membership,
+				// but state the hook may have set up.
 				const capped = !held && capDenied !== null && capDenied[topic] === denial;
-				if (settleDeniedSubscribe(userData, topic, batchTokens[i], held || capped || isPendingSubscribeCancelled(userData, topic, batchTokens[i])) === 'deny-unwind') {
+				if (settleDeniedSubscribe(userData, topic, batchTokens[i], held || capped) === 'deny-unwind') {
 					unwindRevokedMembership(facade, topic);
 					runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: userData[WS_PLATFORM] });
 				}
