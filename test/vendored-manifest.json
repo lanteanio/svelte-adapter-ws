@@ -499,6 +499,18 @@
 			{
 				"lead": "\t\t});\n\t\tif (allowed && live) return null;\n",
 				"ours": "\t\t}, { inHook: !limited });\n\t\tif ((allowed && live) || withdrawn) return null;\n"
+			},
+			{
+				"lead": "\n\tfunction forgetRoom(topic) {\n",
+				"ours": "\n\t/** The data of the last move that a connection made in a room, if its cursor is there. */\n\tconst lastMove = (ws, topic) => topics.get(topic)?.get(wsState.get(ws)?.key)?.data;\n\n\tfunction forgetRoom(topic) {\n"
+			},
+			{
+				"lead": "\t\t\t\t\tif (!subscribed) return true;\n",
+				"ours": "\t\t\t\t\tif (!subscribed) {\n\t\t\t\t\t\t// Somebody who comes back to a topic waits for the snapshot limit. The last\n\t\t\t\t\t\t// move until then is kept, from a frame that the runtime has parsed: those\n\t\t\t\t\t\t// have at most 8 KiB.\n\t\t\t\t\t\tconst turn = parsed === msg ? snapshots?.waiting(ws, parsed.topic) : undefined;\n\t\t\t\t\t\tif (turn) turn.early = { data: msg.data ?? msg.position, after: lastMove(ws, parsed.topic) };\n\t\t\t\t\t\treturn true;\n\t\t\t\t\t}\n"
+			},
+			{
+				"lead": "\t\t\t\t\tobserve(ws, parsed.topic, platform, true).catch(() => {});\n",
+				"ours": "\t\t\t\t\tconst { topic } = parsed, served = observe(ws, topic, platform, true), turn = snapshots?.waiting(ws, topic);\n\t\t\t\t\tserved.then(() => {\n\t\t\t\t\t\t// A connection that something else has let in may have moved since.\n\t\t\t\t\t\tif (turn?.early && holdsTap(ws, topic) && lastMove(ws, topic) === turn.early.after) tracker.update(ws, topic, turn.early.data, platform);\n\t\t\t\t\t}).catch(() => {});\n"
 			}
 		]
 	},

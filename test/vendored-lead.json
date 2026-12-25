@@ -275,7 +275,7 @@
 		"test/replay.test.js": "c1b49347",
 		"src/plugins/cursor/viewport-grid.js": "fe699125d57c",
 		"test/cursor.test.js": "fb17eedd",
-		"test/cursor-attach-real.test.js": "7ceb53c7",
+		"test/cursor-attach-real.test.js": "375b7e20",
 		"test/pending-subscribe.test.js": "3d8389f5",
 		"test/cursor-detach-types.test.js": "b4f6d176",
 		"test/fixtures/types/cursor-detach.mts": "b4f6d176",

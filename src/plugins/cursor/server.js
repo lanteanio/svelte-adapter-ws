@@ -1301,6 +1301,9 @@ export function createCursor(options = {}) {
 		return null;
 	}
 
+	/** The data of the last move that a connection made in a room, if its cursor is there. */
+	const lastMove = (ws, topic) => topics.get(topic)?.get(wsState.get(ws)?.key)?.data;
+
 	function forgetRoom(topic) {
 		topics.delete(topic);
 		roomPlatforms.delete(topic);
@@ -1788,14 +1791,25 @@ export function createCursor(options = {}) {
 					let subscribed = false;
 					try { subscribed = typeof ws.isSubscribed === 'function' && ws.isSubscribed(TOPIC_PREFIX + parsed.topic); }
 					catch { /* closed / invalid socket: fail closed */ }
-					if (!subscribed) return true;
+					if (!subscribed) {
+						// Somebody who comes back to a topic waits for the snapshot limit. The last
+						// move until then is kept, from a frame that the runtime has parsed: those
+						// have at most 8 KiB.
+						const turn = parsed === msg ? snapshots?.waiting(ws, parsed.topic) : undefined;
+						if (turn) turn.early = { data: msg.data ?? msg.position, after: lastMove(ws, parsed.topic) };
+						return true;
+					}
 					tracker.update(ws, parsed.topic, parsed.data ?? parsed.position, platform);
 					return true;
 				}
 				if (parsed.type === 'cursor-snapshot' && typeof parsed.topic === 'string') {
 					// The snapshot installs the tap. Keep message dispatch synchronous
 					// even if the request has to wait for the next refresh.
-					observe(ws, parsed.topic, platform, true).catch(() => {});
+					const { topic } = parsed, served = observe(ws, topic, platform, true), turn = snapshots?.waiting(ws, topic);
+					served.then(() => {
+						// A connection that something else has let in may have moved since.
+						if (turn?.early && holdsTap(ws, topic) && lastMove(ws, topic) === turn.early.after) tracker.update(ws, topic, turn.early.data, platform);
+					}).catch(() => {});
 					return true;
 				}
 				if (parsed.type === 'cursor-viewport' && typeof parsed.topic === 'string') {

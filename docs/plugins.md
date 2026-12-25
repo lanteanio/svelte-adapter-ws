@@ -77,8 +77,9 @@ default, `createPresence` and `createCursor` each allow a burst of 240
 requests per socket and refill 40 per second. A reconnect to 100 rooms can
 load all of them at once. For the same topic, requests within 250 ms share
 one pending refresh. The plugin checks authorization again before sending
-the latest state. A refused request, such as one that arrives before its topic
-is granted, spends from the burst but starts no wait.
+the latest state. The last cursor move that a client sends for a topic while
+its request waits counts once it is let in. A refused request, such as one that
+arrives before its topic is granted, spends from the burst but starts no wait.
 
 A wire subscribe to `__presence:<topic>` or `__cursor:<topic>` counts as a
 request too. One that has to wait also holds back the answers for the other
