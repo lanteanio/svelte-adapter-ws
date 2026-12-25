@@ -1275,12 +1275,14 @@ describe('every socket surface routes its subscribe decisions through the shared
 	// The test server final gate now settles without granting, as production
 	// does; the dev lane keeps that refusal in its shared landing branch.
 	const ENROLMENT = [
-		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 3 },
+		{ fn: 'beginPendingSubscribe', production: 3, testing: 3, dev: 3, shared: 0 },
+		{ fn: 'beginPendingCheck', production: 0, testing: 0, dev: 0, shared: 3 },
 		// Each surface settles pending tokens in the closed-socket exits of its three
 		// enrollers: stopClosedSubscribe, stopClosedBatch and platform.subscribe.
-		{ fn: 'settlePendingSubscribe', production: 3, testing: 3, dev: 3, shared: 3 },
+		// The shared lanes settle plainly where nothing can be left.
+		{ fn: 'settlePendingSubscribe', production: 3, testing: 3, dev: 3, shared: 2 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
-		{ fn: 'settleDeniedSubscribe', production: 9, testing: 9, dev: 8, shared: 2 },
+		{ fn: 'settleDeniedSubscribe', production: 9, testing: 9, dev: 8, shared: 3 },
 		{ fn: 'landPendingSubscribe', production: 3, testing: 3, dev: 4, shared: 0 },
 		{ fn: 'tombstonePendingSubscribe', production: 2, testing: 2, dev: 2, shared: 1 }
 	];
