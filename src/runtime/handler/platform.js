@@ -12,7 +12,7 @@ import {
 	WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM,
 	WS_SYNC_TOPIC_EPOCH, WS_TOPIC_IDS, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SESSION_ID, WS_SUBSCRIPTIONS,
 	beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe,
-	settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, unwindRevokedMembership,
+	settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, releaseDerivedSubscriptions,
 	addLogicalSubscription, confirmServerGrant, recheckWireSubscriptions, removeLogicalSubscription, isAuthorizationHook, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate
 } from '../utils/ws-symbols.js';
@@ -2938,10 +2938,14 @@ export const platform = {
 			return 'FORBIDDEN';
 		}
 		if (exceedsSubscriptionCap({ held: heldAfter, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-			settlePendingSubscribe(ud, topic, pendingToken);
+			// The hook admitted the topic and may have set up state for it (a
+			// plugin join, whose tap can take the last slot), so it is told.
+			if (settleDeniedSubscribe(ud, topic, pendingToken, true) === 'deny-unwind') {
+				runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: ud[WS_PLATFORM] });
+			}
 			return 'RATE_LIMITED';
 		}
-		if (!settlePendingSubscribe(ud, topic, pendingToken, true)) return 'FORBIDDEN';
+		if (!landPendingSubscribe(facade, ud, topic, pendingToken)) return 'FORBIDDEN';
 		try {
 			/** @type {any} */ (facade).subscribe(topic);
 		} catch {

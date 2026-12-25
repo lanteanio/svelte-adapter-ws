@@ -19,6 +19,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **BREAKING** An `upgrade` hook that answers `null`, `undefined`, `0`, `NaN` or
+  `''`, or returns nothing, now refuses the connection with `401`, also when the
+  value is the user data of `upgradeResponse()`. These are the answers of a
+  session lookup that found nobody, and they used to open the connection. Return
+  `{}` to accept a visitor without user data. The server logs the type of such
+  an answer, at most once a minute. See the
+  [migration guide](./MIGRATION.md#check-what-your-upgrade-hook-returns).
+- **BREAKING** `createSession` from `svelte-adapter-ws/plugins/session` now throws
+  at startup when `CLUSTER_WORKERS` has several workers serve requests. Each of
+  them kept its own sessions, so a sign-out removed the session on one worker and
+  the old token went on working on the others. Use `createDistributedSession` from
+  svelte-adapter-uws-extensions, or pass `perWorker: true` for a cache in front of
+  a store that all workers share. See the
+  [migration guide](./MIGRATION.md#keep-sessions-in-one-place).
 - A request made with `createPinnedLookup`, and with it a webhook delivery, to
   an address the host has no route to fails like any other connection error.
   On Node 22 and 24 it ended the server process. The lookup now calls back after
@@ -30,6 +44,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   typing error in a prefix of your own network let the metadata address and
   private addresses behind that prefix through. White space around the value is
   ignored, and a blank value still means that the option is not set.
+- A user removed from a room with `platform.unsubscribe` no longer returns to its
+  presence list and channel when an async `subscribe` hook was still checking a
+  subscribe of theirs and joined them afterwards. The same goes for a user who
+  leaves meanwhile and for a room refused with `RATE_LIMITED`. It holds as well when
+  the hook refuses or throws after the join, and while more subscribes of theirs are
+  waiting for an answer. The `unsubscribe` hook runs once more for such a topic.
+- A presence member keeps receiving joins and leaves when its own subscribe to
+  `__presence:{topic}` is refused, and gets them back with its next subscribe after
+  `platform.unsubscribe` took a waiting one away. It stayed listed without them. A page
+  that is let into that channel just after it left presence is no longer refused.
+- To keep strangers out of a private topic's cursors, refuse the topic itself in
+  your `subscribe` hook. The type comment of the cursor plugin advised refusing
+  `__cursor:{topic}`, which keeps nobody out: the server asks the hook about the
+  topic only and then installs the cursor channel.
+- With `SSL_CERT` and `SSL_KEY` set, one client could stop the whole server
+  process, every cluster worker included. Version 0.0.1 is not affected.
 - `parse5` 8.1.1 or newer is now required
   ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
   Older versions throw on two low surrogates in a row, and a custom
@@ -39,6 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   proxy, and note that `HOST_HEADER` is only for apps serving several host
   names behind a proxy that refuses every other host name. The warning also
   applies `envPrefix` to the settings it names.
+- On Node before 22.23.2, 24.18.1 and 26.5.1, a request with a very large number
+  of header fields could be misread together with the next one on its connection,
+  which behind a proxy can be another client's. It now gets 400 and its connection
+  closes. Update Node as well: those releases drop header fields past the 1,000th.
 - `adapter({ out })` refuses an empty path, the project and working
   directories and their parents before it clears any output. That holds for
   another path to the same directory too, such as `\\localhost\C$\app` or a
@@ -46,6 +80,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   project. See [output directory](docs/configuration.md).
 - WebSocket compression keeps at most ten adapter-owned async zlib operations
   even when another `ws` client in the process chose a larger concurrency limit.
+- A `trailer` in `staticHeaders` no longer ends the server at the first request
+  for a static file. Static answers carry no trailers, so the header is left out.
+  Version 0.0.1 has the same fault.
 - Publish delivery ceilings now charge the actual number of live recipients.
 - The runtime and test server check the audience of grouped events at delivery.
 - Presence and cursor now pace client snapshot requests per socket. Quick

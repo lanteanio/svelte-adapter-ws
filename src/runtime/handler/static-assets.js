@@ -556,7 +556,13 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		// Spelled once, here, as the bytes the native tier writes: a value past
 		// ASCII - a download's file name, a configured header - goes to node as
 		// its UTF-8 bytes. See wireValue.
-		const merged = mergeStaticHeaders(headers, staticHeaders).map(([name, value]) => /** @type {[string, string]} */ ([name, wireValue(value)]));
+		//
+		// A configured Trailer is left out. Every static answer is framed by its
+		// length and carries no trailers, and node's writeHead throws on the
+		// header there, out of the request listener.
+		const merged = mergeStaticHeaders(headers, staticHeaders)
+			.filter(([name]) => name !== 'trailer')
+			.map(([name, value]) => /** @type {[string, string]} */ ([name, wireValue(value)]));
 		/** @type {import('./state.js').StaticEntry} */
 		const entry = {
 			buffer,

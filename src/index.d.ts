@@ -2566,6 +2566,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * - Return an object to accept - it becomes `ws.getUserData()`.
 	 * - Return `upgradeResponse()` directly to set handshake headers. A plain object's `__upgradeResponse` key is ordinary user data.
 	 * - Return `false` to reject with 401.
+	 * - `null`, `undefined`, `0`, `NaN` and `''` reject with 401 as well, bare or as the user data of `upgradeResponse()`. They are what a lookup that found nobody answers. Return `{}` to accept a visitor without user data.
 	 * - Return a `Response` to reject with its status, headers and body. The connection is never opened, whatever the status.
 	 * - Throw, or return an `Error`, to reject with 500.
 	 * - Omit this export to accept all connections with `{}` as user data.
@@ -2745,7 +2746,11 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * Called with the wire topic when a client unsubscribes (ref count reached zero).
 	 *
 	 * Use this to clean up per-topic state like presence or group membership
-	 * without waiting for the socket to close.
+	 * without waiting for the socket to close. It also runs when the subscribe
+	 * hook admitted a topic and the adapter then refused it with
+	 * `'RATE_LIMITED'`, because the connection had no subscription left, and a
+	 * second time once an async subscribe hook has finished for a topic that was
+	 * unsubscribed meanwhile.
 	 *
 	 * Fire-and-forget, unlike `subscribe`: the adapter neither awaits nor
 	 * tracks a returned promise, so nothing bounds work suspended in one. A

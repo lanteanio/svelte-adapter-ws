@@ -19,7 +19,7 @@ import {
 	WS_ATTRIBUTION, WS_CAPS, WS_LEASE, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_PLATFORM,
 	WS_PUBLISH_GRANT, WS_SESSION_ID, WS_ANNOUNCED_SHARED_IDS, WS_TOPIC_IDS, WS_SHARED_COHORTS, WS_STATS, WS_SUBSCRIPTIONS,
 	beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe,
-	settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, unwindRevokedMembership,
+	settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, isPendingSubscribeCancelled,
 	releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, isSubscriptionSettled,
 	declareConnectionSlots, copyUpgradeUserData
@@ -48,7 +48,7 @@ import { PRESSURE_REASON_CODES } from '../observability-manifest.js';
 import { parentPort, threadId, workerData } from 'node:worker_threads';
 import { isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig } from '../utils/origin.js';
 import { createAttributionFailureReporter, installAttribution } from '../utils/attribution.js';
-import { reportResumeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from '../utils/hook-failure-diagnostic.js';
+import { reportEmptyUpgradeAnswer, reportResumeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from '../utils/hook-failure-diagnostic.js';
 import { reportRecoverHookError } from '../utils/recover-hook-diagnostic.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders } from '../utils/upgrade-headers.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './upgrade-refusal.js';
@@ -1624,21 +1624,22 @@ export async function handleUpgrade(req, socket, head) {
 				return;
 			}
 			const result = outcome.value;
-			if (result === false) {
+			const wrapped = isUpgradeResponse(result);
+			const userData = wrapped ? /** @type {any} */ (result).userData : result;
+			// Only an object accepts. `false` refuses, and so does the answer of a
+			// lookup that found nobody: null, undefined, 0, NaN or ''.
+			if (!userData) {
+				if (userData !== false) reportEmptyUpgradeAnswer(wsModule.upgrade, userData);
 				noteUpgradeRejection(headers, 'auth_rejected', directPeerTrusted);
 				refuseUpgrade(socket, 401, 'Unauthorized');
 				releaseInFlight();
 				return;
 			}
-			let userData;
-			if (isUpgradeResponse(result)) {
-				userData = /** @type {any} */ (result).userData || {};
+			if (wrapped) {
 				const responseHeaders = snapshotUpgradeHeaders(/** @type {any} */ (result).headers);
 				if (responseHeaders && Object.keys(responseHeaders).length > 0) {
 					upgradeExtraHeaders.set(req, responseHeaders);
 				}
-			} else {
-				userData = result || {};
 			}
 			// Reading application properties can throw. Finish the snapshot
 			// under the hook's error handling before scheduling acceptance.
@@ -2323,7 +2324,11 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	// both full and unauthorized hears RATE_LIMITED here. The batch lane
 	// lands before it caps, on both adapters.
 	if (exceedsSubscriptionCap({ held: subs.has(msg.topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-		settlePendingSubscribe(userData, msg.topic, pendingToken);
+		// The hook admitted the topic and may have set up state for it (a
+		// plugin join, whose tap can take the last slot), so it is told.
+		if (settleDeniedSubscribe(userData, msg.topic, pendingToken, true) === 'deny-unwind') {
+			runUnsubscribeHook(wsModule.unsubscribe, facade, msg.topic, { platform: userData[WS_PLATFORM] });
+		}
 		returnDeferredRecover(msg.topic, kept, 'RATE_LIMITED');
 		sendDenied(facade, msg.topic, ref, 'RATE_LIMITED');
 		return;
@@ -2339,7 +2344,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 		topic: msg.topic
 	});
 	if (_recoverRevoked && _wantsRecover) {
-		if (settleDeniedSubscribe(userData, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
+		if (settleDeniedSubscribe(userData, msg.topic, pendingToken, true) === 'deny-unwind') {
 			unwindRevokedMembership(facade, msg.topic);
 			runUnsubscribeHook(wsModule.unsubscribe, facade, msg.topic, { platform: userData[WS_PLATFORM] });
 		}
@@ -2396,15 +2401,10 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	// the grant is marked: stamping this attempt as post-revocation authority
 	// and then refusing the install left a revoked sibling's landing reading
 	// that mark as current. The batch lane checks first as well.
-	if (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic), topic: msg.topic })) {
-		settlePendingSubscribe(userData, msg.topic, pendingToken);
-		if (capture) discardResumeCapture(capture);
-		sendDenied(facade, msg.topic, ref, 'FORBIDDEN');
-		return;
-	}
+	const allowed = !deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic), topic: msg.topic });
 	// Landing settle: a revocation that bumped this subscribe's epoch while
 	// the hook was parked means the grant is discarded, not installed.
-	if (!settlePendingSubscribe(userData, msg.topic, pendingToken, true)) {
+	if (!landPendingSubscribe(facade, userData, msg.topic, pendingToken, allowed)) {
 		if (capture) discardResumeCapture(capture);
 		sendDenied(facade, msg.topic, ref, 'FORBIDDEN');
 		return;
@@ -2662,7 +2662,10 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 					: (perTopicDenials !== null ? perTopicDenials[i] : null))
 				?? (recoverSeqs !== null && capDenied !== null ? (capDenied[topic] ?? null) : null);
 			if (denial !== null) {
-				if (settleDeniedSubscribe(userData, topic, batchTokens[i], held) === 'deny-unwind') {
+				// Refused for capacity after the hook admitted it: no membership,
+				// but state the hook may have set up.
+				const capped = !held && capDenied !== null && capDenied[topic] === denial;
+				if (settleDeniedSubscribe(userData, topic, batchTokens[i], held || capped) === 'deny-unwind') {
 					unwindRevokedMembership(facade, topic);
 					runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: userData[WS_PLATFORM] });
 				}
@@ -2684,12 +2687,14 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 				continue;
 			}
 			if (exceedsSubscriptionCap({ held, size: udSubs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-				settlePendingSubscribe(userData, topic, batchTokens[i]);
+				if (settleDeniedSubscribe(userData, topic, batchTokens[i], true) === 'deny-unwind') {
+					runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: userData[WS_PLATFORM] });
+				}
 				if (kept !== null) handBack.push([topic, 'RATE_LIMITED']);
 				sendDenied(facade, topic, ref, 'RATE_LIMITED');
 				continue;
 			}
-			if (!settlePendingSubscribe(userData, topic, batchTokens[i], true)) {
+			if (!landPendingSubscribe(facade, userData, topic, batchTokens[i])) {
 				sendDenied(facade, topic, ref, 'FORBIDDEN');
 				continue;
 			}

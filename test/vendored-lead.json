@@ -2,10 +2,11 @@
 	"repo": "svelte-adapter-uws",
 	"rev": "ed86c50",
 	"exportsRevision": "d8365630",
-	"declarationRevisions": {
+	"exportsFileRevisions": {
+		"src/plugins/session/server.d.ts": "293afe50",
 		"src/safe-url.d.ts": "069d5016"
 	},
-	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides, except for a declaration file in declarationRevisions, which it reads as a whole at the commit given there.",
+	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides; exportsFileRevisions names the declarations that were carried from a later commit.",
 	"fileRevisions": {
 		"test/cursor-attach-in-hook.test.js": "aa827789",
 		"test/cluster-relay-attach-gate.test.js": "45ba04fd",

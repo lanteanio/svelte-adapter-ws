@@ -474,10 +474,11 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * Returns `true` when the message was handled (use this to skip your own
 	 * message handler). `close` calls `remove()`.
 	 *
-	 * The hooks verify that the sender is subscribed to `__cursor:{topic}`
-	 * before processing. For private topics, gate access in your `subscribe`
-	 * hook by blocking `__cursor:{topic}` subscriptions from unauthorized
-	 * clients - the message hook will then reject their cursor messages.
+	 * The hooks take `cursor` and `cursor-viewport` messages only from a
+	 * connection that holds `__cursor:{topic}`. It is given after a check of
+	 * the base topic, so decide access to a private topic there, in your
+	 * `subscribe` hook. A snapshot request does not ask that hook about
+	 * `__cursor:{topic}`, so refusing that name alone keeps nobody out.
 	 *
 	 * @example
 	 * ```js

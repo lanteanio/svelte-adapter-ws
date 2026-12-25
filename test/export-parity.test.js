@@ -32,6 +32,11 @@ const targets = leadPkg == null ? [] : Object.values(JSON.parse(leadPkg).exports
 	.map(normalizeRel);
 const leadSources = readLeadAtPin(targets, revision);
 
+// Declarations carried from a later lead commit than the rest.
+for (const [file, later] of Object.entries(LEAD.exportsFileRevisions ?? {})) {
+	leadSources.set(file, readLeadAtPin([file], later).get(file) ?? null);
+}
+
 /** @param {string[]} files */
 function readExportSources(files) {
 	const missing = files.filter(file => !leadSources.has(file));
@@ -156,11 +161,8 @@ it('matches every public declaration and the relative types it references', asyn
 	const ts = await import('typescript');
 	const files = new Set(Object.values(leadExports()).filter(c => c.types).map(c => normalizeRel(c.types)));
 	for (const file of files) {
-		// A declaration that moved ahead of the export map is checked in full
-		// against the revision that changed it.
-		const pin = LEAD.declarationRevisions?.[file] ?? revision;
-		const reference = (pin === revision ? readExportSources([file]) : readLeadAtPin([file], pin)).get(file);
-		expect(reference, missingLeadFile(file, pin)).not.toBeNull();
+		const reference = readExportSources([file]).get(file);
+		expect(reference, missingLeadFile(file, LEAD.exportsFileRevisions?.[file] ?? revision)).not.toBeNull();
 		const local = readFileSync(path.join(repoRoot, file), 'utf8');
 		expect(signatures(ts, file, local, false), file).toEqual(signatures(ts, file, reference, true));
 		for (const { fileName } of ts.preProcessFile(reference).importedFiles) {
