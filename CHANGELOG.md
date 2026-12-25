@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   project. See [output directory](docs/configuration.md).
 - WebSocket compression keeps at most ten adapter-owned async zlib operations
   even when another `ws` client in the process chose a larger concurrency limit.
+- A `trailer` in `staticHeaders` no longer ends the server at the first request
+  for a static file. Static answers carry no trailers, so the header is left out.
+  Version 0.0.1 has the same fault.
 - Publish delivery ceilings now charge the actual number of live recipients.
 - The runtime and test server check the audience of grouped events at delivery.
 - Presence and cursor now pace client snapshot requests per socket. Quick
