@@ -8,7 +8,7 @@ import { installHttpReads } from './runtime/handler/proxy-protocol.js';
 import { now, monotonicNow, wallEpoch, setTimer, clearTimer, randomFloat, randomU32, randomBytes, randomUuid } from './runtime/runtime.js';
 import { readTestServerOptions, testServerListenError, warnUnknownTestServerOptions } from './internal/test-server-options.js';
 import { assertMountPath, assertDistinctMounts } from './runtime/utils/mount-path.js';
-import { NO_SAMPLER_PUBLISH_RATE } from './runtime/utils/pressure.js';
+import { NO_SAMPLER_PUBLISH_RATE, recordAdmissionRefusal } from './runtime/utils/pressure.js';
 import { parseCookies } from './runtime/cookies.js';
 import { collectRequestHeaders, isFramingHeader } from './runtime/utils/request-headers.js';
 import { runUnsubscribeHook } from './runtime/utils/unsubscribe-hook.js';
@@ -4493,10 +4493,9 @@ export async function createTestServer(input = {}) {
 
 			// Siege refuses every NEW upgrade at static-serve cost even while the
 			// gate has free slots - no slot is acquired, so an existing connection
-			// is never touched. Counted as an over-capacity reject so an auto
-			// posture stays escalated.
+			// is never touched.
 			if (postureLevelT() === 'siege') {
-				if (activePostureT !== null) activePostureT.recordCapacityReject();
+				recordAdmissionRefusal(activePostureT, 'siege');
 				mUpgradeRejectedT?.inc({ reason: 'siege' });
 				serveUpgradeRefusal();
 				return;
@@ -4510,7 +4509,7 @@ export async function createTestServer(input = {}) {
 			// over-capacity reject.
 			const handshakeAcquired = isCursor ? admission.tryAcquireCursor() : admission.tryAcquire();
 			if (!handshakeAcquired) {
-				if (activePostureT !== null) activePostureT.recordCapacityReject();
+				recordAdmissionRefusal(activePostureT, isCursor ? 'cursor_lane' : 'over_capacity');
 				if (!isCursor) admission.noteCapacityRejection();
 				mUpgradeRejectedT?.inc({ reason: isCursor ? 'cursor_lane' : 'over_capacity' });
 				serveUpgradeRefusal();
@@ -4534,7 +4533,7 @@ export async function createTestServer(input = {}) {
 				releaseConnectionPermit();
 			}
 			function rejectDeferredOverflow() {
-				if (activePostureT !== null) activePostureT.recordCapacityReject();
+				recordAdmissionRefusal(activePostureT, 'deferred_overflow');
 				mUpgradeRejectedT?.inc({ reason: 'deferred_overflow' });
 				mUpgradeDeferredRejectedT?.inc();
 				releaseInFlight();
@@ -4543,7 +4542,7 @@ export async function createTestServer(input = {}) {
 
 			if (!admission.tryAcquireConnection()) {
 
-				if (activePostureT !== null) activePostureT.recordCapacityReject();
+				recordAdmissionRefusal(activePostureT, 'connection_capacity');
 				mUpgradeRejectedT?.inc({ reason: 'connection_capacity' });
 				releaseInFlight();
 				serveUpgradeRefusal();

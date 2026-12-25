@@ -9,6 +9,8 @@
 	},
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides; exportsFileRevisions names the declarations that were carried from a later commit.",
 	"fileRevisions": {
+		"test/protection-posture-unit.test.js": "00b0278b",
+		"test/upgrade-door-real.test.js": "00b0278b",
 		"test/cursor-attach-in-hook.test.js": "aa827789",
 		"test/cluster-relay-attach-gate.test.js": "45ba04fd",
 		"src/runtime/utils/ws-compress.js": "12596fe8",
@@ -692,6 +694,29 @@
 		"test/gone-visitor-real.test.js": "27e54116"
 	},
 	"fileSections": {
+		"src/runtime/utils/pressure.js": {
+			"rev": "00b0278b",
+			"ranges": [
+				[
+					91,
+					91,
+					91,
+					102
+				],
+				[
+					97,
+					99,
+					108,
+					116
+				],
+				[
+					227,
+					232,
+					244,
+					250
+				]
+			]
+		},
 		"test/grant-model.test.js": {
 			"rev": "aa827789",
 			"ranges": [

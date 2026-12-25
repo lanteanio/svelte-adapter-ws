@@ -19,6 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- With `protection: 'auto'`, a worker takes new WebSockets again about ten
+  seconds after a rush of refused ones has ended. While a pressure signal stayed
+  on, such as one connection with many topics, or while a single client kept
+  trying again, it went on answering `503` to everybody with places free. See
+  [protection](./docs/configuration.md).
 - **BREAKING** An `upgrade` hook that answers `null`, `undefined`, `0`, `NaN` or
   `''`, or returns nothing, now refuses the connection with `401`, also when the
   value is the user data of `upgradeResponse()`. These are the answers of a

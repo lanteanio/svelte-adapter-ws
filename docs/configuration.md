@@ -229,7 +229,11 @@ posture over the 1 Hz pressure signal, and it governs only the admission of
 new upgrades - an open connection is never touched at any level. `'auto'`
 escalates fast and relaxes slow: `normal -> elevated` after sustained
 `pressure.active`, `elevated -> siege` once over-capacity upgrade rejects run
-at twice the gate's admit rate, and each step down needs a longer quiet dwell.
+at twice the gate's admit rate. `siege` steps down to `elevated` after ten
+samples (about ten seconds) with the rolling reject rate below that, whatever
+`platform.pressure` reports, and `elevated` returns to `normal` after ten
+samples without pressure or rejects. What `siege` itself refuses does not count,
+so under a flood that goes on the two levels alternate while the ceilings hold.
 `'elevated'` and `'siege'` pin a level for incident response. At `elevated`
 every capacity refusal widens its `Retry-After` jitter; at `siege` new
 upgrades are refused at static-serve cost, `/__admit-check` always answers

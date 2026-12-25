@@ -227,7 +227,7 @@ it('refuses under siege before acquiring a slot, then stops auditors before rele
 		await lifecycle.start(server, '127.0.0.1', 0);
 		expect(platform.protection).toBe('siege');
 		expect(await upgrade(server.address().port)).toEqual([503, '11']);
-		expect(capacity).toHaveBeenCalledOnce();
+		expect(capacity).not.toHaveBeenCalled();
 		expect(acquire).not.toHaveBeenCalled();
 
 		const { snapshot } = consistency.mock.calls[0][0];
