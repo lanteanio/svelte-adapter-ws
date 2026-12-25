@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- To keep strangers out of a private topic's cursors, refuse the topic itself in
+  your `subscribe` hook. The type comment of the cursor plugin advised refusing
+  `__cursor:{topic}`, which keeps nobody out: the server asks the hook about the
+  topic only and then installs the cursor channel.
 - With `SSL_CERT` and `SSL_KEY` set, one client could stop the whole server
   process, every cluster worker included. Version 0.0.1 is not affected.
 - A request made with `createPinnedLookup`, and with it a webhook delivery, to
