@@ -209,9 +209,30 @@ function evictTempRuntimes() {
 	};
 }
 
+const fixtureRoot = join(root, 'test/fixture/').replaceAll('\\', '/');
+const builtJavaScript = /^build(?:-[^/]+)?\/.*\.js$/;
+let trimFixtureMaps = false;
+
 export default defineConfig({
 	plugins: [
 		evictTempRuntimes(),
+		{
+			name: 'built-fixture-source-maps',
+			enforce: 'post',
+			configureVitest({ vitest }) {
+				trimFixtureMaps = !vitest.config.watch;
+			},
+			transform(code, id) {
+				// Each compiled fixture already has its own source maps on disk.
+				// Vitest's inlined copy would stay in the main process for the whole
+				// run, for every variant.
+				if (!trimFixtureMaps || !id.startsWith(fixtureRoot)) return;
+				const [relative] = id.slice(fixtureRoot.length).split('?', 1);
+				if (builtJavaScript.test(relative)) {
+					return { code, map: { mappings: '' } };
+				}
+			}
+		},
 		{
 			name: 'windows-test-workers',
 			config(config) {
