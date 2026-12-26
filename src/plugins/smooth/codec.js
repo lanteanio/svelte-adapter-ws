@@ -131,7 +131,7 @@ export const SMOOTH_COMMAND_CAPABILITY = 'smooth.command:1';
 export const SMOOTH_COMMAND_SCHEMA_VERSION = 1;
 
 /** Defensive ceiling on the decoded command count (a flush batch is tiny). */
-const SMOOTH_COMMAND_MAX = 4096;
+export const SMOOTH_COMMAND_MAX = 4096;
 
 /** Defensive ceiling on decoded collection lengths in smooth command v2. */
 export const SMOOTH_COLLECTION_MAX = 65536;
@@ -176,8 +176,6 @@ export const CMD_ACTION_FLAG_ANGLE = 0x04;
 
 /** Action flag bit 3: optional `data:wire-value` payload is present. */
 export const CMD_ACTION_FLAG_DATA = 0x08;
-
-const CMD_ACTION_FLAGS_MASK = 0x0f;
 
 /**
  * Encode a smooth command flush batch into an ingress `0x03` payload.
@@ -264,409 +262,6 @@ export function decodeSmoothCommandBatch(payload, schemaVersion = SMOOTH_COMMAND
 			out.push({ id, cmd });
 		}
 		return r.done ? out : null;
-	} catch {
-		return null;
-	}
-}
-
-/**
- * True when `v` is a finite number that survives IEEE-754 float32 narrowing
- * without overflowing to +/-Infinity.
- * @param {unknown} v
- * @returns {boolean}
- */
-function isFiniteF32(v) {
-	return typeof v === 'number' && Number.isFinite(v) && Number.isFinite(Math.fround(v));
-}
-
-/**
- * Create a per-binding encoder state for `smooth.command:2`.
- * Tracks the last committed command id so consecutive ordered batches encode
- * their first entry as a 1-byte delta (`id - prevCmdId`) instead of an
- * absolute varint. Reset on reconnect.
- *
- * @returns {{ prevCmdId: number, initialized: boolean }}
- */
-export function createCommandV2EncoderState() {
-	return { prevCmdId: 0, initialized: false };
-}
-
-/**
- * Create a per-binding decoder state for `smooth.command:2`.
- * Mirrors {@link createCommandV2EncoderState} and advances transactionally
- * only after an entire batch frame decodes cleanly with zero trailing bytes.
- *
- * @returns {{ prevCmdId: number, initialized: boolean }}
- */
-export function createCommandV2DecoderState() {
-	return { prevCmdId: 0, initialized: false };
-}
-
-/**
- * Advance a `smooth.command:2` state watermark after a batch send/decode
- * succeeds. Uses `Math.max` once initialized so an absolute redundant resend
- * carrying older ids never moves the watermark backwards.
- *
- * @param {{ prevCmdId: number, initialized: boolean }} state
- * @param {number} lastCmdId
- */
-export function commitCommandV2EncoderState(state, lastCmdId) {
-	if (!state || typeof lastCmdId !== 'number' || !Number.isSafeInteger(lastCmdId) || lastCmdId < 0) return;
-	if (!state.initialized) {
-		state.prevCmdId = lastCmdId;
-		state.initialized = true;
-	} else if (lastCmdId > state.prevCmdId) {
-		state.prevCmdId = lastCmdId;
-	}
-}
-
-/**
- * Reset a `smooth.command:2` encoder or decoder state back to its initial
- * uninitialized baseline (used on reconnect / rebind).
- *
- * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} state
- */
-export function resetCommandV2State(state) {
-	if (!state) return;
-	state.prevCmdId = 0;
-	state.initialized = false;
-}
-
-/**
- * Validate and serialize a `CMD_OP_BATCH` payload without mutating `state`.
- *
- * @param {Array<{ id: number, input?: any, cmd?: any }>} entries
- * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} [state]
- * @param {{ absolute?: boolean }} [options]
- * @returns {{ bytes: Uint8Array, hasEntries: boolean, lastId: number }}
- */
-function buildCommandBatchV2(entries, state, options) {
-	if (!Array.isArray(entries)) {
-		throw new TypeError('smooth: command v2 batch entries must be an array');
-	}
-	const count = entries.length;
-	if (count > SMOOTH_COMMAND_MAX || count > SMOOTH_COLLECTION_MAX) {
-		throw new CompactValueLimitError('smooth: command count exceeded');
-	}
-	let prevCheck = -1;
-	for (let i = 0; i < count; i++) {
-		const entry = entries[i];
-		if (entry === null || typeof entry !== 'object') {
-			throw new RangeError('smooth: invalid command entry');
-		}
-		const id = entry.id;
-		if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0) {
-			throw new RangeError('smooth: command id must be a non-negative safe integer');
-		}
-		if (i > 0 && id < prevCheck) {
-			throw new RangeError('smooth: command batch ids must be non-decreasing');
-		}
-		prevCheck = id;
-	}
-	const hasState = state !== null && state !== undefined;
-	const statePrev = hasState ? state.prevCmdId : 0;
-	if (hasState && (typeof statePrev !== 'number' || !Number.isSafeInteger(statePrev) || statePrev < 0)) {
-		throw new RangeError('smooth: invalid encoder prevCmdId state');
-	}
-	const useAbsolute = options?.absolute === true || !hasState || !state.initialized || (count > 0 && entries[0].id <= statePrev);
-	const flags = useAbsolute ? CMD_FLAG_ABSOLUTE : 0;
-	const w = acquireScratchWriter(8 + count * 8);
-	try {
-		w.u8(CMD_OP_BATCH);
-		w.u8(flags);
-		w.varint(count);
-		let prev = useAbsolute ? 0 : statePrev;
-		for (let i = 0; i < count; i++) {
-			const entry = entries[i];
-			const id = entry.id;
-			w.varint(i === 0 && useAbsolute ? id : id - prev);
-			prev = id;
-			writePlainValue(w, 'input' in entry ? entry.input : entry.cmd);
-		}
-		return { bytes: w.take(), hasEntries: count > 0, lastId: prev };
-	} finally {
-		releaseScratchWriter(w);
-	}
-}
-
-/**
- * Encode a `smooth.command:2` `CMD_OP_BATCH` (`0x01`) payload.
- *
- * Only commits `state.prevCmdId` after encoding completes cleanly (and never
- * when `options.commit === false`), so a validation error, compact-value limit
- * error, or declined transport send never desynchronizes the ordered delta chain.
- *
- * @param {Array<{ id: number, input?: any, cmd?: any }>} entries
- * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} [state]
- * @param {{ absolute?: boolean, commit?: boolean }} [options]
- * @returns {Uint8Array}
- */
-export function encodeSmoothCommandBatchV2(entries, state, options) {
-	const built = buildCommandBatchV2(entries, state, options);
-	if (state && built.hasEntries && options?.commit !== false) {
-		commitCommandV2EncoderState(state, built.lastId);
-	}
-	return built.bytes;
-}
-
-/**
- * Encode a `smooth.command:2` `CMD_OP_CENTER` (`0x02`) payload:
- * exact 9 bytes (`[0x02][x:f32 BE][y:f32 BE]`). Rejects non-finite float32
- * coordinates.
- *
- * @param {number} x
- * @param {number} y
- * @returns {Uint8Array}
- */
-export function encodeSmoothCenterV2(x, y) {
-	if (!isFiniteF32(x) || !isFiniteF32(y)) {
-		throw new RangeError('smooth: center coordinates must be finite float32 values');
-	}
-	const w = acquireScratchWriter(16);
-	try {
-		w.u8(CMD_OP_CENTER);
-		w.f32(x);
-		w.f32(y);
-		return w.take();
-	} finally {
-		releaseScratchWriter(w);
-	}
-}
-
-/**
- * Encode a `smooth.command:2` `CMD_OP_CENTER_CLEAR` (`0x03`) payload:
- * exact 1 byte (`[0x03]`).
- *
- * @returns {Uint8Array}
- */
-export function encodeSmoothCenterClearV2() {
-	return Uint8Array.of(CMD_OP_CENTER_CLEAR);
-}
-
-/**
- * Encode a `smooth.command:2` `CMD_OP_ACTION` (`0x04`) payload:
- * `[0x04][flags:u8][id?:varint][x?:f32, y?:f32][angle?:f32][data?:wire-value]`.
- *
- * @param {{ id?: number, x?: number, y?: number, angle?: number, data?: any }} [opts]
- * @returns {Uint8Array}
- */
-export function encodeSmoothActionV2(opts = {}) {
-	if (opts === null || typeof opts !== 'object') {
-		throw new TypeError('smooth: action options must be an object');
-	}
-	let flags = 0;
-	if (opts.id !== undefined) {
-		if (typeof opts.id !== 'number' || !Number.isSafeInteger(opts.id) || opts.id < 0) {
-			throw new RangeError('smooth: action id must be a non-negative safe integer');
-		}
-		flags |= CMD_ACTION_FLAG_ID;
-	}
-	if (opts.x !== undefined || opts.y !== undefined) {
-		if (!isFiniteF32(opts.x) || !isFiniteF32(opts.y)) {
-			throw new RangeError('smooth: action x and y must both be finite float32 values');
-		}
-		flags |= CMD_ACTION_FLAG_XY;
-	}
-	if (opts.angle !== undefined) {
-		if (!isFiniteF32(opts.angle)) {
-			throw new RangeError('smooth: action angle must be a finite float32 value');
-		}
-		flags |= CMD_ACTION_FLAG_ANGLE;
-	}
-	if (opts.data !== undefined) {
-		flags |= CMD_ACTION_FLAG_DATA;
-	}
-	const w = acquireScratchWriter(24);
-	try {
-		w.u8(CMD_OP_ACTION);
-		w.u8(flags);
-		if (flags & CMD_ACTION_FLAG_ID) w.varint(/** @type {number} */ (opts.id));
-		if (flags & CMD_ACTION_FLAG_XY) {
-			w.f32(/** @type {number} */ (opts.x));
-			w.f32(/** @type {number} */ (opts.y));
-		}
-		if (flags & CMD_ACTION_FLAG_ANGLE) w.f32(/** @type {number} */ (opts.angle));
-		if (flags & CMD_ACTION_FLAG_DATA) writePlainValue(w, opts.data);
-		return w.take();
-	} finally {
-		releaseScratchWriter(w);
-	}
-}
-
-/**
- * Prepare a `smooth.command:2` message without committing encoder state until
- * the caller invokes `commit()` after the transport accepts the frame.
- *
- * @param {{ op: 'batch', entries: Array<{ id: number, input?: any, cmd?: any }>, absolute?: boolean }
- *   | { op: 'center', x: number, y: number }
- *   | { op: 'center-clear' }
- *   | { op: 'action', id?: number, x?: number, y?: number, angle?: number, data?: any }} msg
- * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} [state]
- * @param {{ absolute?: boolean }} [options]
- * @returns {{ bytes: Uint8Array, nextPrevCmdId: number, commit: () => void }}
- */
-export function prepareCommandBatchV2(entries, state, options) {
-	const built = buildCommandBatchV2(entries, state, options);
-	const nextPrevCmdId = built.hasEntries
-		? (state && state.initialized ? Math.max(state.prevCmdId, built.lastId) : built.lastId)
-		: (state ? state.prevCmdId : 0);
-	let committed = false;
-	return {
-		bytes: built.bytes,
-		nextPrevCmdId,
-		commit() {
-			if (committed) return;
-			committed = true;
-			if (state && built.hasEntries) commitCommandV2EncoderState(state, built.lastId);
-		}
-	};
-}
-
-export function prepareSmoothCommandV2(msg, state, options) {
-	if (msg === null || typeof msg !== 'object') {
-		throw new TypeError('smooth: command v2 message must be an object');
-	}
-	switch (msg.op) {
-		case 'batch': {
-			const batchOpts = options?.absolute !== undefined
-				? options
-				: (msg.absolute !== undefined ? { ...options, absolute: msg.absolute } : options);
-			return prepareCommandBatchV2(msg.entries, state, batchOpts);
-		}
-		case 'center':
-			return { bytes: encodeSmoothCenterV2(msg.x, msg.y), nextPrevCmdId: state ? state.prevCmdId : 0, commit() {} };
-		case 'center-clear':
-			return { bytes: encodeSmoothCenterClearV2(), nextPrevCmdId: state ? state.prevCmdId : 0, commit() {} };
-		case 'action':
-			return { bytes: encodeSmoothActionV2(msg), nextPrevCmdId: state ? state.prevCmdId : 0, commit() {} };
-		default:
-			throw new RangeError('smooth: unknown command v2 op');
-	}
-}
-
-/**
- * Encode a discriminated `smooth.command:2` message (`batch`, `center`,
- * `center-clear`, or `action`).
- *
- * @param {{ op: 'batch', entries: Array<{ id: number, input?: any, cmd?: any }>, absolute?: boolean }
- *   | { op: 'center', x: number, y: number }
- *   | { op: 'center-clear' }
- *   | { op: 'action', id?: number, x?: number, y?: number, angle?: number, data?: any }} msg
- * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} [state]
- * @param {{ absolute?: boolean, commit?: boolean }} [options]
- * @returns {Uint8Array}
- */
-export function encodeSmoothCommandV2(msg, state, options) {
-	const prepared = prepareSmoothCommandV2(msg, state, options);
-	if (options?.commit !== false) prepared.commit();
-	return prepared.bytes;
-}
-
-/**
- * Decode a `smooth.command:2` payload into its discriminated sub-op object.
- * Returns `null` on an unknown schema version, unknown sub-op, unknown flags,
- * non-finite float32, over-cap count, truncation, or trailing garbage.
- *
- * Decoder state advances TRANSACTIONALLY: `state.prevCmdId` and
- * `state.initialized` are mutated only after every entry in a `CMD_OP_BATCH`
- * frame decodes cleanly and `r.done` is confirmed.
- *
- * @param {Uint8Array} payload
- * @param {{ prevCmdId: number, initialized: boolean } | null | undefined} [state]
- * @param {number} [schemaVersion]
- * @returns {{ op: 'batch', entries: Array<{ id: number, input: any }>, absolute: boolean }
- *   | { op: 'center', x: number, y: number }
- *   | { op: 'center-clear' }
- *   | { op: 'action', id?: number, x?: number, y?: number, angle?: number, data?: any }
- *   | null}
- */
-export function decodeSmoothCommandV2(payload, state, schemaVersion = SMOOTH_COMMAND_V2_SCHEMA_VERSION) {
-	if (schemaVersion !== SMOOTH_COMMAND_V2_SCHEMA_VERSION) return null;
-	if (!(payload instanceof Uint8Array) || payload.byteLength === 0) return null;
-	try {
-		const r = new ByteReader(payload);
-		const op = r.u8();
-		switch (op) {
-			case CMD_OP_BATCH: {
-				const flags = r.u8();
-				if ((flags & ~CMD_FLAG_ABSOLUTE) !== 0) return null;
-				const absolute = (flags & CMD_FLAG_ABSOLUTE) !== 0;
-				const hasState = state !== null && state !== undefined;
-				if (!absolute) {
-					if (
-						!hasState ||
-						state.initialized !== true ||
-						typeof state.prevCmdId !== 'number' ||
-						!Number.isSafeInteger(state.prevCmdId) ||
-						state.prevCmdId < 0
-					) {
-						return null;
-					}
-				}
-				const count = r.varint();
-				if (!Number.isSafeInteger(count) || count > SMOOTH_COMMAND_MAX || count > SMOOTH_COLLECTION_MAX || count * 2 > r.remaining) {
-					return null;
-				}
-				const entries = [];
-				let prev = absolute ? 0 : /** @type {{ prevCmdId: number }} */ (state).prevCmdId;
-				for (let i = 0; i < count; i++) {
-					const delta = r.varint();
-					if (!Number.isSafeInteger(delta)) return null;
-					const id = i === 0 && absolute ? delta : prev + delta;
-					if (!Number.isSafeInteger(id) || id < 0) return null;
-					if (i > 0 && id < prev) return null;
-					const input = readValue(r);
-					prev = id;
-					entries.push({ id, input });
-				}
-				if (!r.done) return null;
-				if (hasState && count > 0) {
-					commitCommandV2EncoderState(state, prev);
-				}
-				return { op: 'batch', entries, absolute };
-			}
-			case CMD_OP_CENTER: {
-				if (r.remaining !== 8) return null;
-				const x = r.f32();
-				const y = r.f32();
-				if (!Number.isFinite(x) || !Number.isFinite(y) || !r.done) return null;
-				return { op: 'center', x, y };
-			}
-			case CMD_OP_CENTER_CLEAR: {
-				if (!r.done) return null;
-				return { op: 'center-clear' };
-			}
-			case CMD_OP_ACTION: {
-				const flags = r.u8();
-				if ((flags & ~CMD_ACTION_FLAGS_MASK) !== 0) return null;
-				/** @type {{ op: 'action', id?: number, x?: number, y?: number, angle?: number, data?: any }} */
-				const out = { op: 'action' };
-				if (flags & CMD_ACTION_FLAG_ID) {
-					const id = r.varint();
-					if (!Number.isSafeInteger(id)) return null;
-					out.id = id;
-				}
-				if (flags & CMD_ACTION_FLAG_XY) {
-					const x = r.f32();
-					const y = r.f32();
-					if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-					out.x = x;
-					out.y = y;
-				}
-				if (flags & CMD_ACTION_FLAG_ANGLE) {
-					const angle = r.f32();
-					if (!Number.isFinite(angle)) return null;
-					out.angle = angle;
-				}
-				if (flags & CMD_ACTION_FLAG_DATA) {
-					out.data = readValue(r);
-				}
-				if (!r.done) return null;
-				return out;
-			}
-			default:
-				return null;
-		}
 	} catch {
 		return null;
 	}
@@ -779,7 +374,7 @@ export class SmoothEncodeDict extends KeyEncodeDict {
 		// the field delta encodes against. `slots` holds the temporal stream state
 		// per (key, field) for the numeric value streams.
 		this.fields = new KeyEncodeDict(cap);
-		/** @type {Map<string, { state: any, count: number }>} */
+		/** @type {Map<string, { state: any, literals?: Map<string, any> }>} */
 		this.baseline = new Map();
 		/** @type {Map<string, Map<string, ReturnType<typeof createStreamSlot>>>} */
 		this.slots = new Map();
@@ -838,9 +433,6 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 		super(cap);
 		this.schemaVersion = SMOOTH_SCHEMA_VERSION;
 		this.lastT = -1;
-		// Groups left for the general decoder, and how many follow a next miss.
-		this.generalLeft = 0;
-		this.generalWait = 0;
 		// Decode-side twin of ACK delta state.
 		this.lastAckId = -1;
 		/** @type {number | null} */
@@ -886,11 +478,12 @@ function createPlanSlot() {
 		state: /** @type {any} */ (null),
 		buffer: /** @type {typeof buffers[number] | null} */ (null),
 		log: undefined,
-		replay: undefined,
+		original: /** @type {any[] | undefined} */ (undefined),
 		lenient: false,
 		x: 0,
 		y: 0,
 		fieldCount: 0,
+		sameLiterals: false,
 		same: false,
 		numStart: 0,
 		numEnd: 0,
@@ -920,38 +513,37 @@ function sameFieldSlice(buf, start, len, b) {
 	return true;
 }
 
+/** @param {any} state */
+function stateKeys(state) {
+	if (state === null || typeof state !== 'object' || Array.isArray(state) || stateNeedsJSON(state)) return null;
+	return Object.keys(state);
+}
+
 /**
  * Capture all fields before looking up the baseline. Getters can send
  * another frame synchronously, including one for this same entity.
  * @param {ReturnType<typeof createPlanSlot>} slot
  * @param {Record<string, any>} state
+ * @param {string[]} keys
  */
-function captureFields(slot, state) {
-	const buf = buffers.pop() ?? { keys: [], values: [], numbers: [], size: 0, writer: null };
+function captureFields(slot, state, keys) {
+	const buf = buffers.pop() ?? { keys, values: [], numbers: [], size: 0 };
 	slot.buffer = buf;
-	for (const name in state) {
-		if (!Object.hasOwn(state, name)) continue;
-		const value = state[name];
-		buf.keys[buf.size] = name;
-		buf.values[buf.size++] = value;
-	}
+	buf.keys = keys;
+	for (let i = 0; i < keys.length; i++) buf.values[buf.size++] = state[keys[i]];
 }
 
 // A small pool shared by all connections keeps the scratch proportional
 // to one group in flight. No connection keeps a copy of each entity.
-/** @type {Array<{ keys: string[], values: any[], numbers: number[], size: number, writer: ByteWriter | null }>} */
+/** @type {Array<{ keys: string[] | null, values: any[], numbers: number[], size: number }>} */
 const buffers = [];
 
 function clearFields(slot) {
 	const buf = slot.buffer;
 	if (buf) {
-		if (buf.writer) {
-			releaseScratchWriter(buf.writer);
-			buf.writer = null;
-		}
-		if (buf.size <= 256 && buffers.length < 128) {
+		if (buf.keys && buf.keys.length <= 256 && buffers.length < 128) {
+			buf.keys = null;
 			for (let i = 0; i < buf.size; i++) {
-				buf.keys[i] = '';
 				buf.values[i] = undefined;
 				buf.numbers[i] = 0;
 			}
@@ -961,6 +553,7 @@ function clearFields(slot) {
 		slot.buffer = null;
 	}
 	slot.log = undefined;
+	slot.original = undefined;
 	slot.litBytes = null;
 	slot.litText = undefined;
 	slot.litOffsets = null;
@@ -970,55 +563,89 @@ function capturedJSON(slot, key = 'state') {
 	const fields = Object.create(null);
 	const { size, keys, values } = slot.buffer;
 	for (let i = 0; i < size; i++) fields[keys[i]] = values[i];
-	return stringifyState(key, fields, slot);
+	return stringifyState(key, fields, slot, keys);
+}
+
+// Make a view only for the path to the first difference. Its matched
+// children come from the decoder's plain baseline. An unread sibling is
+// fetched in wire order with its original receiver.
+/** @param {any[]} value @param {any[]} saved @param {number} length @param {number} at @param {any} [changed] */
+function changedArray(value, saved, length, at, changed = undefined) {
+	const view = at > 0 ? saved.slice(0, at) : [];
+	if (at >= 0) view[at] = changed;
+	if (at + 1 >= length) return view;
+	return new Proxy(view, {
+		get(target, key) {
+			if (key === 'length') return length;
+			if (typeof key === 'symbol' || key === 'toJSON' || Object.hasOwn(target, key)) return target[key];
+			return value[key];
+		}
+	});
+}
+
+/** @param {any} value @param {any} saved @param {string[]} keys @param {number} at @param {any} [changed] */
+function changedObject(value, saved, keys, at, changed = undefined) {
+	const view = Object.create(null);
+	for (let i = 0; i < at; i++) {
+		const k = keys[i];
+		if (Object.hasOwn(saved, k)) view[k] = saved[k];
+	}
+	if (at < keys.length) view[keys[at]] = changed;
+	for (let i = at + 1; i < keys.length; i++) {
+		const key = keys[i];
+		Object.defineProperty(view, key, { enumerable: true, get: () => value[key] });
+	}
+	// A proxy can put integer keys after other fields. Preserve that order
+	// when the writer visits the unread suffix.
+	for (let i = at + 2; i < keys.length; i++) {
+		if (/^\d/.test(keys[i])) return new Proxy(view, { ownKeys: () => keys });
+	}
+	return view;
 }
 
 /**
- * Compare an application value with the copy the owner received. Anything
- * this cannot prove equal is sent again, including values that serialize
- * themselves. The copy comes from the decoder and only holds plain data.
- * Every nested property or element read is appended to `log` so a later binary
- * encode or JSON fallback replays the exact value without invoking getters twice.
- * @param {any} value
- * @param {any} saved
- * @param {any[]} log
- * @returns {boolean}
+ * Return the saved value on equality, otherwise the value to write.
+ * @param {any} value @param {any} saved @returns {any}
  */
-function matchesSent(value, saved, log) {
-	if (value === saved) return true;
-	if (value === null || saved === null || typeof value !== 'object' || typeof saved !== 'object' || stateNeedsJSON(value)) return false;
+function compareSent(value, saved) {
+	if (value === saved || value === null || saved === null ||
+			typeof value !== 'object' || typeof saved !== 'object' || stateNeedsJSON(value)) return value;
 	if (Array.isArray(value)) {
-		if (!Array.isArray(saved)) return false;
-		const length = value.length;
-		log.push(value, 'length', length);
-		if (length !== saved.length) return false;
+		if (!Array.isArray(saved)) return value;
+		const length = Math.max(0, Math.trunc(+value.length) || 0);
+		if (length !== saved.length) return changedArray(value, saved, length, -1);
 		for (let i = 0; i < length; i++) {
+			const before = saved[i];
 			const item = value[i];
-			log.push(value, i, item);
-			if (!matchesSent(item, saved[i], log)) return false;
+			if (item === before) continue;
+			const after = compareSent(item, before);
+			if (after !== before) return changedArray(value, saved, length, i, after);
 		}
-		return true;
+		return saved;
 	}
-	if (Array.isArray(saved)) return false;
-	// Use the sender's current enumeration order. Getters can share state
-	// even when all the same names occurred in the previous update.
-	let count = 0;
+	if (Array.isArray(saved)) return value;
 	const keys = Object.keys(value);
+	let count = 0;
 	for (let i = 0; i < keys.length; i++) {
-		const k = keys[i];
-		const item = value[k];
-		log.push(value, k, item);
-		if (Object.hasOwn(saved, k)) {
-			if (!matchesSent(item, saved[k], log)) return false;
-			count++;
-		} else if (isKeptValue(item) || (typeof item === 'function' && 'toJSON' in item)) return false;
+		const key = keys[i];
+		const item = value[key];
+		if (!Object.hasOwn(saved, key)) {
+			if (!isKeptValue(item) && !(typeof item === 'function' && 'toJSON' in item)) continue;
+			return changedObject(value, saved, keys, i, item);
+		}
+		const before = saved[key];
+		if (item !== before) {
+			const after = compareSent(item, before);
+			if (after !== before) return changedObject(value, saved, keys, i, after);
+		}
+		count++;
 	}
-	return count === Object.keys(saved).length;
+	return count === Object.keys(saved).length ? saved : changedObject(value, saved, keys, keys.length);
 }
 
 /**
  * Classify a captured row against the current baseline. An entity stream
- * keeps only the state object the caller passed. An acknowledgement always
+ * keeps the state object the caller passed. An acknowledgement always
  * delivers the current state, so it compares against copies of sent values.
  * @param {SmoothEncodeDict} dict
  * @param {string | null} key Null selects the acknowledgement stream.
@@ -1036,14 +663,17 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 	const baseline = ack ? undefined : dict.baseline.get(key);
 	const lastNum = ack ? dict.ackLastNum : dict.lastNum.get(key);
 	const streams = ack ? dict.ackSlots : dict.slots.get(key);
-	const sent = ack ? dict.ackValues : undefined;
-	const prev = baseline?.state;
-	let unmatched = ack ? streams.size + sent.size : baseline?.count ?? 0;
+	const sent = ack ? dict.ackValues : baseline?.literals;
+	let unmatched = (streams?.size ?? 0) + (sent?.size ?? 0);
 	let fields = 0;
 	const numStart = numBuf.length;
 	const litStart = litBuf.length;
 	const remStart = remBuf.length;
 	const { size, keys, values, numbers } = slot.buffer;
+	// A serializer can send a nested frame and return a number. The second
+	// pass writes its recorded answer but still compares the original field.
+	const source = slot.original ?? values;
+	const restored = source !== values;
 	let free = dict.fields.maxEntries - (streams?.size ?? 0);
 	let lw;
 	let litOffsets;
@@ -1053,48 +683,29 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 	try {
 		for (let i = 0; i < size; i++) {
 			const k = keys[i];
-			const v = values[i];
+			let v = values[i];
 			if (!isKeptValue(v)) {
 				if (typeof v === 'function' && 'toJSON' in v) throw new StateRequiresJSON('smooth: state requires JSON');
 				continue;
 			}
 			fields++;
 			const stream = streams?.get(k);
-			let replay;
 			if (stream !== undefined) {
 				unmatched--;
-				if (v === stream.prev) continue;
-			} else if (ack) {
-				if (sent.has(k)) {
-					unmatched--;
-					const baselineVal = sent.get(k);
-					if (v === baselineVal) continue;
-					if (v !== null && typeof v === 'object' && baselineVal !== null && typeof baselineVal === 'object') {
-						const log = (slot.log ??= []);
-						const start = log.length;
-						if (matchesSent(v, baselineVal, log)) {
-							// This occurrence uses the saved data, including on a JSON retry.
-							// Its reads cannot belong to another reference to the same object.
-							values[i] = baselineVal;
-							log.length = start;
-							continue;
-						}
-						if (log.length > start) replay = { log, index: start, end: log.length };
-					}
-				}
-			} else if (prev !== undefined) {
-				// A getter on an old row may no longer be readable. Send its
-				// current value rather than calling it to compare two frames.
-				const old = Object.getOwnPropertyDescriptor(prev, k);
-				if (old?.enumerable && isKeptValue(old.value)) {
-					unmatched--;
-					if (v === old.value) continue;
+				if (source[i] === stream.prev) continue;
+			} else if (sent?.has(k)) {
+				unmatched--;
+				const saved = sent.get(k);
+				if (source[i] === saved && (!restored || values[i] === source[i])) continue;
+				if (ack && v !== null && typeof v === 'object') {
+					v = values[i] = compareSent(v, saved);
+					if (v === saved) continue;
 				}
 			}
 			if (!k.isWellFormed()) throw new StateRequiresJSON('smooth: field name requires JSON');
 			// The decoder opens streams before it removes retired fields. A new
 			// name at capacity travels as a literal, even during a rename.
-			if (typeof v === 'number' && Number.isFinite(v) && (stream !== undefined || free > 0)) {
+			if (typeof source[i] === 'number' && Number.isFinite(v) && (stream !== undefined || free > 0)) {
 				if (stream === undefined) free--;
 				numbers[numBuf.length - numStart] = v;
 				numBuf.push(k);
@@ -1107,10 +718,7 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 					continue;
 				}
 				if (lw === undefined) {
-					// An ACK consumes its literal bytes before clearFields returns
-					// the writer. A second pass starts again after restoreLiterals.
-					lw = ack ? (slot.buffer.writer ??= acquireScratchWriter(64)) : acquireScratchWriter(64);
-					lw.len = 0;
+					lw = acquireScratchWriter(64);
 					lw.valueNodes = valueNodes;
 					litOffsets = [0];
 					if (litText !== undefined) {
@@ -1120,37 +728,26 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
 					}
 				}
 				litBuf.push(k);
-				const item = ack ? v : readStateItem(v, k);
+				const item = ack ? v : readStateItem(v, k, values, i, slot);
 				if (!isKeptValue(item)) throw new StateRequiresJSON('smooth: field requires JSON');
-				slot.replay = replay;
-				try {
-					writeStateValue(lw, item, slot);
-				} finally {
-					slot.replay = undefined;
-				}
+				writeStateValue(lw, item, slot);
 				litOffsets.push(lw.len);
 			}
 		}
 		if (lw !== undefined) {
-			litBytes = ack ? lw._buf.subarray(0, lw.len) : lw.take();
+			litBytes = lw.take();
 			finalValueNodes = lw.valueNodes;
 		}
 	} finally {
-		if (!ack && lw !== undefined) releaseScratchWriter(lw);
+		if (lw !== undefined) releaseScratchWriter(lw);
 	}
 	slot.fieldCount = fields;
+	slot.sameLiterals = !unmatched && litBuf.length === litStart;
 	if (unmatched > 0) {
 		const present = new Set();
 		for (let i = 0; i < size; i++) if (isKeptValue(values[i])) present.add(keys[i]);
-		if (ack) {
-			for (const k of streams.keys()) if (!present.has(k)) remBuf.push(k);
-			for (const k of sent.keys()) if (!present.has(k)) remBuf.push(k);
-		}
-		for (const k in prev) {
-			if (present.has(k)) continue;
-			const old = Object.getOwnPropertyDescriptor(prev, k);
-			if (old?.enumerable && (old.get || isKeptValue(old.value))) remBuf.push(k);
-		}
+		if (streams) for (const k of streams.keys()) if (!present.has(k)) remBuf.push(k);
+		if (sent) for (const k of sent.keys()) if (!present.has(k)) remBuf.push(k);
 	}
 	const numEnd = numBuf.length;
 	const numCount = numEnd - numStart;
@@ -1198,6 +795,7 @@ function planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf) {
  */
 function restoreLiterals(slot, litBuf) {
 	if (slot.litBytes) {
+		if (slot.lenient) slot.original ??= slot.buffer.values.slice();
 		const reader = new ByteReader(slot.litBytes);
 		for (let i = slot.litStart; i < slot.litEnd; i++) {
 			slot.buffer.values[slot.buffer.keys.indexOf(litBuf[i])] = readValue(reader);
@@ -1243,8 +841,7 @@ function writeDeltaFields(w, bw, dict, streams, lastNum, plan, numBuf, litBuf, r
 				plan.litBytes = w._buf.subarray(start, w.len);
 				continue;
 			}
-			const bytes = /** @type {Uint8Array} */ (plan.litBytes);
-			w.bytes(litEnd === litStart + 1 ? bytes : bytes.subarray(
+			w.bytes(/** @type {Uint8Array} */ (plan.litBytes).subarray(
 				/** @type {number[]} */ (plan.litOffsets)[i - litStart],
 				/** @type {number[]} */ (plan.litOffsets)[i - litStart + 1]
 			));
@@ -1301,16 +898,51 @@ function writeDeltaBody(w, bw, dict, key, s, plan, numBuf, litBuf, remBuf) {
 	const lastNum = dict.lastNum.get(key);
 	const numeric = writeDeltaFields(w, bw, dict, streams, lastNum, plan, numBuf, litBuf, remBuf);
 	if (lastNum === undefined) dict.lastNum.set(key, numeric);
-	// Advance the baseline only after the whole body is built - the freeze
-	// discipline the stamp and key dicts keep. Store the state reference
-	// itself: the next frame's reference-inequality reads it.
+	// Advance the baseline only after the whole body is built. Keep the
+	// original state reference across recipients.
 	const baseline = dict.baseline.get(key);
-	if (baseline === undefined) dict.baseline.set(key, { state: s, count: plan.fieldCount });
+	const literals = plan.fieldCount === (streams?.size ?? 0) ? undefined
+		: sentLiterals(s, plan, streams, baseline?.literals);
+	if (baseline === undefined) dict.baseline.set(key, { state: s, literals });
 	else {
 		baseline.state = s;
-		baseline.count = plan.fieldCount;
+		baseline.literals = literals;
 	}
 	return numeric.length > 0;
+}
+
+// Numeric values already live in the streams. A getter can replace a
+// sibling while it is being read, so the object alone cannot tell us which
+// literals went out. Share these references across recipients of one state.
+/** @type {WeakMap<object, Map<string, any>>} */
+const sharedLiterals = /* @__PURE__ */ new WeakMap();
+
+/**
+ * @param {object} state
+ * @param {ReturnType<typeof createPlanSlot>} slot
+ * @param {Map<string, any> | undefined} streams
+ * @param {Map<string, any> | undefined} previous
+ */
+function sentLiterals(state, slot, streams, previous) {
+	const { keys, size } = slot.buffer;
+	const values = slot.original ?? slot.buffer.values;
+	const prior = sharedLiterals.get(state);
+	const count = slot.fieldCount - (streams?.size ?? 0);
+	if (slot.sameLiterals && previous?.size === count && (!prior || prior === previous)) {
+		if (!prior) sharedLiterals.set(state, previous);
+		return previous;
+	}
+	if (prior?.size === count) {
+		let i = 0;
+		while (i < size && (!isKeptValue(values[i]) || streams?.has(keys[i]) || Object.is(prior.get(keys[i]), values[i]))) i++;
+		if (i === size) return prior;
+	}
+	const literals = new Map();
+	for (let i = 0; i < size; i++) {
+		if (isKeptValue(values[i]) && !streams?.has(keys[i])) literals.set(keys[i], values[i]);
+	}
+	sharedLiterals.set(state, literals);
+	return literals;
 }
 
 /**
@@ -1437,7 +1069,8 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 						}
 					}
 				}
-				const xy = readXY(s);
+				const keys = stateKeys(s);
+				const xy = keys && readXY(s, undefined, keys);
 				if (xy && !('fallback' in xy)) {
 					const w = scratch ?? new ByteWriter(24);
 					w.u8(OP_XY);
@@ -1447,7 +1080,7 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 					w.f32(xy.y);
 					return w.take();
 				}
-				if (s !== null && typeof s === 'object' && !Array.isArray(s) && !stateNeedsJSON(s)) {
+				if (keys) {
 					// Field delta. Split the changed fields into NUMERIC (a temporal
 					// value stream, bit-packed in a trailing block) and LITERAL (the
 					// JSON-faithful value codec, inline), plus the fields that dropped
@@ -1466,7 +1099,7 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 					if (reuse) dict._planning = true;
 					try {
 						try {
-							captureFields(plan, xy ? xy.fallback : s);
+							captureFields(plan, xy ? xy.fallback : s, keys);
 							planObjectDelta(dict, key, 0, plan, numBuf, litBuf, remBuf);
 						} catch (error) {
 							if (!(error instanceof StateRequiresJSON)) return null;
@@ -1563,13 +1196,14 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 							}
 						}
 						slot.state = s;
-						const xy = readXY(s, slot);
+						const keys = stateKeys(s);
+						const xy = keys && readXY(s, slot, keys);
 						if (xy && !('fallback' in xy)) {
 							slot.sub = OP_XY;
 							continue;
 						}
-						if (s !== null && typeof s === 'object' && !Array.isArray(s) && !stateNeedsJSON(s)) {
-							captureFields(slot, xy ? xy.fallback : s);
+						if (keys) {
+							captureFields(slot, xy ? xy.fallback : s, keys);
 							try {
 								planObjectDelta(dict, key, valueNodes, slot, numBuf, litBuf, remBuf);
 							} catch (error) {
@@ -1699,7 +1333,8 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 						}
 					}
 				}
-				const xy = readXY(s);
+				const keys = stateKeys(s);
+				const xy = keys && readXY(s, undefined, keys);
 				if (xy && !('fallback' in xy)) {
 					const w = scratch ?? new ByteWriter(20);
 					writeAckHeader(w, ACK_SUB_XY, id, t, dict);
@@ -1709,7 +1344,7 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 					dict.lastAckT = t;
 					return w.take();
 				}
-				if (s !== null && typeof s === 'object' && !Array.isArray(s) && !stateNeedsJSON(s)) {
+				if (keys) {
 					const reuse = !dict._planning && dict._numBuf !== undefined;
 					const numBuf = reuse ? dict._numBuf : [];
 					const litBuf = reuse ? dict._litBuf : [];
@@ -1718,7 +1353,7 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 					if (reuse) dict._planning = true;
 					let planned = false;
 					try {
-						captureFields(plan, xy ? xy.fallback : s);
+						captureFields(plan, xy ? xy.fallback : s, keys);
 						try {
 							planObjectDelta(dict, null, 0, plan, numBuf, litBuf, remBuf);
 							if (dict.clock !== frameClock) {
@@ -1729,7 +1364,8 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 								if (dict.clock !== clock) return null;
 							}
 							planned = true;
-						} catch {
+						} catch (error) {
+							if (!(error instanceof StateRequiresJSON || error instanceof CompactValueLimitError)) return null;
 							json = capturedJSON(plan);
 						}
 						if (planned) {
@@ -1754,11 +1390,11 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 							return w.take();
 						}
 					} finally {
-						clearFields(plan);
 						if (reuse) {
 							numBuf.length = 0;
 							litBuf.length = 0;
 							remBuf.length = 0;
+							clearFields(plan);
 							dict._planning = false;
 						}
 					}
@@ -1781,7 +1417,8 @@ function encodeSmoothWithWriter(event, data, dict, scratch, encodeBinary) {
 						dict.lastAckId = id;
 						dict.lastAckT = t;
 						return w.take();
-					} catch {
+					} catch (error) {
+						if (!(error instanceof StateRequiresJSON || error instanceof CompactValueLimitError)) return null;
 						// Rewind before writing the JSON form into the same borrowed buffer.
 						w.len = start;
 						w.valueNodes = nodes;
@@ -2082,43 +1719,79 @@ const numericOrders = /* @__PURE__ */ new WeakMap();
 // partial heads. A single update or reassignment breaks the sequence.
 const knownRows = /* @__PURE__ */ new WeakMap();
 
+// The row of an entity without streamed numbers in this group.
+const noStreams = { list: [], fields: [] };
+
 /**
- * For distinct known entities, stage only newly opened numeric streams.
- * Literals and removals retire streams once all trailing bits are valid.
- * Return undefined for a general frame, null for a malformed payload.
+ * Read a group of distinct entities in one pass. Known streams change in place
+ * and are restored on failure; everything else waits for the last bit. Return
+ * undefined for a group that needs the general decoder (a new field name, a
+ * reassigned id, a full dictionary, a repeated entity or a binary state), null
+ * for a malformed payload.
  * @param {ByteReader} r
  * @param {SmoothDecodeDict} dict
  * @param {number} count
  */
 function readKnownBatch(r, dict, count) {
-	const prior = knownRows.get(dict);
+	const rows = knownRows.get(dict) ?? [];
 	knownRows.delete(dict);
-	const rows = prior?.length === count ? prior : new Array(count);
-	const updates = new Array(count);
+	if (rows.length !== count) rows.length = count;
+	// Not sized in advance: the app gets this list, and it should have no holes.
+	const updates = [];
 	const seen = {};
+	// Entities without streams, and the ids that this group assigns.
+	let opened;
+	let assigned;
 	for (let i = 0; i < count; i++) {
 		const sub = r.u8();
-		if (sub !== OP_STATE_DELTA && sub !== OP_STATE_DELTA_SAME) return;
 		const ref = r.varint();
-		if (ref < 2) return;
 		let order = rows[i];
-		if (!order || order.ref !== ref) {
-			const key = dict.byId.get(ref - 2);
-			if (key === undefined) return;
-			const streams = dict.slots.get(key);
-			if (!streams) return;
-			order = numericOrders.get(streams);
+		let key;
+		if (order?.ref === ref) key = order.key;
+		else {
+			order = undefined;
+			if (ref === 0) {
+				// A leading zero assigns an id. It is read again with its key.
+				r.pos--;
+				key = readStagedKey(r, dict, assigned ??= createStagedKeys());
+				if (assigned.addedCount * 2 !== assigned.list.length) return;
+			} else {
+				key = dict.byId.get(ref - 2);
+				if (key === undefined) return;
+			}
+		}
+		if (sub === OP_XY || sub === OP_STATE) {
+			const data = sub === OP_XY ? readXYPair(r) : JSON.parse(r.str());
+			if (sub === OP_XY && data === null) return null;
+			updates[i] = { key, data };
+			rows[i] = noStreams;
+			continue;
+		}
+		if (!order) {
+			let streams = dict.slots.get(key);
+			if (streams) order = numericOrders.get(streams);
+			else {
+				// The streams of a new entity stay out of the dictionary until the end.
+				if (opened?.has(key) || dict.baseline.size + count > dict.maxEntries) return;
+				(opened ??= new Set()).add(key);
+			}
 			if (!order) {
-				order = { key, ref, streams, seen: null, fields: null, list: [], head: undefined };
-				numericOrders.set(streams, order);
-			} else order.ref = ref;
+				order = { key, ref: 0, streams: streams ?? new Map(), seen: null, fields: null, list: [], head: undefined };
+				if (streams) numericOrders.set(streams, order);
+			}
+			// A row that assigned its id never matches the next assignment.
+			order.ref = ref || -1;
 		}
 		if (order.seen === seen) return;
 		order.seen = seen;
-		const key = order.key;
+		if (sub === OP_REMOVE) {
+			updates[i] = { key, remove: true };
+			rows[i] = noStreams;
+			continue;
+		}
+		if (sub !== OP_STATE_DELTA && sub !== OP_STATE_DELTA_SAME) return;
 		let streams = order.streams;
 		const base = dict.baseline.get(key);
-		if (base === undefined) return;
 		let head;
 		if (sub === OP_STATE_DELTA) {
 			head = readDeltaHead(r, dict);
@@ -2134,9 +1807,11 @@ function readKnownBatch(r, dict, count) {
 				const field = fields[j];
 				let stream = streams.get(field);
 				if (!stream) {
-					if (!head || streams.size >= dict.fields.maxEntries) return null;
+					if (!head) return null;
+					// A full entity gets room when a later row reassigns its id.
+					if (streams.size >= dict.fields.maxEntries) return;
 					// Duplicate fields use the same provisional stream.
-					if (!(streams instanceof StagedMap)) streams = new StagedMap(streams);
+					if (!(streams instanceof StagedMap) && !opened?.has(key)) streams = new StagedMap(streams);
 					streams.set(field, stream = createStreamSlot());
 				}
 				list[j] = stream;
@@ -2148,12 +1823,18 @@ function readKnownBatch(r, dict, count) {
 		updates[i] = { key, data };
 	}
 	if (!readStreams(new BitReader(r._buf, r.pos), rows, updates)) return null;
+	if (assigned) commitStagedKeys(dict, assigned);
 	for (let i = 0; i < count; i++) {
 		const { key, data } = updates[i];
 		const { head, streams } = rows[i];
+		if (!streams) {
+			if (updates[i].remove) clearKeyState(dict, key);
+			continue;
+		}
 		if (head) {
 			commitHead(dict, key, streams, head);
 			if (streams instanceof StagedMap) streams.commit();
+			else if (opened?.has(key) && streams.size) dict.slots.set(key, streams);
 			// Resolve a changed list again after the new streams take effect.
 			rows[i] = undefined;
 		}
@@ -2292,24 +1973,16 @@ export function decodeSmooth(payload, state, schemaVersion = SMOOTH_SCHEMA_VERSI
 				const t = readDeltaStamp(r, dict.lastT);
 				const count = r.varint();
 				if (!Number.isSafeInteger(count) || count === 0 || count > UPDATE_BATCH_MAX || count * 2 > r.remaining) return null;
-				if (dict.generalLeft > 0) dict.generalLeft--;
-				else {
-					const start = r.pos;
-					const known = readKnownBatch(r, dict, count);
-					if (known === null) return null;
-					if (known !== undefined) {
-						dict.generalWait = 0;
-						dict.lastT = t;
-						return { event: 'update-batch', data: { updates: known }, t };
-					}
-					// A general frame may follow already parsed literal values.
-					r.pos = start;
-					r.valueNodes = 0;
-					// This group is read twice. When that happens again and again,
-					// send the next 1, 3, 7 and at most 15 groups there directly.
-					dict.generalLeft = dict.generalWait;
-					dict.generalWait = Math.min(dict.generalWait * 2 + 1, 15);
+				const start = r.pos;
+				const known = readKnownBatch(r, dict, count);
+				if (known === null) return null;
+				if (known !== undefined) {
+					dict.lastT = t;
+					return { event: 'update-batch', data: { updates: known }, t };
 				}
+				// A general frame may follow already parsed literal values.
+				r.pos = start;
+				r.valueNodes = 0;
 				let staged;
 				const remove = key => clearKeyState(staged ??= stageDict(dict), key);
 				const stagedKeys = createStagedKeys(remove);

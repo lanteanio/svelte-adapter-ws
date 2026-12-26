@@ -6,7 +6,11 @@
  * after a flaky disconnect don't double-execute:
  *
  *   if (!dedup.claim(messageId)) return; // already processed; skip
- *   await chargeCustomer(...);
+ *   await sendReceipt(...);
+ *
+ * A claim stays when the work fails. Call `dedup.delete(messageId)` if it
+ * failed before it had any effect, so that the retry runs. A payment needs a
+ * durable idempotency store instead.
  *
  * The TTL is the deduplication window: an id is considered "fresh"
  * for `ttl` ms after the first claim. Duplicate claims within the
@@ -20,6 +24,7 @@
  */
 
 import { now } from '../../runtime/runtime.js';
+import { detachName } from '../../runtime/utils/topic.js';
 
 import { readPluginOptions } from '../_shared/options.js';
 
@@ -94,7 +99,7 @@ const OPTION_KEYS = new Set(['ttl', 'maxEntries', 'maxIdLength']);
  * @example
  * ```js
  * // src/hooks.ws.js - skip side effects on retry of a known id.
- * import { messages } from '$lib/server/dedup';
+ * import { messages } from '#lib/server/dedup.js';
  *
  * export function message(ws, { data }) {
  *   const msg = JSON.parse(Buffer.from(data).toString());
@@ -164,6 +169,7 @@ export function createDedup(options) {
 			// Re-insert (delete + set) so insertion order tracks last-claim
 			// time for the LRU-ish hard eviction path.
 			if (prev !== undefined) seen.delete(id);
+			detachName(id);
 			seen.set(id, t + ttl);
 			pruneIfFull();
 			return true;

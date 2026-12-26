@@ -27,9 +27,11 @@
 
 import { workerData } from 'node:worker_threads';
 import { isProxy } from 'node:util/types';
-import { randomU32 } from '../../runtime/runtime.js';
-import { replayRegistry } from '../../runtime/utils/replay-registry.js';
-import { createReplayAuthority, explicitSeqValue, reserveStartupEpoch, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
+import { monotonicNow, randomU32 } from '../../runtime/runtime.js';
+import { emitOperationalEvent } from '../../runtime/diagnostic.js';
+import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../../runtime/error-registry.js';
+import { detachName } from '../../runtime/utils/topic.js';
+import { createReplayAuthority, envelopeData, explicitSeqValue, replayServers, reserveStartupEpoch, WS_REPLAY_AUTHORITY } from '../../runtime/utils/epoch.js';
 import {
 	WS_SUBSCRIPTIONS,
 	WS_SYNC_TOPIC_EPOCH,
@@ -38,6 +40,7 @@ import {
 	isSubscriptionSettled,
 	membershipUnconfirmed,
 	observeSubscriptionRemovals,
+	sendBurst,
 	waitForPendingSubscribe
 } from '../../runtime/utils/ws-symbols.js';
 import { describeKind } from '../_shared/value-kind.js';
@@ -46,13 +49,23 @@ import { readPluginOptions } from '../_shared/options.js';
 /** The keys createReplay reads; anything else draws one unknown-key warning. */
 const REPLAY_OPTION_KEYS = new Set(['size', 'maxTopics']);
 
+/** How long the number and the epoch of a topic outlive its messages, and for how many topics. */
+const DROPPED_TOPIC_MS = 86_400_000;
+const MAX_DROPPED_TOPICS = 10_000;
+
+/** The span in which dropped topics that get messages again are counted for the warning. */
+const RETURN_WINDOW_MS = 3_600_000;
+
 /** @typedef {{ epoch: number, seq: number }} Delivery */
 /** @typedef {ReturnType<typeof createReplayAuthority>} Authority */
 
-const registry = /* @__PURE__ */ replayRegistry();
-// A plain publisher may use a cursor read while a worker is running.
-// Retire that number separately, without advancing the worker's epoch.
-const standaloneAuthority = registry.standalone ??= createReplayAuthority(null, true);
+// Shared by every copy of this module, as two of them can serve one topic.
+// Custom platforms without a replay authority keep their delivery records in
+// `fallback`. A plain publisher may use a cursor read while a worker is
+// running. `standalone` retires that number separately, without advancing the
+// worker's epoch.
+const fallbackAuthority = /* @__PURE__ */ (() => replayServers.fallback ??= createReplayAuthority(null))();
+const standaloneAuthority = /* @__PURE__ */ (() => replayServers.standalone ??= createReplayAuthority(null, true))();
 
 /** @returns {Authority | null} */
 function globalAuthority() {
@@ -67,7 +80,7 @@ function authorityFor(platform, knownSync = false) {
 		const own = platform[WS_REPLAY_AUTHORITY];
 		if (own && typeof own.delivered === 'function') return own;
 		if ((knownSync || typeof platform[WS_SYNC_TOPIC_EPOCH] === 'function') && typeof platform.topicEpoch === 'function') {
-			return registry.fallback ??= createReplayAuthority(null);
+			return fallbackAuthority;
 		}
 	} catch { /* throwing platform accessor */ }
 	return null;
@@ -121,15 +134,16 @@ const abandonedBuffers = /* @__PURE__ */ new FinalizationRegistry((heldTopics) =
 // returning. Reserve the proposed cursor across that callback without
 // committing it on refusal. Only nested fan-out needs a stack allocation.
 /** @typedef {Delivery & { topic: string, authority: Authority | null, platform: any, previous: Reservation | null, superseded: boolean, ring?: ReplayRing, event?: string, data?: unknown }} Reservation */
+// `replayServers.inFlight` is the innermost one, whichever copy made it.
 /** @param {TopicState} state @param {any} platform @param {string} event @param {unknown} data */
 function reserveDelivery(state, platform, event, data) {
 	// The outer ring already holds the in-flight number. A nested call
 	// can revisit this same ring, so it needs an independent stack link.
-	if (registry.inFlight === null) {
+	if (replayServers.inFlight === null) {
 		state.platform = platform;
-		return registry.inFlight = state;
+		return replayServers.inFlight = state;
 	}
-	return registry.inFlight = {
+	return replayServers.inFlight = {
 		ring: state,
 		event,
 		data,
@@ -138,14 +152,14 @@ function reserveDelivery(state, platform, event, data) {
 		seq: state.seq,
 		authority: state.authority,
 		platform,
-		previous: registry.inFlight,
+		previous: replayServers.inFlight,
 		superseded: false
 	};
 }
 
 /** @param {Reservation} current */
 function releaseDelivery(current) {
-	registry.inFlight = current.previous;
+	replayServers.inFlight = current.previous;
 	current.previous = null;
 	current.platform = null;
 	if (current.superseded) current.superseded = false;
@@ -247,12 +261,78 @@ function platformTopicEpoch(platform, topic) {
  * @param {number} epoch
  * @param {number} firstSeq
  * @param {Authority | null} authority
+ * @param {any} [platform]
+ * @param {TopicState} [forwarded] A ring whose own row in flight does not count.
  */
-function namesDeliveredSequence(topic, epoch, firstSeq, authority, platform = null) {
-	for (let pending = registry.inFlight; pending !== null; pending = pending.previous) {
-		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq && sameReservationScope(pending, authority, platform)) return true;
+function namesDeliveredSequence(topic, epoch, firstSeq, authority, platform = null, forwarded = undefined) {
+	for (let pending = replayServers.inFlight; pending !== null; pending = pending.previous) {
+		if (pending.topic === topic && pending.epoch === epoch && pending.seq >= firstSeq && sameReservationScope(pending, authority, platform) &&
+			(forwarded === undefined || (pending !== forwarded && pending.ring !== forwarded))) return true;
 	}
 	return authority !== null && authority.delivered(topic, epoch, firstSeq);
+}
+
+/** The answer of `copyPlain` for a value it leaves to the JSON text. */
+const NOT_PLAIN = Symbol('not plain');
+
+/**
+ * Copy plain data in its JSON form without writing the text: strings, numbers,
+ * booleans, null, arrays, dates and objects without a class. Everything else,
+ * and data nested deeper than `depth`, is NOT_PLAIN.
+ *
+ * @param {any} value
+ * @param {number} depth
+ * @returns {any} undefined where an object leaves the field out
+ */
+function copyPlain(value, depth) {
+	if (typeof value === 'string' || typeof value === 'boolean' || value == null) return value;
+	if (typeof value === 'number') return Number.isFinite(value) ? value + 0 : null;
+	if (typeof value !== 'object' || depth === 0) return NOT_PLAIN;
+	const proto = Object.getPrototypeOf(value);
+	if (proto === Date.prototype) return copyPlain(value.toJSON(), depth - 1);
+	if (value.toJSON !== undefined) return NOT_PLAIN;
+	if (Array.isArray(value)) {
+		const list = [];
+		for (let i = 0; i < value.length; i++) {
+			const item = copyPlain(value[i], depth - 1);
+			if (item === NOT_PLAIN) return NOT_PLAIN;
+			list.push(item === undefined ? null : item);
+		}
+		return list;
+	}
+	if (proto !== Object.prototype) return NOT_PLAIN;
+	/** @type {Record<string, any>} */
+	const copy = {};
+	for (const key of Object.keys(value)) {
+		const field = key === '__proto__' ? NOT_PLAIN : copyPlain(value[key], depth - 1);
+		if (field === NOT_PLAIN) return NOT_PLAIN;
+		if (field !== undefined) copy[key] = field;
+	}
+	return copy;
+}
+
+/**
+ * What a row keeps of the published data: its JSON form, taken now, so later
+ * changes to the object cannot reach it and a recovering client gets what the
+ * live frame carried. A structured clone would drop the object's class and with
+ * it a `toJSON` that hides fields.
+ *
+ * @param {unknown} data
+ * @returns {unknown}
+ */
+function captureData(data) {
+	try {
+		const copy = copyPlain(data, 32);
+		return copy === NOT_PLAIN ? JSON.parse(envelopeData(data)) : copy ?? null;
+	} catch (error) {
+		// No JSON form. Data that cannot be copied at all is refused here. The rest
+		// goes on to the platform, whose own error decides the outcome; if the row
+		// stays all the same, it holds null rather than fields nobody was sent.
+		if (typeof data === 'object') {
+			try { structuredClone(data); } catch { throw error; }
+		}
+		return null;
+	}
 }
 
 const TOPIC_PREFIX = '__replay:';
@@ -463,7 +543,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 /**
  * @typedef {Object} ReplayOptions
  * @property {number} [size=1000] - Max messages per topic in the ring buffer
- * @property {number} [maxTopics=100] - Max number of topics to track (least recently used topic evicted on overflow)
+ * @property {number} [maxTopics=100] - Max number of topics that keep their messages (the least recently used one loses them on overflow)
  */
 
 /**
@@ -478,7 +558,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
  * @typedef {Object} ReplayRing
  * @property {number} seq - The topic's current sequence number
  * @property {number} epoch - The generation of that sequence
- * @property {BufferedMessage[]} buf - Ring buffer storage
+ * @property {BufferedMessage[] | null} buf - Ring buffer storage, null while the topic is dropped
  * @property {number} start - Index of the oldest message
  * @property {number} len - Messages held
  */
@@ -486,7 +566,7 @@ export const features = /* @__PURE__ */ Object.freeze({ callerSeq: true });
 // Counter topics retain the original ring layout. Only a caller-numbered
 // generation owns this floor, including when its value is zero.
 const CALLER_FLOOR = Symbol('replay.caller-floor');
-/** @typedef {ReplayRing & Reservation & { retired: boolean, authority: Authority | null, delivery: import('../../runtime/utils/epoch.js').ReplayDelivery | null, older: TopicState | null, newer: TopicState | null, [CALLER_FLOOR]?: number }} TopicState */
+/** @typedef {ReplayRing & Reservation & { retired: boolean, authority: Authority | null, delivery: import('../../runtime/utils/epoch.js').ReplayDelivery | null, older: TopicState | null, newer: TopicState | null, forgetAt: number, [CALLER_FLOOR]?: number }} TopicState */
 
 /**
  * @typedef {Object} ReplayRead
@@ -531,14 +611,14 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  *   a topic throws `REPLAY_SEQ_MODE`, a seq that does not increase throws
  *   `REPLAY_SEQ_NOT_INCREASING`, and malformed options or a seq that is not a
  *   positive safe integer throw a TypeError. When it throws, no seq is used up,
- *   nothing is stored or sent, and no other topic is evicted.
+ *   nothing is stored or sent, and no other topic is dropped.
  * @property {(topic: string) => number} seq -
  *   Get the current sequence number for a topic. Returns 0 if no messages have
  *   been published to this topic. Use this in your load() function to pass the
  *   current position to the client.
  * @property {(topic: string) => number} currentEpoch -
  *   Get the generation of a topic's sequence space. It changes whenever the
- *   topic's sequence restarts (the topic is evicted, cleared, or the process
+ *   topic's sequence restarts (the topic is cleared or forgotten, or the process
  *   restarts), so a cursor that carries it next to its seq can tell a
  *   restarted sequence from the one it was read from.
  * @property {(topic: string) => number} cachedEpoch -
@@ -548,17 +628,20 @@ const CALLER_FLOOR = Symbol('replay.caller-floor');
  *   Get all buffered messages for a topic after a given sequence number.
  *   Returns an empty array if the sequence is current or the topic has no buffer.
  *   With `epoch`, returns null when it is not the topic's current generation,
- *   on a caller-numbered topic too (where read() ignores the epoch).
+ *   on a caller-numbered topic too (where read() ignores the epoch), and when
+ *   the buffer has lost a message after the cursor.
  * @property {(topic: string, sinceSeq: number, epoch?: number) => ReplayRead} read -
  *   Read the run after a cursor together with the topic's current seq and
  *   generation, and whether that run is the complete recovery of the cursor.
- * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number) => void} replay -
+ * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number, event?: string) => void} replay -
  *   Send buffered messages to a single connection. Call this from trusted
  *   server code (such as a `resume` hook) once access has already been
  *   established. Sends each missed message to `__replay:{topic}` with the
  *   sequence number embedded, then an end marker. An `epoch` that is not the
  *   topic's current generation sends a terminal rehydrate with the current epoch.
- * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number) => Promise<string | null>} handleReplay -
+ *   With `event`, the end marker is truncated unless the buffer still holds a
+ *   message of that name at `sinceSeq`.
+ * @property {(ws: any, topic: string, sinceSeq: number, platform: import('../../index.js').Platform, reqId?: number | string, epoch?: number, event?: string) => Promise<string | null>} handleReplay -
  *   Authorize a client-initiated replay request fail-closed and serve the
  *   buffered history. Waits for any in-flight subscribe on `(ws, topic)` to
  *   settle, requires confirmed membership on `(ws, topic)` before and after
@@ -726,9 +809,12 @@ export function createReplay(options = {}) {
 		let observed = null;
 		/** @type {number | undefined} */
 		let epoch;
-		const source = platform ?? lastPlatform;
+		// A server that has closed no longer speaks for the topic if another runs.
+		const source = platform ?? (authorityFor(lastPlatform)?.closed && globalAuthority() !== null ? null : lastPlatform);
 		if (source != null) {
 			authority = authorityFor(source);
+			// A later publisher that hides its server numbers under the epoch of this one.
+			if (typeof authority?.topicEpoch === 'function') observedAuthority = authority;
 			if (!resolvingEpochs.includes(topic)) {
 				resolvingEpochs.push(topic);
 				try {
@@ -758,9 +844,11 @@ export function createReplay(options = {}) {
 		if (epoch !== undefined && namesDeliveredSequence(topic, epoch, firstSeq, authority ?? observed, source)) {
 			epoch = undefined;
 		}
-		if (epoch !== undefined && (source == null || observed !== null)) {
-			if (namesDeliveredSequence(topic, epoch, firstSeq, standaloneAuthority, source)) epoch = undefined;
-			else if (authority === null) authority = standaloneAuthority;
+		// A publisher that hides its server may have numbered rows under the epoch
+		// it borrowed, so every first row asks for those as well.
+		if (epoch !== undefined) {
+			if (namesDeliveredSequence(topic, epoch, firstSeq, standaloneAuthority, null, forwarded)) epoch = undefined;
+			else if (authority === null && (source == null || observed !== null)) authority = standaloneAuthority;
 		}
 		// A standalone publisher can take our token implicitly or return
 		// it from topicEpoch(). Neither permits a later server to reuse it.
@@ -785,7 +873,8 @@ export function createReplay(options = {}) {
 	// Only reads that return a generation can give the caller a cursor.
 	// since() checks a supplied generation without reserving one of its own.
 	function readVacantEpoch(topic) {
-		const { epoch, authority } = resolveVacant(topic);
+		let { epoch, authority } = resolveVacant(topic);
+		if (authority?.tell?.(topic)) ({ epoch, authority } = resolveVacant(topic));
 		if (lastPlatform === null && authority === null) {
 			startup ??= { epoch, active: true, authority: null };
 			reserveStartupEpoch(topic, startup);
@@ -821,16 +910,18 @@ export function createReplay(options = {}) {
 
 	function syncPlatformEpoch(platform, topic, epoch, state = undefined, reservation = undefined) {
 		try {
-			const sync = platform?.[WS_SYNC_TOPIC_EPOCH];
 			// A provider getter can replace the topic or rotate its epoch.
+			const direct = platform?.[WS_SYNC_TOPIC_EPOCH];
 			const live = state ?? topics.get(topic);
+			// A wrapper cannot set it, the server its frames reached can.
+			const sync = direct ?? live?.authority?.sync;
 			if (reservation?.superseded || (live && (live.retired || live.epoch !== epoch))) return false;
 			if (typeof sync === 'function') {
 				if (live) {
 					const skipLookup = resolvingEpochs.includes(topic);
 					rememberDelivery(live, live.seq, platform, skipLookup);
 					if (live.retired || reservation?.superseded || live.epoch !== epoch) return false;
-					const authority = authorityFor(platform, true);
+					const authority = authorityFor(platform, typeof direct === 'function');
 					if (authority !== null && authority !== live.authority) {
 						const keepEnded = skipLookup && typeof authority.topicEpoch !== 'function';
 						const answered = !keepEnded && authority.deliveries.has(topic) ? answeredFor(authority, topic, platform) : undefined;
@@ -844,7 +935,7 @@ export function createReplay(options = {}) {
 						}
 						if (live.retired || reservation?.superseded || live.epoch !== epoch) return false;
 					}
-					supersedePending(registry.inFlight, topic, epoch, live.authority ?? authority, platform);
+					supersedePending(replayServers.inFlight, topic, epoch, live.authority ?? authority, platform);
 				}
 				sync.call(platform, topic, epoch);
 				return true;
@@ -855,9 +946,6 @@ export function createReplay(options = {}) {
 
 	// A bump callback can itself publish the first row of the next generation.
 	function resetPlatformEpoch(platform, topic, state) {
-		// Different empty topics may have advertised different worker epochs.
-		// Keep them until a standalone reset advances our own vacant generation.
-		if (state.authority === null) observedAuthority = null;
 		if (!topics.has(topic)) {
 			const current = platformTopicEpoch(platform, topic);
 			if (current === undefined || current === state.epoch) {
@@ -916,21 +1004,107 @@ export function createReplay(options = {}) {
 		appendTopic(state);
 	}
 
+	// The topics of the map that lost their messages to maxTopics, linked in the
+	// order they were dropped. Such a state goes on without a ring: the next
+	// message takes the next number in the same epoch, so a reader that has seen
+	// everything misses nothing.
+	/** @type {TopicState | null} */
+	let firstDropped = null;
+	/** @type {TopicState | null} */
+	let lastDropped = null;
+	let droppedCount = 0;
+
+	/** @param {TopicState} state */
+	function unlinkDropped(state) {
+		const { older, newer } = state;
+		if (older !== null) older.newer = newer;
+		else firstDropped = newer;
+		if (newer !== null) newer.older = older;
+		else lastDropped = older;
+		state.older = state.newer = null;
+		droppedCount--;
+	}
+
+	/** The state of a topic, unless the time of a dropped one is over. @param {string} topic */
+	function findTopic(topic) {
+		const state = topics.get(topic);
+		if (state === undefined || state.buf !== null || state.forgetAt > monotonicNow()) return state;
+		forgetTopic(state, lastPlatform);
+		return topics.get(topic);
+	}
+
 	/**
-	 * Touch a topic in the LRU order without creating it. Call this from read
-	 * operations (seq, since, replay) so topics under active use are not evicted
-	 * while cold topics with earlier creation times are still around.
+	 * Find a topic for a read and touch it in the LRU order, so topics under
+	 * active use are not dropped while cold topics with earlier creation times
+	 * are still around. A read does not bring a dropped topic back.
 	 * @param {string} topic
 	 */
 	function touchTopic(topic) {
-		const state = topics.get(topic);
-		if (state !== undefined && state !== newest) promoteTopic(state);
+		const state = findTopic(topic);
+		if (state !== undefined && state !== newest && state.buf !== null) promoteTopic(state);
+		return state;
 	}
 
-	// Topics whose first publish is still inside platform.publish. They do not
-	// count against maxTopics and are never picked for eviction until that
-	// call ends, so a publish nested inside one that is about to fail neither
-	// evicts a topic for it nor evicts it.
+	/** End a topic's sequence: the next one starts in another epoch. @param {TopicState} state @param {any} platform */
+	function forgetTopic(state, platform) {
+		topics.delete(state.topic);
+		if (state.buf === null) unlinkDropped(state);
+		else unlinkTopic(state);
+		restarted(state, platform);
+	}
+
+	/**
+	 * Drop the messages of a topic and keep its number, its epoch and the name
+	 * of its last event. The delivery record stays too, so the platform keeps
+	 * the epoch and no other buffer numbers a message under it.
+	 * @param {TopicState} state @param {any} platform
+	 */
+	function dropTopic(state, platform) {
+		unlinkTopic(state);
+		if (state.len > 0) state.event = state.buf[(state.start + state.len - 1) % maxSize].event;
+		state.buf = null;
+		state.start = state.len = 0;
+		if (state[CALLER_FLOOR] !== undefined) state[CALLER_FLOOR] = state.seq;
+		const at = monotonicNow();
+		state.forgetAt = at + DROPPED_TOPIC_MS;
+		state.older = lastDropped;
+		if (lastDropped !== null) lastDropped.newer = state;
+		else firstDropped = state;
+		lastDropped = state;
+		droppedCount++;
+		while (firstDropped !== null && (firstDropped.forgetAt <= at || droppedCount > MAX_DROPPED_TOPICS)) forgetTopic(firstDropped, platform);
+	}
+
+	// Dropped topics that got a message again within the window. A late message
+	// or two on a finished topic say nothing about maxTopics.
+	const manyReturns = Math.min(Math.max(maxTopics, 10), 100);
+	let returns = 0;
+	let returnsUntil = -Infinity;
+	function countReturn() {
+		if (replayServers.droppedReported) return;
+		const at = monotonicNow();
+		if (at >= returnsUntil) {
+			returnsUntil = at + RETURN_WINDOW_MS;
+			returns = 0;
+		}
+		if (++returns < manyReturns) return;
+		replayServers.droppedReported = true;
+		const warning = adapterErrorDefinition(ADAPTER_ERROR_IDS.REPLAY_DROPPED_TOPICS);
+		emitOperationalEvent({
+			source: 'svelte-adapter-ws',
+			component: warning.component,
+			event: warning.event,
+			severity: warning.severity,
+			dataClass: 'operational',
+			message: warning.problemPrefix,
+			attributes: { errorId: warning.id, maxTopics }
+		});
+	}
+
+	// Topics whose first publish, or the first after a drop, is still inside
+	// platform.publish. They do not count against maxTopics and are never picked
+	// for dropping until that call ends, so a publish nested inside one that is
+	// about to fail neither drops a topic for it nor drops it.
 	// Store the outermost key directly. A set is only needed when the
 	// platform synchronously publishes the first message of another topic.
 	const noPending = Symbol();
@@ -939,23 +1113,35 @@ export function createReplay(options = {}) {
 	/** @type {Set<string> | undefined} */
 	let nestedPending;
 
+	/** @param {string} topic @returns {boolean} whether this call has to end it */
+	function holdPending(topic) {
+		if (firstPending === noPending) firstPending = topic;
+		else if (firstPending === topic || nestedPending?.has(topic)) return false;
+		else (nestedPending ??= new Set()).add(topic);
+		return true;
+	}
+
+	/** @param {string} topic @param {boolean} held @param {any} platform */
+	function endPending(topic, held, platform) {
+		if (held) {
+			if (firstPending === topic) firstPending = noPending;
+			else nestedPending?.delete(topic);
+		}
+		evictOverflow(platform, topic);
+	}
+
 	/**
-	 * Evict least-recently-used topics until at most maxTopics remain, not
+	 * Drop least-recently-used topics until at most maxTopics remain in use, not
 	 * counting topics whose first publish is still in flight, and never the
 	 * topic the room is being made for (maxTopics is at least 1).
 	 * @param {import('../../index.js').Platform | null} platform
 	 * @param {string} self
 	 */
 	function evictOverflow(platform, self) {
-		let excess = topics.size - maxTopics;
+		let excess = topics.size - droppedCount - maxTopics;
 		if (excess <= 0) return;
 		if (firstPending === noPending && excess === 1) {
-			if (oldest !== null && oldest.topic !== self) {
-				const evicted = oldest;
-				unlinkTopic(evicted);
-				if (topics.delete(evicted.topic)) restarted(evicted, platform);
-				return;
-			}
+			if (oldest !== null && oldest.topic !== self) return dropTopic(oldest, platform);
 		} else if (firstPending !== noPending) {
 			if (topics.has(firstPending)) excess--;
 			if (nestedPending) for (const name of nestedPending) if (topics.has(name)) excess--;
@@ -965,8 +1151,7 @@ export function createReplay(options = {}) {
 			while (evicted !== null && (evicted.topic === self || evicted.topic === firstPending ||
 				nestedPending?.has(evicted.topic))) evicted = evicted.newer;
 			if (evicted === null) return;
-			unlinkTopic(evicted);
-			if (topics.delete(evicted.topic)) restarted(evicted, platform);
+			dropTopic(evicted, platform);
 			excess--;
 		}
 	}
@@ -1078,6 +1263,18 @@ export function createReplay(options = {}) {
 		return result;
 	}
 
+	/**
+	 * Whether the buffer still holds every message after `cursor`. A number the
+	 * caller left out is not a loss, so its topics go by their floor. A dropped
+	 * topic holds nothing and covers its last seq only.
+	 * @param {TopicState} state @param {number} cursor
+	 */
+	function covers(state, cursor) {
+		const floor = state[CALLER_FLOOR];
+		if (floor !== undefined) return cursor >= floor;
+		return cursor + 1 >= (state.len > 0 ? state.buf[state.start].seq : state.seq + 1);
+	}
+
 	function notePublished(platform, state, seq, reservation) {
 		if (!reservation.superseded && reservation.previous !== null) {
 			supersedePending(reservation.previous, state.topic, state.epoch, state.authority ?? authorityFor(platform), platform);
@@ -1092,8 +1289,9 @@ export function createReplay(options = {}) {
 			releaseStateDelivery(state, platform);
 			return;
 		}
-		// A later writer owns the platform epoch, but the outer frame may
-		// also have reached a reader. Keep its record if synchronization fails.
+		// A later writer owns the platform's epoch now. This frame may have
+		// reached a reader all the same, so its record stays in case the platform
+		// could not be moved off the epoch.
 		if (reservation.superseded) return;
 		// Successful writes always have a ring. Synchronize directly without
 		// the vacant-token bookkeeping. The provider getter can still retire,
@@ -1101,7 +1299,10 @@ export function createReplay(options = {}) {
 		const epoch = state.epoch;
 		try {
 			const sync = platform[WS_SYNC_TOPIC_EPOCH];
-			if (typeof sync === 'function' && !state.retired && !reservation.superseded && epoch === state.epoch) {
+			if (state.retired || reservation.superseded || epoch !== state.epoch) return;
+			// A wrapper cannot set it, the server its frames reached can.
+			if (sync === undefined) state.authority?.sync?.(state.topic, epoch);
+			if (typeof sync === 'function') {
 				const authority = authorityFor(platform, true);
 				if (authority !== null && authority !== state.authority) {
 					const keepEnded = skipLookup && typeof authority.topicEpoch !== 'function';
@@ -1141,15 +1342,14 @@ export function createReplay(options = {}) {
 		if (state[CALLER_FLOOR] !== undefined ||
 			typeof state.topic !== 'string' || typeof event !== 'string') return;
 		const previous = state.epoch;
+		// The next ring of any topic would start on our own vacant epoch. A row
+		// may be out under it, even when another writer has overtaken this one.
+		if (previous === vacantEpoch) nextVacantEpoch(previous);
 		if (vacant) {
 			rememberDelivery(state, state.seq, platform);
 			if (!reservation.superseded) {
-				const nextEpoch = previous === vacantEpoch || state.authority === null
-					? nextVacantEpoch(previous) : freshEpoch(previous);
-				// A standalone retry must not pick up the same worker stamp again.
-				if (state.authority === null) observedAuthority = null;
-				state.epoch = nextEpoch;
-				syncPlatformEpoch(platform, state.topic, nextEpoch, undefined, reservation);
+				state.epoch = freshEpoch(previous);
+				syncPlatformEpoch(platform, state.topic, state.epoch, undefined, reservation);
 			}
 			releaseStateDelivery(state, platform);
 			return;
@@ -1165,6 +1365,9 @@ export function createReplay(options = {}) {
 		if (capturedOld !== null && capturedAuthority !== null) {
 			capturedAuthority.release(state.topic, capturedOld, answeredFor(capturedAuthority, state.topic, platform, capturedOld.epoch));
 		}
+		// The new epoch is our own, not borrowed from a server. A record of it
+		// would only take the place of one that keeps a borrowed epoch from being reused.
+		if (state.authority === standaloneAuthority) state.authority = null;
 	}
 
 	/**
@@ -1182,34 +1385,33 @@ export function createReplay(options = {}) {
 	 * @returns {ReplayPublishOutcome}
 	 */
 	function publishNew(platform, publishFn, topic, event, data, state, seq) {
-		const outermost = firstPending === noPending;
-		const marked = outermost || (firstPending !== topic && !nestedPending?.has(topic));
-		if (outermost) firstPending = topic;
-		else if (marked) (nestedPending ??= new Set()).add(topic);
+		const held = holdPending(topic);
 		const reservation = reserveDelivery(state, platform, event, data);
-		const worker = state.authority === null || state.authority === standaloneAuthority
-			? globalAuthority() ?? observedAuthority ?? startup?.authority ?? null : null;
-		const previous = worker?.forward;
+		const unbound = () => state.authority === null || state.authority === standaloneAuthority;
+		const previous = replayServers.forward;
 		try {
 			// A plain object and a forwarding wrapper have the same shape.
-			// Bind only when our own frame reaches this worker, before its
-			// first frame is stamped. Nested sends restore the outer handoff.
-			if (worker !== null) {
+			// Bind only when our own frame reaches a server, before its
+			// first frame is stamped, and to the first server it reaches.
+			// Nested sends restore the outer handoff.
+			if (unbound()) {
 				const first = { event, data, seq, epoch: state.epoch };
-				worker.forward = (name, kind, payload, number, proposed, source) => {
+				replayServers.forward = (name, kind, payload, number, proposed, source) => {
 					if (name !== topic || state.retired || reservation.superseded) return;
 					// The wrapper can publish to this ring again before it
 					// forwards the first row. Both stamps share one epoch.
-					const nested = registry.inFlight?.ring === state ? registry.inFlight : null;
+					const nested = replayServers.inFlight?.ring === state ? replayServers.inFlight : null;
 					const row = nested ?? first;
 					if (number !== row.seq || proposed !== row.epoch || kind !== row.event || !Object.is(payload, row.data)) return;
-					if (state.authority === worker) return state.epoch;
+					if (!unbound()) return state.epoch;
 					const { epoch, authority } = resolveVacant(topic, source, seq, state);
-					if (state.retired || reservation.superseded || authority !== worker) return;
-					observedAuthority = state.authority = reservation.authority = worker;
+					if (state.retired || reservation.superseded || authority === null) return;
+					observedAuthority = state.authority = reservation.authority = authority;
+					// The first row may be out under our own vacant epoch already.
+					if (state.epoch === vacantEpoch && epoch !== vacantEpoch) nextVacantEpoch(vacantEpoch);
 					state.epoch = reservation.epoch = epoch;
 					if (nested !== null) {
-						nested.authority = worker;
+						nested.authority = authority;
 						nested.epoch = epoch;
 					}
 					platform = source;
@@ -1221,7 +1423,7 @@ export function createReplay(options = {}) {
 			return committed(seq, result);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
-			if (!stillCurrent) {
+			if (!stillCurrent && !reservation.superseded) {
 				rememberDelivery(state, state.seq, platform);
 				releaseStateDelivery(state, platform);
 			}
@@ -1237,11 +1439,9 @@ export function createReplay(options = {}) {
 			}
 			return fanoutError(seq, stillCurrent && state.seq !== seq && state.buf[0].seq === seq, err);
 		} finally {
-			if (worker !== null) worker.forward = previous;
+			replayServers.forward = previous;
 			releaseDelivery(reservation);
-			if (outermost) firstPending = noPending;
-			else if (marked) nestedPending?.delete(topic);
-			evictOverflow(platform, topic);
+			endPending(topic, held, platform);
 		}
 	}
 
@@ -1259,12 +1459,9 @@ export function createReplay(options = {}) {
 		// can run application code (a getter, a toJSON) that publishes to
 		// this buffer itself.
 		const seq = options == null ? undefined : publishSeq(options);
-		let snapshot = data;
-		if (data != null && typeof data === 'object') {
-			try { snapshot = structuredClone(data); } catch { snapshot = JSON.parse(JSON.stringify(data)); }
-		}
+		const captured = captureData(data);
 		// Reject an invalid sequence before a platform getter can run.
-		const checked = newest !== null && newest.topic === topic ? newest : topics.get(topic);
+		const checked = newest !== null && newest.topic === topic ? newest : findTopic(topic);
 		let prevFloor = floorForPublish(checked, seq);
 		const checkedSeq = checked?.seq;
 		if (platform == null) {
@@ -1287,8 +1484,10 @@ export function createReplay(options = {}) {
 			const { epoch: initialEpoch, authority } = resolveVacant(topic, platform, firstSeq);
 			state = topics.get(topic);
 			if (state === undefined) {
-				buf[0] = { seq: firstSeq, topic, event, data: snapshot };
-				state = { topic, retired: false, previous: null, superseded: false, authority, platform: null, delivery: null, older: null, newer: null, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
+				detachName(topic);
+				detachName(event);
+				buf[0] = { seq: firstSeq, topic, event, data: captured };
+				state = { topic, event, retired: false, previous: null, superseded: false, authority, platform: null, delivery: null, older: null, newer: null, forgetAt: Infinity, seq: firstSeq, epoch: initialEpoch, buf, start: 0, len: 1 };
 				if (seq !== undefined) state[CALLER_FLOOR] = seq - 1;
 				try {
 					topics.set(topic, state);
@@ -1302,7 +1501,23 @@ export function createReplay(options = {}) {
 		}
 		if (state !== checked || state.seq !== checkedSeq) prevFloor = floorForPublish(state, seq);
 		if (lastPlatform !== platform) lastPlatform = platform;
-		if (newest !== state) promoteTopic(state);
+		let returned = false, held = false, keptEvent;
+		if (newest !== state) {
+			if (state.buf !== null) promoteTopic(state);
+			else {
+				// The topic was dropped: it gets a ring again and counts again.
+				try {
+					state.buf = new Array(maxSize);
+				} catch (error) {
+					return { outcome: 'storage-rejected', persisted: false, broadcasted: false, phase: 'storage', error };
+				}
+				unlinkDropped(state);
+				appendTopic(state);
+				held = holdPending(topic);
+				keptEvent = state.event;
+				returned = true;
+			}
+		}
 		// A partial ring always starts at zero. Once full, it stays full
 		// and the next write replaces the oldest row. Keep its fields for
 		// rollback and the attempted seq for reentrant delivery. On a
@@ -1311,10 +1526,13 @@ export function createReplay(options = {}) {
 		let slot, overwritten, oldEvent, oldData, oldSeq;
 		const next = seq !== undefined ? seq : prevSeq + 1;
 		state.seq = next;
+		// A repeated event is stored as the string that is kept already.
+		if (event === state.event) event = state.event;
+		else detachName(state.event = event);
 		if (prevLen < maxSize) {
 			slot = prevLen;
 			state.len = prevLen + 1;
-			state.buf[slot] = { seq: next, topic, event, data: snapshot };
+			state.buf[slot] = { seq: next, topic: state.topic, event, data: captured };
 		} else {
 			slot = prevStart;
 			overwritten = state.buf[slot];
@@ -1325,7 +1543,7 @@ export function createReplay(options = {}) {
 			state.start = prevStart + 1 === maxSize ? 0 : prevStart + 1;
 			overwritten.seq = next;
 			overwritten.event = event;
-			overwritten.data = snapshot;
+			overwritten.data = captured;
 		}
 		const reservation = reserveDelivery(state, platform, event, data);
 		let result;
@@ -1341,26 +1559,42 @@ export function createReplay(options = {}) {
 			notePublished(platform, state, next, reservation);
 		} catch (err) {
 			const stillCurrent = topics.get(topic) === state;
-			if (!stillCurrent) {
+			if (!stillCurrent && !reservation.superseded) {
 				rememberDelivery(state, state.seq, platform);
 				releaseStateDelivery(state, platform);
 			}
 			if (stillCurrent && state.seq === next) {
-				if (overwritten === undefined) state.buf[slot] = overwritten;
-				else {
-					overwritten.seq = oldSeq;
-					overwritten.event = oldEvent;
-					overwritten.data = oldData;
-				}
 				state.seq = prevSeq;
-				if (prevFloor !== undefined) state[CALLER_FLOOR] = prevFloor;
-				state.start = prevStart;
-				state.len = prevLen;
+				if (state.buf === null) {
+					// A publish nested in the call dropped the topic with all it held.
+					// The kept name is the one of this message, so a client that names
+					// the message before it loads again.
+					if (prevFloor !== undefined) state[CALLER_FLOOR] = prevSeq;
+				} else {
+					if (overwritten === undefined) state.buf[slot] = overwritten;
+					else {
+						overwritten.seq = oldSeq;
+						overwritten.event = oldEvent;
+						overwritten.data = oldData;
+					}
+					if (prevFloor !== undefined) state[CALLER_FLOOR] = prevFloor;
+					state.start = prevStart;
+					state.len = prevLen;
+				}
 				invalidateUncertainCursor(platform, state, event, false, reservation);
 			}
-			return fanoutError(next, stillCurrent && state.buf[slot]?.seq === next, err);
+			return fanoutError(next, stillCurrent && state.buf?.[slot]?.seq === next, err);
 		} finally {
 			releaseDelivery(reservation);
+			if (returned) {
+				if (state.len === 0 && state.buf !== null && topics.get(topic) === state) {
+					// The platform threw, so the topic holds nothing again.
+					state.event = keptEvent;
+					dropTopic(state, platform);
+				}
+				endPending(topic, held, platform);
+				countReturn();
+			}
 		}
 		return committed(next, result);
 	}
@@ -1372,19 +1606,17 @@ export function createReplay(options = {}) {
 		publish,
 
 		seq(topic) {
-			touchTopic(topic);
-			const state = topics.get(topic);
+			const state = touchTopic(topic);
 			return state ? state.seq : 0;
 		},
 
 		currentEpoch(topic) {
-			touchTopic(topic);
-			const state = topics.get(topic);
+			const state = touchTopic(topic);
 			return state ? state.epoch : readVacantEpoch(topic);
 		},
 
 		cachedEpoch(topic) {
-			const state = topics.get(topic);
+			const state = findTopic(topic);
 			return state ? state.epoch : readVacantEpoch(topic);
 		},
 
@@ -1398,8 +1630,7 @@ export function createReplay(options = {}) {
 			// "resume from N" would degrade to "dump everything" when the
 			// caller is buggy. Treat invalid as "no data."
 			if (!Number.isInteger(since) || since < 0) return [];
-			touchTopic(topic);
-			const state = topics.get(topic);
+			const state = touchTopic(topic);
 			// A cursor from another generation points into a sequence that no
 			// longer exists; any run returned against it would be a different
 			// history with matching numbers. null is the gap answer. A caller-
@@ -1409,12 +1640,12 @@ export function createReplay(options = {}) {
 			const current = state ? state.epoch : resolveVacant(topic).epoch;
 			if (epoch != null && epoch !== current) return null;
 			if (!state) return [];
+			if (epoch != null && !covers(state, since)) return null;
 			return readSince(state, since);
 		},
 
 		read(topic, sinceSeq, epoch) {
-			touchTopic(topic);
-			const state = topics.get(topic);
+			const state = touchTopic(topic);
 			const seq = state ? state.seq : 0;
 			const current = state ? state.epoch : readVacantEpoch(topic);
 			// Every early answer is incomplete: a malformed cursor, one from
@@ -1426,19 +1657,18 @@ export function createReplay(options = {}) {
 			// consulted: the run is complete when the buffer has lost nothing
 			// above the cursor. Holes in the numbering are not losses.
 			if (state !== undefined && state[CALLER_FLOOR] !== undefined) {
-				return { events: readSince(state, sinceSeq), seq, epoch: current, complete: sinceSeq >= state[CALLER_FLOOR] };
+				return { events: readSince(state, sinceSeq), seq, epoch: current, complete: covers(state, sinceSeq) };
 			}
 			if (epoch != null && epoch !== current) return { events: [], seq, epoch: current, complete: false };
 			const events = state ? readSince(state, sinceSeq) : [];
 			// A cursor without a generation cannot prove which sequence it was
 			// read in, so its run is never complete. With one, the run is
 			// complete when the buffer still holds the message after it.
-			let complete = epoch !== undefined && epoch !== null;
-			if (complete && sinceSeq < seq) complete = state.len > 0 && state.buf[state.start].seq <= sinceSeq + 1;
+			const complete = epoch != null && (state === undefined || covers(state, sinceSeq));
 			return { events, seq, epoch: current, complete };
 		},
 
-		replay(ws, topic, sinceSeq, platform, reqId, epoch) {
+		replay(ws, topic, sinceSeq, platform, reqId, epoch, event) {
 			// Same input gate as `since`: a malformed sinceSeq would dump
 			// the entire ring buffer to the caller. Send an empty `end`
 			// marker so the protocol response shape is preserved.
@@ -1446,11 +1676,11 @@ export function createReplay(options = {}) {
 				platform.send(ws, TOPIC_PREFIX + topic, 'end', reqId != null ? { reqId } : null);
 				return;
 			}
-			touchTopic(topic);
 			if (authorityFor(platform) !== null) {
 				lastPlatform = platform;
 			}
-			const state = topics.get(topic);
+			const state = touchTopic(topic);
+			if (!state && sinceSeq > 0) authorityFor(platform)?.untell?.(topic);
 			const effectiveEpoch = state ? state.epoch : resolveVacant(topic, platform).epoch;
 			const synced = syncPlatformEpoch(platform, topic, effectiveEpoch, state);
 			// Once our local vacant token has been advertised onto the platform,
@@ -1470,36 +1700,39 @@ export function createReplay(options = {}) {
 				return;
 			}
 			const missed = readSince(state, sinceSeq);
+			// platform.publish() on this topic numbers its messages on its own, and
+			// a client that saw one can hold a number that is not this buffer's. The
+			// message before the missed ones has to be the one the client names. Of a
+			// dropped topic the state itself names the last one.
+			const last = state.len - missed.length - 1;
+			const seen = state.len === 0 ? state : last < 0 ? undefined : state.buf[(state.start + last) % maxSize];
+			const foreign = typeof event === 'string' && (seen?.seq !== sinceSeq || seen.event !== event);
 			const replayTopic = TOPIC_PREFIX + topic;
-			for (let i = 0; i < missed.length; i++) {
-				const msg = missed[i];
-				platform.send(ws, replayTopic, 'msg', reqId != null
-					? { reqId, seq: msg.seq, event: msg.event, data: msg.data }
-					: { seq: msg.seq, event: msg.event, data: msg.data }
-				);
-			}
-			// Detect whether the buffer covers sinceSeq completely.
-			// If the oldest retained message has seq > sinceSeq + 1, the buffer
-			// was overwritten before the client connected and some messages are lost.
-			// Signal this via the end payload so callers can show a "missed events"
-			// warning or trigger a full data reload instead of silently continuing.
-			// On a caller-numbered topic seqs may skip, so the test is the floor
-			// rather than the oldest seq being the next one, and a cursor past
-			// the topic's seq is one this buffer cannot continue, as read() says.
-			const oldestSeq = state.len > 0 ? state.buf[state.start].seq : null;
-			const truncated = state[CALLER_FLOOR] !== undefined
-				? sinceSeq < state[CALLER_FLOOR] || sinceSeq > state.seq
-				: oldestSeq !== null && oldestSeq > sinceSeq + 1;
-			if (reqId != null) {
-				platform.send(ws, replayTopic, 'end', truncated ? { reqId, truncated: true } : { reqId });
-			} else {
-				platform.send(ws, replayTopic, 'end', truncated ? { truncated: true } : null);
-			}
+			// When the buffer has lost messages the client missed, the end payload says
+			// so, and callers can show a warning or load the data again.
+			// A cursor past the topic's seq is one this buffer cannot continue, as read() says.
+			const truncated = foreign || sinceSeq > state.seq || !covers(state, sinceSeq);
+			const send = () => {
+				for (let i = 0; i < missed.length; i++) {
+					const msg = missed[i];
+					platform.send(ws, replayTopic, 'msg', reqId != null
+						? { reqId, seq: msg.seq, event: msg.event, data: msg.data }
+						: { seq: msg.seq, event: msg.event, data: msg.data }
+					);
+				}
+				if (reqId != null) {
+					platform.send(ws, replayTopic, 'end', truncated ? { reqId, truncated: true } : { reqId });
+				} else {
+					platform.send(ws, replayTopic, 'end', truncated ? { truncated: true } : null);
+				}
+			};
+			if (missed.length === 0) send();
+			else sendBurst(platform, ws, send);
 		},
 
-		handleReplay(ws, topic, sinceSeq, platform, reqId, epoch) {
+		handleReplay(ws, topic, sinceSeq, platform, reqId, epoch, event) {
 			return authorizeReplay(ws, topic, platform, reqId, (safeReqId) => {
-				buffer.replay(ws, topic, sinceSeq, platform, safeReqId, epoch);
+				buffer.replay(ws, topic, sinceSeq, platform, safeReqId, epoch, event);
 			});
 		},
 
@@ -1517,35 +1750,31 @@ export function createReplay(options = {}) {
 					}
 				}
 				if (env.type === 'replay' && typeof env.topic === 'string') {
-					void buffer.handleReplay(ws, env.topic, env.since, platform, env.reqId, env.epoch).catch(() => {});
+					void buffer.handleReplay(ws, env.topic, env.since, platform, env.reqId, env.epoch, env.event).catch(() => {});
 					return true;
 				}
 			}
 		},
 
 		clear() {
-			const dropped = [];
-			const droppedEpochs = new Set();
+			const cleared = [];
+			const clearedEpochs = new Set();
 			for (const [, state] of topics) {
 				state.retired = true;
-				dropped.push(state);
-				droppedEpochs.add(state.epoch);
+				cleared.push(state);
+				clearedEpochs.add(state.epoch);
 			}
 			topics.clear();
-			oldest = null;
-			newest = null;
-			if (dropped.length === 0) return;
-			nextVacantEpoch(droppedEpochs);
-			for (const state of dropped) resetPlatformEpoch(lastPlatform, state.topic, state);
+			oldest = newest = firstDropped = lastDropped = null;
+			droppedCount = 0;
+			if (cleared.length === 0) return;
+			nextVacantEpoch(clearedEpochs);
+			for (const state of cleared) resetPlatformEpoch(lastPlatform, state.topic, state);
 		},
 
 		clearTopic(topic) {
 			const state = topics.get(topic);
-			if (state) {
-				topics.delete(topic);
-				unlinkTopic(state);
-				restarted(state, lastPlatform);
-			}
+			if (state) forgetTopic(state, lastPlatform);
 		}
 	};
 

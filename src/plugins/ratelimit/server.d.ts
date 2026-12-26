@@ -19,9 +19,8 @@ export interface RateLimitOptions<UserData = unknown> {
 	/**
 	 * If > 0, automatically ban the key for this many milliseconds
 	 * when the allowance is exhausted. Subsequent `consume()` calls
-	 * return `{ allowed: false }` until the ban expires. The ban is
-	 * timed on the exact wall clock, not the once-a-second cached one
-	 * the window refills read.
+	 * return `{ allowed: false }` until the ban expires. Windows
+	 * and bans end on the exact wall clock.
 	 *
 	 * @default 0
 	 */
@@ -87,9 +86,9 @@ export interface RateLimitOptions<UserData = unknown> {
 
 	/**
 	 * Hard cap on retained buckets. When the map crosses this size on a
-	 * new insert, one entry is evicted to make room. The lazy expired-entry
-	 * sweep at 1000+ entries still runs first; the hard cap protects against
-	 * sustained DDoS where every entry is unexpired.
+	 * new insert, one entry is evicted to make room. Above 1,000 buckets
+	 * a sweep of expired entries runs first, at most once per second; the hard
+	 * cap protects against sustained DDoS where every entry is unexpired.
 	 *
 	 * The victim is the least active entry of a sample, where activity is the
 	 * allowance drawn across the current window and the one before it - so a
@@ -156,6 +155,9 @@ export interface RateLimitOptions<UserData = unknown> {
 	 *   onEvict: ({ banned }) => { if (banned) metrics.bansLost++; }
 	 * })
 	 * ```
+	 *
+	 * May be async: nothing waits for it, and a rejection is logged as
+	 * `runtime.callback.rejected`.
 	 */
 	onEvict?: (evicted: { key: string; banned: boolean }) => void;
 }
@@ -165,7 +167,9 @@ export interface ConsumeResult {
 	allowed: boolean;
 	/** Tokens remaining in the bucket (0 if banned or exhausted). */
 	remaining: number;
-	/** Milliseconds until the bucket refills or the ban expires. */
+	/** Milliseconds until the bucket refills or the ban expires. Up to a second
+	 * too long more than two seconds before the end, but outside a ban never
+	 * above `interval`. */
 	resetMs: number;
 }
 

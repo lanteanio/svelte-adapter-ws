@@ -1,10 +1,10 @@
 /**
- * State the cursor store merge operates on: three Maps keyed by connection key.
+ * Cursor merge state, indexed by connection key.
  */
 export interface CursorState {
 	/** key -> latest position data (from `update` / `bulk`). */
 	positionMap: Map<string, unknown>;
-	/** key -> user metadata (from `catalog` / `join`). */
+	/** key -> user metadata (from `catalog`, `join` or `roster`). */
 	userMap: Map<string, unknown>;
 	/** key -> last-position timestamp in ms (for the maxAge sweep). */
 	timestamps: Map<string, number>;
@@ -20,7 +20,7 @@ export interface CursorState {
  *
  * @param state the store's `{ positionMap, userMap, timestamps }`
  * @param event a decoded cursor frame, or `null` for a no-op
- * @param now timestamp stamped onto positions; defaults to the client runtime clock (`Date.now()` unless a harness injects one)
+ * @param now timestamp for positions and roster confirmations, defaulting to the client runtime's monotonic clock
  */
 export function applyEvent(
 	state: CursorState,
@@ -30,7 +30,7 @@ export function applyEvent(
 
 /**
  * Build the public output Map from `state`: a `Map<key, { user, data }>` that
- * skips any position whose user has not yet been seen via `catalog` / `join`.
+ * skips any position whose user has not yet been seen via `catalog`, `join` or `roster`.
  */
 export function mergeOutput(
 	state: CursorState
@@ -44,7 +44,7 @@ export function mergeOutput(
  *
  * @param state the store's `{ positionMap, userMap, timestamps }`
  * @param maxAge expiry window in ms
- * @param now current time; defaults to the client runtime clock (`Date.now()` unless a harness injects one)
+ * @param now current time; defaults to the client runtime's monotonic clock
  */
 export function sweepExpired(state: CursorState, maxAge: number, now?: number): boolean;
 

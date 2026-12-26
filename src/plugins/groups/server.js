@@ -23,8 +23,9 @@
  * @module svelte-adapter-ws/plugins/groups
  */
 
-import { trackedSubscribe, trackedUnsubscribe, isSubscriptionSettled, markSideEffectHooks, registerPluginOwnedPrefix, esc, envelopeData } from '../../runtime/utils.js';
+import { trackedSubscribe, trackedUnsubscribe, isSubscriptionSettled, joinsForPage, subscribeHookPlatform, markSideEffectHooks, registerPluginOwnedPrefix, esc, envelopeData } from '../../runtime/utils.js';
 import { emitOperationalEvent, diagnosticError } from '../../runtime/diagnostic.js';
+import { containRejection } from '../../runtime/utils/callback-result.js';
 import { ADAPTER_ERROR_IDS } from '../../runtime/error-registry.js';
 import { privateValueMetadata } from '../../runtime/utils/observability-privacy.js';
 import { describeKind } from '../_shared/value-kind.js';
@@ -199,7 +200,9 @@ export function createGroup(name, options = {}) {
 
 	/** Answer a page's subscribe: `undefined` for a member, `false` when refused. */
 	function admit(ws, platform) {
-		if (grp.join(ws, platform)) return;
+		// A store mounted again starts with an empty list.
+		if (members.has(ws)) platform.send(ws, internalTopic, 'members', membersList());
+		if (grp.join(ws, subscribeHookPlatform(ws, platform, internalTopic))) return;
 		turns.unserved(ws, name);
 		return false;
 	}
@@ -213,10 +216,17 @@ export function createGroup(name, options = {}) {
 		get meta() { return metadata; },
 		set meta(val) { metadata = val; },
 
-		join(ws, platform, role = 'member') {
+		join(ws, platform, role) {
 			if (closed) return false;
-			if (members.has(ws)) return true; // idempotent
-
+			// A repeated join changes nothing for the page. For server code it makes
+			// the membership the server's, and another role replaces the old one.
+			const held = members.get(ws);
+			if (held && joinsForPage(ws, platform, internalTopic)) return true;
+			if (held && (role === undefined || role === held.role)) {
+				trackedSubscribe(ws, internalTopic, platform);
+				return true;
+			}
+			if (role === undefined) role = 'member';
 			if (!VALID_ROLES.has(role)) {
 				throw new Error(`group: invalid role (${describeKind(role)})`);
 			}
@@ -224,8 +234,8 @@ export function createGroup(name, options = {}) {
 			// no policy decides about them and nobody hears of them.
 			if (isSubscriptionSettled(ws)) return false;
 
-			if (members.size >= maxMembers) {
-				if (onFull) onFull(ws, role);
+			if (!held && members.size >= maxMembers) {
+				if (onFull) containRejection(onFull(ws, role), 'group onFull');
 				return false;
 			}
 
@@ -252,22 +262,20 @@ export function createGroup(name, options = {}) {
 					// callback has already created the Promise, so observe a later reject
 					// rather than turning this fail-closed configuration error into an
 					// unhandled rejection that can terminate the worker.
-					void Promise.resolve(decision).catch((err) => {
-						try {
-							emitOperationalEvent({
-								source: 'svelte-adapter-ws',
-								component: 'plugins.groups',
-								event: 'group.async-on-join.rejected',
-								severity: 'error',
-								dataClass: 'application',
-								message: 'An async group onJoin hook rejected after the join was refused.',
-								attributes: {
-									errorId: ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN,
-									group: privateValueMetadata(name, 'group'),
-									error: diagnosticError(err)
-								}
-							});
-						} catch { /* reporting must not turn a contained rejection unhandled */ }
+					containRejection(decision, (err) => {
+						emitOperationalEvent({
+							source: 'svelte-adapter-ws',
+							component: 'plugins.groups',
+							event: 'group.async-on-join.rejected',
+							severity: 'error',
+							dataClass: 'application',
+							message: 'An async group onJoin hook rejected after the join was refused.',
+							attributes: {
+								errorId: ADAPTER_ERROR_IDS.GROUP_ASYNC_ON_JOIN,
+								group: privateValueMetadata(name, 'group'),
+								error: diagnosticError(err)
+							}
+						});
 					});
 					throw new Error('group: onJoin must be synchronous');
 				}
@@ -279,9 +287,20 @@ export function createGroup(name, options = {}) {
 			// Re-check after onJoin in case the hook closed the group, filled it,
 			// or mutated membership re-entrantly.
 			if (closed) return false;
-			if (members.has(ws)) return true;
+			if (members.get(ws) !== held) return members.has(ws);
+			if (held) {
+				trackedSubscribe(ws, internalTopic, platform);
+				if (held.role === role) return true;
+				// The place in the group stays taken, so only the other members'
+				// lists learn of the change, as a leave and a join.
+				const count = members.size, was = held.role;
+				held.role = role;
+				platform.publish(internalTopic, 'leave', { role: was, count }, { seq: false });
+				platform.publish(internalTopic, 'join', { role, count }, { seq: false });
+				return true;
+			}
 			if (members.size >= maxMembers) {
-				if (onFull) onFull(ws, role);
+				if (onFull) containRejection(onFull(ws, role), 'group onFull');
 				return false;
 			}
 
@@ -304,7 +323,7 @@ export function createGroup(name, options = {}) {
 			// binary wire path delivers to members. It is refused at the topic
 			// limit of a connection, or when the socket closed during the
 			// publish. The others heard of the join, so they hear of its end.
-			if (!trackedSubscribe(ws, internalTopic)) {
+			if (!trackedSubscribe(ws, internalTopic, platform)) {
 				if (members.get(ws) === memberEntry) {
 					members.delete(ws);
 					platform.publish(internalTopic, 'leave', { role, count: members.size }, { seq: false });
@@ -333,7 +352,7 @@ export function createGroup(name, options = {}) {
 
 			platform.publish(internalTopic, 'leave', { role: entry.role, count: members.size }, { seq: false });
 
-			if (onLeave) onLeave(ws, entry.role);
+			if (onLeave) containRejection(onLeave(ws, entry.role), 'group onLeave');
 		},
 
 		publish(platform, event, data, role) {
@@ -413,7 +432,7 @@ export function createGroup(name, options = {}) {
 
 			members.clear();
 			turns.clear();
-			if (onClose) onClose();
+			if (onClose) containRejection(onClose(), 'group onClose');
 		},
 
 		// This subscribe hook decides for exactly one topic - the group's own
@@ -431,8 +450,6 @@ export function createGroup(name, options = {}) {
 		hooks: markSideEffectHooks({
 			subscribe(ws, topic, { platform }) {
 				if (topic !== internalTopic) return;
-				// Nothing is sent to a page that is a member already.
-				if (members.has(ws)) return;
 				const wait = turns.request(ws, name);
 				if (wait === null) return admit(ws, platform);
 				// A member whose request was replaced or dropped is still a member.

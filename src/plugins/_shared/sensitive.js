@@ -16,7 +16,7 @@
  * This is the WORD half of the rule; SENSITIVE_SUBSTRINGS is the other half,
  * and both are needed. Word matching is what stops `phone` dropping
  * `microphone`, `microphoneOn` and `headphones` - on a huddle or voice surface
- * the mic-state field is precisely what a roster carries - and what keeps `cc`
+ * the mic-state field belongs in a roster - and what keeps `cc`
  * out of `account` and `pin` out of `spinner`. It is NOT sufficient on its own,
  * because a flat lowercase name is a single word: `apikey` and `sessionid`
  * match nothing here, which is why the substring pass exists beside it.
@@ -42,9 +42,9 @@ const SENSITIVE_WORDS = new Set([
 	// Data-encryption and key-encryption keys. These acronyms are the names of
 	// the key material itself, not merely qualifiers for a following `key`.
 	'dek', 'kek',
-	// Card verification values. These are single words, so the compound set below
-	// is the wrong home for them: putting them there is exactly what let
-	// `cardCvv` and `cvvCode` ride a roster while a bare `cvv` was dropped.
+	// Card verification values. These are single words, so they belong here and
+	// not in the compound set below: a word match covers the bare `cvv` and every
+	// name that has it as one of its words, such as `cardCvv` and `cvvCode`.
 	'cvv', 'cvc'
 ]);
 
@@ -83,8 +83,8 @@ const SENSITIVE_COMPOUNDS = [
 	'nationalinsurance', 'aadhaarnumber', 'nhsnumber', 'medicalrecordnumber',
 	'maidenname', 'placeofbirth',
 	// Contact and date-of-birth PII. `phonenumber` and `mobilenumber` are the
-	// same datum as the word-matched `phone`; leaving them out is what made
-	// `phoneNumber` drop while `mobileNumber` and `phonenumber` rode along.
+	// same datum as the word-matched `phone`, so `phoneNumber`, `mobileNumber`
+	// and the flat `phonenumber` all get the same verdict.
 	'dateofbirth', 'birthdate', 'birthday', 'phonenumber', 'mobilenumber',
 	// Postal PII, named one compound at a time ON PURPOSE.
 	//
@@ -118,8 +118,8 @@ const EXACT_SENSITIVE_NAMES = new Set([
  * matching to agree with their camelCase and separator-delimited spellings.
  *
  * These are the long, unambiguous tokens only. `phone` is deliberately NOT
- * here - a substring match on it is what dropped `microphone`, `microphoneOn`
- * and `headphones` - and neither are the short ones (`cc` in `account`, `pin`
+ * here - a substring match on it would drop `microphone`, `microphoneOn` and
+ * `headphones` - and neither are the short ones (`cc` in `account`, `pin`
  * in `spinner`). Those stay word-matched, which is exactly the split that makes
  * both directions correct.
  */
@@ -172,7 +172,7 @@ const CREDENTIAL_KEY_QUALIFIERS = new Set([
 	'aws', 'stripe', 'host',
 	// `service` covers the two most damaging real-world instances: Supabase's
 	// `serviceRoleKey`, which bypasses row-level security, and GCP's
-	// `serviceAccountKey`. Both were broadcast to every peer on the roster.
+	// `serviceAccountKey`. Either one on a roster reaches every peer.
 	'service'
 ]);
 
@@ -202,11 +202,10 @@ const BENIGN_KEY_NOUNS = new Set([
  * Suffixes that keep a FLAT `author...` name in the display-identity family.
  *
  * `auth` is matched per word, and a flat lowercase name is one word, so
- * `authorid` was tested as a single token, failed the exact `AUTHOR_WORDS`
- * lookup and was dropped - while `authorId`, `author_id` and `AUTHOR_ID` all
- * passed. Same value, opposite verdicts, in the family this file works hardest
- * to keep on a roster. Matching an author word plus one of these identity
- * suffixes restores the flat spelling without admitting `authorization`, whose
+ * `authorid` is a single token that the exact `AUTHOR_WORDS` lookup does not
+ * match, while `authorId`, `author_id` and `AUTHOR_ID` split into words it
+ * does. Matching an author word plus one of these identity suffixes gives the
+ * flat spelling the same verdict without admitting `authorization`, whose
  * remainder (`ization`) is not one of them.
  */
 const AUTHOR_FLAT_SUFFIXES = new Set([
@@ -231,12 +230,10 @@ const KEY_SECRET_SUFFIXES = new Set([
 /**
  * Short credential and PII tokens that must also match inside a FLAT name.
  *
- * These are all in {@link SENSITIVE_WORDS}, so every spelling carrying a
- * separator or a hump is already caught. A flat lowercase name is a single word,
- * so `userPwd` dropped while `userpwd` - a SQL column of the same value - was
- * broadcast. Swept across 35 bases and 23 affixes, that left 231 divergent
- * spelling families, which is the same defect the substring pass beside
- * SENSITIVE_WORDS exists to close for the longer tokens.
+ * These are all in {@link SENSITIVE_WORDS}, so spellings with separators or
+ * camelCase boundaries match whole words. Flat lowercase names need this
+ * additional check: `userpwd` must be sensitive just like `userPwd`. The
+ * substring pass beside SENSITIVE_WORDS handles the longer tokens.
  *
  * They are listed here rather than added to SENSITIVE_SUBSTRINGS because a
  * substring scan of the whole name would fire mid-word. Most tokens can still
@@ -380,15 +377,10 @@ function flatHeadHasCredentialQualifier(head) {
  * The `author` family, which is ordinary display identity on any collaborative
  * surface and must keep riding a roster.
  *
- * `auth` is matched per WORD rather than as a substring for exactly this
- * reason. A bare substring silently dropped `author`, `authorId` and
- * `authorName` from every roster, and the obvious repairs do not survive
- * camelCase: a regex lookahead that correctly excluded `authorId` still
- * dropped `authoredAt`, because a case-insensitive character class cannot see
- * the hump that ends the word. Splitting into words first makes the rule say
- * what it means - any word containing `auth` is sensitive UNLESS it is one of
- * these - so `authorization`, `oauth` and `authentic` are caught while the
- * whole author family passes.
+ * Match `auth` within each word, except the author words listed here. Word
+ * boundaries preserve `authorId`, `authorName` and `authoredAt` while still
+ * rejecting `authorization`, `oauth` and `authentic`. Tokenizing camelCase
+ * first distinguishes the author word from a following qualifier.
  */
 const AUTHOR_WORDS = new Set(['author', 'authors', 'authored', 'authoring']);
 
@@ -425,18 +417,6 @@ function joinedFieldName(name) {
 }
 
 /**
- * A word without a trailing ordinal - `phone2` becomes `phone`.
- *
- * Form fields and CRM columns number their repeats (`phone1`, `phone2`,
- * `address1`, `address2`), and the tokenizer counts digits as word characters,
- * so those spellings matched none of the word rules while their unnumbered base
- * did. Stripping is the right shape rather than splitting: several words here
- * legitimately end in digits (`ipv4`, `ipv6`) and must keep matching whole.
- *
- * @param {string} word
- * @returns {string}
- */
-/**
  * Whether a name ends in an ASCII digit - the cheap test that decides whether
  * {@link stripTrailingDigits} is worth calling at all.
  *
@@ -448,6 +428,18 @@ function endsWithDigit(word) {
 	return code >= 48 && code <= 57;
 }
 
+/**
+ * A word without a trailing ordinal - `phone2` becomes `phone`.
+ *
+ * Form fields and CRM columns number their repeats (`phone1`, `phone2`,
+ * `address1`, `address2`), and the tokenizer counts digits as word characters,
+ * so the matcher also checks the base word without its ordinal. It retains
+ * the original word check because names such as `ipv4` and `ipv6` must also
+ * match whole.
+ *
+ * @param {string} word
+ * @returns {string}
+ */
 function stripTrailingDigits(word) {
 	let end = word.length;
 	while (end > 0 && word.charCodeAt(end - 1) >= 48 && word.charCodeAt(end - 1) <= 57) end--;
@@ -577,8 +569,8 @@ export function isSensitiveFieldName(name) {
 			if (flatContactIsSensitive(flat)) return true;
 			const ordinalFlat = stripWordOrdinal(flat);
 			if (ordinalFlat === 'key' || ordinalFlat === 'keys') return true;
-			// Inspect the FINAL key-looking segment. Taking the first stopped
-			// inside an owner such as `monkey` / `keyboard` and never reached the
+			// Inspect the FINAL key-looking segment. The first one can sit
+			// inside an owner such as `monkey` / `keyboard`, short of the
 			// credential suffix in `monkeystreamkey`.
 			const keyAt = flat.lastIndexOf('key');
 			if (keyAt !== -1) {
@@ -606,9 +598,9 @@ export function isSensitiveFieldName(name) {
 				const before = parts.length > 0
 					? parts.reduce((a, b) => (b.length > a.length ? b : a))
 					: ordinalHead;
-				// Only a flat name that is EXACTLY `key` is the bare case. Collapsing
-				// an unknown remainder into it instead made `keyboard` and `keycode`
-				// read as a bare key and drop, while their humped twins passed.
+				// Only a flat name that is EXACTLY `key` is the bare case. An unknown
+				// remainder stays its own segment, so `keyboard` and `keycode` get
+				// the same verdict as `keyBoard` and `keyCode`.
 				/** @type {string[]} */
 				const segmented = [];
 				if (before !== '') segmented.push(before);
@@ -683,7 +675,7 @@ export function isSensitiveFieldName(name) {
  * called from `presence.join()` and from the cursor's ws-state creation, and
  * measuring the object walk shows 200 joins produce 200 walks while updates,
  * flushes and `list()` produce none. So this memo serves a per-connection path.
- * It still earns its place - word matching answers a name with two
+ * It is still worth keeping - word matching answers a name with two
  * tokenizations, a joined normalization and several set lookups, which is
  * roughly 900ns against 4ns for a hit - but it is not sitting on a fan-out hot
  * path, and it must not be tuned as though a miss were catastrophic.
@@ -721,11 +713,10 @@ const VERDICT_CACHE_MAX = 1024;
  * `VERDICT_CACHE.keys().next()` looks like an O(1) way to find the oldest
  * entry and is not: V8 leaves a tombstone on delete and only compacts on
  * rehash, so a FRESH iterator re-walks every tombstone the previous evictions
- * left. Measured, that made eviction linear in the cap - 106ns at 64 entries,
- * 212ns at the shipped 1024, 2201ns at 16384 - and pushed the flooded path
- * 1.26x past having no cache at all, which is the opposite of what a cache is
- * for. `runtime/utils/rate-limiter.js` documents this exact trap for its own
- * entry map; this table was walking straight into it.
+ * left. Fresh-iterator eviction scales with the tombstone prefix: 106ns at 64
+ * entries, 212ns at the shipped 1024, 2201ns at 16384, and a flooded path
+ * 1.26x slower than no cache. A persistent iterator avoids that repeated
+ * traversal; `runtime/utils/rate-limiter.js` uses the same eviction strategy.
  *
  * @type {Iterator<string> | null}
  */
@@ -824,9 +815,9 @@ export function exceedsDepth(value, maxDepth) {
 		// getter on userData runs OUR code on the app's terms, and one that
 		// throws here would surface out of `presence.join()` / `cursor.update()`
 		// - fire-and-forget calls with no caller to catch it. The sibling
-		// `JSON.stringify` on this same value is already wrapped; this walk was
-		// the one unguarded read left, and a getter that throws only on its
-		// SECOND call passes the stringify and then escapes from here.
+		// `JSON.stringify` on this same value is wrapped as well, and both must
+		// be: a getter that throws only on its SECOND call passes the stringify
+		// and would otherwise escape from here.
 		try {
 			if (Array.isArray(node)) {
 				for (let i = 0; i < node.length; i++) stack.push({ node: node[i], depth: depth + 1 });
@@ -848,11 +839,11 @@ export function exceedsDepth(value, maxDepth) {
  * gadgets (they would become properties of a wire object) and transport
  * metadata.
  *
- * The transport set is wider than the one name the runtime injects. Matching
- * only `remoteAddress` left the client IP crossing the boundary under two other
- * spellings this project's own documentation endorses: the ratelimit plugin
- * reads `ud.remoteAddress || ud.ip || ud.address` and documents `ip` and
- * `address` as client-IP slots, so an app following that convention published
+ * The transport set is wider than the one name the runtime injects. Beside
+ * `remoteAddress` it covers the two other client-IP spellings this project's
+ * own documentation endorses: the ratelimit plugin reads
+ * `ud.remoteAddress || ud.ip || ud.address` and documents `ip` and `address`
+ * as client-IP slots, and an app following that convention must not publish
  * every peer's IP on the roster.
  *
  * `headers`, `url` and `requestId` are here for the same reason. The case this
@@ -875,21 +866,21 @@ export function isStructurallyUnsafeFieldName(name) {
 	// are exactly what a roster is for, and `host` as a word would eat `hostId`
 	// on any meeting surface.
 	// The ordinal spellings too - `address1` and `address2` are the canonical
-	// form-field pair and both passed while the bare `address` dropped. Gated on
+	// form-field pair and get the same verdict as the bare `address`. Gated on
 	// the last character for the same reason as the word rule: the strip is for a
 	// minority of names and must not cost the majority a second lookup.
 	const joined = joinedFieldName(name);
 	if (TRANSPORT_EXACT_NAMES.has(joined)) return true;
 	if (endsWithDigit(joined) && TRANSPORT_EXACT_NAMES.has(stripTrailingDigits(joined))) return true;
 
-	// Word-matched names. Matching only the bare spellings left the client IP
-	// crossing under every qualified one - `clientIp`, `ipAddress`, `remoteIp`,
-	// `peerIp`, `remoteAddr` - while the unqualified `ip` was correctly dropped.
+	// Word-matched names. A word match covers the qualified client-IP
+	// spellings - `clientIp`, `ipAddress`, `remoteIp`, `peerIp`, `remoteAddr` -
+	// as well as the unqualified `ip`.
 	// `zip` and `zipCode` are unaffected: `zip` is its own word, not `ip`.
 	const words = fieldNameWords(name);
 	// A flat lowercase database/JSON spelling is one word, so the word rule
-	// above has the same third-spelling hole the credential rules had:
-	// `remoteIp` and `remote_ip` drop while `remoteip` rides. Recover only
+	// above cannot see `ip` inside `remoteip` the way it does in `remoteIp`
+	// and `remote_ip`, just as the credential rules need a flat pass. Recover only
 	// high-signal transport boundaries; a raw `includes('ip')` would take
 	// ordinary roster fields such as `zip`, `shipping`, `relationship`,
 	// `snippet`, `iphone` and `ipad`.

@@ -7,6 +7,7 @@ import { checkUrl, classifyAddress, createPinnedLookup, validateRedirectHop } fr
 import { randomFloat, setTimer, clearTimer, now, wallEpoch } from '../../runtime/runtime.js';
 import { injectTraceContext } from '../../trace-context.js';
 
+import { MAX_TIMER_INTERVAL_MS } from '../_shared/options.js';
 import { WebhookAdmissionDeniedError } from './controls.js';
 
 export {
@@ -308,6 +309,19 @@ function destinationsOf(url, pinned) {
 	return [...keys].sort();
 }
 
+/**
+ * Read a deadline from the config. Node runs a timer with 0, NaN, Infinity or
+ * a delay above its ceiling after 1 ms, which would fail every delivery.
+ * @param {any} config @param {'timeoutMs' | 'callbackTimeoutMs'} name
+ */
+function readDeadline(config, name) {
+	const ms = config[name] ?? 10000;
+	if (!(ms >= 1 && ms <= MAX_TIMER_INTERVAL_MS)) {
+		throw new Error('outbound webhook: ' + name + ' must be from 1 to ' + MAX_TIMER_INTERVAL_MS + ' milliseconds');
+	}
+	return ms;
+}
+
 /** Backoff sleep through the runtime timer seam; unref'd so it never holds the loop. */
 function sleep(ms) {
 	return new Promise((resolve) => {
@@ -569,37 +583,81 @@ function httpDeliver(url, lookup, headers, body, timeoutMs) {
 		if (lookup) /** @type {any} */ (options).lookup = lookup;
 
 		let decided = false;
-		let deadline = setTimer(() => {
-			req.destroy(new Error('outbound webhook: timeout'));
-		}, timeoutMs);
-		if (deadline && deadline.unref) deadline.unref();
+		/** @type {import('node:http').ClientRequest | null} */
+		let req = null;
+		/** @type {any} */
+		let deadline = null;
 		const clearDeadline = () => { if (deadline) { clearTimer(deadline); deadline = null; } };
 
-		const req = doRequest(parsed, options, (res) => {
-			const status = res.statusCode || 0;
-			const location = res.headers['location'];
-			// The decision is known from the status line and `agent: false` never
-			// reuses sockets. Tear down the unused response body and socket BEFORE
-			// resolving so a slow-trickle receiver cannot hold sockets/FDs open past
-			// the caller's `maxConcurrent` bulkhead.
+		try {
+			req = doRequest(parsed, options, (res) => {
+				const status = res.statusCode || 0;
+				const location = res.headers['location'];
+				// The decision is known from the status line and `agent: false` never
+				// reuses sockets. Mark settled before teardown so a synchronous close
+				// or error during destroy cannot overwrite the outcome, and tear down
+				// unconditionally so a late response after timeout cannot hold a socket
+				// past the caller's `maxConcurrent` bulkhead.
+				clearDeadline();
+				const alreadyDecided = decided;
+				decided = true;
+				res.on('error', () => {});
+				if (res.socket) res.socket.on('error', () => {});
+				res.destroy();
+				if (req) req.destroy();
+				if (!alreadyDecided) resolve({ status, location });
+			});
+			// A receiver replying 101 Switching Protocols with Connection: upgrade
+			// emits 'upgrade' (or, without a listener, closes req with neither
+			// 'response' nor 'error'). Attach error handlers before tearing down
+			// the upgraded socket and fail the attempt promptly so retries, the
+			// circuit breaker and caller bulkheads see the failure instead of
+			// hanging forever.
+			req.on('upgrade', (res, socket) => {
+				clearDeadline();
+				const alreadyDecided = decided;
+				decided = true;
+				if (res) res.on('error', () => {});
+				if (socket) socket.on('error', () => {});
+				if (res) res.destroy();
+				if (socket) socket.destroy();
+				if (req) req.destroy();
+				if (!alreadyDecided) {
+					reject(new Error('outbound webhook: HTTP ' + ((res && res.statusCode) || 101)));
+				}
+			});
+			req.on('error', (err) => {
+				clearDeadline();
+				if (!decided) { decided = true; reject(err); }
+			});
+			req.on('close', () => {
+				clearDeadline();
+				if (!decided) {
+					decided = true;
+					reject(new Error('outbound webhook: connection closed without a response'));
+				}
+			});
+			if (!decided) {
+				deadline = setTimer(() => {
+					deadline = null;
+					if (decided) return;
+					decided = true;
+					const err = new Error('outbound webhook: timeout');
+					if (req) req.destroy(err);
+					reject(err);
+				}, timeoutMs);
+				if (deadline && deadline.unref) deadline.unref();
+			}
+			req.end(body);
+		} catch (err) {
 			clearDeadline();
-			if (decided) return;
+			const alreadyDecided = decided;
 			decided = true;
-			res.on('error', () => {});
-			res.destroy();
-			req.destroy();
-			resolve({ status, location });
-		});
-		req.on('error', (err) => {
-			clearDeadline();
-			if (!decided) { decided = true; reject(err); }
-		});
-		// node closes a protocol upgrade nobody listens for without an 'error'.
-		req.on('close', () => {
-			clearDeadline();
-			if (!decided) { decided = true; reject(new Error('outbound webhook: connection closed without a response')); }
-		});
-		req.end(body);
+			if (req) {
+				try { req.destroy(); } catch {}
+			}
+			if (!alreadyDecided) reject(err);
+		}
 	});
 }
 
@@ -643,7 +701,7 @@ async function attemptDelivery(url, lookup, headers, body, config, hooks) {
 	const initialDelayMs = retry.initialDelayMs ?? 100;
 	const maxDelayMs = Math.max(1, retry.maxDelayMs ?? 5000);
 	const backoff = retry.backoffMultiplier ?? 2;
-	const timeoutMs = config.timeoutMs ?? 10000;
+	const timeoutMs = readDeadline(config, 'timeoutMs');
 	const budget = hooks && hooks.budget;
 
 	let lastErr;
@@ -677,7 +735,7 @@ async function attemptDelivery(url, lookup, headers, body, config, hooks) {
 			}
 			// Equal-jitter backoff (through the runtime RNG seam) so many
 			// deliveries failing at once do not retry in lockstep.
-			const ceiling = Math.min(initialDelayMs * Math.pow(backoff, attempt), maxDelayMs);
+			const ceiling = Math.min(initialDelayMs * Math.pow(backoff, attempt), maxDelayMs, MAX_TIMER_INTERVAL_MS);
 			await sleep(ceiling / 2 + randomFloat() * (ceiling / 2));
 		}
 	}
@@ -833,8 +891,9 @@ async function deliverToUrl(initialUrl, headers, body, config, hooks) {
  * @returns {Promise<{ ok: true } | { ok: false, err: Error, attempts: number }>}
  */
 export async function deliverWebhook(config, topic, event, data, hooks) {
-	const cbMs = config.callbackTimeoutMs ?? 10000;
 	try {
+		const cbMs = readDeadline(config, 'callbackTimeoutMs');
+		readDeadline(config, 'timeoutMs');
 		const payload = config.transform
 			? await callWithTimeout(() => config.transform(event, data), cbMs, 'transform')
 			: { event, data };
@@ -883,8 +942,10 @@ export async function deliverWebhook(config, topic, event, data, hooks) {
 			}
 			if (idem != null) {
 				const key = String(idem);
-				if (/[\r\n\0]/.test(key) || key.length > 256) {
-					return { ok: false, err: new Error('outbound webhook: idempotency-key must be <=256 chars with no CR/LF/NUL'), attempts: 0 };
+				// Node and Bun throw on any other character while they build the
+				// request, which would count as a failure of the endpoint.
+				if (/[^\t\x20-\x7e\x80-\xff]/.test(key) || key.length > 256) {
+					return { ok: false, err: new Error('outbound webhook: idempotency-key must be <=256 chars that an HTTP header can carry (tab, printable ASCII, Latin-1)'), attempts: 0 };
 				}
 				headers['idempotency-key'] = key;
 			}

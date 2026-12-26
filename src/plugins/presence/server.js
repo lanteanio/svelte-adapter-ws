@@ -40,11 +40,13 @@ const JOIN_REQUEST = 'join:';
 // client subscribed to the channel the revocation was about.
 registerDerivedTopicPrefix(TOPIC_PREFIX);
 
+import { containRejection } from '../../runtime/utils/callback-result.js';
 import { assertSafeTopic } from '../_shared/topic.js';
 import { encodePresence, PRESENCE_CAPABILITY, PRESENCE_SCHEMA_VERSION } from './codec.js';
 import { setTimer, clearTimer, setIntervalTimer, clearIntervalTimer } from '../../runtime/runtime.js';
+import { detachName } from '../../runtime/utils/topic.js';
 import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
-import { trackedSubscribe, trackedUnsubscribe, subscribeMemberTap, releaseMemberTap, observeSubscriptionRemovals, registerDerivedTopicPrefix, markSideEffectHooks, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';
+import { trackedSubscribe, trackedUnsubscribe, subscribeMemberTap, releaseMemberTap, observeSubscriptionRemovals, registerDerivedTopicPrefix, markSideEffectHooks, afterServerGrant, authorizeDerivedSubscribe, isValidWireTopic } from '../../runtime/utils.js';
 import { isSensitiveFieldName, isStructurallyUnsafeFieldName, MAX_PROJECTION_DEPTH, exceedsDepth, isUnsafeProjectionFieldName } from '../_shared/sensitive.js';
 import { readPluginOptions, assertBooleanOption, assertStringArrayOption, assertTimerCeiling } from '../_shared/options.js';
 import { mayHoldAfterClose } from '../../runtime/utils/close-contract.js';
@@ -88,8 +90,9 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   return value is used as-is. Prefer an allowlist such as
  *   `select: (ud) => ({ id: ud.id, name: ud.name })`.
  *
- *   Should return JSON-serializable data (plain objects, arrays, strings, numbers,
- *   booleans, null) since the result is sent over WebSocket.
+ *   Must return data with a JSON form (plain objects, arrays, strings, numbers,
+ *   booleans, null) since the result is sent over WebSocket. `join()` throws a
+ *   TypeError otherwise.
  * @property {number} [heartbeat=30000] - Interval in milliseconds between heartbeat broadcasts.
  *   The server periodically publishes a `heartbeat` event to all presence topics carrying a
  *   `{userKey: data}` map of every active user. This refreshes each entry's `maxAge` timer on
@@ -110,12 +113,11 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   whose `publishWire`/`sendWire` you do not want exercised). The codec is
  *   stateless - a roster frame is encoded once and fanned out to all subscribers.
  * @property {string[]} [transient] - Dynamic field names (set via `update()`)
- *   that are broadcast live but NEVER included in the `state` snapshot or the
- *   heartbeat roster. A (re)joining or swept-then-readded client therefore never
- *   inherits a possibly-stale transient value - a disconnected typer leaves no
- *   stuck indicator. Typical: `['typing', 'selection']`. Identity fields (from
- *   `select`) and durable `update()` fields not listed here ride the snapshot
- *   normally. Default: none (every `update()` field is durable).
+ *   that end with the connection that sent them. They are broadcast live and in
+ *   the heartbeat, but never in the `state` snapshot, a `join` or `list()`.
+ *   Typical: `['typing', 'selection']`. Identity fields (from `select`) and
+ *   `update()` fields not listed here ride the snapshot normally. Default: none
+ *   (every `update()` field is durable).
  * @property {number} [grace=0] - Milliseconds a member whose last connection
  *   dropped stays in the roster before its `leave` goes out. A connection that
  *   joins the topic under the same presence key inside that window takes the
@@ -156,6 +158,40 @@ const PRESENCE_OPTION_KEYS = new Set([
  */
 
 /**
+ * Where a value that JSON.stringify refused has no JSON form, and why. Never
+ * the value itself.
+ * @param {any} root
+ * @returns {string}
+ */
+function findNonJson(root) {
+	const parents = new Set();
+	/** @param {any} value @param {string} path @param {string} key @returns {string | null} */
+	const visit = (value, path, key) => {
+		const at = path || 'the result';
+		if (typeof value === 'bigint') return at + ' is a BigInt';
+		if (value === null || typeof value !== 'object') return null;
+		if (parents.has(value)) return at + ' refers back to an object that contains it';
+		if (parents.size >= MAX_PROJECTION_DEPTH) return at + ' is nested too deeply';
+		if (typeof value.toJSON === 'function') {
+			let json;
+			try { json = value.toJSON(key); } catch { return at + ' has a toJSON() that throws'; }
+			if (json !== value) return visit(json, path, key);
+		}
+		parents.add(value);
+		for (const k of Object.keys(value)) {
+			const childPath = Array.isArray(value) ? `${path}[${k}]` : path ? `${path}.${k}` : k;
+			let child;
+			try { child = value[k]; } catch { return childPath + ' has a getter that throws'; }
+			const found = visit(child, childPath, k);
+			if (found) return found;
+		}
+		parents.delete(value);
+		return null;
+	};
+	return visit(root, '', '') ?? 'a value in it cannot be serialized';
+}
+
+/**
  * @typedef {Object} PresenceTracker
  * @property {(ws: any, topic: string, platform: import('../../index.js').Platform) => void} join -
  *   Add a connection to a topic's presence. Call this from your `subscribe` hook.
@@ -175,8 +211,8 @@ const PRESENCE_OPTION_KEYS = new Set([
  *   the user (per dedup key), so any of a multi-tab user's connections may call
  *   it. A connection that is not present on the topic is a silent no-op, but
  *   while a repeated join of the subscribe hook waits, its fields wait with it. Fields
- *   named in the `transient` option are broadcast live but excluded from the
- *   snapshot. Server-reserved field names (identity / credential-shaped; see the
+ *   named in the `transient` option are broadcast live and in the heartbeat, but
+ *   excluded from the snapshot, and end with the connection that sent them. Server-reserved field names (identity / credential-shaped; see the
  *   `clientUpdateFields` option) are stripped, and the whole update is dropped
  *   when it exceeds `maxFieldsBytes` or the user's `maxTotalFieldsBytes` budget.
  *   No-op if no field actually changed.
@@ -219,6 +255,7 @@ const DEEP_EQUAL_MAX_DEPTH = 256;
  * of them bought roughly six times the documented budget in retained state.
  */
 const JSON_FIELD_OVERHEAD_BYTES = 2;
+const fieldNameBytes = (name) => Buffer.byteLength(JSON.stringify(name)) + JSON_FIELD_OVERHEAD_BYTES;
 
 /**
  * Set once the `heartbeat: 0` pairing warning has been printed. Process-wide
@@ -635,30 +672,31 @@ export function createPresence(options = {}) {
 		}
 	}
 
-	// Fields tagged transient are broadcast live (in `update` diffs to the
-	// subscribers connected at the moment they change) but are EXCLUDED from the
-	// `state` snapshot and the heartbeat roster, so a (re)joining or
-	// swept-then-readded client never inherits a possibly-stale transient value -
-	// a disconnected typer leaves no stuck indicator. Identity fields (from
-	// `select`) are unaffected. Dynamic fields set via `update()` that are NOT
-	// tagged transient are durable and ride the snapshot like identity fields.
+	// Fields tagged transient belong to the connection that sent them last and
+	// end when it leaves the topic, so a stored one is never left over from a
+	// closed tab. They go out as `update` diffs and in the heartbeat, which
+	// repairs a client that missed one, and are EXCLUDED from the `state`
+	// snapshot, the `join` roster and list(). Dynamic fields set via `update()`
+	// that are NOT tagged transient are durable and ride the snapshot like
+	// identity fields.
 	const transientFields = new Set(Array.isArray(options.transient) ? options.transient : []);
 
 	/**
 	 * The public presence value for a user: the identity `data` (from `select`)
 	 * merged with the user's durable dynamic `fields` (from `update()`), with
 	 * transient fields stripped. Used by every snapshot-shaped path (`state`,
-	 * heartbeat, the `join` roster at flush) so a (re)joiner never sees a
-	 * transient value. The no-`fields` user (the overwhelming common case)
-	 * returns `entry.data` with zero copy.
+	 * list(), the `join` roster at flush). The heartbeat keeps the transient
+	 * fields. The no-`fields` user (the overwhelming common case) returns
+	 * `entry.data` with zero copy.
 	 * @param {{ data: Record<string, any>, fields: Record<string, any> | null }} entry
+	 * @param {boolean} [withTransient]
 	 * @returns {Record<string, any>}
 	 */
-	function publicData(entry) {
+	function publicData(entry, withTransient = false) {
 		if (!entry.fields) return entry.data;
 		const out = { ...entry.data };
 		for (const k of Object.keys(entry.fields)) {
-			if (transientFields.has(k)) continue;
+			if (!withTransient && transientFields.has(k)) continue;
 			// Defence in depth: the field names reaching here are already
 			// gadget-free (update() refuses them and the clientUpdateFields
 			// allowlist cannot re-admit them), but this object becomes a wire
@@ -686,6 +724,27 @@ export function createPresence(options = {}) {
 			if (k in entry.fields) (out ??= Object.create(null))[k] = entry.fields[k];
 		}
 		return out;
+	}
+
+	/**
+	 * End the transient fields `ws` sent last, or all of them without `ws`, and
+	 * send `null` for each.
+	 * @param {string} topic @param {string} key @param {any} entry
+	 * @param {import('../../index.js').Platform} platform
+	 * @param {any} [ws]
+	 */
+	function endTransient(topic, key, entry, platform, ws) {
+		const held = transientData(entry);
+		if (!held) return;
+		let ended = null;
+		for (const k of Object.keys(held)) {
+			if (ws !== undefined && entry.senders?.get(k) !== ws) continue;
+			delete entry.fields[k];
+			entry.senders?.delete(k);
+			entry.fieldsBytes -= Buffer.byteLength(JSON.stringify(held[k]) ?? '') + fieldNameBytes(k);
+			(ended ??= Object.create(null))[k] = null;
+		}
+		if (ended) bufferUpdate(topic, key, ended, platform);
 	}
 
 	/**
@@ -784,9 +843,10 @@ export function createPresence(options = {}) {
 	 * `fieldsBytes` is the running serialized size of `fields`, enforced against
 	 * the `maxTotalFieldsBytes` budget by `update()` (meaningful only once
 	 * `fields` is allocated).
+	 * `senders` maps each transient field to the connection that sent it last.
 	 * `held` is `true` while a member with no connection left waits in
 	 * `holdQueue` for a reconnect (count 0), otherwise null.
-	 * @type {Map<string, Map<string, { data: Record<string, any>, fields: Record<string, any> | null, fieldsBytes: number, count: number, held?: any }>>}
+	 * @type {Map<string, Map<string, { data: Record<string, any>, fields: Record<string, any> | null, fieldsBytes: number, senders?: Map<string, any> | null, count: number, held?: any }>>}
 	 */
 	const topicPresence = new Map();
 
@@ -1030,7 +1090,7 @@ export function createPresence(options = {}) {
 						// variant in svelte-adapter-uws-extensions.
 						/** @type {Record<string, any>} */
 						const dataMap = Object.create(null); // attacker-controlled keys - see flushDiffs
-						for (const [userKey, entry] of users) dataMap[userKey] = publicData(entry);
+						for (const [userKey, entry] of users) dataMap[userKey] = publicData(entry, true);
 						emit(TOPIC_PREFIX + topic, 'heartbeat', dataMap, _platform);
 					} catch {
 						// Publication failure is confined to this topic and this heartbeat.
@@ -1074,6 +1134,7 @@ export function createPresence(options = {}) {
 				// and count() still show it - and send its leave only if no
 				// connection with the same key joins before the timer.
 				existing.count = 0;
+				existing.senders = null;
 				const key = entry.key;
 				const meta = { topic, key, platform };
 				existing.held = true;
@@ -1082,6 +1143,8 @@ export function createPresence(options = {}) {
 			} else {
 				removeMember(topic, users, entry.key, existing, platform);
 			}
+		} else {
+			endTransient(topic, entry.key, existing, platform, ws);
 		}
 		// Release the wire subscription only if this socket is not ALSO a
 		// sync-observer of the topic: a participant leaving must not evict a
@@ -1438,6 +1501,7 @@ export function createPresence(options = {}) {
 					if (removed?.startsWith(TOPIC_PREFIX)) forgetObserver(ws, removed.slice(TOPIC_PREFIX.length));
 				});
 			}
+			detachName(topic);
 			observed.add(topic);
 			if (!trackedSubscribe(ws, presenceTopic)) {
 				forgetObserver(ws, topic);
@@ -1489,10 +1553,17 @@ export function createPresence(options = {}) {
 				if (typeof ws.getBufferedAmount === 'function') ws.getBufferedAmount();
 			} catch { return; }
 			const data = select(userData);
+			containRejection(data, 'presence select');
 			if (!data || typeof data !== 'object') {
 				throw new TypeError(
 					`presence select() must return a plain object, got ${data === null ? 'null' : typeof data}`
 				);
+			}
+			// Stored, this would fail every later snapshot, diff and heartbeat of
+			// the topic, so the join is refused before any state is touched. The
+			// original error is not attached: a toJSON may quote the value.
+			try { JSON.stringify(data); } catch {
+				throw new TypeError('presence select() must return data with a JSON form: ' + findNonJson(data));
 			}
 			const selectedKey = resolveKey(data);
 			const matchable = selectedKey !== null;
@@ -1549,6 +1620,7 @@ export function createPresence(options = {}) {
 				connTopics = new Map();
 				wsTopics.set(ws, connTopics);
 			}
+			detachName(topic);
 			connTopics.set(topic, { key, data, matchable });
 			let sockets = topicSockets.get(topic);
 			if (!sockets) {
@@ -1571,7 +1643,9 @@ export function createPresence(options = {}) {
 				// a `join` entry in the next diff: client overwrites
 				// the existing key with the new data.
 				// A member held after a dropped connection is taken back here,
-				// silently: peers never saw it leave.
+				// silently: peers never saw it leave. The transient fields of the
+				// dropped connection end here.
+				if (existing.held) endTransient(topic, key, existing, platform);
 				cancelHold(existing);
 				existing.count++;
 				if (!deepEqual(existing.data, data)) {
@@ -1687,7 +1761,10 @@ export function createPresence(options = {}) {
 					continue;
 				}
 				const v = effectiveFields[k];
-				if (deepEqual(entry.fields[k], v)) continue;
+				if (deepEqual(entry.fields[k], v)) {
+					if (entry.senders?.has(k)) entry.senders.set(k, ws);
+					continue;
+				}
 				let valueBytes;
 				let oldBytes = 0;
 				const isNewField = !Object.prototype.hasOwnProperty.call(entry.fields, k);
@@ -1712,7 +1789,7 @@ export function createPresence(options = {}) {
 				// and the escaped form is what is stored and re-broadcast. A raw
 				// count reads a control character as one byte where the wire carries
 				// six.
-				deltaBytes += valueBytes - oldBytes + (isNewField ? Buffer.byteLength(JSON.stringify(k)) + JSON_FIELD_OVERHEAD_BYTES : 0);
+				deltaBytes += valueBytes - oldBytes + (isNewField ? fieldNameBytes(k) : 0);
 				any = true;
 			}
 			if (!any) return;
@@ -1720,7 +1797,10 @@ export function createPresence(options = {}) {
 			// partial merge), so a client cannot sneak state in field-by-field
 			// and the stored fields never exceed the budget.
 			if (entry.fieldsBytes + deltaBytes > (turn ? maxEarlyFieldsBytes : maxTotalFieldsBytes)) return;
-			for (const k of Object.keys(changed)) entry.fields[k] = changed[k];
+			for (const k of Object.keys(changed)) {
+				entry.fields[k] = changed[k];
+				if (transientFields.has(k)) (entry.senders ??= new Map()).set(k, ws);
+			}
 			entry.fieldsBytes += deltaBytes;
 			if (connEntry) bufferUpdate(topic, connEntry.key, changed, platform);
 		},
@@ -1732,10 +1812,10 @@ export function createPresence(options = {}) {
 			for (const [, entry] of users) {
 				// publicData(), not entry.data: identity PLUS the durable
 				// update() fields, minus transient - byte-identical to what
-				// the `state` snapshot and the heartbeat put on the wire. A
-				// load() that rendered entry.data alone produced a roster
-				// without typing / selection / lock state, which the client
-				// then gained the instant its WebSocket snapshot arrived.
+				// the `state` snapshot puts on the wire. A load() that
+				// rendered entry.data alone produced a roster without those
+				// fields, which the client then gained the instant its
+				// WebSocket snapshot arrived.
 				const data = publicData(entry);
 				try { result.push(structuredClone(data)); } catch { result.push(data); }
 			}
@@ -1823,7 +1903,7 @@ export function createPresence(options = {}) {
 					}
 				}
 				if (env && env.type === 'presence-snapshot' && typeof env.topic === 'string') {
-					observe(ws, env.topic, platform, true).catch(() => {});
+					afterServerGrant(ws, env.topic, () => observe(ws, env.topic, platform, true), TOPIC_PREFIX + env.topic).catch(() => {});
 					return true;
 				}
 				if (env && env.type === 'presence-update' && typeof env.topic === 'string' && env.fields && typeof env.fields === 'object') {

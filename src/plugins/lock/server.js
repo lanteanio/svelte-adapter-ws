@@ -17,8 +17,9 @@
  */
 
 import { setTimer, clearTimer } from '../../runtime/runtime.js';
+import { detachName } from '../../runtime/utils/topic.js';
 
-import { readPluginOptions } from '../_shared/options.js';
+import { assertTimerCeiling, readPluginOptions } from '../_shared/options.js';
 
 const OPTION_KEYS = new Set(['maxKeys', 'maxKeyLength', 'maxWaitersPerKey']);
 
@@ -254,6 +255,7 @@ export function createLock(options = {}) {
 					'lock: maxWaitMs must be a non-negative finite number'
 				));
 			}
+			try { assertTimerCeiling('lock: maxWaitMs', maxWaitMs); } catch (err) { return Promise.reject(err); }
 		}
 
 		let state = states.get(key);
@@ -265,6 +267,7 @@ export function createLock(options = {}) {
 				));
 			}
 			state = { running: false, head: null, tail: null, queued: 0 };
+			detachName(key);
 			states.set(key, state);
 		}
 

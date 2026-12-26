@@ -19,9 +19,12 @@
  * @module svelte-adapter-ws/plugins/throttle
  */
 
-import { createFixedDelayQueue } from '../../runtime/utils/timing-wheel.js';
+import { AsyncResource } from 'node:async_hooks';
+import { detachName } from '../../runtime/utils/topic.js';
+import { createDelayList } from '../../runtime/utils/timing-wheel.js';
+import { setTimer, clearTimer } from '../../runtime/runtime.js';
 import { esc } from '../../runtime/utils.js';
-import { emitOperationalEvent } from '../../runtime/diagnostic.js';
+import { emitOperationalEvent, diagnosticError } from '../../runtime/diagnostic.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../../runtime/error-registry.js';
 
 import { readPluginOptions, assertTimerCeiling } from '../_shared/options.js';
@@ -32,8 +35,9 @@ const OPTION_KEYS = new Set(['maxTopics', 'maxTopicLength']);
  * Only automatic sends need a report. A leading publish or an explicit
  * flush throws back to the caller.
  * @param {'throttle' | 'debounce' | 'eviction'} path
+ * @param {[unknown?]} thrown what the publish threw, nothing when values were dropped
  */
-function reportPublishFailure(path) {
+function reportPublishFailure(path, ...thrown) {
 	try {
 		const failure = adapterErrorDefinition(ADAPTER_ERROR_IDS.THROTTLE_PUBLISH);
 		emitOperationalEvent({
@@ -41,8 +45,9 @@ function reportPublishFailure(path) {
 			component: failure.component,
 			event: failure.event,
 			severity: failure.severity,
+			dataClass: 'application',
 			message: failure.problemPrefix,
-			attributes: { errorId: failure.id, path }
+			attributes: { errorId: failure.id, path, ...(thrown.length > 0 && { error: diagnosticError(thrown[0]) }) }
 		});
 	} catch { /* Reporting cannot interrupt the remaining sends. */ }
 }
@@ -50,15 +55,19 @@ function reportPublishFailure(path) {
 /**
  * Send pending data for a topic and clean up its scheduled entry.
  * @param {Map<string, any>} topics
- * @param {ReturnType<typeof createFixedDelayQueue>} queue
+ * @param {ReturnType<typeof createDelayList>} queue
+ * @param {ReturnType<typeof createEvictions>} evictions
  * @param {string} topic
  */
-function flushOne(topics, queue, topic) {
+function flushOne(topics, queue, evictions, topic) {
 	const state = topics.get(topic);
-	if (!state) return;
-	if (state.armed) {
-		queue.cancel(topic);
-		state.armed = false;
+	if (!state) {
+		for (const [, p] of evictions.take(topic)) p.platform.publish(topic, p.event, p.data, p.options);
+		return;
+	}
+	if (state.timer !== null) {
+		queue.cancel(state.timer);
+		state.timer = null;
 	}
 	const p = state.pending;
 	state.pending = null;
@@ -69,20 +78,22 @@ function flushOne(topics, queue, topic) {
 /**
  * Send all pending data and clean up all scheduled entries.
  * @param {Map<string, any>} topics
- * @param {ReturnType<typeof createFixedDelayQueue>} queue
+ * @param {ReturnType<typeof createDelayList>} queue
+ * @param {ReturnType<typeof createEvictions>} evictions
  */
-function flushAll(topics, queue) {
-	const entries = [...topics.entries()];
+function flushAll(topics, queue, evictions) {
+	const entries = evictions.take();
+	for (const [topic, state] of topics) {
+		state.timer = null;
+		if (state.pending) entries.push([topic, state.pending]);
+		state.pending = null;
+	}
 	topics.clear();
 	queue.clear();
 	let firstError;
 	let hasError = false;
 	for (let i = 0; i < entries.length; i++) {
-		const [t, state] = entries[i];
-		state.armed = false;
-		const p = state.pending;
-		state.pending = null;
-		if (!p) continue;
+		const [t, p] = entries[i];
 		try {
 			p.platform.publish(t, p.event, p.data, p.options);
 		} catch (err) {
@@ -98,15 +109,17 @@ function flushAll(topics, queue) {
 /**
  * Discard pending data for a topic and clean up its scheduled entry.
  * @param {Map<string, any>} topics
- * @param {ReturnType<typeof createFixedDelayQueue>} queue
+ * @param {ReturnType<typeof createDelayList>} queue
+ * @param {ReturnType<typeof createEvictions>} evictions
  * @param {string} topic
  */
-function cancelOne(topics, queue, topic) {
+function cancelOne(topics, queue, evictions, topic) {
+	evictions.take(topic);
 	const state = topics.get(topic);
 	if (!state) return;
-	if (state.armed) {
-		queue.cancel(topic);
-		state.armed = false;
+	if (state.timer !== null) {
+		queue.cancel(state.timer);
+		state.timer = null;
 	}
 	topics.delete(topic);
 }
@@ -114,10 +127,12 @@ function cancelOne(topics, queue, topic) {
 /**
  * Discard all pending data and clean up all scheduled entries.
  * @param {Map<string, any>} topics
- * @param {ReturnType<typeof createFixedDelayQueue>} queue
+ * @param {ReturnType<typeof createDelayList>} queue
+ * @param {ReturnType<typeof createEvictions>} evictions
  */
-function cancelAll(topics, queue) {
-	for (const [, state] of topics) state.armed = false;
+function cancelAll(topics, queue, evictions) {
+	evictions.take();
+	for (const [, state] of topics) state.timer = null;
 	topics.clear();
 	queue.clear();
 }
@@ -206,35 +221,142 @@ function validateEvent(event, name) {
 	esc(event);
 }
 
+/** How many evicted values one publish sends itself. */
+const MAX_EVICTION_SENDS = 64;
+
+/** How many evicted values may wait, if `maxTopics` is not larger. */
+const MIN_WAITING = 10_000;
+
 /**
- * Insert a topic state, dropping the oldest insertion-order entry when
- * the map is at cap. The dropped entry's pending payload is published
- * synchronously so the value is not silently lost - the caller's
- * trailing-edge contract still holds for that topic, just earlier than
- * its scheduled fire time.
+ * Keep a limiter within `maxTopics`. The oldest topics go, and their pending
+ * values are sent early. Such a send runs application code, which can publish
+ * to this limiter and evict again. Those values wait in line instead of being
+ * sent from within, and what one publish does not get to goes out within an
+ * interval. So a callback that publishes from every send neither blocks the
+ * process nor costs a value.
  *
- * @param {Map<string, { armed: boolean, pending: { platform: any, event: string, data: any, options?: any } | null }>} topics
- * @param {ReturnType<typeof createFixedDelayQueue>} queue
+ * @param {Map<string, { timer: any, pending: { platform: any, event: string, data: any, options?: any } | null }>} topics
+ * @param {ReturnType<typeof createDelayList>} queue
  * @param {number} maxTopics
+ * @param {number} interval
  */
-function evictOldestIfAtCap(topics, queue, maxTopics) {
-	if (topics.size < maxTopics) return;
-	const oldestKey = topics.keys().next().value;
-	if (oldestKey === undefined) return;
-	const state = topics.get(oldestKey);
-	topics.delete(oldestKey);
-	if (state) {
-		if (state.armed) {
-			queue.cancel(oldestKey);
-			state.armed = false;
+function createEvictions(topics, queue, maxTopics, interval) {
+	/**
+	 * Evicted and not sent yet, so never in `topics` as well. Each value is sent
+	 * in the async context of the publish that evicted it.
+	 * @type {Map<string, any>}
+	 */
+	const waiting = new Map();
+	const maxWaiting = Math.max(maxTopics, MIN_WAITING);
+	let sending = false;
+	let dropped = false;
+	/** @type {any} */
+	let timer = null;
+
+	/** @param {string} topic */
+	function hasRoom(topic) {
+		return topics.size < maxTopics || topics.has(topic);
+	}
+
+	/** @param {string} topic */
+	function evict(topic) {
+		const state = topics.get(topic);
+		topics.delete(topic);
+		if (state.timer !== null) {
+			queue.cancel(state.timer);
+			state.timer = null;
 		}
-		if (state.pending) {
-			const p = state.pending;
-			state.pending = null;
-			try { p.platform.publish(oldestKey, p.event, p.data, p.options); }
-			catch { reportPublishFailure('eviction'); }
+		const p = state.pending;
+		state.pending = null;
+		return p;
+	}
+
+	function evictToLine() {
+		const oldest = topics.keys().next().value;
+		const p = evict(oldest);
+		if (!p) return;
+		p.context = new AsyncResource('adapter-uws.eviction');
+		waiting.set(oldest, p);
+		if (waiting.size > maxWaiting) {
+			waiting.delete(waiting.keys().next().value);
+			// Once until the line is empty: the report runs application code too.
+			if (!dropped) {
+				dropped = true;
+				reportPublishFailure('eviction');
+			}
 		}
 	}
+
+	/** @param {string} topic @param {any} p */
+	function send(topic, p) {
+		try { p.platform.publish(topic, p.event, p.data, p.options); }
+		catch (error) { reportPublishFailure('eviction', error); }
+	}
+
+	function sendNext() {
+		if (waiting.size === 0) return;
+		const topic = waiting.keys().next().value;
+		const p = waiting.get(topic);
+		waiting.delete(topic);
+		p.context.runInAsyncScope(send, undefined, topic, p);
+	}
+
+	function settle() {
+		if (waiting.size > 0) {
+			timer ??= setTimer(sendWaiting, interval);
+			return;
+		}
+		dropped = false;
+		if (timer !== null) clearTimer(timer);
+		timer = null;
+	}
+
+	function sendWaiting() {
+		timer = null;
+		sending = true;
+		for (let n = waiting.size; n > 0; n--) sendNext();
+		sending = false;
+		settle();
+	}
+
+	return {
+		/** @param {string} topic */
+		makeRoom(topic) {
+			if (topics.size < maxTopics) return;
+			if (sending) {
+				while (!hasRoom(topic)) evictToLine();
+				return;
+			}
+			sending = true;
+			const oldest = topics.keys().next().value;
+			const p = evict(oldest);
+			if (p) send(oldest, p);
+			for (let sends = 1; sends < MAX_EVICTION_SENDS && (waiting.size > 0 || !hasRoom(topic)); sends++) {
+				while (!hasRoom(topic)) evictToLine();
+				sendNext();
+			}
+			while (!hasRoom(topic)) evictToLine();
+			sending = false;
+			settle();
+		},
+
+		/** A new value replaces the one that waits. @param {string} topic */
+		forget(topic) {
+			if (waiting.size > 0) waiting.delete(topic);
+		},
+
+		/**
+		 * Take the waiting value of a topic, or of all.
+		 * @param {string} [topic]
+		 * @returns {Array<[string, any]>}
+		 */
+		take(topic) {
+			const taken = topic === undefined ? [...waiting] : waiting.has(topic) ? [[topic, waiting.get(topic)]] : [];
+			for (const [name] of taken) waiting.delete(name);
+			if (!sending) settle();
+			return /** @type {Array<[string, any]>} */ (taken);
+		}
+	};
 }
 
 /**
@@ -290,30 +412,30 @@ export function throttle(interval, options) {
 	const maxTopics = resolveMaxTopics(options, 'throttle');
 	const maxTopicLength = resolveMaxTopicLength(options, 'throttle');
 
-	/** @type {Map<string, { armed: boolean, pending: { platform: any, event: string, data: any, options?: any } | null, sending: boolean }>} */
+	/** @type {Map<string, { timer: any, pending: { platform: any, event: string, data: any, options?: any } | null, sending: boolean }>} */
 	const topics = new Map();
-	const queue = createFixedDelayQueue(interval, (topic, state) => {
+	const queue = createDelayList(interval, (topic, state) => {
 		if (topics.get(topic) !== state) return;
-		state.armed = false;
+		state.timer = null;
 		if (state.pending) {
 			const p = state.pending;
 			state.pending = null;
 			state.sending = true;
 			try {
 				p.platform.publish(topic, p.event, p.data, p.options);
-			} catch {
-				reportPublishFailure('throttle');
+			} catch (error) {
+				reportPublishFailure('throttle', error);
 			} finally {
 				state.sending = false;
-				if (topics.get(topic) === state && !state.armed) {
-					state.armed = true;
-					queue.schedule(topic, state);
+				if (topics.get(topic) === state && state.timer === null) {
+					state.timer = queue.start(topic, state);
 				}
 			}
 		} else {
 			topics.delete(topic);
 		}
 	});
+	const evictions = createEvictions(topics, queue, maxTopics, interval);
 
 	return {
 		interval,
@@ -324,17 +446,19 @@ export function throttle(interval, options) {
 			let state = topics.get(topic);
 			let isNew = !state;
 			if (isNew) {
-				evictOldestIfAtCap(topics, queue, maxTopics);
+				evictions.makeRoom(topic);
+				evictions.forget(topic);
 				state = topics.get(topic);
 				if (state) {
 					isNew = false;
 				} else {
-					state = { armed: false, pending: null, sending: false };
+					state = { timer: null, pending: null, sending: false };
+					detachName(topic);
 					topics.set(topic, state);
 				}
 			}
 
-			if (!state.armed && !state.sending) {
+			if (state.timer === null && !state.sending) {
 				// Idle: send immediately (leading edge), start cooldown. Guard
 				// re-entrancy so a nested publish on the same topic queues into
 				// `state.pending` instead of double-firing or leaking a timer.
@@ -344,15 +468,14 @@ export function throttle(interval, options) {
 					platform.publish(topic, event, data, publishOptions);
 				} catch (err) {
 					threw = true;
-					if (isNew && topics.get(topic) === state && !state.armed && !state.pending) {
+					if (isNew && topics.get(topic) === state && state.timer === null && !state.pending) {
 						topics.delete(topic);
 					}
 					throw err;
 				} finally {
 					state.sending = false;
-					if (topics.get(topic) === state && !state.armed && (!threw || state.pending)) {
-						state.armed = true;
-						queue.schedule(topic, state);
+					if (topics.get(topic) === state && state.timer === null && (!threw || state.pending)) {
+						state.timer = queue.start(topic, state);
 					}
 				}
 			} else {
@@ -362,13 +485,13 @@ export function throttle(interval, options) {
 		},
 
 		flush(topic) {
-			if (topic != null) return flushOne(topics, queue, topic);
-			flushAll(topics, queue);
+			if (topic != null) return flushOne(topics, queue, evictions, topic);
+			flushAll(topics, queue, evictions);
 		},
 
 		cancel(topic) {
-			if (topic != null) return cancelOne(topics, queue, topic);
-			cancelAll(topics, queue);
+			if (topic != null) return cancelOne(topics, queue, evictions, topic);
+			cancelAll(topics, queue, evictions);
 		}
 	};
 }
@@ -398,7 +521,8 @@ export function throttle(interval, options) {
  * export function message(ws, { data, platform }) {
  *   const msg = JSON.parse(Buffer.from(data).toString());
  *   if (msg.type === 'search') {
- *     typing.publish(platform, 'search-results', 'query', { q: msg.q, user: ws.getUserData().id });
+ *     // One topic per user, or one user's query replaces another's.
+ *     typing.publish(platform, 'search:' + ws.getUserData().id, 'query', { q: msg.q });
  *   }
  * }
  * ```
@@ -411,22 +535,23 @@ export function debounce(interval, options) {
 	const maxTopics = resolveMaxTopics(options, 'debounce');
 	const maxTopicLength = resolveMaxTopicLength(options, 'debounce');
 
-	/** @type {Map<string, { armed: boolean, pending: { platform: any, event: string, data: any, options?: any } | null }>} */
+	/** @type {Map<string, { topic: string, timer: any, pending: { platform: any, event: string, data: any, options?: any } | null }>} */
 	const topics = new Map();
-	const queue = createFixedDelayQueue(interval, (topic, state) => {
+	const queue = createDelayList(interval, (topic, state) => {
 		if (topics.get(topic) !== state) return;
 		const p = state.pending;
 		state.pending = null;
-		state.armed = false;
+		state.timer = null;
 		topics.delete(topic);
 		if (p) {
 			try {
 				p.platform.publish(topic, p.event, p.data, p.options);
-			} catch {
-				reportPublishFailure('debounce');
+			} catch (error) {
+				reportPublishFailure('debounce', error);
 			}
 		}
 	});
+	const evictions = createEvictions(topics, queue, maxTopics, interval);
 
 	return {
 		interval,
@@ -436,28 +561,30 @@ export function debounce(interval, options) {
 			validateEvent(event, 'debounce');
 			let state = topics.get(topic);
 			if (!state) {
-				evictOldestIfAtCap(topics, queue, maxTopics);
+				evictions.makeRoom(topic);
+				evictions.forget(topic);
 				state = topics.get(topic);
 				if (!state) {
-					state = { armed: false, pending: null };
+					state = { topic, timer: null, pending: null };
+					detachName(topic);
 					topics.set(topic, state);
 				}
 			}
 
 			// Always overwrite pending and refresh deadline in O(1)
 			state.pending = { platform, event, data, options: publishOptions };
-			state.armed = true;
-			queue.schedule(topic, state);
+			// Not `topic`: the queue would keep the message that name was cut from.
+			state.timer = queue.start(state.topic, state, state.timer);
 		},
 
 		flush(topic) {
-			if (topic != null) return flushOne(topics, queue, topic);
-			flushAll(topics, queue);
+			if (topic != null) return flushOne(topics, queue, evictions, topic);
+			flushAll(topics, queue, evictions);
 		},
 
 		cancel(topic) {
-			if (topic != null) return cancelOne(topics, queue, topic);
-			cancelAll(topics, queue);
+			if (topic != null) return cancelOne(topics, queue, evictions, topic);
+			cancelAll(topics, queue, evictions);
 		}
 	};
 }

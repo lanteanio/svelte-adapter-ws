@@ -61,13 +61,19 @@
  * acknowledgement from the previous stream can never be confused for one
  * from the current stream.
  *
- * Pure: no clocks, no timers, no imports beyond the sibling random module.
+ * Further named fields (`glide`) sweep and ease like the position. `computeError`
+ * does not decide about them: a correction in one of them alone eases too,
+ * because its unit says nothing about whether it can be seen.
+ *
+ * Pure: no clocks, no timers, no imports beyond the sibling random and glide
+ * modules.
  * Every time reading is a caller-supplied monotonic-milliseconds argument.
  *
  * @module svelte-adapter-ws/plugins/smooth/predict
  */
 
 import { reportStoreFailure } from '../../client-diagnostic.js';
+import { offset, readFields } from './glide.js';
 import { createSharedRandom } from './random.js';
 
 /**
@@ -97,7 +103,8 @@ function positionalError(a, b) {
  *   windowCap?: number,
  *   windowMaxAgeMs?: number,
  *   snapGapMs?: number,
- *   snapSpeedPerSec?: 'auto' | number
+ *   snapSpeedPerSec?: 'auto' | number,
+ *   glide?: import('./glide.js').Glide | null
  * }} options resolved options - validation belongs to the caller's public
  *   surface. `apply` must treat its inputs as immutable and return the next
  *   state (returning the same reference means "unchanged"). `self`, when
@@ -206,6 +213,26 @@ export function createPredictor(options) {
 		speedSeq = peakSeen = peakHead = peakTail = 0;
 	}
 
+	const names = options.glide ? options.glide.names : null;
+	const turns = options.glide ? options.glide.turns : null;
+	const fields = names === null ? 0 : names.length;
+	// The gliding fields beside errorOffset and sweepDelta. Their correction has
+	// its own start, so the one of the position runs as without them.
+	const fieldErrors = new Float64Array(fields);
+	const fieldSweeps = new Float64Array(fields);
+	const fieldsFrom = new Float64Array(fields);
+	const fieldsTo = new Float64Array(fields);
+	let fieldErrAtMono = -1;
+
+	/** The remaining part of the correction in the gliding fields. */
+	function fieldDecay(monoNow) {
+		if (fieldErrAtMono < 0) return 0;
+		const f = 1 - (monoNow - fieldErrAtMono) / smoothTimeMs;
+		if (f > 0) return f;
+		fieldErrAtMono = -1;
+		return 0;
+	}
+
 	/** Last server-acknowledged authoritative state - the replay base. */
 	let base = options.initial;
 	/** Base plus the un-acked window replayed on top - what the owner renders. */
@@ -218,9 +245,19 @@ export function createPredictor(options) {
 	// from a steady-state lag correction (ease).
 	let lastAckMono = -1;
 
-	/** @type {Array<{ id: number, cmd: any, sentMono: number }>} */
-	let pending = [];
-	let head = 0;
+	// Start with an already consumed slot so the first command takes the
+	// same path as later ones. Only entries from head onward are live.
+	/** @returns {Array<{ id: number, cmd: any, sentMono: number }>} */
+	function emptyWindow() {
+		return [{ id: 0, cmd: undefined, sentMono: 0 }];
+	}
+	let pending = emptyWindow();
+	let head = 1;
+
+	function clearWindow() {
+		pending = emptyWindow();
+		head = 1;
+	}
 
 	// The decaying visual error offset (positional). The rendered position is
 	// `predicted` plus this offset scaled by the remaining decay fraction.
@@ -257,6 +294,7 @@ export function createPredictor(options) {
 			sweepAtMono = -1;
 			sweepDelta.x = 0;
 			sweepDelta.y = 0;
+			fieldSweeps.fill(0);
 			return 0;
 		}
 		return a <= 0 ? 1 : 1 - a;
@@ -265,6 +303,7 @@ export function createPredictor(options) {
 	function clearSweep() {
 		sweepDelta.x = 0;
 		sweepDelta.y = 0;
+		if (fields > 0) fieldSweeps.fill(0);
 		sweepAtMono = -1;
 	}
 
@@ -297,13 +336,13 @@ export function createPredictor(options) {
 		return key;
 	};
 
-	function runApply(state, entry, firstTime) {
+	function runApply(state, commandId, command, firstTime) {
 		ctx.firstTime = firstTime;
 		ctx.key = self === undefined ? null : self();
-		currentId = entry.id;
+		currentId = commandId;
 		eventOrdinal = 0;
-		rng.reseed(entry.id);
-		return apply(state, entry.cmd, ctx);
+		rng.reseed(commandId);
+		return apply(state, command, ctx);
 	}
 
 	/** The remaining decay fraction at `monoNow`, clearing the offset at zero. */
@@ -324,15 +363,31 @@ export function createPredictor(options) {
 	}
 
 	function killPrediction() {
-		pending = [];
-		head = 0;
+		clearWindow();
 		predicted = base;
 		errorOffset.x = 0;
 		errorOffset.y = 0;
-		errAtMono = -1;
+		errAtMono = fieldErrAtMono = -1;
 		clearSweep();
 		forgetSpeeds();
 		overflowed = true;
+	}
+
+	/** Read two states and tell whether the second corrects a gliding field. */
+	function fieldsCorrected(before, next) {
+		readFields(before, names, fieldsFrom);
+		readFields(next, names, fieldsTo);
+		for (let j = 0; j < fields; j++) if (offset(fieldsFrom[j], fieldsTo[j], turns[j]) !== 0) return true;
+		return false;
+	}
+
+	/** Ease the fields just read from where they are drawn to the correction. */
+	function easeFields(monoNow) {
+		const f = fieldDecay(monoNow);
+		for (let j = 0; j < fields; j++) {
+			fieldErrors[j] = offset(fieldsFrom[j] + fieldErrors[j] * f, fieldsTo[j], turns[j]);
+		}
+		fieldErrAtMono = monoNow;
 	}
 
 	function compactWindow() {
@@ -374,17 +429,29 @@ export function createPredictor(options) {
 				const rem = sweepRemainder(monoNow);
 				fromX = prev.x - sweepDelta.x * rem;
 				fromY = prev.y - sweepDelta.y * rem;
+				if (fields > 0) {
+					readFields(prev, names, fieldsFrom);
+					for (let j = 0; j < fields; j++) fieldsFrom[j] -= fieldSweeps[j] * rem;
+				}
 			}
-			const entry = { id, cmd, sentMono: monoNow };
 			const emittedBefore = eventSink.length;
-			try { predicted = runApply(predicted, entry, true); }
+			try { predicted = runApply(predicted, id, cmd, true); }
 			catch {
 				eventSink.length = emittedBefore;
 				killPrediction();
 				reportStoreFailure();
 				return id;
 			}
-			pending.push(entry);
+			// When each command is acknowledged before the next, reuse
+			// the single consumed slot. Write it only after apply succeeds,
+			// and never overwrite a command that still needs replay.
+			if (head === 1 && pending.length === 1) {
+				const slot = pending[0];
+				slot.id = id;
+				slot.cmd = cmd;
+				slot.sentMono = monoNow;
+				head = 0;
+			} else pending.push({ id, cmd, sentMono: monoNow });
 			const next = predicted;
 			const gap = lastApplyMono >= 0 ? monoNow - lastApplyMono : -1;
 			lastApplyMono = monoNow;
@@ -407,7 +474,15 @@ export function createPredictor(options) {
 				}
 				const dx = next.x - fromX;
 				const dy = next.y - fromY;
-				if (gapEma >= 0 && (dx !== 0 || dy !== 0)) {
+				let moved = dx !== 0 || dy !== 0;
+				if (fields > 0) {
+					readFields(next, names, fieldsTo);
+					for (let j = 0; j < fields; j++) {
+						fieldSweeps[j] = -offset(fieldsFrom[j], fieldsTo[j], turns[j]);
+						if (fieldSweeps[j] !== 0) moved = true;
+					}
+				}
+				if (gapEma >= 0 && moved) {
 					sweepDelta.x = dx;
 					sweepDelta.y = dy;
 					sweepAtMono = monoNow;
@@ -481,12 +556,14 @@ export function createPredictor(options) {
 			const before = predicted;
 			let next = state;
 			for (let i = head; i < pending.length; i++) {
-				next = runApply(next, pending[i], false);
+				const entry = pending[i];
+				next = runApply(next, entry.id, entry.cmd, false);
 			}
 			predicted = next;
 
 			const divergence = computeError(before, next);
 			lastDivergence = divergence;
+			let placed = false;
 			if (divergence > errorThreshold && smoothTimeMs > 0) {
 				const ackGap = lastAckMono >= 0 ? monoNow - lastAckMono : 0;
 				if (snapGapMs > 0 && ackGap > snapGapMs) {
@@ -526,9 +603,17 @@ export function createPredictor(options) {
 							errorOffset.x = errorOffset.y = 0;
 							errAtMono = -1;
 							clearSweep();
+							placed = true;
 						} else errAtMono = monoNow;
 					}
 				}
+			}
+			// An acknowledgement that agrees leaves the sweep alone, also after a rest.
+			if (fields > 0 && smoothTimeMs > 0 && (placed || fieldsCorrected(before, next))) {
+				if (placed || (snapGapMs > 0 && lastAckMono >= 0 && monoNow - lastAckMono > snapGapMs)) {
+					fieldErrAtMono = -1;
+					fieldSweeps.fill(0);
+				} else easeFields(monoNow);
 			}
 			lastAckMono = monoNow;
 			return { divergence, sentMono };
@@ -552,19 +637,22 @@ export function createPredictor(options) {
 			const watermark = typeof ackedId === 'number' && ackedId >= 0 ? ackedId : 0;
 			lastAckedId = Math.min(watermark, firstUnsent - 1);
 			while (head < pending.length && pending[head].id < firstUnsent) head++;
-			pending = pending.slice(head);
-			head = 0;
-			try {
-				for (const entry of pending) predicted = runApply(predicted, entry, false);
-			} catch {
-				// A failed correction still leaves the wire inputs ready to send.
-				reportStoreFailure();
-				predicted = base;
-				pending = [];
+			if (head === pending.length) clearWindow();
+			else {
+				pending = pending.slice(head);
+				head = 0;
+				try {
+					for (const entry of pending) predicted = runApply(predicted, entry.id, entry.cmd, false);
+				} catch {
+					// A failed correction still leaves the wire inputs ready to send.
+					reportStoreFailure();
+					predicted = base;
+					clearWindow();
+				}
 			}
 			errorOffset.x = 0;
 			errorOffset.y = 0;
-			errAtMono = -1;
+			errAtMono = fieldErrAtMono = -1;
 			clearSweep();
 			lastApplyMono = -1;
 			gapEma = -1;
@@ -615,7 +703,8 @@ export function createPredictor(options) {
 		 * Resolve the rendered position into `out` (caller-owned scratch):
 		 * the predicted coordinates minus the un-swept remainder of the last
 		 * tick's motion, plus the decaying correction offset.
-		 * @param {{ x: number, y: number }} out
+		 * @param {{ x: number, y: number, g?: Float64Array | null }} out `g` takes
+		 *   the gliding fields, NaN for one that cannot glide
 		 * @param {number} monoNow
 		 * @returns {boolean} true while a sweep is in flight or a correction
 		 *   is still decaying (the caller's render loop must keep painting)
@@ -631,7 +720,12 @@ export function createPredictor(options) {
 				out.x = NaN;
 				out.y = NaN;
 			}
-			return errAtMono >= 0 || sweepAtMono >= 0;
+			if (fields > 0) {
+				const e = fieldDecay(monoNow);
+				readFields(p, names, out.g);
+				for (let j = 0; j < fields; j++) out.g[j] += fieldErrors[j] * e - fieldSweeps[j] * rem;
+			}
+			return errAtMono >= 0 || sweepAtMono >= 0 || fieldErrAtMono >= 0;
 		},
 
 		/** The current prediction (simulation truth, no visual offset). */
@@ -670,7 +764,7 @@ export function createPredictor(options) {
 
 		/** True while a reconciliation correction is still easing in (devtools / telemetry). */
 		get correcting() {
-			return errAtMono >= 0;
+			return errAtMono >= 0 || fieldErrAtMono >= 0;
 		},
 
 		/**
@@ -683,11 +777,10 @@ export function createPredictor(options) {
 			base = initial === undefined ? options.initial : initial;
 			predicted = base;
 			lastAckedId = 0;
-			pending = [];
-			head = 0;
+			clearWindow();
 			errorOffset.x = 0;
 			errorOffset.y = 0;
-			errAtMono = -1;
+			errAtMono = fieldErrAtMono = -1;
 			clearSweep();
 			lastApplyMono = -1;
 			gapEma = -1;

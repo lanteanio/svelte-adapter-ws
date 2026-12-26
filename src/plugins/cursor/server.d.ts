@@ -163,10 +163,11 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	 * Backpressure-aware per-subscriber drop (opt-in). When enabled, a topic's
 	 * flush switches from the shared-frame fan-out to a per-subscriber walk that
 	 * skips any subscriber whose queued bytes exceed `maxBufferedBytes` for the
-	 * current flush. Cursors are latest-value, so a skipped subscriber catches up
-	 * on the next flush with the latest coalesced positions - it renders one
-	 * cadence later, never accumulating a backlog, and a stalled consumer's write
-	 * queue can never exceed the cap plus one flush of cursor bytes.
+	 * current flush. Cursors are latest-value, so a skipped subscriber gets the
+	 * last position of everybody who moved meanwhile within 100 ms after its queue
+	 * is short again, also when nobody moves any more. It never gets a backlog, and
+	 * a stalled consumer's write queue can never exceed the cap plus one frame with
+	 * all cursors of the room.
 	 *
 	 * The walk is `O(connections)` per flush, so enable it on high-fan-out topics
 	 * rather than on every tracker. Independent of viewport culling: an app can
@@ -203,10 +204,12 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 	 * Jitter filter (opt-in). Drop a cursor move at ingest when it has not moved
 	 * at least this far (Chebyshev distance, in the units `position` returns) from
 	 * the last broadcast position, so sub-threshold wobble around a point is never
-	 * fanned out. When movement then stops, a debounced settle delivers the final
-	 * resting position once - even if it is within `minMove` of the last broadcast -
+	 * fanned out. When movement then stops, the final resting position is delivered
+	 * once: `throttle` ms (at least one frame of 60 Hz) after a real move, and after
+	 * a longer trembling when it has been quiet for 100 ms, or twice `throttle` if
+	 * that is more. It is sent even if it is within `minMove` of the last broadcast -
 	 * so a still cursor is never left stranded at a stale point (an exact repeat
-	 * stays dropped: the settle sends nothing when the rest position is unchanged).
+	 * stays dropped: nothing is sent when the rest position is unchanged).
 	 * A dropped move is still kept as the latest value, so `list()` / `snapshot()`
 	 * see the true current position. `0` (default) disables it.
 	 *
@@ -221,11 +224,13 @@ export interface CursorOptions<UserData = unknown, UserInfo = unknown> {
 
 	/**
 	 * Viewport culling (opt-in). When enabled, the per-subscriber walk sends each
-	 * reporting subscriber only the moving cursors inside its last reported
-	 * viewport rect (plus a padding overscan). A subscriber that never reports a
-	 * rect (see {@link CursorTracker.viewport}) is treated as whole-board and is
-	 * never culled - the per-subscriber opt-in that makes culling safe by
-	 * construction.
+	 * reporting subscriber only the cursors that move inside its last reported
+	 * viewport rect (plus a padding overscan), and the first position of one that
+	 * leaves it. When the rect changes, the subscriber gets the last position of
+	 * every cursor that moved since it last did, at most ten times a second. A
+	 * subscriber that never reports a rect (see {@link CursorTracker.viewport}) is
+	 * treated as whole-board and is never culled - the per-subscriber opt-in that
+	 * makes culling safe by construction.
 	 *
 	 * Like `backpressure`, the walk engages per topic only once a subscriber on
 	 * that topic has reported a viewport, so enabling it costs nothing on topics
@@ -323,12 +328,13 @@ export interface CursorTracker<UserInfo = unknown> {
 	update(ws: WebSocket<any>, topic: string, data: unknown, platform: Platform): void;
 
 	/**
-	 * Remove a connection's cursor state from all topics.
-	 * Broadcasts a `remove` event for each topic.
+	 * Remove a connection's cursor from one topic, or its cursor state from all
+	 * topics when `topic` is omitted. Broadcasts a `remove` event for each topic.
 	 *
-	 * Call this from your `close` hook.
+	 * Call this from your `close` hook. With a topic it hides the cursor and
+	 * keeps the connection in the room: its next move shows the cursor again.
 	 */
-	remove(ws: WebSocket<any>, platform?: Platform): void;
+	remove(ws: WebSocket<any>, platform?: Platform, topic?: string): void;
 
 	/**
 	 * Get current cursor positions for a topic.
@@ -387,7 +393,11 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * membership, so its `cursor` frames for the topic are dropped. Also
 	 * cancels an `attach` or snapshot still waiting on authorization. Safe on
 	 * a closed connection; the socket's close releases taps by itself. The
-	 * connection's own cursor stays in the roster until `remove` or close.
+	 * connection's own cursor leaves the topic with a `remove` event.
+	 *
+	 * A page whose cursors are drawn by a canvas worker holds
+	 * `__cursor:__move:{topic}` instead, which lets it move without receiving
+	 * the frames. `detach` ends that as well.
 	 */
 	detach(ws: WebSocket<any>, topic: string, platform?: Platform): void;
 
@@ -425,17 +435,19 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * Snapshot of scheduler and fan-out health. Near-zero cost.
 	 *
 	 * - `flushes`: total tick-driven flushes since tracker creation.
-	 * - `driftMeanMs` / `driftMaxMs`: gap between a flush's target deadline and
-	 *   its actual fire time; values above `topicThrottle` indicate sustained
-	 *   event-loop saturation.
+	 * - `driftMeanMs` / `driftMaxMs`: how much later than planned the flush timer
+	 *   runs. Pauses in which nobody moves do not count; values above
+	 *   `topicThrottle` indicate sustained event-loop saturation.
 	 * - `dirtyTopicsCurrent`: topics with pending coalesced entries right now.
 	 * - `activeTopicsTotal`: topics with at least one local cursor.
 	 * - `viewportsReported`: subscribers that have reported a viewport rect.
 	 * - `perSubscriberFlushes`: flushes that took the per-subscriber walk rather
 	 *   than the shared frame (non-zero only when a per-subscriber reducer is on).
 	 * - `bpSkips`: cumulative subscribers skipped by the backpressure cap.
-	 * - `culledEntriesDropped`: cumulative entries withheld by viewport culling;
+	 * - `culledEntriesDropped`: cumulative entries saved by viewport culling;
 	 *   divided by `perSubscriberFlushes` it approximates entries saved per flush.
+	 *   What a subscriber gets later, after its rect has changed, is taken off
+	 *   again, so the number can go down.
 	 * - `jitterDropped`: cumulative moves the `minMove` jitter filter dropped at
 	 *   ingest. Zero unless `minMove > 0`; confirms the filter is firing.
 	 * - `moversDeferred`: cumulative mover-ticks held back because their topic
@@ -475,11 +487,13 @@ export interface CursorTracker<UserInfo = unknown> {
 	 * Returns `true` when the message was handled (use this to skip your own
 	 * message handler). `close` calls `remove()`.
 	 *
-	 * The hooks take `cursor` and `cursor-viewport` messages only from a
-	 * connection that holds `__cursor:{topic}`. It is given after a check of
-	 * the base topic, so decide access to a private topic there, in your
-	 * `subscribe` hook. A snapshot request does not ask that hook about
-	 * `__cursor:{topic}`, so refusing that name alone keeps nobody out.
+	 * The hooks take `cursor` messages only from a connection that was let into
+	 * the topic: it holds `__cursor:{topic}`, or `__cursor:__move:{topic}` when
+	 * it asked to move without the frames. `cursor-viewport` needs the first.
+	 * Both are given after the same check of the base topic, so decide access to
+	 * a private topic there, in your `subscribe` hook. A snapshot request does
+	 * not ask that hook about `__cursor:{topic}`, so refusing that name alone
+	 * keeps nobody out.
 	 *
 	 * @example
 	 * ```js
@@ -492,7 +506,7 @@ export interface CursorTracker<UserInfo = unknown> {
 	 */
 	hooks: {
 		subscribe(ws: WebSocket<any>, topic: string, ctx: { platform: Platform }): void | Promise<string | null>;
-		message(ws: WebSocket<any>, ctx: { data: ArrayBuffer; isBinary?: boolean; platform: Platform }): boolean | void;
+		message(ws: WebSocket<any>, ctx: { data: ArrayBuffer | Uint8Array | Record<string, any>; msg?: any; isBinary?: boolean; platform: Platform }): boolean | void;
 		close(ws: WebSocket<any>, ctx: { platform: Platform }): void;
 	};
 }

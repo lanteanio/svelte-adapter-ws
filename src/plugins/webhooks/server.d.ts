@@ -30,7 +30,7 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 	 * far side verifies it loosely:
 	 *
 	 * 1. Read `x-webhook-timestamp`. Reject unless it matches `/^\d+$/`. This
-	 *    check is load-bearing, not hygiene: it is what makes the `.`
+	 *    check is required for security: it is what makes the `.`
 	 *    delimiter unambiguous, so a body containing a dot cannot be re-split
 	 *    into a different timestamp/body pair that signs identically.
 	 * 2. Reject if it is more than 300 seconds (5 minutes) from your own
@@ -45,10 +45,11 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 	 *    rotation, and both sign the same timestamped material.
 	 *
 	 * Freshness bounds replay; it does not make a request single-use inside the
-	 * five-minute window. After successful verification, deduplicate on the
-	 * authenticated signature header (or a unique event id inside the signed
-	 * body). Do not use the mutable `idempotency-key` header by itself as a
-	 * security replay token: that header is not part of the signed material.
+	 * five-minute window. After successful verification, deduplicate on a
+	 * unique event id inside the signed body, or on a hash of the timestamp and
+	 * the raw body. Not on the signature header: a copy with another entry added
+	 * to it still verifies. Not on the `idempotency-key` header either, which is
+	 * not part of the signed material.
 	 *
 	 * BREAKING vs the pre-timestamp contract: a receiver verifying
 	 * `HMAC(secret, body)` rejects every delivery from a sender on this
@@ -67,7 +68,7 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 		attempts?: number;
 		/** First backoff ceiling in ms (default 100). */
 		initialDelayMs?: number;
-		/** Backoff ceiling cap in ms (default 5000). */
+		/** Backoff ceiling cap in ms (default 5000). No wait is longer than 2147483647 ms. */
 		maxDelayMs?: number;
 		/** Exponential multiplier (default 2). */
 		backoffMultiplier?: number;
@@ -94,12 +95,13 @@ export interface WebhookDeliveryConfig<Event = string, Data = any> {
 	pinCacheMs?: number;
 	/** Max redirect hops, each re-gated (default 5). */
 	maxRedirects?: number;
-	/** Per-attempt absolute deadline in ms covering DNS+connect+TTFB+body (default 10000). */
+	/** Per-attempt absolute deadline in ms covering DNS+connect+TTFB+body (default 10000, from 1 to 2147483647). */
 	timeoutMs?: number;
-	/** Bound on each user callback (transform/url/validateUrl/resolve/idempotencyKey) in ms (default 10000). */
+	/** Bound on each user callback (transform/url/validateUrl/resolve/idempotencyKey) in ms (default 10000, from 1 to 2147483647). */
 	callbackTimeoutMs?: number;
 	/** Override the idempotency-key header value (default a stable content hash,
-	 * HMAC-keyed when `secret` is set). Must be <=256 chars, no CR/LF/NUL. */
+	 * HMAC-keyed when `secret` is set). At most 256 characters that an HTTP header
+	 * can carry: tab, printable ASCII and Latin-1. Hash or encode anything else. */
 	idempotencyKey?: (event: Event, data: Data) => string | null | undefined | Promise<string | null | undefined>;
 }
 

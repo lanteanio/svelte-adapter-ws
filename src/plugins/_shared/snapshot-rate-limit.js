@@ -1,4 +1,4 @@
-import { monotonicNow } from '../../runtime/runtime.js';
+import { deadlineNow } from '../../runtime/runtime.js';
 import { createDeadlineQueue } from '../../runtime/utils/timing-wheel.js';
 import { onPendingSubscribeRevoked } from '../../runtime/utils/ws-symbols.js';
 import { assertTimerCeiling } from './options.js';
@@ -37,6 +37,12 @@ export function createSnapshotRateLimit(label, option, second, minBurst = 1) {
 	const tapPrefix = `__${label}:`;
 
 	function delay(bucket, topic, now) {
+		// Fake timers came or went and brought another clock.
+		if (now < bucket.at) {
+			bucket.tokens = burst;
+			bucket.at = now;
+			bucket.topics.clear();
+		}
 		const elapsed = now - bucket.at;
 		bucket.tokens = Math.min(burst, bucket.tokens + elapsed * refillPerSec / 1000);
 		bucket.at = now;
@@ -61,9 +67,13 @@ export function createSnapshotRateLimit(label, option, second, minBurst = 1) {
 		queue.schedule(bucket, ms, null);
 	}
 
-	function drain(bucket) {
+	// A request that comes before the timer passes on its own reading of the clock.
+	// After a later one here it would look like a clock that was set back, and that
+	// fills the budget.
+	function drain(bucket, reading) {
+		// The timers of a test do not always bring a clock.
+		const now = Math.max(reading ?? deadlineNow(), scheduled.get(bucket));
 		scheduled.delete(bucket);
-		const now = monotonicNow();
 		for (const [topic, { resolve }] of bucket.waiting) {
 			const wait = delay(bucket, topic, now);
 			if (wait > 0) schedule(bucket, now, wait);
@@ -103,11 +113,17 @@ export function createSnapshotRateLimit(label, option, second, minBurst = 1) {
 		 * @returns {string | null | Promise<string | null>}
 		 */
 		request(ws, topic) {
-			const now = monotonicNow();
+			const now = deadlineNow();
 			let bucket = sockets.get(ws);
 			if (!bucket) {
 				bucket = { tokens: burst, at: now, topics: new Map(), waiting: null, watched: false };
 				sockets.set(ws, bucket);
+			}
+			// Overdue, or on another clock: a test ended its timers while a request waited.
+			const due = scheduled.get(bucket);
+			if (due < now || (due !== undefined && now < bucket.at)) {
+				queue.cancel(bucket);
+				drain(bucket, now);
 			}
 			// A store can unsubscribe and subscribe again while waiting.
 			// Keep the newest subscription check at the original deadline.
@@ -153,7 +169,7 @@ export function createSnapshotRateLimit(label, option, second, minBurst = 1) {
 		 */
 		unserved(ws, topic) {
 			const bucket = sockets.get(ws);
-			if (bucket?.topics.delete(topic) && bucket.waiting?.has(topic)) schedule(bucket, monotonicNow(), 0);
+			if (bucket?.topics.delete(topic) && bucket.waiting?.has(topic)) schedule(bucket, deadlineNow(), 0);
 		},
 		close(ws) {
 			cancel(sockets.get(ws));

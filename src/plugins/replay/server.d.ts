@@ -10,8 +10,10 @@ export interface ReplayOptions {
 	size?: number;
 
 	/**
-	 * Max number of topics to track.
-	 * The least recently used topic is evicted when this limit is reached.
+	 * Max number of topics that keep their messages. Past it, the least recently
+	 * used one is dropped: it loses its messages, and its number and epoch stay
+	 * for 24 hours, for up to 10,000 topics. Set it above the number of topics in
+	 * use at the same time.
 	 * Topics are touched (marked recently used) by publish(), seq(), since(), and replay().
 	 * @default 100
 	 */
@@ -25,7 +27,10 @@ export interface BufferedMessage {
 	topic: string;
 	/** Event name. */
 	event: string;
-	/** Event payload. */
+	/**
+	 * Event payload in its JSON form, as live clients receive it: a `Date` is an
+	 * ISO string, a `Map` is `{}`, and an object with a `toJSON` is what that returned.
+	 */
 	data: unknown;
 }
 
@@ -69,11 +74,11 @@ export interface ReplayPublishOptions {
 	 * (a bigint in that range is accepted), strictly above the topic's current
 	 * seq; holes are allowed. Omit it to number the topic from the buffer's
 	 * counter. The first publish of a buffer generation decides how a topic is
-	 * numbered.
+	 * numbered, and a dropped topic (`maxTopics`) keeps that.
 	 *
 	 * The numbering is the application's persistent order for the topic NAME:
 	 * every seq is above every seq already issued for that name, across
-	 * `clearTopic()`, `clear()`, eviction and process restarts, because the
+	 * `clearTopic()`, `clear()`, a drop and process restarts, because the
 	 * buffer cannot tell a restarted numbering from a continued one. To start
 	 * a numbering over, publish under a new topic name, and keep each name on
 	 * one numbering for good: the buffer forgets which one a topic used when
@@ -265,9 +270,12 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * Use this instead of `platform.publish()` for any topic you want
 	 * replay support on.
 	 *
+	 * The buffer keeps the JSON form of `data`, taken now. Its `toJSON` methods
+	 * run once for the buffer and once for the live frame.
+	 *
 	 * With `{ seq }` the topic is numbered by the caller: the buffer stores and
 	 * stamps that seq. The first publish after the topic's generation starts
-	 * (first use, `clear()`, `clearTopic()`, eviction) decides the numbering,
+	 * (first use, `clear()`, `clearTopic()`) decides the numbering,
 	 * and a publish in the other numbering throws an `Error` with
 	 * `code: 'REPLAY_SEQ_MODE'`. A caller seq at or below the topic's current
 	 * seq throws a `RangeError` with `code: 'REPLAY_SEQ_NOT_INCREASING'`;
@@ -305,10 +313,11 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	/**
 	 * Get the generation of a topic's sequence space: an opaque integer,
 	 * compared only for equality. It changes whenever the topic's sequence
-	 * restarts - the topic was evicted (`maxTopics`), cleared (`clear()`,
-	 * `clearTopic()`), or the process restarted - so a cursor that carries it
-	 * next to its seq can tell a restarted sequence from the one it was read
-	 * from. Read it together with `seq()` and hand both to the client.
+	 * restarts - the topic was cleared (`clear()`, `clearTopic()`), forgotten
+	 * after `maxTopics` dropped it, or the process restarted - so a
+	 * cursor that carries it next to its seq can tell a restarted sequence from
+	 * the one it was read from. Read it together with `seq()` and hand both to
+	 * the client.
 	 *
 	 * A restart also mints the topic a fresh `platform.topicEpoch(topic)`, so
 	 * a `resume` hook that compares the client's `lastSeenEpochs` cold-
@@ -317,9 +326,9 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 *
 	 * Generations never repeat within a process and do not reveal how many
 	 * topics restarted between two reads; a restarted process matches an old
-	 * cursor only by a 2^-32 chance. Size `maxTopics` above the working set:
-	 * past 4096 restarts on a worker, each further one sends about 1/65536 of
-	 * other topics' next resume to a cold rehydrate (it fails safe).
+	 * cursor only by a 2^-32 chance. Past 4096 restarts on a worker, each
+	 * further one sends about 1/65536 of other topics' next resume to a cold
+	 * rehydrate (it fails safe).
 	 *
 	 * A topic that holds no messages reports the generation its first publish
 	 * will inherit, so a cursor read at seq 0 stays valid across that publish.
@@ -355,7 +364,9 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * instead of a run from a different history that happens to share the
 	 * sequence numbers. A topic numbered by the caller honours the epoch here
 	 * too, although `read()` ignores it there: a stale epoch costs a reload,
-	 * never a wrong run.
+	 * never a wrong run. With an epoch, `null` also says that the
+	 * buffer has lost a message after the cursor, because the topic had more than
+	 * `size` messages or was dropped (`maxTopics`).
 	 */
 	since(topic: string, since: number): BufferedMessage[];
 	since(topic: string, since: number, epoch: number | undefined): BufferedMessage[] | null;
@@ -385,9 +396,9 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * the buffer has lost: `complete` is true for a well-formed cursor at or
 	 * above the floor and not past `seq`. The floor is one below the seq of
 	 * the current generation's first message, raised to each seq the ring
-	 * overwrites after that. Holes in the numbering do not make a cursor
-	 * incomplete. A topic with no messages has no numbering yet and answers as
-	 * above: incomplete for a cursor without an epoch.
+	 * overwrites after that, and to the last seq when the topic is dropped.
+	 * Holes in the numbering do not make a cursor incomplete. A topic with no
+	 * messages has no numbering yet and answers as above: incomplete for a cursor without an epoch.
 	 *
 	 * @example
 	 * ```js
@@ -419,12 +430,19 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * `truncated` event. A request without an epoch is replayed as before.
 	 * On a topic numbered by the caller a stale epoch is answered the same
 	 * way. Otherwise, while the topic holds messages, the end marker is
-	 * truncated when the cursor is below the floor `read()` uses or past
-	 * `seq`, with or without a matching epoch, so holes in the numbering are
-	 * never reported as lost messages. A malformed cursor, and a topic that
-	 * holds none (unless the epoch is stale), get a plain end marker.
+	 * truncated when the cursor is below the floor `read()` uses, with or
+	 * without a matching epoch, so holes in the numbering are
+	 * never reported as lost messages.
+	 *
+	 * On every topic that holds messages the end marker is also truncated when
+	 * the cursor is past `seq`. Pass `msg.event` as the seventh argument, the
+	 * name of the last message the client saw, and it is truncated as well
+	 * when the buffer holds no message of that name at the cursor: the client
+	 * then took its number from a `platform.publish()` on the same topic. A
+	 * malformed cursor, and a topic that holds none (unless the epoch is
+	 * stale), get a plain end marker.
 	 */
-	replay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): void;
+	replay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number, event?: string): void;
 
 	/**
 	 * Authorize a client-initiated replay request fail-closed and serve buffered
@@ -443,13 +461,13 @@ export interface ReplayBuffer extends ReplayOutcomePublisher<ReplayPublishOutcom
 	 * export async function message(ws, { data, msg, platform }) {
 	 *   const frame = msg ?? JSON.parse(Buffer.from(data).toString());
 	 *   if (frame.type === 'replay') {
-	 *     await replay.handleReplay(ws, frame.topic, frame.since, platform, frame.reqId, frame.epoch);
+	 *     await replay.handleReplay(ws, frame.topic, frame.since, platform, frame.reqId, frame.epoch, frame.event);
 	 *     return;
 	 *   }
 	 * }
 	 * ```
 	 */
-	handleReplay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number): Promise<string | null>;
+	handleReplay(ws: WebSocket<any>, topic: string, sinceSeq: number, platform: Platform, reqId?: number | string, epoch?: number, event?: string): Promise<string | null>;
 
 	/**
 	 * Ready-made WebSocket hooks for `src/hooks.ws.js`.

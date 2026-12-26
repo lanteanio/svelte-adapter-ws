@@ -53,21 +53,25 @@
  * @module svelte-adapter-ws/plugins/smooth/server
  */
 
+import { containRejection } from '../../runtime/utils/callback-result.js';
+import { FRAME_ENCODER } from '../../runtime/wire.js';
 import { createSharedRandom } from './random.js';
 import {
 	SMOOTH_CAPABILITY,
 	SMOOTH_SCHEMA_VERSION,
+
+
 	SMOOTH_TOPIC_PREFIX,
 	SMOOTH_COMMAND_V2_CAP,
 	SMOOTH_COMMAND_V2_SCHEMA_VERSION,
 	SmoothEncodeDict,
 	encodeSmooth,
 	encodeSmoothInto,
-	canEncodeSmooth,
-	createCommandV2DecoderState,
-	decodeSmoothCommandV2
+	canEncodeSmooth
 } from './codec.js';
+import { createCommandV2DecoderState, decodeSmoothCommandV2 } from './command-codec.js';
 import { WS_CAPS } from '../../runtime/utils.js';
+import { detachName } from '../../runtime/utils/topic.js';
 import { pluginMetricRegistry } from '../../runtime/utils/metrics.js';
 import { wallEpoch } from '../../runtime/runtime.js';
 
@@ -158,7 +162,9 @@ export {
 	CMD_ACTION_FLAG_ID,
 	CMD_ACTION_FLAG_XY,
 	CMD_ACTION_FLAG_ANGLE,
-	CMD_ACTION_FLAG_DATA,
+	CMD_ACTION_FLAG_DATA
+} from './codec.js';
+export {
 	createCommandV2EncoderState,
 	createCommandV2DecoderState,
 	commitCommandV2EncoderState,
@@ -170,7 +176,7 @@ export {
 	encodeSmoothCommandV2,
 	prepareSmoothCommandV2,
 	decodeSmoothCommandV2
-} from './codec.js';
+} from './command-codec.js';
 export { registerIngress } from '../../runtime/handler/ingress.js';
 
 /** Feature flags exposed through a namespace import. */
@@ -421,7 +427,7 @@ export function createSmoothAuthority(options) {
 		}
 		if (onEvict !== undefined) {
 			try {
-				onEvict(key, count, reason);
+				containRejection(onEvict(key, count, reason), () => { onEvictErrorsTotal++; });
 			} catch {
 				onEvictErrorsTotal++;
 			}
@@ -491,6 +497,7 @@ export function createSmoothAuthority(options) {
 					_update: { key, state: undefined, ws: null, commanded: false },
 					_ack: { key, ws: null, id: 0, state: undefined }
 				};
+				detachName(key);
 				entities.set(key, e);
 				linkWsKey(ws, key);
 			} else if (e.ws !== ws) {
@@ -547,7 +554,7 @@ export function createSmoothAuthority(options) {
 						if (verdict !== true) {
 							// Validation is synchronous. Observe a returned promise's
 							// rejection even though its command cannot be admitted.
-							if (verdict && typeof verdict.then === 'function') Promise.resolve(verdict).catch(() => {});
+							containRejection(verdict, () => {});
 							continue;
 						}
 					} catch { continue; }
@@ -1148,10 +1155,14 @@ export function createSmoothWireCodec(options = {}) {
 	/** @type {typeof encodeSmooth} */
 	const encode = encodeBinary === null ? encodeSmooth
 		: (event, data, state) => encodeSmoothInto(event, data, state, undefined, encodeBinary);
+	/** @type {typeof encodeSmoothInto} */
+	const write = encodeBinary === null ? encodeSmoothInto
+		: (event, data, state, scratch) => encodeSmoothInto(event, data, state, scratch, encodeBinary);
 	return {
 		capability,
 		schemaVersion: SMOOTH_SCHEMA_VERSION,
 		canEncode: canEncodeSmooth,
+		[FRAME_ENCODER]: { encode, write },
 		encode,
 		state: {
 			onAttach(ws) {

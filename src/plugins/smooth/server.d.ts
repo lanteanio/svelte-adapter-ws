@@ -117,7 +117,7 @@ export interface SmoothAuthorityOptions<State = any, Command = any> {
 	 * registry exposing `counter(name, help, labelNames)`). When set, evictions
 	 * increment `smooth_commands_evicted_total{queue="client"|"server"}` in
 	 * aggregate (never per-entity labels). Once the same registry is attached
-	 * to the production runtime or test server, subsequent evictions also reach
+	 * to the native runtime or test server, subsequent evictions also reach
 	 * `platform.metricsSnapshot()`.
 	 */
 	metrics?: Pick<MetricsRegistry, 'counter'>;
@@ -125,7 +125,7 @@ export interface SmoothAuthorityOptions<State = any, Command = any> {
 	 * Optional callback invoked whenever queued commands are evicted at `queueCap`.
 	 * `reason` is `'client'` for client-queue evictions (oversized `enqueue` batch,
 	 * `enqueue` overflow, or bounded `drain` failure rollback) and `'server'` for
-	 * server-injected `inject` queue evictions. Exceptions thrown by `onEvict` are
+	 * server-injected `inject` queue evictions. An `onEvict` that throws or rejects is
 	 * contained and counted in `stats().onEvictErrorsTotal`.
 	 */
 	onEvict?: (key: string, count: number, reason: SmoothEvictReason) => void;
@@ -273,9 +273,8 @@ export interface SmoothWireCodecOptions {
 	/**
 	 * Optional raw binary state encoder (`state -> Uint8Array | null`).
 	 * Returning a non-empty `Uint8Array` (<= 1 MiB) emits `OP_STATE_BINARY` /
-	 * `ACK_SUB_BINARY` / `BATCH_SUB_BINARY` without JSON in the binary payload.
-	 * The transport can still prepare a JSON envelope for other subscribers.
-	 * Returning `null` or `undefined` falls back to `OP_XY` / `OP_STATE_DELTA` /
+	 * `ACK_SUB_BINARY` / `BATCH_SUB_BINARY` with zero JSON serialization;
+	 * returning `null` or `undefined` falls back to `OP_XY` / `OP_STATE_DELTA` /
 	 * `OP_STATE`.
 	 */
 	encodeBinary?: ((state: unknown) => Uint8Array | null) | null;
@@ -295,7 +294,8 @@ export function createSmoothWireCodec(options?: SmoothWireCodecOptions): {
 	/**
 	 * Pure O(1) pre-filter: returning `false` guarantees `encode(event, data, state)`
 	 * returns `null` for every connection state (regardless of `schemaVersion` or
-	 * dictionary state).
+	 * dictionary state), letting `publishWire` / `publishWireBatch` skip the
+	 * per-connection stateful walk and fan out via a single native JSON publish.
 	 */
 	canEncode: (event: string, data: unknown) => boolean;
 	encode: (event: string, data: any, state?: any) => Uint8Array | null;
@@ -705,7 +705,7 @@ export function createEntityIdRegistry(): CellEntityIdRegistry;
 /**
  * Build the stateless cell-snapshot wire codec - the stateless twin of the smooth
  * codec used for spatial cell-topic interest. `shared: true` (no per-connection
- * state), so a cell topic shares its payload across subscribers. Encodes
+ * state), so a cell topic fans out natively to its subscribers. Encodes
  * interpolated entity snapshots or batches so every subscriber's frame is
  * byte-identical. `binary: false` returns null.
  */
