@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The `subscribe` hooks printed in the type comments refuse the topics they do not
+  know. Returning nothing admits, and the older examples did that for every topic.
+  If you copied one, return `false` at the end. The
+  [plugin guide](./docs/plugins.md#presence-and-cursor-snapshots) says the same.
 - **BREAKING** An `upgrade` hook that answers `null`, `undefined`, `0`, `NaN` or
   `''`, or returns nothing, now refuses the connection with `401`, also when the
   value is the user data of `upgradeResponse()`. These are the answers of a
