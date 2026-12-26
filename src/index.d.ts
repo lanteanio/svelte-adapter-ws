@@ -2091,11 +2091,19 @@ export interface Platform {
 	 * The adapter checks membership again when the hook settles.
 	 * Past 4096 unanswered calls on one connection it resolves to `'RATE_LIMITED'`
 	 * until all of them are answered.
+	 *
+	 * A plugin that puts connections on a channel of its own passes it as
+	 * `tap`: `__name:` followed by `topic`. Confirmed membership of it then
+	 * counts like that of the topic, before and after the hook. A name of
+	 * another form, or for another topic, is ignored. When the answer rests on
+	 * the channel alone, the call sets `tapOnly` on the options object: do not
+	 * keep the connection on the channel longer than whoever put it there.
+	 * Pass a new object with every call.
 	 */
 	checkSubscribe(
 		ws: PortableWebSocket<any>,
 		topic: string,
-		options?: { requireGrant?: boolean }
+		options?: { requireGrant?: boolean; tap?: string; tapOnly?: boolean }
 	): Promise<string | null>;
 	/**
 	 * Reads or sets the rule for subscriptions a client asks for. Arming, and a
@@ -2658,6 +2666,12 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * process crashes - which is the right behavior for a server that
 	 * cannot complete its boot work.
 	 *
+	 * **A stop meanwhile.** On `SIGTERM` or `SIGINT` the built server waits up
+	 * to 5 seconds for a running `init`, at most half of `SHUTDOWN_TIMEOUT`, and
+	 * then stops without it. `shutdown` and `dispose` do not run then. Register
+	 * the cleanup of what `init` has already opened with `onShutdown()` from
+	 * `svelte-adapter-ws/shutdown`: it also runs when `init` never finishes.
+	 *
 	 * @example
 	 * ```js
 	 * // hooks.ws.js
@@ -2685,7 +2699,8 @@ export interface WebSocketHandler<UserData = unknown> {
 
 	/**
 	 * Called once during graceful shutdown, before the listen socket is
-	 * closed and before existing WebSocket connections are kicked. Use
+	 * closed and before existing WebSocket connections are kicked. Not called
+	 * when `init` has not finished or has thrown. Use
 	 * this for app-level teardown that needs `platform` - cron drain,
 	 * last metrics dump, external pubsub bridge teardown, queue flush.
 	 *

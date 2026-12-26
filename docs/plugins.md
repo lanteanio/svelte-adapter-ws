@@ -109,6 +109,21 @@ instead. Such a hook decides about every topic a client asks for, and returning
 nothing admits. Return `false` or a reason for each topic it does not know before
 you call the presence hook, and return the result of that call.
 
+A connection that is in `maxTopicsPerConnection` (100) rosters still gets the
+messages of its next topic, but the other members miss it there until it
+subscribes to that topic again with room to spare. The server logs this once per
+process. Raise the option, or call `presence.hooks.subscribe` only for topics that
+show who is there.
+
+A connection that `presence.join` or `cursors.attach` has put in the room needs no
+membership of the topic itself: its page may mount the stores before or after the
+call. It gets the list for as long as it is in the room, and nothing once it has
+been taken out. A plugin of your own that subscribes connections to `__name:{topic}`
+with `trackedSubscribe` gets the same with
+`{ requireGrant: true, tap: '__name:' + topic }`. The call sets `tapOnly` on that
+object when the channel alone was the reason, so pass a new object with every call,
+and do not keep the connection on the channel any longer then.
+
 A `presence-snapshot` request names the base topic in 1 to 256 UTF-16 code
 units. Longer or malformed names and names starting with `__` are ignored
 before they use a token or a queue slot.
@@ -349,6 +364,16 @@ function or nothing.
 Use `err.code === 'WEBHOOK_CIRCUIT_OPEN'` to handle an open circuit across
 package versions. Separate copies of the breaker that share the error brand
 also recognize each other's errors with `instanceof WebhookCircuitOpenError`.
+
+## Webhook limits
+
+`maxRedirects` takes an integer of 0 or more (default 5). `retry` takes `attempts` (an
+integer of 1 or more, default 3), `initialDelayMs` (100), `maxDelayMs` (5000) and
+`backoffMultiplier` (2), each 0 or more. Text that is a number, such as `'0'` from an
+environment variable, counts as that number. With any other value nothing is sent and
+the outcome is `ok: false` with `attempts: 0` and an error that names the option. Empty
+text and a `retry` that is no object are such values: use `retry: { attempts: 1 }` for a
+single request.
 
 ## Webhook URL checks
 

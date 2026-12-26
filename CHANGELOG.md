@@ -22,6 +22,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **BREAKING** `deliverWebhook` sends nothing when `maxRedirects` or a value of `retry` is
+  no usable number, and the error names the option. It used the default instead, so
+  `maxRedirects: '0'` followed redirects and `attempts: '1'` sent three requests. Empty
+  text and a `retry` that is no object, such as `false`, are refused too; only the
+  outcome shows it (`ok: false`, `attempts: 0`). Text that is a number now counts as one,
+  see [the options](./docs/plugins.md#webhook-limits).
+- **BREAKING** `createPinnedLookup` allows private addresses only with `allowPrivate: true`,
+  and `validateRedirectHop` a downgrade to `http:` only with `allowDowngrade: true`. Any
+  other value that is not empty did the same, also the text `'false'`.
 - The server keeps some file descriptors free. Connections could take all of them, and
   then no file, database or new worker could be opened. Now it closes the connections
   that are too many, and when three quarters of the room are taken, a public address that
@@ -486,6 +495,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The server logs once per process that a connection has reached `maxTopicsPerConnection`
+  (100) of the presence plugin. It gets the messages of further topics, but nobody sees it
+  in their rosters.
 - An application loads only the parts of the browser client that it uses, and a page that
   shows only `status` no longer loads the topic code of another page. Names, behavior and the
   wire stay the same. See [what a page loads](./docs/client.md#what-a-page-loads).
@@ -765,6 +777,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `crud()` no longer loses rows when its starting data has an empty slot, `null` or
+  `undefined` in it.
+- A cursor tracker with `viewport` or `backpressure` that is no longer used leaves nothing
+  behind. Without `CLUSTER_WORKERS` each one left a small entry until the process ended.
+- `SIGTERM` and `SIGINT` stop a server while the `init` hook of `hooks.ws` never finishes. It
+  used to stay until it was killed, a cluster until `SHUTDOWN_TIMEOUT`. Now `init` gets up to
+  5 seconds, then the server stops with exit code 0 and leaves out the `shutdown` and `dispose`
+  hooks. A migration in `init` can ask for more time. See
+  [a stop while `init` runs](./docs/deployment.md#a-stop-while-init-runs).
+- A page that shows cursors or members only after the server has put it in the room with
+  `cursors.attach` or `presence.join` sees the people at once. It saw nobody for up to
+  30 seconds. `platform.checkSubscribe` takes the channel of a plugin as `tap`.
 - A build no longer stops at `node:sqlite`, `node:sea` and `node:test`, or when a package in
   `devDependencies` names an optional package that is not installed. It warns about the
   second and goes on.

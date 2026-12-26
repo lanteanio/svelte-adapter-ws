@@ -1,16 +1,10 @@
 {
 	"repo": "svelte-adapter-uws",
-	"rev": "d3f0726a81e2",
-	"exportsRevision": "d3f0726a81e2",
+	"rev": "4afe47e04ae0",
+	"exportsRevision": "4afe47e04ae0",
 	"exportsFileRevisions": {},
 	"exportsDeclarations": {},
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides; exportsFileRevisions names the declaration files that were carried from a later commit, exportsDeclarations single declarations of a file.",
-	"fileRevisions": {
-		"test/helpers/static-backpressure-child.js": "d3f0726a81e2",
-		"test/loop-hold-real.test.js": "d3f0726a81e2",
-		"test/unread-answers-real.test.js": "d3f0726a81e2",
-		"src/runtime/utils/loop-hold.js": "d3f0726a81e2",
-		"src/runtime/error-registry.js": "d3f0726a81e2"
-	},
+	"fileRevisions": {},
 	"fileSections": {}
 }

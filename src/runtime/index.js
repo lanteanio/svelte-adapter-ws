@@ -1427,8 +1427,7 @@ if (is_primary) {
 } else {
 	// ── Worker thread or single-process mode ─────────────────────────────
 
-	/** @type {'boot' | 'running' | 'shutting-down'} */
-	let phase = 'boot';
+	let shuttingDown = false;
 	/** @type {string | null} */
 	let latchedSignal = null;
 
@@ -1504,6 +1503,17 @@ if (is_primary) {
 	// anything larger to 1ms, so this is the longest "never" a timer can express.
 	const MAX_TIMER_MS = 2147483647;
 
+	// How long a shutdown waits for an `init` that is still running. Long enough for
+	// one that is nearly through, short enough that a supervisor which kills after 10
+	// seconds never has to. At most half of SHUTDOWN_TIMEOUT, so that the requests
+	// and the cleanup keep the rest.
+	const INIT_STOP_WAIT_MS = 5000;
+
+	// Settles once `start()` is through and the relay traffic it held back is
+	// delivered. Never when `init` never settles.
+	/** @type {PromiseWithResolvers<void>} */
+	const { promise: boot, resolve: bootEnded } = Promise.withResolvers();
+
 	/**
 	 * Flip readiness and say so, exactly once whichever path arrives first.
 	 *
@@ -1573,8 +1583,8 @@ if (is_primary) {
 	 * @param {typeof import('./handler.js')} handler
 	 */
 	async function performShutdown(reason, handler) {
-		if (phase === 'shutting-down') return;
-		phase = 'shutting-down';
+		if (shuttingDown) return;
+		shuttingDown = true;
 		// The instance the handler graph loaded, which exists by now.
 		const { abortInFlightRequests } = await import('./handler/lifecycle.js');
 		if (isMainThread) {
@@ -1660,6 +1670,13 @@ if (is_primary) {
 		let drained = false;
 		let cleaned = false;
 		try {
+			// A stop during `init` lets it finish, so that the hooks below can undo
+			// its work, but only for a limited time: it may wait for something that
+			// never comes. Without a budget nothing is cut off, `init` neither.
+			await (bounded
+				? Promise.race([boot, new Promise((resolve) => setTimeout(resolve, Math.min(INIT_STOP_WAIT_MS, budget_ms / 2)))]) // determinism-allow: process-level shutdown pacing
+				: boot);
+
 			// Steps 3 and 4: the hooks.ws `shutdown` hook flushes app state (last
 			// metrics, cron drain, external bridge teardown), then the listen socket
 			// closes, WebSocket clients get their 1001, and in-flight requests
@@ -1724,20 +1741,16 @@ if (is_primary) {
 
 	if (isMainThread) {
 		// Single-process mode. Signals are armed before the handler module
-		// ever evaluates, so a signal arriving mid-boot is latched rather than
-		// lost; it dispatches the moment start() resolves.
-		/**
-		 * The handler module as soon as it exists, so a signal arriving while
-		 * start() is still running can flip readiness before start() decides
-		 * whether to announce it. `handlerPromise` cannot serve that: awaiting it
-		 * would land after the boot it is meant to interrupt.
-		 * @type {typeof import('./handler.js') | null}
-		 */
+		// ever evaluates. A signal that arrives earlier is held until the module
+		// exists; from then on it starts the shutdown at once, also while `start()`
+		// runs: readiness leaves the rotation and the load-balancer delay begins.
+		// The teardown waits for `init`, so that it meets a complete server, but
+		// no longer than INIT_STOP_WAIT_MS. start() commits readiness only from its
+		// starting state, so it cannot pull the instance back into rotation.
+		/** @type {typeof import('./handler.js') | null} */
 		let bootHandler = null;
 		/** @type {(() => void) | null} */
 		let abortInFlight = null;
-		/** Set once a stop signal has been dispatched into the shutdown. */
-		let stopSignalled = false;
 		/**
 		 * A second stop signal ends the process now: the requests still open
 		 * have their signals aborted, and unfinished hooks and cleanup are
@@ -1747,57 +1760,33 @@ if (is_primary) {
 			abortInFlight?.();
 			process.exit(1);
 		};
-		const handlerPromise = (async () => {
-			const handler = await import('./handler.js');
-			bootHandler = handler;
-			// The same instance the handler graph above loaded.
-			({ abortInFlightRequests: abortInFlight } = await import('./handler/lifecycle.js'));
-			// A signal that arrived while the module was still evaluating found
-			// no handler to flip; the state exists now, and start() has not yet
-			// decided whether to announce readiness, so this is the last moment
-			// the drain can still win that race.
-			if (latchedSignal !== null) beginDrainAnnounced(handler);
-			await handler.start(host, port);
-			phase = 'running';
-			if (latchedSignal !== null) {
-				dispatchShutdown(latchedSignal, handler);
-			} else {
-				// An instance that took a signal mid-boot is already draining
-				// and about to exit, so it never announces itself READY -
-				// telling the supervisor it came up, one tick before it goes
-				// down, is how a rolling deploy convinces itself the new
-				// instance is healthy.
-				sdReadyOnce();
-			}
-			return handler;
-		})();
+		/** @param {typeof import('./handler.js')} handler */
+		const stop = (handler) => {
+			beginDrainAnnounced(handler);
+			dispatchShutdown(/** @type {string} */ (latchedSignal), handler);
+		};
 
 		for (const signal of ['SIGINT', 'SIGTERM']) {
 			process.on(signal, () => {
-				if (phase === 'boot') {
-					// The first signal is the one reported; a second during boot
-					// ends the process.
-					if (latchedSignal !== null) { forceExit(); return; }
-					latchedSignal = signal;
-					sd_ready_withheld = true;
-					// Readiness moves off 'starting' NOW, not when the boot
-					// finishes: a boot that has already taken its stop signal must
-					// not announce itself ready on the way out. An instance that
-					// says it is ready one tick before it exits is how a rolling
-					// deploy convinces itself the replacement came up healthy.
-					beginDrainAnnounced(bootHandler);
-					return;
-				}
-				// A signal during a shutdown already running ends the process.
-				// The flag covers a second signal that lands before the first has
-				// reached performShutdown.
-				if (stopSignalled || phase === 'shutting-down') { forceExit(); return; }
-				stopSignalled = true;
-				void handlerPromise.then((handler) => dispatchShutdown(signal, handler));
+				if (latchedSignal !== null) { forceExit(); return; }
+				latchedSignal = signal;
+				sd_ready_withheld = true;
+				if (bootHandler !== null) stop(bootHandler);
 			});
 		}
 
-		await handlerPromise;
+		const handler = await import('./handler.js');
+		// The same instance the handler graph above loaded.
+		({ abortInFlightRequests: abortInFlight } = await import('./handler/lifecycle.js'));
+		bootHandler = handler;
+		if (latchedSignal !== null) stop(handler);
+		await handler.start(host, port);
+		bootEnded();
+		// An instance that took a signal mid-boot is already draining and about to
+		// exit, so it never announces itself READY - telling the supervisor it came
+		// up, one tick before it goes down, is how a rolling deploy convinces itself
+		// the new instance is healthy.
+		if (latchedSignal === null) sdReadyOnce();
 	} else {
 		// Worker thread startup: role decides whether this worker listens.
 		// The handler graph is evaluated first (the boot-deadline watchdog on
@@ -1807,7 +1796,7 @@ if (is_primary) {
 		// primary's liveness heartbeats. A healthy async init keeps its event
 		// loop free and keeps acking, so the primary tells it apart from a
 		// wedge and never boot-kills it. Until the graph is committed
-		// (`booted`), only liveness, drain and terminate are actioned - relay
+		// (`booted`), only liveness, drain, terminate and the shutdown are actioned - relay
 		// and other control traffic is buffered and replayed in arrival order
 		// once boot completes, never dispatched into a half-built graph.
 		const handler = await import('./handler.js');
@@ -1954,8 +1943,7 @@ if (is_primary) {
 				dispatchControl(msg);
 			} else {
 				// buffer: handler graph not committed yet - hold relay /
-				// shutdown / tls-reload until boot completes, then replay in
-				// arrival order.
+				// tls-reload until boot completes, then replay in arrival order.
 				boot_backlog.push(msg);
 			}
 		});
@@ -1974,13 +1962,14 @@ if (is_primary) {
 			// readiness.
 			await handler.start(host, port, { reusePort: true });
 		}
-		parentPort.postMessage({ type: 'ready', role });
+		if (!handler.isDraining()) parentPort.postMessage({ type: 'ready', role });
 
 		// Handler graph is live: drain any relay / control traffic that
 		// arrived during init, in arrival order, then switch to live dispatch.
 		booted = true;
 		for (const msg of boot_backlog) dispatchControl(msg);
 		boot_backlog.length = 0;
+		bootEnded();
 
 		// The sender-side frame ceiling is applied whether or not the rings
 		// are enabled: `CLUSTER_RELAY_RING_KB=0` is a documented configuration

@@ -6,7 +6,7 @@
 // rolling restart (lossless handover); readiness flips to 'ready' only after
 // the warmup pass, so a balancer never routes a cold instance.
 
-import { threadId, workerData } from 'node:worker_threads';
+import { isMainThread, threadId, workerData } from 'node:worker_threads';
 import { emitLifecycleEvent, emitOperationalEvent } from '../diagnostic.js';
 import { ADAPTER_ERROR_IDS } from '../error-registry.js';
 import { createConnectionCeiling, peerKey } from '../utils/connection-ceiling.js';
@@ -22,6 +22,7 @@ import { platform } from './platform.js';
 import { subscribedTopics } from './topic-registry.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { runClosingHook, whenAborted } from '../utils/closing-hook.js';
+import { reportInitHookError } from '../utils/hook-failure-diagnostic.js';
 import { onExchangeClosed } from './http-helpers.js';
 import { RequestAbort } from '../utils/request-signal.js';
 import { takeWaitingConnections } from '../utils/accept-queue.js';
@@ -119,6 +120,27 @@ function countOpenedSocket(socket) {
 const ACCEPTED_REQUEST_WAIT_MS = 20;
 
 let upgradesRefused = false;
+
+// The `shutdown` and `dispose` hooks undo what `init` set up, so they run only
+// once it is through. An app without `init`, or never started, has both run.
+let closingHooksDue = true;
+
+/**
+ * Run the app's `init` hook. A failure ends the start, except once the server is
+ * draining: then it is reported and only ends the wait for `init`.
+ * @param {() => Promise<void>} init
+ */
+export async function runInitHook(init) {
+	closingHooksDue = false;
+	try {
+		await init();
+		// Too late when `shutdown()` has already gone on without it.
+		closingHooksDue = !upgradesRefused;
+	} catch (error) {
+		if (lifecycle_state === 'starting') throw error;
+		reportInitHookError(threadId, error);
+	}
+}
 
 /**
  * Whether WebSocket upgrades are refused because the app's `shutdown` hook has
@@ -320,6 +342,8 @@ export async function start(server, host, port, opts = {}) {
 	// queues connections during a rolling restart) but before warmup and
 	// readiness, so top-level state it installs exists before any request.
 	if (opts.beforeReady) await opts.beforeReady();
+	// The instance was told to stop meanwhile: nothing to announce or to warm.
+	if (lifecycle_state !== 'starting') return doListen ? /** @type {import('node:net').AddressInfo | null} */ (server.address())?.port : undefined;
 
 	// Only a worker that actually serves traffic warms - a listen:false
 	// compute worker owns no socket and never renders, so warming it would
@@ -383,7 +407,8 @@ async function performShutdown(opts) {
 	// before its load-balancer delay, so this only fires for callers that close
 	// the server directly.
 	beginDrain();
-	// The app's shutdown hook belongs to the CLOSE PATH, not to whatever drove
+	// The app's shutdown hook, which is left out while `init` is unfinished: there
+	// is nothing complete to undo. It belongs to the CLOSE PATH, not to whatever drove
 	// it: an entry with its own budgeted teardown and a consumer calling
 	// handler.shutdown() directly must both run it. It runs BEFORE the listen
 	// socket closes and before any WebSocket is told to go, which is the order
@@ -396,9 +421,15 @@ async function performShutdown(opts) {
 		signal: opts.signal ?? null,
 		deadline: opts.deadline ?? null
 	};
-	await runClosingHook(wsModule, 'shutdown', opts.dispose && typeof wsModule.dispose === 'function'
-		? { ...hookContext, deferDispose: true }
-		: hookContext);
+	if (closingHooksDue) {
+		await runClosingHook(wsModule, 'shutdown', opts.dispose && typeof wsModule.dispose === 'function'
+			? { ...hookContext, deferDispose: true }
+			: hookContext);
+	} else {
+		emitLifecycleEvent('runtime.init.unfinished', 'The server stops before init has finished. The shutdown and dispose hooks do not run.',
+			{ threadId },
+			() => console.log(`[svelte-adapter-ws] ${isMainThread ? '' : `[worker ${threadId}] `}init has not finished, so the shutdown and dispose hooks do not run.`));
+	}
 	// Stop the audit timers (both no-ops when never installed). An auditor
 	// left running keeps reading state its server no longer serves, and unlike
 	// the export it reports to nobody outside the process, so nothing is owed
@@ -438,7 +469,7 @@ async function performShutdown(opts) {
  * @param {{ reason: string | null, signal: AbortSignal | null, deadline: number | null }} ctx
  */
 export async function dispose(ctx) {
-	await runClosingHook(wsModule, 'dispose', { platform, ...ctx });
+	if (closingHooksDue) await runClosingHook(wsModule, 'dispose', { platform, ...ctx });
 }
 
 /**

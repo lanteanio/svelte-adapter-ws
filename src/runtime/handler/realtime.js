@@ -129,7 +129,7 @@ import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400,
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
 import { invalidRequestTarget } from '../utils/request-target.js';
 import { discardResponseBody, readResponseBytes } from './response-body.js';
-import { openRequestSignal, closeRequestSignal, refusesUpgrades } from './lifecycle.js';
+import { openRequestSignal, closeRequestSignal, lifecycleState, refusesUpgrades, runInitHook } from './lifecycle.js';
 import { discardRefusedBody, readBody } from './ssr.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from '../utils/hook-boundary.js';
@@ -3433,9 +3433,18 @@ let initFired = false;
 export async function fireInitOnce(workerData = null, shared) {
 	if (initFired) return;
 	if (typeof wsModule.init === 'function') {
-		try { await wsModule.init({ platform, workerData }); }
-		catch (error) { deliveryAuthorization.reset(); throw error; }
+		await runInitHook(async () => {
+			try {
+				await wsModule.init({ platform, workerData });
+				initFired = true;
+			}
+			catch (error) {
+				if (lifecycleState() === 'starting') deliveryAuthorization.reset();
+				throw error;
+			}
+		});
 	}
+	if (lifecycleState() !== 'starting') return;
 	noticeOpenSubscribe({
 		handlers: wsModule,
 		armed: subscribeAuth.enabled,

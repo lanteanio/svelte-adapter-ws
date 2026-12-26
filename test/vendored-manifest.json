@@ -8140,5 +8140,18 @@
 				"ours": "\t\tsocket.destroy();\n\t}, 60000);\n"
 			}
 		]
+	},
+	{
+		"file": "test/stop-during-init-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\tconst cluster = { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor' };\n",
+				"ours": "\tconst cluster = { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'reuseport' };\n"
+			},
+			{
+				"lead": "\t\t['two acceptor workers', cluster, 2, 'SIGTERM'],\n\t\t...(process.platform === 'linux' ? [['two reuseport workers', { ...cluster, CLUSTER_MODE: 'reuseport' }, 2, 'SIGINT']] : [])\n",
+				"ours": "\t\t...(process.platform === 'linux' ? [['two workers, SIGTERM', cluster, 2, 'SIGTERM'], ['two workers, SIGINT', cluster, 2, 'SIGINT']] : [])\n"
+			}
+		]
 	}
 ]

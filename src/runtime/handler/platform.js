@@ -3115,7 +3115,8 @@ export const platform = {
 	 * Pure gate: consult the hook chain without subscribing.
 	 * @param {object} facade
 	 * @param {string} topic
-	 * @param {{ requireGrant?: boolean } | undefined} [options]
+	 * @param {{ requireGrant?: boolean, tap?: string, tapOnly?: boolean } | undefined} [options] `tap`
+	 *   names the plugin's own channel of the topic, whose confirmed membership counts as well
 	 * @returns {Promise<string | null>}
 	 */
 	async checkSubscribe(facade, topic, options) {
@@ -3128,7 +3129,7 @@ export const platform = {
 			observerRequiresMembership = requiresObserverMembership(wsModule.subscribe, wsModule.subscribeBatch);
 			const granted = observableSubscriptions(facade, topic);
 			if (granted === undefined) { counters.closedWsAborts++; return 'FORBIDDEN'; }
-			if (deniesUngrantedObserve(wireSubscribeArmed(subscribeAuth.enabled, facade.getUserData()), observerRequiresMembership, granted, topic)) {
+			if (deniesUngrantedObserve(wireSubscribeArmed(subscribeAuth.enabled, facade.getUserData()), observerRequiresMembership, granted, topic, facade, options)) {
 				noticeUnheldSnapshot(facade, topic, subscribeAuth.enabled, workerData?.startupNotices);
 				return 'FORBIDDEN';
 			}
@@ -3147,7 +3148,7 @@ export const platform = {
 			// must not produce an allow answer after it is gone.
 			const granted = observableSubscriptions(facade, topic);
 			if (granted === undefined) { counters.closedWsAborts++; return 'FORBIDDEN'; }
-			if (deniesUngrantedObserve(wireSubscribeArmed(subscribeAuth.enabled, facade.getUserData()), observerRequiresMembership, granted, topic)) {
+			if (deniesUngrantedObserve(wireSubscribeArmed(subscribeAuth.enabled, facade.getUserData()), observerRequiresMembership, granted, topic, facade, options)) {
 				return 'FORBIDDEN';
 			}
 		}

@@ -189,6 +189,47 @@ Import `onShutdown` from `svelte-adapter-ws/shutdown` to register cleanup after 
 
 The listener receives the shutdown reason and a context with the same `reason`, an abort `signal` and a `deadline` in Unix milliseconds. The signal aborts when the shared budget expires. With `SHUTDOWN_TIMEOUT=0`, both the signal and the deadline are `null`.
 
+<a id="a-stop-while-init-runs"></a>
+**A stop while `init` runs.** This is about the `init` hook of `hooks.ws`, not the one of `hooks.server.js`. The shutdown starts at
+once, but before the `shutdown` hook it waits up to 5 seconds for `init`, so that one that is nearly through can
+finish. The wait counts against `SHUTDOWN_TIMEOUT` and takes at most half of it. With
+`SHUTDOWN_TIMEOUT=0` there is no limit. A server that is stopping does not report ready when `init`
+finishes.
+
+If `init` is not done by then, or has thrown, the server goes on without it: the
+`shutdown` and `dispose` hooks do **not** run, because what they undo is not complete. Everything else
+happens as usual, and the exit code is 0. An error of `init` is logged as
+[`ws.init-hook.threw`](./errors.md#adapter-err-ws-init-hook-threw). In a cluster each worker does this for itself. A stop while
+`primaryInit` runs ends the process at once.
+
+Code in `init` can register its own cleanup for each thing it has opened, before it
+waits for the next one. These listeners run after the requests are done, in every mode, also when `init` never finishes.
+`init` itself goes on meanwhile, so a listener waits for work that still needs what it closes:
+
+```js
+// src/hooks.ws.js
+import { onShutdown } from "svelte-adapter-ws/shutdown";
+
+export async function init() {
+  const lock = await takeLock();
+  const work = migrate();
+  onShutdown(async () => {
+    await work.catch(() => {});
+    await lock.release();
+  });
+  await work;
+}
+```
+
+This way a long migration gets the whole `SHUTDOWN_TIMEOUT` instead of 5 seconds. Set that to what it
+may take, and let the supervisor wait longer than that before it kills. A migration that never ends
+holds the server until `SHUTDOWN_TIMEOUT`, and the lock is then not released.
+
+To end a wait at once, listen for the signal itself with `process.once("SIGTERM", ...)` and
+`"SIGINT"`, and throw, or return if `shutdown` can undo what is there. That works in a single
+process only: Node delivers no signals to worker threads, so there the 5 seconds apply. An `init`
+that blocks the event loop, for example in a long synchronous loop, cannot be stopped this way.
+
 Whatever starts the server has to do two things for this:
 
 - **Send the signal to the server itself.** Start it with `node build`, not with
