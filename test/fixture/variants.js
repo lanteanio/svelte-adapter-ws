@@ -34,6 +34,7 @@ const traced = {
 };
 
 export const FIXTURE_VARIANTS = {
+	authnative: { out: 'build-auth-native', handler: null, websocket: { allowedOrigins: ['https://listed.test'], authPathRequireOrigin: false, authPathRateLimit: 0 } },
 	upgradeanswers: { out: 'build-upgrade-answers', handler: './src/hooks.ws.upgrade-answers.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 1000 } },
 	latearm: { out: 'build-late-arm', handler: './src/hooks.ws.late-arm.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
 	resumewire: { out: 'build-resume-wire', handler: './src/hooks.ws.resume-wire.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
