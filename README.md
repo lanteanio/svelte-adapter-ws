@@ -6,8 +6,6 @@
 
 <h1 align="center">svelte-adapter-ws</h1>
 
-Early version. We recommend [svelte-adapter-uws](https://www.npmjs.com/package/svelte-adapter-uws) for production until svelte-adapter-ws reaches 0.6.0.
-
 <p align="center">Serve SvelteKit pages and WebSockets on one Node.js port with ws and no required native addon.</p>
 
 <p align="center"><a href="https://svelte-realtime.dev/docs/ecosystem/adapter/ws">Docs</a> | <a href="https://svelte-realtime.dev/tutorial">Tutorial</a> | <a href="https://svelte-realtime-demo.lantean.io/">Live demo</a></p>
@@ -17,14 +15,11 @@ Early version. We recommend [svelte-adapter-uws](https://www.npmjs.com/package/s
 Moving from `@sveltejs/adapter-node`? [Replace adapter-node](./MIGRATION.md#replace-adapter-node)
 to serve HTTP only, then add WebSockets when you need them.
 
-**SvelteKit 2** can use the published release. Run this in your app.
+Run this in your app, on SvelteKit 2 or 3.
 
 ```sh
-npm install svelte-adapter-ws@0.0.1
+npm install svelte-adapter-ws
 ```
-
-**SvelteKit 3** needs [a compatible build](#requirements).
-The published 0.0.1 package supports SvelteKit 2 only.
 
 ### Configure Vite
 
@@ -160,10 +155,6 @@ and `parse5` at runtime. If you deploy the build without the adapter, add
 both packages to your app's production dependencies using the versions in
 [package.json](./package.json).
 The browser client works in current Chromium, Firefox and WebKit browsers.
-
-For SvelteKit 3, check that the package's `@sveltejs/kit` peer range includes
-3.x. To install this checkout, run `npm pack` at its root. In your app,
-run `npm install` followed by the path to the resulting `.tgz` file.
 
 ## Upgrading
 

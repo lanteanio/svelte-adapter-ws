@@ -105,7 +105,9 @@ and other members see it up to 250 ms later. Fields that `presence.update` sets 
 that time appear with the join, as many as one update may hold (`maxFieldsBytes`).
 When it leaves before that, nobody hears of the second join. A direct `presence.join()` is not paced, so a
 `subscribe` hook of your own should call `presence.hooks.subscribe(ws, topic, ctx)`
-instead.
+instead. Such a hook decides about every topic a client asks for, and returning
+nothing admits. Return `false` or a reason for each topic it does not know before
+you call the presence hook, and return the result of that call.
 
 A `presence-snapshot` request names the base topic in 1 to 256 UTF-16 code
 units. Longer or malformed names and names starting with `__` are ignored

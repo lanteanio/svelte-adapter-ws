@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- The README and the migration guide install the current release on SvelteKit 2 and 3.
+- The type comments say that `createQueue` needs a `maxSize` below `maxPendingTotal`,
+  and that the page knows the numbers of `ctx.rng` in advance.
 - The [proxy guide](./docs/proxies.md) has complete configurations for nginx,
   Caddy, Apache, HAProxy and Traefik. `npm run test:proxies` checks them.
 - Clarified which protocol bindings and close behavior apply to the server.
@@ -19,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The `subscribe` hooks printed in the type comments refuse the topics they do not
+  know. Returning nothing admits, and the older examples did that for every topic.
+  If you copied one, return `false` at the end. The
+  [plugin guide](./docs/plugins.md#presence-and-cursor-snapshots) says the same.
 - A client that may write to a CRDT document could make the authority copy or build it
   again for a small update, which took up to seconds each time, and could store one that
   took minutes to open. The authority now applies every update to the document in memory
