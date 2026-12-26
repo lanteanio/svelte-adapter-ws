@@ -14,13 +14,14 @@ import { buildFixtureOnce } from './helpers/fixture-build.js';
 const here = (file) => fileURLToPath(new URL(file, import.meta.url));
 
 describe.runIf(process.platform === 'linux')('six clients that send without a pause', () => {
-	let child, port;
+	let child, port, log = '';
 	beforeAll(async () => {
 		expect(buildFixtureOnce()).toBe(true);
 		port = await freePort();
 		child = fork(here('./helpers/static-backpressure-child.js'), [path.join(here('./fixture'), 'static'), String(port)], {
-			stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env: { ...process.env, ORIGIN: `http://127.0.0.1:${port}` }
+			stdio: ['ignore', 'pipe', 'pipe', 'ipc'], env: { ...process.env, ORIGIN: `http://127.0.0.1:${port}` }
 		});
+		for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { log += chunk; });
 		await once(child, 'message');
 	}, 400000);
 	afterAll(() => { child?.kill('SIGKILL'); });
@@ -40,8 +41,9 @@ describe.runIf(process.platform === 'linux')('six clients that send without a pa
 		}
 		const closed = (await codes).filter((code) => code !== null);
 		expect(closed.every((code) => code === 4429)).toBe(true);
-		// On a machine that handles all of it in time nobody has to go.
-		if (longest > 600) expect(closed.length).toBeGreaterThan(0);
+		// On a machine that handles all of it in time nobody has to go. Counted where the
+		// server names them, a sender on a busy machine may hear of its close too late.
+		if (longest > 600) await expect.poll(() => log.split('ADAPTER-ERR-LOOP-HELD').length - 1, { timeout: 3000 }).toBeGreaterThan(0);
 		expect(quiet.readyState).toBe(WebSocket.OPEN);
 		quiet.terminate();
 	}, 30000);

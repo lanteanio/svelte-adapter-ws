@@ -66,5 +66,7 @@ describe('size of a request head', () => {
 		const port = await start({});
 		expect([await status(port, 16384, { part: 1000 }), await status(port, 17000, { part: 1000 })]).toEqual([200, 431]);
 		expect(await status(port, 16384, { target: '/ws', headers: UPGRADE, part: 1000 })).toBe(101);
+		// Cut inside the empty line that ends it.
+		for (const part of [4997, 4998, 4999]) expect(await status(port, 5000, { part }), part + ' of 5000 bytes').toBe(200);
 	}, 60000);
 });
