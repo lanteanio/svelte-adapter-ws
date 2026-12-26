@@ -7,7 +7,8 @@ import { setTimer, clearTimer } from '../runtime.js';
 
 const METHODS_SET = new Set(METHODS.filter(method => method !== 'CONNECT'));
 const VERSION = Buffer.from(' HTTP/1.1\r\n');
-const LIMIT = 4096;
+/** The longest read whose heads are checked for the short path to node. */
+const PLAIN_LIMIT = 4096;
 const NO_BYTES = Buffer.alloc(0);
 const WAIT = 0;
 const TOKEN = new Uint8Array(256);
@@ -147,7 +148,7 @@ function plainDigits(data, at, end) {
  * @returns {number}
  */
 export function plainHeadCount(data, length = data.length) {
-	if (length === 0 || length > LIMIT) return 0;
+	if (length === 0 || length > PLAIN_LIMIT) return 0;
 	let at = 0;
 	let count = 0;
 	while (at < length) {
@@ -167,7 +168,7 @@ export function plainHeadCount(data, length = data.length) {
  */
 export function plainBodyHead(data, length) {
 	if (data[0] !== 80) return 0;
-	const end = scanHead(data, 0, length < LIMIT ? length : LIMIT, true);
+	const end = scanHead(data, 0, length < PLAIN_LIMIT ? length : PLAIN_LIMIT, true);
 	return end !== 0 && declared > 0 && length - end <= declared ? end : 0;
 }
 const REFUSE = 1;
@@ -211,6 +212,11 @@ function ownedHead(buffer, length) {
 		buffer.copy(chunk, 0, 0, length);
 	}
 	return chunk;
+}
+
+/** The size of a head node itself takes: 16 KiB, or --max-http-header-size. */
+function headLimit(socket) {
+	return socket.server?.maxHeaderSize > 0 ? socket.server.maxHeaderSize : DEFAULT_MAX_HEADER_SIZE;
 }
 
 /** Keep request heads intact across reads; node remains responsible for validation. */
@@ -401,10 +407,10 @@ export function createRequestHeadExecutor(parser, socket) {
 				return buffer.subarray(0, length);
 			}
 			if (!exclusive || mode !== 'head' || pending !== null || closing) return null;
-			const headerCap = socket.server?.maxHeaderSize > 0 ? socket.server.maxHeaderSize : DEFAULT_MAX_HEADER_SIZE;
-			const maxPlain = headerCap > 0 && headerCap <= LIMIT ? headerCap - 1 : LIMIT;
+			const headerCap = headLimit(socket);
+			const maxPlain = headerCap <= PLAIN_LIMIT ? headerCap - 1 : PLAIN_LIMIT;
 			if (buffer[0] === 80) {
-				const end = scanHead(buffer, 0, length < LIMIT ? length : LIMIT, true);
+				const end = scanHead(buffer, 0, length < PLAIN_LIMIT ? length : PLAIN_LIMIT, true);
 				if (end !== 0) {
 					if (declared > 0 && length - end <= declared) {
 						bodyLength = declared;
@@ -499,14 +505,19 @@ export function createRequestHeadExecutor(parser, socket) {
 						if (closing) return data.length;
 						const line = requestLine(available, trailingBytes);
 						if (line === REFUSE) { refuse(400); return data.length; }
-						const end = line === WAIT ? -1 : available.indexOf('\r\n\r\n', line.end - 2);
+						// The bytes held from earlier reads have been looked through.
+						const end = line === WAIT ? -1 : available.indexOf('\r\n\r\n', Math.max(line.end - 2, prefix - 3));
 						if (end === -1) {
-							if (line !== WAIT && /(?:^|[^\r])\n/.test(available.toString('latin1', line.end))) { refuse(400); return data.length; }
-							if (available.length >= LIMIT) refuse(431); else hold(available);
+							if (line !== WAIT) {
+								for (let i = available.indexOf(10, Math.max(line.end, prefix)); i !== -1; i = available.indexOf(10, i + 1)) {
+									if (available[i - 1] !== 13) { refuse(400); return data.length; }
+								}
+							}
+							if (available.length >= headLimit(socket)) refuse(431); else hold(available);
 							return data.length;
 						}
 						const length = end + 4;
-						if (length > LIMIT) { refuse(431); return data.length; }
+						if (length > headLimit(socket)) { refuse(431); return data.length; }
 						current = line;
 						head = true;
 						reported = null;

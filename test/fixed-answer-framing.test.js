@@ -1755,7 +1755,7 @@ describe('the 400 for a non-ASCII target', () => {
 		for (const ahead of ['\r\n\r\n', '\r']) {
 			const answer = await exchange(
 				(onConnect) => net.connect(open.rt.port, '127.0.0.1', onConnect),
-				[`${ahead}HEAD /café HTTP/1.1`, 'Host: 127.0.0.1', 'x'.repeat(4096)]
+				[`${ahead}HEAD /café HTTP/1.1`, 'Host: 127.0.0.1', 'x'.repeat(16384)]
 			);
 			expect(splitFirst(answer.buffer).status, JSON.stringify(ahead)).toBe('HTTP/1.1 431 Request Header Fields Too Large');
 			expect(answer.how, JSON.stringify(ahead)).toBe('end');

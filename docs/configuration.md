@@ -369,6 +369,19 @@ have to arrive in every ten seconds, or the connection closes. The same pace
 holds for a body that nobody reads, such as one behind a redirect or a refusal.
 The server throws away up to 8 MiB of it after the answer.
 
+### Request head size
+
+A request head, which is the request line and all headers together, may have
+16 KB, of pages and WebSocket handshakes alike. A larger one is answered `431`.
+Raise the limit when a login splits a large session over several cookies. It is
+the limit of Node, so Node's own flag sets it:
+
+```sh
+node --max-http-header-size=32768 build
+```
+
+`NODE_OPTIONS=--max-http-header-size=32768` does the same.
+
 ## HTTP response streams
 
 Response streams normalize strings to UTF-8 and preserve the exact bytes of

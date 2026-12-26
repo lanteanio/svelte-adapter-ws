@@ -68,7 +68,7 @@ describe('request lines across socket reads', () => {
 
 describe('request framing bounds', () => {
 	it('refuses oversized ordinary ASCII heads on the fast path', async () => {
-		const result = await exchange([[0, 'GET /healthz HTTP/1.1\r\nHost: x\r\nX-Pad: ' + 'x'.repeat(4200) + '\r\n\r\n']]);
+		const result = await exchange([[0, 'GET /healthz HTTP/1.1\r\nHost: x\r\nX-Pad: ' + 'x'.repeat(16500) + '\r\n\r\n']]);
 		expect(result.raw).toContain('431 Request Header Fields Too Large');
 		expect(result.closed).toBe(true);
 	});
