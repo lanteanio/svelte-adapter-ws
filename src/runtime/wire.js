@@ -53,14 +53,45 @@ export const WIRE_NO_SEQ_CAP = 'wire.noseq:1';
 /** Lower 7-bit mask extracting the plugin codec `schemaVersion` (`0..127`). */
 export const WIRE_SCHEMA_VERSION_MASK = 0x7f;
 
-/** Validate a codec version before combining it with negotiated layout flags. */
-export function isWireVersion(value) {
-	return Number.isInteger(value) && value >= 0 && value <= WIRE_SCHEMA_VERSION_MASK;
+/**
+ * The version a frame carries for a codec; a codec without one uses zero. A
+ * version beyond seven bits would reach the decoder as another one.
+ * @param {any} version
+ * @returns {number}
+ */
+export function validateSchemaVersion(version) {
+	const carried = version & WIRE_SCHEMA_VERSION_MASK;
+	if (carried !== (version ?? 0)) throw new RangeError('schemaVersion must be an integer from 0 through 127');
+	return carried;
 }
 
 const ENC = /* @__PURE__ */ new TextEncoder();
 // A leading U+FEFF is part of a length-delimited string, including a key.
-const DEC = /* @__PURE__ */ new TextDecoder('utf-8', { ignoreBOM: true });
+const DEC = /* @__PURE__ */ new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+// Node and Bun read a slice of any byte array without a view of it, faster than
+// a TextDecoder. The method is not documented, so it has to prove itself first.
+const utf8Slice = /* @__PURE__ */ (() => {
+	try {
+		const slice = globalThis.Buffer.prototype.utf8Slice;
+		return slice.call(Uint8Array.of(0, 0xef, 0xbb, 0xbf, 0xff, 0), 1, 5) === '\ufeff\ufffd' ? slice : null;
+	} catch { return null; }
+})();
+
+// Up to this length building an ASCII string byte by byte is faster.
+const ASCII_LOOP_BYTES = utf8Slice ? 12 : 16;
+
+/** @param {Uint8Array} buf @param {number} start @param {number} end */
+function decodeText(buf, start, end) {
+	if (utf8Slice) {
+		// Ill-formed bytes always turn into U+FFFD. Text without it is right.
+		const text = utf8Slice.call(buf, start, end);
+		if (!text.includes('\ufffd')) return text;
+	}
+	try { return DEC.decode(buf.subarray(start, end)); }
+	catch { throw new RangeError(); }
+}
+
 const FRAME_IO = /* @__PURE__ */ Object.freeze({
 	allocate: (length) => new Uint8Array(length),
 	copy: (target, source, offset) => target.set(source, offset)
@@ -255,35 +286,16 @@ export function writeXYPair(w, x, y) {
 	w.len += 8;
 }
 
-// A view of the payload pays for itself on bulk reads only. Short frames
-// go through this scratch, which retains no caller-owned buffer.
-const SHORT_READ = 128;
-const rawFloat = /* @__PURE__ */ new DataView(new ArrayBuffer(8));
-
-/** @param {Uint8Array} buf @param {number} at @param {4 | 8} size */
-function shortFloat(buf, at, size) {
-	if (at + size > buf.length) throw new RangeError();
-	rawFloat.setUint32(0, readWord(buf, at));
-	if (size === 8) rawFloat.setUint32(4, readWord(buf, at + 4));
-	return rawFloat;
-}
-
-/** @param {Uint8Array} b @param {number} i */
-function readWord(b, i) {
-	return (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3];
-}
-
 /**
  * Sequential reader over a byte payload (typically a zero-copy subarray of an
- * inbound frame). Symmetric to {@link ByteWriter}. A read past the end throws
- * a RangeError, which callers turn into a dropped frame.
+ * inbound frame). Symmetric to {@link ByteWriter}. A read past the end or of
+ * ill-formed UTF-8 throws a RangeError, which callers turn into a dropped frame.
  */
 export class ByteReader {
 	/** @param {Uint8Array} buf */
 	constructor(buf) {
 		this._buf = buf;
-		// Creating the view now rejects detached buffers even before the first read.
-		this._floats = buf.byteLength ? null : new DataView(buf.buffer, buf.byteOffset, 0);
+		this._floats = null;
 		this.pos = 0;
 		// Slots reserved by the compact JSON-value decoder across this frame.
 		this.valueNodes = 0;
@@ -349,17 +361,15 @@ export class ByteReader {
 
 	/** @returns {number} big-endian float32 */
 	f32() {
-		const i = this.pos;
-		const v = this._buf.length > SHORT_READ ? this._view.getFloat32(i) : shortFloat(this._buf, i, 4).getFloat32(0);
-		this.pos = i + 4;
+		const v = this._view.getFloat32(this.pos);
+		this.pos += 4;
 		return v;
 	}
 
 	/** @returns {number} big-endian float64 */
 	f64() {
-		const i = this.pos;
-		const v = this._buf.length > SHORT_READ ? this._view.getFloat64(i) : shortFloat(this._buf, i, 8).getFloat64(0);
-		this.pos = i + 8;
+		const v = this._view.getFloat64(this.pos);
+		this.pos += 8;
 		return v;
 	}
 
@@ -378,25 +388,22 @@ export class ByteReader {
 	 */
 	utf8(len) {
 		const start = this._takeRange(len);
+		const buf = this._buf;
+		const end = start + len;
 		// Avoid a temporary byte view and a decoder call for short ASCII
 		// field names. Decode the whole slice if any byte has its high bit set.
-		if (len <= 12) {
+		if (len <= ASCII_LOOP_BYTES) {
 			let key = '';
 			let i = start;
-			const buf = this._buf;
-			for (; i + 4 <= start + len; i += 4) {
+			for (; i + 4 <= end; i += 4) {
 				const a = buf[i], b = buf[i + 1], c = buf[i + 2], d = buf[i + 3];
 				if ((a | b | c | d) >= 128) break;
 				key += String.fromCharCode(a, b, c, d);
 			}
-			for (; i < start + len; i++) {
-				const byte = this._buf[i];
-				if (byte >= 128) return DEC.decode(this._buf.subarray(start, start + len));
-				key += String.fromCharCode(byte);
-			}
-			return key;
+			while (i < end && buf[i] < 128) key += String.fromCharCode(buf[i++]);
+			if (i === end) return key;
 		}
-		return DEC.decode(this._buf.subarray(start, start + len));
+		return decodeText(buf, start, end);
 	}
 
 	/** @returns {string} length-prefixed UTF-8 string */
@@ -520,26 +527,27 @@ function writeVarint(frame, at, value) {
  * Build a complete `0x03` topic-PAYLOAD frame from a codec payload.
  *
  * @param {number} schemaVersion - 7-bit plugin codec schema version (`0..127`).
- *   OR in `WIRE_FLAG_NO_SEQ` only for a peer that negotiated `wire.noseq:1`: a
- *   zero `seq` is then omitted. Without the flag a zero `seq` is written out.
  * @param {number} topicId - per-connection (even) or shared-cohort (odd) short topic id
  * @param {number} seq - per-topic monotonic seq, or 0 for "no seq"
  * @param {Uint8Array} payload - bytes returned by the plugin's `wire.encode`
  * @param {{ allocate: (length: number) => Uint8Array, copy: (target: Uint8Array, source: Uint8Array, offset: number) => void }} [io]
  *   Injectable counting boundary for deterministic I/O-budget tests. Production
  *   omits it and takes the monomorphic native allocation/copy implementation.
+ * @param {boolean} [omitZeroSeq] - only for a peer that negotiated
+ *   `wire.noseq:1`. Otherwise a zero `seq` is written out.
  * @returns {Uint8Array}
  */
-export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = activeFrameIO) {
+export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = activeFrameIO, omitZeroSeq = false) {
 	// Exact sizing avoids ByteWriter's grow-buffer allocation plus take() copy.
 	// One outbound frame is one allocation and one bulk copy of the codec payload;
 	// the small header fields are written directly into the destination.
-	const noSeq = seq === 0 && (schemaVersion & WIRE_FLAG_NO_SEQ) !== 0;
+	const version = validateSchemaVersion(schemaVersion);
+	const noSeq = seq === 0 && omitZeroSeq;
 	const headerLength = 2 + lengthOfVarint(topicId) + (noSeq ? 0 : lengthOfVarint(seq));
 	const frame = io.allocate(headerLength + payload.length);
 	let at = 0;
 	frame[at++] = WIRE_BINARY_TAG;
-	frame[at++] = (schemaVersion & WIRE_SCHEMA_VERSION_MASK) | (noSeq ? WIRE_FLAG_NO_SEQ : 0);
+	frame[at++] = noSeq ? version | WIRE_FLAG_NO_SEQ : version;
 	at = writeVarint(frame, at, topicId);
 	if (!noSeq) at = writeVarint(frame, at, seq);
 	io.copy(frame, payload, at);
@@ -560,11 +568,12 @@ export function buildBinaryFrame(schemaVersion, topicId, seq, payload, io = acti
  * @returns {Uint8Array}
  */
 export function buildBinaryGenerationFrame(schemaVersion, topicId, seq, epoch, payload, io = activeFrameIO) {
+	const version = validateSchemaVersion(schemaVersion);
 	const headerLength = 2 + lengthOfVarint(topicId) + lengthOfVarint(seq) + lengthOfVarint(epoch);
 	const frame = io.allocate(headerLength + payload.length);
 	let at = 0;
 	frame[at++] = WIRE_BINARY_GENERATION_TAG;
-	frame[at++] = schemaVersion & WIRE_SCHEMA_VERSION_MASK;
+	frame[at++] = version;
 	at = writeVarint(frame, at, topicId);
 	at = writeVarint(frame, at, seq);
 	at = writeVarint(frame, at, epoch);
@@ -693,7 +702,9 @@ export function allocWireId(ud, slotKey, topic) {
 	let slot = ud[slotKey];
 	if (!slot) {
 		slot = { byName: new Map(), next: 2 };
-		ud[slotKey] = slot;
+		// User data the application froze takes no table: no id, as for an
+		// announcement that did not go out.
+		if (!Reflect.set(ud, slotKey, slot)) return { id: -1, isNew: false };
 	}
 	const existing = slot.byName.get(topic);
 	// A room that lost a compact game frame keeps its JSON fallback on the
@@ -760,7 +771,7 @@ export function evictUnsubscribedTopicWireIds(ud, slotKey, subSlotKey, maxEntrie
 	let retired = null;
 	for (const [topic, entry] of byName) {
 		if (byName.size <= maxEntries) break;
-		if (subs && subs.has(topic)) continue;
+		if (subs && (subs.has(topic) || subs.direct?.has(topic))) continue;
 		if (typeof entry === 'number') {
 			byName.delete(topic);
 			(retired ??= []).push(entry);
@@ -850,6 +861,16 @@ export function wireIdRetireFrame(ids) {
 }
 
 /**
+ * A count as the lease frames may carry it: a whole number from 0 through
+ * `Number.MAX_SAFE_INTEGER`, and 0 for anything that is not a finite number.
+ * @param {unknown} n
+ * @returns {number}
+ */
+function leaseCount(n) {
+	return Number.isFinite(n) ? Math.min(Math.max(Math.trunc(/** @type {number} */ (n)), 0), Number.MAX_SAFE_INTEGER) : 0;
+}
+
+/**
  * Build the coalesced `hello-ok` control frame for `hello.ok:1` peers,
  * collapsing post-hello `lease-ok`, initial `lease`, `ingress-ok`, and initial
  * `liveness` confirmations into one frame carrying the server wall-epoch
@@ -861,9 +882,9 @@ export function wireIdRetireFrame(ids) {
  * @returns {string}
  */
 export function helloOkFrame(opts) {
-	let frame = '{"type":"hello-ok","t":' + opts.t + ',"unsubscribeBatch":true';
+	let frame = '{"type":"hello-ok","t":' + (Number.isFinite(opts.t) ? opts.t : 0) + ',"unsubscribeBatch":true';
 	if (opts.lease != null) {
-		frame += ',"lease":{"count":' + (opts.lease.count | 0) + ',"ttlMs":' + (opts.lease.ttlMs | 0) + '}';
+		frame += ',"lease":{"count":' + leaseCount(opts.lease.count) + ',"ttlMs":' + leaseCount(opts.lease.ttlMs) + '}';
 	}
 	if (opts.ingress === true) frame += ',"ingress":true';
 	if (opts.liveness === true) frame += ',"liveness":true';
@@ -1014,7 +1035,7 @@ export const MAX_QUEUED_REQUESTS = 256;
 export function createLeaseState(opts) {
 	const now = opts?.now ?? (typeof globalThis.performance?.now === 'function'
 		? () => globalThis.performance.now() // determinism-allow: standalone browser-safe default, hosts inject their runtime clock
-		: Date.now); // determinism-allow: standalone fallback on hosts without a performance clock
+		: Date.now); // determinism-allow: standalone fallback on hosts without a performance clock // determinism-allow: the same default where performance is missing
 	const maxQueue = opts && typeof opts.maxQueue === 'number' ? opts.maxQueue : MAX_QUEUED_REQUESTS;
 	const defaultCount = opts && typeof opts.requestCount === 'number' ? opts.requestCount : 0;
 	const defaultTtl = opts && typeof opts.ttlMs === 'number' ? opts.ttlMs : 0;
@@ -1131,7 +1152,7 @@ export function createLeaseState(opts) {
  * @returns {number}
  */
 export function leasePressureValue(w) {
-	const granted = w.granted | 0;
+	const granted = leaseCount(w.granted);
 	if (granted <= 0) {
 		const fb = typeof w.fallback === 'number' ? w.fallback : 0;
 		return fb < 0 ? 0 : fb > 1 ? 1 : fb;
@@ -1320,7 +1341,7 @@ export function samplePressureValue(sample, thresholds, leaseSaturationPeak) {
  * @returns {string}
  */
 export function leaseGrantFrame(count, ttlMs) {
-	return '{"type":"lease","count":' + (count | 0) + ',"ttlMs":' + (ttlMs | 0) + '}';
+	return '{"type":"lease","count":' + leaseCount(count) + ',"ttlMs":' + leaseCount(ttlMs) + '}';
 }
 
 /**
@@ -1333,9 +1354,8 @@ export function leaseGrantFrame(count, ttlMs) {
  * @returns {string}
  */
 export function requestNFrame(n, queued) {
-	const q = typeof queued === 'number' ? queued | 0 : 0;
-	if (q > 0) return '{"type":"request-n","n":' + (n | 0) + ',"queued":' + q + '}';
-	return '{"type":"request-n","n":' + (n | 0) + '}';
+	const q = leaseCount(queued);
+	return '{"type":"request-n","n":' + (leaseCount(n) || 1) + (q > 0 ? ',"queued":' + q : '') + '}';
 }
 
 /**

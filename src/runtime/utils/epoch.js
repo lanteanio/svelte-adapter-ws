@@ -1,6 +1,8 @@
-import { replayRegistry } from './replay-registry.js';
+import { isProxy } from 'node:util/types';
 import { hoistedBatchParts } from '../wire.js';
+import { containRejection } from './callback-result.js';
 import { now, randomU32, randomUuid } from '../runtime.js';
+import { detachName } from './topic.js';
 
 /**
  * Per-process generation for the in-memory per-topic seq space.
@@ -62,9 +64,9 @@ export function resetProcessEpoch() {
  *
  * The map is bounded: nothing should grow without a ceiling, and an app or a
  * replay buffer that restarts many topics mints many overrides. At the cap the
- * oldest override is dropped, and a dropped override must never let the topic
- * answer the process generation again: that is the value subscribe acks
- * carried before the mint, so a pre-mint offset would match and gap-fill. The
+ * oldest are dropped, and a dropped override must never let the topic answer
+ * the process generation again: that is the value subscribe acks carried before
+ * the mint, so a pre-mint offset would match and gap-fill. The
  * drop therefore advances a counter in a fixed table of buckets the topic
  * hashes into, and a topic whose bucket has advanced answers a value derived
  * from the process generation, the bucket and its counter. Counters only
@@ -74,14 +76,56 @@ export function resetProcessEpoch() {
  * would have done, never the reverse. With N buckets, k drops send about
  * 1 - e^(-k/N) of all other topics' next resume to a cold rehydrate, so the
  * table is wide (N = 65536) and costs nothing until the first drop.
+ *
+ * That holds for topics nobody holds right now. A subscriber compares numbered
+ * frames with the epoch its ack carried and records no offset from another one,
+ * so a subscribed topic, or one with a live ring, keeps its epoch through a
+ * drop (see spillTopicEpochs).
  */
 const TOPIC_EPOCH_OVERRIDE_MAX = 4096;
-/** @type {Map<string, number>} */
-const _topicEpochs = new Map();
+// The fewest overrides added between two drops.
+const TOPIC_EPOCH_SPILL = 1024;
 // 65536 counters, 256 KB, allocated on the first dropped override only.
 const EVICTED_BUCKETS = 65536;
-/** @type {Uint32Array | null} allocated on the first dropped override */
-let _evicted = null;
+
+/**
+ * The topic epochs of one server: its overrides, the counters of the dropped
+ * ones, the numbers its rings delivered and who advertises it with which topics.
+ * A built server and Vite use the one of this module. Every test server has its
+ * own, because a test file starts many of them in one process and a ring of one
+ * must not move the topics of another. It starts with the epochs of the server
+ * before it, so a buffer that serves both goes on, and keeps what that one
+ * delivered in `earlier` for a new buffer. The server of a simulated run takes
+ * nothing over and hands nothing on: the same seed has to give the same run.
+ * @param {boolean} [alone]
+ */
+export function createTopicEpochs(alone = false) {
+	const from = alone ? undefined : newestEpochs;
+	const earlier = new Map([...from?.earlier ?? [], ...from?.authority.deliveries ?? []]);
+	const epochs = {
+		earlier,
+		/** @type {Map<string, number>} */
+		overrides: new Map(from?.overrides),
+		/** @type {Uint32Array | null} */
+		evicted: from?.evicted?.slice() ?? null,
+		spillAt: from?.spillAt ?? TOPIC_EPOCH_OVERRIDE_MAX,
+		/** @type {Map<any, () => TopicSet>} */
+		owners: new Map(),
+		authority: createReplayAuthority({
+			topicEpoch: (topic) => topicEpochValue(topic, epochs),
+			sync(topic, epoch) { if (topicEpochValue(topic, epochs) !== epoch) overrideTopicEpoch(topic, epoch, epochs); },
+			bump: (topic) => mintTopicEpoch(topic, epochs),
+			forget: (topic) => forgetTopicEpoch(topic, epochs),
+			held: (topic) => epochs.authority.deliveries.has(topic) || [...epochs.owners.values()].some((topics) => topics().has(topic))
+		}, false, earlier)
+	};
+	if (!alone) newestEpochs = epochs;
+	return epochs;
+}
+
+/** @type {{ overrides: Map<string, number>, evicted: Uint32Array | null, spillAt: number, earlier: Map<string, ReplayDelivery>, authority: { deliveries: Map<string, ReplayDelivery> } } | undefined} */
+let newestEpochs;
+const serverEpochs = /* @__PURE__ */ createTopicEpochs();
 
 /**
  * Bucket of a topic in the dropped-override table (FNV-1a over UTF-16 units).
@@ -110,11 +154,11 @@ function evictedEpoch(bucket, count) {
 	return h === base ? (h ^ 1) >>> 0 : h;
 }
 
-/** @param {string} topic */
-function fallbackEpoch(topic) {
-	if (_evicted === null) return processEpoch();
+/** @param {string} topic @param {typeof serverEpochs} epochs */
+function fallbackEpoch(topic, epochs) {
+	if (epochs.evicted === null) return processEpoch();
 	const bucket = evictedBucket(topic);
-	const count = _evicted[bucket];
+	const count = epochs.evicted[bucket];
 	return count === 0 ? processEpoch() : evictedEpoch(bucket, count);
 }
 
@@ -124,23 +168,59 @@ function fallbackEpoch(topic) {
  * platform's `topicEpoch`, the subscribe ack, and every resume compare route
  * through it.
  * @param {string} topic
+ * @param {typeof serverEpochs} [epochs]
  * @returns {number}
  */
-export function topicEpochValue(topic) {
-	if (_topicEpochs.size === 0 && _evicted === null) {
+export function topicEpochValue(topic, epochs = serverEpochs) {
+	if (epochs.overrides.size === 0 && epochs.evicted === null) {
 		return _processEpoch !== undefined ? _processEpoch : processEpoch();
 	}
-	const override = _topicEpochs.get(topic);
-	return override !== undefined ? override : fallbackEpoch(topic);
+	const override = epochs.overrides.get(topic);
+	return override !== undefined ? override : fallbackEpoch(topic, epochs);
 }
 
-/** @param {string} topic */
-function forgetTopicEpoch(topic) {
-	_topicEpochs.delete(topic);
-	if (_evicted === null) _evicted = new Uint32Array(EVICTED_BUCKETS);
+/** @param {string} topic @param {typeof serverEpochs} epochs */
+function forgetTopicEpoch(topic, epochs) {
+	epochs.overrides.delete(topic);
+	epochs.evicted ??= new Uint32Array(EVICTED_BUCKETS);
 	const bucket = evictedBucket(topic);
 	// Skip 0 on wrap: 0 means "never dropped".
-	_evicted[bucket] = (_evicted[bucket] + 1) >>> 0 || 1;
+	epochs.evicted[bucket] = (epochs.evicted[bucket] + 1) >>> 0 || 1;
+}
+
+/**
+ * Drop all but the newest overrides. A live topic keeps its override, and one
+ * whose bucket is about to advance gets its current epoch as an override first.
+ * The map is therefore bounded by the cap and the live topics, and the entries
+ * of topics that ended go with a later pass. A pass walks every live topic, so
+ * the next one waits for a share of their number in new overrides.
+ * @param {typeof serverEpochs} epochs
+ */
+function spillTopicEpochs(epochs) {
+	const { overrides } = epochs;
+	/** @type {TopicSet[]} */
+	const live = [epochs.authority.deliveries];
+	// Rings that number under a borrowed epoch go on under it.
+	if (replayServers.standalone !== null) live.push(replayServers.standalone.deliveries);
+	for (const topics of epochs.owners.values()) live.push(topics());
+	const dropped = [];
+	const buckets = new Uint8Array(EVICTED_BUCKETS);
+	let older = overrides.size - (TOPIC_EPOCH_OVERRIDE_MAX - TOPIC_EPOCH_SPILL);
+	for (const topic of overrides.keys()) {
+		if (older-- === 0) break;
+		if (live.some((topics) => topics.has(topic))) continue;
+		dropped.push(topic);
+		buckets[evictedBucket(topic)] = 1;
+	}
+	let held = 0;
+	for (const topics of live) {
+		for (const topic of topics.keys()) {
+			held++;
+			if (buckets[evictedBucket(topic)] === 1 && !overrides.has(topic)) overrides.set(topic, fallbackEpoch(topic, epochs));
+		}
+	}
+	for (const topic of dropped) forgetTopicEpoch(topic, epochs);
+	epochs.spillAt = Math.max(TOPIC_EPOCH_OVERRIDE_MAX, overrides.size + Math.max(TOPIC_EPOCH_SPILL, held >> 3));
 }
 
 /**
@@ -152,8 +232,22 @@ function forgetTopicEpoch(topic) {
  */
 export const WS_REPLAY_AUTHORITY = /* @__PURE__ */ Symbol.for('adapter-uws.platform.replay-authority');
 
+/**
+ * One record for every copy of this package in the process. `forward` belongs
+ * to the first publish that is on its way through a publish-only wrapper: only
+ * the server that receives the frame knows that it is the one. `live` lists the
+ * authorities of the running servers, the newest last, and `last` stays when it
+ * closes, as the next server goes on with its epochs. The others belong to the
+ * replay plugin.
+ * @type {{ last: any, forward: ((topic: string, event: string, data: unknown, seq: unknown, epoch: number, platform: any) => number | undefined) | undefined, live: any[], inFlight: any, fallback: ReturnType<typeof createReplayAuthority> | null, standalone: ReturnType<typeof createReplayAuthority> | null, droppedReported?: boolean }}
+ */
+export const replayServers = /* @__PURE__ */ (() => /** @type {any} */ (globalThis)[Symbol.for('adapter-uws.platform.replay-servers')] ??= { last: null, forward: undefined, live: [], inFlight: null, fallback: null, standalone: null })();
+
 // Records without a live ring, kept when a custom platform still answers the epoch.
 const MAX_ENDED_DELIVERIES = 4096;
+// Of one topic, for publishers that hide their server: nobody can say there
+// which epoch the server is on.
+const MAX_ENDED_EPOCHS = 8;
 
 /**
  * Which numbers a later ring must not issue again. A ring starts under the
@@ -163,29 +257,43 @@ const MAX_ENDED_DELIVERIES = 4096;
  * map is therefore bounded by the live rings.
  * @typedef {{ epoch: number, seq: number, active: boolean, refs: number, older: ReplayDelivery | null }} ReplayDelivery
  *
- * @param {{ topicEpoch: (topic: string) => number, bump?: (topic: string) => void, forget: (topic: string) => void } | null} source
+ * @param {{ topicEpoch: (topic: string) => number, sync?: (topic: string, epoch: number) => void, bump?: (topic: string) => void, forget: (topic: string) => void, held?: (topic: string) => boolean } | null} source
  * @param {boolean} [borrowed] A standalone publisher cannot advance the worker's generation.
+ * @param {Map<string, ReplayDelivery>} [earlier] What the servers before this one delivered.
  */
-export function createReplayAuthority(source, borrowed = false) {
+export function createReplayAuthority(source, borrowed = false, earlier = undefined) {
 	/** @type {Map<string, ReplayDelivery>} */
 	const deliveries = new Map();
-	/** @type {Uint8Array | null} */
-	let dropped = null;
 	/** @type {Set<string>} */
 	const ended = new Set();
+	/** @type {Set<string>} */
+	const told = new Set();
+
+	/**
+	 * Before the record of a borrowed epoch goes, every server that still names
+	 * the epoch moves the topic on, so no row can reuse a number under it. While
+	 * a client there holds the topic, the record stays: it was told that epoch.
+	 * @param {string} topic @param {number} epoch
+	 */
+	function leaveEpoch(topic, epoch) {
+		const naming = [...new Set([...replayServers.live, replayServers.last])].filter((server) => server?.topicEpoch(topic) === epoch);
+		if (naming.some((server) => server.held(topic))) return false;
+		for (const server of naming) server.bump(topic);
+		return true;
+	}
 
 	/**
 	 * Prune ended records for `topic` unless they still match `answered`
 	 * (or `keepEnded` is set when the caller could not query the platform).
-	 * @param {string} topic @param {number | undefined} answered @param {boolean} [keepEnded]
+	 * @param {string} topic @param {number | undefined} answered @param {boolean} [keepEnded] @param {number} [spare] how many others stay
 	 */
-	function prune(topic, answered, keepEnded = false) {
+	function prune(topic, answered, keepEnded = false, spare = borrowed ? MAX_ENDED_EPOCHS : 0) {
 		let head = null;
 		let tail = null;
 		let hasLive = false;
 		for (let entry = deliveries.get(topic) ?? null; entry !== null; ) {
 			const next = entry.older;
-			if (entry.refs > 0 || keepEnded || (answered !== undefined && entry.epoch === answered)) {
+			if (entry.refs > 0 || keepEnded || (answered !== undefined && entry.epoch === answered) || spare-- > 0 || (borrowed && !leaveEpoch(topic, entry.epoch))) {
 				if (entry.refs > 0) hasLive = true;
 				entry.older = null;
 				if (tail === null) head = tail = entry;
@@ -211,38 +319,50 @@ export function createReplayAuthority(source, borrowed = false) {
 		const { head, hasLive } = prune(topic, answered);
 		if (head === null || hasLive) return;
 		ended.delete(topic);
+		detachName(topic);
 		ended.add(topic);
-		if (ended.size <= MAX_ENDED_DELIVERIES) return;
-		const oldest = /** @type {string} */ (ended.values().next().value);
-		ended.delete(oldest);
-		// Once the exact record expires, fall back to a private generation
-		// for this bucket. A collision can only cause a cold replay.
-		if (borrowed) {
-			const bucket = evictedBucket(oldest);
-			(dropped ??= new Uint8Array(EVICTED_BUCKETS / 8))[bucket >> 3] |= 1 << (bucket & 7);
+		// Two a time, so the list shrinks again after topics that had to stay.
+		for (let i = 0; i < 2 && ended.size > MAX_ENDED_DELIVERIES; i++) {
+			const oldest = /** @type {string} */ (ended.values().next().value);
+			ended.delete(oldest);
+			if (prune(oldest, undefined, false, 0).head !== null) ended.add(oldest);
 		}
-		prune(oldest, undefined);
 	}
 
 	return {
 		topicEpoch: source?.topicEpoch,
+		/** Set the epoch for a ring whose publisher has only `publish`. */
+		sync: source?.sync,
+		bump: source?.bump,
+		/** Whether a ring or a connection of the server has the topic. */
+		held: source?.held,
 		deliveries,
+		/** Its server has closed, so another one may answer for the topic. */
+		closed: false,
 		// Match a forwarded first send by the frame fields the platform
 		// already read. A wrapper can copy the options to add its own.
-		forward: /** @type {((topic: string, event: string, data: unknown, seq: unknown, epoch: number, platform: any) => number | undefined) | undefined} */ (undefined),
+		get forward() { return replayServers.forward; },
 
 		/**
 		 * Whether a ring already delivered this number, or a later one.
 		 * @param {string} topic @param {number} epoch @param {number} seq
 		 */
 		delivered(topic, epoch, seq) {
-			for (let entry = deliveries.get(topic) ?? null; entry !== null; entry = entry.older) {
+			const head = deliveries.get(topic) ?? (told.has(topic) ? null : earlier?.get(topic)) ?? null;
+			for (let entry = head; entry !== null; entry = entry.older) {
 				if (entry.epoch === epoch) return entry.seq >= seq;
 			}
-			if (dropped === null) return false;
-			const bucket = evictedBucket(topic);
-			return (dropped[bucket >> 3] & (1 << (bucket & 7))) !== 0;
+			return false;
 		},
+
+		/**
+		 * This server has named the topic's epoch to a client or a page, so the first
+		 * ring keeps it, also when an earlier server numbered rows under it.
+		 * @param {string} topic @returns {boolean} whether that changes `delivered`
+		 */
+		tell(topic) { return earlier?.has(topic) === true && !told.has(topic) && !!told.add(topic); },
+		/** A cursor above 0 before the first row here came from an earlier server. @param {string} topic */
+		untell(topic) { told.delete(topic); },
 
 		/**
 		 * @param {string} topic @param {number} epoch @param {number} seq
@@ -261,6 +381,7 @@ export function createReplayAuthority(source, borrowed = false) {
 			// Keep live earlier rings and whichever epoch the platform still advertises.
 			const older = deliveries.size === 0 ? null : prune(topic, answered, keepEnded).head;
 			const entry = { epoch, seq, active: true, refs: 1, older };
+			if (older === null) detachName(topic);
 			deliveries.set(topic, entry);
 			return entry;
 		},
@@ -298,7 +419,7 @@ export function createReplayAuthority(source, borrowed = false) {
 			if (!delivery.active) return;
 			if (delivery.refs > 0) delivery.refs--;
 			if (delivery.refs === 0 && source !== null && source.topicEpoch(topic) === epoch) {
-				source.forget(topic);
+				(source.bump ?? source.forget)(topic);
 			}
 			if (!deliveries.has(topic)) return;
 			finishPrune(topic, source !== null ? source.topicEpoch(topic) : epoch);
@@ -311,16 +432,16 @@ export function createReplayAuthority(source, borrowed = false) {
 			}
 			deliveries.clear();
 			ended.clear();
-			dropped = null;
 		}
 	};
 }
 
-export const replayAuthority = /* @__PURE__ */ createReplayAuthority({
-	topicEpoch: topicEpochValue,
-	bump: mintTopicEpoch,
-	forget: forgetTopicEpoch
-});
+export const replayAuthority = /* @__PURE__ */ (() => serverEpochs.authority)();
+
+/** @typedef {{ has(topic: string): boolean, keys(): Iterable<string> }} TopicSet */
+
+/** The epochs each advertised server uses. @type {WeakMap<object, typeof serverEpochs>} */
+const epochsOf = /* @__PURE__ */ new WeakMap();
 
 // A load can run before the handler module has even been imported. The
 // handler may be a separate copy of the runtime, so leave it the empty
@@ -340,73 +461,91 @@ export function reserveStartupEpoch(topic, token) {
 	// Independent buffers have distinct tokens. Only the first outstanding
 	// cursor for the topic can agree with the subscriber's acknowledgement.
 	if (pending.get(topic)?.active) return;
+	detachName(topic);
 	pending.set(topic, token);
 	if (pending.size > TOPIC_EPOCH_OVERRIDE_MAX) pending.delete(/** @type {string} */ (pending.keys().next().value));
 }
 
-/** Let a replay buffer that has not published yet read the platform's epochs. */
-export function advertiseReplayAuthority(owner = replayAuthority) {
+/**
+ * Let a replay buffer that has not published yet read the platform's epochs.
+ * @param {any} [owner] @param {() => TopicSet} [topics] the topics its connections hold
+ * @param {typeof serverEpochs} [epochs]
+ */
+export function advertiseReplayAuthority(owner = replayAuthority, topics = () => replayAuthority.deliveries, epochs = serverEpochs) {
+	const { authority } = epochs;
 	/** @type {Map<string, StartupEpoch> | undefined} */
 	const pending = /** @type {any} */ (globalThis)[startupEpochs];
 	if (pending !== undefined) {
 		delete /** @type {any} */ (globalThis)[startupEpochs];
 		for (const [topic, token] of pending) {
-			if (!token.active || replayAuthority.deliveries.has(topic)) continue;
+			if (!token.active || authority.deliveries.has(topic)) continue;
 			// A single buffer can read any number of topics before startup.
 			// Latch its random generation once rather than consuming an
 			// override per topic. Other buffers can use the bounded overrides.
 			if (_processEpoch === undefined) _processEpoch = token.epoch;
 			// A later server can still be serving an earlier ring or a
 			// generation already moved by a bump. Neither can be replaced.
-			if (topicEpochValue(topic) !== _processEpoch) continue;
-			if (token.epoch !== _processEpoch) overrideTopicEpoch(topic, token.epoch);
-			token.authority = replayAuthority;
+			if (topicEpochValue(topic, epochs) !== _processEpoch) continue;
+			if (token.epoch !== _processEpoch) overrideTopicEpoch(topic, token.epoch, epochs);
+			token.authority = authority;
 		}
 	}
-	const { owners } = replayRegistry();
-	owners.delete(owner);
-	owners.set(owner, replayAuthority);
-	/** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] = replayAuthority;
+	epochs.owners.set(owner, topics);
+	epochsOf.set(owner, epochs);
+	authority.closed = false;
+	announceNewest(authority, true);
 }
 
-/** Release a replay authority advertisement when a server closes. */
+/** Release a replay authority advertisement when a server closes. @param {any} owner */
 export function releaseAdvertisedReplayAuthority(owner) {
-	const { owners } = replayRegistry();
-	const host = /** @type {any} */ (globalThis);
-	if (!owners.delete(owner) || host[WS_REPLAY_AUTHORITY] !== replayAuthority) return;
-	let latest;
-	for (const authority of owners.values()) latest = authority;
-	if (latest) host[WS_REPLAY_AUTHORITY] = latest;
-	else delete host[WS_REPLAY_AUTHORITY];
+	const epochs = epochsOf.get(owner);
+	if (!epochs?.owners.delete(owner) || epochs.owners.size > 0) return;
+	epochs.authority.closed = true;
+	announceNewest(epochs.authority, false);
+}
+
+/**
+ * Take an authority off the list, or move it to the end, and let the newest one
+ * answer. A server that closes hands over to one that still runs.
+ * @param {typeof replayAuthority} authority @param {boolean} running
+ */
+function announceNewest(authority, running) {
+	replayServers.live = replayServers.live.filter((other) => other !== authority);
+	if (running) replayServers.live.push(replayServers.last = authority);
+	if (replayServers.live.length > 0) /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY] = replayServers.live.at(-1);
+	else delete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
 }
 
 /** Clear the globally advertised authority (used by isolated simulated clusters). */
 export function clearAdvertisedReplayAuthority() {
-	replayRegistry().owners.clear();
+	serverEpochs.owners.clear();
+	replayServers.live = [];
+	replayServers.last = null;
 	delete /** @type {any} */ (globalThis)[startupEpochs];
 	delete /** @type {any} */ (globalThis)[WS_REPLAY_AUTHORITY];
 }
 
 /**
  * Install a topic's minted epoch. Re-installing refreshes the entry's
- * recency, so the cap always evicts the longest-undisturbed override.
+ * recency, so the cap always drops the longest-undisturbed overrides.
  * @param {string} topic
  * @param {number} epoch
+ * @param {typeof serverEpochs} [epochs]
  * @returns {void}
  */
-export function overrideTopicEpoch(topic, epoch) {
-	if (_topicEpochs.delete(topic) === false && _topicEpochs.size >= TOPIC_EPOCH_OVERRIDE_MAX) {
-		const oldest = _topicEpochs.keys().next().value;
-		if (oldest !== undefined) forgetTopicEpoch(oldest);
-	}
-	_topicEpochs.set(topic, epoch);
+export function overrideTopicEpoch(topic, epoch, epochs = serverEpochs) {
+	if (epochs.overrides.delete(topic) === false && epochs.overrides.size >= epochs.spillAt) spillTopicEpochs(epochs);
+	detachName(topic);
+	epochs.overrides.set(topic, epoch);
 }
 
 /** Clear every topic override and dropped-override counter. Simulation and harness use only. */
 export function resetTopicEpochs() {
-	_topicEpochs.clear();
-	_evicted = null;
-	replayAuthority.reset();
+	serverEpochs.overrides.clear();
+	serverEpochs.evicted = null;
+	serverEpochs.spillAt = TOPIC_EPOCH_OVERRIDE_MAX;
+	serverEpochs.authority.reset();
+	newestEpochs = serverEpochs;
 }
 
 /**
@@ -426,13 +565,14 @@ export function resetTopicEpochs() {
  * independent values repudiate old offsets on every worker identically.
  *
  * @param {string} topic
+ * @param {typeof serverEpochs} [epochs]
  * @returns {number} the installed epoch
  */
-export function mintTopicEpoch(topic) {
-	const current = topicEpochValue(topic);
+export function mintTopicEpoch(topic, epochs = serverEpochs) {
+	const current = topicEpochValue(topic, epochs);
 	let minted = randomU32();
 	while (minted === current) minted = randomU32();
-	overrideTopicEpoch(topic, minted);
+	overrideTopicEpoch(topic, minted, epochs);
 	return minted;
 }
 
@@ -600,14 +740,16 @@ export function resolveEntrySeq(value, index) {
 /**
  * Read an `onCommit` option once, before a publish or relay call does anything.
  * Absent is undefined; anything else that is not a function is refused here,
- * so a typo cannot silently drop a relay or echo-suppression gate.
+ * so a typo cannot silently drop a relay or echo-suppression gate. The hook may
+ * be async: every caller drops its result, so a rejection is handled here.
  * @param {any} options
  * @param {string} [method]
  * @returns {Function | undefined}
  */
 export function readCommitHook(options, method = 'publish') {
 	const hook = options == null ? undefined : options.onCommit;
-	if (hook === undefined || typeof hook === 'function') return hook;
+	if (hook === undefined) return undefined;
+	if (typeof hook === 'function') return (/** @type {any} */ commit) => containRejection(hook(commit), method + ' onCommit');
 	throw new TypeError(`${method} options.onCommit must be a function`);
 }
 
@@ -862,6 +1004,7 @@ export function stampSeqValue(opt, seqMap, topic, bound) {
 	// backward, so held client watermarks stay valid) and then lets the bound
 	// enforce its cap; a bare-map caller keeps the historical first-call-is-1.
 	const next = (bound !== undefined ? bound.floorOf(topic) : 0) + 1;
+	detachName(topic);
 	seqMap.set(topic, next);
 	if (bound !== undefined) bound.onInsert(topic);
 	return next;
@@ -1033,6 +1176,25 @@ export function captureDeferredBodies(entries, serialize) {
 	deferredPublicationBodies.set(entries, entries.map(serialize));
 }
 
+export function snapshotPublicationEntries(messages) {
+	// Fix the destinations and ordinary payload slots before any serializer
+	// runs. A getter may reuse the same object for successive payloads. Read
+	// it only at serialization, then keep the value for the commit callback.
+	const entries = messages.map(message => {
+		const { topic, event } = message;
+		const slot = isProxy(message) ? undefined : Object.getOwnPropertyDescriptor(message, 'data');
+		if (slot && Object.hasOwn(slot, 'value')) return { topic, event, data: slot.value };
+		return { topic, event, get data() {
+			const data = message.data;
+			Object.defineProperty(this, 'data', { value: data });
+			return data;
+		} };
+	});
+	const bodies = deferredPublicationBodies.get(messages);
+	if (bodies) deferredPublicationBodies.set(entries, bodies);
+	return entries;
+}
+
 export function deferredBodies(entries) {
 	return deferredPublicationBodies.get(entries);
 }
@@ -1119,23 +1281,30 @@ const MAX_BATCH_BYTES = 1_048_576;
  * @param {string[]} envelopes
  * @param {string | null} [topic] common topic to hoist
  * @param {string | null} [event] common event to hoist
+ * @param {number[]} [ends] receives the exclusive event index after each frame
  * @returns {string[]}
  */
-export function wrapBatchEnvelopes(envelopes, topic = null, event = null) {
+export function wrapBatchEnvelopes(envelopes, topic = null, event = null, ends) {
 	// UTF-8 needs at most three bytes per UTF-16 code unit. Avoid byte
 	// scans for small batches and never join an unbounded input first.
 	if (topic !== null) {
 		const { header, items, units } = hoistedBatchParts(envelopes, topic, event);
-		if (units * 3 <= MAX_BATCH_BYTES) return [header + items.join(',') + ']}'];
-		return splitBatchFrames(header, items, envelopes);
+		if (units * 3 <= MAX_BATCH_BYTES) {
+			ends?.push(envelopes.length);
+			return [header + items.join(',') + ']}'];
+		}
+		return splitBatchFrames(header, items, envelopes, ends);
 	}
 	let units = BATCH_HEADER.length + 2 + envelopes.length;
 	for (let i = 0; i < envelopes.length; i++) units += envelopes[i].length;
-	if (units * 3 <= MAX_BATCH_BYTES) return [wrapBatchEnvelope(envelopes)];
-	return splitBatchFrames(BATCH_HEADER, envelopes, envelopes);
+	if (units * 3 <= MAX_BATCH_BYTES) {
+		ends?.push(envelopes.length);
+		return [wrapBatchEnvelope(envelopes)];
+	}
+	return splitBatchFrames(BATCH_HEADER, envelopes, envelopes, ends);
 }
 
-function splitBatchFrames(header, items, envelopes) {
+function splitBatchFrames(header, items, envelopes, ends) {
 	const frames = [];
 	const overhead = Buffer.byteLength(header) + 2;
 	let bytes = overhead;
@@ -1144,16 +1313,21 @@ function splitBatchFrames(header, items, envelopes) {
 		const size = Buffer.byteLength(items[i]);
 		if (i > start && bytes + 1 + size > MAX_BATCH_BYTES) {
 			frames.push(header + items.slice(start, i).join(',') + ']}');
+			ends?.push(i);
 			start = i;
 			bytes = overhead;
 		}
 		if (overhead + size > MAX_BATCH_BYTES) {
 			frames.push(envelopes[i]);
+			ends?.push(i + 1);
 			start = i + 1;
 			continue;
 		}
 		bytes += size + (i > start ? 1 : 0);
 	}
-	if (start < items.length) frames.push(header + items.slice(start).join(',') + ']}');
+	if (start < items.length) {
+		frames.push(header + items.slice(start).join(',') + ']}');
+		ends?.push(items.length);
+	}
 	return frames;
 }

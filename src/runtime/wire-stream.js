@@ -137,18 +137,6 @@ function writeSpan(bw, hi, lo, start, len) {
 	if (end > 32) bw.writeBits(lo >>> (64 - end), end - Math.max(start, 32));
 }
 
-/** Read a `len`-bit span at MSB index `start` back into two words. */
-function readSpan(br, start, len) {
-	const end = start + len;
-	const stop = Math.min(end, 32);
-	const hi = start < 32 ? br.readBits(stop - start) << (32 - stop) : 0;
-	const lo = end > 32 ? br.readBits(end - Math.max(start, 32)) << (64 - end) : 0;
-	// A reader can run another stream. Publish both words after its last read.
-	pair.hi = hi >>> 0;
-	pair.lo = lo >>> 0;
-	return pair;
-}
-
 /** Write `value` as a two's-complement field of `bits` bits (MSB first). */
 function writeSigned(bw, value, bits) {
 	bw.writeBits(value, bits);
@@ -359,8 +347,12 @@ function readFloatDelta(br, slot) {
 		if (lead + len > 64) throw invalidStream();
 		newWindow = true;
 	}
-	const x = readSpan(br, lead, len);
-	const value = wordsToF64((x.hi ^ hi) >>> 0, (x.lo ^ lo) >>> 0);
+	// Reads the span writeSpan wrote, in place so no sample allocates a pair.
+	const end = lead + len;
+	const stop = Math.min(end, 32);
+	const xhi = lead < 32 ? br.readBits(stop - lead) << (32 - stop) : 0;
+	const xlo = end > 32 ? br.readBits(end - Math.max(lead, 32)) << (64 - end) : 0;
+	const value = wordsToF64((xhi ^ hi) >>> 0, (xlo ^ lo) >>> 0);
 	if (!Number.isFinite(value)) throw invalidStream();
 	if (newWindow) {
 		slot.hasWindow = true;
