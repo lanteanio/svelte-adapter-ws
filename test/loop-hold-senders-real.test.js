@@ -71,6 +71,19 @@ describe('turns of the event loop that follow each other', () => {
 		expect(flood(0, 900)).toBe(1);
 	});
 
+	it('leave a connection alone that sends one part after the other', () => {
+		let time = 0, turn = () => {};
+		const hold = createLoopHold(() => time, (callback) => { turn = callback; });
+		const client = {};
+		for (let i = 0; i < 20; i++) {
+			for (let n = 0; n < 31; n++) {
+				time += 640 / 31;
+				expect(hold.holds(client, MB / 16)).toBe(false);
+			}
+			turn();
+		}
+	});
+
 	it('start again after a pause or a short one', () => {
 		expect(flood(300, 900)).toBe(null);
 		expect(flood(0, 200)).toBe(null);

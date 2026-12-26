@@ -843,7 +843,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'Node reads up to 2 MiB from one connection before the next has its turn, and handles all frames in it at once. Many pings or messages in there, or several such connections one after the other, keep everybody else on this worker waiting. Turns of more than 250 ms followed each other, more than 8 MiB of WebSocket messages went by in them, and more than 1 MiB in one turn came from this connection. A client in a send loop does that, and so does an import that sends more than 8 MiB at once to a message hook with slow synchronous work.',
 		consequence: 'That connection was closed with 4429, which the bundled client takes as throttling: it reconnects with a longer delay. Frames it had sent and the server had not handled yet are lost. Every other connection goes on.',
 		automaticRecovery: 'The client connects again after its delay. If it sends the same way, it is closed again.',
-		nextAction: 'Find the client by requestId. For an import of your own, send a part, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.',
+		nextAction: 'Find the client by requestId. For an import of your own, send a part of less than 1 MB, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.',
 		sources: Object.freeze(['src/runtime/handler/realtime.js']),
 		anchor: 'adapter-err-loop-held',
 		help: 'docs/errors.md#adapter-err-loop-held'

@@ -41,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A WebSocket that sends faster than its frames are handled, so that nobody else gets
   an answer, is closed with `4429` once that has lasted 250 ms and more than 8 MiB went
   by. If your app sends imports of that size at once to a slow `message` hook, send them in
-  parts and wait for an answer to each. The log names such a connection with
+  parts of less than 1 MB and wait for an answer to each. The log names such a connection with
   [`ADAPTER-ERR-LOOP-HELD`](./docs/errors.md#adapter-err-loop-held). Many connections that
   send like this at once can still hold a worker for seconds, so limit the connections of an
   address too. See [what the guard does](./docs/configuration.md#connections-that-hold-the-event-loop).

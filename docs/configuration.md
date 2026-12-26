@@ -245,8 +245,8 @@ connections that sent more than 1 MiB in a turn are closed with `4429`, and
 ping counts as 64 bytes (current versions of `ws` end a flood of pings before that),
 a message with its size after decompression and 8 bytes more. An import that sends
 more than 8 MiB at once to a `message` hook with slow synchronous work can reach
-this: send it in parts and wait for an answer to each. The guard is in the built
-server and `createTestServer`.
+this: send it in parts of less than 1 MB and wait for an answer to each. The guard is
+in the built server and `createTestServer`.
 
 The guard does not stop a flood at once. Many connections together can still hold a
 worker for some seconds before enough of them are closed, and they may connect

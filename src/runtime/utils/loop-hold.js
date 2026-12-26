@@ -17,6 +17,9 @@ const HOLD_BYTES = 1048576;
  */
 const TURN_BYTES = 8388608;
 
+/** 6.5 MiB. Three connections cannot send that much in one turn, so a few imports sent in parts stay below. */
+const SHARED_BYTES = 6815744;
+
 /** How long a turn of the loop may last once that much went by in it. */
 export const LOOP_HOLD_MS = 250;
 
@@ -48,27 +51,30 @@ export function createLoopHold(clock = monotonicNow, immediate = setImmediateTim
 	let held = -Infinity;
 	let since = 0;
 	let turnBytes = 0;
+	/** What went by in the long turns right before this one. */
+	let carried = 0;
 	let waiting = false;
 	/** When the last long turn ended. */
 	let ended = -Infinity;
 	const turned = () => {
 		waiting = false;
 		const now = clock();
-		ended = now - since >= LOOP_HOLD_MS ? now : -Infinity;
+		ended = now - since >= LOOP_HOLD_MS && turnBytes >= SHARED_BYTES ? now : -Infinity;
 	};
 
 	const look = () => {
 		held += bytes;
 		turnBytes += bytes;
 		bytes = 0;
-		if (waiting && held >= 0) return held >= HOLD_BYTES && turnBytes >= TURN_BYTES && clock() - since >= LOOP_HOLD_MS;
+		if (waiting && held >= 0) return held >= HOLD_BYTES && carried + turnBytes >= TURN_BYTES && clock() - since >= LOOP_HOLD_MS;
 		held = 0;
 		if (!waiting) {
 			waiting = true;
 			since = clock();
 			// Four connections fill a turn just below TURN_BYTES, so long turns right
-			// behind each other count as one.
-			if (since - ended >= LOOP_HOLD_MS) turnBytes = 0;
+			// behind each other count as one when each took SHARED_BYTES.
+			carried = since - ended < LOOP_HOLD_MS ? carried + turnBytes : 0;
+			turnBytes = 0;
 			immediate(turned);
 		}
 		return false;

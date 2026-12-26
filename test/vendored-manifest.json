@@ -6553,8 +6553,8 @@
 				"ours": "\t\tcause: 'Node reads up to 2 MiB from one connection before the next has its turn, and handles all frames in it at once. Many pings or messages in there, or several such connections one after the other, keep everybody else on this worker waiting. Turns of more than 250 ms followed each other, more than 8 MiB of WebSocket messages went by in them, and more than 1 MiB in one turn came from this connection. A client in a send loop does that, and so does an import that sends more than 8 MiB at once to a message hook with slow synchronous work.',\n"
 			},
 			{
-				"lead": "\t\tnextAction: 'Find the client by requestId. For an import of your own, send a part, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.',\n\t\tsources: Object.freeze(['src/runtime/handler.js']),\n\t\tanchor: 'adapter-err-loop-held',\n",
-				"ours": "\t\tnextAction: 'Find the client by requestId. For an import of your own, send a part, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.',\n\t\tsources: Object.freeze(['src/runtime/handler/realtime.js']),\n\t\tanchor: 'adapter-err-loop-held',\n"
+				"lead": "\t\tnextAction: 'Find the client by requestId. For an import of your own, send a part, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.',\n\t\tsources: Object.freeze(['src/runtime/handler.js']),\n",
+				"ours": "\t\tnextAction: 'Find the client by requestId. For an import of your own, send a part of less than 1 MB, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.',\n\t\tsources: Object.freeze(['src/runtime/handler/realtime.js']),\n"
 			},
 			{
 				"lead": "\t\tnextAction: 'Set websocket.upgradeAdmission.maxConnections to a positive integer that fits the file descriptor and memory budget of one worker. Clients that stop reading can queue up to maxConnections * maxBackpressure bytes.',\n\t\tsources: Object.freeze(['src/runtime/handler/lifecycle.js']),\n\t\tanchor: 'adapter-err-connection-unbounded',\n",
@@ -8065,12 +8065,24 @@
 				"ours": "// Node reads up to 32 times 64 KiB from a socket before the next one has a turn.\n// That is 350,000 empty pings, and every further connection that sends without a\n// pause adds its own 2 MiB to the same turn. No other socket, request or timer is\n// served meanwhile, so the connection has to end.\n"
 			},
 			{
-				"lead": "\tconst turned = () => { waiting = false; };\n",
-				"ours": "\t/** When the last long turn ended. */\n\tlet ended = -Infinity;\n\tconst turned = () => {\n\t\twaiting = false;\n\t\tconst now = clock();\n\t\tended = now - since >= LOOP_HOLD_MS ? now : -Infinity;\n\t};\n"
+				"lead": "\n/** How long a turn of the loop may last once that much went by in it. */\n",
+				"ours": "\n/** 6.5 MiB. Three connections cannot send that much in one turn, so a few imports sent in parts stay below. */\nconst SHARED_BYTES = 6815744;\n\n/** How long a turn of the loop may last once that much went by in it. */\n"
 			},
 			{
-				"lead": "\t\t\tturnBytes = 0;\n",
-				"ours": "\t\t\t// Four connections fill a turn just below TURN_BYTES, so long turns right\n\t\t\t// behind each other count as one.\n\t\t\tif (since - ended >= LOOP_HOLD_MS) turnBytes = 0;\n"
+				"lead": "\tlet turnBytes = 0;\n\tlet waiting = false;\n",
+				"ours": "\tlet turnBytes = 0;\n\t/** What went by in the long turns right before this one. */\n\tlet carried = 0;\n\tlet waiting = false;\n"
+			},
+			{
+				"lead": "\tconst turned = () => { waiting = false; };\n",
+				"ours": "\t/** When the last long turn ended. */\n\tlet ended = -Infinity;\n\tconst turned = () => {\n\t\twaiting = false;\n\t\tconst now = clock();\n\t\tended = now - since >= LOOP_HOLD_MS && turnBytes >= SHARED_BYTES ? now : -Infinity;\n\t};\n"
+			},
+			{
+				"lead": "\t\tif (waiting && held >= 0) return held >= HOLD_BYTES && turnBytes >= TURN_BYTES && clock() - since >= LOOP_HOLD_MS;\n",
+				"ours": "\t\tif (waiting && held >= 0) return held >= HOLD_BYTES && carried + turnBytes >= TURN_BYTES && clock() - since >= LOOP_HOLD_MS;\n"
+			},
+			{
+				"lead": "\t\t\tsince = clock();\n\t\t\tturnBytes = 0;\n",
+				"ours": "\t\t\tsince = clock();\n\t\t\t// Four connections fill a turn just below TURN_BYTES, so long turns right\n\t\t\t// behind each other count as one when each took SHARED_BYTES.\n\t\t\tcarried = since - ended < LOOP_HOLD_MS ? carried + turnBytes : 0;\n\t\t\tturnBytes = 0;\n"
 			}
 		]
 	},
