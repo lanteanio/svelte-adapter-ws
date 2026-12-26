@@ -24,7 +24,6 @@ import {
 	releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, isSubscriptionSettled,
 	declareConnectionSlots, copyUpgradeUserData, joinedByServer, leaveAsPage, runningServerGrants, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED
 } from '../utils/ws-symbols.js';
-import { buildRequest } from '../utils/request-signal.js';
 import { MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../utils/caps.js';
 import { LEAVE_CLOSE_CODE } from '../utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply } from './liveness.js';
@@ -56,7 +55,7 @@ import { reportEmptyUpgradeAnswer, reportResumeHookError, reportSubscribeHookErr
 import { reportRecoverHookError } from '../utils/recover-hook-diagnostic.js';
 import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from '../utils/upgrade-headers.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './upgrade-refusal.js';
-import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
+import { collectRequestHeaders, createRequest, isFramingHeader } from '../utils/request-headers.js';
 import { createSlidingWindowLimiter, MAX_RATE_KEY_LEN } from '../utils/rate-limiter.js';
 import { addressScope } from '../utils/address.js';
 import { activeTraceContext, recordTraceException, traceHttp, traceOperation, tracingEnabled } from '../tracing.js';
@@ -82,7 +81,7 @@ import {
 	leaseGrantFrame, leaseReportedSaturation,
 	controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG
 } from '../wire.js';
-import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, clearTimer, setIntervalTimer } from '../runtime.js';
+import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, clearTimer, setIntervalTimer, setImmediateTimer } from '../runtime.js';
 import { createDeadlineQueue, createFixedDelayQueue } from '../utils/timing-wheel.js';
 import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
@@ -2069,6 +2068,20 @@ function rejectApplicationMessage(facade, rejection) {
 }
 
 /**
+ * `ws` hands on all frames of one read in one go. A subscribe finishes in the
+ * microtasks behind its frame, so the next frame waits for a turn of its own:
+ * its hook then finds the subscription in place. Other frames stay as they are.
+ *
+ * @param {any} rawWs
+ */
+function finishBeforeNextFrame(rawWs) {
+	const receiver = rawWs._receiver;
+	if (receiver?._allowSynchronousEvents !== true) return;
+	receiver._allowSynchronousEvents = false;
+	setImmediateTimer(() => { receiver._allowSynchronousEvents = true; });
+}
+
+/**
  * @param {import('ws').WebSocket} rawWs
  * @param {any} facade
  * @param {any} userData
@@ -2138,6 +2151,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 	if (msg !== undefined) {
 
 			if (msg.type === 'subscribe' && typeof msg.topic === 'string') {
+				finishBeforeNextFrame(rawWs);
 				return handleSubscribe(rawWs, facade, userData, msg);
 			}
 			if ((msg.type === 'unsubscribe' && typeof msg.topic === 'string') ||
@@ -2187,6 +2201,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				return;
 			}
 			if (msg.type === 'subscribe-batch' && Array.isArray(msg.topics)) {
+				finishBeforeNextFrame(rawWs);
 				return handleSubscribeBatch(rawWs, facade, userData, msg);
 			}
 			if (msg.type === 'hello' && Array.isArray(msg.caps)) {
@@ -2746,10 +2761,10 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 			const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
 			const denial = (authzDenied?.[i] ? 'FORBIDDEN' : null)
 				?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-				?? (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(userData, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 				?? (batchDenials !== null
 					? (batchDenials[hookTopic] ?? null)
 					: (perTopicDenials !== null ? perTopicDenials[i] : null))
+				?? (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(userData, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 				?? (recoverSeqs !== null && capDenied !== null ? (capDenied[topic] ?? null) : null);
 			if (denial !== null) {
 				if (authzDenied?.[i]) noticeUngrantedSubscribe(subscribeAuth.enabled, workerData?.startupNotices);
@@ -3097,7 +3112,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 	let cookies;
 	const controller = openRequestSignal(res, state, true);
 	try {
-		request = buildRequest(baseOrigin + url, {
+		request = createRequest(baseOrigin + url, {
 			method: 'POST',
 			headers,
 			body,

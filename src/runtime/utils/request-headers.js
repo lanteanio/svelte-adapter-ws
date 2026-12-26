@@ -52,6 +52,8 @@
  * including headers no real client repeats: refusing traffic over a header
  * nothing reads is a worse failure than merging it.
  */
+import { buildRequest } from './request-signal.js';
+
 const SINGLE_VALUED = new Set([
 	'host',
 	'content-length',
@@ -351,6 +353,50 @@ export function collectRequestHeaders(source, headers) {
 	if (framing !== null) return framing;
 	if (framingRepeat !== null) return framingRepeat;
 	return ambiguous;
+}
+
+const WIDE = /[^\u0000-\u00ff]/;
+
+/**
+ * Percent-encode the characters above U+00FF in a Cookie header, so the app
+ * decodes the text the page wrote. Names are encoded as well: some of these
+ * characters count as white space, and SvelteKit 2 would trim a name padded
+ * with one into a `__Host-` name. A value that does not decode as it stands is
+ * read as it is, and keeps doing so with its percent signs encoded too.
+ *
+ * @param {string} header
+ */
+function encodeWideCookies(header) {
+	return header.split(';').map((pair) => {
+		if (!WIDE.test(pair)) return pair;
+		const split = pair.indexOf('=') + 1;
+		let value = pair.slice(split);
+		try { decodeURIComponent(value); } catch { value = value.replaceAll('%', '%25'); }
+		return (pair.slice(0, split) + value).replace(/[^\u0000-\u00ff]/gu, encodeURIComponent);
+	}).join(';');
+}
+
+/**
+ * `new Request()` for headers read from the socket. They are decoded from
+ * UTF-8, and the constructor refuses characters above U+00FF. Those values are converted, but only once it has: a cookie is
+ * percent-encoded, and any other value becomes one character for each byte.
+ *
+ * @param {string | URL} input
+ * @param {RequestInit & { headers: Record<string, string> }} init
+ * @param {import('./request-signal.js').RequestAbort | null} [abort] Ends the request's signal.
+ */
+export function createRequest(input, init, abort) {
+	try {
+		return buildRequest(input, init, abort);
+	} catch (error) {
+		const wide = Object.entries(init.headers).filter(([, value]) => WIDE.test(value));
+		if (wide.length === 0) throw error;
+		const headers = { ...init.headers };
+		for (const [name, value] of wide) {
+			headers[name] = name === 'cookie' ? encodeWideCookies(value) : Buffer.from(value).toString('latin1');
+		}
+		return buildRequest(input, { ...init, headers }, abort);
+	}
 }
 
 /**

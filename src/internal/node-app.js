@@ -663,6 +663,8 @@ export function createNodeApp(host, http) {
 			behavior = b || {};
 			wss = new WebSocketServer({
 				noServer: true,
+				// A frame waits until the one before it has finished its microtasks.
+				allowSynchronousEvents: false,
 				maxPayload: typeof behavior.maxPayloadLength === 'number' ? behavior.maxPayloadLength : 1024 * 1024,
 				...closeDrainOptions(WebSocket, behavior.closeDrainTimeoutMs),
 				perMessageDeflate: false,

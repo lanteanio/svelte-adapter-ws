@@ -5,7 +5,7 @@ export { definePlatformContract, assertPlatformContract, INVALID_PLATFORM_CONTRA
 
 /**
  * All public Platform member names, including per-request and per-connection
- * context fields. This inventory describes the uWS contract, not the
+ * context fields. This inventory describes the ws contract, not the
  * capabilities implemented by another adapter or an arbitrary platform object.
  */
 export const PLATFORM_MEMBERS = Object.freeze([

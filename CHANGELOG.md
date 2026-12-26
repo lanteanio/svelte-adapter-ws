@@ -715,6 +715,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `trackedUnsubscribe` ends a subscription, so a long session no longer keeps them.
 - `platform.publishBatched` reads the `data` of an entry when it serializes that
   entry, so a getter may hand out the same object for each of them.
+- A message that arrives together with a `subscribe` finds the subscription in
+  place. The bundled client sends both in one go on every connect.
+- A cookie or header with a character above U+00FF, such as a euro sign, no longer
+  makes a page answer 400. The app reads the cookie as the page wrote it.
+- A renewed certificate is served without a restart when its key arrives later in
+  another folder, or when `SSL_CERT` is a link into one. The files are compared
+  once a minute, also when the directory cannot be watched.
 - `platform.introspect()` includes `versions` and `diagnostics`, as the types and
   `createTestServer` already did.
 - `platform.forEachSubscriber` passes an error of its callback on instead of

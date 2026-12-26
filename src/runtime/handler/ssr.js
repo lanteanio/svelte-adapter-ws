@@ -1,4 +1,4 @@
-import { buildRequest as newRequest } from '../utils/request-signal.js';
+import { createRequest as newRequest } from '../utils/request-headers.js';
 import { ServerResponse, validateHeaderName, validateHeaderValue } from 'node:http';
 import { promisify } from 'node:util';
 import { isPromise } from 'node:util/types';
