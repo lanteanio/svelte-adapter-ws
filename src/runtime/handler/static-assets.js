@@ -26,7 +26,7 @@ import { releaseHttpReadIfFull } from './read-turn.js';
 // Content-Disposition: attachment prompts a download dialog instead of
 // showing a blank or error page.
 const DOWNLOAD_EXTENSIONS = new Set([
-	'.zip', '.tar', '.tgz', '.gz', '.br', '.bz2', '.xz', '.7z', '.rar',
+	'.zip', '.tar', '.tgz', '.gz', '.br', '.zst', '.bz2', '.xz', '.7z', '.rar',
 	'.exe', '.msi', '.dmg', '.pkg', '.deb', '.rpm', '.apk', '.ipa',
 	'.iso', '.img', '.bin'
 ]);
@@ -231,7 +231,7 @@ function walk(rootDir, fn) {
  * Immutable assets carry no validator at all.
  *
  * @param {string} baseEtag - the identity ETag, '' for immutable assets
- * @param {'br' | 'gzip'} encoding
+ * @param {'zstd' | 'br' | 'gzip'} encoding
  * @returns {string}
  */
 function representationEtag(baseEtag, encoding) {
@@ -250,7 +250,7 @@ function representationEtag(baseEtag, encoding) {
  *
  * @param {[string, string][]} base - identity tuples, already merged with staticHeaders
  * @param {string} variantEtag - this coding's validator, '' for immutable assets
- * @param {'br' | 'gzip'} encoding
+ * @param {'zstd' | 'br' | 'gzip'} encoding
  * @returns {[string, string][]}
  */
 function variantHeaders(base, variantEtag, encoding) {
@@ -461,7 +461,7 @@ const DISK_CHUNK = 64 * 1024;
 export function staticMemoryBytes() {
 	let used = 0;
 	for (const entry of new Set(staticCache.values())) {
-		for (const body of [entry.buffer, entry.brBuffer, entry.gzBuffer]) {
+		for (const body of [entry.buffer, entry.brBuffer, entry.gzBuffer, entry.zstBuffer]) {
 			if (Buffer.isBuffer(body)) used += body.byteLength;
 		}
 	}
@@ -512,8 +512,10 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 	// The directory walker starts below base; appPath still includes it.
 	const immutablePrefix = `${appPath.slice(base.length)}/immutable/`;
 	walk(dir, (relPath, absPath, rootReal, resolvedPath, stat) => {
-		if (PRECOMPRESS && (relPath.endsWith('.br') || relPath.endsWith('.gz')) &&
-			resolveConfinedFile(absPath.slice(0, -3), rootReal) !== null) return;
+		if (PRECOMPRESS && (
+			((relPath.endsWith('.br') || relPath.endsWith('.gz')) && resolveConfinedFile(absPath.slice(0, -3), rootReal) !== null) ||
+			(relPath.endsWith('.zst') && resolveConfinedFile(absPath.slice(0, -4), rootReal) !== null)
+		)) return;
 
 		const urlPath = `${urlPrefix}/${relPath}`;
 		const contentType = mimeLookup(relPath);
@@ -580,6 +582,7 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 		if (PRECOMPRESS) {
 			const brPath = resolveConfinedFile(absPath + '.br', rootReal);
 			const gzPath = resolveConfinedFile(absPath + '.gz', rootReal);
+			const zstPath = resolveConfinedFile(absPath + '.zst', rootReal);
 			if (brPath !== null) {
 				const stat = fs.statSync(brPath);
 				if (stat.size < buffer.byteLength) entry.brBuffer = indexBody(brPath, stat);
@@ -587,6 +590,10 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 			if (gzPath !== null) {
 				const stat = fs.statSync(gzPath);
 				if (stat.size < buffer.byteLength) entry.gzBuffer = indexBody(gzPath, stat);
+			}
+			if (zstPath !== null) {
+				const stat = fs.statSync(zstPath);
+				if (stat.size < buffer.byteLength) entry.zstBuffer = indexBody(zstPath, stat);
 			}
 			// Bake each available coding's validator and headers now, beside the
 			// buffer they belong to: serving a coded response then costs the same
@@ -604,10 +611,17 @@ export function cacheDir(dir, urlPrefix, immutable, staticHeaders = null, static
 				entry.gzHeadersFlat = flattenHeaders(entry.gzHeaders, contentType, entry.gzBuffer.byteLength);
 				entry.gzRevalidationHeadersFlat = flattenRevalidation(entry.gzHeaders);
 			}
+			if (entry.zstBuffer) {
+				entry.zstEtag = representationEtag(etag, 'zstd');
+				entry.zstHeaders = variantHeaders(entry.headers, entry.zstEtag, 'zstd');
+				entry.zstHeadersFlat = flattenHeaders(entry.zstHeaders, contentType, entry.zstBuffer.byteLength);
+				entry.zstRevalidationHeadersFlat = flattenRevalidation(entry.zstHeaders);
+			}
 		}
 		paceLargeBody(entry.buffer);
 		paceLargeBody(entry.brBuffer);
 		paceLargeBody(entry.gzBuffer);
+		paceLargeBody(entry.zstBuffer);
 
 		staticCache.set(urlPath, entry);
 		// Also under its composed form, as SvelteKit's Node adapter keys its
@@ -747,7 +761,7 @@ function weakEtagListHas(header, tag) {
  * a validator later in the chain.
  *
  * If-Match compares against ANY validator the lane issued for this asset
- * (identity, br, gzip): the client may hold whichever representation an
+ * (identity, br, gzip, zstd): the client may hold whichever representation an
  * earlier negotiation gave it, and which one this request would select is a
  * property of today's Accept-Encoding, not of what the client holds.
  * If-None-Match weakly compares the SELECTED representation's validator: a
@@ -802,7 +816,8 @@ export function staticPreconditions(entry, repEtag, ifMatch, ifUnmodifiedSince, 
 	if (ifMatch !== '') {
 		const held = etagListHas(ifMatch, entry.etag) ||
 			(entry.brEtag !== undefined && etagListHas(ifMatch, entry.brEtag)) ||
-			(entry.gzEtag !== undefined && etagListHas(ifMatch, entry.gzEtag));
+			(entry.gzEtag !== undefined && etagListHas(ifMatch, entry.gzEtag)) ||
+			(entry.zstEtag !== undefined && etagListHas(ifMatch, entry.zstEtag));
 		if (!held) return 412;
 	} else if (ifUnmodifiedSince !== '' && entry.lastModifiedMs !== undefined) {
 		const t = ifUnmodifiedSince === entry.lastModified ? entry.lastModifiedMs : parseHttpDate(ifUnmodifiedSince);
@@ -909,7 +924,7 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 	let revalidation = entry.revalidationHeadersFlat;
 	let body = entry.buffer;
 	let repEtag = entry.etag;
-	const encoding = negotiateEncoding(acceptEncoding, entry.brBuffer !== undefined, entry.gzBuffer !== undefined);
+	const encoding = negotiateEncoding(acceptEncoding, entry.brBuffer !== undefined, entry.gzBuffer !== undefined, entry.zstBuffer !== undefined);
 	if (encoding === 'br') {
 		headers = /** @type {[string, string][]} */ (entry.brHeaders);
 		headersFlat = /** @type {(string | number)[]} */ (entry.brHeadersFlat);
@@ -922,6 +937,12 @@ export function serveStatic(res, entry, acceptEncoding, ifNoneMatch, headOnly = 
 		revalidation = /** @type {string[]} */ (entry.gzRevalidationHeadersFlat);
 		body = /** @type {import('./state.js').StaticBody} */ (entry.gzBuffer);
 		repEtag = /** @type {string} */ (entry.gzEtag);
+	} else if (encoding === 'zstd') {
+		headers = /** @type {[string, string][]} */ (entry.zstHeaders);
+		headersFlat = /** @type {(string | number)[]} */ (entry.zstHeadersFlat);
+		revalidation = /** @type {string[]} */ (entry.zstRevalidationHeadersFlat);
+		body = /** @type {import('./state.js').StaticBody} */ (entry.zstBuffer);
+		repEtag = /** @type {string} */ (entry.zstEtag);
 	}
 
 	// Preconditions are evaluated before Range (RFC 9110 13.2.1), in the

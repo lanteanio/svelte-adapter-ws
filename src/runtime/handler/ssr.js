@@ -5,7 +5,7 @@ import { isPromise } from 'node:util/types';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from '../utils/response-headers.js';
 import { bodyIsSpent, discardBody, noteEmptyBody, readReady, readReadyChunks, releaseReadAllowance } from './response-read.js';
 import { responseChunkBytes } from './response-body.js';
-import { brotliCompress, brotliCompressSync, gzip, gzipSync, constants as zlibConstants } from 'node:zlib';
+import * as zlib from 'node:zlib';
 import { server } from '../_init.js';
 import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
@@ -105,7 +105,7 @@ export function reportLengthMismatch(target, requestId, declaredLength, observed
 }
 
 /**
- * @typedef {{ response: Pick<Response, 'status' | 'headers'>, headerTuples?: ReturnType<typeof extractResponseHeaders>, body: Uint8Array, br?: Uint8Array | Promise<Uint8Array>, gzip?: Uint8Array | Promise<Uint8Array> }} SharedResponse
+ * @typedef {{ response: Pick<Response, 'status' | 'headers'>, headerTuples?: ReturnType<typeof extractResponseHeaders>, body: Uint8Array, br?: Uint8Array | Promise<Uint8Array>, gzip?: Uint8Array | Promise<Uint8Array>, zstd?: Uint8Array | Promise<Uint8Array> }} SharedResponse
  */
 
 /**
@@ -204,16 +204,35 @@ function sharingKey(base_origin, url, headers) {
 	return requestMayShare(headers) ? 'GET\0' + base_origin + '\0' + url : null;
 }
 
-// Small dynamic bodies stay in the response turn. Larger ones use the
-// worker pool up to the compression ceiling. Static assets are precompressed.
+// Dynamic response compression: only compress text content types within
+// [COMPRESS_MIN_SIZE, MAX_DYNAMIC_COMPRESS_BYTES]. Static files use build-time
+// precompression and are never affected by this. Bodies up to the limit of their
+// coding compress on the event loop, larger ones on libuv's threadpool: the loop
+// also carries every WebSocket, and gzip takes the longest of the three.
 const COMPRESS_MIN_SIZE = 1024;
-const SYNC_COMPRESS_MAX_SIZE = 64 * 1024;
+const SYNC_COMPRESS_MAX_BYTES = { gzip: 8 * 1024, br: 64 * 1024, zstd: 64 * 1024 };
 export const MAX_DYNAMIC_COMPRESS_BYTES = 1024 * 1024;
-const BR_SYNC = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 2 } };
-const BR_ASYNC = { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } };
+const BR_SYNC = { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 2 } };
+const BR_ASYNC = { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } };
 const GZIP_SYNC = { level: 1 };
-const gzipAsync = promisify(gzip);
-const brotliAsync = promisify(brotliCompress);
+const gzipAsync = promisify(zlib.gzip);
+const brotliAsync = promisify(zlib.brotliCompress);
+// Node 22.15 and 23.8 brought zstd.
+const HAS_ZSTD = typeof zlib.zstdCompress === 'function';
+const ZSTD = HAS_ZSTD ? { params: { [zlib.constants.ZSTD_c_compressionLevel]: 3 } } : undefined;
+const zstdAsync = HAS_ZSTD ? promisify(zlib.zstdCompress) : null;
+
+/** @param {Uint8Array} body @param {'zstd' | 'br' | 'gzip'} coding */
+function compressSync(body, coding) {
+	if (coding === 'br') return zlib.brotliCompressSync(body, BR_SYNC);
+	return coding === 'zstd' ? zlib.zstdCompressSync(body, ZSTD) : zlib.gzipSync(body, GZIP_SYNC);
+}
+
+/** @param {Uint8Array} body @param {'zstd' | 'br' | 'gzip'} coding @returns {Promise<Uint8Array>} */
+function compressAsync(body, coding) {
+	if (coding === 'br') return brotliAsync(body, BR_ASYNC);
+	return coding === 'zstd' ? zstdAsync(body, ZSTD) : gzipAsync(body);
+}
 
 // BREACH defense: dynamic compression of credentialed responses turns the
 // response length into a side channel that leaks any secret reflected
@@ -514,16 +533,16 @@ function compressWhole(response, body, acceptEncoding, shared) {
 	if (!COMPRESSIBLE_TYPES.has(ct.toLowerCase())) return { body, encoding: '' };
 	// The header's weights decide, not a substring: `br;q=0` is a refusal, and
 	// `gzip;q=1, br;q=0.5` prefers gzip.
-	const chosen = negotiateEncoding(acceptEncoding, true, true);
+	const chosen = negotiateEncoding(acceptEncoding, true, true, HAS_ZSTD);
 	if (chosen === '') return { body, encoding: '' };
 	let compressed = shared?.[chosen];
 	if (compressed === undefined) {
-		if (body.byteLength <= SYNC_COMPRESS_MAX_SIZE) {
-			const bytes = chosen === 'br' ? brotliCompressSync(body, BR_SYNC) : gzipSync(body, GZIP_SYNC);
+		if (body.byteLength <= SYNC_COMPRESS_MAX_BYTES[chosen]) {
+			const bytes = compressSync(body, chosen);
 			compressed = bytes.byteLength < body.byteLength ? bytes : body;
 		} else {
 			// Cache the pending job as well as its result. A failed job may be retried.
-			const job = chosen === 'br' ? brotliAsync(body, BR_ASYNC) : gzipAsync(body);
+			const job = compressAsync(body, chosen);
 			compressed = job.then(bytes => {
 				const result = bytes.byteLength < body.byteLength ? bytes : body;
 				if (shared) shared[chosen] = result;
