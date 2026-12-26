@@ -239,9 +239,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   drops its waiting request at once, and a refused request does not hold back
   the next one.
 - A `subscribe` hook that calls `platform.checkSubscribe` for the topic it is
-  deciding no longer runs itself until the server is out of memory. The call
-  answers `RATE_LIMITED` once 4096 are waiting on one connection, until all of
-  them have answered. The server
+  deciding no longer runs itself until the server is out of memory or, without
+  `await`, forever. The call answers `RATE_LIMITED` once 4096 are waiting on one
+  connection or 16384 started without a pause, until none waits. A hook that
+  starts the check in a function of its own and does not await that function is
+  not covered. The server
   [names the cause once](./docs/errors.md#adapter-err-subscribe-hook-loop), also
   for a hook that calls `platform.subscribe`.
 - A client can no longer keep a group busy by joining and leaving it in turn. A
@@ -466,6 +468,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An application loads only the parts of the browser client that it uses, and a page that
+  shows only `status` no longer loads the topic code of another page. Names, behavior and the
+  wire stay the same. See [what a page loads](./docs/client.md#what-a-page-loads).
+- The plugins and `platform` take a `PortableWebSocket`, the type with the methods that every
+  adapter of the family has.
 - A shutdown answers nearly all requests that arrive while the server stops
   listening. Those connections were reset, and a proxy without a health check
   turned a form into a 502. A stop takes 20 ms longer, on an overloaded server up
@@ -740,6 +747,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Saving a file shortly after the Vite dev server has started no longer leaves every route
+  without an answer, or with a 500 on Vite 5, until the next restart.
+- The `cursor(topic)` and `presence(topic)` lists of a page go on when its last `on(topic)`
+  closes. They used to stand still until the page was loaded again.
+- `minMove` also counts `z`, and a change of `yaw` or `pitch` by 0.01 radians. With it, a
+  cursor frame for which `position()` returns `undefined` goes to everybody, as with `null`.
 - An `onCommit` of `platform.publish()` that returns a rejected promise is reported. It
   ended the process.
 - `ws.end()` ends the TCP connection right behind the close frame, without waiting for the

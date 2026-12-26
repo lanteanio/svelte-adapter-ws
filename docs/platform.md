@@ -41,6 +41,19 @@ the last send, and prepare again for the next flush. A codec with per-connection
 `platform.observeDelivery(observer)` asks once per published event, before the
 event goes to the topic's subscribers on this worker. The observer can refuse it.
 
+There is no built-in ceiling, because only the application knows which requests
+share a scarce resource such as a database pool. Refuse them in `handle`:
+
+```js
+// src/hooks.server.js
+export async function handle({ event, resolve }) {
+  if (event.platform?.pressure.inflightRequests > 200 && event.url.pathname.startsWith('/api/reports')) {
+    return new Response('Busy, try again', { status: 503, headers: { 'retry-after': '5' } });
+  }
+  return resolve(event);
+}
+```
+
 ```js
 // src/hooks.ws.js
 import { reserve } from '#lib/server/budget.js';

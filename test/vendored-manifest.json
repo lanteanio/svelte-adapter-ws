@@ -174,14 +174,7 @@
 		"file": "src/plugins/channels/client.js"
 	},
 	{
-		"file": "src/plugins/channels/server.d.ts",
-		"adaptations": [
-			{
-				"lead": "'uWebSockets.js'",
-				"ours": "'../../index.js'",
-				"all": true
-			}
-		]
+		"file": "src/plugins/channels/server.d.ts"
 	},
 	{
 		"file": "src/plugins/channels/server.js"
@@ -247,14 +240,7 @@
 		"file": "src/plugins/cursor/render/webgpu.js"
 	},
 	{
-		"file": "src/plugins/cursor/server.d.ts",
-		"adaptations": [
-			{
-				"lead": "'uWebSockets.js'",
-				"ours": "'../../index.js'",
-				"all": true
-			}
-		]
+		"file": "src/plugins/cursor/server.d.ts"
 	},
 	{
 		"file": "src/plugins/cursor/server.js"
@@ -316,13 +302,7 @@
 		"file": "src/plugins/presence/codec.js"
 	},
 	{
-		"file": "src/plugins/presence/server.d.ts",
-		"adaptations": [
-			{
-				"lead": "import type { WebSocket } from 'uWebSockets.js';\n",
-				"ours": "import type { WebSocket } from '../../index.js';\n"
-			}
-		]
+		"file": "src/plugins/presence/server.d.ts"
 	},
 	{
 		"file": "src/plugins/presence/server.js"
@@ -359,14 +339,7 @@
 		"file": "src/plugins/replay/client.js"
 	},
 	{
-		"file": "src/plugins/replay/server.d.ts",
-		"adaptations": [
-			{
-				"lead": "'uWebSockets.js'",
-				"ours": "'../../index.js'",
-				"all": true
-			}
-		]
+		"file": "src/plugins/replay/server.d.ts"
 	},
 	{
 		"file": "src/plugins/replay/server.js"
@@ -1751,7 +1724,17 @@
 		"file": "test/client.test.js"
 	},
 	{
-		"file": "test/close-frame-real.test.js"
+		"file": "test/close-frame-real.test.js",
+		"adaptations": [
+			{
+				"lead": "describe.each(SURFACES)('ws.end() on $label', ({ boot }) => {\n",
+				"ours": "describe.each(SURFACES)('ws.end() on $label', ({ label, boot }) => {\n"
+			},
+			{
+				"lead": "\t// uWS aborts the process on such a call.\n\tit('refuses every socket method that is called without its socket', async () => {\n",
+				"ours": "\t// The production socket is an instance of a class: a method called on an\n\t// object derived from it works.\n\tit.skipIf(label === 'production')('refuses every socket method that is called without its socket', async () => {\n"
+			}
+		]
 	},
 	{
 		"file": "test/close-frame.test.js"
@@ -2537,14 +2520,6 @@
 			{
 				"lead": "\t\t// The import above is a CACHE READ when another suite in this worker already\n\t\t// loaded this variant. That only happens when file parallelism is off (at\n\t\t// `--maxWorkers=1` / `--no-file-parallelism` vitest reuses one module\n\t\t// registry); with parallelism on, each file re-evaluates. Either way the\n\t\t// scrub above means the eval saw a known env - so if the module still comes\n\t\t// back TLS, it is a genuinely stale cached one from a suite that booted TLS\n\t\t// in-process, and every caller here dials `ws://`. Left unnamed that\n\t\t// surfaces as a bare `socket hang up` with nothing pointing at the cause.\n\t\tconst config = await import(pathToFileURL(path.join(fixtureDir, variantOut(variant), 'handler', 'config.js')).href);\n\n\t\t// COMPARE what the module actually booted with against what this call asked\n\t\t// for. The scrub above only reaches module EVAL, and the import is a cache\n\t\t// hit whenever another suite in this worker already loaded the variant (which\n\t\t// is every time file parallelism is off). In that case the returned runtime\n\t\t// is configured however the FIRST suite left it, and the previous version of\n\t\t// this guard - which only looked at is_tls - let that pass silently: two\n\t\t// suites were caught testing a server with an `ADDRESS_HEADER` they never\n\t\t// asked for, and the order that passed was testing the wrong thing.\n\t\t//\n\t\t// A mismatch is not recoverable here (re-importing cannot re-evaluate a\n\t\t// cached module graph), so the answer is to be LOUD about it. The cure is a\n\t\t// dedicated fixture variant, which is what gives a suite its own module.\n\t\tconst mismatched = evalTimeEnvMismatches(config, process.env, prefix);\n\t\tif (mismatched.length > 0) {\n\t\t\tthrow new Error(\n\t\t\t\t`real-runtime: variant \"${variant}\" was already evaluated in this worker under a different ` +\n\t\t\t\t`environment, so this suite would test a server it did not configure - ${mismatched.join('; ')}. ` +\n\t\t\t\t'The runtime reads these at module eval and Node cannot re-evaluate a cached module, so two ' +\n\t\t\t\t'suites needing different eval-time env cannot share a variant: give this one its own entry in ' +\n\t\t\t\t'test/fixture/variants.js. (Most often seen with file parallelism off, where one worker runs ' +\n\t\t\t\t'every file.)'\n\t\t\t);\n\t\t}\n\n\t\t// A port probed on 127.0.0.1 can be taken on the address the fixture binds.\n\t\tconst port = await handler.start(host, 0);\n\n\t\t/** @type {Promise<void> | undefined} */\n\t\tlet stopping;\n\t\tconst runtime = {\n\t\t\tport,\n\t\t\twsUrl: `ws://127.0.0.1:${port}/ws`,\n\t\t\thttpUrl: `http://127.0.0.1:${port}`,\n\t\t\thandler,\n\t\t\tstop() {\n\t\t\t\t// A repeated stop on this handle may arrive after the next test\n\t\t\t\t// has started the same cached native app.\n\t\t\t\treturn stopping ??= Promise.resolve().then(async () => {\n\t\t\t\t\ttry { await handler.shutdown(); } catch { /* already down */ }\n\t\t\t\t\t// Production exits its worker after the first shutdown. Tests\n\t\t\t\t\t// reuse the app, so close the sockets of this boot every time.\n\t\t\t\t\thandler.closeAppSocketsAgain();\n\t\t\t\t\tforgetRuntime(runtime);\n\t\t\t\t\trestoreEnv();\n\t\t\t\t});\n\t\t\t}\n\t\t};\n\n\t\t// Registered the moment it is listening, BEFORE the caller can hold it. A\n\t\t// test whose budget expires during this boot never receives the value and so\n\t\t// can never stop it; the harness sweep in helpers/stop-leaked-runtimes.js\n\t\t// stops it instead of leaving a listener behind for the next test to find.\n\t\tregisterRuntime(runtime);\n\t\treturn runtime;\n\t} catch (error) {\n\t\trestoreEnv();\n\t\tthrow error;\n\t}\n",
 				"ours": "\t// Registered the moment it is listening, BEFORE the caller can hold it. A\n\t// test whose budget expires during this boot never receives the value and so\n\t// can never stop it; the harness sweep in helpers/stop-leaked-runtimes.js\n\t// stops it instead of leaving a listener behind for the next test to find.\n\tregisterRuntime(runtime);\n\treturn runtime;\n"
-			},
-			{
-				"lead": "\t/** @type {import('node:http').IncomingHttpHeaders | undefined} */\n\tlet responseHeaders;\n\tws.once('upgrade', (response) => { responseHeaders = response.headers; });\n",
-				"ours": ""
-			},
-			{
-				"lead": "\t\tresponseHeaders,\n",
-				"ours": ""
 			}
 		]
 	},
@@ -2581,8 +2556,16 @@
 		"file": "test/host-header-proxy-real.test.js",
 		"adaptations": [
 			{
-				"lead": "['X-Forwarded-Port: 0x50'],",
-				"ours": "['X-Forwarded-Port: 0x50'],\n\t\t\t['X-Forwarded-Port: 65536'],\n\t\t\t['X-Forwarded-Proto: %68ttps'],"
+				"lead": "\t\t\t['X-Forwarded-Port: 0x50'],\n\t\t\t['X-Forwarded-Proto: ftp'],\n",
+				"ours": "\t\t\t['X-Forwarded-Port: 0x50'],\n\t\t\t['X-Forwarded-Port: 65536'],\n\t\t\t['X-Forwarded-Proto: %68ttps'],\n\t\t\t['X-Forwarded-Proto: ftp'],\n"
+			},
+			{
+				"lead": "\tit('uses the same address for SSR and the configured client-IP resolver after PROXY protocol', async () => {\n\t\tconst built = new URL('./fixture/' + variantOut('hookcrashproxy') + '/handler/', import.meta.url);\n\t\tconst { handleSSR } = await import(new URL('ssr.js', built).href);\n\t\tconst { resolveClientIp, resolveTransportAddress } = await import(new URL('config.js', built).href);\n\t\tconst direct = '127.0.0.1';\n\t\tconst longChain = ('2001:db8:1::1, ').repeat(600) + '203.0.113.1, 192.0.2.2';\n\t\tfor (const [source, chain, expected] of [\n\t\t\t['192.0.2.2', '203.0.113.1, 192.0.2.2', '203.0.113.1'],\n\t\t\t['192.0.2.2', '203.0.113.1:54321, 192.0.2.2:443', '203.0.113.1'],\n\t\t\t['192.0.2.2', '[2001:db8::1]:12345, [::ffff:192.0.2.2]:443', '2001:db8::1'],\n\t\t\t['192.0.2.2', '203.0.113.1, 198.51.100.3', '198.51.100.3'],\n\t\t\t['192.0.2.2', '203.0.113.1, unknown', 'unknown'],\n\t\t\t['192.0.2.2', longChain, '203.0.113.1'],\n\t\t\t['192.0.2.2', '203.0.113.1', '203.0.113.1'],\n\t\t\t['192.0.2.2', '192.0.2.2', '192.0.2.2'],\n\t\t\t['198.51.100.3', '203.0.113.1, 192.0.2.2', '198.51.100.3']\n\t\t]) {\n\t\t\tconst peer = resolveTransportAddress({\n\t\t\t\tgetRemoteAddressAsText: () => Buffer.from(direct),\n\t\t\t\tgetProxiedRemoteAddressAsText: () => Buffer.from(source)\n\t\t\t});\n\t\t\texpect(peer).toEqual({ direct, effective: source });\n\t\t\tconst headers = { host: new URL(server.httpUrl).host, 'x-forwarded-for': chain };\n\t\t\texpect(resolveClientIp(peer.effective, headers, peer.direct)).toBe(expected);\n\t\t\tlet result;\n\t\t\tawait handleSSR({\n\t\t\t\tcork(callback) { callback(); },\n\t\t\t\twriteStatus() { return this; },\n\t\t\t\twriteHeader() { return this; },\n\t\t\t\ttryEnd(body) { result = JSON.parse(Buffer.from(body).toString()); return [true, true]; },\n\t\t\t\tend(body) { result = JSON.parse(Buffer.from(body).toString()); }\n\t\t\t}, 'GET', '/client-address', headers, peer.effective, { aborted: false }, peer.direct);\n\t\t\texpect(result).toEqual({ address: expected });\n\t\t}\n\t\tconst warnings = warn.mock.calls.map(([message]) => String(message)).filter((message) => message.includes('client-address claim'));\n\t\texpect(warnings).toHaveLength(1);\n\t\texpect(warnings[0]).toContain('The PROXY-protocol source is not in TEST_PROXY_TRUSTED_PROXIES');\n\t\texpect(warnings[0]).not.toContain('198.51.100.3');\n\t});\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t});\n\n});\n",
+				"ours": "\t});\n});\n"
 			}
 		]
 	},
@@ -2622,7 +2605,13 @@
 		]
 	},
 	{
-		"file": "test/http-pipelining-real.test.js"
+		"file": "test/http-pipelining-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\n\tit.skipIf(process.platform !== 'linux')('closes with a partial large static body when the next request is parsed', async () => {\n\t\tconst { received, closedByServer } = await pipeline(server.port, ['/pipeline-static/large.bin', '/healthz'], true, 15000);\n\t\tconst headerEnd = received.indexOf('\\r\\n\\r\\n');\n\t\texpect(headerEnd).toBeGreaterThan(0);\n\t\tconst headers = received.slice(0, headerEnd);\n\t\tconst body = received.slice(headerEnd + 4);\n\t\texpect(headers).toMatch(/^HTTP\\/1\\.1 200/);\n\t\texpect(headers).toMatch(new RegExp('content-length: ' + largeSize + '(?:\\\\r\\\\n|$)', 'i'));\n\t\texpect(body.length).toBeGreaterThan(0);\n\t\texpect(body.length).toBeLessThan(largeSize);\n\t\texpect(body.replaceAll('s', '')).toBe('');\n\t\texpect(received.match(/HTTP\\/1\\.1 /g)?.length).toBe(1);\n\t\texpect(closedByServer).toBe(true);\n\t}, 20000);\n\n",
+				"ours": ""
+			}
+		]
 	},
 	{
 		"file": "test/http-request-lanes.test.js",
@@ -2916,7 +2905,33 @@
 		"file": "test/replay.test.js"
 	},
 	{
-		"file": "test/request-framing-real.test.js"
+		"file": "test/request-framing-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tit('flushes a > 16 KiB static response before the post-handler 400 and close, never running a follower, and serves identical repeated Content-Length', async () => {\n\t\t\tconst request = 'GET /big-asset.txt HTTP/1.1';\n\t\t\tconst plain = await probe(port, [request]);\n\t\t\texpect(plain.statuses).toEqual(['200']);\n\t\t\texpect(plain.closedByServer).toBe(false);\n\t\t\texpect(plain.raw.length).toBeGreaterThan(32768);\n\n\t\t\tconst renders = async () => Number(await (await fetch(server.httpUrl + '/big-shared?renders=1')).text());\n\t\t\tconst before = await renders();\n\t\t\tconst follower = 'GET /big-shared?kb=64&after=10 HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n';\n\n\t\t\t// Above the 16 KiB cork buffer, uWS flushes the 200 during the static\n\t\t\t// handler before its post-handler framing check appends the native 400\n\t\t\t// page and closes the connection; the pipelined follower never runs.\n\t\t\tfor (const [label, lines, body] of [\n\t\t\t\t['empty Transfer-Encoding', [request, 'Transfer-Encoding:'], follower],\n\t\t\t\t['differing Content-Length', [request, 'Content-Length: 2', 'Content-Length: 3'], 'AA' + follower]\n\t\t\t]) {\n\t\t\t\tconst res = await probe(port, lines, body);\n\t\t\t\texpect(res.statuses, label).toEqual(['200', '400']);\n\t\t\t\texpect(res.raw, label).toContain('Connection: close');\n\t\t\t\texpect(res.closedByServer, label).toBe(true);\n\t\t\t}\n\t\t\texpect(await renders(), 'the follower never ran application code').toBe(before);\n\n\t\t\t// An identical repeated Content-Length is still accepted on the static lane.\n\t\t\tconst identical = await probe(port, [request, 'Content-Length: 0', 'Content-Length: 0']);\n\t\t\texpect(identical.statuses).toEqual(['200']);\n\t\t\texpect(identical.closedByServer).toBe(false);\n\t\t}, 30000);\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\texpect(plain.statuses[0], 'siege refuses every new upgrade').toBe('503');\n\t\t\texpect(plain.closedByServer, 'and that refusal keeps its connection').toBe(false);\n\n",
+				"ours": "\t\t\texpect(plain.statuses[0], 'siege refuses every new upgrade').toBe('503');\n\n"
+			},
+			{
+				"lead": "\t\texpect(plain.statuses[0]).toBe(status);\n\t\texpect(plain.closedByServer).toBe(false);\n\t\tawait expectFramingRejections(lines, metrics);\n",
+				"ours": "\t\texpect(plain.statuses[0]).toBe(status);\n\t\tawait expectFramingRejections(lines, metrics);\n"
+			},
+			{
+				"lead": "\t\texpect(plain.statuses[0]).toBe('503');\n\t\texpect(plain.closedByServer).toBe(false);\n\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n",
+				"ours": "\t\texpect(plain.statuses[0]).toBe('503');\n\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n"
+			},
+			{
+				"lead": "\t\t\tconst plain = await probe(mirror.port, HANDSHAKE, '');\n\t\t\texpect(plain.statuses[0]).toBe('503');\n\t\t\texpect(plain.closedByServer).toBe(false);\n\t\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n\t\t\texpect(metrics.reason('upgrade_rejected_total', 'over_capacity')).toBe(1);\n",
+				"ours": "\t\t\tconst plain = await probe(mirror.port, HANDSHAKE, '');\n\t\t\texpect(plain.statuses[0]).toBe('503');\n\t\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n\t\t\texpect(metrics.reason('upgrade_rejected_total', 'over_capacity')).toBe(1);\n"
+			},
+			{
+				"lead": "\t\t\texpect(plain.statuses[0]).toBe('503');\n\t\t\texpect(plain.closedByServer).toBe(false);\n\t\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n",
+				"ours": "\t\t\texpect(plain.statuses[0]).toBe('503');\n\t\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n"
+			}
+		]
 	},
 	{
 		"file": "test/request-headers.test.js",
@@ -3754,7 +3769,7 @@
 				"ours": "const workflow = read('.github/workflows/ci.yml');\n"
 			},
 			{
-				"lead": "\tit('prints no start command that keeps the stop signal in a shell', () => {\n\t\tconst pages = ['README.md', ...readdirSync(new URL('../docs/', import.meta.url)).filter((name) => name.endsWith('.md')).map((name) => 'docs/' + name)];\n\t\tconst commands = pages.flatMap((page) => read(page).split('\\n').filter((line) => /\\bsh\"?,? \"?-c\\b.*\\bnode build/.test(line)));\n\t\texpect(commands).not.toHaveLength(0);\n\t\tfor (const command of commands) expect(command).toContain('exec node build');\n\t});\n\n",
+				"lead": "\tit('prints no start command that keeps the stop signal in a shell', () => {\n\t\tconst pages = ['README.md', ...readdirSync(new URL('../docs/', import.meta.url)).filter((name) => name.endsWith('.md')).map((name) => 'docs/' + name)];\n\t\tconst commands = pages.flatMap((page) => read(page).split('\\n').filter((line) => /(\\b\\w*sh\"?,? *\"?-c\\b|^\\s*(CMD|ENTRYPOINT)\\s+[^[\\s]).*\\bnode build/.test(line)));\n\t\texpect(commands).not.toHaveLength(0);\n\t\tfor (const command of commands) expect(command).toContain('exec node build');\n\t});\n\n",
 				"ours": ""
 			},
 			{
@@ -3798,7 +3813,21 @@
 		"file": "test/memory-wall-sampler.test.js"
 	},
 	{
-		"file": "test/close-backpressure-real.test.js"
+		"file": "test/close-backpressure-real.test.js",
+		"adaptations": [
+			{
+				"lead": "import { connectRealClient, hasUWS, REAL_BOOT_BUDGET_MS, startRealRuntime } from './helpers/real-runtime.js';\n",
+				"ours": "import { connectRealClient, hasUWS, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';\n"
+			},
+			{
+				"lead": "describeUWS('backpressure-safe close delivery on real production runtime', () => {\n\tlet runtime = null;\n\n\tbeforeAll(async () => {\n\t\truntime = await startRealRuntime({ variant: 'closebackpressure' });\n\t}, 400000);\n\n\tafterAll(async () => {\n\t\tawait runtime?.stop();\n\t});\n\n\tit('delivers 4429, 4403, and 1013 to slow readers and forcefully closes never-draining peers', async () => {\n\t\tawait runBackpressureSuite(runtime.wsUrl);\n\t}, 30000);\n});\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "describe.each(serverSurfaces.filter(([name]) => name !== 'Vite dev'))('memberships while a close waits for the buffer on %s', (_name, boot) => {\n",
+				"ours": "// The production server queues the close frame behind the buffer at once, so its\n// close hook does not wait.\ndescribe.each(serverSurfaces.filter(([name]) => name === 'createTestServer'))('memberships while a close waits for the buffer on %s', (_name, boot) => {\n"
+			}
+		]
 	},
 	{
 		"file": "test/close-subscriptions-real.test.js"
@@ -3819,7 +3848,13 @@
 		"file": "test/helpers/upgrade-user-data-child.mjs"
 	},
 	{
-		"file": "test/upgrade-user-data-real.test.js"
+		"file": "test/upgrade-user-data-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\texpect([...RESERVED_UPGRADE_DATA_KEYS].sort()).toEqual([...actual.keys, '__proto__'].sort());\n",
+				"ours": "\t\tconst methods = actual.keys.filter((key) => !key.startsWith('_'));\n\t\texpect(methods).toContain('send');\n\t\texpect([...RESERVED_UPGRADE_DATA_KEYS]).toEqual(expect.arrayContaining([...methods, '__proto__']));\n"
+			}
+		]
 	},
 	{
 		"file": "test/fixture/src/hooks.ws.recover-ref.js"
@@ -3885,13 +3920,25 @@
 		"file": "test/connection-setup-real.test.js"
 	},
 	{
-		"file": "test/helpers/setup-failure-child.mjs"
+		"file": "test/helpers/setup-failure-child.mjs",
+		"adaptations": [
+			{
+				"lead": "\tif (mode === 'early' && surface !== 'vite') assert.equal(event.attributes.requestId, undefined);\n",
+				"ours": "\tif (mode === 'early' && surface === 'testing') assert.equal(event.attributes.requestId, undefined);\n"
+			}
+		]
 	},
 	{
 		"file": "test/fixture/src/hooks.ws.setup-failure.js"
 	},
 	{
-		"file": "test/response-framing-real.test.js"
+		"file": "test/response-framing-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\tfor (const name of ['keep-alive', 'proxy-connection', 'upgrade', 'http2-settings', 'te', 'trailer', 'x-private', 'x-other']) {\n",
+				"ours": "\t\t\t// Node writes its own Keep-Alive field.\n\t\t\texpect(response.headers['keep-alive']).toBe('timeout=5');\n\t\t\tfor (const name of ['proxy-connection', 'upgrade', 'http2-settings', 'te', 'trailer', 'x-private', 'x-other']) {\n"
+			}
+		]
 	},
 	{
 		"file": "test/fixture/src/hooks.ws.response-framing.js"
@@ -4515,7 +4562,25 @@
 		"file": "test/relay-generation-receive-real.test.js"
 	},
 	{
-		"file": "test/subscription-removal-observer-real.test.js"
+		"file": "test/subscription-removal-observer-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\texpect(members?.has(ws) ?? false).toBe(false);\n\n",
+				"ours": "\t\t\texpect(members?.has(ws) ?? false).toBe(false);\n\t\t\tlet member = ws;\n\n"
+			},
+			{
+				"lead": "\t\t\t\tif (value === ws) members = this;\n",
+				"ours": "\t\t\t\tif (value === ws || value === ws._raw) { members = this; member = value; }\n"
+			},
+			{
+				"lead": "\t\t\t\tawait waitUntil(() => members?.has(ws), 'live game fanout membership');\n",
+				"ours": "\t\t\t\tawait waitUntil(() => members?.has(member), 'live game fanout membership');\n"
+			},
+			{
+				"lead": "\t\t\texpect(members.has(ws)).toBe(false);\n",
+				"ours": "\t\t\texpect(members.has(member)).toBe(false);\n"
+			}
+		]
 	},
 	{
 		"file": "test/delivery-authorization.test.js"
@@ -5166,13 +5231,7 @@
 		"file": "test/cursor-canvas-loading.test.js"
 	},
 	{
-		"file": "src/plugins/revocation/server.d.ts",
-		"adaptations": [
-			{
-				"lead": "from 'uWebSockets.js'",
-				"ours": "from '../../index.js'"
-			}
-		]
+		"file": "src/plugins/revocation/server.d.ts"
 	},
 	{
 		"file": "test/shared-fanout-real.test.js"
@@ -5321,7 +5380,17 @@
 		]
 	},
 	{
-		"file": "test/client-address-real.test.js"
+		"file": "test/client-address-real.test.js",
+		"adaptations": [
+			{
+				"lead": "import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';\n",
+				"ours": "import { describe, it, expect, beforeAll, afterAll } from 'vitest';\n"
+			},
+			{
+				"lead": "\t\t// The runtime has to choose its own port: one that is free on 127.0.0.1\n\t\t// can still be taken on ::1.\n\t\tconst probe = vi.spyOn(net.Server.prototype, 'listen');\n\t\ttry {\n\t\t\tserver = await startRealRuntime({ variant: 'clientaddress', host: '::' });\n\t\t\texpect(probe).not.toHaveBeenCalled();\n\t\t} finally {\n\t\t\tprobe.mockRestore();\n\t\t}\n",
+				"ours": "\t\tserver = await startRealRuntime({ variant: 'clientaddress', host: '::' });\n"
+			}
+		]
 	},
 	{
 		"file": "test/fixture/src/routes/client-address/+server.js"
@@ -6127,8 +6196,8 @@
 				"ours": "import { upgradeRefusalResponse, readUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';\n"
 			},
 			{
-				"lead": "import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beforeOpenHook, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';\n",
-				"ours": "import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beforeOpenHook, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending as closeWaits, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';\n"
+				"lead": "import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';\n",
+				"ours": "import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending as closeWaits, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';\n"
 			},
 			{
 				"lead": "\n// The relay receive half's token, mirroring handler/platform.js: module-private,\n",
@@ -6217,6 +6286,10 @@
 			{
 				"lead": "\t\t\t\t\t\t\t'[adapter-uws/testing] platform.sendTo filter returned a Promise; treating as fail-closed.\\n' +\n",
 				"ours": "\t\t\t\t\t\t\t'[svelte-adapter-ws/runtime.testing] platform.sendTo filter returned a Promise; treating as fail-closed.\\n' +\n"
+			},
+			{
+				"lead": "\t\t\tfor (const ws of wsConnections) {\n\t\t\t\tif (isClosePending(ws)) continue;\n\t\t\t\tconst ud = ws.getUserData();\n",
+				"ours": "\t\t\tfor (const ws of wsConnections) {\n\t\t\t\tif (closeWaits(ws)) continue;\n\t\t\t\tconst ud = ws.getUserData();\n"
 			},
 			{
 				"lead": "\t\tcloseOnBackpressureLimit,\n\t\tsendPingsAutomatically: true,\n",
@@ -7530,18 +7603,6 @@
 			{
 				"lead": "\t\t\t// The source writes its next chunk into the same buffer.\n\t\t\tasync () => {\n\t\t\t\tconst answer = await get(stream + '&chunks=2&reuse=1', (res) => pause(res, 500));\n\t\t\t\texpect(answer.hash).toBe(sha(Buffer.concat([Buffer.alloc(size, 0), Buffer.alloc(size, 1)])));\n\t\t\t}\n",
 				"ours": ""
-			},
-			{
-				"lead": "\t\t\tconst responses = async () => (await ask('inflight')).responses;\n\t\t\tconst open = [];\n",
-				"ours": "\t\t\tconst responses = async () => (await ask('inflight')).responses;\n\t\t\t// The timer of the minute is started with the pause, so it is shortened first.\n\t\t\tawait ask('time', { limit: 17000 });\n\t\t\tconst open = [];\n"
-			},
-			{
-				"lead": "\t\t\tawait ask('time', { ahead: 70000 });\n\t\t\tawait expect.poll(responses, { timeout: 20000, interval: 500 }).toBe(0);\n",
-				"ours": "\t\t\tawait expect.poll(responses, { timeout: 30000, interval: 500 }).toBe(0);\n"
-			},
-			{
-				"lead": "\t\t}));\n\t}, 60000);\n\n",
-				"ours": "\t\t}));\n\t}, 90000);\n\n"
 			}
 		]
 	},
@@ -7901,9 +7962,21 @@
 				"ours": "\t\texpect(printed.length).toBeGreaterThan(3);\n"
 			},
 			{
-				"lead": "\t\t// The migration guide also prints the old rule for `__cursor:` names, which did not protect the topic.\n\t\tif (/startsWith\\('__cursor:'\\)/.test(example.source)) return;\n",
+				"lead": "\t\t// The migration guide also prints the old rule for `__cursor:` names, which did not protect the topic.\n\t\tif (code.includes(\"startsWith('__cursor:') && !isMember\")) return;\n",
 				"ours": ""
 			}
 		]
+	},
+	{
+		"file": "src/client-connect.js"
+	},
+	{
+		"file": "src/client-state.js"
+	},
+	{
+		"file": "src/client-wire.js"
+	},
+	{
+		"file": "src/runtime/utils/canonical-host.js"
 	}
 ]

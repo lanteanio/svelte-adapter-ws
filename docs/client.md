@@ -63,43 +63,21 @@ revocation, binary ingress, permanent closure and dropped sends. A page
 that imports only the status store omits those reports and the unused
 clock helpers. The connection still reports status changes to the store.
 
-## Browser download sizes
+## What a page loads
 
-Import only the helpers you need. For example, `connectCore` opens a
-connection for requests and sends without subscribing to topics. Import
-`connect` for the full connection API. Importing the client solely for its
-side effects emits no JavaScript.
+A bundler keeps only the parts of the client that the application names. Sizes are minified and Brotli-compressed, without Svelte itself, for an application that imports nothing else of the client:
 
-The table measures independent browser entries in bytes. Shared code means
-the rows do not add up to the size of an application. Plugin rows use the
-full subpath export.
+| Import | Size |
+|---|---:|
+| `status` | 5.5 KB |
+| `connectCore` | 8.2 KB |
+| `on` | 10.6 KB |
+| `connect` | 13.2 KB |
+| everything | 16.2 KB |
 
-| Import | Minified | Brotli | Included behavior |
-| --- | ---: | ---: | --- |
-| `status` | 17,430 | 6,762 | Observe connection status and retries |
-| `connect` | 43,217 | 14,694 | Open a connection with topic subscriptions |
-| `connectCore` | 22,749 | 8,518 | Open a connection for requests and sends |
-| `on` | 37,912 | 13,033 | Subscribe to a topic and receive events |
-| `crud` | 40,011 | 13,745 | Apply create, update and delete events to a collection |
-| Namespace `connect` and `status` | 43,616 | 14,805 | Open and observe a connection through two named members |
-| Full client | 51,099 | 17,269 | All client exports, including ingress writers |
-| `plugins/presence/client` | 41,385 | 14,115 | Track membership and expire stale entries |
-| `plugins/replay/client` | 40,824 | 14,062 | Recover missed events from a sequence offset |
-| `plugins/crdt/client` | 22,803 | 7,573 | Receive binary document frames |
-| `plugins/crdt/channel` | 143,312 | 43,203 | Synchronize a local Yjs document |
-| `plugins/cursor/client` | 68,407 | 23,682 | Subscribe to cursor updates and start the renderer on demand |
-| `plugins/smooth/client` | 103,233 | 34,513 | Predict, interpolate and decode cell updates immediately |
+`connect()` returns a connection that can do everything, so it brings sending, server requests and the authentication and URL options with it. A page that only reads topics needs `on()` and the stores built on it, which open the connection by themselves.
 
-These are minified browser ES modules built with esbuild 0.28.2, with
-Svelte supplied by the application. Node 24.24.0 compressed each file
-separately using Brotli 1.2.1 at default quality. The cursor measurement
-includes all statically imported chunks and excludes the lazy canvas
-renderer. Each entry can grow by 256 bytes or 2% rounded up, whichever
-is larger. Smaller downloads always fit.
-
-To print the measurements from the installed toolchain, set
-`CLIENT_BUNDLE_REPORT=1` and run
-`npm test -- test/client-bundles.test.js --reporter=verbose`.
+The pages of one application share the code of the connection. When one page uses `connect()`, a page that only shows `status` loads about 4 KB more than in the table, but no topic code.
 
 ## Wire revisions
 

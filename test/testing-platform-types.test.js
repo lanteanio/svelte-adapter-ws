@@ -8,6 +8,14 @@ it('types only the worker and connection capabilities the test server supplies',
 import type { PortableWebSocket, WebSocket, WebSocketHandler, SubscribeDenialReason as ServerReason } from 'svelte-adapter-ws';
 import type { SubscribeDenialReason as ClientReason } from 'svelte-adapter-ws/client';
 import { createTestServer, type TestWebSocketHandler } from '../src/testing.js';
+import { createChannel } from 'svelte-adapter-ws/plugins/channels';
+import { createCursor } from 'svelte-adapter-ws/plugins/cursor';
+import { createGroup } from 'svelte-adapter-ws/plugins/groups';
+import { createMiddleware } from 'svelte-adapter-ws/plugins/middleware';
+import { createPresence } from 'svelte-adapter-ws/plugins/presence';
+import { createRateLimit } from 'svelte-adapter-ws/plugins/ratelimit';
+import { authorizeReplay, createReplay } from 'svelte-adapter-ws/plugins/replay';
+import { createRevocation } from 'svelte-adapter-ws/plugins/revocation';
 
 const transient: ServerReason = 'INTERNAL_ERROR';
 declare const serverReason: ServerReason, clientReason: ClientReason;
@@ -50,6 +58,28 @@ const portableHooks: WebSocketHandler<{ id: string }> = {
 		platform.forEachSubscriber('room', (each) => { each.ping(); });
 	},
 	message(ws) { join(ws); ws.ping(); }
+};
+const presence = createPresence(), cursors = createCursor(), replay = createReplay();
+const group = createGroup('lobby', { onJoin: (member) => { member.ping(); } });
+const limiter = createRateLimit({ points: 1, interval: 1000, keyBy: (each) => each.getRemoteAddress().byteLength });
+const revocation = createRevocation<{ id: string }>({ key: (user) => user.id });
+const pluginHooks: WebSocketHandler<{ id: string }> = {
+	async open(ws: PortableWebSocket<{ id: string }>, { platform }) {
+		revocation.hooks.open(ws);
+		revocation.revoke('a', { keep: ws });
+		createChannel('todos', { created: (data) => data }).send(platform, ws, 'created', 1);
+		presence.join(ws, 'room', platform);
+		presence.hooks.subscribe(ws, 'room', { platform });
+		cursors.hooks.subscribe(ws, 'room', { platform });
+		await cursors.attach(ws, 'room', platform);
+		group.join(ws, platform);
+		limiter.consume(ws);
+		replay.replay(ws, 'room', 0, platform);
+		await authorizeReplay(ws, 'room', platform, () => {});
+		(await createMiddleware().run(ws, { topic: 'room', event: 'x' }, platform))?.ws.ping();
+	},
+	subscribe: presence.hooks.subscribe,
+	close: cursors.hooks.close
 };
 // @ts-expect-error So it has to be here.
 type PortableBare = PortableWebSocket;

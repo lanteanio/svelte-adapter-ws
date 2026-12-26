@@ -12,7 +12,7 @@ import { isSet } from 'node:util/types';
 /* global ENV_PREFIX */
 import { WebSocket, WebSocketServer } from './ws-transport.js';
 import { normalizeDeflateOffer, releaseIdleCompression } from './ws-deflate.js';
-import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, onPeerClose } from './ws-close.js';
+import { closeDrainOptions, endBehindCloseFrame, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, onPeerClose } from './ws-close.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
 import {
@@ -1853,7 +1853,7 @@ export async function handleUpgrade(req, socket, head) {
 						wsWrappers.delete(ws);
 						if (facade) wsConnections.delete(facade);
 						releaseConnectionPermitFor(ws);
-						try { ws.close(1011, 'Connection setup failed'); } catch { /* already gone */ }
+						try { ws.close(1011, 'Connection setup failed'); endBehindCloseFrame(ws); } catch { /* already gone */ }
 					}
 				});
 			} catch (error) {
@@ -2034,7 +2034,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		reportAttributionFailure(requestId, err);
 		unregisterSocket(rawWs);
 		releaseConnectionPermitFor(rawWs);
-		try { rawWs.close(1008, 'Attribution failed'); } catch { /* already gone */ }
+		try { rawWs.close(1008, 'Attribution failed'); endBehindCloseFrame(rawWs); } catch { /* already gone */ }
 		return;
 	}
 
