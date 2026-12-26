@@ -7844,7 +7844,17 @@
 		]
 	},
 	{
-		"file": "test/crdt-unsaved-limit.test.js"
+		"file": "test/crdt-unsaved-limit.test.js",
+		"adaptations": [
+			{
+				"lead": "\tlet store;\n",
+				"ours": "\tlet store, writers = 0;\n"
+			},
+			{
+				"lead": "\t\tconst doc = new Y.Doc();\n\t\tdoc.getMap('root').set(key, new Uint8Array(bytes));\n",
+				"ours": "\t\tconst doc = new Y.Doc();\n\t\t// A random id takes one byte less now and then, which decides who is the largest.\n\t\tdoc.clientID = 2 ** 28 + ++writers;\n\t\tdoc.getMap('root').set(key, new Uint8Array(bytes));\n"
+			}
+		]
 	},
 	{
 		"file": "test/cursor-cluster-real.test.js",
