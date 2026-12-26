@@ -47,20 +47,27 @@ export function closeStalledResponses(server, websocket = false) {
 
 	/** @param {import('node:net').Socket} socket */
 	function forget(socket) {
-		if (!open.delete(socket) || open.size > 0) return;
+		if (!open.delete(socket)) return;
+		socket.off('close', closed);
+		if (open.size > 0) return;
 		clearIntervalTimer(timer);
 		timer = null;
 	}
 
-	server.on(server instanceof HttpServer ? 'connection' : 'secureConnection', function watchForStall(/** @type {import('node:net').Socket} */ socket) {
-		if (socket.destroyed) return;
+	/** @this {import('node:net').Socket} */
+	function closed() { forget(this); }
+
+	/** @param {import('node:net').Socket} socket */
+	function watchForStall(socket) {
+		if (socket.destroyed || open.has(socket)) return;
 		open.set(socket, { sent: -1, since: 0 });
-		socket.once('close', () => forget(socket));
+		socket.on('close', closed);
 		if (timer === null) {
 			timer = setIntervalTimer(look, LOOK_MS);
 			timer.unref?.();
 		}
-	});
+	}
+	server.on(server instanceof HttpServer ? 'connection' : 'secureConnection', watchForStall);
 	// Node takes a connection for idle once the last answer was handed over, also
 	// while its rest still waits for a slow visitor, and server.close() ends the idle
 	// ones. Such an answer counts as unfinished until it is out.
@@ -77,6 +84,10 @@ export function closeStalledResponses(server, websocket = false) {
 		try { Object.getPrototypeOf(server).closeIdleConnections?.call(server); }
 		finally { for (const answer of unsent) answer.finished = true; }
 	};
-	// A WebSocket has its own limits.
-	if (websocket) server.on('upgrade', (_req, socket) => forget(socket));
+	if (websocket) {
+		// A WebSocket has its own limits.
+		server.on('upgrade', (_req, socket) => forget(socket));
+		// A refused handshake that keeps its connection returns to HTTP.
+		server.on(Symbol.for('svelte-adapter-ws.httpParserReady'), watchForStall);
+	}
 }
