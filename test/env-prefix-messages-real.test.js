@@ -118,7 +118,7 @@ describeUWS('runtime messages under envPrefix TEST_PROXY_', () => {
 		['a non-integer PORT', { PORT: 'eighty' }, 'TEST_PROXY_PORT must be a valid integer, got a string of 6 UTF-16 code units.', '"eighty"'],
 		['a negative SHUTDOWN_TIMEOUT', { SHUTDOWN_TIMEOUT: '-1' }, 'TEST_PROXY_SHUTDOWN_TIMEOUT must be >= 0, got a number below 0.', 'got -1'],
 		['an invalid CLUSTER_WORKERS', { CLUSTER_WORKERS: 'many' }, "[svelte-adapter-ws] Invalid CLUSTER_WORKERS value: 'a string of 4 UTF-16 code units'. Use a positive integer or 'auto' in TEST_PROXY_CLUSTER_WORKERS.", 'many'],
-		['an invalid CLUSTER_MODE', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'bogus' }, "[svelte-adapter-ws] Invalid CLUSTER_MODE: 'bogus'. Use 'reuseport' or 'acceptor' in TEST_PROXY_CLUSTER_MODE."]
+		['an invalid CLUSTER_MODE', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'bogus' }, "[svelte-adapter-ws] Invalid CLUSTER_MODE: 'bogus'. Use 'reuseport' (Linux), or unset TEST_PROXY_CLUSTER_MODE."]
 	])('refuses %s naming the prefixed setting', async (_name, settings, expected, omitted) => {
 		const { code, output } = await boot('hookcrashproxy', settings);
 		expect(code, output).not.toBe(0);
@@ -221,13 +221,13 @@ describeUWS('runtime messages under envPrefix TEST_PROXY_', () => {
 		const { code, output } = await boot('hookcrashproxy', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'reuseport', ...(linux ? { PORT: '0' } : {}) });
 		expect(code, output).toBe(1);
 		expect(output).toContain(linux
-			? 'Set TEST_PROXY_PORT to a real port, or use TEST_PROXY_CLUSTER_MODE=acceptor.'
+			? 'Set TEST_PROXY_PORT to a real port, or unset TEST_PROXY_CLUSTER_WORKERS.'
 			: 'Remove TEST_PROXY_CLUSTER_MODE to use the default acceptor mode.');
 	}, 40000);
 
 	it('names the prefixed boot deadline when it is clamped', async () => {
 		const { output } = await boot('hookcrashproxy', { CLUSTER_WORKERS: '2', WORKER_BOOT_TIMEOUT_MS: '1' }, { until: 'is below the' });
-		expect(output).toContain('[primary] TEST_PROXY_WORKER_BOOT_TIMEOUT_MS=1ms is below the');
+		expect(output).toContain('[svelte-adapter-ws/runtime.primary] TEST_PROXY_WORKER_BOOT_TIMEOUT_MS=1ms is below the');
 	}, 40000);
 
 	it('names the prefixed shutdown budget when it is unbounded', async () => {
@@ -238,7 +238,7 @@ describeUWS('runtime messages under envPrefix TEST_PROXY_', () => {
 
 	it('names the prefixed shutdown budget in the cluster primary', async () => {
 		const { output } = await boot('hookcrashproxy', { CLUSTER_WORKERS: '2', SHUTDOWN_TIMEOUT: '0' }, { until: 'istening on', shutdown: true });
-		expect(output).toContain('[primary] TEST_PROXY_SHUTDOWN_TIMEOUT=0: no shutdown budget');
+		expect(output).toContain('[svelte-adapter-ws/runtime.primary] TEST_PROXY_SHUTDOWN_TIMEOUT=0: no shutdown budget');
 	}, 40000);
 });
 
@@ -290,7 +290,7 @@ describeUWS('runtime messages with default envPrefix', () => {
 });
 
 describe('dev server messages under an envPrefix', () => {
-	const adapter = { name: 'adapter-uws', envPrefix: 'TEST_DEV_' };
+	const adapter = { name: 'adapter-ws', envPrefix: 'TEST_DEV_' };
 	/** @param {string} key @param {string} value @param {() => Promise<unknown>} fn */
 	async function withEnv(key, value, fn) {
 		const before = process.env[key];

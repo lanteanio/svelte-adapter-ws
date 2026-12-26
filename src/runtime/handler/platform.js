@@ -13,7 +13,7 @@ import {
 	WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM,
 	WS_SYNC_TOPIC_EPOCH, WS_TOPIC_IDS, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS,
 	beginPendingSubscribe, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe,
-	settleHeldSubscribe, membershipUnconfirmed, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership,
+	settleHeldSubscribe, membershipUnconfirmed, observableSubscriptions, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, releaseDerivedSubscriptions,
 	addLogicalSubscription, confirmServerGrant, recheckWireSubscriptions, removeLogicalSubscription, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, askHookAlone, joinedByServer, leaveDirect, reportsClosed
 } from '../utils/ws-symbols.js';
@@ -22,7 +22,7 @@ import {
 	MAX_SUBSCRIPTIONS_PER_CONNECTION
 } from '../utils/caps.js';
 import {
-	deniesUngrantedObserve, exceedsSubscriptionCap, hasAuthorizingSubscribeHook, readSubscribeHooks
+	deniesUngrantedObserve, exceedsSubscriptionCap, hasAuthorizingSubscribeHook, readSubscribeHooks, canSubscribeImmediately, wireSubscribeArmed
 } from '../utils/subscribe-policy.js';
 import { isValidWireTopic, createTopicHelperCache, detachName } from '../utils/topic.js';
 import { subscribeRecorded, unsubscribeRecorded, receivesTopic } from '../utils/subscription-topics.js';
@@ -193,8 +193,8 @@ const requestTimeouts = createCoarseTimingWheel({ tickMs: 250, slots: 256, exact
  * Whether the app ships its own subscribe authorization (a side-effect-only
  * plugin hook does not count).
  */
-function hasUserSubscribeHook() {
-	return hasAuthorizingSubscribeHook(wsModule);
+function hasUserSubscribeHook(hooks = wsModule) {
+	return hasAuthorizingSubscribeHook(hooks);
 }
 
 /**
@@ -227,8 +227,8 @@ function sendSubscribeDenied(facade, topic, ref, reason) {
  * @param {true} [authorizationOnly]
  * @returns {Promise<string | null>}
  */
-function runSubscribeHook(facade, topic, wireTopic = topic, authorizationOnly) {
-	return runSingleHook(wsModule, wsModule, facade, topic, wireTopic, authorizationOnly);
+function runSubscribeHook(facade, topic, wireTopic, hooks) {
+	return runSingleHook(wsModule, hooks, facade, topic, wireTopic);
 }
 
 /**
@@ -786,10 +786,11 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 	const prefix = envelopePrefix(topic, event);
 	const declined = wire?.state && codecDeclinesWire(wire, event, data, isRelay);
 	const capable = capCounts.has(wire?.capability);
-	const version = prepared ? prepared.version : wire?.schemaVersion;
 	const encodes = wire && !wire.state && (capable || excludeWs !== null);
 	let payload = !encodes ? null : isRelay ? relayEncoding.stateless(wire, event, data, topic)
 		: prepared?.encoded ? prepared.payload : encodeStatelessWirePayload(wire, event, data);
+	// The version belongs to the payload, so it is read after the encode.
+	const version = prepared ? prepared.version : wire?.schemaVersion;
 	const capturedBody = prepared ? prepared.body :
 		deliveryAuthorizationArmed || isRelay ? preparedBatchBody(options) : undefined;
 	const lazy = prepared ? capturedBody === null
@@ -1136,7 +1137,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 				const key = noSeq ? -id : id;
 				let frame = sharedFrameById.get(key);
 				if (!frame) {
-					frame = { payload: wireFrame(version, id, seqOnWire, sharedPayload, caps, epoch), frame: null };
+					frame = { payload: wireFrame(wire.schemaVersion, id, seqOnWire, sharedPayload, caps, epoch), frame: null };
 					sharedFrameById.set(key, frame);
 				}
 				// A dropped shared frame needs no poisoning: the payload was
@@ -2049,15 +2050,18 @@ export const platform = {
 			const compress = WS_COMPRESSION_ON && Boolean(options && options.compress === true);
 			let payload = null;
 			const stateful = wire.state;
-			let schemaVersion = wire.schemaVersion;
+			let schemaVersion;
 			if (caps && caps.has(wire.capability) && !wireStatePoisoned(ud, wire.capability)) {
 				if (stateful) {
 					// The codec's per-connection state, or null once it is gone: that
 					// frame is the codec's self-contained form.
 					const state = ensureWireState(ws, ud, wire);
 					payload = wire.encode(event, data, state);
-					if (payload != null && state != null) schemaVersion = encodedVersion(state, wire, ws, ud, poisonWireState);
-				} else payload = shared ? sharedPayload(shared, wire, event, data) : wire.encode(event, data);
+					if (payload != null) schemaVersion = state != null ? encodedVersion(state, wire, ws, ud, poisonWireState) : wire.schemaVersion;
+				} else {
+					payload = shared ? sharedPayload(shared, wire, event, data) : wire.encode(event, data);
+					schemaVersion = wire.schemaVersion;
+				}
 			}
 			if (payload == null) return sendDirectJson(ws, ud, topic, event, data, seq, compress, epoch, operation ? preparedBatchBody(options) : undefined, shared);
 			if (!isUint8Array(payload)) throw new TypeError('wire.encode must return Uint8Array or null');
@@ -2217,13 +2221,12 @@ export const platform = {
 				const prepared = new Array(count);
 				for (let i = 0; i < count; i++) {
 					const excluded = excludes[i] ?? opts?.excludeWs;
-					const version = wire?.schemaVersion;
 					const encoded = wire != null && (capCounts.has(wire.capability) || excluded != null);
 					const payload = encoded ? encodeStatelessWirePayload(wire, event, datas[i]) : undefined;
 					const skip = canSkip && encoded && binaryOnly(wire, payload, excluded, topic, wireReaders, mayPromote);
 					prepared[i] = {
 						body: skip ? null : bodies ? bodies[i] : prefix + envelopeData(datas[i]),
-						encoded, version,
+						encoded, version: wire?.schemaVersion,
 						missed,
 						// A codec can reuse its output buffer on the very next encode.
 						payload: payload == null ? payload : new Uint8Array(payload)
@@ -3014,6 +3017,7 @@ export const platform = {
 	 */
 	async subscribe(facade, topic) {
 		if (!isValidWireTopic(topic, true)) return 'INVALID_TOPIC';
+		detachName(topic);
 		let ud;
 		try {
 			ud = /** @type {any} */ (facade).getUserData();
@@ -3037,58 +3041,60 @@ export const platform = {
 			return null;
 		}
 		if (exceedsSubscriptionCap({ held, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) return 'RATE_LIMITED';
-		const counted = beginSubscribeCheck(facade, pendingSubscribeTotal(ud));
-		if (counted === null) {
-			noticeSubscribeLoop();
-			return 'RATE_LIMITED';
-		}
-		// Track the in-flight subscribe so a revocation landing during the
-		// hook await can cancel it: platform.unsubscribe tombstones the topic
-		// in the pending set and the landing below discards the grant instead
-		// of subscribing.
-		detachName(topic);
-		const pendingToken = beginPendingSubscribe(ud, topic, held, true);
-		let denial;
-		try { denial = await runUserSubscribeGate(facade, topic, 'platform'); }
-		finally { endSubscribeCheck(counted); }
-		// A closed socket is a counted abort on the programmatic path.
-		if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(facade))) {
-			settlePendingSubscribe(ud, topic, pendingToken);
-			counters.closedWsAborts++;
-			return null;
-		}
-		if (denial !== null) {
-			if (settleDeniedSubscribe(ud, topic, pendingToken, subs.has(topic)) === 'deny-unwind') {
-				unwindRevokedMembership(facade, topic);
-				runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: ud[WS_PLATFORM] });
+		const pending = pendingSubscribeTotal(ud);
+		if (!canSubscribeImmediately(topic, wsModule, held, pending)) {
+			const counted = beginSubscribeCheck(facade, pending);
+			if (counted === null) {
+				noticeSubscribeLoop();
+				return 'RATE_LIMITED';
 			}
-			return denial;
-		}
-		// Re-check after the await: a concurrent subscribe may have raced
-		// through while the hook ran. The membership's provenance decides
-		// whether this attempt acks it or unwinds it.
-		const heldAfter = subs.has(topic);
-		if (heldAfter) {
-			const heldVerdict = settleHeldSubscribe(ud, topic, pendingToken);
-			if (heldVerdict === 'ack') {
-				confirmServerGrant(subs, topic);
+			// Track the in-flight subscribe so a revocation landing during the
+			// hook await can cancel it: platform.unsubscribe tombstones the topic
+			// in the pending set and the landing below discards the grant instead
+			// of subscribing.
+			const pendingToken = beginPendingSubscribe(ud, topic, held, true);
+			let denial;
+			try { denial = await runUserSubscribeGate(facade, topic, 'platform'); }
+			finally { endSubscribeCheck(counted); }
+			// A closed socket is a counted abort on the programmatic path.
+			if (isSettledSubscriptionRegistry(subs) || (denial !== null && isSubscriptionSettled(facade))) {
+				settlePendingSubscribe(ud, topic, pendingToken);
+				counters.closedWsAborts++;
 				return null;
 			}
-			if (heldVerdict === 'deny-unwind') {
-				unwindRevokedMembership(facade, topic);
-				runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: ud[WS_PLATFORM] });
+			if (denial !== null) {
+				if (settleDeniedSubscribe(ud, topic, pendingToken, subs.has(topic)) === 'deny-unwind') {
+					unwindRevokedMembership(facade, topic);
+					runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: ud[WS_PLATFORM] });
+				}
+				return denial;
 			}
-			return 'FORBIDDEN';
-		}
-		if (exceedsSubscriptionCap({ held: heldAfter, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
-			// The hook admitted the topic and may have set up state for it (a
-			// plugin join, whose tap can take the last slot), so it is told.
-			if (settleDeniedSubscribe(ud, topic, pendingToken, true) === 'deny-unwind') {
-				runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: ud[WS_PLATFORM] });
+			// Re-check after the await: a concurrent subscribe may have raced
+			// through while the hook ran. The membership's provenance decides
+			// whether this attempt acks it or unwinds it.
+			const heldAfter = subs.has(topic);
+			if (heldAfter) {
+				const heldVerdict = settleHeldSubscribe(ud, topic, pendingToken);
+				if (heldVerdict === 'ack') {
+					confirmServerGrant(subs, topic);
+					return null;
+				}
+				if (heldVerdict === 'deny-unwind') {
+					unwindRevokedMembership(facade, topic);
+					runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: ud[WS_PLATFORM] });
+				}
+				return 'FORBIDDEN';
 			}
-			return 'RATE_LIMITED';
+			if (exceedsSubscriptionCap({ held: heldAfter, size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
+				// The hook admitted the topic and may have set up state for it (a
+				// plugin join, whose tap can take the last slot), so it is told.
+				if (settleDeniedSubscribe(ud, topic, pendingToken, true) === 'deny-unwind') {
+					runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: ud[WS_PLATFORM] });
+				}
+				return 'RATE_LIMITED';
+			}
+			if (!landPendingSubscribe(facade, ud, topic, pendingToken)) return 'FORBIDDEN';
 		}
-		if (!landPendingSubscribe(facade, ud, topic, pendingToken)) return 'FORBIDDEN';
 		try {
 			subscribeRecorded(facade, subs, topic);
 		} catch {
@@ -3118,10 +3124,9 @@ export const platform = {
 		let observerRequiresMembership = false;
 		if (requireGrant) {
 			observerRequiresMembership = requiresObserverMembership(wsModule.subscribe, wsModule.subscribeBatch);
-			let granted;
-			try { const ud = /** @type {any} */ (facade).getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
-			catch { counters.closedWsAborts++; return 'FORBIDDEN'; }
-			if (deniesUngrantedObserve(subscribeAuth.enabled, observerRequiresMembership, granted, topic)) {
+			const granted = observableSubscriptions(facade, topic);
+			if (granted === undefined) { counters.closedWsAborts++; return 'FORBIDDEN'; }
+			if (deniesUngrantedObserve(wireSubscribeArmed(subscribeAuth.enabled, facade.getUserData()), observerRequiresMembership, granted, topic)) {
 				noticeUnheldSnapshot(facade, topic, subscribeAuth.enabled, workerData?.startupNotices);
 				return 'FORBIDDEN';
 			}
@@ -3138,10 +3143,9 @@ export const platform = {
 		if (requireGrant) {
 			// Re-read after the async hook: a grant revoked inside that await
 			// must not produce an allow answer after it is gone.
-			let granted;
-			try { const ud = /** @type {any} */ (facade).getUserData(); granted = membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS]; }
-			catch { counters.closedWsAborts++; return 'FORBIDDEN'; }
-			if (deniesUngrantedObserve(subscribeAuth.enabled, observerRequiresMembership, granted, topic)) {
+			const granted = observableSubscriptions(facade, topic);
+			if (granted === undefined) { counters.closedWsAborts++; return 'FORBIDDEN'; }
+			if (deniesUngrantedObserve(wireSubscribeArmed(subscribeAuth.enabled, facade.getUserData()), observerRequiresMembership, granted, topic)) {
 				return 'FORBIDDEN';
 			}
 		}
@@ -3384,7 +3388,9 @@ export const platform = {
 	},
 	hlc: createHlc()
 };
-advertiseReplayAuthority(platform);
+// The topics whose epoch a connection was told stay out of an epoch reset.
+export const heldTopics = { has: (/** @type {string} */ topic) => numSubscribers(topic) > 0 };
+advertiseReplayAuthority(platform, () => heldTopics);
 
 // Captured at platform construction so internal delegation, relay, and
 // deliverReceived invoke the built-in methods directly, never a

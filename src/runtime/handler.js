@@ -166,13 +166,13 @@ if ((ssl_cert || ssl_key) && !is_tls) {
 
 if (isNaN(xff_depth) || xff_depth < 1) {
 	throw new Error(
-		`Invalid XFF_DEPTH: '${env('XFF_DEPTH', '1')}'. Must be a positive integer.`
+		`Invalid ${ENV_PREFIX}XFF_DEPTH: '${env('XFF_DEPTH', '1')}'. Must be a positive integer.`
 	);
 }
 
 if (isNaN(body_size_limit)) {
 	throw new Error(
-		`Invalid BODY_SIZE_LIMIT: '${env('BODY_SIZE_LIMIT')}'. Please provide a numeric value.`
+		`Invalid ${ENV_PREFIX}BODY_SIZE_LIMIT: '${env('BODY_SIZE_LIMIT')}'. Please provide a numeric value.`
 	);
 }
 

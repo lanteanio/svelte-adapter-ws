@@ -33,7 +33,7 @@ import { runSubscribeBatchHook } from '../utils/subscribe-hook-runner.js';
 import { flushWireRetirements, sendWireRetirement } from '../utils/wire-retirement.js';
 import {
 	carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook,
-	deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked,
+	deniesWireSubscribeLanding, readSubscribeHooks, wantsRecover, recoverIsRevoked,
 	deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame,
 	exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, wireSubscribeArmed
 } from '../utils/subscribe-policy.js';
@@ -121,7 +121,7 @@ import { platform, resolveSharedTopicOnSubscribe, flushCoalescedFor, hasUserSubs
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './resume-buffer.js';
 import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
 import { sendControl, CONTROL_GONE, CONTROL_REFUSED } from './control-egress.js';
-import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from '../utils/resume-authorization.js';
+import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from '../utils/resume-authorization.js';
 import { wsDebug, origin as pinnedOrigin, get_origin, isTrustedProxyPeer, host_header, protocol_header, port_header, address_header, bodyLimitFor, is_tls, resolveClientIp, resolveTransportAddress, armCloseHookAccounting } from './config.js';
 import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, settleEscapedRequest, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
@@ -2444,7 +2444,10 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 		sendDenied(facade, msg.topic, ref, 'RATE_LIMITED');
 		return;
 	}
-	const topicUngranted = () => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && !membershipUnconfirmed(userData, msg.topic), topic: msg.topic });
+	// One reading of the app's hooks per frame.
+	const hooks = readSubscribeHooks(wsModule);
+	let hasUserHook = hasUserSubscribeHook(hooks);
+	const topicUngranted = () => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: hasUserHook && !subscribeAuth.strict, held: subs.has(msg.topic) && !membershipUnconfirmed(userData, msg.topic), topic: msg.topic });
 	let refused = topicUngranted();
 	// A platform.subscribe that still waits for its hook decides instead.
 	const grant = refused ? runningServerGrants(facade, [msg.topic]) : undefined;
@@ -2471,7 +2474,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 		settlePendingSubscribe(userData, msg.topic, pendingToken);
 		return true;
 	};
-	const denial = await runUserSubscribeGate(facade, msg.topic, 'wire');
+	const denial = await runUserSubscribeGate(facade, msg.topic, 'wire', hooks);
 	if (stopClosedSubscribe()) return;
 	if (denial !== null) {
 		if (settleDeniedSubscribe(userData, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
@@ -2482,10 +2485,13 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 		sendDenied(facade, msg.topic, ref, denial);
 		return;
 	}
+	// A hook that is gone when its answer arrives no longer decides, so
+	// the topic needs a server grant from here on.
+	hasUserHook = hasUserHook && hasUserSubscribeHook();
 	// Post-await held re-check - except when a gap-fill was requested: live
 	// membership arriving during the await carries no history.
 	const _wantsRecover = wantsRecover({ hasResumeHook: wsModule.resume, recover });
-	if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(userData, msg.topic, pendingToken), topic: msg.topic })) {
+	if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: hasUserHook && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(userData, msg.topic, pendingToken), topic: msg.topic })) {
 		if (settleDeniedSubscribe(userData, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 			unwindRevokedMembership(facade, msg.topic);
 			runUnsubscribeHook(wsModule.unsubscribe, facade, msg.topic, { platform: userData[WS_PLATFORM] });
@@ -2529,7 +2535,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	let covered;
 	const _recoverRevoked = recoverIsRevoked({
 		held: subs instanceof Set && subs.has(msg.topic) && heldLandingWouldAck(userData, msg.topic, pendingToken),
-		wireAuthz: wireSubscribeArmed(subscribeAuth.enabled, userData) && (subscribeAuth.strict || !hasUserSubscribeHook()),
+		wireAuthz: wireSubscribeArmed(subscribeAuth.enabled, userData) && (subscribeAuth.strict || !hasUserHook),
 		cancelled: isPendingSubscribeCancelled(userData, msg.topic, pendingToken),
 		topic: msg.topic
 	});
@@ -2559,7 +2565,8 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 			if (capture) discardResumeCapture(capture);
 			return;
 		}
-		if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(userData, msg.topic, pendingToken), topic: msg.topic })) {
+		hasUserHook = hasUserHook && hasUserSubscribeHook();
+		if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: hasUserHook && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(userData, msg.topic, pendingToken), topic: msg.topic })) {
 			discardResumeCapture(capture);
 			if (settleDeniedSubscribe(userData, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 				unwindRevokedMembership(facade, msg.topic);
@@ -2593,7 +2600,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	// the grant is marked: stamping this attempt as post-revocation authority
 	// and then refusing the install left a revoked sibling's landing reading
 	// that mark as current. The batch lane checks first as well.
-	const allowed = !deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic), topic: msg.topic });
+	const allowed = !deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: hasUserHook && !subscribeAuth.strict, held: subs.has(msg.topic), topic: msg.topic });
 	// Landing settle: a revocation that bumped this subscribe's epoch while
 	// the hook was parked means the grant is discarded, not installed.
 	if (!landPendingSubscribe(facade, userData, msg.topic, pendingToken, allowed)) {
@@ -2673,7 +2680,9 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	}
 	// One reading of the app's hooks per frame - the reload path reassigns
 	// them, and a per-topic read could split one frame across two versions.
-	const _hasUserHook = hasUserSubscribeHook();
+	// Checked again after each await as on the single path.
+	const hooks = readSubscribeHooks(wsModule);
+	let _hasUserHook = hasUserSubscribeHook(hooks);
 	const _wireAuthz = wireSubscribeArmed(subscribeAuth.enabled, userData) && (subscribeAuth.strict || !_hasUserHook);
 	const _authzSubs = userData[WS_SUBSCRIPTIONS];
 	const ungranted = (/** @type {string} */ t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: _hasUserHook && !subscribeAuth.strict, held: _authzSubs instanceof Set && _authzSubs.has(t) && !membershipUnconfirmed(userData, t), topic: t });
@@ -2733,15 +2742,18 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	let batchDenials = null;
 	/** @type {Array<string | null> | null} */
 	let perTopicDenials = null;
-	if (wsModule.subscribeBatch && hookTopics.length > 0) {
-		batchDenials = await runSubscribeBatchHook(wsModule, wsModule, facade, hookTopics, hookWireTopics);
-	} else if (wsModule.subscribe) {
+	if (hookTopics.length > 0) {
+		batchDenials = await runSubscribeBatchHook(wsModule, hooks, facade, hookTopics, hookWireTopics);
+		if (stopClosedBatch()) return;
+	}
+	if (batchDenials === null && hooks.subscribe) {
 		perTopicDenials = await Promise.all(valid.map((t, i) =>
 			(authzDenied !== null && authzDenied[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
 				? Promise.resolve(null)
-				: runSubscribeHook(facade, prefixGateResults !== null ? prefixGateResults[i].topic : t, t)));
+				: runSubscribeHook(facade, prefixGateResults !== null ? prefixGateResults[i].topic : t, t, hooks)));
+		if (stopClosedBatch()) return;
 	}
-	if (stopClosedBatch()) return;
+	_hasUserHook = _hasUserHook && hasUserSubscribeHook();
 
 	const udSubs = userData[WS_SUBSCRIPTIONS];
 	assert(udSubs instanceof Set, 'subs.shape-batch', null);
@@ -2777,9 +2789,8 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 			// landing below reads it fresh too; a stale snapshot here disclosed
 			// a topic's history and then denied the subscription in the same
 			// frame. Both halves read the way the landing reads them: `armed`
-			// fresh, `hasUserHook` the frame's single reading, because an app
-			// hook appearing or vanishing mid-await must not split one batch
-			// across two authorization models.
+			// fresh, `hasUserHook` the frame's reading as long as the app still
+			// exports a hook. Without one the topic needs a server grant.
 			const denial = (authzDenied !== null && authzDenied[i] ? 'FORBIDDEN' : null)
 				?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
 				?? (recoverIsRevoked({ held: held && heldLandingWouldAck(userData, t, batchTokens[i]) && (!wireSubscribeArmed(subscribeAuth.enabled, userData) || (_hasUserHook && !subscribeAuth.strict) || heldSubscribeIsAuthorized(userData, t, batchTokens[i])), wireAuthz: wireSubscribeArmed(subscribeAuth.enabled, userData) && (subscribeAuth.strict || !_hasUserHook), cancelled: isPendingSubscribeCancelled(userData, t, batchTokens[i]), topic: t }) ? 'FORBIDDEN' : null)
@@ -2827,6 +2838,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 				if (batchCapture) discardResumeCapture(batchCapture);
 				return;
 			}
+			_hasUserHook = _hasUserHook && hasUserSubscribeHook();
 		}
 	}
 
@@ -2934,6 +2946,8 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 	const lastSeenEpochs = (msg.lastSeenEpochs && typeof msg.lastSeenEpochs === 'object')
 		? msg.lastSeenEpochs
 		: undefined;
+	/** @type {string[]} */
+	let unanswered = [];
 	if (wsModule.resume) {
 		const authorized = authorizeResumeTopics({
 			ud: userData,
@@ -2963,6 +2977,7 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 				});
 			} catch (err) {
 				reportResumeHookError(err);
+				unanswered = Object.keys(authorized.seqs);
 			} finally {
 				const prev = userData[WS_PENDING_RESUMES];
 				userData[WS_PENDING_RESUMES] = typeof prev === 'number' && prev > 0 ? prev - 1 : 0;
@@ -2970,6 +2985,9 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 		}
 	}
 	if (!wsConnections.has(facade) || isClosePending(facade) || isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS])) return;
+	for (const topic of unanswered) {
+		if (sendControl(facade, replayTruncatedFrame(topic)) === CONTROL_GONE) return;
+	}
 	sendControl(facade, resumedFrame(msg.ref));
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] resume sessionRef=%s', privateValueMetadata(msg.sessionId, 'session').ref);
 }

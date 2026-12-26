@@ -359,33 +359,3 @@ const { pathToFileURL } = require('node:url');
 	workerData.control.postMessage({ type: 'boot-error', error: err && err.stack ? err.stack : String(err) });
 });
 `;
-
-describeUWS('built-runtime platform.publishBatched O(1) fast path', () => {
-	let worker = null;
-	let control = null;
-	const clients = [];
-
-	afterAll(async () => {
-		for (const c of clients) c.close();
-		clients.length = 0;
-		if (control && worker) {
-			try {
-				await new Promise((resolve) => {
-					const onMsg = (m) => {
-						if (m.id === 'shutdown') { control.off('message', onMsg); resolve(); }
-					};
-					control.on('message', onMsg);
-					control.postMessage({ id: 'shutdown', cmd: 'stop' });
-					setTimeout(resolve, 5000);
-				});
-			} catch { /* stopping */ }
-			try { control.close(); } catch { /* closed */ }
-			await new Promise((resolve) => {
-				worker.once('exit', () => resolve());
-				setTimeout(resolve, 5000);
-			});
-			worker = null;
-			control = null;
-		}
-	}, 20_000);
-});

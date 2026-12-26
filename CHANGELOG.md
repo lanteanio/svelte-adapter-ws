@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Behind an `upgrade` hook, a presence or cursor snapshot request now needs the same
+  grant as a subscribe when the application exports no `subscribe` hook. A client could
+  ask for the snapshot of a topic it was not allowed to join.
+- A subscribe is refused when the application no longer exports the hook that was
+  deciding it, unless the server grants the topic. It was admitted without a decision
+  when a reload removed the hook in the meantime.
 - The `subscribe` hooks printed in the type comments refuse the topics they do not
   know. Returning nothing admits, and the older examples did that for every topic.
   If you copied one, return `false` at the end. The
@@ -731,6 +737,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `platform.subscribe()` joins at once when no hook has to be asked, so a value published
+  right after the call reaches the connection.
+- A failing `resume` hook tells the client which topics it could not catch up, so the page
+  loads them again. It looked like a session without a gap.
+- Restarting the sequence of other topics no longer changes the epoch of a topic that a
+  connection holds.
+- A binary value whose codec changes its `schemaVersion` while it encodes is sent with the
+  version that belongs to it.
+- Startup messages name each setting with the configured `envPrefix`.
 - `postureExport` no longer deletes a file or link that is already at its path. Only a
   socket that no process serves any more is replaced. When another server listens there,
   the new one leaves it alone and takes the path over once that server stops.

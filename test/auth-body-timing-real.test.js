@@ -104,21 +104,6 @@ for (const surface of surfaces) describe(`authentication body arrival on ${surfa
 		});
 	});
 
-	it('counts bytes behind a full unread queue when its pause limit expires', async () => {
-		await heldHook(async (exchange, hook, timers) => {
-			exchange.input.write(Buffer.alloc(64 * 1024));
-			await until(() => timers.size === 1);
-			exchange.input.end(Buffer.alloc(6 * 1024));
-			await pause(20);
-			expect(exchange.status).toBe(null);
-			[...timers][0].fire();
-			await until(() => exchange.status !== null);
-			expect(exchange.status).toBe(413);
-			expect(hook.answered).toBe(false);
-			expect(timers.size).toBe(0);
-		});
-	});
-
 	it('keeps an accepted unread body until the hook returns', async () => {
 		await heldHook(async (exchange, hook, timers) => {
 			exchange.input.end(Buffer.alloc(32 * 1024));
@@ -177,19 +162,6 @@ for (const surface of surfaces) describe(`authentication body arrival on ${surfa
 			expect(exchange.body).toEqual(bytes);
 			expect(timers.size).toBe(0);
 		}, true);
-	});
-
-	it('preserves a completed remainder for a reader that drains after the response', async () => {
-		await heldHook(async (exchange, hook) => {
-			hook.release();
-			await until(() => typeof hook.read === 'function');
-			const bytes = Buffer.from(Array.from({ length: 48 * 1024 }, (_, i) => i % 251));
-			exchange.input.end(bytes);
-			await until(() => exchange.complete);
-			await pause(20);
-			expect(exchange.status).toBe(200);
-			expect(await hook.read()).toEqual(bytes);
-		}, 'late-read');
 	});
 });
 

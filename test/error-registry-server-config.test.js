@@ -238,29 +238,6 @@ const killChild = () => {
 	child = null;
 };
 
-describeUWS('ADAPTER-ERR-CLUSTER-CONFIG-MODE', () => {
-	const builtEntry = path.join(fixtureDir, variantOut('default'), 'index.js');
-
-	beforeAll(() => {
-		expect(buildFixtureOnce()).toBe(true);
-	}, 400000);
-
-	afterEach(killChild);
-});
-
-describeUWS('ADAPTER-ERR-TLS-CIPHER-POLICY', () => {
-	// This variant carries a primary init hook that prints a marker when
-	// SLOW_PRIMARY_INIT_MS is set, so the output shows whether it ran, and
-	// writes PRIMARY_INIT_CIPHER_POLICY into the policy when that is set.
-	const builtEntry = path.join(fixtureDir, variantOut('slowprimary'), 'index.js');
-
-	beforeAll(() => {
-		expect(buildFixtureOnce('slowprimary')).toBe(true);
-	}, 400000);
-
-	afterEach(killChild);
-});
-
 describeUWS('ADAPTER-ERR-CLUSTER-CONFIG-COMPUTE', () => {
 	// This variant is built with websocket.workers.compute = 1, so a total
 	// worker count of 1 leaves no I/O worker to listen - exactly the cause the

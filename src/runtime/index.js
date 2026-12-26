@@ -29,6 +29,7 @@ import { formatVersionBanner, runtimeVersionInfo } from './version-info.js';
 import { startPostureExport } from './utils/posture-export.js';
 import { recordWorkerMessage, resolveBootTimeout, routeWorkerMessage, sweepWorkerHealth } from './worker-watchdog.js';
 import { certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertIdentity, reloadClusterTls } from './utils/tls-reload.js';
+import { describeValue } from './utils/option-values.js';
 import { readFdLimits, fdPreflightWarning } from './utils/fd-limit.js';
 import { createSdNotify } from './utils/sd-notify.js';
 import { emitLifecycleEvent, emitOperationalEvent, diagnosticError } from './diagnostic.js';
@@ -52,22 +53,30 @@ function sdReadyOnce() {
 }
 
 /**
- * Parse an integer env var strictly: '2.5', '3workers' and '1e2' are fatal
- * misconfigurations, not values to silently coerce.
- *
+ * The registered refusal lines keep their searchable prefix, which names the
+ * setting unprefixed; under an envPrefix this tail names the variable the
+ * operator actually sets.
  * @param {string} name
- * @param {string} raw
- * @param {number} floor
- * @returns {number}
  */
-function parseIntEnv(name, raw, floor) {
-	const value = Number(raw);
-	if (!Number.isInteger(value) || value < floor) {
-		throw new Error(
-			`Invalid ${name}: '${raw}'. Must be an integer >= ${floor}.`
-		);
+function prefixedSettingHint(name) {
+	return ENV_PREFIX ? ' in ' + ENV_PREFIX + name : '';
+}
+
+function describeIntEnv(raw, min) {
+	if (raw.trim() === '') return 'a blank string';
+	const n = Number(raw);
+	return describeValue(Number.isFinite(n) ? n : raw, { min });
+}
+
+function parseIntEnv(name, raw, min) {
+	const trimmed = raw.trim();
+	const n = Number(trimmed);
+	if (trimmed === '' || !Number.isInteger(n)) {
+		const shape = describeIntEnv(raw, min);
+		throw new Error(`${ENV_PREFIX}${name} must be a valid integer, got ${shape}.`);
 	}
-	return value;
+	if (n < min) throw new Error(`${ENV_PREFIX}${name} must be >= ${min}, got ${describeValue(n, { min })}.`);
+	return n;
 }
 
 export const host = env('HOST', '0.0.0.0');
@@ -262,7 +271,7 @@ if (is_primary) {
 
 	if (isNaN(num) || num < 1) {
 		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.CLUSTER_CONFIG_WORKERS,
-			`${cluster_workers}'. Use a positive integer or 'auto'.`));
+			`${describeIntEnv(cluster_workers, 1)}'. Use a positive integer or 'auto'${prefixedSettingHint('CLUSTER_WORKERS')}.`));
 		process.exit(1);
 	}
 
@@ -305,7 +314,7 @@ if (is_primary) {
 	}
 	if (cluster_mode !== 'reuseport') {
 		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.CLUSTER_CONFIG_MODE,
-			`${cluster_mode}'. Use 'reuseport' (Linux), or unset CLUSTER_MODE.`));
+			`${cluster_mode}'. Use 'reuseport' (Linux), or unset ${ENV_PREFIX}CLUSTER_MODE.`));
 		process.exit(1);
 	}
 	// An ephemeral port and a shared listening port are mutually exclusive by
@@ -317,7 +326,7 @@ if (is_primary) {
 	// production, because nothing downstream can notice it.
 	if (port === 0) {
 		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.CLUSTER_CONFIG_PORT,
-			`${num} worker(s) would each bind a different one). Set PORT to a real port, or unset CLUSTER_WORKERS.`));
+			`${num} worker(s) would each bind a different one). Set ${ENV_PREFIX}PORT to a real port, or unset ${ENV_PREFIX}CLUSTER_WORKERS.`));
 		process.exit(1);
 	}
 	if (process.platform !== 'linux') {
@@ -594,7 +603,7 @@ if (is_primary) {
 	const { bootTimeoutMs: WORKER_BOOT_TIMEOUT_MS, clamped: _boot_timeout_clamped } = resolveBootTimeout(_boot_timeout_raw, WORKER_BOOT_TIMEOUT_FLOOR_MS);
 	if (_boot_timeout_clamped) {
 		console.warn(
-			`[svelte-adapter-ws/runtime.primary] WORKER_BOOT_TIMEOUT_MS=${_boot_timeout_raw}ms is below the ${WORKER_BOOT_TIMEOUT_FLOOR_MS}ms floor ` +
+			`[svelte-adapter-ws/runtime.primary] ${ENV_PREFIX}WORKER_BOOT_TIMEOUT_MS=${_boot_timeout_raw}ms is below the ${WORKER_BOOT_TIMEOUT_FLOOR_MS}ms floor ` +
 			`(two heartbeat intervals) and would risk false-killing a healthy slow boot; using ${WORKER_BOOT_TIMEOUT_FLOOR_MS}ms.`
 		);
 	}
@@ -661,7 +670,7 @@ if (is_primary) {
 		// pre-start liveness responder, so its clock stays fresh under either
 		// timeout - only a genuine wedge goes stale. The sweep is the shared one
 		// the cluster sim runs too, so both judge a cohort the same way.
-		sweepWorkerHealth(workers, t, { steadyTimeoutMs: HEARTBEAT_TIMEOUT_MS, bootTimeoutMs: WORKER_BOOT_TIMEOUT_MS }, {
+		sweepWorkerHealth(workers, t, { steadyTimeoutMs: HEARTBEAT_TIMEOUT_MS, bootTimeoutMs: WORKER_BOOT_TIMEOUT_MS, bootTimeoutSetting: ENV_PREFIX + 'WORKER_BOOT_TIMEOUT_MS' }, {
 			escalate: (worker, meta, verdict) => {
 				console.error(
 					`[svelte-adapter-ws/runtime.primary] Worker ${meta.threadId} (${meta.slot.role}#${meta.slot.index}) ${verdict.reason}, asking it to exit...`
@@ -989,7 +998,7 @@ if (is_primary) {
 					if (bootSettings.restartOnStateDivergence) {
 						for (const [w] of workers) {
 							if (minoritySet.has(w.threadId)) {
-								console.error('[svelte-adapter-ws/runtime.primary] asking minority worker %d to exit to re-converge (RESTART_ON_STATE_DIVERGENCE=1)', w.threadId);
+								console.error(`[svelte-adapter-ws/runtime.primary] asking minority worker %d to exit to re-converge (${ENV_PREFIX}RESTART_ON_STATE_DIVERGENCE=1)`, w.threadId);
 								requestWorkerExit(w, 1);
 							}
 						}
@@ -1020,7 +1029,7 @@ if (is_primary) {
 				// is missing state its siblings have, and a restart is what re-syncs
 				// it. Off by default - logged and counted, never auto-killed.
 				if (bootSettings.restartOnStateDivergence) {
-					console.error('[svelte-adapter-ws/runtime.primary] asking worker %d to exit to re-sync after a relay gap (RESTART_ON_STATE_DIVERGENCE=1)', msg.threadId);
+					console.error(`[svelte-adapter-ws/runtime.primary] asking worker %d to exit to re-sync after a relay gap (${ENV_PREFIX}RESTART_ON_STATE_DIVERGENCE=1)`, msg.threadId);
 					requestWorkerExit(worker, 1);
 				}
 			} else if (msg.type === 'metrics-request') {

@@ -59,8 +59,8 @@ export const ssl_reload_debounce_ms = Number.isFinite(_ssl_debounce_raw) && _ssl
 export const ssl_sni_hosts = env('SSL_SNI_HOSTS', '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean);
 
 const originEnv = env('ORIGIN', undefined);
-export const origin = parse_origin(originEnv);
-export const canonical_host_aliases = parseCanonicalHostAliases(env('CANONICAL_HOST_ALIASES', ''), originEnv);
+export const origin = parse_origin(originEnv, ENV_PREFIX + 'ORIGIN');
+export const canonical_host_aliases = parseCanonicalHostAliases(env('CANONICAL_HOST_ALIASES', ''), originEnv, ENV_PREFIX);
 
 export const xff_depth = parseInt(env('XFF_DEPTH', '1'), 10);
 

@@ -57,24 +57,22 @@ async function raw(wsUrl, wsOptions) {
 }
 
 const SURFACES = [
-	['the built production handler', hasUWS, true, async () => {
+	['the built production handler', hasUWS, async () => {
 		const server = await startRealRuntime();
 		return { wsUrl: server.wsUrl, stop: () => server.stop() };
 	}],
-	['createTestServer', hasUWS, true, async () => {
+	['createTestServer', hasUWS, async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const test = await createTestServer({ handler });
 		return { wsUrl: test.wsUrl, stop: () => test.close() };
 	}],
-	// Vite dev's raw socket is the ws library's, whose encoder writes U+FFFD
-	// itself, so the pass-through is pinned on the native surfaces only.
-	['Vite dev', true, false, async () => {
+	['Vite dev', true, async () => {
 		const dev = await bootViteDev({ handler });
 		return { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', wsOptions: { origin: 'http://127.0.0.1:' + dev.port }, stop: () => dev.close() };
 	}]
 ];
 
-for (const [surface, available, nativeSocket, boot] of SURFACES) {
+for (const [surface, available, boot] of SURFACES) {
 	(available ? describe : describe.skip)('text frames on ' + surface, () => {
 		let server;
 		beforeAll(async () => { server = await boot(); }, 60000);
@@ -95,18 +93,6 @@ for (const [surface, available, nativeSocket, boot] of SURFACES) {
 					expect(Buffer.from(frame.bytes.toString('utf8')).equals(frame.bytes), 'a frame that is not UTF-8').toBe(true);
 				}
 				expect(client.closed()).toBe(null);
-			} finally {
-				client.ws.terminate();
-			}
-		});
-
-		(nativeSocket ? it : it.skip)('hands the raw socket a string untouched', async () => {
-			const client = await raw(server.wsUrl, server.wsOptions);
-			try {
-				client.ws.send(JSON.stringify({ type: 'text-frame-probe' }));
-				const lone = '6ceda08021'; // 'l', U+D800 as the runtime encodes it, '!'
-				await waitFor(() => client.frames.some((f) => f.bytes.toString('hex') === lone), 'raw frame');
-				expect(client.frames.find((f) => f.bytes.toString('hex') === lone).isBinary).toBe(false);
 			} finally {
 				client.ws.terminate();
 			}

@@ -275,32 +275,3 @@ describe('deliverStatefulWireBatch zero-clone exclusion pass', () => {
 		]);
 	});
 });
-
-describeUWS('production publishWireBatch noEcho zero-clone fanout', () => {
-	const CAP = 'probe.noecho-zeroclone:1';
-	let server;
-	let state;
-	let platform;
-
-	beforeAll(async () => {
-		server = await startRealRuntime();
-		state = await import('./fixture/build/handler/state.js');
-		({ platform } = await import('./fixture/build/handler/platform.js'));
-		state.capCounts.adjust(null, [CAP]);
-	}, 400000);
-
-	afterAll(async () => {
-		state?.capCounts.adjust([CAP], null);
-		await server?.stop();
-	});
-
-	function withSockets(topic, specs, run) {
-		const sockets = specs.map((caps) => makeMockWs(topic, caps));
-		for (const ws of sockets) state.wsConnections.add(ws);
-		try {
-			return run(sockets);
-		} finally {
-			for (const ws of sockets) state.wsConnections.delete(ws);
-		}
-	}
-});

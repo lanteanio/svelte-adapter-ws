@@ -11,7 +11,7 @@ import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
 import { WS_SUBSCRIPTIONS, WS_PLATFORM } from '../src/runtime/utils/ws-symbols.js';
 
 function viteServer(httpServer, kitVersion, loadModule, root = process.cwd()) {
-	const adapter = { name: 'adapter-uws' };
+	const adapter = { name: 'adapter-ws' };
 	// A connect-shaped chain: mounted layers match their route prefix, and
 	// layers the plugin puts at the front of the stack run first.
 	const stack = [];
@@ -47,7 +47,7 @@ function viteServer(httpServer, kitVersion, loadModule, root = process.cwd()) {
 }
 
 // The raw error detail line the plugin logs beside its structured diagnostic.
-const handlerErrorDetail = expect.stringMatching(/^\[adapter-uws\] handler (load|reload) error detail:$/);
+const handlerErrorDetail = expect.stringMatching(/^\[adapter-ws\] handler (load|reload) error detail:$/);
 
 // Vite's spelling of a module file: forward slashes on Windows.
 const viteId = file => process.platform === 'win32' ? file.replaceAll('\\', '/') : file;
@@ -176,7 +176,7 @@ describe('Vite server module loading', () => {
 		const root = path.resolve('test/fixture');
 		const server = viteServer(httpServer, 3, loaded, root);
 		Object.assign(server.config.plugins[0].api.options, {
-			adapter: { name: 'adapter-uws', websocketHandler: 'wsalias/handler.js' },
+			adapter: { name: 'adapter-ws', websocketHandler: 'wsalias/handler.js' },
 			alias: { wsalias: 'src/ws-alias' }
 		});
 		const plugin = uws();
@@ -195,7 +195,7 @@ describe('Vite server module loading', () => {
 		const loaded = vi.fn(async () => ({}));
 		const server = viteServer(httpServer, kitVersion, loaded);
 		const setup = server.config.plugins[0].api.options;
-		const adapter = { name: 'adapter-uws', websocketHandler: kitVersion === 2 ? '$lib/server/ws-alias-lib.js' : 'wswild/handler.js', websocketMetrics: 'wsalias/metrics.js' };
+		const adapter = { name: 'adapter-ws', websocketHandler: kitVersion === 2 ? '$lib/server/ws-alias-lib.js' : 'wswild/handler.js', websocketMetrics: 'wsalias/metrics.js' };
 		const alias = { wsalias: 'test/fixture/src/ws-alias', 'wswild/*': 'test/fixture/src/ws-wild/*' };
 		if (kitVersion === 2) setup.kit = { adapter, alias, files: { lib: 'test/fixture/src/lib' } };
 		else Object.assign(setup, { adapter, alias });
@@ -447,7 +447,7 @@ describe('development handler lifecycle', () => {
 			});
 			expect((await auth()).status).toBe(500);
 			expect(await upgrade()).toBe(500);
-			expect(errors).toHaveBeenCalledWith('[adapter-uws] handler load error detail:', expect.any(Error));
+			expect(errors).toHaveBeenCalledWith('[adapter-ws] handler load error detail:', expect.any(Error));
 			expect(handler.shutdown).toHaveBeenCalledOnce();
 			clock = 999;
 			expect((await auth()).status).toBe(500);
@@ -1740,7 +1740,7 @@ describe('development handler lifecycle', () => {
 		try {
 			await plugin.configureServer(server);
 			await listen(httpServer);
-			await vi.waitFor(() => expect(errorLog).toHaveBeenCalledWith('[adapter-uws] handler load error detail:', missing));
+			await vi.waitFor(() => expect(errorLog).toHaveBeenCalledWith('[adapter-ws] handler load error detail:', missing));
 			expect(await current().checkSubscribe(synthetic, 'room')).toBe('INTERNAL_ERROR');
 			// The failed import leaves its graph node under the spelling it was given.
 			expect(server.ssrLoadModule).toHaveBeenCalledExactlyOnceWith(viteId(file));
@@ -1834,7 +1834,7 @@ describe('development handler lifecycle', () => {
 		server.moduleGraph.getModulesByFile = vi.fn(() => undefined);
 		const plugin = uws({ handler: './handler.js' });
 		const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-		const details = () => errorLog.mock.calls.filter(([line]) => line === '[adapter-uws] handler load error detail:').length;
+		const details = () => errorLog.mock.calls.filter(([line]) => line === '[adapter-ws] handler load error detail:').length;
 		try {
 			await plugin.configureServer(server);
 			await listen(httpServer);

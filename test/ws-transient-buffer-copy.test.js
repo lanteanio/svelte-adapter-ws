@@ -427,9 +427,6 @@ describe('transient transport buffer isolation', () => {
 	});
 });
 
-describe('built production handler.js message/close buffer isolation and zero-copy ingress', () => {
-});
-
 describeUWS('real uWebSockets.js concurrent async hooks', () => {
 	for (const [label, messageAdmission] of [
 		['messageAdmission disabled', undefined],
