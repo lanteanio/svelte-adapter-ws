@@ -30,7 +30,9 @@ import {
 	CMD_ACTION_FLAG_ID,
 	CMD_ACTION_FLAG_XY,
 	CMD_ACTION_FLAG_ANGLE,
-	CMD_ACTION_FLAG_DATA,
+	CMD_ACTION_FLAG_DATA
+} from '../src/plugins/smooth/codec.js';
+import {
 	createCommandV2EncoderState,
 	createCommandV2DecoderState,
 	commitCommandV2EncoderState,
@@ -42,7 +44,7 @@ import {
 	encodeSmoothCommandV2,
 	prepareSmoothCommandV2,
 	decodeSmoothCommandV2
-} from '../src/plugins/smooth/codec.js';
+} from '../src/plugins/smooth/command-codec.js';
 import {
 	createSmoothAuthority,
 	smoothCommandV2IngressCodec,
@@ -315,7 +317,7 @@ describe('smooth.command:2 binary sub-ops (OP_CENTER, OP_CENTER_CLEAR, OP_ACTION
 		expect(payload.byteLength).toBe(9);
 		expect(payload[0]).toBe(CMD_OP_CENTER);
 
-		const frame = buildBinaryFrame(SMOOTH_COMMAND_V2_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ, 1, 0, payload);
+		const frame = buildBinaryFrame(SMOOTH_COMMAND_V2_SCHEMA_VERSION, 1, 0, payload, undefined, true);
 		expect(frame.byteLength).toBe(12);
 		expect(frame[0]).toBe(WIRE_BINARY_TAG);
 		expect(frame[1]).toBe(SMOOTH_COMMAND_V2_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ);

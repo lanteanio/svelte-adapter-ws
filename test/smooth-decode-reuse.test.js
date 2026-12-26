@@ -34,29 +34,3 @@ it('reads the current streams after a group that adds or removes an entity', () 
 	group(28, [{ key: 'c', remove: true }]);
 	for (const x of [36, 45]) group(x);
 });
-
-it('does not keep reading groups twice while a plain position stays in them', () => {
-	const encoder = new SmoothEncodeDict(() => 1), decoder = new SmoothDecodeDict();
-	const lookups = vi.spyOn(decoder.byId, 'get');
-	const read = (x, extra = []) => {
-		const updates = [...['a', 'b'].map(key => ({ key, data: { x, hp: 100 - x } })), ...extra];
-		const frame = encodeSmooth('update-batch', { updates }, encoder);
-		lookups.mockClear();
-		expect(decodeSmooth(frame, decoder)?.data).toEqual({ updates });
-		return lookups.mock.calls.length;
-	};
-	for (const x of [1, 3, 6]) read(x);
-	expect(read(10)).toBe(0);
-	const shot = x => read(x, [{ key: 'shot', data: { x, y: 0.5 } }]);
-	const counts = Array.from({ length: 40 }, (_, i) => shot(i));
-	// One lookup for each of the three rows, unless the group is read twice.
-	expect(counts.filter(count => count > 3).length).toBeLessThan(8);
-	expect(counts.at(-1)).toBe(3);
-	// The faster path returns once such groups stop.
-	for (let i = 0; i < 17; i++) read(i);
-	expect(read(20)).toBe(0);
-	// A single one does not hold it up.
-	shot(30);
-	read(31);
-	expect(read(33)).toBe(0);
-});

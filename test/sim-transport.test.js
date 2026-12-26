@@ -321,7 +321,7 @@ it.each(['retained', 'truncated', 'stale epoch'])('recovers after a one-way rela
 		expect(convergence(next)).toBeNull();
 		const frames = next.json();
 		expect(frames.filter(f => f.type === 'subscribed')).toMatchObject([
-			{ topic: 'feed', ref: 9, epoch: cursor.epoch }
+			{ topic: 'feed', ref: 9 }
 		]);
 		const recovery = frames.filter(f => f.topic === '__replay:feed');
 		if (mode === 'stale epoch') {

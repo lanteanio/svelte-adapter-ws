@@ -881,6 +881,46 @@ describe('deliverWebhook with controls (hooks)', () => {
 		expect(releaseCalls).toBe(1);
 	});
 
+	it.each(['timeoutMs', 'callbackTimeoutMs'])('sends nothing with a %s Node cannot time', async (name) => {
+		const breaker = createWebhookBreaker({ failureThreshold: 1 });
+		for (const value of [Infinity, NaN, 0, -1, 3e9]) {
+			const transform = () => { throw new Error('ran'); };
+			const outcome = await deliverWebhook(cfg({ [name]: value, transform }), 't', 'e', {}, { breaker, key: 'k' });
+			expect(outcome).toMatchObject({ ok: false, attempts: 0, err: { message: 'outbound webhook: ' + name + ' must be from 1 to 2147483647 milliseconds' } });
+		}
+		expect(srv.received).toHaveLength(0);
+		expect(await deliverWebhook(cfg({ [name]: 2147483647 }), 't', 'e', {}, { breaker, key: 'k' })).toEqual({ ok: true });
+		expect(srv.received).toHaveLength(1);
+	});
+
+	it('refuses an idempotency key no header can carry, without a retry or a verdict on the endpoint', async () => {
+		const taken = [];
+		const hooks = { key: 'k', breaker: createWebhookBreaker({ failureThreshold: 1 }), budget: { take: (key) => { taken.push(key); return true; } } };
+		const send = (key) => deliverWebhook(cfg({ retry: fastRetry, idempotencyKey: () => key }), 't', 'e', {}, hooks);
+		for (const key of ['order-\u6ce8\u6587', 'order-\u0100', 'a\u0001', 'a\u007f', 'a\r\nb', 'x'.repeat(257)]) {
+			expect(await send(key)).toMatchObject({ ok: false, attempts: 0, err: { message: expect.stringContaining('idempotency-key must be') } });
+		}
+		expect(taken).toEqual([]);
+		expect(srv.received).toHaveLength(0);
+		for (const key of ['order-\u00fc', 'a\tb~\u0080\u00ff']) {
+			expect(await send(key)).toEqual({ ok: true });
+		}
+		expect(srv.received).toHaveLength(2);
+	});
+
+	it('never waits longer than Node can time between two attempts', async () => {
+		const delays = [];
+		setRuntimeEnv({ rng: { float: () => 1 }, timers: { set(fn, ms) { delays.push(ms); return setTimeout(fn, ms === 10000 ? ms : 1); } } });
+		try {
+			srv.set((_req, res) => { res.writeHead(500); res.end(); });
+			const outcome = await deliverWebhook(cfg({ retry: { attempts: 2, initialDelayMs: 1e12, maxDelayMs: Infinity } }), 't', 'e', {});
+			expect(outcome).toMatchObject({ ok: false, attempts: 2 });
+		} finally {
+			resetRuntimeEnv();
+		}
+		expect(Math.max(...delays)).toBe(2147483647);
+	});
+
 	it('invokes release when breaker.success or breaker.failure throws', async () => {
 		let releaseCalls = 0;
 		const throwingVerdictBreaker = {

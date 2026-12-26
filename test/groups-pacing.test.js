@@ -28,11 +28,22 @@ function setup(options) {
 	};
 }
 
-it('sends a member that repeats its subscribe nothing', () => {
-	const { enter, lists } = setup();
-	const ws = mockWs();
-	for (let i = 0; i < 50; i++) expect(enter(ws)).toBeUndefined();
+it('answers a member that repeats its subscribe with the latest list once per cooldown', async () => {
+	const { platform, enter, lists } = setup();
+	const ws = mockWs(), answers = [];
+	expect(enter(ws)).toBeUndefined();
 	expect(lists(ws)).toBe(1);
+	for (let ms = 1; ms <= 1000; ms++) {
+		Promise.resolve(enter(ws)).then((answer) => answers.push(answer));
+		if (ms === 5) enter(mockWs());
+		await clock.advanceTo(ms);
+	}
+	expect(lists(ws)).toBe(5);
+	expect(platform.sent.filter((frame) => frame.ws === ws).at(-1).data).toHaveLength(2);
+	// It never stops being a member, so no answer is a refusal.
+	expect(answers.length).toBeGreaterThan(990);
+	expect(new Set(answers)).toEqual(new Set([undefined]));
+	expect(clock.uncaught).toEqual([]);
 });
 
 it('lets a page that left join again when the cooldown is over', async () => {

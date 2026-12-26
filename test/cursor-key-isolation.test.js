@@ -19,6 +19,12 @@ async function waitFor(check, label) {
 	}
 }
 
+/** The audience a snapshot is for, as the client joins it before it asks for one. */
+async function join(client, topic) {
+	client.send({ type: 'subscribe', topic: '__cursor:' + topic, ref: 'join' });
+	expect(await client.waitFor((f) => f?.type === 'subscribed' && f.ref === 'join', 3000)).not.toBeNull();
+}
+
 describe('cursor opaque random keys across trackers and residency rotation', () => {
 	let server = null;
 	let observer = null;
@@ -65,8 +71,10 @@ describe('cursor opaque random keys across trackers and residency rotation', () 
 		const moverB = await connectRealClient(server.wsUrl, { headers: { 'x-name': 'bravo', 'x-slot': 'b' } });
 		peers.push(moverA, moverB);
 
+		await join(moverA, topic);
 		moverA.send({ type: 'cursor-snapshot', topic });
 		const youA = await moverA.waitFor((f) => f?.topic === '__cursor:' + topic && f.event === 'you', 3000);
+		await join(moverB, topic);
 		moverB.send({ type: 'cursor-snapshot', topic });
 		const youB = await moverB.waitFor((f) => f?.topic === '__cursor:' + topic && f.event === 'you', 3000);
 
@@ -118,6 +126,7 @@ describe('cursor opaque random keys across trackers and residency rotation', () 
 			.map((f) => f.data);
 
 		// Snapshot gives a its initial key; first move reuses it and broadcasts join.
+		await join(a, topic);
 		a.send({ type: 'cursor-snapshot', topic });
 		await waitFor(() => cursorFrames(a, 'you').length === 1, 'snapshot you for a');
 		const firstKey = cursorFrames(a, 'you')[0].key;
@@ -128,6 +137,7 @@ describe('cursor opaque random keys across trackers and residency rotation', () 
 
 		// b's snapshot allocates its wsState under maxConnections: 1, evicting a
 		// and emitting a remove for firstKey; then b's move populates the room.
+		await join(b, topic);
 		b.send({ type: 'cursor-snapshot', topic });
 		await waitFor(() => cursorFrames(b, 'you').length === 1, 'you for b');
 		await waitFor(() => cursorFrames(a, 'remove').some((d) => d.key === firstKey), 'remove for evicted firstKey');

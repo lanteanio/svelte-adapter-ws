@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { guardSocketTopics, isValidSubscriptionTopic } from '../src/runtime/utils/subscription-topics.js';
+import { guardSocketSubscribe, guardSocketTopics, isValidSubscriptionTopic, LogicalSubscriptionSet, subscribeToCohort } from '../src/runtime/utils/subscription-topics.js';
 import {
 	accountClosedLogicalSubscriptions,
 	registerDerivedTopicPrefix,
@@ -130,20 +130,40 @@ describe('server-named subscription topics', () => {
 		expect(transport.publish.mock.contexts[0]).toBe(socket);
 	});
 
-	it('refuses invalid names before tracked membership changes', () => {
-		const memberships = new Set();
-		const socket = {
-			getUserData: () => ({ [WS_SUBSCRIPTIONS]: memberships }),
-			subscribe: vi.fn(() => true)
-		};
+	it('refuses invalid names before native or logical membership changes', () => {
+		const transport = { subscribe: vi.fn(() => true) };
+		const socket = Object.create(transport);
+		guardSocketSubscribe(socket);
+		const memberships = new LogicalSubscriptionSet();
 		for (const name of ['', ...unsafeTopics, 'x'.repeat(257), 'invalid\ud800']) {
+			expect(() => socket.subscribe(name)).toThrow(TypeError);
+			expect(() => memberships.add(name)).toThrow(TypeError);
 			expect(trackedSubscribe(socket, name)).toBe(false);
 		}
-		expect(socket.subscribe).not.toHaveBeenCalled();
+		expect(transport.subscribe).not.toHaveBeenCalled();
 		expect(memberships.size).toBe(0);
-		expect(trackedSubscribe(socket, 'r\u00f8om')).toBe(true);
-		expect(socket.subscribe).toHaveBeenCalledExactlyOnceWith('r\u00f8om');
+		expect(socket.subscribe('r\u00f8om')).toBe(true);
+		expect(transport.subscribe).toHaveBeenCalledExactlyOnceWith('r\u00f8om');
+		expect(memberships.add('r\u00f8om').add('r\u00f8om')).toBe(memberships);
 		expect([...memberships]).toEqual(['r\u00f8om']);
+	});
+
+	it('rejects an empty tracked topic on an unguarded socket before reading user data or subscribing', () => {
+		const memberships = new LogicalSubscriptionSet();
+		const joinCohort = vi.fn();
+		const socket = {
+			getUserData: vi.fn(() => ({ [WS_SUBSCRIPTIONS]: memberships, [WS_PLATFORM]: { [WS_COHORT_JOIN]: joinCohort } })),
+			subscribe: vi.fn(() => true)
+		};
+		expect(trackedSubscribe(socket, '')).toBe(false);
+		expect(socket.getUserData).not.toHaveBeenCalled();
+		expect(socket.subscribe).not.toHaveBeenCalled();
+		expect(joinCohort).not.toHaveBeenCalled();
+		expect(memberships.size).toBe(0);
+		expect(trackedSubscribe(socket, 'lobby')).toBe(true);
+		expect(socket.subscribe).toHaveBeenCalledExactlyOnceWith('lobby');
+		expect(joinCohort).toHaveBeenCalledExactlyOnceWith(socket, socket.getUserData.mock.results[0].value, 'lobby');
+		expect([...memberships]).toEqual(['lobby']);
 	});
 
 	it('applies the 256-unit cap to the base topic after registered plugin prefixes', async () => {
@@ -159,16 +179,18 @@ describe('server-named subscription topics', () => {
 			const p = presence();
 			const c = cursor();
 			const platform = mockPlatform();
-			const memberships = new Set();
+			const memberships = new LogicalSubscriptionSet();
 			const ws = mockWs({ id: 'max', [WS_SUBSCRIPTIONS]: memberships });
+			guardSocketSubscribe(ws);
 
 			// Presence join and sync accept a full 256-unit base topic.
 			p.join(ws, maxBase, platform);
 			expect(p.count(maxBase)).toBe(1);
 			expect(ws._topics.has('__presence:' + maxBase)).toBe(true);
 			expect(memberships.has('__presence:' + maxBase)).toBe(true);
-			const observerMemberships = new Set();
+			const observerMemberships = new LogicalSubscriptionSet();
 			const observerWs = mockWs({ id: 'observer', [WS_SUBSCRIPTIONS]: observerMemberships });
+			guardSocketSubscribe(observerWs);
 			await expect(p.sync(observerWs, maxBase, platform)).resolves.toBeUndefined();
 			expect(observerWs._topics.has('__presence:' + maxBase)).toBe(true);
 			expect(observerMemberships.has('__presence:' + maxBase)).toBe(true);
@@ -179,11 +201,13 @@ describe('server-named subscription topics', () => {
 			expect(memberships.has('__cursor:' + maxBase)).toBe(true);
 			expect(platform.sent.some((m) => m.topic === '__cursor:' + maxBase)).toBe(true);
 
-			// Tracked subscriptions use the same validated base-topic rule.
+			// Direct ws.subscribe, trackedSubscribe, and LogicalSubscriptionSet share the rule.
 			const customTopic = customPrefix + maxBase;
 			expect(trackedSubscribe(ws, customTopic)).toBe(true);
 			expect(ws._topics.has(customTopic)).toBe(true);
 			expect(memberships.has(customTopic)).toBe(true);
+			expect(ws.subscribe('__presence:' + maxBase)).toBe(true);
+			expect(memberships.add('__cursor:' + maxBase)).toBe(memberships);
 
 			// Refuses 257-unit base topics, unregistered long prefixes, nested prefixes,
 			// invalid characters inside derived topics, and malformed registered prefixes.
@@ -206,6 +230,8 @@ describe('server-named subscription topics', () => {
 			];
 			for (const bad of refused) {
 				expect(isValidSubscriptionTopic(bad)).toBe(false);
+				expect(() => ws.subscribe(bad)).toThrow(TypeError);
+				expect(() => memberships.add(bad)).toThrow(TypeError);
 				expect(trackedSubscribe(ws, bad)).toBe(false);
 			}
 			// Honors allowNonAscii=false on derived base topics as well.
@@ -217,8 +243,55 @@ describe('server-named subscription topics', () => {
 		}
 	});
 
+	it('guards own-method subscribe sockets idempotently while preserving raw cohort joins', () => {
+		const topics = new Set();
+		const rawSubscribe = vi.fn((topic) => {
+			topics.add(topic);
+			return true;
+		});
+		const socket = { subscribe: rawSubscribe };
+		guardSocketSubscribe(socket);
+		guardSocketSubscribe(socket);
+		expect(() => socket.subscribe('room\u0000json')).toThrow(TypeError);
+		expect(rawSubscribe).not.toHaveBeenCalled();
+		expect(topics.size).toBe(0);
+		expect(socket.subscribe('room')).toBe(true);
+		expect(subscribeToCohort(socket, 'room\u0000json')).toBe(true);
+		expect(rawSubscribe).toHaveBeenCalledTimes(2);
+		expect([...topics]).toEqual(['room', 'room\u0000json']);
+	});
+
+	it('stays safe when guardSocketSubscribe runs again after instrumentation wraps subscribe', () => {
+		for (const kind of ['prototype', 'own']) {
+			const rawTopics = [];
+			const rawSubscribe = vi.fn((topic) => {
+				rawTopics.push(topic);
+				return true;
+			});
+			const socket = kind === 'prototype'
+				? Object.create({ subscribe: rawSubscribe })
+				: { subscribe: rawSubscribe };
+			guardSocketSubscribe(socket);
+
+			const wrappedCalls = [];
+			const previous = socket.subscribe;
+			socket.subscribe = function (topic) {
+				wrappedCalls.push(topic);
+				return previous.call(this, topic);
+			};
+
+			// Re-guarding after instrumentation must not capture the wrapper or recurse.
+			guardSocketSubscribe(socket);
+			expect(socket.subscribe('room')).toBe(true);
+			expect(() => socket.subscribe('room\u0000json')).toThrow(TypeError);
+			expect(subscribeToCohort(socket, 'room\u0000bin')).toBe(true);
+			expect(wrappedCalls).toEqual(['room', 'room\u0000json']);
+			expect(rawTopics).toEqual(['room', 'room\u0000bin']);
+		}
+	});
+
 	it('returns false from trackedSubscribe on a settled subscription registry without side effects', () => {
-		const subs = new Set(['existing']);
+		const subs = new LogicalSubscriptionSet(['existing']);
 		accountClosedLogicalSubscriptions(subs);
 		const rawSubscribe = vi.fn(() => true);
 		const cohortJoin = vi.fn();

@@ -7,7 +7,7 @@
 // request, which is what lets a public target be shared.
 import { request } from 'node:http';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 (hasUWS ? describe : describe.skip)('SSR response sharing', () => {
@@ -92,6 +92,9 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 		['invalid s-maxage value with public', 'cc=public%2C%20s-maxage%3Dabc'],
 		['quoted zero s-maxage with public', 'cc=public%2C%20s-maxage%3D%220%22'],
 		['quoted positive s-maxage with public', 'cc=public%2C%20s-maxage%3D%2260%22'],
+		['s-maxage=0 behind a no-break space', 'cc=public%2C%C2%A0s-maxage%3D0'],
+		['private before a no-break space', 'cc=public%2C%20private%C2%A0'],
+		['private without its comma', 'cc=public%2C%20max-age%3D60%20private'],
 		['repeated s-maxage ending in zero', 'cc=s-maxage%3D60%2C%20s-maxage%3D0'],
 		['repeated s-maxage starting with zero', 'cc=s-maxage%3D0%2C%20s-maxage%3D60'],
 		['repeated Cache-Control headers with public and s-maxage=0', 'cc=public&cc=s-maxage%3D0'],
@@ -413,18 +416,21 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 		await warm(path);
 		const before = await stats(true);
 		const sockets = {};
-		const send = (context) => get(path, { 'x-context': context }, (req) => { sockets[context] = req; });
-		const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-		const a = send('a').catch(() => 'gone');
+		const send = (context, headers) => get(path, { 'x-context': context, ...headers }, (req) => { sockets[context] = req; });
+		// A request joins the render in flight in the turn that counts it.
+		const inFlight = (count) => vi.waitFor(() => expect(runtimeState.counters.inFlightCount).toBe(count), { timeout: 5000, interval: 5 });
+		await inFlight(0);
+		// Both leaders go away long before their renders would end.
+		const a = send('a', { 'x-delay': '2000' }).catch(() => 'gone');
 		await rendering(before.renders + 1);
 		// Waiters wake in the order they began to wait: b takes a's place,
 		// then c takes b's.
-		const b = send('b').catch(() => 'gone');
-		await pause(20);
+		const b = send('b', { 'x-delay': '2000' }).catch(() => 'gone');
+		await inFlight(2);
 		const c = send('c');
-		await pause(20);
+		await inFlight(3);
 		const d = send('d');
-		await pause(50);
+		await inFlight(4);
 		sockets.a.destroy();
 		await rendering(before.renders + 2);
 		sockets.b.destroy();
@@ -434,7 +440,9 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 		expect(rc.body).toBe('context=c accept=-');
 		expect(rd.body, 'd has followed two leaders and renders for itself').toBe('context=d accept=-');
 		expect((await stats()).renders - before.renders).toBe(4);
-	});
+		// The abandoned renders must not overlap the next case.
+		await inFlight(0);
+	}, 15000);
 
 	it('releases departed waiters immediately without waiting for a slow leader', async () => {
 		const path = fresh('cc=public');

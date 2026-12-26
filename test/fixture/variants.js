@@ -25,6 +25,8 @@ export const POSTURE_EXPORT_PATH = process.platform === 'win32'
 	? '\\\\.\\pipe\\svelte-adapter-ws-fixture-posture'
 	: join(tmpdir(), 'svelte-adapter-ws-fixture-posture.sock');
 
+const metricsParityWebSocket = { allowedOrigins: '*', protection: 'siege' };
+
 const traced = {
 	handler: './src/hooks.ws.tracing.js',
 	tracing: './src/tracing.hookcrash.js',
@@ -118,7 +120,7 @@ export const FIXTURE_VARIANTS = {
 	plugintaps: {
 		out: 'build-plugin-taps',
 		handler: './src/hooks.ws.plugin-taps.js',
-		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, allowSystemTopicSubscribe: true }
+		websocket: { authorizeWireSubscribe: false, allowedOrigins: '*', upgradeRateLimit: 100, allowSystemTopicSubscribe: true }
 	},
 	observermembership: {
 		out: 'build-observer-membership',
@@ -237,7 +239,26 @@ export const FIXTURE_VARIANTS = {
 		handler: null,
 		websocket: {
 			allowedOrigins: '*',
+			authorizeWireSubscribe: false,
 			upgradeRateLimit: 100
+		}
+	},
+
+	authAbort: {
+		out: 'build-auth-abort',
+		handler: './src/hooks.ws.auth-abort.js',
+		websocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }
+	},
+
+	// A fractional auth window exercises the HTTP Retry-After wire grammar.
+	authFraction: {
+		out: 'build-auth-fraction',
+		handler: null,
+		websocket: {
+			allowedOrigins: 'same-origin',
+			upgradeRateLimit: 100,
+			authPathRateLimit: 1,
+			authPathRateLimitWindow: 1.5
 		}
 	},
 
@@ -250,6 +271,7 @@ export const FIXTURE_VARIANTS = {
 		out: 'build-presence',
 		handler: './src/hooks.ws.presence.js',
 		websocket: {
+			authorizeWireSubscribe: false,
 			allowedOrigins: '*',
 			// Raised above the usual 100 because the delivery suite's load arm
 			// opens every connection from one loopback address, where the per-IP
@@ -258,6 +280,53 @@ export const FIXTURE_VARIANTS = {
 			// admission refusal it is.
 			upgradeRateLimit: 2000
 		}
+	},
+
+	// Server-initiated revocation (4403 plus a reason token) for the bundled
+	// client revocation suite.
+	revoke: {
+		out: 'build-revoke',
+		handler: './src/hooks.ws.revoke.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
+	},
+
+	observermembership: {
+		out: 'build-observer-membership',
+		handler: './src/hooks.ws.observer-membership.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
+	identityrevocation: {
+		out: 'build-identityrevocation',
+		handler: './src/hooks.ws.identity-revocation.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
+	},
+
+	// Two cursor trackers with a small per-tick mover bound, for the maxMovers
+	// suite on the built runtime.
+	cursormovers: {
+		out: 'build-cursormovers',
+		handler: './src/hooks.ws.cursor-movers.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
+	},
+
+	// Presence with a reconnect grace window and a close audit lane, for the
+	// intentional-departure suite. Its own build for the same reason as
+	// `presence`: the handler is a build-time choice.
+	presencegrace: {
+		out: 'build-presencegrace',
+		handler: './src/hooks.ws.presence-grace.js',
+		// Every case connects from one loopback address, where the per-IP
+		// upgrade limit acts as a global cap.
+		websocket: { authorizeWireSubscribe: false, allowedOrigins: '*', upgradeRateLimit: 2000 }
+	},
+
+	// Presence with a short heartbeat and worker-thread probe, for the
+	// two-worker cluster relay isolation suite.
+	presencecluster: {
+		out: 'build-presence-cluster',
+		handler: './src/hooks.ws.presence-cluster.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 2000 }
 	},
 
 	// Wire-subscribe authorization ARMED.
@@ -283,8 +352,37 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
-	// The SAME handler as `grant`, with the wire-subscribe gate DISARMED - the
-	// default posture for most applications, and the only one in which the
+	// The upgrade hook and the re-exported plugin hook with no explicit option.
+	upgradegrant: {
+		out: 'build-upgrade-grant',
+		handler: './src/hooks.ws.grant.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
+	// The init and shutdown examples of src/index.d.ts, indented with tabs.
+	hookexamples: {
+		out: 'build-hook-examples',
+		handler: './src/hooks.ws.hook-examples.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
+	// Subscription hooks whose exports change while a frame waits for an answer.
+	changingsubhooks: {
+		out: 'build-changing-sub-hooks',
+		handler: './src/hooks.ws.changing-subscribe-hooks.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
+	// An upgrade hook with an unmarked application subscribe hook masked by a
+	// marked side-effect-only plugin subscribeBatch hook.
+	mixedsubhooks: {
+		out: 'build-mixed-sub-hooks',
+		handler: './src/hooks.ws.mixed-subscribe-hooks.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
+	// The SAME handler as `grant`, with the wire-subscribe gate DISARMED -
+	// the only configuration in which the
 	// client-facing subscription-cap sites are reachable at all.
 	//
 	// With the gate armed, a client frame naming an ungranted topic is refused by
@@ -375,17 +473,37 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
-	// Byte-identical to `hookcrash`, in its own output directory so its own
-	// module, for the reason given at `addrhdr` below: its suite boots with
-	// HOST_HEADER, PORT_HEADER and PROTOCOL_HEADER set, which the runtime reads at
-	// module eval, and the suites booting `hookcrash` need them absent.
+	// The same hooks as `hookcrash`, with a prefixed environment and its own
+	// module graph: its suite boots with proxy header settings, which the
+	// runtime reads at module eval, and other suites need them absent.
 	hookcrashproxy: {
 		out: 'build-hook-crash-proxy',
+		envPrefix: 'TEST_PROXY_',
 		handler: './src/hooks.ws.hookcrash.js',
 		websocket: {
 			allowedOrigins: '*',
 			upgradeRateLimit: 100
 		}
+	},
+
+	// Prefixed, same-origin and without an upgrade hook: the startup refusal for
+	// a same-origin policy with no host pin is reachable, and names the prefixed
+	// settings that would supply one.
+	hookcrashpin: {
+		out: 'build-hook-crash-pin',
+		envPrefix: 'TEST_PIN_',
+		handler: './src/hooks.ws.hookcrash.js',
+		websocket: {
+			allowedOrigins: 'same-origin',
+			upgradeRateLimit: 100
+		}
+	},
+
+	// The prefix of the variables uWebSockets.js reads itself.
+	uwsprefix: {
+		out: 'build-uws-prefix',
+		envPrefix: 'UWS_',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
 	},
 
 	// An `attribution` export whose behavior is selected per connection through
@@ -414,12 +532,26 @@ export const FIXTURE_VARIANTS = {
 		out: 'build-egress',
 		handler: './src/hooks.ws.egress.js',
 		websocket: {
+			authorizeWireSubscribe: false,
 			allowedOrigins: '*',
 			upgradeRateLimit: 100,
 			egress: {
 				windowMs: 60000,
 				topic: { messages: 3, deliveries: 4 },
 				tenant: { messages: 2 }
+			}
+		}
+	},
+
+	egressexclusions: {
+		out: 'build-egress-exclusions',
+		handler: './src/hooks.ws.egress-exclusions.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100,
+			egress: {
+				windowMs: 60000,
+				topic: { deliveries: 5 }
 			}
 		}
 	},
@@ -435,6 +567,12 @@ export const FIXTURE_VARIANTS = {
 			upgradeRateLimit: 100,
 			authorizeWireSubscribe: 'strict'
 		}
+	},
+
+	reusedata: {
+		out: 'build-reuse-data',
+		handler: './src/hooks.ws.reuse-data.js',
+		websocket: { authorizeWireSubscribe: false, allowedOrigins: '*', upgradeRateLimit: 100 }
 	},
 
 	// Handshake header injection: the handler echoes a client-supplied value
@@ -504,6 +642,16 @@ export const FIXTURE_VARIANTS = {
 		}
 	},
 
+	// Hold a wire authorization while server code grants or tracks membership.
+	parkserverjoin: {
+		out: 'build-parkserverjoin',
+		handler: './src/hooks.ws.parkserverjoin.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100
+		}
+	},
+
 	// A parking `subscribe` hook that releases INTO a group join - so the
 	// revoked attempt's own hook installs tracked membership inside the
 	// begin/settle window, and the landing finds the topic held. The
@@ -525,6 +673,61 @@ export const FIXTURE_VARIANTS = {
 	recover: {
 		out: 'build-recover',
 		handler: './src/hooks.ws.recover.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100
+		}
+	},
+
+	// An app-owned `subscribe` hook plus an echoing `resume` hook, with the
+	// wire-subscribe gate at its default, so the standalone resume frame's
+	// topic decision is observable in the posture most apps run.
+	resumeauthz: {
+		out: 'build-resume-authz',
+		handler: './src/hooks.ws.resume-authz.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100
+		}
+	},
+
+	// No subscribe hook and the gate off: the open posture, where any valid topic
+	// may be resumed, with the groups plugin's namespace registered.
+	resumeopen: {
+		out: 'build-resume-open',
+		handler: './src/hooks.ws.resume-open.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100
+		}
+	},
+
+	latearm: {
+		out: 'build-late-arm',
+		handler: './src/hooks.ws.late-arm.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+
+	// A truthy non-function `subscribe` export with an echoing `resume` hook:
+	// the standalone resume lane must treat any truthy `subscribe` export as
+	// authorization in force rather than falling back to open access.
+	resumebadsub: {
+		out: 'build-resume-bad-sub',
+		handler: './src/hooks.ws.resume-bad-subscribe.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100
+		}
+	},
+
+	// A replaying `resume` hook and a recorded close code, for the back/forward
+	// cache suite: what a page restored from the cache is gap-filled with, and
+	// how its pagehide close reads on the server. Its own output directory
+	// because the resume export opens the recover lane for every suite built
+	// against it.
+	pagecache: {
+		out: 'build-page-cache',
+		handler: './src/hooks.ws.pagecache.js',
 		websocket: {
 			allowedOrigins: '*',
 			upgradeRateLimit: 100
@@ -694,9 +897,22 @@ export const FIXTURE_VARIANTS = {
 		out: 'build-metrics',
 		handler: null,
 		websocket: {
+			authorizeWireSubscribe: false,
 			allowedOrigins: '*',
 			upgradeRateLimit: 100,
 			metrics: './src/metrics.js'
+		}
+	},
+
+	// A registry whose gauges support remove(), in its own build so a child
+	// process can boot it with a substituted memory wall.
+	metricswall: {
+		out: 'build-metrics-wall',
+		handler: null,
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 100,
+			metrics: './src/metrics-removable.js'
 		}
 	},
 
@@ -714,6 +930,12 @@ export const FIXTURE_VARIANTS = {
 			allowedOrigins: '*',
 			upgradeRateLimit: 100
 		}
+	},
+
+	relaygeneration: {
+		out: 'build-relay-generation',
+		handler: './src/hooks.ws.relay-generation.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 1000, stateHashIntervalMs: 50 }
 	},
 
 	// Cross-worker state-hash reporting armed on a tight interval, so a real
@@ -744,6 +966,7 @@ export const FIXTURE_VARIANTS = {
 		out: 'build-seq-cap',
 		handler: null,
 		websocket: {
+			authorizeWireSubscribe: false,
 			allowedOrigins: '*',
 			upgradeRateLimit: 100,
 			maxTopicSeqEntries: 4
@@ -950,6 +1173,128 @@ export const FIXTURE_VARIANTS = {
 				perTickBudget: 1,
 				maxDeferred: 0
 			}
+		}
+	},
+hookjoin: { out: 'build-hook-join', handler: './src/hooks.ws.hook-join.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
+	hookjoinbatch: { out: 'build-hook-join-batch', handler: './src/hooks.ws.hook-join-batch.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
+	metricsparityconfigured: {
+		out: 'build-metrics-parity-configured',
+		handler: './src/hooks.ws.runtime-metrics.js',
+		websocket: { ...metricsParityWebSocket, metrics: './src/runtime-metrics-store.js' }
+	},
+	metricsparityhook: {
+		out: 'build-metrics-parity-hook',
+		handler: './src/hooks.ws.runtime-metrics.js',
+		websocket: metricsParityWebSocket
+	},
+	messagerate: { out: 'build-message-rate', handler: null, websocket: { allowedOrigins: '*', upgradeRateLimit: 100, messageAdmission: { perConnectionRate: 1, rateWindowMs: 60_000 } } },
+	lockeduserdata: { out: 'build-locked-user-data', handler: './src/hooks.ws.locked-user-data.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
+	cachebase: { out: 'build-cache-base', handler: null, base: '/foo' },
+	groupclientbatch: { out: 'build-group-client-batch', handler: './src/hooks.ws.group-client-batch.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
+	groupclient: { out: 'build-group-client', handler: './src/hooks.ws.group-client.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },
+	coalescedcap: { out: 'build-coalesced-cap', handler: './src/hooks.ws.coalesced-cap.js', websocket: { allowedOrigins: '*' } },
+	envelopenames: { out: 'build-envelope-names', handler: './src/hooks.ws.envelope-names.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 1000 } },
+	authbodytiming: {
+		out: 'build-auth-body-timing',
+		handler: './src/hooks.ws.body-budget.js',
+		websocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }
+	},
+	systemtopics: {
+		out: 'build-system-topics',
+		handler: './src/hooks.ws.system-topics.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+	receivedbatch: {
+		out: 'build-received-batch',
+		handler: null,
+		websocket: { authorizeWireSubscribe: false, allowedOrigins: '*', upgradeRateLimit: 100, compression: true, egress: { windowMs: 60000, topic: { messages: 1 } } }
+	},
+	// A worker that crashes during its init hook while the primary is stalled,
+	// so its detach goes unanswered until init, warmup and boot have finished.
+	bootcrash: {
+		out: 'build-boot-crash',
+		handler: './src/hooks.ws.boot-crash.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, primaryInit: './src/primary-init.stall.js' }
+	},
+	// Warms a probe route that records whether each request it answers was
+	// the boot warmup render.
+	warmupprobe: {
+		out: 'build-warmup-probe',
+		handler: null,
+		warmup: { paths: ['/', '/warmup-probe'] },
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+	// One upgrade per tick, so two hooks settling together defer the second,
+	// and a one-second upgrade timeout for the lane whose hook never settles.
+	surfaceparity: {
+		out: 'build-surface-parity',
+		handler: './src/hooks.ws.surface-parity.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+	upgradelanes: {
+		out: 'build-upgrade-lanes',
+		handler: './src/hooks.ws.upgrade-lanes.js',
+		websocket: { authorizeWireSubscribe: false, allowedOrigins: '*', upgradeRateLimit: 100, upgradeTimeout: 1, upgradeAdmission: { perTickBudget: 1 } }
+	},
+	canonicalhost: {
+		out: 'build-canonical-host',
+		handler: null,
+		healthCheckPath: '/alive-canonical',
+		readinessCheckPath: '/ready-canonical',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+	canonicalproxy: {
+		out: 'build-canonical-proxy',
+		envPrefix: 'TEST_CANON_',
+		handler: null,
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+	// Readiness assertions need a fresh lifecycle even when serial suites reuse
+	// the default built module after another file has shut it down.
+	'requestlanes': {
+		out: 'build-request-lanes',
+		handler: null,
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100 }
+	},
+	noprecompress: { out: 'build-no-precompress', handler: null, precompress: false },
+	// Exercise static env exports and template substitution in one real fallback build.
+	staticenvtemplate: {
+		out: 'build-static-env-template',
+		vitePlugin: false,
+		handler: './src/hooks.ws.static-env-template.js',
+		buildEnv: { class: 'reserved-fixture', EXAMPLE_BUILD_LABEL: 'fallback-ok' },
+		websocket: {
+			allowedOrigins: '*',
+			upgradeAdmission: {
+				maxConcurrent: 4,
+				waitingRoom: { template: '<!doctype html><html lang="en" dir="ltr"><head><meta charset="utf-8"><title>Please wait</title><style>/* capacity */</style></head><body><main><h1>Please wait</h1><p role="status" aria-live="polite" aria-atomic="true">Waiting</p><form method="get"><button type="submit">Try again</button></form></main></body></html>' }
+			}
+		}
+	},
+	closeinopen: {
+		out: 'build-close-in-open',
+		handler: './src/hooks.ws.close-in-open.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 0 }
+	},
+	drain: {
+		out: 'build-drain',
+		handler: './src/hooks.ws.drain.js',
+		websocket: { allowedOrigins: '*', compression: false }
+	},
+	// A cluster whose document is read over a WebSocket, with a message that ends
+	// one worker by a fatal assertion.
+	clustermetrics: {
+		out: 'build-cluster-metrics',
+		handler: './src/hooks.ws.cluster-metrics.js',
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 0 }
+	},
+	admissionmetrics: {
+		out: 'build-admission-metrics',
+		handler: './src/hooks.ws.runtime-metrics.js',
+		websocket: {
+			allowedOrigins: '*',
+			upgradeRateLimit: 1000,
+			upgradeAdmission: { maxConcurrent: 2, perTickBudget: 1 }
 		}
 	}
 };

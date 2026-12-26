@@ -82,6 +82,8 @@ async function exercise(boot, run) {
 			expect(await platform.subscribe(socket, topic)).toBeNull();
 			return { client, socket, frames };
 		}
+		// The dev plugin loads the handler after the server listens.
+		await expect.poll(() => platform).toBeDefined();
 		await run({ platform, connect, sockets });
 	} finally {
 		for (const peer of peers) peer.terminate();

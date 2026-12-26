@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as handler from './fixture/src/hooks.ws.delivery-reentrant.js';
-import { connectRealClient, hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import { connectRealClient, hasUWS, REAL_BOOT_BUDGET_MS, startRealRuntime } from './helpers/real-runtime.js';
+import { serverSurfaces } from './helpers/server-surfaces.js';
 import { bootViteDev } from './helpers/vite-dev.js';
 
 const surfaces = [
@@ -56,55 +57,29 @@ for (const [surface, available, boot] of surfaces) {
 	});
 }
 
-it('reinitializes delivery authorization for init-only Vite handler reloads', async () => {
-	const lifecycle = [];
-	const hooks = {
-		message(ws, { platform }) { platform.send(ws, 'reload', 'opened'); },
-		shutdown() { lifecycle.push('shutdown'); }
-	};
-	const dev = await bootViteDev({ handler: hooks });
-	const origin = 'http://127.0.0.1:' + dev.port;
-	const clients = [];
-	async function connect() {
-		const client = await connectRealClient('ws://127.0.0.1:' + dev.port + '/ws', { headers: { origin } });
-		clients.push(client);
-		client.closeCode = null;
-		client.ws.once('close', (code) => { client.closeCode = code; });
-		client.send({ type: 'probe-delivery' });
-		return client;
-	}
-	const opened = (client) => client.waitFor((frame) => frame?.event === 'opened', 3000);
-	try {
-		const initial = await connect();
-		expect(await opened(initial)).not.toBeNull();
-		hooks.init = ({ platform }) => {
-			lifecycle.push('deny init');
-			platform.authorizeDelivery(() => false);
-		};
-		dev.reloadHandler();
-		await expect.poll(() => initial.closeCode).toBe(1012);
-		const denied = await connect();
-		await expect.poll(() => denied.closeCode).toBe(1013);
-		expect(denied.frames.some((raw) => raw.includes('"opened"'))).toBe(false);
+describe.each(serverSurfaces)('a JSON.rawJSON value under a delivery policy on %s', (_name, boot) => {
+	const decided = [];
+	let server, client;
+	beforeAll(async () => {
+		server = await boot();
+		server.platform.authorizeDelivery((_ws, { topic, data }) => { decided.push([topic, data]); return true; });
+		client = await connectRealClient(server.wsUrl);
+	}, REAL_BOOT_BUDGET_MS);
+	afterAll(async () => { client?.close(); await server?.stop(); });
 
-		let decisions = 0;
-		hooks.init = ({ platform }) => {
-			lifecycle.push('allow init');
-			platform.authorizeDelivery(() => { decisions++; return true; });
-		};
-		dev.reloadHandler();
-		const allowed = await connect();
-		expect(await opened(allowed)).not.toBeNull();
-		expect(decisions).toBe(1);
-		delete hooks.init;
-		dev.reloadHandler();
-		await expect.poll(() => allowed.closeCode).toBe(1012);
-		const unarmed = await connect();
-		expect(await opened(unarmed)).not.toBeNull();
-		expect(decisions).toBe(1);
-		expect(lifecycle).toEqual(['shutdown', 'deny init', 'shutdown', 'allow init', 'shutdown']);
-	} finally {
-		for (const client of clients) client.close();
-		await dev.close();
-	}
+	const codec = { capability: 'raw:1', schemaVersion: 1, encode: () => null };
+	it.each([
+		['publish', (platform, topic, data) => platform.publish(topic, 'order', data)],
+		['publishWire', (platform, topic, data) => platform.publishWire(topic, 'order', data, codec)],
+		['publishGame', (platform, topic, data) => platform.publishGame({}, topic, 'order', data)],
+		['deliverReceived', (platform, topic, data) => platform.deliverReceived(topic, 'order', data)],
+		['sendTo', (platform, topic, data) => platform.sendTo(() => true, topic, 'order', data)]
+	])('%s shows the policy the value the client reads', async (topic, send) => {
+		client.send({ type: 'subscribe', topic, ref: 1 });
+		expect(await client.waitFor((frame) => frame?.type === 'subscribed' && frame.topic === topic, 3000)).not.toBeNull();
+		send(server.platform, topic, { id: JSON.rawJSON('12345678901234567890'), nested: { price: JSON.rawJSON('1.10') } });
+		const frame = await client.waitFor((sent) => sent?.topic === topic && sent.event === 'order', 3000);
+		expect(client.frames.find((raw) => raw.includes('"order"') && raw.includes(topic))).toContain('"data":{"id":12345678901234567890,"nested":{"price":1.10}}');
+		expect(decided).toContainEqual([topic, frame.parsed.data]);
+	});
 });

@@ -40,9 +40,10 @@ it.each(['update', 'update-batch'])('matches JSON for Date and custom serializer
 	const dec = new SmoothDecodeDict();
 	const custom = { toJSON(key) { return 'key-' + key; } };
 	const inherited = Object.assign(Object.create(custom), { x: 1, y: 2 });
+	const shadowed = { x: 1, toJSON: Object.assign(function (key) { return key + this.x; }, { call: null }) };
 	const time = new Date(2100);
 	const states = [
-		{ steps: 1 }, time, custom, inherited, { time, custom }, [custom, time],
+		{ steps: 1 }, time, custom, inherited, shadowed, { time, custom, shadowed }, [custom, time],
 		{ nested: [{ when: time }, custom] }, Object(7), { steps: 2 }
 	];
 	for (const state of states) {
@@ -52,6 +53,19 @@ it.each(['update', 'update-batch'])('matches JSON for Date and custom serializer
 		expect(bytes).toBeInstanceOf(Uint8Array);
 		expect(decodeSmooth(bytes, dec)?.data).toEqual(JSON.parse(JSON.stringify(data)));
 	}
+});
+
+it('sends the other rows of a group compactly after one row needed JSON', () => {
+	const big = Array.from({ length: 40000 }, (_, i) => i % 90);
+	const row = (key, data) => ({ key, data });
+	// An unpaired surrogate sends b as JSON after its list was already written.
+	const updates = [
+		row('a', { item: { id: 1 }, tag: 'left' }), row('b', { list: big, text: '\ud800' }),
+		row('c', { list: big, item: { id: 2 } }), row('d', { list: big.slice(0, 20000), long: 'z'.repeat(100) })
+	];
+	const frame = encodeSmooth('update-batch', { updates }, new SmoothEncodeDict(() => 1));
+	expect(decodeSmooth(frame, new SmoothDecodeDict())?.data).toEqual({ updates });
+	expect(Buffer.from(frame).toString('latin1').split('[0,1,2')).toHaveLength(2);
 });
 
 it.each(['update', 'update-batch'])('keeps the existing BigInt representation during a JSON retry in %s', event => {
@@ -96,11 +110,12 @@ it.each(['cell', 'cell-batch', 'ack'])('delivers typed arrays in %s as JSON does
 it.each(['update', 'update-batch'])('uses each getter once on a JSON retry in %s', event => {
 	let reads = 0;
 	const nested = { get n() { return ++reads; } };
-	const row = { key: 'p', data: { get n() { return ++reads; }, nested, when: new Date(0) } };
+	const row = { key: 'p', data: { get n() { return ++reads; }, nested, when: new Date(0), last: 'x\ud800' } };
 	const bytes = encodeSmooth(event, event === 'update' ? row : { updates: [row] }, new SmoothEncodeDict(() => 1));
+	expect(Buffer.from(bytes).includes('"n":1'), 'sent as JSON').toBe(true);
 	const result = decodeSmooth(bytes, new SmoothDecodeDict())?.data;
 	expect((event === 'update' ? result : result?.updates[0])?.data).toEqual({
-		n: 1, nested: { n: 2 }, when: new Date(0).toJSON()
+		n: 1, nested: { n: 2 }, when: new Date(0).toJSON(), last: 'x\ud800'
 	});
 	expect(reads).toBe(2);
 });
@@ -155,6 +170,35 @@ it('reuses stream lookups only while numeric groups repeat the same entities', (
 	expect(decodeSmooth(encodeSmooth('update', replacement, enc), dec)?.data).toEqual(replacement);
 	group(['other', 'b', 'c', 'd'], true);
 	group(keys, true);
+});
+
+it('reads a group once when an entity enters, leaves, returns or sends a plain position', () => {
+	const enc = new SmoothEncodeDict(() => 1);
+	const dec = new SmoothDecodeDict();
+	const lookups = vi.spyOn(dec.byId, 'get');
+	const known = (n) => ['a', 'b'].map(key => ({ key, data: { x: n, hp: 100 - n } }));
+	const state = () => structuredClone([dec.byId, dec.slots, dec.lastNum, dec.baseline]);
+	const read = (updates) => {
+		const bytes = encodeSmooth('update-batch', { updates }, enc);
+		const before = state();
+		for (const bad of [bytes.slice(0, -1), Uint8Array.of(...bytes, 1)]) {
+			expect(decodeSmooth(bad, dec)).toBeNull();
+			expect(state()).toEqual(before);
+		}
+		lookups.mockClear();
+		expect(decodeSmooth(bytes, dec)?.data).toEqual({ updates });
+		return lookups.mock.calls.length;
+	};
+	for (const n of [1, 3, 6]) read(known(n));
+	const c = { x: 5, hp: 7 };
+	const counts = [];
+	for (const [n, row] of [{ data: c }, { remove: true }, { data: c }, { data: { hp: 7 } }, { data: { x: 1, y: 0.5 } }, { data: [3] }, { remove: true }].entries()) {
+		// One lookup for each row, and a second one to assign an id.
+		counts.push(read([known(10 + n)[0], { key: 'c', ...row }, known(20 + n)[1]]));
+	}
+	expect(counts).toEqual([4, 3, 3, 3, 3, 3, 3]);
+	expect(dec.baseline.has('c')).toBe(false);
+	expect(dec.slots.has('c')).toBe(false);
 });
 
 it('reuses live streams across mixed groups and retires fields only after the last bit', () => {

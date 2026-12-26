@@ -5,8 +5,16 @@ import { expect, it } from 'vitest';
 it('types only the worker and connection capabilities the test server supplies', () => {
 	const fixture = fileURLToPath(new URL('./testing-platform-consumer.mts', import.meta.url));
 	const source = `
-import type { WebSocketHandler } from '../src/index.js';
+import type { PortableWebSocket, WebSocket, WebSocketHandler, SubscribeDenialReason as ServerReason } from 'svelte-adapter-ws';
+import type { SubscribeDenialReason as ClientReason } from 'svelte-adapter-ws/client';
 import { createTestServer, type TestWebSocketHandler } from '../src/testing.js';
+
+const transient: ServerReason = 'INTERNAL_ERROR';
+declare const serverReason: ServerReason, clientReason: ClientReason;
+const incoming: ClientReason = serverReason;
+const outgoing: ServerReason = clientReason;
+// @ts-expect-error Custom hook text is outside the canonical denial codes.
+const custom: ServerReason = 'CUSTOM';
 
 // An async callback is assignable even to a void-only hook. Check the
 // declared return values themselves on both public handler types.
@@ -24,6 +32,27 @@ const asyncHooks = {
 	close: async () => {}
 } satisfies WebSocketHandler;
 await createTestServer({ handler: asyncHooks });
+
+function join(ws: PortableWebSocket<{ id: string }>) {
+	ws.cork(() => { if (!ws.isSubscribed('room') && ws.getBufferedAmount() === 0) ws.subscribe(ws.getUserData().id); });
+	ws.send('hi'); ws.publish('room', 'hi'); ws.unsubscribe('room'); ws.end(1000, 'bye'); ws.close();
+	// @ts-expect-error Only some transports can ping.
+	ws.ping();
+}
+const portableHooks: WebSocketHandler<{ id: string }> = {
+	open(ws: PortableWebSocket<{ id: string }>, { platform }) {
+		join(ws);
+		platform.send(ws, 'room', 'x', 1);
+		platform.prepareSend('room', 'x', 1)(ws);
+		platform.publishWire('room', 'x', 1, { capability: 'x:1', schemaVersion: 1, encode: () => null }, { excludeWs: ws });
+		platform.subscribe(ws, 'room').then(() => platform.publishGame(ws, 'room', 'x'));
+		// What the platform hands out is the whole socket.
+		platform.forEachSubscriber('room', (each) => { each.ping(); });
+	},
+	message(ws) { join(ws); ws.ping(); }
+};
+// @ts-expect-error So it has to be here.
+type PortableBare = PortableWebSocket;
 
 const handler: TestWebSocketHandler<{ account: string }> = {
 	init({ platform }) {
@@ -45,9 +74,7 @@ const handler: TestWebSocketHandler<{ account: string }> = {
 		platform.onPublishRate(() => {});
 	}
 };
-await createTestServer({ handler, workers: { compute: 1 } });
-// @ts-expect-error Worker counts must be numbers.
-await createTestServer({ workers: { compute: '1' } });
+await createTestServer({ handler });
 const server = await createTestServer({ handler: {
 	open(ws, ctx) {
 		const id: string = ctx.platform.requestId;

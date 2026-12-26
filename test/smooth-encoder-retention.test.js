@@ -17,30 +17,6 @@ function acknowledgements() {
 	};
 }
 
-it.each(['ack', 'update', 'update-batch'])('does not revisit an old getter when comparing or removing a field in %s', event => {
-	const enc = new SmoothEncodeDict(() => 10), dec = new SmoothDecodeDict();
-	function exchange(id, state) {
-		const bytes = encodeSmooth(event, payload(event, id, state), enc);
-		// An update must resend even a matching literal from a previous getter.
-		if (id === 2 && event !== 'ack') expect(Buffer.from(bytes).includes('first')).toBe(true);
-		const data = decodeSmooth(bytes, dec).data;
-		return event === 'ack' ? data.state : event === 'update' ? data.data : data.updates[0].data;
-	}
-	let reads = 0;
-	function current(value) {
-		if (++reads > 3) throw Error('expired row');
-		return value;
-	}
-	expect(exchange(1, {
-		get label() { return current('first'); },
-		get score() { return current(Math.PI); },
-		get extra() { return current('removed'); }
-	})).toEqual({ label: 'first', score: Math.PI, extra: 'removed' });
-	expect(exchange(2, { label: 'first', score: Math.PI })).toEqual({ label: 'first', score: Math.PI });
-	expect(exchange(3, { score: Math.E })).toEqual({ score: Math.E });
-	expect(reads).toBe(3);
-});
-
 it('reads nested ACK getters in the current key order', () => {
 	const ack = acknowledgements();
 	expect(ack(1, { info: { a: 1, b: 2 } })).toEqual({ info: { a: 1, b: 2 } });

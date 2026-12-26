@@ -77,15 +77,41 @@ describe('the close contract values', () => {
 	});
 });
 
-it('holds the close codes listed in the grace table in PROTOCOL.md section 3.7', () => {
-	const protocol = readFileSync(path.join(root, 'PROTOCOL.md'), 'utf8');
-	const section = protocol.slice(protocol.indexOf('### 3.7 '), protocol.indexOf('### 3.8 '));
-	const codes = [...section.matchAll(/^\s*\|\s*`?(\d{4})`?\s*\|/gm)].map((match) => Number(match[1]));
-	expect(codes.sort((a, b) => a - b)).toEqual(HELD);
-	for (const code of codes) {
-		expect(connection.mayHoldAfterClose({ code }), String(code)).toBe(true);
-		expect(connection.mayHoldAfterClose({ code, leave: true }), String(code)).toBe(false);
-	}
+describe('PROTOCOL.md section 3.7 states the same rule', () => {
+	// The WebSocket close codes by their registered names (RFC 6455 section
+	// 7.4.1 and the IANA registry). Section 3.7 names the held ones this way
+	// rather than by number: the frozen sections' numbered close codes are
+	// sealed as the ones the protocol itself gives a wire meaning, and this
+	// paragraph describes what the reference server does after codes whose
+	// meaning RFC 6455 already fixes, 1005 and 1006 among them, which are only
+	// ever reported locally. This test is what ties the names to the code.
+	const NAMED = {
+		'normal closure': 1000, 'going away': 1001, 'protocol error': 1002, 'unsupported data': 1003,
+		'no status received': 1005, 'abnormal closure': 1006, 'invalid frame payload data': 1007,
+		'policy violation': 1008, 'message too big': 1009, 'mandatory extension': 1010, 'internal error': 1011,
+		'service restart': 1012, 'try again later': 1013, 'bad gateway': 1014, 'tls handshake': 1015
+	};
+
+	it('names exactly the held codes, and every code it says ends the entry does', () => {
+		const protocol = readFileSync(path.join(root, 'PROTOCOL.md'), 'utf8').replace(/\r\n/g, '\n');
+		const section = protocol.slice(protocol.indexOf('### 3.7 '), protocol.indexOf('### 3.8 '));
+		const paragraph = section.split(/\r?\n\r?\n/).find(p => p.includes('`4410`') && p.includes('`recovery: true`'));
+		expect(paragraph).toBeTruthy();
+		const [held, rest] = paragraph.toLowerCase().replace(/\s+/g, ' ').split('`4410`');
+		const namedCodes = text => Object.entries(NAMED)
+			.filter(([name]) => text.includes(name))
+			.map(([, code]) => code);
+		const codes = namedCodes(held);
+		expect(codes.sort((a, b) => a - b)).toEqual(HELD);
+		for (const code of Object.values(NAMED)) {
+			expect(connection.mayHoldAfterClose({ code }), String(code)).toBe(codes.includes(code));
+		}
+		const ending = rest.split('.').find(sentence => sentence.includes('`4429`'));
+		expect(ending).toBeTruthy();
+		const listed = [...namedCodes(ending), ...[...ending.matchAll(/\b(\d{4})\b/g)].map(match => Number(match[1]))];
+		expect(listed).toEqual(expect.arrayContaining([1008, 4401, 4403, 4429, 1013]));
+		expect(listed.filter(code => connection.mayHoldAfterClose({ code }))).toEqual([]);
+	});
 });
 
 describe('the presence plugin decides grace by the exported rule', () => {
@@ -231,17 +257,13 @@ describe('one definition for every surface', () => {
 	it('has the runtime, createTestServer and the Vite dev plugin report leave from the shared code', () => {
 		for (const rel of ['src/runtime/handler/realtime.js', 'src/testing.js', 'src/vite.js']) {
 			expect(contractImports(rel), rel).toEqual(['LEAVE_CLOSE_CODE']);
+			const code = rel === 'src/vite.js' ? 'code' : 'closeCode';
 			const leaves = [];
-			let fromSharedCode = false;
 			walk(ast(rel), (node) => {
-				if (node.type === 'VariableDeclarator' && node.id.name === 'leave') {
-					const value = node.init;
-					fromSharedCode = value?.type === 'BinaryExpression' && value.operator === '===' &&
-						value.left.name === 'code' && value.right.name === 'LEAVE_CLOSE_CODE';
-				}
-				if (node.type === 'Property' && node.key?.name === 'leave') leaves.push(node.shorthand);
+				if (node.type !== 'Property' || node.key?.name !== 'leave') return;
+				const v = node.value;
+				leaves.push(v.type === 'BinaryExpression' && v.operator === '===' && v.left.name === code && v.right.name === 'LEAVE_CLOSE_CODE');
 			});
-			expect(fromSharedCode, rel).toBe(true);
 			// The close context is built twice on each surface: with and without
 			// the per-connection stats.
 			expect(leaves, rel).toEqual([true, true]);

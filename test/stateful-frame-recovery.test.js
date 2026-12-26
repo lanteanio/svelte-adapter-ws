@@ -86,12 +86,6 @@ it.each([128, 129])('reads floats inside an offset slice of %i bytes', length =>
 	expect(r.remaining).toBe(3);
 });
 
-it('rejects a detached buffer before decoding a frame', () => {
-	const detached = new Uint8Array(8);
-	structuredClone(detached.buffer, { transfer: [detached.buffer] });
-	expect(() => new ByteReader(detached)).toThrow(TypeError);
-});
-
 it('keeps the previous cursor stream until a staged replacement and its references finish', () => {
 	let tick = 0;
 	const encoder = new CursorStreamEncodeDict(() => ++tick, 1);

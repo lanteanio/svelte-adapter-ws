@@ -2,7 +2,7 @@
 // subscription cap, wsOpts serialization, the checkSubscribe grant conjunct,
 // and the unsubscribe revocation tombstone.
 //
-// The production dispatch (src/runtime/handler/realtime.js, handler/platform.js) is
+// The production dispatch (src/runtime/handler/realtime.js, platform.js) is
 // built against rollup-injected globals (WS_HANDLER / MANIFEST / ...) and so
 // cannot be imported at runtime in vitest - the same restriction
 // fatal-sites.test.js works under. Every DECISION those modules make is
@@ -14,7 +14,7 @@
 // by source-level guards - a string assertion cannot tell whether a code path
 // runs, so it must never be the only thing standing behind a security fix.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { hasUWS } from './helpers/real-runtime.js';
 import { expectStatement, expectStatementBlock } from './helpers/source-pins.js';
 import { readFileSync } from 'node:fs';
@@ -26,6 +26,9 @@ import {
 	MAX_SUBSCRIPTIONS_PER_CONNECTION,
 	trackedSubscribe,
 	trackedUnsubscribe,
+	askHookAlone,
+	joinedByServer,
+	registerPluginOwnedPrefix,
 	beginPendingSubscribe,
 	settlePendingSubscribe,
 	tombstonePendingSubscribe,
@@ -34,6 +37,7 @@ import {
 // The observer gate lives in the canonical policy module, whose exclusive
 // export ownership the surface-policy oracle enforces.
 import { deniesUngrantedObserve } from '../src/runtime/utils/subscribe-policy.js';
+import { LogicalSubscriptionSet } from '../src/runtime/utils/subscription-topics.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const handlerSrc = readFileSync(path.join(ROOT, 'src/runtime/handler/realtime.js'), 'utf8');
@@ -191,6 +195,50 @@ describe('pending-subscribe primitives (revocation TOCTOU)', () => {
 	});
 });
 
+describe('who owns a plugin join made without a platform', () => {
+	it('is the page while a check runs the hook, the server otherwise', async () => {
+		registerPluginOwnedPrefix('__owned:');
+		const ud = { [WS_SUBSCRIPTIONS]: new LogicalSubscriptionSet() };
+		const ws = fakeWs(ud);
+		await askHookAlone(ws, '__owned:page', async () => {
+			await null;
+			for (const topic of ['__owned:page', '__owned:other']) trackedSubscribe(ws, topic);
+			return null;
+		});
+		trackedSubscribe(ws, '__owned:server');
+		expect(['page', 'other', 'server'].map((name) => joinedByServer(ud, '__owned:' + name))).toEqual([false, true, true]);
+	});
+
+	it('leaves no trace of overlapping checks, also when one throws', async () => {
+		const subs = new LogicalSubscriptionSet();
+		const ws = fakeWs({ [WS_SUBSCRIPTIONS]: subs });
+		const running = Promise.withResolvers();
+		const slow = askHookAlone(ws, 'room', () => running.promise);
+		await expect(askHookAlone(ws, 'room', async () => { throw new Error('hook'); })).rejects.toThrow('hook');
+		expect(subs.hookAsked('room')).toBe(true);
+		running.resolve(null);
+		expect(await slow).toBeNull();
+		expect(subs.hookAsked('room')).toBe(false);
+	});
+
+	it('frees what it noted once no check runs any more', async () => {
+		const made = [];
+		vi.stubGlobal('Map', class extends Map {
+			constructor() { super(); made.push(new WeakRef(this)); }
+		});
+		const subs = new LogicalSubscriptionSet();
+		try {
+			for (const topic of ['room', 'other']) subs.startHook(topic);
+			for (const topic of ['room', 'other']) subs.endHook(topic);
+		} finally { vi.unstubAllGlobals(); }
+		expect(made).toHaveLength(1);
+		await new Promise((resolve) => setImmediate(resolve));
+		globalThis.gc();
+		expect(made[0].deref()).toBeUndefined();
+		expect(subs.hookAsked('room')).toBe(false);
+	});
+});
+
 describe('trackedSubscribe subscription cap', () => {
 	it('refuses a NEW topic when the registry is at MAX_SUBSCRIPTIONS_PER_CONNECTION', () => {
 		const subs = new Set();
@@ -265,7 +313,7 @@ describe('grant-model wiring - source guards', () => {
 	// of these instead of silently reopening the hole.
 
 	it('platform.subscribe tracks the in-flight subscribe and discards a revoked grant', () => {
-		expectStatement(platformSrc, 'const pendingToken = beginPendingSubscribe(ud, topic, held);', 'platform.subscribe opens the in-flight record');
+		expectStatement(platformSrc, 'const pendingToken = beginPendingSubscribe(ud, topic, held, true);', 'platform.subscribe opens the in-flight record');
 		expect(/!landPendingSubscribe\(facade, ud, topic, pendingToken\)\) return 'FORBIDDEN'/.test(platformSrc)).toBe(true);
 		// The held-at-landing branch reads the membership's provenance: a revoked
 		// attempt whose own hook installed it must not ack it.
@@ -274,7 +322,7 @@ describe('grant-model wiring - source guards', () => {
 
 	it('platform.unsubscribe tombstones the pending subscribe and returns it truthfully', () => {
 		expectStatement(platformSrc, 'const cancelledPending = tombstonePendingSubscribe(ud, topic);', 'platform.unsubscribe tombstones the pending subscribe');
-		expect(platformSrc).toContain('if (!subs.has(topic)) return cancelledPending;');
+		expect(platformSrc).toContain('if (!subs.has(topic)) return leaveDirect(facade, subs, topic) || cancelledPending;');
 	});
 
 	it('the wire subscribe landing checks the revocation tombstone before ws.subscribe', () => {
@@ -306,7 +354,7 @@ describe('grant-model wiring - source guards', () => {
 			'return reason;',
 			'}, { tap: presenceTopic, inHook: !limited, install: () => {'
 		];
-		expectStatement(presenceSrc, 'if (!allowed && passed) snapshots?.unserved(ws, topic);', 'presence gives back the allowance of a refused request');
+		expectStatement(presenceSrc, 'if (!allowed && passed) snapshots?.unserved(ws, topic);', 'a refused request starts no cooldown');
 		expectStatement(presenceSrc, "if (!allowed) return typeof reason === 'string' ? reason : 'FORBIDDEN';", 'presence acts on the answer');
 		expectStatementBlock(presenceSrc, presenceTap, 'presence asks for the stricter gate and acts on its answer');
 		// Cursor shares one admission between the observer lane and the trusted
@@ -315,7 +363,7 @@ describe('grant-model wiring - source guards', () => {
 		const cursorTap = [
 			'const { allowed, live, withdrawn } = await pendingSubscribe(ws, tap, async ({ cancelled, install }) => {',
 			'const authorized = await authorizeDerivedSubscribe(ws, topic, async () => {',
-			"if (limited && snapshots && (reason = await snapshots.request(ws, topic)) !== null) return reason;",
+			"if (limited && snapshots && (reason = await snapshots.request(ws, request)) !== null) return reason;",
 			'passed = limited;',
 			'reason = await platform.checkSubscribe(ws, topic, check);',
 			'return reason;',
@@ -325,10 +373,12 @@ describe('grant-model wiring - source guards', () => {
 		];
 		expectStatementBlock(cursorSrc, cursorTap, 'cursor installs only after authorization while the pending tap is live');
 		expectStatement(cursorSrc, 'if ((allowed && live) || withdrawn) return null;', 'only a live allowed enrollment succeeds, or one that nobody waits for');
+		expectStatement(cursorSrc, 'const request = tap.slice(TOPIC_PREFIX.length);', 'the two kinds of cursor request have their own limit');
+		expectStatement(cursorSrc, 'if (passed) snapshots?.unserved(ws, request);', 'a refused request starts no cooldown');
 		expectStatement(cursorSrc, "if (!allowed && typeof reason === 'string') return reason;", 'cursor preserves the refusal');
 		expectStatement(cursorSrc, "return closed() ? 'WS_CLOSED' : 'FORBIDDEN';", 'cancelled enrollment refuses the tap');
 		expectStatement(cursorSrc, 'const OBSERVER_CHECK = Object.freeze({ requireGrant: true });', 'the observer check asks for the stricter gate');
-		expectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, limited);', 'the observer lane passes it');
+		expectStatement(cursorSrc, 'const refused = await admitTap(ws, room, platform, OBSERVER_CHECK, limited, feed ? TOPIC_PREFIX : MOVE_PREFIX);', 'the observer lane passes it');
 		expectStatement(cursorSrc, 'refused = await attachChecks.run(attach, () => admitTap(ws, topic, platform, undefined));', 'attach runs the ordinary server check');
 		expect(platformSrc).toContain('const requireGrant = Boolean(options && options.requireGrant)');
 	});

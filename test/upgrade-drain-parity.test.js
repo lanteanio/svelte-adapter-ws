@@ -162,11 +162,10 @@ for (const secure of [false, true]) describe(`upgrade admission during drain ove
 			} finally { client.terminate(); }
 		}
 	});
-	it.each([0, 3000])('closes an upgrade accepted after the first shutdown sweep with budget %i', async timeoutMs => {
+	it.each([0, 3000])('refuses an upgrade whose hook answers after the shutdown began, with budget %i', async timeoutMs => {
 		await boot();
 		const client = new WebSocket(`${secure ? 'wss' : 'ws'}://127.0.0.1:${runtime.port}/ws?wait`, { rejectUnauthorized: false });
-		const opened = new Promise((resolve, reject) => { client.once('open', resolve); client.once('error', reject); });
-		const closed = new Promise(resolve => client.once('close', (code, reason) => resolve({ code, reason: reason.toString() })));
+		const answer = new Promise((resolve) => { client.once('open', () => resolve('open')); client.once('error', (error) => resolve(error.message)); });
 		let release;
 		let deadline;
 		try {
@@ -174,14 +173,12 @@ for (const secure of [false, true]) describe(`upgrade admission during drain ove
 			const started = Date.now();
 			const shutdown = runtime.handler.shutdown({ timeoutMs });
 			release = setTimeout(() => hooks.releaseUpgrade(), 150);
-			await opened;
+			expect(await answer).toBe('Unexpected server response: 503');
 			expect(await Promise.race([
 				shutdown,
 				new Promise((_, reject) => { deadline = setTimeout(() => reject(new Error('Late upgrade held shutdown open')), 1800); })
 			])).toBe(true);
-			expect(await closed).toEqual({ code: 1001, reason: 'Server shutting down' });
 			expect(Date.now() - started).toBeLessThan(1500);
-			expect(client.readyState).toBe(WebSocket.CLOSED);
 		} finally {
 			clearTimeout(release); clearTimeout(deadline); client.terminate();
 		}

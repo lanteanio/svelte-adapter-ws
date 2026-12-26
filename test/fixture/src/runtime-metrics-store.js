@@ -9,6 +9,7 @@ g.__runtimeMetricsModuleEvalCount = (g.__runtimeMetricsModuleEvalCount || 0) + 1
 
 /** @type {Map<string, number>} */
 const series = new Map();
+const instruments = new Set();
 
 /**
  * Format a deterministic Prometheus-style series key `name` or `name{k="v",...}`.
@@ -68,9 +69,19 @@ function makeHistogram(name) {
 }
 
 export const runtimeMetrics = {
-	counter(name) { return makeCounter(name); },
-	gauge(name) { return makeGauge(name); },
-	histogram(name) { return makeHistogram(name); },
+	counter(name) {
+		instruments.add('counter:' + name);
+		return makeCounter(name);
+	},
+	gauge(name) {
+		instruments.add('gauge:' + name);
+		return makeGauge(name);
+	},
+	histogram(name) {
+		instruments.add('histogram:' + name);
+		return makeHistogram(name);
+	},
+	instrumentNames() { return [...instruments].sort(); },
 	/** @param {string} name @param {Record<string, unknown>} [labels] */
 	get(name, labels) {
 		return series.get(formatKey(name, labels)) ?? 0;
@@ -89,6 +100,16 @@ export const runtimeMetrics = {
 		series.clear();
 	}
 };
+
+// The configured build imports this registry before init. The hook-only
+// build first attaches the same instance from init.
+export default runtimeMetrics;
+export let boundBeforeInit = false;
+
+export function attachMetrics(platform) {
+	boundBeforeInit = platform.metrics === runtimeMetrics;
+	platform.setMetrics(runtimeMetrics);
+}
 
 export function getModuleEvalCount() {
 	return /** @type {number} */ (g.__runtimeMetricsModuleEvalCount || 0);

@@ -19,15 +19,38 @@ const closeCodes = [];
 
 export function subscribe() {}
 
-export function resume(ws, { lastSeenSeqs, platform }) {
-	for (const [topic, since] of Object.entries(lastSeenSeqs || {})) replay.replay(ws, topic, since, platform);
+export function resume(ws, { lastSeenSeqs, lastSeenEpochs, platform }) {
+	for (const [topic, since] of Object.entries(lastSeenSeqs || {})) {
+		replay.replay(ws, topic, since, platform, undefined, lastSeenEpochs?.[topic]);
+	}
 }
 
 export function message(ws, { data, platform }) {
 	const msg = JSON.parse(Buffer.from(data).toString());
+	if (msg.type === 'cache-read') {
+		let readEpoch;
+		if (msg.method === 'since') { replay.since(msg.topic, 0); readEpoch = replay.currentEpoch(msg.topic); }
+		if (msg.method === 'read') readEpoch = replay.read(msg.topic, 0).epoch;
+		if (msg.method === 'currentEpoch') readEpoch = replay.currentEpoch(msg.topic);
+		if (msg.method === 'cachedEpoch') readEpoch = replay.cachedEpoch(msg.topic);
+		platform.send(ws, 'probe', 'cursor', { seq: replay.seq(msg.topic), epoch: platform.topicEpoch(msg.topic), readEpoch });
+		return;
+	}
+	if (msg.type === 'cache-clear') {
+		replay.clearTopic(msg.topic);
+		platform.send(ws, 'probe', 'cleared', { epoch: replay.currentEpoch(msg.topic) });
+		return;
+	}
 	if (msg.type === 'cache-publish') {
 		replay.publish(platform, msg.topic, 'update', msg.data);
 		platform.send(ws, 'probe', 'published', { data: msg.data, subscribers: platform.subscribers(msg.topic) });
+		return;
+	}
+	if (msg.type === 'cache-drop') {
+		platform.forEachSubscriber(msg.topic, (other) => other.close());
+		// Published before any of them can be back.
+		for (const data of msg.missed) replay.publish(platform, msg.topic, 'update', data);
+		platform.send(ws, 'probe', 'dropped', null);
 		return;
 	}
 	if (msg.type === 'cache-state') {

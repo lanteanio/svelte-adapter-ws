@@ -1,9 +1,10 @@
+import { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-fallback-probe.js';
+import { customWire } from './custom-wire.js';
+import { checkGameSerialization } from './lib/server/game-serialization-check.js';
 import { isMainThread, parentPort, threadId, workerData as threadWorkerData } from 'node:worker_threads';
 import { createCursor } from 'svelte-adapter-ws/plugins/cursor';
 import { attemptTrackedSubscribe, markSideEffectHooks, trackedSubscribe, trackedUnsubscribe } from 'svelte-adapter-ws/subscriptions';
-import { checkGameSerialization } from './lib/server/game-serialization-check.js';
 import { coalescedBadValue, coalescedNameProbe, coalescedOverwriteProbe, coalescedReentrantCalls, coalescedReentrantProbe } from './coalesced-probe.js';
-import { gameFallbackProbe, installGameFallbackPolicy } from './lib/server/game-fallback-probe.js';
 
 const cursors = createCursor({
 	throttle: 0,
@@ -68,6 +69,11 @@ const DECLARED_LENGTH_RESPONSES = {
 // lanes let a suite hold the dev plugin to production by running this same
 // function on both.
 export function authenticate({ cookies, headers, url, request }) {
+	if (headers['x-auth-deny-cookie'] === '1') {
+		cookies.delete('session', { path: '/' });
+		cookies.set('revocation', 'recorded', { path: '/' });
+		return false;
+	}
 	if (headers['x-auth-response'] === 'date') return new Response('dated', { headers: { date: 'Thu, 01 Jan 1970 00:00:00 GMT' } });
 	if (headers['x-auth-response'] === 'error') {
 		cookies.set('error_cookie', 'must-not-escape', { path: '/' });
@@ -123,10 +129,20 @@ export function authenticate({ cookies, headers, url, request }) {
 }
 
 export function upgrade({ headers, cookies, url }) {
+	if (globalThis.__stopHooks) return globalThis.__stopHooks.upgrade({ url });
 	const token = cookies?.token;
 	if (token === 'reject') return false;
 	if (token === 'error') throw new Error('auth error');
 	return token ? { token } : {};
+}
+
+/** A suite that stops the server in its own process decides what these wait for. */
+export function shutdown(ctx) {
+	return globalThis.__stopHooks?.shutdown(ctx);
+}
+
+export function dispose(ctx) {
+	return globalThis.__stopHooks?.dispose?.(ctx);
 }
 
 export function subscribe(ws, topic, { platform }) {
@@ -157,6 +173,7 @@ export function message(ws, ctx) {
 	if (cursors.hooks.message(ws, ctx)) return;
 	const { data, platform } = ctx;
 	const msg = JSON.parse(Buffer.from(data).toString());
+	if (msg.type === 'custom-wire') return customWire(ws, platform, msg.topic);
 	if (msg?.type === 'game-fallback-probe') return gameFallbackProbe(ws, platform, msg);
 	if (msg?.type === 'game-serialization-check') {
 		checkGameSerialization(ws, platform, msg.topic);
@@ -215,11 +232,20 @@ export function message(ws, ctx) {
 		// what the close rule sends. A refusal is reported back on the socket
 		// it left open.
 		const reason = Array.isArray(msg.reasonBytes) ? new Uint8Array(msg.reasonBytes) : msg.reason;
+		if (msg.transfer) structuredClone(reason.buffer, { transfer: [reason.buffer] });
 		try {
 			ws.end(msg.code, reason);
 		} catch (err) {
 			platform.send(ws, 'probe', 'end-refused', { name: err?.name, message: err?.message });
 		}
+		return;
+	}
+	if (msg.type === 'detached-probe') {
+		// Methods that do not refuse a call without their socket.
+		const accepted = msg.names.filter((name) => typeof ws[name] === 'function' && [undefined, 1, {}, Object.create(ws), new Proxy(ws, {})].some((receiver) => {
+			try { ws[name].call(receiver); return true; } catch (err) { return !(err instanceof TypeError); }
+		}));
+		platform.send(ws, 'probe', 'detached', { accepted });
 		return;
 	}
 	if (msg.type === 'drop-probe') {
@@ -245,7 +271,8 @@ export function message(ws, ctx) {
 		else if (msg.mode === 'tracked-result') result = attemptTrackedSubscribe(ws, msg.topic);
 		else if (msg.mode === 'tracked-leave') trackedUnsubscribe(ws, msg.topic);
 		else if (msg.mode === 'raw') { ws.subscribe(msg.topic); subs.add(msg.topic); }
-		else if (msg.mode === 'raw-leave') { ws.unsubscribe(msg.topic); subs.delete(msg.topic); }
+		// The entry was never charged, so take it out before the leave would release it.
+		else if (msg.mode === 'raw-leave') { subs.delete(msg.topic); ws.unsubscribe(msg.topic); }
 		platform.send(ws, 'probe', 'membership-done', { nonce: msg.nonce, result });
 		return;
 	}
@@ -286,6 +313,8 @@ export function message(ws, ctx) {
 		// each cohort the split publishes to takes its own native call. The
 		// split is reached only while some connection advertises the
 		// capability; otherwise the publish takes the JSON fast path.
+		// `options` passes publish options through, `{ seq: false }` for an
+		// unsequenced cohort frame.
 		platform.publishWire(msg.topic, 'snapshot', { n: msg.n ?? 1 }, {
 			capability: 'fixture.shared:1', schemaVersion: 1, shared: true, encode: () => new Uint8Array([msg.n ?? 1])
 		}, msg.options);
@@ -585,6 +614,8 @@ export function message(ws, ctx) {
 }
 
 export function close(ws, ctx) {
+	const held = globalThis.__stopHooks?.close?.();
 	cursors.hooks.close(ws, ctx);
 	ctx.platform.publish('test-topic', 'disconnected', { code: ctx.code }, { seq: false });
+	return held;
 }

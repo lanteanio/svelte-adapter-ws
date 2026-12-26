@@ -11,11 +11,8 @@
 // Rollup's missing-export check runs during binding, BEFORE tree-shaking, so
 // even an unused re-export chain breaks the app build.
 //
-// The original instance: plugins/crdt/codec.js imported WS_CAPS from the
-// `runtime/utils.js` barrel. The barrel re-exports every server utility,
-// several of which import `runtime/runtime.js` -> `node:perf_hooks`. The
-// symbol lives in the pure `runtime/utils/ws-symbols.js`; client-reachable
-// modules must import such leaves directly, never the barrel.
+// Keep codec decoders in browser-safe modules so binding their exports never
+// executes the encoder or connection utilities' import chains.
 
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -28,7 +25,7 @@ const pkg = JSON.parse(readFileSync(resolve(pkgDir, 'package.json'), 'utf8'));
 // Every `/client` export subpath is picked up automatically so a future
 // client plugin is covered without touching this test; the extras are the
 // client-safe entries whose names do not carry the suffix.
-const CLIENT_SAFE_EXTRAS = ['./client/core', './client/webtransport', './plugins/cursor/store', './safe-url', './plugins/crdt/channel', './plugins/smooth/random'];
+const CLIENT_SAFE_EXTRAS = ['./safe-url', './plugins/crdt/channel', './plugins/crdt/sync', './plugins/smooth/random', './plugins/smooth/commands'];
 
 function clientEntryFiles() {
 	const files = [];

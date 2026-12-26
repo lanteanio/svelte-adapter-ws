@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	ENVELOPE_CACHE_MAX,
+	ENVELOPE_CACHE_NAME_MAX,
 	envelopePrefix,
 	clearEnvelopePrefixCache,
 	trimEnvelopePrefixCache,
@@ -66,7 +67,20 @@ describe('2-level envelopePrefixCache', () => {
 		expect(envelopePrefixCache.size).toBe(4);
 	});
 
-	it.each(['topic', 'event'])('serves uncached %s misses at capacity until the sweep', (axis) => {
+	it.each(['topic', 'event'])('never holds a pair whose %s makes the names longer than the bound', (axis) => {
+		const name = (n) => 'r'.repeat(n);
+		const pair = (n) => axis === 'topic' ? [name(n), 'reply'] : ['reply', name(n)];
+		const over = pair(ENVELOPE_CACHE_NAME_MAX - 4);
+		for (let i = 0; i < 3; i++) {
+			expect(envelopePrefix(...over)).toBe('{"topic":"' + over[0] + '","event":"' + over[1] + '","data":');
+		}
+		expect(envelopePrefixCacheSize()).toBe(0);
+		expect(() => envelopePrefix(...pair(ENVELOPE_CACHE_NAME_MAX).map((s, i) => i === 0 ? s + '"' : s))).toThrow('invalid character');
+		envelopePrefix(...pair(ENVELOPE_CACHE_NAME_MAX - 5));
+		expect(envelopePrefixCacheSize()).toBe(1);
+	});
+
+	it.each(['topic', 'event'])('admits a busy late %s while resisting a one-pass scan at capacity', (axis) => {
 		const pair = i => axis === 'topic' ? ['cell:' + i, 'update'] : ['cell', 'ev:' + i];
 		const has = ([topic, event]) => envelopePrefixCache.get(event)?.has(topic) ?? false;
 		for (let i = 0; i < ENVELOPE_CACHE_MAX * 3; i++) {
@@ -74,9 +88,15 @@ describe('2-level envelopePrefixCache', () => {
 			expect(envelopePrefix(topic, event)).toBe('{"topic":"' + topic + '","event":"' + event + '","data":');
 		}
 		expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX);
-		expect(has(pair(0))).toBe(true);
-		expect(has(pair(ENVELOPE_CACHE_MAX))).toBe(false);
+		let retained = 0;
+		for (let i = 0; i < ENVELOPE_CACHE_MAX; i++) if (has(pair(i))) retained++;
+		expect(retained).toBeGreaterThan(ENVELOPE_CACHE_MAX / 2);
 		expect(() => envelopePrefix('bad"topic', 'update')).toThrow('invalid character');
+		const late = pair(ENVELOPE_CACHE_MAX * 4);
+		for (let i = 0; i < 256; i++) envelopePrefix(...late);
+		expect(has(late)).toBe(true);
+		expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX);
+		for (const bucket of envelopePrefixCache.values()) expect(bucket.size).toBeGreaterThan(0);
 		trimEnvelopePrefixCache();
 		expect(has(pair(0))).toBe(false);
 		expect(has(pair(ENVELOPE_CACHE_MAX - 1))).toBe(true);
@@ -85,6 +105,36 @@ describe('2-level envelopePrefixCache', () => {
 		envelopePrefix(topic, event);
 		expect(has([topic, event])).toBe(true);
 		for (const bucket of envelopePrefixCache.values()) expect(bucket.size).toBeGreaterThan(0);
+	});
+
+	it('tracks one candidate through the next 128 misses at capacity', () => {
+		for (let i = 0; i < ENVELOPE_CACHE_MAX; i++) envelopePrefix('user:' + i, 'ping');
+		envelopePrefix('first', 'ping'); // periodic admission
+		envelopePrefix('candidate', 'ping');
+		envelopePrefix('other', 'ping');
+		envelopePrefix('other', 'ping');
+		const topics = envelopePrefixCache.get('ping');
+		expect(topics.has('other')).toBe(false);
+		for (let i = 0; i < 125; i++) envelopePrefix('scan:' + i, 'ping');
+		expect(topics.has('candidate')).toBe(false);
+		envelopePrefix('candidate', 'ping');
+		expect(topics.has('candidate')).toBe(true);
+		expect(topics.size).toBe(ENVELOPE_CACHE_MAX);
+	});
+
+	it('admits several rooms opened after a full set of cold topics', () => {
+		for (let i = 0; i < ENVELOPE_CACHE_MAX; i++) envelopePrefix('user:' + i, 'ping');
+		for (let i = 0; i < 16384; i++) envelopePrefix('room:' + (i % 128), 'tick');
+		expect(envelopePrefixCache.get('tick')?.size).toBe(128);
+		expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX);
+	});
+
+	it('replaces a single-entry event bucket with a new topic under the same event', () => {
+		for (let i = 0; i < ENVELOPE_CACHE_MAX; i++) envelopePrefix('old', 'ev:' + i);
+		for (let i = 0; i < 128; i++) envelopePrefix('new', 'ev:0');
+		expect(envelopePrefixCache.get('ev:0')?.get('new')).toBe('{"topic":"new","event":"ev:0","data":');
+		expect(envelopePrefixCache.get('ev:0')?.has('old')).toBe(false);
+		expect(envelopePrefixCacheSize()).toBe(ENVELOPE_CACHE_MAX);
 	});
 
 	it('trims by pair count at capacity and continues draining the oldest bucket after refill', () => {

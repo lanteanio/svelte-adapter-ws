@@ -4,6 +4,8 @@
 // and close exactly as the built runtime does.
 
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
+import { checkRawPublish } from './helpers/raw-publish.js';
+import { subscribeToCohort } from '../src/runtime/utils/subscription-topics.js';
 import { createServer } from 'node:http';
 import { setOperationalEventSink } from '../src/runtime/diagnostic.js';
 
@@ -161,6 +163,19 @@ describe('authorizeDelivery through createTestServer', () => {
 		server = null;
 		dispose?.();
 		dispose = null;
+	});
+
+	it('refuses private cohort names on a raw publisher in createTestServer', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const app = application();
+		server = await createTestServer({ handler: app.handler });
+		const reader = await client(server.wsUrl, { 'x-id': 'reader' });
+		const writer = await client(server.wsUrl, { 'x-id': 'writer' });
+		await subscribed(reader, 'room', 1);
+		await subscribed(writer, 'scan', 2);
+		checkRawPublish(app.sockets.get('writer'), app.sockets.get('reader'), subscribeToCohort);
+		await until(() => reader.frames.includes('raw-publication'));
+		expect(reader.frames).not.toContain('forbidden-raw');
 	});
 
 	it('delivers raw socket publishes to ordinary topics in createTestServer', async () => {
@@ -493,11 +508,26 @@ describe('authorizeDelivery through the Vite plugin', () => {
 		return { plugin, server, url: 'ws://127.0.0.1:' + httpServer.address().port + '/ws' };
 	}
 
+	it('refuses private cohort names on a raw publisher in Vite dev', async () => {
+		const app = application();
+		const dev = await bootDev({ current: app.handler });
+		const reader = await client(dev.url, { 'x-id': 'reader' });
+		opened.push(reader);
+		const writer = await client(dev.url, { 'x-id': 'writer' });
+		opened.push(writer);
+		await subscribed(reader, 'room', 1);
+		await subscribed(writer, 'scan', 2);
+		checkRawPublish(app.sockets.get('writer'));
+		await until(() => reader.frames.includes('raw-publication'));
+		expect(reader.frames).not.toContain('forbidden-raw');
+	});
+
 	it('closes a revoked socket with 1013 and leaves a raw socket publish outside the policy', async () => {
 		const app = application();
 		app.handler.message = (ws, { data }) => {
 			const msg = JSON.parse(Buffer.from(data).toString());
-			if (msg.type === 'raw') ws.publish('scan', 'raw-' + msg.nonce);
+			// A socket publishes only after a first subscription.
+			if (msg.type === 'raw') { ws.subscribe('sender'); ws.publish('scan', 'raw-' + msg.nonce); }
 		};
 		const dev = await bootDev({ current: app.handler });
 		const reader = await client(dev.url, { 'x-id': 'reader' });
@@ -526,6 +556,7 @@ describe('authorizeDelivery through the Vite plugin', () => {
 			const reader = app.sockets.get('reader');
 			let unflushed = true;
 			reader.getBufferedAmount = () => (unflushed ? ((unflushed = false), 1) : 0);
+			ws.subscribe('sender');
 			ws.publish('scan', 'raw');
 			status = app.platform.send(reader, 'scan', 'after-raw', 1);
 		};
@@ -627,14 +658,14 @@ describe('authorizeDelivery through the Vite plugin', () => {
 		handlerRef.current = { ...handlerRef.current };
 		dev.plugin.handleHotUpdate({ file: '/virtual-ws-handler', server: dev.server });
 		dev.server.ws.send({ type: 'full-reload' });
-		await until(() => events.some((e) => e.event === 'vite.handler.reload-failed'));
+		await until(() => events.filter((e) => e.event === 'vite.handler.load-failed').length === 2);
 		handlerRef.current = { ...handlerRef.current };
 		dev.plugin.handleHotUpdate({ file: '/virtual-ws-handler', server: dev.server });
 		dev.server.ws.send({ type: 'full-reload' });
 		await until(() => events.filter((e) => e.event.startsWith('vite.handler.')).length >= 3);
-		const reloads = events.filter((e) => e.event === 'vite.handler.reload-failed' || e.event === 'vite.handler.recovered');
-		expect(reloads.map((e) => e.event)).toEqual(['vite.handler.reload-failed', 'vite.handler.recovered']);
-		expect(reloads[0].attributes.error.message).toBe('first init fails after installing its policy');
+		const loads = events.filter((e) => e.event.startsWith('vite.handler.'));
+		expect(loads.map((e) => e.event)).toEqual(['vite.handler.load-failed', 'vite.handler.load-failed', 'vite.handler.recovered']);
+		expect(loads[1].attributes.error.message).toBe('first init fails after installing its policy');
 		expect(attempts).toBe(2);
 		const reader = await client(dev.url, { 'x-id': 'reader' });
 		opened.push(reader);
@@ -660,6 +691,60 @@ describe('authorizeDelivery through the Vite plugin', () => {
 			await until(() => sequenceOf(reader).includes('after'));
 			expect(sequenceOf(reader)).toEqual(NEST_EXPECTED[call]);
 		}
+	});
+
+	it('checks dev memberships after serialization and each individual commit', async () => {
+		const app = application();
+		const dev = await bootDev({ current: app.handler });
+		const reader = await client(dev.url, { 'x-id': 'reader' });
+		opened.push(reader);
+		const other = await client(dev.url, { 'x-id': 'other' });
+		opened.push(other);
+		for (const peer of [reader, other]) {
+			peer.send({ type: 'hello', caps: ['batch'] });
+			await subscribed(peer, 'scan', 1);
+			await subscribed(peer, 'other', 2);
+		}
+		app.platform.publishBatched([
+			{ topic: 'scan', event: 'first', data: { toJSON() {
+				app.sockets.get('reader').unsubscribe('scan');
+				return 1;
+			} } },
+			{ topic: 'other', event: 'second', data: 2 }
+		], { onCommit({ index }) {
+			if (index === 0) app.sockets.get('other').unsubscribe('other');
+		} });
+		for (const id of ['reader', 'other']) app.platform.send(app.sockets.get(id), 'rpc', 'end', null);
+		await until(() => [reader, other].every(peer => peer.frames.some(f => f.event === 'end')));
+		expect(reader.frames.filter(f => f.event === 'first' || f.event === 'second' || f.type === 'batch'))
+			.toMatchObject([{ topic: 'other', event: 'second', data: 2 }]);
+		expect(other.frames.filter(f => f.event === 'first' || f.event === 'second' || f.type === 'batch'))
+			.toMatchObject([{ topic: 'scan', event: 'first', data: 1 }]);
+	});
+
+	it.each([true, false])('stops dev delivery when a policy closes its own socket with batch=%s', async batch => {
+		const app = application();
+		const decisions = [];
+		app.handler.init = ({ platform }) => {
+			app.platform = platform;
+			platform.authorizeDelivery((ws, delivery) => {
+				decisions.push(delivery.event);
+				if (delivery.event === 'first') ws.end(1000);
+				return true;
+			});
+		};
+		const dev = await bootDev({ current: app.handler });
+		const peer = await client(dev.url);
+		opened.push(peer);
+		if (batch) peer.send({ type: 'hello', caps: ['batch'] });
+		await subscribed(peer, 'scan', 1);
+		const aborts = app.platform.closedWsAborts;
+		app.platform.publishBatched(['first', 'second', 'third'].map(event => ({ topic: 'scan', event, data: 1 })));
+		await until(() => peer.closeCode !== null);
+		expect(peer.closeCode).toBe(1000);
+		expect(decisions).toEqual(['first']);
+		expect(app.platform.closedWsAborts).toBe(aborts + 1);
+		expect(peer.frames.some(f => f.event || f.type === 'batch')).toBe(false);
 	});
 
 	it('delivers what a dev policy issues during a mixed-topic publishBatched after the whole call', async () => {

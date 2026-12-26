@@ -12,9 +12,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
 import { bootViteDev } from './helpers/vite-dev.js';
-import { publishWireBatchCommitHooks } from './fixture/src/publish-wire-batch-commit-hooks.js';
+import { platformContractHooks } from './fixture/src/platform-contract-hooks.js';
 import { settleBatchCommits } from '../src/runtime/utils/epoch.js';
-import { parseBinaryFrame } from '../src/runtime/wire.js';
 
 const CAPS = ['fixture.commit:1', 'fixture.commitstate:1'];
 // Matches the batchcommit variant: a fresh topic admits three messages per window.
@@ -25,13 +24,14 @@ for (const surface of ['built', 'testing', 'vite']) {
 		let server;
 		let nextRef = 0;
 		beforeAll(async () => {
+			const { PLATFORM_CONTRACT, TEST_PLATFORM_CONTRACT } = await import('../src/platform-contract.js');
 			if (surface === 'built') server = await startRealRuntime({ variant: 'batchcommit' });
 			else if (surface === 'testing') {
 				const { createTestServer } = await import('../src/testing.js');
-				const test = await createTestServer({ egress: EGRESS, handler: publishWireBatchCommitHooks() });
+				const test = await createTestServer({ egress: EGRESS, handler: platformContractHooks(TEST_PLATFORM_CONTRACT) });
 				server = { wsUrl: test.wsUrl, stop: () => test.close() };
 			} else {
-				const dev = await bootViteDev({ handler: publishWireBatchCommitHooks(), pluginOptions: { egress: EGRESS } });
+				const dev = await bootViteDev({ handler: platformContractHooks(PLATFORM_CONTRACT), pluginOptions: { egress: EGRESS } });
 				const origin = 'http://127.0.0.1:' + dev.port;
 				server = { wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws', headers: { origin }, stop: () => dev.close() };
 			}
@@ -44,10 +44,6 @@ for (const surface of ['built', 'testing', 'vite']) {
 
 		async function run(type, items, extra = {}, reportEvent = 'commit-report') {
 			const client = await connectRealClient(server.wsUrl, { headers: server.headers });
-			const binary = [];
-			if (extra.reuseBuffer) client.ws.on('message', (payload, isBinary) => {
-				if (isBinary) binary.push(parseBinaryFrame(payload)?.payload[0]);
-			});
 			try {
 				client.send({ type: 'hello', caps: CAPS });
 				const ref = surface + ':' + ++nextRef;
@@ -59,7 +55,7 @@ for (const surface of ['built', 'testing', 'vite']) {
 				// batch delivered to it has arrived.
 				const delivered = client.frames.map(raw => { try { return JSON.parse(raw); } catch { return null; } })
 					.filter(frame => frame?.topic === topic && frame.event === 'item').map(frame => frame.data.n);
-				return { ...report.parsed.data, delivered, binary };
+				return { ...report.parsed.data, delivered };
 			} finally {
 				client.close();
 			}
@@ -75,18 +71,14 @@ for (const surface of ['built', 'testing', 'vite']) {
 			expect(out.committed).toEqual([{ index: 0, n: 1, seq: null }, { index: 1, n: 2, seq: 7 }, { index: 2, n: 3, seq: false }]);
 		});
 
-		(codecRuns ? it : it.skip)('keeps each encoded entry when a codec reuses its output buffer', async () => {
-			const out = await batch([{ n: 1 }, { n: 2 }, { n: 3 }], { reuseBuffer: true });
-			expect(out.error).toBeNull();
-			expect(out.binary).toEqual([1, 2, 3]);
-			expect(reportedNs(out)).toEqual([1, 2, 3]);
-		});
-
-		it('reports nothing when a codec refuses the batch, which delivers nothing', async () => {
+		// A stateless codec runs before anything is sent. A stateful one runs per
+		// connection, which then gets the batch as JSON.
+		it('reports nothing when a stateless codec refuses the batch, and everything when a stateful one fails', async () => {
 			for (const stateful of [false, true]) {
+				const refused = codecRuns && !stateful;
 				const out = await batch([{ n: 1 }, { n: 2 }, { n: 3, boom: true }], { stateful });
-				if (codecRuns) expect(out.error, 'stateful: ' + stateful).toBe('codec boom');
-				expect(out.delivered, 'stateful: ' + stateful).toEqual(codecRuns ? [] : [1, 2, 3]);
+				expect(out.error ?? null, 'stateful: ' + stateful).toBe(refused ? 'codec boom' : null);
+				expect(out.delivered, 'stateful: ' + stateful).toEqual(refused ? [] : [1, 2, 3]);
 				expect(reportedNs(out), 'stateful: ' + stateful).toEqual(out.delivered);
 			}
 		});

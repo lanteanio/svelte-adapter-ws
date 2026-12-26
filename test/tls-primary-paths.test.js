@@ -157,7 +157,7 @@ it('single-process TLS reads a replacement certificate once and reports the lost
 
 	await expect.poll(() => runtime.handler.tlsReloadState(), { timeout: 5000 }).toMatchObject({
 		watching: false,
-		degraded: 'the certificate directory watch stopped, so no further renewal will be seen',
+		degraded: 'the certificate directory watch stopped, so a renewal is noticed only by the check of the files every minute',
 		generation: 1
 	});
 });

@@ -11,7 +11,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runtime.js';
-import { parseBinaryFrame } from '../src/runtime/wire.js';
+import { createCursor, createCursorWireCodec } from '../src/plugins/cursor/server.js';
+import { decodeCursor } from '../src/plugins/cursor/codec.js';
+import { trackedSubscribe, trackedUnsubscribe, releaseSubscription } from '../src/subscriptions.js';
+import { WS_TOPIC_IDS } from '../src/runtime/utils/ws-symbols.js';
+import { flushWireRetirements, retirementsFull, sendWireRetirement } from '../src/runtime/utils/wire-retirement.js';
+import { FRAME_ENCODER, parseBinaryFrame, MAX_ANNOUNCED_WIRE_IDS } from '../src/runtime/wire.js';
 import { createSmoothWireCodec, SMOOTH_CAPABILITY } from '../src/plugins/smooth/server.js';
 import { decodeSmooth, SmoothDecodeDict } from '../src/plugins/smooth/codec.js';
 import { setOperationalEventSink } from '../src/observability.js';
@@ -73,6 +78,7 @@ for (const surface of ['production', 'testing']) {
 				const { createTestServer } = await import('../src/testing.js');
 				connections = new Set();
 				server = await createTestServer({
+					authorizeWireSubscribe: false,
 					handler: {
 						upgrade: ({ headers }) => ({ token: headers['x-token'] }),
 						open: (ws) => { connections.add(ws); },
@@ -128,6 +134,176 @@ for (const surface of ['production', 'testing']) {
 			await expect.poll(() => connections.size).toBe(0);
 		}
 
+		if (surface === 'production') {
+
+			it('keeps distinct targeted payloads when a delivery decision defers several sends', async () => {
+				const { deliveryAuthorization } = await import('./fixture/build/handler/delivery-authorization.js');
+				const topic = 'targeted-deferred-' + ++serial;
+				const codec = createSmoothWireCodec();
+				const peer = await connect([topic], [codec.capability]);
+				const write = vi.spyOn(codec[FRAME_ENCODER], 'write');
+				const statuses = [];
+				try {
+					platform.authorizeDelivery((_ws, delivery) => {
+						if (delivery.event === 'start') {
+							const entries = [];
+							for (const x of [1, 2]) {
+								statuses.push(platform.sendWire(peer.socket, topic, 'ack', { id: x, t: 10 + x, state: x }, codec));
+								entries[0] = { data: { key: 'p', data: { x, y: 3 } } };
+								statuses.push(platform.sendWireBatch(peer.socket, topic, 'update', entries, codec));
+							}
+							entries.length = 0;
+						}
+						return true;
+					});
+					platform.send(peer.socket, topic, 'start', null);
+					await barrier(peer);
+					expect(statuses).toEqual([0, 0, 0, 0]);
+					expect(write).not.toHaveBeenCalled();
+					const dict = new SmoothDecodeDict();
+					const events = peer.binaryFrames.map(f => decodeSmooth(f.payload, dict));
+					expect(events.map(e => e.event)).toEqual(['ack', 'update-batch', 'ack', 'update-batch']);
+					expect(events.map(e => e.data.state ?? e.data.updates[0].data.x)).toEqual([1, 1, 2, 2]);
+				} finally {
+					write.mockRestore();
+					deliveryAuthorization.reset();
+					await closeAll(peer);
+				}
+			});
+
+		}
+
+		it.each(surface === 'production' ? ['client', 'platform', 'held'] : ['client', 'platform'])(
+			'retries a refused wire-id retirement on the %s path', async (pathKind) => {
+				const topic = 'retire-' + ++serial;
+				const codec = { shared: true, capability: 'shared.demo:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };
+				const other = topic + '-other';
+				const peer = await connect([topic, other], [codec.capability, 'wire.id.batch:1']);
+				let allow, auth;
+				try {
+					platform.publishWire(topic, 'update', {}, codec);
+					await barrier(peer);
+					expect(peer.binaryFrames).toHaveLength(1);
+					const original = peer.socket.send;
+					let refused = 0;
+					peer.socket.send = function (payload, binary, compress) {
+						if (!binary && typeof payload === 'string' && payload.includes('"wire-id-retire"')) {
+							refused++;
+							return 2;
+						}
+						return original.call(this, payload, binary, compress);
+					};
+					let code;
+					peer.client.ws.once('close', value => { code = value; });
+					if (pathKind === 'held') {
+						const built = fileURLToPath(new URL('./fixture/build/handler/', import.meta.url));
+						({ deliveryAuthorization: auth } = await import(pathToFileURL(path.join(built, 'delivery-authorization.js')).href));
+						const pending = new Promise(resolve => { allow = resolve; });
+						platform.authorizeDelivery(() => pending);
+						platform.send(peer.socket, 'probe', 'held', {});
+						expect(auth.holding).toBe(1);
+					}
+					if (pathKind === 'client') peer.client.send({ type: 'unsubscribe-batch', topics: [topic] });
+					else expect(platform.unsubscribe(peer.socket, topic)).toBe(true);
+					if (allow) {
+						expect(refused).toBe(0);
+						allow(true);
+					}
+					await expect.poll(() => refused, { timeout: 3000 }).toBeGreaterThan(0);
+					peer.socket.send = original;
+					auth?.reset();
+					await barrier(peer);
+					expect(code).toBeUndefined();
+					platform.publishWire(other, 'update', {}, codec);
+					await barrier(peer);
+					expect(peer.binaryFrames).toHaveLength(2);
+					const previous = peer.binaryFrames[0].topicId;
+					const retired = jsonFrames(peer.client).flatMap(f => f.type === 'wire-id-retire' ? f.ids : (f.r ?? []));
+					expect(retired).toEqual([previous]);
+					expect(code).toBeUndefined();
+				} finally {
+					allow?.(true);
+					auth?.reset();
+					await closeAll(peer);
+				}
+			}
+		);
+
+		it('keeps a client that stopped reading connected while it leaves topics, then retires its ids', async () => {
+			const codec = { shared: true, capability: 'shared.demo:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };
+			const prefix = 'slow-' + ++serial + '-';
+			const count = MAX_ANNOUNCED_WIRE_IDS + 88;
+			const reader = await connect([prefix + 'late'], [codec.capability, 'wire.id.batch:1']);
+			const peer = await connect([], [codec.capability, 'wire.id.batch:1']);
+			let code;
+			peer.client.ws.once('close', value => { code = value; });
+			try {
+				platform.publishWire(prefix + 'late', 'update', {}, codec);
+				await barrier(reader);
+				await barrier(peer);
+				for (let i = 0; i < count; i++) {
+					expect(await platform.subscribe(peer.socket, prefix + i)).toBeNull();
+					platform.publishWire(prefix + i, 'update', {}, codec);
+					if ((i & 63) === 63) await barrier(peer);
+				}
+				await barrier(peer);
+				expect(peer.binaryFrames).toHaveLength(count);
+				peer.client.ws._socket.pause();
+				const filler = 'x'.repeat(65536);
+				let status = 0;
+				for (let i = 0; i < 4096 && status !== 2; i++) status = platform.send(peer.socket, 'filler', 'fill', filler);
+				expect(status).toBe(2);
+				for (let i = 0; i < count; i++) expect(platform.unsubscribe(peer.socket, prefix + i)).toBe(true);
+				// A topic joined while the socket is full is read as JSON.
+				expect(await platform.subscribe(peer.socket, prefix + 'late')).toBeNull();
+				peer.client.ws._socket.resume();
+				await expect.poll(() => peer.socket.getBufferedAmount(), { timeout: 10000 }).toBe(0);
+				platform.publishWire(prefix + 'late', 'late', { x: 1 }, codec);
+				expect(await peer.client.waitFor(f => f?.event === 'late', 5000)).not.toBeNull();
+				const announced = new Set(peer.binaryFrames.map(f => f.topicId));
+				for (const f of jsonFrames(peer.client)) {
+					const ids = f.type === 'wire-id-retire' ? f.ids : f.type === 'wire-id-batch' ? f.r ?? [] : [];
+					for (const id of ids) announced.delete(id);
+				}
+				expect(announced.size).toBe(0);
+				expect(code).toBeUndefined();
+			} finally {
+				await closeAll(peer, reader);
+			}
+		}, 60000);
+
+		it.each(['trackedUnsubscribe', 'releaseSubscription', 'cursor.detach'])(
+			'trims and retires unused ids through %s', async method => {
+				const cap = 'custom.ordered:1';
+				const peer = await connect([], [cap, 'wire.id.batch:1']);
+				const ws = peer.socket;
+				const cursor = createCursor();
+				const wire = { capability: cap, schemaVersion: 1, state: { onAttach: () => ({}) }, encode: () => Uint8Array.of(1) };
+				try {
+					await barrier(peer);
+					for (let i = 0; i < MAX_ANNOUNCED_WIRE_IDS + 2; i++) {
+						const room = 'space-' + i;
+						const isCursor = method === 'cursor.detach';
+						const topic = isCursor ? '__cursor:' + room : room;
+						if (isCursor) await cursor.attach(ws, room, platform);
+						else trackedSubscribe(ws, topic);
+						platform.publishWire(topic, 'update', {}, wire);
+						if (isCursor) cursor.detach(ws, room, platform);
+						else if (method === 'trackedUnsubscribe') trackedUnsubscribe(ws, topic);
+						else releaseSubscription(ws, topic);
+						if ((i & 63) === 63) await barrier(peer);
+					}
+					await barrier(peer);
+					expect(ws.getUserData()[WS_TOPIC_IDS].byName.size).toBe(MAX_ANNOUNCED_WIRE_IDS);
+					const retired = jsonFrames(peer.client).filter(f => f.type === 'wire-id-retire').flatMap(f => f.ids);
+					expect(retired).toEqual([2, 4]);
+				} finally {
+					cursor.destroy?.();
+					await closeAll(peer);
+				}
+			}, 30000
+		);
+
 		it('frames compact acknowledgements and a JSON fallback in sequence with and without epochs', async () => {
 			const topic = 'smooth-ack-' + ++serial;
 			const peer = await connect([topic], [SMOOTH_CAPABILITY]);
@@ -148,6 +324,90 @@ for (const surface of ['production', 'testing']) {
 						.toEqual(sent.map(data => ({ event: 'ack', data })));
 				}
 			} finally {
+				await closeAll(peer);
+			}
+		});
+
+		it.each(['own', 'inherited'])('preserves frames retained by an %s send wrapper across stateful publishes', async (placement) => {
+			const topic = 'retained-' + ++serial;
+			const codec = createSmoothWireCodec({ timeSource: () => 5000 });
+			const peer = await connect([topic], [SMOOTH_CAPABILITY]);
+			const frames = [];
+			const send = peer.socket.send;
+			const prototype = Object.getPrototypeOf(peer.socket);
+			const wrapper = function (payload, binary, compress) {
+				if (binary) frames.push(payload);
+				return send.call(this, payload, binary, compress);
+			};
+			if (placement === 'own') peer.socket.send = wrapper;
+			else Object.setPrototypeOf(peer.socket, Object.assign(Object.create(prototype), { send: wrapper }));
+			try {
+				for (const x of [1, 2, 3]) {
+					platform.publishWire(topic, 'update', { key: 'p', data: { x, y: 1 } }, codec);
+				}
+				await barrier(peer);
+				const dict = new SmoothDecodeDict();
+				const received = frames.map(frame => decodeSmooth(parseBinaryFrame(frame).payload, dict)?.data?.data?.x);
+				expect(received).toEqual([1, 2, 3]);
+			} finally {
+				if (placement === 'own') peer.socket.send = send;
+				else Object.setPrototypeOf(peer.socket, prototype);
+				await closeAll(peer);
+			}
+		});
+
+		it('keeps stateful frames held by a send wrapper across update batches', async () => {
+			const topic = 'retained-updates-' + ++serial;
+			const codec = createSmoothWireCodec({ timeSource: () => 5000 });
+			const peer = await connect([topic], [SMOOTH_CAPABILITY]);
+			const frames = [];
+			const send = peer.socket.send;
+			peer.socket.send = function (payload, binary, compress) {
+				if (binary) frames.push(payload);
+				return send.call(this, payload, binary, compress);
+			};
+			try {
+				for (const x of [1, 2, 3]) {
+					platform.publishWireBatch(topic, 'update', [
+						{ data: { key: 'p', data: { x, y: 1 } } },
+						{ data: { key: 'q', data: { x: 2, y: x } } }
+					], codec, { seq: x === 1 ? false : true });
+				}
+				await barrier(peer);
+				const dict = new SmoothDecodeDict();
+				const updates = frames.map(frame => decodeSmooth(parseBinaryFrame(frame).payload, dict)?.data?.updates);
+				expect(updates.map(rows => rows.map(row => row.data))).toEqual([1, 2, 3].map(x => [{ x, y: 1 }, { x: 2, y: x }]));
+				expect(frames.map(frame => parseBinaryFrame(frame).seq)).toEqual([0, 2, 4]);
+			} finally {
+				peer.socket.send = send;
+				await closeAll(peer);
+			}
+		});
+
+		it('avoids JSON.stringify on scalar state while keeping exact fallback values', async () => {
+			const topic = 'stateful-scalar-' + ++serial;
+			const codec = {
+				capability: 'scalar:1', schemaVersion: 1, state: { onAttach: () => ({}) },
+				encode: () => Uint8Array.of(7)
+			};
+			const peer = await connect([topic], [codec.capability]);
+			const original = JSON.stringify;
+			let serializations = 0;
+			const spy = vi.spyOn(JSON, 'stringify').mockImplementation((value, ...args) => {
+				if (value === 709 || value === 710 || value === 711) serializations++;
+				return original(value, ...args);
+			});
+			try {
+				platform.publishWire(topic, 'tick', 709, codec);
+				platform.publishWireBatch(topic, 'tick', [{ data: 710 }, { data: 711 }], codec);
+				expect(serializations).toBe(0);
+				codec.encode = () => null;
+				platform.publishWireBatch(topic, 'tick', [{ data: -0 }, { data: NaN }, { data: true }], codec);
+				await barrier(peer);
+				expect(peer.binaryFrames.map(f => f.seq)).toEqual([1, 3]);
+				expect(dataFrames(peer.client, topic).map(f => [f.data, f.seq])).toEqual([[0, 4], [null, 5], [true, 6]]);
+			} finally {
+				spy.mockRestore();
 				await closeAll(peer);
 			}
 		});
@@ -582,6 +842,50 @@ for (const surface of ['production', 'testing']) {
 				await expect.poll(() => connections.size).toBe(0);
 			}
 		});
+
+		it('keeps new shared readers on JSON if an announcement would wait behind another delivery', async () => {
+			const first = 'held-' + ++serial;
+			const next = first + '-next';
+			const last = first + '-last';
+			const codec = { shared: true, capability: 'shared.demo:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };
+			const peer = await connect([first, next, last], [codec.capability, 'wire.id.batch:1']);
+			let release, auth;
+			const pending = new Promise(resolve => { release = resolve; });
+			const original = peer.socket.send;
+			try {
+				platform.publishWire(first, 'update', { n: 1 }, codec);
+				await barrier(peer);
+				expect(peer.binaryFrames).toHaveLength(1);
+				const id = peer.binaryFrames[0].topicId;
+				peer.socket.send = function (payload, binary, compress) {
+					if (!binary && typeof payload === 'string' && payload.includes('"wire-id-')) return 2;
+					return original.call(this, payload, binary, compress);
+				};
+				expect(platform.unsubscribe(peer.socket, first)).toBe(true);
+				if (surface === 'production') {
+					const built = fileURLToPath(new URL('./fixture/build/handler/', import.meta.url));
+					({ deliveryAuthorization: auth } = await import(pathToFileURL(path.join(built, 'delivery-authorization.js')).href));
+				}
+				platform.authorizeDelivery((_, delivery) => delivery.event === 'wait' ? pending : true);
+				platform.send(peer.socket, 'probe', 'wait', {});
+				platform.publishWire(next, 'update', { n: 2 }, codec);
+				release(true);
+				await barrier(peer);
+				expect(dataFrames(peer.client, next).map(f => f.data)).toEqual([{ n: 2 }]);
+				expect(peer.binaryFrames).toHaveLength(1);
+				peer.socket.send = original;
+				platform.publishWire(last, 'update', { n: 3 }, codec);
+				await barrier(peer);
+				expect(peer.binaryFrames).toHaveLength(2);
+				const retried = jsonFrames(peer.client).find(f => f.type === 'wire-id-batch' && f.r?.includes(id));
+				expect(retried?.m[0][1]).toBe(peer.binaryFrames[1].topicId);
+			} finally {
+				release(true);
+				peer.socket.send = original;
+				auth?.reset();
+				await closeAll(peer);
+			}
+		});
 	});
 }
 
@@ -701,4 +1005,30 @@ suite('stateful envelope under resume, relay and egress ceilings (testing)', () 
 			await sEgress.close();
 		}
 	});
+});
+
+it('retains refused retirements without closing and excludes rolled-back batch retirements', () => {
+	let buffered = 0;
+	const ws = { end: vi.fn(), getBufferedAmount: () => buffered };
+	const refuse = () => 1;
+	sendWireRetirement(ws, [2], refuse);
+	sendWireRetirement(ws, [4], refuse, [['room', 6]]);
+	const payloads = [];
+	sendWireRetirement(ws, [8], (_, frame) => { payloads.push(JSON.parse(frame)); return 0; });
+	expect(payloads).toEqual([{ type: 'wire-id-retire', ids: [2, 8] }]);
+	sendWireRetirement(ws, Array.from({ length: MAX_ANNOUNCED_WIRE_IDS }, (_, i) => 2 * i + 10), refuse);
+	buffered = 100;
+	sendWireRetirement(ws, [2048], refuse);
+	expect(retirementsFull(ws)).toBe(true);
+	// The socket is as full as when it refused, so nothing more is attempted.
+	const attempt = vi.fn(() => 1);
+	sendWireRetirement(ws, [2050], attempt);
+	expect(sendWireRetirement(ws, null, attempt, [['room', 2052]])).toBe(1);
+	flushWireRetirements(ws, attempt);
+	expect(attempt).not.toHaveBeenCalled();
+	buffered = 99;
+	flushWireRetirements(ws, (_, frame) => { payloads.push(JSON.parse(frame)); return 0; });
+	expect(payloads[1].ids).toEqual([...Array.from({ length: MAX_ANNOUNCED_WIRE_IDS }, (_, i) => 2 * i + 10), 2048, 2050]);
+	expect(retirementsFull(ws)).toBe(false);
+	expect(ws.end).not.toHaveBeenCalled();
 });

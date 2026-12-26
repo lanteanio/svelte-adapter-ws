@@ -101,6 +101,22 @@ describe('throttle plugin', () => {
 			]);
 		});
 
+		it('sends a value stored while the leading send threw', () => {
+			const t = throttle(100);
+			const sent = [];
+			const platform = {
+				publish(topic, event, data) {
+					sent.push(data);
+					if (data !== 'leading') return;
+					t.publish(platform, topic, event, 'stored');
+					throw new Error('send failed');
+				}
+			};
+			expect(() => t.publish(platform, 'cursor', 'move', 'leading')).toThrow('send failed');
+			vi.advanceTimersByTime(100);
+			expect(sent).toEqual(['leading', 'stored']);
+		});
+
 		it('discards intermediate values (latest wins)', () => {
 			const platform = mockPlatform();
 			const t = throttle(100);
@@ -585,6 +601,156 @@ describe('throttle plugin', () => {
 			// Letting timers run flushes b and c on schedule.
 			vi.advanceTimersByTime(100);
 			expect(platform.published).toHaveLength(3);
+		});
+
+		/** A platform whose publish hands every row to `onPublish` after recording it. */
+		function callingBack(onPublish) {
+			const published = [];
+			return { published, publish(topic, _event, data) { published.push(topic + '=' + data); onPublish(topic, data); return true; } };
+		}
+
+		it('throttle: keeps one topic when the evicted value publishes its topic again', () => {
+			const t = throttle(100, { maxTopics: 1 });
+			const platform = callingBack((_topic, data) => { if (data === 2) t.publish(platform, 'a', 'evt', 3); });
+			t.publish(platform, 'a', 'evt', 1);
+			t.publish(platform, 'a', 'evt', 2);
+			t.publish(platform, 'b', 'evt', 'b1');
+			expect(platform.published).toEqual(['a=1', 'a=2', 'a=3', 'b=b1']);
+			// 'a' is a new topic again, so its next value goes out at once.
+			t.publish(platform, 'a', 'evt', 4);
+			expect(platform.published.at(-1)).toBe('a=4');
+			t.publish(platform, 'a', 'evt', 5);
+			t.flush('a');
+			expect(platform.published.at(-1)).toBe('a=5');
+		});
+
+		it('debounce: keeps one topic when the evicted value publishes its topic again', () => {
+			const d = debounce(100, { maxTopics: 1 });
+			const platform = callingBack((_topic, data) => { if (data === 1) d.publish(platform, 'a', 'evt', 2); });
+			d.publish(platform, 'a', 'evt', 1);
+			d.publish(platform, 'b', 'evt', 'b1');
+			expect(platform.published).toEqual(['a=1', 'a=2']);
+			d.flush('a');
+			d.cancel('a');
+			expect(platform.published).toEqual(['a=1', 'a=2']);
+			vi.advanceTimersByTime(100);
+			expect(platform.published).toEqual(['a=1', 'a=2', 'b=b1']);
+		});
+
+		it.each([['throttle', throttle], ['debounce', debounce]])('%s: ends and keeps the cap when every send publishes two topics again', (_name, limiter) => {
+			const l = limiter(100, { maxTopics: 2 });
+			let nested = 0;
+			let calling = false;
+			const platform = callingBack((topic) => {
+				if (!calling || nested > 5000) return;
+				nested++;
+				l.publish(platform, topic, 'evt', 'again');
+				l.publish(platform, 'x', 'evt', 'again');
+			});
+			for (const topic of ['a', 'b']) for (const data of [1, 2]) l.publish(platform, topic, 'evt', data);
+			calling = true;
+			l.publish(platform, 'c', 'evt', 'c1');
+			calling = false;
+			expect(nested).toBeLessThan(5000);
+			platform.published.length = 0;
+			// Two topics and the values that wait, each topic once.
+			l.flush();
+			expect(platform.published.length).toBeLessThanOrEqual(4);
+			expect(new Set(platform.published).size).toBe(platform.published.length);
+			// The limiter still works, and an eviction sends its value again.
+			for (const topic of ['d', 'e']) for (const data of [1, 2]) l.publish(platform, topic, 'evt', data);
+			l.publish(platform, 'f', 'evt', 1);
+			expect(platform.published).toContain('d=2');
+		});
+
+		describe.each([['throttle', throttle], ['debounce', debounce]])('%s: evictions that go on', (_name, limiter) => {
+			/** Every send of a room publishes one new topic, which publishes nothing further. */
+			function rooms(count, options) {
+				const l = limiter(100, options);
+				let logging = false;
+				const platform = callingBack((topic, data) => { if (logging && !topic.startsWith('log:')) l.publish(platform, 'log:' + topic, 'evt', data); });
+				for (let i = 0; i < count; i++) for (const data of ['old', 'final']) l.publish(platform, 'r' + i, 'evt', data);
+				platform.published.length = 0;
+				logging = true;
+				return { l, platform };
+			}
+
+			it('sends every final value once, within an interval', () => {
+				const { l, platform } = rooms(1000, { maxTopics: 1000 });
+				l.publish(platform, 'new', 'evt', 1);
+				expect(platform.published.length).toBeLessThan(300);
+				vi.advanceTimersByTime(100);
+				const finals = platform.published.filter((row) => /^r\d+=/.test(row));
+				expect(finals).toHaveLength(1000);
+				expect(new Set(finals)).toEqual(new Set(Array.from({ length: 1000 }, (_, i) => 'r' + i + '=final')));
+				vi.advanceTimersByTime(200);
+				// One for each room, and one for 'new'.
+				expect(platform.published.filter((row) => row.startsWith('log:'))).toHaveLength(1001);
+				vi.advanceTimersByTime(200);
+				expect(vi.getTimerCount()).toBe(0);
+			});
+
+			it('replaces, flushes and cancels a value that waits', () => {
+				const l = limiter(100, { maxTopics: 3 });
+				let on = false;
+				const platform = callingBack((topic) => {
+					if (!on || topic !== 'a') return;
+					on = false;
+					for (const other of ['x', 'y', 'z']) l.publish(platform, other, 'evt', 1);
+					// 'b' and 'c' wait now.
+					l.publish(platform, 'b', 'evt', 'newer');
+					l.flush('c');
+					l.cancel('b');
+				});
+				for (const topic of ['a', 'b', 'c']) for (const data of [1, 2]) l.publish(platform, topic, 'evt', data);
+				platform.published.length = 0;
+				on = true;
+				l.publish(platform, 'd', 'evt', 1);
+				vi.advanceTimersByTime(300);
+				expect(platform.published).toContain('c=2');
+				expect(platform.published).not.toContain('b=2');
+			});
+		});
+
+		it('debounce: drops the oldest values and says so once when the ones that wait only grow', async () => {
+			const { setOperationalEventSink } = await import('../src/runtime/diagnostic.js');
+			const d = debounce(100, { maxTopics: 2 });
+			const reports = [];
+			let n = 0;
+			let on = true;
+			const platform = callingBack(() => { if (on) for (let i = 0; i < 3; i++) d.publish(platform, 't' + n++, 'evt', 1); });
+			setOperationalEventSink((event) => { reports.push(event.attributes.path); d.publish(platform, 'log', 'evt', 1); });
+			try {
+				for (let i = 0; i < 3; i++) d.publish(platform, 's' + i, 'evt', 1);
+				vi.advanceTimersByTime(400);
+			} finally {
+				setOperationalEventSink(null);
+			}
+			expect(n).toBeGreaterThan(20000);
+			expect(reports).toEqual(['eviction']);
+			on = false;
+			platform.published.length = 0;
+			d.flush();
+			expect(platform.published.length).toBeLessThanOrEqual(10002);
+			expect(platform.published.length).toBeGreaterThan(9000);
+		});
+
+		it('debounce: keeps the cap when the report of a failed eviction publishes', async () => {
+			const { setOperationalEventSink } = await import('../src/runtime/diagnostic.js');
+			const d = debounce(100, { maxTopics: 1 });
+			const platform = mockPlatform();
+			const reports = [];
+			setOperationalEventSink((event) => { reports.push(event.attributes.path); d.publish(platform, 'log', 'evt', 'failed'); });
+			try {
+				d.publish({ publish() { throw new Error('no'); } }, 'a', 'evt', 1);
+				d.publish(platform, 'b', 'evt', 'b1');
+			} finally {
+				setOperationalEventSink(null);
+			}
+			expect(reports).toEqual(['eviction']);
+			expect(platform.published.map((p) => p.data)).toEqual(['failed']);
+			d.flush();
+			expect(platform.published.map((p) => p.data)).toEqual(['failed', 'b1']);
 		});
 	});
 

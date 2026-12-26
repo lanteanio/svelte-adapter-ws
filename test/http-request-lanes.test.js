@@ -17,6 +17,7 @@
 
 import { describe, it, expect, afterAll, beforeAll } from 'vitest';
 import { connect } from 'node:net';
+import * as zlib from 'node:zlib';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
@@ -79,7 +80,7 @@ describeUWS('request lanes against the real built runtime', () => {
 	let port;
 
 	beforeAll(async () => {
-		server = await startRealRuntime();
+		server = await startRealRuntime({ variant: 'requestlanes' });
 		port = Number(new URL(server.httpUrl).port);
 	}, 400000);
 
@@ -102,7 +103,9 @@ describeUWS('request lanes against the real built runtime', () => {
 		const got = await exchange(port, request('GET', '/healthz'));
 		expect(got.status).toBe(200);
 		expect(got.body.toString()).toBe('OK');
-		expect((await exchange(port, request('GET', '/readyz'))).body.toString()).toBe('ready');
+		const gotReady = await exchange(port, request('GET', '/readyz'));
+		expect(gotReady.body.toString()).toBe('ready');
+		for (const answer of [live, ready, got, gotReady]) expect(answer.headers['cache-control']).toBe('no-store');
 	}, 30000);
 
 	it('serves a prerendered page under a non-ASCII name for its encoded spelling', async () => {
@@ -140,7 +143,7 @@ describeUWS('request lanes against the real built runtime', () => {
 
 		const browser = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'gzip, deflate, br, zstd' }));
 		expect(browser.headers['content-encoding']).toBe('br');
-		expect(browser.body.byteLength).toBeLessThan(identity.body.byteLength);
+		expect(zlib.brotliDecompressSync(browser.body).equals(identity.body)).toBe(true);
 
 		const refused = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'br;q=0, gzip' }));
 		expect(refused.headers['content-encoding']).toBe('gzip');
@@ -148,7 +151,7 @@ describeUWS('request lanes against the real built runtime', () => {
 		const preferred = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'gzip;q=1.0, br;q=0.5' }));
 		expect(preferred.headers['content-encoding']).toBe('gzip');
 
-		const none = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'br;q=0, gzip;q=0' }));
+		const none = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'zstd;q=0, br;q=0, gzip;q=0' }));
 		expect(none.headers['content-encoding']).toBeUndefined();
 		expect(none.body.byteLength).toBe(identity.body.byteLength);
 	}, 30000);

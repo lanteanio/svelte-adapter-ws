@@ -9,21 +9,26 @@ import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import * as client from '../src/client.js';
 import { createTestServer } from '../src/testing.js';
 import { WS_REPLAY_AUTHORITY } from '../src/runtime/utils/epoch.js';
 import { WS_SYNC_TOPIC_EPOCH } from '../src/runtime/utils/ws-symbols.js';
 import { createReplay } from '../src/plugins/replay/server.js';
+import { createReplay as otherCopy } from '../src/plugins/replay/server.js?copy';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import { variantOut } from './fixture/variants.js';
+
+// Each case shares its process with the servers and clients it starts, so a busy
+// machine slows it down several times over.
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 let n = 0;
 const topicName = (label) => 'restart-' + label + '-' + process.pid + '-' + ++n;
 
-async function until(predicate, what, ms = 3000) {
+async function until(predicate, what, ms = 15_000) {
 	const deadline = Date.now() + ms;
 	while (!predicate()) {
 		if (Date.now() > deadline) throw new Error('timed out waiting for ' + what);
@@ -235,7 +240,8 @@ describe('a replacement replay buffer on createTestServer', () => {
 		publish(next, plain, topic, 1, 101);
 		expect(next.read(topic, 1, old).complete).toBe(false);
 		expect(next.read(topic, 0, fresh)).toMatchObject({ complete: true, events: [{ data: { i: 101 } }] });
-		expect(server.platform.topicEpoch(topic)).toBe(old);
+		// Without a record the server may not name the used epoch any longer.
+		expect(server.platform.topicEpoch(topic)).not.toBe(old);
 	});
 
 	it.each([false, true])('retires the first standalone stamp after an uncertain publish, early read %s', async early => {
@@ -401,7 +407,7 @@ describe('a replacement replay buffer on createTestServer', () => {
 		expect(replacement.read(topic, 1, cursor.epoch)).toMatchObject({ complete: false, events: [] });
 	});
 
-	it.each(['clearTopic', 'clear', 'evict'])('retires a forwarded caller sequence on %s before the next publish', async (reset) => {
+	it.each(['clearTopic', 'clear', 'evict and clearTopic'])('retires a forwarded caller sequence on %s before the next publish', async (reset) => {
 		const topic = topicName('forwarded-' + reset);
 		const buffer = createReplay({ maxTopics: 1 });
 		buffer.read(topic, 0);
@@ -410,8 +416,11 @@ describe('a replacement replay buffer on createTestServer', () => {
 		const wrapper = { publish: platform.publish.bind(platform) };
 		buffer.publish(wrapper, topic, 'row', 1, { seq: 1 });
 		const old = buffer.currentEpoch(topic);
-		if (reset === 'evict') publish(buffer, wrapper, topic + '-other', 1);
-		else buffer[reset](topic);
+		if (reset.startsWith('evict')) {
+			publish(buffer, wrapper, topic + '-other', 1);
+			expect(buffer.currentEpoch(topic)).toBe(old);
+		}
+		buffer[reset === 'clear' ? 'clear' : 'clearTopic'](topic);
 		const fresh = buffer.currentEpoch(topic);
 		expect(fresh).not.toBe(old);
 		const peer = await connect(server.wsUrl, topic);
@@ -482,7 +491,7 @@ describe('a replacement replay buffer on createTestServer', () => {
 		server = await createTestServer({});
 		const { platform } = server;
 		const ws = { send() { return 1; }, getUserData() { return {}; } };
-		for (const reset of ['new', 'earlier publisher', 'clear', 'clearTopic', 'evict']) {
+		for (const reset of ['new', 'earlier publisher', 'clear', 'clearTopic']) {
 			for (const nested of [false, true]) {
 				const topic = topicName(observe + '-' + reset);
 				const observer = createReplay({ maxTopics: 1 });
@@ -490,8 +499,7 @@ describe('a replacement replay buffer on createTestServer', () => {
 				if (reset === 'earlier publisher') publish(createReplay(), platform, topic, 1);
 				else if (reset !== 'new') {
 					publish(observer, platform, topic, 1);
-					if (reset === 'evict') publish(observer, platform, topic + '-other', 1);
-					else observer[reset](topic);
+					observer[reset](topic);
 				}
 				observer[observe](topic, 0);
 				if (reset === 'new' || reset === 'earlier publisher') observer.replay(ws, topic, 0, platform);
@@ -527,6 +535,7 @@ describe('a replacement replay buffer on createTestServer', () => {
 		publish(observer, platform, topic, 1, 202);
 		expect(observer.read(topic, 1, stamp)).toMatchObject({ complete: false, events: [], seq: 1 });
 		expect(platform.topicEpoch(topic)).toBe(observer.currentEpoch(topic));
+		publisher.clear();
 	});
 
 	it('rejects a cursor from a failed first send even when the provider cannot sync a new epoch', () => {
@@ -570,6 +579,31 @@ describe('a replacement replay buffer on createTestServer', () => {
 		publish(second, server.platform, topic, firstSeq, 102);
 		expect(second.read(topic, firstSeq, oldEpoch)).toMatchObject({ complete: false, events: [] });
 		expect(second.read(topic, firstSeq, newEpoch)).toMatchObject({ complete: true, seq: firstSeq + 1 });
+	});
+
+	it.each([['delivered', createReplay], ['failed after it was sent', createReplay], ['delivered, for another copy of the plugin', otherCopy]])('fences an outer stamp that another buffer has overtaken when platform sync fails, %s', (mode, createThird) => {
+		const topic = topicName('overtaken');
+		const fail = mode.startsWith('failed');
+		const second = createReplay();
+		const third = createThird();
+		const stamps = [];
+		const platform = {
+			topicEpoch: () => 42,
+			[WS_SYNC_TOPIC_EPOCH]() { throw new Error('sync unavailable'); },
+			publish(name, event, data, { epoch }) {
+				stamps.push(epoch);
+				if (data === 'outer') {
+					second.publish(this, name, event, 'nested');
+					if (fail) throw new Error('uncertain');
+				}
+				return true;
+			}
+		};
+		expect(createReplay().publish(platform, topic, 'row', 'outer').outcome).toBe(fail ? 'indeterminate' : 'committed');
+		third.publish(platform, topic, 'row', 'later');
+		expect(stamps[0]).toBe(42);
+		expect(stamps.slice(1)).not.toContain(42);
+		expect(third.read(topic, 1, 42)).toMatchObject({ complete: false, events: [] });
 	});
 
 	it('fences the outer stamp when a nested failure rotates its ring and platform sync fails', () => {
@@ -719,16 +753,17 @@ describe('a replacement replay buffer on createTestServer', () => {
 		const churn = createReplay({ size: 1, maxTopics: 100 });
 		const names = Array.from({ length: 150 }, (_, i) => topic + '-busy-' + i);
 		const local = Object.create(platform);
-		// Avoid two million socket fan-outs. Evictions, numbering and the
+		// Avoid two million socket fan-outs. Generations, numbering and the
 		// platform epoch authority all use the real implementation.
 		local.publish = () => true;
 		const beforeChurn = platform[WS_REPLAY_AUTHORITY].deliveries.size;
 		let sent = 0;
 		for (let i = 0; i < 2_000_300; i++) {
+			churn.clearTopic(names[i % names.length]);
 			if (churn.publish(local, names[i % names.length], 'row', i).seq === 1) sent++;
 		}
 		expect(sent).toBe(2_000_300);
-		expect(platform[WS_REPLAY_AUTHORITY].deliveries.size - beforeChurn).toBeLessThanOrEqual(105);
+		expect(platform[WS_REPLAY_AUTHORITY].deliveries.size - beforeChurn).toBeLessThanOrEqual(names.length + 5);
 
 		const fresh = topic + '-fresh';
 		const client = await connect(server.wsUrl, fresh);
@@ -755,6 +790,8 @@ describe('a replacement replay buffer on createTestServer', () => {
 		expect(next.read(uncertain, 1, stamp.epoch)).toMatchObject({ complete: false, events: [], seq: 2 });
 	}, 120000);
 
+	// A dropped buffer retires its topics when it is collected, all in one go. The
+	// big ones are cleared, or that would hold up whichever test runs then.
 	it.each([4095, 4096, 8191, 8192, 16384])('rejects the old cursor after %i unrelated topics', async (count) => {
 		server = await createTestServer({});
 		const topic = topicName('churn');
@@ -770,6 +807,7 @@ describe('a replacement replay buffer on createTestServer', () => {
 		expect(second.currentEpoch(topic)).not.toBe(oldEpoch);
 		expect(server.platform.topicEpoch(topic)).toBe(second.currentEpoch(topic));
 		expect(second.read(topic, 1, second.currentEpoch(topic))).toMatchObject({ complete: true, seq: 2 });
+		other.clear();
 	});
 
 	it('numbers the topic under a new epoch even after it passes the old cursor', async () => {

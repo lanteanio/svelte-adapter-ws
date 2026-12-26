@@ -2,7 +2,6 @@ import net from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createTestServer } from '../src/testing.js';
 
-const HTML = '<html><body><h1>File Not Found</h1><hr><i>uWebSockets/20 Server</i></body></html>';
 let server;
 afterEach(async () => { await server?.close(); server = null; });
 
@@ -49,9 +48,9 @@ function exchange(port, requests) {
 }
 
 function expectMissing(answer) {
-	expect(answer.status).toBe('HTTP/1.1 404 File Not Found');
-	expect(answer.body).toBe(HTML);
-	expect(answer.headers).toContain(`content-length: ${Buffer.byteLength(HTML)}`);
+	expect(answer.status).toBe('HTTP/1.1 404 Not Found');
+	expect(answer.body).toBe('');
+	expect(answer.headers).toContain('content-length: 0');
 	expect(answer.headers.some(line => line.startsWith('content-type:'))).toBe(false);
 	expect(answer.headers.some(line => line.startsWith('transfer-encoding:'))).toBe(false);
 }
@@ -67,7 +66,7 @@ describe('unmatched test-server responses on the wire', () => {
 		'HEAD /ws HTTP/1.1',
 		'GET /ws/ HTTP/1.1'
 	]) {
-		it(line + ' keeps the complete fallback body and connection framing', async () => {
+		it(line + ' answers 404 and keeps the connection', async () => {
 			server = await createTestServer();
 			const [missing, health] = await exchange(server.port, [
 				{ line }, { line: 'GET /healthz HTTP/1.1' }
@@ -79,7 +78,7 @@ describe('unmatched test-server responses on the wire', () => {
 		});
 	}
 
-	it('sends the complete HEAD fallback before a requested connection close', async () => {
+	it('answers a HEAD before a requested connection close', async () => {
 		server = await createTestServer();
 		const [answer] = await exchange(server.port, [{ line: 'HEAD /missing HTTP/1.1' }]);
 		expectMissing(answer);

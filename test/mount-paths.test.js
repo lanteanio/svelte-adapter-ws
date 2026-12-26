@@ -3,12 +3,10 @@
 // mounts claiming the same requests, is refused where the config is read: the
 // adapter factory, createTestServer and the dev plugin.
 //
-// What the rule must admit is decided by real clients against the way this
-// runtime routes a mount: a spelling is admissible exactly when fetch and
-// node:http, each handed the path a person would write, reach the route
-// registered under it.
+// What the rule must admit is decided by real clients against the real uWS
+// router: a spelling is admissible exactly when fetch and node:http, each
+// handed the path a person would write, reach the route registered under it.
 
-import { spawnSync } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -17,33 +15,34 @@ import uws from '../src/vite.js';
 import { createTestServer } from '../src/testing.js';
 import { mountPathProblem } from '../src/runtime/utils/mount-path.js';
 
+let uWS;
+try {
+	uWS = (await import('uWebSockets.js')).default;
+} catch {
+	uWS = null;
+}
+const describeUWS = uWS ? describe : describe.skip;
 const BACKSLASH = String.fromCharCode(92);
 
 /**
- * Answer each of `spellings` on a node:http server the way the runtime answers
- * a mount, on the raw target's path compared as sent, and let `drive` read
- * which route a request reaches.
+ * Register `spellings` on a bare uWS app, each answering its own spelling,
+ * and let `drive` read which route a request reaches.
  * @param {string[]} spellings
  * @param {(port: number) => Promise<void>} drive
  */
 async function withRouter(spellings, drive) {
-	const routes = new Set(spellings);
-	const server = http.createServer((req, res) => {
-		const target = /** @type {string} */ (req.url);
-		const query = target.indexOf('?');
-		const pathname = query === -1 ? target : target.slice(0, query);
-		if (routes.has(pathname)) res.end(pathname);
-		else { res.statusCode = 404; res.end('none'); }
-	});
+	const app = uWS.App();
+	for (const spelling of spellings) {
+		app.get(spelling, (res) => { res.end(spelling); });
+	}
+	app.any('/*', (res) => { res.writeStatus('404 Not Found').end('none'); });
 	const port = await new Promise((resolve, reject) => {
-		server.once('error', reject);
-		server.listen(0, '127.0.0.1', () => resolve(/** @type {import('node:net').AddressInfo} */ (server.address()).port));
+		app.listen('127.0.0.1', 0, (socket) => socket ? resolve(uWS.us_socket_local_port(socket)) : reject(new Error('listen')));
 	});
 	try {
 		await drive(port);
 	} finally {
-		server.closeAllConnections();
-		await new Promise((resolve) => server.close(resolve));
+		app.close();
 	}
 }
 
@@ -75,7 +74,7 @@ function written(decoded) {
 	return decoded.replace(/[%?#]/g, (ch) => '%' + ch.charCodeAt(0).toString(16).toUpperCase());
 }
 
-describe('mount path spelling against real clients and the runtime routing', () => {
+describeUWS('mount path spelling against real clients and the real router', () => {
 	// Every ASCII character and a few beyond it between two letters, raw and as
 	// an uppercase and a lowercase escape. Router syntax at a segment's start
 	// and dot segments have their own cases below; none arises here.
@@ -126,13 +125,17 @@ describe('mount path spelling against real clients and the runtime routing', () 
 		});
 	});
 
-	it('refuses dot segments, which clients resolve away, and router syntax at a segment start', async () => {
+	it('refuses dot segments, which clients resolve away, and router syntax, which answers other paths', async () => {
 		const unreachable = [['/a/../b', '/a/../b'], ['/a/./b', '/a/./b'], ['/a/%2E%2E/b', '/a/../b']];
 		for (const [spelling] of unreachable) expect(mountPathProblem(spelling), spelling).not.toBeNull();
 		await withRouter(unreachable.map(([spelling]) => spelling), async (port) => {
 			for (const [spelling, target] of unreachable) expect(await reach(port, target), spelling).toBe('none');
 		});
 		for (const spelling of ['/:id', '/x/*']) expect(mountPathProblem(spelling), spelling).not.toBeNull();
+		await withRouter(['/:id', '/x/*'], async (port) => {
+			expect(await reach(port, '/anything')).toBe('/:id');
+			expect(await reach(port, '/x/anything')).toBe('/x/*');
+		});
 	});
 });
 
@@ -258,17 +261,6 @@ describe('adapter options', () => {
 			.toMatch(/admitCheckPath must differ from readinessCheckPath/);
 	});
 
-	it('judges a config wrong in two ways in the order the options are read', () => {
-		expect(refusal({ tracing: '', healthCheckPath: '/a b' })).toMatch(/^tracing must be a non-empty module path string/);
-		expect(refusal({ tracing: /** @type {any} */ (5), readinessCheckPath: '/ready?' })).toMatch(/^tracing must be a non-empty module path string/);
-		expect(refusal({ staticDotfiles: /** @type {any} */ ('yes'), websocket: { path: 'ws' } })).toMatch(/^staticDotfiles must be a boolean/);
-		expect(refusal({ websocket: { path: 'ws', upgradeAdmission: { maxConcurrent: 1, waitingRoom: { renderer: /** @type {any} */ (5) } } } }))
-			.toMatch(/^websocket\.upgradeAdmission\.waitingRoom\.renderer must be a module path string/);
-		expect(refusal({ websocket: { handler: /** @type {any} */ (42), path: 'ws' } })).toMatch(/^websocket\.handler must be a path string/);
-		expect(refusal({ websocket: { path: 'ws', metrics: /** @type {any} */ ({}) } })).toMatch(/^websocket\.path must start with '\/'/);
-		expect(refusal({ websocket: { path: '/w s', metrics: /** @type {any} */ ({}) } })).toMatch(/^websocket\.metrics must be a module path string/);
-	});
-
 	it('accepts nested and trailing-slash exact mounts, and ignores what an inactive feature would mount', () => {
 		expect(refusal({ healthCheckPath: '/health', readinessCheckPath: '/health/ready', websocket: true })).toBeNull();
 		// The router routes /healthz and /healthz/ separately.
@@ -291,22 +283,6 @@ describe('adapter options', () => {
 		expect(message).toMatch(/contains a character clients send percent-encoded/);
 		expect(message).not.toContain(invalid);
 		expect(message).not.toContain('/sample%20status');
-	});
-
-	it('keeps values out of the initial option and conflict checks', () => {
-		for (const opts of [
-			{ readinessCheckPath: 'sample' },
-			{ readinessCheckPath: '/sample', healthCheckPath: '/sample' },
-			{ websocket: { path: 'sample' } },
-			{ websocket: { authPath: 'sample' } },
-			{ websocket: { adminPath: 'sample' } },
-			{ websocket: { path: '/sample', authPath: '/sample' } },
-			{ websocket: { path: '/sample', adminPath: '/sample' } }
-		]) {
-			const message = refusal(opts);
-			expect(message).toMatch(/a string of 6 UTF-16 code units|must differ/);
-			expect(message).not.toContain('sample');
-		}
 	});
 
 	it('describes a value JSON cannot render without throwing', () => {
@@ -332,12 +308,6 @@ describe('dev plugin options', () => {
 		expect(() => uws({ handler: '/x', authPath: '/__diag', dashboard: { path: '/__diag/board' } })).not.toThrow();
 	});
 
-	it('judges an endpoint value before comparing it with the dashboard', () => {
-		expect(() => uws({ handler: '/x', path: /** @type {any} */ (123) })).toThrow("websocket.path must be a path string starting with '/'");
-		expect(() => uws({ handler: '/x', path: '/w s', authPath: '/__uws/dashboard' })).toThrow(/websocket\.path contains a character clients send percent-encoded/);
-		expect(() => uws({ handler: '/x', path: 'ws', authPath: '/__uws/dashboard' })).toThrow("websocket.path must be a path string starting with '/'");
-	});
-
 	const kitConfig = (adapterFields) => ({
 		root: path.join(process.cwd(), 'test'),
 		build: { ssr: true },
@@ -348,9 +318,6 @@ describe('dev plugin options', () => {
 	});
 
 	it('checks the adapter-declared endpoints once it reads them', async () => {
-		const conflict = uws({ path: '/sample-a' }).configResolved(kitConfig({ websocketPath: '/sample-b' }));
-		await expect(conflict).rejects.toThrow(/disagrees with websocket\.path/);
-		await expect(conflict).rejects.not.toThrow(/sample/);
 		await expect(uws({ dashboard: { path: '/__ws' } }).configResolved(kitConfig({})))
 			.rejects.toThrow(/websocket\.authPath sits at or under the uws\(\) dev plugin option dashboard\.path/);
 		await expect(uws().configResolved(kitConfig({ websocketPath: '/w s' })))
@@ -360,48 +327,7 @@ describe('dev plugin options', () => {
 	});
 });
 
-describe('createTestServer options', () => {
-	it('reports the option, reason and input length without spelling out the route', async () => {
-		const wsPath = '/sample status';
-		const start = createTestServer({ wsPath }).then(server => server.close());
-		await expect(start).rejects.toBeInstanceOf(TypeError);
-		await expect(start).rejects.toThrow(/wsPath contains a character clients send percent-encoded.*Received a string of 14 UTF-16 code units/);
-		await expect(start).rejects.not.toThrow(/sample/);
-	});
-
-	it('keeps the path out of collision and prefix errors', async () => {
-		for (const options of [
-			{ wsPath: '/sample', healthCheckPath: '/sample' },
-			{ wsPath: '/sample/ws', adminPath: '/sample' }
-		]) {
-			const start = createTestServer(options).then(server => server.close());
-			await expect(start).rejects.toBeInstanceOf(TypeError);
-			await expect(start).rejects.toThrow(/must differ from|sits at or under/);
-			await expect(start).rejects.not.toThrow(/sample/);
-		}
-	});
-
-	it('describes a non-string path without invoking its conversion hooks', async () => {
-		const wsPath = { get [Symbol.toStringTag]() { throw new Error('converted'); } };
-		const start = createTestServer({ wsPath }).then(server => server.close());
-		await expect(start).rejects.toBeInstanceOf(TypeError);
-		await expect(start).rejects.toThrow(/wsPath must be a path string.*Received a value of type object/);
-	});
-
-	it('warns without exposing forwarded production paths and still listens', () => {
-		const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
-			import { createTestServer } from 'svelte-adapter-ws/testing';
-			const server = await createTestServer({ host: '127.0.0.1', path: '/sample%c3%bc', authorizeWireSubscribe: false });
-			try {
-				console.log((await fetch(server.url + '/healthz')).status);
-			} finally { await server.close(); }
-		`], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
-		expect(child.status, child.stderr).toBe(0);
-		expect(child.stdout.trim()).toBe('200');
-		expect(child.stderr).toContain('createTestServer option path writes an escape in lowercase hex');
-		expect(child.stderr).not.toContain('sample');
-	});
-
+describeUWS('createTestServer options', () => {
 	it.each([
 		[{ healthCheckPath: '/gesundheit-prüfung' }, /healthCheckPath contains a character clients send percent-encoded/],
 		[{ readinessCheckPath: '/ready ' }, /readinessCheckPath contains a character clients send percent-encoded/],

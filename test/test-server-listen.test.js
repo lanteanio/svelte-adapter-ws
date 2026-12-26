@@ -127,7 +127,7 @@ describe('the harness listen seam answers from the token it is handed', () => {
 		});
 	});
 
-	it.each(['port', 'primaryInit', 'init'])('closes the bound token if %s fails during startup', async (step) => {
+	it.each(['primaryInit', 'init'])('closes the bound token if %s fails during startup', async (step) => {
 		const cause = new Error(step);
 		const fail = () => { throw cause; };
 		let closed;

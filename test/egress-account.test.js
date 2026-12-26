@@ -14,7 +14,6 @@ import {
 	EGRESS_DEFAULT_WINDOW_MS
 } from '../src/runtime/utils/egress-account.js';
 import { buildBinaryFrame } from '../src/runtime/wire.js';
-import { WS_SUBSCRIPTIONS } from '../src/runtime/utils.js';
 
 function accountWith(options, io = {}) {
 	let nowMs = 0;
@@ -769,12 +768,28 @@ describe('binaryFrameChargeBytes', () => {
 
 describe('excludedRecipient', () => {
 	it('discounts only a socket that actually holds the topic', () => {
-		const holder = { getUserData: () => ({ [WS_SUBSCRIPTIONS]: new Set(['feed']) }) };
-		const stranger = { getUserData: () => ({ [WS_SUBSCRIPTIONS]: new Set(['other']) }) };
-		const closed = { getUserData: () => { throw new Error('Invalid access'); } };
+		const holder = { isSubscribed: (topic) => topic === 'feed' };
+		const stranger = { isSubscribed: (topic) => topic === 'other' };
+		const closed = { isSubscribed: () => { throw new Error('Invalid access'); } };
 		expect(excludedRecipient(holder, 'feed')).toBe(true);
 		expect(excludedRecipient(stranger, 'feed')).toBe(false);
 		expect(excludedRecipient(closed, 'feed')).toBe(false);
 		expect(excludedRecipient(null, 'feed')).toBe(false);
+		expect(excludedRecipient(undefined, 'feed')).toBe(false);
+	});
+
+	it('answers for no socket without a throw, which would cost every publish of the server itself', () => {
+		const calls = 20_000;
+		const time = (ask) => {
+			let best = Infinity;
+			for (let round = 0; round < 5; round++) {
+				const start = performance.now();
+				for (let i = 0; i < calls; i++) ask();
+				best = Math.min(best, performance.now() - start);
+			}
+			return best;
+		};
+		const thrown = time(() => { try { return /** @type {any} */ (null).isSubscribed('feed'); } catch { return false; } });
+		expect(time(() => excludedRecipient(null, 'feed'))).toBeLessThan(thrown / 5);
 	});
 });

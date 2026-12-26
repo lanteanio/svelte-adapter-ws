@@ -58,6 +58,27 @@ describe('runSim multi-worker - cross-worker convergence', () => {
 		expect(got.length).toBe(2);
 	});
 
+	it('carries publish and publishBatched to the other worker in call order', async () => {
+		const r = await runSim({
+			workers: 2, seed: 'mixed-order',
+			scenario: async (api) => {
+				for (const w of [0, 1]) {
+					const client = api.worker(w).connect();
+					client.send({ type: 'hello', caps: ['batch'] });
+					client.subscribe('room');
+				}
+				await api.advance();
+				api.worker(0).publish('room', 'tick', 1);
+				api.worker(0).publishBatched([{ topic: 'room', event: 'tick', data: 2 }]);
+				api.worker(0).publish('room', 'tick', 3);
+				await api.advance();
+			}
+		});
+		const order = (w) => flat(r.clusterFrames, w).flatMap((f) => f.events ?? [f]).filter((f) => f.event === 'tick').map((f) => f.data);
+		expect(order(0)).toEqual([1, 2, 3]);
+		expect(order(1)).toEqual([1, 2, 3]);
+	});
+
 	it('excludes a relay:false event from the cross-worker batch while still fanning it out locally', async () => {
 		const r = await runSim({
 			workers: 2, seed: 'relay-false-batch',
@@ -420,6 +441,33 @@ describe('runSim multi-worker - per-worker epoch', () => {
 		}
 		expect(ep1.epoch).toBe((ep0.epoch + 1) >>> 0); // the cohort is built in id order
 		expect(ep0.epoch).not.toBe(ep1.epoch);
+	});
+
+	it('a topic bumped on one worker acks a new generation there and nowhere else', async () => {
+		const r = await runSim({
+			workers: 2, seed: 'epoch-bump',
+			handler: {
+				message(ws, { data, platform }) {
+					const msg = JSON.parse(Buffer.from(data).toString());
+					if (msg.bump) platform.bumpTopicEpoch(msg.bump);
+				}
+			},
+			scenario: async (api) => {
+				api.worker(0).connect();
+				api.worker(1).connect();
+				await api.advance();
+				for (const w of [0, 1]) for (const c of api.worker(w).clients()) c.subscribe('before');
+				await api.advance();
+				api.worker(0).clients()[0].sendRaw(JSON.stringify({ bump: 'room' }));
+				await api.advance();
+				for (const w of [0, 1]) for (const c of api.worker(w).clients()) { c.subscribe('room'); c.subscribe('other'); }
+				await api.advance();
+			}
+		});
+		const ack = (w, topic) => flat(r.clusterFrames, w).find((f) => f && f.type === 'subscribed' && f.topic === topic).epoch;
+		expect(ack(0, 'room'), 'the bumped topic moved on the worker that bumped it').not.toBe(ack(0, 'before'));
+		expect(ack(0, 'other'), 'other topics keep the worker generation').toBe(ack(0, 'before'));
+		expect(ack(1, 'room'), 'the bump is worker-local').toBe(ack(1, 'before'));
 	});
 
 	it('a respawned worker presents a NEW generation, never the one it carried before', async () => {

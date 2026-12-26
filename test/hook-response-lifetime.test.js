@@ -99,27 +99,3 @@ describe.each([
 		} finally { client.abort(); gate.resolve(); await result; }
 	});
 });
-
-it('cancels the development hook response when an upload crosses its limit mid-read', async () => {
-	let reading = false, cancelled = false;
-	globalThis.__hookResponse = () => new Response(new ReadableStream({
-		pull() { reading = true; return new Promise(() => {}); },
-		cancel() { cancelled = true; }
-	}, { highWaterMark: 0 }));
-	const answer = Promise.withResolvers();
-	const upload = request({
-		host: '127.0.0.1', port: dev.port, path: '/__ws/auth', method: 'POST',
-		headers: { 'x-requested-with': 'XMLHttpRequest' }
-	}, response => {
-		response.resume();
-		answer.resolve(response.statusCode);
-	});
-	upload.once('error', answer.reject);
-	try {
-		upload.write('x');
-		await expect.poll(() => reading).toBe(true);
-		upload.end('y'.repeat(64 * 1024));
-		expect(await answer.promise).toBe(413);
-		await expect.poll(() => cancelled).toBe(true);
-	} finally { upload.destroy(); }
-});

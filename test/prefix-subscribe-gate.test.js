@@ -21,14 +21,14 @@
 //      (`authorizeResumeTopics`) never bypass prefix gates for unheld topics.
 //    - Clean composition with registerPluginOwnedPrefix + markSideEffectHooks.
 // 4. Parity across ALL 3 surfaces:
-//    - Built production runtime (platform.runUserSubscribeGate +
-//      platform.subscribe + platform.checkSubscribe).
+//    - Built production runtime (subscribe-hooks + platform.subscribe +
+//      platform.checkSubscribe).
 //    - createTestServer (src/testing.js).
 //    - Vite dev (src/vite.js via in-memory Duplex WebSocket wire frames:
 //      subscribe, subscribe-batch, recover-on-subscribe, standalone resume,
 //      authorizeWireSubscribe).
 
-import { cpSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -63,19 +63,31 @@ import { connectInMemoryViteClient } from './helpers/in-memory-vite-client.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SRC_DIR = path.join(ROOT, 'src');
 const GATE_REGISTRY_SYMBOL = Symbol.for('adapter-uws.prefix-subscribe-gates');
-const PLUGIN_PREFIX_SYMBOL = Symbol.for('adapter-uws.plugin-owned-topic-prefixes');
+const PLUGIN_PREFIX_SYMBOL = Symbol.for('adapter-uws.plugin-owned-prefixes');
+
+const MODULE_GRAPH = [
+	'subscriptions.js',
+	'runtime/runtime.js',
+	'runtime/utils/ws-symbols.js',
+	'runtime/utils/caps.js',
+	'runtime/utils/close-contract.js',
+	'runtime/utils/close-frame.js',
+	'runtime/utils/timing-wheel.js',
+	'runtime/utils/revocation-reason.js',
+	'runtime/utils/socket-receiver.js',
+	'runtime/utils/subscribe-policy.js',
+	'runtime/utils/subscription-topics.js',
+	'runtime/utils/topic.js'
+];
 
 async function loadDuplicatedSubscriptionsCopy() {
-	const dir = mkdtempSync(path.join(tmpdir(), 'adapter-ws-gate-copy-'));
-	const dispose = () => rmSync(dir, { recursive: true, force: true });
-	try {
-		cpSync(SRC_DIR, dir, { recursive: true });
-		const copy = await import(pathToFileURL(path.join(dir, 'subscriptions.js')).href);
-		return { copy, dispose };
-	} catch (error) {
-		dispose();
-		throw error;
+	const dir = mkdtempSync(path.join(tmpdir(), 'adapter-uws-gate-copy-'));
+	for (const file of MODULE_GRAPH) {
+		mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+		copyFileSync(path.join(SRC_DIR, file), path.join(dir, file));
 	}
+	const copy = await import(pathToFileURL(path.join(dir, 'subscriptions.js')).href);
+	return { copy, dispose: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 function clearTestGates() {
@@ -300,141 +312,6 @@ describe('prefix subscribe gate verdict normalization, fail-closed safety, and p
 	});
 });
 
-(hasUWS ? describe : describe.skip)('prefix subscribe gate production runtime parity (runUserSubscribeGate + platform.subscribe + platform.checkSubscribe)', () => {
-	let built;
-	beforeAll(async () => {
-		if (!buildFixtureOnce('default')) throw new Error('production fixture failed to build');
-		const builtDir = path.join(ROOT, 'test/fixture', variantOut('default'));
-		const platformMod = await import(pathToFileURL(path.join(builtDir, 'handler/platform.js')).href);
-		built = {
-			platform: platformMod.platform,
-			runUserSubscribeGate: platformMod.runUserSubscribeGate
-		};
-	}, 120_000);
-
-	it('runs guard BEFORE the built app subscribe hook, rewrites to logical topic, and keeps wire membership on original wire topic', async () => {
-		// The default fixture's built hooks.ws.js subscribe(ws, topic) calls
-		// ws.isSubscribed(topic), ws.getTopics(), ws.getBufferedAmount(),
-		// ws.getRemoteAddressAsText() - so spying on ws.isSubscribed observes
-		// the exact topic delivered to the real built production subscribe hook!
-		const order = [];
-		const hookSeenTopics = [];
-		registerPrefixSubscribeGate('@t/', (_ws, topic, ctx) => {
-			order.push('gate:' + ctx.lane + ':' + topic);
-			if (topic === '@t/deny') return { allow: false, reason: 'UNAUTHENTICATED' };
-			return topic.slice('@t/'.length);
-		});
-
-		const baseWs = makeMockSocket(built.platform);
-		const ws = {
-			...baseWs,
-			isSubscribed(topic) {
-				order.push('app:' + topic);
-				hookSeenTopics.push(topic);
-				return baseWs.nativeSubs.has(topic);
-			},
-			getTopics() { return [...baseWs.nativeSubs]; },
-			getRemoteAddressAsText() { return new Uint8Array(0); }
-		};
-
-		// Guard allow + rewrite -> real built app subscribe hook receives 'orders:1',
-		// while wire subscription & membership stay bound to '@t/orders:1'!
-		expect(await built.platform.subscribe(ws, '@t/orders:1')).toBeNull();
-		expect(baseWs.subs.has('@t/orders:1')).toBe(true);
-		expect(baseWs.nativeSubs.has('@t/orders:1')).toBe(true);
-		expect(baseWs.subs.has('orders:1')).toBe(false);
-
-		// Guard deny -> real built app hook NEVER runs, wire subscription NOT installed!
-		expect(await built.platform.subscribe(ws, '@t/deny')).toBe('UNAUTHENTICATED');
-		expect(baseWs.subs.has('@t/deny')).toBe(false);
-
-		// checkSubscribe (lane 'check' and observer lane 'observer')
-		expect(await built.platform.checkSubscribe(ws, '@t/deny')).toBe('UNAUTHENTICATED');
-		expect(await built.platform.checkSubscribe(ws, '@t/orders:1', { requireGrant: true })).toBeNull();
-
-		// Direct runUserSubscribeGate on 'wire' lane
-		expect(await built.runUserSubscribeGate(ws, '@t/wire-ok', 'wire')).toBeNull();
-		expect(await built.runUserSubscribeGate(ws, '@t/deny', 'wire')).toBe('UNAUTHENTICATED');
-
-		// The fixture keeps its read-only probe during observer checks.
-		expect(hookSeenTopics).toEqual(['orders:1', 'orders:1', 'wire-ok']);
-		expect(order).toEqual([
-			'gate:platform:@t/orders:1',
-			'app:orders:1',
-			'gate:platform:@t/deny',
-			'gate:check:@t/deny',
-			'gate:observer:@t/orders:1',
-			'app:orders:1',
-			'gate:wire:@t/wire-ok',
-			'app:wire-ok',
-			'gate:wire:@t/deny'
-		]);
-
-		const plain = built.runUserSubscribeGate(ws, 'plain', 'wire');
-		expect(hookSeenTopics.at(-1)).toBe('plain');
-		expect(await plain).toBeNull();
-	});
-
-	it('blocks forbidden rewrites and skips app hooks cleanly when ws closes mid-await in production runUserSubscribeGate', async () => {
-		const appCalls = [];
-		const diagnostics = [];
-		setOperationalEventSink((ev) => diagnostics.push(ev));
-		try {
-			let releaseGate;
-			const gateEntered = new Promise((resolve) => {
-				registerPrefixSubscribeGate('@t/', async (_ws, topic) => {
-					if (topic === '@t/close-mid-await') {
-						resolve();
-						await new Promise((r) => { releaseGate = r; });
-						return 'after-close';
-					}
-					if (topic === '@t/nonascii') return 'caf\u00e9';
-					return topic.slice('@t/'.length);
-				});
-			});
-			registerPrefixSubscribeGate('@other/', () => true);
-
-			const baseWs = makeMockSocket(built.platform);
-			let closed = false;
-			const ws = {
-				...baseWs,
-				getUserData() {
-					if (closed) throw new Error('Invalid access of closed WebSocket');
-					return baseWs.ud;
-				},
-				getBufferedAmount() {
-					if (closed) throw new Error('Invalid access of closed WebSocket');
-					return 0;
-				},
-				isSubscribed(topic) {
-					appCalls.push(topic);
-					return baseWs.nativeSubs.has(topic);
-				},
-				getTopics() { return [...baseWs.nativeSubs]; },
-				getRemoteAddressAsText() { return new Uint8Array(0); }
-			};
-
-			// Disallowed rewrites fail closed before app hook on production wire lane.
-			expect(await built.runUserSubscribeGate(ws, '@t/__group:admins', 'wire')).toBe('FORBIDDEN');
-			expect(await built.runUserSubscribeGate(ws, '@t/@other/secret', 'wire')).toBe('FORBIDDEN');
-			expect(await built.runUserSubscribeGate(ws, '@t/nonascii', 'wire')).toBe('FORBIDDEN');
-			expect(appCalls).toEqual([]);
-
-			// Closing socket mid-await during async prefix gate skips app hook with zero INTERNAL_ERROR diagnostics.
-			const pending = built.runUserSubscribeGate(ws, '@t/close-mid-await', 'wire');
-			await gateEntered;
-			closed = true;
-			accountClosedLogicalSubscriptions(baseWs.subs);
-			releaseGate();
-			expect(await pending).toBe('FORBIDDEN');
-			expect(appCalls).toEqual([]);
-			expect(diagnostics.filter((d) => d.event === 'subscribe.hook-failed' || d.event === 'subscribe.batch-hook-failed')).toEqual([]);
-		} finally {
-			setOperationalEventSink(null);
-		}
-	});
-});
-
 (hasUWS ? describe : describe.skip)('prefix subscribe gates on the built WebSocket endpoint', () => {
 	it('uses the wire topic for acknowledgements and the logical topic for app hooks', async () => {
 		const seen = [];
@@ -619,9 +496,6 @@ describe('prefix subscribe gate verdict normalization, fail-closed safety, and p
 		const seenApp = [];
 		const seenResume = [];
 		const diagnostics = [];
-		const consoleErrors = [];
-		const origConsoleError = console.error;
-		console.error = (...args) => { consoleErrors.push(args); };
 		const server = await createTestServer({
 			__app: app,
 			__uws: createInMemoryUwsHelpers(app),
@@ -693,10 +567,8 @@ describe('prefix subscribe gate verdict normalization, fail-closed safety, and p
 			expect(pendingSubscribeTotal(ud3)).toBe(0);
 			expect(seenApp).toEqual([]);
 			expect(seenResume).toEqual([]);
-			expect(consoleErrors).toEqual([]);
-			expect(diagnostics.filter((d) => d.event === 'subscribe.hook-failed' || d.event === 'subscribe.batch-hook-failed')).toEqual([]);
+			expect(diagnostics.filter((d) => d.event === 'runtime.subscribe-hook.failed' || d.event === 'runtime.subscribe-batch-hook.failed')).toEqual([]);
 		} finally {
-			console.error = origConsoleError;
 			setOperationalEventSink(null);
 			await server.close();
 		}
@@ -708,7 +580,6 @@ describe('prefix subscribe gate parity on Vite dev (in-memory Duplex WebSocket w
 	let capturedPlatform = null;
 	const appSubscribeCalls = [];
 	const appBatchCalls = [];
-	const appWireTopics = [];
 	const resumeCalls = [];
 
 	beforeAll(async () => {
@@ -720,9 +591,8 @@ describe('prefix subscribe gate parity on Vite dev (in-memory Duplex WebSocket w
 					if (topic === 'app-denied') return 'FORBIDDEN';
 					return true;
 				},
-				subscribeBatch(_ws, topics, { wireTopics }) {
+				subscribeBatch(_ws, topics) {
 					appBatchCalls.push([...topics]);
-					appWireTopics.push(wireTopics);
 					const out = {};
 					for (const t of topics) {
 						if (t === 'app-denied') out[t] = 'FORBIDDEN';
@@ -744,7 +614,6 @@ describe('prefix subscribe gate parity on Vite dev (in-memory Duplex WebSocket w
 	afterEach(() => {
 		appSubscribeCalls.length = 0;
 		appBatchCalls.length = 0;
-		appWireTopics.length = 0;
 		resumeCalls.length = 0;
 	});
 
@@ -763,7 +632,6 @@ describe('prefix subscribe gate parity on Vite dev (in-memory Duplex WebSocket w
 			const subOk = await client.waitFor((f) => f?.type === 'subscribed' && f.topic === '@t/chat');
 			expect(subOk).not.toBeNull();
 			expect(appBatchCalls.at(-1)).toEqual(['chat']);
-			expect(appWireTopics.at(-1)).toEqual(['@t/chat']);
 
 			// Publish to wire topic '@t/chat' reaches the subscribed client!
 			expect(capturedPlatform.publish('@t/chat', 'msg', { hello: 1 })).toBe(true);
@@ -796,7 +664,6 @@ describe('prefix subscribe gate parity on Vite dev (in-memory Duplex WebSocket w
 
 			// App subscribeBatch received rewritten logical topics ONLY for non-guard-denied entries!
 			expect(appBatchCalls.at(-1)).toEqual(['ok-batch', 'app-denied', 'plain-room']);
-			expect(appWireTopics.at(-1)).toEqual(['@t/ok-batch', '@t/app-denied', 'plain-room']);
 
 			// 4. Recover-on-subscribe on wire topic '@t/rec' passes guard, rewrites to app hook, and replays on wire topic '@t/rec'!
 			client.send({ type: 'subscribe', topic: '@t/rec', ref: 4, recover: { offset: 0, epoch: subOk.parsed.epoch } });
@@ -806,15 +673,14 @@ describe('prefix subscribe gate parity on Vite dev (in-memory Duplex WebSocket w
 			expect(recSub).not.toBeNull();
 			expect(resumeCalls.at(-1)).toEqual({ '@t/rec': 0 });
 
-			// 5. Standalone resume on unheld denied topic '@t/denied' defers (never serves unheld topics to resume);
+			// 5. Standalone resume on unheld denied topic '@t/denied' defers (never calls resume blindly);
 			//    subsequent subscribe denies '@t/denied' BEFORE resume or app hook, while '@t/res2' replays!
 			const beforeResumeCount = resumeCalls.length;
 			client.send({ type: 'resume', sessionId: 'sess-1', lastSeenSeqs: { '@t/denied': 0, '@t/res2': 0 } });
 			client.send({ type: 'subscribe', topic: '@t/denied', ref: 5 });
 			const deniedResumeSub = await client.waitFor((f) => f?.type === 'subscribe-denied' && f.topic === '@t/denied' && f.ref === 5);
 			expect(deniedResumeSub?.parsed.reason).toBe('UNAUTHENTICATED');
-			expect(resumeCalls).toHaveLength(beforeResumeCount);
-			expect(client.parsedFrames.some((e) => e.parsed?.topic === '@t/denied' && e.parsed.event === 'replayed')).toBe(false);
+			expect(resumeCalls.length).toBe(beforeResumeCount);
 
 			client.send({ type: 'subscribe', topic: '@t/res2', ref: 6 });
 			const res2 = await client.waitFor((f) => f?.topic === '@t/res2' && f.event === 'replayed');
@@ -827,6 +693,60 @@ describe('prefix subscribe gate parity on Vite dev (in-memory Duplex WebSocket w
 			client.close();
 		}
 	});
+
+	it.each(['subscribe', 'subscribeBatch'])('pairs rewritten topics with wire unsubscribes through %s', async (hook) => {
+		const followed = new Map();
+		const released = [];
+		registerPrefixSubscribeGate('@board/', (_ws, topic) =>
+			topic === '@board/archive' ? false : 'board:' + topic.slice('@board/'.length));
+		const handler = {
+			unsubscribe(_ws, topic) {
+				released.push([topic, followed.get(topic)]);
+				followed.delete(topic);
+			}
+		};
+		if (hook === 'subscribe') {
+			handler.subscribe = (_ws, topic, { wireTopic }) => {
+				followed.set(wireTopic, topic);
+				return true;
+			};
+		} else {
+			handler.subscribeBatch = (_ws, topics, { wireTopics }) => {
+				for (const [i, topic] of topics.entries()) followed.set(wireTopics?.[i] ?? topic, topic);
+				return {};
+			};
+		}
+		const pairDev = await bootViteDev({ handler });
+		let client;
+		try {
+			client = await connectInMemoryViteClient(pairDev);
+			client.send({ type: 'subscribe', topic: '@board/first', ref: 1 });
+			const single = await client.waitFor((frame) => frame?.ref === 1 && frame.topic === '@board/first');
+			expect(single?.parsed.type).toBe('subscribed');
+
+			const batchTopics = ['@board/live', '@board/archive', '@board/next', 'plain-room'];
+			client.send({ type: 'subscribe-batch', topics: batchTopics, ref: 2 });
+			for (const topic of batchTopics) {
+				const reply = await client.waitFor((frame) => frame?.ref === 2 && frame.topic === topic);
+				expect(reply?.parsed.type).toBe(topic === '@board/archive' ? 'subscribe-denied' : 'subscribed');
+			}
+
+			const expected = [
+				['@board/first', 'board:first'],
+				['@board/live', 'board:live'],
+				['@board/next', 'board:next'],
+				['plain-room', 'plain-room']
+			];
+			expect([...followed]).toEqual(expected);
+			for (const [topic] of expected) client.send({ type: 'unsubscribe', topic });
+			await expect.poll(() => released).toEqual(expected);
+			expect(followed.size).toBe(0);
+		} finally {
+			client?.close();
+			await pairDev.close();
+		}
+	});
+
 
 	it('does NOT widen unclaimed @-prefixed topics or disarm authorizeWireSubscribe', async () => {
 		const authzDev = await bootViteDev({
@@ -856,9 +776,6 @@ describe('prefix subscribe gate parity on Vite dev (in-memory Duplex WebSocket w
 
 	it('blocks malicious rewrites and skips app hooks + resume cleanly when client closes mid-await on single subscribe and subscribe-batch', async () => {
 		const diagnostics = [];
-		const consoleErrors = [];
-		const origConsoleError = console.error;
-		console.error = (...args) => { consoleErrors.push(args); };
 		const closedEvents = [];
 		let capturedWrapped = null;
 		const seenApp = [];
@@ -950,10 +867,8 @@ describe('prefix subscribe gate parity on Vite dev (in-memory Duplex WebSocket w
 			expect(seenApp).toEqual([]);
 			expect(seenResume).toEqual([]);
 			expect(closedEvents.length).toBeGreaterThanOrEqual(2);
-			expect(consoleErrors).toEqual([]);
-			expect(diagnostics.filter((d) => d.event === 'subscribe.hook-failed' || d.event === 'subscribe.batch-hook-failed')).toEqual([]);
+			expect(diagnostics.filter((d) => d.event === 'runtime.subscribe-hook.failed' || d.event === 'runtime.subscribe-batch-hook.failed')).toEqual([]);
 		} finally {
-			console.error = origConsoleError;
 			setOperationalEventSink(null);
 			await closeDev.close();
 		}

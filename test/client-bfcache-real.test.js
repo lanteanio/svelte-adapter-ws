@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 import * as client from '../src/client.js';
+import { createLanteanClient } from '../examples/minimal-client.mjs';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function waitFor(predicate, label, ms = 5000) {
@@ -49,6 +50,14 @@ async function waitFor(predicate, label, ms = 5000) {
 		return probes.at(-1).data;
 	}
 
+	async function waitForSubscribers(topic, count) {
+		const deadline = Date.now() + 5000;
+		while ((await ask('cache-state', { topic })).subscribers !== count) {
+			if (Date.now() > deadline) throw new Error('waiting for ' + count + ' subscribers on ' + topic);
+			await pause(10);
+		}
+	}
+
 	it('closes normally on pagehide and replays what was missed once the page is restored', async () => {
 		const win = Object.assign(new EventTarget(), { location: { protocol: 'http:', host: '127.0.0.1' } });
 		globalThis.window = win;
@@ -84,5 +93,87 @@ async function waitFor(predicate, label, ms = 5000) {
 		await ask('cache-publish', { data: 'after' });
 		await waitFor(() => live.includes('after'), 'live after');
 		expect(live).toEqual(['before', 'after']);
+	}, 30000);
+
+	// The buffer of the fixture holds 100 messages.
+	it.each([[5, 2], [9, 20]])('delivers each message once over %i interruptions without a live message, %i missed each time', async (rounds, missed) => {
+		const topic = 'quiet-' + rounds;
+		const seen = { bundled: [], minimal: [] };
+		connection = client.connect({ url: server.wsUrl, reconnectInterval: 5, maxReconnectInterval: 5 });
+		connection.on(topic).subscribe((e) => { if (e) seen.bundled.push(e.data); });
+		connection.on('__replay:' + topic).subscribe((e) => { if (e) seen.bundled.push(e.event === 'msg' ? e.data.data : e.event); });
+		const minimal = createLanteanClient(server.wsUrl, {
+			WebSocket,
+			onEvent: (name, event, data) => {
+				if (name === topic) seen.minimal.push(data);
+				else if (name === '__replay:' + topic) seen.minimal.push(event === 'msg' ? data.data : event);
+			}
+		});
+		try {
+			minimal.subscribe(topic);
+			await waitForSubscribers(topic, 2);
+			await ask('cache-publish', { topic, data: 0 });
+			const expected = [0];
+			await waitFor(() => seen.bundled.length === 1 && seen.minimal.length === 1, 'live message');
+			for (let round = 0; round < rounds; round++) {
+				const batch = Array.from({ length: missed }, (_, i) => expected.length + i);
+				await ask('cache-drop', { topic, missed: batch });
+				expected.push(...batch);
+				await waitForSubscribers(topic, 2);
+				await waitFor(() => seen.bundled.filter((e) => e === 'end').length > round && seen.minimal.filter((e) => e === 'end').length > round, 'replay');
+			}
+			for (const events of Object.values(seen)) expect(events.filter((e) => e !== 'end')).toEqual(expected);
+		} finally {
+			minimal.close();
+		}
+	}, 30000);
+
+	it('recovers topics read while empty on either side of subscribe and rehydrates a reset', async () => {
+		const win = Object.assign(new EventTarget(), { location: { protocol: 'http:', host: '127.0.0.1' } });
+		globalThis.window = win;
+		globalThis.document = Object.assign(new EventTarget(), { hidden: false });
+		connection = client.connect({ url: server.wsUrl, reconnectInterval: 50 });
+		const topics = [];
+		for (const method of ['since', 'read', 'currentEpoch', 'cachedEpoch']) {
+			for (const before of [true, false]) {
+				const topic = method + (before ? '-before' : '-after');
+				const read = () => ask('cache-read', { topic, method });
+				const live = [], replay = [];
+				let cursor;
+				if (before) cursor = await read();
+				connection.on(topic).subscribe((e) => { if (e) live.push(e); });
+				connection.on('__replay:' + topic).subscribe((e) => { if (e) replay.push(e); });
+				await waitForSubscribers(topic, 1);
+				if (!before) cursor = await read();
+				expect(cursor.seq).toBe(0);
+				expect(cursor.readEpoch).toBe(cursor.epoch);
+				for (const data of ['first', 'second']) await ask('cache-publish', { topic, data });
+				await waitFor(() => live.length === 2, 'two live frames on ' + topic);
+				expect(live.map(e => [e.seq, e.epoch]), topic).toEqual([[1, cursor.epoch], [2, cursor.epoch]]);
+				topics.push({ topic, live, replay });
+			}
+		}
+
+		win.dispatchEvent(new Event('pagehide'));
+		await waitForSubscribers(topics[0].topic, 0);
+		for (const { topic } of topics) {
+			for (const data of ['third', 'fourth']) await ask('cache-publish', { topic, data });
+		}
+		win.dispatchEvent(new Event('pageshow'));
+		for (const { topic, replay } of topics) {
+			await waitFor(() => replay.some(e => e.event === 'end'), 'resume on ' + topic);
+			expect(replay.map(e => e.event)).toEqual(['msg', 'msg', 'end']);
+			expect(replay.slice(0, 2).map(e => e.data.data)).toEqual(['third', 'fourth']);
+		}
+
+		const { topic, live, replay } = topics[0];
+		await ask('cache-publish', { topic, data: 'fifth' });
+		await waitFor(() => live.some(e => e.data === 'fifth'), 'live frame after recovery');
+		win.dispatchEvent(new Event('pagehide'));
+		await waitForSubscribers(topic, 0);
+		const reset = await ask('cache-clear', { topic });
+		win.dispatchEvent(new Event('pageshow'));
+		await waitFor(() => replay.some(e => e.event === 'rehydrate'), 'outdated cursor');
+		expect(replay.at(-1)).toMatchObject({ event: 'rehydrate', data: reset });
 	}, 30000);
 });

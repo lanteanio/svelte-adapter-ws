@@ -8,7 +8,7 @@ it.each(['platform', 'registration'])('sends the setup failure reason after a %s
 	const env = { ...process.env };
 	delete env.VITEST; delete env.VITEST_WORKER_ID; delete env.VITEST_POOL_ID;
 	if (env.NODE_ENV === 'test') delete env.NODE_ENV;
-	const output = execFileSync(process.execPath, [fileURLToPath(new URL('./helpers/setup-failure-close-reason-child.mjs', import.meta.url)), mode], {
+	const output = execFileSync(process.execPath, [fileURLToPath(new URL('./helpers/setup-failure-close-reason-child.mjs', import.meta.url)), 'production', mode], {
 		env, encoding: 'utf8', timeout: 60000, windowsHide: true
 	});
 	expect(output).toContain('CONNECTION_SETUP_RECOVERED');

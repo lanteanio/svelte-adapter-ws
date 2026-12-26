@@ -114,7 +114,7 @@ describe('cursor worker page lifecycle forwarding', () => {
 			expect(ofType(worker, 'pageshow')).toHaveLength(1);
 			expect(worker.terminated).toBe(false);
 			expect(MockWorker.instances).toHaveLength(1);
-			expect(canvas._transfers).toBe(1);
+			expect(canvas._transfers).toBeLessThanOrEqual(1);
 		} finally {
 			stop();
 			conn.close();

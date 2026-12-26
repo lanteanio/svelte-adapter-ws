@@ -296,8 +296,8 @@ describe('replay.publish with a caller seq', () => {
 		// mode refusal, and making room for it evicts exactly one topic.
 		small.publish(refusing, 'other', 'e', 1);
 		expect(small.seq('other')).toBe(1);
-		expect(refusing.epochBumps).toBe(1);
-		expect(small.seq('feed')).toBe(0);
+		expect(refusing.epochBumps).toBe(0);
+		expect(small.since('feed', 0)).toEqual([]);
 		expect(small.seq('chat')).toBe(2);
 	});
 
@@ -418,7 +418,7 @@ describe('replay.publish with a caller seq', () => {
 		buffer.publish(platform, 'idle', 'row', 1);
 		send(platform, 6);
 		buffer.publish(platform, 'new', 'row', 1);
-		expect(buffer.seq('idle')).toBe(0);
+		expect(buffer.since('idle', 0)).toEqual([]);
 		expect(buffer.since('odd', 0).map(row => row.data)).toEqual([4, 5, 6]);
 		expect(buffer.read('odd', 20).complete).toBe(false);
 		expect(buffer.read('odd', 30).complete).toBe(true);
@@ -455,7 +455,7 @@ describe('replay.publish with a caller seq', () => {
 		expect(buffer.since('feed', 0).map((m) => m.seq)).toEqual(expected);
 		expect(platform.published.map((p) => p.options.seq)).toEqual(expected);
 		buffer.publish(platform, 'other', 'evict', 3);
-		expect(buffer.seq('feed')).toBe(0);
+		expect(buffer.since('feed', 0)).toEqual([]);
 	});
 
 	it('avoids a second platform epoch lookup when the first publishes through the same provider', () => {
@@ -625,8 +625,8 @@ describe('replay.publish with a caller seq', () => {
 		// makes room and the buffer is back at maxTopics.
 		expect(small.seq('t')).toBe(2);
 		expect(small.seq('b')).toBe(1);
-		expect(small.seq('z')).toBe(0);
-		expect(nesting.epochBumps).toBe(1);
+		expect(small.since('z', 0)).toEqual([]);
+		expect(nesting.epochBumps).toBe(0);
 	});
 
 	it('gives a publish nested in platform.publish on an existing topic the next seq', () => {
@@ -665,9 +665,9 @@ describe('replay.publish with a caller seq', () => {
 		// z made room for c while t was in flight, and b made room for t.
 		expect(small.seq('t')).toBe(1);
 		expect(small.seq('c')).toBe(1);
-		expect(small.seq('z')).toBe(0);
-		expect(small.seq('b')).toBe(0);
-		expect(nesting.epochBumps).toBe(2);
+		expect(small.since('z', 0)).toEqual([]);
+		expect(small.since('b', 0)).toEqual([]);
+		expect(nesting.epochBumps).toBe(0);
 	});
 
 	it('keeps every in-flight topic across nested first publishes', () => {
@@ -696,11 +696,11 @@ describe('replay.publish with a caller seq', () => {
 		expect(small.publish(nesting, 'outer', 'e', 'b')).toMatchObject({
 			outcome: 'indeterminate', persisted: false, broadcasted: null, error: expect.objectContaining({ message: 'outer refused' })
 		});
-		expect(small.seq('old')).toBe(0);
+		expect(small.since('old', 0)).toEqual([]);
 		expect(small.seq('outer')).toBe(0);
 		expect(small.seq('middle')).toBe(0);
 		expect(small.since('inner', 0).map((entry) => entry.data)).toEqual(['c']);
-		expect(nesting.epochBumps).toBe(1);
+		expect(nesting.epochBumps).toBe(0);
 	});
 
 	it('leaves the eviction order alone for a publish the buffer itself refuses', () => {
@@ -711,7 +711,7 @@ describe('replay.publish with a caller seq', () => {
 		expect(() => small.publish(platform, 'a', 'e', 2)).toThrow(Error);
 		small.publish(platform, 'c', 'e', 1);
 		// a is still the least recently used, so c's arrival evicts a, not b.
-		expect(small.seq('a')).toBe(0);
+		expect(small.since('a', 0)).toEqual([]);
 		expect(small.seq('b')).toBe(1);
 	});
 
@@ -729,7 +729,7 @@ describe('replay.publish with a caller seq', () => {
 		];
 		for (const publish of refused) {
 			expect(publish).toThrow();
-			expect(small.seq('a')).toBe(1);
+			expect(small.since('a', 0)).toHaveLength(1);
 			expect(small.currentEpoch('a')).toBe(epochOfA);
 			expect(small.seq('b')).toBe(0);
 			expect(platform.epochBumps).toBe(0);
@@ -739,8 +739,7 @@ describe('replay.publish with a caller seq', () => {
 		small.publish(platform, 'b', 'e', 2, { seq: 5 });
 		expect(small.seq('b')).toBe(5);
 		expect(small.read('b', 4)).toMatchObject({ complete: true });
-		expect(small.seq('a')).toBe(0);
-		expect(platform.epochBumps).toBe(1);
+		expect(small.since('a', 0)).toEqual([]);
 	});
 
 	it('starts each generation empty: a caller topic continues above its seq, a counter topic restarts', () => {
@@ -757,8 +756,8 @@ describe('replay.publish with a caller seq', () => {
 		small.publish(platform, 'y', 'e', 1);
 		small.publish(platform, 'x', 'e', 2, { seq: 100 });
 		expect(small.seq('x')).toBe(100);
-		expect(small.read('x', 99)).toMatchObject({ complete: true });
-		expect(small.read('x', 7)).toMatchObject({ complete: false });
+		expect(small.read('x', 7)).toMatchObject({ complete: true });
+		expect(small.read('x', 6)).toMatchObject({ complete: false });
 	});
 
 	describe('read() on a caller-numbered topic', () => {
@@ -886,10 +885,24 @@ describe('replay.publish with a caller seq', () => {
 			expect(platform.sent.at(-1)).toMatchObject({ event: 'rehydrate', data: { epoch: replay.currentEpoch('feed') } });
 		});
 
-		it('leaves a buffer-numbered topic answering a cursor past its seq as before', () => {
+		it('reports truncation for a cursor past the seq of a buffer-numbered topic too', () => {
 			replay.publish(platform, 'chat', 'e', 1);
+			replay.replay({}, 'chat', 1, platform);
 			replay.replay({}, 'chat', 5, platform);
-			expect(ends()).toEqual([null]);
+			expect(ends()).toEqual([null, { truncated: true }]);
+		});
+
+		it.each([['its own numbers', undefined], ['the caller\'s numbers', 10]])('checks the name of the last seen message on a topic with %s', (_, step) => {
+			for (const n of [1, 2, 3, 4]) replay.publish(platform, 'feed', n === 2 ? 'moved' : 'said', n, step && { seq: n * step });
+			const at = n => n * (step ?? 1);
+			const epoch = replay.currentEpoch('feed');
+			replay.replay({}, 'feed', at(2), platform, null, epoch, 'moved');
+			replay.replay({}, 'feed', at(4), platform, null, epoch, 'said');
+			replay.replay({}, 'feed', at(2), platform, null, epoch, 'typing');
+			expect(ends()).toEqual([null, null, { truncated: true }]);
+			if (!step) return;
+			replay.replay({}, 'feed', 25, platform, null, epoch, 'said');
+			expect(ends().at(-1)).toEqual({ truncated: true });
 		});
 
 		it('sends a plain end for a topic that holds nothing, unless the epoch says it restarted', () => {

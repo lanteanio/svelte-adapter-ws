@@ -6,7 +6,8 @@
 // are driven through the singleton connection's mocked socket, the same
 // harness shape as cursor-handle.test.js.
 
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 'vitest';
+import { lateErrors } from './helpers/late-errors.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/client-runtime.js';
 
 class MockWebSocket {
@@ -149,11 +150,11 @@ describe('sync lifecycle', () => {
 		expect(ch.self).toBe('me');
 		expect(ch.topic).toBe(wire(t));
 		expect(ch.predicted).toEqual({ x: 0, y: 0 });
-		// now() applies the sync round trip's seed even with no render loop
+		// now() reads the sync round trip's seed even with no render loop
 		// (a headless channel still stamps with the synced clock).
 		const est = ch.now();
 		expect(Math.abs(est - Date.now())).toBeLessThan(1000);
-		expect(ch.clockOffset).not.toBe(null);
+		expect(ch.stats().clockSynced).toBe(true);
 		ch.destroy();
 	});
 
@@ -168,8 +169,6 @@ describe('sync lifecycle', () => {
 		//
 		// `self` is assigned BEFORE that line and the clock is seeded AFTER it,
 		// so the pair distinguishes "the handler ran" from "the handler started".
-		// (`now()` is what applies a seeded sample, exactly as the plain
-		// sync-on-open test above does it.)
 		const t = makeTransport({ cells: 1 });
 		const ch = makeChannel(t);
 		await flush();
@@ -178,7 +177,7 @@ describe('sync lifecycle', () => {
 		expect(ch.self).toBe('me');
 		const est = ch.now();
 		expect(Math.abs(est - Date.now()), 'sync aborted before seeding the clock').toBeLessThan(1000);
-		expect(ch.clockOffset).not.toBe(null);
+		expect(ch.stats().clockSynced).toBe(true);
 		expect(ch.topic).toBe(wire(t));
 		ch.destroy();
 	});
@@ -348,7 +347,7 @@ describe('commands during sync', () => {
 			ch.sample();
 			expect(t.sent).toEqual([]);
 			expect(replies).toHaveLength(1);
-			mono += 1000;
+			mono += 1250;
 			ch.sample();
 			await flush();
 			replies[1].resolve(reply);
@@ -362,6 +361,112 @@ describe('commands during sync', () => {
 	});
 });
 
+describe('a failed sync', () => {
+	/** A channel whose first `failures.length` syncs fail that way, on fake time. */
+	async function failing(failures, options, start = () => {}) {
+		vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+		setRuntimeEnv({ clock: { now: () => Date.now(), monotonic: () => Date.now() }, rng: { float: () => 0.5 } });
+		vi.stubGlobal('requestAnimationFrame', (callback) => setTimeout(callback, 10));
+		onTestFinished(() => { vi.unstubAllGlobals(); resetRuntimeEnv(); vi.useRealTimers(); });
+		const t = makeTransport();
+		const answer = t.sync;
+		const began = Date.now();
+		const attempts = [];
+		t.sync = () => {
+			attempts.push(Date.now() - began);
+			const failure = failures[attempts.length - 1];
+			if (failure === undefined) return answer();
+			return failure === null ? Promise.resolve(null) : Promise.reject(Object.assign(new Error(failure), { code: failure }));
+		};
+		const ch = makeChannel(t, options);
+		onTestFinished(() => ch.destroy());
+		start(ch);
+		await vi.advanceTimersByTimeAsync(0);
+		return { t, ch, attempts };
+	}
+	const consumers = {
+		frames: [{}, (ch) => ch.onFrame(() => {})],
+		none: [{}],
+		pull: [{ mode: 'pull' }, (ch) => {
+			const frames = setInterval(() => ch.sample(), 10);
+			onTestFinished(() => clearInterval(frames));
+		}]
+	};
+
+	it.each(['frames', 'none', 'pull'])('is repeated with growing pauses until a viewer has the room (consumer: %s)', async (consumer) => {
+		const { ch, attempts } = await failing(['RATE_LIMITED', 'UNAVAILABLE', null, 'TIMEOUT', 'TIMEOUT', 'TIMEOUT'], ...consumers[consumer]);
+		await vi.advanceTimersByTimeAsync(80_000);
+		const pauses = attempts.slice(1).map((at, i) => Math.floor((at - attempts[i]) / 100) / 10);
+		expect(pauses).toEqual([1, 2.2, 4.8, 10.6, 15, 15]);
+		expect(ch.self).toBe('me');
+		expect(ch.stats().remoteCount).toBe(1);
+	});
+
+	it.each(['FORBIDDEN', 'UNAUTHENTICATED', 'OUTDATED'])('is not repeated after %s, also with input waiting', async (code) => {
+		const { t, ch, attempts } = await failing([code], ...consumers.frames);
+		for (let i = 0; i < 300; i++) {
+			ch.command({ dx: 1 });
+			await vi.advanceTimersByTimeAsync(100);
+		}
+		expect(ch.overflowed).toBe(true);
+		expect(attempts).toHaveLength(1);
+		ch.resync();
+		await vi.advanceTimersByTimeAsync(100);
+		expect(attempts).toHaveLength(2);
+		expect(t.sent.flat()).toHaveLength(256);
+	});
+
+	it('says why the server refused it, until one works', async () => {
+		const seen = [];
+		const { ch } = await failing(['ROOM_FULL', 'ROOM_FULL', 'TIMEOUT', 'RATE_LIMITED'], {}, (channel) => channel.onRefused((r) => seen.push(r)));
+		expect(ch.refused).toEqual({ code: 'ROOM_FULL', message: 'ROOM_FULL' });
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(seen.map((r) => r && r.code)).toEqual(['ROOM_FULL', 'RATE_LIMITED', null]);
+		expect(ch.refused).toBe(null);
+		expect(ch.self).toBe('me');
+	});
+
+	it.each(['FORBIDDEN', 'ROOM_FULL'])('can be asked for again from the callback after %s', async (code) => {
+		const { ch, attempts } = await failing([code], {}, (channel) => channel.onRefused((r) => { if (r) channel.resync(); }));
+		await vi.advanceTimersByTimeAsync(1);
+		expect(attempts).toHaveLength(2);
+		expect(ch.refused).toBe(null);
+		expect(ch.self).toBe('me');
+		await vi.advanceTimersByTimeAsync(20_000);
+		expect(attempts).toHaveLength(2);
+	});
+
+	it.each(['TIMEOUT', 'DISCONNECTED', 'CONNECTION_CLOSED', undefined])('is no refusal without an answer (%s)', async (code) => {
+		const { t, ch } = await failing([null], ...consumers.none);
+		expect(ch.refused).toBe(null);
+		t.sync = () => Promise.reject(Object.assign(new Error('gone'), { code }));
+		ch.resync();
+		await vi.advanceTimersByTimeAsync(100);
+		expect(ch.refused).toBe(null);
+	});
+
+	it('is refused as outdated again after every reconnect', async () => {
+		const { ch, attempts } = await failing(['OUTDATED', 'OUTDATED', 'OUTDATED'], ...consumers.none);
+		for (let n = 1; n <= 3; n++) {
+			expect(attempts).toHaveLength(n);
+			expect(ch.refused.code).toBe('OUTDATED');
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(attempts).toHaveLength(n);
+			MockWebSocket._last.close(1006);
+			await vi.advanceTimersByTimeAsync(5000);
+		}
+		expect(ch.refused).toBe(null);
+	});
+
+	it('is not repeated once the channel is destroyed', async () => {
+		const { ch, attempts } = await failing(['UNAVAILABLE'], ...consumers.none);
+		expect(vi.getTimerCount()).toBeGreaterThan(0);
+		ch.destroy();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(attempts).toHaveLength(1);
+	});
+});
+
 describe('frame-arrival stall', () => {
 	it('reports stalled after stallMs of no remote frames and clears when they resume', async () => {
 		const t = makeTransport();
@@ -370,7 +475,11 @@ describe('frame-arrival stall', () => {
 		const stalls = [];
 		ch.onStall((s) => stalls.push(s));
 		ch.onFrame(() => {});
-		// No inbound frame for well over stallMs: the world stalls.
+		// Nobody has moved yet, so there is nothing to miss.
+		await flush(120);
+		expect(stalls).toEqual([]);
+		// No inbound frame for well over stallMs in the middle of a move.
+		MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'other', data: { x: 5.5, y: 5 } } });
 		await flush(120);
 		expect(stalls[0]).toBe(true);
 		expect(ch.stalled).toBe(true);
@@ -381,6 +490,16 @@ describe('frame-arrival stall', () => {
 		await flush(15);
 		expect(ch.stalled).toBe(false);
 		expect(stalls).toContain(false);
+		ch.destroy();
+	});
+
+	it('reports the silence of states without a position', async () => {
+		const t = makeTransport({ states: [{ key: 'other', state: { score: 0 } }] });
+		const ch = makeChannel(t, { stallMs: 50 });
+		await flush();
+		ch.onFrame(() => {});
+		MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'other', data: { score: 1 } } });
+		await vi.waitFor(() => expect(ch.stalled).toBe(true));
 		ch.destroy();
 	});
 
@@ -436,7 +555,7 @@ describe('interpolation playback between wire frames', () => {
 
 	it('the loop goes quiet again once every ring settles', async () => {
 		const t = makeTransport();
-		const ch = makeChannel(t);
+		const ch = makeChannel(t, { extrapolateMs: 50 });
 		await flush();
 		const xs = [];
 		ch.onFrame((_local, r) => { xs.push(r.get('other')?.x); });
@@ -452,6 +571,7 @@ describe('interpolation playback between wire frames', () => {
 		ch.destroy();
 		// The motion flag bridges playback; it must not pin the loop awake.
 		expect(xs.length).toBe(settled);
+		expect(xs.at(-1)).toBe(100);
 	});
 });
 
@@ -498,6 +618,37 @@ describe('batched update ingest', () => {
 	});
 });
 
+describe('batched cell ingest', () => {
+	it('takes the time once for a batch and keeps the owner and cell rules for each entry', async () => {
+		let reads = 0;
+		const start = performance.now();
+		setRuntimeEnv({ clock: { now: () => Date.now(), monotonic: () => { reads++; return performance.now() - start; } } });
+		onTestFinished(() => resetRuntimeEnv());
+		const t = makeTransport({ cells: 1 });
+		const ch = makeChannel(t, { mode: 'pull' });
+		onTestFinished(() => ch.destroy());
+		await flush();
+		const seen = () => { const rows = {}; ch.sample((key, _x, _y, state) => { rows[key] = state.x; }); return rows; };
+		const send = (cell, entries) => {
+			reads = 0;
+			MockWebSocket._last.emit({ topic: '__smoothcell:' + t.name + '#' + cell, event: 'cell-batch', data: { t: Date.now(), entries } });
+			return reads;
+		};
+		const update = (key, x) => ({ key, data: { x, y: 0 } });
+		const one = send('0,0', [update('a', 1)]);
+		expect(send('0,0', [update('a', 2), update('b', 3), update('me', 9), ...Array.from({ length: 30 }, (_, i) => update('c' + i, i))])).toBe(one);
+		expect(seen()).toMatchObject({ a: 2, b: 3, c29: 29 });
+		expect(seen()).not.toHaveProperty('me');
+		// b has moved on to another cell, so its old one can no longer remove it.
+		// 'other' is known from the sync alone and has no cell yet.
+		send('1,0', [update('b', 4)]);
+		send('0,0', ['a', 'b', 'other'].map((key) => ({ key, event: 'remove' })));
+		expect(seen()).toMatchObject({ b: 4 });
+		expect(seen()).not.toHaveProperty('a');
+		expect(seen()).not.toHaveProperty('other');
+	});
+});
+
 describe('remote freshness tag', () => {
 	it('tags each remote frame state with a freshness label', async () => {
 		const t = makeTransport();
@@ -531,7 +682,7 @@ describe('suspend-survived light resume', () => {
 			}
 		});
 		clientModule.connect().close();
-		clientModule.connect({ url: 'ws://localhost:5173/ws' });
+		clientModule.connect({ url: 'ws://localhost:5173/ws', reconnectInterval: 5 });
 	});
 	afterEach(() => {
 		if (realDoc === undefined) delete globalThis.document;
@@ -543,7 +694,7 @@ describe('suspend-survived light resume', () => {
 		for (const h of visHandlers.slice()) h();
 	};
 
-	it('a suspended->open transition reconciles in place without dropping live entities', async () => {
+	it.each(['same socket', 'rapid refocus', 'new socket'])('restores a suspended roster with %s', async scenario => {
 		let syncCount = 0;
 		const name = 'soft-' + topicCounter++;
 		const t = {
@@ -552,31 +703,41 @@ describe('suspend-survived light resume', () => {
 			sendCommand() {},
 			sync() {
 				syncCount++;
-				// First (fresh) sync carries the full roster; the later soft sync
-				// omits 'other'. A fresh resync would drop it; a soft one keeps it.
-				const states =
-					syncCount === 1
-						? [{ key: 'me', state: { x: 0, y: 0 } }, { key: 'other', state: { x: 5, y: 5 } }]
-						: [{ key: 'me', state: { x: 0, y: 0 } }];
-				return Promise.resolve({ topic: name, t: Date.now(), you: 'me', ack: 0, states });
+				// Only the first reply is stamped and holds 'gone'. A fresh resync
+				// forgets the clock and the rings; a soft one keeps both, and either
+				// drops who is not in the reply.
+				const states = [{ key: 'me', state: { x: 0, y: 0 } }, { key: 'other', state: { x: 5, y: 5 } }];
+				if (syncCount === 1) states.push({ key: 'gone', state: { x: 7, y: 7 } });
+				return Promise.resolve({ topic: name, ...(syncCount === 1 && { t: Date.now() + 60_000 }), you: 'me', ack: 0, states });
 			}
 		};
-		const ch = makeChannel(t);
-		await flush();
-		expect(syncCount).toBe(1);
-		let remote = null;
-		ch.onFrame((_local, r) => { remote = r; });
-		await flush(20);
-		expect(remote.has('other')).toBe(true);
-		// Background then foreground while the socket stays open: a soft resume.
-		fireVisibility(true); // -> 'suspended'
-		await flush(5);
-		fireVisibility(false); // -> 'open' with prevStatus 'suspended' => soft
-		await flush(20);
-		expect(syncCount).toBe(2); // soft still syncs
-		// merged was never cleared, so 'other' survives the soft catalog's omission.
-		expect(remote.has('other')).toBe(true);
-		ch.destroy();
+		const ch = makeChannel(t, { mode: 'pull' });
+		const statuses = [];
+		const stop = clientModule.status.subscribe(s => statuses.push(s));
+		try {
+			await vi.waitFor(() => expect(ch.sample().remoteCount).toBe(2));
+			expect(syncCount).toBe(1);
+			fireVisibility(true);
+			expect(statuses.at(-1)).toBe('suspended');
+			if (scenario === 'new socket') {
+				MockWebSocket._last.close(1006);
+				await vi.waitFor(() => expect(statuses.at(-1)).toBe('suspended'));
+				expect(statuses).toContain('disconnected');
+			} else if (scenario === 'rapid refocus') {
+				// Hide again before the first resume can finish.
+				fireVisibility(false);
+				fireVisibility(true);
+			}
+			fireVisibility(false);
+			await vi.waitFor(() => expect(syncCount).toBe(2));
+			await vi.waitFor(() => expect(ch.sample().remoteCount).toBe(1));
+			ch.forEachRemote(key => expect(key).toBe('other'));
+			if (scenario === 'new socket') expect(ch.clockOffset).toBeNull();
+			else expect(ch.clockOffset).toBeGreaterThan(50_000);
+		} finally {
+			stop();
+			ch.destroy();
+		}
 	});
 });
 
@@ -960,6 +1121,29 @@ describe('binary stamp ingestion', () => {
 	});
 });
 
+describe('now()', () => {
+	it.each([
+		['holds while the estimate falls a little', 60, 50_060],
+		['follows a server clock that was set back', 5000, 50_000]
+	])('%s', async (_name, ahead, expected) => {
+		setRuntimeEnv({ clock: { monotonic: () => 100 } });
+		onTestFinished(() => resetRuntimeEnv());
+		const reply = { t: undefined };
+		const t = makeTransport(reply);
+		const ch = makeChannel(t);
+		onTestFinished(() => ch.destroy());
+		await flush();
+		MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'other', data: { x: 6, y: 5 } }, t: 50_000 + ahead });
+		expect(ch.now()).toBe(50_000 + ahead);
+		// The round trip proves the earlier stamp was ahead of the server's clock.
+		reply.t = 50_000;
+		ch.resync();
+		await flush();
+		expect(t.syncs).toBe(2);
+		expect(ch.now()).toBe(expected);
+	});
+});
+
 describe('own-entity continuation', () => {
 	it('adopts an own-key update as authoritative when no command is pending, drops it while commands are in flight', async () => {
 		const t = makeTransport();
@@ -1000,6 +1184,105 @@ describe('foreign watermark isolation', () => {
 		expect(ch.windowSize).toBe(1);
 		expect(ch.predicted).toEqual({ x: 2, y: 0 });
 		ch.destroy();
+	});
+});
+
+describe('one frame callback for all channels', () => {
+	/** Frames that the test runs by hand. */
+	function frames() {
+		const waiting = [];
+		return {
+			request: (run) => { waiting.push(run); },
+			get waiting() { return waiting.length; },
+			next() {
+				const runs = waiting.splice(0);
+				for (const run of runs) run();
+				return runs.length;
+			}
+		};
+	}
+	/** Channels that note their name for every painted frame. A command makes the next frame a changed one. */
+	function painted(names, options) {
+		const drawn = [];
+		const channels = names.map((name) => {
+			const ch = makeChannel(makeTransport(), options);
+			onTestFinished(() => ch.destroy());
+			ch.onFrame(() => { drawn.push(name); });
+			return ch;
+		});
+		return { channels, step(page) { drawn.length = 0; for (const ch of channels) ch.command({ dx: 1 }); expect(page.next()).toBe(1); return drawn; } };
+	}
+
+	it('runs them in order, and ends with the last channel', () => {
+		const page = frames();
+		vi.stubGlobal('requestAnimationFrame', page.request);
+		onTestFinished(() => vi.unstubAllGlobals());
+		const { channels, step } = painted(['a', 'b', 'c']);
+		expect(step(page)).toEqual(['a', 'b', 'c']);
+		channels[1].destroy();
+		expect(step(page)).toEqual(['a', 'c']);
+		expect(page.waiting).toBe(1);
+		channels[0].destroy();
+		channels[2].destroy();
+		page.next();
+		expect(page.waiting).toBe(0);
+		expect(painted(['d']).step(page)).toEqual(['d']);
+	});
+
+	it('goes on past a channel that throws, and reports its error', async () => {
+		const page = frames();
+		vi.stubGlobal('requestAnimationFrame', page.request);
+		onTestFinished(() => vi.unstubAllGlobals());
+		const errors = lateErrors();
+		const { channels, step } = painted(['a', 'b', 'c']);
+		channels[0].onFrame(() => { throw new Error('paint failed'); });
+		expect(step(page)).toEqual(['b', 'c']);
+		expect(step(page)).toEqual(['b', 'c']);
+		await flush(2);
+		expect(errors.map((error) => error.message)).toEqual(['paint failed', 'paint failed']);
+	});
+
+	it('uses requestFrame of the page instead of a frame of its own', () => {
+		const page = frames();
+		const own = vi.fn();
+		vi.stubGlobal('requestAnimationFrame', own);
+		onTestFinished(() => vi.unstubAllGlobals());
+		const { channels, step } = painted(['a', 'b'], { requestFrame: page.request });
+		expect(step(page)).toEqual(['a', 'b']);
+		for (const ch of channels) ch.destroy();
+		page.next();
+		expect(page.waiting).toBe(0);
+		expect(own).not.toHaveBeenCalled();
+		expect(() => makeChannel(makeTransport(), { requestFrame: 16 })).toThrow('requestFrame must be a function');
+	});
+
+	it('runs once per frame when requestFrame calls back twice', () => {
+		const page = frames();
+		const timers = [];
+		// The animation frame, and a slower timer for a hidden tab.
+		const { step } = painted(['a', 'b'], { requestFrame: (run) => { page.request(run); timers.push(run); } });
+		for (let i = 0; i < 5; i++) {
+			expect(step(page)).toEqual(['a', 'b']);
+			timers.shift()();
+			expect(page.waiting).toBe(1);
+		}
+	});
+
+	it('starts when requestFrame works again after it threw', () => {
+		const page = frames();
+		let ready = false;
+		const requestFrame = (run) => {
+			if (!ready) throw new Error('not ready');
+			page.request(run);
+		};
+		const ch = makeChannel(makeTransport(), { requestFrame });
+		onTestFinished(() => ch.destroy());
+		const cb = vi.fn();
+		expect(() => ch.onFrame(cb)).toThrow('not ready');
+		ready = true;
+		ch.onFrame(cb);
+		expect(painted(['b'], { requestFrame }).step(page)).toEqual(['b']);
+		expect(cb).toHaveBeenCalledTimes(1);
 	});
 });
 

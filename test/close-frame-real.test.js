@@ -8,11 +8,11 @@
 // the `ws` library threw instead. Each case below drives one app close and
 // requires the same answer from every surface.
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createServer } from 'node:http';
 import { isUtf8 } from 'node:buffer';
 import { WebSocket } from 'ws';
-import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
+import { hasUWS, startRealRuntime, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 
 let teardown = [];
 
@@ -25,18 +25,27 @@ afterEach(async () => {
 
 /**
  * The same probe the built fixture's message hook carries
- * (test/fixture/src/hooks.ws.js, `end-probe` / `drop-probe`).
+ * (test/fixture/src/hooks.ws.js, `end-probe` / `detached-probe` / `drop-probe`).
  */
 const probeHandler = {
 	message(ws, { data, platform }) {
 		const msg = JSON.parse(Buffer.from(data).toString());
 		if (msg.type === 'end-probe') {
 			const reason = Array.isArray(msg.reasonBytes) ? new Uint8Array(msg.reasonBytes) : msg.reason;
+			if (msg.transfer) structuredClone(reason.buffer, { transfer: [reason.buffer] });
 			try {
 				ws.end(msg.code, reason);
 			} catch (err) {
 				platform.send(ws, 'probe', 'end-refused', { name: err?.name, message: err?.message });
 			}
+			return;
+		}
+		if (msg.type === 'detached-probe') {
+			// Methods that do not refuse a call without their socket.
+			const accepted = msg.names.filter((name) => typeof ws[name] === 'function' && [undefined, 1, {}, Object.create(ws), new Proxy(ws, {})].some((receiver) => {
+				try { ws[name].call(receiver); return true; } catch (err) { return !(err instanceof TypeError); }
+			}));
+			platform.send(ws, 'probe', 'detached', { accepted });
 			return;
 		}
 		if (msg.type === 'drop-probe') ws.close();
@@ -112,6 +121,26 @@ async function closeWith(url, probe) {
 	return { closed, error: c.state.error };
 }
 
+describe.skipIf(!hasUWS)('native peer close codes at the supported floor', () => {
+	// uWebSockets parseClosePayload (WebSocketProtocol.h) treats received peer
+	// close codes below 1000, above 4999, in 1004-1006, and anywhere in 1012-3999
+	// as invalid close payloads and delivers 1006 to the close hook, while 1008
+	// and 4000-4999 arrive verbatim.
+	it.each([[1008, 1008], [1012, 1006], [1013, 1006], [3000, 1006], [4410, 4410]])('delivers peer code %i to the close hook as %i', async (requested, delivered) => {
+		const { createTestServer } = await import('../src/testing.js');
+		let recordClose;
+		const observed = new Promise((resolve) => { recordClose = resolve; });
+		const server = await createTestServer({ handler: {
+			close(_ws, context) { recordClose({ code: context.code, leave: context.leave }); }
+		} });
+		teardown.push(() => server.close());
+		const peer = await client(server.wsUrl);
+		peer.ws.close(requested, 'left');
+		expect(await within(observed, 3000)).toEqual({ code: delivered, leave: requested === 4410 });
+		await within(peer.closed, 3000);
+	});
+});
+
 const SURFACES = [
 	...(hasUWS ? [{ label: 'production', boot: bootProduction }] : []),
 	...(hasUWS ? [{ label: 'createTestServer', boot: bootTesting }] : []),
@@ -119,8 +148,20 @@ const SURFACES = [
 ];
 
 describe.each(SURFACES)('ws.end() on $label', ({ boot }) => {
+	let url;
+	beforeEach(async () => { url = await boot(); }, REAL_BOOT_BUDGET_MS);
+
+	// uWS aborts the process on such a call.
+	it('refuses every socket method that is called without its socket', async () => {
+		const c = await client(url);
+		const names = ['send', 'close', 'end', 'cork', 'publish', 'subscribe', 'unsubscribe', 'isSubscribed', 'getTopics',
+			'getUserData', 'getBufferedAmount', 'getRemoteAddress', 'getRemoteAddressAsText', 'ping'];
+		c.ws.send(JSON.stringify({ type: 'detached-probe', names }));
+		await expect.poll(() => c.state.frames.filter((frame) => frame.includes('"detached"')).map((frame) => JSON.parse(frame).data))
+			.toEqual([{ accepted: [] }]);
+	});
+
 	it('sends a short reason with its code unchanged', async () => {
-		const url = await boot();
 		const { closed, error } = await closeWith(url, { code: 4401, reason: 'Unauthorized' });
 		expect(closed, 'the connection closed').toBeTruthy();
 		expect(closed.code).toBe(4401);
@@ -129,7 +170,6 @@ describe.each(SURFACES)('ws.end() on $label', ({ boot }) => {
 	});
 
 	it('shortens a long reason at a character boundary, so the client reads it', async () => {
-		const url = await boot();
 		for (const [reason, bytes] of [
 			['\u00e9'.repeat(100), 122],
 			['a'.repeat(121) + '\u{1F600}tail', 121],
@@ -146,15 +186,20 @@ describe.each(SURFACES)('ws.end() on $label', ({ boot }) => {
 	});
 
 	it('sends UTF-8 bytes as the reason', async () => {
-		const url = await boot();
 		const { closed } = await closeWith(url, { code: 4001, reasonBytes: [...Buffer.from('bin')] });
 		expect(closed, 'the connection closed').toBeTruthy();
 		expect(closed.code).toBe(4001);
 		expect(closed.reason.toString()).toBe('bin');
 	});
 
+	it('sends the code alone when the buffer of the reason was transferred away', async () => {
+		const { closed } = await closeWith(url, { code: 4001, reasonBytes: [...Buffer.from('bin')], transfer: true });
+		expect(closed, 'the connection closed').toBeTruthy();
+		expect(closed.code).toBe(4001);
+		expect(closed.reason.length).toBe(0);
+	});
+
 	it('closes with no status when no code is given', async () => {
-		const url = await boot();
 		const { closed } = await closeWith(url, {});
 		expect(closed, 'the connection closed').toBeTruthy();
 		expect(closed.code).toBe(1005);
@@ -162,7 +207,6 @@ describe.each(SURFACES)('ws.end() on $label', ({ boot }) => {
 	});
 
 	it('refuses what it cannot send with a TypeError and leaves the connection open', async () => {
-		const url = await boot();
 		const c = await client(url);
 		const refused = [
 			{ code: 1005, reason: 'x' },
@@ -190,7 +234,6 @@ describe.each(SURFACES)('ws.end() on $label', ({ boot }) => {
 	}, 30000);
 
 	it('close() drops the connection without a close frame', async () => {
-		const url = await boot();
 		const c = await client(url);
 		c.ws.send(JSON.stringify({ type: 'drop-probe' }));
 		const closed = await within(c.closed, 3000);

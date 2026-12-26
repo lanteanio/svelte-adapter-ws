@@ -2,7 +2,7 @@
 // (src/runtime/wire.js) and the cursor payload codec (plugins/cursor/codec.js).
 // Pure - no server, no sockets.
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
 	ByteWriter,
 	borrowFrameWriter,
@@ -22,9 +22,46 @@ import {
 import {
 	encodeCursor,
 	decodeCursor,
+	CursorEncodeDict,
+	CursorDecodeDict,
 	CURSOR_CAPABILITY,
-	CURSOR_SCHEMA_VERSION
+	CURSOR_SCHEMA_VERSION,
+	CURSOR_SCHEMA_VERSION_DICT
 } from '../src/plugins/cursor/codec.js';
+import { encodePresence, decodePresence } from '../src/plugins/presence/codec.js';
+import {
+	encodeSmooth, decodeSmooth, SmoothEncodeDict, SmoothDecodeDict, SMOOTH_SCHEMA_VERSION,
+	encodeSmoothCommandBatch, decodeSmoothCommandBatch
+} from '../src/plugins/smooth/codec.js';
+import { encodeSmoothCommandV2, decodeSmoothCommandV2 } from '../src/plugins/smooth/command-codec.js';
+import { encodeCell } from '../src/plugins/smooth/cell-codec.js';
+import { decodeCell } from '../src/plugins/smooth/cell-decode.js';
+import { encodeValue } from '../src/runtime/wire-value.js';
+import { decodeGameFrame } from '../src/runtime/handler/game-ingress.js';
+
+describe('ill-formed UTF-8 in a plugin frame', () => {
+	const cursorState = new CursorDecodeDict();
+	const smoothState = new SmoothDecodeDict();
+	const state = { name: 'caf\u00e9' };
+	it.each([
+		['cursor join', encodeCursor('join', { key: 'k', user: state }), (p) => decodeCursor(p)],
+		['cursor key', encodeCursor('update', { key: 'caf\u00e9', data: { x: 1, y: 2 } }, new CursorEncodeDict()), (p) => decodeCursor(p, cursorState, CURSOR_SCHEMA_VERSION_DICT)],
+		['presence', encodePresence('state', { k: state }), (p) => decodePresence(p)],
+		['presence update', encodePresence('diff', { joins: {}, leaves: {}, updates: { k: state } }), (p) => decodePresence(p)],
+		['smooth update', encodeSmooth('update', { key: 'k', data: state }, new SmoothEncodeDict(() => 5)), (p) => decodeSmooth(p, smoothState, SMOOTH_SCHEMA_VERSION)],
+		['smooth command', encodeSmoothCommandBatch([{ id: 1, cmd: state }]), (p) => decodeSmoothCommandBatch(p)],
+		['smooth action', encodeSmoothCommandV2({ op: 'action', data: state }), (p) => decodeSmoothCommandV2(p)],
+		['cell', encodeCell('update', { key: 'k', data: state, t: 5 }, { fullTimestamp: true }), (p) => decodeCell(p)],
+		['game', encodeValue(['move', state]), (p) => decodeGameFrame(p)]
+	])('drops the %s frame and reads the well-formed one after it', (_name, good, decode) => {
+		const bad = good.slice();
+		const at = bad.indexOf(0xc3);
+		expect(bad[at + 1]).toBe(0xa9);
+		bad[at + 1] = 0x28;
+		expect(decode(bad)).toBeNull();
+		expect(JSON.stringify(decode(good))).toContain('caf\u00e9');
+	});
+});
 
 describe('short text reads', () => {
 	it('keeps the entire UTF-8 field across four-byte groups and stops at its boundary', () => {
@@ -45,16 +82,16 @@ describe('short text reads', () => {
 describe('in-place frame assembly', () => {
 	it('prepends every header layout without overwriting borrowed bytes during reentry', () => {
 		const max = Number.MAX_SAFE_INTEGER;
-		for (const [schema, topic, seq, epoch] of [
-			[1, 2, 0], [1 | WIRE_FLAG_NO_SEQ, 2, 0], [1, max, max], [1, max, max, 0xffffffff]
+		for (const [omitZeroSeq, topic, seq, epoch] of [
+			[false, 2, 0], [true, 2, 0], [false, max, max], [false, max, max, 0xffffffff]
 		]) {
 			const writer = borrowFrameWriter();
 			try {
 				writer.str('x'.repeat(256));
 				const payload = writer.take();
 				const frame = epoch === undefined
-					? buildBinaryFrame(schema, topic, seq, payload, writer)
-					: buildBinaryGenerationFrame(schema, topic, seq, epoch, payload, writer);
+					? buildBinaryFrame(1, topic, seq, payload, writer, omitZeroSeq)
+					: buildBinaryGenerationFrame(1, topic, seq, epoch, payload, writer);
 				expect(frame.buffer).toBe(payload.buffer);
 				expect(borrowFrameWriter()).toBeNull();
 				const parsed = parseBinaryFrame(frame);
@@ -89,10 +126,10 @@ describe('ByteWriter / ByteReader', () => {
 	});
 
 	it('matches UTF-8 decoding across the short ASCII path and multibyte fallback', () => {
-		const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+		const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 		for (let n = 0; n <= 14; n++) {
 			const ascii = new Uint8Array(n).fill(0x61);
-			for (const suffix of [[], [0], [127], [0xc3, 0xa9], [0xef, 0xbb, 0xbf], [0xc2]]) {
+			for (const suffix of [[], [0], [127], [0xc3, 0xa9], [0xef, 0xbb, 0xbf]]) {
 				const bytes = Uint8Array.of(...ascii, ...suffix);
 				const r = new ByteReader(Uint8Array.of(0xff, ...bytes, 0x42));
 				r.u8();
@@ -100,6 +137,35 @@ describe('ByteWriter / ByteReader', () => {
 				expect(r.u8()).toBe(0x42);
 			}
 		}
+	});
+
+	it.each([
+		['the slice method of Buffer', (utf8Slice) => ({ prototype: { utf8Slice } })],
+		['TextDecoder without a Buffer', () => undefined],
+		['TextDecoder where a page has a stub for Buffer', () => ({ isBuffer: () => false })],
+		['TextDecoder where the slice method strips a U+FEFF', (slice) => ({ prototype: { utf8Slice(...args) { return slice.apply(this, args).replace(/^\ufeff/, ''); } } })]
+	])('refuses ill-formed UTF-8 at any length and keeps a leading U+FEFF, with %s', async (_name, shape) => {
+		const slice = vi.fn(Buffer.prototype.utf8Slice);
+		const buffer = shape(slice);
+		vi.stubGlobal('Buffer', buffer);
+		vi.resetModules();
+		const { ByteReader, ByteWriter } = await import('../src/runtime/wire.js').finally(() => vi.unstubAllGlobals());
+		slice.mockClear();
+		const illFormed = [[0xff], [0x80], [0xc2], [0xc0, 0x80], [0xc3, 0x28], [0xe2, 0x82], [0xed, 0xa0, 0x80], [0xf4, 0x90, 0x80, 0x80]];
+		for (const n of [0, 3, 11, 12, 13, 16, 17, 40]) {
+			const ascii = new Array(n).fill(0x61);
+			for (const bad of illFormed) {
+				const bytes = Uint8Array.of(...ascii, ...bad, 0x61);
+				expect(() => new ByteReader(bytes).utf8(bytes.length - 1), n + ' + ' + bad).toThrow(RangeError);
+			}
+			const text = '\ufeff' + 'a'.repeat(n);
+			const w = new ByteWriter();
+			w.str(text);
+			w.str(text + '\ufffd');
+			const r = new ByteReader(w.take());
+			expect([r.str(), r.str(), r.done]).toEqual([text, text + '\ufffd', true]);
+		}
+		expect(slice.mock.calls.length > 0).toBe(buffer?.prototype?.utf8Slice === slice);
 	});
 
 	it('round-trips float32 (big-endian) and length-prefixed strings', () => {
@@ -127,6 +193,28 @@ describe('ByteWriter / ByteReader', () => {
 		expect(() => r[type]()).toThrow(RangeError);
 		expect(r.pos).toBe(pos);
 		expect(r.u8()).toBe(bytes[1 + pos]);
+	});
+
+	it('reads any number of floats between other values, up to the exact end of a payload in the middle of a buffer', () => {
+		const w = new ByteWriter();
+		w.u8(0xff);
+		const written = [];
+		for (let i = 0; i < 12; i++) {
+			const type = i % 3 ? 'f64' : 'f32';
+			const value = (i - 5) * 1.5;
+			w.u8(i);
+			w[type](value);
+			written.push([type, value]);
+		}
+		w.u8(0xff);
+		const r = new ByteReader(w.take().subarray(1, -1));
+		for (let i = 0; i < 12; i++) {
+			expect(r.u8()).toBe(i);
+			expect(r[written[i][0]]()).toBe(written[i][1]);
+		}
+		expect(r.done).toBe(true);
+		for (const type of ['f32', 'f64']) expect(() => r[type]()).toThrow(RangeError);
+		expect(r.done).toBe(true);
 	});
 
 	it('throws RangeError on read past end', () => {
@@ -248,21 +336,21 @@ describe('buildBinaryFrame / parseBinaryFrame', () => {
 		expect([...parsed.payload]).toEqual([1, 2, 3, 4]);
 	});
 
-	it('writes a zero seq out unless the caller passes WIRE_FLAG_NO_SEQ for a wire.noseq:1 peer', () => {
+	it('writes a zero seq out unless the caller omits it for a wire.noseq:1 peer', () => {
 		// A peer that did not negotiate the short layout reads the seq varint
 		// unconditionally, so the default is the full header.
 		const payload = new Uint8Array([0xaa, 0xbb, 0xcc]);
 		const legacy = buildBinaryFrame(1, 1, 0, payload);
 		expect(Buffer.from(legacy).toString('hex')).toBe('03010100aabbcc');
 		expect(parseBinaryFrame(legacy)).toMatchObject({ schemaVersion: 1, topicId: 1, seq: 0 });
-		// The flag only ever omits a zero seq; a stamped seq is written and the bit cleared.
-		const stamped = buildBinaryFrame(1 | WIRE_FLAG_NO_SEQ, 1, 5, payload);
+		// Only a zero seq is ever omitted; a stamped seq is written and the bit clear.
+		const stamped = buildBinaryFrame(1, 1, 5, payload, undefined, true);
 		expect(Buffer.from(stamped).toString('hex')).toBe('03010105aabbcc');
 	});
 
 	it('omits the seq varint via WIRE_FLAG_NO_SEQ (0x80) when seq === 0 on 0x03 frames', () => {
 		const payload = new Uint8Array([0xaa, 0xbb, 0xcc]);
-		const frame = buildBinaryFrame(1 | WIRE_FLAG_NO_SEQ, 1, 0, payload);
+		const frame = buildBinaryFrame(1, 1, 0, payload, undefined, true);
 		expect(Buffer.from(frame).toString('hex')).toBe('038101aabbcc');
 		expect(frame[0]).toBe(WIRE_BINARY_TAG);
 		expect(frame[1]).toBe(1 | WIRE_FLAG_NO_SEQ);
@@ -288,9 +376,6 @@ describe('buildBinaryFrame / parseBinaryFrame', () => {
 	it('rejects 0x04 frames with bit 7 set, seq === 0, epoch > uint32, or truncated epoch', () => {
 		const bit7OnGen = Buffer.from('0481010111aabbcc', 'hex');
 		expect(parseBinaryFrame(bit7OnGen)).toBeNull();
-		const masked = buildBinaryGenerationFrame(1 | WIRE_FLAG_NO_SEQ, 7, 1, 17, new Uint8Array([9]));
-		expect(masked[1]).toBe(1);
-		expect(parseBinaryFrame(masked)).toMatchObject({ schemaVersion: 1, topicId: 7, seq: 1, epoch: 17 });
 		const badSeq = buildBinaryGenerationFrame(1, 7, 0, 17, new Uint8Array([9]));
 		expect(parseBinaryFrame(badSeq)).toBeNull();
 		const badEpoch = buildBinaryGenerationFrame(1, 7, 1, 0x100000000, new Uint8Array([9]));

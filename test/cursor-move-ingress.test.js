@@ -65,7 +65,7 @@ async function createInMemoryTestServer(handler, options = {}) {
 	};
 	const app = createInMemoryApp({ scheduler, faultEngine });
 	const uws = createInMemoryUwsHelpers(app);
-	const server = await createTestServer({ ...options, handler, __app: app, __uws: uws });
+	const server = await createTestServer({ authorizeWireSubscribe: false, ...options, handler, __app: app, __uws: uws });
 	return { server, app };
 }
 
@@ -203,7 +203,7 @@ describe('cursor.move:1 float64 codec & wire byte budget', () => {
 		const coords = { x: 156.25, y: 82.5 };
 		const jsonBytes = Buffer.byteLength(JSON.stringify({ type: 'cursor', topic: uuidRoom, data: coords }));
 		const payload = encodeCursorMove(coords);
-		const noSeqFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ, 1, 0, payload);
+		const noSeqFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 0, payload, undefined, true);
 		const wireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 1, payload);
 
 		expect(jsonBytes).toBe(93);
@@ -217,7 +217,7 @@ describe('cursor.move:1 float64 codec & wire byte budget', () => {
 
 		const longerCoords = { x: 156.251234, y: 82.512345 };
 		const longerJsonBytes = Buffer.byteLength(JSON.stringify({ type: 'cursor', topic: uuidRoom, data: longerCoords }));
-		const longerWireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION | WIRE_FLAG_NO_SEQ, 1, 0, encodeCursorMove(longerCoords));
+		const longerWireFrame = buildBinaryFrame(CURSOR_MOVE_SCHEMA_VERSION, 1, 0, encodeCursorMove(longerCoords), undefined, true);
 		expect(longerJsonBytes).toBe(102);
 		expect(longerWireFrame.byteLength).toBe(19);
 
@@ -522,7 +522,7 @@ describe('cursor.move:1 end-to-end through createTestServer dispatch', () => {
 		await allowed.waitFor((f) => f.parsed?.topic === 'rpc' && f.parsed.event === 'detached');
 		allowed.sendBinary(buildBinaryFrame(1, 1, 3, encodeCursorMove({ x: 777, y: 888 })));
 		await waitUntil(() => observedViaData.some((e) => e.parsed.type === 'cursor' && e.parsed.data.x === 777));
-		expect(cursors.list(room)[0].data).toEqual(exact);
+		expect(cursors.list(room)).toEqual([]);
 	});
 
 	it('keeps multiple cursor trackers on one server unambiguous and multiple servers isolated', async () => {
@@ -728,6 +728,7 @@ describe('cursor.move:1 parity on Vite dev server (in-memory RFC6455 transport)'
 		const cursors = createCursor({ throttle: 0, topicThrottle: 0, binary: false, select: (u) => ({ id: u.id }) });
 		let n = 0;
 		dev = await bootViteDev({
+			pluginOptions: { authorizeWireSubscribe: false },
 			handler: {
 				upgrade: () => ({ id: 'dev-' + ++n }),
 				message(ws, ctx) {

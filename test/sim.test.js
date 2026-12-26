@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { runSim, runSimMany, replaySim, FIXED_EPOCH } from '../src/sim.js';
+import { createReplay } from '../src/plugins/replay/server.js';
+import { subscribeToCohort } from '../src/runtime/utils/subscription-topics.js';
 
 describe('runSim - smoke (zero config)', () => {
 	it('delivers published events to subscribed clients with no invariant violations', async () => {
@@ -81,6 +83,21 @@ describe('runSim - determinism self-gate', () => {
 	});
 });
 
+describe('runSim - a replay buffer in the handler', () => {
+	it.each([1, 2])('gives the same frames and state on every run of one process with %i worker(s)', async (workers) => {
+		const run = async () => {
+			const replay = createReplay();
+			const result = await runSim({ seed: 'same', clients: 3, topics: ['room'], workers, handler: {
+				subscribe(_ws, topic, { platform }) { queueMicrotask(() => replay.publish(platform, topic, 'row', 1)); }
+			} });
+			return JSON.stringify([result.clientFrames, result.finalState]);
+		};
+		const first = await run();
+		expect(first).toContain('"row"');
+		for (let i = 0; i < 3; i++) expect(await run()).toBe(first);
+	});
+});
+
 describe('runSim - faults preserve server-side invariants', () => {
 	it('dropping and reordering wire frames never corrupts subscription bookkeeping', async () => {
 		const r = await runSim({ seed: 'faults', clients: 4, topics: ['a', 'b'], faults: { drop: 0.25, reorder: 0.6, duplicate: 0.2, maxJitterMs: 25 } });
@@ -103,6 +120,20 @@ describe('runSimMany', () => {
 });
 
 describe('runSim - custom scenario + handler', () => {
+	it.each([1, 2])('uses the upgrade subscription default and public opt-out on %i workers', async workers => {
+		for (const authorizeWireSubscribe of [undefined, false]) {
+			const result = await runSim({
+				workers, clients: 1, topics: ['news'],
+				handler: { upgrade: () => ({}) }, authorizeWireSubscribe
+			});
+			expect(result.config.authorizeWireSubscribe).toBe(authorizeWireSubscribe);
+			const ack = result.clientFrames[0].find(f => f?.topic === 'news' && f.type);
+			expect(ack).toMatchObject(authorizeWireSubscribe === false
+				? { type: 'subscribed' }
+				: { type: 'subscribe-denied', reason: 'FORBIDDEN' });
+		}
+	});
+
 	it('honors a user subscribe hook denial without breaking bookkeeping', async () => {
 		const r = await runSim({
 			seed: 'hook',
@@ -152,6 +183,70 @@ describe('runSim - custom scenario + handler', () => {
 });
 
 describe('runSim - the socket double closes as uWS does', () => {
+	it('cancels the pending upgrade when a client closes before acceptance', async () => {
+		await runSim({
+			clients: 0,
+			upgradeAdmission: { maxConnections: 1 },
+			handler: { async upgrade() { return {}; } },
+			scenario: async (api) => {
+				const cancelled = api.connect();
+				cancelled.close();
+				await api.advance();
+				expect(cancelled.state).toBe('closed');
+				expect(cancelled.serverWs).toBeNull();
+				const next = api.connect();
+				await api.advance();
+				expect(next.state).toBe('open');
+			}
+		});
+	});
+
+	it('keeps synchronous setup closes final and returns each worker and address permit once', async () => {
+		let mode;
+		const result = await runSim({
+			clients: 0,
+			upgradeAdmission: { maxConnections: 3, maxConnectionsPerIp: 2 },
+			handler: {
+				attribution(data) {
+					if (mode === 'frozen-refusal' || mode === 'frozen-setup') Object.freeze(data);
+					if (mode === 'refusal' || mode === 'frozen-refusal') throw new Error('refused');
+					return null;
+				},
+				open(ws) { if (mode === 'open-close') ws.end(1000, 'done'); }
+			},
+			scenario: async (api) => {
+				const holder = api.connect();
+				await api.advance();
+				for (const [failure, code, reason] of [
+					['open-close', 1000, 'done'],
+					['refusal', 1008, 'Attribution failed'],
+					['frozen-refusal', 1008, 'Attribution failed'],
+					['frozen-setup', 1011, 'Connection setup failed']
+				]) {
+					mode = failure;
+					const failed = api.connect();
+					await api.advance();
+					expect(failed.state).toBe('closed');
+					expect(failed.closeInfo).toEqual({ code, reason });
+					expect(failed.send({ type: 'ping' })).toBe(false);
+				}
+				mode = undefined;
+				const replacement = api.connect();
+				const sameAddress = api.connect();
+				const otherAddress = api.connect({ headers: { 'x-forwarded-for': '192.0.2.1' } });
+				const full = api.connect({ headers: { 'x-forwarded-for': '192.0.2.2' } });
+				await api.advance();
+				expect(holder.state).toBe('open');
+				expect(replacement.state).toBe('open');
+				expect(sameAddress.rejection.status).toMatch(/^429/);
+				expect(otherAddress.state).toBe('open');
+				expect(full.rejection.status).toMatch(/^503/);
+			}
+		});
+		expect(result.schedulerUncaught).toEqual([]);
+		expect(result.finalState.openConnections).toBe(3);
+	});
+
 	it('reports a close with no code, a close() and an unsendable code the way uWS does', async () => {
 		/** @type {number[]} */
 		const serverCodes = [];
@@ -186,5 +281,40 @@ describe('runSim - the socket double closes as uWS does', () => {
 		expect(seen.serverCodes).toEqual([0, 1006]);
 		expect(refused).toBeInstanceOf(TypeError);
 		expect(seen.kept).toBeNull();
+	});
+});
+
+describe('runSim - server-named subscription topic guard', () => {
+	it('refuses invalid own-method ws.subscribe topics without joining internal cohorts', async () => {
+		let refusedInOpen = null;
+		let refusedDirect = null;
+		let joinedAfterBad = null;
+		let cohortJoined = null;
+		const r = await runSim({
+			seed: 'sim-sub-guard',
+			clients: 0,
+			handler: {
+				open(ws) {
+					try { ws.subscribe('room\u0000json'); } catch (err) { refusedInOpen = err; }
+				}
+			},
+			scenario: async (api) => {
+				const c = api.connect({});
+				await api.advance();
+				try { c.serverWs.subscribe('room\u0000json'); } catch (err) { refusedDirect = err; }
+				joinedAfterBad = c.serverWs.isSubscribed('room\u0000json') || c.serverWs._topics.has('room\u0000json');
+				// Internal transport enrollment still reaches the preserved own method.
+				subscribeToCohort(c.serverWs, 'room\u0000json');
+				cohortJoined = c.serverWs._topics.has('room\u0000json');
+				c.subscribe('room');
+				await api.advance();
+			}
+		});
+		expect(refusedInOpen).toBeInstanceOf(TypeError);
+		expect(refusedDirect).toBeInstanceOf(TypeError);
+		expect(joinedAfterBad).toBe(false);
+		expect(cohortJoined).toBe(true);
+		expect(r.invariantViolations).toEqual([]);
+		expect(r.finalState.topicCounts).toEqual({ room: 1 });
 	});
 });

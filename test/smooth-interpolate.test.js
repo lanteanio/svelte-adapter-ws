@@ -132,18 +132,46 @@ describe('SampleRing', () => {
 		expect(out.y).toBe(9);
 	});
 
-	it('extrapolates on the last velocity, then rests at the capped tip', () => {
+	it('extrapolates on the last velocity up to the cap, then eases back to the newest sample', () => {
 		const r = new SampleRing();
 		r.push(0, 0, 0);
 		r.push(100, 100, 0); // 1px/ms
 		expect(r.sampleInto(150, out, RING)).toBe(SAMPLE_ACTIVE);
 		expect(out.x).toBeCloseTo(150);
-		// At the cap the motion stops and the status settles...
-		expect(r.sampleInto(350, out, RING)).toBe(SAMPLE_SETTLED);
-		expect(out.x).toBeCloseTo(350);
-		// ...and well past it the position never advances further.
-		expect(r.sampleInto(5000, out, RING)).toBe(SAMPLE_SETTLED);
-		expect(out.x).toBeCloseTo(350);
+		let before = 350;
+		for (let t = 350; t < 500; t += 10) {
+			expect(r.sampleInto(t, out, RING)).toBe(SAMPLE_ACTIVE);
+			expect(before - out.x).toBeGreaterThanOrEqual(0);
+			expect(before - out.x).toBeLessThan(17); // 250px over 150ms, no jump
+			before = out.x;
+		}
+		for (const t of [500, 5000]) {
+			expect(r.sampleInto(t, out, RING)).toBe(SAMPLE_SETTLED);
+			expect(out).toEqual({ x: 100, y: 0, fresh: FRESH_STALE });
+		}
+	});
+
+	it('neither extrapolates nor reads stale once a repeat says the entity rests', () => {
+		const r = new SampleRing();
+		r.push(0, 0, 0);
+		r.push(100, 100, 0);
+		r.push(200, 100, 0);
+		for (const t of [101, 150, 201, 5000]) {
+			expect(r.sampleInto(t, out, RING)).toBe(SAMPLE_SETTLED);
+			expect(out).toEqual({ x: 100, y: 0, fresh: FRESH_LIVE });
+		}
+	});
+
+	it('plays the motion after one repeat as if it had not come, after several from the last one', () => {
+		const xs = (samples) => {
+			const r = new SampleRing();
+			for (const [t, x] of samples) r.push(t, x, 0);
+			return [150, 200, 250, 300, 350].map((t) => { r.sampleInto(t, out, RING); return Math.round(out.x); });
+		};
+		const plain = xs([[0, 0], [100, 100], [300, 200], [400, 300]]);
+		expect(plain).toEqual([125, 150, 175, 200, 250]);
+		expect(xs([[0, 0], [100, 100], [200, 100], [300, 200], [400, 300]])).toEqual(plain);
+		expect(xs([[0, 0], [100, 100], [150, 100], [200, 100], [300, 200], [400, 300]])).toEqual([100, 100, 150, 200, 250]);
 	});
 
 	it('a single sample holds its position and settles immediately', () => {
@@ -445,6 +473,41 @@ describe('createSmoother', () => {
 		expect(s.motionPending).toBe(false);
 	});
 
+	it('eases back what was drawn past the place where an entity turns out to rest', () => {
+		const s = createSmoother({ delayMs: 0, extrapolateMs: 250, snapGapMs: 500 });
+		const at = (x, t) => s.ingest({ event: 'update', data: { key: 'a', data: { x, y: 0 } }, t }, t);
+		const draw = (t) => { s.sampleInto('a', s.beginFrame(t), out); return out.x; };
+		at(0, 1000);
+		at(50, 1050);
+		expect(s.allResting(['a'])).toBe(false);
+		expect(draw(1100)).toBeCloseTo(100);
+		at(50, 1100);
+		expect(s.allResting(['a'])).toBe(true);
+		expect(s.allResting(['a', 'without a position'])).toBe(false);
+		expect(draw(1100)).toBeCloseTo(100);
+		expect(draw(1175)).toBeCloseTo(75);
+		expect(out.fresh).toBe(FRESH_LIVE);
+		expect(s.motionPending).toBe(true);
+		expect(draw(1250)).toBe(50);
+		draw(1266);
+		expect(s.motionPending).toBe(false);
+	});
+
+	it.each([
+		['snaps to a placement', 0, 5000, 5000],
+		['goes on along a straight line', 50, 150, 130]
+	])('%s when its repeat arrives before the next frame', (_name, delayMs, x, drawn) => {
+		const s = createSmoother({ delayMs, extrapolateMs: 250, snapGapMs: 500 });
+		const at = (x, t) => s.ingest({ event: 'update', data: { key: 'a', data: { x, y: 0 } }, t }, t);
+		const draw = (t) => { s.sampleInto('a', s.beginFrame(t), out); return out.x; };
+		for (let k = 0; k <= 5; k++) at(k * 10, 1000 + k * 10);
+		// Drawn 30 past the newest sample, then both frames at once.
+		expect(draw(1080 + delayMs)).toBeCloseTo(80);
+		at(x, 1150);
+		at(x, 1160);
+		expect(draw(1180)).toBeCloseTo(drawn);
+	});
+
 	it('the auto delay tracks the measured stamp interval within bounds', () => {
 		const s = createSmoother({ delayMs: 'auto', extrapolateMs: 250, snapGapMs: 500 });
 		// 16ms stamps: the target collapses to the 32ms floor over time.
@@ -456,6 +519,71 @@ describe('createSmoother', () => {
 		s.beginFrame(mono);
 		expect(s.delay).toBeGreaterThanOrEqual(32);
 		expect(s.delay).toBeLessThan(60);
+	});
+
+	it('measures the auto delay between position frames only', () => {
+		const s = createSmoother({ delayMs: 'auto', extrapolateMs: 250, snapGapMs: 500 });
+		for (let t = 0; t < 10_000; t += 2) {
+			if (t % 50 === 0) s.ingest(update('a', t, 0, 10_000 + t), t);
+			// The acknowledgements of the user's own commands.
+			if (t % 16 === 0) s.noteServerStamp(10_000 + t);
+		}
+		s.ingest({ event: 'time', data: { t: 19_998 } }, 9998);
+		expect(s.delay).toBeCloseTo(100, 5);
+		// The echo of a shot is as fresh as the last acknowledgement.
+		expect(s.lastServerT).toBe(19_984);
+		s.reset();
+		expect(s.lastServerT).toBe(-1);
+		// Nothing of the old axis counts after a reset.
+		s.ingest(update('a', 0, 0, 20_500), 0);
+		expect(s.delay).toBe(100);
+	});
+
+	it.each([
+		['one tick for a smooth channel', 2, 100],
+		['frames of their own for a cursor', undefined, 32]
+	])('takes frames one or two milliseconds apart as %s', (_name, sameTickMs, delay) => {
+		const s = createSmoother({ delayMs: 'auto', extrapolateMs: 250, snapGapMs: 500, sameTickMs });
+		for (let tick = 0; tick < 400; tick++) {
+			for (const step of [0, 1, 3, 4, 5]) s.ingest(update('k' + step, tick, 0, 10_000 + tick * 50 + step), tick * 50 + step);
+		}
+		expect(s.delay).toBeCloseTo(delay, 0);
+	});
+
+	describe('the auto delay beside a pause', () => {
+		/** Feed frames at these server times and list the delay after each. */
+		const delays = (times, options) => {
+			const s = createSmoother({ delayMs: 'auto', extrapolateMs: 250, snapGapMs: 500, ...options });
+			return times.map((t) => {
+				s.ingest(update('a', t, 0, 10_000 + t), t);
+				return Math.round(s.delay);
+			});
+		};
+		const every = (step, from, to) => Array.from({ length: Math.ceil((to - from) / step) }, (_, i) => from + i * step);
+
+		it.each([
+			[50, 1000, 700, 100], [50, 1000, 1500, 100], [50, 300, 700, 100], [100, 1000, 700, 200]
+		])('frames every %i ms in runs of %i ms with rests of %i ms keep it at %i', (step, run, rest, delay) => {
+			const times = every(step, 0, 60_000).filter((t) => t % (run + rest) < run);
+			for (const d of delays(times).slice(60)) expect(Math.abs(d - delay)).toBeLessThan(5);
+		});
+
+		it.each([200, 500, 1000])('a server that sends every %i ms gets the longest one, also after a faster time', (step) => {
+			const slow = delays(every(step, 0, step * 40));
+			expect(slow.findIndex((d) => d === 250)).toBeLessThan(12);
+			expect(slow.at(-1)).toBe(250);
+			const changing = delays([...every(50, 0, 5000), ...every(step, 5000, 5000 + step * 40), ...every(50, 5000 + step * 40, 60_000 + step * 40)]);
+			expect(changing[99]).toBe(100);
+			expect(changing[139]).toBe(250);
+			expect(changing.at(-1)).toBe(100);
+		});
+
+		// Entities that take turns, 16 ms apart. The delay is twice the mean interval.
+		it.each([[4, 256], [12, 496]])('groups of %i frames every %i ms count the wait between them', (size, round) => {
+			const groups = every(round, 0, 60_000).flatMap((t) => every(16, t, t + size * 16));
+			const settled = delays(groups).slice(200);
+			expect(Math.abs(settled.reduce((a, b) => a + b) / settled.length - 2 * round / size)).toBeLessThan(5);
+		});
 	});
 
 	it('detects a placement with no configuration, and honours 0 and a ceiling', () => {

@@ -92,8 +92,7 @@ describe('personal data never rides a broadcast projection', () => {
 		]) expect(dropped(name), name).toBe(true);
 	});
 
-	// A qualifier used to defeat every compound in the set, because the match was
-	// against the WHOLE name. This is the property that makes the set worth having.
+	// Compound matches remain sensitive when a prefix or suffix qualifies the name.
 	it('a qualifier does not defeat a compound', () => {
 		for (const base of ['cardNumber', 'accountNumber', 'routingNumber', 'securityCode', 'taxId', 'nationalId']) {
 			for (const qualified of [`user${base[0].toUpperCase()}${base.slice(1)}`, `${base}Last4`, `primary${base[0].toUpperCase()}${base.slice(1)}`]) {
@@ -122,7 +121,7 @@ describe('personal data never rides a broadcast projection', () => {
 		];
 		for (const name of cases) {
 			expect(dropped(name), name).toBe(true);
-			// The camelCase twin must agree - that is the whole point.
+			// The camelCase twin must get the same answer.
 			expect(dropped(name.replace(/^(user|customer|cust|temp|primary|old|encrypted)/, (m) => m + '_')), name).toBe(true);
 		}
 	});
@@ -143,17 +142,19 @@ describe('personal data never rides a broadcast projection', () => {
 		}
 	});
 
-	// The memo declined to STORE a long name but still computed it, so presence -
-	// which asks once per key of every update frame - recomputed it at frame rate.
-	// One crafted key inside the ordinary byte cap measured 173.7 us per frame
-	// against 0.4 us for an ordinary one.
+	// Reject overlong names before tokenizing or caching them, so repeated
+	// presence updates cannot force a full scan of a crafted key on every frame.
 	it('drops an absurdly long name outright rather than recomputing it per frame', () => {
 		const long = 'a'.repeat(200);
 		expect(dropped(long)).toBe(true);
-		// Cheap, not merely correct: the answer must not depend on scanning it.
-		const started = process.hrtime.bigint();
+		// Measure the CPU spent on the names. Elapsed time also counts periods
+		// when another worker owns the core. Older Node versions have only
+		// process-wide accounting.
+		const usage = process.threadCpuUsage ?? process.cpuUsage;
+		const started = usage();
 		for (let i = 0; i < 20000; i++) dropped('b'.repeat(4096) + i);
-		const perCall = Number(process.hrtime.bigint() - started) / 20000;
+		const { user, system } = usage(started);
+		const perCall = (user + system) * 1000 / 20000;
 		expect(perCall, `${perCall.toFixed(0)} ns/call`).toBeLessThan(20000);
 	});
 

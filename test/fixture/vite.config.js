@@ -49,7 +49,7 @@ export default defineConfig({
 	server: { watch: { ignored: [generatedOutput] } },
 	plugins: [
 		sveltekit(directConfig),
-		...(variant.vitePlugin === false ? [] : [uws()]),
+		...(variant.vitePlugin === false ? [] : [uws({ authorizeWireSubscribe: variant.websocket?.authorizeWireSubscribe })]),
 		(name === 'envprefix' || name === 'aliaslib' || name === 'aliaswild') && {
 			name: 'fixture-server-dependencies',
 			enforce: 'post',

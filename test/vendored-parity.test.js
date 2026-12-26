@@ -37,6 +37,17 @@ function normalize(raw) {
 	return raw.replace(/\r\n/g, '\n');
 }
 
+/**
+ * The package name, but not inside a `Symbol.for` key, which every package of
+ * the process shares, and not svelte-adapter-uws-extensions, a package of its own.
+ *
+ * @param {string} source
+ */
+function withOurName(source) {
+	return source.replace(/Symbol\.for\((['"`])[^'"`]*\1\)|svelte-adapter-uws(?!-extensions)/g,
+		(found) => (found.startsWith('Symbol') ? found : 'svelte-adapter-ws'));
+}
+
 /** @type {Map<string, string | null>} */
 const LEAD_SOURCES = readLeadAtPin([
 	'src/safe-url.js',
@@ -61,11 +72,7 @@ describe('vendored files stay byte-identical to the lead', () => {
 	});
 
 	it('names the commits a file is read from when one of them is missing', () => {
-		const [pinned] = Object.entries(LEAD.fileRevisions).find(([file]) => !LEAD.fileSections[file]);
-		expect(missingLeadFile(pinned)).toContain(LEAD.fileRevisions[pinned]);
-		const [sectioned, section] = Object.entries(LEAD.fileSections)[0];
-		expect(missingLeadFile(sectioned)).toContain(LEAD.fileRevisions[sectioned] || LEAD.rev);
-		expect(missingLeadFile(sectioned)).toContain(section.rev);
+		expect(missingLeadFile('src/safe-url.js')).toContain(LEAD.fileRevisions['src/safe-url.js'] || LEAD.rev);
 	});
 
 	// The global symbol registry is shared by every package in the process, so
@@ -92,8 +99,7 @@ describe('vendored files stay byte-identical to the lead', () => {
 			expect(leadSource, missingLeadFile(leadRelative)).not.toBe(null);
 			expect(existsSync(oursPath), `vendored file missing: ${oursPath}`).toBe(true);
 
-			let expected = normalize(/** @type {string} */ (leadSource))
-				.replace(/svelte-adapter-uws/g, 'svelte-adapter-ws');
+			let expected = withOurName(normalize(/** @type {string} */ (leadSource)));
 			for (const adaptation of entry.adaptations ?? []) {
 				expect(
 					expected.includes(adaptation.lead),
@@ -104,8 +110,8 @@ describe('vendored files stay byte-identical to the lead', () => {
 				// times); default is exactly-once so an unexpected repeat of a
 				// single-site hunk still fails.
 				expected = adaptation.all
-					? expected.replaceAll(adaptation.lead, adaptation.ours)
-					: expected.replace(adaptation.lead, adaptation.ours);
+					? expected.replaceAll(adaptation.lead, () => adaptation.ours)
+					: expected.replace(adaptation.lead, () => adaptation.ours);
 			}
 			expect(normalize(readFileSync(oursPath, 'utf8'))).toBe(expected);
 		});

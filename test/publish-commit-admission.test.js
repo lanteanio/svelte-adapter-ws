@@ -49,8 +49,9 @@ describe('commit hook helpers', () => {
 		expect(readCommitHook(null, 'publish')).toBeUndefined();
 		expect(readCommitHook({}, 'publish')).toBeUndefined();
 		expect(readCommitHook({ onCommit: undefined }, 'publish')).toBeUndefined();
-		const fn = () => {};
-		expect(readCommitHook({ onCommit: fn }, 'publish')).toBe(fn);
+		const commits = [];
+		readCommitHook({ onCommit: (commit) => { commits.push(commit); } }, 'publish')({ relayed: true, seq: 4 });
+		expect(commits).toEqual([{ relayed: true, seq: 4 }]);
 		for (const bad of [null, true, false, 42, 'fn', {}, []]) {
 			expect(() => readCommitHook({ onCommit: bad }, 'relayCoalesced')).toThrow(TypeError);
 			expect(() => readCommitHook({ onCommit: bad }, 'relayCoalesced')).toThrow('relayCoalesced options.onCommit must be a function');
@@ -1187,7 +1188,7 @@ describe('commit hook helpers', () => {
 		expect(() => p.relayCoalesced('t7', 'e', 1, 'k', { onCommit: /** @type {any} */ (123) })).toThrow(TypeError);
 	});
 
-	it('isolates throwing per-entry onCommit, snapshots deferred publishBatched options, and skips onPublish when stateful wire.encode throws', async () => {
+	it('isolates throwing per-entry onCommit, snapshots deferred publishBatched options, and relays and commits when a stateful wire.encode throws', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		const relayedFrames = [];
 		const scheduler = createScheduler();
@@ -1242,7 +1243,7 @@ describe('commit hook helpers', () => {
 				client.close();
 			}
 
-			// 3. Throwing stateful wire.encode skips onPublish AND onCommit on publishWire and publishWireBatch!
+			// 3. A stateful wire.encode that throws fails for its connection only.
 			const throwingCodec = {
 				capability: 't.throw.stateful:1',
 				schemaVersion: 1,
@@ -1258,10 +1259,10 @@ describe('commit hook helpers', () => {
 				expect(relayedFrames).toContainEqual(expect.objectContaining({ kind: 'publish', topic: 'defer-trigger' }));
 				const beforeRelay = relayedFrames.length;
 				const commits = [];
-				expect(() => p.publishWire('throw-room', 'ev', { x: 1 }, throwingCodec, { onCommit: (c) => commits.push(c) })).toThrow('codec boom');
-				expect(() => p.publishWireBatch('throw-room', 'ev', [{ data: { x: 2 } }], throwingCodec, { onCommit: (c) => commits.push(c) })).toThrow('codec boom');
-				expect(relayedFrames.length).toBe(beforeRelay);
-				expect(commits).toEqual([]);
+				p.publishWire('throw-room', 'ev', { x: 1 }, throwingCodec, { onCommit: (c) => commits.push(c) });
+				p.publishWireBatch('throw-room', 'ev', [{ data: { x: 2 } }], throwingCodec, { onCommit: (c) => commits.push(c) });
+				expect(relayedFrames.length).toBe(beforeRelay + 2);
+				expect(commits).toHaveLength(2);
 			} finally {
 				clientBin.close();
 			}

@@ -39,6 +39,7 @@ const WS_OPTS = {
 	idleTimeout: 120,
 	maxBackpressure: 1024 * 1024,
 	closeOnBackpressureLimit: false,
+	authorizeWireSubscribe: false,
 	sendPingsAutomatically: true,
 	compression: false,
 	allowedOrigins: '*',
@@ -266,9 +267,8 @@ describe('the app shutdown hook runs ahead of the close, and the drains get what
 
 describe('the close path is bounded by the budget whatever a handshake is doing', () => {
 	it('does not let an upgrade caught inside its hook hold the exit past the budget', async () => {
-		// A hook that settles after the socket sweep still admits its connection.
-		// The new connection receives the shutdown close immediately, so it
-		// cannot hold the listener open until the budget expires.
+		// A hook that settles after the shutdown began gets its connection
+		// refused, so it cannot hold the listener open until the budget expires.
 		process.env.WS_UPGRADE_DELAY_MS = '800';
 		await handler.start('127.0.0.1', 0);
 		const port = handler.server.address().port;
@@ -291,7 +291,7 @@ describe('the close path is bounded by the budget whatever a handshake is doing'
 		// budget - not at the budget, and not never.
 		expect(elapsed).toBeLessThan(1300);
 		expect(drained).toBe(true);
-		expect(outcome).toEqual(['open', 'close:1001:Server shutting down']);
+		expect(outcome[0]).toBe('refused:503');
 	}, 20000);
 
 	it('bounds the wait on the listener close when a handshake outlives the whole budget', async () => {

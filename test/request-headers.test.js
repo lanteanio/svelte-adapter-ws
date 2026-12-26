@@ -520,9 +520,14 @@ describe('the collected chain is what the client-IP resolver counts hops in', ()
 		expect(resolve('10.0.0.1', headers, '10.0.0.1')).toBe('203.0.113.7');
 	});
 
-	it('uses the nearest unlisted hop in a short chain written by a trusted proxy', () => {
-		const { headers } = collect([['x-forwarded-for', '203.0.113.7']]);
+	it('walks short chains to an unlisted hop and falls back to the socket peer when all hops are listed or allowlist is unset', () => {
+		const { headers: unlistedHeaders } = collect([['x-forwarded-for', '203.0.113.7']]);
 		const resolve = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 2, matcher });
-		expect(resolve('10.0.0.1', headers, '10.0.0.1')).toBe('203.0.113.7');
+		expect(resolve('10.0.0.1', unlistedHeaders, '10.0.0.1')).toBe('203.0.113.7');
+		const { headers: listedHeaders } = collect([['x-forwarded-for', '10.0.0.9']]);
+		expect(resolve('10.0.0.1', listedHeaders, '10.0.0.1')).toBe('10.0.0.1');
+		const unguarded = createClientIpResolver({ addressHeader: 'x-forwarded-for', xffDepth: 2, matcher: null });
+		expect(unguarded('10.0.0.1', unlistedHeaders, '10.0.0.1')).toBe('10.0.0.1');
 	});
 });
+

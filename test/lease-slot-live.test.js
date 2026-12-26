@@ -19,12 +19,12 @@ for (const surface of ['production', 'createTestServer']) {
 			const leases = (peer) => peer.frames.map((raw) => JSON.parse(raw)).filter((f) => f.type === 'lease');
 			const [own, other] = peers.map((peer) => peer.socket.getUserData());
 			const [first] = leases(peers[0]);
-			expect(own[WS_LEASE]).toEqual({ granted: first.count, saturation: 0 });
+			expect(own[WS_LEASE]).toMatchObject({ granted: first.count, saturation: 0 });
 
 			peers[0].send({ type: 'request-n', n: 1, queued: 128 });
 			await expect.poll(() => leases(peers[0]).length).toBe(2);
-			expect(own[WS_LEASE]).toEqual({ granted: leases(peers[0])[1].count, saturation: 0.5 });
-			expect(other[WS_LEASE]).toEqual({ granted: leases(peers[1])[0].count, saturation: 0 });
+			expect(own[WS_LEASE]).toMatchObject({ granted: leases(peers[0])[1].count, saturation: 0.5 });
+			expect(other[WS_LEASE]).toMatchObject({ granted: leases(peers[1])[0].count, saturation: 0 });
 
 			own[WS_CAPS].delete('batch');
 			expect([...other[WS_CAPS]]).toEqual(caps);

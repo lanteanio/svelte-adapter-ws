@@ -170,9 +170,10 @@ it('normalizes shared headers once across identity, gzip and Brotli waiters', as
 	expect(reads).toHaveBeenCalledOnce();
 });
 
-it('retains the native abort signal through a request clone', () => {
-	const controller = new AbortController();
-	const request = buildRequest({ method: 'GET', url: '/abort' }, runtime.origin, {}, { aborted: false, signal: controller.signal });
+it('retains the native abort signal through a request clone', async () => {
+	const { RequestAbort } = await import(pathToFileURL(path.join(payload.dir, 'utils/request-signal.js')).href);
+	const controller = new RequestAbort();
+	const request = buildRequest({ method: 'GET', url: '/abort' }, runtime.origin, {}, { aborted: false, signal: controller });
 	// Node may garbage collect the clone controller between turns.
 	const clone = request.clone();
 	expect(clone.signal.aborted).toBe(false);

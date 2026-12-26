@@ -46,7 +46,7 @@ it('selects canonical signals and requires explicit drop measurement coverage', 
 	expect(direct.droppedFrameCoverage).toBe('direct-sends');
 });
 
-it('revokes an active peer and fences a late open on the same worker', async () => {
+it('revokes an active peer and admits a new session of the same user', async () => {
 	const registry = createRevocation({ key: () => 'account' });
 	const server = await createTestServer({ handler: registry.hooks });
 	const peers = [];
@@ -56,7 +56,12 @@ it('revokes an active peer and fences a late open on the same worker', async () 
 			peers.push(peer);
 			const closed = once(peer, 'close');
 			await once(peer, 'open');
-			if (i === 0) expect(registry.revoke('account', { reason: 'policy' })).toBe(1);
+			if (i === 1) {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				expect(peer.readyState).toBe(WebSocket.OPEN);
+				break;
+			}
+			expect(registry.revoke('account', { reason: 'policy' })).toBe(1);
 			const [code, reason] = await closed;
 			expect(code).toBe(4403);
 			expect(reason.toString()).toBe('policy');

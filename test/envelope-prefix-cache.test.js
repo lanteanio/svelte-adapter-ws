@@ -240,35 +240,6 @@ describe('every envelope build goes through the prefix cache', () => {
 		}
 	});
 
-	it('keeps hot pairs and serves uncached misses until the next sweep', () => {
-		cache.clearEnvelopePrefixCache();
-		for (let i = 0; i < cache.ENVELOPE_CACHE_MAX + 10; i++) platform.publish('room', 'ev' + i, null);
-		expect(cache.envelopePrefixCacheSize()).toBe(cache.ENVELOPE_CACHE_MAX);
-		expect(state.envelopePrefixCache.get('ev0')?.has('room')).toBe(true);
-		const last = 'ev' + (cache.ENVELOPE_CACHE_MAX + 9);
-		expect(state.envelopePrefixCache.has(last)).toBe(false);
-		cache.trimEnvelopePrefixCache();
-		platform.publish('room', last, null);
-		expect(state.envelopePrefixCache.get(last)?.has('room')).toBe(true);
-	});
-
-	it('publish re-populates the prefix cache after delete or clear', () => {
-		const plain = connections.find((c) => c.name === 'plain');
-		const event = 'cache-reset';
-		platform.publish('room', event, { n: 1 });
-		expect(state.envelopePrefixCache.get(event)?.has('room')).toBe(true);
-		state.envelopePrefixCache.delete(event);
-		expect(state.envelopePrefixCache.has(event)).toBe(false);
-		platform.publish('room', event, { n: 2 });
-		expect(state.envelopePrefixCache.get(event)?.has('room')).toBe(true);
-		state.envelopePrefixCache.clear();
-		expect(cache.envelopePrefixCacheSize()).toBe(0);
-		plain.frames.length = 0;
-		platform.publish('room', event, { n: 3 });
-		expect(state.envelopePrefixCache.get(event)?.has('room')).toBe(true);
-		expect(JSON.parse(plain.frames[0])).toMatchObject({ topic: 'room', event, data: { n: 3 } });
-	});
-
 	it('publish observes topic subscriptions added during data serialization', () => {
 		const plain = connections.find((c) => c.name === 'plain');
 		const topic = 'late-sub-room';

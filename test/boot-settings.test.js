@@ -10,11 +10,7 @@ let payload;
 
 beforeAll(() => {
 	payload = buildRuntime({
-		replace: { ENV_PREFIX: JSON.stringify(prefix), WS_ENABLED: 'false' },
-		primaryInitSource: `export default function init({ env }) {
-			console.log('entered primaryInit');
-			env.TEST_STARTUP_PROXY_PROTOCOL = 'true';
-		}`
+		replace: { ENV_PREFIX: JSON.stringify(prefix), WS_ENABLED: 'false' }
 	});
 });
 afterAll(() => payload?.cleanup());
@@ -56,37 +52,28 @@ it.each([
 	}]);
 }, 20000);
 
-it.each([
-	['PROXY_PROTOCOL', 'true', '=true was off in 0.0.1'],
-	['WS_DEBUG', 'true', '=true was off in 0.0.1'],
-	['WS_DEBUG', 'yes', ". Use '0' or '1'."],
-	['RESTART_ON_STATE_DIVERGENCE', 'true', '=true was off in 0.0.1'],
-	['SSL_WATCH', 'false', '=false was on in 0.0.1'],
-	['RECONNECT_DISPERSAL_MS', '-1', ' must start with a non-negative integer']
-])('refuses %s=%s in the entry and the HTTP-only handler before listening', (name, value, reason) => {
-	for (const entry of ['index.js', 'handler.js']) {
-		const { status, output } = run([entry], { [name]: value, PORT: '0' });
-		expect(status, output).toBe(1);
-		expect(output).toContain(prefix + name + reason);
-		expect(output).not.toContain('Listening on');
-	}
-}, 35000);
-
 it('reads numeric flags and safe nonnegative decimal prefixes', async () => {
 	const { readBootSettings } = await import(pathToFileURL(join(payload.dir, 'env.js')).href);
+	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 	try {
 		const window = prefix + 'RECONNECT_DISPERSAL_MS';
 		for (const name of flags) vi.stubEnv(prefix + name, undefined);
 		vi.stubEnv(window, undefined);
-		expect(readBootSettings()).toEqual({
+		const defaults = {
 			proxyProtocol: false, wsDebug: false, restartOnStateDivergence: false,
 			sslWatch: true, reconnectDispersalMs: 5000
-		});
+		};
+		expect(readBootSettings()).toEqual(defaults);
 		for (const name of flags) {
-			for (const invalid of [' ', '0 ', '01', '2']) {
+			// Anything else keeps the default, with a warning.
+			for (const invalid of [' ', '0 ', '01', '2', 'true', 'false']) {
 				vi.stubEnv(prefix + name, invalid);
-				expect(readBootSettings).toThrow(prefix + name);
+				expect(readBootSettings()).toEqual(defaults);
 			}
+			expect(warn.mock.calls.some(([line]) => line.includes(prefix + name)), name).toBe(true);
+			vi.stubEnv(prefix + name, undefined);
+		}
+		for (const name of flags) {
 			vi.stubEnv(prefix + name, name === 'SSL_WATCH' ? '0' : '1');
 		}
 		vi.stubEnv(window, '0');
@@ -100,21 +87,12 @@ it('reads numeric flags and safe nonnegative decimal prefixes', async () => {
 			vi.stubEnv(window, value);
 			expect(readBootSettings().reconnectDispersalMs).toBe(ms);
 		}
-		for (const invalid of [' ', 'abc', '-1', '9007199254740992']) {
+		for (const invalid of [' ', 'abc', '-1']) {
 			vi.stubEnv(window, invalid);
-			expect(readBootSettings).toThrow(window);
+			expect(readBootSettings().reconnectDispersalMs).toBe(5000);
 		}
 	} finally {
+		warn.mockRestore();
 		vi.unstubAllEnvs();
 	}
 });
-
-it.runIf(process.platform === 'linux')('validates the environment again after primaryInit', () => {
-	const { status, output } = run(['index.js'], {
-		CLUSTER_WORKERS: '2', CLUSTER_MODE: 'reuseport', PORT: '43210', PROXY_PROTOCOL: '0'
-	});
-	expect(status, output).toBe(1);
-	expect(output).toContain('entered primaryInit');
-	expect(output).toContain(prefix + 'PROXY_PROTOCOL=true was off in 0.0.1');
-	expect(output).not.toContain('Listening on');
-}, 20000);

@@ -12,13 +12,12 @@ describe('createTestServer disabled hooks and wire subscribe authorization edge 
 		server = null;
 	});
 
-	it('accepts attribution: false and close: false without closing 1008 or emitting close-hook errors', async () => {
+	it('accepts close: false without emitting close-hook errors', async () => {
 		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const opened = vi.fn();
 		try {
 			server = await createTestServer({
 				handler: {
-					attribution: false,
 					close: false,
 					open: opened
 				}
@@ -29,7 +28,6 @@ describe('createTestServer disabled hooks and wire subscribe authorization edge 
 			await expect.poll(() => server.wsConnections.size).toBe(0);
 			const logged = errors.mock.calls.flat().join('\n');
 			expect(logged).not.toContain('ADAPTER-ERR-CLOSE-HOOK');
-			expect(logged).not.toContain('Attribution failed');
 		} finally {
 			errors.mockRestore();
 		}

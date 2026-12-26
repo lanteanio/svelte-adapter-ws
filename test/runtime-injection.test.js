@@ -1,16 +1,14 @@
 import { once } from 'node:events';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { createScheduler, createSeededRng } from '../src/runtime/sim-core.js';
 import { createChaosState, createTestServer } from '../src/testing.js';
 import { setRuntimeEnv, resetRuntimeEnv } from '../src/runtime/runtime.js';
 import { WS_CAPS, WS_LEASE } from '../src/runtime/utils/ws-symbols.js';
 import { createLeaseState } from '../src/runtime/wire.js';
-import { scheduleFrame, cancelFrame } from '../src/plugins/cursor/cursor-store.js';
 import * as client from '../src/client-runtime.js';
-import { bootRuntime, buildRuntime } from './helpers/build-runtime.js';
-import { connectRealClient } from './helpers/real-runtime.js';
+import { buildFixtureOnce } from './helpers/fixture-build.js';
+import { variantOut } from './fixture/variants.js';
+import { connectRealClient, hasUWS } from './helpers/real-runtime.js';
 
 it('uses the active runtime for chaos while preserving a caller-supplied RNG', () => {
 	const defaults = createChaosState();
@@ -39,7 +37,7 @@ it('expires a negotiated lease on the injected monotonic clock', async () => {
 	const { parsed: first } = await conn.waitFor(f => f?.type === 'lease', 3000);
 	expect(first).toEqual({ type: 'lease', count: 256, ttlMs: 10000 });
 	const slot = user[WS_LEASE];
-	expect(slot).toEqual({ granted: 256, saturation: 0 });
+	expect(slot).toMatchObject({ granted: 256, saturation: 0 });
 	const client = createLeaseState({ requestCount: first.count, ttlMs: first.ttlMs, now: scheduler.now });
 	client.grant();
 	const deadline = client.expiresAt();
@@ -61,7 +59,7 @@ it('expires a negotiated lease on the injected monotonic clock', async () => {
 	expect(next).toEqual({ type: 'lease', count: 256, ttlMs: 10000 });
 	expect(client.requestN(next.count, next.ttlMs)).toEqual(['delayed']);
 	expect(user[WS_LEASE]).toBe(slot);
-	expect(slot).toEqual({ granted: 256, saturation: 1 / 256 });
+	expect(slot).toMatchObject({ granted: 256, saturation: 1 / 256 });
 });
 
 it.each([
@@ -134,50 +132,43 @@ it('schedules and cancels virtual frames even when the browser provides native f
 	vi.stubGlobal('requestAnimationFrame', cb => { browser.set(7, cb); return 7; });
 	vi.stubGlobal('cancelAnimationFrame', id => browser.delete(id));
 	onTestFinished(() => { client.resetRuntimeEnv(); vi.unstubAllGlobals(); });
-	const native = scheduleFrame(() => frames.push('native'));
+	const native = client.scheduleFrame(() => frames.push('native'));
 	expect(browser.size).toBe(1);
-	cancelFrame(native);
+	client.cancelFrame(native);
 	expect(browser.size).toBe(0);
 	client.setRuntimeEnv(scheduler.buildEnv(createSeededRng(1)));
-	const dropped = scheduleFrame(() => frames.push('cancelled'));
-	scheduleFrame(() => frames.push('virtual'));
+	const dropped = client.scheduleFrame(() => frames.push('cancelled'));
+	client.scheduleFrame(() => frames.push('virtual'));
 	expect(browser.size).toBe(0);
 	client.resetRuntimeEnv();
-	cancelFrame(dropped);
+	client.cancelFrame(dropped);
 	await scheduler.advanceTo(start + 15);
 	expect(frames).toEqual([]);
 	await scheduler.advanceTo(start + 16);
 	expect(frames).toEqual(['virtual']);
 });
 
-it('aborts only overdue warmup renders and releases completed deadlines', async () => {
-	const payload = buildRuntime({
-		native: true,
-		serverSource: `
-			export class Server {
-				async init() {}
-				async respond(request, { platform }) {
-					const path = new URL(request.url).pathname;
-					if (path === '/') return new Response('ready');
-					platform[path] = request.signal;
-					if (path === '/error') throw new Error('render failed');
-					if (path === '/slow') await new Promise((_, reject) =>
-						request.signal.addEventListener('abort', () => reject(request.signal.reason)));
-					return new Response('ok');
-				}
-			}`
+it.runIf(hasUWS)('aborts only overdue warmup renders and releases completed deadlines', async () => {
+	expect(buildFixtureOnce('default')).toBe(true);
+	const load = (file) => import(new URL('./fixture/' + variantOut('default') + '/' + file, import.meta.url).href);
+	const { server } = await load('_init.js');
+	const { warmSSR } = await load('handler/warmup.js');
+	const runtime = await load('runtime.js');
+	const signals = {};
+	const respond = vi.spyOn(server, 'respond').mockImplementation(async (request) => {
+		const path = new URL(request.url).pathname;
+		signals[path] = request.signal;
+		if (path === '/error') throw new Error('render failed');
+		if (path === '/slow') await new Promise((_, reject) => request.signal.addEventListener('abort', () => reject(request.signal.reason)));
+		return new Response('ok');
 	});
-	onTestFinished(() => payload.cleanup());
-	const server = await bootRuntime(payload);
-	onTestFinished(() => server.close());
-	const runtime = await import(pathToFileURL(join(payload.dir, 'runtime.js')).href);
-	const { warmSSR } = await import(pathToFileURL(join(payload.dir, 'handler/warmup.js')).href);
+	vi.spyOn(console, 'warn').mockImplementation(() => {});
 	const scheduler = createScheduler();
 	runtime.setRuntimeEnv(scheduler.buildEnv(createSeededRng(2)), { force: true });
-	onTestFinished(runtime.resetRuntimeEnv);
-	const signals = {};
-	const pending = warmSSR(['/ok', '/error', '/slow'], signals);
+	onTestFinished(() => { runtime.resetRuntimeEnv(); vi.restoreAllMocks(); });
+	const pending = warmSSR(['/ok', '/error', '/slow'], {});
 	await scheduler.advanceTo(scheduler.now() + 4999);
+	expect(respond).toHaveBeenCalledTimes(3);
 	expect(signals['/slow'].aborted).toBe(false);
 	expect(scheduler.pending()).toBe(0);
 	await scheduler.advanceTo(scheduler.now() + 1);
@@ -185,4 +176,4 @@ it('aborts only overdue warmup renders and releases completed deadlines', async 
 	expect(signals['/ok'].aborted).toBe(false);
 	expect(signals['/error'].aborted).toBe(false);
 	expect(await pending).toBe(1);
-});
+}, 400_000);

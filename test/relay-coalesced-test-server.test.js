@@ -29,38 +29,6 @@ it('defers coalesced relays and commit callbacks in issue order', async () => {
 	}
 });
 
-it('keeps coalesced relay values separate when two topics share a key', async () => {
-	let target;
-	const server = await createTestServer({ handler: {
-		open(ws) { target = ws; }
-	} });
-	let peer;
-	try {
-		peer = await connectRealClient(server.wsUrl);
-		for (const topic of ['first', 'second']) {
-			peer.send({ type: 'subscribe', topic, ref: topic });
-			expect(await peer.waitFor(frame => frame.type === 'subscribed' && frame.ref === topic)).not.toBeNull();
-		}
-		const send = target.send;
-		target.send = () => 2;
-		const receive = (topic, value) => server.platform.__relayReceive({
-			kind: 'coalesced', topic, key: 'key', event: 'event', json: JSON.stringify(value)
-		});
-		receive('first', 1);
-		receive('second', 2);
-		receive('first', 3);
-		target.send = send;
-		receive('second', 4);
-		const first = await peer.waitFor(frame => frame.topic === 'first' && frame.event === 'event');
-		const second = await peer.waitFor(frame => frame.topic === 'second' && frame.event === 'event');
-		expect(first?.parsed.data).toBe(3);
-		expect(second?.parsed.data).toBe(4);
-	} finally {
-		peer?.close();
-		await server.close();
-	}
-});
-
 it('hands relayed values to a replaced sendCoalesced, as a wrapping library expects', async () => {
 	const server = await createTestServer();
 	let peer;

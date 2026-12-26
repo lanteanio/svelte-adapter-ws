@@ -72,7 +72,8 @@ it('validates every advertised test-server member on worker and real connection 
 		}
 	} });
 	expect(() => assertPlatformContract(server.platform, PLATFORM_CONTRACT, { context: 'worker' })).toThrow(
-		'Platform activation failed for svelte-adapter-ws (worker): onPressure: missing function; onPublishRate: missing function. Supply the complete platform or the explicit contract declared by its adapter.'
+		'Platform activation failed for svelte-adapter-ws (worker): onPressure: missing function; onPublishRate: missing function. Supply the complete platform or the explicit contract declared by its adapter. ' +
+		'If a package such as svelte-adapter-uws-extensions wrapped the platform, update it together with the adapter.'
 	);
 	client = await connectRealClient(server.wsUrl);
 	const answer = await client.waitFor(frame => frame?.event === 'ready');
@@ -170,7 +171,7 @@ it('reserves the whole svelte-adapter-ws namespace and refuses malformed names',
 	for (const adapter of ['svelte-adapter-ws/vite', 'svelte-adapter-ws/testing/extra', 'svelte-adapter-ws/', 'example//x', '/example', 'Example']) {
 		expect(() => definePlatformContract({ schemaVersion: 1, adapter, members: {} }), adapter).toThrow(/^Invalid platform contract:/);
 	}
-	for (const adapter of ['@scope/adapter', '@scope/adapter/testing', 'svelte-adapter-bunserve', 'svelte-adapter-ws-extensions']) {
+	for (const adapter of ['@scope/adapter', '@scope/adapter/testing', 'svelte-adapter-bunserve', 'svelte-adapter-uws-extensions']) {
 		expect(() => definePlatformContract({ schemaVersion: 1, adapter, members: {} }), adapter).not.toThrow();
 	}
 });
@@ -189,7 +190,9 @@ it('refuses to generate an optional Platform member as a required capability', (
 	try {
 		cpSync(join(root, 'src'), join(temp, 'src'), { recursive: true });
 		mkdirSync(join(temp, 'scripts'));
-		cpSync(join(root, 'scripts', 'generate-platform-contract.js'), join(temp, 'scripts', 'generate-platform-contract.js'));
+		for (const script of ['generate-platform-contract.js', 'source-equivalence.js']) {
+			cpSync(join(root, 'scripts', script), join(temp, 'scripts', script));
+		}
 		const declaration = readFileSync(join(temp, 'src', 'index.d.ts'), 'utf8');
 		const marker = 'export interface Platform {';
 		expect(declaration.split(marker)).toHaveLength(2);

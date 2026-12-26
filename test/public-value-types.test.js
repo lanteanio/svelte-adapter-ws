@@ -19,7 +19,7 @@ import { upgradeResponse } from 'svelte-adapter-ws/upgrade-response';
 // @ts-expect-error The brand is private to the helper.
 import { upgradeResponseBrand } from 'svelte-adapter-ws/upgrade-response';
 import { connect, type ConnectOptions, type ResolveUrlProvider } from 'svelte-adapter-ws/client';
-import { connectCore } from 'svelte-adapter-ws/client/core';
+import { connectCore, getCoreConnection, onReservedEvent } from 'svelte-adapter-ws/client/core';
 import { connectWebTransport } from 'svelte-adapter-ws/client/webtransport';
 
 const result = upgradeResponse({ id: 1 });
@@ -30,6 +30,10 @@ const fake: typeof result = { __upgradeResponse: true, userData: { id: 1 }, head
 const url = 'wss://example.test/ws';
 const resolveUrl = () => url;
 connect();
+const sent: boolean = getCoreConnection().send({ id });
+const stopReserved: () => void = onReservedEvent<{ ok: boolean }>('__rpc', event => { const ok: boolean = event.data.ok; });
+// @ts-expect-error Other topics need a subscription.
+onReservedEvent('room', () => {});
 connect({ path: '/ws', wakeJitterMs: 200 });
 // @ts-expect-error The wake window is measured in milliseconds.
 connect({ wakeJitterMs: '200ms' });

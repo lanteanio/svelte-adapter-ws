@@ -1,7 +1,7 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { connectRealClient, hasUWS, startRealRuntime, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
-import { bootViteDev } from './helpers/vite-dev.js';
-import { variantOut } from './fixture/variants.js';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { connectRealClient, hasUWS, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
+import { serverSurfaces } from './helpers/server-surfaces.js';
+import { WS_PENDING_REQUESTS } from '../src/runtime/utils/ws-symbols.js';
 
 // platform.requestTopic: broadcast a request to every subscriber of a topic and
 // aggregate per-subscriber replies, with partial success (a non-replying
@@ -68,50 +68,7 @@ describeUWS('platform.requestTopic', () => {
 	});
 });
 
-async function bootBuiltRequestSurface() {
-	const runtime = await startRealRuntime();
-	const path = (file) => new URL('./fixture/' + variantOut('default') + '/handler/' + file, import.meta.url).href;
-	try {
-		const { platform } = await import(path('platform.js'));
-		const { deliveryAuthorization } = await import(path('delivery-authorization.js'));
-		return {
-			platform,
-			wsUrl: runtime.wsUrl,
-			async stop() {
-				deliveryAuthorization.reset();
-				await runtime.stop();
-			}
-		};
-	} catch (error) {
-		await runtime.stop();
-		throw error;
-	}
-}
-
-const requestPolicySurfaces = [
-	...(hasUWS ? [
-		['built production', bootBuiltRequestSurface],
-		['createTestServer', async () => {
-			const { createTestServer } = await import('../src/testing.js');
-			const instance = await createTestServer();
-			return { platform: instance.platform, wsUrl: instance.wsUrl, stop: () => instance.close() };
-		}]
-	] : []),
-	['Vite dev', async () => {
-		let platform;
-		const dev = await bootViteDev({
-			pluginOptions: { allowedOrigins: '*' },
-			handler: { init(context) { platform = context.platform; } }
-		});
-		return {
-			get platform() { return platform; },
-			wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws',
-			stop: () => dev.close()
-		};
-	}]
-];
-
-it.each(requestPolicySurfaces)('keeps request delivery addresses on %s', async (_surface, boot) => {
+it.each(serverSurfaces)('keeps request delivery addresses on %s', async (_surface, boot) => {
 	const instance = await boot();
 	let peer;
 	let release;
@@ -177,3 +134,95 @@ it.each(requestPolicySurfaces)('keeps request delivery addresses on %s', async (
 		await instance.stop();
 	}
 }, REAL_BOOT_BUDGET_MS + 10_000);
+
+it.each(serverSurfaces)('returns the replies at the deadline although one subscriber is silent on %s', async (_surface, boot) => {
+	const instance = await boot();
+	const topic = 'room:silent';
+	const peers = [];
+	try {
+		peers.push(await connectSubscribed(instance.wsUrl, topic, () => 'here'));
+		peers.push(await connectSubscribed(instance.wsUrl, topic, () => undefined));
+		const sockets = [];
+		instance.platform.forEachSubscriber(topic, (ws) => { sockets.push(ws); });
+
+		// Plain requests started first share the 250 ms tick these deadlines round to.
+		const order = [];
+		const plain = Promise.allSettled(sockets.map((ws) => instance.platform.request(ws, 'plain', null, { timeoutMs: 740 })))
+			.then(() => { order.push('plain'); });
+		const results = await instance.platform.requestTopic(topic, 'ask', null, { timeoutMs: 510 });
+		order.push('topic');
+		const returned = results.splice(0);
+		await plain;
+		expect(results, 'late answers stay out of the returned array').toEqual([]);
+		expect(returned.map((result) => result.ok ? result.reply : result.error).sort()).toEqual(['here', expect.stringMatching(/^request timed out/)]);
+		expect(order).toEqual(['topic', 'plain']);
+	} finally {
+		for (const peer of peers) peer.close();
+		await instance.stop();
+	}
+}, REAL_BOOT_BUDGET_MS + 10_000);
+
+it.runIf(hasUWS)('arms one timer for all subscribers of a call on the built server', async () => {
+	const instance = await serverSurfaces[0][1]();
+	const topic = 'room:one-timer';
+	const peers = [];
+	const armed = vi.spyOn(globalThis, 'setTimeout');
+	try {
+		for (const answer of ['a', 'b', undefined]) peers.push(await connectSubscribed(instance.wsUrl, topic, () => answer));
+		const results = await instance.platform.requestTopic(topic, 'ask', null, { timeoutMs: 401 });
+		expect(results.map((result) => result.ok ? result.reply : result.error).sort()).toEqual(['a', 'b', expect.stringMatching(/^request timed out/)]);
+		expect(armed.mock.calls.filter(([, delay]) => delay === 401)).toHaveLength(1);
+	} finally {
+		armed.mockRestore();
+		for (const peer of peers) peer.close();
+		await instance.stop();
+	}
+}, REAL_BOOT_BUDGET_MS);
+
+it.each(serverSurfaces)('leaves nothing behind for data without a JSON form on %s', async (_surface, boot) => {
+	const instance = await boot();
+	const topic = 'room:no-json';
+	let peer;
+	try {
+		peer = await connectSubscribed(instance.wsUrl, topic, () => 'here');
+		let socket;
+		instance.platform.forEachSubscriber(topic, (ws) => { socket = ws; });
+		for (let i = 0; i < 3; i++) {
+			const [result] = await instance.platform.requestTopic(topic, 'ask', { n: 1n }, { timeoutMs: 50 });
+			expect(result).toEqual({ ok: false, error: expect.stringContaining('BigInt') });
+		}
+		expect(await instance.platform.requestTopic(topic, 'ask', 1)).toEqual([{ ok: true, reply: 'here' }]);
+		await expect.poll(() => socket.getUserData()[WS_PENDING_REQUESTS].size).toBe(0);
+	} finally {
+		peer?.close();
+		await instance.stop();
+	}
+}, REAL_BOOT_BUDGET_MS);
+
+it.each(serverSurfaces)('waits for the answer with a timeout above the range of a timer on %s', async (_surface, boot) => {
+	const instance = await boot();
+	const topic = 'room:patient';
+	let peer;
+	try {
+		peer = await connectRealClient(instance.wsUrl);
+		peer.send({ type: 'subscribe', topic, ref: 1 });
+		expect(await peer.waitFor((frame) => frame?.type === 'subscribed', 2000)).not.toBeNull();
+		let socket;
+		instance.platform.forEachSubscriber(topic, (ws) => { socket = ws; });
+		for (const timeoutMs of [2 ** 31, Infinity]) {
+			const answers = Promise.allSettled([
+				instance.platform.request(socket, 'direct', timeoutMs, { timeoutMs }),
+				instance.platform.requestTopic(topic, 'topic', timeoutMs, { timeoutMs })
+			]);
+			const asked = () => peer.frames.map((raw) => JSON.parse(raw)).filter((frame) => frame.type === 'request' && frame.data === (timeoutMs === Infinity ? null : timeoutMs));
+			await expect.poll(asked).toHaveLength(2);
+			// A timer that overflows ends the request after a millisecond.
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			for (const { ref, event } of asked()) peer.send({ type: 'reply', ref, data: event });
+			expect(await answers).toEqual([{ status: 'fulfilled', value: 'direct' }, { status: 'fulfilled', value: [{ ok: true, reply: 'topic' }] }]);
+		}
+	} finally {
+		peer?.close();
+		await instance.stop();
+	}
+}, REAL_BOOT_BUDGET_MS);

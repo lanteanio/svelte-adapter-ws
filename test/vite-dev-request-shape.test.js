@@ -83,8 +83,8 @@ function expectNonAscii(lane, headers) {
 	const cookie = cookies.find((c) => c.startsWith(asWire(NON_ASCII_COOKIE.slice(0, 2))));
 	expect(cookie?.slice(0, asWire(NON_ASCII_COOKIE).length), lane).toBe(asWire(NON_ASCII_COOKIE));
 	if (lane !== 'response') return;
-	expect(headers['x-text']).toBe(asWire(NON_ASCII_TEXT));
-	expect(cookies).toContain(asWire(NON_ASCII_RESPONSE_COOKIE));
+	expect(headers['x-text']).toBe(NON_ASCII_TEXT);
+	expect(cookies).toContain(NON_ASCII_RESPONSE_COOKIE);
 }
 
 /**
@@ -713,7 +713,7 @@ for (const surface of SURFACES) {
 			expect(res.headers.date).not.toBe(HOOK_DATE);
 		});
 
-		it('encodes Response headers and cookie serializer text as UTF-8', async () => {
+		it('preserves Response header bytes and encodes cookie serializer text as UTF-8', async () => {
 			for (const [lane, status] of [['response', 200], ['implicit', 204]]) {
 				const res = await send(server.port, '/__ws/auth', {
 					headers: { 'x-requested-with': 'XMLHttpRequest', 'x-auth-non-ascii': lane }
@@ -1094,7 +1094,7 @@ describe('the dev plugin over HTTP/2', () => {
 		}
 	});
 
-	it('encodes Response headers and cookie serializer text as UTF-8', async () => {
+	it('preserves Response header bytes and encodes cookie serializer text as UTF-8', async () => {
 		for (const [lane, status] of [['response', 200], ['implicit', 204]]) {
 			const res = await h2Exchange(server.h2Port, {
 				':method': 'POST',

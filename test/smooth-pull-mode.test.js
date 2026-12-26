@@ -335,16 +335,18 @@ describe('interpolation, freshness, empty rings, non-positional states, stall, o
 			expect(seen[1].x).toBeCloseTo(150, 5);
 			expect(seen[1].freshness).toBe('coasting');
 
-			// renderTime = 50280 - 50 = 50230 (130ms past newest, beyond extrapolateMs=100) -> stale at x = 200
+			// renderTime = 50280 - 50 = 50230 (130ms past newest, beyond extrapolateMs=100) -> stale, on its
+			// way back from x = 200
 			ch.sample(record, 10280);
-			expect(seen[2].x).toBeCloseTo(200, 5);
+			expect(seen[2].x).toBeCloseTo(180, 5);
 			expect(seen[2].freshness).toBe('stale');
 
-			// Once settled on stale, the following sample reports changed: false.
-			const settled = ch.sample(record, 10300);
+			// Back on its newest sample 150ms past the cap, the following sample reports changed: false.
+			ch.sample(record, 10400);
+			const settled = ch.sample(record, 10416);
 			expect(settled.changed).toBe(false);
-			expect(seen[3].x).toBeCloseTo(200, 5);
-			expect(seen[3].freshness).toBe('stale');
+			expect(seen[4].x).toBe(100);
+			expect(seen[4].freshness).toBe('stale');
 		} finally {
 			ch.destroy();
 		}
@@ -430,6 +432,7 @@ describe('interpolation, freshness, empty rings, non-positional states, stall, o
 			ch.onOverflow((o) => overflows.push(o));
 
 			// Initial sample settles the post-sync dirty flag.
+			MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'other', data: { x: 9, y: 9 } } });
 			ch.sample(() => {}, fakeMono);
 			ch.sample(() => {}, fakeMono + 16);
 			expect(ch.stalled).toBe(false);
@@ -583,8 +586,8 @@ describe('dirty-gated rendering with forEachRemote', () => {
 			const paintedXs = [];
 			let skippedFrames = 0;
 
-			// Step display frames every 16ms from t=10080 to t=10320 using dirty-gated pattern.
-			for (let mono = 10080; mono <= 10320; mono += 16) {
+			// Step display frames every 16ms from t=10080 to t=10400 using dirty-gated pattern.
+			for (let mono = 10080; mono <= 10400; mono += 16) {
 				const frame = ch.sample(mono);
 				if (!frame.changed) {
 					skippedFrames++;
@@ -603,6 +606,31 @@ describe('dirty-gated rendering with forEachRemote', () => {
 			expect(advances).toBeGreaterThanOrEqual(4);
 			// Once the ring settled, subsequent frames reported changed: false and were skipped.
 			expect(skippedFrames).toBeGreaterThanOrEqual(3);
+		} finally {
+			ch.destroy();
+		}
+	});
+
+	it.each(['skipped', 'broken off by its visitor'])('goes on reporting changes after a frame that was %s', async (how) => {
+		const t = makeTransport();
+		const ch = createSmoothChannel({ apply: applyMove, initial: { x: 0, y: 0 }, transport: t, mode: 'pull', interpolationMs: 50, extrapolateMs: 50 });
+		try {
+			await drainMicrotasks();
+			for (const [mono, x] of [[10000, 0], [10080, 80]]) {
+				fakeMono = mono;
+				MockWebSocket._last.emit({ topic: wire(t), event: 'update', data: { key: 'mover', data: { x, y: 0 } }, t: 40000 + mono });
+			}
+			// The renderer draws every third changed frame.
+			let changed = 0, idle = 0, drawn = 0;
+			for (let mono = 10080; mono <= 10600; mono += 16) {
+				if (!ch.sample(mono).changed) { idle++; continue; }
+				if (changed++ % 3 === 2) ch.forEachRemote((key, x) => { if (key === 'mover') drawn = x; });
+				else if (how !== 'skipped') expect(() => ch.forEachRemote(() => { throw new Error('lost context'); })).toThrow('lost context');
+			}
+			expect(changed).toBeGreaterThan(6);
+			expect(drawn).toBeGreaterThan(70);
+			// It ends when everybody rests, also for a caller that never draws them.
+			expect(idle).toBeGreaterThan(10);
 		} finally {
 			ch.destroy();
 		}
@@ -839,6 +867,7 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 		ch1.onOverflow((o) => overflows1.push(o));
 
 		// Drive into stalled state first.
+		MockWebSocket._last.emit({ topic: wire(t1), event: 'update', data: { key: 'other', data: { x: 9, y: 9 } } });
 		fakeMono += 80;
 		ch1.sample(fakeMono);
 		expect(ch1.stalled).toBe(true);
@@ -892,6 +921,7 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 		});
 		const visitor2 = vi.fn();
 
+		MockWebSocket._last.emit({ topic: wire(t2), event: 'update', data: { key: 'other', data: { x: 9, y: 9 } } });
 		fakeMono += 200; // crosses both stallMs and windowMaxAgeMs
 		const view2 = ch2.sample(visitor2, fakeMono);
 		expect(view2.local.state).toBeNull();
@@ -1070,11 +1100,16 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 			ch.command({ dx: 4 });
 			fakeMono += 50;
 			expect(read()).toEqual([true, [['other', 10]]]);
-			expect(t.sent).toHaveLength(1);
-			const view = ch.sample();
-			expect(view.renderTime).toBeGreaterThan(before);
+			const view = ch.sample(fakeMono + 60_000);
+			expect(t.sent).toHaveLength(0);
+			expect(ch.stats().stalled).toBe(false);
+			expect(ch.stats().overflowed).toBe(false);
+			expect(view.renderTime).toBe(before);
 			expect(view.local.state.x).toBe(4);
+			expect(view.local.x).toBe(0);
 			frame();
+			expect(t.sent).toHaveLength(1);
+			expect(ch.sample().renderTime).toBeGreaterThan(before);
 			expect(seen).toEqual([75, 10]);
 			update(20);
 			frame();
@@ -1085,6 +1120,28 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 			frame();
 			expect(read()).toEqual([true, [['other', 30]]]);
 			expect(seen).toEqual([75, 10, 20, 30]);
+		} finally {
+			globalThis.requestAnimationFrame = original;
+			ch.destroy();
+		}
+	});
+
+	it('observes changes between positional and non-positional state before the next paint', async () => {
+		const original = globalThis.requestAnimationFrame;
+		let frame;
+		globalThis.requestAnimationFrame = cb => { frame = cb; return 1; };
+		const t = makeTransport({ states: [] });
+		const ch = createSmoothChannel({ apply: (_, cmd) => cmd, initial: { x: 20 }, transport: t });
+		try {
+			await drainMicrotasks();
+			ch.onFrame(() => {});
+			expect(ch.sample().local).toMatchObject({ positional: true, x: 20, y: NaN });
+			frame();
+			ch.command({ hidden: true });
+			expect(ch.sample().local).toMatchObject({ positional: false, x: NaN, y: NaN });
+			frame();
+			ch.command({ x: 9, y: 11 });
+			expect(ch.sample().local).toMatchObject({ positional: true, x: 9, y: 11 });
 		} finally {
 			globalThis.requestAnimationFrame = original;
 			ch.destroy();
@@ -1120,12 +1177,19 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 					}
 				}
 				const positions = [];
-				sampled.ch.sample((_key, x) => positions.push(x));
+				const previous = plain.painted.at(-1);
+				sampled.ch.sample((_key, x) => positions.push(x), fakeMono + 60_000);
+				if (previous) expect(positions).toEqual([previous[2]]);
+				expect(sampled.t.sent).toEqual(plain.t.sent);
 				const run = queue;
 				queue = [];
 				for (const cb of run) cb();
-				if (i % 2) frames.push(sampled.ch.sample(() => {}).changed);
-				expect(positions[0]).toBe(plain.painted.at(-1)[2]);
+				if (i % 2) {
+					const view = sampled.ch.sample((_key, x) => positions.push(x));
+					frames.push(view.changed);
+					expect(view.local.x).toBe(plain.painted.at(-1)[1]);
+					expect(positions[1]).toBe(plain.painted.at(-1)[2]);
+				}
 			}
 			expect(plain.painted.length).toBeGreaterThan(20);
 			expect(plain.painted.length).toBeLessThan(60);
@@ -1259,5 +1323,42 @@ describe('visitor safety, destroy(), and push-mode compatibility', () => {
 		} finally {
 			ch.destroy();
 		}
+	});
+});
+
+describe('automatic delay of a user who moves', () => {
+	it('draws the others as late as for a user who only watches', async () => {
+		const page = async (moves) => {
+			const t = makeTransport();
+			const ch = createSmoothChannel({ apply: applyMove, initial: { x: 0, y: 0 }, transport: t, mode: 'pull' });
+			await drainMicrotasks();
+			return { t, ch, moves, late: [], inbox: [] };
+		};
+		const pages = [await page(true), await page(false)];
+		// Ticks of 16 ms, a broadcast on every third, up to 40 ms of jitter on
+		// each frame, delivered in order. The other user runs 0.3 units per ms.
+		let seed = 7;
+		const jitter = () => (seed = (seed * 16807) % 2147483647) % 41;
+		const start = fakeMono;
+		for (let ms = 1; ms <= 8000; ms++) {
+			fakeMono = start + ms;
+			const now = fakeServerBase + ms;
+			for (const p of pages) {
+				const send = (event, data) => {
+					const at = Math.max(ms + jitter(), p.inbox.at(-1)?.at ?? 0);
+					p.inbox.push({ at, frame: { topic: wire(p.t), event, data, t: now } });
+				};
+				if (ms % 16 === 0) {
+					if (ms % 48 === 0) send('update', { key: 'other', data: { x: ms * 0.3, y: 0 } });
+					if (p.moves) send('ack', { id: p.ch.command({ dx: 1 }), state: p.ch.predicted, t: now });
+				}
+				while (p.inbox[0]?.at <= ms) MockWebSocket._last.emit(p.inbox.shift().frame);
+				if (ms % 16 === 8) p.ch.sample((_key, x) => { if (ms > 5000) p.late.push(ms - x / 0.3); });
+			}
+		}
+		const [mover, watcher] = pages.map((p) => p.late.reduce((a, b) => a + b) / p.late.length);
+		for (const p of pages) p.ch.destroy();
+		expect(watcher).toBeGreaterThan(90);
+		expect(Math.abs(mover - watcher)).toBeLessThan(10);
 	});
 });

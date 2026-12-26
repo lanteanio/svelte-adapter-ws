@@ -33,7 +33,7 @@ function fileFilters() {
  * Which fixture variants a test file needs, read off its source.
  *
  * A suite names a variant explicitly (`variant: 'grant'`) or takes the default
- * by omitting it.
+ * by omitting it. A file that does neither needs no build at all.
  *
  * @param {string} source
  * @returns {string[]}

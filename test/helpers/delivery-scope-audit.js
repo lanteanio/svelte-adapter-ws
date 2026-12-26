@@ -23,7 +23,7 @@
 //   its methods read without being called.
 //
 // A deciding gate call is deliveryAuthorization.send, .publish or
-// .sendReplaceable, or a call to a function of the audited files that reaches
+// .sendReplaceable, batchDelivery.publish, or a call in the audited files that reaches
 // one, followed through local functions, imports between audited files, the
 // platform object's methods, and .call, .apply and .bind. control() and end()
 // never ask the policy, so a sequence of them is not something a policy
@@ -66,26 +66,10 @@ function isLoop(node) {
 		node.type === 'WhileStatement' || node.type === 'DoWhileStatement';
 }
 
-function children(node) {
-	const out = [];
-	for (const [key, value] of Object.entries(node)) {
-		if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
-		if (Array.isArray(value)) { for (const child of value) if (child && typeof child.type === 'string') out.push(child); }
-		else if (value && typeof value.type === 'string') out.push(value);
-	}
-	return out;
-}
-
-function walk(node, visit, ancestors = []) {
-	if (!node || typeof node.type !== 'string') return;
-	visit(node, ancestors);
-	const next = [...ancestors, node];
-	for (const child of children(node)) walk(child, visit, next);
-}
-
 function isGateCall(node, methods) {
 	return node?.type === 'CallExpression' && node.callee.type === 'MemberExpression' && !node.callee.computed &&
-		node.callee.object.type === 'Identifier' && node.callee.object.name === GATE_NAME &&
+		node.callee.object.type === 'Identifier' && (node.callee.object.name === GATE_NAME ||
+			(node.callee.object.name === 'batchDelivery' && node.callee.property.name === 'publish')) &&
 		methods.has(node.callee.property.name);
 }
 
@@ -113,6 +97,31 @@ export function auditDeliveryScopes(modules) {
 	const files = modules.map(({ file, source }) => ({
 		file, source, ast: acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
 	}));
+	// All audit passes read the same ASTs. Discover their links once per audit.
+	const childNodes = new WeakMap();
+	function children(node) {
+		const cached = childNodes.get(node);
+		if (cached) return cached;
+		const out = [];
+		for (const [key, value] of Object.entries(node)) {
+			if (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;
+			if (Array.isArray(value)) {
+				for (const child of value) if (child && typeof child.type === 'string') out.push(child);
+			} else if (value && typeof value.type === 'string') {
+				out.push(value);
+			}
+		}
+		childNodes.set(node, out);
+		return out;
+	}
+	function walk(node, visit, ancestors = []) {
+		if (!node || typeof node.type !== 'string') return;
+		visit(node, ancestors);
+		ancestors.push(node);
+		for (const child of children(node)) walk(child, visit, ancestors);
+		ancestors.pop();
+	}
+
 	const byFile = new Map(files.map((entry) => [entry.file, entry]));
 	const resolveImport = (from, specifier) => {
 		if (!specifier.startsWith('.')) return null;
@@ -201,12 +210,12 @@ export function auditDeliveryScopes(modules) {
 	function named(file, node, ancestors = []) {
 		const table = tables.get(file);
 		if (node.type === 'Identifier') {
-			if (shadowed(file, node.name, ancestors)) return [];
 			const local = table.bare.get(node.name);
-			if (local) return local.map((fn) => ({ file, fn }));
 			const imported = table.imports.get(node.name);
-			if (imported) return (tables.get(imported.file).bare.get(imported.name) ?? []).map((fn) => ({ file: imported.file, fn }));
 			const methodAlias = table.methodAliases.get(node.name);
+			if ((!local && !imported && !methodAlias) || shadowed(file, node.name, ancestors)) return [];
+			if (local) return local.map((fn) => ({ file, fn }));
+			if (imported) return (tables.get(imported.file).bare.get(imported.name) ?? []).map((fn) => ({ file: imported.file, fn }));
 			if (methodAlias) {
 				const found = [];
 				for (const method of table.methods.get(methodAlias) ?? []) {
@@ -274,30 +283,45 @@ export function auditDeliveryScopes(modules) {
 	const walkRun = (node, visit, ancestors = []) => {
 		if (!node || typeof node.type !== 'string' || definitions.has(node)) return;
 		visit(node, ancestors);
-		const next = [...ancestors, node];
-		for (const child of children(node)) walkRun(child, visit, next);
+		ancestors.push(node);
+		for (const child of children(node)) walkRun(child, visit, ancestors);
+		ancestors.pop();
 	};
+	// Resolve the call edges once and follow them back from direct gate callers.
+	// A recursive call chain with no gate caller never enters the worklist.
+	const callers = new Map();
 	const reaching = new Set();
-	let changed = true;
-	while (changed) {
-		changed = false;
-		for (const { file, fn } of allFunctions) {
-			if (reaching.has(fn)) continue;
-			let reaches = false;
-			walkRun(fn.body, (node, ancestors) => {
-				if (reaches || node.type !== 'CallExpression') return;
-				const path = [fn, ...ancestors];
-				if (isGateCall(node, DECIDING_GATE_METHODS) || targets(file, node, path).some((t) => reaching.has(t.fn))) {
-					reaches = true;
-					return;
-				}
-				// A named callback may execute inside the call, including cork().
-				// A timer, promise or event listener runs as a later operation.
-				reaches = node.arguments.some((arg) => (arg.type === 'Identifier' || arg.type === 'MemberExpression') &&
-					!laterCallback(file, node, arg) && named(file, arg, path).some((t) => reaching.has(t.fn)));
-			});
-			if (reaches) { reaching.add(fn); changed = true; }
+	const pending = [];
+	const markReaching = (fn) => {
+		if (reaching.has(fn)) return;
+		reaching.add(fn);
+		pending.push(fn);
+	};
+	const recordCallers = (targets, caller) => {
+		for (const { fn } of targets) {
+			if (!callers.has(fn)) callers.set(fn, new Set());
+			callers.get(fn).add(caller);
 		}
+	};
+	for (const { file, fn } of allFunctions) {
+		walkRun(fn.body, (node, ancestors) => {
+			if (node.type !== 'CallExpression' || reaching.has(fn)) return;
+			if (isGateCall(node, DECIDING_GATE_METHODS)) {
+				markReaching(fn);
+				return;
+			}
+			const path = [fn, ...ancestors];
+			recordCallers(targets(file, node, path), fn);
+			// Named synchronous callbacks can run inside the call.
+			for (const arg of node.arguments) {
+				if ((arg.type === 'Identifier' || arg.type === 'MemberExpression') && !laterCallback(file, node, arg)) {
+					recordCallers(named(file, arg, path), fn);
+				}
+			}
+		});
+	}
+	for (let i = 0; i < pending.length; i++) {
+		for (const caller of callers.get(pending[i]) ?? []) markReaching(caller);
 	}
 	const callsOnce = (call) => call.callee.type === 'MemberExpression' && !call.callee.computed &&
 		ONCE_METHODS.has(call.callee.property.name);
@@ -399,7 +423,7 @@ export function auditDeliveryScopes(modules) {
 	}
 	const scopedFunctions = new Set();
 	const insideScope = (ancestors) => ancestors.some((node) => scopeBlocks.has(node) || scopedFunctions.has(node));
-	changed = true;
+	let changed = true;
 	while (changed) {
 		changed = false;
 		for (const { fn } of allFunctions) {
@@ -526,37 +550,25 @@ export function auditDeliveryScopes(modules) {
 			const here = [...ancestors, node];
 			const report = (kind, at = node) => unscoped.push({ file, fn: enclosingName(here), kind, line: lineOf(source, at.start) });
 			// The gate is used only under its own name, and its methods only called.
-			if (node.type === 'Identifier' && node.name === GATE_NAME) {
+			if (node.type === 'Identifier' && (node.name === GATE_NAME || node.name === 'batchDelivery')) {
 				const parent = ancestors.at(-1);
 				const grand = ancestors.at(-2);
 				const declared = (parent?.type === 'ImportSpecifier') ||
+					(parent?.type === 'MemberExpression' && parent.property === node && !parent.computed && node.name === 'batchDelivery') ||
+					(node.name === 'batchDelivery' && parent?.type === 'VariableDeclarator' && parent.id === node &&
+						isGateCall(parent.init, new Set(['batchDelivery']))) ||
 					(parent?.type === 'VariableDeclarator' && parent.id === node && parent.init?.type === 'CallExpression' &&
 						parent.init.callee.type === 'Identifier' && ['createDeliveryAuthorization', 'createWorkerDeliveryBoundary'].includes(parent.init.callee.name));
 				const member = parent?.type === 'MemberExpression' && parent.object === node && !parent.computed;
 				const called = member && grand?.type === 'CallExpression' && grand.callee === parent;
 				if (!declared && !(member && (called || !GATE_METHODS.has(parent.property.name)))) report('alias');
 			}
-			if (isLoop(node) && !insideScope(here) && isUnarmedLoop(file, ancestors)) {
-				// A send can install a policy synchronously. Inspect every dispatch
-				// inside the loop, even if a change removes the gate call entirely.
-				let unsafe = false;
-				walk(node.body, (call, parents) => {
-					if (call.type !== 'CallExpression') return;
-					const name = call.callee.property?.name ?? call.callee.property?.value;
-					if (name !== 'send' && !sharedCall(call) && !reachingCall(file, call)) return;
-					const choice = parents.at(-1);
-					const plain = choice?.alternate;
-					const recipient = sharedCall(plain) && sharedFiles.has(file) ? plain.arguments[0]
-						: plain?.callee?.property?.name === 'send' ? plain.callee.object : null;
-					if (choice?.type !== 'ConditionalExpression' ||
-						choice.test.type !== 'Identifier' || choice.test.name !== 'deliveryAuthorizationArmed' ||
-						choice.consequent.callee?.object?.name !== GATE_NAME ||
-						choice.consequent.callee?.property?.name !== 'send' ||
-						recipient?.type !== 'Identifier' || recipient.name === GATE_NAME ||
-						choice.consequent.arguments[0]?.name !== recipient.name) unsafe = true;
-				});
-				if (unsafe) report('loop');
-			} else if (isLoop(node) && !insideScope(here)) {
+			if (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {
+				if (isGateCall(node, DECIDING_GATE_METHODS) && node.callee.object.name === 'batchDelivery' &&
+					!insideScope(here)) report('sequence');
+				if (isGateCall(node, new Set(['batchDelivery'])) && ancestors.at(-1)?.id?.name !== 'batchDelivery') report('alias');
+			}
+			if (isLoop(node) && !insideScope(here)) {
 				let reaches = false;
 				walk(node.body, (inner, innerAncestors) => {
 					if (reaches) return;

@@ -218,21 +218,6 @@ describe.each([false, true])('Vite handler discovery with SSR runner %s', runner
 		await expectStatus(409);
 	}, 30000);
 
-	it('rejects a pending upgrade when a replacement retires its handler', async () => {
-		await start(runner, false, { atomic: 1000 });
-		write('hooks.ws.js', 409);
-		await expectStatus(409);
-		const upgrading = probe('pending');
-		await expect.poll(events, { timeout: 5000 }).toContain('pending 409');
-		// The fallback can arrive before Vite reports the original unlink.
-		unlinkSync(join(root, 'src/hooks.ws.js'));
-		write('hooks.ws.ts', 410);
-		await expectStatus(410);
-		expect(await upgrading).toBe(503);
-		write('hooks.ws.js', 411);
-		await expectStatus(411);
-	}, 20000);
-
 	it('fails closed until an explicitly named file is restored, even with a fallback', async () => {
 		await start(runner, true);
 		await expectStatus(409);

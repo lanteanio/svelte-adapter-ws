@@ -49,6 +49,7 @@ describe('liveness / readiness probes', () => {
 		expect(draining.headers.get('content-length')).toBe(String('draining'.length));
 		expect(await draining.text()).toBe('');
 		expect((await fetch(`${server.url}/healthz`, { method: 'HEAD' })).status).toBe(200);
+		for (const answer of [ready, live, draining]) expect(answer.headers.get('cache-control')).toBe('no-store');
 		server.platform.__setDraining(false);
 	});
 
@@ -66,6 +67,7 @@ describe('liveness / readiness probes', () => {
 		// restart the pod mid-shutdown.
 		const live = await fetch(`${server.url}/healthz`);
 		expect(live.status).toBe(200);
+		for (const answer of [ready, live]) expect(answer.headers.get('cache-control')).toBe('no-store');
 
 		server.platform.__setDraining(false); // recovers (not a real lifecycle, just the seam)
 		expect((await fetch(`${server.url}/readyz`)).status).toBe(200);

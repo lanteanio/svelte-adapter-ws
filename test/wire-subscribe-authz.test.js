@@ -51,6 +51,84 @@ describeUWS('wire-subscribe authorization', () => {
 		server = null;
 	});
 
+	it.each([
+		['upgrade alone', {}, {}, false],
+		['explicit public topics', {}, { authorizeWireSubscribe: false }, true],
+		['an application subscribe hook', { subscribe: () => null }, {}, true],
+		['an application batch hook', { subscribeBatch: () => ({}) }, {}, true]
+	])('checks ungranted private topics behind upgrade with %s', async (_name, hooks, options, allowed) => {
+		const { createTestServer } = await import('../src/testing.js');
+		server = await createTestServer({
+			handler: { upgrade: () => ({ id: 1 }), open(ws) { ws.subscribe('user:1'); }, ...hooks },
+			...options
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+		try {
+			const expected = allowed ? { type: 'subscribed' } : { type: 'subscribe-denied', reason: 'FORBIDDEN' };
+			expect(await subscribeAndAwait(ws, frames, 'user:2', 1)).toMatchObject(expected);
+			ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['admin'], ref: 2 }));
+			expect(await waitForAck(frames, 2)).toMatchObject(expected);
+			expect(server.platform.subscribers('user:1')).toBe(1);
+			expect(server.platform.subscribers('user:2')).toBe(Number(allowed));
+			expect(server.platform.subscribers('admin')).toBe(Number(allowed));
+		} finally { ws.close(); }
+	});
+
+	it('keeps the default specific to each upgrade and preserves later platform arming', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const handler = {};
+		server = await createTestServer({ handler });
+		const clients = [];
+		async function connect() {
+			const client = await connectClient(server.wsUrl);
+			clients.push(client);
+			return (topic, ref) => subscribeAndAwait(client.ws, client.frames, topic, ref);
+		}
+		try {
+			const early = await connect();
+			expect(await early('news', 1)).toMatchObject({ type: 'subscribed' });
+			handler.upgrade = () => ({ id: 1 });
+			handler.subscribe = () => null;
+			const gated = await connect();
+			expect(await gated('allowed', 1)).toMatchObject({ type: 'subscribed' });
+			delete handler.subscribe;
+			expect(await gated('admin', 2)).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+			const authenticated = await connect();
+			delete handler.upgrade;
+			const publicClient = await connect();
+			expect(await publicClient('room', 1)).toMatchObject({ type: 'subscribed' });
+			expect(await authenticated('room', 1)).toMatchObject({ type: 'subscribe-denied' });
+			expect(await early('room', 2)).toMatchObject({ type: 'subscribed' });
+			server.platform.authorizeWireSubscribe();
+			expect(server.platform.subscribers('allowed')).toBe(0);
+			expect(server.platform.subscribers('news')).toBe(0);
+			expect(server.platform.subscribers('room')).toBe(0);
+			expect(await publicClient('news', 2)).toMatchObject({ type: 'subscribe-denied' });
+		} finally {
+			for (const { ws } of clients) ws.close();
+		}
+	});
+
+	it.each([false, true])('reads an upgrade getter once per request (installed by init: %s)', async duringInit => {
+		const { createTestServer } = await import('../src/testing.js');
+		let reads = 0;
+		function install() {
+			Object.defineProperty(this, 'upgrade', {
+				get() { reads++; return Object.assign(() => ({ id: 1 }), { call: null }); }
+			});
+		}
+		const handler = {};
+		if (duringInit) handler.init = install;
+		else install.call(handler);
+		server = await createTestServer({ handler });
+		expect(reads).toBe(0);
+		const { ws, frames } = await connectClient(server.wsUrl);
+		try {
+			expect(reads).toBe(1);
+			expect(await subscribeAndAwait(ws, frames, 'admin', 1)).toMatchObject({ type: 'subscribe-denied', reason: 'FORBIDDEN' });
+		} finally { ws.close(); }
+	});
+
 	it('denies a raw client subscribe to a topic the server never authorized (no app hook)', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		server = await createTestServer({ authorizeWireSubscribe: true, handler: {} });
@@ -178,6 +256,25 @@ describeUWS('wire-subscribe authorization', () => {
 		ws.close();
 	});
 
+	it('rechecks hook-approved memberships after upgrade on the first strict arm', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let socket;
+		server = await createTestServer({
+			handler: { upgrade: () => ({}), open(ws) { socket = ws; }, subscribe() {} }
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+		try {
+			expect(await subscribeAndAwait(ws, frames, 'single', 1)).toMatchObject({ type: 'subscribed' });
+			ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['batch', 'confirmed'], ref: 2 }));
+			await expect.poll(() => frames.filter(f => f.ref === 2 && f.type === 'subscribed').length).toBe(2);
+			expect(await server.platform.subscribe(socket, 'confirmed')).toBeNull();
+			server.platform.authorizeWireSubscribe('strict');
+			expect(server.platform.subscribers('single')).toBe(0);
+			expect(server.platform.subscribers('batch')).toBe(0);
+			expect(server.platform.subscribers('confirmed')).toBe(1);
+		} finally { ws.close(); }
+	});
+
 	it('preserves a later explicit grant across strict arming', async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		let socket;
@@ -273,6 +370,167 @@ describeUWS('wire-subscribe authorization', () => {
 		expect(b).toMatchObject({ type: 'subscribe-denied', topic: 'denied:b', reason: 'FORBIDDEN' });
 
 		ws.close();
+	});
+
+	it('preserves a later server grant for a topic a client joined and left before arming, and revokes 3+ early wire topics', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let capturedWs = null;
+		server = await createTestServer({ handler: { open(ws) { capturedWs = ws; } } });
+		const { ws, frames } = await connectClient(server.wsUrl);
+		await new Promise(r => setTimeout(r, 30));
+
+		// Join and leave before arming, then grant from the server.
+		ws.send(JSON.stringify({ type: 'subscribe', topic: 'regranted', ref: 40 }));
+		expect(await waitForAckTopic(frames, 40, 'regranted')).toMatchObject({ type: 'subscribed' });
+		ws.send(JSON.stringify({ type: 'unsubscribe', topic: 'regranted' }));
+		await new Promise(r => setTimeout(r, 20));
+		expect(await server.platform.subscribe(capturedWs, 'regranted')).toBeNull();
+
+		// Hold 3 simultaneous early wire topics to exercise inline-to-Map promotion.
+		ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['early:1', 'early:2', 'early:3'], ref: 41 }));
+		for (const topic of ['early:1', 'early:2', 'early:3']) {
+			expect(await waitForAckTopic(frames, 41, topic)).toMatchObject({ type: 'subscribed' });
+		}
+
+		expect(server.platform.authorizeWireSubscribe('strict')).toBe('strict');
+		await new Promise((resolve) => {
+			const started = Date.now();
+			const poll = () => {
+				if (frames.filter((f) => f.type === 'subscribe-denied' && f.ref === 41).length === 3) return resolve();
+				if (Date.now() - started > 2000) return resolve();
+				setTimeout(poll, 5);
+			};
+			poll();
+		});
+		expect(frames.filter((f) => f.type === 'subscribe-denied' && f.ref === 41).map((f) => f.topic).sort())
+			.toEqual(['early:1', 'early:2', 'early:3']);
+		expect(server.platform.subscribers('regranted')).toBe(1);
+		expect(server.platform.subscribers('early:1')).toBe(0);
+		expect(server.platform.subscribers('early:2')).toBe(0);
+		expect(server.platform.subscribers('early:3')).toBe(0);
+
+		ws.close();
+	});
+
+	it('does not duplicate a topic across inline early-wire slots when slot 0 is cleared before re-subscribing slot 1', async () => {
+		const { addWireSubscription, confirmServerGrant, recheckWireSubscriptions, WS_SUBSCRIPTIONS } = await import('../src/runtime/utils/ws-symbols.js');
+		const subs = new Set();
+		addWireSubscription(subs, 'topic:a', 1, false);
+		addWireSubscription(subs, 'topic:b', 2, false);
+		// Clear slot 0 via server grant, then remove topic:b directly and re-subscribe it via wire.
+		confirmServerGrant(subs, 'topic:a');
+		subs.delete('topic:b');
+		addWireSubscription(subs, 'topic:b', 3, false);
+		// A subsequent server grant for topic:b must clear the single slot, not leave a duplicate behind.
+		confirmServerGrant(subs, 'topic:b');
+		const denied = [];
+		const fakeWs = { getUserData: () => ({ [WS_SUBSCRIPTIONS]: subs }), unsubscribe: () => true };
+		recheckWireSubscriptions(fakeWs, false, (t, ref) => denied.push({ t, ref }));
+		expect(denied).toEqual([]);
+		expect(subs.has('topic:b')).toBe(true);
+	});
+
+	it.each([
+		['implicit upgrade default', { upgrade: () => ({ id: 1 }) }, {}],
+		['explicit authorizeWireSubscribe: true', {}, { authorizeWireSubscribe: true }]
+	])('does not let a marked plugin subscribeBatch mask an app subscribe hook (%s)', async (_label, baseHooks, options) => {
+		const { createTestServer } = await import('../src/testing.js');
+		const { markSideEffectHooks } = await import('../src/subscriptions.js');
+		let appSubscribeCalls = 0;
+		let capturedWs = null;
+		const pluginHooks = markSideEffectHooks({ subscribeBatch() { return {}; } }, ['subscribeBatch']);
+		server = await createTestServer({
+			handler: {
+				...baseHooks,
+				open(ws) { capturedWs = ws; },
+				subscribe() { appSubscribeCalls++; return 'FORBIDDEN'; },
+				subscribeBatch: pluginHooks.subscribeBatch
+			},
+			...options
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+		try {
+			await expect.poll(() => capturedWs).not.toBeNull();
+			expect(await subscribeAndAwait(ws, frames, 'private:single', 1))
+				.toMatchObject({ type: 'subscribe-denied', topic: 'private:single', reason: 'FORBIDDEN' });
+			ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['private:batch'], ref: 2 }));
+			expect(await waitForAckTopic(frames, 2, 'private:batch'))
+				.toMatchObject({ type: 'subscribe-denied', topic: 'private:batch', reason: 'FORBIDDEN' });
+			expect(server.platform.subscribers('private:single')).toBe(0);
+			expect(server.platform.subscribers('private:batch')).toBe(0);
+			expect(appSubscribeCalls).toBe(0);
+
+			// Server grants remain valid on both single and batch lanes.
+			expect(await server.platform.subscribe(capturedWs, 'granted:room')).toBeNull();
+			expect(await subscribeAndAwait(ws, frames, 'granted:room', 3))
+				.toMatchObject({ type: 'subscribed', topic: 'granted:room' });
+			ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['granted:room', 'private:second'], ref: 4 }));
+			expect(await waitForAckTopic(frames, 4, 'granted:room'))
+				.toMatchObject({ type: 'subscribed', topic: 'granted:room' });
+			expect(await waitForAckTopic(frames, 4, 'private:second'))
+				.toMatchObject({ type: 'subscribe-denied', topic: 'private:second', reason: 'FORBIDDEN' });
+		} finally { ws.close(); }
+	});
+
+	it('lets an application subscribeBatch decide alongside a marked plugin subscribe hook', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		const { markSideEffectHooks } = await import('../src/subscriptions.js');
+		const pluginHooks = markSideEffectHooks({ subscribe() {} }, ['subscribe']);
+		server = await createTestServer({
+			handler: {
+				upgrade: () => ({ id: 1 }),
+				subscribe: pluginHooks.subscribe,
+				subscribeBatch(_ws, topics) {
+					const denials = {};
+					for (const topic of topics) if (topic.startsWith('private:')) denials[topic] = 'FORBIDDEN';
+					return denials;
+				}
+			}
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+		try {
+			expect(await subscribeAndAwait(ws, frames, 'public:ok', 1))
+				.toMatchObject({ type: 'subscribed', topic: 'public:ok' });
+			expect(await subscribeAndAwait(ws, frames, 'private:no', 2))
+				.toMatchObject({ type: 'subscribe-denied', topic: 'private:no', reason: 'FORBIDDEN' });
+			ws.send(JSON.stringify({ type: 'subscribe-batch', topics: ['public:batch', 'private:batch'], ref: 3 }));
+			expect(await waitForAckTopic(frames, 3, 'public:batch'))
+				.toMatchObject({ type: 'subscribed', topic: 'public:batch' });
+			expect(await waitForAckTopic(frames, 3, 'private:batch'))
+				.toMatchObject({ type: 'subscribe-denied', topic: 'private:batch', reason: 'FORBIDDEN' });
+		} finally { ws.close(); }
+	});
+
+	it('defers unheld whole-session resume topics and requires grants for observer checks behind upgrade', async () => {
+		const { createTestServer } = await import('../src/testing.js');
+		let capturedWs = null;
+		const resumeCalls = [];
+		server = await createTestServer({
+			handler: {
+				upgrade: () => ({ id: 1 }),
+				open(ws) { capturedWs = ws; },
+				resume(_ws, { lastSeenSeqs }) {
+					resumeCalls.push({ ...lastSeenSeqs });
+				}
+			}
+		});
+		const { ws, frames } = await connectClient(server.wsUrl);
+		try {
+			await expect.poll(() => capturedWs).not.toBeNull();
+			// Observer check behind upgrade refuses ungranted topics and accepts granted ones.
+			expect(await server.platform.checkSubscribe(capturedWs, 'private:obs', { requireGrant: true })).toBe('FORBIDDEN');
+			expect(await server.platform.subscribe(capturedWs, 'granted:obs')).toBeNull();
+			expect(await server.platform.checkSubscribe(capturedWs, 'granted:obs', { requireGrant: true })).toBeNull();
+
+			// Whole-session resume serves only held topics immediately and defers unheld ones.
+			ws.send(JSON.stringify({
+				type: 'resume',
+				sessionId: 'prev-session',
+				lastSeenSeqs: { 'granted:obs': 2, 'unheld:secret': 5 }
+			}));
+			await expect.poll(() => frames.some((f) => f.type === 'resumed')).toBe(true);
+			expect(resumeCalls).toEqual([{ 'granted:obs': 2 }]);
+		} finally { ws.close(); }
 	});
 });
 

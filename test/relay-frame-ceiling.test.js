@@ -31,23 +31,19 @@ import { relayBatched, batchRelay, batchRelayCoalesced, setRelayFrameCeiling, se
 
 afterEach(() => {
 	setRelayFrameCeiling(0, null);
+	setRelayRingWriter(null);
 });
 
-function readRelayedFrames(publish) {
-	const sab = createRelayRingBuffer(4096);
-	const writer = new RingWriter(sab);
-	const frames = [];
-	const reader = new RingReader(sab, (frame) => frames.push(decodeRelayFrame(frame)));
-	setRelayRingWriter(writer);
-	try {
-		publish();
-		reader.start();
-		return frames;
-	} finally {
-		setRelayRingWriter(null);
-		reader.close();
-		writer.close();
-	}
+function recordRelayWrites() {
+	const written = [];
+	setRelayRingWriter({
+		write(frame) {
+			written.push(decodeRelayFrame(frame));
+			return true;
+		},
+		notify() {}
+	});
+	return written;
 }
 
 describe('the cluster relay refuses a frame too large to carry', () => {
@@ -55,13 +51,10 @@ describe('the cluster relay refuses a frame too large to carry', () => {
 		const refusals = [];
 		setRelayFrameCeiling(1024, (...args) => refusals.push(args));
 
-		// The entry shape is the PRODUCTION shape: platform.publishBatched relays
-		// `{ topic, env, seq }`, with the envelope under `env`. The first version
-		// of this file invented `envelope` here, and the ceiling read the same
-		// invented field - so the suite was green while every clustered
-		// publishBatched crashed on the real shape.
-		expect(relayBatched([{ topic: 'room', env: 'x'.repeat(4096), seq: null }], false)).toBe(false);
-
+		const written = recordRelayWrites();
+		const entry = { topic: 'room', env: 'x'.repeat(4096), seq: null };
+		expect(relayBatched([entry], false)).toBe(false);
+		expect(written).toEqual([]);
 		expect(refusals).toEqual([['batched', 'room', 4096, 1024]]);
 	});
 
@@ -94,14 +87,10 @@ describe('the cluster relay refuses a frame too large to carry', () => {
 		const refusals = [];
 		setRelayFrameCeiling(1024, (...args) => refusals.push(args));
 
-		const events = [
-			{ topic: 'room', env: 'x'.repeat(16), seq: null },
-			{ topic: 'other', env: 'y'.repeat(16), seq: 7 }
-		];
-		const frames = readRelayedFrames(() => {
-			expect(relayBatched(events, false)).toBe(true);
-		});
-		expect(frames).toEqual([{ type: 'publish-batched', events, compress: false }]);
+		const written = recordRelayWrites();
+		const entry = { topic: 'room', env: 'x'.repeat(16), seq: null };
+		expect(relayBatched([entry], false)).toBe(true);
+		expect(written).toEqual([expect.objectContaining({ events: [expect.objectContaining(entry)] })]);
 		expect(refusals, 'refused a publish that was under the ceiling').toEqual([]);
 	});
 
@@ -151,16 +140,15 @@ describe('the cluster relay refuses a frame too large to carry', () => {
 	it('admits a mixed envelope the fast path cannot decide but the bytes fit', () => {
 		// 850 code units puts it past the times-three fast path, so this is
 		// the band that measures - and at 950 encoded bytes under the 1024
-		// ceiling it must be ADMITTED, not refused for its code-unit inflation.
+		// ceiling the batch must reach the transport.
 		const refusals = [];
 		setRelayFrameCeiling(1024, (...args) => refusals.push(args));
 
 		const mixed = 'a'.repeat(800) + '€'.repeat(50);
-		const events = [{ topic: 'room', env: mixed, seq: null }];
-		const frames = readRelayedFrames(() => {
-			expect(relayBatched(events, false)).toBe(true);
-		});
-		expect(frames).toEqual([{ type: 'publish-batched', events, compress: false }]);
+		const written = recordRelayWrites();
+		const entry = { topic: 'room', env: mixed, seq: null };
+		expect(relayBatched([entry], false)).toBe(true);
+		expect(written).toEqual([expect.objectContaining({ events: [expect.objectContaining(entry)] })]);
 		expect(refusals, 'refused an envelope whose bytes fit the ceiling').toEqual([]);
 	});
 
@@ -179,26 +167,23 @@ describe('the cluster relay refuses a frame too large to carry', () => {
 			.toEqual([['batched', 'room', 1200, 1024]]);
 	});
 
-	it('admits a frame at exactly the ceiling on both lanes', () => {
-		// Each lane carries exactly 1024 envelope bytes. The batch arrives as
-		// one frame with two events, followed by a separate single publish.
+	it('admits a frame at exactly the ceiling on both lanes', async () => {
+		// The ceiling is "largest ... this worker will hand", inclusive: at
+		// exactly the ceiling the frame goes out. 1024 ASCII chars force the
+		// byte count on both the batched and the single-publish lanes.
 		const refusals = [];
 		setRelayFrameCeiling(1024, (...args) => refusals.push(args));
 
-		const events = [
-			{ topic: 'room', env: 'c'.repeat(512), seq: null },
-			{ topic: 'other', env: 'e'.repeat(512), seq: null }
-		];
+		const written = recordRelayWrites();
+		const entry = { topic: 'room', env: 'c'.repeat(1024), seq: null };
+		expect(relayBatched([entry], false)).toBe(true);
+		expect(written).toEqual([expect.objectContaining({ events: [expect.objectContaining(entry)] })]);
+
 		const envelope = 'd'.repeat(1024);
-		const frames = readRelayedFrames(() => {
-			expect(relayBatched(events, false)).toBe(true);
-			expect(batchRelay('room', envelope, false, null, undefined, undefined, undefined, true)).toBe(true);
-		});
-		expect(frames).toEqual([
-			{ type: 'publish-batched', events, compress: false },
-			expect.objectContaining({ type: 'publish', topic: 'room', envelope, compress: false, seq: null })
-		]);
-		expect(refusals, 'refused a frame at exactly the ceiling').toEqual([]);
+		batchRelay('room', envelope, false, null, undefined, undefined, undefined);
+		await expect.poll(() => written.length).toBe(2);
+		expect(written[1]).toMatchObject({ topic: 'room', envelope });
+		expect(refusals).toEqual([]);
 	});
 
 	it('applies the ceiling with no ring configured, which is a documented setup', () => {
