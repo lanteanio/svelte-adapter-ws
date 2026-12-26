@@ -777,6 +777,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `platform.deliverReceivedBatch` sends each subscriber one frame with its own topics on
+  the built server too. As soon as two subscribers had different topics, or one could read
+  no batches, everybody got single events.
+- A batch frame over 256 KiB is named in the log, at most once a minute.
 - `crud()` no longer loses rows when its starting data has an empty slot, `null` or
   `undefined` in it.
 - A cursor tracker with `viewport` or `backpressure` that is no longer used leaves nothing

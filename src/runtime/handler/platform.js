@@ -69,7 +69,8 @@ import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, hasReti
 import { envelopePrefix } from './envelope-cache.js';
 import { createSharedTopicEntry, registerSharedCodecPrefixes, matchSharedTopicPrefix, joinSharedCohort, leaveSharedCohort } from './cohort.js';
 import { createRelayWireEncoding } from './relay-wire-encoding.js';
-import { batchEnvelopeFor, prepareReceivedBatch, snapshotBatchedEvents } from './batch-envelope.js';
+import { batchEnvelopeFor, snapshotBatchedEvents } from './batch-envelope.js';
+import { BATCH_FRAME_WARN_BYTES, warnLargeBatchFrame } from './pressure-metrics.js';
 import { admitSharedTopic } from './shared-topic-admission.js';
 import { MAX_SHARED_TOPICS, sharedCohortRefs, sharedJsonCohortRefs, sharedTopicAvailable, reportSharedTopicsFull, getSharedWireId } from './shared-wire-id.js';
 import { seqBound } from './seq-bound.js';
@@ -1380,7 +1381,7 @@ function deliverBatchedEnvelopes(events, firstTopic, batchTopics, compress, vers
 	}
 	const observed = events[0].settlement !== undefined;
 	const envelopeFor = batchEnvelopeFor(events, batchTopics === null,
-		() => ({ frame: null, authorization: deliveryAuthorization.cache() }));
+		() => ({ frame: null, authorization: deliveryAuthorization.cache() }), checkBatchFrame);
 	const topicsBySocket = allSockets();
 	let reached = false;
 	for (const rawWs of recipients) {
@@ -1586,32 +1587,58 @@ function fanOutEntry(entry, compress) {
 	counters.publishOutcomeHook?.(reached);
 }
 
-function deliverReceivedEvents(all) {
-	const operation = deliveryAuthorization.begin();
-	try {
-		if (deliveryObserver.armed) askEvents(all);
-		const events = all[0].settlement === undefined ? all : all.filter((entry) => entry.settlement !== false);
-		if (events.length === 0) return;
-		const first = events[0].topic;
-		const topics = events.every(e => e.topic === first) ? null : new Set(events.map(e => e.topic));
-		for (const { topic, seq, epoch, env, compress } of events) {
-			if (seq !== null) recordSeen(maxSeenSeq, topic, seq, seqBound);
-			if (resumeBuffers.size) captureResumeFrame(topic, seq, env, WS_COMPRESSION_ON && compress, epoch);
-		}
-		if (batchFastPathEligible(first, topics)) {
-			const compress = WS_COMPRESSION_ON && events.every(e => e.compress);
-			const reached = deliverBatchedEnvelopes(events, first, topics, compress);
-			counters.publishOutcomeHook?.(reached);
-		} else {
-			for (const entry of events) {
-				fanOutEntry(entry, WS_COMPRESSION_ON && entry.compress);
-			}
-		}
-	} finally {
-		settleEvents(all);
-		deliveryAuthorization.finish(operation);
-	}
+/** @param {string} frame */
+function checkBatchFrame(frame) {
+	if (frame.length > BATCH_FRAME_WARN_BYTES) warnLargeBatchFrame(frame.length);
 }
+
+// Subscribers of the same topics get the same text, which is framed once.
+const received = { text: '', compress: false, publication: null };
+const batchDelivery = deliveryAuthorization.batchDelivery({
+	observer: deliveryObserver,
+	recipients: numSubscribers,
+	connections: wsConnections,
+	capCounts,
+	envelopePrefix,
+	capture({ topic, seq, env, compress, epoch }) {
+		if (seq !== null) recordSeen(maxSeenSeq, topic, seq, seqBound);
+		if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, env, WS_COMPRESSION_ON && compress, epoch);
+	},
+	candidates(first, topics) {
+		const peers = new Set();
+		for (const topic of topics ?? [first]) for (const ws of new OpenSubscribers(topic)) peers.add(ws);
+		return peers;
+	},
+	publish(topic, frame, compress) {
+		walkAccepted = false;
+		const reached = fanOut(topic, frame, null, WS_COMPRESSION_ON && compress);
+		return deliveryObserver.armed ? walkAccepted : reached;
+	},
+	send(ws, userData, frame, compress, cache, countDirect, audience) {
+		compress = WS_COMPRESSION_ON && compress;
+		try {
+			let status;
+			if (deliveryAuthorizationArmed) status = deliveryAuthorization.send(ws, frame, false, compress, null, cache, null, audience);
+			else {
+				if (received.text !== frame || received.compress !== compress) {
+					deliveryAuthorization.checkSize(frame, null);
+					received.text = frame;
+					received.compress = compress;
+					received.publication = { frame: null };
+				}
+				status = publishShared(ws, frame, false, compress, received.publication);
+			}
+			if (countDirect && status !== 2) bumpOut(userData, frame);
+			return status;
+		} catch { counters.closedWsAborts++; return 2; }
+	},
+	checkFrame: checkBatchFrame,
+	outcome(result) {
+		received.text = '';
+		received.publication = null;
+		counters.publishOutcomeHook?.(result);
+	}
+});
 
 export const platform = {
 	[WS_REPLAY_AUTHORITY]: replayAuthority,
@@ -1721,12 +1748,7 @@ export const platform = {
 		}
 	},
 
-	deliverReceivedBatch(messages, options) {
-		const events = prepareReceivedBatch(this, messages, options, envelopePrefix);
-		if (!events) return;
-		if (deliveryAuthorization.deciding) deliveryAuthorization.deferOperation(() => deliverReceivedEvents(events));
-		else deliverReceivedEvents(events);
-	},
+	deliverReceivedBatch: batchDelivery.receive,
 
 	/**
 	 * @param {Array<{ topic: string, event: string, data?: unknown, options?: object }>} messages

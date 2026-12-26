@@ -1488,8 +1488,10 @@ export interface Platform {
 	}): boolean;
 	/**
 	 * Deliver an external batch locally without relaying, charging egress, or
-	 * drawing sequence numbers. Shared frames compress only if every retained
-	 * entry opts in, either directly or through the batch default.
+	 * drawing sequence numbers. Each subscriber gets only its topics, in order and
+	 * in one frame (split at 1 MiB). Peers without `batch` receive single events.
+	 * A frame is compressed only if every entry in it opts in, either directly or
+	 * through the batch default.
 	 */
 	deliverReceivedBatch(messages: Array<{
 		topic: string;

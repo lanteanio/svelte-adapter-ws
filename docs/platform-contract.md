@@ -130,9 +130,10 @@ local-only rules apply. Each entry supplies `topic`, `event`, optional
 `data` and optional `options` with `seq`, `epoch`, `jitterMs` and
 `compress`. Entries sharing a `coalesceKey` keep only the last instance.
 The adapter validates and serializes the retained entries before delivery.
-Clients with the `batch` capability can receive a shared frame when they
-subscribe to every included topic. Compression requires opt-in from every
-retained entry, directly or through the optional batch default.
+Each client with the `batch` capability gets its own topics in order in one
+frame, split at 1 MiB. A client without it gets single events and does not
+change what the others get. A frame is compressed only if every entry in it opts
+in, directly or through the optional batch default.
 
 ## Sending messages
 
