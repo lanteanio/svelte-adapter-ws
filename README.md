@@ -142,6 +142,7 @@ replace the demo origins. Verify credentials in `upgrade` and
 
 - [Configuration](./docs/configuration.md) covers adapter options, environment variables and the admin route.
 - [Client stores](./docs/client.md) subscribe to live data and track connection state.
+- [Platform methods](./docs/platform.md) send, meter and rank what your server publishes.
 - [Plugins](./docs/plugins.md) add presence, replay, CRDT documents and Smooth prediction.
 - [Deployment](./docs/deployment.md) covers proxies, TLS and clustering.
 - [Reverse proxies](./docs/proxies.md) has tested configurations for nginx, Caddy, Apache, HAProxy and Traefik.

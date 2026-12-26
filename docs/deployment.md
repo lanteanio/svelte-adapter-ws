@@ -84,7 +84,21 @@ so below systemd 246 run the unit as `Type=simple` without `WatchdogSec=`.
 
 Deployment examples include a [systemd unit](../examples/deployment/svelte-adapter-ws.service)
 and [container configuration](../examples/deployment/compose.yaml) with readiness,
-restart policy and shutdown grace. On Linux, run `npm run drill:respawner` to
+restart policy and shutdown grace. The unit runs the app as a user of its own.
+Create it, copy the unit, then set `ORIGIN` in the copy to the address in the
+visitor's browser:
+
+```bash
+useradd --system --shell /usr/sbin/nologin my-app
+cp node_modules/svelte-adapter-ws/examples/deployment/svelte-adapter-ws.service /etc/systemd/system/my-app.service
+systemctl daemon-reload
+systemctl enable --now my-app
+```
+
+The container configuration opens one port for each copy, on the machine itself
+only, for a proxy in front of it.
+
+On Linux, run `npm run drill:respawner` to
 verify recovery after a worker wedges and after the primary process is killed.
 The drill uses its own token-protected fixture and checks that each replacement
 process becomes ready before continuing.
@@ -99,6 +113,27 @@ readiness to decide when to route traffic and liveness to decide whether to
 restart the process.
 
 ## Graceful shutdown
+
+Export `shutdown` from `hooks.ws` to stop timers and flush state while clients are
+still connected. New WebSocket upgrades get `503` from then on. Export `dispose` as
+well for what the `close` hooks and the last requests still use, such as a message
+bus or a session store:
+
+```js
+// src/hooks.ws.js
+export function shutdown() {
+	clearInterval(timer);
+}
+export async function dispose({ signal }) {
+	await bus.close({ signal });
+}
+```
+
+`dispose` runs once every `close` hook has finished, the promises they returned
+included, and the requests in flight are done. Both hooks receive `platform`,
+`reason`, `signal` and `deadline` and share the budget of `SHUTDOWN_TIMEOUT` with
+the drains. With a `dispose` export the context of `shutdown` carries
+`deferDispose: true`, so a library that supports both leaves that part to it.
 
 Import `onShutdown` from `svelte-adapter-ws/shutdown` to register cleanup after the built server drains requests. Return a promise to let the server wait for cleanup alongside other `sveltekit:shutdown` listeners. The disposer returned by `onShutdown` removes just that registration.
 

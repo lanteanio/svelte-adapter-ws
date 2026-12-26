@@ -232,14 +232,13 @@ disabled `SSL_WATCH`. For example, `WS_DEBUG=true` left logging off and
 only when your proxy sends that protocol. It now enables support where
 0.0.1 refused to start.
 
-For these four flags, an empty value keeps the default. So does `true`
-for `SSL_WATCH` and `false` for the other three. Replace any other words
-with `0` or `1` before restarting. Check values set by `primaryInit` too.
+For these four flags, every value other than `0` and `1` keeps the default.
+The server logs a warning for one that reads like the opposite. Replace it
+with `0` or `1`. Check values set by `primaryInit` too.
 
 An empty `RECONNECT_DISPERSAL_MS` keeps the 5000 ms default. A decimal
-prefix still counts, so `12ms` selects 12 ms. Startup fails if the value
-has no decimal prefix or the parsed number falls outside 0 to
-9007199254740991. Use a whole number of milliseconds such as `5000`.
+prefix still counts, so `12ms` selects 12 ms. A value without a decimal
+prefix and a negative one keep the default, with a warning. Use a whole number of milliseconds such as `5000`.
 
 If you set `TRUSTED_PROXIES`, list the IP addresses or CIDR ranges of your
 proxies. A value containing only commas or spaces stops startup.
@@ -249,6 +248,52 @@ Check the intended network and write its IPv4 range directly. For example,
 every direct peer for configured forwarding headers. Set the adapter's
 `envPrefix` to a string or omit it to use the empty prefix. Passing `null`
 fails the build.
+
+### Check client subscriptions behind a WebSocket upgrade hook
+
+If your handler exports `upgrade` without an application `subscribe` or
+`subscribeBatch` hook, a client that requests a topic now needs a grant.
+Call `platform.subscribe(ws, topic)` for that connection or export a hook that
+checks each topic. A plugin hook marked as a side effect does not count.
+Replace direct `ws.subscribe(topic)` calls with `platform.subscribe(ws, topic)`
+when the client also subscribes. Native membership alone grants no permission
+for a later client request. In `open`, call it before anything you `await`: a
+client that asks while the call waits for a plugin's subscribe hook gets the
+outcome of the call, but one that asks before the call is refused for good.
+
+If every non-system topic is public to all connected clients, set
+`websocket.authorizeWireSubscribe: false` on the adapter. The Vite dev server
+reads it from there. Pass the same flat option to `createTestServer`. Without `upgrade`, the [default policy](./docs/configuration.md) is unchanged.
+
+### End topics that server code joined
+
+A client's `unsubscribe` no longer ends a topic that your server code joined with
+`ws.subscribe(topic)`, for example in `open`, `message` or a whole-session
+`resume`. If your client asks for a topic with a message of its own and leaves it
+with `unsubscribe`, it would go on receiving events. Join with
+`platform.subscribe(ws, topic)`, which the client can leave, or end the join with
+`ws.unsubscribe(topic)` or `platform.unsubscribe(ws, topic)`.
+
+A `ws.subscribe(topic)` made while your `subscribe` or `subscribeBatch` hook is
+deciding that topic still ends with the client's subscription, also when
+`platform.checkSubscribe` asked the hook. So a hook that joins the topics it
+allows needs no change. Code that calls `platform.checkSubscribe` and then
+`ws.subscribe(topic)` itself should call `platform.subscribe(ws, topic)` instead.
+
+### Check what your subscribe hooks return
+
+`subscribe` allows a topic when it returns `undefined`, `null` or `true`, and
+refuses it when it returns `false` or a reason string. Earlier versions let the client in on
+every other answer too, so `return 403`, `return { allowed: false }` or a
+returned `Response` granted the topic. These are refused with `INTERNAL_ERROR` now.
+
+`subscribeBatch` returns a plain object with a verdict for each topic, or
+nothing to allow them all. `return false`, a string, an array or a `Map` used to
+grant the whole batch and refuses it now.
+
+Change hooks that allow with another value, such as `return user` or
+`(ws, topic) => seen.add(topic)`, to return `true` or nothing. The server logs
+the type of an answer it cannot read.
 
 ### Check what your upgrade hook returns
 

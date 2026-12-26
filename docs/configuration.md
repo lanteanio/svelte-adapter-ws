@@ -38,14 +38,17 @@ are refused, also when written as another path to the same directory, such as
 | Resources | `maxTopicSeqEntries`, `pressure`, `egress`, `protection`, `postureExport`, `consistencyAuditIntervalMs`, `resourceGrowthAuditIntervalMs` |
 | Monitoring and workers | `metrics`, `primaryInit`, `workers`, `stateHashIntervalMs` |
 
-By default any connected client may subscribe to any valid topic outside the
-`__` system namespace. Checking who connects in `upgrade` does not limit
-what that client may read. Without a `subscribe` or `subscribeBatch` hook
-of your own, wire-subscribe authorization or a prefix gate after `init`, the
-server [says so once at start](./errors.md#adapter-err-subscribe-open).
-Set `websocket.authorizeWireSubscribe: true` to require a server grant
-when no hook decides. Set it to `false` to state that every topic is public
-and silence the notice. Repeat the option on the Vite dev plugin.
+A `subscribe` or `subscribeBatch` hook of your own decides which topics a client
+may join. With an `upgrade` hook and none of these, a client can join only a topic
+the server granted to its connection with `platform.subscribe(ws, topic)`. A
+refused one is [named in the log](./errors.md#adapter-err-subscribe-ungranted).
+Without any of these hooks every valid topic outside the `__` system namespace is
+open, and the server [says so once at start](./errors.md#adapter-err-subscribe-open).
+
+`websocket.authorizeWireSubscribe` states the rule: `true` requires a server grant
+when no hook decides, `'strict'` requires the grant and the hook, and `false`
+declares that every topic is public. The Vite dev plugin reads it from the adapter.
+Pass it to `createTestServer` yourself.
 
 Decide in the hook itself. `platform.subscribe` and `platform.checkSubscribe`
 ask the hook, so calling one for the topic the hook is deciding runs the hook
@@ -619,13 +622,14 @@ empty string.
 
 Use `0` or `1` for `PROXY_PROTOCOL`, `WS_DEBUG`, `RESTART_ON_STATE_DIVERGENCE`
 and `SSL_WATCH`. The first three also accept `false` and the last accepts
-`true` to keep their defaults. Other flag values stop startup.
+`true` to keep their defaults. Any other value also keeps the default, and the
+server logs a warning that names the variable.
 
 Set `RECONNECT_DISPERSAL_MS` to a whole number of milliseconds. The server
-reads the leading decimal integer, so `12ms` means 12. A missing number or
-a result outside `0` to `9007199254740991` stops startup. Unset or empty
+reads the leading decimal integer, so `12ms` means 12. A missing number or a
+negative one keeps the default of 5000 and logs a warning. Unset or empty
 values for any of these five settings select their defaults. The cluster
-primary checks the settings again after `primaryInit`.
+primary reads the settings again after `primaryInit`.
 
 The Vite plugin reads the same prefix from the adapter configuration. For
 `envPrefix: 'MY_APP_'`, set `MY_APP_ORIGIN` to pin the dev authentication

@@ -56,6 +56,12 @@ export function watchTodos(reloadTodos) {
 `on(topic, '__realtime.gap')` delivers `{ data, sourceGap: true }` for a notice
 and `{ data }` for any other event of that name.
 
+The stores that build up state from a whole topic leave a notice out: `latest()`,
+`crud()`, `lookup()`, `count()` and the `.scan()` of `on(topic)` and `onReplay()`.
+`once(topic)` keeps waiting for an event of the application. To react to a notice,
+read `on(topic)`, `on(topic, '__realtime.gap')`, `onDerived()`, `onReplay()` or
+the connection's `events`.
+
 A missing mark cannot tell "not a notice" from "a client that predates the
 mark". A library that supports both reads the client's `features` record
 through a namespace import, which an older client leaves undefined instead of
@@ -70,6 +76,28 @@ const marksNotices = adapterClient.features?.sourceGap === true;
 
 `features` is frozen; a flag is added with the behaviour it names and is never
 removed or set false within a major version.
+
+## Events skipped for a slow client
+
+The server also sends this notice itself, to a single connection. A client that
+stops reading for a while keeps its connection, but events that no longer fit
+into its send buffer ([`maxBackpressure`](./configuration.md)) are skipped for
+it. When it takes frames again it gets one notice for each application topic it
+is on, with the source `send-buffer` and the reason `overflow`:
+
+```json
+{"topic":"todos","event":"__realtime.gap","data":{"source":"send-buffer","reason":"overflow"},"j":1}
+```
+
+The notices cover all of its topics. No other client, worker or bus sees them. A client that keeps losing
+events is told after 10 seconds, then after 20, 40 and so on up to 5 minutes.
+Values sent with `platform.sendCoalesced` wait for the client and count as no
+loss, except with an [`authorizeDelivery`](./plugins.md#delivery-authorization)
+policy, where a refused value can bring the notices too. Only a connection that announced `relay.resync:1` gets these notices; the
+browser client does. A listener that uses the data of every event has to check
+`sourceGap` first, also in an application without a bus.
+
+## Limits
 
 This is an ephemeral notice, not a durable source generation. To make a later
 resume safe for a receiver that was disconnected during the gap, validate the

@@ -19,6 +19,140 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A client that may write to a CRDT document could make the authority copy or build it
+  again for a small update, which took up to seconds each time, and could store one that
+  took minutes to open. The authority now applies every update to the document in memory
+  and never copies or builds that again. Before it opens a stored document it counts
+  what Yjs would compare, and it builds a slow one in an order that takes a fraction of
+  the time, as a page does that opens it. A document that takes too long in every order
+  is refused with `UPDATE_TOO_COMPLEX`.
+  See [documents that take long to build](./docs/plugins.md#documents-that-take-long-to-build).
+- A client that may write to a CRDT document could keep a worker busy for seconds with
+  edits to one map key, and again whenever the document was opened. That work now counts
+  against the budget of the update. The value of the key does not change.
+- The groups plugin does the same for a client that keeps subscribing to a
+  group: it gets the member list, and the members hear of its joins, at most
+  every 250 ms. A `subscribe` hook that calls `group.hooks.subscribe` has to
+  return its result, which can now be a promise.
+- Every way to publish now reaches exactly the connections that are on the
+  topic, however they joined or left it, on all three servers.
+  See the socket methods.
+- Topics, events and plugin keys that an application cuts out of a text message
+  with `slice` or `split` no longer keep the whole message in memory. A client
+  that sent large messages with new names could fill the heap.
+- Concurrent visitors no longer share a render when a directive next to `public`
+  is hidden by a character it may not contain, such as a no-break space in front of
+  `private`, `no-store` or `s-maxage=0`, or by a missing comma. See
+  request deduplication.
+- **BREAKING** Refusing `__cursor:{topic}` in a `subscribe` hook no longer keeps a
+  connection out of a topic's cursors, as the type comment of the cursor plugin
+  advised. The server asks the hook about the topic itself before it installs the
+  cursor channel, so every connection that holds the topic can read its cursors
+  and place one. Refuse the topic itself. See the
+  migration guide.
+- Presence and cursor now pace client snapshot requests per socket. A
+  remounted store receives one fresh snapshot after the topic cooldown.
+  Configure `snapshotRateLimit` on either plugin to tune or disable it. A
+  refused request does not hold back the next one. Frames handed to
+  `hooks.message` and wire subscribes to a tap are paced, so replace a message
+  handler that answers such a frame with `presence.sync()` or `cursors.snapshot()`.
+- `platform.authorizeWireSubscribe('strict')` after the legacy mode now
+  ends subscriptions that only
+  the application hook had allowed. They used to stay and to count as granted.
+- Small crafted CRDT updates could keep a worker busy for seconds. The cost of
+  placing the items of an update now grows with the update, not with the
+  document. An update that takes more than 16,384 comparisons gets the
+  neighbours at each item's place as anchors. `maxSamePositionInserts` (256)
+  times 64 sets that number. What somebody adds offline, one entry after the
+  other at one place, still gets the same order for everybody.
+- CRDT updates that make Yjs copy long runs of array values over and over could
+  block a worker for minutes or take its process out of memory, also in two
+  halves sent to two instances. The authority now cuts such a run in halves
+  first. It also no longer moves all later items of a client for each of
+  thousands of changes. Browsers still do both, so a client update that
+  makes them copy more than `maxUpdateCopies` (268,435,456) values is refused
+  with `UPDATE_TOO_COMPLEX`. The
+  [CRDT docs](./docs/plugins.md#crdt-documents-replicas-sync-persistence) say
+  which edits get there.
+- CRDT items of many made-up clients that wait for each other in a row could
+  block a server for seconds with every keystroke of the editor at its end,
+  also after a restart. The authority keeps what waits away from Yjs now, and
+  at most 1,024 items may wait in a document. A client update with more is
+  refused with `UPDATE_TOO_COMPLEX`, or applied without them if it has content that
+  fits. One that could only delete is refused as well.
+  Array values that waited are no longer dropped once they fit, which could
+  leave two instances with different documents.
+- A 158 KB CRDT update with thousands of formats and embedded types in a nested
+  text could block a server for 5 seconds. The authority no longer cleans up
+  formatting itself, which could also leave nested text bold on one instance
+  and plain on another. Editors clean it up and send that, as for root texts.
+- A CRDT document holds at most 1,024 root types by default. Encoding one took
+  a step for every root and item, 0.6 s for 1,023 small texts and a map of
+  60,000 keys. Now it is one step for each item, and that document takes
+  13 ms. Larger updates and stored documents are refused with
+  `ROOT_TYPES_LIMIT_EXCEEDED`. Set `maxRootTypes` on `createCrdtAuthority` if
+  your app keeps one root type per record.
+- A CRDT document takes at most 1,024 subdocuments from clients by default. Yjs
+  holds about 3 KB for each and more while it applies an update, so a document
+  of 0.9 MB could take a process to 1 GB. Updates that add more are refused
+  with `UPDATE_TOO_COMPLEX`; stored documents with more still open. Set
+  `maxSubdocuments` on `createCrdtAuthority` if your app keeps one subdocument
+  per record.
+- A CRDT document that refers to an edit the server never got made every open
+  tab sync four times a second for good. A tab now asks once, then at
+  `reconcileIntervalMs`, and writes one `client.crdt.gap` warning.
+- A CRDT channel could upload edits that the server had rejected when write
+  access came back during the correction, and sent edits of nested types while
+  read-only. It discards both now.
+- A read-only CRDT channel stopped showing remote edits for up to 30 seconds
+  after Yjs had cleaned up formatting in its replica.
+- CRDT containers nested thousands of levels deep could be added but not
+  deleted again. A client's update with more than 512 levels is refused with
+  `UPDATE_TOO_COMPLEX`, and so is one that deletes more than 512 at once. One that
+  waited for a missing update is left out if it would lie deeper. Delete
+  containers that are stored deeper from the inside.
+- **BREAKING** WebSocket handlers that export `upgrade` without an application
+  `subscribe` or `subscribeBatch` hook now refuse ungranted client subscriptions
+  with `FORBIDDEN`. Grant topics with `platform.subscribe`, check them in a hook,
+  or set `authorizeWireSubscribe: false` for public topics. The server names
+  these choices once, at the first refusal. See the
+  migration guide.
+- **BREAKING** A `subscribe` hook that answers with anything but `true`, `null`,
+  `undefined`, `false` or a string, such as `403` or `{ allowed: false }`, now
+  refuses the topic with `INTERNAL_ERROR`. So does a `subscribeBatch` answer that
+  is not a plain object, for the whole batch. Both used to let the client in. See
+  the migration guide.
+- A `subscribeBatch` hook that removed topics from the array it was given and then
+  threw no longer grants the topics it had removed.
+- A subscription hook that is no longer exported when its answer arrives does not
+  admit a topic that needs a server grant. A batch used to admit it, a single
+  request did not, and neither always asked the hook it had counted on.
+- A crafted Yjs update could leave the CRDT authority, its live viewers and a
+  document loaded again with different content. Yjs places an item whose
+  anchors are out of order differently live and from stored state, and
+  `Y.UndoManager` emits such items too. The authority gives them anchors that
+  are in order, the same ones on every instance, and applies, stores and fans
+  out that update. Stored snapshots load the same way. Broadcast the `bytes`
+  of an applied result, not the input.
+- A CRDT struct that can never integrate no longer gets another client's
+  update refused, whether it is parked in the document or came back in the
+  upload of an editor that reconnects. The authority drops it and applies the
+  rest. A client update with nothing else in it is still refused. A stored
+  document holding such a struct opens without it.
+- A crafted CRDT update could give a viewer that was behind other content than
+  the document has, for good. The `bytes` of an applied result no longer
+  contain what the document held already. Two instances also agree now on an
+  item placed between a list and another one that somebody deletes meanwhile.
+- A 32 KB CRDT update for thousands of nested containers could take a server
+  process out of memory. The authority builds no change events for its own
+  copy of a document any more and recognizes typing without a second scan of
+  writer clocks.
+- A small crafted CRDT update could leave a document that nobody could join or
+  store any more. JSON in it, such as an embed or a format, may be nested 512
+  levels deep, as array and map values may. What is deeper goes in as deleted,
+  and the rest of the update or stored document stays.
+- Updates and parked updates past `maxDocumentBytes` are refused without
+  rebuilding the document each time.
 - With `protection: 'auto'`, a worker takes new WebSockets again about ten
   seconds after a rush of refused ones has ended. While a pressure signal stayed
   on, such as one connection with many topics, or while a single client kept
@@ -175,6 +309,91 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An installed diagnostics sink also receives the start, ready, worker, certificate
+  and shutdown messages, for example `runtime.ready` and `runtime.shutdown.started`.
+  Without a sink they are printed as before.
+- The server warns once about a name in the user data of an `upgrade` hook that
+  suggests a credential, such as `sessionToken`, and once about a `Set-Cookie` on
+  the handshake answer. The build warns about the cookie as well.
+
+- `svelte-adapter-ws/plugins/smooth/commands` exports `createCommandBundler` alone, to be
+  loaded with `import()` by apps that decide at run time whether they send binary commands.
+- A CRDT channel sends edits that are too large for one update together in parts when
+  the sync reply names `maxUpdateBytes`. Before, a server refused all of them at once, so
+  a user could lose everything typed during an outage. One large paste goes up in parts
+  too, so `maxUpdateBytes` limits a message and no longer an edit. See
+  [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
+- `authority.answerSync(topic, stateVector, connectionAcceptsCrdtV2(ws))` answers a first
+  CRDT sync in the Yjs v2 format when that is shorter, for apps with their own transport.
+  A rich text with 5,000 edits went from 659 to 405 KB. For a document that Yjs takes long
+  to build from one update it adds `pieces`, and `createCrdtChannel` then builds it faster.
+  See [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
+- `applySyncAnswer(doc, answer, origin)` from `svelte-adapter-ws/plugins/crdt/sync` brings
+  such an answer into a `Y.Doc` of your own, in the browser or on the server. See
+  [sync answers](./docs/plugins.md#sync-answers-for-a-document-of-your-own).
+- Cursors in 3D scenes: positions with `z`, `yaw` and `pitch` glide and travel in binary
+  form, and `cursor(topic, { canvas, project })` draws them where the camera of each page
+  sees them. See [pointers in 3D scenes](./docs/plugins.md#pointers-in-3d-scenes-project).
+- A smooth channel says why the server refused its `sync()`, in `channel.refused` and
+  `channel.onRefused(cb)`. A refusal with the code `OUTDATED` is
+  [final until the next connection](./docs/plugins.md#smooth-prediction-and-reconciliation).
+- `createSmoothChannel({ glide: { z: 'linear', yaw: 'radians' } })` lets named fields
+  glide between two updates like `x` and `y`. An angle takes the short way round. See
+  [height and direction](./docs/plugins.md#height-direction-and-other-gliding-fields).
+- `platform.pressure.topPublishRates(limit)` lists more than the five topics of
+  `topPublishers` and gives the highest rate among the topics it leaves out, so the
+  lists of several instances can be added up.
+- The server says once per process why a page with `presence()` or `cursor()` alone stays
+  empty: its connection asked for the snapshot of a topic it does not hold. The
+  upgrade guide
+  names the ways out for apps that come from 0.5.
+- `messageText(context)` in `svelte-adapter-ws/connection` gives a library the text
+  of a message on adapters whose runtime receives strings, without the way through
+  bytes. See [message text](./docs/platform-contract.md#message-text).
+- The commit that `onCommit` of `publish` and `publishWire` receives has `json`, the
+  JSON text of the published data. A bus can relay it without serializing the
+  data a second time.
+- `platform.prepareSend(topic, event, data, wire?, options?)` sends one message to
+  the connections you pick and serializes it once for all of them. See
+  [walking the subscribers](./docs/platform.md#platformforeachsubscribertopic-fn).
+- The `PortableWebSocket` type has only the connection methods that every adapter
+  of the family has. `WebSocket` stays the whole type. See
+  [socket methods on every adapter](./docs/platform-contract.md#socket-methods-on-every-adapter).
+- `platform.observeDelivery(observer)` asks once per published event and worker,
+  with the topic, the event, the data and the number of local connections. The
+  observer can refuse the event there, and learns whether it went out.
+  See [metering application data](./docs/platform.md#platformobservedeliveryobserver).
+- `hooks.ws` can export `dispose`. It runs once every `close` hook has finished,
+  asynchronous ones included, and the last requests are done, so a bus or registry
+  they use can be stopped there. See
+  graceful shutdown.
+- `platform.ready` is `true` while the worker takes traffic, as `/readyz`
+  answers it. A readiness route of your own can wait for the boot warmup with
+  it, which runs after `init` has returned.
+  Update `svelte-adapter-uws-extensions` in the same step. Handing a platform
+  from an older `bus.wrap()` to `bridge.activate()` fails at startup, because
+  it does not carry the new member. The error names this update.
+- `afterServerGrant(ws, topic, serve, tap?)` from `svelte-adapter-ws/subscriptions`
+  answers a client request once a `platform.subscribe` that is still running for the topic
+  has its outcome. It drops the request when the socket closes or unsubscribes from `tap`.
+  For plugins that keep their own store.
+- `websocket.upgradeAdmission` accepts `maxConnectionsPerIp` and
+  `firstMessageTimeoutMs`. Both default to disabled. The built server
+  warns once at startup if `maxConnections` leaves worker capacity unlimited,
+  and the option and error docs note the `maxConnections * maxBackpressure`
+  queued-write memory budget per worker.
+- `platform.pressure.inflightRequests` reports live worker-local HTTP
+  requests, including streams, until the response ends or aborts.
+- `platform.deliverReceivedBatch(messages, options?)` delivers a received batch
+  from an external bus to local subscribers in one batch frame per capable
+  subscriber without charging local egress limits, re-relaying, or drawing
+  from local sequence counters, while honoring per-entry `seq`, `epoch`,
+  `jitterMs`, `compress`, and `coalesceKey`. Each subscriber gets only its
+  topics. Legacy clients receive individual events without changing the
+  framing for other clients. Payload getters run once before delivery.
+- `platform.pressure` exposes `baseReason` before capacity protection and
+  the live `protection` level. The effective `reason` and its transition
+  callbacks keep their existing behavior.
 - `pendingSubscribe(ws, topic, land, { inHook, runsHook })` has two options for plugins
   with a function that an application may call in its `subscribe` hook, like
   `cursors.attach`. See [plugins](./docs/plugins.md).
@@ -224,6 +443,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A client update that would take a CRDT document within a few hundred bytes of
+  `maxDocumentBytes` can be refused with `DOCUMENT_TOO_LARGE`. These bytes are left to
+  what another instance accepted at the same moment. `documentBytes` in a result of
+  `admitUpdate` is what the document holds at most, `documentBytes()` the exact size.
+- `maxClusterUpdateBytes` of `createCrdtAuthority` defaults to `maxDocumentBytes +
+  maxUpdateBytes`, not `maxDocumentBytes`. An update that brings much content and
+  deletes it again could be accepted by one instance and refused by the others.
+- Binary WebSocket frames with ill-formed UTF-8 are dropped by the server and the
+  client, which used to replace the bad bytes with U+FFFD. The connection stays open.
+  Only a peer with its own encoder can send such bytes. See [the protocol](PROTOCOL.md#63-primitive-encodings-for-codec-authors).
+- The protocol text allows the `gap` marker for every event a server lost on its own way
+  to a topic's subscribers, not only for frames relayed between workers. The frame is
+  the same.
+- A connection that keeps sending messages over a `messageAdmission` limit gets
+  at most one `message-overloaded` notice a second for each reason and scope,
+  no longer one for every refused message. The rejection metric still counts
+  each of them.
+- `platform.sendCoalesced` keeps up to 131,072 keys for a connection that does not
+  take them, no longer 1,000,000. Past that the value queued first is dropped, and
+  the client gets a [`__realtime.gap` notice](./docs/source-gaps.md#events-skipped-for-a-slow-client).
+- `platform.requestTopic` arms one timer for a call, no longer one more for each
+  subscriber.
+- Transient presence fields such as `typing` stay set over a heartbeat, which used
+  to clear them on every screen, and end with the tab that sent them last. An app
+  that only ever sends `typing: true` has to [send `false` as well](./docs/plugins.md#field-level-updates-and-transient-fields).
+- Throttle, debounce, presence grace, cursor settling and the deadlines of closing
+  sockets use one timer for all entries, no longer one for each entry. On the fake
+  timers of a test each entry still has its own.
+- Rendered pages, endpoints and admin requests take less CPU time and memory:
+  `event.request.signal` is the signal of the Request itself and no longer
+  follows a second one. It now aborts too when the app kept only the signal.
+- Smooth encodes updates and groups faster again: the fields of a state are
+  listed by the engine instead of being collected one by one.
+- All Smooth channels of a page run in one `requestAnimationFrame` callback, so
+  Svelte renders the page once per frame and not once per channel. `requestFrame`
+  on `createSmoothChannel` puts them into a frame callback of your own.
+- The Smooth client takes the entries of a batch without building an event for
+  each. A cell batch of 32 entities takes 30% less time and a third less memory.
+- The Smooth client reads a group once when an entity enters, leaves, returns
+  or sends a plain position; it used to start over with a slower decoder.
+  This adds about 170 Brotli bytes to the Smooth client.
+- A smooth channel sends commands only after the first sync of an open
+  connection. Until then it keeps the newest 256, and `resync()` does nothing.
+- Presence shares field updates across subscribers using opcode 4 in
+  schema 1. Use `PRESENCE_CAPABILITY` and `PRESENCE_SCHEMA_VERSION` in
+  place of the earlier prerelease's version 2 constants.
+  `createPresenceWireCodec()` has no `state` any more.
+- `replay.publish()` returns a `ReplayPublishOutcome` directly. Replace
+  boolean checks with `result.outcome`. A platform throw, including a payload
+  serialization failure, returns the original `error` with an uncertain
+  delivery result. Only `storage-rejected` permits a local fallback.
+- `replay.publishOutcome()` and the `publishOutcome` flag in `features`, both
+  new in next.98, are removed. Call `replay.publish()` instead. It returns
+  the same outcome.
+- Static and prerendered files carry an entity tag computed from their
+  content, so unchanged files keep answering `304` across builds.
+  `Last-Modified`, `If-Modified-Since` and `If-Unmodified-Since` are off by
+  default. Set `staticLastModified: true` to use file dates. After the
+  upgrade, clients fetch each mutable file once.
+- `connect({ retryDenied: ['INTERNAL_ERROR'] })` retries temporary
+  subscription failures up to three times. By default only `RATE_LIMITED`
+  retries. Permission denials remain final and every denial reaches `denials`.
+- Programmatic subscriptions take effect before the returned promise
+  settles when no hook, prefix check or pending grant delays the join.
+- Numbered live messages carry their replay generation in JSON and binary
+  without a separate handshake. Upgrade clients and servers together.
 - CellSnap decodes wide records faster by reusing blank templates for
   repeated 16-to-96-field ASCII layouts in single and grouped updates. The
   wire format is unchanged.
@@ -410,14 +695,366 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   without creating a resource per message.
 - With `WS_DEBUG=1`, the subscription diagnostics carry a `topicRef`
   reference in place of the topic name, like the publish debug lines.
+- The liveness and readiness probes answer with `Cache-Control: no-store`.
 - Empty values for `PROXY_PROTOCOL`, `WS_DEBUG`, `SSL_WATCH`,
   `RESTART_ON_STATE_DIVERGENCE` and `RECONNECT_DISPERSAL_MS` keep their
-  defaults. Flag words that match the default and decimal delays such as
-  `12ms` still work. Other words and invalid delays stop startup. See the
-  [upgrade guide](./MIGRATION.md#check-environment-values) before restarting.
+  defaults, and so does any value the server cannot read. It logs a warning that
+  names the variable. Decimal delays such as `12ms` still work. See the
+  [upgrade guide](./MIGRATION.md#check-environment-values).
 
 ### Fixed
 
+- An upload that takes longer than five minutes is no longer cut off with `408`.
+  A connection that sends less than 16 KiB a second for ten seconds is still closed.
+- A response waits up to 60 seconds for a client that has stopped reading, instead
+  of 30. Slow lines that report no progress for a while keep their download.
+- Header values of a `Response` go out with the bytes they hold. A proxied answer
+  with UTF-8 text in a header, such as a file name, left with that text encoded
+  twice. Cookies set through `cookies.set()` are text and are still encoded.
+- A client learns which topic numbers the server has retired when a plugin or
+  `trackedUnsubscribe` ends a subscription, so a long session no longer keeps them.
+- `platform.publishBatched` reads the `data` of an entry when it serializes that
+  entry, so a getter may hand out the same object for each of them.
+- `platform.introspect()` includes `versions` and `diagnostics`, as the types and
+  `createTestServer` already did.
+- `platform.forEachSubscriber` passes an error of its callback on instead of
+  swallowing it.
+
+- A page that unsubscribes from a topic no longer ends a join that the server made with
+  `ws.subscribe(topic)`. Without a `subscribe` hook the page got no events of that topic
+  any more until it connected again. End it with `ws.unsubscribe` or `platform.unsubscribe`,
+  see the migration guide.
+  A join your `subscribe` or `subscribeBatch` hook makes for its topic still ends with the page.
+- A CRDT document that stays open for long no longer counts bytes toward
+  `maxDocumentBytes` that are not in its stored form. Edits that fit were refused.
+- An open CRDT document no longer sends all its deletions both ways with every background
+  sync. For a rich text after 5,000 edits that is 234 bytes instead of 11 KB, every 30
+  seconds and for each tab.
+- A replay buffer whose first row was sent before the publish threw no longer gives a later
+  row the same epoch and number, when another row was published during that call. A client
+  with the first row was told that it had everything. The same holds when the buffer
+  publishes through a wrapper that copies the data or renames the topic, after a page load
+  has read the epoch, and a cleared topic of such a wrapper is no longer called complete.
+  The server moves a cleared topic of such a wrapper to a new epoch when more than 4,096
+  others were cleared after it and no client is subscribed to it.
+- `createRateLimit` no longer refuses or bans clients that stay below the limit. Short
+  windows could last up to a second too long: 10 messages per second banned a client that
+  sent 8. Outside a ban `resetMs` is never above `interval`.
+- Smoothed entities and cursors are no longer drawn later after a pause in which nobody
+  moved. The pause used to count as an interval between two updates.
+- A WebTransport server that accepts the stream and never sends `welcome` now gets
+  a close record with code `1002` after ten seconds, and the client connects again.
+  It used to see the session end after 15 seconds, without a code.
+- `ws.end(code, reason)` with bytes whose `ArrayBuffer` was transferred away closes
+  with the code alone. It threw and left the connection open.
+- Topics, events and coalescing keys that begin with U+FEFF keep it on the way to the
+  other workers, so their subscribers there get the message.
+- Binary presence frames with bytes after the last roster are dropped, like those
+  of the other plugins.
+- A smooth channel draws the others as late for a user who moves as for one who only
+  watches: twice the interval between position updates. Acknowledgements of the user's own
+  commands used to count as well and shortened the delay to 32 ms, which made the others
+  jump. Set `interpolationMs` to choose a shorter delay.
+- The client guide shows how to type a topic, as in `on<Todo>('todos')`. Two of its first
+  examples fail in a strict TypeScript component.
+- A caret stored with `anchorRange(5, 5)` of a collaborative text stays a caret when others
+  type there. It came back as a selection of their text. Offsets given backwards resolve
+  like the same range forwards.
+- An `async` callback that rejects no longer ends the server process: `onCommit` of every
+  publish method, `onPressure` and `onPublishRate`, the groups callbacks, `onEvict` of the
+  rate limiter and the smooth authority, `onDrop` of the queue and `onError` of the CRDT
+  authority. It is reported or counted like a throw. So is one from `attribution` or from
+  the filter of `sendTo` or `adviseReconnect`, which must be synchronous. `runSimSwarm()`
+  waits for `onResult`.
+- A client that asks for a topic while `platform.subscribe(ws, topic)` still waits for a
+  subscribe hook gets the outcome of that call. It was refused with `FORBIDDEN` for good,
+  so a page behind an `upgrade` hook could miss a topic granted in `open`. A presence or
+  cursor snapshot request waits the same way.
+- `vite dev` handles an application message before an unsubscribe that was sent after it,
+  as the built server does.
+- `latest()`, the `.scan()` of a whole topic and of `onReplay()`, and `once(topic)` leave
+  out source-gap notices. After a short Redis interruption a chat list showed an empty
+  row. A reducer on a 0.6 prerelease that read `event.sourceGap` moves that to `on(topic)`.
+- `runSim()` with one worker gives the same frames for the same seed on every run in one
+  process, also when the handler publishes through a replay buffer. The second run found
+  the topic used by the first and sent other frames.
+- After `platform.bumpTopicEpoch()`, a replay buffer that publishes through a wrapper
+  with only `publish` agrees with the server again at the next publish, as it does
+  through the platform. Later subscribers of the topic were sent to a full reload.
+- After a `publish` wrapper given to `replay.publish()` has thrown, the buffer and the
+  server name the same new epoch. Clients that subscribed later were sent to a full
+  reload until the topic was cleared.
+- When the in-memory session store is over `maxEntries`, it evicts the session that went
+  unused longest. It evicted the oldest one, also while its user was active. `drain()`
+  of the queue plugin works without its object, as in `const { drain } = queue`.
+- A message on a topic that the replay buffer had dropped past `maxTopics` no longer makes
+  every page showing the topic load its whole list again. The topic
+  [keeps its number and epoch](./docs/plugins.md#more-topics-than-maxtopics) for 24 hours and
+  goes on from there. Only a client that missed a message loads again. A topic numbered with
+  `{ seq }` refuses lower numbers during that time. The buffer warns once when dropped topics
+  keep getting messages, because `maxTopics` is then too small.
+- `replay.since(topic, seq, epoch)` answers `null` when the buffer has lost a message after
+  `seq`, also because the topic had more than `size` messages. It returned the rest without
+  a sign. Without an epoch it answers as before.
+- With `createTestServer`, replay recovery works on every server of a test file. From
+  the second one on, a client lost its first recovery when a server before it had
+  used the topic with another buffer.
+- Tracing shows failures. A span whose operation threw and an HTTP span with a 5xx
+  answer get the error status, and HTTP spans carry `http.response.status_code`. A
+  page request no longer writes a second, empty `adapter.http.prerendered` span. The
+  [OpenTelemetry recipe](./docs/platform.md#distributed-tracing-with-platformtrace)
+  links messages to their connection.
+- A container that runs `node build` as its first process with `CLUSTER_WORKERS` is
+  restarted when a worker hangs or has used up its restarts. The server could not
+  kill itself there and went on with connections that hang. See
+  Deploying with Docker.
+- With three or more workers, or after a worker has ended, the `_sum` values and
+  fractional counters of `platform.metricsSnapshot()` no longer fall by a rounding
+  error, which Prometheus read as a restart and showed as a peak.
+- A page that catches up through the `resume` hook no longer gets the same messages
+  again at the next interruption, and no longer loses messages later on. The client
+  counts replayed messages once the server has answered. A `subscribed` answer may
+  leave out its epoch.
+- A client no longer misses events after a reconnect when two replay buffers of one
+  topic publish at the same time and one of them could not move the platform to a
+  new epoch, or when they come from two copies of the package in one process.
+- A client that stopped reading for a moment and missed events is told so once it
+  reads again, with a `__realtime.gap` notice for each of its topics. Its page
+  kept the old rows until they changed again. See
+  [slow clients](./docs/source-gaps.md#events-skipped-for-a-slow-client).
+- `platform.request` and `platform.requestTopic` wait for the answers with a
+  `timeoutMs` above 2147483647 in `createTestServer` and `vite dev`. They timed
+  out at once. `Infinity` now waits on the built server as well.
+- `ws.isSubscribed()` and `ws.getTopics()` throw in the `close` hook on every
+  server and say to read `ctx.subscriptions`. In development `getTopics()`
+  answered there, and in `runSim` both answered as if the connection had left
+  every topic.
+- `platform.grantPublish` returns `false` and counts in `platform.closedWsAborts`
+  when the connection has closed or is closing, as documented. It used to return
+  `true` and bind the room to nobody.
+- An `open` or `message` hook that freezes `ws.getUserData()`
+  gets its connection closed with 1011 and an error that names the cause. It
+  used to end the process when that connection closed. Shared topic ids are
+  released in any case. See the socket methods.
+- A `shared: true` codec registered for the prefix of another one no longer
+  sends its frames to clients that asked for the earlier capability. A topic
+  with readers stays with their codec, and other capabilities get JSON there.
+- A delivery policy on the built server sees a `JSON.rawJSON()` value inside a
+  payload as the value the client reads, no longer as `{ rawJSON: '...' }`.
+- Static files with 31 more endings are sent with their own type instead of
+  `application/octet-stream`, among them `.mov`, `.m4a`, `.mpg`, `.jxl`, `.rss`,
+  `.atom`, `.geojson`, `.gpx`, `.tsv` and `.log`. A link to a
+  log or an audio file opens it now; browsers used to download it.
+- The 500 for a `Response` that was already sent or read now carries
+  `X-Request-ID` and is reported as `runtime.ssr.failed`, like other failures.
+- The build error for a `staticHeaders` value with a character above U+00FF, such
+  as the euro sign, names that character instead of control characters.
+- A route's response with a `Content-Range` in bytes is no longer compressed,
+  whatever its status, so the range still counts the bytes that are sent.
+- A WebSocket upgrade that arrives while the `shutdown` hook runs, or is still
+  waiting for the `upgrade` hook then, now gets `503` with a varying
+  `Retry-After`. The server used to open it and close it again with 1001.
+  `upgrade_rejected_total` counts these under the new reason `shutdown`.
+- A renewed TLS certificate is served within about a minute when its key arrives
+  later in another folder, when `SSL_CERT` or `SSL_KEY` is a link into another
+  folder, and when the folder cannot be watched. The server used to keep the old
+  certificate until a restart. See rotating certificates.
+- Stack traces of a deployed build name the files and lines of the app. They
+  used to end at intermediate files that exist only where the app was built.
+  The maps in the build now contain the source text of your server code. Do not
+  serve or publish the build folder. See
+  stack traces.
+- `status` reports `disconnected` again when a page wakes while its socket is still
+  closing. It went straight from `open` to `connecting`.
+- The WebTransport client announces `liveness:1` like the WebSocket client. A page
+  on which nothing happens no longer reconnects every three minutes, and clock sync
+  works there. PROTOCOL.md 15.4 now recommends it.
+- The auth preflight retries after 407, 408 and 425, which stopped the client for
+  good, and waits for `Retry-After` on every status it retries. Up to a quarter of
+  that time is added at random, so that clients do not return all at once.
+- A dead connection is noticed in time after the computer's clock was set back, and
+  the `maxAge` of `crud()`, `lookup()` and `presence()` no longer depends on it.
+- On a page that shows cursors only with `cursor(topic, { canvas })`, other users see
+  the user's own `move()`. In worker mode the server used to drop every one.
+- An event published while an async `resume` hook runs reaches the client also when
+  server code subscribes the connection to the topic in the meantime.
+- `onReplay()` delivers a message that is published while the server's replay runs,
+  and emits `truncated` when its last message came from `platform.publish()`, which
+  numbers apart from the buffer. Custom handlers pass `msg.event` as the last argument.
+- The WebTransport client sends `hello` as soon as its stream is open. It used to
+  wait for `welcome`, which never came where the browser announces a stream only
+  with its first data, as Safari does. PROTOCOL.md 15.3 now requires it.
+- `cursors.hooks.message()` takes a parsed frame in `data`, as the presence hook does.
+  It used to drop it without a word.
+- A user who leaves a page while the WebSocket stays open takes their cursor along,
+  and the page's cursor and presence traffic ends a second after the last reader of
+  the topic is gone. `cursors.detach()` removes the cursor too, and
+  `cursors.remove()` takes a topic.
+- A canvas cursor follows `connect().close()` and the next `connect()`. Its worker
+  used to keep a socket open as the user who had signed out.
+- A client reply above 8191 bytes rejects `platform.request()` at once with its size
+  and the limit. The request used to wait for its timeout.
+- The browser client no longer drops a message above 1 MiB in silence. The console
+  names size and topic and the new `oversized` store reports it. The server logs
+  `wire.message.oversized`.
+- `group()` from `plugins/groups/client` joins its group and leaves it with the
+  last reader. A group that server code joined stays joined. `group.join()` with
+  another role changes the member's role, `trackedSubscribe()` takes a `platform`.
+- The development dashboard no longer shows zeros for publish rate, memory,
+  backpressure, dropped frames and egress, or a "no pressure" badge. Only the
+  built server measures these, as `platform.pressure`, and the page says so.
+- `vite build --watch` on SvelteKit 2 no longer stops at the first rebuild.
+- The Vite dev server reads `websocket.authorizeWireSubscribe` from the adapter
+  options. An app that set it only there developed without the subscription
+  check its build enforces, and was told to set the option it had set. A
+  different value on `uws()` still wins in development and prints a warning.
+  `true` or `'strict'` on `uws()` alone prints one too, because the build does
+  not read it.
+- A route that returns a `Response` whose body was already sent or read now
+  answers `500` with the "already read" message. One kept from an earlier
+  request used to answer an empty `200`, and one the route had started to read
+  itself sent only the rest. A `Response` without content can still be returned
+  any number of times.
+- `SSL_CERT` and `SSL_KEY` can name a pipe again, as with shell process
+  substitution. The startup check used to read the pipe empty. A named pipe
+  made with `mkfifo` stops the start with an error instead of hanging it.
+- A middleware that calls `next()` without awaiting it no longer makes
+  `pipeline.run()` answer `null` while a later one is still working, and an error
+  in a later one rejects `run()` instead of ending the process. A `next()` called
+  after its middleware has ended no longer runs the rest of the chain.
+- Under `vite dev` the socket in a hook and `platform.subscribers()` answer as in
+  production. In the `close` hook the leaving connection is no longer counted,
+  `ws.publish()` does nothing before the first subscription, and the methods of a
+  closed socket throw, except `end()` and `close()`.
+- Under `vite dev` a message that arrives together with a `subscribe` no longer
+  runs its hook before the subscription exists.
+- The `upgrade` hook gets `traceContext` under `vite dev` and `createTestServer`
+  too, `null` without one. An `upgrade` that returns `remoteAddress: undefined`
+  keeps the client address under `vite dev`.
+- A runtime set with `setRuntimeEnv` also drives the chaos mode, the warmup deadline
+  and the animation frames of the cursor and smooth clients.
+- `vite dev` and `createTestServer` print the error a WebSocket hook threw, with its
+  stack, after the error ID. A failed delayed publish of `throttle()` or
+  `debounce()` gives a sink the name, code and message of the error.
+- A WebSocket handler whose import creates a file and then throws is no longer
+  imported without end under `vite dev`.
+- With Vite 8, a file saved while only an HTTP route was importing it no longer
+  leaves the WebSocket handler on the old revision under `vite dev`.
+- On SvelteKit 2, a WebSocket handler that is deleted and created again under
+  `vite dev` no longer comes back with its old code when HMR is off or a plugin
+  has a slow `hotUpdate` hook.
+- `adapter({ out })` refuses `src`, `static`, `.git`, `node_modules` and
+  `.svelte-kit` instead of clearing them. On a Windows drive without a native
+  `realpath`, such as some RAM disks, a second build no longer stops with `EISDIR`.
+- A `hooks.ws` file bundled without the Vite plugin gets the names from `$env/*`
+  that a route gets when `kit.env.privatePrefix` is set. It got every other name
+  as well.
+- Saving a file while the Vite dev server loads the WebSocket handler for the
+  first time no longer leaves HTTP routes and a framework that had already
+  imported the module on two instances of the same modules. On Vite 6 this also
+  happened when a plugin invalidated a module and imported it right away.
+- Sent cursor positions are freed by the next small garbage collection. A topic
+  with few movers used to keep nearly all of them until a major one.
+- With `viewport` or `backpressure`, somebody who leaves while positions are being
+  sent, for example because a delivery callback ends the connection, no longer
+  stays on the screen of some viewers. With `topicThrottle: 0`, a move that such a
+  callback makes goes through viewport culling and the buffer limit too, after the
+  move that caused it. It used to go to everybody at once.
+- `driftMeanMs` and `driftMaxMs` of `cursors.stats()` say how late the flush timer
+  runs. They used to count every pause between two moves as well, so a quiet
+  board looked like an overloaded server.
+- `minMove` filters a trembling hand on screens of 60 Hz and less too. Nearly every
+  one of its moves used to go out there. After a longer trembling, the place
+  where it rests goes out after 100 ms of quiet, or twice `throttle` if that is more.
+- With `minMove`, a cursor that returns to the same position after a frame without
+  coordinates is sent again once it rests. Observers used to keep the old frame.
+- One user whose presence `select` returned a BigInt or a cycle no longer blocks
+  everybody else's joins, diffs and heartbeats. Only [that join is refused](./docs/plugins.md#presence),
+  with a `TypeError` that names the field.
+- A room refused with `RATE_LIMITED` on a connection's last subscription no longer
+  leaves the user in the presence roster. The `unsubscribe` hook now runs for a
+  topic that the subscribe hook admitted and the adapter refused for capacity.
+- A flow-control window refused because an `authorizeDelivery` policy holds
+  frames is sent again once there is room for it, also while new frames keep
+  arriving. Without a drain event the client could keep its queued sends
+  indefinitely. The Vite dev server now also sends a window again that a full
+  socket refused.
+- A smooth channel that comes back from a hidden tab drops the entities that are no
+  longer in the room or in range. They used to stay on screen when their
+  removal had been lost.
+- `frame.changed` of a smooth channel stays `true` while entities are moving, also
+  after a frame whose `forEachRemote()` was left out. It turned `false`, and
+  the entities stood still until the next message.
+- `cursor(topic, { canvas })` takes over changed options such as `hideSelf`,
+  `smooth`, `maxAge` and `mainThreadFeed` on the next mount. They used to be
+  ignored until the canvas element was replaced. It warns when it cannot.
+- With `viewport` or `backpressure`, a cursor plugin viewer no longer [keeps
+  cursors where nobody is](./docs/plugins.md#cutting-cursor-volume-opt-in-reducers).
+  It gets the first position of somebody who leaves its visible part, and after
+  scrolling, or once its full buffer is free, the last positions it missed.
+- Canvas cursors are drawn on the main thread when the render worker cannot
+  start, for example with the app's files on a CDN (`kit.paths.assets`) or a
+  strict `worker-src`. The canvas used to stay blank. With `rendering: 'worker'`
+  it is an error that names the reason.
+- The render worker of a canvas cursor ends once its canvas has left the page
+  and is garbage collected. Every visit to such a page used to leave one
+  paused worker behind until the tab was closed.
+- The `egress` byte ceilings charge `publishWire` with a codec for the frames
+  each reader is sent, JSON or binary.
+- Clients joined with `ws.subscribe` now count against the `egress` ceilings of
+  the built server, as they did in `createTestServer` and `vite dev`.
+- `ws.end()` and `ws.close()` do nothing on a connection that has already closed.
+  They threw, and from a timer that ended the server process.
+- Events from `platform.topic(name)` go through a `platform.publish` that a
+  library replaced, so they also run effects and reach a Redis bus.
+- With several workers, `publishBatched` no longer overtakes a `publish`,
+  `batch` or `relayCoalesced` made before it. Clients on the other workers kept
+  the older value.
+- Events published from a timer or an immediate leave for the other workers at
+  once. On a quiet worker they waited up to a second for the next timer.
+- A custom codec with a `schemaVersion` outside 0 through 127 is refused with a
+  `RangeError`. Its frames reached the client decoder as another version, 128
+  as 0. [Pick a free number](./docs/plugins.md#binary-wire-mode-1) for both sides.
+- A connection that leaves a topic gets nothing more that `authorizeDelivery`
+  was still holding for it, also from a grouped delivery. See
+  [the delivery policy](./docs/platform.md#platformauthorizedeliveryauthorize-options).
+- A stateful codec that fails to encode for one connection no longer ends
+  `publishWire` or `publishWireBatch` for the connections after it and for the
+  other workers. That connection gets JSON, as it does for a relayed message.
+- A connection that falls back to JSON for a codec now also gets JSON on the
+  `shared` topics it was already reading in binary.
+- Replay buffers track delivered generations on the epoch authority until a
+  topic is cleared, forgotten or collected, keeping live topics and cold
+  subscribers aligned with the platform epoch across sustained topic churn
+  while rejecting old cursors after replacement.
+- Coalesced relay refusals now count under `lane="coalesced"` of
+  `relay_frame_refused_total`, no longer under `lane="publish"`.
+  A refused frame does not establish local subscriber delivery.
+- The [proxy configurations](./docs/proxies.md) keep forms that arrive while the app
+  hangs for some seconds, and nginx and Apache no longer answer 502 for a page with
+  a long `Link` header.
+- The proxy page has configurations for [several servers](./docs/proxies.md#several-servers)
+  behind nginx, HAProxy, Caddy or Traefik. The site stays up while you restart one
+  server after the other. Behind nginx a form can still get lost in rare cases.
+- With several servers in one process, `replay.publish()` through a bound or
+  forwarding `publish` takes the epoch of the server that receives the row. It took
+  the epoch of the newest one, so clients of the others missed the replay.
+- When the `resume` hook throws, for example because its store is away, the
+  client gets `truncated` for each topic it asked for and can load it again. It
+  used to be subscribed as if it had missed nothing.
+- `crud()` replaces a row when a `created` event repeats its key, so a list no
+  longer holds it twice. `crud()`, `lookup()` and `latest()` with starting data,
+  and `count()`, no longer apply [an event from before their first read](./docs/client.md#the-topics-last-event),
+  and no store applies the topic's last event twice.
+- `platform.checkSubscribe(ws, topic, { requireGrant: true })` answers
+  `FORBIDDEN` for a socket that has closed, before the `subscribe` hook runs
+  and again after it, and counts it in `platform.closedWsAborts`. A closed
+  socket that had held the topic was still allowed.
+- The CRDT authority accepts every update `Y.UndoManager` emits. It refused
+  some that restore list items or several values of one map key, and then held
+  back every later edit of that editor.
+- A socket excluded from `publishWire` or `publishWireBatch` also skips that
+  event during resume. Per-entry exclusions override the batch default.
 - A room revoked at the moment its presence or cursor snapshot request was allowed no
   longer leaves the presence channel open, nor sends the cursor list.
 - `denials` and the browser console no longer report the refusal of a subscribe that

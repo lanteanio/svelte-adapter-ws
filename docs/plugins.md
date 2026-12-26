@@ -465,6 +465,10 @@ export function sendMoves(binding) {
 }
 ```
 
+`svelte-adapter-ws/plugins/smooth/commands` exports `createCommandBundler`
+alone. An app that decides at run time whether it sends binary commands can
+load it there with `import()` and keep it out of the first download.
+
 Call `batch.acknowledge(id)` when the owner acknowledgement confirms the
 latest sent id on **this binding**. Only then can the next batch use a
 relative first id. Earlier acknowledgements cannot confirm a later batch.

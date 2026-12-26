@@ -6,7 +6,7 @@
 [release history](./CHANGELOG.md)
 
 The Lantean protocol is the WebSocket wire contract spoken by
-`svelte-adapter-ws` and its client (`svelte-adapter-ws/client`). It is the
+`svelte-adapter-uws` and its client (`svelte-adapter-uws/client`). It is the
 contract a third-party client - in any language - implements against.
 `svelte-adapter-uws` is the reference implementation; `svelte-realtime` is
 built on top of it and speaks the same wire. The name is implementation-neutral
@@ -19,15 +19,14 @@ assumes unless it says otherwise. Section 14 additionally binds the
 client-driven relay of sections 3.10/6.6 to WebTransport QUIC datagrams.
 Section 15 binds the reliable protocol to one WebTransport bidirectional
 stream. A single WebTransport session may use either binding or both; both
-reuse the inner frames frozen here rather than defining transport-specific
-copies.
+reuse the inner frames defined in this document.
 
 **Transport status (reference runtime):**
 WebSocket/WSS is the permanent default and complete transport for the
 JavaScript adapter; no capability of this protocol requires sections 14 or 15
 to be available. The [bundled client](./docs/client-webtransport.md) can opt into
 the section 15 binding with a WebTransport endpoint. The JavaScript server
-uses WebSocket/WSS. An adapter can implement either binding independently.
+uses WebSocket/WSS. Native runtimes can implement the two bindings independently.
 
 The reference implementation is [src/client.js](./src/client.js) with
 [src/client-connection.js](./src/client-connection.js) and
@@ -41,12 +40,12 @@ speak the identical wire.
 
 - **Canonical location:** `PROTOCOL.md` in the `svelte-adapter-uws` repository.
 - **Revision:** 1.
-- **Date:** 2026-12-09, the date of the last wire change. Once revision 1
+- **Date:** 2026-12-11, the date of the last wire change. Once revision 1
   freezes, this line carries the freeze date.
 - **Applies to:** `svelte-adapter-uws` 0.6.0 and later, its bundled client, and
   `svelte-realtime` built on it.
-- **Status: not yet frozen.** Revision 1 freezes with the 0.6.0 release on the
-  main line of the reference implementation. Until then a 0.6.0-next.N
+- **Status: not yet frozen.** Revision 1 freezes when `svelte-adapter-uws`
+  releases 0.6.0 on `main`. Until then a `0.6.0-next.N`
   prerelease may change any surface of this document incompatibly, so both ends
   of a connection must run the same prerelease. From the 0.6.0 release on,
   revision 1 is a backward-compatibility commitment: within the 0.6.x line the
@@ -57,14 +56,13 @@ speak the identical wire.
   section 10. A change that is not additive ships as revision 2 behind a new
   token and is never a silent reinterpretation of anything frozen here. The
   exceptions are the surfaces still marked provisional under Additive additions.
-  Where a section or the companion schema calls a surface frozen, that surface
-  belongs to this commitment, which takes effect with the 0.6.0 release.
 - **Additive additions.** A new optional carriage or token that no existing peer
   can observe until it opts in lands inside this revision rather than as a new
   one and stays provisional until it freezes. **Section 15's wire-status line
   is the single normative status** for its surface. This paragraph and the
-  companion schema restate it. Section 15 is frozen within revision 1. Its freeze
-  covers the exact `lantean-cap` CONNECT query carrier and its registered tokens
+  companion schema restate it. Section 15 freezes with revision 1 at the 0.6.0
+  release. The commitment covers the exact `lantean-cap` CONNECT query carrier
+  and its registered tokens
   (section 14.7, appendix C.5), the reliable-stream error registry (appendix C.6),
   and every reference to these constructs, including section 13, the transport
   status, sections 14.1, 14.2, 14.4, 14.5 and 14.6, and appendices D, E and F.
@@ -160,7 +158,8 @@ and does not act on the oversized frame. This turns what would otherwise be a
 silent loss into a signal. A `reply` frame (section 3.3) is a control frame and
 so is subject to this ceiling: a large reply payload MUST NOT be sent as a
 `reply` control frame - use the application-layer binary RPC that `svelte-realtime`
-provides for large request/reply payloads. A large text frame that is NOT
+provides for large request/reply payloads. The reference client answers such a
+request with an `error` that names the size. A large text frame that is NOT
 control-shaped (a data-event `{"topic":`, `{"sync":`, or any other application
 text) is not rejected by this ceiling; it is bounded only by the transport limit
 (section 1.3).
@@ -172,8 +171,9 @@ text) is not rejected by this ceiling; it is bounded only by the transport limit
   protocol-level connection close. A server MUST NOT assume application frames
   larger than its configured limit ever arrive intact.
 - **Outbound frame size (the client's own inbound cap).** The reference client
-  SILENTLY DROPS any server-to-client text or binary WebSocket message larger
-  than 1 MiB, in either encoding, with no wire signal. A server therefore
+  drops any server-to-client text or binary WebSocket message larger than 1 MiB,
+  in either encoding, and tells only the page, in the console and its `oversized`
+  store. The server gets no wire signal. It therefore
   SHOULD NOT publish a single envelope larger than 1 MiB to a browser client;
   oversized state SHOULD be chunked or moved to a binary codec.
 - **Liveness.** The server relies on the WebSocket transport's own keepalive: it
@@ -205,7 +205,7 @@ text) is not rejected by this ceiling; it is bounded only by the transport limit
 ## 2. Connection lifecycle
 
 1. The client opens the WebSocket. The server immediately sends `welcome` with a
-   session id and the current `wireRevision` (a positive integer, currently 1).
+   session id and a positive integer `wireRevision` (currently 1).
 2. The client MAY send `hello` to advertise capabilities (section 5). A client
    that never sends `hello` gets the zero-feature JSON path - the
    backward-compatible default, always correct.
@@ -248,18 +248,26 @@ decodable capabilities (section 5); it is OPTIONAL. `lease-ok` confirms the
 server will honour credit-based flow control for a client that advertised
 `lease`.
 
-Both bundled peers send `wireRevision`. It changes when a frame format
-becomes incompatible. The bundled client disconnects if the first
-`welcome` omits the revision or gives a different one. See the
-[upgrade instructions](./MIGRATION.md#deploy-matching-clients-and-servers-together)
-before mixing releases.
+`wireRevision` names the incompatible state of this protocol and increases
+with each incompatible change. Both bundled peers send it, and it is compared
+once per connection:
 
-The server closes the connection with code 1008 if `hello` gives a
-different revision. It also rejects a revisionless `hello` that advertises
-`seq.epoch:1`, or advertises `lease` together with any of
-`presence.protocol:1`, `smooth.protocol:1` or `cellsnap.protocol:1`.
-Other clients may omit the revision in `hello`. A client that decodes
-binary frames SHOULD check the server's revision and send its own.
+- The bundled client reads the first server frame before it opens, subscribes
+  or dispatches data. A `welcome` with another revision ends the connection,
+  and so does a `welcome` without one, because servers up to 0.6.0-next.99
+  sent none. The client then retries with backoff and
+  [reloads the page](./docs/wire-compatibility.md) if the server is newer.
+- A server that sends `welcome` MUST therefore include the `wireRevision` it
+  implements. A minimal server may omit `welcome`. The bundled client opens on
+  its first other frame, or after one second of silence.
+- The server closes a `hello` with another revision with code 1008 before it
+  processes capabilities. It also closes a `hello` without a revision that
+  comes from an earlier bundled client: one with `seq.epoch:1`, or with `lease`
+  and one of `presence.protocol:1`, `smooth.protocol:1` or `cellsnap.protocol:1`.
+  See [custom clients](./docs/wire-compatibility.md#custom-clients-and-servers).
+- Any other client may omit `hello` or its `wireRevision`. Everything a server
+  sends before `hello` is base JSON. A client that decodes binary codecs SHOULD
+  check the revision in `welcome` and send its own.
 
 When `hello.caps` includes `hello.ok:1`, the server coalesces its post-`hello`
 confirmations (`lease-ok`, the initial `lease` grant, `ingress-ok`, and the
@@ -286,6 +294,15 @@ ignored entirely (the capability set is unchanged), and non-string entries
 inside the array are skipped. Unknown tokens are recorded but gate nothing, so
 advertising a token the server does not know is harmless.
 
+The reference server prioritizes built-in and registered-codec tokens, accepting
+at most 64 tokens for a connection. It records at most eight unregistered tokens
+per connection, each one to 64 printable ASCII characters, and at most 256
+distinct unregistered tokens across live connections in a worker. Replacing a
+connection's set or closing it releases the corresponding global entries. A
+connection may send eight accepted `hello` frames in a 10-second window and 32
+over its lifetime; excess frames are ignored without changing its capability
+set.
+
 ### 3.2 Subscription
 
 | Frame | Dir | Shape |
@@ -294,7 +311,7 @@ advertising a token the server does not know is harmless.
 | `subscribe-batch` | c->s | `{"type":"subscribe-batch","topics":["<string>", ...],"ref":<int\|string>,"recover"?:{"<topic>":{"offset":<int>,"epoch"?:<int>}}}` |
 | `unsubscribe` | c->s | `{"type":"unsubscribe","topic":"<string>"}` |
 | `unsubscribe-batch` | c->s | `{"type":"unsubscribe-batch","topics":["<string>", ...]}` |
-| `subscribed` | s->c | `{"type":"subscribed","topic":"<string>","ref":<int\|string>,"epoch":<int>}` |
+| `subscribed` | s->c | `{"type":"subscribed","topic":"<string>","ref":<int\|string>,"epoch"?:<int>}` |
 | `subscribe-denied` | s->c | `{"type":"subscribe-denied","topic":"<string>","ref":<int\|string>,"reason":"<string>"}` |
 
 - `ref` is a client-allocated correlation id (a per-connection incrementing
@@ -310,7 +327,12 @@ advertising a token the server does not know is harmless.
   trades away hearing the outcome; it cannot trade away history the client asked
   to be sent, because a client that never learns the gap-fill did not happen
   resumes over a hole in its own stream.
-- `subscribe-batch` caps at **256 topics per frame** and emits one `subscribed`
+- A worker that enables subscription authorization, or makes it stricter, can
+  withdraw a subscription it accepted earlier. For a request with a number
+  or string `ref`, it sends `subscribe-denied` with reason `FORBIDDEN` and the
+  `ref` that installed the subscription, even after `subscribed`. A withdrawal
+  without a reference stays silent.
+- `subscribe-batch` caps at **256 topics per frame** and emits one initial `subscribed`
   / `subscribe-denied` ack per entry of `topics`, all sharing the one `ref`; a
   topic named twice is acked twice. The second entry is a duplicate if the first
   installed the subscription, and is judged on its own otherwise. Topics past
@@ -321,7 +343,8 @@ advertising a token the server does not know is harmless.
   8000 bytes and 200 topics, to respect the control-frame ceiling of section
   1.2.)
 - `unsubscribe` carries no `ref` and is not acked; the server drops the
-  subscription silently.
+  subscription silently. A topic that server code joined for the connection by
+  itself keeps being delivered.
 - `unsubscribe-batch` caps at **256 topics per frame**, carries no `ref`, and is
   not acked; the server drops each string entry in order with the same semantics
   as `unsubscribe` (including pending-subscribe cancellation, shared-cohort
@@ -333,7 +356,9 @@ advertising a token the server does not know is harmless.
   with the same `subscribed` shape (no double-count). Any authorization gate
   (below) re-runs on the duplicate, so a topic whose authorization has since been
   revoked MAY answer `subscribe-denied` instead.
-- `epoch` on `subscribed` is the topic's sequence-space generation (section 7).
+- `epoch` on `subscribed` is the topic's sequence-space generation (section 7). A
+  server that does not know the generation leaves it out. The client then keeps
+  the epoch it has, or takes the one of the first numbered live frame.
 - `reason` on `subscribe-denied` is a string. See section 3.2.2 for the
   framework-minted reasons and the application namespace.
 - `recover` is resume-on-subscribe (section 7). On `subscribe` it is a single
@@ -374,6 +399,11 @@ that MUST NOT be client-subscribable by default. Both options are
 deployment-dependent: a third-party client MUST NOT assume either is enabled and
 SHOULD treat an `INVALID_TOPIC` on a `__`-prefixed or non-ASCII topic as expected.
 
+A plugin that decides its own subscribes is the exception: `subscribe` to
+`__group:{name}` reaches the group's hook, joins the group when it admits the
+connection, and is denied `FORBIDDEN` otherwise. When server code already joined
+the connection, the server answers `subscribed` and ignores `unsubscribe`.
+
 Server-named topics may use well-formed Unicode. `platform.subscribe` and
 `checkSubscribe` apply the 256-code-unit limit to the whole topic name. A server
 hook's raw `ws.subscribe(topic)` and the logical subscription Set use that limit
@@ -396,7 +426,7 @@ mints exactly these:
 | `INVALID_TOPIC` | The topic failed section 3.2.1, or a default-reserved `__` topic. |
 | `RATE_LIMITED` | The connection's subscription cap was reached. |
 | `BATCH_OVERFLOW` | The topic sat past the 256-topic `subscribe-batch` cap (section 3.2) and was never subscribed. |
-| `FORBIDDEN` | An application authorization gate returned `false`. |
+| `FORBIDDEN` | An application gate refused access or a required server grant was missing, including when a worker rechecks after its policy changed. |
 | `INTERNAL_ERROR` | An application authorization gate threw or rejected (fail-closed). |
 
 `UNAUTHENTICATED` is a recognized convention for an application gate to return,
@@ -415,8 +445,11 @@ retry blindly.
 
 - `batch` carries N data-event envelopes (section 4) in one frame; it is sent
   only to a client that advertised the `batch` capability. A client decodes it by
-  dispatching each element as if it had arrived on its own. Batched events never
-  carry `j` (section 4): they are envelopes produced without a jitter window.
+  dispatching each element as if it had arrived on its own. Each entry keeps its own
+  optional `j` window (section 4). The adapter splits oversized batches
+  between entries to keep each encoded UTF-8 batch at or below 1 MiB after
+  hoisting. An entry that cannot fit the wrapper travels individually and
+  remains subject to the receiver's frame limit.
   When the client also advertised `batch.hoist:1` and every item in the batch
   shares the same `topic` (and optionally the same `event`), the server MAY hoist
   `topic` (and `event`, when `topic` is also hoisted) to the top-level `batch`
@@ -458,8 +491,16 @@ deletes every numeric id in `ids` from the client's `wire-id` map when the
 server reclaims a dead shared topic id (whose last subscriber left) or evicts
 an unsubscribed entry from its per-connection announced-id cache (bounded at
 512 entries per connection; still-live shared ids are retained across temporary
-unsubscribes so re-entry skips re-announcing). Connections that did not
-advertise `wire.id.batch:1` receive individual `wire-id` frames only.
+unsubscribes so re-entry skips re-announcing). When a control write is
+refused, the server keeps the retirements and sends them once the connection
+drains, or with the next retirement or batch announcement. A refused
+retirement never closes the connection. Every new id announcement carries all
+pending retirements in `wire-id-batch.r`, and topics needing a new id are
+delivered as JSON while the connection remains backpressured or while 512 or
+more retirements are outstanding. Connections that did not advertise `wire.id.batch:1` receive
+individual `wire-id` frames only. When an earlier delivery decision would
+hold a shared topic's announcement, the joining reader receives JSON for
+that topic. A delayed refusal cannot leave binary updates without an id.
 
 ### 3.5 Resume
 
@@ -522,6 +563,12 @@ pressure posture and MAY ignore `request-n`'s `n`**: `n` is advisory, and a
 client MUST NOT build credit math that assumes the next grant equals the `n` it
 sent. A client that does not advertise `lease` never sees these frames and is
 never flow-controlled at the protocol layer.
+
+Every `<int>` in these frames, and in the `lease` of `hello-ok`, is a whole
+number from 0 through `2^53 - 1`; `n` is at least 1.
+
+Each side measures the lease duration (`ttlMs`) using its own monotonic
+clock. Adjusting the wall clock does not change the remaining credit window.
 
 `queued` is the sender's permit-starved backlog at request time: how many
 sends are waiting because the current window is spent or expired. It is an
@@ -607,21 +654,10 @@ NOT grant anything on it.
 The reference server's presence plugin, when given a grace window, holds a
 user's presence entry across a reconnect only after a close that says nothing
 about the user, the kind a reload, a navigation, a network drop, a server
-fault or a server restart produces. The following WebSocket close codes
-qualify for that grace window.
-
-| Code | Registered name |
-|---|---|
-| 1000 | Normal closure |
-| 1001 | Going away |
-| 1005 | No status received |
-| 1006 | Abnormal closure |
-| 1011 | Internal error |
-| 1012 | Service restart |
-| 1014 | Bad gateway |
-
-The client's `4410` never qualifies. The server also holds the
-entry when it sends try again later to recover an
+fault or a server restart produces: the WebSocket close codes named normal
+closure, going away, no status received, abnormal closure, internal error,
+service restart and bad gateway, and never after the client's `4410`. The native
+runtime also holds the entry when it sends try again later to recover an
 incomplete resume or an unreported relay gap. Its close hook marks that case
 with `recovery: true`. A close reason from the peer carries no such authority. Every
 other close ends the entry at once: a leave, a refusal or a revocation
@@ -781,7 +817,9 @@ simulation) rather than one server-side author.
 
 When server-side established-message admission refuses an application message,
 the server sends `message-overloaded` and keeps the connection open. The refused
-message was **not** handled and is not retained for a later retry. `reason` is
+message was **not** handled and is not retained for a later retry. A connection
+gets at most one such frame per `reason` and `scope` each second, and none for
+that pair before `retryAfterMs` has passed; a refusal in between is silent. `reason` is
 one of `rate_limit`, `concurrency_limit`, or `queue_full`; `scope` identifies
 whether the connection-local or worker-global limit bound the decision.
 `retryAfterMs` is present only for `rate_limit` and is a lower bound for another
@@ -927,12 +965,19 @@ application sequence number and claims no replay offset. A refused publish
 does not establish that subscribers were notified: the producer SHOULD retry
 within its own bounded backoff policy while the source is available.
 
+A server MAY also send the notice to one connection, outside of any publish, for
+events it skipped because that connection's send buffer was full. It then names
+the source `send-buffer`, sends one notice for each application topic the
+connection is subscribed to, and sends it only to a connection that advertised
+`relay.resync:1`. It SHOULD leave at least ten seconds between two rounds of
+notices to one connection.
+
 A receiver that implements this notice MUST invalidate the affected view's
 saved resume offsets and obtain a fresh authoritative snapshot instead of
 trying to replay an unknown gap. It MAY stagger the reload using `j`. Notices
 received before that snapshot request starts MAY collapse into one request;
 a notice received after it starts requires a snapshot taken after the later
-notice. The notice is advisory, requires no capability token, and does not
+notice. The notice is advisory, requires no capability token when it is published, and does not
 itself close the connection or modify the application state. A receiver that
 does not implement it MAY ignore the event; it gains no gap-recovery guarantee.
 
@@ -961,8 +1006,8 @@ declares what it can decode; the server honours it or falls back to JSON).
 The reference client assembles `caps` as `["batch", "batch.hoist:1", "lease",
 "wire.ingress:1", "game.fanout:1", "relay.resync:1", "liveness:1",
 "hello.ok:1", "wire.id.batch:1", "wire.noseq:1"]` plus every
-token each registered wire codec can decode. On the WebTransport reliable
-stream (section 15) it sends the same list without `liveness:1`.
+token each registered wire codec can decode, also on the WebTransport reliable
+stream (section 15).
 
 ### 5.1 Capability registry
 
@@ -982,13 +1027,15 @@ token here.
 | `cursor.protocol:3` | yes | 2 | Binary cursor wire, per-connection short-id dictionary. Effective only alongside `cursor.protocol:2`; advertised alone it has no effect (no cursor binary is sent). |
 | `cursor.protocol:4` | yes | 3 | Binary cursor wire, time-stamped short-id dictionary. Effective only alongside `cursor.protocol:2` AND `cursor.protocol:3`; without `:3` it has no effect (the connection falls back to the schema-version-1 full-string encode). |
 | `cursor.protocol:5` | yes | 4 | Binary cursor wire, time-stamped short-id dictionary with temporally-streamed positions: each cursor's position is bit-packed against its own previous sample, and the streamed value is the float32-narrowed position, so the decoded value is identical to the schema-version-3 wire's. Effective only alongside `cursor.protocol:2` AND `:3` AND `:4`; without the full ladder the connection stays on its highest complete rung. |
+| `cursor.protocol:6` | yes | 4 | Two more operations in the schema-version-4 cursor wire, for positions with `z`, `yaw` or `pitch`. `UPDATE_SPACE` is `[6][t:varint]{entry}` and `BULK_SPACE` is `[7][t:varint][count:varint]({entry})*`. An entry is `{keyref}[fields:u8][x:f32][y:f32]` and the values that `fields` names, in the order `z` (bit 0), `yaw` (bit 1) and `pitch` (bit 2), each a big-endian float32. A receiver drops a frame with another bit set. The value streams of `cursor.protocol:5` are neither read nor changed. Effective only alongside `cursor.protocol:2` to `:5`. Without it such a position travels as JSON. |
 | `presence.protocol:1` | yes | 1 | Binary presence rosters and field updates (section 6.3.2). |
-| `crdt.protocol:1` | yes | 1 | Binary CRDT update wire (opaque bytes; JSON fallback when absent). |
+| `crdt.protocol:1` | yes | 1 | Binary CRDT update wire (opaque bytes; JSON fallback when absent). Whatever the capabilities are, the state vector of a sync request may have one entry that names the deletions of the replica, with clock 0. Its client id is `2^52 + a * 2^20 + (b >> 12)`, a hash of the update that encodes the replica against its own state vector: `a = 0x811c9dc5` and `b = 0x9e3779b9`, then for each byte `a = (a ^ byte) * 0x01000193` and `b = (b ^ byte) * 0x5bd1e995` modulo 2^32. A server may answer with a diff of no bytes when its own answer has the same hash. To any other server the entry says that the replica has no edit of that client, so it is left out when it has one. A sync answer with a v1 `diff` may hold `pieces`, a state vector. A client that knows the field cuts the `diff` into several updates up to that vector, in the order of `orderedPieces` (src/plugins/crdt/order.js), and applies one after the other. Any other client applies the `diff` as it is and ends with the same document. |
+| `crdt.protocol:2` | no | n/a | The client reads a sync answer in the Yjs v2 update format, which the answer states as `format: 2`. The application carries that answer, and one without `format` is v1. The server sends v2 only for the state vector `[0]`. Frames, uploads and state vectors are the same as with `crdt.protocol:1`. |
 | `smooth.protocol:1` | yes | 1 | Binary entity updates and owner acknowledgements, including field deltas and optional application state bytes. |
 | `cellsnap.protocol:1` | yes | 1 | Stateless cell updates, removals and batches with string keys or numeric ids. |
 | `wire.ingress:1` | yes | n/a | Client-to-server binary payload frames (sections 3.8, 6.5). |
 | `game.fanout:1` | yes | 1 | Server-to-client compact binary fan-out of the `game` lane (section 6.7); the egress mirror of the `game:1` ingress twin. Independent of `wire.ingress:1`. |
-| `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost relayed frames for a topic the connection subscribes. |
+| `relay.resync:1` | no | n/a | Unsolicited `__replay:{topic}` `gap` markers (section 8.1): the server MAY tell this connection, outside any `replay` request or resume, that it proved it lost events for a topic the connection subscribes. Also the `__realtime.gap` notices for events skipped for this connection (section 4.1). |
 | `liveness:1` | no | n/a | Application-level liveness (section 3.12): the server confirms the token right after `hello` and answers each client `liveness` frame in kind. |
 
 Rules:
@@ -1001,7 +1048,7 @@ Rules:
    of every `0x03` or `0x04` frame (section 6). The cursor family shares one gating token
    family but selects its schema version (1, 2, 3, or 4) from the negotiated set,
    so a single connection always sees one cursor schema version on the wire.
-3. **A token is never reinterpreted.** Adding a field to a frame an existing token
+3. **From 0.6.0 on, a token is never reinterpreted.** Adding a field to a frame an existing token
    already gates is fine (unknown JSON fields are ignored). Changing the meaning
    of an existing field requires a new token version.
 4. **Absence is JSON.** Old client, old server, or a missing token all converge on
@@ -1064,7 +1111,9 @@ payload), and MUST NOT emit `0x04` in the ingress direction.
   `4294967295` (uint32).
 - `schemaVersion` - one unsigned byte. Bits 0-6 (`0x7f`) carry the 7-bit plugin
   codec schema version (`0..127`), the fine gate within a capability token
-  (section 5). Bit 7 (`0x80`, `WIRE_FLAG_NO_SEQ`) is a flag on `0x03` frames:
+  (section 5). A sender MUST refuse a version outside that range instead of
+  truncating it, which would select another schema. Bit 7
+  (`0x80`, `WIRE_FLAG_NO_SEQ`) is a flag on `0x03` frames:
   when set, the `seq` varint is omitted from the wire header and decodes as
   `seq == 0`; when clear, the `seq` varint is present, including an explicit
   `0x00`. A receiver that negotiated `wire.noseq:1` accepts both forms. The
@@ -1147,7 +1196,14 @@ The framework helpers a plugin codec builds on:
 - **f32** - 4-byte big-endian IEEE-754 single precision.
 - **f64** - 8-byte big-endian IEEE-754 double precision.
 - **str** - a varint byte-length prefix followed by that many UTF-8 bytes (not
-  null-terminated).
+  null-terminated). Encoders MUST write well-formed UTF-8 (RFC 3629) and write
+  U+FFFD for an unpaired surrogate. Decoders MUST reject ill-formed UTF-8 and
+  MUST NOT repair it, because two peers that repair it differently would
+  disagree about a key. A leading U+FEFF is part of the string. A receiver
+  drops a frame with an ill-formed string whole, like any other malformed
+  payload, and keeps the connection and its codec state. If that frame assigned a
+  dictionary id, later frames that refer to the id are dropped too, until it is
+  assigned again.
 - **Per-connection key dictionaries (stateful codecs)** - stateful binary codecs
   (such as `cursor.protocol:3`+ and `smooth.protocol:1`) intern repeated key and
   field-name strings into per-connection short-id dictionaries (`v == 0`
@@ -1185,9 +1241,9 @@ semantics:
 | `0x0A..0x3F` | reserved | - | Unassigned; decoders MUST reject with a decode error |
 | `0x40..0x5F` | `INLINE_STR` | `[utf8]` (`tag & 0x1f` bytes) | UTF-8 string of `0..31` UTF-8 bytes |
 | `0x60..0x6F` | `INLINE_ARR` | `[value...]` (`tag & 0x0f` items) | Array of `0..15` nested `wire-value` elements |
-| `0x70` | `TAG_SHAPE_DEF` | `[count:varint][key:str]...[value...]` | Register the ordered keys under the next shape id (`0..255`) before reading the values |
-| `0x71` | `TAG_SHAPE_REF` | `[shapeId:varint][value...]` | Read one value for each key of a previously defined shape |
-| `0x72..0x7F` | reserved | - | Unassigned. Decoders MUST reject with a decode error |
+| `0x70` | `TAG_SHAPE_DEF` | `[count:varint][key:str]...[value...]` | Plain object; registers `[key_0..key_{n-1}]` as the next frame-local shape id (`0..255`) before decoding its values |
+| `0x71` | `TAG_SHAPE_REF` | `[shapeId:varint][value...]` | Plain object using the keys of previously defined `shapeId` in the current value |
+| `0x72..0x7F` | reserved | - | Unassigned; decoders MUST reject with a decode error |
 | `0x80..0xFF` | `INLINE_INT` | none | Signed integer `tag - 0xA0` (`-32..95`; `0x80` = `-32`, `0xA0` = `0`, `0xFF` = `95`) |
 
 Encoder selection rules:
@@ -1203,7 +1259,8 @@ Encoder selection rules:
 - **Strings** - encoders compute the UTF-8 byte length (NOT UTF-16 code unit
   count). Strings of `0..31` UTF-8 bytes encode as `INLINE_STR` (`0x40 | byteLength`)
   followed by the UTF-8 bytes; longer strings encode as `TAG_STRING` followed by
-  a varint byte length and the UTF-8 bytes.
+  a varint byte length and the UTF-8 bytes. The rules of `str` (section 6.3) on
+  ill-formed UTF-8 and a leading U+FEFF hold for both forms and object keys.
 - **Byte slices** - raw byte buffers (`Uint8Array`) encode as `TAG_BYTES`
   followed by `[len:varint][raw bytes]`. Encoders MUST reject slices longer than
   `1048576` bytes (1 MiB).
@@ -1211,14 +1268,11 @@ Encoder selection rules:
   followed by the encoded elements; longer arrays encode as `TAG_ARRAY` followed
   by `[count:varint]` and the encoded elements.
 - **Objects** - plain objects omit own-enumerable keys whose value is
-  `undefined`, a function, or a symbol (matching `JSON.stringify`). By default they emit
-  `TAG_OBJECT`, `[keptCount:varint]`, and each `[key:str][value]` pair.
-- **Repeated object keys** - when both peers support shape interning, the
-  compact codec can encode a value with `{ shapeIntern: true }`. The first
-  nonempty object with a given ordered list of keys defines its shape and
-  later objects with those keys refer to its id. Empty objects and new
-  shapes beyond the first 256 use `TAG_OBJECT`. Each top-level value starts
-  with an empty shape table, even when several values share a frame.
+  `undefined`, a function, or a symbol (matching `JSON.stringify`), then emit
+  `TAG_OBJECT`, `[keptCount:varint]`, and each `[key:str][value]` pair. When
+  opt-in shape interning is enabled, non-empty objects emit `TAG_SHAPE_DEF` on
+  first occurrence of a key tuple (up to 256 shapes per value) and
+  `TAG_SHAPE_REF` on subsequent occurrences.
 
 Decoder requirements and resource bounds:
 
@@ -1227,22 +1281,22 @@ Decoder requirements and resource bounds:
   `TAG_STRING`, `TAG_ARRAY`) for every value, regardless of magnitude or length.
 - **Unassigned tags and non-finite floats** - decoders MUST reject any byte in
   `0x0A..0x3F` or `0x72..0x7F`, any `TAG_SHAPE_DEF` past 256 shapes per value,
-  any `TAG_SHAPE_REF` with an undefined id, any `TAG_INT` varint exceeding `2^53 - 1`, and
-  any `TAG_F32` or `TAG_FLOAT` payload decoding to `NaN` or `+/-Infinity`.
+  any `TAG_SHAPE_REF` referencing an undefined shape id, any `TAG_INT` varint
+  exceeding `2^53 - 1`, and any `TAG_F32` or `TAG_FLOAT` payload decoding to
+  `NaN` or `+/-Infinity`.
 - **Container and byte-slice bounds** - decoders MUST enforce at most **64**
   nested containers, at most **65,536** value nodes across a frame (counting
   roots, containers, and element/property values; object keys are raw `str`
   primitives outside the node count), and at most **1,048,576** bytes (`1 MiB`)
   for any single `TAG_BYTES` slice. Before allocating a container (`TAG_ARRAY`,
   `INLINE_ARR`, `TAG_OBJECT`, `TAG_SHAPE_DEF`, or `TAG_SHAPE_REF`), the decoder
-  MUST verify that the nesting depth is below 64 and that `count` fits in
-  both the remaining frame bytes and the remaining per-frame node budget.
-  Each array element or value under a shape reference needs at least 1 byte.
-  Each explicit key and value pair needs at least 2 bytes.
-  Before copying a `TAG_BYTES` slice, the
-  decoder MUST verify that `len <= 1048576` and `len` does not exceed the
-  remaining frame bytes, and MUST return an owned copy so decoded values do not
-  pin the incoming frame buffer.
+  MUST verify that the nesting depth is below 64, that `count` fits in the
+  remaining frame bytes (at least 1 byte per array element or `TAG_SHAPE_REF`
+  value, and 2 bytes per `TAG_OBJECT` or `TAG_SHAPE_DEF` pair), and that
+  `count` fits in the remaining per-frame node budget. Before copying a
+  `TAG_BYTES` slice, the decoder MUST verify that `len <= 1048576` and `len`
+  does not exceed the remaining frame bytes, and MUST return an owned copy so
+  decoded values do not pin the incoming frame buffer.
 - **Prototype safety** - a `"__proto__"` object key MUST be defined as an own
   enumerable data property on the decoded object (matching `JSON.parse`), never
   invoking a prototype setter.
@@ -1263,7 +1317,8 @@ Leaves include the same member data as joins.
 
 Use opcode 4 when a diff includes field changes. The keys of `updates` are
 member keys and the values contain the fields to merge. The encoding is
-stateless and shared by all binary subscribers to the same event.
+stateless and shared by all binary subscribers to the same event. A receiver
+drops a payload with bytes after its last field.
 
 #### 6.3.3 Smooth entities (`smooth.protocol:1`)
 
@@ -1537,8 +1592,8 @@ and no new framing:
   the transport). A client uses the JSON `game` frame whenever it has not
   negotiated binary ingress; the two are interchangeable on the same grant.
 
-**Wire status:** frozen and implemented server-side - the reference server decodes
-`game:1` and fans out identically to the JSON lane (`test/relay-oracle.test.js`
+**Wire status:** freezes with revision 1 at the 0.6.0 release. The reference
+server decodes `game:1` and fans out identically to the JSON lane (`test/relay-oracle.test.js`
 drives a real `0x03` frame end to end). Binary ingress is opt-in (section 5): a
 client that has not negotiated `wire.ingress:1` uses the JSON `game` frame and is
 complete and correct. The client-side binary ENCODER lives with the consuming
@@ -1587,9 +1642,9 @@ uses section 6.1's numbered header:
   poisons the topic to the JSON envelope for the connection's remainder; a client
   MUST accept the JSON envelope for a `game.fanout` topic at any time.
 
-**Wire status:** frozen. The capability is opt-in and additive (section 5): a
-subscriber that never advertises `game.fanout:1` receives the JSON `game`
-envelope and is complete and correct. `game.fanout:1` is independent of
+**Wire status:** freezes with revision 1 at the 0.6.0 release. The capability is
+opt-in and additive (section 5). A subscriber that never advertises
+`game.fanout:1` receives the JSON `game` envelope and is complete and correct. `game.fanout:1` is independent of
 `wire.ingress:1` - a connection may decode compact fan-out while sending JSON
 inputs, or send `game:1` binary inputs while receiving JSON fan-out, in any
 combination.
@@ -1688,6 +1743,14 @@ offset beyond the offset that request presented, even if newer live frames
 arrive. It MAY keep their highest sequence separately and commit it once the
 matching topic `subscribed` or whole-session `resumed` acknowledges completion;
 `subscribe-denied` ends that attempt without committing speculative progress.
+The same holds for the `seq` of a `__replay:{topic}` `msg` event (section 8.1)
+without a `reqId`: it carries no epoch and belongs to the one the client asked
+with. A client SHOULD count these, or it asks for the same messages again at the
+next interruption. It MUST NOT count one with a `reqId`, which answers a request
+of its own, nor any from a recovery that brought one of the markers below, nor
+commit progress when the acknowledgement names another epoch. A server that
+could not deliver a gap whole therefore MUST send `truncated` before the
+acknowledgement.
 A truncation, denial, rehydrate or gap marker still invalidates the saved
 offset as described in section 8.1. If the connection ends before the answer,
 the next recovery uses the saved offset, so live traffic cannot skip an
@@ -1696,8 +1759,8 @@ reference and topic when the request carries a reference.
 
 Every numbered live frame carries its replay generation token (`epoch` on
 JSON data-event envelopes and on `0x04` binary frames). A client compares
-epochs by equality only. A frame missing its epoch MUST NOT seed or advance a
-cursor. Once a `subscribed` ack, `rehydrate` or live frame has established
+epochs by equality only. A live frame missing its epoch MUST NOT seed or advance
+a cursor. Once a `subscribed` ack, `rehydrate` or live frame has established
 the active generation, a frame carrying a different epoch MUST NOT advance
 or overwrite the saved cursor until a `subscribed` ack or `rehydrate` announces a
 replacement generation. Frames whose `epoch` matches the active generation
@@ -1726,11 +1789,28 @@ topics sees them whether or not it uses a plugin.
 | Frame | Dir | Shape |
 |---|---|---|
 | `cursor` | c->s | `{"type":"cursor","topic":"<string>","data":<any>}` |
-| `cursor-snapshot` | c->s | `{"type":"cursor-snapshot","topic":"<string>"}` |
+| `cursor-snapshot` | c->s | `{"type":"cursor-snapshot","topic":"<string>","feed"?:false}` |
 | `cursor-viewport` | c->s | `{"type":"cursor-viewport","topic":"<string>","rect":{"x":<num>,"y":<num>,"w":<num>,"h":<num>,"zoom":<num>}}` |
 | `presence-update` | c->s | `{"type":"presence-update","topic":"<string>","fields":{ ... }}` |
 | `presence-snapshot` | c->s | `{"type":"presence-snapshot","topic":"<string>"}` |
-| `replay` | c->s | `{"type":"replay","topic":"<string>","since":<int>,"reqId"?:<id>,"epoch"?:<int>}` |
+| `replay` | c->s | `{"type":"replay","topic":"<string>","since":<int>,"reqId"?:<id>,"epoch"?:<int>,"event"?:"<string>"}` |
+
+A client that asked for a topic with one of the two snapshot frames ends it with
+`unsubscribe` for `__cursor:{topic}` or `__presence:{topic}`. The server then also
+removes the connection's cursor from that topic.
+
+With `feed:false` a connection asks to move its own cursor without the frames of
+the topic, as the page does whose canvas worker reads them on a second
+connection. It gets only its own key, the `you` event, and ends this with
+`unsubscribe` for `__cursor:__move:{topic}`. A connection that holds both keeps
+its cursor until the second one ends. The data of that `you` event carries
+`"feed":false`. A server that does not know the field answers as it does without
+it, and the client then has the frames and ends them with `__cursor:{topic}`.
+
+`event` in `replay` is the event name of the message the client saw at `since`. A
+topic can carry messages that were numbered apart from its replay buffer. A server
+whose buffer holds no message of that name at `since`, or whose newest sequence is
+below `since`, MUST NOT report the recovery as whole: it answers `truncated`.
 
 A client MAY send `replay` immediately behind `subscribe` (or `subscribe-batch`)
 for the same topic without waiting a round trip for `subscribed`. An authorized
@@ -1760,11 +1840,11 @@ described below.
 | Event | Payload | Meaning |
 |---|---|---|
 | `msg` | `{reqId?, seq, event, data}` | One recovered message. |
-| `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete. `truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), or on section 15's stream a message was too large to carry. |
+| `end` | `{reqId?}` (or `null` with no `reqId`), or `{reqId?, truncated:true}` | Terminal: recovery complete. `truncated:true` means the history from the requested point could not be delivered whole: the buffer was trimmed past it (the in-memory backend inlines truncation here), the requested point is not one of the buffer's, or on section 15's stream a message was too large to carry. |
 | `truncated` | `null` | Standalone form of the same signal: the history from the requested point cannot be delivered whole (for example a trimmed buffer, or on section 15's stream a message too large to carry). Some backends emit it before `end`; it can also arrive on its own (below). |
 | `denied` | `{code, reqId?}` | Terminal: the recovery was refused: a replay authorization failed, a resume-time subscribe was denied, or the server refused a `resume` key (section 3.5); `code` is the reason (section 3.2.2). |
 | `rehydrate` | `{reqId?, epoch}` | Terminal: the reported epoch did not match the topic's current epoch (section 7); the topic must cold-rehydrate. `epoch` is the current generation. |
-| `gap` | `{lost}` | Unsolicited, and only on a connection that advertised `relay.resync:1` (section 5.1): the server proved it lost at least `lost` relayed frames for this topic, so the connection's view of it is short and its resume offset can no longer be trusted. `lost` is a lower bound. |
+| `gap` | `{lost}` | Unsolicited, and only on a connection that advertised `relay.resync:1` (section 5.1): the server proved it lost at least `lost` events of this sequenced topic on its own way to the subscribers, so the connection's view of it is short and its resume offset can no longer be trusted. `lost` is a lower bound. |
 
 A client SHOULD treat `truncated` in either form - the event, or an `end` that
 carries `truncated:true` - and `denied`, `rehydrate`, and `gap` alike: delivery
@@ -1789,12 +1869,16 @@ it, ahead of the frame that answers a topic's resume - its `subscribed`,
 the topic was owed while its recovery was open (section 15.1 is one such case);
 a client acts on it the same way.
 
-`gap` is the only unsolicited event: a
-multi-worker server that detects it lost cluster-relayed frames (section 9's
-fan-out is otherwise invisible to a client) MAY push it, at any time, to the
-subscribers of the affected topic that opted in - it never carries `reqId`. The
-distinction from `truncated`/`rehydrate` matters for the offset: by the time a
-relay loss is confirmed, the delivered sequences have already stepped PAST the
+`gap` is the only unsolicited event. A server that proves it lost events of a
+sequenced topic on its own way to the subscribers MAY push it, at any time, to
+the subscribers of that topic that opted in - it never carries `reqId`. The loss
+can be a frame relayed between workers (section 9's fan-out is otherwise
+invisible to a client) or an event handed from one thread of a process to
+another. An event that only one connection missed because its own send buffer
+was full is not such a loss: a server that reports it sends that connection the
+notice of section 4.1, and MUST NOT send both for one loss. The
+distinction from `truncated`/`rehydrate` matters for the offset: by the time the
+loss is confirmed, the delivered sequences have already stepped PAST the
 lost frames, so a resume from the current offset would silently skip them
 forever - which is exactly why the marker exists. The frame MAY carry the `j`
 de-herd window of section 4, and a client SHOULD honor it before re-snapshotting
@@ -1803,7 +1887,7 @@ connection that did not advertise `relay.resync:1` never receives `gap`
 (section 5) and keeps the revision's original silence.
 
 The marker is the immediate half of the answer; the durable half needs no new
-wire at all. A server that confirms a relay loss also mints the affected
+wire at all. A server that confirms such a loss also mints the affected
 topic's next epoch (section 7), so an offset taken before the loss and
 presented WITH its recorded epoch - by a subscriber that disconnected before
 the loss was confirmed, or by a client that never advertised the capability -
@@ -1865,6 +1949,10 @@ What the protocol PROMISES (a client MAY rely on these):
   either unsequenced, or its positive seq and ordered fan-out come from one
   external authority. Independent worker counters and numeric seqs sent through
   the built-in multi-origin relay are refused rather than weakening this promise.
+  One case is excepted: when the connection gets a topic in another way while it
+  recovers that topic, from server code or by a `subscribe` without `recover`,
+  the frames from before that come right before the `subscribed` ack of the
+  recovery, behind the live ones that followed it. `seq` gives their order.
 - A `wire-id` for an id arrives at or before the first binary topic frame that uses
   that id (section 6.2).
 - On resume, a topic's gap-fill frames precede its `subscribed` ack (or the
@@ -1965,8 +2053,8 @@ client-driven relay of sections 3.10 and 6.6 - to a WebTransport session
 one part of the protocol whose payloads are natively loss-tolerant: an input
 stream where the room `seq` already defines the authoritative order and a
 stale input is worthless, which is precisely what an unreliable datagram is
-for. Everything in this section reuses frames frozen above; the binding
-defines carriage, not new wire. The lane's HOME transport remains WebSocket:
+for. This section reuses the frames defined above. The lane's HOME transport
+remains WebSocket:
 sections 3.10 and 6.6 are complete over WebSocket on their own, a deployment
 that games over wss uses them unchanged and never needs this section, and
 nothing here is required to speak the `game` lane. What the binding adds is a
@@ -2142,7 +2230,7 @@ WebSocket carriage (section 6.7) so ONE decoder serves both transports.
 A runtime MAY implement the WebSocket carriage (section 6.7) without this
 datagram carriage, and vice versa: the two are independently negotiated
 (`game.fanout:1` in `hello.caps` on WebSocket; the CONNECT query declaration on
-WebTransport) and share only the frozen payload and header shape above.
+WebTransport) and share the payload and header shape defined above.
 
 ### 14.7 CONNECT capability declarations
 
@@ -2263,9 +2351,11 @@ remain on the reliable stream.
   datagram with sequence zero or the reliable stream fallback below. The
   inner payload is `[0x03][flags:u8][id:varint][t:varint][state]`. The
   `flags` byte carries the subtype in bits 2-4. Bits 0 and 1 (id and time
-  deltas) and bits 5-7 (reserved) MUST be zero. Both `id`, the last accepted
-  command id, and `t`, the authoritative sample time in nonnegative integer
-  milliseconds, are absolute. The flags byte MUST have one of two values.
+  deltas) and bits 5-7 (reserved) MUST be zero. Both fields are absolute.
+  `id` is the greatest command id applied in the state sent with this
+  acknowledgement. Commands still in the queue MUST NOT be acknowledged.
+  `t` is the authoritative sample time in nonnegative integer milliseconds.
+  The flags byte MUST have one of two values.
 
   - `0x00` (subtype 0) carries two big-endian float32 coordinates, x then y.
     For id 9, time 10 and position (1, 2), the payload is
@@ -2329,14 +2419,14 @@ simultaneously carry section 14's unreliable `game` datagrams.
 
 Section 14 remains the datagram binding and section 15 remains the reliable
 binding. A runtime may implement either or both. The reference
-`svelte-adapter-ws` runtime does not terminate QUIC; this section is
+`svelte-adapter-uws` runtime does not terminate QUIC; this section is
 normative for a runtime that claims the binding.
 
-**Wire status: frozen.** The binding is additive within revision 1:
-only a session that declares `lantean.reliable:1` may open the stream, while
-an older client opens none and an older server keeps section 14.4's
+**Wire status:** freezes with revision 1 at the 0.6.0 release (see Meta).
+The binding is additive within revision 1. Only a session that declares
+`lantean.reliable:1` may open the stream. An older client opens none and an older server keeps section 14.4's
 close-or-ignore behavior. The inner frames and their meanings do not change.
-An incompatible future carriage requires a new CONNECT token.
+After the freeze, an incompatible carriage requires a new CONNECT token.
 
 ### 15.1 Record framing
 
@@ -2606,8 +2696,16 @@ Opening the stream creates one logical protocol connection:
    unless the server closes the lane before admitting it: then its first and
    only record is a close record (15.4). A close record is carriage, not one
    of the frames whose order section 11 promises.
-2. The client MAY send the unchanged `hello` frame. Inner capabilities are
-   negotiated solely by `hello.caps`, not copied from CONNECT declarations.
+2. The client MUST send its first record as soon as the stream is open and
+   MUST NOT wait for `welcome` with it. WebTransport does not promise that the
+   peer learns of a stream before data is sent on it, and a server cannot send
+   `welcome` on a stream it has not heard of. The record is normally the
+   unchanged `hello` frame, which the bundled client sends. Inner capabilities
+   are negotiated solely by `hello.caps`, not copied from CONNECT declarations.
+   A server MUST accept records that arrive before it has sent `welcome`, and
+   handles them after it. A client SHOULD limit how long it waits for `welcome`
+   and then close the lane with a close record (15.4). The bundled client waits
+   ten seconds from the moment the stream is open and closes with `1002`.
 3. Subscribe, batch, lease/request-n, resume, data-event, and binary topic records
    then behave as sections 2-11 specify, except where this section says
    otherwise - 15.1's rules on a message larger than its sender may emit
@@ -2630,17 +2728,17 @@ datagram lane. They are independent:
 
 There is no cross-carriage ordering. Stream record order is total within the
 reliable lane; datagram order and loss remain section 14's. CONNECT acceptance
-and datagram membership may precede the first `welcome`, but no reliable
-protocol action exists before `welcome`.
+and datagram membership may precede the first `welcome`, but the server takes no
+reliable protocol action before it has sent `welcome`.
 
 ### 15.4 Liveness and closure
 
 Liveness uses QUIC/WebTransport idle timeout, keepalive, path validation, and
 connection health. The WebSocket ping behavior in section 1.3 does not become an
-inner record, and a peer MUST NOT invent a JSON heartbeat. The negotiated
-`liveness` frame of section 3.12 keeps its meaning on this carriage, but QUIC
-liveness already covers what it detects, so a stream client has no need to
-advertise it.
+inner record, and a peer MUST NOT invent a JSON heartbeat. A browser shows a page
+none of that: a quiet lane and a dead one look the same to the script. A stream
+client SHOULD therefore negotiate `liveness:1` as on WebSocket; probes and clock
+sync (section 3.12) work unchanged on this carriage.
 
 A close record (`kind` `0x02`, 15.1) is the WebSocket close frame. Its
 `messageBytes` are that frame's payload: empty, or a 2-byte big-endian status
@@ -2725,9 +2823,9 @@ does not trigger resume; the open stream and both lane memberships continue.
 
 Recovery applies only after a different WebTransport CONNECT session is
 created. The client declares `lantean.reliable:1`, opens its new reliable
-stream, receives the new `welcome`, re-sends `hello`, and uses the unchanged
-resume-on-subscribe `recover` fields (or compatibility `resume` frame) from
-section 7. Offset and epoch comparison is identical to WebSocket; only the
+stream, sends `hello` on it at once (15.3), receives the new `welcome`, and uses
+the unchanged resume-on-subscribe `recover` fields (or compatibility `resume`
+frame) from section 7. Offset and epoch comparison is identical to WebSocket; only the
 gap-fill, and what the server writes for a topic while a recovery window for
 it is open, differ, by 15.1's rule for a message larger than its sender may
 emit. Datagram `game` membership is re-authorized independently at CONNECT
@@ -2890,9 +2988,11 @@ which counts like any other request. The reset names no topic, so every
 unanswered recovery
 counts as truncated; the cost is a re-snapshot of each. A stream client MUST
 take a topic's resume offset only from frames for that topic, as 15.1 defines
-them, that a reliable lane or a WebSocket carries, never from `__replay:{topic}`
-events, which can keep flowing while the topic is withheld, and never from the
-datagram lane. A datagram-only implementation claims section 14, not section 15.
+them, that a reliable lane or a WebSocket carries, and from `__replay:{topic}`
+messages under section 7's rule, never from the datagram lane. Such messages can
+keep flowing while the topic is withheld, but they count only once the recovery
+is answered, and the `truncated` that comes before that answer discards them. A
+datagram-only implementation claims section 14, not section 15.
 
 A session may therefore be:
 
@@ -3291,7 +3391,7 @@ wire:
   record-limit, topology, and stream-error constants for runtimes whose schema
   tooling ignores prose.
 
-A [minimal dependency-free Core client](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/examples/minimal-client.mjs) (~40
+A [minimal dependency-free Core client](examples/minimal-client.mjs) (~40
 lines) implements connect, subscribe, data-event dispatch, and
 resume-on-subscribe - the complete Core class (section 13) by construction. It
 is exercised by the repository's

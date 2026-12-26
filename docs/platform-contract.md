@@ -161,6 +161,51 @@ arguments before sending.
   a missing socket or an object without a send method, with one warning per
   worker.
 
+## Message text
+
+A runtime that receives text messages as strings has to encode each one for
+`data`, which is always an `ArrayBuffer`. A library that wants the text asks first:
+
+```ts
+import { messageText } from "svelte-adapter-ws/connection";
+
+// ignoreBOM: a string of the runtime keeps a leading byte order mark too.
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+export function message(ws, ctx) {
+  const text = messageText(ctx) ?? decoder.decode(ctx.data);
+}
+```
+
+`text.length` is not the size in bytes: check a limit in bytes with
+`Buffer.byteLength(text)`.
+
+An adapter for such a runtime sets `Symbol.for("adapter-uws.ws.message-text")` on
+the context it passes to the hook, to `{ owner: context, text }`, and encodes
+`data` only when it is read. It sets `text` to `undefined` as soon as `context.data`
+has been read or assigned: whoever has the bytes can change them in place, for
+example to blank out a number before the library sees the message.
+svelte-adapter-ws receives bytes and never sets it.
+
+## Socket methods on every adapter
+
+The `ws` object of a hook is typed as the whole `WebSocket<UserData>`. Give it a
+type argument in code that other adapters run too. These methods exist on every adapter of
+the family, and `PortableWebSocket<UserData>` is the type that has only them:
+
+`cork`, `getUserData`, `send`, `publish`, `subscribe`, `unsubscribe`,
+`isSubscribed`, `getBufferedAmount`, `end` and `close`.
+
+```ts
+import type { PortableWebSocket } from "svelte-adapter-ws";
+
+export function open(ws: PortableWebSocket<{ userId: string }>) {
+  ws.subscribe("user:" + ws.getUserData().userId);
+}
+```
+
+Everything else, such as `ping`, `getTopics`, the `getRemote*` methods and the
+fragment calls, may be missing or behave differently elsewhere.
+
 ## Declaring an alternate adapter
 
 This small example declares only the two members its transport provides. Real

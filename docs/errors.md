@@ -19,7 +19,8 @@ see their error references.
 | [ADAPTER-ERR-RELAY-FRAME-OVERSIZED](#adapter-err-relay-frame-oversized) | `cluster-relay.frame-oversized` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.cluster-relay event=cluster-relay.frame-oversized severity=error] A worker sent a relay frame larger than this process will reassemble; its relay stream was stopped.` |
 | [ADAPTER-ERR-RELAY-FRAME-REFUSED](#adapter-err-relay-frame-refused) | `cluster-relay.frame-refused` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.cluster-relay event=cluster-relay.frame-refused severity=warn] A publish was too large for the cluster relay and was not sent to other workers.` |
 | [ADAPTER-ERR-RELAY-SPILL-OVERFLOW](#adapter-err-relay-spill-overflow) | `cluster-relay.up-spill-overflow` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.cluster-relay event=cluster-relay.up-spill-overflow severity=error] This worker could not hand its relay backlog to the primary within its spill ceiling and is exiting to be replaced.` |
-| [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed) | `relay.codec.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.relay event=relay.codec.failed severity=error] A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.` |
+| [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed) | `relay.codec.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.relay event=relay.codec.failed severity=error] A wire codec failed to encode for connections on this worker; they received that frame as JSON.` |
+| [ADAPTER-ERR-RELAY-WATCH-FAILED](#adapter-err-relay-watch-failed) | `relay.watch.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.relay event=relay.watch.failed severity=error] Server code that watches relayed events threw. The event reached the sockets of this worker.` |
 | [ADAPTER-ERR-CLUSTER-WORKER-ERROR](#adapter-err-cluster-worker-error) | `cluster.worker-error` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.cluster event=cluster.worker-error severity=error] A worker thread reported an error.` |
 | [ADAPTER-ERR-DIVERGENCE](#adapter-err-divergence) | `divergence.detected` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.divergence event=divergence.detected severity=error] Cross-worker state divergence was detected; evidence is retained behind the authenticated diagnostic lookup.` |
 | [ADAPTER-ERR-DIVERGENCE-QUIET](#adapter-err-divergence-quiet) | `divergence.quiet-state` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.divergence event=divergence.quiet-state severity=warn] Workers disagree about quiet-topic history; this is expected after a worker restart and never triggers a restart.` |
@@ -30,6 +31,7 @@ see their error references.
 | [ADAPTER-ERR-METRICS-PRIMARY-UNREACHABLE](#adapter-err-metrics-primary-unreachable) | `metrics.primary-unreachable` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.metrics event=metrics.primary-unreachable severity=error] The metrics snapshot request could not reach the primary; this scrape answers degraded with the local worker only.` |
 | [ADAPTER-ERR-SINK-FAILED](#adapter-err-sink-failed) | `operational.sink.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.observability event=operational.sink.failed severity=error] The configured operational event sink failed; console fallback was restored for this event.` |
 | [ADAPTER-ERR-PRESSURE-LISTENER](#adapter-err-pressure-listener) | `pressure.listener-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.pressure event=pressure.listener-failed severity=error] A pressure listener failed.` |
+| [ADAPTER-ERR-CALLBACK-REJECTED](#adapter-err-callback-rejected) | `runtime.callback.rejected` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.callback event=runtime.callback.rejected severity=error] An async callback of the application rejected. Nothing waits for it, so nothing else changed.` |
 | [ADAPTER-ERR-PRESSURE-RATE-LISTENER](#adapter-err-pressure-rate-listener) | `pressure.publish-rate-listener-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.pressure event=pressure.publish-rate-listener-failed severity=error] A publish-rate listener failed.` |
 | [ADAPTER-ERR-PRESSURE-RUNAWAY-PUBLISHER](#adapter-err-pressure-runaway-publisher) | `pressure.runaway-publisher` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.pressure event=pressure.runaway-publisher severity=warn] A publisher crossed a configured per-topic pressure threshold.` |
 | [ADAPTER-ERR-PRESSURE-TOPIC-REGISTRY](#adapter-err-pressure-topic-registry) | `pressure.topic-registry-high` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.pressure event=pressure.topic-registry-high severity=warn] The topic registry crossed its cardinality warning threshold.` |
@@ -43,24 +45,28 @@ see their error references.
 | [ADAPTER-ERR-RELAY-GAP](#adapter-err-relay-gap) | `runtime.relay-gap.detected` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.relay-gap event=runtime.relay-gap.detected severity=error] This worker is missing relayed state that sibling workers received.` |
 | [ADAPTER-ERR-SSR](#adapter-err-ssr) | `runtime.ssr.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.ssr event=runtime.ssr.failed severity=error] SvelteKit request handling failed.` |
 | [ADAPTER-ERR-SSR-LENGTH](#adapter-err-ssr-length) | `runtime.ssr.length-mismatch` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.ssr event=runtime.ssr.length-mismatch severity=warn] A response body did not match its declared Content-Length.` |
+| [ADAPTER-ERR-STATIC-FILE-CHANGED](#adapter-err-static-file-changed) | `runtime.static.file-changed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.static event=runtime.static.file-changed severity=error] A static file changed on disk since the start; restart the server to serve it.` |
 | [ADAPTER-ERR-UPGRADE-HOOK](#adapter-err-upgrade-hook) | `runtime.websocket-upgrade.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.websocket-upgrade event=runtime.websocket-upgrade.failed severity=error] The WebSocket upgrade hook failed.` |
 | [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup) | `runtime.websocket-open.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.websocket-open event=runtime.websocket-open.failed severity=error] Connection setup failed after the upgrade completed.` |
 | [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced) | `runtime.subscription-accounting.sink-displaced` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription-accounting event=runtime.subscription-accounting.sink-displaced severity=warn] A second adapter runtime in this worker took over the subscription accounting sink. One subscription total is now frozen and the other is charged releases it never matched.` |
 | [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted) | `control-egress.exhausted` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.control-egress event=control-egress.exhausted severity=warn] A connection exhausted its control-frame egress budget and was closed.` |
-| [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open) | `runtime.subscription.open` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic, because nothing decides who may. Export a subscribe hook that checks the topic, or set websocket.authorizeWireSubscribe to true. Set it to false to state that every topic is public.` |
+| [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open) | `runtime.subscription.open` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic. Check access in subscribeBatch if present, or in subscribe. To require a server grant for each topic, set websocket.authorizeWireSubscribe to "strict". Set it to false to declare public access.` |
+| [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted) | `runtime.subscription.ungranted` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription event=runtime.subscription.ungranted severity=warn] A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), or check access in subscribeBatch if present or in subscribe. Only if every topic is public, set websocket.authorizeWireSubscribe to false.` |
+| [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld) | `runtime.subscription.snapshot-unheld` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription event=runtime.subscription.snapshot-unheld severity=warn] A client asked for the snapshot of a topic its connection does not hold, such as the people or the cursors of a room, and was refused. Its page stays empty. Read the topic on that page with on(topic), or grant it on the server with platform.subscribe(ws, topic).` |
 | [ADAPTER-ERR-SUBSCRIBE-HOOK-LOOP](#adapter-err-subscribe-hook-loop) | `runtime.subscription.hook-loop` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription event=runtime.subscription.hook-loop severity=warn] A connection has 4096 subscribe checks running at once, so further ones are refused with RATE_LIMITED until all of them have answered. A subscribe or subscribeBatch hook that calls platform.subscribe or platform.checkSubscribe for the topic it is deciding runs itself again. Return the decision from the hook instead.` |
 | [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded) | `runtime.connection.unbounded` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.connection event=runtime.connection.unbounded severity=warn] WebSocket connections have no per-worker limit. Set websocket.upgradeAdmission.maxConnections to bound open sockets and pending upgrades.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied) | `delivery-authorization.denied` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.delivery-authorization event=delivery-authorization.denied severity=warn] The delivery policy refused a frame and its connection is closed; closeCode is 1013, or null when it was already closed.` |
 | [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed) | `delivery-authorization.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.delivery-authorization event=delivery-authorization.failed severity=error] The delivery policy could not decide a frame and its connection is closed; closeCode is 1011, or null when it was already closed.` |
+| [ADAPTER-ERR-DELIVERY-OBSERVER-FAILED](#adapter-err-delivery-observer-failed) | `ws.delivery-observer.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.websocket event=ws.delivery-observer.failed severity=error] The platform.observeDelivery callback failed.` |
 | [ADAPTER-ERR-ATTRIBUTION](#adapter-err-attribution) | `runtime.websocket-attribution.failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.websocket-attribution event=runtime.websocket-attribution.failed severity=error] The WebSocket attribution hook failed; the connection was refused at open.` |
 | [ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK](#adapter-err-subscribe-batch-hook) | `subscribe.batch-hook-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=subscribe.batch-hook-failed severity=error] The subscribeBatch hook threw; every topic in the batch was denied INTERNAL_ERROR.` |
-| [ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT](#adapter-err-subscribe-batch-result) | `subscribe.batch-result-read-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=subscribe.batch-result-read-failed severity=error] Reading the subscribeBatch result threw; every topic in the batch was denied INTERNAL_ERROR.` |
-| [ADAPTER-ERR-SUBSCRIBE-HOOK](#adapter-err-subscribe-hook) | `subscribe.hook-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=subscribe.hook-failed severity=error] The subscribe hook threw; the subscribe was denied INTERNAL_ERROR.` |
+| [ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT](#adapter-err-subscribe-batch-result) | `subscribe.batch-result-read-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=subscribe.batch-result-read-failed severity=error] A subscribeBatch answer could not be read; every topic it decides was denied INTERNAL_ERROR.` |
+| [ADAPTER-ERR-SUBSCRIBE-HOOK](#adapter-err-subscribe-hook) | `subscribe.hook-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=subscribe.hook-failed severity=error] The subscribe hook threw or gave an unreadable answer; the subscribe was denied INTERNAL_ERROR.` |
 | [ADAPTER-ERR-UNSUBSCRIBE-HOOK](#adapter-err-unsubscribe-hook) | `unsubscribe.hook-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=unsubscribe.hook-failed severity=error] The unsubscribe hook threw or rejected; the connection and its remaining subscriptions are unaffected.` |
 | [ADAPTER-ERR-TLS-RELOAD-SKIPPED](#adapter-err-tls-reload-skipped) | `tls.reload-skipped` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.tls event=tls.reload-skipped severity=warn] A certificate reload was skipped and the previous certificate was kept; the renewal on disk is not being served.` |
 | [ADAPTER-ERR-TLS-SWAP](#adapter-err-tls-swap) | `tls.swap-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.tls event=tls.swap-failed severity=error] A certificate swap failed mid-apply; some SNI hosts may be unroutable until the retry succeeds.` |
-| [ADAPTER-ERR-TLS-WATCH](#adapter-err-tls-watch) | `tls.watch-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.tls event=tls.watch-failed severity=error] The certificate directory watch failed to start; hot reload is disabled and no renewal will be seen.` |
-| [ADAPTER-ERR-TLS-WATCH-LOST](#adapter-err-tls-watch-lost) | `tls.watch-lost` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.tls event=tls.watch-lost severity=error] The certificate directory watch stopped after running; hot reload is disabled and no further renewal will be seen.` |
+| [ADAPTER-ERR-TLS-WATCH](#adapter-err-tls-watch) | `tls.watch-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.tls event=tls.watch-failed severity=error] The certificate directory watch failed to start; a renewal is picked up by the check of the files every minute.` |
+| [ADAPTER-ERR-TLS-WATCH-LOST](#adapter-err-tls-watch-lost) | `tls.watch-lost` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.tls event=tls.watch-lost severity=error] The certificate directory watch stopped after running; a renewal is picked up by the check of the files every minute.` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-WORKERS](#adapter-err-cluster-config-workers) | `cluster.config.invalid-workers` | `[svelte-adapter-ws] Invalid CLUSTER_WORKERS value: '` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-COMPUTE](#adapter-err-cluster-config-compute) | `cluster.config.invalid-compute-count` | `[svelte-adapter-ws] websocket.workers.compute (` |
 | [ADAPTER-ERR-CLUSTER-CONFIG-MODE](#adapter-err-cluster-config-mode) | `cluster.config.invalid-mode` | `[svelte-adapter-ws] Invalid CLUSTER_MODE: '` |
@@ -73,8 +79,8 @@ see their error references.
 | [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy) | `tls.config.invalid-cipher-policy` | `[svelte-adapter-ws] Invalid TLS cipher policy: ` |
 | [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read) | `tls.primary.boot-read-failed` | `[svelte-adapter-ws/runtime.tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` |
 | [ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ](#adapter-err-tls-primary-reload-read) | `tls.primary.reload-read-failed` | `[svelte-adapter-ws/runtime.tls] renewed certificate unreadable on the primary (workers gate on their own reads)` |
-| [ADAPTER-ERR-TLS-PRIMARY-WATCH](#adapter-err-tls-primary-watch) | `tls.primary.watch-failed` | `[svelte-adapter-ws/runtime.tls] primary cert watch failed to start, cluster hot-reload disabled (server keeps running)` |
-| [ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST](#adapter-err-tls-primary-watch-lost) | `tls.primary.watch-lost` | `[svelte-adapter-ws/runtime.tls] primary cert watch stopped after running, cluster hot-reload disabled (server keeps running)` |
+| [ADAPTER-ERR-TLS-PRIMARY-WATCH](#adapter-err-tls-primary-watch) | `tls.primary.watch-failed` | `[svelte-adapter-ws/runtime.tls] primary cert watch failed to start, renewals are picked up by the check of the files every minute` |
+| [ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST](#adapter-err-tls-primary-watch-lost) | `tls.primary.watch-lost` | `[svelte-adapter-ws/runtime.tls] primary cert watch stopped after running, renewals are picked up by the check of the files every minute` |
 | [ADAPTER-ERR-SHUTDOWN-LISTENER-REJECTED](#adapter-err-shutdown-listener-rejected) | `shutdown.listener-rejected` | `[svelte-adapter-ws] a sveltekit:shutdown listener rejected` |
 | [ADAPTER-ERR-SHUTDOWN-LISTENER-THREW](#adapter-err-shutdown-listener-threw) | `shutdown.listener-threw` | `[svelte-adapter-ws] a sveltekit:shutdown listener threw` |
 | [ADAPTER-ERR-SHUTDOWN-REQUESTS-DROPPED](#adapter-err-shutdown-requests-dropped) | `shutdown.requests-dropped` | `[svelte-adapter-ws] in-flight requests did not finish within the shutdown budget (` |
@@ -108,8 +114,10 @@ see their error references.
 | [ADAPTER-ERR-WORKER-EXIT-SIGKILL](#adapter-err-worker-exit-sigkill) | `cluster.worker-exit-sigkill` | `[svelte-adapter-ws/runtime.primary] worker ` |
 | [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full) | `wire.shared-topics.full` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.wire event=wire.shared-topics.full severity=warn] Shared binary topic registry is full; additional subscribed shared topics fall back to JSON.` |
 | [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable) | `wire.json-fallback.unserializable` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.wire event=wire.json-fallback.unserializable severity=error] A wire publish value had no JSON form when a connection needed its JSON envelope; that connection did not receive the frame.` |
+| [ADAPTER-ERR-WIRE-MESSAGE-OVERSIZED](#adapter-err-wire-message-oversized) | `wire.message.oversized` | `[lantean/diagnostic source=svelte-adapter-ws component=runtime.wire event=wire.message.oversized severity=warn] A message is larger than the browser client reads; it was sent, and that client drops it.` |
 | [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join) | `group.async-on-join.rejected` | `[lantean/diagnostic source=svelte-adapter-ws component=plugins.groups event=group.async-on-join.rejected severity=error] An async group onJoin hook rejected after the join was refused.` |
 | [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish) | `throttle.publish-failed` | `[lantean/diagnostic source=svelte-adapter-ws component=plugins.throttle event=throttle.publish-failed severity=error] A deferred publish failed.` |
+| [ADAPTER-ERR-REPLAY-DROPPED-TOPICS-IN-USE](#adapter-err-replay-dropped-topics-in-use) | `replay.dropped-topics-in-use` | `[lantean/diagnostic source=svelte-adapter-ws component=plugins.replay event=replay.dropped-topics-in-use severity=warn] Topics that the replay buffer dropped past maxTopics keep getting events.` |
 
 ## Emitted diagnostic event coverage
 
@@ -129,6 +137,7 @@ Indexed events:
 - `cluster-relay.frame-refused` - [ADAPTER-ERR-RELAY-FRAME-REFUSED](#adapter-err-relay-frame-refused)
 - `cluster-relay.up-spill-overflow` - [ADAPTER-ERR-RELAY-SPILL-OVERFLOW](#adapter-err-relay-spill-overflow)
 - `relay.codec.failed` - [ADAPTER-ERR-RELAY-CODEC-FAILED](#adapter-err-relay-codec-failed)
+- `relay.watch.failed` - [ADAPTER-ERR-RELAY-WATCH-FAILED](#adapter-err-relay-watch-failed)
 - `cluster.worker-error` - [ADAPTER-ERR-CLUSTER-WORKER-ERROR](#adapter-err-cluster-worker-error)
 - `divergence.detected` - [ADAPTER-ERR-DIVERGENCE](#adapter-err-divergence)
 - `divergence.quiet-state` - [ADAPTER-ERR-DIVERGENCE-QUIET](#adapter-err-divergence-quiet)
@@ -139,6 +148,7 @@ Indexed events:
 - `metrics.primary-unreachable` - [ADAPTER-ERR-METRICS-PRIMARY-UNREACHABLE](#adapter-err-metrics-primary-unreachable)
 - `operational.sink.failed` - [ADAPTER-ERR-SINK-FAILED](#adapter-err-sink-failed)
 - `pressure.listener-failed` - [ADAPTER-ERR-PRESSURE-LISTENER](#adapter-err-pressure-listener)
+- `runtime.callback.rejected` - [ADAPTER-ERR-CALLBACK-REJECTED](#adapter-err-callback-rejected)
 - `pressure.publish-rate-listener-failed` - [ADAPTER-ERR-PRESSURE-RATE-LISTENER](#adapter-err-pressure-rate-listener)
 - `pressure.runaway-publisher` - [ADAPTER-ERR-PRESSURE-RUNAWAY-PUBLISHER](#adapter-err-pressure-runaway-publisher)
 - `pressure.topic-registry-high` - [ADAPTER-ERR-PRESSURE-TOPIC-REGISTRY](#adapter-err-pressure-topic-registry)
@@ -152,15 +162,19 @@ Indexed events:
 - `runtime.relay-gap.detected` - [ADAPTER-ERR-RELAY-GAP](#adapter-err-relay-gap)
 - `runtime.ssr.failed` - [ADAPTER-ERR-SSR](#adapter-err-ssr)
 - `runtime.ssr.length-mismatch` - [ADAPTER-ERR-SSR-LENGTH](#adapter-err-ssr-length)
+- `runtime.static.file-changed` - [ADAPTER-ERR-STATIC-FILE-CHANGED](#adapter-err-static-file-changed)
 - `runtime.websocket-upgrade.failed` - [ADAPTER-ERR-UPGRADE-HOOK](#adapter-err-upgrade-hook)
 - `runtime.websocket-open.failed` - [ADAPTER-ERR-CONNECTION-SETUP](#adapter-err-connection-setup)
 - `runtime.subscription-accounting.sink-displaced` - [ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED](#adapter-err-subscription-sink-displaced)
 - `control-egress.exhausted` - [ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED](#adapter-err-control-egress-exhausted)
 - `runtime.subscription.open` - [ADAPTER-ERR-SUBSCRIBE-OPEN](#adapter-err-subscribe-open)
+- `runtime.subscription.ungranted` - [ADAPTER-ERR-SUBSCRIBE-UNGRANTED](#adapter-err-subscribe-ungranted)
+- `runtime.subscription.snapshot-unheld` - [ADAPTER-ERR-SNAPSHOT-UNHELD](#adapter-err-snapshot-unheld)
 - `runtime.subscription.hook-loop` - [ADAPTER-ERR-SUBSCRIBE-HOOK-LOOP](#adapter-err-subscribe-hook-loop)
 - `runtime.connection.unbounded` - [ADAPTER-ERR-CONNECTION-UNBOUNDED](#adapter-err-connection-unbounded)
 - `delivery-authorization.denied` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED](#adapter-err-delivery-authorization-denied)
 - `delivery-authorization.failed` - [ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED](#adapter-err-delivery-authorization-failed)
+- `ws.delivery-observer.failed` - [ADAPTER-ERR-DELIVERY-OBSERVER-FAILED](#adapter-err-delivery-observer-failed)
 - `runtime.websocket-attribution.failed` - [ADAPTER-ERR-ATTRIBUTION](#adapter-err-attribution)
 - `subscribe.batch-hook-failed` - [ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK](#adapter-err-subscribe-batch-hook)
 - `subscribe.batch-result-read-failed` - [ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT](#adapter-err-subscribe-batch-result)
@@ -170,21 +184,23 @@ Indexed events:
 - `tls.swap-failed` - [ADAPTER-ERR-TLS-SWAP](#adapter-err-tls-swap)
 - `tls.watch-failed` - [ADAPTER-ERR-TLS-WATCH](#adapter-err-tls-watch)
 - `tls.watch-lost` - [ADAPTER-ERR-TLS-WATCH-LOST](#adapter-err-tls-watch-lost)
-- `ws.message-work.failed` - [ADAPTER-ERR-MESSAGE-WORK](#adapter-err-message-work)
-- `ws.send-coalesced.unserializable` - [ADAPTER-ERR-COALESCED-UNSERIALIZABLE](#adapter-err-coalesced-unserializable)
-- `wire.shared-topics.full` - [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full)
-- `wire.json-fallback.unserializable` - [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable)
-- `group.async-on-join.rejected` - [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join)
-- `throttle.publish-failed` - [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish)
 - `ws.shutdown-hook.threw` - [ADAPTER-ERR-WS-SHUTDOWN-HOOK-THREW](#adapter-err-ws-shutdown-hook-threw)
 - `ws.message-hook.threw` - [ADAPTER-ERR-MESSAGE-HOOK](#adapter-err-message-hook)
+- `ws.message-work.failed` - [ADAPTER-ERR-MESSAGE-WORK](#adapter-err-message-work)
 - `ws.open-hook.threw` - [ADAPTER-ERR-OPEN-HOOK](#adapter-err-open-hook)
 - `ws.drain-hook.threw` - [ADAPTER-ERR-DRAIN-HOOK](#adapter-err-drain-hook)
 - `ws.close-hook.threw` - [ADAPTER-ERR-CLOSE-HOOK](#adapter-err-close-hook)
+- `ws.send-coalesced.unserializable` - [ADAPTER-ERR-COALESCED-UNSERIALIZABLE](#adapter-err-coalesced-unserializable)
 - `ws.recover-hook.threw` - [ADAPTER-ERR-RECOVER-HOOK](#adapter-err-recover-hook)
 - `ws.posture-observer.threw` - [ADAPTER-ERR-POSTURE-OBSERVER](#adapter-err-posture-observer)
 - `ws.upgrade.deferred-failed` - [ADAPTER-ERR-UPGRADE-DEFERRED](#adapter-err-upgrade-deferred)
 - `ws.waiting-room.renderer-failed` - [ADAPTER-ERR-WAITING-ROOM-FALLBACK](#adapter-err-waiting-room-fallback)
+- `wire.shared-topics.full` - [ADAPTER-ERR-SHARED-TOPICS-FULL](#adapter-err-shared-topics-full)
+- `wire.json-fallback.unserializable` - [ADAPTER-ERR-WIRE-FALLBACK-UNSERIALIZABLE](#adapter-err-wire-fallback-unserializable)
+- `wire.message.oversized` - [ADAPTER-ERR-WIRE-MESSAGE-OVERSIZED](#adapter-err-wire-message-oversized)
+- `group.async-on-join.rejected` - [ADAPTER-ERR-GROUP-ASYNC-ON-JOIN](#adapter-err-group-async-on-join)
+- `throttle.publish-failed` - [ADAPTER-ERR-THROTTLE-PUBLISH](#adapter-err-throttle-publish)
+- `replay.dropped-topics-in-use` - [ADAPTER-ERR-REPLAY-DROPPED-TOPICS-IN-USE](#adapter-err-replay-dropped-topics-in-use)
 
 Startup exceptions by event name
 
@@ -204,8 +220,8 @@ the stable ID tag on the line):
 - `[svelte-adapter-ws] Invalid TLS cipher policy: ` - [ADAPTER-ERR-TLS-CIPHER-POLICY](#adapter-err-tls-cipher-policy)
 - `[svelte-adapter-ws/runtime.tls] boot certificate unreadable on the primary (hot-reload broadcast stays armed)` - [ADAPTER-ERR-TLS-PRIMARY-BOOT-READ](#adapter-err-tls-primary-boot-read)
 - `[svelte-adapter-ws/runtime.tls] renewed certificate unreadable on the primary (workers gate on their own reads)` - [ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ](#adapter-err-tls-primary-reload-read)
-- `[svelte-adapter-ws/runtime.tls] primary cert watch failed to start, cluster hot-reload disabled (server keeps running)` - [ADAPTER-ERR-TLS-PRIMARY-WATCH](#adapter-err-tls-primary-watch)
-- `[svelte-adapter-ws/runtime.tls] primary cert watch stopped after running, cluster hot-reload disabled (server keeps running)` - [ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST](#adapter-err-tls-primary-watch-lost)
+- `[svelte-adapter-ws/runtime.tls] primary cert watch failed to start, renewals are picked up by the check of the files every minute` - [ADAPTER-ERR-TLS-PRIMARY-WATCH](#adapter-err-tls-primary-watch)
+- `[svelte-adapter-ws/runtime.tls] primary cert watch stopped after running, renewals are picked up by the check of the files every minute` - [ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST](#adapter-err-tls-primary-watch-lost)
 - `[svelte-adapter-ws] a sveltekit:shutdown listener rejected` - [ADAPTER-ERR-SHUTDOWN-LISTENER-REJECTED](#adapter-err-shutdown-listener-rejected)
 - `[svelte-adapter-ws] a sveltekit:shutdown listener threw` - [ADAPTER-ERR-SHUTDOWN-LISTENER-THREW](#adapter-err-shutdown-listener-threw)
 - `[svelte-adapter-ws] in-flight requests did not finish within the shutdown budget (` - [ADAPTER-ERR-SHUTDOWN-REQUESTS-DROPPED](#adapter-err-shutdown-requests-dropped)
@@ -240,7 +256,6 @@ using the shared log prefix.
 | `runtime.subscription.removed` | `runtime.subscription` | debug | [src/runtime/handler/realtime.js](../src/runtime/handler/realtime.js) |
 | `vite.handler.recovered` | `vite.websocket` | info | [src/runtime/utils/operational-diagnostic.js](../src/runtime/utils/operational-diagnostic.js) |
 
-
 <a id="adapter-err-listen"></a>
 ## `ADAPTER-ERR-LISTEN`
 
@@ -259,10 +274,10 @@ using the shared log prefix.
 
 - **Code/event:** `vite.handler.load-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=vite.websocket event=vite.handler.load-failed severity=error] vite.handler.load-failed: Initial loading of the WebSocket handler`
-- **Cause:** The initial development WebSocket handler or one of its imports failed to load.
-- **Consequence:** The Vite HTTP server stays active, but WebSocket upgrades return HTTP 500 until a handler loads.
-- **Automatic recovery:** Vite retries the handler when its module graph changes again.
-- **Next action:** Fix the reported module error and save the handler or one of its dependencies; a dev-server restart is not required.
+- **Cause:** The development WebSocket handler failed to load or initialize before its first successful start.
+- **Consequence:** The Vite HTTP server stays active. WebSocket upgrades return HTTP 500 and authentication is unavailable until a handler initializes.
+- **Automatic recovery:** Vite retries on module graph changes. After an init rejection and successful cleanup, an authentication POST or upgrade also retries after one second. Repeated failures double the delay up to 30 seconds.
+- **Next action:** Check the handler and its dependencies. Fix the error and save the handler or a dependency. A dev-server restart is not required for a module error.
 - **Operator shortlink:** `https://svti.me/ws-handler-load`
 - **Runtime help:** `docs/errors.md#adapter-err-vite-load`
 - **Runtime sources:** [src/vite.js](../src/vite.js)
@@ -273,9 +288,9 @@ using the shared log prefix.
 - **Code/event:** `vite.handler.reload-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=vite.websocket event=vite.handler.reload-failed severity=error] vite.handler.reload-failed: Hot reloading of the WebSocket handler`
 - **Cause:** A development handler hot reload failed after an earlier handler had loaded.
-- **Consequence:** Existing WebSocket connections keep the previous handler, but new upgrades return HTTP 500 until recovery.
-- **Automatic recovery:** Vite retries the handler when its module graph changes again.
-- **Next action:** Fix the reported module error and save the handler or one of its dependencies; a dev-server restart is not required.
+- **Consequence:** Existing WebSocket connections keep the previous handler after an import failure. They close before a replacement initializes. New upgrades and authentication return HTTP 500 until recovery.
+- **Automatic recovery:** Vite retries on module graph changes. After an init rejection and successful cleanup, an authentication POST or upgrade also retries after one second. Repeated failures double the delay up to 30 seconds.
+- **Next action:** Check the handler and its dependencies. Fix the error and save the handler or a dependency. A dev-server restart is not required for a module error.
 - **Operator shortlink:** `https://svti.me/ws-handler-load`
 - **Runtime help:** `docs/errors.md#adapter-err-vite-reload`
 - **Runtime sources:** [src/vite.js](../src/vite.js)
@@ -358,13 +373,25 @@ using the shared log prefix.
 ## `ADAPTER-ERR-RELAY-CODEC-FAILED`
 
 - **Code/event:** `relay.codec.failed`
-- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.relay event=relay.codec.failed severity=error] A relayed wire codec failed to encode on this worker; the affected connections received that frame as JSON.`
-- **Cause:** A publishWire from another worker carried a registered codec, and re-encoding it here for this worker's binary-capable subscribers threw or returned something other than a Uint8Array, null or undefined. The publishing worker may never have called the codec for that value, because it had no capable subscriber of its own.
-- **Consequence:** The frame still reaches every subscriber on this worker: the connections the codec failed for receive its JSON envelope. A stateless or baseline codec keeps no per-connection state, so the next frame is encoded again; a stateful codec that failed against a connection's own state may have advanced it, so that connection stays on JSON for the capability until it reconnects. Nothing is thrown into the relay, so the worker and both relay transports keep running. A direct application call to the codec still throws to its caller.
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.relay event=relay.codec.failed severity=error] A wire codec failed to encode for connections on this worker; they received that frame as JSON.`
+- **Cause:** A codec threw, returned something other than a Uint8Array, null or undefined, or left a `schemaVersion` outside 0 through 127 while it encoded for binary-capable subscribers of this worker: either a publishWire relayed from another worker, which may never have called the codec for that value itself, or a stateful codec in a local publishWire or publishWireBatch.
+- **Consequence:** The frame still reaches every subscriber on this worker: the connections the codec failed for receive its JSON envelope. A stateless or baseline codec keeps no per-connection state, so the next frame is encoded again; a stateful codec that failed against a connection's own state may have advanced it, so that connection stays on JSON for the capability until it reconnects. Later subscribers and the other workers are not affected, and nothing is thrown to the publisher or into the relay. A stateless codec that fails in a local publish still throws to its caller before anything is sent, and so do sendWire and sendWireBatch.
 - **Automatic recovery:** Yes for a stateless or baseline codec, from the next frame. Partial for a stateful codec: delivery continues as JSON for the affected connection, and a fresh connection negotiates binary again.
-- **Next action:** The event is emitted once per codec and failure kind per minute; a later event with a repeated count above zero summarizes the rest of that minute: repeated counts relayed frames whose encode failed and were not reported on their own, one per frame however many connections it degraded, and its topic and connections are null. Read the failure attribute (encode-threw or invalid-payload) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec's error message is not reported because it can echo the payload; reproduce with the same value in a test.
+- **Next action:** The event is emitted once per codec and failure kind per minute; a later event with a repeated count above zero summarizes the rest of that minute: repeated counts frames whose encode failed and were not reported on their own, one per frame however many connections it degraded, and its topic and connections are null. Read the failure attribute (encode-threw, invalid-payload or invalid-version) and the capability attribute, then make that codec total over every value the application publishes on the topic, or decline a value it cannot encode by returning null. The codec's error message is not reported because it can echo the payload; reproduce with the same value in a test.
 - **Runtime help:** `docs/errors.md#adapter-err-relay-codec-failed`
 - **Runtime sources:** [src/runtime/handler/relay-wire-encoding.js](../src/runtime/handler/relay-wire-encoding.js), [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/testing.js](../src/testing.js)
+
+<a id="adapter-err-relay-watch-failed"></a>
+## `ADAPTER-ERR-RELAY-WATCH-FAILED`
+
+- **Code/event:** `relay.watch.failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.relay event=relay.watch.failed severity=error] Server code that watches relayed events threw. The event reached the sockets of this worker.`
+- **Cause:** A library that keeps state on the server, such as svelte-realtime, watches a topic on this worker and its callback threw for an event another worker published.
+- **Consequence:** The server-side state on this worker has not taken in the event and can differ from the other workers. The connected clients got the event, and other callbacks on the topic ran.
+- **Automatic recovery:** No for this event. The next event on the topic is passed on as usual.
+- **Next action:** Read the error attribute and fix the callback in the library or in the reducer it runs.
+- **Runtime help:** `docs/errors.md#adapter-err-relay-watch-failed`
+- **Runtime sources:** [src/runtime/utils/relay-watch.js](../src/runtime/utils/relay-watch.js)
 
 <a id="adapter-err-cluster-worker-error"></a>
 ## `ADAPTER-ERR-CLUSTER-WORKER-ERROR`
@@ -408,8 +435,8 @@ using the shared log prefix.
 - **Code/event:** `invariant.violated`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.assertion event=invariant.violated severity=`
 - **Cause:** A framework-internal assertion failed. The message is the assertion category and the severity is chosen by the call site, so both vary.
-- **Consequence:** Depends on the tier. A recorded violation appears in the platform.assertions map; a development-only assertion is logged and thrown WITHOUT being recorded there, so an empty map does not mean none fired. At the fatal tier the process is scheduled to exit with a dedicated status code.
-- **Automatic recovery:** None for the condition itself. A fatal-tier violation exits the process; recovery is the process manager restarting it.
+- **Consequence:** Depends on the tier. A recorded violation appears in the platform.assertions map; a development-only assertion is logged and thrown WITHOUT being recorded there, so an empty map does not mean none fired. At the fatal tier the worker is scheduled to exit with a dedicated status code and the supervisor replaces it.
+- **Automatic recovery:** None for the condition itself. A fatal-tier violation exits the worker, which is replacement rather than recovery.
 - **Next action:** Read the severity first, because it selects the tier and therefore the blast radius, then the category and context attributes. These are library-internal invariants, so a violation is an adapter defect rather than an application misconfiguration; report it with both attributes.
 - **Runtime help:** `docs/errors.md#adapter-err-invariant`
 - **Runtime sources:** [src/runtime/utils/assertions.js](../src/runtime/utils/assertions.js)
@@ -479,19 +506,31 @@ using the shared log prefix.
 
 - **Code/event:** `pressure.listener-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.pressure event=pressure.listener-failed severity=error] A pressure listener failed.`
-- **Cause:** An application listener registered through platform.onPressure for pressure-state notifications threw.
+- **Cause:** An application listener registered through platform.onPressure for pressure-state notifications threw or rejected.
 - **Consequence:** That listener missed the notification. Pressure accounting itself is unaffected, so shedding and limits still apply.
 - **Automatic recovery:** Yes. A throwing listener stays registered and is called again on the next notification.
 - **Next action:** Fix the listener. Application code that reacts to pressure by shedding load is not running while it throws, so the process can stay under pressure longer than intended.
 - **Runtime help:** `docs/errors.md#adapter-err-pressure-listener`
 - **Runtime sources:** [src/runtime/handler/pressure-metrics.js](../src/runtime/handler/pressure-metrics.js)
 
+<a id="adapter-err-callback-rejected"></a>
+## `ADAPTER-ERR-CALLBACK-REJECTED`
+
+- **Code/event:** `runtime.callback.rejected`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.callback event=runtime.callback.rejected severity=error] An async callback of the application rejected. Nothing waits for it, so nothing else changed.`
+- **Cause:** A callback that is only told about something returned a promise that rejected. The callback attribute names it, such as publish onCommit or group onLeave. It is also reported when a function whose value is needed at once, such as presence select, is async and rejects.
+- **Consequence:** The work of that callback is not finished. The publish, the membership change or the limit it was told about stands.
+- **Automatic recovery:** None. The callback runs again the next time.
+- **Next action:** Handle the failure inside the callback. Make a function synchronous when its value is needed at once.
+- **Runtime help:** `docs/errors.md#adapter-err-callback-rejected`
+- **Runtime sources:** [src/runtime/utils/callback-result.js](../src/runtime/utils/callback-result.js)
+
 <a id="adapter-err-pressure-rate-listener"></a>
 ## `ADAPTER-ERR-PRESSURE-RATE-LISTENER`
 
 - **Code/event:** `pressure.publish-rate-listener-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.pressure event=pressure.publish-rate-listener-failed severity=error] A publish-rate listener failed.`
-- **Cause:** An application listener registered for publish-rate notifications threw.
+- **Cause:** An application listener registered for publish-rate notifications threw or rejected.
 - **Consequence:** That listener missed the notification. Rate accounting is unaffected.
 - **Automatic recovery:** Yes. The listener stays registered and is called again.
 - **Next action:** Fix the listener, and check whether it was the component expected to throttle publishing.
@@ -540,7 +579,7 @@ using the shared log prefix.
 - **Code/event:** `egress.publish-refused`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.egress event=egress.publish-refused severity=warn] A publish crossed a configured egress ceiling and was refused.`
 - **Cause:** A publish-family call would have taken one topic or one tenant past a `websocket.egress` ceiling for the current window, so it was refused before anything was stamped, serialized, or written to a socket. Per (scope, topic) the line is throttled to once a minute through a bounded dedup table, so it reports the condition rather than every refusal; the exact counts are `egress_refused_total{scope}` and the pressure snapshot egress figures.
-- **Consequence:** The refused publish delivered nothing anywhere: no local subscriber received it, no cross-worker relay fired, and no sequence number was consumed, so subscribers see no gap. The caller received the refusal shape (`false`, a zero count, or `{ seq: null, delivered: 0 }` on the game lane) and owns any retry.
+- **Consequence:** No local subscriber received the refused publish, the worker relay did not fire, and no sequence number was consumed, so subscribers see no gap. A Redis bus can still relay it to other instances, where a retry then arrives twice. The caller received the refusal shape (`false`, a zero count, or `{ seq: null, delivered: 0 }` on the game lane) and owns any retry.
 - **Automatic recovery:** Yes, by time: the window rotates (default 1000 ms) and publishing under the ceiling resumes on its own. Relayed frames from sibling workers are never refused.
 - **Next action:** Decide whether the traffic or the ceiling is wrong. The attributes name the scope, the dimension (messages, bytes, or deliveries), and the configured limit; read the topic reference beside your `pressure.topPublishers` deliveries figures to see whether one publisher is spending the budget. Raise the ceiling in `websocket.egress` if the load is intended. On the dev plugin this event is the whole report: dev enforces the ceilings live but registers no metrics and reports its pressure egress figures as zeros, so the counts named above exist only in production and createTestServer.
 - **Runtime help:** `docs/errors.md#adapter-err-egress-refused`
@@ -576,9 +615,9 @@ using the shared log prefix.
 - **Code/event:** `resume.hook-failed`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.resume event=resume.hook-failed severity=error] The resume hook threw; the client falls back to a fresh subscribe.`
 - **Cause:** The application resume hook threw while answering a client GAP-FILL request, so some or all of the replay frames it owed were never sent. The same hook failing on the subscribe-time backfill is ADAPTER-ERR-RECOVER-HOOK instead.
-- **Consequence:** The client is still sent `resumed`, because that ack is not conditional on the hook. It therefore believes its gap was handled and reports nothing. Whether the history is actually recovered depends on whether the subscribe frames it sends next carry recover offsets; if they do not, the gap is permanent and silent on both sides.
-- **Automatic recovery:** None for the gap. Despite the message text, no fallback subscribe is triggered by this failure - the client simply continues its normal sequence.
-- **Next action:** Fix the hook if resume coverage matters for these topics, and do not read a `resumed` ack as evidence a gap was filled. Clients that subscribe with recover offsets recover anyway; clients that do not are missing history without any signal. Register setOperationalEventSink from svelte-adapter-ws/observability to receive resume.hook-failed with its stable errorId and bounded name, code and message projection (or log inside the hook when debugging full stack traces). The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
+- **Consequence:** The client gets `truncated` on `__replay:{topic}` for every topic handed to the hook, also for one the hook had finished, and then `resumed`, because that ack is not conditional on the hook.
+- **Automatic recovery:** A client that handles `truncated` loads the topic again. The server neither repeats the hook nor triggers a subscribe.
+- **Next action:** Fix the hook and check its store. Do not read a `resumed` ack as evidence that a gap was filled: a `truncated` before it says that it was not. Register setOperationalEventSink from svelte-adapter-ws/observability to receive resume.hook-failed with its stable errorId and bounded name, code and message projection (or log inside the hook when debugging full stack traces). The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-resume-hook`
 - **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler/realtime.js](../src/runtime/handler/realtime.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
@@ -642,6 +681,18 @@ using the shared log prefix.
 - **Runtime help:** `docs/errors.md#adapter-err-ssr-length`
 - **Runtime sources:** [src/runtime/handler/ssr.js](../src/runtime/handler/ssr.js)
 
+<a id="adapter-err-static-file-changed"></a>
+## `ADAPTER-ERR-STATIC-FILE-CHANGED`
+
+- **Code/event:** `runtime.static.file-changed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.static event=runtime.static.file-changed severity=error] A static file changed on disk since the start; restart the server to serve it.`
+- **Cause:** A static file that is read from disk on each request (above 4 MiB, or beyond 64 MiB in total) was replaced or touched while the server runs, usually by a deploy into the build directory in use.
+- **Consequence:** Every request for that file's content answers 500, because the new bytes do not fit the ETag, type and length of the file indexed at startup. Other files are not affected. Reported once per file in each worker, with its path below the build directory.
+- **Automatic recovery:** None, unless the indexed file comes back with its time.
+- **Next action:** Restart the server. Deploy into a new directory and switch over, instead of writing into the one a server reads from.
+- **Runtime help:** `docs/errors.md#adapter-err-static-file-changed`
+- **Runtime sources:** [src/runtime/handler/static-assets.js](../src/runtime/handler/static-assets.js)
+
 <a id="adapter-err-upgrade-hook"></a>
 ## `ADAPTER-ERR-UPGRADE-HOOK`
 
@@ -694,12 +745,36 @@ using the shared log prefix.
 ## `ADAPTER-ERR-SUBSCRIBE-OPEN`
 
 - **Code/event:** `runtime.subscription.open`
-- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic, because nothing decides who may. Export a subscribe hook that checks the topic, or set websocket.authorizeWireSubscribe to true. Set it to false to state that every topic is public.`
-- **Cause:** WebSockets are on, the handler exports no subscribe or subscribeBatch hook of its own, and authorizeWireSubscribe is neither set nor armed by the time init has finished. A plugin hook that only keeps its own records does not count as a decision.
-- **Consequence:** Every connected client can subscribe to every topic whose name it knows or guesses, except system topics starting with __. That includes topics the server joins a client to in its open hook, such as one per user: checking who connects in the upgrade hook does not limit what that client may read.
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription event=runtime.subscription.open severity=warn] Any client can subscribe to any topic. Check access in subscribeBatch if present, or in subscribe. To require a server grant for each topic, set websocket.authorizeWireSubscribe to "strict". Set it to false to declare public access.`
+- **Cause:** WebSockets are on without an upgrade hook, an explicit authorization setting or a gate at the end of init. The active subscription hook is missing or only records plugin state. When both hooks are exported, subscribeBatch handles even a single subscription.
+- **Consequence:** Every connected client can subscribe to every topic whose name it knows or guesses, except system topics starting with __. That includes topics the server joins a client to in its open hook, such as one per user.
 - **Automatic recovery:** None, and nothing is refused. The line is printed once per process after init; subscriptions are admitted as before.
-- **Next action:** Export a subscribe hook from the WebSocket handler that returns false for a topic the connection may not read, or set websocket.authorizeWireSubscribe to true (and repeat it on the uws() dev plugin) so clients can only join topics the server granted. When every topic is meant to be public, set it to false: that states the choice and the line is not printed.
+- **Next action:** Check access in subscribeBatch if you export it, or in subscribe otherwise. To require a server grant for every topic, set websocket.authorizeWireSubscribe to strict. Set it to false to declare public access and silence the warning.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-open`
+- **Runtime sources:** [src/runtime/utils/open-subscribe-notice.js](../src/runtime/utils/open-subscribe-notice.js)
+
+<a id="adapter-err-subscribe-ungranted"></a>
+## `ADAPTER-ERR-SUBSCRIBE-UNGRANTED`
+
+- **Code/event:** `runtime.subscription.ungranted`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription event=runtime.subscription.ungranted severity=warn] A client subscription was refused because the handler exports upgrade and nothing granted the topic. Grant it with platform.subscribe(ws, topic), or check access in subscribeBatch if present or in subscribe. Only if every topic is public, set websocket.authorizeWireSubscribe to false.`
+- **Cause:** The handler exports upgrade, authorizeWireSubscribe is not set or armed, and no hook of the application decides who may subscribe. A client then needs a server grant for each topic, and one asked for a topic without a grant. A plugin hook that only keeps its own records does not decide.
+- **Consequence:** That subscription and every other one without a grant is refused with FORBIDDEN. The client gets no events for the topic unless the server joined it with ws.subscribe, which is not a grant.
+- **Automatic recovery:** None. The line is printed once per process at the first such refusal; later refusals are only reported to the client.
+- **Next action:** Grant the topic from the server with platform.subscribe(ws, topic), for example in the open hook; call it there before anything you await. A client that asks while that call waits for a subscribe hook gets its answer. Or check access in subscribeBatch if you export it, or in subscribe otherwise. When every topic is public, set websocket.authorizeWireSubscribe to false.
+- **Runtime help:** `docs/errors.md#adapter-err-subscribe-ungranted`
+- **Runtime sources:** [src/runtime/utils/open-subscribe-notice.js](../src/runtime/utils/open-subscribe-notice.js)
+
+<a id="adapter-err-snapshot-unheld"></a>
+## `ADAPTER-ERR-SNAPSHOT-UNHELD`
+
+- **Code/event:** `runtime.subscription.snapshot-unheld`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscription event=runtime.subscription.snapshot-unheld severity=warn] A client asked for the snapshot of a topic its connection does not hold, such as the people or the cursors of a room, and was refused. Its page stays empty. Read the topic on that page with on(topic), or grant it on the server with platform.subscribe(ws, topic).`
+- **Cause:** A page that only watches, for example with presence(topic) or cursor(topic) alone, asks for a snapshot without subscribing to the topic. Such a request needs the topic itself on the connection when the application exports a subscription hook of its own, when it exports upgrade and websocket.authorizeWireSubscribe is not false, or when a prefix gate guards the topic. ws.subscribe(topic) does not count, and neither does ws.subscribe of the __cursor: or __presence: topic.
+- **Consequence:** That connection gets no snapshot and no updates for the topic. Nothing is sent to the client and nothing else changes.
+- **Automatic recovery:** None. The line is printed once per process, one second after such a refusal, if the connection still does not hold the topic, waits for no hook about it and was refused no subscription.
+- **Next action:** Read the topic on the page with on(topic), or grant it with platform.subscribe(ws, topic). To watch without appearing in the list, call trackedSubscribe(ws, topic) from svelte-adapter-ws/subscriptions on the server. If every room is public and the subscribe hook only records, export it through markSideEffectHooks(hooks, names, { observerCheck: true }); behind an upgrade hook, also set websocket.authorizeWireSubscribe to false.
+- **Runtime help:** `docs/errors.md#adapter-err-snapshot-unheld`
 - **Runtime sources:** [src/runtime/utils/open-subscribe-notice.js](../src/runtime/utils/open-subscribe-notice.js)
 
 <a id="adapter-err-subscribe-hook-loop"></a>
@@ -722,7 +797,7 @@ using the shared log prefix.
 - **Cause:** WebSockets are enabled and maxConnections is zero or absent.
 - **Consequence:** The worker has no overall ceiling on pending upgrades and open sockets. Other configured limits still apply.
 - **Automatic recovery:** The server continues to accept connections. The warning appears once at startup.
-- **Next action:** Set websocket.upgradeAdmission.maxConnections to a positive integer that fits the file descriptor and memory budget of one worker. Budget at least maxConnections times maxBackpressure for queued writes, plus application state and socket buffers.
+- **Next action:** Set websocket.upgradeAdmission.maxConnections to a positive integer that fits the file descriptor and memory budget of one worker. Clients that stop reading can queue up to maxConnections * maxBackpressure bytes.
 - **Runtime help:** `docs/errors.md#adapter-err-connection-unbounded`
 - **Runtime sources:** [src/runtime/handler/realtime.js](../src/runtime/handler/realtime.js)
 
@@ -749,6 +824,18 @@ using the shared log prefix.
 - **Next action:** For error, fix the callback or the dependency it reads; resolve authorization from state the worker already holds where possible and keep remote lookups for misses. For invalid-result, return a boolean. For timeout, make the decision faster or raise timeoutMs within 2147483647. For unattributed, report it: every adapter frame can be described. For reset, install the policy once and let initialization finish.
 - **Runtime help:** `docs/errors.md#adapter-err-delivery-authorization-failed`
 - **Runtime sources:** [src/runtime/utils/delivery-authorization.js](../src/runtime/utils/delivery-authorization.js)
+
+<a id="adapter-err-delivery-observer-failed"></a>
+## `ADAPTER-ERR-DELIVERY-OBSERVER-FAILED`
+
+- **Code/event:** `ws.delivery-observer.failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.websocket event=ws.delivery-observer.failed severity=error] The platform.observeDelivery callback failed.`
+- **Cause:** The attribute phase says where. decision: the observer threw, or returned something other than a boolean, a function or nothing, such as the promise of an async function. settlement: the function it had returned threw when it was told the outcome, or its promise rejected.
+- **Consequence:** decision: the event did not go out to the subscribers on this worker. settlement: the event is not affected, but the accounting of the application can lack it. Reported at most once in ten seconds per phase; the attribute repeated counts the failures left out since the last report.
+- **Automatic recovery:** The next event is asked about as usual.
+- **Next action:** Read the error attribute and fix the callback. It has to answer synchronously from state the worker already holds.
+- **Runtime help:** `docs/errors.md#adapter-err-delivery-observer-failed`
+- **Runtime sources:** [src/runtime/utils/delivery-observer.js](../src/runtime/utils/delivery-observer.js)
 
 <a id="adapter-err-attribution"></a>
 ## `ADAPTER-ERR-ATTRIBUTION`
@@ -778,11 +865,11 @@ using the shared log prefix.
 ## `ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT`
 
 - **Code/event:** `subscribe.batch-result-read-failed`
-- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=subscribe.batch-result-read-failed severity=error] Reading the subscribeBatch result threw; every topic in the batch was denied INTERNAL_ERROR.`
-- **Cause:** The subscribeBatch hook returned a value whose properties threw while being read, typically a getter or a proxy.
-- **Consequence:** Every topic in that batch is denied with INTERNAL_ERROR, exactly as though the hook itself had thrown.
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=subscribe.batch-result-read-failed severity=error] A subscribeBatch answer could not be read; every topic it decides was denied INTERNAL_ERROR.`
+- **Cause:** The subscribeBatch hook returned something other than a plain object or nothing, such as an array, a Map, false or a string; it gave a topic a value other than false, a string, true, null or undefined, such as a number, an object or a promise that was not awaited; or reading its answer threw, typically in a getter or a proxy.
+- **Consequence:** One unreadable value denies its own topic with INTERNAL_ERROR. In every other case all topics in that batch are denied with INTERNAL_ERROR, exactly as though the hook itself had thrown.
 - **Automatic recovery:** None by default. With retryDenied: ['INTERNAL_ERROR'], the bundled client retries up to three times. Each retry runs the hook again.
-- **Next action:** Return a plain object keyed by topic from the hook, and keep property reads on it free of side effects. An array is not that shape: its entries are read back under index keys, so its denials name topics like 0 and 1 and every real topic requested is silently allowed. Register setOperationalEventSink from svelte-adapter-ws/observability to receive subscribe.batch-result-read-failed with its stable errorId and bounded name, code and message projection (or log inside the hook when debugging full stack traces). The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
+- **Next action:** Return a plain object keyed by topic from the hook, and keep property reads on it free of side effects. Give a topic false or a reason string to refuse it, and true, null, undefined or no entry to allow it. Return nothing to allow the whole batch. For an answer of the wrong type the message names that type, at most once a minute for each hook. Register setOperationalEventSink from svelte-adapter-ws/observability to receive subscribe.batch-result-read-failed with its stable errorId and bounded name, code and message projection (or log inside the hook when debugging full stack traces). The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-batch-result`
 - **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/runtime/handler/realtime.js](../src/runtime/handler/realtime.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
@@ -790,11 +877,11 @@ using the shared log prefix.
 ## `ADAPTER-ERR-SUBSCRIBE-HOOK`
 
 - **Code/event:** `subscribe.hook-failed`
-- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=subscribe.hook-failed severity=error] The subscribe hook threw; the subscribe was denied INTERNAL_ERROR.`
-- **Cause:** The application subscribe authorization hook threw for a single topic.
-- **Consequence:** That subscribe is denied with INTERNAL_ERROR. Authorization is fail-closed, and the reason is deliberately distinct: returning false denies with FORBIDDEN, so a throw is reported as a fault rather than as a refusal.
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.subscribe event=subscribe.hook-failed severity=error] The subscribe hook threw or gave an unreadable answer; the subscribe was denied INTERNAL_ERROR.`
+- **Cause:** The application subscribe authorization hook threw for a single topic, or it answered with something other than false, a string, true, null or undefined, such as a number, an object, a Response or an Error.
+- **Consequence:** That subscribe is denied with INTERNAL_ERROR. Authorization is fail-closed, and the reason is deliberately distinct: returning false denies with FORBIDDEN, so a throw or an unreadable answer is reported as a fault rather than as a refusal.
 - **Automatic recovery:** None by default. With retryDenied: ['INTERNAL_ERROR'], the bundled client retries up to three times. Each retry runs the hook again.
-- **Next action:** Read the attached error and check the hook and its dependencies for errors or timeouts. INTERNAL_ERROR here means the authorization check failed. A permission decision returns FORBIDDEN or UNAUTHENTICATED. Register setOperationalEventSink from svelte-adapter-ws/observability to receive subscribe.hook-failed with its stable errorId and bounded name, code and message projection (or log inside the hook when debugging full stack traces). The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
+- **Next action:** Read the attached error and check the hook and its dependencies for errors or timeouts. INTERNAL_ERROR here means the authorization check failed. A permission decision returns FORBIDDEN or UNAUTHENTICATED. If the message names the type of an answer instead, return false or a reason string to refuse, and true, null or undefined to allow; it is printed at most once a minute for each hook. Register setOperationalEventSink from svelte-adapter-ws/observability to receive subscribe.hook-failed with its stable errorId and bounded name, code and message projection (or log inside the hook when debugging full stack traces). The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-subscribe-hook`
 - **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler/platform.js](../src/runtime/handler/platform.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
@@ -838,11 +925,11 @@ using the shared log prefix.
 ## `ADAPTER-ERR-TLS-WATCH`
 
 - **Code/event:** `tls.watch-failed`
-- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.tls event=tls.watch-failed severity=error] The certificate directory watch failed to start; hot reload is disabled and no renewal will be seen.`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.tls event=tls.watch-failed severity=error] The certificate directory watch failed to start; a renewal is picked up by the check of the files every minute.`
 - **Cause:** The filesystem watch on the certificate directory or its parent could not be established. Both directories must permit watching.
-- **Consequence:** Certificate hot reload is off for the process lifetime and the TLS degraded state is set - and stays set, because no later reload can resurrect the watcher. One arm-time catch-up read runs right after this failure, so a renewal already on disk at that moment is still served; nothing that lands afterwards is ever picked up, and the failure surfaces much later as an expired certificate.
-- **Automatic recovery:** None for the watch itself: it is not retried, so this does not resolve without a restart. The arm-time catch-up may still swap in a renewal that was already on disk when the watch failed; the degraded state and its expiry sentinel survive even that success.
-- **Next action:** Fix the path or permissions and restart the process. Until then, treat certificate renewal as requiring a restart, and alert on certificate expiry independently. In a clustered deployment the primary reports its own watch failure separately as ADAPTER-ERR-TLS-PRIMARY-WATCH.
+- **Consequence:** The status of the certificate and key files is still compared once a minute, so a renewal is served within about a minute instead of at once. The TLS degraded state is set and stays set, because no later reload can resurrect the watcher.
+- **Automatic recovery:** None. The watch is not retried, but renewals are picked up all the same; the degraded state and its expiry sentinel survive them.
+- **Next action:** Fix the path or permissions. A restart brings the watch back and is not needed for renewals. In a clustered deployment the primary reports its own watch failure separately as ADAPTER-ERR-TLS-PRIMARY-WATCH.
 - **Runtime help:** `docs/errors.md#adapter-err-tls-watch`
 - **Runtime sources:** [src/runtime/handler/tls.js](../src/runtime/handler/tls.js)
 
@@ -850,11 +937,11 @@ using the shared log prefix.
 ## `ADAPTER-ERR-TLS-WATCH-LOST`
 
 - **Code/event:** `tls.watch-lost`
-- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.tls event=tls.watch-lost severity=error] The certificate directory watch stopped after running; hot reload is disabled and no further renewal will be seen.`
-- **Cause:** A watch that started successfully died later. The platform reported an error on the certificate or parent watch, or a native directory notification showed that the certificate directory was removed, replaced or moved. A retained directory descriptor prevents inode reuse from hiding replacement where the platform supports it; the parent watch also detects removal while that descriptor remains open. This happens while the process is serving rather than at boot.
-- **Consequence:** Certificate hot reload is off from that moment for the process lifetime, and the TLS degraded state is set and stays set. A directory replaced by a new one at the same path is read once more, so a certificate that arrived with the replacement is served; after that, and in every other case, whatever this instance serves is what it keeps serving, and the failure surfaces much later as an expired certificate.
-- **Automatic recovery:** None. The watch is not re-armed, so this does not resolve without a restart.
-- **Next action:** Find what happened to the certificate directory - a redeployed secret volume that replaced the directory rather than the files in it is the usual cause - and restart the process. Until then, treat certificate renewal as requiring a restart and alert on certificate expiry independently.
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.tls event=tls.watch-lost severity=error] The certificate directory watch stopped after running; a renewal is picked up by the check of the files every minute.`
+- **Cause:** A watch that started successfully died later. The certificate or parent watch emitted an error event, a target notification found the certificate directory removed or replaced by checking its identity, or a parent notification detected removal, replacement or movement. A retained directory descriptor prevents inode reuse from hiding identity changes where supported; the parent watch detects removal while that descriptor remains open. This happens while the process is serving rather than at boot.
+- **Consequence:** The status of the certificate and key files is still compared once a minute, so a renewal is served within about a minute instead of at once. A directory replaced by a new one at the same path is read once more right away. The TLS degraded state is set and stays set.
+- **Automatic recovery:** None. The watch is not re-armed, but renewals are picked up all the same.
+- **Next action:** Find what happened to the certificate directory - a redeployed secret volume that replaced the directory rather than the files in it, or a directory removed and rebuilt. A restart brings the watch back and is not needed for renewals.
 - **Runtime help:** `docs/errors.md#adapter-err-tls-watch-lost`
 - **Runtime sources:** [src/runtime/handler/tls.js](../src/runtime/handler/tls.js)
 
@@ -920,19 +1007,6 @@ using the shared log prefix.
 - **Runtime help:** `docs/errors.md#adapter-err-cluster-config-reuseport`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
 
-<a id="adapter-err-platform-argument"></a>
-## `ADAPTER-ERR-PLATFORM-ARGUMENT`
-
-- **Code/event:** `platform.argument.invalid`
-- **Message prefix:** `[svelte-adapter-ws] Invalid platform argument. `
-- **Cause:** A send or batch call received an unsupported argument.
-- **Consequence:** A missing socket drops the message. An empty recipient set returns zero. Array-like input publishes its indexed entries.
-- **Automatic recovery:** Each method warns once. Later calls with valid arguments work normally.
-- **Next action:** Check the socket lookup, pass a synchronous filter to sendTo and supply an array of messages to batch.
-- **Operator shortlink:** `https://svti.me/adapter-platform`
-- **Runtime help:** `docs/errors.md#adapter-err-platform-argument`
-- **Runtime sources:** [src/runtime/utils/publish-options.js](../src/runtime/utils/publish-options.js)
-
 <a id="adapter-err-tls-incomplete"></a>
 ## `ADAPTER-ERR-TLS-INCOMPLETE`
 
@@ -958,6 +1032,19 @@ using the shared log prefix.
 - **Operator shortlink:** `https://svti.me/adapter-trouble`
 - **Runtime help:** `docs/errors.md#adapter-err-origin-host-pin`
 - **Runtime sources:** [src/runtime/utils/origin.js](../src/runtime/utils/origin.js)
+
+<a id="adapter-err-platform-argument"></a>
+## `ADAPTER-ERR-PLATFORM-ARGUMENT`
+
+- **Code/event:** `platform.argument.invalid`
+- **Message prefix:** `[svelte-adapter-ws] Invalid platform argument. `
+- **Cause:** A send or batch call received an unsupported argument.
+- **Consequence:** A missing socket drops the message. An empty recipient set returns zero. Array-like input publishes its indexed entries.
+- **Automatic recovery:** Each method warns once. Later calls with valid arguments work normally.
+- **Next action:** Check the socket lookup, pass a synchronous filter to sendTo and supply an array of messages to batch.
+- **Operator shortlink:** `https://svti.me/adapter-platform`
+- **Runtime help:** `docs/errors.md#adapter-err-platform-argument`
+- **Runtime sources:** [src/runtime/utils/publish-options.js](../src/runtime/utils/publish-options.js)
 
 <a id="adapter-err-tls-files"></a>
 ## `ADAPTER-ERR-TLS-FILES`
@@ -1011,11 +1098,11 @@ using the shared log prefix.
 ## `ADAPTER-ERR-TLS-PRIMARY-WATCH`
 
 - **Code/event:** `tls.primary.watch-failed`
-- **Message prefix:** `[svelte-adapter-ws/runtime.tls] primary cert watch failed to start, cluster hot-reload disabled (server keeps running)`
+- **Message prefix:** `[svelte-adapter-ws/runtime.tls] primary cert watch failed to start, renewals are picked up by the check of the files every minute`
 - **Cause:** The filesystem watch on the certificate directory or its parent could not start on the cluster primary, commonly a not-yet-mounted secret volume, a mistyped path or permissions that deny watching either directory.
-- **Consequence:** Cluster-wide certificate hot reload is off for the process lifetime: with no watcher on the primary, no worker is ever told to reload, so the whole fleet serves its current certificate until it expires. The primary enters the degraded TLS state; readiness probes stay green throughout.
-- **Automatic recovery:** None. The watch is not retried, so this does not resolve without a restart.
-- **Next action:** Fix the path or permissions and restart the primary. Until then, treat certificate renewal as requiring a restart and alert on certificate expiry independently.
+- **Consequence:** The primary still compares the status of the certificate and key files once a minute and tells every worker about a change, so a renewal is served within about a minute instead of at once. The primary enters the degraded TLS state for the process lifetime; readiness probes stay green throughout.
+- **Automatic recovery:** None. The watch is not retried, but renewals are picked up all the same.
+- **Next action:** Fix the path or permissions. A restart brings the watch back and is not needed for renewals.
 - **Runtime help:** `docs/errors.md#adapter-err-tls-primary-watch`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
 
@@ -1023,11 +1110,11 @@ using the shared log prefix.
 ## `ADAPTER-ERR-TLS-PRIMARY-WATCH-LOST`
 
 - **Code/event:** `tls.primary.watch-lost`
-- **Message prefix:** `[svelte-adapter-ws/runtime.tls] primary cert watch stopped after running, cluster hot-reload disabled (server keeps running)`
-- **Cause:** A certificate or parent directory watch on the cluster primary reported an error, or a native notification showed that the certificate directory was removed, replaced or moved. The primary retains a directory descriptor where supported to prevent inode reuse from hiding replacement, and watches the parent to detect removal while that descriptor remains open. A redeployed secret volume that replaces the directory rather than the files in it lands as the replaced case.
-- **Consequence:** Cluster-wide certificate hot reload is off from that moment: with no watcher on the primary, no worker is ever told to reload, so the whole fleet serves its current certificate until it expires. A directory replaced by a new one at the same path is read once more and that reload is broadcast, so a certificate that arrived with the replacement is served. The primary enters the degraded TLS state and stays there; readiness probes stay green throughout.
-- **Automatic recovery:** None. The watch is not re-armed, so this does not resolve without a restart.
-- **Next action:** Find what happened to the certificate directory and restart the primary. Until then, treat certificate renewal as requiring a restart and alert on certificate expiry independently. A watch that never started at all is reported separately as ADAPTER-ERR-TLS-PRIMARY-WATCH.
+- **Message prefix:** `[svelte-adapter-ws/runtime.tls] primary cert watch stopped after running, renewals are picked up by the check of the files every minute`
+- **Cause:** On the cluster primary, the certificate or parent watch emitted an error event, a target notification found the certificate directory removed or replaced by checking its identity, or a parent notification detected removal, replacement or movement. The primary retains a directory descriptor where supported to prevent inode reuse from hiding identity changes, and watches the parent to detect removal while that descriptor remains open. A redeployed secret volume that replaces the directory rather than the files in it lands as the replaced case.
+- **Consequence:** The primary still compares the status of the certificate and key files once a minute and tells every worker about a change, so a renewal is served within about a minute instead of at once. A directory replaced by a new one at the same path is read once more right away, and that reload is broadcast. The primary enters the degraded TLS state and stays there; readiness probes stay green throughout.
+- **Automatic recovery:** None. The watch is not re-armed, but renewals are picked up all the same.
+- **Next action:** Find what happened to the certificate directory. A restart brings the watch back and is not needed for renewals. A watch that never started at all is reported separately as ADAPTER-ERR-TLS-PRIMARY-WATCH.
 - **Runtime help:** `docs/errors.md#adapter-err-tls-primary-watch-lost`
 - **Runtime sources:** [src/runtime/index.js](../src/runtime/index.js)
 
@@ -1134,24 +1221,24 @@ using the shared log prefix.
 
 - **Code/event:** `ws.shutdown-hook.threw`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.websocket event=ws.shutdown-hook.threw severity=error] The WebSocket shutdown hook threw or rejected; teardown continues.`
-- **Cause:** The `shutdown` export of the WebSocket handler threw synchronously or rejected while the server was closing.
+- **Cause:** The `shutdown` or `dispose` export of the WebSocket handler threw synchronously or rejected while the server was closing.
 - **Consequence:** Whatever that hook was flushing did not finish - final writes, external deregistration, or draining a queue. The throw is contained and the teardown carries on regardless, so the failure is reported through the operational sink. The same event is emitted for the same hook on all three surfaces: under the production runtime and createTestServer the listen socket closes after the hook, and on the dev server the hook runs from the server's own close event, so the socket is already gone by then.
 - **Automatic recovery:** None. Shutdown is best-effort and proceeds without the hook.
 - **Next action:** Fix the hook, then check whatever it was flushing for state left behind. Under the production runtime and createTestServer the hook is handed a `signal` it can watch to give up cleanly instead of throwing - but only when a shutdown budget is configured, and it is null without one. The dev server passes no such field at all, so a hook that reads it must tolerate undefined. Register setOperationalEventSink from svelte-adapter-ws/observability to receive this event with its stable errorId and bounded name, code and message projection. Stack and arbitrary error properties are omitted. The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
 - **Runtime help:** `docs/errors.md#adapter-err-ws-shutdown-hook-threw`
-- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/handler/app-shutdown-hook.js](../src/runtime/handler/app-shutdown-hook.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
+- **Runtime sources:** [src/runtime/utils/hook-failure-diagnostic.js](../src/runtime/utils/hook-failure-diagnostic.js), [src/runtime/utils/closing-hook.js](../src/runtime/utils/closing-hook.js), [src/vite.js](../src/vite.js)
 
 <a id="adapter-err-ws-shutdown-hook-unsettled"></a>
 ## `ADAPTER-ERR-WS-SHUTDOWN-HOOK-UNSETTLED`
 
 - **Code/event:** `ws.shutdown-hook.unsettled`
 - **Message prefix:** `[svelte-adapter-ws/runtime.websocket] the WebSocket shutdown hook has not settled after `
-- **Cause:** The `shutdown` export of the WebSocket handler was still running when the shutdown budget expired.
-- **Consequence:** The close path stops waiting and the drain proceeds anyway. The hook keeps running - user code cannot be interrupted - but nothing awaits it any more, so whether it finishes is a race against whatever ends the process next. It may well complete: under `createTestServer` the process often continues afterwards and the flush lands. What is gone is the guarantee, so a hook that prints this is one deploy timing away from losing whatever it was flushing. createTestServer prints the same line for the same hook.
+- **Cause:** The `shutdown` or `dispose` export of the WebSocket handler, or a `close` hook that `dispose` waits for, was still running when the shutdown budget or the 30-second development lifecycle deadline expired.
+- **Consequence:** The close path stops waiting and the listen socket closes anyway. The hook keeps running - user code cannot be interrupted - but nothing awaits it any more, so whether it finishes is now a race against whatever ends the process next. It may well complete: under `createTestServer` the process often continues afterwards and the flush lands. What is gone is the guarantee, so a hook that prints this is one deploy timing away from losing whatever it was flushing. createTestServer prints the same line for the same hook. The development server continues the handler replacement. If the retiring instance still owns the current platform, its deadline resets that platform.
 - **Automatic recovery:** None by design: the budget exists so a wedged hook cannot hold the process open.
-- **Next action:** Make the hook finish inside the budget, or raise SHUTDOWN_TIMEOUT. The hook receives a `signal` that aborts when the budget expires - honoring it turns this into a clean early return.
+- **Next action:** Make the hook finish inside its budget. Production and createTestServer can raise SHUTDOWN_TIMEOUT and pass the hook a `signal` that aborts at expiry. In development, restart the process after a platform reset if initialization relies on external state.
 - **Runtime help:** `docs/errors.md#adapter-err-ws-shutdown-hook-unsettled`
-- **Runtime sources:** [src/runtime/handler/app-shutdown-hook.js](../src/runtime/handler/app-shutdown-hook.js), [src/testing.js](../src/testing.js)
+- **Runtime sources:** [src/runtime/utils/closing-hook.js](../src/runtime/utils/closing-hook.js), [src/vite.js](../src/vite.js)
 
 <a id="adapter-err-message-hook"></a>
 ## `ADAPTER-ERR-MESSAGE-HOOK`
@@ -1194,7 +1281,7 @@ using the shared log prefix.
 
 - **Code/event:** `ws.drain-hook.threw`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.websocket event=ws.drain-hook.threw severity=error] The drain hook threw or rejected; the connection is closing with code 1011.`
-- **Cause:** The application `drain` hook threw, or the promise it returned rejected, when uWS reported the connection's send buffer draining.
+- **Cause:** The application `drain` hook threw, or the promise it returned rejected, when the adapter reported the connection's send buffer draining.
 - **Consequence:** That connection is closed with code 1011 and the reason `Drain handler error`. The cause stays server-side and is not sent to the client. Other connections are unaffected.
 - **Automatic recovery:** None for the connection. The client sees a close and reconnects.
 - **Next action:** Fix the drain hook. Register setOperationalEventSink from svelte-adapter-ws/observability to receive ws.drain-hook.threw with its stable errorId and bounded name, code and message projection. Stack and arbitrary error properties are omitted. The default console and a failed sink's console fallback omit all application error fields; a configured sink receives application-provided text and must redact it as required.
@@ -1231,9 +1318,9 @@ using the shared log prefix.
 - **Code/event:** `ws.recover-hook.threw`
 - **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.resume event=ws.recover-hook.threw severity=error] The recover-on-subscribe hook threw; live subscription continues without replay.`
 - **Cause:** The `resume` hook threw on the RECOVER-ON-SUBSCRIBE path - a client subscribing to a topic the server was asked to backfill - so the backlog that subscription should have replayed could not be produced. The same hook failing on a client resume frame is ADAPTER-ERR-RESUME-HOOK instead.
-- **Consequence:** The subscription itself still completes: the client is subscribed and receives live frames from that moment on, but the events it missed before subscribing are not delivered and no gap is reported to it. It looks like a working subscription with a hole at the start.
-- **Automatic recovery:** None. Live delivery continues; the missed range is not retried.
-- **Next action:** Fix the hook or make it fail closed for the topics it cannot serve. A hook that throws for a topic it does not own should return an empty result for it instead. Register setOperationalEventSink from svelte-adapter-ws/observability to handle ws.recover-hook.threw. Attributes contain the stable errorId and a bounded error projection with name, code and message only; stack and arbitrary thrown-object properties are omitted. Error text remains application-provided and may contain private data, so redact it in the sink as required. The default console prints the stable error id.
+- **Consequence:** The subscription itself still completes and live frames follow. Before each `subscribed`, the client gets `truncated` on `__replay:{topic}` for every topic it asked to recover, also for a topic the hook had finished, because the server cannot tell.
+- **Automatic recovery:** The bundled client drops its offset for these topics. Code that handles `truncated` loads the topic again; the missed range is not retried.
+- **Next action:** Fix the hook and check its store. A hook that throws for one topic truncates every topic of the request, so catch errors per topic and send `truncated` for the one that failed. A hook that throws for a topic it does not own should return an empty result for it instead. Register setOperationalEventSink from svelte-adapter-ws/observability to handle ws.recover-hook.threw. Attributes contain the stable errorId and a bounded error projection with name, code and message only; stack and arbitrary thrown-object properties are omitted. Error text remains application-provided and may contain private data, so redact it in the sink as required. The default console prints the stable error id.
 - **Runtime help:** `docs/errors.md#adapter-err-recover-hook`
 - **Runtime sources:** [src/runtime/utils/recover-hook-diagnostic.js](../src/runtime/utils/recover-hook-diagnostic.js), [src/runtime/handler/realtime.js](../src/runtime/handler/realtime.js), [src/vite.js](../src/vite.js), [src/testing.js](../src/testing.js)
 
@@ -1429,6 +1516,18 @@ using the shared log prefix.
 - **Runtime help:** `docs/errors.md#adapter-err-wire-fallback-unserializable`
 - **Runtime sources:** [src/runtime/handler/relay-wire-encoding.js](../src/runtime/handler/relay-wire-encoding.js)
 
+<a id="adapter-err-wire-message-oversized"></a>
+## `ADAPTER-ERR-WIRE-MESSAGE-OVERSIZED`
+
+- **Code/event:** `wire.message.oversized`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=runtime.wire event=wire.message.oversized severity=warn] A message is larger than the browser client reads; it was sent, and that client drops it.`
+- **Cause:** One event or answer takes more than 1 MiB (1048576 bytes) on the wire. The limit is fixed in the browser client, where a larger text would block the page while it is parsed. `websocket.maxPayloadLength` does not change it: that option limits what the server accepts.
+- **Consequence:** The bundled client drops the message and says so in the browser console and in its `oversized` store. The readers of the topic keep the value they have. A client of your own may take the message.
+- **Automatic recovery:** None. The message is not sent again.
+- **Next action:** Send less at once: load long lists in pages, publish the changed rows instead of the whole list, and serve exports over HTTP. The topic attribute is a hash; the browser console names the topic. The event is emitted once a minute; a later event with a repeated count above zero counts the sends in that minute that were not reported on their own, and its topic and bytes are null.
+- **Runtime help:** `docs/errors.md#adapter-err-wire-message-oversized`
+- **Runtime sources:** [src/runtime/utils/oversized-report.js](../src/runtime/utils/oversized-report.js)
+
 <a id="adapter-err-group-async-on-join"></a>
 ## `ADAPTER-ERR-GROUP-ASYNC-ON-JOIN`
 
@@ -1444,11 +1543,23 @@ using the shared log prefix.
 <a id="adapter-err-throttle-publish"></a>
 ## `ADAPTER-ERR-THROTTLE-PUBLISH`
 
-- **Code/event** `throttle.publish-failed`
-- **Message prefix** `[lantean/diagnostic source=svelte-adapter-ws component=plugins.throttle event=throttle.publish-failed severity=error] A deferred publish failed.`
-- **Cause** The platform threw while publishing a pending update. The `path` attribute identifies the timer (`throttle` or `debounce`) or a send at the topic limit (`eviction`).
-- **Consequence** Subscribers may have missed this update.
-- **Automatic recovery** Other updates continue. The limiter does not retry the failed call.
-- **Next action** Check the publisher for the indicated path. Send the latest state if subscribers need to catch up.
-- **Runtime help** `docs/errors.md#adapter-err-throttle-publish`
-- **Runtime sources** [src/plugins/throttle/server.js](../src/plugins/throttle/server.js)
+- **Code/event:** `throttle.publish-failed`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=plugins.throttle event=throttle.publish-failed severity=error] A deferred publish failed.`
+- **Cause:** The platform threw while publishing a pending update. The path attribute identifies the throttle timer, debounce timer or eviction. With eviction it can also mean that more evicted values were waiting than the limiter keeps, and the oldest were dropped.
+- **Consequence:** Subscribers may have missed this update.
+- **Automatic recovery:** Other updates continue. The limiter does not retry the failed call. Dropped values are reported once until no value waits any more.
+- **Next action:** Check the publisher for the indicated path. vite dev prints the thrown error, a sink registered with setOperationalEventSink gets its name, code and message. For eviction, also check for code that publishes several new topics from every send. Send the latest state if subscribers need to catch up.
+- **Runtime help:** `docs/errors.md#adapter-err-throttle-publish`
+- **Runtime sources:** [src/plugins/throttle/server.js](../src/plugins/throttle/server.js)
+
+<a id="adapter-err-replay-dropped-topics-in-use"></a>
+## `ADAPTER-ERR-REPLAY-DROPPED-TOPICS-IN-USE`
+
+- **Code/event:** `replay.dropped-topics-in-use`
+- **Message prefix:** `[lantean/diagnostic source=svelte-adapter-ws component=plugins.replay event=replay.dropped-topics-in-use severity=warn] Topics that the replay buffer dropped past maxTopics keep getting events.`
+- **Cause:** More topics are in use than maxTopics allows. The buffer drops the one idle longest whenever another gets an event, and the dropped ones get events again: as many as maxTopics, but at least 10 and at most 100, within an hour. The maxTopics attribute is the configured limit.
+- **Consequence:** A dropped topic has lost its events, so a client that missed one loads the full data instead of a replay. Live delivery goes on under the same numbers. Reported once per process.
+- **Automatic recovery:** None; this is configuration.
+- **Next action:** Set maxTopics of createReplay() above the number of topics in use at the same time.
+- **Runtime help:** `docs/errors.md#adapter-err-replay-dropped-topics-in-use`
+- **Runtime sources:** [src/plugins/replay/server.js](../src/plugins/replay/server.js)
