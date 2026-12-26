@@ -18,7 +18,7 @@ to serve HTTP only, then add WebSockets when you need them.
 Run this in your app, on SvelteKit 2 or 3.
 
 ```sh
-npm install svelte-adapter-ws
+npm install svelte-adapter-ws@next
 ```
 
 ### Configure Vite
