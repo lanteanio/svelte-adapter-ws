@@ -41,6 +41,24 @@ providing the cross-instance relay, presence and clustering primitives over
 Redis. Container fleets that scale by replicas need neither `reusePort` nor
 `CLUSTER_WORKERS` - the balancer already spreads connections across replicas.
 
+**What each worker has for itself:**
+
+- `platform.connections`, `platform.subscribers(topic)`, `platform.closedWsAborts`
+  and `platform.assertions` count for one worker, and `platform.sendTo()` reaches the
+  connections of one worker.
+- `upgradeRateLimit`, `authPathRateLimit` and the `upgradeAdmission` limits count for
+  one worker, so four workers together let through up to four times as much.
+- The [plugins](./plugins.md) that keep their state in memory have one per worker:
+  session, lock, dedup, queue, rate limiting, throttle and debounce, groups, presence,
+  revocation and CRDT documents. A login is unknown when another worker gets the next
+  request, and `revoke()` closes only the connections of the worker that calls it.
+  [svelte-adapter-uws-extensions](https://github.com/lanteanio/svelte-adapter-uws-extensions)
+  has versions of most of them that share their state through Redis. The in-memory
+  replay refuses to start with several workers, and so does the session store unless
+  it is created with `perWorker: true`.
+- The `publish()` of `throttle()` and `debounce()` needs `{ seq: false }` as its last
+  argument with several workers, because each worker has a timer of its own.
+
 **Speak HTTP/1.1 to it, in origin form.** The server answers an HTTP/1.1
 request whose target is a path: a request in any other version, `OPTIONS *`,
 a target in absolute form or a tab or another byte below SP in the method or
@@ -138,3 +156,14 @@ the drains. With a `dispose` export the context of `shutdown` carries
 Import `onShutdown` from `svelte-adapter-ws/shutdown` to register cleanup after the built server drains requests. Return a promise to let the server wait for cleanup alongside other `sveltekit:shutdown` listeners. The disposer returned by `onShutdown` removes just that registration.
 
 The listener receives the shutdown reason and a context with the same `reason`, an abort `signal` and a `deadline` in Unix milliseconds. The signal aborts when the shared budget expires. With `SHUTDOWN_TIMEOUT=0`, both the signal and the deadline are `null`.
+
+Whatever starts the server has to do two things for this:
+
+- **Send the signal to the server itself.** Start it with `node build`, not with
+  `npm start`. npm gives the signal to the shell that runs the script. In many
+  images that shell ends without telling the server. All connections are then cut
+  and the hooks do not finish.
+- **Wait long enough.** The server may take `SHUTDOWN_DELAY_MS` plus
+  `SHUTDOWN_TIMEOUT`, by default 0 and 30 seconds. After its own time a supervisor
+  kills the server. systemd waits 90 seconds unless told otherwise, `docker stop`
+  10 and PM2 1.6. For PM2 add `--kill-timeout 35000`.
