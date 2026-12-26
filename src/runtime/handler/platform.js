@@ -65,6 +65,7 @@ import { isClosePending } from '../utils/close-frame.js';
 import { noticeSubscribeLoop } from '../utils/subscribe-loop-notice.js';
 import { sendControl } from './control-egress.js';
 import { WIRE_ID_BATCH_CAP, evictUnsubscribedTopicWireIds, buildBinaryGenerationFrame, validateSchemaVersion, WIRE_NO_SEQ_CAP, buildBinaryFrame } from '../wire.js';
+import { GAP_EVENT, isGapNotice, mistakesGapNotice } from '../utils/gap-notice.js';
 import { capCounts, captureResumeFrame, counters, divergenceDiagnostics, hasRetiredRelaySequence, maxSeenSeq, originStreams, pressureListeners, pressureSnapshot, publishRateListeners, recordOriginStream, recordSeen, recordStampedSeen, relayAttach, resumeBuffers, sharedTopics, sharedTopicPrefixes, streamTracking, subscribeAuth, topicSeqs, wsConnections, wsWrappers } from './state.js';
 import { envelopePrefix } from './envelope-cache.js';
 import { createSharedTopicEntry, registerSharedCodecPrefixes, matchSharedTopicPrefix, joinSharedCohort, leaveSharedCohort } from './cohort.js';
@@ -359,7 +360,17 @@ function fanOutTopic(subscribers, topic, envelope, compress) {
 	return fanOutAuthorized(subscribers, topic, envelope, null, compress);
 }
 
-function fanOutAuthorized(subscribers, topic, envelope, excludeWs, compress, cache = null) {
+/**
+ * `fanOut` for a frame of the event `__realtime.gap`, which leaves out a client
+ * that takes a gap notice for an event of the app.
+ * @param {string} topic @param {string} envelope @param {boolean} compress @param {any} [cache]
+ */
+function fanOutGapNotice(topic, envelope, compress, cache = null) {
+	const subscribers = subscribersOf(topic);
+	return subscribers !== null && fanOutAuthorized(subscribers, topic, envelope, null, compress, cache, isGapNotice(topic, envelope));
+}
+
+function fanOutAuthorized(subscribers, topic, envelope, excludeWs, compress, cache = null, notice = false) {
 	const operation = deliveryAuthorization.begin();
 	try {
 		let reached = false;
@@ -369,6 +380,8 @@ function fanOutAuthorized(subscribers, topic, envelope, excludeWs, compress, cac
 			if (excludeWs !== null && (rawWs === excludeWs || facade === excludeWs)) continue;
 			if (!facade) continue;
 			try {
+				// It counts as reached, so nobody publishes again for a page that is left out.
+				if (notice && mistakesGapNotice(/** @type {any} */ (facade).getUserData())) { reached = true; continue; }
 				if (deliveryAuthorization.send(facade, envelope, false, compress, null, cache ??= deliveryAuthorization.cache(), null, topic) !== 2) walkAccepted = true;
 				reached = true;
 			} catch {
@@ -599,7 +612,7 @@ function publishValidated(topic, event, data, options, seqOption, epochOption, r
 	const compress = WS_COMPRESSION_ON && compressOption !== false;
 	if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress, epoch);
 	if (topicRegistryVersion !== subVersion) subscribers = subscribersOf(topic);
-	const reached = subscribers !== null && fanOutTopic(subscribers, topic, envelope, compress);
+	const reached = event === GAP_EVENT ? fanOutGapNotice(topic, envelope, compress) : subscribers !== null && fanOutTopic(subscribers, topic, envelope, compress);
 	counters.publishOutcomeHook?.(reached);
 	if (onCommit === undefined && !parentPort && !wsDebug) return reached;
 	const relayed = !!(parentPort && relayOption !== false);
@@ -662,7 +675,7 @@ function publishAuthorized(topic, event, data, options, seqOption, epochOption, 
 			// Not fanOut: an observer that removed itself when it was asked still
 			// hears what became of the event.
 			const subscribers = subscribersOf(topic);
-			if (subscribers) reached = fanOutAuthorized(subscribers, topic, envelope, null, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
+			if (subscribers) reached = fanOutAuthorized(subscribers, topic, envelope, null, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap), event === GAP_EVENT && isGapNotice(topic, envelope));
 			accepted = walkAccepted;
 		}
 		counters.publishOutcomeHook?.(reached);
@@ -1579,10 +1592,13 @@ function settleEvents(events) {
 	for (const entry of events) deliveryObserver.settle(entry.topic, entry.settlement, entry.accepted === true);
 }
 
+function allKnowGapNotices() { return capCounts.count(RELAY_RESYNC_CAP) >= wsConnections.size; }
+
 /** Send one event of an observed or unobserved batch on its own. */
 function fanOutEntry(entry, compress) {
 	walkAccepted = false;
-	const reached = fanOut(entry.topic, entry.env, null, compress);
+	const reached = isGapNotice(entry.topic, entry.env)
+		? fanOutGapNotice(entry.topic, entry.env, compress) : fanOut(entry.topic, entry.env, null, compress);
 	if (entry.settlement !== undefined && walkAccepted) entry.accepted = true;
 	counters.publishOutcomeHook?.(reached);
 }
@@ -1731,7 +1747,8 @@ export const platform = {
 			if (settlement !== false) {
 				if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress, epoch);
 				walkAccepted = false;
-				reached = fanOut(topic, envelope, null, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
+				const cache = deliveryAuthorization.cache(envelope, topic, event, authSnap);
+				reached = event === GAP_EVENT ? fanOutGapNotice(topic, envelope, compress, cache) : fanOut(topic, envelope, null, compress, cache);
 				result = walkAccepted;
 			}
 			counters.publishOutcomeHook?.(reached);
@@ -1827,7 +1844,8 @@ export const platform = {
 				for (let i = 0; i < events.length; i++) batchTopics.add(events[i].topic);
 			}
 			const version = topicRegistryVersion;
-			if (!batchFastPathEligible(firstTopic, batchTopics)) {
+			// A gap notice that some of the clients must not get goes out on its own.
+			if (!batchFastPathEligible(firstTopic, batchTopics) || (events.some((entry) => entry.event === GAP_EVENT) && !allKnowGapNotices())) {
 				// The batch is atomic on this path too: admitting per event would
 				// deliver a prefix and refuse the tail, and the budget never
 				// sheds mid-batch. Each topic carries its own
@@ -3775,7 +3793,8 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 					// Seq stamp is already in the envelope (origin worker stamped it).
 					// A connection still recovering this topic gets the frame at its flush.
 					if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress === true, epoch);
-					reached = fanOut(topic, envelope, null, WS_COMPRESSION_ON && compress === true);
+					const compressGated = WS_COMPRESSION_ON && compress === true;
+					reached = isGapNotice(topic, envelope) ? fanOutGapNotice(topic, envelope, compressGated) : fanOut(topic, envelope, null, compressGated);
 				}
 			} finally {
 				if (settlement) deliveryObserver.settle(topic, settlement, walkAccepted);
@@ -3861,7 +3880,7 @@ export function relayPublishBatched(events, compress) {
 		if (local.length > 0) {
 			const firstTopic = local[0].topic;
 			const batchTopics = local.every((entry) => entry.topic === firstTopic) ? null : new Set(local.map((entry) => entry.topic));
-			if (batchFastPathEligible(firstTopic, batchTopics)) {
+			if (batchFastPathEligible(firstTopic, batchTopics) && (allKnowGapNotices() || !local.some(({ topic, env }) => isGapNotice(topic, env)))) {
 				const reached = deliverBatchedEnvelopes(local, firstTopic, batchTopics, compressGated);
 				counters.publishOutcomeHook?.(reached);
 			} else for (const entry of local) fanOutEntry(entry, compressGated);

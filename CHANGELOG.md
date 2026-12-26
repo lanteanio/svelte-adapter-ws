@@ -932,6 +932,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry, so a getter may hand out the same object for each of them.
 - A message that arrives together with a `subscribe` finds the subscription in
   place. The bundled client sends both in one go on every connect.
+- A page still open from 0.5 no longer shows a gap notice as data. After a short interruption
+  of Redis a flag turned into an object and a list got a foreign row, until the page was
+  loaded again. A client of your own that sends a `hello` now has to list
+  `relay.resync:1` in it to get these [notices](./docs/source-gaps.md#pages-from-before-an-upgrade).
 - A request head may have 16 KB instead of 4 KB, as in Node. A login that splits its
   session over two cookies used to lock the signed-in visitor out with a `431`.
   [`--max-http-header-size`](./docs/configuration.md#request-head-size) sets another limit.

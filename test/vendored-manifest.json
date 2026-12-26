@@ -8183,5 +8183,11 @@
 				"ours": "\t\t...(process.platform === 'linux' ? [['two workers, SIGTERM', cluster, 2, 'SIGTERM'], ['two workers, SIGINT', cluster, 2, 'SIGINT']] : [])\n"
 			}
 		]
+	},
+	{
+		"file": "src/runtime/utils/gap-notice.js"
+	},
+	{
+		"file": "test/gap-notice-old-client-real.test.js"
 	}
 ]
