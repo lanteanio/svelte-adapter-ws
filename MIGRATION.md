@@ -548,8 +548,9 @@ Configure load balancers and probes to send HTTP/1.1 with a Host header.
 The server returns 400 for HTTP/1.0, including WebSocket handshakes.
 Set `proxy_http_version 1.1;` in each nginx location that forwards to the
 adapter. In HAProxy, use HTTP/1.1 on the backend, including health checks.
-For example, use `http-check send meth GET uri /healthz ver HTTP/1.1 hdr Host example.com`
-with your own hostname and health path.
+For example, use `http-check send meth GET uri /readyz ver HTTP/1.1 hdr Host example.com`
+with your own hostname and readiness path. `/healthz` answers 200 until the
+process ends, so a proxy that asks it sends visitors to a server that is stopping.
 
 Check the status of `/healthz` and `/readyz` without requiring
 `Content-Type: text/plain`. Both probes omit that header. HEAD returns the

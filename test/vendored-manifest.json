@@ -6070,12 +6070,24 @@
 				"ours": "[Package overview](../README.md) | [Environment variables](./configuration.md#environment-variables)\n"
 			},
 			{
+				"lead": "The app closes a connection that was idle for about 10 seconds. ",
+				"ours": "The app closes a connection that was idle for about 5 seconds. "
+			},
+			{
 				"lead": "server's ping, which comes after about two minutes with the default\n[`idleTimeout`](./adapter-options.md#websocket-options) of 120 seconds. A proxy\nthat gives up after 60 seconds closes it first, so the blocks allow more time.\n",
 				"ours": "server's ping, which comes after half the [`idleTimeout`](./configuration.md),\nso after one minute by default. A proxy that gives up after 60 seconds can close\nit first, so the blocks allow more time.\n"
 			},
 			{
 				"lead": "A health check (`option httpchk`) has to send HTTP/1.1 with a `Host` header and ask for\n`/readyz`, as shown under [Several servers](#several-servers). By default it sends\nHTTP/1.0, which uWebSockets.js 20.72 refuses with `400`.\n\n`option http-server-close` costs time. One core of HAProxy passed on 5,200 pages a second\ninstead of 6,200, and 15,000 of the smallest answers instead of 49,000. Leave it out if you\nneed more than that. A form sent while the app hangs can then be lost.\n",
-				"ours": "If you enable active health checks (`option httpchk`), send HTTP/1.1 with a\n`Host` header (for example `option httpchk` together with\n`http-check send meth GET uri /healthz ver HTTP/1.1 hdr Host example.com`).\nHAProxy's bare `option httpchk` defaults to HTTP/1.0, which the app refuses\nwith `400`.\n"
+				"ours": "A health check (`option httpchk`) has to send HTTP/1.1 with a `Host` header and ask for\n`/readyz`, as shown under [Several servers](#several-servers). By default it sends\nHTTP/1.0, which the app refuses with `400`.\n"
+			},
+			{
+				"lead": "[pass messages on to each other](./deployment.md#several-cores-and-servers).\n",
+				"ours": "[pass messages on to each other](./deployment.md).\n"
+			},
+			{
+				"lead": "For the copies of the [Compose example](./deployment.md)\n",
+				"ours": "For the copies of the\n[Compose example](../examples/deployment/compose.yaml)\n"
 			},
 			{
 				"lead": "one of them in `TRUSTED_PROXIES`. See [environment variables](./environment.md).\n",

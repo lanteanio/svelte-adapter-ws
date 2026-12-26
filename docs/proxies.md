@@ -37,7 +37,7 @@ send it ahead of the next answer for the same page, so the browser starts loadin
 before the page arrives. The header can grow long, so check the header limits of
 the proxy. The server sends no 103 itself.
 
-The app closes a connection that was idle for about 10 seconds. The blocks let the
+The app closes a connection that was idle for about 5 seconds. The blocks let the
 proxy give up such a connection after 4 seconds. Otherwise the app can close it just
 when the proxy sends the next request on it. That happens when the app hangs for some
 seconds, and a form sent at that moment is answered with 502.
@@ -182,11 +182,9 @@ backend app
 HAProxy reads the certificate and the private key from one file. Create it with
 `cat cert.pem key.pem > example.com.pem`.
 
-If you enable active health checks (`option httpchk`), send HTTP/1.1 with a
-`Host` header (for example `option httpchk` together with
-`http-check send meth GET uri /healthz ver HTTP/1.1 hdr Host example.com`).
-HAProxy's bare `option httpchk` defaults to HTTP/1.0, which the app refuses
-with `400`.
+A health check (`option httpchk`) has to send HTTP/1.1 with a `Host` header and ask for
+`/readyz`, as shown under [Several servers](#several-servers). By default it sends
+HTTP/1.0, which the app refuses with `400`.
 
 `timeout server` also limits how long a streamed response may stay silent.
 
@@ -259,7 +257,7 @@ other. Behind nginx a form can still get lost in rare cases. Three things have t
 
 The blocks below are for two servers on one machine. The second one is started like the first,
 with `PORT=3001`. The servers also need Redis or Postgres to
-[pass messages on to each other](./deployment.md#several-cores-and-servers).
+[pass messages on to each other](./deployment.md).
 
 While you deploy a new version, the two servers have different builds. A page from one of
 them names files below `/_app/immutable/` that the other one does not have, and without
@@ -303,7 +301,8 @@ reach a machine that is gone takes 60 seconds.
 
 Without a health check nginx uses a server until it stops. A form that arrives in that very
 moment can get a 502, because nginx must not send it twice. That is rare: with 200 forms a
-second none was lost in 28 restarts. For the copies of the [Compose example](./deployment.md)
+second none was lost in 28 restarts. For the copies of the
+[Compose example](../examples/deployment/compose.yaml)
 take Caddy, HAProxy or Traefik instead: Docker opens the port of a new container before the
 app listens, and nginx lost about five forms in each restart there.
 
