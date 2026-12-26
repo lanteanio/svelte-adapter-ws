@@ -206,7 +206,7 @@ Code in `init` can register its own cleanup for each thing it has opened, before
 waits for the next one. These listeners run after the requests are done, in every mode, also when `init` never finishes.
 `init` itself goes on meanwhile, so a listener waits for work that still needs what it closes:
 
-```js
+```js fragment
 // src/hooks.ws.js
 import { onShutdown } from "svelte-adapter-ws/shutdown";
 
