@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that are too many, and when three quarters of the room are taken, a public address that
   holds more than a quarter by itself gets no more. See
   [near the limit](./docs/deployment.md#connections-and-file-descriptors).
+- A refused WebSocket upgrade closes its connection. It stayed open and kept its
+  descriptor, also past `maxConnections`.
 - A WebSocket that sends faster than its frames are handled, so that nobody else gets
   an answer, is closed with `4429` once that has lasted 250 ms and more than 8 MiB went
   by. If your app sends imports of that size at once to a slow `message` hook, send them in
@@ -761,6 +763,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A graceful stop waits for the rest of an answer that the socket has not taken yet. A
+  visitor on a slow line got files and pages cut off.
 - A page still open on 0.5 gets the cursor list and the presence list again when it reconnects
   to a 0.6 server that accepts its subscribe to the topic. It asks before it subscribes and
   got no answer, so every person was there with an old cursor and a new one.

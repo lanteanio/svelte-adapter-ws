@@ -241,7 +241,7 @@ has its turn, and several connections that send without a pause add up. When one
 turn has lasted 250 ms and more than 8 MiB went by in it, the connections that sent
 more than 1 MiB of it are closed with `4429`, and
 [`ADAPTER-ERR-LOOP-HELD`](./errors.md#adapter-err-loop-held) names them in the log. A
-ping counts as 64 bytes, a message with its size after decompression and 8 bytes
+ping counts as 64 bytes (current versions of `ws` end a flood of pings before that), a message with its size after decompression and 8 bytes
 more. An import that sends more than 8 MiB at once to a `message` hook with slow
 synchronous work can reach this: send it in parts and wait for an answer to each.
 The guard is in the built server and `createTestServer`.

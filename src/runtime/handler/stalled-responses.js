@@ -1,5 +1,6 @@
 // @ts-check
-// Closes the connection of a client that has stopped reading its answer.
+// Closes the connection of a client that has stopped reading its answer, and
+// keeps the one of a client that is still reading it when the server stops.
 //
 // Node keeps such a connection open for as long as the client does, with the
 // open file, the buffers and the place among the requests in flight. A look
@@ -60,6 +61,22 @@ export function closeStalledResponses(server, websocket = false) {
 			timer.unref?.();
 		}
 	});
+	// Node takes a connection for idle once the last answer was handed over, also
+	// while its rest still waits for a slow visitor, and server.close() ends the idle
+	// ones. Such an answer counts as unfinished until it is out.
+	server.closeIdleConnections = function closeIdleConnections() {
+		/** @type {any[]} */
+		const unsent = [];
+		for (const socket of open.keys()) {
+			const answer = /** @type {any} */ (socket)._httpMessage;
+			if (socket.writableLength > 0 && answer?.finished) {
+				answer.finished = false;
+				unsent.push(answer);
+			}
+		}
+		try { Object.getPrototypeOf(server).closeIdleConnections?.call(server); }
+		finally { for (const answer of unsent) answer.finished = true; }
+	};
 	// A WebSocket has its own limits.
 	if (websocket) server.on('upgrade', (_req, socket) => forget(socket));
 }

@@ -1295,7 +1295,8 @@ function observeUpgradeOutcome(socket, outcome) {
  * @param {number} status
  * @param {string} text
  * @param {string | Array<[string, string]>} [extraHeaders]
- * @param {boolean} [closeConnection]
+ * @param {boolean} [closeConnection] The refusal of a well-formed handshake closes its
+ *   connection, which would keep a descriptor.
  */
 function refuseUpgrade(socket, status, text, extraHeaders, closeConnection = false) {
 	// Every refusal on the WebSocket path writes through here, so this is the
@@ -1469,10 +1470,9 @@ export async function handleUpgrade(req, socket, head) {
 	// Browser navigation is handled by the separate HTTP route. Every refused
 	// lane uses the posture-widened Retry-After, room or no room.
 	const serveUpgradeRefusal = (text = 'Server is at upgrade capacity, please retry') => {
-		// A stopping server waits for its open connections.
 		refuseUpgrade(socket, 503, text, [
 			['retry-after', String(refusalRetryAfter())]
-		], text === SHUTDOWN_REFUSAL);
+		], true);
 	};
 
 	// The app's shutdown hook is taking apart what a new connection would use.
@@ -1606,7 +1606,7 @@ export async function handleUpgrade(req, socket, head) {
 	})) {
 		noteUpgradeRejection(headers, 'bad_origin', directPeerTrusted);
 		if (wsDebug) debugUpgradeRefused(resolveRequestId(headers['x-request-id']) || null, clientIp, 403, 'bad_origin');
-		refuseUpgrade(socket, 403, 'Origin not allowed');
+		refuseUpgrade(socket, 403, 'Origin not allowed', undefined, true);
 		releaseInFlight();
 		return;
 	}
@@ -1620,7 +1620,7 @@ export async function handleUpgrade(req, socket, head) {
 		if (counters.activePosture !== null) counters.activePosture.recordRateLimitReject();
 		noteUpgradeRejection(headers, 'ip_rate_limit', directPeerTrusted);
 		if (wsDebug) debugUpgradeRefused(resolveRequestId(headers['x-request-id']) || null, clientIp, 429, 'ip_rate_limit');
-		refuseUpgrade(socket, 429, 'Too many upgrade requests');
+		refuseUpgrade(socket, 429, 'Too many upgrade requests', undefined, true);
 		// Proxy-collapse advisory: this rejection was keyed on a
 		// loopback/private address while no ADDRESS_HEADER is configured,
 		// which is the signature of an address-rewriting proxy collapsing
@@ -1737,7 +1737,7 @@ export async function handleUpgrade(req, socket, head) {
 			if (outcome === TIMEOUT) {
 				noteUpgradeRejection(headers, 'auth_timeout', directPeerTrusted);
 				if (wsDebug) debugUpgradeRefused(wsRequestId, clientIp, 504, 'auth_timeout');
-				refuseUpgrade(socket, 504, 'Upgrade timed out');
+				refuseUpgrade(socket, 504, 'Upgrade timed out', undefined, true);
 				releaseInFlight();
 				return;
 			}
@@ -1774,7 +1774,7 @@ export async function handleUpgrade(req, socket, head) {
 				if (userData !== false) reportEmptyUpgradeAnswer(wsModule.upgrade, userData);
 				noteUpgradeRejection(headers, 'auth_rejected', directPeerTrusted);
 				if (wsDebug) debugUpgradeRefused(wsRequestId, clientIp, 401, 'auth_rejected');
-				refuseUpgrade(socket, 401, 'Unauthorized');
+				refuseUpgrade(socket, 401, 'Unauthorized', undefined, true);
 				releaseInFlight();
 				return;
 			}
@@ -1803,7 +1803,7 @@ export async function handleUpgrade(req, socket, head) {
 				});
 				noteUpgradeRejection(headers, 'hook_error', directPeerTrusted);
 				if (wsDebug) debugUpgradeRefused(wsRequestId, clientIp, 500, 'hook_error');
-				refuseUpgrade(socket, 500, 'Internal Server Error', 'X-Request-ID: ' + wsRequestId);
+				refuseUpgrade(socket, 500, 'Internal Server Error', 'X-Request-ID: ' + wsRequestId, true);
 			}
 			releaseInFlight();
 			return;

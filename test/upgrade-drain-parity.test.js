@@ -116,8 +116,8 @@ for (const secure of [false, true]) describe(`upgrade admission during drain ove
 		expect(readiness.body).toBe('draining');
 		expect((await exchange(runtime.port, secure, [request('/ws', true)])).map((r) => r.status)).toEqual([101]);
 		const refused = await exchange(runtime.port, secure, [request('/ws?deny', true), request('/healthz')]);
-		expect(refused.map((r) => r.status)).toEqual([401, 200]);
-		expect(refused[1].body).toBe('OK');
+		expect(refused.map((r) => r.status)).toEqual([401]);
+		expect(refused[0].headers.connection).toBe('close');
 	});
 
 	it('finishes an accepted hook after readiness changes', async () => {
@@ -129,7 +129,7 @@ for (const secure of [false, true]) describe(`upgrade admission during drain ove
 		expect((await answer).map((r) => r.status)).toEqual([101]);
 	});
 
-	it('keeps a refused connection usable after its listener closes', async () => {
+	it('answers a refused upgrade after its listener closes, and closes the connection', async () => {
 		await boot();
 		const answer = exchange(runtime.port, secure, [request('/ws?wait&deny', true), request('/healthz')]);
 		await hooks.entered;
@@ -137,9 +137,8 @@ for (const secure of [false, true]) describe(`upgrade admission during drain ove
 		expect(runtime.handler.server.listening).toBe(false);
 		hooks.releaseUpgrade();
 		const responses = await answer;
-		expect(responses.map((r) => r.status)).toEqual([401, 200]);
-		expect(responses[0].headers.connection).not.toBe('close');
-		expect(responses[1].body).toBe('OK');
+		expect(responses.map((r) => r.status)).toEqual([401]);
+		expect(responses[0].headers.connection).toBe('close');
 	});
 	it('keeps sockets usable after restarting the same handler', async () => {
 		await boot();

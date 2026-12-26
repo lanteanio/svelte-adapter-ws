@@ -27,7 +27,7 @@ process.on('message', async ({ id, op, ahead = 0, limit = 60000, drain = false }
 		process.send({ id });
 	} else if (op === 'stop') {
 		await handler.shutdown();
-		if (drain) await handler.drain();
+		if (drain) await (await import(pathToFileURL(path.join(build, 'handler/lifecycle.js')).href)).drain();
 		// node's shutdown closes the listener; the native close has no counterpart here.
 		try { handler.forceCloseApp(); } catch { /* already closed */ }
 		process.exit(0);
