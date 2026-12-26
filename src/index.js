@@ -1192,6 +1192,12 @@ export default function (opts = {}) {
 
 			if (builder.hasServerInstrumentationFile?.()) {
 				input['instrumentation.server'] = `${tmp}/instrumentation.server.js`;
+				if (typeof builder.createInstrumentationInitializer === 'function') {
+					input['instrumentation-init'] = builder.createInstrumentationInitializer({
+						outputDirectory: `${tmp}/instrumentation`,
+						serverDirectory: tmp
+					});
+				}
 			}
 
 			// Include extra entry files written by Vite plugins (e.g. __live-registry.js).
@@ -1440,6 +1446,7 @@ export default function (opts = {}) {
 				builder.instrument?.({
 					entrypoint: `${out}/index.js`,
 					instrumentation: `${out}/server/instrumentation.server.js`,
+					...(input['instrumentation-init'] ? { initializer: `${out}/server/instrumentation-init.js` } : {}),
 					module: {
 						exports: ['host', 'port']
 					}

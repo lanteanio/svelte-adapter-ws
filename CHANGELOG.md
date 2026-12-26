@@ -763,6 +763,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An app with `src/instrumentation.server.js` builds on SvelteKit 3. The build stopped with
+  `adapter_instrumentation_file_missing`.
 - A graceful stop waits for the rest of an answer that the socket has not taken yet. A
   visitor on a slow line got files and pages cut off.
 - A page still open on 0.5 gets the cursor list and the presence list again when it reconnects
