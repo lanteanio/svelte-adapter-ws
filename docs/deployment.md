@@ -137,7 +137,7 @@ still connected. New WebSocket upgrades get `503` from then on. Export `dispose`
 well for what the `close` hooks and the last requests still use, such as a message
 bus or a session store:
 
-```js
+```js fragment
 // src/hooks.ws.js
 export function shutdown() {
 	clearInterval(timer);

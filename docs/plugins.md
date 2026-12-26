@@ -592,7 +592,7 @@ Yjs can take seconds to build a large document from one update when many people 
 
 An application that keeps its own `Y.Doc` instead of a channel, in the browser or on the server, brings the answer into it with `applySyncAnswer`:
 
-```js
+```js fragment
 import * as Y from "yjs";
 import { applySyncAnswer } from "svelte-adapter-ws/plugins/crdt/sync";
 
@@ -665,7 +665,7 @@ without re-encoding the integrated history.
 
 A store that only has to wait, for example for a lease that another instance holds, rejects with an error that has a numeric `retryAfterMs`. Once nobody references the replica, the write is repeated after that time (at least 100 ms, a little later when many documents wait) instead of `debounceMaxWait`. `persistNow()` repeats it within its budget, the last time shortly before the end:
 
-```js
+```js fragment
 if (!(await lease.acquire(topic)))
   throw Object.assign(new Error("another instance is saving"), { retryAfterMs: 1000 });
 ```

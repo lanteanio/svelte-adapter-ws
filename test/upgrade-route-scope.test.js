@@ -257,7 +257,7 @@ function expectFallbackWhereNeeded(server) {
 	const tookOption = typeof option === 'function' && option !== listenerDecides;
 	const listeners = server.listeners('connection');
 	expect(listeners.filter(listener => listener.name === 'installHttpSocket')).toHaveLength(1);
-	expect(listeners.filter(listener => listener.name !== 'installHttpSocket' && listener.name !== 'watchForStall')).toHaveLength(tookOption ? 1 : 2);
+	expect(listeners.filter(listener => !['installHttpSocket', 'watchForStall', 'countOpenedSocket'].includes(listener.name))).toHaveLength(tookOption ? 1 : 2);
 }
 
 afterAll(restoreUpgradeOption);

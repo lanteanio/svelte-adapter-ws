@@ -465,7 +465,7 @@ async function expectRefusal(port, line, extra, status, production) {
 			await until(() => conn.text.includes('\r\n\r\n'));
 			expect(conn.text.slice(0, 12), String(framing)).toBe('HTTP/1.1 ' + status);
 			const connection = headerBlock(conn.text).match(/^connection:.*$/gim)?.map((h) => h.toLowerCase());
-			if (past && !production) {
+			if (past) {
 				expect(connection, String(framing)).toEqual(['connection: close']);
 				await until(() => conn.closed);
 			} else {
@@ -693,9 +693,7 @@ for (const surface of SURFACES) {
 		it('answers a declared length past 64 KiB and the drain allowance before the body arrives, after the Host check', async () => {
 			const res = await postBody(server.port, 64 * 1024 + 8 * 1024 * 1024 + 1, 10);
 			expect(res.status).toBe(413);
-			// The production reader uses a fixed timeout to discard a refused
-			// declaration. Vite closes immediately beyond its drain allowance.
-			expect(res.headers.connection).toBe(surface.label === 'production' ? 'keep-alive' : 'close');
+			expect(res.headers.connection).toBe('close');
 			// A Host that is not an authority is refused first, as production
 			// refuses it before it looks at the length.
 			const badHost = await postBody(server.port, 9 * 1024 * 1024, 10, { 'x-requested-with': 'XMLHttpRequest', host: 'a/other?' });

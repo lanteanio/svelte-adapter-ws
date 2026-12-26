@@ -3571,7 +3571,7 @@
 			},
 			{
 				"lead": "\t\t\tif (parserRefusal || past) {\n",
-				"ours": "\t\t\tif (past && !production) {\n"
+				"ours": "\t\t\tif (past) {\n"
 			},
 			{
 				"lead": "\t\tit('answers a refused origin once a body still coming has arrived', async () => {\n",
@@ -3608,10 +3608,6 @@
 			{
 				"lead": "\t\t\t\t\tawait until(() => conn.closed);\n\t\t\t\t\texpect(conn.text).toBe('');\n\t\t\t\t} finally { conn.socket.destroy(); }\n",
 				"ours": "\t\t\t\t\tawait until(() => conn.closed);\n\t\t\t\t\texpect(conn.text).toBe(beforeClose);\n\t\t\t\t} finally { conn.socket.destroy(); }\n"
-			},
-			{
-				"lead": "\t\t\texpect(res.headers.connection).toBe('close');\n",
-				"ours": "\t\t\t// The production reader uses a fixed timeout to discard a refused\n\t\t\t// declaration. Vite closes immediately beyond its drain allowance.\n\t\t\texpect(res.headers.connection).toBe(surface.label === 'production' ? 'keep-alive' : 'close');\n"
 			},
 			{
 				"lead": "\t\tproduction: () => startRealRuntime({ variant: 'envprefix', env: { BODY_SIZE_LIMIT: '2K' } }),\n",

@@ -154,7 +154,8 @@ it('compiles README and guide examples and executes modules against the packed a
 	for (const document of ['README.md', ...guides]) {
 		const source = readFileSync(join(installed, document), 'utf8');
 		for (const token of markdown.parse(source, {})) {
-			if (token.type !== 'fence') continue;
+			// A fragment uses names of the text around it.
+			if (token.type !== 'fence' || token.info.includes('fragment')) continue;
 			const language = token.info.trim().split(/\s+/, 1)[0].toLowerCase();
 			const name = document.replaceAll('/', '-') + '-' + (token.map[0] + 1);
 			const add = (suffix, text) => {

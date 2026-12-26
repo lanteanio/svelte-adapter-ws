@@ -9,7 +9,8 @@
 		"test/http-pipelining-real.test.js": "12630a6ff057",
 		"test/request-framing-real.test.js": "12630a6ff057",
 		"test/subscriptions-entry-real.test.js": "12630a6ff057",
-		"test/subscription-removal-observer-real.test.js": "12630a6ff057"
+		"test/subscription-removal-observer-real.test.js": "12630a6ff057",
+		"test/vite-dev-request-shape.test.js": "12630a6ff057"
 	},
 	"fileSections": {}
 }

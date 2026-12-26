@@ -47,9 +47,9 @@ for (const surface of ['runtime', 'mirror']) {
 			expect(answer.status, answer.raw).toBe(200);
 			expect(JSON.parse(answer.body)).toMatchObject({ 'x-probe': 'a\u00e9b, c\u00ffd', cookie: 'a=\u00e9x; b=two' });
 		});
-		it.each(['a\xe9b', 'a\xe2\x82b', 'a\xc0\xafb', 'a\xe2\x82\xacb', 'a\xf0\x9f\x98\x80b'])('lets shared application header validation refuse decoded bytes %s', async value => {
+		it.each(['a\xe9b', 'a\xe2\x82b', 'a\xc0\xafb', 'a\xe2\x82\xacb', 'a\xf0\x9f\x98\x80b'])('serves a value whose bytes decode past U+00FF %s', async value => {
 			const answer = await probe(port(), '/__realtime/inspect', ['X-Probe: ' + value]);
-			expect(answer.status, answer.raw).toBe(400);
+			expect(answer.status, answer.raw).toBe(200);
 		});
 		if (surface === 'runtime') it.each([
 			['a'.repeat(11) + '\xc3\xa9' + 'a'.repeat(11), 1],

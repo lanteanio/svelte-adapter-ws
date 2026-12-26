@@ -11,7 +11,7 @@ on. This page shows the methods that need more than their type comment.
 and the boot warmup, `true` while the worker takes traffic, `false` again once
 shutdown has begun.
 
-```js
+```js fragment
 // src/routes/readyz/+server.js, with readinessCheckPath: false
 export function GET({ platform }) {
 	return new Response(null, { status: platform.ready ? 200 : 503 });
@@ -25,7 +25,7 @@ that sends the message to one connection, with the bytes, checks and return code
 of `platform.send` (or of `platform.sendWire` when you pass a codec). The data is
 serialized for the first connection that needs it and not again:
 
-```js
+```js fragment
 const sendAll = platform.prepareSend('board:7', 'bulk', positions);
 platform.forEachSubscriber('board:7', (ws) => {
 	if (platform.bufferedAmount(ws) <= maxQueued) sendAll(ws);
@@ -44,7 +44,7 @@ event goes to the topic's subscribers on this worker. The observer can refuse it
 There is no built-in ceiling, because only the application knows which requests
 share a scarce resource such as a database pool. Refuse them in `handle`:
 
-```js
+```js fragment
 // src/hooks.server.js
 export async function handle({ event, resolve }) {
   if (event.platform?.pressure.inflightRequests > 200 && event.url.pathname.startsWith('/api/reports')) {
@@ -54,7 +54,7 @@ export async function handle({ event, resolve }) {
 }
 ```
 
-```js
+```js fragment
 // src/hooks.ws.js
 import { reserve } from '#lib/server/budget.js';
 

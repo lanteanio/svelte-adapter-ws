@@ -89,6 +89,6 @@ describe('prefixed upgrade rate-limit warning on the built runtime', () => {
 		const messages = printed(warn, 'Rejected a WebSocket upgrade (429)');
 		expect(messages).toHaveLength(1);
 		expect(messages[0]).toContain('keyed on a loopback client address (127.0.0.1) while TEST_PROXY_ADDRESS_HEADER is unset');
-		expect(messages[0]).toContain('TEST_PROXY_ADDRESS_HEADER=x-forwarded-for (+ TEST_PROXY_XFF_DEPTH for the trusted-proxy hop count)');
+		expect(messages[0]).toContain('TEST_PROXY_ADDRESS_HEADER=x-forwarded-for TEST_PROXY_TRUSTED_PROXIES=<proxy-ip> (+ TEST_PROXY_XFF_DEPTH for the trusted-proxy hop count)');
 	});
 });

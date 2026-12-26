@@ -1,3 +1,4 @@
+import { setEnvironmentData } from 'node:worker_threads';
 import { expect, it, vi } from 'vitest';
 import { serializeWsOptions } from '../src/index.js';
 import { createTestServer } from '../src/testing.js';
@@ -19,6 +20,8 @@ it.each([0, -1, 0.5, 400.5, '400', NaN, Infinity, 0x80000000])(
 );
 
 it('validates close drain values in dev even though the transport owns the deadline', () => {
+	// The dev plugin says it once per process, which another suite may have used.
+	setEnvironmentData('svelte-adapter-ws.vite.unknownOptions', undefined);
 	const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 	try {
 		for (const closeDrainTimeoutMs of [0, -1, 0.5, '400', NaN, Infinity, 0x80000000]) {
@@ -27,7 +30,11 @@ it('validates close drain values in dev even though the transport owns the deadl
 		expect(warn).not.toHaveBeenCalled();
 		realtime({ closeDrainTimeoutMs: 400 });
 		realtime({ closeDrainTimeoutMs: 801 });
-		expect(warn).not.toHaveBeenCalled();
+		expect(warn).toHaveBeenCalledTimes(1);
+		const message = warn.mock.calls[0][0];
+		expect(message).toContain('not recognized by the dev plugin and ignored');
+		expect(message).toContain('UWSPluginOptions');
+		expect(message).not.toMatch(/closeDrainTimeoutMs|400|801/);
 	} finally {
 		warn.mockRestore();
 	}

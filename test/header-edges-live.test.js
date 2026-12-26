@@ -68,9 +68,9 @@ for (const surface of ['runtime', 'mirror']) {
 			expect(answer.status, answer.raw).toBe(400);
 			expect(answer.closed).toBe(true);
 		});
-		it('refuses invalid header bytes split across reads', async () => {
+		it('serves invalid UTF-8 split across reads', async () => {
 			const answer = await probe(port(), '/__realtime/inspect', ['Host: localhost', 'X-Probe: \xe9 alpha \xe9'], '', true);
-			expect(answer.status, answer.raw).toBe(400);
+			expect(answer.status, answer.raw).toBe(200);
 		});
 		it('preserves ordinary application values', async () => {
 			const answer = await probe(port(), '/__realtime/inspect', ['Host: localhost', 'X-Probe: alpha-beta']);

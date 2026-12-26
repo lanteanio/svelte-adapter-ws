@@ -166,7 +166,7 @@ arguments before sending.
 A runtime that receives text messages as strings has to encode each one for
 `data`, which is always an `ArrayBuffer`. A library that wants the text asks first:
 
-```ts
+```ts fragment
 import { messageText } from "svelte-adapter-ws/connection";
 
 // ignoreBOM: a string of the runtime keeps a leading byte order mark too.

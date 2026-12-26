@@ -73,13 +73,13 @@ describe('boot-time refusals', () => {
 	});
 
 	it('refuses an invalid XFF_DEPTH', async () => {
-		await expect(bootWith('SAW_B3_', { XFF_DEPTH: '0' })).rejects.toThrow(/Invalid XFF_DEPTH/);
-		await expect(bootWith('SAW_B4_', { XFF_DEPTH: 'abc' })).rejects.toThrow(/Invalid XFF_DEPTH/);
+		await expect(bootWith('SAW_B3_', { XFF_DEPTH: '0' })).rejects.toThrow(/Invalid SAW_B\d_XFF_DEPTH/);
+		await expect(bootWith('SAW_B4_', { XFF_DEPTH: 'abc' })).rejects.toThrow(/Invalid SAW_B\d_XFF_DEPTH/);
 	});
 
 	it('refuses a malformed BODY_SIZE_LIMIT', async () => {
-		await expect(bootWith('SAW_B5_', { BODY_SIZE_LIMIT: 'junk' })).rejects.toThrow(/Invalid BODY_SIZE_LIMIT/);
-		await expect(bootWith('SAW_B6_', { BODY_SIZE_LIMIT: '-100' })).rejects.toThrow(/Invalid BODY_SIZE_LIMIT/);
+		await expect(bootWith('SAW_B5_', { BODY_SIZE_LIMIT: 'junk' })).rejects.toThrow(/Invalid SAW_B\d_BODY_SIZE_LIMIT/);
+		await expect(bootWith('SAW_B6_', { BODY_SIZE_LIMIT: '-100' })).rejects.toThrow(/Invalid SAW_B\d_BODY_SIZE_LIMIT/);
 	});
 
 	it('refuses a malformed TRUSTED_PROXIES entry', async () => {
