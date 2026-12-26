@@ -48,6 +48,7 @@ describe('cursor opaque random keys across trackers and residency rotation', () 
 
 		const byTracker = new Map([['a', trackerA], ['b', trackerB]]);
 		server = await createTestServer({
+			authorizeWireSubscribe: false,
 			handler: {
 				upgrade({ headers }) {
 					return {
@@ -108,6 +109,7 @@ describe('cursor opaque random keys across trackers and residency rotation', () 
 		let n = 0;
 		let wsA = null;
 		server = await createTestServer({
+			authorizeWireSubscribe: false,
 			handler: {
 				...tracker.hooks,
 				upgrade() { return { name: 'user-' + ++n }; },

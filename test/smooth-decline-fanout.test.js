@@ -398,8 +398,8 @@ describeUWS('stateful codec decline fast-path on testing.js (createTestServer)',
 	beforeAll(async () => {
 		const { createTestServer } = await import('../src/testing.js');
 		server = await createTestServer({
-			__onPublish(msg) {
 			authorizeWireSubscribe: false,
+			__onPublish(msg) {
 				relayed.push(msg);
 			},
 			handler: {
