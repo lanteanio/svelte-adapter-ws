@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- The README and the migration guide install the current release on SvelteKit 2 and 3.
+- The type comments say that `createQueue` needs a `maxSize` below `maxPendingTotal`,
+  and that the page knows the numbers of `ctx.rng` in advance.
 - The [proxy guide](./docs/proxies.md) has complete configurations for nginx,
   Caddy, Apache, HAProxy and Traefik. `npm run test:proxies` checks them.
 - Clarified which protocol bindings and close behavior apply to the server.

@@ -3,19 +3,8 @@
 ## Replace adapter-node
 
 You can serve a SvelteKit app over HTTP with `svelte-adapter-ws` and add
-WebSockets later. This adapter is an early version. We recommend
-[svelte-adapter-uws](https://www.npmjs.com/package/svelte-adapter-uws)
-for production until svelte-adapter-ws reaches 0.6.0.
-
-### Choose the package for your SvelteKit version
-
-- **SvelteKit 2** can use the published package. Run
-  `npm install svelte-adapter-ws@0.0.1` in the app.
-- **SvelteKit 3** needs a build whose `@sveltejs/kit` peer range includes
-  3.x. The published 0.0.1 release only accepts 2.x. To use this source
-  checkout, run `npm pack` at its root. In the app, run `npm install`
-  with the path to the printed `.tgz` file. Keep the adapter in production
-  dependencies.
+WebSockets later. Run `npm install svelte-adapter-ws` in the app, on SvelteKit 2
+or 3, and keep the adapter in production dependencies.
 
 ### Serve HTTP only
 
