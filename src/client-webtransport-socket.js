@@ -6,6 +6,8 @@ import {
 import { clearTimer, setTimer } from './client-runtime.js';
 
 const CLOSE_TIMEOUT_MS = 5000;
+// The rest of the attempt's 15 seconds is left to the closing handshake.
+const WELCOME_TIMEOUT_MS = 10_000;
 
 /** @param {string} url */
 export function reliableStreamUrl(url) {
@@ -165,8 +167,9 @@ export function createRecoveryLedger() {
  * One session and its single client-opened bidi stream. The connection state
  * machine sees the same message and close interface as the default carriage.
  * @param {string} url
+ * @param {() => string} hello - the text of the hello frame
  */
-export function openReliableStream(url) {
+export function openReliableStream(url, hello) {
 	const transport = new globalThis.WebTransport(reliableStreamUrl(url));
 	const TransportError = globalThis.WebTransportError;
 	const recovery = createRecoveryLedger();
@@ -176,14 +179,16 @@ export function openReliableStream(url) {
 	let pendingBytes = 0;
 	let pendingRecords = 0;
 	let writesDone = Promise.resolve();
+	/** The hello that went out before welcome, until the connection sends its own. */
+	let earlyHello = /** @type {string | null} */ (null);
 	let recordRejected = false;
 	let sendFinished = false;
 	let receiveFinished = false;
 	let terminal = false;
 	let sessionClosed = false;
 	let responseFinished = false;
-	/** @type {ReturnType<typeof setTimer> | null} */
-	let closeTimer = null;
+	/** The wait for welcome, later the wait for the peer to end its side. @type {ReturnType<typeof setTimer> | null} */
+	let peerTimer = null;
 	/** @type {ReadableStreamDefaultReader<Uint8Array> | null} */
 	let reader = null;
 	/** @type {WritableStreamDefaultWriter<Uint8Array> | null} */
@@ -205,7 +210,7 @@ export function openReliableStream(url) {
 		if (terminal) return;
 		terminal = true;
 		readyState = 3;
-		if (closeTimer !== null) clearTimer(closeTimer);
+		if (peerTimer !== null) clearTimer(peerTimer);
 		const close = /** @type {StreamClose} */ (peerClose ?? { code: 1006, reason: '' });
 		Promise.resolve().then(() => {
 			if (error === STREAM_ERROR.RECORD_TOO_LARGE) {
@@ -244,7 +249,8 @@ export function openReliableStream(url) {
 		const record = encodeStreamClose(code, reason);
 		responseFinished = true;
 		readyState = 2;
-		closeTimer = setTimer(() => reset(STREAM_ERROR.NO_ERROR), CLOSE_TIMEOUT_MS);
+		clearTimer(peerTimer);
+		peerTimer = setTimer(() => reset(STREAM_ERROR.NO_ERROR), CLOSE_TIMEOUT_MS);
 		const close = writer.close.bind(writer);
 		writer.write(record).then(close).then(() => {
 			sendFinished = true;
@@ -260,6 +266,7 @@ export function openReliableStream(url) {
 				sendMessageLimit = Math.min(Math.max(MIN_STREAM_MESSAGE_BYTES, frame.maxPayloadLength), MAX_EXPRESSIBLE_STREAM_MESSAGE_BYTES);
 				pendingByteLimit = Math.max(MAX_STREAM_MESSAGE_BYTES, sendMessageLimit);
 			}
+			clearTimer(peerTimer);
 			readyState = 1;
 			socket.onopen?.();
 		}
@@ -272,6 +279,32 @@ export function openReliableStream(url) {
 		closeWriter(code === 1005 ? undefined : code, reason);
 	});
 
+	/** @param {string | ArrayBuffer | ArrayBufferView | undefined} data */
+	function write(data) {
+		let encoded = false;
+		try {
+			const { record, messageBytes } = encodeStreamMessage(data === undefined ? 'undefined' : data, sendMessageLimit);
+			encoded = true;
+			if (pendingBytes + messageBytes > pendingByteLimit || pendingRecords >= MAX_PENDING_STREAM_RECORDS) {
+				reset(STREAM_ERROR.SLOW_CONSUMER);
+				return false;
+			}
+			pendingBytes += messageBytes;
+			pendingRecords++;
+			if (typeof data === 'string' && data.startsWith('{"type":')) recovery.sent(parseControl(data));
+			writesDone = writer.write(record).then(() => {
+				pendingBytes -= messageBytes;
+				pendingRecords--;
+			}, failed);
+			return true;
+		} catch (error) {
+			// Encoding failures belong to the record and survive reconnect.
+			recordRejected = !encoded;
+			failed(error);
+			return false;
+		}
+	}
+
 	const socket = {
 		get readyState() { return readyState; },
 		get bufferedAmount() { return pendingBytes; },
@@ -282,34 +315,17 @@ export function openReliableStream(url) {
 		onopen: null,
 		/** @type {((event: { data: string | ArrayBuffer }) => void) | null} */
 		onmessage: null,
+		/** Every piece that arrives, also of a message that is not complete yet. */
+		onprogress: null,
 		/** @type {((event: StreamClose) => void) | null} */
 		onclose: null,
 		onerror: null,
 		/** @param {string | ArrayBuffer | ArrayBufferView | undefined} data */
 		send(data) {
 			if (readyState !== 1 || !writer) return false;
-			let encoded = false;
-			try {
-				const { record, messageBytes } = encodeStreamMessage(data === undefined ? 'undefined' : data, sendMessageLimit);
-				encoded = true;
-				if (pendingBytes + messageBytes > pendingByteLimit || pendingRecords >= MAX_PENDING_STREAM_RECORDS) {
-					reset(STREAM_ERROR.SLOW_CONSUMER);
-					return false;
-				}
-				pendingBytes += messageBytes;
-				pendingRecords++;
-				if (typeof data === 'string' && data.startsWith('{"type":')) recovery.sent(parseControl(data));
-				writesDone = writer.write(record).then(() => {
-					pendingBytes -= messageBytes;
-					pendingRecords--;
-				}, failed);
-				return true;
-			} catch (error) {
-				// Encoding failures belong to the record and survive reconnect.
-				recordRejected = !encoded;
-				failed(error);
-				return false;
-			}
+			const sent = earlyHello;
+			earlyHello = null;
+			return data === sent || write(data);
 		},
 		/** @param {number} [code] @param {string} [reason] */
 		close(code, reason) {
@@ -334,6 +350,11 @@ export function openReliableStream(url) {
 		if (terminal) return;
 		reader = stream.readable.getReader();
 		writer = stream.writable.getWriter();
+		// A browser may announce the stream only with its first data, and the
+		// server cannot send welcome on a stream it has not heard of.
+		earlyHello = hello();
+		peerTimer = setTimer(() => closeWriter(1002, 'welcome timeout'), WELCOME_TIMEOUT_MS);
+		write(earlyHello);
 		while (!terminal) {
 			let record;
 			try { record = await reader.read(); }
@@ -355,6 +376,7 @@ export function openReliableStream(url) {
 				else if (!peerClose) reset(STREAM_ERROR.NO_ERROR);
 				return;
 			}
+			if (readyState === 1) socket.onprogress?.();
 			decode.read(value);
 		}
 	})().catch(failed);

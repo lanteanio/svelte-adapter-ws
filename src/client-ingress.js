@@ -1,5 +1,5 @@
 import { SOCKET_OPEN } from './client-connection.js';
-import { isWireVersion, WIRE_FLAG_NO_SEQ, buildBinaryFrame } from './runtime/wire.js';
+import { buildBinaryFrame } from './runtime/wire.js';
 import { formatDiagnostic } from './client-diagnostic.js';
 
 const UNBOUND = 0;
@@ -105,10 +105,10 @@ function createIngressPlane(socket, debug, supported, noSeq = () => false, flush
 			 */
 			send(schemaVersion, payload, options) {
 				const ws = socket();
-				if (!isWireVersion(schemaVersion) || binding.state !== BOUND || ws?.readyState !== SOCKET_OPEN) return false;
+				if (binding.state !== BOUND || ws?.readyState !== SOCKET_OPEN) return false;
 				if (options?.volatile !== false && (ws.bufferedAmount ?? 0) > INGRESS_BACKPRESSURE_BYTES) return true;
 				flushHeld();
-				ws.send(buildBinaryFrame(noSeq() ? schemaVersion | WIRE_FLAG_NO_SEQ : schemaVersion, id, 0, payload));
+				ws.send(buildBinaryFrame(schemaVersion, id, 0, payload, undefined, noSeq()));
 				return true;
 			},
 			// The server acknowledges only the id. Wait for the earlier response

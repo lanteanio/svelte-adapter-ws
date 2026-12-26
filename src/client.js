@@ -1,13 +1,13 @@
 import { derived } from 'svelte/store';
 import { clientWritable as writable, subscribeContained } from './client-store.js';
 import { reportStoreFailure, reportInvalidKey } from './client-diagnostic.js';
-import { now, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
+import { monotonicNow, setTimer, setIntervalTimer, clearTimer, clearIntervalTimer, microtask, nextReconnectDelay } from './client-runtime.js';
 import { withIngress } from './client-ingress.js';
-import { singleton, connectionFollowers, setWireCodec, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
+import { singleton, sessionGeneration, connectionFollowers, setWireCodec, ensureConnection, followStore, classifyCloseCode } from './client-connection.js';
 import { managedTopics, makeScan, withTopics } from './client-topics.js';
-import { connectCore } from './client-core.js';
+import { connectCore } from './client-connect-options.js';
 
-export { connectCore };
+export { connectCore, sessionGeneration };
 
 /**
  * Capabilities a consumer may need to detect in this client, one `true` flag
@@ -20,8 +20,9 @@ export { connectCore };
  *   gap notice (see `WSEvent.sourceGap`).
  * - `resolveUrl`: `connect()` accepts a per-attempt async `resolveUrl` provider
  *   and `refreshOnUnauthorized` for single-use URL credentials.
+ * - `oversized`: the `oversized` store reports a message dropped for its size.
  */
-export const features = /* @__PURE__ */ Object.freeze({ sourceGap: true, resolveUrl: true });
+export const features = /* @__PURE__ */ Object.freeze({ sourceGap: true, resolveUrl: true, oversized: true });
 
 /**
  * Mark `topic` as server-managed (see {@link managedTopics}). A framework that
@@ -272,6 +273,17 @@ export const overloads = {
 };
 
 /**
+ * The latest message from the server that was dropped because it is too large.
+ *
+ * @type {import('svelte/store').Readable<import('./client.js').OversizedMessage | null>}
+ */
+export const oversized = {
+	subscribe(fn) {
+		return followStore(conn => conn.oversized).subscribe(fn);
+	}
+};
+
+/**
  * The latest revocation of the connection: the server closed it with 4403 and
  * one reason token (PROTOCOL.md section 3.7). The client does not reconnect.
  * `null` until a revocation arrives.
@@ -379,8 +391,18 @@ function withoutArrayId(list, id, keyOf) {
 	return list.filter((item) => keyOf(item) !== id);
 }
 
+// A plain loop without a callback: every created row walks the whole list, and
+// Array.some() costs several times as much until the page is warm.
+function holdsKey(list, key, id) {
+	for (let i = 0; i < list.length; i++) if (list[i][key] === id) return true;
+	return false;
+}
+
 const arrayCrudStorage = {
-	create(list, item, { prepend }) {
+	create(list, item, options) {
+		const { keyOf, key, prepend, known } = options;
+		const id = keyOf(item);
+		if (id != null && (known ? known.has(id) && list.some((x) => keyOf(x) === id) : holdsKey(list, key, id))) return arrayCrudStorage.update(list, item, options);
 		return prepend ? [item, ...list] : [...list, item];
 	},
 	update(list, item, { keyOf }) {
@@ -433,7 +455,7 @@ const recordCrudStorage = {
  * @param {string} event
  * @param {unknown} data
  * @param {{ create: Function, update: Function, delete: Function }} storage
- * @param {{ keyOf: (item: any) => unknown, prepend?: boolean }} options
+ * @param {{ keyOf: (item: any) => unknown, key?: string, prepend?: boolean }} options
  * @returns {S}
  */
 function applyCrudReducer(state, event, data, storage, options) {
@@ -445,27 +467,49 @@ function applyCrudReducer(state, event, data, storage, options) {
 }
 
 /**
+ * `on(topic)` for a store that starts from data of its own. While anything else
+ * reads the topic, the client keeps its last event and hands it to each new
+ * reader. The starting data wins over that event: the store's first read skips
+ * it when `outdated` says so, and later reads keep skipping the same one.
+ * @param {string} topic
+ * @param {(event: import('./client.js').WSEvent) => boolean} outdated
+ */
+function seededTopic(topic, outdated) {
+	const store = on(topic);
+	let first = true, skipped;
+	const source = {
+		subscribe: (/** @type {(value: any) => void} */ fn) => store.subscribe((/** @type {any} */ value) => {
+			if (first && value !== null && outdated(value)) skipped = value;
+			first = false;
+			if (value !== skipped) fn(value);
+		})
+	};
+	return { subscribe: source.subscribe, scan: makeScan(source) };
+}
+
+/**
  * Keep track of update times and the subscription lifetime for either shape
  * of collection. The seed recreates the initial snapshot and timestamps when
  * the last reader leaves.
  * @template S
- * @param {string} topic
+ * @param {{ subscribe: (fn: (value: any) => void) => () => void }} source
  * @param {number} maxAge
  * @param {(timestamps: Map<string, number>) => S} seed
  * @param {{ create: Function, update: Function, delete: Function, expire: (state: S, id: string, options: any) => S }} storage
  * @param {{ keyOf: (item: any) => string | undefined, prepend?: boolean }} options
  */
-function createTimedCollection(topic, maxAge, seed, storage, options) {
-	const source = on(topic);
+function createTimedCollection(source, maxAge, seed, storage, options) {
 	const timestamps = new Map();
 	const { keyOf } = options;
+	// Lets a `created` row skip the search for its key while the key is new.
+	options = { ...options, known: timestamps };
 	let state = seed(timestamps);
 	const output = writable(state, start);
 	let sourceUnsub;
 	let sweepTimer;
 
 	function sweep() {
-		const cutoff = now() - maxAge;
+		const cutoff = monotonicNow() - maxAge;
 		let next = state;
 		for (const [id, ts] of timestamps) {
 			if (ts < cutoff) {
@@ -484,9 +528,9 @@ function createTimedCollection(topic, maxAge, seed, storage, options) {
 			if (data == null || typeof data !== 'object') return;
 			const id = keyOf(data);
 			if (id === undefined) return;
-			if (evt === 'deleted') timestamps.delete(id);
-			else timestamps.set(id, now());
 			const next = applyCrudReducer(state, evt, data, storage, options);
+			if (evt === 'deleted') timestamps.delete(id);
+			else timestamps.set(id, monotonicNow());
 			if (next !== state) output.set(state = next);
 		});
 		sweepTimer = setIntervalTimer(sweep, Math.max(maxAge / 2, 1000));
@@ -521,18 +565,19 @@ export function crud(topic, initial = [], options = {}) {
 	const key = options.key || 'id';
 	const prepend = options.prepend || false;
 	const maxAge = options.maxAge;
+	const source = seededTopic(topic, () => initial.length > 0);
 
 	if (maxAge == null || maxAge <= 0) {
-		const opts = { keyOf: (/** @type {any} */ x) => x[key], prepend };
-		return on(topic).scan(/** @type {any[]} */ (initial), (list, { event, data }) =>
+		const opts = { keyOf: (/** @type {any} */ x) => x[key], key, prepend };
+		return source.scan(/** @type {any[]} */ (initial), (list, { event, data }) =>
 			applyCrudReducer(list, event, data, arrayCrudStorage, opts)
 		);
 	}
 
 	const keyOf = (/** @type {any} */ x) => collectionId(x, key);
-	return createTimedCollection(topic, maxAge, (timestamps) => {
+	return createTimedCollection(source, maxAge, (timestamps) => {
 		const list = initial.filter(item => keyOf(item) !== undefined);
-		const seededAt = now();
+		const seededAt = monotonicNow();
 		for (const item of initial) {
 			const id = keyOf(item);
 			if (id !== undefined) timestamps.set(id, seededAt);
@@ -558,6 +603,7 @@ export function crud(topic, initial = [], options = {}) {
 export function lookup(topic, initial = [], options = {}) {
 	const key = options.key || 'id';
 	const maxAge = options.maxAge;
+	const source = seededTopic(topic, () => initial.length > 0);
 	/** @type {Record<string, any>} */
 	const initialMap = {};
 	for (const item of initial) {
@@ -567,14 +613,14 @@ export function lookup(topic, initial = [], options = {}) {
 
 	if (maxAge == null || maxAge <= 0) {
 		const opts = { keyOf: (/** @type {any} */ x) => collectionId(x, key) };
-		return on(topic).scan(initialMap, (map, { event, data }) =>
+		return source.scan(initialMap, (map, { event, data }) =>
 			applyCrudReducer(map, event, data, recordCrudStorage, opts)
 		);
 	}
 
-	return createTimedCollection(topic, maxAge, (timestamps) => {
+	return createTimedCollection(source, maxAge, (timestamps) => {
 		const map = { ...initialMap };
-		const seededAt = now();
+		const seededAt = monotonicNow();
 		for (const id in initialMap) timestamps.set(id, seededAt);
 		return map;
 	}, recordCrudStorage, { keyOf: (/** @type {any} */ x) => collectionId(x, key) });
@@ -591,7 +637,7 @@ export function lookup(topic, initial = [], options = {}) {
  * @returns {import('svelte/store').Readable<import('./client.js').WSEvent<T>[]>}
  */
 export function latest(topic, max = 50, initial = []) {
-	return on(topic).scan(/** @type {any[]} */ (initial), (buffer, event) => {
+	return seededTopic(topic, () => initial.length > 0).scan(/** @type {any[]} */ (initial), (buffer, event) => {
 		const next = [...buffer, event];
 		return next.length > max ? next.slice(next.length - max) : next;
 	});
@@ -605,7 +651,7 @@ export function latest(topic, max = 50, initial = []) {
  * @returns {import('svelte/store').Readable<number>}
  */
 export function count(topic, initial = 0) {
-	return on(topic).scan(initial, (n, { event, data }) => {
+	return seededTopic(topic, ({ event }) => event !== 'set').scan(initial, (n, { event, data }) => {
 		if (event === 'set') return typeof data === 'number' ? data : n;
 		if (event === 'increment') return n + (typeof data === 'number' ? data : 1);
 		if (event === 'decrement') return n - (typeof data === 'number' ? data : 1);
@@ -647,7 +693,8 @@ export function once(topic, event, options) {
 			// Skip the synchronous initial emission - stores fire immediately
 			// with their current value, which may be stale from a previous event
 			if (first) { first = false; return; }
-			if (data !== null) {
+			// Whoever names no event waits for one of the app, not for a gap notice.
+			if (data !== null && !(data.sourceGap && event === undefined)) {
 				cleanup();
 				resolve(data);
 			}

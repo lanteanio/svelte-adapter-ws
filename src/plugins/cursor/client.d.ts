@@ -35,7 +35,7 @@ export interface CursorStore<UserInfo = unknown, Data = unknown>
  * `{ user, data }` join plus the resolved display color. */
 export interface CursorFeedEntry<UserInfo = unknown> {
 	user: UserInfo;
-	data: { x: number; y: number };
+	data: CursorSpacePosition;
 	/** Packed 0xRRGGBBAA, after display-config resolution. */
 	colorRGBA: number;
 }
@@ -51,7 +51,9 @@ export interface CursorHandle<UserInfo = unknown> {
 	 * mounts of the same topic+canvas share one pipeline. Returns the
 	 * teardown; after the last teardown the pipeline pauses (the worker and
 	 * the canvas surface are kept, so a later mount on the same element
-	 * resumes - including on a different topic).
+	 * resumes - including on a different topic). The paused worker ends when
+	 * the browser collects the canvas element. Keeping the element, this
+	 * handle or the teardown keeps the worker as well.
 	 *
 	 * Throws if the canvas is already rendering another topic or a worker
 	 * was explicitly requested without a reusable WebSocket URL or browser
@@ -79,7 +81,7 @@ export interface CursorHandle<UserInfo = unknown> {
 		hide?: (user: UserInfo) => boolean;
 	}): void;
 	/**
-	 * Terminal teardown: stops the pipeline and disposes the worker. The
+	 * Terminal teardown: stops the pipeline and ends the worker at once. The
 	 * canvas element cannot render cursors again afterwards (its drawing
 	 * surface was transferred to the disposed worker - a once-per-element
 	 * operation), so prefer the `mount()` teardown for component lifecycles
@@ -88,8 +90,7 @@ export interface CursorHandle<UserInfo = unknown> {
 	destroy(): void;
 	/**
 	 * This connection's own roster key on the handle's topic, or `null` until
-	 * the server has assigned one (the first `move()` on the topic triggers
-	 * it; a plain store's snapshot also carries it). Tracked while mounted;
+	 * the server has assigned one, right after the mount. Tracked while mounted;
 	 * the last known key is retained across unmounts.
 	 */
 	readonly self: string | null;
@@ -129,7 +130,24 @@ export interface CursorStoreOptions {
 	viewport?: ViewportSource;
 }
 
-/** Options accepted when a `canvas` is supplied. */
+/** A position in space: what {@link move} sends for a scene with depth. The
+ * angles are in radians and say which way somebody points. */
+export interface CursorSpacePosition {
+	x: number;
+	y: number;
+	z?: number;
+	yaw?: number;
+	pitch?: number;
+}
+
+/**
+ * Options accepted when a `canvas` is supplied. A later call for the same
+ * canvas and topic returns the same handle; the options it names apply from
+ * the next `mount()` on, `viewport` and a `project` that replaces another one
+ * at once. While the handle is mounted the others are not taken over, `gpu` and
+ * `rendering` stay with a canvas that was used, and a canvas that a worker has
+ * drawn takes no first `project`. Each handle warns once.
+ */
 export interface CursorCanvasOptions extends CursorStoreOptions {
 	/** Render target. Its drawing surface is transferred to a dedicated
 	 * worker when the browser supports it. */
@@ -139,8 +157,11 @@ export interface CursorCanvasOptions extends CursorStoreOptions {
 	 * `Worker`, `OffscreenCanvas` and `transferControlToOffscreen` exist and
 	 * the connection has a reusable WebSocket URL and the topic is not
 	 * server-managed. It renders on the main thread otherwise, including with
-	 * `resolveUrl` or WebTransport. `'worker'` requires that browser pipeline,
-	 * URL, and an unmanaged topic at `mount()`. For a wire-tracked base
+	 * `resolveUrl` or WebTransport, and, after one console warning, when the
+	 * worker's script cannot start: it must come from the page's own origin
+	 * and be allowed by the content security policy. `'worker'` requires that
+	 * browser pipeline, URL, and an unmanaged topic at `mount()`; a script that
+	 * cannot start is thrown as an error, later if it fails later. For a wire-tracked base
 	 * subscription, the worker obtains its own base grant.
 	 * `'main'` forces main-thread rendering and
 	 * additionally exposes `handle.store` for reactive reads.
@@ -174,7 +195,8 @@ export interface CursorCanvasOptions extends CursorStoreOptions {
 	 * trailing delay. `'auto'` (default) tracks twice the measured update
 	 * interval and collapses toward a 32ms floor when updates arrive at
 	 * display rate. `extrapolateMs` caps dead-reckoning when the buffer
-	 * runs dry (default 250); `snapGapMs` is the sample gap treated as a
+	 * runs dry (default 250), after which the cursor eases back to its
+	 * newest known position; `snapGapMs` is the sample gap treated as a
 	 * discontinuity and snapped rather than smeared (default 500);
 	 * `snapSpeedPerSec` decides how a jump is told from travel (default
 	 * `'auto'`) - the case a gap threshold cannot see, because a cursor the app
@@ -207,6 +229,21 @@ export interface CursorCanvasOptions extends CursorStoreOptions {
 	 * cursor on the board yet. Remote cursors are unaffected. Off by default.
 	 */
 	hideSelf?: boolean;
+	/**
+	 * For a scene in space: turn a position into a place on the canvas, in CSS
+	 * pixels from its top left corner, or return `null` when the camera does
+	 * not see it. Called for every cursor in every frame, so a camera that
+	 * moves needs no extra call. `position` can be reused, copy what you keep.
+	 * With `smooth`, `z`, `yaw` and `pitch` glide like `x` and `y`, the angles
+	 * the short way round. To draw a cursor in the scene yourself, do it here
+	 * and return `null`.
+	 *
+	 * Renders on the main thread and cannot be combined with `viewport` or
+	 * `rendering: 'worker'`. The `mainThreadFeed` then lists every cursor with
+	 * its whole position, also those the camera does not see. A later
+	 * `cursor()` call for the same canvas and topic replaces the function.
+	 */
+	project?: (position: CursorSpacePosition, key: string) => { x: number; y: number } | null | undefined;
 }
 
 /**

@@ -177,8 +177,9 @@ export type ConnectOptions = ({
 	 * The preflight is a `fetch(authPath, { method: 'POST', credentials: 'include' })`
 	 * that runs before every connect (including reconnects) so rotated session
 	 * cookies are picked up. Concurrent connect attempts share a single in-flight
-	 * request. A 429 retries with Retry-After respected; network and server errors
-	 * retry through the reconnect policy. Other 4xx responses stop retries and
+	 * request. A 407, 408, 425, 429 or 5xx answer and a network error retry through
+	 * the reconnect policy, which waits at least as long as Retry-After says; a page
+	 * that wakes up asks once without waiting. Other 4xx responses stop retries and
 	 * transition the status store to `'failed'` without opening a socket.
 	 *
 	 * This exists because `Set-Cookie` on a 101 Switching Protocols response is
@@ -278,6 +279,8 @@ export const features: Readonly<{
 	sourceGap: true;
 	/** `connect()` accepts `resolveUrl` and `refreshOnUnauthorized` for single-use URL credentials. */
 	resolveUrl: true;
+	/** The {@link oversized} store reports a message dropped for its size. */
+	oversized: true;
 }>;
 
 // - Scannable store ----------------------------------------------------------
@@ -311,7 +314,8 @@ export interface TopicStore<T> extends Readable<T | null> {
 	 * ```
 	 *
 	 * @param initial - Starting value (e.g. `[]`, `{}`, `0`)
-	 * @param reducer - Called with `(accumulator, event)` on each new event
+	 * @param reducer - Called with `(accumulator, event)` on each new event. A
+	 *   store of a whole topic leaves out source-gap notices (`sourceGap: true`).
 	 */
 	scan<A>(initial: A, reducer: (acc: A, value: T) => A): Readable<A>;
 }
@@ -357,6 +361,17 @@ export interface TopicStore<T> extends Readable<T | null> {
  *     return list;
  *   });
  * </script>
+ * ```
+ *
+ * @example With TypeScript, name the type of the data. It is your own statement
+ * about what the server publishes; nothing checks it in the browser:
+ * ```ts
+ * type Todo = { id: string; text: string };
+ *
+ * const newTodo = on<Todo>('todos', 'created');
+ * const todos = on<Todo>('todos').scan<Todo[]>([], (list, { event, data }) =>
+ *   event === 'created' ? [...list, data] : list
+ * );
  * ```
  */
 export function on<T = unknown>(topic: string): TopicStore<WSEvent<T>>;
@@ -447,6 +462,24 @@ export interface MessageOverload {
 /** Latest established-message overload response. The socket remains open. */
 export const overloads: Readable<MessageOverload | null>;
 
+/** A message from the server that was dropped because it is too large. */
+export interface OversizedMessage {
+	/** `null` when the start of the message does not name it. */
+	topic: string | null;
+	/** `null` for a binary message, or when the start of the message does not name it. */
+	event: string | null;
+	/** Size of the message in bytes. */
+	bytes: number;
+	/** The largest size the client reads: 1048576 bytes. */
+	limit: number;
+}
+
+/**
+ * Latest message that was dropped because it is above the client's fixed limit
+ * of 1 MiB. The stores of its topic keep the value they have.
+ */
+export const oversized: Readable<OversizedMessage | null>;
+
 /**
  * Registered reasons a server gives when it revokes a connection: the same
  * union as `RevocationReason` from `svelte-adapter-ws/connection`. The
@@ -490,8 +523,8 @@ export const revoked: Readable<ConnectionRevocation | null>;
  *   or a retryable `resolveUrl` outcome (`'refetch'` / `'unavailable'`).
  *   Reconnect is in progress.
  * - `'AUTH'` - auth preflight (`{ auth: true }`) failed before the WebSocket
- *   was opened. HTTP 429 reports `'THROTTLE'`. Other 4xx responses stop
- *   retries. Network errors and 5xx responses retry.
+ *   was opened. HTTP 429 reports `'THROTTLE'`. Network errors, 407, 408, 425
+ *   and 5xx responses retry. Other 4xx responses stop retries.
  * - `'DRAIN'` - the server sent a reconnect advisory before closing (it is
  *   draining or restarting). Reconnect is scheduled on a dispersed delay so a
  *   whole fleet does not stampede the replacement node all at once; distinct
@@ -564,6 +597,7 @@ export const failure: Readable<Failure | null>;
  * reply; this handler is where that lands. Return a value (sync or
  * async) and the framework sends it back. Throw or reject to send an
  * error reply, which surfaces on the server as a Promise rejection.
+ * A reply frame above 8191 bytes becomes an error reply that names its size.
  *
  * Only one handler may be installed at a time. Calling `onRequest`
  * again replaces the previous handler; the returned function clears
@@ -594,11 +628,13 @@ export function onRequest(
  * Live CRUD list - one line for real-time collections.
  *
  * Subscribes to a topic and automatically handles `created`, `updated`,
- * and `deleted` events. Pair with `platform.topic('...').created(item)`
+ * and `deleted` events. A `created` row whose key is already in the list
+ * replaces that row. Pair with `platform.topic('...').created(item)`
  * on the server for zero-boilerplate real-time lists.
  *
  * @param topic - Topic to subscribe to
- * @param initial - Starting data (e.g. from a load function)
+ * @param initial - Starting data (e.g. from a load function). Unless it is
+ *   empty, an event that arrived before the first read is skipped.
  * @param options - Options (default key: `'id'`). When `maxAge` is set, items
  *   whose `key` field is missing or not a string or number (including `initial`
  *   items) are skipped and emit a one-time `client.store.key.invalid` debug
@@ -640,7 +676,8 @@ export function crud<T extends Record<string, any>>(
  * Better for dashboards and fast lookups where you need `$users['abc']`.
  *
  * @param topic - Topic to subscribe to
- * @param initial - Starting data (e.g. from a load function)
+ * @param initial - Starting data (e.g. from a load function). Unless it is
+ *   empty, an event that arrived before the first read is skipped.
  * @param options - Options (default key: `'id'`). Items whose `key` field is
  *   missing or not a string or number (including `initial` items) are skipped
  *   and emit a one-time `client.store.key.invalid` debug diagnostic.
@@ -672,10 +709,12 @@ export function lookup<T extends Record<string, any>>(
 /**
  * Ring buffer of the last N events on a topic.
  * Perfect for chat messages, activity feeds, and notification lists.
+ * Source-gap notices (`sourceGap: true`) are left out.
  *
  * @param topic - Topic to subscribe to
  * @param max - Maximum number of events to keep (default: 50)
- * @param initial - Starting data
+ * @param initial - Starting data. Unless it is empty, an event that arrived
+ *   before the first read is skipped.
  *
  * @example
  * ```svelte
@@ -702,7 +741,8 @@ export function latest<T = unknown>(
  * Pair with `platform.topic('metric').publish('increment', 1)` on the server.
  *
  * @param topic - Topic to subscribe to
- * @param initial - Starting value (default: 0)
+ * @param initial - Starting value (default: 0). An `increment` or `decrement`
+ *   that arrived before the first read is skipped, a `set` is taken.
  *
  * @example
  * ```svelte
@@ -721,7 +761,8 @@ export function count(topic: string, initial?: number): Readable<number>;
  * Follows an explicit connect() after close() until resolved or timed out.
  *
  * @param topic - Topic to listen on
- * @param event - Optional event name to filter on
+ * @param event - Optional event name to filter on. Without one, the next event
+ *   of the app counts, not a source-gap notice.
  * @param options - Options (e.g. `{ timeout: 5000 }`)
  *
  * @example
@@ -807,6 +848,9 @@ export interface WSConnection {
 
 	/** Latest established-message overload response. */
 	overloads: Readable<MessageOverload | null>;
+
+	/** Latest message that was dropped because it is too large. See the top-level `oversized`. */
+	oversized: Readable<OversizedMessage | null>;
 
 	/** The latest revocation of this connection, or `null`. See the top-level `revoked`. */
 	revoked: Readable<ConnectionRevocation | null>;
@@ -975,7 +1019,7 @@ export function connect(options?: ConnectOptions): WSConnection;
 
 /** The shared connection surface for applications that only send or answer requests. */
 export type WSCoreConnection = Pick<WSConnection,
-	| 'status' | 'failure' | 'overloads' | 'revoked' | 'onRequest'
+	| 'status' | 'failure' | 'overloads' | 'oversized' | 'revoked' | 'onRequest'
 	| 'send' | 'sendQueued' | 'sendSerialized' | 'bufferedAmount'
 	| 'maxPayloadLength' | 'serverCaps' | 'baseEpochMs'
 	| 'simulateOffline' | 'resumeOnline' | 'close'
@@ -990,6 +1034,14 @@ export type WSCoreConnection = Pick<WSConnection,
 export function connectCore(options?: ConnectOptions): WSCoreConnection;
 
 /**
+ * How often the shared connection was closed with `close()`, starting at 0.
+ * Reading it opens no connection and works during SSR. Reconnects, connections
+ * the server ends and a following `connect()` leave it unchanged, so state kept
+ * under one value belongs to one session.
+ */
+export function sessionGeneration(): number;
+
+/**
  * A live client->server binary ingress binding handle (see {@link bindIngress}).
  */
 export interface IngressBinding {
@@ -998,9 +1050,9 @@ export interface IngressBinding {
 	 * was sent (when `options?.volatile !== false`, a volatile drop under
 	 * backpressure also returns `true`; pass `{ volatile: false }` for reliable
 	 * ingress that must not be silently dropped under backpressure), or `false`
-	 * when the binding is offline or the codec version is outside the
-	 * integer range 0..127. Use the fallback transport in either case. `schemaVersion` is
-	 * an integer from 0 through 127. A frame carries the low seven bits.
+	 * when the binding is not currently live so the caller must use its own
+	 * fallback transport - a message is never silently lost. `schemaVersion` is
+	 * an integer from 0 through 127; another value throws a `RangeError`.
 	 */
 	send(schemaVersion: number, payload: Uint8Array, options?: { volatile?: boolean }): boolean;
 	/** Whether binary sends are currently accepted. */

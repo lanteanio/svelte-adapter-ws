@@ -8,12 +8,13 @@
  * Wire shape (catalog / positions split):
  *   - `time`     {t}            - server wall clock, first event of every
  *                                  snapshot reply (smoothing clock seed).
- *   - `you`      {key}          - this connection's own roster key, sent
+ *   - `you`      {key, feed?}   - this connection's own roster key, sent
  *                                  single-target: in every snapshot reply
  *                                  and once before this connection's first
  *                                  join broadcast on the topic. Captured
  *                                  into the per-topic self identity; never
- *                                  merged into the cursor Map.
+ *                                  merged into the cursor Map. `feed: false`
+ *                                  says that no frames will come.
  *   - `catalog`  [{key, user}]  - roster sent on snapshot to a fresh
  *                                  subscriber. Replaces local user map.
  *   - `join`     {key, user}    - new user announced on the topic.
@@ -39,11 +40,13 @@
  */
 
 export const TOPIC_PREFIX = '__cursor:';
+/** What the server subscribes a connection to that moves without the frames. */
+const MOVE_PREFIX = TOPIC_PREFIX + '__move:';
 
 import { on, status, registerWireCodec } from '../../client.js';
 import { withIngress } from '../../client-ingress.js';
 import { clientConnection } from '../../client-connection.js';
-import { monotonicNow, setIntervalTimer, clearIntervalTimer, microtask, scheduleFrame, cancelFrame } from '../../client-runtime.js';
+import { setIntervalTimer, clearIntervalTimer, microtask, scheduleFrame, cancelFrame } from '../../client-runtime.js';
 import { managedTopics } from '../../client-topics.js';
 import { clientWritable as writable, subscribeWithCleanup } from '../../client-store.js';
 import {
@@ -54,12 +57,14 @@ import {
 	CURSOR_CAPABILITY_DICT,
 	CURSOR_CAPABILITY_TIME,
 	CURSOR_CAPABILITY_STREAM,
+	CURSOR_CAPABILITY_SPACE,
 	CURSOR_MOVE_INGRESS_KIND,
 	CURSOR_MOVE_SCHEMA_VERSION,
 	CursorDecodeDict
 } from './codec.js';
 import { ROSTER_INTERVAL } from './roster.js';
 import { applyEvent, mergeOutput, sweepExpired, sweepRoster } from './decode.js';
+import { asked, keepTap, leaveTap, readTap, readers, releaseTap } from '../_shared/tap.js';
 
 // Opt this connection into binary cursor frames: advertise both the full-string
 // and the short-id dictionary capabilities in the `hello` frame and route
@@ -91,13 +96,17 @@ registerWireCodec(TOPIC_PREFIX, {
 // steady-state, and a client that never smooths would pay it for nothing.
 // The stream token rides the same advert: the smoothing consumer is exactly
 // the high-cadence one the temporal position stream pays off for.
+// A scene in space asks for its own token on top.
 let timeCapAdvertised = false;
-export function advertiseTimeCap() {
-	if (timeCapAdvertised) return;
+let spaceCapAdvertised = false;
+/** @param {boolean} [space] */
+export function advertiseTimeCap(space = false) {
+	if (timeCapAdvertised && (spaceCapAdvertised || !space)) return;
 	timeCapAdvertised = true;
+	spaceCapAdvertised ||= space;
 	registerWireCodec(TOPIC_PREFIX, {
 		capability: CURSOR_CAPABILITY,
-		capabilities: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM],
+		capabilities: [CURSOR_CAPABILITY, CURSOR_CAPABILITY_DICT, CURSOR_CAPABILITY_TIME, CURSOR_CAPABILITY_STREAM, ...(spaceCapAdvertised ? [CURSOR_CAPABILITY_SPACE] : [])],
 		state: { onAttach: () => new CursorDecodeDict() },
 		decode: decodeCursor
 	});
@@ -121,7 +130,7 @@ const cursorStores = /* @__PURE__ */ new Map();
  * WORKER connection's key - that one is deliberately ignored; only the main
  * connection (the one that sends the user's moves) carries the user's
  * identity.
- * @type {Map<string, { key: string | null, store: import('svelte/store').Writable<string | null>, refs: number, unsub: (() => void) | null }>}
+ * @type {Map<string, { key: string | null, store: import('svelte/store').Writable<string | null>, refs: number, unsub: (() => void) | null, frameless: boolean }>}
  */
 export const selfChannels = /* @__PURE__ */ new Map();
 
@@ -149,12 +158,16 @@ function acquireSelf(topic) {
 		const map = selfCache(false);
 		const initial = map?.get(topic) ?? null;
 		if (initial !== null) { map.delete(topic); map.set(topic, initial); }
-		ch = { key: initial, store: writable(initial), refs: 0, unsub: null };
+		ch = { key: initial, store: writable(initial), refs: 0, unsub: null, frameless: false };
 		selfChannels.set(topic, ch);
 	}
 	if (ch.refs++ === 0) {
 		ch.unsub = on(TOPIC_PREFIX + topic).subscribe((event) => {
 			if (!event || event.event !== 'you' || event.data == null) return;
+			if (event.data.feed === false) {
+				ch.frameless = true;
+				syncTaps(topic);
+			}
 			const key = event.data.key;
 			if (typeof key !== 'string' || key === ch.key) return;
 			ch.key = key;
@@ -274,8 +287,7 @@ export function cursorStore(topic, options) {
 	const output = writable(/** @type {Map<string, any>} */ (new Map()));
 
 	let sourceUnsub = /** @type {(() => void) | null} */ (null);
-	let statusUnsub = /** @type {(() => void) | null} */ (null);
-	let ackUnsub = /** @type {(() => void) | null} */ (null);
+	let stopAsking = /** @type {(() => any) | null} */ (null);
 	/** @type {ReturnType<typeof setIntervalTimer> | null} */
 	let sweepTimer = null;
 	let rosterTimer = null;
@@ -290,14 +302,11 @@ export function cursorStore(topic, options) {
 	// subscribe / reconnect are all covered with no per-app wiring and no
 	// redundant sends. Plain `cursor(topic)` usage never starts the poll.
 	let viewportSource = options?.viewport ?? null;
-	/** @type {ReturnType<typeof scheduleFrame> | null} */
-	let viewportRaf = null;
+	/** @type {(() => void) | null} */
+	let stopViewportWatch = null;
 	let viewportLastSig = '';
 
-	function sendViewportIfChanged() {
-		if (typeof window === 'undefined' || !viewportSource) return;
-		const rect = resolveViewportRect(viewportSource);
-		if (!rect) return;
+	function sendViewportIfChanged(rect) {
 		const sig = rect.x + ',' + rect.y + ',' + rect.w + ',' + rect.h + ',' + rect.zoom;
 		if (sig === viewportLastSig) return;
 		// The poll IS the rAF cadence, so send the frame directly rather
@@ -313,19 +322,13 @@ export function cursorStore(topic, options) {
 	}
 
 	function startViewportPoll() {
-		if (typeof window === 'undefined' || !viewportSource || viewportRaf !== null) return;
-		const tick = () => {
-			sendViewportIfChanged();
-			// Keep polling even when unresolved (a getter whose element is not yet
-			// bound) so a late mount starts reporting automatically.
-			viewportRaf = scheduleFrame(tick);
-		};
-		viewportRaf = scheduleFrame(tick);
+		if (typeof window === 'undefined' || !viewportSource) return;
+		stopViewportWatch ??= watchViewport(() => viewportSource, sendViewportIfChanged);
 	}
 
 	function stopViewportPoll() {
-		cancelFrame(viewportRaf);
-		viewportRaf = null;
+		stopViewportWatch?.();
+		stopViewportWatch = null;
 		viewportLastSig = '';
 	}
 
@@ -339,6 +342,7 @@ export function cursorStore(topic, options) {
 
 	function startListening() {
 		cancelled = false;
+		readTap(cursorTopic);
 		// Hold the self-identity capture for the whole listening window: the
 		// snapshot this store requests below replies with the single-target
 		// `you` event, and it must be captured even when nothing has
@@ -356,7 +360,8 @@ export function cursorStore(topic, options) {
 				// the current viewport now.
 				viewportLastSig = '';
 				if (viewportSource) {
-					sendViewportIfChanged();
+					const rect = resolveViewportRect(viewportSource);
+					if (rect && !cancelled) sendViewportIfChanged(rect);
 				} else {
 					try {
 						const conn = clientConnection.get();
@@ -380,28 +385,10 @@ export function cursorStore(topic, options) {
 		// Request a snapshot of existing cursor positions every time the socket
 		// opens (initial connect and reconnects). Without this, the store would
 		// miss cursors that appeared while the client was offline.
-		let previousStatus;
-		statusUnsub = status.subscribe((s) => {
-			const freshDial = previousStatus === 'connecting';
-			previousStatus = s;
-			if (s === 'open' && !cancelled) {
-				const connection = clientConnection.get();
-				ackUnsub?.();
-				// A guarded observer can request its snapshot once the base subscribe lands.
-				ackUnsub = connection._onSubscribeAck?.((ack) => {
-					if (!cancelled && ack.type === 'subscribed' && ack.topic === topic) {
-						ackUnsub?.();
-						ackUnsub = null;
-						connection.send({ type: 'cursor-snapshot', topic });
-					}
-				}) ?? null;
-				if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) {
-					connection.send({ type: 'cursor-snapshot', topic });
-				}
-				// Re-establish the viewport after a (re)connect so a reconnecting
-				// tab is not culled to an empty slice before its next report.
-				viewportLastSig = '';
-			}
+		stopAsking = askOnOpen({ type: 'cursor-snapshot', topic }, (s) => {
+			// Re-establish the viewport after a (re)connect so a reconnecting
+			// tab is not culled to an empty slice before its next report.
+			if (s === 'open') viewportLastSig = '';
 		});
 
 		startViewportPoll();
@@ -409,17 +396,12 @@ export function cursorStore(topic, options) {
 
 	function stopListening() {
 		cancelled = true;
-		releaseSelf(topic);
 		if (sourceUnsub) {
 			sourceUnsub();
 			sourceUnsub = null;
 		}
-		if (statusUnsub) {
-			statusUnsub();
-			statusUnsub = null;
-		}
-		ackUnsub?.();
-		ackUnsub = null;
+		stopAsking?.();
+		stopAsking = null;
 		if (sweepTimer) {
 			clearIntervalTimer(sweepTimer);
 			sweepTimer = null;
@@ -427,11 +409,13 @@ export function cursorStore(topic, options) {
 		clearIntervalTimer(rosterTimer);
 		rosterTimer = null;
 		stopViewportPoll();
-		if (!hasOtherStoreForTopic(topic, cacheKey)) {
+		if (leaveTap(cursorTopic)) {
 			viewportPending.delete(topic);
 			try { forgetReportedViewport(clientConnection.get(), topic); } catch { /* not connected */ }
 			releaseMovedTopic(topic);
+			syncTaps(topic);
 		}
+		releaseSelf(topic);
 		state.rosterSeen.clear();
 		state.positionMap.clear();
 		state.userMap.clear();
@@ -446,8 +430,8 @@ export function cursorStore(topic, options) {
 			if (refCount++ === 0) startListening();
 			return subscribeWithCleanup(output, fn, () => {
 				if (--refCount === 0) {
-					stopListening();
 					cursorStores.delete(cacheKey);
+					stopListening();
 				}
 			});
 		},
@@ -482,9 +466,119 @@ export function cursorStore(topic, options) {
 }
 
 /**
+ * What `move()` keeps per topic: its latest data and the turn it moved in.
+ * @typedef {{ data: any, turn: number }} MovedTopic
+ */
+
+/**
+ * Send `frame` for a topic on every open, once the server can admit it.
+ * @param {{ topic: string, feed?: boolean }} frame
+ * @param {(status: string) => void} onStatus
+ * @returns {() => void} stops it
+ */
+function askOnOpen(frame, onStatus) {
+	const { topic } = frame;
+	let ackUnsub = null;
+	let previousStatus;
+	const statusUnsub = status.subscribe((s) => {
+		const freshDial = previousStatus === 'connecting';
+		previousStatus = s;
+		onStatus(s);
+		if (s !== 'open') return;
+		const connection = clientConnection.get();
+		const ask = () => { if (connection.send(frame)) asked.add((frame.feed === false ? MOVE_PREFIX : TOPIC_PREFIX) + topic); };
+		ackUnsub?.();
+		// A guarded observer can ask once the base subscribe lands.
+		ackUnsub = connection._onSubscribeAck?.((ack) => {
+			if (ack.type === 'subscribed' && ack.topic === topic) {
+				ackUnsub?.();
+				ackUnsub = null;
+				ask();
+			}
+		}) ?? null;
+		if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) ask();
+	});
+	return () => {
+		statusUnsub();
+		ackUnsub?.();
+	};
+}
+
+/**
+ * Topics this page only moves on, because a worker reads their frames on its own
+ * socket: how many canvases show them.
+ * @type {Map<string, { refs: number, stop: any }>}
+ */
+const moveHolds = /* @__PURE__ */ new Map();
+
+/** The last topics the page had on the server. It may go on moving there. @type {Set<string>} */
+const leftTopics = /* @__PURE__ */ new Set();
+const MAX_LEFT_TOPICS = 64;
+
+/**
+ * Keep what the page needs of a topic and give the rest back. To move it needs the
+ * frames too, until the server has said that it takes moves without them: one that
+ * does not know `feed` takes them only from a connection that gets the frames.
+ * @param {string} topic
+ */
+function syncTaps(topic) {
+	const frames = TOPIC_PREFIX + topic;
+	const moves = MOVE_PREFIX + topic;
+	const moving = moveHolds.has(topic) || movedTopics.has(topic);
+	const frameless = selfChannels.get(topic)?.frameless;
+	if (!moving && (asked.has(frames) || asked.has(moves))) {
+		// Such a server sent the frames for the request that asked for none.
+		if (!frameless && asked.has(moves)) asked.add(frames);
+		leftTopics.delete(topic);
+		leftTopics.add(topic);
+		if (leftTopics.size > MAX_LEFT_TOPICS) leftTopics.delete(leftTopics.values().next().value);
+	}
+	(moving ? keepTap : releaseTap)(moves);
+	(readers.has(frames) || (moving && !frameless) ? keepTap : releaseTap)(frames);
+}
+
+/** Wait for the server to say anew that it takes moves without the frames. @param {string} topic */
+function awaitFrameless(topic) {
+	selfChannels.get(topic).frameless = false;
+	syncTaps(topic);
+}
+
+/**
+ * Let this page move its cursor on a topic without the frames of the others.
+ * @param {string} topic
+ * @returns {() => void}
+ */
+export function holdMoves(topic) {
+	let hold = moveHolds.get(topic);
+	if (!hold) {
+		acquireSelf(topic);
+		moveHolds.set(topic, hold = { refs: 0, stop: null });
+		// A hidden tab asks once it is shown, and the next socket may reach a
+		// server that does not know `feed`.
+		awaitFrameless(topic);
+		hold.stop = askOnOpen({ type: 'cursor-snapshot', topic, feed: false }, (s) => {
+			if (s === 'connecting') awaitFrameless(topic);
+		});
+	}
+	hold.refs++;
+	return () => {
+		if (--hold.refs) return;
+		moveHolds.delete(topic);
+		hold.stop();
+		syncTaps(topic);
+		releaseSelf(topic);
+	};
+}
+
+/** Counts every `move()`. */
+let moveTurn = 0;
+/** `moveTurn` at the last flush: a topic with a later turn is in `movePending`. */
+let flushedTurn = 0;
+
+/**
  * Internal coalesce buffer for `move()`. One entry per topic; latest-
  * wins inside a single animation frame. Flushed on the next rAF tick.
- * @type {Map<string, any>}
+ * @type {Map<string, MovedTopic>}
  */
 const movePending = /* @__PURE__ */ new Map();
 let moveScheduled = false;
@@ -493,9 +587,9 @@ let moveScheduled = false;
  * Topics `move()` has pinned a self-identity capture for. Bounded at
  * `MAX_MOVED_TOPICS` and released when a cursor store or canvas mount for the
  * topic unmounts, preventing unbounded listener growth across SPA navigation.
- * @type {Set<string>}
+ * @type {Map<string, MovedTopic>}
  */
-const movedTopics = /* @__PURE__ */ new Set();
+const movedTopics = /* @__PURE__ */ new Map();
 const MAX_MOVED_TOPICS = 64;
 
 /**
@@ -504,7 +598,9 @@ const MAX_MOVED_TOPICS = 64;
  * @param {string} topic
  */
 export function releaseMovedTopic(topic) {
-	if (movedTopics.delete(topic)) releaseSelf(topic);
+	if (!movedTopics.delete(topic)) return;
+	syncTaps(topic);
+	releaseSelf(topic);
 }
 
 /**
@@ -564,8 +660,6 @@ function ensureMoveBinding(conn, topic) {
 	return binding;
 }
 
-export { scheduleFrame, cancelFrame };
-
 /**
  * Send a cursor move on a topic. Frames are coalesced via
  * `requestAnimationFrame` so calling `move()` at 1000 Hz (high-DPI
@@ -593,33 +687,43 @@ export { scheduleFrame, cancelFrame };
  */
 export function move(topic, data) {
 	if (typeof window === 'undefined') return;
-	if (!movedTopics.has(topic)) {
+	let moved = movedTopics.get(topic);
+	let strayed = false;
+	if (!moved) {
+		// The page goes on moving on a topic whose last reader went, and the
+		// server takes a move only from a connection that asked for the topic.
+		strayed = leftTopics.has(topic) && !moveHolds.has(topic) && !readers.has(TOPIC_PREFIX + topic);
 		if (movedTopics.size >= MAX_MOVED_TOPICS) {
-			const oldest = movedTopics.values().next().value;
-			if (oldest !== undefined) releaseMovedTopic(oldest);
+			// Only a new topic at the cap looks for the one unused the longest.
+			let oldest = movedTopics.entries().next().value;
+			for (const entry of movedTopics) if (entry[1].turn < oldest[1].turn) oldest = entry;
+			releaseMovedTopic(oldest[0]);
 		}
-		movedTopics.add(topic);
+		moved = { data, turn: 0 };
+		movedTopics.set(topic, moved);
 		acquireSelf(topic);
-	} else {
-		// Refresh LRU recency for active topics.
-		movedTopics.delete(topic);
-		movedTopics.add(topic);
 	}
 	let queuedConn = null;
 	try { queuedConn = clientConnection.get(); } catch { /* not connected yet */ }
 	if (queuedConn) {
+		if (strayed) {
+			awaitFrameless(topic);
+			if (queuedConn.send({ type: 'cursor-snapshot', topic, feed: false })) asked.add(MOVE_PREFIX + topic);
+		}
 		const byTopic = moveBindings.get(queuedConn);
 		if (!byTopic?.has(topic) && isPlainXY(data)) {
 			ensureMoveBinding(queuedConn, topic);
 		}
 	}
-	movePending.set(topic, data);
+	if (moved.turn <= flushedTurn) movePending.set(topic, moved);
+	moved.data = data;
+	moved.turn = ++moveTurn;
 	if (moveScheduled) return;
 	moveScheduled = true;
 	scheduleFrame(() => {
 		moveScheduled = false;
 		const conn = clientConnection.get();
-		for (const [t, d] of movePending) {
+		for (const [t, { data: d }] of movePending) {
 			const binding = moveBindings.get(conn)?.get(t);
 			if (binding?.live()) {
 				const payload = encodeCursorMove(d);
@@ -630,6 +734,7 @@ export function move(topic, data) {
 			conn.send({ type: 'cursor', topic: t, data: d });
 		}
 		movePending.clear();
+		flushedTurn = moveTurn;
 	});
 }
 
@@ -678,14 +783,6 @@ function forgetReportedViewport(conn, topic) {
 	if (byTopic.size === 0) reportedViewports.delete(conn);
 }
 
-function hasOtherStoreForTopic(topic, selfKey) {
-	const prefix = topic + '\0';
-	for (const k of cursorStores.keys()) {
-		if (k !== selfKey && (k === topic || k.startsWith(prefix))) return true;
-	}
-	return false;
-}
-
 /**
  * Resolve a viewport source to a `{ x, y, w, h, zoom }` rect in the board's
  * coordinate space. Accepts:
@@ -713,6 +810,34 @@ export function resolveViewportRect(source) {
 	if (![x, y, w, h, zoom].every((n) => typeof n === 'number' && Number.isFinite(n))) return null;
 	if (w <= 0 || h <= 0 || zoom <= 0) return null;
 	return { x, y, w, h, zoom };
+}
+
+/**
+ * Resolve a viewport source on every animation frame and pass its rect on. A
+ * source that does not resolve yet (a getter whose element is not bound) is
+ * asked again on the next frame. The returned function ends it for good, also
+ * when the source itself calls it and where a frame cannot be cancelled.
+ * @param {() => any} readSource
+ * @param {(rect: { x: number, y: number, w: number, h: number, zoom: number }) => void} onRect
+ * @returns {() => void}
+ */
+export function watchViewport(readSource, onRect) {
+	let stopped = false;
+	let handle;
+	const tick = () => {
+		if (stopped) return;
+		try {
+			const rect = resolveViewportRect(readSource());
+			if (rect && !stopped) onRect(rect);
+		} finally {
+			if (!stopped) handle = scheduleFrame(tick);
+		}
+	};
+	handle = scheduleFrame(tick);
+	return () => {
+		stopped = true;
+		cancelFrame(handle);
+	};
 }
 
 /**

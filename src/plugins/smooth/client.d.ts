@@ -4,10 +4,10 @@ export { createSharedRandom, type SharedRandom } from './random.js';
 
 /**
  * Per-entity freshness the smoother tags onto each remote frame state (see
- * {@link SMOOTH_FRESHNESS}): `'live'` (position covered by real samples),
- * `'coasting'` (extrapolated past the newest sample, within the cap), `'stale'`
- * (extrapolation exhausted - the entity is frozen on stale data, the per-entity
- * half of a frame stall).
+ * {@link SMOOTH_FRESHNESS}): `'live'` (position covered by real samples, or
+ * the entity rests there), `'coasting'` (extrapolated past the newest sample,
+ * within the cap), `'stale'` (extrapolation exhausted - the entity went quiet
+ * while it was moving, the per-entity half of a frame stall).
  */
 export type SmoothFreshness = 'live' | 'coasting' | 'stale';
 
@@ -25,6 +25,28 @@ export type SmoothFreshness = 'live' | 'coasting' | 'stale';
 export type SmoothRenderMode = 'push' | 'pull';
 
 /**
+ * How a named field glides: `'linear'` as a plain number, `'radians'` and
+ * `'degrees'` as an angle, which takes the short way round.
+ */
+export type SmoothGlideKind = 'linear' | 'radians' | 'degrees';
+
+/**
+ * The drawn values of the fields that `glide` names. The object is reused, so
+ * read it before the next entity or frame. A field that is missing or no finite
+ * number in the state does not glide and has the newest value of the state. An
+ * angle can lie outside the range your states use, such as 365 degrees.
+ */
+export type SmoothGlideValues = Record<string, any>;
+
+/** The fields that a `glide` option names, with the types they have in the
+ * state. `undefined` is included where the option may be missing. */
+export type SmoothGlideOf<State, Glide> = Glide extends undefined
+	? undefined
+	: string extends keyof Glide
+		? SmoothGlideValues
+		: { [Field in keyof Glide]: Field extends keyof State ? State[Field] : any };
+
+/**
  * Per-entity remote visitor invoked by {@link SmoothChannel.sample} and
  * {@link SmoothChannel.forEachRemote}.
  *
@@ -34,14 +56,16 @@ export type SmoothRenderMode = 'push' | 'pull';
  * `freshness === undefined` when the smoother has no samples yet for that key.
  * Non-positional remote states receive `NaN, NaN` and `freshness === undefined`.
  * `state` is the latest authoritative remote state without cloning or mutation;
- * do not mutate it in place.
+ * do not mutate it in place. `glide` has the drawn values of the fields that the
+ * `glide` option names. Without the option it is `undefined`.
  */
-export type SmoothRemoteVisitor<State = any> = (
+export type SmoothRemoteVisitor<State = any, Glide = SmoothGlideValues | undefined> = (
 	key: string,
 	x: number,
 	y: number,
 	state: State,
-	freshness: SmoothFreshness | undefined
+	freshness: SmoothFreshness | undefined,
+	glide: Glide
 ) => void;
 
 /**
@@ -52,7 +76,7 @@ export type SmoothRemoteVisitor<State = any> = (
  * next `sample()` call and do not mutate `state` (it is the uncloned
  * `channel.predicted` reference, or `null` after `destroy()`).
  */
-export interface SmoothLocalSample<State = any> {
+export interface SmoothLocalSample<State = any, Glide = SmoothGlideValues | undefined> {
 	/** The uncloned predicted state (or `null` after `destroy()`). */
 	readonly state: State;
 	/** Rendered local `x` coordinate (prediction plus sweep and correction easing), or `NaN` when non-positional. */
@@ -61,6 +85,8 @@ export interface SmoothLocalSample<State = any> {
 	readonly y: number;
 	/** `true` when `state` carries a numeric `x` coordinate and `x`/`y` hold rendered coordinates. */
 	readonly positional: boolean;
+	/** Rendered values of the fields that the `glide` option names, or `undefined` without it. */
+	readonly glide: Glide;
 }
 
 /**
@@ -69,9 +95,9 @@ export interface SmoothLocalSample<State = any> {
  * Owned by the channel and mutated in place on every `sample()` call.
  * Read its fields within the current frame before the next `sample()` call.
  */
-export interface SmoothSample<State = any> {
+export interface SmoothSample<State = any, Glide = SmoothGlideValues | undefined> {
 	/** The reused local-entity sample view. */
-	readonly local: SmoothLocalSample<State>;
+	readonly local: SmoothLocalSample<State, Glide>;
 	/** `true` when local state, remote state, interpolation playback, or a stall transition changed this frame. */
 	readonly changed: boolean;
 	/** Render instant on the estimated server time axis computed for this frame (suitable for `shoot(cmd, { rt: frame.renderTime })`). */
@@ -118,7 +144,12 @@ export interface SmoothChannelTransport<Command = any> {
 	 * Request the authoritative catalog: the resolved topic name, the server
 	 * time stamp (the clock seed), the caller's own entity key, its ack
 	 * watermark, and every entity's state. Runs on every connection 'open'
-	 * and once per overflow recovery. `lc` advertises that the topic runs lag
+	 * and once per overflow recovery. A failed request is repeated with growing
+	 * pauses, except after a rejection whose `code` is `'FORBIDDEN'`,
+	 * `'UNAUTHENTICATED'` or `'OUTDATED'`. A rejection with a `code` is the
+	 * server's refusal and reaches {@link SmoothChannel.refused}, unless the code
+	 * says that no answer came: `'TIMEOUT'`, `'DISCONNECTED'` or
+	 * `'CONNECTION_CLOSED'`. `lc` advertises that the topic runs lag
 	 * compensation (its `hitTest`), the cue for `shoot` to stamp its render-time.
 	 */
 	sync(): Promise<{
@@ -152,9 +183,12 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	/** Un-acked command age bound in ms (default 3000). */
 	windowMaxAgeMs?: number;
 	/** How far in the past remote entities render; `'auto'` (default) tracks
-	 * twice the measured update interval. */
+	 * twice the measured interval between position updates, from 32 to 250 ms.
+	 * Acknowledgements of the user's own commands do not count, nor does a
+	 * pause in which nobody moves. */
 	interpolationMs?: 'auto' | number;
-	/** Hard cap on dead-reckoning when the remote buffer runs dry (default 250). */
+	/** Hard cap on dead-reckoning when the remote buffer runs dry (default 250).
+	 * Past it the entity eases back to its newest known position. */
 	extrapolateMs?: number;
 	/** Remote sample gap treated as a discontinuity and snapped (default 500). */
 	snapGapMs?: number;
@@ -193,9 +227,24 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	 */
 	snapSpeedPerSec?: 'auto' | number;
 	/**
+	 * Further fields of the state that glide between two updates like `x` and
+	 * `y`, for example `{ z: 'linear', yaw: 'radians' }`. They share delay,
+	 * coasting, gaps and jumps with the position, and the local entity is swept
+	 * and corrected in them as well. A change in one of them counts as motion.
+	 *
+	 * `x` and `y` alone decide what is a jump, because the other fields have
+	 * units of their own. A jump is one in every field, but a placement that
+	 * changes only the height glides for one update interval. `computeError`
+	 * stays on `x` and `y` by default, too: a correction in these fields always
+	 * eases, whatever it returns, unless the position is placed or the server was
+	 * silent for longer than `snapGapMs`. All other fields show their newest value.
+	 */
+	glide?: Record<string, SmoothGlideKind>;
+	/**
 	 * How long the remote world may go without an inbound authority frame - while
-	 * entities are tracked - before the channel reports `stalled` (a blackout on a
-	 * still-open socket, which prediction overflow does not observe). Default 1000.
+	 * an entity was moving - before the channel reports `stalled` (a blackout on a
+	 * still-open socket, which prediction overflow does not observe). An entity
+	 * whose state has no numeric `x` and `y` always counts as moving. Default 1000.
 	 */
 	stallMs?: number;
 	/**
@@ -232,6 +281,13 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	 */
 	mode?: SmoothRenderMode;
 	/**
+	 * Calls `run` once in the next frame, in place of `requestAnimationFrame`,
+	 * so that a page with a frame callback of its own draws everything in that
+	 * one. Calling `run` again for that frame does nothing. Channels with the
+	 * same function share one `run`. Not used in `'pull'` mode.
+	 */
+	requestFrame?: (run: () => void) => unknown;
+	/**
 	 * Optional raw binary state decoder for `smooth.protocol:1` (`OP_STATE_BINARY`,
 	 * `ACK_SUB_BINARY`, `BATCH_SUB_BINARY`) and `cellsnap.protocol:1`
 	 * (`OP_CELL_BINARY`, `CELL_ENTRY_BINARY`) frames. Receives an owned `Uint8Array`
@@ -242,6 +298,12 @@ export interface SmoothChannelOptions<State = any, Command = any> {
 	/** Map numeric cell ids to the keys used by the sync roster. By default
 	 * the decimal id is the key. */
 	resolveEntityKey?: (entityId: number) => string | null | undefined;
+}
+
+/** Why the server refused a sync: the `code` and `message` of its answer. */
+export interface SmoothRefusal {
+	readonly code: string;
+	readonly message: string;
 }
 
 export interface SmoothChannelEvent<Data = any> {
@@ -260,7 +322,7 @@ export interface SmoothChannelEvent<Data = any> {
 	origin: 'local' | 'server';
 }
 
-export interface SmoothChannel<State = any, Command = any> {
+export interface SmoothChannel<State = any, Command = any, Glide = SmoothGlideValues | undefined> {
 	/** Predict locally this frame. Transmission waits for a successful sync
 	 * on initial open, reconnect and resync. The next flush sends the newest
 	 * 256 queued commands in issue order. Older unsent inputs are discarded.
@@ -299,9 +361,10 @@ export interface SmoothChannel<State = any, Command = any> {
 	 * Pass a {@link SmoothRemoteVisitor} to visit every tracked remote entity
 	 * inline, or omit it to check `frame.changed` first and call
 	 * {@link SmoothChannel.forEachRemote} only on frames that need redrawing.
-	 * Works in both `'pull'` and `'push'` modes. Beside an `onFrame` consumer it
-	 * reads the channel at the current time, and `frame.changed` reports what
-	 * changed since the last `sample()`. The consumer still paints every change.
+	 * With an `onFrame` consumer attached, only its loop advances the frame.
+	 * In that case `sample()` ignores `monoNow` and reads the latest state with
+	 * the last rendered coordinates (state coordinates before the first paint).
+	 * `frame.changed` reports changes since the previous `sample()`.
 	 *
 	 * Browser `requestAnimationFrame` callers should omit `monoNow`: do not pass
 	 * the rAF callback's `DOMHighResTimeStamp`, because the channel's internal
@@ -309,25 +372,29 @@ export interface SmoothChannel<State = any, Command = any> {
 	 * timeOrigin-relative. Supply `monoNow` only from a deterministic harness or
 	 * clock on the same epoch-anchored monotonic axis.
 	 */
-	sample(): SmoothSample<State>;
-	sample(visitor: SmoothRemoteVisitor<State> | undefined, monoNow?: number): SmoothSample<State>;
-	sample(monoNow: number | undefined, visitor?: SmoothRemoteVisitor<State>): SmoothSample<State>;
+	sample(): SmoothSample<State, Glide>;
+	sample(visitor: SmoothRemoteVisitor<State, Glide> | undefined, monoNow?: number): SmoothSample<State, Glide>;
+	sample(monoNow: number | undefined, visitor?: SmoothRemoteVisitor<State, Glide>): SmoothSample<State, Glide>;
 	/**
 	 * Visit every tracked remote entity at the most recent {@link SmoothChannel.sample}
 	 * render instant without allocating a `Map`, iterator, or per-entity state
 	 * clones. If called before the first `sample()`, initializes the render time
 	 * from the current monotonic clock. No-op after `destroy()`.
 	 */
-	forEachRemote(visitor: SmoothRemoteVisitor<State>): void;
+	forEachRemote(visitor: SmoothRemoteVisitor<State, Glide>): void;
 	/** Observe prediction-killed transitions (overflow and recovery). */
 	onOverflow(cb: (overflowed: boolean) => void): void;
 	/**
 	 * Observe frame-arrival stall transitions: `true` when the remote world has
-	 * gone quiet for longer than `stallMs` while entities are tracked (a blackout
+	 * gone quiet for longer than `stallMs` while an entity was moving (a blackout
 	 * on a still-open socket, which `onOverflow` never sees - that watches the
 	 * local command window), `false` when frames resume. One consumer per channel.
 	 */
 	onStall(cb: (stalled: boolean) => void): void;
+	/** Observe refusals: the reason when the server refuses the sync, `null` after
+	 * the next one that works. A repeated refusal is reported once. One consumer
+	 * per channel. */
+	onRefused(cb: (refused: SmoothRefusal | null) => void): void;
 	/** Attach the discrete-event consumer for `ctx.emitEvent` fires. `command`
 	 * delivers the events its `apply` emitted with `origin:'local'` (the
 	 * optimistic copy, drawn the frame it was issued); the authority's
@@ -338,7 +405,9 @@ export interface SmoothChannel<State = any, Command = any> {
 	/** Re-request the authoritative catalog (also runs on every 'open'). */
 	resync(): void;
 	/** The estimated server wall-clock time - the stamp source for commands
-	 * and compensated actions. */
+	 * and compensated actions. Reading it does not change the painted motion.
+	 * Once synced it does not run backwards, unless the server's clock was
+	 * moved back by more than a second. */
 	now(): number;
 	/** The caller's own entity key, once the sync reply announced it. */
 	readonly self: string | null;
@@ -349,12 +418,17 @@ export interface SmoothChannel<State = any, Command = any> {
 	/** True while prediction is killed pending recovery. */
 	readonly overflowed: boolean;
 	/** True while the remote world is stalled: no inbound authority frame for
-	 * longer than `stallMs` while remote entities are tracked. Clears when frames
+	 * longer than `stallMs` while a remote entity was moving. Clears when frames
 	 * resume; also delivered as transitions through `onStall`. */
 	readonly stalled: boolean;
+	/** Why the server refused the last sync, for example `FORBIDDEN`, `OUTDATED` or
+	 * a code of the application. `null` before that and after the next sync that
+	 * works. Also delivered through `onRefused`. */
+	readonly refused: SmoothRefusal | null;
 	/** The applied interpolation delay (ms) - diagnostics. */
 	readonly delay: number;
-	/** The applied clock offset (ms), or null - diagnostics. */
+	/** The applied clock offset (ms), or null until a painted frame applies
+	 * one - diagnostics. */
 	readonly clockOffset: number | null;
 	/** The resolved wire topic, or null before the first sync reply. */
 	readonly topic: string | null;
@@ -403,11 +477,15 @@ export interface SmoothChannelStats {
  * binary smooth frames (`smooth.protocol:1` rides the first hello). Options
  * are validated eagerly; the wire topic is announced by the first sync reply
  * (the topic resolves server-side), so the inbound tap binds on the first
- * successful sync. Commands predict immediately and wait for sync before transmission.
+ * successful sync while commands flow immediately.
  */
-export function createSmoothChannel<State = any, Command = any>(
-	options: SmoothChannelOptions<State, Command>
-): SmoothChannel<State, Command>;
+export function createSmoothChannel<
+	State = any,
+	Command = any,
+	Glide extends Record<string, SmoothGlideKind> | undefined = Record<string, SmoothGlideKind> | undefined
+>(
+	options: SmoothChannelOptions<State, Command> & { glide?: Glide }
+): SmoothChannel<State, Command, SmoothGlideOf<State, Glide>>;
 
 /** Unwrap a 16-bit relative millisecond timestamp (`0..65535`) against `refEpochMs`. */
 export function unwrapT16(t16: number, refEpochMs: number): number;
@@ -433,78 +511,9 @@ export const CMD_OP_ACTION: 4;
 /** Batch flag bit 0: first entry `cmdId` is encoded as an absolute varint (`0x01`). */
 export const CMD_FLAG_ABSOLUTE: 1;
 
-/** Options for {@link createCommandBundler}. */
-export interface SmoothCommandBundlerOptions {
-	/**
-	 * Transport send callback receiving the encoded `smooth.command:2` payload
-	 * bytes and schema version (`2`). Return `true` when the transport accepted
-	 * the frame (committing `prevCmdId`), or `false` to drop it without requeue.
-	 * The next batch is absolute until `acknowledge` confirms the latest send.
-	 */
-	send: (bytes: Uint8Array, schemaVersion: 2) => boolean;
-	/** Maximum buffered commands before auto-flushing into one `CMD_OP_BATCH` frame (`1..4096`, default `16`). */
-	maxBatch?: number;
-	/** Optional timer-driven flush cadence in ms (`0` disables timer, default `0`). */
-	flushIntervalMs?: number;
-	/**
-	 * Number of previously sent commands (`0..16`, default `0`) kept in a ring
-	 * buffer. A positive value forces absolute frames. A batch includes as
-	 * much history as fits beside its new commands within the 4096-entry cap.
-	 */
-	redundantCommands?: number;
-	/** Always set `CMD_FLAG_ABSOLUTE` on every batch frame (e.g. for unreliable datagrams, default `false`). */
-	absolute?: boolean;
-}
-
-/** Action sub-op payload accepted by {@link SmoothCommandBundler.sendAction}. */
-export interface SmoothCommandV2ActionOptions<Data = any> {
-	id?: number;
-	x?: number;
-	y?: number;
-	angle?: number;
-	data?: Data;
-}
-
-/** Bundled `smooth.command:2` client sender returned by {@link createCommandBundler}. */
-export interface SmoothCommandBundler<Input = any> {
-	/** Queue a command by `(id, input)` pair; auto-flushes at `maxBatch` or on `flushIntervalMs`. */
-	push(id: number, input: Input): boolean;
-	/** Queue a command entry (`{ id, input }` or `{ id, cmd }`); auto-flushes at `maxBatch` or on `flushIntervalMs`. */
-	push(entry: { id: number; input: Input } | { id: number; cmd: Input }): boolean;
-	/** Flush up to maxBatch fresh commands per frame. Returns whether send accepted the last frame. */
-	flush(): boolean;
-	/**
-	 * Confirm delivery of the latest sent batch on this binding by its last
-	 * command id. Only then may the next ordered batch use a relative id.
-	 * Returns false for stale, duplicate or unknown ids. Reset on rebind and
-	 * discard acknowledgements belonging to an earlier binding.
-	 */
-	acknowledge(id: number): boolean;
-	/** Send a binary `CMD_OP_CENTER` (`0x02`, 9-byte payload) over the same binding. */
-	sendCenter(x: number, y: number): boolean;
-	/** Send a binary `CMD_OP_CENTER_CLEAR` (`0x03`, 1-byte payload) over the same binding. */
-	sendCenterClear(): boolean;
-	/** Send a binary `CMD_OP_ACTION` (`0x04`) over the same binding. */
-	sendAction<Data = any>(opts?: SmoothCommandV2ActionOptions<Data>): boolean;
-	/** Reset encoder delta state, pending buffer, and redundant history (call on reconnect). */
-	reset(): void;
-	/** Stop timers, clear buffers, and mark the bundler destroyed. */
-	destroy(): void;
-	/** Number of commands currently buffered awaiting flush. */
-	readonly pendingCount: number;
-	/** Last committed `prevCmdId` on the underlying `smooth.command:2` encoder state. */
-	readonly prevCmdId: number;
-	/** Whether the encoder delta chain has committed at least one batch since init/reset. */
-	readonly initialized: boolean;
-}
-
-/**
- * Create an opt-in `smooth.command:2` command bundler and binary sub-op sender.
- * Packs consecutive sim-tick commands into one `CMD_OP_BATCH` frame, supports
- * optional last-K redundant command resends with `CMD_FLAG_ABSOLUTE`, commits
- * `prevCmdId` only on truthy `send`, and provides `sendCenter`,
- * `sendCenterClear`, and `sendAction` helpers on the same binding.
- */
-export function createCommandBundler<Input = any>(
-	options: SmoothCommandBundlerOptions
-): SmoothCommandBundler<Input>;
+export {
+	createCommandBundler,
+	type SmoothCommandBundler,
+	type SmoothCommandBundlerOptions,
+	type SmoothCommandV2ActionOptions
+} from './commands.js';

@@ -25,9 +25,10 @@ const TOPIC_PREFIX = '__presence:';
 import { on, status, registerWireCodec } from '../../client.js';
 import { clientConnection } from '../../client-connection.js';
 import { managedTopics } from '../../client-topics.js';
-import { now, setIntervalTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
+import { monotonicNow, setIntervalTimer, clearIntervalTimer, microtask } from '../../client-runtime.js';
 import { clientWritable as writable, subscribeWithCleanup } from '../../client-store.js';
 import { decodePresence, PRESENCE_CAPABILITY } from './codec.js';
+import { asked, leaveTap, readTap, releaseTap } from '../_shared/tap.js';
 
 // Register before the first hello. The stateless decoder supplies the
 // same roster and field changes that the JSON transport delivers.
@@ -148,7 +149,7 @@ export function presence(topic, options) {
 
 	function sweep() {
 		if (!maxAge || maxAge <= 0) return;
-		const cutoff = now() - maxAge;
+		const cutoff = monotonicNow() - maxAge;
 		let changed = false;
 		for (const [key, ts] of timestamps) {
 			if (ts < cutoff) {
@@ -161,6 +162,7 @@ export function presence(topic, options) {
 
 	function startListening() {
 		cancelled = false;
+		readTap(presenceTopic);
 		// Fresh on() call each time - the underlying writable in client.js
 		// is cleaned up on full unsubscribe, so a stale reference would
 		// silently stop receiving events.
@@ -171,7 +173,7 @@ export function presence(topic, options) {
 			if (event.event === 'state' && event.data && typeof event.data === 'object') {
 				userMap = new Map();
 				timestamps.clear();
-				const ts = now();
+				const ts = monotonicNow();
 				for (const [key, data] of Object.entries(event.data)) {
 					userMap.set(key, data);
 					timestamps.set(key, ts);
@@ -182,7 +184,7 @@ export function presence(topic, options) {
 
 			if (event.event === 'diff' && event.data && typeof event.data === 'object') {
 				const { joins, leaves, updates } = event.data;
-				const ts = now();
+				const ts = monotonicNow();
 				let changed = false;
 				// Apply leaves first so a leave-then-rejoin in the same diff
 				// (rare) ends with the user present.
@@ -223,7 +225,7 @@ export function presence(topic, options) {
 			}
 
 			if (event.event === 'heartbeat') {
-				const ts = now();
+				const ts = monotonicNow();
 				let changed = false;
 				if (event.data && typeof event.data === 'object' && !Array.isArray(event.data)) {
 					// New shape: `{userKey: data}` map. Refresh existing AND
@@ -278,11 +280,11 @@ export function presence(topic, options) {
 					if (!cancelled && ack.type === 'subscribed' && ack.topic === topic) {
 						ackUnsub?.();
 						ackUnsub = null;
-						connection.send({ type: 'presence-snapshot', topic });
+						if (connection.send({ type: 'presence-snapshot', topic })) asked.add(presenceTopic);
 					}
 				}) ?? null;
 				if (!freshDial || !ackUnsub || !connection._hasWireTopic?.(topic) || managedTopics.has(topic)) {
-					connection.send({ type: 'presence-snapshot', topic });
+					if (connection.send({ type: 'presence-snapshot', topic })) asked.add(presenceTopic);
 				}
 			}
 		});
@@ -304,6 +306,7 @@ export function presence(topic, options) {
 			clearIntervalTimer(sweepTimer);
 			sweepTimer = null;
 		}
+		if (leaveTap(presenceTopic)) releaseTap(presenceTopic);
 		userMap = new Map();
 		timestamps.clear();
 		output.set([]);
