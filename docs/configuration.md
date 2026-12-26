@@ -364,6 +364,11 @@ adapter({
   including multipart framing. The smallest matching limit wins. A rule
   cannot raise the server limit.
 
+An upload has no time limit of its own. While your app reads the body, 160 KiB
+have to arrive in every ten seconds, or the connection closes. The same pace
+holds for a body that nobody reads, such as one behind a redirect or a refusal.
+The server throws away up to 8 MiB of it after the answer.
+
 ## HTTP response streams
 
 Response streams normalize strings to UTF-8 and preserve the exact bytes of

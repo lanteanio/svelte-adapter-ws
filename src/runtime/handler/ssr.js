@@ -414,23 +414,33 @@ export function readBody(req, limit, state, res) {
 }
 
 /**
- * Bound the body of a request refused on its declared length. node discards
- * it once the refusal is sent, and nothing reads it, so the bytes it sends
- * never extend the connection: it closes RECEIVE_DEADLINE_MS after the
- * refusal unless the body has ended by then.
+ * Read and discard a body that nothing uses. It has to keep the pace of a body
+ * that is read, and DRAIN_ALLOWANCE is the most of it. Past either the
+ * connection closes.
  *
  * @param {import('node:http').IncomingMessage} req
  */
 export function discardRefusedBody(req) {
 	if (req.readableEnded || req.destroyed) return;
 	let discarded = 0;
-	const timer = setTimer(() => req.socket?.destroy(), RECEIVE_DEADLINE_MS);
-	timer?.unref?.();
+	let receivedSinceDeadline = 0;
+	/** @type {any} */
+	let timer = null;
+	const armDeadline = () => {
+		if (timer !== null) clearTimer(timer);
+		timer = setTimer(() => req.socket?.destroy(), RECEIVE_DEADLINE_MS);
+		timer?.unref?.();
+	};
+	armDeadline();
 	const onData = (chunk) => {
 		discarded += chunk.length;
+		receivedSinceDeadline += chunk.length;
 		if (discarded > DRAIN_ALLOWANCE) {
 			cleanup();
 			req.socket?.destroy();
+		} else if (receivedSinceDeadline >= RECEIVE_REFRESH_BYTES) {
+			receivedSinceDeadline = 0;
+			armDeadline();
 		}
 	};
 	const cleanup = () => {
@@ -444,6 +454,24 @@ export function discardRefusedBody(req) {
 	req.once('end', cleanup);
 	req.once('close', cleanup);
 	req.once('error', cleanup);
+}
+
+/**
+ * Bound a body that is still arriving when the answer is out and that no route
+ * has read: one on a GET or HEAD, or behind a redirect or a refusal. Node
+ * throws such a body away by itself, however slowly it comes in.
+ *
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ */
+export function boundUnreadBody(req, res) {
+	// Ahead of node's own listener, which stops handing out a body that nothing
+	// has read by then.
+	res.prependOnceListener('finish', () => {
+		if (req.complete || req.listenerCount('data') > 0) return;
+		req.read();
+		discardRefusedBody(req);
+	});
 }
 
 /**

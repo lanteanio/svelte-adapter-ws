@@ -11,7 +11,7 @@ import { staticCache, counters } from './state.js';
 import { answersPrerendered, serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets.js';
 import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, finishProbe, releaseInflight, releaseRefusal, send400, send405, send500, sendRequestLine400, servePipelined, takesWebSocketRoute } from './http-helpers.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from '../utils/request-headers.js';
-import { handleSSR } from './ssr.js';
+import { boundUnreadBody, handleSSR } from './ssr.js';
 import { traceHttp, tracingEnabled } from '../tracing.js';
 import { incomingTraceContext } from './trace-parent.js';
 import { lifecycleState, requestDone, openRequestSignal, closeRequestSignal } from './lifecycle.js';
@@ -36,8 +36,9 @@ function finishRequest() {
 /**
  * Combined single-pass check of Host presence/uniqueness and raw framing
  * headers on an HTTP/1.1 request. Returns 0 when valid, 1 when Host is missing
- * or duplicated (checked first, matching missesHost), or 2 when Transfer-Encoding
- * or Content-Length framing is invalid or ambiguous.
+ * or duplicated (checked first, matching missesHost), 2 when Transfer-Encoding
+ * or Content-Length framing is invalid or ambiguous, or 3 when it is valid and
+ * names a body.
  * @param {import('node:http').IncomingMessage} req
  */
 function checkHostAndFraming(req) {
@@ -75,7 +76,8 @@ function checkHostAndFraming(req) {
 		}
 	}
 	if (!hostSeen) return 1;
-	return framingRepeated || framingRefusal(transferEncoding, contentLength) !== null ? 2 : 0;
+	if (framingRepeated || framingRefusal(transferEncoding, contentLength) !== null) return 2;
+	return transferEncoding !== undefined || (contentLength !== undefined && contentLength !== '0') ? 3 : 0;
 }
 
 // What makes the URL parser drop a segment of a raw path: a dot segment, a
@@ -170,6 +172,7 @@ function serveRequest(req, res) {
 		sendHost400(req, res);
 		return;
 	}
+	if (headerCheck === 3) boundUnreadBody(req, res);
 
 	counters.inFlightCount++;
 	const metricsHook = counters.httpRequestHook;
