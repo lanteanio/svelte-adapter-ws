@@ -17,6 +17,18 @@ export function onPeerClose(socket, listener) {
 }
 
 /**
+ * End the TCP connection right behind the close frame, as the native tier
+ * does. `ws` alone waits for the peer's answer, which a client that has gone
+ * silent never sends. A frame still being compressed goes out first, so then
+ * the wait stays.
+ * @param {import('ws').WebSocket} socket
+ */
+export function endBehindCloseFrame(socket) {
+	const { _sender: sender, _socket: tcp } = /** @type {any} */ (socket);
+	if (socket.readyState === 2 && tcp && sender?._state === 0 && !sender._queue?.length) tcp.end();
+}
+
+/**
  * Match the lead parser's close-hook metadata for peer codes it rejects.
  * The transport has already handled the wire handshake.
  * @param {number} code

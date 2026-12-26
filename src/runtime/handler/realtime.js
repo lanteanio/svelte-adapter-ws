@@ -120,7 +120,7 @@ import { LogicalSubscriptionSet, guardSocketTopics, receivedTopics, subscribeRec
 import { platform, resolveSharedTopicOnSubscribe, flushCoalescedFor, hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied as sendDenied, runSubscribeHook, runUserSubscribeGate, ALLOW_NON_ASCII_TOPICS } from './platform.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './resume-buffer.js';
 import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
-import { sendControl, CONTROL_GONE, CONTROL_REFUSED } from './control-egress.js';
+import { sendControl, CONTROL_DELIVERED, CONTROL_GONE, CONTROL_REFUSED } from './control-egress.js';
 import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, replayTruncatedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from '../utils/resume-authorization.js';
 import { wsDebug, origin as pinnedOrigin, get_origin, isTrustedProxyPeer, host_header, protocol_header, port_header, address_header, bodyLimitFor, is_tls, resolveClientIp, resolveTransportAddress, armCloseHookAccounting } from './config.js';
 import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, settleEscapedRequest, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
@@ -1793,7 +1793,10 @@ export async function handleUpgrade(req, socket, head) {
 		return;
 	}
 
+	/** @type {(() => void) | null} */
+	let stopDeferredWatch = null;
 	const acceptUpgrade = (deferred) => {
+		stopDeferredWatch?.();
 		// Between admission and a paced execution the client may have hung up.
 		if (socket.destroyed) { if (wsDebug) debugUpgradeAborted(wsRequestId, clientIp, 'deferred'); observeUpgradeOutcome(socket, 'aborted'); releaseInFlight(); return; }
 		// It was waiting for its hook or its turn when the shutdown hook started.
@@ -1879,7 +1882,18 @@ export async function handleUpgrade(req, socket, head) {
 			acceptUpgrade(deferred);
 		})
 		: acceptUpgrade;
-	if (admission.admit(accept) === null) rejectDeferredOverflow(headers);
+	const admitted = admission.admit(accept);
+	if (admitted === null) rejectDeferredOverflow(headers);
+	else if (admitted === false && WATCH_RESERVATIONS && head.length === 0) {
+		// It waits for its turn. A client that hangs up now gives its place back.
+		const hungUp = () => { socket.destroy(); };
+		socket.once('end', hungUp);
+		const stopWatching = watchPendingUpgrade(socket, head);
+		stopDeferredWatch = () => {
+			socket.off('end', hungUp);
+			head = stopWatching();
+		};
+	}
 }
 
 /**
@@ -1988,7 +2002,8 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 			OUTCOME_ONLY_LABELS[code === 1000 || code === 1001 ? 'clean' : 'abnormal'],
 			Math.max(0, monotonicNow() - userData[WS_STATS].openedAt) / 1000
 		);
-		closeConnection(rawWs, facade, userData, code, reason);
+		try { closeConnection(rawWs, facade, userData, code, reason); }
+		finally { /** @type {any} */ (facade)._left = true; }
 	}
 	const facade = wrapWebSocket(rawWs, userData, {
 		maxBackpressure: MAX_BACKPRESSURE,
@@ -2044,7 +2059,8 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	});
 	onPeerClose(rawWs, finishClose);
 
-	sendControl(facade, '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH + '}');
+	const welcome = '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH + '}';
+	if (sendControl(facade, welcome) !== CONTROL_DELIVERED) throw new Error('Welcome frame refused');
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d sessionRef=%s', wsConnections.size, privateValueMetadata(sessionId, 'session').ref);
 
 	rawWs.on('message', (raw, isBinary) => {
@@ -2074,6 +2090,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 			observeWsMessage(kind, 'ok', messages, duration, startedAt);
 			return;
 		}
+		finishBeforeNextFrame(rawWs);
 		void result.then(
 			() => observeWsMessage(kind, 'ok', messages, duration, startedAt),
 			(err) => {
@@ -2147,9 +2164,10 @@ function rejectApplicationMessage(facade, rejection) {
 }
 
 /**
- * `ws` hands on all frames of one read in one go. A subscribe finishes in the
- * microtasks behind its frame, so the next frame waits for a turn of its own:
- * its hook then finds the subscription in place. Other frames stay as they are.
+ * `ws` hands on all frames of one read in one go. A subscribe and an async
+ * message hook go on in the microtasks behind their frame, so the next frame
+ * waits for a turn of its own: its hook then finds the subscription in place,
+ * and does not run when the hook before it failed. Other frames stay as they are.
  *
  * @param {any} rawWs
  */
@@ -3047,7 +3065,10 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 				bytesOut: stats.bytesOut
 			}
 			: { code, message: reasonAB, leave: code === LEAVE_CLOSE_CODE, ...recovery, platform: closePlatform, subscriptions: subs };
-		runCloseHook(wsModule, facade, ctx);
+		const outer = counters.closeHookSocket;
+		counters.closeHookSocket = rawWs;
+		try { runCloseHook(wsModule, facade, ctx); }
+		finally { counters.closeHookSocket = outer; }
 	}
 	// Leave the live set FIRST, before any other release. Everything below is
 	// teardown that reads userData and touches no connection set, but it is

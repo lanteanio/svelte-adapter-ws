@@ -78,6 +78,7 @@ export function subscribeSocket(rawWs, topic) {
 	if (!topics) return false;
 	if (rawWs.readyState !== OPEN) markSocketClosing(rawWs);
 	topics.add(topic);
+	/** @type {any} */ (topics).joined = true;
 	let set = topicSockets.get(topic);
 	if (!set) {
 		set = new Set();
@@ -129,6 +130,14 @@ export function socketTopicList(rawWs) {
 }
 
 /**
+ * Whether the socket has ever been on a topic, also when it is on none now.
+ * @param {import('ws').WebSocket} rawWs
+ */
+export function hasSubscribed(rawWs) {
+	return /** @type {any} */ (socketTopics.get(rawWs))?.joined === true;
+}
+
+/**
  * An exclusion discounts only a socket still included in numSubscribers.
  * The close hook can still read its topics after the open count has fallen.
  * @param {import('ws').WebSocket} rawWs
@@ -146,6 +155,9 @@ export function countedSubscriber(rawWs, topic) {
 export function numSubscribers(topic) {
 	return topicOpenCounts.get(topic) ?? 0;
 }
+
+/** The topics with a subscriber that is still open. Callers must not mutate it. */
+export const subscribedTopics = () => /** @type {ReadonlyMap<string, number>} */ (topicOpenCounts);
 
 /**
  * The subscriber set of one topic, or null. Callers must not mutate it.

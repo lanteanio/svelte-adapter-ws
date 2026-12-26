@@ -14,7 +14,8 @@ import { counters, requestSignals } from './state.js';
 import { is_tls } from './config.js';
 import { runWarmup } from './warmup.js';
 import { advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from '../utils/epoch.js';
-import { heldTopics, platform } from './platform.js';
+import { platform } from './platform.js';
+import { subscribedTopics } from './topic-registry.js';
 import { wsModule } from '../ws-handler-bridge.js';
 import { runClosingHook, whenAborted } from '../utils/closing-hook.js';
 import { onExchangeClosed } from './http-helpers.js';
@@ -194,7 +195,7 @@ export async function start(server, host, port, opts = {}) {
 		shutdownPromise = null;
 		upgradesRefused = false;
 	}
-	advertiseReplayAuthority(platform, () => heldTopics);
+	advertiseReplayAuthority(platform, subscribedTopics);
 	const doListen = opts.listen !== false;
 	const t0 = monotonicNow();
 	if (doListen) {

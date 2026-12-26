@@ -8,7 +8,7 @@
 /* global HEALTH_CHECK_PATH */
 /* global READINESS_CHECK_PATH */
 import { staticCache, counters } from './state.js';
-import { serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets.js';
+import { answersPrerendered, serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets.js';
 import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, finishProbe, releaseInflight, releaseRefusal, send400, send405, send500, sendRequestLine400, servePipelined, takesWebSocketRoute } from './http-helpers.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from '../utils/request-headers.js';
 import { handleSSR } from './ssr.js';
@@ -505,7 +505,7 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 			ifUnmodifiedSince,
 			ifModifiedSince
 		);
-		const served = tracingEnabled
+		const served = tracingEnabled && answersPrerendered(pathname)
 			? traceHttp('adapter.http.prerendered', res, {
 				kind: 'server',
 				parent: incomingTraceContext(h, req.socket),

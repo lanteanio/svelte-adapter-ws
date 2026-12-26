@@ -1,0 +1,65 @@
+// @ts-check
+// Closes the connection of a client that has stopped reading its answer.
+//
+// Node keeps such a connection open for as long as the client does, with the
+// open file, the buffers and the place among the requests in flight. A look
+// at all connections every few seconds costs a request nothing.
+
+import { Server as HttpServer } from 'node:http';
+import { clearIntervalTimer, monotonicNow, setIntervalTimer } from '../runtime.js';
+
+const LOOK_MS = 10_000;
+/** How long nothing may leave the socket while something waits for it. */
+const STALL_MS = 60_000;
+
+/**
+ * @param {import('node:http').Server | import('node:https').Server} server
+ * @param {boolean} [websocket] - whether the server takes upgrades
+ */
+export function closeStalledResponses(server, websocket = false) {
+	/** The bytes that had left each socket at the last look, and since when. @type {Map<import('node:net').Socket, { sent: number, since: number }>} */
+	const open = new Map();
+	/** @type {any} */
+	let timer = null;
+
+	function look() {
+		const now = monotonicNow();
+		for (const [socket, state] of open) {
+			// TLS counts a write as pending until all of it is out. The socket
+			// below it moves.
+			const handle = /** @type {any} */ (socket)._handle;
+			const native = handle?._parent ?? handle;
+			const queued = native?.writeQueueSize ?? 0;
+			if (native == null || (queued === 0 && socket.writableLength === 0)) {
+				state.sent = -1;
+				continue;
+			}
+			const sent = native.bytesWritten - queued;
+			if (sent !== state.sent) {
+				state.sent = sent;
+				state.since = now;
+			} else if (now - state.since >= STALL_MS) {
+				socket.destroy();
+			}
+		}
+	}
+
+	/** @param {import('node:net').Socket} socket */
+	function forget(socket) {
+		if (!open.delete(socket) || open.size > 0) return;
+		clearIntervalTimer(timer);
+		timer = null;
+	}
+
+	server.on(server instanceof HttpServer ? 'connection' : 'secureConnection', (/** @type {import('node:net').Socket} */ socket) => {
+		if (socket.destroyed) return;
+		open.set(socket, { sent: -1, since: 0 });
+		socket.once('close', () => forget(socket));
+		if (timer === null) {
+			timer = setIntervalTimer(look, LOOK_MS);
+			timer.unref?.();
+		}
+	});
+	// A WebSocket has its own limits.
+	if (websocket) server.on('upgrade', (_req, socket) => forget(socket));
+}

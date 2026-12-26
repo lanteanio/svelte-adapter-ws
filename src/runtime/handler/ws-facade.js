@@ -11,9 +11,10 @@
 // and bump `closedWsAborts`.
 
 import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './socket-payload.js';
-import { subscribeSocket, unsubscribeSocket, markSocketClosing, socketHolds, socketTopicList, subscribersOf } from './topic-registry.js';
+import { subscribeSocket, unsubscribeSocket, markSocketClosing, hasSubscribed, socketHolds, socketTopicList, subscribersOf } from './topic-registry.js';
 import { applicationCloseReason } from '../utils/close-frame.js';
 import { observeWsDrain } from './ws-drain-observer.js';
+import { endBehindCloseFrame } from './ws-close.js';
 import { deflateInline, INLINE_DEFLATE_INPUT, sharedDeflateInput } from './ws-deflate.js';
 import { isUint8Array } from 'node:util/types';
 import { shouldCompressFrame } from '../utils/ws-compress.js';
@@ -211,6 +212,8 @@ class WsFacade {
 		this._lastTextTurn = 0;
 		this._held = 0;
 		this._queued = false;
+		/** Set when the close hook has returned: the native tier's handle is gone then. */
+		this._left = false;
 	}
 
 	_flush() {
@@ -392,6 +395,7 @@ class WsFacade {
 			if (code === undefined) rawWs.close();
 			else if (sent === undefined) rawWs.close(code);
 			else rawWs.close(code, typeof sent === 'string' ? sent : Buffer.from(sent.buffer, sent.byteOffset, sent.byteLength));
+			endBehindCloseFrame(rawWs);
 		} catch { /* already gone */ }
 		if (wasOpen) opts.onEnded?.();
 	}
@@ -425,6 +429,9 @@ class WsFacade {
 	publish(topic, message, isBinary = false, compress = false) {
 		const rawWs = this._raw;
 		if (rawWs.readyState !== OPEN) throwClosed();
+		// As on the native tier, where a socket becomes a publisher with its
+		// first subscription.
+		if (!hasSubscribed(rawWs)) return false;
 		const subscribers = subscribersOf(topic);
 		if (!subscribers) return false;
 		const peerFacadeOf = this._opts.peerFacadeOf;
@@ -476,6 +483,7 @@ class WsFacade {
 	}
 
 	getRemoteAddress() {
+		if (this._left) throwClosed();
 		// Raw address bytes: 4 for IPv4, 16 for IPv6, as the native tier
 		// returns them.
 		const ip = this._socket?.remoteAddress || '127.0.0.1';
@@ -496,6 +504,7 @@ class WsFacade {
 	}
 
 	getRemoteAddressAsText() {
+		if (this._left) throwClosed();
 		return new TextEncoder().encode(this._socket?.remoteAddress || '127.0.0.1').buffer;
 	}
 
@@ -531,7 +540,11 @@ class WsFacade {
 	 * own, so a synchronous passthrough is the conforming implementation.
 	 * @param {() => void} fn
 	 */
-	cork(fn) { fn(); return this; }
+	cork(fn) {
+		if (this._left) throwClosed();
+		fn();
+		return this;
+	}
 }
 
 WsFacade.prototype.sendFragment = sendFragment;

@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A client that stops reading its answer for a minute loses the connection, whatever the
+  answer is. Static files had no such limit, so each of these clients kept a file open
+  for as long as it liked.
 - Behind an `upgrade` hook, a presence or cursor snapshot request now needs the same
   grant as a subscribe when the application exports no `subscribe` hook. A client could
   ask for the snapshot of a topic it was not allowed to join.
@@ -737,6 +740,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An `onCommit` of `platform.publish()` that returns a rejected promise is reported. It
+  ended the process.
+- `ws.end()` ends the TCP connection right behind the close frame, without waiting for the
+  answer of the client.
+- The next message of a connection waits until an async `message` hook has gone through the
+  promises that are already settled, and does not reach the hook when that one failed.
+- In a `close` hook `platform.forEachSubscriber()` still visits the connection that leaves.
+- `ws.publish()` returns `false` and sends nothing until its connection has been on a topic.
+- `ws.cork()` and `ws.getRemoteAddress()` throw once the close hook of the connection has
+  returned, as the other methods of a closed connection do.
+- A connection whose first frame cannot be sent closes with code 1011 and is reported.
+- A client that hangs up while its accepted upgrade waits for its turn gives its place back.
+- Sending a value again that did not fit no longer counts as a skipped event.
+- A refused request that declares a body of more than 8 MB is answered and closed. The
+  server read and discarded all of it.
+- With tracing, a page that is not prerendered has one server span instead of two.
+- `platform.observeDelivery()`: an observer that removes itself while it is asked hears
+  that the event went out.
 - `platform.subscribe()` joins at once when no hook has to be asked, so a value published
   right after the call reaches the connection.
 - A failing `resume` hook tells the client which topics it could not catch up, so the page

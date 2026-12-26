@@ -83,6 +83,9 @@ export const ALLOW_HEADER = 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS';
  * node still spells 413 by its pre-RFC 9110 name, where the family writes
  * `Content Too Large`. writeHead keeps a `statusMessage` it finds set.
  *
+ * Node reads and discards a body nobody has read. One declared past the drain
+ * allowance is not worth it: the answer closes the connection.
+ *
  * @param {import('node:http').ServerResponse} res
  * @param {number} status
  * @param {Record<string, string>} headers
@@ -90,6 +93,8 @@ export const ALLOW_HEADER = 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS';
  */
 export function endText(res, status, headers, text) {
 	res.statusMessage = status === 413 ? 'Content Too Large' : STATUS_CODES[status] || '';
+	const { req } = res;
+	if (!req?.complete && Number(req?.headers?.['content-length']) > DRAIN_ALLOWANCE) headers = { ...headers, connection: 'close' };
 	res.writeHead(status, { ...headers, 'content-length': String(Buffer.byteLength(text)) });
 	res.end(text);
 	releaseHttpReadIfFull(res);

@@ -1063,6 +1063,15 @@ function decodePath(pathname) {
 	return result;
 }
 
+/** Whether tryPrerendered answers this path, for a trace that names who did. @param {string} pathname */
+export function answersPrerendered(pathname) {
+	const decoded = decodePath(pathname);
+	const target = decoded ?? pathname;
+	const alt = target.endsWith('/') ? target.slice(0, -1) : target + '/';
+	return (prerendered.has(target) && (prerenderedDirStyle.has(target) || staticCache.has(target))) ||
+		prerendered.has(alt) || (decoded === null && !staticCache.has(pathname));
+}
+
 /**
  * @param {import('node:http').ServerResponse} res
  * @param {string} pathname

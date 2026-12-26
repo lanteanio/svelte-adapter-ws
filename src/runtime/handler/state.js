@@ -198,6 +198,8 @@ export const counters = {
 	 * @type {{ level: 'normal' | 'elevated' | 'siege', rejectedPerSecond: number, recordCapacityReject(): void, recordRateLimitReject(): void, tick(snapshot: { active: boolean }): void } | null}
 	 */
 	activePosture: null,
+	/** The raw socket whose close hook runs right now. @type {any} */
+	closeHookSocket: null,
 	/** Base (un-layered) pressure reason from the most recent sample, for the posture transition line. */
 	lastBasePressureReason: 'NONE',
 	inflightRequests: 0,

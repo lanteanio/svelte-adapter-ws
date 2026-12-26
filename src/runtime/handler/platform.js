@@ -159,7 +159,7 @@ const PUBLISH_PREPARED = Symbol();
 const WIRE_BATCH_PREPARED = Symbol();
 import { GAME_FANOUT_CAP, GAME_FANOUT_SCHEMA_VERSION, encodeGameCompact, prepareGamePublish, assertGameLaneClusterSafe, gameRoomUsesJson, markGameRoomJson, gameDeliveryReceipt } from './game-ingress.js';
 import { publishShared } from './ws-facade.js';
-import { allSockets, countedSubscriber, numSubscribers, subscribersOf, topicRegistryVersion } from './topic-registry.js';
+import { allSockets, countedSubscriber, numSubscribers, subscribedTopics, subscribersOf, topicRegistryVersion } from './topic-registry.js';
 import { WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS, wsDebug } from './config.js';
 import { bumpOut, statsEnabled } from './conn-stats.js';
 import { isWarmupRequest } from './warmup-registry.js';
@@ -545,9 +545,7 @@ function publish(topic, event, data, options, preparedToken = null, preparedBody
 		jitterOption = options.jitterMs;
 		onCommit = options.onCommit;
 	}
-	if (onCommit !== undefined && typeof onCommit !== 'function') {
-		throw new TypeError('publish options.onCommit must be a function');
-	}
+	if (onCommit !== undefined) onCommit = readCommitHook({ onCommit }, 'publish');
 	assertClusterSequenceAuthorityValues(seqOption, relayOption);
 	// The VALUE, ahead of the ceiling below. Stamping is the last step on this
 	// lane, so a seq the wire cannot carry used to be answered with a plain
@@ -659,7 +657,10 @@ function publishAuthorized(topic, event, data, options, seqOption, epochOption, 
 		if (settlement !== false) {
 			if (resumeBuffers.size > 0) captureResumeFrame(topic, seq, envelope, compress, epoch);
 			walkAccepted = false;
-			reached = fanOut(topic, envelope, null, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
+			// Not fanOut: an observer that removed itself when it was asked still
+			// hears what became of the event.
+			const subscribers = subscribersOf(topic);
+			if (subscribers) reached = fanOutAuthorized(subscribers, topic, envelope, null, compress, deliveryAuthorization.cache(envelope, topic, event, authSnap));
 			accepted = walkAccepted;
 		}
 		counters.publishOutcomeHook?.(reached);
@@ -3332,7 +3333,8 @@ export const platform = {
 	forEachSubscriber(topic, fn) {
 		// A copy: the callback may join or leave sockets while it runs.
 		for (const rawWs of [...(subscribersOf(topic) ?? [])]) {
-			const facade = rawWs.readyState === OPEN ? wsWrappers.get(rawWs) : undefined;
+			// A close hook still finds its own connection here.
+			const facade = rawWs.readyState === OPEN || rawWs === counters.closeHookSocket ? wsWrappers.get(rawWs) : undefined;
 			if (!facade || !wsConnections.has(facade) || !subscribersOf(topic)?.has(rawWs)) continue;
 			fn(facade, facade.getUserData());
 		}
@@ -3388,9 +3390,7 @@ export const platform = {
 	},
 	hlc: createHlc()
 };
-// The topics whose epoch a connection was told stay out of an epoch reset.
-export const heldTopics = { has: (/** @type {string} */ topic) => numSubscribers(topic) > 0 };
-advertiseReplayAuthority(platform, () => heldTopics);
+advertiseReplayAuthority(platform, subscribedTopics);
 
 // Captured at platform construction so internal delegation, relay, and
 // deliverReceived invoke the built-in methods directly, never a
@@ -3519,6 +3519,7 @@ export function flushCoalescedFor(ws, callerEntry, callerUserData, callerKey) {
 			// next drain or idle flush. Without the explicit return every refused
 			// value would be removed as if it had been sent.
 			if (result !== 2) bumpOut(userData, payload);
+			else if (!deliveryAuthorizationArmed) skippedEvents.kept(ws);
 			if (result !== 1) pressured = true;
 			return result;
 		};

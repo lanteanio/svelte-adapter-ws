@@ -3418,7 +3418,7 @@ export async function createTestServer(input = {}) {
 		// createTestServer-based suites.
 		forEachSubscriber(topic, fn) {
 			for (const ws of wsConnections) {
-				if (isClosePending(ws)) continue;
+				if (closeWaits(ws)) continue;
 				const ud = ws.getUserData();
 				const subs = ud[WS_SUBSCRIPTIONS];
 				if (receivesTopic(subs, topic)) fn(ws, ud);

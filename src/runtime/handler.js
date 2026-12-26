@@ -15,6 +15,7 @@ export { trace } from './tracing.js';
 import { applyShouldUpgradeCallback, answerExpectations, refuseUnparsedForbiddenMethods, resumeAfterDeclinedUpgrade, takesWebSocketRoute } from './handler/http-helpers.js';
 import http from 'node:http';
 import { installHttpReads } from './handler/proxy-protocol.js';
+import { closeStalledResponses } from './handler/stalled-responses.js';
 import path from 'node:path';
 import { isMainThread, threadId, workerData } from 'node:worker_threads';
 import { env } from './env.js';
@@ -285,6 +286,8 @@ applyShouldUpgradeCallback(server, shouldUpgradeCallback);
 // stays. Set here, because the option would switch that one off as well.
 server.requestTimeout = 0;
 installHttpReads(server, proxy_protocol, WS_ENABLED);
+// A client that stops reading keeps its connection for a minute.
+closeStalledResponses(server, WS_ENABLED);
 // A stalled TLS reader holds no encrypted copy of a large static body.
 if (tlsModule) paceStaticTlsWrites(server);
 // A method node's parser refuses is answered like the ones it accepts.

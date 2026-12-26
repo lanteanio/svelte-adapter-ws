@@ -32,7 +32,7 @@ import {
 } from '../runtime/handler/http-helpers.js';
 import { installHttpReads } from '../runtime/handler/proxy-protocol.js';
 import { beginFragments, pingPayload, sendFragment, sendLastFragment, socketPayload, socketTopic } from '../runtime/handler/socket-payload.js';
-import { closeDrainOptions, normalizePeerClose, onPeerClose } from '../runtime/handler/ws-close.js';
+import { closeDrainOptions, endBehindCloseFrame, normalizePeerClose, onPeerClose } from '../runtime/handler/ws-close.js';
 import { CLOSED_MESSAGE } from '../runtime/handler/ws-facade.js';
 import { writeUpgradeRefusal } from '../runtime/handler/upgrade-refusal.js';
 
@@ -89,6 +89,7 @@ export function createNodeApp(host, http) {
 		let serverEnd = null;
 		/** @type {Set<string>} */
 		const topics = new Set();
+		let joined = false;
 		const enc = new TextEncoder();
 		// Drain as the facade synthesizes it: a send that leaves bytes buffered
 		// marks the socket pressured, and the write callback that finds the
@@ -124,6 +125,7 @@ export function createNodeApp(host, http) {
 				if (rawWs.bufferedAmount >= behavior.maxBackpressure) {
 					// Past the ceiling the frame is shed, exactly as the facade
 					// sheds it.
+					behavior.dropped?.(wrapper, message, isBinary);
 					if (behavior.closeOnBackpressureLimit) rawWs.terminate();
 					return 2;
 				}
@@ -140,6 +142,7 @@ export function createNodeApp(host, http) {
 			subscribe(topic) {
 				if (invalid || rawWs.readyState !== NODE_WS_OPEN) throw new Error(CLOSED_MESSAGE);
 				topics.add(topic);
+				joined = true;
 				let set = topicSockets.get(topic);
 				if (!set) { set = new Set(); topicSockets.set(topic, set); }
 				set.add(wrapper);
@@ -155,7 +158,8 @@ export function createNodeApp(host, http) {
 			},
 			publish(topic, message, isBinary = false, compress = false) {
 				if (invalid || rawWs.readyState !== NODE_WS_OPEN) throw new Error(CLOSED_MESSAGE);
-				const set = topicSockets.get(topic);
+				// Publishes only once it has been on a topic, as in production.
+				const set = joined ? topicSockets.get(topic) : undefined;
 				if (!set) return false;
 				let reached = false;
 				for (const peer of [...set]) {
@@ -177,6 +181,7 @@ export function createNodeApp(host, http) {
 				return rawWs.bufferedAmount || 0;
 			},
 			getRemoteAddress() {
+				if (invalid) throw new Error(CLOSED_MESSAGE);
 				const ip = peerAddress(rawWs._socket?.remoteAddress);
 				const parts = ip.split('.');
 				return parts.length === 4
@@ -184,6 +189,7 @@ export function createNodeApp(host, http) {
 					: new Uint8Array([127, 0, 0, 1]).buffer;
 			},
 			getRemoteAddressAsText() {
+				if (invalid) throw new Error(CLOSED_MESSAGE);
 				return enc.encode(peerAddress(rawWs._socket?.remoteAddress)).buffer;
 			},
 			getRemotePort() { return rawWs._socket?.remotePort ?? 0; },
@@ -204,7 +210,11 @@ export function createNodeApp(host, http) {
 			},
 			sendFragment,
 			sendLastFragment,
-			cork(fn) { fn(); return this; },
+			cork(fn) {
+				if (invalid) throw new Error(CLOSED_MESSAGE);
+				fn();
+				return this;
+			},
 			// The same close rule as production, before anything is sent.
 			end(code, reason) {
 				const sent = applicationCloseReason(code, reason);
@@ -216,6 +226,7 @@ export function createNodeApp(host, http) {
 					if (code === undefined) rawWs.close();
 					else if (sent === undefined) rawWs.close(code);
 					else rawWs.close(code, typeof sent === 'string' ? sent : Buffer.from(sent.buffer, sent.byteOffset, sent.byteLength));
+					endBehindCloseFrame(rawWs);
 				} catch { /* already gone */ }
 				if (wasOpen) onEnded?.();
 			},
