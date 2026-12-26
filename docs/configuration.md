@@ -235,16 +235,23 @@ fixed: a client restoring 256 topics is answered with about 15 KB and a
 Application `send` and `publish` traffic is never charged here. See
 [`ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED`](./errors.md#adapter-err-control-egress-exhausted).
 
+<a id="connections-that-hold-the-event-loop"></a>
 One guard is always on and has no option, for frames of every kind, pings and
 refused ones included. Node reads up to 2 MiB from one connection before the next
-has its turn, and several connections that send without a pause add up. When one
-turn has lasted 250 ms and more than 8 MiB went by in it, the connections that sent
-more than 1 MiB of it are closed with `4429`, and
+has its turn, so several connections that send without a pause add up. When turns
+that last more than 250 ms follow each other and more than 8 MiB went by in them, the
+connections that sent more than 1 MiB in a turn are closed with `4429`, and
 [`ADAPTER-ERR-LOOP-HELD`](./errors.md#adapter-err-loop-held) names them in the log. A
-ping counts as 64 bytes (current versions of `ws` end a flood of pings before that), a message with its size after decompression and 8 bytes
-more. An import that sends more than 8 MiB at once to a `message` hook with slow
-synchronous work can reach this: send it in parts and wait for an answer to each.
-The guard is in the built server and `createTestServer`.
+ping counts as 64 bytes (current versions of `ws` end a flood of pings before that),
+a message with its size after decompression and 8 bytes more. An import that sends
+more than 8 MiB at once to a `message` hook with slow synchronous work can reach
+this: send it in parts and wait for an answer to each. The guard is in the built
+server and `createTestServer`.
+
+The guard does not stop a flood at once. Many connections together can still hold a
+worker for some seconds before enough of them are closed, and they may connect
+again. Set `upgradeAdmission.maxConnectionsPerIp`, or
+[limit an address in the firewall](./deployment.md#connections-and-file-descriptors).
 
 `websocket.protection` (default `'normal'`) is the graduated protection
 posture over the 1 Hz pressure signal, and it governs only the admission of

@@ -8,7 +8,9 @@
 	"fileRevisions": {
 		"test/helpers/static-backpressure-child.js": "d3f0726a81e2",
 		"test/loop-hold-real.test.js": "d3f0726a81e2",
-		"test/unread-answers-real.test.js": "d3f0726a81e2"
+		"test/unread-answers-real.test.js": "d3f0726a81e2",
+		"src/runtime/utils/loop-hold.js": "d3f0726a81e2",
+		"src/runtime/error-registry.js": "d3f0726a81e2"
 	},
 	"fileSections": {}
 }

@@ -6550,7 +6550,7 @@
 			},
 			{
 				"lead": "\t\tcause: 'uWebSockets.js reads one connection again and again while more data waits than fits into one read (512 KiB), and nobody else on this worker has a turn meanwhile. One turn lasted more than 250 ms, more than 8 MiB of WebSocket messages went by in it, and more than 1 MiB of them came from this connection. A client in a send loop does that, and so does an import that sends more than 8 MiB at once to a message hook with slow synchronous work.',\n",
-				"ours": "\t\tcause: 'Node reads up to 2 MiB from one connection before the next has its turn, and handles all frames in it at once. Many pings or messages in there, or several such connections one after the other, keep everybody else on this worker waiting. One turn lasted more than 250 ms, more than 8 MiB of WebSocket messages went by in it, and more than 1 MiB of them came from this connection. A client in a send loop does that, and so does an import that sends more than 8 MiB at once to a message hook with slow synchronous work.',\n"
+				"ours": "\t\tcause: 'Node reads up to 2 MiB from one connection before the next has its turn, and handles all frames in it at once. Many pings or messages in there, or several such connections one after the other, keep everybody else on this worker waiting. Turns of more than 250 ms followed each other, more than 8 MiB of WebSocket messages went by in them, and more than 1 MiB in one turn came from this connection. A client in a send loop does that, and so does an import that sends more than 8 MiB at once to a message hook with slow synchronous work.',\n"
 			},
 			{
 				"lead": "\t\tnextAction: 'Find the client by requestId. For an import of your own, send a part, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.',\n\t\tsources: Object.freeze(['src/runtime/handler.js']),\n\t\tanchor: 'adapter-err-loop-held',\n",
@@ -8063,6 +8063,14 @@
 			{
 				"lead": "// uSockets reads a socket again at once while a read fills its whole buffer of\n// 512 KiB. A client that sends faster than its frames are handled therefore\n// keeps the event loop inside that one read: no other socket, request or timer\n// gets a turn for as long as it goes on. WebSockets cannot be paused, so the\n// connection has to end.\n",
 				"ours": "// Node reads up to 32 times 64 KiB from a socket before the next one has a turn.\n// That is 350,000 empty pings, and every further connection that sends without a\n// pause adds its own 2 MiB to the same turn. No other socket, request or timer is\n// served meanwhile, so the connection has to end.\n"
+			},
+			{
+				"lead": "\tconst turned = () => { waiting = false; };\n",
+				"ours": "\t/** When the last long turn ended. */\n\tlet ended = -Infinity;\n\tconst turned = () => {\n\t\twaiting = false;\n\t\tconst now = clock();\n\t\tended = now - since >= LOOP_HOLD_MS ? now : -Infinity;\n\t};\n"
+			},
+			{
+				"lead": "\t\t\tturnBytes = 0;\n",
+				"ours": "\t\t\t// Four connections fill a turn just below TURN_BYTES, so long turns right\n\t\t\t// behind each other count as one.\n\t\t\tif (since - ended >= LOOP_HOLD_MS) turnBytes = 0;\n"
 			}
 		]
 	},

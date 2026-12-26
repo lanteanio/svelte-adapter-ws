@@ -49,7 +49,13 @@ export function createLoopHold(clock = monotonicNow, immediate = setImmediateTim
 	let since = 0;
 	let turnBytes = 0;
 	let waiting = false;
-	const turned = () => { waiting = false; };
+	/** When the last long turn ended. */
+	let ended = -Infinity;
+	const turned = () => {
+		waiting = false;
+		const now = clock();
+		ended = now - since >= LOOP_HOLD_MS ? now : -Infinity;
+	};
 
 	const look = () => {
 		held += bytes;
@@ -60,7 +66,9 @@ export function createLoopHold(clock = monotonicNow, immediate = setImmediateTim
 		if (!waiting) {
 			waiting = true;
 			since = clock();
-			turnBytes = 0;
+			// Four connections fill a turn just below TURN_BYTES, so long turns right
+			// behind each other count as one.
+			if (since - ended >= LOOP_HOLD_MS) turnBytes = 0;
 			immediate(turned);
 		}
 		return false;

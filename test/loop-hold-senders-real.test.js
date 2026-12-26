@@ -1,0 +1,78 @@
+// Several clients that send without a pause, each in a process of its own,
+// against the built server. Node reads 2 MiB from each of them in one turn.
+
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { WebSocket } from 'ws';
+import { createLoopHold } from '../src/runtime/utils/loop-hold.js';
+import { freePort } from './helpers/real-runtime.js';
+import { buildFixtureOnce } from './helpers/fixture-build.js';
+
+const here = (file) => fileURLToPath(new URL(file, import.meta.url));
+
+describe.runIf(process.platform === 'linux')('six clients that send without a pause', () => {
+	let child, port;
+	beforeAll(async () => {
+		expect(buildFixtureOnce()).toBe(true);
+		port = await freePort();
+		child = fork(here('./helpers/static-backpressure-child.js'), [path.join(here('./fixture'), 'static'), String(port)], {
+			stdio: ['ignore', 'ignore', 'inherit', 'ipc'], env: { ...process.env, ORIGIN: `http://127.0.0.1:${port}` }
+		});
+		await once(child, 'message');
+	}, 400000);
+	afterAll(() => { child?.kill('SIGKILL'); });
+
+	it('are closed until the others have their turn, and a quiet client stays', async () => {
+		const quiet = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+		await once(quiet, 'open');
+		const senders = Array.from({ length: 6 }, () => fork(here('./helpers/raw-sender.js'), [String(port), '{"rpc":"board/known","args":[1200]}']));
+		const codes = Promise.all(senders.map(async (sender) => (await once(sender, 'message'))[0]));
+		let over = false, longest = 0;
+		codes.then(() => { over = true; });
+		while (!over) {
+			const start = performance.now();
+			expect((await fetch(`http://127.0.0.1:${port}/healthz`)).status).toBe(200);
+			longest = Math.max(longest, performance.now() - start);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		const closed = (await codes).filter((code) => code !== null);
+		expect(closed.every((code) => code === 4429)).toBe(true);
+		// On a machine that handles all of it in time nobody has to go.
+		if (longest > 600) expect(closed.length).toBeGreaterThan(0);
+		expect(quiet.readyState).toBe(WebSocket.OPEN);
+		quiet.terminate();
+	}, 30000);
+});
+
+describe('turns of the event loop that follow each other', () => {
+	const MB = 1024 * 1024;
+	/** Six connections of which four fill each turn, with `pause` ms between two turns. Returns the turn that closes one. */
+	const flood = (pause, turnMs) => {
+		let time = 0, turn = () => {};
+		const hold = createLoopHold(() => time, (callback) => { turn = callback; });
+		const clients = Array.from({ length: 6 }, () => ({}));
+		for (let i = 0, next = 0; i < 20; i++) {
+			for (let k = 0; k < 4; k++, next++) {
+				for (let n = 0; n < 31; n++) {
+					time += turnMs / 124;
+					if (hold.holds(clients[next % 6], MB / 16)) return i;
+				}
+			}
+			turn();
+			time += pause;
+		}
+		return null;
+	};
+
+	it('count as one when they are long', () => {
+		expect(flood(0, 900)).toBe(1);
+	});
+
+	it('start again after a pause or a short one', () => {
+		expect(flood(300, 900)).toBe(null);
+		expect(flood(0, 200)).toBe(null);
+	});
+});
