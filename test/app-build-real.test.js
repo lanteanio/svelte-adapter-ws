@@ -3,6 +3,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { isBuiltin } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -74,5 +75,23 @@ describe.each(kits)('an app built with %s', (_name, fixture, kit3) => {
 			'src/hooks.server.js': "(globalThis.started ??= []).push('hooks');\n",
 			'src/routes/started/+server.js': "export const GET = () => new Response(globalThis.started.join(' then '));\n"
 		}, ['/started'])).toEqual(['instrumentation then hooks']);
+	}, 120000);
+
+	it('may import built-in modules that exist only with node: and a package whose optional part is missing', async () => {
+		const optional = "try { part = require('missing-fast-part'); } catch { part = 'slow'; }\n";
+		const files = {
+			'node_modules/with-optional/package.json': '{"name":"with-optional","version":"1.0.0","main":"index.js"}',
+			'node_modules/with-optional/index.js': `let part;\n${optional}exports.part = part;\nexports.later = () => import('missing-later-part').then(() => 'fast', () => 'slow');\n`,
+			'src/routes/optional/+server.js': "import { part, later } from 'with-optional';\nexport const GET = async () => new Response(part + ' ' + await later());\n",
+			'src/routes/sea/+server.js': "import { isSea } from 'node:sea';\nimport { mock } from 'node:test';\nexport const GET = () => new Response(isSea() + ' ' + typeof mock);\n"
+		};
+		const paths = ['/optional', '/sea'], answers = ['slow slow', 'false object'];
+		// From Node 22.5 on.
+		if (isBuiltin('node:sqlite')) {
+			files['src/routes/sqlite/+server.js'] = "import { DatabaseSync } from 'node:sqlite';\nexport const GET = () => new Response(String(new DatabaseSync(':memory:').prepare('SELECT 41 + 1 AS n').get().n));\n";
+			paths.push('/sqlite');
+			answers.push('42');
+		}
+		expect(await run(fixture, kit3, files, paths)).toEqual(answers);
 	}, 120000);
 });

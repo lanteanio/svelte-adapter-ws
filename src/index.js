@@ -4,7 +4,7 @@ import { normalizeBodyLimits } from './runtime/utils/body-limits.js';
 import { existsSync, lstatSync, realpathSync, statSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import * as zlib from 'node:zlib';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, isBuiltin } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { rollup } from 'rollup';
@@ -1222,27 +1222,15 @@ export default function (opts = {}) {
 				plugins: [
 					// Absent on the builders of older SvelteKit releases.
 					...(builder.getServerDirectory ? [viteSourceMaps(tmp, builder.getServerDirectory())] : []),
+					// The resolver below does not know modules that exist only with their prefix, such as node:sqlite.
+					{ name: 'node-builtins', resolveId: (id) => id.startsWith('node:') && isBuiltin(id) ? { id, external: true } : null },
 					nodeResolve({
 						preferBuiltins: true,
 						exportConditions: ['node']
 					}),
 					commonjs({ strictRequires: true }),
 					json()
-				],
-				onwarn(warning, warn) {
-					// Rollup's default for an unresolved import is a warning and
-					// a bare specifier left in the bundle - which surfaces only
-					// at deploy time, on a machine with no devDependencies to
-					// fall back on. Refusing the build here is the loud version.
-					if (warning.code === 'UNRESOLVED_IMPORT') {
-						throw new Error(
-							`[adapter-ws] could not resolve ${JSON.stringify(warning.exporter)} ` +
-							`imported by ${JSON.stringify(warning.id)} - the server bundle must be ` +
-							'self-contained apart from its declared runtime dependencies.'
-						);
-					}
-					warn(warning);
-				}
+				]
 			});
 
 			const written = await writeAndCloseRollupBundle(bundle, {

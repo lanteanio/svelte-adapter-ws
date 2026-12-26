@@ -763,6 +763,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A build no longer stops at `node:sqlite`, `node:sea` and `node:test`, or when a package in
+  `devDependencies` names an optional package that is not installed. It warns about the
+  second and goes on.
 - An app with `src/instrumentation.server.js` builds on SvelteKit 3. The build stopped with
   `adapter_instrumentation_file_missing`.
 - A graceful stop waits for the rest of an answer that the socket has not taken yet. A
