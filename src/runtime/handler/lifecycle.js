@@ -6,12 +6,16 @@
 // rolling restart (lossless handover); readiness flips to 'ready' only after
 // the warmup pass, so a balancer never routes a cold instance.
 
-import { threadId } from 'node:worker_threads';
-import { emitLifecycleEvent } from '../diagnostic.js';
+import { threadId, workerData } from 'node:worker_threads';
+import { emitLifecycleEvent, emitOperationalEvent } from '../diagnostic.js';
+import { ADAPTER_ERROR_IDS } from '../error-registry.js';
+import { createConnectionCeiling, peerKey } from '../utils/connection-ceiling.js';
+import { parseIpLiteral } from '../utils/address.js';
+import { countOpenFds, readFdLimits, LOW_FD_SOFT_LIMIT } from '../utils/fd-limit.js';
 import { emitOperationalDiagnostic, listenFailureDiagnostic } from '../utils/operational-diagnostic.js';
 import { monotonicNow, setTimer, setImmediateTimer, clearTimer } from '../runtime.js';
 import { counters, requestSignals } from './state.js';
-import { is_tls } from './config.js';
+import { address_header, is_tls, proxy_protocol, trusted_proxies } from './config.js';
 import { runWarmup } from './warmup.js';
 import { advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from '../utils/epoch.js';
 import { platform } from './platform.js';
@@ -33,7 +37,83 @@ let lifecycle_state = 'starting';
 let httpServer = null;
 
 let openedSocketCount = 0;
-function countOpenedSocket() { openedSocketCount++; }
+
+/** @type {ReturnType<typeof createConnectionCeiling> | null | undefined} null without a limit to read */
+let connectionCeiling;
+/** The address of the connections that were counted by it. They have none left when they close. @type {Map<import('node:net').Socket, number | string>} */
+const socketPeers = new Map();
+const REFUSAL_LOG_MS = 60000;
+let refusalLoggedAt = -Infinity;
+
+/** The connection being counted, as the ceiling reads it: only when it needs the address. */
+const peer = {
+	/** @type {import('node:net').Socket | null} */
+	socket: null,
+	getRemoteAddress() {
+		const parsed = parseIpLiteral(this.socket?.remoteAddress ?? '', false);
+		if (parsed === null) return new ArrayBuffer(0);
+		const view = new DataView(new ArrayBuffer(parsed.family === 4 ? 4 : 16));
+		if (parsed.family === 4) view.setUint32(0, parsed.v4);
+		else for (let i = 0; i < 8; i++) view.setUint16(i * 2, parsed.hextets[i]);
+		return view.buffer;
+	},
+	getRemoteAddressAsText() { return new TextEncoder().encode(this.socket?.remoteAddress ?? '').buffer; }
+};
+
+function createCeiling() {
+	const shared = workerData?.connections;
+	// Threads share one table, so the primary reads the limit for all of them.
+	const limit = shared ? shared.limit : readFdLimits()?.soft ?? null;
+	if (limit === null || !Number.isFinite(limit)) return null;
+	return createConnectionCeiling({
+		limit,
+		// The reserve covers them where there are many. Counting is slow there.
+		own: limit < LOW_FD_SOFT_LIMIT ? Math.max(0, (countOpenFds() ?? 0) - (shared ? Atomics.load(shared.total, 0) : 0)) : 0,
+		workers: workerData?.ioWorkers,
+		proxied: address_header !== '' || proxy_protocol || trusted_proxies !== null,
+		total: shared?.total,
+		mine: shared?.mine
+	});
+}
+
+/** @param {'process' | 'address'} scope */
+function reportRefusedConnection(scope) {
+	const at = monotonicNow();
+	if (at - refusalLoggedAt < REFUSAL_LOG_MS) return;
+	refusalLoggedAt = at;
+	emitOperationalEvent({
+		source: 'svelte-adapter-ws',
+		component: 'runtime.connection',
+		event: 'runtime.connection.descriptors-low',
+		severity: 'warn',
+		dataClass: 'operational',
+		message: 'New connections are closed because the process has nearly no file descriptors left.',
+		attributes: { errorId: ADAPTER_ERROR_IDS.DESCRIPTORS_LOW, scope, ceiling: connectionCeiling?.ceiling ?? null, threadId }
+	});
+}
+
+/** @this {import('node:net').Socket} */
+function countClosedSocket() {
+	connectionCeiling?.closed(null);
+	const key = socketPeers.get(this);
+	if (key === undefined) return;
+	socketPeers.delete(this);
+	connectionCeiling?.left(key);
+}
+
+/** @param {import('node:net').Socket} socket */
+function countOpenedSocket(socket) {
+	openedSocketCount++;
+	if (!connectionCeiling) return;
+	socket.on('close', countClosedSocket);
+	peer.socket = socket;
+	const refused = connectionCeiling.opened(peer);
+	if (connectionCeiling.counting) socketPeers.set(socket, peerKey(peer.getRemoteAddress()));
+	peer.socket = null;
+	if (refused === null) return;
+	reportRefusedConnection(refused);
+	socket.destroy();
+}
 
 /** How long a shutdown waits for the requests of the connections accepted last. */
 const ACCEPTED_REQUEST_WAIT_MS = 20;
@@ -200,6 +280,7 @@ export async function start(server, host, port, opts = {}) {
 	const t0 = monotonicNow();
 	if (doListen) {
 		httpServer = server;
+		if (connectionCeiling === undefined) connectionCeiling = createCeiling();
 		server.off('connection', countOpenedSocket).on('connection', countOpenedSocket);
 		await new Promise((resolve, reject) => {
 			server.once('error', reject);

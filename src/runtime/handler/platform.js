@@ -12,7 +12,7 @@ import { hasSendMethod, checkSendFilter, snapshotBatchEntries } from '../utils/p
 import {
 	WS_ATTRIBUTION, WS_CAPS, WS_COALESCED, WS_PENDING_REQUESTS, WS_PLATFORM,
 	WS_SYNC_TOPIC_EPOCH, WS_TOPIC_IDS, WS_PUBLISH_GRANT, WS_REVOKED_UNSUBSCRIBE, WS_COHORT_JOIN, WS_COHORT_LEAVE, WS_RELEASE_MEMBERSHIP, WS_SUBSCRIPTIONS,
-	beginPendingSubscribe, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe,
+	answerEarlyRequests, beginPendingSubscribe, pendingSubscribeTotal, beginSubscribeCheck, endSubscribeCheck, settlePendingSubscribe,
 	settleHeldSubscribe, membershipUnconfirmed, observableSubscriptions, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, releaseDerivedSubscriptions,
 	addLogicalSubscription, confirmServerGrant, recheckWireSubscriptions, removeLogicalSubscription, requiresObserverMembership, isSettledSubscriptionRegistry, isSubscriptionSettled, hasMatchingPrefixSubscribeGate, runPrefixSubscribeGate, askHookAlone, joinedByServer, leaveDirect, reportsClosed
@@ -203,6 +203,7 @@ function hasUserSubscribeHook(hooks = wsModule) {
  * @param {any} facade @param {string} topic @param {number | string | null} ref
  */
 function sendSubscribed(facade, topic, ref) {
+	try { answerEarlyRequests(facade.getUserData(), topic); } catch { /* the socket has closed */ }
 	if (ref === null) return;
 	let epoch = topicEpochValue(topic);
 	// A per-topic authority that throws must not withhold the ack.

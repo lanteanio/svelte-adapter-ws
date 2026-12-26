@@ -64,6 +64,8 @@ import { resolveRequestId } from '../utils/request-id.js';
 import {
 	containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork
 } from '../utils/message-admission.js';
+import { createLoopHold, LOOP_HOLD_CLOSE_REASON, LOOP_HOLD_MS, PING_BYTES } from '../utils/loop-hold.js';
+import { CONTROL_FLOOD_CLOSE_CODE } from '../utils/byte-budget.js';
 import {
 	createUpgradeAdmission, negotiateRejection, isCursorLaneUpgrade, resolveWaitingRoom,
 	createWaitingRoomRequest, sendWaitingRoomPage, buildAccessibleCapacityRefusalPage,
@@ -434,6 +436,31 @@ if (parentPort && STATE_HASH_INTERVAL_MS > 0) {
 }
 
 const messageAdmission = createMessageAdmission(wsOptions.messageAdmission);
+const loopHold = createLoopHold();
+
+/** @param {any} facade */
+function refuseLoopHold(facade) {
+	emitOperationalEvent({
+		source: 'svelte-adapter-ws',
+		component: 'runtime.websocket',
+		event: 'ws.loop-held',
+		severity: 'warn',
+		dataClass: 'pseudonymous',
+		message: 'A connection sent faster than its frames could be handled, kept everything else waiting and was closed.',
+		attributes: { errorId: ADAPTER_ERROR_IDS.LOOP_HELD, requestId: facade.getUserData()[WS_PLATFORM]?.requestId ?? null, limitMs: LOOP_HOLD_MS }
+	});
+	facade.end(CONTROL_FLOOD_CLOSE_CODE, LOOP_HOLD_CLOSE_REASON);
+}
+
+/**
+ * `ws` answers a ping by itself, but its cost counts like any frame's.
+ * @this {import('ws').WebSocket}
+ * @param {Buffer} payload
+ */
+function countTransportFrame(payload) {
+	const facade = wsWrappers.get(this);
+	if (facade !== undefined && loopHold.holds(facade, payload.length + PING_BYTES) && !isClosePending(facade)) refuseLoopHold(facade);
+}
 
 // Upgrade admission: the concurrent-handshake ceiling, the whole-lifetime
 // connection bound, the reserved cursor sub-budget, and the bounded per-tick
@@ -2053,6 +2080,8 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	// close listener that clears it is registered.
 	let lastActivity = monotonicNow();
 	rawWs.on('pong', () => { lastActivity = monotonicNow(); });
+	rawWs.on('ping', countTransportFrame);
+	rawWs.on('pong', countTransportFrame);
 	rawWs.on('close', (peerCode, peerReason) => {
 		closingSockets.delete(rawWs);
 		finishClose(peerCode, peerReason);
@@ -2066,6 +2095,10 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	/** @param {any} raw @param {boolean} isBinary */
 	function handleFrame(raw, isBinary) {
 		if (closed) return;
+		if (loopHold.holds(facade, raw.length)) {
+			if (!isClosePending(facade)) refuseLoopHold(facade);
+			return;
+		}
 		if (firstMessage?.size) firstMessage.cancel(facade);
 		// The message handler's own turn, on the native tier: every open HTTP
 		// turn is over.
@@ -3054,6 +3087,7 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 	const reasonBuf = reason || Buffer.alloc(0);
 	const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
 	messageAdmission.close(facade);
+	loopHold.closed(facade);
 	const subscriptionSlot = userData[WS_SUBSCRIPTIONS];
 	const subs = isSet(subscriptionSlot) ? subscriptionSlot : new Set();
 	// Reject pending requests, clearing timers first; delete-then-reject so a
@@ -3189,7 +3223,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 	// CSRF defense FIRST, the limiter after: metering rejected origins would
 	// let hostile cross-site traffic behind a shared NAT consume the
 	// legitimate clients' whole authentication budget.
-	if (AUTH_PATH_REQUIRE_ORIGIN && !isAuthOriginAccepted(headers, {
+	if (!isAuthOriginAccepted(headers, {
 		directPeerTrusted,
 		allowedOrigins: ALLOWED_ORIGINS,
 		pinnedOrigin,
@@ -3198,7 +3232,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 		portHeader: port_header,
 		isTls: is_tls,
 		hasUpgradeHook: false
-	})) {
+	}, AUTH_PATH_REQUIRE_ORIGIN)) {
 		endText(res, 403, { 'content-type': 'text/plain' }, 'Origin not allowed');
 		return true;
 	}

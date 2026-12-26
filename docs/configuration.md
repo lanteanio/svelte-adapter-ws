@@ -63,7 +63,15 @@ them for another topic is fine unless the rule for that topic asks back.
 default). Convert environment variable strings to booleans before passing them.
 The same holds for `devSkipOriginCheck` on the `uws()` Vite plugin. In
 development it skips Vite's host policy for WebSocket upgrades and
-authentication requests, and the origin check on WebSocket upgrades.
+authentication requests, and the origin check on WebSocket upgrades. The
+authentication route keeps its origin check unless `authPathRequireOrigin` is
+`false` as well.
+
+`authPathRequireOrigin: false` lets native (non-browser) clients use the
+authentication route, which send neither an `Origin` nor `Sec-Fetch-Site`. A
+request that names an `Origin` still has to pass `allowedOrigins`, so list the
+origin of a webview or of a page on another site that uses the endpoint.
+`Sec-Fetch-Site: cross-site` without an `Origin` stays refused.
 
 To compare worker state in a [Linux cluster](./deployment.md), set
 `websocket.stateHashIntervalMs` to a positive interval in milliseconds,
@@ -226,6 +234,17 @@ fixed: a client restoring 256 topics is answered with about 15 KB and a
 5,000-topic restore costs about 300 KB, so a healthy burst sits far under it.
 Application `send` and `publish` traffic is never charged here. See
 [`ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED`](./errors.md#adapter-err-control-egress-exhausted).
+
+One guard is always on and has no option, for frames of every kind, pings and
+refused ones included. Node reads up to 2 MiB from one connection before the next
+has its turn, and several connections that send without a pause add up. When one
+turn has lasted 250 ms and more than 8 MiB went by in it, the connections that sent
+more than 1 MiB of it are closed with `4429`, and
+[`ADAPTER-ERR-LOOP-HELD`](./errors.md#adapter-err-loop-held) names them in the log. A
+ping counts as 64 bytes, a message with its size after decompression and 8 bytes
+more. An import that sends more than 8 MiB at once to a `message` hook with slow
+synchronous work can reach this: send it in parts and wait for an answer to each.
+The guard is in the built server and `createTestServer`.
 
 `websocket.protection` (default `'normal'`) is the graduated protection
 posture over the 1 Hz pressure signal, and it governs only the admission of

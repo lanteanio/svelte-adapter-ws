@@ -2924,7 +2924,7 @@
 				"ours": "\t\t\t// Node's parser refuses both before the handler of a handshake runs.\n\t\t\texpect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing'), name).toBe(0);\n"
 			},
 			{
-				"lead": "\t\t\texpect(plain.statuses[0], 'siege refuses every new upgrade').toBe('503');\n\t\t\texpect(plain.closedByServer, 'and that refusal keeps its connection').toBe(false);\n\n",
+				"lead": "\t\t\texpect(plain.statuses[0], 'siege refuses every new upgrade').toBe('503');\n\t\t\texpect(plain.closedByServer, 'and that refusal closes its connection').toBe(true);\n\n",
 				"ours": "\t\t\texpect(plain.statuses[0], 'siege refuses every new upgrade').toBe('503');\n\n"
 			},
 			{
@@ -2932,16 +2932,16 @@
 				"ours": "\t\texpect(plain.statuses[0]).toBe(status);\n\t\tawait expectFramingRejections(lines, metrics);\n"
 			},
 			{
-				"lead": "\t\texpect(plain.statuses[0]).toBe('503');\n\t\texpect(plain.closedByServer).toBe(false);\n\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n",
+				"lead": "\t\texpect(plain.statuses[0]).toBe('503');\n\t\texpect(plain.closedByServer).toBe(true);\n\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n",
 				"ours": "\t\texpect(plain.statuses[0]).toBe('503');\n\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n"
 			},
 			{
-				"lead": "\t\t\tconst plain = await probe(mirror.port, HANDSHAKE, '');\n\t\t\texpect(plain.statuses[0]).toBe('503');\n\t\t\texpect(plain.closedByServer).toBe(false);\n\t\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n\t\t\texpect(metrics.reason('upgrade_rejected_total', 'over_capacity')).toBe(1);\n",
+				"lead": "\t\t\tconst plain = await probe(mirror.port, HANDSHAKE, '');\n\t\t\texpect(plain.statuses[0]).toBe('503');\n\t\t\texpect(plain.closedByServer).toBe(true);\n\t\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n\t\t\texpect(metrics.reason('upgrade_rejected_total', 'over_capacity')).toBe(1);\n",
 				"ours": "\t\t\tconst plain = await probe(mirror.port, HANDSHAKE, '');\n\t\t\texpect(plain.statuses[0]).toBe('503');\n\t\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n\t\t\texpect(metrics.reason('upgrade_rejected_total', 'over_capacity')).toBe(1);\n"
 			},
 			{
-				"lead": "\t\t\texpect(plain.statuses[0]).toBe('503');\n\t\t\texpect(plain.closedByServer).toBe(false);\n\t\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n",
-				"ours": "\t\t\texpect(plain.statuses[0]).toBe('503');\n\t\t\tawait expectFramingRejections(HANDSHAKE, metrics);\n"
+				"lead": "\t\t\texpect(plain.closedByServer).toBe(true);\n",
+				"ours": ""
 			}
 		]
 	},
@@ -3289,7 +3289,7 @@
 				"ours": "\tconst rec = { status: '', headers: /** @type {[string,string][]} */ ([]), body: null, bodyLength: -1, res: /** @type {any} */ (null) };\n\tconst reasons = {\"200\":\"OK\",\"206\":\"Partial Content\",\"304\":\"Not Modified\",\"308\":\"Permanent Redirect\",\"400\":\"Bad Request\",\"412\":\"Precondition Failed\",\"416\":\"Range Not Satisfiable\"};\n"
 			},
 			{
-				"lead": "\t\tcork(/** @type {() => void} */ fn) { fn(); return res; },\n\t\twriteStatus(/** @type {string} */ status) { rec.status = status; return res; },\n\t\twriteHeader(/** @type {string} */ key, /** @type {string} */ value) { rec.headers.push([key, value]); return res; },\n\t\tend(/** @type {Buffer | undefined} */ body) { rec.body = body === undefined ? null : Buffer.from(body); return res; },\n\t\tendWithoutBody(/** @type {number} */ length) { rec.bodyLength = length; return res; }\n",
+				"lead": "\t\tcork(/** @type {() => void} */ fn) { fn(); return res; },\n\t\twriteStatus(/** @type {string} */ status) { rec.status = status; return res; },\n\t\twriteHeader(/** @type {string} */ key, /** @type {string} */ value) { rec.headers.push([key, value]); return res; },\n\t\tend(/** @type {Buffer | undefined} */ body) { rec.body = body === undefined ? null : Buffer.from(body); return res; },\n\t\ttryEnd(/** @type {Buffer} */ body) { rec.body = Buffer.from(body); return [true, true]; },\n\t\tendWithoutBody(/** @type {number} */ length) { rec.bodyLength = length; return res; }\n",
 				"ours": "\t\twriteHead(/** @type {number} */ status, /** @type {any} */ headers) {\n\t\t\trec.status = status + ' ' + reasons[status];\n\t\t\tif (Array.isArray(headers)) {\n\t\t\t\tfor (let i = 0; i < headers.length; i += 2) rec.headers.push([String(headers[i]), String(headers[i + 1])]);\n\t\t\t} else if (headers) {\n\t\t\t\tfor (const [k, v] of Object.entries(headers)) rec.headers.push([k, String(v)]);\n\t\t\t}\n\t\t\t// node's ServerResponse writes Date on every response itself.\n\t\t\tif (!rec.headers.some((h) => h[0] === 'date')) rec.headers.push(['date', new Date().toUTCString()]);\n\t\t\treturn res;\n\t\t},\n\t\tend(/** @type {Buffer | undefined} */ body) {\n\t\t\tif (body === undefined) {\n\t\t\t\tconst declared = rec.headers.find((h) => h[0] === 'content-length');\n\t\t\t\tif (declared && (status2xx(rec.status))) rec.bodyLength = Number(declared[1]);\n\t\t\t\trec.body = null;\n\t\t\t} else {\n\t\t\t\trec.body = Buffer.from(body);\n\t\t\t}\n\t\t\treturn res;\n\t\t}\n"
 			},
 			{
@@ -3350,7 +3350,7 @@
 				"ours": "\tconst rec = { status: '', headers: /** @type {[string,string][]} */ ([]), body: null, bodyLength: -1, res: /** @type {any} */ (null) };\n\tconst reasons = {\"200\":\"OK\",\"206\":\"Partial Content\",\"304\":\"Not Modified\",\"308\":\"Permanent Redirect\",\"400\":\"Bad Request\",\"412\":\"Precondition Failed\",\"416\":\"Range Not Satisfiable\"};\n\tconst res = {\n"
 			},
 			{
-				"lead": "\t\tcork(fn) { fn(); return res; },\n\t\twriteStatus(s) { rec.status = s; return res; },\n\t\twriteHeader(k, v) { rec.headers.push([k, v]); return res; },\n\t\tend(b) { rec.body = b === undefined ? null : Buffer.from(b); return res; },\n\t\tendWithoutBody(n) { rec.bodyLength = n; return res; }\n",
+				"lead": "\t\tcork(fn) { fn(); return res; },\n\t\twriteStatus(s) { rec.status = s; return res; },\n\t\twriteHeader(k, v) { rec.headers.push([k, v]); return res; },\n\t\tend(b) { rec.body = b === undefined ? null : Buffer.from(b); return res; },\n\t\ttryEnd(b) { rec.body = Buffer.from(b); return [true, true]; },\n\t\tendWithoutBody(n) { rec.bodyLength = n; return res; }\n",
 				"ours": "\t\twriteHead(/** @type {number} */ status, /** @type {any} */ headers) {\n\t\t\trec.status = status + ' ' + reasons[status];\n\t\t\tif (Array.isArray(headers)) {\n\t\t\t\tfor (let i = 0; i < headers.length; i += 2) rec.headers.push([String(headers[i]), String(headers[i + 1])]);\n\t\t\t} else if (headers) {\n\t\t\t\tfor (const [k, v] of Object.entries(headers)) rec.headers.push([k, String(v)]);\n\t\t\t}\n\t\t\treturn res;\n\t\t},\n\t\tend(/** @type {Buffer | undefined} */ body) {\n\t\t\tif (body === undefined) {\n\t\t\t\tconst declared = rec.headers.find((h) => h[0] === 'content-length');\n\t\t\t\tif (declared && (status2xx(rec.status))) rec.bodyLength = Number(declared[1]);\n\t\t\t\trec.body = null;\n\t\t\t} else {\n\t\t\t\trec.body = Buffer.from(body);\n\t\t\t}\n\t\t\treturn res;\n\t\t}\n"
 			},
 			{
@@ -5751,32 +5751,36 @@
 		"file": "test/static-validator-reads.test.js",
 		"adaptations": [
 			{
-				"lead": "staticCache: new Map(),",
-				"ours": "counters: { inFlightCount: 0, httpRequestHook: null }, staticCache: new Map(),"
+				"lead": "\tstaticCache: new Map(), decodeCache: new Map(), prerenderedDirStyle: new Set()\n",
+				"ours": "\tcounters: { inFlightCount: 0, httpRequestHook: null }, staticCache: new Map(), decodeCache: new Map(), prerenderedDirStyle: new Set()\n"
 			},
 			{
-				"lead": "vi.mock('../src/runtime/handler/http-helpers.js', () => ({ METHODS: { get: 'GET', head: 'HEAD' } }));",
-				"ours": "vi.hoisted(() => {\n\tvi.stubGlobal('HEALTH_CHECK_PATH', false);\n\tvi.stubGlobal('READINESS_CHECK_PATH', false);\n});\nvi.mock('../src/runtime/handler/http-helpers.js', async importOriginal => ({\n\t...await importOriginal(),\n\tservePipelined: (req, res, serve) => serve(req, res),\n\tonExchangeClosed: (_req, res, closed) => { res.closed = closed; }\n}));"
+				"lead": "vi.mock('../src/runtime/handler/http-helpers.js', () => ({ METHODS: { get: 'GET', head: 'HEAD' }, endBody: (res, body) => res.tryEnd(body, body.byteLength) }));\n",
+				"ours": "vi.hoisted(() => {\n\tvi.stubGlobal('HEALTH_CHECK_PATH', false);\n\tvi.stubGlobal('READINESS_CHECK_PATH', false);\n});\nvi.mock('../src/runtime/handler/http-helpers.js', async importOriginal => ({\n\t...await importOriginal(),\n\tservePipelined: (req, res, serve) => serve(req, res),\n\tonExchangeClosed: (_req, res, closed) => { res.closed = closed; }\n}));\n"
 			},
 			{
-				"lead": "vi.mock('../src/runtime/handler/admin.js', () => ({}));\nvi.mock('../src/runtime/handler/state-pool.js', () => ({}));\nvi.mock('../src/runtime/handler/lifecycle.js', () => ({}));",
-				"ours": "vi.mock('../src/runtime/handler/admin.js', () => ({ adminMounted: false }));\nvi.mock('../src/runtime/handler/read-turn.js', () => ({ releaseHttpReadIfFull() {} }));\nvi.mock('../src/runtime/handler/lifecycle.js', () => ({ requestDone() {} }));"
+				"lead": "vi.mock('../src/runtime/handler/admin.js', () => ({}));\nvi.mock('../src/runtime/handler/state-pool.js', () => ({}));\nvi.mock('../src/runtime/handler/lifecycle.js', () => ({}));\n",
+				"ours": "vi.mock('../src/runtime/handler/admin.js', () => ({ adminMounted: false }));\nvi.mock('../src/runtime/handler/read-turn.js', () => ({ releaseHttpReadIfFull() {} }));\nvi.mock('../src/runtime/handler/lifecycle.js', () => ({ requestDone() {} }));\n"
 			},
 			{
-				"lead": "\t\tcork(fn) { fn(); },\n\t\twriteStatus(value) { this.status = Number(value.slice(0, 3)); },\n\t\twriteHeader(key, value) { this.headers[key] = value; },\n\t\tend(body) { this.body = body; },\n\t\tendWithoutBody() {}\n\t};\n\thandleRequest(res, {\n\t\tgetMethod: () => method,\n\t\tgetUrl: () => url,\n\t\tgetQuery: () => '',\n\t\tgetHeader(key) {\n\t\t\tif (key === 'if-modified-since' || key === 'if-unmodified-since') reads.push(key);\n\t\t\treturn headers[key] || '';\n\t\t}\n\t});\n",
-				"ours": "\t\twriteHead(status, flat) {\n\t\t\tthis.status = status;\n\t\t\tif (Array.isArray(flat)) {\n\t\t\t\tfor (let i = 0; i < flat.length; i += 2) this.headers[flat[i]] = flat[i + 1];\n\t\t\t} else Object.assign(this.headers, flat);\n\t\t},\n\t\tend(body) { this.body = body; this.writableFinished = true; this.closed(); }\n\t};\n\thandleRequest({\n\t\tmethod: method.toUpperCase(), url, httpVersion: '1.1', rawHeaders: ['Host', 'localhost'],\n\t\theaders: new Proxy(headers, {\n\t\t\tget(target, key) {\n\t\t\t\tif (key === 'if-modified-since' || key === 'if-unmodified-since') reads.push(key);\n\t\t\t\treturn target[key];\n\t\t\t}\n\t\t})\n\t}, res);\n"
+				"lead": "\t\tcork(fn) { fn(); },\n\t\twriteStatus(value) { this.status = Number(value.slice(0, 3)); },\n\t\twriteHeader(key, value) { this.headers[key] = value; },\n\t\tend(body) { this.body = body; },\n\t\ttryEnd(body) { this.body = body; return [true, true]; },\n\t\tendWithoutBody() {}\n",
+				"ours": "\t\twriteHead(status, flat) {\n\t\t\tthis.status = status;\n\t\t\tif (Array.isArray(flat)) {\n\t\t\t\tfor (let i = 0; i < flat.length; i += 2) this.headers[flat[i]] = flat[i + 1];\n\t\t\t} else Object.assign(this.headers, flat);\n\t\t},\n\t\tend(body) { this.body = body; this.writableFinished = true; this.closed(); }\n"
 			},
 			{
-				"lead": "vi.stubGlobal('STATIC_LAST_MODIFIED', dates);",
-				"ours": "vi.stubGlobal('HEALTH_CHECK_PATH', false);\n\t\tvi.stubGlobal('READINESS_CHECK_PATH', false);\n\t\tvi.stubGlobal('STATIC_LAST_MODIFIED', dates);"
+				"lead": "\thandleRequest(res, {\n\t\tgetMethod: () => method,\n\t\tgetUrl: () => url,\n\t\tgetQuery: () => '',\n\t\tgetHeader(key) {\n\t\t\tif (key === 'if-modified-since' || key === 'if-unmodified-since') reads.push(key);\n\t\t\treturn headers[key] || '';\n\t\t}\n\t});\n",
+				"ours": "\thandleRequest({\n\t\tmethod: method.toUpperCase(), url, httpVersion: '1.1', rawHeaders: ['Host', 'localhost'],\n\t\theaders: new Proxy(headers, {\n\t\t\tget(target, key) {\n\t\t\t\tif (key === 'if-modified-since' || key === 'if-unmodified-since') reads.push(key);\n\t\t\t\treturn target[key];\n\t\t\t}\n\t\t})\n\t}, res);\n"
 			},
 			{
-				"lead": "stat.mockRestore();\n\t\t\t}",
-				"ours": "stat.mockRestore();\n\t\t\t}\n\t\t\t// Client files and prerendered pages have separate roots.\n\t\t\tconst client = path.join(dir, 'client');\n\t\t\tconst immutable = path.join(client, '_app', 'immutable');\n\t\t\tfs.mkdirSync(immutable, { recursive: true });\n\t\t\tfs.writeFileSync(path.join(immutable, 'bundle.js'), 'sample');\n\t\t\tcacheDir(client, '', true);"
+				"lead": "\t\ttracing.enabled = traced;\n\t\tvi.stubGlobal('STATIC_LAST_MODIFIED', dates);\n",
+				"ours": "\t\ttracing.enabled = traced;\n\t\tvi.stubGlobal('HEALTH_CHECK_PATH', false);\n\t\tvi.stubGlobal('READINESS_CHECK_PATH', false);\n\t\tvi.stubGlobal('STATIC_LAST_MODIFIED', dates);\n"
 			},
 			{
-				"lead": "for (const url of ['/plain.txt'",
-				"ours": "// Even with dates enabled, an immutable file has no date validator.\n\t\tconst asset = request('/_app/immutable/bundle.js', 'get', { 'if-unmodified-since': modified });\n\t\texpect(asset.status).toBe(200);\n\t\texpect(asset.headers['cache-control']).toContain('immutable');\n\t\texpect(asset.headers['last-modified']).toBeUndefined();\n\t\texpect(asset.reads).toEqual([]);\n\n\t\tfor (const url of ['/plain.txt'"
+				"lead": "\t\t\t}\n\t\t} finally {\n",
+				"ours": "\t\t\t}\n\t\t\t// Client files and prerendered pages have separate roots.\n\t\t\tconst client = path.join(dir, 'client');\n\t\t\tconst immutable = path.join(client, '_app', 'immutable');\n\t\t\tfs.mkdirSync(immutable, { recursive: true });\n\t\t\tfs.writeFileSync(path.join(immutable, 'bundle.js'), 'sample');\n\t\t\tcacheDir(client, '', true);\n\t\t} finally {\n"
+			},
+			{
+				"lead": "\n\t\tfor (const url of ['/plain.txt', '/some%20file.txt', '/about%20us']) {\n",
+				"ours": "\n\t\t// Even with dates enabled, an immutable file has no date validator.\n\t\tconst asset = request('/_app/immutable/bundle.js', 'get', { 'if-unmodified-since': modified });\n\t\texpect(asset.status).toBe(200);\n\t\texpect(asset.headers['cache-control']).toContain('immutable');\n\t\texpect(asset.headers['last-modified']).toBeUndefined();\n\t\texpect(asset.reads).toEqual([]);\n\n\t\tfor (const url of ['/plain.txt', '/some%20file.txt', '/about%20us']) {\n"
 			}
 		]
 	},
@@ -6429,12 +6433,12 @@
 				"ours": ""
 			},
 			{
-				"lead": "\tCONNECTION_SETUP: 'ADAPTER-ERR-CONNECTION-SETUP',\n\tATTRIBUTION_HOOK: 'ADAPTER-ERR-ATTRIBUTION',\n",
-				"ours": "\tCONNECTION_SETUP: 'ADAPTER-ERR-CONNECTION-SETUP',\n\tCONTROL_EGRESS_EXHAUSTED: 'ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED',\n\tSUBSCRIBE_OPEN: 'ADAPTER-ERR-SUBSCRIBE-OPEN',\n\tSUBSCRIBE_UNGRANTED: 'ADAPTER-ERR-SUBSCRIBE-UNGRANTED',\n\tSNAPSHOT_UNHELD: 'ADAPTER-ERR-SNAPSHOT-UNHELD',\n\tSUBSCRIBE_HOOK_LOOP: 'ADAPTER-ERR-SUBSCRIBE-HOOK-LOOP',\n\tCONNECTION_UNBOUNDED: 'ADAPTER-ERR-CONNECTION-UNBOUNDED',\n\tDELIVERY_AUTHORIZATION_DENIED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED',\n\tDELIVERY_AUTHORIZATION_FAILED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED',\n\tDELIVERY_OBSERVER_FAILED: 'ADAPTER-ERR-DELIVERY-OBSERVER-FAILED',\n\tATTRIBUTION_HOOK: 'ADAPTER-ERR-ATTRIBUTION',\n"
+				"lead": "\tATTRIBUTION_HOOK: 'ADAPTER-ERR-ATTRIBUTION',\n\tSUBSCRIBE_BATCH_HOOK: 'ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK',\n\tSUBSCRIBE_BATCH_RESULT: 'ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT',\n\tSUBSCRIBE_HOOK: 'ADAPTER-ERR-SUBSCRIBE-HOOK',\n\tUNSUBSCRIBE_HOOK: 'ADAPTER-ERR-UNSUBSCRIBE-HOOK',\n\tTLS_RELOAD_SKIPPED: 'ADAPTER-ERR-TLS-RELOAD-SKIPPED',\n\tTLS_SWAP: 'ADAPTER-ERR-TLS-SWAP',\n\tTLS_WATCH: 'ADAPTER-ERR-TLS-WATCH',\n\tTLS_WATCH_LOST: 'ADAPTER-ERR-TLS-WATCH-LOST',\n\tSUBSCRIPTION_SINK_DISPLACED: 'ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED',\n",
+				"ours": ""
 			},
 			{
-				"lead": "\tSUBSCRIPTION_SINK_DISPLACED: 'ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED',\n\tCONTROL_EGRESS_EXHAUSTED: 'ADAPTER-ERR-CONTROL-EGRESS-EXHAUSTED',\n\tSUBSCRIBE_OPEN: 'ADAPTER-ERR-SUBSCRIBE-OPEN',\n\tSUBSCRIBE_UNGRANTED: 'ADAPTER-ERR-SUBSCRIBE-UNGRANTED',\n\tSNAPSHOT_UNHELD: 'ADAPTER-ERR-SNAPSHOT-UNHELD',\n\tSUBSCRIBE_HOOK_LOOP: 'ADAPTER-ERR-SUBSCRIBE-HOOK-LOOP',\n\tCONNECTION_UNBOUNDED: 'ADAPTER-ERR-CONNECTION-UNBOUNDED',\n\tDELIVERY_AUTHORIZATION_DENIED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-DENIED',\n\tDELIVERY_AUTHORIZATION_FAILED: 'ADAPTER-ERR-DELIVERY-AUTHORIZATION-FAILED',\n\tDELIVERY_OBSERVER_FAILED: 'ADAPTER-ERR-DELIVERY-OBSERVER-FAILED',\n\tCLUSTER_CONFIG_WORKERS: 'ADAPTER-ERR-CLUSTER-CONFIG-WORKERS',\n",
-				"ours": "\tSUBSCRIPTION_SINK_DISPLACED: 'ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED',\n\tCLUSTER_CONFIG_WORKERS: 'ADAPTER-ERR-CLUSTER-CONFIG-WORKERS',\n"
+				"lead": "\tDELIVERY_OBSERVER_FAILED: 'ADAPTER-ERR-DELIVERY-OBSERVER-FAILED',\n\tCLUSTER_CONFIG_WORKERS: 'ADAPTER-ERR-CLUSTER-CONFIG-WORKERS',\n",
+				"ours": "\tDELIVERY_OBSERVER_FAILED: 'ADAPTER-ERR-DELIVERY-OBSERVER-FAILED',\n\tATTRIBUTION_HOOK: 'ADAPTER-ERR-ATTRIBUTION',\n\tSUBSCRIBE_BATCH_HOOK: 'ADAPTER-ERR-SUBSCRIBE-BATCH-HOOK',\n\tSUBSCRIBE_BATCH_RESULT: 'ADAPTER-ERR-SUBSCRIBE-BATCH-RESULT',\n\tSUBSCRIBE_HOOK: 'ADAPTER-ERR-SUBSCRIBE-HOOK',\n\tUNSUBSCRIBE_HOOK: 'ADAPTER-ERR-UNSUBSCRIBE-HOOK',\n\tTLS_RELOAD_SKIPPED: 'ADAPTER-ERR-TLS-RELOAD-SKIPPED',\n\tTLS_SWAP: 'ADAPTER-ERR-TLS-SWAP',\n\tTLS_WATCH: 'ADAPTER-ERR-TLS-WATCH',\n\tTLS_WATCH_LOST: 'ADAPTER-ERR-TLS-WATCH-LOST',\n\tSUBSCRIPTION_SINK_DISPLACED: 'ADAPTER-ERR-SUBSCRIPTION-SINK-DISPLACED',\n\tCLUSTER_CONFIG_WORKERS: 'ADAPTER-ERR-CLUSTER-CONFIG-WORKERS',\n"
 			},
 			{
 				"lead": "\tCLUSTER_CONFIG_PORT: 'ADAPTER-ERR-CLUSTER-CONFIG-PORT',\n\tTLS_INCOMPLETE: 'ADAPTER-ERR-TLS-INCOMPLETE',\n",
@@ -6545,6 +6549,14 @@
 				"ours": "\t\tnextAction: 'Make the worker load ONE runtime. Check whether the application bundles the adapter while a plugin or companion package imports it from node_modules, and deduplicate that - a single resolved copy removes the condition. Until then, treat this worker\\'s subscription totals and any alert built on them as unreliable, and read the auditor\\'s mismatch and negative reports as consequences of this line rather than as separate defects.',\n\t\tsources: Object.freeze(['src/runtime/handler/realtime.js']),\n"
 			},
 			{
+				"lead": "\t\tcause: 'uWebSockets.js reads one connection again and again while more data waits than fits into one read (512 KiB), and nobody else on this worker has a turn meanwhile. One turn lasted more than 250 ms, more than 8 MiB of WebSocket messages went by in it, and more than 1 MiB of them came from this connection. A client in a send loop does that, and so does an import that sends more than 8 MiB at once to a message hook with slow synchronous work.',\n",
+				"ours": "\t\tcause: 'Node reads up to 2 MiB from one connection before the next has its turn, and handles all frames in it at once. Many pings or messages in there, or several such connections one after the other, keep everybody else on this worker waiting. One turn lasted more than 250 ms, more than 8 MiB of WebSocket messages went by in it, and more than 1 MiB of them came from this connection. A client in a send loop does that, and so does an import that sends more than 8 MiB at once to a message hook with slow synchronous work.',\n"
+			},
+			{
+				"lead": "\t\tnextAction: 'Find the client by requestId. For an import of your own, send a part, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.',\n\t\tsources: Object.freeze(['src/runtime/handler.js']),\n\t\tanchor: 'adapter-err-loop-held',\n",
+				"ours": "\t\tnextAction: 'Find the client by requestId. For an import of your own, send a part, wait for an answer and send the next, or make the message hook faster. Limits on ordinary traffic belong into websocket.messageAdmission.',\n\t\tsources: Object.freeze(['src/runtime/handler/realtime.js']),\n\t\tanchor: 'adapter-err-loop-held',\n"
+			},
+			{
 				"lead": "\t\tnextAction: 'Set websocket.upgradeAdmission.maxConnections to a positive integer that fits the file descriptor and memory budget of one worker. Clients that stop reading can queue up to maxConnections * maxBackpressure bytes.',\n\t\tsources: Object.freeze(['src/runtime/handler/lifecycle.js']),\n\t\tanchor: 'adapter-err-connection-unbounded',\n",
 				"ours": "\t\tnextAction: 'Set websocket.upgradeAdmission.maxConnections to a positive integer that fits the file descriptor and memory budget of one worker. Clients that stop reading can queue up to maxConnections * maxBackpressure bytes.',\n\t\tsources: Object.freeze(['src/runtime/handler/realtime.js']),\n\t\tanchor: 'adapter-err-connection-unbounded',\n"
 			},
@@ -6581,8 +6593,8 @@
 				"ours": "\t\tnextAction: 'Fix the path or permissions. A restart brings the watch back and is not needed for renewals. In a clustered deployment the primary reports its own watch failure separately as ADAPTER-ERR-TLS-PRIMARY-WATCH.',\n\t\tsources: Object.freeze(['src/runtime/handler/tls.js']),\n\t\tanchor: 'adapter-err-tls-watch',\n"
 			},
 			{
-				"lead": "\t\tsources: Object.freeze(['src/runtime/handler/lifecycle.js']),\n",
-				"ours": "\t\tsources: Object.freeze(['src/runtime/handler/tls.js']),\n"
+				"lead": "\t\tnextAction: 'Find what happened to the certificate directory - a redeployed secret volume that replaced the directory rather than the files in it, or a directory removed and rebuilt. A restart brings the watch back and is not needed for renewals.',\n\t\tsources: Object.freeze(['src/runtime/handler/lifecycle.js']),\n\t\tanchor: 'adapter-err-tls-watch-lost',\n",
+				"ours": "\t\tnextAction: 'Find what happened to the certificate directory - a redeployed secret volume that replaced the directory rather than the files in it, or a directory removed and rebuilt. A restart brings the watch back and is not needed for renewals.',\n\t\tsources: Object.freeze(['src/runtime/handler/tls.js']),\n\t\tanchor: 'adapter-err-tls-watch-lost',\n"
 			},
 			{
 				"lead": "\t\tnextAction: \"Use 'reuseport' (Linux only) or 'acceptor', or unset CLUSTER_MODE for the platform default.\",\n",
@@ -7243,7 +7255,7 @@
 		"file": "test/error-registry-server-config.test.js",
 		"adaptations": [
 			{
-				"lead": "describeUWS('ADAPTER-ERR-CLUSTER-CONFIG-MODE', () => {\n\tconst builtEntry = path.join(fixtureDir, variantOut('default'), 'index.js');\n\n\tbeforeAll(() => {\n\t\texpect(buildFixtureOnce()).toBe(true);\n\t}, 400000);\n\n\tafterEach(killChild);\n\n\tit('an unknown CLUSTER_MODE exits 1 with the indexed line before any worker spawns', async () => {\n\t\tconst { code, output } = await refusalOf(builtEntry, {\n\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tCLUSTER_MODE: 'bogus'\n\t\t});\n\t\texpect(code, `CLUSTER_MODE=bogus must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\texpect(output).toContain('[ADAPTER-ERR-CLUSTER-CONFIG-MODE]');\n\t\t// The printed line is the registry's composition for this value - the\n\t\t// prefix, the offending token, and the two accepted modes.\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.CLUSTER_CONFIG_MODE, \"bogus'. Use 'reuseport' or 'acceptor'.\")\n\t\t);\n\t\t// Pre-spawn: the primary never announced a fleet.\n\t\texpect(output).not.toContain('Primary thread starting');\n\t}, 120000);\n});\n\ndescribeUWS('ADAPTER-ERR-TLS-CIPHER-POLICY', () => {\n\t// This variant carries a primary init hook that prints a marker when\n\t// SLOW_PRIMARY_INIT_MS is set, so the output shows whether it ran, and\n\t// writes PRIMARY_INIT_CIPHER_POLICY into the policy when that is set.\n\tconst builtEntry = path.join(fixtureDir, variantOut('slowprimary'), 'index.js');\n\n\tbeforeAll(() => {\n\t\texpect(buildFixtureOnce('slowprimary')).toBe(true);\n\t}, 400000);\n\n\tafterEach(killChild);\n\n\tit.each(['bogus', ''])('a cipher policy of %j exits 1 with the indexed line before the primary hook runs', async (policy) => {\n\t\tconst { code, output } = await refusalOf(builtEntry, {\n\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tSSL_CIPHER_POLICY: policy,\n\t\t\tSLOW_PRIMARY_INIT_MS: '1'\n\t\t});\n\t\texpect(code, `SSL_CIPHER_POLICY=${policy} must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\t// Refused without TLS configured, and named as the operator sets it.\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, `SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`)\n\t\t);\n\t\texpect(output).not.toContain('__PRIMARY_INIT_HOLDING__');\n\t\texpect(output).not.toContain('Primary thread starting');\n\t\texpect(entryFor(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY).severity).toBe('fatal');\n\t}, 120000);\n\n\t// The primary hook is handed the environment the workers inherit, so a\n\t// value it writes is judged too, before any worker spawns.\n\tit.each(['bogus', ''])('a cipher policy of %j written by the primary hook exits 1 with the indexed line before any worker spawns', async (policy) => {\n\t\tconst { code, output } = await refusalOf(builtEntry, {\n\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tPRIMARY_INIT_CIPHER_POLICY: policy\n\t\t});\n\t\texpect(code, `a hook writing SSL_CIPHER_POLICY=${policy} must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\texpect(output).toContain('__PRIMARY_INIT_POLICY_SET__');\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, `SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`)\n\t\t);\n\t\texpect(output).not.toContain('Primary thread starting');\n\t}, 120000);\n\n\tit.each(['bogus', ''])('a single-process server refuses a cipher policy of %j with the same indexed line before it loads the app', async (policy) => {\n\t\tconst { code, output } = await refusalOf(builtEntry, { SSL_CIPHER_POLICY: policy });\n\t\texpect(code, `single-process SSL_CIPHER_POLICY=${policy} must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, `SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`)\n\t\t);\n\t\texpect(output).not.toContain('Listening on');\n\t}, 120000);\n});\n\n",
+				"lead": "describeUWS('ADAPTER-ERR-CLUSTER-CONFIG-MODE', () => {\n\tconst builtEntry = path.join(fixtureDir, variantOut('default'), 'index.js');\n\n\tbeforeAll(() => {\n\t\texpect(buildFixtureOnce()).toBe(true);\n\t}, 400000);\n\n\tafterEach(killChild);\n\n\tit('an unknown CLUSTER_MODE exits 1 with the indexed line before any worker spawns', async () => {\n\t\tconst { code, output } = await refusalOf(builtEntry, {\n\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tCLUSTER_MODE: 'bogus'\n\t\t});\n\t\texpect(code, `CLUSTER_MODE=bogus must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\texpect(output).toContain('[ADAPTER-ERR-CLUSTER-CONFIG-MODE]');\n\t\t// The printed line is the registry's composition for this value - the\n\t\t// prefix, the offending token, and the two accepted modes.\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.CLUSTER_CONFIG_MODE, \"bogus'. Use 'reuseport' or 'acceptor'.\")\n\t\t);\n\t\t// Pre-spawn: the primary never announced a fleet.\n\t\texpect(output).not.toContain('Primary thread starting');\n\t}, 120000);\n});\n\ndescribeUWS('ADAPTER-ERR-TLS-CIPHER-POLICY', () => {\n\t// This variant carries a primary init hook that prints a marker when\n\t// SLOW_PRIMARY_INIT_MS is set, so the output shows whether it ran, and\n\t// writes PRIMARY_INIT_CIPHER_POLICY into the policy when that is set.\n\tconst builtEntry = path.join(fixtureDir, variantOut('slowprimary'), 'index.js');\n\n\tbeforeAll(() => {\n\t\texpect(buildFixtureOnce('slowprimary')).toBe(true);\n\t}, 400000);\n\n\tafterEach(killChild);\n\n\tit.each(['bogus', ''])('a cipher policy of %j exits 1 with the indexed line before the primary hook runs', async (policy) => {\n\t\tconst { code, output } = await refusalOf(builtEntry, {\n\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tSSL_CIPHER_POLICY: policy,\n\t\t\tSLOW_PRIMARY_INIT_MS: '1'\n\t\t});\n\t\texpect(code, `SSL_CIPHER_POLICY=${policy} must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\t// Refused without TLS configured, and named as the operator sets it.\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, `SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`)\n\t\t);\n\t\texpect(output).not.toContain('__PRIMARY_INIT_HOLDING__');\n\t\texpect(output).not.toContain('Primary thread starting');\n\t\texpect(entryFor(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY).severity).toBe('fatal');\n\t}, 120000);\n\n\t// The primary hook is handed the environment the workers inherit, so a\n\t// value it writes is judged too, before any worker spawns.\n\tit.each(['bogus', ''])('a cipher policy of %j written by the primary hook exits 1 with the indexed line before any worker spawns', async (policy) => {\n\t\tconst { code, output } = await refusalOf(builtEntry, {\n\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tPRIMARY_INIT_CIPHER_POLICY: policy\n\t\t});\n\t\texpect(code, `a hook writing SSL_CIPHER_POLICY=${policy} must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\texpect(output).toContain('__PRIMARY_INIT_POLICY_SET__');\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, `SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`)\n\t\t);\n\t\texpect(output).not.toContain('Primary thread starting');\n\t}, 120000);\n\n\tit.each(['bogus', ''])('a single-process server refuses a cipher policy of %j with the same indexed line before it loads the app', async (policy) => {\n\t\tconst { code, output } = await refusalOf(builtEntry, { SSL_CIPHER_POLICY: policy });\n\t\texpect(code, `single-process SSL_CIPHER_POLICY=${policy} must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, `SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`)\n\t\t);\n\t\texpect(output).not.toContain('Listening on');\n\t}, 120000);\n\n\tit('does not repeat a value that is no word', async () => {\n\t\tconst { code, output } = await refusalOf(builtEntry, { SSL_CIPHER_POLICY: '/c2VjcmV0/a2V5+' });\n\t\texpect(code).toBe(1);\n\t\texpect(output).toContain(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, \"SSL_CIPHER_POLICY has an unknown value. Use 'aead' or 'compatibility'.\"));\n\t\texpect(output).not.toContain('c2VjcmV0');\n\t}, 120000);\n});\n\n",
 				"ours": ""
 			},
 			{
@@ -7251,8 +7263,12 @@
 				"ours": "\t\t\tCLUSTER_WORKERS: '1'\n"
 			},
 			{
-				"lead": "\ndescribeNonLinuxUWS('ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT', () => {\n\tconst builtEntry = path.join(fixtureDir, variantOut('default'), 'index.js');\n\n\tbeforeAll(() => {\n\t\texpect(buildFixtureOnce()).toBe(true);\n\t}, 400000);\n\n\tafterEach(killChild);\n\n\tit('requesting reuseport on a platform that cannot do it exits 1 with the indexed line and its shortlink', async () => {\n\t\tconst entry = entryFor('ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT');\n\t\tconst { code, output } = await refusalOf(builtEntry, {\n\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tCLUSTER_MODE: 'reuseport'\n\t\t});\n\t\texpect(code, `CLUSTER_MODE=reuseport on ${process.platform} must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\texpect(output).toContain('[ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT]');\n\t\t// The composed line names the platform that cannot do it, tells the\n\t\t// operator the way back to the default, and carries the entry's link.\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(\n\t\t\t\tADAPTER_ERROR_IDS.CLUSTER_CONFIG_REUSEPORT,\n\t\t\t\t`${process.platform}). Remove CLUSTER_MODE to use the default acceptor mode.`\n\t\t\t)\n\t\t);\n\t\texpect(output).toContain(' See: ' + entry.link);\n\t\texpect(output).not.toContain('Primary thread starting');\n\t}, 120000);\n});\n",
-				"ours": ""
+				"lead": "\t}, 120000);\n});\n\n",
+				"ours": "\t}, 120000);\n\n"
+			},
+			{
+				"lead": "describeNonLinuxUWS('ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT', () => {\n\tconst builtEntry = path.join(fixtureDir, variantOut('default'), 'index.js');\n\n\tbeforeAll(() => {\n\t\texpect(buildFixtureOnce()).toBe(true);\n\t}, 400000);\n\n\tafterEach(killChild);\n\n\tit('requesting reuseport on a platform that cannot do it exits 1 with the indexed line and its shortlink', async () => {\n\t\tconst entry = entryFor('ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT');\n\t\tconst { code, output } = await refusalOf(builtEntry, {\n\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tCLUSTER_MODE: 'reuseport'\n\t\t});\n\t\texpect(code, `CLUSTER_MODE=reuseport on ${process.platform} must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\texpect(output).toContain('[ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT]');\n\t\t// The composed line names the platform that cannot do it, tells the\n\t\t// operator the way back to the default, and carries the entry's link.\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(\n\t\t\t\tADAPTER_ERROR_IDS.CLUSTER_CONFIG_REUSEPORT,\n\t\t\t\t`${process.platform}). Remove CLUSTER_MODE to use the default acceptor mode.`\n\t\t\t)\n\t\t);\n\t\texpect(output).toContain(' See: ' + entry.link);\n\t\texpect(output).not.toContain('Primary thread starting');\n",
+				"ours": "\tit('does not repeat a value that is no word', async () => {\n\t\tconst { code, output } = await refusalOf(builtEntry, { SSL_CIPHER_POLICY: '/c2VjcmV0/a2V5+' });\n\t\texpect(code).toBe(1);\n\t\texpect(output).toContain(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, \"SSL_CIPHER_POLICY has an unknown value. Use 'aead' or 'compatibility'.\"));\n\t\texpect(output).not.toContain('c2VjcmV0');\n"
 			}
 		]
 	},
@@ -7977,17 +7993,7 @@
 		]
 	},
 	{
-		"file": "test/crdt-unsaved-limit.test.js",
-		"adaptations": [
-			{
-				"lead": "\tlet store;\n",
-				"ours": "\tlet store, writers = 0;\n"
-			},
-			{
-				"lead": "\t\tconst doc = new Y.Doc();\n\t\tdoc.getMap('root').set(key, new Uint8Array(bytes));\n",
-				"ours": "\t\tconst doc = new Y.Doc();\n\t\t// A random id takes one byte less now and then, which decides who is the largest.\n\t\tdoc.clientID = 2 ** 28 + ++writers;\n\t\tdoc.getMap('root').set(key, new Uint8Array(bytes));\n"
-			}
-		]
+		"file": "test/crdt-unsaved-limit.test.js"
 	},
 	{
 		"file": "test/cursor-cluster-real.test.js",
@@ -8050,5 +8056,29 @@
 	},
 	{
 		"file": "src/runtime/utils/canonical-host.js"
+	},
+	{
+		"file": "src/runtime/utils/loop-hold.js",
+		"adaptations": [
+			{
+				"lead": "// uSockets reads a socket again at once while a read fills its whole buffer of\n// 512 KiB. A client that sends faster than its frames are handled therefore\n// keeps the event loop inside that one read: no other socket, request or timer\n// gets a turn for as long as it goes on. WebSockets cannot be paused, so the\n// connection has to end.\n",
+				"ours": "// Node reads up to 32 times 64 KiB from a socket before the next one has a turn.\n// That is 350,000 empty pings, and every further connection that sends without a\n// pause adds its own 2 MiB to the same turn. No other socket, request or timer is\n// served meanwhile, so the connection has to end.\n"
+			}
+		]
+	},
+	{
+		"file": "src/runtime/utils/connection-ceiling.js"
+	},
+	{
+		"file": "test/auth-path-native-real.test.js"
+	},
+	{
+		"file": "test/connection-ceiling-real.test.js"
+	},
+	{
+		"file": "test/loop-hold-real.test.js"
+	},
+	{
+		"file": "test/unread-answers-real.test.js"
 	}
 ]

@@ -87,6 +87,38 @@ finishes. Completed static, SSR and realtime HTTP answers that fill the
 16 KiB response buffer for a read are released before a later pipelined refusal; smaller
 answers still held in that read are discarded.
 
+<a id="connections-and-file-descriptors"></a>
+**Connections and file descriptors.** Each HTTP connection and each WebSocket holds
+one file descriptor. The server never takes the last ones for connections. It keeps an
+eighth of the limit, at least 32 and at most 1,024, for files, databases and itself. A
+connection past that is closed at once and the others go on. At a limit of 1,024 that
+leaves room for about 870 connections.
+
+Once three quarters of that room are taken, a public address that holds more than a
+quarter by itself gets no further connection. An IPv6 address counts as its /64
+network. The share does not apply to loopback and private addresses, or when
+`ADDRESS_HEADER`, `TRUSTED_PROXIES` or `PROXY_PROTOCOL` is set, because a proxy brings
+all visitors from one address. If your proxy connects from a public address, set one of
+them. [`ADAPTER-ERR-DESCRIPTORS-LOW`](./errors.md#adapter-err-descriptors-low) says in the
+log when connections are closed for this reason. The server reads the limit on Linux and
+macOS. On Windows there is none.
+
+The server cannot hold off a visitor who comes from many addresses. If the app is
+reachable without a proxy, let the firewall limit each address as well. With nftables,
+for an app on port 3000:
+
+```text
+table inet app_guard {
+  set held4 { type ipv4_addr; flags dynamic; size 65535; }
+  set held6 { type ipv6_addr; flags dynamic; size 65535; }
+  chain input {
+    type filter hook input priority 0; policy accept;
+    tcp dport 3000 ct state new add @held4 { ip saddr ct count over 600 } reject with tcp reset
+    tcp dport 3000 ct state new add @held6 { ip6 saddr and ffff:ffff:ffff:ffff:: ct count over 600 } reject with tcp reset
+  }
+}
+```
+
 **systemd integration** is automatic under a `Type=notify` unit and a no-op
 everywhere else: the runtime detects `NOTIFY_SOCKET` and sends `READY` once
 the service accepts traffic (after the app's `init` hook resolves in

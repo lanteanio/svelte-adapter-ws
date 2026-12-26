@@ -22,6 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The server keeps some file descriptors free. Connections could take all of them, and
+  then no file, database or new worker could be opened. Now it closes the connections
+  that are too many, and when three quarters of the room are taken, a public address that
+  holds more than a quarter by itself gets no more. See
+  [near the limit](./docs/deployment.md#connections-and-file-descriptors).
+- A WebSocket that sends faster than its frames are handled, so that nobody else gets
+  an answer, is closed with `4429` once that has lasted 250 ms and more than 8 MiB went
+  by. If your app sends imports of that size at once to a slow `message` hook, send them in
+  parts and wait for an answer to each. The log names such a connection with
+  [`ADAPTER-ERR-LOOP-HELD`](./docs/errors.md#adapter-err-loop-held).
+- `websocket.authPathRequireOrigin: false` lets in clients that send no `Origin`, as
+  documented, and no longer pages of any other site. A request to the auth path that names
+  an `Origin` has to pass `allowedOrigins`. If a webview or a page on another site uses the
+  endpoint, list its origin there.
 - A client that stops reading its answer for a minute loses the connection, whatever the
   answer is. Static files had no such limit, so each of these clients kept a file open
   for as long as it liked.
@@ -747,6 +761,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A page still open on 0.5 gets the cursor list and the presence list again when it reconnects
+  to a 0.6 server that accepts its subscribe to the topic. It asks before it subscribes and
+  got no answer, so every person was there with an old cursor and a new one.
+- The startup messages about certificate paths and `SSL_CIPHER_POLICY` repeat no value
+  that could be a part of a key.
 - A subscribe that arrives in one packet with the close frame of the client is still
   answered, and the `close` hook finds its topic.
 - Saving a file shortly after the Vite dev server has started no longer leaves every route

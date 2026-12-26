@@ -171,8 +171,9 @@ function validateTlsCipherPolicy() {
 	try {
 		parseTlsCipherPolicy(raw);
 	} catch {
+		// Only a word is repeated. Key text can end up in the wrong setting.
 		console.error(adapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY,
-			`${ENV_PREFIX}SSL_CIPHER_POLICY='${raw}'. Use 'aead' or 'compatibility'.`));
+			`${ENV_PREFIX}SSL_CIPHER_POLICY${/^[a-z-]{0,20}$/i.test(raw) ? `='${raw}'` : ' has an unknown value'}. Use 'aead' or 'compatibility'.`));
 		process.exit(1);
 	}
 }
@@ -413,6 +414,9 @@ if (is_primary) {
 	const processId = randomUuid();
 	// Each startup warning is emitted by the first worker that reports it.
 	const startupNotices = new Int32Array(new SharedArrayBuffer(16));
+	// All workers open their connections from one table of descriptors.
+	const fdLimit = readFdLimits()?.soft ?? null;
+	const openConnections = new Int32Array(new SharedArrayBuffer(4));
 	/** @type {Map<string, { epoch: number, observedAt: number, expectedThreadIds: number[], minorityThreadIds: number[], reports: Map<number, any>, timer: any }>} */
 	const divergenceCollections = new Map();
 	/** @type {Map<string, any>} */
@@ -707,6 +711,7 @@ if (is_primary) {
 				maxPendingAgeMs: relay_pending_max_ms
 			}
 			: null;
+		const connections = { limit: fdLimit, total: openConnections, mine: new Int32Array(new SharedArrayBuffer(4)) };
 		const worker = new Worker(fileURLToPath(import.meta.url), {
 			// `app` is the retained primaryInit output, replayed identically on
 			// every spawn and respawn so a compute worker's replacement rejoins
@@ -731,7 +736,8 @@ if (is_primary) {
 				relayMaxFrameBytes: relay_frame_max_bytes,
 				divergenceDiagnosticKey,
 				processId,
-				startupNotices
+				startupNotices,
+				connections
 			}
 		});
 		// lastHeartbeat starts at 0 - the worker is confirmed alive only after
@@ -1089,6 +1095,8 @@ if (is_primary) {
 		});
 
 		worker.on('exit', (code) => {
+			// A worker that was killed did not count its connections out.
+			Atomics.sub(openConnections, 0, Atomics.exchange(connections.mine, 0, 0));
 			const meta = workers.get(worker);
 			// The dead worker's slot ({ role, index }) drives the respawn so
 			// its replacement re-occupies the SAME slot in the SAME role with
