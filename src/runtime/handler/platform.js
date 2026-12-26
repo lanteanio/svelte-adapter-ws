@@ -749,9 +749,9 @@ function publishWire(topic, event, data, wire, options, relayToken, relaySeq) {
 }
 
 function publishWireAuthorized(topic, event, data, wire, options, relaySeq, seqOption, relayOption, compressOption, excludeOption, isRelay, onCommit, prepared) {
-	const operation = deliveryAuthorization.begin();
 	const observed = deliveryObserver.armed ? { settlement: null } : null;
 	walkAccepted = false;
+	const operation = deliveryAuthorization.begin();
 	try {
 		return publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, relayOption, compressOption, excludeOption, isRelay, onCommit, prepared, observed);
 	} finally {
@@ -1783,9 +1783,9 @@ export const platform = {
 				builtinPublishBatched.call(platform, captured, { compress: compressOptIn, onCommit }));
 			return;
 		}
-		const operation = deliveryAuthorization.begin();
 		/** @type {any[]} */
 		let asked = [];
+		const operation = deliveryAuthorization.begin();
 		try {
 			const events = snapshotBatchedEvents(messages, compressOptIn);
 			const firstTopic = events[0].topic;
@@ -3769,9 +3769,9 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
  *   originating worker; re-gated by this worker's compressor.
  */
 export function relayPublishBatched(events, compress) {
-	const operation = deliveryAuthorization.begin();
 	/** @type {any[]} */
 	let asked = [];
+	const operation = deliveryAuthorization.begin();
 	try {
 		if (!Array.isArray(events) || events.length === 0) return;
 		// Hard tier, same trust class as relayPublish above: a malformed entry

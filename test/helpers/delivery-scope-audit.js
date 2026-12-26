@@ -357,13 +357,17 @@ export function auditDeliveryScopes(modules) {
 	)).map(({ file }) => file));
 	const sharedCall = (call) => call?.type === 'CallExpression' &&
 		call.callee.type === 'Identifier' && call.callee.name === 'publishShared';
+	// `!deliveryAuthorizationArmed`, also as one side of an `&&`.
+	const isUnarmedTest = (test) => test.type === 'LogicalExpression'
+		? test.operator === '&&' && (isUnarmedTest(test.left) || isUnarmedTest(test.right))
+		: test.type === 'UnaryExpression' && test.operator === '!' &&
+			test.argument.type === 'Identifier' && test.argument.name === 'deliveryAuthorizationArmed';
 	function isUnarmedReturn({ file, call, ancestors }) {
 		if (call === null || !armedFiles.has(file) || !call.arguments.every((arg) => arg.type === 'Identifier')) return false;
 		const guard = ancestors.at(-5);
 		const block = ancestors.at(-4);
 		const statement = ancestors.at(-3);
-		return guard?.type === 'IfStatement' && guard.test.type === 'UnaryExpression' && guard.test.operator === '!' &&
-			guard.test.argument.type === 'Identifier' && guard.test.argument.name === 'deliveryAuthorizationArmed' &&
+		return guard?.type === 'IfStatement' && isUnarmedTest(guard.test) &&
 			guard.consequent === block && block.type === 'BlockStatement' && block.body.length === 1 &&
 			statement.type === 'ReturnStatement' && statement.argument === call;
 	}
@@ -371,8 +375,7 @@ export function auditDeliveryScopes(modules) {
 		if (!armedFiles.has(file)) return false;
 		const block = ancestors.at(-1);
 		const guard = ancestors.at(-2);
-		return guard?.type === 'IfStatement' && guard.test.type === 'UnaryExpression' && guard.test.operator === '!' &&
-			guard.test.argument.type === 'Identifier' && guard.test.argument.name === 'deliveryAuthorizationArmed' &&
+		return guard?.type === 'IfStatement' && isUnarmedTest(guard.test) &&
 			guard.consequent === block && block.type === 'BlockStatement';
 	}
 	const references = new Map();

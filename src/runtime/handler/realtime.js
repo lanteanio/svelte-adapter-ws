@@ -1705,6 +1705,8 @@ export async function handleUpgrade(req, socket, head) {
 				updateRefusalHead(head);
 			}
 			if (timer) clearTimeout(timer); // determinism-allow: pairs with the admission deadline above
+			// A client that has gone before the deadline was not refused.
+			if (outcome === TIMEOUT && (socket.destroyed || socket.readableEnded)) outcome = { kind: 'aborted' };
 			if (outcome === TIMEOUT) {
 				noteUpgradeRejection(headers, 'auth_timeout', directPeerTrusted);
 				if (wsDebug) debugUpgradeRefused(wsRequestId, clientIp, 504, 'auth_timeout');

@@ -178,7 +178,7 @@ export const FIXTURE_VARIANTS = {
 	setupfailure: {
 		out: 'build-setup-failure',
 		handler: './src/hooks.ws.setup-failure.js',
-		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeAdmission: { maxConnections: 1 } }
+		websocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeAdmission: { maxConnections: 2 } }
 	},
 	recoverref: {
 		out: 'build-recover-ref',
