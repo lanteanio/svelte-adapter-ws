@@ -141,10 +141,17 @@ promise.
 
 Export `const { message } = replay.hooks` from `src/hooks.ws.js` when replay
 owns the message hook. A shared hook can dispatch a replay frame through
-`replay.handleReplay(ws, topic, since, platform, reqId, epoch)`. Let that
-helper wait for pending subscriptions. `ws.isSubscribed()` alone cannot tell
+`replay.handleReplay(ws, msg.topic, msg.since, platform, msg.reqId, msg.epoch, msg.event)`.
+Let that helper wait for pending subscriptions. `ws.isSubscribed()` alone cannot tell
 whether the subscription has settled. Refusals arrive on `__replay:{topic}`
 as `denied` events whose `data.code` describes the refusal.
+
+Publish everything numbered on such a topic through the buffer, and give
+other events on it, such as a typing indicator, `{ seq: false }`. Otherwise
+`platform.publish()` numbers them apart from the buffer. When the last message a
+client saw is one of them, its next request ends in `truncated`. The buffer
+recognizes them by the event name that the client sends along, so pass
+`msg.event` on, and do not use the names of its own messages for them.
 
 `onReplay(topic, { since, epoch })` sends the epoch with each request.
 If the sequence has restarted, the server sends a terminal `rehydrate`
@@ -222,10 +229,10 @@ application calls to `ws.send` and `ws.publish` use the transport directly.
 Raw `ws.publish` validates its topic before sending. The optional
 `maxPendingBytes` and `timeoutMs` settings bound queued bytes and decision time.
 
-In production, `platform.request` and `platform.requestTopic` share a timer for
-timeouts of 500 ms or longer. These requests expire at the first 250 ms
-tick on or after the deadline. Shorter timeouts retain individual timers.
-Replies and disconnects cancel pending deadlines immediately.
+`platform.requestTopic` resolves at `timeoutMs` with the replies that have
+arrived. In production, `platform.request` calls with a timeout of 500 ms or
+longer share a timer and expire at the first 250 ms tick on or after the
+deadline. Replies and disconnects cancel pending deadlines immediately.
 
 ## Resume authorization
 
@@ -801,9 +808,16 @@ Omit the time argument in a browser. The timestamp from
 `requestAnimationFrame` is relative to the browser's time origin, while
 `sample(monoNow)` expects the channel's epoch-anchored monotonic clock.
 
-`sample()` and `onFrame` can coexist with independent change tracking. Calling
-`sample()` during another sample or attaching `onFrame` in pull mode still
-throws.
+`sample()` and `onFrame` can coexist with independent change tracking. With
+`onFrame` attached, `sample()` reads the latest state and the last painted
+coordinates, and neither sends commands nor advances playback. `sample()`,
+`stats()` and `shoot()` only read the server clock estimate, so calling them
+between paints leaves the drawn motion unchanged. Calling `sample()` during
+another sample or attaching `onFrame` in pull mode still throws.
+
+After a manual `resync()` or a prediction overflow the channel rebuilds from the
+server's reply and drops entities missing from it, even when the page is hidden
+and shown before the reply arrives.
 
 ## Smooth local placements
 

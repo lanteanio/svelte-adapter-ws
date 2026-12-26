@@ -199,6 +199,26 @@ after reconnecting. The bundled stores do this automatically. For public
 viewer-only pages, see the [observer checks](./docs/plugins.md#authorization-model)
 and the hook requirements for `observerCheck: true`.
 
+Decide who sees a room's cursors on the topic itself. Refusing `__cursor:{topic}`
+in the `subscribe` hook keeps nobody out: the client sends `cursor-snapshot`, the
+server asks your hook about the topic itself, and it installs `__cursor:{topic}`
+without a question of its own. A hook that refuses only that name lets every
+connection that holds `room` read the positions and the selected user data of the
+room and place a cursor of its own. Refuse the topic itself:
+
+```js
+export function subscribe(ws, topic) {
+  if (!isMember(ws, topic)) return false;
+}
+```
+
+If visitors may read a topic but not its cursors, give the cursors a topic that
+only members may hold, such as `cursor('room-42:members')`, and let the page hold
+that topic too, with `on('room-42:members')`; without it the list stays empty. Your
+hook sees a `__cursor:` name only with `allowSystemTopicSubscribe`, for a client
+that subscribes it by wire. Refuse the name there as well then. Presence follows
+the same rule for `__presence:{topic}`.
+
 ### Update Smooth clients and servers together
 
 The binary layouts of Smooth acknowledgements, entity updates and CellSnap

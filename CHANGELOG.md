@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A key or certificate pasted into `SSL_KEY` or `SSL_CERT` as text instead of a
+  file path is no longer printed when startup refuses it. If this happened to
+  you, treat the key in the deploy log as leaked and replace it.
 - **BREAKING** `deliverWebhook` sends nothing when `maxRedirects` or a value of `retry` is
   no usable number, and the error names the option. It used the default instead, so
   `maxRedirects: '0'` followed redirects and `attempts: '1'` sent three requests. Empty
@@ -483,7 +486,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The root declarations export `PublishCommit`, `BatchPublishCommit`, `RelayCoalescedCommit` and `DrainContext` for `onCommit` callbacks and the `drain` hook.
 - Smooth channels support `mode: 'pull'` with `sample()` and `forEachRemote()`
   for renderers that drive their own frame loop. `sample()` and an attached
-  `onFrame` callback each track their own changes.
+  `onFrame` callback each track their own changes. With `onFrame` attached,
+  `sample()` reads the last paint and sends no commands.
 - Smooth acknowledgements always send the current state even when `apply`
   mutates it in place. `createCellWireCodec` sends keys and full timestamps
   by default; pass `numericIds: true` or `fullTimestamp: false` for the
@@ -775,6 +779,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `platform.grantPublish` returns `false` and binds nothing for a topic that
+  `platform.subscribe` refuses as `INVALID_TOPIC`. A `game` frame of such a
+  client is answered with `game-denied`; it could close the connection.
+- `platform.requestTopic` resolves at `timeoutMs` with the replies that have
+  arrived. A silent subscriber could hold them back for up to 250 ms more.
+- `sample()`, `stats()` and `shoot()` of a smooth channel leave the drawn motion
+  unchanged between paints, and a `resync()` finishes as a full rebuild when the
+  page is hidden and shown before the reply arrives.
+- A connection that has closed in `runSim` no longer makes room for one more
+  reader under a delivery ceiling.
+- The `drain` hook runs right after the drain event instead of inside it. It no
+  longer runs for a connection that closed in between.
+- A worker that is shutting down refuses cluster relays once its relay is closed.
+  Without the relay ring it used to queue them and schedule another flush.
+- A smooth channel whose join was refused or lost asks again on its own with
+  growing pauses. A viewer without input used to see an empty room until the
+  next reconnect. `FORBIDDEN` and `UNAUTHENTICATED` are not repeated.
+- `onReplay()` fills the gap of
+  [every reconnect](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/plugins.md#reconnects),
+  or emits `truncated`. After its first replay it used to lose what was
+  published while the connection was down. A `.scan()` that is released and
+  read again continues after its last message instead of adding everything again.
+- `withLock()` rejects a `maxWaitMs` above 2147483647, and `deliverWebhook()` sends
+  nothing with a `timeoutMs` or `callbackTimeoutMs` outside 1 to 2147483647 and
+  says so in the outcome. These values, `Infinity` among them, ran out after 1 ms.
+- `deliverWebhook()` refuses an idempotency key with a character no HTTP header can
+  carry before it sends anything. Such a key used up the retries and could open the
+  circuit breaker of a healthy endpoint.
+- The in-memory replay buffer keeps the JSON form of published data. It kept a
+  copy of the object, which sent recovering clients the fields that a class
+  instance leaves out in `toJSON()`. `since()` and `read()` now return this form
+  as well, so a `Date` is its ISO string.
 - `platform.deliverReceivedBatch` sends each subscriber one frame with its own topics on
   the built server too. As soon as two subscribers had different topics, or one could read
   no batches, everybody got single events.

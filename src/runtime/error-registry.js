@@ -1512,7 +1512,7 @@ export const ADAPTER_ERROR_REGISTRY = Object.freeze([
 		cause: 'TLS hot-reload is in the degraded state on the cluster primary and the recorded certificate expiry is inside the alert window.',
 		consequence: 'The figure is the last certificate the primary read cleanly, not necessarily what the workers serve - after a primary-local reload-read failure this alarm can count down against a certificate the fleet already replaced. When the renewal itself is broken the countdown is real: handshakes fail at the printed expiry while readiness probes stay green.',
 		automaticRecovery: 'The alert re-checks hourly while degraded. A reload that succeeds clears the degraded state and silences it.',
-		nextAction: 'Verify the served certificate against the renewal on disk first (see ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ). If the fleet is genuinely stale, fix the certificate files now and restart the instance if the reload cannot be repaired before the printed expiry.',
+		nextAction: 'Verify the served certificate against the renewal on disk first (see ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ). If the fleet is genuinely stale, fix the certificate files now. A valid pair is picked up within about a minute, without a restart.',
 		sources: Object.freeze(['src/runtime/index.js']),
 		anchor: 'adapter-err-tls-degraded-expiry',
 		help: 'docs/errors.md#adapter-err-tls-degraded-expiry'

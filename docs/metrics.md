@@ -246,3 +246,40 @@ it the adapter falls back to a standalone bundle, which instantiates the
 module twice: adapter counters land on a copy only `platform.metrics` reaches
 and an app-graph import reads the other, empty one. The build warns when it
 takes that fallback. Without esbuild, that fallback fails. Register [the Vite plugin](../README.md#configure-vite) to build the shared registry.
+
+## Operational events
+
+Use the public observability entry to route the structured events of the
+adapter, `svelte-adapter-uws-extensions` and `svelte-realtime` to your logging
+system:
+
+```js fragment
+import { setOperationalEventSink } from "svelte-adapter-ws/observability";
+
+const restore = setOperationalEventSink((event) => {
+  logger[event.severity]({ operationalEvent: event });
+});
+```
+
+A sink that is set in the `init` hook receives what follows it. To capture the
+start and every worker as well, put these lines into a module of their own and
+load it first: `node --import ./logging.mjs build/index.js`. Each worker thread
+runs that module once. `restore()` removes the sink again.
+
+The server sends its lifecycle messages with component `runtime.lifecycle` and
+severity `info`. Without a sink it prints them.
+
+| Phase | Lifecycle events |
+| --- | --- |
+| Startup | `runtime.version`, `runtime.kit.initialized`, `runtime.static.indexed` |
+| Routes | `runtime.websocket.auth-registered`, `runtime.websocket.registered`, `runtime.websocket.client-path`, `runtime.admin.registered` |
+| Serving | `runtime.listen.bound`, `runtime.warmup.done`, `runtime.ready` |
+| TLS | `tls.watch.started`, `tls.reload.served`, `tls.reload.recovered`, `tls.primary.watch-started`, `tls.primary.recovered` |
+| Shutdown | `runtime.shutdown.started`, `runtime.draining`, `runtime.shutdown.waiting`, `runtime.shutdown.unbounded`, `runtime.init.unfinished`, `runtime.shutdown.complete` |
+| Cluster | `cluster.starting`, `cluster.worker.listening`, `cluster.compute.ready`, `cluster.worker.restarting` |
+| Cluster shutdown | `cluster.boot.cancelled`, `cluster.boot.shutdown-pending`, `cluster.shutdown.started`, `cluster.draining`, `cluster.shutdown.waiting`, `cluster.shutdown.unbounded` |
+
+`attributes.durationMs` holds elapsed milliseconds and `attributes.port` on the
+bound event the actual listening port. When a sink throws or rejects, the event
+and an `operational.sink.failed` notice go to the console. The process does not
+wait for a sink's promise before it exits.

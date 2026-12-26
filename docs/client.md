@@ -63,6 +63,50 @@ revocation, binary ingress, permanent closure and dropped sends. A page
 that imports only the status store omits those reports and the unused
 clock helpers. The connection still reports status changes to the store.
 
+## Types
+
+Name the type of the data. Without it `data` is `unknown`, and an empty starting
+list has no element type.
+
+```ts
+import { latest, on, once } from 'svelte-adapter-ws/client';
+
+type Todo = { id: string; text: string };
+
+const newTodo = on<Todo>('todos', 'created');
+const todos = on<Todo>('todos').scan<Todo[]>([], (list, { event, data }) => {
+  if (event === 'created') return [...list, data];
+  if (event === 'updated') return list.map((t) => (t.id === data.id ? data : t));
+  if (event === 'deleted') return list.filter((t) => t.id !== data.id);
+  return list;
+});
+const recent = latest<Todo>('todos', 100);
+const next = once<Todo>('todos', 'created');
+```
+
+`crud()` and `lookup()` read the type from typed starting data, or take it the
+same way: `crud<Todo>('todos')`. The type is your own statement about what the
+server publishes. Nothing checks the data against it in the browser.
+
+## Tell sessions apart
+
+Reading `sessionGeneration()` opens no connection. It returns how often the shared
+connection was closed with `close()`, starting at 0. A library can stamp data it
+hydrates and see later whether the user signed out in between:
+
+```js
+import { sessionGeneration } from 'svelte-adapter-ws/client';
+
+const hydratedIn = sessionGeneration();
+// later, before the first subscription
+if (sessionGeneration() !== hydratedIn) {
+  // close() was called since: this data belongs to the session before
+}
+```
+
+Reconnects, connections the server ends, a repeated `close()` and the `connect()`
+after it leave the number unchanged. `svelte-adapter-ws/client/core` exports the same function.
+
 ## What a page loads
 
 A bundler keeps only the parts of the client that the application names. Sizes are minified and Brotli-compressed, without Svelte itself, for an application that imports nothing else of the client:

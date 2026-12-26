@@ -6664,7 +6664,7 @@
 			},
 			{
 				"lead": "\t\tnextAction: 'From a worker, treat this as an outage countdown: fix the certificate files now. A valid pair is picked up within about a minute, without a restart. From the primary, verify the served certificate first (see ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ) before treating the countdown as real.',\n\t\tsources: Object.freeze(['src/runtime/index.js', 'src/runtime/handler/lifecycle.js']),\n",
-				"ours": "\t\tnextAction: 'Verify the served certificate against the renewal on disk first (see ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ). If the fleet is genuinely stale, fix the certificate files now and restart the instance if the reload cannot be repaired before the printed expiry.',\n\t\tsources: Object.freeze(['src/runtime/index.js']),\n"
+				"ours": "\t\tnextAction: 'Verify the served certificate against the renewal on disk first (see ADAPTER-ERR-TLS-PRIMARY-RELOAD-READ). If the fleet is genuinely stale, fix the certificate files now. A valid pair is picked up within about a minute, without a restart.',\n\t\tsources: Object.freeze(['src/runtime/index.js']),\n"
 			},
 			{
 				"lead": "\t\tmessagePrefix: '[ws] platform.sendTo filter returned a Promise; treating as fail-closed.',\n",

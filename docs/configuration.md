@@ -331,6 +331,10 @@ with `String.prototype.trim()`: on its HTTP routes a name padded with U+00A0 is
 trimmed. To apply the strict trimming there too, override `cookie` to `^0.7.2`
 in your app's `package.json` or upgrade to SvelteKit 3.
 
+When `authenticate` returns `false`, the 401 also carries the cookies it set or
+deleted with `cookies.set()` and `cookies.delete()`, for example to remove an
+expired session. The client then opens no WebSocket.
+
 Do not store a `Partitioned` and an unpartitioned cookie under the same name.
 The browser sends both, and their order decides which one is read.
 
@@ -408,6 +412,10 @@ cancel and release response readers even after a POST body has finished.
 When [proxying a decoded fetch response](proxy-responses.md), drop stale
 `Content-Length` and `Content-Encoding` headers. A length mismatch closes
 the connection and reports [`ADAPTER-ERR-SSR-LENGTH`](errors.md#adapter-err-ssr-length).
+
+A download may take as long as it needs while the client keeps taking data. A
+client that takes nothing for 60 seconds loses its connection within the next
+ten. When the server stops, it waits for open responses up to `SHUTDOWN_TIMEOUT`.
 
 ### Sharing one render
 

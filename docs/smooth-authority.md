@@ -20,6 +20,13 @@ nested data, return a new object for each changed level. For example, use
 the existing array can hide the change from other viewers. The owner's
 acknowledgement always carries the current values.
 
+Prefer plain data for state. Smooth and CellSnap read the top-level fields
+before visiting nested values. For each occurrence of a value, the encoder
+keeps the keys or array length it first sees. If a later field needs JSON,
+it reuses the values already read, including the result of a custom
+`toJSON`. A shared object under two names has two occurrences. Avoid
+getters that depend on the order in which other getters run.
+
 An update can resend a field backed by a getter. The encoder reads the
 current field without calling the getter on the previous state.
 
@@ -99,6 +106,17 @@ function runTick() {
 }
 runTick();
 ```
+
+## Tell viewers that an entity has stopped
+
+`drain()` reports an entity only while it changes. Publish its last state
+once more, unchanged and with the same exclusions, when it has come to rest:
+viewers then hold it there and stop treating the silence as missing frames.
+Wait for at least two publications without a change, and for longer than the
+pause between its last two changes. An entity whose commands arrive less
+often than the ticks also has unchanged ticks while it moves. Without the
+repeat, viewers go past the stop by up to `extrapolateMs` before they return
+to it, and report the room as stalled after `stallMs`.
 
 ## Handle callback failures
 

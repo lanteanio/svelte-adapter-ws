@@ -2132,7 +2132,41 @@ export interface Platform {
 	 */
 	observeDelivery(observer: DeliveryObserver): () => void;
 	unsubscribe(ws: PortableWebSocket<any>, topic: string): boolean;
+	/**
+	 * Authorize a connection to publish to `topic` via the client-driven relay
+	 * (`game`) lane - the trusted server-side dual of `platform.subscribe`. Bind
+	 * this at join, after the connection is authorized for the room.
+	 *
+	 * A client `game` frame carries NO topic; the server derives it from this
+	 * binding, so a client can only publish to a room it was granted. A
+	 * connection holds at most one publish binding (one room per socket); a
+	 * second call re-binds to the new topic. This is the general
+	 * publish-authorization primitive - a real-time game session is its first
+	 * consumer, but any app can grant a client the right to publish to a room.
+	 *
+	 * The client sends `{ type: 'game', event, data, id? }`; the server stamps a
+	 * monotonic per-room `seq` and fans `{ topic, event, data, seq, id? }` out to
+	 * the room's other subscribers (the sender is excluded - it predicts locally
+	 * from its own input). An ungranted or malformed frame is answered to the
+	 * sender with `{ type: 'game-denied', reason, id? }`.
+	 *
+	 * Closed-WS safe: returns `false` (and bumps `platform.closedWsAborts`) if the
+	 * socket has closed or is closing, otherwise binds and returns `true`. A topic
+	 * `platform.subscribe` would refuse as `INVALID_TOPIC` (empty, over 256
+	 * UTF-16 units, a quote, backslash, control character or unpaired
+	 * surrogate) is not granted: the call returns `false` and binds nothing.
+	 * Throws when the runtime has more than one I/O worker: this lane's sequencer
+	 * is deliberately single-home. A clustered deployment may keep one I/O
+	 * worker and use the remaining workers as compute workers, or supply an
+	 * external authoritative room sequencer instead.
+	 */
 	grantPublish(ws: PortableWebSocket<any>, topic: string): boolean;
+	/**
+	 * Clear a connection's client-publish binding - the dual of `unsubscribe`,
+	 * for session end. After this the connection's `game` frames are denied
+	 * (`game-denied` `FORBIDDEN`) until re-granted. Idempotent: returns `true` if
+	 * a binding was cleared, `false` if there was none (or the socket had closed).
+	 */
 	revokePublish(ws: PortableWebSocket<any>): boolean;
 	publishGrant(ws: PortableWebSocket<any>): string | null;
 	/** Excludes the sender during live delivery and recovery. The delivered count includes accepted and backpressured sends and excludes drops. */
