@@ -1820,7 +1820,13 @@
 		"file": "test/snapshot-rate-limit.test.js"
 	},
 	{
-		"file": "test/cursor-presence-tap-wire.test.js"
+		"file": "test/cursor-presence-tap-wire.test.js",
+		"adaptations": [
+			{
+				"lead": "let uWS;\ntry {\n\tuWS = (await import('uWebSockets.js')).default;\n} catch {\n\tuWS = null;\n}\nconst describeUWS = uWS ? describe : describe.skip;\n",
+				"ours": "const describeUWS = describe;\n"
+			}
+		]
 	},
 	{
 		"file": "test/cursor-render.test.js"

@@ -8,14 +8,7 @@
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 
-let uWS;
-try {
-	uWS = (await import('uWebSockets.js')).default;
-} catch {
-	uWS = null;
-}
-
-const describeUWS = uWS ? describe : describe.skip;
+const describeUWS = describe;
 
 let server;
 

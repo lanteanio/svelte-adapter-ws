@@ -20,13 +20,7 @@ import { createPresence } from '../src/plugins/presence/server.js';
 import { WS_PENDING_SUBSCRIBES_TOTAL } from '../src/runtime/utils.js';
 import { trackedUnsubscribe } from '../src/subscriptions.js';
 
-let uWS;
-try {
-	uWS = (await import('uWebSockets.js')).default;
-} catch {
-	uWS = null;
-}
-const describeUWS = uWS ? describe : describe.skip;
+const describeUWS = describe;
 
 const WAIT_OPTS = { timeout: 3500, interval: 10 };
 
