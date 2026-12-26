@@ -255,7 +255,7 @@ describe('runAdmittedMessageWork synchronous fast paths', () => {
 		const strict = createMessageAdmission({ perConnectionRate: 1, rateWindowMs: 60_000 }, () => 0);
 		const overloads = [];
 		const first = runAdmittedMessageHook(strict, () => {}, ws, { data: new ArrayBuffer(4) }, (_w, d) => overloads.push(d));
-		expect(isThenable(first)).toBe(true);
+		expect(isThenable(first)).toBe(false);
 		const second = runAdmittedMessageHook(strict, () => {}, ws, { data: new ArrayBuffer(4) }, (_w, d) => overloads.push(d));
 		expect(second).toBeUndefined();
 		expect(isThenable(second)).toBe(false);

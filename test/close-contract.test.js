@@ -257,7 +257,7 @@ describe('one definition for every surface', () => {
 	it('has the runtime, createTestServer and the Vite dev plugin report leave from the shared code', () => {
 		for (const rel of ['src/runtime/handler/realtime.js', 'src/testing.js', 'src/vite.js']) {
 			expect(contractImports(rel), rel).toEqual(['LEAVE_CLOSE_CODE']);
-			const code = rel === 'src/vite.js' ? 'code' : 'closeCode';
+			const code = rel === 'src/testing.js' ? 'closeCode' : 'code';
 			const leaves = [];
 			walk(ast(rel), (node) => {
 				if (node.type !== 'Property' || node.key?.name !== 'leave') return;

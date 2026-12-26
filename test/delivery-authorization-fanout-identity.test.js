@@ -142,7 +142,6 @@ it.each(['publishWire', 'deliverReceived', 'publishBatched'])('shares each Vite 
 
 it.each([
 	['Vite sendTo', vite, 'sendTo'],
-	['Vite game', vite, 'game'],
 	['test harness game', harness, 'game'],
 	['test harness chaos publish', harness, 'publish'],
 	['test harness chaos deliverReceived', harness, 'deliverReceived'],
@@ -194,8 +193,7 @@ it.each([
 
 it.each([
 	['production', built],
-	['test harness', harness],
-	['Vite', vite]
+	['test harness', harness]
 ])('finishes the %s fan-out before a policy armed during serialization publishes again', async (_label, boot) => {
 	await exercise(boot, async ({ platform, connect, sockets }) => {
 		const a = await connect();

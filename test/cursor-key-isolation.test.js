@@ -19,9 +19,9 @@ async function waitFor(check, label) {
 	}
 }
 
-/** The audience a snapshot is for, as the client joins it before it asks for one. */
+/** A snapshot is only for a connection that holds the topic. */
 async function join(client, topic) {
-	client.send({ type: 'subscribe', topic: '__cursor:' + topic, ref: 'join' });
+	client.send({ type: 'subscribe', topic, ref: 'join' });
 	expect(await client.waitFor((f) => f?.type === 'subscribed' && f.ref === 'join', 3000)).not.toBeNull();
 }
 

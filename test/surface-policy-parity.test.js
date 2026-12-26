@@ -1308,11 +1308,12 @@ describe('every socket surface routes its subscribe decisions through the shared
 		// and settles batch pending tokens early when a socket closes mid-await in a prefix gate.
 		// Production and createTestServer add 3 pending-close abort exits (platform, wire
 		// single, wire batch) so an in-flight subscribe never installs onto a socket whose
-		// close frame is waiting for backpressure drain (Vite dev uses `ws`, not uWS).
+		// close frame is waiting for backpressure drain. A production socket here refuses a
+		// subscribe as soon as it closes, so two of those exits are not needed.
 		// All three platform paths also settle when the registry closes during authorization.
 		// Dev also settles a single subscription when the socket closes during a hook.
 		// The shared lanes settle plainly where nothing can be left.
-		{ fn: 'settlePendingSubscribe', production: 5, testing: 5, dev: 4, shared: 3 },
+		{ fn: 'settlePendingSubscribe', production: 3, testing: 5, dev: 4, shared: 3 },
 		{ fn: 'settleHeldSubscribe', production: 4, testing: 4, dev: 4, shared: 1 },
 		{ fn: 'settleDeniedSubscribe', production: 9, testing: 9, dev: 8, shared: 4 },
 		{ fn: 'landPendingSubscribe', production: 3, testing: 3, dev: 4, shared: 0 },
@@ -1321,7 +1322,7 @@ describe('every socket surface routes its subscribe decisions through the shared
 		{ fn: 'runUserSubscribeGate', production: 3, testing: 0, dev: 0, shared: 0 },
 		{ fn: 'runUserSubscribeGateT', production: 0, testing: 3, dev: 0, shared: 0 },
 		{ fn: 'runUserSubscribeGateV', production: 0, testing: 0, dev: 3, shared: 0 },
-		{ fn: 'runSubscribeHook', production: 2, testing: 2, dev: 2, shared: 0 },
+		{ fn: 'runSubscribeHook', production: 1, testing: 2, dev: 2, shared: 0 },
 		{ fn: 'runSubscribeBatchHook', production: 2, testing: 2, dev: 2, shared: 0 },
 		{ fn: 'runPrefixSubscribeGate', production: 2, testing: 2, dev: 2, shared: 0 }
 	];

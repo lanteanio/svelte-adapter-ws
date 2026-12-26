@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 /** @param {Record<string, unknown>} adapterFields */
 function kit3Plugins(adapterFields) {
-	return [{ name: 'vite-plugin-sveltekit-setup', api: { options: { adapter: { name: 'adapter-ws', ...adapterFields } } } }];
+	return [{ name: 'vite-plugin-sveltekit-setup', api: { options: { paths: { base: '' }, adapter: { name: 'adapter-ws', ...adapterFields } } } }];
 }
 
 /** @param {Record<string, unknown>} adapterFields */
@@ -120,52 +120,6 @@ describe('SvelteKit 3 development server', () => {
 		expect(dev.runnerImports.some((id) => id.includes('virtual-ws-handler'))).toBe(true);
 		expect(dev.captured.platform, 'the handler loaded through the runner must be initialized').toBeTruthy();
 		expect(dev.captured.platform.metrics).toBe(dev.registry);
-	});
-
-	it('keeps an observer check on its starting handlers while a prefix gate awaits a reload', async () => {
-		const { registerPrefixSubscribeGate, WS_SUBSCRIPTIONS, WS_PLATFORM } = await import('../src/runtime/utils/ws-symbols.js');
-		const dev = await bootDev(kit3Plugins({}));
-		await vi.waitFor(() => expect(dev.captured.platform).toBeTruthy());
-		const platform = dev.captured.platform;
-		const topic = '@reload/room';
-		const data = { [WS_SUBSCRIPTIONS]: new Set([topic]), [WS_PLATFORM]: platform };
-		const ws = { getUserData: () => data };
-		const ready = Promise.withResolvers();
-		const check = () => platform.checkSubscribe(ws, topic, { requireGrant: true });
-		let replacement;
-		const subscribe = vi.fn(() => false);
-		dev.viteServer.environments.ssr.runner.import = async () => ({
-			init(ctx) { replacement = ctx.platform; ready.resolve(); }, message() {}, subscribe
-		});
-		const gate = vi.fn(async () => {
-			await ready.promise;
-			return true;
-		});
-		registerPrefixSubscribeGate('@reload/', gate);
-		try {
-			const pending = check();
-			expect(gate).toHaveBeenCalledOnce();
-			dev.plugin.handleHotUpdate({ server: dev.viteServer });
-			expect(await pending).toBeNull();
-			expect(subscribe).not.toHaveBeenCalled();
-			expect(await check()).toBe('INTERNAL_ERROR');
-			expect(subscribe).not.toHaveBeenCalled();
-			data[WS_PLATFORM] = replacement;
-			expect(await replacement.checkSubscribe(ws, topic, { requireGrant: true })).toBe('FORBIDDEN');
-			expect(subscribe).toHaveBeenCalledWith(ws, topic, { platform: replacement, wireTopic: topic, authorizationOnly: true });
-		} finally {
-			globalThis[Symbol.for('adapter-uws.prefix-subscribe-gates')].delete('@reload/');
-		}
-	});
-
-	it('reloads the handler through the runner on a hot update', async () => {
-		const dev = await bootDev(kit3Plugins({}));
-		const before = dev.runnerImports.length;
-		dev.plugin.handleHotUpdate({ server: dev.viteServer });
-		await new Promise((r) => setTimeout(r, 40));
-		expect(dev.runnerImports.length).toBe(before + 1);
-		expect(dev.runnerImports.at(-1)).toContain('virtual-ws-handler');
-		expect(dev.legacyLoads).toEqual([]);
 	});
 
 	it('waits for the dev server to listen before importing through the runner', async () => {

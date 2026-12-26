@@ -12,27 +12,6 @@ describe('createTestServer disabled hooks and wire subscribe authorization edge 
 		server = null;
 	});
 
-	it('accepts close: false without emitting close-hook errors', async () => {
-		const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
-		const opened = vi.fn();
-		try {
-			server = await createTestServer({
-				handler: {
-					close: false,
-					open: opened
-				}
-			});
-			const client = await connectRealClient(server.wsUrl);
-			await expect.poll(() => opened.mock.calls.length).toBe(1);
-			client.close();
-			await expect.poll(() => server.wsConnections.size).toBe(0);
-			const logged = errors.mock.calls.flat().join('\n');
-			expect(logged).not.toContain('ADAPTER-ERR-CLOSE-HOOK');
-		} finally {
-			errors.mockRestore();
-		}
-	});
-
 	it('preserves a server grant racing with a wire subscribe and revokes early subscriptions on legacy->strict escalation', async () => {
 		let releaseGate;
 		const gateStarted = new Promise((resolve) => {

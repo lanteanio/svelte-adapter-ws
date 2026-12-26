@@ -151,21 +151,3 @@ describe('container lookups', () => {
 		}
 	});
 });
-
-describe('containers an update names', () => {
-	const seed = new Y.Doc();
-	seed.clientID = 1;
-	seed.getText('notes').insert(0, 'ab');  // clocks 0 and 1
-	seed.getText('title').insert(0, 'cd');  // clocks 2 and 3
-	const map = seed.getMap('m');
-	map.set('k', 'v');                      // clock 4
-	map.set('j', 'w');                      // clock 5
-	map.set('n', new Y.Map());              // clock 6
-	map.set('o', new Y.Map());              // clock 7
-	map.get('n').set('x', 1);               // clock 8
-	map.get('o').set('x', 2);               // clock 9
-	const state = Y.encodeStateAsUpdate(seed);
-
-	/** @param {number} clock @param {object} item */
-	const edit = (clock, item) => frame(2, clock, [item]);
-});

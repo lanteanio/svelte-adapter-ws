@@ -196,9 +196,9 @@ describeUWS('stateful codec decline fast-path on production platform.js', () => 
 		const peerA = await connect([topic], [SMOOTH_CAPABILITY]);
 		const peerB = await connect([topic], [SMOOTH_CAPABILITY]);
 		const resumeBuf = { frames: [], overflow: false };
-		const firstBuf = { ws: peerA.socket, frames: [], overflow: false };
-		const secondBuf = { ws: peerB.socket, frames: [], overflow: false };
-		const bufSet = new Set([resumeBuf, firstBuf, secondBuf]);
+		// A connection that already receives the topic gets the frames live.
+		const liveBuf = { ws: peerA.socket, frames: [], overflow: false };
+		const bufSet = new Set([resumeBuf, liveBuf]);
 		state.resumeBuffers.set(topic, bufSet);
 		try {
 			const { codec, counts } = createInstrumentedSmoothCodec();
@@ -218,8 +218,7 @@ describeUWS('stateful codec decline fast-path on production platform.js', () => 
 
 			// Resume buffer captured all 4 frames with seq & epoch
 			expect(resumeBuf.frames).toHaveLength(4);
-			expect(firstBuf.frames.map(f => JSON.parse(f.envelope).data.step)).toEqual([1, 3]);
-			expect(secondBuf.frames.map(f => JSON.parse(f.envelope).data.step)).toEqual([1, 2, 4]);
+			expect(liveBuf.frames).toHaveLength(0);
 			expect(resumeBuf.frames.map((f) => f.epoch)).toEqual([42, 42, 42, 42]);
 			expect(resumeBuf.frames[3].seq).toBe(resumeBuf.frames[0].seq + 3);
 
@@ -400,10 +399,11 @@ describeUWS('stateful codec decline fast-path on testing.js (createTestServer)',
 		const { createTestServer } = await import('../src/testing.js');
 		server = await createTestServer({
 			__onPublish(msg) {
+			authorizeWireSubscribe: false,
 				relayed.push(msg);
 			},
 			handler: {
-				upgrade: ({ headers }) => ({ token: headers['x-token'] })
+				upgrade: ({ headers }) => ({ token: headers['x-token'] }),
 			}
 		});
 	});

@@ -36,7 +36,9 @@ const EXEMPT = new Map([
 		'the tracer runs the admission callback once, which completes one handshake as its own operation'],
 	['src/testing.js:createTestServer -> listen:callback',
 		'listen invokes the init hook once after the test server binds'],
-	['src/runtime/handler/platform.js:platform.topic -> createTopicHelperCache:callback',
+	['src/runtime/handler/platform.js:<module> -> createTopicHelperCache:callback',
+		'the helper cache stores publish; each scoped-topic call is one publish'],
+	['src/testing.js:createTestServer -> createTopicHelperCache:callback',
 		'the helper cache stores publish; each scoped-topic call is one publish'],
 	['src/vite.js:platform.topic -> createTopicHelperCache:callback',
 		'the helper cache stores publish; each scoped-topic call is one publish']
