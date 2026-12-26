@@ -41,8 +41,8 @@ describe('supported runtime and application CI', () => {
 		})]));
 		// Kit declares Vite compatibility. Its prerelease floors are exercised at
 		// the first stable release of that major.
-		const kit = JSON.parse(read('node_modules/@sveltejs/kit/package.json'));
-		floors.vite = kit.peerDependencies.vite.split(' || ').map(part => {
+		const kits = ['test/fixture', 'test/fixtures/kit3'].map(dir => JSON.parse(read(dir + '/package-lock.json')).packages['node_modules/@sveltejs/kit']);
+		floors.vite = kits.flatMap(kit => kit.peerDependencies.vite.split(' || ')).map(part => {
 			const floor = /^\^(\d+\.\d+\.\d+)(?:-[\w.-]+)?$/.exec(part);
 			expect(floor, part).toBeTruthy();
 			return floor[1];
