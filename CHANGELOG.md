@@ -819,6 +819,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installed in the application, as in a strict pnpm install.
 - An error that escapes the answer to a page request is reported as the assertion
   `ssr.request-escaped` and closes the connection. It was answered with 500 and not named.
+- On Node 26 a stopping server answers a visitor who connected just before. Node 26 also
+  closes connections that have not sent their first request yet.
 - `crud()` no longer loses rows when its starting data has an empty slot, `null` or
   `undefined` in it.
 - A cursor tracker with `viewport` or `backpressure` that is no longer used leaves nothing

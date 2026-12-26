@@ -29,9 +29,9 @@ export function authenticate({ request, url }) { return Response.json({ requestU
 export function open() {}
 `);
 	const adapterUrl = new URL('../../src/index.js', import.meta.url).href;
-	writeFileSync(join(root, 'svelte.config.js'), configStyle === 'fallback'
-		? `import adapter from ${JSON.stringify(adapterUrl)}; export default { kit: { adapter: adapter({ envPrefix: ${JSON.stringify(envPrefix)} }) } };`
-		: 'export default { kit: {} };');
+	// SvelteKit 3 refuses this file beside its plugin.
+	if (configStyle === 'fallback') writeFileSync(join(root, 'svelte.config.js'),
+		`import adapter from ${JSON.stringify(adapterUrl)}; export default { kit: { adapter: adapter({ envPrefix: ${JSON.stringify(envPrefix)} }) } };`);
 	process.chdir(root);
 	const plugins = [];
 	if (configStyle === 'consolidated') {

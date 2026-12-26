@@ -4058,16 +4058,12 @@
 				"ours": "\t\t\"smoke:dev\": \"node smoke.mjs --dev\"\n"
 			},
 			{
-				"lead": "\t\t\"@sveltejs/kit\": \"3.4.1\",\n",
-				"ours": "\t\t\"@sveltejs/kit\": \"3.0.1\",\n"
-			},
-			{
 				"lead": "\t\t\"ws\": \"8.23.1\"\n",
-				"ours": "\t\t\"ws\": \"8.19.0\"\n"
+				"ours": "\t\t\"ws\": \"8.23.2\"\n"
 			},
 			{
 				"lead": "\t\t\"vite\": \"8.4.0\"\n",
-				"ours": "\t\t\"vite\": \"8.3.0\"\n"
+				"ours": "\t\t\"vite\": \"8.4.2\"\n"
 			}
 		]
 	},
@@ -5563,12 +5559,17 @@
 		"file": "src/runtime/utils/html-parser.js"
 	},
 	{
-		"file": "test/fixtures/kit3/packed-modules.mjs",
+		"file": "test/vitest-fixture-maps.test.js",
 		"adaptations": [
 			{
-				"lead": "import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';\n",
-				"ours": "import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';\n"
-			},
+				"lead": "\n\tit('leaves the built fixtures out of coverage reports', () => {\n\t\texpect(config.test.coverage.exclude).toEqual(['test/fixture/build*/**']);\n\t});\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/fixtures/kit3/packed-modules.mjs",
+		"adaptations": [
 			{
 				"lead": "import { fileURLToPath, pathToFileURL } from 'node:url';\nimport { runNpm } from '../../helpers/run-npm.js';\n",
 				"ours": "import { fileURLToPath, pathToFileURL } from 'node:url';\nimport { assertPluginHint, checkPluginHints } from './plugin-hints.mjs';\nimport { runNpm } from '../../helpers/run-npm.js';\n"
@@ -5596,14 +5597,6 @@
 			{
 				"lead": "\t\tconst modules = join(name === 'parse5' ? installed : app, 'node_modules');\n",
 				"ours": "\t\tconst modules = join(name === 'parse5' || name === 'ws' ? installed : app, 'node_modules');\n"
-			},
-			{
-				"lead": "\t\tconst source = join(fixture, 'node_modules', name);\n\t\t// Kit names fallback entries relative to the app's routes. A junction\n\t\t// to a checkout on another Windows drive gives it an absolute path.\n\t\tif (name === '@sveltejs') {\n\t\t\tcpSync(source, target, { recursive: true });\n\t\t\tcontinue;\n\t\t}\n\t\tsymlinkSync(source, target, 'junction');\n",
-				"ours": "\t\tsymlinkSync(join(fixture, 'node_modules', name), target, 'junction');\n"
-			},
-			{
-				"lead": "\t// Catch a link back to the checkout even on a single-drive host.\n\tassert.equal(resolve('@sveltejs/kit/package.json'), join(realpathSync(app), 'node_modules/@sveltejs/kit/package.json'));\n",
-				"ours": ""
 			},
 			{
 				"lead": "\tbuild({ tracing, websocket: { metrics, primaryInit, upgradeAdmission } }, true);\n",
