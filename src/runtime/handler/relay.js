@@ -4,6 +4,9 @@ import { createRelayOrdinalStreams } from '../utils/relay-streams.js';
 import { counters, streamTracking } from './state.js';
 import { activeTraceContext, normalizeTraceContext } from '../tracing.js';
 import { envelopePrefix } from './envelope-cache.js';
+import { createRelayWatch } from '../utils/relay-watch.js';
+
+export const relayWatch = createRelayWatch();
 import { appendRelayTrace, encodePublishFrameScratch, encodePublishBatchedFrameScratch, encodePublishCoalescedFrameScratch } from '../relay-ring.js';
 
 /**
@@ -36,12 +39,8 @@ const relayStreams = createRelayOrdinalStreams();
  * dating it) on first use.
  *
  * MUST be called at the moment the frame is handed to the wire, never when it is
- * queued. The two senders here reach the wire on different schedules - batchRelay
- * defers a tick, relayBatched goes out synchronously. With queue-time numbers
- * a later batch could deliver higher ordinals before the queued single arrives,
- * temporarily leaving a hole in the receiver's view.
- * Allocating at the wire makes ordinal order and arrival order the same order by
- * construction, for every sender and every schedule.
+ * queued. Allocating at the wire makes ordinal order and arrival order the same
+ * order by construction, for every sender and every schedule.
  *
  * Returns null when nothing will read the numbering (every worker in a cluster
  * runs one config, so a receiver would discard it), which keeps both the map and
@@ -74,18 +73,19 @@ let relayTimer = null;
  * @type {import('../relay-ring.js').RingWriter | null}
  */
 let ringWriter = null;
-let ringWriterClosed = false;
+let relayClosed = false;
 
 /** Wired once at worker startup by runtime/index.js. */
 export function setRelayRingWriter(writer) {
 	ringWriter = writer;
-	ringWriterClosed = false;
+	relayClosed = false;
 }
 
 /**
- * Close the outbound ring writer (if any) and drop any queued per-turn relay
- * batch so no `Atomics.waitAsync` flush wait, age timer, or pending flush timer
- * remains alive during worker teardown. Idempotent and safe before init.
+ * Stop relaying: close the outbound ring writer (if any), drop any queued
+ * per-turn relay batch and refuse every later one, so no `Atomics.waitAsync`
+ * flush wait, age timer, or pending flush timer remains alive during worker
+ * teardown. Idempotent and safe before init.
  */
 export function closeRelayRingWriter() {
 	if (relayTimer !== null) {
@@ -93,8 +93,8 @@ export function closeRelayRingWriter() {
 		relayTimer = null;
 	}
 	relayBatch = null;
-	if (ringWriter === null || ringWriterClosed) return;
-	ringWriterClosed = true;
+	if (relayClosed) return;
+	relayClosed = true;
 	try { ringWriter?.close?.(); } catch { /* best-effort teardown */ }
 }
 
@@ -204,7 +204,7 @@ function queueRelay(message, commit) {
 	// Each publish can have its own context even within a shared flush.
 	const context = activeTraceContext();
 	if (context) message.traceContext = normalizeTraceContext(context);
-	if (ringWriter !== null && (ringWriterClosed || ringWriter.closed)) return false;
+	if (relayClosed || ringWriter?.closed) return false;
 	if (commit) {
 		if (relayTimer !== null) clearImmediateTimer(relayTimer);
 		if (relayBatch === null) relayBatch = [message];
@@ -216,11 +216,15 @@ function queueRelay(message, commit) {
 	return true;
 }
 
-/** Open the per-turn relay batch: the first queued message arms a same-turn setImmediate flush. */
+/**
+ * Open the per-turn relay batch: the first queued message arms a same-turn setImmediate flush.
+ * It stays ref'd. Node sleeps past an unref'd immediate armed in a timer or
+ * immediate callback until something else wakes the loop, or exits without
+ * running it.
+ */
 function armRelayBatch() {
 	relayBatch = [];
 	relayTimer = setImmediateTimer(flushRelayBatch);
-	if (relayTimer && relayTimer.unref) relayTimer.unref();
 }
 
 /**
@@ -261,7 +265,7 @@ function flushRelayBatch(commit) {
 		}
 		if (admitted.length === 0) return false;
 	}
-	if (ringWriter !== null && (ringWriterClosed || ringWriter.closed)) return false;
+	if (relayClosed || ringWriter?.closed) return false;
 	// Number admitted entries in wire order, after every refusal callback
 	// has returned and before the ring/postMessage split.
 	for (const m of admitted) {
@@ -403,7 +407,13 @@ export function relayBatched(events, compress) {
 			}
 		}
 	}
-	if (ringWriter !== null && (ringWriterClosed || ringWriter.closed)) return false;
+	if (relayClosed || ringWriter?.closed) return false;
+	// What is still queued from earlier calls of the turn goes out first, so the
+	// other workers see all calls in their order.
+	if (relayBatch !== null) {
+		clearImmediateTimer(relayTimer);
+		flushRelayBatch();
+	}
 	const streamBatch = streamTracking.enabled && events.length > 0
 		? relayStreams.beginBatch(events.map((e) => e.topic))
 		: null;

@@ -4,13 +4,13 @@ import { collapseByCoalesceKey } from '../utils/backpressure.js';
 import { esc } from '../utils/topic.js';
 import { BATCH_HOIST_CAP } from '../wire.js';
 
-// Capture the destinations and data references before any serializer runs.
+// Capture the destinations before any serializer runs.
 // Use these same records for admission, sequence assignment and callbacks.
-export function snapshotBatchedEvents(messages) {
+export function snapshotBatchedEvents(messages, compress = false) {
 	const entries = new Array(messages.length);
 	for (let i = 0; i < entries.length; i++) {
-		const { topic, event, data } = messages[i];
-		entries[i] = { topic, event, data, env: '', seq: null, epoch: null };
+		const { topic, event } = messages[i];
+		entries[i] = { topic, event, env: '', seq: null, epoch: null, compress };
 	}
 	return entries;
 }
@@ -31,9 +31,8 @@ export function batchEnvelopeFor(events, sameTopic, createCache) {
 			else for (const entry of events) if (topics.has(entry.topic)) matches++;
 			if (matches === 0) return null;
 			if (matches !== events.length || !caps?.has('batch')) {
-				const frames = [];
-				for (const entry of events) if (topics.has(entry.topic)) frames.push(entry.env);
-				return { frames, caches: frames.map(() => createCache()) };
+				const own = events.filter((entry) => topics.has(entry.topic));
+				return { frames: own.map((entry) => entry.env), caches: own.map(() => createCache()), parts: own.map((entry) => [entry]) };
 			}
 		}
 		const hoist = sameTopic && caps?.has(BATCH_HOIST_CAP);
@@ -46,10 +45,12 @@ export function batchEnvelopeFor(events, sameTopic, createCache) {
 			if (entry.event !== event) event = null;
 			slice[i] = entry.env;
 		}
-		const frames = hoist
-			? wrapBatchEnvelopes(slice, first.topic, event)
-			: wrapBatchEnvelopes(slice);
-		return cached[index] = { frames, caches: frames.map(() => createCache()) };
+		/** @type {number[]} */
+		const ends = [];
+		const frames = wrapBatchEnvelopes(slice, hoist ? first.topic : null, event, ends);
+		// `parts` are the events of each frame: a reader that leaves one of their
+		// topics gets the others, and an observer is told which of them went out.
+		return cached[index] = { frames, caches: frames.map(() => createCache()), parts: frames.map((_frame, i) => events.slice(i && ends[i - 1], ends[i])) };
 	};
 }
 

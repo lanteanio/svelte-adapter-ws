@@ -18,6 +18,7 @@ import { revalidationHeaders } from '../utils/revalidation-headers.js';
 import { monotonicNow, now } from '../runtime.js';
 import { staticLastModifiedTime } from './static-last-modified.js';
 import { staticCache, prerenderedDirStyle, decodeCache } from './state.js';
+import { emitOperationalEvent } from '../diagnostic.js';
 import { markOutputPending, send400, wireValue } from './http-helpers.js';
 import { releaseHttpReadIfFull } from './read-turn.js';
 
@@ -816,6 +817,24 @@ export function staticPreconditions(entry, repEtag, ifMatch, ifUnmodifiedSince, 
 	return 0;
 }
 
+/** The disk bodies already reported as changed. @type {WeakSet<object>} */
+const reportedChanges = new WeakSet();
+
+/** @param {import('./state.js').DiskBody} body - an indexed file, never a part of the request */
+function reportChangedFile(body) {
+	if (reportedChanges.has(body)) return;
+	reportedChanges.add(body);
+	emitOperationalEvent({
+		source: 'svelte-adapter-ws',
+		component: 'runtime.static',
+		event: 'runtime.static.file-changed',
+		severity: 'error',
+		dataClass: 'operational',
+		message: 'A static file changed on disk since the start; restart the server to serve it.',
+		attributes: { file: path.relative(__dirname, body.filePath) }
+	});
+}
+
 // Hand the first slice to Node in the request turn so a later pipelined
 // request cannot overtake the response. The ReadStream owns the descriptor
 // from then on and follows the socket's backpressure.
@@ -828,6 +847,7 @@ function streamDiskStatic(res, status, headers, body, start, end) {
 		// Never send a replacement file under the old representation's headers.
 		if (!stat.isFile() || stat.dev !== body.dev || stat.ino !== body.ino ||
 			stat.size !== body.byteLength || stat.mtimeMs !== body.mtimeMs) {
+			reportChangedFile(body);
 			throw new Error('Static file changed since indexing');
 		}
 		const size = end - start + 1;

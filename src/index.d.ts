@@ -51,6 +51,15 @@ export interface WebSocket<UserData = unknown> {
 	cork(fn: () => void): WebSocket<UserData>;
 }
 
+/**
+ * The connection methods every adapter of the family has. Annotate shared hook
+ * code with it to keep to them, or with `WebSocket` for all of this one.
+ * See [Socket methods on every adapter](../docs/platform-contract.md#socket-methods-on-every-adapter).
+ */
+export type PortableWebSocket<UserData> = Pick<WebSocket<UserData>,
+	| 'cork' | 'getUserData' | 'send' | 'publish' | 'subscribe' | 'unsubscribe'
+	| 'isSubscribed' | 'getBufferedAmount' | 'end' | 'close'>;
+
 /** Path-scoped Cache-Control rule for static assets. */
 export interface StaticCacheControlRule {
 	/** Absolute asset path; a trailing slash selects the directory tree. */
@@ -191,12 +200,23 @@ export interface EgressOptions {
 	tenant?: EgressCeilings;
 }
 
-/** Commit outcome reported to `options.onCommit` on `publish()` and `publishWire()`. */
+/**
+ * Commit outcome reported to `options.onCommit` on `publish()` and `publishWire()`.
+ * No `onCommit` is waited for. An async one that rejects is logged as
+ * `runtime.callback.rejected`; a synchronous throw reaches the caller.
+ */
 export interface PublishCommit {
 	/** Whether the native cross-worker relay actually admitted this frame. */
 	relayed: boolean;
 	/** The sequence number stamped onto this publish, or `null` when unstamped. */
 	seq: number | null;
+	/**
+	 * The JSON text of the data as it was published, for a bus that sends it on
+	 * without serializing it again. Read it inside the callback. A `publishWire`
+	 * that needed no JSON makes it on the first read, and throws when the data has
+	 * no JSON form.
+	 */
+	readonly json: string;
 }
 
 /** Commit outcome reported to call-level `options.onCommit` on `batch()` and `publishBatched()`. */
@@ -432,10 +452,9 @@ export interface WebSocketOptions {
 	 *   configured backpressure limit (counter).
 	 * - `ws_dropped_bytes_total` - exact payload bytes in those shed frames
 	 *   (counter, bytes).
-	 * - `egress_refused_total{scope}` - publishes refused pre-hoc by a
-	 *   configured `websocket.egress` ceiling (counter); nothing was
-	 *   delivered, relayed, or sequence-stamped for them. `scope` is `topic`
-	 *   or `tenant`.
+	 * - `egress_refused_total{scope}` - local `websocket.egress` refusals
+	 *   (counter). No local delivery or worker relay. A Redis bus can still
+	 *   relay the publish. `scope` is `topic` or `tenant`.
 	 * - `egress_window_evicted_total{scope}` - live usage windows dropped at
 	 *   the egress ledger's key cap (counter). Each one stops enforcing that
 	 *   key's ceiling for the rest of its window, and the symptom is FEWER
@@ -798,14 +817,36 @@ export interface WebSocketOptions {
 	/** Allow wire-level subscribes to '__'-prefixed system topics (default false). */
 	allowSystemTopicSubscribe?: boolean;
 	/**
-	 * Honor client subscribes only for server-granted topics. Strict mode
-	 * ignores app hooks.
+	 * Require wire-subscribe authorization. When `true`, a client-initiated `subscribe`
+	 * / `subscribe-batch` frame is honored only for a topic the server already
+	 * authorized for that connection via `platform.subscribe` (recorded in its
+	 * subscription set), unless the app exports its own `subscribe` /
+	 * `subscribeBatch` hook - in which case that hook decides every topic.
+	 * Set `'strict'` for a hybrid framework/app: every topic must already have
+	 * a server grant AND the application hook must allow it. This preserves the
+	 * legacy `true` contract while preventing a permissive hybrid hook from
+	 * bypassing a framework's tenant or room grant.
 	 *
-	 * Without this and without a `subscribe` hook every topic is open to every
-	 * client, and the server says so once at start. An explicit `false` states
-	 * that every topic is public and keeps it quiet.
+	 * This closes the bypass where a client names a topic it was never granted
+	 * (a private room, another tenant's channel) and receives its fan-out,
+	 * because the server-side guard ran only on the server-initiated subscribe,
+	 * not the client's wire frame. Server-side `platform.subscribe` is the
+	 * trusted grant-establishing path and is never gated by this.
+	 * `platform.checkSubscribe(ws, topic, { requireGrant: true })` - the gate
+	 * `presence.sync` and `cursor.snapshot` run - requires confirmed base-topic membership
+	 * whenever wire authorization is armed or the app exports an authorization hook. A held topic must pass the
+	 * hook chain, so those snapshot lanes cannot bypass tenant isolation
+	 * either. (`presence.join` is invoked by the app from its own already
+	 * gated subscribe path and is not covered by this.) A framework whose subscriptions
+	 * are all server-initiated (svelte-realtime) arms this automatically via
+	 * `platform.authorizeWireSubscribe()`; direct adapter apps set it here.
+	 * The Vite dev server reads it from here unless `uws()` sets its own.
 	 *
-	 * @default false
+	 * By default an `upgrade` hook without an application `subscribe` or
+	 * `subscribeBatch` hook requires server grants. Plugin side effects do
+	 * not count as authorization. Set `false` to allow public topics.
+	 * Without any of these hooks or an explicit policy, topics are public
+	 * and the server warns once at startup.
 	 */
 	authorizeWireSubscribe?: boolean | 'strict';
 	/** Allow non-ASCII wire topic names (default false). */
@@ -1119,6 +1160,40 @@ export interface PressureSnapshot {
 	 * ```
 	 */
 	publishRateFor(topic: string): TopicPublishRateEstimate | null;
+
+	/**
+	 * The `limit` busiest topics of the last completed sample window, and a
+	 * bound for all the others. Use it to rank or merge more topics than the
+	 * five of `topPublishers`, for example across instances: a topic that is
+	 * missing from `topics` published at most `omittedMax`, and nothing at all
+	 * when `omittedMax` is zero.
+	 *
+	 * Counts what `publishRateFor` counts and lists at most the 4096 topics
+	 * that one is exact for. Returns `null` before the first sample, and always
+	 * on `createTestServer` and the Vite dev plugin. Each call reads the
+	 * window's table once, so call it per sample rather than per message.
+	 * Non-enumerable.
+	 *
+	 * @throws {TypeError} when `limit` is not a positive integer.
+	 *
+	 * @example
+	 * ```js
+	 * const top = platform.pressure.topPublishRates(20);
+	 * if (top) report(top.topics, top.omittedMax.messagesPerSec);
+	 * ```
+	 */
+	topPublishRates(limit: number): TopPublishRates | null;
+}
+
+/** The answer of {@link PressureSnapshot.topPublishRates}. */
+export interface TopPublishRates {
+	/** Busiest first, by `messagesPerSec`. */
+	topics: TopicPublishRate[];
+	/**
+	 * The highest value of each figure among the topics left out of `topics`,
+	 * not necessarily all of the same topic. Zero when none was left out.
+	 */
+	omittedMax: Omit<TopicPublishRate, 'topic'>;
 }
 
 /** One topic's figures from {@link PressureSnapshot.publishRateFor}. Frozen. */
@@ -1258,6 +1333,26 @@ export interface MetricsRegistry {
 	 */
 	serialize?(): string;
 }
+
+/** One event about to go out to a topic's subscribers on this worker, as `observeDelivery` sees it. */
+export interface LocalDelivery {
+	topic: string;
+	event: string;
+	/** The published value. In a batch, and from another worker, parsed from its JSON form. */
+	data: unknown;
+	/** Connections on this worker that are to get the event, without a socket `excludeWs` leaves out. */
+	recipients: number;
+}
+
+/**
+ * Decides about one event on this worker, synchronously. `false` refuses it,
+ * nothing or `true` lets it go out. A function also lets it go out and is then
+ * called exactly once, before the publishing call returns: with `true` when the
+ * transport or an `authorizeDelivery` queue took the event for at least one
+ * connection, else with `false`. After a plain `publish` that means only that the
+ * topic had a subscriber. The function may be async, a rejection is reported.
+ */
+export type DeliveryObserver = (delivery: LocalDelivery) => boolean | void | ((accepted: boolean) => void | Promise<void>);
 
 /** One logical message presented to a recipient's delivery policy. */
 export interface DeliveryAuthorizationContext {
@@ -1415,9 +1510,10 @@ export interface Platform {
 	 * single JSON fan-out as `publish()`. The codec's `encode` may
 	 * return `null` for a frame it cannot represent, which transparently falls
 	 * back to JSON for that one frame.
-	 * A non-nullish codec result must be a Uint8Array; otherwise TypeError is
-	 * thrown before its wire id or frame is sent. Codec exceptions propagate;
-	 * earlier deliveries and publish bookkeeping are not rolled back.
+	 * A non-nullish codec result must be a Uint8Array. A stateless codec that
+	 * throws or returns anything else refuses the call before anything is sent.
+	 * A stateful one fails only for the connection it was encoding for, which
+	 * gets the JSON envelope and stays on JSON until it reconnects.
 	 *
 	 * `data` is serialized before the seq is stamped whenever this call needs
 	 * its JSON form, so a value with no JSON form (a BigInt, a cycle, a
@@ -1489,7 +1585,7 @@ export interface Platform {
 			seq?: boolean | number | bigint | null;
 			epoch?: number | null;
 			compress?: boolean;
-			excludeWs?: WebSocket<any>;
+			excludeWs?: PortableWebSocket<any>;
 			/**
 			 * Called synchronously when this wire publish commits (including with
 			 * zero local subscribers), and NEVER on an egress refusal or error.
@@ -1498,7 +1594,7 @@ export interface Platform {
 		}
 	): boolean;
 	sendWire(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		topic: string,
 		event: string,
 		data: unknown,
@@ -1546,7 +1642,6 @@ export interface Platform {
 	 * and a dropped frame or announce poisons the capability to JSON until
 	 * reconnect. A stateless codec routes through the per-entry path unchanged.
 	 * Non-null batch and per-entry codec results must be Uint8Array values.
-	 * An invalid result throws TypeError before its wire id or frame is sent.
 	 * Both lanes serialize every entry that needs its JSON form before the
 	 * first is stamped or sent, and the stateless lane also encodes each
 	 * payload it will send first, so a value with no JSON form where one is
@@ -1556,9 +1651,9 @@ export interface Platform {
 	 * `publishWire` rules with each entry's effective exclusion. If only some
 	 * entries exclude a socket on a new shared topic, the adapter checks the
 	 * others for a valid JSON form before promotion. A stateful codec encodes
-	 * against each connection's own state during the walk, and that encode
-	 * cannot be taken back once it ran, so its exception propagates with
-	 * earlier deliveries and bookkeeping kept.
+	 * against each connection's own state during the walk. If that fails, the
+	 * connection gets the JSON form and stays on JSON for the capability until
+	 * it reconnects, and the others are served as usual.
 	 *
 	 * The whole array is read before any of it is published. The length and the
 	 * options object are pinned on entry, and every entry's `data`,
@@ -1583,7 +1678,7 @@ export interface Platform {
 	publishWireBatch(
 		topic: string,
 		event: string,
-		entries: Array<{ data: unknown; excludeWs?: WebSocket<any>; seq?: boolean | number | bigint | null }>,
+		entries: Array<{ data: unknown; excludeWs?: PortableWebSocket<any>; seq?: boolean | number | bigint | null }>,
 		wire: {
 			capability: string;
 			schemaVersion: number;
@@ -1601,7 +1696,7 @@ export interface Platform {
 			epoch?: number | null;
 			relay?: boolean;
 			compress?: boolean;
-			excludeWs?: WebSocket<any>;
+			excludeWs?: PortableWebSocket<any>;
 			/**
 			 * Called synchronously for each entry delivered, in entry order, with
 			 * its payload reference, resolved entry `seq`, and native worker-relay
@@ -1611,7 +1706,7 @@ export interface Platform {
 		}
 	): boolean;
 	sendWireBatch(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		topic: string,
 		event: string,
 		entries: Array<{ data: unknown }>,
@@ -1629,6 +1724,24 @@ export interface Platform {
 		},
 		options?: { compress?: boolean }
 	): number;
+	/**
+	 * Prepare one message for connections you pick yourself, for example inside
+	 * `forEachSubscriber`. The function it returns sends the message to one
+	 * connection and answers like `send`, or like `sendWire` when `wire` is given:
+	 * same bytes, checks and return codes. The JSON text, and the bytes of a codec
+	 * without `state`, are made for the first connection that needs them and used
+	 * for the rest, so nothing is made when every connection is skipped.
+	 *
+	 * Use it within the same synchronous step and leave `data` unchanged until
+	 * the last send. Prepare again for the next flush. `options` are read once.
+	 */
+	prepareSend(
+		topic: string,
+		event: string,
+		data?: unknown,
+		wire?: Parameters<Platform['sendWire']>[4] | null,
+		options?: Parameters<Platform['sendWire']>[5]
+	): (ws: PortableWebSocket<any>) => number;
 	/** Static shared prefixes enroll the first subscriber without a full connection scan. */
 	registerWireCodec(wire: {
 		capability: string;
@@ -1704,7 +1817,7 @@ export interface Platform {
 		onCommit?: (entry: BatchPublishCommit) => void;
 	}): void;
 	request<TReply = unknown>(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		event: string,
 		data?: unknown,
 		options?: { timeoutMs?: number }
@@ -1719,7 +1832,7 @@ export interface Platform {
 	 * Send a message to a single WebSocket connection.
 	 * A missing socket returns `2` (DROPPED) and warns once.
 	 */
-	send(ws: WebSocket<any>, topic: string, event: string, data?: unknown, options?: { compress?: boolean; seq?: number | bigint | false | null; epoch?: number | null }): number;
+	send(ws: PortableWebSocket<any>, topic: string, event: string, data?: unknown, options?: { compress?: boolean; seq?: number | bigint | false | null; epoch?: number | null }): number;
 	/**
 	 * Send a message to a single connection with coalesce-by-key semantics.
 	 *
@@ -1781,7 +1894,7 @@ export interface Platform {
 	 *   envelope fields the client store understands.
 	 */
 	sendCoalesced(
-		ws: WebSocket<any>,
+		ws: PortableWebSocket<any>,
 		message: { key: string; topic: string; event: string; data?: unknown }
 	): void;
 	/**
@@ -1822,8 +1935,8 @@ export interface Platform {
 	 * It is not a secret and is safe to put on the wire. The intended use is an
 	 * external fan-out (a Redis or Postgres bus) that lets the built-in cluster
 	 * relay reach this process's workers: stamp outgoing messages with it and
-	 * drop incoming ones that carry this process's id, which the relay already
-	 * delivered.
+	 * drop the incoming ones that carry this process's id and that the relay
+	 * already delivered.
 	 *
 	 * In a multi-worker runtime, stamping `platform.processId` to drop local
 	 * echoes is safe only for `{ seq: false }` (or `null`) publishes. Ordered
@@ -1935,13 +2048,34 @@ export interface Platform {
 	} | null;
 	subscribers(topic: string): number;
 	isWarmupRequest(request: Request): boolean;
+	/**
+	 * Whether this worker is ready for traffic, as `readinessCheckPath` answers
+	 * it: `false` during `init` and the boot warmup, `true` while serving and
+	 * `false` again once shutdown has begun.
+	 *
+	 * @example
+	 * ```js
+	 * // src/routes/readyz/+server.js, with readinessCheckPath: false
+	 * export function GET({ platform }) {
+	 *   return new Response(null, { status: platform.ready ? 200 : 503 });
+	 * }
+	 * ```
+	 */
+	readonly ready: boolean;
 	forEachSubscriber(
 		topic: string,
 		fn: (ws: WebSocket<unknown>, userData: any) => void
 	): void;
 	readonly maxPayloadLength: number;
-	bufferedAmount(ws: WebSocket<unknown>): number;
-	subscribe(ws: WebSocket<unknown>, topic: string): Promise<string | null>;
+	bufferedAmount(ws: PortableWebSocket<any>): number;
+	/**
+	 * Runs the subscribe hook and joins the connection to the topic. Resolves to
+	 * `null`, or to the reason of the refusal. Past 4096 unanswered calls on one
+	 * connection it resolves to `'RATE_LIMITED'` until all of them are answered.
+	 * Do not call it in a subscribe hook for the topic that hook is deciding,
+	 * because it runs the hook again.
+	 */
+	subscribe(ws: PortableWebSocket<any>, topic: string): Promise<string | null>;
 	/**
 	 * Checks the application subscription hooks for a topic.
 	 * With `requireGrant`, confirmed membership is required when wire authorization
@@ -1951,19 +2085,41 @@ export interface Platform {
 	 * until all of them are answered.
 	 */
 	checkSubscribe(
-		ws: WebSocket<unknown>,
+		ws: PortableWebSocket<any>,
 		topic: string,
 		options?: { requireGrant?: boolean }
 	): Promise<string | null>;
+	/**
+	 * Reads or sets the rule for subscriptions a client asks for. Arming, and a
+	 * later change to strict, end the subscriptions clients already made that the
+	 * new policy refuses. The client gets `subscribe-denied`.
+	 */
 	authorizeWireSubscribe(): 'legacy' | 'strict';
 	authorizeWireSubscribe(mode: 'legacy' | 'strict'): 'legacy' | 'strict';
-	unsubscribe(ws: WebSocket<unknown>, topic: string): boolean;
-	grantPublish(ws: WebSocket<unknown>, topic: string): boolean;
-	revokePublish(ws: WebSocket<unknown>): boolean;
-	publishGrant(ws: WebSocket<unknown>): string | null;
+	/**
+	 * Opt-in: ask `observer` once about every event published to a topic, before
+	 * this worker sends it to the topic's subscribers. For metering application
+	 * data. It covers `publish`, `batch`, `publishBatched`, `publishWire`,
+	 * `publishWireBatch`, `publishGame`, `deliverReceived`,
+	 * `deliverReceivedBatch` and events relayed from other workers, but not what
+	 * is addressed to a connection, nor replay. An event without a subscriber on
+	 * this worker is not asked about.
+	 *
+	 * A refused event is treated like one that nobody here is subscribed to: it
+	 * is still relayed, and every worker asks its own observer. An observer that
+	 * throws or returns anything else, such as a promise, refuses the event.
+	 *
+	 * Throws while another observer is installed. The returned function removes
+	 * this one; deliveries it has already allowed are still settled.
+	 */
+	observeDelivery(observer: DeliveryObserver): () => void;
+	unsubscribe(ws: PortableWebSocket<any>, topic: string): boolean;
+	grantPublish(ws: PortableWebSocket<any>, topic: string): boolean;
+	revokePublish(ws: PortableWebSocket<any>): boolean;
+	publishGrant(ws: PortableWebSocket<any>): string | null;
 	/** Excludes the sender during live delivery and recovery. The delivered count includes accepted and backpressured sends and excludes drops. */
 	publishGame(
-		senderWs: WebSocket<unknown> | null,
+		senderWs: PortableWebSocket<any> | null,
 		topic: string,
 		event: string,
 		data?: unknown,
@@ -2013,7 +2169,9 @@ export interface Platform {
 	 * are merged. This call creates the built-in registry if needed.
 	 */
 	metricsSnapshot(options?: { timeoutMs?: number }): Promise<string>;
+	/** A listener that throws or rejects does not break the others; the error is logged. */
 	onPressure(cb: (snapshot: PressureSnapshot) => void): () => void;
+	/** A listener that throws or rejects does not break the others; the error is logged. */
 	onPublishRate(cb: (events: TopicPublishRate[]) => void): () => void;
 	topic(topic: string): TopicHelper;
 	topicEpoch(topic: string): number;
@@ -2410,7 +2568,7 @@ type SocketHook<UserData, Context> =
  * ```js
  * // src/hooks.ws.js - auto-discovered, no config needed
  *
- * export function upgrade({ cookies }) {
+ * export async function upgrade({ cookies }) {
  *   if (!cookies.session_id) return false; // reject with 401
  *   const user = await validateSession(cookies.session_id);
  *   if (!user) return false;
@@ -2418,7 +2576,8 @@ type SocketHook<UserData, Context> =
  * }
  *
  * export function open(ws, { platform }) {
- *   ws.subscribe(`user:${ws.getUserData().userId}`);
+ *   // Clients behind an upgrade hook can join only the topics granted here
+ *   platform.subscribe(ws, `user:${ws.getUserData().userId}`);
  *   platform.topic('users').increment();
  * }
  *
@@ -2494,12 +2653,15 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * @example
 	 * ```js
 	 * // hooks.ws.js
-	 * import { live } from 'svelte-realtime/server';
+	 * let ticks = 0;
+	 * let timer;
 	 *
 	 * export function init({ platform }) {
-	 *   // Capture platform so live.cron can publish without waiting
-	 *   // for the first WebSocket connection.
-	 *   live.setCronPlatform(platform);
+	 *   // Publish without waiting for the first WebSocket connection. Every worker
+	 *   // runs this timer, for its own connections only.
+	 *   timer = setInterval(() => {
+	 *     platform.publish('clock', 'tick', ++ticks, { relay: false, seq: false });
+	 *   }, 1000);
 	 * }
 	 * ```
 	 *
@@ -2556,14 +2718,35 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * @example
 	 * ```js
 	 * // hooks.ws.js
-	 * import { live } from 'svelte-realtime/server';
+	 * import { writeFile } from 'node:fs/promises';
 	 *
-	 * export async function shutdown({ platform, signal }) {
-	 *   await live.flushPendingCronTicks(platform, { signal });
+	 * // With the `init` example above.
+	 * export async function shutdown({ signal }) {
+	 *   clearInterval(timer);
+	 *   // The last write gives up when the shutdown budget is spent.
+	 *   await writeFile('ticks.txt', String(ticks), { signal: signal ?? undefined });
 	 * }
 	 * ```
 	 */
 	shutdown?: (ctx: {
+		platform: Platform;
+		reason?: string | null;
+		signal?: AbortSignal | null;
+		deadline?: number | null;
+		/** Set when the handler exports `dispose`: leave that part to it. */
+		deferDispose?: true;
+	}) => void | Promise<void>;
+
+	/**
+	 * Called once after `shutdown`, when every `close` hook has finished, with the
+	 * promise it returned, and the requests in flight are done, before the
+	 * `sveltekit:shutdown` listeners.
+	 * Use it for what those still need: a message bus, a presence registry, a
+	 * store of sessions. Same context, budget and error handling as `shutdown`.
+	 *
+	 * With this export the context of `shutdown` carries `deferDispose: true`.
+	 */
+	dispose?: (ctx: {
 		platform: Platform;
 		reason?: string | null;
 		signal?: AbortSignal | null;
@@ -2658,8 +2841,7 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * **Wire-level scope only.** This hook fires when a client sends a
 	 * `{type:'subscribe'}` (or `{type:'subscribe-batch'}`) wire frame.
 	 * Server-side code that calls `ws.subscribe(topic)` directly bypasses
-	 * this hook - a subscribe on the socket handle is not intercepted.
-	 * Frameworks
+	 * this hook - a subscribe on the socket handle is not intercepted. Frameworks
 	 * and plugins that subscribe a connection on the user's behalf
 	 * (RPC handlers, integration layers) must route through
 	 * `platform.subscribe(ws, topic)` to inherit this gate. Otherwise the
@@ -2672,7 +2854,14 @@ export interface WebSocketHandler<UserData = unknown> {
 	 *   recognises `'UNAUTHENTICATED'`, `'FORBIDDEN'`, `'INVALID_TOPIC'`,
 	 *   `'INTERNAL_ERROR'` and `'RATE_LIMITED'` as the canonical codes. Other
 	 *   strings are forwarded verbatim to the client.
-	 * - Anything else (or omit this export) - allow.
+	 * - `true`, `null`, `undefined` or no return - allow.
+	 * - Anything else, such as a number, an object, a `Response` or an `Error` -
+	 *   deny with `'INTERNAL_ERROR'` and report the type of the answer.
+	 *
+	 * Without a `subscribe` or `subscribeBatch` export, connections accepted by
+	 * an `upgrade` hook need a server grant for each topic, unless
+	 * `authorizeWireSubscribe` says otherwise. Other connections may subscribe
+	 * to any non-system topic.
 	 *
 	 * May be async: the returned promise is awaited before the value is
 	 * inspected, so `async () => false` denies just like `() => false`,
@@ -2694,8 +2883,8 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * ```
 	 */
 	subscribe?: (ws: WebSocket<UserData>, topic: string, ctx: SubscribeContext) =>
-		| boolean | void | SubscribeDenialReason | string
-		| Promise<boolean | void | SubscribeDenialReason | string>;
+		| boolean | null | void | SubscribeDenialReason | string
+		| Promise<boolean | null | void | SubscribeDenialReason | string>;
 
 	/**
 	 * Optional batch variant of `subscribe`. Called once when a client
@@ -2720,10 +2909,14 @@ export interface WebSocketHandler<UserData = unknown> {
 	 *   codes are `'UNAUTHENTICATED'`, `'FORBIDDEN'`, `'INVALID_TOPIC'`,
 	 *   `'INTERNAL_ERROR'` and `'RATE_LIMITED'`. Other strings are forwarded
 	 *   verbatim to the client.
-	 * - Omit a topic, return `true`, or return `undefined` for it -> allow.
+	 * - Omit a topic, or give it `true`, `null` or `undefined` -> allow.
+	 * - Any other value, such as a number, an object or a promise -> deny
+	 *   with `'INTERNAL_ERROR'`.
 	 *
-	 * Returning `undefined` or `{}` from the hook means "allow
-	 * everything". May be async: the returned promise is awaited before
+	 * Returning `undefined`, `null` or `{}` from the hook means "allow
+	 * everything". Any other answer that is not a plain object, such as
+	 * `false`, a string, an array or a `Map`, denies the whole batch with
+	 * `'INTERNAL_ERROR'`. May be async: the returned promise is awaited before
 	 * its entries are read, and a rejection denies the whole batch with
 	 * `'INTERNAL_ERROR'` exactly like a throw.
 	 *
@@ -2749,8 +2942,8 @@ export interface WebSocketHandler<UserData = unknown> {
 		topics: string[],
 		ctx: SubscribeContext
 	) =>
-		| Record<string, boolean | SubscribeDenialReason | string> | void
-		| Promise<Record<string, boolean | SubscribeDenialReason | string> | void>;
+		| Record<string, boolean | null | undefined | SubscribeDenialReason | string> | null | void
+		| Promise<Record<string, boolean | null | undefined | SubscribeDenialReason | string> | null | void>;
 
 	/**
 	 * Called with the wire topic when a client unsubscribes (ref count reached zero).

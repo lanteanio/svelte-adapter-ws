@@ -8,8 +8,10 @@
 // real client is ever routed in. A bare boot-time request burst cannot make
 // that guarantee: it races the balancer.
 //
-// Only the SSR lane is warmed, because only it pays a cold-start penalty - a
-// cold static or health route already answers at warm latency.
+// Only the SSR lane is warmed, because only it was measured to pay: a cold
+// static, prerendered or health answer costs about a millisecond more than a
+// warm one, and the first envelope build after boot about 70 microseconds
+// once (0.3 warm), against several to tens of milliseconds for a cold render.
 //
 // The warmup render goes straight through `server.respond`, the same engine
 // entry a real request reaches, with a Request object this module constructs
@@ -18,10 +20,12 @@
 // lets the app's own hooks recognize the warmup render and skip side effects
 // (analytics, rate-count, audit log) that a real visit would incur.
 
+import { threadId } from 'node:worker_threads';
 import { server } from '../_init.js';
 import { origin } from './config.js';
 import { getRuntimeEnv, monotonicNow, setTimer, clearTimer } from '../runtime.js';
-import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { emitLifecycleEvent, emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { noteEmptyBody } from './response-read.js';
 import { isDedupBufferable } from './ssr-dedup.js';
 import { tagWarmupRequest } from './warmup-registry.js';
 
@@ -58,6 +62,7 @@ export async function warmSSR(paths, platform) {
 	const base = origin || 'http://localhost';
 	let warmed = 0;
 	for (const p of paths) {
+		// The runtime can be replaced during a render; the timer belongs to this one.
 		const { timers } = getRuntimeEnv();
 		let timeout;
 		try {
@@ -83,8 +88,9 @@ export async function warmSSR(paths, platform) {
 			// already warmed the path. This is the same rule the real SSR
 			// dedup path applies.
 			if (response.body) {
-				if (isDedupBufferable(response)) await response.arrayBuffer();
-				else await response.body.cancel();
+				if (isDedupBufferable(response)) {
+					if ((await response.arrayBuffer()).byteLength === 0) noteEmptyBody(response.body);
+				} else await response.body.cancel();
 			}
 			warmed++;
 		} catch (err) {
@@ -137,6 +143,8 @@ export async function runWarmup(config) {
 			attributes: { reason: 'total warmup budget exceeded', budgetMs: WARMUP_TOTAL_BUDGET_MS }
 		});
 	} else if (warmed > 0) {
-		console.log(`[svelte-adapter-ws] Warmed ${warmed} SSR path(s) before readiness (${ms}ms)`);
+		emitLifecycleEvent('runtime.warmup.done', 'SSR warmup completed before readiness.',
+			{ threadId, warmed, durationMs: Number(ms) },
+			() => console.log(`[svelte-adapter-ws] Warmed ${warmed} SSR path(s) before readiness (${ms}ms)`));
 	}
 }

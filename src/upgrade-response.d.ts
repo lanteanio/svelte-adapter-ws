@@ -32,6 +32,11 @@ declare const upgradeResponseBrand: unique symbol;
  *   if (!session) return false;
  *   return upgradeResponse({ userId: session.userId }, { 'x-session-version': '2' });
  * }
+ *
+ * // Behind an upgrade hook, clients get only the topics that something allows.
+ * export function subscribe(ws, topic) {
+ *   return topic === `user:${ws.getUserData().userId}`;
+ * }
  * ```
  *
  * @template UserData
@@ -51,9 +56,9 @@ declare const upgradeResponseBrand: unique symbol;
  * accepts is one Node and the cookie serializer in this package accept too; a
  * high-range code unit leaves as its two-octet UTF-8 spelling on every surface),
  * or a value is not a string. Validating here rather than at write time is what
- * makes the failure useful: an invalid field would otherwise surface as a write
- * error after the 101 status line is already on the wire, leaving the client a
- * half-written handshake instead of a clean refusal.
+ * makes the failure useful: uWS refuses a non-string only after the 101 status
+ * line has already been corked, so the client would otherwise be left holding a
+ * half-written handshake instead of getting a clean refusal.
  */
 export function upgradeResponse<UserData>(
 	userData: UserData,

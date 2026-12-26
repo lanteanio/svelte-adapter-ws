@@ -3,6 +3,7 @@
 // unit-testable in isolation - the runtime build flow in index.js wires their
 // output into the placeholder replace map.
 
+import { parseArgs } from 'node:util';
 import { RESERVED_STATIC_HEADER_KEYS } from './runtime/utils/static-headers.js';
 // The SAME predicates the handshake lane uses, imported rather than restated.
 // That module is the single definition on purpose, and its own history is the
@@ -22,11 +23,14 @@ const RESERVED_BINDINGS = new Set([
 	'typeof', 'var', 'void', 'while', 'with', 'yield'
 ]);
 
-/** Render the esbuild fallback for a static environment module. */
-export function renderStaticEnv(env, publicPrefix, isPublic, warn) {
+/**
+ * Render the esbuild fallback for a static environment module. SvelteKit puts a
+ * name into it that starts with `allowed`, unless it starts with `disallowed`.
+ */
+export function renderStaticEnv(env, allowed, disallowed, isPublic, warn) {
 	const declarations = [];
 	for (const [name, value] of Object.entries(env)) {
-		if (name.startsWith(publicPrefix) !== isPublic || !/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name)) continue;
+		if (!name.startsWith(allowed) || (disallowed && name.startsWith(disallowed)) || !/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(name)) continue;
 		if (RESERVED_BINDINGS.has(name)) {
 			warn(`[adapter-ws] Skipping reserved environment key "${name}" in $env/static/${isPublic ? 'public' : 'private'}.`);
 			continue;
@@ -34,6 +38,29 @@ export function renderStaticEnv(env, publicPrefix, isPublic, warn) {
 		declarations.push(`export const ${name} = ${JSON.stringify(value)};`);
 	}
 	return declarations.join('\n') || 'export {};';
+}
+
+/** Render the esbuild fallback for a dynamic environment module, a live view of process.env. */
+export function renderDynamicEnv(allowed, disallowed) {
+	const own = `k => typeof k === 'string' && k.startsWith(${JSON.stringify(allowed)})` + (disallowed ? ` && !k.startsWith(${JSON.stringify(disallowed)})` : '');
+	return `const own = ${own};
+export const env = new Proxy(process.env, {
+	get: (t, k) => own(k) ? t[k] : undefined,
+	has: (t, k) => own(k) && k in t,
+	ownKeys: t => Object.keys(t).filter(own),
+	getOwnPropertyDescriptor: (t, k) => own(k) && k in t ? { value: t[k], enumerable: true, configurable: true } : undefined
+});`;
+}
+
+/**
+ * The mode of the running build. SvelteKit 2 does not tell an adapter, so it is
+ * read from the command line of the Vite CLI. A script that calls Vite's
+ * `build()` counts as production, Vite's default.
+ */
+export function viteCliMode(argv = process.argv) {
+	if (!/[\\/]vite(?:\.js)?$/.test(argv[1] ?? '')) return 'production';
+	const { mode } = parseArgs({ args: argv.slice(2), options: { mode: { type: 'string', short: 'm' } }, strict: false }).values;
+	return typeof mode === 'string' && mode ? mode : 'production';
 }
 
 /** The builder replaces globals in comments as well as in executable code. */
@@ -121,7 +148,15 @@ export function normalizeStaticHeaders(input) {
 		//
 		// Both predicates are the handshake lane's, imported: see the note over
 		// the import for why this file does not get its own spelling of them.
-		if (UPGRADE_HEADER_VALUE_RE.test(value)) {
+		const refused = UPGRADE_HEADER_VALUE_RE.exec(value);
+		if (refused !== null && refused[0] > '\xff') {
+			const character = String.fromCodePoint(/** @type {number} */ (value.codePointAt(refused.index)));
+			throw new Error(
+				`adapter option \`staticHeaders['${rawKey}']\` contains ${JSON.stringify(character)}. ` +
+				'A header value only carries characters up to U+00FF, so remove this one or encode it.'
+			);
+		}
+		if (refused !== null) {
 			throw new Error(
 				`adapter option \`staticHeaders['${rawKey}']\` contains a byte a header value may not carry ` +
 				'(a control character such as CR, LF, NUL, VT, FF or DEL). Those bytes end or truncate a header ' +

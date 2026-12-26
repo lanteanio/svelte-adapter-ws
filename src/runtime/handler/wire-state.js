@@ -3,6 +3,9 @@ import { gameAnnouncementReceipt } from './game-ingress.js';
 import { allocWireId, retireWireId, wireIdAnnounce } from '../wire.js';
 import { wsDebug } from './config.js';
 import { sendControl, CONTROL_DELIVERED } from './control-egress.js';
+import { demoteSharedCohorts } from './cohort.js';
+import { flushWireRetirements, retirementsFull } from '../utils/wire-retirement.js';
+import { detachName } from '../utils/topic.js';
 
 /** Live count of poisoned connections per capability on this worker. @type {Map<string, number>} */
 const poisonedCapCounts = new Map();
@@ -30,7 +33,8 @@ export function hasPoisonedWireCap(capability) {
  * The announce is a control frame the client's subscribe bought, so it goes
  * out through the budgeted control sender like every other one.
  *
- * Returns -1 when the announce did not reach the socket - refused past the
+ * Returns -1 when the connection still waits on a full list of retirements, or
+ * when the announce did not reach the socket - refused past the
  * backpressure limit, or the connection gone or just cut: the client never
  * learns the mapping. Retiring it lets another capability announce a fresh id
  * before sending binary on the same topic. Callers
@@ -44,7 +48,10 @@ export function hasPoisonedWireCap(capability) {
  */
 export function ensureWireId(ws, ud, topic) {
 	const { id, isNew } = allocWireId(ud, WS_TOPIC_IDS, topic);
-	if (isNew && sendControl(ws, wireIdAnnounce(topic, id), gameAnnouncementReceipt(ud, topic, id)) !== CONTROL_DELIVERED) {
+	if (!isNew) return id;
+	detachName(topic);
+	flushWireRetirements(ws, sendControl);
+	if (retirementsFull(ws) || sendControl(ws, wireIdAnnounce(topic, id), gameAnnouncementReceipt(ud, topic, id)) !== CONTROL_DELIVERED) {
 		retireWireId(ud, WS_TOPIC_IDS, topic, id);
 		return -1;
 	}
@@ -73,7 +80,9 @@ export function ensureWireState(ws, ud, wire) {
 	if (m === null) return null;
 	if (!m) {
 		m = new Map();
-		ud[WS_WIRE_STATE] = m;
+		// A connection whose user data the application froze reads JSON. A throw
+		// from here would take the publish from everybody else.
+		if (!Reflect.set(ud, WS_WIRE_STATE, m)) return null;
 	}
 	let entry = m.get(wire.capability);
 	if (entry === undefined) {
@@ -123,7 +132,8 @@ export function wireStatePoisoned(ud, capability) {
  * Disposes the codec's state via its onDetach (exactly once - the sentinel
  * left behind carries no detach, so the close-time sweep skips it), then
  * installs a poisoned entry so ensureWireState returns null and every
- * publish/send path routes the capability to the JSON envelope.
+ * publish/send path routes the capability to the JSON envelope. Shared topics
+ * the connection already reads in binary move to JSON first.
  * @param {import('uWebSockets.js').WebSocket<any>} ws
  * @param {any} ud - ws.getUserData()
  * @param {string} capability
@@ -133,7 +143,7 @@ export function poisonWireState(ws, ud, capability) {
 	if (m === null) return;
 	if (!m) {
 		m = new Map();
-		ud[WS_WIRE_STATE] = m;
+		if (!Reflect.set(ud, WS_WIRE_STATE, m)) return;
 	}
 	const entry = m.get(capability);
 	if (entry !== undefined && entry.poisoned === true) return;
@@ -144,6 +154,7 @@ export function poisonWireState(ws, ud, capability) {
 	// cleanly without double-detaching or leaking poisonedCapCounts.
 	m.set(capability, { state: null, detach: undefined, poisoned: true });
 	poisonedCapCounts.set(capability, (poisonedCapCounts.get(capability) || 0) + 1);
+	demoteSharedCohorts(ws, ud, capability);
 	if (detach !== null) {
 		try { detach(ws, prevState); } catch (err) {
 			if (wsDebug) console.error('[svelte-adapter-ws/runtime.websocket] wire.state.onDetach threw', err);
@@ -162,7 +173,8 @@ export function poisonWireState(ws, ud, capability) {
  */
 export function detachWireStates(ws, ud) {
 	const m = ud[WS_WIRE_STATE];
-	ud[WS_WIRE_STATE] = null;
+	// Without a throw, so an object the application froze costs no cleanup.
+	Reflect.set(ud, WS_WIRE_STATE, null);
 	if (!m) return;
 	for (const [capability, entry] of m) {
 		if (entry && entry.poisoned === true) {

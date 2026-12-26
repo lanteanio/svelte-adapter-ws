@@ -6,16 +6,19 @@
 // rolling restart (lossless handover); readiness flips to 'ready' only after
 // the warmup pass, so a balancer never routes a cold instance.
 
+import { threadId } from 'node:worker_threads';
+import { emitLifecycleEvent } from '../diagnostic.js';
 import { emitOperationalDiagnostic, listenFailureDiagnostic } from '../utils/operational-diagnostic.js';
-import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
-import { monotonicNow, setTimer, clearTimer } from '../runtime.js';
+import { monotonicNow, setTimer, setImmediateTimer, clearTimer } from '../runtime.js';
 import { counters, requestSignals } from './state.js';
 import { is_tls } from './config.js';
 import { runWarmup } from './warmup.js';
 import { advertiseReplayAuthority, releaseAdvertisedReplayAuthority } from '../utils/epoch.js';
 import { platform } from './platform.js';
-import { runAppShutdownHook } from './app-shutdown-hook.js';
+import { wsModule } from '../ws-handler-bridge.js';
+import { runClosingHook, whenAborted } from '../utils/closing-hook.js';
 import { onExchangeClosed } from './http-helpers.js';
+import { RequestAbort } from '../utils/request-signal.js';
 
 // Re-exported here as well as from handler.js: the reload record is read
 // against a built runtime through whichever of the two a caller reached for.
@@ -26,6 +29,17 @@ let lifecycle_state = 'starting';
 
 /** @type {import('node:http').Server | import('node:https').Server | null} */
 let httpServer = null;
+
+let upgradesRefused = false;
+
+/**
+ * Whether WebSocket upgrades are refused because the app's `shutdown` hook has
+ * started. Draining alone does not refuse them: until the balancer has noticed,
+ * a client has nowhere else to go.
+ */
+export function refusesUpgrades() {
+	return upgradesRefused;
+}
 
 /** @returns {'starting' | 'ready' | 'draining' | 'closed'} */
 export function lifecycleState() {
@@ -86,35 +100,20 @@ export function drain() {
 }
 
 /**
- * Resolve when `signal` aborts, never otherwise. The shutdown budget is one
- * AbortSignal shared by every phase, and a phase bounds itself by racing this
- * against its own work rather than arming a timer of its own: per-phase timers
- * would make the real bound the SUM of the phases, not the budget.
- * A missing signal means the caller set no budget, so nothing ever aborts.
- * @param {AbortSignal | null | undefined} signal
- * @returns {Promise<void>}
- */
-export function whenAborted(signal) {
-	if (!signal) return new Promise(() => {});
-	if (signal.aborted) return Promise.resolve();
-	return new Promise((resolve) => {
-		signal.addEventListener('abort', () => resolve(), { once: true });
-	});
-}
-
-/**
  * Called when a request releases its last drain hold. Resolves every
  * pending in-flight drain once the last accepted request finishes.
  */
 export function requestDone() {
 	if (drainResolvers.length > 0 && counters.inFlightCount === 0) {
-		for (const resolve of drainResolvers.splice(0)) resolve();
+		// A turn later: an answer written while its request was being read leaves only
+		// when that callback returns, and the caller closes the sockets.
+		for (const resolve of drainResolvers.splice(0)) setImmediateTimer(resolve);
 	}
 }
 
 /**
- * The AbortController an SSR or admin request's `request.signal` comes from,
- * registered while the request is in flight. It aborts when the client goes
+ * What ends an SSR or admin request's `request.signal`, registered while the
+ * request is in flight. It aborts when the client goes
  * away before its request body has arrived in full - always, for a request
  * without one - which is when SvelteKit's own Node adapter aborts it, and
  * when shutdown stops waiting for the request. An application that awaits
@@ -125,14 +124,14 @@ export function requestDone() {
  * `state.bodyReceived` records.
  *
  * @param {import('node:http').ServerResponse} res
- * @param {{ bodyReceived?: boolean, signal?: AbortSignal | null }} state
+ * @param {{ bodyReceived?: boolean, signal?: RequestAbort | null }} state
  * @param {boolean} [abortAfterBody] whether a disconnect also aborts after the request body completed
- * @returns {AbortController}
+ * @returns {RequestAbort}
  */
 export function openRequestSignal(res, state, abortAfterBody = false, attachClose = true) {
-	const controller = new AbortController();
+	const controller = new RequestAbort();
 	requestSignals.add(controller);
-	state.signal = controller.signal;
+	state.signal = controller;
 	if (attachClose) {
 		onExchangeClosed(res.req, res, () => {
 			if (!res.writableFinished && (abortAfterBody || !state.bodyReceived)) controller.abort();
@@ -170,7 +169,7 @@ export function abortInFlightRequests() {
  *   full app but never accepts connections. `reusePort: true` binds with
  *   SO_REUSEPORT so every cluster io worker owns its own listen socket on the
  *   shared port and the kernel distributes accepts.
- * @returns {Promise<void>}
+ * @returns {Promise<number | undefined>} the bound local port when listening, or undefined when `listen: false`
  */
 export async function start(server, host, port, opts = {}) {
 	// A lifecycle that ran to completion leaves the state 'closed' and the drain
@@ -186,6 +185,7 @@ export async function start(server, host, port, opts = {}) {
 	if (lifecycle_state === 'closed') {
 		setLifecycleState('starting');
 		shutdownPromise = null;
+		upgradesRefused = false;
 	}
 	advertiseReplayAuthority(platform);
 	const doListen = opts.listen !== false;
@@ -218,10 +218,12 @@ export async function start(server, host, port, opts = {}) {
 			process.exit(1);
 		});
 		const address = /** @type {import('node:net').AddressInfo} */ (server.address());
-		console.log(
-			`[svelte-adapter-ws] Listening on http${is_tls ? 's' : ''}://${host}:${address?.port ?? port} ` +
-			`(bound in ${(monotonicNow() - t0).toFixed(0)}ms)`
-		);
+		const scheme = is_tls ? 'https' : 'http';
+		const boundPort = address?.port ?? port;
+		const startup = (monotonicNow() - t0).toFixed(0);
+		emitLifecycleEvent('runtime.listen.bound', 'The server bound its listening socket.',
+			{ threadId, scheme, host, port: boundPort, durationMs: Number(startup) },
+			() => console.log(`[svelte-adapter-ws] Listening on ${scheme}://${host}:${boundPort} (bound in ${startup}ms)`));
 	}
 
 	// The app's init hook runs with the socket already bound (the kernel
@@ -247,8 +249,14 @@ export async function start(server, host, port, opts = {}) {
 		// server that is taking requests from one still rendering its warmup
 		// paths. The elapsed figure is measured from the same t0 the bind line
 		// reports against.
-		if (doListen) console.log(`[svelte-adapter-ws] Ready for traffic (${(monotonicNow() - t0).toFixed(0)}ms since boot)`);
+		if (doListen) {
+			const bootMs = (monotonicNow() - t0).toFixed(0);
+			emitLifecycleEvent('runtime.ready', 'Ready for traffic.',
+				{ threadId, durationMs: Number(bootMs) },
+				() => console.log(`[svelte-adapter-ws] Ready for traffic (${bootMs}ms since boot)`));
+		}
 	}
+	return doListen ? /** @type {import('node:net').AddressInfo | null} */ (server.address())?.port : undefined;
 }
 
 /** @type {Promise<void> | null} */
@@ -264,12 +272,14 @@ let listenerClosed = null;
  * same budget with `drain()` and cuts what is left with `closeConnections()`.
  * Idempotent: concurrent and repeated calls share one teardown.
  *
- * @param {{ reason?: string | null, signal?: AbortSignal | null, deadline?: number | null }} [ctx]
+ * @param {{ reason?: string | null, signal?: AbortSignal | null, deadline?: number | null, dispose?: boolean }} [ctx]
  *   The shutdown budget, forwarded to the app's hook: `reason` is the signal or
  *   message that started it, `signal` aborts when the budget is spent, and
  *   `deadline` is the wall-clock epoch ms it expires at. Both are null when the
  *   caller set no budget - SHUTDOWN_TIMEOUT=0, or a test harness closing a
- *   server - and then the hook is awaited for as long as it takes.
+ *   server - and then the hook is awaited for as long as it takes. `dispose`
+ *   says that the caller runs `dispose()` once the requests are drained;
+ *   without it the hook does its whole teardown at once.
  * @returns {Promise<void>}
  */
 export function shutdown(ctx = {}) {
@@ -277,7 +287,7 @@ export function shutdown(ctx = {}) {
 	return shutdownPromise;
 }
 
-/** @param {{ reason?: string | null, signal?: AbortSignal | null, deadline?: number | null }} opts */
+/** @param {{ reason?: string | null, signal?: AbortSignal | null, deadline?: number | null, dispose?: boolean }} opts */
 async function performShutdown(opts) {
 	// Readiness first, and idempotent: the signal handler normally flips it
 	// before its load-balancer delay, so this only fires for callers that close
@@ -289,11 +299,16 @@ async function performShutdown(opts) {
 	// socket closes and before any WebSocket is told to go, which is the order
 	// the hook is documented against: a hook flushing a last frame to its
 	// clients has clients to flush to.
-	await runAppShutdownHook({
+	upgradesRefused = true;
+	const hookContext = {
+		platform,
 		reason: opts.reason ?? null,
 		signal: opts.signal ?? null,
 		deadline: opts.deadline ?? null
-	});
+	};
+	await runClosingHook(wsModule, 'shutdown', opts.dispose && typeof wsModule.dispose === 'function'
+		? { ...hookContext, deferDispose: true }
+		: hookContext);
 	// Stop the audit timers (both no-ops when never installed). An auditor
 	// left running keeps reading state its server no longer serves, and unlike
 	// the export it reports to nobody outside the process, so nothing is owed
@@ -318,6 +333,15 @@ async function performShutdown(opts) {
 	// Accepting stops here, not when readiness flipped - the two are separate
 	// states and the window between them is the whole point of the drain delay.
 	setLifecycleState('closed');
+}
+
+/**
+ * Run the app's `dispose` hook: the part of its teardown that the `close` hooks
+ * and the last requests must not miss. Runs after `shutdown()` and `drain()`.
+ * @param {{ reason: string | null, signal: AbortSignal | null, deadline: number | null }} ctx
+ */
+export async function dispose(ctx) {
+	await runClosingHook(wsModule, 'dispose', { platform, ...ctx });
 }
 
 /**

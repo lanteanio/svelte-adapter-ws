@@ -9,13 +9,15 @@ import { createMemoryWallReader } from '../utils/memory-wall.js';
 import { readProcessMemory, reportPressureSampleFailure, resetPressureMemory } from './pressure-memory.js';
 import { createOsPressureSampler, retainOnTransientFailure } from '../utils/os-pressure.js';
 import { applyCapacityReason, computePressureReason, buildPublishRateTable, computeTopPublishers } from '../utils/pressure.js';
-import { samplePressureValue } from '../wire.js';
+import { DEFAULT_GRANT, leaseGrantSize, leaseWorkerSaturation, samplePressureValue } from '../wire.js';
+import { containRejection } from '../utils/callback-result.js';
+import { WS_SUBSCRIPTIONS } from '../utils/ws-symbols.js';
 import {
 	foldConnectionBackpressure, takeBackpressureDropWindow,
 	BACKPRESSURE_SAMPLE_CAP, BACKPRESSURE_SAMPLE_THRESHOLD_BYTES
 } from '../utils/backpressure.js';
 import { setIntervalTimer, clearIntervalTimer, monotonicNow, wallEpoch } from '../runtime.js';
-import { emitOperationalEvent } from '../diagnostic.js';
+import { diagnosticError, emitOperationalEvent } from '../diagnostic.js';
 import {
 	counters, pressureListeners, pressureSnapshot, publishRateListeners,
 	topicPublishStats, publishRateWindow, wsConnections
@@ -169,6 +171,9 @@ export function samplePressureOnce(thresholds) {
 	const effectiveReason = counters.activePosture !== null
 		? applyCapacityReason(reason, counters.activePosture.level)
 		: reason;
+	counters.leaseSaturationPeak = Math.max(counters.leaseSaturationPeak, leaseWorkerSaturation(counters.leaseSaturationWindowSum, wsConnections.size));
+	counters.leaseSaturationWindowSum = 0;
+	counters.leaseSaturationTick++;
 	const value = samplePressureValue(sampleReadings, thresholds, counters.leaseSaturationPeak);
 	// Halved per tick with a floor: an asymptotic decay would keep a once-
 	// saturated worker reading a nonzero value for a thousand quiet ticks.
@@ -227,7 +232,8 @@ export function samplePressureOnce(thresholds) {
 	// tick forever.
 	if (transitioned) {
 		for (const listener of [...pressureListeners]) {
-			try { listener(pressureSnapshot); } catch { /* listener owns its errors */ }
+			const failed = (/** @type {unknown} */ err) => reportListenerFailure('pressure.listener-failed', 'A pressure listener failed.', err);
+			try { containRejection(listener(pressureSnapshot), failed); } catch (err) { failed(err); }
 		}
 	}
 	// The runaway-publisher alarm, not a firehose: listeners fire only when a
@@ -235,7 +241,8 @@ export function samplePressureOnce(thresholds) {
 	// exactly the offenders.
 	if (publishRateListeners.size > 0 && overThreshold.length > 0) {
 		for (const listener of [...publishRateListeners]) {
-			try { listener(overThreshold); } catch { /* listener owns its errors */ }
+			const failed = (/** @type {unknown} */ err) => reportListenerFailure('pressure.publish-rate-listener-failed', 'A publish-rate listener failed.', err);
+			try { containRejection(listener(overThreshold), failed); } catch (err) { failed(err); }
 		}
 	} else if (overThreshold.length > 0) {
 		// No listener to hand the offenders to: report the condition on the
@@ -307,6 +314,36 @@ export function startPressureSampler(pressureOptions, sources) {
 		}
 	}, thresholds.sampleIntervalMs);
 	if (typeof samplerTimer?.unref === 'function') samplerTimer.unref();
+}
+
+/** @param {string} event @param {string} message @param {unknown} error */
+function reportListenerFailure(event, message, error) {
+	emitOperationalEvent({
+		source: 'svelte-adapter-ws',
+		component: 'runtime.pressure',
+		event,
+		severity: 'error',
+		dataClass: 'application',
+		message,
+		attributes: { error: diagnosticError(error) }
+	});
+}
+
+/**
+ * The send-gate window for a lease grant, from two readings the sampler already
+ * maintains. What one connection adds to the average of the worker is capped, so
+ * one with very many topics does not narrow the windows of the others; its own
+ * window still follows its own count.
+ * @param {any} [ws]
+ * @returns {{ count: number, ttlMs: number }}
+ */
+export function grantSizeFor(ws) {
+	let subscriberRatio = Math.max(0, counters.totalSubscriptions - counters.excessSubscriptions) / (wsConnections.size || 1);
+	try {
+		const subs = ws?.getUserData?.()?.[WS_SUBSCRIPTIONS];
+		if (subs instanceof Set) subscriberRatio = Math.max(subscriberRatio, subs.size);
+	} catch { /* closed socket falls back to the worker's reading */ }
+	return { count: leaseGrantSize({ heapRatio: counters.lastHeapUsedRatio, subscriberRatio }), ttlMs: DEFAULT_GRANT.ttlMs };
 }
 
 /** Stop the sampler (shutdown, test teardown). Safe when never started. */

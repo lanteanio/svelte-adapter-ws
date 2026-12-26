@@ -18,6 +18,7 @@ const SESSION_ID = Symbol.for('adapter-uws.ws.session-id');
 // The global symbol registry guarantees this is the same slot the runtime's
 // open callback stamped, however the runtime was bundled.
 const ATTRIBUTION = Symbol.for('adapter-uws.ws.attribution');
+const UPGRADE_STARTED = Symbol.for('adapter-uws.ws.upgrade-started');
 
 /**
  * Read the adapter-generated transport session id for a live connection.
@@ -32,6 +33,22 @@ export function connectionSessionId(connection) {
 	try {
 		const value = /** @type {any} */ (connection.getUserData())?.[SESSION_ID];
 		return typeof value === 'string' ? value : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+/**
+ * Read when a live connection's upgrade request arrived, before the `upgrade`
+ * hook ran, on the scale of `performance.now()`. All worker threads of a
+ * process share that scale. Returns undefined for a closed handle.
+ *
+ * @param {{ getUserData(): unknown }} connection
+ * @returns {number | undefined}
+ */
+export function upgradeStartedAt(connection) {
+	try {
+		return /** @type {any} */ (connection.getUserData())?.[UPGRADE_STARTED];
 	} catch {
 		return undefined;
 	}
@@ -56,4 +73,23 @@ export function attribution(connection) {
 	} catch {
 		return null;
 	}
+}
+
+const MESSAGE_TEXT = Symbol.for('adapter-uws.ws.message-text');
+
+/**
+ * The text of a message whose runtime received it as a string, for a library
+ * that parses the text itself. `data` would be encoded for it and decoded again.
+ *
+ * The runtime puts `{ owner, text }` on the context it hands to the message
+ * hook, `owner` being that context, and drops `text` once `data` has been read or
+ * assigned, because the bytes can be changed then. A copy of the context, or an
+ * object that inherits from it, may carry other data and has no text.
+ *
+ * @param {object} context - what the message hook received
+ * @returns {string | undefined} undefined: read `context.data`
+ */
+export function messageText(context) {
+	const slot = /** @type {any} */ (context)[MESSAGE_TEXT];
+	return slot !== undefined && slot.owner === context ? slot.text : undefined;
 }

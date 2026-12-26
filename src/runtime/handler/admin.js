@@ -1,4 +1,4 @@
-import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from '../utils/response-headers.js';
+import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 // Reserved admin / observability route. The app's WebSocket handler may export
 // an `admin(request)` function (svelte-realtime's auth-gated introspection
 // handler is the canonical one); when present, the adapter mounts it at the
@@ -20,7 +20,7 @@ import { buildRequest, discardRefusedBody } from './ssr.js';
 import { openRequestSignal, closeRequestSignal } from './lifecycle.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { wsModule } from '../ws-handler-bridge.js';
-import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { recordTraceException, traceHttp, tracingEnabled } from '../tracing.js';
 import { incomingTraceContext } from './trace-parent.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 
@@ -93,18 +93,18 @@ async function writeAdminResponse(res, response, state, headOnly) {
 	}
 	if (state.finishBody && !await state.finishBody()) return;
 	if (state.aborted || res.headersSent) return;
-	/** @type {Array<[string, string | string[]]>} */
+	/** @type {Array<[string, string | Buffer | Array<string | Buffer>]>} */
 	const headers = [];
 	let hasContentTypeOptions = false;
 	const nominated = responseConnectionHeaders(response.headers);
 	for (const [key, value] of response.headers) {
 		if (key === 'set-cookie' || key === 'content-length' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
-		headers.push([key, value]);
+		headers.push([key, responseHeaderBytes(value)]);
 	}
 	if (!hasContentTypeOptions) headers.push(['x-content-type-options', 'nosniff']);
 	const cookies = nominated?.has('set-cookie') ? [] : response.headers.getSetCookie();
-	if (cookies.length) headers.push(['set-cookie', cookies]);
+	if (cookies.length) headers.push(['set-cookie', cookies.map(responseHeaderBytes)]);
 	// The handler's own content-length was dropped above; a body writes the
 	// length it actually has, as uWS derives it from the body it is handed.
 	const whole = body !== null && body.byteLength > 0;
@@ -274,7 +274,7 @@ export function tryAdminRoute(req, res, pathname, state) {
 	// it reaches the handler never registers one. Aborted as the SSR lane
 	// aborts it: on a disconnect before the body arrived.
 	const controller = openRequestSignal(res, state);
-	const result = tracingEnabled ? traceOperation('adapter.http.admin', {
+	const result = tracingEnabled ? traceHttp('adapter.http.admin', res, {
 		kind: 'server',
 		parent: incomingTraceContext(headers, directPeerTrusted),
 		attributes: { 'http.request.method': method, 'http.route.type': 'admin' }

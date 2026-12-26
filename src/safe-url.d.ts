@@ -48,7 +48,7 @@
  * (decimal / octal / hex / short-form IPv4, IPv4-mapped IPv6, empty / dot-only
  * hosts, trailing-dot, case) are normalised or rejected before matching.
  *
- * This is the single canonical copy: `svelte-adapter-ws-extensions/safe-url`
+ * This is the single canonical copy: `svelte-adapter-uws-extensions/safe-url`
  * re-exports it and `svelte-realtime` imports it directly.
  */
 

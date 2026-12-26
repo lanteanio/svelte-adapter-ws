@@ -2,6 +2,7 @@ import { serverModuleEntry, serverModuleOptions } from './server-module.js';
 import { randomUuid } from './runtime/runtime.js';
 import { normalizeBodyLimits } from './runtime/utils/body-limits.js';
 import { existsSync, lstatSync, realpathSync, statSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,7 +10,7 @@ import { rollup } from 'rollup';
 import { nodeResolve } from '@rollup/plugin-node-resolve';
 import commonjs from '@rollup/plugin-commonjs';
 import json from '@rollup/plugin-json';
-import { normalizeStaticCacheControl, normalizeStaticHeaders, renderStaticEnv, serializeRuntimeLiteral } from './build-config.js';
+import { normalizeStaticCacheControl, normalizeStaticHeaders, renderDynamicEnv, renderStaticEnv, serializeRuntimeLiteral, viteCliMode } from './build-config.js';
 import { writeAndCloseRollupBundle, extraEntryImports, discoverExtraEntries } from './build-rollup-lifecycle.js';
 import { directoryOptionWarning, kitAliases, resolveAliasedModule } from './module-option.js';
 import { listExcludedDotPaths } from './static-scan.js';
@@ -385,6 +386,46 @@ export function renderRefusedDotfileWarning(refused) {
 }
 
 /**
+ * Hand Rollup the source maps Vite wrote, so the maps of the bundle name the
+ * files of the application. Rollup does not read a map next to its input.
+ * The copy in `copied` keeps its relative paths or not depending on the
+ * SvelteKit version, so the map comes from beside the original. Without a
+ * usable map the module is loaded as it is.
+ *
+ * Only files of the application keep their text in the map. SvelteKit writes the
+ * values of private variables into modules it generates, also of variables the
+ * bundle does not contain.
+ *
+ * @param {string} copied the server output copied for bundling
+ * @param {string} original the server output Vite wrote
+ * @returns {import('rollup').Plugin}
+ */
+function viteSourceMaps(copied, original) {
+	const generated = path.dirname(path.resolve(copied)) + path.sep;
+	/** @param {string | null} name */
+	const ownText = name => name !== null && !name.startsWith(generated) && existsSync(name);
+	return {
+		name: 'adapter-ws:vite-source-maps',
+		async load(id) {
+			const file = path.relative(path.resolve(copied), id);
+			if (id.startsWith('\0') || file.startsWith('..') || path.isAbsolute(file)) return null;
+			const source = path.resolve(original, file);
+			try {
+				const [json, code, written] = await Promise.all([source + '.map', id, source].map(name => readFile(name, 'utf8')));
+				const map = JSON.parse(json);
+				if (typeof map.mappings !== 'string' || code !== written) return null;
+				const base = path.resolve(path.dirname(source), map.sourceRoot ?? '');
+				const sources = map.sources.map(name => name && path.resolve(base, name));
+				const sourcesContent = map.sourcesContent?.map((text, i) => ownText(sources[i]) ? text : null);
+				return { code, map: { ...map, sourceRoot: undefined, sources, sourcesContent } };
+			} catch {
+				return null;
+			}
+		}
+	};
+}
+
+/**
  * Bundle a user-authored server module (the ws-handler fallback) through
  * esbuild, resolving SvelteKit aliases ($lib, kit.alias) and the $env / $app
  * virtual modules the way the app's own build would.
@@ -406,10 +447,11 @@ async function esbuildServerModule(builder, entry, outfile, aliases) {
 	}
 	const viteMod = await resolveHostModule('vite', hostRoot);
 	const publicPrefix = kitConfig.env?.publicPrefix ?? 'PUBLIC_';
+	const privatePrefix = kitConfig.env?.privatePrefix ?? '';
 	// Like SvelteKit, resolve env.dir from the working directory.
 	const envDir = path.resolve(kitConfig.env?.dir ?? '');
 	const allEnv = viteMod && typeof viteMod.loadEnv === 'function'
-		? viteMod.loadEnv('production', envDir, '')
+		? viteMod.loadEnv(viteCliMode(), envDir, '')
 		: { ...process.env };
 	const version = kitConfig.version?.name ?? '';
 	/** @type {Record<string, string>} */
@@ -447,20 +489,18 @@ async function esbuildServerModule(builder, entry, outfile, aliases) {
 					}
 					const isPublic = args.path.includes('/public');
 					const isStatic = args.path.includes('/static');
+					const [allowed, disallowed] = isPublic ? [publicPrefix, privatePrefix] : [privatePrefix, publicPrefix];
 					if (!isStatic) {
-						if (isPublic) {
-							return { contents: `export const env = new Proxy(process.env, { get(t, k) { return typeof k === 'string' && k.startsWith(${JSON.stringify(publicPrefix)}) ? t[k] : undefined; }, ownKeys(t) { return Object.keys(t).filter(k => k.startsWith(${JSON.stringify(publicPrefix)})); }, has(t, k) { return typeof k === 'string' && k.startsWith(${JSON.stringify(publicPrefix)}) && k in t; }, getOwnPropertyDescriptor(t, k) { if (typeof k === 'string' && k.startsWith(${JSON.stringify(publicPrefix)}) && k in t) return { value: t[k], enumerable: true, configurable: true }; return undefined; } });` };
-						}
-						return { contents: 'export const env = process.env;' };
+						return { contents: isPublic || privatePrefix ? renderDynamicEnv(allowed, disallowed) : 'export const env = process.env;' };
 					}
-					return { contents: renderStaticEnv(allEnv, publicPrefix, isPublic, message => builder.log.warn(message)) };
+					return { contents: renderStaticEnv(allEnv, allowed, disallowed, isPublic, message => builder.log.warn(message)) };
 				});
 			}
 		}]
 	});
 }
 
-const OUTPUT_HELP = "out must be a non-empty path to a dedicated directory (e.g. 'build'), separate from the project root and its parents.";
+const OUTPUT_HELP = "out must be a non-empty path to a dedicated directory (e.g. 'build'), separate from the project root, its parents and its source, .git and node_modules folders.";
 
 /** @param {string} directory @param {string} root */
 function assertSeparateOutput(directory, root) {
@@ -510,26 +550,84 @@ function outputDirectory(value) {
 }
 
 /**
+ * The path a directory really has, in the case it really has.
+ * @param {string} directory
+ */
+function realDirectory(directory) {
+	try {
+		return realpathSync.native(directory);
+	} catch (error) {
+		// Some Windows drives, RAM disks for one, do not support the native call.
+		if (error.code !== 'EISDIR') throw error;
+		return realpathSync(directory);
+	}
+}
+
+/**
  * Relative output follows the process working directory, even if Vite was
  * started from a workspace root. An existing directory is removed first, so
  * its real path must not hold the project either, however it was spelled or
  * linked. A link in its place is only unlinked, which leaves its target alone.
  * @param {string} root
  * @param {string} directory
+ * @param {string[]} sources files and folders of the project that must survive, from its root
  */
-function resolveOutputDirectory(root, directory) {
+function resolveOutputDirectory(root, directory, sources) {
 	const out = path.resolve(directory);
 	assertSeparateOutput(out, root);
+	for (const source of sources) assertSeparateOutput(out, path.resolve(root, source));
 	const entry = lstatSync(out, { throwIfNoEntry: false });
 	if (entry && !entry.isSymbolicLink()) {
-		// The native call also gives the case a directory really has.
-		const target = realpathSync.native(out);
-		for (const used of [realpathSync.native(process.cwd()), realpathSync.native(root)]) {
+		const target = realDirectory(out);
+		const project = realDirectory(root);
+		for (const used of [realDirectory(process.cwd()), project]) {
 			assertSeparateOutput(target, used);
 			assertDifferentDirectory(out, used);
 		}
+		for (const source of sources) assertSeparateOutput(target, path.resolve(project, path.relative(root, path.resolve(root, source))));
 	}
 	return out;
+}
+
+/**
+ * Scan a bundled WS handler for `upgradeResponse(..., { 'set-cookie': ... })`
+ * usage. Emits a loud warning at build time because Cloudflare Tunnel and some
+ * other strict edge proxies silently drop WebSocket connections whose 101
+ * response carries Set-Cookie - symptom is 1006 TCP FIN immediately after
+ * open fires server-side. The recommended fix is the `authenticate` hook.
+ *
+ * @param {string} source
+ * @returns {boolean}
+ */
+function detectSetCookieOnUpgrade(source) {
+	// Scan each upgradeResponse( call for a 'set-cookie' / "Set-Cookie" literal
+	// inside its arguments. Works against bundler output (esbuild/rollup/Vite),
+	// which preserves these as literals even after minification rewrites the
+	// surrounding identifiers.
+	const re = /upgradeResponse\s*\(/gi;
+	let match;
+	while ((match = re.exec(source)) !== null) {
+		// Walk forward matching parens to find the end of the call
+		let depth = 1;
+		let i = match.index + match[0].length;
+		let inStr = '';
+		let esc = false;
+		for (; i < source.length && depth > 0; i++) {
+			const c = source[i];
+			if (esc) { esc = false; continue; }
+			if (inStr) {
+				if (c === '\\') esc = true;
+				else if (c === inStr) inStr = '';
+				continue;
+			}
+			if (c === '"' || c === "'" || c === '`') { inStr = c; continue; }
+			if (c === '(') depth++;
+			else if (c === ')') depth--;
+		}
+		const args = source.slice(match.index + match[0].length, i - 1);
+		if (/['"`]\s*set-cookie\s*['"`]/i.test(args)) return true;
+	}
+	return false;
 }
 
 /** @type {import('./index.js').default} */
@@ -844,6 +942,7 @@ export default function (opts = {}) {
 		websocketHandler: websocket?.handler ?? null,
 		websocketPath: websocket?.path ?? null,
 		websocketAuthPath: websocket?.authPath ?? null,
+		websocketAuthorizeWireSubscribe: websocket?.authorizeWireSubscribe,
 
 		// Same contract for the metrics registry. The plugin emits the module as
 		// a chunk of the app's own SSR build, which is what makes the registry
@@ -860,7 +959,9 @@ export default function (opts = {}) {
 			const moduleOptionPath = (specifier) => resolveAliasedModule(specifier, aliases) ?? path.resolve(specifier);
 			const tmp = builder.getBuildDirectory('adapter-ws');
 
-			const out = resolveOutputDirectory(viteRoot ?? process.cwd(), directory);
+			const out = resolveOutputDirectory(viteRoot ?? process.cwd(), directory, [
+				'.git', 'node_modules', kitConfig.outDir, ...Object.values(kitConfig.files ?? {}), ...Object.values(kitConfig.files?.hooks ?? {})
+			].filter(source => typeof source === 'string'));
 			builder.rimraf(out);
 			builder.rimraf(tmp);
 			builder.mkdirp(tmp);
@@ -868,6 +969,9 @@ export default function (opts = {}) {
 			builder.log.minor('Copying assets');
 			builder.writeClient(`${out}/client${kitConfig.paths.base}`);
 			builder.writePrerendered(`${out}/prerendered${kitConfig.paths.base}`);
+			// Copy before the first await. In watch mode SvelteKit 2 does not wait for
+			// the adapter and removes its server output while the assets are compressed.
+			builder.writeServer(tmp);
 
 			if (precompress) {
 				builder.log.minor('Compressing assets');
@@ -878,8 +982,6 @@ export default function (opts = {}) {
 			}
 
 			builder.log.minor('Building server');
-
-			builder.writeServer(tmp);
 
 			if (typeof builder.generateServerInstance === 'function') {
 				builder.generateServerInstance(`${tmp}/manifest.js`, { serverDirectory: tmp });
@@ -1083,6 +1185,8 @@ export default function (opts = {}) {
 					/^ws$/
 				],
 				plugins: [
+					// Absent on the builders of older SvelteKit releases.
+					...(builder.getServerDirectory ? [viteSourceMaps(tmp, builder.getServerDirectory())] : []),
 					nodeResolve({
 						preferBuiltins: true,
 						exportConditions: ['node']
@@ -1172,6 +1276,37 @@ export default function (opts = {}) {
 				);
 			}
 
+			// Scan the bundled WS handler for `upgradeResponse(..., { 'set-cookie': ... })`
+			// and warn loudly. Cloudflare Tunnel and some other strict edge proxies
+			// silently close WebSocket connections whose 101 response carries
+			// Set-Cookie (1006 TCP FIN immediately after the server-side open fires).
+			if (websocket && existsSync(`${tmp}/ws-handler.js`)) {
+				try {
+					const handlerSrc = readFileSync(`${tmp}/ws-handler.js`, 'utf8');
+					if (detectSetCookieOnUpgrade(handlerSrc)) {
+						builder.log.warn(
+							'[adapter-ws] Your upgrade() hook attaches Set-Cookie to the 101 response ' +
+							'via upgradeResponse(). This fails silently behind Cloudflare Tunnel, ' +
+							"Cloudflare's proxy, and some other strict edge proxies: the WebSocket " +
+							'opens, then closes with code 1006 before any frames are exchanged.\n' +
+							'\n' +
+							'Migrate to the `authenticate` hook to refresh session cookies over a ' +
+							'normal HTTP response that works behind every proxy:\n' +
+							'\n' +
+							'  export function authenticate({ cookies }) {\n' +
+							"    const session = validateSession(cookies.get('session'));\n" +
+							'    if (!session) return false;\n' +
+							"    cookies.set('session', renewSession(session), { httpOnly: true, secure: true, sameSite: 'lax', path: '/' });\n" +
+							'  }\n' +
+							'\n' +
+							'Then opt in from the client: connect({ auth: true }).\n' +
+							'This warning is safe to ignore if you do not deploy behind Cloudflare.'
+						);
+					}
+				} catch {
+					// Scanner is best-effort; ignore IO errors
+				}
+			}
 			// A function waiting-room template cannot be serialized into the
 			// build, so it would be dropped in silence and the operator would
 			// get the built-in page believing theirs was in use. The template

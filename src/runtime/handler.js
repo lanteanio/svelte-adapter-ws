@@ -20,6 +20,7 @@ import { isMainThread, threadId, workerData } from 'node:worker_threads';
 import { env } from './env.js';
 import { monotonicNow, wallEpoch, setTimer, clearTimer } from './runtime.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine, adapterErrorMessage } from './error-registry.js';
+import { emitLifecycleEvent } from './diagnostic.js';
 import { base } from 'MANIFEST';
 import {
 	ssl_cert, ssl_key, is_tls, origin, xff_depth, body_size_limit,
@@ -33,12 +34,13 @@ import { metricsRegistry } from './metrics-bridge.js';
 import { wireAssertionMetrics } from './utils/assertions.js';
 import { HTTP_DURATION_BUCKETS } from './transport-metrics.js';
 import { handleRequest as dispatchRequest, installRealtimeRoutes } from './handler/request.js';
-import { start as lifecycleStart, shutdown as lifecycleShutdown, drain as drainRequests, closeConnections, whenAborted, beginDrain, lifecycleState, isDraining, shouldCloseHttp, abortInFlightRequests } from './handler/lifecycle.js';
+import { start as lifecycleStart, shutdown as lifecycleShutdown, drain as drainRequests, closeConnections, dispose, beginDrain, lifecycleState, isDraining, shouldCloseHttp, abortInFlightRequests } from './handler/lifecycle.js';
+import { whenAborted } from './utils/closing-hook.js';
 import { platform } from './handler/platform.js';
 import { stopPressureSampler } from './handler/pressure.js';
 import { reconnect_dispersal_ms, ADMIN_PATH } from './handler/config.js';
 
-export { beginDrain, lifecycleState, isDraining, platform };
+export { beginDrain, lifecycleState, isDraining, dispose, platform };
 
 // The cluster surface the worker branch of the process entry consumes: the
 // relay receive pair delivers a sibling worker's pre-stamped publishes into
@@ -66,8 +68,9 @@ let shutdownRun = null;
  * again. The entry hands its signal and deadline in; a consumer that only
  * names `timeoutMs` gets the same sequence under a budget derived from it.
  *
- * @param {{ timeoutMs?: number, reason?: string | null, signal?: AbortSignal | null, deadline?: number | null }} [opts]
+ * @param {{ timeoutMs?: number, reason?: string | null, signal?: AbortSignal | null, deadline?: number | null, dispose?: boolean }} [opts]
  *   `timeoutMs` 0 or undefined with no `signal` is the no-budget spelling.
+ *   `dispose` says that the caller runs `dispose()` afterwards.
  * @returns {Promise<boolean>} whether every in-flight request finished before
  *   the budget expired - the one thing an operator reading the exit needs
  */
@@ -78,7 +81,7 @@ export function shutdown(opts = {}) {
 	return shutdownRun;
 }
 
-/** @param {{ timeoutMs?: number, reason?: string | null, signal?: AbortSignal | null, deadline?: number | null }} opts */
+/** @param {{ timeoutMs?: number, reason?: string | null, signal?: AbortSignal | null, deadline?: number | null, dispose?: boolean }} opts */
 async function runShutdown(opts) {
 	beginDrain();
 	let signal = opts.signal ?? null;
@@ -106,7 +109,7 @@ async function runShutdown(opts) {
 		// The hook, then the door: the listen socket closes only once the app
 		// has had its say, and WebSocket clients are told to go only after
 		// that - the order the hook is documented against.
-		await lifecycleShutdown({ reason: opts.reason ?? null, signal, deadline });
+		await lifecycleShutdown({ reason: opts.reason ?? null, signal, deadline, dispose: opts.dispose });
 		stopPressureSampler();
 		if (realtime) {
 			// A WebSocket never ends on its own, so 'no budget' cannot mean 'wait
@@ -198,7 +201,10 @@ declareSingleValuedProxyHeaders([protocol_header, host_header, port_header, addr
 
 cacheDir(path.join(clientDir, base), base, true, STATIC_HEADERS, STATIC_CACHE_CONTROL);
 cacheDir(path.join(prerenderedDir, base), base, false, STATIC_HEADERS, STATIC_CACHE_CONTROL);
-console.log(`[svelte-adapter-ws] Static files indexed in ${(monotonicNow() - _t_static).toFixed(1)}ms (${staticCache.size} entries)`);
+const indexMs = (monotonicNow() - _t_static).toFixed(1);
+emitLifecycleEvent('runtime.static.indexed', 'Static files indexed.',
+	{ threadId, durationMs: Number(indexMs), entries: staticCache.size },
+	() => console.log(`[svelte-adapter-ws] Static files indexed in ${indexMs}ms (${staticCache.size} entries)`));
 
 // - Server construction ------------------------------------------------------
 
@@ -274,6 +280,10 @@ export const server = tlsModule
 	: http.createServer({ ServerResponse: DrainResponse, shouldUpgradeCallback, requireHostHeader: false }, handleRequest);
 // The same routing on a node that ignores the option, before 22.21 and 24.9.
 applyShouldUpgradeCallback(server, shouldUpgradeCallback);
+// Node ends a request after five minutes, however steadily its body arrives.
+// The body reader closes a connection that is too slow, and headersTimeout
+// stays. Set here, because the option would switch that one off as well.
+server.requestTimeout = 0;
 installHttpReads(server, proxy_protocol, WS_ENABLED);
 // A stalled TLS reader holds no encrypted copy of a large static body.
 if (tlsModule) paceStaticTlsWrites(server);
@@ -393,14 +403,22 @@ if (WS_ENABLED) {
 		exactPaths: realtime.exactPaths()
 	});
 	if (realtime.AUTH_ENDPOINT !== null) {
-		console.log(`[svelte-adapter-ws] WebSocket auth endpoint registered at ${realtime.AUTH_ENDPOINT}`);
+		emitLifecycleEvent('runtime.websocket.auth-registered', 'WebSocket auth endpoint registered.',
+			{ threadId, path: realtime.AUTH_ENDPOINT },
+			() => console.log(`[svelte-adapter-ws] WebSocket auth endpoint registered at ${realtime.AUTH_ENDPOINT}`));
 	}
-	console.log(`[svelte-adapter-ws] WebSocket endpoint registered at ${realtime.wsPath()}`);
+	emitLifecycleEvent('runtime.websocket.registered', 'WebSocket endpoint registered.',
+		{ threadId, path: realtime.wsPath() },
+		() => console.log(`[svelte-adapter-ws] WebSocket endpoint registered at ${realtime.wsPath()}`));
 	if (realtime.wsPath() !== '/ws') {
-		console.log(`[svelte-adapter-ws] Client must match: connect({ path: '${realtime.wsPath()}' })`);
+		emitLifecycleEvent('runtime.websocket.client-path', 'The client must use the configured WebSocket path.',
+			{ threadId, path: realtime.wsPath() },
+			() => console.log(`[svelte-adapter-ws] Client must match: connect({ path: '${realtime.wsPath()}' })`));
 	}
 	if (admin.adminMounted) {
-		console.log(`[svelte-adapter-ws] Admin route registered at ${ADMIN_PATH}/*`);
+		emitLifecycleEvent('runtime.admin.registered', 'Admin route registered.',
+			{ threadId, path: ADMIN_PATH },
+			() => console.log(`[svelte-adapter-ws] Admin route registered at ${ADMIN_PATH}/*`));
 		// The adapter cannot see whether the app's admin() handler gates its own
 		// requests, so it says so once at boot. An operator who HAS gated it sets
 		// `adminAuthAcknowledged: true` to silence the line - a warning that

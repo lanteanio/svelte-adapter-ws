@@ -125,7 +125,7 @@ export const DATA_CLASSES = Object.freeze({
 });
 
 export const NO_DATA_POLICIES = Object.freeze({
-	registry_zero: 'A registered counter exists at zero before its first event.',
+	registry_zero: 'A registered counter without labels exists at zero before its first event. One with labels has no line until then.',
 	zero_when_complete: 'A complete snapshot emits the registered counter family at zero.',
 	last_sample: 'A local gauge exists only after the registry has a value.',
 	incomplete_until_sampled: 'A required unsampled gauge makes the snapshot incomplete.',
@@ -186,7 +186,7 @@ export const PRESSURE_REASON_CODES = Object.freeze({
 /**
  * Every metric the runtime registers on an operator-supplied registry.
  *
- * @type {readonly Signal[]}
+ * @type {readonly (Pick<Signal, 'name' | 'type' | 'labels' | 'unit' | 'scope' | 'aggregate' | 'help'> & Partial<Signal>)[]}
  */
 const SIGNAL_DEFINITIONS = [
 	// - HTTP --------------------------------------------------------------
@@ -237,10 +237,9 @@ const SIGNAL_DEFINITIONS = [
 	{ name: 'ws_backpressure_connections', type: 'gauge', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Sampled connections holding a backpressured outbound queue' },
 	{ name: 'ws_dropped_frames_total', type: 'counter', labels: [], unit: null, scope: 'worker', aggregate: 'sum', help: 'Outbound WebSocket frames dropped under backpressure' },
 	{ name: 'ws_dropped_bytes_total', type: 'counter', labels: [], unit: 'bytes', scope: 'worker', aggregate: 'sum', help: 'Outbound WebSocket payload bytes dropped under backpressure' },
-	// A refusal is decided pre-hoc on the publishing worker: nothing was
-	// delivered locally and nothing was relayed, unlike the backpressure drops
-	// above, which shed frames already accepted for delivery.
-	{ name: 'egress_refused_total', type: 'counter', labels: ['scope'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them' },
+	// A local refusal stops delivery and the worker relay before backpressure
+	// can shed frames. An external bus makes its own relay decision.
+	{ name: 'egress_refused_total', type: 'counter', labels: ['scope'], unit: null, scope: 'worker', aggregate: 'sum', help: 'Publishes refused by a local egress ceiling. No local delivery or worker relay. A Redis bus can still relay them' },
 	// Eviction under the ledger cap restarts a live window, so the evicted key
 	// stops being held to its ceiling for the rest of it. The symptom is FEWER
 	// refusals, which is indistinguishable from healthy traffic - this is what
@@ -322,7 +321,7 @@ const LABEL_DOMAINS = Object.freeze({
 	}),
 	upgrade_rejected_total: Object.freeze({
 		reason: Object.freeze({ kind: 'enum', dataClass: 'operational', values: Object.freeze([
-			'auth_rate_limit', 'siege', 'cursor_lane', 'over_capacity', 'connection_capacity', 'duplicate_header',
+			'auth_rate_limit', 'shutdown', 'siege', 'cursor_lane', 'over_capacity', 'connection_capacity', 'duplicate_header',
 			'ambiguous_framing', 'malformed_handshake', 'ip_rate_limit', 'bad_origin', 'deferred_overflow', 'auth_timeout', 'auth_rejected',
 			'hook_error'
 		]) })

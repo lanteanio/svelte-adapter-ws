@@ -1,4 +1,4 @@
-import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from '../utils/response-headers.js';
+import { responseConnectionHeaders, responseContentLength, isResponseHopHeader, responseHeaderBytes } from '../utils/response-headers.js';
 import { isSet } from 'node:util/types';
 // The realtime engine: WebSocket upgrade admission, connection lifecycle,
 // the JSON control-frame demux, and the authenticate preflight endpoint.
@@ -16,23 +16,27 @@ import { closeDrainOptions, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, 
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
 import {
-	WS_ATTRIBUTION, WS_CAPS, WS_LEASE, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_PLATFORM,
+	WS_CAPS, WS_LEASE, WS_PENDING_REQUESTS, WS_PENDING_RESUMES, WS_PLATFORM,
 	WS_PUBLISH_GRANT, WS_SESSION_ID, WS_ANNOUNCED_SHARED_IDS, WS_TOPIC_IDS, WS_SHARED_COHORTS, WS_STATS, WS_SUBSCRIPTIONS,
 	beginPendingSubscribe, pendingSubscribeTotal, settlePendingSubscribe,
 	settleHeldSubscribe, membershipUnconfirmed, heldLandingWouldAck, heldSubscribeIsAuthorized, settleDeniedSubscribe, landPendingSubscribe, unwindRevokedMembership,
 	tombstonePendingSubscribe, isPendingSubscribeCancelled,
 	releaseDerivedSubscriptions, hasAnyPrefixSubscribeGate, runPrefixSubscribeGate, isSubscriptionSettled,
-	declareConnectionSlots, copyUpgradeUserData, followHook, hookRuns
+	declareConnectionSlots, copyUpgradeUserData, joinedByServer, leaveAsPage, runningServerGrants, WS_UPGRADE_GRANTS, WS_UPGRADE_STARTED
 } from '../utils/ws-symbols.js';
+import { buildRequest } from '../utils/request-signal.js';
 import { MAX_PENDING_RESUMES_PER_CONNECTION, MAX_PENDING_SUBSCRIBES_PER_CONNECTION, MAX_SUBSCRIPTIONS_PER_CONNECTION } from '../utils/caps.js';
 import { LEAVE_CLOSE_CODE } from '../utils/close-contract.js';
 import { LIVENESS_CAP, LIVENESS_FRAME, isLivenessProbe, livenessReply, clockReply } from './liveness.js';
-import { deliveryAuthorization } from './delivery-authorization.js';
+import { deliveryAuthorization, skippedEvents } from './delivery-authorization.js';
+import { markSocketClosed, markSocketOpen, openUserData } from '../utils/socket-receiver.js';
+import { runSubscribeBatchHook } from '../utils/subscribe-hook-runner.js';
+import { flushWireRetirements, sendWireRetirement } from '../utils/wire-retirement.js';
 import {
 	carriesPreParsedEnvelope, deniesWireSystemTopicSubscribe, deniesWireSubscribePreHook,
 	deniesWireSubscribeLanding, wantsRecover, recoverIsRevoked,
 	deniesRefLessRecover, deniesRefLessRecoverBatch, recoverRequiresRefFrame,
-	exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap
+	exceedsSubscriptionCap, exceedsPendingSubscribeCap, exceedsPendingResumeCap, wireSubscribeArmed
 } from '../utils/subscribe-policy.js';
 import { isValidWireTopic } from '../utils/topic.js';
 import { assert, fatal, wireAssertionMetrics } from '../utils/assertions.js';
@@ -48,23 +52,23 @@ import { PRESSURE_REASON_CODES } from '../observability-manifest.js';
 import { parentPort, threadId, workerData } from 'node:worker_threads';
 import { isOriginAllowed, isAuthOriginAccepted, canonicalizeAllowedOrigins, describeUnsafeSameOriginConfig } from '../utils/origin.js';
 import { createAttributionFailureReporter, installAttribution } from '../utils/attribution.js';
-import { reportEmptyUpgradeAnswer, reportResumeHookError, reportSubscribeBatchHookError, reportSubscribeBatchResultError, reportSubscribeHookError } from '../utils/hook-failure-diagnostic.js';
+import { reportEmptyUpgradeAnswer, reportResumeHookError, reportSubscribeHookError } from '../utils/hook-failure-diagnostic.js';
 import { reportRecoverHookError } from '../utils/recover-hook-diagnostic.js';
-import { isUpgradeResponse, snapshotUpgradeHeaders } from '../utils/upgrade-headers.js';
+import { isUpgradeResponse, snapshotUpgradeHeaders, warnSetCookieOnUpgradeOnce } from '../utils/upgrade-headers.js';
 import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './upgrade-refusal.js';
 import { collectRequestHeaders, isFramingHeader } from '../utils/request-headers.js';
 import { createSlidingWindowLimiter, MAX_RATE_KEY_LEN } from '../utils/rate-limiter.js';
 import { addressScope } from '../utils/address.js';
-import { activeTraceContext, recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { activeTraceContext, recordTraceException, traceHttp, traceOperation, tracingEnabled } from '../tracing.js';
 import { incomingTraceContext } from './trace-parent.js';
 import { resolveRequestId } from '../utils/request-id.js';
 import {
-	containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork, messageOverloadedFrame
+	containMessageWorkFailure, createMessageAdmission, runAdmittedMessageHook, runAdmittedMessageWork
 } from '../utils/message-admission.js';
 import {
 	createUpgradeAdmission, negotiateRejection, isCursorLaneUpgrade, resolveWaitingRoom,
 	createWaitingRoomRequest, sendWaitingRoomPage, buildAccessibleCapacityRefusalPage,
-	jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter
+	jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, SHUTDOWN_REFUSAL, createPollCounter
 } from '../utils/upgrade-admission.js';
 import { createPosture, recordAdmissionRefusal } from '../utils/pressure.js';
 import { startPostureExport } from '../utils/posture-export.js';
@@ -76,7 +80,7 @@ import { waitingRoomRenderer } from '../waiting-room-renderer-bridge.js';
 import { parseCookies, createCookies } from '../cookies.js';
 import {
 	leaseGrantFrame, leaseReportedSaturation,
-	controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG, DEFAULT_GRANT
+	controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG
 } from '../wire.js';
 import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, clearTimer, setIntervalTimer } from '../runtime.js';
 import { createDeadlineQueue, createFixedDelayQueue } from '../utils/timing-wheel.js';
@@ -84,10 +88,10 @@ import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diag
 import { privateValueMetadata } from '../utils/observability-privacy.js';
 import { ADAPTER_ERROR_IDS, REQUEST_CLOSED_DETAIL, adapterConsoleLine, adapterErrorDefinition, adapterErrorMessage } from '../error-registry.js';
 import { wsModule } from '../ws-handler-bridge.js';
-import { noticeOpenSubscribe } from '../utils/open-subscribe-notice.js';
+import { noticeOpenSubscribe, noticeUngrantedSubscribe } from '../utils/open-subscribe-notice.js';
 import {
 	capCounts, counters, decodeCache, divergenceDiagnostics, GAP_CONFIRM_MS,
-	lastPublishWarnAt, maxSeenSeq, originStreams, pressureSnapshot, topicSubscriberCounts, sharedTopics, staticCache, streamTracking,
+	lastPublishWarnAt, maxSeenSeq, originStreams, pressureSnapshot, sharedTopics, staticCache, streamTracking,
 	subscribeAuth, takeConfirmedGaps, topicPublishStats, wsConnections, wsWrappers
 } from './state.js';
 import { isClosePending } from '../utils/close-frame.js';
@@ -100,37 +104,40 @@ import { seqBound } from './seq-bound.js';
 import { computeStateHash, partitionActiveTopics } from '../invariants.js';
 import { DIVERGENCE_TOPIC_LIMIT, summarizeTopicSequences } from '../divergence-diagnostics.js';
 import { detachWireStates } from './wire-state.js';
-import { normalizePressureThresholds, setOsPressureSources, startPressureSampler } from './pressure.js';
+import { grantSizeFor, normalizePressureThresholds, setOsPressureSources, startPressureSampler } from './pressure.js';
 import { configureEgress } from './egress-budget.js';
-import { WIRE_ID_BATCH_CAP, wireIdRetireFrame, evictUnsubscribedTopicWireIds, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP, leaseGrantSize } from '../wire.js';
+import { WIRE_ID_BATCH_CAP, evictUnsubscribedTopicWireIds, HELLO_OK_CAP, helloOkFrame, WIRE_NO_SEQ_CAP } from '../wire.js';
 import { WIRE_REVISION, incompatibleHello } from '../utils/wire-revision.js';
 import { filterHelloCaps, allowHelloFrame } from '../utils/hello-caps.js';
 import { getWireCodec } from './codec-registry.js';
 import { recordBackpressureDrop } from '../utils/backpressure.js';
-import { accountClosedLogicalSubscriptions, addWireSubscription, isSettledSubscriptionRegistry, removeLogicalSubscription, setSubscriptionAccountingHook } from '../utils/ws-symbols.js';
+import { accountClosedLogicalSubscriptions, addWireSubscription, isSettledSubscriptionRegistry, setSubscriptionAccountingHook } from '../utils/ws-symbols.js';
 import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, ingressRefusedFrame, WIRE_INGRESS_CAP } from './ingress.js';
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame } from './game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './cursor-ingress.js';
 import { markSocketClosing, registerSocket, unregisterSocket } from './topic-registry.js';
 import { wrapWebSocket } from './ws-facade.js';
-import { guardSocketTopics } from '../utils/subscription-topics.js';
-import { platform, resolveSharedTopicOnSubscribe, flushCoalescedFor, hasUserSubscribeHook, sendSubscribeDenied as sendDenied, runSubscribeHook, runUserSubscribeGate, ALLOW_NON_ASCII_TOPICS } from './platform.js';
+import { LogicalSubscriptionSet, guardSocketTopics, receivedTopics, subscribeRecorded } from '../utils/subscription-topics.js';
+import { platform, resolveSharedTopicOnSubscribe, flushCoalescedFor, hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied as sendDenied, runSubscribeHook, runUserSubscribeGate, ALLOW_NON_ASCII_TOPICS } from './platform.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './resume-buffer.js';
 import { bumpIn, createConnStats, setStatsEnabled } from './conn-stats.js';
-import { sendControl, CONTROL_GONE } from './control-egress.js';
+import { sendControl, CONTROL_GONE, CONTROL_REFUSED } from './control-egress.js';
 import { resumedFrame, authorizeResumeTopics, replayDeniedFrame, takeDeferredRecover, takeDeferredRecovers, returnDeferredRecover } from '../utils/resume-authorization.js';
 import { wsDebug, origin as pinnedOrigin, get_origin, isTrustedProxyPeer, host_header, protocol_header, port_header, address_header, bodyLimitFor, is_tls, resolveClientIp, resolveTransportAddress, armCloseHookAccounting } from './config.js';
 import { isPayloadTooLargeError, upgradeTurn, endOpenTurns, missesHost, send400, send413, send500, endText, bodylessLength, statusAllowsBody, stageHeaders, settleEscapedRequest, assertResponseStatus, takesWebSocketRoute, scanRawFraming } from './http-helpers.js';
 import { webSocketHandshakeRefusal, isWebSocketUpgradeAttempt, readRawHandshake, WEBSOCKET_VERSION } from '../utils/ws-handshake.js';
 import { invalidRequestTarget } from '../utils/request-target.js';
 import { discardResponseBody, readResponseBytes } from './response-body.js';
-import { openRequestSignal, closeRequestSignal } from './lifecycle.js';
+import { openRequestSignal, closeRequestSignal, refusesUpgrades } from './lifecycle.js';
 import { discardRefusedBody, readBody } from './ssr.js';
 import { runUnsubscribeHook } from '../utils/unsubscribe-hook.js';
 import { knownWsExports, createOpenContext, getMountedMessageHook, runOpenHook, runDrainHook, runCloseHook } from '../utils/hook-boundary.js';
 
 const OPEN = 1;
-deliveryAuthorization.setIdleHandler(flushCoalescedFor);
+deliveryAuthorization.setIdleHandler((ws) => {
+	const userData = openUserData(ws);
+	if (userData) sendOwed(ws, userData);
+});
 
 // A bare alias, deliberately. This module is imported only from inside the
 // `if (WS_ENABLED)` branch, and the build sets WS_ENABLED from the same
@@ -224,7 +231,7 @@ registerCursorMoveIngress();
 // even if a pre-existing mismatch is encountered; the assertion makes that
 // corruption visible while the clamp prevents it from poisoning pressure and
 // every subsequent close.
-function adjustTotalSubscriptions(delta, topic) {
+function adjustTotalSubscriptions(delta, _topic, excessDelta = 0) {
 	const next = counters.totalSubscriptions + delta;
 	if (next < 0) {
 		assert(false, 'subs.total-negative', { totalSubscriptions: next });
@@ -232,11 +239,10 @@ function adjustTotalSubscriptions(delta, topic) {
 	} else {
 		counters.totalSubscriptions = next;
 	}
-	if (typeof topic !== 'string') return;
-	const held = topicSubscriberCounts.get(topic) || 0;
-	const nextHeld = held + delta;
-	if (nextHeld > 0) topicSubscriberCounts.set(topic, nextHeld);
-	else topicSubscriberCounts.delete(topic);
+	if (excessDelta !== 0) {
+		const nextExcess = counters.excessSubscriptions + excessDelta;
+		counters.excessSubscriptions = nextExcess < 0 ? 0 : nextExcess;
+	}
 }
 if (setSubscriptionAccountingHook(adjustTotalSubscriptions)) {
 	emitOperationalEvent({
@@ -740,7 +746,7 @@ function bindMetricsRegistry(registry, preMirrored) {
 			'relay_frame_refused_total', 'Publishes refused by the sender-side relay frame ceiling or the fixed 65535-byte UTF-8 name limit; publish/batched lanes retain local delivery, coalesced performs none and refused values reach no sibling workers', ['lane']
 		));
 		const mEgressRefused = containMetricInstrument(METRICS?.counter(
-			'egress_refused_total', 'Publishes refused by a configured egress ceiling; nothing was delivered or relayed for them', ['scope']
+			'egress_refused_total', 'Publishes refused by a local egress ceiling. No local delivery or worker relay. A Redis bus can still relay them', ['scope']
 		));
 		const mEgressEvicted = containMetricInstrument(METRICS?.counter(
 			'egress_window_evicted_total', 'Live usage windows evicted at the ledger cap; each one stops enforcing its ceiling for the rest of its window', ['scope']
@@ -1099,6 +1105,31 @@ wss.on('headers', (headers, req) => {
 	headers.push('Date: ' + new Date(wallEpoch()).toUTCString()); // determinism-allow: formats the injected wall clock
 });
 
+// Names that suggest a credential or personal data in the user data, which
+// every server-side handler can read through ws.getUserData().
+const SENSITIVE_KEY_PATTERNS = [
+	'token', 'secret', 'password', 'key', 'session', 'credential',
+	'email', 'phone', 'ssn', 'dob', 'iban', 'creditcard', 'cc', 'pin'
+];
+/** @type {Set<string>} names already warned about */
+const warnedUserDataKeys = new Set();
+
+/** Warn once for each such name. @param {object} userData */
+function warnSensitiveUserData(userData) {
+	for (const key of Object.keys(userData)) {
+		if (warnedUserDataKeys.has(key)) continue;
+		const lower = key.toLowerCase();
+		if (!SENSITIVE_KEY_PATTERNS.some((s) => lower.includes(s))) continue;
+		warnedUserDataKeys.add(key);
+		console.warn(
+			'[svelte-adapter-ws/runtime.websocket] userData key "' + key + '" may contain sensitive data. ' +
+			'userData is accessible to all server-side handlers via ws.getUserData(). ' +
+			'Store sensitive data outside userData and reference it by a non-sensitive ID.\n' +
+			'  See: https://svti.me/userdata-sensitive'
+		);
+	}
+}
+
 /**
  * Record one REJECTED admission: the counter always, and a span when a tracing
  * provider is armed, so a trace shows why a socket never opened. Accepted
@@ -1269,6 +1300,7 @@ function headerValue(req, name) {
  * @param {Buffer} head
  */
 export async function handleUpgrade(req, socket, head) {
+	const startedAt = processMonotonicNow();
 	// Own the socket's 'error' event for the whole admission window. Until
 	// wss.handleUpgrade hands the socket to ws, nothing is listening: a client
 	// that resets the TCP connection while the admission hook is parked makes
@@ -1352,11 +1384,18 @@ export async function handleUpgrade(req, socket, head) {
 	// A validated WebSocket handshake always receives a retry response.
 	// Browser navigation is handled by the separate HTTP route. Every refused
 	// lane uses the posture-widened Retry-After, room or no room.
-	const serveUpgradeRefusal = () => {
-		refuseUpgrade(socket, 503, 'Server is at upgrade capacity, please retry', [
+	const serveUpgradeRefusal = (text = 'Server is at upgrade capacity, please retry') => {
+		refuseUpgrade(socket, 503, text, [
 			['retry-after', String(refusalRetryAfter())]
 		]);
 	};
+
+	// The app's shutdown hook is taking apart what a new connection would use.
+	if (refusesUpgrades()) {
+		noteUpgradeRejection(undefined, 'shutdown', req);
+		serveUpgradeRefusal(SHUTDOWN_REFUSAL);
+		return;
+	}
 
 	// Siege refuses every NEW upgrade at static-serve cost, even while the gate
 	// has free slots - no slot is acquired, so an existing connection is never
@@ -1641,9 +1680,11 @@ export async function handleUpgrade(req, socket, head) {
 			if (wrapped) {
 				const responseHeaders = snapshotUpgradeHeaders(/** @type {any} */ (result).headers);
 				if (responseHeaders && Object.keys(responseHeaders).length > 0) {
+					warnSetCookieOnUpgradeOnce(responseHeaders);
 					upgradeExtraHeaders.set(req, responseHeaders);
 				}
 			}
+			if (typeof userData === 'object') warnSensitiveUserData(userData);
 			// Reading application properties can throw. Finish the snapshot
 			// under the hook's error handling before scheduling acceptance.
 			merged = copyUpgradeUserData(userData);
@@ -1679,6 +1720,13 @@ export async function handleUpgrade(req, socket, head) {
 	const acceptUpgrade = () => {
 		// Between admission and a paced execution the client may have hung up.
 		if (socket.destroyed) { observeUpgradeOutcome(socket, 'aborted'); releaseInFlight(); return; }
+		// It was waiting for its hook or its turn when the shutdown hook started.
+		if (refusesUpgrades()) {
+			noteUpgradeRejection(headers, 'shutdown', directPeerTrusted);
+			releaseInFlight();
+			serveUpgradeRefusal(SHUTDOWN_REFUSAL);
+			return;
+		}
 		try {
 			if (!merged.remoteAddress) merged.remoteAddress = clientIp;
 			try {
@@ -1695,6 +1743,8 @@ export async function handleUpgrade(req, socket, head) {
 					try {
 						// Only the accept callback transfers the permit to close.
 						declareConnectionSlots(merged);
+						merged[WS_UPGRADE_GRANTS] = !!wsModule.upgrade && wsOptions.wireSubscribeStated !== true;
+						merged[WS_UPGRADE_STARTED] = startedAt;
 						if (connectionPermitHeld) {
 							connectionPermits.set(ws, connectionPermitHeld);
 							connectionPermitHeld = false;
@@ -1763,6 +1813,33 @@ export async function handleUpgrade(req, socket, head) {
 const failedOpenConnections = new WeakSet();
 
 /** @this {import('ws').WebSocket} @param {Error} err */
+/**
+ * What a connection is owed once it takes frames again. A refused window goes
+ * ahead of the coalesced values: the client may be holding sends for it.
+ */
+function sendOwed(ws, userData) {
+	const lease = userData[WS_LEASE];
+	if (lease && lease.regrant) {
+		const grant = grantSizeFor(ws);
+		lease.granted = grant.count;
+		sendLeaseGrant(ws, lease, grant);
+	}
+	flushWireRetirements(ws, sendControl);
+	flushCoalescedFor(ws);
+	skippedEvents.resume(ws, userData);
+}
+
+/**
+ * Hand a lease window to the client. A grant refused past the backpressure
+ * limit is not lost: the slot is marked and sendOwed sends a fresh one. Without
+ * that, a client whose replenish was answered while the server was backed up
+ * keeps its queued sends until it queues enough more to ask again.
+ */
+function sendLeaseGrant(ws, slot, grant) {
+	slot.regrant = sendControl(ws, leaseGrantFrame(grant.count, grant.ttlMs)) === CONTROL_REFUSED;
+	if (slot.regrant && !deliveryAuthorization.armed) skippedEvents.kept(ws);
+}
+
 function onConnectionError(err) {
 	if (this.readyState !== 1) markSocketClosing(this);
 	if (/** @type {any} */ (err)?.code !== 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH') {
@@ -1771,7 +1848,8 @@ function onConnectionError(err) {
 }
 
 /** @param {number} byteLength */
-function onDrop(byteLength) {
+function onDrop(facade, byteLength) {
+	skippedEvents.lost(facade, openUserData(facade));
 	counters.droppedFrames++;
 	counters.droppedBytes += byteLength;
 	recordBackpressureDrop(counters, { byteLength });
@@ -1793,7 +1871,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	}
 	registerSocket(rawWs);
 	/** @type {any} */ (rawWs)._socket?.once('end', () => markSocketClosing(rawWs));
-	userData[WS_SUBSCRIPTIONS] = new Set();
+	userData[WS_SUBSCRIPTIONS] = new LogicalSubscriptionSet();
 
 	// A platform slot already set on a fresh open is unrecoverable structural
 	// corruption: a re-entrant or duplicate open on the same handle. Continuing
@@ -1845,14 +1923,15 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 		onEnded: () => {
 			finishClose(serverEnd ? serverEnd.code : 0, serverEnd ? serverEnd.reason : Buffer.alloc(0));
 		},
-		onDrop,
+		onDrop: (byteLength) => onDrop(facade, byteLength),
 		onDrain: (f) => {
 			if (!deliveryAuthorization.drain(f)) return;
-			flushCoalescedFor(f);
+			sendOwed(f, userData);
 			if (wsModule.drain) runDrainHook(wsModule, f, { platform: userData[WS_PLATFORM] });
 		},
 		peerFacadeOf
 	});
+	markSocketOpen(facade);
 	guardSocketTopics(facade);
 
 	// Attribution: resolved once, before the app open hook, fail-closed.
@@ -1984,7 +2063,9 @@ function observeWsMessage(kind, outcome, messages, duration, startedAt) {
 /** @param {object} facade @param {any} rejection */
 function rejectApplicationMessage(facade, rejection) {
 	mMessageAdmissionRejected?.inc({ reason: rejection.reason, scope: rejection.scope });
-	sendControl(facade, messageOverloadedFrame(rejection));
+	// A flood of refused messages is answered once a second.
+	const notice = messageAdmission.notice(facade, rejection);
+	if (notice !== null) sendControl(facade, notice);
 }
 
 /**
@@ -2007,7 +2088,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 	// block and the app hook. Only an actual 0x03 frame pays the cap lookup.
 	if (isBinary && buf[0] === WIRE_CLOCK_SYNC_TAG && userData[WS_CAPS]?.has(LIVENESS_CAP)) {
 		const reply = clockReply(buf);
-		if (reply) sendControl(facade, reply);
+		if (reply) sendControl(facade, reply, null, true);
 		return;
 	}
 	if (isBinary && buf[0] === 0x03) {
@@ -2067,14 +2148,20 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 					if (rawWs.readyState !== 1 || isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS])) break;
 					const topic = topics[i];
 					if (typeof topic !== 'string') continue;
+					// A reader leaving the page does not take the connection out of a
+					// group that server code joined.
+					if (joinedByServer(userData, topic)) continue;
 					tombstonePendingSubscribe(userData, topic);
-					{ const subsSet = userData[WS_SUBSCRIPTIONS]; if (subsSet instanceof Set) removeLogicalSubscription(subsSet, topic); }
-					try { facade.unsubscribe(topic); } catch { /* closed */ }
+					// Observer taps go with the topic, except those server code keeps.
+					releaseDerivedSubscriptions(facade, topic, true);
+					let left;
+					try { left = leaveAsPage(facade, userData[WS_SUBSCRIPTIONS], topic); }
+					catch { counters.closedWsAborts++; break; }
 					if (userData[WS_PUBLISH_GRANT] === topic) userData[WS_PUBLISH_GRANT] = undefined;
 					// Drop the cohort memberships + release the shared wire-id ref for a
 					// shared topic, so an unsubscribed client stops receiving its
 					// cohort-split publishes. No-op for an ordinary topic.
-					const sharedEntry = sharedTopics.get(topic);
+					const sharedEntry = left ? sharedTopics.get(topic) : undefined;
 					if (sharedEntry !== undefined) {
 						const retired = leaveSharedCohort(facade, userData, topic, sharedEntry, true);
 						if (retired !== undefined) (retiredIds ??= []).push(retired);
@@ -2087,7 +2174,6 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 						message: 'A client topic subscription was removed.',
 						attributes: { topicRef: privateValueMetadata(topic, 'topic').ref }
 					}));
-					releaseDerivedSubscriptions(facade, topic);
 					runUnsubscribeHook(wsModule.unsubscribe, facade, topic, { platform: userData[WS_PLATFORM] });
 				}
 				const evicted = evictUnsubscribedTopicWireIds(userData, WS_TOPIC_IDS, WS_SUBSCRIPTIONS);
@@ -2096,7 +2182,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 					else for (const id of evicted) retiredIds.push(id);
 				}
 				if (retiredIds?.length && wsConnections.has(facade) && !isClosePending(facade) && !isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS]) && userData[WS_CAPS]?.has(WIRE_ID_BATCH_CAP)) {
-					sendControl(facade, wireIdRetireFrame(retiredIds));
+					sendWireRetirement(facade, retiredIds, sendControl);
 				}
 				return;
 			}
@@ -2116,7 +2202,7 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				userData[WS_CAPS] = caps;
 				if (sharedTopics.size > 0) {
 					const joins = [];
-					for (const topic of userData[WS_SUBSCRIPTIONS] ?? []) {
+					for (const topic of receivedTopics(userData[WS_SUBSCRIPTIONS])) {
 						const entry = sharedTopics.get(topic);
 						if (entry) joins.push({ topic, entry });
 					}
@@ -2126,25 +2212,23 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 				// first window, so a re-sent hello does not reset the gate.
 				let lease;
 				if (caps.has('lease') && !userData[WS_LEASE]) {
-					const grantCount = leaseGrantSize({
-						heapRatio: counters.lastHeapUsedRatio,
-						subscriberRatio: wsConnections.size > 0 ? counters.totalSubscriptions / wsConnections.size : 0
-					});
-					// Only the client queues sends or checks the deadline. The
-					// server needs the last grant for backlog reporting.
-					userData[WS_LEASE] = { granted: grantCount, saturation: 0 };
-					lease = { count: grantCount, ttlMs: DEFAULT_GRANT.ttlMs };
+					const grant = grantSizeFor(facade);
+				// Only the client queues sends or checks the deadline. The server
+				// needs the last grant for backlog reporting.
+				userData[WS_LEASE] = { granted: grant.count, saturation: 0, saturationTick: -1, regrant: false };
+				lease = grant;
 				}
 				if (caps.has(HELLO_OK_CAP)) {
-					sendControl(facade, helloOkFrame({
+					const sent = sendControl(facade, helloOkFrame({
 						t: wallEpoch(), lease, ingress: caps.has(WIRE_INGRESS_CAP),
 						liveness: caps.has(LIVENESS_CAP), noSeq: caps.has(WIRE_NO_SEQ_CAP)
 					}));
+					if (lease) userData[WS_LEASE].regrant = sent === CONTROL_REFUSED;
 					return;
 				}
 				if (lease) {
 					sendControl(facade, '{"type":"lease-ok"}');
-					sendControl(facade, leaseGrantFrame(lease.count, lease.ttlMs));
+					sendLeaseGrant(facade, userData[WS_LEASE], lease);
 				}
 				if (caps.has(WIRE_INGRESS_CAP)) sendControl(facade, ingressOkFrame());
 				if (caps.has(LIVENESS_CAP)) sendControl(facade, LIVENESS_FRAME);
@@ -2187,14 +2271,21 @@ function handleMessage(rawWs, facade, userData, raw, isBinary) {
 			if (msg.type === 'request-n') {
 				const slot = userData[WS_LEASE];
 				if (slot) {
-					slot.saturation = leaseReportedSaturation(msg.queued, slot.granted);
-					if (slot.saturation > counters.leaseSaturationPeak) counters.leaseSaturationPeak = slot.saturation;
-					const regrant = leaseGrantSize({
-						heapRatio: counters.lastHeapUsedRatio,
-						subscriberRatio: wsConnections.size > 0 ? counters.totalSubscriptions / wsConnections.size : 0
-					});
-					slot.granted = regrant;
-					sendControl(facade, leaseGrantFrame(regrant, DEFAULT_GRANT.ttlMs));
+					// Counted once per connection and pressure window, so no client can
+					// lift the reading of the whole worker by itself.
+					const reported = leaseReportedSaturation(msg.queued, slot.granted);
+					const tick = counters.leaseSaturationTick;
+					if (slot.saturationTick !== tick) {
+						slot.saturationTick = tick;
+						slot.saturation = reported;
+						counters.leaseSaturationWindowSum += reported;
+					} else if (reported > slot.saturation) {
+						counters.leaseSaturationWindowSum += reported - slot.saturation;
+						slot.saturation = reported;
+					}
+					const grant = grantSizeFor(facade);
+					slot.granted = grant.count;
+					sendLeaseGrant(facade, slot, grant);
 				}
 				return;
 			}
@@ -2215,14 +2306,6 @@ const runGameApplicationWork = (facade, context) => {
 	const clusterSafe = gameLaneClusterSafe(workerData);
 	return relayClientGame(facade, context.platform, clusterSafe, grantTopic, context.msg, sendControl);
 };
-
-/** @param {any} facade @param {string} topic @param {number | string | null} ref */
-function sendSubscribed(facade, topic, ref) {
-	if (ref === null) return;
-	// Carry the topic's current generation on the ack so a later resume can
-	// detect a reset seq space.
-	sendControl(facade, JSON.stringify({ type: 'subscribed', topic, ref, epoch: platform.topicEpoch(topic) }));
-}
 
 /** @param {unknown} ref @returns {ref is number | string} */
 function hasRefValue(ref) {
@@ -2267,7 +2350,17 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 		sendDenied(facade, msg.topic, ref, 'RATE_LIMITED');
 		return;
 	}
-	if (deniesWireSubscribePreHook({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: !isNew && !membershipUnconfirmed(userData, msg.topic), topic: msg.topic })) {
+	const topicUngranted = () => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && !membershipUnconfirmed(userData, msg.topic), topic: msg.topic });
+	let refused = topicUngranted();
+	// A platform.subscribe that still waits for its hook decides instead.
+	const grant = refused ? runningServerGrants(facade, [msg.topic]) : undefined;
+	if (grant !== undefined) {
+		await grant;
+		if (isSettledSubscriptionRegistry(subs) || !wsConnections.has(facade)) return;
+		refused = topicUngranted();
+	}
+	if (refused) {
+		noticeUngrantedSubscribe(subscribeAuth.enabled, workerData?.startupNotices);
 		sendDenied(facade, msg.topic, ref, 'FORBIDDEN');
 		return;
 	}
@@ -2298,7 +2391,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	// Post-await held re-check - except when a gap-fill was requested: live
 	// membership arriving during the await carries no history.
 	const _wantsRecover = wantsRecover({ hasResumeHook: wsModule.resume, recover });
-	if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(userData, msg.topic, pendingToken), topic: msg.topic })) {
+	if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(userData, msg.topic, pendingToken), topic: msg.topic })) {
 		if (settleDeniedSubscribe(userData, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 			unwindRevokedMembership(facade, msg.topic);
 			runUnsubscribeHook(wsModule.unsubscribe, facade, msg.topic, { platform: userData[WS_PLATFORM] });
@@ -2342,7 +2435,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	let covered;
 	const _recoverRevoked = recoverIsRevoked({
 		held: subs instanceof Set && subs.has(msg.topic) && heldLandingWouldAck(userData, msg.topic, pendingToken),
-		wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !hasUserSubscribeHook()),
+		wireAuthz: wireSubscribeArmed(subscribeAuth.enabled, userData) && (subscribeAuth.strict || !hasUserSubscribeHook()),
 		cancelled: isPendingSubscribeCancelled(userData, msg.topic, pendingToken),
 		topic: msg.topic
 	});
@@ -2365,13 +2458,14 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 				platform: userData[WS_PLATFORM]
 			});
 		} catch (err) {
+			capture.failed = true;
 			reportRecoverHookError(err);
 		}
 		if (stopClosedSubscribe()) {
 			if (capture) discardResumeCapture(capture);
 			return;
 		}
-		if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(userData, msg.topic, pendingToken), topic: msg.topic })) {
+		if (subs.has(msg.topic) && deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic) && heldSubscribeIsAuthorized(userData, msg.topic, pendingToken), topic: msg.topic })) {
 			discardResumeCapture(capture);
 			if (settleDeniedSubscribe(userData, msg.topic, pendingToken, subs.has(msg.topic)) === 'deny-unwind') {
 				unwindRevokedMembership(facade, msg.topic);
@@ -2383,7 +2477,8 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 		if (subs.has(msg.topic)) {
 			const heldVerdictR = settleHeldSubscribe(userData, msg.topic, pendingToken);
 			if (heldVerdictR === 'ack') {
-				discardResumeCapture(capture);
+				// Server code joined meanwhile: the buffer holds the frames from before that.
+				if (flushResumeTopic(capture, msg.topic, coveredSeqFor(covered, msg.topic))) return;
 				sendSubscribed(facade, msg.topic, ref);
 				return;
 			}
@@ -2404,7 +2499,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	// the grant is marked: stamping this attempt as post-revocation authority
 	// and then refusing the install left a revoked sibling's landing reading
 	// that mark as current. The batch lane checks first as well.
-	const allowed = !deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic), topic: msg.topic });
+	const allowed = !deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: hasUserSubscribeHook() && !subscribeAuth.strict, held: subs.has(msg.topic), topic: msg.topic });
 	// Landing settle: a revocation that bumped this subscribe's epoch while
 	// the hook was parked means the grant is discarded, not installed.
 	if (!landPendingSubscribe(facade, userData, msg.topic, pendingToken, allowed)) {
@@ -2413,13 +2508,13 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 		return;
 	}
 	try {
-		facade.subscribe(msg.topic);
+		subscribeRecorded(facade, subs, msg.topic);
 	} catch {
 		if (capture) discardResumeCapture(capture);
 		counters.closedWsAborts++;
 		return;
 	}
-	addWireSubscription(subs, msg.topic, ref, subscribeAuth.enabled);
+	addWireSubscription(subs, msg.topic, ref, subscribeAuth.strict);
 	// A flush that closed the connection leaves nobody to cohort or to ack:
 	// every send below would charge a closed-socket abort for a close this
 	// runtime performed itself, so the landing stops here.
@@ -2485,11 +2580,18 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	// One reading of the app's hooks per frame - the reload path reassigns
 	// them, and a per-topic read could split one frame across two versions.
 	const _hasUserHook = hasUserSubscribeHook();
-	const _wireAuthz = subscribeAuth.enabled && (subscribeAuth.strict || !_hasUserHook);
+	const _wireAuthz = wireSubscribeArmed(subscribeAuth.enabled, userData) && (subscribeAuth.strict || !_hasUserHook);
 	const _authzSubs = userData[WS_SUBSCRIPTIONS];
+	const ungranted = (/** @type {string} */ t) => deniesWireSubscribePreHook({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: _hasUserHook && !subscribeAuth.strict, held: _authzSubs instanceof Set && _authzSubs.has(t) && !membershipUnconfirmed(userData, t), topic: t });
 	const authzDenied = _wireAuthz
-		? valid.map((t) => deniesWireSubscribePreHook({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: _authzSubs instanceof Set && _authzSubs.has(t) && !membershipUnconfirmed(userData, t), topic: t }))
+		? valid.map(ungranted)
 		: null;
+	const grants = authzDenied !== null ? runningServerGrants(facade, valid, authzDenied) : undefined;
+	if (authzDenied !== null && grants !== undefined) {
+		await grants;
+		if (isSettledSubscriptionRegistry(_authzSubs) || !wsConnections.has(facade)) return;
+		for (let i = 0; i < valid.length; i++) authzDenied[i] = ungranted(valid[i]);
+	}
 	// In-flight authorization capacity: topics beyond the pending budget take
 	// no further part in the frame.
 	const headroom = MAX_PENDING_SUBSCRIBES_PER_CONNECTION - pendingSubscribeTotal(userData);
@@ -2538,29 +2640,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 	/** @type {Array<string | null> | null} */
 	let perTopicDenials = null;
 	if (wsModule.subscribeBatch && hookTopics.length > 0) {
-		try {
-			const ctx = { platform: userData[WS_PLATFORM], wireTopics: hookWireTopics };
-			const result = await (hookRuns.storage === null
-				? wsModule.subscribeBatch(facade, hookTopics, ctx)
-				: followHook(wsModule, wsModule.subscribeBatch, facade, hookTopics, ctx));
-			batchDenials = Object.create(null);
-			if (result && typeof result === 'object') {
-				try {
-					for (const [topic, val] of Object.entries(result)) {
-						if (val === false) batchDenials[topic] = 'FORBIDDEN';
-						else if (typeof val === 'string') batchDenials[topic] = val;
-					}
-				} catch (err) {
-					reportSubscribeBatchResultError(err);
-					batchDenials = Object.create(null);
-					for (const t of hookTopics) batchDenials[t] = 'INTERNAL_ERROR';
-				}
-			}
-		} catch (err) {
-			reportSubscribeBatchHookError(err);
-			batchDenials = Object.create(null);
-			for (const t of hookTopics) batchDenials[t] = 'INTERNAL_ERROR';
-		}
+		batchDenials = await runSubscribeBatchHook(wsModule, wsModule, facade, hookTopics, hookWireTopics);
 	} else if (wsModule.subscribe) {
 		perTopicDenials = await Promise.all(valid.map((t, i) =>
 			(authzDenied !== null && authzDenied[i]) || (prefixGateResults !== null && prefixGateResults[i].denial !== null)
@@ -2608,7 +2688,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 			// across two authorization models.
 			const denial = (authzDenied !== null && authzDenied[i] ? 'FORBIDDEN' : null)
 				?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-				?? (recoverIsRevoked({ held: held && heldLandingWouldAck(userData, t, batchTokens[i]) && (!subscribeAuth.enabled || (_hasUserHook && !subscribeAuth.strict) || heldSubscribeIsAuthorized(userData, t, batchTokens[i])), wireAuthz: subscribeAuth.enabled && (subscribeAuth.strict || !_hasUserHook), cancelled: isPendingSubscribeCancelled(userData, t, batchTokens[i]), topic: t }) ? 'FORBIDDEN' : null)
+				?? (recoverIsRevoked({ held: held && heldLandingWouldAck(userData, t, batchTokens[i]) && (!wireSubscribeArmed(subscribeAuth.enabled, userData) || (_hasUserHook && !subscribeAuth.strict) || heldSubscribeIsAuthorized(userData, t, batchTokens[i])), wireAuthz: wireSubscribeArmed(subscribeAuth.enabled, userData) && (subscribeAuth.strict || !_hasUserHook), cancelled: isPendingSubscribeCancelled(userData, t, batchTokens[i]), topic: t }) ? 'FORBIDDEN' : null)
 				?? (batchDenials !== null ? (batchDenials[hookTopic] ?? null) : (perTopicDenials !== null ? perTopicDenials[i] : null));
 			if (denial !== null) continue;
 		const alreadyPlanned = !held && plannedNew !== null && plannedNew.has(t);
@@ -2643,8 +2723,12 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 					platform: userData[WS_PLATFORM]
 				});
 			} catch (err) {
+				batchCapture.failed = true;
 				reportRecoverHookError(err);
 			}
+			// Honor only a per-topic map: a bare number would apply one floor to
+			// every topic and could skip a lagging one.
+			if (typeof batchCovered !== 'object') batchCovered = undefined;
 			if (stopClosedBatch()) {
 				if (batchCapture) discardResumeCapture(batchCapture);
 				return;
@@ -2662,12 +2746,13 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 			const hookTopic = prefixGateResults !== null ? prefixGateResults[i].topic : topic;
 			const denial = (authzDenied?.[i] ? 'FORBIDDEN' : null)
 				?? (prefixGateResults !== null ? prefixGateResults[i].denial : null)
-				?? (deniesWireSubscribeLanding({ armed: subscribeAuth.enabled, hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(userData, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
+				?? (deniesWireSubscribeLanding({ armed: wireSubscribeArmed(subscribeAuth.enabled, userData), hasUserHook: _hasUserHook && !subscribeAuth.strict, held: held && heldSubscribeIsAuthorized(userData, topic, batchTokens[i]), topic }) ? 'FORBIDDEN' : null)
 				?? (batchDenials !== null
 					? (batchDenials[hookTopic] ?? null)
 					: (perTopicDenials !== null ? perTopicDenials[i] : null))
 				?? (recoverSeqs !== null && capDenied !== null ? (capDenied[topic] ?? null) : null);
 			if (denial !== null) {
+				if (authzDenied?.[i]) noticeUngrantedSubscribe(subscribeAuth.enabled, workerData?.startupNotices);
 				// Refused for capacity after the hook admitted it: no membership,
 				// but state the hook may have set up.
 				const capped = !held && capDenied !== null && capDenied[topic] === denial;
@@ -2682,6 +2767,7 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 			if (held) {
 				const heldVerdict = settleHeldSubscribe(userData, topic, batchTokens[i]);
 				if (heldVerdict === 'ack') {
+					if (batchCapture && flushResumeTopic(batchCapture, topic, coveredSeqFor(batchCovered, topic))) break;
 					sendSubscribed(facade, topic, ref);
 					continue;
 				}
@@ -2705,22 +2791,18 @@ async function handleSubscribeBatch(rawWs, facade, userData, msg) {
 				continue;
 			}
 			try {
-				facade.subscribe(topic);
+				subscribeRecorded(facade, udSubs, topic);
 			} catch {
 				counters.closedWsAborts++;
 				continue;
 			}
-			addWireSubscription(udSubs, topic, ref, subscribeAuth.enabled);
+			addWireSubscription(udSubs, topic, ref, subscribeAuth.strict);
 			subscribed++;
 			// A close here ends the connection, so the topics after this one
 			// have nobody to ack and nothing to flush to. Stop the loop; the
 			// discard below still closes their buffers, and it reads no socket.
 			if (batchCapture) {
-				// Batch: honor only a per-topic map watermark; a bare number is ambiguous
-				// across topics (it would apply one floor to all and could wrongly skip a
-				// lagging topic), so ignore it here - the pre-window floor covers that topic.
-				const cov = (batchCovered !== null && typeof batchCovered === 'object') ? coveredSeqFor(batchCovered, topic) : undefined;
-				if (flushResumeTopic(batchCapture, topic, cov)) break;
+				if (flushResumeTopic(batchCapture, topic, coveredSeqFor(batchCovered, topic))) break;
 			}
 			const sharedEntry = resolveSharedTopicOnSubscribe(topic);
 			if (sharedEntry !== undefined) {
@@ -2765,7 +2847,7 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 			epochs: lastSeenEpochs,
 			allowNonAscii: ALLOW_NON_ASCII_TOPICS,
 			allowSystem: ALLOW_SYSTEM_TOPIC_SUBSCRIBE,
-			authorizationInForce: subscribeAuth.enabled || Boolean(wsModule.subscribe) || Boolean(wsModule.subscribeBatch)
+			authorizationInForce: wireSubscribeArmed(subscribeAuth.enabled, userData) || Boolean(wsModule.subscribe) || Boolean(wsModule.subscribeBatch)
 		});
 		for (const [topic, reason] of authorized.refused) {
 			if (sendControl(facade, replayDeniedFrame(topic, reason)) === CONTROL_GONE) return;
@@ -2806,7 +2888,9 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
  * @param {Buffer} reason
  */
 function closeConnection(rawWs, facade, userData, code, reason) {
+	markSocketClosed(facade);
 	deliveryAuthorization.closed(facade);
+	skippedEvents.closed(facade);
 	const reasonBuf = reason || Buffer.alloc(0);
 	const reasonAB = reasonBuf.buffer.slice(reasonBuf.byteOffset, reasonBuf.byteOffset + reasonBuf.byteLength);
 	messageAdmission.close(facade);
@@ -2834,13 +2918,12 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 	// The app close hook fires only for a connection whose open completed
 	// (an attribution refusal never opened).
 	if (userData[WS_SESSION_ID] !== undefined && wsModule.close != null) {
-		const leave = code === LEAVE_CLOSE_CODE;
 		const recovery = deliveryAuthorization.isRecoveryClose(facade) ? { recovery: true } : undefined;
 		const ctx = stats
 			? {
 				code,
 				message: reasonAB,
-				leave,
+				leave: code === LEAVE_CLOSE_CODE,
 				...recovery,
 				platform: closePlatform,
 				subscriptions: subs,
@@ -2851,7 +2934,7 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 				bytesIn: stats.bytesIn,
 				bytesOut: stats.bytesOut
 			}
-			: { code, message: reasonAB, leave, ...recovery, platform: closePlatform, subscriptions: subs };
+			: { code, message: reasonAB, leave: code === LEAVE_CLOSE_CODE, ...recovery, platform: closePlatform, subscriptions: subs };
 		runCloseHook(wsModule, facade, ctx);
 	}
 	// Leave the live set FIRST, before any other release. Everything below is
@@ -2868,11 +2951,18 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 	// capability counts must not include this connection by then.
 	capCounts.adjust(userData[WS_CAPS], null);
 	releaseConnectionPermitFor(rawWs);
-	userData[WS_CAPS] = undefined;
+	Reflect.set(userData, WS_CAPS, undefined);
 	accountClosedLogicalSubscriptions(subs);
-	if (userData[WS_LEASE]) userData[WS_LEASE] = undefined;
+	const lease = userData[WS_LEASE];
+	if (lease) {
+		if (lease.saturationTick === counters.leaseSaturationTick && lease.saturation > 0) {
+			counters.leaseSaturationWindowSum = Math.max(0, counters.leaseSaturationWindowSum - lease.saturation);
+			lease.saturation = 0;
+		}
+		Reflect.set(userData, WS_LEASE, undefined);
+	}
 	detachWireStates(facade, userData);
-	userData[WS_TOPIC_IDS] = undefined;
+	Reflect.set(userData, WS_TOPIC_IDS, undefined);
 	// Release each shared-topic wire-id reference this connection held so
 	// the server-wide id table reclaims a topic on its last cohort leave.
 	// The topic registry drops the cohort subscriptions themselves below.
@@ -2882,7 +2972,7 @@ function closeConnection(rawWs, facade, userData, code, reason) {
 	if (sharedCohorts) { for (const t of sharedCohorts) { releaseSharedWireId(t); pruneSharedTopic(t); } sharedCohorts.clear(); }
 	releaseSharedJsonCohorts(userData);
 	userData[WS_ANNOUNCED_SHARED_IDS]?.clear();
-	userData[WS_ANNOUNCED_SHARED_IDS] = undefined;
+	Reflect.set(userData, WS_ANNOUNCED_SHARED_IDS, undefined);
 	unregisterSocket(rawWs);
 	wsWrappers.delete(rawWs);
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] close code=%d connections=%d', code, wsConnections.size);
@@ -2906,7 +2996,7 @@ export const AUTH_ENDPOINT = typeof wsModule.authenticate === 'function' ? WS_AU
  * @param {import('node:http').IncomingMessage} req
  * @param {import('node:http').ServerResponse} res
  * @param {string} pathname
- * @param {{ aborted: boolean, signal?: AbortSignal | null, cancelResponse?: (() => void) | null, finishBody?: (() => Promise<boolean>) | null }} state the request edge's own abort flag
+ * @param {{ aborted: boolean, signal?: import('../utils/request-signal.js').RequestAbort | null, cancelResponse?: (() => void) | null, finishBody?: (() => Promise<boolean>) | null }} state the request edge's own abort flag
  * @returns {boolean}
  */
 export function tryAuthenticateRoute(req, res, pathname, state) {
@@ -3007,14 +3097,13 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 	let cookies;
 	const controller = openRequestSignal(res, state, true);
 	try {
-		request = new Request(baseOrigin + url, {
+		request = buildRequest(baseOrigin + url, {
 			method: 'POST',
 			headers,
 			body,
-			signal: controller.signal,
 			// @ts-expect-error node accepts half-duplex request bodies
 			duplex: 'half'
-		});
+		}, controller);
 		cookies = createCookies(headers['cookie'], request.url);
 	} catch {
 		closeRequestSignal(controller);
@@ -3069,15 +3158,15 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 				else if (result.body) buf = await readResponseBytes(result.body, state);
 				if (state.aborted) return;
 				if (state.finishBody && !await state.finishBody()) return;
-				/** @type {Array<[string, string | string[]]>} */
+				/** @type {Array<[string, string | Buffer | Array<string | Buffer>]>} */
 				const outHeaders = [];
 				const nominated = responseConnectionHeaders(result.headers);
 				for (const [hk, hv] of result.headers) {
 					if (hk === 'set-cookie' || hk === 'content-length' || hk === 'date' || isResponseHopHeader(hk, nominated)) continue;
-					outHeaders.push([hk, hv]);
+					outHeaders.push([hk, responseHeaderBytes(hv)]);
 				}
 				const outCookies = [
-					...(nominated?.has('set-cookie') ? [] : result.headers.getSetCookie()),
+					...(nominated?.has('set-cookie') ? [] : result.headers.getSetCookie().map(responseHeaderBytes)),
 					...cookies._serialize()
 				];
 				if (outCookies.length > 0) outHeaders.push(['set-cookie', outCookies]);
@@ -3124,7 +3213,7 @@ export function tryAuthenticateRoute(req, res, pathname, state) {
 			});
 			send500(res, authRequestId);
 		});
-	const result = tracingEnabled ? traceOperation('adapter.http.websocket-authenticate', {
+	const result = tracingEnabled ? traceHttp('adapter.http.websocket-authenticate', res, {
 		kind: 'server',
 		parent: incomingTraceContext(headers, directPeerTrusted),
 		attributes: {

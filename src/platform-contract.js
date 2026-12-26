@@ -5,7 +5,7 @@ export { definePlatformContract, assertPlatformContract, INVALID_PLATFORM_CONTRA
 
 /**
  * All public Platform member names, including per-request and per-connection
- * context fields. This inventory describes the ws contract, not the
+ * context fields. This inventory describes the uWS contract, not the
  * capabilities implemented by another adapter or an arbitrary platform object.
  */
 export const PLATFORM_MEMBERS = Object.freeze([
@@ -32,8 +32,10 @@ export const PLATFORM_MEMBERS = Object.freeze([
 	"metricsSnapshot",
 	"monotonic",
 	"now",
+	"observeDelivery",
 	"onPressure",
 	"onPublishRate",
+	"prepareSend",
 	"pressure",
 	"processId",
 	"protection",
@@ -44,6 +46,7 @@ export const PLATFORM_MEMBERS = Object.freeze([
 	"publishWire",
 	"publishWireBatch",
 	"random",
+	"ready",
 	"registerWireCodec",
 	"relayCoalesced",
 	"request",

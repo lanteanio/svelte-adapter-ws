@@ -162,13 +162,14 @@ const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[
 const NEEDS_SPELLING = /[^\t\x20-\x7e]/;
 
 /**
- * A value that needs more than a copy, spelled and then checked by node.
+ * A value that needs more than a copy, spelled and then checked by node. A
+ * Buffer holds the bytes themselves.
  *
  * @param {string} name
- * @param {string | number} value
+ * @param {string | number | Buffer} value
  */
 function spelledValue(name, value) {
-	const spelled = typeof value === 'string' ? wireValue(value) : value;
+	const spelled = typeof value === 'string' ? wireValue(value) : Buffer.isBuffer(value) ? value.toString('latin1') : value;
 	validateHeaderValue(name, spelled);
 	return spelled;
 }
@@ -184,15 +185,16 @@ function spelledValue(name, value) {
  * headers back out would change that answer too, since node stops sending
  * Date once `date` is removed and forgets a `connection: close`.
  *
- * Values go out as `wireValue` spells them, so a value past ASCII reaches the
- * wire as its UTF-8 bytes on every lane that relays one.
+ * Text goes out as `wireValue` spells it, so a value past ASCII reaches the
+ * wire as its UTF-8 bytes. Values of a Fetch `Headers` are bytes already and
+ * come as `responseHeaderBytes` gives them.
  *
  * An array of entries is read in place, and a second list is made only for a
  * set that has a value to spell: this runs once per relayed response, and most
  * header sets are short and ASCII.
  *
  * @param {import('node:http').ServerResponse} res
- * @param {Iterable<[string, string | string[]]>} entries
+ * @param {Iterable<[string, string | Buffer | Array<string | Buffer>]>} entries
  */
 export function stageHeaders(res, entries) {
 	const list = Array.isArray(entries) ? entries : [...entries];
@@ -255,6 +257,21 @@ export function bodylessLength(status, declaredLength, headOnly) {
 
 // Every one of these is length-framed through endText. The bodies are fixed,
 // so the length is exact rather than an estimate.
+
+/**
+ * Whether endBodyless can carry the close flag for this answer to a request
+ * other than HEAD: only when it reports a length (see there). A HEAD never
+ * has a body to close behind.
+ *
+ * @param {number} status
+ * @param {string | null | undefined} declaredLength
+ */
+export function bodylessCanClose(status, declaredLength) {
+	if (status === 204) return false;
+	if (status !== 304) return true;
+	const length = declaredLength ? parseInt(declaredLength, 10) : NaN;
+	return Number.isSafeInteger(length) && length >= 0;
+}
 
 /** @param {number} status */
 export function statusAllowsBody(status) {
@@ -810,13 +827,14 @@ export function send413(res) {
 /**
  * @param {import('node:http').ServerResponse} res
  * @param {string} [requestId]
+ * @param {string} [text]
  */
-export function send500(res, requestId) {
+export function send500(res, requestId, text = 'Internal Server Error') {
 	if (res.headersSent) return;
 	/** @type {Record<string, string>} */
 	const headers = { 'content-type': 'text/plain' };
 	if (requestId) headers['x-request-id'] = requestId;
-	endText(res, 500, headers, 'Internal Server Error');
+	endText(res, 500, headers, text);
 }
 
 const FORBIDDEN_405_RAW =

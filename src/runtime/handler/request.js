@@ -12,7 +12,7 @@ import { serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets
 import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, finishProbe, releaseInflight, releaseRefusal, send400, send405, send500, sendRequestLine400, servePipelined, takesWebSocketRoute } from './http-helpers.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from '../utils/request-headers.js';
 import { handleSSR } from './ssr.js';
-import { traceOperation, tracingEnabled } from '../tracing.js';
+import { traceHttp, tracingEnabled } from '../tracing.js';
 import { incomingTraceContext } from './trace-parent.js';
 import { lifecycleState, requestDone, openRequestSignal, closeRequestSignal } from './lifecycle.js';
 import { monotonicNow } from '../runtime.js';
@@ -179,6 +179,7 @@ function serveRequest(req, res) {
 			if (headerCheck === 2) {
 				send400(res, true);
 			} else {
+				res.setHeader('cache-control', 'no-store');
 				if (req.method === 'HEAD') res.setHeader('content-length', '2');
 				res.end('OK', 'latin1');
 			}
@@ -190,6 +191,7 @@ function serveRequest(req, res) {
 			} else {
 				const lifecycle = lifecycleState();
 				res.statusCode = lifecycle === 'ready' ? 200 : 503;
+				res.setHeader('cache-control', 'no-store');
 				if (req.method === 'HEAD') res.setHeader('content-length', String(lifecycle.length));
 				res.end(lifecycle, 'latin1');
 			}
@@ -211,9 +213,9 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 	// the wire, after which no error response can be sent; `closedByServer`
 	// marks an abort this runtime caused (a source that failed mid-body), so
 	// the failure is still reported where a client-initiated abort stays silent.
-	/** @type {{ aborted: boolean, responseStarted: boolean, closedByServer: boolean, bodyReceived: boolean, signal: AbortSignal | null, cancelResponse: (() => void) | null }} */
+	/** @type {{ aborted: boolean, responseStarted: boolean, closedByServer: boolean, bodyReceived: boolean, signal: import('../utils/request-signal.js').RequestAbort | null, cancelResponse: (() => void) | null }} */
 	const state = { aborted: false, responseStarted: false, closedByServer: false, bodyReceived: false, signal: null, cancelResponse: null };
-	/** @type {AbortController | null} */
+	/** @type {import('../utils/request-signal.js').RequestAbort | null} */
 	let signalController = null;
 	// The RED observation rides the SAME terminal hook as the in-flight
 	// accounting, so probes, realtime routes, static assets and SSR are all
@@ -280,9 +282,9 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 		// The probes are length-framed like every other fixed-shape answer:
 		// uWS derives a length from the body it is handed, and a balancer
 		// probing with HEAD gets no size at all when the header is absent.
-		// The length is the only header written: the family's probes carry no
-		// content-type.
+		// They carry no content-type, and a cache must not hold their answer.
 		if (HEALTH_CHECK_PATH && pathname === HEALTH_CHECK_PATH) {
+			res.setHeader('cache-control', 'no-store');
 			if (method === 'HEAD') res.setHeader('content-length', '2');
 			res.end('OK');
 			return;
@@ -292,6 +294,7 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 			// `draining` or `closed` behind a 503.
 			const lifecycle = lifecycleState();
 			res.statusCode = lifecycle === 'ready' ? 200 : 503;
+			res.setHeader('cache-control', 'no-store');
 			if (method === 'HEAD') res.setHeader('content-length', String(lifecycle.length));
 			res.end(lifecycle);
 			return;
@@ -361,7 +364,7 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 			ifModifiedSince
 		);
 		if (tracingEnabled) {
-			traceOperation('adapter.http.static', {
+			traceHttp('adapter.http.static', res, {
 				kind: 'server',
 				parent: incomingTraceContext(h, req.socket),
 				attributes: { 'http.request.method': method, 'http.route.type': 'static' }
@@ -503,7 +506,7 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 			ifModifiedSince
 		);
 		const served = tracingEnabled
-			? traceOperation('adapter.http.prerendered', {
+			? traceHttp('adapter.http.prerendered', res, {
 				kind: 'server',
 				parent: incomingTraceContext(h, req.socket),
 				attributes: { 'http.request.method': method, 'http.route.type': 'prerendered' }
@@ -529,7 +532,7 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 				ifModifiedSince
 			);
 			if (tracingEnabled) {
-				traceOperation('adapter.http.static', {
+				traceHttp('adapter.http.static', res, {
 					kind: 'server',
 					parent: incomingTraceContext(h, req.socket),
 					attributes: { 'http.request.method': method, 'http.route.type': 'static' }

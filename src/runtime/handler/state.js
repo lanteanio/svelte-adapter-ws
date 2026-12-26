@@ -2,10 +2,14 @@
 // static index, and the lifecycle machine read and write the same objects
 // without circular imports.
 
-import { assertPublishRateTopic } from '../utils/pressure.js';
 import { processMonotonicNow } from '../runtime.js';
 import { MAX_RELAY_STREAMS } from '../utils/relay-streams.js';
 import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
+import { assertPublishRateTopic, topPublishRates } from '../utils/pressure.js';
+import { detachName } from '../utils/topic.js';
+import { numSubscribers } from './topic-registry.js';
+import { receivesTopic } from '../utils/subscription-topics.js';
+import { WS_SUBSCRIPTIONS } from '../utils/ws-symbols.js';
 
 /** @typedef {{ filePath: string, byteLength: number, ino: number, dev: number, mtimeMs: number }} DiskBody */
 /** @typedef {Buffer | DiskBody} StaticBody */
@@ -38,9 +42,9 @@ import { createDivergenceDiagnosticStore } from '../divergence-diagnostics.js';
 export const staticCache = new Map();
 
 /**
- * The AbortController behind each in-flight SSR and admin request's
- * `request.signal`. Shutdown aborts whatever is still here when its drain budget
- * runs out. @type {Set<AbortController>}
+ * What ends the `request.signal` of each in-flight SSR and admin request.
+ * Shutdown aborts whatever is still here when its drain budget runs out.
+ * @type {Set<import('../utils/request-signal.js').RequestAbort>}
  */
 export const requestSignals = new Set();
 
@@ -68,6 +72,7 @@ export const counters = {
 	draining: false,
 	/** Monotonic ref allocator for platform.request frames. */
 	nextRequestRef: 1,
+	sendToAsyncWarned: false,
 	/** Frames shed past maxBackpressure since boot. */
 	droppedFrames: 0,
 	/** Payload bytes shed past maxBackpressure since boot. */
@@ -165,6 +170,15 @@ export const counters = {
 	totalSubscriptions: 0,
 	/** Worst client-reported send-gate backlog since the last sample. */
 	leaseSaturationPeak: 0,
+	// Sum of each connection's highest report in the open pressure window: a
+	// connection counts for at most 1, and a close takes its share out again.
+	leaseSaturationWindowSum: 0,
+	// The pressure window's number, to count a connection once in it.
+	leaseSaturationTick: 0,
+	// Sum across live connections of max(0, connSubs - LEASE_SUB_CONTRIBUTION_CAP):
+	// what grantSizeFor() leaves out, so one connection with very many topics
+	// does not narrow the windows of the others.
+	excessSubscriptions: 0,
 	/** The wall ratio the last sample measured (sizes lease grants). */
 	lastHeapUsedRatio: 0,
 	/** @type {number | null} No sample or no known memory wall. */
@@ -265,7 +279,9 @@ const MAX_RESUME_BUFFERED_FRAMES = 4096;
 /**
  * Append a live frame to every open resume buffer for `topic`. Called from each
  * fan-out site (local publish, cross-worker relay receive) AFTER its guard has
- * confirmed `resumeBuffers.size > 0`, so the common path never reaches here.
+ * confirmed `resumeBuffers.size > 0`, so the common path never reaches here. A
+ * connection that holds the topic at this moment gets the live frame itself, so
+ * its buffer has only what the flush still owes it.
  * @param {string} topic
  * @param {number | null} seq
  * @param {string} envelope
@@ -277,6 +293,7 @@ export function captureResumeFrame(topic, seq, envelope, compress, epoch = null,
 	if (set === undefined) return;
 	for (const b of set) {
 		if (excludeWs !== null && (b.ws === excludeWs || (b.ws && b.ws === wsWrappers.get(excludeWs)))) continue;
+		if (receivesTopic(b.ws?.getUserData?.()?.[WS_SUBSCRIPTIONS], topic)) continue;
 		if (b.frames.length >= MAX_RESUME_BUFFERED_FRAMES) { b.overflow = true; continue; }
 		b.frames.push({ seq, envelope, compress, epoch });
 	}
@@ -343,6 +360,7 @@ export function recordSeen(seenMap, topic, seq, bound) {
 	foreignSeqRecorded = true;
 	const prev = seenMap.get(topic);
 	if (prev === undefined) {
+		detachName(topic);
 		seenMap.set(topic, seq);
 		// A topic new to the map - the cold path; the bound caps the
 		// observational registry the same way the counter map is capped.
@@ -1051,7 +1069,12 @@ export const capCounts = createCapCounts(KNOWN_CAPABILITIES);
  * @type {Map<string, { capability: string, bin: string, json: string }>}
  */
 export const sharedTopics = new Map();
-export const topicSubscriberCounts = new Map();
+
+/**
+ * Open connections on a topic, by a subscription or by `ws.subscribe()`. The
+ * topic registry of the transport is the one index of both.
+ */
+export const topicSubscribers = { count: numSubscribers };
 
 /** Maximum number of registered shared-topic prefixes per worker/server. */
 export const MAX_SHARED_TOPIC_PREFIXES = 128;
@@ -1187,16 +1210,16 @@ export const pressureSnapshot = {
 export const publishRateWindow = { rates: null, fallback: null };
 
 // Non-enumerable, so the snapshot's data shape - what spreads, key walks and
-// serialisers see - is unchanged. A lookup only: no allocation per call.
-Object.defineProperty(pressureSnapshot, 'publishRateFor', {
-	value: function publishRateFor(topic) {
-		assertPublishRateTopic(topic);
-		if (publishRateWindow.rates === null) return null;
-		return publishRateWindow.rates.get(topic) ?? publishRateWindow.fallback;
+// serialisers see - is unchanged. publishRateFor allocates nothing per call.
+Object.defineProperties(pressureSnapshot, {
+	publishRateFor: {
+		value: function publishRateFor(topic) {
+			assertPublishRateTopic(topic);
+			if (publishRateWindow.rates === null) return null;
+			return publishRateWindow.rates.get(topic) ?? publishRateWindow.fallback;
+		}
 	},
-	enumerable: false,
-	writable: false,
-	configurable: false
+	topPublishRates: { value: (limit) => topPublishRates(publishRateWindow, limit) }
 });
 
 /** onPressure transition listeners. @type {Set<(snapshot: object) => void>} */

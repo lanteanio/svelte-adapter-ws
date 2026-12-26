@@ -1,8 +1,9 @@
+import { buildRequest as newRequest } from '../utils/request-signal.js';
 import { ServerResponse, validateHeaderName, validateHeaderValue } from 'node:http';
 import { promisify } from 'node:util';
 import { isPromise } from 'node:util/types';
 import { responseConnectionHeaders, responseContentLength, isResponseHopHeader } from '../utils/response-headers.js';
-import { readReady, readReadyChunks, releaseReadAllowance } from './response-read.js';
+import { bodyIsSpent, discardBody, noteEmptyBody, readReady, readReadyChunks, releaseReadAllowance } from './response-read.js';
 import { responseChunkBytes } from './response-body.js';
 import { brotliCompress, brotliCompressSync, gzip, gzipSync, constants as zlibConstants } from 'node:zlib';
 import { server } from '../_init.js';
@@ -10,7 +11,7 @@ import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId } from '../utils/request-id.js';
 import { randomUuid, monotonicNow, microtask, setTimer, clearTimer, setImmediateTimer } from '../runtime.js';
-import { DRAIN_ALLOWANCE, PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, endText, bodylessLength, statusAllowsBody, assertResponseStatus, wireValue } from './http-helpers.js';
+import { DRAIN_ALLOWANCE, PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, bodylessLength, statusAllowsBody, assertResponseStatus } from './http-helpers.js';
 import { canonicalizeAddress } from '../utils/address.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, trusted_proxies, resolveClientIp } from './config.js';
@@ -19,7 +20,7 @@ import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, 
 import { inOwnTurn, markOutputPending, releaseTurnIfFull } from './http-helpers.js';
 import { httpReadHeld, markShortHttpStatus } from './read-turn.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
-import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
+import { recordTraceException, traceHttp, tracingEnabled } from '../tracing.js';
 import { incomingTraceContext } from './trace-parent.js';
 
 /* global ENV_PREFIX */
@@ -42,7 +43,8 @@ const MAX_SSR_DEDUP_BODY = 512 * 1024;
 // receive throughput of 16 KiB/s.
 const RECEIVE_DEADLINE_MS = 10_000;
 const RECEIVE_REFRESH_BYTES = 160 * 1024;
-const RESPONSE_DRAIN_TIMEOUT_MS = 30_000;
+// How long a response waits for its client to take more before it is given up.
+const RESPONSE_DRAIN_TIMEOUT_MS = 60_000;
 
 // Routes whose length mismatch was reported, so each is reported once. The key
 // is the SvelteKit route id, or the request path for one no route pattern
@@ -51,6 +53,11 @@ const RESPONSE_DRAIN_TIMEOUT_MS = 30_000;
 // silence the report for good: past that, a route reports again.
 export const LENGTH_REPORTED_LIMIT = 1024;
 const lengthReported = new Set();
+
+const EMPTY = new Uint8Array();
+
+// A Content-Range that counts bytes. The unit is not case-sensitive.
+const BYTE_RANGE = /^bytes(?:[ \t]|$)/i;
 
 /**
  * The route a request target reached: the id of the first route whose
@@ -428,7 +435,7 @@ export function discardRefusedBody(req) {
  * @param {import('node:http').IncomingMessage} req
  * @param {string} baseOrigin
  * @param {Record<string, string>} headers - the collected lowercase headers
- * @param {{ aborted: boolean, bodyReceived?: boolean, signal?: AbortSignal | null }} state -
+ * @param {{ aborted: boolean, bodyReceived?: boolean, signal?: import('../utils/request-signal.js').RequestAbort | null }} state -
  *   `signal` becomes the Request's own
  * @param {import('node:http').ServerResponse} [res]
  * @returns {Request | null} null when the declared length already exceeds the limit
@@ -445,14 +452,13 @@ export function buildRequest(req, baseOrigin, headers, state, res) {
 		}
 		body = readBody(req, limit, state, res);
 	}
-	return new Request(baseOrigin + req.url, {
+	return newRequest(baseOrigin + req.url, {
 		method,
 		headers,
 		body,
-		signal: state.signal ?? undefined,
 		// @ts-expect-error
 		duplex: 'half'
-	});
+	}, state.signal);
 }
 
 /**
@@ -498,7 +504,8 @@ export function weakenStrongEtag(value) {
  */
 function compressWhole(response, body, acceptEncoding, shared) {
 	if (!acceptEncoding || body.byteLength < COMPRESS_MIN_SIZE || body.byteLength > MAX_DYNAMIC_COMPRESS_BYTES ||
-		response.status === 206 || response.headers.has('content-encoding') || !responseMayBeCompressed(response.headers)) {
+		response.status === 206 || response.headers.has('content-encoding') ||
+		BYTE_RANGE.test(response.headers.get('content-range') ?? '') || !responseMayBeCompressed(response.headers)) {
 		return { body, encoding: '' };
 	}
 	const ctRaw = response.headers.get('content-type') || '';
@@ -658,11 +665,11 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		// Nothing will consume this body; cancel it so the render's upstream
 		// (a fetch response, a DB cursor held by the stream source) is
 		// released now instead of at GC.
-		if (completeBytes === null) await response.body?.cancel().catch(() => {});
+		if (completeBytes === null) await discardBody(response.body);
 		return;
 	}
 	if ((completeBytes === null && !response.body) || !statusAllowsBody(response.status)) {
-		if (completeBytes === null && response.body && !response.body.locked) response.body.cancel().catch(() => {});
+		if (completeBytes === null) void discardBody(response.body);
 		if (state.finishBody && !await state.finishBody()) return;
 		if (state.aborted) return;
 		writeHeaders(res, response, state, bodylessLength(response.status, responseContentLength(response.headers), headOnly));
@@ -670,13 +677,12 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		releaseTurnIfFull(res);
 		return;
 	}
-	if (completeBytes === null && response.body.locked) {
-		state.responseStarted = true;
-		endText(res, 500, { 'content-type': 'text/plain' },
-			'Fatal error: Response body is locked. ' +
-				"This can happen when the response was already read (for example through 'response.json()' or 'response.text()')."
-		);
-		return;
+	// The application answered with this Response before, or read it itself.
+	if (completeBytes === null && (response.body.locked || response.bodyUsed)) {
+		const spent = await bodyIsSpent(response.body);
+		if (state.aborted) return;
+		if (spent) throw new SpentBodyError();
+		completeBytes = EMPTY;
 	}
 
 	// HEAD: SvelteKit renders it as the GET - its endpoint lane routes HEAD to
@@ -691,7 +697,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 	// omit fields settled only while generating the content; the GET's coded
 	// length is one).
 	if (headOnly) {
-		if (completeBytes === null) response.body.cancel().catch(() => {});
+		if (completeBytes === null) void discardBody(response.body);
 		writeHeaders(res, response, state, bodylessLength(response.status, responseContentLength(response.headers), true));
 		res.end();
 		releaseTurnIfFull(res);
@@ -736,6 +742,7 @@ export async function writeResponse(res, response, state, acceptEncoding, headOn
 		const first = await reader.read();
 		if (state.aborted) return;
 		if (first.done) {
+			noteEmptyBody(response.body);
 			if (declared !== null && declared !== 0) {
 				await writeDeclaredBody(res, response, state, next, declared, new Uint8Array());
 				return;
@@ -896,7 +903,8 @@ export function varyIncludesAcceptEncoding(value) {
 	return false;
 }
 
-const NEEDS_HEADER_SPELLING = /[^\t\x20-\x7e]/;
+// Fetch Headers values hold one byte per character, as node writes them.
+const NEEDS_HEADER_CHECK = /[^\t\x20-\x7e]/;
 
 function extractResponseHeaders(response) {
 	/** @type {string[]} */
@@ -912,14 +920,10 @@ function extractResponseHeaders(response) {
 		if (key === 'content-length' || key === 'date' || isResponseHopHeader(key, nominated)) continue;
 		if (!nativeHeaders) validateHeaderName(key);
 		if (key === 'x-content-type-options') hasContentTypeOptions = true;
-		let out = value;
-		if (typeof out !== 'string' || NEEDS_HEADER_SPELLING.test(out)) {
-			out = typeof out === 'string' ? wireValue(out) : out;
-			validateHeaderValue(key, out);
-		}
+		if (typeof value !== 'string' || NEEDS_HEADER_CHECK.test(value)) validateHeaderValue(key, value);
 		if (key === 'vary') varyIndex = flat.length + 1;
 		if (key === 'etag') etagIndex = flat.length + 1;
-		flat.push(key, /** @type {string} */ (out));
+		flat.push(key, /** @type {string} */ (value));
 	}
 	/** @type {string[] | null} */
 	let cookiesOut = null;
@@ -928,11 +932,8 @@ function extractResponseHeaders(response) {
 		if (cookies.length > 0) {
 			cookiesOut = [];
 			for (let i = 0; i < cookies.length; i++) {
-				let c = cookies[i];
-				if (typeof c !== 'string' || NEEDS_HEADER_SPELLING.test(c)) {
-					c = typeof c === 'string' ? wireValue(c) : c;
-					validateHeaderValue('set-cookie', c);
-				}
+				const c = cookies[i];
+				if (typeof c !== 'string' || NEEDS_HEADER_CHECK.test(c)) validateHeaderValue('set-cookie', c);
 				cookiesOut.push(/** @type {string} */ (c));
 			}
 		}
@@ -1072,7 +1073,7 @@ export function handleSSR(req, res, headers, remoteAddress, state, directAddress
 	if (!tracingEnabled) {
 		return handleSSRTraced(req, res, headers, remoteAddress, state, directAddress, directPeerTrusted, null);
 	}
-	return traceOperation('adapter.http.ssr', {
+	return traceHttp('adapter.http.ssr', res, {
 		kind: 'server',
 		parent: incomingTraceContext(headers, directPeerTrusted),
 		attributes: {
@@ -1258,11 +1259,11 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 				if (state.aborted) {
 					if (depart !== null) depart();
 					else settle(null);
-					response.body?.cancel().catch(() => {});
+					void discardBody(response.body);
 					return;
 				}
 
-				const bufferable = !!response.body && !response.body.locked && isDedupBufferable(response) &&
+				const bufferable = !!response.body && !response.body.locked && !response.bodyUsed && isDedupBufferable(response) &&
 					!declaresBodyPastCap(response, MAX_SSR_DEDUP_BODY);
 				if (bufferable) {
 					try { validateResponseWithBody(response); }
@@ -1336,7 +1337,7 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 		// Normal (non-dedup) path
 		const response = await server.respond(request, { platform: requestPlatform, getClientAddress });
 		if (state.aborted) {
-			await response.body?.cancel().catch(() => {});
+			void discardBody(response.body);
 			return;
 		}
 		await writeResponse(res, response, state, respAcceptEncoding, headOnly);
@@ -1364,6 +1365,16 @@ async function handleSSRTraced(req, res, headers, remoteAddress, state, directAd
 		// response can be delivered: the streaming path has either ended or
 		// abruptly closed the exchange, and writing a 500 into it would be a
 		// second response. The event above is the failure's record.
-		if (!state.aborted && !state.responseStarted) send500(res, requestId);
+		if (!state.aborted && !state.responseStarted) {
+			send500(res, requestId, err instanceof SpentBodyError ? 'Fatal error: ' + err.message : undefined);
+		}
+	}
+}
+
+/** A route returned a Response whose body was read before. */
+class SpentBodyError extends TypeError {
+	constructor() {
+		super('Response body is locked. ' +
+			"This can happen when the response was already read (for example through 'response.json()' or 'response.text()').");
 	}
 }

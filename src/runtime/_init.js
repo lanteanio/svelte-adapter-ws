@@ -4,8 +4,10 @@
 
 import './shims.js';
 import path from 'node:path';
+import { threadId } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { monotonicNow } from './runtime.js';
+import { emitLifecycleEvent } from './diagnostic.js';
 import { createReadableStream } from 'KIT_NODE';
 import { server, base } from 'MANIFEST';
 
@@ -21,4 +23,7 @@ await server.init({
 	read: (file) => createReadableStream(`${asset_dir}/${file}`)
 });
 
-console.log(`[svelte-adapter-ws] SvelteKit server initialized in ${(monotonicNow() - _t_init).toFixed(1)}ms`);
+const initMs = (monotonicNow() - _t_init).toFixed(1);
+emitLifecycleEvent('runtime.kit.initialized', 'SvelteKit server initialized.',
+	{ threadId, durationMs: Number(initMs) },
+	() => console.log(`[svelte-adapter-ws] SvelteKit server initialized in ${initMs}ms`));

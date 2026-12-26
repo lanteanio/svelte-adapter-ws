@@ -1,5 +1,5 @@
 import { completeSerializedEnvelope, envelopeData } from '../utils/epoch.js';
-import { WIRE_NO_SEQ_CAP, WIRE_FLAG_NO_SEQ, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
+import { WIRE_NO_SEQ_CAP, buildBinaryFrame, buildBinaryGenerationFrame } from '../wire.js';
 
 // The caller has validated the prefix, admission and sequence authority.
 // A null body is a decision, not an invitation to serialize after stamping.
@@ -28,14 +28,9 @@ export function lateWireEnvelope(prefix, data, seq, missed, epoch) {
 	};
 }
 
-// A missing or null schema version is written as zero.
-export function codecVersion(wire) {
-	return wire?.schemaVersion ?? 0;
-}
-
 export function wireFrame(version, id, seq, payload, caps, epoch) {
 	if (seq > 0 && epoch != null) return buildBinaryGenerationFrame(version, id, seq, epoch, payload);
-	return buildBinaryFrame(seq === 0 && caps?.has(WIRE_NO_SEQ_CAP) ? version | WIRE_FLAG_NO_SEQ : version, id, seq, payload);
+	return buildBinaryFrame(version, id, seq, payload, undefined, caps?.has(WIRE_NO_SEQ_CAP));
 }
 
 // A stateful codec can promise that no dictionary will accept this value.

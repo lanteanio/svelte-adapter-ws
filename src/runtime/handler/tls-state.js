@@ -10,6 +10,8 @@
 //
 // Counts and reasons only: no key material and no certificate bytes.
 
+import { threadId } from 'node:worker_threads';
+import { emitLifecycleEvent } from '../diagnostic.js';
 import { certExpiryAlert, createTlsDegradedLedger, readCertIdentity } from '../utils/tls-reload.js';
 import { setIntervalTimer, clearIntervalTimer, wallEpoch } from '../runtime.js';
 import { ADAPTER_ERROR_IDS, adapterConsoleLine } from '../error-registry.js';
@@ -78,8 +80,12 @@ function disarmTlsExpirySentinel() {
 const tlsLedger = createTlsDegradedLedger({
 	health: tlsHealth,
 	onRecovered: (was, still) => {
-		if (still === null) console.log(`[svelte-adapter-ws/runtime.tls] certificate reload recovered (was: ${was})`);
-		else console.log(`[svelte-adapter-ws/runtime.tls] certificate reload recovered (was: ${was}); still degraded: ${still}`);
+		emitLifecycleEvent('tls.reload.recovered', 'Certificate reload recovered.',
+			{ threadId, previousReason: was, remainingReason: still },
+			() => {
+				if (still === null) console.log(`[svelte-adapter-ws/runtime.tls] certificate reload recovered (was: ${was})`);
+				else console.log(`[svelte-adapter-ws/runtime.tls] certificate reload recovered (was: ${was}); still degraded: ${still}`);
+			});
 	},
 	armSentinel: armTlsExpirySentinel,
 	disarmSentinel: disarmTlsExpirySentinel

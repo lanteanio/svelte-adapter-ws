@@ -18,6 +18,8 @@ import { deflateInline, INLINE_DEFLATE_INPUT, sharedDeflateInput } from './ws-de
 import { isUint8Array } from 'node:util/types';
 import { shouldCompressFrame } from '../utils/ws-compress.js';
 import { microtask } from '../runtime.js';
+import { topicsAfterClose } from '../utils/socket-receiver.js';
+import { leftDirectly } from '../utils/ws-symbols.js';
 
 const OPEN = 1;
 const NOOP = () => {};
@@ -401,7 +403,11 @@ class WsFacade {
 	/** @param {string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView} topic */
 	unsubscribe(topic) {
 		if (this._raw.readyState !== OPEN) throwClosed();
-		return unsubscribeSocket(this._raw, socketTopic(topic));
+		const name = socketTopic(topic);
+		const left = unsubscribeSocket(this._raw, name);
+		// Withdraw what the adapter still holds for the topic, however the socket had joined it.
+		if (left) leftDirectly(this, this._userData, name);
+		return left;
 	}
 
 	/**
@@ -441,10 +447,12 @@ class WsFacade {
 
 	/** @param {string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView} topic */
 	isSubscribed(topic) {
+		if (this._raw.readyState !== OPEN) throw topicsAfterClose('isSubscribed');
 		return socketHolds(this._raw, socketTopic(topic));
 	}
 
 	getTopics() {
+		if (this._raw.readyState !== OPEN) throw topicsAfterClose('getTopics');
 		return socketTopicList(this._raw);
 	}
 

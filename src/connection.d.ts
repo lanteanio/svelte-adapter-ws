@@ -51,6 +51,19 @@ export declare function connectionSessionId(
 ): string | undefined;
 
 /**
+ * Read when a live connection's upgrade request arrived, before the `upgrade`
+ * hook ran, in milliseconds on the scale of `performance.now()`. All worker
+ * threads of a process share that scale; other processes have their own.
+ * Returns `undefined` when the native handle has already closed.
+ *
+ * If you end a session and the upgrade started later, the `upgrade` hook that
+ * admitted this connection could already see the session was gone.
+ */
+export declare function upgradeStartedAt(
+	connection: ConnectionSessionSource
+): number | undefined;
+
+/**
  * The close code a client sends when its user leaves for good
  * (`close({ leave: true })` in the bundled client). Every surface reports it
  * to the `close` hook as `ctx.leave === true`. It is the client's statement,
@@ -102,3 +115,12 @@ export type RevocationReason = (typeof REVOCATION_REASONS)[number];
 export declare function mayHoldAfterClose(
 	close: { readonly code?: number; readonly leave?: boolean; readonly recovery?: boolean } | null | undefined
 ): boolean;
+
+/**
+ * The text of a message whose runtime received it as a string, for a library
+ * that parses message text itself. Takes the context the `message` hook received.
+ * Undefined for binary messages, on runtimes that receive bytes, as this one does,
+ * once `context.data` has been read, and for a context a wrapper has copied:
+ * decode `context.data` then.
+ */
+export declare function messageText(context: { readonly data: ArrayBuffer }): string | undefined;

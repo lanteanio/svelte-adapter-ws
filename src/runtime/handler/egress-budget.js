@@ -8,14 +8,12 @@
 // sampler drains, the metrics hook, and the throttled operational events.
 //
 // Every publish-family fan-out path in platform.js charges here exactly once
-// per logical publish, and the optional ceilings refuse a publish BEFORE
-// anything authoritative moves - no sequence is stamped, no frame is built,
-// nothing reaches the native layer or the cross-worker relay for a refused
-// publish. Relay-received frames charge nothing: the origin worker charged
-// its own local recipients.
+// per logical publish. A refusal consumes no local sequence and stops local
+// delivery and the worker relay. A Redis bus can still relay the publish.
+// Incoming relay frames are exempt from these ceilings.
 
 import { now } from '../runtime.js';
-import { assert, PUBLISH_WARN_DEDUP_MAX } from '../utils.js';
+import { assert, detachName, PUBLISH_WARN_DEDUP_MAX } from '../utils.js';
 import { normalizeEgressOptions, createEgressAccount } from '../utils/egress-account.js';
 import { counters, topicPublishStats } from './state.js';
 import { maybeWarnTopicRegistry } from './pressure-metrics.js';
@@ -102,6 +100,7 @@ function reportRefusal(scope, topic, dimension, limit) {
 		const oldest = refusalWarnAt.keys().next().value;
 		if (oldest !== undefined) refusalWarnAt.delete(oldest);
 	}
+	detachName(key);
 	refusalWarnAt.set(key, t);
 	emitOperationalEvent({
 		source: 'svelte-adapter-ws',
@@ -246,6 +245,7 @@ export function admitTenantEgress(tenantId, topic, messages, deliveries) {
 export function chargePublishEgress(topic, tenantId, messages, deliveries, messageSize, wireBytes) {
 	let s = topicPublishStats.get(topic);
 	if (!s) {
+		detachName(topic);
 		s = { m: 0, b: 0, d: 0 };
 		topicPublishStats.set(topic, s);
 		// Cold path: a brand-new topic just entered the registry - the cheap

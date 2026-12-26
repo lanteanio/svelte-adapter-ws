@@ -1,8 +1,11 @@
+import type { Platform } from './index.js';
+
 /**
  * Accounted topic membership for code that joins or leaves a connection's
  * topics outside the wire protocol (presence, cursor, group lanes, plugins in
- * other packages). Use these instead of `ws.subscribe` / `ws.unsubscribe` or a
- * hand-written registry update, which leave the worker's subscription
+ * other packages). Use these instead of `ws.subscribe`, which receives the
+ * same messages but counts toward no cap and grants nothing, and instead of a
+ * hand-written registry update, which leaves the worker's subscription
  * accounting behind.
  */
 
@@ -23,12 +26,18 @@ export interface SubscribableConnection {
  * server grant must survive that denial, `await platform.subscribe(ws, topic)`:
  * once the application hook allows it, the grant it records survives.
  *
+ * Under a prefix from {@link registerPluginOwnedPrefix}, pass the `platform` your
+ * join was given. A join with the platform of the hook that decides the topic is
+ * the page's: a refusal or the page's unsubscribe ends it. With any other
+ * platform it is server code's, and the page's frames leave it alone. Without one
+ * it is the page's only if the page's subscribe is waiting for its hook just then.
+ *
  * @returns false when the socket is pending-close, already closed, or settled,
  *   when the connection is at the per-connection subscription cap for a new
  *   topic, when the topic name is refused by the server topic validator, or
  *   when the native subscribe returns false or throws; true otherwise.
  */
-export function trackedSubscribe(ws: SubscribableConnection, topic: string): boolean;
+export function trackedSubscribe(ws: SubscribableConnection, topic: string, platform?: Platform): boolean;
 
 /** Why an {@link attemptTrackedSubscribe} call was refused. */
 export type SubscriptionAttemptRefusalReason =
@@ -49,8 +58,8 @@ export type SubscriptionAttemptResult =
  * Attempt the same atomic native, registry, accounting and shared-cohort join as
  * {@link trackedSubscribe}, returning why it was refused instead of only false.
  * This is not a precheck: the returned outcome comes from the attempt itself.
- * `trackedSubscribe(ws, topic)` remains exactly `attemptTrackedSubscribe(ws,
- * topic).ok`.
+ * `trackedSubscribe(ws, topic, platform)` is exactly `attemptTrackedSubscribe(ws,
+ * topic, platform).ok`.
  *
  * Refusal reasons:
  * - `invalid-topic`: the server topic validator refused the name;
@@ -68,7 +77,8 @@ export type SubscriptionAttemptResult =
  */
 export function attemptTrackedSubscribe(
 	ws: SubscribableConnection & { getBufferedAmount?(): number },
-	topic: string
+	topic: string,
+	platform?: Platform
 ): SubscriptionAttemptResult;
 
 /**
@@ -170,6 +180,31 @@ export function pendingSubscribe(
 	land: (lane: PendingSubscribeLane) => boolean | Promise<boolean>,
 	options?: { inHook?: boolean; runsHook?: boolean }
 ): Promise<PendingSubscribeResult>;
+
+/**
+ * Answer a client request that needs the topic, such as a snapshot request,
+ * once a `platform.subscribe` that is still running for `(ws, topic)` has its
+ * outcome. Without one, `serve` runs in the same turn.
+ *
+ * It grants nothing: `serve` has to check access itself, for example with
+ * `platform.checkSubscribe(ws, topic, { requireGrant: true })`. `topic` is the
+ * name the client sent, not one derived from it. Call it for message frames
+ * only, never in a `subscribe` or `subscribeBatch` hook of the same topic: that
+ * hook would wait for itself. Up to 16 requests wait for one topic. A further
+ * one is served at once, before the grant.
+ *
+ * @param tap The topic that `serve` subscribes the socket to, when it is not
+ *   `topic` itself. A page that unsubscribes from it during the wait has left,
+ *   and its request is dropped.
+ * @returns what `serve` returned, or `undefined` without a call of `serve` when
+ *   the socket has closed or left `tap`, before or during the wait.
+ */
+export function afterServerGrant<T>(
+	ws: SubscribableConnection & { getBufferedAmount?(): number },
+	topic: string,
+	serve: () => T | Promise<T>,
+	tap?: string
+): Promise<T | undefined>;
 
 /**
  * Release a framework's admitted membership after its loader or setup fails.
