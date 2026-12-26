@@ -213,6 +213,23 @@ function get(reqPath) {
 	return fetch(`http://127.0.0.1:${port}${reqPath}`);
 }
 
+it('warns when the bundled upgrade hook puts a cookie on the handshake', async () => {
+	const warned = () => warnings.filter((line) => line.includes('Your upgrade() hook attaches Set-Cookie'));
+	expect(warned()).toEqual([]);
+	process.chdir(appDir);
+	try {
+		writeFileSync('hooks.cookie.js', [
+			'const upgradeResponse = (userData, headers) => ({ userData, headers });',
+			"export function upgrade() { return upgradeResponse({}, { 'x-a': '(', 'Set-Cookie': 'a=b' }); }"
+		].join('\n'));
+		await adapter({ out: path.join(appDir, 'build-cookie'), websocket: { handler: './hooks.cookie.js' } }).adapt(makeBuilder());
+	} finally {
+		process.chdir(originalCwd);
+	}
+	expect(warned()).toHaveLength(1);
+	expect(warned()[0]).toMatch(/^\[adapter-ws\] /);
+}, 60000);
+
 it('allows optional platform reads while prerendering and previewing without a live plugin', () => {
 	const emulator = adapter({ websocket: true }).emulate();
 	for (const prerender of [false, true, 'auto']) {

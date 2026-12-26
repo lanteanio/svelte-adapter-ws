@@ -28,8 +28,8 @@ it('closes and releases an escaped handler before a test assertion throws', () =
 	expect(order).toEqual(['destroy', 'done']);
 });
 
-it('records escapes on both built handler chains even if their 500 writer throws', () => {
-	const payload = buildRuntime(options);
+it('records escapes on every built handler chain even if its 500 writer throws', () => {
+	const payload = buildRuntime({ ...options, serverSource: 'export class Server { async init() {} async respond() { throw new Error("page failure"); } }' });
 	try {
 		// In production assertions report and continue. A separate process
 		// keeps the test runner's assertion mode and module cache untouched.
@@ -40,7 +40,7 @@ it('records escapes on both built handler chains even if their 500 writer throws
 			"import { readAssertionCounts } from './utils/assertions.js';",
 			"await start('127.0.0.1', 0);",
 			"try {",
-			"  for (const path of ['/__ws/auth', '/__realtime/status']) {",
+			"  for (const path of ['/__ws/auth', '/__realtime/status', '/page']) {",
 			"    server.prependOnceListener('request', (req, res) => { res.end = () => { throw new Error('writer failed'); }; });",
 			"    const url = 'http://127.0.0.1:' + server.address().port + path;",
 			"    const answer = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(3000) }).catch(error => error);",
@@ -54,6 +54,7 @@ it('records escapes on both built handler chains even if their 500 writer throws
 		});
 		expect(output).toContain('"authenticate.request-escaped":1');
 		expect(output).toContain('"admin.request-escaped":1');
+		expect(output).toContain('"ssr.request-escaped":1');
 	} finally { payload.cleanup(); }
 }, 20000);
 

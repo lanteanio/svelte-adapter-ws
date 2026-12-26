@@ -9,7 +9,7 @@
 /* global READINESS_CHECK_PATH */
 import { staticCache, counters } from './state.js';
 import { answersPrerendered, serveStatic, tryPrerendered, encodedStaticEntry } from './static-assets.js';
-import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, finishProbe, releaseInflight, releaseRefusal, send400, send405, send500, sendRequestLine400, servePipelined, takesWebSocketRoute } from './http-helpers.js';
+import { ALLOWED_METHODS, FORBIDDEN_METHODS, acceptsRequestLine, missesHost, sendHost400, onExchangeClosed, finishProbe, releaseInflight, releaseRefusal, send400, send405, sendRequestLine400, servePipelined, settleEscapedRequest, takesWebSocketRoute } from './http-helpers.js';
 import { collectRequestHeaders, framingRefusal, isFramingHeader } from '../utils/request-headers.js';
 import { boundUnreadBody, handleSSR } from './ssr.js';
 import { traceHttp, tracingEnabled } from '../tracing.js';
@@ -572,14 +572,8 @@ function serveApplication(req, res, headerCheck, metricsHook) {
 	// does - a form action that has its data finishes what it started. Only
 	// the SSR lane pays for it - every lane above answered without one.
 	signalController = openRequestSignal(res, state, false, false);
-	// handleSSR contains its own error handling; this catch covers only a
-	// throw from that handling itself, which must never become an unhandled
-	// rejection that kills the process.
 	holds++;
-	handleSSR(req, res, headers, effective, state, direct).catch(() => {
-		try { send500(res); } catch { /* exchange already gone */ }
-	}).finally(() => {
-		closeRequestSignal(signalController);
-		releaseDrain();
-	});
+	const done = () => { closeRequestSignal(signalController); releaseDrain(); };
+	const escaped = (error) => settleEscapedRequest(res, state, 'ssr.request-escaped', error, done);
+	handleSSR(req, res, headers, effective, state, direct).then(done, escaped);
 }
