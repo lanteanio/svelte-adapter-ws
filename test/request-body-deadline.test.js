@@ -69,7 +69,7 @@ describe.each([false, true])('request body receive deadline with TLS=%s', secure
 		const [ignoredFast, ignoredDrip, readingDrip, readingFast, declaredOversize] = await Promise.all([
 			run('/ignore', true, true), run('/ignore', false), run('/read', false), run('/read', true, true), run('/read', true, false, true)
 		]);
-		for (const result of [ignoredDrip, readingDrip, declaredOversize]) {
+		for (const result of [ignoredDrip, readingDrip]) {
 			expect(result.elapsed).toBeGreaterThanOrEqual(9000);
 			expect(result.elapsed).toBeLessThan(13000);
 			expect(result.sent).toBeGreaterThan(1);
@@ -79,6 +79,8 @@ describe.each([false, true])('request body receive deadline with TLS=%s', secure
 		expect(ignoredFast.raw.endsWith('OK')).toBe(true);
 		expect(ignoredDrip.raw).toBe('');
 		expect(readingDrip.raw).toBe('');
+		// Nobody waits for a body that is refused by its declared length.
+		expect(declaredOversize.elapsed).toBeLessThan(2000);
 		expect(declaredOversize.raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 413']);
 		expect(readingFast.elapsed).toBeGreaterThanOrEqual(11000);
 		expect(readingFast.raw.match(/HTTP\/1\.1 \d{3}/g)).toEqual(['HTTP/1.1 413', 'HTTP/1.1 200']);

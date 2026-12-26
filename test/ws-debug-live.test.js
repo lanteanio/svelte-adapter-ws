@@ -65,9 +65,9 @@ for (const enabled of [false, true]) it(`carries all lifecycle and publish debug
   if (!enabled) { expect(calls).toEqual([]); return; }
   expect(calls).toHaveLength(8);
   const named = prefix => calls.find(call => call[0].startsWith(prefix));
-  expect(named('[svelte-adapter-ws/runtime.websocket] open')).toEqual(['[svelte-adapter-ws/runtime.websocket] open connections=%d session=%s', 1, welcome.sessionId]);
+  expect(named('[svelte-adapter-ws/runtime.websocket] open')).toEqual(['[svelte-adapter-ws/runtime.websocket] open connections=%d sessionRef=%s', 1, expect.stringMatching(/^session:/)]);
   expect(named('[svelte-adapter-ws/runtime.websocket] hello')).toEqual(['[svelte-adapter-ws/runtime.websocket] hello caps=%o', ['batch', 'wire.ingress:1', 'debug:wire']]);
-  expect(named('[svelte-adapter-ws/runtime.websocket] resume')).toEqual(['[svelte-adapter-ws/runtime.websocket] resume sessionId=%s', welcome.sessionId]);
+  expect(named('[svelte-adapter-ws/runtime.websocket] resume')).toEqual(['[svelte-adapter-ws/runtime.websocket] resume sessionRef=%s', expect.stringMatching(/^session:/)]);
   expect(named('[svelte-adapter-ws/runtime.websocket] ingress-bind')).toEqual(['[svelte-adapter-ws/runtime.websocket] ingress-bind for unregistered kind=%s (kept on JSON fallback)', 'unknown-debug']);
   expect(named('[svelte-adapter-ws/runtime.websocket] close')).toEqual(['[svelte-adapter-ws/runtime.websocket] close code=%d connections=%d', 1000, 0]);
   const publish = named('[svelte-adapter-ws/runtime.websocket] publish ');

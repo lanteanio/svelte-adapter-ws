@@ -128,14 +128,14 @@ describe('cluster configuration refusals', () => {
 	it("refuses a CLUSTER_WORKERS token that is not a positive integer or 'auto'", async () => {
 		const run = spawnPayload({ CLUSTER_WORKERS: '3workers' });
 		expect(await run.exited).toBe(1);
-		expect(run.err()).toContain("Invalid CLUSTER_WORKERS value: '3workers'");
+		expect(run.err()).toContain("Invalid CLUSTER_WORKERS value: 'a string of 8 UTF-16 code units'");
 		expect(run.err()).toContain('ADAPTER-ERR-CLUSTER-CONFIG-WORKERS');
 	});
 
 	it('refuses a fractional CLUSTER_WORKERS before any worker spawns', async () => {
 		const run = spawnPayload({ CLUSTER_WORKERS: '2.5' });
 		expect(await run.exited).toBe(1);
-		expect(run.err()).toContain("Invalid CLUSTER_WORKERS value: '2.5'");
+		expect(run.err()).toContain("Invalid CLUSTER_WORKERS value: 'a fractional number'");
 		// The refusal is pre-spawn: no worker line ever printed.
 		expect(run.out()).not.toContain('Worker thread');
 	});

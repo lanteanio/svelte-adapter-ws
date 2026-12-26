@@ -51,7 +51,7 @@ export function closeStalledResponses(server, websocket = false) {
 		timer = null;
 	}
 
-	server.on(server instanceof HttpServer ? 'connection' : 'secureConnection', (/** @type {import('node:net').Socket} */ socket) => {
+	server.on(server instanceof HttpServer ? 'connection' : 'secureConnection', function watchForStall(/** @type {import('node:net').Socket} */ socket) {
 		if (socket.destroyed) return;
 		open.set(socket, { sent: -1, since: 0 });
 		socket.once('close', () => forget(socket));

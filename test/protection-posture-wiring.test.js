@@ -245,7 +245,10 @@ it('refuses under siege before acquiring a slot, then stops auditors before rele
 		const stopGrowth = vi.spyOn(counters.resourceGrowthAuditor, 'stop');
 		const closed = vi.fn();
 		server.once('close', closed);
-		await lifecycle.shutdown();
+		const stopping = lifecycle.shutdown();
+		// The listener stays for a moment, for connections that are already on their way.
+		await vi.waitFor(() => [...runtime.timers].find((timer) => !timer.repeat && timer.delay === 20).fire());
+		await stopping;
 		expect(stopAudit).toHaveBeenCalledOnce();
 		expect(stopGrowth).toHaveBeenCalledOnce();
 		expect(sockets[0].close).not.toHaveBeenCalled();

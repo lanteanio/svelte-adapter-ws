@@ -768,8 +768,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A connection whose first frame cannot be sent closes with code 1011 and is reported.
 - A client that hangs up while its accepted upgrade waits for its turn gives its place back.
 - Sending a value again that did not fit no longer counts as a skipped event.
-- A refused request that declares a body of more than 8 MB is answered and closed. The
-  server read and discarded all of it.
+- A refused request that declares a body of more than 8 MB is answered and closed at once.
+  The server went on reading the body for up to ten seconds.
 - With tracing, a page that is not prerendered has one server span instead of two.
 - `platform.observeDelivery()`: an observer that removes itself while it is asked hears
   that the event went out.

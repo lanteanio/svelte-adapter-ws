@@ -1600,18 +1600,13 @@ describe('bodylessLength', () => {
 	});
 });
 
-describe('a header value past ASCII goes out as its UTF-8 bytes', () => {
-	// As the native tier writes it: node takes one byte per character and refuses
-	// one past U+00FF, so every lane that relays an app header hands node the
-	// value's UTF-8 bytes, one character each - which is how a latin1 read of
-	// the wire spells them.
-	// A Response header is a ByteString, so it carries at most U+00FF - `é`,
-	// which uWS writes as `c3 a9`; a renderer's plain headers can carry more.
-	const WIDE = Buffer.from(String.fromCharCode(99, 97, 102, 233), 'utf8').toString('latin1');
+describe('a header value past ASCII keeps its bytes', () => {
+	// A Response header is a ByteString: each character is one byte, which goes
+	// out as it is. A renderer's plain headers can carry more and go out as UTF-8,
+	// which is how a latin1 read of the wire spells them here.
+	const WIDE = String.fromCharCode(99, 97, 102, 233);
 	const WIDER = Buffer.from(String.fromCharCode(99, 97, 102, 233, 32, 9731), 'utf8').toString('latin1');
-	// node writes a content-disposition stored after a content-length as
-	// latin1, so this one also shows the writer staged it ahead of the length.
-	const DOWNLOAD = Buffer.from('attachment; filename="' + String.fromCharCode(220) + 'bersicht.pdf"', 'utf8').toString('latin1');
+	const DOWNLOAD = 'attachment; filename="' + String.fromCharCode(220) + 'bersicht.pdf"';
 
 	it('on a page', async () => {
 		const first = expectLengthFramed(await pipeline(open.rt.port, [['GET /wide-header HTTP/1.1', 'Cookie: s=1'], OK]), { status: '200', body: 'x' });

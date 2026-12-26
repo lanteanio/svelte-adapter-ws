@@ -204,9 +204,9 @@ describe.concurrent('request body receive throughput', () => {
 	it.each([
 		['SSR', '/ignore', 2 * 1024 ** 3],
 		['authenticate', '/__ws/auth', 100 * 1024 ** 2]
-	])('closes a refused declared %s length at the deadline however fast it arrives', async (_, target, declared) => {
+	])('closes a refused declared %s length at once', async (_, target, declared) => {
 		const result = await upload(target, { size: FAST, declared });
-		cutAtDeadline(result);
+		expect(result.elapsed).toBeLessThan(DEADLINE * 0.8);
 		expect(result.answers.map(answer => answer.status)).toEqual([413]);
 	}, 30000);
 

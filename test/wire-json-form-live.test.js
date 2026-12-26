@@ -14,6 +14,9 @@ const state = { onAttach: () => ({}) };
 const stateful = { ...stateless, state };
 const declining = { ...stateful, canEncode: () => false, encode: () => null };
 
+/** Ends the connection below the socket, so its close hook has still to come. */
+const closeTransport = (ws) => ws._raw.terminate();
+
 for (const surface of ['production', 'createTestServer']) {
 	describe('JSON form of a wire publish on ' + surface, () => {
 		let server;
@@ -112,7 +115,7 @@ for (const surface of ['production', 'createTestServer']) {
 					: server.platform.publishWire(topic, 'e', data, shared, { excludeWs: sender.socket });
 				expect(() => publish(1n)).toThrow(TypeError);
 				// A closing sender keeps its memberships until the transport ends.
-				sender.socket.close();
+				closeTransport(sender.socket);
 				expect(server.sockets()).toContain(sender.socket);
 				expect(() => publish(1n)).toThrow(TypeError);
 				expect(publish(2)).toBe(true);
@@ -137,7 +140,7 @@ for (const surface of ['production', 'createTestServer']) {
 				const aborted = platform.closedWsAborts;
 				// The transport is closing, but its subscription and negotiated
 				// capabilities remain until close dispatch.
-				leaving.socket.close();
+				closeTransport(leaving.socket);
 				expect(server.sockets().includes(leaving.socket)).toBe(true);
 				for (const data of [1n, 2n]) {
 					// Trying to announce a new id on the closing socket would

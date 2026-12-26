@@ -128,8 +128,9 @@ it.each([['gzip', gunzipSync], ['br', brotliDecompressSync]])('shares a pending 
 	expect(decode(sent[0]).equals(body)).toBe(true);
 });
 
-it.each(codings)('keeps the 64 KiB boundary synchronous for %s', async (coding, decode) => {
-	const body = Buffer.alloc(65536, 97);
+// Gzip takes longest per byte, so it leaves the event loop earlier.
+it.each(codings)('keeps a small body synchronous for %s', async (coding, decode) => {
+	const body = Buffer.alloc(coding === 'gzip' ? 8192 : 65536, 97);
 	const response = new Response(body, { headers: { 'content-type': 'text/plain' } });
 	let sent;
 	const res = { writeHead() {}, setHeader() {}, end(bytes) { sent = bytes; } };

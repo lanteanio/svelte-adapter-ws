@@ -2063,7 +2063,8 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	if (sendControl(facade, welcome) !== CONTROL_DELIVERED) throw new Error('Welcome frame refused');
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d sessionRef=%s', wsConnections.size, privateValueMetadata(sessionId, 'session').ref);
 
-	const turns = new FrameTurns(rawWs, (raw, isBinary) => {
+	/** @param {any} raw @param {boolean} isBinary */
+	function handleFrame(raw, isBinary) {
 		if (closed) return;
 		if (firstMessage?.size) firstMessage.cancel(facade);
 		// The message handler's own turn, on the native tier: every open HTTP
@@ -2098,9 +2099,13 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 				containMessageWorkFailure(facade, err);
 			}
 		);
-	});
+	}
+	const turns = new FrameTurns(rawWs, handleFrame);
 	/** @type {any} */ (rawWs)[FRAME_TURNS] = turns;
-	rawWs.on('message', (raw, isBinary) => { turns.take(/** @type {Buffer} */ (raw), isBinary); });
+	rawWs.on('message', (raw, isBinary) => {
+		if (turns.busy) turns.waiting.push(raw, isBinary);
+		else handleFrame(raw, isBinary);
+	});
 
 	// Armed after the close listener: a setup throw before this point leaves
 	// no timer behind, and any later end reaches close, which clears it.
@@ -2191,12 +2196,6 @@ class FrameTurns {
 			if (!this.busy) releasePeerClose(this.rawWs);
 		};
 		this.settle = () => { process.nextTick(this.next); }; // determinism-allow: orders the frames of a real socket
-	}
-
-	/** @param {Buffer} raw @param {boolean} isBinary */
-	take(raw, isBinary) {
-		if (this.busy) this.waiting.push(raw, isBinary);
-		else this.handle(raw, isBinary);
 	}
 }
 
