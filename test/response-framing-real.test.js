@@ -90,7 +90,9 @@ function within(promise, ms = 1000) {
 				expect(response.distinct['content-length']).toEqual(['14']);
 			}
 			expect(response.body.toString()).toBe('relay response');
-			for (const name of ['keep-alive', 'proxy-connection', 'upgrade', 'http2-settings', 'te', 'trailer', 'x-private', 'x-other']) {
+			// Node writes its own Keep-Alive field.
+			expect(response.headers['keep-alive']).toBe('timeout=5');
+			for (const name of ['proxy-connection', 'upgrade', 'http2-settings', 'te', 'trailer', 'x-private', 'x-other']) {
 				expect(response.headers[name], name).toBeUndefined();
 			}
 			expect(response.headers.connection ?? '').not.toMatch(/x-private/i);

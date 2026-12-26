@@ -56,7 +56,7 @@ it('delivers later updates even when the operational event sink throws', async (
 	for (const report of reports) {
 		expect(report.source).toBe('svelte-adapter-ws');
 		expect(report.message).toBe('A deferred publish failed.');
-		expect(report.attributes).toEqual({ path: expect.any(String), errorId: 'ADAPTER-ERR-THROTTLE-PUBLISH' });
+		expect(report.attributes).toEqual({ path: expect.any(String), errorId: 'ADAPTER-ERR-THROTTLE-PUBLISH', error: expect.objectContaining({ name: 'TypeError' }) });
 	}
 });
 

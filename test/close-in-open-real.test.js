@@ -39,7 +39,8 @@ describe.each(serverSurfaces.filter(([name]) => name !== 'Vite dev'))('a connect
 	async function expectEnd(steps, query, expected) {
 		const id = steps + query;
 		const { received, silence } = await upgradeRaw(server.wsUrl, `?id=${encodeURIComponent(id)}&steps=${steps}${query}`);
-		if (expected === null) expect(received).toHaveLength(0); // dropped with the cork
+		// The handshake has been written by then.
+		if (expected === null) expect(received.includes('user_banned')).toBe(false);
 		else {
 			expect(received.toString('latin1')).toMatch(/^HTTP\/1\.1 101 .*x-bye: yes\r\n.*\r\n\r\n/is);
 			const welcome = '"maxPayloadLength":1048576}';

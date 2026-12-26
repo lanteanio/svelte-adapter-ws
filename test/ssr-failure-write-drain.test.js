@@ -47,7 +47,7 @@ async function withQueuedFailure(verify, path = '/late-failure', nativeQueue) {
 		const nativeTimers = getRuntimeEnv().timers;
 		setRuntimeEnv({ timers: {
 			set(callback, ms, ...args) {
-				if (ms !== 30_000) return nativeTimers.set(callback, ms, ...args);
+				if (ms !== 60_000) return nativeTimers.set(callback, ms, ...args);
 				const timer = { fire: () => callback(...args), unref() { this.unrefed = true; } };
 				deadlines.push(timer);
 				return timer;

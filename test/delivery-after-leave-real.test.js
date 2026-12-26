@@ -38,7 +38,7 @@ describe.each(serverSurfaces)('deliveries after a leave on %s', (surface, boot) 
 		// As another worker hands on a batch it has published.
 		const events = batch.map((item) => ({ topic: item.topic, env: JSON.stringify(item), seq: null, compress: false }));
 		relay = surface === 'built production'
-			? (await built('lifecycle.js')).relayPublishBatched.bind(null, events, false)
+			? (await built('platform.js')).relayPublishBatched.bind(null, events, false)
 			: () => platform.__relayReceive({ kind: 'publishBatched', events, compress: false });
 		platform.authorizeDelivery((ws, delivery) => delivery.topic === 'control' || policy(ws, delivery), { maxPendingBytes: 64 * 1024 * 1024 });
 	}, REAL_BOOT_BUDGET_MS);

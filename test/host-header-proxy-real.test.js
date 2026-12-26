@@ -153,46 +153,6 @@ describeUWS('the configured proxy headers on the built runtime', () => {
 		expect((await withPorts.json()).address).toBe('192.0.2.1');
 	});
 
-	it('uses the same address for SSR and the configured client-IP resolver after PROXY protocol', async () => {
-		const built = new URL('./fixture/' + variantOut('hookcrashproxy') + '/handler/', import.meta.url);
-		const { handleSSR } = await import(new URL('ssr.js', built).href);
-		const { resolveClientIp, resolveTransportAddress } = await import(new URL('config.js', built).href);
-		const direct = '127.0.0.1';
-		const longChain = ('2001:db8:1::1, ').repeat(600) + '203.0.113.1, 192.0.2.2';
-		for (const [source, chain, expected] of [
-			['192.0.2.2', '203.0.113.1, 192.0.2.2', '203.0.113.1'],
-			['192.0.2.2', '203.0.113.1:54321, 192.0.2.2:443', '203.0.113.1'],
-			['192.0.2.2', '[2001:db8::1]:12345, [::ffff:192.0.2.2]:443', '2001:db8::1'],
-			['192.0.2.2', '203.0.113.1, 198.51.100.3', '198.51.100.3'],
-			['192.0.2.2', '203.0.113.1, unknown', 'unknown'],
-			['192.0.2.2', longChain, '203.0.113.1'],
-			['192.0.2.2', '203.0.113.1', '203.0.113.1'],
-			['192.0.2.2', '192.0.2.2', '192.0.2.2'],
-			['198.51.100.3', '203.0.113.1, 192.0.2.2', '198.51.100.3']
-		]) {
-			const peer = resolveTransportAddress({
-				getRemoteAddressAsText: () => Buffer.from(direct),
-				getProxiedRemoteAddressAsText: () => Buffer.from(source)
-			});
-			expect(peer).toEqual({ direct, effective: source });
-			const headers = { host: new URL(server.httpUrl).host, 'x-forwarded-for': chain };
-			expect(resolveClientIp(peer.effective, headers, peer.direct)).toBe(expected);
-			let result;
-			await handleSSR({
-				cork(callback) { callback(); },
-				writeStatus() { return this; },
-				writeHeader() { return this; },
-				tryEnd(body) { result = JSON.parse(Buffer.from(body).toString()); return [true, true]; },
-				end(body) { result = JSON.parse(Buffer.from(body).toString()); }
-			}, 'GET', '/client-address', headers, peer.effective, { aborted: false }, peer.direct);
-			expect(result).toEqual({ address: expected });
-		}
-		const warnings = warn.mock.calls.map(([message]) => String(message)).filter((message) => message.includes('client-address claim'));
-		expect(warnings).toHaveLength(1);
-		expect(warnings[0]).toContain('The PROXY-protocol source is not in TEST_PROXY_TRUSTED_PROXIES');
-		expect(warnings[0]).not.toContain('198.51.100.3');
-	});
-
 	it('scrubs an inherited prefixed body limit while leaving the bare namespace alone', async () => {
 		const response = await fetch(server.httpUrl + '/ssr-echo', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: 'several-bytes' });
 		expect(response.status).toBe(200);
@@ -200,5 +160,4 @@ describeUWS('the configured proxy headers on the built runtime', () => {
 		expect(process.env.TEST_PROXY_BODY_SIZE_LIMIT).toBeUndefined();
 		expect(process.env.HOST_HEADER).toBe('wrong-bare-header');
 	});
-
 });

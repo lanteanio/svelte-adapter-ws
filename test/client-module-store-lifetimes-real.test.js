@@ -66,7 +66,7 @@ describe('module store ownership across nested replacement and disposal', () => 
 		peers[0].send(JSON.stringify({ type: 'ingress-bound', id }));
 		await waitFor(() => binding.live());
 		const bytes = Uint8Array.of(42);
-		for (const version of [128, 129, -1, 0.5]) expect(binding.send(version, bytes)).toBe(false);
+		for (const version of [128, 129, -1, 0.5]) expect(() => binding.send(version, bytes)).toThrow(RangeError);
 		for (const version of [0, 127]) expect(binding.send(version, bytes)).toBe(true);
 		await roundTrip('received ingress');
 		expect(frames.filter(value => Array.isArray(value.frame)).map(value => value.frame)).toEqual(

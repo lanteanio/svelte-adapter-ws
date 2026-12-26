@@ -44,7 +44,7 @@ function send(port, target, headers = {}, method = 'GET') {
 		const { staticCache } = await import('./fixture/build/handler/state.js');
 		cacheDir(dir, '/disk', false, null, null, { maxFileBytes: 1, maxTotalBytes: 1 });
 		cacheDir(dir, '/mem', false);
-		expect(staticCache.get('/disk/big.bin').buffer ?? null).toBeNull();
+		expect(Buffer.isBuffer(staticCache.get('/disk/big.bin').buffer)).toBe(false);
 		expect(staticCache.get('/mem/big.bin').buffer.byteLength).toBe(big.length);
 	}, 400000);
 	afterAll(async () => {

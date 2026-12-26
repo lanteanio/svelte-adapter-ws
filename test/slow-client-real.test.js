@@ -127,8 +127,6 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 		const targets = ['/large-static/disk', '/big-buffer', '/declared-stream?te=1&chunks=256'];
 		await Promise.all(servers.map(async ({ ask, get }) => {
 			const responses = async () => (await ask('inflight')).responses;
-			// The timer of the minute is started with the pause, so it is shortened first.
-			await ask('time', { limit: 17000 });
 			const open = [];
 			const answers = targets.concat(targets).map((target) => get(target, (res) => { res.pause(); open.push(res); }));
 			await expect.poll(() => open.length).toBe(targets.length * 2);
@@ -139,13 +137,14 @@ describe.runIf(hasUWS && process.platform === 'linux')('slow clients', () => {
 			// starts again once their minute is over.
 			await delay(9000);
 			expect(await responses()).toBe(targets.length);
-			await expect.poll(responses, { timeout: 30000, interval: 500 }).toBe(0);
+			await ask('time', { ahead: 70000 });
+			await expect.poll(responses, { timeout: 20000, interval: 500 }).toBe(0);
 			for (const res of open) res.destroy();
 			for (const answer of await Promise.all(answers)) expect(answer.complete).toBe(false);
 			await ask('time');
 			expect((await get('/test.txt')).complete).toBe(true);
 		}));
-	}, 90000);
+	}, 60000);
 
 	// Over TLS the write offset stands still until a whole chunk is out.
 	it('are not given up in the middle of a large chunk they read', async () => {

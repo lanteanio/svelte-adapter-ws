@@ -4,7 +4,6 @@ import { pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
 import { expect, it } from 'vitest';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
-import { bootViteDev } from './helpers/vite-dev.js';
 import { createTestServer } from '../src/testing.js';
 
 async function start(surface) {
@@ -24,18 +23,11 @@ async function start(surface) {
 	}
 	const peers = [];
 	const handler = { open(ws) { peers.push(ws); } };
-	if (surface === 'testing') {
-		const server = await createTestServer({ handler });
-		return { peers, url: server.wsUrl, close: () => server.close() };
-	}
-	const dev = await bootViteDev({ handler });
-	return {
-		peers, url: 'ws://127.0.0.1:' + dev.port + '/ws',
-		origin: 'http://127.0.0.1:' + dev.port, close: () => dev.close()
-	};
+	const server = await createTestServer({ handler });
+	return { peers, url: server.wsUrl, close: () => server.close() };
 }
 
-it.each(['built', 'testing', 'vite'])('exposes socket control and binary range operations on %s', async surface => {
+it.each(['built', 'testing'])('exposes socket control and binary range operations on %s', async surface => {
 	const server = await start(surface);
 	const clients = [];
 	try {

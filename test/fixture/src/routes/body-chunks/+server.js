@@ -35,6 +35,19 @@ export async function GET({ url }) {
 			...(url.searchParams.has('length') ? { 'content-length': url.searchParams.get('length') } : {})
 		} });
 	}
+	if (shape === 'fail-after') {
+		// Two ready chunks, then a value the writer refuses, all in one turn: the
+		// stream fails after its headers and a prefix went out. An event stream
+		// is the one body that is not read ahead.
+		return new Response(new ReadableStream({
+			start(controller) {
+				controller.enqueue(bytes);
+				controller.enqueue(bytes);
+				controller.enqueue(42);
+				controller.close();
+			}
+		}), { headers: { 'content-type': 'text/event-stream' } });
+	}
 	if (shape === 'large') {
 		finished = false;
 		let sent = 0;

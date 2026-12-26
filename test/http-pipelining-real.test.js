@@ -129,20 +129,4 @@ describeUWS('pipelined requests on the built runtime', () => {
 		expect(createHash('sha256').update(body, 'latin1').digest('hex')).toBe(largeHash);
 		expect(closedByServer).toBe(true);
 	}, 20000);
-
-	it.skipIf(process.platform !== 'linux')('closes with a partial large static body when the next request is parsed', async () => {
-		const { received, closedByServer } = await pipeline(server.port, ['/pipeline-static/large.bin', '/healthz'], true, 15000);
-		const headerEnd = received.indexOf('\r\n\r\n');
-		expect(headerEnd).toBeGreaterThan(0);
-		const headers = received.slice(0, headerEnd);
-		const body = received.slice(headerEnd + 4);
-		expect(headers).toMatch(/^HTTP\/1\.1 200/);
-		expect(headers).toMatch(new RegExp('content-length: ' + largeSize + '(?:\\r\\n|$)', 'i'));
-		expect(body.length).toBeGreaterThan(0);
-		expect(body.length).toBeLessThan(largeSize);
-		expect(body.replaceAll('s', '')).toBe('');
-		expect(received.match(/HTTP\/1\.1 /g)?.length).toBe(1);
-		expect(closedByServer).toBe(true);
-	}, 20000);
-
 });

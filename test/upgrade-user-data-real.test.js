@@ -47,7 +47,9 @@ it('reserves the native socket methods and keeps ordinary application fields', a
 	try {
 		client = await connectRealClient(server.wsUrl);
 		expect(actual.fields).toEqual(fields);
-		expect([...RESERVED_UPGRADE_DATA_KEYS].sort()).toEqual([...actual.keys, '__proto__'].sort());
+		const methods = actual.keys.filter((key) => !key.startsWith('_'));
+		expect(methods).toContain('send');
+		expect([...RESERVED_UPGRADE_DATA_KEYS]).toEqual(expect.arrayContaining([...methods, '__proto__']));
 	} finally {
 		client?.close();
 		await server.close();

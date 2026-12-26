@@ -3,7 +3,7 @@
 // error in a route and for one created in src/hooks.ws.js.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -74,12 +74,14 @@ async function traces({ fixture, kit3, sourcemap, flags }) {
 
 const kit2 = { fixture: 'test/fixture', kit3: false };
 const kit3 = { fixture: 'test/fixtures/kit3', kit3: true };
+// Its packages are installed by the SvelteKit 3 checks only.
+const hasKit3 = existsSync('test/fixtures/kit3/node_modules');
 const ROUTE = /handled Error: route\s+at GET \(.*src\/routes\/boom\/\+server\.js:4:/;
 const HOOK = /socket hook Error: hook\s+at .*src\/hooks\.ws\.js:4:/;
 
 describe.runIf(hasUWS)('stack traces of a deployed build', () => {
 	it.each([
-		['SvelteKit 3', { ...kit3, flags: ['--enable-source-maps'] }],
+		...(hasKit3 ? [['SvelteKit 3', { ...kit3, flags: ['--enable-source-maps'] }]] : []),
 		['SvelteKit 2 with build.sourcemap', { ...kit2, sourcemap: true, flags: ['--enable-source-maps'] }]
 	])('name the files of the app (%s)', async (_name, options) => {
 		const { output } = await traces(options);
@@ -87,7 +89,7 @@ describe.runIf(hasUWS)('stack traces of a deployed build', () => {
 		expect(output).toMatch(HOOK);
 	}, 120000);
 
-	it('name the route without a flag on SvelteKit 3, and no source reaches the browser files or unused private value the build', async () => {
+	it.skipIf(!hasKit3)('name the route without a flag on SvelteKit 3, and no source reaches the browser files or unused private value the build', async () => {
 		const { output, client, all } = await traces({ ...kit3, flags: [] });
 		expect(output).toMatch(ROUTE);
 		expect(client).not.toContain('throw new Error("route")');

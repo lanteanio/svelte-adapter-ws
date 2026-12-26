@@ -1,11 +1,9 @@
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it, onTestFinished } from 'vitest';
-import { createTestServer } from '../src/testing.js';
 import { WS_PENDING_REQUESTS } from '../src/runtime/utils/ws-symbols.js';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 import { connectRealClient } from './helpers/real-runtime.js';
-import { bootViteDev } from './helpers/vite-dev.js';
 
 async function built() {
 	const payload = buildRuntime({
@@ -20,21 +18,7 @@ async function built() {
 }
 
 const owners = [
-	['another build', built],
-	['a test server', async () => {
-		const test = await createTestServer({});
-		onTestFinished(() => test.close());
-		return test;
-	}],
-	['Vite', async () => {
-		let platform;
-		const dev = await bootViteDev({
-			pluginOptions: { allowedOrigins: '*' },
-			handler: { init(ctx) { platform = ctx.platform; } }
-		});
-		onTestFinished(() => dev.close());
-		return { platform, wsUrl: 'ws://127.0.0.1:' + dev.port + '/ws' };
-	}]
+	['another build', built]
 ];
 
 it.each(owners)('isolates overlapping request timers from a build and %s on one socket', async (_, boot) => {

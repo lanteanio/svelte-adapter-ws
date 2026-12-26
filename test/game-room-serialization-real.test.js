@@ -89,7 +89,7 @@ for (const surface of ['production', 'createTestServer']) {
 				compact.send({ type: 'subscribe', topic: topic + '-other', ref: 2 });
 				await until(() => json.records.some(frame => frame.type === 'subscribed')
 					&& compact.records.some(frame => frame.type === 'subscribed'));
-				const target = [...sockets].find(ws => ws.isSubscribed(topic));
+				const target = [...sockets].find(ws => { try { return ws.isSubscribed(topic); } catch { return false; } });
 				const original = target.getUserData;
 				let reads = 0;
 				target.getUserData = function () { reads++; return original.call(this); };

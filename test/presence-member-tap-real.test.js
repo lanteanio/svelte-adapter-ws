@@ -6,7 +6,7 @@ import { hasUWS, startRealRuntime, connectRealClient } from './helpers/real-runt
 import { bootViteDev } from './helpers/vite-dev.js';
 import * as handler from './fixture/src/hooks.ws.plugin-taps.js';
 
-const options = { allowSystemTopicSubscribe: true };
+const options = { authorizeWireSubscribe: false, allowSystemTopicSubscribe: true };
 const boot = {
 	async 'built server'() {
 		const runtime = await startRealRuntime({ variant: 'plugintaps' });

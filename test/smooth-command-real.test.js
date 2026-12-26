@@ -124,7 +124,7 @@ it.each([false, true])('rebuilds the roster after a hidden reconnect (interrupte
 		hide(true);
 		hide(false);
 		await expect.poll(() => channel.self).toBe('viewer-2');
-		expect(channel.stats().remoteCount).toBe(1);
+		expect(channel.stats().remoteCount).toBe(0);
 
 		hide(true);
 		peers[0].end(1012, 'restart');

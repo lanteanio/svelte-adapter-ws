@@ -102,6 +102,6 @@ describeUWS('canonical hosts on the built HTTP runtime', () => {
 		const config = pathToFileURL(resolve(server.payload.dir, 'handler/config.js')).href;
 		const result = spawnSync(process.execPath, ['--input-type=module', '-e', 'await import(' + JSON.stringify(config) + ')'], { env, encoding: 'utf8', timeout: 10000 });
 		expect(result.status).not.toBe(0);
-		expect(result.stderr).toMatch(/CANONICAL_HOST_ALIASES|Invalid ORIGIN/);
+		expect(result.stderr).toMatch(/CANONICAL_HOST_ALIASES|Invalid \w*ORIGIN/);
 	});
 });

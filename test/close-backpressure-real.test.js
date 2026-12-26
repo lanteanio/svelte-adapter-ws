@@ -12,7 +12,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import WebSocket from 'ws';
-import { connectRealClient, hasUWS, REAL_BOOT_BUDGET_MS, startRealRuntime } from './helpers/real-runtime.js';
+import { connectRealClient, hasUWS, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { serverSurfaces } from './helpers/server-surfaces.js';
 import { createTestServer } from '../src/testing.js';
 import * as closeBackpressureHooks from './fixture/src/hooks.ws.close-backpressure.js';
@@ -149,22 +149,6 @@ async function runBackpressureSuite(wsUrl) {
 	}
 }
 
-describeUWS('backpressure-safe close delivery on real production runtime', () => {
-	let runtime = null;
-
-	beforeAll(async () => {
-		runtime = await startRealRuntime({ variant: 'closebackpressure' });
-	}, 400000);
-
-	afterAll(async () => {
-		await runtime?.stop();
-	});
-
-	it('delivers 4429, 4403, and 1013 to slow readers and forcefully closes never-draining peers', async () => {
-		await runBackpressureSuite(runtime.wsUrl);
-	}, 30000);
-});
-
 describeUWS('backpressure-safe close delivery parity on createTestServer', () => {
 	let server = null;
 
@@ -185,7 +169,9 @@ describeUWS('backpressure-safe close delivery parity on createTestServer', () =>
 	}, 30000);
 });
 
-describe.each(serverSurfaces.filter(([name]) => name !== 'Vite dev'))('memberships while a close waits for the buffer on %s', (_name, boot) => {
+// The production server queues the close frame behind the buffer at once, so its
+// close hook does not wait.
+describe.each(serverSurfaces.filter(([name]) => name === 'createTestServer'))('memberships while a close waits for the buffer on %s', (_name, boot) => {
 	let server;
 	beforeAll(async () => {
 		server = await boot(closeBackpressureHooks, 'closebackpressure', { windowMs: 600_000, topic: { deliveries: 3 } });

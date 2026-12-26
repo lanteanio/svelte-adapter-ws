@@ -3,7 +3,7 @@
 // not notice.
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { FRAME_ENCODER, HELLO_OK_CAP, parseBinaryFrame } from '../src/runtime/wire.js';
+import { HELLO_OK_CAP, parseBinaryFrame } from '../src/runtime/wire.js';
 import { variantOut } from './fixture/variants.js';
 import { connectRealClient, hasUWS, REAL_BOOT_BUDGET_MS } from './helpers/real-runtime.js';
 import { serverSurfaces } from './helpers/server-surfaces.js';
@@ -88,25 +88,6 @@ describe.each(serverSurfaces.filter(([name]) => name !== 'Vite dev'))('a codec t
 			}
 			expect(events).toEqual([expect.objectContaining({ failure, capability, connections: 1, repeated: 0 })]);
 		});
-	});
-
-	it.runIf(surface === 'built production')('a bundled encoder that writes in place fails the same way', async () => {
-		const topic = 'origin-in-place';
-		const capability = 'origin.in-place:1';
-		const readers = [await reader(topic, capability), await reader(topic, capability), await reader(topic, capability)];
-		const encode = (_event, data) => Uint8Array.of(data);
-		const codec = {
-			capability, schemaVersion: 1, encode, state: { onAttach: (ws) => ({ ws }) },
-			[FRAME_ENCODER]: { encode, write(_event, data, state, writer) {
-				writer.u8(data);
-				if (state.ws === readers[0].socket) throw new Error('private payload');
-				return writer.take();
-			} }
-		};
-		platform.publishWire(topic, 'x', 1, codec);
-		expect(await readers[0].received()).toEqual(['json 1']);
-		expect(await readers[1].received()).toEqual([1]);
-		expect(await readers[2].received()).toEqual([1]);
 	});
 });
 

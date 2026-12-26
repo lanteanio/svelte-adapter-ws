@@ -53,7 +53,7 @@ describe.each(serverSurfaces)('platform.observeDelivery on %s', (surface, boot) 
 		platform.registerWireCodec(codec);
 		// What another worker has published, as the relay hands it to this one.
 		const received = surface === 'built production'
-			? await built('lifecycle.js')
+			? await built('platform.js')
 			: {
 				relayPublish: (topic, envelope, compress, seq, capability, event, data) => platform.__relayReceive({ topic, envelope, compress, seq, capability, event, data }),
 				relayPublishBatched: (events) => platform.__relayReceive({ kind: 'publishBatched', events }),

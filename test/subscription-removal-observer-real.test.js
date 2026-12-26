@@ -159,17 +159,18 @@ for (const surface of ['testing', 'vite', 'built']) {
 			clients.push(client);
 			let members = server.state?.gameFanoutSockets;
 			expect(members?.has(ws) ?? false).toBe(false);
+			let member = ws;
 
 			// The testing mirror keeps its Set private. Observe only this socket's
 			// insertion after connection setup, and restore the probe before close.
 			const add = Set.prototype.add;
 			const probe = members ? null : vi.spyOn(Set.prototype, 'add').mockImplementation(function (value) {
-				if (value === ws) members = this;
+				if (value === ws || value === ws._raw) { members = this; member = value; }
 				return add.call(this, value);
 			});
 			try {
 				client.send({ type: 'hello', caps: [GAME_FANOUT_CAP] });
-				await waitUntil(() => members?.has(ws), 'live game fanout membership');
+				await waitUntil(() => members?.has(member), 'live game fanout membership');
 			} finally {
 				probe?.mockRestore();
 			}
@@ -179,7 +180,7 @@ for (const surface of ['testing', 'vite', 'built']) {
 			const [code] = await closed;
 			expect(code).toBe(1000);
 			await waitUntil(() => isSubscriptionSettled(ws), 'server close cleanup');
-			expect(members.has(ws)).toBe(false);
+			expect(members.has(member)).toBe(false);
 		});
 
 		it('delivers single topic removals, honors stop(), settles on close, and isolates throwing listeners', async () => {

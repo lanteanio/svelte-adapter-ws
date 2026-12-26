@@ -288,7 +288,7 @@ describe.each(serverSurfaces)('topic membership on %s', (surface, boot) => {
 	});
 
 	it.runIf(surface === 'built production')('relayed coalesced values and gap markers follow the membership', async () => {
-		const lifecycle = await built('lifecycle.js');
+		const lifecycle = await built('platform.js');
 		const topic = 'relayed';
 		const client = await connect('peer');
 		client.send({ type: 'hello', caps: [HELLO_OK_CAP, lifecycle.RELAY_RESYNC_CAP] });

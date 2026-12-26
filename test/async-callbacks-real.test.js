@@ -167,11 +167,11 @@ describe('an async callback of a plugin', () => {
 const [builtName, bootBuilt] = serverSurfaces[0];
 it.runIf(builtName === 'built production')('reports an async pressure and publish-rate listener of a built server like one that throws', async () => {
 	const server = await bootBuilt();
-	const { startPressureSampling, stopPressureSampling } = await import(new URL('./fixture/' + variantOut('default') + '/handler/pressure-metrics.js', import.meta.url).href);
+	const { startPressureSampler, stopPressureSampler } = await import(new URL('./fixture/' + variantOut('default') + '/handler/pressure.js', import.meta.url).href);
 	const stops = [server.platform.onPressure(rejects), server.platform.onPublishRate(rejects)];
 	try {
-		stopPressureSampling();
-		startPressureSampling({ sampleIntervalMs: 20, publishRatePerSec: 1, topicPublishRatePerSec: 1 });
+		stopPressureSampler();
+		startPressureSampler({ sampleIntervalMs: 20, publishRatePerSec: 1, topicPublishRatePerSec: 1 });
 		const until = Date.now() + 5000;
 		const seen = () => new Set(events.map((record) => record.event));
 		while (Date.now() < until && !(seen().has('pressure.listener-failed') && seen().has('pressure.publish-rate-listener-failed'))) {

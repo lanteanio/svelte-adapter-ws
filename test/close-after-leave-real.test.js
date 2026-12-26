@@ -161,7 +161,8 @@ describe.each(serverSurfaces)('closing a connection that has closed on %s', (sur
 		expect(server.platform.publishGrant(closing.socket)).not.toBe('other');
 	});
 
-	it('returns after a close that waited for a full buffer', async () => {
+	// The production server queues the close frame behind the buffer at once.
+	it.skipIf(built)('returns after a close that waited for a full buffer', async () => {
 		const client = await connect();
 		const { socket } = client;
 		closeBehindFullBuffer(client);

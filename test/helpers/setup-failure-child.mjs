@@ -37,7 +37,7 @@ try {
 	assert.equal(event.component, refused ? 'runtime.websocket-attribution' : 'runtime.websocket-open');
 	assert.equal(event.severity, 'error');
 	if (!refused) assert.equal(event.message, 'Connection setup failed after the upgrade completed.');
-	if (mode === 'early' && surface !== 'vite') assert.equal(event.attributes.requestId, undefined);
+	if (mode === 'early' && surface === 'testing') assert.equal(event.attributes.requestId, undefined);
 	else assert.equal(event.attributes.requestId, 'setup-probe');
 	if (refused) assert.equal(event.attributes.error.message, 'fixture attribution failed');
 	else if (mode === 'frozen-setup') assert.equal(event.attributes.error.name, 'TypeError');

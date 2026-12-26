@@ -441,6 +441,9 @@ async function listenRuntime(handler, host, restore) {
 export async function connectRealClient(wsUrl, { headers } = {}) {
 	const { WebSocket } = await import('ws');
 	const ws = new WebSocket(wsUrl, headers ? { headers } : undefined);
+	/** @type {import('node:http').IncomingHttpHeaders | undefined} */
+	let responseHeaders;
+	ws.once('upgrade', (response) => { responseHeaders = response.headers; });
 	/** @type {string[]} */
 	const frames = [];
 	ws.on('message', (data) => { frames.push(data.toString()); });
@@ -451,6 +454,7 @@ export async function connectRealClient(wsUrl, { headers } = {}) {
 
 	return {
 		ws,
+		responseHeaders,
 		frames,
 		/** @param {unknown} msg */
 		send(msg) { ws.send(typeof msg === 'string' ? msg : JSON.stringify(msg)); },

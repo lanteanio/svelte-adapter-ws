@@ -20,7 +20,6 @@ registerPrefixSubscribeGate(topicPrefix, (_ws, _topic, { lane }) => {
 	const state = globalThis[STATE];
 	if (state) {
 		state.gates.push(lane);
-		globalThis[SELECT_BATCH](lane === 'wire-batch' && state.batchHook);
 	}
 	return true;
 });
@@ -45,6 +44,7 @@ function arm(type, step, { batchHook = false, live = false } = {}) {
 		closedSeen: false
 	};
 	globalThis[STATE] = state;
+	globalThis[SELECT_BATCH](batchHook);
 	return state;
 }
 

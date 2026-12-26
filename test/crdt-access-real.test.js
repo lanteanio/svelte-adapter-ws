@@ -107,7 +107,8 @@ it.each([false, true])('discards nested read-only edits (inside a correction cal
 		if (inside) root.onChange(() => { if (ch.readOnly) mutate(); });
 		await expect.poll(() => ch.synced && ch.readOnly).toBe(true);
 		if (!inside) mutate();
-		expect(root.get('folder').has('local')).toBe(true);
+		// An edit made by the callback of a correction is corrected at once.
+		expect(root.get('folder').has('local')).toBe(!inside);
 		m.allow();
 		ch.resync();
 		await expect.poll(() => ch.synced && !ch.readOnly).toBe(true);

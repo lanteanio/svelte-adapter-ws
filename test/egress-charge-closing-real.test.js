@@ -45,7 +45,9 @@ describe.each(serverSurfaces.filter(([name]) => name !== 'Vite dev'))('charge be
 	}
 
 	const forms = [['binary', 'json'], ['json', 'binary'], ['binary', 'binary'], ['json', 'json']];
-	const cases = Object.keys(codecs).flatMap((name) => ['waits for its buffer', 'is in its close hook'].flatMap((why) => forms.map((form) => [name, why, ...form])));
+	// A close waits for the buffer in createTestServer only.
+	const reasons = surface === 'built production' ? ['is in its close hook'] : ['waits for its buffer', 'is in its close hook'];
+	const cases = Object.keys(codecs).flatMap((name) => reasons.flatMap((why) => forms.map((form) => [name, why, ...form])));
 	it.each(cases)('%s codec: one %s, the closing one reads %s, the other %s', async (name, why, leaving, staying) => {
 		const codec = codecs[name], topic = 'closing-' + cases.findIndex((c) => c.join() === [name, why, leaving, staying].join());
 		const gone = await join(topic, codec, leaving);
