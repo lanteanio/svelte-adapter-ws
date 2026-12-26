@@ -1659,6 +1659,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   used to fail the bundled-handler check.
 - A transient presence field such as `typing` that is set in the same moment as a join
   reaches the other members. They did not hear of it before its next change.
+- A second `SIGTERM` or `SIGINT` closes the open connections before the process ends. On
+  Windows a client that had not read its answer yet lost it and got `ECONNRESET`.
 
 ## [0.0.2-next.0] - 2026-12-12
 

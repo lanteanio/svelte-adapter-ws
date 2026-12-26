@@ -1751,13 +1751,18 @@ if (is_primary) {
 		let bootHandler = null;
 		/** @type {(() => void) | null} */
 		let abortInFlight = null;
+		/** @type {(() => Promise<boolean>) | null} */
+		let closeConnections = null;
 		/**
 		 * A second stop signal ends the process now: the requests still open
 		 * have their signals aborted, and unfinished hooks and cleanup are
-		 * left behind.
+		 * left behind. The connections are closed first, which happens before
+		 * the call returns: Windows resets a socket that is still open when the
+		 * process ends, and the client loses an answer it has not read yet.
 		 */
 		const forceExit = () => {
 			abortInFlight?.();
+			void closeConnections?.();
 			process.exit(1);
 		};
 		/** @param {typeof import('./handler.js')} handler */
@@ -1777,7 +1782,7 @@ if (is_primary) {
 
 		const handler = await import('./handler.js');
 		// The same instance the handler graph above loaded.
-		({ abortInFlightRequests: abortInFlight } = await import('./handler/lifecycle.js'));
+		({ abortInFlightRequests: abortInFlight, closeConnections } = await import('./handler/lifecycle.js'));
 		bootHandler = handler;
 		if (latchedSignal !== null) stop(handler);
 		await handler.start(host, port);
