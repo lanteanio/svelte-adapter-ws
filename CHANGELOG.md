@@ -452,6 +452,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A shutdown answers nearly all requests that arrive while the server stops
+  listening. Those connections were reset, and a proxy without a health check
+  turned a form into a 502. A stop takes 20 ms longer, on an overloaded server up
+  to 2 seconds, but at most a quarter of `SHUTDOWN_TIMEOUT`.
 - `WS_DEBUG=1` writes one line for each WebSocket upgrade: admitted, refused with
   the status and the reason, or aborted by the client. It has the request id and
   the class of the address. All lines name a session by a keyed reference,

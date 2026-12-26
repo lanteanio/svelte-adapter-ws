@@ -19,6 +19,7 @@ import { wsModule } from '../ws-handler-bridge.js';
 import { runClosingHook, whenAborted } from '../utils/closing-hook.js';
 import { onExchangeClosed } from './http-helpers.js';
 import { RequestAbort } from '../utils/request-signal.js';
+import { takeWaitingConnections } from '../utils/accept-queue.js';
 
 // Re-exported here as well as from handler.js: the reload record is read
 // against a built runtime through whichever of the two a caller reached for.
@@ -29,6 +30,12 @@ let lifecycle_state = 'starting';
 
 /** @type {import('node:http').Server | import('node:https').Server | null} */
 let httpServer = null;
+
+let openedSocketCount = 0;
+function countOpenedSocket() { openedSocketCount++; }
+
+/** How long a shutdown waits for the requests of the connections accepted last. */
+const ACCEPTED_REQUEST_WAIT_MS = 20;
 
 let upgradesRefused = false;
 
@@ -192,6 +199,7 @@ export async function start(server, host, port, opts = {}) {
 	const t0 = monotonicNow();
 	if (doListen) {
 		httpServer = server;
+		server.off('connection', countOpenedSocket).on('connection', countOpenedSocket);
 		await new Promise((resolve, reject) => {
 			server.once('error', reject);
 			if (opts.reusePort === true) {
@@ -328,11 +336,18 @@ async function performShutdown(opts) {
 	// Close the listener; already-accepted sockets keep being served. Idle
 	// keep-alive connections hold no exchange and are closed at once so the
 	// drain waits only on real work.
+	await takeWaitingConnections(opts, () => openedSocketCount);
 	listenerClosed = new Promise((resolve) => server.close(() => resolve(undefined)));
 	server.closeIdleConnections?.();
 	// Accepting stops here, not when readiness flipped - the two are separate
 	// states and the window between them is the whole point of the drain delay.
 	setLifecycleState('closed');
+	// The requests of the last connections may still be on the way, and the drain that
+	// follows cannot see them. The extra turn reads what came while the loop was busy.
+	const requestsArrived = new Promise((resolve) => {
+		setTimer(() => setImmediateTimer(resolve), ACCEPTED_REQUEST_WAIT_MS);
+	});
+	await (opts.signal ? Promise.race([requestsArrived, whenAborted(opts.signal)]) : requestsArrived);
 }
 
 /**
