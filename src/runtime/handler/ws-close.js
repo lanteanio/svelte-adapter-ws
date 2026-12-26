@@ -1,5 +1,4 @@
 import { clearTimeout, setTimeout } from 'node:timers';
-import { setImmediateTimer } from '../runtime.js';
 import { markSocketClosing } from './topic-registry.js';
 
 export const DEFAULT_CLOSE_DRAIN_TIMEOUT_MS = 5000;
@@ -19,16 +18,21 @@ export function onPeerClose(socket, listener) {
 }
 
 /**
- * A message of this read goes on in its microtasks. A close frame read
- * together with it waits for them, so what the message starts still finds the
+ * A message goes on in its microtasks. A close frame read together with it
+ * waits until releasePeerClose, so what the message starts still finds the
  * connection open.
  * @param {import('ws').WebSocket} socket
  */
 export function holdPeerClose(socket) {
+	/** @type {any} */ (socket)[MESSAGE_RUNS] ??= true;
+}
+
+/** @param {import('ws').WebSocket} socket */
+export function releasePeerClose(socket) {
 	const held = /** @type {any} */ (socket);
-	if (held[MESSAGE_RUNS]) return;
-	held[MESSAGE_RUNS] = true;
-	setImmediateTimer(() => { held[MESSAGE_RUNS] = false; });
+	const close = held[MESSAGE_RUNS];
+	held[MESSAGE_RUNS] = undefined;
+	if (typeof close === 'function') close();
 }
 
 /**
@@ -69,7 +73,7 @@ export function closeDrainOptions(WebSocket, timeoutMs) {
 			close(code, reason) {
 				const wasOpen = this.readyState === WebSocket.OPEN;
 				if (wasOpen && /** @type {any} */ (this)[MESSAGE_RUNS] && /** @type {any} */ (this)._closeFrameReceived) {
-					setImmediateTimer(() => this.close(code, reason));
+					/** @type {any} */ (this)[MESSAGE_RUNS] = () => this.close(code, reason);
 					return;
 				}
 				super.close(code, reason);

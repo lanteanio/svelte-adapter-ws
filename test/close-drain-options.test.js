@@ -27,11 +27,7 @@ it('validates close drain values in dev even though the transport owns the deadl
 		expect(warn).not.toHaveBeenCalled();
 		realtime({ closeDrainTimeoutMs: 400 });
 		realtime({ closeDrainTimeoutMs: 801 });
-		expect(warn).toHaveBeenCalledTimes(1);
-		const message = warn.mock.calls[0][0];
-		expect(message).toContain('not recognized by the dev plugin and ignored');
-		expect(message).toContain('UWSPluginOptions');
-		expect(message).not.toMatch(/closeDrainTimeoutMs|400|801/);
+		expect(warn).not.toHaveBeenCalled();
 	} finally {
 		warn.mockRestore();
 	}

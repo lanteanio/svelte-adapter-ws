@@ -24,7 +24,7 @@ import { applicationCloseReason } from '../runtime/utils/close-frame.js';
 import { topicsAfterClose } from '../runtime/utils/socket-receiver.js';
 import { containMessageWorkFailure } from '../runtime/utils/message-admission.js';
 import { WEBSOCKET_VERSION } from '../runtime/utils/ws-handshake.js';
-import { monotonicNow, wallEpoch, setTimer, clearTimer } from '../runtime/runtime.js';
+import { monotonicNow, wallEpoch, setTimer, clearTimer, setImmediateTimer } from '../runtime/runtime.js';
 import {
 	ALLOW_HEADER, acceptsRequestLine, answerExpectations, applyShouldUpgradeCallback, assertWritableStatus,
 	bodylessLength, countHttpRequest, endOpenTurns, missesHost, refuseUnparsedForbiddenMethods, resumeAfterDeclinedUpgrade,
@@ -32,7 +32,7 @@ import {
 } from '../runtime/handler/http-helpers.js';
 import { installHttpReads } from '../runtime/handler/proxy-protocol.js';
 import { beginFragments, pingPayload, sendFragment, sendLastFragment, socketPayload, socketTopic } from '../runtime/handler/socket-payload.js';
-import { closeDrainOptions, endBehindCloseFrame, holdPeerClose, normalizePeerClose, onPeerClose } from '../runtime/handler/ws-close.js';
+import { closeDrainOptions, endBehindCloseFrame, holdPeerClose, normalizePeerClose, onPeerClose, releasePeerClose } from '../runtime/handler/ws-close.js';
 import { CLOSED_MESSAGE } from '../runtime/handler/ws-facade.js';
 import { writeUpgradeRefusal } from '../runtime/handler/upgrade-refusal.js';
 
@@ -598,6 +598,7 @@ export function createNodeApp(host, http) {
 			if (closed) return;
 			endOpenTurns();
 			holdPeerClose(rawWs);
+			setImmediateTimer(releasePeerClose, rawWs);
 			lastActivity = monotonicNow();
 			const buf = Buffer.isBuffer(raw)
 				? raw

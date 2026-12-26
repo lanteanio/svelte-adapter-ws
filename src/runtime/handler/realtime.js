@@ -12,7 +12,7 @@ import { isSet } from 'node:util/types';
 /* global ENV_PREFIX */
 import { WebSocket, WebSocketServer } from './ws-transport.js';
 import { normalizeDeflateOffer, releaseIdleCompression } from './ws-deflate.js';
-import { closeDrainOptions, endBehindCloseFrame, holdPeerClose, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, onPeerClose } from './ws-close.js';
+import { closeDrainOptions, endBehindCloseFrame, holdPeerClose, releasePeerClose, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, onPeerClose } from './ws-close.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
 import {
@@ -81,7 +81,7 @@ import {
 	leaseGrantFrame, leaseReportedSaturation,
 	controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG
 } from '../wire.js';
-import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, clearTimer, setIntervalTimer, setImmediateTimer } from '../runtime.js';
+import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, clearTimer, setIntervalTimer, setImmediateTimer, microtask } from '../runtime.js';
 import { createDeadlineQueue, createFixedDelayQueue } from '../utils/timing-wheel.js';
 import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
@@ -2063,7 +2063,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	if (sendControl(facade, welcome) !== CONTROL_DELIVERED) throw new Error('Welcome frame refused');
 	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d sessionRef=%s', wsConnections.size, privateValueMetadata(sessionId, 'session').ref);
 
-	rawWs.on('message', (raw, isBinary) => {
+	const turns = new FrameTurns(rawWs, (raw, isBinary) => {
 		if (closed) return;
 		if (firstMessage?.size) firstMessage.cancel(facade);
 		// The message handler's own turn, on the native tier: every open HTTP
@@ -2099,6 +2099,8 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 			}
 		);
 	});
+	/** @type {any} */ (rawWs)[FRAME_TURNS] = turns;
+	rawWs.on('message', (raw, isBinary) => { turns.take(/** @type {Buffer} */ (raw), isBinary); });
 
 	// Armed after the close listener: a setup throw before this point leaves
 	// no timer behind, and any later end reaches close, which clears it.
@@ -2163,20 +2165,48 @@ function rejectApplicationMessage(facade, rejection) {
 	if (notice !== null) sendControl(facade, notice);
 }
 
+/** The frames of one connection that wait for the message before them. */
+const FRAME_TURNS = Symbol('frame-turns');
+
 /**
  * `ws` hands on all frames of one read in one go. A subscribe and an async
  * message hook go on in the microtasks behind their frame, so the next frame
- * waits for a turn of its own: its hook then finds the subscription in place,
+ * waits until those have run: its hook then finds the subscription in place,
  * and does not run when the hook before it failed. Other frames stay as they are.
- *
- * @param {any} rawWs
  */
+class FrameTurns {
+	/** @param {import('ws').WebSocket} rawWs @param {(raw: Buffer, isBinary: boolean) => void} handle */
+	constructor(rawWs, handle) {
+		this.rawWs = rawWs;
+		this.handle = handle;
+		this.busy = false;
+		/** @type {any[]} */
+		this.waiting = [];
+		// A tick queued by a microtask runs once no microtask is left.
+		this.next = () => {
+			this.busy = false;
+			let i = 0;
+			while (!this.busy && i < this.waiting.length) this.handle(this.waiting[i++], this.waiting[i++]);
+			this.waiting.splice(0, i);
+			if (!this.busy) releasePeerClose(this.rawWs);
+		};
+		this.settle = () => { process.nextTick(this.next); }; // determinism-allow: orders the frames of a real socket
+	}
+
+	/** @param {Buffer} raw @param {boolean} isBinary */
+	take(raw, isBinary) {
+		if (this.busy) this.waiting.push(raw, isBinary);
+		else this.handle(raw, isBinary);
+	}
+}
+
+/** @param {any} rawWs */
 function finishBeforeNextFrame(rawWs) {
-	const receiver = rawWs._receiver;
-	if (receiver?._allowSynchronousEvents !== true) return;
-	receiver._allowSynchronousEvents = false;
+	const turns = /** @type {FrameTurns} */ (rawWs[FRAME_TURNS]);
+	if (turns.busy) return;
+	turns.busy = true;
 	holdPeerClose(rawWs);
-	setImmediateTimer(() => { receiver._allowSynchronousEvents = true; });
+	microtask(turns.settle);
 }
 
 /**
