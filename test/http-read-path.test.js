@@ -89,7 +89,7 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 				WS_OPTIONS: JSON.stringify({ allowedOrigins: '*', upgradeRateLimit: 0, authPathRateLimit: 0 })
 			},
 			serverSource: 'export class Server { async init() {} async respond(request) { if (request.method === "POST") return new Response(await request.arrayBuffer()); return new Response(new URL(request.url).pathname); } }',
-			wsHandlerSource: 'export function upgrade({ headers }) { if ((headers?.get?.("x-decline") ?? headers?.["x-decline"]) === "1") return false; return { __upgradeResponse: true, userData: {} }; }'
+			wsHandlerSource: 'export function upgrade() { return { __upgradeResponse: true, userData: {} }; }'
 		});
 		runtime = await bootRuntime(payload);
 		runtime.handler.server.on(secure ? 'secureConnection' : 'connection', (socket) => { for (const hook of onSocket.splice(0)) hook(socket); });
@@ -475,7 +475,7 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 		}
 	}, 10000);
 
-	it('clears the HTTP handler on upgrade and rebinds after a declined upgrade', async () => {
+	it('clears the HTTP handler on upgrade and rebinds after an upgrade of a version it does not speak', async () => {
 		let upgraded;
 		onSocket.push((socket) => { upgraded = socket; });
 		const upgradedStatus = await new Promise((resolve, reject) => {
@@ -514,7 +514,7 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 			let pending = '';
 			const deadline = setTimeout(() => { client.destroy(); reject(new Error('declined upgrade timeout: ' + statuses.length)); }, 5000);
 			client.once(secure ? 'secureConnect' : 'connect', () => {
-				client.write('GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nX-Decline: 1\r\n\r\n');
+				client.write('GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 99\r\n\r\n');
 			});
 			client.on('error', (error) => { clearTimeout(deadline); reject(error); });
 			client.on('data', (chunk) => {
@@ -539,7 +539,7 @@ describe.each(['tcp', 'tls'])('HTTP read path over %s', (transport) => {
 				}
 			});
 		});
-		expect(afterDecline).toEqual(['HTTP/1.1 401 Unauthorized Unauthorized', 'HTTP/1.1 200 OK /after-decline']);
+		expect(afterDecline).toEqual(['HTTP/1.1 426 Upgrade Required Upgrade Required', 'HTTP/1.1 200 OK /after-decline']);
 		expect(declined).toBeDefined();
 		expect(pushedAfterDecline).toBe(0);
 	});
