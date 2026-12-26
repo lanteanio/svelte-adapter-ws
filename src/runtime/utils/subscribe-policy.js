@@ -26,7 +26,44 @@
  * defect this module exists to make impossible.
  */
 
-import { isPluginOwnedTopic, hasMatchingPrefixSubscribeGate } from './ws-symbols.js';
+import { WS_UPGRADE_GRANTS, isAuthorizationHook, isPluginOwnedTopic, hasMatchingPrefixSubscribeGate } from './ws-symbols.js';
+
+/**
+ * Both subscription hooks as exported right now. A frame reads them once, so
+ * the hook that counts as the application's decision is the one that is asked.
+ *
+ * @param {any} handlers
+ */
+export function readSubscribeHooks(handlers) {
+	return { subscribeBatch: handlers.subscribeBatch, subscribe: handlers.subscribe };
+}
+
+/**
+ * Whether `handlers` exports an application authorization hook that will
+ * actually decide subscribe requests. Matches runtime dispatch precedence:
+ * when `subscribeBatch` is present it runs for both single and batch
+ * subscribes, so a marked side-effect-only plugin `subscribeBatch` masks an
+ * exported `subscribe` and does not count as application authorization.
+ *
+ * @param {any} handlers
+ * @returns {boolean}
+ */
+export function hasAuthorizingSubscribeHook(handlers) {
+	const batch = handlers?.subscribeBatch;
+	if (batch) return isAuthorizationHook(batch);
+	return isAuthorizationHook(handlers?.subscribe);
+}
+
+/**
+ * Only connections admitted by an upgrade hook inherit the grant default.
+ * Application hooks still decide in legacy mode. Read the worker setting
+ * at each check because the platform can arm it while a hook is pending.
+ * @param {boolean} enabled
+ * @param {any} ud
+ */
+export function wireSubscribeArmed(enabled, ud) {
+	return enabled || ud?.[WS_UPGRADE_GRANTS] === true;
+}
 
 /**
  * Whether a parsed control-prefixed frame is the envelope `MessageContext.msg`
@@ -123,7 +160,7 @@ export function deniesWireSubscribeLanding({ armed, hasUserHook, held, topic }) 
 /**
  * Whether this frame asked for a gap-fill that the server can actually serve.
  *
- * Load-bearing beyond its size: a socket that turns out to be subscribed while
+ * This decides more than it seems to: a socket that turns out to be subscribed while
  * its authorization was parked is NOT caught up, because live membership
  * carries no history. Acking such a frame early left a client believing it had
  * recovered with the tail between its last-seen seq and now missing entirely.
@@ -206,7 +243,7 @@ export function recoverRequiresRefFrame(topic) {
  * await window - the gap-fill was refused forever while the subscription was
  * acked, which is a positive ack with a silently dropped replay. Reading the
  * epoch only when the socket does NOT hold the topic makes the re-grant
- * visible, because a re-grant is exactly what puts the topic back.
+ * visible, because a re-grant puts the topic back.
  *
  * @param {object} input
  * @param {boolean} input.held - the connection holds the topic now
@@ -221,6 +258,19 @@ export function recoverIsRevoked({ held, wireAuthz, cancelled, topic }) {
 	// be stopped here too, or it can receive replay history and only then be
 	// denied by the landing.
 	return !held && (isPluginOwnedTopic(topic) || wireAuthz || cancelled);
+}
+
+/**
+ * Only an unheld programmatic join with no pending grants, no user hooks
+ * (including side-effect hooks) and no matching prefix gate can land now.
+ * An existing attempt may still need a tombstone or a grant recorded.
+ * @param {string} topic
+ * @param {any} hooks
+ * @param {boolean} held
+ * @param {number} pending
+ */
+export function canSubscribeImmediately(topic, hooks, held, pending) {
+	return !held && pending === 0 && !hooks.subscribe && !hooks.subscribeBatch && !hasMatchingPrefixSubscribeGate(topic);
 }
 
 /**

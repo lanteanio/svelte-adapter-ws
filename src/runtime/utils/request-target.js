@@ -1,6 +1,6 @@
-// Two things RFC 9112 3.2 does not allow in a request target: a byte outside
-// visible ASCII, and a fragment. These two, and not the rest of the grammar,
-// because uWS routes on them differently from the URL parser behind it.
+// Application routing accepts origin-form targets. It also excludes bytes
+// outside visible ASCII and fragments, which RFC 9112 3.2 forbids in request
+// lines and which uWS handles differently from the URL parser behind it.
 //
 // uWS hands a target's raw non-ASCII bytes to the runtime as the decoded
 // characters, where node's parser refuses them before any listener runs, and
@@ -14,13 +14,13 @@
 const INVALID_TARGET = /[^!-~]|#/;
 
 /**
- * Whether a request target must be refused.
+ * Whether a request target falls outside the origin-form accepted for routing.
  *
  * @param {string} path the target's path, as the request line carries it
  * @param {string | undefined} query the target's query, without its `?`
  */
 export function invalidRequestTarget(path, query) {
-	return INVALID_TARGET.test(path) || (!!query && INVALID_TARGET.test(query));
+	return path[0] !== '/' || INVALID_TARGET.test(path) || (!!query && INVALID_TARGET.test(query));
 }
 
 // The authority a request names, as RFC 9110 7.2 has the Host field carry it:

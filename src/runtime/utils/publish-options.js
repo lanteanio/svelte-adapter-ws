@@ -56,7 +56,7 @@ function snapshotOptions(o, method, assertAuthority) {
  * @param {Function} [assertAuthority]
  * @param {object} [connections]
  */
-export function snapshotBatchSlots(messages, options, assertAuthority, connections = snapshotBatchSlots) {
+export function snapshotBatchEntries(messages, options, assertAuthority, connections = snapshotBatchEntries) {
 	let length;
 	if (!Array.isArray(messages)) {
 		const problem = 'platform.batch requires messages to be an array. Wrap even one message in [{ topic, event, data }].';
@@ -73,36 +73,18 @@ export function snapshotBatchSlots(messages, options, assertAuthority, connectio
 	} else {
 		length = messages.length;
 	}
-	// Four adjacent slots per message hold the pinned destination, original
-	// payload owner and options. Validate every name before reading options.
-	// A sparse array can have a legitimate length that cannot be quadrupled.
-	// Grow on demand in that case so a hole still names its message index.
-	const slots = length <= 0x3fffffff ? new Array(length * 4) : [];
-	for (let i = 0, at = 0; i < length; i++, at += 4) {
+	const entries = new Array(length);
+	for (let i = 0; i < entries.length; i++) {
 		const message = messages[i];
 		const topic = message?.topic;
 		const event = message?.event;
 		if (typeof topic !== 'string' || typeof event !== 'string') {
 			throw new TypeError('platform.batch requires messages[' + i + '] to have string topic and event fields. Pass an object such as { topic, event, data } at that index.');
 		}
-		slots[at] = topic;
-		slots[at + 1] = event;
-		slots[at + 2] = message;
+		entries[i] = { topic, event, message, options: undefined };
 	}
 	const onCommit = readCommitHook(options, 'batch');
-	for (let at = 0; at < slots.length; at += 4) {
-		slots[at + 3] = snapshotOptions(slots[at + 2].options, 'batch', assertAuthority);
-	}
-	return { slots, onCommit };
-}
-
-/** The development and test surfaces consume the same snapshot as records. */
-export function snapshotBatchEntries(messages, options, assertAuthority, connections) {
-	const { slots, onCommit } = snapshotBatchSlots(messages, options, assertAuthority, connections);
-	const entries = new Array(slots.length / 4);
-	for (let i = 0, at = 0; i < entries.length; i++, at += 4) {
-		entries[i] = { topic: slots[at], event: slots[at + 1], message: slots[at + 2], options: slots[at + 3] };
-	}
+	for (const entry of entries) entry.options = snapshotOptions(entry.message.options, 'batch', assertAuthority);
 	return { entries, onCommit };
 }
 

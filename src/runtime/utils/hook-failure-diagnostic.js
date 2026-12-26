@@ -12,6 +12,7 @@ const SUBSCRIBE_BATCH_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.SUBSCRIBE_
 const SUBSCRIBE_BATCH_RESULT = adapterErrorDefinition(ADAPTER_ERROR_IDS.SUBSCRIBE_BATCH_RESULT);
 const RESUME_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.RESUME_HOOK);
 const RESUME_HOOK_READ = adapterErrorDefinition(ADAPTER_ERROR_IDS.RESUME_HOOK_READ);
+const UPGRADE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.UPGRADE_HOOK);
 
 /** @param {unknown} error */
 export function reportShutdownHookError(error) {
@@ -118,7 +119,35 @@ export function reportSubscribeBatchResultError(error) {
 	} catch { /* reporting cannot interrupt subscribe denial */ }
 }
 
-const UPGRADE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.UPGRADE_HOOK);
+/** @type {WeakMap<Function, number>} */
+const unreadableReportedAt = new WeakMap();
+
+/**
+ * Report a subscription hook whose answer is neither a refusal nor an allow.
+ * Any client can repeat the request behind it, so each hook gets one line a
+ * minute.
+ *
+ * @param {'subscribe' | 'subscribeBatch'} name
+ * @param {Function} hook
+ * @param {string} detail names the type of the answer, never its content or the topic
+ */
+export function reportUnreadableSubscribeAnswer(name, hook, detail) {
+	const definition = name === 'subscribe' ? SUBSCRIBE_HOOK : SUBSCRIBE_BATCH_RESULT;
+	try {
+		const now = monotonicNow();
+		if (now - (unreadableReportedAt.get(hook) ?? -Infinity) < 60_000) return;
+		unreadableReportedAt.set(hook, now);
+		emitOperationalEvent({
+			source: 'svelte-adapter-ws',
+			component: definition.component,
+			event: definition.event,
+			severity: definition.severity,
+			dataClass: 'operational',
+			message: definition.problemPrefix + ' ' + detail,
+			attributes: { errorId: definition.id }
+		});
+	} catch { /* reporting cannot interrupt subscribe denial */ }
+}
 
 /** @type {WeakMap<Function, number>} */
 const emptyUpgradeReportedAt = new WeakMap();

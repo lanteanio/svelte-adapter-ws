@@ -37,11 +37,14 @@ import { CLOSE_PENDING_SUBSCRIBE, isClosePending } from './close-frame.js';
 // eval, only inside function bodies, so the live bindings are resolved by the
 // time either can run. The alternative is the plugin subscribe lane keeping its
 // own copy of the cap decision, which is the divergence this seam exists to end.
-import { ADD_VALIDATED_TOPIC, LogicalSubscriptionSet, isValidSubscriptionTopic } from './subscription-topics.js';
-import { isValidWireTopic } from './topic.js';
+import { ADD_VALIDATED_TOPIC, LogicalSubscriptionSet, subscribeRecorded, unsubscribeRecorded, isValidSubscriptionTopic, receivedTopics, receivesTopic } from './subscription-topics.js';
+import { detachName, isValidWireTopic } from './topic.js';
 import { deniesWireSubscribeLanding, exceedsSubscriptionCap, exceedsPendingSubscribeCap } from './subscribe-policy.js';
 
 export const WS_SUBSCRIPTIONS = Symbol.for('adapter-uws.ws.subscriptions');
+export const WS_UPGRADE_GRANTS = Symbol.for('adapter-uws.ws.upgradeGrants');
+/** When the connection's upgrade request arrived, before any application hook ran. Read through `upgradeStartedAt`. */
+export const WS_UPGRADE_STARTED = Symbol.for('adapter-uws.ws.upgrade-started');
 
 /**
  * Per-connection `Map<topic, { epoch: number, inflight: number }>` tracking
@@ -169,6 +172,41 @@ export function membershipUnconfirmed(ud, topic) {
 }
 
 /**
+ * Whether the topic was given up while an attempt for it was in flight, one
+ * that still is.
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {boolean}
+ */
+export function leftWhilePending(ws, topic) {
+	try { return ws.getUserData()[WS_PENDING_SUBSCRIBES]?.get(topic)?.epoch > 0; } catch { return true; }
+}
+
+/** The topic that {@link watchTopicGivenUp} waits for. @type {{ ud: any, topic: string, left: boolean } | null} */
+let watched = null;
+
+/**
+ * Watch whether a connection gives up a topic from now on, one at a time. An
+ * unsubscribe counts for a topic it does not hold as well: a page can be left
+ * before its subscribe was sent.
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {(() => boolean) | null} ends the watch and answers, or null for a closed socket
+ */
+export function watchTopicGivenUp(ws, topic) {
+	/** @type {{ ud: any, topic: string, left: boolean }} */
+	let watch;
+	const stop = observeSubscriptionRemovals(ws, (removed) => { if (removed === topic) watch.left = true; });
+	if (stop === null) return null;
+	watched = watch = { ud: ws.getUserData(), topic, left: false };
+	return () => {
+		stop();
+		watched = null;
+		return watch.left;
+	};
+}
+
+/**
  * Read the held landing's verdict without settling the attempt. Recovery must
  * establish this authority before handing message history to the resume hook.
  * @param {any} ud
@@ -195,6 +233,10 @@ export function heldSubscribeIsAuthorized(ud, topic, token) {
 		|| (isPluginOwnedTopic(topic) && heldLandingWouldAck(ud, topic, token));
 }
 
+// Requests that may wait at once for the server grants of one topic, however many
+// of those overlap. This bounds what a client can park behind them.
+const MAX_GRANT_WAITERS = 16;
+
 /**
  * Open an in-flight subscribe for `topic`, returning the token the landing
  * must present to {@link settlePendingSubscribe}: the number of the attempt.
@@ -210,10 +252,13 @@ export function heldSubscribeIsAuthorized(ud, topic, token) {
  * @param {any} ud - the connection's userData
  * @param {string} topic
  * @param {boolean} [held] - whether the connection already holds `topic`
+ * @param {boolean} [server] - whether this is a `platform.subscribe`, which a
+ * client request for the topic may wait for (see {@link runningServerGrants})
  * @returns {number} token to hand back on landing
  */
-export function beginPendingSubscribe(ud, topic, held = false) {
+export function beginPendingSubscribe(ud, topic, held = false, server = false) {
 	const entry = enterPending(ud, topic, held);
+	if (server) entry.server = true;
 	entry.hooks++;
 	noteRevocation(entry);
 	return ++entry.newest;
@@ -240,7 +285,7 @@ function enterPending(ud, topic, held) {
 	let entry = pending.get(topic);
 	if (!entry) {
 		entry = {
-			epoch: 0, inflight: 0, granted: held === true,
+			epoch: 0, inflight: 0, granted: held === true, server: false,
 			// Of the numbered attempts: how many run, the newest number, the number up to
 			// which they are revoked, and the epoch when that was last brought up to date.
 			hooks: 0, newest: 0, revoked: 0, seen: 0,
@@ -339,12 +384,54 @@ export function waitForPendingSubscribe(ws, topic) {
 	/** @type {() => void} */
 	let resolve;
 	const promise = new Promise((r) => { resolve = r; });
-	const settled = { promise, resolve: /** @type {() => void} */ (resolve), stop: /** @type {(() => void) | null} */ (null) };
+	const settled = { promise, resolve: /** @type {() => void} */ (resolve), stop: /** @type {(() => void) | null} */ (null), requests: 0 };
 	entry.settled = settled;
 	settled.stop = observeSubscriptionRemovals(ws, (removed) => {
 		if (removed === null && entry.settled === settled) flushPendingSubscribeWaiters(entry);
 	});
 	return promise;
+}
+
+/**
+ * What a refusal for lack of a grant has to wait for before it stands: the
+ * server grants still running for these topics. `undefined` when there are none.
+ * Ends with the socket. The caller judges the topics again afterwards.
+ * @param {any} ws @param {string[]} topics @param {boolean[]} [refused] which of them, all by default
+ * @returns {Promise<unknown> | undefined}
+ */
+export function runningServerGrants(ws, topics, refused) {
+	const pending = ws.getUserData()[WS_PENDING_SUBSCRIBES];
+	if (pending === undefined || pending.size === 0) return undefined;
+	const running = [];
+	for (let i = 0; i < topics.length; i++) {
+		const entry = refused === undefined || refused[i] ? pending.get(topics[i]) : undefined;
+		if (!entry?.server || entry.settled?.requests >= MAX_GRANT_WAITERS) continue;
+		running.push(waitForPendingSubscribe(ws, topics[i]));
+		// Counted on the wait itself, so the count ends with it.
+		if (entry.settled) entry.settled.requests++;
+	}
+	return running.length > 0 ? Promise.all(running) : undefined;
+}
+
+/**
+ * Serve a client's snapshot request, after a server grant that is still running
+ * for the topic. For message frames only: a subscribe hook that waited for the
+ * grant it decides would never end.
+ * @template T
+ * @param {any} ws @param {string} topic @param {() => T | Promise<T>} serve
+ * @param {string} [tap] - the topic `serve` subscribes the socket to; an unsubscribe of it ends the wait too
+ * @returns {Promise<T | undefined>} undefined, without a call of `serve`, once the socket has closed or left `tap`
+ */
+export async function afterServerGrant(ws, topic, serve, tap) {
+	if (isSubscriptionSettled(ws)) return undefined;
+	const grant = runningServerGrants(ws, [topic]);
+	if (grant !== undefined) {
+		// An unsubscribe cancels the subscribes in flight, so the wait is one.
+		if (tap === undefined) await grant;
+		else if (!(await pendingSubscribe(ws, tap, () => grant.then(() => true))).live) return undefined;
+		if (isSubscriptionSettled(ws)) return undefined;
+	}
+	return serve();
 }
 
 /**
@@ -395,7 +482,7 @@ export function settlePendingSubscribe(ud, topic, token, granted = false) {
  * @param {number} token - the value {@link beginPendingSubscribe} returned
  * @returns {'ack' | 'deny' | 'deny-unwind'}
  *   'ack' - the attempt survived, or a fresh grant was minted after the
- *   revocation; the membership is current authority.
+ *   revocation, or server code joined; the membership is current authority.
  *   'deny' - the attempt was revoked, but another in-flight attempt still
  *   owns the membership's fate (its own landing re-validates); answer the
  *   denial but leave the membership alone.
@@ -414,7 +501,7 @@ export function settleHeldSubscribe(ud, topic, token) {
 		// A live attempt confirmed this membership; record it so a revoked
 		// sibling landing afterwards still reads it as current authority.
 		grantPending(entry);
-	} else if (entry.granted !== true) return settleDeniedSubscribe(ud, topic, token, true);
+	} else if (entry.granted !== true && !joinedByServer(ud, topic)) return settleDeniedSubscribe(ud, topic, token, true);
 	leavePending(ud, topic, entry, token);
 	return 'ack';
 }
@@ -462,7 +549,7 @@ export function settleHeldSubscribe(ud, topic, token) {
  * An attempt that was revoked meanwhile always counts, whatever its hook answered
  * @returns {'deny' | 'deny-unwind'}
  *   'deny' - answer the denial and undo nothing: either there is nothing to
- *   undo, live authority backs the topic, or the unwind still waits.
+ *   undo, live authority or server code backs the topic, or the unwind still waits.
  *   'deny-unwind' - no live authority backs the topic and an attempt left
  *   something behind; unwind before answering the denial.
  */
@@ -476,7 +563,7 @@ export function settleDeniedSubscribe(ud, topic, token, held) {
 		entry.older = entry.hooks;
 		entry.extended = false;
 	}
-	if (entry.undo < 0 || entry.older > 0) return 'deny';
+	if (entry.undo < 0 || entry.older > 0 || joinedByServer(ud, topic)) return 'deny';
 	if (entry.hooks > 0 && !entry.extended) {
 		// None of them was admitted. One that began meanwhile may be, so wait once more.
 		entry.extended = true;
@@ -516,8 +603,23 @@ export function landPendingSubscribe(ws, ud, topic, token, allowed = true) {
 		leavePending(ud, topic, entry, token);
 		return true;
 	}
-	if (settleDeniedSubscribe(ud, topic, token, !allowed) === 'deny-unwind') ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+	const verdict = settleDeniedSubscribe(ud, topic, token, !allowed);
+	endHookJoin(ws, ud, topic);
+	if (verdict === 'deny-unwind') ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
 	return false;
+}
+
+/**
+ * The page left the topic or the policy changed while the hook ran: a
+ * `ws.subscribe()` of that hook ends with it. The last subscribe in flight
+ * decides. When the hook itself refuses, its join stays, as it chose.
+ * @param {any} ws
+ * @param {any} ud
+ * @param {string} topic
+ */
+function endHookJoin(ws, ud, topic) {
+	const subs = ud[WS_SUBSCRIPTIONS];
+	if (subs?.direct?.has(topic) && !subs.has(topic) && !subs.joinedByServerCode(topic) && !ud[WS_PENDING_SUBSCRIBES]?.has(topic)) trackedUnsubscribe(ws, topic);
 }
 
 /**
@@ -544,7 +646,8 @@ export function landPendingSubscribe(ws, ud, topic, token, allowed = true) {
 export function unwindRevokedMembership(ws, topic) {
 	// Only hook state was left behind. The connection's observer taps and its
 	// publish grant for the topic, if any, do not come from the refused attempt.
-	if (!ws.getUserData()[WS_SUBSCRIPTIONS]?.has(topic)) return;
+	const ud = ws.getUserData();
+	if (!ud[WS_SUBSCRIPTIONS]?.has(topic)) return endHookJoin(ws, ud, topic);
 	releaseDerivedSubscriptions(ws, topic);
 	trackedUnsubscribe(ws, topic);
 }
@@ -770,6 +873,7 @@ function closeEnrolment(ws, ud, topic, token, allowed, granted) {
  * @returns {boolean}
  */
 export function tombstonePendingSubscribe(ud, topic) {
+	if (watched !== null && watched.topic === topic && watched.ud === ud) watched.left = true;
 	const pending = ud[WS_PENDING_SUBSCRIBES];
 	if (!pending) return false;
 	const entry = pending.get(topic);
@@ -834,6 +938,18 @@ export const WS_COHORT_LEAVE = Symbol.for('adapter-uws.platform.cohort-leave');
 // epoch with its buffer generation so subscribed acks, live frames, and
 // replay.read() agree on one generation token.
 export const WS_SYNC_TOPIC_EPOCH = Symbol.for('adapter-uws.platform.sync-topic-epoch');
+
+// Platform slot `(ws, send)`: runs `send`, which writes several frames to `ws`
+// synchronously, so that they leave in as few socket writes as possible. A
+// surface without it gets its frames one by one.
+export const WS_SEND_BURST = Symbol.for('adapter-uws.platform.send-burst');
+
+/** @param {any} platform @param {any} ws @param {() => void} send */
+export function sendBurst(platform, ws, send) {
+	const burst = platform?.[WS_SEND_BURST];
+	if (typeof burst === 'function') burst(ws, send);
+	else send();
+}
 
 // Each surface owns its membership accounting. Returns null for a closed
 // handle, otherwise whether native/logical membership was removed.
@@ -996,6 +1112,33 @@ export function isSubscriptionSettled(ws) {
 }
 
 /**
+ * The subscriptions an observer check of `topic` may rely on: `null` while the
+ * topic is unconfirmed, `undefined` once the socket has closed. A closed socket
+ * still answers `getUserData()`, so reading it alone would not tell.
+ * @param {any} ws
+ * @param {string} topic
+ * @returns {Set<string> | null | undefined}
+ */
+export function observableSubscriptions(ws, topic) {
+	if (isSubscriptionSettled(ws)) return undefined;
+	const ud = ws.getUserData();
+	return membershipUnconfirmed(ud, topic) ? null : ud[WS_SUBSCRIPTIONS];
+}
+
+/**
+ * Every topic the given sockets receive, for a server without a topic index.
+ * @param {Iterable<any>} sockets
+ * @returns {Set<string>}
+ */
+export function subscribedTopics(sockets) {
+	const topics = new Set();
+	for (const ws of sockets) {
+		for (const topic of receivedTopics(ws.getUserData()[WS_SUBSCRIPTIONS] ?? [])) topics.add(topic);
+	}
+	return topics;
+}
+
+/**
  * Observe actual subscription removals for one connection. `listener` runs
  * after logical membership and accounting are updated: with the removed
  * `topic` string on `platform.unsubscribe`, `trackedUnsubscribe`,
@@ -1019,15 +1162,17 @@ export function observeSubscriptionRemovals(ws, listener) {
 	return attachSubscriptionRemovalListener(subs, listener);
 }
 
-// Shared by the application and runtime copies. Keep the request ref only for
-// memberships installed by a wire request before the first arming. A server
-// grant for an already held topic takes ownership of that membership.
+// Shared by the application and runtime copies: the memberships that rest on a
+// client request alone, each with the ref of that request. They are kept until
+// the policy is strict, because arming it can still end them. A server grant for
+// an already held topic takes ownership of that membership.
 // Up to two simultaneous topics live inline in a single per-socket record to
 // avoid Map traffic on single-topic and roaming churn; a third promotes to Map.
+// Published copies read this shape: give a different one a new symbol name.
 const EARLY_WIRE = /* @__PURE__ */ Symbol.for('adapter-uws.early-wire-subscriptions');
 
-export function addWireSubscription(subs, topic, ref, armed) {
-	if (!addLogicalSubscription(subs, topic, true) || armed) return;
+export function addWireSubscription(subs, topic, ref, strict) {
+	if (!addLogicalSubscription(subs, topic, true) || strict) return;
 	const early = subs[EARLY_WIRE];
 	if (early === undefined) {
 		subs[EARLY_WIRE] = { t0: topic, r0: ref, t1: undefined, r1: undefined, map: null };
@@ -1053,7 +1198,61 @@ export function addWireSubscription(subs, topic, ref, armed) {
 	}
 }
 
+// Who owns a membership under a plugin-owned prefix (a broadcast group): server
+// code, when the topic is in this set, or the page's own subscription. The page's
+// frames end or lose only what is not in the set. A join says whose it is by the
+// platform it was given: the hook that decides a group topic gets a marked one.
+const SERVER_JOINS = /* @__PURE__ */ Symbol.for('adapter-uws.server-joined-plugin-topics');
+const PAGE_JOINS = /* @__PURE__ */ Symbol.for('adapter-uws.platform.page-joins');
+
+/**
+ * The platform for a subscribe hook call: the connection's own, or one derived
+ * from it that marks the joins for the plugin-owned topics being decided.
+ * @param {any} ws
+ * @param {any} platform
+ * @param {string | string[]} topics
+ * @returns {any}
+ */
+export function subscribeHookPlatform(ws, platform, topics) {
+	if (_pluginOwnedPrefixes.size === 0) return platform;
+	const owned = typeof topics === 'string' ? isPluginOwnedTopic(topics) && [topics] : topics.filter(isPluginOwnedTopic);
+	if (!owned || owned.length === 0) return platform;
+	const marked = Object.create(platform);
+	marked[PAGE_JOINS] = { subs: ws.getUserData()[WS_SUBSCRIPTIONS], topics: owned };
+	return marked;
+}
+
+/**
+ * Whether a join of `topic` with this platform is the page's.
+ * @param {any} ws
+ * @param {any} platform
+ * @param {string} topic
+ * @returns {boolean}
+ */
+export function joinsForPage(ws, platform, topic) {
+	const mark = platform?.[PAGE_JOINS];
+	return mark !== undefined && mark.topics.includes(topic) && mark.subs === ws.getUserData()[WS_SUBSCRIPTIONS];
+}
+
+/**
+ * Whether server code put this connection into a plugin-owned topic. A client
+ * frame neither ends such a membership nor is refused for it.
+ * @param {any} ud
+ * @param {any} topic
+ * @returns {boolean}
+ */
+export function joinedByServer(ud, topic) {
+	const subs = ud?.[WS_SUBSCRIPTIONS];
+	return subs?.[SERVER_JOINS]?.has(topic) === true && subs.has(topic);
+}
+
+/** Record that server code granted `topic` on this registry. */
 export function confirmServerGrant(subs, topic) {
+	if (isPluginOwnedTopic(topic)) (subs[SERVER_JOINS] ??= new Set()).add(topic);
+	forgetEarlyWire(subs, topic);
+}
+
+function forgetEarlyWire(subs, topic) {
 	const early = subs[EARLY_WIRE];
 	if (early === undefined) return;
 	if (early.map !== null) {
@@ -1067,60 +1266,54 @@ export function confirmServerGrant(subs, topic) {
 	}
 }
 
-// Consume the record once. Revocation runs ordinary unsubscribe bookkeeping,
-// including observers, derived topics, write grants and pending operations.
+// End the recorded memberships the policy no longer allows. What an application
+// hook still decides stays recorded, for a later change to strict.
 // Re-entrant grants remove their own pending entry before the loop reaches it.
-export function recheckWireSubscriptions(ws, hasUserHook, unsubscribe, deny) {
-	let subs;
-	try { subs = ws.getUserData()[WS_SUBSCRIPTIONS]; } catch { return; }
+export function recheckWireSubscriptions(ws, hasUserHook, deny) {
+	let ud;
+	try { ud = ws.getUserData(); } catch { return; }
+	const subs = ud[WS_SUBSCRIPTIONS];
 	const early = subs?.[EARLY_WIRE];
 	if (!early) return;
+	const denied = [];
 	const checkOne = (topic, ref) => {
 		if (isSettledSubscriptionRegistry(subs)) return false;
-		if (!subs.has(topic)) return 'remove';
-		if (!deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) return 'keep';
-		unsubscribe(ws, topic);
-		if (!isSettledSubscriptionRegistry(subs)) deny(topic, ref);
-		return 'remove';
+		if (!subs.has(topic) || !deniesWireSubscribeLanding({ armed: true, hasUserHook, held: false, topic })) return true;
+		// A platform.subscribe() that waits for its hook can still make this a
+		// server grant. Anything else in flight for the topic is over.
+		const pending = ud[WS_PENDING_SUBSCRIBES]?.get(topic);
+		if (pending?.server) pending.granted = false;
+		else tombstonePendingSubscribe(ud, topic);
+		releaseDerivedSubscriptions(ws, topic, true);
+		if (ud[WS_PUBLISH_GRANT] === topic) ud[WS_PUBLISH_GRANT] = undefined;
+		try { if (leaveAsPage(ws, subs, topic)) ud[WS_PLATFORM]?.[WS_COHORT_LEAVE]?.(ws, ud, topic); }
+		catch { return false; }
+		ud[WS_PLATFORM]?.[WS_REVOKED_UNSUBSCRIBE]?.(ws, topic, ud);
+		denied.push(topic, ref);
+		return true;
 	};
 	if (early.map !== null) {
 		for (const [topic, ref] of early.map) {
-			const outcome = checkOne(topic, ref);
-			if (outcome === false) break;
-			if (outcome === 'remove') early.map.delete(topic);
+			if (!checkOne(topic, ref)) break;
 		}
 	} else {
-		if (early.t0 !== undefined) {
-			const t0 = early.t0;
-			const outcome = checkOne(t0, early.r0);
-			if (outcome === false) {
-				subs[EARLY_WIRE] = undefined;
-				return;
-			}
-			if (outcome === 'remove') {
-				if (early.map !== null) early.map.delete(t0);
-				else if (early.t0 === t0) { early.t0 = undefined; early.r0 = undefined; }
-			}
+		if (early.t0 !== undefined && !checkOne(early.t0, early.r0)) {
+			subs[EARLY_WIRE] = undefined;
+			return;
 		}
 		if (early.map !== null) {
 			for (const [topic, ref] of early.map) {
-				const outcome = checkOne(topic, ref);
-				if (outcome === false) break;
-				if (outcome === 'remove') early.map.delete(topic);
+				if (!checkOne(topic, ref)) break;
 			}
 		} else if (early.t1 !== undefined) {
-			const t1 = early.t1;
-			const outcome = checkOne(t1, early.r1);
-			if (outcome === 'remove') {
-				if (early.map !== null) early.map.delete(t1);
-				else if (early.t1 === t1) { early.t1 = undefined; early.r1 = undefined; }
-			}
+			checkOne(early.t1, early.r1);
 		}
 	}
-	const empty = early.map !== null
-		? early.map.size === 0
-		: early.t0 === undefined && early.t1 === undefined;
-	if (!hasUserHook || isSettledSubscriptionRegistry(subs) || empty) subs[EARLY_WIRE] = undefined;
+	if (!hasUserHook) subs[EARLY_WIRE] = undefined;
+	if (denied.length === 0 || isSettledSubscriptionRegistry(subs)) return;
+	sendBurst(ud[WS_PLATFORM], ws, () => {
+		for (let i = 0; i < denied.length; i += 2) deny(denied[i], denied[i + 1]);
+	});
 }
 
 /**
@@ -1155,11 +1348,14 @@ export function addLogicalSubscription(subscriptions, topic, validated = false) 
  * see {@link accountClosedLogicalSubscriptions}.
  * @param {Set<string>} subscriptions
  * @param {string} topic
+ * @param {boolean} [page] keep a join that server code made by itself with `ws.subscribe()`
  * @returns {boolean} true only when the Set shrank
  */
-export function removeLogicalSubscription(subscriptions, topic) {
-	if (!subscriptions.delete(topic)) return false;
-	confirmServerGrant(subscriptions, topic);
+export function removeLogicalSubscription(subscriptions, topic, page = false) {
+	const kept = page && /** @type {any} */ (subscriptions).joinedByServerCode?.(topic);
+	if (!(kept ? /** @type {any} */ (subscriptions).deleteLogical(topic) : subscriptions.delete(topic))) return false;
+	subscriptions[SERVER_JOINS]?.delete(topic);
+	forgetEarlyWire(subscriptions, topic);
 	if (subscriptionRegistryStates().get(subscriptions) === undefined) {
 		accountSubscriptionDelta(-1, topic, subscriptions.size >= LEASE_SUB_CONTRIBUTION_CAP ? -1 : 0);
 	}
@@ -1239,15 +1435,111 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
 }
 
 /**
+ * Whether the subscribe hook is deciding the topic right now, for a waiting
+ * subscribe or for {@link askHookAlone}. A join made meanwhile is the hook's,
+ * which decides for the page.
+ * @param {any} ud
+ * @param {string} topic
+ * @returns {boolean}
+ */
+function hookDecides(ud, topic) {
+	return ud[WS_PENDING_SUBSCRIBES]?.has(topic) === true || ud[WS_SUBSCRIPTIONS]?.hookAsked?.(topic) === true;
+}
+
+/**
+ * Run the subscribe hook for a topic no subscribe of the connection waits for.
+ * Every other run of the hook stands between beginPendingSubscribe and its settle.
+ * When the page leaves the topic while the hook runs, a join of the hook ends too.
+ * @param {any} ws
+ * @param {string} topic
+ * @param {() => Promise<string | null>} ask
+ * @returns {Promise<string | null>}
+ */
+export async function askHookAlone(ws, topic, ask) {
+	let ud;
+	try { ud = ws.getUserData(); } catch { /* closed: the hook answers without a connection */ }
+	const subs = ud?.[WS_SUBSCRIPTIONS];
+	if (!subs?.startHook) return ask();
+	const held = subs.has(topic);
+	subs.startHook(topic);
+	try { return await ask(); }
+	finally {
+		subs.endHook(topic);
+		if (held) endHookJoin(ws, ud, topic);
+	}
+}
+
+/**
+ * A socket joined a topic with `ws.subscribe()`. Every publish has to reach it,
+ * and a codec publish cannot read who is on a native topic, so note the join.
+ * @param {any} ws
+ * @param {any} ud
+ * @param {string} topic
+ */
+export function joinedDirectly(ws, ud, topic) {
+	const subs = ud?.[WS_SUBSCRIPTIONS];
+	if (!subs || subs.recording === topic) return;
+	const byHook = hookDecides(ud, topic);
+	// The page has the topic already, or server code does: a hook adds nothing.
+	if (byHook ? receivesTopic(subs, topic) : subs.direct !== undefined && subs.joinedByServerCode(topic)) return;
+	detachName(topic);
+	if (!subs.addDirect(topic, byHook)) return;
+	ud[WS_PLATFORM]?.[WS_COHORT_JOIN]?.(ws, ud, topic);
+}
+
+/**
+ * A socket left a topic with `ws.unsubscribe()`, however it had joined: withdraw
+ * what the adapter still holds for it, as `platform.unsubscribe` does. A call
+ * for a topic the socket did not hold changes nothing, so it leaves a subscribe
+ * that still waits for its hook alone. A close that waits for the send buffer
+ * takes the socket off its topics but keeps them for the close hook.
+ * @param {any} ws
+ * @param {any} ud
+ * @param {string} topic
+ */
+export function leftDirectly(ws, ud, topic) {
+	const subs = ud[WS_SUBSCRIPTIONS];
+	if (!subs || subs.recording === topic || !receivesTopic(subs, topic) || isClosePending(ws)) return;
+	tombstonePendingSubscribe(ud, topic);
+	forgetMembership(ws, ud, topic);
+	releaseDerivedSubscriptions(ws, topic);
+}
+
+/**
+ * Take a socket off a topic it joined with `ws.subscribe()` alone. No subscribe
+ * hook ran for that join, so no unsubscribe hook runs either.
+ * @param {any} ws
+ * @param {any} subs
+ * @param {string} topic
+ * @returns {boolean} whether the socket was on it
+ */
+export function leaveDirect(ws, subs, topic) {
+	if (!subs?.direct?.has(topic)) return false;
+	try { return ws.unsubscribe(topic) !== false; } catch { return false; }
+}
+
+/**
+ * End what a page holds of a topic. A join that server code made by itself with
+ * `ws.subscribe()` is not the page's to end, so the socket stays on the topic.
+ * @param {any} ws
+ * @param {any} subs
+ * @param {string} topic
+ * @returns {boolean} whether the socket left the topic, which its cohorts follow
+ */
+export function leaveAsPage(ws, subs, topic) {
+	const left = subs?.direct === undefined || !subs.joinedByServerCode(topic);
+	if (left) unsubscribeRecorded(ws, subs, topic);
+	if (subs) removeLogicalSubscription(subs, topic, !left);
+	return left;
+}
+
+/**
  * Subscribe a socket the way the wire-level subscribe path does: the uWS
  * native call PLUS the connection's subscription registry and its exactly-once
- * accounting delta. The registry is
- * what `platform.publishWire`'s per-subscriber walk delivers by (native
- * membership is not enumerable from JS), so a plugin that subscribes a
- * socket natively but skips the registry silently excludes that socket from
- * every stateful-codec binary publish on the topic. Plugins establishing
- * server-side membership (a snapshot handshake, a presence join) must use
- * this instead of raw `ws.subscribe`.
+ * accounting delta. A raw `ws.subscribe` receives the same messages, but it
+ * counts toward no cap, grants nothing and is missing from the close hook, so
+ * plugins establishing server-side membership (a snapshot handshake, a presence
+ * join) must use this instead.
  *
  * Returns false when the socket is already closed (uWS throws on access) or
  * settled, when the connection's subscription registry is already at
@@ -1260,10 +1552,13 @@ export function accountClosedLogicalSubscriptions(subscriptions) {
  *
  * @param {any} ws
  * @param {string} topic
+ * @param {any} [platform] the one the join was given; without it, a membership
+ *   under a plugin-owned prefix is the page's only if one of its subscribes for
+ *   the topic is waiting for a hook
  * @returns {boolean}
  */
-export function trackedSubscribe(ws, topic) {
-	return attemptTrackedSubscribe(ws, topic).ok;
+export function trackedSubscribe(ws, topic, platform) {
+	return attemptTrackedSubscribe(ws, topic, platform).ok;
 }
 
 /**
@@ -1274,9 +1569,13 @@ export function trackedSubscribe(ws, topic) {
  *
  * @param {any} ws
  * @param {string} topic
+ * @param {any} [platform] the one the join was given; without it, a membership
+ *   under a plugin-owned prefix is the page's only if one of its subscribes for
+ *   the topic is waiting for a hook
  * @returns {{ ok: true } | { ok: false, reason: 'invalid-topic' | 'closed' | 'subscription-cap' | 'native-error' }}
  */
-export function attemptTrackedSubscribe(ws, topic) {
+export function attemptTrackedSubscribe(ws, topic, platform) {
+	detachName(topic);
 	if (!isValidSubscriptionTopic(topic)) return { ok: false, reason: 'invalid-topic' };
 	let ud;
 	try { ud = ws.getUserData(); } catch { return { ok: false, reason: 'closed' }; }
@@ -1286,7 +1585,7 @@ export function attemptTrackedSubscribe(ws, topic) {
 		return { ok: false, reason: reportsClosed(ws) ? 'closed' : 'subscription-cap' };
 	}
 	let subscribed;
-	try { subscribed = ws.subscribe(topic); } catch {
+	try { subscribed = subscribeRecorded(ws, subs, topic); } catch {
 		return { ok: false, reason: reportsClosed(ws) ? 'closed' : 'native-error' };
 	}
 	if (subscribed === false) {
@@ -1294,7 +1593,10 @@ export function attemptTrackedSubscribe(ws, topic) {
 	}
 	try {
 		if (subs instanceof Set) {
-			confirmServerGrant(subs, topic);
+			// Without a platform the join is the page's only while the hook decides
+			// the topic: no other time can that hook have made it.
+			if (platform === undefined ? hookDecides(ud, topic) : joinsForPage(ws, platform, topic)) forgetEarlyWire(subs, topic);
+			else confirmServerGrant(subs, topic);
 			addLogicalSubscription(subs, topic);
 		}
 		// Join the shared fan-out cohort if the topic is already shared.
@@ -1305,8 +1607,7 @@ export function attemptTrackedSubscribe(ws, topic) {
 
 /**
  * Unsubscribe counterpart of {@link trackedSubscribe}: native unsubscribe
- * plus registry removal, so the per-subscriber binary walk stops delivering
- * the moment native membership ends.
+ * plus registry removal.
  *
  * @param {any} ws
  * @param {string} topic
@@ -1320,24 +1621,41 @@ export function trackedUnsubscribe(ws, topic) {
 	// land afterwards and re-install the membership this call just removed,
 	// leaving the socket subscribed to a topic it was evicted from. A no-op
 	// (returning false) when nothing is in flight, which is the ordinary case.
-	try { tombstonePendingSubscribe(ws.getUserData(), topic); }
-	catch { /* socket already closed - nothing in flight to cancel */ }
-	try { ws.unsubscribe(topic); } catch { ok = false; }
+	let ud;
 	try {
-		const ud = ws.getUserData();
-		const subs = ud[WS_SUBSCRIPTIONS];
-		if (subs instanceof Set) removeLogicalSubscription(subs, topic);
-		// Withdraw WRITE access with read access, as platform.unsubscribe does.
-		// The client-driven `game` lane carries no topic and publishes to
-		// whatever binding it holds, so a plugin evict that took the
-		// subscription away otherwise left the sender still bound to the room
-		// and still publishing into it - silently, to everyone who remained.
-		if (ud[WS_PUBLISH_GRANT] === topic) ud[WS_PUBLISH_GRANT] = undefined;
-		// Leave the shared fan-out cohort (drop both cohort subs + release the wire-id
-		// ref) if the topic is shared, so the socket stops receiving cohort publishes.
-		ud[WS_PLATFORM]?.[WS_COHORT_LEAVE]?.(ws, ud, topic);
-	} catch { /* socket died; close cleanup owns the registry */ }
+		ud = ws.getUserData();
+		tombstonePendingSubscribe(ud, topic);
+	} catch { /* socket already closed - nothing in flight to cancel */ }
+	try { unsubscribeRecorded(ws, ud?.[WS_SUBSCRIPTIONS], topic); } catch { ok = false; }
+	try { forgetMembership(ws, ud, topic); }
+	catch { /* socket died; close cleanup owns the registry */ }
 	return ok;
+}
+
+/**
+ * Create the records of the shared ids a connection holds. This comes before an
+ * id is acquired: one the connection has no record of would never be released.
+ * @param {any} ud
+ * @returns {boolean} false on user data the application froze: that connection reads JSON
+ */
+export function openSharedRecords(ud) {
+	return (ud[WS_ANNOUNCED_SHARED_IDS] !== undefined || Reflect.set(ud, WS_ANNOUNCED_SHARED_IDS, new Map()))
+		&& (ud[WS_SHARED_COHORTS] !== undefined || Reflect.set(ud, WS_SHARED_COHORTS, new Set()));
+}
+
+/** What a topic leaves behind once its native membership is gone. @param {any} ws @param {any} ud @param {string} topic */
+function forgetMembership(ws, ud, topic) {
+	const subs = ud[WS_SUBSCRIPTIONS];
+	if (subs instanceof Set) removeLogicalSubscription(subs, topic);
+	// Withdraw WRITE access with read access, as platform.unsubscribe does.
+	// The client-driven `game` lane carries no topic and publishes to
+	// whatever binding it holds, so a plugin evict that took the
+	// subscription away otherwise left the sender still bound to the room
+	// and still publishing into it - silently, to everyone who remained.
+	if (ud[WS_PUBLISH_GRANT] === topic) ud[WS_PUBLISH_GRANT] = undefined;
+	// Leave the shared fan-out cohort (drop both cohort subs + release the wire-id
+	// ref) if the topic is shared, so the socket stops receiving cohort publishes.
+	ud[WS_PLATFORM]?.[WS_COHORT_LEAVE]?.(ws, ud, topic);
 }
 
 /**
@@ -1348,7 +1666,7 @@ export function trackedUnsubscribe(ws, topic) {
  * @param {any} ws
  * @returns {boolean}
  */
-function reportsClosed(ws) {
+export function reportsClosed(ws) {
 	if (!ws) return false;
 	try {
 		if (isClosePending(ws) || ws.subscribe?.[CLOSE_PENDING_SUBSCRIBE] === true) return true;
@@ -1501,7 +1819,7 @@ function releaseMembership(ws, ud, topic) {
 		removed = release(ws, ud, topic);
 		if (removed === null) return false;
 	} else {
-		try { ws.unsubscribe(topic); } catch { return false; }
+		try { unsubscribeRecorded(ws, ud[WS_SUBSCRIPTIONS], topic); } catch { return false; }
 		removed = removeLogicalSubscription(ud[WS_SUBSCRIPTIONS], topic);
 	}
 	if (ud[WS_PUBLISH_GRANT] === topic) {
@@ -1933,15 +2251,24 @@ export function registerDerivedTopicPrefix(prefix) {
  *
  * @param {any} ws
  * @param {string} topic
+ * @param {boolean} [page] the page leaves. While server code keeps the topic with `ws.subscribe()`,
+ *   the derived topics it joined that way stay as well
  * @returns {void}
  */
-export function releaseDerivedSubscriptions(ws, topic) {
+export function releaseDerivedSubscriptions(ws, topic, page = false) {
 	if (_derivedTopicPrefixes.size === 0) return;
+	const ud = page ? ws.getUserData() : undefined;
+	const subs = ud?.[WS_SUBSCRIPTIONS];
+	const kept = subs?.joinedByServerCode(topic) ? subs : undefined;
 	for (const prefix of _derivedTopicPrefixes) {
 		// Skip a topic that IS the derived one, so revoking `__cursor:room`
 		// directly cannot recurse into `__cursor:__cursor:room`.
 		if (topic.startsWith(prefix)) continue;
-		trackedUnsubscribe(ws, prefix + topic);
+		const tap = prefix + topic;
+		if (kept?.joinedByServerCode(tap)) {
+			tombstonePendingSubscribe(ud, tap);
+			removeLogicalSubscription(kept, tap, true);
+		} else trackedUnsubscribe(ws, tap);
 	}
 }
 
@@ -2268,6 +2595,8 @@ export const WS_CONTROL_BUDGET = Symbol.for('adapter-uws.ws.control-budget');
  */
 export const CONNECTION_SLOTS = Object.freeze([
 	WS_SUBSCRIPTIONS,
+	WS_UPGRADE_GRANTS,
+	WS_UPGRADE_STARTED,
 	WS_PENDING_SUBSCRIBES,
 	WS_PENDING_SUBSCRIBES_TOTAL,
 	WS_PENDING_CHECKS,

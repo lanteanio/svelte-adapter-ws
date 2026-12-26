@@ -1,8 +1,8 @@
 import { isUtf8 } from 'node:buffer';
+import { isSocketClosed, withoutSocket } from './socket-receiver.js';
 import { types } from 'node:util';
 import { noteRevocationReason } from './revocation-reason.js';
 import { createFixedDelayQueue } from './timing-wheel.js';
-import { clearTimer } from '../runtime.js';
 
 // What `ws.end(code, reason)` may put in a close frame, on every surface.
 //
@@ -67,7 +67,8 @@ function clampAtCharacter(bytes) {
  * no code (a close payload starts with its code, so there is nowhere to put
  * one), and for a reason that is neither text nor UTF-8 bytes. A reason
  * longer than 123 UTF-8 bytes is shortened at a character boundary; a lone
- * surrogate in a string is sent as U+FFFD.
+ * surrogate in a string is sent as U+FFFD. Bytes whose buffer was transferred
+ * away are an empty reason, so the connection still closes with its code.
  *
  * @param {unknown} code
  * @param {unknown} reason
@@ -92,9 +93,12 @@ export function closeFrameReason(code, reason) {
 		if (code !== undefined && reason.length * 3 <= MAX_CLOSE_REASON_BYTES && reason.isWellFormed()) return reason;
 		bytes = Buffer.from(reason, 'utf8');
 	} else if (ArrayBuffer.isView(reason)) {
+		// A transferred buffer has no bytes left, and reading it throws.
+		if (reason.buffer.detached) return undefined;
 		bytes = new Uint8Array(reason.buffer, reason.byteOffset, reason.byteLength);
 		if (bytes.length > 0 && !isUtf8(bytes)) throw new TypeError('a close reason must be UTF-8 text');
 	} else if (types.isAnyArrayBuffer(reason)) {
+		if (reason.detached) return undefined;
 		bytes = new Uint8Array(reason);
 		if (bytes.length > 0 && !isUtf8(bytes)) throw new TypeError('a close reason must be UTF-8 text');
 	} else {
@@ -172,8 +176,13 @@ function blockedClosingSubscribe() {
 }
 Object.defineProperty(blockedClosingSubscribe, CLOSE_PENDING_SUBSCRIBE, { value: true });
 
-/** Non-enumerable `close` installed while a socket is pending-close: cancels the deadline timer and closes natively. */
+/**
+ * Non-enumerable `close` installed while a socket is pending-close: cancels the
+ * deadline timer and closes natively. A close that waits only for the end of a
+ * cork is as good as sent, so its frame still goes out.
+ */
 function guardedClosingClose() {
+	if (corked.includes(this) && pendingCloses.get(this)?.neededBytes === 0) return;
 	clearPendingClose(this);
 	const proto = Object.getPrototypeOf(this);
 	if (proto !== null && typeof proto.close === 'function') return proto.close.call(this);
@@ -208,9 +217,12 @@ function closeFrameWireBytes(code, sent) {
 	return 4 + (typeof sent === 'string' ? Buffer.byteLength(sent) : sent.byteLength);
 }
 
-// The deadline callback sets this module's synchronous close intent. Keep
-// its queue local even when a second runtime copy can cancel pending closes.
-/** @type {Map<number, ReturnType<typeof createFixedDelayQueue>>} */
+/**
+ * Not shared through globalThis: the callback below leaves the close code and
+ * the recovery flag in this copy, and the close hook of the socket reads them
+ * from the copy that deferred it.
+ * @type {Map<number, ReturnType<typeof createFixedDelayQueue>>}
+ */
 const closeDeadlineQueues = new Map();
 
 /**
@@ -280,21 +292,6 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
 	Object.defineProperty(ws, 'subscribe', BLOCKED_SUBSCRIBE);
 	if (typeof proto.close === 'function') Object.defineProperty(ws, 'close', GUARDED_CLOSE);
 
-	// Unsubscribe from native uWS topics so C++ TopicTree fan-out (`app.publish`)
-	// stops queueing frames onto this closing socket. Logical subscriptions in
-	// `userData[WS_SUBSCRIPTIONS]` stay intact so the close hook and accounting
-	// observe the exact memberships the connection held.
-	if (typeof proto.getTopics === 'function' && typeof proto.unsubscribe === 'function') {
-		try {
-			const topics = proto.getTopics.call(ws);
-			if (Array.isArray(topics)) {
-				for (let i = 0; i < topics.length; i++) {
-					try { proto.unsubscribe.call(ws, topics[i]); } catch { /* already unsubscribed or gone */ }
-				}
-			}
-		} catch { /* socket already gone */ }
-	}
-
 	// Snapshot mutable binary reasons into an immutable UTF-8 string on this cold
 	// path so caller buffer reuse after `ws.end(code, buf)` cannot mutate the
 	// close frame delivered once the socket drains.
@@ -311,14 +308,83 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
 		recovery,
 		proto,
 		timeoutMs,
-		releaseQueue: releaseCloseDeadlineQueue,
 		queue
 	};
 	if (!pendingCloses.has(ws)) pendingClosesState.count++;
 	pendingCloses.set(ws, entry);
 	queue.schedule(ws, entry);
+
+	// Unsubscribe from native uWS topics so C++ TopicTree fan-out (`app.publish`)
+	// stops queueing frames onto this closing socket. Logical subscriptions in
+	// `userData[WS_SUBSCRIPTIONS]` stay intact, because the close is pending by
+	// now, so the close hook and accounting observe the exact memberships the
+	// connection held.
+	if (typeof proto.getTopics === 'function' && typeof proto.unsubscribe === 'function') {
+		try {
+			const topics = proto.getTopics.call(ws);
+			if (Array.isArray(topics)) {
+				for (let i = 0; i < topics.length; i++) {
+					try { proto.unsubscribe.call(ws, topics[i]); } catch { /* already unsubscribed or gone */ }
+				}
+			}
+		} catch { /* socket already gone */ }
+	}
+
 	if (typeof cfg.onDeferClose === 'function') {
 		try { cfg.onDeferClose(ws); } catch { /* best-effort backlog cancel */ }
+	}
+}
+
+/**
+ * The sockets inside a `cork` callback, innermost last. uWS sends the close frame
+ * of a socket that is ended in there, but ends its TCP connection only when the
+ * cork is one of its own callbacks for incoming data. In any other, a timer's for
+ * example, the client would see the close with the next timeout, so `end` waits
+ * for the end of the cork.
+ * @type {object[]}
+ */
+const corked = [];
+
+/** The outermost cork of `ws` is over: send the close that waited for it. */
+function uncorked() {
+	const ws = corked.pop();
+	if (pendingClosesState.count !== 0 && !corked.includes(ws)) flushPendingClose(/** @type {object} */ (ws));
+}
+
+/**
+ * @param {object} ws
+ * @param {Function} native - the `cork` of the transport
+ * @param {unknown} callback
+ */
+export function corkSocket(ws, native, callback) {
+	corked.push(ws);
+	try { return native.call(ws, callback); }
+	finally { uncorked(); }
+}
+
+let upgrading = false;
+
+/** Called before the open hook of the application. @param {object} ws */
+export function beforeOpenHook(ws) {
+	if (upgrading) corked.push(ws);
+}
+
+/**
+ * Run `upgrade`, which calls `res.upgrade`, inside `res.cork`. `late` says that
+ * the request handler has returned: the open hook then runs in a cork that uWS
+ * does not follow up on, see `corked`.
+ *
+ * @param {{ cork(callback: () => void): unknown }} res
+ * @param {boolean} late
+ * @param {() => void} upgrade
+ */
+export function corkUpgrade(res, late, upgrade) {
+	const depth = corked.length;
+	upgrading = late;
+	try { res.cork(upgrade); }
+	finally {
+		upgrading = false;
+		if (corked.length > depth) uncorked();
 	}
 }
 
@@ -330,6 +396,7 @@ function deferClose(ws, proto, cfg, code, sent, neededBytes) {
  * @param {unknown} [reason]
  */
 function guardedEnd(code, reason) {
+	if (this == null || !Object.hasOwn(this, 'end')) throw withoutSocket('end');
 	const proto = Object.getPrototypeOf(this);
 	const nativeEnd = proto !== null ? proto.end : undefined;
 	if (typeof nativeEnd !== 'function') {
@@ -339,8 +406,10 @@ function guardedEnd(code, reason) {
 	if (code !== undefined || reason !== undefined) {
 		sent = closeFrameReason(code, reason);
 	}
-	// Idempotent: a second `end()` while a backpressure-deferred close is already
-	// armed keeps the original close code/reason and deadline.
+	// Idempotent: a closed socket is left alone, and a second `end()` while a
+	// backpressure-deferred close is already armed keeps the original close
+	// code/reason and deadline.
+	if (isSocketClosed(this)) return;
 	if (pendingClosesState.count !== 0 && pendingCloses.has(this)) return;
 	if (code !== undefined || reason !== undefined) {
 		noteRevocationReason(code, sent);
@@ -353,11 +422,16 @@ function guardedEnd(code, reason) {
 		catch { /* socket already gone; let nativeEnd surface the transport error */ }
 		if (buffered > 0) {
 			const neededBytes = closeFrameWireBytes(normalizedCode, sent) + (cfg.isTls ? TLS_CLOSE_FRAME_HEADROOM_BYTES : 0);
-			if (buffered + neededBytes >= cfg.maxBackpressure) {
+			// A frozen socket takes no methods that would hold it back.
+			if (buffered + neededBytes >= cfg.maxBackpressure && Object.isExtensible(this)) {
 				deferClose(this, proto, cfg, normalizedCode, sent, neededBytes);
 				return;
 			}
 		}
+	}
+	if (corked.length !== 0 && corked.includes(this) && Object.isExtensible(this)) {
+		deferClose(this, proto, cfg ?? {}, normalizedCode, sent, 0);
+		return;
 	}
 	return invokeNativeEnd(this, nativeEnd, normalizedCode, sent);
 }
@@ -399,9 +473,7 @@ export function guardCloseFrames(ws, config) {
 	if (hasOwnEnd && guardConfigs.has(ws)) return;
 	const proto = Object.getPrototypeOf(ws);
 	if (proto === null || typeof proto.end !== 'function') return;
-	if (config !== undefined && config !== null && config.maxBackpressure > 0) {
-		guardConfigs.set(ws, config);
-	}
+	if (config != null) guardConfigs.set(ws, config);
 	if (hasOwnEnd) return;
 	Object.defineProperty(ws, 'end', GUARDED_END);
 }
@@ -450,15 +522,11 @@ export function clearPendingClose(ws) {
 	if (entry === undefined) return;
 	pendingCloses.delete(ws);
 	pendingClosesState.count--;
-	if (entry.queue != null) {
+	if (entry.queue !== null) {
 		const queue = entry.queue;
 		entry.queue = null;
 		queue.cancel(ws);
-		(entry.releaseQueue ?? releaseCloseDeadlineQueue)(entry.timeoutMs, queue);
-	} else if (entry.timer != null) {
-		// Earlier runtime copies scheduled an individual timer per close.
-		clearTimer(entry.timer);
-		entry.timer = null;
+		releaseCloseDeadlineQueue(entry.timeoutMs, queue);
 	}
 }
 

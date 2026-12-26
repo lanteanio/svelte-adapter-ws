@@ -1,10 +1,15 @@
 /**
- * Kept for existing imports. The request id reaches open through the
- * upgrade callback and lives on the connection's platform.
+ * The string key the request id used to cross `res.upgrade()` on. Nothing is
+ * stamped on it any more. The id lives on
+ * `userData[WS_PLATFORM].requestId` from `open` on - and it stays exported so
+ * an import of it still resolves.
  */
 export const WS_REQUEST_ID_KEY = '__adapter_uws_request_id__';
 
-/** Legacy upgrade keys. New connections never add these to user data. */
+/**
+ * Legacy keys accepted by `open` when the synchronous upgrade handoff is
+ * absent. New upgrades pass these values outside the user data object.
+ */
 export const CARRY_REQUEST_ID = Symbol('adapter-uws.carry.request-id');
 export const CARRY_TRACE_CONTEXT = Symbol('adapter-uws.carry.trace-context');
 

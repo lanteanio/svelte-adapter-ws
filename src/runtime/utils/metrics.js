@@ -119,11 +119,11 @@ function emitPluginMetric(state, name, labels, value) {
  * @typedef {Map<string, Map<string, MetricSeriesEntry>>} MetricFamilies
  */
 
-/** @typedef {{ mirror: MetricFamilies, registryWrapped: boolean, writePluginMetric: PluginMetricWriter | undefined, pluginWriters?: Set<PluginMetricWriter>, epoch: number }} MetricMirror */
+/** @typedef {{ mirror: MetricFamilies, registryWrapped: boolean, writePluginMetric: PluginMetricWriter | undefined, pluginWriters: Set<PluginMetricWriter> | undefined, epoch: number }} MetricMirror */
 
 /** @returns {MetricMirror} */
 export function createMetricMirror() {
-	return { mirror: new Map(), registryWrapped: false, writePluginMetric: undefined, epoch: 0 };
+	return { mirror: new Map(), registryWrapped: false, writePluginMetric: undefined, pluginWriters: undefined, epoch: 0 };
 }
 
 const workerMetricMirror = /* @__PURE__ */ createMetricMirror();
@@ -687,7 +687,7 @@ function isImmutableLabelObject(labels) {
  * @param {Record<string, string> | undefined} labels
  * @returns {string}
  */
-export function labelKey(labels) {
+function labelKey(labels) {
 	if (labels === undefined || labels === null) return '';
 	const isObject = typeof labels === 'object';
 	let frozen = false;
@@ -846,22 +846,19 @@ export function readMetricMirror(scope = workerMetricMirror) {
 export function resetMetricMirror() {
 	workerMetricMirror.mirror.clear();
 	workerMetricMirror.registryWrapped = false;
-	if (workerMetricMirror.writePluginMetric) workerMetricMirror.pluginWriters?.delete(workerMetricMirror.writePluginMetric);
-	workerMetricMirror.pluginWriters = undefined;
 	workerMetricMirror.writePluginMetric = undefined;
 	workerMetricMirror.epoch++;
 }
 
 /**
- * Stop mirroring plugin writes into a closed test server. Keep its final
- * sample readable and leave the application's registry itself live.
+ * Stop mirroring plugin writes into a closed test server or a replaced dev
+ * platform. Keep its final sample readable and leave the application's registry itself live.
  * @param {any} registry
  * @param {MetricMirror} scope
  */
 export function detachPluginMetricMirror(registry, scope) {
 	if (scope.writePluginMetric === undefined) return;
 	pluginMetricsFor(registry).writers.delete(scope.writePluginMetric);
-	scope.pluginWriters = undefined;
 	scope.writePluginMetric = undefined;
 }
 

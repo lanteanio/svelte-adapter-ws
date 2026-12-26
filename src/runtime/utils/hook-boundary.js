@@ -1,10 +1,12 @@
 import { isArrayBuffer } from 'node:util/types';
 import { recordTraceException, traceOperation, tracingEnabled } from '../tracing.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
+import { openUserData } from './socket-receiver.js';
+import { WS_PLATFORM } from './ws-symbols.js';
 import { ADAPTER_ERROR_IDS, adapterErrorDefinition } from '../error-registry.js';
 
 export const knownWsExports = new Set([
-	'init', 'shutdown',
+	'init', 'shutdown', 'dispose',
 	'open', 'message', 'upgrade', 'close', 'drain',
 	'subscribe', 'subscribeBatch', 'unsubscribe',
 	'authenticate', 'resume', 'admin', 'attribution', 'egressTenantOf'
@@ -15,21 +17,71 @@ const OPEN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.OPEN_HOOK);
 const DRAIN_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.DRAIN_HOOK);
 const CLOSE_HOOK = adapterErrorDefinition(ADAPTER_ERROR_IDS.CLOSE_HOOK);
 
+/**
+ * The adapter keeps what it knows about a connection on the socket's user data,
+ * and uWS hands out one object for both. A hook that froze it has to learn that
+ * now: the connection takes no lease, no binary frames and no requests any more.
+ * Sealed data is fine, every slot is there since open.
+ * @param {any} ws
+ */
+function requireWritableUserData(ws) {
+	// This runs behind every message, so it writes to the slot instead of asking.
+	const platform = ws[WS_PLATFORM];
+	if (platform !== undefined) {
+		try { ws[WS_PLATFORM] = platform; return; }
+		catch { /* frozen */ }
+	}
+	// The user data of a dev server's socket is another object. That of a closed
+	// connection does not matter any more.
+	const user = openUserData(ws);
+	if (user === null || !Object.isFrozen(user ?? ws.getUserData?.() ?? ws)) return;
+	throw new TypeError('The hook froze ws.getUserData(). The adapter needs it writable; freeze a value inside it instead.');
+}
+
+/** The same once an async hook has settled. */
+function requireWritableAfter(ws, failed) {
+	try { requireWritableUserData(ws); }
+	catch (err) { failed(err); }
+}
+
+function handleMessageHookError(ws, err, span) {
+	recordTraceException(span, err);
+	// Reporting must not prevent the close when a host replaces its logger.
+	try { reportMessageHook(err); }
+	catch { /* logger unavailable */ }
+	try {
+		if (typeof ws.end === 'function') ws.end(1011, 'Message handler error');
+		else if (typeof ws.close === 'function') ws.close(1011, 'Message handler error');
+	} catch {
+		// The socket may have closed while the hook was awaiting. There is
+		// nothing left to contain once this connection is already gone.
+	}
+}
+
+function containMessageHookThenable(ws, result, then) {
+	const onRejected = (err) => { handleMessageHookError(ws, err, null); };
+	const onFulfilled = () => { requireWritableAfter(ws, onRejected); };
+	if (then === Promise.prototype.then) {
+		try {
+			if (result.constructor === Promise) {
+				return Promise.prototype.then.call(result, onFulfilled, onRejected);
+			}
+		} catch (error) {
+			handleMessageHookError(ws, error, null);
+			return;
+		}
+	}
+	return new Promise((resolve, reject) => {
+		then.call(result, resolve, reject);
+	}).then(onFulfilled, onRejected);
+}
+
 async function invokeMessageHook(hook, ws, context, span) {
 	try {
 		await hook(ws, context);
+		requireWritableUserData(ws);
 	} catch (err) {
-		recordTraceException(span, err);
-		// Reporting must not prevent the close when a host replaces its logger.
-		try { reportMessageHook(err); }
-		catch { /* logger unavailable */ }
-		try {
-			if (typeof ws.end === 'function') ws.end(1011, 'Message handler error');
-			else if (typeof ws.close === 'function') ws.close(1011, 'Message handler error');
-		} catch {
-			// The socket may have closed while the hook was awaiting. There is
-			// nothing left to contain once this connection is already gone.
-		}
+		handleMessageHookError(ws, err, span);
 	}
 }
 
@@ -42,15 +94,33 @@ async function invokeMessageHook(hook, ws, context, span) {
  * default policy, terminates the worker. A bad frame or plugin bug must take
  * down only the connection that triggered it.
  *
+ * Returns synchronously without allocating a Promise when tracing is off and
+ * the hook completes synchronously.
+ *
  * @param {unknown} hook
  * @param {any} ws
  * @param {any} context
- * @returns {Promise<void>}
+ * @returns {Promise<void> | void}
  */
-export async function runMessageHook(hook, ws, context) {
+export function runMessageHook(hook, ws, context) {
 	if (typeof hook !== 'function') return;
-	if (!tracingEnabled) return invokeMessageHook(hook, ws, context, null);
-	await traceOperation('adapter.websocket.message', {
+	if (!tracingEnabled) {
+		try {
+			const result = hook(ws, context);
+			if (result !== null && (typeof result === 'object' || typeof result === 'function')) {
+				const then = /** @type {any} */ (result).then;
+				if (typeof then === 'function') {
+					return containMessageHookThenable(ws, result, then);
+				}
+			}
+			requireWritableUserData(ws);
+			return;
+		} catch (err) {
+			handleMessageHookError(ws, err, null);
+			return;
+		}
+	}
+	return traceOperation('adapter.websocket.message', {
 		kind: 'server',
 		parent: null,
 		link: context?.platform?.connectionTraceContext,
@@ -165,15 +235,19 @@ function lifecycleHookFailed(ws, report, closeReason, err) {
  */
 export function copyTransientArrayBuffer(value) {
 	if (value instanceof ArrayBuffer) {
-		return value.byteLength === 0 ? new ArrayBuffer(0) : value.slice(0);
+		return value.byteLength === 0
+			? new ArrayBuffer(0)
+			: new Uint8Array(new Uint8Array(value)).buffer;
 	}
 	if (ArrayBuffer.isView(value)) {
 		return value.byteLength === 0
 			? new ArrayBuffer(0)
-			: new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice().buffer;
+			: new Uint8Array(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)).buffer;
 	}
 	if (typeof value === 'object' && value !== null && isArrayBuffer(value)) {
-		return value.byteLength === 0 ? new ArrayBuffer(0) : new Uint8Array(value).slice().buffer;
+		return value.byteLength === 0
+			? new ArrayBuffer(0)
+			: new Uint8Array(new Uint8Array(value)).buffer;
 	}
 	return value;
 }
@@ -190,12 +264,15 @@ export function copyTransientArrayBuffer(value) {
 // throws would otherwise leave through the seam the catch is here to close.
 // An export that is present but not a function is still called, so its
 // TypeError is reported for every connection rather than skipped in silence.
+// Returns what settles with a promise the hook returned, for `close` to remember.
 function invokeLifecycleHook(handlers, hook, ws, context, report, closeReason) {
 	try {
 		const result = typeof hook === 'function' ? hook.call(handlers, ws, context) : hook(ws, context);
 		if (result != null && typeof result.then === 'function') {
-			result.then(ignoreFulfilled, (err) => lifecycleHookFailed(ws, report, closeReason, err));
+			const failed = (err) => lifecycleHookFailed(ws, report, closeReason, err);
+			return result.then(closeReason === null ? ignoreFulfilled : () => requireWritableAfter(ws, failed), failed);
 		}
+		if (closeReason !== null) requireWritableUserData(ws);
 	} catch (err) {
 		lifecycleHookFailed(ws, report, closeReason, err);
 	}
@@ -232,6 +309,18 @@ export function runDrainHook(handlers, ws, context) {
 	runLifecycleHook(handlers, 'drain', ws, context, reportDrainHook, 'Drain handler error');
 }
 
+/** Close hooks that still run, for apps whose `dispose` waits for them. @type {WeakMap<object, Set<Promise<void>>>} */
+const runningCloseHooks = new WeakMap();
+
+/**
+ * Resolve once every `close` hook of these handlers has settled.
+ * @param {object} handlers
+ */
+export async function closeHooksSettled(handlers) {
+	const running = runningCloseHooks.get(handlers);
+	while (running !== undefined && running.size > 0) await Promise.all(running);
+}
+
 /**
  * Invoke the app `close` hook inside the exception boundary. A throw or
  * rejection is logged and nothing else: the connection is already gone, and
@@ -249,5 +338,11 @@ export function runCloseHook(handlers, ws, context) {
 		const retained = copyTransientArrayBuffer(message);
 		if (retained !== message) safeContext = { ...context, message: retained };
 	}
-	invokeLifecycleHook(handlers, hook, ws, safeContext, reportCloseHook, null);
+	const result = invokeLifecycleHook(handlers, hook, ws, safeContext, reportCloseHook, null);
+	if (result === undefined || typeof handlers.dispose !== 'function') return;
+	let running = runningCloseHooks.get(handlers);
+	if (running === undefined) runningCloseHooks.set(handlers, running = new Set());
+	const forget = () => { running.delete(settled); };
+	const settled = Promise.resolve(result).then(forget, forget);
+	running.add(settled);
 }

@@ -44,3 +44,15 @@ export function responseContentLength(headers) {
 	const length = headers.get('content-length');
 	return length !== null && responseConnectionHeaders(headers)?.has('content-length') ? null : length;
 }
+
+/**
+ * Fetch Headers values contain one code unit per byte. `stageHeaders` writes
+ * strings as UTF-8, so values outside ASCII must be passed as bytes instead.
+ * Application cookie serializer output is text and does not use this path.
+ *
+ * @param {string} value
+ * @returns {string | Buffer}
+ */
+export function responseHeaderBytes(value) {
+	return /[^\x00-\x7f]/.test(value) ? Buffer.from(value, 'latin1') : value;
+}
