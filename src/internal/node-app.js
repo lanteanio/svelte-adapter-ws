@@ -33,6 +33,7 @@ import {
 import { installHttpReads } from '../runtime/handler/proxy-protocol.js';
 import { beginFragments, pingPayload, sendFragment, sendLastFragment, socketPayload, socketTopic } from '../runtime/handler/socket-payload.js';
 import { closeDrainOptions, endBehindCloseFrame, holdPeerClose, normalizePeerClose, onPeerClose, releasePeerClose } from '../runtime/handler/ws-close.js';
+import { observeWsDrain } from '../runtime/handler/ws-drain-observer.js';
 import { CLOSED_MESSAGE } from '../runtime/handler/ws-facade.js';
 import { writeUpgradeRefusal } from '../runtime/handler/upgrade-refusal.js';
 
@@ -91,16 +92,9 @@ export function createNodeApp(host, http) {
 		const topics = new Set();
 		let joined = false;
 		const enc = new TextEncoder();
-		// Drain as the facade synthesizes it: a send that leaves bytes buffered
-		// marks the socket pressured, and the write callback that finds the
-		// buffer empty runs the behaviour's drain once for that episode.
-		let pressured = false;
-		const onFlushed = () => {
-			if (pressured && !invalid && rawWs.readyState === NODE_WS_OPEN && rawWs.bufferedAmount === 0) {
-				pressured = false;
-				behavior.drain?.(wrapper);
-			}
-		};
+		// The observer of the built server: a write that leaves bytes buffered
+		// runs the behaviour's drain once the buffer is empty.
+		const drain = observeWsDrain(rawWs, () => behavior.drain?.(wrapper));
 		// On the prototype, where the close guard looks for the transport's own `end`.
 		const wrapper = Object.create({
 			_topics: topics,
@@ -108,6 +102,7 @@ export function createNodeApp(host, http) {
 			_serverEnd() { return serverEnd; },
 			_invalidate() {
 				invalid = true;
+				drain.cancel();
 				for (const t of topics) {
 					const set = topicSockets.get(t);
 					if (set) { set.delete(wrapper); if (set.size === 0) topicSockets.delete(t); }
@@ -127,14 +122,16 @@ export function createNodeApp(host, http) {
 					// sheds it.
 					behavior.dropped?.(wrapper, message, isBinary);
 					if (behavior.closeOnBackpressureLimit) rawWs.terminate();
+					// Automatic pongs can fill the queue without a write callback.
+					else drain.amount();
 					return 2;
 				}
 				const payload = typeof message === 'string' || message instanceof Uint8Array
 					? message
 					: socketPayload(message);
-				rawWs.send(payload, { binary: !!isBinary }, onFlushed);
+				rawWs.send(payload, { binary: !!isBinary }, drain.check);
 				if (rawWs.bufferedAmount > 0) {
-					pressured = true;
+					drain.noteWritePressure();
 					return 0;
 				}
 				return 1;
@@ -178,7 +175,7 @@ export function createNodeApp(host, http) {
 			},
 			getBufferedAmount() {
 				if (invalid || rawWs.readyState !== NODE_WS_OPEN) throw new Error(CLOSED_MESSAGE);
-				return rawWs.bufferedAmount || 0;
+				return drain.amount();
 			},
 			getRemoteAddress() {
 				if (invalid) throw new Error(CLOSED_MESSAGE);
@@ -200,9 +197,9 @@ export function createNodeApp(host, http) {
 					if (behavior.closeOnBackpressureLimit) rawWs.terminate();
 					return 2;
 				}
-				rawWs.ping(payload, false, onFlushed);
+				rawWs.ping(payload, false, drain.check);
 				if (rawWs.bufferedAmount === 0) return 1;
-				pressured = true;
+				drain.noteWritePressure();
 				return 0;
 			},
 			sendFirstFragment(message, binary = false, compress = false) {

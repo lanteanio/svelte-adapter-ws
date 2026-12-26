@@ -1163,6 +1163,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arriving. Without a drain event the client could keep its queued sends
   indefinitely. The Vite dev server now also sends a window again that a full
   socket refused.
+  The same holds for a window refused while only the answers to pings filled the
+  socket, on the built server and in `createTestServer`.
 - A smooth channel that comes back from a hidden tab drops the entities that are no
   longer in the room or in range. They used to stay on screen when their
   removal had been lost.

@@ -316,6 +316,9 @@ class WsFacade {
 				// a consumer pinned over the limit.
 				markSocketClosing(rawWs);
 				rawWs.terminate();
+			} else if (opts.onDrain) {
+				// Automatic pongs can fill the queue without a write callback.
+				this._drain.amount();
 			}
 			return 2;
 		}
