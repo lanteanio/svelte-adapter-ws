@@ -12,7 +12,7 @@ import { isSet } from 'node:util/types';
 /* global ENV_PREFIX */
 import { WebSocket, WebSocketServer } from './ws-transport.js';
 import { normalizeDeflateOffer, releaseIdleCompression } from './ws-deflate.js';
-import { closeDrainOptions, endBehindCloseFrame, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, onPeerClose } from './ws-close.js';
+import { closeDrainOptions, endBehindCloseFrame, holdPeerClose, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, onPeerClose } from './ws-close.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
 import {
@@ -2175,6 +2175,7 @@ function finishBeforeNextFrame(rawWs) {
 	const receiver = rawWs._receiver;
 	if (receiver?._allowSynchronousEvents !== true) return;
 	receiver._allowSynchronousEvents = false;
+	holdPeerClose(rawWs);
 	setImmediateTimer(() => { receiver._allowSynchronousEvents = true; });
 }
 

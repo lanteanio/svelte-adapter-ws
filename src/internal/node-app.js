@@ -32,7 +32,7 @@ import {
 } from '../runtime/handler/http-helpers.js';
 import { installHttpReads } from '../runtime/handler/proxy-protocol.js';
 import { beginFragments, pingPayload, sendFragment, sendLastFragment, socketPayload, socketTopic } from '../runtime/handler/socket-payload.js';
-import { closeDrainOptions, endBehindCloseFrame, normalizePeerClose, onPeerClose } from '../runtime/handler/ws-close.js';
+import { closeDrainOptions, endBehindCloseFrame, holdPeerClose, normalizePeerClose, onPeerClose } from '../runtime/handler/ws-close.js';
 import { CLOSED_MESSAGE } from '../runtime/handler/ws-facade.js';
 import { writeUpgradeRefusal } from '../runtime/handler/upgrade-refusal.js';
 
@@ -597,6 +597,7 @@ export function createNodeApp(host, http) {
 		rawWs.on('message', (raw, isBinary) => {
 			if (closed) return;
 			endOpenTurns();
+			holdPeerClose(rawWs);
 			lastActivity = monotonicNow();
 			const buf = Buffer.isBuffer(raw)
 				? raw

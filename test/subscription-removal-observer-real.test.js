@@ -154,7 +154,8 @@ for (const surface of ['testing', 'vite', 'built']) {
 			expect(await platform.checkSubscribe(ws, lateTopic)).toBe('FORBIDDEN');
 		});
 
-		it.runIf(surface !== 'vite')('removes a live game fanout member on ordinary peer close', async () => {
+		// The built server keeps no set of these connections.
+		it.runIf(surface === 'testing')('removes a live game fanout member on ordinary peer close', async () => {
 			const { client, ws } = await server.openSocket();
 			clients.push(client);
 			let members = server.state?.gameFanoutSockets;

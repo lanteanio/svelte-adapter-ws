@@ -75,7 +75,7 @@ async function traces({ fixture, kit3, sourcemap, flags }) {
 const kit2 = { fixture: 'test/fixture', kit3: false };
 const kit3 = { fixture: 'test/fixtures/kit3', kit3: true };
 // Its packages are installed by the SvelteKit 3 checks only.
-const hasKit3 = existsSync('test/fixtures/kit3/node_modules');
+const hasKit3 = existsSync('test/fixtures/kit3/node_modules/vite/bin/vite.js');
 const ROUTE = /handled Error: route\s+at GET \(.*src\/routes\/boom\/\+server\.js:4:/;
 const HOOK = /socket hook Error: hook\s+at .*src\/hooks\.ws\.js:4:/;
 

@@ -504,16 +504,12 @@ describeUWS('the test server mirrors the framing refusal', () => {
 	let mirror;
 
 	async function expectFramingRejections(lines, metrics) {
-		let adapterRefusals = 0;
 		for (const [name, framing] of HIDDEN_FRAMING) {
 			const result = await probe(mirror.port, [...lines, ...framing], 'hello' + LEFT_BEHIND, VICTIM);
 			expect(result.statuses, name).toEqual(['400']);
 			expect(result.closedByServer, name).toBe(true);
-			// The native parser rejects Transfer-Encoding with a length before
-			// the JS handler runs. A repeated length still reaches the handler,
-			// even when the parser itself finishes the refusal on the wire.
-			if (!framing.some(line => /^transfer-encoding:/i.test(line))) adapterRefusals++;
-			expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing'), name).toBe(adapterRefusals);
+			// Node's parser refuses both before the handler of a handshake runs.
+			expect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing'), name).toBe(0);
 		}
 	}
 

@@ -747,6 +747,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A subscribe that arrives in one packet with the close frame of the client is still
+  answered, and the `close` hook finds its topic.
 - Saving a file shortly after the Vite dev server has started no longer leaves every route
   without an answer, or with a 500 on Vite 5, until the next restart.
 - The `cursor(topic)` and `presence(topic)` lists of a page go on when its last `on(topic)`

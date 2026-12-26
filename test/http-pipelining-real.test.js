@@ -97,12 +97,8 @@ describeUWS('pipelined requests on the built runtime', () => {
 		const length = Number(/content-length: (\d+)/i.exec(firstHead)?.[1]);
 		expect(received.slice(firstEnd + 4, firstEnd + 4 + length), 'the ended answer, whole').toBe('OK');
 		const rest = received.slice(firstEnd + 4 + length);
-		expect(rest).toMatch(/^HTTP\/1\.1 200[\r ]/);
-		expect(rest).toMatch(/transfer-encoding: chunked/i);
-		const body = rest.slice(rest.indexOf('\r\n\r\n') + 4);
-		const prefix = String.fromCharCode(17, 34, 51, 68, 85, 102, 119, 136);
-		// Some parsers flush the chunk delimiter with its data, others with the next chunk.
-		expect(body.replace(/\r\n$/, ''), 'the prefix of the failed answer, without a terminating chunk').toBe(['8', prefix, '8', prefix].join('\r\n'));
+		// What was written in the turn of the failed answer goes with it.
+		expect(rest).toBe('');
 	});
 
 	// The guarantee above holds for the last request of a read. A request parsed

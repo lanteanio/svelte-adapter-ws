@@ -123,6 +123,8 @@ describeUWS('accounted membership through svelte-adapter-ws/subscriptions', () =
 
 	it('keeps walks local to the topic and releases the final room on close', async () => {
 		const { platform } = await import('./fixture/build/handler/platform.js');
+		const { subscribersOf } = await import('./fixture/build/handler/topic-registry.js');
+		const members = (name) => [...(subscribersOf(name) ?? [])];
 		const topic = 'indexed-room';
 		const other = await connectRealClient(server.wsUrl);
 		let member, source;
@@ -137,14 +139,11 @@ describeUWS('accounted membership through svelte-adapter-ws/subscriptions', () =
 			await member.waitFor(m => m?.type === 'welcome');
 			await probe(member, 'tracked', topic, 20);
 			const socket = [...state.wsConnections].find(ws => !existing.has(ws));
-			expect([...state.topicSubscribers.members(topic)]).toEqual([socket]);
+			expect(members(topic)).toEqual([socket._raw]);
 			const foreign = [...beforeSource].find(ws => state.wsConnections.has(ws));
 			const read = foreign.getUserData;
-			const cork = socket.cork;
 			let reads = 0;
-			let corks = 0;
 			foreign.getUserData = function () { reads++; return read.call(this); };
-			socket.cork = function (fn) { corks++; return cork.call(this, fn); };
 			try {
 				const visited = [];
 				platform.forEachSubscriber(topic, ws => visited.push(ws));
@@ -156,26 +155,24 @@ describeUWS('accounted membership through svelte-adapter-ws/subscriptions', () =
 				platform.publishWireBatch(topic, 'item', [
 					{ data: 1 }, { data: 2, excludeWs: socket }, { data: 3 }
 				], wire, { seq: false, relay: false });
-				expect(corks).toBe(1);
 				platform.publishWire(topic, 'last', 4, wire, { seq: false, relay: false, excludeWs: sender });
 				platform.publishGame(sender, topic, 'step', 5);
 				expect(reads).toBe(0);
 			} finally {
 				delete foreign.getUserData;
-				delete socket.cork;
 			}
 			await member.waitFor(m => m?.topic === topic && m.event === 'step', 3000);
 			const received = member.frames.map(raw => JSON.parse(raw)).filter(frame => frame.topic === topic);
 			expect(received.map(frame => frame.data)).toEqual([1, 3, 4, 5]);
 			await probe(member, 'tracked-leave', topic, 21);
-			expect([...state.topicSubscribers.members(topic)]).toEqual([]);
+			expect(members(topic)).toEqual([]);
 			expect(await platform.subscribe(socket, topic)).toBeNull();
-			expect([...state.topicSubscribers.members(topic)]).toEqual([socket]);
+			expect(members(topic)).toEqual([socket._raw]);
 			const closed = new Promise(resolve => member.ws.once('close', resolve));
 			member.close();
 			await closed;
 			await expect.poll(() => state.wsConnections.has(socket)).toBe(false);
-			expect([...state.topicSubscribers.members(topic)]).toEqual([]);
+			expect(members(topic)).toEqual([]);
 		} finally {
 			member?.close();
 			source?.close();

@@ -2608,6 +2608,10 @@
 		"file": "test/http-pipelining-real.test.js",
 		"adaptations": [
 			{
+				"lead": "\t\texpect(rest).toMatch(/^HTTP\\/1\\.1 200[\\r ]/);\n\t\texpect(rest).toMatch(/transfer-encoding: chunked/i);\n\t\tconst body = rest.slice(rest.indexOf('\\r\\n\\r\\n') + 4);\n\t\tconst prefix = String.fromCharCode(17, 34, 51, 68, 85, 102, 119, 136);\n\t\t// Some parsers flush the chunk delimiter with its data, others with the next chunk.\n\t\texpect(body.replace(/\\r\\n$/, ''), 'the prefix of the failed answer, without a terminating chunk').toBe(['8', prefix, '8', prefix].join('\\r\\n'));\n",
+				"ours": "\t\t// What was written in the turn of the failed answer goes with it.\n\t\texpect(rest).toBe('');\n"
+			},
+			{
 				"lead": "\n\tit.skipIf(process.platform !== 'linux')('closes with a partial large static body when the next request is parsed', async () => {\n\t\tconst { received, closedByServer } = await pipeline(server.port, ['/pipeline-static/large.bin', '/healthz'], true, 15000);\n\t\tconst headerEnd = received.indexOf('\\r\\n\\r\\n');\n\t\texpect(headerEnd).toBeGreaterThan(0);\n\t\tconst headers = received.slice(0, headerEnd);\n\t\tconst body = received.slice(headerEnd + 4);\n\t\texpect(headers).toMatch(/^HTTP\\/1\\.1 200/);\n\t\texpect(headers).toMatch(new RegExp('content-length: ' + largeSize + '(?:\\\\r\\\\n|$)', 'i'));\n\t\texpect(body.length).toBeGreaterThan(0);\n\t\texpect(body.length).toBeLessThan(largeSize);\n\t\texpect(body.replaceAll('s', '')).toBe('');\n\t\texpect(received.match(/HTTP\\/1\\.1 /g)?.length).toBe(1);\n\t\texpect(closedByServer).toBe(true);\n\t}, 20000);\n\n",
 				"ours": ""
 			}
@@ -2910,6 +2914,14 @@
 			{
 				"lead": "\t\tit('flushes a > 16 KiB static response before the post-handler 400 and close, never running a follower, and serves identical repeated Content-Length', async () => {\n\t\t\tconst request = 'GET /big-asset.txt HTTP/1.1';\n\t\t\tconst plain = await probe(port, [request]);\n\t\t\texpect(plain.statuses).toEqual(['200']);\n\t\t\texpect(plain.closedByServer).toBe(false);\n\t\t\texpect(plain.raw.length).toBeGreaterThan(32768);\n\n\t\t\tconst renders = async () => Number(await (await fetch(server.httpUrl + '/big-shared?renders=1')).text());\n\t\t\tconst before = await renders();\n\t\t\tconst follower = 'GET /big-shared?kb=64&after=10 HTTP/1.1\\r\\nHost: localhost\\r\\n\\r\\n';\n\n\t\t\t// Above the 16 KiB cork buffer, uWS flushes the 200 during the static\n\t\t\t// handler before its post-handler framing check appends the native 400\n\t\t\t// page and closes the connection; the pipelined follower never runs.\n\t\t\tfor (const [label, lines, body] of [\n\t\t\t\t['empty Transfer-Encoding', [request, 'Transfer-Encoding:'], follower],\n\t\t\t\t['differing Content-Length', [request, 'Content-Length: 2', 'Content-Length: 3'], 'AA' + follower]\n\t\t\t]) {\n\t\t\t\tconst res = await probe(port, lines, body);\n\t\t\t\texpect(res.statuses, label).toEqual(['200', '400']);\n\t\t\t\texpect(res.raw, label).toContain('Connection: close');\n\t\t\t\texpect(res.closedByServer, label).toBe(true);\n\t\t\t}\n\t\t\texpect(await renders(), 'the follower never ran application code').toBe(before);\n\n\t\t\t// An identical repeated Content-Length is still accepted on the static lane.\n\t\t\tconst identical = await probe(port, [request, 'Content-Length: 0', 'Content-Length: 0']);\n\t\t\texpect(identical.statuses).toEqual(['200']);\n\t\t\texpect(identical.closedByServer).toBe(false);\n\t\t}, 30000);\n\n",
 				"ours": ""
+			},
+			{
+				"lead": "\t\tlet adapterRefusals = 0;\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\t// The native parser rejects Transfer-Encoding with a length before\n\t\t\t// the JS handler runs. A repeated length still reaches the handler,\n\t\t\t// even when the parser itself finishes the refusal on the wire.\n\t\t\tif (!framing.some(line => /^transfer-encoding:/i.test(line))) adapterRefusals++;\n\t\t\texpect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing'), name).toBe(adapterRefusals);\n",
+				"ours": "\t\t\t// Node's parser refuses both before the handler of a handshake runs.\n\t\t\texpect(metrics.reason('upgrade_rejected_total', 'ambiguous_framing'), name).toBe(0);\n"
 			},
 			{
 				"lead": "\t\t\texpect(plain.statuses[0], 'siege refuses every new upgrade').toBe('503');\n\t\t\texpect(plain.closedByServer, 'and that refusal keeps its connection').toBe(false);\n\n",
@@ -3371,16 +3383,76 @@
 		"file": "test/subscriptions-entry-real.test.js",
 		"adaptations": [
 			{
-				"lead": "\t\tlet holder;\n\t\ttry {\n\t\t\tconst topic = '__probe:shared-tracked';\n\t\t\tholder = await connectRealClient(server.wsUrl);\n\t\t\tawait holder.waitFor((m) => m?.type === 'welcome', 3000);\n\t\t\tawait probe(holder, 'tracked', topic, 9);\n\t\t\t// The first publish registers a shared topic only after a local\n\t\t\t// subscriber holds it. The capable connection joins that cohort later.\n\t\t\tsend({ type: 'hello', caps: ['fixture.shared:1'] });\n\t\t\tsend({ type: 'shared-publish', topic, n: 1 });\n\t\t\tawait holder.waitFor((m) => m?.topic === topic && m?.event === 'snapshot', 3000);\n\t\t\texpect(state.sharedTopics.has(topic)).toBe(true);\n\t\t\texpect(frames.wireIds).toHaveLength(0);\n\t\t\tsend({ type: 'membership-probe', mode: 'tracked-result', instrumentSubscribe: true, topic, nonce: 10 });\n\t\t\tawait until(() => frames.probes.some((p) => p.event === 'membership-done' && p.data?.nonce === 10), 'the tracked join');\n\t\t\texpect(frames.probes.find((p) => p.event === 'membership-done' && p.data?.nonce === 10)?.data?.result).toEqual({ ok: true });\n",
-				"ours": "\t\tconst existing = await connectRealClient(server.wsUrl);\n\t\ttry {\n\t\t\tconst topic = '__probe:shared-tracked';\n\t\t\tawait probe(existing, 'tracked', topic, 9);\n\t\t\tsend({ type: 'hello', caps: ['fixture.shared:1'] });\n\t\t\t// A publish to the existing subscriber registers the topic. The\n\t\t\t// capable socket joins afterwards through the tracked helper.\n\t\t\tsend({ type: 'shared-publish', topic, n: 1 });\n\t\t\tsend({ type: 'membership-probe', mode: 'tracked', topic, nonce: 10 });\n\t\t\tawait until(() => frames.probes.some((p) => p.event === 'membership-done' && p.data?.nonce === 10), 'the tracked join');\n"
+				"lead": "\t\tlet holder;\n",
+				"ours": "\t\tconst existing = await connectRealClient(server.wsUrl);\n"
+			},
+			{
+				"lead": "\t\t\tholder = await connectRealClient(server.wsUrl);\n\t\t\tawait holder.waitFor((m) => m?.type === 'welcome', 3000);\n\t\t\tawait probe(holder, 'tracked', topic, 9);\n\t\t\t// The first publish registers a shared topic only after a local\n\t\t\t// subscriber holds it. The capable connection joins that cohort later.\n",
+				"ours": "\t\t\tawait probe(existing, 'tracked', topic, 9);\n"
+			},
+			{
+				"lead": "\t\t\tsend({ type: 'hello', caps: ['fixture.shared:1'] });\n\t\t\tsend({ type: 'shared-publish', topic, n: 1 });\n",
+				"ours": "\t\t\tsend({ type: 'hello', caps: ['fixture.shared:1'] });\n\t\t\t// A publish to the existing subscriber registers the topic. The\n\t\t\t// capable socket joins afterwards through the tracked helper.\n\t\t\tsend({ type: 'shared-publish', topic, n: 1 });\n"
+			},
+			{
+				"lead": "\t\t\tawait holder.waitFor((m) => m?.topic === topic && m?.event === 'snapshot', 3000);\n\t\t\texpect(state.sharedTopics.has(topic)).toBe(true);\n\t\t\texpect(frames.wireIds).toHaveLength(0);\n\t\t\tsend({ type: 'membership-probe', mode: 'tracked-result', instrumentSubscribe: true, topic, nonce: 10 });\n",
+				"ours": "\t\t\tsend({ type: 'membership-probe', mode: 'tracked', topic, nonce: 10 });\n"
+			},
+			{
+				"lead": "\t\t\texpect(frames.probes.find((p) => p.event === 'membership-done' && p.data?.nonce === 10)?.data?.result).toEqual({ ok: true });\n",
+				"ours": ""
 			},
 			{
 				"lead": "\t\t\tholder?.close();\n",
 				"ours": "\t\t\texisting.close();\n"
 			},
 			{
-				"lead": "\t\t\ttry {\n\t\t\t\t// Undo the deliberately uncharged entry before close releases the\n\t\t\t\t// remaining, accounted memberships.\n\t\t\t\tawait probe(client, 'raw-leave', '__probe:raw', 4);\n\t\t\t\texpect(state.counters.totalSubscriptions).toBe(summed());\n\t\t\t} finally {\n\t\t\t\tif (client.ws.readyState !== 3) await new Promise((resolve) => { client.ws.once('close', resolve); client.close(); });\n\t\t\t}\n\t\t}\n\t\texpect(state.counters.totalSubscriptions, 'close leaves the worker balanced').toBe(summed());\n\t\texpect(state.counters.totalSubscriptions).toBeGreaterThanOrEqual(0);\n",
-				"ours": "\t\t\t// The hand-written entry was never charged, so releasing it at the close\n\t\t\t// drives the counter below zero, and that soft assertion throws in a test\n\t\t\t// run out of the transport close event. Undo it first.\n\t\t\tfor (const ws of state.wsConnections) ws.getUserData()[SUBSCRIPTIONS]?.delete('__probe:raw');\n\t\t\tclient.close();\n\t\t}\n"
+				"lead": "\t\tconst { platform } = await import('./fixture/build/handler/platform.js');\n\t\tconst topic = 'indexed-room';\n",
+				"ours": "\t\tconst { platform } = await import('./fixture/build/handler/platform.js');\n\t\tconst { subscribersOf } = await import('./fixture/build/handler/topic-registry.js');\n\t\tconst members = (name) => [...(subscribersOf(name) ?? [])];\n\t\tconst topic = 'indexed-room';\n"
+			},
+			{
+				"lead": "\t\t\tconst socket = [...state.wsConnections].find(ws => !existing.has(ws));\n\t\t\texpect([...state.topicSubscribers.members(topic)]).toEqual([socket]);\n\t\t\tconst foreign = [...beforeSource].find(ws => state.wsConnections.has(ws));\n",
+				"ours": "\t\t\tconst socket = [...state.wsConnections].find(ws => !existing.has(ws));\n\t\t\texpect(members(topic)).toEqual([socket._raw]);\n\t\t\tconst foreign = [...beforeSource].find(ws => state.wsConnections.has(ws));\n"
+			},
+			{
+				"lead": "\t\t\tconst cork = socket.cork;\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\tlet corks = 0;\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\tsocket.cork = function (fn) { corks++; return cork.call(this, fn); };\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\t\texpect(corks).toBe(1);\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\t\tdelete socket.cork;\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\tawait probe(member, 'tracked-leave', topic, 21);\n\t\t\texpect([...state.topicSubscribers.members(topic)]).toEqual([]);\n\t\t\texpect(await platform.subscribe(socket, topic)).toBeNull();\n",
+				"ours": "\t\t\tawait probe(member, 'tracked-leave', topic, 21);\n\t\t\texpect(members(topic)).toEqual([]);\n\t\t\texpect(await platform.subscribe(socket, topic)).toBeNull();\n"
+			},
+			{
+				"lead": "\t\t\texpect([...state.topicSubscribers.members(topic)]).toEqual([socket]);\n",
+				"ours": "\t\t\texpect(members(topic)).toEqual([socket._raw]);\n"
+			},
+			{
+				"lead": "\t\t\texpect([...state.topicSubscribers.members(topic)]).toEqual([]);\n",
+				"ours": "\t\t\texpect(members(topic)).toEqual([]);\n"
+			},
+			{
+				"lead": "\t\t\ttry {\n\t\t\t\t// Undo the deliberately uncharged entry before close releases the\n\t\t\t\t// remaining, accounted memberships.\n\t\t\t\tawait probe(client, 'raw-leave', '__probe:raw', 4);\n\t\t\t\texpect(state.counters.totalSubscriptions).toBe(summed());\n\t\t\t} finally {\n\t\t\t\tif (client.ws.readyState !== 3) await new Promise((resolve) => { client.ws.once('close', resolve); client.close(); });\n\t\t\t}\n",
+				"ours": "\t\t\t// The hand-written entry was never charged, so releasing it at the close\n\t\t\t// drives the counter below zero, and that soft assertion throws in a test\n\t\t\t// run out of the transport close event. Undo it first.\n\t\t\tfor (const ws of state.wsConnections) ws.getUserData()[SUBSCRIPTIONS]?.delete('__probe:raw');\n\t\t\tclient.close();\n"
+			},
+			{
+				"lead": "\t\texpect(state.counters.totalSubscriptions, 'close leaves the worker balanced').toBe(summed());\n\t\texpect(state.counters.totalSubscriptions).toBeGreaterThanOrEqual(0);\n",
+				"ours": ""
 			}
 		]
 	},
@@ -4564,6 +4636,10 @@
 	{
 		"file": "test/subscription-removal-observer-real.test.js",
 		"adaptations": [
+			{
+				"lead": "\t\tit.runIf(surface !== 'vite')('removes a live game fanout member on ordinary peer close', async () => {\n",
+				"ours": "\t\t// The built server keeps no set of these connections.\n\t\tit.runIf(surface === 'testing')('removes a live game fanout member on ordinary peer close', async () => {\n"
+			},
 			{
 				"lead": "\t\t\texpect(members?.has(ws) ?? false).toBe(false);\n\n",
 				"ours": "\t\t\texpect(members?.has(ws) ?? false).toBe(false);\n\t\t\tlet member = ws;\n\n"
