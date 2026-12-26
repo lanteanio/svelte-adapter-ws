@@ -34,7 +34,8 @@ doc.getMap('page').set('key', 1);
 const ws = new WebSocket(server.wsUrl);
 await once(ws, 'open');
 ws.send(Y.encodeStateAsUpdate(doc));
-await once(ws, 'message');
+// The welcome of the server can come after the opening.
+while ((await once(ws, 'message'))[0].data !== 'saved');
 ws.close();
 await once(ws, 'close');
 await server.close();
