@@ -155,6 +155,10 @@ export function markTlsSwapped(certPath, overrideHosts) {
 			// we have.
 		}
 	}
+}
+
+/** Clear what a successful reload can clear; watch death stays. */
+export function tlsRecovered() {
 	tlsLedger.recovered();
 }
 

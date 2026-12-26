@@ -726,6 +726,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A download over HTTPS is no longer cut off when one large chunk of it takes the
+  client more than a minute, as long as the client keeps reading.
+- `ws.close()` runs the `close` hook before it returns, as `ws.end()` does. The
+  platform still counted the connection until the socket had gone.
+- The `drain` hook no longer runs for a connection that a value sent just before
+  has closed.
+- The warning about clients that share the address of a proxy also comes when
+  `upgradeAdmission.maxConnectionsPerIp` refuses, and names the option that did.
+- Taking a refused certificate back ends the degraded state of the reload.
+- The `open_fds` metric turns to `NaN` when the descriptors cannot be counted. It
+  kept the last value, and hid that the process had run out of them.
 - An upload that takes longer than five minutes is no longer cut off with `408`.
   A connection that sends less than 16 KiB a second for ten seconds is still closed.
 - A response waits up to 60 seconds for a client that has stopped reading, instead

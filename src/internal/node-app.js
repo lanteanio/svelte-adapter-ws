@@ -220,7 +220,9 @@ export function createNodeApp(host, http) {
 				if (wasOpen) onEnded?.();
 			},
 			close() {
+				const wasOpen = rawWs.readyState === NODE_WS_OPEN;
 				try { rawWs.terminate(); } catch { /* already gone */ }
+				if (wasOpen) onEnded?.(1006);
 			}
 		});
 		return wrapper;
@@ -549,8 +551,8 @@ export function createNodeApp(host, http) {
 			}
 		}
 
-		const wrapper = wrapServerSocket(rawWs, userData, () => {
-			finishClose(0, Buffer.alloc(0));
+		const wrapper = wrapServerSocket(rawWs, userData, (code = 0) => {
+			finishClose(code, Buffer.alloc(0));
 		});
 
 		// Idle reaping: the `ws` transport has no built-in idle timeout, so a

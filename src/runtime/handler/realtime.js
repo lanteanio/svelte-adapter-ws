@@ -834,8 +834,7 @@ function bindMetricsRegistry(registry, preMirrored) {
 			});
 			if (gOpenFds !== undefined && ++fdSampleTick >= 5) {
 				fdSampleTick = 0;
-				const openFds = countOpenFds();
-				if (openFds !== null) gOpenFds.set(openFds);
+				gOpenFds.set(countOpenFds() ?? NaN);
 			}
 		};
 		counters.activeMetricsRegistry = registry;
@@ -1034,7 +1033,7 @@ const upgradeRateLimiter = createSlidingWindowLimiter({
 	// dropped, so it is reported per door rather than folded into one number.
 	onEvict: () => mUpgradeRateEvicted?.inc({ door: 'upgrade' })
 });
-let warnedRateLimitProxyCollapse = false;
+let warnedProxyCollapse = false;
 const authPathRateLimiter = createSlidingWindowLimiter({
 	maxPerWindow: wsOptions.authPathRateLimit ?? 30,
 	windowMs: (wsOptions.authPathRateLimitWindow ?? 10) * 1000,
@@ -1594,30 +1593,31 @@ export async function handleUpgrade(req, socket, head) {
 		if (counters.activePosture !== null) counters.activePosture.recordRateLimitReject();
 		noteUpgradeRejection(headers, 'ip_rate_limit', directPeerTrusted);
 		if (wsDebug) debugUpgradeRefused(resolveRequestId(headers['x-request-id']) || null, clientIp, 429, 'ip_rate_limit');
-		refuseUpgrade(socket, 429, 'Too Many Requests');
+		refuseUpgrade(socket, 429, 'Too many upgrade requests');
 		// Proxy-collapse advisory: this rejection was keyed on a
 		// loopback/private address while no ADDRESS_HEADER is configured,
 		// which is the signature of an address-rewriting proxy collapsing
-		// every client onto one rate-limit bucket (so the per-IP cap is
-		// really a global one). Warn once - this is the exact "intermittent
-		// 429 on /ws under trivial traffic" symptom that is otherwise hard
-		// to attribute. A directly internet-facing server sees real public
+		// every client onto one bucket (so the per-IP cap is really a global
+		// one). Warn once, naming the limit that refused - this is the exact
+		// "intermittent 429 on /ws under trivial traffic" symptom that is
+		// otherwise hard to attribute. A directly internet-facing server sees real public
 		// client IPs here and never trips this.
-		if (overRate && !warnedRateLimitProxyCollapse && !address_header) {
+		if (!warnedProxyCollapse && !address_header) {
 			const scope = addressScope(clientIp);
 			if (scope === 'loopback' || scope === 'private') {
-				warnedRateLimitProxyCollapse = true;
+				warnedProxyCollapse = true;
+				const limit = overRate ? 'upgradeRateLimit' : 'upgradeAdmission.maxConnectionsPerIp';
 				console.warn(
 					`[svelte-adapter-ws/runtime.websocket] Rejected a WebSocket upgrade (429) keyed on a ${scope} client address ` +
 					`(${clientIp}) while ${ENV_PREFIX}ADDRESS_HEADER is unset. If this server runs behind a ` +
 					'reverse proxy, load balancer, or docker userland-proxy that rewrites the ' +
-					'source address, every client shares one address and the per-IP ' +
-					'`upgradeRateLimit` becomes a single GLOBAL cap (also true for the ' +
+					'source address, every client shares one address and the per-IP `' + limit +
+					'` becomes a single GLOBAL cap (also true for the ' +
 					'plugins/ratelimit per-message limiter, which keys on the same address). ' +
 					'Restore real client IPs with one of:\n' +
-					`  ${ENV_PREFIX}ADDRESS_HEADER=x-forwarded-for (+ ${ENV_PREFIX}XFF_DEPTH for the trusted-proxy hop count)\n` +
+					`  ${ENV_PREFIX}ADDRESS_HEADER=x-forwarded-for ${ENV_PREFIX}TRUSTED_PROXIES=<proxy-ip> (+ ${ENV_PREFIX}XFF_DEPTH for the trusted-proxy hop count)\n` +
 					'  docker `userland-proxy: false` so iptables DNAT preserves the source IP\n' +
-					'  websocket.upgradeRateLimit: 0 to disable the per-IP limit if you throttle upstream\n' +
+					'  websocket.' + limit + ': 0 to disable the per-IP limit if you throttle upstream\n' +
 					'  See: https://svti.me/upgrade-ratelimit-proxy'
 				);
 			}
@@ -1998,13 +1998,13 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 			if (serverEnd !== null) return;
 			serverEnd = { code: code ?? 0, reason: sent === undefined ? Buffer.alloc(0) : Buffer.from(typeof sent === 'string' ? Buffer.from(sent) : sent) };
 		},
-		onEnded: () => {
-			finishClose(serverEnd ? serverEnd.code : 0, serverEnd ? serverEnd.reason : Buffer.alloc(0));
-		},
+		onEnded: (code = 0) => { finishClose(code, Buffer.alloc(0)); },
 		onDrop: (byteLength) => onDrop(facade, byteLength),
 		onDrain: (f) => {
 			if (!deliveryAuthorization.drain(f)) return;
 			sendOwed(f, userData);
+			// A value sent here can have closed the connection.
+			if (closed || isClosePending(f)) return;
 			if (wsModule.drain) runDrainHook(wsModule, f, { platform: userData[WS_PLATFORM] });
 		},
 		peerFacadeOf

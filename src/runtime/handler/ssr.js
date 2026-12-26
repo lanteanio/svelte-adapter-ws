@@ -1035,7 +1035,11 @@ function writeHeaders(res, response, state, length, encoding = '', shared = null
  * @param {() => void} expire
  */
 function drainDeadline(res, expire) {
-	const nativeQueue = () => /** @type {any} */ (res.socket)?._handle?.writeQueueSize;
+	const nativeQueue = () => {
+		const handle = /** @type {any} */ (res.socket)?._handle;
+		// TLS counts a write as pending until all of it is out. The socket below it moves.
+		return (handle?._parent ?? handle)?.writeQueueSize;
+	};
 	let pending = res.writableLength;
 	let queued = nativeQueue();
 	// A write that filled the buffer can still be auto-corked until the

@@ -22,7 +22,7 @@ import { setTimer, clearTimer } from '../runtime.js';
 import { applyServerNames, createCertWatcher } from '../utils/tls-reload.js';
 import { tlsOptions } from '../utils/tls-policy.js';
 import {
-	markTlsFailed, markTlsSwapped, markTlsWatchStopped, markTlsWatching,
+	markTlsFailed, markTlsSwapped, tlsRecovered, markTlsWatchStopped, markTlsWatching,
 	recordBootCertExpiry, stopTlsReload, tlsReloadState, tlsWatchDegraded
 } from './tls-state.js';
 import { emitLifecycleEvent, emitOperationalEvent, diagnosticError } from '../diagnostic.js';
@@ -220,7 +220,12 @@ function buildReloader(sniContexts) {
 				},
 				defaultState
 			);
-			if (!applied.changed) return;
+			if (!applied.changed) {
+				// The certificate being served is the one on disk, also after a
+				// refused pair was taken back.
+				tlsRecovered();
+				return;
+			}
 			sniContexts.clear();
 			if (context !== null) {
 				for (const host of applied.hosts) sniContexts.set(host.toLowerCase(), context);
@@ -233,6 +238,7 @@ function buildReloader(sniContexts) {
 				() => console.log(
 					`[svelte-adapter-ws/runtime.tls] renewed certificate now served (SNI: ${applied.hosts.join(', ')}; expires ${health.notAfterText ?? 'unknown'}; generation ${health.generation})`
 				));
+			tlsRecovered();
 		} catch (err) {
 			if (err && /** @type {any} */ (err).tlsAppTouched) {
 				// The apply step threw after validation had passed: a pair

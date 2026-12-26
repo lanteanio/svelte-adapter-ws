@@ -177,7 +177,7 @@ function throwClosed() {
  *   onDrop?: (byteLength: number) => void,
  *   onDrain?: (facade: object) => void,
  *   onEnd?: (code: number | undefined, reason: string | Uint8Array | undefined) => void,
- *   onEnded?: () => void,
+ *   onEnded?: (code?: number) => void,
  *   peerFacadeOf?: (peer: any) => any
  * }} FacadeOptions
  */
@@ -360,9 +360,12 @@ class WsFacade {
 	}
 
 	close() {
+		const wasOpen = this._raw.readyState === OPEN;
 		this._flush();
 		markSocketClosing(this._raw);
 		try { this._raw.terminate(); } catch { /* already gone */ }
+		// The close hook runs before this returns, as after end().
+		if (wasOpen) this._opts.onEnded?.(1006);
 	}
 
 	/**
