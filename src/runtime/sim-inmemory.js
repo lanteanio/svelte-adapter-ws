@@ -21,9 +21,16 @@
 import { STATUS_CODES } from 'node:http';
 import { beginFragments, sendFragment, sendLastFragment, pingPayload, socketPayload, socketTopic } from './handler/socket-payload.js';
 import { CLOSED_MESSAGE } from './handler/ws-facade.js';
-import { applicationCloseReason, closeFrameReason } from './utils/close-frame.js';
+import { applicationCloseReason, closeFrameReason, guardCloseFrames } from './utils/close-frame.js';
+import { topicsAfterClose } from './utils/socket-receiver.js';
 
-const PEER_CLOSE = Symbol('sim.peer-close');
+// The runtime closes through the prototype even if a hook shadows `end`.
+const TRANSPORT_CLOSE = Symbol('sim.transport-close');
+const socketPrototype = {
+	end(code, reason) { this[TRANSPORT_CLOSE](code, applicationCloseReason(code, reason)); },
+	// close(): no close frame, so both sides read 1006.
+	close() { this[TRANSPORT_CLOSE](1006); }
+};
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -114,6 +121,7 @@ export function createInMemoryApp(opts) {
 		let closed = false;
 		const id = connSeq++;
 		const ws = {
+			__proto__: socketPrototype,
 			_simId: id,
 			_topics: topics,
 			getUserData() { return userData; },
@@ -139,8 +147,8 @@ export function createInMemoryApp(opts) {
 			},
 			subscribe(topic) { if (closed) throw new Error(CLOSED_MESSAGE); topics.add(topic); return true; },
 			unsubscribe(topic) { if (closed) throw new Error(CLOSED_MESSAGE); return topics.delete(socketTopic(topic)); },
-			isSubscribed(topic) { return topics.has(socketTopic(topic)); },
-			getTopics() { return [...topics]; },
+			isSubscribed(topic) { if (closed) throw topicsAfterClose('isSubscribed'); return topics.has(socketTopic(topic)); },
+			getTopics() { if (closed) throw topicsAfterClose('getTopics'); return [...topics]; },
 			getBufferedAmount() { if (closed) throw new Error(CLOSED_MESSAGE); return 0; },
 			// Report the same peer the upgrade resolved (the dispatch stamps it onto
 			// userData.remoteAddress), so a live-ws read agrees with the upgrade-time
@@ -164,17 +172,10 @@ export function createInMemoryApp(opts) {
 			},
 			sendFragment,
 			sendLastFragment,
-			cork(fn) { fn(); return this; },
-			end(code, reason) {
-				closeWith(code, applicationCloseReason(code, reason));
-			},
-			// close(): no close frame, so both sides read 1006.
-			close() { if (!closed) finishClose(1006, 1006, ''); }
+			cork(fn) { fn(); return this; }
 		};
-		// The application did not choose the reason in a peer close.
-		Object.defineProperty(ws, PEER_CLOSE, {
-			value: (code, reason) => closeWith(code, closeFrameReason(code, reason))
-		});
+		Object.defineProperty(ws, TRANSPORT_CLOSE, { value: closeWith });
+		guardCloseFrames(ws);
 		function closeWith(code, sent) {
 			if (closed) return;
 			const text = sent === undefined ? '' : typeof sent === 'string' ? sent : dec.decode(sent);
@@ -348,7 +349,7 @@ export function createInMemoryApp(opts) {
 			/** Client-initiated close: fire the server close handler. */
 			close(code = 1000, reason = '') {
 				if (openState === 'connecting') res.markAborted();
-				else if (serverWs && openState === 'open') serverWs[PEER_CLOSE](code, reason);
+				else if (serverWs && openState === 'open') serverWs[TRANSPORT_CLOSE](code, closeFrameReason(code, reason));
 				openState = 'closed';
 			},
 			get serverWs() { return serverWs; }

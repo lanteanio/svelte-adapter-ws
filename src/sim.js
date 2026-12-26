@@ -232,6 +232,7 @@ function structuralSimSources(app) {
  *   gitCommit?: string,
  *   allowSystemTopicSubscribe?: boolean,
  *   allowNonAsciiTopics?: boolean,
+ *   authorizeWireSubscribe?: boolean | 'strict',
  *   upgradeAdmission?: object,
  *   protection?: string,
  *   leakProbe?: boolean
@@ -264,6 +265,7 @@ export async function runSim(config = {}) {
 		const uws = createInMemoryUwsHelpers(app);
 		const server = await createTestServer({
 			handler: config.handler || {},
+			authorizeWireSubscribe: config.authorizeWireSubscribe,
 			allowSystemTopicSubscribe: config.allowSystemTopicSubscribe === true,
 			allowNonAsciiTopics: config.allowNonAsciiTopics === true,
 			upgradeAdmission: config.upgradeAdmission,
@@ -386,6 +388,7 @@ export async function runSim(config = {}) {
 				faults: config.faults || {},
 				tz: config.tz ?? null,
 				startEpoch: config.startEpoch ?? FIXED_EPOCH,
+				...(config.authorizeWireSubscribe === undefined ? {} : { authorizeWireSubscribe: config.authorizeWireSubscribe }),
 				allowSystemTopicSubscribe: config.allowSystemTopicSubscribe === true,
 				allowNonAsciiTopics: config.allowNonAsciiTopics === true
 			},
@@ -556,6 +559,7 @@ async function runClusterSim(config) {
 			const relay = createClusterRelay({ workerId: id, bus });
 			const server = await createTestServer({
 				handler: config.handler || {},
+				authorizeWireSubscribe: config.authorizeWireSubscribe,
 				allowSystemTopicSubscribe: config.allowSystemTopicSubscribe === true,
 				allowNonAsciiTopics: config.allowNonAsciiTopics === true,
 				upgradeAdmission: config.upgradeAdmission,
@@ -593,6 +597,7 @@ async function runClusterSim(config) {
 			};
 			server.platform[WS_REPLAY_AUTHORITY] = createReplayAuthority({
 				topicEpoch: server.platform.topicEpoch,
+				sync: server.platform[WS_SYNC_TOPIC_EPOCH],
 				forget: server.platform.bumpTopicEpoch
 			});
 			releaseAdvertisedReplayAuthority(server.platform);
@@ -811,6 +816,7 @@ async function runClusterSim(config) {
 				steps: maxSteps,
 				faults: config.faults || {},
 				relayFaults: config.relayFaults || {},
+				...(config.authorizeWireSubscribe === undefined ? {} : { authorizeWireSubscribe: config.authorizeWireSubscribe }),
 				tz: config.tz ?? null,
 				startEpoch,
 				allowSystemTopicSubscribe: config.allowSystemTopicSubscribe === true,
@@ -984,7 +990,7 @@ function runFailed(result) {
  *   faultProbability?: number,
  *   checkRatio?: number,
  *   gitCommit?: string,
- *   onResult?: (run: any, index: number) => void
+ *   onResult?: (run: any, index: number) => void | Promise<void>
  * }} [config]
  * @returns {Promise<{ summary: any, runs: any[] }>}
  */
@@ -1046,7 +1052,7 @@ export async function runSimSwarm(config = {}) {
 		};
 		runs.push(run);
 		if (failed) failingSeeds.push(seed);
-		if (config.onResult) config.onResult(run, i);
+		if (config.onResult) await config.onResult(run, i);
 	}
 
 	const determinismFailures = determinismFailingSeeds.length;
@@ -1231,6 +1237,8 @@ export function checkSimGoldens(golden, swarmResult, opts = {}) {
 //       the frame is re-decided against the current policy revision on drain.
 //   L4. Deadline equality: timeout does not fire at `now < deadline` and fires
 //       at exact equality `now === deadline`, closing with 1011 (`timeout`).
+//       When the graceful-end deadline falls on the same instant, the one
+//       armed first decides the close code.
 //   L5. Reentrancy & replacement: operations issued inside a synchronous
 //       policy call run FIFO after the enclosing operation finishes, never
 //       transmitting to a socket that closed meanwhile; late callbacks after
@@ -1706,7 +1714,8 @@ export function createDeliveryQueueModel(config = {}) {
 			conn.ending = {
 				code: action.code ?? 4001,
 				reason: action.reason ?? 'closing',
-				deadline: nowMs + cfg.timeoutMs
+				deadline: nowMs + cfg.timeoutMs,
+				nextAuthId
 			};
 			return { closed: false, closing: true };
 		}
@@ -1806,13 +1815,15 @@ export function createDeliveryQueueModel(config = {}) {
 					const earliest = Math.min(authDue, endDue);
 					if (earliest > target || !Number.isFinite(earliest)) break;
 					nowMs = earliest;
-					if (authDue <= endDue && active.pendingAuth !== null) {
+					// Equal deadlines fire in the order they were armed.
+					const endFirst = authDue === endDue && active.ending.nextAuthId <= active.pendingAuth.authId;
+					if (authDue <= endDue && !endFirst) {
 						const rec = authRegistry.get(active.pendingAuth.authId);
 						if (rec) rec.failedConnection = true;
 						recordRefusal(active, active.pendingAuth.payloadId);
 						active.pendingAuth = null;
 						failConnection(active, 'timeout', false);
-					} else if (active.ending !== null) {
+					} else {
 						const endSpec = active.ending;
 						closeImmediate(active, 'graceful-end', endSpec.code, false);
 					}

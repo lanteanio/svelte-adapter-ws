@@ -10,9 +10,9 @@ import type { WebSocketOptions } from './index.js';
  * `WebSocketOptions` does NOT appear here until it is named below. That gap is
  * how `authorizeWireSubscribe` came to be read by src/vite.js while being a type
  * error to pass, so a flag the dev server honors must be added in both places.
- * These options are FLAT and are not copied from the adapter's `websocket`
- * object. Repeat security options here when dev must enforce the production
- * posture, e.g. `uws({ authorizeWireSubscribe: true })`.
+ * These options are flat. The plugin reads `handler`, `path`, `authPath` and
+ * `authorizeWireSubscribe` from the adapter. Repeat the other security options
+ * here to enforce the production posture, e.g. `uws({ allowedOrigins })`.
  */
 type SharedAdapterOptions = Pick<
 	WebSocketOptions,
@@ -40,12 +40,13 @@ export interface UWSPluginOptions extends SharedAdapterOptions {
 	maxPayloadLength?: number;
 
 	/**
-	 * Skip the dev plugin's `allowedOrigins` enforcement on WSS upgrades.
-	 * The dev plugin enforces origins the same way the production handler
-	 * does; set `true` for local dev scenarios that need to accept WSS
-	 * from arbitrary origins (e.g. a staging client during integration).
-	 *
-	 * Production behavior is unaffected by this flag.
+	 * Skip the development Origin check for WebSocket upgrades and the Vite
+	 * Host allowlist for upgrades and authentication. With unpinned
+	 * `allowedOrigins: 'same-origin'`, the Host policy allows localhost, its
+	 * subdomains, IP literals, and hosts allowed by Vite, including under HTTPS.
+	 * Set `server.allowedHosts` for a custom hostname or `ORIGIN` to pin the
+	 * canonical origin. Authentication uses `authPathRequireOrigin` for its
+	 * Origin check.
 	 *
 	 * @default false
 	 */
@@ -63,7 +64,7 @@ export interface UWSPluginOptions extends SharedAdapterOptions {
 	/**
 	 * The built-in dev dashboard: a self-contained HTML page showing live
 	 * connections, topics with subscriber counts, presence and cursor
-	 * channels, pressure and egress readings, and versions - kept current
+	 * channels, and versions - kept current
 	 * over Server-Sent Events, with a downloadable static diagnostic report
 	 * at `<path>/report`. Loopback-only: the socket, the `Host` header (over
 	 * HTTP/2, `:authority`), and the `Origin` header (when present) must all
@@ -82,18 +83,22 @@ export interface UWSPluginOptions extends SharedAdapterOptions {
  *
  * Required when using WebSockets. Handles two things:
  * - Dev: spins up a WebSocket server so `event.platform` works during `npm run dev`
- * - Build: injects `hooks.ws` into Vite's SSR pipeline so `$lib`, `$env`, and `$app` resolve correctly
+ * - Build: injects `hooks.ws` into Vite's SSR pipeline so application aliases, `$env`, and `$app` resolve correctly
  *
  * The plugin's dev options are separate from `adapter({ websocket: ... })`.
- * Repeat shared security flags explicitly; they are not inherited from
- * `svelte.config.js`.
+ * It reads the handler, the endpoint paths and `authorizeWireSubscribe` from
+ * `adapter()`. Repeat other shared security flags explicitly.
  *
  * ```js
  * import { sveltekit } from '@sveltejs/kit/vite';
+ * import adapter from 'svelte-adapter-ws';
  * import uws from 'svelte-adapter-ws/vite';
  *
  * export default {
- *   plugins: [sveltekit(), uws({ authorizeWireSubscribe: true })]
+ *   plugins: [
+ *     sveltekit({ adapter: adapter({ websocket: { authorizeWireSubscribe: true } }) }),
+ *     uws()
+ *   ]
  * };
  * ```
  */

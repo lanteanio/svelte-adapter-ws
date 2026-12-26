@@ -27,11 +27,8 @@ export interface TestServerOptions<UserData = unknown> {
 	 * then only (re)subscribe to a topic the server already granted for that
 	 * connection, unless the app ships its own subscribe hook.
 	 *
-	 * Declared here because an app verifying its own tenancy boundary against
-	 * this server must be able to ARM the same posture production runs. Without
-	 * it a TypeScript caller writes `createTestServer({})`, the grant conjunct
-	 * never fires, and the double answers permissively where production denies -
-	 * the exact shape of green false negative this harness exists to avoid.
+	 * By default, an upgrade hook without an application subscription hook
+	 * requires server grants. Set false to allow public topics.
 	 * Use `'strict'` to require BOTH the server grant and an application-hook
 	 * allow. Any other non-boolean value throws, matching adapter and Vite.
 	 */
@@ -114,7 +111,8 @@ export interface TestServerOptions<UserData = unknown> {
 	 * Publish-egress ceilings, identical to `WebSocketOptions.egress` and
 	 * enforced by the same shared account: every fan-out mirror charges
 	 * serialized wire bytes times local recipients, refusals are pre-hoc
-	 * (the publish returns its refusal shape and delivers nothing), relayed
+	 * (the publish returns its refusal shape and reaches no local
+	 * subscriber or worker relay, a Redis bus can still relay it), relayed
 	 * frames are never refused, and the tenant resolver is the handler's
 	 * `egressTenantOf` export exactly as in production. Refusals increment
 	 * `egress_refused_total{scope}` on a configured `metrics` registry, and
@@ -134,7 +132,7 @@ export interface TestServerOptions<UserData = unknown> {
 	 * `metrics` option (and also attachable at runtime via
 	 * `platform.setMetrics(registry)`) at the upgrade branches this harness mirrors:
 	 * `upgrade_admitted_total` and `upgrade_rejected_total` with reasons
-	 * `siege`, `over_capacity`, `connection_capacity`, `cursor_lane`, `auth_rejected`,
+	 * `shutdown`, `siege`, `over_capacity`, `connection_capacity`, `cursor_lane`, `auth_rejected`,
 	 * `hook_error`, `duplicate_header`, `ambiguous_framing`, `malformed_handshake` and `deferred_overflow`, plus the
 	 * live `upgrade_inflight`, `upgrade_max_concurrent`,
 	 * `upgrade_per_tick_budget`, `upgrade_admission_saturated`,
@@ -317,7 +315,7 @@ type TestHook<Hook, ContextPlatform> = Hook extends (...args: infer Arguments) =
 export type TestWebSocketHandler<UserData = unknown> = {
 	[Key in keyof WebSocketHandler<UserData>]: TestHook<
 		WebSocketHandler<UserData>[Key],
-		Key extends 'init' | 'shutdown' ? TestPlatform : TestConnectionPlatform
+		Key extends 'init' | 'shutdown' | 'dispose' ? TestPlatform : TestConnectionPlatform
 	>;
 };
 
