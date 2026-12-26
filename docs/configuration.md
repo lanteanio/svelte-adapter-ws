@@ -50,6 +50,11 @@ when no hook decides, `'strict'` requires the grant and the hook, and `false`
 declares that every topic is public. The Vite dev plugin reads it from the adapter.
 Pass it to `createTestServer` yourself.
 
+Clients can already subscribe while `init` is awaiting other work. When `init` then
+calls `platform.authorizeWireSubscribe()`, the server checks those subscriptions
+again and removes the ones the rule refuses. Such a client gets
+`subscribe-denied` after `subscribed`, and keeps what it has received until then.
+
 Decide in the hook itself. `platform.subscribe` and `platform.checkSubscribe`
 ask the hook, so calling one for the topic the hook is deciding runs the hook
 again, thousands of times for one request. Once 4096 of these calls wait on one
@@ -252,6 +257,8 @@ The guard does not stop a flood at once. Many connections together can still hol
 worker for some seconds before enough of them are closed, and they may connect
 again. Set `upgradeAdmission.maxConnectionsPerIp`, or
 [limit an address in the firewall](./deployment.md#connections-and-file-descriptors).
+Several clients that send without a pause can also stay connected, when together they
+do not fill the server. `messageAdmission` limits what each of them may send.
 
 `websocket.protection` (default `'normal'`) is the graduated protection
 posture over the 1 Hz pressure signal, and it governs only the admission of

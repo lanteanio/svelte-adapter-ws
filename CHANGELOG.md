@@ -386,13 +386,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [sync answers](./docs/plugins.md#sync-answers-for-a-document-of-your-own).
 - Cursors in 3D scenes: positions with `z`, `yaw` and `pitch` glide and travel in binary
   form, and `cursor(topic, { canvas, project })` draws them where the camera of each page
-  sees them. See [pointers in 3D scenes](./docs/plugins.md#pointers-in-3d-scenes-project).
+  sees them. See [pointers in 3D scenes](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/plugins.md#pointers-in-3d-scenes-project).
 - A smooth channel says why the server refused its `sync()`, in `channel.refused` and
   `channel.onRefused(cb)`. A refusal with the code `OUTDATED` is
-  [final until the next connection](./docs/plugins.md#smooth-prediction-and-reconciliation).
+  [final until the next connection](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/plugins.md#smooth-prediction-and-reconciliation).
 - `createSmoothChannel({ glide: { z: 'linear', yaw: 'radians' } })` lets named fields
   glide between two updates like `x` and `y`. An angle takes the short way round. See
-  [height and direction](./docs/plugins.md#height-direction-and-other-gliding-fields).
+  [height and direction](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/plugins.md#height-direction-and-other-gliding-fields).
 - `platform.pressure.topPublishRates(limit)` lists more than the five topics of
   `topPublishers` and gives the highest rate among the topics it leaves out, so the
   lists of several instances can be added up.
@@ -408,14 +408,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   data a second time.
 - `platform.prepareSend(topic, event, data, wire?, options?)` sends one message to
   the connections you pick and serializes it once for all of them. See
-  [walking the subscribers](./docs/platform.md#platformforeachsubscribertopic-fn).
+  [walking the subscribers](./docs/platform.md#send-one-message-to-connections-you-pick).
 - The `PortableWebSocket` type has only the connection methods that every adapter
   of the family has. `WebSocket` stays the whole type. See
   [socket methods on every adapter](./docs/platform-contract.md#socket-methods-on-every-adapter).
 - `platform.observeDelivery(observer)` asks once per published event and worker,
   with the topic, the event, the data and the number of local connections. The
   observer can refuse the event there, and learns whether it went out.
-  See [metering application data](./docs/platform.md#platformobservedeliveryobserver).
+  See [metering application data](./docs/platform.md#meter-what-a-worker-sends).
 - `hooks.ws` can export `dispose`. It runs once every `close` hook has finished,
   asynchronous ones included, and the last requests are done, so a bus or registry
   they use can be stopped there. See
@@ -538,7 +538,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   subscriber.
 - Transient presence fields such as `typing` stay set over a heartbeat, which used
   to clear them on every screen, and end with the tab that sent them last. An app
-  that only ever sends `typing: true` has to [send `false` as well](./docs/plugins.md#field-level-updates-and-transient-fields).
+  that only ever sends `typing: true` has to [send `false` as well](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/plugins.md#field-level-updates-and-transient-fields).
 - Throttle, debounce, presence grace, cursor settling and the deadlines of closing
   sockets use one timer for all entries, no longer one for each entry. On the fake
   timers of a test each entry still has its own.
@@ -606,7 +606,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The test suite discovers Vite server tests and metrics registrations
   from the project files. Server log checks ignore comments and browser
   client entries. The API probe writes a local report.
-- Browser builds now check [compressed download limits](docs/client.md#browser-download-sizes)
+- Browser builds now check [compressed download limits](docs/client.md#what-a-page-loads)
   for 13 client and plugin imports. The cursor limit covers the initial
   download, including shared chunks. Smooth includes its cell decoder.
 - The Smooth decoder checks the minimum size of an update batch with integer
@@ -1019,7 +1019,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the queue plugin works without its object, as in `const { drain } = queue`.
 - A message on a topic that the replay buffer had dropped past `maxTopics` no longer makes
   every page showing the topic load its whole list again. The topic
-  [keeps its number and epoch](./docs/plugins.md#more-topics-than-maxtopics) for 24 hours and
+  [keeps its number and epoch](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/plugins.md#more-topics-than-maxtopics) for 24 hours and
   goes on from there. Only a client that missed a message loads again. A topic numbered with
   `{ seq }` refuses lower numbers during that time. The buffer warns once when dropped topics
   keep getting messages, because `maxTopics` is then too small.
@@ -1032,7 +1032,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tracing shows failures. A span whose operation threw and an HTTP span with a 5xx
   answer get the error status, and HTTP spans carry `http.response.status_code`. A
   page request no longer writes a second, empty `adapter.http.prerendered` span. The
-  [OpenTelemetry recipe](./docs/platform.md#distributed-tracing-with-platformtrace)
+  [OpenTelemetry recipe](./docs/configuration.md#tracing)
   links messages to their connection.
 - A container that runs `node build` as its first process with `CLUSTER_WORKERS` is
   restarted when a worker hangs or has used up its restarts. The server could not
@@ -1199,7 +1199,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `minMove`, a cursor that returns to the same position after a frame without
   coordinates is sent again once it rests. Observers used to keep the old frame.
 - One user whose presence `select` returned a BigInt or a cycle no longer blocks
-  everybody else's joins, diffs and heartbeats. Only [that join is refused](./docs/plugins.md#presence),
+  everybody else's joins, diffs and heartbeats. Only [that join is refused](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/plugins.md#presence),
   with a `TypeError` that names the field.
 - A room refused with `RATE_LIMITED` on a connection's last subscription no longer
   leaves the user in the presence roster. The `unsubscribe` hook now runs for a
@@ -1221,7 +1221,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `smooth`, `maxAge` and `mainThreadFeed` on the next mount. They used to be
   ignored until the canvas element was replaced. It warns when it cannot.
 - With `viewport` or `backpressure`, a cursor plugin viewer no longer [keeps
-  cursors where nobody is](./docs/plugins.md#cutting-cursor-volume-opt-in-reducers).
+  cursors where nobody is](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/plugins.md#cutting-cursor-volume-opt-in-reducers).
   It gets the first position of somebody who leaves its visible part, and after
   scrolling, or once its full buffer is free, the last positions it missed.
 - Canvas cursors are drawn on the main thread when the render worker cannot
@@ -1246,10 +1246,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   once. On a quiet worker they waited up to a second for the next timer.
 - A custom codec with a `schemaVersion` outside 0 through 127 is refused with a
   `RangeError`. Its frames reached the client decoder as another version, 128
-  as 0. [Pick a free number](./docs/plugins.md#binary-wire-mode-1) for both sides.
+  as 0. [Pick a free number](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/plugins.md#binary-wire-mode-1) for both sides.
 - A connection that leaves a topic gets nothing more that `authorizeDelivery`
   was still holding for it, also from a grouped delivery. See
-  [the delivery policy](./docs/platform.md#platformauthorizedeliveryauthorize-options).
+  [the delivery policy](./docs/plugins.md#delivery-authorization).
 - A stateful codec that fails to encode for one connection no longer ends
   `publishWire` or `publishWireBatch` for the connections after it and for the
   other workers. That connection gets JSON, as it does for a relayed message.
@@ -1276,7 +1276,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   used to be subscribed as if it had missed nothing.
 - `crud()` replaces a row when a `created` event repeats its key, so a list no
   longer holds it twice. `crud()`, `lookup()` and `latest()` with starting data,
-  and `count()`, no longer apply [an event from before their first read](./docs/client.md#the-topics-last-event),
+  and `count()`, no longer apply [an event from before their first read](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/client.md#the-topics-last-event),
   and no store applies the topic's last event twice.
 - `platform.checkSubscribe(ws, topic, { requireGrant: true })` answers
   `FORBIDDEN` for a socket that has closed, before the `subscribe` hook runs
