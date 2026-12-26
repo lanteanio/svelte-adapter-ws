@@ -21,7 +21,7 @@ function exchange(port, secure, { query = '', version = 13, pipeline = false, ex
 			socket.destroy();
 			reject(new Error('response timeout: ' + raw));
 		});
-		socket.on('error', (error) => { if (error.code === 'ECONNRESET') finish(); else reject(error); });
+		socket.on('error', (error) => { if (error.code === 'ECONNRESET' || error.code === 'EPIPE') finish(); else reject(error); });
 		socket.on('close', finish);
 		socket.on(secure ? 'secureConnect' : 'connect', () => socket.write([
 			'GET /ws?' + query + ' HTTP/1.1', 'Host: localhost',
@@ -73,16 +73,16 @@ for (const { name, build } of UPGRADE_OPTION_MODES) {
 			expect(raw).toContain('200 OK');
 			expect(raw).not.toContain('Connection: close');
 		});
-		it.each(['', 'delay', 'throw'])('keeps the connection after hook refusal %s', async (query) => {
+		it.each(['', 'delay', 'throw'])('closes the connection after hook refusal %s', async (query) => {
 			const raw = await exchange(server.port, secure, { query });
 			expect(raw).toContain(query === 'throw' ? '500 Internal Server Error' : '401 Unauthorized');
-			expect(raw).toContain('200 OK');
-			expect(raw).not.toContain('Connection: close');
+			expect(raw).toContain('Connection: close');
+			expect(raw).not.toContain('200 OK');
 		});
-		it('allows a microtask refusal before the pipelined request', async () => {
+		it('answers a microtask refusal and no request pipelined behind it', async () => {
 			const raw = await exchange(server.port, secure, { pipeline: true });
 			expect(raw).toContain('401 Unauthorized');
-			expect(raw).toContain('200 OK');
+			expect(raw).not.toContain('200 OK');
 		});
 		it('closes when a request is pipelined behind a pending hook', async () => {
 			expect(await exchange(server.port, secure, { query: 'delay', pipeline: true })).toBe('');
@@ -108,10 +108,15 @@ for (const { name, build } of UPGRADE_OPTION_MODES) {
 				for (const version of [12, 13]) {
 					const raw = await exchange(draining.port, secure, { version, pipeline: true });
 					const replies = raw.split('HTTP/1.1 ');
+					if (version === 13) {
+						expect(replies).toHaveLength(2);
+						expect(replies[1]).toMatch(/^401 /);
+						expect(replies[1]).toMatch(/^connection: close$/im);
+						continue;
+					}
 					expect(replies).toHaveLength(3);
-					expect(replies[1]).toMatch(version === 12 ? /^426 / : /^401 /);
-					expect(replies[1]).not.toMatch(/^connection: .*close/im);
-					if (version === 12) expect(replies[1]).toMatch(/^connection: Upgrade$/im);
+					expect(replies[1]).toMatch(/^426 /);
+					expect(replies[1]).toMatch(/^connection: Upgrade$/im);
 					expect(replies[2]).toMatch(/^200 OK/);
 					expect(replies[2]).toMatch(/^connection: close$/im);
 					expect(replies[2].endsWith('\r\n\r\nOK')).toBe(true);

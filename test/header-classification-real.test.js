@@ -92,9 +92,10 @@ describe.each([false, true])('complete header classification over TLS=%s', secur
 		expect(answers.map(answer => answer.data.value)).toEqual(['ascii', 'a\u00e9b', 'ascii-again', 'c\u00ffd']);
 		expect(answers.every(answer => answer.data.body === 'body:\u00e9\r\nX-Probe: body-only')).toBe(true);
 	});
-	it('reclassifies refused upgrade heads when the HTTP parser is reattached', async () => {
-		const answers = await exchange(runtime.port, secure,
-			['ascii', 'a\xc3\xa9b', 'again'].map(value => request(value, { upgrade: true })));
+	it('reads the head of each refused upgrade as UTF-8', async () => {
+		// A refusal closes its connection, so each has its own.
+		const answers = [];
+		for (const value of ['ascii', 'a\xc3\xa9b', 'again']) answers.push(...await exchange(runtime.port, secure, [request(value, { upgrade: true })]));
 		expect(answers.map(answer => answer.status)).toEqual([401, 401, 401]);
 		expect(answers.map(answer => answer.data)).toEqual(['Unauthorized', 'Unauthorized', 'Unauthorized']);
 		expect(globalThis[Symbol.for('header-classification-upgrades')]).toEqual(['ascii', 'a\u00e9b', 'again']);
